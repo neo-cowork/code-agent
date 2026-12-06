@@ -1,8 +1,7 @@
 // MarkdownCore — 唯一静态 import react-markdown 及其插件家族的地方。
 // 同 mermaidLoader.ts 的设计动机：react-markdown/remark-gfm(vendor-markdown) 与
-// katex/remark-math/rehype-katex(vendor-katex) 体积不小，此前被多处静态 import 钉进
-// 首屏 modulepreload。所有调用方一律 React.lazy(() => import('./MarkdownCore')) 懒加载，
-// 具体启用哪些插件由 props 决定（调用方不再直接 import 插件本身，避免绕开懒加载边界）。
+// katex/remark-math/rehype-katex(vendor-katex) 由调用方动态 import，移出首屏 modulepreload。
+// 聊天通过 markdownCoreLoader 在首屏渲染后预热，具体启用哪些插件由 props 决定。
 
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -23,6 +22,10 @@ export interface MarkdownCoreProps {
   breaks?: boolean;
   /** 额外放行的 URL scheme（如聊天内 IACT 卡片的 neo://），其余仍走 react-markdown 默认净化 */
   allowSchemes?: string[];
+  /** Additional destinations consumed by a custom link renderer. */
+  allowHrefPrefixes?: string[];
+  /** Local file URLs are consumed by the chat image renderer. */
+  allowLocalImageSources?: boolean;
   components?: Components;
 }
 
@@ -32,6 +35,8 @@ const MarkdownCore = ({
   math = false,
   breaks = false,
   allowSchemes,
+  allowHrefPrefixes,
+  allowLocalImageSources,
   components,
 }: MarkdownCoreProps) => {
   const remarkPlugins = [
@@ -41,9 +46,15 @@ const MarkdownCore = ({
     ...(breaks ? [remarkBreaks] : []),
   ];
   const rehypePlugins = math ? [rehypeKatex] : [];
-  const urlTransform = allowSchemes?.length
-    ? (url: string) => (allowSchemes.some((scheme) => url.startsWith(scheme)) ? url : defaultUrlTransform(url))
-    : undefined;
+  const urlTransform: React.ComponentProps<typeof ReactMarkdown>['urlTransform'] = (url, key, node) => {
+    if (allowSchemes?.some((scheme) => url.startsWith(scheme))) return url;
+    if (key === 'href' && node.tagName === 'a'
+      && allowHrefPrefixes?.some((prefix) => url.startsWith(prefix))) return url;
+    if (allowLocalImageSources && components?.img && typeof components.img !== 'string'
+      && key === 'src' && node.tagName === 'img'
+      && /^(?:file:\/\/|[a-z]:(?:\/|%5c))/i.test(url)) return url;
+    return defaultUrlTransform(url);
+  };
 
   return (
     <ReactMarkdown

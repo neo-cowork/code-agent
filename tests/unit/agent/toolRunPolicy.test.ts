@@ -1,15 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ToolDefinition } from '../../../src/shared/contract';
+import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 
 const infoSpy = vi.fn();
-vi.mock('../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({
-    info: infoSpy,
-    debug: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  }),
-}));
+vi.mock(import('../../../src/host/services/infra/logger'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    createLogger: (...args: Parameters<typeof actual.createLogger>) => Object.assign(actual.createLogger(...args), {
+      info: infoSpy,
+      debug: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    }),
+  };
+});
 vi.mock('../../../src/host/observability/posthogNode', () => ({ trackNode: vi.fn() }));
 
 const {
@@ -17,7 +22,11 @@ const {
   filterToolsByRunPolicyObserved,
   isToolDeniedForRun,
   deniedToolRetryGuidance,
+  deniedToolFinalReply,
 } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+const { buildGuestChannelAccessNote } = await import('../../../src/host/channels/channelGuestToolPolicy');
+const { CHANNEL_REPLY_STYLE_INSTRUCTION } = await import('../../../src/host/channels/channelReplyBrevity');
+const { wrapWithTurnSystemContext } = await import('../../../src/shared/utils/turnScaffold');
 
 const tool = (name: string): ToolDefinition => ({
   name,
@@ -32,6 +41,31 @@ const tool = (name: string): ToolDefinition => ({
 });
 
 describe('toolRunPolicy', () => {
+  it.each([
+    { list: 'empty', allowedToolNames: [] },
+    { list: 'absent', allowedToolNames: undefined },
+  ])('keeps the guest list exact when it is $list', async ({ allowedToolNames }) => {
+    const { AgentLoop } = await import('../../../src/host/agent/agentLoop');
+    const loop = new AgentLoop({
+      modelConfig: { provider: 'openai', model: 'test-model', apiKey: 'test' },
+      toolExecutor: {} as RuntimeContext['toolExecutor'],
+      messages: [], onEvent: vi.fn(), sessionId: 'guest-tool-policy',
+      workingDirectory: '/tmp', memoryMode: 'off', enableHooks: false, persistLongTermMemory: false,
+      allowedToolNames,
+      channelGuest: { senderId: 'guest', trustVia: 'pairing' },
+      toolScope: { allowedConnectorIds: ['tmeet'] },
+    });
+    const guest = (loop as unknown as { ctx: RuntimeContext }).ctx;
+    const trusted = { ...guest, channelGuest: undefined };
+    const tools = [tool('Read'), tool('ToolSearch'), tool('tmeetMeetingList')];
+
+    expect(filterToolsByRunPolicy(tools, guest)).toEqual([]);
+    expect(isToolDeniedForRun(guest, 'Read')).toBe(true);
+    expect(isToolDeniedForRun(guest, 'tmeetMeetingList')).toBe(true);
+    expect(filterToolsByRunPolicy(tools, trusted)).toEqual(tools);
+    expect(isToolDeniedForRun(trusted, 'Read')).toBe(false);
+  });
+
   it('filters denied tools case-insensitively for a run', () => {
     const ctx = {
       deniedToolNames: ['ask_user_question', 'AskUserQuestion'],
@@ -452,6 +486,60 @@ describe('toolRunPolicy', () => {
       // 有人值守且无显式 deny：指引保持旧行为。
       expect(deniedToolRetryGuidance({} as any))
         .toContain('AskUserQuestion remains available');
+    });
+  });
+
+  // 重试用尽后发给用户的那一句：说原因 + 下一步，中英同步；通道访客另说访客身份、谁能放开、在哪放开。
+  describe('deniedToolFinalReply', () => {
+    const TELEGRAM_GUEST = { senderId: '7654321', trustVia: 'allowlist' as const };
+    // 与生产同形：访客说明（英文）+ IM 回复纪律（中文）拼在 <user_request> 前面。
+    const channelPrompt = (userText: string, guest?: { senderId: string; trustVia: 'allowlist' | 'pairing' }) =>
+      wrapWithTurnSystemContext([
+        ...(guest ? [buildGuestChannelAccessNote(['Read', 'calendar'], guest, userText, 'zh-CN')] : []),
+        CHANNEL_REPLY_STYLE_INSTRUCTION,
+      ], userText);
+    const ctxFor = (prompt: string, extra: Record<string, unknown> = {}) =>
+      ({ turn: { runUserPrompt: prompt }, allowedToolNames: ['Read', 'calendar'], unattendedTurn: true, ...extra }) as any;
+
+    it('Telegram 访客（中文）：访客身份、电脑主人、设置 → 通道、白名单用户 ID 和他自己的用户 ID', () => {
+      const reply = deniedToolFinalReply(ctxFor(channelPrompt('帮我查一下今天 AI 圈最重要的 3 条新闻', TELEGRAM_GUEST), { channelGuest: TELEGRAM_GUEST }));
+      expect(reply).toBe('你现在是访客身份，这件事要用的功能没有对访客开放，所以没有做。想用的话，请这台电脑的主人在 Neo「设置 → 通道」里编辑这个通道，把你的用户 ID 7654321 加进「白名单用户 ID」，然后再发一次。');
+    });
+
+    it('Telegram 访客（英文）：同一句英文版，语言按用户原话判，不被前置的中文 IM 纪律带偏', () => {
+      const reply = deniedToolFinalReply(ctxFor(channelPrompt('Find the top 5 AI news items this week', TELEGRAM_GUEST), { channelGuest: TELEGRAM_GUEST }));
+      expect(reply).toBe('You are chatting as a guest, and what this request needs is not open to guests, so it was not done. If you need it, ask the owner of this computer to open Neo Settings → Channels, edit this channel, add your user ID 7654321 to Allowlisted user IDs, then send it again.');
+    });
+
+    it('飞书/Lark 访客：走私聊配对，不给飞书没有的设置项，也不报 open_id', () => {
+      const guest = { senderId: 'ou_guest_open_id', trustVia: 'pairing' as const };
+      const zh = deniedToolFinalReply(ctxFor(channelPrompt('帮我查一下今天的新闻', guest), { channelGuest: guest }));
+      const en = deniedToolFinalReply(ctxFor(channelPrompt('Look up the news for today', guest), { channelGuest: guest }));
+      expect(zh).toContain('你现在是访客身份');
+      expect(zh).toContain('私聊这个机器人拿到配对码');
+      expect(zh).toContain('「自动化 → 待过目」');
+      expect(en).toContain('send this bot a direct message to get a pairing code');
+      expect(en).toContain('Automations → Review inbox');
+      for (const reply of [zh, en]) {
+        expect(reply).not.toContain('ou_guest_open_id');
+        expect(reply).not.toMatch(/白名单用户 ID|Allowlisted user IDs/);
+      }
+    });
+
+    it('非访客：不再只说「超出范围」，带原因和下一步，中英同步', () => {
+      const zh = deniedToolFinalReply(ctxFor(channelPrompt('帮我查一下今天的新闻')));
+      const en = deniedToolFinalReply(ctxFor(channelPrompt('Look up the news for today')));
+      expect(zh).toBe('这件事要用的功能在这次对话里没有开放，所以没有做。你可以换个说法告诉我想要的结果，我用这里能用的办法再试一次。');
+      expect(en).toBe('What this request needs is not available in this conversation, so I did not do it. Tell me the result you want in other words and I will try again with what I can use here.');
+      for (const reply of [zh, en]) expect(reply).not.toMatch(/访客|guest|7654321/i);
+    });
+
+    it('访客不会拿到「交给后台任务」那句：访客没有后台任务可交', () => {
+      const reply = deniedToolFinalReply(ctxFor(channelPrompt('帮我整理一下文件夹', TELEGRAM_GUEST), {
+        channelGuest: TELEGRAM_GUEST, foregroundToolFace: true, unattendedTurn: false, allowedToolNames: ['Read', 'delegate_task'],
+      }));
+      expect(reply).toContain('你现在是访客身份');
+      expect(reply).not.toContain('后台任务');
     });
   });
 });

@@ -44,6 +44,22 @@ export function unregisterForegroundPermissionIsland(
 }
 
 /**
+ * 用户 Stop（/cancel）：整岛解除该会话登记的审批（含收线时故意放过的后台 lane 审批）并注销。
+ * 调用方先发后台 abort 再调这里：审批属于发起它的 run，run 停了卡就收回，留着只会变成
+ * 「后台任务卡住却没东西可点」或「点了也没用」的死卡（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）。
+ * keepRegistered：岛的 run 还活着（正在收尾）时只解卡不注销——注册归它自己的收线清理管，
+ * 收尾期间再抛的审批仍要点得到（r1）。
+ */
+export function drainForegroundPermissionIsland(sessionId: string, options?: { keepRegistered?: boolean }): void {
+  const island = foregroundPermissionIslands.get(sessionId);
+  if (!island) return;
+  island.drainPendingPermissions('deny');
+  if (options?.keepRegistered) return;
+  foregroundPermissionIslands.delete(sessionId);
+  notifyPermissionStateChange();
+}
+
+/**
  * run 收线后迟到的审批把岛挂回注册表（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO）。
  * /api/run 收线时后台 lane 的审批可能还没抛（ask 晚于 finalize 几秒）：收线清理看到
  * 「岛上无 pending」把岛注销了，lane 随后抛的审批照常发事件，但注册表里没有这座岛

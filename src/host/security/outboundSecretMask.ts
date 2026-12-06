@@ -176,8 +176,38 @@ function isEmailCandidate(text: string, offset: number, matched: string, domain:
   return !URL_USERINFO_PREFIX.test(text.slice(0, offset));
 }
 
+/**
+ * 被截断的私钥块（N-PROMPT-SECRET-MASK-FU3）：会话原文先截断再进掩码（会话标题截 500 字、
+ * 建议/归档判断截助手回复……）时，截断点可能落在 PEM 块中间、END 行没了，共享
+ * pem-private-key 规则要求 BEGIN…END 成对，于是头部和半截正文原样外发。
+ * maskSharedRules 先跑，成对的完整块已换成占位符，剩下的 BEGIN 头后面一定没有 END。
+ * 头部后（隔空白或 JSON 转义换行）紧跟密钥正文——≥16 位 base64 或 RFC 1421 的
+ * Proc-Type 头——或者头部之后到文本末尾只剩一小截 base64（截断点落在正文开头），就从
+ * 头部一直掩到文本末尾；PEM 正文不含双引号，遇到双引号（含 JSON 的 `\"`）先收住，免得
+ * 吞掉 toolCalls.arguments 这类 JSON 文本的收尾引号。只提到头部、后面不跟正文的散文和
+ * 代码字面量不命中。
+ */
+const UNTERMINATED_PRIVATE_KEY_PATTERN =
+  /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----(?=(?:\s|\\[nrt])*(?:[A-Za-z0-9+/=]{16}|Proc-Type:|[A-Za-z0-9+/=]*(?:\.{3}|…)?$))(?:[^"\\]|\\[^"])*/g;
+
+/** Case-sensitive Bearer followed by 1–19 token characters at a cut boundary. Plain lowercase words are prose. */
+const BEARER_REMNANT_PATTERN = /\bBearer ([A-Za-z0-9._~+/=-]{1,19}?)(?=\.{3}|…|\r?\n|$)/g;
+
+/** 12–18 digits with single space/dash separators at a cut boundary, with a known issuer prefix and failing full-card validation. */
+const CARD_REMNANT_PATTERN = /(?<![\dA-Za-z.]|[\dA-Za-z]-)(\d(?:[ -]?\d){11,17})([ -]?)(?=\.{3}|…|\r?\n|$)/g;
+
+/** At least two local characters except git, then @ and an optional letter-led domain with no complete TLD at a cut boundary. */
+const EMAIL_REMNANT_PATTERN = /(?<![A-Za-z0-9._%+-])([A-Za-z0-9_%+-][A-Za-z0-9._%+-]+)@([A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.??)?(?=\.{3}|…|\r?\n|$)/g;
+
+function hasKnownCardIssuerPrefix(digits: string): boolean {
+  // These three lengths cover every issuer range in the full-card check.
+  return [13, 15, 16].some((length) => hasKnownCardIssuer(digits.slice(0, length).padEnd(length, '0')));
+}
+
 function maskPrivateRules(text: string): string {
-  let output = text.replace(BEARER_PATTERN, (_matched, token: string) =>
+  let output = text.replace(UNTERMINATED_PRIVATE_KEY_PATTERN, (matched) =>
+    placeholderFor({ type: 'private_key' }, matched));
+  output = output.replace(BEARER_PATTERN, (_matched, token: string) =>
     `Bearer ${placeholderFor({ type: 'bearer_token' }, token)}`);
   output = output.replace(CARD_PATTERN, (matched) => {
     const digits = matched.replace(/[ -]/g, '');
@@ -190,6 +220,20 @@ function maskPrivateRules(text: string): string {
     const email = matched.slice(lead);
     if (email.startsWith('@') || !isEmailCandidate(whole, offset + lead, email, domain)) return matched;
     return matched.slice(0, lead) + placeholderFor({ type: 'email' }, email);
+  });
+  output = output.replace(BEARER_REMNANT_PATTERN, (matched, token: string) =>
+    /^[a-z]+$/.test(token) ? matched : 'Bearer ' + placeholderFor({ type: 'bearer_token' }, token));
+  output = output.replace(CARD_REMNANT_PATTERN, (matched, value: string, separator: string) => {
+    const digits = value.replace(/[ -]/g, '');
+    if (!hasKnownCardIssuerPrefix(digits) || (passesLuhn(digits) && hasKnownCardIssuer(digits))) return matched;
+    return placeholderFor({ type: 'card_number' }, value) + separator;
+  });
+  output = output.replace(EMAIL_REMNANT_PATTERN, (matched, local: string, domain: string | undefined, offset: number, whole: string) => {
+    const lead = offset > 0 && whole[offset - 1] === '\\' && /[ntrbf]/.test(local[0]) ? 1 : 0;
+    const addressLocal = local.slice(lead);
+    if (addressLocal.length < 2 || addressLocal.toLowerCase() === 'git'
+      || /\.[A-Za-z]{2,}\.?$/.test(domain ?? '') || URL_USERINFO_PREFIX.test(whole.slice(0, offset + lead))) return matched;
+    return matched.slice(0, lead) + placeholderFor({ type: 'email' }, matched.slice(lead));
   });
   return output;
 }

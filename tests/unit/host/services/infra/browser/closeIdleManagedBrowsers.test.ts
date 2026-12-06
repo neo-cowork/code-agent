@@ -1,24 +1,64 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import type { Browser, BrowserContext } from 'playwright';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browserPool } from '../../../../../../src/host/services/infra/browserPool';
-import { closeIdleManagedBrowsers } from '../../../../../../src/host/services/infra/browser/closeIdleManagedBrowsers';
+import { closeDetachedManagedBrowsers, closeIdleManagedBrowsers } from '../../../../../../src/host/services/infra/browser/closeIdleManagedBrowsers';
+import { withManagedBrowserActivity } from '../../../../../../src/host/services/infra/browser/managedBrowserActivity';
 import type { SystemChromeCdpLaunchInput } from '../../../../../../src/host/services/infra/browser/browserLaunchHelpers';
 
+import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../../../../src/host/app/applicationRunRegistry';
+import {
+  getManagedBrowserProviderAdapter,
+  managedBrowserServiceKey,
+  resetManagedBrowserProviderAdapterForTests,
+} from '../../../../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter';
+import {
+  getSurfaceExecutionRuntime,
+  resetSurfaceExecutionRuntimeForTests,
+} from '../../../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
+import {
+  getUserBrowserLinkService,
+  resetUserBrowserLinkServiceForTests,
+} from '../../../../../../src/host/services/surfaceExecution/UserBrowserLinkService';
+import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../../../../src/shared/contract/surfaceExecution';
+
 const children: ChildProcess[] = [];
+let holdLaunch: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
 const playwrightClose = vi.fn(() => new Promise<void>(() => {}));
+const bundledClose = vi.fn<() => Promise<void>>();
 vi.mock('../../../../../../src/host/services/infra/browser/browserLaunchHelpers', async (original) => ({
   ...await original<object>(),
+  launchPlaywrightBundledBrowser: async () => ({
+    browser: null,
+    context: {
+      addInitScript: async () => {}, route: async () => {}, on: () => {}, close: bundledClose,
+      newPage: async () => ({
+        setViewportSize: async () => {}, url: () => 'https://example.test/', title: async () => 'Example',
+        on: () => {}, isClosed: () => false,
+      }),
+    } as unknown as BrowserContext,
+    executable: process.execPath, missingExecutable: false,
+  }),
   launchSystemChromeCdpBrowser: async (input: SystemChromeCdpLaunchInput) => {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     children.push(child);
     await once(child, 'spawn');
     input.onProcessStart(child);
     child.once('exit', (code, signal) => input.onProcessExit(child, code, signal));
+    if (holdLaunch) {
+      holdLaunch.started.resolve();
+      await holdLaunch.resume.promise;
+    }
     return {
-      browser: { close: playwrightClose } as unknown as Browser,
-      context: { addInitScript: async () => {}, route: async () => {}, close: playwrightClose } as unknown as BrowserContext,
+      browser: { close: playwrightClose, isConnected: () => true } as unknown as Browser,
+      context: {
+        addInitScript: async () => {}, route: async () => {}, close: playwrightClose,
+        newPage: async () => ({
+          setViewportSize: async () => {}, url: () => 'https://example.test/', title: async () => 'Example',
+          on: () => {}, isClosed: () => false,
+        }),
+      } as unknown as BrowserContext,
       executable: process.execPath, cdpPort: 0,
     };
   },
@@ -35,6 +75,7 @@ async function expectTerminated(child: ChildProcess): Promise<void> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const child of children.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = once(child, 'exit');
@@ -75,11 +116,15 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
     const log = vi.spyOn(console, 'error');
     expect(closeIdleManagedBrowsers('shutdown')).toEqual({
       closed: 0,
-      skipped: [{ key: '__default__', reason: 'in-use' }, { key: 'busy', reason: 'in-use' }],
+      skipped: [
+        { key: '__default__', reason: 'lease', guards: ['lease'], bindingKinds: [] },
+        { key: 'busy', reason: 'lease', guards: ['lease'], bindingKinds: [] },
+      ],
     });
     expect(personal.signalCode).toBeNull();
     expect(named.signalCode).toBeNull();
     expect(log.mock.calls.flat().join(' ')).toContain('skipped-because-in-use=2');
+    expect(log.mock.calls.flat().join(' ')).toContain('"key":"busy","reason":"lease"');
     browserPool.acquire().setLeaseInUse(false);
     browserPool.acquire('busy').setLeaseInUse(false);
     expect(closeIdleManagedBrowsers('residency-idle').closed).toBe(2);
@@ -89,11 +134,29 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
   it('also respects pool occupancy even if the service lease flag is clear', async () => {
     const named = await launch('pool-busy');
     browserPool.setInUse('pool-busy', true);
-    expect(closeIdleManagedBrowsers('shutdown').skipped).toContainEqual({ key: 'pool-busy', reason: 'in-use' });
+    const log = vi.spyOn(console, 'error');
+    expect(closeIdleManagedBrowsers('shutdown').skipped).toContainEqual({
+      key: 'pool-busy', reason: 'pool-in-use', guards: ['pool-in-use'],
+    });
+    expect(log.mock.calls.flat().join(' ')).toContain('"key":"pool-busy","reason":"pool-in-use"');
     expect(named.signalCode).toBeNull();
     browserPool.setInUse('pool-busy', false);
     expect(closeIdleManagedBrowsers('residency-idle').closed).toBe(1);
     await expectTerminated(named);
+  });
+
+  it('identifies transient browser activity in the result and log', async () => {
+    const child = await launch('preparing');
+    const log = vi.spyOn(console, 'error');
+    await withManagedBrowserActivity(browserPool.acquire('preparing'), async () => {
+      expect(closeIdleManagedBrowsers('shutdown').skipped).toContainEqual({
+        key: 'preparing', reason: 'activity', guards: ['activity'],
+      });
+      expect(log.mock.calls.flat().join(' ')).toContain('"key":"preparing","reason":"activity"');
+      expect(child.signalCode).toBeNull();
+    });
+    expect(closeIdleManagedBrowsers('residency-idle').closed).toBe(1);
+    await expectTerminated(child);
   });
 
   it('works on Windows without a sh watchdog and reports missing/dead processes on repeated calls', async () => {
@@ -111,5 +174,172 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
     } finally {
       Object.defineProperty(process, 'platform', platform);
     }
+  });
+});
+
+describe('detached shell with shared production browser bindings', () => {
+  const workspace = process.cwd();
+  const url = 'https://example.test/';
+
+  beforeEach(() => {
+    resetUserBrowserLinkServiceForTests();
+    resetManagedBrowserProviderAdapterForTests();
+    resetSurfaceExecutionRuntimeForTests();
+    resetApplicationRunRegistryForTests();
+  });
+
+  async function shareKeptBrowser(conversationId: string) {
+    const identity = { conversationId, runId: `run-${conversationId}`, agentId: 'browser-agent' };
+    const registry = getApplicationRunRegistry();
+    const adapter = getManagedBrowserProviderAdapter();
+    const runtime = getSurfaceExecutionRuntime();
+    const links = getUserBrowserLinkService();
+    registry.start({ runId: identity.runId, sessionId: conversationId, workspace });
+    const key = managedBrowserServiceKey(identity);
+    const service = browserPool.acquire(key);
+    await service.ensureSession('about:blank', { provider: 'system-chrome-cdp', mode: 'headless', profileMode: 'isolated' });
+    const child = children.at(-1)!;
+    const snapshot = {
+      snapshotId: 'example', tabId: service.getActiveTab()!.id, url,
+      title: 'Example', capturedAtMs: Date.now(), headings: [], interactiveElements: [],
+    };
+    vi.spyOn(service, 'getDomSnapshot').mockResolvedValue(snapshot);
+    vi.spyOn(service, 'getPageHTML').mockResolvedValue('<title>Example</title>');
+    vi.spyOn(service, 'exportStorageState').mockRejectedValue(new Error('no login state in fixture'));
+    const operation = await adapter.execute({
+      identity,
+      operationId: `observe-${conversationId}`,
+      action: 'get_dom_snapshot',
+      params: { action: 'get_dom_snapshot' },
+      executeProvider: async () => ({ success: true, metadata: { domSnapshot: snapshot } }),
+    });
+    expect(operation.success).toBe(true);
+    expect(adapter.markResultPageKept(identity, { url, title: 'Example' })).toEqual({ ok: true, serviceKey: key });
+    const panel = await links.adopt({ conversationId, workspace });
+    expect(adapter.getBinding({ conversationId, runId: panel.runId, agentId: SURFACE_USER_BROWSER_AGENT_ID })?.serviceKey).toBe(key);
+
+    async function endAgent() {
+      await runtime.endRun(identity);
+      registry.unregister(identity.runId);
+    }
+    return { child, key, endAgent, links, service };
+  }
+
+  it('awaits bundled Chromium closure on shell exit after releasing the panel lease', async () => {
+    vi.stubEnv('CODE_AGENT_BROWSER_PROVIDER', 'playwright-bundled');
+    const closeStarted = Promise.withResolvers<void>();
+    const finishClose = Promise.withResolvers<void>();
+    bundledClose.mockImplementation(() => {
+      closeStarted.resolve();
+      return finishClose.promise;
+    });
+
+    const service = browserPool.acquire();
+    vi.spyOn(service, 'navigate').mockResolvedValue(undefined);
+    vi.spyOn(service, 'getDomSnapshot').mockImplementation(async () => ({
+      snapshotId: 'bundled', tabId: service.getActiveTab()!.id, url,
+      title: 'Example', capturedAtMs: Date.now(), headings: [], interactiveElements: [],
+    }));
+    await getUserBrowserLinkService().open({ conversationId: 'bundled-panel', workspace, url });
+    expect(service.isLeaseInUse()).toBe(true);
+
+    const detached = closeDetachedManagedBrowsers('shell-exit-resident');
+    try {
+      expect(await Promise.race([closeStarted.promise.then(() => 'closing'), detached.then(() => 'finished')]))
+        .toBe('closing');
+      expect(service.isLeaseInUse()).toBe(false);
+
+      const residency = closeDetachedManagedBrowsers('residency-idle');
+      const completed = vi.fn();
+      void residency.then(completed);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(completed).not.toHaveBeenCalled();
+      expect(bundledClose).toHaveBeenCalledOnce();
+
+      finishClose.resolve();
+      expect((await detached).closed).toBe(1);
+      await residency;
+      expect(service.isRunning()).toBe(false);
+    } finally {
+      finishClose.resolve();
+      await detached;
+      bundledClose.mockResolvedValue(undefined);
+    }
+  });
+
+  it('holds daemon residency until panel browser startup settles after shell exit', async () => {
+    vi.stubEnv('CODE_AGENT_BROWSER_PROVIDER', 'system-chrome-cdp');
+    holdLaunch = { started: Promise.withResolvers(), resume: Promise.withResolvers() };
+    const registry = getApplicationRunRegistry();
+    const links = getUserBrowserLinkService();
+    const opening = links.open({ conversationId: 'panel-starting', workspace, url });
+    const cancelledOpening = expect(opening).rejects.toThrow();
+    await holdLaunch.started.promise;
+
+    const child = children.at(-1)!;
+    const duringIdleTransition = vi.fn(() => expect(registry.size).toBe(0));
+    registry.onIdleTransition(duringIdleTransition);
+    const detached = closeDetachedManagedBrowsers('shell-exit-resident');
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(registry.size).toBe(1);
+      expect(registry.last()?.cancellationRequested).toBe(true);
+      expect(duringIdleTransition).not.toHaveBeenCalled();
+      expect(child.signalCode).toBeNull();
+    } finally {
+      holdLaunch.resume.resolve();
+      holdLaunch = undefined;
+      await cancelledOpening;
+    }
+
+    expect((await detached).closed).toBe(1);
+    expect(duringIdleTransition).toHaveBeenCalledOnce();
+    await expectTerminated(child);
+  });
+
+  it('keeps the panel hold after the agent ends, then closes Chrome on shell exit', async () => {
+    const { child, key, endAgent, links } = await shareKeptBrowser('idle-with-panel');
+    await endAgent();
+
+    const log = vi.spyOn(console, 'error');
+    expect(closeIdleManagedBrowsers('shell-exit-resident').skipped).toContainEqual({
+      key, reason: 'pool-in-use', guards: ['pool-in-use', 'lease'], bindingKinds: ['panel'],
+    });
+    expect(log.mock.calls.flat().join(' ')).toContain('"bindingKinds":["panel"]');
+    expect(child.signalCode).toBeNull();
+
+    expect((await closeDetachedManagedBrowsers('shell-exit-resident')).closed).toBe(1);
+    await expectTerminated(child);
+    expect(links.keptState('idle-with-panel', { includeSnapshot: true })).toMatchObject({
+      state: 'closed', reopenMode: 'snapshot', snapshotHtml: '<title>Example</title>',
+    });
+  });
+
+  it('protects an agent sharing the same browser through panel cleanup, then closes Chrome on idle', async () => {
+    const { child, key, endAgent, links, service } = await shareKeptBrowser('busy-with-panel');
+    const navigation = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    vi.spyOn(service, 'navigate').mockImplementation(() => {
+      started.resolve();
+      return navigation.promise;
+    });
+    const pending = links.open({ conversationId: 'busy-with-panel', workspace, url }).catch(() => undefined);
+    await started.promise;
+    try {
+      const result = await closeDetachedManagedBrowsers('shell-exit-resident');
+      expect(result.closed).toBe(0);
+      expect(result.skipped).toContainEqual({
+        key, reason: 'pool-in-use', guards: ['pool-in-use', 'lease'], bindingKinds: ['agent'],
+      });
+      expect(child.signalCode).toBeNull();
+      expect(playwrightClose).not.toHaveBeenCalled();
+    } finally {
+      navigation.resolve();
+      await pending;
+    }
+
+    await endAgent();
+    expect((await closeDetachedManagedBrowsers('residency-idle')).closed).toBe(1);
+    await expectTerminated(child);
   });
 });

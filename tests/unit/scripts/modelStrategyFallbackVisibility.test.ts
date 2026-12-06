@@ -29,11 +29,13 @@ describe('model strategy fallback visibility acceptance', () => {
         bannerCollapsedShowsSummaryOnly: true,
         providerToastUsesStrategyMode: true,
         providerToastShowsMainTaskRecovery: true,
+        providerToastNamesCustomProviders: true,
       },
     });
     expect(result.evidence).toEqual(expect.arrayContaining([
       expect.stringContaining('FallbackBanner renders strategy label'),
       expect.stringContaining('ProviderStatusNotice uses the same strategy labels'),
+      expect.stringContaining('ProviderStatusNotice names custom providers'),
     ]));
   });
 });

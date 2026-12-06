@@ -1,3 +1,4 @@
+import os from 'os';
 import type {
   RuntimeAssetDelivery,
   RuntimeAssetHashKind,
@@ -15,6 +16,8 @@ export interface RuntimeAssetDefinition {
   version?: string;
   minShellVersion?: string;
   platforms?: string[];
+  /** 低于这个 Darwin 内核版本（os.release()）的 macOS 上程序起不来，按不支持处理 */
+  minDarwinRelease?: string;
   pinnedHashes?: Record<string, {
     hash: string;
     hashKind: RuntimeAssetHashKind;
@@ -23,6 +26,18 @@ export interface RuntimeAssetDefinition {
 
 const PLATFORM_ARCH = process.arch === 'x64' ? 'x64' : process.arch;
 export const CURRENT_RUNTIME_ASSET_PLATFORM = `${process.platform}-${PLATFORM_ARCH}`;
+
+/** 当前 macOS 是否够新，跑得起这个组件；非 macOS 或没声明下限时不拦 */
+export function meetsMinDarwinRelease(definition: Pick<RuntimeAssetDefinition, 'minDarwinRelease'>): boolean {
+  if (!definition.minDarwinRelease || process.platform !== 'darwin') return true;
+  const current = os.release().split('.').map(Number);
+  const minimum = definition.minDarwinRelease.split('.').map(Number);
+  for (let index = 0; index < minimum.length; index += 1) {
+    const diff = (current[index] ?? 0) - (minimum[index] ?? 0);
+    if (diff !== 0) return diff > 0;
+  }
+  return true;
+}
 
 const DARWIN_PLATFORMS = ['darwin-arm64', 'darwin-x64'];
 const LINUX_X64_PLATFORM = 'linux-x64';
@@ -82,6 +97,19 @@ function createRuntimeAssetDefinitions(
       delivery: 'optional',
       nodeModules: ['playwright', 'playwright-core'],
       platforms: PORTABLE_NODE_PLATFORMS,
+    },
+    {
+      // 按需下载的 whisper.cpp 转写程序（scripts/runtime-assets/build-whisper-cli.sh 编译签名）；
+      // resourceName 让「没下载」报 missing，而不是把没有的东西算成可用。
+      id: 'whisper-cli',
+      label: 'Local transcription program',
+      kind: 'tool-binary',
+      delivery: 'optional',
+      resourceName: 'whisper-cli',
+      resourceKind: 'file',
+      platforms: DARWIN_PLATFORMS,
+      // 按 macOS 13.3 编译（build-whisper-cli.sh 的 WHISPER_MIN_MACOS），13.3 对应 Darwin 22.4。
+      minDarwinRelease: '22.4',
     },
     {
       id: 'sharp-image-runtime',

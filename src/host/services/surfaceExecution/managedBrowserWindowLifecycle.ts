@@ -9,6 +9,27 @@ import { captureKeptResultSnapshot } from './keptResultSnapshot';
 
 const logger = createLogger('ManagedBrowserWindowLifecycle');
 
+const panelBindingSetups = new WeakMap<object, Set<Promise<unknown>>>();
+
+export function trackPanelBindingSetup<T>(
+  identity: { agentId?: string },
+  prepare: () => Promise<T>,
+): Promise<T> {
+  if (identity.agentId !== SURFACE_USER_BROWSER_AGENT_ID) return prepare();
+  const pending = panelBindingSetups.get(identity) ?? new Set<Promise<unknown>>();
+  const setup = Promise.resolve().then(prepare);
+  panelBindingSetups.set(identity, pending);
+  pending.add(setup);
+  return setup.finally(() => {
+    pending.delete(setup);
+    if (pending.size === 0) panelBindingSetups.delete(identity);
+  });
+}
+
+export async function waitForPanelBindingSetup(identity: object): Promise<void> {
+  await Promise.allSettled(panelBindingSetups.get(identity) ?? []);
+}
+
 /** The Surface session ends; only its physical window survives the handover. */
 export async function releaseManagedBrowserWindow(input: {
   binding: {
@@ -26,7 +47,7 @@ export async function releaseManagedBrowserWindow(input: {
 }): Promise<void> {
   const { binding, stillShared, keptRegistry } = input;
   const { browserService, serviceKey, identity } = binding;
-  const activeTab = browserService.getActiveTab();
+  let activeTab = browserService.getActiveTab();
   if (
     input.lastPageStore
     && identity.agentId !== SURFACE_USER_BROWSER_AGENT_ID
@@ -46,8 +67,13 @@ export async function releaseManagedBrowserWindow(input: {
     .some((entry) => entry?.serviceKey === serviceKey && entry.state === 'kept');
   // Record the park even if the panel currently has a user binding to this window.
   // Explicit Stop and timeout do not set parkForTakeover; only endRun does.
-  if (input.parkForTakeover && !alreadyParked && serviceKey !== input.personalServiceKey
-    && browserService.isRunning() && activeTab?.url) {
+  const parkTakeover = Boolean(input.parkForTakeover && !alreadyParked && serviceKey !== input.personalServiceKey
+    && browserService.isRunning() && activeTab?.url);
+  // Both records below keep the title for reopen and handoff wording: take it from the live page.
+  if (activeTab && (parkTakeover || (!stillShared && keptRegistry.isKeptServiceAlive(serviceKey)))) {
+    activeTab = await browserService.getLiveActiveTab() ?? activeTab;
+  }
+  if (parkTakeover && activeTab) {
     keptRegistry.register({
       conversationId: identity.conversationId,
       serviceKey,

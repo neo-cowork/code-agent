@@ -1,0 +1,63 @@
+// 后台 run 的收尾（从 TaskManager.startBackgroundTask 拆出，行为不变）：sendMessage 正常
+// 返回时按本 run 新增的消息判出终态事件；无论成败，finally 里释放这个 run 的内存状态，
+// 并撤下这个助手还没答的提问（宿主关机时的提问由 backgroundQuestionLedger 留给重启恢复）。
+import type { AgentOrchestrator } from '../agent/agentOrchestrator';
+import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
+import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
+import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
+import { abortBackgroundQuestionsForHelper } from '../tools/utils/backgroundQuestionLedger';
+import { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import type { BackgroundRunEventFilter } from './backgroundRunEventFilter';
+import type { BackgroundTaskRun } from './taskManagerTypes';
+
+/** 终态事件类型 + 载荷（不含 taskId）；只看本 run 新增的消息，继承的会话历史不算。 */
+export function resolveBackgroundRunCompletion(
+  orchestrator: AgentOrchestrator,
+  inheritedMessageIds: Set<string>,
+  workingDirectory: string | undefined,
+): { type: ReturnType<typeof resolveBackgroundRunTerminal>['type']; data: Record<string, unknown> } {
+  const messages = typeof orchestrator.getMessages === 'function'
+    ? orchestrator.getMessages().filter((message) => !inheritedMessageIds.has(message.id))
+    : [];
+  const finalMessage = [...messages]
+    .reverse()
+    .find((message) => message.role === 'assistant' && message.content?.trim());
+  const seenArtifactLocations = new Set<string>();
+  const artifacts = messages.flatMap((message) => (
+    (message.toolResults ?? []).flatMap((result) => collectToolArtifactsFromMetadata(result.metadata))
+  )).filter((artifact) => {
+    const location = artifact.path ?? artifact.url;
+    if (!isDeliverableArtifact(artifact) || !location || seenArtifactLocations.has(location)) return false;
+    seenArtifactLocations.add(location);
+    return true;
+  });
+  const terminal = resolveBackgroundRunTerminal({
+    messages,
+    finalText: finalMessage?.content,
+    artifactCount: artifacts.length,
+    workingDirectory,
+    locale: resolveSessionTaskResultLocale(),
+  });
+  return {
+    type: terminal.type,
+    data: {
+      ...terminal.data,
+      ...(terminal.type !== 'task_cancelled' && artifacts.length ? { artifacts } : {}),
+    },
+  };
+}
+
+/** 无论成败：撤下助手还没答的提问，再释放 run、事件过滤与审批归属的内存状态。 */
+export function releaseBackgroundRun(
+  taskId: string,
+  runs: Map<string, BackgroundTaskRun>,
+  outcomeEventFilter: BackgroundRunEventFilter,
+  permissionOwners: Map<string, string>,
+): void {
+  abortBackgroundQuestionsForHelper(taskId);
+  runs.delete(taskId);
+  outcomeEventFilter.clear(taskId);
+  for (const [requestId, ownerTaskId] of permissionOwners) {
+    if (ownerTaskId === taskId) permissionOwners.delete(requestId);
+  }
+}

@@ -408,12 +408,6 @@
     "reason": "N-UX-INTERNAL-TEXT-LEAK-SYSTEMIC-CORE-FU1-FIX-SIDEBAR-PROJECT-KNOWLEDGE"
   },
   {
-    "file": "src/renderer/components/features/swarm/AgentWorkRecordDialog.tsx",
-    "rule": "uuid",
-    "sample": "{agent.name || agent.id}",
-    "reason": "N-UX-INTERNAL-TEXT-LEAK-SYSTEMIC-CORE-FU1-FIX-DESIGN-WORKBENCH-SWARM"
-  },
-  {
     "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
     "rule": "uuid",
     "sample": "{a.name || a.agentId}",

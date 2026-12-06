@@ -6,9 +6,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
+import type BetterSqlite3 from 'better-sqlite3';
 import { app } from '../../platform';
 import { getUserConfigDir } from '../../config/configPaths';
+import { loadBetterSqlite3 } from '../core/database/nativeLoader';
 import { createLogger } from '../infra/logger';
+import { traceLoopSyncOp } from '../infra/loopBreadcrumbs';
 import { sanitizeLocalActivityEvent } from '../activity/localActivityPrivacyFirewall';
 import type {
   AudioSegment,
@@ -55,6 +58,32 @@ export function resolveNativeDesktopCandidateRoots(): string[] {
 }
 
 export class NativeDesktopService {
+  private sqliteFactory?: typeof BetterSqlite3 | null;
+
+  private querySqlite<T>(sqlitePath: string, sql: string, quiet = false): T[] {
+    return traceLoopSyncOp('native-desktop', 'query-sqlite', () => {
+      if (this.sqliteFactory === undefined) {
+        this.sqliteFactory = loadBetterSqlite3('', logger);
+      }
+      if (this.sqliteFactory) {
+        // Match the CLI's immediate response to a busy database.
+        const db = new this.sqliteFactory(sqlitePath, { readonly: true, fileMustExist: true, timeout: 0 });
+        try {
+          return db.prepare<[], T>(sql).all();
+        } finally {
+          db.close();
+        }
+      }
+
+      // The standalone CLI can run without the native module.
+      const output = execFileSync('sqlite3', ['-readonly', '-json', sqlitePath, sql], {
+        encoding: 'utf-8',
+        stdio: quiet ? ['ignore', 'pipe', 'pipe'] : undefined,
+      }).trim();
+      return output ? JSON.parse(output) as T[] : [];
+    });
+  }
+
   private resolveDesktopRoot(): string {
     for (const root of resolveNativeDesktopCandidateRoots()) {
       const candidate = path.join(root, 'native-desktop');
@@ -110,19 +139,8 @@ export class NativeDesktopService {
     const max = limit && limit > 0 ? limit : 200;
 
     try {
-      const output = execFileSync(
-        'sqlite3',
-        [
-          '-json',
-          sqlitePath,
-          `SELECT raw_json FROM desktop_activity_events ORDER BY captured_at_ms DESC LIMIT ${Math.max(1, Math.floor(max))};`,
-        ],
-        { encoding: 'utf-8' }
-      ).trim();
-
-      if (!output) return [];
-
-      const rows = JSON.parse(output) as Array<{ raw_json?: string }>;
+      const rows = this.querySqlite<{ raw_json?: string }>(sqlitePath,
+        `SELECT raw_json FROM desktop_activity_events ORDER BY captured_at_ms DESC LIMIT ${Math.max(1, Math.floor(max))};`);
       return rows
         .map((row) => (row.raw_json ? this.parseEventLine(row.raw_json) : null))
         .filter((event): event is DesktopActivityEvent => event !== null);
@@ -256,17 +274,8 @@ export class NativeDesktopService {
     if (!fs.existsSync(sqlitePath)) return [];
 
     try {
-      const output = execFileSync(
-        'sqlite3',
-        [
-          '-json',
-          sqlitePath,
-          `SELECT id, start_at_ms, end_at_ms, duration_ms, wav_path, transcript, speaker_id, asr_engine FROM audio_segments WHERE start_at_ms >= ${from} AND start_at_ms < ${to} AND transcript IS NOT NULL AND transcript != '' ORDER BY start_at_ms ASC LIMIT 200;`,
-        ],
-        { encoding: 'utf-8' }
-      ).trim();
-      if (!output) return [];
-      return JSON.parse(output) as AudioSegment[];
+      return this.querySqlite<AudioSegment>(sqlitePath,
+        `SELECT id, start_at_ms, end_at_ms, duration_ms, wav_path, transcript, speaker_id, asr_engine FROM audio_segments WHERE start_at_ms >= ${from} AND start_at_ms < ${to} AND transcript IS NOT NULL AND transcript != '' ORDER BY start_at_ms ASC LIMIT 200;`);
     } catch {
       return [];
     }
@@ -277,12 +286,10 @@ export class NativeDesktopService {
     const sqlitePath = this.getSqliteDbPath();
     if (!fs.existsSync(sqlitePath)) return null;
     try {
-      const output = execFileSync('sqlite3', ['-json', sqlitePath,
-        'SELECT id, title, started_at_ms, ended_at_ms FROM meetings ORDER BY started_at_ms DESC LIMIT 1;',
-        // 没录过会时还没有 meetings 表：返回 null 是预期，sqlite 的报错收进异常，不往进程 stderr 刷屏（每轮都调）
-      ], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-      if (!output) return null;
-      return (JSON.parse(output) as Array<{ id: string; title: string; started_at_ms: number; ended_at_ms: number | null }>)[0] ?? null;
+      const rows = this.querySqlite<{ id: string; title: string; started_at_ms: number; ended_at_ms: number | null }>(
+        sqlitePath, 'SELECT id, title, started_at_ms, ended_at_ms FROM meetings ORDER BY started_at_ms DESC LIMIT 1;', true,
+      );
+      return rows[0] ?? null;
     } catch {
       return null;
     }
@@ -293,11 +300,8 @@ export class NativeDesktopService {
     const sqlitePath = this.getSqliteDbPath();
     if (!fs.existsSync(sqlitePath)) return [];
     try {
-      const output = execFileSync('sqlite3', ['-json', sqlitePath,
-        `SELECT id, start_at_ms, end_at_ms, duration_ms, wav_path, transcript, speaker_id, asr_engine FROM audio_segments WHERE start_at_ms >= ${Math.trunc(from)} AND start_at_ms < ${Math.trunc(to)} AND transcript IS NOT NULL AND transcript != '' ORDER BY start_at_ms DESC LIMIT ${Math.trunc(limit)};`,
-      ], { encoding: 'utf-8' }).trim();
-      if (!output) return [];
-      return (JSON.parse(output) as AudioSegment[]).reverse();
+      return this.querySqlite<AudioSegment>(sqlitePath,
+        `SELECT id, start_at_ms, end_at_ms, duration_ms, wav_path, transcript, speaker_id, asr_engine FROM audio_segments WHERE start_at_ms >= ${Math.trunc(from)} AND start_at_ms < ${Math.trunc(to)} AND transcript IS NOT NULL AND transcript != '' ORDER BY start_at_ms DESC LIMIT ${Math.trunc(limit)};`).reverse();
     } catch {
       return [];
     }

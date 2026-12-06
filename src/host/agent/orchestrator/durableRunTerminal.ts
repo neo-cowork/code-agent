@@ -1,5 +1,6 @@
 import { getSpawnGuard } from '../spawnGuard';
 import { peekEnvBlockedNote, clearEnvBlockedNote } from '../runtime/envBlockedTurn';
+import { clearExhaustedProvidersForRun } from './modelConfigResolver';
 // ============================================================================
 // durableRunTerminal — orchestrator 一侧的 durable run 终态收口
 //
@@ -11,10 +12,11 @@ import { peekEnvBlockedNote, clearEnvBlockedNote } from '../runtime/envBlockedTu
 // ============================================================================
 
 import type { RunRegistry } from '../../runtime/runRegistry';
-import type { RunHandle } from '../../runtime/runContext';
+import { hasBackgroundStop, type RunHandle } from '../../runtime/runContext';
 import { isNativeRecoveryDescriptor } from '../../runtime/nativeRecoveryHost';
 import { clearQuotaWaitNote, peekQuotaWaitDueAt } from '../runtime/contextAssembly/quotaWaitTurn';
 import { clearParkedCallApprovals } from '../../permissions/parkedCallApproval';
+import { clearHelperBlockerParks } from '../runtime/helperEnvBlock';
 import { createLogger } from '../../services/infra/logger';
 import type { AgentEvent } from '../../../shared/contract';
 import { isTerminalAgentError } from '../../../shared/utils/agentErrorClassification';
@@ -37,6 +39,7 @@ export interface DurableRunTerminalInput {
 
 async function finalizeDurableRun(input: DurableRunTerminalInput): Promise<void> {
   const { registry, runId, handle, sessionId, completed, cancelled, registration, parentRunId } = input;
+  clearExhaustedProvidersForRun(runId);
   const isAuxiliary = registration === 'auxiliary';
   const status = cancelled ? 'cancelled' : completed ? 'completed' : 'failed';
   const reason = status === 'completed'
@@ -66,6 +69,7 @@ async function finalizeDurableRun(input: DurableRunTerminalInput): Promise<void>
 function canParkResumableUserStop(input: DurableRunTerminalInput): boolean {
   if (input.registration === 'auxiliary' || input.parentRunId) return false;
   return Boolean(input.cancelled)
+    && !hasBackgroundStop(input.handle)
     && isNativeRecoveryDescriptor(input.registry.getDurableCheckpointState(input.runId));
 }
 
@@ -101,16 +105,21 @@ export async function finalizeOrParkDurableRun(
       clearEnvBlockedNote(input.runId);
       clearQuotaWaitNote(input.runId);
       clearParkedCallApprovals(input.runId);
+      clearHelperBlockerParks(input.runId);
       logger.error('Failed to park durable run on user stop; falling back to terminal cancelled', error);
       await terminal(input);
       return;
     }
-    // 编排器 finally 会再 unregister 一次，对它是 no-op。网页路由停靠后要靠这一次卸 handle。
-    input.registry.unregister(input.runId, input.handle);
-    return;
+    // Stop can arrive while the checkpoint write is awaiting the durable fence.
+    if (!input.cancelled || !hasBackgroundStop(input.handle)) {
+      // 编排器 finally 会再 unregister 一次，对它是 no-op。网页路由停靠后要靠这一次卸 handle。
+      input.registry.unregister(input.runId, input.handle);
+      return;
+    }
   }
   clearEnvBlockedNote(input.runId);
   clearParkedCallApprovals(input.runId);
+  clearHelperBlockerParks(input.runId);
   if (dueAt !== undefined) clearQuotaWaitNote(input.runId);
   await terminal(input);
 }

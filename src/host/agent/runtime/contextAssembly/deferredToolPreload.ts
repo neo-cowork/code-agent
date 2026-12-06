@@ -7,6 +7,7 @@ import { createLogger } from '../../../services/infra/logger';
 import { CONNECTOR_TOOL_NAMES } from '../../../../shared/contract/workbenchTools';
 import { needsArtifactTaskBrief } from '../../../prompts/builder';
 import { getNativeConnectorToolNamesForIntent } from '../../../connectors/nativeConnectorIntent';
+import { isSkillDraftChatIntent } from '../../../app/skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
 
@@ -126,6 +127,7 @@ export function getDeferredToolsToPreloadForTurn(
   }
 
   if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
+  if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
 
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {
     for (const toolName of CONNECTOR_TOOL_NAMES[connectorId] ?? []) {

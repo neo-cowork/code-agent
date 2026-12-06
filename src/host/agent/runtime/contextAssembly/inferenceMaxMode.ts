@@ -4,6 +4,8 @@
 // runEngineInference 经参数注入（同 visionPreflight 范式），避免与 inference.ts
 // 循环依赖、不扩它的导出面。
 // ============================================================================
+import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type { ToolDefinition } from '../../../../shared/contract';
 import type { ModelMessage, ModelResponse } from '../../../agent/loopTypes';
 import type { StreamCallback, InferenceOptions, ModelResponse as RouterModelResponse } from '../../../model/types';
@@ -49,7 +51,7 @@ export async function runMaxModeInference(
   const judgeOptions = cacheOptionsForMaxModeCall(silentOptions, 'judge');
   const signal = ctx.runtime.control.abortController?.signal;
   const candidates = ctx.runtime.maxModeCandidates;
-  ctx.taskProgress.emitTaskProgress('thinking', `Max Mode：${candidates} 个候选并行起草中...`);
+  ctx.taskProgress.emitTaskProgress('thinking', getHostTurnProgress(getHostUiLocale()).maxModeDrafting(candidates));
 
   // overhead 逐条折账在 maxMode.ts 的 recordMaxModeOverheadUsage（Codex R1-M2 按
   // 实际路由模型分账；r2 起响应实报档位随条目透传，缺席 = standard 计价）——

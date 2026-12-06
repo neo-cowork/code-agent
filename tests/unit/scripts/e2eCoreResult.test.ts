@@ -62,8 +62,8 @@ describe('e2e-core result.json', () => {
 });
 
 describe('e2e-core runner config', () => {
-  it('runs exactly the eleven chosen web flows, every map step sentence comes from the feature-map card', () => {
-    expect(CORE_FLOW_IDS).toEqual(['F05', 'F06', 'F07', 'F08', 'F09', 'F10', 'F14', 'F15', 'F16', 'F17', 'F18']);
+  it('runs exactly the thirteen chosen web flows, every map step sentence comes from the feature-map card', () => {
+    expect(CORE_FLOW_IDS).toEqual(['F05', 'F06', 'F07', 'F08', 'F09', 'F10', 'F11', 'F12', 'F14', 'F15', 'F16', 'F17', 'F18']);
     expect(CORE_FLOWS.map((f) => f.id)).toEqual(CORE_FLOW_IDS);
     const map = fs.readFileSync(path.resolve(__dirname, '../../../docs/e2e/feature-map.md'), 'utf8');
     for (const flow of CORE_FLOWS) {
@@ -90,8 +90,8 @@ describe('e2e-core runner config', () => {
     for (const id of all) expect(ids, `${id} not in map index`).toContain(id);
   });
 
-  it('lists the seven shell flows each with a one-line reason', () => {
-    expect(SHELL_WEB_FLOWS.map((f) => f.id)).toEqual(['F01', 'F02', 'F03', 'F04', 'F11', 'F12', 'F13']);
+  it('lists the five shell flows each with a one-line reason', () => {
+    expect(SHELL_WEB_FLOWS.map((f) => f.id)).toEqual(['F01', 'F02', 'F03', 'F04', 'F13']);
     for (const flow of SHELL_WEB_FLOWS) {
       expect(flow.reason.trim().length, `${flow.id} needs a non-empty reason`).toBeGreaterThan(4);
     }
@@ -141,7 +141,7 @@ describe('e2e-core slot attach (calendar flows)', () => {
     }
     // 挂靠模式不改变归属：F01-F04 仍是 shell 流程，也不进夜间跑批的 CORE_FLOW_IDS
     expect(SHELL_WEB_FLOWS.filter((f) => ['F01', 'F02', 'F03', 'F04'].includes(f.id)).map((f) => f.id)).toEqual(['F01', 'F02', 'F03', 'F04']);
-    expect(CORE_FLOW_IDS).toEqual(['F05', 'F06', 'F07', 'F08', 'F09', 'F10', 'F14', 'F15', 'F16', 'F17', 'F18']);
+    expect(CORE_FLOW_IDS).toEqual(['F05', 'F06', 'F07', 'F08', 'F09', 'F10', 'F11', 'F12', 'F14', 'F15', 'F16', 'F17', 'F18']);
   });
 
   // ── step 0 探针 × 假槽（fixture 服务）─────────────────────────────────────

@@ -80,11 +80,12 @@ export interface DecisionCardProps {
   /** 选项改为点即裁决按钮，不再先选单选项再二次确认。 */
   directActions?: boolean;
   showActionDescriptions?: boolean;
-  onDirectAction?: (id: string) => void;
+  onDirectAction?: (id: string, event?: React.MouseEvent<HTMLButtonElement>) => void;
   /** 直裁决模式下的蓝色主按钮；危险卡传 deny。 */
   primaryActionId?: string;
   /** 直裁决模式下的红色描边按钮；危险卡传 once。 */
   dangerActionId?: string;
+  statusMessage?: string;
   /** 外层容器 className 覆盖（内联在消息流里的卡去掉 px-4 定位） */
   className?: string;
   testId?: string;
@@ -147,6 +148,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   onDirectAction,
   primaryActionId,
   dangerActionId,
+  statusMessage,
   className = 'w-full px-4 animate-slideUp',
   testId = 'decision-card',
 }) => {
@@ -252,7 +254,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         } ${primary && dangerActionId ? 'ml-auto' : ''}`}
         disabled={option.disabled || submitting}
         loading={submitting && primary}
-        onClick={() => onDirectAction?.(option.id)}
+        onClick={(event) => onDirectAction?.(option.id, event)}
       >
         <span className={showActionDescriptions ? 'flex max-w-56 flex-col items-start gap-0.5' : 'inline-flex items-center gap-1.5'}>
           <span className="inline-flex items-center gap-1.5">
@@ -319,6 +321,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
               {headerLineContent}
               <p className="truncate text-xs text-zinc-200">{question}</p>
             </div>
+            {headerEnd ? <span className="shrink-0">{headerEnd}</span> : null}
             {directActions && actionButtons}
             {onViewModeChange && (
               <Button
@@ -414,6 +417,9 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           </>
         )}
       </div>
+      {statusMessage && (
+        <p role="status" className="mx-auto mt-1 max-w-3xl px-4 text-xs text-zinc-300">{statusMessage}</p>
+      )}
     </div>
   );
 };

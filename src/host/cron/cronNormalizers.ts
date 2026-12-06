@@ -22,8 +22,9 @@ import { declaresCronUrgencyQuiet, parseUrgencyHeader } from '../../shared/cronU
 import { isCronPermissionDeniedMarker, isUserOnlyCronDenial } from '../../shared/cronPermissionDenied';
 import type { CronPermissionDeniedMarker, CronUrgency } from '../../shared/contract/sessionAutomation';
 
+import { readCronMemoryOutcome } from './cronMemoryOutcome';
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
-import type { UnattendedApprovalDenial } from '../agent/unattendedApprovalTerminal';
+import type { DeniedApprovalReplayResult, UnattendedApprovalDenial } from '../../shared/contract/cron';
 
 export interface CronAgentActionResult {
   agentType: string;
@@ -37,6 +38,8 @@ export interface CronAgentActionResult {
   urgencyRaw?: string;
   /** 无人值守审批 30 分钟无人批准而降级拒绝的步骤（run 仍 completed），保留原因码供执行记录追溯。 */
   unattendedApprovalDenials?: UnattendedApprovalDenial[];
+  /** 用户批准并单独重跑超时拒绝步骤后补回的结果。 */
+  deniedApprovalReplays?: DeniedApprovalReplayResult[];
   /**
    * notifyWhen 判据未满足的安静成功轮（N-CRON-RESTATE-HUMAN-WHEN）：跳过完成
    * 系统通知与通道推送。与 skipped 不同——执行仍 completed、仍进历史与待过目
@@ -60,6 +63,11 @@ export interface CronAgentActionResult {
    * 只在「被拒 ≥1 且无非只读成功结果且 digest 无产物」的最小判据下打上。
    */
   permissionDenied?: CronPermissionDeniedMarker;
+  memorySaved?: true;
+  declinedMemorySave?: CronPermissionDeniedMarker;
+  readFinding?: string;
+  /** Mac Mail could not be refreshed before a list this run read (cronMailSyncGate): summary warned, must_today capped. */
+  mailSyncFailed?: true;
 }
 
 /** 执行结果是否带「notifyWhen 未满足」的安静标记（通知门用，见 cronFailurePolicy）。 */
@@ -135,7 +143,12 @@ export function buildCronAgentActionResult(
   const parsedDigest = parseCronRunDigest(finalAssistantText);
   const digest = artifactContext ? filterReadOnlyCronArtifacts(parsedDigest, artifactContext) : parsedDigest;
   const { urgency, raw: urgencyRaw } = parseUrgencyHeader(digest.fullSummary ?? digest.summary ?? finalAssistantText);
-  const userDeclined = isUserOnlyCronDenial(permissionDenied);
+  const memoryOutcome = artifactContext
+    ? readCronMemoryOutcome(digest, artifactContext.messages, permissionDenied)
+    : undefined;
+  const { notDone: _ignoredNotDone, ...completedDigest } = digest;
+  const incompleteDenial = memoryOutcome?.declinedMemorySave ? undefined : permissionDenied;
+  const userDeclined = isUserOnlyCronDenial(incompleteDenial);
   const alertReason = !notifyQuietRound && action.notifyWhen?.trim()
     ? extractCronAlertText(finalAssistantText)
     : '';
@@ -144,13 +157,14 @@ export function buildCronAgentActionResult(
     prompt: action.prompt,
     result,
     sessionId,
-    digest,
+    digest: memoryOutcome?.declinedMemorySave ? completedDigest : digest,
     urgency: userDeclined ? 'fyi' : urgency,
     ...(urgencyRaw ? { urgencyRaw } : {}),
     ...(quietWatchRound ? { skipped: true, reason: 'no_new_event' } : {}),
     ...(notifyQuietRound ? { notifySuppressed: true } : {}),
     ...(alertReason ? { alertReason } : {}),
-    ...(permissionDenied ? { permissionDenied } : {}),
+    ...(incompleteDenial ? { permissionDenied: incompleteDenial } : {}),
+    ...memoryOutcome,
   };
 }
 
@@ -354,7 +368,7 @@ export function normalizeSchedule(value: unknown): CronScheduleConfig | null {
         // connector 源（N-TRIGGER-CONNECTOR-MAIL）：目前只有 mail；mailbox 缺省由
         // 轮询器按 DEFAULT_MAILBOX 兜底，这里只收显式非空值。
         if (
-          value.connector !== 'mail'
+          (value.connector !== 'mail' && value.connector !== 'mailbox')
           || value.eventName !== 'message'
           || typeof value.accountId !== 'string'
           || !value.accountId.trim()
@@ -365,7 +379,7 @@ export function normalizeSchedule(value: unknown): CronScheduleConfig | null {
         return {
           type: 'event',
           source: 'connector',
-          connector: 'mail',
+          connector: value.connector,
           accountId: value.accountId,
           ...(mailbox ? { mailbox } : {}),
           eventName: 'message',
@@ -698,7 +712,7 @@ export function parseCronExecutionTrigger(raw: unknown): CronExecutionTrigger | 
   return {
     kind: value.kind,
     ...(source === 'channel' || source === 'connector' || source === 'webhook' ? { source } : {}),
-    ...(source === 'connector' && connector === 'mail' ? { connector: 'mail' } : {}),
+    ...(source === 'connector' && (connector === 'mail' || connector === 'mailbox') ? { connector } : {}),
     ...(accountId ? { accountId } : {}),
     ...(eventCount !== undefined ? { eventCount } : {}),
     ...(droppedCount !== undefined ? { droppedCount } : {}),

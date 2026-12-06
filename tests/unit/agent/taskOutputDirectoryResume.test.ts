@@ -13,6 +13,7 @@ const probe = vi.hoisted(() => ({
   sessionId: '',
   result: undefined as undefined | { success?: boolean; error?: string; output?: string; metadata?: unknown },
   infos: [] as Array<{ message: string; meta: unknown }>,
+  warns: [] as Array<{ message: string; meta: unknown }>,
   execute: undefined as undefined | ((command: string, sessionId: string) => Promise<never>),
 }));
 
@@ -54,7 +55,9 @@ vi.mock('../../../src/host/agent/metricsCollector', () => ({ composeTelemetryAda
 vi.mock('../../../src/host/services/infra/logger', () => {
   const log = {
     info: (message: string, meta?: unknown) => { probe.infos.push({ message, meta }); },
-    debug: vi.fn(), warn: vi.fn(), error: vi.fn(),
+    debug: vi.fn(),
+    warn: (message: string, meta?: unknown) => { probe.warns.push({ message, meta }); },
+    error: vi.fn(),
   };
   return { createLogger: vi.fn(() => log), logger: log, LogLevel: { DEBUG: 0, INFO: 1, WARN: 2, ERROR: 3 } };
 });
@@ -104,6 +107,7 @@ suite('named output directory survives resume / restart (real AgentLoop.run + re
   beforeEach(() => {
     sessionId = `resume-session-${++n}`;
     probe.infos.length = 0;
+    probe.warns.length = 0;
     probe.result = undefined;
     resetPermissionModeManager();
     getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
@@ -149,6 +153,32 @@ suite('named output directory survives resume / restart (real AgentLoop.run + re
     expect(result?.success, JSON.stringify(result)).toBe(true);
     expect(probe.infos.some((e) => e.message === APPLIED)).toBe(true);
     expect(fs.readFileSync(deck, 'utf8')).toBe('v2-meta-run');
+  });
+
+  it('a delegated run after a refused visible turn gets no output-directory grant', async () => {
+    const deck = path.join(outDir, `delegated-refused-${n}.pptx`);
+    const dirB = path.join(outDir, `refused-b-${n}`);
+    fs.mkdirSync(dirB, { recursive: true });
+    await runTurn(`输出目录：${outDir}`, `printf 'v1' > ${q(deck)}`);
+    expect(fs.readFileSync(deck, 'utf8')).toBe('v1');
+    const visibleScratch = path.join(workspace, `visible-refused-${n}.txt`);
+    const visible = await runTurn(`输出目录：${dirB}\n不要覆盖旧文件`, `printf 'visible-ok' > ${q(visibleScratch)}`);
+    expect(visible?.success, JSON.stringify(visible)).toBe(true);
+
+    probe.infos.length = 0;
+    probe.warns.length = 0;
+    const result = await runTurn(
+      '<drafted_task_plan>再写一份英文版</drafted_task_plan>',
+      `printf 'delegated-after-refusal' > ${q(deck)}`,
+      { delegationOrigin: { delegationId: `delegation-${n}`, actionFingerprint: `fingerprint-${n}` } },
+    );
+    expect(result?.success).not.toBe(true);
+    expect(probe.warns.some((e) => e.message === 'Task output directory restore skipped for derived run after refused directive'
+      && (e.meta as { sessionId?: string; reason?: string } | undefined)?.sessionId === sessionId
+      && (e.meta as { sessionId?: string; reason?: string } | undefined)?.reason === 'negation_or_fence')).toBe(true);
+    expect(probe.infos.some((e) => e.message === 'Task output directory restored for session')).toBe(false);
+    expect(probe.infos.some((e) => e.message === APPLIED)).toBe(false);
+    expect(fs.readFileSync(deck, 'utf8')).toBe('v1');
   });
 
   it('FB-2337 shape: a resumed overwrite that echoes $? / $# / $$ keeps the output root', async () => {

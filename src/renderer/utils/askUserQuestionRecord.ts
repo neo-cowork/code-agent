@@ -66,6 +66,17 @@ function parseAnswers(output: string, headers: string[]): Map<string, string> {
 }
 
 export function buildAskUserQuestionRecord(toolCall: ToolCall): AskUserQuestionRecord | null {
+  const costAnswer = toolCall.result?.metadata?.generationCostAnswer;
+  if ((toolCall.name === 'ProposeVideoOps' || toolCall.name === 'ProposeSlidesOps')
+    && costAnswer && typeof costAnswer === 'object'
+    && 'header' in costAnswer && typeof costAnswer.header === 'string'
+    && 'question' in costAnswer && typeof costAnswer.question === 'string'
+    && 'answer' in costAnswer && typeof costAnswer.answer === 'string') {
+    return {
+      kind: 'answered',
+      items: [{ header: costAnswer.header, question: costAnswer.question, answer: costAnswer.answer }],
+    };
+  }
   if (!ASK_USER_QUESTION_TOOL_NAMES.some((name) => name === toolCall.name)) return null;
   const questions = readQuestions(toolCall);
   if (!questions) return null;

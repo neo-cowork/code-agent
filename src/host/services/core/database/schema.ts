@@ -7,6 +7,8 @@ import { applyToolGrantsSchema } from './schemaToolGrants';
 import { applySessionDelegationsSchema } from './schemaSessionDelegations';
 import { applyCloudRunLedgerSchema } from './schemaCloudRunLedger';
 import { applyCloudCronSchedulesSchema } from './schemaCloudCronSchedules';
+import { applyMailboxFollowUpsSchema } from './schemaMailboxFollowUps';
+import { applyMailboxFollowUpMigrations } from './migrations';
 import { applyCronEventDecisionsSchema } from './schemaCronEventDecisions';
 import { safeAlter, type Logger } from './schemaHelpers';
 import { applyTranscriptFtsSchema } from '../../../../shared/transcriptFts.sql';
@@ -749,8 +751,19 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   safeAlter(db, 'ALTER TABLE cron_executions ADD COLUMN flat_fee INTEGER CHECK (flat_fee IS NULL OR flat_fee IN (0, 1))', logger);
   // N-FIX-CRON-RESULT-PUSH-SILENT-SKIP：结果推送去向（枚举码；NULL = 未配置推送目标）。
   safeAlter(db, 'ALTER TABLE cron_executions ADD COLUMN push_note TEXT', logger);
+  // Keep receipt associations across full-row replacements of cron_executions.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cron_cloud_manual_runs (
+      job_id TEXT NOT NULL REFERENCES cron_jobs(id) ON DELETE CASCADE,
+      run_id TEXT NOT NULL,
+      execution_id TEXT NOT NULL,
+      PRIMARY KEY (job_id, run_id)
+    )
+  `);
   // N-TRIGGER-OBSERVE-MODE：事件自动化执行档（带一次性迁移戳）+ 逐事件决策台账。
   applyCronEventDecisionsSchema(db, logger);
+  applyMailboxFollowUpsSchema(db);
+  applyMailboxFollowUpMigrations(db, logger);
 
   // Session Automations 表：把 cron / heartbeat / loop / role wake 按 source session 串回原会话
   db.exec(`

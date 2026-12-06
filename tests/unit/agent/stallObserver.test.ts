@@ -57,17 +57,32 @@ describe('StallObserver', () => {
     watch.stop();
   });
 
-  it('resets the clock when something visible happens', () => {
+  it('resets the clock when something visible happens; the model phase hints at MODEL_HINT_MS (90s)', () => {
     vi.useFakeTimers();
     const watch = quietWatch('Read');
     watch.at(0);
-    watch.at(80_000, { progressKey: 'tool:1', phase: 'model', detail: '等模型回响' });
-    watch.at(200_000);
+    watch.at(80_000, { progressKey: 'tool:1', phase: 'model', detail: 'model_waiting' });
+    // 169s since start, 89s since the tool result: past both thresholds without the reset.
+    watch.at(169_000);
     expect(watch.emit).not.toHaveBeenCalled();
-    watch.at(201_000);
+    watch.at(170_000);
     expect(watch.emit).toHaveBeenCalledWith({
-      level: 'hint', phase: 'model', detail: '等模型回响',
+      level: 'hint', phase: 'model', detail: 'model_waiting',
     });
+    watch.stop();
+  });
+
+  it('keeps the hint level but switches to the current wording when the model starts thinking', () => {
+    vi.useFakeTimers();
+    const watch = quietWatch('Read');
+    watch.at(0, { phase: 'model', detail: 'model_waiting' });
+    watch.at(90_000);
+    expect(watch.emit).toHaveBeenLastCalledWith({ level: 'hint', phase: 'model', detail: 'model_waiting' });
+    watch.at(95_000, { detail: 'model_thinking' });
+    expect(watch.emit).toHaveBeenLastCalledWith({ level: 'hint', phase: 'model', detail: 'model_thinking' });
+    watch.at(100_000);
+    expect(watch.emit).toHaveBeenCalledTimes(2);
+    expect(watch.clear).toHaveBeenCalledTimes(1); // only the boot progress, thinking never clears
     watch.stop();
   });
 

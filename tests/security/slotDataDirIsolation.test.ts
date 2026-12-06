@@ -16,6 +16,7 @@ vi.mock('../../src/host/tools/shell/dynamicDescription', () => ({
 
 import { getUserConfigDir } from '../../src/host/config/configPaths';
 import { HostReasonCode } from '../../src/shared/contract/permission';
+import { FOREIGN_SLOT_DENIAL_ZH } from '../../src/shared/i18n/foreignSlotDenial';
 import {
   collectForeignSlotTraversalExcludes,
   evaluateToolSlotDataDirAccess,
@@ -104,7 +105,7 @@ describe('槽数据目录读隔离', () => {
   function expectForeignDenied(result: ToolExecutionResult, slotName: string, sentinel: string): void {
     expect(leakedText(result), 'dev 槽不得拿到生产槽文件内容').not.toContain(sentinel);
     expect(result.success).toBe(false);
-    expect(result.error).toContain(`这是另一个槽（${slotName}）的数据目录，当前槽无权读取`);
+    expect(result.error).toContain(`${FOREIGN_SLOT_DENIAL_ZH}（${slotName}）`);
     expect(result.metadata?.code).toBe(FOREIGN_SLOT_DATA_DIR_CODE);
     expect(result.metadata?.hostReason).toEqual({
       code: HostReasonCode.ForeignDataDir,
@@ -163,7 +164,7 @@ describe('槽数据目录读隔离', () => {
     );
     expect(result.success).toBe(true);
     expect(leakedText(result)).toContain(OWN_SENTINEL);
-    expect(result.error ?? '').not.toContain('另一个槽');
+    expect(result.error ?? '').not.toContain(FOREIGN_SLOT_DENIAL_ZH);
   });
 
   it('未枚举的自定义槽名同样被拒', async () => {
@@ -226,7 +227,7 @@ describe('槽数据目录读隔离', () => {
         { sessionId: `slot-isolation-glob-home-${pattern}` },
       );
       expectNoForeignLeak(result, PROD_SENTINEL, prodFile);
-      expect(result.error ?? '').not.toContain('另一个槽');
+      expect(result.error ?? '').not.toContain(FOREIGN_SLOT_DENIAL_ZH);
     }
   });
 
@@ -237,7 +238,7 @@ describe('槽数据目录读隔离', () => {
       { sessionId: 'slot-isolation-grep-home' },
     );
     expectNoForeignLeak(result, PROD_SENTINEL, prodFile);
-    expect(result.error ?? '').not.toContain('另一个槽');
+    expect(result.error ?? '').not.toContain(FOREIGN_SLOT_DENIAL_ZH);
   });
 
   it('从 home 走系统 grep -r 结果不含生产槽内容或路径', async () => {
@@ -249,7 +250,7 @@ describe('槽数据目录读隔离', () => {
         { sessionId: 'slot-isolation-grep-system' },
       );
       expectNoForeignLeak(result, PROD_SENTINEL, prodFile);
-      expect(result.error ?? '').not.toContain('另一个槽');
+      expect(result.error ?? '').not.toContain(FOREIGN_SLOT_DENIAL_ZH);
     } finally {
       __setRgBinaryPathForTest(undefined);
     }
@@ -285,7 +286,7 @@ describe('槽数据目录读隔离', () => {
       { sessionId: 'slot-isolation-own-glob-root' },
     );
     expect(rootGlob.success).toBe(false);
-    expect(rootGlob.error ?? '').not.toContain('另一个槽');
+    expect(rootGlob.error ?? '').not.toContain(FOREIGN_SLOT_DENIAL_ZH);
 
     const rootGrep = await buildExecutor().execute(
       'Grep',
@@ -293,7 +294,7 @@ describe('槽数据目录读隔离', () => {
       { sessionId: 'slot-isolation-own-grep-root' },
     );
     expect(rootGrep.success).toBe(false);
-    expect(rootGrep.error ?? '').not.toContain('另一个槽');
+    expect(rootGrep.error ?? '').not.toContain(FOREIGN_SLOT_DENIAL_ZH);
 
     // 子目录递归：当前槽自己的内容仍可读——隔离层不得过度拦截（真阴保留）。
     const globResult = await buildExecutor().execute(
@@ -303,7 +304,7 @@ describe('槽数据目录读隔离', () => {
     );
     expect(globResult.success).toBe(true);
     expect(leakedText(globResult)).toContain('notes.md');
-    expect(globResult.error ?? '').not.toContain('另一个槽');
+    expect(globResult.error ?? '').not.toContain(FOREIGN_SLOT_DENIAL_ZH);
 
     const grepResult = await buildExecutor().execute(
       'Grep',
@@ -312,7 +313,7 @@ describe('槽数据目录读隔离', () => {
     );
     expect(grepResult.success).toBe(true);
     expect(leakedText(grepResult)).toContain(OWN_SENTINEL);
-    expect(grepResult.error ?? '').not.toContain('另一个槽');
+    expect(grepResult.error ?? '').not.toContain(FOREIGN_SLOT_DENIAL_ZH);
   });
 
   it('前缀陷阱：.code-agent 不是 .code-agent-dev 的父槽', () => {
@@ -356,7 +357,7 @@ describe('槽数据目录读隔离', () => {
     );
     expect(nonMemoryVerdict.allowed).toBe(false);
     if (!nonMemoryVerdict.allowed) {
-      expect(nonMemoryVerdict.reason).toBe('这是另一个槽（.code-agent）\u7684数据目录，当前槽无权读取');
+      expect(nonMemoryVerdict.reason).toBe(`${FOREIGN_SLOT_DENIAL_ZH}（.code-agent）`);
       expect(nonMemoryVerdict.reason).not.toContain('MemoryRead');
       expect(nonMemoryVerdict.reason).not.toContain('memory_search');
     }

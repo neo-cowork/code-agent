@@ -5,6 +5,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
 import ipcService from '../../../services/ipcService';
 import { Button } from '../../primitives/Button';
+import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
 import { awaitingApprovalLabel } from './awaitingApprovalLabel';
 
 interface CronJobApprovalHintProps {
@@ -24,12 +25,12 @@ export const CronJobApprovalHint: React.FC<CronJobApprovalHintProps> = ({ run, o
     resolving.current = true;
     setBusy(true);
     try {
-      const result = (await ipcService.invoke(
+      // 重启后由台账接手执行了的（resumed=executed 等）是送达，不报「已失效」：与收件箱同一判据。
+      const delivery = classifyPermissionDelivery(await ipcService.invoke(
         IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, run.requestId, response, run.sessionId,
-      )) as { outcome?: string; orphaned?: boolean } | undefined;
-      if (result && (result.orphaned === true || (result.outcome && result.outcome !== 'delivered'))) {
-        toast.info(cc.parkedResolveStale);
-      }
+      ));
+      if (delivery === 'stale') toast.info(cc.parkedResolveStale);
+      if (delivery === 'retryable') toast.error(cc.parkedResolveFailed);
     } catch {
       toast.error(cc.parkedResolveFailed);
     } finally {
@@ -48,7 +49,7 @@ export const CronJobApprovalHint: React.FC<CronJobApprovalHintProps> = ({ run, o
       data-testid="cron-detail-awaiting-approval-hint"
     >
       <span className="text-xs text-zinc-400">
-        {awaitingApprovalLabel(cc, run) ?? cc.awaitingApprovalHint}
+        {awaitingApprovalLabel(cc, run, t) ?? cc.awaitingApprovalHint}
       </span>
       <Button type="button" variant="primary" size="sm" disabled={busy}
         onClick={() => { void resolve('allow'); }} data-testid="cron-detail-parked-approve">

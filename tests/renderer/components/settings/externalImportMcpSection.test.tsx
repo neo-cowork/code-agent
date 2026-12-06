@@ -168,6 +168,20 @@ describe('ExternalImportMcpResults', () => {
     expect(invokeDomain).not.toHaveBeenCalled();
   });
 
+  it('explains how to finish connecting when a remote service opens a browser sign-in', async () => {
+    let finish!: (result: unknown) => void;
+    invokeDomain.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(<ExternalImportMcpResults copy={copy} sourceNames={sourceNames} result={applyFixture()} />);
+
+    fireEvent.click(screen.getAllByRole('switch')[1]);
+    fireEvent.click(screen.getByText('确认启用'));
+    const waitingCopy = zh.settings.mcp.management.enableRemoteWaiting;
+    expect(screen.getByText(waitingCopy)).toBeTruthy();
+    finish({ status: 'authorization_not_completed' });
+    expect(await screen.findByText(zh.settings.mcp.management.enableSignInIncomplete)).toBeTruthy();
+    expect(screen.queryByText(waitingCopy)).toBeNull();
+  });
+
   it('远程项确认对话框给「连接地址」引导文案', () => {
     render(<ExternalImportMcpResults copy={copy} sourceNames={sourceNames} result={applyFixture()} />);
 

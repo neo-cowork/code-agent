@@ -17,11 +17,12 @@ import { DEFERRED_TOOL_LOADING } from '../../../../../src/shared/constants/tools
 
 const searchToolsMock = vi.fn();
 const discoverLazyServersForSearchMock = vi.fn();
+const rollbackInsertedMock = vi.fn();
 
 vi.mock('../../../../../src/host/services/toolSearch/toolSearchService', () => ({
   getToolSearchService: () => ({
     searchTools: searchToolsMock,
-    rollbackInserted: vi.fn(),
+    rollbackInserted: rollbackInsertedMock,
     getLoadedDeferredTools: () => [],
   }),
   setProtocolToolNameChecker: vi.fn(),
@@ -78,6 +79,7 @@ async function run(
 
 beforeEach(() => {
   searchToolsMock.mockReset();
+  rollbackInsertedMock.mockReset();
   discoverLazyServersForSearchMock.mockReset();
   discoverLazyServersForSearchMock.mockResolvedValue([]);
   markDistilledSkillTurnSignalMock.mockReset();
@@ -491,6 +493,80 @@ describe('toolSearchModule (native)', () => {
         expect(result.output).toContain('mcp__mock__tool_000');
         expect(result.output).toContain('mcp__mock__tool_004');
       }
+    });
+  });
+
+  // 通道访客轮（realrun140：访客搜到 brave 搜索、连挨三次拒绝）：白名单外的工具不搜出来，
+  // 这次搜索顺手载入的也退回。非访客轮带同一份白名单时原样返回——指挥台前台交接靠搜到名单外的工具。
+  describe('channel guest turns', () => {
+    const GUEST_ALLOWED = ['Read', 'ReadDocument', 'calendar', 'ToolSearch'];
+    const GUEST = { senderId: '7654321', trustVia: 'allowlist' as const };
+    const BRAVE = 'mcp__brave-search__brave_web_search';
+    function webHits(withAllowedHit = true) {
+      return {
+        tools: [
+          { name: BRAVE, description: 'Brave web search', tags: ['mcp'], source: 'mcp', mcpServer: 'brave-search', loadable: true },
+          { name: 'WebSearch', description: 'Search the web', tags: ['network'], source: 'builtin', loadable: true },
+          ...(withAllowedHit ? [{ name: 'readdocument', description: 'Read a document', tags: ['file'], source: 'builtin', loadable: true }] : []),
+        ],
+        loadedTools: [BRAVE],
+        insertedLoads: [{ name: BRAVE, token: 7 }],
+        totalCount: withAllowedHit ? 3 : 2,
+        hasMore: false,
+      };
+    }
+    type Meta = { results: Array<{ name: string }>; loadedTools: string[]; totalCount: number };
+
+    it('an empty guest list stops ToolSearch before discovery or loading', async () => {
+      const result = await run({ query: 'mail' }, makeCtx({ allowedToolNames: [], channelGuest: GUEST }));
+
+      expect(result).toEqual({ ok: false, error: 'Tool search is unavailable to guests.', code: 'PERMISSION_DENIED' });
+      expect(discoverLazyServersForSearchMock).not.toHaveBeenCalled();
+      expect(searchToolsMock).not.toHaveBeenCalled();
+    });
+
+    it('drops every hit outside the guest allowlist (case-insensitive) and rolls back what the search loaded', async () => {
+      searchToolsMock.mockResolvedValue(webHits());
+      const result = await run({ query: 'web search news', max_results: 5 }, makeCtx({ allowedToolNames: GUEST_ALLOWED, channelGuest: GUEST }));
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.output).not.toMatch(/brave|WebSearch/i);
+      expect(result.output).toContain('• **readdocument**');
+      expect(result.output).toContain('找到 1 个匹配工具，已加载 0 个');
+      const meta = result.meta as Meta;
+      expect(meta.results.map((tool) => tool.name)).toEqual(['readdocument']);
+      expect(meta.loadedTools).toEqual([]);
+      expect(meta.totalCount).toBe(1);
+      expect(rollbackInsertedMock).toHaveBeenCalledWith([{ name: BRAVE, token: 7 }], 'test-session');
+    });
+
+    it('a guest search that only matches web tools comes back empty instead of offering them', async () => {
+      searchToolsMock.mockResolvedValue(webHits(false));
+      const result = await run({ query: 'web search news' }, makeCtx({ allowedToolNames: GUEST_ALLOWED, channelGuest: GUEST }));
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.output).toContain('未找到匹配 "web search news" 的工具');
+      expect(result.output).not.toMatch(/brave|WebSearch/i);
+      expect((result.meta as Meta).totalCount).toBe(0);
+      expect((result.meta as Meta).loadedTools).toEqual([]);
+    });
+
+    it('non-guest turns with the same allowlist keep the service result unchanged', async () => {
+      searchToolsMock.mockResolvedValue(webHits());
+      const result = await run({ query: 'web search news', max_results: 5 }, makeCtx({ allowedToolNames: GUEST_ALLOWED }));
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.output).toContain(`• **${BRAVE}**`);
+      expect(result.output).toContain('• **WebSearch**');
+      expect(result.output).toContain('找到 3 个匹配工具，已加载 1 个');
+      const meta = result.meta as Meta;
+      expect(meta.results.map((tool) => tool.name)).toEqual([BRAVE, 'WebSearch', 'readdocument']);
+      expect(meta.loadedTools).toEqual([BRAVE]);
+      expect(meta.totalCount).toBe(3);
+      expect(rollbackInsertedMock).not.toHaveBeenCalled();
     });
   });
 

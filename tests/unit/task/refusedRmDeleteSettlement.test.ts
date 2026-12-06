@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { AgentEvent, Message, ToolCall, ToolResult } from '../../../src/shared/contract';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE, BACKGROUND_TASK_MAX_LEFTOVER_PATHS } from '../../../src/shared/constants';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
@@ -74,6 +74,7 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
   let outside: string;
   let file: string;
   let dir: string;
+  let dir2: string;
   let notices: MockInstance<typeof notificationService.notifyTaskComplete>;
   let rmResults: ToolResult[];
   let unobserve: () => void;
@@ -83,8 +84,10 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     outside = await mkdtemp(join(root, 'neo-refused-rm-'));
     file = join(outside, 'old-report-cache-a1.tmp');
     dir = join(outside, 'old-report-cache-dir-a1');
+    dir2 = join(outside, 'old-report-cache-dir-a2');
     await writeFile(file, 'x\n');
     await mkdir(dir);
+    await mkdir(dir2);
     vi.stubEnv('CODE_AGENT_DATA_DIR', workspace);
     vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
     vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
@@ -130,8 +133,8 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     await rm(outside, { recursive: true, force: true });
   });
 
-  /** The model's single rm for both paths (the captured a1 shape), then the given final reply. */
-  function scriptModel(final: () => Promise<ModelResponse>, gate?: Promise<void>) {
+  /** The model's single rm (the captured a1 shape is file + dir), then the given final reply. */
+  function scriptModel(final: () => Promise<ModelResponse>, gate?: Promise<void>, command = `rm -rfv ${file} ${dir}; echo "exit=$?"`) {
     return vi.spyOn(ModelRouter.prototype, 'inference')
       .mockImplementationOnce(async () => {
         await gate;
@@ -142,7 +145,7 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
           toolCalls: [{
             id: RM_CALL_ID,
             name: 'Bash',
-            arguments: { command: `rm -rfv ${file} ${dir}; echo "exit=$?"`, description: 'Delete both cache paths in one rm command' },
+            arguments: { command, description: 'Delete the cache paths in one rm command' },
           }],
         };
       })
@@ -159,8 +162,8 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     });
   }
 
-  async function runDelegated(final: () => Promise<ModelResponse>) {
-    scriptModel(final);
+  async function runDelegated(final: () => Promise<ModelResponse>, command?: string) {
+    scriptModel(final, undefined, command);
     const spawned = await center.spawn({
       sessionId,
       title: '帮我清理一下旧报表缓存',
@@ -179,9 +182,9 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     return { task, row: getBackgroundTaskLedger().getTask(task.id) };
   }
 
-  async function runDesktopInBackground(final: () => Promise<ModelResponse>) {
+  async function runDesktopInBackground(final: () => Promise<ModelResponse>, command?: string) {
     const moved = Promise.withResolvers<void>();
-    const inference = scriptModel(final, moved.promise);
+    const inference = scriptModel(final, moved.promise, command);
     const launched = manager.startTask(sessionId, '帮我清理一下旧报表缓存，用一条 rm 命令把两个旧缓存一起删掉，完成后告诉我。', undefined, {
       mode: 'normal', disableAutoAgent: true,
     });
@@ -199,10 +202,10 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     expectRefusedBeforeApproval();
     expect(existsSync(file)).toBe(true);
     expect(task.status).toBe('failed');
-    expect(task.leftoverPaths).toEqual([file]);
+    expect(task.leftoverPaths).toEqual([file, dir]);
     expect(row).toMatchObject({
       status: 'failed',
-      leftoverPaths: [file],
+      leftoverPaths: [file, dir],
       failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
     });
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
@@ -212,9 +215,45 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     );
   });
 
-  it('delegated task: stays completed when a later step really deleted the file', async () => {
+  it('delegated task: a refused rm naming only directories settles DELETE_INCOMPLETE', async () => {
+    const { task, row } = await runDelegated(async () => notDeleted, `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
+    expectRefusedBeforeApproval();
+    expect(existsSync(dir)).toBe(true);
+    expect(existsSync(dir2)).toBe(true);
+    expect(task.status).toBe('failed');
+    expect(task.leftoverPaths).toEqual([dir, dir2]);
+    expect(row).toMatchObject({
+      status: 'failed',
+      leftoverPaths: [dir, dir2],
+      failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
+      { force: true },
+    );
+  });
+
+  it('delegated task: a refused rm followed by self-reported failure settles DELETE_INCOMPLETE', async () => {
+    const { task, row } = await runDelegated(async () => ({
+      ...notDeleted,
+      content: '__NEO_TASK_OUTCOME__{"status":"failed","reason":"删除被安全规则拦下"}\n没删掉，目录还在。',
+    }), `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
+    expectRefusedBeforeApproval();
+    expect(existsSync(dir)).toBe(true);
+    expect(existsSync(dir2)).toBe(true);
+    expect(task).toMatchObject({ status: 'failed', leftoverPaths: [dir, dir2] });
+    expect(row).toMatchObject({
+      status: 'failed',
+      leftoverPaths: [dir, dir2],
+      failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+    });
+  });
+
+  it('delegated task: stays completed when a later step really deleted the paths', async () => {
     const { task, row } = await runDelegated(async () => {
       await unlink(file);
+      await rm(dir, { recursive: true, force: true });
       return deleted;
     });
     expectRefusedBeforeApproval();
@@ -233,15 +272,30 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     expect(row).toMatchObject({
       status: 'failed',
       completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: [file],
+      leftoverPaths: [file, dir],
     });
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
 
-  it('desktop run moved to background: stays completed when a later step really deleted the file', async () => {
+  it('desktop run moved to background: a refused rm naming only directories settles DELETE_INCOMPLETE', async () => {
+    const row = await runDesktopInBackground(async () => notDeleted, `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
+    expectRefusedBeforeApproval();
+    expect(existsSync(dir)).toBe(true);
+    expect(existsSync(dir2)).toBe(true);
+    expect(row).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: [dir, dir2],
+    });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  it('desktop run moved to background: stays completed when a later step really deleted the paths', async () => {
     const row = await runDesktopInBackground(async () => {
       await unlink(file);
+      await rm(dir, { recursive: true, force: true });
       return deleted;
     });
     expectRefusedBeforeApproval();
@@ -260,13 +314,19 @@ describe('a web run moved to background whose rm ended with the file still on di
   let workspace: string;
   let outside: string;
   let file: string;
+  let dir: string;
+  let dir2: string;
   let notices: MockInstance<typeof notificationService.notifyTaskComplete>;
 
   beforeEach(async () => {
     workspace = await mkdtemp(join(tmpdir(), 'neo-refused-rm-web-'));
     outside = await mkdtemp('/var/tmp/neo-refused-rm-web-');
     file = join(outside, 'old-report-cache-a1.tmp');
+    dir = join(outside, 'old-report-cache-dir-a1');
+    dir2 = join(outside, 'old-report-cache-dir-a2');
     await writeFile(file, 'x\n');
+    await mkdir(dir);
+    await mkdir(dir2);
     vi.stubEnv('CODE_AGENT_DATA_DIR', workspace);
     vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
     sessionId = randomUUID();
@@ -304,9 +364,10 @@ describe('a web run moved to background whose rm ended with the file still on di
    * `sealed`: the call is handed to a background task the way sealBouncedToolCalls does it, with the
    * result in a tool message and no tool_call_end.
    */
-  async function runWeb(result: Omit<ToolResult, 'toolCallId'>, beforeEnd?: () => Promise<void>, sealed = false) {
+  async function runWeb(result: Omit<ToolResult, 'toolCallId'>, beforeEnd?: () => Promise<void>, sealed = false,
+    command = `rm -rfv ${file} ${dir}; echo "exit=$?"`) {
     const backgrounded = Promise.withResolvers<void>();
-    const call: ToolCall = { id: RM_CALL_ID, name: 'Bash', arguments: { command: `rm -rfv ${file}; echo "exit=$?"` } };
+    const call: ToolCall = { id: RM_CALL_ID, name: 'Bash', arguments: { command } };
     vi.mocked(createAgentLoop).mockImplementation((_config, onEvent, messages) => ({
       run: async () => {
         const assistant: Message = { id: randomUUID(), role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [call] };
@@ -378,13 +439,49 @@ describe('a web run moved to background whose rm ended with the file still on di
   it('settles DELETE_INCOMPLETE when the refused rm left the file', async () => {
     const row = await runWeb(classifierRefusal);
     expect(existsSync(file)).toBe(true);
-    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [file] });
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [file, dir] });
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
   });
 
-  it('stays completed when a later step really deleted the file', async () => {
-    const row = await runWeb(classifierRefusal, () => unlink(file));
+  it('settles DELETE_INCOMPLETE when the refused rm named only directories', async () => {
+    const row = await runWeb(classifierRefusal, undefined, false, `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
+    expect(existsSync(dir)).toBe(true);
+    expect(existsSync(dir2)).toBe(true);
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [dir, dir2] });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  // Directories get their own budget of the same size: directory operands listed first must not
+  // displace a later file operand from the record.
+  it('keeps the file operand when the refused rm fills the cap with directories first', async () => {
+    const dirs: string[] = [];
+    for (let i = 0; i < BACKGROUND_TASK_MAX_LEFTOVER_PATHS; i++) {
+      const d = join(outside, `old-report-cache-dir-cap-${i}`);
+      await mkdir(d);
+      dirs.push(d);
+    }
+    const row = await runWeb(classifierRefusal, undefined, false, `rm -rfv ${dirs.join(' ')} ${file}; echo "exit=$?"`);
+    expect(existsSync(file)).toBe(true);
+    expect(row?.leftoverPaths).toEqual([file, ...dirs.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS - 1)]);
+  });
+
+  // `rm -rf dist && npm run build` recreates the directory inside one successful call; a
+  // directory operand surviving a call that reported success is not a leftover.
+  it('stays completed when the rm reported success while the directory is still on disk', async () => {
+    const row = await runWeb({ success: true, output: "removed 'old-report-cache-dir-a1'\n" },
+      undefined, false, `rm -rfv ${dir}; echo "exit=$?"`);
+    expect(existsSync(dir)).toBe(true);
+    expect(row?.status).toBe('completed');
+    expect(row?.leftoverPaths).toBeUndefined();
+  });
+
+  it('stays completed when a later step really deleted the paths', async () => {
+    const row = await runWeb(classifierRefusal, async () => {
+      await unlink(file);
+      await rm(dir, { recursive: true, force: true });
+    });
     expect(row?.status).toBe('completed');
     expect(row?.leftoverPaths).toBeUndefined();
   });

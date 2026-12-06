@@ -10,18 +10,24 @@
 // ============================================================================
 
 import { buildScheduledSessionTitle, type CronNotificationLocale } from '../../shared/i18n/cronNotificationTitle';
+import { CRON_MEMORY_CHANGE_NOT_APPROVED, CRON_MEMORY_SAVED } from '../../shared/i18n/cronMemoryOutcome';
+import { firstCronReasonSentence } from './cronMemoryOutcome';
+import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
+import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
 import { CRON_GUARDRAILS } from '../../shared/constants';
 import type { AgentAction, CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
 import { normalizeErrorMessage } from '../lightMemory/failureJournal';
+import { redactCommandSecrets } from '../security/secretRedaction';
 import { getConfigService } from '../services/core/configService';
 import { notificationService } from '../services/infra/notificationService';
 import {
+  isCronAgentActionResult,
   isCronAgentResultUrgent,
   isNotifySuppressedResult,
   readCronAlertReason,
   readCronPermissionDenied,
 } from './cronNormalizers';
-import { cronPermissionDeniedReasonText } from '../../shared/cronPermissionDenied';
+import { cronPermissionDeniedRunSentence } from '../../shared/cronPermissionDenied';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 import {
   CRON_LOGIN_WALL_STOP,
@@ -214,19 +220,25 @@ function buildBudgetDisabledSummary(definition: CronJobDefinition, error: string
 }
 
 /**
- * 「需处理」完成通知文案（N-CRON-RUN-COMPLETED-BUT-DENIED；Rework r2 点名步骤）：
- * 被拒且无产出的运行打完成通知时，正文点名第一条被拒命令与原因大白话——不看详情
- * 也知道哪步没被批准、为什么。原因用词与 renderer 详情句同源（shared/
- * cronPermissionDenied 的 cronPermissionDeniedReasonText）。多步被拒只点名第一条，
- * 其余看运行详情；步摘要 ≤80 字且已脱敏，全文不超邻接通知的 200 字惯例。
+ * 「需处理」完成通知正文：不再引用被拒步骤原文（步骤摘要常是整条 shell 命令，
+ * 只在运行详情里给出）。模型摘要里的人话原因只有在干净时才用：过一遍与步骤摘要
+ * 同一套脱敏（redactCommandSecrets）后不变、不带代码格式、也不抄步骤原文；
+ * 否则用运行记录行同一句（shared/cronPermissionDenied）。
  */
-function buildPermissionDeniedNoticeSummary(marker: CronPermissionDeniedMarker, locale: CronNotificationLocale): string {
-  const english = locale === 'en';
-  const step = marker.steps[0];
-  const reason = cronPermissionDeniedReasonText(step.reason, locale);
-  return english
-    ? `Scheduled task needs attention: "${step.summary}" was not approved (${reason}); nothing was produced.`
-    : `定时任务需处理：「${step.summary}」没有获批准（${reason}），没有产出。`;
+function buildPermissionDeniedNoticeSummary(
+  marker: CronPermissionDeniedMarker,
+  digest: unknown,
+  locale: CronNotificationLocale,
+): string {
+  if (marker.steps.every((step) => step.tool === 'MemoryWrite')) return CRON_MEMORY_CHANGE_NOT_APPROVED[locale];
+  const reason = readCronDigestReason(digest);
+  const quotesStep = (text: string) => marker.steps.some((step) => {
+    const raw = step.summary.replace(/…$/, '').trim();
+    return raw.length > 0 && text.includes(raw);
+  });
+  return reason && redactCommandSecrets(reason) === reason && !/[`|]|&&/.test(reason) && !quotesStep(reason)
+    ? reason
+    : cronPermissionDeniedRunSentence(marker, locale);
 }
 
 /**
@@ -292,13 +304,10 @@ export function cronNotifyQuietRound(
 }
 
 /**
- * 定时 agent 任务跑完后发完成通知（从 cronService 平移，逻辑不变）。
- * 只对生成了会话的 agent action 发——点击通知经 NOTIFICATION_CLICKED 跳到该 session。
- * 例外（N-CRON-FAIL-PLAIN-CLOUD-DOWN-FU1）：云端执行不带 sessionId（外键指向本地
- * sessions，云端 run 照抄会撞 FK），但云端调度器不可用的失败再按无会话早退就永远
- * 没有系统信号——仅这类失败（报文分类 cloud_unavailable）放行无会话告警，点击由
- * renderer 落到 Cron Center 选中该任务；其余无会话执行保持静默（没有落点）。
- * 失败告警走 noticeGate（jobId+归一化错误 去重 + 1h 冷却）；完成通知不受门约束。
+ * 定时 agent 任务结束后发送通知。
+ * agent action 的通知优先跳到本地会话。没有本地会话的手动失败（含云端执行）、
+ * 云端调度不可用和运行时启动超时可用 jobId 跳到自动化中心。
+ * 自动失败告警走 noticeGate（jobId+归一化错误 + 1h 冷却）。
  * notifyWhen 未满足的安静成功轮除外（N-CRON-RESTATE-HUMAN-WHEN）：结果带
  * notifySuppressed 标记时跳过完成通知——安静正是用户要的行为。
  * 满足判据的成功轮（N-CRON-RESTATE-HUMAN-WHEN-FU1）正文改用结果里的 alertReason
@@ -308,14 +317,14 @@ export function notifyCronAgentExecution(
   definition: CronJobDefinition,
   execution: CronJobExecution,
   noticeGate: CronFailureNoticeGate,
+  options?: { manual?: boolean },
 ): void {
-  // 无会话放行仅限 cloud_unavailable 失败：这类失败的执行没有本地 session（云端 FK
-  // 约束），早退会把它静默吞掉；判据与载荷 failureKind 同源（同一个分类函数）。
-  // runtime_starting（启动期等运行时超时，会话尚未创建）同理放行，点击落点用 event.jobId。
   const sessionlessKind = execution.status === 'failed' && !execution.sessionId
     ? classifyCronFailurePresentation(execution.error).kind : undefined;
-  const cloudDownNotice = sessionlessKind === 'cloud_unavailable' || sessionlessKind === 'runtime_starting';
-  if (definition.action.type !== 'agent' || (!execution.sessionId && !cloudDownNotice)) return;
+  const allowSessionlessFailure = sessionlessKind === 'cloud_unavailable'
+    || sessionlessKind === 'runtime_starting'
+    || (options?.manual === true && execution.status === 'failed');
+  if (definition.action.type !== 'agent' || (!execution.sessionId && !allowSessionlessFailure)) return;
   // cancelled = 等容量被中断，不是失败，不发失败告警
   if (execution.status !== 'completed' && execution.status !== 'failed') return;
   try {
@@ -324,9 +333,10 @@ export function notifyCronAgentExecution(
       return; // notifyWhen 未满足：本轮不打扰（留痕在 cronNotifyQuietRound）
     }
     // Keep the dedupe key stable if the UI language changes during the cooldown.
-    if (!succeeded
+    if (!succeeded && !options?.manual
       && !noticeGate.shouldNotify(definition.id, execution.error ?? cronNoticeCopy.zh.unknownError)) {
-      return; // 同因失败冷却中：这次不重复告警
+      console.warn(`[CronService] Job ${definition.id} failure notice suppressed by same-cause cooldown`);
+      return;
     }
     const locale = readCronNoticeLocale();
     const copy = cronNoticeCopy[locale];
@@ -334,8 +344,21 @@ export function notifyCronAgentExecution(
     const presentation = !succeeded && !loginWall
       ? classifyCronFailurePresentation(execution.error)
       : undefined;
-    // 需处理标记：被拒且无产出的完成轮，通知点名第一条被拒命令与原因（Rework r2）。
+    // 需处理标记：被拒且无产出的完成轮，正文说没获批准与原因，不带被拒命令原文。
     const permissionDenied = succeeded ? readCronPermissionDenied(execution.result) : undefined;
+    const incomplete = succeeded && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result);
+    const digest = (execution.result as { digest?: unknown } | undefined)?.digest;
+    // 模型写的原因（未完成时先摘要原因、再打扰原因）进系统通知前，过与被拒步骤摘要同一套脱敏。
+    const digestReason = incomplete ? readCronDigestReason(digest) : undefined;
+    const sentence = digestReason === undefined ? undefined : firstCronReasonSentence(digestReason);
+    const modelReason = sentence === undefined
+      ? readCronAlertReason(execution.result)
+      : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];
+    const result = isCronAgentActionResult(execution.result) ? execution.result : undefined;
+    const confirmedSummary = definition.runsOn !== 'cloud' && !incomplete
+      ? result?.memorySaved === true ? CRON_MEMORY_SAVED[locale]
+        : typeof result?.readFinding === 'string' ? result.readFinding : undefined
+      : undefined;
     notificationService.notifyTaskComplete(
       {
         sessionId: execution.sessionId ?? '',
@@ -343,16 +366,19 @@ export function notifyCronAgentExecution(
         jobId: definition.id,
         summary: succeeded
           ? permissionDenied
-            ? buildPermissionDeniedNoticeSummary(permissionDenied, locale)
-            : readCronAlertReason(execution.result) ?? copy.completed
+            ? buildPermissionDeniedNoticeSummary(permissionDenied, digest, locale)
+            : confirmedSummary ?? (modelReason
+              ? redactCommandSecrets(modelReason)
+              : incomplete ? CRON_RUN_INCOMPLETE_SUMMARY[locale] : copy.completed)
           : presentation
             ? `${copy.failed}${presentation.kind === 'cloud_unavailable'
               ? execution.error ?? copy.unknownError
               : cronFailureNoticeSentence(presentation.kind, locale)}`
             : undefined,
-        duration: execution.duration ?? 0,
+        duration: !permissionDenied && digestReason !== undefined ? undefined : execution.duration ?? 0,
         toolsUsed: [],
         succeeded,
+        ...(incomplete ? { incomplete: true } : {}),
         ...(loginWall ? { code: CRON_LOGIN_WALL_STOP, siteOrigin: loginWall.siteOrigin } : {}),
         ...(presentation
           ? {

@@ -4,6 +4,7 @@ import type { CapabilityPackagePreview } from '@shared/contract/capabilityPackag
 import type { UiSlotName } from '@shared/contract/uiSlots';
 import { Button, Modal } from '../../../primitives';
 import { useI18n } from '../../../../hooks/useI18n';
+import { getPluginDisplayName } from './pluginDisplayName';
 import { formatPluginPermissionDescription } from '../../capabilityHub/pluginPermissionText';
 import type { PluginsSettingsText } from './PluginsSettings.helpers';
 import { Pill } from './PluginsSettings.ui';
@@ -59,7 +60,7 @@ export const PluginInstallDisclosure: React.FC<PluginInstallDisclosureProps> = (
         <div className="space-y-4">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-semibold text-zinc-100">{preview.name}</h3>
+              <h3 className="text-sm font-semibold text-zinc-100">{getPluginDisplayName(preview, t.capabilityPackages)}</h3>
               <Pill>{preview.version}</Pill>
               {preview.surface === 'internal-feature' && (
                 <Pill tone="warning">{text.internalFeature}</Pill>

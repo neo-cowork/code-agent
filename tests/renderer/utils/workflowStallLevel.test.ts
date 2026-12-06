@@ -30,7 +30,7 @@ describe('deriveWorkflowStallLevel 阈值（N-WF-STALL-UI）', () => {
   });
 
   it('超过硬阈值但宿主还没公告（epoch 缺省）仍是 quiet——「已提醒 Neo」不许说谎', () => {
-    // in-flight agent call 档：检测器等 SINGLE_CALL_MS(30min)，中间空档只有软提示。
+    // in-flight agent call 档：检测器等 SINGLE_CALL_MS(15min)，中间空档只有软提示。
     expect(deriveWorkflowStallLevel(snap(), T0 + WORKFLOW_STALL_THRESHOLDS.N_HARD_MS * 2)).toBe('quiet');
   });
 

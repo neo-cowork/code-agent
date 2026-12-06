@@ -1,9 +1,15 @@
 import type { CalendarSettingResult, EnvAssistNotice, EnvAssistActResult } from '../../shared/contract/envAssist';
+import { AUTOMATION_BUNDLE_IDS } from '../../shared/constants/envAssist';
+import { getRunInterruptCause } from '../../shared/contract/durableRun';
+import type { ModelProvider } from '../../shared/contract/model';
+import { getProviderDisplayName } from '../../shared/constants';
 import { EnvAssistSchemas } from '../../shared/ipc/schemas/envAssist';
 import { ipcHost } from '../platform';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import { getDatabase } from '../services/core/databaseService';
 import { getSessionManager } from '../services/infra/sessionManager';
+import { getModelSessionState } from '../session/modelSessionState';
+import { persistModelOverride } from '../session/modelOverridePersistence';
 import { canOpenEnvSettings, openEnvSettings } from '../permissions/envAssist/settingsPane';
 
 import { createCuaHelperGrantBridge, type CuaHelperGrantBridge } from '../permissions/envAssist/grants/cuaHelperGrantBridge';
@@ -13,15 +19,26 @@ import { askCalendarOnce, enableCalendarReminder, recheckCalendarReminder, type 
 import { askCalendarFromClick, isCalendarNotice, settleCalendarGranted } from '../permissions/envAssist/calendarGrant';
 import type { CalendarAccess } from '../permissions/envAssist/probes/passiveProbes';
 import { readCuaHelperPermissionState, type CuaHelperPermissionState } from '../permissions/envAssist/cua/helperPermissionState';
+import { isHelperEnvBlocker } from '../permissions/envAssist/EnvBlockedError';
 import { cuaHelperProbe } from '../permissions/envAssist/probes/cuaHelperProbe';
 import { createShellPassiveBridge } from '../permissions/envAssist/probes/shellPassiveBridge';
 import type { ProbeResult, ReadOnlyProbe } from '../permissions/envAssist/probes/types';
 import { resolveShellBridgeClientFromEnv } from '../permissions/envAssist/shellBridge/client';
-import { resolveEnvAssistNotice } from '../permissions/envAssist/toolNotice';
+import {
+  markLoginNoticeDeclined,
+  markLoginNoticeUnconfirmed,
+  resolveEnvAssistNotice,
+  resolveOpenLoginNoticesForTarget,
+} from '../permissions/envAssist/toolNotice';
+import {
+  markSkippedLoginToolCall,
+  probeLoginStatus,
+  reauthorizeLoginTarget,
+} from '../permissions/envAssist/loginRecovery';
 import { isRuntimeNotice, libreOfficeResumeProbe, recheckRuntimeNotice, retryRuntimeInstall } from '../permissions/envAssist/runtimeNotice';
 import { createLogger } from '../services/infra/logger';
 import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
-import { armEnvResumeOnSessionReturn, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
+import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { getApplicationRunRegistry } from '../app/applicationRunRegistry';
 
@@ -45,8 +62,12 @@ interface EnvAssistDependencies {
   available: () => boolean;
   open: (pane: string) => Promise<boolean>;
   findNotice: (id: string) => Promise<EnvAssistNotice | undefined>;
-  /** Persists + broadcasts the notice as resolved once a probe reads granted (default: resolveEnvAssistNotice). */
-  resolve?: (notice: EnvAssistNotice) => Promise<void>;
+  /** Persists + broadcasts the notice as resolved once a probe reads granted or a model switch is confirmed (default: resolveEnvAssistNotice). */
+  resolve?: (
+    notice: EnvAssistNotice,
+    now?: number,
+    options?: { doneKey?: string; sentenceParams?: Record<string, string | number> },
+  ) => Promise<EnvAssistNotice | void | undefined>;
   /** Reads / writes the gated setting (default: configService). Only the host turns it on, after a granted probe. */
   calendarReminderSetting?: { read: () => boolean; write: (on: boolean) => Promise<void> };
   /** A probe read calendar full access: settle every calendar card in every session (default: settleCalendarGranted). */
@@ -54,6 +75,12 @@ interface EnvAssistDependencies {
   /** "Retry install" on a runtime card (default: retryRuntimeInstall). */
   runtimeRetry?: (notice: EnvAssistNotice) => Promise<EnvAssistNotice>;
   sleep?: CalendarSettingDeps['sleep'];
+  /** S7 login_expired overrides for tests; defaults use MCP reauthorizeMcpServer / CLI connect + status probe. */
+  reauthorize?: (serverName: string, requiredScope?: string) => Promise<{ success: boolean; error?: string }>;
+  probeLogin?: (target: string) => Promise<'green' | 'red' | 'unavailable'>;
+  markUnconfirmed?: (notice: EnvAssistNotice) => Promise<EnvAssistNotice | undefined>;
+  markDeclined?: (notice: EnvAssistNotice) => Promise<EnvAssistNotice | undefined>;
+  continueAfterSkip?: (notice: EnvAssistNotice) => Promise<void>;
 }
 
 async function defaultCalendarReminderSetting(): Promise<NonNullable<EnvAssistDependencies['calendarReminderSetting']>> {
@@ -98,10 +125,10 @@ function calendarOutcome(access: CalendarAccess): ProbeResult {
 
 // Notice targets are Neo's own ids (i18n keys); TCC needs the target app's bundle id.
 // Calendar is not an Apple-events target any more: it is EventKit's perm_calendars (one permission, see calendarGrant.ts).
-const AUTOMATION_BUNDLE_IDS: Readonly<Record<string, string>> = {
-  mail: 'com.apple.mail', reminders: 'com.apple.reminders',
-};
-const automationBundleId = (targetId: string | undefined) => (targetId ? AUTOMATION_BUNDLE_IDS[targetId] : undefined);
+const automationBundleId = (targetId: string | undefined): string | undefined =>
+  targetId && Object.hasOwn(AUTOMATION_BUNDLE_IDS, targetId)
+    ? AUTOMATION_BUNDLE_IDS[targetId as keyof typeof AUTOMATION_BUNDLE_IDS]
+    : undefined;
 
 function resolveGrantProbe(
   pane: string,
@@ -155,6 +182,8 @@ async function withResolvedNotice<T extends EnvAssistActResult>(deps: EnvAssistD
   return stored?.phase === 'resolved' ? { ...result, notice: stored } : result;
 }
 
+const confirmingModelSwitches = new Set<string>();
+
 const defaults: EnvAssistDependencies = { available: canOpenEnvSettings, open: openEnvSettings, findNotice, runtimeRetry: retryRuntimeInstall };
 /** A cua-helper card can be reused across runs, with one grant attempt per run. */
 const consumedHelperAttempts = new Set<string>();
@@ -170,6 +199,11 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
     if (notice && isRuntimeNotice(notice)) return { status: 'checked', notice: await recheckRuntimeNotice(notice) };
     // Already resolved elsewhere (another card, the reminder switch, System Settings): give the card its done copy.
     if (notice?.phase === 'resolved') return { status: 'checked', outcome: { status: 'granted' }, notice };
+    if (notice?.class === 'login_expired' && (notice.phase === 'needs_user' || notice.phase === 'unconfirmed') && notice.target?.id) {
+      const status = await (deps.probeLogin ?? probeLoginStatus)(notice.target.id);
+      if (status === 'green') return settle(deps, notice, { status: 'checked', outcome: { status: 'granted' } });
+      return { status: 'checked', outcome: status === 'unavailable' ? { status: 'unavailable', reason: 'login_probe_unavailable' } : { status: 'denied' } };
+    }
     const actionPayload = notice?.action?.payload;
     if (notice?.phase !== 'needs_user' || !actionPayload || !('pane' in actionPayload)) return { status: 'rejected' };
     const probe = noticeProbe(deps, notice, actionPayload.pane);
@@ -201,6 +235,53 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
     const request = parsed.data;
     const notice = await deps.findNotice(request.noticeId);
     const action = notice?.action;
+    if (request.actionKind === 'reauthorize') {
+      if (notice?.class !== 'login_expired'
+        || (notice.phase !== 'needs_user' && notice.phase !== 'unconfirmed')
+        || action?.kind !== 'reauthorize'
+        || !action.payload || !('serverName' in action.payload)
+        || action.payload.serverName !== request.payload.serverName
+        || action.payload.requiredScope !== request.payload.requiredScope) {
+        return { status: 'rejected' };
+      }
+      const res = await (deps.reauthorize ?? reauthorizeLoginTarget)(request.payload.serverName, request.payload.requiredScope);
+      if (res.success) {
+        return settle(deps, notice, { status: 'checked', outcome: { status: 'granted' } });
+      }
+      clearEnvResumeWaiter(notice.runId);
+      const unconfirmed = await (deps.markUnconfirmed ?? markLoginNoticeUnconfirmed)(notice);
+      return { status: 'checked', outcome: { status: 'denied' }, ...(unconfirmed ? { notice: unconfirmed } : {}) };
+    }
+    if (request.actionKind === 'skip_step') {
+      if (notice?.class !== 'login_expired' || notice.phase !== 'unconfirmed') return { status: 'rejected' };
+      if (request.payload?.serverName && request.payload.serverName !== notice.target?.id) return { status: 'rejected' };
+      clearEnvResumeWaiter(notice.runId);
+      const declined = await (deps.markDeclined ?? markLoginNoticeDeclined)(notice);
+      if (notice.parkedToolCallId) {
+        markSkippedLoginToolCall(notice.runId, notice.parkedToolCallId);
+        const resumeAfterSkip = deps.continueAfterSkip ?? (async (currentNotice: EnvAssistNotice) => {
+          const registry = getApplicationRunRegistry();
+          if (!registry.findRecoveredWaitingRun({ sessionId: currentNotice.sessionId })) return;
+          const [{ continueParkedDurableRun }, { getTaskManager }] = await Promise.all([
+            import('../app/durableRunContinuation'),
+            import('../task/TaskManager'),
+          ]);
+          await continueParkedDurableRun({
+            sessionId: currentNotice.sessionId,
+            expectedRunId: currentNotice.runId,
+            runRegistry: registry,
+            taskManager: getTaskManager(),
+          });
+        });
+        void resumeAfterSkip(notice).catch((error: unknown) => {
+          logger.warn('Env-assist skip continuation failed', {
+            noticeId: notice.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+      return { status: 'checked', outcome: { status: 'denied' }, ...(declined ? { notice: declined } : {}) };
+    }
     if (request.actionKind === 'recheck') {
       // "Retry install" on a runtime card. Only that card, while it is the one asking, gets a new attempt.
       if (notice?.phase !== 'needs_user' || !isRuntimeNotice(notice) || action?.kind !== 'recheck') return { status: 'rejected' };
@@ -209,8 +290,60 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
       armEnvResumeOnSessionReturn(notice.sessionId, getApplicationRunRegistry(), 'env_assist_runtime_retry');
       return { status: 'checked', notice: next };
     }
-    if (notice?.phase !== 'needs_user' || action?.kind !== request.actionKind || !request.payload
-      || !action?.payload || !('pane' in action.payload) || action.payload.pane !== request.payload.pane) {
+    if (notice?.phase !== 'needs_user' || action?.kind !== request.actionKind || !action?.payload) {
+      return { status: 'rejected' };
+    }
+    if (request.actionKind === 'open_app_settings') {
+      if (!('route' in action.payload) || action.payload.route !== request.payload.route) {
+        return { status: 'rejected' };
+      }
+      if (notice.class !== 'quota_exhausted' && notice.class !== 'model_capability') return { status: 'opened' };
+      const resolved = await (deps.resolve ?? resolveEnvAssistNotice)(notice, deps.now?.(), {
+        doneKey: 'env.done.modelSettingsOpened',
+      });
+      return resolved ? { status: 'opened', notice: resolved } : { status: 'opened' };
+    }
+    if (request.actionKind === 'confirm_model_switch') {
+      if (!('provider' in action.payload) || !('model' in action.payload)
+        || action.payload.provider !== request.payload.provider
+        || action.payload.model !== request.payload.model) {
+        return { status: 'rejected' };
+      }
+      const registry = getApplicationRunRegistry();
+      const parked = registry.getDurableEnvelope(notice.runId);
+      if (parked?.status !== 'waiting' || parked.sessionId !== notice.sessionId
+        || getRunInterruptCause(parked) !== 'env_blocked'
+        || (notice.class !== 'quota_exhausted' && notice.class !== 'model_capability')
+        || parked.envBlocked?.class !== notice.class || parked.envBlocked.target !== notice.target?.id
+        || confirmingModelSwitches.has(notice.sessionId)) {
+        return { status: 'rejected' };
+      }
+      confirmingModelSwitches.add(notice.sessionId);
+      try {
+        const provider = action.payload.provider as ModelProvider;
+        const override = { provider, model: action.payload.model, adaptive: false };
+        getModelSessionState().setOverride(notice.sessionId, override);
+        await persistModelOverride(notice.sessionId, override);
+        const now = deps.now ? deps.now() : Date.now();
+        let resolved: EnvAssistNotice | void = undefined;
+        try {
+          resolved = await (deps.resolve ?? resolveEnvAssistNotice)(notice, now, {
+            doneKey: 'env.done.modelSwitch',
+            sentenceParams: { to: getProviderDisplayName(provider) ?? provider },
+          });
+        } catch (error) {
+          logger.warn('Env-assist model switch notice resolve failed', { noticeId: notice.id, error });
+        }
+        void continueParkedEnvRun({ sessionId: notice.sessionId, runId: notice.runId }).catch((error: unknown) => {
+          logger.warn('Model-switch continuation failed; run remains manually continuable', { noticeId: notice.id, runId: notice.runId, error });
+        });
+        if (resolved?.phase === 'resolved') return { status: 'checked', notice: resolved };
+        return await withResolvedNotice(deps, notice.id, { status: 'checked' });
+      } finally {
+        confirmingModelSwitches.delete(notice.sessionId);
+      }
+    }
+    if (!('pane' in action.payload) || action.payload.pane !== request.payload.pane) {
       return { status: 'rejected' };
     }
     if (request.actionKind === 'request_grant' && notice.target?.id.startsWith('helper')) {
@@ -331,8 +464,31 @@ registerEnvAssistHandlers.routes = routes;
  */
 export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
   if (block.class === 'offline') return async () => await probeOfflineNetwork(block) ? 'green' : 'red';
+  if (block.class === 'login_expired') {
+    return async () => {
+      const status = await probeLoginStatus(block.target);
+      if (status === 'green') {
+        await resolveOpenLoginNoticesForTarget(block.target).catch((error: unknown) => {
+          logger.warn('Failed to settle login_expired notice after probe turned green', {
+            target: block.target,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+      return status;
+    };
+  }
   // A runtime Neo installs itself resumes on the install state (passive, in-process).
   if (block.class === 'runtime_missing' && block.target === 'libreoffice') return libreOfficeResumeProbe(scope);
+  // Computer-control helper permissions resume on the helper's own passive state (never prompts, never connects).
+  if (isHelperEnvBlocker(block)) {
+    const pane = block.target === 'helperScreen' ? 'screenCapture' : 'accessibility';
+    const probe = cuaHelperProbe(readCuaHelperPermissionState, pane);
+    return async () => {
+      const { status } = await probe();
+      return status === 'granted' ? 'green' : status === 'unavailable' ? 'unavailable' : 'red';
+    };
+  }
   // Calendar runs (perm_calendars, and perm_automation runs parked before the switch) resume on the EventKit truth.
   if (block.target === 'calendar' && (block.class === 'perm_calendars' || block.class === 'perm_automation')) {
     const client = resolveShellBridgeClientFromEnv();

@@ -1,3 +1,5 @@
+import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { readFileSync, writeFileSync } from 'fs';
 import { isAbsolute, resolve, join } from 'path';
 import { getUserConfigDir } from '../../config/configPaths';
@@ -116,11 +118,11 @@ export async function handleModifiedArtifactValidation({
       return;
     }
 
+    const locale = getHostUiLocale();
+    const progress = getHostTurnProgress(locale);
     runFinalizer.emitTaskProgress(
       'tool_running',
-      effectiveProbe.passed
-        ? '正在检查产物能否正常使用…'
-        : '产物结构检查没通过，正在准备修复…',
+      effectiveProbe.passed ? progress.artifactChecking : progress.artifactStructureFailed,
     );
     const artifactValidationOptions: GameArtifactValidationOptions = {
       contractLevel: fullContract ? 'full' : 'light',
@@ -148,7 +150,7 @@ export async function handleModifiedArtifactValidation({
       const failureMap = getArtifactValidationFailureMap(ctx);
       const previousFailure = failureMap.get(absolutePath);
       const attempts = (previousFailure?.attempts || 0) + 1;
-      runFinalizer.emitTaskProgress('tool_running', formatArtifactRepairProgress(attempts));
+      runFinalizer.emitTaskProgress('tool_running', formatArtifactRepairProgress(attempts, locale));
       ctx.artifact.clearValidationPassed();
       const postPatchContent = artifactRepairRollbackSnapshot?.filePath === absolutePath
         ? readFileSync(absolutePath, 'utf-8')
@@ -205,10 +207,10 @@ export async function handleModifiedArtifactValidation({
       if (strategy.kind === 'switch_rewrite') {
         phase = 'fresh_rewrite';
         failureState.rewriteAttempted = true;
-        runFinalizer.emitTaskProgress('tool_running', '几轮修复没有进展，改为重新生成…');
+        runFinalizer.emitTaskProgress('tool_running', progress.artifactRepairRegenerating);
       } else if (strategy.kind === 'degraded_release') {
         failureState.degradedReleasePending = strategy.reason;
-        runFinalizer.emitTaskProgress('tool_running', '修复没有新进展，准备交付目前最好的版本…');
+        runFinalizer.emitTaskProgress('tool_running', progress.artifactRepairDelivering);
       }
       failureState.phase = phase;
       failureMap.set(absolutePath, failureState);
@@ -324,7 +326,7 @@ export async function handleModifiedArtifactValidation({
           checks: validation.checks,
         },
       };
-      runFinalizer.emitTaskProgress('tool_running', '产物检查通过');
+      runFinalizer.emitTaskProgress('tool_running', progress.artifactCheckPassed);
       getArtifactValidationFailureMap(ctx).delete(absolutePath);
       if (ctx.artifact.repairGuard?.targetFile === absolutePath) {
         ctx.artifact.markValidationPassed(absolutePath);

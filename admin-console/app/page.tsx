@@ -12,6 +12,8 @@ import {
   rollupByWeek,
   type QualityBucket,
 } from '@/lib/postlaunch';
+import { fetchJevJudgeUsage } from '@/lib/jevJudgeUsage';
+import { JevJudgeUsageBlock } from './JevJudgeUsageBlock';
 
 /** 首页「上线后质量」块的回看窗口。 */
 const POST_LAUNCH_WINDOW_DAYS = 28;
@@ -31,7 +33,7 @@ type SessionListRow = {
 export default async function Dashboard() {
   const supabase = await createSupabaseServerClient();
 
-  const [{ count: totalSessions }, { count: errorSessions }, { data: recent }, quality] = await Promise.all([
+  const [{ count: totalSessions }, { count: errorSessions }, { data: recent }, quality, jevJudge] = await Promise.all([
     supabase.from('telemetry_sessions').select('*', { count: 'exact', head: true }),
     supabase
       .from('telemetry_sessions')
@@ -46,6 +48,7 @@ export default async function Dashboard() {
       .limit(10)
       .returns<SessionListRow[]>(),
     fetchQualityRows(supabase, POST_LAUNCH_WINDOW_DAYS),
+    fetchJevJudgeUsage(supabase),
   ]);
 
   const qualityBuckets = rollupByWeek(quality.rows);
@@ -82,6 +85,8 @@ export default async function Dashboard() {
       </section>
 
       <PostLaunchQuality buckets={qualityBuckets} truncated={quality.truncated} error={quality.error} />
+
+      <JevJudgeUsageBlock rows={jevJudge.rows} error={jevJudge.error} />
 
       <section className="mb-8">
         <h2 className="text-xs uppercase tracking-wide text-zinc-500 mb-3">按 sessionId 查根因</h2>

@@ -225,6 +225,20 @@ describe('InferenceCache get/set 命中', () => {
     ];
     expect(cache.get(cache.computeKey(differentSystem, baseConfig, baseTools, undefined))).toBeNull();
   });
+
+  // N-FIX-SCHEDULE-CMD-SWALLOWED-ON-TRUNCATION 返工：半截回复进缓存时，同一分钟内照提示重发 /schedule
+  // 会直接回放截断结果（Cache hit ×2），假上游一个新请求都收不到。
+  it.each([
+    ['finishReason length', { finishReason: 'length' }],
+    ['finishReason max_tokens', { finishReason: 'max_tokens' }],
+    ['provider 判定 truncated（没等到结束信号）', { truncated: true }],
+  ])('撞上限的半截回复不进缓存：%s', (_label, shape) => {
+    const cache = new InferenceCache();
+    const key = cache.computeKey(baseMessages, baseConfig, baseTools, undefined);
+    cache.set(key, { type: 'text', content: '{"name":"每周邮件周报","schedule":{"type":"cron","expres', ...shape });
+    expect(cache.get(key)).toBeNull();
+    expect(cache.getStats().size).toBe(0);
+  });
 });
 
 const mockElectronFetch = vi.mocked(electronFetch);

@@ -124,6 +124,9 @@ export interface DeferredToolMeta {
   /** 来源类型 */
   source: ToolSource;
 
+  /** Keep the tool searchable and preloadable without advertising it in the default prompt summary. */
+  omitFromPromptSummary?: boolean;
+
   /** MCP 服务器名称 */
   mcpServer?: string;
 

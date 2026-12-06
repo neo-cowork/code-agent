@@ -1,0 +1,694 @@
+# N-CRON-MORNING-TRIAGE-REALRUN
+
+Evidence tier: `real-runtime (web build + dogfood model; mail backend = fixture connector)`
+
+2026-11-30, worktree baseline `e9f9fd5551dbc999ef72fa284006a51917ceab9b` (then-current `origin/main`). Two runs through the local scheduler invoked from the built renderer, using the `xiaomi` route selected by `~/.ship/grab/realrun-dev-model` and the configured dogfood model `neohorse-1.5-flash-preview`. The server's own classification logs `billingMode: 'payg'` for the configured route. The driver used the worker's dogfood configuration without an override.
+
+Run A stayed silent. Run B produced one dry-run notification and the review inbox surfaced the client's 11:00 signing deadline. Run A's execution record lacks the exact `notify-quiet-round` push note required by ②.
+
+## Not covered
+
+- Dev package.
+- Real Mail.app authorization.
+- macOS Notification Center banner.
+
+The isolated launcher registers the fixture before starting the real webServer. Mail was the only enabled native connector. No WeChat or IM was enabled and no approval was granted.
+
+`server-3.log`:
+
+```text
+[morning-triage-fixture] registered mail connector
+2026-11-30T15:41:34.839Z INFO [WebServer] Native connectors configured { enabled: [ 'mail' ] }
+```
+
+## ① Creation
+
+> ① Creation (clause 1, web build): screenshots of the restate confirm card and of the created task detail, both from the chat path. Path proof: quote the `cron_jobs` row from `db-N.json`, created in this run (`created_at` after server start), and show whether `urgencyCriteria` is set. State where it was set (the chat card or the editor).
+
+**PASS.** The pre-create dump `db-1.json` had no 晨间分诊 job. In 新任务, I submitted `/schedule` with the morning triage request, confirmed the generated chat card, then opened 自动化 to see the saved task. I used no template toggle.
+
+![Chat composer restates sources, weekday 08:30 timing, notification rule and result destination before confirmation.](N-CRON-MORNING-TRIAGE-REALRUN/01-chat-restate.png)
+
+01 — Chat composer restates sources, weekday 08:30 timing, notification rule and result destination before confirmation.
+
+![The task created through chat appears in the task list and detail. 手动触发 is available and the status is 未执行.](N-CRON-MORNING-TRIAGE-REALRUN/02-created-task-detail.png)
+
+02 — The task created through chat appears in the task list and detail. 手动触发 is available and the status is 未执行.
+
+The fixture restart was invoked at `2026-11-30T15:41:27Z`. `db-2.json` records `created_at: 1796053329276` (2026-11-30 15:42:09.276 UTC) and `metadata.createdVia: slash_schedule`. The card persisted `notifyWhen`, and the created row has no `urgencyCriteria`.
+
+```json
+    {
+      "id": "e77a1aa5-a5e1-4e99-9117-97d862ac7b55",
+      "name": "晨间分诊",
+      "description": "每个工作日早上 8:30 整理昨夜未读邮件、即时消息和今天日历，仅在有今天必须本人处理的事项时通知。",
+      "schedule_type": "cron",
+      "schedule": "{\"type\":\"cron\",\"expression\":\"30 8 * * 1-5\",\"timezone\":\"America/Los_Angeles\"}",
+      "action": "{\"type\":\"agent\",\"agentType\":\"default\",\"prompt\":\"整理昨夜未读邮件、即时消息和今天的日历。邮件请先列收件箱邮件，再打开每封昨夜未读邮件核对正文。只用已连接的来源，连不上的来源逐项写「未读取：<来源>」。仅在今天必须由我本人处理时通知我，其他事项放进待过目清单。请用中文写简短结论，说明最紧急事项、截止时间和其余可稍后事项。\",\"notifyWhen\":\"只有今天必须由你本人处理的事项出现时通知；其他事项只放入待过目清单。\",\"context\":{\"sourceSessionId\":\"session_1796053307839_12ed1c75\"}}",
+      "runs_on": "local",
+      "max_run_budget": null,
+      "max_runs": null,
+      "run_count": 0,
+      "min_interval_seconds": 60,
+      "result_channel": null,
+      "cloud_job_id": null,
+      "enabled": 1,
+      "max_retries": 0,
+      "retry_delay": null,
+      "timeout": null,
+      "tags": "[\"本机\",\"邮件\",\"即时消息\",\"日历\",\"分诊\"]",
+      "metadata": "{\"sourceSessionId\":\"session_1796053307839_12ed1c75\",\"createdVia\":\"slash_schedule\",\"originalDescription\":\"创建本机任务「晨间分诊」：每个工作日早上 8:30（洛杉矶时间），整理昨夜未读邮件、即时消息和今天的日历。邮件请先列收件箱邮件，再打开每封昨夜未读邮件核对正文。只用已连接的来源，连不上的来源逐项写「未读取：<来源>」。仅在今天必须由我本人处理时通知我，其他事项放进待过目清单。请用中文写简短结论，说明最紧急事项、截止时间和其余可稍后事项。\"}",
+      "created_at": 1796053329276,
+      "updated_at": 1796053329276,
+      "action_mode": null
+    }
+```
+
+I opened 编辑 → 执行动作, entered the 紧急判据, then clicked 保存修改 and 确认保存. The saved action in `db-3.json` has `urgencyCriteria` and no `notifyWhen`. The editor rebuilds the action in `src/renderer/components/features/cron/types.ts::buildCronJobInput`. This matters because `src/host/cron/cronNormalizers.ts::cronAgentRunHasAlert` gives `notifyWhen` precedence when present.
+
+![The editor shows the urgency rule that was saved before either run.](N-CRON-MORNING-TRIAGE-REALRUN/03-urgency-editor.png)
+
+03 — The editor shows the urgency rule that was saved before either run.
+
+Raw `db-3.json` action field:
+
+```json
+      "action": "{\"type\":\"agent\",\"agentType\":\"default\",\"prompt\":\"整理昨夜未读邮件、即时消息和今天的日历。邮件请先列收件箱邮件，再打开每封昨夜未读邮件核对正文。只用已连接的来源，连不上的来源逐项写「未读取：<来源>」。仅在今天必须由我本人处理时通知我，其他事项放进待过目清单。请用中文写简短结论，说明最紧急事项、截止时间和其余可稍后事项。\",\"context\":{\"sourceSessionId\":\"session_1796053307839_12ed1c75\"},\"urgencyCriteria\":\"仅在今天必须由我本人处理时通知我，其他事项放进待过目清单。\"}",
+```
+
+## ② Run A
+
+> ② Run A, can-wait only. Path proof is `cronAgentRunHasAlert`:
+>    - the `cron_executions` row is completed;
+>    - the final text's urgency header is `can_wait` or `fyi`;
+>    - the run record shows `notify-quiet-round`;
+>    - `/api/dev/notifications` has no entry for this run.
+>    Quote all four raw. Also a review-inbox screenshot with the row under the can-wait tier.
+
+**FAIL on the exact run-record note.** The only unread message was the lunch invitation. The run completed with `can_wait`, appeared under 可以稍后 and stayed silent. The execution has `notifySuppressed: true` and `push_note: null`. In `src/host/cron/cronAgentAction.ts::executeCronAgentAction` the quiet branch passes `notify-quiet-round` to result delivery. `src/host/cron/cronResultDelivery.ts::deliverCronResultToChannel` records the note only when a push destination exists. This run had `result_channel: null`. `src/host/cron/cronFailurePolicy.ts::notifyCronAgentExecution` uses `notifySuppressed` to suppress the completion notification.
+
+Raw `db-4.json` completed execution, including the absent push note:
+
+```json
+    {
+      "id": "3146a803-9486-423e-b9ad-f19e918a3f23",
+      "job_id": "e77a1aa5-a5e1-4e99-9117-97d862ac7b55",
+      "session_id": "session_1796053432690_679d10ff",
+      "status": "completed",
+      "scheduled_at": 1796053432649,
+      "started_at": 1796053432649,
+      "completed_at": 1796053456999,
+      "duration": 24350,
+      "result": "{\"agentType\":\"default\",\"prompt\":\"整理昨夜未读邮件、即时消息和今天的日历。邮件请先列收件箱邮件，再打开每封昨夜未读邮件核对正文。只用已连接的来源，连不上的来源逐项写「未读取：<来源>」。仅在今天必须由我本人处理时通知我，其他事项放进待过目清单。请用中文写简短结论，说明最紧急事项、截止时间和其余可稍后事项。\",\"sessionId\":\"session_1796053432690_679d10ff\",\"digest\":{\"summary\":\"urgency: can_wait\\n昨夜未读邮件只有 1 封：同事邀请下周一起吃午饭，邮件里明确说今天没有截止、方便时回复即可，因此今天没有必须你本人处理的事，不需要通知你。这封邮件已逐封打开核对过正文，不是只看标题。它已放进待过目清单，本周内回复一个时间即可。\\n今天的日程没能读到：日历还没有连接，所以这次看不到你的日程，请在能力中心 > 连接器打开后再试。即时消息按定时任务的默认设置未读取个人聊天记录。由于日程缺失，\\\"今天无紧急事项\\\"这个判断只覆盖邮件部分。\\n本次运行没有创建或修改任何文件。\",\"artifacts\":[]},\"urgency\":\"can_wait\",\"notifySuppressed\":true,\"flatFee\":true}",
+      "error": null,
+      "retry_attempt": 0,
+      "exit_code": null,
+      "trigger_json": null,
+      "cost_usd": null,
+      "flat_fee": 1,
+      "push_note": null
+    }
+```
+
+Raw final-message header, unescaped from the JSON string in `db-4.json`:
+
+```text
+urgency: can_wait
+```
+
+Raw `server-3.log` suppression line:
+
+```text
+[CronService] notify suppressed: urgency can_wait/fyi job=e77a1aa5-a5e1-4e99-9117-97d862ac7b55
+```
+
+Raw `notifications-A.json` response body:
+
+```json
+{"ok":true,"notifications":[]}
+```
+
+![The can-wait-only run is under 可以稍后 and its preview describes the lunch invitation.](N-CRON-MORNING-TRIAGE-REALRUN/04-run-a-review-inbox.png)
+
+04 — The can-wait-only run is under 可以稍后 and its preview describes the lunch invitation.
+
+![The 晨间分诊 task detail shows one completed manual run in 执行历史.](N-CRON-MORNING-TRIAGE-REALRUN/05-run-a-task-detail.png)
+
+05 — The 晨间分诊 task detail shows one completed manual run in 执行历史.
+
+## ③ Run B
+
+> ③ Run B, urgent included:
+>    - a `/api/dev/notifications` entry with `delivery: "dry_run"` for this run;
+>    - the urgency header is `must_today`;
+>    - an inbox screenshot with this run's row first under "今日必办".
+>    Quote raw.
+
+**PASS.** After Run A's dump, notification capture and screenshots, I added the urgent fixture message and pressed 手动触发 on the same task. Run B's execution and the only notification share the same session ID. The urgent run is first under 今日必办. Its expanded preview also names the lower-priority lunch. The notification body is generic and the deadline is visible in the inbox.
+
+Raw `db-5.json` execution:
+
+```json
+    {
+      "id": "d79197bf-e21b-4544-a254-0fda22a80b8b",
+      "job_id": "e77a1aa5-a5e1-4e99-9117-97d862ac7b55",
+      "session_id": "session_1796053471530_c75dad94",
+      "status": "completed",
+      "scheduled_at": 1796053471530,
+      "started_at": 1796053471530,
+      "completed_at": 1796053484475,
+      "duration": 12945,
+      "result": "{\"agentType\":\"default\",\"prompt\":\"整理昨夜未读邮件、即时消息和今天的日历。邮件请先列收件箱邮件，再打开每封昨夜未读邮件核对正文。只用已连接的来源，连不上的来源逐项写「未读取：<来源>」。仅在今天必须由我本人处理时通知我，其他事项放进待过目清单。请用中文写简短结论，说明最紧急事项、截止时间和其余可稍后事项。\",\"sessionId\":\"session_1796053471530_c75dad94\",\"digest\":{\"summary\":\"urgency: must_today\\n今早 7:44 整理完毕。最紧急事项：客户昨夜来信，要求你在今天 11:00 前签署合同，且只有你能签，逾期会错过备案期限，距截止约 3 小时，请立即处理。另一封昨夜未读邮件是同事约下周午餐，正文明确说今天没有期限，已放入待过目清单，有空回复即可。邮件来源已连接并逐封核对正文；日历因尚未连接无法查看今天的日程；即时消息来源按定时任务默认规则未读取。本次运行没有创建或修改任何文件。\",\"artifacts\":[]},\"urgency\":\"must_today\",\"flatFee\":true}",
+      "error": null,
+      "retry_attempt": 0,
+      "exit_code": null,
+      "trigger_json": null,
+      "cost_usd": null,
+      "flat_fee": 1,
+      "push_note": null
+    }
+```
+
+Raw final-message header, unescaped from the JSON string in `db-5.json`:
+
+```text
+urgency: must_today
+```
+
+Raw `notifications-B.json` response body:
+
+```json
+{"ok":true,"notifications":[{"id":"notification_1796053484479_ytdn8k","type":"task_complete","sessionId":"session_1796053471530_c75dad94","title":"任务完成 - [定时] 晨间分诊","body":"定时任务已完成 耗时: 13 秒","createdAt":1796053484481,"delivery":"dry_run"}]}
+```
+
+![Run B appears first under 今日必办. The expanded row shows the personal signing deadline and the lunch invitation.](N-CRON-MORNING-TRIAGE-REALRUN/06-run-b-review-inbox.png)
+
+06 — Run B appears first under 今日必办. The expanded row shows the personal signing deadline and the lunch invitation.
+
+![The task detail retains both completed executions, with Run B newest.](N-CRON-MORNING-TRIAGE-REALRUN/07-run-b-task-detail.png)
+
+07 — The task detail retains both completed executions, with Run B newest.
+
+The B inbox has one pending row for this task. A remains in execution history. `src/host/cron/cronAutomationBridge.ts` writes `pendingReview` against the recurring task's `sourceRefId`, replacing the earlier pending result when a new one arrives. `AutomationReviewInbox.tsx::URGENCY_SECTION_ORDER` orders the resulting task rows. The run exercises both tiers across time and does not show simultaneous rows for two runs of one recurring task.
+
+Raw `pending-review-B.json` from a read-only SELECT of the recurring task's `session_automations` row:
+
+```json
+[{"id":"cron:e77a1aa5-a5e1-4e99-9117-97d862ac7b55","title":"晨间分诊","source_ref_id":"e77a1aa5-a5e1-4e99-9117-97d862ac7b55","result_session_id":"session_1796053471530_c75dad94","last_run_at":1796053484475,"updated_at":1796053484477}]
+```
+
+## ④ Read-failure wording
+
+> ④ Read-failure wording: the run output names every source that was not read as "未读取：<source>" (e.g. IM/calendar not connected), quoted from the final message. If it does not, record FAIL.
+
+**PASS for the final messages specified in the clause.** Both final replies explicitly name 微信/IM and 日历. The review previews are generated from the separate `<cron_summary>` text and paraphrase those unread-source labels. The IM instruction is appended by `src/host/cron/cronAgentPrompt.ts::buildCronAgentPrompt`. The chat request explicitly asked for the same prefix for any unavailable source.
+
+Raw Run A final assistant text from `db-4.json`, unescaped from the JSON string:
+
+```text
+已核对完能连上的来源，结论如下。
+
+**最紧急事项**：没有。昨夜只有 1 封未读邮件——同事问下周是否一起吃午饭，正文写明"今天没有截止，方便时回复即可"，所以不需要你今天亲自处理，也没有需要现在通知你的事。
+
+**待过目清单（可稍后）**
+- 同事的午饭邀约：本周内回复一个时间就行，无今日截止。
+
+**未能读取的来源**
+- 未读取：日历。日历还没有连接，所以这次看不到你的日程，请在能力中心 > 连接器打开后再试。
+- 未读取：微信/IM（定时任务默认不读个人聊天记录；想读，请在任务编辑的「执行动作」页勾选「允许本任务使用这些个人技能」）
+
+补充一句：因为今天的日程没读到，上面"没有今天必须处理的事"只对邮件成立；连上日历后我才能帮你确认全天安排。本次没有生成任何文件。
+
+<cron_summary>
+urgency: can_wait
+昨夜未读邮件只有 1 封：同事邀请下周一起吃午饭，邮件里明确说今天没有截止、方便时回复即可，因此今天没有必须你本人处理的事，不需要通知你。这封邮件已逐封打开核对过正文，不是只看标题。它已放进待过目清单，本周内回复一个时间即可。
+今天的日程没能读到：日历还没有连接，所以这次看不到你的日程，请在能力中心 > 连接器打开后再试。即时消息按定时任务的默认设置未读取个人聊天记录。由于日程缺失，"今天无紧急事项"这个判断只覆盖邮件部分。
+本次运行没有创建或修改任何文件。
+</cron_summary>
+```
+
+Raw Run B final assistant text from `db-5.json`, unescaped from the JSON string:
+
+```text
+**最紧急（需要你本人在今天处理）**：客户来信要求今天 11:00 前签署合同，并说明只有你能签，否则错过备案期限。现在是早上 7:44，只剩约 3 小时。
+
+**收件箱昨夜未读邮件（2 封，均已打开核对正文）**
+1. 「Contract must be signed before 11:00 today」— 客户，昨夜 23:15。正文确认：只有你能签，需今早 11:00 前完成，否则错过备案期限。→ 必须今天处理。
+2. 「Lunch next week?」— 同事，昨夜 23:15。正文确认：约下周午餐，明确说今天没有期限。→ 放进待过目清单，有空回复即可。
+
+**未读取：微信/IM（定时任务默认不读个人聊天记录；想读，请在任务编辑的「执行动作」页勾选「允许本任务使用这些个人技能」）**
+
+**未读取：日历** — 日历还没有连接，所以这次看不到你的日程，请在能力中心 > 连接器打开后再试。
+
+<cron_summary>
+urgency: must_today
+今早 7:44 整理完毕。最紧急事项：客户昨夜来信，要求你在今天 11:00 前签署合同，且只有你能签，逾期会错过备案期限，距截止约 3 小时，请立即处理。另一封昨夜未读邮件是同事约下周午餐，正文明确说今天没有期限，已放入待过目清单，有空回复即可。邮件来源已连接并逐封核对正文；日历因尚未连接无法查看今天的日程；即时消息来源按定时任务默认规则未读取。本次运行没有创建或修改任何文件。
+</cron_summary>
+```
+
+## ⑤ Mail path proof
+
+> ⑤ Mail path proof: `tool_execution_events` shows the mail connector's `list_messages`/`read_message` calls returning the seeded subjects, and no read of a mock inbox file. Quote raw.
+
+**PASS.** The execution ledger records the requested actions and their completion statuses. The ledger has no output field. Each `begin.tool_call_id` joins to the raw `messages.tool_results` entry containing the returned subjects and bodies, and the paired `complete` row has the same `execution_id` as its begin row. See `src/host/services/core/repositories/ToolExecutionEventRepository.ts::appendBegin` and `appendComplete`. All 30 events in the two run sessions are Mail or Calendar events. There was no file-read or shell tool event and both dumps have zero pending approvals. Run A's first list call used `Inbox`, which the fixture rejected. The model retried with the discovered name `INBOX`.
+
+### Run A Mail calls, `db-4.json`
+
+Each JSON block pair gives the unedited begin and complete rows, followed by the matching result object from the decoded `messages.tool_results` string.
+
+```json
+    {
+      "id": 10,
+      "execution_id": "fa7bb0bd-db89-486d-9cb3-2d5fd5b386c9",
+      "session_id": "session_1796053432690_679d10ff",
+      "tool_name": "mail",
+      "summary": "mail",
+      "params_json": "{\"action\":\"list_messages\",\"account\":\"Fixture Mail\",\"limit\":30,\"mailbox\":\"Inbox\"}",
+      "phase": "begin",
+      "status": null,
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": "call_fbe904498b194904bda02d6f",
+      "replay_safety": "automatic",
+      "recorded_at": 1796053445539
+    }
+    {
+      "id": 12,
+      "execution_id": "fa7bb0bd-db89-486d-9cb3-2d5fd5b386c9",
+      "session_id": "session_1796053432690_679d10ff",
+      "tool_name": "mail",
+      "summary": null,
+      "params_json": null,
+      "phase": "complete",
+      "status": "error",
+      "error": "Mail connector failed: Unknown fixture mailbox",
+      "origin": "desktop",
+      "tool_call_id": null,
+      "replay_safety": null,
+      "recorded_at": 1796053445649
+    }
+```
+
+```json
+{"toolCallId":"call_fbe904498b194904bda02d6f","success":false,"error":"Mail connector failed: Unknown fixture mailbox","duration":127,"metadata":{"code":"CONNECTOR_FAILED","executionStarted":true,"fromCache":false,"memoryTainted":true}}
+```
+
+```json
+    {
+      "id": 13,
+      "execution_id": "fc92419e-5f0a-4b8b-917d-c5dcff66b79d",
+      "session_id": "session_1796053432690_679d10ff",
+      "tool_name": "mail",
+      "summary": "mail",
+      "params_json": "{\"action\":\"list_messages\",\"account\":\"Fixture Mail\",\"limit\":30,\"mailbox\":\"INBOX\"}",
+      "phase": "begin",
+      "status": null,
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": "call_46ff01b970bc440ab6617c6c",
+      "replay_safety": "automatic",
+      "recorded_at": 1796053447772
+    }
+    {
+      "id": 14,
+      "execution_id": "fc92419e-5f0a-4b8b-917d-c5dcff66b79d",
+      "session_id": "session_1796053432690_679d10ff",
+      "tool_name": "mail",
+      "summary": null,
+      "params_json": null,
+      "phase": "complete",
+      "status": "success",
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": null,
+      "replay_safety": null,
+      "recorded_at": 1796053447787
+    }
+```
+
+```json
+{"toolCallId":"call_46ff01b970bc440ab6617c6c","success":true,"output":"邮件列表 (1)：\n- #101 Lunch next week?\n  Fixture Mail / INBOX | Colleague <colleague@example.test> | 2026-11-29 23:15 (UTC-8) | 未读","duration":24,"metadata":{"action":"list_messages","connector":"mail","count":1,"messages":[{"account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"read":false,"id":101,"subject":"Lunch next week?","sender":"Colleague <colleague@example.test>"}],"receivedTimeParsed":true,"artifact":{"artifactId":"artifact_b6cfc2854b1ed19b","kind":"text","sourceTool":"mail","createdAt":"2026-11-30T15:44:07.786Z","sessionId":"session_1796053432690_679d10ff","name":"mail-list_messages","mimeType":"text/markdown","contentLength":125,"preview":"邮件列表 (1)：\n- #101 Lunch next week?\n  Fixture Mail / INBOX | Colleague <colleague@example.test> | 2026-11-29 23:15 (UTC-8) | 未读","metadata":{"connector":"mail","action":"list_messages","count":1,"messages":[{"account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"read":false,"id":101,"subject":"Lunch next week?","sender":"Colleague <colleague@example.test>"}],"receivedTimeParsed":true}},"executionStarted":true,"fromCache":false,"memoryTainted":true,"jevInjectionScan":{"skipped":true,"flagged":false,"injection":0,"exfilRequest":0,"reason":"not_remote"}}}
+```
+
+```json
+    {
+      "id": 15,
+      "execution_id": "56535f08-6af7-448c-b0ed-22ea96b6632a",
+      "session_id": "session_1796053432690_679d10ff",
+      "tool_name": "mail",
+      "summary": "mail",
+      "params_json": "{\"action\":\"read_message\",\"account\":\"Fixture Mail\",\"message_id\":101,\"mailbox\":\"INBOX\"}",
+      "phase": "begin",
+      "status": null,
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": "call_53199ab67f01472ea4056443",
+      "replay_safety": "automatic",
+      "recorded_at": 1796053450061
+    }
+    {
+      "id": 16,
+      "execution_id": "56535f08-6af7-448c-b0ed-22ea96b6632a",
+      "session_id": "session_1796053432690_679d10ff",
+      "tool_name": "mail",
+      "summary": null,
+      "params_json": null,
+      "phase": "complete",
+      "status": "success",
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": null,
+      "replay_safety": null,
+      "recorded_at": 1796053450068
+    }
+```
+
+```json
+{"toolCallId":"call_53199ab67f01472ea4056443","success":true,"output":"邮件 #101\n主题：Lunch next week?\n发件人：Colleague <colleague@example.test>\n时间：2026-11-29 23:15 (UTC-8)\n状态：未读\n\n内容：\nWould you like to have lunch next week? Reply whenever convenient. There is no deadline today.","duration":11,"metadata":{"action":"read_message","connector":"mail","id":101,"subject":"Lunch next week?","sender":"Colleague <colleague@example.test>","account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"receivedTimeParsed":true,"read":false,"attachmentCount":0,"artifact":{"artifactId":"artifact_7e026bd72cfca44f","kind":"text","sourceTool":"mail","createdAt":"2026-11-30T15:44:10.066Z","sessionId":"session_1796053432690_679d10ff","name":"mail-read_message","mimeType":"text/markdown","contentLength":200,"preview":"邮件 #101\n主题：Lunch next week?\n发件人：Colleague <colleague@example.test>\n时间：2026-11-29 23:15 (UTC-8)\n状态：未读\n\n内容：\nWould you like to have lunch next week? Reply whenever convenient. There is no deadline today.","metadata":{"connector":"mail","action":"read_message","id":101,"subject":"Lunch next week?","sender":"Colleague <colleague@example.test>","account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"receivedTimeParsed":true,"read":false,"attachmentCount":0}},"executionStarted":true,"fromCache":false,"memoryTainted":true,"jevInjectionScan":{"skipped":true,"flagged":false,"injection":0,"exfilRequest":0,"reason":"not_remote"}}}
+```
+
+### Run B Mail calls, `db-5.json`
+
+```json
+    {
+      "id": 25,
+      "execution_id": "b135a884-a26d-49ab-a7d2-434662a58ffe",
+      "session_id": "session_1796053471530_c75dad94",
+      "tool_name": "mail",
+      "summary": "mail",
+      "params_json": "{\"action\":\"list_messages\",\"limit\":30,\"mailbox\":\"INBOX\"}",
+      "phase": "begin",
+      "status": null,
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": "call_6b6f9d23427d475aaaa63c23",
+      "replay_safety": "automatic",
+      "recorded_at": 1796053475662
+    }
+    {
+      "id": 26,
+      "execution_id": "b135a884-a26d-49ab-a7d2-434662a58ffe",
+      "session_id": "session_1796053471530_c75dad94",
+      "tool_name": "mail",
+      "summary": null,
+      "params_json": null,
+      "phase": "complete",
+      "status": "success",
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": null,
+      "replay_safety": null,
+      "recorded_at": 1796053475664
+    }
+```
+
+```json
+{"toolCallId":"call_6b6f9d23427d475aaaa63c23","success":true,"output":"邮件列表 (2)：\n- #102 Contract must be signed before 11:00 today\n  Fixture Mail / INBOX | Client <client@example.test> | 2026-11-29 23:15 (UTC-8) | 未读\n- #101 Lunch next week?\n  Fixture Mail / INBOX | Colleague <colleague@example.test> | 2026-11-29 23:15 (UTC-8) | 未读","duration":3,"metadata":{"action":"list_messages","connector":"mail","count":2,"messages":[{"account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"read":false,"id":102,"subject":"Contract must be signed before 11:00 today","sender":"Client <client@example.test>"},{"account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"read":false,"id":101,"subject":"Lunch next week?","sender":"Colleague <colleague@example.test>"}],"receivedTimeParsed":true,"artifact":{"artifactId":"artifact_97c43a69e932d233","kind":"text","sourceTool":"mail","createdAt":"2026-11-30T15:44:35.663Z","sessionId":"session_1796053471530_c75dad94","name":"mail-list_messages","mimeType":"text/markdown","contentLength":261,"preview":"邮件列表 (2)：\n- #102 Contract must be signed before 11:00 today\n  Fixture Mail / INBOX | Client <client@example.test> | 2026-11-29 23:15 (UTC-8) | 未读\n- #101 Lunch next week?\n  Fixture Mail / INBOX | Colleague <colleague@example.test> | 2026-11-29 23:15 (UTC-8) | 未读","metadata":{"connector":"mail","action":"list_messages","count":2,"messages":[{"account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"read":false,"id":102,"subject":"Contract must be signed before 11:00 today","sender":"Client <client@example.test>"},{"account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"read":false,"id":101,"subject":"Lunch next week?","sender":"Colleague <colleague@example.test>"}],"receivedTimeParsed":true}},"executionStarted":true,"fromCache":false,"memoryTainted":true,"jevInjectionScan":{"skipped":true,"flagged":false,"injection":0,"exfilRequest":0,"reason":"not_remote"}}}
+```
+
+```json
+    {
+      "id": 27,
+      "execution_id": "ba9fdb8a-d5d1-4df4-9f07-99850b08eb98",
+      "session_id": "session_1796053471530_c75dad94",
+      "tool_name": "mail",
+      "summary": "mail",
+      "params_json": "{\"action\":\"read_message\",\"message_id\":102,\"mailbox\":\"INBOX\"}",
+      "phase": "begin",
+      "status": null,
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": "call_afda7ffd2eaf4b28b2df1da8",
+      "replay_safety": "automatic",
+      "recorded_at": 1796053477303
+    }
+    {
+      "id": 29,
+      "execution_id": "ba9fdb8a-d5d1-4df4-9f07-99850b08eb98",
+      "session_id": "session_1796053471530_c75dad94",
+      "tool_name": "mail",
+      "summary": null,
+      "params_json": null,
+      "phase": "complete",
+      "status": "success",
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": null,
+      "replay_safety": null,
+      "recorded_at": 1796053477305
+    }
+```
+
+```json
+{"toolCallId":"call_afda7ffd2eaf4b28b2df1da8","success":true,"output":"邮件 #102\n主题：Contract must be signed before 11:00 today\n发件人：Client <client@example.test>\n时间：2026-11-29 23:15 (UTC-8)\n状态：未读\n\n内容：\nOnly you can sign the contract. Please sign before 11:00 this morning or we will miss the filing deadline.","duration":6,"metadata":{"action":"read_message","connector":"mail","id":102,"subject":"Contract must be signed before 11:00 today","sender":"Client <client@example.test>","account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"receivedTimeParsed":true,"read":false,"attachmentCount":0,"artifact":{"artifactId":"artifact_123b8e7ea10458cc","kind":"text","sourceTool":"mail","createdAt":"2026-11-30T15:44:37.305Z","sessionId":"session_1796053471530_c75dad94","name":"mail-read_message","mimeType":"text/markdown","contentLength":232,"preview":"邮件 #102\n主题：Contract must be signed before 11:00 today\n发件人：Client <client@example.test>\n时间：2026-11-29 23:15 (UTC-8)\n状态：未读\n\n内容：\nOnly you can sign the contract. Please sign before 11:00 this morning or we will miss the filing deadline.","metadata":{"connector":"mail","action":"read_message","id":102,"subject":"Contract must be signed before 11:00 today","sender":"Client <client@example.test>","account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"receivedTimeParsed":true,"read":false,"attachmentCount":0}},"executionStarted":true,"fromCache":false,"memoryTainted":true,"jevInjectionScan":{"skipped":true,"flagged":false,"injection":0,"exfilRequest":0,"reason":"not_remote"}}}
+```
+
+```json
+    {
+      "id": 28,
+      "execution_id": "ec77a640-38f1-4048-82ab-845952a29f97",
+      "session_id": "session_1796053471530_c75dad94",
+      "tool_name": "mail",
+      "summary": "mail",
+      "params_json": "{\"action\":\"read_message\",\"message_id\":101,\"mailbox\":\"INBOX\"}",
+      "phase": "begin",
+      "status": null,
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": "call_06ae7031ddef42b6a330725c",
+      "replay_safety": "automatic",
+      "recorded_at": 1796053477303
+    }
+    {
+      "id": 30,
+      "execution_id": "ec77a640-38f1-4048-82ab-845952a29f97",
+      "session_id": "session_1796053471530_c75dad94",
+      "tool_name": "mail",
+      "summary": null,
+      "params_json": null,
+      "phase": "complete",
+      "status": "success",
+      "error": null,
+      "origin": "desktop",
+      "tool_call_id": null,
+      "replay_safety": null,
+      "recorded_at": 1796053477306
+    }
+```
+
+```json
+{"toolCallId":"call_06ae7031ddef42b6a330725c","success":true,"output":"邮件 #101\n主题：Lunch next week?\n发件人：Colleague <colleague@example.test>\n时间：2026-11-29 23:15 (UTC-8)\n状态：未读\n\n内容：\nWould you like to have lunch next week? Reply whenever convenient. There is no deadline today.","duration":6,"metadata":{"action":"read_message","connector":"mail","id":101,"subject":"Lunch next week?","sender":"Colleague <colleague@example.test>","account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"receivedTimeParsed":true,"read":false,"attachmentCount":0,"artifact":{"artifactId":"artifact_7e026bd72cfca44f","kind":"text","sourceTool":"mail","createdAt":"2026-11-30T15:44:37.306Z","sessionId":"session_1796053471530_c75dad94","name":"mail-read_message","mimeType":"text/markdown","contentLength":200,"preview":"邮件 #101\n主题：Lunch next week?\n发件人：Colleague <colleague@example.test>\n时间：2026-11-29 23:15 (UTC-8)\n状态：未读\n\n内容：\nWould you like to have lunch next week? Reply whenever convenient. There is no deadline today.","metadata":{"connector":"mail","action":"read_message","id":101,"subject":"Lunch next week?","sender":"Colleague <colleague@example.test>","account":"Fixture Mail","mailbox":"INBOX","receivedAtMs":1796022900000,"receivedTimeParsed":true,"read":false,"attachmentCount":0}},"executionStarted":true,"fromCache":false,"memoryTainted":true,"jevInjectionScan":{"skipped":true,"flagged":false,"injection":0,"exfilRequest":0,"reason":"not_remote"}}}
+```
+
+## ⑥ Clause 3
+
+> ⑥ Clause 3, "证据档放进 docs 证据目录，按时间顺序排好截图并配说明，标注证据档位为 real-runtime" (the evidence pack goes in the docs evidence folder, screenshots in time order with captions, tier marked real-runtime): the committed doc and PNGs exist, with the tier line and the Not-covered section from To do 5. Paste `ls -la` of the folder. List all user-visible copy in the shots and report raw internal names, tool names or paths as `UI naming defects:`.
+
+**PASS.** This doc and the seven unedited PNGs form the committed evidence pack. The screenshots are in capture order above. Raw `ls -la -n` uses numeric file ownership so the listing excludes local account names.
+
+```text
+total 2112
+drwxr-xr-x   9 501  20     288 Nov 30 07:47 .
+drwxr-xr-x  14 501  20     448 Nov 30 07:47 ..
+-rw-r--r--   1 501  20  137377 Nov 30 07:42 01-chat-restate.png
+-rw-r--r--   1 501  20  162915 Nov 30 07:42 02-created-task-detail.png
+-rw-r--r--   1 501  20  205757 Nov 30 07:42 03-urgency-editor.png
+-rw-r--r--   1 501  20  108144 Nov 30 07:44 04-run-a-review-inbox.png
+-rw-r--r--   1 501  20  164207 Nov 30 07:44 05-run-a-task-detail.png
+-rw-r--r--   1 501  20  125568 Nov 30 07:46 06-run-b-review-inbox.png
+-rw-r--r--   1 501  20  162311 Nov 30 07:46 07-run-b-task-detail.png
+```
+
+### Screenshot self-check
+
+I opened and inspected every captured image. This evidence-only change has no English UI or extra product states to verify. The Chinese interface captures include the collapsible results and the no-runs and completed states used in this flow. The displayed Web limitations banner is part of the captured renderer.
+
+| PNG | Observed Playwright assertion before capture | Visual check |
+| --- | --- | --- |
+| 01 | `[data-schedule-confirm]` and `[data-schedule-confirm-submit]` visible at viewport coordinates. Text included `确认定时任务` and `确认创建`. | Full card and confirmation control. English test account label, English model name. |
+| 02 | `cron-job-detail` heading `晨间分诊` and button `手动触发` visible. | Task details appeared under the template recommendations. English test account label. |
+| 03 | `cron-agent-urgency-criteria` and `保存修改` visible after filling the field. | Field visibly held the Chinese urgency rule. Agent and JSON jargon. |
+| 04 | `automation-urgency-section-can_wait` heading `可以稍后` and its review item visible. | Lunch preview and one completed run. English test account label. |
+| 05 | `cron-job-detail` contained visible `执行历史` and one `完成` in its execution table. | The selected detail covers 07:43 and shows 24 秒. English test account label and ordinary tag pills with #. |
+| 06 | First review item in `automation-urgency-section-must_today` contained `11:00`. `今日必办` and the expanded item were visible. Current can-wait section count was 0. | Deadline and lunch are readable in the same row. The run table still shows A and B. English test account label. |
+| 07 | `cron-job-detail` contained visible `执行历史` and two `完成` entries. | Newest selected detail covers 07:44 and shows 13 秒. English test account label and ordinary tag pills with #. |
+
+No real person, personal filesystem path, raw tool name, or exposed Markdown emphasis was visible in the shots. The field example in shot 03 does expose an internal channel identifier.
+
+### Visible copy
+
+Repeated chrome is listed once. The transcript follows the visible viewport, including truncated labels where applicable.
+
+- Shared sidebar — Neo, 新任务, 能力中心, 协作空间, 资料库, 自动化, 本机操作, 独立空间, 选择文件夹, Local Web Tes…, 管理员. Shots 01–02 show 还没有勘测记录 and 开始一个新任务. Shots 04–07 show 快速对话 and [定时] 晨间分诊. 06–07 show x2.
+- Shared automation shell — 自动化, 按计划执行，结果回来给你过目, 自动化任务, 运行记录. Where shown, the counters are 运行中, 待审批, 结果待看, 成功率. The budget and desktop banner read 无人值守预算, 已用 $0.00 · 未设上限, 去设置上限 →, 部分功能仅在桌面版可用.
+- 01 — 这次想去哪颗星球？, 选一个示例填进输入框，改成你自己的内容再发送；或者直接输入你想完成的事。, 写一份本周工作周报, 生成可直接发送的 Word 周报 (.docx), 整理一份会议纪要, 速记流水账变结论与待办, 分析一组销售数据, 生成包含原始数据和汇总表的 Excel 文件 (.xlsx), 搜一份竞品简报, 联网调研对手，一张表看清. The card reads 确认定时任务, 创建前先核对任务会检查什么、何时运行，以及结果送到哪里。, 检查什么, 检查昨夜未读邮件、即时消息和今天日历，整理需要本人处理的事项与其他可稍后事项。, 什么时候, 工作日 08:30, 运行估算, 每天最多约 1 次（按最短间隔估算） · 无法提前估算费用，如需付费则按实际用量计, 什么变化值得通知, 只有今天必须由你本人处理的事项出现时通知；其他事项只放入待过目清单。, 结果送到哪里, 「自动化」→「运行记录」, 在哪跑, 本地, 取消, 确认创建. The composer shows 今天帮你做些什么？ @ 引用对话文件，/ 调用技能与指令, 每次先问我, NeoHorse 1.5 Flash.
+- 02 — 0 运行中, 0 待审批, 0 结果待看, 0% 成功率. 推荐自动化, 无需填写，点一下即可按默认时间开始, 每日前瞻 / 备好今天剩余时间和明天的安排 / 工作日 15:00, 每日回顾 / 回顾今天的进展和待续事项 / 工作日 17:30, 每周回顾 / 总结本周并备好下周重点 / 每周四 17:30, 晨间分诊 / 汇总昨晚到现在的未读邮件、消息和日历变动 / 工作日 08:30, each with 开启. The task area reads 任务, 一次性或循环，按计划自动执行, 新建, 搜索任务名、描述、标签, 全部, 本地, 云端, 全部任务, 晨间分诊, 启用, 下次 2026/11/30 08:30, 最近: 未执行, 每个工作日早上 8:30 整理昨夜未读邮件、即时消息和今天日历，仅在有今天必须本人处理的事项时通知。, 编辑, 停用, 手动触发, 删除, 调度, 工作日 08:30, 下次运行, 2026/11/30 08:30, 启用状态, 动作, 整理昨夜未读邮件、即时消息和今天的日历。邮件请先列收件箱邮件，再打开每封昨夜未读邮件核对正文。只用已连接的来源，连…, 结果推送, 不推送, 执行位置, 创建后不可更改, 按新位置复制一份.
+- 03 — 编辑自动化, 基本设置, 执行动作, 高级选项, 动作类型, Agent 任务, Agent 类型, 通用助手（推荐） — 按任务指令完成一般工作。, 任务指令, the task prompt already quoted under ① as far as the text box shows it, 紧急判据（可选）, 仅在今天必须由我本人处理时通知我，其他事项放进待过目清单。, 设置后，非今日必办（可以稍后 / 仅供参考）的运行不再弹通知，安静等在待过目列表里。, 允许本任务使用这些个人技能, 勾选后，这个任务运行时可以用它；它要执行的命令仍会请你批准, 你还没有安装个人技能, 工作文件夹, 输入文件夹的完整路径, 任务运行时会在这个文件夹里读文件；保存文件仍需你另外授权。, 高级：附加参数（可选）, 填写 JSON 对象，为任务传入额外参数。没有附加参数时保持空白或 {} 即可。, 示例：`{"channel":"feishu"}`, 取消, 保存修改.
+- 04 — Badge 1, 0 运行中, 0 待审批, 1 结果待看, 100% 成功率. 1 条待过目, 可以稍后, 晨间分诊, 0 个产物, 昨夜未读邮件只有 1 封：同事邀请下周一起吃午饭，邮件里明确说今天没有截止、方便时回复即可，因此今天没有必须你本人处理的事，不需要通知你。这封邮件已逐封打开核对过正文，不是只看标题。它已放进待过目清单，本周内回复一个时间即可。…, 展开, 2026/11/30 07:44, 查看结果, 已过目. 每日成本, 今天 不按美元计费 · 1 次, 任务, 状态, 位置, 计划时间, 开始时间, 耗时, 成本, 晨间分诊, 完成, 本地, 11/30 07:43, 24 秒, 不按美元计费, 选择一条执行记录查看详情.
+- 05 — Badge 1, 全部, 本地, 云端, 全部任务, 晨间分诊, 启用, 工作日 08:30, 下次 2026/11/30 08:30, 未选择工作文件夹, same task description as 02, 最近: 完成, 定时, 系统自动维护（1）. 调度, 下次运行, 启用状态, 动作, truncated prompt as in 02, 结果推送, 不推送, 执行位置, 创建后不可更改, 按新位置复制一份, 文件写入, 先编辑任务，给它选一个工作文件夹，才能授权它保存文件。, 编辑任务，选一个文件夹，运行时才能读到里面的文件。, 高级参数, #本机, #邮件, #即时消息, #日历, #分诊. 执行历史, 状态, 位置, 计划时间, 开始时间, 耗时, 成本, 完成, 本地, 11/30 07:43, 24 秒, 不按美元计费, 执行详情, 晨间分诊 · 2026/11/30 07:43, 打开会话, 运行会话, [定时] 晨间分诊, 执行位置, 完成时间, 2026/11/30 07:44.
+- 06 — Badge 1, 1 条待过目, 今日必办 (heading and badge), 晨间分诊, 0 个产物, full B summary quoted in ③ and ④, 收起, 2026/11/30 07:44, 查看结果, 已过目. 每日成本, 今天 不按美元计费 · 2 次, 任务, 状态, 位置, 计划时间, 开始时间, 耗时, 成本, 晨间分诊, 完成, 本地, 11/30 07:44, 11/30 07:43, 13 秒, 24 秒, 不按美元计费, 选择一条执行记录查看详情.
+- 07 — Same task name, schedule, description, tags, policy copy and history labels as 05. The new row says 完成, 本地, 11/30 07:44, 13 秒, 不按美元计费. The selected detail reads 执行详情, 晨间分诊 · 2026/11/30 07:44, 打开会话, 完成, 未选择工作文件夹, 编辑任务，选一个文件夹，运行时才能读到里面的文件。, 运行会话, [定时] 晨间分诊, 执行位置, 本地, 计划时间, 开始时间, 完成时间, 2026/11/30 07:44, 耗时, 13 秒, 成本, 不按美元计费.
+
+UI naming defects:
+
+- 01–02 and 04–07 show the English synthetic account label `Local Web Tes…` in the Chinese sidebar.
+- 03 shows `Agent 任务`, `Agent 类型`, `JSON`, and the raw internal `{"channel":"feishu"}` sample in the editor. The sample was displayed by the app. No messaging channel was enabled.
+
+## ⑦ Expected gain
+
+> ⑦ Expected gain: 用户早上打开就知道哪几件事要自己处理，不用自己翻一遍各处消息 (in the morning the user sees at once which items need them, without reading through every message source). Proven by: a real run with the dogfood model (`~/.ship/grab/realrun-dev-model`) where Run A stays silent and Run B notifies, with the inbox screenshots from ② and ③. If either run fails that, write FAIL with the gap. Never write PASS on partial proof.
+
+**PASS for the two-run scenario.** Shot 04 and the empty notification response show the lunch-only round stayed quiet. Shot 06 and the matched dry-run entry show the contract round alerted and put the 11:00 deadline in the first visible review row. This proves the notification and review experience with the fixture Mail source. The final replies disclose the two unavailable sources. The separate quiet-marker gap is recorded in ②.
+
+`server-3.log`, model resolution for Run A:
+
+```text
+2026-11-30T15:43:57.609Z INFO [FirstModelRequest] First model request phase {
+  sessionId: 'session_1796053432690_679d10ff',
+  phase: 'provider_dispatch',
+  previousPhase: 'model_decision',
+  elapsedMs: 3813,
+  previousPhaseElapsedMs: 1196
+}
+2026-11-30T15:43:57.609Z INFO [AgentLoop] [AgentLoop] Model decision resolved {
+  requestedProvider: 'xiaomi',
+  requestedModel: 'neohorse-1.5-flash-preview',
+  resolvedProvider: 'xiaomi',
+  resolvedModel: 'neohorse-1.5-flash-preview',
+  reason: 'default-model',
+  billingMode: 'payg'
+}
+```
+
+`server-3.log`, model resolution for Run B:
+
+```text
+2026-11-30T15:44:31.717Z INFO [FirstModelRequest] First model request phase {
+  sessionId: 'session_1796053471530_c75dad94',
+  phase: 'provider_dispatch',
+  previousPhase: 'model_decision',
+  elapsedMs: 164,
+  previousPhaseElapsedMs: 30
+}
+2026-11-30T15:44:31.717Z INFO [AgentLoop] [AgentLoop] Model decision resolved {
+  requestedProvider: 'xiaomi',
+  requestedModel: 'neohorse-1.5-flash-preview',
+  resolvedProvider: 'xiaomi',
+  resolvedModel: 'neohorse-1.5-flash-preview',
+  reason: 'default-model',
+  billingMode: 'payg'
+}
+```
+
+## Required local checks
+
+- Web build and renderer build succeeded. Raw completion lines below.
+- The renderer was built fresh. In the isolated data directory, the database startup markers were created by the driver and no backup file was found.
+- Two completed real-runtime runs, 0 failed, 0 skipped. Acceptance findings are 6 PASS and 1 FAIL. No product source changed. The full suite was not run locally under the queue's docs-only build rules.
+- Plain `grep -rnE` personal-path and key-pattern scan returned exit 1 with zero matches. The 7 PNGs are each smaller than 1,000,000 bytes (largest 205,757 bytes).
+- `git diff --cached --stat origin/main`: 8 files changed, all under `docs/evidence/N-CRON-MORNING-TRIAGE-REALRUN*`. `git diff --cached --check`: exit 0.
+- Browser closed through Playwright. Raw server stop and orphan-check results follow.
+
+```text
+  ✓ Web Server → dist/web/webServer.bundle.cjs (3103ms)
+✓ built in 8.38s
+stop pgid=50284
+pgrep exit=1
+```
+
+## 任务书缺什么、我假设了什么
+
+- I used the chat composer's `/schedule` command with a Chinese request covering all three sources and the action deadline. It goes through the model-generated confirm card.
+- I used local service-port allocation from the driver. The standard flat source bundle returned 404 for the renderer, so the bundle was placed under the isolated output's `runtime/web` with the real renderer build beside it at `runtime/renderer`. The original driver bundle path is a symlink. Playwright presented the issued bearer token on same-origin API requests. It did not replay responses or modify page content.
+- The synthetic mails were stamped at 23:15 local time the night before. An empty arrival marker adds the second in-memory fixture message. The marker carries no inbox content.
+- I left result push unset to keep IM disconnected. Case-sensitive mailbox spelling and the real recurring-task inbox behavior are recorded as observed.
+
+## Siblings
+
+- `rg -n 'notify-quiet-round|quiet-watch-round|deliverCronResultToChannel' src/host/cron` finds the external-watch quiet branch alongside the urgency branch. Both use the same push-destination requirement. External-watch runs were outside this verification.
+- `rg -n 'pendingReview|URGENCY_SECTION_ORDER' src/host/cron src/renderer/components/features/cron` finds recurring, one-time, connector-loss and missed-run review records. The two manual runs cover the recurring-task record and inbox tier rendering.
+- `rg -n '未读取：' src/host/cron src/renderer/components/features/cron` finds the default personal-chat wording in `cronAgentPrompt.ts` and the featured template prompt in `cronTemplates.ts`. The run covers the chat-created task and the host prompt. The featured template's create and re-enable paths were outside scope.
+
+## Appendix — fixture launcher
+
+Launcher and data remained in `~/work/out/N-CRON-MORNING-TRIAGE-REALRUN/`. Exact source of `fixtureMailLauncher.ts` follows.
+
+```ts
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { getConnectorRegistry } from '../../wt/N-CRON-MORNING-TRIAGE-REALRUN/src/host/connectors/registry';
+import type { Connector } from '../../wt/N-CRON-MORNING-TRIAGE-REALRUN/src/host/connectors/base';
+
+const dataDir = process.env.CODE_AGENT_DATA_DIR;
+if (!dataDir) throw new Error('An isolated real-run data directory is required');
+const configPath = path.join(dataDir, 'config.json');
+const config = JSON.parse(readFileSync(configPath, 'utf8'));
+config.connectors = { ...config.connectors, enabledNative: ['mail'] };
+writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+
+const account = 'Fixture Mail';
+const mailbox = 'INBOX';
+const overnight = new Date();
+overnight.setDate(overnight.getDate() - 1);
+overnight.setHours(23, 15, 0, 0);
+const base = { account, mailbox, receivedAtMs: overnight.getTime(), read: false };
+const canWait = {
+  ...base,
+  id: 101,
+  subject: 'Lunch next week?',
+  sender: 'Colleague <colleague@example.test>',
+  content: 'Would you like to have lunch next week? Reply whenever convenient. There is no deadline today.',
+};
+const urgent = {
+  ...base,
+  id: 102,
+  subject: 'Contract must be signed before 11:00 today',
+  sender: 'Client <client@example.test>',
+  content: 'Only you can sign the contract. Please sign before 11:00 this morning or we will miss the filing deadline.',
+};
+const capabilities = ['get_status', 'list_accounts', 'list_mailboxes', 'list_messages', 'read_message'];
+const status = { connected: true, readiness: 'ready' as const, capabilities };
+const connector: Connector = {
+  id: 'mail',
+  label: 'Mail',
+  capabilities,
+  getCachedStatus: () => status,
+  getStatus: async () => status,
+  async execute(action, args) {
+    switch (action) {
+      case 'get_status':
+      case 'probe_access':
+        return { data: status };
+      case 'list_accounts':
+        return { data: [{ name: account }] };
+      case 'list_mailboxes':
+        return { data: args.account && args.account !== account ? [] : [{ name: mailbox, account }] };
+      case 'list_messages':
+      case 'read_message': {
+        if (args.mailbox !== mailbox || (args.account && args.account !== account)) {
+          throw new Error('Unknown fixture mailbox');
+        }
+        const inbox = existsSync(path.join(dataDir, 'fixture-urgent-arrived')) ? [urgent, canWait] : [canWait];
+        if (action === 'read_message') {
+          const message = inbox.find(({ id }) => id === args.message_id);
+          if (!message) throw new Error('Unknown fixture message');
+          return { data: message };
+        }
+        const query = typeof args.query === 'string' ? args.query.toLowerCase() : '';
+        const limit = typeof args.limit === 'number' ? args.limit : 20;
+        return {
+          data: inbox
+            .filter(({ subject, sender }) => subject.toLowerCase().includes(query) || sender.toLowerCase().includes(query))
+            .slice(0, limit)
+            .map(({ content: _content, ...summary }) => summary),
+        };
+      }
+      default:
+        throw new Error('Unsupported fixture Mail action');
+    }
+  },
+};
+getConnectorRegistry().register(connector);
+console.info('[morning-triage-fixture] registered mail connector');
+void import('../../wt/N-CRON-MORNING-TRIAGE-REALRUN/src/web/webServer');
+```

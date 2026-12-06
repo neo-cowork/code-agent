@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants';
 
 const state = vi.hoisted(() => ({
   request: null as PermissionRequest | null,
@@ -12,6 +13,7 @@ const state = vi.hoisted(() => ({
 const invoke = vi.hoisted(() => vi.fn());
 const saveMemory = vi.hoisted(() => vi.fn());
 const setPendingPermissionRequest = vi.hoisted(() => vi.fn());
+const recordPermissionDecision = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
 const ipcAvailable = vi.hoisted(() => ({ value: true }));
 
@@ -24,6 +26,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
     pendingPermissionRequest: state.request,
     pendingPermissionSessionId: state.sessionId,
     setPendingPermissionRequest,
+    recordPermissionDecision: state.request?.id === deletion.id ? recordPermissionDecision : undefined,
     language: 'zh',
     setLanguage: () => {},
     cloudUIStrings: undefined,
@@ -59,6 +62,25 @@ const request: PermissionRequest = {
   timestamp: 1,
 };
 
+const deletion: PermissionRequest = {
+  ...request,
+  id: 'permission-delete',
+  tool: 'Delete',
+  type: 'file_delete',
+  forceConfirm: true,
+};
+
+const activationHint = '刚切回 Neo，这一下没有生效。确认要继续，请再点一次「允许」。';
+
+function pointerDown(button: HTMLElement) {
+  fireEvent(button, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+}
+
+function pointerClick(button: HTMLElement) {
+  pointerDown(button);
+  fireEvent.click(button, { detail: 1 });
+}
+
 // 紧凑权限卡按钮点即裁决，不再二次确认。
 function confirmAllowOnce() {
   fireEvent.click(screen.getByRole('button', { name: /^允许$/ }));
@@ -75,6 +97,7 @@ describe('PermissionCard respond path', () => {
   afterEach(() => {
     cleanup();
     releaseApprovalResponse(request.id);
+    releaseApprovalResponse(deletion.id);
     vi.restoreAllMocks();
   });
 
@@ -105,6 +128,73 @@ describe('PermissionCard respond path', () => {
 
     expect(screen.getAllByText('暂不')).toHaveLength(1);
   });
+
+  it.each(['focus before pointerdown', 'focus after pointerdown', 'unfocused pointerdown'])(
+    'blocks the first delete Allow with %s and accepts the next click',
+    async (order) => {
+      state.request = deletion;
+      invoke.mockResolvedValue(undefined);
+      const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(order !== 'unfocused pointerdown');
+      render(<PermissionCard />);
+      const allow = screen.getByRole('button', { name: /^允许$/ });
+      if (order === 'focus before pointerdown') fireEvent.focus(window);
+      pointerDown(allow);
+      if (order === 'focus after pointerdown') fireEvent.focus(window);
+      fireEvent.click(allow, { detail: 1 });
+
+      expect(invoke).not.toHaveBeenCalled();
+      expect(screen.getByRole('status').textContent).toBe(activationHint);
+
+      hasFocus.mockReturnValue(true);
+      pointerClick(allow);
+      await waitFor(() => {
+        expect(invoke).toHaveBeenCalledExactlyOnceWith(
+          IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, deletion.id, 'allow', deletion.sessionId,
+        );
+        expect(recordPermissionDecision).toHaveBeenCalledExactlyOnceWith(deletion, 'once', 'session-current');
+      });
+      expect(screen.queryByRole('status')).toBeNull();
+    },
+  );
+
+  it.each([
+    ['normal Allow', request, /^允许$/, 'allow'],
+    ['delete Deny', deletion, /^暂不$/, 'deny'],
+  ] as const)('accepts %s on the activation click', async (_case, pending, name, response) => {
+    state.request = pending;
+    invoke.mockResolvedValue(undefined);
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    render(<PermissionCard />);
+    fireEvent.focus(window);
+    pointerClick(screen.getByRole('button', { name }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(
+      IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, pending.id, response, pending.sessionId,
+    ));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it.each(['after the grace period', 'by keyboard during the grace period'])(
+    'accepts delete Allow %s',
+    async (scenario) => {
+      state.request = deletion;
+      invoke.mockResolvedValue(undefined);
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      const now = vi.spyOn(performance, 'now').mockReturnValue(0);
+      render(<PermissionCard />);
+      const allow = screen.getByRole('button', { name: /^允许$/ });
+      fireEvent.focus(window);
+      if (scenario === 'after the grace period') {
+        now.mockReturnValue(INTERACTION_TIMEOUTS.ACTIVATION_CLICK_GUARD + 1);
+        pointerClick(allow);
+      } else {
+        fireEvent.click(allow, { detail: 0 });
+      }
+      await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith(
+        IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, deletion.id, 'allow', deletion.sessionId,
+      ));
+      expect(screen.queryByRole('status')).toBeNull();
+    },
+  );
 
   it('keeps the pending request and allows retry when IPC is unavailable', async () => {
     ipcAvailable.value = false;

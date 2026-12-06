@@ -57,6 +57,7 @@ import { RoleInitialAvatar } from '../../expert/RoleInitialAvatar';
 import { isImeKeyEvent, useImeCompositionRef } from './imeCompositionGuard';
 import { useComposerPopoverMaxHeight } from './useComposerPopoverMaxHeight';
 import { interpolatePlural } from '../../../../i18n/interpolate';
+import { formatProviderDiagnosticLabel } from '../../../../i18n/providerDisplay';
 
 type ExtensionMutationResult = { success: boolean; error?: string };
 
@@ -498,7 +499,7 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       description: sc.status.description,
       icon: <BarChart2 className="w-4 h-4" />,
       action: async () => {
-        writeAssistant(await buildStatusText());
+        writeAssistant(await buildStatusText(language, useAppStore.getState().providerDisplayNames));
       },
     },
     {
@@ -507,7 +508,7 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       description: sc.cost.description,
       icon: <BarChart2 className="w-4 h-4" />,
       action: async () => {
-        writeAssistant(await buildCostText());
+        writeAssistant(await buildCostText(language, useAppStore.getState().providerDisplayNames));
       },
     },
     {
@@ -588,8 +589,10 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       emptyQueryVisible: true,
       emptyQueryRank: 12,
       action: () => {
-        const mc = useAppStore.getState().modelConfig;
-        writeAssistant(t.slashDiagnostics.modelSwitchHint.replace('{provider}', mc.provider).replace('{model}', mc.model));
+        const { modelConfig: mc, providerDisplayNames } = useAppStore.getState();
+        const provider = formatProviderDiagnosticLabel(mc.provider, providerDisplayNames, language);
+        // 只在模板片段里替换：服务名、模型 id 里带 {model}/{provider} 字样都原样显示。
+        writeAssistant(t.slashDiagnostics.modelSwitchHint.split('{provider}').map((part) => part.replace('{model}', mc.model)).join(provider));
       },
     },
     {
@@ -618,14 +621,14 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       description: sc.config.description,
       icon: <Settings className="w-4 h-4" />,
       action: () => {
-        const mc = useAppStore.getState().modelConfig;
+        const { modelConfig: mc, providerDisplayNames } = useAppStore.getState();
         const wd = useStatusStore.getState().workingDirectory ?? 'N/A';
         const sid = useSessionStore.getState().currentSessionId ?? t.slashDiagnostics.configNoSession;
         writeAssistant(
           t.slashDiagnostics.configHeader +
           t.slashDiagnostics.configWorkingDir.replace('{wd}', wd) +
           t.slashDiagnostics.configModel.replace('{model}', mc.model) +
-          t.slashDiagnostics.configProvider.replace('{provider}', mc.provider) +
+          t.slashDiagnostics.configProvider.replace('{provider}', formatProviderDiagnosticLabel(mc.provider, providerDisplayNames, language)) +
           t.slashDiagnostics.configSessionId.replace('{sid}', sid)
         );
       },

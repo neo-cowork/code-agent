@@ -45,7 +45,7 @@ export function validateEventScheduleConstraints(subject: EventScheduleValidatio
   if (subject.schedule.source === 'connector') {
     // connector 源（N-TRIGGER-CONNECTOR-MAIL）：连接器类别与账号同受显式绑定约束。
     if (
-      subject.schedule.connector !== 'mail'
+      (subject.schedule.connector !== 'mail' && subject.schedule.connector !== 'mailbox')
       || subject.schedule.eventName !== 'message'
       || typeof subject.schedule.accountId !== 'string'
       || !subject.schedule.accountId.trim()

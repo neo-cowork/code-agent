@@ -169,9 +169,13 @@ describe('SidebarProjectDrawer chat subtitle fallback', () => {
     expect(subtitle?.textContent).toBe('Key takeaways ready');
   });
 
-  it.each(['zh', 'en'] as const)(
-    'treats a default workspace-only snapshot in SidebarSessionList as having no summary (%s)',
-    (language) => {
+  it.each([
+    { language: 'zh', plainChat: false },
+    { language: 'en', plainChat: false },
+    { language: 'en', plainChat: true },
+  ] as const)(
+    'hides workspace-only or plain-chat summaries in SidebarSessionList ($language, plain chat: $plainChat)',
+    ({ language, plainChat }) => {
       useAppStore.setState({ language });
       useSessionListLoadStore.setState({ settled: true, loading: false, error: false, errorCode: null });
       const workingDirectory = '/Users/alice/work/foo';
@@ -193,7 +197,10 @@ describe('SidebarProjectDrawer chat subtitle fallback', () => {
             messageCount: 4,
             turnCount: 2,
             status: 'idle' as const,
-            workbenchSnapshot: deriveSessionWorkbenchSnapshot([], { workingDirectory }),
+            workbenchSnapshot: deriveSessionWorkbenchSnapshot([], {
+              workingDirectory: plainChat ? null : workingDirectory,
+              locale: language,
+            }),
           },
         ],
       };

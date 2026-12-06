@@ -33,15 +33,36 @@ describe('today prompt anchor', () => {
     const now = new Date('2026-08-25T00:30:00.000Z');
 
     expect(formatTodayAnchor(now, 'Asia/Shanghai', 'en').prompt).toBe(
-      "Today's date: 2026-08-25 (Tuesday).\nThe current year is 2026, not 2025 — treat this date as authoritative.\n" +
+      "Today's date: 2026-08-25 (Tuesday).\n" +
+        'Tomorrow: 2026-08-26 (Wednesday).\n' +
+        'The current year is 2026, not 2025 — treat this date as authoritative.\n' +
         'Calendar: this week Mon 08-24 Tue 08-25 Wed 08-26 Thu 08-27 Fri 08-28 Sat 08-29 Sun 08-30; ' +
         'next week Mon 08-31 Tue 09-01 Wed 09-02 Thu 09-03 Fri 09-04 Sat 09-05 Sun 09-06',
     );
     expect(formatTodayAnchor(now, 'Asia/Shanghai', 'zh').prompt).toBe(
-      '今天的日期：2026-08-25（星期二）。\n当前年份是 2026，不是 2025；请将此日期视为权威信息。\n' +
+      '今天的日期：2026-08-25（星期二）。\n' +
+        '明天：2026-08-26（周三）。\n' +
+        '当前年份是 2026，不是 2025；请将此日期视为权威信息。\n' +
         '日历：本周 一08-24 二08-25 三08-26 四08-27 五08-28 六08-29 日08-30；' +
         '下周 一08-31 二09-01 三09-02 四09-03 五09-04 六09-05 日09-06',
     );
+  });
+
+  it.each([
+    {
+      now: '2026-11-29T09:01:00.000Z',
+      en: 'Tomorrow: 2026-11-30 (Monday).',
+      zh: '明天：2026-11-30（周一）。',
+    },
+    {
+      now: '2027-01-01T07:30:00.000Z',
+      en: 'Tomorrow: 2027-01-01 (Friday).',
+      zh: '明天：2027-01-01（周五）。',
+    },
+  ])('precomputes tomorrow from the Los Angeles calendar day at $now', ({ now, en, zh }) => {
+    const zone = 'America/Los_Angeles';
+    expect(formatTodayAnchor(new Date(now), zone, 'en').prompt.split('\n')[1]).toBe(en);
+    expect(formatTodayAnchor(new Date(now), zone, 'zh').prompt.split('\n')[1]).toBe(zh);
   });
 
   it('maps 本周五 / 下周一 / 下周五之后的周一 on the Thursday 2026-11-12 from the calendar line', () => {
@@ -74,7 +95,7 @@ describe('today prompt anchor', () => {
     const expected = formatTodayAnchor(new Date(), undefined, 'zh').prompt;
 
     expect(prompt).toContain('2026-11-12');
-    expect(prompt).toContain(expected.split('\n')[2]);
+    expect(prompt).toContain(expected);
     expect(prompt.indexOf('日历：')).toBeLessThan(prompt.indexOf(DYNAMIC_BOUNDARY_MARKER));
   });
 });

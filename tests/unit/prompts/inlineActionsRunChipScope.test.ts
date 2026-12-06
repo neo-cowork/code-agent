@@ -15,6 +15,10 @@ describe('inline_actions !run scope', () => {
     expect(inlineActions).toContain('Use Bash yourself for approval or say you cannot');
   });
 
+  it('gives options in plain words instead of shell commands for the user to copy', () => {
+    expect(inlineActions).toContain('Give options in plain words, never shell commands for the user to type or copy.');
+  });
+
   it('omits the typecheck run-chip example', () => {
     expect(rulesText).not.toContain('npm%20run%20typecheck');
   });

@@ -1,3 +1,4 @@
+import { getConnectorDeniedRecovery } from '../utils/connectorDeniedRecovery';
 import { useCallback } from 'react';
 import { create } from 'zustand';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -152,6 +153,7 @@ export interface WorkbenchCapabilityQuickActionRunner {
   runQuickAction: (
     capability: WorkbenchCapabilityRegistryItem,
     action: WorkbenchQuickAction,
+    onCompleted?: () => void,
   ) => Promise<void>;
 }
 
@@ -169,6 +171,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
   const runQuickAction = useCallback(async (
     capability: WorkbenchCapabilityRegistryItem,
     action: WorkbenchQuickAction,
+    onCompleted?: () => void,
   ) => {
     const nextSessionKey = getQuickActionSessionKey(currentSessionId);
     const store = useWorkbenchCapabilityQuickActionState.getState();
@@ -224,6 +227,12 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
           await ipcService.invokeDomain(IPC_DOMAINS.CONNECTOR, 'repairPermission', { connectorId });
           return true;
         },
+        openConnectorSystemSettings: async (connector) => {
+          const recovery = getConnectorDeniedRecovery(connector);
+          if (!recovery) return false;
+          await recovery.open();
+          return true;
+        },
         disconnectConnector: async (connectorId) => {
           await ipcService.invokeDomain(IPC_DOMAINS.CONNECTOR, 'disconnect', { connectorId });
           setSelectedConnectorIds(selectedConnectorIds.filter((id) => id !== connectorId));
@@ -259,11 +268,13 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
       useWorkbenchCapabilityQuickActionState
         .getState()
         .setActionError(nextSessionKey, capability.key, message);
+      return;
     } finally {
       useWorkbenchCapabilityQuickActionState
         .getState()
         .setRunningActionKey(nextSessionKey, null);
     }
+    onCompleted?.();
   }, [currentSessionId, mountSkill, openSettingsTab, selectedConnectorIds, setSelectedConnectorIds]);
 
   return {

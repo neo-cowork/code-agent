@@ -4,6 +4,9 @@
 // use this (origin kind cron or heartbeat).
 // ============================================================================
 
+import { CRON_EVENT_DECISIONS } from './constants/cronEventTrigger';
+import { stripCronOutcomeLine } from './cronRunDigest';
+
 interface CronRunMessageSegment {
   kind: 'text' | 'alert' | 'summary';
   text: string;
@@ -11,9 +14,14 @@ interface CronRunMessageSegment {
 }
 
 const CRON_MACHINE_BLOCK_SOURCE =
-  '<cron_(snapshot|alert|summary)\\s*>([\\s\\S]*?)<\\/cron_\\1\\s*>|<cron_(snapshot|alert|summary)\\b[^>]*>[\\s\\S]*$';
+  '<cron_(snapshot|alert|summary)\\s*>([\\s\\S]*?)<\\/cron_\\1\\s*>|<cron_(snapshot|alert|summary)\\b[^>]*>[\\s\\S]*$|\\[cron_summary\\s*\\]([\\s\\S]*?)\\[\\/cron_summary\\s*\\]';
 
 const ARTIFACT_LINE = /^\s*artifact:\s*(\S.*)?\s*$/i;
+/** Per-event decision lines an event run ends with: ledger data (automation detail), never prose. */
+const EVENT_DECISION_BLOCK = new RegExp(
+  `<${CRON_EVENT_DECISIONS.DECISION_TAG}\\b[^>]*>[\\s\\S]*?</${CRON_EVENT_DECISIONS.DECISION_TAG}\\s*>`,
+  'gi',
+);
 const ARTIFACT_HEADER = /^\s*artifact:\s*/i;
 const URGENCY_LINE = /^\s*urgency\s*:/i;
 
@@ -26,7 +34,7 @@ function pushText(segments: CronRunMessageSegment[], raw: string): void {
 function summarySegment(body: string): CronRunMessageSegment {
   const artifacts: string[] = [];
   const lines: string[] = [];
-  for (const line of body.split(/\r?\n/)) {
+  for (const line of stripCronOutcomeLine(body).split(/\r?\n/)) {
     if (URGENCY_LINE.test(line)) continue;
     const artifact = line.match(ARTIFACT_LINE);
     if (artifact) {
@@ -49,15 +57,16 @@ function unclosedBody(match: string): string {
  * the body typed so far). Text with no machine tags comes back as one segment.
  */
 export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
+  source = stripCronOutcomeLine(source.replace(EVENT_DECISION_BLOCK, ''));
   if (!source) return [];
   const segments: CronRunMessageSegment[] = [];
   const pattern = new RegExp(CRON_MACHINE_BLOCK_SOURCE, 'gi');
   let cursor = 0;
   for (const match of source.matchAll(pattern)) {
     const index = match.index ?? 0;
-    const closedKind = match[1]?.toLowerCase();
+    const closedKind = match[1]?.toLowerCase() ?? (match[4] === undefined ? undefined : 'summary');
     const kind = closedKind || match[3]?.toLowerCase() || '';
-    const summary = kind === 'summary' && closedKind ? summarySegment(match[2] ?? '') : null;
+    const summary = kind === 'summary' && closedKind ? summarySegment(match[2] ?? match[4]) : null;
     const hasSummary = summary && (summary.text || summary.artifacts.length > 0);
     if (index > cursor) {
       const prose = source.slice(cursor, index);
@@ -66,7 +75,7 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
         : prose);
     }
     if (kind === 'alert') {
-      const text = (closedKind ? match[2] : unclosedBody(match[0])).trim();
+      const text = stripCronOutcomeLine(closedKind ? match[2] : unclosedBody(match[0])).trim();
       if (text) segments.push({ kind: 'alert', text, artifacts: [] });
     } else if (summary && hasSummary) {
       segments.push(summary);

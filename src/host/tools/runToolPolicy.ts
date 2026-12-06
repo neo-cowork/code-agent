@@ -7,6 +7,7 @@
 //   - allowedToolNames：非空即"精确白名单"——名单外的工具一律视为禁用；
 //     不做任何"核心工具兜底保留"，白名单就是字面全集（opt-in，调用方自负）
 //   - toolScope：web 工作台已选连接器/MCP 工具是白名单的合法补充（不放宽显式 deny）
+//   - channelGuest：白名单为空也生效，toolScope 和严格技能均不能补充名单
 //
 // 放在 tools/ 叶子模块而非 agent/runtime/toolRunPolicy.ts：ToolExecutor 也要用
 // （执行层兜底闸），反向 import agent/runtime 会引入 posthog/logger 等重依赖。
@@ -18,10 +19,13 @@ import {
   extractMcpServerIdFromToolName,
 } from '../../shared/contract/workbenchTools';
 import type { WorkbenchToolScope } from '../../shared/contract/conversationEnvelope';
+import type { ChannelGuestTurn } from '../../shared/contract/channel';
 
 export interface RunToolPolicy {
   readonly deniedToolNames?: readonly string[];
   readonly allowedToolNames?: readonly string[];
+  /** Guest turns are restricted to the exact list, including an empty or absent list. */
+  readonly channelGuest?: ChannelGuestTurn;
   readonly toolScope?: WorkbenchToolScope;
   /**
    * strict skill 流程面（create-role/edit-role 等）的 canonical 工具名：
@@ -48,7 +52,7 @@ function allowedToolSet(policy: RunToolPolicy): Set<string> | null {
   const allowed = (policy.allowedToolNames ?? [])
     .map(normalizeRunPolicyToolName)
     .filter(Boolean);
-  return allowed.length > 0 ? new Set(allowed) : null;
+  return policy.channelGuest || allowed.length > 0 ? new Set(allowed) : null;
 }
 
 function isToolAllowedByWorkbenchScope(
@@ -65,14 +69,16 @@ function isToolAllowedByWorkbenchScope(
   return Boolean(mcpServerId && scope?.allowedMcpServerIds?.includes(mcpServerId));
 }
 
-/** 工具是否被 run 级策略禁用（deny 命中，或不在非空白名单内且无 toolScope 豁免）。 */
+/** 工具是否被 run 级策略禁用（deny 命中，或不在生效的白名单内且无豁免）。 */
 export function isToolDeniedByRunPolicy(policy: RunToolPolicy, toolName: string): boolean {
   const normalized = normalizeRunPolicyToolName(toolName);
   const allowed = allowedToolSet(policy);
   const allowedForRun = !allowed
     || allowed.has(normalized)
-    || isToolAllowedByWorkbenchScope(policy.toolScope, toolName)
-    || isToolAllowedBySkillBoundary(policy.skillBoundaryAllowedTools, normalized);
+    || (!policy.channelGuest && (
+      isToolAllowedByWorkbenchScope(policy.toolScope, toolName)
+      || isToolAllowedBySkillBoundary(policy.skillBoundaryAllowedTools, normalized)
+    ));
   return !allowedForRun || (deniedToolSet(policy)?.has(normalized) ?? false);
 }
 

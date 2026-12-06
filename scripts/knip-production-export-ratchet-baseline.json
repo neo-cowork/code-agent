@@ -12662,11 +12662,6 @@
       "kind": "type"
     },
     {
-      "file": "src/renderer/utils/workspacePreview.ts",
-      "name": "WorkspacePreviewRuntimeStatus",
-      "kind": "type"
-    },
-    {
       "file": "src/shared/chartSpec.ts",
       "name": "ChartType",
       "kind": "type"
@@ -16088,7 +16083,6 @@
     }
   ],
   "unreachableFiles": [
-    "src/artifacts/question-form.ts",
     "src/design/critique/critique.ts",
     "src/design/critique/index.ts",
     "src/design/critique/prompt.ts",
@@ -16112,19 +16106,13 @@
     "src/renderer/components/features/chat/ResearchProgress.tsx",
     "src/renderer/components/features/chat/SessionDiffSummary.tsx",
     "src/renderer/components/features/export/ExportModal.tsx",
-    "src/renderer/components/features/swarm/AgentWorkRecordDialog.tsx",
     "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
-    "src/renderer/components/QuestionFormPreview.tsx",
     "src/renderer/components/SkillsPanel.tsx",
     "src/renderer/components/TaskPanel/orchestration/components.tsx",
     "src/renderer/components/TaskPanel/orchestration/model.ts",
     "src/renderer/components/TaskPanel/Skills.tsx",
     "src/renderer/components/TaskPanel/WorkbenchPrimitives.tsx",
     "src/renderer/components/TaskPanel/WorkingFolder.tsx",
-    "src/renderer/components/WorkspaceAssets.tsx",
-    "src/renderer/components/workspacePreview/helpers.ts",
-    "src/renderer/components/workspacePreview/parts.tsx",
-    "src/renderer/components/WorkspacePreviewPanel.tsx",
     "src/renderer/hooks/useMultiAgentDetection.ts",
     "src/renderer/stores/handoffStore.ts",
     "src/renderer/utils/agentPointerFrame.ts",

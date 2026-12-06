@@ -273,7 +273,11 @@ export const zhSettingsWork = {
         lark: 'Lark',
         telegram: 'Telegram',
       },
+      apiKeySet: '密钥已设置',
       modal: {
+        credentialSet: '已设置，留空则保留',
+        appSecretLabel: '应用密钥',
+        botTokenLabel: '机器人令牌',
         addTitle: '添加通道',
         editTitle: '编辑通道',
         nameLabel: '名称',
@@ -347,6 +351,7 @@ export const zhSettingsWork = {
         deleteConfirm: '确定要删除这个通道吗？',
         deleted: '通道已删除',
         deleteFailed: '删除失败',
+        apiKeyCopyFailed: '复制密钥失败',
         apiKeyCopied: '密钥已复制到剪贴板',
       },
       status: {
@@ -448,7 +453,7 @@ export const zhSettingsWork = {
           },
           realtime: {
             label: '实时介入',
-            hint: '可自定义频率（每天最多 4 次）+ 有产出时桌面通知',
+            hint: '和「每日简报」同一时间醒来，有新内容时再发桌面通知提醒你（每天最多醒来 4 次）',
           },
         },
       },
@@ -588,7 +593,7 @@ export const zhSettingsWork = {
         deleteSuccessPrefix: '已归档 ',
         deleteFailed: '归档失败',
         managementTitle: '记忆文件管理',
-        managementDescription: '查看本地 Light Memory 文件、类型、更新时间和内容长度。',
+        managementDescription: '查看已保存的记忆、类型、更新时间和内容长度。',
         stats: {
           memoryFiles: '记忆文件',
           matchSuffix: ' 个匹配当前筛选',
@@ -626,7 +631,7 @@ export const zhSettingsWork = {
         emptyContent: '(空)',
         summaryTitle: '文件摘要',
         diagnosticsTitle: '诊断信息',
-        diagnosticsDescription: '注入记录、Light Memory 健康与会话统计属于诊断信息，默认折叠。',
+        diagnosticsDescription: '注入记录、记忆文件健康状况与会话统计属于诊断信息，默认折叠。',
         modelUsage: '模型使用',
         recentConversations: '最近会话',
         noStats: '暂无会话统计。',
@@ -821,13 +826,17 @@ export const zhSettingsWork = {
         body: '往对话里粘贴 .env、密钥、登录令牌、银行卡号或邮箱地址时，厂商请求体里只会出现占位符，本机收到回复后自动还原。掩码失败时该次请求不会发出。',
       },
       evaluation: {
-        title: '评测反馈池钩子',
-        description: '评测抽屉里「进反馈池」按钮要跑的命令。留空 = 按钮退化成复制 fb add 命令文本。',
-        label: '钩子命令',
-        body: '宿主先把这条反馈的证据写成 JSON 落到应用数据目录，再用系统 shell 跑这条命令，证据目录经环境变量 NEO_EVAL_FEEDBACK_DIR 传进去（题 id 不会拼进命令串）。命令超过 30 秒会被掐断，证据仍然保留。',
-        placeholder: '例如：~/Downloads/ai/fleet-console/cli/fb add --from-dir "$NEO_EVAL_FEEDBACK_DIR"',
+        // 默认可见的六个键只说人话（N-FIX-PRIVACY-EVAL-FEEDBACK-HOOK-JARGON）：
+        // 技术细节（环境变量名、证据格式、运行环境、命令示例）只进 advancedBody，默认折叠。
+        title: '评测问题反馈',
+        description: '在评测里把问题送进反馈池时，Neo 会把这条问题交给下面填写的命令处理。',
+        label: '反馈命令',
+        body: '留空的话，点「进反馈池」只会把一条现成的命令复制到剪贴板，不会运行任何命令。',
+        placeholder: '留空，或粘贴管理员给你的命令',
         savedHint: '已保存',
-        adminHint: '这条命令由宿主用系统 shell 执行，只有管理员可以更改。',
+        adminHint: '这条命令在运行 Neo 的那台电脑上执行，只有管理员可以更改。',
+        advancedToggle: '高级',
+        advancedBody: '给管理员的技术说明：点「进反馈池」时，这条问题的证据会先存成 JSON 文件放进应用数据目录，然后这条命令在系统命令行（shell）里运行。证据所在的文件夹通过环境变量 NEO_EVAL_FEEDBACK_DIR 传给命令，题目编号不会拼进命令里。命令运行超过 30 秒会被强制结束，已经存好的证据仍然保留。示例：fb add --from-dir "$NEO_EVAL_FEEDBACK_DIR"',
       },
       status: {
         title: '状态',

@@ -7,14 +7,17 @@ import { loadCronEventStats } from '../cron/cronEventStats';
 import { ipcHost } from '../platform';
 import type { IPCResponse } from '../../shared/ipc';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
-import { CronSchemas, ScheduleDraftAckSchema, ScheduleDraftRefSchema, type CronDomainRequest } from '../../shared/ipc/schemas/cron';
+import { CronSchemas, ScheduleDraftAckSchema, ScheduleDraftRefSchema, SchedulePreapprovalInputSchema, type CronDomainRequest } from '../../shared/ipc/schemas/cron';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import { acknowledgeScheduleDraft, confirmScheduleDraftRequest, getScheduleDraftRequest } from '../cron/scheduleDraftRequests';
 import { getSessionManager } from '../services/infra/sessionManager';
+import { getCronPreapprovalReview } from '../cron/cronPreapproval';
+import { CRON_PREAPPROVAL_CHANGED } from '../../shared/cronPreapproval';
 import { getCronService } from '../cron/cronService';
 import { parkedSiblingsCoveredByGrant } from '../cron/cronWriteGrant';
 import { buildScheduleGenerationClock } from '../cron/scheduleGenerationClock';
-import { CRON_CLOUD_NOT_CONFIGURED } from '../../shared/constants/cronErrors';
+import { CRON_CLOUD_NOT_CONFIGURED, SCHEDULE_GENERATION_FAILURE } from '../../shared/constants/cronErrors';
+import { MODEL_MAX_TOKENS, getModelMaxOutputTokens } from '../../shared/constants';
 import { CRON_EVENT_TRIGGER } from '../../shared/constants/cronEventTrigger';
 import { CloudNotConfiguredError } from '../cron/cronCloudErrors';
 import { getConnectorRegistry } from '../connectors/registry';
@@ -23,6 +26,15 @@ import { ModelRouter } from '../model/modelRouter';
 import { createLogger } from '../services/infra/logger';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import type { CreateCronJobDefinition, CronJobDefinition, CronMailSourcesResult } from '../../shared/contract/cron';
+
+async function withPreapprovalReview(save: () => Promise<IPCResponse>): Promise<IPCResponse> {
+  try {
+    return await save();
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== CRON_PREAPPROVAL_CHANGED) throw error;
+    return { success: false, error: { code: CRON_PREAPPROVAL_CHANGED, message: CRON_PREAPPROVAL_CHANGED } };
+  }
+}
 
 const logger = createLogger('CronIPC');
 
@@ -61,7 +73,7 @@ function getCronJobFilter(source: unknown): CronJobFilterPayload | undefined {
 function getCreateCronJobPayload(source: unknown): CreateCronJobPayload {
   if (!isRecord(source)) throw new Error('Invalid cron job payload');
   // runCount 是只读结算字段（contract/cron.ts）：外部传入一律丢弃，不许借创建重置计数。
-  const { runCount: _droppedRunCount, scheduleDraftRequest: _draftRef, ...payload } = source;
+  const { runCount: _droppedRunCount, scheduleDraftRequest: _draftRef, preapprovalConfirmation: _confirmation, ...payload } = source;
   if (isRecord(payload.action) && payload.action.type === 'agent') {
     payload.action = { ...payload.action, allowedPersonalSkillIds: normalizePersonalSkillIds(payload.action.allowedPersonalSkillIds) };
   }
@@ -235,8 +247,23 @@ function restatementHasCjk(raw: string): boolean {
   }
 }
 
+/** 回复里能抠出完整可解析的 JSON 对象（与下游 PARSE 步骤同一取法）；撞上限时只被截掉了对象之后的多余文字也算完整。 */
+function hasCompleteJsonObject(raw: string): boolean {
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) return false;
+  try {
+    return isRecord(JSON.parse(match[0]));
+  } catch {
+    return false;
+  }
+}
+
 const CRON_RESTATEMENT_ENGLISH_RETRY_NOTE =
   '\nYour previous answer wrote restatement.what or restatement.notifyWhen in Chinese. Rewrite both sentences in English only.';
+
+/** 截断重试时追加到 system：让模型收短输出，同时让重试请求换 InferenceCache key（不回放被截断的首答）。 */
+const CRON_TRUNCATED_RETRY_NOTE =
+  '\nYour previous answer was cut off before the JSON object was complete. Return only the complete JSON object and keep every text value short.';
 
 /** UI 语言指令：restatement 两句话的语言必须显式声明，模型不会自己从界面语言推断。 */
 const CRON_RESTATEMENT_LANGUAGE_DIRECTIVE = {
@@ -292,25 +319,42 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
       && acknowledgeScheduleDraft(ack);
     return { success: true, data: accepted } satisfies IPCResponse;
   },
+  getSchedulePreapproval: async (_ctx, payload) => {
+    const { jobId, ...prompt } = SchedulePreapprovalInputSchema.parse(payload);
+    const previous = jobId ? getCronService().getJob(jobId) : undefined;
+    const { preview, alreadyReviewed } = getCronPreapprovalReview(prompt, previous);
+    return { success: true, data: alreadyReviewed ? null : preview } satisfies IPCResponse;
+  },
   createJob: async (_ctx, payload) => {
     const input = getCreateCronJobPayload(payload);
-    const createJob = () => getCronService().createJob(input);
-    let job: CronJobDefinition | null;
-    if (isRecord(payload) && 'scheduleDraftRequest' in payload) {
-      const { sessionId, requestId } = ScheduleDraftRefSchema.parse(payload.scheduleDraftRequest);
-      const session = await getSessionManager().getSession(sessionId, 1);
-      job = session ? await confirmScheduleDraftRequest(sessionId, requestId, createJob) : null;
-      if (!job) return { success: false, error: { code: 'SCHEDULE_DRAFT_UNAVAILABLE', message: 'This draft is no longer available.' } } satisfies IPCResponse;
-    } else {
-      job = await createJob();
-    }
-    return { success: true, data: job } satisfies IPCResponse;
+    const confirmation = getStringField(payload, 'preapprovalConfirmation');
+    const hasDraftRequest = isRecord(payload) && 'scheduleDraftRequest' in payload;
+    const createJob = () => confirmation !== undefined || hasDraftRequest
+      ? getCronService().createJob(input, confirmation ?? null)
+      : getCronService().createJob(input);
+    return withPreapprovalReview(async () => {
+      let job: CronJobDefinition | null;
+      if (hasDraftRequest) {
+        const { sessionId, requestId } = ScheduleDraftRefSchema.parse(payload.scheduleDraftRequest);
+        const session = await getSessionManager().getSession(sessionId, 1);
+        job = session ? await confirmScheduleDraftRequest(sessionId, requestId, createJob) : null;
+        if (!job) return { success: false, error: { code: 'SCHEDULE_DRAFT_UNAVAILABLE', message: 'This draft is no longer available.' } };
+      } else {
+        job = await createJob();
+      }
+      return { success: true, data: job };
+    });
   },
   updateJob: async (_ctx, payload) => {
     const cronService = getCronService();
     const { jobId, updates } = getUpdateCronJobRequest(payload);
-    const job = await cronService.updateJob(jobId, updates);
-    return { success: true, data: job } satisfies IPCResponse;
+    const confirmation = getStringField(payload, 'preapprovalConfirmation');
+    return withPreapprovalReview(async () => {
+      const job = confirmation === undefined
+        ? await cronService.updateJob(jobId, updates)
+        : await cronService.updateJob(jobId, updates, confirmation);
+      return { success: true, data: job };
+    });
   },
   grantLoginPassThrough: async (_ctx, payload) => {
     const cronService = getCronService();
@@ -365,6 +409,14 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     if (!jobId) throw new Error('Invalid cron job id');
     const job = await cronService.revokeWriteScope(jobId);
     return { success: true, data: job } satisfies IPCResponse;
+  },
+  replayDeniedApproval: async (_ctx, payload) => {
+    const executionId = getStringField(payload, 'executionId');
+    const approvalId = getStringField(payload, 'approvalId');
+    if (!executionId || !approvalId) throw new Error('Invalid denied approval replay payload');
+    const { replayDeniedApproval } = await import('../cron/replayDeniedApproval');
+    const outcome = await replayDeniedApproval({ executionId, approvalId });
+    return { success: true, data: outcome } satisfies IPCResponse;
   },
   deleteJob: async (_ctx, payload) => {
     const cronService = getCronService();
@@ -435,22 +487,49 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const clock = buildScheduleGenerationClock(new Date(), hostTimeZone);
     // 调用当下解析用户配置的默认 provider/model。没配过才落到出厂默认。
     const { provider, model } = resolveSessionDefaultModelConfig();
-    const chatOnce = (retryNote = '') => router.chat({
-      provider,
-      model,
-      messages: [
-        { role: 'system', content: CRON_GENERATION_SYSTEM_PROMPT + clock.anchor + languageDirective + retryNote },
-        { role: 'user', content: prompt.trim() },
-      ],
-      maxTokens: 1024,
-    });
-    let raw = (await chatOnce()).content || '';
+    // 回复撞 max_tokens（finishReason length/max_tokens）时残缺的 JSON 不能按「没写 JSON」处理：
+    // 整个调用只放大一次上限（不超过模型输出上限）并追加截断说明重试，仍截断就返回 TRUNCATED_RESPONSE。
+    const retryMaxTokens = Math.min(MODEL_MAX_TOKENS.DEFAULT, getModelMaxOutputTokens(model));
+    let maxTokens: number = MODEL_MAX_TOKENS.COMPACT;
+    let truncatedRetryNote = '';
+    let attempt = 0;
+    const chatOnce = async (retryNote = ''): Promise<string | null> => {
+      attempt += 1;
+      const reply = await router.chat({
+        provider,
+        model,
+        messages: [
+          { role: 'system', content: CRON_GENERATION_SYSTEM_PROMPT + clock.anchor + languageDirective + truncatedRetryNote + retryNote },
+          { role: 'user', content: prompt.trim() },
+        ],
+        maxTokens,
+      });
+      const content = reply.content || '';
+      if (reply.finishReason !== 'length' && reply.finishReason !== 'max_tokens') return content;
+      // JSON 对象已经完整、只截掉了后面的多余文字：照常用，不重试也不丢草案。
+      const jsonComplete = hasCompleteJsonObject(content);
+      // 上限字段不能叫 maxTokens：日志脱敏会把键名含 token 的值一律打成 ***REDACTED***。
+      logger.warn('Schedule draft reply truncated', { reason: 'truncated', attempt, provider, model, outputCap: maxTokens, contentLength: content.length, jsonComplete });
+      if (jsonComplete) return content;
+      if (truncatedRetryNote) return null;
+      maxTokens = retryMaxTokens;
+      truncatedRetryNote = CRON_TRUNCATED_RETRY_NOTE;
+      return chatOnce(retryNote);
+    };
+    let raw = await chatOnce();
     // 英文界面下模型偶尔仍写中文复述：重试一次；重试结果原样采用（notifyWhen 是通知门规则，不在卡层替换）。
     // 重试请求必须与首次不同——router.chat 有进程内 InferenceCache，逐字相同的请求会直接回放首次的中文结果。
-    if (language === 'en' && restatementHasCjk(raw)) raw = (await chatOnce(CRON_RESTATEMENT_ENGLISH_RETRY_NOTE)).content || '';
+    if (raw !== null && language === 'en' && restatementHasCjk(raw)) raw = await chatOnce(CRON_RESTATEMENT_ENGLISH_RETRY_NOTE);
+    if (raw === null) {
+      return {
+        success: false,
+        error: { code: SCHEDULE_GENERATION_FAILURE.TRUNCATED, message: 'The model reply was cut off before the schedule draft was complete' },
+      } satisfies IPCResponse;
+    }
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
-      return { success: false, error: { code: 'PARSE_ERROR', message: 'AI 返回格式异常，请重试或换个描述方式' } } satisfies IPCResponse;
+      logger.warn('Schedule draft reply unparsable', { reason: 'parse_failed', detail: 'no_json', attempt, provider, model, contentLength: raw.length });
+      return { success: false, error: { code: SCHEDULE_GENERATION_FAILURE.PARSE, message: 'AI 返回格式异常，请重试或换个描述方式' } } satisfies IPCResponse;
     }
     try {
       const draft: unknown = JSON.parse(jsonMatch[0]);
@@ -467,8 +546,11 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
         }
       }
       return { success: true, data: draft } satisfies IPCResponse;
-    } catch {
-      return { success: false, error: { code: 'PARSE_ERROR', message: 'AI 返回的 JSON 解析失败，请重试' } } satisfies IPCResponse;
+    } catch (error) {
+      // 这里既接 JSON.parse 的 SyntaxError，也接 at 墙上时间换算失败；日志分开记，不带回复原文。
+      const detail = error instanceof SyntaxError ? 'invalid_json' : 'invalid_datetime';
+      logger.warn('Schedule draft reply unparsable', { reason: 'parse_failed', detail, attempt, provider, model, contentLength: raw.length });
+      return { success: false, error: { code: SCHEDULE_GENERATION_FAILURE.PARSE, message: 'AI 返回的 JSON 解析失败，请重试' } } satisfies IPCResponse;
     }
   },
 };

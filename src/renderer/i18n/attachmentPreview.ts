@@ -16,6 +16,7 @@ export const attachmentPreviewZh = {
     typeData: '数据',
     typeText: '文本',
     typeFile: '文件',
+    typeFolder: '文件夹',
     // 文件夹汇总卡的分类标签
     categoryImage: '图片',
     categoryAudio: '音频',
@@ -64,6 +65,7 @@ export const attachmentPreviewEn: typeof attachmentPreviewZh = {
     typeData: 'Data',
     typeText: 'Text',
     typeFile: 'File',
+    typeFolder: 'Folder',
     categoryImage: 'Image',
     categoryAudio: 'Audio',
     categoryVideo: 'Video',

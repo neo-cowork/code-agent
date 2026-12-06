@@ -4,6 +4,7 @@
 // 旧版: src/host/tools/connectors/mailSend.ts (legacy Tool + wrapLegacyTool)
 // ============================================================================
 
+import path from 'node:path';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
 import type {
@@ -15,7 +16,9 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { getConnectorRegistry } from '../../../connectors';
+import { MAILBOX_CONNECTOR_ID } from '../../../../shared/constants';
 import { formatConnectorUnavailableMessage } from './connectorStatusText';
+import { accountNotConnected, chooseMailRoute, isMailForwardSession, mailboxFailure, readDirectMailbox } from './mailboxRoute';
 import { createFailedReceiptArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import {
   appleScriptFailureForDisplay,
@@ -24,6 +27,124 @@ import {
 } from './appleScriptWriteFailure';
 import { shouldLogMailFailureDetail } from '../../outboundGuard';
 import { mailSendSchema as schema } from './mailSend.schema';
+
+function sentOutput(
+  copy: { sent: string },
+  separator: string,
+  sent: { subject: string; to: string[]; cc: string[]; bcc: string[]; attachments: string[] },
+  missingAttachments: string[] = [],
+): string {
+  return [
+    `${copy.sent}${separator}${sent.subject}`,
+    `To: ${sent.to.join(', ')}`,
+    sent.cc.length > 0 ? `CC: ${sent.cc.join(', ')}` : null,
+    sent.bcc.length > 0 ? `BCC: ${sent.bcc.join(', ')}` : null,
+    sent.attachments.length > 0 ? `Attachments: ${sent.attachments.join(', ')}` : null,
+    missingAttachments.length > 0 ? `Not attached (no such file): ${missingAttachments.join(', ')}` : null,
+  ].filter(Boolean).join('\n');
+}
+
+/** Attachment paths as the model wrote them, each resolved against the task folder when relative. */
+function taskFolderAttachments(value: unknown, workingDir: string): Array<{ asked: string; file: string }> {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((asked) => ({ asked, file: path.resolve(workingDir, asked.trim()) }));
+}
+
+async function executeDirectMailboxSend(
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<ToolResult<string>> {
+  const connector = getConnectorRegistry().get(MAILBOX_CONNECTOR_ID);
+  if (connector?.id !== MAILBOX_CONNECTOR_ID) {
+    return { ok: false, error: formatConnectorUnavailableMessage('mail', 'send'), code: 'NOT_INITIALIZED' };
+  }
+  const locale = getHostUiLocale();
+  const { separator, mail: copy } = getHostConnectorCopy(locale);
+  const requested = taskFolderAttachments(args.attachments, ctx.workingDir);
+  try {
+    const result = await connector.execute('send_message', {
+      ...args,
+      attachments: requested.map((item) => item.file),
+    });
+    const sent = result.data as {
+      subject: string;
+      to: string[];
+      cc: string[];
+      bcc: string[];
+      attachments: string[];
+      sent: boolean;
+    };
+    const attached = new Set(sent.attachments);
+    const missingAttachments = requested.filter((item) => !attached.has(item.file)).map((item) => item.asked);
+    ctx.logger.debug('mail_send', { connector: MAILBOX_CONNECTOR_ID, subject: sent.subject, toCount: sent.to.length });
+    const output = sentOutput(copy, separator, sent, missingAttachments);
+    return {
+      ok: true,
+      output,
+      meta: {
+        action: 'send_message',
+        connector: MAILBOX_CONNECTOR_ID,
+        sent: sent.sent,
+        subject: sent.subject,
+        to: sent.to,
+        cc: sent.cc,
+        bcc: sent.bcc,
+        attachments: sent.attachments,
+        ...(missingAttachments.length > 0 ? { missingAttachments } : {}),
+        toCount: sent.to.length,
+        artifact: createVirtualArtifact({
+          sourceTool: schema.name,
+          kind: 'text',
+          role: 'receipt',
+          sessionId: ctx.sessionId,
+          name: `${copy.sent}${separator}${sent.subject}`,
+          mimeType: 'text/markdown',
+          contentLength: output.length,
+          preview: output.slice(0, 500),
+          metadata: {
+            connector: MAILBOX_CONNECTOR_ID,
+            action: 'send_message',
+            subject: sent.subject,
+            sent: sent.sent,
+            toCount: sent.to.length,
+            attachmentCount: sent.attachments.length,
+          },
+        }),
+      },
+    };
+  } catch (error) {
+    const failure = mailboxFailure(error, 'send');
+    ctx.logger.warn('mailbox send failed', { connector: MAILBOX_CONNECTOR_ID, code: failure.code });
+    const to = (args.to as unknown[]).filter((item): item is string => typeof item === 'string');
+    const title = String(args.subject);
+    const failureName = title ? `${copy.sendFailed}${separator}${title}` : copy.sendFailed;
+    const recipientLine = `To: ${to.join(', ')}`;
+    return {
+      ok: false,
+      error: failure.text,
+      code: failure.code,
+      meta: {
+        action: 'send_message',
+        connector: MAILBOX_CONNECTOR_ID,
+        subject: args.subject,
+        to,
+        toCount: to.length,
+        failureReason: failure.text,
+        artifact: createFailedReceiptArtifact({
+          sourceTool: schema.name,
+          sessionId: ctx.sessionId,
+          action: 'send_message',
+          name: failureName,
+          error: failure.text,
+          metadata: { connector: MAILBOX_CONNECTOR_ID, subject: args.subject, toCount: to.length },
+          detailLines: [recipientLine],
+        }),
+      },
+    };
+  }
+}
 
 async function executeMailSend(
   args: Record<string, unknown>,
@@ -48,6 +169,31 @@ async function executeMailSend(
 
   onProgress?.({ stage: 'starting', detail: schema.name });
 
+  const direct = await readDirectMailbox();
+  // A forwarded mail's result goes back out from the mailbox it came in on, never the Mail app's account.
+  const forwardSession = isMailForwardSession(ctx.sessionId);
+  const route = chooseMailRoute(direct, args.from, forwardSession);
+  if (route.kind === 'direct') return executeDirectMailboxSend(args, ctx);
+  if (route.kind === 'not_connected') return accountNotConnected(route, 'from');
+  if (forwardSession) {
+    return {
+      ok: false,
+      code: 'ACCOUNT_NOT_CONNECTED',
+      error: 'This task came in by mail, and its mail can only be sent from the mailbox it came in on, which is not connected now. Nothing was sent. That mailbox can be connected again on the Connectors page.',
+    };
+  }
+  const from = typeof args.from === 'string' ? args.from.trim() : '';
+  if (from) {
+    // The Mail app always sends from its own default account; sending anyway would put another
+    // sender on a message approved as coming from this one.
+    const instead = direct ? `, or pass ${direct.address} as from to send from the directly connected mailbox` : '';
+    return {
+      ok: false,
+      code: 'MAIL_APP_SENDER_UNSUPPORTED',
+      error: `The Mail app sends from its own default account and cannot send as ${from}. Nothing was sent. Leave from out to send from the Mail app's account${instead}.`,
+    };
+  }
+
   const connector = getConnectorRegistry().get('mail');
   if (!connector) {
     return { ok: false, error: formatConnectorUnavailableMessage('mail', 'send'), code: 'NOT_INITIALIZED' };
@@ -66,13 +212,7 @@ async function executeMailSend(
       sent: boolean;
     };
     ctx.logger.debug('mail_send', { subject: sent.subject, toCount: sent.to.length });
-    const output = [
-      `${copy.sent}${separator}${sent.subject}`,
-      `To: ${sent.to.join(', ')}`,
-      sent.cc.length > 0 ? `CC: ${sent.cc.join(', ')}` : null,
-      sent.bcc.length > 0 ? `BCC: ${sent.bcc.join(', ')}` : null,
-      sent.attachments.length > 0 ? `Attachments: ${sent.attachments.join(', ')}` : null,
-    ].filter(Boolean).join('\n');
+    const output = sentOutput(copy, separator, sent);
 
     return {
       ok: true,

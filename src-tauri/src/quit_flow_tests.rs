@@ -529,6 +529,86 @@ fn both_background_resident_paths_end_in_the_same_coordinator_state() {
     assert_eq!(rows[0].1, (false, false, false, true));
 }
 
+fn assert_quit_dialog_dismissal_keeps_task_running(origin: QuitFlowOrigin) {
+    use crate::background_resident::{handle_quit_dialog_answer, quit_dialog_result_action};
+    use crate::resident_host::quit_dialog_button_set;
+    use tauri_plugin_dialog::MessageDialogResult;
+
+    let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for language in [QuitDialogLanguage::Zh, QuitDialogLanguage::En] {
+        let buttons = quit_dialog_button_set(true, language);
+        let (_, _, cancel) = buttons.yes_no_cancel_slots().expect("three-button dialog");
+        for result in [
+            MessageDialogResult::Cancel,
+            MessageDialogResult::Custom(cancel.to_owned()),
+            MessageDialogResult::Ok,
+        ] {
+            let s = Scenario::new(r#"{"activeRuns":1,"armedSchedules":0}"#, "dlgcancel")
+                .with_shell_state();
+            let _window =
+                tauri::WebviewWindowBuilder::new(&s._app, "main", tauri::WebviewUrl::default())
+                    .build()
+                    .expect("mock window");
+            #[cfg(target_os = "macos")]
+            let replies = if matches!(origin, QuitFlowOrigin::MacApplicationTerminate) {
+                let replies = Arc::new(Mutex::new(Vec::new()));
+                let captured = replies.clone();
+                s.coordinator.watchdog.inject(
+                    Arc::new(|_| {}),
+                    1,
+                    Some(Arc::new(move |reply| captured.lock().unwrap().push(reply))),
+                );
+                s.coordinator.mark_terminate_reply_pending();
+                Some(replies)
+            } else {
+                None
+            };
+
+            assert!(s.coordinator.begin_request(), "dialog holds the slot while open");
+            let case = format!("{language:?} {result:?}");
+            eprintln!("quit dialog dismissal: {case}");
+            handle_quit_dialog_answer(
+                &s.handle,
+                &s.coordinator,
+                origin,
+                quit_dialog_result_action(&buttons, result),
+                language,
+                s.poster(),
+            );
+
+            let state = s.end_state();
+            assert_eq!(state, (false, false, false, true), "{case}");
+            assert!(s.handle.get_webview_window("main").is_some(), "{case}: window stays open");
+            assert!(!s.shutting_down(), "{case}: host cleanup never starts");
+            assert!(s.posted.lock().unwrap().is_empty(), "{case}: no background hint");
+            assert!(
+                s.requests.lock().expect("requests").is_empty(),
+                "{case}: no quit-intent or detach request"
+            );
+            #[cfg(target_os = "macos")]
+            if let Some(replies) = replies {
+                assert_eq!(*replies.lock().unwrap(), vec![false], "{case}: deny termination");
+                assert!(!s.coordinator.terminate_reply_pending(), "{case}: pending reply cleared");
+            }
+            eprintln!(
+                "{case}: exit_allowed={} background_continue={} stop_intent_landed={} slot_released={}",
+                state.0, state.1, state.2, state.3
+            );
+        }
+    }
+}
+
+#[test]
+fn quit_dialog_dismissal_tauri_exit_keeps_task_running() {
+    assert_quit_dialog_dismissal_keeps_task_running(QuitFlowOrigin::TauriExit);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn quit_dialog_dismissal_mac_application_terminate_keeps_task_running() {
+    assert_quit_dialog_dismissal_keeps_task_running(QuitFlowOrigin::MacApplicationTerminate);
+}
+
 // ---- 退出看门狗 + 待回复 terminate 请求（N-FIX-TRAY-FULLQUIT-SHELL-SPIN-RESIDUAL-FIX）----
 // 全部经生产入口：execute_quit_exit_plan（full_quit 处理体）、handle_exit_requested、
 // run_signal_exit（ctrlc handler 的函数体）、spawn_quit_guard_flow_with。

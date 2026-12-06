@@ -46,7 +46,7 @@ function expectCard(call: ToolCall, result: ToolResult, sentence: string) {
   expect(html).toContain(sentence.replaceAll('>', '&gt;'));
   expect(html).not.toContain(zh.rendererHumanPipe.toolDetails.viewRawError);
   expect(summarizeTool(toolCall, zh)).not.toMatch(modelInstructions);
-  expect(buildToolErrorActions(toolCall, 'message').errorText).toBe(sentence);
+  expect(buildToolErrorActions(toolCall, 'message', zh).errorText).toBe(sentence);
 }
 
 describe('tool cards show the user message produced by tool execution', () => {

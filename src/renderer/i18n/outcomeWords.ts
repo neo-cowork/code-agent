@@ -6,6 +6,7 @@
  * must always resolve to one label and one reason phrase.
  */
 import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
+import { getBackgroundApprovalWithdrawalText } from '@shared/i18n/backgroundApprovalWithdrawal';
 import { AgentFailureCode } from '@shared/contract/agentFailure';
 import type { AgentTreeNodeStatus } from '@shared/contract/agentTree';
 import type { StreamInterruptionReason } from '@shared/contract';
@@ -14,6 +15,7 @@ export type OutcomeKey =
   | 'working'
   | 'waiting-input'
   | 'cancelled-by-user'
+  | 'approval-withdrawn'
   | 'interrupted-session-switch'
   | 'interrupted-restart'
   | 'interrupted-stream-break'
@@ -51,6 +53,7 @@ interface OutcomeWordsBundle {
 
 const STREAM_INTERRUPTION_OUTCOME_KEYS = {
   user: 'cancelled-by-user',
+  'approval-withdrawn': 'approval-withdrawn',
   'session-switch': 'interrupted-session-switch',
   'app-restart': 'interrupted-restart',
   'stream-break': 'interrupted-stream-break',
@@ -134,6 +137,13 @@ export const outcomeWordsZh: OutcomeWordsBundle = {
       detail: { label: '任务已取消', reason: '你停止了这次执行' },
       notification: { label: '任务已取消', reason: '你停止了这次执行' },
       assistant: { label: '{name} · 已取消', reason: '你停止了这次执行' },
+    },
+    'approval-withdrawn': {
+      timeline: { label: '已取消', reason: getBackgroundApprovalWithdrawalText('zh') },
+      badge: { label: '已取消', reason: getBackgroundApprovalWithdrawalText('zh') },
+      detail: { label: '任务已取消', reason: getBackgroundApprovalWithdrawalText('zh') },
+      notification: { label: '任务已取消', reason: getBackgroundApprovalWithdrawalText('zh') },
+      assistant: { label: '{name} · 已取消', reason: getBackgroundApprovalWithdrawalText('zh') },
     },
     'interrupted-session-switch': {
       timeline: { label: '已中断', reason: '切换会话时中断' },
@@ -301,6 +311,13 @@ export const outcomeWordsEn: OutcomeWordsBundle = {
       detail: { label: 'Task cancelled', reason: 'You stopped this run' },
       notification: { label: 'Task cancelled', reason: 'You stopped this run' },
       assistant: { label: '{name} · was cancelled', reason: 'You stopped this run' },
+    },
+    'approval-withdrawn': {
+      timeline: { label: 'Cancelled', reason: getBackgroundApprovalWithdrawalText('en') },
+      badge: { label: 'Cancelled', reason: getBackgroundApprovalWithdrawalText('en') },
+      detail: { label: 'Task cancelled', reason: getBackgroundApprovalWithdrawalText('en') },
+      notification: { label: 'Task cancelled', reason: getBackgroundApprovalWithdrawalText('en') },
+      assistant: { label: '{name} · was cancelled', reason: getBackgroundApprovalWithdrawalText('en') },
     },
     'interrupted-session-switch': {
       timeline: { label: 'Interrupted', reason: 'Interrupted when you switched conversations' },

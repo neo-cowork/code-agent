@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobDefinition, CronJobExecution } from '../../../../src/shared/contract/cron';
+import { NOTIFICATION_BUDGET } from '../../../../src/shared/constants';
 import { IPC_CHANNELS } from '../../../../src/shared/ipc';
 
 const broadcastToRenderer = vi.hoisted(() => vi.fn());
@@ -92,7 +93,9 @@ describe('notification budget one-hour replay', () => {
     expect(entries[1]).toMatchObject({ type: 'digest', title: '另有 4 条通知' });
     expect(entries[1]?.body).toContain('共 4 条通知');
     expect(entries[1]?.body).toContain('任务完成 - role-c task 2');
-    expect(entries[1]?.body).toContain('…');
+    expect(entries[1]?.body).toContain('任务完成 - cron-a task 3');
+    expect(entries[1]?.body).toContain('任务完成 - cron-b task 4');
+    expect(entries[1]?.body).not.toContain('…');
 
     expect(entries[2]).toMatchObject({
       type: 'task_complete',
@@ -104,6 +107,62 @@ describe('notification budget one-hour replay', () => {
       sessionId: 'session-failed',
       title: '任务失败 - [定时] 紧急任务',
     });
+  });
+
+  it('dedupes delivered completions by session and title for the short window', () => {
+    const complete = (sessionId: string, sessionTitle: string) => notificationService.notifyTaskComplete({
+      sessionId, sessionTitle, toolsUsed: [],
+    }, { userInitiated: true });
+    complete('weekly', 'Weekly report');
+    complete('weekly', 'Weekly report');
+    complete('other', 'Weekly report');
+    complete('weekly', 'Meeting notes');
+    expect(notificationService.getRecentNotifications()).toHaveLength(3);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS);
+    complete('weekly', 'Weekly report');
+    expect(notificationService.getRecentNotifications()).toHaveLength(4);
+  });
+
+  it('reduces identical held items to a single ordinary completion at window end', () => {
+    const complete = (sessionId: string) => notificationService.notifyTaskComplete({
+      sessionId, sessionTitle: 'Meeting notes', toolsUsed: [],
+    });
+    complete('first');
+    complete('held');
+    complete('held');
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
+      type: 'task_complete', sessionId: 'held',
+    });
+    complete('next');
+    expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
+      type: 'task_complete', sessionId: 'next',
+    });
+  });
+
+  it('counts distinct held notifications and lists identical titles once across their sessions', () => {
+    notificationService.notifyPlugin({ title: 'First', body: '' });
+    for (const sessionId of ['a', 'a', 'b', 'b']) {
+      notificationService.notifyTaskComplete({ sessionId, sessionTitle: 'Meeting notes', toolsUsed: [] });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
+      type: 'digest',
+      title: '另有 2 条通知',
+      body: '共 2 条通知： 任务完成 - Meeting notes',
+      sessionIds: ['a', 'b'],
+    });
+  });
+
+  it('appends an ellipsis only when the 320-character digest body is cut', () => {
+    notificationService.notifyPlugin({ title: 'First', body: '' });
+    for (let i = 0; i < 4; i++) {
+      notificationService.notifyTaskComplete({ sessionId: `long-${i}`, sessionTitle: `${i} ${'Project plan '.repeat(9)}`, toolsUsed: [] });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const digest = notificationService.getRecentNotifications().at(-1);
+    expect(digest?.body.length).toBeLessThanOrEqual(320);
+    expect(digest?.body.endsWith('…')).toBe(true);
   });
 
   it('marks held resume and voice sessions unread before folding their notifications', () => {

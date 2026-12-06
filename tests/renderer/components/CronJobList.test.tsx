@@ -55,6 +55,23 @@ afterEach(() => {
 });
 
 describe('CronJobList 人话副标题 + 触发源 chip', () => {
+  it('replaces the enabled badge with a warning when Mail access is lost', () => {
+    const job = makeJob({
+      scheduleType: 'event',
+      schedule: { type: 'event', source: 'connector', connector: 'mail', accountId: 'iCloud', eventName: 'message' },
+      mailSourceIssue: 'not-authorized',
+    });
+    useCronStore.setState({ jobs: [job] });
+    render(<CronJobList />);
+    const badge = screen.getByText('邮件授权已失效');
+    expect(badge.className).toContain('text-badge-warning');
+    expect(badge.closest('button')).not.toBeNull();
+    expect(screen.queryByText('启用')).toBeNull();
+    expect(screen.queryByRole('button', { name: '打开系统设置' })).toBeNull();
+    act(() => useCronStore.setState({ jobs: [{ ...job, mailSourceIssue: undefined }] }));
+    expect(screen.getByText('启用')).toBeTruthy();
+  });
+
   it('cron 表达式副标题翻成「每天 08:30」，chip 显示定时', () => {
     useCronStore.setState({ jobs: [makeJob({})] });
     render(<CronJobList />);

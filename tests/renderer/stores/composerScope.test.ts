@@ -18,6 +18,14 @@ import {
 } from '../../../src/renderer/stores/composerScopeModel';
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { toast } from '../../../src/renderer/hooks/useToast';
+import { zh } from '../../../src/renderer/i18n/zh';
+import { LIBRARY_PIN_CHANGED_EVENT } from '../../../src/renderer/components/features/knowledge/libraryPinEvents';
+import { getSessionPin } from '../../../src/renderer/services/libraryClient';
+
+vi.mock('../../../src/renderer/hooks/useToast', () => ({
+  toast: { show: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn(), success: vi.fn() },
+}));
 
 const setSessionPinMock = vi.fn(async (sessionId: string, itemIds: string[]) => ({
   sessionId,
@@ -258,5 +266,81 @@ describe('composerStore handoffActiveScopeToSession', () => {
       selectedTeamRecipeId: null,
       pendingCommand: null,
     });
+  });
+
+  it('FB-2140: handoffs draft/space pin intent even after an intervening activateScope switched to session slot', async () => {
+    const store = useComposerStore.getState();
+    store.setPendingPinItemIds(['draft-pin-after-switch']);
+    // 模拟复用空白草稿或关闭空间二级页抢先触发 hydrateFromSession -> activateScope('session:...')
+    store.activateScope(sessionScopeKey('reused-blank'));
+    expect(useComposerStore.getState().activeScopeKey).toBe('session:reused-blank');
+
+    await useComposerStore.getState().handoffActiveScopeToSession('reused-blank', DRAFT_SCOPE_KEY);
+
+    expect(setSessionPinMock).toHaveBeenCalledWith('reused-blank', ['draft-pin-after-switch']);
+    expect(useComposerStore.getState().slots[DRAFT_SCOPE_KEY]).toEqual(emptyComposerSlot());
+  });
+
+  it('FB-2140: surfaces visible toast error when handoff pin file is unreadable', async () => {
+    vi.mocked(toast.error).mockClear();
+    setSessionPinMock.mockRejectedValueOnce(new Error('LIBRARY_FILE_UNREADABLE'));
+    const store = useComposerStore.getState();
+    store.setPendingPinItemIds(['missing-file-pin']);
+
+    const pinChanged = vi.fn();
+    window.addEventListener(LIBRARY_PIN_CHANGED_EVENT, pinChanged);
+    try {
+      await store.handoffActiveScopeToSession('sess-unreadable');
+    } finally {
+      window.removeEventListener(LIBRARY_PIN_CHANGED_EVENT, pinChanged);
+    }
+
+    expect(toast.error).toHaveBeenCalledWith(
+      zh.library.pinFileUnreadable,
+      expect.objectContaining({ label: zh.library.pinFileUnreadableAction }),
+    );
+    // 一批里可读的文件已经落库：chip 要按 host 现状刷新，不能停在失败前的旧列表
+    expect(pinChanged).toHaveBeenCalled();
+  });
+
+  it('FB-2140 (I2): handoff writes exactly the draft selection; a reused blank session\'s stale pins are not unioned in', async () => {
+    vi.mocked(getSessionPin).mockResolvedValue({ sessionId: 'reused-with-stale', itemIds: ['stale-old-pin'], addedAt: 1 });
+    try {
+      const store = useComposerStore.getState();
+      store.setPendingPinItemIds(['draft-new-pin']);
+
+      await store.handoffActiveScopeToSession('reused-with-stale');
+
+      expect(setSessionPinMock).toHaveBeenCalledTimes(1);
+      expect(setSessionPinMock).toHaveBeenCalledWith('reused-with-stale', ['draft-new-pin']);
+    } finally {
+      vi.mocked(getSessionPin).mockReset();
+    }
+  });
+
+  it('FB-2140 (I1): a handoff pin write that never returns gives up at the max wait instead of hanging session creation', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(toast.error).mockClear();
+      setSessionPinMock.mockImplementationOnce(() => new Promise<never>(() => {}));
+      const store = useComposerStore.getState();
+      store.setPendingPinItemIds(['pin-write-hangs']);
+
+      let finished = false;
+      const handoff = store.handoffActiveScopeToSession('sess-hang-handoff').then(() => {
+        finished = true;
+      });
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(finished).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      // 移交（建会话里 await 它）在上限处结束，并提示这次资料没带进去
+      expect(finished).toBe(true);
+      await handoff;
+      expect(toast.error).toHaveBeenCalledWith(zh.library.pinFailed);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

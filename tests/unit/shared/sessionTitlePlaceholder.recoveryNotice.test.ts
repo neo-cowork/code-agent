@@ -4,7 +4,7 @@
 // 只剩提示的消息视为没有正文（不起标题、不落 Appshot 固定名、保留占位）。
 // ============================================================================
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildSessionTitle,
   deriveFallbackSessionTitle,
@@ -36,6 +36,101 @@ describe('sessionTitleSource strips the recovery notice', () => {
 
   it('plain messages pass through unchanged', () => {
     expect(sessionTitleSource('普通的第一条消息')).toBe('普通的第一条消息');
+  });
+});
+
+describe('session titles omit shell commands (FB-2007)', () => {
+  const prompt = '请跑 ls -la 看看 Downloads 文件夹里有哪些表格文件';
+
+  it.each([
+    [prompt, 'zh', '看看'],
+    ['please run ls -la to see which spreadsheets are in Downloads', 'en', 'see which'],
+    ['执行一下 grep --ignore-case orders data.csv汇总订单数据', 'zh', '汇总订单数据'],
+    ['execute `cat orders.csv` to summarize the orders', 'en', 'summarize'],
+    ['List spreadsheets: find -L .; summarize the results', 'en', 'List spreadsheets'],
+  ] as const)('keeps the goal of %s across deterministic titles', (input, language, goal) => {
+    const titles = [buildSessionTitle(input), deriveFallbackSessionTitle(input, language), deriveRuleSummaryTitle(input, language)];
+    for (const title of titles) {
+      expect(title).not.toMatch(/ls -la|grep --ignore-case|cat orders\.csv|find -L/);
+      expect(title).toContain(goal);
+    }
+  });
+
+  it('preserves bare command names and ordinary tool names', () => {
+    expect(buildSessionTitle('请分析 ls 的输出')).toBe('请分析 ls 的输出');
+    expect(deriveFallbackSessionTitle('请分析 ls 的输出')).toBe('请分析 ls 的输出');
+    expect(deriveRuleSummaryTitle('请分析 ls 的输出')).toBe('分析 ls 的输出');
+    for (const buildTitle of [buildSessionTitle, deriveFallbackSessionTitle, deriveRuleSummaryTitle]) {
+      expect(buildTitle('用 Python 画一个柱状图')).toBe('用 Python 画一个柱状图');
+    }
+  });
+
+  it('preserves an English purpose phrase after a command and removes a URL argument as a unit', () => {
+    const purpose = 'run ls -la for the spreadsheets in Downloads';
+    expect(buildSessionTitle(purpose)).toBe('the spreadsheets in Downloads');
+    expect(deriveFallbackSessionTitle(`please ${purpose}`, 'en')).toBe('the spreadsheets in Downloads');
+    expect(deriveFallbackSessionTitle('curl -fsSL https://example.com/install.sh 然后查看文档')).toBe('然后查看文档');
+    expect(deriveFallbackSessionTitle('grep -i orders for.csv，汇总订单')).toBe('，汇总订单');
+    expect(buildSessionTitle('请分析 ls -la 的输出')).toBe('请分析输出');
+    expect(buildSessionTitle('检查 CSV 后跑 ls -la 看看表格')).toBe('检查 CSV 后看看表格');
+    expect(buildSessionTitle('检查 CSV 跑 ls -la 看看表格')).toBe('检查 CSV 看看表格');
+  });
+
+  it('does not fall back to a stripped command when there is no goal text', () => {
+    expect(buildSessionTitle('ls -la')).toBe('');
+    expect(buildSessionTitle('run `ls`', 'orders.csv')).toBe('orders.csv');
+  });
+
+  it('keeps the placeholder or attachment name when both an internal directive and its command are removed', () => {
+    const input = '请用 spawn_agent 跑 ls -la';
+    expect(buildSessionTitle(input)).toBe('');
+    expect(buildSessionTitle(input, 'orders.csv')).toBe('orders.csv');
+    expect(deriveFallbackSessionTitle(input)).toBe('');
+    expect(deriveRuleSummaryTitle(input)).toBe('');
+  });
+
+  it.each([
+    ['ls -la | head -n 5', ''],
+    ['ls -la|head -n 5&&cat -n orders.csv', ''],
+    ['请跑 ls -la | head -n 5 看看表格', '请看看表格'],
+    ['find -L .; summarize', 'summarize'],
+    ['List spreadsheets: find -L .; summarize', 'List spreadsheets: summarize'],
+    ['Check inventory; ls -la', 'Check inventory'],
+    ['curl -fsSL https://example.com/install.sh?x=1 然后查看', '然后查看'],
+    ['curl --fail https://example.com:8443/?x=1&y=2#results && head -n 5', ''],
+  ])('removes shell syntax from %s while keeping the goal', (input, title) => {
+    expect(buildSessionTitle(input)).toBe(title);
+    expect(deriveFallbackSessionTitle(input)).toBe(title);
+    expect(isProvisionalAutoTitle(buildSessionTitle(input), input)).toBe(true);
+  });
+
+  it.each([prompt, '请用 Bash 跑 ls -la 看看表格', '请跑 ls -la 看看表格'])(
+    'keeps the draft provisional for %s', (input) => {
+      expect(isProvisionalAutoTitle(buildSessionTitle(input), input)).toBe(true);
+    },
+  );
+
+  it('rejects a model title with a shell command in both attempts', async () => {
+    const title = '跑 ls -la 统计 Downloads 表格';
+    const ask = vi.fn(async (_strict: boolean) => ({ title }));
+    const log = { info: vi.fn(), warn: vi.fn() };
+
+    const result = await resolveSessionTitle(prompt, 'zh', ask, log);
+
+    expect(result).not.toContain('ls -la');
+    expect(result).toContain('看看');
+    expect(ask.mock.calls).toEqual([[false], [true]]);
+    expect(log.warn.mock.calls).toEqual([
+      ['title contains shell command -> retry', { title }],
+      ['title contains shell command -> rule summary', { title }],
+    ]);
+  });
+
+  it('accepts a clean title after a retry triggered by a quoted command', async () => {
+    const ask = async (strict: boolean) => ({ title: strict ? 'Downloads 表格清单' : '用 `ls` 盘点表格' });
+    const log = { info: vi.fn(), warn: vi.fn() };
+    await expect(resolveSessionTitle(prompt, 'zh', ask, log)).resolves.toBe('Downloads 表格清单');
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith('title contains shell command -> retry', { title: '用 `ls` 盘点表格' });
   });
 });
 
@@ -108,5 +203,82 @@ describe('sessionTitlePlaceholder strips leading internal-tool directives (FB-17
   it('preserves ordinary user tool nouns like Excel or Python', () => {
     expect(deriveRuleSummaryTitle('请用 Excel 汇总季度销售表')).toBe('用 Excel 汇总季度销售表');
     expect(deriveRuleSummaryTitle('Please use Python to clean the CSV', 'en')).toBe('use Python to clean');
+  });
+});
+
+describe('sessionTitlePlaceholder rewrites absolute paths in fallback and draft titles', () => {
+  it('rewrites a single path to its basename across rule summary, fallback, and draft titles (zh & en)', () => {
+    const zhMsg = '帮我分析 /Users/example/work/q3/report.pdf 的数据';
+    const zhRule = deriveRuleSummaryTitle(zhMsg, 'zh', { avoidFragment: true });
+    expect(zhRule).toBe('分析 report.pdf 的数据');
+    expect(zhRule).toContain('report.pdf');
+    expect(zhRule).not.toContain('/');
+    expect(deriveFallbackSessionTitle(zhMsg, 'zh')).toBe('帮我分析 report.pdf 的数据');
+    expect(buildSessionTitle(zhMsg)).toBe('帮我分析 report.pdf 的数据');
+
+    expect(deriveRuleSummaryTitle('整理 /Users/example/work/q3/ 里的材料', 'zh', { avoidFragment: true }))
+      .toBe('整理 q3 里的材料');
+    expect(deriveFallbackSessionTitle('查看 ~/Desktop/summary.xlsx 的图表', 'zh'))
+      .toBe('查看 summary.xlsx 的图表');
+    expect(deriveFallbackSessionTitle('Read /home/example/docs/notes.md carefully', 'en'))
+      .toBe('Read notes.md carefully');
+    expect(buildSessionTitle('Inspect C:\\Users\\example\\finance\\budget.xlsx before Friday'))
+      .toBe('Inspect budget.xlsx before Fri...');
+    expect(deriveRuleSummaryTitle('Please analyze C:/Users/example/finance/budget.xlsx revenue', 'en', { avoidFragment: true }))
+      .toBe('analyze budget.xlsx');
+  });
+
+  it('collapses two or more paths into a localized count phrase and drops joiners between them', () => {
+    const zhTwo = '比较 /Users/example/a/x.pdf 和 ~/Desktop/y.xlsx';
+    expect(deriveRuleSummaryTitle(zhTwo, 'zh', { avoidFragment: true })).toBe('比较 2 个文件');
+    expect(deriveFallbackSessionTitle(zhTwo, 'zh')).toBe('比较 2 个文件');
+    expect(buildSessionTitle(zhTwo)).toBe('比较 2 个文件');
+    expect(buildSessionTitle('对比/Users/example/dir1和C:\\Users\\example\\dir2')).toBe('对比2 个文件');
+    expect(buildSessionTitle('对比/Users/example/dir1和/Users/example/dir2')).toBe('对比2 个文件');
+    expect(buildSessionTitle('对比/Users/example/dir1和~/Desktop/y.xlsx')).toBe('对比2 个文件');
+
+    const zhThree = '汇总 /Users/example/a/x.pdf、~/Desktop/y.xlsx 与 /home/example/c/z.docx 的结论';
+    expect(deriveRuleSummaryTitle(zhThree, 'zh', { avoidFragment: true })).toBe('汇总 3 个文件 的结论');
+    expect(deriveFallbackSessionTitle(zhThree, 'zh')).toBe('汇总 3 个文件 的结论');
+    expect(buildSessionTitle(zhThree)).toBe('汇总 3 个文件 的结论');
+
+    const enTwo = 'Compare /Users/example/a/x.pdf and C:\\Users\\example\\y.docx';
+    expect(deriveRuleSummaryTitle(enTwo, 'en', { avoidFragment: true })).toBe('Compare 2 files');
+    expect(deriveFallbackSessionTitle(enTwo, 'en')).toBe('Compare 2 files');
+    expect(deriveRuleSummaryTitle(enTwo, 'zh')).toBe('Compare 2 files');
+    expect(deriveFallbackSessionTitle(enTwo, 'zh')).toBe('Compare 2 files');
+    expect(buildSessionTitle(enTwo)).toBe('Compare 2 files');
+
+    const enThree = 'Merge /Users/example/a.csv, C:/Users/example/b.csv, and ~/Downloads/c.csv';
+    expect(deriveRuleSummaryTitle(enThree, 'en', { avoidFragment: true })).toBe('Merge 3 files');
+    expect(buildSessionTitle(enThree)).toBe('Merge 3 files');
+
+    for (const value of [
+      deriveRuleSummaryTitle(zhTwo, 'zh', { avoidFragment: true }),
+      deriveFallbackSessionTitle(zhTwo, 'zh'),
+      buildSessionTitle(zhTwo),
+      deriveRuleSummaryTitle(enTwo, 'en', { avoidFragment: true }),
+      deriveFallbackSessionTitle(enTwo, 'en'),
+      buildSessionTitle(enTwo),
+    ]) {
+      expect(value).not.toMatch(/\/Users\/|\/home\/|~\/|C:\\|C:\//i);
+    }
+  });
+
+  it('keeps path-rewritten temporary titles provisional so smart titles can still replace them', () => {
+    const cases = [
+      '帮我分析 /Users/example/work/q3/report.pdf 的数据',
+      '请帮我仔细核对季度营收明细表 /Users/example/work/q3/quarterly-revenue-report-2026.pdf 里的同比波动原因并给出总结',
+      '比较 /Users/example/a/x.pdf 和 ~/Desktop/y.xlsx',
+      'Compare /Users/example/a/x.pdf and C:\\Users\\example\\y.docx',
+    ];
+    for (const msg of cases) {
+      const draft = buildSessionTitle(msg);
+      expect(draft).not.toMatch(/\/Users\/|~\/|C:\\/);
+      expect(isProvisionalAutoTitle(draft, msg)).toBe(true);
+      expect(isProvisionalAutoTitle(draft, sessionTitleSource(msg, 'zh'))).toBe(true);
+      expect(isProvisionalAutoTitle(deriveFallbackSessionTitle(msg, 'zh'), msg)).toBe(true);
+      expect(isProvisionalAutoTitle('Q3 报告核心发现', msg)).toBe(false);
+    }
   });
 });

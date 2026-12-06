@@ -9,6 +9,14 @@ import {
   softLimitChannelReply,
 } from '../../../src/host/channels/channelReplyBrevity';
 import { evaluateNotificationPolicy } from '../../../src/host/services/infra/notificationPolicy';
+import {
+  GUEST_OUT_OF_SCOPE_REPLY,
+  GUEST_OUT_OF_SCOPE_REPLY_EN,
+  GUEST_PAIRING_OUT_OF_SCOPE_REPLY,
+  GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN,
+  OUT_OF_SCOPE_REPLY,
+  OUT_OF_SCOPE_REPLY_EN,
+} from '../../../src/host/services/commandCenter/delegationGuidance';
 
 vi.mock('../../../src/host/tools/dispatch/toolDefinitions', () => ({ getAllToolDefinitions: () => [] }));
 
@@ -182,5 +190,41 @@ describe('N-CHANNEL-REPLY-BREVITY-FU2-FU2 dangling heading drop', () => {
   it('① heading-only first paragraph still goes through the old first-paragraph fallback', () => {
     const out = softLimitChannelReply(`## 结论速览\n\n${'数据'.repeat(300)}`, 150);
     expect(out).toBe(`## 结论速览\n\n${note}`);
+  });
+});
+
+// 软上限是「150 个汉字」：按显示宽度量（半角字符记半个）。按字符数量时英文只剩一半篇幅，
+// 访客真跑里英文拒绝说明被切成「→ Allowliste」、后面还挂了中文提示（N-FIX-GUEST-DENIED-TOOL-REPLY）。
+describe('channel soft limit measures display width, not characters', () => {
+  const EN_NOTE = '(Full reply in the Neo conversation)';
+
+  it('delivers every refusal sentence whole, with a real 10-digit Telegram ID filled in', () => {
+    for (const template of [
+      GUEST_OUT_OF_SCOPE_REPLY, GUEST_OUT_OF_SCOPE_REPLY_EN,
+      GUEST_PAIRING_OUT_OF_SCOPE_REPLY, GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN,
+      OUT_OF_SCOPE_REPLY, OUT_OF_SCOPE_REPLY_EN,
+    ]) {
+      const reply = template.replace('{userId}', '7654321098');
+      expect(softLimitChannelReply(reply, 150)).toBe(reply);
+    }
+  });
+
+  it('cuts a long English reply at a paragraph boundary and adds the note in English', () => {
+    const summary = 'Short answer first: three items matched.';
+    const long = `${summary}\n\n${'More detail follows here. '.repeat(40)}`;
+    const out = softLimitChannelReply(long, 150);
+    expect(out).toBe(`${summary}\n\n${EN_NOTE}`);
+    expect(out).not.toContain(CHANNEL_REPLY_FULL_TEXT_NOTE);
+  });
+
+  it('falls back to the last full sentence instead of half a word when one English paragraph is too long', () => {
+    const text = `First sentence is here. ${'word '.repeat(200)}`;
+    expect(softLimitChannelReply(text, 150)).toBe(`First sentence is here.\n\n${EN_NOTE}`);
+  });
+
+  it('keeps the Chinese measure: 150 汉字 pass, 151 are cut with the Chinese note', () => {
+    expect(softLimitChannelReply('好'.repeat(150), 150)).toBe('好'.repeat(150));
+    const cut = softLimitChannelReply(`${'结论'.repeat(40)}\n\n${'细节'.repeat(40)}`, 150);
+    expect(cut).toBe(`${'结论'.repeat(40)}\n\n${CHANNEL_REPLY_FULL_TEXT_NOTE}`);
   });
 });

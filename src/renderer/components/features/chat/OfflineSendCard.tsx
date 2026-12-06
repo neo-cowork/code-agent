@@ -17,6 +17,7 @@ import {
   clearOfflineOutboxAutoSendTicket,
   clearOfflineOutboxFailureRevision,
   isOfflineAutoReplayingId,
+  OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE,
   OFFLINE_SEND_PENDING_CODE,
   subscribeOfflineAutoReplaying,
 } from '../../../utils/offlineSend';
@@ -64,8 +65,9 @@ export function OfflineSendCard({
   }, [anchorSessionId, messageId, retryClientMessageId]);
 
   const cardState = isPending ? (isReplaying ? 'sending' : 'waiting') : 'failed';
-  const copy =
-    cardState === 'sending'
+  const attachmentUnavailable = node.metadata?.sendFailureCode === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE;
+  const copy = attachmentUnavailable ? t.chatInput.offlineSendAttachmentUnavailable
+    : cardState === 'sending'
       ? t.chatInput.offlineSendReplaying
       : cardState === 'waiting'
         ? t.chatInput.offlineSendWaiting
@@ -84,7 +86,7 @@ export function OfflineSendCard({
         <WifiOff className="h-3.5 w-3.5 shrink-0 text-text-secondary" aria-hidden="true" />
       )}
       <span className="min-w-0 flex-1 text-sm text-text-primary">{copy}</span>
-      <Button
+      {!attachmentUnavailable && <Button
         type="button"
         size="sm"
         variant="secondary"
@@ -93,7 +95,7 @@ export function OfflineSendCard({
         onClick={handleRetry}
       >
         {t.agentError.actions.retry}
-      </Button>
+      </Button>}
     </div>
   );
 }

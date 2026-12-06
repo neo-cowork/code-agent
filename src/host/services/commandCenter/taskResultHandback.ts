@@ -1,5 +1,7 @@
 // 后台任务结果交给前台模型的文本：预算内整段送达；超预算 = 开头 + 存档指针（模型用
 // read_tool_result_archive 读全文）。存档失败不静默：warn 可区分原因并保留旧的截断标记。
+import type { Message } from '../../../shared/contract';
+import { CUA_HAND_BACK_REMAINING_WORK, CUA_HAND_BACK_REPLY_ID_PREFIX } from '../../../shared/constants/cuaSensitiveStep';
 import { createLogger } from '../infra/logger';
 import { buildSpillNotice, spillToolResultArchive } from '../../utils/toolResultSpill';
 import {
@@ -38,6 +40,33 @@ export function composeTaskResultForModel(
   }
   const head = chars.slice(0, SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS).join('');
   return `${head}${buildSpillNotice(archive.archiveRef)}\n${handbackSentence(chars.length)}`;
+}
+
+/** The recorded hand-back is the automatic user-facing reply, including on projection retry. */
+export function buildSensitiveStepTaskReply(
+  taskId: string,
+  report: string,
+  status: 'completed' | 'failed' | 'cancelled',
+  locale: 'zh' | 'en',
+): Message {
+  return {
+    id: `${CUA_HAND_BACK_REPLY_ID_PREFIX}${taskId}`,
+    role: 'assistant',
+    content: status === 'failed' ? `${report}\n\n${CUA_HAND_BACK_REMAINING_WORK[locale]}` : report,
+    timestamp: Date.now(),
+  };
+}
+
+const TASK_RESULT_NO_APPROVAL_CLAIM_RULE = '本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。';
+
+/**
+ * 模型读到的一条消息正文。[任务结果] 行（metadata.backgroundTaskResult）落库只放结果本身——会话搜索与导出读的
+ * 就是落库正文；「审批不下结论」这句只在投给模型时接在末尾。后续轮追问任务状态时模型读的是这一行：隐藏唤醒
+ * 提示是 isMeta 消息，会话重载后不进模型历史，重启补投的结果行也没有唤醒轮。
+ */
+export function modelVisibleTaskResultContent(message: Pick<Message, 'role' | 'content' | 'metadata'>): string {
+  if (message.role !== 'system' || !message.metadata?.backgroundTaskResult) return message.content;
+  return `${message.content}\n${TASK_RESULT_NO_APPROVAL_CLAIM_RULE}`;
 }
 
 function handbackSentence(total: number): string {

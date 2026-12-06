@@ -178,7 +178,7 @@ describe('PluginRegistry watcher lifecycle ledger', () => {
     const lifecycle = vi.fn();
     const registry = new PluginRegistry(harness.watch, lifecycle);
 
-    registry.resumeWatching();
+    (registry as unknown as { startWatching: () => void }).startWatching();
     expect(harness.watch).toHaveBeenCalledTimes(1);
 
     loaderMocks.loadPlugin.mockResolvedValueOnce({
@@ -190,7 +190,7 @@ describe('PluginRegistry watcher lifecycle ledger', () => {
     loaderMocks.loadPlugin.mockClear();
     lifecycle.mockClear();
 
-    expect(registry.pauseWatching()).toBe(true);
+    registry.pauseWatching();
     expect(harness.stopFns[0]).toHaveBeenCalledTimes(1);
 
     loaderMocks.loadPlugin.mockResolvedValue({
@@ -232,7 +232,7 @@ describe('PluginRegistry watcher lifecycle ledger', () => {
     const lifecycle = vi.fn();
     const registry = new PluginRegistry(harness.watch, lifecycle);
 
-    registry.resumeWatching();
+    (registry as unknown as { startWatching: () => void }).startWatching();
     expect(harness.watch).toHaveBeenCalledTimes(1);
 
     loaderMocks.loadPlugin.mockResolvedValue({
@@ -241,14 +241,13 @@ describe('PluginRegistry watcher lifecycle ledger', () => {
     });
 
     await expect((async () => {
-      const watcherWasActive = registry.pauseWatching();
-      expect(watcherWasActive).toBe(true);
+      registry.pauseWatching();
       try {
         await harness.emitAdded('/plugins/staging-plugin');
         await harness.emitRemoved('staging-plugin');
         throw new Error('simulated install failure');
       } finally {
-        if (watcherWasActive) registry.resumeWatching();
+        registry.resumeWatching();
       }
     })()).rejects.toThrow('simulated install failure');
 
@@ -273,28 +272,82 @@ describe('PluginRegistry watcher lifecycle ledger', () => {
     ]);
   });
 
-  it('returns false from pauseWatching when idle and starts watching on resumeWatching', async () => {
+  it('keeps the watcher off until the last of two overlapping pauses resumes', async () => {
     const harness = createWatcherHarness();
     const lifecycle = vi.fn();
     const registry = new PluginRegistry(harness.watch, lifecycle);
 
-    expect(registry.pauseWatching()).toBe(false);
+    (registry as unknown as { startWatching: () => void }).startWatching();
+    expect(harness.watch).toHaveBeenCalledTimes(1);
+
+    registry.pauseWatching();
+    registry.pauseWatching();
+    expect(harness.stopFns[0]).toHaveBeenCalledTimes(1);
+
+    registry.resumeWatching();
+    expect(harness.watch).toHaveBeenCalledTimes(1);
+
+    loaderMocks.loadPlugin.mockResolvedValue({
+      success: true,
+      plugin: makePlugin('1.0.0', 'overlap-plugin'),
+    });
+    await harness.emitAdded('/plugins/overlap-plugin');
+    expect(loaderMocks.loadPlugin).not.toHaveBeenCalled();
+    expect(registry.getPlugin('overlap-plugin')).toBeUndefined();
+
+    registry.resumeWatching();
+    expect(harness.watch).toHaveBeenCalledTimes(2);
+    expect(harness.stopFns[1]).toHaveBeenCalledTimes(0);
+
+    await harness.emitAdded('/plugins/overlap-plugin');
+    expect(loaderMocks.loadPlugin).toHaveBeenCalledTimes(1);
+    expect(registry.getPlugin('overlap-plugin')?.state).toBe('active');
+    expect(lifecycle.mock.calls).toEqual([
+      ['overlap-plugin', 'loaded', 'source=watcher; event=add; version=1.0.0'],
+    ]);
+  });
+
+  it('keeps the watcher stopped when pause and resume happen while idle', () => {
+    const harness = createWatcherHarness();
+    const lifecycle = vi.fn();
+    const registry = new PluginRegistry(harness.watch, lifecycle);
+
+    registry.pauseWatching();
+    registry.resumeWatching();
+
+    expect(harness.watch).not.toHaveBeenCalled();
+  });
+
+  it('defers a watch start requested during pause until the last resume', () => {
+    const harness = createWatcherHarness();
+    const lifecycle = vi.fn();
+    const registry = new PluginRegistry(harness.watch, lifecycle);
+
+    registry.pauseWatching();
+    (registry as unknown as { startWatching: () => void }).startWatching();
+    expect(harness.watch).not.toHaveBeenCalled();
+
+    registry.pauseWatching();
+    registry.resumeWatching();
     expect(harness.watch).not.toHaveBeenCalled();
 
     registry.resumeWatching();
     expect(harness.watch).toHaveBeenCalledTimes(1);
-    expect(harness.stopFns[0]).toHaveBeenCalledTimes(0);
+  });
 
-    loaderMocks.loadPlugin.mockResolvedValue({
-      success: true,
-      plugin: makePlugin('1.0.0'),
-    });
-    await harness.emitAdded('/plugins/watcher-plugin');
+  it('does not restart the watcher on a resume arriving after shutdown', async () => {
+    const harness = createWatcherHarness();
+    const lifecycle = vi.fn();
+    const registry = new PluginRegistry(harness.watch, lifecycle);
 
-    expect(loaderMocks.loadPlugin).toHaveBeenCalledTimes(1);
-    expect(registry.getPlugin('watcher-plugin')?.state).toBe('active');
-    expect(lifecycle.mock.calls).toEqual([
-      ['watcher-plugin', 'loaded', 'source=watcher; event=add; version=1.0.0'],
-    ]);
+    (registry as unknown as { startWatching: () => void }).startWatching();
+    expect(harness.watch).toHaveBeenCalledTimes(1);
+
+    registry.pauseWatching();
+    await registry.shutdown();
+    registry.resumeWatching();
+
+    expect(harness.watch).toHaveBeenCalledTimes(1);
+    expect(harness.stopFns[0]).toHaveBeenCalledTimes(1);
   });
 });

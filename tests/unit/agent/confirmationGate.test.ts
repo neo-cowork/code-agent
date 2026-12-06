@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as hostUiLocale from '../../../src/host/config/hostUiLocale';
+import { canonicalizeCommand } from '../../../src/host/security/canonicalizeCommand';
 import {
   ConfirmationGate,
   getConfirmationGate,
@@ -142,6 +143,65 @@ describe('ConfirmationGate', () => {
     it('should rate dangerous bash as high risk', () => {
       const level = gate.assessRiskLevel('bash', { command: 'rm -rf /important' });
       expect(level).toBe('high');
+    });
+
+    describe('rm flag variants', () => {
+      const RM_FLAG_FORMS = [
+        '-R', '-r', '-f', '-rf', '-fr', '-Rf', '--recursive', '--force', '-r -f', '-- -rf',
+      ];
+      const RM_OPERANDS = ['x', '/tmp/x', '~/x', ''];
+      const rmVariants = RM_FLAG_FORMS.flatMap((flags) =>
+        RM_OPERANDS.map((operand) => `rm ${flags} ${operand}`.trimEnd()),
+      );
+
+      it.each(rmVariants)('high: %s', (command) => {
+        expect(gate.assessRiskLevel('bash', { command })).toBe('high');
+      });
+
+      it('high: bare rm -rf', () => {
+        expect(gate.assessRiskLevel('bash', { command: 'rm -rf' })).toBe('high');
+      });
+
+      it.each(['git push origin main', 'sudo ls', 'chmod 755 a', 'docker rm web', 'rm -rf /important'])(
+        'no narrowing: %s',
+        (command) => {
+          expect(gate.assessRiskLevel('bash', { command })).toBe('high');
+        },
+      );
+
+      it.each(['rm file.txt', 'grep -rn rm src', 'ls -la'])('stays medium: %s', (command) => {
+        expect(gate.assessRiskLevel('bash', { command })).toBe('medium');
+      });
+
+      // 展开 / 通配粘在 flag 或 rm 上：旧 /rm\s+(-r|-rf|-f)/ 按子串判 high，换成共享判定后不许降成 medium
+      it.each([
+        'rm -rf{,} ./build',
+        'rm -rf$empty ./build',
+        'rm -rf"$empty" ./build',
+        'rm -rf{,} /',
+        'rm -r* ./build',
+        'rm -v -rf{,} ./build',
+        'rm ./build --force{,}',
+        '${x}rm -rf ./build',
+        '"$x"rm -rf ./build',
+        'grm -rf ./build',
+      ])('high with glued expansion: %s', (command) => {
+        expect(gate.assessRiskLevel('bash', { command })).toBe('high');
+      });
+
+      it('no narrowing vs the replaced /rm\\s+(-r|-rf|-f)/ on glued shapes', () => {
+        const replaced = /rm\s+(-r|-rf|-f)/;
+        const heads = ['rm', 'sudo rm', '/bin/rm', '\\rm', 'grm', '${x}rm', '{,}rm', '"$x"rm', '/bin/*rm', 'xargs rm'];
+        const flags = ['-r', '-R', '-f', '-rf', '-fr', '-Rf', '-rfv'];
+        const glued = ['', '{,}', '$x', '"$x"', '${x}', '*', '?', '.', '1'];
+        const operands = ['', ' ./build', ' /'];
+        const corpus = heads.flatMap((head) => flags.flatMap((flag) => glued.flatMap((tail) =>
+          operands.map((operand) => `${head} ${flag}${tail}${operand}`))));
+        const narrowed = corpus
+          .filter((command) => replaced.test(canonicalizeCommand(command).command))
+          .filter((command) => gate.assessRiskLevel('bash', { command }) !== 'high');
+        expect(narrowed).toEqual([]);
+      });
     });
 
     it('should rate read_file as low risk', () => {

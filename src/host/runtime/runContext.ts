@@ -5,6 +5,7 @@ import type { MessageAttachment, MessageMetadata } from '../../shared/contract';
 import type { RunTraceContext } from '../telemetry/runTraceContext';
 import type { WorkspaceScope } from '../../shared/contract/project';
 import type { GoalRecoverySnapshot } from '../agent/goalModeController';
+import type { BrowserShellDetourScope } from '../tools/browserShellDetourGate';
 import { resolveBackgroundWorkspaceAuthority } from './workspaceAuthority';
 import {
   isNonexistentPathCode,
@@ -22,6 +23,7 @@ export interface RunContext {
   /** Default process and relative-path directory for this run. */
   readonly cwd: string;
   readonly createdAt: number;
+  readonly browserShellDetour?: BrowserShellDetourScope;
   readonly goalRecoverySnapshotProvider?: () => GoalRecoverySnapshot | undefined;
 }
 
@@ -32,10 +34,11 @@ export interface CreateRunContextInput {
   workspaceScope?: WorkspaceScope;
   cwd?: string;
   createdAt?: number;
+  browserShellDetour?: BrowserShellDetourScope;
   goalRecoverySnapshotProvider?: () => GoalRecoverySnapshot | undefined;
 }
 
-export type RunCancelReason = 'user' | 'session-switch' | 'idle-reaped' | 'client-disconnect';
+export type RunCancelReason = 'user' | 'session-switch' | 'idle-reaped' | 'client-disconnect' | 'approval-withdrawn';
 
 export class SteerUnsupportedError extends Error {
   readonly code = 'STEER_UNSUPPORTED';
@@ -77,6 +80,16 @@ export interface RunHandle extends RunControlTarget {
     expectedTurnId?: string,
   ): Promise<void>;
   attach(target: RunControlTarget): Promise<void>;
+}
+
+const backgroundStops = new WeakSet<RunHandle>();
+
+export function recordBackgroundStop(handle: RunHandle): void {
+  backgroundStops.add(handle);
+}
+
+export function hasBackgroundStop(handle: RunHandle): boolean {
+  return backgroundStops.has(handle);
 }
 
 function requireIdentifier(value: string, label: string): string {
@@ -193,6 +206,7 @@ export function createRunContext(input: CreateRunContextInput): RunContext {
     writable: false,
     configurable: false,
   });
+  Object.defineProperty(context, 'browserShellDetour', { value: input.browserShellDetour });
   return Object.freeze(context);
 }
 

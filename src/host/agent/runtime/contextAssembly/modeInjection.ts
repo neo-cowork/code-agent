@@ -7,6 +7,7 @@ import { join } from 'path';
 import type { ContextAssemblyCtx } from './shared';
 import { cachedReadFileSync, logger } from './shared';
 import { normalizeAgentEffortLevel } from '../../../../shared/effortLevels';
+import { modelVisibleToolOutput } from '../../../tools/toolResultMessageContent';
 
 export function loadResearchSkillPrompt(ctx: ContextAssemblyCtx): string | null {
   // Try project-level skill first, then user-level
@@ -128,7 +129,7 @@ export function generateThinkingPrompt(
   if (hasErrors) {
     const errors = toolResults
       .filter(r => !r.success)
-      .map(r => `${r.toolCallId}: ${r.error}`)
+      .map(r => `${r.toolCallId}: ${modelVisibleToolOutput({ ...r, output: undefined })}`)
       .join('\n');
     return (
       `<thinking>\n` +

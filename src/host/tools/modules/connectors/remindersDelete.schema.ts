@@ -30,4 +30,5 @@ Use this only when the user explicitly wants to remove a real local reminder.`,
   readOnly: false,
   touchesWorkDirectory: false,
   allowInPlanMode: false,
+  accesses: [{ kind: 'write', expression: 'resource(reminders)' }],
 };

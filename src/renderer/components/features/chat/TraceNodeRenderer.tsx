@@ -1,3 +1,4 @@
+import { Badge } from '../../primitives/Badge';
 import { presentReplyBody } from '@shared/replyBodyPresentation';
 import { HumanizedText } from '../../HumanizedText';
 // ============================================================================
@@ -7,7 +8,7 @@ import { HumanizedText } from '../../HumanizedText';
 // dead code removed in ADR-043 T2 遗留刀2).
 // ============================================================================
 
-import { useRoleLabels } from '../../../stores/roleLabelsStore';
+import { resolveRoleLabel, useRoleLabels } from '../../../stores/roleLabelsStore';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { TraceNode } from '@shared/contract/trace';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
@@ -36,12 +37,11 @@ import { AgentErrorPresentation } from './AgentErrorCard';
 import { ProjectTrustConfirmCard } from './ProjectTrustConfirmCard';
 import { SessionConflictCard } from './SessionConflictCard';
 import { OfflineSendCard } from './OfflineSendCard';
-import { OFFLINE_SEND_FAILED_CODE, OFFLINE_SEND_PENDING_CODE } from '../../../utils/offlineSend';
+import { OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE, OFFLINE_SEND_FAILED_CODE, OFFLINE_SEND_PENDING_CODE } from '../../../utils/offlineSend';
 import { VoiceCallSummaryCard } from '../voice/VoiceCallSummaryCard';
 import { useSmoothStreamingText } from '../../../hooks/useSmoothStreamingText';
 import { Archive, AudioLines, ChevronDown, ChevronRight, AlertTriangle, Copy, Check, RefreshCw, RotateCcw } from 'lucide-react';
 import { UI } from '@shared/constants';
-import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { humanizeToolError } from '../../../utils/toolExecutionPresentation';
 import { useI18n } from '../../../hooks/useI18n';
 import { getRoleToolCapabilities } from '../../../utils/roleToolCapabilities';
@@ -49,6 +49,7 @@ import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPromp
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
+import { resolveRecoveryInterruptionReason } from '../../../utils/streamRecoveryMessage';
 import { useAppStore } from '../../../stores/appStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { formatRoleHistoryLine } from '../expert/roleHistoryPresentation';
@@ -58,6 +59,7 @@ import { TurnTimelineNodeRenderer } from './TraceTimelineNodes';
 import { MessageContextFrame, MessageContextMenu } from './MessageContextMenu';
 import { messageContextMenuId } from './useMessageContextInterventions';
 import { BackgroundWakeFailureNote } from './BackgroundWakeFailureNote';
+import { MailboxFollowUpCard } from './MailboxFollowUpCard';
 import { StepLimitContinue } from './StepLimitContinue';
 
 interface TraceNodeRendererProps {
@@ -113,6 +115,8 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           content={node.content}
           attachments={attachments}
           sourceType={node.metadata?.source}
+          mcpAppSource={node.metadata?.workbench?.mcpAppSource}
+          delegationTitle={node.metadata?.delegationSource?.title}
           sendFailed={node.metadata?.sendFailed === true && !suppressSendFailedBadge}
           imageDataLost={node.metadata?.sendFailed === true && Boolean(attachments?.some(isImageAttachmentMissingData))}
           telemetryRecovered={isTelemetryRecoveredMessage({ role: 'user', content: node.content, metadata: node.metadata })}
@@ -125,6 +129,10 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
       );
       break;
     case 'assistant_text':
+      if (node.metadata?.mailboxFollowUp && sessionId) {
+        content = <MailboxFollowUpCard receipt={node.metadata.mailboxFollowUp} sessionId={sessionId} />;
+        break;
+      }
       // 用户给成员补话的折叠记录（isMeta + memberInput）：一行灰字，不走助手气泡
       if (node.metadata?.memberInput) {
         content = <MemberInputNote node={node} />;
@@ -196,6 +204,7 @@ const UserNode: React.FC<{
   attachments?: import('@shared/contract').MessageAttachment[];
   /** 输入来源（§8.2）：voice/dictation 的气泡加来源小标 */
   sourceType?: 'voice' | 'dictation' | 'typed';
+  delegationTitle?: string;
   /** 发送失败后留在时间线上的乐观用户气泡 */
   sendFailed?: boolean;
   /** 超配额持久化导致失败轮次的图片附件丢失字节（无 data 且无 path） */
@@ -204,12 +213,13 @@ const UserNode: React.FC<{
   telemetryRecovered?: boolean;
   /** X5.5-D4：语音任务卡内抑制节点级「语音」小标（轮头已显示一次） */
   suppressVoiceBadge?: boolean;
+  mcpAppSource?: string;
   isNeoTagMessage?: boolean;
   onRewind?: (messageId: string, content: string) => void;
   rewindDisabled?: boolean;
   streaming?: boolean;
-}> = ({ messageId, sessionId, content, attachments, sourceType, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
-  const { t } = useI18n();
+}> = ({ messageId, sessionId, content, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
+  const { t, language } = useI18n();
   const roleLabels = useRoleLabels();
   const editAndResendMessage = useMessageActionStore((state) => state.editAndResendMessage);
   // 展示面还原：带 turnSystemContext 脚手架（<user_request> 包裹）的历史/泄漏消息只显示
@@ -222,7 +232,7 @@ const UserNode: React.FC<{
   const displayContent = sourceType === 'voice'
     ? normalizeSpokenFileName(rawDisplayContent)
     : rawDisplayContent;
-  const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels);
+  const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels, language);
   const showUserChrome = Boolean(shownContent) || sendFailed || imageDataLost;
 
   return (
@@ -240,6 +250,18 @@ const UserNode: React.FC<{
       {showUserChrome && (
         <div className="flex justify-end">
           <div className="max-w-[86%]">
+            {mcpAppSource && (
+              <div className="mb-1 flex justify-end">
+                <Badge data-testid="mcp-app-message-source" className="border-border-muted text-2xs text-zinc-400">
+                  {t.mcpAppView.messageSource.replace('{name}', () => mcpAppSource)}
+                </Badge>
+              </div>
+            )}
+            {delegationTitle && (
+              <div data-testid="delegation-source-label" className="mb-1 break-words text-right text-2xs text-zinc-500">
+                {t.chat.delegationSource.replace('{title}', () => delegationTitle)}
+              </div>
+            )}
             {sourceType === 'voice' && !suppressVoiceBadge && (
               <div data-testid="voice-source-badge" className="mb-1 flex items-center justify-end gap-1 text-2xs text-zinc-500">
                 <AudioLines className="h-3 w-3" />
@@ -281,7 +303,7 @@ const UserNode: React.FC<{
               </div>
             )}
             {shownContent && (
-              <div className="group/user-prompt flex items-start gap-1.5">
+              <div className={`group/user-prompt flex items-start gap-1.5${delegationTitle ? ' justify-end' : ''}`}>
                 {onRewind && (
                   <button
                     type="button"
@@ -459,6 +481,7 @@ const AssistantTextNode: React.FC<{
     || node.metadata?.envAssist
     || node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
     || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
+    || node.metadata?.sendFailureCode === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE
     // ADR-068 刀 4：B2 续答段刚起头时正文还空，一次性续接说明先于首字渲染
     || resumeNote
     || resumeSignal,
@@ -627,7 +650,8 @@ const AssistantTextNode: React.FC<{
 
       {/* 离线发送挂起与自动重放失败卡片 */}
       {(node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
-        || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE) && (
+        || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
+        || node.metadata?.sendFailureCode === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE) && (
         <OfflineSendCard node={node} sessionId={sessionId} />
       )}
 
@@ -645,8 +669,9 @@ const AssistantTextNode: React.FC<{
 
 // ---- Tool Call Node ----
 const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedToolIsLive?: boolean }> = ({ node, sessionId, unfinishedToolIsLive }) => {
+  const sessionProcessing = useAppStore(state => Boolean(sessionId && state.processingSessionIds.has(sessionId)));
+  const sessionLive = Boolean(unfinishedToolIsLive || sessionProcessing);
   if (!node.toolCall) return null;
-  const interruptionReason = node.metadata?.streamInterruptionReason;
 
   // Reconstruct ToolCall object for ToolCallDisplay
   // 必须把语义字段（shortDescription / targetContext / expectedOutcome）一起带回来，
@@ -658,9 +683,9 @@ const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedTo
       toolCall={toolCall}
       index={0}
       total={1}
-      sessionLive={unfinishedToolIsLive}
+      sessionLive={sessionLive}
       agentId={node.metadata?.agentTeam?.agentId}
-      interruptionReason={interruptionReason ?? (node.metadata?.streamRecovery ? 'app-restart' : undefined)}
+      interruptionReason={resolveRecoveryInterruptionReason(node.metadata, sessionLive)}
       mediaContext={{ sessionId, messageId: node.messageId || node.id }}
     />
   );
@@ -722,6 +747,7 @@ const SystemErrorNode: React.FC<{ node: TraceNode }> = ({ node }) => {
 const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, sessionId }) => {
   const [expanded, setExpanded] = useState(false);
   const { t, language } = useI18n();
+  const roleLabels = useRoleLabels();
 
   if (node.metadata?.backgroundWakeFailed) {
     return (
@@ -739,7 +765,7 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
     const unchanged = !receipt.addedTools.length && !receipt.removedTools.length
       && !receipt.descriptionChanged && !receipt.promptChanged;
     const title = (receipt.diffAvailable === false ? copy.unavailable : unchanged ? copy.unchanged : copy.updated)
-      .replace('{role}', localizeBuiltinRole(receipt.roleId, { name: receipt.roleId }, language).name);
+      .replace('{role}', () => resolveRoleLabel(receipt.roleId, language, roleLabels));
     const capabilities = (toolNames: string[]) => getRoleToolCapabilities({
       toolNames,
       capabilityLabels: t.receiptPresentation.roleCapabilityLabels,

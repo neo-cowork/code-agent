@@ -34,6 +34,9 @@ export const FILE = {
   MAX_READ_CHARS: 100000,
 } as const;
 
+/** MCP read_resource 普通文本资源返回上限（字符数；ui:// 与 MCP Apps HTML 不返回正文） */
+export const MCP_RESOURCE_READ_MAX_CHARS = 32_000;
+
 /** Bash 工具配置 */
 export const BASH = {
   /** 默认超时 (2 分钟) */
@@ -88,6 +91,16 @@ export const GREP = {
 
 /** AskUserQuestion 在 provider / 兼容层的两个等价名字。 */
 export const ASK_USER_QUESTION_TOOL_NAMES = ['AskUserQuestion', 'ask_user_question'] as const;
+
+/** Calls whose narration is needed to answer a question card in chat. */
+export function callOpensUserQuestionCard(call: { name: string; arguments?: unknown }): boolean {
+  if (ASK_USER_QUESTION_TOOL_NAMES.some((name) => name === call.name) || call.name === 'ProposeVideoOps') {
+    return true;
+  }
+  const args = call.arguments;
+  return call.name === 'ProposeSlidesOps' && args !== null && typeof args === 'object'
+    && 'illustrate' in args && args.illustrate === true;
+}
 
 /** 后台任务本身已经占用一个执行槽，不允许再从槽内派生子代理或创建平行任务面板。 */
 export const MULTIAGENT_TOOL_NAMES = [

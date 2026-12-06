@@ -1,5 +1,7 @@
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
+import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type { AgentEvent, ToolCall, ToolDefinition } from '../../../../shared/contract';
 import type { ModelResponse } from '../../../agent/loopTypes';
 import { inferenceViaAiSdk, aiSdkSupportsProvider } from '../../../model/adapters/aiSdkAdapter';
@@ -53,7 +55,9 @@ import { runMaxModeInference } from './inferenceMaxMode';
 import { isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
 import { settleOfflineInference } from '../envBlockedTurn';
 import { settleQuotaWaitInference } from './quotaWaitTurn';
+import { settleModelEnvBlockedInference } from './modelEnvBlockedTurn';
 import { createDocumentEvidenceStream } from '../documentEvidenceStream';
+import { createNarrationHold } from '../narrationSuppression';
 import { applyEffortControls } from './effortControls';
 import { buildCompactArtifactRepairWriteRetryMessages } from './artifactRepairRetryMessages';
 import {
@@ -696,7 +700,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     // 所以 turn 由 pushContent 边收边存（取消/转向走 abort，inference Promise 立刻 reject，
     // finish 根本执行不到，preserveStreamedPartial 只能靠 turn 里那份留底——正是
     // 2026-08-01 真机实测修掉的那个 bug），这里只负责把攒满一整句的正文发给前端。
-    const contentStreamFilter = createDocumentEvidenceStream(ctx.runtime.messages, (text) => emitAssistantMessageDelta(ctx, 'content', text));
+    const narrationHold = createNarrationHold(ctx.runtime.turn?.runUserPrompt ?? '', (text) => emitAssistantMessageDelta(ctx, 'content', text));
+    const contentStreamFilter = createDocumentEvidenceStream(ctx.runtime.messages, narrationHold.emit);
 
     const pushContent = (text: string) => { ctx.runtime.turn.appendStreamedContent(text); contentStreamFilter.push(text); };
     // ADR-068 D4：无人值守轮（loop/cron·heartbeat·channel 会话、async_agent、goal）续接取高预算，同 run 连续断流轮数到阈值熔断（预算 0）；前台不传，adapter 用默认预算
@@ -722,7 +727,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           existingPreannounce: commandCenterPreannounce,
           userMessage: extractUserRequestText(latestUserMessage),
           emitPreview: (preview) => {
-            ctx.runtime.turn.appendStreamedContent(preview);
+            ctx.runtime.turn.appendCommandCenterPreannounce(preview);
             emitAssistantMessageDelta(ctx, 'content', preview);
           },
           emitToolStart: () => ctx.runtime.onEvent({
@@ -841,10 +846,11 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       roundSucceeded = true;
     } finally {
       stopArtifactProgress();
+      if (!roundSucceeded) narrationHold.settle(false);
       // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
       if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;
     }
-    if (!ctx.runtime.control.isCancelled) contentStreamFilter.finish(response.content);
+    if (!ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
     response = applyCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')));
     if (pendingCapabilityFallback && !response.fallback) {
       response.actualProvider = pendingCapabilityFallback.to.provider;
@@ -932,6 +938,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     }
 
     if (settleQuotaWaitInference(error, { runId: ctx.runtime.runId, markCancelled: () => ctx.runtime.control.markCancelled() })) return { type: 'text', content: '' };
+    if (await settleModelEnvBlockedInference({ ctx, error, failedConfig: requestConfigForRetry, messages: modelMessages, tools: effectiveTools })) return { type: 'text', content: '' };
 
     const parkedOffline = requestConfigForRetry && await settleOfflineInference(error, {
       config: requestConfigForRetry, runId: ctx.runtime.runId, sessionId: ctx.runtime.sessionId,
@@ -1013,7 +1020,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         },
       });
 
-      ctx.taskProgress.emitTaskProgress('failed', '上下文超限');
+      ctx.taskProgress.emitTaskProgress('failed', getHostTurnProgress(getHostUiLocale()).contextLimit);
       return { type: 'text', content: '' };
     }
 
@@ -1032,7 +1039,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         'artifact_stream_retry',
         '生成文件时模型流中断，正在切换到更稳的非流式方式重试。',
       );
-      ctx.taskProgress.emitTaskProgress('generating', '模型连接中断，正在换一种方式重新生成产物…');
+      ctx.taskProgress.emitTaskProgress('generating', getHostTurnProgress(getHostUiLocale()).modelConnectionDropped);
       try {
         const retryResult = await runEngineInference(
           ctx,
@@ -1065,7 +1072,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       await persistStreamedPartialBeforeResend(ctx, STREAM_BREAK_SEGMENT_MARKER, 'artifact 修复 compact 重发');
       logger.warn('[AgentLoop] Artifact repair write-priority timed out; retrying once with compact mutation-only context');
       logCollector.agent('WARN', 'Artifact repair write-priority timed out; retrying compact mutation-only context');
-      ctx.taskProgress.emitTaskProgress('generating', '写入修正内容超时，正在精简后重试…');
+      ctx.taskProgress.emitTaskProgress('generating', getHostTurnProgress(getHostUiLocale()).artifactFixTimeout);
       try {
         const compactMessages = buildCompactArtifactRepairWriteRetryMessages(ctx, modelMessages, errMsg);
         const compactConfig = {

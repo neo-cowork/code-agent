@@ -210,7 +210,7 @@ export const TaskStatusBar: React.FC<TaskStatusBarProps> = ({ className = '' }) 
           <div
             className="h-full bg-gradient-to-r from-emerald-500 to-primary-500 rounded-full transition-all duration-300"
             style={{
-              width: `${(runningCount / stats.maxConcurrent) * 100}%`,
+              width: `${Math.min(100, (runningCount / stats.maxConcurrent) * 100)}%`,
             }}
           />
         </div>

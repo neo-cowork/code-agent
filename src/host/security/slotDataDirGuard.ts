@@ -363,7 +363,7 @@ function isMemoryPath(candidatePaths: string[], slot: FamilySlot): boolean {
 }
 
 function denyReason(slotName: string, candidatePaths: string[], slot: FamilySlot): { reason: string; userMessage: string } {
-  const base = `这是另一个槽（${slotName}）的数据目录，当前槽无权读取`;
+  const base = `${FOREIGN_SLOT_DENIAL_ZH}（${slotName}）`;
   return {
     userMessage: FOREIGN_SLOT_DENIAL_ZH,
     reason: isMemoryPath(candidatePaths, slot)

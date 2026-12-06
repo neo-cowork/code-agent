@@ -7,8 +7,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import { Writable } from 'node:stream';
 import { pathToFileURL } from 'url';
 import * as path from 'path';
+import { snapshotLoopBreadcrumbs } from '../../../../src/host/services/infra/loopBreadcrumbs';
 
 const mocks = vi.hoisted(() => {
   class MockLSPInstallError extends Error {
@@ -451,5 +453,251 @@ describe('LSPServerManager', () => {
     await mgr.shutdown();
     expect(mgr.getAllServers().size).toBe(0);
     expect(proc.kill).toHaveBeenCalled();
+  });
+});
+
+function makeBrokenStdinProcess(mode: 'epipe-on-first-write' | 'epipe-after-init' = 'epipe-on-first-write'): FakeProcess & { stdinStream: Writable } {
+  const proc = new EventEmitter() as FakeProcess & { stdinStream: Writable };
+  proc.stdout = new EventEmitter();
+  proc.stderr = new EventEmitter();
+  proc.written = [];
+  proc.kill = vi.fn();
+  let writeCount = 0;
+
+  const stdinStream = new Writable({
+    write(chunk, _encoding, callback) {
+      const data = chunk.toString();
+      proc.written.push(data);
+      writeCount += 1;
+
+      const failThisWrite = mode === 'epipe-on-first-write' || writeCount >= 3;
+      if (failThisWrite) {
+        const epipe = Object.assign(new Error('write EPIPE'), {
+          errno: -32,
+          code: 'EPIPE',
+          syscall: 'write',
+        });
+        queueMicrotask(() => {
+          callback(epipe);
+          proc.emit('exit', 1, null);
+        });
+        return;
+      }
+
+      const headerEnd = data.indexOf('\r\n\r\n');
+      if (headerEnd !== -1) {
+        const body = data.slice(headerEnd + 4);
+        try {
+          const msg = JSON.parse(body) as { id?: number; method?: string };
+          if (typeof msg.id === 'number') {
+            queueMicrotask(() => {
+              const result = JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: msg.method === 'initialize' ? { capabilities: {} } : {},
+              });
+              const frame = `Content-Length: ${Buffer.byteLength(result)}\r\n\r\n${result}`;
+              proc.stdout.emit('data', Buffer.from(frame));
+            });
+          }
+        } catch {
+          /* ignore partial frames */
+        }
+      }
+      callback();
+    },
+  });
+
+  proc.stdinStream = stdinStream;
+  proc.stdin = stdinStream as unknown as FakeProcess['stdin'];
+  return proc;
+}
+
+describe('broken language-server stdin transport and exit/restart races', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.ensureInstalled.mockResolvedValue({
+      command: 'broken-ls',
+      args: ['--stdio'],
+      installed: false,
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('does not track an unsent didOpen during restart and opens the file on the replacement child', async () => {
+    vi.useFakeTimers();
+    const firstChild = makeFakeProcess();
+    const replacementChild = makeFakeProcess();
+    mocks.spawn.mockReturnValueOnce(firstChild).mockReturnValueOnce(replacementChild);
+
+    const manager = new LSPServerManager('/tmp/ws');
+    manager.registerServer({
+      name: 'restartable',
+      command: 'fake-ls',
+      fileExtensions: ['.ts'],
+      restartOnCrash: true,
+    });
+    await manager.initialize();
+
+    const file = '/tmp/ws/reopened.ts';
+    const server = manager.getServerForFile(file)!;
+    firstChild.emit('exit', 1, null);
+
+    try {
+      expect(manager.getServerForFile(file)).toBeUndefined();
+      // A caller that already holds the server can attempt a write while it is stopped.
+      const [openResult] = await Promise.allSettled([server.openDocument(file, 'export {};', 'typescript')]);
+      const trackedBeforeRestart = server.isDocumentOpen(file);
+
+      await vi.advanceTimersToNextTimerAsync();
+      expect(server.getState()).toBe('ready');
+      await manager.notifyFileChanged(file, 'export const value = 1;');
+      const documentFrames = replacementChild.written.filter((frame) => frame.includes('textDocument/did'));
+      expect(documentFrames).toHaveLength(1);
+      expect(documentFrames[0]).toContain('"method":"textDocument/didOpen"');
+      expect(documentFrames[0]).toContain('"text":"export const value = 1;"');
+      expect(manager.isFileOpen(file)).toBe(true);
+      expect(openResult).toMatchObject({ status: 'rejected', reason: { message: 'Process not started' } });
+      expect(trackedBeforeRestart).toBe(false);
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  it('LSPServer.start observes write EPIPE, settles initialize once, and keeps host alive', async () => {
+    const baselinePending = Number(snapshotLoopBreadcrumbs(Date.now()).lsp_pending_requests ?? 0);
+    const proc = makeBrokenStdinProcess('epipe-on-first-write');
+    mocks.spawn.mockReturnValue(proc);
+
+    const server = new LSPServer({
+      name: 'broken-rust',
+      command: 'broken-ls',
+      args: ['--stdio'],
+      fileExtensions: ['.rs'],
+    });
+
+    const settled = Promise.race([
+      server.start('/tmp/ws').then(
+        () => ({ status: 'resolved' as const }),
+        (error: Error) => ({ status: 'rejected' as const, error }),
+      ),
+      new Promise<{ status: 'hung' }>((resolve) => setTimeout(() => resolve({ status: 'hung' }), 500)),
+    ]);
+
+    const outcome = await settled;
+    expect(outcome.status).toBe('rejected');
+    if (outcome.status === 'rejected') {
+      expect(outcome.error.message).toContain('write EPIPE');
+    }
+    expect(server.getState()).toBe('error');
+    expect(Number(snapshotLoopBreadcrumbs(Date.now()).lsp_pending_requests ?? 0)).toBe(baselinePending);
+    expect(console.error).toHaveBeenCalledWith(
+      '[LSP] broken-rust error:',
+      expect.objectContaining({ message: 'write EPIPE', code: 'EPIPE' }),
+    );
+  });
+
+  it('LSPServerManager.initialize isolates broken-stdin child and starts healthy siblings', async () => {
+    const baselinePending = Number(snapshotLoopBreadcrumbs(Date.now()).lsp_pending_requests ?? 0);
+    const brokenProc = makeBrokenStdinProcess('epipe-on-first-write');
+    const healthyProc = makeFakeProcess(true);
+
+    mocks.ensureInstalled.mockImplementation(async (cfg: { name: string; command: string }) => ({
+      command: cfg.command,
+      args: ['--stdio'],
+      installed: false,
+    }));
+    mocks.spawn.mockImplementation((cmd: string) => (cmd === 'broken-ls' ? brokenProc : healthyProc));
+
+    const mgr = new LSPServerManager('/tmp/ws');
+    mgr.registerServer({
+      name: 'broken-rust',
+      command: 'broken-ls',
+      fileExtensions: ['.rs'],
+    });
+    mgr.registerServer({
+      name: 'healthy-ts',
+      command: 'ok-ls',
+      fileExtensions: ['.ts'],
+    });
+
+    const initOutcome = await Promise.race([
+      mgr.initialize().then(() => 'ready' as const),
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 500)),
+    ]);
+
+    expect(initOutcome).toBe('ready');
+    expect(mgr.getStatus().status).toBe('ready');
+    expect(mgr.getAllServers().has('broken-rust')).toBe(false);
+    expect(mgr.getAllServers().has('healthy-ts')).toBe(true);
+    expect(mgr.getServerForFile('/tmp/ws/a.rs')).toBeUndefined();
+    expect(mgr.getServerForFile('/tmp/ws/a.ts')?.getState()).toBe('ready');
+    expect(Number(snapshotLoopBreadcrumbs(Date.now()).lsp_pending_requests ?? 0)).toBe(baselinePending);
+    expect(console.error).toHaveBeenCalledWith(
+      '[LSP] broken-rust error:',
+      expect.objectContaining({ message: 'write EPIPE' }),
+    );
+    expect(console.error).toHaveBeenCalledWith(
+      '[LSP] Failed to start broken-rust:',
+      expect.objectContaining({ message: 'write EPIPE' }),
+    );
+  });
+
+  it('settles pending request once across stdin error + exit + restart race and ignores stale child events', async () => {
+    vi.useFakeTimers();
+    const baselinePending = Number(snapshotLoopBreadcrumbs(Date.now()).lsp_pending_requests ?? 0);
+    const firstChild = makeBrokenStdinProcess('epipe-after-init');
+    const secondChild = makeFakeProcess(true);
+    let spawns = 0;
+    mocks.spawn.mockImplementation(() => {
+      spawns += 1;
+      return spawns === 1 ? firstChild : secondChild;
+    });
+
+    const server = new LSPServer({
+      name: 'crashy-ls',
+      command: 'crashy-ls',
+      fileExtensions: ['.py'],
+      restartOnCrash: true,
+      maxRestarts: 2,
+    });
+    const errors: Error[] = [];
+    server.on('error', (err: Error) => errors.push(err));
+
+    await server.start('/tmp/ws');
+    expect(server.getState()).toBe('ready');
+
+    let settlements = 0;
+    const hoverPromise = server.sendRequest('textDocument/hover', { position: { line: 0, character: 0 } }).then(
+      () => { settlements += 1; return 'resolved'; },
+      (err: Error) => { settlements += 1; return err.message; },
+    );
+
+    await expect(hoverPromise).resolves.toContain('write EPIPE');
+    expect(settlements).toBe(1);
+    expect(Number(snapshotLoopBreadcrumbs(Date.now()).lsp_pending_requests ?? 0)).toBe(baselinePending);
+
+    // Advance restart timer so secondChild starts and reaches ready
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(spawns).toBe(2);
+    expect(server.getState()).toBe('ready');
+
+    // Late events from stale firstChild must not disturb secondChild
+    firstChild.emit('exit', 1, null);
+    firstChild.stdinStream.emit('error', Object.assign(new Error('late stale EPIPE'), { code: 'EPIPE' }));
+    expect(server.getState()).toBe('ready');
+
+    const secondHover = await server.sendRequest('textDocument/hover', { position: { line: 1, character: 0 } });
+    expect(secondHover).toEqual({});
+    expect(Number(snapshotLoopBreadcrumbs(Date.now()).lsp_pending_requests ?? 0)).toBe(baselinePending);
+
+    await server.stop();
   });
 });

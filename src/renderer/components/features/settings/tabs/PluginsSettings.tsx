@@ -34,6 +34,7 @@ import { useAuthStore } from '../../../../stores/authStore';
 import { useInternalFeatureStore } from '../../../../internalFeatures/internalFeatureStore';
 import { refreshThirdPartyPluginUi } from '../../../../slots/thirdPartyPluginUiLoader';
 import { useI18n } from '../../../../hooks/useI18n';
+import { getPluginDisplayName } from './pluginDisplayName';
 import { interpolatePlural } from '../../../../i18n/interpolate';
 import ipcService from '../../../../services/ipcService';
 import { pickNativeFile } from '../../../../services/tauriPluginFacade';
@@ -132,9 +133,9 @@ export const PluginsSettings: React.FC = () => {
     confirmSkillCaution,
   } = useSkillCautionFlow();
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (clearNotice = true) => {
     setLoading(true);
-    setNotice(null);
+    if (clearNotice) setNotice(null);
     try {
       const results = await invokePluginReloadBatch();
       if (!results) return;
@@ -181,18 +182,15 @@ export const PluginsSettings: React.FC = () => {
   const continueStagedPackage = useCallback(async (preview: CapabilityPackagePreview): Promise<void> => {
     if (preview.approvalRequired) {
       window.dispatchEvent(new Event(PLUGIN_APPROVAL_REFRESH_EVENT));
-      setNotice({ type: 'success', text: `${pluginsText.manualImport.approvalQueued}${preview.name}` });
+      setNotice({ type: 'success', text: `${pluginsText.manualImport.approvalQueued}${getPluginDisplayName(preview, t.capabilityPackages)}` });
       return;
     }
     const result = await ipcService.invoke(IPC_CHANNELS.CAPABILITY_PACKAGE_CONFIRM, preview.token, false);
     if (!result.success) throw new Error(result.error);
     await reload();
     if (result.data.surface === 'ui') await refreshThirdPartyPluginUi();
-    setNotice({
-      type: 'success',
-      text: `${pluginsText.manualImport.installedPrefix}${preview.name}`,
-    });
-  }, [pluginsText.manualImport, reload]);
+    setNotice({ type: 'success', text: `${pluginsText.manualImport.installedPrefix}${getPluginDisplayName(preview, t.capabilityPackages)}` });
+  }, [pluginsText.manualImport, reload, t.capabilityPackages]);
 
   useEffect(() => {
     void reload();
@@ -213,13 +211,13 @@ export const PluginsSettings: React.FC = () => {
     [installed],
   );
 
-  const runAction = useCallback(async (key: string, action: () => Promise<string>) => {
+  const runAction = useCallback(async (key: string, action: () => Promise<string>, { keepNotice = false } = {}) => {
     setBusyKey(key);
     setNotice(null);
     try {
       const text = await action();
       setNotice({ type: 'success', text });
-      await reload();
+      await reload(!keepNotice);
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
       setNotice({ type: 'error', text });
@@ -421,14 +419,14 @@ export const PluginsSettings: React.FC = () => {
 
   const handleUninstallCapabilityPackage = useCallback(async (plugin: InstalledCapabilityPackage) => {
     if (!await requestConfirm({ title: t.confirmPrompts.uninstallPlugin, confirmText: t.confirmPrompts.uninstall, variant: 'danger',
-      message: `${pluginsText.manualImport.uninstallConfirmPrefix}${plugin.name}${pluginsText.manualImport.uninstallConfirmSuffix}`,
+      message: `${pluginsText.manualImport.uninstallConfirmPrefix}${getPluginDisplayName(plugin, t.capabilityPackages)}${pluginsText.manualImport.uninstallConfirmSuffix}`,
     })) return;
     void runAction(`capability-package:uninstall:${plugin.id}`, async () => {
       const result = await ipcService.invoke(IPC_CHANNELS.CAPABILITY_PACKAGE_UNINSTALL, plugin.id);
       if (!result.success) throw new Error(result.error);
-      return `${pluginsText.manualImport.uninstalledPrefix}${plugin.name}`;
-    });
-  }, [pluginsText.manualImport, runAction, t.confirmPrompts]);
+      return `${pluginsText.manualImport.uninstalledPrefix}${getPluginDisplayName(plugin, t.capabilityPackages)}`;
+    }, { keepNotice: true });
+  }, [pluginsText.manualImport, runAction, t.capabilityPackages, t.confirmPrompts]);
 
   const handleRunCapabilityPackage = useCallback((
     plugin: InstalledCapabilityPackage,
@@ -438,9 +436,9 @@ export const PluginsSettings: React.FC = () => {
       const result = await ipcService.invoke(IPC_CHANNELS.CAPABILITY_PACKAGE_RUN, plugin.id, packageId);
       if (!result.success) throw new Error(result.error);
       if (result.data.surface === 'ui') await refreshThirdPartyPluginUi();
-      return `${pluginsText.manualImport.startedVersionPrefix}${plugin.name}`;
-    });
-  }, [pluginsText.manualImport.startedVersionPrefix, runAction]);
+      return `${pluginsText.manualImport.startedVersionPrefix}${getPluginDisplayName(plugin, t.capabilityPackages)}`;
+    }, { keepNotice: true });
+  }, [pluginsText.manualImport.startedVersionPrefix, runAction, t.capabilityPackages]);
 
   const handleInstallBundledCapabilityPackage = useCallback((plugin: InstalledCapabilityPackage) => {
     setPackageBusy(true);

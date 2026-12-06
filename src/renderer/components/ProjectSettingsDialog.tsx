@@ -56,10 +56,22 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
   const [sourcePath, setSourcePath] = useState('');
 
   useEffect(() => {
-    if (!open) return;
+    // 关闭时与每次打开取数前都清空草稿：组件常驻挂载，取消后的未保存目录不能留到下一次打开，
+    // 加载失败时也不能退回显示上一次的草稿。
+    setDetail(null);
+    setName('');
+    setDescription('');
+    setSources([]);
+    setGitStates([]);
+    setConfirmedDirtySourceIds([]);
+    setSourcePath('');
+    setError(null);
+    if (!open) {
+      setBusy(false);
+      return;
+    }
     let cancelled = false;
     setBusy(true);
-    setError(null);
     void Promise.all([
       getProjectDetail(projectId),
       getProjectSourceGitStates(projectId).catch(() => []),
@@ -277,7 +289,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
                 </div>
               </div>
             ))}
-            {!primary && <p className="text-badge-danger">{copy.primaryRequired}</p>}
+            {detail && !primary && <p className="text-badge-danger">{copy.primaryRequired}</p>}
           </section>
           <div className="flex items-start gap-2 rounded-md border border-badge-warning/20 bg-amber-500/5 p-2 text-badge-warning">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />

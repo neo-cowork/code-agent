@@ -8,24 +8,34 @@ import type { CronJobDraft } from './types';
 
 interface Props {
   draft: CronJobDraft;
+  runsOn: CronJobDraft['runsOn'];
   setField: <K extends keyof CronJobDraft>(key: K, value: CronJobDraft[K]) => void;
 }
 
-export function CronPersonalSkillFields({ draft, setField }: Props) {
+export function CronPersonalSkillFields({ draft, runsOn, setField }: Props) {
   const { language } = useI18n();
   const copy = cronPersonalSkills[language];
   const hintId = useId();
+  const isCloud = runsOn === 'cloud';
   const availableSkills = useSkillStore((state) => state.availableSkills);
   const fetchAvailableSkills = useSkillStore((state) => state.fetchAvailableSkills);
-  useEffect(() => { void fetchAvailableSkills(); }, [fetchAvailableSkills]);
+  useEffect(() => {
+    if (!isCloud) void fetchAvailableSkills();
+  }, [fetchAvailableSkills, isCloud]);
   const personalSkills = availableSkills.filter((skill) => skill.source === 'user');
   const selected = normalizePersonalSkillIds(draft.agentAllowedPersonalSkillIds) ?? [];
 
   return (
     <fieldset className="min-w-0 space-y-2" data-testid="cron-personal-skills" aria-describedby={hintId}>
       <legend className="text-sm text-zinc-400">{copy.label}</legend>
-      <p id={hintId} className="text-xs text-zinc-500">{copy.hint}</p>
-      {personalSkills.length === 0 ? <p className="text-sm text-zinc-400">{copy.empty}</p> : (
+      <p
+        id={hintId}
+        className="text-xs text-zinc-500"
+        data-testid={isCloud ? 'cron-personal-skills-cloud-notice' : undefined}
+      >
+        {isCloud ? copy.cloudNotAvailable : copy.hint}
+      </p>
+      {!isCloud && (personalSkills.length === 0 ? <p className="text-sm text-zinc-400">{copy.empty}</p> : (
         <div className="space-y-2">
           {personalSkills.map((skill) => (
             <label key={skill.name} className="flex min-w-0 items-start gap-2 text-sm text-zinc-300">
@@ -44,7 +54,7 @@ export function CronPersonalSkillFields({ draft, setField }: Props) {
             </label>
           ))}
         </div>
-      )}
+      ))}
     </fieldset>
   );
 }

@@ -40,7 +40,7 @@ export async function runComputerUseVisualFallback(
     checks.push(openResult);
     await delay(DESKTOP_VISUAL_FALLBACK_WAIT_MS);
 
-    const snapshot = await getComputerSurface().observe({ includeScreenshot: true });
+    const snapshot = await getComputerSurface().observe({ includeScreenshot: true, consent: 'may-prompt' });
     screenshotPath = snapshot.screenshotPath || undefined;
     frontmostApp = snapshot.appName || null;
     windowTitle = snapshot.windowTitle || null;

@@ -13,11 +13,12 @@
 
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { MemoryImportDryRunResult } from '../../../src/shared/contract/memory';
 import type { ExternalImportDetectResult } from '../../../src/shared/contract/externalImport';
 import { IPC_DOMAINS } from '../../../src/shared/ipc/domains';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { MEMORY_TIMEOUTS } from '../../../src/shared/constants';
 
 const invokeDomain = vi.hoisted(() => vi.fn());
 const invokeChannel = vi.hoisted(() => vi.fn());
@@ -688,6 +689,46 @@ describe('ExternalImportSettings 导入与结果（验收④）', () => {
       'memoryHarnessImportConfirmDirective',
       expect.objectContaining({ instructionId: 'instruction:hash1' }),
     );
+  });
+
+  it('宿主确认等待到期（宿主不再通知页面）→ 就地确认框同步撤下，不留过期确认', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      stubDetect(detectResult());
+      render(<ExternalImportSettings />);
+      await screen.findByTestId('external-import-sources');
+      invokeDomain.mockImplementation((_domain: string, action: string) => {
+        if (action === 'memoryHarnessImportDryRun') return Promise.resolve(dryRunResult());
+        if (action === 'externalImportSkillsPreview') {
+          return Promise.resolve({ items: [], summary: { copy: 0, skip: 0 } });
+        }
+        if (action === 'memoryHarnessImportConfirmDirective') {
+          ipcEventHandlers.get(IPC_CHANNELS.MEMORY_CONFIRM_REQUEST)?.({
+            id: 'directive-expire',
+            content: '所有回复第一行必须是固定标记',
+            category: 'import',
+            type: 'directive',
+            authority: 'directive',
+            confidence: 1,
+            timestamp: Date.now(),
+          });
+          return new Promise(() => {});
+        }
+        return Promise.resolve(undefined);
+      });
+      fireEvent.click(screen.getByText('预览要导入的内容'));
+      await screen.findByTestId('external-import-preview');
+      fireEvent.click(screen.getByRole('button', { name: /找到 1 条规则/ }));
+      fireEvent.click(screen.getByText('导入这一条').closest('button') as HTMLButtonElement);
+      await screen.findByTestId('external-import-directive-content');
+      act(() => { vi.advanceTimersByTime(MEMORY_TIMEOUTS.DIRECTIVE_CONFIRM - 1_000); });
+      expect(screen.queryByTestId('external-import-directive-content')).not.toBeNull();
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(screen.queryByTestId('external-import-directive-content')).toBeNull();
+      expect(invokeChannel).not.toHaveBeenCalledWith(IPC_CHANNELS.MEMORY_CONFIRM_RESPONSE, expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Claude 开关切换调用 set action 并刷新检测（验收⑤ UI 半）', async () => {

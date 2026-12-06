@@ -6,15 +6,17 @@
 // 就是同一次被确认的调用：确认与执行仍一对一，所以这里记一份一次性凭证，续跑时消费一次即作废。
 // 不是给 C1 connector_external_write 的信任边界开例外：其余所有硬门（blocked、目标已被拒）
 // 仍然优先，分类器 / 权限记忆 / autoApprove 对 trustBoundary 的既有拒绝不受影响。
+// ADR-075 修订六：login_expired 停靠同理——服务端回 401，什么都没执行，任何工具都可记。
 //
-// 匹配：同 sessionId + 同 runId + 同工具名 + 参数规范化（键排序）后 sha256 一致；10 分钟
-// 有效期（从停靠记录起算）；run 终态清理。只放进程内存：服务重启后凭证消失，回到再问一次
-// （宁可多问，不可漏问）。
+// 匹配：同 sessionId + 同 runId + 同工具名 + 参数规范化（键排序）后 sha256 一致（工具名在键里：
+// 同参的别的工具永不匹配）；10 分钟有效期（从停靠记录起算）；run 终态清理。只放进程内存：
+// 服务重启后凭证消失，回到再问一次（宁可多问，不可漏问）。
 // ============================================================================
 
 import { createHash } from 'node:crypto';
 import type { AgentEvent, Message } from '../../shared/contract';
 import type { EnvAssistNotice } from '../../shared/contract/envAssist';
+import type { EnvBlockedError } from './envAssist/EnvBlockedError';
 import { PARKED_CALL_APPROVAL_TTL_MS } from '../../shared/constants/envResume';
 import { getDenialRegistry } from '../security/denialRegistry';
 import { emitExternalAgentEvent } from '../services/agentEngine/agentEngineEventSink';
@@ -22,7 +24,7 @@ import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('ParkedCallApproval');
 const PARKED_APPROVAL_TOOL = 'mail_draft';
-/** runId → credentials (one per distinct argument hash). */
+/** runId → credentials (one per distinct tool name + argument hash). */
 const credentials = new Map<string, Map<string, { sessionId: string; expiresAt: number }>>();
 
 function canonical(value: unknown): string {
@@ -36,12 +38,15 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-const argsHash = (args: unknown) => createHash('sha256').update(canonical(args)).digest('hex');
+const callKey = (tool: string, args: unknown) => createHash('sha256').update(canonical([tool, args])).digest('hex');
 
-export function recordParkedCallApproval(input: { sessionId?: string; runId?: string; tool: string; args: unknown }): void {
-  if (!input.sessionId || !input.runId || input.tool !== PARKED_APPROVAL_TOOL) return;
+export function recordParkedCallApproval(input: {
+  sessionId?: string; runId?: string; tool: string; args: unknown; blockerClass?: EnvBlockedError['class'];
+}): void {
+  if (!input.sessionId || !input.runId) return;
+  if (input.tool !== PARKED_APPROVAL_TOOL && input.blockerClass !== 'login_expired') return;
   const perRun = credentials.get(input.runId) ?? new Map<string, { sessionId: string; expiresAt: number }>();
-  perRun.set(argsHash(input.args), { sessionId: input.sessionId, expiresAt: Date.now() + PARKED_CALL_APPROVAL_TTL_MS });
+  perRun.set(callKey(input.tool, input.args), { sessionId: input.sessionId, expiresAt: Date.now() + PARKED_CALL_APPROVAL_TTL_MS });
   credentials.set(input.runId, perRun);
 }
 
@@ -57,20 +62,21 @@ export function resolveParkedCallApproval(input: {
   toolName: string; params: unknown; sessionId: string | undefined; runId: string | undefined;
   sourceMessageId?: string; turnOrigin?: ReadonlyArray<{ runId?: string }>; blockedByOtherGate: boolean;
 }): { ledgerReason: string; traceRule: string; traceDetail: string } | null {
-  if (input.blockedByOtherGate || !input.runId || !input.sessionId || input.toolName !== PARKED_APPROVAL_TOOL) return null;
+  if (input.blockedByOtherGate || !input.runId || !input.sessionId) return null;
   const perRun = credentials.get(input.runId);
-  const hash = argsHash(input.params);
-  const credential = perRun?.get(hash);
-  if (!perRun || !credential) return null;
+  if (!perRun) return null;
+  const key = callKey(input.toolName, input.params);
+  const credential = perRun.get(key);
+  if (!credential) return null;
   if (credential.sessionId !== input.sessionId || credential.expiresAt < Date.now()) {
-    perRun.delete(hash);
+    perRun.delete(key);
     return null;
   }
   if (getDenialRegistry().refuseIfGoalDenied(
     { sessionId: input.sessionId, sourceMessageId: input.sourceMessageId, runId: input.runId, turnOrigin: input.turnOrigin, tool: input.toolName, details: {} },
     { log: false },
   )) return null;
-  perRun.delete(hash);
+  perRun.delete(key);
   if (perRun.size === 0) credentials.delete(input.runId);
   return { ledgerReason: 'parked_call_approval', traceRule: 'parked_call_approval', traceDetail: `停靠前已确认、未执行的同一调用：${input.toolName}` };
 }

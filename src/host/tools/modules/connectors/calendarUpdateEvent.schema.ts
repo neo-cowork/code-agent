@@ -61,4 +61,5 @@ Resolve relative dates using Today's date and Local timezone in <env> (the host-
   readOnly: false,
   touchesWorkDirectory: false,
   allowInPlanMode: false,
+  accesses: [{ kind: 'write', expression: 'resource(calendar)' }],
 };

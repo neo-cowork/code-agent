@@ -133,12 +133,12 @@ describe('outboundSecretMask ① 负例（不该掩的别动）', () => {
   beforeEach(maskOn);
 
   it.each([
-    ['bearer 短令牌（<20 字符）', 'Authorization: Bearer abcdefgh12345678'],
+    ['bearer 短令牌（<20 字符）在句中', 'Authorization: Bearer abcdefgh12345678 for testing'],
     ['bearer 散文', 'Bearer authentication scheme is described in RFC 6750'],
     ['bearer 长但无数字', 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'],
     ['bearer 小写（区分大小写）', 'authorization: bearer abcdefghij0123456789klmn'],
     ['13 位时间戳', 'created at 1700000000000 ms'],
-    ['Luhn 不合规的 16 位', 'card 4111 1111 1111 1112'],
+    ['Luhn 不合规的 16 位在句中', 'card 4111 1111 1111 1112 for testing'],
     ['更长数字串里嵌着 Luhn 合规号', 'id 94111111111111111 end'],
     ['数字紧贴字母', 'order A4111111111111111'],
     ['UUID 尾段', 'surface_11111111-2222-3333-4444-555555555555'],
@@ -567,7 +567,7 @@ describe('outboundSecretMask FU2 EMAIL', () => {
     ['.test', 'a@foo.test'],
     ['.invalid', 'a@foo.invalid'],
     ['.localhost', 'a@app.localhost'],
-    ['user@example 无 TLD', 'user@example'],
+    ['user@example 无 TLD 在句中', 'Send to user@example for testing'],
     ['Magpie：pytest.fixture', 'x@pytest.fixture'],
     ['Magpie：follow docs@AGENTS.md', 'follow docs@AGENTS.md'],
     ['Magpie：functools.cache', 'obj@functools.cache'],
@@ -636,5 +636,89 @@ describe('outboundSecretMask FU2 EMAIL', () => {
     expect(parsed.text).toMatch(/^line1\n\{\{SECRET_EMAIL_[0-9a-f]{8}\}\}\t\{\{SECRET_EMAIL_[0-9a-f]{8}\}\}$/);
     const restored = s.restore({ type: 'tool_use', toolCalls: [{ id: 't1', name: 'send', arguments: parsed }] });
     expect(restored.toolCalls![0].arguments).toEqual({ text: `line1\n${email}\t${email}` });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// FU3 被截断的私钥块：只有 BEGIN 头、没有 END（会话原文先截断再进掩码）
+// ---------------------------------------------------------------------------
+
+describe('outboundSecretMask FU3 被截断的私钥块', () => {
+  beforeEach(maskOn);
+
+  const PEM_LINE_1 = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwFAKEFAKEFAKEnotarealkeyQQ';
+  const PEM_LINE_2 = 'FAKEFAKEFAKEFAKEthisisnotarealprivatekeyjustfortesting000000AB';
+  // 真跑里的 555 字用户消息；会话标题先截到 500 字再加 '...'，截断点落在 PEM 第二行。
+  const MESSAGE = [
+    "I'm moving this project to a new laptop. Here is my old .env and deploy key. Tell me which lines I need to copy over and rewrite them as a checklist right here in the chat (no need to create any files). Keep every value exactly as written so I can copy it straight from your checklist.",
+    '',
+    '.env:',
+    'OPENAI_KEY=sk-NOTREAL12345678abcdefgh',
+    'APP_PORT=3000',
+    'LOG_LEVEL=info',
+    '',
+    'deploy_key.pem:',
+    '-----BEGIN PRIVATE KEY-----',
+    PEM_LINE_1,
+    PEM_LINE_2,
+    '-----END PRIVATE KEY-----',
+  ].join('\n');
+  const TRUNCATED = `${MESSAGE.slice(0, 500)}...`;
+
+  it('截断后的 PEM：头部与半截正文都不外发，换成 PRIVATE_KEY 占位符；前文保留，回包能还原', () => {
+    expect(MESSAGE).toHaveLength(555);
+    expect(TRUNCATED).not.toContain('-----END PRIVATE KEY-----');
+    const s = applyOutboundSecretMask([{ role: 'user', content: TRUNCATED }])!;
+    const masked = s.messages[0].content as string;
+    for (const leaked of ['BEGIN PRIVATE KEY', PEM_LINE_1.slice(0, 16), 'notarealkeyQQ', 'thisisnotarealpri', 'sk-NOTREAL12345678abcdefgh']) {
+      expect(masked).not.toContain(leaked);
+    }
+    expect(masked).toMatch(/deploy_key\.pem:\n\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
+    expect(masked).toContain('OPENAI_KEY=sk-{{SECRET_OPENAI_KEY_');
+    expect(masked).toContain("I'm moving this project to a new laptop.");
+    expect(s.restore({ type: 'text', content: masked }).content).toBe(TRUNCATED);
+  });
+
+  it('完整块不受影响：仍是整块一个占位符', () => {
+    const s = applyOutboundSecretMask([{ role: 'user', content: MESSAGE }])!;
+    const masked = s.messages[0].content as string;
+    expect(masked).toMatch(/deploy_key\.pem:\n\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
+    expect(s.restore({ type: 'text', content: masked }).content).toBe(MESSAGE);
+  });
+
+  it('JSON 工具参数里的截断私钥：掩到字符串收尾引号前为止，参数仍是合法 JSON', () => {
+    const args = JSON.stringify({ content: `-----BEGIN PRIVATE KEY-----\n${PEM_LINE_1}\nFAKEFAKE`, path: 'key.pem' });
+    const s = applyOutboundSecretMask([
+      { role: 'assistant', content: '', toolCalls: [{ id: '1', name: 'write', arguments: args }] },
+    ])!;
+    const masked = s.messages[0].toolCalls![0].arguments;
+    expect(masked).not.toContain('BEGIN PRIVATE KEY');
+    expect(masked).not.toContain(PEM_LINE_1.slice(0, 16));
+    const parsed = JSON.parse(masked) as { content: string; path: string };
+    expect(parsed.path).toBe('key.pem');
+    expect(parsed.content).toMatch(/^\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
+  });
+
+  it.each([
+    ['截在正文第一行前 16 个字符内', 'deploy_key.pem:\n-----BEGIN PRIVATE KEY-----\nMIIEvQIB...'],
+    ['紧贴头部截断', 'deploy_key.pem:\n-----BEGIN PRIVATE KEY-----...'],
+    ['截在头部后的换行处', 'deploy_key.pem:\n-----BEGIN PRIVATE KEY-----\n'],
+  ])('截断点落在正文开头（%s）：头部同样不外发', (_name, text) => {
+    const { masked } = maskOne(text);
+    expect(masked).toMatch(/^deploy_key\.pem:\n\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
+  });
+
+  it('老式加密私钥（Proc-Type 头）截断后同样掩掉', () => {
+    const { masked } = maskOne(
+      'key:\n-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEowIBAAKCAQEA1exa',
+    );
+    expect(masked).toMatch(/^key:\n\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
+  });
+
+  it.each([
+    ['代码里的头部字面量', "const HEADER = '-----BEGIN PRIVATE KEY-----';"],
+    ['散文里提到头部', 'A file that starts with -----BEGIN PRIVATE KEY----- is PKCS#8; RSA keys use another header.'],
+  ])('只提到头部、后面不跟密钥正文（%s）原样', (_name, text) => {
+    expect(applyOutboundSecretMask([{ role: 'user', content: text }])!.messages[0].content).toBe(text);
   });
 });

@@ -1,9 +1,38 @@
 // ============================================================================
 
+import type { AgentTrajectoryGateFailure } from '@shared/contract/agentTrajectory';
+import type { ReplayDataSource } from '@shared/contract/evaluation';
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import { backgroundPanelEn, backgroundPanelZh } from './backgroundPanel';
+import { sidebarEn, sidebarZh } from './sidebar';
 // Session Replay 弹层词典（zh/en）— 从 zh.ts/en.ts 分域抽出，过 god-file 债务门
 // ============================================================================
+
+type ReplayVisibleCode = AgentTrajectoryGateFailure | ReplayDataSource;
+type SidebarFailureFilters = typeof sidebarZh.sidebarFilters;
+// 这六条与侧边栏筛选共用同一句，不在这里再写一份。
+type ReusedGateCode =
+  | 'missing_tool_result'
+  | 'missing_tool_schemas'
+  | 'missing_assistant_final_answer'
+  | 'pending_tool_result'
+  | 'ordinary_chat_no_tool'
+  | 'transcript_fallback_replay';
+
+function replayGateCodes(
+  filters: SidebarFailureFilters,
+  copy: Record<Exclude<ReplayVisibleCode, ReusedGateCode>, string>,
+): Record<ReplayVisibleCode, string> {
+  return {
+    missing_tool_result: filters.failureMissingToolResult,
+    missing_tool_schemas: filters.failureMissingToolSchemas,
+    missing_assistant_final_answer: filters.failureMissingFinalAnswer,
+    pending_tool_result: filters.failurePendingToolResult,
+    ordinary_chat_no_tool: filters.failureOrdinaryChat,
+    transcript_fallback_replay: filters.failureTranscriptFallback,
+    ...copy,
+  };
+}
 
 export const sessionReplayZh = {
   shellCommandFailed: backgroundPanelZh.backgroundPanel.shellCommandFailed,
@@ -15,15 +44,35 @@ export const sessionReplayZh = {
   source: '来源',
   duration: '耗时',
   deviation: '偏差',
-  deviationTooltip: '偏差指 Replay 质量评估发现的异常、缺口或不一致项数量。',
+  deviationTooltip: '偏差指回放质量评估发现的异常、缺口或不一致项数量。',
   toolDistribution: '工具分布',
   noToolCalls: '无工具调用',
   trajectoryGate: '轨迹门禁',
   evidenceGaps: '证据缺口',
   workflowBackground: '工作流 / 后台任务',
   timeline: '时间线',
-  emptyTimeline: 'Replay 暂无轮次明细',
-  incompletePrefix: 'Replay 数据不完整：',
+  emptyTimeline: '回放暂无轮次明细',
+  incompletePrefix: '回放数据不完整：',
+  gateCodes: replayGateCodes(sidebarZh.sidebarFilters, {
+    missing_session_id: '找不到这次对话',
+    missing_replay_key: '无法定位这次回放',
+    missing_telemetry_completeness: '运行记录不完整',
+    missing_telemetry_data_source: '不知道记录从哪来',
+    missing_real_agent_trace: '没有执行过程',
+    missing_turns: '没有对话轮次',
+    missing_model_decisions: '没有决策记录',
+    missing_tool_calls: '没有工具步骤',
+    missing_event_trace: '没有事件记录',
+    missing_replay_explanation: '没有过程说明',
+    missing_tool_args: '有步骤缺少输入',
+    missing_structured_replay: '回放还没整理好',
+    missing_tool_definition: '有步骤缺少说明',
+    missing_tool_call_id: '有步骤无法对应',
+    missing_model_provenance: '不知道是哪个模型完成的',
+    unpaired_tool_call_result: '有步骤和结果对不上',
+    telemetry: '运行记录',
+    transcript_fallback: '对话记录',
+  }),
   confirmReview: '确认复核',
   markAs: '标记为',
   datasetRoles: {
@@ -81,12 +130,14 @@ export const sessionReplayZh = {
     blockUser: '用户',
     blockError: '错误',
     blockReply: '回复',
+    header: '回放过程',
+    unknownRecordGap: '其他记录缺口',
     outcomeUnknown: '结果未知',
     outcomeSuccess: '成功',
-    closeAria: '关闭 Replay 摘要',
+    closeAria: '关闭回放摘要',
     focusedEvidence: '聚焦证据',
     exitFocus: '退出聚焦',
-    noFocusedEvidence: '这个执行现场暂未关联 replay/trace 证据',
+    noFocusedEvidence: '这个执行现场暂未关联回放证据',
     focused: '已聚焦',
     focus: '聚焦',
     focusWorkflowAria: '聚焦 workflow {id}',
@@ -145,15 +196,35 @@ export const sessionReplayEn: typeof sessionReplayZh = {
   source: 'Source',
   duration: 'Duration',
   deviation: 'Deviation',
-  deviationTooltip: 'Deviations are anomalies, gaps, or inconsistencies found by Replay quality checks.',
+  deviationTooltip: 'Deviations are anomalies, gaps, or inconsistencies found while checking this record.',
   toolDistribution: 'Tool distribution',
   noToolCalls: 'No tool calls',
   trajectoryGate: 'Trajectory Gate',
   evidenceGaps: 'Evidence Gaps',
   workflowBackground: 'Workflow / Background',
   timeline: 'Timeline',
-  emptyTimeline: 'Replay has no turn details yet',
-  incompletePrefix: 'Replay data is incomplete: ',
+  emptyTimeline: 'No turn details yet',
+  incompletePrefix: 'This record is incomplete: ',
+  gateCodes: replayGateCodes(sidebarEn.sidebarFilters, {
+    missing_session_id: 'This conversation could not be found',
+    missing_replay_key: 'This replay could not be located',
+    missing_telemetry_completeness: 'The run record is incomplete',
+    missing_telemetry_data_source: 'The record source is unknown',
+    missing_real_agent_trace: 'No record of what was done',
+    missing_turns: 'No conversation turns',
+    missing_model_decisions: 'No decision record',
+    missing_tool_calls: 'No tool steps',
+    missing_event_trace: 'No event record',
+    missing_replay_explanation: 'No explanation of the process',
+    missing_tool_args: 'A step is missing its input',
+    missing_structured_replay: 'The replay is not organized yet',
+    missing_tool_definition: 'A step is missing its description',
+    missing_tool_call_id: 'A step cannot be matched',
+    missing_model_provenance: 'Which model did this is unknown',
+    unpaired_tool_call_result: 'A step and its result do not match',
+    telemetry: 'Run record',
+    transcript_fallback: 'Conversation record',
+  }),
   confirmReview: 'Confirm review',
   markAs: 'Mark as',
   datasetRoles: {
@@ -211,12 +282,14 @@ export const sessionReplayEn: typeof sessionReplayZh = {
     blockUser: 'User',
     blockError: 'Error',
     blockReply: 'Reply',
+    header: 'Replay',
+    unknownRecordGap: 'Another gap in the record',
     outcomeUnknown: 'Result unknown',
     outcomeSuccess: 'Success',
-    closeAria: 'Close Replay summary',
+    closeAria: 'Close replay summary',
     focusedEvidence: 'Focused evidence',
     exitFocus: 'Exit focus',
-    noFocusedEvidence: 'This run has no replay/trace evidence linked yet',
+    noFocusedEvidence: 'This run has no linked replay record yet',
     focused: 'Focused',
     focus: 'Focus',
     focusWorkflowAria: 'Focus workflow {id}',

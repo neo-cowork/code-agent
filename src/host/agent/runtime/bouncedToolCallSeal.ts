@@ -8,11 +8,9 @@
 // ============================================================================
 
 import { inabilityGatePrompt } from './backgroundWakeMessage';
-import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
-import { extractUserRequest } from '../../../shared/utils/turnScaffold';
-import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { getInabilityReplyGuidance } from '../../../shared/inabilityReplyContract';
-import { formatForegroundShellDenialFinalMessage } from '../../../shared/i18n/foregroundShellDenial';
+import { foregroundDelegationDenialFinalMessage, formatForegroundShellDenialFinalMessage } from '../../../shared/i18n/foregroundShellDenial';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 import type { Message, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
@@ -20,12 +18,24 @@ import { sanitizeToolCallsForHistory } from '../messageHandling/converter';
 import type { ContextAssembly } from './contextAssembly';
 import type { RuntimeContext } from './runtimeContext';
 import { attachTurnQualityMetadata } from './turnQuality';
+import { userFacingMessage } from './narrationSuppression';
 
 const BOUNCE_REASONS = {
   goal: '本批工具调用未执行：完成验证未通过，具体原因见随后的系统提示，请先按提示修复。',
   denied: getInabilityReplyGuidance,
   repair: '本批工具调用未执行：目标产物已通过重新验证，修复模式已解除，请按需重新发起所需操作。',
 } as const;
+
+// Match the delegation steps shown by the renderer's isDelegationTool.
+const DELEGATION_TOOLS = new Set(['delegate_task', 'spawn_agent', 'delegate_session']);
+
+/**
+ * 这一轮是后台任务结束后的隐藏汇报轮：本轮输入是 foregroundWake 落库的 relayedInput 'background-wake'。
+ * 开跑 prompt 已被 turnSystemContext 包装，不能按正文判；同 interruptedAssistantMessage 取本轮最后一条 user。
+ */
+function isBackgroundWakeRun(ctx: RuntimeContext): boolean {
+  return (ctx.messages ?? []).findLast((message) => message.role === 'user')?.metadata?.relayedInput?.source === 'background-wake';
+}
 
 export async function sealBouncedToolCalls(
   deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly },
@@ -58,8 +68,11 @@ export async function sealBouncedToolCalls(
     metadata: attachTurnQualityMetadata(ctx, undefined, response),
   };
   await contextAssembly.addAndPersistMessage(assistantMessage);
-  ctx.onEvent({ type: 'message', data: assistantMessage });
+  ctx.onEvent({ type: 'message', data: userFacingMessage(assistantMessage) });
 
+  // 汇报轮里被拦下的整批（越出本轮工具面的调用 + 同批跳过）标 backgroundWake：模型随即改用只读查看
+  // 并给出答案时，renderer 不再显示这条「没有执行」（failureRecovery.dropSelfCorrectedWakeBounces）。
+  const wakeBatch = deniedCallIds !== undefined && isBackgroundWakeRun(ctx);
   const results: ToolResult[] = toolCalls.map((toolCall) => {
     if (handedOffCallIds?.has(toolCall.id)) {
       return {
@@ -71,16 +84,22 @@ export async function sealBouncedToolCalls(
       };
     }
     const skipped = deniedCallIds !== undefined && !deniedCallIds.has(toolCall.id);
-    const needsUserMessage = kind === 'denied' || skipped;
+    const locale = kind === 'denied' || skipped ? getHostUiLocale() : undefined;
+    const userMessage = locale && (DELEGATION_TOOLS.has(toolCall.name)
+      ? foregroundDelegationDenialFinalMessage[locale]
+      : formatForegroundShellDenialFinalMessage(locale));
     return {
       toolCallId: toolCall.id,
       success: false,
       error: skipped ? getInabilityReplyGuidance(userPrompt, 'zh') : reason,
-      ...(needsUserMessage
-        ? { userMessage: formatForegroundShellDenialFinalMessage(detectMessageLanguage(extractUserRequest(userPrompt)) ?? readUiLanguage()) }
-        : {}),
+      ...(userMessage ? { userMessage } : {}),
       duration: 0,
-      metadata: { skipped: true, bounced: true, ...(deniedCallIds ? { code: deniedCallIds.has(toolCall.id) ? 'TOOL_DISABLED_FOR_RUN' : 'TOOL_BATCH_SKIPPED' } : {}) },
+      metadata: {
+        skipped: true,
+        bounced: true,
+        ...(deniedCallIds ? { code: deniedCallIds.has(toolCall.id) ? 'TOOL_DISABLED_FOR_RUN' : 'TOOL_BATCH_SKIPPED' } : {}),
+        ...(wakeBatch ? { backgroundWake: true } : {}),
+      },
     };
   });
   const toolMessage: Message = {

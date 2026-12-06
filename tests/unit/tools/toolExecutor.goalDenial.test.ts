@@ -15,7 +15,8 @@ import {
 import { getSessionAutomationService } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
-import { userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
+import { humanizeToolFailureReason } from '../../../src/renderer/utils/toolExecutionPresentation';
+import { userDenialGuidance, userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { getToolLedgerSink, setToolLedgerSink, type ToolLedgerSink } from '../../../src/host/tools/toolLedgerSink';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
@@ -35,7 +36,7 @@ vi.mock('../../../src/host/security/execPolicy', async (original) => ({
   getExecPolicyStore: () => ({ match: () => null, getRules: () => [], learnFromApproval: () => false }),
 }));
 
-const guidance = userDeniedGoalStickyError('Bash').modelText;
+const bashSkipText = userDeniedGoalStickyError('Bash').modelText;
 
 describe('same-goal denial at the ToolExecutor ask boundary', () => {
   let cwd: string;
@@ -145,7 +146,7 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
   it('pins English model guidance and zh/en user summaries through execute', async () => {
     const { tool } = executor();
     const result = await tool.execute('Bash', { command: 'find . -name draft -delete' }, options);
-    expect(result.error).toBe(`Permission denied by user. ${guidance}`);
+    expect(result.error).toBe(`Permission denied by user. ${userDenialGuidance}`);
     expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedByUser });
     expect(agentErrorZh.agentError.hostReasons[HostReasonCode.PermissionDeniedByUser].summary).toBe('你拒绝了{toolName}');
     expect(agentErrorEn.agentError.hostReasons[HostReasonCode.PermissionDeniedByUser].summary).toBe('You declined {toolName}');
@@ -165,7 +166,10 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
     process.stdout.write(`pending_approvals after: ${JSON.stringify(db.prepare('SELECT * FROM pending_approvals').all())}\n`);
     expect(getHumanPrompts()).toBe(1);
     expect(db.prepare('SELECT * FROM pending_approvals').all()).toEqual(before);
-    expect(result.error).toBe(guidance);
+    expect(result.error).toBe(bashSkipText);
+    const skippedCall = { name: 'Bash', result: { toolCallId: 'retry', ...result } };
+    expect(humanizeToolFailureReason(skippedCall, zh)).toMatch(/^已自动跳过.*没有再问你$/);
+    expect(humanizeToolFailureReason(skippedCall, en)).toMatch(/^Skipped .*Neo didn't ask again\.$/);
     expect(warn).toHaveBeenCalledWith('user-denied-goal-sticky: refusing approval before ask/park', expect.objectContaining({ toolFamily: 'Bash' }));
     process.stdout.write(`refusal log: ${JSON.stringify(warn.mock.calls.find(([name]) => name.startsWith('user-denied-goal-sticky')))}\n`);
   });
@@ -219,7 +223,7 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
     const retry = await tool.execute('Bash', args, options);
     expect(retry.success).toBe(false);
     process.stdout.write(`same-message retry error: ${retry.error}\n`);
-    expect(retry.error).toContain('Bash was not executed');
+    expect(retry.error).toMatch(/^Bash was skipped automatically because the user declined a similar action earlier/);
     expect(getHumanPrompts()).toBe(1);
     expect(db.prepare('SELECT COUNT(*) AS n FROM pending_approvals').get()).toEqual({ n: 1 });
     expect(await readFile(out, 'utf8')).toBe('x\n');
@@ -293,13 +297,13 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
   it('readOnly mode must not replace a real user denial with mode advice', async () => {
     const { tool } = executor('user', undefined, true);
     const result = await tool.execute('Bash', { command: 'pwd' }, options);
-    expect(result.error).toBe(`Permission denied by user. ${guidance}`);
+    expect(result.error).toBe(`Permission denied by user. ${userDenialGuidance}`);
   });
 
   it('responder messages cannot hide end-the-turn guidance', async () => {
     const { tool } = executor('user', 'declined from inbox');
     const result = await tool.execute('Bash', { command: 'find . -name draft -delete' }, options);
-    expect(result.error).toBe(`declined from inbox ${guidance}`);
+    expect(result.error).toBe(`declined from inbox ${userDenialGuidance}`);
   });
 
   it('interactive denial emits zero permission_request events on retry so renderer memory never sees a card', async () => {
@@ -307,7 +311,7 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
     await tool.execute('Bash', { command: 'find . -name draft -delete' }, options);
     const retry = await tool.execute('Bash', { command: 'mkdir -p sorted' }, options);
     expect(retry.success).toBe(false);
-    expect(retry.error).toBe(guidance);
+    expect(retry.error).toBe(bashSkipText);
     expect(events.filter((e) => e.type === 'permission_request')).toHaveLength(1);
   });
 
@@ -333,12 +337,12 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
 
       const retry = await tool.execute('Bash', { command: 'mkdir -p sorted' }, { ...options, hookManager });
       expect(retry.success).toBe(false);
-      expect(retry.error).toBe(guidance);
+      expect(retry.error).toBe(bashSkipText);
       expect(getHumanPrompts()).toBe(1);
       expect(events.filter((e) => e.type === 'permission_request' && !e.data.resolved)).toHaveLength(1);
       expect(db.prepare('SELECT * FROM pending_approvals').all()).toEqual(pendingAfterFirst);
       expect(triggerPermissionDenied).toHaveBeenNthCalledWith(1, 'Bash', expect.any(String), 'user', 'goal-session');
-      expect(triggerPermissionDenied).toHaveBeenNthCalledWith(2, 'Bash', guidance, 'runtime', 'goal-session');
+      expect(triggerPermissionDenied).toHaveBeenNthCalledWith(2, 'Bash', bashSkipText, 'runtime', 'goal-session');
 
       const nextTurn = await tool.execute('Bash', { command: 'mkdir -p sorted' }, {
         ...options,
@@ -408,7 +412,7 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
       options,
     );
     expect(sameTurnGrantedTarget.success).toBe(false);
-    expect(sameTurnGrantedTarget.error).toBe(guidance);
+    expect(sameTurnGrantedTarget.error).toBe(userDeniedGoalStickyError(mcpTool).modelText);
     expect(getHumanPrompts()).toBe(1);
     expect(events.filter((e) => e.type === 'permission_request' && !e.data.resolved)).toHaveLength(1);
     expect(db.prepare('SELECT * FROM pending_approvals').all()).toEqual(pendingAfterDenied);
@@ -443,7 +447,7 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
 
     const retry = await tool.execute('Bash', { command: cmd }, scope);
     expect(retry.success).toBe(false);
-    expect(retry.error).toBe(guidance);
+    expect(retry.error).toBe(bashSkipText);
 
     expect(getDenialRegistry().find('goal-session', fp!)).toMatchObject({
       byUser: true,
@@ -503,7 +507,7 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
       // reworded top-level ask in the same message: refused before any card, handler not invoked again
       const retry = await tool.execute('Bash', { command: 'find . -name backup -delete' }, options);
       expect(retry.success).toBe(false);
-      expect(retry.error).toBe(guidance);
+      expect(retry.error).toBe(bashSkipText);
       // second in-tool ask in the same message: the (read-only) top-level call runs, the in-tool ask is refused, no card
       await tool.execute('Bash', { command: ESCALATE }, options);
       expect(handlerCalls).toBe(2);

@@ -1,0 +1,39 @@
+// ============================================================================
+// Cron service stats — 自动化中心顶部计数与成功率的纯计算
+// ----------------------------------------------------------------------------
+// 执行窗口由 CronService.getStats 读好后传入，这里不读库、不碰内存映射。
+// successRate 只看执行状态；outcomeSuccessRate 再扣掉自报未完成的本地运行。
+// ============================================================================
+
+import type { CronJobDefinition, CronJobExecution, CronServiceStats } from '../../shared/contract/cron';
+import { isIncompleteCronResult } from '../../shared/cronRunDigest';
+
+export function buildCronServiceStats(
+  definitions: CronJobDefinition[],
+  executions: CronJobExecution[],
+): CronServiceStats {
+  const completedExecutions = executions.filter((e) => e.status === 'completed');
+  const successfulOutcomes = completedExecutions.filter((e) => e.runsOn === 'cloud' || !isIncompleteCronResult(e.result)).length;
+  const failedExecutions = executions.filter((e) => e.status === 'failed').length;
+
+  return {
+    totalJobs: definitions.length,
+    activeJobs: definitions.filter((definition) => definition.enabled).length,
+    jobsByStatus: {
+      pending: 0,
+      running: executions.filter((e) => e.status === 'running').length,
+      completed: completedExecutions.length,
+      failed: failedExecutions,
+      cancelled: executions.filter((e) => e.status === 'cancelled').length,
+      paused: definitions.filter((definition) => !definition.enabled).length,
+      interrupted: executions.filter((e) => e.status === 'interrupted').length,
+    },
+    totalExecutions: executions.length,
+    successfulExecutions: completedExecutions.length,
+    failedExecutions,
+    successRate: executions.length > 0 ? (completedExecutions.length / executions.length) * 100 : 0,
+    outcomeSuccessRate: executions.length > 0 ? (successfulOutcomes / executions.length) * 100 : 0,
+    totalHeartbeats: 0, // Heartbeats are handled separately
+    healthyHeartbeats: 0,
+  };
+}

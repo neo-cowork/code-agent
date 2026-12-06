@@ -73,6 +73,25 @@ afterEach(() => {
 });
 
 describe('CronJobDetail 执行历史顺序（FB-591）', () => {
+  it('shows the notified failure if a newer execution has taken the first row', async () => {
+    const history = ascendingHostWindow();
+    Object.assign(history[0], {
+      status: 'failed',
+      sessionId: 'session-from-notification',
+      error: 'PROJECT_SOURCE_TRUST:identity_changed:记账',
+    });
+    vi.mocked(cronClient.getExecutions).mockResolvedValueOnce(history);
+    const originalScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    try {
+      render(<CronJobDetail job={makeJob()} revealLatestRun notificationSessionId="session-from-notification" />);
+      const failure = await screen.findByTestId('cron-failure-sentence');
+      expect(failure.textContent).toContain('项目文件夹“记账”已被替换，请重新选择并确认。');
+      expect(screen.getByText('最近: 完成')).toBeTruthy();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScroll;
+    }
+  });
   it('长历史任务详情头「最近」显示最新一次完成，历史表第一行是最新的运行', async () => {
     render(<CronJobDetail job={makeJob()} />);
 

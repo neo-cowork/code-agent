@@ -3,6 +3,7 @@ import { RunSessionConflictError } from '../../runtime/runRegistry';
 // SessionAutomationService — 会话级自动化状态与回流消息
 // ============================================================================
 
+import { isAttendedApprovalLive } from '../../agent/attendedLiveApprovals';
 import { UNATTENDED_APPROVAL_TIMEOUT } from '../../agent/unattendedApprovalTerminal';
 import { randomUUID } from 'node:crypto';
 import { approvalTaskTitle } from './parkedApprovalTaskTitle';
@@ -70,6 +71,7 @@ export interface RecordAutomationEventInput {
   /** Status persisted on the automation record after this event. Defaults to status. */
   recordStatus?: SessionAutomationStatus;
   title?: string;
+  heading?: string;
   summary?: string;
   resultSessionId?: string;
   error?: string;
@@ -217,9 +219,9 @@ function buildCreationMessage(record: SessionAutomationRecord): string {
 function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomationEventInput): string {
   const handoffPrompt = shouldTriggerNextStep(record, input) ? getHandoffPrompt(record) : undefined;
   const nextStage = getNextStage(record);
-  const heading = input.event === 'stage_ready'
+  const heading = input.heading ?? (input.event === 'stage_ready'
     ? `阶段已就绪：${input.title || record.title}`
-    : `自动化${statusLabel(input.status ?? record.status)}：${input.title || record.title}`;
+    : `自动化${statusLabel(input.status ?? record.status)}：${input.title || record.title}`);
   const lines = [heading];
   if (input.summary?.trim()) lines.push(input.summary.trim());
   if (input.error?.trim()) lines.push(`错误：${input.error.trim()}`);
@@ -228,7 +230,7 @@ function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomat
     lines.push(`下一步：已发送交接提示词${nextStage?.title ? `「${nextStage.title}」` : ''}`);
   }
   const nextRun = formatTimestamp(input.nextRunAt ?? record.nextRunAt);
-  if (nextRun && ACTIVE_STATUSES.has(input.status ?? record.status)) {
+  if (nextRun && (input.recordStatus === 'active' || ACTIVE_STATUSES.has(input.status ?? record.status))) {
     lines.push(`下次运行：${nextRun}`);
   }
   return lines.join('\n');
@@ -542,10 +544,10 @@ export class SessionAutomationService {
       return [];
     }
     const rows = [
-      ...repo.listByKindAndStatus('tool_approval', 'pending'),
+      ...repo.listByKindAndStatus('tool_approval', 'pending').filter((row) => !isAttendedApprovalLive(row.id)),
       ...repo.listByKindAndStatus('tool_approval', 'orphaned'),
       // directory_access（request_directory 工具）复用同一套 ToolApprovalPayload 形状与收件箱 UI。
-      ...repo.listByKindAndStatus('directory_access', 'pending'),
+      ...repo.listByKindAndStatus('directory_access', 'pending').filter((row) => !isAttendedApprovalLive(row.id)),
       ...repo.listByKindAndStatus('directory_access', 'orphaned'),
       ...repo.listByKindAndStatus('channel_pairing', 'pending'),
       ...repo.listByKindAndStatus('channel_pairing', 'orphaned'),
@@ -593,8 +595,11 @@ export class SessionAutomationService {
         ...((payload.toolCallId ?? payload.argsRef?.toolCallId) ? { toolCallId: payload.toolCallId ?? payload.argsRef?.toolCallId } : {}),
         tool: payload.tool ?? '',
         displayTool: payload.displayTool,
+        ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
         // N-PARKED-APPROVAL-SURVIVE-RESTART-PERSIST：老行没有该字段，undefined 照常透传（①）。
         argsPreview: payload.argsPreview,
+        // N-PERM-NL-RULES-K2：handback 行出「我做完了 / 让 Neo 做这一次」两键。
+        handback: payload.handback,
         commandPreview: payload.tool?.toLowerCase() === 'bash' ? payload.argsSummary : undefined,
         requestedAt: payload.requestedAt ?? row.submittedAt,
         status: row.status === 'orphaned' ? 'orphaned' : 'pending',
@@ -944,6 +949,7 @@ function toVoidedInboxItem(
     argsPreview: toUserFacingArgsPreview(payload.argsPreview),
     tool: payload.tool ?? '',
     displayTool: payload.displayTool,
+    ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
     requestedAt: payload.requestedAt ?? row.submittedAt,
     status: 'voided',
     voidReason: describeVoided(voided),

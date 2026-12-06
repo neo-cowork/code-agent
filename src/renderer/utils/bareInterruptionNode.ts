@@ -5,8 +5,7 @@ import type { Message, StreamInterruptionReason } from '@shared/contract';
 import type { TraceNode } from '@shared/contract/trace';
 import { resolveToolCallTerminalState } from './toolCallTerminalState';
 import { isStreamRecoveryMessage } from './streamRecoveryMessage';
-
-const PROTOCOL_MARKERS = /\[cancelled\]|\[未完成\s*[—-]\s*切换会话中断\]|\[连接中断\s*[—-]\s*部分回答已保留\]/giu;
+import { isStoppedPartialSuperseded, PROTOCOL_MARKERS } from './stoppedPartialYield';
 
 function hasStreamRecoveryInSameTurn(
   msg: Message,
@@ -46,6 +45,8 @@ export function stoppedPartialText(msg: Message, all: Message[], content: string
   if (isStreamRecoveryMessage(msg)) return null;
   const visibleText = content.replace(PROTOCOL_MARKERS, '').trimEnd();
   if (!visibleText || hasStreamRecoveryInSameTurn(msg, all, 'user', msg.metadata?.correlation?.turnId)) return null;
+  // 停止后点「继续」：同一条源消息重跑出了正文，半截让位（直播与重载同一判据）。
+  if (isStoppedPartialSuperseded(msg, all)) return null;
   return visibleText;
 }
 
@@ -55,7 +56,7 @@ export function bareInterruptionNode(
   reason: StreamInterruptionReason,
 ): TraceNode | null {
   if (resolveToolCallTerminalState({ interruptionReason: reason }).state !== 'interrupted') return null;
-  if (reason !== 'user' && reason !== 'session-switch' && reason !== 'stream-break') return null;
+  if (reason !== 'user' && reason !== 'approval-withdrawn' && reason !== 'session-switch' && reason !== 'stream-break') return null;
   if (isStreamRecoveryMessage(msg) || msg.toolCalls?.length) return null;
   if (msg.content.replace(PROTOCOL_MARKERS, '').trim()) return null;
   if (hasStreamRecoveryInSameTurn(msg, all, reason)) return null;

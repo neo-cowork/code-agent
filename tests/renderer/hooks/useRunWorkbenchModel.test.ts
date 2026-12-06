@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import {
   buildGlobalTaskRecords,
@@ -5,6 +7,7 @@ import {
   buildLedgerTaskRecords,
   buildWorkflowSubagentViews,
   buildWorkflowTaskRecord,
+  useRunWorkbenchModel,
 } from '../../../src/renderer/hooks/useRunWorkbenchModel';
 import type { ScriptRunSnapshot } from '../../../src/shared/contract/scriptRun';
 import type { SessionState } from '../../../src/renderer/stores/taskStore';
@@ -15,6 +18,8 @@ import { backgroundTaskFailureCopy } from '../../../src/renderer/utils/agentFail
 import { deriveTaskRailView } from '../../../src/renderer/utils/taskRailPresentation';
 import { buildAgentRows } from '../../../src/renderer/utils/agentRows';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { buildSessionReplayContext } from '../../../src/renderer/utils/sessionReplayContext';
 
 describe('buildGlobalTaskRecords', () => {
@@ -124,6 +129,50 @@ describe('buildDurableSubagentViews', () => {
 });
 
 describe('buildLedgerTaskRecords', () => {
+  it('uses one localized helper title across the task overview and member bar', () => {
+    const task = makeLedgerTask({
+      id: 'helper', source: 'session_command_center', sessionId: 'session-1',
+      title: 'Start local preview server', metadata: { shortName: '预览服务' },
+    });
+    const previousLanguage = useAppStore.getState().language;
+    useAppStore.setState({ language: 'en' });
+    try {
+      const [overview] = buildLedgerTaskRecords([task], 'session-1', 'en');
+      const [member] = buildAgentRows({ members: [], nodes: [], tasks: [task] });
+      expect(member.displayName ?? member.name).toBe('Start local preview server');
+      expect(deriveTaskRailView(overview, null, 'en').title).toBe(member.displayName ?? member.name);
+    } finally {
+      useAppStore.setState({ language: previousLanguage });
+    }
+  });
+
+  it('counts a helper and its managed preview process as one background task', () => {
+    const helper = makeLedgerTask({
+      id: 'helper', source: 'session_command_center', sessionId: 'session-1', title: 'Start a preview',
+      progress: { bashSteps: [{ callId: 'launch', command: 'npm run preview' }] },
+    });
+    const shell = makeLedgerTask({
+      id: 'shell:preview', source: 'shell', sessionId: 'session-1', title: '本地预览服务',
+      toolCallId: 'launch', status: 'running',
+    });
+    const records = buildLedgerTaskRecords([helper, shell], 'session-1', 'en');
+    expect(records.map((record) => [record.id, deriveTaskRailView(record, null, 'en').title]))
+      .toEqual([['background:shell:preview', 'Local preview server']]);
+    const failedLaunch = buildLedgerTaskRecords([helper, { ...shell, status: 'failed' }], 'session-1', 'en');
+    expect(failedLaunch.map((record) => record.id)).toEqual(['background:helper']);
+    const hostFailedHelper = {
+      ...helper, status: 'failed' as const,
+      failure: { reason: 'approval_timeout', message: 'The helper was waiting for approval.' },
+    };
+    expect(buildLedgerTaskRecords([hostFailedHelper, shell], 'session-1', 'en').map((record) => record.id))
+      .toEqual(['background:helper', 'background:shell:preview']);
+    const helperWithLaterStep = { ...helper, progress: {
+      ...helper.progress, lastToolStep: { tool: 'Bash', callId: 'verify-output', at: 2 },
+    } };
+    expect(buildLedgerTaskRecords([helperWithLaterStep, shell], 'session-1', 'en').map((record) => record.id))
+      .toEqual(['background:helper', 'background:shell:preview']);
+  });
+
   it('projects shell and PTY display titles in the UI language', () => {
     const description = '把缺失的报告移入归档';
     const english = 'Copy missing-report.txt into archive in background';
@@ -548,5 +597,57 @@ describe('buildLedgerTaskRecords — 失败原因语义化清洗（FB-746）', (
     ], 'session-1');
     expect(record.resumeHint).toBe('目标网站拒绝了这次登录，需要重新授权后再试');
     expect(record.resumeHintCategory).toBeUndefined();
+  });
+
+  // 助手自报 failed、宿主又已有更具体的判决（等不到批准）：右侧概览提示保留宿主那一句，
+  // 不被「补上缺少的内容后再试」的通用句盖掉（用户要做的是去批准）。
+  it.each([
+    ['zh', '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'],
+    ['en', 'The background task could not finish: an action that needed your approval was never approved, so it stopped.'],
+  ] as const)('助手自报失败但宿主已有更具体的判决：%s 概览提示保留宿主那一句', (language, sentence) => {
+    const task = makeLedgerTask({
+      id: 'task-1', source: 'session_command_center', sessionId: 'session-1', status: 'failed',
+      title: '把报告复制到归档文件夹',
+      failure: {
+        message: sentence, reason: 'session_command_task_failed',
+        outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout',
+      },
+    });
+    const [record] = buildLedgerTaskRecords([task], 'session-1', language);
+    expect(record.status).toBe('blocked');
+    expect(record.resumeHint).toBe(sentence);
+    expect(record.resumeHintCategory).toBeUndefined();
+    expect(record.resumeHint).not.toMatch(/补上缺少的内容|Add what is missing/);
+    // 助手的 reason 是中文，en 界面的提示里一个字都不能带出来
+    if (language === 'en') expect(record.resumeHint).not.toMatch(/[一-鿿]/);
+  });
+});
+
+describe('useRunWorkbenchModel project-folder failure', () => {
+  it.each([
+    ['zh', '记账', '项目文件夹“记账”已被替换，请重新选择并确认。', '请打开项目设置，重新确认这个文件夹，然后再运行一次。'],
+    ['en', 'Expenses', 'Project folder “Expenses” has been replaced. Re-select and confirm it.', "Open the project's settings, re-confirm the folder, then run again."],
+  ] as const)('gives the folder and recovery instruction in %s', (language, folder, reason, nextStep) => {
+    const { language: previousLanguage } = useAppStore.getState();
+    const { tasks: previousTasks } = useBackgroundTaskStore.getState();
+    const { currentSessionId: previousSession } = useSessionStore.getState();
+    useAppStore.setState({ language });
+    useSessionStore.setState({ currentSessionId: 'cron-session' });
+    useBackgroundTaskStore.setState({ tasks: [makeLedgerTask({
+      id: 'cron-task', source: 'cron', sessionId: 'cron-session', status: 'failed',
+      failure: { message: `PROJECT_SOURCE_TRUST:identity_changed:${folder}`, category: 'agent_engine' },
+    })] });
+    const { result, unmount } = renderHook(() => useRunWorkbenchModel());
+    try {
+      const task = result.current.tasks.find((item) => item.id === 'background:cron-task');
+      expect(task).toMatchObject({ status: 'blocked', resumeHint: reason, failureNextStep: nextStep });
+      expect(task?.failureCategory).toBeUndefined();
+      expect(JSON.stringify(task)).not.toContain('PROJECT_SOURCE_TRUST');
+    } finally {
+      unmount();
+      useAppStore.setState({ language: previousLanguage });
+      useBackgroundTaskStore.setState({ tasks: previousTasks });
+      useSessionStore.setState({ currentSessionId: previousSession });
+    }
   });
 });

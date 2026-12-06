@@ -28,7 +28,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 function formatDesignBriefReminder(brief: DesignBrief): string {
   const lines = [
     '<system-reminder kind="design-brief-json">',
-    '当前会话已锁定 design brief，按此结构化 JSON 直接出 artifact，不要再 emit question-form。',
+    '当前会话已锁定 design brief，按此结构化 JSON 直接出 artifact。',
   ];
   if (brief.referenceScreenshot) {
     lines.push(

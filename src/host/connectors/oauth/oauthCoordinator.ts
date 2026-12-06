@@ -12,6 +12,26 @@ const FLOW_ID_BYTES = 16;
 const STATE_BYTES = 32;
 const RANDOM_LISTEN_MAX_ATTEMPTS = 2;
 
+/** 回环回调地址的唯一形状：http://127.0.0.1:<port>/callback。 */
+export function oauthLoopbackRedirectUrl(port: number): string {
+  return `http://${LOOPBACK_HOST}:${port}${CALLBACK_PATH}`;
+}
+
+/** 是本协调器形状的回环回调地址就返回端口，否则 undefined（不带端口的也算不是）。 */
+export function oauthLoopbackPortOf(redirectUrl: string): number | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(redirectUrl);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'http:' || parsed.hostname !== LOOPBACK_HOST || parsed.pathname !== CALLBACK_PATH) {
+    return undefined;
+  }
+  const port = Number(parsed.port);
+  return Number.isInteger(port) && port > 0 ? port : undefined;
+}
+
 export type OAuthLoopbackRedirect =
   | { mode: 'loopback-random' }
   | { mode: 'loopback-fixed'; port: number };
@@ -283,7 +303,7 @@ export class OAuthCoordinator {
         }
         return {
           server,
-          redirectUrl: `http://${LOOPBACK_HOST}:${address.port}${CALLBACK_PATH}`,
+          redirectUrl: oauthLoopbackRedirectUrl(address.port),
         };
       } catch (error) {
         lastError = error;

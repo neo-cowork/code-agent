@@ -74,12 +74,6 @@ export function extractArtifacts(content: string): Artifact[] {
     pushArtifact(artifacts, 'neo_ui', match[1], tryExtractTitle(match[1]));
   }
 
-  // Match ```question-form blocks — design brief 收集表单（先问后做）
-  const questionFormRegex = /```question-form\s*\n([\s\S]*?)```/g;
-  while ((match = questionFormRegex.exec(content)) !== null) {
-    pushArtifact(artifacts, 'question_form', match[1]);
-  }
-
   return artifacts;
 }
 

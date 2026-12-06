@@ -333,6 +333,7 @@ export function getDeferredToolsSummary(
   deniedToolNames: readonly string[] = [],
   allowedToolNames?: readonly string[],
   tokenBudget: number = DEFAULT_DEFERRED_SUMMARY_TOKEN_BUDGET,
+  onlyAllowed = false,
 ): string {
   // T3b: allowlist 收窄（如会话指挥台前台 brain）下，若 ToolSearch 本身不在允许集里，
   // 模型物理上加载不了任何延迟工具——继续宣传"可通过 ToolSearch 加载 X"只会诱导模型
@@ -342,17 +343,23 @@ export function getDeferredToolsSummary(
     if (!allowed.has('toolsearch')) return '';
   }
   const denied = new Set(deniedToolNames.map((name) => name.trim().toLowerCase()));
+  // onlyAllowed（通道访客轮）：名单外的工具连名字也不宣传——访客调不动，宣传了只会诱导
+  // 模型去试、白挨拒绝。指挥台前台面不传：它要靠看见名单外的工具触发后台交接。
+  const allowedOnly = onlyAllowed ? new Set((allowedToolNames ?? []).map((name) => name.trim().toLowerCase())) : null;
+  const hidden = (name: string): boolean => denied.has(name.toLowerCase())
+    || (allowedOnly !== null && !allowedOnly.has(name.toLowerCase()));
   const budget = Math.max(1, Math.floor(tokenBudget));
   // 这份摘要是模型可见的工具宣传：无可用 Jev 路由时 decide 不列出、外部 key 缺失的
   // key-gated 工具不进可调用索引（列了模型也调不成，与上方 T3b 同一条「不宣传走不通的路」原则）。
   // 设置页有入口的那几个改在末尾用能力名提示怎么打开，工具名不出现在那一行。
   const summaryMetas = DEFERRED_TOOLS_META
+    .filter((meta) => !meta.omitFromPromptSummary)
     .filter((meta) => meta.name !== 'decide' || isDecideToolAvailable())
     .filter((meta) => isToolAvailable(meta.name));
   const grouped = new Map<string, string[]>();
-  const visibleBuiltinCount = summaryMetas.filter((meta) => !denied.has(meta.name.toLowerCase())).length;
+  const visibleBuiltinCount = summaryMetas.filter((meta) => !hidden(meta.name)).length;
   for (const meta of summaryMetas) {
-    if (denied.has(meta.name.toLowerCase())) continue;
+    if (hidden(meta.name)) continue;
     const category = meta.tags[0] || 'other';
     if (!grouped.has(category)) grouped.set(category, []);
     grouped.get(category)!.push(`${meta.name}: ${meta.shortDescription}`);
@@ -371,7 +378,7 @@ export function getDeferredToolsSummary(
   const mcpMetas = getToolSearchService().getMCPToolsMeta();
   const byServer = new Map<string, string[]>();
   for (const meta of mcpMetas) {
-    if (denied.has(meta.name.toLowerCase())) continue;
+    if (hidden(meta.name)) continue;
     const server = meta.mcpServer || 'unknown';
     if (!byServer.has(server)) byServer.set(server, []);
     byServer.get(server)!.push(meta.name);
@@ -390,7 +397,7 @@ export function getDeferredToolsSummary(
   // 第三方插件工具名索引：按插件分组，只列名字不带 schema（与 MCP 同一条 GAP-008 原则）
   const byPlugin = new Map<string, string[]>();
   for (const meta of getToolSearchService().getPluginToolsMeta()) {
-    if (denied.has(meta.name.toLowerCase())) continue;
+    if (hidden(meta.name)) continue;
     const pluginId = meta.pluginId || 'unknown';
     if (!byPlugin.has(pluginId)) byPlugin.set(pluginId, []);
     byPlugin.get(pluginId)!.push(meta.name);
@@ -412,7 +419,8 @@ export function getDeferredToolsSummary(
   ].join('\n');
   // 未开启能力行算进每一档的 token：全量、只留名字、只留计数都带着它。
   // 预算装不下时走原来的硬顶，不为了保住这行把摘要撑破。
-  const unlockLine = unavailableUnlockHintLine(deniedToolNames);
+  // 访客开不了设置、开了也用不上：「去设置里开启 X」那行不给访客轮。
+  const unlockLine = onlyAllowed ? '' : unavailableUnlockHintLine(deniedToolNames);
   const withUnlock = (body: string): string => (unlockLine ? `${body}\n${unlockLine}` : body);
   const full = withUnlock(withUnlistedCount(fullLines, 0));
   if (estimateTokens(full) <= budget) return full;

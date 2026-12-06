@@ -470,29 +470,31 @@ describe('deletion consequence file count for multi-target rm', () => {
     expect(permissionConsequence(request, zh)).toBe('将永久删除 ./d1、./d2（多个文件），不进回收站。');
   });
 
-  it('通配符命令说「多个文件」，绝不退回「约 1 个文件」', () => {
+  it('通配符命令写明匹配范围，绝不退回「约 1 个文件」', () => {
     // 生产里宿主会对 ./*.log 设 affectedPath 但盘点不出文件数。
     const request = deletionRequest('rm -rf ./*.log', {
       commandSecurityFlags: ['recursive_delete_targeted'],
       affectedPath: '/workspace/./*.log',
     });
     const consequence = permissionConsequence(request, zh);
-    expect(consequence).toBe('将永久删除 /workspace/./*.log（多个文件），不进回收站。');
-    expect(consequence).toContain('多个文件');
+    expect(consequence).toBe('将永久删除 ./*.log 匹配的文件，不进回收站。');
+    expect(consequence).toContain('./*.log 匹配的文件');
     expect(consequence).not.toContain('约 1 个文件');
   });
 
   it('变量展开说「多个文件」，不写具体数字', () => {
     const request = deletionRequest('rm -rf $LOGS');
-    expect(permissionConsequence(request, zh)).toBe('将永久删除 $LOGS（多个文件），不进回收站。');
+    const consequence = permissionConsequence(request, zh);
+    expect(consequence).toBe('将永久删除多个文件，不进回收站。');
+    expect(consequence).not.toMatch(/\$LOGS|\d/u);
   });
 
   it('管道喂入的 rm（ls | xargs rm）去掉数量，不写任何数字', () => {
     const request = deletionRequest('ls | xargs rm -rf');
     const consequence = permissionConsequence(request, zh);
-    expect(consequence).toBe('将永久删除 目标，不进回收站。');
+    expect(consequence).toBe('将永久删除多个文件，不进回收站。');
     expect(consequence).not.toContain('约');
-    expect(consequence).not.toContain('个文件');
+    expect(consequence).not.toMatch(/\d/u);
   });
 
   it('find -delete 解析不出 rm 目标：去掉数量，不写任何数字', () => {
@@ -500,9 +502,9 @@ describe('deletion consequence file count for multi-target rm', () => {
       commandSecurityFlags: ['recursive_delete_targeted'],
     });
     const consequence = permissionConsequence(request, zh);
-    expect(consequence).toBe('将永久删除 目标，不进回收站。');
+    expect(consequence).toBe('将永久删除多个文件，不进回收站。');
     expect(consequence).not.toContain('约');
-    expect(consequence).not.toContain('个文件');
+    expect(consequence).not.toMatch(/\d/u);
   });
 
   it('en: 单个确切目标显示 (1 file)，2 个显示 (2 files)', () => {
@@ -513,7 +515,7 @@ describe('deletion consequence file count for multi-target rm', () => {
     expect(permissionConsequence(two, en)).toBe('Permanently deletes ./old-log-1.log, ./old-log-2.log (2 files) without using Trash.');
   });
 
-  it('en: 2 个确切目标显示 (2 files)，通配符显示 (multiple files)', () => {
+  it('en: 2 个确切目标显示 (2 files)，通配符显示文件匹配范围', () => {
     const en = decisionCardEn as never;
     const twoTargets = deletionRequest('sudo rm ./old-log-1.log ./old-log-2.log', {
       commandSecurityFlags: ['sudo_rm'],
@@ -525,15 +527,15 @@ describe('deletion consequence file count for multi-target rm', () => {
       affectedPath: '/workspace/./*.log',
     });
     const consequence = permissionConsequence(wildcard, en);
-    expect(consequence).toBe('Permanently deletes /workspace/./*.log (multiple files) without using Trash.');
-    expect(consequence).toContain('(multiple files)');
+    expect(consequence).toBe('Permanently deletes files matching ./*.log without using Trash.');
+    expect(consequence).toContain('files matching ./*.log');
     expect(consequence).not.toMatch(/\(1 files?\)/);
   });
 });
 
 // N-FIX-APPROVAL-CARD-DELETE-CONSEQUENCE-NAMES-ONLY-FIRST-FILE（FB-1618）：多目标删除的
 // 后果行点名每个目标（最多 3 个，其余「等 N 个」），名字与数量对得上；混了通配符的命令
-// 一个名字都不写。宿主 affectedPath 只是第一个目标，名单必须出自命令解析。
+// 写明确切文件和匹配范围。宿主 affectedPath 只是第一个目标，名单必须出自命令解析。
 describe('deletion consequence names every target of a multi-target rm', () => {
   const zh = decisionCardZh as never;
   const en = decisionCardEn as never;
@@ -563,15 +565,15 @@ describe('deletion consequence names every target of a multi-target rm', () => {
     expect(permissionConsequence(request, en, 'en')).toBe('Permanently deletes d1, d2 (multiple files) without using Trash.');
   });
 
-  it('混了通配符的 rm a.log *.log：不点名 a.log，只说多个文件（zh + en）', () => {
-    // 生产里宿主仍会把第一个目标写进 affectedPath——它不许回到卡面上。
+  it('混了通配符的 rm a.log *.log：点明确切文件和匹配范围（zh + en）', () => {
+    // 宿主只提供第一个目标的 affectedPath，完整范围仍从命令取。
     const request = rmRequest('rm -f a.log *.log', { affectedPath: '/workspace/a.log' });
     const zhLine = permissionConsequence(request, zh);
     const enLine = permissionConsequence(request, en, 'en');
-    expect(zhLine).toBe('将永久删除多个文件，不进回收站。');
-    expect(enLine).toBe('Permanently deletes multiple files without using Trash.');
-    expect(zhLine).not.toContain('a.log');
-    expect(enLine).not.toContain('a.log');
+    expect(zhLine).toBe('将永久删除 a.log 和 *.log 匹配的文件，不进回收站。');
+    expect(enLine).toBe('Permanently deletes a.log and files matching *.log without using Trash.');
+    expect(zhLine).toContain('*.log 匹配的文件');
+    expect(enLine).toContain('files matching *.log');
   });
 
   it('宿主盘点了 affectedFileCount 的 3 个目标：名单出自命令，数量用宿主的（zh + en）', () => {
@@ -593,7 +595,7 @@ describe('deletion consequence names every target of a multi-target rm', () => {
       '将永久删除 old-logs/a.log、old-logs/b.log、old-logs/c.log 等 5 个（约 5 个文件），不进回收站。',
       'Permanently deletes old-logs/a.log, old-logs/b.log, old-logs/c.log and 2 more (5 files) without using Trash.'],
     ['cd old-logs && rm a.log b.log', '将永久删除 a.log、b.log（约 2 个文件），不进回收站。', 'Permanently deletes a.log, b.log (2 files) without using Trash.'],
-    ['rm a.log *.log', '将永久删除多个文件，不进回收站。', 'Permanently deletes multiple files without using Trash.'],
+    ['rm a.log *.log', '将永久删除 a.log 和 *.log 匹配的文件，不进回收站。', 'Permanently deletes a.log and files matching *.log without using Trash.'],
   ])('没有删除旗标的多目标 %s 也写后果行（zh + en）', (command, zhCopy, enCopy) => {
     const request: PermissionRequest = { ...baseRequest, tool: 'Bash', type: 'command', details: { command } };
     expect(permissionConsequence(request, zh)).toBe(zhCopy);
@@ -603,7 +605,7 @@ describe('deletion consequence names every target of a multi-target rm', () => {
   it.each([
     ['rm a.log', '将永久删除 a.log（约 1 个文件），不进回收站。', 'Permanently deletes a.log (1 file) without using Trash.'],
     ['rm -v ./a.log', '将永久删除 ./a.log（约 1 个文件），不进回收站。', 'Permanently deletes ./a.log (1 file) without using Trash.'],
-    ['rm *.log', '将永久删除 *.log（多个文件），不进回收站。', 'Permanently deletes *.log (multiple files) without using Trash.'],
+    ['rm *.log', '将永久删除 *.log 匹配的文件，不进回收站。', 'Permanently deletes files matching *.log without using Trash.'],
   ])('没有删除旗标的 %s 仍会永久删除：写出删除后果行并点名目标（zh + en）', (command, zhCopy, enCopy) => {
     const request: PermissionRequest = { ...baseRequest, tool: 'Bash', type: 'command', details: { command } };
     expect(permissionConsequence(request, zh)).toBe(zhCopy);
