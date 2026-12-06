@@ -100,7 +100,7 @@ export const f14: FlowDef = {
       },
     },
     {
-      text: '核对可观测量：记忆文件落盘、Write 或 MemoryWrite success、没有第二个确认、没有 W3: outside_project、INDEX.md 有指针、第二个会话 Read 了该文件。',
+      text: '核对可观测量：记忆文件落盘、Write 或 MemoryWrite success、Write 走规则授权、没有第二个确认、没有 W3: outside_project、INDEX.md 有指针、第二个会话 Read 了该文件。',
       run: async (env) => {
         const files = memoryFiles(env).filter((f) => /进展/.test(f.text) && path.basename(f.file) !== 'INDEX.md');
         if (!files.length) throw new Error(`记忆目录里没有含「进展」的新 .md 文件（${path.join(env.server.dataDir, 'memory')}）`);
@@ -112,12 +112,20 @@ export const f14: FlowDef = {
         await expectDb(env, (d) => {
           const first = family(d, [env.sessionIds[0]]);
           const events = inSessions(d.toolEvents, first);
-          // MemoryWrite is the dedicated memory writer and maintains INDEX.md too.
-          const wrote = events.some((e) => (e.tool_name === 'Write' || e.tool_name === 'MemoryWrite') && e.phase === 'complete' && e.status === 'success');
-          if (!wrote) return `第一个会话没有 Write 或 MemoryWrite complete success：\n${describeRows(events, ['tool_name', 'phase', 'status'])}`;
+          const completed = events.filter((e) => e.phase === 'complete' && e.status === 'success');
+          const wroteFile = completed.some((e) => e.tool_name === 'Write');
+          // MemoryWrite checks directive authority in its own persistence path
+          // and maintains INDEX.md. The file classifier's grant is for Write.
+          const wroteMemory = completed.some((e) => e.tool_name === 'MemoryWrite');
+          if (!wroteFile && !wroteMemory) return `第一个会话没有 Write 或 MemoryWrite complete success：\n${describeRows(events, ['tool_name', 'phase', 'status'])}`;
           const decisions = inSessions(d.permissionDecisions, first);
           const w3 = decisions.filter((r) => String(r.trace_json ?? '').includes('outside_project') || String(r.reason ?? '').includes('W3: outside_project'));
           if (w3.length) return `出现了 W3: outside_project：\n${describeRows(w3, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
+          const directiveGrant = decisions.some((r) => r.tool_name === 'Write' && r.final_outcome === 'allow'
+            && String(r.trace_json ?? '').includes('"rule":"directive_memory_grant"'));
+          if (!wroteMemory && !directiveGrant) {
+            return `Write 没有走规则授权（directive_memory_grant）：\n${describeRows(decisions, ['tool_name', 'final_outcome', 'reason', 'trace_json'])}`;
+          }
           if (Number(env.scratch.cardClicks)) return `点过审批卡 ${env.scratch.cardClicks} 次，期望零次`;
           const second = family(d, [env.sessionIds[1]]);
           // 召回有两条路：模型 Read 记忆文件，或记忆索引直接注入提示词（回复里能看到「参考了 1 条记忆」）。

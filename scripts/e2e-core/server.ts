@@ -69,10 +69,13 @@ export function assertRealrunBin(bin: string): void {
  * 服务目录放在 <out>/server-<时间戳>，这样页面才有得 serve。
  */
 export function startServer(bin: string, repoRoot: string, out: string, neutralPaths = false): ServerInfo {
-  // On the nightly host, both workspace and HOME are derived from --out. Keep
-  // their real paths outside the account home so its name never seeds a guess.
+  // Both workspace and HOME are derived from --out. Use a shared parent outside
+  // the account home and the temp-write allowlist to exercise the real grant.
+  const neutralParent = process.platform === 'darwin' ? '/Users/Shared'
+    : process.platform === 'win32' ? path.join(path.parse(os.homedir()).root, 'Users', 'Public')
+      : '/var/tmp';
   const runtimeRoot = neutralPaths
-    ? fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'neo-e2e-core-'))
+    ? fs.mkdtempSync(path.join(neutralParent, 'neo-e2e-core-'))
     : undefined;
   const root = runtimeRoot ?? out;
   fs.mkdirSync(root, { recursive: true });
