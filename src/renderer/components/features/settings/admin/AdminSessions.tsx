@@ -1,7 +1,9 @@
+import { useId, useState } from 'react';
 import { getModelDisplayLabel } from '@shared/constants';
 import type { AdminSessionsData } from '@shared/ipc/schemas/adminTelemetry';
 import { useI18n } from '../../../../hooks/useI18n';
 import { formatDateTime } from '../../../../utils/formatDateTime';
+import { Button, Input } from '../../../primitives';
 import { AdminAccountCell, AdminTable } from './AdminSettingsView';
 import { AdminSessionLink, AdminSessionStatus, formatAdminTelemetryCost } from './AdminTelemetryCells';
 import { AdminTelemetryList } from './AdminTelemetryList';
@@ -12,11 +14,32 @@ export function AdminSessions() {
   const copy = t.settings.admin.telemetry;
   const title = t.settings.tabs.adminSessions;
   return (
-    <AdminTelemetryList title={title} load={loadAdminSessions}>
+    <AdminTelemetryList title={title} load={loadAdminSessions} aboveList={(open) => <OpenSessionForm open={open} />}>
       {({ rows }, open) => rows.length > 0
         ? <AdminSessionTable title={title} rows={rows} open={open} />
         : <p className="text-sm text-zinc-400">{copy.sessionsEmpty}</p>}
     </AdminTelemetryList>
+  );
+}
+
+function OpenSessionForm({ open }: { open: (id: string) => void }) {
+  const { t } = useI18n();
+  const copy = t.settings.admin.telemetry;
+  const inputId = useId();
+  const [id, setId] = useState('');
+  const sessionId = id.trim();
+
+  return (
+    <form className="space-y-2" onSubmit={(event) => {
+      event.preventDefault();
+      if (sessionId) open(sessionId);
+    }}>
+      <label htmlFor={inputId} className="block text-sm text-zinc-300">{copy.openById}</label>
+      <div className="flex max-w-md items-center gap-2">
+        <Input id={inputId} value={id} onChange={(event) => setId(event.target.value)} autoComplete="off" spellCheck={false} />
+        <Button type="submit" variant="secondary" disabled={!sessionId}>{copy.openSession}</Button>
+      </div>
+    </form>
   );
 }
 

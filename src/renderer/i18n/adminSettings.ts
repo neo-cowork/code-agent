@@ -2,6 +2,7 @@ export const zhAdminSettings = {
   telemetry: {
     tabs: {
       adminSessions: '会话',
+      adminQuality: '上线后质量',
       adminErrors: '出错会话',
       adminFeedback: '用户反馈',
     },
@@ -13,6 +14,18 @@ export const zhAdminSettings = {
     view: '查看会话',
     detail: '会话详情',
     deleted: '这条会话记录已不存在。',
+    openById: '按会话编号打开',
+    openSession: '打开',
+    weeklyQuality: {
+      description: '近 {days} 天按周汇总，分数下方显示通过次数 / 评分次数，低于 {threshold} 的通过率会标出。',
+      week: '周起始日',
+      signal: '信号触发',
+      sample: '随机抽样',
+      versions: '应用 {app} · 提示词 {prompt}',
+      lowRate: '低于阈值',
+      empty: '近期暂无质量评分。用户在隐私设置中启用「上线后质量评分」后，评过分的会话轮次会汇总到这里。',
+      partial: '记录超过读取上限，表格仅汇总已读取的评分。',
+    },
     sessionsEmpty: '暂无会话记录。',
     errorsEmpty: '暂无出错的会话。',
     feedbackEmpty: '暂无负面反馈。',
@@ -175,6 +188,7 @@ export const enAdminSettings: typeof zhAdminSettings = {
   telemetry: {
     tabs: {
       adminSessions: 'Sessions',
+      adminQuality: 'Post-launch quality',
       adminErrors: 'Errors',
       adminFeedback: 'Feedback',
     },
@@ -186,6 +200,18 @@ export const enAdminSettings: typeof zhAdminSettings = {
     view: 'View session',
     detail: 'Session details',
     deleted: 'This session’s record no longer exists.',
+    openById: 'Open by session ID',
+    openSession: 'Open',
+    weeklyQuality: {
+      description: 'Weekly results for the last {days} days. Each rate shows passed / judged below it. Rates below {threshold} are highlighted.',
+      week: 'Week starting',
+      signal: 'Signal triggered',
+      sample: 'Random sample',
+      versions: 'App {app} · Prompt {prompt}',
+      lowRate: 'Below threshold',
+      empty: 'No recent quality scores. Scored turns appear here after users enable Post-launch quality scoring in Privacy settings.',
+      partial: 'The records exceed the read limit. The table summarizes only the scores that were loaded.',
+    },
     sessionsEmpty: 'There are no session records yet.',
     errorsEmpty: 'No sessions have reported errors.',
     feedbackEmpty: 'There is no negative feedback yet.',
