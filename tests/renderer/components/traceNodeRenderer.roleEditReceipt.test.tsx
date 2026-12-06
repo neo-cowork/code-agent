@@ -9,6 +9,7 @@ import { TraceNodeRenderer } from '../../../src/renderer/components/features/cha
 import { TurnBasedTraceView, getFocusedTurnIndex, getOutputFollowTurnIndex } from '../../../src/renderer/components/features/chat/TurnBasedTraceView';
 import { resolveRoleLabel, useRoleLabelsStore } from '../../../src/renderer/stores/roleLabelsStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { mailboxForwardCopy } from '../../../src/shared/i18n/mailboxForward';
 
 // Static rendering reads Zustand's initial snapshot; supply the selected language explicitly.
 vi.mock('../../../src/renderer/hooks/useI18n', async (importOriginal) => {
@@ -46,6 +47,27 @@ vi.mock('react-virtuoso', async () => {
 });
 
 afterEach(() => { useRoleLabelsStore.getState().setRoles([]); cleanup(); useAppStore.setState({ language: 'zh', disclosureLevel: 'standard' }); });
+describe('standalone mail forwarding notice', () => {
+  it.each(['zh', 'en'] as const)('stays visible before the scheduled turn in %s', (language) => {
+    useAppStore.setState({ language, disclosureLevel: 'simple' });
+    const notice = mailboxForwardCopy[language].replyWithheldNotice;
+    const messages: Message[] = [
+      { id: 'notice', role: 'system', content: notice, timestamp: 1, metadata: { mailForwardReplyWithheld: true } },
+      { id: 'user', role: 'user', content: 'Review the procurement terms.', timestamp: 2 },
+      { id: 'answer', role: 'assistant', content: 'Set a delivery deadline.', timestamp: 3 },
+    ];
+    render(<TurnBasedTraceView
+      projection={projectTurns(messages, 'session', false)}
+      afterFirstUserMessage={<div data-testid="automation-status" />}
+    />);
+    const noticeRow = screen.getByText(notice);
+    const answer = screen.getByText('Set a delivery deadline.');
+    const status = screen.getByTestId('automation-status');
+    expect(noticeRow.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status.closest('[data-trace-turn-id]')).toBe(answer.closest('[data-trace-turn-id]'));
+  });
+});
+
 describe('role edit receipt projection and rendering', () => {
   it.each(['zh', 'en'] as const)('renders the receipt after the final answer in its own turn in %s', (language) => {
     useAppStore.setState({ language, disclosureLevel: 'simple' });
