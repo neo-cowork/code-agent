@@ -226,5 +226,7 @@ export interface WorkbenchMessageMetadata {
     status: 'cancelled';
     cancelledAt: number;
     reason?: string;
+    /** User message that owns a standalone Stop marker. */
+    userMessageId?: string;
   };
 }

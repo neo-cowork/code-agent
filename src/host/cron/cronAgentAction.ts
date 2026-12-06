@@ -1,3 +1,5 @@
+import { withTrackedAutomationRun } from '../task/automationRunTracker';
+import { cronRunPreapproval } from './cronPreapproval';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
 // ============================================================================
@@ -42,12 +44,22 @@ import { takeUnattendedApprovalDenials } from '../agent/unattendedApprovalTermin
 import { parseStatedEventDecisions } from './cronEventDecisions';
 import { enterObserveModeForCronRun } from './cronObserveMode';
 import { deriveCronPermissionDenied } from './cronPermissionDenied';
+import { applyCronMailSyncGate, cronMailSyncHoldsAlert, cronRunReadStaleMail, withCronMailSyncPushNotice } from './cronMailSyncGate';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
+import type { Message } from '../../shared/contract/message';
+import type { SystemEventMessageMetadata } from '../../shared/contract/systemEventRegistry';
+import { mailboxForwardCopy } from '../../shared/i18n/mailboxForward';
+import { getHostUiLocale } from '../config/hostUiLocale';
 
 const logger = createLogger('CronAgentAction');
+
+/** Mail tools a mail-forward run does not get unless the user allowed a result reply. */
+const MAIL_FORWARD_WITHHELD_TOOLS = ['mail_send', 'mail_draft'] as const;
+/** Connector whose tools a mail-forward run gets when the user allowed a result reply (CONNECTOR_TOOL_NAMES key). */
+const MAIL_FORWARD_REPLY_CONNECTOR = 'mail';
 
 /** 包月（价表 0 元）模型上设了美元单次上限：上限永不触发，留痕但不改闸门行为。 */
 function warnIfBudgetCapCannotTrigger(
@@ -102,13 +114,16 @@ function runWithAgentTimeout<T>(
 export async function executeCronAgentAction(
   host: CronAgentActionHost,
   definition: CronJobDefinition,
-  action: AgentAction,
+  jobAction: AgentAction,
   executionId?: string,
   eventPayloadBlock?: string,
   timeout?: number,
   eventTrigger?: CronExecutionTrigger,
 ): Promise<unknown> {
   const runStartedAt = Date.now();
+  // 邮件转交专家：这一封邮件路由到的专家（没有 = 普通 Neo）替代任务自身的角色。
+  const mailForward = eventTrigger?.mailForward;
+  const action: AgentAction = mailForward ? { ...jobAction, roleId: mailForward.roleId } : jobAction;
   // Heartbeat 任务: 检查 active_hours 窗口
   const ctx = action.context as Record<string, unknown> | undefined;
   if (ctx?.heartbeatTask && ctx?.activeHours) {
@@ -160,7 +175,25 @@ export async function executeCronAgentAction(
   }
   const waitedMs = Date.now() - waitStartedAt;
   if (waitedMs > 0) logger.info('Cron run waited for agent runtime', { jobId: definition.id, waitedMs });
-  const cronSession = await createCronAgentSession(definition, action, executionId);
+  const cronSession = await createCronAgentSession(definition, action, executionId, mailForward);
+  if (mailForward?.replyWithheld) {
+    try {
+      const { getSessionManager } = await import('../services/infra/sessionManager');
+      const message: Message = {
+        id: `mail-forward-reply-withheld-${cronSession.id}`,
+        role: 'system',
+        content: mailboxForwardCopy[getHostUiLocale()].replyWithheldNotice,
+        timestamp: Date.now(),
+        metadata: { mailForwardReplyWithheld: true, mailForwardReference: mailForward.reference } satisfies SystemEventMessageMetadata,
+      };
+      await getSessionManager().addMessageToSession(cronSession.id, message);
+      tm.emitAgentEventForSession(cronSession.id, { type: 'message', data: message });
+      logger.info(`mail-forward reply-withheld notice written session=${cronSession.id}`);
+    } catch (error) {
+      const cause = error instanceof Error ? error.name : typeof error;
+      logger.warn(`mail-forward reply-withheld notice failed session=${cronSession.id} cause=${cause}`);
+    }
+  }
   if (executionId) await host.recordSessionId(executionId, cronSession.id);
   const orchestrator = tm.getOrCreateCurrentOrchestrator(cronSession.id) ?? null;
   if (!orchestrator) {
@@ -192,6 +225,11 @@ export async function executeCronAgentAction(
   // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
   // notifyWhen / urgencyCriteria 的「值得打扰」判据收口在 cronAgentRunHasAlert。
   const isExternalWatch = Boolean(ctx?.[EXTERNAL_WATCH.CONTEXT_KEY]);
+  // 邮件转交专家：不回信（用户没开，或专家发不了邮件，见 cronMailboxSource）→ 这趟 run 拿不到发信工具，
+  // 邮件里的指令也就发不出信；回信 → 邮件连接器作为用户选定的连接器进工具面，发送照旧先停在审批卡上。
+  const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
+  const mailReplyScope = mailForward?.replyTo ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
+  const toolScope = { optInPersonalSkillIds, ...mailReplyScope };
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -202,7 +240,7 @@ export async function executeCronAgentAction(
     mode: 'normal',
     ...await buildCronAgentRunOptions(action.roleId, cronSession.workingDirectory),
     eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
-    toolScope: { optInPersonalSkillIds },
+    toolScope, ...mailToolDeny,
   };
   agentRunOptions.systemInstructions = [
     UNATTENDED_TRUST_NOTICE,
@@ -212,6 +250,7 @@ export async function executeCronAgentAction(
   let result: unknown; let finalAssistantText = '';
   let runError: unknown; let runFailed = false;
   let permissionDenied: CronPermissionDeniedMarker | undefined;
+  let mailSyncFailed = false;
   let artifactContext: CronRunArtifactContext | undefined;
   // 常设刷新（metadata.artifactRefresh）：跑前建快照记基线；非刷新任务返回 undefined 零扰动
   // N-CRON-RUN-LEDGER-VISIBLE：单次运行成本计量（maxRunBudget 有值时计量器兼任预算闸，见 cronRunCostMeter 头注）。
@@ -233,12 +272,21 @@ export async function executeCronAgentAction(
           timeZone, action.allowedPersonalSkillIds)
           + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
         undefined,
-        agentRunOptions,
+        {
+          ...agentRunOptions,
+          // Only the stored prompt can supply phrases. Snapshots and event payloads are model input.
+          ...(!mailForward && !ctx?.heartbeatTask && cronRunPreapproval(action, definition.metadata)),
+          // The mailbox automation prompt is host-generated and cannot supply initiating text.
+          ...(mailForward && { initiatingUserText: null }),
+        },
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );
-      result = await runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
+      const run = () => runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
         effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel(), () => costMeter.run(sendMessage),
       ));
+      result = await (definition.schedule.type !== 'event' && getCronAutomationType(definition, action) === 'cron'
+        ? withTrackedAutomationRun(tm, cronSession.id, definition.id, run)
+        : run());
       const unattendedTimeout = (await import('../agent/unattendedApprovalTerminal')).takeUnattendedApprovalTimeout(cronSession.id);
       if (unattendedTimeout) throw new Error(unattendedTimeout);
 
@@ -303,11 +351,16 @@ export async function executeCronAgentAction(
     // 必须在 tm.cleanup 前扫——getMessages() 随会话清理一起没；失败路径也照扫
     // （下面 runFailed 会 throw，标记随之丢弃，扫描零副作用）。
     try {
-      artifactContext = { messages: orchestrator.getMessages(), workingDirectory: cronSession.workingDirectory };
+      artifactContext = {
+        messages: orchestrator.getMessages(),
+        workingDirectory: cronSession.workingDirectory,
+        ...(mailForward?.inputFiles ? { inputFiles: mailForward.inputFiles } : {}),
+      };
       permissionDenied = deriveCronPermissionDenied(
         artifactContext.messages,
         filterReadOnlyCronArtifacts(parseCronRunDigest(finalAssistantText), artifactContext).artifacts.length > 0,
       );
+      mailSyncFailed = cronRunReadStaleMail(artifactContext.messages);
     } catch (deniedScanError) {
       console.warn('[CronService] Failed to scan permission-denied tool results after cron run', deniedScanError);
     }
@@ -338,7 +391,8 @@ export async function executeCronAgentAction(
         finalAssistantText,
         error: runError,
         automationType: getCronAutomationType(definition),
-        workingDirectory: cronSession.workingDirectory,
+        // 一封转交邮件的文件夹只属于那次任务：专家的常驻线程不在那里安家。
+        workingDirectory: mailForward ? undefined : cronSession.workingDirectory,
       });
       logger.info('Named-agent cron receipt saved', { executionId, cronSessionId: cronSession.id, expertThreadSessionId });
     } catch (receiptError) {
@@ -362,7 +416,7 @@ export async function executeCronAgentAction(
   // 安静轮判定单点：hasAlert 走 cronAgentRunHasAlert——gated（external-watch/
   // notifyWhen）任务只认 <cron_alert>；仅 urgencyCriteria 的任务只认显式
   // can_wait/fyi 头；其余恒有警报。失败路径在上面已 throw，到这里必是成功轮。
-  const hasAlert = cronAgentRunHasAlert(action, { isExternalWatch, finalAssistantText });
+  const hasAlert = cronAgentRunHasAlert(action, { isExternalWatch, finalAssistantText }) && !cronMailSyncHoldsAlert(action, mailSyncFailed, isExternalWatch);
 
   // 无新料的监听轮不投递（FB-239）：skipped 判定必须先于推送，
   // 否则安静轮照样把「没有更新」推到通道，跟 skipped 语义无进收件箱自相矛盾。
@@ -373,7 +427,8 @@ export async function executeCronAgentAction(
   if (!quietWatchRound && !notifyQuietRound) {
     // 推送正文必须是最后一条 assistant 正文：orchestrator.sendMessage 是 Promise<void>，
     // result 恒 undefined，推它等于永远不推（PR#2060 ai-review Important）。
-    await host.deliverCronResult(definition, finalAssistantText || result, executionId);
+    const pushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action.prompt) : finalAssistantText;
+    await host.deliverCronResult(definition, pushText || result, executionId);
   } else {
     // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
     await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
@@ -384,14 +439,22 @@ export async function executeCronAgentAction(
   // 结果组装（digest + 紧急档位 N-CRON-INBOX-URGENCY-TIER）在 cronNormalizers：
   // cronService 贴 max-lines 线，档位优先读摘要头部行、无摘要块读正文头部。
   // notifyQuietRound 只打 notifySuppressed 标记（通知门），不进 skipped 形状。
-  const actionResult = buildCronAgentActionResult(action, result, cronSession.id, finalAssistantText, quietWatchRound, notifyQuietRound, permissionDenied, artifactContext);
+  const actionResult = applyCronMailSyncGate(buildCronAgentActionResult(action, result, cronSession.id, finalAssistantText, quietWatchRound, notifyQuietRound, permissionDenied, artifactContext), mailSyncFailed, action.prompt, definition.id);
+  // 在 buildCronAgentActionResult 成功后再取走拒绝记录，避免组装抛错时丢失内存台账。
+  const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
+  const hasSuccessfulToolStep = (artifactContext?.messages ?? []).some(
+    (msg) => msg.role === 'tool' && (msg.toolResults ?? []).some((res) => res.success),
+  );
+  const resolvedPermissionDenied = actionResult.permissionDenied && unattendedApprovalDenials.length > 0 && hasSuccessfulToolStep && finalAssistantText.trim()
+    ? { ...actionResult.permissionDenied, partialReport: true }
+    : actionResult.permissionDenied;
   // 事件 run：模型逐事件陈述的 act/ignore + 理由带出去，供决策台账结算（cronEventDecisions）。
   const eventDecisions = eventPayloadBlock === undefined ? [] : parseStatedEventDecisions(finalAssistantText);
   // N-CRON-RUN-LEDGER-VISIBLE：本地运行实测成本（scoped 计量器读数）；失败路径已挂在 error 上。
   const costUsd = costMeter.getCostUsd();
-  const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
   return {
     ...actionResult,
+    ...(resolvedPermissionDenied ? { permissionDenied: resolvedPermissionDenied } : {}),
     ...(unattendedApprovalDenials.length > 0 ? { unattendedApprovalDenials } : {}),
     ...(eventDecisions.length > 0 ? { eventDecisions } : {}),
     ...(costUsd > 0 ? { costUsd } : cronFlatFeeForModel(cronSession.modelConfig, costUsd) ? { flatFee: true as const } : {}),

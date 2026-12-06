@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "03fb0b8492e742a473140cc1f98c0491ed124185d9e91789ec4c7b5a34c8ea75",
+      "contentHash": "cb4bace1f0b96b28c6c804d9400e29b175d48eeab74330d9c8307f0a5b9eea4f",
       "reason": "system_prompt_fallback"
     },
     {
@@ -19,8 +19,9 @@
       "messageId": "msg-03"
     }
   ],
-  "toolSchemaHash": "81cc008ae2db86e4ebdcdac1637d4a86e292fcd45beb23b8b27f0b00dd7b0d67",
+  "toolSchemaHash": "dd5d94df84a3b3354174e31b1807903842b58158f72a57a4b054b324f99ff464",
   "toolNames": [
+    "Append",
     "AskUserQuestion",
     "Bash",
     "Blob",

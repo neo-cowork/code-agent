@@ -3,9 +3,10 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RENDERER_POLLING } from '../../../src/shared/constants';
-import type { TaskNotification } from '../../../src/shared/contract/backgroundTask';
+import type { Task, TaskNotification } from '../../../src/shared/contract/backgroundTask';
 
 const backgroundTaskStore = vi.hoisted(() => ({
+  tasks: [] as Task[],
   refreshTasks: vi.fn(async () => {}),
   drainNotifications: vi.fn<() => Promise<TaskNotification[]>>(async () => []),
   readRetryNonce: 0,
@@ -97,6 +98,7 @@ describe('useBackgroundTaskSync', () => {
     appState.language = 'zh';
     backgroundTaskStore.readRetryNonce = 0;
     backgroundTaskStore.readFailure = null;
+    backgroundTaskStore.tasks = [];
     backgroundTaskStore.refreshTasks.mockResolvedValue(undefined);
     backgroundTaskStore.drainNotifications.mockResolvedValue([]);
     poller.tasks.length = 0;
@@ -190,6 +192,35 @@ describe('useBackgroundTaskSync', () => {
     renderHook(() => useBackgroundTaskSync({ pollInterval: 0 }));
     await act(async () => {});
 
+    expect(toast[toastType]).toHaveBeenCalledExactlyOnceWith(expected);
+  });
+
+  it('uses the same ledger name as the panel for a stopped shell task', async () => {
+    backgroundTaskStore.tasks = [{
+      id: 'shell:preview', sessionId: 'session-current', source: 'shell', title: 'Local preview server',
+      status: 'cancelled', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+    }];
+    await renderWithNotification({
+      id: 'notice-preview', taskId: 'shell:preview', sessionId: 'session-current', type: 'task_cancelled',
+      message: 'sandbox-exec -f /tmp/profile /bin/sh -c npm run preview', createdAt: 2,
+      payload: { source: 'shell', status: 'cancelled', label: 'npm', durationMs: 2_000, outputFile: '/tmp/run.log' },
+    });
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith('「本地预览服务」已停止，耗时 2秒。');
+  });
+
+  it.each([
+    ['cancelled', 'info', '「example.com」已停止，耗时 2秒。'],
+    ['failed', 'error', '「example.com」失败：命令未能成功完成，耗时 2秒。'],
+  ] as const)('keeps the URL target in the %s shell notification', async (status, toastType, expected) => {
+    backgroundTaskStore.tasks = [{
+      id: 'shell:health', sessionId: 'session-current', source: 'shell', title: 'example.com',
+      command: 'curl https://example.com/health', status, createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+    }];
+    await renderWithNotification({
+      id: 'notice-health', taskId: 'shell:health', sessionId: 'session-current', type: `task_${status}`,
+      message: 'Background command', createdAt: 2,
+      payload: { source: 'shell', status, label: 'example.com', durationMs: 2_000 },
+    });
     expect(toast[toastType]).toHaveBeenCalledExactlyOnceWith(expected);
   });
 

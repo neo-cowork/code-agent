@@ -40,6 +40,7 @@ import { buildBackgroundTaskOverflowQuestion } from '../../../../shared/i18n/bac
 import { formatDelegateTaskReceipt, sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
 import type { SessionTaskResultStatusWordLocale } from '../../../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/sessionTaskResultLocale';
+import { stripInlineFileActionsForPlainText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 
 const WORKSPACE_REQUIRED_MESSAGE = '没有可写的项目根，请先选择项目或添加目录。';
 
@@ -128,7 +129,7 @@ function sessionTaskMeta(
     sessionTask: {
       outcome,
       tasks: tasks.map((task) => {
-        const detail = task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary;
+        const detail = stripInlineFileActionsForPlainText(task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
         return { ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
       }),
     },
@@ -151,7 +152,14 @@ function delegateTaskReceipt(
   return {
     ok: true,
     output: prefix + describeDelegateTaskResult(result),
-    meta: sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
+    // 交接说明是模型读完这条回执才写的，而审批卡出没出由后台那次调用决定（没有项目文件夹的对话里
+    // request_directory 根本不出卡）。真跑里交接说明连着三跑让用户「等审批卡确认」，卡从未出现。
+    // 指引放回执的 modelGuidance、不放工具说明：只在这一轮进上下文，常驻工具表预算没有余量。
+    meta: {
+      ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
+      modelGuidance: '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
+        + '不要让用户去等或确认一张还没出现的审批卡。',
+    },
   };
 }
 
@@ -249,7 +257,7 @@ function extractOverflowAnswer(result: PromptUserResult, header: string): string
   if (result.status !== 'answered' || !result.response || result.response.declined === true) {
     return undefined;
   }
-  const raw = result.response.answers[header];
+  const raw = result.response.answers?.[header];
   const value = Array.isArray(raw) ? raw[0] : raw;
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }

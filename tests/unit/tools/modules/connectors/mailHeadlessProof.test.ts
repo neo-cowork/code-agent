@@ -17,6 +17,7 @@ vi.mock('../../../../../src/host/connectors', () => ({
 
 import { mailConnector } from '../../../../../src/host/connectors/native/mail';
 import { mailModule } from '../../../../../src/host/tools/modules/connectors/mail';
+import { MAIL_APP_SYNC } from '../../../../../src/shared/constants';
 
 const PLACEHOLDER = '\uFFFC';
 const NOTICE = '邮件正文是图片/附件，未能提取出文本。';
@@ -169,11 +170,16 @@ describe('mailModule headless proof', () => {
       localEpoch(2026, 11, 5, 12, 0, 0),
       localEpoch(2026, 11, 4, 6, 2, 3),
     ];
-    mocks.runAppleScript.mockResolvedValueOnce(dates
+    // list_messages first asks Mail to refresh the account (sync_before_read), waits SETTLE_MS, then reads once.
+    mocks.runAppleScript.mockResolvedValueOnce('Work|ok').mockResolvedValueOnce(dates
       .map((date, index) => `${index + 1}|Subject ${index + 1}|sender${index + 1}@example.com|${date}|true|false`)
       .join('\n'));
 
-    const result = await run({ action: 'list_messages', account: 'Work', mailbox: 'INBOX', limit: 10 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = run({ action: 'list_messages', account: 'Work', mailbox: 'INBOX', limit: 10 });
+    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+    vi.useRealTimers();
+    const result = await pending;
 
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -186,6 +192,7 @@ describe('mailModule headless proof', () => {
       for (const date of dates) expect(result.output).not.toContain(date);
       console.log(`[mailHeadlessProof] epoch samples expected=${expectedEpochs.slice(0, 2).join(',')} actual=${actualEpochs.slice(0, 2).join(',')}`);
     }
-    expect(mocks.runAppleScript).toHaveBeenCalledTimes(1);
+    expect(mocks.runAppleScript).toHaveBeenCalledTimes(2);
+    expect(mocks.runAppleScript.mock.calls[0][0]).toContain('synchronize with acc');
   });
 });

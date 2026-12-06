@@ -82,7 +82,7 @@ const SETTINGS_TAB_SMOKE_LOADERS = [
 describe("SettingsModal tab loading contract", () => {
   const source = fs.readFileSync(SETTINGS_MODAL_SOURCE, "utf8");
 
-  it("wraps all 24 tab modules in React.lazy without static tab imports", () => {
+  it("wraps the settings tabs and Admin settings in React.lazy without static tab imports", () => {
     expect(source).not.toMatch(
       /^\s*import(?:\s+type)?\b[^;\n]*from ['"]\.\/tabs\//m,
     );
@@ -90,7 +90,9 @@ describe("SettingsModal tab loading contract", () => {
     const lazyWrappers = source.match(/React\.lazy\(/g) ?? [];
     const lazyImports =
       source.match(/import\(['"]\.\/tabs\/[^'"]+['"]\)/g) ?? [];
-    expect(lazyWrappers).toHaveLength(SETTINGS_TAB_MODULES.length);
+    expect(lazyWrappers).toHaveLength(SETTINGS_TAB_MODULES.length + 1);
+    expect(source).toContain("React.lazy(() => import('./admin/AdminSettings')");
+    expect(source).not.toMatch(/^\s*import(?:\s+type)?\b[^;\n]*from ['"]\.\/admin\//m);
     expect(lazyImports).toHaveLength(SETTINGS_TAB_MODULES.length);
 
     for (const [moduleName, tabId] of SETTINGS_TAB_MODULES) {

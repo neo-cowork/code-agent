@@ -9,7 +9,7 @@ import { useMessageActionStore } from '../stores/messageActionStore';
 import ipcService from '../services/ipcService';
 import { hasNativeBridge } from '../api/transport';
 import { createBackoffPoller } from '../utils/backoffPoller';
-import { backgroundTaskLabel } from '../utils/agentRoleLabel';
+import { backgroundTaskLabel, backgroundTaskLabels } from '../utils/agentRoleLabel';
 import { createLogger } from '../utils/logger';
 import { toast } from './useToast';
 import { useI18n } from './useI18n';
@@ -49,7 +49,8 @@ function showTimeoutNotification(notification: TaskNotification, minutes: number
   });
 }
 
-function shellTerminalNotificationCopy(payload: unknown, t: Translations, language: Language): string | undefined {
+function shellTerminalNotificationCopy(notification: TaskNotification, t: Translations, language: Language): string | undefined {
+  const { payload } = notification;
   if (typeof payload !== 'object' || payload === null) return undefined;
   const { source, status, label, durationMs, automationPromptLikely } = payload as Record<string, unknown>;
   if (source !== 'shell' && source !== 'pty') return undefined;
@@ -68,7 +69,9 @@ function shellTerminalNotificationCopy(payload: unknown, t: Translations, langua
           : copy.durationHours.replace('{n}', String(Math.floor(minutes / 60))).replace('{m}', String(minutes % 60));
     duration = copy.shellTaskDuration.replace('{time}', time);
   }
-  const name = backgroundTaskLabel({ source, title: typeof label === 'string' ? label : '' }, t);
+  const sessionTasks = useBackgroundTaskStore.getState().tasks.filter((task) => task.sessionId === notification.sessionId);
+  const name = backgroundTaskLabels(sessionTasks, t).get(notification.taskId)
+    ?? backgroundTaskLabel({ source, title: typeof label === 'string' ? label : '' }, t);
   const fields = { name, duration, reason: copy.shellCommandFailed };
   const message = template.replace(/\{(name|duration|reason)\}/g, (_match, key: keyof typeof fields) => fields[key]);
   return withAutomationPromptTimeoutHint(message, language, automationPromptLikely === true);
@@ -80,7 +83,7 @@ function showTaskNotification(notification: TaskNotification, t: Translations, l
     showTimeoutNotification(notification, timeoutMinutes, t);
     return;
   }
-  const message = shellTerminalNotificationCopy(notification.payload, t, language)
+  const message = shellTerminalNotificationCopy(notification, t, language)
     ?? t.chat.taskNotificationWithLog.replace('{message}', () => notification.message);
   if (notification.type === 'task_failed') {
     toast.error(message);

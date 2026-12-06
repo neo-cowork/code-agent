@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import '../../src/renderer/styles/global.css';
 import { TurnBasedTraceView } from '../../src/renderer/components/features/chat/TurnBasedTraceView';
 import type { SearchMatch } from '../../src/renderer/components/features/chat/ChatSearchBar';
+import { createSearchMatch } from '../../src/renderer/components/features/chat/searchMatchIdentity';
 import type { TraceProjection, TraceTurn } from '../../src/shared/contract/trace';
 import { isSearchNavigationReady, searchListGeometrySignature } from './search-navigation-ready';
 import { waitForStable, waitForStableWithRetry } from './wait-for-stable';
@@ -246,17 +247,17 @@ function LongSessionHarness(): React.ReactElement {
       const resumedDistance = distanceFromBottom(scroller);
 
       const targetIndex = 120;
-      const searchMatchesForTarget = [
-        { turnIndex: 999, nodeIndex: 1, offset: 0 },
-        { turnIndex: targetIndex, nodeIndex: 1, offset: 0 },
-      ];
+      const searchProjection = makeProjection(1000);
+      const searchMatchesForTarget = [999, targetIndex].map((turnIndex) => (
+        createSearchMatch(searchProjection.turns[turnIndex].nodes[1], turnIndex, 1, 0)
+      ));
       // The streaming list collapses in this same projection swap. Arming search
       // before that geometry repeats lets scrollToIndex run against a list that
       // is still remeasuring; on a busy main thread the jump lands after the
       // attempt window, and a retry that first visits match 0 scrolls back to
       // the bottom and unmounts the target.
       const baselineSignature = searchListGeometrySignature(scroller.scrollHeight, scroller.scrollTop);
-      setProjection(makeProjection(1000));
+      setProjection(searchProjection);
       // The replacement commits as a long measure. Wait until that commit has
       // painted before sampling geometry, or the stability deadline expires
       // during the measure and search arms on the streaming list.

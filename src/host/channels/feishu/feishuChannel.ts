@@ -817,8 +817,9 @@ export class FeishuChannel extends BaseChannelPlugin {
       let mentionedBot = false;
       let mentionReason: MentionDropReason | undefined;
       let parentRead: FeishuParentRead | undefined;
+      let botOpenId: string | null = null;
       if (msg.chat_type === 'group') {
-        const botOpenId = await this.resolveBotOpenId();
+        botOpenId = await this.resolveBotOpenId();
         mentionedBot = Boolean(botOpenId && msg.mentions?.some((mention) => mention.id.open_id === botOpenId));
         if (!mentionedBot && msg.parent_id) {
           parentRead = await readFeishuReplyParent(this.client, msg.parent_id);
@@ -876,6 +877,7 @@ export class FeishuChannel extends BaseChannelPlugin {
           parentRead,
           msg,
           sender,
+          botOpenId,
           raw: event,
         });
         this.emit('listen_message', listenMessage);
@@ -885,7 +887,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         this.auditIngress(ingress, msg.chat_id, senderId);
       }
 
-      const assembled = await assembleFeishuInbound({
+      const { content, attachments, forwardSpeakerLabels } = await assembleFeishuInbound({
         client: this.client,
         accountId: this._accountId,
         platform: this.platform,
@@ -897,9 +899,9 @@ export class FeishuChannel extends BaseChannelPlugin {
         threadId: msg.thread_id,
         parentRead,
         renderPost: extractFeishuPostText,
+        mentions: msg.mentions,
+        botOpenId,
       });
-      const content = assembled.content;
-      const attachments = assembled.attachments;
 
       // 构建统一消息格式
       const channelMessage: ChannelMessage = sanitizeFeishuInboundMessage({
@@ -918,6 +920,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         },
         content,
         attachments,
+        forwardSpeakerLabels,
         timestamp: parseInt(msg.create_time),
         mentions: msg.mentions?.map(m => m.id.open_id),
         ingressAuth: ingress.auth,

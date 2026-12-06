@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import type React from 'react';
 import type {
   ComposerAgentSelection,
@@ -10,6 +10,7 @@ import { useComposerStore } from '../../../../stores/composerStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useSkillStore } from '../../../../stores/skillStore';
 import { startCreateRoleChat } from '../../../../utils/startCreateRoleChat';
+import { getConnectorDeniedRecovery } from '../../../../utils/connectorDeniedRecovery';
 import type { WorkbenchCapabilityRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import { useI18n } from '../../../../hooks/useI18n';
 import type { SeedComposerKind } from './SeedComposerCard';
@@ -61,6 +62,7 @@ export interface UseChatInputSlashCommandsParams {
  */
 export function useChatInputSlashCommands(params: UseChatInputSlashCommandsParams) {
   const { t } = useI18n();
+  const [deniedConnectorId, setDeniedConnectorId] = useState<string | null>(null);
   const {
     value,
     currentSessionId,
@@ -153,6 +155,10 @@ export function useChatInputSlashCommands(params: UseChatInputSlashCommandsParam
   ]);
 
   const selectWorkbenchCapabilityForCurrentTurn = useCallback((capability: WorkbenchCapabilityRegistryItem) => {
+    if (capability.kind === 'connector' && !capability.connected && getConnectorDeniedRecovery(capability, t)) {
+      setDeniedConnectorId(capability.id);
+      return;
+    }
     setTurnCapabilityScopeMode('manual');
 
     if (capability.kind === 'skill') {
@@ -312,6 +318,8 @@ export function useChatInputSlashCommands(params: UseChatInputSlashCommandsParam
   ]);
 
   return {
+    deniedConnectorId,
+    setDeniedConnectorId,
     selectSkillForCurrentTurn,
     selectWorkbenchCapabilityForCurrentTurn,
     handleSlashCommandSelect,

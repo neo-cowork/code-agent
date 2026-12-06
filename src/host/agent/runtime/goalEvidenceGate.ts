@@ -13,6 +13,15 @@ import { execFileSync } from 'child_process';
 import type { ToolCall } from '../../../shared/contract';
 import { GOAL_MODE } from '../../../shared/constants/agent';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
+import {
+  GOAL_EVIDENCE_DEFERRED_REASON,
+  GOAL_EVIDENCE_INSUFFICIENT_FALLBACK_REASON,
+  GOAL_EVIDENCE_MISSING_ACTION_PROBLEM,
+  GOAL_EVIDENCE_NOTHING_CLAIMED_PROBLEM,
+  formatExhaustedEvidenceReason,
+  formatMissingFileProblem,
+  formatVerifiedEvidenceReason,
+} from '../../../shared/i18n/goalEvidenceGate';
 import { evaluateWorkspaceHygiene } from './workspaceHygiene';
 import type { RuntimeContext } from './runtimeContext';
 import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
@@ -83,36 +92,104 @@ function collectWrittenFiles(ctx: RuntimeContext): string[] {
   return written;
 }
 
-/** 收集本会话内实际执行过的 shell 命令（Bash 族工具调用的 command 参数，只认成功结果） */
-function collectExecutedCommands(ctx: RuntimeContext): string[] {
+interface ExecutedBrowserStep {
+  action: string;
+  url?: string;
+  selector?: string;
+  text?: string;
+}
+
+interface ExecutedEvidence {
+  bashCommands: string[];
+  browserSteps: ExecutedBrowserStep[];
+}
+
+const BROWSER_TOOL_NAME_PATTERN = /^(?:browser|browser_action)$/i;
+const BROWSER_CLAIM_PREFIX_PATTERN = /^(?:browser|browser_action)(?:\s|$)/i;
+const BROWSER_CLAIM_PARSE_PATTERN = /^(?:browser|browser_action)\s+(\S+)(?:\s+([\s\S]+))?$/i;
+
+function optionalNormalizedString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = normalizeCommand(value);
+  return normalized || undefined;
+}
+
+function stripTrailingSlash(value: string): string {
+  return value.replace(/\/$/, '');
+}
+
+/** 收集本会话内实际执行过的命令与浏览器操作（Bash 族与 Browser 族工具调用，只认成功结果） */
+function collectExecutedCommands(ctx: RuntimeContext): ExecutedEvidence {
   const succeeded = successfulToolCallIds(ctx);
-  const executed: string[] = [];
+  const bashCommands: string[] = [];
+  const browserSteps: ExecutedBrowserStep[] = [];
   for (const message of ctx.messages || []) {
     for (const toolCall of message.toolCalls || []) {
-      if (!/^bash$/i.test(toolCall.name || '')) continue;
+      const toolName = toolCall.name || '';
       if (!succeeded.has(toolCall.id)) continue;
-      const command = toolCall.arguments?.command;
-      if (typeof command === 'string' && command.trim()) {
-        executed.push(normalizeCommand(command));
+      if (/^bash$/i.test(toolName)) {
+        const command = toolCall.arguments?.command;
+        if (typeof command === 'string' && command.trim()) {
+          bashCommands.push(normalizeCommand(command));
+        }
+        continue;
+      }
+      if (BROWSER_TOOL_NAME_PATTERN.test(toolName)) {
+        const action = optionalNormalizedString(toolCall.arguments?.action);
+        if (!action) continue;
+        browserSteps.push({
+          action,
+          url: optionalNormalizedString(toolCall.arguments?.url),
+          selector: optionalNormalizedString(toolCall.arguments?.selector),
+          text: optionalNormalizedString(toolCall.arguments?.text),
+        });
       }
     }
   }
-  return executed;
+  return { bashCommands, browserSteps };
 }
 
 /** 声称命令里出现任一 shell 操作符即失去前缀兼容资格（防 `git status && rm -rf x` 借道短命令的执行记录）。 */
 const SHELL_OPERATOR_PATTERN = /&&|\|\||;|\||>|<|`|\$\(/;
 
-function commandWasExecuted(claimed: string, executed: string[]): boolean {
-  const normalized = normalizeCommand(claimed);
-  if (!normalized) return false;
-  return executed.some((cmd) => {
+function bashCommandWasExecuted(normalized: string, bashCommands: string[]): boolean {
+  return bashCommands.some((cmd) => {
     if (cmd === normalized) return true;
     // 兼容「声称 npm test、实际执行 npm test -- foo」：已执行命令以声称命令开头且紧跟空格，
     // 且声称命令本身不含 shell 操作符。其余（双向子串等）一律不算——短命令的执行记录
     // 证明不了更长的声称命令真的跑过。
     return !SHELL_OPERATOR_PATTERN.test(normalized) && cmd.startsWith(`${normalized} `);
   });
+}
+
+function browserClaimMatchesStep(target: string | undefined, step: ExecutedBrowserStep): boolean {
+  if (target === undefined) return true;
+  if (step.url !== undefined && stripTrailingSlash(step.url) === stripTrailingSlash(target)) {
+    return true;
+  }
+  if (step.selector !== undefined && step.selector === target) {
+    return true;
+  }
+  if (step.text !== undefined && step.text === target) {
+    return true;
+  }
+  return false;
+}
+
+function browserClaimWasExecuted(normalized: string, browserSteps: ExecutedBrowserStep[]): boolean {
+  const match = BROWSER_CLAIM_PARSE_PATTERN.exec(normalized);
+  if (!match) return false;
+  const [, action, target] = match;
+  return browserSteps.some((step) => step.action === action && browserClaimMatchesStep(target, step));
+}
+
+function commandWasExecuted(claimed: string, executed: ExecutedEvidence): boolean {
+  const normalized = normalizeCommand(claimed);
+  if (!normalized) return false;
+  if (BROWSER_CLAIM_PREFIX_PATTERN.test(normalized)) {
+    return browserClaimWasExecuted(normalized, executed.browserSteps);
+  }
+  return bashCommandWasExecuted(normalized, executed.bashCommands);
 }
 
 function collectChangedRepositoryEvidence(ctx: RuntimeContext): EvidenceRef[] {
@@ -167,6 +244,7 @@ export function runGoalEvidenceGate(
   const declaredArtifacts = ctx.artifact.declaredDeliverables?.finalArtifacts ?? [];
   const evidenceRefs: EvidenceRef[] = [];
   const problems: string[] = [];
+  const unmatchedCommands: string[] = [];
 
   const filesToVerify = [...new Set([...claimed.deliverables, ...declaredArtifacts])];
   for (const filePath of filesToVerify) {
@@ -176,10 +254,13 @@ export function runGoalEvidenceGate(
       // 产物的存在性证据照常收下。留痕由 turnTrace 的 evidence_boundary 事件负责。
       if (!evidenceRefs.some((ref) => ref.ref === evidence.ref)) evidenceRefs.push(evidence);
     } catch {
-      const origin = claimed.deliverables.includes(filePath) ? '自报产物' : '事先声明的产物';
       // 打回理由要带解析后的绝对路径：模型写错相对路径时，只报它自己写的那串没法自纠。
       const absolutePath = isAbsolute(filePath) ? filePath : resolve(ctx.workingDirectory || process.cwd(), filePath);
-      problems.push(`${origin} \`${filePath}\` 读不到（核验路径 ${absolutePath}）。`);
+      problems.push(formatMissingFileProblem({
+        isClaimedDeliverable: claimed.deliverables.includes(filePath),
+        filePath,
+        absolutePath,
+      }));
     }
   }
 
@@ -194,7 +275,8 @@ export function runGoalEvidenceGate(
           state: 'read',
         }));
       } else {
-        problems.push(`自报命令 \`${command}\` 在本会话的执行记录中找不到——只有真实执行过的命令才能作为证据。`);
+        unmatchedCommands.push(command);
+        problems.push(GOAL_EVIDENCE_MISSING_ACTION_PROBLEM);
       }
     }
   }
@@ -207,17 +289,17 @@ export function runGoalEvidenceGate(
     if (ctx.goalMode?.getVerifyCommand()) {
       return {
         verdict: 'pass',
-        reason: 'no self-reported evidence; deferring to deterministic gate 1',
+        reason: GOAL_EVIDENCE_DEFERRED_REASON,
         evidenceRefs,
       };
     }
-    problems.push('attempt_completion 没有携带任何可核验证据（evidence.deliverables / evidence.commands 均为空，也没有事先声明产物）。纯软目标必须自证：列出真实存在的产物文件或真正执行过的验证命令。');
+    problems.push(GOAL_EVIDENCE_NOTHING_CLAIMED_PROBLEM);
   }
 
   if (problems.length === 0) {
     // 工作区卫生（final artifact contract 附带查验）：声明外的散落写入只记录
     // 不打回——首版警告级，避免误伤合法的辅助文件；污染趋势看 trace 决定是否升级。
-    let hygieneNote = '';
+    let strayFiles: string[] = [];
     if (ctx.artifact.declaredDeliverables) {
       const hygiene = evaluateWorkspaceHygiene({
         declared: ctx.artifact.declaredDeliverables,
@@ -225,12 +307,12 @@ export function runGoalEvidenceGate(
         workingDirectory: ctx.workingDirectory || process.cwd(),
       });
       if (!hygiene.clean) {
-        hygieneNote = `; workspace hygiene warning: ${hygiene.strayFiles.length} stray file(s) outside declared deliverables/scratch (${hygiene.strayFiles.slice(0, 3).join(', ')})`;
+        strayFiles = hygiene.strayFiles;
       }
     }
     return {
       verdict: 'pass',
-      reason: `evidence verified: ${evidenceRefs.length} ref(s)${hygieneNote}`,
+      reason: formatVerifiedEvidenceReason(evidenceRefs.length, strayFiles),
       evidenceRefs,
     };
   }
@@ -240,7 +322,7 @@ export function runGoalEvidenceGate(
     // 打回预算用尽：放行进闸1/闸2（系统侧验证仍在），但把缺口记录在案。
     return {
       verdict: 'exhausted_release',
-      reason: `evidence gate bounces exhausted (${GOAL_MODE.EVIDENCE_GATE_MAX_BOUNCES}); releasing to gate 1/2 with ${problems.length} unresolved problem(s)`,
+      reason: formatExhaustedEvidenceReason(GOAL_MODE.EVIDENCE_GATE_MAX_BOUNCES, problems.length),
       evidenceRefs,
     };
   }
@@ -250,13 +332,17 @@ export function runGoalEvidenceGate(
     '<goal-evidence-gate-failed>',
     `完成申请被闸0（公开证据核验）打回（第 ${bounces}/${GOAL_MODE.EVIDENCE_GATE_MAX_BOUNCES} 次机会）：`,
     ...problems.map((problem, index) => `${index + 1}. ${problem}`),
-    '要通过闸0：重新调用 attempt_completion 并在 evidence.deliverables 里列出真实存在的最终产物路径、在 evidence.commands 里列出本会话真正执行过的关键验证命令。缺什么补什么——先把产物做出来/把验证跑起来，再举证。',
+    ...(unmatchedCommands.length > 0
+      ? [`未匹配的自报记录：${unmatchedCommands.map((cmd) => `\`${cmd}\``).join('、')}`]
+      : []),
+    '要通过闸0：重新调用 attempt_completion，按任务实际做过的事如实填写公开证据——若有落盘产物则在 evidence.deliverables 列出真实路径，若执行过命令或浏览器操作则在 evidence.commands 列出本会话已成功的步骤；任务本身不需要写文件或跑命令时，不要为了凑证据额外写文件或执行命令。',
+    '成功的浏览器步骤本身即可作为证据填入 evidence.commands：每条只写单次成功调用，例如 `Browser navigate <url>`、`Browser type <text>` 或不含目标参数的 `Browser click`、`Browser get_content`（若带目标参数，须与该次调用实际传入的 url / selector / text 一致，不要把多步拼在一行，也无需重跑浏览器）。',
     '</goal-evidence-gate-failed>',
   ].join('\n');
 
   return {
     verdict: 'bounce',
-    reason: problems[0] ?? 'insufficient evidence',
+    reason: problems[0] ?? GOAL_EVIDENCE_INSUFFICIENT_FALLBACK_REASON,
     feedback,
     evidenceRefs,
   };

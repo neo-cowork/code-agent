@@ -39,7 +39,7 @@
           "supabase",
           "admin"
         ],
-        "note": "本机 SQLite 是运行事实真源，Supabase 由 host 与独立后台共用。"
+        "note": "本机 SQLite 是运行事实真源，Supabase 由 host 读写；Settings > Admin 管理面经 host 使用同一云端数据。"
       }
     ]
   },
@@ -179,8 +179,8 @@
     {
       "id": "admin",
       "type": "frontend",
-      "label": "admin-console",
-      "sublabel": "独立后台",
+      "label": "Settings > Admin",
+      "sublabel": "应用内管理组",
       "row": 2,
       "col": 2,
       "size": [
@@ -274,7 +274,7 @@
       "id": "admin-supabase",
       "from": "admin",
       "to": "supabase",
-      "label": "独立后台读写"
+      "label": "经 host 读写"
     }
   ],
   "cards": [
@@ -284,7 +284,7 @@
       "items": [
         "shell `src-tauri/src/main.rs` · renderer `src/renderer/index.tsx`",
         "web `src/web/webServer.ts` · host `src/host/app/createAgentRuntime.ts`",
-        "cli `src/cli/index.ts` · bridge `packages/bridge/src/index.ts` · admin `admin-console/app/page.tsx`"
+        "cli `src/cli/index.ts` · bridge `packages/bridge/src/index.ts` · admin `src/renderer/components/features/settings/admin/` + `src/host/services/admin/`"
       ]
     },
     {
@@ -301,7 +301,7 @@
       "title": "两处容易读错的边界",
       "items": [
         "桌面壳里的聊天也走 HTTP/SSE，不是壳内私有通道",
-        "admin-console 是独立后台，与 host 只经 Supabase 相遇，不共享进程"
+        "Settings > Admin 是应用内管理组；管理读写经 host 到 Supabase，不是独立进程"
       ]
     }
   ]

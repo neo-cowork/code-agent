@@ -254,14 +254,18 @@ export interface EventChannelScheduleConfig {
  * new unread messages found by polling a local Mail account (macOS Mail via the
  * mail connector). Same local-only stance as channel events: nothing leaves the
  * machine, mail content only ever enters the untrusted payload block.
+ *
+ * connector 'mailbox' (N-CONNECTOR-AGENTMAIL-FORWARD-TASK) polls the direct IMAP
+ * mailbox instead: new UIDs above a UIDVALIDITY+UID watermark, read or unread,
+ * one run per mail. Only the host-managed mail-forward job uses it.
  */
 export interface EventConnectorMailScheduleConfig {
   type: 'event';
   /** Event source: locally polled connectors. */
   source: 'connector';
-  /** Connector kind; only 'mail' exists today. */
-  connector: 'mail';
-  /** Mail account name as listed by the mail connector. No wildcard. */
+  /** 'mail' = macOS Mail connector; 'mailbox' = the direct IMAP mailbox connector. */
+  connector: 'mail' | 'mailbox';
+  /** Mail account name as listed by the mail connector, or the mailbox address. No wildcard. */
   accountId: string;
   /** Mailbox to watch; default 'INBOX' (ids are per-mailbox numbers). */
   mailbox?: string;
@@ -476,8 +480,8 @@ export interface CronExecutionTrigger {
    * cloud webhook relay; these carry no accountId — the hook URL is the binding).
    */
   source?: 'channel' | 'connector' | 'webhook';
-  /** Connector id; present iff source === 'connector'. Only 'mail' exists today. */
-  connector?: 'mail';
+  /** Connector id; present iff source === 'connector'. */
+  connector?: 'mail' | 'mailbox';
   /** Channel account or mail account whose messages fired the run. */
   accountId?: string;
   /** Number of events carried into this run. */
@@ -495,6 +499,31 @@ export interface CronExecutionTrigger {
    * params. Absent for mail/webhook runs (they keep mail_send / no reply action).
    */
   replyTargets?: CronEventReplyTarget[];
+  /**
+   * Mail-forward route (connector 'mailbox'): the one forwarded mail this run handles
+   * becomes its own session, run as the routed expert, in a folder holding its attachments.
+   */
+  mailForward?: CronMailForwardRoute;
+}
+
+/** Per-mail session route for a mail-forward run. */
+export interface CronMailForwardRoute {
+  /** Expert the mail was routed to; absent = plain Neo. */
+  roleId?: string;
+  /** Session title: the subject without the @name. */
+  title: string;
+  /** Working folder made for this mail; attachments are saved in it. */
+  workingDirectory?: string;
+  /** The attachments saved there before the run: the mail's input, never the run's output. */
+  inputFiles?: string[];
+  /**
+   * Original sender, present only when the user allowed a result reply: the run may then
+   * mail_send it one result (approval first). Absent = the run's mail tools are withheld.
+   */
+  replyTo?: string;
+  /** Result reply was requested, but the selected expert cannot send mail. */
+  replyWithheld?: true;
+  reference?: import('./mailboxForward').MailboxForwardReference;
 }
 
 /** Per-event reply destination carried by a channel-event run trigger. */
@@ -560,6 +589,7 @@ export interface UnattendedApprovalDenial {
   /** Original pending_approvals row id so the user can approve and re-run this step once. */
   approvalId?: string;
   tool: string;
+  displayAction?: string;
   argsPreview?: string;
   requestedAt: number;
   code: string;

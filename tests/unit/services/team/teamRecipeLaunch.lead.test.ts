@@ -141,7 +141,7 @@ describe('team recipe lead orchestrator', () => {
     await eventually(() => {
       expect(mocks.sendMessage).toHaveBeenCalledWith(expect.stringContaining('agents JSON'), undefined, {
         mode: 'normal', agentOverrideId: '牧之', turnSystemContext: ['角色上下文'],
-        inputHistoryVisibility: 'meta',
+        inputHistoryVisibility: 'meta', turnExtraToolNames: ['spawn_agent'],
       });
       expect(mocks.archiveText).toHaveBeenCalledWith({
         projectId: 'project-1', title: '主理人配方·会员增长', text: '成员汇报后的主理人定稿',
@@ -174,7 +174,8 @@ describe('team recipe lead orchestrator', () => {
       expect(mocks.sendMessage).toHaveBeenCalledWith(expect.any(String), undefined, expect.objectContaining({
         agentOverrideId: '牧之',
         turnSystemContext: ['角色上下文'],
-        allowedToolNames: ['Read', 'mail_draft'],
+        allowedToolNames: ['Read', 'mail_draft', 'spawn_agent'],
+        turnExtraToolNames: ['spawn_agent'],
       }));
     });
   });

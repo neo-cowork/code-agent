@@ -97,6 +97,7 @@ export enum HostReasonCode {
   ToolArgsInvalid = 'TOOL_ARGS_INVALID',
   ForeignDataDir = 'FOREIGN_DATA_DIR',
   SubagentStepDenied = 'SUBAGENT_STEP_DENIED',
+  PermissionSkippedAfterUserDenial = 'PERMISSION_SKIPPED_AFTER_USER_DENIAL',
 }
 
 export interface HostReasonPayload {
@@ -181,6 +182,8 @@ export interface PermissionRequest {
    * 而不依赖后台任务 store 此刻刷没刷到该任务（N-FIX-E2E-NIGHTLY-F06-20261129）。
    */
   backgroundLane?: true;
+  /** Requester stamped by the host for a background task lane. */
+  backgroundTask?: { id: string; title?: string };
   /** Host marker for an interactive approval independent of an assistant turn. */
   outsideAgentTurn?: true;
   forceConfirm?: boolean;
@@ -207,6 +210,7 @@ export interface PermissionRequest {
     /** Browser upload approval: host-built ".../<file name>" display string; never an absolute path. */
     file?: string;
     command?: string;
+    description?: string;
     url?: string;
     changes?: string;
     /** 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：宿主绑定的去向（群名）与本会发出的正文。 */
@@ -326,6 +330,12 @@ export interface PermissionRequest {
    * 不参与任何 allow/deny/ask 裁决。非 external 时属性缺省（≠ null）。
    */
   riskClass?: 'external';
+  /**
+   * N-PERM-NL-RULES-K2：这条审批来自「交回我亲手做」一句话规则（handback）。卡面换
+   * handback 文案与两键（我做完了 / 让 Neo 做这一次）；无人值守停车走同一 flag 进
+   * 收件箱行与通知文案。只改呈现与文案，不改变裁决优先级。
+   */
+  handback?: boolean;
   /** Decision trace: why this permission was requested (populated on deny/ask) */
   decisionTrace?: import('./decisionTrace').DecisionTrace;
   /**
@@ -350,7 +360,10 @@ export interface PermissionRequest {
 // - allow_run / allow_24h（N-PERM-GRANT-TIERS）：host 侧 toolGrantStore 的两档工具授权。
 //   allow_run 只对 (会话, 工具[, target]) 生效到本轮 run 结束；allow_24h 全局生效 24 小时。
 //   两者在放行语义上等价 allow（isApproveResponse），改过参数的应答仍只配一次性放行。
-export type PermissionResponse = 'allow' | 'allow_session' | 'allow_run' | 'allow_24h' | 'allow_standing' | 'deny';
+// - user_did_it（N-PERM-NL-RULES-K2）：handback 审批的「我做完了」裁决——用户按自己的
+//   一句话规则亲自完成了这一步；工具不执行，模型收到「用户会/已亲自做，不要重试，
+//   继续其他工作」的工具结果，run 不进失败态。
+export type PermissionResponse = 'allow' | 'allow_session' | 'allow_run' | 'allow_24h' | 'allow_standing' | 'deny' | 'user_did_it';
 
 /**
  * 放行语义判定（N-PERM-GRANT-TIERS 收口）：所有「允许」形态——含 allow_run/allow_24h
@@ -396,7 +409,7 @@ export type PermissionDeliveryOutcome =
  *
  * 2026-08-15 立此类型的原因：`toolExecutor` 的 ask-denied 分支把 reason 写死成 `'user'`，
  * 而 `/api/run`（桌面 renderer 每次发送都走这条）的审批处理器是 `createCLIPermissionHandler`，
- * `requiresHumanConfirmation` 恒 true ⇒ **一律自动拒绝，用户压根没看见过审批卡**。
+ * 需要真人确认时自动拒绝，用户没有看到审批卡。
  * 账本把机器拒的记成人拒的，事后审计分不出来（与 08-13「devModeAutoApprove 冒名 user」同族）。
  *
  * 判据来源必须是**处理器自己回报**，不许按调用方名字枚举——那种清单一加新入口就漏。
@@ -443,6 +456,12 @@ export interface PermissionAskResult {
   approvalSource?: PermissionApprovalSource;
   /** 仅 approved=false 时有意义；缺省按 `'user'` 解释。 */
   denialSource?: PermissionDenialSource;
+  /**
+   * N-PERM-NL-RULES-K2：handback 审批点了「我做完了」（user_did_it）。工具不执行；
+   * message 是回给模型的说明（用户亲自做、不要重试、继续别的活），消费端以成功形
+   * 落结果，不按失败记。
+   */
+  userDidIt?: boolean;
   /** 给模型看的真实原因文案；缺省由 `permissionDenialError` 按 denialSource 生成。 */
   message?: string;
   /**

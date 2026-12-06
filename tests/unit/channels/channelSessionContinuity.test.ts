@@ -5,11 +5,27 @@ import { ChannelAgentBridge } from '../../../src/host/channels/channelAgentBridg
 const sessionManager = vi.hoisted(() => ({
   createSession: vi.fn(),
   getSession: vi.fn(),
+  updateSession: vi.fn(),
 }));
 
 vi.mock('../../../src/host/services', () => ({
   getSessionManager: () => sessionManager,
 }));
+
+const taskManager = vi.hoisted(() => ({
+  getOrchestrator: vi.fn(),
+  setSessionContext: vi.fn(),
+  getOrCreateCurrentOrchestrator: vi.fn(),
+}));
+
+vi.mock('../../../src/host/task', () => ({
+  getTaskManager: () => taskManager,
+}));
+
+/** 编排器缺省在主目录跑（TaskManager 给的 getHomeDir），没记目录的渠道会话就该记下这个。 */
+function fakeOrchestrator(workingDirectory: string) {
+  return { getWorkingDirectory: () => workingDirectory, setWorkingDirectory: vi.fn() };
+}
 
 vi.mock('../../../src/host/channels/channelManager', () => ({
   getChannelManager: () => ({
@@ -119,5 +135,82 @@ describe('ChannelAgentBridge session continuity', () => {
 
     expect(restoredId).toBe(originalId);
     expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+// N-FIX-PARKED-APPROVAL-CHANNEL-WRITE-VOIDED-ON-RESTART-FU1 r2：真飞书会话 working_directory 一直为空，重启 hydrate 按
+// args_unavailable（session working directory unavailable）把忠实的停车写审批作废。桥在编排器就绪时记下它实际在用的
+// 目录（只补空）；不换成默认工作目录 ~/Neo——那会让 run 的 cwd 兜底成写边界，IM 写操作免批准直接执行（真跑实测）。
+describe('ChannelAgentBridge records the channel session working directory', () => {
+  type OrchestratorHarness = {
+    getSessionKey(accountId: string, message: ChannelMessage): string;
+    getOrCreateChannelOrchestrator(sessionKey: string, accountId: string, message: ChannelMessage): Promise<unknown>;
+  };
+  const harness = () => new ChannelAgentBridge({ configService, bindingStore: createBindingStore() } as never) as unknown as OrchestratorHarness;
+  const run = (bridge: OrchestratorHarness) => {
+    const message = createMessage('thread-1');
+    return bridge.getOrCreateChannelOrchestrator(bridge.getSessionKey('account-1', message), 'account-1', message);
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionManager.createSession.mockImplementation(async () => ({ id: 'session-channel' }));
+    sessionManager.updateSession.mockResolvedValue(undefined);
+    taskManager.getOrchestrator.mockReturnValue(undefined);
+  });
+
+  it('records the directory a new channel session actually runs in, without moving it', async () => {
+    sessionManager.getSession.mockResolvedValue({ id: 'session-channel', messages: [] });
+    const orchestrator = fakeOrchestrator('/home/someone');
+    taskManager.getOrCreateCurrentOrchestrator.mockReturnValue(orchestrator);
+
+    expect(await run(harness())).toBe(orchestrator);
+    expect(sessionManager.updateSession).toHaveBeenCalledTimes(1);
+    expect(sessionManager.updateSession).toHaveBeenCalledWith('session-channel', {
+      workingDirectory: '/home/someone',
+      updatedAt: expect.any(Number),
+    });
+    expect(orchestrator.setWorkingDirectory).not.toHaveBeenCalled();
+  });
+
+  it('does not re-set a recorded default directory (no LSP / skill watcher restart on the home folder)', async () => {
+    sessionManager.getSession.mockResolvedValue({ id: 'session-channel', messages: [], workingDirectory: '/home/someone' });
+    const orchestrator = fakeOrchestrator('/home/someone');
+    taskManager.getOrCreateCurrentOrchestrator.mockReturnValue(orchestrator);
+
+    await run(harness());
+    expect(orchestrator.setWorkingDirectory).not.toHaveBeenCalled();
+    expect(sessionManager.updateSession).not.toHaveBeenCalled();
+  });
+
+  it('still applies a folder the user chose for the channel session', async () => {
+    sessionManager.getSession.mockResolvedValue({ id: 'session-channel', messages: [], workingDirectory: '/projects/report' });
+    const orchestrator = fakeOrchestrator('/home/someone');
+    taskManager.getOrCreateCurrentOrchestrator.mockReturnValue(orchestrator);
+
+    await run(harness());
+    expect(orchestrator.setWorkingDirectory).toHaveBeenCalledWith('/projects/report');
+    expect(sessionManager.updateSession).not.toHaveBeenCalled();
+  });
+
+  it('records the directory of an orchestrator another entry already created', async () => {
+    sessionManager.getSession.mockResolvedValue({ id: 'session-channel', messages: [] });
+    const orchestrator = fakeOrchestrator('/home/someone');
+    taskManager.getOrchestrator.mockReturnValue(orchestrator);
+
+    expect(await run(harness())).toBe(orchestrator);
+    expect(sessionManager.updateSession).toHaveBeenCalledWith('session-channel', {
+      workingDirectory: '/home/someone',
+      updatedAt: expect.any(Number),
+    });
+  });
+
+  it('keeps handling the message when the directory cannot be recorded', async () => {
+    sessionManager.getSession.mockResolvedValue({ id: 'session-channel', messages: [] });
+    sessionManager.updateSession.mockRejectedValue(new Error('database is locked'));
+    const orchestrator = fakeOrchestrator('/home/someone');
+    taskManager.getOrCreateCurrentOrchestrator.mockReturnValue(orchestrator);
+
+    await expect(run(harness())).resolves.toBe(orchestrator);
   });
 });

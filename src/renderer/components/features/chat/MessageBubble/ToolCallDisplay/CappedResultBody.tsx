@@ -2,14 +2,17 @@ import React, { useState } from 'react';
 import type { Translations } from '../../../../../i18n';
 import { interpolatePlural } from '../../../../../i18n/interpolate';
 import { MessageContent } from '../MessageContent';
+import { renderSearchHighlightedText, useSearchToolReveal } from '../../searchToolReveal';
 
 export function CappedResultBody({
+  toolCallId,
   text,
   lineCap,
   className,
   copy,
   markdown,
 }: {
+  toolCallId: string;
   text: string;
   lineCap: number;
   className: string;
@@ -17,9 +20,11 @@ export function CappedResultBody({
   markdown?: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const searchReveal = useSearchToolReveal();
+  const isSearchRevealed = searchReveal?.toolCallId === toolCallId;
   const allLines = text.split('\n');
   const overflow = allLines.length - lineCap;
-  const display = overflow > 0 && !showAll ? allLines.slice(0, lineCap).join('\n') : text;
+  const display = overflow > 0 && !showAll && !isSearchRevealed ? allLines.slice(0, lineCap).join('\n') : text;
 
   return (
     <>
@@ -30,9 +35,9 @@ export function CappedResultBody({
           </div>
         </div>
       ) : (
-        <pre className={className}>{display}</pre>
+        <pre className={className}>{isSearchRevealed && searchReveal.text ? renderSearchHighlightedText(display, searchReveal.text) : display}</pre>
       )}
-      {overflow > 0 && (
+      {overflow > 0 && !isSearchRevealed && (
         <button
           type="button"
           onClick={() => setShowAll((v) => !v)}

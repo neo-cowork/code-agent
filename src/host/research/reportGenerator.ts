@@ -74,6 +74,120 @@ const REPORT_STYLE_PROMPTS: Record<ReportStyle, string> = {
 };
 
 // ----------------------------------------------------------------------------
+// Citation Reconcile
+// ----------------------------------------------------------------------------
+
+/** 报告可引用的来源表：第 N 项（从 1 起）就是正文里的 [srcN]。提示词与收尾校验用同一张表。 */
+type ReportSourceTable = ResearchReport['sources'];
+
+/** 零来源报告的开头说明（与本文件其余报告文案同为中文）。 */
+const NO_CITABLE_SOURCES_NOTICE = '本次调研没有收集到可引用的来源，以下内容未经来源核实。';
+
+/**
+ * 正文引用标记：[src1]、[src:1]、[src: 1]、[src:1, src:3]、[src:1,3]，全角括号/冒号/逗号同样识别。
+ * 前导空白一并捕获：整个标记被去掉时连同前面的空格一起去掉，不留「6000 次 。」这类空隙。
+ */
+const CITATION_MARKER_RE = /([ \t]*)[[【]\s*src\s*[:：]?\s*(\d+(?:\s*[,，、;；]\s*(?:src\s*[:：]?\s*)?\d+)*)\s*[\]】]/gi;
+
+/** 上式解析不了的 [src…] 残留（[src:1-3]、照抄模板的 [src:N] 等）：对不上任何来源，整个去掉。 */
+const UNPARSEABLE_MARKER_RE = /([ \t]*)[[【]\s*src\s*[:：]?\s*(?:\d|n\b)[^\]】\n]{0,40}[\]】]/gi;
+
+/** URL 后面紧跟这些字符说明它只是更长 URL 的前缀，不算提到了这个来源。 */
+const URL_CONTINUATION_RE = /[\w\-.~:/?#@!$&*+,;=%]/;
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** 来源列表一行的标签：只有 URL 或只有域名（压缩器条目没有页面标题）时直接写 URL，不重复域名。 */
+function sourceListLabel(source: ReportSourceTable[number]): string {
+  const title = oneLine(source.title);
+  let hostname = '';
+  try {
+    hostname = new URL(source.url).hostname;
+  } catch {
+    // 非法 URL 只按原文比较
+  }
+  if (!title || title === source.url || title === hostname) return source.url;
+  return `${title.replace(/[[\]]/g, char => `\\${char}`)} — ${source.url}`;
+}
+
+function mentionsUrl(content: string, url: string): boolean {
+  for (let at = content.indexOf(url); at >= 0; at = content.indexOf(url, at + 1)) {
+    const next = content.charAt(at + url.length);
+    if (!next || !URL_CONTINUATION_RE.test(next)) return true;
+  }
+  return false;
+}
+
+function markerNumbers(numbers: string): number[] {
+  return [...new Set((numbers.match(/\d+/g) ?? []).map(Number))];
+}
+
+/**
+ * 报告收尾：正文里每个引用标记都要落到来源表的一项上。
+ * - 表内编号 → 可点的 [[k]](url) 链接（显示为 [k]）；表外编号与解析不了的 [src…] 一律去掉
+ * - 实际引用到的表项按正文首次出现的先后连续编号 1..k（再补正文里直接写出 URL 的表项），
+ *   正文链接与末尾来源列表同编号；report.sources 与列表同序（模型一处没引但表非空时给全表）
+ * - 表为空 → 开头加一句「没有收集到可引用的来源」，report.sources = []
+ */
+function reconcileCitations(report: ResearchReport, sources: ReportSourceTable): ResearchReport {
+  const inTable = (n: number) => n >= 1 && n <= sources.length;
+
+  const cited: number[] = [];
+  for (const match of report.content.matchAll(CITATION_MARKER_RE)) {
+    for (const n of markerNumbers(match[2])) {
+      if (inTable(n) && !cited.includes(n)) cited.push(n);
+    }
+  }
+  sources.forEach((source, index) => {
+    if (!cited.includes(index + 1) && mentionsUrl(report.content, source.url)) cited.push(index + 1);
+  });
+  // 列表第 i 项显示为 [i + 1]：连续编号不留空号（open_deep_research：Number sources sequentially without gaps）
+  const listed = cited.length > 0 ? cited : sources.map((_source, index) => index + 1);
+
+  const removedByReason = { no_sources_collected: 0, not_in_source_table: 0, unparseable: 0 };
+  const missingReason = sources.length === 0 ? 'no_sources_collected' : 'not_in_source_table';
+  let resolvedMarkers = 0;
+
+  let content = report.content.replace(CITATION_MARKER_RE, (_marker, lead: string, numbers: string) => {
+    const all = markerNumbers(numbers);
+    const kept = all.filter(inTable);
+    removedByReason[missingReason] += all.length - kept.length;
+    resolvedMarkers += kept.length;
+    return kept.length > 0
+      ? lead + kept.map(n => `[[${listed.indexOf(n) + 1}]](${sources[n - 1].url})`).join('')
+      : '';
+  });
+  content = content.replace(UNPARSEABLE_MARKER_RE, () => {
+    removedByReason.unparseable += 1;
+    return '';
+  });
+
+  if (sources.length === 0) {
+    content = `${NO_CITABLE_SOURCES_NOTICE}\n\n${content.trimStart()}`;
+  } else {
+    const lines = listed.map((n, index) => `- [${index + 1}] ${sourceListLabel(sources[n - 1])}`);
+    content = `${content.trimEnd()}\n\n## Sources\n\n${lines.join('\n')}`;
+  }
+
+  logger.info('Report citations reconciled:', {
+    sourceTableSize: sources.length,
+    resolvedMarkers,
+    removedMarkers: removedByReason.no_sources_collected + removedByReason.not_in_source_table + removedByReason.unparseable,
+    removedByReason,
+    listedSources: sources.length === 0 ? 0 : listed.length,
+    listedAllBecauseNoneCited: sources.length > 0 && cited.length === 0,
+  });
+
+  return {
+    ...report,
+    content,
+    sources: sources.length === 0 ? [] : listed.map(n => sources[n - 1]),
+  };
+}
+
+// ----------------------------------------------------------------------------
 // Report Generator
 // ----------------------------------------------------------------------------
 
@@ -82,7 +196,7 @@ const REPORT_STYLE_PROMPTS: Record<ReportStyle, string> = {
  *
  * 负责根据研究计划执行结果生成最终报告：
  * - 支持 6 种报告风格
- * - 自动提取参考来源
+ * - 来源表同时驱动提示词与收尾引用校验
  * - Markdown 格式输出
  */
 export class ReportGenerator {
@@ -97,19 +211,31 @@ export class ReportGenerator {
    *
    * @param plan - 执行完成的研究计划
    * @param style - 报告风格
-   * @returns 生成的研究报告
+   * @param sources - 有序来源表：第 N 项对应正文 [srcN]；空表 = 本次没有可引用的来源
+   * @returns 生成的研究报告（引用已按来源表核对过）
    */
   async generate(
     plan: ResearchPlan,
     style: ReportStyle = 'default',
-    config: DeepResearchConfig = {}
+    config: DeepResearchConfig = {},
+    sources: ReportSourceTable = []
   ): Promise<ResearchReport> {
     logger.info('Generating report:', {
       topic: plan.clarifiedTopic,
       style,
       completedSteps: plan.steps.filter(s => s.status === 'completed').length,
+      sourceTableSize: sources.length,
     });
 
+    return reconcileCitations(await this.draftReport(plan, style, config, sources), sources);
+  }
+
+  private async draftReport(
+    plan: ResearchPlan,
+    style: ReportStyle,
+    config: DeepResearchConfig,
+    sources: ReportSourceTable
+  ): Promise<ResearchReport> {
     // 收集所有步骤结果
     const stepResults = plan.steps
       .filter(s => s.status === 'completed' && s.result)
@@ -122,7 +248,7 @@ export class ReportGenerator {
     }
 
     // 生成报告
-    const reportPrompt = this.buildReportPrompt(plan, stepResults, style);
+    const reportPrompt = this.buildReportPrompt(plan, stepResults, style, sources);
 
     try {
       const sessionDefault = resolveSessionDefaultModelConfig();
@@ -168,13 +294,12 @@ export class ReportGenerator {
         logger.info(`Report continuation completed after ${continuationAttempts} attempt(s), total length: ${reportContent.length}`);
       }
 
-      // 解析报告
+      // 解析报告（来源由收尾 reconcileCitations 按来源表给出）
       const report = this.parseReport(reportContent, plan, style);
 
       logger.info('Report generated:', {
         title: report.title,
         contentLength: report.content.length,
-        sourcesCount: report.sources.length,
       });
 
       return report;
@@ -190,8 +315,24 @@ export class ReportGenerator {
   private buildReportPrompt(
     plan: ResearchPlan,
     stepResults: string,
-    style: ReportStyle
+    style: ReportStyle,
+    sources: ReportSourceTable
   ): string {
+    const hasSources = sources.length > 0;
+    const citationRules = hasSources
+      ? `## 可引用来源
+下表是本次调研实际收集到的全部来源，编号即引用编号：
+${sources.map((source, index) => `[src${index + 1}] ${oneLine(source.title)} — ${source.url}`).join('\n')}
+
+## 引用规则（必须严格遵守）
+- 只能引用上表中的来源：在有来源支撑的事实性陈述后写对应编号，例如："MCP 的月下载量超过 97M [src1]"
+- 同一处有多个来源支撑时，依次写出各自的编号
+- 不要写上表中没有的编号；没有来源支撑的内容不要标注
+- 绝对不要在正文中嵌入完整 URL`
+      : `## 引用规则（必须严格遵守）
+- 本次调研没有收集到任何可引用的来源
+- 正文中不要写任何引用标记（如 [src1]、[src:1]），也不要编造来源、链接或参考文献`;
+
     return `请基于以下研究内容，生成一份完整的研究报告。
 
 ## 研究主题
@@ -206,20 +347,16 @@ ${stepResults}
 ## 写作风格要求
 ${REPORT_STYLE_PROMPTS[style]}
 
-## 引用规则（必须严格遵守）
-- 在正文中使用 [src:N] 格式标注来源（N 是来源编号），例如："MCP 的月下载量超过 97M [src:3]"
-- 绝对不要在正文中嵌入完整 URL
-- 在每个事实性陈述后标注对应的 [src:N]
-- 来源编号对应研究步骤中收集的 URL 顺序
+${citationRules}
 
 ## 输出格式要求
 
 请输出 Markdown 格式的报告，包含以下部分：
 1. **标题**（使用 # 一级标题）
 2. **摘要**（100-200 字，概述主要发现）
-3. **正文**（根据风格要求组织，使用小标题分节，使用 [src:N] 标注来源）
+3. **正文**（根据风格要求组织，使用小标题分节${hasSources ? '，按引用规则标注来源' : ''}）
 4. **结论**（总结关键发现和建议）
-5. 不要在报告末尾添加参考来源列表，来源列表会由系统自动生成
+5. ${hasSources ? '不要在报告末尾添加参考来源列表，来源列表会由系统自动生成' : '不要添加参考来源列表'}
 
 请直接输出报告内容，不要添加额外的说明文字：`;
   }
@@ -240,23 +377,12 @@ ${REPORT_STYLE_PROMPTS[style]}
     const summaryMatch = content.match(/##\s*摘要\s*\n([\s\S]*?)(?=\n##|$)/i);
     const summary = summaryMatch?.[1]?.trim() ?? this.extractFirstParagraph(content);
 
-    // 提取来源
-    const sources = this.extractSources(content);
-
-    // 从研究步骤结果中也提取来源
-    const stepSources = plan.steps
-      .filter(s => s.result)
-      .flatMap(s => this.extractSources(s.result ?? ''));
-
-    // 合并去重
-    const allSources = this.deduplicateSources([...sources, ...stepSources]);
-
     return {
       title,
       style,
       summary,
       content,
-      sources: allSources,
+      sources: [],
       generatedAt: Date.now(),
     };
   }
@@ -280,68 +406,6 @@ ${REPORT_STYLE_PROMPTS[style]}
     }
 
     return paragraph.trim().slice(0, 200);
-  }
-
-  /**
-   * 从内容中提取来源链接
-   */
-  private extractSources(
-    content: string
-  ): Array<{ title: string; url: string; snippet?: string }> {
-    const sources: Array<{ title: string; url: string; snippet?: string }> = [];
-
-    // 匹配 Markdown 链接格式 [title](url)
-    const markdownLinkPattern = /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g;
-    let match;
-    while ((match = markdownLinkPattern.exec(content)) !== null) {
-      sources.push({
-        title: match[1],
-        url: match[2],
-      });
-    }
-
-    // 匹配纯 URL
-    const urlPattern = /(?<!\()(https?:\/\/[^\s)\]>"']+)/g;
-    while ((match = urlPattern.exec(content)) !== null) {
-      const url = match[1];
-      // 检查是否已在 sources 中
-      if (!sources.some(s => s.url === url)) {
-        sources.push({
-          title: this.extractDomainFromUrl(url),
-          url,
-        });
-      }
-    }
-
-    return sources;
-  }
-
-  /**
-   * 从 URL 提取域名作为标题
-   */
-  private extractDomainFromUrl(url: string): string {
-    try {
-      const parsed = new URL(url);
-      return parsed.hostname.replace('www.', '');
-    } catch {
-      return url;
-    }
-  }
-
-  /**
-   * 去重来源
-   */
-  private deduplicateSources(
-    sources: Array<{ title: string; url: string; snippet?: string }>
-  ): Array<{ title: string; url: string; snippet?: string }> {
-    const seen = new Set<string>();
-    return sources.filter(source => {
-      if (seen.has(source.url)) {
-        return false;
-      }
-      seen.add(source.url);
-      return true;
-    });
   }
 
   /**

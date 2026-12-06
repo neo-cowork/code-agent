@@ -157,7 +157,7 @@ const messageSchema = typed<Message>(z.object({
   modelDecision: unknownRecordSchema.optional(),
   artifacts: z.array(z.object({
     id: z.string(),
-    type: z.enum(['chart', 'spreadsheet', 'document', 'generative_ui', 'neo_ui', 'mermaid', 'question_form']),
+    type: z.enum(['chart', 'spreadsheet', 'document', 'generative_ui', 'neo_ui', 'mermaid']),
     title: z.string().optional(),
     content: z.string(),
     version: z.number(),
@@ -173,6 +173,8 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   agentId: z.string().optional(),
   runId: z.string().optional(),
   parentToolUseId: z.string().optional(),
+  backgroundLane: z.literal(true).optional(),
+  backgroundTask: z.object({ id: z.string(), title: z.string().optional() }).optional(),
   outsideAgentTurn: z.literal(true).optional(),
   forceConfirm: z.boolean().optional(),
   type: z.enum(['file_read', 'file_write', 'file_edit', 'file_delete', 'command', 'dangerous_command', 'network', 'mcp', 'directory_access']),
@@ -236,6 +238,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   resolvedBy: z.enum(['companion']).optional(),
   dangerLevel: z.enum(['normal', 'warning', 'danger']).optional(),
   riskClass: z.literal('external').optional(),
+  handback: z.boolean().optional(),
   decisionTrace: unknownRecordSchema.optional(),
 }));
 

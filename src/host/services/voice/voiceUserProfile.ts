@@ -7,7 +7,7 @@ import { getConfigService } from '../core/configService';
 import { createLogger } from '../infra/logger';
 
 const logger = createLogger('VoiceUserProfile');
-const HEADER = '[Context — User profile]';
+const { HEADER, PROJECTS_LABEL, PROJECTS_SEPARATOR } = VOICE_USER_PROFILE;
 
 // LightMemoryFile has no tags/category field. Type/status/scope are authoritative.
 // Legacy writers also labelled operating instructions and persona notes as `user`.
@@ -49,7 +49,7 @@ export function buildUserProfileBlock(files: LightMemoryFile[]): string {
     .map((file) => file.name.replace(/\s+/gu, ' ').trim())
     .filter((title) => title && title.length <= VOICE_USER_PROFILE.MAX_PROJECT_TITLE_CHARS && allowedText(title)))]
     .slice(0, VOICE_USER_PROFILE.MAX_PROJECTS);
-  const projectLines = projects.length ? [`最近在做：${projects.join('、')}`] : [];
+  const projectLines = projects.length ? [`${PROJECTS_LABEL}${projects.join(PROJECTS_SEPARATOR)}`] : [];
   const lines: string[] = [];
   for (const file of candidates) {
     if (file.type !== 'user' || (file.scope !== undefined && file.scope !== 'global') || excludesOperations(file)) continue;

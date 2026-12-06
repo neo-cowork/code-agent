@@ -44,6 +44,7 @@ interface InteractiveRunCommandResult {
  */
 const HUMAN_DENIAL_HOST_REASONS: ReadonlySet<HostReasonCode> = new Set([
   HostReasonCode.PermissionDeniedByUser,
+  HostReasonCode.PermissionSkippedAfterUserDenial,
   HostReasonCode.PermissionDeniedTimeout,
   HostReasonCode.PermissionDeniedNoApprovalUi,
   HostReasonCode.PermissionDeniedCancelled,

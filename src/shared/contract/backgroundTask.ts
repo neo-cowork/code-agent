@@ -161,6 +161,8 @@ export interface TaskLogReadResult {
   size: number;
 }
 
+export type DeletePrivacyFolder = 'Desktop' | 'Documents' | 'Downloads';
+
 export interface Task {
   id: string;
   kind?: string;
@@ -182,6 +184,7 @@ export interface Task {
   progress?: TaskProgress;
   failure?: TaskFailure;
   leftoverPaths?: string[];
+  deletePrivacyFolder?: DeletePrivacyFolder;
   metadata?: TaskMetadata;
   events: TaskEvent[];
   outputRefs: TaskOutputRef[];
@@ -208,6 +211,7 @@ export interface UpsertTaskInput {
   progress?: TaskProgress;
   failure?: TaskFailure;
   leftoverPaths?: string[];
+  deletePrivacyFolder?: DeletePrivacyFolder;
   metadata?: TaskMetadata;
 }
 

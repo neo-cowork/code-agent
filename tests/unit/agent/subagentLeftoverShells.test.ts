@@ -263,7 +263,7 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe.sequential('subagent leftover background shells', () => {
+describe('subagent leftover background shells', { concurrent: false }, () => {
   it('completed terminal reports its real Bash child by human title, excludes main/user tasks, and persists the owner', async () => {
     await setLocale('en');
     const main = backgroundTasks.startBackgroundTask('sleep 7330', cwd, 60_000, {

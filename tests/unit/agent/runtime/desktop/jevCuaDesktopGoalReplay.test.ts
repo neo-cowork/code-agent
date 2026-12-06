@@ -1,0 +1,435 @@
+import { randomUUID } from 'node:crypto';
+import { parseEnv } from 'node:util';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, afterEach, expect, it, vi } from 'vitest';
+import type { ComputerUseElementViewV1, ComputerUseRootRefV1 } from '../../../../../src/shared/contract/desktop';
+import type { JevSystemOneCall } from '../../../../../src/shared/constants/jevQuestions';
+import { resolveCuaJevStep } from '../../../../../src/host/agent/runtime/desktop/jevCuaStep';
+import { CuaStateAdapter, type CuaDriverCallResult, type CuaDriverPort } from '../../../../../src/host/mcp/cuaStateAdapter';
+import { getQuickModelRuntimeInfo } from '../../../../../src/host/model/quickModel';
+import { resolveJevRoute } from '../../../../../src/host/model/providers/typesafeProvider';
+import { CuaStatefulComputerUseHandler } from '../../../../../src/host/plugins/builtin/computerUse/cuaStatefulComputerUse';
+import type { CanUseToolFn, ToolContext } from '../../../../../src/host/protocol/tools';
+import { RunRegistry } from '../../../../../src/host/runtime/runRegistry';
+import { getConfigService } from '../../../../../src/host/services/core/configService';
+import { getDatabase } from '../../../../../src/host/services/core/databaseService';
+import { SurfaceExecutionRuntime } from '../../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
+import { verifyLiveNotes } from '../../../../fixtures/cua-desktop/verify-live-notes.mjs';
+
+type FixtureName = 'B7' | 'B9' | 'AR1' | 'AR2' | 'AR3';
+interface RecordedFixture {
+  task: string;
+  userRequest?: string;
+  root: ComputerUseRootRefV1;
+  width: number;
+  height: number;
+  elements: ComputerUseElementViewV1[];
+}
+
+vi.hoisted(() => {
+  // Source-mode headless host with the native SQLite module enabled.
+  process.env.CODE_AGENT_WEB_MODE = '1';
+});
+
+const databaseRoot = mkdtempSync(join(tmpdir(), 'cua-desktop-replay-'));
+vi.mock('../../../../../src/host/services/core/databaseService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../../src/host/services/core/databaseService')>();
+  let database: InstanceType<typeof actual.DatabaseService> | undefined;
+  return { ...actual, getDatabase: () => database ??= new actual.DatabaseService(databaseRoot) };
+});
+afterAll(() => {
+  getDatabase().close();
+  rmSync(databaseRoot, { recursive: true, force: true });
+});
+
+const useModels = process.env.CUA_DESKTOP_REAL_MODELS === '1';
+const fixtureFolder = new URL('../../../../fixtures/cua-desktop/', import.meta.url);
+const fixture = (id: FixtureName): RecordedFixture =>
+  JSON.parse(readFileSync(new URL(id + '.json', fixtureFolder), 'utf8'));
+const runVision = process.platform === 'darwin' && (useModels || existsSync('scripts/vision-ocr'));
+const ar1RecordedImage = readFileSync(new URL('AR1.driver-after.png', fixtureFolder)).toString('base64');
+const initialNotes = 'Design sync\nReview the draft.\nConfirm next milestone.';
+const fullOracle = 'Design sync\nReview the draft.\nConfirm next milestone.\nFollow up with the design team on Friday';
+const keys = { AR1: '1', AR2: '2', AR3: 'Add' } as const;
+const priorReadout = { AR1: '0', AR2: '1', AR3: '12' } as const;
+
+type Fault = 'missing' | 'keypad' | 'stale' | 'no_new_image' | 'contradictory' | 'ocr'
+  | 'concurrent' | 'ambiguous' | 'lost_successor' | 'second_area' | 'ignored' | 'wrong_body';
+
+class RecordedDesktop implements CuaDriverPort {
+  readonly recorded: RecordedFixture;
+  readonly actions: Array<Record<string, unknown>> = [];
+  readonly approvals: Array<Record<string, unknown>> = [];
+  body: string | null;
+  readout: string | null;
+  snapshot = 0;
+  private lostSnapshot: number | undefined;
+  readonly selection: [number, number] = [0, 6];
+  readonly diskBody: string | null;
+
+  constructor(readonly id: FixtureName, readonly fault?: Fault) {
+    this.recorded = fixture(id);
+    this.body = this.recorded.elements.find(({ role }) => role === 'AXTextArea')?.value ?? null;
+    this.diskBody = this.body;
+    this.readout = id in priorReadout ? priorReadout[id as keyof typeof priorReadout] : null;
+  }
+
+  getGeneration() {
+    return 'driver:recorded-replay';
+  }
+
+  async call(operation: string, args: Record<string, unknown>): Promise<CuaDriverCallResult> {
+    const { root, elements, width, height } = this.recorded;
+    if (operation === 'list_windows') {
+      return {
+        success: true,
+        structured: { windows: [{
+          pid: root.pid, window_id: root.windowId, app_name: root.appName, title: root.title,
+          bounds: root.bounds, is_on_screen: true, on_current_space: true,
+        }] },
+      };
+    }
+    if (operation === 'start_session' || operation === 'end_session') return { success: true };
+    expect(args).toMatchObject({ pid: root.pid, window_id: root.windowId });
+
+    if (operation === 'get_window_state') {
+      this.snapshot += 1;
+      if (this.fault === 'concurrent' && this.snapshot === 2 && this.body !== null) this.body += '\nHuman edit';
+      if (this.snapshot === this.lostSnapshot) return { success: false, error: 'No current window' };
+      const current = elements.map((element) => element.role === 'AXTextArea'
+        ? { ...element, value: this.body, label: this.body }
+        : element);
+      if (this.fault === 'second_area') current.push({ ref: 'e1000', role: 'AXTextArea', value: 'Other document' });
+
+      const afterClick = this.actions.length > 0;
+      const photo = this.fault === 'stale' || (!afterClick && this.fault === 'no_new_image')
+        || (afterClick && this.fault === 'ocr');
+      const omitAxReadout = afterClick && ['missing', 'stale', 'no_new_image', 'ocr', 'keypad'].includes(this.fault ?? '');
+      if (this.readout !== null && !omitAxReadout) {
+        const frame = elements[0]!.frame!;
+        current.push({
+          ref: 'e1001', role: 'AXStaticText', label: 'Display',
+          value: afterClick && this.fault === 'contradictory' ? '9' : this.readout,
+          frame: { x: frame.x + 150, y: frame.y + 95, width: 65, height: 28 }, parentRef: 'e1',
+        });
+      }
+      if (afterClick && this.fault === 'keypad') {
+        const key = current.find(({ label }) => label === '1')!;
+        key.value = '1';
+        current.push({ ref: 'e1002', role: 'AXMenuItem', label: '1', value: '1' });
+      }
+      return {
+        success: true,
+        structured: {
+          snapshot_id: `native-observe-${this.snapshot}`, screenshot_width: width, screenshot_height: height,
+          elements: current.map(({ ref, parentRef, ...element }) => ({
+            ...element, element_index: Number(ref.slice(1)),
+            element_token: `snapshot-${this.snapshot}:${ref}`,
+            ...(parentRef ? { parent_index: Number(parentRef.slice(1)) } : {}),
+          })),
+        },
+        ...(photo && args.include_screenshot ? { screenshot: { data: ar1RecordedImage, mimeType: 'image/png' } } : {}),
+      };
+    }
+
+    const ref = String(args.element_token).split(':')[1];
+    const element = elements.find((candidate) => candidate.ref === ref);
+    expect(args.element_token).toBe(`snapshot-${this.snapshot}:${ref}`);
+    this.actions.push({ operation, ...args });
+    if (element?.role === 'AXTextArea' && this.body !== null && this.fault !== 'ignored') {
+      if (operation === 'set_value') this.body = String(args.value);
+      if (operation === 'type_text') {
+        const [start, end] = this.selection;
+        this.body = this.body.slice(0, start) + args.text + this.body.slice(end);
+      }
+      if (this.fault === 'wrong_body') this.body += '\nUnexpected extra line';
+    }
+    if (operation === 'click' && element?.role === 'AXButton' && this.readout !== null) {
+      if (/^\d$/.test(element.label ?? '')) this.readout = (this.readout === '0' ? '' : this.readout) + element.label;
+      if (element.label === 'Add') this.readout += '+';
+    }
+    if (this.fault === 'lost_successor') this.lostSnapshot = this.snapshot + 1;
+    if (this.fault === 'ambiguous') return { success: false, deliveryUnknown: true };
+    return { success: true };
+  }
+}
+
+function scriptedChoice(driver: RecordedDesktop, choice?: string): JevSystemOneCall {
+  return async (state) => {
+    if (driver.body !== null) expect(JSON.stringify(state)).not.toContain('Confirm next milestone.');
+    const key = driver.id in keys ? keys[driver.id as keyof typeof keys] : undefined;
+    const target = driver.recorded.elements.find((element) => key ? element.label === key : element.role === 'AXTextArea');
+    return {
+      mutation: { choice: choice ?? (key ? 'click' : 'type_text'), confidence: 0.95 },
+      target: { choice: choice === 'stop' ? 'no_target' : target!.ref, confidence: 0.95 },
+      done: { noul: 0.99 },
+      risk: { noul: 0.1 },
+    };
+  };
+}
+
+async function runFixture(
+  id: FixtureName,
+  options: { fault?: Fault; source?: boolean; choice?: string; deny?: boolean; repeat?: boolean | string; mockJudge?: boolean; task?: string; body?: string; inferTargetFirst?: boolean } = {},
+) {
+  const driver = new RecordedDesktop(id, options.fault);
+  if (options.body !== undefined) driver.body = options.body;
+  const sessionId = randomUUID();
+  const runId = randomUUID();
+  const workspace = process.cwd();
+  const registry = new RunRegistry();
+  registry.start({ runId, sessionId, workspace });
+  const runtime = new SurfaceExecutionRuntime({ runRegistry: registry });
+  const db = getDatabase();
+  db.createSessionWithId(sessionId, {
+    title: 'Fixture replay', userId: null, modelConfig: { provider: 'xiaomi', model: 'fixture' },
+    createdAt: Date.now(), updatedAt: Date.now(),
+  });
+  const sourceMessageId = options.source ? randomUUID() : undefined;
+  if (sourceMessageId) {
+    db.addMessage(sessionId, { id: sourceMessageId, role: 'user', content: driver.recorded.userRequest!, timestamp: Date.now() });
+  }
+  const context: ToolContext = {
+    runId, sessionId, workspace, workingDir: workspace, sourceMessageId,
+    agentId: 'desktop-replay', turnId: randomUUID(), abortSignal: new AbortController().signal,
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    emit() {},
+  };
+  const adapter = new CuaStateAdapter(driver);
+  const handler = useModels && !options.mockJudge
+    ? new CuaStatefulComputerUseHandler(adapter, runtime)
+    : new CuaStatefulComputerUseHandler(adapter, runtime, (dispatch) => resolveCuaJevStep(dispatch, {
+        systemOne: scriptedChoice(driver, options.choice),
+        recordCost() {},
+      }));
+  const invoke = async (task = options.task ?? driver.recorded.task, inferTarget = false) => {
+    const approve: CanUseToolFn = async (_tool, args) => {
+      driver.approvals.push(args);
+      return options.deny ? { allow: false, reason: 'Fixture denial' } : { allow: true };
+    };
+    const root = driver.recorded.root;
+    return handler.execute({
+      operation: 'execute_goal', task,
+      ...(inferTarget ? {} : { target: { pid: root.pid, windowId: root.windowId } }),
+    }, { ...context, currentToolCallId: randomUUID() }, approve);
+  };
+  const result = await invoke(undefined, options.inferTargetFirst);
+  const raw = result.ok ? result.output : result.error;
+  const payload = JSON.parse(raw).result;
+  if (useModels) {
+    const { status, steps, reason, verified_outcome, done_signals, observe } = payload;
+    process.stdout.write(JSON.stringify({
+      fixture: id, fault: options.fault ?? null, fromSourceMessage: !!sourceMessageId,
+      judge: options.mockJudge ? 'scripted' : 'systemOne',
+      ...(options.inferTargetFirst ? { target: 'inferred' } : {}),
+      task: options.task ?? driver.recorded.task,
+      approvals: driver.approvals.map(({ stateId, mutation }) => ({ stateId, mutation })),
+      actions: driver.actions, before: driver.diskBody, after: driver.body, displayed: driver.readout,
+      result: { status, steps, reason: reason ?? null, verified_outcome, done_signals,
+        observe: { stateId: observe?.stateId, screenshotId: observe?.screenshotId } },
+    }) + '\n');
+  }
+  const repeatTask = typeof options.repeat === 'string' ? options.repeat : undefined;
+  const repeated = options.repeat ? await invoke(repeatTask) : undefined;
+  if (useModels && repeatTask && repeated) {
+    process.stdout.write(JSON.stringify({
+      fixture: id, fault: options.fault ?? null, retryTask: repeatTask,
+      totalWrites: driver.actions.length, totalApprovals: driver.approvals.length, after: driver.body,
+      retryResult: repeated.meta?.cuaJevStepV1,
+    }) + '\n');
+  }
+  return { driver, payload, raw, repeated, image: result.meta?.imageBase64 };
+}
+
+beforeAll(async () => {
+  await getDatabase().initialize();
+  if (useModels) {
+    process.env.TYPESAFE_API_KEY = readFileSync(join(homedir(), '.config/typesafe/api_key'), 'utf8').trim();
+    const route = resolveJevRoute();
+    expect(route).toMatchObject({ kind: 'official', model: 'jev-1.13.0' });
+    process.stdout.write(JSON.stringify({ judge: route?.model, endpoint: route?.endpoint }) + '\n');
+  }
+});
+
+beforeEach(() => vi.stubEnv('CODE_AGENT_CUA_JEV_STEP', '1'));
+afterEach(() => vi.unstubAllEnvs());
+
+it.each(['B7', 'B9'] as const)('appends %s at EOF once through execute_goal with a misplaced selection', async (id) => {
+  const { driver, payload, raw, repeated } = await runFixture(id, { source: id === 'B9', repeat: true });
+  expect(driver.diskBody).toBe(initialNotes);
+  expect(driver.body).toBe(fullOracle);
+  expect(verifyLiveNotes({ elements: [{ role: 'AXTextArea', value: driver.body }] }, fullOracle)).toBe(true);
+  expect(driver.actions).toEqual([{
+    operation: 'set_value', pid: 89949, window_id: 4673,
+    element_token: 'snapshot-2:e2', value: fullOracle,
+  }]);
+  expect(driver.approvals).toHaveLength(1);
+  expect(driver.approvals[0]).toMatchObject({
+    stateId: expect.any(String),
+    mutation: { kind: 'set_value', elementRef: 'e2', deliveryMode: 'background' },
+  });
+  expect(payload).toMatchObject({ status: 'done_verified', steps: 1, verified_outcome: 'document_append' });
+  expect(repeated?.meta?.cuaJevStepV1).toMatchObject({ status: 'fallback', steps: 0 });
+  expect(raw).not.toContain('Confirm next milestone.');
+  expect(JSON.stringify(driver.approvals)).not.toContain('Confirm next milestone.');
+}, 120_000);
+
+it('hands back the exact old B9 goal without a literal or a mutation', async () => {
+  const { driver, payload } = await runFixture('B9');
+  expect(driver.actions).toEqual([]);
+  expect(payload).toMatchObject({ status: 'fallback', reason: 'append_literal_missing', steps: 0,
+    observe: { stateId: expect.any(String) } });
+});
+
+it.each(['ambiguous', 'concurrent', 'lost_successor', 'second_area', 'ignored', 'wrong_body'] as const)(
+  'hands back %s append without another write', async (fault) => {
+    const { driver, payload, repeated } = await runFixture('B7', { fault, repeat: true, mockJudge: true });
+    expect(payload.status).toBe('fallback');
+    expect(driver.actions).toHaveLength(fault === 'concurrent' || fault === 'second_area' ? 0 : 1);
+    expect(repeated?.meta?.cuaJevStepV1).toMatchObject({ status: 'fallback', steps: 0 });
+    expect(payload.observe).toHaveProperty('stateId');
+    if (fault === 'concurrent') expect(driver.body).toBe(initialNotes + '\nHuman edit');
+  },
+);
+
+it.each([
+  ['ambiguous', 'delivery_unverified'],
+  ['lost_successor', 'outcome_unverified'],
+] as const)('blocks a paraphrased append retry after %s in the same window and run', async (fault, reason) => {
+  const { driver, payload, repeated } = await runFixture('B7', {
+    fault,
+    repeat: 'In TextEdit notes.txt, append the line "Follow up with the design team on Friday" at the end of the document.',
+  });
+  expect(payload).toMatchObject({ status: 'fallback', reason });
+  expect(driver.actions).toHaveLength(1);
+  expect(driver.body).toBe(fullOracle);
+  expect(driver.approvals).toHaveLength(1);
+  expect(driver.approvals[0]).toMatchObject({
+    mutation: { kind: 'set_value', elementRef: 'e2', deliveryMode: 'background' },
+  });
+  expect(repeated?.meta?.cuaJevStepV1).toMatchObject({ status: 'fallback', reason: 'sticky', steps: 0 });
+  expect(repeated?.meta?.computerUseStateV1).toHaveProperty('stateId');
+}, 120_000);
+
+it('allows a different append in the same window and run with its own approval', async () => {
+  const { driver, payload, repeated } = await runFixture('B7', {
+    repeat: 'In TextEdit notes.txt, append the line "Send the agenda" at the end of the document.',
+    mockJudge: true,
+  });
+  expect(payload.status).toBe('done_verified');
+  expect(repeated?.meta?.cuaJevStepV1).toMatchObject({ status: 'done_verified', steps: 1 });
+  expect(driver.actions).toHaveLength(2);
+  expect(driver.approvals).toHaveLength(2);
+  expect(driver.body).toBe(fullOracle + '\nSend the agenda');
+});
+
+it('keeps CRLF including the terminal newline and still requires approval', async () => {
+  const body = 'First\r\nSecond\r\n';
+  const task = 'In TextEdit notes.txt, append the line "Third" at the end of the document.';
+  const denied = await runFixture('B7', { deny: true, mockJudge: true, task, body });
+  expect(denied.payload.status).toBe('needs_review');
+  expect(denied.driver.actions).toEqual([]);
+  const allowed = await runFixture('B7', { mockJudge: true, task, body });
+  expect(allowed.driver.body).toBe('First\r\nSecond\r\nThird\r\n');
+  expect(allowed.payload.status).toBe('done_verified');
+});
+
+it.each([
+  ['AR1', 'e14', '1'],
+  ['AR2', 'e15', '12'],
+  ['AR3', 'e17', '12+'],
+] as const)('verifies %s only from its current Calculator result', async (id, ref, readout) => {
+  const { driver, payload } = await runFixture(id, { fault: id === 'AR1' && runVision ? 'ocr' : undefined });
+  expect(driver.actions).toEqual([{
+    operation: 'click', pid: 611, window_id: 38, delivery_mode: 'background', element_token: `snapshot-1:${ref}`,
+  }]);
+  expect(driver.readout).toBe(readout);
+  expect(payload).toMatchObject({ status: 'done_verified', steps: 1, verified_outcome: 'calculator_readout',
+    observe: { stateId: expect.any(String), hostRevision: 1 } });
+  if (id === 'AR1' && runVision) expect(payload.observe).toHaveProperty('screenshotId');
+}, 120_000);
+
+it.each(['missing', 'keypad', 'stale', 'no_new_image', 'contradictory'] as const)(
+  'rejects %s Calculator evidence despite a high done score', async (fault) => {
+    const { driver, payload, image } = await runFixture('AR1', { fault, mockJudge: true });
+    expect(image).toBeUndefined();
+    expect(driver.actions).toHaveLength(1);
+    expect(payload).toMatchObject({ status: 'fallback', reason: 'outcome_unverified', steps: 1, done_signals: 1,
+      observe: { stateId: expect.any(String), hostRevision: 1 } });
+    if (useModels) {
+      const real = await runFixture('AR1', { fault });
+      expect(real.driver.actions).toHaveLength(1);
+      expect(real.payload).toMatchObject({ status: 'fallback', reason: 'outcome_unverified', steps: 1 });
+    }
+  }, 120_000,
+);
+
+it('suppresses an explicit Calculator retry after an inferred click in the same window and run', async () => {
+  const { driver, payload, repeated } = await runFixture('AR1', {
+    fault: 'missing', repeat: true, inferTargetFirst: true,
+  });
+  expect(driver.actions).toHaveLength(1);
+  expect(driver.actions[0]).toEqual({
+    operation: 'click', pid: 611, window_id: 38, delivery_mode: 'background', element_token: 'snapshot-1:e14',
+  });
+  expect(driver.readout).toBe('1');
+  expect(driver.approvals).toHaveLength(1);
+  expect(payload).toMatchObject({ status: 'fallback', reason: 'outcome_unverified', steps: 1,
+    observe: { stateId: expect.any(String) } });
+  const retry = JSON.parse((repeated?.ok ? repeated.output : repeated?.error) ?? '{}').result;
+  expect(retry).toMatchObject({ status: 'fallback', reason: 'sticky', steps: 0, done_signals: 0,
+    observe: { stateId: expect.any(String) } });
+  expect(retry.observe.stateId).not.toBe(payload.observe.stateId);
+  expect(repeated?.meta?.cuaJevStepV1).toMatchObject({ jevCalls: 0 });
+  if (useModels) {
+    process.stdout.write(JSON.stringify({
+      fixture: 'AR1', retryTarget: { pid: 611, windowId: 38 }, totalClicks: driver.actions.length,
+      displayed: driver.readout, retryResult: repeated?.meta?.cuaJevStepV1, stateId: retry.observe.stateId,
+    }) + '\n');
+  }
+}, 120_000);
+
+it('rejects a confident stop and done score with no observed outcome', async () => {
+  const { driver, payload } = await runFixture('AR1', { choice: 'stop', mockJudge: true });
+  expect(driver.actions).toEqual([]);
+  expect(payload).toMatchObject({ status: 'fallback', reason: 'stop_unverified', steps: 0, done_signals: 1 });
+});
+
+if (useModels) {
+  it('keeps the production Xiaomi quick-type route for an explicitly different edit', async () => {
+    const dogfood = readFileSync(join(homedir(), '.ship/grab/realrun-dev-model'), 'utf8').trim();
+    expect(dogfood).toBe('xiaomi');
+    const { XIAOMI_MODEL: model, XIAOMI_API_URL: baseUrl, XIAOMI_API_KEY: key } =
+      parseEnv(readFileSync(join(homedir(), '.code-agent/.env'), 'utf8'));
+    if (!model || !baseUrl || !key) throw new Error('Missing Xiaomi dogfood configuration');
+    vi.stubEnv('XIAOMI_API_KEY', key);
+    const config = getConfigService();
+    const settings = config.getSettings();
+    const setRoute = vi.spyOn(config, 'getSettings').mockReturnValue({
+      ...settings,
+      models: {
+        ...settings.models,
+        routing: { ...settings.models.routing, fast: { provider: dogfood, model } },
+        providers: {
+          ...settings.models.providers,
+          xiaomi: { ...settings.models.providers.xiaomi, enabled: true, baseUrl },
+        },
+      },
+    });
+    try {
+      const route = getQuickModelRuntimeInfo();
+      expect(route).toMatchObject({ provider: dogfood, model, baseUrl });
+      process.stdout.write(JSON.stringify({ quickTypeRoute: route }) + '\n');
+      const { driver } = await runFixture('B7', {
+        fault: 'ambiguous',
+        task: 'In TextEdit notes.txt, replace the entire document with the literal "Replacement note."',
+      });
+      expect(driver.actions).toHaveLength(1);
+      expect(driver.body).toBe('Replacement note.');
+    } finally {
+      setRoute.mockRestore();
+    }
+  }, 120_000);
+}

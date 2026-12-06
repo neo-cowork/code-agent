@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { loadKeytar } from '../../../../src/host/services/core/keytarAdapter';
 
@@ -19,10 +19,26 @@ function stubKeychainHome(withLoginKeychain: boolean): string {
 describe('keytarAdapter', () => {
   const tempDirs: string[] = [];
 
+  beforeEach(() => {
+    // 本文件直接测加载器，先关掉 tests/setup.ts 的测试总开关
+    vi.stubEnv('CODE_AGENT_KEYCHAIN_DISABLED', '');
+  });
+
   afterEach(() => {
     for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  it('skips the native module when the test-wide keychain switch is on', () => {
+    vi.stubEnv('CODE_AGENT_KEYCHAIN_DISABLED', '1');
+    vi.stubEnv('CODE_AGENT_CLI_MODE', 'true');
+    vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
+    if (process.platform === 'darwin') tempDirs.push(stubKeychainHome(true));
+    const loader = vi.fn(() => ({}) as typeof import('keytar'));
+
+    expect(loadKeytar(loader)).toBeNull();
+    expect(loader).not.toHaveBeenCalled();
   });
 
   it('skips the native module in pure CLI mode', () => {
@@ -104,4 +120,9 @@ describe('keytarAdapter', () => {
       expect(loader).toHaveBeenCalledOnce();
     }
   );
+});
+
+// 12-03：tests/setup.ts 必须一直打开测试总开关；被删掉时打开网页模式的测试会读真登录钥匙串，在 mini 的门上弹几十个授权框
+it('tests/setup.ts keeps the test-wide keychain switch on', () => {
+  expect(process.env.CODE_AGENT_KEYCHAIN_DISABLED).toBe('1');
 });

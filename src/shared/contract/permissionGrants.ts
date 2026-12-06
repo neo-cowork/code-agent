@@ -1,3 +1,5 @@
+import type { ConnectorPresetRule } from './connectorPresets';
+
 // ============================================================================
 // 统一授权台账（N-PERM-GRANT-LEDGER）—— 三个「允许」存档的归一视图
 // ============================================================================
@@ -17,14 +19,17 @@ type PermissionGrantKind = 'app' | 'tool-target' | 'tool-session' | 'tool-timed'
  * - source：'conversation'（本次对话）| 'settings'（始终允许）| automation 标题
  * - expiresAt：null = 不过期；已过期条目不列出也不匹配
  */
-export interface PermissionGrantEntry {
+interface PermissionGrantFields {
   id: string;
-  kind: PermissionGrantKind;
   label: string;
   detail?: string;
   /** Connector-wide read scope, distinct from the target detail. */
   connectorAccess?: 'read';
   source: string;
-  grantedAt: number;
   expiresAt: number | null;
 }
+
+export type PermissionGrantEntry = PermissionGrantFields & (
+  | { kind: PermissionGrantKind; grantedAt: number }
+  | { kind: 'preset'; grantedAt: null; presetRule: ConnectorPresetRule }
+);

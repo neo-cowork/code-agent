@@ -21,6 +21,7 @@ import type { SubagentExecutorPort } from './subagentExecutorPort';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import { AgentFailureCode, inferAgentFailureCode } from '../../shared/contract/agentFailure';
 import { createTextMessage, getSpawnGuard, type AgentMessage } from './spawnGuard';
+import { forkSubagentEventPort } from './backgroundSubagentLiveProgress';
 import { rememberMemberEngine, resolveMemberEngine } from './memberRuntimeEngine';
 import { getSubagentEngine } from './agentDefinition';
 import { displayFromForOrigin, type AgentMessageOrigin } from './messageOrigin';
@@ -441,6 +442,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         },
         context: {
           ...executionContext,
+          ...(this.background ? { events: forkSubagentEventPort(executionContext.events, true) } : {}),
           ...(recovered.worktreePath ? { cwd: recovered.worktreePath, worktreePath: recovered.worktreePath } : {}),
           agentId: task.id,
           ownedPaths: task.ownedPaths,

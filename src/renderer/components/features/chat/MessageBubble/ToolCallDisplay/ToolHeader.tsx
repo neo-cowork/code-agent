@@ -22,6 +22,7 @@ import {
 } from '../../../../../utils/humanizeToolStep';
 import { readHelperOutcomes } from '../../../../../utils/helperOutcomeCopy';
 import { resolveToolCallTerminalState } from '../../../../../utils/toolCallTerminalState';
+import type { Task } from '@shared/contract/backgroundTask';
 import { TargetContextIcon } from './TargetContextIcon';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { useAppStore } from '../../../../../stores/appStore';
@@ -45,6 +46,8 @@ interface Props {
   envWaitingLogin?: boolean;
   /** 停在等运行时准备（runtime_missing）。 */
   envWaitingRuntime?: boolean;
+  /** 交给后台任务的调用：那条任务行（父组件按会话任务台账解析），用于完成后说出真实动作。 */
+  handoffTask?: Task;
 }
 
 /**
@@ -111,6 +114,7 @@ export function ToolHeader({
   envWaitingTarget,
   envWaitingLogin,
   envWaitingRuntime,
+  handoffTask,
 }: Props) {
   const { t, language } = useI18n();
   const openPreview = useAppStore((s) => s.openPreview);
@@ -148,6 +152,7 @@ export function ToolHeader({
           notRun: terminal.notRun,
           skipped: toolCall.result?.userMessage !== undefined && terminal.skipped,
           handedOff: terminal.handedOff,
+          handoffTask,
           helperOutcomes: readHelperOutcomes(toolCall.result?.metadata),
           delegationReceipt: toolCall.name === 'delegate_session' ? parseDelegateSessionReceipt(toolCall.result) : undefined,
         },

@@ -1,3 +1,4 @@
+import { APICallError } from 'ai';
 import { describe, expect, it } from 'vitest';
 import { buildCronLoginWallStopCode } from '../../../src/shared/utils/browserLoginWall';
 import {
@@ -17,6 +18,71 @@ const GLM_WITH_FLUSH = [
 ].join('\n');
 
 const GLM_WITHOUT_FLUSH = '{"error":{"code":"1308","message":"usage limit reached"}}';
+const ZHIPU_AUTH_BODY = '{"error":{"code":"1000","message":"身份验证失败。"}}';
+
+function providerError(statusCode: number, message = 'Request rejected', responseBody?: string, cause?: Error) {
+  return new APICallError({
+    url: 'https://api.example.test/v1/chat/completions',
+    requestBodyValues: {},
+    statusCode,
+    message,
+    responseBody,
+    cause,
+  });
+}
+
+describe('cronFailureSourceText HTTP status', () => {
+  it('classifies a Zhipu APICallError 401 as auth, including when wrapped', () => {
+    const error = providerError(401, '身份验证失败。', ZHIPU_AUTH_BODY);
+    for (const failure of [error, new Error('Scheduled run failed', { cause: error })]) {
+      const text = cronFailureSourceText(failure);
+      expect(classifyCronFailure(text)).toEqual({ kind: 'auth' });
+      expect(text).toMatch(/\nMODEL_HTTP_STATUS:401$/);
+      expect(text).toContain(ZHIPU_AUTH_BODY);
+    }
+  });
+
+  it.each([
+    [403, undefined, 'auth'],
+    [402, undefined, 'quota'],
+    [429, '{"error":{"code":"1308"}}', 'quota'],
+    [429, '{"error":{"code":"insufficient_quota"}}', 'quota'],
+    [429, '{"error":{"code":"1113","message":"余额不足"}}', 'quota'],
+    [429, undefined, 'rate_limit'],
+    [500, undefined, 'other'],
+  ] as const)('classifies status %i and body %s as %s', (status, body, kind) => {
+    expect(classifyCronFailure(cronFailureSourceText(providerError(status, undefined, body))))
+      .toEqual({ kind });
+  });
+
+  it('keeps the existing text classification for unhandled statuses', () => {
+    const text = cronFailureSourceText(providerError(404, 'fetch failed'));
+    expect(classifyCronFailure(text)).toEqual({ kind: 'network' });
+  });
+
+  it('keeps the first status after truncating the diagnostic text', () => {
+    const error = providerError(403, 'x'.repeat(5000), undefined, providerError(429));
+    expect(cronFailureSourceText(error)).toBe(`${'x'.repeat(4000)}…\nMODEL_HTTP_STATUS:403`);
+  });
+
+  it.each([
+    'Request 401 failed.',
+    'Request rejected MODEL_HTTP_STATUS:401',
+    'Request rejected\n MODEL_HTTP_STATUS:401',
+    'Request rejected\nMODEL_HTTP_STATUS:401\nMore details',
+  ])('ignores text outside a final status line (%j)', (text) => {
+    expect(cronFailureSourceText(text)).toBe(text);
+    expect(classifyCronFailure(text)).toEqual({ kind: 'other' });
+  });
+
+  it('stops at the cloud-unavailable sentence before a 401 cause', () => {
+    const text = cronFailureSourceText(new Error(CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, {
+      cause: providerError(401, '身份验证失败。', ZHIPU_AUTH_BODY),
+    }));
+    expect(text).toBe(CRON_CLOUD_UNAVAILABLE_MESSAGE_EN);
+    expect(classifyCronFailure(text)).toEqual({ kind: 'cloud_unavailable' });
+  });
+});
 
 describe('classifyCronFailure', () => {
   it('登录墙先于其它信号', () => {

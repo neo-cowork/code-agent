@@ -14,6 +14,7 @@
 
 import type { Message, ToolResult } from '../../shared/contract';
 import { createLogger } from '../services/infra/logger';
+import { modelVisibleToolOutput } from '../tools/toolResultMessageContent';
 
 const logger = createLogger('SubagentContextBuilder');
 
@@ -298,7 +299,7 @@ export class SubagentContextBuilder {
    * 摘要单个工具输出
    */
   private summarizeToolOutput(result: ToolResult): string {
-    const output = result.output || result.error || '';
+    const output = modelVisibleToolOutput(result);
 
     // 短输出直接返回
     if (output.length <= 100) {

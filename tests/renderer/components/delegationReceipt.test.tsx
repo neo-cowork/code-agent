@@ -219,7 +219,7 @@ describe('delegation receipt', () => {
     })];
     const view = renderCall();
 
-    expect(view.getByTestId('delegation-activity').textContent).toContain('读取了 /repo/release.md');
+    expect(view.getByTestId('delegation-activity').textContent).toContain('读取了 release.md');
     expect(view.getByTestId('delegation-headline').textContent).toBe('核对发布清单 · 正在处理');
     expect(view.getByText('· 正在处理')).toBeTruthy();
   });
@@ -555,7 +555,7 @@ describe('delegation receipt — approval pending copy', () => {
     mocks.pendingPermissionSessionId = 'session-1';
     const view = renderCall();
 
-    expect(view.getByTestId('delegation-activity').textContent).toContain('读取了 /repo/release.md');
+    expect(view.getByTestId('delegation-activity').textContent).toContain('读取了 release.md');
     expect(view.getByTestId('delegation-activity').textContent).not.toContain('正在读取');
   });
 
@@ -567,7 +567,7 @@ describe('delegation receipt — approval pending copy', () => {
     mocks.pendingPermissionSessionId = 'session-1';
     const view = renderCall();
 
-    expect(view.getByTestId('delegation-activity').textContent).toContain('请求读取 /repo/release.md');
+    expect(view.getByTestId('delegation-activity').textContent).toContain('请求读取 release.md');
   });
 
   it('terminal task: receipt keeps the completed wording for the finished mail step', () => {

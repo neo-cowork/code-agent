@@ -254,12 +254,12 @@ export function sensitiveStepHandbackResolution(
   step: CuaSensitiveStep,
   outcome: 'done_by_user' | 'skipped',
   options?: { expiredUnanswered?: boolean },
-): { result: string; metadata: { code: 'SENSITIVE_STEP_HANDBACK'; outcome: 'done_by_user' | 'skipped' } } {
+): { result: string; metadata: { code: 'SENSITIVE_STEP_HANDBACK'; outcome: 'done_by_user' | 'skipped'; sensitiveStepKind: CuaSensitiveStep['kind'] } } {
   const label = step.elementLabel ?? 'sensitive field';
   if (outcome === 'done_by_user') {
     return {
-      result: `SENSITIVE_STEP_DONE_BY_USER — I did NOT perform this step. The user completed "${label}" (${step.kind}) by hand and pressed continue. Re-read the window with get_window_state before acting again, then continue the task. Do not attempt this step yourself.`,
-      metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome },
+      result: `SENSITIVE_STEP_DONE_BY_USER — I did NOT perform this step. The user completed "${label}" (${step.kind}) by hand and pressed continue. Re-read the window with get_window_state before acting again, then continue the task. Treat this step as complete. In your report say explicitly that the user performed it by hand and you did not issue the action. Never retry it or offer to repeat it.`,
+      metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome, sensitiveStepKind: step.kind },
     };
   }
   const expiryLine = options?.expiredUnanswered
@@ -267,6 +267,6 @@ export function sensitiveStepHandbackResolution(
     : '';
   return {
     result: `SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose to skip "${label}" (${step.kind}). Continue the rest of the task without this step if that is possible; if the task cannot continue without it, state plainly in the final reply which step is missing. Do not ask a question or call a question tool. Do not retry this step.${expiryLine}`,
-    metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome },
+    metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome, sensitiveStepKind: step.kind },
   };
 }

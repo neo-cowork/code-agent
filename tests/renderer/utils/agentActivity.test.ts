@@ -18,7 +18,7 @@ describe('describeLastToolStep', () => {
       tool: 'Read',
       target: '/repo/spec.md',
       at: 1,
-    }, zh)).toBe('读取了 /repo/spec.md');
+    }, zh)).toBe('读取了 spec.md');
   });
 
   it('Bash step shows its usable description, never the command', () => {

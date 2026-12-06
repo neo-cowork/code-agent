@@ -180,6 +180,7 @@ type PermissionRuleInvalidText = {
   malformed: string;
   specifierNotSupported: string;
   allowAllBash: string;
+  protectedAction: string;
 };
 
 /** Validate a textarea draft. Invalid drafts stay on screen and are not persisted. */
@@ -194,6 +195,7 @@ export function resolvePermissionRulesBlur(
     malformed: messages.malformed,
     specifier_not_supported: messages.specifierNotSupported,
     allow_all_bash: messages.allowAllBash,
+    protected_action: messages.protectedAction,
   };
   for (const line of rules) {
     const verdict = validateUserPermissionRule(line, kind);
