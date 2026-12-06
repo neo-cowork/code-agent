@@ -198,7 +198,7 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe.sequential('single-spawn background zero-tool progress anchor', () => {
+describe('single-spawn background zero-tool progress anchor', { concurrent: false }, () => {
   const sessionId = 'session-zero-tool';
   let testIndex = 0;
   let startAt = T0;
