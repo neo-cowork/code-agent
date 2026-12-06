@@ -549,6 +549,25 @@ export function createForegroundWake(
 
     inFlightSessions.add(sessionId);
     let turnRan = false;
+    // 唤醒根本没开跑的几条跳过路径（非文字会话、语音会话、连击到顶、无驻留 orchestrator）：
+    // 子任务的完成横幅已在 task_complete 时被压下等这轮汇报，跳过就意味着它没有第二张出口。
+    // 成功完成的子任务这里补一张兜底横幅，守住「不零张也不两张」；失败/取消本就没有完成横幅。
+    // 注：session busy / queued input / orchestrator processing / owner 重试是 defer 路径，
+    // 汇报归活跃父跑或后续重投所有，不在此列（ai-review 二轮 Important）。
+    const emitSkippedWakeFallback = async (reason: string): Promise<void> => {
+      if (status !== 'completed') return;
+      try {
+        const { notifyForegroundTaskComplete } = await import('../../task/backgroundTaskTerminal');
+        await notifyForegroundTaskComplete(sessionId, {});
+        dependencies.logger.info('Background wake completion fallback banner', { sessionId, taskId: task.id, reason });
+      } catch (bannerError) {
+        dependencies.logger.warn('Background wake completion fallback banner failed', {
+          sessionId,
+          taskId: task.id,
+          message: bannerError instanceof Error ? bannerError.message : String(bannerError),
+        });
+      }
+    };
     try {
       const session = await dependencies.loadSession(sessionId);
       if (!session) {
@@ -562,6 +581,7 @@ export function createForegroundWake(
           taskId: task.id,
           sessionType: session.type,
         });
+        await emitSkippedWakeFallback('wake_skipped_non_text');
         return;
       }
       if (pending) {
@@ -571,6 +591,7 @@ export function createForegroundWake(
       }
       if (dependencies.isVoiceSession(sessionId)) {
         dependencies.logger.info('Foreground wake skipped: voice session', { sessionId, taskId: task.id });
+        await emitSkippedWakeFallback('wake_skipped_voice');
         return;
       }
 
@@ -604,6 +625,7 @@ export function createForegroundWake(
           consecutive,
           limit: MAX_CONSECUTIVE_WAKES,
         });
+        await emitSkippedWakeFallback('wake_skipped_consecutive_cap');
         return;
       }
 
@@ -613,6 +635,7 @@ export function createForegroundWake(
           sessionId,
           taskId: task.id,
         });
+        await emitSkippedWakeFallback('wake_skipped_no_orchestrator');
         return;
       }
       if (orchestrator.isProcessing()) {

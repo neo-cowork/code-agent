@@ -1,8 +1,9 @@
 // 唤醒失败兜底横幅走动态 import 的真模块会连带真实服务图；这里只拦执行不拦加载，
 // 其余 export 保持真实（sessionCommandCenter 等同图模块还指着 settleBackgroundOnTaskComplete）。
+const completionBannerSpy = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../../src/host/task/backgroundTaskTerminal', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  notifyForegroundTaskComplete: async () => {},
+  notifyForegroundTaskComplete: completionBannerSpy,
 }));
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -531,6 +532,12 @@ describe('foreground task-result wake', () => {
     expect(wakeLogger.warn).toHaveBeenCalledWith(
       'Foreground wake skipped: consecutive wake limit reached',
       expect.objectContaining({ consecutive: MAX_CONSECUTIVE_WAKES }),
+    );
+    // 到顶被跳过的那次是 completed 任务：被压下的完成横幅没有第二张出口，必须补一张兜底横幅
+    expect(completionBannerSpy).toHaveBeenCalledTimes(1);
+    expect(wakeLogger.info).toHaveBeenCalledWith(
+      'Background wake completion fallback banner',
+      expect.objectContaining({ reason: 'wake_skipped_consecutive_cap' }),
     );
   });
 
