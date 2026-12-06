@@ -550,12 +550,9 @@ export function createForegroundWake(
 
     inFlightSessions.add(sessionId);
     let turnRan = false;
-    // 唤醒根本没开跑的几条跳过路径（非文字会话、语音会话、连击到顶、无驻留 orchestrator）：
-    // 子任务的完成横幅已在 task_complete 时被压下等这轮汇报，跳过就意味着它没有第二张出口。
-    // 成功完成的子任务这里补一张兜底横幅，守住「不零张也不两张」；失败/取消本就没有完成横幅。
-    // 注：session busy / queued input / orchestrator processing / owner 重试是 defer 路径，
-    // 汇报归活跃父跑或后续重投所有，不在此列（ai-review 二轮 Important）。
-    const emitSkippedWakeFallback = async (reason: string): Promise<void> => {
+    // The helper deferred its banner to this wake. A skipped, failed, or silent
+    // wake needs a fallback for a completed task. A deferred wake still has a report owner.
+    const emitWakeCompletionFallback = async (reason: string): Promise<void> => {
       if (status !== 'completed') return;
       try {
         const { notifyForegroundTaskComplete } = await import('../../task/backgroundTaskTerminal');
@@ -582,7 +579,7 @@ export function createForegroundWake(
           taskId: task.id,
           sessionType: session.type,
         });
-        await emitSkippedWakeFallback('wake_skipped_non_text');
+        await emitWakeCompletionFallback('wake_skipped_non_text');
         return;
       }
       if (pending) {
@@ -592,7 +589,7 @@ export function createForegroundWake(
       }
       if (dependencies.isVoiceSession(sessionId)) {
         dependencies.logger.info('Foreground wake skipped: voice session', { sessionId, taskId: task.id });
-        await emitSkippedWakeFallback('wake_skipped_voice');
+        await emitWakeCompletionFallback('wake_skipped_voice');
         return;
       }
 
@@ -626,7 +623,7 @@ export function createForegroundWake(
           consecutive,
           limit: MAX_CONSECUTIVE_WAKES,
         });
-        await emitSkippedWakeFallback('wake_skipped_consecutive_cap');
+        await emitWakeCompletionFallback('wake_skipped_consecutive_cap');
         return;
       }
 
@@ -636,7 +633,7 @@ export function createForegroundWake(
           sessionId,
           taskId: task.id,
         });
-        await emitSkippedWakeFallback('wake_skipped_no_orchestrator');
+        await emitWakeCompletionFallback('wake_skipped_no_orchestrator');
         return;
       }
       if (orchestrator.isProcessing()) {
@@ -728,9 +725,15 @@ export function createForegroundWake(
       let thrownError: string | null = null;
       let thrownFailure: unknown;
       let reportedToUser = false;
+      let sawSilentWake = false;
       const stopObserving = manager.observeAgentEvents((eventSessionId, event, taskId) => {
         if (eventSessionId !== sessionId || taskId || event.type !== 'message') return;
         const message = event.data as Message;
+        // The runtime marks a sole wake_noop call as meta when it uses the silent exit.
+        if (message.role === 'assistant' && message.isMeta
+          && message.toolCalls?.length === 1 && message.toolCalls[0]?.name === WAKE_NOOP_TOOL_NAME) {
+          sawSilentWake = true;
+        }
         if (message.role === 'assistant' && !message.isMeta
           && typeof message.content === 'string' && message.content.trim()
           && !message.toolCalls?.length) reportedToUser = true;
@@ -775,22 +778,9 @@ export function createForegroundWake(
             message: noteError instanceof Error ? noteError.message : String(noteError),
           });
         });
-        // 成功完成的子任务，其完成横幅已被压下等这轮汇报（settleBackgroundOnTaskComplete
-        // 的 deferred 分支）；唤醒轮失败时它没有第二张出口——这里补一张兜底横幅，
-        // 守住「不零张也不两张」的底线。失败/取消的任务本就没有完成横幅，不补。
-        if (status === 'completed') {
-          try {
-            const { notifyForegroundTaskComplete } = await import('../../task/backgroundTaskTerminal');
-            await notifyForegroundTaskComplete(sessionId, {});
-            dependencies.logger.info('Background wake completion fallback banner', { sessionId, taskId: task.id, reason: 'wake_failed' });
-          } catch (bannerError) {
-            dependencies.logger.warn('Background wake completion fallback banner failed', {
-              sessionId,
-              taskId: task.id,
-              message: bannerError instanceof Error ? bannerError.message : String(bannerError),
-            });
-          }
-        }
+        await emitWakeCompletionFallback('wake_failed');
+      } else if (sawSilentWake && !reportedToUser) {
+        await emitWakeCompletionFallback('wake_no_report');
       }
     } finally {
       if (pending) dropPending(pending);

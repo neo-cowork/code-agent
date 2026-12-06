@@ -9,6 +9,10 @@ import { notificationService } from '../../../src/host/services/infra/notificati
 import { settleBackgroundOnTaskComplete } from '../../../src/host/task/backgroundTaskTerminal';
 import { backgroundChildAdmitted } from '../../../src/host/session/backgroundSettlementHold';
 import { getTaskManager } from '../../../src/host/task/TaskManager';
+import { createForegroundWake } from '../../../src/host/services/commandCenter/foregroundWake';
+import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
+import { WAKE_NOOP_TOOL_NAME } from '../../../src/shared/constants/agent';
+import { createLogger } from '../../../src/host/services/infra/logger';
 
 const sessionManagerHarness = vi.hoisted(() => ({
   messages: [] as Array<{ sessionId: string; id: string; content: string; timestamp: number }>,
@@ -95,6 +99,8 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
     setMessages(): void {}
 
     setWorkingDirectory(): void {}
+
+    isProcessing(): boolean { return false; }
 
     sendMessage(content: string) {
       return orchestration.send(this.sessionId, this.config.onEvent, content);
@@ -355,6 +361,69 @@ describe('background subagent completion banner timing', () => {
 
     expect(completionNotifications(sessionId)).toHaveLength(0);
     expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: agentId })).toBe(true);
+  });
+
+  it.each(['wake_noop', 'report'] as const)('records exactly one command-center banner after %s', async (outcome) => {
+    const sessionId = `banner-command-${outcome}`;
+    const taskId = `helper-command-${outcome}`;
+    const session = {
+      ...await sessionManagerHarness.getSession(sessionId),
+      type: 'chat',
+      modelConfig: { provider: 'openai', model: 'test' },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messageCount: 0,
+      todos: [],
+    };
+    const wake = createForegroundWake({
+      getTaskManager,
+      loadSession: async () => session,
+      hasQueuedUserInput: () => false,
+      isVoiceSession: () => false,
+      recordWakeFailureNote: vi.fn(),
+      recordWakeDeferredNote: vi.fn(),
+      setTimeout,
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      logger: createLogger('ForegroundWake'),
+    });
+    const wakeFinishedAt = Date.now() + 1;
+    if (outcome === 'wake_noop') {
+      orchestration.send.mockImplementation(async (_sid, onEvent) => {
+        await onEvent({
+          type: 'message',
+          data: {
+            id: 'silent-wake-message', role: 'assistant', content: '', isMeta: true, timestamp: Date.now(),
+            toolCalls: [{ id: 'noop-call', name: WAKE_NOOP_TOOL_NAME, arguments: {} }],
+          },
+        });
+        expect(completionNotifications(sessionId)).toHaveLength(0);
+        vi.setSystemTime(wakeFinishedAt);
+        await onEvent({ type: 'turn_end', data: { turnId: 'silent-wake-turn' } });
+      });
+    } else {
+      mockSuccessfulWake('The shopping list, meeting notes, and travel plan are ready.');
+    }
+    backgroundChildAdmitted({ id: taskId, sessionId });
+    await settleBackgroundOnTaskComplete(sessionId, taskId, {}, () => false);
+    expect(completionNotifications(sessionId)).toHaveLength(0);
+    expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: taskId })).toBe(true);
+
+    await wake({
+      id: taskId, sessionId, title: 'Read three text files', shortName: 'File summaries',
+      laneKey: 'read', submissionKey: taskId, prompt: 'Read three text files',
+      workspaceScope: createWorkspaceScope('wake-project', [{
+        sourceId: 'wake-source', path: process.cwd(), role: 'primary', access: 'read_write',
+      }]),
+      status: 'completed', attempt: 1, createdAt: Date.now(), updatedAt: Date.now(),
+    }, 'completed');
+
+    const notifications = completionNotifications(sessionId);
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toMatchObject({ body: '', delivery: 'dry_run' });
+    expect(notifications[0]?.createdAt).toBeGreaterThanOrEqual(wakeFinishedAt);
+    expect(loggerIncludes('Background wake completion fallback banner', {
+      sessionId, taskId, reason: 'wake_no_report',
+    })).toBe(outcome === 'wake_noop');
   });
 
   it('keeps the helper completion silent while the primary run is active', async () => {
