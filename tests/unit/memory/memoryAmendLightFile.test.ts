@@ -44,7 +44,9 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 import { DatabaseService } from '../../../src/host/services/core/databaseService';
 import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
 import { memoryAmendModule } from '../../../src/host/tools/modules/lightMemory/memoryAmend';
+import { memorySearchModule } from '../../../src/host/tools/modules/lightMemory/memorySearch';
 import { createManualMemoryEntry } from '../../../src/host/memory/memoryEntryCreate';
+import { writeLightMemoryFile } from '../../../src/host/lightMemory/lightMemoryIpc';
 import {
   listUnifiedMemoryEntries,
   rebuildMemoryMirrorFromLightFiles,
@@ -158,5 +160,79 @@ describe('memory_amend update on a light-file mirror (FIX ②)', () => {
 
     // 走的是 light 文件分支（真跑时日志里同一行可证分支）
     expect(logger.info).toHaveBeenCalledWith('memory_amend update done', expect.objectContaining({ id: mirror!.id, entryId }));
+  });
+
+  // rework r1 I1：update 走 updateMemoryEntry 会全量重建镜像。forget 若只归档镜像行，
+  // 这次重建会按 light 文件把被遗忘的条目恢复成 active、清掉替代关系，重新进 memory_search。
+  it('keeps a forgotten light-file entry archived when memory_amend later updates another entry (rework r1 I1)', async () => {
+    const wakeSession = 'session_wake_forget_then_update';
+    db().createSessionWithId(wakeSession, {
+      title: 'Dispatch Handover · 主动巡检',
+      modelConfig: { provider: 'openai', model: 'gpt-4o-mini' },
+      type: 'schedule',
+      origin: { kind: 'cron', name: ROLE_PROACTIVITY.CADENCE_JOB_TAG, metadata: { roleId: 'Dispatch Handover', trigger: 'cadence' } },
+    });
+    const forgotten = await createManualMemoryEntry(db(), { kind: 'project', content: 'Courier for blue-label pallets: Kestrel Freight', projectPath: workspace }, { actor: 'user_manual' });
+    const kept = await createManualMemoryEntry(db(), { kind: 'project', content: 'Courier for blue-label pallets: Heron Logistics from 1 December', projectPath: workspace }, { actor: 'user_manual' });
+    const mirrorA = db().findMemoryByEntryId(forgotten.entry.id);
+    const mirrorB = db().findMemoryByEntryId(kept.entry.id);
+    expect(mirrorA?.metadata?.memoryEntry).toMatchObject({ sourceOfTruth: 'light_file' });
+    expect(mirrorB?.metadata?.memoryEntry).toMatchObject({ sourceOfTruth: 'light_file' });
+
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as Logger;
+    const ctx = makeCtx(wakeSession, workspace, logger);
+    const handler = await memoryAmendModule.createHandler();
+    const forget = await handler.execute({ id: mirrorA!.id, action: 'forget', deprecated_by: mirrorB!.id }, ctx, allow);
+    expect(forget).toMatchObject({ ok: true, meta: { action: 'forget', id: mirrorA!.id, status: 'archived', deprecatedBy: mirrorB!.id } });
+    expect(db().getMemory(mirrorA!.id)).toMatchObject({ status: 'archived', deprecatedBy: mirrorB!.id });
+
+    const update = await handler.execute({ id: mirrorB!.id, action: 'update', content: 'Courier for blue-label pallets: Heron Logistics from 3 December' }, ctx, allow);
+    expect(update).toMatchObject({ ok: true });
+
+    // 更新 B 之后 A 仍是 archived，替代关系还在
+    expect(db().getMemory(mirrorA!.id)).toMatchObject({ status: 'archived', deprecatedBy: mirrorB!.id });
+    // memory_search 默认只检索 active：找不回被遗忘的 A
+    const search = await (await memorySearchModule.createHandler()).execute({ query: 'Kestrel' }, ctx, allow);
+    expect(search).toMatchObject({ ok: true, meta: { count: 0 } });
+    // 设置页统一列表与 light 文件真源同样是 archived；B 是新内容
+    const entries = (await listUnifiedMemoryEntries(db())).entries;
+    expect(entries.find((entry) => entry.id === forgotten.entry.id)).toMatchObject({ status: 'archived', deprecatedBy: mirrorB!.id });
+    expect(entries.find((entry) => entry.id === kept.entry.id)?.content).toBe('Courier for blue-label pallets: Heron Logistics from 3 December');
+    const fileA = await fs.readFile(path.join(dataDir, 'memory', forgotten.entry.source.filePath!), 'utf-8');
+    expect(fileA).toMatch(/^status: archived$/m);
+    // 遗忘记在唤醒会话名下（设置页历史行的跳转目标）
+    expect(db().listMemoryJournal({ entryId: forgotten.entry.id })[0]).toMatchObject({
+      operation: 'update', actor: 'role_wake', sessionId: wakeSession, memoryId: mirrorA!.id,
+    });
+
+    // 之后任何一次全量镜像重建（面板编辑、dream 整理）也不会把它恢复
+    await rebuildMemoryMirrorFromLightFiles(db(), { journal: { actor: 'user_manual' } });
+    expect(db().getMemory(mirrorA!.id)).toMatchObject({ status: 'archived', deprecatedBy: mirrorB!.id });
+    expect(logger.info).toHaveBeenCalledWith('memory_amend forget archived', expect.objectContaining({ id: mirrorA!.id, entryId: forgotten.entry.id }));
+  });
+
+  // directive 只能由用户移除：forget 写真源时撞上 directive 确认门，明确失败；
+  // 不再像只改镜像时那样报「已归档」而 directive 照样生效
+  it('refuses to forget a directive light-file entry and leaves the file and the mirror active', async () => {
+    const file = await writeLightMemoryFile({
+      filename: 'directive-outbound-email.md',
+      name: 'Ask before outbound email',
+      description: 'Ask before outbound email',
+      type: 'directive',
+      content: 'Never send outbound email without asking me first',
+      entryId: 'mem_entry_directive_outbound',
+      status: 'active',
+      directiveConfirmedByUser: true,
+    });
+    await rebuildMemoryMirrorFromLightFiles(db(), { journal: { actor: 'user_manual' } });
+    const mirror = db().findMemoryByEntryId('mem_entry_directive_outbound');
+    expect(mirror).toMatchObject({ status: 'active' });
+
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as Logger;
+    const handler = await memoryAmendModule.createHandler();
+    await expect(handler.execute({ id: mirror!.id, action: 'forget' }, makeCtx(WAKE_SESSION, workspace, logger), allow))
+      .rejects.toThrow('Directive memory requires explicit user confirmation.');
+    expect(db().getMemory(mirror!.id)?.status).toBe('active');
+    expect(await fs.readFile(path.join(dataDir, 'memory', file.filename), 'utf-8')).toMatch(/^status: active$/m);
   });
 });
