@@ -36,6 +36,8 @@ import {
   type SubagentCompletionRecord,
 } from './subagentCompletionNotification';
 
+import { abortBackgroundQuestionsForHelper, hasBackgroundQuestionAtShutdown } from '../tools/utils/backgroundQuestionLedger';
+
 const logger = createLogger('BackgroundSubagentRegistry');
 
 export type BackgroundSubagentStatus = 'running' | 'completed' | 'failed';
@@ -207,6 +209,7 @@ export class BackgroundSubagentRegistry {
   }
 
   private persistUserStop(entry: BackgroundSubagentEntry): Promise<void> {
+    if (hasBackgroundQuestionAtShutdown(entry.agentId)) return Promise.resolve();
     return entry.userStopPersisted ??= Promise.resolve(entry.durableSession)
       .then((ledger) => ledger?.noteUserStop(entry.agentId))
       .catch((error: unknown) => {
@@ -313,7 +316,7 @@ export class BackgroundSubagentRegistry {
   }
 
   private async finalizeDurable(entry: BackgroundSubagentEntry): Promise<void> {
-    if (!entry.durableSession) return;
+    if (!entry.durableSession || hasBackgroundQuestionAtShutdown(entry.agentId)) return;
     let ledger: BackgroundSubagentDurableLedger;
     try {
       ledger = await entry.durableSession;
@@ -400,6 +403,8 @@ export class BackgroundSubagentRegistry {
   }
 
   private async recordCompletion(entry: BackgroundSubagentEntry, options: BackgroundSubagentOptions): Promise<void> {
+    abortBackgroundQuestionsForHelper(entry.agentId);
+    if (hasBackgroundQuestionAtShutdown(entry.agentId)) return;
     this.liveProgressByAgent.delete(entry.agentId);
     const userApprovals = this.userApprovalsByAgent.get(entry.agentId);
     this.userApprovalsByAgent.delete(entry.agentId);
@@ -519,7 +524,7 @@ export class BackgroundSubagentRegistry {
   } & (
     | { status: 'cancelled'; failureCode: AgentFailureCode.CancelledByUser }
     | { status?: 'failed'; failureCode?: AgentFailureCode.ParentGone }
-  )): SubagentCompletionRecord {
+  ), options: { enqueue: boolean } = { enqueue: true }): SubagentCompletionRecord {
     const interrupted = 'Background subagent was interrupted by an application restart before it finished '
       + '(interrupted_by_restart). Its final result is unavailable; inspect the session and '
       + 'decide whether to spawn it again.';
@@ -546,7 +551,7 @@ export class BackgroundSubagentRegistry {
       runId: input.runId,
       treeId: input.treeId,
     });
-    if (!this.queuedNotificationKeys.has(record.dedupeKey)) {
+    if (options.enqueue && !this.queuedNotificationKeys.has(record.dedupeKey)) {
       this.queuedNotificationKeys.add(record.dedupeKey);
       this.pendingNotifications.push(record);
     }

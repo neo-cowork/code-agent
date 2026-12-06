@@ -66,6 +66,8 @@ export interface CronAgentActionResult {
   memorySaved?: true;
   declinedMemorySave?: CronPermissionDeniedMarker;
   readFinding?: string;
+  /** Mac Mail could not be refreshed before a list this run read (cronMailSyncGate): summary warned, must_today capped. */
+  mailSyncFailed?: true;
 }
 
 /** 执行结果是否带「notifyWhen 未满足」的安静标记（通知门用，见 cronFailurePolicy）。 */

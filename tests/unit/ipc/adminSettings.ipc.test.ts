@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCResponse } from '../../../src/shared/ipc';
+import { AdminTelemetrySchemas } from '../../../src/shared/ipc/schemas/adminTelemetry';
 import type { AuthStatus } from '../../../src/shared/contract';
 import { registerAdminHandlers } from '../../../src/host/ipc/admin.ipc';
 
@@ -230,6 +231,32 @@ describe('Admin settings authenticated IPC', () => {
       expect(mocks.from).toHaveBeenCalledTimes(1);
     },
   );
+
+  it.each(['demo-org', undefined])('returns the session search URL field with org %s', async (org) => {
+    vi.stubEnv('SENTRY_ORG_SLUG', org);
+    vi.stubEnv('SENTRY_PROJECT_ID', undefined);
+    vi.stubEnv('SENTRY_WEB_BASE_URL', undefined);
+    const session = {
+      id: 'test-session', user_id: userId, status: 'error', model_name: null,
+      total_tokens: null, estimated_cost: null, total_errors: 1, uploaded_at: '2026-10-12T05:00:00Z',
+      app_version: null, start_time: Date.parse('2026-10-10T10:30:00Z'), duration_ms: null, turn_count: null,
+      total_input_tokens: null, total_output_tokens: null, total_tool_calls: null, tool_success_rate: null,
+    };
+    const query = {
+      eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: session, error: null }),
+      returns: vi.fn().mockResolvedValue({ data: [], count: 0, error: null }),
+    };
+    mocks.from.mockReturnValue({ select: vi.fn().mockReturnValue(query) });
+    const result = await publicHandler()('getSettingsSessionDetail', { id: session.id });
+    const expected = org
+      ? 'https://sentry.io/organizations/demo-org/issues/?query=sessionId%3A%22test-session%22&start=2026-10-09T10%3A30%3A00.000Z&end=2026-10-13T05%3A00%3A00.000Z&utc=true'
+      : null;
+    expect(result).toMatchObject({ success: true, data: { detail: { sentrySearchUrl: expected } } });
+    expect(AdminTelemetrySchemas.DETAIL.response?.parse(result)).toEqual(result);
+  });
 
   it('rejects a session belonging to a different principal', async () => {
     mocks.getSession.mockResolvedValueOnce({

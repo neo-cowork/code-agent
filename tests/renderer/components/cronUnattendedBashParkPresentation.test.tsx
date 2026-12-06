@@ -308,7 +308,8 @@ describe('N-CRON-UNATTENDED-BASH-PARK-STUCK-REST3 rework regressions', () => {
     await waitFor(() => {
       expect(screen.getByTestId('sensitive-step-parked-row')).toBeTruthy();
     });
-    expect(screen.getByTestId('cron-run-status-text').textContent).not.toContain('等你确认');
+    const cronStatusText = await screen.findByTestId('cron-run-status-text');
+    expect(cronStatusText.textContent).not.toContain('等你确认');
     sensitiveView.unmount();
 
     // 4. Standalone / non-cron session ParkedApprovalCards keeps raw command inside closed <details>.

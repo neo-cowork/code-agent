@@ -129,7 +129,7 @@ describe('managed LibreOffice runtime', () => {
     const dataDir = tempRoot();
     const envPath = path.join(dataDir, 'explicit-soffice');
     const managedPath = path.join(dataDir, 'runtimes/libreoffice/LibreOffice.app/Contents/MacOS/soffice');
-    const existing = new Set([envPath, managedPath, '/Applications/LibreOffice.app/Contents/MacOS/soffice', '/usr/local/bin/libreoffice']);
+    const existing = new Set([envPath, managedPath, path.join(dataDir, 'runtimes/libreoffice/ready.json'), '/Applications/LibreOffice.app/Contents/MacOS/soffice', '/usr/local/bin/libreoffice']);
     const candidates = getLibreOfficeCandidates({
       dataDir,
       env: { LIBREOFFICE_PATH: envPath },
@@ -149,10 +149,11 @@ describe('managed LibreOffice runtime', () => {
     const dataDir = tempRoot();
     const managedPath = path.join(dataDir, 'runtimes/libreoffice/LibreOffice.app/Contents/MacOS/soffice');
     const system = new Set([path.join(dataDir, 'explicit-soffice'), '/Applications/LibreOffice.app/Contents/MacOS/soffice', '/usr/local/bin/libreoffice']);
+    const readyPath = path.join(dataDir, 'runtimes/libreoffice/ready.json');
     const lookup = (managedInstalled: boolean) => getLibreOfficeCandidates({
       dataDir,
       env: { LIBREOFFICE_PATH: path.join(dataDir, 'explicit-soffice'), CODE_AGENT_LIBREOFFICE_MANAGED_ONLY: '1' },
-      existsSync: (candidate) => system.has(candidate) || (managedInstalled && candidate === managedPath),
+      existsSync: (candidate) => system.has(candidate) || (managedInstalled && (candidate === managedPath || candidate === readyPath)),
       which: (binary) => (binary === 'soffice' ? '/which/soffice' : '/which/libreoffice'),
     });
     expect(lookup(false)).toEqual([]);
