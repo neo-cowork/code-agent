@@ -244,6 +244,7 @@ export const SessionAgentsPanel: React.FC = () => {
         {rows.map((row) => {
           const voiceActive = voiceCallLive && (row.key === voiceActiveAgentId || row.roleId === voiceActiveAgentId);
           const stallLevel = stallLevels.get(row.key) ?? 'none';
+          const toolSteps = row.task?.progress?.toolSteps;
           return (
             <div
               key={row.key}
@@ -303,6 +304,11 @@ export const SessionAgentsPanel: React.FC = () => {
                     >
                       {statusLabel(row)}
                     </span>
+                    {toolSteps !== undefined && (
+                      <span className="text-[10px] text-zinc-500" data-testid="agents-panel-tool-steps">
+                        {interpolatePlural(t.expert.workRecord.tools, toolSteps)}
+                      </span>
+                    )}
                     {stopHintKey === row.key && (
                       <span
                         data-testid={`agents-panel-stop-hint-${row.key}`}

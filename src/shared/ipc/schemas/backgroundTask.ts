@@ -81,6 +81,7 @@ export const TaskProgressSchema: z.ZodType<TaskProgress> = z.object({
     at: z.number(),
   }).optional(),
   failedToolCalls: z.number().optional(),
+  toolSteps: z.number().optional(),
 });
 
 export const TaskFailureSchema: z.ZodType<TaskFailure> = z.object({
