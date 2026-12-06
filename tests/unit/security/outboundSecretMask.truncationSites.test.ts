@@ -24,7 +24,8 @@ describe.each(sites)('$name', ({ before, marker, after }) => {
   }
 
   it('masks Bearer at every offset with four or more token characters', () => {
-    const token = 'eyJFAKE01header.FAKE02payload.FAKE03test';
+    // Every four-character window contains a non-hex character so it cannot collide with a placeholder digest.
+    const token = 'eyJFAKE01HEADER.FAKE02PAYLOAD.FAKE03TEST';
     for (let offset = 1; offset <= token.length; offset++) {
       const sent = mask('Bearer ' + token.slice(0, offset));
       if (offset >= 3) expect(sent, `offset ${offset}`).toMatch(/\{\{SECRET_(?:BEARER_TOKEN|JWT_TOKEN)_[0-9a-f]{8}\}\}/);

@@ -39,6 +39,8 @@ it.each([
   'Use Bearer eyJ when testing',
   'pkg@1.2.3',
   'name@2x.png',
+  'See docs@AGENTS.md.',
+  'Contact user@example.com.',
   'UUID: ffffffff-ffff-ffff-ffff-411111111111',
   'Order 4111111111111112 is in progress',
   'Order: 9111111111111112',

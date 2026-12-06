@@ -200,7 +200,7 @@ const CARD_REMNANT_PATTERN = /(?<![\dA-Za-z.]|[\dA-Za-z]-)(\d(?:[ -]?\d){11,17})
 const EMAIL_REMNANT_PATTERN = /(?<![A-Za-z0-9._%+-])([A-Za-z0-9_%+-][A-Za-z0-9._%+-]+)@([A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.??)?(?=\.{3}|…|\r?\n|$)/g;
 
 function hasKnownCardIssuerPrefix(digits: string): boolean {
-  // Reuse the issuer ranges by testing each supported complete length.
+  // These three lengths cover every issuer range in the full-card check.
   return [13, 15, 16].some((length) => hasKnownCardIssuer(digits.slice(0, length).padEnd(length, '0')));
 }
 
@@ -232,7 +232,7 @@ function maskPrivateRules(text: string): string {
     const lead = offset > 0 && whole[offset - 1] === '\\' && /[ntrbf]/.test(local[0]) ? 1 : 0;
     const addressLocal = local.slice(lead);
     if (addressLocal.length < 2 || addressLocal.toLowerCase() === 'git'
-      || /\.[A-Za-z]{2,}$/.test(domain ?? '') || URL_USERINFO_PREFIX.test(whole.slice(0, offset + lead))) return matched;
+      || /\.[A-Za-z]{2,}\.?$/.test(domain ?? '') || URL_USERINFO_PREFIX.test(whole.slice(0, offset + lead))) return matched;
     return matched.slice(0, lead) + placeholderFor({ type: 'email' }, matched.slice(lead));
   });
   return output;
