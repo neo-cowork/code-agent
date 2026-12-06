@@ -1,7 +1,6 @@
 // Run `npx tsx scripts/acceptance/cron-quota-1308-stub.ts serve` for the Dev package.
 // In Settings → Models → Zhipu, set 接口地址 (Base URL) to the printed root URL.
-// Choose Run now on a Zhipu scheduled task. Open macOS Notification Center by
-// clicking the menu-bar clock to capture the failure banner. Restore the original Base URL.
+// See docs/testing/notification-banner-capture.md for the Dev capture procedure and cleanup.
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';

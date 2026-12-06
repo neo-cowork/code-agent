@@ -27,7 +27,7 @@ interface CronExecutionListProps {
   /** Immutable execution location keyed by job id. */
   runsOnByJobId?: Record<string, CronJobDefinition['runsOn']>;
   /** jobId → 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：running 行状态格换 amber 徽章。 */
-  awaitingByJobId?: Map<string, Pick<AwaitingApprovalRun, 'tool' | 'commandPreview'>>;
+  awaitingByJobId?: Map<string, Pick<AwaitingApprovalRun, 'tool' | 'commandPreview' | 'displayAction'>>;
 }
 
 const thClass = 'whitespace-nowrap px-1 py-2';
@@ -100,7 +100,7 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
               : undefined;
             const rowReason = deniedSentence ?? wakeSkipText ?? incompleteReason;
             const costRunsOn = execution.runsOn ?? runsOnByJobId?.[execution.jobId];
-            const awaitingLabel = awaitingApprovalLabel(cc, awaitingByJobId?.get(execution.jobId));
+            const awaitingLabel = awaitingApprovalLabel(cc, awaitingByJobId?.get(execution.jobId), t);
             const isSelected = execution.id === selectedExecutionId;
             const rowTone = isSelected ? 'bg-zinc-800/80' : 'bg-zinc-900/40 hover:bg-zinc-800/50';
             return (

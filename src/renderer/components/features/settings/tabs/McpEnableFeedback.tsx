@@ -7,7 +7,7 @@ import { createLogger } from '../../../../utils/logger';
 import { Button } from '../../../primitives';
 
 const logger = createLogger('McpEnableFeedback');
-type EnableState = 'installing' | 'cancelling' | 'authorization_not_completed';
+type EnableState = 'installing' | 'cancelling' | 'authorization_not_completed' | 'registration_rejected';
 
 export function isMcpEnablePending(state?: EnableState): boolean {
   return state === 'installing' || state === 'cancelling';
@@ -29,9 +29,10 @@ export function useMcpEnable(
       const result = await ipcService.invokeDomain<McpEnableOutcome>(
         IPC_DOMAINS.MCP, 'setServerEnabled', { serverName, enabled },
       );
-      const authorizationIncomplete = result.status === 'authorization_not_completed';
-      if (authorizationIncomplete) nextState = 'authorization_not_completed';
-      onComplete(serverName, enabled && !authorizationIncomplete);
+      if (result.status === 'authorization_not_completed' || result.status === 'registration_rejected') {
+        nextState = result.status;
+      }
+      onComplete(serverName, enabled && nextState === undefined);
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'CANCELLED')) {
         logger.error('Failed to toggle server', error);
@@ -76,6 +77,14 @@ export function McpEnableFeedback({
   const { t } = useI18n();
   const copy = t.settings.mcp.management;
   if (!state) return null;
+  if (state === 'registration_rejected') {
+    // 授权方拒绝自动登记：重新登录也没用，所以不给「登录」按钮，只说原因和出路。
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary" data-card-actions>
+        <span role="status">{t.settings.mcp.grid.cardStatus.registrationRejected}</span>
+      </div>
+    );
+  }
   const waitingText = oauth ? copy.enableSignInWaiting : remote ? copy.enableRemoteWaiting : copy.installing;
 
   return (

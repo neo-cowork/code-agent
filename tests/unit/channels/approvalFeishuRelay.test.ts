@@ -9,6 +9,7 @@
 // ============================================================================
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { PARKED_APPROVAL_ENTRY_PATH } from '../../../src/shared/parkedApprovalLocation';
+import { toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 import { EventEmitter } from 'events';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
@@ -40,6 +41,7 @@ const mockOrchestrator = { resolveParkedApproval: vi.fn() };
 const getOrchestrator = vi.fn(() => mockOrchestrator as unknown);
 const getSession = vi.fn();
 const auditLogger = { logSecurityIncident: vi.fn() };
+const hostLocale = vi.hoisted(() => ({ value: 'zh' as 'zh' | 'en' }));
 
 vi.mock('../../../src/host/channels/channelManager', () => ({
   getChannelManager: () => channelManager,
@@ -55,6 +57,10 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 }));
 vi.mock('../../../src/host/security/auditLogger', () => ({
   getAuditLogger: () => auditLogger,
+}));
+vi.mock('../../../src/host/config/hostUiLocale', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/config/hostUiLocale')>(),
+  getHostUiLocale: () => hostLocale.value,
 }));
 
 import { approvalParkEvents } from '../../../src/host/agent/approvalParkEvents';
@@ -104,6 +110,7 @@ describe('decodeApprovalValue', () => {
 describe('ApprovalFeishuRelay', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    hostLocale.value = 'zh';
     approvalParkEvents.removeAllListeners();
     channelManager.removeAllListeners();
     channelManager.getActiveChannel = vi.fn(() => mockChannel);
@@ -137,7 +144,8 @@ describe('ApprovalFeishuRelay', () => {
     await vi.waitFor(() => expect(mockChannel.sendCard).toHaveBeenCalledTimes(1));
     const [chatId, text, buttons] = mockChannel.sendCard.mock.calls[0];
     expect(chatId).toBe('oc_1');
-    expect(text).toContain('mail_send');
+    expect(text).toContain(`无人值守任务想执行「${toolUserLabel('mail_send', 'zh')}」。`);
+    expect(text).not.toContain('mail_send');
     expect(text).toContain('离开本机');
     expect(text).toContain(`在${PARKED_APPROVAL_ENTRY_PATH}也能处理；点下方按钮可直接批准或拒绝。`);
     expect(text).not.toMatch(/收件箱|inbox/i);
@@ -312,9 +320,36 @@ describe('ApprovalFeishuRelay', () => {
     await vi.waitFor(() => expect(mockChannel.updateCard).toHaveBeenCalledTimes(1));
     const [messageId, text] = mockChannel.updateCard.mock.calls[0];
     expect(messageId).toBe('om_1');
-    expect(text).toContain('已批准');
-    expect(text).toContain('mail_send');
+    expect(text).toBe(`✅ 已批准：${toolUserLabel('mail_send', 'zh')}`);
+    expect(text).not.toContain('mail_send');
     void relay;
+  });
+
+  // N-FIX-PARKED-APPROVAL-CHANNEL-WRITE-VOIDED-ON-RESTART-FU1 r2：真飞书群收到的卡片写着「无人值守任务想执行 `Write`」。
+  it('parked Write → the card names the action like the web card (写入文件), never the bare tool id', async () => {
+    startRelay();
+    approvalParkEvents.emit('parked', { id: 'perm-w', sessionId: 's1', tool: 'Write', riskClass: null });
+    await vi.waitFor(() => expect(mockChannel.sendCard).toHaveBeenCalledTimes(1));
+    const [, text, buttons] = mockChannel.sendCard.mock.calls[0];
+    expect(text).toContain('无人值守任务想执行「写入文件」。');
+    expect(text).not.toMatch(/\bWrite\b|`/);
+    expect(buttons.map((button: { text: string }) => button.text)).toEqual(['✅ 批准', '⛔ 拒绝']);
+  });
+
+  it('English UI → the whole card, buttons and verdict are English with the localized action name', async () => {
+    hostLocale.value = 'en';
+    startRelay();
+    approvalParkEvents.emit('parked', { id: 'perm-en', sessionId: 's1', tool: 'Write', riskClass: 'external' });
+    await vi.waitFor(() => expect(mockChannel.sendCard).toHaveBeenCalledTimes(1));
+    const [, text, buttons] = mockChannel.sendCard.mock.calls[0];
+    expect(text).toContain('An unattended task wants to: Write file.');
+    expect(text).toContain('Automations → Run history');
+    expect(text).not.toMatch(/[\u4e00-\u9fff]|\bWrite\b(?! file)/);
+    expect(buttons.map((button: { text: string }) => button.text)).toEqual(['✅ Approve', '⛔ Reject']);
+
+    approvalParkEvents.emit('resolved', { id: 'perm-en', sessionId: 's1', status: 'rejected' });
+    await vi.waitFor(() => expect(mockChannel.updateCard).toHaveBeenCalledTimes(1));
+    expect(mockChannel.updateCard.mock.calls[0][1]).toBe('⛔ Rejected: Write file');
   });
 
   it('resolved for an unknown / never-mirrored approval → no card update', async () => {

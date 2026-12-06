@@ -1,8 +1,12 @@
 import type { Transport } from '@modelcontextprotocol/client';
-import type { McpEnableOutcome } from '../../shared/ipc/schemas/mcp';
+import { MCP_OAUTH_REGISTRATION_REJECTED_ERROR, type McpEnableOutcome } from '../../shared/ipc/schemas/mcp';
 import { createLogger } from '../services/infra/logger';
 import { isAbortError } from './mcpClientHelpers';
-import { isOAuthAuthorizationRequiredError } from './mcpErrors';
+import {
+  describeMcpOAuthRegistrationRejection,
+  isOAuthAuthorizationRequiredError,
+  mcpOAuthRegistrationRejectionOf,
+} from './mcpErrors';
 import { cancelPendingMcpOAuthConsent } from './mcpOAuthConsent';
 import { getMcpOAuthCoordinator, McpOAuthAuthorizationDeclinedError, type McpOAuthCallbackResult } from './mcpOAuthCoordinator';
 
@@ -23,6 +27,7 @@ export async function enableOAuthMcpServer(
     cancelPendingMcpOAuthConsent(serverName, 'mcp');
   };
   signal.addEventListener('abort', cancelAuthorization, { once: true });
+  let registrationRejected = false;
   try {
     try {
       await connect();
@@ -33,7 +38,15 @@ export async function enableOAuthMcpServer(
     signal.throwIfAborted();
     if (commitIfConnected()) return { status: 'connected' };
   } catch (error) {
-    if (!signal.aborted && !isAbortError(error) && !(error instanceof McpOAuthAuthorizationDeclinedError)
+    const rejection = mcpOAuthRegistrationRejectionOf(error);
+    if (rejection) {
+      // 授权方拒绝自动登记：以前这里因回环流程已建立而被当成「未完成登录」吞掉，原因不留痕。
+      registrationRejected = true;
+      logger.warn(`MCP OAuth dynamic client registration rejected for ${serverName}`, {
+        reason: MCP_OAUTH_REGISTRATION_REJECTED_ERROR,
+        ...describeMcpOAuthRegistrationRejection(rejection),
+      });
+    } else if (!signal.aborted && !isAbortError(error) && !(error instanceof McpOAuthAuthorizationDeclinedError)
       && !coordinator.getFlowForServerIdentity(serverIdentity)) {
       await rollback();
       throw error;
@@ -47,7 +60,7 @@ export async function enableOAuthMcpServer(
   // transport before retry is possible.
   await waitForAuthorization();
   await rollback();
-  return { status: 'authorization_not_completed' };
+  return { status: registrationRejected ? 'registration_rejected' : 'authorization_not_completed' };
 }
 
 export function trackMcpOAuthAuthorization(

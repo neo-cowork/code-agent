@@ -205,11 +205,12 @@ describe('CronCenterPanel visible-list detail invariant (FB-1428)', () => {
       jobsInBackend = [{ ...job, mailSourceIssue: 'not-authorized' }];
       await act(async () => { await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS); });
       expect(screen.getAllByText('邮件授权已失效')).toHaveLength(2);
-      expect(screen.getByRole('button', { name: '去设置' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: '打开系统设置' })).toBeTruthy();
 
       jobsInBackend = [job];
       await act(async () => { await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS); });
       expect(screen.queryByText('邮件授权已失效')).toBeNull();
+      expect(screen.queryByRole('button', { name: '打开系统设置' })).toBeNull();
       expect(screen.getAllByText('启用', { exact: true })).toHaveLength(2);
     } finally {
       cleanup();

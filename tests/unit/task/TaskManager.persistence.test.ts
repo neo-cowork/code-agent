@@ -331,6 +331,55 @@ describe('TaskManager message event persistence', () => {
     await run;
   });
 
+  it('keeps an auxiliary cancellation from terminating the foreground session stream', async () => {
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    const broadcast = vi.fn();
+    const observer = vi.fn();
+    manager.initialize({ configService: {} as never, onAgentEvent: broadcast });
+    manager.observeAgentEvents(observer);
+    sessionManagerState.getSession.mockResolvedValue({ messages: [] });
+    let finish!: () => void;
+    orchestratorMocks.sendMessage.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const run = manager.startBackgroundTask('task-cancel', 'session-1', 'background work');
+    await vi.waitFor(() => expect(orchestratorMocks.configs).toHaveLength(1));
+    await orchestratorMocks.configs[0].onEvent({ type: 'turn_start', data: { turnId: 'aux-turn' } });
+    await orchestratorMocks.configs[0].onEvent({ type: 'turn_end', data: { turnId: 'aux-turn' } });
+    await orchestratorMocks.configs[0].onEvent({ type: 'agent_complete', data: null });
+    await orchestratorMocks.configs[0].onEvent({ type: 'agent_cancelled', data: null });
+    await orchestratorMocks.configs[0].onEvent({ type: 'message', data: {
+      id: 'withdraw-marker', role: 'assistant', content: '[approval-withdrawn]', timestamp: 1,
+    } });
+    expect(broadcast).not.toHaveBeenCalledWith('session-1', expect.objectContaining({ type: 'agent_cancelled' }));
+    for (const type of ['turn_start', 'turn_end', 'agent_complete']) {
+      expect(broadcast).not.toHaveBeenCalledWith('session-1', expect.objectContaining({ type }));
+      expect(observer).toHaveBeenCalledWith('session-1', expect.objectContaining({ type }), 'task-cancel');
+    }
+    expect(broadcast).not.toHaveBeenCalledWith('session-1', expect.objectContaining({ type: 'message' }));
+    expect(sessionManagerState.addMessageToSession).not.toHaveBeenCalledWith('session-1', expect.objectContaining({ id: 'withdraw-marker' }));
+    expect(observer).toHaveBeenCalledWith('session-1', expect.objectContaining({ type: 'agent_cancelled' }), 'task-cancel');
+    finish();
+    await run;
+  });
+
+  it('reports a new-message withdrawal as a task-specific cancellation', async () => {
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+    sessionManagerState.getSession.mockResolvedValue({ messages: [] });
+    let finish!: () => void;
+    orchestratorMocks.sendMessage.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    orchestratorMocks.getPendingPermissionRequests.mockReturnValue([{ id: 'waiting' }]);
+    orchestratorMocks.cancel.mockImplementation(async () => { finish(); });
+    const events: unknown[] = [];
+    manager.on('task_cancelled', (event) => events.push(event));
+    const run = manager.startBackgroundTask('task-withdraw', 'session-1', 'background work');
+    await vi.waitFor(() => expect(manager.getBackgroundTaskState('task-withdraw')?.status).toBe('running'));
+    manager.cancelBackgroundTasksAwaitingApproval('session-1');
+    await run;
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'task_cancelled', data: { taskId: 'task-withdraw', cancellationReason: 'approval-withdrawn' },
+    }));
+  });
+
   it('lists host-owned pending requests with the owning session id for renderer recovery', () => {
     const manager = new TaskManager({ maxConcurrentTasks: 1 });
     manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });

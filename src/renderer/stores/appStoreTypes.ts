@@ -110,8 +110,8 @@ export interface SettingsCapabilityFocus {
   kind: 'skill' | 'mcp' | 'connector';
   id: string;
   nonce: number;
-  /** 深链来源：'onboarding' = 首启引导（落页横幅按引导措辞、只展示显示名）；缺省 = 会话页 */
-  source?: 'onboarding' | 'external-import';
+  /** 深链来源决定落页横幅文案，缺省为会话页。 */
+  source?: 'onboarding' | 'external-import' | 'cron-connector-lost';
 }
 
 /** /goal 自治模式的前端运行态（per-session，由 SSE goal_* 事件驱动）。 */

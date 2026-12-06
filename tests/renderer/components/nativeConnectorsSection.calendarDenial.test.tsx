@@ -60,6 +60,9 @@ describe('NativeConnectorsSection calendar denial card', () => {
   it('shows the denied sentence and opens Calendar settings from the card button', async () => {
     mount(status({ detailCode: 'calendar_denied', checkedAt: 1_700_000_000_000, settingsPane: 'calendars' }));
     const card = await screen.findByTestId('native-connector-card-calendar');
+    expect(card.textContent).toContain(zh.settings.nativeConnectors.readiness.failed);
+    expect(card.textContent).not.toContain(zh.settings.nativeConnectors.readiness.unchecked);
+    expect(card.querySelector('span.text-badge-danger')?.textContent).toBe(zh.settings.nativeConnectors.readiness.failed);
     expect(card.querySelector('p')?.textContent).toBe(DENIED_DETAIL);
     expect(card.textContent).not.toContain(zh.settings.nativeConnectors.grid.statusDetail.unchecked);
     const button = screen.getByRole('button', { name: zh.settings.nativeConnectors.openAutomationSettings });
@@ -73,6 +76,8 @@ describe('NativeConnectorsSection calendar denial card', () => {
   it('after Check, an undecided calendar shows its sentence and no settings button', async () => {
     mount(status({ detailCode: 'calendar_undecided', checkedAt: 1_700_000_000_000 }));
     const card = await screen.findByTestId('native-connector-card-calendar');
+    expect(card.textContent).toContain(zh.settings.nativeConnectors.readiness.unchecked);
+    expect(card.textContent).not.toContain(zh.settings.nativeConnectors.readiness.failed);
     expect(card.querySelector('p')?.textContent).toBe(UNDECIDED_DETAIL);
     expect(screen.queryByRole('button', { name: zh.settings.nativeConnectors.openAutomationSettings })).toBeNull();
     expect(card.textContent).not.toMatch(/osascript|Command failed|\/v1\/|EKAuthorization|settingsPane|not_authorized|\b(denied|undecided|granted|calendars|automation)\b/);
@@ -97,6 +102,7 @@ describe('NativeConnectorsSection calendar denial card', () => {
     testLocale.value = 'en';
     mount(status({ detailCode: 'calendar_denied', checkedAt: 1_700_000_000_000, settingsPane: 'calendars' }));
     const card = await screen.findByTestId('native-connector-card-calendar');
+    expect(card.querySelector('span.text-badge-danger')?.textContent).toBe(en.settings.nativeConnectors.readiness.failed);
     expect(card.querySelector('p')?.textContent).toBe(enCodes.calendar_denied);
     expect(card.textContent).not.toMatch(CJK);
     expect(screen.getByRole('button', { name: en.settings.nativeConnectors.openAutomationSettings })).toBeTruthy();

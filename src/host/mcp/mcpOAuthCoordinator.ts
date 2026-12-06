@@ -5,6 +5,9 @@ import {
   type OAuthCoordinatorMessages,
   type OAuthFlow,
 } from '../connectors/oauth/oauthCoordinator';
+import { createLogger } from '../services/infra/logger';
+
+const logger = createLogger('McpOAuthCoordinator', { lane: 'mcp' });
 
 export const MCP_OAUTH_FLOW_TIMEOUT_MS = OAUTH_FLOW_TIMEOUT_MS;
 
@@ -14,6 +17,8 @@ export interface BeginMcpOAuthFlowInput {
   authorizationServerIssuer: string;
   serverUrl?: string;
   configSource?: string;
+  /** 固定回环端口：与已登记（或即将登记）的 redirect_uri 一致；缺省为随机端口。 */
+  loopbackPort?: number;
 }
 
 export interface McpOAuthFlow {
@@ -36,9 +41,18 @@ export interface McpOAuthCallbackResult {
   code: string;
 }
 
+/**
+ * The user clicked the chat card's sign-in button (ADR-090 §8 note): the issuer they already
+ * consented to, read before the tokens were dropped, and the scope upgrade if any.
+ */
+interface CardReauthorization {
+  storedIssuer: string | undefined;
+  requiredScope: string | undefined;
+}
+
 export interface McpOAuthCoordinatorOptions {
   timeoutMs?: number;
-  openAuthorization?: (authUrl: URL, flow: McpOAuthFlow) => void | Promise<void>;
+  openAuthorization?: (authUrl: URL, flow: McpOAuthFlow, cardReauthorization?: CardReauthorization) => void | Promise<void>;
 }
 
 export class McpOAuthAuthorizationDeclinedError extends Error {
@@ -64,14 +78,29 @@ const MCP_MESSAGES: OAuthCoordinatorMessages = {
 
 export class McpOAuthCoordinator {
   private readonly coordinator: OAuthCoordinator;
+  /** serverIdentity → one-shot chat-card marker; the next authorization page for that server consumes it. */
+  private readonly cardReauthorizations = new Map<string, CardReauthorization>();
 
   constructor(options: McpOAuthCoordinatorOptions = {}) {
     const openAuthorization = options.openAuthorization ?? openAuthorizationWithConsent;
     this.coordinator = new OAuthCoordinator({
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       messages: MCP_MESSAGES,
-      openAuthorization: (authUrl, flow) => openAuthorization(authUrl, toMcpFlow(flow)),
+      openAuthorization: (authUrl, flow) => {
+        const mcpFlow = toMcpFlow(flow);
+        const cardReauthorization = this.cardReauthorizations.get(mcpFlow.serverIdentity);
+        this.cardReauthorizations.delete(mcpFlow.serverIdentity);
+        return openAuthorization(authUrl, mcpFlow, cardReauthorization);
+      },
     });
+  }
+
+  markCardReauthorization(serverIdentity: string, marker: CardReauthorization): void {
+    this.cardReauthorizations.set(serverIdentity, marker);
+  }
+
+  clearCardReauthorization(serverIdentity: string): void {
+    this.cardReauthorizations.delete(serverIdentity);
   }
 
   async beginFlow(input: BeginMcpOAuthFlowInput): Promise<McpOAuthFlow> {
@@ -79,7 +108,9 @@ export class McpOAuthCoordinator {
       accountLabel: input.serverName,
       accountId: input.serverIdentity,
       authorizationServerIssuer: input.authorizationServerIssuer,
-      redirect: { mode: 'loopback-random' },
+      redirect: input.loopbackPort !== undefined
+        ? { mode: 'loopback-fixed', port: input.loopbackPort }
+        : { mode: 'loopback-random' },
       ...(input.serverUrl !== undefined ? { resourceUrl: input.serverUrl } : {}),
       ...(input.configSource !== undefined ? { configSource: input.configSource } : {}),
     });
@@ -148,11 +179,28 @@ function toMcpCallbackResult(result: OAuthCallbackResult): McpOAuthCallbackResul
   };
 }
 
-async function openAuthorizationWithConsent(authUrl: URL, flow: McpOAuthFlow): Promise<void> {
+/** Why a chat-card re-login still needs the in-app consent dialog; undefined = open the browser directly. */
+function cardConsentReason(flow: McpOAuthFlow, card: CardReauthorization): string | undefined {
+  if (card.requiredScope !== undefined) return 'scope_upgrade';
+  if (!card.storedIssuer) return 'issuer_unknown';
+  return card.storedIssuer === flow.authorizationServerIssuer ? undefined : 'issuer_changed';
+}
+
+async function openAuthorizationWithConsent(authUrl: URL, flow: McpOAuthFlow, cardReauthorization?: CardReauthorization): Promise<void> {
   const [{ requestMcpOAuthConsent }, { openExternal }] = await Promise.all([
     import('./mcpOAuthConsent'),
     import('../platform/nativeShell'),
   ]);
+  if (cardReauthorization) {
+    // Same server URL (serverIdentity) and the issuer the user already consented to: the card click is the consent.
+    const reason = cardConsentReason(flow, cardReauthorization);
+    if (!reason) {
+      logger.info('Opening MCP sign-in page directly from the chat card', { serverName: flow.serverName, reason: 'card_relogin_same_issuer' });
+      await openExternal(authUrl.toString());
+      return;
+    }
+    logger.info('Chat-card MCP sign-in still asks for consent', { serverName: flow.serverName, reason });
+  }
   const redirectHost = new URL(flow.redirectUrl).host;
   const consent = await requestMcpOAuthConsent({
     serverName: flow.serverName,

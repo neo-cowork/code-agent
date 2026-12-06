@@ -30,6 +30,8 @@ export interface ToolContext {
   runId?: string;
   /** Native parent used for child-agent settlement, distinct from a surface owner. */
   spawnParentRunId?: string;
+  questionAgentId?: string;
+  questionTask?: { id: string; name: string };
   /** Conversation turn that owns this tool call and its durable projections. */
   turnId?: string;
   /** Stable user message that originated this native turn. */
@@ -76,6 +78,8 @@ export interface ToolContext {
   foregroundAutoMcpServerIds?: readonly string[];
   /** 本次 LLM 请求实际下发的工具名列表（来自 requestManifest）；缺省表示未知。 */
   requestToolNames?: readonly string[];
+  /** 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。 */
+  channelGuest?: import('../../shared/contract/channel').ChannelGuestTurn;
   /** Run-scoped discovery source; production callers omit it and use the app singleton. */
   skillDiscoveryService?: SkillDiscoveryService;
   /** Run-scoped telemetry owner propagated to spawned agents. */
@@ -244,6 +248,12 @@ export interface PermissionRequestData {
    * 非 external 时属性缺省（≠ null）。
    */
   riskClass?: 'external';
+  /**
+   * N-PERM-NL-RULES-K2：这条审批来自「交回我亲手做」一句话规则（handback）。卡面换
+   * handback 文案与两键（我做完了 / 让 Neo 做这一次）；无人值守停车走同一 flag 进
+   * 收件箱行与通知文案。只改呈现与文案，不改变裁决优先级。
+   */
+  handback?: boolean;
   /** Decision trace: why this permission was requested (populated on deny/ask) */
   decisionTrace?: import('../../shared/contract/decisionTrace').DecisionTrace;
   /**

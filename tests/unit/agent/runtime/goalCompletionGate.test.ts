@@ -16,7 +16,8 @@ import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeC
 import type { ContextAssembly } from '../../../../src/host/agent/runtime/contextAssembly';
 import { ControlState } from '../../../../src/host/agent/runtime/controlState';
 import { RunStatsState } from '../../../../src/host/agent/runtime/runStatsState';
-import { HostReasonCode } from '../../../../src/shared/contract';
+import { GOAL_MODE } from '../../../../src/shared/constants/agent';
+import { HostReasonCode, type Message, type ToolCall, type ToolResult } from '../../../../src/shared/contract';
 
 function makeCtx(goalModeOverrides: Record<string, unknown> = {}) {
   const goalMode = {
@@ -482,5 +483,159 @@ describe('handleGoalCompletionGate — 闸1 验证基础设施故障（infraFail
     expect(result).toBe('continue');
     expect(goalMode.recordGateFailure).toHaveBeenCalledWith(1);
     expect(goalMode.markMetDegraded).not.toHaveBeenCalled();
+  });
+});
+
+describe('N-FIX-GOAL-EVIDENCE-GATE-IGNORES-BROWSER-CALLS：闸0 事件大白话理由与纯浏览器任务直通', () => {
+  const ENGLISH_SENTENCE_RE = /[A-Za-z]{3,} [A-Za-z]{3,} [A-Za-z]{3,}/;
+  const INTERNAL_TOKEN_RE = /Browser|browser_action|Write|Read|Bash|attempt_completion|evidence\./;
+
+  function gateZeroEvents(ctx: RuntimeContext) {
+    return (ctx.onEvent as ReturnType<typeof vi.fn>).mock.calls
+      .map(([event]) => event)
+      .filter((event: { type: string; data?: { gate?: number } }) => event.type === 'goal_gate' && event.data?.gate === 0);
+  }
+
+  function assistantTurn(id: string, toolCalls: ToolCall[]): Message {
+    return { id, role: 'assistant', content: '', timestamp: 1, toolCalls } as Message;
+  }
+
+  function toolTurn(id: string, toolResults: ToolResult[]): Message {
+    return { id, role: 'tool', content: JSON.stringify(toolResults), timestamp: 2, toolResults } as Message;
+  }
+
+  beforeEach(() => {
+    mockRunVerifyGate.mockReset();
+    mockRunReviewGate.mockReset();
+    mockRunReviewGate.mockResolvedValue({
+      pass: true,
+      parsed: true,
+      impossible: false,
+      reason: '回答覆盖全部页面要素。',
+    });
+  });
+
+  it('闸0 goal_gate 事件在缺失命令、未附依据、打回耗尽、延后核对与核对通过五种路径下均使用纯中文大白话', async () => {
+    // 1. missing-command（含 Browser navigate 原始声称文本）
+    const missingCmd = makeCtx();
+    (missingCmd.ctx as unknown as { goalEvidenceState: { bounces: number }; messages: Message[] }).goalEvidenceState = { bounces: 0 };
+    (missingCmd.ctx as unknown as { messages: Message[] }).messages = [];
+    await handleGoalCompletionGate(missingCmd.ctx, missingCmd.contextAssembly, [{
+      id: 'c-missing',
+      name: 'attempt_completion',
+      arguments: { summary: 'done', evidence: { commands: ['Browser navigate http://127.0.0.1:62157/'] } },
+    }], 2);
+
+    // 2. nothing-claimed
+    const nothingClaimed = makeCtx();
+    (nothingClaimed.ctx as unknown as { goalEvidenceState: { bounces: number }; messages: Message[] }).goalEvidenceState = { bounces: 0 };
+    (nothingClaimed.ctx as unknown as { messages: Message[] }).messages = [];
+    await handleGoalCompletionGate(nothingClaimed.ctx, nothingClaimed.contextAssembly, [{
+      id: 'c-empty',
+      name: 'attempt_completion',
+      arguments: { summary: 'done' },
+    }], 2);
+
+    // 3. exhausted
+    const exhausted = makeCtx();
+    (exhausted.ctx as unknown as { goalEvidenceState: { bounces: number }; messages: Message[] }).goalEvidenceState = {
+      bounces: GOAL_MODE.EVIDENCE_GATE_MAX_BOUNCES,
+    };
+    (exhausted.ctx as unknown as { messages: Message[] }).messages = [];
+    await handleGoalCompletionGate(exhausted.ctx, exhausted.contextAssembly, [{
+      id: 'c-exhausted',
+      name: 'attempt_completion',
+      arguments: { summary: 'done', evidence: { commands: ['Browser navigate http://127.0.0.1:62157/'] } },
+    }], 4);
+
+    // 4. deferral（有 verifyCommand 且未自报证据）
+    mockRunVerifyGate.mockResolvedValue({
+      pass: true, exitCode: 0, output: 'ok', timedOut: false,
+      command: 'npm test', cwd: '/tmp/test', durationMs: 5, stdoutTail: 'ok', stderrTail: '', spawnFailed: false,
+    });
+    const deferred = makeCtx({ getVerifyCommand: vi.fn().mockReturnValue('npm test') });
+    (deferred.ctx as unknown as { goalEvidenceState: { bounces: number }; messages: Message[] }).goalEvidenceState = { bounces: 0 };
+    (deferred.ctx as unknown as { messages: Message[] }).messages = [];
+    await handleGoalCompletionGate(deferred.ctx, deferred.contextAssembly, [{
+      id: 'c-deferred',
+      name: 'attempt_completion',
+      arguments: { summary: 'done' },
+    }], 2);
+
+    for (const [label, targetCtx, expectedVerdict] of [
+      ['missing-command', missingCmd.ctx, 'repair_prompt'],
+      ['nothing-claimed', nothingClaimed.ctx, 'repair_prompt'],
+      ['exhausted', exhausted.ctx, 'exhausted_release'],
+      ['deferred', deferred.ctx, 'allow_finalize'],
+    ] as const) {
+      const events = gateZeroEvents(targetCtx);
+      expect(events, label).toHaveLength(1);
+      expect(events[0].data.verdict, label).toBe(expectedVerdict);
+      const reason = String(events[0].data.reason ?? '');
+      expect(reason.length, label).toBeGreaterThan(0);
+      expect(reason, label).not.toMatch(ENGLISH_SENTENCE_RE);
+      expect(reason, label).not.toMatch(INTERNAL_TOKEN_RE);
+      expect(reason, label).not.toContain('http://127.0.0.1:62157/');
+    }
+  });
+
+  it('纯浏览器会话（9 次成功 Browser 调用、零 Write/Read/Bash）首次 attempt_completion 即一次通过闸0', async () => {
+    const browserCalls: ToolCall[] = [
+      { id: 'b1', name: 'Browser', arguments: { action: 'navigate', engine: 'managed', url: 'http://127.0.0.1:62157/' } },
+      { id: 'b2', name: 'Browser', arguments: { action: 'get_content', engine: 'managed' } },
+      { id: 'b3', name: 'Browser', arguments: { action: 'navigate', engine: 'managed', url: 'http://127.0.0.1:62157/form' } },
+      { id: 'b4', name: 'Browser', arguments: { action: 'get_dom_snapshot', engine: 'managed' } },
+      { id: 'b5', name: 'Browser', arguments: { action: 'type', engine: 'managed', text: 'Neo', targetRef: 'tref_1' } },
+      { id: 'b6', name: 'Browser', arguments: { action: 'click', engine: 'managed', targetRef: 'tref_2' } },
+      { id: 'b7', name: 'Browser', arguments: { action: 'navigate', engine: 'managed', url: 'http://127.0.0.1:62157/delayed' } },
+      { id: 'b8', name: 'Browser', arguments: { action: 'wait', engine: 'managed', timeout: 5000 } },
+      { id: 'b9', name: 'Browser', arguments: { action: 'get_content', engine: 'managed' } },
+    ];
+    const browserResults: ToolResult[] = browserCalls.map((call) => ({
+      toolCallId: call.id,
+      success: true,
+      output: 'ok',
+      duration: 15,
+    }));
+
+    const { ctx, goalMode, contextAssembly } = makeCtx();
+    (ctx as unknown as { goalEvidenceState: { bounces: number } }).goalEvidenceState = { bounces: 0 };
+    (ctx as unknown as { messages: Message[] }).messages = [
+      assistantTurn('m-browser-calls', browserCalls),
+      toolTurn('m-browser-results', browserResults),
+    ];
+
+    const outcome = await handleGoalCompletionGate(ctx, contextAssembly, [{
+      id: 'c-browser-only',
+      name: 'attempt_completion',
+      arguments: {
+        summary: '已通过托管浏览器读取全部页面内容。',
+        evidence: {
+          commands: [
+            'Browser navigate http://127.0.0.1:62157',
+            'Browser navigate http://127.0.0.1:62157/form/',
+            'Browser type Neo',
+            'Browser click',
+            'Browser wait',
+            'Browser get_content',
+          ],
+        },
+      },
+    }], 10);
+
+    expect(outcome).toBe('break');
+    expect(goalMode.markMet).toHaveBeenCalledTimes(1);
+    expect(contextAssembly.injectSystemMessage).not.toHaveBeenCalledWith(
+      expect.stringContaining('<goal-evidence-gate-failed>'),
+      'goal-gate',
+    );
+
+    const gate0 = gateZeroEvents(ctx);
+    expect(gate0).toHaveLength(1);
+    expect(gate0[0].data.pass).toBe(true);
+    expect(gate0[0].data.verdict).toBe('allow_finalize');
+    expect(gate0[0].data.verdict).not.toBe('repair_prompt');
+    expect(String(gate0[0].data.reason)).not.toMatch(ENGLISH_SENTENCE_RE);
+    expect(String(gate0[0].data.reason)).not.toMatch(INTERNAL_TOKEN_RE);
   });
 });

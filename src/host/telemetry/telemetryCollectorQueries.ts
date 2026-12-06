@@ -7,10 +7,12 @@
 
 import type { TelemetryModelCall, TelemetryToolCall } from '../../shared/contract/telemetry';
 import { redactCredentialText } from '../../shared/security/secretPatterns';
+import { stripTaskOutcomeMarker } from '../task/taskOutcomeMarkerStrip';
 import type { TelemetryStorage } from './telemetryStorage';
 
+/** 模型原文里的后台结局标记是内部协议，不进遥测（会话回放会把模型输出展示给人看）。 */
 function redactTelemetryString(value: string | undefined): string | undefined {
-  return typeof value === 'string' ? redactCredentialText(value) : value;
+  return typeof value === 'string' ? redactCredentialText(stripTaskOutcomeMarker(value)) : value;
 }
 
 export function redactTelemetryModelCall(call: TelemetryModelCall): TelemetryModelCall {

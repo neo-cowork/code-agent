@@ -10,6 +10,7 @@
 // - no-renderer：CLI/headless 无浏览器连接 → 调用方决定 fallback（成本确认=不花钱）
 // - answered：拿到用户选择
 // - declined：用户主动拒绝回答
+// - delegated：用户明确把选择交给后台助手
 // - timeout：无交互 renderer 的等待路径超时
 // - aborted：运行取消 / 会话切换
 // ============================================================================
@@ -21,6 +22,18 @@ import type {
 import { normalizeUserQuestionOption } from '../../../shared/contract/askUserQuestion';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { AppWindow, hasInteractiveUi, ipcHost } from '../../platform';
+import { resolveBackgroundQuestionReminderMs } from '../../../shared/constants/backgroundQuestion';
+import { UNNAMED_DYNAMIC_AGENT } from '../../../shared/constants/agent';
+import { backgroundQuestionCopy } from '../../../shared/i18n/backgroundQuestion';
+import { getBackgroundSubagentRegistry } from '../../agent/backgroundSubagentRegistry';
+import { resolveSessionTaskResultLocale } from '../../services/commandCenter/sessionTaskResultLocale';
+import type { PendingApprovalRepository } from '../../services/core/repositories/PendingApprovalRepository';
+import { USER_QUESTION_DECISION_KIND, persistBackgroundQuestion } from './backgroundQuestionLedger';
+import {
+  hydrateRecoveredBackgroundQuestions,
+  listRecoveredBackgroundQuestions,
+  respondToRecoveredBackgroundQuestion,
+} from './recoveredBackgroundQuestions';
 import { INTERACTION_TIMEOUTS } from '../../../shared/constants';
 import {
   canOfferRegisteredUserQuestion,
@@ -39,7 +52,7 @@ import { withApprovalTrace } from '../../telemetry/telemetryService';
 
 const logger = createLogger('UserQuestionPrompt');
 
-export type PromptUserStatus = 'answered' | 'declined' | 'no-renderer' | 'timeout' | 'aborted';
+export type PromptUserStatus = 'answered' | 'declined' | 'delegated' | 'no-renderer' | 'timeout' | 'aborted';
 
 export interface PromptUserResult {
   status: PromptUserStatus;
@@ -49,6 +62,8 @@ export interface PromptUserResult {
 
 export interface PromptUserOptions {
   sessionId?: string;
+  agentId?: string;
+  requesterTask?: { id: string; name: string };
   abortSignal?: AbortSignal;
   /** 覆盖无交互 renderer 路径的默认超时（INTERACTION_TIMEOUTS.USER_QUESTION）。 */
   timeoutMs?: number;
@@ -56,18 +71,40 @@ export interface PromptUserOptions {
   notify?: { title: string; body: string };
 }
 
-const pending = new Map<
-  string,
-  { request: UserQuestionRequest; resolve: (r: UserQuestionResponse) => void; timeout: ReturnType<typeof setTimeout> }
->();
+const pending = new Map<string, {
+  request: UserQuestionRequest;
+  resolve: (r: UserQuestionResponse) => void;
+  timeout: ReturnType<typeof setTimeout>;
+  reminder?: ReturnType<typeof setTimeout>;
+  settle?: ReturnType<typeof persistBackgroundQuestion>;
+}>();
 
 export function listPendingUserQuestions(): UserQuestionRequest[] {
-  return Array.from(pending.values(), ({ request }) => request);
+  return [...Array.from(pending.values(), ({ request }) => request), ...listRecoveredBackgroundQuestions()];
 }
 
 let handlerRegistered = false;
 
+function closePendingQuestion(
+  request: UserQuestionRequest,
+  outcome: 'answered' | 'declined' | 'cancelled' | 'expired',
+): void {
+  const entry = pending.get(request.id);
+  if (!entry) return;
+  entry.settle?.(outcome);
+  clearTimeout(entry.timeout);
+  clearTimeout(entry.reminder);
+  pending.delete(request.id);
+  if (request.agentId || request.requesterTaskId) {
+    AppWindow.getAllWindows()[0]?.webContents.send(IPC_CHANNELS.USER_QUESTION_CLOSED, {
+      id: request.id,
+      sessionId: request.sessionId,
+    });
+  }
+}
+
 function questionSettlement(response: UserQuestionResponse) {
+  if (response.delegated === true) return { outcome: 'answered' as const, answer: { delegated: true } };
   return response.declined === true
     ? { outcome: 'answered' as const, answer: { declined: true as const, ...(response.reason ? { reason: response.reason } : {}) } }
     : { outcome: 'answered' as const, answer: { answers: response.answers } };
@@ -79,8 +116,8 @@ function settleUserQuestionResponse(response: UserQuestionResponse): void {
     notifyIfLateDecisionResponse(response.requestId);
     return;
   }
-  clearTimeout(p.timeout);
-  pending.delete(response.requestId);
+  if (response.delegated === true && !p.request.agentId && !p.request.requesterTaskId) return;
+  closePendingQuestion(p.request, response.declined ? 'declined' : 'answered');
   cancelRegisteredUserQuestion(response.requestId, questionSettlement(response));
   p.resolve(response);
 }
@@ -91,9 +128,21 @@ function ensureResponseHandler(): void {
   ipcHost.handle(
     IPC_CHANNELS.USER_QUESTION_RESPONSE,
     async (_event, response: UserQuestionResponse) => {
-      settleUserQuestionResponse(response);
+      if (!await respondToRecoveredBackgroundQuestion(response)) settleUserQuestionResponse(response);
     },
   );
+}
+
+export function hydrateUserQuestionsAtBoot(repo: PendingApprovalRepository, now?: number): void {
+  hydrateRecoveredBackgroundQuestions(repo, now);
+  ensureResponseHandler();
+}
+
+function helperName(agentId: string): string {
+  const helper = getBackgroundSubagentRegistry().getStatus(agentId);
+  const name = helper?.displayName?.trim();
+  if (name && name !== UNNAMED_DYNAMIC_AGENT && name !== agentId) return name;
+  return helper?.title?.trim() || backgroundQuestionCopy[resolveSessionTaskResultLocale()].helper;
 }
 
 /**
@@ -115,6 +164,8 @@ export async function promptUserInChat(
   const request: UserQuestionRequest = {
     id: `q-${Date.now()}-${crypto.randomUUID().split('-')[0]}`,
     sessionId: opts.sessionId,
+    ...(opts.agentId ? { agentId: opts.agentId }
+      : opts.requesterTask ? { requesterTaskId: opts.requesterTask.id, requesterName: opts.requesterTask.name } : {}),
     questions: normalizedQuestions,
     timestamp: Date.now(),
   };
@@ -126,84 +177,84 @@ export async function promptUserInChat(
     return { status: 'no-renderer' };
   }
 
-  const releaseHold = holdStallClock(opts.sessionId);
+  const helperId = request.agentId ?? request.requesterTaskId;
+  const releaseHold = holdStallClock(opts.agentId ? undefined : opts.sessionId);
   try {
     return await withApprovalTrace('ask_user', async () => {
+      if (opts.abortSignal?.aborted) return { status: 'aborted' };
       const timeoutMs = opts.timeoutMs ?? INTERACTION_TIMEOUTS.USER_QUESTION;
+      const background = helperId && hasInteractiveRenderer && opts.timeoutMs === undefined;
+      const notify = opts.notify ?? (background ? {
+        title: backgroundQuestionCopy[resolveSessionTaskResultLocale()].notificationTitle,
+        body: request.questions[0]?.question ?? '',
+      } : undefined);
+      let abortWait = () => {};
+      const settle = background && helperId
+        ? persistBackgroundQuestion(request, request.requesterName ?? helperName(helperId), () => abortWait())
+        : undefined;
       const responsePromise = new Promise<UserQuestionResponse>((resolve, reject) => {
-        const timeout = hasInteractiveRenderer
-          ? setTimeout(() => {
-            pending.delete(request.id);
-            cancelRegisteredUserQuestion(request.id, { outcome: 'expired' });
-            markDecisionRequestExpired(request.id, '用户问题');
+        abortWait = () => {
+          if (!pending.has(request.id)) return;
+          closePendingQuestion(request, 'cancelled');
+          cancelRegisteredUserQuestion(request.id, { outcome: 'cancelled' });
+          reject(new Error('aborted'));
+        };
+        const timeout = setTimeout(() => {
+          closePendingQuestion(request, 'expired');
+          cancelRegisteredUserQuestion(request.id, { outcome: 'expired' });
+          markDecisionRequestExpired(request.id, USER_QUESTION_DECISION_KIND);
+          if (hasInteractiveRenderer) {
             logger.warn('Interactive user question expired after 24h backstop', {
               requestId: request.id,
               sessionId: request.sessionId,
             });
-            reject(new Error('parked-timeout'));
-          }, INTERACTION_TIMEOUTS.PARKED_APPROVAL)
-          : setTimeout(() => {
-            pending.delete(request.id);
-            cancelRegisteredUserQuestion(request.id, { outcome: 'expired' });
-            markDecisionRequestExpired(request.id, '用户问题');
-            reject(new Error('timeout'));
-          }, timeoutMs);
-        pending.set(request.id, { request, resolve, timeout });
-
-        if (opts.abortSignal) {
-          opts.abortSignal.addEventListener(
-            'abort',
-            () => {
-              const p = pending.get(request.id);
-              if (p) {
-                clearTimeout(p.timeout);
-                pending.delete(request.id);
-                cancelRegisteredUserQuestion(request.id, { outcome: 'cancelled' });
-                reject(new Error('aborted'));
-              }
-            },
-            { once: true },
-          );
-        }
+          }
+          reject(new Error(hasInteractiveRenderer ? 'parked-timeout' : 'timeout'));
+        }, hasInteractiveRenderer ? INTERACTION_TIMEOUTS.PARKED_APPROVAL : timeoutMs);
+        const reminderDelay = resolveBackgroundQuestionReminderMs();
+        const reminder = background && notify && reminderDelay < INTERACTION_TIMEOUTS.PARKED_APPROVAL
+          ? setTimeout(() => {
+            notifyDecisionNeeded({ sessionId: opts.sessionId, ...notify });
+            logger.info('Background helper question reminder sent', { requestId: request.id });
+          }, reminderDelay)
+          : undefined;
+        pending.set(request.id, { request, resolve, timeout, reminder, settle });
+        opts.abortSignal?.addEventListener('abort', abortWait, { once: true });
       });
 
       try {
         if (hasInteractiveRenderer) {
           mainWindow?.webContents.send(IPC_CHANNELS.USER_QUESTION_ASK, request);
+          if (helperId) {
+            logger.info('Background helper question sent', {
+              requestId: request.id,
+              sessionId: request.sessionId,
+              ...(request.agentId ? { agentId: request.agentId } : { taskId: request.requesterTaskId }),
+            });
+          }
         }
         const voiceOffered = offerRegisteredUserQuestion(request, settleUserQuestionResponse);
         if (!hasInteractiveRenderer && !voiceOffered) {
-          const p = pending.get(request.id);
-          if (p) {
-            clearTimeout(p.timeout);
-            pending.delete(request.id);
-          }
+          closePendingQuestion(request, 'cancelled');
           logger.warn('user question route disappeared before delivery', {
             requestId: request.id,
             sessionId: request.sessionId,
           });
+          opts.abortSignal?.removeEventListener('abort', abortWait);
           return { status: 'no-renderer' };
         }
       } catch (error) {
-        const p = pending.get(request.id);
-        if (p) {
-          clearTimeout(p.timeout);
-          pending.delete(request.id);
-          cancelRegisteredUserQuestion(request.id, { outcome: 'cancelled' });
-        }
+        closePendingQuestion(request, 'cancelled');
+        cancelRegisteredUserQuestion(request.id, { outcome: 'cancelled' });
+        opts.abortSignal?.removeEventListener('abort', abortWait);
         throw error;
       }
 
       try {
-        if (opts.notify) {
-          notifyDecisionNeeded({
-            sessionId: opts.sessionId,
-            title: opts.notify.title,
-            body: opts.notify.body,
-          });
-        }
+        if (notify) notifyDecisionNeeded({ sessionId: opts.sessionId, ...notify });
 
         const response = await responsePromise;
+        if (response.delegated === true) return { status: 'delegated', response };
         return { status: response.declined === true ? 'declined' : 'answered', response };
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
@@ -214,6 +265,8 @@ export async function promptUserInChat(
             ? '等待用户回答超过 24 小时，停车请求已按安全兜底拒绝。'
             : headlessDecisionTimeoutReason(timeoutMs),
         };
+      } finally {
+        opts.abortSignal?.removeEventListener('abort', abortWait);
       }
     }, opts.sessionId);
   } finally {

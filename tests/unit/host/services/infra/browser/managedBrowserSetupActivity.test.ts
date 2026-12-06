@@ -1,10 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import type { Browser, BrowserContext } from 'playwright';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browserPool } from '../../../../../../src/host/services/infra/browserPool';
 import { closeIdleManagedBrowsers } from '../../../../../../src/host/services/infra/browser/closeIdleManagedBrowsers';
 import type { SystemChromeCdpLaunchInput } from '../../../../../../src/host/services/infra/browser/browserLaunchHelpers';
+import * as processProbe from '../../../../../../src/host/services/infra/browser/isolatedProfileSweep';
 import { RunRegistry } from '../../../../../../src/host/runtime/runRegistry';
 import { ManagedBrowserProviderAdapter, managedBrowserServiceKey } from '../../../../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter';
 import { SurfaceExecutionRuntime, type SurfaceRuntimeIdentityV1 } from '../../../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
@@ -213,6 +216,20 @@ describe('managed browser setup activity versus production idle cleanup', () => 
     expect(result.closed).toBe(wasRunning ? 1 : 0);
     expect(result.skipped).toContainEqual(expect.objectContaining({ key: managedBrowserServiceKey(owner), reason: 'pool-in-use' }));
     await h.runtime.endRun(owner);
+  });
+
+  it('finishes the surface profile sweep before releasing the browser', async () => {
+    // The launch fixture runs a Node child, so there is no Chrome command line to find.
+    vi.spyOn(processProbe, 'listProcessCommands').mockResolvedValue('');
+    const key = `surface-close-sweep-${randomUUID()}`;
+    const service = browserPool.acquire(key);
+    await service.launch({ provider: 'system-chrome-cdp' });
+    const profileDir = service.getSessionState().profileDir ?? '';
+    expect(existsSync(profileDir)).toBe(true);
+
+    await browserPool.releaseAgent(key);
+
+    expect(existsSync(profileDir), 'surface profile sweep still pending after browser release').toBe(false);
   });
 
   it('keeps the shared personal browser protected until both overlapping cron exports settle', async () => {

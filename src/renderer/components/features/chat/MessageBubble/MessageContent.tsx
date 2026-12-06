@@ -376,8 +376,16 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
       ul({ children }) {
         return <ul className="my-2 pl-5 space-y-1 list-disc marker:text-zinc-600">{children}</ul>;
       },
-      ol({ children }) {
-        return <ol className="my-2 pl-5 space-y-1 list-decimal marker:text-zinc-600">{children}</ol>;
+      ol({ node, start, children }) {
+        const nodeItemCount = node?.children.filter((child) => child.type === 'element' && child.tagName === 'li').length;
+        const itemCount = nodeItemCount ?? React.Children.toArray(children).filter(React.isValidElement).length;
+        const largestOrdinal = (start ?? 1) + itemCount - 1;
+        const className = largestOrdinal >= 100
+          ? 'my-2 pl-9 space-y-1 list-decimal marker:text-zinc-600'
+          : largestOrdinal >= 10
+            ? 'my-2 pl-7 space-y-1 list-decimal marker:text-zinc-600'
+            : 'my-2 pl-5 space-y-1 list-decimal marker:text-zinc-600';
+        return <ol className={className}>{children}</ol>;
       },
       li({ children }) {
         return <li className="text-zinc-400">{children}</li>;
@@ -563,6 +571,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
       img({ src, alt }) {
         return (
           <MarkdownMediaImage
+            key={src}
             src={src}
             alt={alt}
             messageId={messageId}

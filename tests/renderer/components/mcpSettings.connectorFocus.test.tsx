@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // MCPSettings 连接器深链落点横幅：来源措辞 + 显示名（禁裸 id）+ 滚动高亮
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IPC_DOMAINS } from '@shared/ipc';
 import {
   buildWorkbenchMcpRegistryItem,
   type WorkbenchMcpRegistryItem,
@@ -102,6 +103,11 @@ vi.mock('../../../src/renderer/components/features/settings/sections', () => ({
     'div',
     { 'data-testid': 'saas-connector-feishu' },
     'FeishuCard',
+  ),
+  MailboxConnectorCard: () => React.createElement(
+    'div',
+    { 'data-testid': 'mailbox-connector-card' },
+    'MailboxCard',
   ),
 }));
 
@@ -333,5 +339,74 @@ describe('MCPSettings connector focus landing', () => {
     expect(banner.textContent).toContain('From setup: connect Feishu');
     expect(banner.textContent).not.toContain('feishu');
     expect(en.onboarding.focusFromOnboarding).toBe('From setup: connect {name}');
+  });
+});
+
+describe('MCPSettings OAuth restore', () => {
+  const id = 'signed-in-connector';
+  const copy = zh.settings.mcpOAuthRestore;
+
+  function renderCard({
+    enabled,
+    authMode,
+    hasOAuthTokens,
+  }: Pick<WorkbenchMcpRegistryItem, 'enabled' | 'authMode' | 'hasOAuthTokens'>) {
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id,
+      label: 'Test Connector',
+      selected: false,
+      enabled,
+      authMode,
+      hasOAuthTokens,
+      status: enabled ? 'connected' : 'disconnected',
+      transport: 'http-streamable',
+      toolCount: enabled ? 1 : 0,
+      resourceCount: 0,
+    }));
+    render(<MCPSettings />);
+    return within(screen.getByTestId(`mcp-connector-card-${id}`));
+  }
+
+  beforeEach(() => {
+    mockLanguage.value = 'zh';
+    mockInvokeDomain.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    mcpServers.length = 0;
+  });
+
+  it('shows the hint and enables the disabled OAuth connector when Restore is clicked', async () => {
+    const card = renderCard({ enabled: false, authMode: 'oauth', hasOAuthTokens: true });
+    expect(card.getByText(copy.hint)).toBeTruthy();
+    expect(card.getByText(zh.settings.mcp.grid.cardStatus.disabled)).toBeTruthy();
+    expect(card.getByRole('switch')).toBeTruthy();
+    expect(mockInvokeDomain).not.toHaveBeenCalled();
+
+    let completeEnable!: () => void;
+    mockInvokeDomain.mockImplementationOnce(() => new Promise((resolve) => {
+      completeEnable = () => resolve({ status: 'connected' });
+    }));
+    fireEvent.click(card.getByRole('button', { name: copy.restore }));
+    expect(mockInvokeDomain).toHaveBeenCalledExactlyOnceWith(IPC_DOMAINS.MCP, 'setServerEnabled', {
+      serverName: id,
+      enabled: true,
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(card.queryByText(copy.hint)).toBeNull();
+    expect(card.queryByRole('button', { name: copy.restore })).toBeNull();
+    await act(() => completeEnable());
+  });
+
+  it.each([
+    { state: 'disabled OAuth without tokens', enabled: false, authMode: 'oauth', hasOAuthTokens: false },
+    { state: 'disabled non-OAuth', enabled: false, authMode: undefined, hasOAuthTokens: true },
+    { state: 'connected OAuth', enabled: true, authMode: 'oauth', hasOAuthTokens: true },
+  ] as const)('omits the hint for $state', ({ enabled, authMode, hasOAuthTokens }) => {
+    const card = renderCard({ enabled, authMode, hasOAuthTokens });
+    expect(card.queryByText(copy.hint)).toBeNull();
+    expect(card.queryByRole('button', { name: copy.restore })).toBeNull();
   });
 });

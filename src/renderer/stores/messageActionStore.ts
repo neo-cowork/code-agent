@@ -63,11 +63,11 @@ interface MessageActionState {
   /** Send a plain prompt through the registered chat sender. */
   sendPrompt: (content: string, context?: SendContext) => Promise<void>;
 
-  /** Regenerate an assistant message: re-send the preceding user message. Returns true if a send was dispatched. */
+  /** Regenerate an assistant message: re-send the preceding user message (a user message id re-sends that question itself). Returns true if a send was dispatched. */
   regenerateMessage: (messageId: string) => boolean;
   /** 失败用户气泡：把原文和附件取回 composer，发出时复用同一个 clientMessageId。 */
   editAndResendMessage: (messageId: string) => void;
-  /** Regenerate the most recent assistant message (keyboard shortcut entry, no hover needed). Returns true if one was found. */
+  /** Regenerate the last turn: the most recent assistant message, or a trailing question that has no reply yet (keyboard shortcut / stall Retry). Returns true if one was found. */
   regenerateLast: () => boolean;
   /** Create an independent child session from a completed assistant reply. */
   createForkFromReply: (
@@ -78,6 +78,11 @@ interface MessageActionState {
 
 function createForkIdempotencyKey(sourceSessionId: string, anchorAssistantMessageId: string): string {
   return `fork:${sourceSessionId}:${anchorAssistantMessageId}:${crypto.randomUUID()}`;
+}
+
+/** 能重问的一问：用户亲口发的（非 meta），有字或有附件。regenerateLast 停在哪、regenerateMessage 往回找到哪，同一个口径。 */
+function isResendableQuestion(message: Message): boolean {
+  return message.role === 'user' && !message.isMeta && Boolean(message.content?.trim() || message.attachments?.length);
 }
 
 export const useMessageActionStore = create<MessageActionState>((set, get) => ({
@@ -181,8 +186,9 @@ export const useMessageActionStore = create<MessageActionState>((set, get) => ({
       return true;
     }
 
-    for (let i = idx - 1; i >= 0; i--) {
-      if (messages[i].role === 'user' && !messages[i].isMeta && (messages[i].content?.trim() || messages[i].attachments?.length)) {
+    // 传进来的就是一问（首字前停下、没有助手消息的那一轮）时从它自己找起，不然会落到上一问。
+    for (let i = messages[idx].role === 'user' ? idx : idx - 1; i >= 0; i--) {
+      if (isResendableQuestion(messages[i])) {
         const failed = messages[i].metadata?.sendFailed === true;
         if (running && !failed) return false;
         const userAttachments = messages[i].attachments;
@@ -222,9 +228,11 @@ export const useMessageActionStore = create<MessageActionState>((set, get) => ({
     const { _getMessages, regenerateMessage } = get();
     if (!_getMessages) return false;
     const messages = _getMessages();
+    // 最后一轮 = 最后一条助手消息，或后面还没有回复的一问：首字前停下的一轮没有助手消息
+    // （开轮前就停，或空草稿随停止被清掉），越过这一问去找助手消息会把上一轮已答完的问题重发一遍。
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'assistant' && messages[i].id) {
-        regenerateMessage(messages[i].id!);
+      if ((messages[i].role === 'assistant' || isResendableQuestion(messages[i])) && messages[i].id) {
+        regenerateMessage(messages[i].id);
         return true;
       }
     }

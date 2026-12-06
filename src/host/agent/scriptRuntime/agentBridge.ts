@@ -299,6 +299,10 @@ export async function runAgentCall(call: AgentCallPayload, ctx: ScriptRunContext
             name: call.options?.agentType ?? 'workflow-agent',
             systemPrompt: DEFAULT_AGENT_SYSTEM_PROMPT,
             availableTools: tools,
+            // Align per-call cap with the 30-min worker cap (still bounded by ctx.signal) so the
+            // 15-min ROLE_EXECUTION_MINIMUM default cannot kill an in-flight call before SINGLE_CALL_MS
+            // announces a stall; hard timeout attribution therefore lands at the worker level.
+            maxExecutionTimeMs: SCRIPT_RUNTIME.WORKER_TIMEOUT_MS,
           },
           context: ctx.deriveSubagentContext({
             agentId,

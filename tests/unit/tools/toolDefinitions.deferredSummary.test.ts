@@ -99,9 +99,42 @@ describe('getDeferredToolsSummary MCP name index (GAP-008)', () => {
     expect(summary).toContain('Browser');
   });
 
+  // 通道访客轮（N-FIX-GUEST-DENIED-TOOL-REPLY）：名单外的延迟工具和 MCP 名字一个都不宣传，
+  // 也不给「去设置里开启 X」那行（访客开不了、开了也用不上）。指挥台前台面不传 onlyAllowed，
+  // 同一份名单照旧宣传名单外的工具——它要靠看见它们触发后台交接。
+  it('advertises only allowlisted tools in a channel guest turn, with no Settings unlock line', () => {
+    getToolSearchService().registerMCPTools([{
+      name: 'mcp__brave-search__brave_web_search',
+      shortDescription: 'Brave web search',
+      tags: ['mcp', 'network'],
+      aliases: ['brave'],
+      source: 'mcp',
+      mcpServer: 'brave-search',
+    }]);
+    const allowlist = ['ToolSearch', 'Read', 'ReadDocument', 'MemoryRead'];
+
+    const guest = getDeferredToolsSummary([], allowlist, undefined, true);
+    expect(guest).toContain('ReadDocument');
+    expect(guest).toContain('MemoryRead');
+    for (const outside of ['Browser', 'WebFetch', 'brave', '[mcp:', 'are not enabled']) {
+      expect(guest).not.toContain(outside);
+    }
+
+    const foreground = getDeferredToolsSummary([], allowlist);
+    expect(foreground).toContain('Browser');
+    expect(foreground).toContain('WebFetch');
+    expect(foreground).toContain('[mcp:brave-search] mcp__brave-search__brave_web_search');
+    expect(foreground).toContain('are not enabled');
+  });
+
   it('keeps listing deferred tools when no allowlist is active (undefined/empty)', () => {
     expect(getDeferredToolsSummary([], undefined)).toContain('Browser');
     expect(getDeferredToolsSummary([], [])).toContain('Browser');
+  });
+
+  it('advertises no deferred tools or setup hints for an empty guest list', () => {
+    expect(getDeferredToolsSummary([], [], undefined, true)).toBe('');
+    expect(getDeferredToolsSummary([], undefined, undefined, true)).toBe('');
   });
 
   // 压测预算须卡在名字档与全量档之间，且对 keyless（CI 形）与 keyed 两态都成立

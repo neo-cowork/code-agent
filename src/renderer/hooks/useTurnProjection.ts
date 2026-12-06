@@ -30,7 +30,7 @@ import {
   stripStreamBreakMarker,
 } from '../utils/streamInterruptionPresentation';
 import { normalizeEditArgs } from '@shared/utils/editToolArgs';
-import { isRecoverableAfterLaterSuccess } from './failureRecovery';
+import { dropSelfCorrectedWakeBounces, isRecoverableAfterLaterSuccess } from './failureRecovery';
 import { isToolInterruptionPlaceholder } from '../utils/toolExecutionPresentation';
 import { buildModelDecisionProjectionKey } from './modelDecisionProjectionKey';
 
@@ -230,6 +230,7 @@ export function projectTurns(
     if (isSkillStatusMessage(msg)) {
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -257,6 +258,7 @@ export function projectTurns(
     if (msg.source === 'goal' && isGoalNoticeContent(msg.content)) {
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -284,6 +286,7 @@ export function projectTurns(
     if (msg.source === 'model' && isModelFallbackNoticeContent(msg.content)) {
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -311,6 +314,7 @@ export function projectTurns(
     if (msg.source === 'system' && isContextCompressionSignalContent(msg.content)) {
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -335,29 +339,30 @@ export function projectTurns(
       continue;
     }
 
-    // 折叠成一行的记录：自动化提示（isMeta）/ 用户给成员补话（N-SUBAGENT-INPUT）。后者不看 isMeta：
-    // 专家团路径落的是可见 user 消息（团长推理历史要看得到，isMeta 会被过滤掉），展示上同样折叠、不开新轮。
-    if (msg.metadata?.memberInput || (msg.isMeta && msg.metadata?.automation)) {
-      if (!currentTurn) {
-        turnCounter++;
-        currentTurn = {
-          turnNumber: turnCounter,
-          turnId: `turn-${turnCounter}`,
+    const mailboxReceipt = msg.role === 'assistant' && !msg.isMeta && msg.metadata?.mailboxFollowUp;
+    if (mailboxReceipt || msg.metadata?.memberInput || (msg.isMeta && msg.metadata?.automation)) {
+      let noticeTurn: TraceTurn | null = mailboxReceipt ? null : currentTurn;
+      if (!noticeTurn) {
+        noticeTurn = {
+          turnNumber: ++turnCounter,
+          turnId: mailboxReceipt ? `mailbox-receipt:${msg.id}` : `turn-${turnCounter}`,
           nodes: [],
           status: 'completed',
           startTime: msg.timestamp,
+          ...(mailboxReceipt ? { standalone: true } : {}),
         };
-        turns.push(currentTurn);
+        turns.push(noticeTurn);
+        if (!mailboxReceipt) currentTurn = noticeTurn;
       }
-      currentTurn.nodes.push({
-        id: `${msg.id}-${msg.metadata.memberInput ? 'member-input' : 'automation'}`,
+      noticeTurn.nodes.push({
+        id: mailboxReceipt ? msg.id : `${msg.id}-${msg.metadata?.memberInput ? 'member-input' : 'automation'}`,
         messageId: msg.id,
         type: 'assistant_text',
         content: msg.content,
         timestamp: msg.timestamp,
         metadata: msg.metadata,
       });
-      currentTurn.endTime = msg.timestamp;
+      noticeTurn.endTime = msg.timestamp;
       continue;
     }
 
@@ -372,6 +377,7 @@ export function projectTurns(
     if (msg.compaction) {
       const node: TraceNode = {
         id: `${msg.id}-compaction`,
+        messageId: msg.id,
         type: 'system',
         content: msg.compaction.content,
         timestamp: msg.timestamp,
@@ -422,6 +428,7 @@ export function projectTurns(
       }
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         subtype: spec.subtype,
         content: spec.displayContent ? spec.displayContent(msg.metadata ?? {}) : msg.content,
@@ -461,6 +468,7 @@ export function projectTurns(
     ) {
       currentTurn.nodes.push({
         id: msg.id,
+        messageId: msg.id,
         type: 'user',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -498,6 +506,7 @@ export function projectTurns(
 
       currentTurn.nodes.push({
         id: msg.id,
+        messageId: msg.id,
         // 语音派出的那条指令是通话 brain 改写的，不是用户原话（原话是字幕那条）。
         // 存的是 role:'user'（runtime 需要一条用户轮），但**不能顶着用户身份显示在右边**——
         // 那等于把机器编的话安在用户嘴里。投成左侧节点，由渲染层标明来源。
@@ -569,7 +578,7 @@ export function projectTurns(
         let projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
         let textMetadata = includeAgentError ? projectedMetadata : contentMetadata;
         if (streamInterruptionReason && !streamBreakKeptSegment && (recoveryMessage || isPersistedStreamInterruptionMessage(msg))) {
-          const partial = streamInterruptionReason === 'user' ? stoppedPartialText(msg, messages, content) : null;
+          const partial = streamInterruptionReason === 'user' || streamInterruptionReason === 'approval-withdrawn' ? stoppedPartialText(msg, messages, content) : null;
           if (partial === null) {
             const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
             if (bare) turn.nodes.push(bare);
@@ -831,6 +840,7 @@ export function projectTurns(
   projectAgentErrorRuns(messages, turns);
   markFeedbackEligibleNodes(turns);
   markRecoveredFailures(turns);
+  dropSelfCorrectedWakeBounces(turns, messages);
 
   for (const turn of turns) {
     if (turn.endTime !== undefined) turn.endTime = Math.max(turn.endTime, turn.startTime);
@@ -922,7 +932,7 @@ function markFeedbackEligibleNodes(turns: TraceTurn[]): void {
         continue;
       }
 
-      if (node.type === 'assistant_text' && node.content.trim().length > 0) {
+      if (node.type === 'assistant_text' && !node.metadata?.mailboxFollowUp && node.content.trim().length > 0) {
         eligibleNode = node;
       }
     }

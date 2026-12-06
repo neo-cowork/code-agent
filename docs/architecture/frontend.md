@@ -326,14 +326,13 @@ v0.16.74 新增 `HooksSettings`：位于"能力与连接"分组，调用 `domain
 | 图片 / PDF | base64 data URL 内嵌渲染，无需外部文件服务 |
 | Reveal / Open | 头部按钮调 `@tauri-apps/plugin-opener` 在 Finder 中 reveal 或用系统默认应用打开 |
 
-## Workspace Preview Panel
+## 工作区产物预览
 
-`components/WorkspacePreviewPanel.tsx` 是会话级 artifact workbench，不只是预览列表。它展示 preview item、正文、Design PPT renderer、Prompt Apps 和 Gallery。旧 Delivery Review / Preview Feedback 侧栏已随 evaluation 子系统下线；6/1 后产品级质量状态进入 `ArtifactIssue` / Admin Review Queue。
+`hooks/useWorkspacePreviewModel.ts` 将会话消息和工具结果投影为预览条目，供工作台概览、聊天产物卡和产物预览使用。产品级质量状态由 `ArtifactIssue` 与 Admin Review Queue 承载。
 
 | Preview kind / 区域 | 职责 |
 |------|------|
-| `designBrief` / `questionForm` | Design Brief 链路的结构化意图和问卷预览 |
-| `design_ppt` | `DesignPptPreview` 展示 slides、theme、iterations、截图网格、prompt/code path，并提供 Open PPTX / Edit code |
+| `designBrief` | 有结构化设计简报时，将其附到产物预览条目 |
 | Artifact quality | kind-specific verifier 可作为证据来源，产品级 issue 由 `ArtifactIssueRepository` 和 admin review route 承载 |
 | Artifact assets | 展示生成物资产和可打开文件，不再写入旧 review queue |
 | Acceptance 状态 | game/deck/dashboard verifier 的用户入口在具体 runtime / TaskPanel task rail；release gate 看 artifact issue / replay quality report |

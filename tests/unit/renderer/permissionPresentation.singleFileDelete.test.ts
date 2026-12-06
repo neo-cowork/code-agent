@@ -91,13 +91,13 @@ it.each([
 });
 
 it.each([
-  ['zh', zh, '允许删除 old-notes.txt？', '将永久删除 old-notes.txt，不进回收站。'],
-  ['en', en, 'Allow deleting old-notes.txt?', 'Permanently deletes old-notes.txt without using Trash.'],
-] as const)('%s: names the file without its path or a count', (language, t, question, consequence) => {
+  ['zh', zh, '允许删除 old-notes.txt？', '将永久删除 old-notes.txt，不进回收站。', '将永久删除 ~/outside/old-notes.txt，不进回收站。'],
+  ['en', en, 'Allow deleting old-notes.txt?', 'Permanently deletes old-notes.txt without using Trash.',
+    'Permanently deletes ~/outside/old-notes.txt without using Trash.'],
+] as const)('%s: names the file and folds the location when the home directory is known', (language, t, question, basename, homePath) => {
   expect(permissionSummary(request, t, language)).toBe(question);
-  for (const homeDir of [null, '/Users/example']) {
-    expect(permissionConsequence(request, t, language, { homeDir })).toBe(consequence);
-  }
+  expect(permissionConsequence(request, t, language, { homeDir: null })).toBe(basename);
+  expect(permissionConsequence(request, t, language, { homeDir: '/Users/example' })).toBe(homePath);
 });
 
 it.each(['rm -rf dir', 'rm a.txt b.txt', 'rm *.txt'])('keeps the command question for %s', (command) => {

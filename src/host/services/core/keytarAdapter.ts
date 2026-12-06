@@ -31,6 +31,10 @@ export function loadKeytar(
   // 打包前的启动检查（scripts/verify-webserver-boot.mjs）只验服务能起来、用不到密钥；它用开发机自己的
   // node（Homebrew 版是 adhoc 签名、没有团队号），读钥匙串里 code-agent 那项每次都弹框要登录密码。
   if (process.env.CODE_AGENT_BOOT_SMOKE === '1') return null;
+  // 单测总开关（tests/setup.ts 打开）：任何测试都不碰真登录钥匙串。打开网页模式的测试（webEnvInit/webServer）会绕过
+  // 上面的 CLI 判断去读 code-agent 条目；跑测试的 Homebrew node 是 adhoc 签名，钥匙串按程序指纹认人，
+  // 「始终允许」也留不住——mini 每跑一次门就弹几十个框（12-03）。
+  if (process.env.CODE_AGENT_KEYCHAIN_DISABLED === '1') return null;
   if (!hasDarwinLoginKeychain()) {
     console.warn(
       '[SecureStorage] keytar skipped: no default login keychain under $HOME'

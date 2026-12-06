@@ -23,6 +23,8 @@ import {
 import { permissionRequestTypeForLevel } from './permissionRequestType';
 import type { PermissionRequestData } from './types';
 
+export const CONNECTOR_EXTERNAL_WRITE_RULE = 'C1: connector_external_write';
+
 const CONNECTOR_TOKEN_WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /** http_request 写调用命中已连接 OAuth 连接器时的身份信息（审批卡透传用）。 */
@@ -94,7 +96,7 @@ export function connectorWriteAskClassification(
         cached: false,
         traceStep: createTraceStep(
           'permission_classifier',
-          'C1: connector_external_write',
+          CONNECTOR_EXTERNAL_WRITE_RULE,
           'ask',
           reason,
           startTime,

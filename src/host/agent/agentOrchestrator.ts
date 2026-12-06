@@ -15,7 +15,6 @@ import type {
   ModelConfig,
 } from '../../shared/contract';
 import type { AgentRunOptions, ResearchUserSettings } from '../research/types';
-import { CHANNEL_REPLY_STYLE_INSTRUCTION } from '../channels/channelReplyBrevity';
 import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
 import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun';
 import { AgentLoop } from './agentLoop';
@@ -26,6 +25,7 @@ import { ToolExecutor } from '../tools/toolExecutor';
 import type { ExecutionTopology } from '../permissions';
 import { getPermissionModeManager, rolePermissionPresetToMode } from '../permissions/modes';
 import { beginRunPolicy, endRunPolicy } from '../permissions/runPolicySnapshot';
+import { resolveRunInitiatingText, stampInputProvenance } from '../permissions/runInitiatingText';
 import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
 import type { PermissionAskResult, PermissionDeliveryOutcome } from '../../shared/contract/permission';
 import { externalEngineWriteDenial } from '../services/agentEngine/agentEngineGuards';
@@ -57,7 +57,7 @@ import { getUserPresenceToolNames } from '../tools/dispatch/toolDefinitions';
 import { OrchestratorRunSettings } from './orchestratorRunSettings';
 import { OrchestratorMessageHistory } from './orchestratorMessageHistory';
 import { OrchestratorPermissionIsland } from './orchestratorPermissions';
-import { applyTurnSystemContext, buildLiveVoicePermissionNotice } from './orchestratorTurnContext';
+import { applyTurnSystemContext, buildChannelReplyStyleContext, buildLiveVoicePermissionNotice } from './orchestratorTurnContext';
 import {
   resolveExplicitAgentRouting,
   syncAutoAgentDAGStatus,
@@ -157,6 +157,7 @@ export class AgentOrchestrator {
       hasApprovalUi: config.hasApprovalUi,
       isDetachedRun: config.isDetachedRun,
       backgroundTaskLane: config.backgroundTaskLane,
+      backgroundTask: config.backgroundTaskId ? { id: config.backgroundTaskId, title: config.backgroundTaskTitle } : undefined,
       onEvent: (event) => this.onEvent(event),
       injectedPendingApprovalRepo: config.pendingApprovalRepo,
     });
@@ -170,6 +171,8 @@ export class AgentOrchestrator {
       requestPermission: this.permissions.requestPermission.bind(this.permissions),
       workingDirectory: this.workingDirectory,
       ledgerOrigin: 'desktop',
+      ...(config.backgroundTaskId && config.questionTaskName
+        ? { questionTask: { id: config.backgroundTaskId, name: config.questionTaskName } } : {}),
     });
 
     this.taskListManager = getTaskListManager();
@@ -301,7 +304,7 @@ export class AgentOrchestrator {
       runOptions = withMissingAttachmentTurnSystemContext(
         {
           ...(options ?? { mode: 'normal' as const }),
-          turnSystemContext: [...(options?.turnSystemContext ?? []), CHANNEL_REPLY_STYLE_INSTRUCTION],
+          turnSystemContext: [...(options?.turnSystemContext ?? []), ...buildChannelReplyStyleContext(messageMetadata.channel.platform, content)],
         },
         {
           sessionId: sessionId ?? 'channel',
@@ -312,6 +315,9 @@ export class AgentOrchestrator {
         },
       );
     }
+
+    // K2：IM 通道/带外部载荷的消息没有可信的用户原话，来源随 options 下传到 run 盖章处。
+    runOptions = stampInputProvenance(runOptions, messageMetadata);
 
     // Route to appropriate mode
     const mode = options?.mode ?? 'normal';
@@ -945,6 +951,7 @@ export class AgentOrchestrator {
     // 新增一处就顶破基线）。
     const boundaryAllowedToolNames = resolveRoleChatToolFace(
       content, options?.allowedToolNames, routedRole?.tools, routedRole?.id, options?.foregroundToolFace === true,
+      options?.turnExtraToolNames,
     );
     if (roleToolBoundary) {
       logger.info('[RoleBoundary] foreground role tool allowlist applied', {
@@ -980,7 +987,17 @@ export class AgentOrchestrator {
       // N-PERM-POLICYVERSION ②③：run 起点冻结权限基线——外部来源（config 热重载/hook/
       // plugin/项目设置）的放宽不作用于本 run，下个 run 起生效；收紧与用户 UI 放宽仍
       // 立即生效。放在角色档写入之后：专家自带的审批档属于本轮基线。
-      beginRunPolicy(nativeRunId, sessionId);
+      // K2 盖章（N-PERM-NL-RULES-K2）：本轮角色 id 与发起话随快照冻结——带 roleId 的一句话
+      // 规则只在这个角色上命中；preapprove 的触发短语在发起话里做逐字子串匹配。发起话只认
+      // 用户原话（content），不是拼了系统上下文的 effectiveContent；按来源定值见 runInitiatingText。
+      const delegatedContext = options?.delegatedUserRuleContext ?? (options?.resumeExistingDurableRun && sessionId
+        ? (await import('../services/commandCenter/sessionCommandTaskMarker')).recoverDelegatedUserRuleContext(sessionId, nativeRunId)
+        : undefined);
+      beginRunPolicy(nativeRunId, sessionId, delegatedContext ?? {
+        roleId: routedRole?.id,
+        initiatingText: resolveRunInitiatingText(content, options),
+        ...(options?.cronPreapprovedRuleIds && { cronPreapprovedRuleIds: options.cronPreapprovedRuleIds }),
+      });
       const runSession = sessionId ? await getSessionManager().getSession(sessionId) : undefined;
       if (sessionId) registerRunGrantScopeForTurn({ sessionId, runId: nativeRunId, parentRunId: options?.parentRunId, messages: this.messageHistory.getMessagesForRun(), options, sessionOriginKind: runSession?.origin?.kind });
       const sessionWorkspaceScope = runSession
@@ -1068,10 +1085,11 @@ export class AgentOrchestrator {
       allowedToolNames: boundaryAllowedToolNames,
       foregroundToolFace: options?.foregroundToolFace === true && !roleToolBoundary,
       foregroundAutoMcpServerIds: options?.foregroundAutoMcpServerIds,
+      channelGuest: options?.channelGuest,
       telemetryAdapter,
       persistMessage: sessionId
         ? async (message: Message) => {
-            await getSessionManager().addMessageToSession(sessionId, message);
+            await getSessionManager().addMessageToSession(sessionId, this.applyHistoryVisibility(message, options));
           }
         : undefined,
       });

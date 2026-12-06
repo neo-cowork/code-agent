@@ -31,7 +31,7 @@ import { createLogger } from '../../../../utils/logger';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { WebModeBanner } from '../WebModeBanner';
 import { LocalBridgeSection } from '../sections/localBridge';
-import { NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
+import { MailboxConnectorCard, NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
 import {
   McpServerEditor,
   type McpServerConfig,
@@ -39,6 +39,7 @@ import {
   type McpServerSaveSecrets,
 } from '../McpServerEditor';
 import { isMcpEnablePending, McpEnableFeedback, useMcpEnable } from './McpEnableFeedback';
+import { McpOAuthRestoreHint } from './McpOAuthRestoreHint';
 import { McpDiscoverTab } from './McpDiscoverTab';
 import type { McpCatalogPayload, RecommendedMcpServerEntry } from '@shared/contract/mcpCatalog';
 import type { CapabilityRiskTier } from '@shared/contract/capability';
@@ -57,6 +58,7 @@ import {
   countConnectedMcpServers,
   isConnectorCardConnected,
   getConnectorCardPresentation,
+  localizeMcpServerError,
 } from '../../../../utils/connectorCardPresentation';
 import type { WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import {
@@ -439,6 +441,9 @@ export const MCPSettings: React.FC = () => {
         <McpEnableFeedback state={connected ? undefined : enableState} oauth={server.authMode === 'oauth'}
           onCancel={() => void handleCancelServerInstall(server.id)}
           onRetry={() => void handleToggleServer(server.id, true)} />
+        {canManageMcp && !installing && server.authMode === 'oauth' && !server.enabled && server.hasOAuthTokens && (
+          <McpOAuthRestoreHint serverId={server.id} onRestore={() => void handleToggleServer(server.id, true)} />
+        )}
         {connected && server.authMode === 'oauth' && (
           <p className="mt-2 text-xs text-zinc-400">{server.toolCount === 1
             ? mcpText.management.enabledToolCountOne
@@ -615,6 +620,7 @@ export const MCPSettings: React.FC = () => {
             className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
           >
             <NativeConnectorsSection presentation="grid" />
+            <MailboxConnectorCard />
             {localMcpServers.map(renderMcpServerCard)}
           </div>
         </SettingsSection>
@@ -828,8 +834,8 @@ export const MCPSettings: React.FC = () => {
                         <td className="max-w-[220px] px-3 py-3 align-middle">
                           {server.error ? (
                             <div>
-                              <span className="block truncate text-badge-danger" title={server.error}>
-                                {server.error}
+                              <span className="block truncate text-badge-danger" title={localizeMcpServerError(server.error, mcpText.grid.cardStatus)}>
+                                {localizeMcpServerError(server.error, mcpText.grid.cardStatus)}
                               </span>
                               {requiresReauthorization && (
                                 <span className="mt-1 block text-[11px] text-badge-warning">

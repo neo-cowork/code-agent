@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import {
   UnauthorizedError,
   type OAuthClientProvider,
@@ -12,9 +13,18 @@ import type { MCPHttpStreamableServerConfig } from './types';
 import { getMcpOAuthCoordinator, type McpOAuthCallbackResult, type McpOAuthCoordinator, type McpOAuthFlow } from './mcpOAuthCoordinator';
 import { MCP_OAUTH_CLIENT_METADATA_URL } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
+import { oauthLoopbackPortOf, oauthLoopbackRedirectUrl } from '../connectors/oauth/oauthCoordinator';
 
 const PRODUCT_CLIENT_NAME = 'Agent Neo';
 const logger = createLogger('McpOAuthProvider', { lane: 'mcp' });
+
+// 旧版在回环流程建立前把这个占位地址当 redirect_uri 交给 SDK，SDK v2 在 auth() 入口就快照
+// clientMetadata，动态注册于是登记了它；之后授权用真实 127.0.0.1:<port>/callback，严格比对的
+// 授权方（Atlassian 500、Notion 400 Invalid redirect URI）一律拒绝。现在只用它识别旧登记。
+const LEGACY_PENDING_REDIRECT_URL = 'http://127.0.0.1/oauth-flow-pending';
+// 首次登记时预选的回环端口区间（IANA 动态端口）；之后按已登记的端口固定监听。
+const PINNED_LOOPBACK_PORT_MIN = 49152;
+const PINNED_LOOPBACK_PORT_MAX = 65535;
 
 type McpOAuthStorageKind = 'tokens' | 'client-info' | 'code-verifier' | 'discovery';
 type McpOAuthStorageKey = `mcp-oauth:${string}:${string}`;
@@ -81,10 +91,24 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   clientInformation(): OAuthClientInformationMixed | undefined | Promise<OAuthClientInformationMixed | undefined> {
-    const clientInformation = this.readClientInformation();
+    const clientInformation = this.readUsableClientInformation();
     if (clientInformation || !this.beforeClientMetadata) return clientInformation;
 
-    return Promise.resolve(this.beforeClientMetadata()).then(() => this.readClientInformation());
+    return Promise.resolve(this.beforeClientMetadata()).then(() => this.readUsableClientInformation());
+  }
+
+  /**
+   * 已登记客户端的回环回调地址（带端口）。严格比对 redirect_uri 的授权方要求之后每次授权都用它，
+   * 所以回环监听要固定在这个端口上。CIMD 客户端与旧占位登记没有可用值，返回 undefined。
+   */
+  registeredLoopbackRedirectUrl(): string | undefined {
+    const clientInformation = this.readClientInformation();
+    const redirectUris = clientInformation && 'redirect_uris' in clientInformation
+      ? clientInformation.redirect_uris
+      : undefined;
+    return Array.isArray(redirectUris)
+      ? redirectUris.find((uri): uri is string => typeof uri === 'string' && oauthLoopbackPortOf(uri) !== undefined)
+      : undefined;
   }
 
   saveClientInformation(clientInformation: OAuthClientInformationMixed): void {
@@ -192,6 +216,29 @@ export class McpOAuthProvider implements OAuthClientProvider {
     return `mcp-oauth:${this.serverIdentity}:issuer:${encodeURIComponent(issuer)}:client-info`;
   }
 
+  /**
+   * 旧占位地址登记的客户端一走交互授权就会被严格比对的授权方拒绝：丢掉它，让 SDK 按真实回调地址重新登记。
+   * SDK 只在令牌被拒（401/403）、没有令牌或回调换码时才读客户端信息；令牌仍有效的普通重连根本不走到这里。
+   * 只有带 refresh_token 时 SDK 会先静默刷新（不带 redirect_uri，旧登记仍可用），所以只在这时保留它；
+   * 否则下一步必然是 /authorize——过期或被撤销的旧令牌还在存储里也一样。
+   */
+  private readUsableClientInformation(): OAuthClientInformationMixed | undefined {
+    const clientInformation = this.readClientInformation();
+    const redirectUris = clientInformation && 'redirect_uris' in clientInformation
+      ? clientInformation.redirect_uris
+      : undefined;
+    if (!Array.isArray(redirectUris) || !redirectUris.includes(LEGACY_PENDING_REDIRECT_URL) || this.tokens()?.refresh_token) {
+      return clientInformation;
+    }
+    const issuer = this.authorizationServerIssuer();
+    logger.warn('Discarding MCP OAuth client registered with the legacy pending redirect; registering again', {
+      issuer,
+      reason: 'legacy-pending-redirect',
+    });
+    if (issuer) this.secureStorage.delete(this.clientInformationKey(issuer));
+    return undefined;
+  }
+
   private readClientInformation(): OAuthClientInformationMixed | undefined {
     const issuer = this.authorizationServerIssuer();
     if (!issuer) return undefined;
@@ -229,11 +276,6 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 }
 
-// SDK auth() 在入口处只对 redirectUrl 做真值判断（判定 interactive flow），
-// 真正取值发生在 state() 之后与 finishAuth 阶段——那时 flow 已由 ensureFlow 建立。
-// 占位值必须真值且永不进入真实授权 URL / token 交换。
-const OAUTH_REDIRECT_URL_PENDING = 'http://127.0.0.1/oauth-flow-pending';
-
 export function createOAuthProviderForServer(
   config: MCPHttpStreamableServerConfig,
   serverIdentity: string,
@@ -247,18 +289,40 @@ export function createOAuthProviderForServer(
   },
 ): McpOAuthProvider {
   let activeFlow: McpOAuthFlow | undefined;
+  // SDK v2 auth() 入口就快照 clientMetadata（含 redirect_uris），早于 ensureFlow 建立回环流程。
+  // 所以回调地址必须在流程建立前就确定：沿用已登记客户端的端口，否则预选一个，之后固定监听它，
+  // 让动态注册登记的 redirect_uri 与授权请求完全一致（Atlassian 这类授权方连端口都严格比对）。
+  let pinnedRedirectUrl: string | undefined;
+  const pinnedRedirect = (): string => {
+    pinnedRedirectUrl ??= provider.registeredLoopbackRedirectUrl()
+      ?? oauthLoopbackRedirectUrl(randomInt(PINNED_LOOPBACK_PORT_MIN, PINNED_LOOPBACK_PORT_MAX + 1));
+    return pinnedRedirectUrl;
+  };
   const ensureFlow = async (issuer: string | undefined) => {
     options?.enableSignal?.throwIfAborted();
     if (!issuer) {
       throw new Error('MCP OAuth authorization server issuer is not available');
     }
-    activeFlow = await coordinator.beginFlow({
+    const flowInput = {
       serverName: config.name,
       serverIdentity,
       authorizationServerIssuer: issuer,
       serverUrl: new URL(config.serverUrl).toString(),
       ...(config.scope !== undefined ? { configSource: config.scope } : {}),
-    });
+    };
+    const loopbackPort = oauthLoopbackPortOf(pinnedRedirect());
+    try {
+      activeFlow = await coordinator.beginFlow({ ...flowInput, loopbackPort });
+    } catch (error) {
+      // 端口被别的程序占了：退回随机端口能继续，但与已登记地址不一致，严格比对的授权方会拒绝。
+      logger.warn('MCP OAuth pinned loopback port is unavailable; falling back to a random port', {
+        serverName: config.name,
+        loopbackPort,
+        reason: 'pinned-loopback-port-unavailable',
+        error: error instanceof Error ? error.message : String(error),
+      });
+      activeFlow = await coordinator.beginFlow(flowInput);
+    }
     if (options?.enableSignal?.aborted) {
       coordinator.cancelFlow(activeFlow.flowId);
       options.enableSignal.throwIfAborted();
@@ -273,7 +337,7 @@ export function createOAuthProviderForServer(
       return (
         activeFlow?.redirectUrl ??
         coordinator.getFlowForServerIdentity(serverIdentity)?.redirectUrl ??
-        OAUTH_REDIRECT_URL_PENDING
+        pinnedRedirect()
       );
     },
     state: async () => {

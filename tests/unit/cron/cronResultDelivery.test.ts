@@ -4,6 +4,8 @@ import { CRON_AGENT_SNAPSHOT } from '../../../src/shared/constants';
 import { truncateUtf8Snapshot } from '../../../src/host/cron/cronAgentPrompt';
 import { extractCronAlertText } from '../../../src/shared/cronRunDigest';
 
+import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
+
 const sendMessage = vi.fn();
 const getAllAccounts = vi.fn();
 
@@ -199,6 +201,12 @@ describe('deliverCronResultToChannel push body sanitization (PR#2060 round 2)', 
     expect(result).toEqual({ delivered: false, note: 'empty-body' });
     expect(result.reason).toBeUndefined();
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('unwraps a square-bracket summary and removes its metadata from the push', async () => {
+    const result = await deliver(job('feishu:oc_group1'), chineseIncompleteCronReply).outcome;
+    expect(result.pushedBody).toBe(chineseIncompleteCronReply.split('\n')[2]);
+    expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', result.pushedBody);
   });
 
   it('removes the urgency line from a summary-only push while keeping the artifact line', async () => {

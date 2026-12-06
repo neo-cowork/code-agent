@@ -129,6 +129,51 @@ describe('EnvAssistCard', () => {
     fireEvent.click(view);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', { noticeId: cua.id, actionKind: 'request_grant', payload: { pane } }));
   });
+  it.each(['zh', 'en'] as const)('helperScreen card shows the helper-restart hint whether parked or not, hides when resolved, and never appears on helperComputer (%s)', async (language) => {
+    mocks.language = language;
+    const t = language === 'zh' ? zh : en;
+    const helperScreenNotice: EnvAssistNotice = {
+      ...notice, id: 'run|perm_screen_recording|helperScreen', class: 'perm_screen_recording',
+      target: { id: 'helperScreen', labelKey: 'env.target.helperScreen' }, sentenceKey: 'env.sentence.helperScreen',
+      action: { kind: 'request_grant', labelKey: 'env.allow.helperScreen', payload: { pane: 'screenCapture' } },
+    };
+    // Unparked helperScreen card: restart hint visible, no autoResume suffix.
+    const unparked = render(<EnvAssistCard notice={helperScreenNotice} />);
+    await screen.findByRole('button');
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(t.env.helperScreenRestartHint);
+    expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.autoResume);
+    unparked.unmount();
+
+    // Parked helperScreen card: both autoResume suffix and restart hint visible.
+    const parked = {
+      runId: 'run', mode: 'continue', interruptCause: 'env_blocked', autoResumeCount: 0, maxAutoResumeCount: 3, canContinue: true,
+      envBlocked: { class: 'perm_screen_recording', target: 'helperScreen', toolCallId: 'c1' },
+    };
+    useSessionStore.setState({ sessions: [{ id: 'session', title: 't', createdAt: 1, updatedAt: 1, durableResume: parked }] as never });
+    const parkedView = render(<EnvAssistCard notice={helperScreenNotice} />);
+    await screen.findByRole('button');
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(`${t.env.sentence.helperScreen}${t.env.autoResume}`);
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(t.env.helperScreenRestartHint);
+    parkedView.unmount();
+
+    // Resolved helperScreen card: restart hint disappears.
+    const resolvedView = render(<EnvAssistCard notice={{ ...helperScreenNotice, phase: 'resolved', doneKey: 'env.done.helperScreen', action: undefined, updatedAt: 2 }} />);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'getAvailability'));
+    expect(screen.getByTestId('env-assist-card').textContent).toBe(t.env.done.helperScreen);
+    expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.helperScreenRestartHint);
+    resolvedView.unmount();
+
+    // helperComputer card: no screen-restart hint.
+    const helperComputerNotice: EnvAssistNotice = {
+      ...notice, id: 'run|perm_accessibility|helperComputer', class: 'perm_accessibility',
+      target: { id: 'helperComputer', labelKey: 'env.target.helperComputer' }, sentenceKey: 'env.sentence.helperComputer',
+      action: { kind: 'request_grant', labelKey: 'env.allow.helperComputer', payload: { pane: 'accessibility' } },
+    };
+    render(<EnvAssistCard notice={helperComputerNotice} />);
+    await screen.findByRole('button');
+    expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.helperScreenRestartHint);
+    useSessionStore.setState({ sessions: [] });
+  });
   // N-FIX-STEP-HEADER-AND-STOPPED-ROW-REPEAT：停车等授权的那一轮，卡上说清「允许后会自动接着做」，
   // 输入框上方不再另起一行重复；不属于停车 run 的卡（不会自动续做的失败路径）不许这么说。
   it.each(['zh', 'en'] as const)('says the task picks back up by itself only for the parked run (%s)', async (language) => {

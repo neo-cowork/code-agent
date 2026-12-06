@@ -44,6 +44,7 @@ import { useAgentTreeSnapshot } from '../../../../../hooks/useAgentTreeSnapshot'
 import { isDelegationTool } from '../../../../../utils/agentActivity';
 import { backgroundTaskFailureCopy } from '../../../../../utils/agentFailureCopy';
 import { DelegationHeader, DelegationReceipt } from './DelegationReceipt';
+import { renderSearchHighlightedText, useSearchToolReveal } from '../../searchToolReveal';
 import { projectSupersededDelegationFailures } from './delegationFailureRuns';
 import {
   deriveDelegationPresentation,
@@ -264,6 +265,14 @@ export function ToolCallDisplay({
   const [expanded, setExpanded] = useState(false);
   // Track if user manually toggled
   const [userToggled, setUserToggled] = useState(false);
+  const searchReveal = useSearchToolReveal();
+  const isRevealTarget = searchReveal?.toolCallId === toolCall.id;
+  const [revealDismissed, setRevealDismissed] = useState(false);
+  useEffect(() => {
+    setRevealDismissed(false);
+  }, [searchReveal]);
+  const searchRevealed = canExpand && isRevealTarget && !revealDismissed;
+  const isExpanded = expanded || searchRevealed;
   const actionPreview = useMemo(
     () => buildBrowserComputerActionPreview(toolCall, language),
     [toolCall, language],
@@ -284,11 +293,11 @@ export function ToolCallDisplay({
 
   // Auto-collapse on success after 500ms (only if user hasn't manually toggled)
   useEffect(() => {
-    if (status === 'success' && expanded && !userToggled) {
+    if (status === 'success' && expanded && !userToggled && !searchRevealed) {
       const timer = setTimeout(() => setExpanded(false), 500);
       return () => clearTimeout(timer);
     }
-  }, [status, expanded, userToggled]);
+  }, [status, expanded, userToggled, searchRevealed]);
 
   // 仅在 pending 工具产出 live output 时自动展开（流式反馈）；error 不再自动展开，
   // 改为默认折叠，让失败回合的 trace 保持可扫读。
@@ -299,8 +308,17 @@ export function ToolCallDisplay({
   }, [toolCall.result, toolCall.liveOutput, userToggled]);
 
   const toggleExpanded = () => {
-    setExpanded((value) => !value);
+    if (isExpanded) {
+      if (expanded) {
+        setExpanded(false);
+        setUserToggled(true);
+      }
+      if (searchRevealed) setRevealDismissed(true);
+      return;
+    }
+    setExpanded(true);
     setUserToggled(true);
+    setRevealDismissed(false);
   };
 
   if (terminal.state === 'hidden') return null;
@@ -308,11 +326,12 @@ export function ToolCallDisplay({
 
   return (
     <div
+      data-search-reveal-tool-id={searchRevealed ? toolCall.id : undefined}
       className={`group text-sm ${
         status === 'error'
           ? `border-l-2 pl-2 ${quietError ? 'border-[var(--cc-muted)]/40' : 'border-[var(--cc-error)]'}`
           : ''
-      }`}
+      }${searchRevealed ? ' rounded-md bg-amber-500/10 ring-1 ring-amber-500/30' : ''}`}
       data-testid={status === 'interrupted' ? 'interrupt-timeline-step' : undefined}
       style={{ animationDelay: `${index * 30}ms` }}
     >
@@ -331,7 +350,7 @@ export function ToolCallDisplay({
         data-testid={`tool-call-row-${toolCall.name}`}
         role={canExpand ? 'button' : undefined}
         tabIndex={canExpand ? 0 : -1}
-        aria-expanded={canExpand ? expanded : undefined}
+        aria-expanded={canExpand ? isExpanded : undefined}
         className={`group/row flex items-center gap-1.5 rounded px-1 py-0.5 transition-colors ${
           status === 'interrupted'
             ? 'cursor-default text-xs text-zinc-500'
@@ -358,13 +377,14 @@ export function ToolCallDisplay({
               envWaitingTarget={envWaiting?.target}
               envWaitingLogin={envWaiting?.login}
               envWaitingRuntime={envWaiting?.isRuntime}
-              showDetailName={canExpand && expanded}
+              handoffTask={terminal.handoffTask}
+              showDetailName={canExpand && isExpanded}
               hideStatusLabel={Boolean(receipt) || status === 'error'}
             />}
         {receipt && (
           <ToolReceiptMeta receipt={receipt} />
         )}
-        {!receipt && !isQuestion && !askUserRecord && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !expanded && !isBashTool(toolCall) && status !== 'interrupted' && !(mcpAppLink && mcpAppReady) && (
+        {!receipt && !isQuestion && !askUserRecord && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !isExpanded && !isBashTool(toolCall) && status !== 'interrupted' && !(mcpAppLink && mcpAppReady) && (
           <span className="min-w-0 max-w-[220px] shrink truncate text-xs text-zinc-500">
             <ResultSummary toolCall={displayToolCall} inline />
           </span>
@@ -383,7 +403,7 @@ export function ToolCallDisplay({
           {backgroundTaskFailureCopy(terminal.handoffTask, t)}
         </div>
       )}
-      {status === 'error' && !terminal.handedOff && (toolCall.result?.userMessage === undefined || !expanded) && !delegationPresentation && (
+      {status === 'error' && !terminal.handedOff && (toolCall.result?.userMessage === undefined || !isExpanded) && !delegationPresentation && (
         <div className="ml-6 mt-1 whitespace-normal break-words text-xs leading-5 text-zinc-400">
           {/* 直接用 humanizeToolFailureReason：它内部已经把顺序排好了（hostReason 登记表 →
               preflight → 其余结构化来源）。这里若先调 toolPreflightCopy 就等于把那个顺序绕过去，
@@ -430,15 +450,19 @@ export function ToolCallDisplay({
       {backgroundShellLaunch && (
         <div className="ml-6 text-xs text-zinc-500">{t.backgroundPanel.shellTaskStarted}</div>
       )}
-      {!backgroundShellLaunch && !expanded && isBashTool(toolCall) && toolCall.result && (
+      {!backgroundShellLaunch && !isExpanded && isBashTool(toolCall) && toolCall.result && (
         <BashOutputPreview toolCall={displayToolCall} status={status} quietError={quietError} />
       )}
 
       {/* Expanded details - indented under tool name */}
-      {!backgroundShellLaunch && expanded && receipt && (
-        <ReceiptDetail receipt={receipt} toolCall={displayToolCall} />
+      {!backgroundShellLaunch && isExpanded && receipt && (
+        <ReceiptDetail
+          receipt={receipt}
+          toolCall={displayToolCall}
+          highlightText={searchRevealed && searchReveal?.text ? searchReveal.text : undefined}
+        />
       )}
-      {!backgroundShellLaunch && !isQuestion && expanded && !receipt && (
+      {!backgroundShellLaunch && !isQuestion && isExpanded && !receipt && (
         <div className="ml-6 animate-fadeIn">
           <ToolDetails
             toolCall={displayToolCall}
@@ -476,7 +500,15 @@ function ToolReceiptMeta({ receipt }: { receipt: ToolReceiptPresentation }) {
   );
 }
 
-function ReceiptDetail({ receipt, toolCall }: { receipt: ToolReceiptPresentation; toolCall: ToolCall }) {
+function ReceiptDetail({
+  receipt,
+  toolCall,
+  highlightText,
+}: {
+  receipt: ToolReceiptPresentation;
+  toolCall: ToolCall;
+  highlightText?: string;
+}) {
   const { t } = useI18n();
   const raw = toolCall.result?.userMessage === undefined
     ? receipt.detail || toolCall.result?.output || toolCall.result?.error
@@ -494,6 +526,7 @@ function ReceiptDetail({ receipt, toolCall }: { receipt: ToolReceiptPresentation
       )
     : raw;
   if (!displayRaw) return null;
+  const body = typeof displayRaw === 'string' ? displayRaw : JSON.stringify(displayRaw, null, 2);
   return (
     <pre
       className={`ml-6 mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border px-2.5 py-2 text-[11px] leading-relaxed animate-fadeIn ${
@@ -503,7 +536,7 @@ function ReceiptDetail({ receipt, toolCall }: { receipt: ToolReceiptPresentation
       }`}
       data-testid="tool-step-receipt-detail"
     >
-      {typeof displayRaw === 'string' ? displayRaw : JSON.stringify(displayRaw, null, 2)}
+      {highlightText ? renderSearchHighlightedText(body, highlightText) : body}
     </pre>
   );
 }

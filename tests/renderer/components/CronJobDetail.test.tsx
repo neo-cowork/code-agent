@@ -66,17 +66,17 @@ describe('CronJobDetail', () => {
       const { rerender } = render(<CronJobDetail job={job} />);
       expect(screen.getByText('邮件授权已失效')).toBeTruthy();
       expect(screen.getByText(/新邮件不会触发这个任务/)).toBeTruthy();
-      const button = screen.getByRole('button', { name: '去设置' });
+      const button = screen.getByRole('button', { name: '打开系统设置' });
       fireEvent.click(button);
       expect(openSettings).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'openAutomationSettings');
-      expect((await screen.findByRole('alert')).textContent).toBe('System Settings did not respond');
+      expect((await screen.findByRole('alert')).textContent).toContain('系统设置 > 隐私与安全性 > 自动化');
       fireEvent.click(button);
-      expect((await screen.findByRole('alert')).textContent).toBe('无法打开系统设置。');
+      expect((await screen.findByRole('alert')).textContent).toContain('系统设置 > 隐私与安全性 > 自动化');
       fireEvent.click(button);
       await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
       rerender(<CronJobDetail job={{ ...job, enabled: false }} />);
       expect(screen.queryByText('邮件授权已失效')).toBeNull();
-      expect(screen.queryByRole('button', { name: '去设置' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '打开系统设置' })).toBeNull();
     } finally {
       openSettings.mockRestore();
     }
@@ -148,6 +148,32 @@ describe('CronJobDetail', () => {
   it('停用任务的下次运行显示占位符', () => {
     render(<CronJobDetail job={makeJob({ enabled: false, nextRunAt: Date.now() + 3_600_000 })} />);
     expect(screen.getByTestId('cron-detail-next-run').textContent).toContain('—');
+  });
+
+  // N-FIX-CRON-CLOUD-AT-JOB-NEXTRUN-EMPTY：云端一次性任务没有本地 timer，nextRunAt 由宿主在
+  // cronRuntimeScheduleState 从计划推出；详情不做推导，只把宿主给的时间显示出来。
+  it('云端一次性任务带宿主给出的 nextRunAt 时显示计划时间，停用后显示占位符', () => {
+    const initialLanguage = useAppStore.getState().language;
+    useAppStore.setState({ language: 'zh' });
+    try {
+      const at = new Date(2028, 11, 31, 9, 0, 0).getTime();
+      const cloudAt = makeJob({
+        runsOn: 'cloud',
+        scheduleType: 'at',
+        schedule: { type: 'at', datetime: at },
+        nextRunAt: at,
+      });
+      const { rerender } = render(<CronJobDetail job={cloudAt} />);
+      expect(screen.getByTestId('cron-runs-on-pill-cloud').textContent).toContain('云端');
+      const nextRun = screen.getByTestId('cron-detail-next-run');
+      expect(nextRun.textContent).toContain('2028/12/31 09:00');
+      expect(nextRun.textContent).not.toContain('—');
+
+      rerender(<CronJobDetail job={{ ...cloudAt, enabled: false }} />);
+      expect(screen.getByTestId('cron-detail-next-run').textContent).toContain('—');
+    } finally {
+      useAppStore.setState({ language: initialLanguage });
+    }
   });
 
   it('重试/超时等工程参数收进高级折叠区且默认收起', () => {

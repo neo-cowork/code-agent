@@ -8,6 +8,7 @@ import type {
 } from '@shared/contract';
 import { isRoleBoundCronJob } from '@shared/cronRoleBinding';
 import { isWebhookCronJob } from '@shared/cronWebhookJob';
+import { stashSimpleCronEditorDraft } from '../components/features/cron/cronEditorDraftStash';
 import { getBuiltinJobDisplay, isBuiltinMaintenanceJob } from '../components/features/cron/builtinJobDisplay';
 import type { Language } from '../i18n';
 import {
@@ -95,8 +96,8 @@ interface CronState {
   syncRunningExecutions: () => Promise<void>;
   syncMailSourceIssues: () => Promise<void>;
   refresh: () => Promise<void>;
-  createJob: (input: CreateCronJobInput) => Promise<CronJobDefinition>;
-  updateJob: (jobId: string, updates: UpdateCronJobInput) => Promise<CronJobDefinition | null>;
+  createJob: (input: CreateCronJobInput, preapprovalConfirmation?: string) => Promise<CronJobDefinition>;
+  updateJob: (jobId: string, updates: UpdateCronJobInput, preapprovalConfirmation?: string) => Promise<CronJobDefinition | null>;
   deleteJob: (jobId: string) => Promise<boolean>;
   triggerJob: (jobId: string) => Promise<CronJobExecution | null>;
   /** 事件自动化执行档切换（调用方负责先弹确认框）；成功后刷新任务表。 */
@@ -178,7 +179,10 @@ export const useCronStore = create<CronState>()((set, get) => ({
   openCreateEditor: () => set({ isEditorOpen: true, editingJobId: null, copyingJobId: null }),
   openEditEditor: (jobId) => set({ isEditorOpen: true, editingJobId: jobId, copyingJobId: null }),
   openCopyEditor: (jobId) => set({ isEditorOpen: true, editingJobId: null, copyingJobId: jobId }),
-  closeEditor: () => set({ isEditorOpen: false, editingJobId: null, copyingJobId: null }),
+  closeEditor: () => {
+    stashSimpleCronEditorDraft(null);
+    set({ isEditorOpen: false, editingJobId: null, copyingJobId: null });
+  },
 
   loadJobs: async () => {
     const { filterMode } = get();
@@ -340,8 +344,11 @@ export const useCronStore = create<CronState>()((set, get) => ({
     }
   },
 
-  createJob: async (input) => {
-    const created = await cronClient.createJob(input);
+  createJob: async (input, confirmation) => {
+    const created = confirmation === undefined
+      ? await cronClient.createJob(input)
+      : await cronClient.createJob(input, undefined, confirmation);
+    stashSimpleCronEditorDraft(null);
     await get().refresh();
     set((state) => {
       const candidateJobs = state.jobs.some((job) => job.id === created.id)
@@ -366,8 +373,10 @@ export const useCronStore = create<CronState>()((set, get) => ({
     return created;
   },
 
-  updateJob: async (jobId, updates) => {
-    const updated = await cronClient.updateJob(jobId, updates);
+  updateJob: async (jobId, updates, confirmation) => {
+    const updated = confirmation === undefined
+      ? await cronClient.updateJob(jobId, updates)
+      : await cronClient.updateJob(jobId, updates, confirmation);
     await get().refresh();
     set({
       ...(updated && isRoleBoundCronJob(updated)

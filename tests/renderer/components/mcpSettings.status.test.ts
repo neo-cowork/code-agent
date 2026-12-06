@@ -301,6 +301,7 @@ vi.mock('../../../src/renderer/components/features/settings/sections', () => ({
     props.presentation === 'grid' ? 'NativeConnectorCards' : 'NativeConnectorsDiagnostics',
   ),
   SaaSConnectorsSection: () => React.createElement('div', { 'data-testid': 'mock-saas-card' }, 'SaaSConnectorCard'),
+  MailboxConnectorCard: () => React.createElement('div', { 'data-testid': 'mailbox-connector-card' }, 'MailboxCard'),
 }));
 
 vi.mock('../../../src/renderer/components/features/settings/McpServerEditor', () => ({

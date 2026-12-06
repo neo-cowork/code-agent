@@ -36,4 +36,38 @@ describe('user-facing error boundary', () => {
     expect(scrubbed).not.toContain('/private/tmp/file.log');
     expect(scrubbed).not.toContain('secret-token-value');
   });
+
+  it('preserves a home-relative path containing a tmp directory', () => {
+    const text = '需要授权：~/work/tmp/记账.csv';
+    expect(scrubUserFacingText(text)).toBe(text);
+  });
+
+  it.each([
+    ['/Users/x/a', '[path hidden]'],
+    ['/tmp/x', '[path hidden]'],
+    ['/var/folders/..', '[path hidden]'],
+    ['/home/x', '[path hidden]'],
+    ['see /tmp/x', 'see [path hidden]'],
+    ['已保存到/tmp/x', '已保存到[path hidden]'],
+  ])('hides the absolute path in %s', (text, expected) => {
+    expect(scrubUserFacingText(text)).toBe(expected);
+  });
+
+  it.each([
+    ['/System/Volumes/Data/Users/alice/secret.txt', '/System/Volumes/Data[path hidden]'],
+    ['/Volumes/Backup/Users/john.doe/x.txt', '/Volumes/Backup[path hidden]'],
+    ['/Volumes/移动硬盘/Users/alice/x.txt', '/Volumes/移动硬盘[path hidden]'],
+    ['/mnt/x/home/alice/notes.md', '/mnt/x[path hidden]'],
+    ['/opt/data/tmp/build-1/out.log', '/opt/data[path hidden]'],
+  ])('hides the system directory nested in %s', (text, expected) => {
+    expect(scrubUserFacingText(text)).toBe(expected);
+  });
+
+  it('hides a nested home directory in a channel error summary', () => {
+    const { summary } = summarizeUserFacingError(
+      new Error('ENOENT: no such file or directory, open /System/Volumes/Data/Users/alice/secret.txt'),
+      { surface: 'channel_reply' },
+    );
+    expect(summary).toBe('ENOENT: no such file or directory, open /System/Volumes/Data[path hidden]');
+  });
 });

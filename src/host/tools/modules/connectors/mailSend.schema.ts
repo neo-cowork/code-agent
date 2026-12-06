@@ -3,13 +3,14 @@ import type { ToolSchema } from '../../../protocol/tools';
 
 export const mailSendSchema: ToolSchema = {
   name: 'mail_send',
-  description: `Send a real email via local macOS Mail.
+  description: `Send a real email. Uses the macOS Mail app when that connector is available. If from is the directly connected mailbox address, or that mailbox is the only usable mail source, sends through it instead.
 
 Required parameters:
 - subject
 - to
 
 Optional parameters:
+- from
 - content
 - cc
 - bcc
@@ -47,6 +48,10 @@ Use this only when the user explicitly wants to send an email now.`,
         type: 'array',
         items: { type: 'string' },
         description: 'Optional attachment file paths.',
+      },
+      from: {
+        type: 'string',
+        description: 'Optional sender address. Use the directly connected mailbox address to send from it.',
       },
     },
     required: ['subject', 'to'],

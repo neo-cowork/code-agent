@@ -190,6 +190,20 @@ function isEmailCandidate(text: string, offset: number, matched: string, domain:
 const UNTERMINATED_PRIVATE_KEY_PATTERN =
   /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----(?=(?:\s|\\[nrt])*(?:[A-Za-z0-9+/=]{16}|Proc-Type:|[A-Za-z0-9+/=]*(?:\.{3}|…)?$))(?:[^"\\]|\\[^"])*/g;
 
+/** Case-sensitive Bearer followed by 1–19 token characters at a cut boundary. Plain lowercase words are prose. */
+const BEARER_REMNANT_PATTERN = /\bBearer ([A-Za-z0-9._~+/=-]{1,19}?)(?=\.{3}|…|\r?\n|$)/g;
+
+/** 12–18 digits with single space/dash separators at a cut boundary, with a known issuer prefix and failing full-card validation. */
+const CARD_REMNANT_PATTERN = /(?<![\dA-Za-z.]|[\dA-Za-z]-)(\d(?:[ -]?\d){11,17})([ -]?)(?=\.{3}|…|\r?\n|$)/g;
+
+/** At least two local characters except git, then @ and an optional letter-led domain with no complete TLD at a cut boundary. */
+const EMAIL_REMNANT_PATTERN = /(?<![A-Za-z0-9._%+-])([A-Za-z0-9_%+-][A-Za-z0-9._%+-]+)@([A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.??)?(?=\.{3}|…|\r?\n|$)/g;
+
+function hasKnownCardIssuerPrefix(digits: string): boolean {
+  // These three lengths cover every issuer range in the full-card check.
+  return [13, 15, 16].some((length) => hasKnownCardIssuer(digits.slice(0, length).padEnd(length, '0')));
+}
+
 function maskPrivateRules(text: string): string {
   let output = text.replace(UNTERMINATED_PRIVATE_KEY_PATTERN, (matched) =>
     placeholderFor({ type: 'private_key' }, matched));
@@ -206,6 +220,20 @@ function maskPrivateRules(text: string): string {
     const email = matched.slice(lead);
     if (email.startsWith('@') || !isEmailCandidate(whole, offset + lead, email, domain)) return matched;
     return matched.slice(0, lead) + placeholderFor({ type: 'email' }, email);
+  });
+  output = output.replace(BEARER_REMNANT_PATTERN, (matched, token: string) =>
+    /^[a-z]+$/.test(token) ? matched : 'Bearer ' + placeholderFor({ type: 'bearer_token' }, token));
+  output = output.replace(CARD_REMNANT_PATTERN, (matched, value: string, separator: string) => {
+    const digits = value.replace(/[ -]/g, '');
+    if (!hasKnownCardIssuerPrefix(digits) || (passesLuhn(digits) && hasKnownCardIssuer(digits))) return matched;
+    return placeholderFor({ type: 'card_number' }, value) + separator;
+  });
+  output = output.replace(EMAIL_REMNANT_PATTERN, (matched, local: string, domain: string | undefined, offset: number, whole: string) => {
+    const lead = offset > 0 && whole[offset - 1] === '\\' && /[ntrbf]/.test(local[0]) ? 1 : 0;
+    const addressLocal = local.slice(lead);
+    if (addressLocal.length < 2 || addressLocal.toLowerCase() === 'git'
+      || /\.[A-Za-z]{2,}\.?$/.test(domain ?? '') || URL_USERINFO_PREFIX.test(whole.slice(0, offset + lead))) return matched;
+    return matched.slice(0, lead) + placeholderFor({ type: 'email' }, matched.slice(lead));
   });
   return output;
 }

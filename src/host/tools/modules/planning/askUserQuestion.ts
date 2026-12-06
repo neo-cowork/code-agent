@@ -6,7 +6,7 @@
 // - 4 参数签名 (args, ctx, canUseTool, onProgress)
 // - 五链 + 错误码：INVALID_ARGS / PERMISSION_DENIED / ABORTED / TIMEOUT_ERROR /
 //   DOMAIN_ERROR
-// - 行为保真（**重要：IPC 协议不变**）：
+// - 主会话保持原有回答协议；后台助手可附带提问身份并接收委托选择：
 //   * IPC_CHANNELS.USER_QUESTION_ASK → renderer (request shape: {id, questions, timestamp})
 //   * IPC_CHANNELS.USER_QUESTION_RESPONSE ← renderer (response shape: {requestId, answers})
 //   * 1-4 questions 校验 / 每题 2-4 options 校验
@@ -37,6 +37,7 @@ import {
   recordAskUserQuestionAnswer,
 } from './askUserQuestionReplay';
 import { askUserQuestionSchema as schema } from './askUserQuestion.schema';
+import { normalizeDelegationQuestions } from '../../../services/delegation/delegationQuestionOptions';
 import {
   deniedDecisionMetadata,
   USER_INPUT_TIMEOUT_CODE,
@@ -61,7 +62,7 @@ export async function executeAskUserQuestion(
   canUseTool: CanUseToolFn,
   onProgress?: ToolProgressFn,
 ): Promise<ToolResult<string>> {
-  const questions = args.questions as UserQuestion[];
+  let questions = args.questions as UserQuestion[];
 
   if (!Array.isArray(questions) || questions.length === 0) {
     return {
@@ -100,6 +101,10 @@ export async function executeAskUserQuestion(
     return { ok: false, error: 'aborted', code: 'ABORTED' };
   }
 
+  const originalQuestions = questions;
+  questions = normalizeDelegationQuestions(questions, ctx);
+  const delegationClarification = questions.some((question, index) => question !== originalQuestions[index]);
+
   // 同 run 字面重复问句：直接回放上次答案，不产生审批与提问事件（N-ASKUSER-REPEAT-REPLAY）。
   const replayedOutput = lookupAskUserQuestionReplay(ctx, questions);
   if (replayedOutput !== undefined) {
@@ -108,7 +113,7 @@ export async function executeAskUserQuestion(
     return { ok: true, output: replayedOutput };
   }
 
-  const permit = await canUseTool(schema.name, args);
+  const permit = await canUseTool(schema.name, { ...args, questions });
   if (!permit.allow) {
     return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
   }
@@ -120,6 +125,8 @@ export async function executeAskUserQuestion(
 
   const result = await promptUserInChat(questions, {
     sessionId: ctx.sessionId,
+    agentId: ctx.questionAgentId,
+    requesterTask: ctx.questionTask,
     abortSignal: ctx.abortSignal,
     notify: {
       title: '等待回答',
@@ -158,13 +165,22 @@ export async function executeAskUserQuestion(
     ctx.logger.debug('AskUserQuestion declined', { requestId: result.response?.requestId, reason });
     return {
       ok: true,
-      output: reason
+      output: (reason
         ? `${ASK_USER_QUESTION_DECLINED_OUTPUT} Reason: ${reason}`
-        : ASK_USER_QUESTION_DECLINED_OUTPUT,
+        : ASK_USER_QUESTION_DECLINED_OUTPUT) + (delegationClarification
+        ? ' Nothing was sent. Tell the user that nothing was sent and ask them to name one target if they want to continue. Do not offer to send to multiple chats.'
+        : ''),
     };
   }
 
   const response = result.response;
+  if (response?.delegated === true) {
+    onProgress?.({ stage: 'completing', percent: 100 });
+    return {
+      ok: true,
+      output: 'The user delegated the choice to you. Pick one offered option for each question, continue the task, and state what you chose and why in your report.',
+    };
+  }
   if (!response) {
     return { ok: false, error: 'Failed to get user response', code: 'DOMAIN_ERROR' };
   }

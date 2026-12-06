@@ -104,7 +104,7 @@ export function resolveStoppedTaskOutcome(input: {
     return { status: 'completed', detail };
   }
   const detail = raw;
-  const isTerminalDeliveryFailure = (['approval_timeout', 'repair_exhausted'] as const).some((reason) => (
+  const isTerminalDeliveryFailure = (['approval_timeout', 'repair_exhausted', 'mail_send_blocked'] as const).some((reason) => (
     (['zh', 'en'] as const).some((locale) => formatSessionTaskDeliveryFailure(reason, locale) === detail)
   ));
   if (input.hostWritten || isTerminalDeliveryFailure || isSessionTaskCommandFailedDetail(detail)) return { status: 'failed', detail, notice: detail, kind: 'error' };

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // N-FIX-APPROVAL-CARD-DELETE-CONSEQUENCE-NAMES-ONLY-FIRST-FILE（FB-1618）：卡面上的删除
 // 后果行（data-testid="permission-consequence"）对多目标 rm 点名每个目标，混了通配符的
-// 命令不点名任何文件，单文件删除保持原句。走 PermissionCard 的真实渲染路径。
+// 命令同时显示确切目标与匹配范围，单文件删除保持原句。走 PermissionCard 的真实渲染路径。
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
@@ -162,12 +162,12 @@ describe('PermissionCard delete consequence names', () => {
   });
 
   it.each([
-    ['zh', '将永久删除多个文件，不进回收站。'],
-    ['en', 'Permanently deletes multiple files without using Trash.'],
-  ] as const)('%s: 混了通配符的命令不点名 a.log', (language, expected) => {
+    ['zh', '将永久删除 a.log 和 *.log 匹配的文件，不进回收站。'],
+    ['en', 'Permanently deletes a.log and files matching *.log without using Trash.'],
+  ] as const)('%s: 混了通配符的命令显示确切目标与匹配范围', (language, expected) => {
     const text = consequenceOf(mixedWildcard, language);
     expect(text).toBe(expected);
-    expect(text).not.toContain('a.log');
+    expect(text).toContain('*.log');
   });
 
   it.each([

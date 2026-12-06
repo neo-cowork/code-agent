@@ -63,6 +63,7 @@ import { resolveAgentDisplayNames } from '../resolveAgentDisplayNames';
 import { aggregateTeamResults } from '../resultAggregator';
 import { isToolWriteReadonlyRole } from '../routingToolPolicy';
 import { getSpawnGuard } from '../spawnGuard';
+import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
 import type { SubagentExecutionContext } from '../subagentExecutorTypes';
 import { getSwarmEventEmitter } from '../swarmEventPublisher';
 import { detectCycles, validateNoCycles } from '../taskDag.js';
@@ -243,8 +244,8 @@ async function executeParallelAgents(
   const cwd = context.cwd;
 
   // Disabled tools lists
-  const disabledTools = guard.getDisabledTools();
-  const readonlyDisabledTools = guard.getReadonlyDisabledTools();
+  const disabledTools = guard.getDisabledTools(background);
+  const readonlyDisabledTools = guard.getReadonlyDisabledTools(background);
   // 工具写只读的角色名（供审批卡显示 writeAccess，与下面的工具过滤同一判定，避免两处口径不一）。
   const toolReadonlyRoleNames = new Set<string>();
   // A4：实例显示名 —— 模型 name 优先，同批 role 重复才 role-1/role-2
@@ -271,6 +272,7 @@ async function executeParallelAgents(
     const needsDocTools = DOCUMENT_TOOLS.some(t => taskLower.includes(t.toLowerCase()))
       || /\.(pdf|docx|xlsx|doc|xls)\b/.test(taskLower);
     let tools = getAgentTools(agentConfig);
+    if (background) tools = [...new Set([...tools, ASK_USER_QUESTION_TOOL_NAMES[0]])];
     if (!needsDocTools) {
       tools = tools.filter(t => !DOCUMENT_TOOLS.includes(t));
     }

@@ -45,11 +45,17 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { postOsNotification } from '../../../src/renderer/utils/osNotification';
+import { toast } from '../../../src/renderer/hooks/useToast';
 import { languages } from '../../../src/renderer/i18n';
 
 const flush = () => new Promise((r) => setTimeout(r, 20));
 const done = { id: 'a', title: 'done', body: 'ok', sessionId: 'sess-a' };
 const ask = { id: 'b', title: 'ask', body: 'approve?', sessionId: 'sess-b', urgent: true };
+
+const connectorLost = { ...ask, sessionId: '', jobId: 'job-connector', code: CRON_CONNECTOR_LOST };
+const feishuFocus = { kind: 'connector', id: 'feishu', source: 'cron-connector-lost' };
+
+const { openCapabilityHub: originalOpenCapabilityHub } = useAppStore.getState();
 
 let open: Mock<(sessionId: string) => void>;
 const mount = async () => {
@@ -67,6 +73,8 @@ beforeEach(() => {
   vi.mocked(postOsNotification).mockClear();
   useCronStore.setState({ selectedJobId: null, isEditorOpen: false, editingJobId: null });
   useAppStore.setState({
+    openCapabilityHub: originalOpenCapabilityHub,
+    settingsCapabilityFocus: null, showCapabilityHub: false, capabilityHubTab: 'skills',
     showSettings: false, settingsReturnTo: null, showCronCenter: false,
     cronCenterRunsRequested: false, cronCenterJobDetailRequested: null,
   });
@@ -84,6 +92,56 @@ describe('notification-clicked 路由', () => {
     h.show!(done);
     await click('a');
     expect(open).toHaveBeenCalledWith('sess-a');
+  });
+
+  it('opens the only distinct session in a digest', async () => {
+    await mount();
+    h.show!({ ...done, sessionId: '', sessionIds: ['sess-a', 'sess-a'] });
+    await click(done.id);
+    expect(open).toHaveBeenCalledExactlyOnceWith('sess-a');
+  });
+
+  it('expands the sidebar and marks every folded session unread without switching views', async () => {
+    const { currentSessionId, unreadSessionIds } = useSessionStore.getState();
+    const { sidebarCollapsed } = useAppStore.getState();
+    useSessionStore.setState({ currentSessionId: 'sess-a', unreadSessionIds: new Set() });
+    useAppStore.setState({ sidebarCollapsed: true, showCronCenter: true });
+    try {
+      await mount();
+      h.show!({ ...done, sessionId: '', sessionIds: ['sess-a', 'sess-b', 'sess-a'] });
+      vi.mocked(postOsNotification).mock.lastCall?.[1]?.onOpen?.();
+      expect(useAppStore.getState().sidebarCollapsed).toBe(false);
+      expect(useAppStore.getState().showCronCenter).toBe(true);
+      expect(useSessionStore.getState().unreadSessionIds).toEqual(new Set(['sess-a']));
+      expect(open).toHaveBeenCalledExactlyOnceWith('sess-b');
+    } finally {
+      useSessionStore.setState({ currentSessionId, unreadSessionIds });
+      useAppStore.setState({ sidebarCollapsed });
+    }
+  });
+
+  it('notification-clicked for a digest id routes through clickById to the newest session', async () => {
+    const { currentSessionId, unreadSessionIds } = useSessionStore.getState();
+    const { sidebarCollapsed } = useAppStore.getState();
+    useSessionStore.setState({ currentSessionId: 'sess-outside', unreadSessionIds: new Set() });
+    useAppStore.setState({ sidebarCollapsed: true });
+    try {
+      await mount();
+      h.show!({
+        id: 'digest-click',
+        title: '3 more notifications',
+        body: 'folded completions',
+        sessionId: '',
+        sessionIds: ['sess-a', 'sess-b', 'sess-c'],
+      });
+      await click('digest-click');
+      expect(open).toHaveBeenCalledExactlyOnceWith('sess-c');
+      expect(useSessionStore.getState().unreadSessionIds).toEqual(new Set(['sess-a', 'sess-b']));
+      expect(useAppStore.getState().sidebarCollapsed).toBe(false);
+    } finally {
+      useSessionStore.setState({ currentSessionId, unreadSessionIds });
+      useAppStore.setState({ sidebarCollapsed });
+    }
   });
 
   it('needs-input 且有 pending 待审批 → 自动化中心 runs 页（中心已开在 jobs 也行）', async () => {
@@ -169,28 +227,49 @@ describe('notification-clicked 路由', () => {
     expect(useAppStore.getState().showCronCenter).toBe(false);
   });
 
-  it('signed-out connector notification opens only the Connectors tab', async () => {
-    const openCapabilityHub = vi.spyOn(useAppStore.getState(), 'openCapabilityHub');
+  it('native click on a signed-out connector notification focuses the Feishu card', async () => {
     const selectJob = vi.spyOn(useCronStore.getState(), 'selectJob');
-    const previousTab = useAppStore.getState().capabilityHubTab;
-    const previousVisibility = useAppStore.getState().showCapabilityHub;
-    try {
-      await mount();
-      h.show!({
-        ...ask,
-        sessionId: '',
-        jobId: 'job-connector',
-        code: CRON_CONNECTOR_LOST,
-      });
-      await click(ask.id);
-      expect(openCapabilityHub).toHaveBeenCalledExactlyOnceWith('connectors');
-      expect(useAppStore.getState().capabilityHubTab).toBe('connectors');
-      expect(open).not.toHaveBeenCalled();
-      expect(selectJob).not.toHaveBeenCalled();
-      expect(useAppStore.getState().showCronCenter).toBe(false);
-    } finally {
-      useAppStore.setState({ capabilityHubTab: previousTab, showCapabilityHub: previousVisibility });
-    }
+    await mount();
+    h.show!({ ...connectorLost, connectorId: 'feishu' });
+    await click(ask.id);
+
+    expect(useAppStore.getState().settingsCapabilityFocus).toMatchObject(feishuFocus);
+    expect(useAppStore.getState().capabilityHubTab).toBe('connectors');
+    expect(useAppStore.getState().showCapabilityHub).toBe(true);
+    expect(open).not.toHaveBeenCalled();
+    expect(selectJob).not.toHaveBeenCalled();
+    expect(useAppStore.getState().showCronCenter).toBe(false);
+  });
+
+  it('missed-alert toast action focuses the signed-out connector card', async () => {
+    const warning = vi.spyOn(toast, 'warning').mockReturnValue('missed-connector');
+    await mount();
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    h.show!({ ...connectorLost, connectorId: 'feishu' });
+    expect(warning).not.toHaveBeenCalled();
+
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    window.dispatchEvent(new Event('focus'));
+    expect(warning).toHaveBeenCalledTimes(1);
+    const action = warning.mock.calls[0][1];
+    expect(action?.label).toBe(languages[useAppStore.getState().language].cronCenter.failureToastView);
+    action!.onClick();
+
+    expect(useAppStore.getState().settingsCapabilityFocus).toMatchObject(feishuFocus);
+  });
+
+  it.each([undefined, ''])('opens the Connectors tab and warns once when connectorId is %j', async (connectorId) => {
+    const openCapabilityHub = vi.spyOn(useAppStore.getState(), 'openCapabilityHub');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mount();
+    h.show!({ ...connectorLost, connectorId });
+    await click(ask.id);
+
+    expect(openCapabilityHub).toHaveBeenCalledExactlyOnceWith('connectors');
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      '[useCronOsNotification] connector-lost notification without connectorId; opening Connectors page',
+    );
+    expect(useAppStore.getState().settingsCapabilityFocus).toBeNull();
   });
 
   it.each([

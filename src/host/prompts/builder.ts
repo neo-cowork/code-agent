@@ -13,7 +13,7 @@ export const SYSTEM_PROMPT_TOKEN_BUDGET = 6400;
 import { getSoul } from './soulLoader';
 import { TOOLS_PROMPT } from './base';
 import { NON_PROGRAMMER_COMMUNICATION_CONTRACT, readPromptLanguage, replyLanguageDirective } from './communication';
-import { QUESTION_FORM_PROMPT } from './questionForm';
+import { DESIGN_CLARIFICATION_PROMPT } from './designClarification';
 import {
   ARTIFACT_TASK_BRIEF_PROMPT,
   GAME_ARTIFACT_CONTRACT_PROMPT,
@@ -140,7 +140,7 @@ export function needsGenerativeUI(message: string): boolean {
   if (!message) return false;
   // 图表/可视化/表格/文档/HTML/PPT 等关键词
   const pattern = /图表|chart|可视化|visuali[sz]|饼图|柱状图|折线图|直方图|散点图|趋势图|生成\s*HTML|generative[_\s]?ui|交互式|interactive|电子表格|spreadsheet|excel|xlsx|csv|文档生成|generate\s+doc|doc\s*(ument)?\s*生成|mermaid|流程图|思维导图|架构图|饼状图|PPT|幻灯片|slides/i;
-  return pattern.test(message);
+  return pattern.test(message) || needsPrintDesign(message);
 }
 
 export {
@@ -148,7 +148,11 @@ export {
   NATIVE_GENERATIVE_UI_PROMPT,
   EXECUTION_MANIFEST_GENERATIVE_UI_PROMPT,
 } from './generativeUI';
-export { QUESTION_FORM_PROMPT };
+export function needsPrintDesign(message: string | undefined): boolean {
+  return !!message && /\b(?:poster|flyer)s?\b|海报|宣传单|传单/i.test(message);
+}
+
+export { DESIGN_CLARIFICATION_PROMPT };
 export { ARTIFACT_TASK_BRIEF_PROMPT, GAME_ARTIFACT_CONTRACT_PROMPT, needsArtifactTaskBrief, needsGameArtifactContract };
 
 /**

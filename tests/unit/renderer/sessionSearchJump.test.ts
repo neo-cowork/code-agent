@@ -89,7 +89,7 @@ describe('sessionSearchJump', () => {
       matchOffset: 42,
       query: 'needle',
       createdAt: 10,
-    })).toEqual({ turnIndex: 0, nodeIndex: 2, offset: 21 });
+    })).toEqual({ turnIndex: 0, nodeIndex: 2, messageId: 'assistant-1', nodeId: 'assistant-1-text-2', offset: 21, length: 6 });
   });
 
   it('falls back to the matching message node when the query is unavailable', () => {
@@ -98,7 +98,7 @@ describe('sessionSearchJump', () => {
       messageId: 'assistant-1',
       query: 'missing',
       createdAt: 10,
-    })).toEqual({ turnIndex: 0, nodeIndex: 1, offset: 0 });
+    })).toEqual({ turnIndex: 0, nodeIndex: 1, messageId: 'assistant-1', nodeId: 'assistant-1-text', offset: 0 });
   });
 
   it('uses message id lookup before query-only lookup', () => {
@@ -107,7 +107,7 @@ describe('sessionSearchJump', () => {
       messageId: 'user-2',
       query: 'artifacts',
       createdAt: 10,
-    })).toEqual({ turnIndex: 1, nodeIndex: 0, offset: 13 });
+    })).toEqual({ turnIndex: 1, nodeIndex: 0, messageId: '', nodeId: 'user-2', offset: 13, length: 9 });
   });
 
   it('uses the searched turn number before global query lookup when message id is unavailable', () => {
@@ -116,7 +116,7 @@ describe('sessionSearchJump', () => {
       turnNumber: 2,
       query: 'artifacts',
       createdAt: 10,
-    })).toEqual({ turnIndex: 1, nodeIndex: 0, offset: 13 });
+    })).toEqual({ turnIndex: 1, nodeIndex: 0, messageId: '', nodeId: 'user-2', offset: 13, length: 9 });
   });
 
   it('rejects jumps for a different session', () => {
@@ -142,7 +142,7 @@ describe('sessionSearchJump', () => {
       messageId: 'tool-message-id-not-in-projection',
       query: 'zk-4471-quartz',
       createdAt: 10,
-    })).toMatchObject({ turnIndex: 1, nodeIndex: 1 });
+    })).toMatchObject({ turnIndex: 1, nodeIndex: 1, messageId: 'assistant-2', nodeId: 'tool-1', length: 14 });
   });
 });
 
@@ -179,7 +179,7 @@ describe('sessionSearchJump — legacy team-recipe prefix on user nodes', () => 
     });
 
     // 原文里「增长方案」从第 13 位开始；剥掉前缀后从第 2 位开始
-    expect(match).toEqual({ turnIndex: 0, nodeIndex: 3, offset: STRIPPED.indexOf('增长方案') });
+    expect(match).toEqual({ turnIndex: 0, nodeIndex: 3, messageId: '', nodeId: 'user-legacy', offset: STRIPPED.indexOf('增长方案'), length: 4 });
   });
 
   it('does not match a query that only appears in the legacy prefix', () => {
@@ -191,7 +191,7 @@ describe('sessionSearchJump — legacy team-recipe prefix on user nodes', () => 
       messageId: 'user-legacy',
       query: '组队',
       createdAt: 10,
-    })).toEqual({ turnIndex: 0, nodeIndex: 3, offset: 0 });
+    })).toEqual({ turnIndex: 0, nodeIndex: 3, messageId: '', nodeId: 'user-legacy', offset: 0 });
 
     // 按轮次 / 全局查词：该节点不参与匹配
     expect(findSearchMatchForPendingJump(proj, {

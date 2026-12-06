@@ -100,7 +100,7 @@ cargo tauri build           # 打包 macOS（~33MB DMG）
 
 ## 怎么读这个仓库
 
-Agent Neo 是主产品。这个仓库里还放了桌面壳、官网和更新服务、管理后台、评测套件、浏览器扩展等配套工程。第一次打开仓库，可以先按这个顺序看：
+Agent Neo 是主产品。这个仓库里还放了桌面壳、官网和更新服务、评测套件、浏览器扩展等配套工程。第一次打开仓库，可以先按这个顺序看：
 
 | 想看什么 | 去哪里 |
 |----------|--------|
@@ -108,7 +108,7 @@ Agent Neo 是主产品。这个仓库里还放了桌面壳、官网和更新服�
 | 应用主体代码 | `src/` |
 | 桌面 App 外壳 | `src-tauri/` |
 | 官网、下载页、更新 API | `vercel-api/`、`public/code-agent/` |
-| 管理后台 | `admin-console/` |
+| 应用内管理后台 | `src/renderer/components/features/settings/admin/`、`src/host/services/admin/` |
 | 外部评测和跑分 | `benchmarks/`、`packages/eval-harness/` |
 | 更细的目录导航 | `docs/architecture/repo-map.md`、`docs/architecture/source-map.md` |
 
@@ -116,7 +116,7 @@ Agent Neo 是主产品。这个仓库里还放了桌面壳、官网和更新服�
 
 ```
 code-agent/
-├── src/                  # 应用主体：后端主进程、前端、共享类型、本地 web 桥、CLI
+├── src/                  # 应用主体：后端主进程、前端、共享类型、本地 web 桥、CLI（含 Settings > Admin 管理组）
 ├── src-tauri/            # Tauri 桌面外壳和 Rust 原生能力
 ├── docs/                 # 架构、部署、API、发布记录
 ├── tests/                # 单测、组件测试、E2E、smoke
@@ -126,7 +126,6 @@ code-agent/
 ├── artifact-knowledge/   # 产物知识包，给游戏、演示稿等产物生成和校验使用
 ├── benchmarks/           # 外部 benchmark 数据和 runner，如 SWE-bench、Excel benchmark
 ├── extension/            # 浏览器扩展
-├── admin-console/        # 管理后台，用于排查外部分发后的 telemetry 和反馈
 ├── supabase/             # 数据库迁移和云函数
 └── vercel-api/           # 官网、下载入口、更新 API、控制面 API
 ```

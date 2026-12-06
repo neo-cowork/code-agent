@@ -44,8 +44,10 @@ const childApproval = {
 
 function setup() {
   const direct = fakeResponse();
+  const originWindow = fakeResponse();
   const secondWindow = fakeResponse();
-  registerSSEClient(secondWindow.res, true);
+  registerSSEClient(originWindow.res, true, 'origin-window');
+  registerSSEClient(secondWindow.res, true, 'second-window');
   const controller = new AgentRunController({
     res: direct.res,
     runId: 'run-d06f54ea',
@@ -53,8 +55,9 @@ function setup() {
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as never,
     tryGetSessionManager: async () => null,
     mirrorToBroadcast: false,
+    originClientInstanceId: 'origin-window',
   });
-  return { controller, direct, secondWindow };
+  return { controller, direct, originWindow, secondWindow };
 }
 
 describe('直连轮的审批请求镜像到全局广播', () => {
@@ -68,7 +71,7 @@ describe('直连轮的审批请求镜像到全局广播', () => {
     controller.emitAgentEvent({ type: 'permission_request', data: childApproval } as never);
     controller.flush();
 
-    const seen = parsedFrames(secondWindow.frames);
+    const seen = parsedFrames(secondWindow.frames).filter((frame) => frame.channel === SYNC_CHANNEL);
     expect(seen).toHaveLength(1);
     expect(seen[0].channel).toBe(SYNC_CHANNEL);
     expect(seen[0].args.sessionId).toBe('session-1');
@@ -77,21 +80,23 @@ describe('直连轮的审批请求镜像到全局广播', () => {
     expect(direct.frames.join('')).toContain('event: permission_request');
   });
 
-  it('同步帧走独立通道、不带 seq，不占 agent:event 的会话序号账（发起窗口不会因它丢掉更小 seq 的流事件）', () => {
-    const { controller, secondWindow } = setup();
+  it('同步帧走独立通道、不带 seq，不占发起窗口 agent:event 的会话序号账（发起窗口不会因它丢掉更小 seq 的流事件）', () => {
+    const { controller, originWindow } = setup();
     controller.emitAgentEvent({ type: 'permission_request', data: childApproval } as never);
     controller.flush();
-    const frames = parsedFrames(secondWindow.frames);
+    const frames = parsedFrames(originWindow.frames);
     expect(frames.filter((frame) => frame.channel === 'agent:event')).toEqual([]);
+    expect(frames[0].channel).toBe(SYNC_CHANNEL);
     expect('seq' in frames[0].args).toBe(false);
   });
 
-  it('只同步审批：同一条流上的别的事件不被广播（发起窗口不会重复收到）', () => {
-    const { controller, secondWindow } = setup();
+  it('发起窗口不会从全局广播重复收到同一条流上的别的事件；其他窗口照常镜像收到', () => {
+    const { controller, originWindow, secondWindow } = setup();
     controller.emitAgentEvent({ type: 'tool_call_start', data: { id: 't1', name: 'Read' } } as never);
     controller.flush();
-    expect(secondWindow.frames.join('')).not.toContain('tool_call_start');
-    expect(secondWindow.frames).toEqual([]);
+    expect(originWindow.frames).toEqual([]);
+    const mirrored = parsedFrames(secondWindow.frames);
+    expect(mirrored.some((frame) => frame.channel === 'agent:event' && frame.args.type === 'tool_call_start')).toBe(true);
   });
 
   it('已裁决的审批同步帧与流上那份内容一致（含 decision）：两份先到后到都一样', () => {
@@ -102,7 +107,7 @@ describe('直连轮的审批请求镜像到全局广播', () => {
     } as never);
     controller.flush();
 
-    const synced = parsedFrames(secondWindow.frames);
+    const synced = parsedFrames(secondWindow.frames).filter((frame) => frame.channel === SYNC_CHANNEL);
     expect(synced).toHaveLength(1);
     const onStream = direct.frames
       .flatMap((frame) => frame.split('\n').filter((line) => line.startsWith('data: ')))

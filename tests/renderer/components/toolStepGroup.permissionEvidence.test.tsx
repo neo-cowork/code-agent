@@ -43,6 +43,7 @@ vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
 }));
 
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
+import { mailDraftRecipientError } from '../../../src/host/tools/modules/connectors/mailRecipientCheck';
 
 const toolNode: TraceNode = {
   id: 'node-tmeet',
@@ -291,6 +292,73 @@ describe('ToolStepGroup resolved permission evidence', () => {
       expect(enDetails).toContain('Not approved · The approval was denied');
       expect(enDetails).not.toContain(en.decisionCard.permission.deniedNextStep);
       expect(screen.queryByTestId('permission-decision-denied-next-step')).toBeNull();
+    });
+  });
+
+  // N-FIX-MAIL-DRAFT-INVALID-ARGS-AFTER-APPROVAL-CONTRADICT（realrun137）：批准后没成功的邮件草稿，同一行组里
+  // 曾同时写「你已允许 · 邮件 · 保存了邮件草稿」和「保存邮件草稿未成功」。回执只说批准了什么，结论只在失败行给一次；
+  // 展开详情不露写给模型的英文原文与旧的 `to must be …`。
+  describe('邮件草稿批准后没成功：一个结论', () => {
+    const args = { subject: '本周进度', to: ['请填写同事邮箱'], content: '- 完成登录页' };
+    const hostMessage = mailDraftRecipientError(args)!;
+    const allowedDraft: PermissionRequest = {
+      id: 'perm-mail', sessionId: 'session-1', parentToolUseId: 'call-mail', tool: 'mail_draft', type: 'file_write',
+      details: args as PermissionRequest['details'], timestamp: 1, resolved: true, decision: 'once',
+    };
+    const draftNode = (result: string, success: boolean, metadata?: Record<string, unknown>): TraceNode => ({
+      id: 'node-mail', type: 'tool_call', content: '', timestamp: 1,
+      toolCall: { id: 'call-mail', name: 'mail_draft', args, result, success, metadata },
+    });
+    function renderExpanded(node: TraceNode): string {
+      const { container } = render(<ToolStepGroup nodes={[node]} sessionId="session-1" defaultExpanded />);
+      fireEvent.click(screen.getByTestId('tool-call-row-mail_draft'));
+      return container.textContent ?? '';
+    }
+
+    it.each([
+      ['MAIL_RECIPIENT_REQUIRED', hostMessage],
+      ['INVALID_ARGS', 'to must be a non-empty array of strings'],
+    ])('zh：%s 失败时回执不写完成时，整组不同时出现「保存了邮件草稿」与「未成功」', (code, error) => {
+      state.resolved = [allowedDraft];
+      const text = renderExpanded(draftNode(error, false, { code }));
+
+      expect(screen.getByTestId('permission-decision-evidence').textContent).toContain('你已允许 · 邮件 · 保存邮件草稿');
+      expect(text).toContain('邮件 · 保存邮件草稿未成功');
+      expect(text.includes('保存了邮件草稿') && text.includes('未成功')).toBe(false);
+      expect(text).not.toContain('to must be');
+      expect(text).not.toContain(hostMessage);
+    });
+
+    it('zh：缺收件人只给一句人话（折叠行与展开详情同一句），不提供查看英文原文', () => {
+      state.resolved = [allowedDraft];
+      const text = renderExpanded(draftNode(hostMessage, false, { code: 'MAIL_RECIPIENT_REQUIRED' }));
+      const sentence = zh.toolStepHumanize.rawFailureCodes.MAIL_RECIPIENT_REQUIRED;
+
+      expect(screen.getAllByRole('button', { expanded: true })[0].textContent).toContain(sentence);
+      expect(text.split(sentence).length - 1).toBeGreaterThanOrEqual(2);
+      expect(text).not.toContain(zh.rendererHumanPipe.toolDetails.viewRawError);
+      expect(text).not.toContain('MAIL_RECIPIENT_REQUIRED');
+      expect(text).not.toMatch(/Ask the user|mail_draft/);
+    });
+
+    it('en：回执是请求的动作原形，失败句是英文人话', () => {
+      state.language = 'en';
+      state.resolved = [allowedDraft];
+      const text = renderExpanded(draftNode(hostMessage, false, { code: 'MAIL_RECIPIENT_REQUIRED' }));
+      const evidence = screen.getByTestId('permission-decision-evidence').querySelector('summary')?.textContent ?? '';
+
+      expect(evidence).toBe('You allowed · Mail · Save an email draft');
+      expect(text).toContain('Mail · Could not save an email draft');
+      expect(text).toContain(en.toolStepHumanize.rawFailureCodes.MAIL_RECIPIENT_REQUIRED);
+      expect(text).not.toContain('Saved an email draft');
+      expect(text).not.toContain(hostMessage);
+      expect(text).not.toContain(en.rendererHumanPipe.toolDetails.viewRawError);
+    });
+
+    it('成功的调用保持原来的完成时回执', () => {
+      state.resolved = [allowedDraft];
+      render(<ToolStepGroup nodes={[draftNode('已创建邮件草稿：本周进度', true)]} sessionId="session-1" />);
+      expect(screen.getByTestId('permission-decision-evidence').textContent).toContain('你已允许 · 邮件 · 保存了邮件草稿');
     });
   });
 });

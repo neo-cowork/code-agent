@@ -38,7 +38,7 @@ export interface CreateRunContextInput {
   goalRecoverySnapshotProvider?: () => GoalRecoverySnapshot | undefined;
 }
 
-export type RunCancelReason = 'user' | 'session-switch' | 'idle-reaped' | 'client-disconnect';
+export type RunCancelReason = 'user' | 'session-switch' | 'idle-reaped' | 'client-disconnect' | 'approval-withdrawn';
 
 export class SteerUnsupportedError extends Error {
   readonly code = 'STEER_UNSUPPORTED';
@@ -80,6 +80,16 @@ export interface RunHandle extends RunControlTarget {
     expectedTurnId?: string,
   ): Promise<void>;
   attach(target: RunControlTarget): Promise<void>;
+}
+
+const backgroundStops = new WeakSet<RunHandle>();
+
+export function recordBackgroundStop(handle: RunHandle): void {
+  backgroundStops.add(handle);
+}
+
+export function hasBackgroundStop(handle: RunHandle): boolean {
+  return backgroundStops.has(handle);
 }
 
 function requireIdentifier(value: string, label: string): string {

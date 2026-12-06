@@ -215,7 +215,7 @@
 | Dynamic Workflow | `workflow` 工具让模型写 JS 编排脚本，在 worker 沙箱中用 `agent / parallel / pipeline / phase / log / budget` 执行；支持跑前审批、进度树、token budget、provider-aware 并发闸和显式 resume | [dynamic-workflow.md](./dynamic-workflow.md) |
 | Provider 运行时控制 | Model Settings 增加 per-provider `maxConcurrent` 和 `proxyMode`；ConfigService 保存后热更新 limiter/proxy override；workflow runtime 读取 provider cap 做全局公平分配 | [runtime-consolidation-2026-05-31.md](./runtime-consolidation-2026-05-31.md) |
 | App-host runtime smoke | pause/resume、UI cancel、tool cancel、session persistence、manual compact、Agent Team、real-agent replay/eval 进入固定验收矩阵 | [Runtime Consolidation 2026-05-31](./runtime-consolidation-2026-05-31.md) |
-| Fleet Observability | Sentry、Supabase telemetry、PostHog dashboard 和 admin-console errors/feedback/session detail 形成分发用户观测链路 | [observability.md](./observability.md) |
+| Fleet Observability | Sentry、Supabase telemetry、PostHog dashboard 和 app 内 Settings > Admin 管理组的 errors/feedback/session detail 形成分发用户观测链路 | [observability.md](./observability.md) |
 | 旧入口删除 | legacy generation shell、MasterTask remnants、dead worker/teamManager、scenario AcceptanceRunner、TaskPanel ConnectorsCard、decorator tool framework 等下线，当前归属写入运行时收口快照 | [Runtime Consolidation 2026-05-31](./runtime-consolidation-2026-05-31.md) |
 
 ## 2026-05-15~17 架构增量（Agent Neo / 管理面 / 外部 Agent Engine / In-App 验证）

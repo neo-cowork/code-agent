@@ -77,6 +77,7 @@ function createFakeBrowser(options?: { initialTabs?: FakeTab[] }) {
     isRunning: () => running,
     isProcessAlive: () => running,
     getActiveTab: () => (running ? tabs.get(activeTabId || '') ?? null : null),
+    getLiveActiveTab: async () => service.getActiveTab(),
     listTabs: () => Array.from(tabs.values()).map((tab) => ({ ...tab })),
     closeTab: vi.fn(async (tabId: string) => {
       tabs.delete(tabId);

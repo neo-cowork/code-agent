@@ -234,6 +234,22 @@ describe.each(REFUSALS)('a delete whose rm was refused before approval by the $g
     );
   });
 
+  it('delegated task: a refused rm followed by self-reported failure settles DELETE_INCOMPLETE', async () => {
+    const { task, row } = await runDelegated(async () => ({
+      ...notDeleted,
+      content: '__NEO_TASK_OUTCOME__{"status":"failed","reason":"删除被安全规则拦下"}\n没删掉，目录还在。',
+    }), `rm -rfv ${dir} ${dir2}; echo "exit=$?"`);
+    expectRefusedBeforeApproval();
+    expect(existsSync(dir)).toBe(true);
+    expect(existsSync(dir2)).toBe(true);
+    expect(task).toMatchObject({ status: 'failed', leftoverPaths: [dir, dir2] });
+    expect(row).toMatchObject({
+      status: 'failed',
+      leftoverPaths: [dir, dir2],
+      failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+    });
+  });
+
   it('delegated task: stays completed when a later step really deleted the paths', async () => {
     const { task, row } = await runDelegated(async () => {
       await unlink(file);

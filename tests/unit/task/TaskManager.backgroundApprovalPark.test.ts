@@ -53,10 +53,10 @@ type Asked = { orch?: AgentOrchestrator; result?: { approved: boolean; denialSou
 function stubSend(asked: Asked): void {
   vi.spyOn(AgentOrchestrator.prototype, 'sendMessage').mockImplementation(async function (this: AgentOrchestrator) {
     asked.orch = this;
-    const island = (this as unknown as { permissions: { requestPermission: (r: unknown) => Promise<Asked['result']>; injectedPendingApprovalRepo?: unknown } }).permissions;
+    const island = (this as unknown as { permissions: { injectedPendingApprovalRepo?: unknown } }).permissions;
     // 生产里岛用 require('databaseService') 懒取库（绕过 vi.mock），这里只替换仓库，岛和 probe 仍是 TaskManager 接好的真对象。
     island.injectedPendingApprovalRepo = fakeRepo;
-    const pending = island.requestPermission({
+    const pending = this.requestInteractiveToolPermission({
       type: 'command', tool: 'Bash', sessionId: sessionIdOf(this),
       details: { command: 'ls /usr/local/bin' }, parentToolUseId: 'tu-1',
     });
@@ -83,13 +83,32 @@ describe('background task approval when nobody is on the page', () => {
   beforeEach(() => { vi.useFakeTimers(); fakeRepo.insert.mockClear(); h.rows.clear(); h.ui = true; });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-  async function runBackground(sessionId: string): Promise<Asked> {
+  async function runBackground(sessionId: string, title?: string): Promise<Asked> {
     const asked: Asked = { settled: false };
     stubSend(asked);
-    void makeManager().startBackgroundTask(`task-${sessionId}`, sessionId, 'weekly report');
+    void makeManager().startBackgroundTask(`task-${sessionId}`, sessionId, 'weekly report', undefined, undefined, undefined, undefined, title);
     await vi.advanceTimersByTimeAsync(10);
     return asked;
   }
+
+  it('passes the task title to background approvals only', async () => {
+    const background = (await runBackground('s-bg-report', 'Weekly report')).orch!;
+    const foreground = makeManager().getOrCreateCurrentOrchestrator('s-main-report')!;
+    const foregroundResult = foreground.requestInteractiveToolPermission({
+      type: 'command', tool: 'Bash', sessionId: 's-main-report', details: { command: 'ls' },
+    });
+    const [backgroundRequest] = background.getPendingPermissionRequests();
+    const [foregroundRequest] = foreground.getPendingPermissionRequests();
+    try {
+      expect(backgroundRequest.backgroundTask).toEqual({ id: 'task-s-bg-report', title: 'Weekly report' });
+      expect(foregroundRequest.backgroundTask).toBeUndefined();
+      expect(foregroundRequest.backgroundLane).toBeUndefined();
+    } finally {
+      background.handlePermissionResponse(backgroundRequest.id, 'deny');
+      foreground.handlePermissionResponse(foregroundRequest.id, 'deny');
+      await foregroundResult;
+    }
+  });
 
   it('no UI: parks a pending_approvals row and never times out after 60s+', async () => {
     h.ui = false;

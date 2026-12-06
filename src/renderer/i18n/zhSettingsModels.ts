@@ -57,7 +57,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
           vision: { label: '视觉任务模型', description: '图片、截图、视觉输入' },
         },
         memory: {
-          label: '记忆整理模型', description: '用于会话落卡、复盘与记忆合并；未单独配置时跟随快速模型。',
+          label: '记忆整理模型', description: '用于整理会话要点、复盘与合并记忆；未单独配置时跟随快速模型。',
           followFast: '跟随快速模型（默认）', costHint: '升到更强模型会消耗更高额度，按量计费 API 会产生更高费用。',
           unavailableHint: '这个模型不在已启用的模型列表里（可能是手动写入的配置，或服务商、模型已停用）。记忆整理仍会直接调用它，调不通时这一轮整理会失败。可以改为跟随快速模型，或到服务商里启用这个模型。', resetToFollowFast: '改为跟随快速模型',
         },
@@ -569,6 +569,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
           connectionFailed: '连接失败',
           connecting: '连接中',
           notConnected: '未连接',
+          registrationRejected: '这项服务不允许 Neo 自动接入，暂时没法在这里连接。可以改用该服务的官网或它提供的其他方式。',
         },
         sections: {
           saas: {

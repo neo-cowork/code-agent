@@ -4,7 +4,8 @@
 // 不走 LLM；聊天侧 /schedule 的 LLM 解析入口保持不变。
 // ============================================================================
 
-import React, { useEffect, useMemo, useState } from 'react';
+import { CRON_PREAPPROVAL_CHANGED } from '@shared/cronPreapproval';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CronJobDefinition } from '@shared/contract';
 import type { RolePanelEntry } from '@shared/contract/roleAssets';
 import { isRoleBoundCronJob } from '@shared/cronRoleBinding';
@@ -33,7 +34,12 @@ import { showCronLoginWallWarning } from './cronLoginWallNotice';
 import { CLOUD_ROLE_BOUND_ERROR } from './CronCloudRoleRestriction';
 import { CRON_CLOUD_NOT_CONFIGURED } from '@shared/constants/cronErrors';
 import { CronCloudCreateNotice } from './CronCloudCreateNotice';
-import { stashCronEditorDraft } from './cronEditorDraftStash';
+import {
+  readSimpleCronEditorDraft,
+  stashCronEditorDraft,
+  stashSimpleCronEditorDraft,
+  type SimpleCronEditorDraft,
+} from './cronEditorDraftStash';
 import { openCloudCronSettings } from '../../../utils/cronCloudSettingsNavigation';
 import { SavedRoutineRestate } from './SavedRoutineRestate';
 import { PendingRoutineRestate } from './PendingRoutineRestate';
@@ -130,25 +136,48 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
   const { t } = useI18n();
   const cc = t.cronCenter;
   const createJob = useCronStore((state) => state.createJob);
-  const [goal, setGoal] = useState('');
-  const [name, setName] = useState('');
+  const [initialDraft] = useState(readSimpleCronEditorDraft);
+  const [goal, setGoal] = useState(initialDraft?.goal ?? '');
+  const [name, setName] = useState(initialDraft?.name ?? '');
   // 频率/星期/时间三个控件：用户没动过就跟着目标里的时段词走（每晚 → 22:00），动过就再也不覆盖。
-  const [freqPick, setFreqPick] = useState<SimpleFrequency | null>(null);
-  const [timePick, setTimePick] = useState<string | null>(null);
-  const [weekdayPick, setWeekdayPick] = useState<string | null>(null);
-  const [intervalHours, setIntervalHours] = useState('1');
-  const [onceAt, setOnceAt] = useState('');
-  const [roleId, setRoleId] = useState('');
-  const [libraryProjectId, setLibraryProjectId] = useState('');
-  const [runsOn, setRunsOn] = useState<CronJobDraft['runsOn']>('local');
-  const [resultChannel, setResultChannel] = useState('');
-  const [urgencyCriteria, setUrgencyCriteria] = useState('');
-  const [maxRunBudget, setMaxRunBudget] = useState('');
-  const [folderMetadata, setFolderMetadata] = useState<Record<string, unknown> | undefined>(undefined);
+  const [freqPick, setFreqPick] = useState<SimpleFrequency | null>(initialDraft?.freqPick ?? null);
+  const [timePick, setTimePick] = useState<string | null>(initialDraft?.timePick ?? null);
+  const [weekdayPick, setWeekdayPick] = useState<string | null>(initialDraft?.weekdayPick ?? null);
+  const [intervalHours, setIntervalHours] = useState(initialDraft?.intervalHours ?? '1');
+  const [onceAt, setOnceAt] = useState(initialDraft?.onceAt ?? '');
+  const [roleId, setRoleId] = useState(initialDraft?.roleId ?? '');
+  const [libraryProjectId, setLibraryProjectId] = useState(initialDraft?.libraryProjectId ?? '');
+  const [runsOn, setRunsOn] = useState<CronJobDraft['runsOn']>(initialDraft?.runsOn ?? 'local');
+  const [resultChannel, setResultChannel] = useState(initialDraft?.resultChannel ?? '');
+  const [urgencyCriteria, setUrgencyCriteria] = useState(initialDraft?.urgencyCriteria ?? '');
+  const [maxRunBudget, setMaxRunBudget] = useState(initialDraft?.maxRunBudget ?? '');
+  const [folderMetadata, setFolderMetadata] = useState(initialDraft?.folderMetadata);
+  const latestDraft = useRef<SimpleCronEditorDraft | null>(null);
+  const skipStash = useRef(false);
+  useLayoutEffect(() => {
+    const hasInput = goal || name || freqPick !== null || timePick !== null || weekdayPick !== null
+      || intervalHours !== '1' || onceAt || roleId || libraryProjectId || runsOn !== 'local'
+      || resultChannel || urgencyCriteria || maxRunBudget || folderMetadata;
+    latestDraft.current = hasInput ? {
+      goal, name, freqPick, timePick, weekdayPick, intervalHours, onceAt, roleId,
+      libraryProjectId, runsOn, resultChannel, urgencyCriteria, maxRunBudget, folderMetadata,
+    } : null;
+  }, [goal, name, freqPick, timePick, weekdayPick, intervalHours, onceAt, roleId,
+    libraryProjectId, runsOn, resultChannel, urgencyCriteria, maxRunBudget, folderMetadata]);
+  useLayoutEffect(() => {
+    // Consume after commit so a StrictMode render cannot take the draft twice.
+    stashSimpleCronEditorDraft(null);
+    return () => {
+      const draft = latestDraft.current;
+      stashSimpleCronEditorDraft(draft && !skipStash.current && useCronStore.getState().isEditorOpen ? draft : null);
+    };
+  }, []);
+
   const [roles, setRoles] = useState<RolePanelEntry[]>([]);
   const localizeRole = useLocalizeRole();
   const [projects, setProjects] = useState<Project[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [preapprovalRevision, setPreapprovalRevision] = useState(0);
   const [cloudUnconfigured, setCloudUnconfigured] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const periodWords = useMemo(() => parseSchedulePeriodWords(goal), [goal]);
@@ -166,7 +195,10 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
     setSubmitting(true);
     setError(null);
     try {
-      const created = await createJob(pending.input);
+      const created = pending.preapprovalConfirmation === undefined
+        ? await createJob(pending.input)
+        : await createJob(pending.input, pending.preapprovalConfirmation);
+      skipStash.current = true;
       showCronLoginWallWarning(created, { warning: cc.loginWallWarning, openSite: cc.loginWallOpenSite });
       if (isRoleBoundCronJob(created)) {
         setSavedJob(created);
@@ -175,6 +207,11 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
       onDone();
       return true;
     } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === CRON_PREAPPROVAL_CHANGED) {
+        setPreapprovalRevision((value) => value + 1);
+        setError(t.cronPreapproval.preapprovalChanged);
+        return false;
+      }
       if (err instanceof Error && 'code' in err && err.code === CRON_CLOUD_NOT_CONFIGURED) {
         setCloudUnconfigured(true);
         backToEdit();
@@ -267,7 +304,8 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
         mode={pendingSave.mode}
         confirming={submitting}
         error={error}
-        onConfirm={() => void confirmPending()}
+        onConfirm={(confirmation) => void confirmPending(confirmation)}
+        preapprovalRevision={preapprovalRevision}
         onBack={backToEdit}
       />
     );
@@ -278,6 +316,7 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
       {cloudUnconfigured && <CronCloudCreateNotice
         onSwitchLocal={() => { setRunsOn('local'); setCloudUnconfigured(false); }}
         onSettings={() => {
+          skipStash.current = true;
           stashCronEditorDraft(buildSimpleDraft(goal, name, compileSimpleSchedule({ freq, time, weekday, intervalHours, onceAt }), roleId, libraryProjectId, runsOn, resultChannel, urgencyCriteria, maxRunBudget, folderMetadata));
           openCloudCronSettings();
         }}

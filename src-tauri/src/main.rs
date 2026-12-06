@@ -1615,6 +1615,49 @@ fn desktop_shell_resource_preflight(
     ]
 }
 
+/// 资源预检落盘，spawn 与 debug「复用已在跑的 webServer」两条路径共用：清单写进
+/// `resources`，`server_root` / `script_path` 还空着就补上，再推进 ResourcePreflight。
+/// 只记诊断；release 的必需资源拦截留在 spawn 路径的调用点（复用路径不拦）。
+fn record_resource_preflight(
+    app: &tauri::AppHandle,
+    diagnostics: &mut DesktopShellBootDiagnostics,
+    script_path: &Path,
+    root: &Path,
+    resources: Vec<DesktopShellResourceCheck>,
+) {
+    if diagnostics.server_root.is_none() {
+        diagnostics.server_root = Some(path_to_string(root));
+    }
+    if diagnostics.script_path.is_none() {
+        diagnostics.script_path = Some(path_to_string(script_path));
+    }
+    diagnostics.resources = resources;
+    record_boot_stage(app, diagnostics, DesktopShellBootStage::ResourcePreflight);
+}
+
+/// debug 复用已在跑的 webServer 时的预检决策（纯函数，可单测）：脚本解析成功 → 以解析出的
+/// 工程根跑一遍 `desktop_shell_resource_preflight`；解析失败 → 清单留空，换一条 warning
+/// issue 点名原因。两种都不拦启动。
+fn reused_server_resource_preflight(
+    resolved: &Result<(PathBuf, PathBuf), String>,
+    resource_dir: Option<&Path>,
+) -> (Vec<DesktopShellResourceCheck>, Option<DesktopShellIssue>) {
+    match resolved {
+        Ok((_, root)) => (desktop_shell_resource_preflight(root, resource_dir), None),
+        Err(reason) => (
+            Vec::new(),
+            Some(DesktopShellIssue {
+                severity: "warning".to_string(),
+                code: "desktop-shell-resource-preflight-skipped".to_string(),
+                message: format!(
+                    "Desktop shell resource preflight skipped: could not resolve the web server script ({reason})"
+                ),
+                action: None,
+            }),
+        ),
+    }
+}
+
 fn required_resource_failures(
     resources: &[DesktopShellResourceCheck],
 ) -> Vec<&DesktopShellResourceCheck> {
@@ -1958,8 +2001,13 @@ fn spawn_web_server_recording(
     diagnostics.node_binary = Some(path_to_string(&node_binary));
     record_boot_stage(app, diagnostics, DesktopShellBootStage::NodeBinaryResolved);
 
-    diagnostics.resources = desktop_shell_resource_preflight(&working_dir, resource_dir.as_deref());
-    record_boot_stage(app, diagnostics, DesktopShellBootStage::ResourcePreflight);
+    record_resource_preflight(
+        app,
+        diagnostics,
+        &script_path,
+        &working_dir,
+        desktop_shell_resource_preflight(&working_dir, resource_dir.as_deref()),
+    );
     let required_failures = required_resource_failures(&diagnostics.resources);
     if !cfg!(debug_assertions) && !required_failures.is_empty() {
         let details = format_required_resource_failures(&required_failures);
@@ -3438,11 +3486,12 @@ mod runtime_env_tests {
     use super::{
         bundled_node_candidates, channel_web_port, desktop_shell_channel,
         desktop_shell_event_payload, desktop_shell_resource_preflight, dev_channel_data_dir,
-        dev_slot, packaged_exe_roots, previous_boot_failure_from_value,
-        renderer_navigation_failure_message,
-        required_resource_failures, web_server_runtime_env, web_server_node_env,
-        DesktopShellBootDiagnostics, DesktopShellBootStage, DesktopShellResourceStatus,
-        BUNDLED_RUNTIME_ROOT_ENV, DEV_WEB_PORT, PROD_WEB_PORT, RESOURCE_DIR_ENV,
+        dev_slot, packaged_exe_roots, path_to_string, previous_boot_failure_from_value,
+        renderer_navigation_failure_message, required_resource_failures,
+        reused_server_resource_preflight, web_server_runtime_env, web_server_node_env,
+        DesktopShellBootDiagnostics, DesktopShellBootStage, DesktopShellResourceCheck,
+        DesktopShellResourceStatus, BUNDLED_RUNTIME_ROOT_ENV, DEV_WEB_PORT, PROD_WEB_PORT,
+        RESOURCE_DIR_ENV,
     };
     use crate::stale_port::parse_port_holder_pids;
     use std::fs;
@@ -3701,6 +3750,93 @@ mod runtime_env_tests {
         );
 
         fs::remove_dir_all(root).ok();
+    }
+
+    fn reused_server_native_check(
+        resources: &[DesktopShellResourceCheck],
+    ) -> &DesktopShellResourceCheck {
+        resources
+            .iter()
+            .find(|resource| resource.id == "better-sqlite3-native")
+            .expect("better-sqlite3-native entry")
+    }
+
+    /// 默认 `cargo tauri dev`（beforeDevCommand 先起 webServer）走复用分支：工程根有清单
+    /// 和 .node 时，better-sqlite3-native 记 Present。反向变异（复用分支不记预检）必红这条。
+    #[test]
+    fn reused_server_preflight_reports_native_module_present() {
+        let root = temp_root("agent-shell-reuse-present");
+        write_native_manifest(&root, "dist/native/better-sqlite3/prebuilds/darwin-arm64.node");
+        write_file(
+            &root.join("dist")
+                .join("native")
+                .join("better-sqlite3")
+                .join("prebuilds")
+                .join("darwin-arm64.node"),
+            "native",
+        );
+        let script_path = root.join("dist").join("web").join("webServer.cjs");
+        let resolved = Ok((script_path, root.clone()));
+
+        let (resources, issue) = reused_server_resource_preflight(&resolved, None);
+
+        assert!(issue.is_none(), "{issue:?}");
+        let native = reused_server_native_check(&resources);
+        assert_eq!(native.status, DesktopShellResourceStatus::Present);
+        assert!(native.message.is_none(), "{native:?}");
+        assert!(
+            native
+                .path
+                .ends_with("dist/native/better-sqlite3/prebuilds/darwin-arm64.node"),
+            "{}",
+            native.path
+        );
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    /// 工程根缺 dist/native/manifest.json：复用分支同样记 Missing，path 与 message 都点名
+    /// 清单绝对路径（与 spawn 路径的条目同构）。
+    #[test]
+    fn reused_server_preflight_reports_missing_manifest_path() {
+        let root = temp_root("agent-shell-reuse-missing-manifest");
+        let script_path = root.join("dist").join("web").join("webServer.cjs");
+        let resolved = Ok((script_path, root.clone()));
+
+        let (resources, issue) = reused_server_resource_preflight(&resolved, None);
+
+        assert!(issue.is_none(), "{issue:?}");
+        let native = reused_server_native_check(&resources);
+        assert_eq!(native.status, DesktopShellResourceStatus::Missing);
+        assert!(native.required);
+        let manifest = path_to_string(&native_manifest::manifest_path(&root));
+        assert_eq!(native.path, manifest);
+        let message = native.message.as_deref().expect("missing message");
+        assert!(message.contains(&manifest), "{message}");
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    /// 脚本解析失败：清单留空，只推一条 warning issue 说明原因（不 panic、不拦启动）。
+    #[test]
+    fn reused_server_preflight_skips_with_warning_issue_when_unresolved() {
+        let resolved: Result<(PathBuf, PathBuf), String> =
+            Err("Could not find dist/web/webServer.cjs".to_string());
+
+        let (resources, issue) = reused_server_resource_preflight(&resolved, None);
+
+        assert!(resources.is_empty());
+        let issue = issue.expect("warning issue");
+        assert_eq!(issue.severity, "warning");
+        assert_eq!(issue.code, "desktop-shell-resource-preflight-skipped");
+        assert!(issue.action.is_none());
+        assert!(
+            issue
+                .message
+                .contains("Could not find dist/web/webServer.cjs"),
+            "{}",
+            issue.message
+        );
     }
 
     #[test]
@@ -4660,6 +4796,26 @@ fn main() {
                     "Web server already running on {}, skipping spawn",
                     server_url()
                 );
+                // 默认 `cargo tauri dev`（beforeDevCommand 先起 webServer）走的就是这条：
+                // 不记预检的话 boot 诊断的 resources 恒为空。只记诊断，不拦启动。
+                // 根按 candidate_roots 推断（与 spawn 路径同一解析），不保证就是在跑的那个
+                // webServer 的根：8180 上是别的服务时，这里记的只是本工程的资源状态。
+                let resource_dir = app.path().resource_dir().ok().map(strip_verbatim_prefix);
+                let resolved = resolve_server_script(app.handle());
+                let (resources, issue) =
+                    reused_server_resource_preflight(&resolved, resource_dir.as_deref());
+                if let Some(issue) = issue {
+                    boot_diagnostics.issues.push(issue);
+                }
+                if let Ok((script_path, root)) = &resolved {
+                    record_resource_preflight(
+                        app.handle(),
+                        &mut boot_diagnostics,
+                        script_path,
+                        root,
+                        resources,
+                    );
+                }
                 boot_diagnostics.health_matched_boot_token = None;
                 record_boot_stage(
                     &app.handle(),

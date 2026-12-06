@@ -7,10 +7,12 @@ import { loadCronEventStats } from '../cron/cronEventStats';
 import { ipcHost } from '../platform';
 import type { IPCResponse } from '../../shared/ipc';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
-import { CronSchemas, ScheduleDraftAckSchema, ScheduleDraftRefSchema, type CronDomainRequest } from '../../shared/ipc/schemas/cron';
+import { CronSchemas, ScheduleDraftAckSchema, ScheduleDraftRefSchema, SchedulePreapprovalInputSchema, type CronDomainRequest } from '../../shared/ipc/schemas/cron';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import { acknowledgeScheduleDraft, confirmScheduleDraftRequest, getScheduleDraftRequest } from '../cron/scheduleDraftRequests';
 import { getSessionManager } from '../services/infra/sessionManager';
+import { getCronPreapprovalReview } from '../cron/cronPreapproval';
+import { CRON_PREAPPROVAL_CHANGED } from '../../shared/cronPreapproval';
 import { getCronService } from '../cron/cronService';
 import { parkedSiblingsCoveredByGrant } from '../cron/cronWriteGrant';
 import { buildScheduleGenerationClock } from '../cron/scheduleGenerationClock';
@@ -24,6 +26,15 @@ import { ModelRouter } from '../model/modelRouter';
 import { createLogger } from '../services/infra/logger';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import type { CreateCronJobDefinition, CronJobDefinition, CronMailSourcesResult } from '../../shared/contract/cron';
+
+async function withPreapprovalReview(save: () => Promise<IPCResponse>): Promise<IPCResponse> {
+  try {
+    return await save();
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== CRON_PREAPPROVAL_CHANGED) throw error;
+    return { success: false, error: { code: CRON_PREAPPROVAL_CHANGED, message: CRON_PREAPPROVAL_CHANGED } };
+  }
+}
 
 const logger = createLogger('CronIPC');
 
@@ -62,7 +73,7 @@ function getCronJobFilter(source: unknown): CronJobFilterPayload | undefined {
 function getCreateCronJobPayload(source: unknown): CreateCronJobPayload {
   if (!isRecord(source)) throw new Error('Invalid cron job payload');
   // runCount 是只读结算字段（contract/cron.ts）：外部传入一律丢弃，不许借创建重置计数。
-  const { runCount: _droppedRunCount, scheduleDraftRequest: _draftRef, ...payload } = source;
+  const { runCount: _droppedRunCount, scheduleDraftRequest: _draftRef, preapprovalConfirmation: _confirmation, ...payload } = source;
   if (isRecord(payload.action) && payload.action.type === 'agent') {
     payload.action = { ...payload.action, allowedPersonalSkillIds: normalizePersonalSkillIds(payload.action.allowedPersonalSkillIds) };
   }
@@ -308,25 +319,42 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
       && acknowledgeScheduleDraft(ack);
     return { success: true, data: accepted } satisfies IPCResponse;
   },
+  getSchedulePreapproval: async (_ctx, payload) => {
+    const { jobId, ...prompt } = SchedulePreapprovalInputSchema.parse(payload);
+    const previous = jobId ? getCronService().getJob(jobId) : undefined;
+    const { preview, alreadyReviewed } = getCronPreapprovalReview(prompt, previous);
+    return { success: true, data: alreadyReviewed ? null : preview } satisfies IPCResponse;
+  },
   createJob: async (_ctx, payload) => {
     const input = getCreateCronJobPayload(payload);
-    const createJob = () => getCronService().createJob(input);
-    let job: CronJobDefinition | null;
-    if (isRecord(payload) && 'scheduleDraftRequest' in payload) {
-      const { sessionId, requestId } = ScheduleDraftRefSchema.parse(payload.scheduleDraftRequest);
-      const session = await getSessionManager().getSession(sessionId, 1);
-      job = session ? await confirmScheduleDraftRequest(sessionId, requestId, createJob) : null;
-      if (!job) return { success: false, error: { code: 'SCHEDULE_DRAFT_UNAVAILABLE', message: 'This draft is no longer available.' } } satisfies IPCResponse;
-    } else {
-      job = await createJob();
-    }
-    return { success: true, data: job } satisfies IPCResponse;
+    const confirmation = getStringField(payload, 'preapprovalConfirmation');
+    const hasDraftRequest = isRecord(payload) && 'scheduleDraftRequest' in payload;
+    const createJob = () => confirmation !== undefined || hasDraftRequest
+      ? getCronService().createJob(input, confirmation ?? null)
+      : getCronService().createJob(input);
+    return withPreapprovalReview(async () => {
+      let job: CronJobDefinition | null;
+      if (hasDraftRequest) {
+        const { sessionId, requestId } = ScheduleDraftRefSchema.parse(payload.scheduleDraftRequest);
+        const session = await getSessionManager().getSession(sessionId, 1);
+        job = session ? await confirmScheduleDraftRequest(sessionId, requestId, createJob) : null;
+        if (!job) return { success: false, error: { code: 'SCHEDULE_DRAFT_UNAVAILABLE', message: 'This draft is no longer available.' } };
+      } else {
+        job = await createJob();
+      }
+      return { success: true, data: job };
+    });
   },
   updateJob: async (_ctx, payload) => {
     const cronService = getCronService();
     const { jobId, updates } = getUpdateCronJobRequest(payload);
-    const job = await cronService.updateJob(jobId, updates);
-    return { success: true, data: job } satisfies IPCResponse;
+    const confirmation = getStringField(payload, 'preapprovalConfirmation');
+    return withPreapprovalReview(async () => {
+      const job = confirmation === undefined
+        ? await cronService.updateJob(jobId, updates)
+        : await cronService.updateJob(jobId, updates, confirmation);
+      return { success: true, data: job };
+    });
   },
   grantLoginPassThrough: async (_ctx, payload) => {
     const cronService = getCronService();

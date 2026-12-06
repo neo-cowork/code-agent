@@ -127,7 +127,7 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe.sequential('Agent Team 完成账本 filesChanged', () => {
+describe('Agent Team 完成账本 filesChanged', { concurrent: false }, () => {
   let db: BetterSqlite3.Database;
   let repo: InstanceType<typeof SwarmTraceRepository>;
   let writer: InstanceType<typeof SwarmTraceWriter>;

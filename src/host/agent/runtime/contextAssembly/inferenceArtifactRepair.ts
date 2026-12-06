@@ -18,7 +18,7 @@ import { persistStreamedPartialBeforeResend, STREAM_BREAK_SEGMENT_MARKER } from 
 import { retryEvents } from '../../../model/providers/retryStrategy';
 import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
-import { noteStreamProgress } from '../../stallObserver';
+import { noteStreamProgress, noteStreamThinking } from '../../stallObserver';
 
 const ARTIFACT_REPAIR_RECOVERY_MAX_TOKENS = 16_384;
 const ARTIFACT_REPAIR_TARGETED_EDIT_MAX_TOKENS = 32_768;
@@ -188,7 +188,9 @@ export function emitAssistantMessageDelta(
   text: string | undefined,
 ): void {
   if (!text) return;
-  noteStreamProgress(ctx.runtime.sessionId);
+  // 只有正文算回答进展；思考增量只说明模型还活着，单独计数（卡住提示据此说「在想、还没开始回答」）。
+  if (path === 'content') noteStreamProgress(ctx.runtime.sessionId);
+  else noteStreamThinking(ctx.runtime.sessionId);
   ctx.runtime.onEvent({
     type: 'message_delta',
     data: {
