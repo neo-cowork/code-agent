@@ -1,9 +1,13 @@
+import type { AdminSettingsTab } from '../../../../utils/settingsTabs';
+import { AdminErrors } from './AdminErrors';
+import { AdminFeedback } from './AdminFeedback';
+import { AdminSessions } from './AdminSessions';
 import { AdminEntitlements } from './AdminEntitlements';
 import { AdminRelays } from './AdminRelays';
 import { AdminUsers } from './AdminUsers';
 
 export function AdminSettings({ tab, selectedUserId, onManageAccess }: {
-  tab: 'adminUsers' | 'adminEntitlements' | 'adminRelays';
+  tab: AdminSettingsTab;
   selectedUserId?: string;
   onManageAccess: (userId: string) => void;
 }) {
@@ -14,5 +18,11 @@ export function AdminSettings({ tab, selectedUserId, onManageAccess }: {
       return <AdminEntitlements selectedUserId={selectedUserId} />;
     case 'adminRelays':
       return <AdminRelays />;
+    case 'adminSessions':
+      return <AdminSessions />;
+    case 'adminErrors':
+      return <AdminErrors />;
+    case 'adminFeedback':
+      return <AdminFeedback />;
   }
 }
