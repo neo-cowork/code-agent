@@ -15,7 +15,10 @@ interface PendingWakeBatch {
 }
 
 const pendingWakeBySession = new Map<string, PendingWakeBatch>();
+const activeWakeSessions = new Set<string>();
 const idleTransitionCleanupBySession = new Map<string, () => void>();
+
+type WakeFallbackReason = 'wake_failed' | 'wake_no_report' | 'wake_start_failed' | 'wake_empty';
 
 function wakeKey(record: SubagentCompletionRecord): string | undefined {
   return record.sessionId;
@@ -25,7 +28,24 @@ async function flushWake(sessionId: string): Promise<void> {
   const batch = pendingWakeBySession.get(sessionId);
   if (!batch) return;
   pendingWakeBySession.delete(sessionId);
+  activeWakeSessions.add(sessionId);
   let recordFailure: ((error: unknown) => Promise<void>) | undefined;
+  let fallbackAttempted = false;
+  const emitFallbackCompletionBanner = async (reason: WakeFallbackReason): Promise<void> => {
+    if (fallbackAttempted) return;
+    fallbackAttempted = true;
+    try {
+      const { notifyForegroundTaskComplete } = await import('../task/backgroundTaskTerminal');
+      await notifyForegroundTaskComplete(sessionId, {});
+      logger.info('Background wake completion fallback banner', { sessionId, reason });
+    } catch (error) {
+      logger.warn('Background wake completion fallback banner failed', {
+        sessionId,
+        reason,
+        error: String(error),
+      });
+    }
+  };
 
   try {
     const { getTaskManager } = await import('../task/TaskManager');
@@ -51,7 +71,10 @@ async function flushWake(sessionId: string): Promise<void> {
     const registry = getBackgroundSubagentRegistry();
     const records = registry.drainCompletionNotifications({ sessionId });
     const content = formatSystemReminderForCompletions(records, { delivery: 'wake' });
-    if (!content) return;
+    if (!content) {
+      await emitFallbackCompletionBanner('wake_empty');
+      return;
+    }
 
     const messageMetadata: MessageMetadata = {
       automation: {
@@ -148,8 +171,13 @@ async function flushWake(sessionId: string): Promise<void> {
     } finally {
       stopObserving();
     }
-    if (failureMessage) await recordFailure(failureError ?? failureMessage);
-    else if (!reportedToUser) await recordFailure('Wake turn returned without an assistant report');
+    if (failureMessage) {
+      await recordFailure(failureError ?? failureMessage);
+      await emitFallbackCompletionBanner('wake_failed');
+    } else if (!reportedToUser) {
+      await recordFailure('Wake turn returned without an assistant report');
+      await emitFallbackCompletionBanner('wake_no_report');
+    }
   } catch (error) {
     logger.warn('Failed to wake idle parent session for background subagent completion', {
       sessionId,
@@ -157,6 +185,9 @@ async function flushWake(sessionId: string): Promise<void> {
       error: String(error),
     });
     await recordFailure?.(error);
+    await emitFallbackCompletionBanner('wake_start_failed');
+  } finally {
+    activeWakeSessions.delete(sessionId);
   }
 }
 
@@ -183,6 +214,10 @@ function watchForIdleTransition(sessionId: string, runRegistry: { hasSession(id:
   idleTransitionCleanupBySession.set(sessionId, subscription.cleanup);
   // The parent can exit before a rejected startTask reaches its catch handler.
   onIdle();
+}
+
+export function isBackgroundSubagentCompletionWakePending(sessionId: string): boolean {
+  return pendingWakeBySession.has(sessionId) || activeWakeSessions.has(sessionId);
 }
 
 export function scheduleBackgroundSubagentIdleWake(record: SubagentCompletionRecord): void {

@@ -25,6 +25,8 @@ import { getSessionManager, notificationService } from '../services';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
+import { isBackgroundSubagentCompletionWakePending } from '../agent/backgroundSubagentIdleWake';
+import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
 
 const logger = createLogger('BackgroundTaskTerminal');
 
@@ -59,6 +61,13 @@ export async function settleBackgroundOnTaskComplete(
   if (isSubTask && (hasApprovedRmSettlementTargets(sessionId, eventKey) || backgroundParentOwnsChildNotice(sessionId, eventKey))) return;
   if (isSubTask && isPrimaryRunActive?.()) {
     logger.info('sub-task completion banner skipped: primary run active', { sessionId, eventKey });
+    return;
+  }
+  if (isSubTask && (
+    getBackgroundSubagentRegistry().hasCompletionNotification({ sessionId, agentId: eventKey })
+    || isBackgroundSubagentCompletionWakePending(sessionId)
+  )) {
+    logger.info('sub-task completion banner deferred to parent wake', { sessionId, eventKey });
     return;
   }
   await notifyForegroundTaskComplete(sessionId, {
