@@ -14,6 +14,8 @@ import type {
   EnhancedResearchProgress,
 } from './types';
 import type { ModelRouter } from '../model/modelRouter';
+import { webFetchSchema } from '../tools/modules/network/webFetch.schema';
+import { webSearchSchema } from '../tools/modules/network/webSearch.schema';
 import type { ToolExecutor } from '../tools/toolExecutor';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { createLogger } from '../services/infra/logger';
@@ -378,7 +380,7 @@ ${[...state.objectivesCovered.keys()].map((o, i) => `${i + 1}. ${o}`).join('\n')
         state.searchCallsUsed++;
 
         const searchResult = await this.toolExecutor.execute(
-          'web_search',
+          webSearchSchema.name,
           { query, count: researchConfig.resultsPerSearch },
           {}
         );
@@ -430,7 +432,7 @@ ${[...state.objectivesCovered.keys()].map((o, i) => `${i + 1}. ${o}`).join('\n')
         state.pageFetchesUsed++;
 
         const fetchResult = await this.toolExecutor.execute(
-          'web_fetch',
+          webFetchSchema.name,
           { url },
           {}
         );
