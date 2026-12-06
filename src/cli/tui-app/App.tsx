@@ -138,7 +138,7 @@ export function App({ agent, options, onExit }: {
   onExit: () => void;
 }) {
   const { stdout } = useStdout();
-  const columns = stdout?.columns ?? 80;
+  const columns = process.stdout.columns ?? 80;
 
   const [state, setState] = useState<ChatState>(createChatState);
   const [editor, setEditorState] = useState<EditorState>(createEditorState);
@@ -568,7 +568,7 @@ export function App({ agent, options, onExit }: {
     if (isFocusEventInput(input) || isMouseEventInput(input)) return;
     const strippedCsi = classifyStrippedCsi(input);
     if (strippedCsi === 'drop') return;
-    if (strippedCsi === 'shift-enter') {
+    if (strippedCsi === 'shift-enter' || (key.return && key.shift)) {
       if (approvalRef.current && approvalFeedback !== null) {
         setApprovalFeedback((prev) => (prev ?? '') + '\n');
         return;
@@ -820,7 +820,7 @@ export function App({ agent, options, onExit }: {
       }
     }
 
-    if ((key.return && key.shift) || (key.ctrl && (input === 'j' || input === '\n'))) {
+    if (key.ctrl && (input === 'j' || input === '\n')) {
       if (welcomeSelectedRef.current >= 0) setWelcomeSelected(-1);
       setEditor(insertNewline(editorRef.current));
       return;
@@ -962,7 +962,7 @@ export function App({ agent, options, onExit }: {
   // ── 全屏钉底布局（2026-08-31 用户实测决策：Grok 式全屏零噪音首屏）──
   // 动态块恒等于终端行高：输入区钉在屏幕底部，留白在内容之上；
   // live 消息预算分配防溢出（Ink v7 裁剪护栏保留）。StatusBar 在输入框下。
-  const rows = stdout?.rows ?? 24;
+  const rows = process.stdout.rows ?? 24;
   const editorMaxRows = Math.min(10, Math.max(3, rows - 6));
   const approvalRows = approval
     ? Math.min(
