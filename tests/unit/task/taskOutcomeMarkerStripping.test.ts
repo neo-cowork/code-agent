@@ -765,7 +765,7 @@ describe('task outcome marker across SessionManager, TaskManager, stream snapsho
   });
 
   it('preserves the parsed outcome in metadata while stripping the visible marker', () => {
-    const stored = withoutTaskOutcomeMarker({
+    const stored: Partial<Message> = withoutTaskOutcomeMarker({
       role: 'assistant',
       content: `__NEO_TASK_OUTCOME__{"status":"failed","reason":"没有写完"}
 这次没有写完。`,
