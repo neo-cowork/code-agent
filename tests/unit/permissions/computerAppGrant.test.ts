@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type { AppSettings, PermissionAskResult, PermissionRequest } from '../../../src/shared/contract';
-import { permissionDenialError, userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
+import { permissionDenialError, userDenialGuidance } from '../../../src/host/tools/toolPermissionClassification';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { applyAppGrantsSchema } from '../../../src/host/services/core/database/schemaAppGrants';
 import {
@@ -206,7 +206,7 @@ describe('pre-ask grant does not beat a hard gate', () => {
 
 describe('permission denial names the app only for a user denial', () => {
   it('adds end-the-turn guidance for user denials and keeps machine denial text byte-identical', () => {
-    expect(permissionDenialError('Write', 'user').modelText).toBe(`Permission denied by user. ${userDeniedGoalStickyError('Write').modelText}`);
+    expect(permissionDenialError('Write', 'user').modelText).toBe(`Permission denied by user. ${userDenialGuidance}`);
     expect(permissionDenialError('computer_use', 'timeout', { name: 'Notes' }).modelText)
       .toBe(permissionDenialError('computer_use', 'timeout').modelText);
     expect(permissionDenialError('computer_use', 'fail-closed', { name: 'Notes' }).modelText)

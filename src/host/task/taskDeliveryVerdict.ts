@@ -100,7 +100,8 @@ export function getTaskDeliveryFailure(
         }
         continue;
       }
-      const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser;
+      const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser
+        || hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial;
       if (isWrite) {
         writeFailed = true;
         if (deniedByUser) writeDeniedByUser = true;
