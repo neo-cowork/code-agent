@@ -88,8 +88,9 @@ vi.mock('../../../src/host/prompts/builder', () => ({
   buildDynamicPromptV2: vi.fn(),
   buildEnhancedPrompt: vi.fn(),
   needsGenerativeUI: vi.fn().mockReturnValue(false),
+  needsPrintDesign: () => false,
   GENERATIVE_UI_PROMPT: 'generative ui prompt',
-  QUESTION_FORM_PROMPT: 'question form prompt',
+  DESIGN_CLARIFICATION_PROMPT: 'design clarification prompt',
   ARTIFACT_TASK_BRIEF_PROMPT: 'ARTIFACT_BRIEF_MARKER',
   needsArtifactTaskBrief: vi.fn((message: string) => /生成|create|build|write|implement/i.test(message)),
 }));
@@ -1006,6 +1007,19 @@ describe('ContextAssembly.buildModelMessages()', () => {
     expect(listMemoryInjectionTraces({ sessionId: 'session-memory-off-semantic-reference' })).toEqual([]);
   });
 
+  it('keeps memoryMode off from reading cross-session usage metadata', async () => {
+    vi.mocked(buildSessionMetadataBlock).mockResolvedValue('<session_metadata>Total sessions: 12</session_metadata>');
+    const ctx = buildRuntimeContext({
+      memoryMode: 'off',
+      messages: [buildMessage('user-memory-off-usage-stats', 'user', '把会议纪要整理成三条要点')],
+    });
+
+    const modelMessages = await new ContextAssembly(ctx as never).buildModelMessages();
+
+    expect(buildSessionMetadataBlock).not.toHaveBeenCalled();
+    expect(modelMessages.map((message) => String(message.content)).join('\n')).not.toContain('<session_metadata>');
+  });
+
   it('does not append runtime-only prompt blocks past the system prompt budget', async () => {
     vi.mocked(getPromptForTask).mockReturnValueOnce('base '.repeat(5900));
 
@@ -1213,7 +1227,7 @@ describe('ContextAssembly.buildModelMessages()', () => {
     expect(modelMessages[0].content).not.toContain('<repo_map>');
     expect(modelMessages[0].content).not.toContain('<recent_conversations>');
     expect(modelMessages[0].content).not.toContain('generative ui prompt');
-    expect(modelMessages[0].content).not.toContain('question form prompt');
+    expect(modelMessages[0].content).not.toContain('design clarification prompt');
     expect(modelMessages[0].content).not.toContain('<deferred-tools>');
     expect(estimateTokens(modelMessages[0].content as string)).toBeLessThanOrEqual(MAX_SYSTEM_PROMPT_TOKENS);
     expect(buildSessionMetadataBlock).not.toHaveBeenCalled();

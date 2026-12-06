@@ -5,6 +5,7 @@
 // 编辑器重新打开（isEditorOpen 在 cronStore 里不丢）由 effect 取回——用户不必重填整张表单。
 // 只在内存，一次性取用。
 // ============================================================================
+import type { SimpleFrequency } from './CronSimpleCreate';
 import type { CronJobDraft } from './types';
 
 let stashed: CronJobDraft | null = null;
@@ -22,4 +23,32 @@ export function takeCronEditorDraft(): CronJobDraft | null {
 /** 返回落点被放弃（用户从设置去了别处）时作废暂存：之后的「新建任务」给全新空白草稿。 */
 export function discardCronEditorDraft(): void {
   stashed = null;
+}
+
+// 简单表单保留控件的原始值，包括用户尚未覆盖的自动频率和时间。
+export interface SimpleCronEditorDraft {
+  goal: string;
+  name: string;
+  freqPick: SimpleFrequency | null;
+  timePick: string | null;
+  weekdayPick: string | null;
+  intervalHours: string;
+  onceAt: string;
+  roleId: string;
+  libraryProjectId: string;
+  runsOn: CronJobDraft['runsOn'];
+  resultChannel: string;
+  urgencyCriteria: string;
+  maxRunBudget: string;
+  folderMetadata: Record<string, unknown> | undefined;
+}
+
+let simpleDraft: SimpleCronEditorDraft | null = null;
+
+export function readSimpleCronEditorDraft(): SimpleCronEditorDraft | null {
+  return simpleDraft;
+}
+
+export function stashSimpleCronEditorDraft(draft: SimpleCronEditorDraft | null): void {
+  simpleDraft = draft;
 }

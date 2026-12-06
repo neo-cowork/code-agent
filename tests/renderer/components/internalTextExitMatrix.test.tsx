@@ -14,6 +14,8 @@ import { TaskDashboardSummary } from '../../../src/renderer/components/TaskPanel
 import { CronJobList } from '../../../src/renderer/components/features/cron/CronJobList';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { ModelSwitcher } from '../../../src/renderer/components/StatusBar/ModelSwitcher';
+import { TurnRow } from '../../../src/renderer/components/TaskPanel/SessionInspector/turnRow';
+import { segmentTurns } from '../../../src/renderer/components/TaskPanel/SessionInspector/model';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
 import { TurnTimelineNodeRenderer } from '../../../src/renderer/components/features/chat/TraceTimelineNodes';
 import { TraceNodeRenderer } from '../../../src/renderer/components/features/chat/TraceNodeRenderer';
@@ -78,6 +80,69 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
     const statusLines = (['running', 'completed', 'failed'] as const).map((status) => humanizeToolStep('Skill', { command: slug }, t, undefined, status));
     assertClean('tool-card', [visibleChrome(container), ...statusLines, humanizeToolGroupLabel(['Skill', 'Skill'], t)].join(' '), language);
   });
+  const projectPath = '/Users/me/.code-agent/projects/proj_abc123def456';
+  const projectTools = ['Read', 'Write', 'Edit'].map((name) => ({
+    name, filePath: `${projectPath}/${name.toLowerCase()}.md`,
+  }));
+
+  function assertProjectTargets(container: HTMLElement) {
+    const chrome = visibleChrome(container);
+    for (const { filePath } of projectTools) expect(chrome).toContain(filePath.split('/').at(-1));
+    expect(chrome).not.toMatch(/proj_|\/Users\/|\.code-agent/);
+    assertClean('project targets', chrome, language);
+  }
+
+  it('chat tool cards show filenames and pass the full path to preview', () => {
+    const originalPreview = useAppStore.getState().openPreview;
+    const openPreview = vi.fn();
+    useAppStore.setState({ openPreview });
+    try {
+      const { getAllByTestId, unmount } = render(<>{projectTools.map(({ name, filePath }) => (
+        <ToolStepGroup key={name} nodes={[{
+          id: name, type: 'tool_call', content: '', timestamp: 1,
+          toolCall: { id: name, name, args: { file_path: filePath }, success: true, result: '' },
+        }]} defaultExpanded />
+      ))}</>);
+      const previews = getAllByTestId('tool-header-open-preview');
+      expect(previews).toHaveLength(3);
+      const targets = document.createElement('div');
+      targets.append(...previews.map((preview) => preview.cloneNode(true)));
+      assertProjectTargets(targets);
+      fireEvent.click(previews[1]);
+      expect(openPreview).toHaveBeenCalledWith(projectTools[1].filePath);
+      unmount();
+    } finally {
+      useAppStore.setState({ openPreview: originalPreview });
+    }
+  });
+
+  it('task panel action rows show project filenames', () => {
+    const { container } = render(<TaskDashboardSummary tasks={projectTools.map(({ name, filePath }) => ({
+      id: name, scope: 'global', title: 'Notes', status: 'in_progress', steps: [], resumeHint: filePath,
+    }))} />);
+    assertProjectTargets(container);
+  });
+
+  it('session inspector dispatch rows omit raw project targets', () => {
+    const [segment] = segmentTurns(projectTools.map(({ name, filePath }, index) => ({
+      id: `dispatch-${index}`, type: 'tool_dispatch', timestamp: index + 1,
+      data: { toolName: name, success: true, arguments: { file_path: filePath } },
+    })));
+    const { container, getByTestId, getAllByTestId } = render(<TurnRow segment={segment} />);
+    fireEvent.click(getByTestId('inspector-activity-detail-toggle'));
+    expect(getAllByTestId('inspector-activity-detail-row')).toHaveLength(3);
+    expect(visibleChrome(container)).not.toMatch(/proj_|\/Users\/|\.code-agent/);
+  });
+
+  it('background task completion details show project filenames', () => {
+    useSessionStore.setState({ backgroundSessions: [{
+      sessionId: 'notes', title: 'Notes', status: 'completed', startedAt: 1, backgroundedAt: 2,
+      completionMessage: projectTools.map(({ filePath }) => filePath).join(' · '),
+    }] });
+    const { container } = render(<BackgroundSessionPanel />);
+    assertProjectTargets(container);
+  });
+
   it('1 timeline skill row', () => {
     const { container } = render(<TurnTimelineNodeRenderer node={{
       id: 'timeline', type: 'turn_timeline', content: '', timestamp: 1,

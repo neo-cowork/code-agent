@@ -14,6 +14,7 @@ import { CONFIG_DIR_NEW, getUserConfigDir } from '../config/configPaths';
 import { redactSecrets, sanitizeLogValue } from '../security/secretRedaction';
 import type { StreamSnapshot } from '../model/providers/sseStream';
 import type { StreamInterruptionReason } from '../../shared/contract';
+import { stripStreamingTaskOutcomeMarker } from '../task/taskOutcomeMarkerStrip';
 
 const logger = createLogger('StreamSnapshot');
 
@@ -265,8 +266,8 @@ function sanitizeSnapshotText(value: string): string {
 function sanitizeSnapshot(snapshot: StreamSnapshot): StreamSnapshot {
   return {
     ...snapshot,
-    content: sanitizeSnapshotText(snapshot.content),
-    reasoning: sanitizeSnapshotText(snapshot.reasoning),
+    content: sanitizeSnapshotText(stripStreamingTaskOutcomeMarker(snapshot.content, snapshot.isFinal)),
+    reasoning: sanitizeSnapshotText(stripStreamingTaskOutcomeMarker(snapshot.reasoning, snapshot.isFinal)),
     toolCalls: snapshot.toolCalls.map((toolCall) => ({
       ...toolCall,
       arguments: sanitizeToolArguments(toolCall.arguments),

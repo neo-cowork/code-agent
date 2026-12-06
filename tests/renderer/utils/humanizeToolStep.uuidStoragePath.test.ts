@@ -37,6 +37,6 @@ describe('humanizeToolStep — UUID storage directory', () => {
     expect(humanizeToolStep('Read', { file_path: 'docs/报告.md' }, zh)).toBe('读取了 docs/报告.md');
     expect(humanizeToolStep('Write', { file_path: 'docs/报告.md' }, en)).toBe('Wrote docs/报告.md');
     expect(humanizeToolStep('Read', { file_path: '/Users/me/project/docs/报告.md' }, zh))
-      .toBe('读取了 …/docs/报告.md');
+      .toBe('读取了 报告.md');
   });
 });

@@ -65,9 +65,23 @@ export function getSystemPromptHint(locale: SessionTaskSlotLocale): string {
   return systemPromptHint[locale];
 }
 
+/**
+ * 回收时在途命令可能卡在系统授权框：前台唤醒不起模型轮，主聊天投这句固定回复（FB-4070）。
+ * 模型轮曾回「允许或不允许都行」「去系统设置里打开」，与任务卡相反；点「允许」是长期授权，
+ * 会留给一个已经不存在的任务。所以只说点「不允许」、要继续就再说一次。
+ */
+const reapedSystemPromptReply = {
+  zh: '后台任务已停止：它在等系统授权框时超时了。这个授权框属于已停止的任务，请点「不允许」。要继续的话，再跟我说一次。',
+  en: 'The background task stopped while waiting on a system permission prompt. That prompt belongs to the stopped task, so choose Don\'t Allow. To continue, ask me again.',
+} as const;
+
+export function getReapedSystemPromptReply(locale: SessionTaskSlotLocale): string {
+  return reapedSystemPromptReply[locale];
+}
+
 const automationPromptTimeoutHint = {
-  zh: `这条命令在等一个没人点的 macOS「自动化」授权框，已超时。请在「系统设置」>「隐私与安全性」>「自动化」中允许 Agent Neo 控制相应应用，然后重跑。${systemPromptHint.zh}`,
-  en: `This command was waiting for an unanswered macOS Automation prompt and timed out. In System Settings > Privacy & Security > Automation, allow Agent Neo to control the app, then rerun. ${systemPromptHint.en}`,
+  zh: `${systemPromptHint.zh}这条命令在等一个没人点的 macOS「自动化」授权框，已超时。请在「系统设置」>「隐私与安全性」>「自动化」中允许 Agent Neo 控制相应应用，然后重跑。`,
+  en: `${systemPromptHint.en} This command was waiting for an unanswered macOS Automation prompt and timed out. In System Settings > Privacy & Security > Automation, allow Agent Neo to control the app, then rerun.`,
 } as const;
 
 export function withAutomationPromptTimeoutHint(

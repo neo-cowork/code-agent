@@ -50,6 +50,7 @@ const CLAIM_VERB_PATTERN = /已(?:写入|创建|生成|保存|落盘|交付)|写
  * 引号形态抓得到，裸 token 正则被空格截断）。
  */
 const QUOTED_PATH_PATTERN = /[`"'「『]([^`"'」』\n]{1,200}\.[A-Za-z0-9]{1,8})[`"'」』]/g;
+const OPEN_LINK_PATH_PATTERN = /\[([^\]\n]{1,200}\.[A-Za-z0-9]{1,8})\]\(!open\)/g;
 
 /** 裸路径 token：字符集带 CJK（\w 不含汉字），仍要求有分隔符或 ~/./.. 开头才算路径。 */
 const BARE_PATH_TOKEN_PATTERN = /(?:~|\.{1,2})?(?:[\w.\\/-]|[\u4e00-\u9fff])*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
@@ -134,7 +135,10 @@ function extractClaimedDeliverablePaths(text: string): string[] {
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
     .replace(/[a-zA-Z][\w.-]*:\d+\S*/g, ' ')
-    .replace(/```[\s\S]*?```/g, '\n');
+    .replace(/```[\s\S]*?```/g, '\n')
+    .replace(OPEN_LINK_PATH_PATTERN, '`$1`')
+    // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
+    .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)(?:位置|路径|在|为|：|:)|保存在))/g, ' ');
   const found: string[] = [];
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
     if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
@@ -202,6 +206,8 @@ function runTouchedPathValues(
   reported: readonly string[] = [],
 ): string[] {
   const values: string[] = [];
+  const artifactCallIds = new Set(currentMessages(messages).flatMap((message) =>
+    (message.toolCalls ?? []).filter((call) => ARTIFACT_PRODUCING_TOOLS.has(call.name.toLowerCase())).map((call) => call.id)));
   const add = (value: unknown) => {
     if (typeof value === 'string' && value.trim()) values.push(value);
   };
@@ -211,6 +217,7 @@ function runTouchedPathValues(
       if (Array.isArray(result.metadata?.changedFiles)) result.metadata.changedFiles.forEach(add);
       add(result.outputPath);
       add(result.metadata?.outputPath);
+      if (artifactCallIds.has(result.toolCallId)) add(result.metadata?.filePath);
     }
   }
   // 防御：DeepPartial mock 里这个方法可能缺（messageProcessor 各测试文件的局部 mock）。
@@ -480,9 +487,6 @@ function runWroteNonScriptFile(
   });
 }
 
-/** 写入/产出类工具名——纯问答 run 没有这些调用，正文里的「会保存到 `out.csv`」只是讲解不是声称。 */
-const PRODUCING_TOOL_PATTERN = /^(write|write_file|edit|edit_file|append|append_file|multiedit|bash|notebookedit)$/i;
-
 /**
  * 产物工具名。与 readLoopSeal 的 DELIVERABLE_GENERATE_TOOLS 同一批，另加设计提案工具。
  * 成功调用让 none_produced 的前提成立。Write/Edit/Bash 以外的成功调用还直接算已产出：
@@ -505,7 +509,7 @@ const WRITE_EDIT_BASH_TOOLS = new Set([
 ]);
 
 /**
- * 本 run 是否有产出类动作。两条线任一：成功配对的写入族工具调用（Write/Edit/Bash 等）；
+ * 本 run 是否有产出类动作。两条线任一：成功配对的产物工具调用；
  * 或任一成功工具结果报了 outputPath/changedFiles——PPT/设计/图片/音视频等产物生成
  * 工具不靠写入族名字，靠结果元数据报产出（ai-review #2007 第六轮 Nit）。
  * 推断声称只在这种 run 里核对：动词表里的「保存到/写到/saved to/written to」可出现在
@@ -514,11 +518,7 @@ const WRITE_EDIT_BASH_TOOLS = new Set([
  */
 function runHasProducingActivity(messages: readonly Message[]): boolean {
   const active = currentMessages(messages);
-  const succeeded = new Set(
-    active.flatMap((message) => (message.toolResults ?? []).filter((result) => result.success).map((result) => result.toolCallId)),
-  );
-  if (active.some((message) =>
-    (message.toolCalls ?? []).some((call) => succeeded.has(call.id) && PRODUCING_TOOL_PATTERN.test(call.name)))) return true;
+  if (runCalledArtifactProducingTool(messages)) return true;
   return active.some((message) =>
     (message.toolResults ?? []).some((result) => result.success
       && (typeof result.outputPath === 'string'
@@ -585,7 +585,7 @@ function isReadOnlyBashActivity(messages: readonly Message[], nudgeManager?: Nud
   if (nudgeTouchedPaths(messages, nudgeManager) || runReportedFileTouch(messages) || succeededNonBashWrite(messages)) {
     return false;
   }
-  return runHasProducingActivity(messages) || runCalledArtifactProducingTool(messages);
+  return runHasProducingActivity(messages);
 }
 
 /**
@@ -603,9 +603,7 @@ function hasNoneProducedProducingPremise(messages: readonly Message[], nudgeMana
   }
   if (isReadOnlyBashActivity(messages, nudgeManager)) return false;
   // 模型声称/声明了带扩展名的文件时，调用方已经按 claims 落盘核对返回，不会进到这里。
-  const premise = runHasProducingActivity(messages)
-    || runCalledArtifactProducingTool(messages)
-    || nudgeTouchedPaths(messages, nudgeManager);
+  const premise = runHasProducingActivity(messages) || nudgeTouchedPaths(messages, nudgeManager);
   if (!premise) return false;
   if (vocabularyHit) return true;
   if (!text || QUESTION_CUE.test(text) || TOPICAL_FORMAT_MENTION.test(text)) return false;

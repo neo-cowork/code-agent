@@ -90,6 +90,10 @@ function expectNoCjk(dialog: HTMLElement): void {
 }
 
 describe('AuthModal every-view language coverage', () => {
+  // FB-3585 起「记住密码」只在桌面壳出现：逐视图语言覆盖放在桌面壳里跑（web 模式见 authModal.savedCredentials.test.tsx）
+  beforeEach(() => { Object.assign(window, { __TAURI_INTERNALS__: {} }); });
+  afterEach(() => { Reflect.deleteProperty(window, '__TAURI_INTERNALS__'); });
+
   it.each(['en', 'zh'] as const)('renders sign-in / sign-up / forgot-password / forgot-password-sent in %s', async (language) => {
     useAppStore.setState({ language });
     const en = language === 'en';

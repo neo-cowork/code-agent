@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { auth } from '@modelcontextprotocol/client';
+import { auth, Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 const secureStorageState = vi.hoisted(() => ({
   values: new Map<string, string>(),
@@ -71,6 +71,37 @@ function findProviderRegistrationLogs(calls: readonly unknown[][]): readonly unk
 
 function findLogs(calls: readonly unknown[][], text: string): readonly unknown[][] {
   return calls.filter((call) => typeof call[0] === 'string' && call[0].includes(text));
+}
+
+const LEGACY_PENDING_REDIRECT = 'http://127.0.0.1/oauth-flow-pending';
+
+/** 像旧版本那样，用占位回调地址在授权方那里真实登记一个客户端。 */
+async function registerLegacyClient(server: FakeOAuthMcpServer): Promise<string> {
+  const response = await fetch(`${server.issuer}/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: [LEGACY_PENDING_REDIRECT], client_name: 'Agent Neo', token_endpoint_auth_method: 'none' }),
+  });
+  expect(response.status).toBe(201);
+  return ((await response.json()) as { client_id: string }).client_id;
+}
+
+/** 用登记过的占位地址走一遍授权码换令牌，拿到假服务端认可的令牌。 */
+async function issueTokenForLegacyClient(server: FakeOAuthMcpServer, clientId: string): Promise<string> {
+  const authorizeUrl = new URL(`${server.issuer}/authorize`);
+  authorizeUrl.search = new URLSearchParams({
+    response_type: 'code', client_id: clientId, redirect_uri: LEGACY_PENDING_REDIRECT, state: 'legacy-state', scope: 'read',
+  }).toString();
+  const authorized = await fetch(authorizeUrl, { redirect: 'manual' });
+  expect(authorized.status).toBe(302);
+  const code = new URL(authorized.headers.get('location') ?? '').searchParams.get('code') ?? '';
+  const token = await fetch(`${server.issuer}/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: LEGACY_PENDING_REDIRECT, client_id: clientId }).toString(),
+  });
+  expect(token.status).toBe(200);
+  return ((await token.json()) as { access_token: string }).access_token;
 }
 
 function recordEvidence(line: string): void {
@@ -253,27 +284,95 @@ describe('MCP OAuth Client ID Metadata Document (CIMD)', () => {
     );
   });
 
-  it('(f) keeps a legacy pending-redirect registration that already has tokens', async () => {
+  it('(f) keeps a legacy pending-redirect registration while its token is still accepted (plain reconnect)', async () => {
     fakeServer = await startFakeOAuthMcpServer(0);
     const serverIdentity = 'notion:cimd-case-f';
+    // 旧版本真实走过的登录：占位地址登记，授权时 redirect_uri 恰好也是占位地址，换到一个服务端认可的令牌。
+    const clientId = await registerLegacyClient(fakeServer);
+    const accessToken = await issueTokenForLegacyClient(fakeServer, clientId);
+    const clientInfoKey = `mcp-oauth:${serverIdentity}:issuer:${encodeURIComponent(fakeServer.issuer)}:client-info`;
+    const storedClientInfo = JSON.stringify({ client_id: clientId, redirect_uris: [LEGACY_PENDING_REDIRECT], issuer: fakeServer.issuer });
+    secureStorageState.values.set(clientInfoKey, storedClientInfo);
+    secureStorageState.values.set(`mcp-oauth:${serverIdentity}:tokens`, JSON.stringify({ access_token: accessToken, token_type: 'Bearer', issuer: fakeServer.issuer }));
+    const coordinator = createFakeCoordinator(serverIdentity);
+    const provider = createOAuthProviderForServer(
+      { name: 'notion', type: 'http-streamable', serverUrl: fakeServer.url, enabled: true, auth: 'oauth' },
+      serverIdentity,
+      coordinator,
+    );
+
+    const mcp = new Client({ name: 'cimd-case-f', version: '1' });
+    await mcp.connect(new StreamableHTTPClientTransport(new URL(fakeServer.url), { authProvider: provider }));
+    const { tools } = await mcp.listTools();
+    await mcp.close();
+
+    expect(tools.map((tool) => tool.name)).toEqual(['write_page']);
+    expect(fakeServer.registerCount).toBe(1);
+    expect(fakeServer.authorizeClientIds).toEqual([clientId]);
+    expect(coordinator.beginFlow).not.toHaveBeenCalled();
+    expect(secureStorageState.values.get(clientInfoKey)).toBe(storedClientInfo);
+    expect(findLogs(consoleErrorSpy.mock.calls, 'Discarding MCP OAuth client registered with the legacy pending redirect')).toHaveLength(0);
+    expect(findProviderRegistrationLogs(consoleErrorSpy.mock.calls)).toHaveLength(0);
+  });
+
+  it('(f2) keeps a legacy pending-redirect registration when the stored token can still be refreshed', async () => {
+    const serverIdentity = 'notion:cimd-case-f2';
+    const issuer = 'https://auth.example.com';
+    const legacyClient = { client_id: 'legacy-pending-client', redirect_uris: [LEGACY_PENDING_REDIRECT], issuer };
+    secureStorageState.values.set(`mcp-oauth:${serverIdentity}:issuer`, issuer);
     secureStorageState.values.set(
-      `mcp-oauth:${serverIdentity}:issuer:${encodeURIComponent(fakeServer.issuer)}:client-info`,
-      JSON.stringify({ client_id: 'legacy-pending-client', redirect_uris: ['http://127.0.0.1/oauth-flow-pending'] }),
+      `mcp-oauth:${serverIdentity}:issuer:${encodeURIComponent(issuer)}:client-info`,
+      JSON.stringify(legacyClient),
     );
     secureStorageState.values.set(
       `mcp-oauth:${serverIdentity}:tokens`,
-      JSON.stringify({ access_token: 'stored-access-token', token_type: 'Bearer' }),
+      JSON.stringify({ access_token: 'expired-access-token', refresh_token: 'stored-refresh-token', token_type: 'Bearer', issuer }),
     );
+    const coordinator = createFakeCoordinator(serverIdentity);
     const provider = createOAuthProviderForServer(
-      { name: 'notion', type: 'http-streamable', serverUrl: fakeServer.url, enabled: true, auth: 'oauth' },
+      { name: 'notion', type: 'http-streamable', serverUrl: 'https://mcp.example.com/mcp', enabled: true, auth: 'oauth' },
+      serverIdentity,
+      coordinator,
+    );
+
+    await expect(Promise.resolve(provider.clientInformation())).resolves.toEqual(legacyClient);
+    expect(coordinator.beginFlow).not.toHaveBeenCalled();
+    expect(findLogs(consoleErrorSpy.mock.calls, 'Discarding MCP OAuth client registered with the legacy pending redirect')).toHaveLength(0);
+  });
+
+  it('(g) re-registers a legacy pending-redirect client whose stored token was rejected, so the re-login passes a strict redirect check', async () => {
+    fakeServer = await startFakeOAuthMcpServer(0);
+    const serverIdentity = 'atlassian:cimd-case-g';
+    // 升级用户：旧版本的占位地址登记真的登记在授权方那里（假服务端会逐字比对 redirect_uri），
+    // 存储里还留着一个已被撤销、没有 refresh_token 的旧令牌。
+    const clientId = await registerLegacyClient(fakeServer);
+    const clientInfoKey = `mcp-oauth:${serverIdentity}:issuer:${encodeURIComponent(fakeServer.issuer)}:client-info`;
+    secureStorageState.values.set(clientInfoKey, JSON.stringify({ client_id: clientId, redirect_uris: [LEGACY_PENDING_REDIRECT], issuer: fakeServer.issuer }));
+    secureStorageState.values.set(`mcp-oauth:${serverIdentity}:tokens`, JSON.stringify({ access_token: 'revoked-access-token', token_type: 'Bearer', issuer: fakeServer.issuer }));
+    const provider = createOAuthProviderForServer(
+      { name: 'atlassian', type: 'http-streamable', serverUrl: fakeServer.url, enabled: true, auth: 'oauth' },
       serverIdentity,
       createFakeCoordinator(serverIdentity),
     );
 
+    // 与传输层收到 401 后的调用一致。
     await expect(auth(provider, { serverUrl: fakeServer.url })).resolves.toBe('REDIRECT');
 
-    expect(fakeServer.registerCount).toBe(0);
-    expect(fakeServer.authorizeClientIds).toEqual(['legacy-pending-client']);
+    expect(fakeServer.registerCount).toBe(2);
+    expect(fakeServer.authorizeRedirectUris).toHaveLength(1);
+    expect(fakeServer.authorizeRedirectUris[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+    expect(fakeServer.registeredRedirectUris).toEqual([[LEGACY_PENDING_REDIRECT], [fakeServer.authorizeRedirectUris[0]]]);
+    expect(fakeServer.authorizeClientIds).toEqual(['fake-client']);
+    expect(JSON.parse(secureStorageState.values.get(clientInfoKey) ?? '{}')).toMatchObject({
+      redirect_uris: [fakeServer.authorizeRedirectUris[0]],
+    });
+    expect(findLogs(consoleErrorSpy.mock.calls, 'Discarding MCP OAuth client registered with the legacy pending redirect')).toHaveLength(1);
+    expect(findProviderRegistrationLogs(consoleErrorSpy.mock.calls).map((call) => call[1])).toEqual([
+      { issuer: fakeServer.issuer, registration: 'dynamic-registration' },
+    ]);
+    recordEvidence(
+      `case(g): registeredRedirectUris=${JSON.stringify(fakeServer.registeredRedirectUris)} authorizeRedirectUris=${JSON.stringify(fakeServer.authorizeRedirectUris)} authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount}`,
+    );
   });
 
   it('hosted client-metadata.json matches MCP_OAUTH_CLIENT_METADATA_URL, clientMetadata, and real coordinator redirect URL', async () => {

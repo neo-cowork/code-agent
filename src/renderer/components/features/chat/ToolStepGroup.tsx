@@ -40,6 +40,7 @@ import { findPendingPlanApproval, getPlanApprovalRecord } from '../../../utils/p
 import { PlanApprovalEvidence } from '../../PlanApprovalCard';
 import { isDelegationTool } from '../../../utils/agentActivity';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
+import { useSearchToolReveal } from './searchToolReveal';
 import { buildToolStatusLineCopy, envWaitingStepText } from '../../../utils/toolStatusLinePresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords';
 import { useAppStore } from '../../../stores/appStore';
@@ -52,6 +53,7 @@ import { useToolCallTerminalResolver } from '../../../hooks/useToolCallTerminalR
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import { useEnvParkedStep } from '../../../hooks/useEnvParkedTarget';
 import { supersededEnvParkedCalls } from '../../../utils/envParkedTurn';
+import { resolveRecoveryInterruptionReason } from '../../../utils/streamRecoveryMessage';
 import { interpolatePlural } from '../../../i18n/interpolate';
 
 interface ToolStepGroupProps {
@@ -92,12 +94,14 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   const resolvedPermissionRequests = useAppStore((state) => (
     sessionId ? state.resolvedPermissionRequests?.[sessionId] : undefined
   )) ?? EMPTY_RESOLVED_PERMISSION_REQUESTS;
+  const sessionProcessing = useAppStore(state => Boolean(sessionId && state.processingSessionIds.has(sessionId)));
+  const sessionLive = isStreamingTurn || sessionProcessing;
   const terminalCalls = useMemo(() => nodes.flatMap(node => node.toolCall
     ? [{ node, toolCall: traceTerminalToolCall(node.toolCall), agentId: node.metadata?.agentTeam?.agentId }] : []), [nodes]);
   const resolveToolCallTerminalState = useToolCallTerminalResolver(sessionId, terminalCalls);
   const terminalById = useMemo(() => new Map(terminalCalls.map(({ node, toolCall, agentId }) => [toolCall.id,
-    resolveToolCallTerminalState(toolCall, node.metadata?.streamInterruptionReason ?? (node.metadata?.streamRecovery ? 'app-restart' : undefined),
-      agentId, isStreamingTurn ? true : undefined)] as const)), [terminalCalls, resolveToolCallTerminalState, isStreamingTurn]);
+    resolveToolCallTerminalState(toolCall, resolveRecoveryInterruptionReason(node.metadata, sessionLive),
+      agentId, sessionLive)] as const)), [terminalCalls, resolveToolCallTerminalState, sessionLive]);
   // 主流可见节点：过滤 ToolSearch 等纯内部动作（仍可在混合组的展开明细里看到）
   const streamVisibleNodes = useMemo(
     () => nodes.filter((n) => {
@@ -145,7 +149,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           tc.shortDescription,
           stepStatus,
           tc.stepLabel,
-          { notRun: terminal.notRun, skipped: terminal.skipped, handedOff: terminal.handedOff, helperOutcomes: readHelperOutcomes(tc.metadata), connectorPrefixRendered: Boolean(connectorId), delegationReceipt: tc.name === 'delegate_session'
+          { notRun: terminal.notRun, skipped: terminal.skipped, handedOff: terminal.handedOff, handoffTask: terminal.handoffTask, helperOutcomes: readHelperOutcomes(tc.metadata), connectorPrefixRendered: Boolean(connectorId), delegationReceipt: tc.name === 'delegate_session'
             ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result }) : undefined },
         );
         if (!connectorId) return step;
@@ -293,9 +297,9 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   const interruptedNode = useMemo(
     () => nodes.find((node) => Boolean(
       node.toolCall
-      && (node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery),
+      && resolveRecoveryInterruptionReason(node.metadata, sessionLive),
     )),
-    [nodes],
+    [nodes, sessionLive],
   );
   const permissionEvidence = useMemo(() => resolvedPermissionRequests.flatMap((request) => {
     if (!request.parentToolUseId) return [];
@@ -412,9 +416,11 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   );
   const isFailureStatus = status === 'error' || status === 'partial';
   const needsUserActionShell = isFailureStatus && hasEscalatedError;
-  // 三态档位（ADR-043）：需介入失败/用户已展开 → 全展开；未冻结且流式中且有正在跑的
+  const searchReveal = useSearchToolReveal();
+  const hasSearchReveal = Boolean(searchReveal && toolCalls.some((tc) => tc.id === searchReveal.toolCallId));
+  // 三态档位（ADR-043）：需介入失败/搜索命中揭示/用户已展开 → 全展开；未冻结且流式中且有正在跑的
   // 一步且组内还没出现失败 → 中间档；其余 → 收起。中间档不进 aria-expanded 语义。
-  const tier: 'collapsed' | 'truncated' | 'expanded' = forceExpandOnFailure || expanded
+  const tier: 'collapsed' | 'truncated' | 'expanded' = forceExpandOnFailure || hasSearchReveal || expanded
     ? 'expanded'
     : !userToggled && isStreamingTurn && runningToolCall && !isFailureStatus
       ? 'truncated'
@@ -486,7 +492,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           index={0}
           total={1}
           compact
-          interruptionReason={interruptedNode ? interruptedNode.metadata?.streamInterruptionReason ?? 'app-restart' : undefined}
+          interruptionReason={resolveRecoveryInterruptionReason(interruptedNode?.metadata, sessionLive)}
           mediaContext={{
             sessionId,
             messageId: interruptedNode?.messageId || nodes.find((node) => node.toolCall?.id === toolCall.id)?.messageId || toolCall.id,
@@ -502,8 +508,8 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return (
       <div
         className="my-0.5"
-        data-deferred-content={!isStreamingTurn ? 'tool-card' : undefined}
-        style={!isStreamingTurn ? getDeferredContentStyle('toolCard') : undefined}
+        data-deferred-content={!isStreamingTurn && !hasSearchReveal ? 'tool-card' : undefined}
+        style={!isStreamingTurn && !hasSearchReveal ? getDeferredContentStyle('toolCard') : undefined}
       >
         <ToolCallDisplay
           sessionLive={isStreamingTurn || undefined}
@@ -525,8 +531,8 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   return (
     <div
       className="my-0.5"
-      data-deferred-content={!isStreamingTurn ? 'tool-card' : undefined}
-      style={!isStreamingTurn ? getDeferredContentStyle('toolCard') : undefined}
+      data-deferred-content={!isStreamingTurn && !hasSearchReveal ? 'tool-card' : undefined}
+      style={!isStreamingTurn && !hasSearchReveal ? getDeferredContentStyle('toolCard') : undefined}
     >
       <button
         onClick={() => {

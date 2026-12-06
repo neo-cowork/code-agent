@@ -31,6 +31,7 @@ import {
 import { buildCronJobInput, buildDraftFromJob } from '../../../src/renderer/components/features/cron/types';
 import { suggestCronStaggerMinute } from '../../../src/shared/cronStagger';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useCronStore } from '../../../src/renderer/stores/cronStore';
 
 // 与 timeInput24.test.tsx 同款：把区域钉成 en-US 十二小时制，验证 24 小时下拉不出现 AM/PM。
 function stubTwelveHourLocale(): void {
@@ -46,6 +47,7 @@ function stubTwelveHourLocale(): void {
 }
 
 afterEach(() => {
+  useCronStore.getState().closeEditor();
   cleanup();
   vi.clearAllMocks();
   vi.restoreAllMocks();
@@ -143,6 +145,49 @@ describe('buildCronJobInput agent options', () => {
 });
 
 describe('CronSimpleCreate', () => {
+  it('离开自动化页面后恢复目标、名称和运行预算，关闭创建表单后清空', () => {
+    const { openCreateEditor, closeEditor } = useCronStore.getState();
+    const form = <React.StrictMode><CronSimpleCreate onDone={closeEditor} /></React.StrictMode>;
+    const goal = () => screen.getByPlaceholderText(/竞品动态/);
+    const name = () => screen.getByPlaceholderText('不填就用目标开头');
+    const budget = () => screen.getByTestId('cron-budget-limit-input');
+
+    openCreateEditor();
+    const first = render(form);
+    fireEvent.change(goal(), { target: { value: '每晚整理简报' } });
+    fireEvent.change(name(), { target: { value: '晚间简报' } });
+    fireEvent.change(budget(), { target: { value: '2' } });
+    first.unmount();
+
+    const restored = render(form);
+    expect(goal()).toHaveProperty('value', '每晚整理简报');
+    expect(name()).toHaveProperty('value', '晚间简报');
+    expect(budget()).toHaveProperty('value', '2');
+    closeEditor();
+    restored.unmount();
+
+    openCreateEditor();
+    render(form);
+    expect(goal()).toHaveProperty('value', '');
+    expect(name()).toHaveProperty('value', '');
+    expect(budget()).toHaveProperty('value', '');
+  });
+
+  it('简单表单已卸载时取消创建也会清空草稿', () => {
+    const { openCreateEditor, closeEditor } = useCronStore.getState();
+    const form = <CronSimpleCreate onDone={closeEditor} />;
+    openCreateEditor();
+    const first = render(form);
+    fireEvent.change(screen.getByPlaceholderText(/竞品动态/), { target: { value: '整理简报' } });
+    first.unmount();
+
+    closeEditor();
+    openCreateEditor();
+    render(form);
+    expect(screen.getByPlaceholderText(/竞品动态/)).toHaveProperty('value', '');
+  });
+
+
   it.each([
     ['zh', '单次花费上限（美元，可选）', '超过该金额会停止本次运行并停用任务；留空表示不限。', '不限'],
     ['en', 'Per-run spending cap (USD, optional)', 'Over this amount the run stops and the task is switched off; leave empty for no limit.', 'No limit'],

@@ -35,7 +35,8 @@ import {
   normalizeBaseUrl,
   migrateQuickFreeTierToOkiFlash,
 } from './configHelpers';
-import { assertValidUserPermissionRules } from '../../../shared/permissionRuleSyntax';
+import { assertValidNlPermissionRules, assertValidUserPermissionRules } from '../../../shared/permissionRuleSyntax';
+import { isProtectedAllowRule } from '../../permissions/permissionRuleDraft';
 import {
   CONFIG_SELF_WRITE_WINDOW_MS,
   CONFIG_WATCH_DEBOUNCE_MS,
@@ -103,6 +104,10 @@ loadEnvFile();
 logger.info('SUPABASE_URL from env:', process.env.SUPABASE_URL ? 'SET' : 'NOT SET');
 
 // Default settings
+type SettingsUpdate = Omit<Partial<AppSettings>, 'permissions'> & {
+  permissions?: Partial<AppSettings['permissions']>;
+};
+
 export class ConfigService implements IReadConfigService {
   private settings: AppSettings = DEFAULT_SETTINGS;
   private configPath: string;
@@ -181,11 +186,13 @@ export class ConfigService implements IReadConfigService {
         deny: perms.deny,
         ask: perms.ask,
         allow: perms.allow,
+        nlRules: perms.nlRules,
       }, source);
       logger.info('User permission rules applied', {
         deny: perms.deny?.length ?? 0,
         ask: perms.ask?.length ?? 0,
         allow: perms.allow?.length ?? 0,
+        nlRules: perms.nlRules?.length ?? 0,
         inheritance: perms.inheritance ?? 'strict-inherit (default)',
       });
     } catch (error) {
@@ -658,7 +665,7 @@ export class ConfigService implements IReadConfigService {
     await this.save();
   }
 
-  async updateSettings(updates: Partial<AppSettings>): Promise<void> {
+  async updateSettings(updates: SettingsUpdate): Promise<void> {
     // hostHomeDir 是只读运行时注入字段，绝不落盘
     if ('hostHomeDir' in updates) delete updates.hostHomeDir;
     // SECURITY: Prevent enabling devModeAutoApprove outside an explicit dev slot.
@@ -679,11 +686,22 @@ export class ConfigService implements IReadConfigService {
           logger.info('Stored API key to secure storage', { provider });
           // Remove from config to avoid storing in plaintext
           delete (config as unknown as Record<string, unknown>).apiKey;
+        } else if (config?.apiKey === '') {
+          // 显式空串 = 删掉这个 provider 已保存的 key（设置页「移除」）：secure storage 一格 +
+          // 尚未迁移的旧明文副本（resolveProviderKey 同样当作 saved）。空串本身不进合并、不落盘；
+          // 不带 apiKey 字段的更新走不到这里，key 照旧保留。
+          storage.deleteApiKey(provider);
+          delete this.settings.models.providers[provider as ModelProvider]?.apiKey;
+          logger.info('Deleted API key from secure storage', { provider });
+          delete (config as unknown as Record<string, unknown>).apiKey;
         }
       }
     }
 
     assertValidUserPermissionRules(updates.permissions, this.settings.permissions);
+    // K2 结构化规则同门把关：坏条目（含 preapprove 盖到受保护动作）在落盘前抛出
+    // （与旧三表同一契约，echo 存储跳过；装载口 loadUserRules 用同一个校验再过一遍）。
+    assertValidNlPermissionRules(updates.permissions?.nlRules, this.settings.permissions?.nlRules, isProtectedAllowRule);
     // Jev 借用 OpenRouter key 的同意时间戳（N-JEV-DEFAULT-ON-CONSENT）：仅首次把
     // openRouterConsent 翻成 true 时落 openRouterConsentAt（调用方显式时间戳优先，
     // 缺省才回落 Date.now()）；重复同意不刷新、撤销同意不删除（历史留痕）；patch 不含
@@ -698,7 +716,8 @@ export class ConfigService implements IReadConfigService {
     if (updates.permissions && (
       updates.permissions.deny !== undefined ||
       updates.permissions.ask !== undefined ||
-      updates.permissions.allow !== undefined
+      updates.permissions.allow !== undefined ||
+      updates.permissions.nlRules !== undefined
     )) {
       this.applyUserPermissionRules('user-ui');
     }
@@ -1165,8 +1184,9 @@ export class ConfigService implements IReadConfigService {
   }
 
   // pinMissingDisclosure：已存在的 config.json 缺合法级别时钉回 standard，不吃新默认 simple。
-  private mergeAppSettings(base: AppSettings, updates: Partial<AppSettings>, pinMissingDisclosure = false): AppSettings {
-    const merged = this.mergeSettings(base, updates);
+  private mergeAppSettings(base: AppSettings, updates: SettingsUpdate, pinMissingDisclosure = false): AppSettings {
+    // The recursive merge applies partial permission fields to the complete base.
+    const merged = this.mergeSettings(base, updates as Partial<AppSettings>);
     // 先拷贝再改，避免浅合并时写穿 DEFAULT_SETTINGS。
     const mergedUi = merged.ui ?? DEFAULT_SETTINGS.ui;
     const diskLevel = updates.ui?.disclosureLevel;

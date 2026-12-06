@@ -60,6 +60,7 @@ export const USER_VISIBLE_SYSTEM_EVENT_REGISTRY = {
   backgroundWakeFailed: { presentation: 'info', attach: 'current-turn' },
   // 后台任务结束后前台轮仍忙：超过等待上限只留一句说明，不抢占、不改变唤醒时机。
   backgroundWakeDeferred: { presentation: 'info', attach: 'current-turn' },
+  mailForwardReplyWithheld: { presentation: 'info', attach: 'standalone' },
   backgroundTaskInterrupted: {
     presentation: 'info',
     attach: 'standalone',
@@ -79,7 +80,7 @@ void _registryKeysExist;
  * 允许出现在 role:'system' 消息上、但不构成用户可见事件的 metadata 键（内部投影用，
  * 投影层静默跳过）。写 system 消息时用到本档以外的未登记键，开发档会报错。
  */
-const INTERNAL_SYSTEM_METADATA_KEYS = ['backgroundTaskResult', 'inputRedirectReceipt'] as const;
+const INTERNAL_SYSTEM_METADATA_KEYS = ['backgroundTaskResult', 'inputRedirectReceipt', 'mailForwardReference'] as const;
 type InternalSystemMetadataKey = (typeof INTERNAL_SYSTEM_METADATA_KEYS)[number];
 
 /** 通用标注轴（任何 role 的消息都可能带），不参与 system 事件的登记判定。 */

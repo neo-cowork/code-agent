@@ -13,7 +13,8 @@ const broadcastSSE = vi.fn();
 const sendSSE = vi.fn();
 
 vi.mock('../../../src/web/helpers/sse', () => ({
-  broadcastSSE: (channel: string, data: unknown) => broadcastSSE(channel, data),
+  broadcastSSE: (channel: string, data: unknown, options?: unknown) =>
+    (options === undefined ? broadcastSSE(channel, data) : broadcastSSE(channel, data, options)),
   sendSSE: (res: unknown, event: string, data: unknown) => sendSSE(res, event, data),
 }));
 
@@ -30,7 +31,11 @@ function createSink(closed = false): Response {
   } as unknown as Response;
 }
 
-function createController(mirrorToBroadcast: boolean, streamClosed = false) {
+function createController(
+  mirrorToBroadcast: boolean,
+  streamClosed = false,
+  originClientInstanceId?: string,
+) {
   return new AgentRunController({
     res: createSink(streamClosed),
     runId: 'run-1',
@@ -38,6 +43,7 @@ function createController(mirrorToBroadcast: boolean, streamClosed = false) {
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     tryGetSessionManager: async () => null,
     mirrorToBroadcast,
+    originClientInstanceId,
   });
 }
 
@@ -101,10 +107,14 @@ describe('AgentRunController 广播镜像', () => {
     expect((payload as { type: string }).type).toBe('task_start');
   });
 
-  it('有直连客户端时不广播，避免重复投递', () => {
-    createController(false).emitSSE('turn_start', { turnId: 't1' });
+  it('有直连客户端时镜像广播给其他窗口并排除发起实例，避免发起窗口重复投递', () => {
+    createController(false, false, 'inst-origin').emitSSE('turn_start', { turnId: 't1' });
 
-    expect(broadcastSSE).not.toHaveBeenCalled();
+    expect(broadcastSSE).toHaveBeenCalledWith(
+      'agent:event',
+      expect.objectContaining({ type: 'turn_start', sessionId: 'session-1' }),
+      { excludeClientInstanceId: 'inst-origin' },
+    );
     expect(sendSSE).toHaveBeenCalledTimes(1);
   });
 
@@ -165,17 +175,25 @@ describe('AgentRunController 断流后的 surface 终态兜底', () => {
     expect(sendSSE).not.toHaveBeenCalled();
   });
 
-  it('per-run 流还开着时不兜底广播，避免重复投递', () => {
-    createController(false, false).emitSSE('surface_execution', surfaceEvent);
+  it('per-run 流还开着时不走无排除兜底广播，排除发起实例避免重复投递', () => {
+    createController(false, false, 'inst-origin').emitSSE('surface_execution', surfaceEvent);
 
-    expect(broadcastSSE).not.toHaveBeenCalled();
+    expect(broadcastSSE).toHaveBeenCalledWith(
+      'agent:event',
+      expect.objectContaining({ type: 'surface_execution', sessionId: 'session-1' }),
+      { excludeClientInstanceId: 'inst-origin' },
+    );
     expect(sendSSE).toHaveBeenCalledTimes(1);
   });
 
-  it('断流后 message_delta 仍丢弃', () => {
-    createController(false, true).emitSSE('message_delta', { text: 'hi', sessionId: 'session-1' });
+  it('断流后 message_delta 仍不写已关响应流，且对发起实例保持排除', () => {
+    createController(false, true, 'inst-origin').emitSSE('message_delta', { text: 'hi', sessionId: 'session-1' });
 
-    expect(broadcastSSE).not.toHaveBeenCalled();
+    expect(broadcastSSE).toHaveBeenCalledWith(
+      'agent:event',
+      expect.objectContaining({ type: 'message_delta', sessionId: 'session-1' }),
+      { excludeClientInstanceId: 'inst-origin' },
+    );
     expect(sendSSE).not.toHaveBeenCalled();
   });
 

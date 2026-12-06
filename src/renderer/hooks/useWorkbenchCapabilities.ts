@@ -28,7 +28,7 @@ export interface WorkbenchSkillCapability {
   libraryId?: string;
 }
 
-export interface WorkbenchConnectorCapability {
+export interface WorkbenchConnectorCapability extends Pick<ConnectorStatusSummary, 'errorCode' | 'settingsPane' | 'detailCode'> {
   kind: 'connector';
   id: string;
   label: string;
@@ -204,6 +204,9 @@ export function buildWorkbenchCapabilities(args: {
       selected: selectedConnectorIds.includes(connectorId),
       connected: connector?.connected ?? false,
       readiness: connector?.readiness,
+      errorCode: connector?.errorCode,
+      settingsPane: connector?.settingsPane,
+      detailCode: connector?.detailCode,
       detail: connector?.detail,
       error: connector?.error,
       checkedAt: connector?.checkedAt,
@@ -324,6 +327,9 @@ export function buildWorkbenchReferences(args: {
       selected: connector?.selected ?? false,
       connected: connector?.connected ?? false,
       readiness: connector?.readiness,
+      errorCode: connector?.errorCode,
+      settingsPane: connector?.settingsPane,
+      detailCode: connector?.detailCode,
       detail: connector?.detail,
       error: connector?.error,
       checkedAt: connector?.checkedAt,

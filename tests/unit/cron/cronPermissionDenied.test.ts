@@ -86,6 +86,23 @@ const READONLY_MCP_TOOL = 'mcp__lark__calendar_v4_calendarEvent_list';
 // ① 被拒 Bash + 无其他结果
 // ----------------------------------------------------------------------------
 describe('deriveCronPermissionDenied ① 被拒且无产出', () => {
+  it('counts one user denial and excludes two automatic retries', () => {
+    const commands = ['write report', 'retry report', 'rewrite report'];
+    const messages = [
+      assistantWithCalls(commands.map((command, i) => bashCall(String(i), command))),
+      toolResultMessage([
+        deniedResult('0', permissionDenialError('bash', 'user')),
+        deniedResult('1', permissionDenialError('bash', 'goal-sticky-host')),
+        deniedResult('2', permissionDenialError('bash', 'goal-sticky-host')),
+      ]),
+    ];
+
+    expect(deriveCronPermissionDenied(messages, false)).toEqual({
+      count: 1,
+      steps: [{ tool: 'bash', summary: 'write report', reason: 'user' }],
+    });
+  });
+
   it('counts the persisted email draft as a result while still denying the live send', () => {
     const reason = permissionDenialError('mail_send', 'timeout');
     const messages = (savedTask?: string) => [
@@ -160,6 +177,25 @@ describe('deriveCronPermissionDenied ① 被拒且无产出', () => {
 // ② 判据矩阵（最小判据：被拒 ≥1 且无非只读成功结果且 digest 无产物）
 // ----------------------------------------------------------------------------
 describe('deriveCronPermissionDenied ② 判据矩阵', () => {
+  it('keeps the denied marker after a native read unless mail saved attachments', () => {
+    const messages = (attachmentsSaved: boolean) => [
+      assistantWithCalls([
+        bashCall('denied', 'echo hi'),
+        { id: 'calendar', name: 'calendar', arguments: { action: 'list_events' } },
+        { id: 'reminders', name: 'reminders', arguments: { action: 'list_reminders' } },
+        { id: 'mail', name: 'mail', arguments: { action: 'read_message' } },
+      ]),
+      toolResultMessage([
+        deniedResult('denied', permissionDenialError('bash', 'user')),
+        okResult('calendar'),
+        okResult('reminders'),
+        { ...okResult('mail'), metadata: attachmentsSaved ? { attachmentDir: 'attachments' } : {} },
+      ]),
+    ];
+    expect(deriveCronPermissionDenied(messages(false), false)?.count).toBe(1);
+    expect(deriveCronPermissionDenied(messages(true), false)).toBeUndefined();
+  });
+
   it('被拒 + 非只读工具成功结果（有产出）→ 无标记', () => {
     const messages = [
       assistantWithCalls([bashCall('call-1', 'echo hi'), bashCall('call-2', 'cat report.md')]),

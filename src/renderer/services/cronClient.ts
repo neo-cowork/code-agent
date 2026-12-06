@@ -1,3 +1,4 @@
+import type { CronPreapprovalPreview } from '@shared/cronPreapproval';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { ScheduleDraftAck, ScheduleDraftRef, ScheduleDraftRequest } from '@shared/ipc/schemas/cron';
 import type {
@@ -78,12 +79,28 @@ export const cronClient = {
     return invokeCron<CronJobDefinition[]>('listJobs', { filter });
   },
 
-  createJob(input: CreateCronJobInput, scheduleDraftRequest?: ScheduleDraftRef) {
-    return invokeCron<CronJobDefinition>('createJob', scheduleDraftRequest ? { ...input, scheduleDraftRequest } : input);
+  getSchedulePreapproval(prompt: string, roleId?: string, jobId?: string) {
+    return invokeCron<CronPreapprovalPreview | null>('getSchedulePreapproval', { prompt, roleId, jobId })
+      .then((preview) => {
+        if (preview !== null && !Array.isArray(preview?.rules)) throw new Error('Invalid scheduled task preapproval review');
+        return preview;
+      });
   },
 
-  updateJob(jobId: string, updates: UpdateCronJobInput) {
-    return invokeCron<CronJobDefinition | null>('updateJob', { jobId, updates });
+  createJob(input: CreateCronJobInput, scheduleDraftRequest?: ScheduleDraftRef, preapprovalConfirmation?: string) {
+    return invokeCron<CronJobDefinition>('createJob', {
+      ...input,
+      ...(scheduleDraftRequest && { scheduleDraftRequest }),
+      ...(preapprovalConfirmation !== undefined && { preapprovalConfirmation }),
+    });
+  },
+
+  updateJob(jobId: string, updates: UpdateCronJobInput, preapprovalConfirmation?: string) {
+    return invokeCron<CronJobDefinition | null>('updateJob', {
+      jobId,
+      updates,
+      ...(preapprovalConfirmation !== undefined && { preapprovalConfirmation }),
+    });
   },
 
   deleteJob(jobId: string) {

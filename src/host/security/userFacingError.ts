@@ -55,7 +55,7 @@ export function scrubUserFacingText(
   options: Pick<UserFacingErrorOptions, 'surface' | 'maxLength'> = {},
 ): string {
   const preScrubbed = String(value ?? '')
-    .replace(/\b(?:\/Users|\/private|\/tmp|\/var|\/home)\/[^\s,;:)]+/g, '[path hidden]')
+    .replace(/(~[\w~./-]*)|(?:\/Users|\/private|\/tmp|\/var|\/home)\/[^\s,;:)]+/g, hidePathUnlessHomeRelative)
     .replace(/\bBearer\s+[a-zA-Z0-9._~+/=-]{6,}/gi, 'Bearer ***REDACTED***')
     .replace(/\bgh[pousr]_[a-zA-Z0-9_]{12,}/g, '[secret hidden]')
     .replace(/\bsk-(?:proj-)?[a-zA-Z0-9_-]{20,}/g, '[secret hidden]');
@@ -67,13 +67,19 @@ export function scrubUserFacingText(
     preserveLines: false,
   });
   return compactErrorText(guarded)
-    .replace(/\b(?:\/Users|\/private|\/tmp|\/var|\/home)(?:\/[^\s,;:)]+)?/g, '[path hidden]')
+    .replace(/(~[\w~./-]*)|(?:\/Users|\/private|\/tmp|\/var|\/home)(?:\/[^\s,;:)]+)?/g, hidePathUnlessHomeRelative)
     .replace(/\bgh[pousr]_(?:[a-zA-Z0-9_]+|\.\.\.[a-zA-Z0-9_]+)/g, '[secret hidden]')
     .replace(/\bBearer\s+\*\*\*REDACTED\*\*\*\s+[^\s,;:)]+/gi, 'Bearer ***REDACTED***')
     .replace(/\bBearer\s+[a-zA-Z0-9._~+/=-]{6,}/gi, 'Bearer ***REDACTED***')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, options.maxLength ?? 500);
+}
+
+// A `~/...` run is consumed whole and kept: it names no user and no system directory.
+// Every other system root is hidden, including one nested in /System/Volumes/Data/Users/...
+function hidePathUnlessHomeRelative(_match: string, homeRelative: string | undefined): string {
+  return homeRelative ?? '[path hidden]';
 }
 
 function extractErrorText(error: unknown): string {

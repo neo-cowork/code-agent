@@ -3,13 +3,31 @@ import * as crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { pathToFileURL } from 'url';
 import {
   DEFAULT_RENDERER_BUNDLE_MANIFEST_TTL_SECONDS,
   buildRendererBundleManifest,
   buildRendererRollbackManifest,
   createDeterministicRendererArchive,
+  deriveMinShellVersion,
   resolveRendererBundleSigningOptions,
 } from '../../../scripts/build-renderer-bundle.mjs';
+
+function writeStubBaseline(baselineRoot: string, capabilityIds: string[]): void {
+  const capabilitiesPath = path.join(baselineRoot, 'src/host/shellCapabilities.ts');
+  fs.mkdirSync(path.dirname(capabilitiesPath), { recursive: true });
+  fs.writeFileSync(
+    capabilitiesPath,
+    `export function getShellCapabilityIds(): string[] {\n  return ${JSON.stringify(capabilityIds)};\n}\n`,
+    'utf8',
+  );
+}
+
+async function loadStubBaselineCapabilities(baselineRoot: string): Promise<string[]> {
+  const capabilitiesPath = path.join(baselineRoot, 'src/host/shellCapabilities.ts');
+  const mod = await import(pathToFileURL(capabilitiesPath).href);
+  return mod.getShellCapabilityIds();
+}
 
 let tmp: string;
 let archivePath: string;
@@ -44,20 +62,34 @@ describe('buildRendererBundleManifest', () => {
     });
   });
 
-  it('defaults minShellVersion to the bundle version when not provided', () => {
-    const manifest = buildRendererBundleManifest({
-      archivePath,
-      version: '0.17.0',
-      bundleUrl: 'https://oss.example/bundle.tar.gz',
-    });
-
-    expect(manifest.minShellVersion).toBe('0.17.0');
+  it('throws without minShellVersion instead of falling back to the bundle version', () => {
+    expect(() =>
+      buildRendererBundleManifest({
+        archivePath,
+        version: '0.17.0',
+        bundleUrl: 'https://oss.example/bundle.tar.gz',
+      }),
+    ).toThrow(/minShellVersion is required/);
+    expect(() =>
+      buildRendererBundleManifest({
+        archivePath,
+        version: '0.17.0',
+        minShellVersion: '   ',
+        bundleUrl: 'https://oss.example/bundle.tar.gz',
+      }),
+    ).toThrow(/minShellVersion is required/);
+    expect(() =>
+      buildRendererRollbackManifest({
+        version: '0.17.0',
+      }),
+    ).toThrow(/minShellVersion is required/);
   });
 
   it('includes required shell capabilities when provided', () => {
     const manifest = buildRendererBundleManifest({
       archivePath,
       version: '0.17.0',
+      minShellVersion: '0.17.0',
       bundleUrl: 'https://oss.example/bundle.tar.gz',
       requiredShellCapabilities: ['domain:update/check', 'domain:mcp/listTools', 'native:tauri/desktop_get_capabilities'],
       requiredRuntimeAssets: ['playwright-browser-runtime', 'onnxruntime-vad'],
@@ -80,6 +112,7 @@ describe('buildRendererBundleManifest', () => {
     const manifest = buildRendererBundleManifest({
       archivePath,
       version: '0.17.0',
+      minShellVersion: '0.17.0',
       bundleUrl: 'https://oss.example/bundle.tar.gz',
       requiredShellCapabilities: ['domain:update/check', 'domain:update/check'],
     });
@@ -92,6 +125,7 @@ describe('buildRendererBundleManifest', () => {
       buildRendererBundleManifest({
         archivePath: path.join(tmp, 'nope.tar.gz'),
         version: '0.17.0',
+        minShellVersion: '0.17.0',
         bundleUrl: 'https://oss.example/bundle.tar.gz',
       }),
     ).toThrow();
@@ -102,6 +136,7 @@ describe('buildRendererBundleManifest', () => {
       buildRendererBundleManifest({
         archivePath,
         version: '0.17.0',
+        minShellVersion: '0.17.0',
         bundleUrl: 'https://oss.example/bundle.tar.gz',
         requiredShellCapabilities: ['domain:update/check', ''],
       }),
@@ -113,6 +148,7 @@ describe('buildRendererBundleManifest', () => {
       buildRendererBundleManifest({
         archivePath,
         version: '0.17.0',
+        minShellVersion: '0.17.0',
         bundleUrl: 'https://oss.example/bundle.tar.gz',
         requiredRuntimeAssets: ['playwright-browser-runtime', ''],
       }),
@@ -121,6 +157,7 @@ describe('buildRendererBundleManifest', () => {
       buildRendererBundleManifest({
         archivePath,
         version: '0.17.0',
+        minShellVersion: '0.17.0',
         bundleUrl: 'https://oss.example/bundle.tar.gz',
         requiredResources: ['resources/browser-relay-extension', ''],
       }),
@@ -223,5 +260,161 @@ describe('resolveRendererBundleSigningOptions', () => {
       argv: ['node', 'script', '--manifest-expires-at', 'not-a-date'],
       env: {},
     })).toThrow(/valid date/);
+  });
+});
+
+describe('deriveMinShellVersion', () => {
+  it('derives the lowest compatible shell version from the newest unbroken run instead of the bundle version', async () => {
+    const baseIds = ['domain:mcp/listTools', 'domain:update/check'];
+    const allRequired = [...baseIds, 'domain:roles/list'];
+    const roots: Record<string, string> = {
+      '0.32.0': path.join(tmp, 'tag-0.32.0'),
+      '0.33.0': path.join(tmp, 'tag-0.33.0'),
+      '0.34.0': path.join(tmp, 'tag-0.34.0'),
+    };
+    writeStubBaseline(roots['0.32.0'], baseIds);
+    writeStubBaseline(roots['0.33.0'], allRequired);
+    writeStubBaseline(roots['0.34.0'], [...allRequired, 'native:tauri/desktop_get_capabilities']);
+
+    const result = await deriveMinShellVersion({
+      bundleVersion: '0.34.2',
+      requiredShellCapabilities: allRequired,
+      publishedShellVersions: () => ['v0.32.0', 'v0.34.0', 'v0.33.0', 'v0.35.0', 'v0.16.92', 'v0.16.101-wintest1'],
+      loadShellCapabilityIds: (version: string) => loadStubBaselineCapabilities(roots[version]),
+    });
+
+    expect(result).toEqual({
+      minShellVersion: '0.33.0',
+      reason: null,
+      checked: [
+        { version: '0.34.0', tag: 'v0.34.0', compatible: true, missingCount: 0 },
+        { version: '0.33.0', tag: 'v0.33.0', compatible: true, missingCount: 0 },
+        { version: '0.32.0', tag: 'v0.32.0', compatible: false, missingCount: 1 },
+      ],
+    });
+  });
+
+  it('stops at the first incompatible shell so intermediate published shells cannot be skipped', async () => {
+    const required = ['domain:mcp/listTools', 'domain:roles/list'];
+    const roots: Record<string, string> = {
+      '0.32.0': path.join(tmp, 'gap-0.32.0'),
+      '0.33.0': path.join(tmp, 'gap-0.33.0'),
+      '0.34.0': path.join(tmp, 'gap-0.34.0'),
+    };
+    writeStubBaseline(roots['0.32.0'], required);
+    writeStubBaseline(roots['0.33.0'], ['domain:mcp/listTools']);
+    writeStubBaseline(roots['0.34.0'], required);
+
+    const result = await deriveMinShellVersion({
+      bundleVersion: '0.34.2',
+      requiredShellCapabilities: required,
+      publishedShellVersions: ['v0.32.0', 'v0.33.0', 'v0.34.0'],
+      loadShellCapabilityIds: (version: string) => loadStubBaselineCapabilities(roots[version]),
+    });
+
+    expect(result.minShellVersion).toBe('0.34.0');
+    expect(result.reason).toBeNull();
+    expect(result.checked?.map((entry: { version: string }) => entry.version)).toEqual(['0.34.0', '0.33.0']);
+  });
+
+  it('returns published-shell-list-unavailable when listing throws or has zero candidates', async () => {
+    const fromThrow = await deriveMinShellVersion({
+      bundleVersion: '0.34.2',
+      requiredShellCapabilities: ['domain:update/check'],
+      publishedShellVersions: () => {
+        throw new Error('git ls-remote and local tag listing failed');
+      },
+      loadShellCapabilityIds: async () => [],
+    });
+    expect(fromThrow.minShellVersion).toBeNull();
+    expect(fromThrow.reason).toBe('published-shell-list-unavailable');
+    expect(fromThrow.detail.error).toContain('git ls-remote and local tag listing failed');
+
+    const fromEmpty = await deriveMinShellVersion({
+      bundleVersion: '0.34.2',
+      requiredShellCapabilities: ['domain:update/check'],
+      publishedShellVersions: ['v0.16.92', 'v0.35.0'],
+      loadShellCapabilityIds: async () => [],
+    });
+    expect(fromEmpty.minShellVersion).toBeNull();
+    expect(fromEmpty.reason).toBe('published-shell-list-unavailable');
+  });
+
+  it('returns no-compatible-published-shell with missing count and first 5 ids when newest tag misses capabilities', async () => {
+    const newestRoot = path.join(tmp, 'newest-0.34.2');
+    writeStubBaseline(newestRoot, ['domain:update/check']);
+    const missingIds = [
+      'domain:zeta/act',
+      'domain:alpha/act',
+      'domain:beta/act',
+      'domain:gamma/act',
+      'domain:delta/act',
+      'domain:epsilon/act',
+      'domain:eta/act',
+    ];
+
+    const result = await deriveMinShellVersion({
+      bundleVersion: '0.34.2',
+      requiredShellCapabilities: ['domain:update/check', ...missingIds],
+      publishedShellVersions: ['v0.34.2', 'v0.34.1'],
+      loadShellCapabilityIds: () => loadStubBaselineCapabilities(newestRoot),
+    });
+
+    expect(result.minShellVersion).toBeNull();
+    expect(result.reason).toBe('no-compatible-published-shell');
+    expect(result.detail.missingCount).toBe(7);
+    expect(result.detail.firstMissingIds).toEqual([
+      'domain:alpha/act',
+      'domain:beta/act',
+      'domain:delta/act',
+      'domain:epsilon/act',
+      'domain:eta/act',
+    ]);
+  });
+
+  it('returns baseline-load-failed with tag and error message when a tag capability file cannot be loaded', async () => {
+    const root0340 = path.join(tmp, 'load-ok-0.34.0');
+    writeStubBaseline(root0340, ['domain:update/check']);
+
+    const result = await deriveMinShellVersion({
+      bundleVersion: '0.34.2',
+      requiredShellCapabilities: ['domain:update/check'],
+      publishedShellVersions: ['v0.34.0', 'v0.33.0'],
+      loadShellCapabilityIds: async (version: string) => {
+        if (version === '0.33.0') {
+          throw new Error('worktree checkout failed for v0.33.0');
+        }
+        return loadStubBaselineCapabilities(root0340);
+      },
+    });
+
+    expect(result.minShellVersion).toBeNull();
+    expect(result.reason).toBe('baseline-load-failed');
+    expect(result.detail.tag).toBe('v0.33.0');
+    expect(result.detail.error).toContain('worktree checkout failed for v0.33.0');
+  });
+
+  it('reproduces the 2026-11-27 v0.33.0 scenario as no-compatible-published-shell instead of returning 0.33.0', async () => {
+    const v0330Capabilities = Array.from({ length: 431 }, (_, idx) => `domain:legacy/cap_${String(idx).padStart(3, '0')}`);
+    const sharedRequired = v0330Capabilities.slice(0, 296);
+    const addedAfter0330 = Array.from({ length: 83 }, (_, idx) => `domain:new034/cap_${String(idx).padStart(3, '0')}`);
+    const rendererRequired = [...sharedRequired, ...addedAfter0330];
+    expect(rendererRequired).toHaveLength(379);
+
+    const stub0330 = path.join(tmp, 'stub-2026-11-27-v0.33.0');
+    writeStubBaseline(stub0330, v0330Capabilities);
+
+    const result = await deriveMinShellVersion({
+      bundleVersion: '0.33.0',
+      requiredShellCapabilities: rendererRequired,
+      publishedShellVersions: ['v0.33.0'],
+      loadShellCapabilityIds: () => loadStubBaselineCapabilities(stub0330),
+    });
+
+    expect(result.minShellVersion).toBeNull();
+    expect(result.reason).toBe('no-compatible-published-shell');
+    expect(result.detail.tag).toBe('v0.33.0');
+    expect(result.detail.missingCount).toBe(83);
+    expect(result.detail.firstMissingIds).toEqual(addedAfter0330.slice(0, 5));
   });
 });

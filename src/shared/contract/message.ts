@@ -2,6 +2,8 @@
 // Message Types
 // ============================================================================
 
+import type { MailboxForwardReference } from './mailboxForward';
+import type { MailboxFollowUpReceipt } from './mailboxFollowUp';
 import type { EnvAssistNotice } from './envAssist';
 import type { ToolCall, ToolResult } from './tool';
 import type { WorkbenchMessageMetadata } from './conversationEnvelope';
@@ -214,9 +216,9 @@ export interface CompactionBlock {
 // Generative UI Artifact（可视化产物）
 export interface Artifact {
   id: string;           // 唯一标识，如 'artifact_1'
-  type: 'chart' | 'spreadsheet' | 'document' | 'generative_ui' | 'neo_ui' | 'mermaid' | 'question_form';
+  type: 'chart' | 'spreadsheet' | 'document' | 'generative_ui' | 'neo_ui' | 'mermaid';
   title?: string;       // 可视化标题
-  content: string;      // chart JSON spec / HTML 源码 / question-form JSON 主体
+  content: string;      // chart JSON spec / HTML 源码
   version: number;      // 版本号，用于追踪修改
   parentId?: string;    // 如果是更新，指向原始 artifact
 }
@@ -330,6 +332,13 @@ export interface InputRedirectReceiptMetadata {
 export interface MessageMetadata {
   /** Host-verified provenance of a delivered cross-session delegation. */
   delegationSource?: { sessionId: string; title: string };
+  /**
+   * 这条 role:'user' 消息是宿主转交给模型的输入，不是用户说的话（模型照常收到同一段文本）：
+   * delegated-task = delegate_task / steer_task 交给后台任务的说明；
+   * background-wake = 后台任务结束后唤醒前台汇报的回写通知。
+   * 凡按 role==='user' 取「用户原话」的地方都用 isRelayedInputMessage 跳过它。
+   */
+  relayedInput?: { source: 'delegated-task' | 'background-wake'; taskId: string; title?: string };
   /** Host-generated preamble only; never infer this marker from assistant prose. */
   backgroundTaskPreannounce?: { text: string; title?: string; toolCallId?: string };
   /** Derived by the renderer for the handoff reply; never persisted. */
@@ -431,6 +440,7 @@ export interface MessageMetadata {
   agentError?: AgentErrorMetadata;
   envAssist?: EnvAssistNotice;
   automation?: SessionAutomationMessageMetadata;
+  mailboxFollowUp?: MailboxFollowUpReceipt;
   /**
    * 角色醒来主动消息的打扰理由。解析自 <rationale>/<evidence>；
    * missing 时 UI 只显示「这条没有记录理由」，不从正文倒推。
@@ -484,6 +494,8 @@ export interface MessageMetadata {
   backgroundTaskStopped?: {
     taskId: string;
     kind: 'step_cap' | 'no_conclusion' | 'error' | 'cancelled';
+    /** Keep the closing note after the original reply, even when the handoff card reports the failure. */
+    keepInTranscript?: true;
   };
   /**
    * 后台任务终态唤醒前台失败时的用户可见说明（`role:'system'`）：任务结果已在会话里，
@@ -503,6 +515,9 @@ export interface MessageMetadata {
     outcome: 'completed' | 'failed';
     title?: string;
   };
+  /** A forwarded mail's result stays in this conversation because the expert cannot send mail. */
+  mailForwardReplyWithheld?: true;
+  mailForwardReference?: MailboxForwardReference;
   /** Persisted receipt after the user confirms an existing expert edit. */
   roleEditReceipt?: {
     roleId: string;
@@ -635,4 +650,13 @@ export interface Message {
  */
 export function isVoiceInputMessage(message: Pick<Message, 'metadata'>): boolean {
   return message.metadata?.source === 'voice';
+}
+
+/**
+ * 宿主转交的模型间输入（见 MessageMetadata.relayedInput）：存档角色仍是 user，但不是用户原话。
+ * 入参放宽到缓存/投影里的消息形状（metadata 只是 Record）。
+ */
+export function isRelayedInputMessage(message: { role: string; metadata?: object | null }): boolean {
+  const relayed = (message.metadata as MessageMetadata | null | undefined)?.relayedInput;
+  return message.role === 'user' && typeof relayed?.taskId === 'string';
 }

@@ -13,8 +13,9 @@ import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundT
 import {
   applyPermissionQueueEvent,
   reconcilePermissionQueue,
-  type PermissionQueueEventDeps,
 } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
+
+type PermissionQueueEventDeps = Parameters<typeof applyPermissionQueueEvent>[1];
 
 const SESSION = 'session_1795961017590_3448f797';
 const TASK_ID = 'session-work-1795961029961-gvqm07';

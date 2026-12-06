@@ -106,6 +106,12 @@ export function localizedSurfaceEventSummary(
   maxLength = 220,
 ): string {
   if (!event) return copy.fallback.stage;
+  if (
+    event.userSummary.startsWith('Observed managed browser after ')
+    || event.userSummary.startsWith('Refreshed a stale managed browser observation before ')
+  ) {
+    return copy.fallback.stage;
+  }
   if (event.userSummary.startsWith('Browser login state could not be saved')) {
     return copy.resumeState.exportFailed;
   }

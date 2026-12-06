@@ -141,6 +141,16 @@ describe('admin 门控', () => {
     expect(res.success).toBe(true);
     expect(env.config.updateSettings).toHaveBeenCalledWith({ theme: 'dark' });
   });
+
+  it('语音转文字 Groq 密钥行：非 admin 的保存与显式空串移除都不触发门控，payload 原样交给 updateSettings', async () => {
+    env.adminAccessError = { success: false, error: { code: 'ADMIN_REQUIRED', message: 'no' } };
+    for (const apiKey of ['gsk_test_dummy_0001', '']) {
+      const update = { models: { providers: { groq: { apiKey } } } };
+      const res = await callSettings('set', update);
+      expect(res.success).toBe(true);
+      expect(env.config.updateSettings).toHaveBeenLastCalledWith(update);
+    }
+  });
 });
 
 describe('会前提醒开关只能由宿主打开（ADR-090 perm_calendars）', () => {

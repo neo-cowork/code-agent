@@ -372,6 +372,23 @@ describe('Feishu inbound context', () => {
     expect(content).toContain('truncated to the last 3 messages');
   });
 
+  it.each([
+    { page: { code: 999, msg: 'forbidden' }, notice: 'thread history unavailable' },
+    { page: { code: 0, data: { items: [], has_more: true } }, notice: 'truncated to the last 0 messages' },
+    {
+      page: { code: 0, data: { items: [textItem({ id: 'om_deleted', text: '', time: '0', deleted: true })] } },
+      notice: 'missing 1 of 1 messages',
+    },
+  ])('preserves a thread block containing only the notice "$notice"', async ({ page, notice }) => {
+    const result = await drive(
+      { inboundAllowlist: ['ou_sender'] },
+      inbound({ threadId: 'omt_notices' }),
+      messageApi({ list: vi.fn(async () => page) }),
+    );
+    expect(result.messages[0].content).toContain('source="feishu:thread"');
+    expect(result.messages[0].content).toContain(notice);
+  });
+
   it('reads thread_id from the root message when the event only has root_id', async () => {
     const get = vi.fn(async () => ({
       code: 0,
@@ -527,6 +544,7 @@ describe('Feishu inbound context', () => {
     expect(failed.messages[0].content).toContain('could not be read');
     expect(failed.messages[0].content).toContain('999');
     expect(failed.messages[0].content).toContain('must not assume it');
+    expect(failed.messages[0].content).not.toContain('以下是多人讨论，回复时请按发言人说明谁要求了什么');
 
     const thrown = await drive(
       { inboundAllowlist: ['ou_sender'] },

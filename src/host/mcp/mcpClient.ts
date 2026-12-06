@@ -33,7 +33,7 @@ import type {
   MCPInProcessServerConfig,
   MCPTool,
   MCPToolAnnotations,
-  MCPResource,
+  MCPResource, MCPReadResourceResult,
   MCPPrompt,
   MCPServerStatus,
   MCPServerState,
@@ -42,7 +42,7 @@ import type {
 import { isStdioConfig, isInProcessConfig, isHttpStreamableConfig, CUA_DRIVER_SERVER_NAME } from './types';
 import { isMcpStatusUsableForScope, setInProcessMcpServerIdsProvider, setMcpConnectionProbe } from './mcpConnectionProbe';
 import { buildCuaAgentCursorCapabilityForToolCall } from './cuaAgentCursor';
-import { gateCuaToolCall } from './cuaSessionLock';
+import { CUA_READONLY_TOOLS, gateCuaToolCall } from './cuaSessionLock';
 import { gateCuaBudget } from './cuaTrajectoryBudget';
 import { recordCuaFailure } from './cuaFailureStats';
 import { recordCuaResult } from './cuaNarration';
@@ -937,6 +937,9 @@ export class MCPClient extends EventEmitter {
     const abortSignal = typeof options === 'number' ? undefined : options.abortSignal;
     const sessionId = typeof options === 'number' ? undefined : options.sessionId;
     const app = typeof options === 'number' ? undefined : options.app;
+    const privatePayload = serverName === CUA_DRIVER_SERVER_NAME
+      && typeof options !== 'number' && options.cuaPrivateGoalPayload === true;
+    const singleDelivery = privatePayload && !CUA_READONLY_TOOLS.has(toolName);
     if (shouldBlockRawCuaInvocation(serverName, options)) {
       return {
         toolCallId,
@@ -1020,11 +1023,11 @@ export class MCPClient extends EventEmitter {
 
     try {
       // 429：同一 client 上等 Retry-After 后重打（不 reconnect）；预算耗尽才回落到既有连接中断分类。
-      let result = await callMcpToolWithRateLimitRetry(
-        serverName,
-        () => this.registry.callExternalTool(toolCallId, serverName, toolName, args, client, { timeoutMs, abortSignal, sessionId, ...(app ? { app } : {}) }),
-        { signal: abortSignal },
-      );
+      const invokeTool = () => this.registry.callExternalTool(toolCallId, serverName, toolName, args, client,
+        { timeoutMs, abortSignal, sessionId, privatePayload, ...(app ? { app } : {}) });
+      let result = singleDelivery
+        ? await invokeTool()
+        : await callMcpToolWithRateLimitRetry(serverName, invokeTool, { signal: abortSignal });
       if (serverName === CUA_DRIVER_SERVER_NAME) {
         result = {
           ...result,
@@ -1046,7 +1049,7 @@ export class MCPClient extends EventEmitter {
       }
       // 失败侧对称采集：进灰度统计（分类见 cuaFailureStats）
       if (serverName === CUA_DRIVER_SERVER_NAME && !result.success && result.error) {
-        void recordCuaFailure(toolName, sessionId ?? `pid:${process.pid}`, result.error);
+        void recordCuaFailure(toolName, sessionId ?? `pid:${process.pid}`, privatePayload ? 'private desktop input failed' : result.error);
       }
       return result;
     } catch (error: unknown) {
@@ -1068,7 +1071,7 @@ export class MCPClient extends EventEmitter {
           // 清除缓存的能力数据（session 过期意味着服务器重启了）
           this.toolDefinitionCache.delete(serverName);
         }
-        const replaySafety = shouldSuppressCuaAutoReplay(serverName, toolName)
+        const replaySafety = singleDelivery || shouldSuppressCuaAutoReplay(serverName, toolName)
           ? 'forbidden'
           : classifyMcpToolReplaySafety(this.registry.getToolAnnotations(serverName, toolName));
         logger.warn(
@@ -1083,7 +1086,7 @@ export class MCPClient extends EventEmitter {
           const retryClient = this.clients.get(serverName);
           if (retryClient) {
             const retryResult = await this.registry.retryToolCall(
-              toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal, app,
+              toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal, app, privatePayload,
             );
             if (retryResult) return retryResult;
           }
@@ -1134,9 +1137,9 @@ export class MCPClient extends EventEmitter {
     return this.registry.getResources();
   }
 
-  async readResource(serverName: string, uri: string, signal?: AbortSignal): Promise<string> {
+  async readResource(serverName: string, uri: string, signal?: AbortSignal): Promise<MCPReadResourceResult> {
     const inProcessServer = this.inProcessServers.get(serverName);
-    if (inProcessServer) return inProcessServer.readResource(uri);
+    if (inProcessServer) return { text: await inProcessServer.readResource(uri), mimeTypes: [] };
     return this.withExternalClient(serverName, client => this.registry.readExternalResource(client, uri), signal);
   }
   /** 借一条外部连接（懒连接 + 空闲回收租用，与 readResource 同一通道）；MCP Apps 读界面资源要原始 contents（mimeType/_meta），见 mcpAppResource.ts */

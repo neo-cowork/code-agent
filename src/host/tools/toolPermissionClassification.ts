@@ -4,6 +4,7 @@
 
 import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { classifyPermission, type ClassificationContext, type ClassificationResult } from './permissionClassifier';
+import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
 import { enforceWriteFenceObligation } from '../sandbox/writeFence';
 import { isExternalSideEffectTool, mustAskUnderAcceptEdits } from './externalSideEffect';
 import { createTraceStep } from '../security/decisionTraceBuilder';
@@ -142,7 +143,7 @@ const logger = createLogger('ToolPermissionClassification');
 const SUBMIT_CLICK_TEXT_PATTERN = /\b(?:submit|send|pay|order|checkout|confirm)\b|提交|发送|支付|付款|下单|结账|确认/iu;
 const SUBMIT_SELECTOR_PATTERN = /\[\s*type\s*=\s*["']?(?:submit|image)(?:["']|\s*\])/iu;
 type BrowserSubmitProbe = Pick<BrowserService, 'probeSubmitClick'>;
-type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | Promise<BrowserSubmitProbe>;
+type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | undefined | Promise<BrowserSubmitProbe | undefined>;
 
 function browserConsequenceDecision(
   entry: { tool: string; action: string },
@@ -248,7 +249,7 @@ async function classifyBrowserComputerConsequence(
       const probeService = browserSubmitProbe
         ? await browserSubmitProbe()
         : (await import('../services/infra/browserService')).browserService;
-      probe = await probeService.probeSubmitClick(params);
+      probe = await probeService?.probeSubmitClick(params) ?? { status: 'unknown', cause: 'No browser page to probe' };
     } catch (error) {
       probe = {
         status: 'unknown',
@@ -322,7 +323,7 @@ export function permissionDenialError(
       const modelText = name
         ? `Permission denied by user: access to ${name} was denied. Do not retry operating ${name} in this task unless the user asks.`
         : 'Permission denied by user.';
-      const guidance = userDeniedGoalStickyError(toolName).modelText;
+      const guidance = userDenialGuidance;
       return createHostReason(HostReasonCode.PermissionDeniedByUser, `${modelText} ${guidance}`, metadata);
     }
     case 'goal-sticky-host':
@@ -330,11 +331,10 @@ export function permissionDenialError(
     case 'no-approval-ui':
       return createHostReason(
         HostReasonCode.PermissionDeniedNoApprovalUi,
-        `${toolName} 被自动拒绝：当前运行环境没有审批界面（非交互 CLI / web headless），`
-          + '需人工确认的操作一律 fail-closed 拒绝——用户并未看到审批请求。'
+        `${toolName} 没有执行。这一步需要用户本人确认，但这次无法显示确认卡，用户没有看到确认请求。`
           + '重试同一个操作会得到相同结果，不要重试。'
-          + '出路：改用有审批界面的交互模式（GUI），或加 --dangerously-skip-permissions 重跑（显式授权自动批准，危险），'
-          + '或改用无需确认的等价操作（只读操作不会被拦）。',
+          + '请打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」。'
+          + '（给模型：可以继续用无需确认的只读操作。向用户说明原因和下一步，不要提及技术参数、命令行或运行环境名称。）',
         metadata,
       );
     case 'timeout':
@@ -437,32 +437,32 @@ export function isStickyUserDenial(
   );
 }
 
-/**
- * ADR-067 D4 sticky 拒绝文案：一句话告诉模型用户已拒绝该动作、下一条用户消息前
- * 不会再被询问，别重试，用一句结论结束本轮（审批疲劳会把用户逼向 always-allow；
- * 竞品 Grok v0.75.5 同款语义）。复用 PERMISSION_DENIED_BY_USER，不新造契约码。
- */
-export function userDeniedStickyError(toolName: string, deniedSummary?: string): HostReasonPayload {
+/** Model-facing guidance shared with live denials and parked recovery. */
+export const userDenialGuidance =
+  'The user just declined this kind of action. Do not request approval for the same goal again '
+  + 'by rewording it or changing the command or arguments. End this turn now with exactly one short final '
+  + 'sentence: state that the declined action was not performed and, if anything was completed earlier '
+  + 'in this turn, mention it in the same sentence. Do not add a second sentence, a list, or an offer to continue. '
+  + 'Do not claim that nothing was changed. Do not ask a question or call a question tool. '
+  + 'For unattended, scheduled or background runs, state in one final sentence that the action '
+  + 'was declined and skipped. '
+  + 'Wait for a new user message before requesting approval for this kind of action again.';
+
+function stickySkipModelText(toolName: string, deniedSummary?: string): string {
   const prior = deniedSummary ? ` (${deniedSummary})` : '';
-  const modelText = `${toolName} was not executed: the user already declined this exact action${prior} `
-    + 'earlier in this conversation turn. It will not run and will not be asked again until the user '
-    + 'sends another message, so do not retry it or rephrase it. '
-    + userDeniedGoalStickyError(toolName).modelText;
-  return createHostReason(HostReasonCode.PermissionDeniedByUser, modelText, { toolName });
+  return `${toolName} was skipped automatically because the user declined a similar action earlier${prior}. `
+    + 'The user was not asked again. In any report, count this skip as part of that one earlier decline. '
+    + userDenialGuidance;
 }
 
-/** Model-facing guidance shared by live denials, parked recovery and the goal guard. */
+export function userDeniedStickyError(toolName: string, deniedSummary?: string): HostReasonPayload {
+  return createHostReason(HostReasonCode.PermissionSkippedAfterUserDenial,
+    stickySkipModelText(toolName, deniedSummary), { toolName });
+}
+
 export function userDeniedGoalStickyError(toolName: string): HostReasonPayload {
-  return createHostReason(HostReasonCode.PermissionDeniedByUser,
-    'The user just declined this kind of action. Do not request approval for the same goal again '
-      + 'by rewording it or changing the command or arguments. End this turn now with exactly one short final '
-      + 'sentence: state that the declined action was not performed and, if anything was completed earlier '
-      + 'in this turn, mention it in the same sentence. Do not add a second sentence, a list, or an offer to continue. '
-      + 'Do not claim that nothing was changed. Do not ask a question or call a question tool. '
-      + 'For unattended, scheduled or background runs, state in one final sentence that the action '
-      + 'was declined and skipped. '
-      + 'Wait for a new user message before requesting approval for this kind of action again.',
-    { toolName });
+  return createHostReason(HostReasonCode.PermissionSkippedAfterUserDenial,
+    stickySkipModelText(toolName), { toolName });
 }
 
 /**
@@ -511,6 +511,8 @@ export async function resolveToolPermissionClassification(input: {
   launderRetryForcesAsk?: boolean;
   /** Resolve the run-owned managed browser lazily only for click target probing. */
   browserSubmitProbe?: BrowserSubmitProbeResolver;
+  /** Present only after this call passed the directive-memory confirmation gate. */
+  directiveMemoryWrite?: DirectiveMemoryClassifierAuthorization;
 }): Promise<ClassificationResult> {
   const excelRead = input.executionToolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(input.params.action ?? ''));
   const permissionLevel = excelRead ? 'read' : input.permissionLevel;
@@ -561,6 +563,7 @@ export async function resolveToolPermissionClassification(input: {
       workspaceRoot: input.workspaceRoot,
       permissionLevel,
       workingDirectoryFromToolCall: true,
+      directiveMemoryWrite: input.directiveMemoryWrite,
     });
   }
   if (classification.decision !== 'deny' && input.policyForcesConfirmation) {

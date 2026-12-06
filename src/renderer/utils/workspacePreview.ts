@@ -44,8 +44,6 @@ export interface WorkspacePreviewSections {
   receiptItems: WorkspacePreviewItem[];
 }
 
-export type WorkspacePreviewRuntimeStatus = 'booting' | 'ready' | 'error';
-
 export interface WorkspacePreviewHtmlSrcdocOptions {
   previewId?: string;
 }
@@ -454,8 +452,6 @@ function artifactKind(type: string): WorkspacePreviewKind {
       return 'chart';
     case 'mermaid':
       return 'diagram';
-    case 'question_form':
-      return 'question_form';
     case 'image':
       return 'image';
     case 'audio':
@@ -512,27 +508,26 @@ function collectMessageArtifacts(
   for (const message of messages) {
     if (!message.artifacts?.length) continue;
     for (const artifact of message.artifacts) {
-      const isQuestionForm = artifact.type === 'question_form';
       addItem(items, seen, {
         id: `artifact:${message.id}:${artifact.id}`,
         kind: artifactKind(artifact.type),
-        title: isQuestionForm ? (artifact.title || '设计 brief 收集') : (artifact.title || artifact.type),
-        subtitle: isQuestionForm ? '请补齐后提交' : `v${artifact.version}`,
-        status: isQuestionForm ? 'draft' : 'ready',
+        title: artifact.title || artifact.type,
+        subtitle: `v${artifact.version}`,
+        status: 'ready',
         createdAt: message.timestamp,
         source: {
           kind: 'message',
-          label: isQuestionForm ? 'Brief form' : 'Assistant artifact',
+          label: 'Assistant artifact',
           messageId: message.id,
         },
         content: {
           html: artifact.type === 'generative_ui' ? artifact.content : undefined,
-          json: ['chart', 'spreadsheet', 'document', 'question_form', 'neo_ui'].includes(artifact.type)
+          json: ['chart', 'spreadsheet', 'document', 'neo_ui'].includes(artifact.type)
             ? artifact.content
             : undefined,
           text: artifact.type === 'mermaid' ? artifact.content : undefined,
         },
-        actions: isQuestionForm ? [] : [
+        actions: [
           { kind: 'copy', label: 'Copy' },
         ],
         revision: {
@@ -542,8 +537,7 @@ function collectMessageArtifacts(
           parentRef: artifact.parentId ? `artifact:${artifact.parentId}` : undefined,
           changeSummary: artifact.parentId ? `Updated from ${artifact.parentId}` : undefined,
         },
-        priority: isQuestionForm ? 85 : 40,
-        currentTurn: isQuestionForm ? true : undefined,
+        priority: 40,
       }, `artifact:${artifact.id}`);
     }
   }

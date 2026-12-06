@@ -26,6 +26,11 @@ describe('runtime model display labels', () => {
     expect(getModelDisplayLabel('glm-5.3')).toBe('GLM-5.3');
   });
 
+  it('formats model IDs that match inherited object properties', () => {
+    expect(getModelDisplayLabel('__proto__')).toBe('Proto');
+    expect(getModelDisplayLabel('constructor')).toBe('Constructor');
+  });
+
   // curated 标签恰好与机械回落形态同形的注册表 id（如 'qwen-max' → 'Qwen Max'）。
   // 对它们「label ≠ 回落形态」无法证明 curated；其余 id 删掉表中条目会立刻被下方门打红。
   // 名单由全量比对得出（131 个注册模型里 31 个），新增/改标签后请重新生成。

@@ -13,6 +13,8 @@ export const BACKGROUND_HANDOFF_PENDING_REPLY = `这件事这次还没做成，�
 export const OUT_OF_SCOPE_REPLY = '这件事要用的功能在这次对话里没有开放，所以没有做。你可以换个说法告诉我想要的结果，我用这里能用的办法再试一次。';
 export const BACKGROUND_HANDOFF_PENDING_REPLY_EN = 'That did not get done this time. Ask again and I will hand it to a background task and tell you the result when it finishes.';
 export const OUT_OF_SCOPE_REPLY_EN = 'What this request needs is not available in this conversation, so I did not do it. Tell me the result you want in other words and I will try again with what I can use here.';
+export const BACKGROUND_REFUSED_REPLY = '这一步要在你的电脑上直接操作（比如点窗口或运行命令）。你说了不要交给后台，所以我没有动手。你可以自己完成这一步；如果改主意了，说一声「交给后台做」，我就接着办。';
+export const BACKGROUND_REFUSED_REPLY_EN = 'This step needs to act directly on your computer (like clicking a window or running a command). You asked me not to hand it to the background, so I left it alone. You can do this step yourself, or say "run it in the background" if you change your mind.';
 // Guest channel senders: the reason is the guest identity, and the next step is the owner's.
 // Telegram trusts senders through the channel's allowlist ({userId} is the sender's own ID);
 // Feishu/Lark trusts them through direct-message pairing, which carries no ID to copy.
@@ -27,6 +29,12 @@ export const DELEGATED_METHOD_REQUIREMENT = 'The requested method is part of the
 
 export const BACKGROUND_HANDOFF_GUIDANCE = 'Continue by calling delegate_task with the original objective, requested method and constraints. '
   + DELEGATED_METHOD_REQUIREMENT + ' ' + BACKGROUND_HANDOFF_REPLY;
+
+export const BACKGROUND_REFUSED_GUIDANCE = 'The user asked not to use a background task. '
+  + 'Do not call delegate_task or start any background work, and do not retry the skipped computer action; this overrides any generic handover rule in <session_command_center>. '
+  + 'Reply directly in the user’s language in plain words: state which step needs acting directly on their computer, explain that you left that step alone because they asked not to hand it to the background, '
+  + 'and tell them what they can do themselves (or that they can say “交给后台做” / “run it in the background” if they change their mind). '
+  + 'Do not claim this conversation cannot operate windows or run commands, do not frame it as a limit of this chat or this turn’s tools, and never mention tool names, tool categories, modes, permissions, or raw commands.';
 
 // \u63aa\u8f9e\u7ea6\u675f\uff1a\u4e0b\u5217\u63d0\u793a\u662f\u53d1\u7ed9\u540e\u53f0\u6a21\u578b\u7684\u9759\u6001\u5b57\u8282\uff0c\u4e0d\u5f97\u542b\u4efb\u4f55\u5185\u7f6e\u6280\u80fd\u522b\u540d\u7684\u6574\u8bcd
 // \uff08\u66fe\u56e0 "scope" \u547d\u4e2d task-brief-builder \u522b\u540d\uff0c\u6bcf\u4e2a\u540e\u53f0\u4efb\u52a1\u90fd\u88ab\u8bef\u6ce8\u5165\u8be5\u6280\u80fd\uff09\u3002
@@ -71,6 +79,27 @@ export function keptBrowserWindowNote(window: { title: string; url: string }): s
     + `it was left on ${JSON.stringify(window.title)} <${window.url}>. If this task continues that page, read it with `
     + 'browser actions (the window is reused) and work from what it shows now. Do not navigate to it again, reload it, '
     + 'or fetch it with shell commands.';
+}
+
+// Every ExcelAutomate operation checks Excel and xlwings itself before it acts, so a separate check is
+// only a second confirmation in front of the step the user asked for.
+const EXCEL_NO_PROBE_RULE = 'Every ExcelAutomate call checks Excel and xlwings by itself and reports when either is unavailable. '
+  + 'Unless that check is all the user asked for, do not check the computer, Excel or Python as a separate first step: '
+  + 'not with the ExcelAutomate check operation, shell commands or scripts. Do not replace the workbook step with another method.';
+
+/**
+ * Appended to the host handoff plan when the foreground had already chosen ExcelAutomate calls that its
+ * read-only face cannot run (automate / edit / generate). Without them the background task re-plans from
+ * the user's words and tends to probe the computer first, so the user is asked about a probe instead of
+ * the workbook action they requested. `calls` excludes availability checks; when only a check bounced,
+ * the task is told to skip it and make the workbook call the request needs.
+ */
+export function bouncedExcelCallsNote(calls: ReadonlyArray<Record<string, unknown>>): string {
+  const head = calls.length === 0
+    ? 'Neo was about to check whether Excel works before the workbook step. Make the ExcelAutomate call this request needs directly instead.'
+    : `Neo already chose the workbook step for this request. Start with exactly ${calls.length > 1 ? 'these ExcelAutomate calls, in order' : 'this ExcelAutomate call'}, `
+      + `with the same arguments, before any other step:\n${calls.map((args) => JSON.stringify(args)).join('\n')}`;
+  return `\n\n${head}\n${EXCEL_NO_PROBE_RULE}`;
 }
 
 /**

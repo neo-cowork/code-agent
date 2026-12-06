@@ -1,7 +1,9 @@
 import { BACKGROUND_TASK_DELETE_INCOMPLETE, formatSessionTaskDeliveryFailure, pickSafeOutcomeReason } from '@shared/constants';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
+import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
 import type { Task } from '@shared/contract/backgroundTask';
 import { AgentFailureCode, inferAgentFailureCode, isAgentFailureCode } from '@shared/contract/agentFailure';
+import { getSystemPromptHint, withAutomationPromptTimeoutHint } from '@shared/i18n/sessionTaskSlot';
 import { languages, type Translations } from '../i18n';
 import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
 import { containsCjk } from '@shared/containsCjk';
@@ -57,21 +59,28 @@ export function notDoneOutcome(task: Pick<Task, 'failure'>): 'failed' | 'partial
 
 /** Session-work recovery has its own stable reason, distinct from parent-gone. */
 export function backgroundTaskFailureCopy(task: Task, t: Translations): string | null {
-  if (task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE) return t.outcomeWords['delete-incomplete'].detail.reason;
+  if (task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE) {
+    return getDeleteIncompleteText(t === languages.en ? 'en' : 'zh', task.deletePrivacyFolder).reason;
+  }
   if (task.failure?.reason === 'session_command_task_interrupted_by_restart') return t.backgroundPanel.interrupted;
   // 宿主已有更具体的判决（等不到批准 / 工具连续出错）时，折叠句由它决定，排在助手自报的通用句前面：
   // 通用句让用户「补上缺少的内容」，可这时用户要做的是去批准。
+  const locale = t === languages.en ? 'en' : 'zh';
+  const hostMessage = task.failure?.message;
+  const hasAutomationHint = task.metadata?.automationPromptLikely === true
+    || Boolean(hostMessage?.startsWith(getSystemPromptHint('zh')) || hostMessage?.startsWith(getSystemPromptHint('en')));
   const hostVerdict = task.failure?.verdict
-    ? formatSessionTaskDeliveryFailure(task.failure.verdict, t === languages.en ? 'en' : 'zh')
+    ? formatSessionTaskDeliveryFailure(task.failure.verdict, locale)
     : undefined;
-  if (hostVerdict) return hostVerdict;
+  if (hostVerdict) return withAutomationPromptTimeoutHint(hostVerdict, locale, hasAutomationHint);
   if (task.failure?.reason === AgentFailureCode.StepCapReached) return agentFailureCopy(AgentFailureCode.StepCapReached, t);
   const outcome = notDoneOutcome(task);
   if (outcome) {
-    const reason = pickSafeOutcomeReason(task.failure?.outcome?.reason, t === languages.en ? 'en' : 'zh');
-    return reason
+    const reason = pickSafeOutcomeReason(task.failure?.outcome?.reason, locale);
+    const base = reason
       ? t.backgroundPanel.helperNotDoneWithReason[outcome].replace('{reason}', reason)
       : t.backgroundPanel.helperNotDone[outcome];
+    return withAutomationPromptTimeoutHint(base, locale, hasAutomationHint);
   }
   const shellCopy = shellBackgroundTaskFailureCopy(task, t.backgroundPanel);
   if (shellCopy || isShellBackgroundTask(task)) return shellCopy;

@@ -47,6 +47,30 @@ afterEach(() => {
 
 describe('PermissionCard requesting helper', () => {
   it.each([
+    ['zh', '来自：后台任务「Review notes」', '来自：后台任务'],
+    ['en', 'From: background task “Review notes”', 'From: a background task'],
+  ] as const)('names the background task on the app card in %s and falls back without a title', (language, named, generic) => {
+    state.language = language;
+    const appRequest: PermissionRequest = {
+      ...request('app'),
+      tool: 'mcp__cua-driver__launch_app',
+      type: 'mcp',
+      details: { targetApp: { name: 'TextEdit' } },
+      backgroundLane: true,
+    };
+    const { rerender } = render(<PermissionCard requestOverride={{
+      ...appRequest,
+      backgroundTask: { id: 'session-work-review', title: 'Review notes' },
+    }} />);
+    const card = within(screen.getByTestId('permission-card'));
+    expect(card.getByTestId('permission-card-header-line').textContent).toBe(named);
+    expect(card.getAllByText(/TextEdit/).length).toBeGreaterThan(0);
+
+    rerender(<PermissionCard requestOverride={appRequest} />);
+    expect(card.getByTestId('permission-card-header-line').textContent).toBe(generic);
+  });
+
+  it.each([
     ['zh', '来自：调研员', '来自：文档员', '允许执行这条命令？'],
     ['en', 'From: Researcher', 'From: Writer', 'Allow running this command?'],
   ] as const)('renders the matched roles above the question in %s', async (language, researcher, writer, question) => {

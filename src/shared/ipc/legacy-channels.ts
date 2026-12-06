@@ -22,6 +22,7 @@ export const IPC_CHANNELS = {
   AGENT_EVENT_BATCH: 'agent:event:batch',
   AGENT_STREAM_SNAPSHOT_REQUIRED: 'agent:stream-snapshot-required',
   AGENT_PERMISSION_RESPONSE: 'agent:permission-response',
+  AGENT_LIST_PENDING_PERMISSIONS: 'agent:list-pending-permissions',
   AGENT_DOOM_LOOP_HANDBACK: 'agent:doom-loop-handback',
 
 
@@ -80,6 +81,7 @@ export const IPC_CHANNELS = {
 
   // User question channels (Gen 3+ ask_user_question)
   USER_QUESTION_ASK: 'user-question:ask',
+  USER_QUESTION_CLOSED: 'user-question:closed',
   USER_QUESTION_RESPONSE: 'user-question:response',
 
   // 设计画布提议审批通道（ADR-026：agent 提议 op → 用户审批）
@@ -279,6 +281,7 @@ export const IPC_CHANNELS = {
 
   // Channel channels (多通道接入)
   CHANNEL_LIST_ACCOUNTS: CHANNEL_CHANNELS.LIST_ACCOUNTS,
+  CHANNEL_GET_HTTP_API_KEY: CHANNEL_CHANNELS.GET_HTTP_API_KEY,
   CHANNEL_LIST_CONVERSATIONS: CHANNEL_CHANNELS.LIST_CONVERSATIONS,
   CHANNEL_ADD_ACCOUNT: CHANNEL_CHANNELS.ADD_ACCOUNT,
   CHANNEL_UPDATE_ACCOUNT: CHANNEL_CHANNELS.UPDATE_ACCOUNT,
