@@ -14,7 +14,6 @@ const NATIVE_EXTERNALS = [
   'chromium-bidi',
   'sharp',
   'node-pty',
-  '@ui-tars/sdk',
   'onnxruntime-node',
 ];
 
