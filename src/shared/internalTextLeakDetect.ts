@@ -4,6 +4,7 @@ import leakPatterns from './internalTextLeakPatterns.json';
 
 export type InternalTextFormat =
   | 'uuid'
+  | 'project_id'
   | 'session_id'
   | 'call_id'
   | 'ou_id'
@@ -31,6 +32,9 @@ export const UUID_EXACT_RE = new RegExp(
   'i',
 );
 export const UUID_GLOBAL_RE = new RegExp(leakPatterns.uuid, 'gi');
+
+export const PROJECT_ID_DIRECTORY_RE = new RegExp(leakPatterns.projectId);
+const PROJECT_ID_DIRECTORY_GLOBAL_RE = new RegExp(leakPatterns.projectId, 'g');
 
 export const SESSION_ID_EXACT_RE = new RegExp(`^(?:${leakPatterns.sessionId.replace(/^\\b|\\b$/g, '')})$`);
 export const SESSION_ID_GLOBAL_RE = new RegExp(leakPatterns.sessionId, 'g');
@@ -101,6 +105,7 @@ export function detectInternalTextLeaks(input: string, language?: 'zh' | 'en'): 
   if (language === 'zh') collectRegexMatches(/\bDone\b/g, 'english_state_word');
   collectRegexMatches(CATALOG_SLUG_GLOBAL_RE, 'catalog_slug');
   collectRegexMatches(UUID_GLOBAL_RE, 'uuid');
+  collectRegexMatches(PROJECT_ID_DIRECTORY_GLOBAL_RE, 'project_id');
   collectRegexMatches(SESSION_ID_GLOBAL_RE, 'session_id');
   collectRegexMatches(CALL_ID_GLOBAL_RE, 'call_id');
   collectRegexMatches(OU_ID_GLOBAL_RE, 'ou_id');
