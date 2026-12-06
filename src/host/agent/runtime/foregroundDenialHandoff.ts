@@ -420,12 +420,12 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   }
 
   guard.toolCallRetryCount++;
-  const handoffCapableBatch = deniedToolCalls.some((call) => (
-    !isWriteBlockedDuringPlanExitFallback(ctx, planModeActive, call)
+  const handoffCapableBatch = ctx.foregroundToolFace === true && deniedToolCalls.some((call) => (
+    !(ctx.control && isWriteBlockedDuringPlanExitFallback(ctx, planModeActive, call))
     && !isRoleBoundaryDenial(ctx, call.name)
     && isExecutionHandoffCall(ctx, call)
   ));
-  const nonHandoffCtx = handoffCapableBatch ? ctx : { ...ctx, foregroundToolFace: false };
+  const nonHandoffCtx: RuntimeContext = handoffCapableBatch ? ctx : { ...ctx, foregroundToolFace: false };
   const requested = userRequestedExecution(inabilityGatePrompt(ctx) || verbatimUserRequest(ctx));
   const shellDenial = describeDeniedShellCalls(ctx, deniedToolCalls);
   contextAssembly.injectSystemMessage(
