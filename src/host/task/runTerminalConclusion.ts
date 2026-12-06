@@ -10,7 +10,7 @@ import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifact
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { createLogger } from '../services/infra/logger';
-import { getSessionManager } from '../services/infra/sessionManager';
+import { getSessionManager } from '../services';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getTaskDeliveryFailure } from './taskDeliveryVerdict';
