@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '../../../src/shared/contract';
+import type { SessionOriginKind } from '../../../src/shared/contract/session';
+import { NOTIFICATION_BUDGET } from '../../../src/shared/constants';
 import { RunFinalizer } from '../../../src/host/agent/runtime/runFinalizer';
 import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
@@ -12,7 +14,10 @@ import { settleOrHoldBackgroundRun } from '../../../src/host/session/backgroundS
 import { notificationService } from '../../../src/host/services/infra/notificationService';
 import { settleBackgroundOnTaskComplete } from '../../../src/host/task/backgroundTaskTerminal';
 
-const state = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
+const state = vi.hoisted(() => ({
+  language: 'zh' as 'zh' | 'en',
+  origins: new Map<string, SessionOriginKind>(),
+}));
 
 vi.mock('../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({ getSettings: () => ({ ui: { language: state.language } }) }),
@@ -23,7 +28,10 @@ vi.mock('../../../src/host/services/serviceRegistry', () => ({
 vi.mock('../../../src/host/services', async () => ({
   notificationService: (await import('../../../src/host/services/infra/notificationService')).notificationService,
   getSessionManager: () => ({
-    getSession: async (sessionId: string) => ({ id: sessionId, title: 'Weekly research' }),
+    getSession: async (sessionId: string) => {
+      const kind = state.origins.get(sessionId);
+      return { id: sessionId, title: 'Weekly research', origin: kind ? { kind } : undefined };
+    },
     getSessionTitle: () => 'Weekly research',
   }),
 }));
@@ -55,6 +63,7 @@ beforeEach(() => {
   vi.setSystemTime(0);
   vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
   state.language = 'zh';
+  state.origins.clear();
   resetBackgroundTaskManager();
   notificationService.clearRecentNotifications();
 });
@@ -68,6 +77,51 @@ afterEach(() => {
 });
 
 describe('task-complete banner run duration', () => {
+  it('pops user foreground and background completions and folds scheduled and expert results in one window', async () => {
+    const scheduled = (id: string) => notificationService.notifyTaskComplete({
+      sessionId: id,
+      sessionTitle: 'Scheduled brief',
+      toolsUsed: [],
+    }, { force: true });
+    scheduled('scheduled-first');
+    vi.advanceTimersByTime(1_000);
+    state.origins.set('foreground', 'manual');
+    await settleBackgroundOnTaskComplete('foreground', 'foreground', {});
+    await settleBackgroundOnTaskComplete('foreground', 'foreground', {});
+    expect(notificationService.getRecentNotifications().map((notice) => notice.sessionId))
+      .toEqual(['scheduled-first', 'foreground']);
+
+    state.origins.set('background', 'retry');
+    expect(await getBackgroundTaskManager().moveToBackground('background')).toBe(true);
+    await settleBackgroundOnTaskComplete('background', 'background', {});
+    expect(notificationService.getRecentNotifications().map((notice) => notice.sessionId))
+      .toEqual(['scheduled-first', 'foreground', 'background']);
+
+    scheduled('scheduled-held');
+    notificationService.notifyRoleWakeOutput({
+      sessionId: 'expert', roleId: 'research', title: 'Expert patrol', body: 'Research is ready',
+    });
+    expect(notificationService.getRecentNotifications()).toHaveLength(3);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS - 1_000);
+    expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
+      type: 'digest', title: '另有 2 条通知', sessionIds: ['scheduled-held', 'expert'],
+    });
+    expect(notificationService.getRecentNotifications().at(-1)?.body).toContain('Scheduled brief');
+    expect(notificationService.getRecentNotifications().at(-1)?.body).toContain('Expert patrol');
+  });
+
+  it.each(['channel', 'subagent', 'headless', 'import', 'agent_session_manager', 'cron', 'heartbeat'] as const)(
+    'keeps the structured %s origin in budget even in the foreground settlement path',
+    async (kind) => {
+      notificationService.notifyPlugin({ title: 'First', body: '' });
+      state.origins.set('automated', kind);
+      await settleBackgroundOnTaskComplete('automated', 'automated', {});
+      expect(notificationService.getRecentNotifications().map((notice) => notice.type)).toEqual(['plugin']);
+      vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+      expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({ sessionId: 'automated' });
+    },
+  );
+
   it.each([
     { variant: 'A (background)', background: true, language: 'zh' },
     { variant: 'B (foreground)', background: false, language: 'zh' },
@@ -118,12 +172,12 @@ describe('task-complete banner run duration', () => {
     if (background) {
       expect(markCompleted).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, event.data.duration);
       expect(notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ sessionId }), { force: true },
+        expect.objectContaining({ sessionId }), { force: true, userInitiated: true },
       );
     } else {
       expect(markCompleted).not.toHaveBeenCalled();
       expect(notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ sessionId, toolsUsed: toolNames }),
+        expect.objectContaining({ sessionId, toolsUsed: toolNames }), { userInitiated: true },
       );
     }
 

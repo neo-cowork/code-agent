@@ -619,6 +619,8 @@ export interface NotificationShowEvent {
   title: string;
   body: string;
   sessionId: string;
+  /** Distinct chat targets carried by a folded notification. */
+  sessionIds?: string[];
   /** Source cron job for explicit login-wall consent from the notification. */
   jobId?: string;
   /** Signed-out connector card to focus when the notification is opened. */
