@@ -159,7 +159,7 @@ export async function closeBackgroundRunAtTerminal(
   const leftovers = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
     isBackground && eventType === 'agent_complete' && !runError);
   const conclusion = eventType === 'agent_complete' && !runError
-    ? await resolveStoredRunTerminalConclusion(sessionId, runId)
+    ? await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal')
     : { status: 'completed' as const };
   const conclusionError = conclusion.status === 'error'
     ? { status: 'error' as const, errorMessage: conclusion.detail ?? conclusion.code }

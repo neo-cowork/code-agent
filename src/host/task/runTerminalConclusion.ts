@@ -139,7 +139,7 @@ export function resolveRunTerminalConclusion(
  * contextAssembly / commitTurn 落库。读取失败或测试替身没有消息口时不下失败结论——
  * 缺证据本身绝不翻转终态；有结构化证据才翻。
  */
-export async function resolveStoredRunTerminalConclusion(sessionId: string, runId?: string): Promise<RunTerminalConclusion> {
+export async function resolveStoredRunTerminalConclusion(sessionId: string, runId?: string, source?: string): Promise<RunTerminalConclusion> {
   try {
     const sessionManager = getSessionManager() as unknown as { getMessages?: (id: string) => Promise<Message[]> };
     if (typeof sessionManager.getMessages !== 'function') return { status: 'completed' };
@@ -151,6 +151,7 @@ export async function resolveStoredRunTerminalConclusion(sessionId: string, runI
       status: conclusion.status,
       ...(conclusion.code ? { code: conclusion.code } : {}),
       ...(conclusion.detail ? { detail: conclusion.detail } : {}),
+      ...(source ? { source } : {}),
     });
     return conclusion;
   } catch (error) {
