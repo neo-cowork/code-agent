@@ -20,7 +20,7 @@ import {
   type SurfaceRuntimeIdentityV1,
 } from './SurfaceExecutionRuntime';
 import { SurfaceExecutionRuntimeError } from './SurfaceExecutionRuntimeError';
-import { waitForBrowserHumanTakeoverRelease } from './browserHumanTakeoverWait';
+import { assertBrowserSurfaceSessionReady, waitForBrowserHumanTakeoverRelease } from './browserHumanTakeoverWait';
 import { SecureBrowserResumeStateStore, type BrowserResumeStateStore } from './BrowserResumeStateStore';
 import { SecureBrowserLastPageStore, type BrowserLastPageStore } from './browserLastPageStore';
 import { BrowserResumeStateError, installManagedBrowserLaunchResume } from './browserLaunchResume';
@@ -304,17 +304,43 @@ export class ManagedBrowserProviderAdapter {
    * user-browser-link / agent surface 走独立 BrowserService，不是默认单例；
    * getManagedBrowserSession 必须优先读绑定实例，否则地址栏/canGoBack 会卡在空单例上。
    */
-  getPreferredUiSessionState(): ManagedBrowserSessionState | null {
-    let fallback: ManagedBrowserSessionState | null = null;
+  getPreferredUiSessionState(conversationId?: string): ManagedBrowserSessionState | null {
+    return this.getPreferredUiBrowser(conversationId)?.browserService.getSessionState() ?? null;
+  }
+
+  async closePreferredUiBrowser(conversationId?: string): Promise<boolean> {
+    const target = this.getPreferredUiBrowser(conversationId);
+    if (!target || target.serviceKey === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY) return false;
+    const { browserService, serviceKey } = target;
+    const bindings = [...this.bindings].filter(([, binding]) => binding.browserService === browserService);
+    for (const [, binding] of bindings) {
+      await this.exportResumeStateOnNormalRelease(binding);
+    }
+    // Release removes the pool entry before closing the physical window. The registry's
+    // close listener can then retire the kept record without trying to close it again.
+    await this.releaseBrowser(serviceKey);
+    this.keptRegistry.markClosed(target.conversationId, serviceKey);
+    for (const [key, binding] of bindings) {
+      if (this.bindings.get(key) === binding) await this.releaseBinding(key, binding);
+    }
+    return true;
+  }
+
+  private getPreferredUiBrowser(conversationId?: string) {
+    let fallback: ManagedBrowserBinding | undefined;
     for (const binding of this.bindings.values()) {
       if (!binding.browserService.isRunning() || !binding.browserService.getActiveTab()) continue;
-      const state = binding.browserService.getSessionState();
       if (binding.identity.agentId === SURFACE_USER_BROWSER_AGENT_ID) {
-        return state;
+        return { ...binding, conversationId: binding.identity.conversationId };
       }
-      fallback = state;
+      fallback = binding;
     }
-    return fallback;
+    if (fallback) return { ...fallback, conversationId: fallback.identity.conversationId };
+    if (!conversationId) return null;
+    const kept = this.keptRegistry.getAlive(conversationId);
+    if (!kept) return null;
+    const browserService = browserPool.peek(kept.serviceKey);
+    return browserService?.getActiveTab() ? { browserService, serviceKey: kept.serviceKey, conversationId } : null;
   }
 
   private async waitWhileUserHoldsBrowser(
@@ -375,6 +401,11 @@ export class ManagedBrowserProviderAdapter {
           events: observation.events,
           session: observation.session,
         }), takeoverHandoffNote);
+      }
+
+      if (input.action === 'keep_result_page') {
+        const current = this.runtime.sessions.requireOwned(binding.surfaceSessionId, this.subject(binding));
+        if (current.state === 'waiting_human') assertBrowserSurfaceSessionReady(current, input.operationId);
       }
 
       // 观测默认 30s TTL，而一扇窗的 binding 跟着整个 conversation 长活。对**不依赖上一帧

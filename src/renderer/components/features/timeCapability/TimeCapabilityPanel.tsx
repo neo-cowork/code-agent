@@ -1,3 +1,6 @@
+import { ConnectorSystemSettingsButton } from '../../composites/ConnectorSystemSettingsButton';
+import { getConnectorDeniedRecovery } from '../../../utils/connectorDeniedRecovery';
+import { Button } from '../../primitives/Button';
 import { formatDateTime as formatFullDateTime } from '../../../utils/formatDateTime';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -324,13 +327,18 @@ const TimeCapabilityPanel: React.FC = () => {
     inventory: calendarInventory.find((item) => item.id === 'calendar') || null,
     status: calendarStatuses.find((status) => status.id === 'calendar') || null,
   }), [calendarInventory, calendarStatuses]);
-  const calendarStatus = getCalendarStatusLabel(calendarState);
+  const calendarRecovery = calendarState.inventory?.enabled
+    ? getConnectorDeniedRecovery(calendarState.status ?? undefined, t)
+    : undefined;
+  const calendarStatus = calendarRecovery
+    ? { label: t.connectorRecovery.denied, tone: 'error' as const }
+    : getCalendarStatusLabel(calendarState);
   const calendarCapabilityRows = getCalendarCapabilityRows(calendarState);
   const calendarDetailCode = calendarState.status?.detailCode;
-  const calendarDetailText = calendarDetailCode
+  const calendarDetailText = calendarRecovery?.guidance ?? (calendarDetailCode
     ? t.settings.nativeConnectors.grid.detailCode[calendarDetailCode]
         .replaceAll('{name}', t.settings.nativeConnectors.grid.labels.calendar)
-    : undefined;
+    : undefined);
   const calendarRepairActions = getCalendarRepairActions(calendarState);
 
   const fixItems = useMemo(
@@ -527,6 +535,7 @@ const TimeCapabilityPanel: React.FC = () => {
                     ))}
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2">
+                    {calendarRecovery && <ConnectorSystemSettingsButton recovery={calendarRecovery} />}
                     {calendarRepairActions.map((action) => (
                       <button
                         key={action}
@@ -699,20 +708,16 @@ const CapabilityFixRow: React.FC<{
           const actionKey = `${capability.key}:${action.kind}`;
           const loading = runningActionKey === actionKey;
           return (
-            <button
+            <Button
               key={actionKey}
               type="button"
+              size="sm"
+              variant={action.emphasis === 'primary' ? 'primary' : 'secondary'}
+              loading={loading}
               onClick={() => void onQuickAction(capability, action)}
-              disabled={loading}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                action.emphasis === 'primary'
-                  ? 'border-badge-info/30 text-badge-info hover:bg-blue-500/10'
-                  : 'border-zinc-700 text-zinc-300 hover:bg-zinc-800'
-              }`}
             >
-              {loading && <Loader2 className="h-3 w-3 animate-spin" />}
               {action.label}
-            </button>
+            </Button>
           );
         })}
       </div>

@@ -327,7 +327,7 @@ describe('ToolExecutor 权限洗白闸（ADR-067 D4）', () => {
   });
 
   describe('D4 sticky：真人拒绝粘滞到下一条用户消息', () => {
-    const STICKY_CODE = 'PERMISSION_DENIED_BY_USER';
+    const STICKY_CODE = 'PERMISSION_SKIPPED_AFTER_USER_DENIAL';
 
     it('(a) mail_send 被拒后同消息内换主题/正文重发同收件人 → 零新卡、sticky 拒绝留痕', async () => {
       const session = sessionId('mail-sticky');
@@ -337,6 +337,7 @@ describe('ToolExecutor 权限洗白闸（ADR-067 D4）', () => {
         { sessionId: session, sourceMessageId: 'msg-1' },
       );
       expect(first.success).toBe(false);
+      expect(first.metadata?.hostReason).toMatchObject({ code: 'PERMISSION_DENIED_BY_USER' });
       expect(permissionRequests).toHaveLength(1);
       permissionRequests = [];
 
@@ -348,7 +349,9 @@ describe('ToolExecutor 权限洗白闸（ADR-067 D4）', () => {
       );
       expect(replay.success).toBe(false);
       expect(permissionRequests).toHaveLength(0);
-      expect(replay.error).toMatch(/already declined this exact action/);
+      expect(replay.error).toContain('The user was not asked again.');
+      expect(replay.error).toContain('count this skip as part of that one earlier decline');
+      expect(replay.metadata?.hostReason).toMatchObject({ code: STICKY_CODE });
       expect((replay.metadata as { code?: string }).code).toBe(STICKY_CODE);
       expect(getDecisionHistory().getAll().at(-1)).toMatchObject({
         outcome: 'policy-deny',

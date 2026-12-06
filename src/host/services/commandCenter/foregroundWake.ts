@@ -30,6 +30,7 @@ import type { SessionCommandTask } from './sessionCommandCenter';
 import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
 import { relayedInputMetadata } from './relayedInput';
 import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
+import { getReapedSystemPromptReply } from '../../../shared/i18n/sessionTaskSlot';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
@@ -44,6 +45,7 @@ const FOREGROUND_WAKE_CONTRACT = [
   '不要写“收到”“好的”等承接语，不要把后台结果当成用户消息引用。',
   '只有存在对用户有信息量的交付物、结论，或失败后需要用户决定时，才输出文字；直接给结论。',
   '这一轮可以用 Read/Grep/ListDirectory 这类只读工具查看已有结果，再把结论汇报给用户。',
+  '要确认交付物在不在，直接用 ListDirectory 列出它所在的文件夹；要核对内容，用 Read 打开文件。',
   '本轮没有审批次数统计，后台任务自身也看不到是否弹过确认卡（结果摘要里若有审批相关说法切勿采信）；除结果已明确写出的停止原因外，严禁声称或猜测是否请求过审批、是否获批或由谁批准，即使原消息问及审批也只汇报实际完成的动作与产出。',
   '默认只汇报结果；后续步骤需要用户决定时，用一句普通话说明并询问，等待用户下一条消息。即使原请求包含后续步骤，也不要从这一轮开始新的工作或派发任务。',
   `没有值得告知用户的内容时，只调用 ${WAKE_NOOP_TOOL_NAME}，不要输出任何文字。`,
@@ -624,16 +626,19 @@ export function createForegroundWake(
         pending = undefined;
       }
 
-      if (status === 'failed' && task.verdict === 'browser_capacity') {
+      // 回收时在途命令可能卡在系统授权框（FB-4070）：模型轮曾回「允许或不允许都行」「去系统设置里打开」，
+      // 与任务卡相反，提示词约束也压不住。和浏览器满载一样由宿主投固定回复，不起模型轮。
+      if (status === 'failed' && (task.verdict === 'browser_capacity' || task.reapedAtSystemPrompt)) {
         const userRequest = session.messages.findLast((message) => (
           message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp <= task.createdAt
         ));
         const locale = detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
+        const capacity = task.verdict === 'browser_capacity';
         await manager.deliverForegroundReply(sessionId, {
-          id: `session-browser-capacity-${task.id}`,
+          id: capacity ? `session-browser-capacity-${task.id}` : `session-reaped-system-prompt-${task.id}`,
           role: 'assistant',
-          content: BROWSER_CAPACITY_WAIT_REPLY[locale],
+          content: capacity ? BROWSER_CAPACITY_WAIT_REPLY[locale] : getReapedSystemPromptReply(locale),
           timestamp: Date.now(),
           ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
         });

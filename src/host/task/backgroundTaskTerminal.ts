@@ -24,6 +24,7 @@ import { broadcastToRenderer } from '../platform';
 import { getSessionManager, notificationService } from '../services';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
+import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
 
 const logger = createLogger('BackgroundTaskTerminal');
 
@@ -70,7 +71,7 @@ export async function settleBackgroundOnTaskComplete(
       summary: data.summary,
       ...(!isSubTask ? { duration: data.duration } : {}),
       toolsUsed: data.toolsUsed || [],
-    });
+    }, { userInitiated: isUserInitiatedCompletion(session.origin) });
   }
 }
 

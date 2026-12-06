@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AdminFeedbackData, AdminSessionDetailData } from '../../../src/shared/ipc/schemas/adminTelemetry';
 import type { AdminUsersData } from '../../../src/shared/ipc/schemas/adminSettings';
 import { SettingsModal } from '../../../src/renderer/components/features/settings/SettingsModal';
 import { en } from '../../../src/renderer/i18n/en';
@@ -18,6 +19,12 @@ vi.mock('../../../src/renderer/stores/externalImportStore', () => ({
   useExternalImportStore: (select: (state: object) => unknown) => select(externalImport),
 }));
 configure({ asyncUtilTimeout: 12_000 });
+
+// Load the real lazy module before timing UI transitions in this suite. The
+// settings shell still selects and renders it through its production entry.
+beforeAll(async () => {
+  await import('../../../src/renderer/components/features/settings/admin/AdminSettings');
+}, 120_000);
 
 const externalImport = { status: 'unavailable', ensureChecked: async () => {} };
 
@@ -56,13 +63,13 @@ afterEach(() => {
 });
 
 describe('Admin settings access', () => {
-  it('shows exactly the three Admin tabs and the usage search result for a verified administrator', async () => {
+  it('shows all six Admin tabs and the usage search result for a verified administrator', async () => {
     respondWithUsage(usageRows);
     useAuthStore.setState({ user: administrator, sessionTrustState: 'verified' });
     render(<SettingsModal />);
     const nav = within(screen.getByRole('navigation'));
     expect(nav.getByText('Admin')).toBeTruthy();
-    for (const name of ['Users', 'Entitlements', 'Shared relays']) expect(nav.getByRole('button', { name })).toBeTruthy();
+    for (const name of ['Users', 'Entitlements', 'Shared relays', 'Sessions', 'Errors', 'Feedback']) expect(nav.getByRole('button', { name })).toBeTruthy();
     searchAdmin();
     fireEvent.click(screen.getByText('Cloud evaluator usage'));
     expect(await screen.findByRole('heading', { name: 'Cloud evaluator usage' })).toBeTruthy();
@@ -91,14 +98,19 @@ describe('Admin settings access', () => {
     useAppStore.getState().openSettingsTab('adminUsers');
     useAppStore.getState().openSettingsWithReturn('adminRelays', 'chat');
     expect(useAppStore.getState().showSettings).toBe(false);
-    useAppStore.setState({ settingsInitialTab: 'adminEntitlements' });
+    useAppStore.getState().openSettingsTab('adminSessions');
+    useAppStore.getState().openSettingsWithReturn('adminErrors', 'chat');
+    expect(useAppStore.getState().showSettings).toBe(false);
+    useAppStore.setState({ settingsInitialTab: 'adminFeedback' });
     render(<SettingsModal />);
     const nav = within(screen.getByRole('navigation'));
     expect(nav.queryByText('Admin')).toBeNull();
-    for (const name of ['Users', 'Entitlements', 'Shared relays']) expect(nav.queryByRole('button', { name })).toBeNull();
+    for (const name of ['Users', 'Entitlements', 'Shared relays', 'Sessions', 'Errors', 'Feedback']) expect(nav.queryByRole('button', { name })).toBeNull();
     searchAdmin();
     expect(screen.getByText(en.settings.searchNoResults)).toBeTruthy();
     expect(screen.queryByText('Cloud evaluator usage')).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(en.settings.searchPlaceholder), { target: { value: 'negative feedback' } });
+    expect(screen.getByText(en.settings.searchNoResults)).toBeTruthy();
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -269,5 +281,115 @@ describe.each([['en', en], ['zh', zh]] as const)('Cloud evaluator usage in %s', 
     expect(screen.queryByText(/read failed|jev_judge_daily_usage/i)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: translations.settings.admin.retry }));
     expect(await screen.findByText(text.todayCalls)).toBeTruthy();
+  });
+});
+
+const session = {
+  id: 'disposable-private-session-id',
+  user_id: 'disposable-private-account-id',
+  status: 'error',
+  model_name: 'MiMo',
+  total_tokens: 100,
+  estimated_cost: 0.004,
+  total_errors: 2,
+  uploaded_at: '2026-12-04T09:00:00Z',
+};
+const feedback: AdminFeedbackData['rows'][number] = {
+  id: 'private-feedback-id',
+  session_id: session.id,
+  turn_id: 'private-turn-id',
+  user_id: session.user_id,
+  rating: -1,
+  comment: 'The summary missed a meeting.',
+  excerpt: null,
+  uploaded_at: session.uploaded_at,
+};
+const detail: AdminSessionDetailData = {
+  detail: {
+    session: {
+      ...session, app_version: '1.0', start_time: 1, duration_ms: 1200, turn_count: 1,
+      total_input_tokens: 66, total_output_tokens: 34, total_tool_calls: 2, tool_success_rate: 0.5,
+    },
+    turns: [{
+      id: 'private-turn-id', turn_number: 1, outcome_status: 'failure', duration_ms: 1200,
+      total_input_tokens: 66, total_output_tokens: 34, tool_call_count: 2, error_count: 2,
+      modelCalls: [], toolCalls: [],
+    }],
+    feedback: [feedback],
+    scores: [{
+      turn_id: 'private-turn-id', sampled_by: 'signal', reason_redacted: null, redacted: null, cost_usd: 0.001,
+      dim_goal: 0, dim_orchestration: 1, dim_tools: 1, dim_permission: null, dim_safety: null, dim_artifact: null,
+    }],
+    scoresPartial: false,
+    turnsPartial: false,
+    feedbackPartial: false,
+  },
+};
+
+function openTelemetry(language: 'en' | 'zh', label: string) {
+  useAppStore.setState({ language });
+  useAuthStore.setState({ user: administrator, sessionTrustState: 'verified' });
+  render(<SettingsModal />);
+  fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: label }));
+}
+
+describe.each([['en', en], ['zh', zh]] as const)('Admin telemetry in %s', (language, translations) => {
+  const copy = translations.settings.admin.telemetry;
+  const tabs = translations.settings.tabs;
+  const paging = [
+    ['listSettingsSessions', tabs.adminSessions, copy.sessionsEmpty, { rows: [], total: 0 }],
+    ['listSettingsErrors', tabs.adminErrors, copy.errorsEmpty, { rows: [], total: 0, rollup: { days: [], partial: false } }],
+    ['listSettingsFeedback', tabs.adminFeedback, copy.feedbackEmpty, { rows: [], total: 0 }],
+  ] as const;
+
+  it.each(paging)('renders plain read failure and Retry leading to empty for %s', async (action, label, empty, data) => {
+    invoke.mockResolvedValueOnce({ success: false, error: { code: 'INTERNAL_ERROR', message: 'RAW_SQL_ERROR' } })
+      .mockResolvedValueOnce({ success: true, data });
+    openTelemetry(language, label);
+    expect((await screen.findByRole('alert')).textContent).toContain(translations.settings.admin.loadError);
+    expect(screen.queryByText(/RAW_SQL_ERROR|INTERNAL_ERROR/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: translations.settings.admin.retry }));
+    expect(await screen.findByText(empty)).toBeTruthy();
+    expect(invoke).toHaveBeenNthCalledWith(2, 'domain:admin', action, { page: 1 });
+  });
+
+  it('opens a deleted session and returns from its localized message', async () => {
+    invoke.mockImplementation((_channel, action) => Promise.resolve({
+      success: true,
+      data: action === 'getSettingsSessionDetail' ? { detail: null } : { rows: [session], total: 55 },
+    }));
+    openTelemetry(language, tabs.adminSessions);
+    fireEvent.click(await screen.findByRole('button', { name: copy.view }));
+    expect(await screen.findByText(copy.deleted)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: copy.back.replace('{list}', tabs.adminSessions) }));
+    expect(await screen.findByRole('table', { name: tabs.adminSessions })).toBeTruthy();
+  });
+
+  it.each([
+    ['listSettingsSessions', tabs.adminSessions, { rows: [session], total: 55 }],
+    ['listSettingsErrors', tabs.adminErrors, { rows: [session], total: 55, rollup: { days: [], partial: false } }],
+    ['listSettingsFeedback', tabs.adminFeedback, { rows: [feedback], total: 55 }],
+  ] as const)('keeps page 2 on row → detail → back for %s', async (action, label, data) => {
+    invoke.mockImplementation((_channel, method) => Promise.resolve({
+      success: true, data: method === 'getSettingsSessionDetail' ? detail : data,
+    }));
+    openTelemetry(language, label);
+    fireEvent.click(await screen.findByRole('button', { name: copy.next }));
+    const pageTwo = copy.page.replace('{page}', '2').replace('{total}', '2');
+    expect(await screen.findByText(pageTwo)).toBeTruthy();
+    expect(invoke).toHaveBeenLastCalledWith('domain:admin', action, { page: 2 });
+    const table = screen.getByRole('table', { name: label });
+    fireEvent.click(within(table).getAllByRole('row')[1]);
+    expect(await screen.findByRole('heading', { name: copy.detail })).toBeTruthy();
+    expect(await screen.findByRole('table', { name: copy.quality })).toBeTruthy();
+    expect(screen.getByRole('table', { name: copy.sessionFeedback })).toBeTruthy();
+    expect(screen.getByText(copy.turn.replace('{number}', '1'))).toBeTruthy();
+    expect(screen.queryByRole('table', { name: label })).toBeNull();
+    expect(screen.getByRole('main').textContent).not.toMatch(/disposable-private-session-id|disposable-private-account-id|private-turn-id/);
+    expect(screen.getByRole('main').textContent).toContain('disposab…t-id');
+    expect(invoke).toHaveBeenLastCalledWith('domain:admin', 'getSettingsSessionDetail', { id: session.id });
+    fireEvent.click(screen.getByRole('button', { name: copy.back.replace('{list}', label) }));
+    expect(await screen.findByText(pageTwo)).toBeTruthy();
+    expect(invoke).toHaveBeenLastCalledWith('domain:admin', action, { page: 2 });
   });
 });
