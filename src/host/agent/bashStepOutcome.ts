@@ -22,7 +22,7 @@ function toolResultNeverRan(result: Pick<ToolResult, 'metadata'>): boolean {
   if (meta.skipped === true && meta.executed !== true && meta.code !== HANDED_OFF_CODE) return true;
   if (meta.failureCode === AgentFailureCode.PermissionDenied) return true;
   const code = (meta.hostReason as { code?: unknown } | undefined)?.code;
-  return code === HostReasonCode.PermissionDeniedByUser;
+  return code === HostReasonCode.PermissionDeniedByUser || code === HostReasonCode.PermissionSkippedAfterUserDenial;
 }
 
 export function appendBashStep(steps: readonly BashStep[] | undefined, step: BashStep): BashStep[] {
