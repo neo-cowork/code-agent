@@ -1190,5 +1190,19 @@ describe('user declined background through settleForegroundToolDenial', () => {
     })).toBe('break');
     expect(planBlockedDeps.injected.join('\n')).not.toContain(BACKGROUND_REFUSED_GUIDANCE);
     expect(assistantTexts(planBlockedCtx)[0]).not.toBe(BACKGROUND_REFUSED_REPLY);
+
+    const nonExecCtx = prepare('生成一份月度汇报 PDF', { sessionId: 'non-exec-default', maxToolCallRetries: 0 });
+    const nonExecDeps = buildDeps(nonExecCtx);
+    const pdfCall: ToolCall = { id: 'pdf-1', name: 'pdf_generate', arguments: { output_path: 'out.pdf' } };
+    expect(await settleForegroundToolDenial({
+      ctx: nonExecCtx as unknown as RuntimeContext,
+      contextAssembly: nonExecDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([pdfCall]),
+      toolCalls: [pdfCall],
+      planModeActive: () => false,
+    })).toBe('break');
+    expect(nonExecDeps.injected.join('\n')).toContain('calling delegate_task with the original objective');
+    expect(assistantTexts(nonExecCtx)).toEqual([BACKGROUND_HANDOFF_PENDING_REPLY]);
   });
 });

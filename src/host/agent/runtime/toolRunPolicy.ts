@@ -127,6 +127,8 @@ function realUserMessagesNewestFirst(messages?: ReadonlyArray<PreferenceMessageL
   return out;
 }
 
+// ponytail: session-wide newest-first scan is intentional so an earlier "别交给后台" holds across
+// follow-up turns until the user flips it back (e.g. "交给后台做"); limit to N turns only if real sessions show over-sticky refusals.
 export function hasUserDeclinedBackground(
   runPrompt?: string,
   messages?: ReadonlyArray<PreferenceMessageLike>,
