@@ -45,6 +45,7 @@ describe('useChatInputEnvelope · 同族逐轮设置随载荷', () => {
       composerEditModeState, inputMemoryTainted, setValue, setVoiceInputContext,
       setEditingQueuedInputId: vi.fn(), pendingResendClientMessageIdRef: { current: null },
       setAttachments: vi.fn(), inputAreaRef: { current: { focus: vi.fn() } },
+      markUserDraftEdit: vi.fn(),
     });
     edit({ id: 'queued-1', envelope: { content: 'retained draft', ...provenance } });
     expect(setValue).toHaveBeenCalledWith('retained draft');

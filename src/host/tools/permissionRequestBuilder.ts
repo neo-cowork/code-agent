@@ -71,6 +71,7 @@ export function buildPermissionRequest(
         tool: tool.name,
         details: {
           command: params.command,
+          ...(typeof params.description === 'string' && params.description.trim() ? { description: params.description.trim() } : {}),
           commandRiskLevel: commandRiskOverride ?? commandValidation?.riskLevel,
           commandSecurityFlags: commandValidation?.securityFlags,
           ...sourceAttribution(params.working_directory),

@@ -4,20 +4,49 @@
 
 import http from 'http';
 import type { Response } from 'express';
+import { IPC_CHANNELS } from '../../shared/ipc';
 import { isAdminChannel } from '../../host/ipc/channelAccessPolicy';
 import { getWebStreamEpoch } from './agentStreamCursor';
 
 /** Registry of active SSE clients */
 export const sseClients = new Set<Response>();
 let sseAdminClients = new WeakSet<Response>();
+let sseClientInstanceIds = new WeakMap<Response, string>();
 
-export function registerSSEClient(client: Response, isAdmin: boolean): void {
+function normalizeClientInstanceId(clientInstanceId?: string): string | undefined {
+  const trimmed = clientInstanceId?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+export function registerSSEClient(client: Response, isAdmin: boolean, clientInstanceId?: string): void {
   sseClients.add(client);
   if (isAdmin) sseAdminClients.add(client);
+  const normalized = normalizeClientInstanceId(clientInstanceId);
+  if (normalized) sseClientInstanceIds.set(client, normalized);
 }
 
 function mayReceiveChannel(client: Response, channel: string): boolean {
   return !isAdminChannel(channel) || sseAdminClients.has(client);
+}
+
+function isExcludedClient(client: Response, excludeClientInstanceId?: string): boolean {
+  return Boolean(excludeClientInstanceId && sseClientInstanceIds.get(client) === excludeClientInstanceId);
+}
+
+/**
+ * Presence probe: counts only `/api/events` connections that can actually receive
+ * both `agent:event` and `agent:permission-sync`.
+ */
+export function hasInteractiveSSEClient(): boolean {
+  for (const client of sseClients) {
+    if (
+      mayReceiveChannel(client, IPC_CHANNELS.AGENT_EVENT)
+      && mayReceiveChannel(client, IPC_CHANNELS.PERMISSION_SYNC)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -46,6 +75,7 @@ interface BufferedSSEEvent {
   id: number;
   channel: string;
   args: unknown;
+  excludeClientInstanceId?: string;
 }
 
 interface ReplayRing {
@@ -174,12 +204,23 @@ function recordSSEBackpressure(client: Response): void {
  * 向所有 SSE 客户端推送事件。事件被分配单调递增的 id，同时写入 ring buffer
  * 以便客户端重连时按 Last-Event-ID 重放。
  */
-export function broadcastSSE(channel: string, args: unknown): void {
-  const entry: BufferedSSEEvent = { id: ++nextSSEEventId, channel, args };
+export function broadcastSSE(
+  channel: string,
+  args: unknown,
+  options?: { excludeClientInstanceId?: string },
+): void {
+  const excludeClientInstanceId = normalizeClientInstanceId(options?.excludeClientInstanceId);
+  const entry: BufferedSSEEvent = {
+    id: ++nextSSEEventId,
+    channel,
+    args,
+    ...(excludeClientInstanceId ? { excludeClientInstanceId } : {}),
+  };
   pushReplayBuffer(entry);
   const payload = serializeEvent(entry);
   for (const client of sseClients) {
     if (!mayReceiveChannel(client, channel)) continue;
+    if (isExcludedClient(client, excludeClientInstanceId)) continue;
     try {
       if (!client.write(payload)) {
         recordSSEBackpressure(client);
@@ -236,14 +277,14 @@ export function replayFromCursor(res: Response, cursor: SSEStreamCursor): number
     .sort((left, right) => left.id - right.id);
   let replayed = 0;
   for (const entry of entries) {
-    if (mayReceiveChannel(res, entry.channel)) {
-      try {
-        res.write(serializeEvent(entry));
-        replayed += 1;
-      } catch {
-        // 对端已关闭，交给 close 事件清理
-        break;
-      }
+    if (!mayReceiveChannel(res, entry.channel)) continue;
+    if (isExcludedClient(res, entry.excludeClientInstanceId)) continue;
+    try {
+      res.write(serializeEvent(entry));
+      replayed += 1;
+    } catch {
+      // 对端已关闭，交给 close 事件清理
+      break;
     }
   }
   return replayed;
@@ -267,4 +308,5 @@ export function __resetSSEReplayBufferForTests(): void {
   droppedSessionEvictedMaxId = 0;
   sseBackpressureStates = new WeakMap<Response, SSEBackpressureState>();
   sseAdminClients = new WeakSet<Response>();
+  sseClientInstanceIds = new WeakMap<Response, string>();
 }

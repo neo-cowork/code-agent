@@ -20,6 +20,18 @@ import { createSupabaseFetch, supabaseAuthUrl } from './supabaseFetch';
 const logger = createLogger('SupabaseService');
 const realtimeTransport = WebSocket as unknown as NonNullable<RealtimeClientOptions['transport']>;
 
+type SharedProviderFields = {
+  id: string;
+  display_name: string;
+  base_url: string;
+  protocol: 'openai' | 'claude';
+  billing_mode: 'unknown' | 'payg' | 'plan' | 'free';
+  models: Array<{ id: string; label?: string }>;
+  required_capability: string | null;
+  api_key_env: string;
+  enabled: boolean;
+};
+
 // Database types for type-safe queries
 export interface Database {
   public: {
@@ -95,6 +107,12 @@ export interface Database {
           reason?: string | null;
           updated_by?: string | null;
         };
+        Relationships: [];
+      };
+      control_plane_shared_providers: {
+        Row: SharedProviderFields & { updated_at: string };
+        Insert: SharedProviderFields;
+        Update: Partial<SharedProviderFields>;
         Relationships: [];
       };
       devices: {
@@ -617,8 +635,25 @@ export interface Database {
         Relationships: [];
       };
     };
-    Views: Record<string, never>;
+    Views: {
+      admin_per_user_telemetry: {
+        Row: {
+          user_id: string;
+          sessions: number;
+          errors: number;
+          total_tokens: number | string;
+          total_cost: number | string;
+          total_tool_calls: number | string;
+          last_seen: string;
+        };
+        Relationships: [];
+      };
+    };
     Functions: {
+      is_code_agent_admin: {
+        Args: Record<string, never>;
+        Returns: boolean;
+      };
       redeem_project_invite: {
         Args: { code: string };
         Returns: {
@@ -960,6 +995,16 @@ export function getSupabase(): SupabaseClient<Database> {
     throw new Error('Supabase not initialized. Call initSupabase first.');
   }
   return supabaseInstance;
+}
+
+/** Pin a REST client to the session that passed the privileged entry check. */
+export function getSupabaseForAccessToken(accessToken: string): SupabaseClient<Database> {
+  if (!supabaseConfig || !supabaseFetch) throw new Error('SUPABASE_UNAVAILABLE');
+  return createClient<Database>(supabaseConfig.url, supabaseConfig.anonKey, {
+    accessToken: async () => accessToken,
+    realtime: { transport: realtimeTransport },
+    global: { fetch: supabaseFetch },
+  });
 }
 
 export function isSupabaseInitialized(): boolean {

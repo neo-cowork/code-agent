@@ -188,7 +188,7 @@ describe('PermissionGrantList human tool names', () => {
 });
 
 describe('PermissionGrantList localized fallback titles', () => {
-  async function renderGrantTitle(language: 'zh' | 'en', kind: PermissionGrantEntry['kind'], label: string) {
+  async function renderGrantTitle(language: 'zh' | 'en', kind: Exclude<PermissionGrantEntry['kind'], 'preset'>, label: string) {
     useAppStore.setState({ language });
     const grant: PermissionGrantEntry = {
       id: 'grant', kind, label, source: 'conversation', grantedAt: GRANTED_AT, expiresAt: null,

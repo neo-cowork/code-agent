@@ -160,14 +160,14 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
     const standbyEntries = [
       ...(recipe.lead ? [{ roleId: recipe.lead.roleId, standbyKey: recipe.lead.roleId }] : []),
       ...recipe.members.map((member) => ({ roleId: member.roleId, standbyKey: teamRecipeMemberKey(member) })),
-    ];
+    ].map((entry, index) => ({ ...entry, index }));
     return standbyEntries
       .filter((entry) => !standbyExcludedMemberKeys.includes(entry.standbyKey))
-      .map((entry, index) => {
+      .map((entry) => {
         const profession = professionOf(entry.roleId);
         const shown = localizeRole(entry.roleId, { name: entry.roleId, profession });
         return {
-          key: `${entry.roleId}-${index}`,
+          key: `${entry.roleId}-${entry.index}`,
           roleId: entry.roleId,
           name: entry.roleId,
           profession,

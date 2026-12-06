@@ -22,6 +22,7 @@ import {
   sqliteCronMailWatermarkStore,
   type CronMailWatermarkStore,
 } from './cronMailWatermarkStore';
+import { pollMailboxJob, type CronMailboxPollDeps, type CronMailboxReader, type MailForwardFields } from './cronMailboxSource';
 
 /** mail 源单次轮询拿到的邮件摘要（mail connector list_messages 的 data 项形状）。 */
 interface CronMailPollMessage {
@@ -65,10 +66,12 @@ export interface MailEventFields {
   body?: string;
   /** read_message 失败：正文「取不到」（不是空正文），预筛据此跳过、整封放行。 */
   bodyUnavailable?: true;
+  /** connector 'mailbox'（邮件转交专家）：路由结果，跑之前补上本封邮件的文件夹与附件。 */
+  forward?: MailForwardFields;
 }
 
 /** mail 轮询喂回合批链路的事件形状（CronEventTrigger 补齐通道侧字段后入队）。 */
-interface MailEventRecord {
+export interface MailEventRecord {
   /** account|mailbox|id 组合键（去重与 eventIds 溯源共用）。 */
   messageId: string;
   senderName: string;
@@ -145,11 +148,11 @@ function mailEventKey(account: string, mailbox: string, messageId: number): stri
   return `${account}|${mailbox}|${messageId}`;
 }
 
-/** 取定义里的 mail 源调度；不是 connector:mail + message 的事件源返回 undefined。 */
+/** 取定义里的 mail 源调度；不是 connector:mail|mailbox + message 的事件源返回 undefined。 */
 function mailScheduleOf(definition: CronJobDefinition): EventConnectorMailScheduleConfig | undefined {
   const schedule = definition.schedule;
   if (schedule?.type !== 'event' || schedule.source !== 'connector') return undefined;
-  if (schedule.connector !== 'mail' || schedule.eventName !== 'message') return undefined;
+  if ((schedule.connector !== 'mail' && schedule.connector !== 'mailbox') || schedule.eventName !== 'message') return undefined;
   return schedule;
 }
 
@@ -185,6 +188,10 @@ export interface CronMailPollerOptions {
   /** 新邮件入队回调：进 CronEventTrigger 的合批/限频链路（与通道事件同一条路）。 */
   enqueue: (definition: CronJobDefinition, record: MailEventRecord) => void;
   mailReader: CronMailReader;
+  /** connector 'mailbox' 任务的直连邮箱读取 seam（cronMailboxSource）。 */
+  mailboxReader: CronMailboxReader;
+  /** 进了任务但没放行的邮件（发件人不在名单里）记一条 dropped 决策。 */
+  recordDropped: CronMailboxPollDeps['recordDropped'];
   now: () => number;
   setTimer: (callback: () => void, delayMs: number) => { clear(): void };
   watermarkStore?: CronMailWatermarkStore;
@@ -202,6 +209,7 @@ export class CronMailPoller {
   private readonly now: () => number;
   private readonly setTimer: CronMailPollerOptions['setTimer'];
   private readonly watermarkStore: CronMailWatermarkStore;
+  private readonly mailboxDeps: CronMailboxPollDeps;
   private readonly states = new Map<string, MailPollState>();
   private pollTimer?: { clear(): void };
   /** 终态：dispose 后在飞轮询的 finally 不得再排新 tick（实例不重启，cronService 弃后重建）。 */
@@ -215,6 +223,14 @@ export class CronMailPoller {
     this.now = options.now;
     this.setTimer = options.setTimer;
     this.watermarkStore = options.watermarkStore ?? sqliteCronMailWatermarkStore;
+    this.mailboxDeps = {
+      reader: options.mailboxReader,
+      dedupe: this.dedupe,
+      watermarkStore: this.watermarkStore,
+      now: this.now,
+      enqueue: this.enqueue,
+      recordDropped: options.recordDropped,
+    };
   }
 
   start(): void {
@@ -229,7 +245,8 @@ export class CronMailPoller {
     const state = this.states.get(jobId);
     if (!state) return;
     const schedule = definition && mailScheduleOf(definition);
-    if (!schedule) {
+    // 邮件转交专家关掉期间不留内存水位：再打开时从持久水位重来（打开那一刻收件箱里的邮件只播种）。
+    if (!schedule || (schedule.connector === 'mailbox' && !definition?.enabled)) {
       this.states.delete(jobId);
       return;
     }
@@ -291,6 +308,11 @@ export class CronMailPoller {
     const mailbox = schedule.mailbox ?? CRON_EVENT_TRIGGER.DEFAULT_MAILBOX;
     // 先排下一趟：成败都按节奏走（失败按原间隔重试，不空转也不把失败当空轮询）。
     state.nextPollAt = this.now() + scheduleMailPollIntervalMs(schedule);
+    if (schedule.connector === 'mailbox') {
+      // 直连邮箱（邮件转交专家）：UIDVALIDITY+UID 水位、不看已读标记，见 cronMailboxSource。
+      await pollMailboxJob(this.mailboxDeps, definition, schedule, state, () => !this.disposed && this.states.get(definition.id) === state);
+      return;
+    }
 
     let messages: readonly CronMailPollMessage[];
     try {

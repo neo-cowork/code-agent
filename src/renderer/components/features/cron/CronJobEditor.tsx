@@ -1,3 +1,4 @@
+import { CRON_PREAPPROVAL_CHANGED } from '@shared/cronPreapproval';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CronJobDefinition } from '@shared/contract';
 import { CRON_EVENT_TRIGGER } from '@shared/constants';
@@ -107,14 +108,16 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
   // 光选「通道消息」不填任何东西不挨红框（r2）。
   const [eventValidationArmed, setEventValidationArmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [preapprovalRevision, setPreapprovalRevision] = useState(0);
   const [activeTab, setActiveTab] = useState<EditorTab>('basic');
   const [eventFocusTick, setEventFocusTick] = useState(0);
   useScrollToEventValidation(eventFocusTick);
 
-  // Template-based creation state
+  const [templateAnyChat, setTemplateAnyChat] = useState(false);
   const [simpleDraft, setSimpleDraft] = useState<CronJobDraft>(createDefaultCronJobDraft);
   const [step, setStep] = useState<CreationStep>('simple');
   const [selectedTemplate, setSelectedTemplate] = useState<CronTemplate | null>(null);
+  const templateChatMissing = selectedTemplate?.event && !draft.eventChatId.trim() && !templateAnyChat;
   const templateFields = selectedTemplate ? getTemplateDisplayCopy(selectedTemplate, cc.templates).fields : undefined;
   const [templateValues, setTemplateValues] = useState<Record<string, string>>({});
   // 保存成功且角色绑定的任务：不直接关闭，切换到只读复述视图（Done 才关闭）。
@@ -130,8 +133,12 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
       // mode=update 只可能来自编辑中的 job；updateJob 返回 null = 列表里已不在，
       // 与旧路径同款直接收尾。
       const saved = pending.mode === 'update' && job
-        ? await updateJob(job.id, pending.input)
-        : await createJob(pending.input);
+        ? pending.preapprovalConfirmation === undefined
+          ? await updateJob(job.id, pending.input)
+          : await updateJob(job.id, pending.input, pending.preapprovalConfirmation)
+        : pending.preapprovalConfirmation === undefined
+          ? await createJob(pending.input)
+          : await createJob(pending.input, pending.preapprovalConfirmation);
       if (saved) {
         showCronLoginWallWarning(saved, { warning: cc.loginWallWarning, openSite: cc.loginWallOpenSite });
         if (isRoleBoundCronJob(saved)) {
@@ -148,6 +155,11 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
       onClose();
       return true;
     } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === CRON_PREAPPROVAL_CHANGED) {
+        setPreapprovalRevision((value) => value + 1);
+        setErrors({ form: t.cronPreapproval.preapprovalChanged });
+        return false;
+      }
       if (error instanceof Error && 'code' in error && error.code === CRON_CLOUD_NOT_CONFIGURED) {
         setErrors({ cloudUnconfigured: true });
         backToEdit();
@@ -296,8 +308,7 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
     const initial: Record<string, string> = {};
     for (const f of tpl.fields) initial[f.key] = '';
     setTemplateValues(initial);
-    // event 模板（群监听）：填参步骤直接渲染事件字段，先把护栏前置项和预算预填好
-    //（预算缺省 0.5 可改，owner 裁定；账号/群等用户选）。
+    setTemplateAnyChat(false);
     if (tpl.event) {
       setDraft((current) => ({
         ...current,
@@ -313,17 +324,13 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
   };
 
   const handleTemplateSubmit = async () => {
-    if (!selectedTemplate) return;
-
-    // Validate required fields
+    if (!selectedTemplate || templateChatMissing) return;
     const missing = selectedTemplate.fields.filter((f) => f.required && !templateValues[f.key]?.trim());
     if (missing.length > 0) {
       setErrors({ form: cc.editorChrome.requiredFieldsError.replace('{fields}', missing.map((f) => templateFields?.[f.key]?.label ?? f.label).join(cc.editorChrome.fieldListSeparator)), templateForm: true });
       return;
     }
 
-    // event 模板（群监听）：账号/群/预算是填参步骤的 live 草稿字段，提交前先过共享
-    // 校验器（reason → 本地化文案），再把它们注入 generate —— 模板字段本身不出现这些键。
     if (selectedTemplate.event) {
       const violation = eventViolationFromDraft(draft);
       if (violation) {
@@ -386,7 +393,7 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
         }
       }
       const input = buildCronJobInput(draft, cc.editorChrome.validation, Boolean(job));
-      await gateOrPersist(input, job ? 'update' : 'create');
+      await gateOrPersist(input, job ? 'update' : 'create', job?.id);
     } catch (error) {
       setErrors(error instanceof Error && 'code' in error && error.code === CRON_CLOUD_NOT_CONFIGURED
         ? { cloudUnconfigured: true }
@@ -430,9 +437,11 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
         <PendingRoutineRestate
           input={pendingSave.input}
           mode={pendingSave.mode}
+          jobId={job?.id}
           confirming={submitting}
           error={errors.form ?? null}
-          onConfirm={() => void confirmPending()}
+          onConfirm={(confirmation) => void confirmPending(confirmation)}
+          preapprovalRevision={preapprovalRevision}
           onBack={backToEdit}
         />
       </Modal>
@@ -471,7 +480,6 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
     );
   }
 
-  // ── Template picker step ───────────────────────────────────────────
   if (!job && step === 'pick') {
     return (
       <Modal
@@ -535,7 +543,6 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
     );
   }
 
-  // ── Template fill step ─────────────────────────────────────────────
   if (!job && step === 'fill' && selectedTemplate) {
     return (
       <Modal
@@ -548,7 +555,7 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
             <Button variant="ghost" onClick={onClose} disabled={submitting}>
               {cc.editorChrome.cancel}
             </Button>
-            <Button onClick={handleTemplateSubmit} loading={submitting}>
+            <Button onClick={handleTemplateSubmit} loading={submitting} disabled={templateChatMissing}>
               {cc.editorChrome.createTask}
             </Button>
           </>
@@ -646,10 +653,15 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
           {selectedTemplate.event ? (
             <>
             <CronEventScheduleFields
+              requireChat
+              onAnyChatChosen={() => setTemplateAnyChat(true)}
               accountId={draft.eventAccountId}
               chatId={draft.eventChatId}
               onAccountChange={(eventAccountId) => setEventField('eventAccountId', eventAccountId)}
-              onChatChange={(eventChatId) => setEventField('eventChatId', eventChatId)}
+              onChatChange={(eventChatId) => {
+                setTemplateAnyChat(false);
+                setEventField('eventChatId', eventChatId);
+              }}
               maxRunBudget={draft.maxRunBudget}
               onBudgetChange={(maxRunBudget) => setEventField('maxRunBudget', maxRunBudget)}
               validationMessage={(() => {

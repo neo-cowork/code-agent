@@ -31,7 +31,7 @@ vi.mock('../../../../src/host/services/surfaceExecution/keptBrowserRegistry', as
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({ getSession: async () => undefined }),
 }));
-const poolMocks = vi.hoisted(() => ({ setInUse: vi.fn(), setKept: vi.fn(), releaseAgent: vi.fn(async () => undefined) }));
+const poolMocks = vi.hoisted(() => ({ setInUse: vi.fn(), setKept: vi.fn(), releaseAgent: vi.fn(async () => undefined), releaseUnusedService: vi.fn(async () => undefined) }));
 vi.mock('../../../../src/host/services/infra/browserPool', async (importActual) => {
   const actual = await importActual<typeof import('../../../../src/host/services/infra/browserPool')>();
   return { ...actual, browserPool: poolMocks as unknown as typeof actual.browserPool };

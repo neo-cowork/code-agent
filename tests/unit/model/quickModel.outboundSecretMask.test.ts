@@ -96,6 +96,18 @@ describe('quickModel × outboundSecretMask', () => {
     }
   });
 
+  it('masks a cut email in the quickTask request body and restores the echo', async () => {
+    mockConfig(true);
+    const fetchMock = mockEchoFetch();
+    const prompt = 'Assistant: Contact alice.chen@corp-mail.c\n\n后续建议：';
+    const result = await quickTask(prompt);
+    const body = fetchMock.mock.calls[0][1].body as string;
+    expect(body).not.toContain('alice.chen');
+    expect(body).toMatch(/Assistant: Contact \{\{SECRET_EMAIL_[0-9a-f]{8}\}\}\\n/);
+    expect(result).toMatchObject({ success: true, content: 'reply:' + prompt });
+    console.info(body);
+  });
+
   it('fail-closed：掩码抛错 → 不发请求，失败结果带可读提示', async () => {
     mockConfig(true);
     const fetchMock = mockEchoFetch();

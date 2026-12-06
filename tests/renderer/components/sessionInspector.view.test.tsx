@@ -5,16 +5,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TraceLedgerEvent, TraceSessionRead } from '../../../src/renderer/services/traceLedgerClient';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../src/shared/parkedApprovalClosure';
+import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '../../../src/shared/cronDeniedApprovalReplay';
 
 const traceApi = vi.hoisted(() => ({
   read: null as TraceSessionRead | null,
   tails: [] as TraceSessionRead[],
   tailCalls: 0,
+  language: 'zh' as 'zh' | 'en',
 }));
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ language: 'zh', t: zh }) };
+  const { en } = await import('../../../src/renderer/i18n/en');
+  return {
+    useI18n: () => (traceApi.language === 'en' ? { language: 'en', t: en } : { language: 'zh', t: zh }),
+  };
 });
 
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
@@ -69,6 +75,7 @@ beforeEach(() => {
   traceApi.read = null;
   traceApi.tails = [];
   traceApi.tailCalls = 0;
+  traceApi.language = 'zh';
 });
 
 describe('层1 终态用词：空闲回收 vs 用户停止', () => {
@@ -315,6 +322,108 @@ describe('A · 层1 工具汇总句（可展开逐条明细）', () => {
     const summary = await screen.findByTestId('inspector-turn-activity');
     expect(summary.textContent).toContain('查阅 1 次');
     expect(screen.queryByTestId('inspector-activity-detail-toggle')).toBeNull();
+  });
+
+  it.each([
+    {
+      language: 'zh',
+      voidedTitle: '未执行 · 请求运行命令',
+      failedTitle: '运行命令未成功',
+      successTitle: '读取了一个文件',
+    },
+    {
+      language: 'en',
+      voidedTitle: 'Not run · Request to run a command',
+      failedTitle: 'Could not run a command',
+      successTitle: 'Completed a step',
+    },
+  ] as const)('distinguishes voided, failed, and successful dispatch titles in $language', async ({
+    language, voidedTitle, failedTitle, successTitle,
+  }) => {
+    traceApi.language = language;
+    traceApi.read = readWith([
+      event('tool_dispatch', {
+        toolName: 'Bash',
+        stage: 'executor',
+        execution: 'unknown',
+        success: false,
+        durationMs: 86_400_000,
+        error: PARKED_APPROVAL_CLOSURE_SENTENCES.expiredAfterRestart24h,
+        fromCache: false,
+      }, 1, 1100),
+      event('tool_dispatch', {
+        toolName: 'Bash',
+        success: false,
+        durationMs: 42,
+        error: 'Command failed with exit code 1',
+        fromCache: false,
+      }, 1, 1200),
+      event('tool_dispatch', {
+        toolName: 'Read',
+        success: true,
+        durationMs: 12,
+        error: null,
+        fromCache: false,
+      }, 1, 1300),
+      outcome('n_a', 'failed', 2000),
+    ]);
+    render(<SessionInspector />);
+    fireEvent.click(await screen.findByTestId('inspector-activity-detail-toggle'));
+    const rows = screen.getAllByTestId('inspector-activity-detail-row');
+    expect(rows).toHaveLength(3);
+    expect(within(rows[0]).getByText(voidedTitle).textContent).toBe(voidedTitle);
+    expect(within(rows[0]).queryByText(failedTitle)).toBeNull();
+    expect(within(rows[1]).getByText(failedTitle).textContent).toBe(failedTitle);
+    expect(within(rows[2]).getByText(successTitle).textContent).toBe(successTitle);
+  });
+
+  it.each([
+    { language: 'zh', notRunTitle: '未执行 · 请求运行命令', summary: '运行命令 1 次（1 次失败） · 未执行 · 3' },
+    { language: 'en', notRunTitle: 'Not run · Request to run a command', summary: '1 command (1 failed) · Not run · 3' },
+  ] as const)('labels denied, policy-filtered, and unattended dispatches as not run in $language', async ({
+    language, notRunTitle, summary,
+  }) => {
+    traceApi.language = language;
+    traceApi.read = readWith([
+      event('tool_dispatch', {
+        toolName: 'Bash', stage: 'executor', execution: 'not_executed', outcome: 'failed',
+        success: false, error: 'Permission denied by user',
+      }, 1, 1100),
+      event('tool_dispatch', {
+        toolName: 'Bash', stage: 'preflight', execution: 'not_executed', outcome: 'rejected',
+        success: false, error: 'The command was blocked by a safety rule',
+      }, 1, 1200),
+      event('tool_dispatch', {
+        toolName: 'Bash', stage: 'executor', execution: 'not_executed', outcome: 'failed',
+        success: false, error: UNATTENDED_APPROVAL_TIMEOUT_CODE,
+      }, 1, 1300),
+      event('tool_dispatch', {
+        toolName: 'Bash', stage: 'executor', execution: 'executed', outcome: 'failed',
+        success: false, error: 'Command failed with exit code 1',
+      }, 1, 1400),
+      outcome('n_a', 'failed', 2000),
+    ]);
+    render(<SessionInspector />);
+    fireEvent.click(await screen.findByTestId('inspector-activity-detail-toggle'));
+    const rows = screen.getAllByTestId('inspector-activity-detail-row');
+    expect(rows).toHaveLength(4);
+    for (const row of rows.slice(0, 3)) {
+      expect(within(row).getByText(notRunTitle).textContent).toBe(notRunTitle);
+    }
+    expect((await screen.findByTestId('inspector-turn-activity')).textContent).toBe(summary);
+  });
+
+  it('exposes the title of a single not-run dispatch', async () => {
+    traceApi.read = readWith([
+      event('tool_dispatch', {
+        toolName: 'Bash', execution: 'not_executed', success: false, error: 'Permission denied by user',
+      }, 1, 1100),
+      outcome('n_a', 'failed', 2000),
+    ]);
+    render(<SessionInspector />);
+    expect((await screen.findByTestId('inspector-turn-activity')).textContent).toBe('未执行 · 1');
+    fireEvent.click(screen.getByTestId('inspector-activity-detail-toggle'));
+    expect(within(screen.getByTestId('inspector-activity-detail-row')).getByText('未执行 · 请求运行命令')).toBeTruthy();
   });
 });
 

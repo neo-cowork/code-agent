@@ -19,6 +19,7 @@ import type { AgentEffectsProps } from '../useAgentEffects';
 import { getAgentEventSessionId, isAgentEventForCurrentSession } from '../agentEventSession';
 // 草稿清理规则只有一份：这里原来复制了一个同名函数，改了流式那份也修不到停止这条路。
 import { removeUncommittedAssistantDraft } from './useConversationStreamEffects';
+import { isTurnNeutralMessage } from './streamEventNormalizers';
 
 const logger = createLogger('useAgent');
 
@@ -74,6 +75,7 @@ export function endsTheTurn(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
   const message = data as { role?: string; toolCalls?: unknown[] };
   if (message.role === 'user') return false;
+  if (isTurnNeutralMessage(data)) return false;
   return !message.toolCalls || message.toolCalls.length === 0;
 }
 

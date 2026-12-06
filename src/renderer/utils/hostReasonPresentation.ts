@@ -1,6 +1,6 @@
-import { isHostReasonPayload, type HostReasonPayload, type HostReasonValue } from '@shared/contract';
+import { HostReasonCode, isHostReasonPayload, type HostReasonPayload, type HostReasonValue } from '@shared/contract';
 import type { Translations } from '../i18n';
-import { humanizeToolStep } from './humanizeToolStep';
+import { humanizeApprovedToolAction, humanizeToolStep } from './humanizeToolStep';
 
 export interface HostReasonCopy {
   summary: string;
@@ -13,12 +13,21 @@ function basename(value: string): string {
   return normalized.slice(normalized.lastIndexOf('/') + 1) || normalized;
 }
 
-function sanitizeMetadataValue(key: string, value: unknown, t: Translations): string | null {
+function sanitizeMetadataValue(key: string, value: unknown, t: Translations, reasonCode: HostReasonCode): string | null {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return null;
   // eslint-disable-next-line no-control-regex -- Host metadata must not inject control characters into UI copy.
   const cleaned = String(value).split('\n')[0].replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!cleaned) return null;
-  if (key === 'toolName') return humanizeToolStep(cleaned, undefined, t);
+  if (key === 'toolName') {
+    if (reasonCode === HostReasonCode.PermissionDeniedByUser || reasonCode === HostReasonCode.PermissionSkippedAfterUserDenial) {
+      const action = humanizeApprovedToolAction(cleaned, undefined, t);
+      const prefix = t.agentError.deniedActionPrefix;
+      return prefix ? `${prefix}${action.charAt(0).toLowerCase()}${action.slice(1)}` : action;
+    }
+    const denied = reasonCode === HostReasonCode.PermissionDeniedUserRule
+      || reasonCode === HostReasonCode.PermissionDeniedSafetyRule;
+    return humanizeToolStep(cleaned, undefined, t, undefined, denied ? 'pending-approval' : 'completed');
+  }
   if (key.toLowerCase().includes('path')) return basename(cleaned);
   return cleaned.length > 80 ? `${cleaned.slice(0, 77)}...` : cleaned;
 }
@@ -26,7 +35,7 @@ function sanitizeMetadataValue(key: string, value: unknown, t: Translations): st
 function interpolate(template: string, payload: HostReasonPayload, t: Translations): string {
   return template.replace(/\{([a-zA-Z]+)\}/g, (placeholder, key: string) => {
     const value = payload.metadata?.[key];
-    return sanitizeMetadataValue(key, value, t) ?? placeholder;
+    return sanitizeMetadataValue(key, value, t, payload.code) ?? placeholder;
   });
 }
 

@@ -27,6 +27,7 @@ function isUnattendedApprovalDenial(value: unknown): value is UnattendedApproval
   if (typeof value.code !== 'string' || !value.code.trim()) return false;
   if (typeof value.requestedAt !== 'number' || !Number.isFinite(value.requestedAt)) return false;
   if (value.approvalId !== undefined && typeof value.approvalId !== 'string') return false;
+  if (value.displayAction !== undefined && typeof value.displayAction !== 'string') return false;
   if (value.argsPreview !== undefined && typeof value.argsPreview !== 'string') return false;
   return true;
 }

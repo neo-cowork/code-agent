@@ -13,6 +13,9 @@ import {
 } from '../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
 import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../../src/shared/contract/surfaceExecution';
 import type { BrowserResumeStateStore } from '../../../../src/host/services/surfaceExecution/BrowserResumeStateStore';
+import { KeptBrowserRegistry } from '../../../../src/host/services/surfaceExecution/keptBrowserRegistry';
+import { BrowserTool } from '../../../../src/host/tools/vision/BrowserTool';
+import * as adapterModule from '../../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter';
 import { BROWSER_TIMEOUTS } from '../../../../src/shared/constants/timeouts';
 
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
@@ -36,7 +39,14 @@ function createFake(key: string) {
     close,
     setLeaseInUse: vi.fn(),
     isRunning: () => running,
+    isProcessAlive: () => running,
+    listTabs: () => (running ? [{ id: 'tab-1' }] : []),
+    getPageContent: vi.fn(async () => ({ url: 'https://portal.example.test/account', title: 'Portal', text: key, links: [] })),
+    beginTrace: vi.fn((input: object) => ({ ...input, id: 'trace', targetKind: 'browser', startedAtMs: Date.now() })),
+    finishTrace: vi.fn((trace: object, outcome: object) => ({ ...trace, ...outcome })),
+    logger: { log: vi.fn(), getLogsAsString: () => '' },
     getActiveTab: () => (running ? { id: 'tab-1' } : null),
+    getLiveActiveTab: async () => service.getActiveTab(),
     getSessionState: () => ({
       sessionId: `session-${key}`,
       profileId: `profile-${key}`,
@@ -186,5 +196,82 @@ describe('managed browser pool admission', () => {
       expect(fakes.get(managedBrowserServiceKey(identity))?.close).not.toHaveBeenCalled();
     }
     expect(pool.hasAgent(managedBrowserServiceKey(chats[4]))).toBe(false);
+  });
+
+
+  it('reuses the parked page at capacity and admits a new conversation after follow-ups finish', async () => {
+    const fakes = new Map<string, ReturnType<typeof createFake>>();
+    const pool = new BrowserPool(4, createFake('__default__').service, (key) => {
+      const fake = createFake(key);
+      fakes.set(key, fake);
+      return fake.service;
+    });
+    vi.spyOn(browserPool, 'acquire').mockImplementation((key) => pool.acquire(key));
+    vi.spyOn(browserPool, 'setKept').mockImplementation((key, kept) => pool.setKept(key, kept));
+    vi.spyOn(browserPool, 'setInUse').mockImplementation((key, inUse) => pool.setInUse(key, inUse));
+    vi.spyOn(browserPool, 'releaseUnusedService').mockImplementation((service) => pool.releaseUnusedService(service));
+    const registry = new RunRegistry();
+    const runtime = new SurfaceExecutionRuntime({ runRegistry: registry });
+    const kept = new KeptBrowserRegistry(pool);
+    const adapter = new ManagedBrowserProviderAdapter(runtime, undefined, (key) => pool.releaseAgent(key), createResumeStore(), undefined, kept);
+    vi.spyOn(adapterModule, 'getManagedBrowserProviderAdapter').mockReturnValue(adapter);
+
+    const start = (name: string, turn: number): SurfaceRuntimeIdentityV1 => {
+      const identity = { conversationId: name, runId: `${name}-${turn}`, agentId: 'primary' };
+      registry.startAuxiliary({ runId: identity.runId, sessionId: name, workspace: process.cwd() });
+      return identity;
+    };
+    const read = (identity: SurfaceRuntimeIdentityV1, action = 'get_content') => BrowserTool.execute({ action }, {
+      sessionId: identity.conversationId, runId: identity.runId, agentId: identity.agentId,
+      currentToolCallId: `call-${identity.runId}`, workingDirectory: process.cwd(), requestPermission: async () => true,
+    });
+    const park = async (name: string) => {
+      const first = start(name, 1);
+      expect((await read(first)).success).toBe(true);
+      const binding = adapter.getBinding(first)!;
+      kept.register({
+        conversationId: name, serviceKey: binding.serviceKey, browserService: binding.browserService,
+        url: 'https://portal.example.test/account', title: 'Portal', parkedForUser: true,
+      });
+      await runtime.endRun(first);
+      return binding.serviceKey;
+    };
+
+    const aliceKey = await park('alice');
+    const occupied = ['bob', 'carol', 'dave'].map((name) => start(name, 1));
+    for (const identity of occupied) expect((await read(identity)).success).toBe(true);
+    const resumed = start('alice', 2);
+    const result = await read(resumed);
+    expect(result.output).toContain(aliceKey);
+    expect(adapter.getBinding(resumed)?.serviceKey).toBe(aliceKey);
+    expect(pool.hasAgent(managedBrowserServiceKey(resumed))).toBe(false);
+    for (const identity of occupied) {
+      expect(fakes.get(managedBrowserServiceKey(identity))?.close).not.toHaveBeenCalled();
+    }
+    await runtime.endRun(resumed);
+    for (const identity of occupied) {
+      const binding = adapter.getBinding(identity)!;
+      kept.register({
+        conversationId: identity.conversationId, serviceKey: binding.serviceKey, browserService: binding.browserService,
+        url: 'https://portal.example.test/account', title: 'Portal', parkedForUser: true,
+      });
+      await runtime.endRun(identity);
+      const followUp = start(identity.conversationId, 2);
+      expect((await read(followUp)).output).toContain(binding.serviceKey);
+      await runtime.endRun(followUp);
+    }
+    expect(pool.listAgents()).toEqual([]);
+
+    const erin = start('erin', 1);
+    expect((await read(erin)).success).toBe(true);
+    for (const name of ['abandoned-1', 'abandoned-2', 'abandoned-3']) {
+      expect((await read(start(name, 1), 'execute_goal')).success).toBe(false);
+    }
+    expect(pool.listAgents()).toEqual([managedBrowserServiceKey(erin)]);
+    const frank = start('frank', 1);
+    expect((await read(frank)).output).toContain(managedBrowserServiceKey(frank));
+    expect(fakes.get(managedBrowserServiceKey(erin))?.close).not.toHaveBeenCalled();
+    await runtime.endRun(frank);
+    await runtime.endRun(erin);
   });
 });

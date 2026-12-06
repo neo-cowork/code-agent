@@ -32,6 +32,7 @@ interface AgentRunControllerDeps {
    * 直连轮不能开：客户端已经从自己的响应流拿到了，再广播就是重复投递。
    */
   mirrorToBroadcast?: boolean;
+  originClientInstanceId?: string;
   eventFilter?: AgentEventFilter;
 }
 
@@ -102,7 +103,7 @@ export class AgentRunController {
     return this.terminalErrorData;
   }
 
-  backgroundSettlementInput(input: BackgroundRunSettlementInput): BackgroundRunSettlementInput {
+  backgroundSettlementInput<T extends BackgroundRunSettlementInput>(input: T): T | BackgroundRunSettlementInput {
     if (input.status !== 'interrupted' && this.goalAbortCode === HostReasonCode.GoalAbortTurnLimit) {
       return { status: 'error', errorCode: RUN_ERROR_CODE_MAX_ITERATIONS };
     }
@@ -151,31 +152,26 @@ export class AgentRunController {
         request: data,
       });
     }
-    if (broadcastsEverything) {
-      // 必须包成 agent:event 信封再广播，不能把原始事件名当 channel 直接发。
-      //
-      // 直连轮走的是 /api/agent/run 的响应流：httpTransport 的 processStream 把流上每条
-      // `event: <type>` 一律转发进 `agent:event` 监听器（{type,data,sessionId,seq}）。
-      // 而全局 /api/events 是**按 channel 名严格分发**的（httpTransport dispatchSSEPayload
-      // → listeners.get(payload.channel)），renderer 只注册了 agent:event / agent:event:batch，
-      // 没有任何地方注册 turn_start / message_delta 这些原始名。
-      // 所以 broadcastSSE('turn_start', …) 这种发法，事件在分发入口就被静默丢弃。
-      //
-      // 后果（2026-08-01 C3 真机 + wire 实测）：刷新页面后宿主自己起的那一轮（队列抽干）
-      // 全程在写库，wire 上 116 条 stream_tool_call_delta 都发了，新页面一条也收不到——
-      // 屏幕永远空闲、排队卡一直邀请你「立即发送」，一点就跟正在跑的那轮撞车。
-      //
-      // 只包镜像这一路：直连轮继续用原格式写 res，两边在 renderer 侧得到同一个信封。
-      const payload = isRecord(data) ? data : undefined;
-      const sessionId = typeof payload?.sessionId === 'string'
-        ? payload.sessionId
-        : this.deps.sessionId;
-      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelopeWebAgentEvent(sessionId, {
-        type: event as AgentEvent['type'],
-        data: data as AgentEvent['data'],
-        // 这几个调用方（task_start / tool_warning / tool_call_local）不过 batcher，
-        // data 里没有 sessionId；缺了它 renderer 会把事件误算到当前会话头上。
-      } as AgentEvent, typeof payload?.seq === 'number' ? payload.seq : undefined));
+    // 必须包成 agent:event 信封再广播，不能把原始事件名当 channel 直接发。
+    // 直连轮也把事件镜像到其他 `/api/events` 连接（排除发起窗口的 clientInstanceId），
+    // 这样先打开的窗口不用刷新就能实时看到本轮对话和审批卡，同时发起窗口不会收到重复帧；
+    // 无 clientInstanceId（外部 /api/run 调用方）或 broadcastsEverything 时推给全部连接。
+    const payload = isRecord(data) ? data : undefined;
+    const sessionId = typeof payload?.sessionId === 'string'
+      ? payload.sessionId
+      : this.deps.sessionId;
+    const envelope = envelopeWebAgentEvent(sessionId, {
+      type: event as AgentEvent['type'],
+      data: data as AgentEvent['data'],
+      // 这几个调用方（task_start / tool_warning / tool_call_local）不过 batcher，
+      // data 里没有 sessionId；缺了它 renderer 会把事件误算到当前会话头上。
+    } as AgentEvent, typeof payload?.seq === 'number' ? payload.seq : undefined);
+    if (!broadcastsEverything && this.deps.originClientInstanceId) {
+      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope, {
+        excludeClientInstanceId: this.deps.originClientInstanceId,
+      });
+    } else {
+      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope);
     }
     if (!this.canWriteSSE()) return;
     try {

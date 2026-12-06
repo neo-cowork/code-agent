@@ -5,6 +5,7 @@ import type { ToolCall } from '../../../src/shared/contract';
 import type { AgentTreeNode } from '../../../src/shared/contract/agentTree';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import { deriveDelegationPresentation } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
+import { getSystemPromptHint, withAutomationPromptTimeoutHint } from '../../../src/shared/i18n/sessionTaskSlot';
 import { en } from '../../../src/renderer/i18n/en';
 import { languages } from '../../../src/renderer/i18n';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -106,6 +107,21 @@ describe('helper reported not done', () => {
       // the helper wrote its reason in Chinese; none of it may reach the English UI
       if (language === 'en') expect(collapsed).not.toMatch(/[一-鿿]/);
     }
+  });
+
+  it.each([false, true])('keeps and localizes the host dismiss hint ahead of host verdict copy (outcome: %s)', (hasOutcome) => {
+    const verdictCopy = 'The background task could not finish: a tool it used kept failing, so it stopped.';
+    const task = helperTask({
+      failure: {
+        message: withAutomationPromptTimeoutHint('宿主失败原因', 'zh', true),
+        verdict: 'repair_exhausted',
+        ...(hasOutcome ? { outcome: { status: 'failed' as const } } : {}),
+      },
+    });
+    const card = deriveDelegationPresentation(delegateCall, [task], [], en);
+    expect(card?.failure).toContain(getSystemPromptHint('en'));
+    expect(card?.failure).toContain(verdictCopy);
+    expect(card?.failure).not.toMatch(/[一-鿿]/);
   });
 
   it('with a host verdict the helper-owned shell row is still not done: the helper did report failed', () => {

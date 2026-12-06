@@ -133,7 +133,14 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v169: mail draft/send also declare a read of args.attachments. Name, description and input schema are unchanged; the read is omitted when the list is empty.
 // sys-v170: mail / mail_send descriptions cover a mailbox connected directly over IMAP/SMTP; mail gains uid_validity / since_uid, mail_send gains from.
 // sys-v171: expose propose_skill and its confirmation guidance for skill draft requests.
-export const PROMPT_VERSION = 'sys-v171' as const;
+// sys-v172: integrate automatic memory indexing with main's sys-v171 prompt surface.
+// sys-v173: request_directory explains that a conversation without a project folder cannot show a folder approval card.
+// sys-v174: integrate main's sys-v173 request_directory guidance with one-turn Word minutes delivery (request-language guidance, destination-position exports, filename-plus-summary reply).
+// sys-v175: Computer Use execute_goal completion requires a verified app outcome and an append task carries the exact quoted text; integrated with main's sys-v174 prompt surface.
+// sys-v176: background helpers may ask the user and accept an optional display name.
+// sys-v178: honor user background refusal on foreground turns and denied-tool retries without auto-handoff or capability-boundary excuses.
+// sys-v179: same ticket, prereview r1: narrow stay-in-foreground detection to imperative non-negated clauses and scope refusal guidance to handoff-eligible foreground denials.
+export const PROMPT_VERSION = 'sys-v179' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
@@ -460,3 +467,6 @@ export const BACKGROUND_TASK_MAX_LEFTOVER_PATHS = 8;
 
 /** 成员完成账本里 filesChanged 的条数上限（防止大目录改动撑爆账本行）。 */
 export const SUBAGENT_FILES_CHANGED_MAX = 200;
+
+/** Internal placeholder used before a spawned helper has a display name. */
+export const UNNAMED_DYNAMIC_AGENT = 'Dynamic Agent';

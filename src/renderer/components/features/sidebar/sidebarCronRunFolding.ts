@@ -1,3 +1,4 @@
+import { MAILBOX_FORWARD } from '@shared/constants';
 import type { CronTaskRunAggregate } from '../../../hooks/useCronRunGroups';
 
 interface SidebarCronRunSession {
@@ -5,6 +6,7 @@ interface SidebarCronRunSession {
   origin?: {
     kind?: string;
     id?: string;
+    metadata?: Record<string, unknown>;
   };
 }
 
@@ -25,6 +27,8 @@ interface SidebarCronRunFoldingDecision {
 
 export function getSidebarCronTaskId(session: SidebarCronRunSession): string | undefined {
   if (session.origin?.kind !== 'cron' && session.origin?.kind !== 'heartbeat') return undefined;
+  // A forwarded mail is its own task with its own title, not one more run of the mail automation.
+  if (session.origin.metadata?.[MAILBOX_FORWARD.JOB_METADATA_KEY] === true) return undefined;
   const taskId = session.origin.id?.trim();
   return taskId || undefined;
 }

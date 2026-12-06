@@ -178,7 +178,7 @@ describe('第二个窗口的子代理行：等审批不被报「暂无进展」'
     controller.emitAgentEvent({ type: 'permission_request', data: childWriteApproval } as never);
     controller.flush();
     const frames = secondWindowFrames(secondWindow.frames);
-    expect(frames.map((frame) => frame.channel)).toEqual(['agent:permission-sync']);
+    expect(frames.map((frame) => frame.channel)).toEqual(['agent:permission-sync', 'agent:event']);
     for (const frame of frames) deliverToSecondWindow(frame);
 
     expect(result.current.hold).toBe('approval');

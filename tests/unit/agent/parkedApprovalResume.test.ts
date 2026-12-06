@@ -1,4 +1,4 @@
-import { userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
+import { userDenialGuidance } from '../../../src/host/tools/toolPermissionClassification';
 // ============================================================================
 // 重启后停车审批「批准即从台账执行一次」（N-PARKED-APPROVAL-SURVIVE-RESTART-RESUME ③）
 // ----------------------------------------------------------------------------
@@ -192,7 +192,7 @@ describe('parked approval resume from message ledger', () => {
     expect(persistedMessages[0].toolResults?.[0]).toMatchObject({
       toolCallId,
       success: false,
-      error: `Permission denied by user. ${userDeniedGoalStickyError('Bash').modelText}`,
+      error: `Permission denied by user. ${userDenialGuidance}`,
     });
   });
 

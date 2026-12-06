@@ -34,6 +34,8 @@ import {
 } from '../permissions/cuaSensitiveStep';
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
+import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
+import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
@@ -129,6 +131,7 @@ import {
   type PermissionRequestBuilderContext,
 } from './permissionRequestBuilder';
 import { evaluateGuardFabricGate } from './guardFabricGate';
+import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
 import { getPolicyEngine, isUserDenyRule } from '../permissions/policyEngine';
 import { resolveUserRuleOutcomeForTool, handbackDoneModelText } from '../permissions/userRuleOutcome';
 import { builtInRulesDeny, denyByExecPolicy, nlPreapprovalExecPolicy } from './nlPreapproveBuiltInDeny';
@@ -150,6 +153,8 @@ import {
   assessDirectiveMemoryWrite,
   createDirectiveMemoryWriteGrant,
 } from '../memory/directiveMemoryPathAuthority';
+import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
+import { recordGrantedMemoryWritePointer } from '../memory/grantedMemoryIndexPointer';
 import { resolveToolWriteTargets } from './writeTargets';
 import { isProtectedWritePath } from '../sandbox/sensitivePaths';
 import { parseShellCommand } from '../security/commandParse';
@@ -314,6 +319,8 @@ export interface ToolExecutorConfig {
   runContext?: RunContext;
   /** Preserve child-agent Stop ancestry when this executor owns an auxiliary surface run. */
   spawnParentRunId?: string;
+  questionAgentId?: string;
+  questionTask?: ToolContext['questionTask'];
   /** Optional final dispatch hop. Returning null falls back to the protocol resolver. */
   dispatchTool?: ToolExecutionDelegate;
   /** A single host-resolved MCP App tool, scoped to this executor. */
@@ -476,6 +483,8 @@ export class ToolExecutor {
   private workingDirectory: string;
   private readonly runContext?: RunContext;
   private readonly spawnParentRunId?: string;
+  private readonly questionAgentId?: string;
+  private readonly questionTask?: ToolContext['questionTask'];
   private readonly restrictWritesToWorkspace: boolean;
   private readonly dispatchTool?: ToolExecutionDelegate;
   private executionTopology: ExecutionTopology;
@@ -499,6 +508,8 @@ export class ToolExecutor {
     this.forcePermissionHandler = config.forcePermissionHandler === true;
     this.runContext = config.runContext;
     this.spawnParentRunId = config.spawnParentRunId;
+    this.questionAgentId = config.questionAgentId;
+    this.questionTask = config.questionTask;
     this.dispatchTool = config.dispatchTool;
     this.executionTopology = config.executionTopology ?? 'main';
     this.ledgerOrigin = config.ledgerOrigin ?? 'desktop';
@@ -546,6 +557,8 @@ export class ToolExecutor {
       ledgerOrigin: this.ledgerOrigin,
       spawnMaxDepth: this.spawnMaxDepth,
       spawnParentRunId: this.spawnParentRunId,
+      questionAgentId: this.questionAgentId,
+      ...(this.questionTask ? { questionTask: this.questionTask } : {}),
       // 写边界同样必须继承：子代理走 forRun 派生，漏传就等于子调用绕过边界
       // （#1686 ai-review 第三轮）。与上面的收缩档同理——边界只在主 executor 上生效不算边界。
       restrictWritesToWorkspace: this.restrictWritesToWorkspace,
@@ -891,8 +904,15 @@ export class ToolExecutor {
         metadata: { code: 'ARG_VALIDATION_FAILED' },
       };
     }
-    if (executionToolName === 'terminal_write' && params.input === '') {
-      return { success: false, error: 'input is required', metadata: { code: 'INVALID_ARGS' } };
+    if (executionToolName === 'terminal_write') {
+      if (params.input === '') {
+        return { success: false, error: 'input is required', metadata: { code: 'INVALID_ARGS' } };
+      }
+      const { checkTerminalWriteTarget } = await import('./modules/terminal/terminal');
+      const terminalTarget = checkTerminalWriteTarget(params, effectiveSessionId);
+      if (!terminalTarget.ok) {
+        return { success: false, error: terminalTarget.error, metadata: { code: terminalTarget.code } };
+      }
     }
     // 未声明字段不硬拒：剥离后放行 + 上报（生产档），开发档额外 fail-loud。
     if (schemaIssues.length > 0) {
@@ -1085,6 +1105,8 @@ export class ToolExecutor {
       env: process.env,
     });
     let directiveMemoryWriteGrant: import('../../shared/contract').DirectiveMemoryWriteGrant | undefined;
+    // 机器合成的 headless 放行不是用户确认：不得借它跳过 W3 项目外审批。
+    let directiveGrantIsUserConfirmed = false;
     if (directiveMemoryAssessment.requiresConfirmation) {
       if (!hasInteractiveUi()) {
         // headless/非交互：确认窗不存在，绝不挂 DIRECTIVE_CONFIRM（120s）。
@@ -1149,8 +1171,13 @@ export class ToolExecutor {
           directiveMemoryAssessment,
           confirmation,
         );
+        directiveGrantIsUserConfirmed = true;
       }
     }
+    const directiveMemoryAuthorization: DirectiveMemoryClassifierAuthorization | undefined = directiveMemoryWriteGrant
+      ? { grant: directiveMemoryWriteGrant, assessment: directiveMemoryAssessment }
+      : undefined;
+    const classifierDirectiveAuthorization = directiveGrantIsUserConfirmed ? directiveMemoryAuthorization : undefined;
 
     const writeTargets = toolDef.permissionLevel !== 'read'
       ? resolveToolWriteTargets({
@@ -1357,6 +1384,8 @@ export class ToolExecutor {
       runId: effectiveRunId, turnId: options.turnId,
       spawnParentRunId: this.spawnParentRunId,
       sourceMessageId: options.sourceMessageId,
+      questionAgentId: this.questionAgentId,
+      ...(this.questionTask ? { questionTask: this.questionTask } : {}),
       sessionId: effectiveSessionId,
       workspace: this.writeWorkspaceRoot ?? this.runtimeWorkspace,
       workspaceScope: this.runContext?.workspaceScope,
@@ -1402,11 +1431,13 @@ export class ToolExecutor {
             toolName: request.tool, sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId,
             runId: effectiveRunId, turnOrigin: options.turnOrigin,
             standingGrantTarget: null, computerApp: null, blocked: false,
+            connectorPresetParams: !pluginOrigin && request.tool === executionToolName ? params : undefined,
           });
           if (hit) {
             const ask = { approved: true, approvalSource: 'session-allowlist' as const, denialSource: undefined };
             context.permissionAskResults?.set(rawRequest, ask);
-            if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0);
+            if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0,
+              hit.traceRule === 'connector-allow' ? hit : undefined);
             return true;
           }
         }
@@ -1828,7 +1859,7 @@ export class ToolExecutor {
           recordDecision(executionToolName, params, 'policy-deny', 'user-permission-rule', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
           return {
             success: false,
-            error: `Blocked by user permission rule: ${reason}. Do not retry or work around it; the user can adjust the rule in Settings.`,
+            error: `Blocked by user permission rule. Do not retry or work around it; the user can adjust the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}`,
           };
         }
       }
@@ -1842,13 +1873,14 @@ export class ToolExecutor {
     const nlPreapproved = nlRule.kind === 'preapproved' && !nlForcesAsk && ![boundaryViolation, guardFabricForcesApproval, protectedWriteForcesConfirmation, peerOriginForcesConfirmation, launderRetryForcesAsk, commandAnalysisFailedReason, shellDesktopAutomation, consequenceForcesClassification, argumentForcesClassification, cuaAppGrantForcesClassification, this.forcePermissionHandler, unresolvedWriteTargetForcesAsk].some(Boolean) && !(await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }));
     if (nlRule.kind === 'denied') {
       recordDecision(executionToolName, params, 'policy-deny', 'user-permission-rule', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
-      return { success: false, error: `Blocked by your permission rule (${nlRule.rule}). Denied by your own settings; do not retry or achieve the same effect another way.` };
+      return { success: false, error: `Blocked by your permission rule. Denied by your own settings; do not retry or achieve the same effect another way. The user can adjust the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}` };
     }
 
     // Check permission if required
     const scheduledWrite = await classifyFileWrite(policyToolName, params, {
       sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: this.executionCwd,
       workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel,
+      directiveMemoryWrite: classifierDirectiveAuthorization,
     }, permStartTime);
     const scheduleWriteGrantRequired = Boolean(scheduledWrite?.scheduleWriteTargets);
     // Skill 系统：预授权工具跳过普通权限检查（但不能跳过边界违规或 consequence hard deny）
@@ -2006,11 +2038,12 @@ export class ToolExecutor {
     // 文件」的占位符/Markdown 残留补轮——批准即拍板，不重写、不重弹同一张审批卡。
     let userApproved = false;
     let userEditedKeys: string[] = [];
-    if ((toolDef.requiresPermission || scheduleWriteGrantRequired || readArgumentForcesClassification || cuaAppGrantForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || (guardFabricForcesApproval && guardFabricAskRuleOnly) || nlForcesAsk) && (scheduleWriteGrantRequired || commandAnalysisFailedReason || this.forcePermissionHandler || writeWithoutWorkspaceAuthority || guardFabricForcesApproval || protectedWriteForcesConfirmation || policyForcesConfirmation || unresolvedWriteTargetForcesAsk || boundaryViolation || readOnlyForcesConfirmation || shellDesktopAutomation || consequenceForcesClassification || argumentForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || nlForcesAsk || (!isPreApproved && !isSafeCommand)) && !roleOwnMemoryUnattendedAllow) {
+    if ((toolDef.requiresPermission || scheduleWriteGrantRequired || readArgumentForcesClassification || cuaAppGrantForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || (guardFabricForcesApproval && (guardFabricAskRuleOnly || guardFabricGate.protectedConnectorRead)) || nlForcesAsk) && (scheduleWriteGrantRequired || commandAnalysisFailedReason || this.forcePermissionHandler || writeWithoutWorkspaceAuthority || guardFabricForcesApproval || protectedWriteForcesConfirmation || policyForcesConfirmation || unresolvedWriteTargetForcesAsk || boundaryViolation || readOnlyForcesConfirmation || shellDesktopAutomation || consequenceForcesClassification || argumentForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || nlForcesAsk || (!isPreApproved && !isSafeCommand)) && !roleOwnMemoryUnattendedAllow) {
       // P1: Auto-approve classifier — 规则+LLM 自动判断安全性
       let needsUserApproval = true;
       // 信任边界 ask（W3 写边界）→ forceConfirm：终审层便利放行必须让路（同 directory_access）。
       let boundaryAskForcesConfirmation = false;
+      let localConnectorCreateAsk = false;
       const exactCommandTarget = commandGrantTarget(executionToolName, params);
       const browserSessionGrant = await resolveBrowserSessionGrant(executionToolName, params, context);
       const standingGrantTarget = isExternalSideEffectTool(executionToolName)
@@ -2091,6 +2124,7 @@ export class ToolExecutor {
             sessionPermissionMode,
             peerOriginForcesConfirmation,
             launderRetryForcesAsk,
+            directiveMemoryWrite: classifierDirectiveAuthorization,
             browserSubmitProbe: async () => {
               const {
                 getManagedBrowserProviderAdapter,
@@ -2098,10 +2132,10 @@ export class ToolExecutor {
               } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
               const surfaceIdentity = surfaceIdentityFromToolContext(context);
               if (surfaceIdentity) {
-                return getManagedBrowserProviderAdapter().getBrowserService(surfaceIdentity);
+                return getManagedBrowserProviderAdapter().probeBrowserService(surfaceIdentity);
               }
-              const { getBrowserService } = await import('../services/infra/browserPool');
-              return getBrowserService(context.agentId);
+              const { browserPool } = await import('../services/infra/browserPool');
+              return browserPool.peek(context.agentId);
             },
           }), readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
@@ -2206,7 +2240,12 @@ export class ToolExecutor {
                 deterministicAskReason = classification.reason;
               }
             }
-            if (classification.trustBoundary) boundaryAskForcesConfirmation = true;
+            if (classification.trustBoundary) {
+              boundaryAskForcesConfirmation = true;
+              // Only an exact saved preset can satisfy the ordinary local-create ask.
+              localConnectorCreateAsk = !pluginOrigin && isLocalConnectorCreate(executionToolName)
+                && classification.traceStep?.rule === CONNECTOR_EXTERNAL_WRITE_RULE;
+            }
             if (classification.traceStep) {
               traceBuilder.addStep(
                 classification.traceStep.layer,
@@ -2295,12 +2334,14 @@ export class ToolExecutor {
         standingGrantTarget, commandGrantTarget: commandGrantKey(executionToolName, exactCommandTarget, effectiveSessionId, params),
         browserSessionTarget: browserSessionGrant?.target,
         computerApp,
-        blocked: preAskBlocked,
+        blocked: blockedExceptBoundary || (boundaryAskForcesConfirmation && !localConnectorCreateAsk),
+        connectorPresetParams: pluginOrigin ? undefined : params, connectorPresetOnly: localConnectorCreateAsk,
       }) : null);
       if (preAsk) {
         if (browserSessionGrant?.target && preAsk.ledgerReason === 'tool_grant:session') browserApprovedAction = `browser_action.${params.action}`;
         if (executionToolName === 'terminal_write' && preAsk.ledgerReason === 'tool_grant:24h') context.approvedToolCall = { toolName: executionToolName, args: { ...params } };
         needsUserApproval = false;
+        if (preAsk.traceRule === 'connector-allow') context.approvedToolCall = { toolName: executionToolName, args: params };
         const grantTrace = createTraceBuilder(executionToolName);
         grantTrace.addStep('permission_classifier', preAsk.traceRule, 'allow', preAsk.traceDetail);
         recordDecision(executionToolName, params, 'auto-approve', preAsk.ledgerReason, permStartTime, grantTrace.build('allow'), effectiveSessionId, this.ledgerOrigin);
@@ -2642,7 +2683,7 @@ export class ToolExecutor {
           outcome,
           kind: cuaSensitiveStep.kind,
         });
-        return { success: true, result: resolution.result, metadata: resolution.metadata };
+        return { success: true, output: resolution.result, metadata: resolution.metadata };
       }
       if (approved) {
         const approvalSource = ask.approvalSource ?? 'unspecified';
@@ -2752,7 +2793,9 @@ export class ToolExecutor {
           success: false,
           error: denialError,
           metadata: {
+            executionStarted: false,
             failureCode: AgentFailureCode.PermissionDenied,
+            denialSource,
             hostReason,
           },
         };
@@ -2854,7 +2897,7 @@ export class ToolExecutor {
         };
       }, this.executionCwd);
       // Terminal input may bypass its inner ask only with user approval or a matching 24h grant.
-      if (executionToolName !== 'terminal_write') {
+      if (executionToolName !== 'terminal_write' && (isPreApproved || !isNativeReadOnlyConnectorTool(executionToolName))) {
         context.approvedToolCall = {
           toolName: executionToolName,
           args: params,
@@ -2979,6 +3022,14 @@ export class ToolExecutor {
       if (parkedReuseNotice && result.success && executionToolName === 'mail_draft') await publishParkedReuseNotice({ sessionId: effectiveSessionId, runId: effectiveRunId, toolCallId: options.currentToolCallId });
       executionLedger.complete(result.success ? 'success' : 'error', result.error);
       await durableCheckpoint.complete(result.success);
+      if (result.success) {
+        await recordGrantedMemoryWritePointer({
+          toolName: executionToolName,
+          params,
+          workingDirectory: this.executionCwd,
+          authorization: directiveMemoryAuthorization,
+        });
+      }
       return { ...appendUserEditedArgsNote(result, params, userEditedKeys), metadata: { ...result.metadata, executionStarted, ...(userApproved ? { userApproved: true } : {}) } };
     } catch (error) {
       if (error instanceof EnvBlockedError) {

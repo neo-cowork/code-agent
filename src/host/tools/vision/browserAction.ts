@@ -5,9 +5,10 @@
 // 支持智谱 GLM-4.6V-Flash 视觉分析
 // ============================================================================
 
-import type { Tool, ToolContext, ToolExecutionResult } from '../types';
+import type { Tool, ToolExecutionResult } from '../types';
 import type { BrowserService, BrowserTargetRef } from '../../services/infra/browserService.js';
 import { BrowserPoolBusyError, getBrowserService } from '../../services/infra/browserPool.js';
+import { withBrowserActionPrefetch } from './browserActionPrefetch';
 import { createLogger } from '../../services/infra/logger';
 import { analyzeImageWithVision } from '../../services/desktop/visionAnalysisService';
 import {
@@ -322,10 +323,7 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
     required: ['action'],
   }); },
 
-  async execute(
-    params: Record<string, unknown>,
-    context: ToolContext
-  ): Promise<ToolExecutionResult> {
+  execute: withBrowserActionPrefetch(async (params, context, prefetch) => {
     const action = params.action as BrowserActionType;
     const url = params.url as string | undefined;
     const selector = params.selector as string | undefined;
@@ -385,14 +383,15 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
     // adapter may share one physical window among legal owners in the same
     // conversation so user navigation and the agent can continue one page.
     // Legacy callers without a complete owner identity keep the historical path.
+    // The Jev driver bypasses Surface binding and keeps its existing ownership path.
     let browserService: BrowserService;
     try {
-      browserService = useManagedSurface && surfaceIdentity
-        ? managedAdapter.getBrowserService(surfaceIdentity)
-        : getBrowserService(context.agentId);
+      browserService = prefetch(useManagedSurface && surfaceIdentity
+        ? managedAdapter.getBrowserService(surfaceIdentity, { forBinding: action !== 'execute_goal' })
+        : getBrowserService(context.agentId));
     } catch (error) {
       if (error instanceof BrowserPoolBusyError) {
-        return { success: false, error: error.message };
+        return error.toToolResult();
       }
       throw error;
     }
@@ -459,10 +458,6 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
     });
 
     try {
-      // N-FIX-FIX-BROWSER-SECRETREF-HARDEN: the adapter binds a run to the window its
-      // Surface session owns — for a takeover-park claim that window's pool key differs
-      // from this identity's own key, so executeProvider below must run on (and retarget
-      // browserService to) the service the adapter hands over, not the own-key one.
       const executeManagedProviderAction = async (): Promise<ToolExecutionResult> => {
         const loginWallStop = await enforceBrowserLoginWallStop({ browserService, tabId, context });
         if (loginWallStop) return loginWallStop;
@@ -523,12 +518,12 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
           return { success: true, output: `Open tabs:\n${tabList}` };
         }
 
-        case 'switch_tab':
-          if (!tabId) {
-            return { success: false, error: 'tabId required for switch_tab' };
-          }
-          await browserService.switchTab(tabId);
-          return { success: true, output: `Switched to tab: ${tabId}` };
+        case 'switch_tab': {
+          const targetTabId = tabId ?? (typeof params.tabIndex === 'number' ? browserService.listTabs()[params.tabIndex]?.id : undefined);
+          if (!targetTabId) return { success: false, error: 'A valid tab is required to switch tabs' };
+          await browserService.switchTab(targetTabId);
+          return { success: true, output: `Switched to tab: ${targetTabId}` };
+        }
 
         // Navigation
         case 'navigate': {
@@ -968,5 +963,5 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
         error: `${errorMessage}\n\n--- Recent Logs ---\n${recentLogs}`,
       }, completedTrace, context), workbenchNotes);
     }
-  },
+  }),
 };

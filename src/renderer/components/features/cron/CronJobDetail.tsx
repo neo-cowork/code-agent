@@ -39,9 +39,8 @@ import { CronWriteScopePanel } from './CronWriteScopePanel';
 import { CronJobWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { formatDetailDuration } from './formatDetailDuration';
 import { requestConfirm } from '../../../services/confirmPrompt';
-import { IPC_DOMAINS } from '@shared/ipc';
-import { DomainInvokeError, ipcService } from '../../../services/ipcService';
-import { Button } from '../../primitives/Button';
+import { getMailDeniedRecovery } from '../../../utils/connectorDeniedRecovery';
+import { ConnectorSystemSettingsButton } from '../../composites/ConnectorSystemSettingsButton';
 
 interface CronJobDetailProps {
   job: CronJobDefinition | null;
@@ -277,7 +276,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             <SummaryItem label={cc.cardAction} value={formatActionSummary(job, language)} testId="cron-detail-action" />
             <CronResultChannelSummary value={job.resultChannel} />
           </div>
-          {mailAccessLost && <MailAccessRecovery key={job.id} />}
+          {mailAccessLost && <MailAccessRecovery key={job.id} issue={job.mailSourceIssue} />}
           <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-zinc-800/70 pt-2">
             <span className="text-xs text-zinc-500">{cc.cardExecutionLocation}</span>
             <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
@@ -388,35 +387,15 @@ const InfoCard: React.FC<{ label: string; value: string; testId?: string }> = ({
   </div>
 );
 
-function MailAccessRecovery() {
+function MailAccessRecovery({ issue }: { issue: CronJobDefinition['mailSourceIssue'] }) {
   const { t } = useI18n();
-  const [error, setError] = useState<string | null>(null);
-  const action = 'openAutomationSettings';
-
-  const openSettings = async () => {
-    setError(null);
-    try {
-      const { opened } = await ipcService.invokeDomain<{ opened: boolean }>(
-        IPC_DOMAINS.CONNECTOR, action,
-      );
-      if (!opened) setError(t.cronMailAccess.settingsUnavailable);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setError(error instanceof DomainInvokeError && message === `${IPC_DOMAINS.CONNECTOR}:${action} failed`
-        ? t.cronMailAccess.settingsUnavailable
-        : message);
-    }
-  };
+  const recovery = getMailDeniedRecovery(issue, t);
+  if (!recovery) return null;
 
   return (
     <div className="mt-2 space-y-1.5">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <p className="text-xs text-badge-warning">{t.cronMailAccess.recoveryHint}</p>
-        <Button type="button" size="sm" variant="secondary" onClick={() => void openSettings()}>
-          {t.cronCenter.eventMailGoSettings}
-        </Button>
-      </div>
-      {error && <p role="alert" className="text-xs text-badge-danger">{error}</p>}
+      <p className="text-xs text-badge-warning">{t.cronMailAccess.recoveryHint} {recovery.guidance}</p>
+      <ConnectorSystemSettingsButton recovery={recovery} />
     </div>
   );
 }

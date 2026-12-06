@@ -2,7 +2,7 @@
 // 「用户写的提示词正文」声明为发起话。拼进同一条消息的上轮快照（模型写的）与事件
 // 载荷（外部来的）不在声明里；从 HEARTBEAT.md 自动装载的任务（工作区文件，agent 可写）
 // 不声明——preapprove 回落询问。
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentAction, CronJobDefinition } from '../../../src/shared/contract/cron';
 import type { AgentRunOptions } from '../../../src/host/research/types';
 
@@ -33,6 +33,11 @@ vi.mock('../../../src/host/task', () => ({
 }));
 
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
+import { cronPreapprovalMetadata, getCronPreapprovalReview } from '../../../src/host/cron/cronPreapproval';
+import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
+import { resolveRunInitiatingText } from '../../../src/host/permissions/runInitiatingText';
+import { beginRunPolicy, endRunPolicy } from '../../../src/host/permissions/runPolicySnapshot';
+import { resolveUserRuleOutcomeForTool } from '../../../src/host/permissions/userRuleOutcome';
 import { CRON_AGENT_SNAPSHOT } from '../../../src/shared/constants';
 
 const PROMPT = '每周一照常发周报';
@@ -55,6 +60,12 @@ const host = {
 
 beforeEach(() => {
   state.calls.length = 0;
+  resetPolicyEngine();
+});
+
+afterEach(() => {
+  endRunPolicy('cron-run');
+  resetPolicyEngine();
 });
 
 describe('executeCronAgentAction：发起话声明', () => {
@@ -92,5 +103,74 @@ describe('executeCronAgentAction：发起话声明', () => {
     } as unknown as AgentAction;
     await executeCronAgentAction(host, definitionFor(action), action);
     expect((state.calls[0].options as AgentRunOptions).initiatingUserText).toBeUndefined();
+  });
+});
+
+
+describe('scheduled preapproval consent', () => {
+  const phrase = '发布周报';
+  const rule = { behavior: 'preapprove', rule: 'Bash(npm publish *)', phrases: [phrase] } as const;
+  const action: AgentAction = { type: 'agent', agentType: 'default', prompt: `每周一${phrase}` };
+  const definition = definitionFor(action);
+
+  beforeEach(() => {
+    getPolicyEngine().loadUserRules({ nlRules: [{ ...rule, phrases: [...rule.phrases] }] });
+  });
+
+  function outcome() {
+    const call = state.calls.at(-1)!;
+    const options = call.options as AgentRunOptions;
+    beginRunPolicy('cron-run', 'cron-init-text-session', {
+      initiatingText: resolveRunInitiatingText(call.prompt, options),
+      cronPreapprovedRuleIds: options.cronPreapprovedRuleIds,
+    });
+    return resolveUserRuleOutcomeForTool('cron-init-text-session', 'Bash', { command: 'npm publish --tag weekly' }, 'cron-run');
+  }
+
+  it('asks when an existing task contains an unconfirmed phrase', async () => {
+    await executeCronAgentAction(host, definition, action);
+    expect((state.calls[0].options as AgentRunOptions).initiatingUserText).toBeNull();
+    expect(outcome()).toEqual({ kind: 'ask', rule: rule.rule });
+  });
+
+  it('preapproves a confirmed rule after the task metadata is serialized', async () => {
+    const { preview } = getCronPreapprovalReview(action);
+    expect(preview.rules).toEqual([{ rule: rule.rule, roleId: undefined, phrases: [phrase] }]);
+    const metadata = cronPreapprovalMetadata(action, undefined, undefined, preview.confirmation);
+    const restored = JSON.parse(JSON.stringify({ ...definition, metadata })) as CronJobDefinition;
+    await executeCronAgentAction(host, restored, action);
+    expect(outcome()).toEqual({ kind: 'preapproved', rule: rule.rule, phrase });
+  });
+
+  it('clears consent on a prompt edit and rejects confirmation of the previous prompt', async () => {
+    const { preview } = getCronPreapprovalReview(action);
+    const metadata = cronPreapprovalMetadata(action, undefined, undefined, preview.confirmation);
+    const edited = { ...action, prompt: `${action.prompt}，附上变更说明` };
+    expect(() => cronPreapprovalMetadata(edited, metadata, { action, metadata }, preview.confirmation))
+      .toThrow('CRON_PREAPPROVAL_CHANGED');
+    const updatedMetadata = cronPreapprovalMetadata(edited, metadata, { action, metadata });
+    expect(updatedMetadata).toBeUndefined();
+    await executeCronAgentAction(host, { ...definition, action: edited, metadata: updatedMetadata }, edited);
+    expect(outcome().kind).toBe('ask');
+  });
+
+  it('ignores copied consent when saving a new job through the ordinary payload', () => {
+    const { preview } = getCronPreapprovalReview(action);
+    const metadata = cronPreapprovalMetadata(action, undefined, undefined, preview.confirmation);
+    expect(cronPreapprovalMetadata(action, metadata)).toBeUndefined();
+    expect(() => cronPreapprovalMetadata(action, undefined, undefined, null)).toThrow('CRON_PREAPPROVAL_CHANGED');
+  });
+
+  it('asks if a rule with the same phrase is added after the run is sent', async () => {
+    const { preview } = getCronPreapprovalReview(action);
+    const metadata = cronPreapprovalMetadata(action, undefined, undefined, preview.confirmation);
+    await executeCronAgentAction(host, { ...definition, metadata }, action);
+    getPolicyEngine().loadUserRules({
+      nlRules: [
+        { ...rule, phrases: [phrase] },
+        { behavior: 'preapprove', rule: 'Read(reports/*.md)', phrases: [phrase] },
+      ],
+    }, 'user-ui');
+    expect(outcome().kind).toBe('ask');
   });
 });

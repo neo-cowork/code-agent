@@ -141,6 +141,8 @@ export interface ChannelMessage {
   context: ChannelContext;
   /** 消息文本内容 */
   content: string;
+  /** Speaker labels rendered in readable Feishu/Lark forwards for reply formatting. */
+  forwardSpeakerLabels?: readonly string[];
   /** 附件列表 */
   attachments?: ChannelAttachment[];
   /** 消息时间戳 */

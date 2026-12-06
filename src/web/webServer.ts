@@ -14,6 +14,8 @@
 
 // ⚠️ webEnvInit 必须是第一个 import — 设置 CODE_AGENT_CLI_MODE 防止 keytar SIGSEGV
 import './webEnvInit';
+import { beginBackgroundQuestionShutdown } from '../host/tools/utils/backgroundQuestionLedger';
+import { hydrateUserQuestionsAtBoot } from '../host/tools/utils/userQuestionPrompt';
 
 // Platform 模块替代 electron mock
 import { handlers, ipcHost as mockIpcMain, AppWindow, onRendererPush, setBrowserWindowInteractionProbe } from '../host/platform';
@@ -312,7 +314,7 @@ export function startWebCapabilityBootstrap(
 // SSE 客户端管理 & 会话缓存（从 helpers/ 导入）
 // ============================================================================
 
-import { broadcastSSE, sseClients } from './helpers/sse';
+import { broadcastSSE, hasInteractiveSSEClient } from './helpers/sse';
 import { applyDbIntegrityOutcome, dbAvailable, setDbAvailable } from './helpers/sessionCache';
 import { ensureUploadRootDir, scheduleExpiredUploadReap } from './helpers/upload';
 
@@ -835,7 +837,7 @@ async function initializeServices(): Promise<void> {
  */
 // Web 模式的全局 BrowserWindow 实例（webContents.send → broadcastSSE）
 const webModeWindow = new AppWindow();
-setBrowserWindowInteractionProbe(() => sseClients.size > 0);
+setBrowserWindowInteractionProbe(() => hasInteractiveSSEClient());
 
 // 注册到 main/app/window.ts 的 module-level mainWindow，让所有调
 // getMainWindow() 的后台服务（auth、update、mcp 等）能拿到 mock window
@@ -892,6 +894,11 @@ function registerHandlers(): void {
         hydrateApprovalGatesAtBoot(pendingApprovalRepo);
       } catch (err) {
         logger.warn('PendingApproval hydration failed (web):', (err as Error).message);
+      }
+      try {
+        hydrateUserQuestionsAtBoot(pendingApprovalRepo);
+      } catch (err) {
+        logger.warn('Background question hydration failed:', err);
       }
     }
 
@@ -1199,6 +1206,7 @@ async function main(): Promise<void> {
   // 'stdin-error'；无参调用 = daemon rechecker 触发。落盘在 shutdownCause.ts。
   const shutdown = async (source?: string) => {
     recordShutdownCause(source ?? 'daemon-rechecker');
+    beginBackgroundQuestionShutdown();
     closeIdleManagedBrowsers('shutdown');
     configService.stopWatchingConfigFile();
     console.log('\nShutting down...');

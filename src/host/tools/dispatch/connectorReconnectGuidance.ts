@@ -52,6 +52,15 @@ function notConnectedExit(connectorId: string, copy: ReconnectCopy): ConnectorEx
   };
 }
 
+// Model part of a macOS automation denial (Apple events -1743) on the native Mail read. `diagnostic` is the
+// module's own sanitized sentence with the System Settings remedy; it is not a connection problem.
+function automationDeniedGuidance(diagnostic: string): string {
+  return `${CONNECTOR_EXIT_PREFIX}${diagnostic}” Translate only that sentence for another user language. `
+    + 'This is a macOS automation permission, not a connection problem; do not send the user to the Connectors page. '
+    + 'Keep diagnostic details in the existing structured metadata, outside that sentence. '
+    + 'Wait for the user to allow access before trying again; connector authorization cannot be replaced with shell commands or background execution.';
+}
+
 function isPlatformDetailCode(code: NativeConnectorDetailCode | undefined): boolean {
   return code === 'platform_unsupported' || code === 'calendar_desktop_only';
 }
@@ -93,12 +102,15 @@ export function withConnectorReconnectGuidance<T>(toolName: string, result: Tool
   const reason = isPlatformUnsupported ? 'platform-unsupported'
     : !result.ok && result.code === 'NOT_INITIALIZED' ? 'not-enabled-or-registered'
     : remindersRead && !result.ok && result.code === 'not_authorized' && result.meta?.accessProbeDenied === true ? 'access-probe-denied'
+    : toolName === 'mail' && !result.ok && result.code === 'not_authorized' ? 'automation-denied'
     : !result.ok && result.code === 'not_authorized' ? 'not-authorized'
     : remindersRead && status?.connected === false && !status.unavailable && status.readiness === 'unchecked' ? 'status-unchecked'
     : status?.connected === false ? 'status-not-connected' : undefined;
   if (!reason) return result;
   logger.warn(
-    reason === 'platform-unsupported' ? 'Connector call unsupported on current platform' : 'Connector call needs reconnection',
+    reason === 'platform-unsupported' ? 'Connector call unsupported on current platform'
+      : reason === 'automation-denied' ? 'Connector call needs automation authorization'
+      : 'Connector call needs reconnection',
     { connectorId, toolName, reason },
   );
   const locale = getHostUiLocale();
@@ -116,6 +128,13 @@ export function withConnectorReconnectGuidance<T>(toolName: string, result: Tool
       ? { ...artifact, preview: exit.userMessage, contentLength: exit.userMessage.length }
       : artifact;
     return { ...result, output: exit.userMessage as T, meta: { ...result.meta, ...(updatedArtifact ? { artifact: updatedArtifact } : {}), modelGuidance: exit.error, modelGuidanceReplacesOutput: true } };
+  }
+  if (reason === 'automation-denied') {
+    // The Mail module already returns its sanitized sentence with the System Settings remedy. It stays the stored
+    // error: the card folds it by code and shows it as the original error. The model's part travels only in
+    // meta.modelGuidance, so no display override replaces that copy or hides the raw details.
+    if (hasGuidance(result.error) || (typeof existing === 'string' && hasGuidance(existing))) return result;
+    return { ...result, meta: { ...result.meta, modelGuidance: automationDeniedGuidance(result.error) } };
   }
   return hasGuidance(result.error) ? result : { ...result, ...exit };
 }

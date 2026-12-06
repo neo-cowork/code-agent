@@ -113,6 +113,7 @@ export const SERVICE_TIMEOUTS = {
 
 export const NOTIFICATION_BUDGET = {
   WINDOW_MS: 15 * 60_000,
+  COMPLETION_DEDUPE_MS: 5_000,
   /** 窗口内暂存队列的落盘文件名（位于 userData 目录），重启后补发一条汇总。 */
   HELD_FILE_NAME: 'held-notifications.json',
 } as const;
@@ -348,6 +349,8 @@ export const TEST_TIMEOUTS = {
 
 /** Startup gates must not remain blocked forever when the renderer signal is lost. */
 export const STARTUP_TIMEOUTS = {
+  /** Bound the advisory judgment before the first main-model request. */
+  PARALLEL_JUDGMENT_MS: 10_000,
   /** Replace unchanged send/startup feedback with an honest, static slow-start notice. */
   SLOW_START_NOTICE_MS: 10_000,
   /** Warn once when an accepted send has not dispatched its first main-model request. */
@@ -555,6 +558,8 @@ export const CANCELLATION_TIMEOUTS = {
   ROUTE_SETTLE_WAIT: 15_000,
   /** `/api/cancel` 终态轮询间隔 */
   ROUTE_SETTLE_POLL: 50,
+  /** Release queued Stop intent when the original HTTP request never arrives. */
+  BACKGROUND_STOP_ADMISSION_TIMEOUT: 10 * 60_000,
   /**
    * 用户 Stop 时等待会话后台任务收线的上限（须小于验收口径的 3 s）。
    * 超时只 warn 未收线的任务 id，不阻塞前台取消返回。
@@ -637,6 +642,7 @@ export const RENDERER_POLLING = {
    * 在此窗口内注册的新监听器补发一次（N-FIX-BGPANEL-STOP-TERMINAL-FU1-FU1-FU1）。
    */
   SSE_PERMISSION_SNAPSHOT_REPLAY_WINDOW: 10_000,
+  PERMISSION_RETURN_RESYNC_DELAY: 150,
 } as const;
 
 /** 工具执行超时警告阈值 (ms)，按工具名或前缀匹配 */

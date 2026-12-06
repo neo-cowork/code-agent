@@ -90,7 +90,7 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     const result = runGoalEvidenceGate(ctx, makeCall());
 
     expect(result.verdict).toBe('pass');
-    expect(result.reason).toContain('deferring to deterministic gate 1');
+    expect(result.reason).toContain('交由后续自动检查核对');
     expect(ctx.goalEvidenceState.bounces).toBe(0);
   });
 
@@ -176,7 +176,7 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     const result = runGoalEvidenceGate(ctx, makeCall({ deliverables: ['app.html'] }));
 
     expect(result.verdict).toBe('pass');
-    expect(result.reason).toContain('workspace hygiene warning');
+    expect(result.reason).toContain('约定范围外的额外文件');
     expect(result.reason).toContain('stray-notes.md');
   });
 
@@ -225,7 +225,7 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     const result = runGoalEvidenceGate(ctx, makeCall());
 
     expect(result.verdict).toBe('exhausted_release');
-    expect(result.reason).toContain('bounces exhausted');
+    expect(result.reason).toContain('连续核对');
   });
 });
 
@@ -356,7 +356,7 @@ describe('N-GOALEVIDENCE-DENIEDCALLS：被拒/失败的调用不算执行过', (
     const result = runGoalEvidenceGate(ctx, makeCall({ deliverables: ['app.html'] }));
 
     expect(result.verdict).toBe('pass');
-    expect(result.reason).not.toContain('workspace hygiene warning');
+    expect(result.reason).not.toContain('约定范围外的额外文件');
   });
 
   it('成功执行的命令与写入原样放行（保护原有功能）', async () => {
@@ -378,5 +378,124 @@ describe('N-GOALEVIDENCE-DENIEDCALLS：被拒/失败的调用不算执行过', (
     expect(result.verdict).toBe('pass');
     expect(result.evidenceRefs.some((ref) => ref.kind === 'file')).toBe(true);
     expect(result.evidenceRefs.some((ref) => ref.kind === 'tool')).toBe(true);
+  });
+});
+
+describe('N-FIX-GOAL-EVIDENCE-GATE-IGNORES-BROWSER-CALLS：Browser 族调用证据核验', () => {
+  it('会话内有成功的 Browser / browser_action 调用（navigate/click/type，含尾斜杠归一化与无目标匹配）→ pass', () => {
+    const ctx = makeCtx({
+      messages: [
+        assistantMsg([
+          { id: 'b1', name: 'Browser', arguments: { action: 'navigate', url: 'http://127.0.0.1:62157/' } },
+          { id: 'b2', name: 'Browser', arguments: { action: 'click', selector: '#greet-button' } },
+          { id: 'b3', name: 'browser_action', arguments: { action: 'type', selector: 'input[name="name"]', text: 'Neo Submit' } },
+          { id: 'b4', name: 'Browser', arguments: { action: 'get_dom_snapshot', engine: 'managed' } },
+        ]),
+        resultsMsg([okResult('b1'), okResult('b2'), okResult('b3'), okResult('b4')]),
+      ],
+    });
+
+    const result = runGoalEvidenceGate(ctx, makeCall({
+      commands: [
+        'Browser navigate http://127.0.0.1:62157',
+        'browser   click   #greet-button',
+        'Browser type Neo Submit',
+        'browser_action get_dom_snapshot',
+        'Browser navigate',
+      ],
+    }));
+
+    expect(result.verdict).toBe('pass');
+    expect(result.evidenceRefs).toHaveLength(5);
+    expect(result.evidenceRefs.every((ref) => ref.kind === 'tool')).toBe(true);
+  });
+
+  it('会话内无对应 Browser 调用（空记录、动作不符、目标不符或仅写工具名）→ bounce 且不放宽', () => {
+    const withOneNavigate = makeCtx({
+      messages: [
+        assistantMsg([
+          { id: 'b1', name: 'Browser', arguments: { action: 'navigate', url: 'http://127.0.0.1:62157/' } },
+        ]),
+        resultsMsg([okResult('b1')]),
+      ],
+    });
+
+    expect(runGoalEvidenceGate(makeCtx(), makeCall({ commands: ['Browser navigate http://127.0.0.1:62157/'] })).verdict)
+      .toBe('bounce');
+    expect(runGoalEvidenceGate(makeCtx({ messages: withOneNavigate.messages }), makeCall({
+      commands: ['Browser navigate http://127.0.0.1:62157/other'],
+    })).verdict).toBe('bounce');
+    expect(runGoalEvidenceGate(makeCtx({ messages: withOneNavigate.messages }), makeCall({
+      commands: ['Browser click #missing'],
+    })).verdict).toBe('bounce');
+    expect(runGoalEvidenceGate(makeCtx({ messages: withOneNavigate.messages }), makeCall({
+      commands: ['Browser'],
+    })).verdict).toBe('bounce');
+  });
+
+  it.each([
+    ['审批拒绝', deniedResult],
+    ['执行失败', failedResult],
+    ['无审批 UI 拒绝', headlessDeniedResult],
+    ['超时', timeoutResult],
+    ['取消', cancelledResult],
+  ])('Browser 调用%s → 不计入有效证据，仍打回', (_label, buildResult) => {
+    const ctx = makeCtx({
+      messages: [
+        assistantMsg([
+          { id: 'b1', name: 'Browser', arguments: { action: 'navigate', url: 'http://127.0.0.1:62157/' } },
+        ]),
+        resultsMsg([buildResult('b1')]),
+      ],
+    });
+
+    const result = runGoalEvidenceGate(ctx, makeCall({ commands: ['Browser navigate http://127.0.0.1:62157/'] }));
+
+    expect(result.verdict).toBe('bounce');
+    expect(result.evidenceRefs.some((ref) => ref.kind === 'tool')).toBe(false);
+  });
+
+  it('Browser 调用无配对结果 → 不计入有效证据，仍打回', () => {
+    const ctx = makeCtx({
+      messages: [
+        assistantMsg([
+          { id: 'b1', name: 'Browser', arguments: { action: 'navigate', url: 'http://127.0.0.1:62157/' } },
+        ]),
+      ],
+    });
+
+    expect(runGoalEvidenceGate(ctx, makeCall({ commands: ['Browser navigate http://127.0.0.1:62157/'] })).verdict)
+      .toBe('bounce');
+  });
+
+  it('Browser 声明与 Bash 记录互不串配', () => {
+    const bashOnlyCtx = makeCtx({
+      messages: [
+        assistantMsg([{ id: 't1', name: 'Bash', arguments: { command: 'Browser navigate http://127.0.0.1:62157/' } }]),
+        resultsMsg([okResult('t1')]),
+      ],
+    });
+    expect(runGoalEvidenceGate(bashOnlyCtx, makeCall({ commands: ['Browser navigate http://127.0.0.1:62157/'] })).verdict)
+      .toBe('bounce');
+
+    const browserOnlyCtx = makeCtx({
+      messages: [
+        assistantMsg([{ id: 'b1', name: 'Browser', arguments: { action: 'navigate', url: 'http://127.0.0.1:62157/' } }]),
+        resultsMsg([okResult('b1')]),
+      ],
+    });
+    expect(runGoalEvidenceGate(browserOnlyCtx, makeCall({ commands: ['navigate http://127.0.0.1:62157/'] })).verdict)
+      .toBe('bounce');
+  });
+
+  it('打回 feedback（仅模型可见）说明浏览器步骤可作为证据，且不再要求无文件任务补写文件或跑命令', () => {
+    const ctx = makeCtx();
+    const result = runGoalEvidenceGate(ctx, makeCall({ commands: ['Browser navigate http://127.0.0.1:62157/'] }));
+
+    expect(result.verdict).toBe('bounce');
+    expect(result.reason).not.toContain('Browser navigate');
+    expect(result.feedback).toContain('<goal-evidence-gate-failed>');
+    expect(result.feedback).toContain('Browser navigate <url>');
+    expect(result.feedback).not.toContain('先把产物做出来/把验证跑起来');
   });
 });

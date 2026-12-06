@@ -82,7 +82,7 @@ describe('状态行映射（经渲染）', () => {
     cleanup();
 
     renderPanelWith(backgroundTask({ status: 'completed', completionMessage: BACKGROUND_TASK_CANCELLED }));
-    expect(itemLine()).toBe('已取消');
+    expect(itemLine()).toBe('已停止');
   });
 
   it.each([
@@ -154,8 +154,8 @@ describe('面板终态渲染（spinner 必须停 + 结果行必须给）', () =>
       .toBe('已达轮次上限，已停止（部分结果已保留）');
   });
 
-  it.each([['zh', '已取消'], ['en', 'Cancelled']] as const)(
-    'shows a %s cancelled row without a spinner or a green check',
+  it.each([['zh', '已停止'], ['en', 'Stopped']] as const)(
+    'shows a %s stopped row without a spinner or a green check',
     (language, label) => {
       const previousLanguage = useAppStore.getState().language;
       useAppStore.setState({ language });
@@ -188,10 +188,10 @@ describe('前台已停止时后台行的词跟终态走', () => {
     useTaskStore.setState({ sessionStates: {} });
   });
 
-  it('taskStore 判定 cancelled 而条目仍 running：行里是「已取消」而不是计时', () => {
+  it('taskStore 判定 cancelled 而条目仍 running：行里是「已停止」而不是计时', () => {
     useTaskStore.setState({ sessionStates: { s1: { status: 'cancelled' } } });
     renderPanelWith(backgroundTask({ status: 'running' }));
-    expect(itemLine()).toBe('已取消');
+    expect(itemLine()).toBe('已停止');
   });
 });
 

@@ -110,8 +110,6 @@ export interface DeepResearchConfig {
   enableReflection?: boolean;
   /** 最大 reflection 迭代次数（默认 2） */
   maxReflectionRounds?: number;
-  /** 启用 URL 压缩（默认 true） */
-  enableUrlCompression?: boolean;
   /** 存储研究结果到记忆（默认 false） */
   enableMemory?: boolean;
   /** 在 TaskList 中追踪研究步骤（默认 false） */
@@ -185,6 +183,8 @@ export interface AgentRunOptions {
   deniedToolNames?: string[];
   /** 当前 run 唯一可见且可调用的工具名。用于前台 brain 等严格窄工具面。 */
   allowedToolNames?: string[];
+  /** 本轮在角色声明之外显式追加的工具名；角色硬边界仍在最后扣除。 */
+  turnExtraToolNames?: string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   foregroundToolFace?: boolean;
   /** 通道访客轮标记：ToolSearch 不搜白名单外的工具，被拒收尾说清访客原因与下一步。 */
@@ -234,6 +234,8 @@ export interface AgentRunOptions {
    * 缺省 = 按来源推断，定值见 permissions/runInitiatingText.ts。
    */
   initiatingUserText?: string | null;
+  /** Rules confirmed by the user for this scheduled prompt. Host-provided. */
+  cronPreapprovedRuleIds?: readonly string[];
   /** 唤醒等辅助轮截取终态 error 事件：命中时走此回调并抑制向会话前端广播通用失败卡。 */
   terminalErrorSink?: (data: unknown) => void;
 }

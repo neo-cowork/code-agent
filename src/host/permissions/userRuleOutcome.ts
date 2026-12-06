@@ -7,20 +7,24 @@
 //   ask         命中「先问我」（nlRules 的 ask，或旧表 user-prompt-——K2 起 K1 存的
 //               ask 规则真的会在运行时强制弹审批），或 preapprove 未命中短语
 //   preapproved 命中「我说了才做」且本轮发起话里出现了任一触发短语
-//   none        没有用户规则管这条调用（旧表 user-allow 不产生新放行捷径，同 K1）
+//   connector-allow  仅在连接器开场审批处消费的精确规则
+//   none        没有生效的用户规则
 //
 // 判定序（任务书）：deny > handback > ask > preapprove-miss(=ask) > preapprove-hit。
 // 规则列表读 runPolicySnapshot 的有效视图（外部来源的放宽对已开始的 run 冻结），
 // 角色域与发起话同样用 run 起点的盖章（beginRunPolicy），run 结束即失效。
 // ============================================================================
 
+import { matchingPreapprovalPhrases } from './preapprovalPhrases';
 import { getPolicyEngine, type PolicyRule } from './policyEngine';
+import { canonicalConnectorActionName } from '../../shared/permissionRuleSyntax';
 import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { resolveEffectivePolicyRules, resolveRunUserRuleContext } from './runPolicySnapshot';
 
 /** 消费结果。rule 是命中的规则串（Tool(pattern) 或裸工具名），用于指名与留痕。 */
 export type UserRuleOutcome =
   | { kind: 'none' }
+  | { kind: 'connector-allow'; rule: string }
   | { kind: 'denied'; rule: string }
   | { kind: 'handback'; rule: string }
   | { kind: 'ask'; rule: string }
@@ -29,6 +33,7 @@ export type UserRuleOutcome =
 interface UserRuleOutcomeInput {
   sessionId?: string;
   runId?: string;
+  includeConnectorAllow?: boolean;
   /** 规范化后的工具名（与规则书写同一口径，engine 内部再折叠大小写） */
   tool: string;
   /** Bash 类工具的整条命令；无则不参与 command 指定符匹配 */
@@ -46,10 +51,12 @@ export function resolveUserRuleOutcomeForTool(
   tool: string,
   params: Record<string, unknown>,
   runId?: string,
+  includeConnectorAllow = false,
 ): UserRuleOutcome {
   return resolveUserRuleOutcome({
     sessionId,
     runId,
+    includeConnectorAllow,
     tool,
     ...(typeof params.command === 'string' && params.command ? { command: params.command } : {}),
     ...(typeof (params.filePath ?? params.file_path ?? params.path) === 'string'
@@ -80,6 +87,7 @@ function ruleString(rule: PolicyRule): string {
  */
 function resolveUserRuleOutcome(input: UserRuleOutcomeInput): UserRuleOutcome {
   const runContext = resolveRunUserRuleContext(input.sessionId, input.runId);
+  const rules = resolveEffectivePolicyRules(input.sessionId, input.runId);
   const matched = getPolicyEngine().matchUserRules(
     {
       tool: input.tool,
@@ -92,7 +100,7 @@ function resolveUserRuleOutcome(input: UserRuleOutcomeInput): UserRuleOutcome {
       // 与别的角色都不命中。
       ...(runContext.roleId ? { roleId: runContext.roleId } : {}),
     },
-    resolveEffectivePolicyRules(input.sessionId, input.runId),
+    rules,
   );
   if (matched.length === 0) return { kind: 'none' };
 
@@ -105,15 +113,29 @@ function resolveUserRuleOutcome(input: UserRuleOutcomeInput): UserRuleOutcome {
 
   // preapprove：任一触发短语逐字出现在本轮发起话里 → 免询问；否则回落 ask
   //（绝不静默放行，也绝不静默拦死）。
-  const initiatingText = runContext.initiatingText;
-  for (const rule of matched) {
-    if (ruleKind(rule) !== 'preapprove') continue;
-    const phrases = rule.userNlRule?.phrases ?? [];
-    const hit = initiatingText ? phrases.find((phrase) => initiatingText.includes(phrase.trim())) : undefined;
-    if (hit) return { kind: 'preapproved', rule: ruleString(rule), phrase: hit.trim() };
+  const { initiatingText, cronPreapprovedRuleIds } = runContext;
+  // A rule can be added or edited after cron starts sending the message.
+  const hasUnconfirmedPhrase = initiatingText && cronPreapprovedRuleIds && rules.some((rule) =>
+    rule.id.startsWith('user-')
+    && (!rule.userNlRule?.roleId || rule.userNlRule.roleId === runContext.roleId)
+    && !cronPreapprovedRuleIds.includes(rule.id)
+    && matchingPreapprovalPhrases(rule, initiatingText).length > 0);
+  if (initiatingText && !hasUnconfirmedPhrase) {
+    for (const rule of matched) {
+      const [phrase] = matchingPreapprovalPhrases(rule, initiatingText);
+      if (phrase) return { kind: 'preapproved', rule: ruleString(rule), phrase };
+    }
   }
   const preapproveMiss = matched.find((rule) => ruleKind(rule) === 'preapprove');
   if (preapproveMiss) return { kind: 'ask', rule: ruleString(preapproveMiss) };
+  if (input.includeConnectorAllow) {
+    const name = canonicalConnectorActionName(input.tool);
+    const exactAllow = matched.find((rule) =>
+      (rule.id.startsWith('user-allow-') || rule.userNlRule?.behavior === 'allow')
+      && rule.action === 'allow' && canonicalConnectorActionName(ruleString(rule)) === name,
+    );
+    if (exactAllow) return { kind: 'connector-allow', rule: ruleString(exactAllow) };
+  }
   return { kind: 'none' };
 }
 

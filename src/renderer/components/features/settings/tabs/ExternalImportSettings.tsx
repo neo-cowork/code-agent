@@ -34,6 +34,7 @@ import type {
   ExternalSkillsPreviewResult,
 } from '@shared/contract/externalImport';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
+import { MEMORY_TIMEOUTS } from '@shared/constants';
 import ipcService from '../../../../services/ipcService';
 import { useI18n } from '../../../../hooks/useI18n';
 import { formatPathForDisplay } from '../../../../utils/formatPathForDisplay';
@@ -103,6 +104,16 @@ export const ExternalImportSettings: React.FC = () => {
       unsubscribe?.();
     };
   }, []);
+
+  // 宿主等满 MEMORY_TIMEOUTS.DIRECTIVE_CONFIRM 就按未确认放弃且不再通知页面：就地确认框同步到期撤下（同 useMemoryLearning）。
+  useEffect(() => {
+    if (!pendingConfirm?.id) return;
+    const id = pendingConfirm.id;
+    const timer = setTimeout(() => {
+      setPendingConfirm((current) => (current?.id === id ? null : current));
+    }, MEMORY_TIMEOUTS.DIRECTIVE_CONFIRM);
+    return () => clearTimeout(timer);
+  }, [pendingConfirm]);
 
   const respondPendingConfirm = async (confirmed: boolean): Promise<void> => {
     if (!pendingConfirm?.id) return;

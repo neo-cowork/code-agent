@@ -1,3 +1,4 @@
+import { connectorRecoveryZh } from './connectorRecovery';
 import { toolCreateConfirmZh } from './toolCreateConfirm'; import { authModalZh } from './authModal'; import { modelSetupZh } from './modelSetup'; import { agentRoleLabelsZh } from './agentRoleLabels'; import { authZh } from './auth';
 // ============================================================================
 // Chinese (Simplified) Translations - 简体中文
@@ -9,9 +10,9 @@ import { chatTranscriptZh } from './chatTranscript';
 import { attachmentPreviewZh } from './attachmentPreview'; import { chatImageAnnotateZh } from './chatImageAnnotate';
 import { chatInputZh } from './chatInput';
 import { backgroundPanelZh } from './backgroundPanel';
-import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence'; import { cronDeniedReplayZh } from './cronDeniedReplay'; import { cronMailAccessZh } from './cronMailAccess';
+import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence'; import { cronDeniedReplayZh } from './cronDeniedReplay'; import { cronMailAccessZh } from './cronMailAccess'; import { cronMailSyncZh } from './cronMailSync';
 import { sidebarZh } from './sidebar';
-import { cronCenterZh } from './cronCenter';
+import { cronCenterZh } from './cronCenter'; import { cronPreapprovalZh } from './cronPreapproval';
 import { cronScheduleEstimateZh } from './cronScheduleEstimate';
 import { deliveryExperienceZh } from './deliveryExperience';
 import { previewWorkspaceZh } from './previewWorkspace';
@@ -811,39 +812,6 @@ export const zh = {
   },
 
 
-  // Question Form (design brief 收集表单)
-  questionForm: {
-    title: '补齐 design brief',
-    subtitle: '选定 surface 和方向，我会把它锁进当前会话，下一条产物直接按 brief 出。',
-    modeDirection: '挑一个方向',
-    modeReference: '匹配参考截图',
-    referenceTitle: '匹配参考截图',
-    referenceHint: '锁定后，在下方输入框附上参考截图再发送——我会从图里提取配色 / 字体 / 版式并尽力复刻，不套预设方向。',
-    surface: 'Surface',
-    direction: 'Direction',
-    intent: 'Intent',
-    audience: 'Audience',
-    constraints: 'Constraints',
-    references: 'References',
-    refs: '参考',
-    surfacePlaceholder: '— 选一个 —',
-    intentPlaceholder: '一句话目标，例如：新功能发布页 / Q4 增长报告',
-    audiencePlaceholder: '给谁看，例如：现有付费用户 / 投资人 / 内部团队',
-    constraintsPlaceholder: '一行一条，例如\n品牌色锁死\n不要英文标题',
-    referencesPlaceholder: '一行一条，参考站点 URL',
-    requiredHint: 'Surface 必填，并挑一个方向或选「匹配参考截图」。',
-    lockedHint: '已锁定，等待下一条产物应用 brief。',
-    referenceLockedHint: '参考截图模式已锁定，在输入框附图后发送即可。',
-    submit: '锁定 brief',
-    submitted: '已提交',
-    skip: '直接生成',
-    skipHint: '不想填？跳过澄清，按 AI 最佳判断直接生成',
-    sampleSerif: 'Design system sample',
-    sampleSans: '中文字体样例',
-    continueMessage: '已锁定 design brief，请按它直接生成成品。',
-    skipMessage: '跳过设计澄清，请按你的最佳判断直接生成成品，不要再 emit question-form。',
-  },
-
   // /agent 命令与面板
   agentCommand: {
     roleGroupLabel: '角色',
@@ -952,7 +920,8 @@ export const zh = {
   ...backgroundPanelZh,
   ...voiceZh,
   ...sidebarZh,
-  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronDeniedReplayZh, ...cronMailAccessZh,
+  ...connectorRecoveryZh,
+  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronPreapprovalZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronDeniedReplayZh, ...cronMailAccessZh, ...cronMailSyncZh,
   ...previewWorkspaceZh,
   ...deliveryExperienceZh,
   ...modalPrimitivesZh,

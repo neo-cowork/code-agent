@@ -94,6 +94,56 @@ describe('notification-clicked 路由', () => {
     expect(open).toHaveBeenCalledWith('sess-a');
   });
 
+  it('opens the only distinct session in a digest', async () => {
+    await mount();
+    h.show!({ ...done, sessionId: '', sessionIds: ['sess-a', 'sess-a'] });
+    await click(done.id);
+    expect(open).toHaveBeenCalledExactlyOnceWith('sess-a');
+  });
+
+  it('expands the sidebar and marks every folded session unread without switching views', async () => {
+    const { currentSessionId, unreadSessionIds } = useSessionStore.getState();
+    const { sidebarCollapsed } = useAppStore.getState();
+    useSessionStore.setState({ currentSessionId: 'sess-a', unreadSessionIds: new Set() });
+    useAppStore.setState({ sidebarCollapsed: true, showCronCenter: true });
+    try {
+      await mount();
+      h.show!({ ...done, sessionId: '', sessionIds: ['sess-a', 'sess-b', 'sess-a'] });
+      vi.mocked(postOsNotification).mock.lastCall?.[1]?.onOpen?.();
+      expect(useAppStore.getState().sidebarCollapsed).toBe(false);
+      expect(useAppStore.getState().showCronCenter).toBe(true);
+      expect(useSessionStore.getState().unreadSessionIds).toEqual(new Set(['sess-a']));
+      expect(open).toHaveBeenCalledExactlyOnceWith('sess-b');
+    } finally {
+      useSessionStore.setState({ currentSessionId, unreadSessionIds });
+      useAppStore.setState({ sidebarCollapsed });
+    }
+  });
+
+  it('notification-clicked for a digest id routes through clickById to the newest session', async () => {
+    const { currentSessionId, unreadSessionIds } = useSessionStore.getState();
+    const { sidebarCollapsed } = useAppStore.getState();
+    useSessionStore.setState({ currentSessionId: 'sess-outside', unreadSessionIds: new Set() });
+    useAppStore.setState({ sidebarCollapsed: true });
+    try {
+      await mount();
+      h.show!({
+        id: 'digest-click',
+        title: '3 more notifications',
+        body: 'folded completions',
+        sessionId: '',
+        sessionIds: ['sess-a', 'sess-b', 'sess-c'],
+      });
+      await click('digest-click');
+      expect(open).toHaveBeenCalledExactlyOnceWith('sess-c');
+      expect(useSessionStore.getState().unreadSessionIds).toEqual(new Set(['sess-a', 'sess-b']));
+      expect(useAppStore.getState().sidebarCollapsed).toBe(false);
+    } finally {
+      useSessionStore.setState({ currentSessionId, unreadSessionIds });
+      useAppStore.setState({ sidebarCollapsed });
+    }
+  });
+
   it('needs-input 且有 pending 待审批 → 自动化中心 runs 页（中心已开在 jobs 也行）', async () => {
     h.parked = [{ sessionId: 'sess-b', status: 'pending' }];
     useAppStore.setState({ showCronCenter: true });

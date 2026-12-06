@@ -70,16 +70,23 @@ async function executeReadDocument(
   onProgress?.({ stage: 'starting', detail: `ReadDocument:${handler}` });
 
   // 分派给对应的 native executeFn（sibling 文件直调，不走 resolver）
-  // 注意：被调的 executeFn 内部会再次 canUseTool — 这里传的是同一个 canUseTool，
-  // 幂等闸门，符合 PR 模板的"每个 native tool 自己做权限检查"约定。
+  // 被调的 executeFn 内部会再次 canUseTool(read_pdf/docx/xlsx, 同一份 args)：那次读取就是本次
+  // ReadDocument 本身，沿用上面已拿到的许可——与模型直接调 read_pdf 时一致（执行器对同名同参的
+  // 开头授权短路）。否则无人值守运行（定时/事件/邮件转交）里这次内层请求会停车等人，PDF 永远读不到。
+  // 带 reason/hint 的体内二次确认、或换了参数的调用照旧走真实闸门。
+  const dispatchCanUseTool: CanUseToolFn = (name, input, reason, requestHint) => (
+    input === args && reason === undefined && requestHint === undefined
+      ? Promise.resolve(permit)
+      : canUseTool(name, input, reason, requestHint)
+  );
   if (handler === 'pdf') {
-    return executeReadPdf(args, ctx, canUseTool, onProgress);
+    return executeReadPdf(args, ctx, dispatchCanUseTool, onProgress);
   }
   if (handler === 'docx') {
-    return executeReadDocx(args, ctx, canUseTool, onProgress);
+    return executeReadDocx(args, ctx, dispatchCanUseTool, onProgress);
   }
   if (handler === 'xlsx') {
-    return executeReadXlsx(args, ctx, canUseTool, onProgress);
+    return executeReadXlsx(args, ctx, dispatchCanUseTool, onProgress);
   }
 
   return {

@@ -83,6 +83,7 @@ vi.mock('../../../../src/host/services/infra/supabaseService', () => ({
   isSupabaseInitialized: () => false,
 }));
 
+import { resolveBackgroundRunTerminal } from '../../../../src/host/task/backgroundRunOutcome';
 import { buildDelegatedTaskPrompt } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import { createForegroundWake, type ForegroundWakeDependencies } from '../../../../src/host/services/commandCenter/foregroundWake';
 import {
@@ -171,6 +172,7 @@ class TestTaskManager extends EventEmitter {
   hasActivePrimaryRun = () => false;
   getOrCreateCurrentOrchestrator = () => this.orchestrator as never;
   setSessionContext = vi.fn();
+  deliverForegroundReply = vi.fn(async () => undefined);
   setWorkingDirectory = vi.fn();
   onRunIdle = vi.fn();
   emitAgentEventForSession = vi.fn();
@@ -181,7 +183,7 @@ class TestTaskManager extends EventEmitter {
   }
 }
 
-function createRealWake(manager: TestTaskManager) {
+function createRealWake(manager: TestTaskManager, userPrompt = '开始任务并说明审批情况') {
   const deps: ForegroundWakeDependencies = {
     getTaskManager: () => manager as unknown as ReturnType<ForegroundWakeDependencies['getTaskManager']>,
     loadSession: async (sessionId) => ({
@@ -193,7 +195,7 @@ function createRealWake(manager: TestTaskManager) {
       createdAt: 1,
       updatedAt: 1,
       messages: [
-        { id: 'user-1', role: 'user', content: '开始任务并说明审批情况', timestamp: 1 },
+        { id: 'user-1', role: 'user', content: userPrompt, timestamp: 1 },
         ...harness.messages,
       ],
       todos: [],
@@ -223,6 +225,49 @@ describe('delegate_task completion path forbids invented approval claims across 
   afterEach(() => {
     resetSessionCommandCenterForTest();
     if (harness.dataDir) fs.rmSync(harness.dataDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['请读取门户登录状态。', '浏览器正在处理其他会话。请等其中一个会话结束后再试。'],
+    ['Read the portal sign-in status in the browser.', 'The browser is busy with other conversations. Please try again after one finishes.'],
+  ])('posts a fixed foreground capacity reply from the worker result (%s)', async (prompt, content) => {
+    const manager = new TestTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      wakeForegroundBrain: createRealWake(manager, prompt),
+    });
+    try {
+      const sessionId = 'session-capacity';
+      const spawned = await center.spawn({
+        sessionId, title: '读取门户登录状态', shortName: '登录状态',
+        laneKey: 'portal', submissionKey: 'capacity-request', prompt: '读取门户', workspaceScope: SCOPE,
+        parentTurnId: 'turn-user',
+      });
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected choice');
+      const terminal = resolveBackgroundRunTerminal({
+        messages: [
+          { id: 'call', role: 'assistant', content: '', timestamp: 1, toolCalls: [
+            { id: 'navigate', name: 'Browser', arguments: { action: 'navigate' } },
+          ] },
+          { id: 'result', role: 'tool', content: '', timestamp: 2, toolResults: [
+            { toolCallId: 'navigate', success: false, metadata: { code: 'BROWSER_POOL_BUSY' } },
+          ] },
+        ],
+        finalText: 'The attempt could not get into the queue.',
+        artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+      });
+      manager.emitTask({ ...terminal, sessionId, data: { ...terminal.data, taskId: spawned.task.id } });
+
+      await vi.waitFor(() => expect(manager.deliverForegroundReply).toHaveBeenCalledWith(sessionId, expect.objectContaining({
+        id: `session-browser-capacity-${spawned.task.id}`,
+        role: 'assistant',
+        content,
+        metadata: { correlation: { turnId: 'turn-user' } },
+      })));
+      expect(manager.wakeCalls).toHaveLength(0);
+      expect(harness.messages.find((message) => message.id === `session-task-result-${spawned.task.id}`)?.metadata?.backgroundTaskResult?.status).toBe('failed');
+    } finally {
+      center.dispose();
+    }
   });
 
   it('① user Allow (including approval invisible to child, FB-2942): child prompt, model-side [任务结果], and foreground wake forbid claiming no approval was requested', async () => {

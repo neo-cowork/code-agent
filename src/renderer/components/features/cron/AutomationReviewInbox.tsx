@@ -20,6 +20,7 @@ import type { OutboundDraftInboxItem, ParkedApprovalInboxItem } from '@shared/co
 import { isCronUrgency } from '@shared/cronUrgency';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
 import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { formatMailboxFollowUpDue } from '@shared/i18n/mailboxFollowUp';
 import { Check, CircleCheck, Cloud, ExternalLink, Inbox, MessageSquareText, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { cronClient } from '../../../services/cronClient';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
@@ -28,6 +29,7 @@ import { IPC_CHANNELS } from '@shared/ipc';
 import { CRON_REVIEW_INBOX_TIMEOUTS } from '@shared/constants';
 import { createLogger } from '../../../utils/logger';
 import { localizeParkedApprovalClosureText } from '../../../utils/toolExecutionPresentation';
+import { usableBashDescription } from '../../../utils/humanizeToolStep';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
@@ -73,15 +75,24 @@ function recordUrgency(record: SessionAutomationRecord): CronUrgency {
 
 type InboxCopy = ReturnType<typeof useI18n>['t']['cronCenter'];
 
-function parkedToolTitle(item: ParkedApprovalInboxItem, copy: InboxCopy, language: 'zh' | 'en'): string {
+function parkedToolTitle(
+  item: ParkedApprovalInboxItem,
+  copy: InboxCopy,
+  language: 'zh' | 'en',
+  t: ReturnType<typeof useI18n>['t'],
+): string {
   const title = item.displayTool ?? item.tool ?? '';
   const storedPrefix = '重启前发起 · ';
   const restarted = title.startsWith(storedPrefix);
   const name = (restarted ? title.slice(storedPrefix.length) : title).trim();
   const knownTool = name.toLowerCase();
-  const displayName = knownTool === 'bash' || knownTool === 'write'
-    ? copy.parkedVoided.tools[knownTool]
-    : !name || name === 'unknown' ? copy.parkedPendingAction : toolUserLabel(name, language);
+  const bashDesc = knownTool === 'bash'
+    ? usableBashDescription('Bash', { description: item.displayAction, command: item.commandPreview ?? item.argsPreview }, t)
+    : undefined;
+  const displayName = bashDesc
+    ?? (knownTool === 'bash' || knownTool === 'write'
+      ? copy.parkedVoided.tools[knownTool]
+      : !name || name === 'unknown' ? copy.parkedPendingAction : toolUserLabel(name, language));
   return `${restarted ? copy.parkedVoided.restartPrefix : ''}${displayName}`;
 }
 
@@ -281,15 +292,17 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
     }
   };
 
+  const openResultSession = async (sessionId: string) => {
+    await switchSession(sessionId);
+    setShowCronCenter(false);
+  };
+
   const handleOpenResult = async (record: SessionAutomationRecord) => {
     const sessionId = reviewResultSessionId(record);
     setBusyId(record.id);
     try {
       await sessionAutomationClient.markReviewed(record.id);
-      if (sessionId) {
-        await switchSession(sessionId);
-        setShowCronCenter(false);
-      }
+      if (sessionId) await openResultSession(sessionId);
       load();
     } finally {
       setBusyId(null);
@@ -348,9 +361,16 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
           {(parked.length > 0 || drafts.length > 0) && (
             <div className="mb-3" data-testid="parked-approval-group">
               {(drafts.length > 0 || parked.some((item) => item.status !== 'voided')) && (
-                <div className="mb-2 flex items-center gap-2 text-xs font-medium text-badge-warning">
-                  <ShieldAlert className="h-3.5 w-3.5" />
-                  {interpolatePlural(cc.parkedTitle, pendingActionCount)}
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-badge-warning">
+                  <span className="flex items-center gap-2">
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    {interpolatePlural(cc.parkedTitle, pendingActionCount)}
+                  </span>
+                  {pendingActionCount === 1 && drafts.length === 0 && (
+                    <span className="font-normal text-zinc-400" data-testid="parked-one-waiting-note">
+                      {cc.parkedOneWaitingNote}
+                    </span>
+                  )}
                 </div>
               )}
               {drafts.length > 0 && (
@@ -375,7 +395,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         data-testid="parked-approval-item"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm text-zinc-200">{parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh')}</div>
+                          <div className="truncate text-sm text-zinc-200">{parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh', t)}</div>
                           <ParkedSessionTitle item={item} language={language} />
                           <SensitiveStepParkedRow
                             step={item.sensitiveStep}
@@ -389,7 +409,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                   // A4 作用域提示：external 动作离开本机（暖色边框强调）；有 target 时点名去向。
                   // 非 external 审批卡不变（不加 scopeNote、不换边框）。
                   const scopeNote = isExternal
-                    ? cc.parkedScopeExternal.replace('{target}', item.standingGrantTarget ?? (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh')))
+                    ? cc.parkedScopeExternal.replace('{target}', item.standingGrantTarget ?? (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh', t)))
                     : null;
                   // B4 铸权入口：仅 external + 能确定性提取 target 时出现（模型侧无入口）。
                   const canMintStanding = isExternal && !!item.standingGrantTarget;
@@ -407,7 +427,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             ? cc.pairingTitle.replace('{channel}', item.pairingChannel === 'lark' ? 'Lark' : 'Feishu')
                             : item.groupIds && item.groupIds.length > 1 && item.writeGrantFolder
                               ? interpolatePlural(cc.parkedWriteGroupTitle, item.groupIds.length, { folder: folderDisplayName(item.writeGrantFolder) })
-                              : (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh'))}
+                              : (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh', t))}
                           {isExternal && (
                             <span className="shrink-0 rounded bg-orange-500/15 px-1.5 py-0.5 text-[10px] text-badge-warning">
                               {cc.parkedExternalBadge}
@@ -624,7 +644,9 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                   className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-badge-warning"
                                   data-testid={permissionDenied ? 'automation-review-permission-denied' : 'automation-review-incomplete'}
                                 >
-                                  {permissionDenied ? cc.permissionDeniedBadge : cc.incompleteBadge}
+                                  {permissionDenied
+                                    ? (record.config?.pendingReview?.permissionDenied?.partialReport ? cc.partialReportBadge : cc.permissionDeniedBadge)
+                                    : cc.incompleteBadge}
                                 </span>
                               )}
                               {isCloud && (
@@ -669,6 +691,14 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                 {record.config.pendingReview.connectorLost.summary}
                               </div>
                             )}
+                            {record.config?.pendingReview?.mailboxFollowUpDue?.items.map((item) => (
+                              <Button key={item.id} size="sm" variant="ghost" disabled={busyId === record.id}
+                                className="h-auto max-w-full whitespace-normal text-left"
+                                data-testid="automation-review-mailbox-follow-up"
+                                onClick={() => { void openResultSession(item.sessionId); }}>
+                                {formatMailboxFollowUpDue(language, item)}
+                              </Button>
+                            ))}
                             {urgencyRaw && (
                               <div className="whitespace-pre-wrap break-words text-[11px] text-zinc-500" data-testid="automation-urgency-raw">
                                 {cc.inboxUrgencyRawPrefix}{urgencyRaw}

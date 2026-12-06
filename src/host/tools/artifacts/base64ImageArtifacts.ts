@@ -2,6 +2,10 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ToolExecutionResult } from '../types';
 import { createFileArtifact } from './artifactMeta';
+import {
+  isBrowserOrComputerScreenshotArtifact,
+  shouldDemoteBackgroundRunScreenshots,
+} from '../../services/commandCenter/backgroundTaskReportCleanup';
 
 const BASE64_IMAGE_METADATA_KEYS = [
   'imageBase64',
@@ -32,6 +36,7 @@ interface PersistBase64ImageOptions {
   sourceTool: string;
   workingDirectory: string;
   sessionId?: string;
+  runId?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -58,9 +63,9 @@ function getExistingImagePath(metadata: Record<string, unknown>): string | undef
   const genericPath = firstString(metadata.outputPath, metadata.filePath);
   if (genericPath && isImageFilePath(genericPath)) return genericPath;
 
-  const candidates = [
+  const candidates: unknown[] = [
     metadata.artifact,
-    ...(Array.isArray(metadata.artifacts) ? metadata.artifacts : []),
+    ...(Array.isArray(metadata.artifacts) ? (metadata.artifacts as unknown[]) : []),
   ];
   for (const candidate of candidates) {
     if (!isRecord(candidate)) continue;
@@ -128,7 +133,7 @@ function appendArtifactMetadata(
   metadata: Record<string, unknown>,
   artifact: unknown,
 ): Record<string, unknown> {
-  const existingArtifacts = Array.isArray(metadata.artifacts) ? metadata.artifacts : [];
+  const existingArtifacts: unknown[] = Array.isArray(metadata.artifacts) ? (metadata.artifacts as unknown[]) : [];
   const hasExistingArtifact = isRecord(metadata.artifact);
   return {
     ...metadata,
@@ -185,8 +190,16 @@ export async function persistBase64ImageMetadata(
     const filePath = path.join(dir, `${safeTool}-${Date.now()}.${payload.extension}`);
     await fs.writeFile(filePath, payload.buffer);
 
+    const demoteScreenshot = shouldDemoteBackgroundRunScreenshots(options.runId)
+      && isBrowserOrComputerScreenshotArtifact({
+        kind: 'image',
+        sourceTool: options.sourceTool,
+        path: filePath,
+        metadata: { autoPersisted: true },
+      });
     const artifact = await createFileArtifact(filePath, options.sourceTool, options.sessionId ? { sessionId: options.sessionId } : undefined, {
       kind: 'image',
+      ...(demoteScreenshot ? { role: 'material' } : {}),
       mimeType: payload.mimeType,
       sizeBytes: payload.buffer.length,
       metadata: {

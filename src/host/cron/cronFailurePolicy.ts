@@ -10,6 +10,8 @@
 // ============================================================================
 
 import { buildScheduledSessionTitle, type CronNotificationLocale } from '../../shared/i18n/cronNotificationTitle';
+import { CRON_MEMORY_CHANGE_NOT_APPROVED, CRON_MEMORY_SAVED } from '../../shared/i18n/cronMemoryOutcome';
+import { firstCronReasonSentence } from './cronMemoryOutcome';
 import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
 import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
 import { CRON_GUARDRAILS } from '../../shared/constants';
@@ -19,6 +21,7 @@ import { redactCommandSecrets } from '../security/secretRedaction';
 import { getConfigService } from '../services/core/configService';
 import { notificationService } from '../services/infra/notificationService';
 import {
+  isCronAgentActionResult,
   isCronAgentResultUrgent,
   isNotifySuppressedResult,
   readCronAlertReason,
@@ -227,6 +230,7 @@ function buildPermissionDeniedNoticeSummary(
   digest: unknown,
   locale: CronNotificationLocale,
 ): string {
+  if (marker.steps.every((step) => step.tool === 'MemoryWrite')) return CRON_MEMORY_CHANGE_NOT_APPROVED[locale];
   const reason = readCronDigestReason(digest);
   const quotesStep = (text: string) => marker.steps.some((step) => {
     const raw = step.summary.replace(/…$/, '').trim();
@@ -299,11 +303,6 @@ export function cronNotifyQuietRound(
   return true;
 }
 
-function firstCronReasonSentence(reason: string): string {
-  const boundary = /[。！？]|[.!?](?=\s|$)|\r?\n/.exec(reason);
-  return boundary ? reason.slice(0, boundary.index + (boundary[0].endsWith('\n') ? 0 : 1)).trim() : reason;
-}
-
 /**
  * 定时 agent 任务结束后发送通知。
  * agent action 的通知优先跳到本地会话。没有本地会话的手动失败（含云端执行）、
@@ -355,6 +354,11 @@ export function notifyCronAgentExecution(
     const modelReason = sentence === undefined
       ? readCronAlertReason(execution.result)
       : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];
+    const result = isCronAgentActionResult(execution.result) ? execution.result : undefined;
+    const confirmedSummary = definition.runsOn !== 'cloud' && !incomplete
+      ? result?.memorySaved === true ? CRON_MEMORY_SAVED[locale]
+        : typeof result?.readFinding === 'string' ? result.readFinding : undefined
+      : undefined;
     notificationService.notifyTaskComplete(
       {
         sessionId: execution.sessionId ?? '',
@@ -363,9 +367,9 @@ export function notifyCronAgentExecution(
         summary: succeeded
           ? permissionDenied
             ? buildPermissionDeniedNoticeSummary(permissionDenied, digest, locale)
-            : modelReason
+            : confirmedSummary ?? (modelReason
               ? redactCommandSecrets(modelReason)
-              : incomplete ? CRON_RUN_INCOMPLETE_SUMMARY[locale] : copy.completed
+              : incomplete ? CRON_RUN_INCOMPLETE_SUMMARY[locale] : copy.completed)
           : presentation
             ? `${copy.failed}${presentation.kind === 'cloud_unavailable'
               ? execution.error ?? copy.unknownError

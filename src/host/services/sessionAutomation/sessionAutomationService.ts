@@ -595,6 +595,7 @@ export class SessionAutomationService {
         ...((payload.toolCallId ?? payload.argsRef?.toolCallId) ? { toolCallId: payload.toolCallId ?? payload.argsRef?.toolCallId } : {}),
         tool: payload.tool ?? '',
         displayTool: payload.displayTool,
+        ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
         // N-PARKED-APPROVAL-SURVIVE-RESTART-PERSIST：老行没有该字段，undefined 照常透传（①）。
         argsPreview: payload.argsPreview,
         // N-PERM-NL-RULES-K2：handback 行出「我做完了 / 让 Neo 做这一次」两键。
@@ -948,6 +949,7 @@ function toVoidedInboxItem(
     argsPreview: toUserFacingArgsPreview(payload.argsPreview),
     tool: payload.tool ?? '',
     displayTool: payload.displayTool,
+    ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
     requestedAt: payload.requestedAt ?? row.submittedAt,
     status: 'voided',
     voidReason: describeVoided(voided),

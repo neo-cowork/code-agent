@@ -15,6 +15,7 @@ import type {
 } from '../../shared/contract/conversationEnvelope';
 import { AGENT_ENGINE_LABELS, normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
 import { readPersistedExpertThread } from '../../shared/contract/expertThread';
+import { CLIENT_INSTANCE_ID_HEADER } from '../../shared/ipc/clientInstance';
 import { broadcastSSE } from '../helpers/sse';
 import { agentRunSseLimiter, extractRequestToken } from '../helpers/sseConnectionLimit';
 import { formatError } from '../helpers/utils';
@@ -79,6 +80,7 @@ import { getTaskManager } from '../../host/task/TaskManager';
 import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
+import { notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
 import { AgentRunEventCollector } from './agentRunEventCollector';
@@ -534,7 +536,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     body: AgentRunBody,
     res: Response,
     transport: (
-      | { connectedClient: true; requestToken: string }
+      | { connectedClient: true; requestToken: string; originClientInstanceId?: string }
       | {
           connectedClient: false;
           /** ADR-072 K1C：投递层校验过的委托来源标记（带外，客户端永远给不了）。 */
@@ -968,6 +970,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       logger,
       tryGetSessionManager,
       mirrorToBroadcast: !transport.connectedClient,
+      originClientInstanceId: transport.connectedClient ? transport.originClientInstanceId : undefined,
       eventFilter,
     });
 
@@ -1019,6 +1022,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // catch 里调用：引擎失败在 finalize 后会再抛，try 的 commitTurn 被跳过，
     // 不补 commit 失败就只活在内存事件里，刷新后「无回复也无失败提示」。
     let commitFailedTurn: ((fallbackMessage: string) => Promise<void>) | null = null;
+    let finishOpeningUserMessage: ((ready: boolean) => void) | undefined;
 
     try {
       // 解析有效的 model/provider:body 显式参数 > session override > 默认。
@@ -1403,7 +1407,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         // 回合级规则块（如存草稿）与工具面同一真源，都从 sessionCommandCenterBrain 取，
         // 不能只同步 getTextForegroundToolNamesForPrompt 一边（rework r1：存草稿曾只送
         // mail_draft 不送解析规则，模型即兴解析晨报草稿块）。
-        config.systemPrompt = [config.systemPrompt, ...getSessionCommandCenterBrainContextForPrompt(prompt)]
+        config.systemPrompt = [
+          config.systemPrompt,
+          ...getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+        ]
           .filter((part): part is string => Boolean(part?.trim()))
           .join('\n\n');
       }
@@ -1527,7 +1534,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 回合级规则块（存草稿解析规则，FU1 rework r2）：必须并进模型面 turn 脚手架——
       // 基块由 config.systemPrompt 保留，回合规则与桌面 envelope 路
       // （withSessionCommandCenterBrain → turnSystemContext）同源同形。
-      capabilityContextLines.push(...getSessionCommandCenterTurnRulesForPrompt(prompt));
+      capabilityContextLines.push(
+        ...getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+      );
       const missingAttachmentContext = withMissingAttachmentTurnSystemContext(
         { turnSystemContext: capabilityContextLines },
         {
@@ -1600,19 +1609,27 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         }
       }, messages, sessionId, undefined, runToolExecutor, runContext, runHandle.traceContext);
 
+      // Startup controls can reach the loop as soon as it exists. Stop may write and
+      // publish a marker, so its delivery waits for the local opening user message.
+      const openingUserMessage = new Promise<boolean>((resolve) => { finishOpeningUserMessage = resolve; });
+      let cancellationDelivery: Promise<void> | undefined;
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_attach');
-      await runHandle.attach({
+      const attachment = runHandle.attach({
         cancel: (reason) => {
-          // Abort the loop before releasing its approval wait. A stopped run must
-          // never remain parked on a permission Promise until route finalization.
-          const cancellation = agentLoop.cancel(reason);
-          foregroundPermissionIsland?.drainPendingPermissions();
-          return cancellation;
+          cancellationDelivery = openingUserMessage.then(async (ready) => {
+            if (!ready) return;
+            const cancellation = agentLoop.cancel(reason);
+            foregroundPermissionIsland?.drainPendingPermissions();
+            await cancellation;
+          });
+          return cancellationDelivery;
         },
         pause: () => agentLoop.pause(),
         resume: () => agentLoop.resume(),
         steer: (...args) => agentLoop.steer(...args),
       });
+      // Await after openingUserMessage is released. Observe an early rejection immediately.
+      void attachment.catch(() => {});
 
       // 新会话时立即通知前端刷新列表（不等 agentLoop 完成）。
       // 只覆盖占位标题：手机/用户起过名的会话不能被首条 prompt 改写。
@@ -1672,6 +1689,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (!transport.connectedClient) {
         runController.emitSSE('message', { ...userMsg, sessionId });
       }
+      finishOpeningUserMessage?.(true);
+      await attachment;
 
       try {
         const sb = await getSupabaseForSession();
@@ -1728,6 +1747,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       };
 
       if (runHandle.cancellationRequested) {
+        await cancellationDelivery;
         const cancelledEvent: import('../../shared/contract').AgentEvent = {
           type: 'agent_cancelled',
           data: null,
@@ -1789,19 +1809,27 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 挂在 running 永不收线（2026-10-11 验收实测 12/22 分钟不落，reload 后依旧）。
       const backgroundManager = getBackgroundTaskManager();
       const isBackground = backgroundManager.isTaskRunning(sessionId);
-      const leftoverPaths = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
+      const leftovers = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
         isBackground && finalStatus === 'completed');
       const errorData = runController.lastTerminalErrorData;
       const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
-        leftoverPaths,
+        ...leftovers,
         errorMessage: typeof errorData?.message === 'string' ? errorData.message : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : undefined,
       });
       if (isBackground) {
         await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext.runId, settlementInput);
       } else {
-        recordForegroundPrimaryRunTerminal(sessionId, runContext.runId, settlementInput);
+        const hasUnfinishedDelegates = recordForegroundPrimaryRunTerminal(sessionId, runContext.runId, settlementInput);
+        if (!hasUnfinishedDelegates && finalStatus === 'completed' && settlementInput.status === 'completed') {
+          if (isWebServiceMode()) {
+            logger.info('Foreground completion notice skipped', { sessionId, reason: 'web-service-mode' });
+          } else {
+            await notifyForegroundTaskComplete(sessionId, { duration: Date.now() - runContext.createdAt })
+              .catch((error: unknown) => logger.warn('Foreground completion notice failed', { sessionId, error }));
+          }
+        }
       }
 
       await durableRunLifecycle.markSuccess({ finalStatus });
@@ -1859,6 +1887,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         logger.warn('Failed to persist messages to Supabase:', (sbErr as Error).message);
       }
     } catch (error) {
+      finishOpeningUserMessage?.(false);
       const message = error instanceof Error ? error.message : 'Unknown error';
       cloudRunTerminalState = 'failed';
       if (externalEngineFailureContext) {
@@ -1983,6 +2012,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const body = parsedBody.data.context
       ? { ...parsedBody.data, context: stripDelegationOriginContext(parsedBody.data.context) }
       : parsedBody.data;
+    const originClientInstanceId = req.header(CLIENT_INSTANCE_ID_HEADER)?.trim() || undefined;
     if (body.environmentSelection) {
       await handleCloudRunAdmission({
         body,
@@ -1992,6 +2022,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         runInline: (cloudBody, cloudRunId) => runAgentTurn(cloudBody, res, {
           connectedClient: true,
           requestToken: extractRequestToken(req),
+          originClientInstanceId,
           cloudRunId,
         }),
       });
@@ -2000,6 +2031,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     await runAgentTurn(body, res, {
       connectedClient: true,
       requestToken: extractRequestToken(req),
+      originClientInstanceId,
     });
   });
 

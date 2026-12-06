@@ -67,6 +67,20 @@ export interface MailboxConnectionSettings {
   needsReconnect?: boolean;
 }
 
+/**
+ * Mail forwarded (or sent) to the direct mailbox by an allowed sender becomes a task
+ * for an expert (N-CONNECTOR-AGENTMAIL-FORWARD-TASK). Off by default.
+ */
+export interface MailboxForwardSettings {
+  enabled: boolean;
+  /** Exact sender addresses (case-insensitive). Unset = the connected mailbox address. */
+  allowedSenders?: string[];
+  /** Expert for mail with no (or an unknown) @name in the subject; unset = plain Neo. */
+  defaultRoleId?: string;
+  /** Let the run email the result back to the original sender (asks before sending). */
+  replyWithResult: boolean;
+}
+
 export function resolveVoiceLiveEnabled(
   live: Pick<VoiceLiveSettings, 'enabled'> | undefined,
 ): boolean {
@@ -448,6 +462,7 @@ export interface AppSettings {
   connectors?: {
     enabledNative: string[];
     mailbox?: MailboxConnectionSettings | null;
+    mailboxForward?: MailboxForwardSettings;
   };
   // Session 配置
   session?: {

@@ -124,6 +124,10 @@ export function sweepAudioRetention(input: {
   // 完整一轮用本轮 failed 覆盖"仍在失败"计数；不完整的一轮看不出全貌，保持原值
   if (complete) failedCurrentCount = summary.failed;
   publishRetention(summary.deleted, summary.failed, summary.lastError, input.now);
+  const { deleted, failed, rowsUpdated } = summary;
+  if (deleted > 0 || failed > 0 || rowsUpdated > 0) {
+    logger.info('[音频保留] 清扫完成', { deleted, failed, rowsUpdated });
+  }
   return summary;
 }
 

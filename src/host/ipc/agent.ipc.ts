@@ -97,7 +97,8 @@ async function handleCancel(
   if (!appService) throw new Error('Agent not initialized');
   await appService.cancel(payload?.sessionId, undefined, {
     abandonParked: payload?.abandonParked === true,
-    ...(payload?.abandonParked && payload.runId ? { runId: payload.runId } : {}),
+    ...((payload?.abandonParked || payload?.backgroundStopAt !== undefined) && payload.runId ? { runId: payload.runId } : {}),
+    ...(payload?.backgroundStopAt !== undefined ? { backgroundStopAt: payload.backgroundStopAt } : {}),
   });
 }
 

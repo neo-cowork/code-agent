@@ -16,6 +16,7 @@ import { existsSync } from 'fs';
 import { execFile } from 'child_process';
 import { getUserConfigDir } from '../config/configPaths';
 import { LSP_TIMEOUTS } from '../../shared/constants/timeouts';
+import { traceLoopSyncOp } from '../services/infra/loopBreadcrumbs';
 
 // ----------------------------------------------------------------------------
 // Types
@@ -71,20 +72,40 @@ function runCommand(
   options: { cwd?: string; timeout: number },
 ): Promise<{ status: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    execFile(command, args, { ...options, shell: process.platform === 'win32' }, (error, stdout, stderr) => {
-      const code = (error as { code?: unknown } | null)?.code;
-      resolve({
-        status: error ? (typeof code === 'number' ? code : 1) : 0,
-        stdout: String(stdout ?? ''),
-        stderr: String(stderr ?? (error ? error.message : '')),
+    const op = command === 'npm' ? 'spawn-npm-install' : 'spawn-path-probe';
+    traceLoopSyncOp('lsp-installer', op, () => {
+      execFile(command, args, { ...options, shell: process.platform === 'win32' }, (error, stdout, stderr) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        resolve({
+          status: error ? (typeof code === 'number' ? code : 1) : 0,
+          stdout: String(stdout ?? ''),
+          stderr: String(stderr ?? (error ? error.message : '')),
+        });
       });
     });
   });
 }
 
 async function isCommandOnPath(command: string): Promise<boolean> {
-  const probe = process.platform === 'win32' ? 'where' : 'which';
-  return (await runCommand(probe, [command], { timeout: LSP_TIMEOUTS.COMMAND_CHECK })).status === 0;
+  if (process.platform === 'win32') {
+    return (await runCommand('where', [command], { timeout: LSP_TIMEOUTS.COMMAND_CHECK })).status === 0;
+  }
+
+  // Even execFile starts the child synchronously. Check PATH with async filesystem
+  // calls so each server initialization does not start a separate 'which' process.
+  const candidates = command.includes('/')
+    ? [command]
+    : (process.env.PATH?.split(path.delimiter) ?? []).map((dir) => path.join(dir, command));
+  for (const candidate of candidates) {
+    try {
+      if (!(await fs.stat(candidate)).isFile()) continue;
+      await fs.access(candidate, fs.constants.X_OK);
+      return true;
+    } catch {
+      // Missing or inaccessible candidates do not prevent searching the rest of PATH.
+    }
+  }
+  return false;
 }
 
 // ----------------------------------------------------------------------------

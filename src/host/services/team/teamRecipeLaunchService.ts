@@ -30,6 +30,7 @@ export interface LaunchTeamRecipeResult {
 
 /** 铁律校验查 swarm run 的回溯条数：按 started_at 倒序，本轮 run 必在最近这批里。 */
 const SWARM_RUN_LOOKUP_LIMIT = 100;
+const TEAM_LEAD_TURN_EXTRA_TOOL_NAMES = ['spawn_agent'] as const;
 
 interface CompiledRecipeAgent {
   role: string;
@@ -258,7 +259,13 @@ async function launchTeamRecipeViaLead(input: ValidatedTeamRecipeLaunch): Promis
       inputHistoryVisibility: 'meta',
       agentOverrideId: lead.roleId,
       turnSystemContext: [contextBlock],
-      ...(leadToolBoundary ? { allowedToolNames: toRoleBoundaryRunAllowlist(leadToolBoundary.allowedTools) } : {}),
+      turnExtraToolNames: [...TEAM_LEAD_TURN_EXTRA_TOOL_NAMES],
+      ...(leadToolBoundary ? {
+        allowedToolNames: toRoleBoundaryRunAllowlist([
+          ...leadToolBoundary.allowedTools,
+          ...TEAM_LEAD_TURN_EXTRA_TOOL_NAMES,
+        ]),
+      } : {}),
     });
   } catch (error) {
     console.warn('[TeamRecipe] 主理人降级：主会话轮执行失败', error);

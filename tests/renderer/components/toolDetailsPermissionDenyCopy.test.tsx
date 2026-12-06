@@ -50,6 +50,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 import { getToolCache } from '../../../src/host/services/infra/toolCache';
 import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
+import { modelVisibleToolOutput, serializeToolResultsForModel } from '../../../src/host/tools/toolResultMessageContent';
 import type { ToolExecutionResult } from '../../../src/host/tools/types';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
 import { HostReasonCode } from '../../../src/shared/contract/permission';
@@ -373,7 +374,7 @@ describe('denial recovery sentence in the real chat detail row', () => {
     const options = { sessionId: 'sticky-row-copy', sourceMessageId: 'same-user-message' };
     await executor.execute('Bash', { command: 'find . -name draft -delete' }, options);
     const result = await executor.execute('Bash', { command: 'find . -name draft -delete' }, options);
-    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedByUser });
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionSkippedAfterUserDenial });
     i18nState.lang = language;
     const markup = renderToStaticMarkup(React.createElement(ToolDetails, {
       toolCall: asToolCall('sticky-refusal', 'Bash', {}, result),
@@ -470,5 +471,65 @@ describe('platform pin leaves no residue for later files in the same worker', ()
     expect(process.platform).toBe(fileLoadPlatform);
     expect(typeof process.platform).toBe('string');
     expect(['darwin', 'linux', 'win32']).toContain(process.platform);
+  });
+});
+
+describe('denial copy regressions for completed read-only rejection and private rules', () => {
+  beforeEach(() => { resetPolicyEngine(); resetPermissionModeManager(); getToolCache().clear(); });
+  afterEach(() => { resetPolicyEngine(); resetPermissionModeManager(); });
+
+  it('distinguishes an actual read-only rejection from automatic fail-closed', async () => {
+    const make = (source: 'user' | 'no-approval-ui') => new ToolExecutor({
+      workingDirectory: os.tmpdir(), permissionModeOverride: 'readOnly',
+      requestPermission: async () => ({ approved: false, denialSource: source }),
+    });
+    const args = { file_path: path.join(os.tmpdir(), `neo-denial-${process.pid}.md`), content: 'meeting actions' };
+    const denied = await make('user').execute('Write', args, { sessionId: 'read-only-user' });
+    expect(denied.metadata?.denialSource).toBe('user');
+    for (const [language, t] of [['zh', zh], ['en', en]] as const) {
+      const humanized = humanizeToolError(denied.error, 'Write', t, denied.metadata);
+      expect(humanized?.summary).toContain(language === 'zh' ? '你拒绝了' : 'You declined');
+      expect(humanized?.detail).toBe(t.agentError.hostReasons[HostReasonCode.PermissionDeniedByUser].detail);
+      expect(humanizeToolFailureReason(asToolCall('readonly', 'Write', args, denied), t)).toBe(humanized?.detail);
+      i18nState.lang = language;
+      const markup = renderToStaticMarkup(React.createElement(ToolDetails, { toolCall: asToolCall('readonly', 'Write', args, denied) }));
+      expect(markup).toContain(humanized?.detail);
+      expect(markup).not.toContain('needs confirmation in read-only exploration mode');
+      expect(markup).not.toContain('只读探索模式下，写入了一个文件需要确认');
+    }
+    const automatic = await make('no-approval-ui').execute('Write', args, { sessionId: 'read-only-automatic' });
+    expect(automatic.metadata?.denialSource).toBe('no-approval-ui');
+    expect(humanizeToolError(automatic.error, 'Write', zh, automatic.metadata)?.summary).not.toContain('你拒绝了');
+  });
+
+  it('never sends a matching private user rule or path as model-facing text', async () => {
+    const target = path.join(os.tmpdir(), `neo-private-rule-${process.pid}`, 'meeting.md');
+    getPolicyEngine().loadUserRules({ deny: [`Write(${path.dirname(target)}/**)`] }, 'user-ui');
+    const result = await executeRealDeny('Write', { file_path: target, content: 'meeting actions' });
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedUserRule });
+    const visible = modelVisibleToolOutput(result);
+    expect(visible).toContain('Blocked by your permission deny rule');
+    expect(visible).toMatch(/do not retry/i);
+    expect(visible).toContain('Settings');
+    expect(visible).toContain('Do not repeat absolute paths, tool names, or rule patterns in the user-facing reply.');
+    expect(visible).not.toContain(path.dirname(target));
+    expect(visible).not.toContain('Write(');
+    const serialized = serializeToolResultsForModel([{ ...result, toolCallId: 'rule-denied' }]);
+    expect(serialized).not.toContain(path.dirname(target));
+    expect(serialized).not.toContain('Write(');
+    expect(JSON.stringify(result.metadata?.hostReason)).not.toContain(path.dirname(target));
+    const oldReason = { code: HostReasonCode.PermissionDeniedUserRule, modelText: result.error, metadata: { toolName: 'Write' } };
+    const restored = { ...result, toolCallId: 'old-rule', metadata: { hostReason: oldReason } };
+    expect(modelVisibleToolOutput(restored)).not.toContain(path.dirname(target));
+    expect(serializeToolResultsForModel([restored])).not.toContain(path.dirname(target));
+    expect(humanizeToolError(result.error, 'Write', en, result.metadata)?.summary).not.toContain('Wrote a file');
+    expect(humanizeToolError(result.error, 'Write', zh, result.metadata)?.summary).not.toContain('写入了一个文件');
+  });
+
+  it.each(['Write', 'Read', 'Edit', 'Bash', 'WebSearch'])('renders a natural Chinese denial for %s', (toolName) => {
+    const metadata = { hostReason: { code: HostReasonCode.PermissionDeniedByUser, modelText: 'declined', metadata: { toolName } } };
+    const summary = humanizeToolError(undefined, toolName, zh, metadata)?.summary ?? '';
+    expect(summary).toContain('你拒绝了');
+    expect(summary).not.toMatch(/你拒绝了[^，。]*了/);
   });
 });

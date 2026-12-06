@@ -2740,6 +2740,7 @@ describe('createAgentRouter', () => {
     });
 
     it('remembers cancellation before loop attachment and keeps the session reserved until settlement', async () => {
+      setDbAvailable(true);
       type Agent = Awaited<ReturnType<typeof createCLIAgent>>;
       let releaseAgent!: (agent: Agent) => void;
       const delayedAgent = new Promise<Agent>((resolve) => {
@@ -2782,6 +2783,11 @@ describe('createAgentRouter', () => {
       const response = await responsePromise;
       await response.text();
       await waitForAssertion(() => expect(loop.cancel).toHaveBeenCalledOnce(), 3000);
+      expect(mockDb.addMessage).toHaveBeenCalledWith(
+        'session-s2-pre-attach',
+        expect.objectContaining({ role: 'user', content: 'delayed' }),
+      );
+      expect(mockDb.addMessage).toHaveBeenCalledBefore(loop.cancel);
       expect(loop.run).not.toHaveBeenCalled();
       expect(runRegistry.hasSession('session-s2-pre-attach')).toBe(false);
 
@@ -3241,7 +3247,8 @@ describe('createAgentRouter', () => {
     });
     await response.text();
 
-    expect(mockBroadcastSSE.mock.calls).toEqual([
+    const sessionEvents = mockBroadcastSSE.mock.calls.filter(([channel]) => channel !== 'agent:event');
+    expect(sessionEvents).toEqual([
       ['session:updated', {
         sessionId: 'session-new-title-events',
         updates: { status: 'running', updatedAt: expect.any(Number) },
