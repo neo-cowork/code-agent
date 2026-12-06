@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import JSZip from 'jszip';
+import { logger } from '../../../src/host/services/infra/logger';
 import { handlePreviewPresentation } from '../../../src/host/ipc/workspaceArchive.ipc';
 
 async function writeReorderedDeck(filePath: string): Promise<void> {
@@ -104,14 +105,23 @@ describe('上传 PPT 逐页截图缓存 IPC', () => {
   });
 
   it('转换失败：回退可选大纲，不把部分截图错绑给页面', async () => {
+    const warn = vi.spyOn(Object.getPrototypeOf(logger) as typeof logger, 'warn');
     const result = await handlePreviewPresentation(
       { filePath: deckPath },
       {
         cacheRoot,
         libreOfficeAvailable: () => true,
+        libreOfficeState: () => ({ phase: 'installed', root: workDir, sofficePath: join(workDir, 'soffice') }),
         convert: async () => { throw new Error('soffice crashed'); },
       },
     );
+    const warnings = [...warn.mock.calls];
+    warn.mockRestore();
+    expect(warnings).toContainEqual(['Presentation preview conversion failed', {
+      filePath: 'deck.pptx',
+      reason: 'soffice crashed',
+      libreOfficePhase: 'installed',
+    }]);
 
     expect(result.state).toBe('conversion-failed');
     expect(result.error).toContain('soffice crashed');

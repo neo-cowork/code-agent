@@ -200,6 +200,7 @@ export interface ToolContext {
   readonly spawnParentRunId?: string;
   /** Stoppable background helper that owns a question in the parent session. */
   readonly questionAgentId?: string;
+  readonly questionTask?: { id: string; name: string };
   /** Conversation turn that owns this tool call and its durable projections. */
   readonly turnId?: string;
   /** Stable user message that originated this native turn. */
