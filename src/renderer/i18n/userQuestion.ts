@@ -3,12 +3,17 @@
 // —— 独立文件避免 zh.ts/en.ts 撞 max-lines(1000) 门。
 // ============================================================================
 
+import { backgroundQuestionCopy } from '@shared/i18n/backgroundQuestion';
+
 export const userQuestionZh = {
   userQuestion: {
     title: '需要你的回答',
     requestedBy: (name: string) => `${name}想问你`,
     delegateChoice: '让助手决定',
     cancelTask: '取消任务',
+    helperStopped: backgroundQuestionCopy.zh.stopped,
+    noThanks: backgroundQuestionCopy.zh.noThanks,
+    responseFailed: '回答未能送达，请再试一次。',
     stepOf: (current: number, total: number) => `第 ${current}/${total} 步`,
     back: '上一步',
     next: '下一步',
@@ -41,6 +46,9 @@ export const userQuestionEn: typeof userQuestionZh = {
     requestedBy: (name: string) => `${name} is asking`,
     delegateChoice: 'Let the helper decide',
     cancelTask: 'Cancel task',
+    helperStopped: backgroundQuestionCopy.en.stopped,
+    noThanks: backgroundQuestionCopy.en.noThanks,
+    responseFailed: 'Your response could not be sent. Please try again.',
     stepOf: (current: number, total: number) => `Step ${current} of ${total}`,
     back: 'Back',
     next: 'Next',

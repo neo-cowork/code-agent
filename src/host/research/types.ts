@@ -183,6 +183,8 @@ export interface AgentRunOptions {
   deniedToolNames?: string[];
   /** 当前 run 唯一可见且可调用的工具名。用于前台 brain 等严格窄工具面。 */
   allowedToolNames?: string[];
+  /** 本轮在角色声明之外显式追加的工具名；角色硬边界仍在最后扣除。 */
+  turnExtraToolNames?: string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   foregroundToolFace?: boolean;
   /** 通道访客轮标记：ToolSearch 不搜白名单外的工具，被拒收尾说清访客原因与下一步。 */
