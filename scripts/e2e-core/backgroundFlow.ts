@@ -21,9 +21,13 @@ export const f08: FlowDef = {
     {
       text: '看到「后台任务」面板出现任务。',
       run: async (env) => {
+        const startedAt = performance.now();
         await driveTurn(env.page, {
           onPermissionCard: async (page) => { env.note(`有审批卡，脚本点了「${await approveCard(page)}」`); },
+          until: async () => (await env.page.getByTestId('composer-stop-button').count()) === 0
+            && Boolean(await backgroundTaskRow(env.page)),
         }, TURN_TIMEOUT_MS);
+        const elapsedSeconds = ((performance.now() - startedAt) / 1_000).toFixed(1);
         const task = await backgroundTaskRow(env.page);
         if (!task) {
           env.note('模型没有走 delegate_task，面板里没有后台任务（模型分支）');
@@ -32,7 +36,7 @@ export const f08: FlowDef = {
         const { data } = await env.readDb();
         const said = inSessions(data.messages, env.sessionIds).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
         if (!/后台/.test(said)) throw new Error(`回复里没有说已交给后台：${said.slice(0, 120)}`);
-        env.note(`面板条目：${task.status} ${task.title.slice(0, 30)}`);
+        env.note(`面板条目：${task.status} ${task.title.slice(0, 30)}（等待 ${elapsedSeconds} 秒）`);
       },
     },
     {
