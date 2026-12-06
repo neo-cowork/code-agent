@@ -84,38 +84,50 @@ describe('group-listen template fill step', () => {
     vi.clearAllMocks();
   });
 
+  it('opens the group listen fill step with budget 0.5 directly from Add automation', async () => {
+    render(<CronJobEditor isOpen job={null} onClose={() => undefined} />);
+    expect(screen.getByText('有事发生时运行：')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '👂 群监听' }));
+    expect(await waitFor(() => controlForLabel(/^要做什么/))).toBeTruthy();
+    expect((screen.getByLabelText(/^单次预算上限/) as HTMLInputElement).value).toBe('0.5');
+  });
+
   it('shows account/group/budget and the one-liner only — no expert fields', async () => {
     await openGroupListenFillStep();
 
     expect(await screen.findByLabelText(/^触发账号/)).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '创建任务' }).disabled).toBe(true);
+    expect(screen.getByTestId('cron-event-validation').textContent)
+      .toBe(cronCenterZh.cronCenter.eventValidation['invalid-schedule']);
+    expect(cronStore.createJob).not.toHaveBeenCalled();
+
     // 预算预填 0.5。
     const budget = screen.getByLabelText(/^单次预算上限/) as HTMLInputElement;
     expect(budget.value).toBe('0.5');
 
     // 专家字段一律不出现：调度类型 / Agent 类型 / Context(JSON) / 运行位置选择器。
     expect(screen.queryByText('调度类型')).toBeNull();
-    expect(screen.queryByText('Agent 类型')).toBeNull();
+    expect(screen.queryByText('执行方式')).toBeNull();
     expect(screen.queryByText('Context')).toBeNull();
     expect(screen.queryByTestId('cron-runs-on-selector')).toBeNull();
   });
 
-  it('blocks creation with localized copy until an account is picked, then creates the event job payload', async () => {
+  it('blocks creation until a group is picked, then creates the event job payload', async () => {
     await openGroupListenFillStep();
 
     fireEvent.change(controlForLabel(/^要做什么/), { target: { value: '有人提到发布就总结给我' } });
-    fireEvent.click(screen.getByText('创建任务'));
-    // 没选账号：共享校验器的本地化文案同时出现在事件字段内联提示和表单错误框
-    //（提交前 1 处 = 内联；提交后 2 处 = 加了错误框），不调 createJob。
-    await waitFor(() => expect(
-      screen.getAllByText(cronCenterZh.cronCenter.eventValidation['invalid-schedule']).length,
-    ).toBeGreaterThanOrEqual(2));
+    const create = screen.getByRole<HTMLButtonElement>('button', { name: '创建任务' });
+    fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
+    const chatSelect = await screen.findByLabelText<HTMLSelectElement>('要监听的群');
+    expect(create.disabled).toBe(true);
+    expect(screen.getByTestId('cron-event-chat-required').textContent).toContain('请先选择要监听的群');
+    expect(chatSelect.selectedOptions[0]).toMatchObject({ disabled: true, text: '要监听的群' });
+    fireEvent.click(create);
     expect(cronStore.createJob).not.toHaveBeenCalled();
 
-    fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
-    // 模板流没有群名提示（那是 /schedule 草案的 preselect），群由用户手选。
-    const chatSelect = await screen.findByLabelText('限定会话 / 群（可选）') as HTMLSelectElement;
     fireEvent.change(chatSelect, { target: { value: 'oc_release' } });
     expect(chatSelect.value).toBe('oc_release');
+    expect(create.disabled).toBe(false);
 
     fireEvent.click(screen.getByText('创建任务'));
     // 无角色（模板没选角色）先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
@@ -132,11 +144,55 @@ describe('group-listen template fill step', () => {
     expect((payload.action as Record<string, unknown>).type).toBe('agent');
   });
 
+  it('saves all chats only after an explicit choice and resets that choice when the scope changes', async () => {
+    const secondAccount = { ...feishuAccount, id: 'account-other', name: '另一个账号' };
+    ipc.invoke.mockImplementation(async (channel: string, accountId?: string) => {
+      if (channel === IPC_CHANNELS.CHANNEL_LIST_ACCOUNTS) return [feishuAccount, secondAccount];
+      if (channel === IPC_CHANNELS.CHANNEL_LIST_CONVERSATIONS) {
+        return accountId === feishuAccount.id
+          ? { supported: true, conversations: [{ id: 'oc_release', name: '发布群' }] }
+          : { supported: false, conversations: [] };
+      }
+      return undefined;
+    });
+    await openGroupListenFillStep();
+    fireEvent.change(controlForLabel(/^要做什么/), { target: { value: '总结发布消息' } });
+    const account = await screen.findByLabelText(/^触发账号/);
+    const create = screen.getByRole<HTMLButtonElement>('button', { name: '创建任务' });
+    fireEvent.change(account, { target: { value: feishuAccount.id } });
+    fireEvent.click(await screen.findByTestId('cron-event-chat-choose-any'));
+    expect(screen.getByTestId('cron-event-chat-any-chosen').textContent).toContain('包括私聊');
+    expect(create.disabled).toBe(false);
+
+    fireEvent.change(account, { target: { value: secondAccount.id } });
+    const chatInput = await screen.findByLabelText('要监听的群 ID');
+    expect(screen.queryByTestId('cron-event-chat-any-chosen')).toBeNull();
+    expect(create.disabled).toBe(true);
+    fireEvent.change(chatInput, { target: { value: '   ' } });
+    expect(create.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('cron-event-chat-choose-any'));
+    expect(screen.getByTestId('cron-event-chat-any-chosen').textContent).toContain('包括私聊');
+    expect(create.disabled).toBe(false);
+    fireEvent.change(chatInput, { target: { value: 'oc_release' } });
+    fireEvent.change(chatInput, { target: { value: '' } });
+    expect(create.disabled).toBe(true);
+
+    fireEvent.change(account, { target: { value: feishuAccount.id } });
+    fireEvent.click(await screen.findByTestId('cron-event-chat-choose-any'));
+    expect(create.disabled).toBe(false);
+    fireEvent.click(create);
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect(cronStore.createJob).toHaveBeenCalledTimes(1));
+    expect(cronStore.createJob.mock.calls[0]?.[0].schedule).toEqual({
+      type: 'event', source: 'channel', eventName: 'message', accountId: feishuAccount.id,
+    });
+  });
+
   it('limit boxes in the fill step flow into the createJob payload', async () => {
     await openGroupListenFillStep();
     fireEvent.change(controlForLabel(/^要做什么/), { target: { value: '总结催款' } });
     fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
-    fireEvent.change(await screen.findByLabelText('限定会话 / 群（可选）'), { target: { value: 'oc_release' } });
+    fireEvent.change(await screen.findByLabelText('要监听的群'), { target: { value: 'oc_release' } });
     fireEvent.change(screen.getByTestId('cron-event-prefilter-input'), { target: { value: '只处理催款的消息' } });
     fireEvent.change(screen.getByTestId('cron-event-max-runs-input'), { target: { value: '10' } });
     fireEvent.click(screen.getByText('创建任务'));

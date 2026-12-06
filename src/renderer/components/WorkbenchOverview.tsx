@@ -11,7 +11,7 @@
 
 import React from 'react';
 import { Activity } from 'lucide-react';
-import { PLAIN_CHAT_SUMMARY_LABEL } from '@shared/contract/sessionWorkspace';
+import { isPlainChatSummary } from '@shared/i18n/sessionWorkbenchLabels';
 import { useI18n } from '../hooks/useI18n';
 import { useTaskActivity } from '../hooks/useTaskActivity';
 import { useWorkspacePreviewModel } from '../hooks/useWorkspacePreviewModel';
@@ -24,12 +24,12 @@ export const WorkbenchOverview: React.FC = () => {
   const { hasTaskActivity } = useTaskActivity();
   const workspacePreviewItems = useWorkspacePreviewModel();
   const hasArtifacts = workspacePreviewItems.length > 0;
-  // 最近一次任务现场摘要：纯对话（PLAIN_CHAT_SUMMARY_LABEL）不算产物现场，不挂预览。
+  // 最近一次任务现场摘要：纯对话不算产物现场，不挂预览。
   const recentSnapshotSummary = useSessionStore((state) => {
     const summary = state.sessions
       .find((session) => session.id === state.currentSessionId)
       ?.workbenchSnapshot?.summary?.trim();
-    return summary && summary !== PLAIN_CHAT_SUMMARY_LABEL ? summary : null;
+    return summary && !isPlainChatSummary(summary) ? summary : null;
   });
 
   const isEmpty = !hasTaskActivity && !hasArtifacts;

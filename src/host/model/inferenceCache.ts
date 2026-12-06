@@ -48,6 +48,14 @@ function serializeTool(tool: ToolDefinition): unknown {
   };
 }
 
+/**
+ * 撞了输出上限（finishReason length / max_tokens，或 provider 判定 truncated）的回复是半截答案。
+ * 进缓存会让逐字相同的重发（比如用户照提示「再说一次」）直接回放这份半截结果，根本不再问模型。
+ */
+function isTruncatedResponse(response: ModelResponse): boolean {
+  return response.truncated === true || response.finishReason === 'length' || response.finishReason === 'max_tokens';
+}
+
 interface CacheEntry {
   response: ModelResponse;
   timestamp: number;
@@ -132,6 +140,10 @@ export class InferenceCache {
   set(key: string, response: ModelResponse): void {
     // Only cache text responses (not tool_use)
     if (response.type !== 'text') return;
+    if (isTruncatedResponse(response)) {
+      logger.debug(`Skip caching truncated response (finishReason=${response.finishReason ?? 'none'})`);
+      return;
+    }
 
     // LRU eviction
     if (this.cache.size >= this.maxSize) {

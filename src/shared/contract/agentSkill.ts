@@ -165,7 +165,7 @@ export interface SkillContextModifier {
    * GAP-001: Skill allowed-tools 限权边界。
    * 设置后，边界外的工具调用强制用户审批（不能被 classifier/安全白名单/预授权自动放行）。
    * 与 preApprovedTools 的区别：preApprovedTools 是扩权（边界内免审批，仅 builtin/plugin），
-   * toolBoundary 是限权（边界外强制审批，所有来源的 skill 都生效）。
+   * toolBoundary 是限权（边界外强制审批，所有来源的 skill 都生效；完全访问档下的内置 skill 例外，见 ADR-092）。
    */
   toolBoundary?: SkillToolBoundary;
 }
@@ -178,6 +178,11 @@ export interface SkillToolBoundary {
   skillName: string;
   /** 边界内的工具列表（支持 Bash(git:*) 前缀模式） */
   allowedTools: string[];
+  /**
+   * 设定边界的 skill 来源（ADR-092）：完全访问档下只有 'builtin' 边界的越界调用
+   * 不再弹边界审批，其余来源照旧。缺省视同不受信（照旧弹）。
+   */
+  source?: SkillSource;
   /**
    * opt-in 严格工具集：true 时把模型**可见**工具集硬收缩到 allowedTools（边界外工具
    * 直接不发给模型），而非 GAP-001 默认的「可见但调用强制审批」软边界。

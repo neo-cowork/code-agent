@@ -166,7 +166,6 @@ function projectArtifactKindForToolArtifact(kind: string, artifactPath?: string,
     'generative_ui',
     'neo_ui',
     'mermaid',
-    'question_form',
     'text',
     'binary',
     'image',
@@ -190,7 +189,6 @@ function projectArtifactKindForPreviewKind(kind: unknown): ProjectArtifactKind {
   switch (kind) {
     case 'spreadsheet':
     case 'document':
-    case 'question_form':
     case 'generic_html':
     case 'chart':
     case 'web_snapshot':
@@ -315,7 +313,7 @@ export function buildProjectArtifacts(
         }
 
         for (const artifact of collectToolArtifactsFromMetadata(result.metadata)) {
-          if (artifact.kind === 'process-output' || artifact.kind === 'process-log') continue;
+          if (artifact.kind === 'process-output' || artifact.kind === 'process-log' || artifact.role === 'material' || artifact.role === 'receipt') continue;
           const artifactPath = resolveArtifactPath(artifact.path, session.workingDirectory);
           const artifactUrl = artifact.url?.trim();
           if (!artifactPath && !artifactUrl) continue;

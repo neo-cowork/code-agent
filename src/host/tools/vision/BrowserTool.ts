@@ -8,7 +8,6 @@
 import type { Tool, ToolContext, ToolExecutionResult } from '../types';
 import { browserNavigateTool } from './browserNavigate';
 import { browserActionTool } from './browserAction';
-import { getBrowserService } from '../../services/infra/browserPool.js';
 import { setMultiAgentMode, isMultiAgentMode } from '../../services/multiAgentMode';
 import {
   appendBrowserWorkbenchNote,
@@ -31,7 +30,6 @@ const BROWSER_ACTION_ACTIONS = [
 
 function remapBrowserToolActionForManagedSession(
   params: Record<string, unknown>,
-  agentId?: string,
 ): { params?: Record<string, unknown>; error?: string } {
   const action = params.action as string;
 
@@ -59,13 +57,7 @@ function remapBrowserToolActionForManagedSession(
         return { error: 'tabIndex or tabId required for switchTab when using Managed browser session' };
       }
 
-      const tabs = getBrowserService(agentId).listTabs();
-      const tab = tabs[tabIndex];
-      if (!tab) {
-        return { error: `Managed browser tab index out of range: ${tabIndex}` };
-      }
-
-      return { params: { ...params, action: 'switch_tab', tabId: tab.id } };
+      return { params: { ...params, action: 'switch_tab', tabIndex } };
     }
     default:
       return { params };
@@ -106,7 +98,7 @@ Routing contract:
 - fill_form: Fill multiple form fields
 - get_logs: Get recent browser operation logs
 User-operated pages: open a new page for the user with browser_action navigate and engine="managed", not a shell command or OS browser opener. If Neo must continue after the user acts (for example, read a price after sign-in), call wait_for_user, then get_dom_snapshot after Done and finish the remaining task; do not poll for login, ask for a chat reply or finish with keep_result_page. If opening the page is the whole task and Neo has no follow-up work, call keep_result_page and finish; do not call wait_for_user.
-Keep-page requests: when the user says things like 把结果页留给我 / 别关窗口 / 我自己看 / leave it open for me, call keep_result_page (managed engine). Never tell the user the managed window is kept or still open unless keep_result_page succeeded; if it was refused or not called, say plainly the window is closed. On the relay engine keep_result_page is unavailable and the tab simply stays open in the user's own Chrome: say that, and do not claim it was closed.
+Keep-page requests: when the user says things like 把结果页留给我 / 别关窗口 / 我自己看 / leave it open for me, call keep_result_page (managed engine). Never tell the user the managed window is kept or still open unless keep_result_page succeeded; if it was refused or not called, say plainly the window is closed. On the relay engine keep_result_page is unavailable and the tab simply stays open in the user's own Chrome: say that, and do not claim it was closed. A successful keep_result_page is the deliverable. Afterwards, do not resubmit the form, fetch the page with shell commands, or copy or resize screenshots.
 - keep_result_page: Keep the active page open for the user after the run ends (closes other tabs; not for relay/unattended runs or the shared personal profile)
 - wait_for_user: When a step in the page can only be done by the user (captcha, sign-in, payment confirmation), call this instead of asking in chat and ending the turn; it shows the user a Done button and blocks until they press it; needs reason (one plain sentence in the user's language, <=120 chars, no URLs/paths/tool names/button names). After Done call get_dom_snapshot before acting; on WAIT_FOR_USER_TIMEOUT end the turn with one plain sentence
 ${browserJevStepDescriptionSuffix()}
@@ -344,7 +336,7 @@ ${browserJevStepDescriptionSuffix()}
 
     if (action in navigateActionMap) {
       if (workbenchPolicy.preferManagedBrowser) {
-        const remapped = remapBrowserToolActionForManagedSession(params, context.agentId);
+        const remapped = remapBrowserToolActionForManagedSession(params);
         if (remapped.error) {
           return appendBrowserWorkbenchNote({
             success: false,

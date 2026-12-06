@@ -79,20 +79,22 @@ export interface DelegationAttachmentRef {
 
 /**
  * submission_key = 'sdk_' + 前 32 hex of
- *   sha256(originSessionId \0 originTurnId \0 action \0 targetIdentity)。
- * 同发起轮同目标同动作 → 同 key；改了正文 → 同 key 不同 fingerprint。
+ *   sha256(originSessionId \0 originTurnId \0 action \0 targetIdentity \0 actionFingerprint)。
+ * 同一轮重放同一载荷复用 key，改正文或附件引用得到新 key。
  */
 export function deriveSubmissionKey(input: {
   originSessionId: string;
   originTurnId: string;
   action: DelegationChainAction;
   targetIdentity: string;
+  actionFingerprint: string;
 }): string {
   const digest = sha256Hex(joined(
     input.originSessionId,
     input.originTurnId,
     input.action,
     input.targetIdentity,
+    input.actionFingerprint,
   ));
   return SUBMISSION_KEY_PREFIX + digest.slice(0, SUBMISSION_KEY_HEX_LENGTH);
 }

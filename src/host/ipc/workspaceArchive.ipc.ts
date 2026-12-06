@@ -546,12 +546,18 @@ async function buildPresentationPagePreview(
       pages: pages.map((page, displayIndex) => ({ ...page, screenshotPath: screenshots[displayIndex] })),
     };
   } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    logger.warn('Presentation preview conversion failed', {
+      filePath: label,
+      reason,
+      libreOfficePhase: (dependencies.libreOfficeState ?? getLibreOfficeState)().phase,
+    });
     await fsp.rm(cacheDir, { recursive: true, force: true });
     return {
       filePath,
       state: 'conversion-failed',
       pages,
-      error: error instanceof Error ? error.message : String(error),
+      error: reason,
     };
   }
 }

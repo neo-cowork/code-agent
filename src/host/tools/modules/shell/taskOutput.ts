@@ -14,6 +14,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
+import { commandReportedFileArtifacts } from '../../artifacts/commandProducedFiles';
 import { taskOutputSchema as schema } from './taskOutput.schema';
 import {
   getTaskOutput,
@@ -22,6 +23,9 @@ import {
   getBackgroundTask,
 } from '../../shell/backgroundTasks';
 import { diagnoseSandboxDenial } from '../../shell/sandboxFailureDiagnostics';
+import { getBackgroundTaskUiLanguage } from '../../../config/backgroundTaskLocale';
+import { isLikelyUnansweredMacOsAutomationPrompt } from '../../../task/macosAutomationPrompt';
+import { getSystemPromptHint } from '../../../../shared/i18n/sessionTaskSlot';
 
 const DEFAULT_TIMEOUT = 30000;
 
@@ -157,6 +161,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
     lines.push('--- Output ---');
     lines.push(result.output || '(no output)');
 
+    let automationPromptLikely = false;
     if (result.status === 'failed') {
       const diagnostic = diagnoseSandboxDenial({
         failureText: result.output,
@@ -164,7 +169,23 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
         workingDirectory: task?.cwd,
       });
       if (diagnostic) lines.push('', diagnostic);
+      if (task && isLikelyUnansweredMacOsAutomationPrompt({
+        command: task.command,
+        status: 'failed',
+        exitCode: result.exitCode,
+        outputFile: task.outputFile,
+      })) {
+        automationPromptLikely = true;
+        lines.push('', getSystemPromptHint(getBackgroundTaskUiLanguage()));
+      }
     }
+
+    // 后台命令的输出里报告的新文件同样挂上（命令启动之后写出的才算）；还在跑的输出可能半截，不挂。
+    const reportedArtifacts = task && result.status !== 'running'
+      ? await commandReportedFileArtifacts({
+        output: result.output ?? '', cwd: task.cwd, sinceMs: task.startTime, sourceTool: schema.name, ctx,
+      })
+      : undefined;
 
     onProgress?.({ stage: 'completing', percent: 100 });
     ctx.logger.info('task_output done', { taskId, status: result.status });
@@ -173,6 +194,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
       ok: true,
       output: lines.join('\n'),
       meta: {
+        ...(reportedArtifacts ? { artifacts: reportedArtifacts } : {}),
         artifact: task?.outputFile
           ? await createFileArtifact(task.outputFile, schema.name, ctx, {
             kind: 'process-log',
@@ -205,6 +227,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
         exitCode: result.exitCode,
         duration: result.duration,
         outputFile: task?.outputFile,
+        ...(automationPromptLikely ? { automationPromptLikely: true } : {}),
       },
     };
   }

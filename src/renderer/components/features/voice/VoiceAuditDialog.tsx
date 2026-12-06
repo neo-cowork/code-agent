@@ -15,9 +15,11 @@ import type { VoiceCallSummary, VoiceTokenUsage } from '@shared/contract/voice';
 import { estimateRealtimeVoiceCost } from '@shared/pricing/estimateRealtimeVoiceCost';
 import { useI18n } from '../../../hooks/useI18n';
 import { formatDateTime } from '../../../utils/formatDateTime';
+import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 import { toast } from '../../../hooks/useToast';
 import { Z_LAYERS } from '../../../styles/zLayers';
 import { Modal } from '../../primitives';
+import { interpolatePlural } from '../../../i18n/interpolate';
 
 type VoiceAuditStatus = 'ok' | 'none' | 'unavailable';
 
@@ -183,7 +185,7 @@ const Section: React.FC<{
         <h3 className="text-sm font-semibold text-zinc-100">{title}</h3>
         <StatusBadge status={status} />
         {status === 'ok' && count !== undefined && (
-          <span className="text-[11px] text-zinc-500">{t.voiceAudit.eventCount.replace('{count}', String(count))}</span>
+          <span className="text-[11px] text-zinc-500">{interpolatePlural(t.voiceAudit.eventCount, count)}</span>
         )}
       </div>
       {note && (
@@ -342,7 +344,7 @@ export const VoiceAuditDialog: React.FC<VoiceAuditDialogProps> = ({ sessionId, s
           <aside className="overflow-y-auto border-r border-white/[0.08] bg-zinc-950/30 p-3">
             <div className="mb-3 flex items-center justify-between px-1">
               <h3 className="text-xs font-semibold text-zinc-300">{labels.callList}</h3>
-              <span className="text-[11px] text-zinc-500">{labels.callCount.replace('{count}', String(calls.length))}</span>
+              <span className="text-[11px] text-zinc-500">{interpolatePlural(labels.callCount, calls.length)}</span>
             </div>
             <div className="space-y-2">
               {calls.map((call) => {
@@ -474,7 +476,7 @@ const TimelineContent: React.FC<{ timeline: VoiceCallTimeline }> = ({ timeline }
       </Section>
 
       <Section title={labels.recording} status={recording.status} note={recording.note} count={recording.files?.length}>
-        {recording.dir && <div className="rounded-lg bg-white/[0.025] p-3 text-xs text-zinc-300"><div className="mb-2 flex items-center gap-2"><FileAudio className="h-4 w-4 text-mark-accent" /><span>{labels.recordingDirectory}</span></div><p className="break-all font-mono text-[11px] text-zinc-500">{recording.dir}</p>{recording.files && <ul className="mt-2 space-y-1">{recording.files.map((file) => <li key={file}>{file}</li>)}</ul>}</div>}
+        {recording.dir && <div className="rounded-lg bg-white/[0.025] p-3 text-xs text-zinc-300"><div className="mb-2 flex items-center gap-2"><FileAudio className="h-4 w-4 text-mark-accent" /><span>{labels.recordingDirectory}</span></div><p className="break-all font-mono text-[11px] text-zinc-500">{formatPathForDisplay(recording.dir)}</p>{recording.files && <ul className="mt-2 space-y-1">{recording.files.map((file) => <li key={file}>{file}</li>)}</ul>}</div>}
       </Section>
     </div>
   );

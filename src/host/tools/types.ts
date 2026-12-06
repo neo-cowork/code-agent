@@ -30,6 +30,8 @@ export interface ToolContext {
   runId?: string;
   /** Native parent used for child-agent settlement, distinct from a surface owner. */
   spawnParentRunId?: string;
+  questionAgentId?: string;
+  questionTask?: { id: string; name: string };
   /** Conversation turn that owns this tool call and its durable projections. */
   turnId?: string;
   /** Stable user message that originated this native turn. */
@@ -73,8 +75,11 @@ export interface ToolContext {
   allowedToolNames?: readonly string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   foregroundToolFace?: boolean;
+  foregroundAutoMcpServerIds?: readonly string[];
   /** 本次 LLM 请求实际下发的工具名列表（来自 requestManifest）；缺省表示未知。 */
   requestToolNames?: readonly string[];
+  /** 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。 */
+  channelGuest?: import('../../shared/contract/channel').ChannelGuestTurn;
   /** Run-scoped discovery source; production callers omit it and use the app singleton. */
   skillDiscoveryService?: SkillDiscoveryService;
   /** Run-scoped telemetry owner propagated to spawned agents. */
@@ -217,6 +222,12 @@ export interface PermissionRequestData {
   agentId?: string;
   runId?: string;
   parentToolUseId?: string;
+  /**
+   * Host-owned anchor: id of the user message of the turn that started this call.
+   * toolExecutor stamps it from ExecuteOptions; a value arriving inside a tool's own
+   * request is overwritten, never trusted.
+   */
+  sourceMessageId?: string;
   forceConfirm?: boolean;
   /**
    * forceConfirm 的成因标记（N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2）：
@@ -243,8 +254,20 @@ export interface PermissionRequestData {
    * 非 external 时属性缺省（≠ null）。
    */
   riskClass?: 'external';
+  /**
+   * N-PERM-NL-RULES-K2：这条审批来自「交回我亲手做」一句话规则（handback）。卡面换
+   * handback 文案与两键（我做完了 / 让 Neo 做这一次）；无人值守停车走同一 flag 进
+   * 收件箱行与通知文案。只改呈现与文案，不改变裁决优先级。
+   */
+  handback?: boolean;
   /** Decision trace: why this permission was requested (populated on deny/ask) */
   decisionTrace?: import('../../shared/contract/decisionTrace').DecisionTrace;
+  /**
+   * Host-internal 执行侧溯源（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：toolExecutor
+   * 在构造审批请求时打上（ledgerOrigin + skill 边界快照），只进 orchestratorPermissions 的
+   * 「Approval request raised」日志，emit/persist 前剥掉。
+   */
+  origin?: import('../../shared/contract/permission').PermissionRequestOrigin;
   /**
    * 账本形参数指纹 + 忠实标记（N-PARKED-APPROVAL-SURVIVE-RESTART-RESUME）：toolExecutor
    * 在需审批时计算，随请求上抛，parkApproval 落进停车 payload 供重启批准时比对。

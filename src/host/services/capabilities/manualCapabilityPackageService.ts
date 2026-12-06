@@ -847,7 +847,7 @@ export class ManualCapabilityPackageService {
     }
     const backupDir = path.join(this.getPluginsDir(), `.uninstall-${pluginId}-${randomUUID()}`);
     const isInternalFeature = referenceManifest.surfaces?.[0] === 'internal-feature';
-    const watcherWasActive = this.registry.pauseWatching();
+    this.registry.pauseWatching();
     let runtimeUnloaded = false;
     let registryRemoved = false;
     try {
@@ -878,7 +878,7 @@ export class ManualCapabilityPackageService {
       this.lifecycle(pluginId, 'rolled_back', 'uninstall failed; restored package');
       throw error;
     } finally {
-      if (watcherWasActive) this.registry.resumeWatching();
+      this.registry.resumeWatching();
     }
   }
 

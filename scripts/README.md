@@ -11,6 +11,7 @@
 | `security/`、`pii/` | 安全扫描、敏感信息和 PII 工具链 |
 | `observability/` | 监控、dashboard 和 telemetry 运维脚本 |
 | `lib/` | 多个脚本复用的无副作用模块 |
+| `runtime-assets/` | 按需下载组件的构建输入（如编译、签名 whisper-cli），产物交给根层 `build-runtime-assets.mjs` 打包 |
 | `claude-e2e/` | Claude Code 专属兼容验收 |
 | `neo-drive/` | 按元素操作、按状态等待地驱动 Neo（无头/真机）的验收工具与基准场景，用法见 `docs/testing/neo-drive.md` |
 

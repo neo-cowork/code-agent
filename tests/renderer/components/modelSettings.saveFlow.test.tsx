@@ -9,6 +9,11 @@
 // storage.setApiKey + config.json 落盘 → 徽标消失 → 新一次 get 让
 // hasConfiguredDefaultRuntimeModel（ensureModelConfigured 的同一判据）为 true，
 // 全程组件不重挂载。
+// 等待纪律（N-FIX-MODELSETTINGS-SAVEFLOW-TEST-LOAD-FLAKE，mini 高负载下间歇红）：
+// - 一次「保存配置」是多跳真实 host 链，每跳都真落盘；点保存后先等链路跑完
+//   （waitForSaveChainDone：保存按钮进了 saving 再退出）再断言，所有 waitFor 显式给 WAIT_BUDGET 上界。
+// - 改表单前先等首屏 settings:get 落地：保存时的提升判定读的是这次载入的设置。
+// - 用例收尾前等仍在飞的保存链落地（afterEach），迟到的写入不会落进下一条用例的现场。
 import React, { useState } from 'react';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -163,6 +168,45 @@ function findProfileSelect(container: HTMLElement, label: string): HTMLSelectEle
   return select as HTMLSelectElement;
 }
 
+// 状态等待的上界：只包住「等到某个可观察状态出现」的 waitFor，不当延时用。
+// 一次「保存配置」是 settings:set → settings:get →（discover_models → settings:get
+// → settings:set）多跳真实 host 链，每跳都真落盘。mini 高负载下单次状态等待可到 1.5 秒
+// （4 份并行 + 16 个 CPU 燃烧进程、load ~100 时实测的最慢值；load 57 时原文件 4 份并行全红），
+// testing-library 默认的 1000ms 会把还在正常推进的链路判成失败。10000ms 是实测最慢值的
+// 6 倍以上余量，又远低于 vitest testTimeout（30000）：真卡死时仍以带断言信息的 waitFor
+// 失败报出，而不是整条用例超时。
+const WAIT_BUDGET = { timeout: 10_000 };
+// afterEach 等仍在飞的保存链落地用的上界：vitest hookTimeout 是 10000（vitest.config.ts），
+// 留一半余量，收尾等不到时报的是 waitFor 的断言而不是钩子超时。
+const TEARDOWN_BUDGET = { timeout: 5_000 };
+
+/** 保存条上仍处于 saving 的按钮数（saving 时文案不是「Save configuration」）。 */
+function countSavingButtons(root: ParentNode): number {
+  return Array.from(root.querySelectorAll('[data-testid="provider-save-bar"] button'))
+    .filter((button) => button.textContent !== 'Save configuration').length;
+}
+
+/**
+ * 点「保存配置」之后调用：先确认保存条真的进了 saving，再等它退出。
+ * handleSave 首行 setIsSaving(true)、finally 才复位，中间每一跳 host 调用都落在这段
+ * 区间里，所以按钮一回到「Save configuration」，host 侧就是终态，也不会再有迟到的写入。
+ */
+async function waitForSaveChainDone(container: HTMLElement): Promise<void> {
+  // 先确认真进了 saving：否则下面的等待会空过，起不到「等链路跑完」的作用
+  expect(countSavingButtons(container)).toBe(1);
+  await waitFor(() => expect(countSavingButtons(container)).toBe(0), WAIT_BUDGET);
+}
+
+/**
+ * 等首屏 settings:get 落地：任务档位下拉只在 strategy 载入后渲染，与 appSettings / providerConfigs
+ * 同一次提交。落地前改表单是另一条竞态——这次载入会用 host 快照覆盖 providerConfigs（粘贴的 key
+ * 从列表行的「未保存」标注里消失），保存时的提升判定也读不到已存设置：读不到已存模型就会去发现，
+ * 读不到「默认 provider 已可用」就不提升。
+ */
+async function waitForSettingsLoaded(container: HTMLElement): Promise<void> {
+  await waitFor(() => expect(findProfileSelect(container, 'Main task model')).toBeTruthy(), WAIT_BUDGET);
+}
+
 beforeAll(() => {
   mocks.userDataDir = mkdtempSync(path.join(os.tmpdir(), 'model-settings-save-flow-'));
 });
@@ -191,17 +235,24 @@ beforeEach(() => {
   useToastStore.setState({ toasts: [] });
 });
 
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  resetPolicyEngine();
-  // 真实 ConfigService 单例 secureStorage 在文件内共享：清掉本文件写过的 key（apiKeyCache
-  // + 持久 store 两处都要清，deleteApiKey 才覆盖）与落盘文件，让每条用例都从出厂默认起跑（顺序无关）。
-  getSecureStorage().deleteApiKey('deepseek');
-  // 第二条用例预置的 zhipu 可用 key 也要清（apiKeyCache 单例跨用例共享）
-  getSecureStorage().deleteApiKey('zhipu');
-  getSecureStorage().deleteApiKey('xiaomi');
-  rmSync(path.join(mocks.userDataDir!, 'userData'), { recursive: true, force: true });
+afterEach(async () => {
+  // 先等仍在飞的保存链落地再拆台：用例体因等待超时提前结束时 handleSave 可能还没走完，
+  // 这时就 rmSync 数据目录，它剩下的 settings:set 会落进下一条用例刚建好的现场，迟到的
+  // 成功 toast 也会记到下一条用例的 spy 上——一条红连带一串红。
+  try {
+    await waitFor(() => expect(countSavingButtons(document.body)).toBe(0), TEARDOWN_BUDGET);
+  } finally {
+    cleanup();
+    vi.restoreAllMocks();
+    resetPolicyEngine();
+    // 真实 ConfigService 单例 secureStorage 在文件内共享：清掉本文件写过的 key（apiKeyCache
+    // + 持久 store 两处都要清，deleteApiKey 才覆盖）与落盘文件，让每条用例都从出厂默认起跑（顺序无关）。
+    getSecureStorage().deleteApiKey('deepseek');
+    // 第二条用例预置的 zhipu 可用 key 也要清（apiKeyCache 单例跨用例共享）
+    getSecureStorage().deleteApiKey('zhipu');
+    getSecureStorage().deleteApiKey('xiaomi');
+    rmSync(path.join(mocks.userDataDir!, 'userData'), { recursive: true, force: true });
+  }
 });
 
 const xiaomiDefault = getProviderInfo('xiaomi')!.defaultModel;
@@ -222,17 +273,21 @@ function discoveredModels(...ids: string[]): DiscoverModelsResult {
 
 async function saveXiaomiKey(baseUrl = customEndpoint, onModelChange?: (config: ModelConfig) => void) {
   const view = render(<Settings initialProvider="xiaomi" onModelChange={onModelChange} />);
+  // 先等首屏 settings:get 落地再改表单：保存时的提升判定读的是这次载入的 appSettings / providerConfigs
+  await waitForSettingsLoaded(view.container);
   const keyInput = await waitFor(() => {
     expect(view.container.querySelector('[data-model-key-status]')?.textContent).toBe('Waiting for API Key');
     const input = view.container.querySelector<HTMLInputElement>('input[data-model-api-key]');
     expect(input).not.toBeNull();
     return input!;
-  });
+  }, WAIT_BUDGET);
   const endpoint = view.getByPlaceholderText(getProviderEndpointForProtocol('xiaomi')!);
   fireEvent.change(endpoint, { target: { value: baseUrl } });
   fireEvent.change(keyInput, { target: { value: xiaomiKey } });
   fireEvent.click(findSaveButton(view.container));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Provider configuration saved'));
+  // 多跳保存链跑完（按钮退出 saving）后，成功 toast 与落库值才是终态。
+  await waitForSaveChainDone(view.container);
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Provider configuration saved'), WAIT_BUDGET);
   return freshSettingsGet();
 }
 
@@ -366,14 +421,14 @@ describe('ModelSettings desktop save flow (real settings handler + real ConfigSe
       expect(input).toBeTruthy();
       expect(input!.disabled).toBe(false);
       return input!;
-    });
+    }, WAIT_BUDGET);
     expect(queryBadge(view.container)).toBeNull();
-    await waitFor(() => expect(view.container.querySelector('[data-model-key-guide]')).not.toBeNull());
+    await waitFor(() => expect(view.container.querySelector('[data-model-key-guide]')).not.toBeNull(), WAIT_BUDGET);
     expect(view.container.querySelector('[data-model-key-status]')?.textContent).toBe('Waiting for API Key');
 
     // type key → 徽标出现（staged-dirty 契约）
     fireEvent.change(keyInput, { target: { value: DEEPSEEK_KEY } });
-    await waitFor(() => expect(queryBadge(view.container)).not.toBeNull());
+    await waitFor(() => expect(queryBadge(view.container)).not.toBeNull(), WAIT_BUDGET);
     expect(view.container.querySelector('[data-model-key-status]')?.textContent).toBe('API Key not saved yet');
     expect(view.container.querySelector('[data-model-key-guide]')).not.toBeNull();
     expect(useToastStore.getState().toasts.some((t) => t.type === 'success')).toBe(false);
@@ -382,9 +437,11 @@ describe('ModelSettings desktop save flow (real settings handler + real ConfigSe
     const saveButton = findSaveButton(view.container);
     expect(saveButton.disabled).toBe(false);
     fireEvent.click(saveButton);
+    // 多跳保存链跑完（按钮退出 saving）后再读终态
+    await waitForSaveChainDone(view.container);
 
     // (a) 徽标消失（真实 set 成功后 setProviderFormDirty(false)）
-    await waitFor(() => expect(queryBadge(view.container)).toBeNull());
+    await waitFor(() => expect(queryBadge(view.container)).toBeNull(), WAIT_BUDGET);
     expect(toast.success).toHaveBeenCalledWith('Provider configuration saved');
 
     // (b) 真实 ConfigService / secureStorage 已持有 key；config.json 落盘且无明文 key
@@ -402,7 +459,7 @@ describe('ModelSettings desktop save flow (real settings handler + real ConfigSe
     expect(nextSendSettings.models.providers.deepseek).toMatchObject({ apiKeyConfigured: true, apiKeySource: 'saved' });
     expect(nextSendSettings.models.providers.deepseek.apiKey).toBeUndefined();
     expect(nextSendSettings.models.providers.longcat).toMatchObject({ apiKeyConfigured: false });
-    await waitFor(() => expect(view.container.querySelector('[data-model-key-status]')?.textContent).toBe('API Key saved'));
+    await waitFor(() => expect(view.container.querySelector('[data-model-key-status]')?.textContent).toBe('API Key saved'), WAIT_BUDGET);
     expect(view.container.querySelector('[data-model-key-guide]')).toBeNull();
     const options = Array.from(view.container.querySelectorAll<HTMLOptionElement>('option'));
     expect(options.some((option) => option.value.startsWith('longcat:::') && option.textContent?.includes('Key needed'))).toBe(true);
@@ -418,7 +475,7 @@ describe('ModelSettings desktop save flow (real settings handler + real ConfigSe
       const select = findProfileSelect(view.container, 'Main task model');
       expect(select.value).toBe(`deepseek:::${nextSendSettings.models.providers.deepseek.model}`);
       return select;
-    });
+    }, WAIT_BUDGET);
     expect(nextSendSettings.models.default).toBe('deepseek');
     expect(nextSendSettings.models.taskStrategy?.profiles.main).toMatchObject({
       provider: 'deepseek',
@@ -426,6 +483,35 @@ describe('ModelSettings desktop save flow (real settings handler + real ConfigSe
     });
     expect(mainSelect.selectedOptions[0]?.textContent).not.toContain('Key needed');
     expect(inputAfterSave).toBe(view.container.querySelector('input[data-model-api-key]'));
+  });
+
+  it('a pasted-but-unsaved key keeps the DeepSeek row out of "✓ Key" until the real save lands', async () => {
+    await startRealHost();
+    const view = render(<Settings />);
+    const keyInput = await waitFor(() => {
+      const input = view.container.querySelector<HTMLInputElement>('input[data-model-api-key]');
+      expect(input).toBeTruthy();
+      return input!;
+    }, WAIT_BUDGET);
+    // 粘贴发生在首屏 settings:get 落地之后（载入会覆盖 providerConfigs）
+    await waitForSettingsLoaded(view.container);
+    const findDeepSeekRow = () =>
+      Array.from(view.container.querySelectorAll('aside button')).find((btn) => btn.textContent?.includes('DeepSeek'));
+    await waitFor(() => expect(findDeepSeekRow()?.textContent).toBeTruthy(), WAIT_BUDGET);
+    expect(findDeepSeekRow()?.textContent).not.toContain('✓ Key');
+
+    // 粘贴 key 未点保存：行仍不算「已有 Key」，行尾与保存条同显「未保存」
+    fireEvent.change(keyInput, { target: { value: DEEPSEEK_KEY } });
+    await waitFor(() => expect(findDeepSeekRow()?.textContent).toContain('API Key not saved yet'), WAIT_BUDGET);
+    expect(findDeepSeekRow()?.textContent).not.toContain('✓ Key');
+    expect(view.container.querySelector('[data-testid="provider-save-bar"]')?.textContent).toContain('API Key not saved yet');
+
+    fireEvent.click(findSaveButton(view.container));
+    // 多跳保存链跑完（按钮退出 saving）后，「✓ Key」与保存条才是终态
+    await waitForSaveChainDone(view.container);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Provider configuration saved'), WAIT_BUDGET);
+    await waitFor(() => expect(findDeepSeekRow()?.textContent).toContain('✓ Key'), WAIT_BUDGET);
+    expect(view.container.querySelector('[data-testid="provider-save-bar"]')?.textContent).not.toContain('API Key not saved yet');
   });
 
   it('promote keeps a main task model slot that already points at a usable provider', async () => {
@@ -451,16 +537,18 @@ describe('ModelSettings desktop save flow (real settings handler + real ConfigSe
       const input = view.container.querySelector<HTMLInputElement>('input[data-model-api-key]');
       expect(input).toBeTruthy();
       return input!;
-    });
+    }, WAIT_BUDGET);
     const mainSelect = await waitFor(() => {
       const select = findProfileSelect(view.container, 'Main task model');
       expect(select.value).toBe(`zhipu:::${seededStrategy.profiles.fast.model}`);
       return select;
-    });
+    }, WAIT_BUDGET);
     fireEvent.change(keyInput, { target: { value: DEEPSEEK_KEY } });
     fireEvent.click(findSaveButton(view.container));
+    // 多跳保存链跑完（按钮退出 saving）后再读终态
+    await waitForSaveChainDone(view.container);
 
-    await waitFor(() => expect(queryBadge(view.container)).toBeNull());
+    await waitFor(() => expect(queryBadge(view.container)).toBeNull(), WAIT_BUDGET);
     // promote 仍发生：默认指针切到 deepseek；但 main 档保持 zhipu 不动（同挂载组件 + 落库双证）
     const after = await freshSettingsGet();
     expect(after.models.default).toBe('deepseek');
@@ -484,14 +572,18 @@ describe('ModelSettings desktop save flow (real settings handler + real ConfigSe
       const input = view.container.querySelector<HTMLInputElement>('input[data-model-api-key]');
       expect(input).toBeTruthy();
       return input!;
-    });
+    }, WAIT_BUDGET);
+    // 粘贴发生在首屏 settings:get 落地之后（载入会覆盖 providerConfigs，行尾的「未保存」标注会丢）
+    await waitForSettingsLoaded(view.container);
     fireEvent.change(keyInput, { target: { value: DEEPSEEK_KEY } });
-    await waitFor(() => expect(queryBadge(view.container)).not.toBeNull());
+    await waitFor(() => expect(queryBadge(view.container)).not.toBeNull(), WAIT_BUDGET);
 
     fireEvent.click(findSaveButton(view.container));
+    // 失败链同样走完（按钮退出 saving）后再断言「没有假保存」
+    await waitForSaveChainDone(view.container);
 
     // 错误 toast 走真实失败信息（穿过真实 handler 的 rejection）
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to save configuration: config disk write failed'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to save configuration: config disk write failed'), WAIT_BUDGET);
     // (a) 徽标仍在 —— 没有假「已保存」
     expect(queryBadge(view.container)).not.toBeNull();
     expect(toast.success).not.toHaveBeenCalled();
@@ -502,5 +594,10 @@ describe('ModelSettings desktop save flow (real settings handler + real ConfigSe
     expect(configService.getSettings().models.providers.deepseek.apiKeyConfigured).toBe(false);
     // (c) 下一次 send 的判据依旧是 false（默认指针 longcat 仍无 key）
     expect(hasConfiguredDefaultRuntimeModel(await freshSettingsGet())).toBe(false);
+    // (d) 列表行同样不认这个未落盘的草稿：DeepSeek 行仍无「✓ Key」
+    const deepseekRow = Array.from(view.container.querySelectorAll('aside button'))
+      .find((btn) => btn.textContent?.includes('DeepSeek'));
+    expect(deepseekRow?.textContent).not.toContain('✓ Key');
+    expect(deepseekRow?.textContent).toContain('API Key not saved yet');
   });
 });

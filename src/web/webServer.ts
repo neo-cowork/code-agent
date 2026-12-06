@@ -14,6 +14,8 @@
 
 // ⚠️ webEnvInit 必须是第一个 import — 设置 CODE_AGENT_CLI_MODE 防止 keytar SIGSEGV
 import './webEnvInit';
+import { beginBackgroundQuestionShutdown } from '../host/tools/utils/backgroundQuestionLedger';
+import { hydrateUserQuestionsAtBoot } from '../host/tools/utils/userQuestionPrompt';
 
 // Platform 模块替代 electron mock
 import { handlers, ipcHost as mockIpcMain, AppWindow, onRendererPush, setBrowserWindowInteractionProbe } from '../host/platform';
@@ -23,7 +25,6 @@ import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import { randomUUID } from 'node:crypto';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { setupAllIpcHandlers, type IpcDependencies } from '../host/ipc';
 import { createLogger } from '../host/services/infra/logger';
 import { loadShellEnvironment } from '../host/services/infra/shellEnvironment';
@@ -49,6 +50,7 @@ import { createQueuedInputStartupSweepGate } from './queuedInputStartupSweep';
 import { kickoffStartupRetention } from './webStartupRetention';
 import { kickoffCloudPrompts } from './webStartupCloudPrompts';
 import { registerMemoryConsolidationJob } from './webStartupMemoryJobs';
+import { startEventLoopWatchdog } from './eventLoopWatchdog';
 import { setupWebLogBridge } from './webLogBridgeSetup';
 import { kickoffWebStartupServices } from './webStartupServices';
 import { killPortHolder } from './portCleanup';
@@ -80,31 +82,6 @@ function dumpBootTiming(): void {
   });
 }
 
-// ── Event loop stall watchdog ───────────────────────────────────────
-// 2026-08-08 role e2e 排查留下的取证钩子：那次失败运行里 webServer **整整 36 秒零日志
-// 输出**，且 MCP 的 30s 超时定时器晚了约 7 秒才打出来——典型的事件循环被堵住，而当时
-// 什么都没记下来，只能靠"日志静默"这种间接证据推断。这里只**报告**不修复：
-// 停顿超过阈值就打一行，正常情况下完全静音。
-// 关：CODE_AGENT_LOOP_WATCHDOG=0；阈值：CODE_AGENT_LOOP_WATCHDOG_MS（默认 1000）。
-function startEventLoopWatchdog(): void {
-  if (process.env.CODE_AGENT_LOOP_WATCHDOG === '0') return;
-  const thresholdMs = Number(process.env.CODE_AGENT_LOOP_WATCHDOG_MS) || 1_000;
-  const histogram = monitorEventLoopDelay({ resolution: 20 });
-  histogram.enable();
-  const timer = setInterval(() => {
-    const maxMs = histogram.max / 1e6;   // 纳秒 → 毫秒
-    if (maxMs >= thresholdMs) {
-      logger.warn('[loop-watchdog] event loop stalled', {
-        max_ms: +maxMs.toFixed(1),
-        mean_ms: +(histogram.mean / 1e6).toFixed(1),
-        p99_ms: +(histogram.percentile(99) / 1e6).toFixed(1),
-        window_s: 5,
-      });
-    }
-    histogram.reset();
-  }, 5_000);
-  timer.unref();   // 别因为它拖着进程不退出
-}
 startEventLoopWatchdog();
 
 // 崩溃上报尽早初始化（无 SENTRY_DSN 时为 no-op）
@@ -337,7 +314,7 @@ export function startWebCapabilityBootstrap(
 // SSE 客户端管理 & 会话缓存（从 helpers/ 导入）
 // ============================================================================
 
-import { broadcastSSE, sseClients } from './helpers/sse';
+import { broadcastSSE, hasInteractiveSSEClient } from './helpers/sse';
 import { applyDbIntegrityOutcome, dbAvailable, setDbAvailable } from './helpers/sessionCache';
 import { ensureUploadRootDir, scheduleExpiredUploadReap } from './helpers/upload';
 
@@ -373,7 +350,7 @@ import { backgroundContinueDetachArmed, createDaemonExitRechecker, shouldStayRes
 import { drainPendingOpsForShutdown, isDrainWatchdogActive } from '../host/services/daemon/daemonDrain';
 import { installExitCauseProbes, markShellPipeDetached, recordShutdownCause } from './shutdownCause';
 import { getBackgroundTaskLedger } from '../host/task/backgroundTaskLedger';
-import { closeIdleManagedBrowsers } from '../host/services/infra/browser/closeIdleManagedBrowsers';
+import { closeDetachedManagedBrowsers, closeIdleManagedBrowsers } from '../host/services/infra/browser/closeIdleManagedBrowsers';
 import { listForegroundPermissionRequests, onForegroundPermissionStateChange } from './foregroundPermissionRegistry';
 import { createWebSessionContext } from './sessionDomainHandler';
 import { startDurableRunStartup } from './durableRunStartup';
@@ -382,6 +359,9 @@ import type { DurableRecoveryDispatchResult } from '../host/runtime/durableRecov
 
 // Re-export broadcastSSE for backward compatibility
 export { broadcastSSE };
+
+// 宿主当前仍可应答的审批：前台岛 + TaskManager（快照补全与「答完广播」共用同一份）
+const listPendingPermissionRequests = () => [...listForegroundPermissionRequests(), ...getTaskManager().listPendingPermissionRequests()];
 
 // Bridge: platform rendererBus → SSE clients
 onRendererPush((channel, data) => {
@@ -809,6 +789,7 @@ async function initializeServices(): Promise<void> {
     void import('../host/externalImport/chatsAutoSync').then((m) => m.startChatsAutoSync(() => broadcastSSE(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined)));
     void import('../host/externalImport/skillsAutoSync').then((m) => m.startSkillsAutoSync());
     void import('../host/externalImport/instructionsAutoSync').then((m) => m.startInstructionsAutoSync());
+    void import('../host/externalImport/mcpAutoSync').then((m) => m.startMcpAutoSync());
   }
 
   // 8. Log Bridge + P3-A 只读任务状态 provider。
@@ -856,7 +837,7 @@ async function initializeServices(): Promise<void> {
  */
 // Web 模式的全局 BrowserWindow 实例（webContents.send → broadcastSSE）
 const webModeWindow = new AppWindow();
-setBrowserWindowInteractionProbe(() => sseClients.size > 0);
+setBrowserWindowInteractionProbe(() => hasInteractiveSSEClient());
 
 // 注册到 main/app/window.ts 的 module-level mainWindow，让所有调
 // getMainWindow() 的后台服务（auth、update、mcp 等）能拿到 mock window
@@ -913,6 +894,11 @@ function registerHandlers(): void {
         hydrateApprovalGatesAtBoot(pendingApprovalRepo);
       } catch (err) {
         logger.warn('PendingApproval hydration failed (web):', (err as Error).message);
+      }
+      try {
+        hydrateUserQuestionsAtBoot(pendingApprovalRepo);
+      } catch (err) {
+        logger.warn('Background question hydration failed:', err);
       }
     }
 
@@ -1010,6 +996,7 @@ function registerHandlers(): void {
     handlers,
     pendingDevPermissions,
     getCurrentSessionId: () => currentSessionId,
+    listPendingPermissionRequests,
     logger,
   });
 
@@ -1167,13 +1154,14 @@ async function main(): Promise<void> {
       pluginsDir: (await import('../host/plugins/pluginLoader')).getPluginsDir(),
     },
     deliverCompanionPermission,
-    getPendingPermissionRequests: () => [...listForegroundPermissionRequests(), ...getTaskManager().listPendingPermissionRequests()],
+    getPendingPermissionRequests: listPendingPermissionRequests,
     registerQueuedInputStartupSweep: (runStartupSweep) => queuedInputStartupSweep.registerTrigger(runStartupSweep),
     registerQueuedInputEnqueueHook: (onEnqueued) => { onQueuedInputEnqueued = onEnqueued; setDelegationEnqueueSignal(onEnqueued); },
     registerQueuedInputSendNowHook: (sendNow) => { onQueuedInputSendNow = sendNow; },
     onRendererReady: () => resolveRendererWindowReady?.(),
   });
   queuedInputStartupSweep.maybeRun();
+  void import('./mcpAppSandboxOrigin').then((sandbox) => sandbox.startMcpAppSandboxOrigin()).catch((error) => logger.warn('MCP app sandbox origin unavailable', error)); // MCP Apps 独立源沙箱，起不来界面退回文字结果
 
   const server = attachHostWebSocketUpgradeDispatcher(http.createServer(app));
 
@@ -1218,6 +1206,7 @@ async function main(): Promise<void> {
   // 'stdin-error'；无参调用 = daemon rechecker 触发。落盘在 shutdownCause.ts。
   const shutdown = async (source?: string) => {
     recordShutdownCause(source ?? 'daemon-rechecker');
+    beginBackgroundQuestionShutdown();
     closeIdleManagedBrowsers('shutdown');
     configService.stopWatchingConfigFile();
     console.log('\nShutting down...');
@@ -1347,10 +1336,10 @@ async function main(): Promise<void> {
       return;
     }
     logger.info('[daemon] shell exited while busy — staying resident (runs/companion/approval/armed schedules)');
-    closeIdleManagedBrowsers('shell-exit-resident');
+    void closeDetachedManagedBrowsers('shell-exit-resident');
   };
   if (daemonExitRechecker) {
-    const onResidencySignal = () => { if (!shellPipeAttached) closeIdleManagedBrowsers('residency-idle'); daemonExitRechecker.recheck(); daemonResidency?.report(); };
+    const onResidencySignal = async () => { if (!shellPipeAttached) await closeDetachedManagedBrowsers('residency-idle'); daemonExitRechecker.recheck(); daemonResidency?.report(); };
     runRegistry.onIdleTransition(onResidencySignal);
     onForegroundPermissionStateChange(onResidencySignal);
     getTaskManager().on('event', onResidencySignal);

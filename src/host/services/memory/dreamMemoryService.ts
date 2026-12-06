@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import type { Message } from '../../../shared/contract';
+import { isRelayedInputMessage } from '../../../shared/contract/message';
 import type {
   MemoryEntry,
   MemoryEntryKind,
@@ -80,6 +81,8 @@ export interface DreamRunReport {
 }
 
 export interface DreamMemoryDatabase extends TranscriptHistoryDatabase {
+  findMemoryByEntryId(entryId: string): MemoryRecord | null;
+  listMemoriesWithInjectionFeedback(): MemoryRecord[];
   listSessions(limit?: number, offset?: number, includeArchived?: boolean): SessionLike[];
   getRecentMessages(sessionId: string, count: number): Message[];
   listMemories(options?: {
@@ -327,6 +330,8 @@ export async function extractDreamCandidatesFromRecentMessages(input: DreamCandi
   for (const session of input.sessions) {
     const messages = input.messagesBySession.get(session.id) || [];
     for (const msg of messages) {
+      // 宿主转交的任务说明/回写通知不是用户反馈，也不是项目事实。
+      if (isRelayedInputMessage(msg)) continue;
       const text = compact(extractMessageText(msg), 900);
       if (text.length < 20 || !hasDurableSignal(text)) continue;
       const firstLine = compact(text.split(/\r?\n/)[0], 100);

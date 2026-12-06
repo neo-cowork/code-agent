@@ -88,7 +88,9 @@ function createFakeWindow(initialUrl = 'about:blank') {
     getLiveTabUrl: () => tab.url,
     relaunchIsolatedForResume: vi.fn(async () => { running = true; }),
     getActiveTab: () => (running ? { ...tab } : null),
+    getLiveActiveTab: async () => service.getActiveTab(),
     listTabs: () => (running ? [{ ...tab }] : []),
+    listLiveTabs: async () => service.listTabs(),
     navigate,
     exportStorageState: vi.fn(async (filePath: string) => {
       await fs.promises.writeFile(filePath, JSON.stringify({ cookies: [{ name: 'neo_demo_session', value: '1' }], origins: [] }), 'utf8');

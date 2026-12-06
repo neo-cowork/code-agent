@@ -8,6 +8,8 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { binaryNotTextUserMessage } from '../../../../shared/i18n/binaryNotTextRefusal';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type { ToolResult } from '../../../protocol/tools';
 
 const BINARY_REDIRECTS: Record<string, string> = {
@@ -15,8 +17,26 @@ const BINARY_REDIRECTS: Record<string, string> = {
   '.xls': 'read_xlsx',
   '.docx': 'read_docx',
   '.pdf': 'read_pdf',
-  '.pptx': 'read_file 不支持此格式',
 };
+
+/** .pptx 没有对应的文本读取工具，不能再拼成「Use <假工具名> tool instead」。 */
+const PPTX_NO_TEXT_READER = 'no text reader for .pptx is available here; tell the user plainly.';
+
+/**
+ * 模型可见的收尾规则。界面句在 userMessage，不写进这句。
+ * 先做上面点名的替代动作，再回复：不能让「告诉用户读不了」盖过 read_pdf / image_analyze 这类重定向。
+ */
+const MODEL_REPLY_RULE =
+  'If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user\'s language and do not quote this message or name tools.';
+
+function refuseBinary(guidance: string, filePath: string): ToolResult<string> {
+  return {
+    ok: false,
+    error: `${guidance} ${MODEL_REPLY_RULE}\nPath: ${filePath}`,
+    userMessage: binaryNotTextUserMessage(getHostUiLocale()),
+    code: 'BINARY_FILE_NOT_TEXT',
+  };
+}
 
 /** 图片按文本读会得到数十万字符乱码并永久留在历史里；改为短重定向。 */
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']);
@@ -100,8 +120,9 @@ function sniffExtension(head: Buffer): string | null {
 
 /**
  * 仅按后缀判定；命中返回短拒绝结果，否则 null。
- * imageExtraHint 只拼进图片分支：调用方（Blob）传的补充提示是图片语境，
- * 不能贴到压缩包/音视频等其它拒绝上。
+ * userMessage 是界面语言的一句人话（无工具名）；error 是给模型的指路，并要求用用户的语言复述、不要引用。
+ * imageExtraHint 只拼进图片分支的 error：调用方（Blob）传的补充提示是图片语境，
+ * 不能贴到压缩包/音视频等其它拒绝上，也不能进 userMessage。
  */
 export function binaryRefusalForExtension(
   filePath: string,
@@ -110,27 +131,19 @@ export function binaryRefusalForExtension(
   requestToolNames?: readonly string[],
 ): ToolResult<string> | null {
   if (IMAGE_EXTENSIONS.has(ext)) {
-    return {
-      ok: false,
-      error: `Cannot read ${ext} file as text. ${imageReadHint(requestToolNames)}${imageExtraHint}\nPath: ${filePath}`,
-      code: 'BINARY_FILE_NOT_TEXT',
-    };
+    // imageExtraHint 只进 error（模型指引），不进 userMessage。
+    return refuseBinary(`${imageReadHint(requestToolNames)}${imageExtraHint}`, filePath);
+  }
+  if (ext === '.pptx') {
+    return refuseBinary(PPTX_NO_TEXT_READER, filePath);
   }
   const redirect = BINARY_REDIRECTS[ext];
   if (redirect) {
-    return {
-      ok: false,
-      error: `Cannot read ${ext} file as text — binary content will be garbled. Use ${redirect} tool instead.\nPath: ${filePath}`,
-      code: 'BINARY_FILE_NOT_TEXT',
-    };
+    return refuseBinary(`Use ${redirect} tool instead.`, filePath);
   }
   const classHint = SUFFIX_CLASS_HINTS.get(ext);
   if (classHint) {
-    return {
-      ok: false,
-      error: `Cannot read ${ext} file as text — binary content will be garbled. ${classHint}\nPath: ${filePath}`,
-      code: 'BINARY_FILE_NOT_TEXT',
-    };
+    return refuseBinary(classHint, filePath);
   }
   return null;
 }

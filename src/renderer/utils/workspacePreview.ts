@@ -14,6 +14,7 @@ import { normalizeDesignBrief } from '@shared/contract/designBrief';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
 import { getFileExtension, isPreviewable } from './previewable';
 import { isReadOnlyArtifactTool } from './artifactOwnership';
+import { basename, collectMessageFileArtifacts, resolvePath } from './workspaceFileItems';
 import { buildReceiptPresentation } from './receiptPresentation';
 
 const FILE_METADATA_KEYS = [
@@ -42,8 +43,6 @@ export interface WorkspacePreviewSections {
   materialItems: WorkspacePreviewItem[];
   receiptItems: WorkspacePreviewItem[];
 }
-
-export type WorkspacePreviewRuntimeStatus = 'booting' | 'ready' | 'error';
 
 export interface WorkspacePreviewHtmlSrcdocOptions {
   previewId?: string;
@@ -240,19 +239,6 @@ export function buildWorkspacePreviewHtmlSrcdoc(
   }
 
   return `<!DOCTYPE html><html><head>${runtimeHead}</head><body>${source}</body></html>`;
-}
-
-function basename(value: string): string {
-  return value.split('/').filter(Boolean).pop() || value;
-}
-
-function resolvePath(filePath: string, workingDirectory?: string | null): string {
-  const trimmed = filePath.trim();
-  if (!trimmed) return trimmed;
-  if (trimmed.startsWith('/') || trimmed.startsWith('~') || /^[a-z]+:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  return workingDirectory ? `${workingDirectory.replace(/\/+$/, '')}/${trimmed}` : trimmed;
 }
 
 function fileKindForPath(filePath: string): WorkspacePreviewKind {
@@ -466,8 +452,6 @@ function artifactKind(type: string): WorkspacePreviewKind {
       return 'chart';
     case 'mermaid':
       return 'diagram';
-    case 'question_form':
-      return 'question_form';
     case 'image':
       return 'image';
     case 'audio':
@@ -524,27 +508,26 @@ function collectMessageArtifacts(
   for (const message of messages) {
     if (!message.artifacts?.length) continue;
     for (const artifact of message.artifacts) {
-      const isQuestionForm = artifact.type === 'question_form';
       addItem(items, seen, {
         id: `artifact:${message.id}:${artifact.id}`,
         kind: artifactKind(artifact.type),
-        title: isQuestionForm ? (artifact.title || '设计 brief 收集') : (artifact.title || artifact.type),
-        subtitle: isQuestionForm ? '请补齐后提交' : `v${artifact.version}`,
-        status: isQuestionForm ? 'draft' : 'ready',
+        title: artifact.title || artifact.type,
+        subtitle: `v${artifact.version}`,
+        status: 'ready',
         createdAt: message.timestamp,
         source: {
           kind: 'message',
-          label: isQuestionForm ? 'Brief form' : 'Assistant artifact',
+          label: 'Assistant artifact',
           messageId: message.id,
         },
         content: {
           html: artifact.type === 'generative_ui' ? artifact.content : undefined,
-          json: ['chart', 'spreadsheet', 'document', 'question_form', 'neo_ui'].includes(artifact.type)
+          json: ['chart', 'spreadsheet', 'document', 'neo_ui'].includes(artifact.type)
             ? artifact.content
             : undefined,
           text: artifact.type === 'mermaid' ? artifact.content : undefined,
         },
-        actions: isQuestionForm ? [] : [
+        actions: [
           { kind: 'copy', label: 'Copy' },
         ],
         revision: {
@@ -554,8 +537,7 @@ function collectMessageArtifacts(
           parentRef: artifact.parentId ? `artifact:${artifact.parentId}` : undefined,
           changeSummary: artifact.parentId ? `Updated from ${artifact.parentId}` : undefined,
         },
-        priority: isQuestionForm ? 85 : 40,
-        currentTurn: isQuestionForm ? true : undefined,
+        priority: 40,
       }, `artifact:${artifact.id}`);
     }
   }
@@ -854,6 +836,31 @@ function collectCurrentTurnArtifacts(
   }
 }
 
+/**
+ * 消息自带的文件产物（最终回复链接到的新文件、后台任务写出的文件）：与工具结果里的文件
+ * 同一条产物链、同一个去重键（file:<path>），同一文件只列一次。
+ */
+function collectMessageFileArtifactItems(
+  items: WorkspacePreviewItem[],
+  seen: Set<string>,
+  messages: Message[],
+  workingDirectory?: string | null,
+): void {
+  for (const artifact of collectMessageFileArtifacts(messages, workingDirectory)) {
+    addItem(items, seen, {
+      id: `file:${artifact.path}`,
+      kind: fileKindForPath(artifact.path),
+      title: artifact.title,
+      status: 'ready',
+      createdAt: artifact.createdAt,
+      source: { kind: 'message', messageId: artifact.messageId },
+      file: artifact.file,
+      actions: actionsForFile(artifact.path),
+      priority: 30,
+    }, `file:${artifact.path}`);
+  }
+}
+
 function hasPreviewablePayload(item: WorkspacePreviewItem): boolean {
   const content = item.content;
   return Boolean(
@@ -900,6 +907,7 @@ export function buildWorkspacePreviewSections(input: BuildWorkspacePreviewSectio
   collectCurrentTurnArtifacts(items, materialItems, receiptItems, seen, input.currentTurnArtifacts, input.workingDirectory);
   collectToolOutputs(items, materialItems, receiptItems, seen, messages, input.workingDirectory);
   collectMessageArtifacts(items, seen, messages);
+  collectMessageFileArtifactItems(items, seen, messages, input.workingDirectory);
 
   const byPriorityThenRecency = (left: WorkspacePreviewItem, right: WorkspacePreviewItem) => {
     const byPriority = (right.priority ?? 0) - (left.priority ?? 0);

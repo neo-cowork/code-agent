@@ -2,12 +2,17 @@
 // Settings namespace translations (en/Core) — 纯平移拆分（债务门）
 // ============================================================================
 
+import { enAdminSettings } from './adminSettings';
 import { permissionVocabularyEn } from './permissionVocabulary';
 
 export const enSettingsCore = {
     pageLoadFailed: 'This settings page can’t load right now.',
     reloadPage: 'Reload',
     tabs: {
+      ...enAdminSettings.telemetry.tabs,
+      adminUsers: 'Users',
+      adminEntitlements: 'Entitlements',
+      adminRelays: 'Shared relays',
       general: 'Permissions & security',
       model: 'General model',
       visualModels: 'Multimodal models',
@@ -48,6 +53,7 @@ export const enSettingsCore = {
       capabilities: 'Capability center',
     },
     tabGroups: {
+      admin: 'Admin',
       models: 'Models & capabilities',
       basics: 'Preferences',
       work: 'Work & collaboration',
@@ -66,7 +72,12 @@ export const enSettingsCore = {
       stay: 'Keep editing',
     },
     searchIndex: {
+      ...enAdminSettings.telemetry.tabs,
+      adminUsage: 'Cloud evaluator usage',
+      adminEntitlements: 'Entitlements',
+      adminRelays: 'Shared relays',
       permissionMode: 'Safety mode',
+      osSandbox: 'OS sandbox',
       modelRoutingStrategy: 'Model routing strategy',
       voiceInput: 'Voice input',
       voiceLive: 'Live Voice',
@@ -133,7 +144,7 @@ export const enSettingsCore = {
       telegram: 'Telegram',
       httpApi: 'HTTP API',
       externalImport: 'Import from other AI apps',
-      lightMemory: 'Light Memory',
+      lightMemory: 'Memory files',
       sessionStats: 'Session stats',
       modelUsage: 'Model usage',
       automaticScreenMemory: 'Automatic screen memory',
@@ -291,10 +302,18 @@ export const enSettingsCore = {
         },
         sandbox: {
           title: 'OS sandbox',
-          available: 'Bash runs inside the OS sandbox by default in Default and Accept edits modes.',
-          unavailable: 'OS sandbox is unavailable on this machine. Bash will run with an explicit degradation mark instead of a silent naked fallback.',
-          disabled: 'OS sandbox is turned off. OS_SANDBOX_ENABLED=false is an emergency opt-out only.',
-          installHint: 'On Linux, install bubblewrap (bwrap). macOS uses the built-in sandbox-exec.',
+          available: {
+            description: 'On. Commands that run in the sandbox can change files only in the current work folder and temporary folders. Internet access is blocked by default, with exceptions for some commands.',
+            hint: 'This is an extra layer of protection. You do not need to set anything up.',
+          },
+          disabled: {
+            description: 'Off. Commands Neo runs may change files outside the work folder. When Neo needs your approval, the confirmation card will say the command will run without isolation.',
+            hint: 'The sandbox was turned off in Neo’s startup settings. This is intended for short troubleshooting sessions. If you did not turn it off on purpose, ask the person who installed Neo to restore the default settings.',
+          },
+          unavailable: {
+            description: 'The sandbox is unavailable on this computer. Neo may still run commands that can change files outside the work folder. When Neo needs your approval, the confirmation card will say the command will run without isolation.',
+            hint: 'On macOS, restart your computer and check this page again. On Linux, install bubblewrap first.',
+          },
         },
         controlPlane: {
           title: 'Permission control plane',
@@ -327,6 +346,8 @@ export const enSettingsCore = {
           recommended: 'Recommended',
         },
         userRules: {
+          kindLabels: { deny: 'Deny', ask: 'Ask', allow: 'Allow' },
+          savedKindLabels: { deny: 'deny', ask: 'ask', allow: 'allow' },
           title: 'User-level permission rules',
           description: 'One Tool(glob) rule per line. These affect the main Agent and all sub-agents.',
           denyCaption: 'Deny, highest priority',
@@ -342,6 +363,7 @@ export const enSettingsCore = {
             malformed: 'The rule syntax is invalid. Use a tool name or Tool(pattern).',
             specifierNotSupported: 'This tool does not take a pattern.',
             allowAllBash: 'Allowing every Bash command is not permitted. Use a narrower pattern or the ask list.',
+            protectedAction: 'This action cannot be set to Allow. Choose Ask or Block.',
           },
         },
         semantics: {
@@ -731,22 +753,44 @@ export const enSettingsCore = {
       vocabularyCount: 'Valid terms: {count}/100',
       saving: 'Saving',
       effectiveNextRecording: 'Settings take effect on the next recording',
+      fillProviderKey: 'Fill in the {provider} key in Model services',
+      // 不写成「Groq Key」：模式卡文案门禁止这个词形（voiceInputSettings.test.tsx）
+      fillGroqKey: 'Fill in your Groq API key',
+      groqKey: {
+        title: 'Groq API key',
+        help: 'Create a key on the API Keys page at console.groq.com/keys. Opening that site requires access to overseas networks.',
+        placeholder: 'Paste your Groq API key',
+        save: 'Save',
+        saved: 'Saved',
+        replace: 'Replace',
+        remove: 'Remove',
+        savedToast: 'Groq API key saved',
+        removedToast: 'Groq API key removed',
+        saveFailed: 'Couldn’t save the Groq API key. Try again.',
+        removeFailed: 'Couldn’t remove the Groq API key. Try again.',
+        removeTitle: 'Remove the Groq API key?',
+        removeMessage: 'Transcription will stop using this key. You can enter a key again at any time.',
+      },
+      localReady: 'Local speech recognition is ready on this computer.',
+      localFirstNotReady: 'Local speech recognition isn’t ready yet. This mode will use “Transcribe after speaking” in the cloud.',
+      localOnlyNotReady: 'Local speech recognition isn’t ready yet. This mode can’t transcribe now. Switch to a cloud mode.',
+      localCheckUnavailable: 'Couldn’t check local speech recognition on this computer right now.',
       modes: {
         stream: {
           label: 'Live transcription',
-          description: 'Words appear in the composer as you speak. Uses your own DashScope key (billed by duration, about ¥0.009/min)',
+          description: 'Words appear in the message box as you speak. Uses the key you saved under {provider}. You pay for speaking time, about ¥0.009/min.',
         },
         'cloud-only': {
           label: 'Transcribe after speaking',
-          description: 'Transcribes once you stop recording. Uses your own Groq key — high accuracy, pay per use',
+          description: 'Get accurate text after you stop recording. Uses your own Groq API key and you pay per use. Groq is an overseas service and requires access to overseas networks.',
         },
         'local-first': {
           label: 'Local first',
-          description: 'Try local whisper-cpp first, fall back to Groq. Requires setup: brew install whisper-cpp and a model in ~/.cache/whisper/',
+          description: 'Tries to turn speech into text on this computer first. If it can’t, it switches to the cloud mode “Transcribe after speaking.”',
         },
         'local-only': {
           label: 'Local only',
-          description: 'Audio never leaves this device and costs nothing; accuracy is below cloud. Also requires whisper-cpp and a model',
+          description: 'Audio stays on this computer and transcription is free. It’s less accurate than cloud transcription.',
         },
       },
       // 语言选项用 autonym（各语言自己的文字），与 zh 侧一致——用户找自己的语言认原生文字
@@ -761,7 +805,8 @@ export const enSettingsCore = {
       },
     },
     voiceModel: {
+      transcriptionDefaultModel: 'small-q5_1 · about 190 MB · MIT license',
       transcriptionModelLabel: 'Transcription model',
-      transcriptionModelNote: 'Local whisper-cpp recognition model — only used by local transcription modes (Local first / Local only)',
+      transcriptionModelNote: 'This model is used in the Local first and Local only transcription modes.',
     },
 };

@@ -9,17 +9,21 @@
 //    （目录没有回落 id），详情页可停用（enabled=false）/删除。
 // 「停用后不再触发」的 host 侧行为在 tests/unit/cron/cronEventTrigger.test.ts。
 // ============================================================================
+import { ConfirmPromptHost } from '../../../src/renderer/components/ConfirmPromptHost';
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { ChannelAccount } from '../../../src/shared/contract/channel';
 import { validateEventScheduleConstraints } from '../../../src/shared/cronEventValidation';
-import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 import { cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
 
 const ipc = vi.hoisted(() => ({
   invoke: vi.fn(),
+  invokeDomain: vi.fn(),
   on: vi.fn(() => () => undefined),
 }));
 
@@ -37,6 +41,7 @@ import {
   formatScheduleSummary,
 } from '../../../src/renderer/components/features/cron/types';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const feishuAccount: ChannelAccount = {
   id: 'account-feishu',
@@ -143,7 +148,7 @@ async function fillEventJob(options: { chat?: 'group' | 'manual' | 'none'; budge
   fireEvent.change(controlForLabel('任务名称'), { target: { value: '盯群消息' } });
 
   fireEvent.click(screen.getByText('执行动作'));
-  fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
+  fireEvent.change(controlForLabel('执行方式'), { target: { value: 'default' } });
   fireEvent.change(controlForLabel('任务指令'), { target: { value: '处理新消息' } });
 
   // 回到基本设置页：事件字段与内联护栏提示挂在这里（tab 卸载式渲染）。
@@ -152,6 +157,8 @@ async function fillEventJob(options: { chat?: 'group' | 'manual' | 'none'; budge
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // 编辑器自己也走 invokeDomain 拉角色/项目列表；每条用例从「什么都不回」起步，桩实现不串台。
+  ipc.invokeDomain.mockReset();
   ipc.on.mockReturnValue(() => undefined);
   mockChannelCatalog([feishuAccount, telegramAccount]);
   useCronStore.setState({
@@ -366,7 +373,6 @@ describe('② 列表/详情可见 + 停用/删除', () => {
   });
 
   it('详情页摘要显示账号名/群名；停用走 updateJob(enabled=false)，删除走 deleteJob', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     useCronStore.setState({
       jobs: [makeEventJob()],
       loadExecutions: vi.fn(),
@@ -376,7 +382,7 @@ describe('② 列表/详情可见 + 停用/删除', () => {
       updateJob: vi.fn(async () => null),
       deleteJob: vi.fn(async () => true),
     });
-    render(<CronJobDetail job={makeEventJob()} />);
+    render(<><CronJobDetail job={makeEventJob()} /><ConfirmPromptHost /></>);
 
     expect(screen.getByText('盯群消息')).toBeTruthy();
     await waitFor(() => expect(screen.getByText('通道消息 · 工作飞书 · 林晨, 苏三')).toBeTruthy());
@@ -386,8 +392,9 @@ describe('② 列表/详情可见 + 停用/删除', () => {
       expect(useCronStore.getState().updateJob).toHaveBeenCalledWith('job-event', { enabled: false }));
 
     fireEvent.click(screen.getByText('删除'));
+    const dialog = await screen.findByRole('dialog', { name: '删除定时任务' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
     await waitFor(() => expect(useCronStore.getState().deleteJob).toHaveBeenCalledWith('job-event'));
-    expect(confirmSpy).toHaveBeenCalled();
   });
 });
 
@@ -417,11 +424,25 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     });
   }
 
-  /** cron:listMailSources 的域 IPC 桩（cronClient 走 window.domainAPI，不经 ipcService 桩）。 */
-  function stubMailSources(data: unknown): void {
-    (window as unknown as { domainAPI?: unknown }).domainAPI = {
-      invoke: async () => ({ success: true, data }),
-    };
+  /** cron:listMailSources 的域 IPC 桩（cronClient 走 window.domainAPI，不经 ipcService 桩）。
+   *  多给几份 data = 第 N 次调用回第 N 份（最后一份兜底），返回桩本身供数调用次数。 */
+  function stubMailSources(...data: unknown[]): Mock {
+    let calls = 0;
+    const invoke = vi.fn(async (_domain: string, action: string) => ({
+      success: true,
+      data: action === 'getSchedulePreapproval' ? null : data[Math.min(calls++, data.length - 1)],
+    }));
+    (window as unknown as { domainAPI?: unknown }).domainAPI = { invoke };
+    return invoke;
+  }
+
+  function listMailSourcesCalls(invoke: Mock): number {
+    return invoke.mock.calls.filter(([domain, action]) => domain === IPC_DOMAINS.CRON && action === 'listMailSources').length;
+  }
+
+  /** ipcService.invokeDomain 里打开系统设置的那几次（编辑器另有角色/项目列表调用，不计）。 */
+  function automationSettingsCalls(): unknown[][] {
+    return ipc.invokeDomain.mock.calls.filter(([, action]) => action === 'openAutomationSettings');
   }
 
   const mailSourcesOk = {
@@ -524,7 +545,8 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
 
     fireEvent.click(screen.getByText('保存修改'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
     const updateJob = useCronStore.getState().updateJob as Mock;
     await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
     expect(updateJob).toHaveBeenCalledWith('job-hook', expect.objectContaining({
@@ -550,7 +572,8 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
     fireEvent.click(screen.getByText('保存修改'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
 
     const updateJob = useCronStore.getState().updateJob as Mock;
     await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
@@ -590,7 +613,8 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     fireEvent.change(accountSelect, { target: { value: 'gmail' } });
     fireEvent.click(screen.getByText('保存修改'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
 
     const updateJob = useCronStore.getState().updateJob as Mock;
     await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
@@ -628,12 +652,13 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     fireEvent.change(controlForLabel('任务名称'), { target: { value: '盯收件箱' } });
     // Agent 动作参数与通道 event 流同一道（动作类型已被护栏钉成 Agent）。
     fireEvent.click(screen.getByText('执行动作'));
-    fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
+    fireEvent.change(controlForLabel('执行方式'), { target: { value: 'default' } });
     fireEvent.change(controlForLabel('任务指令'), { target: { value: '处理新邮件' } });
     fireEvent.click(screen.getByText('基本设置'));
     fireEvent.click(screen.getByText('创建任务'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
 
     const createJob = useCronStore.getState().createJob as Mock;
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
@@ -664,11 +689,13 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     expect(useCronStore.getState().createJob).not.toHaveBeenCalled();
   });
 
-  it('mail 连接器不可用三态：没启用 / 没授权 / 非 macOS 的提示可区分，都带去设置按钮（平台态除外）', async () => {
-    for (const [reason, expected, hasButton] of [
-      ['connector-not-enabled', cronCenterZh.cronCenter.eventMailUnavailableNotEnabled, true],
-      ['not-authorized', cronCenterZh.cronCenter.eventMailUnavailableNotAuthorized, true],
-      ['unsupported-platform', cronCenterZh.cronCenter.eventMailUnavailablePlatform, false],
+  it('mail 连接器不可用三态：提示可区分；没启用 → 去设置，没授权 → 打开系统设置 + 重试，非 macOS 无按钮', async () => {
+    const cc = cronCenterZh.cronCenter;
+    const openSystemSettings = zh.settings.nativeConnectors.openAutomationSettings;
+    for (const [reason, expected, buttons] of [
+      ['connector-not-enabled', cc.eventMailUnavailableNotEnabled, [cc.eventMailGoSettings]],
+      ['not-authorized', zh.settings.nativeConnectors.grid.detailCode.automation_not_authorized.replace('{name}', zh.settings.nativeConnectors.grid.labels.mail), [openSystemSettings, cc.eventMailRetry]],
+      ['unsupported-platform', cc.eventMailUnavailablePlatform, []],
     ] as const) {
       stubMailSources({ ok: false, reason });
       render(<CronJobEditor isOpen job={null} onClose={() => undefined} />);
@@ -676,8 +703,101 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
       fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-mail' } });
 
       expect(await screen.findByText(expected)).toBeTruthy();
-      expect(!!screen.queryByText(cronCenterZh.cronCenter.eventMailGoSettings)).toBe(hasButton);
+      const banner = screen.getByTestId('cron-event-mail-unavailable');
+      expect(within(banner).queryAllByRole('button').map((button) => button.textContent)).toEqual(buttons);
       cleanup();
+    }
+  });
+
+  it.each([
+    ['zh', '系统设置 > 隐私与安全性 > 自动化', zh],
+    ['en', 'System Settings under Privacy & Security > Automation', en],
+  ] as const)('没授权时，%s 界面显示可照做的系统设置路径及两个操作', async (language, settingsPath, t) => {
+    const originalLanguage = useAppStore.getState().language;
+    useAppStore.setState({ language });
+    try {
+      stubMailSources({ ok: false, reason: 'not-authorized' });
+      render(<CronJobEditor isOpen job={null} onClose={() => undefined} />);
+      fireEvent.click(screen.getByText(t.cronCenter.manualConfig));
+      fireEvent.change(controlForLabel(t.cronCenter.editorChrome.scheduleTypeLabel), { target: { value: 'event-mail' } });
+
+      const banner = await screen.findByTestId('cron-event-mail-unavailable');
+      expect(banner.querySelector('p')?.textContent).toContain(settingsPath);
+      expect(banner.querySelector('p')?.textContent).not.toMatch(/检查\/授权|Check \/ Authorize/);
+      expect(within(banner).getByRole('button', { name: t.settings.nativeConnectors.openAutomationSettings })).toBeTruthy();
+      expect(within(banner).getByRole('button', { name: t.cronCenter.eventMailRetry })).toBeTruthy();
+    } finally {
+      useAppStore.setState({ language: originalLanguage });
+    }
+  });
+
+  it('没授权：「打开系统设置」走既有 openAutomationSettings（不开 Neo 设置页），授权后点「重试」重新读取并出现账号下拉', async () => {
+    const openSettingsTab = vi.fn();
+    const originalOpenSettingsTab = useAppStore.getState().openSettingsTab;
+    useAppStore.setState({ openSettingsTab });
+    ipc.invokeDomain.mockImplementation(async (_domain: string, action: string) => (
+      action === 'openAutomationSettings' ? { opened: true } : undefined
+    ));
+    // 第 1 次读取：用户早前点过「不允许」；第 2 次（在系统设置里打开开关后点重试）：已授权。
+    const domainInvoke = stubMailSources(
+      { ok: false, reason: 'not-authorized' },
+      { ok: true, accounts: [{ name: '_icloud' }], mailboxesByAccount: { _icloud: ['INBOX'] } },
+    );
+    try {
+      await openManualEditor();
+      fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-mail' } });
+      const banner = await screen.findByTestId('cron-event-mail-unavailable');
+      expect(listMailSourcesCalls(domainInvoke)).toBe(1);
+
+      fireEvent.click(within(banner).getByRole('button', { name: zh.settings.nativeConnectors.openAutomationSettings }));
+      await waitFor(() => expect(automationSettingsCalls()).toEqual([[IPC_DOMAINS.CONNECTOR, 'openAutomationSettings']]));
+      expect(openSettingsTab).not.toHaveBeenCalled();
+
+      fireEvent.click(within(banner).getByRole('button', { name: cronCenterZh.cronCenter.eventMailRetry }));
+      await waitFor(() => expect(listMailSourcesCalls(domainInvoke)).toBe(2));
+      const accountSelect = await screen.findByLabelText(/^邮件账号/) as HTMLSelectElement;
+      await waitFor(() => expect(accountSelect.disabled).toBe(false));
+      expect(screen.queryByTestId('cron-event-mail-unavailable')).toBeNull();
+      expect(openSettingsTab).not.toHaveBeenCalled();
+    } finally {
+      useAppStore.setState({ openSettingsTab: originalOpenSettingsTab });
+    }
+  });
+
+  it('没授权：打开系统设置失败显示手动恢复路径，提示和按钮留在原处', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    ipc.invokeDomain.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'openAutomationSettings') throw new Error('bridge down');
+      return undefined;
+    });
+    stubMailSources({ ok: false, reason: 'not-authorized' });
+    await openManualEditor();
+    fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-mail' } });
+    const banner = await screen.findByTestId('cron-event-mail-unavailable');
+
+    fireEvent.click(within(banner).getByRole('button', { name: zh.settings.nativeConnectors.openAutomationSettings }));
+    expect((await within(banner).findByRole('alert')).textContent).toBe(zh.connectorRecovery.settingsUnavailable.automation);
+    expect(consoleError).toHaveBeenCalled();
+    expect(screen.getByTestId('cron-event-mail-unavailable')).toBe(banner);
+    expect(within(banner).getByRole('button', { name: cronCenterZh.cronCenter.eventMailRetry })).toBeTruthy();
+  });
+
+  it('没启用连接器：「去设置」仍打开 Neo 的连接器设置（openSettingsTab(\'mcp\')），不碰系统设置', async () => {
+    const openSettingsTab = vi.fn();
+    const originalOpenSettingsTab = useAppStore.getState().openSettingsTab;
+    useAppStore.setState({ openSettingsTab });
+    stubMailSources({ ok: false, reason: 'connector-not-enabled' });
+    try {
+      await openManualEditor();
+      fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-mail' } });
+      const banner = await screen.findByTestId('cron-event-mail-unavailable');
+
+      fireEvent.click(within(banner).getByRole('button', { name: cronCenterZh.cronCenter.eventMailGoSettings }));
+      expect(openSettingsTab).toHaveBeenCalledTimes(1);
+      expect(openSettingsTab).toHaveBeenCalledWith('mcp');
+      expect(automationSettingsCalls()).toEqual([]);
+    } finally {
+      useAppStore.setState({ openSettingsTab: originalOpenSettingsTab });
     }
   });
 
@@ -706,5 +826,21 @@ describe('② 列表/详情（formatScheduleSummary 档）', () => {
     expect(formatScheduleSummary(makeEventJob(), 'zh')).toBe('通道消息 · account-feishu · oc_group');
     const anyChat = makeEventJob({ schedule: { type: 'event', source: 'channel', accountId: 'a1', eventName: 'message' } });
     expect(formatScheduleSummary(anyChat, 'en', { accountName: 'A1' })).toBe('Channel message · A1 · any chat');
+  });
+
+  it('formatScheduleSummary 的邮件档：中文界面把系统邮箱说成中文，自建文件夹和英文界面保持原名', () => {
+    const mailJob = (mailbox?: string) => makeEventJob({
+      schedule: {
+        type: 'event', source: 'connector', connector: 'mail', accountId: '163', eventName: 'message',
+        ...(mailbox ? { mailbox } : {}),
+      },
+    });
+    expect(formatScheduleSummary(mailJob('Junk'), 'zh')).toBe('邮件消息 · 163 · 垃圾邮件');
+    expect(formatScheduleSummary(mailJob('Deleted Messages'), 'zh')).toBe('邮件消息 · 163 · 已删除');
+    expect(formatScheduleSummary(mailJob(), 'zh')).toBe('邮件消息 · 163 · 收件箱');
+    expect(formatScheduleSummary(mailJob('Receipts'), 'zh')).toBe('邮件消息 · 163 · Receipts');
+    expect(formatScheduleSummary(mailJob('广告邮件'), 'zh')).toBe('邮件消息 · 163 · 广告邮件');
+    expect(formatScheduleSummary(mailJob('Junk'), 'en')).toBe('Mail message · 163 · Junk');
+    expect(formatScheduleSummary(mailJob(), 'en')).toBe('Mail message · 163 · INBOX');
   });
 });

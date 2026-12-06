@@ -3,17 +3,16 @@
 // ============================================================================
 
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { findWhisperBinary as findSharedWhisperBinary, whisperLanguageArgs } from './whisperBinary';
+import { WHISPER_DEFAULT_MODEL } from '@shared/constants/voice';
+import { findWhisperBinary as findSharedWhisperBinary, findWhisperModel, getWhisperModelDir, whisperLanguageArgs } from './whisperBinary';
 
 const execFileAsync = promisify(execFile);
 
 export const LOCAL_SPEECH_CONFIG = {
-  MODEL_DIR: path.join(os.homedir(), '.cache', 'whisper'),
-  DEFAULT_MODEL: 'ggml-large-v3-turbo.bin',
+  DEFAULT_MODEL: WHISPER_DEFAULT_MODEL.fileName,
   DEFAULT_LANGUAGE: 'zh',
   DEFAULT_THREADS: 4,
   TIMEOUT_MS: 300000,
@@ -80,14 +79,14 @@ export async function inspectWhisperCppReadiness(
   signal: AbortSignal = new AbortController().signal,
 ): Promise<WhisperCppReadiness> {
   const modelFileName = path.basename(normalizeWhisperModelFileName(modelName));
-  const modelPath = getWhisperModelPath(modelFileName);
+  const modelPath = findWhisperModel(modelFileName);
   const binaryAvailable = await findWhisperBinary(signal) !== null;
-  const modelAvailable = fs.existsSync(modelPath);
+  const modelAvailable = modelPath !== null;
   const encodedModel = encodeURIComponent(modelFileName);
   return {
     binaryAvailable,
     modelAvailable,
-    modelFileName,
+    modelFileName: modelPath ? path.basename(modelPath) : modelFileName,
     installCommand: [
       'brew install whisper-cpp',
       'mkdir -p "$HOME/.cache/whisper"',
@@ -108,10 +107,6 @@ export function normalizeWhisperModelFileName(modelName?: string): string {
   if (trimmed.endsWith('.bin')) return trimmed;
   if (trimmed.startsWith('ggml-')) return `${trimmed}.bin`;
   return `ggml-${trimmed}.bin`;
-}
-
-function getWhisperModelPath(modelName?: string): string {
-  return path.join(LOCAL_SPEECH_CONFIG.MODEL_DIR, normalizeWhisperModelFileName(modelName));
 }
 
 async function convertToWav(
@@ -187,13 +182,14 @@ export async function transcribeWithWhisperCpp(
     );
   }
 
-  const modelFileName = normalizeWhisperModelFileName(options.model);
-  const modelPath = getWhisperModelPath(modelFileName);
+  const modelFileName = path.basename(normalizeWhisperModelFileName(options.model));
+  const modelPath = findWhisperModel(modelFileName);
 
-  if (!fs.existsSync(modelPath)) {
+  if (!modelPath) {
+    const missingModelPath = path.join(getWhisperModelDir(), modelFileName);
     throw new LocalSpeechTranscriptionError(
       'NOT_INITIALIZED',
-      `模型文件不存在: ${modelPath}\n\n请下载模型:\ncurl -L -o ${modelPath} https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${path.basename(modelPath)}`,
+      `模型文件不存在: ${missingModelPath}\n\n请下载模型:\ncurl -L -o ${missingModelPath} https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${modelFileName}`,
     );
   }
 

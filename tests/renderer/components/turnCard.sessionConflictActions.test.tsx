@@ -187,6 +187,72 @@ describe('RUN_SESSION_CONFLICT failure note actions', () => {
     expect(document.querySelectorAll('[data-testid="session-conflict-actions"] .animate-spin')).toHaveLength(0);
   });
 
+  // N-FIX-SESSION-CONFLICT-RETRY-POLLS-DEAD-RUN：取消路由用 code 区分「旧 run 已不存在」和「租约没回收」。
+  it('NO_ACTIVE_RUN (old run already gone): exactly one cancel call, resend fires before 2000 ms', async () => {
+    vi.useFakeTimers();
+    await setupRetry();
+    invokeMock.mockImplementation(async (channel: string) => {
+      if (channel === 'agent:cancel') return { message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' };
+      throw Object.assign(new Error('409'), { status: 409, code: 'RUN_SESSION_CONFLICT' });
+    });
+    invokeDomainMock.mockRejectedValueOnce(Object.assign(
+      new Error(httpFailureMessage({ status: 409, code: 'RUN_SESSION_CONFLICT', language: 'zh' })),
+      { code: 'RUN_SESSION_CONFLICT' },
+    ));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1999); });
+    expect(cancelCalls()).toEqual([['agent:cancel', { sessionId: SESSION_ID, abandonParked: true }]]);
+    expect(sendCalls()).toHaveLength(2);
+    expect(sendCalls()[1][1]).toEqual(expect.objectContaining({ clientMessageId: 'u1', sessionId: SESSION_ID }));
+    // 之后也不再轮询、不再重发。
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(cancelCalls()).toHaveLength(1);
+    expect(sendCalls()).toHaveLength(2);
+  });
+
+  it('RUN_STILL_ACTIVE window case: keeps polling every 3 s and resends only after a later "Cancelled" reply', async () => {
+    vi.useFakeTimers();
+    await setupRetry();
+    invokeMock
+      .mockResolvedValueOnce({ message: 'No active agent to cancel', code: 'RUN_STILL_ACTIVE' })
+      .mockResolvedValueOnce({ message: 'No active agent to cancel', code: 'RUN_STILL_ACTIVE' })
+      .mockResolvedValueOnce({ message: 'Cancelled' });
+    rejectSendAsConflict('zh');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+    expect(cancelCalls()).toHaveLength(1);
+    expect(sendCalls()).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(cancelCalls()).toHaveLength(2);
+    expect(sendCalls()).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(cancelCalls()).toHaveLength(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(sendCalls()).toHaveLength(2);
+  });
+
+  it('RUN_STILL_ACTIVE for 25 s (lease not reclaimed): 9 cancel calls, no resend before 24 s, single resend after', async () => {
+    vi.useFakeTimers();
+    await setupRetry();
+    invokeMock.mockImplementation(async (channel: string) => {
+      if (channel === 'agent:cancel') return { message: 'No active agent to cancel', code: 'RUN_STILL_ACTIVE' };
+      throw Object.assign(new Error('409'), { status: 409, code: 'RUN_SESSION_CONFLICT' });
+    });
+    invokeDomainMock.mockRejectedValueOnce(Object.assign(
+      new Error(httpFailureMessage({ status: 409, code: 'RUN_SESSION_CONFLICT', language: 'zh' })),
+      { code: 'RUN_SESSION_CONFLICT' },
+    ));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+    expect((screen.getByRole('button', { name: '重试' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(23999); });
+    expect(cancelCalls()).toHaveLength(8);
+    expect(sendCalls()).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(6001); });
+    expect(cancelCalls()).toHaveLength(9);
+    expect(sendCalls()).toHaveLength(2);
+    expect(sendCalls()[1][1]).toEqual(expect.objectContaining({ clientMessageId: 'u1' }));
+    expect(conflictNotes()).toHaveLength(1);
+  });
+
   it('a thrown cancel error ends the wait with the failure line and does not resend', async () => {
     await setupRetry();
     invokeMock.mockRejectedValueOnce(new Error('boom'));

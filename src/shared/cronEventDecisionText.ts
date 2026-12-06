@@ -11,6 +11,8 @@ type CronEventDecisionTextLanguage = 'zh' | 'en';
 type CronEventDecisionTextKey =
   | 'channelChatRule'
   | 'channelAnyChatRule'
+  | 'channelChatRuleWithoutAccount'
+  | 'channelAnyChatRuleWithoutAccount'
   | 'mailRule'
   | 'webhookRule'
   | 'missingDecisions'
@@ -19,6 +21,7 @@ type CronEventDecisionTextKey =
   | 'queueOverflow'
   | 'carryLimit'
   | 'automationInactive'
+  | 'senderNotAllowed'
   | 'modelAct'
   | 'modelIgnore'
   | 'runFailedWithCause'
@@ -85,6 +88,18 @@ const TEMPLATES: readonly DecisionTextTemplate[] = [
     en: 'Channel message · account {account} · any chat',
   },
   {
+    key: 'channelChatRuleWithoutAccount',
+    stored: 'channel message · chat {chat}',
+    zh: '通道消息 · 会话 {chat}',
+    en: 'Channel message · chat {chat}',
+  },
+  {
+    key: 'channelAnyChatRuleWithoutAccount',
+    stored: 'channel message · any chat',
+    zh: '通道消息 · 任意会话',
+    en: 'Channel message · any chat',
+  },
+  {
     key: 'mailRule',
     stored: 'mail message · account {account} · mailbox {mailbox}',
     zh: '邮件 · 账号 {account} · 收件箱 {mailbox}',
@@ -131,6 +146,12 @@ const TEMPLATES: readonly DecisionTextTemplate[] = [
     stored: 'automation was disabled or removed before the batch ran',
     zh: '这批事件运行前，自动化已停用或移除',
     en: 'The automation was disabled or removed before this batch ran',
+  },
+  {
+    key: 'senderNotAllowed',
+    stored: 'sender not allowed',
+    zh: '已忽略：发件人不在允许名单里',
+    en: 'Ignored: sender not on the list',
   },
   { key: 'modelAct', stored: 'model chose to act', zh: '模型决定执行', en: 'The model chose to act' },
   { key: 'modelIgnore', stored: 'model chose to ignore', zh: '模型决定忽略', en: 'The model chose to ignore' },

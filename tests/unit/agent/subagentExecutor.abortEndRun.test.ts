@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => {
     recordTokenUsage: vi.fn(),
     recordToolUsage: vi.fn(),
   };
-  return { responses, inference, flushCancellation, pipeline, pipelineContext };
+  return { responses, inference, flushCancellation, pipeline, pipelineContext, abortReason: { value: 'timeout' as string } };
 });
 
 vi.mock('../../../src/host/model/modelRouter', () => ({
@@ -126,7 +126,7 @@ vi.mock('../../../src/host/agent/subagentExecutorCancellation', () => ({
   // 进入循环前就已按 'timeout' 中止——循环头 abort 收口立即触发。
   createSubagentCancellationLifecycle: () => {
     const controller = new AbortController();
-    controller.abort('timeout');
+    controller.abort(mocks.abortReason.value);
     return {
       effectiveController: controller,
       effectiveSignal: controller.signal,
@@ -200,6 +200,7 @@ import { SubagentExecutor } from '../../../src/host/agent/subagentExecutor';
 describe('SubagentExecutor abort tail endRun terminal state', () => {
   beforeEach(() => {
     mocks.responses.length = 0;
+    mocks.abortReason.value = 'timeout';
     vi.clearAllMocks();
     process.env.CODE_AGENT_MODEL_ENGINE = 'legacy';
   });
@@ -238,5 +239,32 @@ describe('SubagentExecutor abort tail endRun terminal state', () => {
     expect(runEndEvents, '应恰好发射一次 subagent_run_end').toHaveLength(1);
     expect(runEndEvents[0][1]).toMatchObject({ status: 'cancelled' });
     expect((runEndEvents[0][1] as { error?: string }).error).toContain('执行超时');
+  });
+
+  // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1：后台子代理的审批被真人拒绝时 SpawnGuard 以 permission-denied 中止它。
+  // 失败码必须保留（不被归一化成 parent-cancel 的「取消」，父级才会被唤醒说明这步没做），错误串不带中文，
+  // 用户可见的收尾说明才会按失败码换成白话原因。
+  it('abort reason that is a failure code keeps that code and a non-Chinese error', async () => {
+    mocks.abortReason.value = 'permission-denied';
+    const events = { emit: vi.fn() };
+    const result = await new SubagentExecutor().execute({
+      prompt: '把周报写到项目外的文件夹',
+      config: { name: 'abort-run-agent', systemPrompt: '你是一个测试用子代理。', availableTools: [] },
+      context: {
+        sessionId: 'abort-denied-session',
+        cwd: '/tmp/work',
+        modelConfig: { provider: 'test', model: 'test-model' },
+        resolver: { getDefinition: () => undefined },
+        permission: { request: async () => false },
+        events,
+        abortSignal: new AbortController().signal,
+      },
+    });
+
+    expect(result).toMatchObject({ success: false, failureCode: 'permission-denied' });
+    expect(result.error).toBe('Subagent stopped: permission-denied');
+    const runEndEvents = events.emit.mock.calls.filter(([name]) => name === 'subagent_run_end');
+    expect(runEndEvents).toHaveLength(1);
+    expect(runEndEvents[0][1]).toMatchObject({ status: 'cancelled' });
   });
 });

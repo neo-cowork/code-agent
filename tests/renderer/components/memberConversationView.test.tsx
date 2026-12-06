@@ -68,6 +68,15 @@ const ledgerDetail: SwarmRunDetail = {
   events: [],
 };
 
+function mockResearcherRecord(overrides: Partial<SwarmRunAgentRecord>): void {
+  const detail = { ...ledgerDetail, agents: [{ ...record, ...overrides }, writerRecord] };
+  invokeMock.mockImplementation((channel: unknown) => {
+    if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return Promise.resolve([ledgerRun]);
+    if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return Promise.resolve(detail);
+    return Promise.resolve(null);
+  });
+}
+
 function agentOf(overrides: Partial<SwarmAgentState> = {}): SwarmAgentState {
   return {
     id: record.agentId, name: record.name, role: record.role, status: 'completed',
@@ -185,7 +194,8 @@ describe('成员对话页', () => {
       agents: [teamMember, { ...writerRecord, runId }],
       events: [{
         id: 1, runId, seq: 1, timestamp: 1_000, eventType: 'swarm:agent:updated',
-        agentId: teamMember.agentId, level: 'info', title: '市场组已开始核对口径', summary: '', payload: null,
+        agentId: teamMember.agentId, level: 'info', title: 'agent:updated',
+        summary: `${teamMember.agentId} → running`, payload: null,
       }],
     };
     invokeMock.mockImplementation((channel: unknown) => Promise.resolve(
@@ -211,7 +221,7 @@ describe('成员对话页', () => {
     expect(header?.querySelector('p')?.textContent).toBe(roleLabel);
     expect(screen.getByTestId('role-initial-avatar-explore').getAttribute('aria-label')).toBe(title);
     expect(screen.getByTestId('member-process-messages').textContent).toContain('已找到原始统计表');
-    expect(screen.getByTestId('member-run-trail').textContent).toContain('市场组已开始核对口径');
+    expect(screen.getByTestId('member-run-trail').textContent).toContain(t.expert.memberBar.runTrailEvents.agentUpdated);
     expect(screen.getByTestId('member-final-output').textContent).toContain(teamMember.finalOutput);
   });
 
@@ -394,6 +404,7 @@ describe('成员对话页', () => {
   });
 
   it('还没动手时给空态文案，不留一个空壳区块', async () => {
+    mockResearcherRecord({ status: 'running' });
     useMemberViewStore.setState({ viewingMemberId: 'researcher' });
 
     render(<MemberConversationView sessionId="session-1" />);
@@ -404,33 +415,52 @@ describe('成员对话页', () => {
     expect(screen.queryByTestId('member-current-action')).toBeNull();
   });
 
-  it('运行轨迹消费账本已落的生命周期事件，只取本成员 + run 级', async () => {
-    invokeMock.mockImplementation((channel: unknown) => {
-      if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return Promise.resolve([ledgerRun]);
-      if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) {
-        return Promise.resolve({
-          ...ledgerDetail,
-          events: [
-            { id: 1, runId: 'run-1', seq: 1, timestamp: 1_000, eventType: 'swarm:started', agentId: null, level: 'info', title: '组队启动', summary: '' },
-            { id: 2, runId: 'run-1', seq: 2, timestamp: 2_000, eventType: 'swarm:agent:updated', agentId: 'researcher', level: 'info', title: '调研员开始工作', summary: '正在核对口径' },
-            { id: 3, runId: 'run-1', seq: 3, timestamp: 3_000, eventType: 'swarm:agent:updated', agentId: 'writer', level: 'info', title: '撰稿员开始工作', summary: '别人的轨迹' },
-          ],
-        });
-      }
-      return Promise.resolve(null);
+  describe.each([
+    { locale: 'zh', t: zh },
+    { locale: 'en', t: en },
+  ])('ledger-only recent actions ($locale)', ({ t }) => {
+    it.each(['completed', 'failed', 'cancelled'] as const)(
+      '%s member with 7 tool calls has no empty Recent actions section',
+      async (status) => {
+        translations = t;
+        swarmState.agents = [];
+        mockResearcherRecord({ status, toolCalls: 7 });
+        useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+
+        render(<MemberConversationView sessionId="session-1" />);
+        await screen.findByTestId('member-dispatched-task');
+        expect(screen.getByTestId('member-usage').textContent).toContain(
+          t === zh ? '7 次工具调用' : '7 tool calls',
+        );
+        expect(screen.queryByText('还没开始动手')).toBeNull();
+        expect(screen.queryByText('Nothing started yet')).toBeNull();
+        expect(screen.queryByTestId('member-recent-actions')).toBeNull();
+      },
+    );
+
+    it('running member without a snapshot shows the localized empty state', async () => {
+      translations = t;
+      swarmState.agents = [];
+      mockResearcherRecord({ status: 'running', toolCalls: 0 });
+      useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+
+      render(<MemberConversationView sessionId="session-1" />);
+      expect((await screen.findByTestId('member-recent-actions')).textContent).toContain(t.expert.memberBar.noRecentActions);
     });
+  });
+
+  it('completed member still shows actions from its live snapshot', async () => {
+    swarmState.agents = [agentOf({
+      contextSnapshot: {
+        currentTokens: 100, maxTokens: 1000, usagePercent: 10, messageCount: 3,
+        warningLevel: 'normal', lastUpdated: 1, attachments: [], previews: [], truncatedMessages: 0,
+        tools: ['Read'],
+      },
+    })];
     useMemberViewStore.setState({ viewingMemberId: 'researcher' });
 
     render(<MemberConversationView sessionId="session-1" />);
-    await waitFor(() => expect(screen.getByTestId('member-run-trail')).toBeTruthy());
-
-    const trail = screen.getByTestId('member-run-trail');
-    expect(trail.textContent).toContain('调研员开始工作');
-    expect(trail.textContent).toContain('正在核对口径');
-    expect(trail.textContent).toContain('组队启动');
-    expect(trail.textContent).not.toContain('别人的轨迹');
-    // 倒序：最新一条排最前
-    expect(screen.getAllByTestId('member-run-trail-event')[0].textContent).toContain('调研员开始工作');
+    expect((await screen.findByTestId('member-recent-action')).textContent).toBe(zh.toolStepHumanize.readFallback);
   });
 
   // ── S3：普通代理（非 Team 成员）视图 ──
@@ -461,7 +491,7 @@ describe('成员对话页', () => {
     expect(usage.textContent).toContain('3 次工具调用');
     expect(usage.textContent).toContain('1200');
     // 当前动作置顶高亮恒渲染（普通代理 = describeLastToolStep 一句）
-    expect(screen.getByTestId('member-current-action').textContent).toContain('读取了 /repo/a.ts');
+    expect(screen.getByTestId('member-current-action').textContent).toContain('读取了 a.ts');
     // 普通代理视图也有返回主会话
     expect(screen.getByTestId('member-view-back')).toBeTruthy();
   });
@@ -960,6 +990,39 @@ describe('成员对话页', () => {
       await openPlain(rich);
       expectRendered();
     });
+    it('renders a finished background helper image from its trace instead of its shortened progress', async () => {
+      const node: AgentTreeNode = {
+        ...plainNode('![Original](uploads/abc…'), background: true,
+        task: 'Add the image ![Original](uploads/abc/x.png) to the card.',
+      };
+      const id = createSwarmTraceStorageId({
+        sessionId: 'session-1', runId: createSingleSpawnRunId(node.id), treeId: 'session-1',
+      });
+      const run = { ...ledgerRun, id, totalAgents: 1 };
+      const path = '/abs/.code-agent/uploads/abc/x.png';
+      const detail = {
+        ...ledgerDetail,
+        run: { ...ledgerDetail.run, ...run },
+        agents: [{ ...record, runId: id, agentId: node.id, finalOutput: `![Original](${path})` }],
+      };
+      invokeMock.mockImplementation((channel: unknown) => {
+        if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return Promise.resolve([run]);
+        if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return Promise.resolve(detail);
+        return Promise.resolve(null);
+      });
+      invokeDomainMock.mockImplementation((domain: unknown, action: unknown) => (
+        domain === IPC_DOMAINS.AGENT && action === 'getTree' ? Promise.resolve(treeSnapshot(node)) : Promise.resolve(null)
+      ));
+      useMemberViewStore.setState({ viewingMemberId: node.id });
+      render(<MemberConversationView sessionId="session-1" />);
+      await waitFor(() => {
+        const output = screen.getByTestId('member-final-output');
+        expect(output.querySelector('img')?.getAttribute('src')).toBe(`/api/workspace/file?path=${encodeURIComponent(path)}`);
+        expect(output.textContent).not.toContain('![');
+      });
+      expect(screen.getByTestId('member-dispatched-task').textContent).toContain('Add the image Original to the card.');
+      expect(screen.getByTestId('member-dispatched-task').textContent).not.toContain('uploads/abc');
+    });
     it('delegate_task 后台任务（真实载荷形状）：summary 是 240 字单行，完整结果在 metadata.resultMarkdown，页面不出现孤立 ``` 且 ls 折叠', async () => {
       invokeMock.mockReset();
       invokeMock.mockResolvedValue([]);
@@ -982,6 +1045,23 @@ describe('成员对话页', () => {
       expect(box.querySelector('[data-code-block-lines]')?.getAttribute('data-code-highlighted-lines')).toBe('3');
       expect(box.textContent).toContain('c.xlsx');
       expect(screen.queryByText(/展开全部/)).toBeNull();
+    });
+    it('shows the verified directory refusal in task details without the worker’s setup instructions', async () => {
+      invokeMock.mockReset();
+      invokeMock.mockResolvedValue([]);
+      const task: Task = {
+        id: 'task-8', sessionId: 'session-1', source: 'session_command_center', title: '合并周报',
+        status: 'failed', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+        failure: { message: 'Could not add the folder.', verdict: 'directory_no_project' },
+        metadata: { resultMarkdown: '先建一个关联项目文件夹的对话再做。' },
+      };
+      useBackgroundTaskStore.setState({ tasks: [task] });
+      useMemberViewStore.setState({ viewingMemberId: task.id });
+      render(<MemberConversationView sessionId="session-1" />);
+      await waitFor(() => expect(screen.getByText('无法添加所请求的文件夹，因为当前对话没有项目文件夹。')).toBeTruthy());
+      expect(screen.getByTestId('member-final-output').textContent).not.toContain('先建一个关联项目文件夹的对话');
+      expect(screen.queryByText(zh.expert.workRecord.output)).toBeNull();
+      expect(screen.queryByTestId('member-input-finished')).toBeNull();
     });
     it('空产出仍显示无产出文案（两个分支）', async () => {
       await openExpert('');

@@ -66,6 +66,7 @@ import { ProjectSourceTrustError } from '../../../src/host/services/project/proj
 import { SessionAutomationService } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 import { resolveCronArtifactsForReview } from '../../../src/shared/cronArtifactPath';
 import { splitCronRunMessage } from '../../../src/shared/cronRunMessage';
+import * as hostUiLocale from '../../../src/host/config/hostUiLocale';
 
 const def = (over: Partial<CronJobDefinition> = {}): CronJobDefinition => ({
   id: 'job-1',
@@ -100,7 +101,11 @@ describe('cron login-gated site warning detection', () => {
   });
 });
 
+// 这份文件的 platform 桩不带 app，真 ConfigService 起不来：界面语言默认钉在 zh，英文用例各自覆盖。
+let defaultLocaleSpy: ReturnType<typeof vi.spyOn> | undefined;
+
 beforeEach(() => {
+  defaultLocaleSpy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue('zh');
   sessionLookup.byId = {};
   service.recordCreated.mockReset();
   service.upsert.mockReset();
@@ -121,6 +126,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  defaultLocaleSpy?.mockRestore();
   dbState.db?.close();
   dbState.db = null;
 });
@@ -559,6 +565,64 @@ describe('recordCronAutomationExecution', () => {
     const digest = service.recordEvent.mock.calls[0][0].configPatch.pendingReview.digest;
     expect(digest.summaryLine).toBe(`${'正文'.repeat(60).slice(0, 119)}…`);
     expect(digest.summaryText).toBe('正文'.repeat(600));
+  });
+
+  it('records the incomplete reason and inbox marker for a completed local run', async () => {
+    await recordCronAutomationExecution(
+      def({ action: { type: 'agent', agentType: 'default', prompt: 'report' } }),
+      exec({ sessionId: 'result-sess', result: { digest: {
+        summary: 'urgency: can_wait\n请先选择工作文件夹。', artifacts: [], notDone: true,
+      } } }),
+      identityRuntime,
+    );
+    expect(service.recordEvent).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'completed',
+      status: 'completed',
+      summary: '定时任务未完成。 请先选择工作文件夹。',
+      configPatch: { pendingReview: {
+        resultSessionId: 'result-sess',
+        at: expect.any(Number),
+        digest: { artifactCount: 0, summaryLine: '请先选择工作文件夹。', notDone: true },
+      } },
+    }));
+  });
+
+  it('masks secrets in the incomplete reason it writes back to the source chat', async () => {
+    await recordCronAutomationExecution(
+      def({ action: { type: 'agent', agentType: 'default', prompt: 'report' } }),
+      exec({ sessionId: 'result-sess', result: { digest: {
+        summary: 'urgency: can_wait\nThe upload with password=hunter2 was refused.', artifacts: [], notDone: true,
+      } } }),
+      identityRuntime,
+    );
+    const [event] = service.recordEvent.mock.calls.at(-1) as [{ summary: string }];
+    expect(event.summary).toBe('定时任务未完成。 The upload with password=***REDACTED*** was refused.');
+    expect(event.summary).not.toContain('hunter2');
+  });
+
+  it.each([
+    ['zh', '自动化未完成：My Job', '定时任务未完成。'],
+    ['en', 'Automation incomplete: My Job', 'Scheduled task did not finish.'],
+  ] as const)('uses a localized incomplete heading in the source chat (%s)', async (locale, heading, summary) => {
+    const localeSpy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue(locale);
+    try {
+      const automationService = new SessionAutomationService();
+      service.upsert.mockImplementation(automationService.upsert.bind(automationService));
+      service.getBySourceRef.mockImplementation(automationService.getBySourceRef.bind(automationService));
+      service.recordEvent.mockImplementation(automationService.recordEvent.bind(automationService));
+      dbState.db?.prepare(`
+        INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run('source', 'Source', 'test', 'test', 1, 1);
+      await recordCronAutomationExecution(
+        def({ metadata: { sourceSessionId: 'source' }, action: { type: 'agent', agentType: 'default', prompt: 'report' } }),
+        exec({ result: { digest: { notDone: true, artifacts: [] } } }),
+        identityRuntime,
+      );
+      expect(sessionMessages.addMessageToSession.mock.calls[0]?.[1].content).toContain(`${heading}\n${summary}`);
+    } finally {
+      localeSpy.mockRestore();
+    }
   });
 
   it('retains the entire parsed summary across both persistence preview caps', async () => {

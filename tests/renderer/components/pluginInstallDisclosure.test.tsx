@@ -7,8 +7,10 @@ import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 import { BUTTON_PRIMARY_CLASS } from '../../../src/renderer/components/primitives/Button';
 
+let translations: typeof zh | typeof en = zh;
+
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
-  useI18n: () => ({ t: zh }),
+  useI18n: () => ({ t: translations }),
 }));
 
 import { PluginInstallDisclosure } from '../../../src/renderer/components/features/settings/tabs/PluginInstallDisclosure';
@@ -52,14 +54,31 @@ function renderDisclosure(overrides: Partial<CapabilityPackagePreview> = {}) {
       onCancel={vi.fn()}
       onConfirm={vi.fn()}
       preview={preview(overrides)}
-      text={zh.settings.plugins.manualImport}
+      text={translations.settings.plugins.manualImport}
     />,
   );
 }
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  translations = zh;
+});
 
 describe('plugin install disclosure', () => {
+  it.each([
+    { locale: 'zh', t: zh, expectedName: '图片处理' },
+    { locale: 'en', t: en, expectedName: 'Image Process' },
+  ])('shows the localized built-in heading in $locale', ({ t, expectedName }) => {
+    translations = t;
+    renderDisclosure({ id: 'builtin.imageProcess', name: 'Image Process' });
+    expect(screen.getByRole('heading', { level: 3 }).textContent).toBe(expectedName);
+  });
+
+  it('shows the manifest heading for a third-party plugin', () => {
+    renderDisclosure();
+    expect(screen.getByRole('heading', { level: 3 }).textContent).toBe('Timeline');
+  });
+
   it('V1 translates the bottom-left menu location', () => {
     renderDisclosure();
     expect(screen.getByText('会在你左下角的菜单里加一项')).toBeTruthy();

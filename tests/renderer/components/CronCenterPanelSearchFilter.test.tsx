@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { ConfirmPromptHost } from '../../../src/renderer/components/ConfirmPromptHost';
 import React from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract';
+import { CRON_EVENT_TRIGGER } from '../../../src/shared/constants/cronEventTrigger';
 
 const notificationHooks = vi.hoisted(() => ({
   show: null as null | ((e: unknown) => void),
@@ -187,6 +189,35 @@ afterEach(() => {
 });
 
 describe('CronCenterPanel visible-list detail invariant (FB-1428)', () => {
+  it('updates the saved Mail status while Automation stays open', async () => {
+    const job = makeJob({
+      id: 'job-mail',
+      name: '收件箱摘要',
+      scheduleType: 'event',
+      schedule: { type: 'event', source: 'connector', connector: 'mail', accountId: 'iCloud', eventName: 'message' },
+    });
+    jobsInBackend = [job];
+    vi.useFakeTimers();
+    try {
+      await act(async () => { render(<CronCenterPanel onClose={() => undefined} />); });
+      expect(screen.getAllByText('启用', { exact: true })).toHaveLength(2);
+
+      jobsInBackend = [{ ...job, mailSourceIssue: 'not-authorized' }];
+      await act(async () => { await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS); });
+      expect(screen.getAllByText('邮件授权已失效')).toHaveLength(2);
+      expect(screen.getByRole('button', { name: '打开系统设置' })).toBeTruthy();
+
+      jobsInBackend = [job];
+      await act(async () => { await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS); });
+      expect(screen.queryByText('邮件授权已失效')).toBeNull();
+      expect(screen.queryByRole('button', { name: '打开系统设置' })).toBeNull();
+      expect(screen.getAllByText('启用', { exact: true })).toHaveLength(2);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it('non-existent search clears detail and removes Edit/Disable/Run now/Delete and run records from DOM', async () => {
     render(<CronCenterPanel onClose={() => undefined} />);
 
@@ -208,8 +239,7 @@ describe('CronCenterPanel visible-list detail invariant (FB-1428)', () => {
   });
 
   it('deleting the only matching task clears detail without jumping to hidden tasks, and clearing search restores default selection', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-    render(<CronCenterPanel onClose={() => undefined} />);
+    render(<><CronCenterPanel onClose={() => undefined} /><ConfirmPromptHost /></>);
 
     await screen.findByTestId('cron-job-detail');
     await waitFor(() => expect(useCronStore.getState().isLoading).toBe(false));
@@ -230,6 +260,8 @@ describe('CronCenterPanel visible-list detail invariant (FB-1428)', () => {
       fireEvent.click(within(matchedDetail).getByRole('button', { name: '删除' }));
     });
 
+    const dialog = await screen.findByRole('dialog', { name: '删除定时任务' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
     await waitFor(() => expect(cronClient.deleteJob).toHaveBeenCalledWith('job-water'));
     await waitFor(() => expect(useCronStore.getState().isLoading).toBe(false));
 

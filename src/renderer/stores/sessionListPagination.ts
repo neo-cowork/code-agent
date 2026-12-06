@@ -13,6 +13,7 @@
 // ============================================================================
 
 import { create } from 'zustand';
+import { useAppStore } from './appStore';
 import { sessionLoadErrorCode } from './sessionLoadRecovery';
 import type { Session } from '@shared/contract';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
@@ -25,6 +26,7 @@ import { sessionsSignature } from '../utils/sessionListSignature';
 import { preserveParkedContinueOnRefresh } from './parkedContinueTurn';
 import { useSessionUIStore } from './sessionUIStore';
 import type { SessionFilter } from './sessionStore';
+import { commitPendingDeletes, isSessionDeleteInFlight, readPendingDeleteIds } from './sessionPendingDeletes';
 
 const logger = createLogger('SessionListPagination');
 
@@ -45,6 +47,7 @@ export const useSessionListLoadStore = create<{
 }>(() => ({ settled: false, loading: false, error: false, errorCode: null }));
 
 let listRequestVersion = 0;
+let pendingDeleteReplay: Promise<void> | null | undefined;
 
 export function resetSessionListLoadState(): void {
   listRequestVersion += 1;
@@ -123,6 +126,7 @@ function normalizeSession(session: Session & { messageCount?: number; turnCount?
     turnCount: session.turnCount || 0,
     workbenchSnapshot: session.workbenchSnapshot || deriveSessionWorkbenchSnapshot([], {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }
@@ -165,12 +169,11 @@ function applyClientFilter(sessions: SessionListMeta[], filter: SessionFilter): 
 }
 
 // Creating a replacement session can refresh the list during the undo window.
-// The host still has the pending rows until the timer commits the deletion.
+// Keep pending and in-flight rows hidden. After a failed delete, the journal
+// still schedules a retry on the next page, and the host row remains usable.
 function excludePendingDeletes(sessions: SessionListMeta[]): SessionListMeta[] {
-  const pending = useSessionUIStore.getState().pendingDelete;
-  if (!pending) return sessions;
-  const deleted = new Set(pending.ids);
-  return sessions.filter((session) => !deleted.has(session.id));
+  const pending = new Set(useSessionUIStore.getState().pendingDelete?.ids);
+  return sessions.filter(({ id }) => !pending.has(id) && !isSessionDeleteInFlight(id));
 }
 
 export async function executeLoadSessions(
@@ -188,6 +191,15 @@ export async function executeLoadSessions(
   // 在途期间若发生本地乐观变更（归档/删除等），拿到的是陈旧快照——落地前比对。
   const localVersionAtStart = getSessionsLocalVersion();
   try {
+    if (pendingDeleteReplay === undefined) {
+      const ids = readPendingDeleteIds();
+      for (const id of pendingDelete?.ids ?? []) ids.delete(id);
+      // Every first-page load shares the replay before fetching a fresh host list.
+      // Keep the snapshot for this page so later list refreshes preserve live undo.
+      pendingDeleteReplay = ids.size ? Promise.resolve().then(() => commitPendingDeletes(ids)) : null;
+    }
+    if (pendingDeleteReplay) await pendingDeleteReplay;
+
     // 静默刷新保持已加载窗口：用户已翻到 N 条就按 N 条重取同一窗口，
     // 否则每次云端同步广播都会把列表收回第一页，翻出来的历史会话瞬间消失。
     const loadedCount = silent ? windowSessionCount(get().sessions) : 0;

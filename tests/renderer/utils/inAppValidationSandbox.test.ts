@@ -36,7 +36,7 @@ describe('inAppValidationSandbox', () => {
     expect(wrapped).toContain('data-neo-in-app-driver');
     expect(wrapped).toContain('neo-in-app-step');
     expect(wrapped).toContain('function isVisible');
-    expect(wrapped).toContain('nonblankCanvasCount');
+    expect(wrapped).toContain('countNonblankCanvases');
     expect(wrapped).toContain('KeyboardEvent(\'keyup\'');
     expect(wrapped).toContain('waitFor');
     expect(wrapped).toContain('for (const char of text)');

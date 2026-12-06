@@ -19,6 +19,7 @@ import type { GoalGateVerificationCard } from '@shared/contract/agent';
 import type { GoalRunInput } from '@shared/contract/appService';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import type { Language } from '../i18n';
+import type { ProviderDisplayNames } from '../i18n/providerDisplay';
 import type { SettingsTab, CapabilityHubTab } from '../utils/settingsTabs';
 import type { WorkbenchTabId, WorkbenchViewId } from '../utils/workbenchViews';
 
@@ -109,8 +110,8 @@ export interface SettingsCapabilityFocus {
   kind: 'skill' | 'mcp' | 'connector';
   id: string;
   nonce: number;
-  /** 深链来源：'onboarding' = 首启引导（落页横幅按引导措辞、只展示显示名）；缺省 = 会话页 */
-  source?: 'onboarding' | 'external-import';
+  /** 深链来源决定落页横幅文案，缺省为会话页。 */
+  source?: 'onboarding' | 'external-import' | 'cron-connector-lost';
 }
 
 /** /goal 自治模式的前端运行态（per-session，由 SSE goal_* 事件驱动）。 */
@@ -206,6 +207,7 @@ export interface AppState {
   showCronCenter: boolean;
   /** 一次性请求：自动化中心切到「运行」页（通知点击落到待审批卡）；面板消费后清空。 */
   cronCenterRunsRequested: boolean;
+  cronCenterJobDetailRequested: { jobId: string; sessionId?: string } | null;
   showTimeCapabilityCenter: boolean;
   showFileExplorer: boolean;
   voicePasteStatus: 'idle' | 'recording' | 'transcribing' | 'processing';
@@ -304,9 +306,13 @@ export interface AppState {
   // Model Config
   modelConfig: ModelConfig;
   settingsLoaded: boolean;
+  /** 回落提示、错误卡、质量条、斜杠诊断把自定义服务 id 换成用户起的名字（ProviderStatusNotice 在启动和关设置时同步）。 */
+  providerDisplayNames: ProviderDisplayNames;
 
   // Workspace State
   workingDirectory: string | null;
+  /** 宿主真实家目录（由 settings:get 启动载荷注入；审批面仅对该前缀折 `~`，未知时不折）。 */
+  hostHomeDir: string | null;
 
   // Context Health State (上下文健康度)
   contextHealth: ContextHealthState | null;
@@ -374,6 +380,8 @@ export interface AppState {
   setShowCronCenter: (show: boolean) => void;
   openCronCenterRuns: () => void;
   clearCronCenterRunsRequest: () => void;
+  openCronCenterJobDetail: (jobId: string, sessionId?: string) => void;
+  clearCronCenterJobDetailRequest: () => void;
   setShowTimeCapabilityCenter: (show: boolean) => void;
   setShowFileExplorer: (show: boolean) => void;
   setVoicePasteStatus: (status: 'idle' | 'recording' | 'transcribing' | 'processing') => void;

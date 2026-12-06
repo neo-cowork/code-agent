@@ -2,13 +2,14 @@ import type { SubagentResult } from '../subagentExecutorTypes';
 import type { SubagentEventPort, SubagentExecutionContext } from '../subagentExecutorTypes';
 import { getSpawnGuard, type ManagedAgent } from '../spawnGuard';
 import type { MultiagentExecutionResult } from '../multiagentExecutionTypes';
-import { createSingleSpawnRunId, type SwarmRunScope } from '../../../shared/contract/swarm';
+import { createSingleSpawnRunId, type SwarmAgentContextSnapshot, type SwarmRunScope } from '../../../shared/contract/swarm';
 import { getBackgroundSubagentRegistry } from '../backgroundSubagentRegistry';
 import { scheduleBackgroundSubagentIdleWake } from '../backgroundSubagentIdleWake';
 import { getSwarmEventEmitter } from '../swarmEventPublisher';
 import { registerSingleSpawnVisibility } from '../singleSpawnVisibilityRegistry';
 import { cleanupAgentWorktree, discardAgentWorktree } from '../agentWorktree';
-import { AgentFailureCode } from '../../../shared/contract/agentFailure';
+import { AgentFailureCode, isAgentFailureCode } from '../../../shared/contract/agentFailure';
+import { isKnownCancellationReason } from '../../../shared/contract/cancellation';
 import { SUBAGENT_EXECUTION_TIMEOUTS } from '../../../shared/constants';
 import { getSubagentExecutionTimeout } from '../subagentExecutorCancellation';
 import { createLogger } from '../../services/infra/logger';
@@ -71,6 +72,57 @@ export function resolveSingleSpawnRunScope(
   };
 }
 
+interface BackgroundSnapshotRelay {
+  readonly onContextSnapshot: (snapshot: SwarmAgentContextSnapshot) => void;
+  attach(forward: (snapshot: SwarmAgentContextSnapshot) => void): void;
+  close(): void;
+}
+
+export function createBackgroundSnapshotRelay(
+  chained?: (snapshot: SwarmAgentContextSnapshot) => void,
+  abortSignal?: AbortSignal,
+): BackgroundSnapshotRelay {
+  let latest: SwarmAgentContextSnapshot | undefined;
+  let forwarder: ((snapshot: SwarmAgentContextSnapshot) => void) | undefined;
+  let closed = false;
+
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    latest = undefined;
+    forwarder = undefined;
+    abortSignal?.removeEventListener('abort', close);
+  };
+
+  if (abortSignal?.aborted) {
+    closed = true;
+  } else {
+    abortSignal?.addEventListener('abort', close, { once: true });
+  }
+
+  return {
+    onContextSnapshot(snapshot: SwarmAgentContextSnapshot): void {
+      chained?.(snapshot);
+      if (closed) return;
+      if (forwarder) {
+        forwarder(snapshot);
+      } else {
+        latest = snapshot;
+      }
+    },
+    attach(forward: (snapshot: SwarmAgentContextSnapshot) => void): void {
+      if (closed) return;
+      forwarder = forward;
+      if (latest) {
+        const buffered = latest;
+        latest = undefined;
+        forward(buffered);
+      }
+    },
+    close,
+  };
+}
+
 export function publishBackgroundSubagentVisibility(options: {
   promise: Promise<SubagentResult>;
   scope?: SwarmRunScope;
@@ -81,9 +133,13 @@ export function publishBackgroundSubagentVisibility(options: {
   startedAt: number;
   ownsRunLifecycle: boolean;
   publisher?: string;
+  snapshotRelay?: BackgroundSnapshotRelay;
 }): void {
-  const { promise, scope, agentId, agentName, role, task, startedAt, ownsRunLifecycle } = options;
-  if (!scope) return;
+  const { promise, scope, agentId, agentName, role, task, startedAt, ownsRunLifecycle, snapshotRelay } = options;
+  if (!scope) {
+    snapshotRelay?.close();
+    return;
+  }
 
   const unregisterVisibility = ownsRunLifecycle
     ? registerSingleSpawnVisibility(scope, agentId)
@@ -92,6 +148,9 @@ export function publishBackgroundSubagentVisibility(options: {
   if (ownsRunLifecycle) emitter.started(scope, 1, options.publisher);
   emitter.agentAdded(scope, { id: agentId, name: agentName, role, dispatchedTask: task });
   emitter.agentUpdated(scope, agentId, { status: 'running', startTime: startedAt });
+  snapshotRelay?.attach((contextSnapshot) => {
+    emitter.agentUpdated(scope, agentId, { status: 'running', contextSnapshot });
+  });
 
   const finishRun = (failed: boolean): void => {
     if (!ownsRunLifecycle) return;
@@ -106,6 +165,7 @@ export function publishBackgroundSubagentVisibility(options: {
 
   void promise.then(
     (result) => {
+      snapshotRelay?.close();
       if (result.success) {
         emitter.agentCompleted(scope, agentId, result.output, result.filesChanged);
         finishRun(false);
@@ -121,6 +181,7 @@ export function publishBackgroundSubagentVisibility(options: {
       unregisterVisibility?.();
     },
     (error) => {
+      snapshotRelay?.close();
       emitter.agentFailed(scope, agentId, error instanceof Error ? error.message : String(error));
       finishRun(true);
       unregisterVisibility?.();
@@ -140,8 +201,9 @@ export function adoptForegroundSubagent(options: {
   agentStartedAt: number;
   foregroundBlockingBudgetMs: number;
   childEvents: SubagentEventPort;
+  snapshotRelay?: BackgroundSnapshotRelay;
 }): MultiagentExecutionResult {
-  const { promise, agentId, agentName, role, context, treeId, task, agentStartedAt, foregroundBlockingBudgetMs, childEvents } = options;
+  const { promise, agentId, agentName, role, context, treeId, task, agentStartedAt, foregroundBlockingBudgetMs, childEvents, snapshotRelay } = options;
   childEvents.detached = true;
   const visibilityScope = resolveSingleSpawnRunScope(context, treeId, agentId);
   registerDetachedSubagent(options);
@@ -155,6 +217,7 @@ export function adoptForegroundSubagent(options: {
     startedAt: agentStartedAt,
     ownsRunLifecycle: !context.swarmRunScope,
     publisher: 'adoptForegroundSubagent',
+    snapshotRelay,
   });
   return {
     success: true,
@@ -211,6 +274,14 @@ export function registerDetachedSubagent(options: {
   }
 }
 
+/**
+ * 审批被真人拒绝 / 被收回而结束的子代理（abort 原因是失败码，见 subagentToolRuntime.requestPermission）不是
+ * 「取消」：它在 worktree 里已经写下的改动按正常收尾保留待合并，不能像用户 Stop 那样整棵丢弃。
+ */
+function endedByWithheldApproval(abortReason: unknown): boolean {
+  return isAgentFailureCode(abortReason) && !isKnownCancellationReason(abortReason);
+}
+
 export function delegateSpawnAgentWorktreeCleanup(options: {
   guard: { onComplete(callback: (agent: ManagedAgent) => void | Promise<void>): void };
   agentId: string;
@@ -224,7 +295,8 @@ export function delegateSpawnAgentWorktreeCleanup(options: {
   const { guard, agentId, repoPath, worktreeInfo, isFinalized, markFinalized, onSettled } = options;
   guard.onComplete(async (completedAgent) => {
     if (completedAgent.id !== agentId || isFinalized()) return;
-    if (completedAgent.status === 'cancelled' || completedAgent.status === 'killed') {
+    if ((completedAgent.status === 'cancelled' || completedAgent.status === 'killed')
+      && !endedByWithheldApproval(completedAgent.abortController?.signal.reason)) {
       await discardAgentWorktree(agentId, worktreeInfo.worktreePath, repoPath);
       markFinalized();
       onSettled?.('\n- Worktree: discarded after cancellation');
@@ -274,10 +346,11 @@ export async function finalizeForegroundSpawnAgentWorktree(options: {
   worktreeInfo?: { worktreePath: string; branchName: string; baseCommit: string };
   result: SubagentResult;
   aborted: boolean;
+  abortReason?: unknown;
 }): Promise<{ worktreeNote: string; finalized: boolean }> {
-  const { agentId, repoPath, worktreeInfo, result, aborted } = options;
+  const { agentId, repoPath, worktreeInfo, result, aborted, abortReason } = options;
   if (!worktreeInfo) return { worktreeNote: '', finalized: false };
-  if (result.cancellationReason || aborted) {
+  if ((result.cancellationReason || aborted) && !endedByWithheldApproval(abortReason)) {
     await discardAgentWorktree(agentId, worktreeInfo.worktreePath, repoPath);
     return { worktreeNote: '\n- Worktree: discarded after cancellation', finalized: true };
   }

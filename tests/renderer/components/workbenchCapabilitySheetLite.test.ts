@@ -2,6 +2,34 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkbenchCapabilitySheetLite } from '../../../src/renderer/components/workbench/WorkbenchCapabilitySheetLite';
+import { buildWorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import type { WorkbenchMcpCapability } from '../../../src/renderer/hooks/useWorkbenchCapabilities';
+
+function renderMcpSheet(overrides: Partial<WorkbenchMcpCapability>): string {
+  return renderToStaticMarkup(
+    React.createElement(WorkbenchCapabilitySheetLite, {
+      isOpen: true,
+      capability: buildWorkbenchMcpRegistryItem({
+        kind: 'mcp',
+        id: 'github',
+        label: 'github',
+        selected: true,
+        status: 'lazy',
+        enabled: true,
+        transport: 'stdio',
+        toolCount: 0,
+        resourceCount: 0,
+        ...overrides,
+      }),
+      historyItem: null,
+      runningActionKey: null,
+      actionError: null,
+      completedAction: null,
+      onQuickAction: vi.fn(async () => undefined),
+      onClose: vi.fn(),
+    }),
+  );
+}
 
 describe('WorkbenchCapabilitySheetLite', () => {
   it('renders one shared capability detail sheet with current state, blocked reason, actions, and recent usage', () => {
@@ -102,12 +130,44 @@ describe('WorkbenchCapabilitySheetLite', () => {
 
     expect(html).toContain('Calendar');
     expect(html).toContain('阻塞原因');
-    expect(html).toContain('Connector Calendar 已启用但还没检查本地授权，本轮不会调用。');
+    expect(html).toContain('Calendar已启用，等待检查授权。');
+    expect(html).not.toContain('打开系统设置');
     expect(html).toContain('快速动作');
     expect(html).toContain('修复权限');
     expect(html).toContain('打开本地应用');
     expect(html).toContain('断开');
     expect(html).toContain('移除');
     expect(html).toContain('打开连接器设置');
+  });
+
+  it('shows 已停用 in overview, current status, connection row and blocked reason for a disabled MCP server', () => {
+    const html = renderMcpSheet({ enabled: false, status: 'lazy' });
+
+    expect(html).toContain('当前已停用');
+    expect(html).toContain('已停用');
+    expect(html).toContain('github 已停用，本轮不会调用。');
+    expect(html).toContain('在连接器页重新启用后再试。');
+    expect(html).not.toContain('懒加载');
+    expect(html).not.toContain('需要时自动连接');
+    expect(html).not.toContain('当前已启用');
+  });
+
+  it('shows 已停用 for a disabled MCP server left at status=disconnected', () => {
+    const html = renderMcpSheet({ enabled: false, status: 'disconnected' });
+
+    expect(html).toContain('当前已停用');
+    expect(html).toContain('github 已停用，本轮不会调用。');
+    expect(html).not.toContain('懒加载');
+    expect(html).not.toContain('未连接');
+  });
+
+  it('shows 需要时自动连接 only for an enabled, never-connected MCP server', () => {
+    const html = renderMcpSheet({ enabled: true, status: 'lazy' });
+
+    expect(html).toContain('当前已启用');
+    expect(html).toContain('需要时自动连接');
+    expect(html).toContain('github 需要时自动连接，目前还没连上。');
+    expect(html).not.toContain('懒加载');
+    expect(html).not.toContain('已停用');
   });
 });

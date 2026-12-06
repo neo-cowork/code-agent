@@ -9,7 +9,7 @@ import type {
 import type { ComputerUseTarget } from '../../../utils/computerUseWorkbench';
 import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
-import { interpolate } from '../../../i18n/interpolate';
+import { interpolatePlural } from '../../../i18n/interpolate';
 
 export type StatusTone = 'ready' | 'blocked' | 'warning' | 'neutral';
 
@@ -106,6 +106,7 @@ export interface ComputerUseDiagnosticsProps {
   elementCount: number;
   elementsLoading: boolean;
   elementsError: string | null;
+  windowReadSkipped: boolean;
   axQuality: AxQuality | null;
   onReloadElements: () => void;
 }
@@ -124,6 +125,7 @@ export const ComputerUseDiagnostics: React.FC<ComputerUseDiagnosticsProps> = ({
   elementCount,
   elementsLoading,
   elementsError,
+  windowReadSkipped,
   axQuality,
   onReloadElements,
 }) => {
@@ -155,7 +157,11 @@ export const ComputerUseDiagnostics: React.FC<ComputerUseDiagnosticsProps> = ({
         {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
         {copy.diagnostics}
       </Button>
-      {!expanded && <p className="px-4 pb-3 text-xs text-zinc-500">{copy.diagnosticsHint}</p>}
+      {!expanded && (
+        <p className="px-4 pb-3 text-xs text-zinc-500">
+          {windowReadSkipped ? diag.windowReadNotGranted : copy.diagnosticsHint}
+        </p>
+      )}
       {expanded && (
         <div className="space-y-4 p-4" data-testid="computer-use-diagnostics">
           <div className="space-y-2">
@@ -222,7 +228,7 @@ export const ComputerUseDiagnostics: React.FC<ComputerUseDiagnosticsProps> = ({
                 <AppWindow className="h-4 w-4 text-badge-info" />
                 <h3 className="text-sm font-medium text-zinc-200">{diag.targetsTitle}</h3>
               </div>
-              <span className="text-[11px] text-zinc-500">{interpolate(diag.targetsCount, { count: targets.length })}</span>
+              <span className="text-[11px] text-zinc-500">{interpolatePlural(diag.targetsCount, targets.length)}</span>
             </div>
             {targets.length === 0 ? (
               <div className="p-6 text-sm text-zinc-500">{diag.targetsEmpty}</div>
@@ -263,11 +269,13 @@ export const ComputerUseDiagnostics: React.FC<ComputerUseDiagnosticsProps> = ({
             )}
           </div>
 
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950/30">
+          <div className="rounded-lg border border-zinc-800 bg-zinc-950/30" data-testid="computer-use-element-area">
             <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
               <div className="flex items-center gap-2">
                 <SquareMousePointer className="h-4 w-4 text-badge-success" />
-                <h3 className="text-sm font-medium text-zinc-200">{diag.axTitle}</h3>
+                <h3 className="text-sm font-medium text-zinc-200">
+                  {windowReadSkipped ? diag.windowContentsTitle : diag.axTitle}
+                </h3>
               </div>
               <Button
                 type="button"
@@ -280,33 +288,37 @@ export const ComputerUseDiagnostics: React.FC<ComputerUseDiagnosticsProps> = ({
                 {diag.reload}
               </Button>
             </div>
-            <div className="border-b border-zinc-800/80 px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusPill
-                  label={selectedTargetApp || diag.noAppSelected}
-                  tone={selectedTargetApp ? 'neutral' : 'warning'}
-                />
-                {axQuality?.grade && (
+            {!windowReadSkipped && (
+              <div className="border-b border-zinc-800/80 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <StatusPill
-                    label={`AX ${axQuality.grade}`}
-                    tone={axQuality.grade === 'good' ? 'ready' : axQuality.grade === 'usable' ? 'warning' : 'blocked'}
+                    label={selectedTargetApp || diag.noAppSelected}
+                    tone={selectedTargetApp ? 'neutral' : 'warning'}
                   />
+                  {axQuality?.grade && (
+                    <StatusPill
+                      label={`AX ${axQuality.grade}`}
+                      tone={axQuality.grade === 'good' ? 'ready' : axQuality.grade === 'usable' ? 'warning' : 'blocked'}
+                    />
+                  )}
+                  <StatusPill
+                    label={interpolatePlural(diag.elementsPill, elementCount)}
+                    tone={elementCandidates.length > 0 ? 'ready' : elementsError ? 'blocked' : 'neutral'}
+                  />
+                </div>
+                {Array.isArray(axQuality?.reasons) && axQuality.reasons.length > 0 && (
+                  <p className="mt-2 text-xs text-badge-warning">{axQuality.reasons.slice(0, 2).join('; ')}</p>
                 )}
-                <StatusPill
-                  label={interpolate(diag.elementsPill, { count: elementCount })}
-                  tone={elementCandidates.length > 0 ? 'ready' : elementsError ? 'blocked' : 'neutral'}
-                />
+                {elementsError && <p className="mt-2 text-xs text-badge-danger">{elementsError}</p>}
               </div>
-              {Array.isArray(axQuality?.reasons) && axQuality.reasons.length > 0 && (
-                <p className="mt-2 text-xs text-badge-warning">{axQuality.reasons.slice(0, 2).join('; ')}</p>
-              )}
-              {elementsError && <p className="mt-2 text-xs text-badge-danger">{elementsError}</p>}
-            </div>
+            )}
             {elementsLoading ? (
               <div className="flex items-center justify-center p-6 text-sm text-zinc-500">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                 {diag.axLoading}
               </div>
+            ) : windowReadSkipped ? (
+              <div className="p-6 text-sm text-zinc-500">{diag.windowReadNotGranted}</div>
             ) : elementCandidates.length === 0 ? (
               <div className="p-6 text-sm text-zinc-500">{diag.axEmpty}</div>
             ) : (

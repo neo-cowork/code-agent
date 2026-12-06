@@ -39,7 +39,7 @@ import { TurnFeedback } from './TurnFeedback';
 import { MessageContextMenu } from './MessageContextMenu';
 import { TurnCompactionMarker } from './TurnCompactionMarker';
 import { TurnOutcomeBadge } from './TurnOutcomeBadge';
-import { ToolStepGroup } from './ToolStepGroup';
+import { ToolStepGroup } from './ToolStepGroup'; import { FoldedTurnMcpAppFrames } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { integrateToolReceipts } from './receiptStepIntegration';
 import {
   ThinkingDigestBanner,
@@ -72,6 +72,7 @@ import { useBusySignal } from '../../../hooks/useBusySignal';
 import { useTurnCardExpansion } from './useTurnCardExpansion';
 import { hasFoldHiddenMiddle, isNodeSkippedInMiddle } from './turnFoldVisibility';
 import { getObservedCronRunStatusForSession, hasParkedApprovalClosure, isLiveCronRunStatusKind, subscribeObservedCronRunStatus } from './cronRunSessionStatus';
+import { interpolatePlural } from '../../../i18n/interpolate';
 interface TurnCardProps {
   turn: TraceTurn;
   sessionId?: string;
@@ -470,6 +471,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             subagentCount={getRunningSubagentCount(turn.nodes)}
           />
         )}
+        {/* Launch decisions stay visible when the scheduled run's work steps fold. */}
+        {folded && afterUserMessage && turn.nodes
+          .filter((node) => node.type === 'swarm_launch_request')
+          .map((node) => <TraceNodeRenderer key={node.id} node={node} sessionId={sessionId} />)}
         {/* Final AI answer (always shown when foldable; non-foldable turns already rendered in map above).
             定时任务运行记录若在工具调用前有过渡句且后续工具尚未完成（等批准/运行中/已中断），
             不把那句过渡话当最终结果展示。 */}
@@ -489,17 +494,17 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         )}
         {/* 产物/来源固定锚点：始终渲染在最终答案之后，位置稳定（与正文内 Sources 一致），
             不再随工具调用在流中的位置而在答案上方/下方漂移。 */}
-        {(() => {
-          return residualArtifactNode ? (
-            <TraceNodeRenderer
-              key={residualArtifactNode.id}
-              node={residualArtifactNode}
-              sessionId={sessionId}
-              isStreaming={isStreaming}
-              fileChangesByPath={deliverableFileChanges}
-            />
-          ) : null;
-        })()}
+        {/* 连接器界面卡（MCP Apps）：整轮折叠时同样锚在最终答案之后，不随步骤藏起来 */}
+        {folded && <FoldedTurnMcpAppFrames nodes={turn.nodes} />}
+        {residualArtifactNode ? (
+          <TraceNodeRenderer
+            key={residualArtifactNode.id}
+            node={residualArtifactNode}
+            sessionId={sessionId}
+            isStreaming={isStreaming}
+            fileChangesByPath={deliverableFileChanges}
+          />
+        ) : null}
         {/* 非交付物继续走轮级 diff；deliverable 的 diff 收在产物卡内。 */}
         {!hasStreamInterruption && (
           <TurnDiffSummary turn={turn} excludedFilePaths={deliverableDiffPaths} />
@@ -853,7 +858,7 @@ function getTurnPhase(turn: TraceTurn, t: Translations): string | null {
   }
 
   const lastTool = getLastToolNode(turn)?.toolCall;
-  if (lastTool) return humanizeToolStep(lastTool.name, lastTool.args, t, lastTool.shortDescription, lastTool.result === undefined || lastTool._streaming ? 'running' : 'completed');
+  if (lastTool) return humanizeToolStep(lastTool.name, lastTool.args, t, lastTool.shortDescription, lastTool.result === undefined || lastTool._streaming ? 'running' : 'completed', undefined, { resultMetadata: lastTool.metadata });
 
   if (turn.status === 'streaming') return null;
 
@@ -865,11 +870,11 @@ function getTurnCompletionSignal(turn: TraceTurn, t: Translations): string | nul
   const artifacts = turn.nodes.find((node) => node.turnTimeline?.kind === 'artifact_ownership')?.turnTimeline?.artifactOwnership;
   const deliverableArtifacts = artifacts?.filter((item) => !isReadOnlyArtifactOwnershipItem(item)) ?? [];
   if (deliverableArtifacts.length && turn.status !== 'completed') {
-    return t.turnRun.outputsSignal.replace('{count}', String(deliverableArtifacts.length));
+    return interpolatePlural(t.turnRun.outputsSignal, deliverableArtifacts.length);
   }
   const toolCount = turn.nodes.filter((node) => node.type === 'tool_call').length;
   if (toolCount > 0 && turn.status !== 'completed') {
-    return t.turnRun.toolsSignal.replace('{count}', String(toolCount));
+    return interpolatePlural(t.turnRun.toolsSignal, toolCount);
   }
   return null;
 }

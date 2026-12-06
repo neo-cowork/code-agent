@@ -19,6 +19,7 @@ import { formatConnectorUnavailableMessage } from './connectorStatusText';
 import { createFailedReceiptArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { appleScriptFailureForDisplay, appleScriptWriteFailureCode, describeAppleScriptWriteFailure } from './appleScriptWriteFailure';
 import { mailDraftSchema as schema } from './mailDraft.schema';
+import { mailDraftRecipientError } from './mailRecipientCheck';
 
 function normalizeAddresses(value: unknown): string[] {
   if (Array.isArray(value)) {
@@ -46,9 +47,8 @@ async function executeMailDraft(
   if (typeof args.subject !== 'string' || args.subject.length === 0) {
     return { ok: false, error: 'subject must be a non-empty string', code: 'INVALID_ARGS' };
   }
-  if (!Array.isArray(args.to) || args.to.length === 0) {
-    return { ok: false, error: 'to must be a non-empty array of strings', code: 'INVALID_ARGS' };
-  }
+  const recipientError = mailDraftRecipientError(args);
+  if (recipientError) return { ok: false, error: recipientError, code: 'MAIL_RECIPIENT_REQUIRED' };
 
   const permit = await canUseTool(schema.name, args);
   if (!permit.allow) {

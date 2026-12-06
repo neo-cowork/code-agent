@@ -383,9 +383,13 @@ describe('runConversationReviewDistillation', () => {
     expect(ctx.onEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'skill_draft_pending' }),
     );
-    expect(findSkillDraftPush(pushes)?.data).toEqual(
+    const skillDraftPush = findSkillDraftPush(pushes)?.data as Record<string, unknown> | undefined;
+    expect(skillDraftPush).toEqual(
       expect.objectContaining({
         type: 'skill_draft_pending',
+        streamEpoch: expect.stringMatching(/^http:/),
+        sessionId: 'session-review',
+        seq: expect.any(Number),
         data: expect.objectContaining({
           sessionId: 'session-review',
           drafts: [
@@ -398,6 +402,7 @@ describe('runConversationReviewDistillation', () => {
         }),
       }),
     );
+    expect(skillDraftPush?.seq).toBeGreaterThan(0);
   });
 
   it('复盘无可沉淀（返回 null）→ 不入队、不发事件', async () => {

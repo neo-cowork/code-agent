@@ -10,6 +10,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { WHISPER_DEFAULT_MODEL } from '../../../src/shared/constants/voice';
 import type { AppSettings } from '../../../src/shared/contract';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import {
@@ -46,6 +47,7 @@ vi.mock('../../../src/renderer/services/localBridge', () => ({
 }));
 
 import { VoiceModelSettings } from '../../../src/renderer/components/features/settings/tabs/VoiceModelSettings';
+import VoiceInputModelSettings from '../../../src/renderer/components/features/settings/tabs/VoiceInputModelSettings';
 import VoiceModelSettingsContainer from '../../../src/renderer/components/features/settings/tabs/VoiceModelSettingsContainer';
 import { VoiceLiveSettingsSection } from '../../../src/renderer/components/features/settings/tabs/VoiceLiveSettingsSection';
 import { VoiceInputSettings } from '../../../src/renderer/components/features/settings/tabs/VoiceInputSettings';
@@ -300,6 +302,15 @@ describe('VoiceModelSettings（新 tab 收拢三项）', () => {
         voiceId: 'Ethan',
       });
     });
+  });
+
+  it.each([VoiceModelSettings, VoiceInputModelSettings])('lists the localized default Whisper model first', async (Settings) => {
+    settingsGet(undefined);
+    render(<Settings />);
+    const select = await screen.findByTestId('voice-model-transcription-model') as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe(WHISPER_DEFAULT_MODEL.fileName));
+    expect(select.options[0].value).toBe(WHISPER_DEFAULT_MODEL.fileName);
+    expect(select.options[0].textContent).toBe(zh.settings.voiceModel.transcriptionDefaultModel);
   });
 
   it('转写模型持久化到 speech.localModel（存储 key 不变）', async () => {

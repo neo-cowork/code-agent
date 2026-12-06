@@ -169,6 +169,23 @@ describe('CronCenterPanel 双 tab（批C4 WorkBuddy 式改造）', () => {
     expect(useAppStore.getState().cronCenterRunsRequested).toBe(false);
   });
 
+  it('returns an open Runs tab to a fresh job detail on notification navigation', async () => {
+    const { cronClient } = await import('../../../src/renderer/services/cronClient');
+    vi.mocked(cronClient.listJobs).mockResolvedValueOnce([{ id: 'job-1', name: '每日晨报' } as never]);
+    render(<CronCenterPanel onClose={() => undefined} />);
+    await screen.findByTestId('stub-job-detail');
+    act(() => useAppStore.getState().openCronCenterRuns());
+    expect(screen.getByTestId('cron-center-tab-runs').getAttribute('aria-selected')).toBe('true');
+
+    act(() => useAppStore.getState().openCronCenterJobDetail('job-1'));
+    expect(screen.getByTestId('cron-center-tab-jobs').getAttribute('aria-selected')).toBe('true');
+    expect(useAppStore.getState().cronCenterJobDetailRequested).toBeNull();
+    const detail = await screen.findByTestId('stub-job-detail');
+
+    act(() => useAppStore.getState().openCronCenterJobDetail('job-1'));
+    expect(screen.getByTestId('stub-job-detail')).not.toBe(detail);
+  });
+
   it('切「运行记录」：拉跨任务执行流并渲染任务名列，任务工作台让位', async () => {
     const { cronClient } = await import('../../../src/renderer/services/cronClient');
     // refresh() 挂载即拉任务列表并覆写 store，任务名要从 mock 供给

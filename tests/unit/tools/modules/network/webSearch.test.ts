@@ -150,6 +150,25 @@ afterEach(() => {
 });
 
 describe('webSearchModule (native)', () => {
+  it('returns ABORTED within 200ms of abort while the search never resolves', async () => {
+    const controller = new AbortController();
+    const removeListener = vi.spyOn(controller.signal, 'removeEventListener');
+    parallelSearchMock.mockImplementation(() => new Promise(() => {}));
+    let abortedAt = 0;
+    setTimeout(() => {
+      abortedAt = performance.now();
+      controller.abort();
+    }, 50);
+
+    const result = await run({ query: 'weekly AI news' }, makeCtx({ abortSignal: controller.signal }));
+    const elapsed = performance.now() - abortedAt;
+    console.info(`WebSearch abort-to-return: ${elapsed.toFixed(2)} ms`);
+    expect(parallelSearchMock).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ ok: false, error: 'aborted', code: 'ABORTED' });
+    expect(elapsed).toBeLessThan(200);
+    expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
   it('missing query is rejected by the schema layer (P1 §1.3 #9)', () => {
     // handler 内的手写校验已删；缺 query 由 executor/resolver 的 schema 门拦截。
     const issues = validateToolInputSchema(webSearchModule.schema.inputSchema, {});

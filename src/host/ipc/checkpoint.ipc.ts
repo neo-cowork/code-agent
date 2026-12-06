@@ -5,6 +5,7 @@ import { getFileCheckpointService } from '../services/checkpoint';
 import { getDatabase } from '../services/core/databaseService';
 import { createLogger } from '../services/infra/logger';
 import type { FileCheckpoint } from '../../shared/contract';
+import { isRelayedInputMessage } from '../../shared/contract/message';
 import type { AgentApplicationService } from '../../shared/contract/appService';
 import { IPC_CHANNELS } from '../../shared/ipc';
 
@@ -24,7 +25,8 @@ export function registerCheckpointHandlers(
       const checkpoints = (await service.getCheckpoints(sessionId))
         .filter((checkpoint) => !checkpoint.messageId.startsWith('turn_redo_snapshot_'));
       const userMessages = getDatabase().getMessages(sessionId)
-        .filter((message) => message.role === 'user')
+        // 检查点挂在用户说过的话上：宿主转交的任务说明/回写通知不当锚点，也不当说明文字。
+        .filter((message) => message.role === 'user' && !isRelayedInputMessage(message))
         .sort((left, right) => left.timestamp - right.timestamp);
       const messageMap = new Map<string, {
         checkpoint: FileCheckpoint;

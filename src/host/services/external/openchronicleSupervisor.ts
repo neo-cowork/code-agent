@@ -303,7 +303,7 @@ export async function stopDaemon(): Promise<{ ok: boolean; error?: string }> {
 export async function getStatus(): Promise<OpenchronicleStatus> {
   const shim = await resolveShim();
   if (!shim) {
-    return { state: 'stopped', mcpHealthy: false, lastError: 'OpenChronicle 未安装' };
+    return { installed: false, state: 'stopped', mcpHealthy: false, lastError: 'OpenChronicle 未安装' };
   }
   const result = await runShim(['status']);
   const mcpHealthy = await probeMcpHealthy();
@@ -328,6 +328,7 @@ export async function getStatus(): Promise<OpenchronicleStatus> {
   }
 
   return {
+    installed: true,
     state: currentState,
     pid,
     mcpEndpoint: OPENCHRONICLE_MCP_ENDPOINT,
@@ -364,11 +365,13 @@ export async function setEnabled(enabled: boolean): Promise<{ ok: boolean; error
 
 async function registerMcpServer(): Promise<void> {
   // Lazy import to avoid circular deps with mcp module
-  const { getMCPClient } = await import('../../mcp/mcpClient');
+  const { getMCPClient, isHttpStreamableConfig } = await import('../../mcp/mcpClient');
   const client = getMCPClient();
   if (!client) return;
-  const existing = client.getServerStates?.() ?? [];
-  if (Array.isArray(existing) && existing.some((s) => s.config?.name === MCP_SERVER_NAME)) {
+  const existing = (client.getServerStates?.() ?? []).find((state) => state.config.name === MCP_SERVER_NAME)?.config;
+  if (existing) {
+    // A user configuration with this name can own a separate OAuth endpoint.
+    if (isHttpStreamableConfig(existing) && existing.auth === 'oauth') return;
     await client.setServerEnabled(MCP_SERVER_NAME, true);
     return;
   }

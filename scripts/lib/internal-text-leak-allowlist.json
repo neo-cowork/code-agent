@@ -408,12 +408,6 @@
     "reason": "N-UX-INTERNAL-TEXT-LEAK-SYSTEMIC-CORE-FU1-FIX-SIDEBAR-PROJECT-KNOWLEDGE"
   },
   {
-    "file": "src/renderer/components/features/swarm/AgentWorkRecordDialog.tsx",
-    "rule": "uuid",
-    "sample": "{agent.name || agent.id}",
-    "reason": "N-UX-INTERNAL-TEXT-LEAK-SYSTEMIC-CORE-FU1-FIX-DESIGN-WORKBENCH-SWARM"
-  },
-  {
     "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
     "rule": "uuid",
     "sample": "{a.name || a.agentId}",
@@ -509,19 +503,5 @@
     "sample": "`${input.event}:${record.id}:${input.resultSessionId ?? record.updatedAt}`",
     "reason": "N-UX-HUMAN-LANGUAGE-CORPUS-AUDIT-FU1-HOST-COPY",
     "detail": "Non-display event deduplication key (fourth writeAutomationMessage argument), never message content; N-UX-HUMAN-LANGUAGE-CORPUS-AUDIT-FU1-HOST-COPY."
-  },
-  {
-    "file": "src/shared/i18n/subagentLeftoverShells.ts",
-    "rule": "raw_id_interpolation",
-    "sample": "`- \\`${item.commandSummary}\\`（任务 ${item.taskId}，已运行 ${durationText(item.elapsedMs, locale)}）。仍在运行，可手动停止。`",
-    "reason": "N-UX-HUMAN-LANGUAGE-CORPUS-AUDIT-FU1-HOST-COPY",
-    "detail": "Existing leftover-shell cleanup report outside this ticket’s three exits; retained for task-specific manual stop. Tracked sibling of N-UX-HUMAN-LANGUAGE-CORPUS-AUDIT-FU1-HOST-COPY, not a new-copy precedent."
-  },
-  {
-    "file": "src/shared/i18n/subagentLeftoverShells.ts",
-    "rule": "raw_id_interpolation",
-    "sample": "`- \\`${item.commandSummary}\\` (task ${item.taskId}, running ${durationText(item.elapsedMs, locale)}). Still running — can be stopped manually.`",
-    "reason": "N-UX-HUMAN-LANGUAGE-CORPUS-AUDIT-FU1-HOST-COPY",
-    "detail": "Existing English leftover-shell cleanup report outside this ticket’s three exits; retained for task-specific manual stop. Tracked sibling of N-UX-HUMAN-LANGUAGE-CORPUS-AUDIT-FU1-HOST-COPY, not a new-copy precedent."
   }
 ]

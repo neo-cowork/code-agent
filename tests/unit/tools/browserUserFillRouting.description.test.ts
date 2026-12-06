@@ -29,6 +29,7 @@ describe('user-operated browser task handoff descriptions', () => {
     const text = keepGuidance(tool.description);
     expect(text).toBeDefined();
     for (const phrase of ['把结果页留给我', '别关窗口', '我自己看', 'leave it open for me']) expect(text).toContain(phrase);
+    expect(text).toContain('A successful keep_result_page is the deliverable. Afterwards, do not resubmit the form, fetch the page with shell commands, or copy or resize screenshots.');
     expect(text).toContain('Never tell the user the managed window is kept or still open unless keep_result_page succeeded');
     expect(text).toContain('On the relay engine keep_result_page is unavailable and the tab simply stays open in the user\'s own Chrome');
   });

@@ -15,6 +15,7 @@ import { deriveDelegationPresentation } from '../../../src/renderer/components/f
 import { zh } from '../../../src/renderer/i18n/zh';
 import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contract/agentTree';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
+import { createSingleSpawnRunId, createSwarmTraceStorageId } from '../../../src/shared/contract/swarm';
 import type { SwarmAgentContextSnapshot, SwarmAgentState } from '../../../src/shared/contract/swarm';
 import type { SwarmRunAgentRecord, SwarmRunDetail, SwarmRunListItem } from '../../../src/shared/contract/swarmTrace';
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
@@ -387,7 +388,7 @@ describe('SessionAgentsPanel', () => {
     expect(screen.getByTestId('agents-panel-merge-state').textContent).toBe('一个代理卡住了在等你');
   });
 
-  it('审批点名的代理行显示需要授权', async () => {
+  it('审批点名的代理行显示等你确认', async () => {
     appState.pendingPermissionSessionId = 'session-1';
     appState.pendingPermissionRequest = { agentId: 'agent-blocked', resolved: false };
     mockTree(snapshotOf([
@@ -395,7 +396,7 @@ describe('SessionAgentsPanel', () => {
     ]));
 
     render(<SessionAgentsPanel />);
-    expect((await screen.findByTestId('agents-panel-status-agent-blocked')).textContent).toBe('需要授权');
+    expect((await screen.findByTestId('agents-panel-status-agent-blocked')).textContent).toBe('等你确认');
   });
 
   it('delegate_task 后台任务成 kind task 行，带「后台」badge', async () => {
@@ -406,6 +407,31 @@ describe('SessionAgentsPanel', () => {
     expect(row.textContent).toContain('核对发布清单');
     expect(row.textContent).toContain('后台');
     expect(screen.getByTestId('agents-panel-status-task-1').textContent).toBe('工作中');
+  });
+
+  // 助手自报 failed、宿主又已有更具体的判决（等不到批准）：成员栏行保留宿主那一句，
+  // 不被「补上缺少的内容后再试」的通用句盖掉。
+  it.each([
+    ['zh', '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'],
+    ['en', 'The background task could not finish: an action that needed your approval was never approved, so it stopped.'],
+  ] as const)('助手自报失败但宿主已有更具体的判决：%s 成员栏行保留宿主那一句', async (lang, sentence) => {
+    language = lang;
+    useBackgroundTaskStore.setState({ tasks: [
+      backgroundTask({
+        status: 'failed',
+        failure: {
+          message: sentence, reason: 'session_command_task_failed',
+          outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout',
+        },
+      }),
+    ] });
+
+    render(<SessionAgentsPanel />);
+    const status = (await screen.findByTestId('agents-panel-status-task-1')).textContent ?? '';
+    expect(status).toContain(sentence);
+    expect(status).not.toMatch(/补上缺少的内容|Add what is missing/);
+    // 助手的 reason 是中文，en 界面的行里一个字都不能带出来
+    if (lang === 'en') expect(status).not.toMatch(/[一-鿿]/);
   });
 
   it('「清除已结束」按钮：有终态后台任务行才出现，zh/en 文案都渲染；运行中任务不触发', async () => {
@@ -459,6 +485,24 @@ describe('SessionAgentsPanel', () => {
       runId: 'logical-run-1',
       agentId: 'researcher',
     }));
+  });
+
+  it('stops a standalone background helper through its session-scoped handle even when it has a team row', async () => {
+    const agentId = 'background-helper';
+    const runId = createSwarmTraceStorageId({ sessionId: 'session-1', runId: createSingleSpawnRunId(agentId), treeId: 'tree-1' });
+    mockLedger([record({ agentId, runId, status: 'running' })], { id: runId, status: 'running' });
+    invokeDomainMock.mockImplementation((_domain: unknown, action: unknown) => {
+      if (action === 'getTree') return Promise.resolve(snapshotOf([treeNode({ id: agentId, background: true })]));
+      if (action === 'closeAgent') return Promise.resolve({ cancelled: true });
+      return Promise.resolve(null);
+    });
+
+    render(<SessionAgentsPanel />);
+    fireEvent.click(await screen.findByTestId('agents-panel-stop-background-helper'));
+    await waitFor(() => expect(invokeDomainMock).toHaveBeenCalledWith(IPC_DOMAINS.AGENT, 'closeAgent', {
+      agentId, sessionId: 'session-1',
+    }));
+    expect(invokeMock).not.toHaveBeenCalledWith(IPC_CHANNELS.SWARM_CANCEL_AGENT, expect.anything());
   });
 
   it('行级停：普通代理走 agent.closeAgent，后台任务走 task.cancelBackgroundTask', async () => {
@@ -721,7 +765,7 @@ describe('SessionAgentsPanel', () => {
     useSwarmStore.setState({ agents: [liveAgentState({ contextSnapshot: liveSnapshot(Date.now() - 130_000) })] });
 
     render(<SessionAgentsPanel />);
-    expect((await screen.findByTestId('agents-panel-status-researcher')).textContent).toBe('需要授权');
+    expect((await screen.findByTestId('agents-panel-status-researcher')).textContent).toBe('等你确认');
     expect(screen.queryByTestId('agents-panel-quiet-researcher')).toBeNull();
   });
 
@@ -787,7 +831,7 @@ describe('SessionAgentsPanel', () => {
     mockTree(snapshotOf([treeNode({ updatedAt: Date.now() - 130_000 })]));
 
     render(<SessionAgentsPanel />);
-    expect((await screen.findByTestId('agents-panel-status-agent-9')).textContent).toBe('需要授权');
+    expect((await screen.findByTestId('agents-panel-status-agent-9')).textContent).toBe('等你确认');
     expect(screen.queryByTestId('agents-panel-quiet-agent-9')).toBeNull();
   });
 
@@ -806,7 +850,7 @@ describe('SessionAgentsPanel', () => {
       useSwarmStore.setState({ agents: [liveAgentState({ contextSnapshot: liveSnapshot(Date.now() - 130_000) })] });
 
       render(<SessionAgentsPanel />);
-      expect((await screen.findByTestId('agents-panel-status-researcher')).textContent).toBe('需要授权');
+      expect((await screen.findByTestId('agents-panel-status-researcher')).textContent).toBe('等你确认');
       const tick = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms); }); };
 
       for (let i = 0; i < 60; i += 1) {

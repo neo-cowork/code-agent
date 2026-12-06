@@ -11,6 +11,7 @@ import { channelSchema } from './core';
 
 const AgentDomainRequestSchema = z.object({
   action: z.enum([
+    'applyNewTaskPermissionModeToDraft',
     'cancel',
     'closeAgent',
     'continue',

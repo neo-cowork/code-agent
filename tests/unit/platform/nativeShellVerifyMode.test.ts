@@ -59,6 +59,21 @@ describe('openExternal verification mode', () => {
     expect(loggedText).not.toContain('code=secret-value');
   });
 
+  it('logs only the origin for https://modelcontextprotocol.io/some/path?q=1', async () => {
+    process.env.NEO_VERIFY_NO_FOREGROUND = '1';
+
+    await openExternal('https://modelcontextprotocol.io/some/path?q=1');
+
+    expect(mocks.safeExecDetached).not.toHaveBeenCalled();
+    expect(mocks.logInfo).toHaveBeenCalledTimes(1);
+    const loggedText = JSON.stringify(mocks.logInfo.mock.calls[0]);
+    expect(loggedText).toContain('[openExternal]');
+    expect(loggedText).toContain('https://modelcontextprotocol.io');
+    expect(loggedText).not.toContain('/some/path');
+    expect(loggedText).not.toContain('some/path');
+    expect(loggedText).not.toContain('q=1');
+  });
+
   it('keeps the default macOS opener behavior when verification mode is unset', async () => {
     await openExternal(url);
 

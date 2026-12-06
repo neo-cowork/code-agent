@@ -4,6 +4,7 @@
 
 import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { classifyPermission, type ClassificationContext, type ClassificationResult } from './permissionClassifier';
+import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
 import { enforceWriteFenceObligation } from '../sandbox/writeFence';
 import { isExternalSideEffectTool, mustAskUnderAcceptEdits } from './externalSideEffect';
 import { createTraceStep } from '../security/decisionTraceBuilder';
@@ -24,6 +25,7 @@ import {
   getStrictBrowserComputerActionCatalogForArgs,
   normalizeBrowserComputerCatalogToolName,
 } from '../../shared/utils/browserComputerActionCatalog';
+import type { SkillSource } from '../../shared/contract/agentSkill';
 import { classifyShellDesktopAutomation } from '../permissions/shellDesktopAutomation';
 import { isBashToolName } from './toolNames';
 import type { BrowserService } from '../services/infra/browserService';
@@ -45,14 +47,17 @@ function probeChangesReadRoot(command: unknown, workingDirectory: string, worksp
   const auth = { workingDirectory, workspaceRoot, homeDir: os.homedir(), userTexts: [], attachmentPaths: [] };
   let directory = workingDirectory;
   let outside = false;
-  for (const { cmd } of plan.steps) {
-    if (cmd.kind === 'cd') {
-      directory = path.resolve(directory, cmd.path);
-      // Conditional cd steps may be skipped. Once a branch can leave the roots,
-      // a later syntactic cd cannot prove that every read has returned inside.
-      outside ||= authorizeProbePath(directory, auth) === null;
-    } else if (outside && ['file-read', 'file-loop', 'ls', 'xattr', 'test', 'python'].includes(cmd.kind)) {
-      return true;
+  for (const step of plan.steps) {
+    // `when` 是 `if` 的分支语句：条件本身读一次路径，分支里的命令照样要看
+    for (const cmd of step.cmd.kind === 'when' ? [step.cmd.test, step.cmd.cmd] : [step.cmd]) {
+      if (cmd.kind === 'cd') {
+        directory = path.resolve(directory, cmd.path);
+        // Conditional cd steps may be skipped. Once a branch can leave the roots,
+        // a later syntactic cd cannot prove that every read has returned inside.
+        outside ||= authorizeProbePath(directory, auth) === null;
+      } else if (outside && ['file-read', 'file-loop', 'ls', 'xattr', 'test', 'stat', 'python'].includes(cmd.kind)) {
+        return true;
+      }
     }
   }
   return false;
@@ -138,7 +143,7 @@ const logger = createLogger('ToolPermissionClassification');
 const SUBMIT_CLICK_TEXT_PATTERN = /\b(?:submit|send|pay|order|checkout|confirm)\b|提交|发送|支付|付款|下单|结账|确认/iu;
 const SUBMIT_SELECTOR_PATTERN = /\[\s*type\s*=\s*["']?(?:submit|image)(?:["']|\s*\])/iu;
 type BrowserSubmitProbe = Pick<BrowserService, 'probeSubmitClick'>;
-type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | Promise<BrowserSubmitProbe>;
+type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | undefined | Promise<BrowserSubmitProbe | undefined>;
 
 function browserConsequenceDecision(
   entry: { tool: string; action: string },
@@ -244,7 +249,7 @@ async function classifyBrowserComputerConsequence(
       const probeService = browserSubmitProbe
         ? await browserSubmitProbe()
         : (await import('../services/infra/browserService')).browserService;
-      probe = await probeService.probeSubmitClick(params);
+      probe = await probeService?.probeSubmitClick(params) ?? { status: 'unknown', cause: 'No browser page to probe' };
     } catch (error) {
       probe = {
         status: 'unknown',
@@ -318,7 +323,7 @@ export function permissionDenialError(
       const modelText = name
         ? `Permission denied by user: access to ${name} was denied. Do not retry operating ${name} in this task unless the user asks.`
         : 'Permission denied by user.';
-      const guidance = userDeniedGoalStickyError(toolName).modelText;
+      const guidance = userDenialGuidance;
       return createHostReason(HostReasonCode.PermissionDeniedByUser, `${modelText} ${guidance}`, metadata);
     }
     case 'goal-sticky-host':
@@ -326,11 +331,10 @@ export function permissionDenialError(
     case 'no-approval-ui':
       return createHostReason(
         HostReasonCode.PermissionDeniedNoApprovalUi,
-        `${toolName} 被自动拒绝：当前运行环境没有审批界面（非交互 CLI / web headless），`
-          + '需人工确认的操作一律 fail-closed 拒绝——用户并未看到审批请求。'
+        `${toolName} 没有执行。这一步需要用户本人确认，但这次无法显示确认卡，用户没有看到确认请求。`
           + '重试同一个操作会得到相同结果，不要重试。'
-          + '出路：改用有审批界面的交互模式（GUI），或加 --dangerously-skip-permissions 重跑（显式授权自动批准，危险），'
-          + '或改用无需确认的等价操作（只读操作不会被拦）。',
+          + '请打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」。'
+          + '（给模型：可以继续用无需确认的只读操作。向用户说明原因和下一步，不要提及技术参数、命令行或运行环境名称。）',
         metadata,
       );
     case 'timeout':
@@ -433,41 +437,47 @@ export function isStickyUserDenial(
   );
 }
 
-/**
- * ADR-067 D4 sticky 拒绝文案：一句话告诉模型用户已拒绝该动作、下一条用户消息前
- * 不会再被询问，别重试，用一句结论结束本轮（审批疲劳会把用户逼向 always-allow；
- * 竞品 Grok v0.75.5 同款语义）。复用 PERMISSION_DENIED_BY_USER，不新造契约码。
- */
-export function userDeniedStickyError(toolName: string, deniedSummary?: string): HostReasonPayload {
+/** Model-facing guidance shared with live denials and parked recovery. */
+export const userDenialGuidance =
+  'The user just declined this kind of action. Do not request approval for the same goal again '
+  + 'by rewording it or changing the command or arguments. End this turn now with exactly one short final '
+  + 'sentence: state that the declined action was not performed and, if anything was completed earlier '
+  + 'in this turn, mention it in the same sentence. Do not add a second sentence, a list, or an offer to continue. '
+  + 'Do not claim that nothing was changed. Do not ask a question or call a question tool. '
+  + 'For unattended, scheduled or background runs, state in one final sentence that the action '
+  + 'was declined and skipped. '
+  + 'Wait for a new user message before requesting approval for this kind of action again.';
+
+function stickySkipModelText(toolName: string, deniedSummary?: string): string {
   const prior = deniedSummary ? ` (${deniedSummary})` : '';
-  const modelText = `${toolName} was not executed: the user already declined this exact action${prior} `
-    + 'earlier in this conversation turn. It will not run and will not be asked again until the user '
-    + 'sends another message, so do not retry it or rephrase it. '
-    + userDeniedGoalStickyError(toolName).modelText;
-  return createHostReason(HostReasonCode.PermissionDeniedByUser, modelText, { toolName });
+  return `${toolName} was skipped automatically because the user declined a similar action earlier${prior}. `
+    + 'The user was not asked again. In any report, count this skip as part of that one earlier decline. '
+    + userDenialGuidance;
 }
 
-/** Model-facing guidance shared by live denials, parked recovery and the goal guard. */
+export function userDeniedStickyError(toolName: string, deniedSummary?: string): HostReasonPayload {
+  return createHostReason(HostReasonCode.PermissionSkippedAfterUserDenial,
+    stickySkipModelText(toolName, deniedSummary), { toolName });
+}
+
 export function userDeniedGoalStickyError(toolName: string): HostReasonPayload {
-  return createHostReason(HostReasonCode.PermissionDeniedByUser,
-    'The user just declined this kind of action. Do not request approval for the same goal again '
-      + 'by rewording it or changing the command or arguments. End this turn now with exactly one short final '
-      + 'sentence: state that the declined action was not performed and, if anything was completed earlier '
-      + 'in this turn, mention it in the same sentence. Do not add a second sentence, a list, or an offer to continue. '
-      + 'Do not claim that nothing was changed. Do not ask a question or call a question tool. '
-      + 'For unattended, scheduled or background runs, state in one final sentence that the action '
-      + 'was declined and skipped. '
-      + 'Wait for a new user message before requesting approval for this kind of action again.',
-    { toolName });
+  return createHostReason(HostReasonCode.PermissionSkippedAfterUserDenial,
+    stickySkipModelText(toolName), { toolName });
 }
 
 /**
  * 权限分类三分支解析 + 档位改写：
- * 1. policy always_confirm / skill 边界违规 → 直接 ask（跳过 classifier）；
- * 2. 其余走 classifier；
- * 3. readOnly 档 / 解析不出的写目标+路径 deny：只把 classifier 的 approve 降级为 ask
+ * 1. 走 classifier（shell-desktop-automation → browser/computer consequence → classifyPermission）：
+ *    硬 deny（危险命令 / deny 规则）保持原判——skill 边界不能把 deny 洗成可批卡
+ *    （与 toolExecutor 的「Protected write means "cannot auto-approve", not "skip the
+ *    classifier"」同一不变量）；
+ * 2. 非 deny 且 policy always_confirm → 在档位改写之前直接返回 policy ask；
+ * 3. 非 deny 且 skill 边界违规 → 边界 ask 在档位改写之前直接返回（例外 ADR-092：
+ *    完全访问档下内置 skill 的边界违规不 ask，落入正常分类的其余档位改写），
+ *    档位免确认因此无法把边界 ask 升回 approve；
+ * 4. readOnly 档 / 解析不出的写目标+路径 deny：只把 classifier 的 approve 降级为 ask
  *    （deny 保持原判，危险命令不弱化）；
- * 4. B1 档位免确认（审出 MED：bypass/acceptEdits 曾在主判定链零消费、纯虚标）：
+ * 5. B1 档位免确认（审出 MED：bypass/acceptEdits 曾在主判定链零消费、纯虚标）：
  *    bypassPermissions=写入+执行免确认，acceptEdits=仅文件编辑类写入免确认（出站/进程类仍 ask）——只把 ask 升级为
  *    approve，deny / exec-policy forbidden / policy always_confirm / skill 边界 /
  *    前置 validateCommand 硬毙全部照常生效。
@@ -480,7 +490,7 @@ export async function resolveToolPermissionClassification(input: {
   params: Parameters<typeof classifyPermission>[1];
   policyForcesConfirmation: boolean;
   unresolvedWriteTargetForcesAsk?: boolean;
-  boundaryViolation: { skillName: string; allowedTools: readonly string[] } | undefined;
+  boundaryViolation: { skillName: string; allowedTools: readonly string[]; source?: SkillSource } | undefined;
   workingDirectory: string;
   workspaceRoot?: string;
   permissionLevel: ToolPermissionLevel;
@@ -501,53 +511,20 @@ export async function resolveToolPermissionClassification(input: {
   launderRetryForcesAsk?: boolean;
   /** Resolve the run-owned managed browser lazily only for click target probing. */
   browserSubmitProbe?: BrowserSubmitProbeResolver;
+  /** Present only after this call passed the directive-memory confirmation gate. */
+  directiveMemoryWrite?: DirectiveMemoryClassifierAuthorization;
 }): Promise<ClassificationResult> {
   const excelRead = input.executionToolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(input.params.action ?? ''));
   const permissionLevel = excelRead ? 'read' : input.permissionLevel;
   // B1: EXTERNAL 风险类打标，与三分支决策正交、不改变审批结果。所有出口都带上，供 B2/B4/审计消费。
   const external = isExternalSideEffectTool(input.executionToolName);
-  if (input.policyForcesConfirmation) {
-    return {
-      decision: 'ask',
-      reason: `Tool "${input.executionToolName}" requires confirmation by policy (tools.always_confirm)`,
-      hostReason: createHostReason(
-        HostReasonCode.PermissionPolicyConfirmationRequired,
-        `Tool "${input.executionToolName}" requires confirmation by policy (tools.always_confirm)`,
-        { toolName: input.executionToolName },
-      ),
-      confidence: 1,
-      cached: false,
-      external,
-      traceStep: createTraceStep(
-        'policy_enforcer',
-        'tools.always_confirm',
-        'ask',
-        'Tool requires confirmation by policy',
-        input.permStartTime,
-      ),
-    };
-  }
-  if (input.boundaryViolation) {
-    return {
-      decision: 'ask',
-      reason: `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
-      hostReason: createHostReason(
-        HostReasonCode.PermissionSkillBoundaryConfirmationRequired,
-        `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
-        { toolName: input.executionToolName },
-      ),
-      confidence: 1,
-      cached: false,
-      external,
-      traceStep: createTraceStep(
-        'permission_classifier',
-        'skill.allowed-tools-boundary',
-        'ask',
-        `Outside skill "${input.boundaryViolation.skillName}" tool boundary`,
-        input.permStartTime,
-      ),
-    };
-  }
+  // ADR-092：用户选了完全访问时，内置 skill（随包发布、清单由我们维护）漏列的工具不再弹边界卡，
+  // 落入下方正常分类——deny、完全访问档本就保留的确认（工作区外写入、peer 来源等）照常生效。
+  // 其余来源与缺省来源仍按 GAP-001 ask。
+  const fullAccessBuiltinBoundary = input.sessionPermissionMode === 'bypassPermissions'
+    && input.boundaryViolation?.source === 'builtin';
+  // 先跑 classifier 再看边界：把边界 ask 提前会让 classifier 的硬 deny（危险命令 / deny 规则）
+  // 藏在一张用户可批的卡后面——「不可自动放行」不等于「跳过 classifier」（#1727 同一不变量）。
   const shellDesktopAutomation = isBashToolName(input.policyToolName)
     ? classifyShellDesktopAutomation(input.params.command)
     : null;
@@ -586,7 +563,53 @@ export async function resolveToolPermissionClassification(input: {
       workspaceRoot: input.workspaceRoot,
       permissionLevel,
       workingDirectoryFromToolCall: true,
+      directiveMemoryWrite: input.directiveMemoryWrite,
     });
+  }
+  if (classification.decision !== 'deny' && input.policyForcesConfirmation) {
+    return {
+      decision: 'ask',
+      reason: `Tool "${input.executionToolName}" requires confirmation by policy (tools.always_confirm)`,
+      hostReason: createHostReason(
+        HostReasonCode.PermissionPolicyConfirmationRequired,
+        `Tool "${input.executionToolName}" requires confirmation by policy (tools.always_confirm)`,
+        { toolName: input.executionToolName },
+      ),
+      confidence: 1,
+      cached: false,
+      external,
+      traceStep: createTraceStep(
+        'policy_enforcer',
+        'tools.always_confirm',
+        'ask',
+        'Tool requires confirmation by policy',
+        input.permStartTime,
+      ),
+    };
+  }
+  if (classification.decision !== 'deny' && input.boundaryViolation && !fullAccessBuiltinBoundary) {
+    // 非 deny 且边界违规 → 档位改写之前直接返回边界 ask：permissionModeAutoApproves
+    // （bypass/acceptEdits）不得把它升回 approve。deny 不进此分支，保持原判落下方链路
+    // （后续改写只碰 approve/ask，危险命令不会变成可批卡）。
+    return {
+      decision: 'ask',
+      reason: `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
+      hostReason: createHostReason(
+        HostReasonCode.PermissionSkillBoundaryConfirmationRequired,
+        `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
+        { toolName: input.executionToolName },
+      ),
+      confidence: 1,
+      cached: false,
+      external,
+      traceStep: createTraceStep(
+        'permission_classifier',
+        'skill.allowed-tools-boundary',
+        'ask',
+        `Outside skill "${input.boundaryViolation.skillName}" tool boundary`,
+        input.permStartTime,
+      ),
+    };
   }
   if (input.readOnlyForcesConfirmation && !excelRead && classification.decision === 'approve') {
     const opLabel = input.permissionLevel === 'write' ? '写入'

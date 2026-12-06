@@ -20,6 +20,7 @@ import * as path from 'path';
 import { ensureUserConfigDir, getHomeDir, getMcpScopedConfigPaths } from '../config';
 import { createLogger } from '../services/infra/logger';
 import type { MCPServerConfig } from '../mcp/types';
+import { recordMcpManualImportBaseline } from './mcpSyncPreference';
 import type {
   ExternalMcpApplyRequest,
   ExternalMcpApplyResult,
@@ -664,12 +665,24 @@ async function listExistingServersDefault(): Promise<MCPServerConfig[]> {
   return [...configs.values()];
 }
 
-async function persistServerDefault(server: MCPServerConfig): Promise<unknown> {
+export async function persistExternalMcpServer(server: MCPServerConfig): Promise<unknown> {
   const { persistMcpServerConfigToPath } = await import('../ipc/mcp.ipc');
   await ensureUserConfigDir();
   const persisted = await persistMcpServerConfigToPath(getMcpScopedConfigPaths().user, 'servers', server);
   const { getMCPClient } = await import('../mcp/mcpClient');
-  getMCPClient().addServer({ ...server, scope: 'user' });
+  const client = getMCPClient();
+  const scopedServer: MCPServerConfig = { ...server, scope: 'user' };
+  client.addServer(scopedServer);
+  if (scopedServer.enabled && typeof client.connect === 'function') {
+    try {
+      await client.connect(scopedServer);
+    } catch (error) {
+      logger.warn('external mcp server added and enabled; initial connect failed', {
+        name: server.name,
+        error: readError(error),
+      });
+    }
+  }
   return persisted;
 }
 
@@ -683,7 +696,7 @@ function stripConfig(item: ExternalMcpPlanItemInternal): ExternalMcpPlanItem {
   return rest;
 }
 
-async function buildPlan(
+export async function buildExternalMcpPlan(
   sourceIds: ExternalMcpConfigSourceId[] | undefined,
   deps?: ExternalMcpImportDeps,
 ): Promise<{ files: ExternalMcpSourceFileReport[]; items: ExternalMcpPlanItemInternal[] }> {
@@ -733,7 +746,7 @@ export async function planExternalMcpImport(
   payload?: ExternalMcpPreviewRequest,
   deps?: ExternalMcpImportDeps,
 ): Promise<ExternalMcpPreviewResult> {
-  const { files, items } = await buildPlan(payload?.sourceIds, deps);
+  const { files, items } = await buildExternalMcpPlan(payload?.sourceIds, deps);
   return {
     files,
     items: items.map(stripConfig),
@@ -748,9 +761,9 @@ export async function applyExternalMcpImport(
   payload?: ExternalMcpApplyRequest,
   deps?: ExternalMcpImportDeps,
 ): Promise<ExternalMcpApplyResult> {
-  const persist = deps?.persistServer ?? persistServerDefault;
+  const persist = deps?.persistServer ?? persistExternalMcpServer;
   const targetPath = getMcpScopedConfigPaths().user;
-  const { items: planned } = await buildPlan(payload?.sourceIds, deps);
+  const { items: planned } = await buildExternalMcpPlan(payload?.sourceIds, deps);
   const items: ExternalMcpApplyResultItem[] = [];
   let imported = 0;
 
@@ -772,6 +785,12 @@ export async function applyExternalMcpImport(
         items.push({ ...stripConfig(item), action: 'skipped', reason: 'write-failed', error: message });
       }
     }
+  }
+
+  if (imported > 0) {
+    recordMcpManualImportBaseline(
+      planned.map((item) => item.dedupKey).filter((key) => key.length > 0),
+    );
   }
 
   return {

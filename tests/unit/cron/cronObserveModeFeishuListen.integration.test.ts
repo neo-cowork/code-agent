@@ -107,6 +107,7 @@ let job: CronJobDefinition;
 let executor: ToolExecutor;
 let requestPermission: ReturnType<typeof vi.fn<(request: PermissionRequestData) => Promise<boolean>>>;
 let messages: Array<{ role: string; content: string }>;
+let modelCalls: number;
 let runEvents: Array<{ type: string; data: unknown }>;
 let enterObserve: MockInstance<typeof observe.enterObserveModeForCronRun>;
 
@@ -130,7 +131,9 @@ beforeEach(async () => {
   state.db = new Database(':memory:');
   state.db.pragma('foreign_keys = ON');
   applySchema(state.db, logger);
-  state.source = new EventEmitter();
+  state.source = Object.assign(new EventEmitter(), {
+    getAccount: (id: string) => id === 'feishu-test' ? { name: 'Feishu A' } : undefined,
+  });
   state.spawn.mockReset();
   state.spawn.mockImplementation((command: string) => {
     expect(command).toContain('lark-cli im +messages-reply');
@@ -145,6 +148,7 @@ beforeEach(async () => {
   });
   state.automationEvent.mockClear();
   messages = [];
+  modelCalls = 0;
   runEvents = [];
   requestPermission = vi.fn(async (request: PermissionRequestData) => {
     runEvents.push({ type: 'permission_request', data: request });
@@ -159,14 +163,12 @@ beforeEach(async () => {
     setExecutionTopology: (topology: string) => expect(topology).toBe('async_agent'),
     getMessages: () => messages,
     sendMessage: async (prompt: string) => {
+      modelCalls += 1;
       expect(prompt).toContain(RULE);
       expect(prompt).toContain('RR51-PING 群监听测试');
       expect(prompt).toContain(MESSAGE_ID);
       const sessionId = service.getJobExecutions(job.id)[0].sessionId!;
-      // N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN：签名扩到 5 参（store 缺省 + 群名提示）。
-      // N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN：签名扩到 5 参（store 缺省 + 群名/账号名提示；"
-      // 该 harness 的通道是假 EventEmitter，账号名解析 fail-open 回落 accountId 本身）。
-      expect(enterObserve).toHaveBeenCalledWith(expect.objectContaining({ id: job.id }), sessionId, expect.any(String), undefined, { chatName: undefined, accountName: 'feishu-test' });
+      expect(enterObserve).toHaveBeenCalledWith(expect.objectContaining({ id: job.id }), sessionId, expect.any(String), undefined, { chatName: undefined, accountName: 'Feishu A' });
       proof(`[PATH] executeCronAgentAction -> enterObserveModeForCronRun session=${sessionId} mode=${job.actionMode}`);
       messages.push({ role: 'user', content: prompt });
       const result = await executor.execute('Bash', { command: COMMAND }, {
@@ -247,6 +249,37 @@ async function waitForSettlement() {
 }
 
 describe('Feishu listen_message through production cron observe gate', () => {
+  it('keeps a paired direct message out of the group listener and records one run for the group control', async () => {
+    const handlers = state.source!.listeners('message');
+    expect(handlers).toHaveLength(1);
+    expect(handlers[0].name).toBe('handleChannelMessage');
+    const directMessage: ChannelMessage = {
+      id: 'om_p2p_direct', channelId: 'feishu', sender: { id: 'ou_sender', name: '测试成员' },
+      context: { chatType: 'p2p', chatId: 'oc_p2p_direct' },
+      content: '明天下午三点的发版改到周五了吗？', timestamp: Date.now(), ingressAuth: 'paired',
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    state.source!.emit('message', 'feishu-test', directMessage);
+    proof(`[PATH] message -> ${handlers[0].name} message=${directMessage.id}`);
+    await vi.advanceTimersByTimeAsync(1000);
+    vi.useRealTimers();
+
+    const sql = 'SELECT COUNT(*) AS count FROM cron_executions WHERE job_id = ?';
+    const countExecutions = () => (state.db!.prepare(sql).get(job.id) as { count: number }).count;
+    const directCount = countExecutions();
+    proof(`[P2P SQL] ${sql} -> ${directCount}; modelCalls=${modelCalls}; spawnCalls=${state.spawn.mock.calls.length}`);
+    expect(directCount).toBe(0);
+    expect(modelCalls).toBe(0);
+    expect(state.spawn).not.toHaveBeenCalled();
+
+    await injectListenMessage();
+    await waitForSettlement();
+    const groupCount = countExecutions();
+    proof(`[GROUP CONTROL SQL] ${sql} -> ${groupCount}; modelCalls=${modelCalls}`);
+    expect(groupCount - directCount).toBe(1);
+    expect(modelCalls).toBe(1);
+  });
+
   it('observe: no approval, no send, exactly one would_act action and an event rule', async () => {
     await injectListenMessage();
     const execution = await waitForSettlement();
@@ -271,6 +304,7 @@ describe('Feishu listen_message through production cron observe gate', () => {
     expect(localizedReason).toContain('飞书 回复消息');
     expect(localizedReason).toBe('仅观察模式：已拦下「飞书 回复消息」，没有真的发出去');
     expect(action.reason).toBe('outbound action 飞书 回复消息 intercepted in observe mode');
+    expect(action.matchedRule).toBe('channel message · account Feishu A · chat oc_rr51');
   });
 
   it('auto: the same listener/message asks ToolExecutor approval, sends zero before grant, no would_act action', async () => {

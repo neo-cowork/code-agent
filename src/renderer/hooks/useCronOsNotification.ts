@@ -29,6 +29,7 @@ import { sessionAutomationClient } from '../services/sessionAutomationClient';
 import { listenTauriEvent } from '../services/tauriPluginFacade';
 import { isTauriMode } from '../utils/platform';
 import { deferRendererReadyUntil } from '../utils/rendererReady';
+import { interpolatePlural } from '../i18n/interpolate';
 
 const MISSED_ALERT_TOAST_MS = 10_000;
 const RECENT_EVENT_LIMIT = 50;
@@ -56,8 +57,34 @@ export function useCronOsNotification(
   useEffect(() => {
     // 原生点击读「最近一条」事件；toast 动作必须绑定自己那条，否则连续两条失败时点 A 会开 B。
     const openForEvent = (event: NotificationShowEvent | null) => {
+      if (event?.sessionIds) {
+        const sessionIds = [...new Set(event.sessionIds.filter(Boolean))];
+        if (sessionIds.length === 1) {
+          onOpenSessionRef.current(sessionIds[0]);
+        } else if (sessionIds.length > 1) {
+          useAppStore.getState().setSidebarCollapsed(false);
+          const newestSessionId = sessionIds.at(-1);
+          const { markSessionUnread } = useSessionStore.getState();
+          for (const sessionId of sessionIds.slice(0, -1)) markSessionUnread(sessionId, { includeCurrent: true });
+          if (newestSessionId) onOpenSessionRef.current(newestSessionId);
+        }
+        return;
+      }
       if (event?.code === CRON_CONNECTOR_LOST) {
-        useAppStore.getState().openCapabilityHub('connectors');
+        const app = useAppStore.getState();
+        if (event.connectorId) {
+          app.openCapabilitySettingsTarget({ kind: 'connector', id: event.connectorId, source: 'cron-connector-lost' });
+        } else {
+          console.warn('[useCronOsNotification] connector-lost notification without connectorId; opening Connectors page');
+          app.openCapabilityHub('connectors');
+        }
+        return;
+      }
+      if (event?.failureKind === 'project_trust' && event.jobId) {
+        const cron = useCronStore.getState();
+        if (cron.isEditorOpen) cron.closeEditor();
+        cron.selectJob(event.jobId);
+        useAppStore.getState().openCronCenterJobDetail(event.jobId, event.sessionId);
         return;
       }
       // The native notification is a consent boundary only for login-wall stops;
@@ -199,7 +226,7 @@ export function useCronOsNotification(
       const c = copyRef.current;
       const notice = translateCronOsNotification(spec.latest, c, useAppStore.getState().language);
       const message = spec.count > 1
-        ? c.missedAlertsMerged.replace('{count}', String(spec.count))
+        ? interpolatePlural(c.missedAlertsMerged, spec.count)
         : notificationToastText(notice.title, notice.body);
       const action = { label: c.failureToastView, onClick: () => { void routeClick(spec.latest); } };
       if (spec.type === 'error') toast.error(message, action, MISSED_ALERT_TOAST_MS);

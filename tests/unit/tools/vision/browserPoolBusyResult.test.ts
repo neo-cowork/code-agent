@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ToolContext } from '../../../../src/host/tools/types';
+import { BrowserTool } from '../../../../src/host/tools/vision/BrowserTool';
 import { browserActionTool } from '../../../../src/host/tools/vision/browserAction';
 import { BrowserPoolBusyError, browserPool } from '../../../../src/host/services/infra/browserPool';
 
@@ -18,7 +19,7 @@ function failAcquire(): void {
 describe('browser_action returns a failed tool result when the pool is busy', () => {
   it('managed acquire site carries the busy message', async () => {
     failAcquire();
-    const result = await browserActionTool.execute(
+    const result = await BrowserTool.execute(
       { action: 'list_tabs' },
       {
         sessionId: 'conversation-busy',
@@ -30,6 +31,7 @@ describe('browser_action returns a failed tool result when the pool is busy', ()
     );
     expect(result.success).toBe(false);
     expect(result.error).toBe(busyMessage);
+    expect(result.metadata).toMatchObject({ code: 'BROWSER_POOL_BUSY' });
   });
 
   it('legacy agentId acquire site carries the busy message', async () => {
@@ -44,5 +46,6 @@ describe('browser_action returns a failed tool result when the pool is busy', ()
     );
     expect(result.success).toBe(false);
     expect(result.error).toBe(busyMessage);
+    expect(result.metadata).toMatchObject({ code: 'BROWSER_POOL_BUSY' });
   });
 });

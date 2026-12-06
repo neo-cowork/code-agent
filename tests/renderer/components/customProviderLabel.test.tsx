@@ -1,0 +1,559 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentErrorMetadata, AppSettings, ModelProvider, ModelProviderSettings, TaskModelStrategySettings } from '../../../src/shared/contract';
+import type { TurnQualitySummary } from '../../../src/shared/contract/turnQuality';
+import {
+  buildRuntimeModelOptions,
+  groupRuntimeModelOptionsByProvider,
+} from '../../../src/shared/modelRuntime';
+import { deriveBridgedVisualModels } from '../../../src/shared/visualModelBridge';
+import { resolveProviderLabel } from '../../../src/renderer/i18n/providerDisplay';
+import {
+  formatModelSwitcherLabel,
+  formatNativeModelSwitcherTooltip,
+} from '../../../src/renderer/components/StatusBar/modelSwitcherTooltips';
+import { TaskStrategySettingsPanel } from '../../../src/renderer/components/features/settings/tabs/TaskStrategySettingsPanel';
+import { BuiltinModelList, type BuiltinRow } from '../../../src/renderer/components/features/settings/tabs/VisualModelsSettings';
+import { buildModelProviderIdentity } from '../../../src/host/model/modelDecision';
+import { buildTurnQualitySummary } from '../../../src/host/agent/runtime/turnQuality';
+import { FallbackBanner } from '../../../src/renderer/components/features/chat/MessageBubble/FallbackBanner';
+import { RouteTraceChip } from '../../../src/renderer/components/features/chat/RouteTraceChip';
+import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
+import { formatProviderFallbackToast } from '../../../src/renderer/components/ProviderStatusNotice';
+import { AgentErrorPresentation } from '../../../src/renderer/components/features/chat/AgentErrorCard';
+import { TurnQualityStrip } from '../../../src/renderer/components/features/chat/TurnQualityStrip';
+import { buildCostText, buildStatusText } from '../../../src/renderer/components/features/chat/ChatInput/chatDiagnostics';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+
+const UNNAMED_IDS: readonly ModelProvider[] = [
+  'custom-commonstack-claude',
+  'custom-provider',
+  'custom-provider-2',
+  'custom-xiaomi-ultraspeed',
+];
+
+const PROVIDERS_FIXTURE: Partial<Record<ModelProvider, ModelProviderSettings>> = {
+  'custom-commonstack-claude': {
+    enabled: true,
+    apiKeyConfigured: true,
+    baseUrl: 'https://commonstack.example/v1',
+    models: {
+      'claude-sonnet-4-6': { enabled: true },
+      'flux-dev': { enabled: true, capabilities: ['imageGen'] },
+    },
+  },
+  'custom-provider': {
+    enabled: true,
+    apiKeyConfigured: true,
+    baseUrl: 'https://intranet-1.example/v1',
+    models: {
+      'neohorse-1.5-flash-preview': { enabled: true },
+      'flux-schnell': { enabled: true, capabilities: ['imageGen'] },
+    },
+  },
+  'custom-provider-2': {
+    enabled: true,
+    apiKeyConfigured: true,
+    baseUrl: 'https://intranet-2.example/v1',
+    models: {
+      'neohorse-1.5-flash-preview': { enabled: true },
+      'wanx-v1': { enabled: true, capabilities: ['imageGen'] },
+    },
+  },
+  'custom-xiaomi-ultraspeed': {
+    enabled: true,
+    apiKeyConfigured: true,
+    displayName: 'custom-xiaomi-ultraspeed',
+    baseUrl: 'https://ultraspeed.example/v1',
+    models: {
+      'mimo-v2.6-flash': { enabled: true },
+      'cogview-4': { enabled: true, capabilities: ['imageGen'] },
+    },
+  },
+  'custom-named-relay': {
+    enabled: true,
+    apiKeyConfigured: true,
+    displayName: 'CommonStack Pro',
+    baseUrl: 'https://pro.commonstack.example/v1',
+    models: {
+      'claude-sonnet-4-6': { enabled: true },
+      'mimo-v2.6-flash': { enabled: true },
+      'flux-pro': { enabled: true, capabilities: ['imageGen'] },
+    },
+  },
+};
+
+const SETTINGS_FIXTURE = {
+  models: {
+    default: 'custom-provider',
+    defaultProvider: 'custom-provider',
+    providers: PROVIDERS_FIXTURE,
+    routing: {
+      fast: { provider: 'custom-provider', model: 'neohorse-1.5-flash-preview' },
+    },
+  },
+} as unknown as AppSettings;
+
+const STRATEGY_FIXTURE: TaskModelStrategySettings = {
+  mode: 'auto',
+  defaultProfile: 'main',
+  profiles: {
+    fast: { provider: 'custom-provider', model: 'neohorse-1.5-flash-preview', reasoningEffort: 'low', maxTokens: 4096 },
+    main: { provider: 'custom-provider-2', model: 'neohorse-1.5-flash-preview', reasoningEffort: 'medium', maxTokens: 16384 },
+    deep: { provider: 'custom-commonstack-claude', model: 'claude-sonnet-4-6', reasoningEffort: 'high', maxTokens: 32768 },
+    vision: { provider: 'custom-xiaomi-ultraspeed', model: 'mimo-v2.6-flash', reasoningEffort: 'medium', maxTokens: 4096 },
+  },
+  fallback: {
+    enabled: true,
+    preferSameProvider: true,
+    allowCrossProvider: true,
+  },
+  rules: [],
+};
+
+beforeEach(() => {
+  useAppStore.setState({ language: 'zh', cloudUIStrings: null });
+});
+
+afterEach(() => {
+  cleanup();
+  useAppStore.setState({ developerMode: false, providerDisplayNames: {} });
+});
+
+describe('customProviderLabel across switcher, tooltips, task strategy, and visual bridge', () => {
+  it.each(['zh', 'en'] as const)(
+    'renders human labels without custom-*, distinguishes generic custom providers, and preserves CommonStack Pro (%s)',
+    (language) => {
+      useAppStore.setState({ language });
+      const expectedGeneric1 = language === 'zh' ? '自定义模型服务' : 'Custom provider';
+      const expectedGeneric2 = language === 'zh' ? '自定义模型服务 2' : 'Custom provider 2';
+
+      const options = buildRuntimeModelOptions(SETTINGS_FIXTURE, [], { dedupeProviderGroups: false });
+      const switcherOptions = buildRuntimeModelOptions(SETTINGS_FIXTURE);
+      const groups = groupRuntimeModelOptionsByProvider(switcherOptions);
+
+      // 1. Switcher group titles
+      const groupTitles = groups.map((group) => resolveProviderLabel(group.provider, group.providerLabel, language));
+      for (const title of groupTitles) {
+        expect(title).not.toMatch(/custom-/i);
+      }
+      expect(groupTitles).toContain(expectedGeneric1);
+      expect(groupTitles).toContain(expectedGeneric2);
+      expect(expectedGeneric1).not.toBe(expectedGeneric2);
+      expect(groupTitles).toContain('CommonStack Pro');
+
+      // 2. Search-matched labels (ModelSwitcher search path)
+      const searchLabelsByProvider = new Map<ModelProvider, string>();
+      for (const opt of options) {
+        const label = resolveProviderLabel(opt.provider, opt.providerLabel, language);
+        expect(label).not.toMatch(/custom-/i);
+        searchLabelsByProvider.set(opt.provider, label);
+      }
+      for (const id of UNNAMED_IDS) {
+        expect(resolveProviderLabel(id, PROVIDERS_FIXTURE[id]?.displayName, language)).not.toMatch(/custom-/i);
+        expect(resolveProviderLabel(id, undefined, language)).not.toMatch(/custom-/i);
+      }
+      expect(searchLabelsByProvider.get('custom-provider')).toBe(expectedGeneric1);
+      expect(searchLabelsByProvider.get('custom-provider-2')).toBe(expectedGeneric2);
+      expect(searchLabelsByProvider.get('custom-provider')).not.toBe(searchLabelsByProvider.get('custom-provider-2'));
+      expect(searchLabelsByProvider.get('custom-commonstack-claude')).toBe('Commonstack Claude');
+      expect(searchLabelsByProvider.get('custom-xiaomi-ultraspeed')).toBe('Xiaomi Ultraspeed');
+      expect(searchLabelsByProvider.get('custom-named-relay')).toBe('CommonStack Pro');
+
+      const searchQuery = language === 'zh' ? '自定义' : 'custom provider';
+      const matchedGenericProviders = switcherOptions
+        .filter((opt) => resolveProviderLabel(opt.provider, opt.providerLabel, language).toLowerCase().includes(searchQuery))
+        .map((opt) => opt.provider);
+      expect(matchedGenericProviders).toEqual(['custom-provider', 'custom-provider-2']);
+
+      // 3. Switcher option labels & native tooltips
+      const switcherLabelGeneric1 = formatModelSwitcherLabel(
+        'neohorse-1.5-flash-preview',
+        'custom-provider',
+        SETTINGS_FIXTURE,
+        options,
+        language,
+      );
+      const switcherLabelGeneric2 = formatModelSwitcherLabel(
+        'neohorse-1.5-flash-preview',
+        'custom-provider-2',
+        SETTINGS_FIXTURE,
+        options,
+        language,
+      );
+      const switcherLabelNamed = formatModelSwitcherLabel(
+        'claude-sonnet-4-6',
+        'custom-named-relay',
+        SETTINGS_FIXTURE,
+        options,
+        language,
+      );
+      expect(switcherLabelGeneric1).not.toBe(switcherLabelGeneric2);
+      expect(switcherLabelNamed).toContain('CommonStack Pro');
+
+      for (const opt of options) {
+        const formatted = formatModelSwitcherLabel(opt.model, opt.provider, SETTINGS_FIXTURE, options, language, opt.label);
+        expect(formatted).not.toMatch(/custom-/i);
+      }
+
+      const tooltipGeneric1 = formatNativeModelSwitcherTooltip({
+        language,
+        engineLabel: 'Neo',
+        settings: SETTINGS_FIXTURE,
+        currentModel: 'neohorse-1.5-flash-preview',
+        displayProvider: 'custom-provider',
+        displayModel: 'neohorse-1.5-flash-preview',
+        adaptive: false,
+        overridden: false,
+      });
+      const tooltipGeneric2 = formatNativeModelSwitcherTooltip({
+        language,
+        engineLabel: 'Neo',
+        settings: SETTINGS_FIXTURE,
+        currentModel: 'neohorse-1.5-flash-preview',
+        displayProvider: 'custom-provider-2',
+        displayModel: 'neohorse-1.5-flash-preview',
+        adaptive: false,
+        overridden: false,
+      });
+      const tooltipNamed = formatNativeModelSwitcherTooltip({
+        language,
+        engineLabel: 'Neo',
+        settings: SETTINGS_FIXTURE,
+        currentModel: 'claude-sonnet-4-6',
+        displayProvider: 'custom-named-relay',
+        displayModel: 'claude-sonnet-4-6',
+        adaptive: false,
+        overridden: false,
+      });
+      expect(tooltipGeneric1).not.toBe(tooltipGeneric2);
+      expect(tooltipNamed).toContain('CommonStack Pro');
+
+      for (const providerId of [...UNNAMED_IDS, 'custom-named-relay' as const]) {
+        const firstModel = Object.keys(PROVIDERS_FIXTURE[providerId]?.models ?? {})[0]!;
+        for (const overridden of [false, true]) {
+          const tooltip = formatNativeModelSwitcherTooltip({
+            language,
+            engineLabel: 'Neo',
+            settings: SETTINGS_FIXTURE,
+            currentModel: firstModel,
+            displayProvider: providerId,
+            displayModel: firstModel,
+            adaptive: false,
+            overridden,
+          });
+          expect(tooltip).not.toMatch(/custom-/i);
+        }
+      }
+
+      // 4. Rendered TaskStrategySettingsPanel
+      const { container } = render(
+        <TaskStrategySettingsPanel
+          settings={{ ...SETTINGS_FIXTURE, models: { ...SETTINGS_FIXTURE.models, taskStrategy: STRATEGY_FIXTURE } }}
+          providerConfigs={PROVIDERS_FIXTURE}
+          defaultModel={{ provider: 'custom-provider', model: 'neohorse-1.5-flash-preview' }}
+          config={{ provider: 'custom-provider', model: 'neohorse-1.5-flash-preview' }}
+          strategy={STRATEGY_FIXTURE}
+          onChange={vi.fn()}
+          onMemoryRouteChange={vi.fn()}
+        />,
+      );
+      const optgroupLabels = Array.from(
+        new Set(
+          Array.from(container.querySelectorAll('optgroup')).map((el) => el.getAttribute('label') ?? ''),
+        ),
+      );
+      for (const key of optgroupLabels) {
+        expect(key).not.toMatch(/custom-/i);
+      }
+      expect(container.textContent ?? '').not.toMatch(/custom-/i);
+      expect(optgroupLabels).toContain(expectedGeneric1);
+      expect(optgroupLabels).toContain(expectedGeneric2);
+      expect(optgroupLabels).toContain('Commonstack Claude');
+      expect(optgroupLabels).toContain('Xiaomi Ultraspeed');
+      expect(optgroupLabels).toContain('CommonStack Pro');
+
+      // 5. Visual model bridge sourceLabels + rendered BuiltinModelList badge
+      const bridged = deriveBridgedVisualModels(SETTINGS_FIXTURE);
+      expect(bridged).toHaveLength(5);
+      for (const item of bridged) {
+        expect(item.sourceLabel).not.toMatch(/custom-/i);
+      }
+      const bridgedByProvider = new Map(bridged.map((item) => [item.sourceProvider, item.sourceLabel]));
+      expect(bridgedByProvider.get('custom-provider')).not.toBe(bridgedByProvider.get('custom-provider-2'));
+      expect(bridgedByProvider.get('custom-named-relay')).toBe('CommonStack Pro');
+
+      const dict = language === 'zh' ? zh : en;
+      const bridgedRows: BuiltinRow[] = bridged.map((item) => ({
+        id: item.id,
+        label: item.label,
+        provider: item.sourceProvider,
+        available: true,
+        source: 'bridged',
+        sourceLabel: item.sourceLabel,
+      }));
+      const { container: visualContainer } = render(
+        <BuiltinModelList
+          title={dict.settings.visualModels.builtinTitle}
+          hint={dict.settings.visualModels.defaultHint}
+          rows={bridgedRows}
+          availableBadge={dict.design.customModel.availableBadge}
+          unconfiguredBadge={dict.design.customModel.unconfiguredBadge}
+          defaultBadge={dict.settings.visualModels.defaultBadge}
+          bridgedFromBadge={dict.settings.visualModels.bridgedFromBadge}
+          manageButton={dict.design.customModel.manage}
+          configureButton={dict.settings.visualModels.configureButton}
+          onConfigure={vi.fn()}
+        />,
+      );
+      const visualText = visualContainer.textContent ?? '';
+      expect(visualText).not.toMatch(/custom-/i);
+      expect(visualText).not.toContain('Provider 2');
+      expect(visualText).toContain(
+        dict.settings.visualModels.bridgedFromBadge.replace('{name}', expectedGeneric1),
+      );
+      expect(visualText).toContain(
+        dict.settings.visualModels.bridgedFromBadge.replace('{name}', expectedGeneric2),
+      );
+      expect(visualText).toContain(
+        dict.settings.visualModels.bridgedFromBadge.replace('{name}', 'CommonStack Pro'),
+      );
+    },
+  );
+});
+
+describe('custom provider labels in chat diagnostics', () => {
+  const cases = [
+    ['zh', 'custom-provider', undefined, '自定义模型服务'],
+    ['zh', 'custom-provider-2', undefined, '自定义模型服务 2'],
+    ['en', 'custom-provider', undefined, 'Custom provider'],
+    ['en', 'custom-provider-2', undefined, 'Custom provider 2'],
+    ['en', 'custom-provider', 'Company Model', 'Company Model'],
+  ] as const;
+
+  it.each(cases)('labels FallbackBanner in %s for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language });
+    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { enabled: true, displayName } });
+    expect(providerIdentity?.sourceLabel).toBe(displayName ?? provider);
+    const model = 'relay-model';
+    const { container } = render(
+      <FallbackBanner
+        defaultExpanded
+        content={encodeModelFallbackNotice({
+          from: `${provider}/${model}`,
+          to: 'backup/backup-model',
+          reason: 'Connection timed out',
+          fromIdentity: providerIdentity,
+          tried: [{ provider, model, providerIdentity, status: 'tried', reason: 'timeout' }],
+        })}
+      />,
+    );
+    const details = container.querySelector('[data-testid="fallback-diagnostics"]');
+    const titles = Array.from(container.querySelectorAll<HTMLElement>('[title]'), (element) => element.title).join('\n');
+    expect(container.textContent).not.toMatch(/custom-provider/i);
+    expect(titles).not.toMatch(/custom-provider/i);
+    expect(details?.textContent).toContain(label);
+    expect(titles).toContain(label);
+    const stepTitle = Array.from(container.querySelectorAll<HTMLElement>('[title]'))
+      .find((element) => element.title.startsWith(`${label}/${model} · `));
+    expect(stepTitle?.textContent).toBe(`${label}/${model}`);
+  });
+
+  it.each(cases)('labels RouteTraceChip in %s for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language });
+    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { enabled: true, displayName } });
+    expect(providerIdentity?.sourceLabel).toBe(displayName ?? provider);
+    const model = 'relay-model';
+    const { container, getByTestId } = render(
+      <RouteTraceChip
+        defaultExpanded
+        defaultDiagnosticsExpanded
+        decision={{
+          requestedProvider: provider,
+          requestedModel: 'requested-model',
+          resolvedProvider: provider,
+          resolvedModel: model,
+          providerIdentity,
+          providerHealthSnapshot: {
+            provider,
+            status: provider === 'custom-provider-2' ? 'degraded' : 'unknown',
+            sampledAt: Date.now(),
+          },
+          reason: 'fallback-availability',
+          role: null,
+          billingMode: 'unknown',
+          fallbackFrom: null,
+        }}
+      />,
+    );
+    const titles = Array.from(container.querySelectorAll<HTMLElement>('[title]'), (element) => element.title).join('\n');
+    expect(container.textContent).not.toMatch(/custom-provider/i);
+    expect(titles).not.toMatch(/custom-provider/i);
+    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`来源 ${label}`);
+    expect(titles).toContain(`${label}/requested-model -> ${label}/${model}`);
+    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`${label} · 最近窗口`);
+  });
+});
+
+describe('provider identity ownership in route diagnostics', () => {
+  it.each([
+    ['openai', 'openai', 'openai', 'openai'],
+    ['custom-beta', 'openai', 'Beta Relay', 'openai'],
+    ['openai', 'custom-beta', 'openai', 'Beta Relay'],
+  ] as const)('labels the route from %s to %s with the matching provider identity', (
+    requestedProvider,
+    resolvedProvider,
+    requestedLabel,
+    resolvedLabel,
+  ) => {
+    useAppStore.setState({ language: 'en' });
+    const providerIdentity = buildModelProviderIdentity('custom-beta', {
+      'custom-beta': { enabled: true, displayName: 'Beta Relay' },
+    });
+    const { getByTestId } = render(
+      <RouteTraceChip
+        defaultExpanded
+        defaultDiagnosticsExpanded
+        decision={{
+          requestedProvider,
+          requestedModel: 'gpt-4o',
+          resolvedProvider,
+          resolvedModel: 'gpt-4o',
+          providerIdentity,
+          reason: 'fallback-availability',
+          role: null,
+          billingMode: 'unknown',
+          fallbackFrom: 'custom-beta/gpt-4o',
+        }}
+      />,
+    );
+    const diagnostics = getByTestId('route-trace-diagnostics');
+    const modelTargets = [...diagnostics.querySelectorAll('.font-mono')].slice(0, 2);
+    expect(modelTargets.map((target) => target.textContent)).toEqual([
+      `${requestedLabel}/gpt-4o`,
+      `${resolvedLabel}/gpt-4o`,
+    ]);
+    const requested = `${requestedLabel}/gpt-4o`;
+    const resolved = `${resolvedLabel}/gpt-4o`;
+    expect(getByTestId('route-trace-chip').title).toBe(
+      requestedProvider === resolvedProvider ? resolved : `${requested} -> ${resolved}`,
+    );
+  });
+});
+
+describe('custom provider names in the fallback toast, error card, quality strip and slash diagnostics', () => {
+  // 未命名的 custom-provider / custom-provider-2 走本地化兜底名；用户起名的服务原样显示名字。
+  const cases = [
+    ['zh', 'custom-provider', undefined, '自定义模型服务'],
+    ['zh', 'custom-provider-2', undefined, '自定义模型服务 2'],
+    ['zh', 'custom-provider', '公司内网', '公司内网'],
+    ['en', 'custom-provider', undefined, 'Custom provider'],
+    ['en', 'custom-provider-2', undefined, 'Custom provider 2'],
+    ['en', 'custom-provider', '公司内网', '公司内网'],
+  ] as const;
+  const model = 'relay-model';
+  const namesFor = (provider: string, displayName: string | undefined) => (displayName ? { [provider]: displayName } : {});
+  const errorFor = (provider: string, category: AgentErrorMetadata['category'] = 'model_not_found'): AgentErrorMetadata => ({
+    category,
+    provider,
+    modelId: model,
+    code: 'RUN_FAILED',
+    httpStatus: 404,
+    rawMessage: 'Not Found',
+    timestamp: 1_720_000_000_000,
+  });
+
+  it.each(cases)('names the %s fallback toast for %s (%s)', (language, provider, displayName, label) => {
+    const dict = language === 'zh' ? zh : en;
+    const names = namesFor(provider, displayName);
+    const fromCustom = formatProviderFallbackToast({
+      from: { provider, model },
+      to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      reason: 'Relay API error: 503 service unavailable',
+      category: 'provider_unavailable',
+      strategy: 'adaptive-provider-fallback',
+    }, dict, language, names);
+    const toCustom = formatProviderFallbackToast({
+      from: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      to: { provider, model },
+      reason: 'DeepSeek API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    }, dict, language, names);
+    for (const toast of [fromCustom, toCustom]) {
+      expect(toast).toContain(`${label}/${model}`);
+      expect(toast).toContain('deepseek/deepseek-v4-flash');
+      expect(toast).not.toMatch(/custom-/i);
+    }
+  });
+
+  it.each(cases)('names the %s error card provider line for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language, developerMode: true, providerDisplayNames: namesFor(provider, displayName) });
+    const dict = language === 'zh' ? zh : en;
+    const card = render(<AgentErrorPresentation error={errorFor(provider)} messageId="assistant-1" sessionId="session-1" />);
+    expect(screen.getByText(`${dict.agentError.details.provider} ${label}`)).toBeTruthy();
+    expect(card.container.textContent).not.toMatch(/custom-/i);
+    card.unmount();
+
+    const line = render(<AgentErrorPresentation error={errorFor(provider, 'rate_limited')} messageId="assistant-1" sessionId="session-1" />);
+    expect(screen.getByTestId('rate-limited-error-line').textContent).toContain(`${dict.agentError.details.provider} ${label}`);
+    expect(line.container.textContent).not.toMatch(/custom-/i);
+  });
+
+  it.each(cases)('names the %s expanded quality strip for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language, developerMode: true, providerDisplayNames: namesFor(provider, displayName) });
+    // 用宿主真实的 buildTurnQualitySummary 产出整份摘要（含 agentScorecard 里拼好的 provider/model）。
+    const summary: TurnQualitySummary = buildTurnQualitySummary({
+      turnQualityState: {},
+      memoryMode: 'auto',
+      modelConfig: { provider, model, adaptive: true },
+      contextHealth: {},
+      stats: { turnModelDecision: { strategyProfile: 'main', requestedProvider: provider, requestedModel: model } },
+      turn: { toolsUsedInTurn: [] },
+    } as never, { type: 'text', content: 'ok', actualProvider: provider, actualModel: model } as never);
+    expect(summary.agentScorecard?.model).toBe(`${provider}/${model}`);
+    const { container } = render(<TurnQualityStrip summary={summary} />);
+    fireEvent.click(container.querySelector('[aria-expanded]')!);
+    expect(container.textContent).toContain(`主任务策略 · ${label}/${model}`);
+    expect(container.textContent).toContain(`${label}/${model}memory`);
+    expect(container.textContent).not.toMatch(/custom-/i);
+  });
+
+  it.each(cases)('keeps the id next to the %s name in the copied report and /status for %s (%s)', async (language, provider, displayName, label) => {
+    const names = namesFor(provider, displayName);
+    useAppStore.setState({
+      language,
+      developerMode: true,
+      providerDisplayNames: names,
+      modelConfig: { ...useAppStore.getState().modelConfig, provider, model },
+    });
+    const dict = language === 'zh' ? zh : en;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    render(<AgentErrorPresentation error={errorFor(provider)} messageId="assistant-1" sessionId="session-1" />);
+    fireEvent.click(screen.getByRole('button', { name: dict.agentError.actions.copyReport }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain(`${dict.agentError.report.model}: ${label} (${provider}) / ${model}`);
+    expect(await buildStatusText(language, names)).toContain(`  Model:    ${label} (${provider})/${model}`);
+    expect(await buildCostText(language, names)).toContain(`  Model:    ${label} (${provider})/${model}`);
+  });
+
+  it('leaves built-in provider lines unchanged in the copied report and /status', async () => {
+    useAppStore.setState({
+      language: 'zh',
+      developerMode: true,
+      providerDisplayNames: { deepseek: '公司 DeepSeek' },
+      modelConfig: { ...useAppStore.getState().modelConfig, provider: 'deepseek', model: 'deepseek-v4-flash' },
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    render(<AgentErrorPresentation error={{ ...errorFor('deepseek'), modelId: 'deepseek-v4-flash' }} messageId="assistant-1" sessionId="session-1" />);
+    fireEvent.click(screen.getByRole('button', { name: zh.agentError.actions.copyReport }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain(`${zh.agentError.report.model}: deepseek / deepseek-v4-flash`);
+    expect(await buildStatusText('zh', { deepseek: '公司 DeepSeek' })).toContain('  Model:    deepseek/deepseek-v4-flash\n');
+  });
+});

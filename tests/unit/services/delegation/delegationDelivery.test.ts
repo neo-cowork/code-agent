@@ -64,17 +64,18 @@ describe('delegationDelivery（K1C 投递接缝）', () => {
   const originTurnId = 'turn-1';
   const targetSessionId = 'target-1';
   const content = '把这份对比表补完';
-  const submissionKey = deriveSubmissionKey({
-    originSessionId,
-    originTurnId,
-    action: 'delegate_existing',
-    targetIdentity: `session:${targetSessionId}`,
-  });
   const actionFingerprint = deriveActionFingerprint({
     action: 'delegate_existing',
     targetIdentity: `session:${targetSessionId}`,
     content,
     attachmentRefs: [],
+  });
+  const submissionKey = deriveSubmissionKey({
+    originSessionId,
+    originTurnId,
+    action: 'delegate_existing',
+    targetIdentity: `session:${targetSessionId}`,
+    actionFingerprint,
   });
   const queuedInputId = `delegation:${submissionKey}`;
 

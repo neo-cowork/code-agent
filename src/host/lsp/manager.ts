@@ -14,6 +14,7 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { getLanguageId } from './languages';
 import { ensureInstalled, LSPInstallError, type LSPInstallSource } from './installer';
+import { adjustLspPendingRequests, beginLspInitialization, traceLoopSyncOp } from '../services/infra/loopBreadcrumbs';
 
 // ============================================================================
 // Types
@@ -175,6 +176,10 @@ function normalizeLSPMessage(value: unknown): LSPIncomingMessage | null {
   return null;
 }
 
+function toError(err: unknown): Error {
+  return err instanceof Error ? err : new Error(String(err));
+}
+
 // ============================================================================
 // LSP Server
 // ============================================================================
@@ -189,8 +194,13 @@ export class LSPServer extends EventEmitter {
     {
       resolve: (result: unknown) => void;
       reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+      child: ChildProcess | null;
     }
   >();
+  private stoppingChildren = new WeakSet<ChildProcess>();
+  private reportedTransportErrors = new WeakSet<Error>();
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private messageBuffer = '';
   private workspaceRoot = '';
   private workspaceFolders: string[] = [];
@@ -216,9 +226,15 @@ export class LSPServer extends EventEmitter {
       throw new Error(`Server already started (state: ${this.state})`);
     }
 
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+
     this.workspaceRoot = workspaceRoot;
     this.workspaceFolders = Array.from(new Set(workspaceFolders));
     this.state = 'initializing';
+    let child: ChildProcess | null = null;
 
     try {
       const resolved = await ensureInstalled({
@@ -228,34 +244,56 @@ export class LSPServer extends EventEmitter {
         install: this.config.install,
       });
 
-      this.process = spawn(resolved.command, resolved.args, {
+      const spawned = traceLoopSyncOp('lsp', 'spawn-server', () => spawn(resolved.command, resolved.args, {
         cwd: workspaceRoot,
         env: process.env,
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: process.platform === 'win32',
-      });
+      }));
+      child = spawned;
+      this.process = spawned;
+      this.messageBuffer = '';
+      let childWasReady = false;
 
-      this.process.stdout!.on('data', (data: Buffer) => {
+      spawned.stdout?.on('data', (data: Buffer) => {
+        if (this.process !== spawned) return;
         this.handleData(data);
       });
 
-      this.process.stderr!.on('data', (data: Buffer) => {
+      spawned.stderr?.on('data', (data: Buffer) => {
         console.error(`[LSP ${this.config.name}] ${data.toString()}`);
       });
 
-      this.process.on('exit', (code) => {
-        const wasReady = this.state === 'ready';
+      if (typeof spawned.stdin?.on === 'function') {
+        spawned.stdin.on('error', (err: Error) => {
+          this.handleChildTransportError(spawned, err);
+        });
+      }
+
+      spawned.on('exit', (code, signal) => {
+        const exitError = new Error(
+          `LSP server ${this.config.name} exited (code: ${code ?? 'null'}${signal ? `, signal: ${signal}` : ''})`,
+        );
+        this.rejectPendingRequests(exitError, spawned);
+
+        if (this.process !== spawned) {
+          return;
+        }
+
+        const wasStopping = this.stoppingChildren.has(spawned);
+        this.process = null;
+        this.messageBuffer = '';
+        this.openDocuments.clear();
         this.state = 'stopped';
         this.emit('exit', code);
 
-        if (wasReady && code !== 0 && this.config.restartOnCrash) {
+        if (childWasReady && !wasStopping && code !== 0 && this.config.restartOnCrash) {
           this.handleCrash();
         }
       });
 
-      this.process.on('error', (err) => {
-        this.state = 'error';
-        this.emit('error', err);
+      spawned.on('error', (err) => {
+        this.handleChildProcessError(spawned, err);
       });
 
       // Send initialize request
@@ -283,17 +321,41 @@ export class LSPServer extends EventEmitter {
       });
 
       this.sendNotification('initialized', {});
+      childWasReady = true;
       this.state = 'ready';
       this.emit('ready');
       console.log(`[LSP] ${this.config.name} started successfully`);
     } catch (err) {
+      const failure = toError(err);
+      if (child) {
+        this.stoppingChildren.add(child);
+        this.rejectPendingRequests(failure, child);
+        if (this.process === child) {
+          this.process = null;
+          this.messageBuffer = '';
+        }
+        try {
+          child.kill();
+        } catch {
+          // Ignore cleanup kill errors
+        }
+      }
       this.state = 'error';
       throw err;
     }
   }
 
   async stop(): Promise<void> {
-    if (this.state === 'stopped') return;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    if (this.state === 'stopped' && !this.process) return;
+
+    const child = this.process;
+    if (child) {
+      this.stoppingChildren.add(child);
+    }
 
     try {
       await this.sendRequest('shutdown', null);
@@ -302,11 +364,20 @@ export class LSPServer extends EventEmitter {
       // Ignore errors
     }
 
-    if (this.process) {
-      this.process.kill();
-      this.process = null;
+    if (child) {
+      this.rejectPendingRequests(new Error('Server stopped'), child);
+      try {
+        child.kill();
+      } catch {
+        // Ignore cleanup kill errors
+      }
+      if (this.process === child) {
+        this.process = null;
+      }
     }
 
+    this.messageBuffer = '';
+    this.openDocuments.clear();
     this.state = 'stopped';
   }
 
@@ -321,13 +392,80 @@ export class LSPServer extends EventEmitter {
     this.restartCount++;
     console.log(`[LSP] ${this.config.name} crashed, restarting (${this.restartCount}/${maxRestarts})...`);
 
-    setTimeout(async () => {
+    this.restartTimer = setTimeout(async () => {
+      this.restartTimer = null;
+      if (this.state !== 'stopped') return;
       try {
         await this.start(this.workspaceRoot, this.workspaceFolders);
       } catch (err) {
         console.error(`[LSP] ${this.config.name} restart failed:`, err);
       }
     }, 1000);
+  }
+
+  private emitServerError(err: Error): void {
+    if (this.listenerCount('error') > 0) {
+      this.emit('error', err);
+    } else {
+      console.error(`[LSP] ${this.config.name} error:`, err);
+    }
+  }
+
+  private settlePendingRequest(
+    id: number,
+    outcome: { ok: true; result: unknown } | { ok: false; error: Error },
+  ): boolean {
+    const pending = this.pendingRequests.get(id);
+    if (!pending) return false;
+    this.pendingRequests.delete(id);
+    clearTimeout(pending.timer);
+    adjustLspPendingRequests(-1);
+    if (outcome.ok) {
+      pending.resolve(outcome.result);
+    } else {
+      pending.reject(outcome.error);
+    }
+    return true;
+  }
+
+  private rejectPendingRequests(error: Error, child?: ChildProcess | null): void {
+    for (const [id, pending] of Array.from(this.pendingRequests.entries())) {
+      if (child !== undefined && pending.child !== child) {
+        continue;
+      }
+      this.settlePendingRequest(id, { ok: false, error });
+    }
+  }
+
+  private handleChildTransportError(child: ChildProcess, rawErr: unknown): void {
+    const err = toError(rawErr);
+    this.rejectPendingRequests(err, child);
+
+    if (this.stoppingChildren.has(child)) {
+      return;
+    }
+
+    if (!this.reportedTransportErrors.has(err)) {
+      this.reportedTransportErrors.add(err);
+      if (this.process === child) {
+        this.state = 'error';
+      }
+      this.emitServerError(err);
+    }
+  }
+
+  private handleChildProcessError(child: ChildProcess, rawErr: unknown): void {
+    const err = toError(rawErr);
+    this.rejectPendingRequests(err, child);
+
+    if (this.stoppingChildren.has(child)) {
+      return;
+    }
+
+    if (this.process === child) {
+      this.state = 'error';
+    }
+    this.emitServerError(err);
   }
 
   private handleData(data: Buffer): void {
@@ -367,17 +505,9 @@ export class LSPServer extends EventEmitter {
 
   private handleMessage(message: LSPIncomingMessage): void {
     if (message.kind === 'result') {
-      const pending = this.pendingRequests.get(message.id);
-      if (pending) {
-        this.pendingRequests.delete(message.id);
-        pending.resolve(message.result);
-      }
+      this.settlePendingRequest(message.id, { ok: true, result: message.result });
     } else if (message.kind === 'error') {
-      const pending = this.pendingRequests.get(message.id);
-      if (pending) {
-        this.pendingRequests.delete(message.id);
-        pending.reject(new Error(message.message));
-      }
+      this.settlePendingRequest(message.id, { ok: false, error: new Error(message.message) });
     } else {
       this.emit('notification', message.method, message.params);
 
@@ -399,15 +529,19 @@ export class LSPServer extends EventEmitter {
     const message: LSPOutgoingMessage = { jsonrpc: '2.0', id, method, params };
 
     return new Promise((resolve, reject) => {
-      this.pendingRequests.set(id, { resolve, reject });
-      this.sendMessage(message);
-
-      setTimeout(() => {
-        if (this.pendingRequests.has(id)) {
-          this.pendingRequests.delete(id);
-          reject(new Error('Request timeout'));
-        }
+      const child = this.process;
+      const timer = setTimeout(() => {
+        this.settlePendingRequest(id, { ok: false, error: new Error('Request timeout') });
       }, 30000);
+
+      this.pendingRequests.set(id, { resolve, reject, timer, child });
+      adjustLspPendingRequests(1);
+
+      try {
+        this.sendMessage(message);
+      } catch (err) {
+        this.settlePendingRequest(id, { ok: false, error: toError(err) });
+      }
     });
   }
 
@@ -417,13 +551,29 @@ export class LSPServer extends EventEmitter {
   }
 
   private sendMessage(message: LSPOutgoingMessage): void {
-    if (!this.process?.stdin) {
+    const child = this.process;
+    const stdin = child?.stdin;
+    if (!child || !stdin) {
       throw new Error('Process not started');
+    }
+    if (stdin.destroyed || stdin.writableEnded || stdin.writable === false) {
+      const err = new Error(`Process stdin not writable for ${this.config.name}`);
+      this.handleChildTransportError(child, err);
+      throw err;
     }
 
     const content = JSON.stringify(message);
     const headers = `Content-Length: ${Buffer.byteLength(content)}\r\n\r\n`;
-    this.process.stdin.write(headers + content);
+    try {
+      stdin.write(headers + content, (err) => {
+        if (err) {
+          this.handleChildTransportError(child, err);
+        }
+      });
+    } catch (err) {
+      this.handleChildTransportError(child, err);
+      throw toError(err);
+    }
   }
 
   async openDocument(filePath: string, content: string, languageId: string): Promise<void> {
@@ -786,19 +936,22 @@ export async function initializeLSPManager(
   workspaceRoot: string,
   workspaceFolders: string[] = [workspaceRoot],
 ): Promise<LSPServerManager> {
-  if (globalManager) {
-    await globalManager.shutdown();
+  const endInitialization = beginLspInitialization(workspaceRoot);
+  try {
+    if (globalManager) {
+      await globalManager.shutdown();
+    }
+
+    globalManager = new LSPServerManager(workspaceRoot, workspaceFolders);
+
+    for (const config of defaultLSPConfigs) {
+      globalManager.registerServer(config);
+    }
+    await globalManager.initialize();
+    return globalManager;
+  } finally {
+    endInitialization();
   }
-
-  globalManager = new LSPServerManager(workspaceRoot, workspaceFolders);
-
-  for (const config of defaultLSPConfigs) {
-    globalManager.registerServer(config);
-  }
-
-  await globalManager.initialize();
-
-  return globalManager;
 }
 
 export function getLSPManager(): LSPServerManager | null {

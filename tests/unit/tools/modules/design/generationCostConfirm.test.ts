@@ -162,7 +162,13 @@ describe('confirmGenerationCost — 双语言答案匹配', () => {
         status: 'answered',
         response: { requestId: 'x', answers: { [q.header]: q.options[1].label } },
       });
-      expect(await confirmGenerationCost(INPUT)).toBe(false);
+      const onAnswer = vi.fn();
+      expect(await confirmGenerationCost({ ...INPUT, onAnswer })).toBe(false);
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith({
+        header: q.header,
+        question: q.question,
+        answer: q.options[1].label,
+      });
 
       // 数组形态的答案同样按同源 label 匹配。
       promptMock.mockResolvedValue({

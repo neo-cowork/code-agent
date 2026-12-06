@@ -27,7 +27,7 @@ vi.mock('../../../../src/host/services/surfaceExecution/keptBrowserRegistry', as
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({ getSession: async () => undefined }),
 }));
-const poolMocks = vi.hoisted(() => ({ setInUse: vi.fn(), setKept: vi.fn(), releaseAgent: vi.fn(async () => undefined) }));
+const poolMocks = vi.hoisted(() => ({ setInUse: vi.fn(), setKept: vi.fn(), releaseAgent: vi.fn(async () => undefined), releaseUnusedService: vi.fn(async () => undefined) }));
 vi.mock('../../../../src/host/services/infra/browserPool', async (importActual) => {
   const actual = await importActual<typeof import('../../../../src/host/services/infra/browserPool')>();
   return { ...actual, browserPool: poolMocks as unknown as typeof actual.browserPool };
@@ -49,7 +49,9 @@ function harness() {
     isRunning: () => running,
     isProcessAlive: () => running,
     getActiveTab: () => (running ? { ...tab } : null),
+    getLiveActiveTab: async () => raw.getActiveTab(),
     listTabs: () => [{ ...tab }],
+    listLiveTabs: async () => raw.listTabs(),
     navigate,
     getSessionState: () => ({ sessionId: 's', profileId: 'p', provider: 'system-chrome-cdp', running, tabCount: 1, lease: null, activeTab: { ...tab } }),
     onSessionChanged: () => () => undefined,
@@ -59,7 +61,7 @@ function harness() {
   };
   const release = vi.fn(async () => raw.close());
   let firstKey: string | null | undefined;
-  const unused = { ...raw, listTabs: () => [], getActiveTab: () => null };
+  const unused = { ...raw, listTabs: () => [], listLiveTabs: async () => [], getActiveTab: () => null, getLiveActiveTab: async () => null };
   const acquire = vi.fn((key: string | null) => {
     firstKey ??= key;
     return (key === firstKey ? raw : unused) as unknown as BrowserService;

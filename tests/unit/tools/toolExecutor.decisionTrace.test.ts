@@ -52,7 +52,7 @@ import { ToolExecutor, type ToolExecutorConfig } from '../../../src/host/tools/t
 import {
   CLASSIFIER_ERROR_TRACE_RULE,
   permissionDenialError,
-  userDeniedGoalStickyError,
+  userDenialGuidance,
 } from '../../../src/host/tools/toolPermissionClassification';
 import { HostReasonCode } from '../../../src/shared/contract/permission';
 import { getToolLedgerSink, setToolLedgerSink } from '../../../src/host/tools/toolLedgerSink';
@@ -383,18 +383,26 @@ describe('N-PERMTRACE 审批拒绝路径可观测性', () => {
     expect(entry.reason).not.toBe('user');
     // 给模型的文案也要说实话 + 给出路，不能再说「用户拒绝了」
     expect(result.error).not.toContain('Permission denied by user');
-    expect(result.error).toContain('没有审批界面');
-    // 统一文案（Fix 4）：说明 headless 无交互、给出 GUI / skip flag 两条出路、阻止重试
+    expect(result.error).toContain('用户没有看到确认请求');
     expect(result.error).toContain('不要重试');
-    expect(result.error).toContain('GUI');
-    expect(result.error).toContain('--dangerously-skip-permissions');
+    expect(result.error).toContain('打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+    expect(result.error).not.toMatch(/--dangerously-skip-permissions|CLI|headless|GUI|启动参数/i);
+  });
+
+  it('gives a next step without exposing launch options in the no-approval-ui reason', () => {
+    const { modelText } = permissionDenialError('X', 'no-approval-ui');
+    expect(modelText).toContain('用户没有看到确认请求');
+    expect(modelText).toContain('不要重试');
+    expect(modelText).toContain('无需确认的只读操作');
+    expect(modelText).toContain('打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+    expect(modelText).not.toMatch(/--dangerously-skip-permissions|CLI|headless|GUI|启动参数/i);
   });
 
   it('对照组：真人拒绝（裸 boolean false）仍记 user，模型必须先问用户', async () => {
     const { result, entry } = await denyOnce(vi.fn().mockResolvedValue(false));
 
     expect(entry).toMatchObject({ outcome: 'ask-denied', reason: 'user' });
-    expect(result.error).toBe(`Permission denied by user. ${userDeniedGoalStickyError('Write').modelText}`);
+    expect(result.error).toBe(`Permission denied by user. ${userDenialGuidance}`);
   });
 
   it('无人值守降级拒绝的说明原样作为工具结果交给模型', async () => {
@@ -693,7 +701,8 @@ describe('--permission-mode auto 端到端（handler × executor × 账本）', 
 
     expect(result.success).toBe(false);
     expect(resolverState.execute).not.toHaveBeenCalled();
-    expect(result.error).toContain('--permission-mode auto');
+    expect(result.error).toContain('打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+    expect(result.error).not.toMatch(/--dangerously-skip-permissions|--permission-mode|CLI|headless|GUI|启动参数/i);
     const [entry] = getDecisionHistory().getRecent(1);
     expect(entry).toMatchObject({ outcome: 'ask-denied', reason: 'no-approval-ui' });
   });

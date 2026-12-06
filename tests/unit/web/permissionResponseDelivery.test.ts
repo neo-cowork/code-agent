@@ -387,6 +387,24 @@ describe('审批响应投递链路（web 路径）', () => {
       return { approval, requestId };
     }
 
+    it('no caller session id + server current session null + background-owned requestId → delivered and the tool call is released', async () => {
+      const { approval, requestId } = await raiseBackgroundApproval();
+      currentSessionId = null;
+
+      const result = await invoke(requestId, 'allow');
+
+      expect(result).toMatchObject({ success: true, data: { requestId, sessionId: ownerSession } });
+      await expect(approval).resolves.toEqual({ approved: true, approvalSource: 'user' });
+      expect(logger.info).toHaveBeenCalledWith(
+        'Permission response without session routed by requestId owner (web)',
+        { requestId, sessionId: ownerSession },
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        'Permission response delivered (web)',
+        { requestId, response: 'allow', sessionId: ownerSession, edited: false },
+      );
+    });
+
     it('调用方没带会话 id、服务端「当前会话」是别的会话 → 仍送达并放行', async () => {
       const { approval, requestId } = await raiseBackgroundApproval();
       currentSessionId = otherSession;

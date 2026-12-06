@@ -77,6 +77,9 @@ type EventData = {
   error?: string;
   detail?: string;
   artifacts?: Array<{ artifactId?: string; path?: string }>;
+  rawDetail?: string;
+  outcome?: { status: string; reason?: string };
+  verdict?: string;
 };
 
 function artifact(artifactId: string, path: string, role = 'deliverable') {
@@ -90,7 +93,7 @@ function artifact(artifactId: string, path: string, role = 'deliverable') {
 }
 
 function messages(input: {
-  calls: Array<{ id: string; name: string; success: boolean; hostCode?: string; command?: string; failedOutput?: string; workspace?: string; artifact?: ReturnType<typeof artifact> }>;
+  calls: Array<{ id: string; name: string; success: boolean; code?: string; hostCode?: string; repairExhausted?: boolean; command?: string; failedOutput?: string; workspace?: string; artifact?: ReturnType<typeof artifact> }>;
   conclusion: string;
 }): Message[] {
   return [
@@ -114,8 +117,10 @@ function messages(input: {
         toolCallId: call.id,
         success: call.success,
         ...(call.success ? { output: 'ok' } : { error: 'save failed' }),
+        ...(call.code ? { metadata: { code: call.code } } : {}),
         ...(call.artifact ? { metadata: { artifact: call.artifact } } : {}),
         ...(call.hostCode ? { metadata: { hostReason: { code: call.hostCode } } } : {}),
+        ...(call.repairExhausted ? { metadata: { repairExhausted: true } } : {}),
         ...(call.failedOutput !== undefined ? { metadata: { code: 'COMMAND_FAILED', output: call.failedOutput, ...(call.workspace ? { writeIsolation: { kind: 'workspace', targetPath: call.workspace } } : {}) } } : {}),
       })),
     },
@@ -317,14 +322,17 @@ describe('TaskManager background delivery verdict', () => {
     expect(JSON.stringify(event.data)).not.toContain('chmod');
   });
 
-  it('ends a failed Bash (COMMAND_FAILED) as task_error naming the command, with workspace paths as ./', async () => {
+  it('ends a failed Bash (COMMAND_FAILED) as task_error: one plain sentence collapsed, command only in rawDetail, workspace paths as ./', async () => {
     sessionManagerState.getSession.mockResolvedValue({ messages: [], workingDirectory: '/work/proj' });
     const event = await runBackgroundTask(messages({
       calls: [{ id: 'bash-1', name: 'Bash', success: false, command: '/work/proj/check.sh', failedOutput: 'missing: brief.pdf' }],
       conclusion: '检查完成。',
     }));
     expect(event.type).toBe('task_error');
-    expect((event.data as EventData).error).toBe('后台任务没能完成：命令 ./check.sh 没有运行成功（missing: brief.pdf），已停止。');
+    const data = event.data as EventData;
+    expect(data.error).toBe('这个后台任务没有做完：中间有一步没做成。补上缺少的内容后，可以让我再试一次。');
+    expect(data.error).not.toMatch(/check\.sh|missing|exit/);
+    expect(data.rawDetail).toContain('后台任务没能完成：命令 ./check.sh 没有运行成功（missing: brief.pdf），已停止。');
     expect(JSON.stringify(event.data)).not.toContain('/work/proj');
   });
 
@@ -337,7 +345,8 @@ describe('TaskManager background delivery verdict', () => {
         conclusion: 'done',
       }));
       expect(event.type).toBe('task_error');
-      expect((event.data as EventData).error).toBe('The background task could not finish: the command ./check.sh did not run successfully (missing: brief.pdf), so it stopped.');
+      expect((event.data as EventData).error).toBe('This background task is not done: one of its steps did not work. Add what is missing and I can try again.');
+      expect((event.data as EventData).rawDetail).toContain('The background task could not finish: the command ./check.sh did not run successfully (missing: brief.pdf), so it stopped.');
     } finally {
       configState.language = 'zh';
     }
@@ -352,7 +361,7 @@ describe('TaskManager background delivery verdict', () => {
       conclusion: '看了一下目录。',
     }));
     expect(event.type).toBe('task_error');
-    expect((event.data as EventData).error).toBe('后台任务没能完成：命令 ./check.sh 没有运行成功（missing: brief.pdf），已停止。');
+    expect((event.data as EventData).rawDetail).toContain('后台任务没能完成：命令 ./check.sh 没有运行成功（missing: brief.pdf），已停止。');
   });
 
   it('shows the workspace as ./ from the result write root when the session has no working directory', async () => {
@@ -361,7 +370,8 @@ describe('TaskManager background delivery verdict', () => {
       conclusion: 'done',
     }));
     expect(event.type).toBe('task_error');
-    expect((event.data as EventData).error).toBe('后台任务没能完成：命令 cd ./; sh check.sh 没有运行成功（missing: brief.pdf），已停止。');
+    expect((event.data as EventData).rawDetail).toContain('后台任务没能完成：命令 cd ./; sh check.sh 没有运行成功（missing: brief.pdf），已停止。');
+    expect((event.data as EventData).error).not.toContain('check.sh');
   });
 
   it('keeps a failed Bash completed when a later non-probe Bash succeeded', async () => {
@@ -541,5 +551,253 @@ describe('TaskManager background delivery verdict', () => {
       center.dispose();
     }
     configState.language = 'zh';
+  });
+
+  describe('structured helper outcome', () => {
+    const MARKER = '__NEO_TASK_OUTCOME__';
+    const maskedCopy = (conclusion: string) => messages({
+      calls: [
+        { id: 'bash-1', name: 'Bash', success: false, command: 'cp missing-report.txt archive/', failedOutput: 'cp: missing-report.txt: No such file or directory' },
+        { id: 'bash-2', name: 'Bash', success: true, command: 'touch archive/.checked' },
+      ],
+      conclusion,
+    });
+
+    it('turns a helper-reported failed into task_error even though a later command succeeded (masked exit)', async () => {
+      const event = await runBackgroundTask(maskedCopy(`${MARKER}{"status":"failed","reason":"源文件不存在"}\n复制没有做成，源文件不在。`));
+      const data = event.data as EventData;
+      expect(event.type).toBe('task_error');
+      expect(data.outcome).toEqual({ status: 'failed', reason: '源文件不存在' });
+      expect(data.error).toBe('这个后台任务没有做完：源文件不存在。补上缺少的内容后，可以让我再试一次。');
+      expect(data.rawDetail).toContain('复制没有做成，源文件不在。');
+      expect(JSON.stringify(event.data)).not.toContain(MARKER);
+    });
+
+    it('puts a safe reason in the collapsed sentence, and falls back to the generic sentence for unsafe or wrong-language reasons', async () => {
+      const run = async (reason: string, language: 'zh' | 'en') => {
+        configState.language = language;
+        try {
+          const event = await runBackgroundTask(messages({
+            calls: [{ id: 'read-1', name: 'Read', success: true }],
+            conclusion: `${MARKER}${JSON.stringify({ status: 'failed', reason })}\nbody`,
+          }));
+          return (event.data as EventData).error;
+        } finally {
+          configState.language = 'zh';
+        }
+      };
+      expect(await run('missing-report.txt is not in the workspace', 'en')).toBe(
+        'This background task is not done: missing-report.txt is not in the workspace. Add what is missing and I can try again.',
+      );
+      const genericEn = 'This background task is not done: one of its steps did not work. Add what is missing and I can try again.';
+      // command + stderr + exit code, absolute path, and a Chinese reason in the en UI: none may reach the collapsed sentence
+      expect(await run('cp: /Users/x/missing-report.txt: No such file or directory (exit code 1)', 'en')).toBe(genericEn);
+      expect(await run('cp missing-report.txt archive/ failed', 'en')).toBe(genericEn);
+      expect(await run('源文件不存在', 'en')).toBe(genericEn);
+      expect(await run('The source file is missing', 'zh')).toBe('这个后台任务没有做完：中间有一步没做成。补上缺少的内容后，可以让我再试一次。');
+    });
+
+    it('never puts a done outcome reason into a not-done sentence, and keeps the specific approval-timeout sentence', async () => {
+      const failedCommand = { id: 'bash-1', name: 'Bash', success: false, command: './check.sh', failedOutput: 'missing: brief.pdf' };
+      const done = await runBackgroundTask(messages({
+        calls: [failedCommand],
+        conclusion: `${MARKER}{"status":"done","reason":"三个文件都已复制好"}\nok`,
+      }));
+      expect(done.type).toBe('task_error');
+      expect((done.data as EventData).error).toBe('这个后台任务没有做完：中间有一步没做成。补上缺少的内容后，可以让我再试一次。');
+      const timeout = await runBackgroundTask(messages({
+        calls: [{ id: 'bash-2', name: 'Bash', success: false, hostCode: HostReasonCode.PermissionDeniedTimeout }],
+        conclusion: `${MARKER}{"status":"failed","reason":"没批准"}\nstopped`,
+      }));
+      expect(timeout.type).toBe('task_error');
+      expect((timeout.data as EventData).error).toContain('一直没有等到批准');
+    });
+
+    it.each([
+      ['approval_timeout', { hostCode: HostReasonCode.PermissionDeniedTimeout }, '没批准',
+        '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'],
+      ['repair_exhausted', { repairExhausted: true }, '工具一直出错',
+        '后台任务没能完成：它调用的工具连续出错，已停止。'],
+    ] as const)('a host verdict (%s) outranks the helper report: the event keeps its own sentence and names the verdict', async (verdict, failure, reason, sentence) => {
+      const event = await runBackgroundTask(messages({
+        calls: [{ id: 'bash-2', name: 'Bash', success: false, ...failure }],
+        conclusion: `${MARKER}${JSON.stringify({ status: 'failed', reason })}\nstopped`,
+      }));
+      expect(event.type).toBe('task_error');
+      const data = event.data as EventData;
+      // The host's sentence stays the collapsed one; the helper's own words only reach the expanded details.
+      expect(data.error).toBe(sentence);
+      expect(data.outcome).toEqual({ status: 'failed', reason });
+      expect(data.verdict).toBe(verdict);
+      expect(data.rawDetail).toBe(`${reason}\n\nstopped`);
+    });
+
+    it('names the verdict when the helper wrote no marker either; nothing else is added to the event', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [{ id: 'bash-2', name: 'Bash', success: false, hostCode: HostReasonCode.PermissionDeniedTimeout }],
+        conclusion: 'Timed out.',
+      }));
+      expect(event.data).toEqual({
+        taskId: 'task-1',
+        error: '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。',
+        verdict: 'approval_timeout',
+      });
+    });
+
+    it('uses the verified directory refusal even after a read, without publishing the worker’s setup directions', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [
+          { id: 'directory-1', name: 'request_directory', success: false, code: 'NO_PROJECT' },
+          { id: 'read-1', name: 'Read', success: true },
+        ],
+        conclusion: `${MARKER}{"status":"failed","reason":"无法添加文件夹"}\n先建一个关联项目文件夹的对话再做。`,
+      }));
+      expect(event.type).toBe('task_error');
+      expect(event.data).toEqual({
+        taskId: 'task-1',
+        error: '无法添加所请求的文件夹，因为当前对话没有项目文件夹。',
+        verdict: 'directory_no_project',
+      });
+    });
+
+    it('keeps the delivered result when a direct write succeeds after the directory refusal', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [
+          { id: 'directory-1', name: 'request_directory', success: false, code: 'NO_PROJECT' },
+          { id: 'write-1', name: 'Write', success: true },
+        ],
+        conclusion: 'Report saved.',
+      }));
+      expect(event.type).toBe('task_completed');
+    });
+
+    it('settles an approval timeout + helper-reported failed with the specific sentence on every collapsed surface and the verdict in the ledger', async () => {
+      configState.language = 'zh';
+      resetSessionTaskConcurrencyPoolForTest();
+      resetBackgroundTaskLedgerForTest();
+      orchestratorState.messageRuns.push(messages({
+        calls: [{ id: 'bash-2', name: 'Bash', success: false, hostCode: HostReasonCode.PermissionDeniedTimeout }],
+        conclusion: `${MARKER}{"status":"failed","reason":"没批准"}\nstopped`,
+      }));
+      const manager = new TaskManager({ maxConcurrentTasks: 1 });
+      manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+      const projectTerminalResult = vi.fn();
+      const center = new SessionCommandCenter(manager, {
+        projectTerminalResult, persistMemberInput: vi.fn(), wakeForegroundBrain: vi.fn(),
+      });
+      const spawned = await center.spawn({
+        sessionId: 'session-1', title: 'Archive', shortName: 'archive', laneKey: 'archive',
+        submissionKey: 'archive-approval-timeout', prompt: 'copy the report',
+        workspaceScope: createWorkspaceScope('project-1', [{
+          sourceId: 'primary', path: '/work', role: 'primary', access: 'read_write',
+        }]),
+      });
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      await vi.waitFor(() => expect(projectTerminalResult).toHaveBeenCalled());
+      const [task, projectedStatus] = projectTerminalResult.mock.calls[0];
+      expect(projectedStatus).toBe('failed');
+
+      const specific = '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。';
+      const ledgerTask = getBackgroundTaskLedger().listTasks({ sessionId: 'session-1' })[0];
+      expect(ledgerTask.status).toBe('failed');
+      // Two structured facts travel together: what the helper reported (outcome) and the host verdict that outranks it.
+      expect(ledgerTask.failure).toEqual({
+        message: specific, reason: 'session_command_task_failed',
+        outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout',
+      });
+      expect(ledgerTask.summary).toBe(specific);
+      expect(task.stopped?.content).toBe(specific);
+      expect(String(ledgerTask.metadata?.resultMarkdown)).toContain('没批准');
+      expect(JSON.stringify(ledgerTask)).not.toContain(MARKER);
+      center.dispose();
+    });
+
+    it('turns partial into task_error with the partial sentence, in English too', async () => {
+      configState.language = 'en';
+      try {
+        const event = await runBackgroundTask(messages({
+          calls: [{ id: 'read-1', name: 'Read', success: true }],
+          conclusion: `${MARKER}{"status":"partial"}\nCopied 2 of 3 files.`,
+        }));
+        const data = event.data as EventData;
+        expect(event.type).toBe('task_error');
+        expect(data.outcome).toEqual({ status: 'partial' });
+        expect(data.error).toBe('This background task is only partly done: some steps did not work. Add what is missing and I can pick it up again.');
+        expect(data.rawDetail).toBe('Copied 2 of 3 files.');
+      } finally {
+        configState.language = 'zh';
+      }
+    });
+
+    it('strips the marker from a done outcome and keeps the completed state', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [{ id: 'read-1', name: 'Read', success: true }],
+        conclusion: `${MARKER}{"status":"done"}\nAll three files copied.`,
+      }));
+      expect(event.type).toBe('task_completed');
+      expect(event.data).toMatchObject({ conclusion: 'All three files copied.', outcome: { status: 'done' } });
+      expect(JSON.stringify(event.data)).not.toContain(MARKER);
+    });
+
+    it('strips a malformed marker without inventing an outcome and keeps the old verdict', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [{ id: 'read-1', name: 'Read', success: true }],
+        conclusion: `${MARKER}{"status":"great"\nSummary of findings.`,
+      }));
+      expect(event.type).toBe('task_completed');
+      expect((event.data as EventData).conclusion).toBe('Summary of findings.');
+      expect((event.data as EventData).outcome).toBeUndefined();
+    });
+
+    it('does not guess from prose: no marker keeps the existing verdict even when the helper says it failed', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [{ id: 'read-1', name: 'Read', success: true }],
+        conclusion: 'The copy did not happen because the file is missing.',
+      }));
+      expect(event.type).toBe('task_completed');
+      expect(event.data).toEqual({ taskId: 'task-1', conclusion: 'The copy did not happen because the file is missing.' });
+    });
+
+    it('settles a masked-exit helper as failed end to end: collapsed rows plain, raw details expanded, marker nowhere', async () => {
+      configState.language = 'zh';
+      resetSessionTaskConcurrencyPoolForTest();
+      resetBackgroundTaskLedgerForTest();
+      orchestratorState.messageRuns.push(maskedCopy(`${MARKER}{"status":"failed","reason":"源文件不存在"}\n复制没有做成，源文件不在。`));
+      const manager = new TaskManager({ maxConcurrentTasks: 1 });
+      manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+      const projectTerminalResult = vi.fn();
+      const center = new SessionCommandCenter(manager, {
+        projectTerminalResult, persistMemberInput: vi.fn(), wakeForegroundBrain: vi.fn(),
+      });
+      const spawned = await center.spawn({
+        sessionId: 'session-1', title: 'Archive', shortName: 'archive', laneKey: 'archive',
+        submissionKey: 'archive-outcome', prompt: 'copy the report',
+        workspaceScope: createWorkspaceScope('project-1', [{
+          sourceId: 'primary', path: '/work', role: 'primary', access: 'read_write',
+        }]),
+      });
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      await vi.waitFor(() => expect(projectTerminalResult).toHaveBeenCalled());
+      const [task, projectedStatus] = projectTerminalResult.mock.calls[0];
+      expect(projectedStatus).toBe('failed');
+
+      const ledgerTask = getBackgroundTaskLedger().listTasks({ sessionId: 'session-1' })[0];
+      expect(ledgerTask.status).toBe('failed');
+      expect(ledgerTask.failure?.outcome).toEqual({ status: 'failed', reason: '源文件不存在' });
+      expect(ledgerTask.failure?.message).toBe('这个后台任务没有做完：源文件不存在。补上缺少的内容后，可以让我再试一次。');
+      expect(ledgerTask.summary).not.toMatch(/cp |No such file|exit/);
+      expect(String(ledgerTask.metadata?.resultMarkdown)).toContain('cp missing-report.txt archive/');
+      expect(String(ledgerTask.metadata?.resultMarkdown)).toContain('复制没有做成，源文件不在。');
+
+      const row = buildSessionTaskResultMessage(
+        task, projectedStatus, task.resultText ?? task.summary, `session-task-result-${task.id}`, 'zh', [], task.outcome,
+      );
+      expect(row.metadata?.backgroundTaskResult).toMatchObject({ status: 'failed', outcome: { status: 'failed' } });
+      for (const surface of [JSON.stringify(row), JSON.stringify(ledgerTask), task.stopped?.content ?? '']) {
+        expect(surface).not.toContain(MARKER);
+      }
+      expect(task.stopped?.content).toBe('这个后台任务没有做完：源文件不存在。补上缺少的内容后，可以让我再试一次。');
+      center.dispose();
+    });
   });
 });

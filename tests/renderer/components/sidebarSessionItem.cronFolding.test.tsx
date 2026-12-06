@@ -152,6 +152,18 @@ describe('SidebarProjectGroup cron run folding', () => {
     expect(expanded.find((row) => row.session.id === 'finished')?.indented).toBe(true);
   });
 
+  it('never folds forwarded-mail tasks: each mail keeps its own row and title', () => {
+    const mailTask = (id: string, title: string, updatedAt: number) => ({
+      ...session(id, title, updatedAt), origin: { kind: 'cron', id: 'mail-job', metadata: { mailboxForward: true } },
+    });
+    const sessions = [mailTask('third', '会议纪要整理', 3), mailTask('second', '周报数据', 2), mailTask('first', 'Fwd: Q3 contract', 1)];
+    const rows = assembleSidebarCronRows({
+      sessions, aggregatesByTaskId: { 'mail-job': { runCount: 3, latestSessionId: 'third' } },
+      expandedTaskIds: new Set<string>(), currentSessionId: null, hasSearchFilters: false, rowCap: 10, showAllRows: false,
+    });
+    expect(rows.map((row) => [row.session.id, row.indented])).toEqual([['third', false], ['second', false], ['first', false]]);
+  });
+
   it.each(['persisted', 'runtime', 'task'])('keeps an off-cap running row with %s activity and the existing indicator', (source) => {
     useSessionStore.getState().updateSessionRuntime({ sessionId: 'active', status: 'running', activeAgentCount: 0, contextHealth: null });
     const active = { ...session('active', '[Schedule] 晨会摘要', 1), status: source === 'persisted' ? 'running' : 'idle' };
@@ -437,6 +449,25 @@ describe('splitCronSessionTitleParts', () => {
   });
 });
 
+it.each([['zh', '[渠道]'], ['en', '[Channel]']] as const)('renders a fixed channel prefix and truncatable group name in %s', (language, prefix) => {
+  i18nState.language = language;
+  const group = 'Design and Product Planning · Weekly project updates for Friday';
+  const channel = {
+    ...session('channel', `[Channel] Work bot · ${group}`, 3),
+    origin: { kind: 'channel', id: 'channel-1' },
+  };
+  renderGroup({
+    group: { key: '__chats__', name: 'Chats', paths: [], isUncategorized: true, sessions: [channel], latestActivityAt: 3 },
+  });
+
+  const badge = screen.getByTestId('sidebar-cron-task-prefix');
+  const name = screen.getByTestId('sidebar-cron-task-name');
+  expect(badge.textContent).toBe(prefix);
+  expect(badge.classList.contains('shrink-0')).toBe(true);
+  expect(name.textContent).toBe(group);
+  expect(name.classList.contains('truncate')).toBe(true);
+});
+
 // ── 并入自 cronRunMessageView.test.tsx（gates-fast 12 文件上限，收编进同面文件）──
 // 不 mock MessageContent / sessionStore / markdown 管线，走真实渲染路径。
 const cronRunBody = [
@@ -551,7 +582,7 @@ it('empty cron heading follows UI language without changing the stored title', (
 });
 
 describe('hover titles never expose absolute local paths', () => {
-  it('shortens every workspace path in the real project group header title', () => {
+  it('shows only distinct workspace folder names in the real project group header title', () => {
     const view = renderGroup({
       group: {
         key: 'project:p1', name: 'code-agent', path: '/workspace/projects/project-one',
@@ -560,7 +591,7 @@ describe('hover titles never expose absolute local paths', () => {
       },
     });
     const header = view.container.querySelector('[data-sidebar-group-phase]')?.firstElementChild;
-    expect(header?.getAttribute('title')).toBe('code-agent · …/projects/project-one · …/projects/project-two');
+    expect(header?.getAttribute('title')).toBe('code-agent · project-one · project-two');
     expect(header?.textContent).toContain('code-agent');
   });
 

@@ -108,6 +108,8 @@ export interface SubagentPermissionRequest {
   boundary?: unknown;
   dangerLevel?: 'normal' | 'warning' | 'danger';
   decisionTrace?: unknown;
+  /** Host-internal 执行侧溯源（子执行器 ledgerOrigin / skill 边界快照）；只进审批日志。 */
+  origin?: import('../../shared/contract/permission').PermissionRequestOrigin;
 }
 
 export interface SubagentPermissionPort {

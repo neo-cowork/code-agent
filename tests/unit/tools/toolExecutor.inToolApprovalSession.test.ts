@@ -167,6 +167,27 @@ describe('ToolExecutor in-tool requestPermission session/run id normalisation', 
     expect(received[0]).toBe(sent);
   });
 
+  it.each([
+    { approved: true, approvalSource: 'user' },
+    { approved: false, denialSource: 'timeout' },
+  ] as const)('keeps the in-tool result on the caller request when turn origin is added (%j)', async (ask) => {
+    const sessionId = 'origin-session';
+    const turnOrigin = [{ senderKind: 'user' as const, sessionId, runId: 'origin-run' }];
+    const request: PermissionRequestData = { type: 'command', tool: 'probe_tool', details: {}, reason: 'probe', sessionId };
+    installProbe(async (context) => {
+      expect(await context.requestPermission(request)).toBe(ask.approved);
+      return context.permissionAskResults?.get(request);
+    });
+    const requestPermission = vi.fn(async () => ask);
+    const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/in-tool-approval-origin' });
+    executor.setAuditEnabled(false);
+    const result = await executor.execute('probe_tool', {}, { sessionId, turnOrigin });
+    expect(requestPermission).toHaveBeenCalledWith(expect.objectContaining({ turnOrigin }));
+    expect(request.turnOrigin).toBeUndefined();
+    expect(result.success).toBe(true);
+    expect(result.result).toMatchObject(ask);
+  });
+
   it('(c) the denial registry and the permission ledger still see the same session id', async () => {
     installProbe((context) => probeAsk(context, {}));
     const observe = vi.spyOn(getDenialRegistry(), 'observeApproval');
@@ -253,7 +274,7 @@ describe('chain: in-tool approval reaches OrchestratorPermissionIsland with sess
     const sessionId = 'chain-attended-session';
     const userWords = 'open example.com in the browser and fill the contact form with my name';
     dbState.session = { title: 'attended chat' };
-    dbState.recentMessages = [{ role: 'user', content: userWords, isMeta: false }];
+    dbState.recentMessages = [{ id: 'msg-user-1', role: 'user', content: userWords, isMeta: false }];
     const repo = {
       insert: vi.fn(),
       resolve: () => 1,
@@ -277,7 +298,7 @@ describe('chain: in-tool approval reaches OrchestratorPermissionIsland with sess
       workingDirectory: '/tmp/in-tool-approval-chain-attended',
     });
     executor.setAuditEnabled(false);
-    const result = await executor.execute('probe_tool', {}, { sessionId, runId: 'run-chain-2' });
+    const result = await executor.execute('probe_tool', {}, { sessionId, runId: 'run-chain-2', sourceMessageId: 'msg-user-1' });
     expect(result.success).toBe(true);
     expect(cards).toHaveLength(1);
     expect(cards[0].sessionId).toBe(sessionId);

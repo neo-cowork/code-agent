@@ -20,6 +20,11 @@ import { resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgro
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import type { AgentRunOptions } from '../../../src/host/research/types';
 import { isTerminalAgentError } from '../../../src/shared/utils/agentErrorClassification';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { QueuedInputRepository } from '../../../src/host/services/core/repositories/QueuedInputRepository';
+import { createWebQueuedInputDrain } from '../../../src/web/routes/webQueuedInputDrain';
+import { resolveBackgroundRunTerminal } from '../../../src/host/task/backgroundRunOutcome';
+import { BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS } from '../../../src/shared/constants/sessionCommandCenter';
 
 // N-FIX-BG-TASK-WAKE-NO-OWNER-LEASE：真 RunRegistry（带 durable kernel）+ 真 createForegroundWake +
 // 真 SessionCommandCenter。TaskManager / Orchestrator 只替换到「注册 run」这一步，注册走产线同一个
@@ -76,6 +81,7 @@ class FakeTaskManager extends EventEmitter {
   emitAgentEventForSession = vi.fn();
   observeAgentEvents = vi.fn(() => () => undefined);
   setSessionContext = vi.fn();
+  deliverForegroundReply = vi.fn(async () => undefined);
   setWorkingDirectory = vi.fn();
 }
 
@@ -109,11 +115,18 @@ describe('background task settlement wake with a real RunRegistry', () => {
   let wakeBody: (options: AgentRunOptions) => Promise<void>;
   let wakeSends: number;
   let wakePrompts: string[];
+  let queueDb: Database.Database;
+  let queue: QueuedInputRepository;
+  let timers: Array<{ callback: () => void; delayMs: number }>;
 
   beforeEach(() => {
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
     ({ registry, db } = makeRegistry());
+    queueDb = new Database(':memory:');
+    applySchema(queueDb, { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as Parameters<typeof applySchema>[1]);
+    queue = new QueuedInputRepository(queueDb);
+    timers = [];
     manager = new FakeTaskManager(registry);
     warn = vi.fn<(message: string, details?: unknown) => void>();
     info = vi.fn<(message: string, details?: unknown) => void>();
@@ -153,11 +166,18 @@ describe('background task settlement wake with a real RunRegistry', () => {
         observeAgentEvents: manager.observeAgentEvents,
       }) as unknown as ReturnType<ForegroundWakeDependencies['getTaskManager']>,
       loadSession: async () => session,
-      hasQueuedUserInput: () => queued,
+      // 与产线 hasQueuedUserInput 同口径：queued 或 sending 行都算用户输入还没处理完
+      hasQueuedUserInput: (sessionId: string) => queued
+        || queue.listBySession(sessionId, 'queued').length > 0
+        || queue.listBySession(sessionId, 'sending').length > 0,
       isVoiceSession: () => false,
       recordWakeFailureNote: async () => undefined,
       recordWakeDeferredNote: async () => undefined,
-      setTimeout: () => 1,
+      // 只登记不自动触发，测试按需手动触发
+      setTimeout: (callback: () => void, delayMs: number) => {
+        timers.push({ callback, delayMs });
+        return timers.length;
+      },
       clearTimeout: () => undefined,
       logger: { info, warn },
     };
@@ -171,6 +191,7 @@ describe('background task settlement wake with a real RunRegistry', () => {
     center.dispose();
     registry.clear();
     db.close();
+    queueDb.close();
   });
 
   async function startForegroundWithTask(): Promise<SessionCommandTask> {
@@ -391,6 +412,71 @@ describe('background task settlement wake with a real RunRegistry', () => {
     queued = false;
     manager.emit('state_change', { type: 'state_change', sessionId: SESSION, data: { status: 'idle' } });
     await vi.waitFor(() => expect(wakeSends).toBe(1));
+  });
+
+  // 前台进度查询本身是 web drain 抽出的排队输入。产线顺序：查询轮从 registry 退场（run idle 已投递）→
+  // runEnvelope 返回 → drain 才 markConsumed。唤醒在两者之间复查只看到 sending 行，之后再没有 idle 信号。
+  it('wakes after the web drain consumes the poll row that was still sending when the foreground run ended', async () => {
+    const task = await startForegroundWithTask();
+    let endPoll!: () => void;
+    let finishTail!: () => void;
+    const pollTurn = new Promise<void>((resolve) => { endPoll = resolve; });
+    const runTail = new Promise<void>((resolve) => { finishTail = resolve; });
+    const drain = createWebQueuedInputDrain({
+      getRepository: () => queue,
+      hasActiveRun: (sessionId) => registry.hasSession(sessionId),
+      runEnvelope: async () => {
+        const poll = registry.start({ runId: 'run-fg-poll', sessionId: SESSION, workspace: '/tmp/wake-project' });
+        await pollTurn;
+        registry.unregister('run-fg-poll', poll);
+        await runTail;
+      },
+      emitAgentEvent: () => undefined,
+      notifyQueuedInputSettled: () => undefined,
+      notifyQueuedInputActivated: () => undefined,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+    queue.enqueue({ id: 'poll-row', sessionId: SESSION, envelope: { content: '后台任务进度怎么样了？' } });
+    drain.handleEnqueued(SESSION);
+    await vi.waitFor(() => expect(registry.hasSession(SESSION)).toBe(true));
+    expect(queue.getById('poll-row')?.status).toBe('sending');
+
+    settle(task);
+    await vi.waitFor(() => expect(info).toHaveBeenCalledWith('Foreground wake deferred: session busy', expect.objectContaining({ taskId: task.id })));
+    endPoll();
+    await vi.waitFor(() => expect(info).toHaveBeenCalledWith('Foreground wake deferred: queued user input', expect.objectContaining({ taskId: task.id })));
+    finishTail();
+    await vi.waitFor(() => expect(queue.getById('poll-row')?.status).toBe('consumed'));
+    expect(wakeSends).toBe(0);
+
+    for (const timer of timers.filter((candidate) => candidate.delayMs === BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS)) timer.callback();
+    await vi.waitFor(() => expect(wakeSends).toBe(1));
+    expect(info).toHaveBeenCalledWith('Foreground wake starting', expect.objectContaining({ taskId: task.id, status: 'completed' }));
+  });
+
+  // 写文件被拒（目标已存在、没先读）后任务只读了旧文件就收尾，最后一段话仍写「已保存」：宿主按写入失败判失败，
+  // task_error 的 error 就是那段话。唤醒轮曾照它说成「已完成」，与任务卡的「已失败」打架。
+  it('tells the wake turn the failed terminal is authoritative even when the task text claims it saved the file', async () => {
+    const task = await startForegroundWithTask();
+    const claim = '纪要已保存为 `meeting-b-minutes.md`，全部内容逐字核对自 `meeting-b.txt`。';
+    const messages: Message[] = [
+      { id: 'a1', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'w1', name: 'Write', arguments: { file_path: 'meeting-b-minutes.md', content: '# 纪要' } }] },
+      { id: 't1', role: 'tool', content: '', timestamp: 2, toolResults: [{ toolCallId: 'w1', success: false, error: 'Existing file must be read by this agent before overwrite.', metadata: { code: 'NOT_READ_FOR_OVERWRITE' } }] },
+      { id: 'a2', role: 'assistant', content: '', timestamp: 3, toolCalls: [{ id: 'r1', name: 'Read', arguments: { file_path: 'meeting-b-minutes.md' } }] },
+      { id: 't2', role: 'tool', content: '', timestamp: 4, toolResults: [{ toolCallId: 'r1', success: true, output: '# 会议纪要' }] },
+      { id: 'a3', role: 'assistant', content: claim, timestamp: 5 },
+    ];
+    const terminal = resolveBackgroundRunTerminal({
+      messages, finalText: claim, artifactCount: 0, workingDirectory: '/tmp/wake-project', locale: 'zh',
+    });
+    expect(terminal).toEqual({ type: 'task_error', data: { error: claim } });
+
+    manager.emitTask({ type: terminal.type, sessionId: SESSION, data: { taskId: task.id, ...terminal.data } } as TaskManagerEvent);
+    await vi.waitFor(() => expect(wakeSends).toBe(1));
+    expect(center.list(SESSION).find((candidate) => candidate.id === task.id)?.status).toBe('failed');
+    expect(wakePrompts[0]).toContain('后台任务 任务一 已失败，结果摘要：');
+    expect(wakePrompts[0]).toContain(claim);
+    expect(wakePrompts[0]).toContain('结局以「已失败」为准：摘要是任务自己写的，即使里面说已完成或已保存，汇报时也要说明这个任务没有完成，不要说成已完成。');
   });
 
   it('routes wake terminal errors (both RUN_FAILED and thrown) to terminalErrorSink so TaskManager.observeAgentEvents sees only the backgroundWakeFailed system message while non-wake runs still deliver error events', async () => {

@@ -4,6 +4,7 @@ import type {
 } from '../protocol/tools';
 import type { ModelConfig } from '../../shared/contract';
 import { PermissionRequestReason } from '../../shared/contract/permission';
+import { normalizeWorkbenchToolScope } from '../tools/workbenchToolScope';
 import type { RunTraceContext } from '../telemetry/runTraceContext';
 import type { TelemetryCollector } from '../telemetry/telemetryCollector';
 import type {
@@ -35,6 +36,22 @@ function permissionReason(request: SubagentPermissionRequest): string | undefine
   return request.type === 'dangerous_command' && request.reason
     ? `dangerous:${request.reason}`
     : request.reason;
+}
+
+export function inheritBackgroundToolScope(
+  { foregroundToolFace, foregroundAutoMcpServerIds, toolScope }:
+  Pick<ProtocolToolContext, 'foregroundToolFace' | 'foregroundAutoMcpServerIds' | 'toolScope'>,
+): ProtocolToolContext['toolScope'] {
+  if (!foregroundToolFace || !foregroundAutoMcpServerIds?.length || !toolScope?.allowedMcpServerIds?.length) {
+    return toolScope;
+  }
+
+  // The automatic foreground exemptions would act as a server restriction in the child.
+  const automaticIds = new Set(foregroundAutoMcpServerIds);
+  return normalizeWorkbenchToolScope({
+    ...toolScope,
+    allowedMcpServerIds: toolScope.allowedMcpServerIds.filter((id) => !automaticIds.has(id)),
+  });
 }
 
 export function createProtocolSubagentExecutionContext(
@@ -83,6 +100,7 @@ export function createProtocolSubagentExecutionContext(
             ...(reasonCode ? { reasonCode } : {}),
             dangerLevel: request.dangerLevel,
             decisionTrace: request.decisionTrace,
+            ...(request.origin ? { origin: request.origin } : {}),
             ledgerRecordedByChild: true,
           },
         );
@@ -122,7 +140,7 @@ export function createProtocolSubagentExecutionContext(
     spawnParentAgentId: overrides.spawnParentAgentId ?? ctx.spawnParentAgentId,
     suppressBackgroundSubagentIdleWake: overrides.suppressBackgroundSubagentIdleWake
       ?? ctx.suppressBackgroundSubagentIdleWake,
-    toolScope: ctx.toolScope,
+    toolScope: inheritBackgroundToolScope(ctx),
     executionIntent: ctx.executionIntent,
     // Run 级工具面（CLI --tools/--disallowed-tools）：spawn 链硬边界，子代理只能收窄。
     // 前台 brain 的本轮工具面不算硬边界（爸 2026-09-16 真机：研究子助手被收窄到只剩本地读写、拿不到 WebSearch）；

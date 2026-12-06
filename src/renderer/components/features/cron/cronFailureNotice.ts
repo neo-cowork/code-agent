@@ -11,6 +11,7 @@ import {
 import { localizeDecisionText } from '@shared/cronEventDecisionText';
 import { parseScheduledJobName } from '@shared/i18n/cronNotificationTitle';
 import type { NotificationShowEvent } from '@shared/ipc';
+import { type PluralTemplates } from '../../../i18n/interpolate';
 import { cronTrustFailureSentence } from '../../../i18n/cronTrustFailure';
 
 interface CronFailureCopy {
@@ -18,13 +19,14 @@ interface CronFailureCopy {
   loginWallNotificationBody: string;
   failureNotificationTitle: string;
   failureToastView: string;
-  missedAlertsMerged: string;
+  missedAlertsMerged: PluralTemplates;
   failureQuotaWithReset: string;
   failureQuotaWithResetAndLimit: string;
   failureQuotaUnknown: string;
   failureQuotaUnknownWithLimit: string;
   failureRateLimit: string;
   failureTimeout: string;
+  failureGoalPaused: string;
   failureAuth: string;
   failureNetwork: string;
   failureCloudUnavailable: string;
@@ -77,6 +79,7 @@ export function cronFailureSentence(
   }
   if (kind === 'rate_limit') return copy.failureRateLimit;
   if (kind === 'timeout') return copy.failureTimeout;
+  if (kind === 'goal_paused') return copy.failureGoalPaused;
   if (kind === 'auth') return copy.failureAuth;
   if (kind === 'network') return copy.failureNetwork;
   if (kind === 'cloud_unavailable') return copy.failureCloudUnavailable;

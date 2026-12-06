@@ -337,11 +337,12 @@ function getManagedBrowserRecoverySnapshotSummary(
   return 'snapshot captured';
 }
 
-async function loadManagedBrowserSession(): Promise<ManagedBrowserSessionState> {
+async function loadManagedBrowserSession(conversationId: string | null): Promise<ManagedBrowserSessionState> {
   try {
     return await ipcService.invokeDomain<ManagedBrowserSessionState>(
       IPC_DOMAINS.DESKTOP,
       'getManagedBrowserSession',
+      conversationId ? { conversationId } : undefined,
     );
   } catch {
     return EMPTY_MANAGED_BROWSER_SESSION;
@@ -354,7 +355,7 @@ export function getManagedSessionFromChangeEvent(
   return event?.session || null;
 }
 
-export function useWorkbenchBrowserSession(): BrowserWorkbenchState & {
+export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbenchState & {
   refresh: () => Promise<void>;
   probePermissions: () => Promise<void>;
   runRepairAction: (action: BrowserWorkbenchRepairAction) => Promise<void>;
@@ -362,6 +363,7 @@ export function useWorkbenchBrowserSession(): BrowserWorkbenchState & {
   const mode = useComposerStore((state) => state.browserSessionMode);
   const setShowDesktopPanel = useAppStore((state) => state.setShowDesktopPanel);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
+  const managedConversationId = includeParked ? currentSessionId : null;
   const noteManagedBrowserSession = useManagedBrowserOwnerStore((state) => state.noteManagedBrowserSession);
   const noteBrowserSurfaceSession = useManagedBrowserOwnerStore((state) => state.noteBrowserSurfaceSession);
   const managedOwnerSessionId = useManagedBrowserOwnerStore((state) => state.ownerSessionId);
@@ -387,7 +389,7 @@ export function useWorkbenchBrowserSession(): BrowserWorkbenchState & {
   // AXIsProcessTrusted 是同步阻塞 FFI，会记入 macOS 访问日志并可能卡死主线程。
   // 权限探测改为 probePermissions()，只在用户显式点击"授权"类按钮时才调。
   const refresh = useCallback(async () => {
-    setManagedSession(await loadManagedBrowserSession());
+    setManagedSession(await loadManagedBrowserSession(managedConversationId));
 
     if (!isNativeDesktopAvailable()) {
       setCapabilities(null);
@@ -416,7 +418,7 @@ export function useWorkbenchBrowserSession(): BrowserWorkbenchState & {
         : null,
     );
     setComputerSurface(computerSurfaceResult.status === 'fulfilled' ? computerSurfaceResult.value : null);
-  }, []);
+  }, [managedConversationId]);
 
   // Lazy 权限探测 —— 仅在修复动作（open_screen_capture_settings /
   // open_accessibility_settings）前调，或在用户显式请求时调。
@@ -432,12 +434,12 @@ export function useWorkbenchBrowserSession(): BrowserWorkbenchState & {
     }
   }, []);
 
-  // Mount：只 probe 托管浏览器状态（无 OS 权限调用）
+  // Mount / conversation change：只 probe 托管浏览器状态（无 OS 权限调用）
   useEffect(() => {
     void (async () => {
-      setManagedSession(await loadManagedBrowserSession());
+      setManagedSession(await loadManagedBrowserSession(managedConversationId));
     })();
-  }, []);
+  }, [managedConversationId]);
 
   // 用户显式进入 browser workbench 后做一次 refresh（仍不触达 OS 权限 API）
   useEffect(() => {
@@ -451,7 +453,7 @@ export function useWorkbenchBrowserSession(): BrowserWorkbenchState & {
       IPC_CHANNELS.MANAGED_BROWSER_SESSION_CHANGED,
       (event: ManagedBrowserSessionChangedEvent) => {
         const nextSession = getManagedSessionFromChangeEvent(event);
-        if (nextSession) {
+        if (nextSession && !includeParked) {
           setManagedSession(nextSession);
           return;
         }
@@ -462,7 +464,7 @@ export function useWorkbenchBrowserSession(): BrowserWorkbenchState & {
     return () => {
       unsubscribe?.();
     };
-  }, [refresh]);
+  }, [includeParked, refresh]);
 
   // 托管浏览器 IPC 状态观察 —— 只更新归属标注的退化猜测值，不触发 auto-open。
   useEffect(() => {

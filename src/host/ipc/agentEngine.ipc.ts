@@ -38,6 +38,12 @@ import {
   getInstructionsSyncState,
   setInstructionsSyncMode,
 } from '../externalImport/instructionsAutoSync';
+import {
+  confirmMcpSyncItem,
+  dismissMcpSyncItem,
+  getMcpSyncState,
+  setMcpSyncMode,
+} from '../externalImport/mcpAutoSync';
 import { getChatsSyncState, importRecentChatsSingleFlight, setChatsSyncMode } from '../externalImport/chatsAutoSync';
 import * as fsp from 'node:fs/promises';
 import { getDefaultWorkDirectory } from '../config/configPaths';
@@ -166,6 +172,39 @@ const agentEngineHandlers: RawDomainRouteHandlers<AgentEngineDomainRequest, void
       };
     }
     return { success: true, data: await confirmInstructionsSyncItem(instructionId) };
+  },
+  getMcpSync: async (_ctx, _requestPayload) => {
+    return { success: true, data: await getMcpSyncState() };
+  },
+  setMcpSync: async (_ctx, requestPayload) => {
+    const mode = (requestPayload as { mode?: unknown } | undefined)?.mode;
+    if (mode !== 'off' && mode !== 'on' && mode !== 'paused') {
+      return {
+        success: false,
+        error: { code: 'INVALID_PAYLOAD', message: 'setMcpSync requires mode off | on | paused.' },
+      };
+    }
+    return { success: true, data: await setMcpSyncMode(mode) };
+  },
+  confirmMcpSyncItem: async (_ctx, requestPayload) => {
+    const itemId = (requestPayload as { itemId?: unknown } | undefined)?.itemId;
+    if (typeof itemId !== 'string' || !itemId) {
+      return {
+        success: false,
+        error: { code: 'INVALID_PAYLOAD', message: 'confirmMcpSyncItem requires itemId.' },
+      };
+    }
+    return { success: true, data: await confirmMcpSyncItem(itemId) };
+  },
+  dismissMcpSyncItem: async (_ctx, requestPayload) => {
+    const itemId = (requestPayload as { itemId?: unknown } | undefined)?.itemId;
+    if (typeof itemId !== 'string' || !itemId) {
+      return {
+        success: false,
+        error: { code: 'INVALID_PAYLOAD', message: 'dismissMcpSyncItem requires itemId.' },
+      };
+    }
+    return { success: true, data: await dismissMcpSyncItem(itemId) };
   },
   listModels: async (_ctx, _requestPayload) => {
     const data = await getRemoteAgentEngineModelCatalogService().readCatalog();

@@ -5,13 +5,13 @@
 // and never lets JSON.parse exceptions escape.
 
 type ChatCompletionHttpBodyParseResult =
-  | { kind: 'payload'; payload: unknown }
-  | { kind: 'empty' }
+  | { kind: 'payload'; payload: unknown; finishReason?: string }
+  | { kind: 'empty'; finishReason?: string }
   | { kind: 'invalid'; error: string };
 
 type SseChatCompletionParseResult =
-  | { kind: 'content'; content: string }
-  | { kind: 'empty' }
+  | { kind: 'content'; content: string; finishReason?: string }
+  | { kind: 'empty'; finishReason?: string }
   | { kind: 'invalid'; error: string };
 
 type ChatCompletionHttpResponse = {
@@ -27,31 +27,34 @@ function isUnknownArray(value: unknown): value is unknown[] {
   return Array.isArray(value);
 }
 
-function parseChatCompletionContent(payload: unknown): string | null {
+function firstChatCompletionChoice(payload: unknown): Record<string, unknown> | undefined {
   if (!isUnknownRecord(payload) || !isUnknownArray(payload.choices)) {
+    return undefined;
+  }
+  const choice = payload.choices[0];
+  return isUnknownRecord(choice) ? choice : undefined;
+}
+
+export function readChatCompletionFinishReason(payload: unknown): string | undefined {
+  const reason = firstChatCompletionChoice(payload)?.finish_reason;
+  return typeof reason === 'string' ? reason : undefined;
+}
+
+function parseChatCompletionContent(payload: unknown): string | null {
+  const message = firstChatCompletionChoice(payload)?.message;
+  if (!isUnknownRecord(message)) {
     return null;
   }
-
-  const firstChoice = payload.choices[0];
-  if (!isUnknownRecord(firstChoice) || !isUnknownRecord(firstChoice.message)) {
-    return null;
-  }
-
-  const content = firstChoice.message.content;
+  const content = message.content;
   return typeof content === 'string' && content.length > 0 ? content : null;
 }
 
 function parseChatCompletionDeltaContent(payload: unknown): string | null {
-  if (!isUnknownRecord(payload) || !isUnknownArray(payload.choices)) {
+  const delta = firstChatCompletionChoice(payload)?.delta;
+  if (!isUnknownRecord(delta)) {
     return null;
   }
-
-  const firstChoice = payload.choices[0];
-  if (!isUnknownRecord(firstChoice) || !isUnknownRecord(firstChoice.delta)) {
-    return null;
-  }
-
-  const content = firstChoice.delta.content;
+  const content = delta.content;
   return typeof content === 'string' && content.length > 0 ? content : null;
 }
 
@@ -72,6 +75,7 @@ function parseSseChatCompletionPayload(rawBody: string): ChatCompletionHttpBodyP
   const events = rawBody.replace(/\r\n/g, '\n').split(/\n\n+/);
   const deltaParts: string[] = [];
   const completePayloads: unknown[] = [];
+  let finishReason: string | undefined;
   let jsonEventCount = 0;
   let malformedEventCount = 0;
 
@@ -93,6 +97,7 @@ function parseSseChatCompletionPayload(rawBody: string): ChatCompletionHttpBodyP
       continue;
     }
 
+    finishReason = readChatCompletionFinishReason(payload) ?? finishReason;
     const delta = parseChatCompletionDeltaContent(payload);
     if (delta) {
       deltaParts.push(delta);
@@ -103,17 +108,19 @@ function parseSseChatCompletionPayload(rawBody: string): ChatCompletionHttpBodyP
     }
   }
 
+  const completion = finishReason === undefined ? {} : { finishReason };
   if (deltaParts.length > 0) {
     return {
       kind: 'payload',
       payload: { choices: [{ message: { content: deltaParts.join('') } }] },
+      ...completion,
     };
   }
   const completePayload = completePayloads.at(-1);
   if (completePayload !== undefined) {
-    return { kind: 'payload', payload: completePayload };
+    return { kind: 'payload', payload: completePayload, ...completion };
   }
-  if (jsonEventCount > 0) return { kind: 'empty' };
+  if (jsonEventCount > 0) return { kind: 'empty', ...completion };
   return {
     kind: 'invalid',
     error: malformedEventCount > 0
@@ -126,7 +133,8 @@ export function parseSseChatCompletion(rawBody: string): SseChatCompletionParseR
   const parsed = parseSseChatCompletionPayload(rawBody);
   if (parsed.kind !== 'payload') return parsed;
   const content = parseChatCompletionContent(parsed.payload);
-  return content ? { kind: 'content', content } : { kind: 'empty' };
+  const completion = parsed.finishReason === undefined ? {} : { finishReason: parsed.finishReason };
+  return content ? { kind: 'content', content, ...completion } : { kind: 'empty', ...completion };
 }
 
 export async function parseChatCompletionHttpBody(

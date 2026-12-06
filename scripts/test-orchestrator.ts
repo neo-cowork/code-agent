@@ -3,11 +3,9 @@
  * 测试 TaskOrchestrator 的并行判断能力
  */
 
-import { getTaskOrchestrator, resetTaskOrchestrator } from '../src/host/planning/taskOrchestrator';
-
-// 需要设置环境变量
-import * as dotenv from 'dotenv';
-dotenv.config();
+import 'dotenv/config';
+import { getTaskOrchestrator } from '../src/host/planning/taskOrchestrator';
+import { initConfigService } from '../src/host/services/core/configService';
 
 const testCases = [
   {
@@ -37,19 +35,11 @@ const testCases = [
 
 async function runTests() {
   console.log('🚀 Testing TaskOrchestrator\n');
-  console.log('Provider: Groq (llama-3.3-70b-versatile)\n');
+  console.log('Using the configured quick model lane\n');
   console.log('='.repeat(60));
 
-  // 检查 API Key
-  if (!process.env.GROQ_API_KEY) {
-    console.error('❌ GROQ_API_KEY not set. Please set it in .env file.');
-    process.exit(1);
-  }
-
-  const orchestrator = getTaskOrchestrator({
-    provider: 'groq',
-    model: 'llama-3.3-70b-versatile',
-  });
+  await initConfigService().initialize();
+  const orchestrator = getTaskOrchestrator();
 
   let passed = 0;
   let failed = 0;
@@ -74,7 +64,7 @@ async function runTests() {
       console.log(`   Reason: ${judgment.reason}`);
       console.log(`   Time: ${elapsed}ms`);
 
-      const isCorrect = judgment.shouldParallel === tc.expectParallel;
+      const isCorrect = judgment.confidence > 0 && judgment.shouldParallel === tc.expectParallel;
       if (isCorrect) {
         console.log(`   ✅ PASS`);
         passed++;

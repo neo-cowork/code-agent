@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { ConfigService } from '../services/core/configService';
+import { createMailboxConnector } from './mailbox/mailboxConnector';
 import { getConnectorRegistry } from './registry';
 
 /**
@@ -11,6 +12,8 @@ import { getConnectorRegistry } from './registry';
  */
 export function replayNativeConnectors(configService: ConfigService): string[] {
   const enabled = configService.getSettings().connectors?.enabledNative ?? [];
-  getConnectorRegistry().configure(enabled);
+  const registry = getConnectorRegistry();
+  registry.configure(enabled);
+  registry.register(createMailboxConnector());
   return enabled;
 }

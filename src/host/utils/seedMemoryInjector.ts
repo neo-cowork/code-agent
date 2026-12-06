@@ -18,7 +18,7 @@ import {
 } from '../memory/knowledgeInboxDecision';
 import { packMemoryEntries, storedMemoryToEntry } from '../memory/memoryEntryRuntime';
 import { tokenizeQuery } from '../memory/memoryEntryScoring';
-import { memoryInjectionPauses } from '../memory/memoryUsageEviction';
+import { MANUAL_STANDING_PREFERENCE_KINDS, memoryInjectionPauses } from '../memory/memoryUsageEviction';
 import type { MemoryPackResult } from '../../shared/contract/memory';
 import { estimateTokens } from '../context/tokenEstimator';
 import { withMemoryBackgroundGuidance } from '../memory/memoryContextGuidance';
@@ -84,7 +84,7 @@ const CATEGORY_LABELS: Record<string, string> = {
  * Returns null if no memories exist or on any error.
  * Designed to be lightweight and non-blocking for the agent loop.
  */
-export function buildSeedMemoryBlock(projectPath?: string): string | null {
+export function buildSeedMemoryBlock(projectPath?: string, excludeEntryIds: readonly string[] = []): string | null {
   try {
     const db = getDatabase();
     if (!db?.isReady) return null;
@@ -117,11 +117,14 @@ export function buildSeedMemoryBlock(projectPath?: string): string | null {
     // 用量淘汰与 packed 注入同口径（N-MEM-EVICT-NEVER-READ-FU1）：stale_used / never_used
     // 的记忆不再经 fallback 回流——否则 packed 路全排除返回 null 时，fallback 会把暂停的
     // 记忆原样注入，暂停形同虚设。memoryInjectionPauses 自身 fail-open（扫描出错返回空
-    // 集合并 warn），故这里不重复包 try/catch。
+    // 集合并 warn），故这里不重复包 try/catch。调用方的 excludeEntryIds 与 packed 路同口径排除
+    // （常驻偏好块已注入的条目不再经回落以「只作背景」的口径重复出现在 <user-memory>）。
     const pausedEntryIds = memoryInjectionPauses(db);
-    const memories = candidates.filter(
-      (memory) => !pausedEntryIds.has(storedMemoryToEntry(memory).id),
-    );
+    const excluded = new Set(excludeEntryIds);
+    const memories = candidates.filter((memory) => {
+      const entryId = storedMemoryToEntry(memory).id;
+      return !pausedEntryIds.has(entryId) && !excluded.has(entryId);
+    });
 
     if (!memories || memories.length === 0) {
       logger.debug('[SeedMemory] No memories found, skipping injection');
@@ -223,6 +226,44 @@ export async function buildPackedSeedMemory(options: {
     };
   } catch (error) {
     logger.warn('[SeedMemory] Failed to build packed seed memory block, falling back', { error: String(error) });
+    return null;
+  }
+}
+
+/**
+ * 设置页手写的常驻偏好（source.kind='manual' 且 kind user/feedback）：不按 query 过滤，
+ * 每个新会话都注入（N-FIX-FIX-MEMORY-SETTINGS-NO-MANUAL-ADD-ENTRY-FU1）。自动学习的
+ * user/feedback 记忆仍走 buildPackedSeedMemory 的 requireQueryMatch（#3692 不变）；
+ * 手写的 project/reference 保持 query 命中才注入。排除/预算与 packed 注入同口径；暂停只剩
+ * 用户标记「不对/过时了」——全文注入不会触发 MemoryRead，用量淘汰对它们不适用（见 memoryUsageEviction）。
+ */
+export async function buildPackedManualPreferences(options: {
+  projectPath?: string;
+  sessionId?: string;
+  excludeEntryIds?: string[];
+}): Promise<{ block: string; packed: MemoryPackResult } | null> {
+  try {
+    const db = getDatabase();
+    const memoryDb = db?.isReady ? db : undefined;
+    const pausedEntryIds = memoryInjectionPauses(memoryDb).keys();
+    const packed = await packMemoryEntries({
+      projectPath: options.projectPath,
+      sessionId: options.sessionId,
+      excludeEntryIds: [...new Set([...(options.excludeEntryIds || []), ...pausedEntryIds])],
+      kinds: [...MANUAL_STANDING_PREFERENCE_KINDS],
+      sourceKinds: ['manual'],
+      statuses: ['active'],
+      maxItems: MAX_SEED_MEMORIES,
+      perItemCharLimit: MAX_ENTRY_CHARS,
+      totalCharBudget: MAX_SEED_CHARS,
+      backgroundGuidance: false,
+    }, memoryDb);
+    if (packed.items.length === 0 || !packed.block.trim()) return null;
+    const block = `## User-Stated Preferences\n${packed.block}`;
+    logger.info(`[SeedMemory] Injecting ${packed.items.length} user-stated preferences (~${estimateTokens(block)} tokens)`);
+    return { block, packed };
+  } catch (error) {
+    logger.warn('[SeedMemory] Failed to build manual preference block, skipping', { error: String(error) });
     return null;
   }
 }

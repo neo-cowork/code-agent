@@ -8,17 +8,19 @@
 // ============================================================================
 
 import React from 'react';
-import { Bot, CalendarDays, Globe, Settings2, Shield, Terminal } from 'lucide-react';
+import { Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, Settings2, Shield, Terminal } from 'lucide-react';
+import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../../hooks/useI18n';
 import type { Language } from '../../i18n';
 import type { PermissionRequest } from './types';
-import { formatFilePath, getPermissionConfig, getPermissionTitle } from './utils';
-import { permissionConsequence, permissionSummary } from './permissionPresentation';
+import { formatFilePath, getPermissionConfig, getPermissionTitle, type ApprovalPathContext } from './utils';
+import { actionObjectQuestion, permissionConsequence, permissionSummary } from './permissionPresentation';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import { isSandboxEscalation } from './sandboxEscalationPresentation';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
+import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
 
 type ApprovalKind =
   | 'shell'
@@ -32,9 +34,11 @@ type ApprovalKind =
   | 'web_action'
   | 'web_upload'
   | 'web_clipboard'
+  | 'memory_draft'
   | 'role_setting'
   | 'subtask'
   | 'calendar_read'
+  | 'excel_workbook'
   | 'read_generic'
   | 'generic';
 
@@ -89,10 +93,12 @@ function readObjectLabel(request: PermissionRequest, t: Translations): string | 
 
 function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   const tool = request.tool.trim();
+  if (tool === 'ProposeProjectMemory') return 'memory_draft';
   const lower = tool.toLowerCase();
   if (lower === 'set_role_proactivity') return 'role_setting';
   if (lower === 'spawn_agent' || lower === 'agentspawn') return 'subtask';
   if (lower === 'calendar' && CALENDAR_READ_ACTIONS.has(String(request.details.action ?? ''))) return 'calendar_read';
+  if (isExcelWorkbookApproval(request)) return 'excel_workbook';
   if (/^browser(?:$|[_.])/u.test(lower)) {
     const action = String(request.details.action ?? '');
     if (action === 'write_clipboard') return 'web_clipboard';
@@ -121,14 +127,18 @@ function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   }
 }
 
-function folderConsequence(request: PermissionRequest, p: Translations['decisionCard']['permission']): string {
+function folderConsequence(
+  request: PermissionRequest,
+  p: Translations['decisionCard']['permission'],
+  pathContext?: ApprovalPathContext,
+): string {
   const access = request.details.requestedAccess ?? request.details.access;
   const copy = access === 'read_write'
     ? p.consequenceFolderReadWrite
     : access === 'read_only'
       ? p.consequenceFolderReadOnly
       : p.consequenceFolderUnknown;
-  const target = formatFilePath(redactCredentialText(request.details.path ?? ''));
+  const target = formatFilePath(redactCredentialText(request.details.path ?? ''), pathContext);
   return copy.replace('{target}', target);
 }
 
@@ -189,12 +199,16 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
     case 'web_upload':
     case 'web_clipboard':
       return React.createElement(Globe, { size: 20 });
+    case 'memory_draft':
+      return React.createElement(FilePenLine, { size: 20 });
     case 'role_setting':
       return React.createElement(Settings2, { size: 20 });
     case 'subtask':
       return React.createElement(Bot, { size: 20 });
     case 'calendar_read':
       return React.createElement(CalendarDays, { size: 20 });
+    case 'excel_workbook':
+      return React.createElement(FileSpreadsheet, { size: 20 });
     case 'read_generic':
     case 'generic':
       return React.createElement(Shield, { size: 20 });
@@ -207,8 +221,9 @@ export function describeApproval(
   request: PermissionRequest,
   t: Translations,
   language: Language = 'zh',
+  pathContext?: ApprovalPathContext,
 ): ApprovalDescription {
-  const described = describeKind(request, t, language);
+  const described = describeKind(request, t, language, pathContext);
   const grant = request.details.browserSessionGrant;
   // 站点已解析的授权卡（按站点问句）保持专属文案；站点未解析的网页导航只说「访问这个网址」，
   // 不再借专属卡的「无法确认当前网站」。
@@ -222,6 +237,7 @@ function describeKind(
   request: PermissionRequest,
   t: Translations,
   language: Language,
+  pathContext?: ApprovalPathContext,
 ): Omit<ApprovalDescription, 'dedicatedBrowserCard'> {
   const kind = classify(request, t);
   const p = t.decisionCard.permission;
@@ -253,7 +269,7 @@ function describeKind(
         question: connector
           ? (connector.access === 'read' ? p.connectorRead : p.connectorWrite).replace('{connector}', connectorName)
           : permissionSummary(request, t, language),
-        consequence: permissionConsequence(request, t, language),
+        consequence: permissionConsequence(request, t, language, pathContext),
         icon,
       };
     }
@@ -262,14 +278,14 @@ function describeKind(
         kind,
         title: p.titleFolderAccess,
         question: p.questionFolderAccess,
-        consequence: reasonLine(folderConsequence(request, p)),
+        consequence: reasonLine(folderConsequence(request, p, pathContext)),
         icon,
       };
     case 'web_open':
       return {
         kind,
         title: p.titleWebOpen,
-        question: url ? p.questionNetwork.replace('{target}', url) : p.genericApprovalQuestion,
+        question: url ? p.questionNetwork.replace('{target}', url) : (actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion),
         consequence: url ? p.consequenceWebOpen.replace('{target}', url) : genericConsequence,
         icon,
       };
@@ -281,6 +297,16 @@ function describeKind(
     }
     case 'web_clipboard':
       return { kind, title: p.titleWebClipboard, question: p.questionWebClipboard, consequence: p.consequenceWebClipboard, icon };
+    case 'memory_draft': {
+      const copy = getProposeProjectMemoryPreviewMessages(language);
+      return {
+        kind,
+        title: copy.cardTitle,
+        question: request.details.preview?.summary || copy.summaryNoTopic,
+        consequence: copy.cardNote,
+        icon,
+      };
+    }
     case 'role_setting':
       return {
         kind,
@@ -294,6 +320,8 @@ function describeKind(
       return { kind, title: p.titleSubtask, question: p.questionSubtask, consequence: genericConsequence, icon };
     case 'calendar_read':
       return { kind, title: p.titleCalendarRead, question: p.questionCalendarRead, consequence: calendarReadScope(request, p, language), icon };
+    case 'excel_workbook':
+      return { kind, ...describeExcelWorkbookApproval(request, t), icon };
     case 'read_generic': {
       const label = readObjectLabel(request, t) ?? '';
       return {
@@ -308,7 +336,7 @@ function describeKind(
       return {
         kind,
         title: p.genericApprovalTitle,
-        question: p.genericApprovalQuestion,
+        question: actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion,
         consequence: hasListableDetails(request) ? quiet(genericConsequence) : undefined,
         icon,
       };

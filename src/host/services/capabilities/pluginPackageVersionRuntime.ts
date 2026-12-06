@@ -77,7 +77,7 @@ export class PluginPackageVersionRuntime {
     }
 
     const approval = state?.approveFutureVersions ? 'approved' : 'pending';
-    const watcherWasActive = this.dependencies.registry.pauseWatching();
+    this.dependencies.registry.pauseWatching();
     try {
       const stored = await storeImmutablePluginPackage(pluginRoot, input.sourceRoot, {
         manifest: input.manifest,
@@ -97,7 +97,7 @@ export class PluginPackageVersionRuntime {
         approvalRequired: approval !== 'approved',
       };
     } finally {
-      if (watcherWasActive) this.dependencies.registry.resumeWatching();
+      this.dependencies.registry.resumeWatching();
     }
   }
 
@@ -150,7 +150,7 @@ export class PluginPackageVersionRuntime {
 
     const previous = this.dependencies.registry.getPlugin(pluginId);
     const isInternalFeature = manifest.surfaces?.[0] === 'internal-feature';
-    const watcherWasActive = this.dependencies.registry.pauseWatching();
+    this.dependencies.registry.pauseWatching();
     let registryInstalled = false;
     try {
       if (previous?.manifest.surfaces?.[0] === 'internal-feature') {
@@ -212,7 +212,7 @@ export class PluginPackageVersionRuntime {
       this.dependencies.lifecycle(pluginId, 'failed', detail);
       throw error;
     } finally {
-      if (watcherWasActive) this.dependencies.registry.resumeWatching();
+      this.dependencies.registry.resumeWatching();
     }
   }
 

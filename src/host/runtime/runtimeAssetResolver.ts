@@ -137,6 +137,32 @@ function parseActiveRuntimeRoots(
   }
 }
 
+/**
+ * 已安装的按需组件里某个文件应在的位置（同步读 active.json，给只能同步查找的调用方用，
+ * 如 whisper 程序查找）。没装返回 null（与安装器 readActiveRuntimeAssets 同口径），不检查文件
+ * 是否存在；active.json 读不出或记录的根目录逃出运行时目录则抛错，由调用方降级并留痕。
+ */
+export function resolveManagedRuntimeAssetPath(
+  assetId: string,
+  relativePath: string,
+  options: RuntimeAssetResolverOptions = {},
+): string | null {
+  const resolvedOptions = getRuntimeOptions(options);
+  const manifestPath = activeManifestPath(resolvedOptions);
+  if (!resolvedOptions.existsSync(manifestPath)) return null;
+
+  const parsed = JSON.parse(resolvedOptions.readFileSync(manifestPath, 'utf8')) as {
+    kind?: string;
+    assets?: Record<string, { root?: string }>;
+  };
+  if (parsed.kind !== RUNTIME_ASSETS_ACTIVE_KIND) return null;
+  const root = parsed.assets?.[assetId]?.root;
+  if (!root) return null;
+
+  const assetRoot = ensureInside(path.dirname(manifestPath), root, 'active runtime asset root');
+  return ensureInside(assetRoot, path.join(assetRoot, relativePath), 'runtime asset file');
+}
+
 function candidateManagedRuntimeAssetRoots(
   options: Required<RuntimeAssetResolverOptions>,
   moduleName: string,

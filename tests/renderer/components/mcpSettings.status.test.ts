@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
 import { getWorkbenchCapabilityQuickActions } from '../../../src/renderer/utils/workbenchQuickActions';
@@ -205,6 +205,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 });
 
 vi.mock('../../../src/renderer/hooks/useMcpStatus', () => ({
+  requestMcpStatusReload: vi.fn(),
   useMcpStatus: () => ({
     status: mcpStatus,
     serverStates,
@@ -276,7 +277,12 @@ vi.mock('../../../src/renderer/utils/platform', () => ({
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: {
-    invokeDomain: vi.fn().mockResolvedValue({ codex: {} }),
+    invokeDomain: async (...args: unknown[]) => {
+      if (args[0] !== IPC_DOMAINS.MCP) return { codex: {} };
+      const response = await mockDomainInvoke(...args);
+      if (!response.success) throw new Error(response.error?.message);
+      return response.data;
+    },
   },
 }));
 
@@ -295,6 +301,7 @@ vi.mock('../../../src/renderer/components/features/settings/sections', () => ({
     props.presentation === 'grid' ? 'NativeConnectorCards' : 'NativeConnectorsDiagnostics',
   ),
   SaaSConnectorsSection: () => React.createElement('div', { 'data-testid': 'mock-saas-card' }, 'SaaSConnectorCard'),
+  MailboxConnectorCard: () => React.createElement('div', { 'data-testid': 'mailbox-connector-card' }, 'MailboxCard'),
 }));
 
 vi.mock('../../../src/renderer/components/features/settings/McpServerEditor', () => ({
@@ -482,6 +489,33 @@ describe('MCPSettings status', () => {
     expect(screen.getByText('已连接 1 / 共 2 个')).toBeTruthy();
   });
 
+  it('diagnostics row matches the card: disabled-but-connected shows grey dot, grey badge and no counts', () => {
+    mcpServers = [
+      connectedGithubServer,
+      { ...makeConnectedServer('memory-kv', 'in-process'), enabled: false },
+    ];
+
+    render(React.createElement(MCPSettings));
+
+    // enabled + connected：诊断行绿点、绿色徽章、已加载计数
+    const githubDot = screen.getByTestId('mcp-diagnostic-status-dot-github');
+    const githubCells = githubDot.closest('tr')!.querySelectorAll('td');
+    expect(githubDot.className).toContain('bg-mark-success');
+    expect(githubCells[1].querySelector('span')!.className).toContain('text-badge-success');
+    expect(githubCells[3].textContent).toContain(`12${mcpText.management.countToolSuffix}`);
+    expect(githubCells[3].textContent).toContain(`3${mcpText.management.countResourceSuffix}`);
+
+    // disabled + connected：同一判据下灰点、灰色徽章、计数位为破折号，与卡片徽章（已禁用）同判
+    const disabledDot = screen.getByTestId('mcp-diagnostic-status-dot-memory-kv');
+    const disabledCells = disabledDot.closest('tr')!.querySelectorAll('td');
+    expect(disabledDot.className).not.toContain('bg-mark-success');
+    expect(disabledDot.className).toContain('bg-zinc-600');
+    expect(disabledCells[1].querySelector('span')!.className).not.toContain('text-badge-success');
+    expect(disabledCells[3].textContent).toBe('—');
+    expect(within(screen.getByTestId('mcp-connector-card-memory-kv'))
+      .getByText(mcpText.grid.cardStatus.disabled, { exact: true })).toBeTruthy();
+  });
+
   it('a card switched to installing (connecting) is neither counted nor shown connected', async () => {
     mockDomainInvoke.mockImplementation(() => new Promise(() => {}));
     mcpServers = [
@@ -499,6 +533,49 @@ describe('MCPSettings status', () => {
     expect(screen.queryByTestId('mcp-card-action-memory-kv')).toBeNull();
     expect(getConnectedCards()).toHaveLength(1);
     expect(screen.getByText('已连接 1 / 共 2 个')).toBeTruthy();
+  });
+
+  it('waits for browser sign-in, offers a retry when it ends, and shows tools when connected', async () => {
+    mcpServers = [{
+      ...oauthNotionServer,
+      enabled: false,
+      status: 'disconnected',
+      lifecycle: { ...oauthNotionServer.lifecycle, connectionState: 'disconnected' },
+    }];
+    let finish!: (response: unknown) => void;
+    mockDomainInvoke.mockImplementation(async (_domain, action) => {
+      if (action === 'setServerEnabled') return new Promise((resolve) => { finish = resolve; });
+      return { success: true };
+    });
+    const { rerender } = render(React.createElement(MCPSettings));
+    const card = within(screen.getByTestId('mcp-connector-card-notion'));
+    const enableSwitch = card.getByRole('switch');
+    act(() => {
+      enableSwitch.click();
+      enableSwitch.click();
+    });
+    expect(mockDomainInvoke.mock.calls.filter(([, action]) => action === 'setServerEnabled')).toHaveLength(1);
+    expect(card.getByText(mcpText.management.enableSignInWaiting)).toBeTruthy();
+    fireEvent.click(card.getByRole('button', { name: mcpText.management.cancelInstall }));
+    expect(mockDomainInvoke).toHaveBeenCalledWith(
+      IPC_DOMAINS.MCP, 'cancelServerInstall', { serverName: 'notion' },
+    );
+
+    finish({ success: true, data: { status: 'authorization_not_completed' } });
+    expect(await card.findByText(mcpText.management.enableSignInIncomplete)).toBeTruthy();
+    expect(card.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+    expect(card.queryByText(/Unauthorized|oauth-authorization-required/)).toBeNull();
+    mockDomainInvoke.mockResolvedValueOnce({ success: true, data: { status: 'connected' } });
+    fireEvent.click(card.getByRole('button', { name: mcpText.management.enableSignInRetry }));
+    expect(mockDomainInvoke).toHaveBeenLastCalledWith(
+      IPC_DOMAINS.MCP, 'setServerEnabled', { serverName: 'notion', enabled: true },
+    );
+
+    mcpServers = [{ ...oauthNotionServer, toolCount: 1 }];
+    rerender(React.createElement(MCPSettings));
+    await waitFor(() => expect(card.getByText(mcpText.management.enabledToolCountOne)).toBeTruthy());
+    expect(card.getByText(mcpText.grid.cardStatus.connected, { exact: true })).toBeTruthy();
+    expect(card.queryByText(mcpText.management.enableSignInIncomplete)).toBeNull();
   });
 
   it('counts connected cards when host status is null', () => {

@@ -1,0 +1,315 @@
+// ============================================================================
+// The mail tool refreshes Mac Mail before list_messages (N-FIX-CRON-MORNING-TRIAGE-MAIL-STALE-CACHE-NOTICE).
+// Real mail tool module (executeMail) + real Mail connector + real runAppleScript; only the osascript
+// process is stubbed, so the timeout each script gets is the one production passes to execFile.
+// ============================================================================
+import { promisify } from 'node:util';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CanUseToolFn, ToolContext } from '../../../../../src/host/protocol/tools';
+
+const { runProcess, log } = vi.hoisted(() => ({
+  runProcess: vi.fn(),
+  log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock('child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('child_process')>();
+  return {
+    ...original,
+    execFile: Object.assign(original.execFile.bind(null), {
+      [Symbol.for('nodejs.util.promisify.custom')]: (
+        file: string,
+        args: string[],
+        options: unknown,
+      ) => file === 'osascript'
+        ? runProcess(file, args, options)
+        : promisify(original.execFile)(file, args, options as import('child_process').ExecFileOptions),
+    }),
+  };
+});
+vi.mock('../../../../../src/host/services/infra/logger', () => ({
+  createLogger: vi.fn(() => log),
+  logger: log,
+  default: log,
+}));
+
+import type { Connector } from '../../../../../src/host/connectors';
+import { getConnectorRegistry } from '../../../../../src/host/connectors';
+import { mailConnector } from '../../../../../src/host/connectors/native/mail';
+import { createDefaultMailReader } from '../../../../../src/host/cron/cronMailPoller';
+import { mailModule } from '../../../../../src/host/tools/modules/connectors/mail';
+import { MAIL_APP_SYNC, MAILBOX_CONNECTOR_ID } from '../../../../../src/shared/constants';
+
+const LIST_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false';
+const READ_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false|请今天11:00前到场签合同。|0|';
+const STALE_163 = 'Mail could not refresh the account "163" from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here.';
+const allowAll: CanUseToolFn = async () => ({ allow: true });
+
+let syncReplies: Array<string | Error> = [];
+let clock = Date.UTC(2026, 11, 5, 0, 30);
+
+function scriptOf(args: string[]): string[] {
+  return args.filter((_, index) => index % 2 === 1);
+}
+
+function scripts(): Array<{ script: string[]; options: { timeout?: number } }> {
+  return runProcess.mock.calls.map(([, args, options]) => ({ script: scriptOf(args as string[]), options: options as { timeout?: number } }));
+}
+
+const isSync = (script: string[]) => script.includes('synchronize with acc');
+const isList = (script: string[]) => script.includes('set msgRefs to messages of targetMailbox');
+const syncCalls = () => scripts().filter(({ script }) => isSync(script));
+const listCalls = () => scripts().filter(({ script }) => isList(script));
+const syncLogs = (level: 'info' | 'warn') => log[level].mock.calls.filter(([message]) => message === 'Mail sync before read');
+
+function makeCtx(): ToolContext {
+  return {
+    sessionId: 'mail-sync-before-read',
+    workingDir: process.cwd(),
+    abortSignal: new AbortController().signal,
+    logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    emit: () => void 0,
+  } as unknown as ToolContext;
+}
+
+async function startMail(args: Record<string, unknown>) {
+  const handler = await mailModule.createHandler();
+  return handler.execute(args, makeCtx(), allowAll);
+}
+
+/** Runs the tool and lets the post-sync wait elapse. */
+async function runMail(args: Record<string, unknown>) {
+  const pending = startMail(args);
+  await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+  return pending;
+}
+
+beforeAll(() => {
+  expect(getConnectorRegistry().get(MAILBOX_CONNECTOR_ID)).toBeUndefined();
+  getConnectorRegistry().register(mailConnector);
+});
+
+afterAll(() => {
+  getConnectorRegistry().unregister(mailConnector.id);
+});
+
+beforeEach(() => {
+  // Each test starts well past the previous one's reuse window.
+  clock += 10 * MAIL_APP_SYNC.MIN_INTERVAL_MS;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  vi.setSystemTime(clock);
+  syncReplies = [];
+  log.info.mockClear();
+  log.warn.mockClear();
+  runProcess.mockReset();
+  runProcess.mockImplementation(async (_file: string, args: string[]) => {
+    const script = scriptOf(args);
+    if (isSync(script)) {
+      const reply = syncReplies.shift() ?? '163|ok';
+      if (reply instanceof Error) throw reply;
+      return { stdout: reply, stderr: '' };
+    }
+    if (isList(script)) return { stdout: LIST_OUTPUT, stderr: '' };
+    if (script.some((line) => line.includes('whose id is 642'))) return { stdout: READ_OUTPUT, stderr: '' };
+    if (script.includes('repeat with box in every mailbox of acc')) return { stdout: '163|INBOX', stderr: '' };
+    if (script.includes('set end of outputLines to my sanitizeText(name of acc)')) return { stdout: '163', stderr: '' };
+    throw new Error(`unexpected osascript: ${script.join(' / ')}`);
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('mail list_messages on Mac Mail: refresh first', () => {
+  it('syncs the named account, waits SETTLE_MS, then lists; the output is unchanged when the sync is confirmed', async () => {
+    const pending = startMail({ action: 'list_messages', account: '163', mailbox: 'INBOX', limit: 25 });
+    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS - 1);
+    expect(syncCalls()).toHaveLength(1);
+    expect(listCalls()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await pending;
+
+    const [sync] = syncCalls();
+    expect(sync.script).toEqual(expect.arrayContaining([
+      'tell application "Mail"',
+      'if not (exists account "163") then return "|not_found"',
+      'set targetAccounts to {account "163"}',
+      'if enabled of acc then',
+      'if account type of acc is imap or account type of acc is iCloud then',
+      'synchronize with acc',
+      'check for new mail for acc',
+    ]));
+    // synchronize exists only for IMAP / iCloud accounts; POP and Exchange accounts only get "check for new mail".
+    expect(sync.script.indexOf('synchronize with acc')).toBe(sync.script.indexOf('if account type of acc is imap or account type of acc is iCloud then') + 1);
+    expect(sync.script[sync.script.indexOf('synchronize with acc') + 1]).toBe('end if');
+    expect(sync.options.timeout).toBe(MAIL_APP_SYNC.COMMAND_TIMEOUT_MS);
+    expect(scripts().map(({ script }) => (isSync(script) ? 'sync' : isList(script) ? 'list' : 'other'))).toEqual(['sync', 'list']);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.output.startsWith('邮件列表 (1)：\n- #642 今天11:00前必须本人到场签合同')).toBe(true);
+    expect(result.output).not.toContain('could not refresh');
+    expect(result.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
+    expect(syncLogs('info')).toEqual([['Mail sync before read', expect.objectContaining({
+      account: '163', ok: true, accounts: ['163'], failures: [], reused: false, settleMs: MAIL_APP_SYNC.SETTLE_MS,
+    })]]);
+    expect(syncLogs('warn')).toEqual([]);
+  });
+
+  it.each([
+    ['disabled', '163|disabled'],
+    ['not_found', '|not_found'],
+    ['script_error', '163|error|-10000|AppleEvent handler failed.'],
+    ['timeout', Object.assign(new Error('Command failed: osascript -e tell application "Mail"'), { killed: true, signal: 'SIGTERM' })],
+    ['script_error', Object.assign(new Error('Command failed: osascript'), { stderr: 'execution error: Not authorized to send Apple events to Mail. (-1743)' })],
+  ] as const)('a failed sync (%s) still lists, without waiting, and the first line says the list may be out of date', async (reason, reply) => {
+    syncReplies = [reply];
+    const pending = startMail({ action: 'list_messages', account: '163', mailbox: 'INBOX', limit: 25 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listCalls()).toHaveLength(1);
+    const result = await pending;
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const [first, ...rest] = result.output.split('\n');
+    expect(first).toBe(STALE_163);
+    expect(rest.join('\n')).toMatch(/^邮件列表 \(1\)：\n- #642 今天11:00前必须本人到场签合同\n {2}163 \/ INBOX \| client@example\.com \| .+ \| 未读$/);
+    expect(result.meta?.mailSync).toEqual({ ok: false, accounts: [], failures: [{ account: '163', reason }], reused: false });
+    expect(syncLogs('info')).toEqual([]);
+    expect(syncLogs('warn')).toEqual([['Mail sync before read', expect.objectContaining({
+      account: '163', ok: false, failures: [{ account: '163', reason }], settleMs: 0,
+    })]]);
+  });
+
+  it('reuses a confirmed sync of the same account inside MIN_INTERVAL_MS, and syncs again after it', async () => {
+    await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    vi.setSystemTime(clock + MAIL_APP_SYNC.MIN_INTERVAL_MS - 1);
+    const reused = await startMail({ action: 'list_messages', account: '163', mailbox: '垃圾邮件' });
+    expect(syncCalls()).toHaveLength(1);
+    expect(listCalls()).toHaveLength(2);
+    expect(reused.ok && reused.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: true });
+    expect(reused.ok && reused.output).not.toContain('could not refresh');
+    expect(syncLogs('info').at(-1)).toEqual(['Mail sync before read', expect.objectContaining({ reused: true, settleMs: 0 })]);
+
+    vi.setSystemTime(clock + MAIL_APP_SYNC.MIN_INTERVAL_MS + MAIL_APP_SYNC.SETTLE_MS);
+    const again = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(syncCalls()).toHaveLength(2);
+    expect(again.ok && again.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
+  });
+
+  it('never reuses a failed sync: the next read (for example after "Sync again") syncs again', async () => {
+    syncReplies = ['163|disabled', '163|ok'];
+    const failed = await startMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    const retried = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(syncCalls()).toHaveLength(2);
+    expect(failed.ok && failed.meta?.mailSync).toMatchObject({ ok: false, reused: false });
+    expect(retried.ok && retried.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
+  });
+
+  it('lists started together share one sync', async () => {
+    const inbox = startMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    const junk = startMail({ action: 'list_messages', account: '163', mailbox: '垃圾邮件' });
+    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+    const results = await Promise.all([inbox, junk]);
+    expect(syncCalls()).toHaveLength(1);
+    expect(listCalls()).toHaveLength(2);
+    expect(results.map((result) => result.ok && result.meta?.mailSync)).toEqual([
+      { ok: true, accounts: ['163'], failures: [], reused: false },
+      { ok: true, accounts: ['163'], failures: [], reused: true },
+    ]);
+  });
+
+  it('without an account, syncs every enabled account and skips turned-off ones', async () => {
+    syncReplies = ['163|ok\nArchive|disabled'];
+    const result = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
+    const [sync] = syncCalls();
+    expect(sync.script).toContain('set targetAccounts to every account');
+    expect(sync.script.some((line) => line.includes('exists account'))).toBe(false);
+    expect(result.ok && result.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
+
+    vi.setSystemTime(clock + 10 * MAIL_APP_SYNC.MIN_INTERVAL_MS);
+    syncReplies = ['163|disabled\nArchive|disabled'];
+    const none = await startMail({ action: 'list_messages', mailbox: 'INBOX' });
+    expect(none.ok && none.meta?.mailSync).toEqual({
+      ok: false,
+      accounts: [],
+      failures: [{ account: '163', reason: 'disabled' }, { account: 'Archive', reason: 'disabled' }],
+      reused: false,
+    });
+    expect(none.ok && none.output.split('\n')[0]).toBe(
+      'Mail could not refresh the mail accounts from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here.',
+    );
+  });
+
+  it('list_mailboxes and read_message read without syncing', async () => {
+    const boxes = await startMail({ action: 'list_mailboxes', account: '163' });
+    const message = await startMail({ action: 'read_message', account: '163', mailbox: 'INBOX', message_id: 642 });
+    expect(boxes.ok && message.ok).toBe(true);
+    expect(syncCalls()).toHaveLength(0);
+    expect(syncLogs('info')).toEqual([]);
+  });
+
+  it('the directly connected mailbox never asks Mac Mail to sync', async () => {
+    const mailbox: Connector = {
+      id: MAILBOX_CONNECTOR_ID,
+      label: 'Mailbox',
+      capabilities: ['get_status', 'list_messages'],
+      getCachedStatus: () => ({ connected: true, capabilities: [] }) as never,
+      getStatus: async () => ({ connected: true, capabilities: [] }) as never,
+      execute: async (action: string) => (action === 'get_status'
+        ? { data: { configured: true, connected: true, address: 'owner@example.com' } }
+        : { data: { uidValidity: 7, total: 0, scanned: 0, messages: [] } }),
+    };
+    getConnectorRegistry().register(mailbox);
+    try {
+      const result = await startMail({ action: 'list_messages', account: 'owner@example.com', mailbox: 'INBOX' });
+      expect(result.ok).toBe(true);
+      expect(runProcess).not.toHaveBeenCalled();
+    } finally {
+      getConnectorRegistry().unregister(MAILBOX_CONNECTOR_ID);
+    }
+  });
+});
+
+describe('only an approved mail tool call refreshes Mail', () => {
+  it('a mail tool call that is not approved sends nothing to Mail: no refresh, no list', async () => {
+    const handler = await mailModule.createHandler();
+    const pending = handler.execute(
+      { action: 'list_messages', account: '163', mailbox: 'INBOX' },
+      makeCtx(),
+      async () => ({ allow: false, reason: 'not approved' }),
+    );
+    // Lets a refresh that should not have started finish its wait, so the assertions below say what ran.
+    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+    const refused = await pending;
+    expect(refused).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(runProcess).not.toHaveBeenCalled();
+    expect(syncLogs('info')).toEqual([]);
+    expect(syncLogs('warn')).toEqual([]);
+  });
+
+  it('the model cannot ask for the refresh by name', async () => {
+    expect(mailConnector.capabilities).not.toContain('sync_before_read');
+    const result = await runMail({ action: 'sync_before_read', account: '163' });
+    expect(result).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
+    expect(runProcess).not.toHaveBeenCalled();
+    expect(syncLogs('info')).toEqual([]);
+  });
+});
+
+describe('other readers of the Mail connector', () => {
+  it('the mail trigger poller lists through the connector and never syncs', async () => {
+    // The poller checks Mail access first, and that check only runs on macOS (CI runs on Linux).
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      const messages = await createDefaultMailReader().listMessages('163', 'INBOX', 10);
+      expect(messages).toEqual([expect.objectContaining({ id: 642, subject: '今天11:00前必须本人到场签合同' })]);
+      expect(listCalls()).toHaveLength(1);
+      expect(syncCalls()).toHaveLength(0);
+      expect(syncLogs('info')).toEqual([]);
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+    }
+  });
+});

@@ -390,7 +390,11 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
   ])('acceptEdits：%s 照走用户确认，不搭写档免确认便车', async (toolName) => {
     getPermissionModeManager().setMode('acceptEdits');
     setMockTool({ name: toolName, requiresPermission: true, permissionLevel: 'write' });
-    const params = toolName === 'calendar_create_event' ? { attendees: ['a@example.com'] } : {};
+    const params = toolName === 'calendar_create_event'
+      ? { attendees: ['a@example.com'] }
+      : toolName === 'calendar_update_event'
+        ? { calendar: 'Work', event_uid: 'event-1', title: 'Team sync' }
+        : {};
     const result = await executor.execute(toolName, params, {});
     expect(result.success).toBe(true);
     expect(permissionCalls.length).toBe(1);

@@ -17,6 +17,7 @@ import type { ChannelAccount } from '../../../src/shared/contract/channel';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { CreateCronJobInput } from '../../../src/renderer/services/cronClient';
 import { cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
+import { zh } from '../../../src/renderer/i18n/zh';
 
 const mocks = vi.hoisted(() => ({
   generateFromPrompt: vi.fn(),
@@ -331,7 +332,7 @@ describe('event schedule draft normalization', () => {
         } as CreateCronJobInput['schedule'],
       },
     });
-    expect(rowsOf(withAccount).find((row) => row.key === 'mail')?.value).toBe('新邮件 · _icloud · INBOX');
+    expect(rowsOf(withAccount).find((row) => row.key === 'mail')?.value).toBe('新邮件 · _icloud · 收件箱');
 
     // 显式选了邮箱：行值跟着换。
     const withMailbox = makeMailPending({
@@ -341,6 +342,19 @@ describe('event schedule draft normalization', () => {
       },
     });
     expect(rowsOf(withMailbox).find((row) => row.key === 'mail')?.value).toBe('新邮件 · _icloud · 归档');
+
+    // 系统邮箱：中文界面给中文名，英文界面保持连接器原名（缺省邮箱同理）。
+    const withSystemMailbox = makeMailPending({
+      input: {
+        ...withAccount.input,
+        schedule: { ...withAccount.input.schedule, mailbox: 'Sent Messages' } as CreateCronJobInput['schedule'],
+      },
+    });
+    const mailValue = (draft: PendingScheduleDraft, lang: 'zh' | 'en') =>
+      buildScheduleConfirmRows(draft, labels, lang, mailLabels).find((row) => row.key === 'mail')?.value;
+    expect(mailValue(withSystemMailbox, 'zh')).toBe('新邮件 · _icloud · 已发送');
+    expect(mailValue(withSystemMailbox, 'en')).toBe('新邮件 · _icloud · Sent Messages');
+    expect(mailValue(withAccount, 'en')).toBe('新邮件 · _icloud · INBOX');
   });
 });
 
@@ -676,7 +690,7 @@ describe('mail schedule confirm card', () => {
     // 卡内选账号 → 行值陈述实际绑定（mailbox 缺省 INBOX）→ 确认启用。
     fireEvent.change(await screen.findByLabelText(/^邮件账号/), { target: { value: '_icloud' } });
     await waitFor(() => expect(confirmButton().disabled).toBe(false));
-    await waitFor(() => expect(mailRowValue()).toBe('新邮件 · _icloud · INBOX'));
+    await waitFor(() => expect(mailRowValue()).toBe('新邮件 · _icloud · 收件箱'));
 
     // 显式换邮箱：行值跟着换，确认仍可用。
     fireEvent.change(screen.getByLabelText(/^监听邮箱/), { target: { value: '归档' } });
@@ -692,15 +706,18 @@ describe('mail schedule confirm card', () => {
     await waitFor(() => expect(mailRowValue()).toBe('新邮件 · _icloud · 归档'));
 
     fireEvent.change(screen.getByLabelText(/^邮件账号/), { target: { value: 'gmail' } });
-    await waitFor(() => expect(mailRowValue()).toBe('新邮件 · gmail · INBOX'));
+    await waitFor(() => expect(mailRowValue()).toBe('新邮件 · gmail · 收件箱'));
   });
 
   it('connector 不可用（reason 可区分）时字段区给对应提示，确认保持禁用', async () => {
     mocks.listMailSources.mockResolvedValue({ ok: false, reason: 'not-authorized', detail: 'authorization denied' });
     render(<DraftHost initial={makeMailPending()} />);
 
-    expect(await screen.findByText(cronCenterZh.cronCenter.eventMailUnavailableNotAuthorized)).toBeTruthy();
-    expect(screen.getByText(cronCenterZh.cronCenter.eventMailGoSettings)).toBeTruthy();
+    expect(await screen.findByText(zh.settings.nativeConnectors.grid.detailCode.automation_not_authorized.replace('{name}', zh.settings.nativeConnectors.grid.labels.mail))).toBeTruthy();
+    // 卡内与编辑器共用 CronMailEventFields：没授权给「打开系统设置」+「重试」，不再是去 Neo 设置页。
+    expect(screen.getByRole('button', { name: zh.settings.nativeConnectors.openAutomationSettings })).toBeTruthy();
+    expect(screen.getByRole('button', { name: cronCenterZh.cronCenter.eventMailRetry })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: cronCenterZh.cronCenter.eventMailGoSettings })).toBeNull();
     expect(confirmButton().disabled).toBe(true);
   });
 });

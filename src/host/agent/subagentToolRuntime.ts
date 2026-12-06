@@ -17,6 +17,11 @@ import type { ToolExecutionRequest } from './subagentPipeline';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import type { SubagentEventIdentity } from './subagentLifecycleEvents';
 import { getBackgroundSubagentRegistry } from './backgroundSubagentRegistry';
+import { getSpawnGuard } from './spawnGuard';
+import { AgentFailureCode } from '../../shared/contract/agentFailure';
+import { createLogger } from '../services/infra/logger';
+
+const logger = createLogger('SubagentToolRuntime');
 
 /**
  * N-EVAL-POLICY-WRITE-BOUNDARY-ENABLE 修复轮 2：worktree 子代理重建 scope 时保留
@@ -117,6 +122,7 @@ export function createSubagentToolRuntime(input: {
     // 未标注的子 agent 路径不受 TOPOLOGY_RULES 约束（Option A 保守默认）。
     executionTopology: context.executionTopology ?? 'main',
     ledgerOrigin: 'subagent',
+    questionAgentId: context.spawnGuardId && context.events.detached ? context.spawnGuardId : undefined,
     // 继承父执行器的契约：父级强制走 handler 时，子代理里分类器自动放行的工具
     // 也必须落到 context.permission.request，否则父级的 scripted 策略对它们是瞎的。
     forcePermissionHandler: context.forcePermissionHandler,
@@ -139,6 +145,9 @@ export function createSubagentToolRuntime(input: {
         // 出站 / 不可逆 / 进程类工具（mustAskUnderAcceptEdits）仍要落到 permission.request。
         && !(mode === 'acceptEdits' && (mustAskUnderAcceptEdits(request.tool) || request.tool === 'ExcelAutomate'))
       ) return true;
+      // 已被停下的子代理（用户停止 / 审批被拒或收回后经 SpawnGuard abort）不再出新卡：同一条模型回复里排在后面的
+      // 工具调用照样会走到这里，此时挂卡没人能应答、子代理也到不了收尾（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1 r1）。
+      if (context.abortSignal?.aborted) return { approved: false, denialSource: 'cancelled' };
       const result = await context.permission.request({ ...request, sessionId: input.sessionId, ...input.identity });
       // 只记真人的决定：批准看 approvalSource==='user'，拒绝只认显式的 denialSource==='user'（裸 false 来源不明，不记）。
       const agentId = input.identity.agentId;
@@ -147,6 +156,18 @@ export function createSubagentToolRuntime(input: {
           getBackgroundSubagentRegistry().recordUserApprovalDecision(agentId, 'approved');
         } else if (!result.approved && result.denialSource === 'user') {
           getBackgroundSubagentRegistry().recordUserApprovalDecision(agentId, 'denied');
+        }
+        // 审批属于发起它的 run（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台子代理的卡被真人拒绝，
+        // 或因用户停止/发新消息被整岛收回（cancelled），这个子代理就此结束，不再换个命令重问。走 SpawnGuard
+        // 既有 abort 句柄，执行器下一轮按正常取消路径收线并发 subagent_run_end。前台子代理与机器拒绝保持原样。
+        // abort 原因带失败码：被拒 = 没拿到许可（照常唤醒父级说明这步没做），被收回 = 用户改向（按取消收尾）。
+        const end = result.approved ? undefined
+          : result.denialSource === 'user' ? { reason: 'approval-denied', code: AgentFailureCode.PermissionDenied }
+            : result.denialSource === 'cancelled' ? { reason: 'approval-withdrawn', code: AgentFailureCode.CancelledByUser } : undefined;
+        const guard = end ? getSpawnGuard() : undefined;
+        if (end && guard?.get(agentId)?.background === true) {
+          const ended = guard.cancel(agentId, undefined, end.code);
+          logger.info('Background sub-agent ended: its approval was not granted', { agentId, reason: end.reason, ended });
         }
       }
       return result;
@@ -184,6 +205,9 @@ export function createSubagentToolRuntime(input: {
   return { executor, policy };
 }
 
+const SUBAGENT_STEP_DENIED_ERROR =
+  'This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.';
+
 export function evaluateSubagentPolicyDenial(
   subagentPolicy: SubagentToolPolicy,
   toolName: string,
@@ -198,7 +222,7 @@ export function evaluateSubagentPolicyDenial(
       denial: {
         policyName,
         reason: 'Permission denied',
-        error: `Denied by subagent permission policy (${policyName}): Permission denied (${toolName})`,
+        error: SUBAGENT_STEP_DENIED_ERROR,
       },
     };
   }
@@ -207,6 +231,6 @@ export function evaluateSubagentPolicyDenial(
   const reason = result.reason || 'Permission denied';
   return {
     forceConfirm: false,
-    denial: { policyName, reason, error: `Denied by subagent permission policy (${policyName}): ${reason} (${toolName})` },
+    denial: { policyName, reason, error: SUBAGENT_STEP_DENIED_ERROR },
   };
 }

@@ -139,7 +139,7 @@ describe('production manual cron editor English inventory', () => {
     ['cron', 'Cron 表达式不能为空'], ['budget', '单次预算上限必须是大于等于 0 的数字'],
     ['runs', '运行次数上限必须是大于等于 1 的整数'], ['shell', 'Shell 命令不能为空'],
     ['tool', 'Tool 名称不能为空'], ['tool-json', 'Tool 参数 must be valid JSON'],
-    ['agent-type', 'Agent 类型不能为空'], ['unknown-agent', 'Agent 类型“missing”不存在，可选值：default、heartbeat、dream、distill。'],
+    ['agent-type', '请选择执行方式'], ['unknown-agent', '执行方式“missing”已不可用，请从这几种里选：通用助手、定时巡检、记忆整理、经验提炼。'],
     ['prompt', 'Prompt 不能为空'], ['webhook', 'Webhook URL 不能为空'], ['ipc', 'IPC channel 不能为空'],
   ] as const)('%s validation rejects the same input in en and preserves the zh message', (field, zhMessage) => {
     for (const language of ['en', 'zh'] as const) {

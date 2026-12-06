@@ -15,6 +15,8 @@ import { fileReadTracker } from '../../../src/host/tools/fileReadTracker';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
 import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
+import { BrowserTool } from '../../../src/host/tools/vision/BrowserTool';
+import { BrowserPoolBusyError, browserPool } from '../../../src/host/services/infra/browserPool';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 
 
@@ -477,5 +479,55 @@ describe('ToolExecutionEngine read-loop seal (FB-253)', () => {
     ]);
     expect(ctx.control.forceFinalResponseReason).toContain('连续只读操作达到硬阈值');
     expect(ctx.control.forceFinalResponsePrompt).toContain('Do not call any tool');
+  });
+});
+
+
+describe('Browser capacity across tool batches', () => {
+  it.each([false, true])('ends the turn after two actual failures (split batch: %s)', async (splitBatch) => {
+    const acquire = vi.spyOn(browserPool, 'acquire').mockImplementation(() => {
+      throw new BrowserPoolBusyError(4);
+    });
+    try {
+      const execute = vi.fn(async (_name: string, args: Record<string, unknown>): Promise<ToolResult> => ({
+        toolCallId: '',
+        ...await BrowserTool.execute(args, {
+          agentId: 'capacity-agent', workingDirectory: process.cwd(), requestPermission: async () => true,
+        }),
+      }));
+      const { ctx, engine } = makeEngine(execute, { priorReads: 0 });
+      const calls = ['one', 'two', 'three', 'four'].map((id) => ({
+        id, name: 'Browser', arguments: { action: 'list_tabs' },
+      }));
+      ctx.turn.beginRun('Read the portal in the browser');
+      if (splitBatch) {
+        const [first] = await engine.executeToolsWithHooks(calls.slice(0, 1));
+        expect(first.metadata?.code).toBe('BROWSER_POOL_BUSY');
+        expect(ctx.control.forceFinalResponseReason).toBeUndefined();
+        ctx.turn.beginTurn('next-model-batch', 'iteration-2');
+      }
+      const results = await engine.executeToolsWithHooks(splitBatch ? calls.slice(1) : calls);
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(results.at(-3)).toMatchObject({
+        userMessage: 'The browser is busy with other conversations. Please try again after one finishes.',
+        metadata: { code: 'BROWSER_POOL_BUSY' },
+      });
+      for (const result of results.slice(-2)) {
+        expect(result).toMatchObject({
+          userMessage: 'The browser is busy with other conversations. Please try again after one finishes.',
+          metadata: { skipped: true },
+        });
+      }
+      expect(ctx.control.forceFinalResponseReason).toBe('BROWSER_POOL_BUSY');
+
+      ctx.control.clearForceFinalResponse();
+      ctx.turn.beginRun('请读取浏览器里的门户');
+      const [newTurn] = await engine.executeToolsWithHooks([{ ...calls[0], id: 'new-turn' }]);
+      expect(acquire).toHaveBeenCalledTimes(3);
+      expect(newTurn.userMessage).toBe('浏览器正在处理其他会话。请等其中一个会话结束后再试。');
+      expect(ctx.control.forceFinalResponseReason).toBeUndefined();
+    } finally {
+      acquire.mockRestore();
+    }
   });
 });

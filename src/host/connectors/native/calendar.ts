@@ -132,6 +132,7 @@ export function resetCalendarConnectorReadiness(): void {
 async function readCalendarAccess(): Promise<CalendarAccess> {
   const client = bridge();
   lastAccess = client ? await calendarAccess(createShellPassiveBridge(client)) : 'unavailable';
+  if (lastAccess !== 'granted') lastListEmpty = false;
   lastCheckedAt = Date.now();
   return lastAccess;
 }

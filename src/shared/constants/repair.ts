@@ -1,3 +1,5 @@
+import { getHostTurnProgress } from '../i18n/hostTurnProgress';
+
 export const REPAIR_PROMPT_LIMITS = {
   MAX_EVIDENCE_LENGTH: 220,
   MAX_PROMPT_ISSUES: 3,
@@ -17,13 +19,18 @@ export const REPAIR_PROMPT_LIMITS = {
 // When either reaches this value the repair turn is force-stopped.
 export const ARTIFACT_REPAIR_MAX_ATTEMPTS = 4;
 
-/**
- * 修复进度文案的锚点（N-EVALRUN-PROVENANCE）：lifecycle 发、StandaloneAgentAdapter 数
- * repairRoundsUsed 靠它识别。两端钉在同一常量上，改文案只能改这里。
- */
-export const ARTIFACT_REPAIR_PROGRESS_MARKER = '次修复';
-export function formatArtifactRepairProgress(attempts: number): string {
-  return `artifact 验收失败，正在准备第 ${attempts}/${ARTIFACT_REPAIR_MAX_ATTEMPTS} ${ARTIFACT_REPAIR_PROGRESS_MARKER}...`;
+// The eval adapter recognises repair attempts in either locale's task_progress step.
+const ARTIFACT_REPAIR_PROGRESS_MARKERS = ['次修复', 'The file failed its check. Preparing fix '];
+
+export function isArtifactRepairProgress(step: string | undefined): boolean {
+  return ARTIFACT_REPAIR_PROGRESS_MARKERS.some((marker) => step?.includes(marker));
+}
+
+export function formatArtifactRepairProgress(
+  attempts: number,
+  locale: Parameters<typeof getHostTurnProgress>[0],
+): string {
+  return getHostTurnProgress(locale).artifactRepairAttempt(attempts, ARTIFACT_REPAIR_MAX_ATTEMPTS);
 }
 
 // ============================================================
