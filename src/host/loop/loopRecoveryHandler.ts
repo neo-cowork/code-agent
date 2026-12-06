@@ -21,6 +21,8 @@ import type { RunRehydrationPlan } from '../runtime/durableRunStores';
 import type { RunRegistry } from '../runtime/runRegistry';
 import { getSessionManager } from '../services/infra/sessionManager';
 import { createLogger } from '../services/infra/logger';
+import { getHostUiLocale } from '../config/hostUiLocale';
+import { sessionAutomationNoticeCopy } from '../../shared/i18n/sessionAutomationNotice';
 import { getLoopController, type LoopController } from './loopController';
 import {
   LOOP_INTERRUPTED_REASON,
@@ -42,7 +44,7 @@ function loopTaskTitleFromPrompt(prompt: string | undefined): string {
   const clipped = flat.length > LOOP_TASK_TITLE_MAX_LEN
     ? `${flat.slice(0, LOOP_TASK_TITLE_MAX_LEN)}…`
     : flat;
-  return `循环 · ${clipped || '未命名任务'}`;
+  return sessionAutomationNoticeCopy[getHostUiLocale()].loopTitle(clipped);
 }
 
 function preparedForRerun(operations: PendingOperation[], now: number): PendingOperation[] {
