@@ -5,6 +5,7 @@ import { readCronDigestReason, type CronRunDigest } from '../../shared/cronRunDi
 import { memoryWriteSchema } from '../tools/modules/lightMemory/memoryWrite.schema';
 import { toolSearchSchema } from '../tools/modules/search/toolSearch.schema';
 import { redactCommandSecrets } from '../security/secretRedaction';
+import { buildStepSummary, reasonFromHostReasonCode } from './cronPermissionDenied';
 import type { CronRunArtifactContext } from './cronRunArtifacts';
 
 export function firstCronReasonSentence(reason: string): string {
@@ -54,28 +55,35 @@ export function readCronMemoryOutcome(
   let saveDeclinedAfterRead = false;
   let memorySaved = false;
   let otherSucceeded = false;
+  // The run-level marker is absent once any approved step succeeded (an approved shell listing,
+  // say), so count the denials here too. Automatic retry skips are not the user's decisions.
+  const deniedSteps: CronPermissionDeniedMarker['steps'] = [];
 
   for (const message of messages) {
     if (message.role !== 'tool') continue;
     for (const result of message.toolResults ?? []) {
       const call = calls.get(result.toolCallId);
       const isSave = call?.name === memoryWriteSchema.name && call.arguments.action === 'write';
+      const hostReasonCode = (result.metadata?.hostReason as { code?: unknown } | undefined)?.code;
       if (result.success) {
         if (isSave && result.metadata?.action === 'write') memorySaved = true;
         else if (call?.name !== toolSearchSchema.name) otherSucceeded = true;
         if (call?.name === 'Read') readSucceeded = true;
-      } else if (readSucceeded && isSave && result.metadata?.failureCode === AgentFailureCode.PermissionDenied
-        && (result.metadata.hostReason as { code?: unknown } | undefined)?.code === HostReasonCode.PermissionDeniedByUser) {
-        saveDeclinedAfterRead = true;
+      } else if (result.metadata?.failureCode === AgentFailureCode.PermissionDenied
+        && hostReasonCode !== HostReasonCode.PermissionSkippedAfterUserDenial) {
+        const denialReason = reasonFromHostReasonCode(hostReasonCode);
+        const tool = call?.name ?? '';
+        deniedSteps.push({ tool, summary: buildStepSummary(tool, call?.arguments), reason: denialReason });
+        if (readSucceeded && isSave && denialReason === 'user') saveDeclinedAfterRead = true;
       }
     }
   }
   if (!digest.notDone && memorySaved && !otherSucceeded && !permissionDenied) return { memorySaved: true };
-  if (!saveDeclinedAfterRead || permissionDenied?.count !== 1
-    || permissionDenied.steps[0]?.reason !== 'user') return {};
+  const declined = permissionDenied ?? { count: deniedSteps.length, steps: deniedSteps };
+  if (!saveDeclinedAfterRead || declined.count !== 1 || declined.steps[0]?.reason !== 'user') return {};
 
   const reason = readCronDigestReason(digest);
   const finding = reason && findCompletedReadConclusion(reason);
   if (!finding) return {};
-  return { declinedMemorySave: permissionDenied, readFinding: finding };
+  return { declinedMemorySave: declined, readFinding: finding };
 }

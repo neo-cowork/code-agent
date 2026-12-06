@@ -30,7 +30,7 @@ const SUMMARY_MAX_CHARS = 80;
 export type CronPermissionScanMessage = Pick<Message, 'role' | 'toolCalls' | 'toolResults'>;
 
 /** reason 归并：其余 hostReason 码（fail-closed / no-approval-ui / scripted …）都归 other。 */
-function reasonFromHostReasonCode(code: unknown): CronPermissionDeniedReason {
+export function reasonFromHostReasonCode(code: unknown): CronPermissionDeniedReason {
   if (code === HostReasonCode.PermissionDeniedByUser) return 'user';
   if (code === HostReasonCode.PermissionDeniedTimeout) return 'timeout';
   if (code === HostReasonCode.PermissionDeniedCancelled) return 'cancelled';
@@ -41,7 +41,7 @@ function reasonFromHostReasonCode(code: unknown): CronPermissionDeniedReason {
  * 被拒调用的摘要：命令/文件路径/URL 优先，都没有就用工具名；先过审批预览
  * 同款脱敏（password=… 等密钥形态）再截断，原始命令里的机密不进执行结果。
  */
-function buildStepSummary(toolName: string, args: Record<string, unknown> | undefined): string {
+export function buildStepSummary(toolName: string, args: Record<string, unknown> | undefined): string {
   const raw = [args?.command, args?.file_path, args?.path, args?.url]
     .find((value): value is string => typeof value === 'string' && value.length > 0)
     ?? toolName;
