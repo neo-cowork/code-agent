@@ -46,9 +46,17 @@ function noticeFor(prompt: string): string {
   return resolveCronReplyLanguage(prompt) === 'en' ? CRON_MAIL_SYNC_FAILED_NOTICE_EN : CRON_MAIL_SYNC_FAILED_NOTICE;
 }
 
-/** Tasks with urgency criteria only interrupt for must_today: an out-of-date read never qualifies. */
-export function cronMailSyncHoldsAlert(action: { urgencyCriteria?: string }, mailSyncFailed: boolean): boolean {
-  return mailSyncFailed && Boolean(action.urgencyCriteria?.trim());
+/**
+ * Tasks with urgency criteria only interrupt for must_today: an out-of-date read never qualifies.
+ * External-watch rounds are left alone: they ignore urgency criteria, and a held alert would turn
+ * the round into a skipped one that never reaches the review list.
+ */
+export function cronMailSyncHoldsAlert(
+  action: { urgencyCriteria?: string },
+  mailSyncFailed: boolean,
+  isExternalWatch: boolean,
+): boolean {
+  return mailSyncFailed && !isExternalWatch && Boolean(action.urgencyCriteria?.trim());
 }
 
 /** The notice goes first; a leading urgency header stays the first line so it is still read as the header. */

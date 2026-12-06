@@ -416,14 +416,14 @@ export async function executeCronAgentAction(
   // 安静轮判定单点：hasAlert 走 cronAgentRunHasAlert——gated（external-watch/
   // notifyWhen）任务只认 <cron_alert>；仅 urgencyCriteria 的任务只认显式
   // can_wait/fyi 头；其余恒有警报。失败路径在上面已 throw，到这里必是成功轮。
-  const hasAlert = cronAgentRunHasAlert(action, { isExternalWatch, finalAssistantText });
+  const hasAlert = cronAgentRunHasAlert(action, { isExternalWatch, finalAssistantText }) && !cronMailSyncHoldsAlert(action, mailSyncFailed, isExternalWatch);
 
   // 无新料的监听轮不投递（FB-239）：skipped 判定必须先于推送，
   // 否则安静轮照样把「没有更新」推到通道，跟 skipped 语义无进收件箱自相矛盾。
   // notifyWhen 未满足的安静轮同样不投递（N-CRON-RESTATE-HUMAN-WHEN，判定+留痕
   // 在 cronFailurePolicy.cronNotifyQuietRound）：执行仍 completed、仍进历史与收件箱。
   const quietWatchRound = isExternalWatch && !hasAlert;
-  const notifyQuietRound = cronNotifyQuietRound(action, hasAlert && !cronMailSyncHoldsAlert(action, mailSyncFailed), definition.id);
+  const notifyQuietRound = cronNotifyQuietRound(action, hasAlert, definition.id);
   if (!quietWatchRound && !notifyQuietRound) {
     // 推送正文必须是最后一条 assistant 正文：orchestrator.sendMessage 是 Promise<void>，
     // result 恒 undefined，推它等于永远不推（PR#2060 ai-review Important）。
