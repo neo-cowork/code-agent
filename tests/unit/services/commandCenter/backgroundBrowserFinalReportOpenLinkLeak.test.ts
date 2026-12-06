@@ -59,7 +59,7 @@ function makeWorkspaceScope(root: string): WorkspaceScope {
   return {
     projectId: 'proj-bg-browser',
     primaryRoot: root,
-    roots: [{ id: 'root-1', path: root, kind: 'primary' as never }],
+    roots: [{ sourceId: 'src-1', path: root, access: 'read_write', role: 'primary' }],
     version: '1',
   };
 }
@@ -216,6 +216,8 @@ describe('N-FIX-BG-BROWSER-FINAL-REPORT-OPEN-LINK-LEAK', () => {
         },
       );
 
+      expect(adapted.ok).toBe(true);
+      if (!adapted.ok) return;
       const metaArtifacts = collectToolArtifactsFromMetadata(adapted.meta);
       expect(metaArtifacts).toHaveLength(1);
       expect(metaArtifacts[0]).toMatchObject({
@@ -285,6 +287,8 @@ describe('N-FIX-BG-BROWSER-FINAL-REPORT-OPEN-LINK-LEAK', () => {
           },
         );
 
+        expect(adapted.ok).toBe(true);
+        if (!adapted.ok) return;
         const deliverables = collectDeliverableFileArtifacts([
           { toolCallId: `c-req-${idx}`, success: true, metadata: adapted.meta } as never,
         ]);
