@@ -116,7 +116,8 @@ const authState = {
   signOut: vi.fn(async () => {}),
 };
 
-vi.mock('../../../src/renderer/stores/sessionStore', () => ({
+vi.mock('../../../src/renderer/stores/sessionStore', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/renderer/stores/sessionStore')>(),
   useSessionStore: (selector?: (state: typeof sessionState) => unknown) => selector ? selector(sessionState) : sessionState,
   initializeSessionStore: vi.fn(async () => {}),
 }));
@@ -178,7 +179,7 @@ describe('Sidebar account menu entry planning', () => {
     expect(html).toContain('设置');
     expect(html).toContain('退出登录');
     // 方案 9C 移出的入口：知识与记忆并入资料库，高级定时任务走能力区/自动化面板，
-    // 用户管理/邀请码迁 admin-console——admin 也不该再看到
+    // 用户管理/邀请码旧入口已随管理面重构下线——admin 也不该再看到
     expect(html).not.toContain('知识与记忆');
     expect(html).not.toContain('高级定时任务');
     expect(html).not.toContain('用户管理');

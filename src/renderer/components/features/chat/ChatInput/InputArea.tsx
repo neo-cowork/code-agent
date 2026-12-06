@@ -18,6 +18,7 @@ import { InlineComposerChip, type InlineChipView } from './InlineComposerChip';
 import {
   chipMountAfterCaret,
   chipMountBeforeCaret,
+  chipMountsInEditRanges,
   chipRefFromMount,
   extractComposerPlainText,
   findChipMount,
@@ -105,8 +106,17 @@ export interface InputAreaProps {
   onRemoveInlineChip?: (chip: InlineChipView) => void;
   /** 浏览器侧删除了 chip（框选删除 / 剪切）后，DOM 里现存的 chip key 列表 */
   onInlineChipsChanged?: (presentKeys: string[]) => void;
+  /** 编辑区里每次用户编辑落定（含 ↑↓ 换成历史输入）后回报它对内联 chip 的影响（先于 onInlineChipsChanged），FB-3308 */
+  onInlineChipsEdited?: (edit: InlineChipsEdit, text: string) => void;
   /** 只读侧聊浮层所属会话。切换会话时浮层自行关掉。 */
   sideChatSessionId?: string | null;
+}
+
+export interface InlineChipsEdit {
+  /** 原生删除 / 剪切连同选区删掉的 chip（beforeinput 时在选区或目标区间里、input 落定后已不在 DOM）；⌘⇧Z 重放那次删除同样计入 */
+  deletedBySelection: string[];
+  /** 原生撤销（⌘Z）：浏览器已把 DOM 还原 */
+  historyUndo: boolean;
 }
 
 export interface InputAreaRef {
@@ -133,6 +143,12 @@ export function shouldBrowseHistoryOnArrowDown(value: string, selectionStart: nu
 // 稳定的空数组：props 缺省时避免每次渲染新引用触发对账 effect
 const NO_INLINE_CHIPS: InlineChipView[] = [];
 
+// FB-3308：会把选区（或光标处的词 / 行）连同 chip 一起删掉的原生编辑（Backspace / Delete / 剪切 / 删词删行）。
+// 组字替换（deleteCompositionText）与拖放搬家的前半步（deleteByDrag）按插入类处理，chip 照旧保留。
+function isSelectionDeleteInput(inputType: string): boolean {
+  return inputType.startsWith('delete') && inputType !== 'deleteCompositionText' && inputType !== 'deleteByDrag';
+}
+
 /**
  * 输入区域 - 包含文本输入框和附件按钮
  */
@@ -158,6 +174,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
       inlineChips = NO_INLINE_CHIPS,
       onRemoveInlineChip,
       onInlineChipsChanged,
+      onInlineChipsEdited,
       sideChatSessionId = null,
     },
     ref
@@ -169,8 +186,12 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
     const lastEmittedRef = useRef<string | null>(null);
     // 编辑器失焦后（如鼠标点面板行）仍能回答「最后在哪儿」的光标位置
     const lastCaretRef = useRef(0);
+    // beforeinput 时记下这次原生编辑可能带走的 chip，input 落定后与 DOM 现存对账（FB-3308）
+    const pendingChipDeleteRef = useRef<{ inputType: string; keys: string[] } | null>(null);
     const [isEmpty, setIsEmpty] = useState(true);
     const [portalTargets, setPortalTargets] = useState<Array<{ chip: InlineChipView; el: HTMLElement }>>([]);
+    // 原生 ⌘Z 会把删掉的挂载点放回 DOM；store 没写回的（快照已作废）要在下一次渲染时对账摘掉
+    const [undoReconcileTick, setUndoReconcileTick] = useState(0);
 
     const refreshEmptiness = useCallback(() => {
       const root = editorRef.current;
@@ -178,9 +199,11 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
       setIsEmpty(extractComposerPlainText(root).length === 0 && listChipMounts(root).length === 0);
     }, []);
 
-    const emitChange = useCallback(() => {
+    const emitChange = useCallback((nativeInput?: InputEvent) => {
       const root = editorRef.current;
       if (!root) return;
+      const pendingDelete = pendingChipDeleteRef.current;
+      pendingChipDeleteRef.current = null;
       // 删光全部文字后 WebKit 会留一个占位 <br>：本编辑器换行走 '\n' 文本（见下方
       // Shift+Enter 注释），<br> 只会是浏览器残留——不清掉它 extract 读成 '\n'，
       // placeholder 被「非空」吞掉、光标也没有可落的文本节点（真机 2026-08-05）。
@@ -195,8 +218,16 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
       onChange(text);
       // 用户开始输入新内容时，重置历史索引
       onHistoryReset?.();
-      onInlineChipsChanged?.(listChipMounts(root).map((mount) => chipRefFromMount(mount).key));
-    }, [onChange, onHistoryReset, onInlineChipsChanged]);
+      const presentKeys = listChipMounts(root).map((mount) => chipRefFromMount(mount).key);
+      // 只认与 beforeinput 同一次原生编辑的记录；粘贴 / 换行等程序化编辑不会连带删 chip
+      const deletedBySelection = pendingDelete && pendingDelete.inputType === nativeInput?.inputType
+        ? pendingDelete.keys.filter((key) => !presentKeys.includes(key))
+        : [];
+      const historyUndo = nativeInput?.inputType === 'historyUndo';
+      onInlineChipsEdited?.({ deletedBySelection, historyUndo }, text);
+      onInlineChipsChanged?.(presentKeys);
+      if (historyUndo) setUndoReconcileTick((tick) => tick + 1);
+    }, [onChange, onHistoryReset, onInlineChipsChanged, onInlineChipsEdited]);
 
     const rememberCaret = useCallback(() => {
       const root = editorRef.current;
@@ -264,7 +295,29 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
           : targets
       ));
       refreshEmptiness();
-    }, [inlineChips, refreshEmptiness]);
+    }, [inlineChips, refreshEmptiness, undoReconcileTick]);
+
+    // FB-3308：原生 beforeinput 先记下这次编辑会带走哪些 chip——删除类看选区与目标区间覆盖，重做（重放那次删除）
+    // 看现有全部挂载点；插入类（打字 / 粘贴 / 拖放落下）不记，⌘A 后粘贴照旧保留 chip（#3819 / #3830）。
+    // 不能在这里改 store：React 会在浏览器真正删除前的微任务里重渲染、抢先摘掉挂载点，原生 ⌘Z 就还原不回原位。
+    useLayoutEffect(() => {
+      const root = editorRef.current;
+      if (!root) return;
+      const handleBeforeInput = (event: InputEvent) => {
+        const mounts = event.inputType === 'historyRedo'
+          ? listChipMounts(root)
+          : isSelectionDeleteInput(event.inputType)
+            // 没实现 getTargetRanges 的环境（jsdom）只看选区
+            ? chipMountsInEditRanges(root, (event as Partial<Pick<InputEvent, 'getTargetRanges'>>).getTargetRanges?.() ?? [])
+            : [];
+        pendingChipDeleteRef.current = {
+          inputType: event.inputType,
+          keys: mounts.map((mount) => chipRefFromMount(mount).key),
+        };
+      };
+      root.addEventListener('beforeinput', handleBeforeInput);
+      return () => root.removeEventListener('beforeinput', handleBeforeInput);
+    }, []);
 
     // 跟踪光标（键盘 / 鼠标 / 选区变化），失焦后面板选中仍能定位触发词
     useLayoutEffect(() => {
@@ -340,6 +393,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
           if (prevInput !== null) {
             e.preventDefault();
             onChange(prevInput);
+            onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false }, prevInput);
           }
         }
       }
@@ -351,6 +405,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
           if (nextInput !== null) {
             e.preventDefault();
             onChange(nextInput);
+            onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false }, nextInput);
           }
         }
       }
@@ -474,7 +529,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
             data-plain-text=""
             aria-label={t.chatInput.sendAria}
             aria-disabled={disabled || undefined}
-            onInput={emitChange}
+            onInput={(event) => emitChange(event.nativeEvent as InputEvent)}
             onKeyDown={handleKeyDown}
             onKeyUp={rememberCaret}
             onClick={rememberCaret}

@@ -7,6 +7,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_CANCELLED, ROLE_PROACTIVITY, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../src/shared/constants';
+import { createHostReason, HostReasonCode } from '../../../src/shared/contract';
 import { handleImagePayloadExceededError } from '../../../src/host/agent/runtime/contextAssembly/inferenceImagePayloadError';
 
 const sessionManagerState = vi.hoisted(() => ({
@@ -142,7 +143,7 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
       sessionId: 'session-1',
       sessionTitle: '长任务',
       summary: '周报已写好',
-    }));
+    }), { userInitiated: true });
   });
 
   const wakeSession = (trigger: string) => ({
@@ -166,7 +167,10 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
     sessionManagerState.getSession.mockResolvedValue(wakeSession('cadence'));
     await persistTaskComplete();
     expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(1);
-    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1' }));
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1' }),
+      { userInitiated: false },
+    );
   });
 
   it('whenAgentEventsSettled waits for in-flight (un-awaited) event handling of that session only', async () => {
@@ -196,7 +200,10 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
       persistEventToSession: (sessionId: string, event: unknown, snapshot?: unknown, eventKey?: string) => Promise<void>;
     }).persistEventToSession('session-1', TASK_COMPLETE_EVENT, undefined, 'session-1');
     expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(1);
-    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', summary: '周报已写好' }));
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1', summary: '周报已写好' }),
+      { userInitiated: false },
+    );
   });
 
   it('skips a sub-task completion banner while the primary run is running', async () => {
@@ -221,7 +228,7 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
     const manager = newManager();
     vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
     notificationService.clearRecentNotifications();
-    notifyState.notifyTaskComplete.mockImplementationOnce((data) => notificationService.notifyTaskComplete(data));
+    notifyState.notifyTaskComplete.mockImplementationOnce((data, options) => notificationService.notifyTaskComplete(data, options));
     try {
       await (manager as unknown as {
         persistEventToSession: (sessionId: string, event: unknown, snapshot?: unknown, eventKey?: string) => Promise<void>;
@@ -260,7 +267,7 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
       summary: '周报已写好',
       duration: 27_000,
       toolsUsed: ['Write'],
-    });
+    }, { userInitiated: true });
   });
 });
 
@@ -298,6 +305,21 @@ describe('agent 终态事件的后台收线（失败/取消/中断/max-step 撞�
     backgroundManagerState.markFailed.mockReset();
     notifyState.notifyTaskComplete.mockClear();
     orchestratorMocks.configs.length = 0;
+  });
+
+  it('fails a background goal once when turn-limit abort precedes task_complete and agent_complete', async () => {
+    const manager = newManager();
+    const persist = getPersist(manager);
+    await persist('session-1', {
+      type: 'goal_complete',
+      data: { status: 'aborted', reason: createHostReason(HostReasonCode.GoalAbortTurnLimit, 'Turn limit reached'), turns: 1, tokensUsed: 0 },
+    });
+    await persist('session-1', TASK_COMPLETE_EVENT);
+    expect(backgroundManagerState.markFailed).not.toHaveBeenCalled();
+    await persist('session-1', { type: 'agent_complete', data: null });
+
+    expect(backgroundManagerState.markFailed).toHaveBeenCalledExactlyOnceWith('session-1', RUN_ERROR_CODE_MAX_ITERATIONS);
+    expect(backgroundManagerState.markCompleted).not.toHaveBeenCalled();
   });
 
   it('撞 max-step 上限（error 事件带稳定 code → agent_complete）：markFailed 收线，传 code 给 renderer 翻译', async () => {

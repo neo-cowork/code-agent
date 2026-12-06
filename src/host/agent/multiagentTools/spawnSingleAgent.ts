@@ -1,5 +1,7 @@
 // Single-agent execution; the public facade owns depth checks and parallel dispatch.
 import { randomUUID } from 'crypto';
+import { UNNAMED_DYNAMIC_AGENT } from '../../../shared/constants/agent';
+import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
 import {
   AgentFailureCode,
   agentFailureCodeFromCancellationReason,
@@ -43,7 +45,7 @@ import { getSubagentExecutor } from '../subagentExecutor';
 import type { SubagentExecutionContext } from '../subagentExecutorTypes';
 import { resolveSubagentParentContext } from '../subagentProtocolContext';
 import { resolveSpawnAgentEngine } from './spawnAgentEngine';
-import { adoptForegroundSubagent, delegateSpawnAgentWorktreeCleanup, finalizeForegroundSpawnAgentWorktree, publishBackgroundSubagentVisibility, raceForegroundBlockingBudget, registerDetachedSubagent, resolveForegroundBlockingBudgetMs, resolveSingleSpawnRunScope, validateForegroundBlockingBudget, withBackgroundWorktreeNote } from './spawnAgentForegroundBackground';
+import { adoptForegroundSubagent, createBackgroundSnapshotRelay, delegateSpawnAgentWorktreeCleanup, finalizeForegroundSpawnAgentWorktree, publishBackgroundSubagentVisibility, raceForegroundBlockingBudget, registerDetachedSubagent, resolveForegroundBlockingBudgetMs, resolveSingleSpawnRunScope, validateForegroundBlockingBudget, withBackgroundWorktreeNote } from './spawnAgentForegroundBackground';
 import { prepareSpawnAgentWorktree } from './spawnAgentWorktree';
 import { withWorkdirPrefix } from '../workdirPrefix';
 
@@ -84,7 +86,7 @@ export async function executeSingleSpawnAgent(
 
     if (isDynamicMode) {
       // Dynamic mode: use customPrompt and customTools
-      agentName = 'Dynamic Agent';
+      agentName = UNNAMED_DYNAMIC_AGENT;
       systemPrompt = customPrompt;
       tools = customTools || ['Read', 'Glob', 'Grep']; // Default read-only tools for safety
     } else {
@@ -219,17 +221,20 @@ export async function executeSingleSpawnAgent(
       };
     }
 
-    // 过滤子代理禁用工具（子不启子、不问用户等）
+    // 过滤编排控制工具，只有后台子代理可向父会话提问。
     // P3: 工具写只读角色额外禁用写工具（工具层面强制 readonly）。判定走单一真源
     // isToolWriteReadonlyRole：内置策展集 ∪ 自定义 agent 声明的 readonly。
+    const background = !waitForCompletion || Boolean(managedAgentId && context.events.detached);
+    if (background && !customTools) tools = [...new Set([...tools, ASK_USER_QUESTION_TOOL_NAMES[0]])];
     const disabledTools = isToolWriteReadonlyRole(role, agentConfig)
-      ? guard.getReadonlyDisabledTools()
-      : guard.getDisabledTools();
+      ? guard.getReadonlyDisabledTools(background)
+      : guard.getDisabledTools(background);
     tools = tools.filter(t => !disabledTools.includes(t));
 
     let slotLease: { release: () => void } | undefined;
     let registeredWithGuard = false;
     let startedExecution: Promise<unknown> | undefined;
+    let snapshotRelay: ReturnType<typeof createBackgroundSnapshotRelay> | undefined;
     let worktreeInfo: { worktreePath: string; branchName: string; baseCommit: string } | undefined;
     let worktreeFinalized = false;
     let worktreeCleanupDelegated = false;
@@ -322,9 +327,11 @@ export async function executeSingleSpawnAgent(
       }
 
       const childEvents = forkSubagentEventPort(context.events, !waitForCompletion);
+      snapshotRelay = createBackgroundSnapshotRelay(context.onContextSnapshot, abortController.signal);
       const executorContext: SubagentExecutionContext = {
         ...context, cwd,
         events: childEvents,
+        onContextSnapshot: snapshotRelay.onContextSnapshot,
         // swarm 护栏 P1-2 #2：把递增后的深度沿 execution context 传递
         agentId,
         ownedPaths,
@@ -427,9 +434,11 @@ export async function executeSingleSpawnAgent(
             agentStartedAt,
             foregroundBlockingBudgetMs,
             childEvents,
+            snapshotRelay,
           });
         }
 
+        snapshotRelay.close();
         const result = raced.result;
 
         // Worktree cleanup: check for changes and cleanup or preserve
@@ -439,6 +448,7 @@ export async function executeSingleSpawnAgent(
           worktreeInfo,
           result,
           aborted: abortController.signal.aborted,
+          abortReason: abortController.signal.reason,
         });
         worktreeFinalized = worktreeFinalized || finalizedWorktree.finalized;
         const worktreeNote = finalizedWorktree.worktreeNote;
@@ -468,6 +478,7 @@ Stats:
               agentId,
               cost: result.cost,
               tokensUsed: result.tokensUsed,
+              ...(managedAgentId ? { toolsUsed: result.toolsUsed, iterations: result.iterations } : {}),
               ...(result.filesChanged?.length ? { filesChanged: result.filesChanged } : {}),
               ...(result.missingTools?.length ? { missingTools: result.missingTools } : {}),
               ...(context.swarmRunScope ?? {}),
@@ -484,6 +495,7 @@ Stats:
               agentId,
               cost: result.cost,
               tokensUsed: result.tokensUsed,
+              ...(managedAgentId ? { toolsUsed: result.toolsUsed, iterations: result.iterations } : {}),
               ...(result.filesChanged?.length ? { filesChanged: result.filesChanged } : {}),
               ...(result.missingTools?.length ? { missingTools: result.missingTools } : {}),
               ...(context.swarmRunScope ?? {}),
@@ -540,6 +552,7 @@ Stats:
           startedAt: agentStartedAt,
           ownsRunLifecycle: !context.swarmRunScope,
           publisher: 'executeSingleSpawnAgent',
+          snapshotRelay,
         });
 
         // 后台子代理的生命周期交给 SpawnGuard / close_agent：工具调用收口时引擎会
@@ -568,6 +581,7 @@ Use wait_agent to block until done, or close_agent to cancel.`,
         };
       }
     } catch (error) {
+      snapshotRelay?.close();
       if (!registeredWithGuard) {
         if (startedExecution) {
           abortController.abort('registration-failed');

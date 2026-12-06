@@ -81,9 +81,9 @@ describe('event validation jumps to the basic tab', () => {
     });
     cronStore.updateJob.mockResolvedValue(makeJob({ maxRunBudget: 1 }));
     (window as unknown as { domainAPI?: unknown }).domainAPI = {
-      invoke: async () => ({
+      invoke: async (_domain: string, action: string) => ({
         success: true,
-        data: { ok: true, accounts: [{ name: '_icloud' }], mailboxesByAccount: { _icloud: ['INBOX'] } },
+        data: action === 'getSchedulePreapproval' ? null : { ok: true, accounts: [{ name: '_icloud' }], mailboxesByAccount: { _icloud: ['INBOX'] } },
       }),
     };
   });
@@ -110,7 +110,8 @@ describe('event validation jumps to the basic tab', () => {
     fireEvent.click(screen.getByText('执行动作'));
     fireEvent.click(screen.getByText('保存修改'));
     expect(cronStore.updateJob).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
     await waitFor(() => expect(cronStore.updateJob).toHaveBeenCalledTimes(1));
   });
 
@@ -192,7 +193,8 @@ describe('event validation jumps to the basic tab', () => {
 
     fireEvent.click(screen.getByText('保存修改'));
     expect(cronStore.updateJob).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
     expect(await screen.findByText('后端保存失败')).toBeTruthy();
     fireEvent.click(screen.getByTestId('cron-pending-routine-back'));
 

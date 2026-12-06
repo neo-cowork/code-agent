@@ -110,12 +110,21 @@ const CAPABILITY_DOMAIN_ACTIONS = {
   [IPC_DOMAINS.ACTIVITY]: ActivitySchemas.ACTIONS,
   [IPC_DOMAINS.ADMIN]: [
     'createInviteCode',
+    'getSettingsSessionDetail',
+    'getSettingsPostLaunchQuality',
     'listControlPlaneAuditEvents',
     'listControlPlaneRolloutSummary',
     'listInviteCodes',
+    'listSettingsEntitlements',
+    'listSettingsErrors',
+    'listSettingsFeedback',
+    'listSettingsRelays',
+    'listSettingsSessions',
+    'listSettingsUsers',
     'listUsers',
     'setUserAdmin',
     'setSharedRelay',
+    'updateAdminSettings',
     'updateInviteCode',
   ],
   // agent 域：派生自 schema action 集合（== agent 表 keys，parity 门三面对账），手工清单已删
@@ -264,6 +273,7 @@ const CAPABILITY_DOMAIN_ACTIONS = {
 
 const HIGH_RISK_CAPABILITIES = new Set([
   makeShellCapabilityId(IPC_DOMAINS.AGENT, 'send'),
+  makeShellCapabilityId(IPC_DOMAINS.ADMIN, 'updateAdminSettings'),
   // oauthSetSecret 落用户机密、oauthSaveDescriptor 改授权与注入边界、oauthConnect 发起
   // 对外授权。判据自身够不着 high：set / save 在词中只到 medium，而 oauthConnect 切词是
   // oauth|connect，connect 不在 MUTATION_VERBS（表里只有 disconnect），只到 low。

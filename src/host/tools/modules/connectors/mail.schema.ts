@@ -5,7 +5,7 @@ import { CONNECTION_STATE_HONESTY } from './connectionStateHonesty';
 
 export const mailSchema: ToolSchema = {
   name: 'mail',
-  description: `Read local macOS Mail data via the native connector.
+  description: `Read mail. Uses the macOS Mail app when that connector is available, and also lists a mailbox connected directly (IMAP) as another account.
 
 Supported actions:
 - get_status
@@ -14,7 +14,7 @@ Supported actions:
 - list_messages
 - read_message
 
-For list_messages and read_message, provide mailbox. Account is optional but recommended when mailbox names may overlap.
+For list_messages and read_message, pass account. When account is the direct mailbox address, messages come from that inbox. Optional uid_validity and since_uid return only newer messages; if UIDVALIDITY changed, the result says so and lists the newest messages again.
 
 ${CONNECTION_STATE_HONESTY}`,
   outputSchema: { type: 'string' },
@@ -48,7 +48,15 @@ ${CONNECTION_STATE_HONESTY}`,
       },
       message_id: {
         type: 'number',
-        description: 'Message id for read_message.',
+        description: 'Message id for read_message. For the direct mailbox this is the IMAP UID.',
+      },
+      uid_validity: {
+        type: 'number',
+        description: 'Optional UIDVALIDITY from an earlier list of the direct mailbox.',
+      },
+      since_uid: {
+        type: 'number',
+        description: 'Optional. With uid_validity, list only direct-mailbox UIDs greater than this.',
       },
     },
     required: ['action'],

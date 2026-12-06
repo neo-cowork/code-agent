@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 
@@ -27,6 +27,8 @@ import { cronClient } from '../../../src/renderer/services/cronClient';
 import { ChannelModal } from '../../../src/renderer/components/features/settings/tabs/ChannelsSettings';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { DomainInvokeError, ipcService } from '../../../src/renderer/services/ipcService';
 
 function makeJob(overrides: Partial<CronJobDefinition>): CronJobDefinition {
   return {
@@ -50,6 +52,36 @@ afterEach(() => {
 });
 
 describe('CronJobDetail', () => {
+  it('shows the lost Mail state and opens Automation settings with visible errors', async () => {
+    const openSettings = vi.spyOn(ipcService, 'invokeDomain')
+      .mockRejectedValueOnce(new Error('System Settings did not respond'))
+      .mockRejectedValueOnce(new DomainInvokeError('INTERNAL_ERROR', `${IPC_DOMAINS.CONNECTOR}:openAutomationSettings failed`))
+      .mockResolvedValueOnce({ opened: true });
+    const job = makeJob({
+      scheduleType: 'event',
+      schedule: { type: 'event', source: 'connector', connector: 'mail', accountId: 'iCloud', eventName: 'message' },
+      mailSourceIssue: 'not-authorized',
+    });
+    try {
+      const { rerender } = render(<CronJobDetail job={job} />);
+      expect(screen.getByText('邮件授权已失效')).toBeTruthy();
+      expect(screen.getByText(/新邮件不会触发这个任务/)).toBeTruthy();
+      const button = screen.getByRole('button', { name: '打开系统设置' });
+      fireEvent.click(button);
+      expect(openSettings).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'openAutomationSettings');
+      expect((await screen.findByRole('alert')).textContent).toContain('系统设置 > 隐私与安全性 > 自动化');
+      fireEvent.click(button);
+      expect((await screen.findByRole('alert')).textContent).toContain('系统设置 > 隐私与安全性 > 自动化');
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      rerender(<CronJobDetail job={{ ...job, enabled: false }} />);
+      expect(screen.queryByText('邮件授权已失效')).toBeNull();
+      expect(screen.queryByRole('button', { name: '打开系统设置' })).toBeNull();
+    } finally {
+      openSettings.mockRestore();
+    }
+  });
+
   describe('detail duration units', () => {
     const initialLanguage = useAppStore.getState().language;
     afterEach(() => useAppStore.setState({ language: initialLanguage }));
@@ -116,6 +148,32 @@ describe('CronJobDetail', () => {
   it('停用任务的下次运行显示占位符', () => {
     render(<CronJobDetail job={makeJob({ enabled: false, nextRunAt: Date.now() + 3_600_000 })} />);
     expect(screen.getByTestId('cron-detail-next-run').textContent).toContain('—');
+  });
+
+  // N-FIX-CRON-CLOUD-AT-JOB-NEXTRUN-EMPTY：云端一次性任务没有本地 timer，nextRunAt 由宿主在
+  // cronRuntimeScheduleState 从计划推出；详情不做推导，只把宿主给的时间显示出来。
+  it('云端一次性任务带宿主给出的 nextRunAt 时显示计划时间，停用后显示占位符', () => {
+    const initialLanguage = useAppStore.getState().language;
+    useAppStore.setState({ language: 'zh' });
+    try {
+      const at = new Date(2028, 11, 31, 9, 0, 0).getTime();
+      const cloudAt = makeJob({
+        runsOn: 'cloud',
+        scheduleType: 'at',
+        schedule: { type: 'at', datetime: at },
+        nextRunAt: at,
+      });
+      const { rerender } = render(<CronJobDetail job={cloudAt} />);
+      expect(screen.getByTestId('cron-runs-on-pill-cloud').textContent).toContain('云端');
+      const nextRun = screen.getByTestId('cron-detail-next-run');
+      expect(nextRun.textContent).toContain('2028/12/31 09:00');
+      expect(nextRun.textContent).not.toContain('—');
+
+      rerender(<CronJobDetail job={{ ...cloudAt, enabled: false }} />);
+      expect(screen.getByTestId('cron-detail-next-run').textContent).toContain('—');
+    } finally {
+      useAppStore.setState({ language: initialLanguage });
+    }
   });
 
   it('重试/超时等工程参数收进高级折叠区且默认收起', () => {
@@ -338,6 +396,7 @@ describe('Group listener receipt check', () => {
       id: 'builtin-mem',
       name: '[Maintenance] Light Memory consolidation',
       description: 'Compress ~/.code-agent/memory without losing information (quick model).',
+      schedule: { type: 'cron', expression: '0 0 4 * * 1' },
       action: { type: 'memory-consolidation', dryRun: true },
       tags: [MEMORY_CONSOLIDATION.JOB_TAG],
     });
@@ -366,7 +425,7 @@ describe('Group listener receipt check', () => {
       tags: ['study'],
     });
 
-    it('中文界面下内置记忆任务详情显示「记忆整理」、一句无路径中文描述、动作「整理记忆」，删除确认使用中文名', () => {
+    it('中文界面下内置记忆任务详情显示「记忆整理」、一句无路径中文描述、动作「整理记忆」', () => {
       useAppStore.setState({ language: 'zh' });
       const { container } = render(<CronJobDetail job={builtinMemoryJob} />);
 
@@ -379,18 +438,41 @@ describe('Group listener receipt check', () => {
       expect(container.textContent).not.toContain('~/.code-agent/memory');
 
       expect(screen.queryByText('删除')).toBeNull();
-      expect(screen.getByTestId('cron-detail-builtin-note').textContent).toBe('这是系统自动维护任务，不是你创建的；可以暂停或立即运行，不能删除。');
+      expect(screen.getByTestId('cron-detail-builtin-note').textContent).toBe('这是系统自动维护任务，不是你创建的；可以暂停或立即运行，不能修改或删除。');
       expect(screen.getByText('手动触发')).toBeTruthy();
     });
 
-    it('英文界面下内置任务没有 Delete 按钮并显示系统维护说明；用户任务仍有删除', () => {
-      useAppStore.setState({ language: 'en' });
-      const { unmount } = render(<CronJobDetail job={builtinMemoryJob} />);
-      expect(screen.queryByText('Delete')).toBeNull();
-      expect(screen.getByTestId('cron-detail-builtin-note').textContent).toContain('not created by you');
-      unmount();
-      render(<CronJobDetail job={userJob} />);
-      expect(screen.getByText('Delete')).toBeTruthy();
+    it.each([
+      {
+        language: 'zh', edit: '编辑', remove: '删除', pause: '停用', run: '手动触发', schedule: '每周一 04:00',
+        note: '这是系统自动维护任务，不是你创建的；可以暂停或立即运行，不能修改或删除。',
+      },
+      {
+        language: 'en', edit: 'Edit', remove: 'Delete', pause: 'Disable', run: 'Run now', schedule: 'Weekly on Monday at 04:00',
+        note: 'Automatic system maintenance, not created by you. You can pause or run it now, but not change or delete it.',
+      },
+    ] as const)('built-in memory job hides Edit, Copy, Delete and internal identity; user job keeps actions and tags ($language)', ({
+      language, edit, remove, pause, run, schedule, note,
+    }) => {
+      useAppStore.setState({ language });
+      const { rerender } = render(<CronJobDetail job={builtinMemoryJob} />);
+      expect(screen.queryByRole('button', { name: edit })).toBeNull();
+      expect(screen.queryByTestId('cron-copy-by-location')).toBeNull();
+      expect(screen.queryByRole('button', { name: remove })).toBeNull();
+      expect(screen.getByRole('button', { name: pause })).toBeTruthy();
+      expect(screen.getByRole('button', { name: run })).toBeTruthy();
+      expect(screen.getByText(schedule, { exact: true })).toBeTruthy();
+      expect(screen.getByTestId('cron-detail-builtin-note').textContent).toBe(note);
+      const detailText = screen.getByTestId('cron-job-detail').textContent;
+      for (const forbidden of [MEMORY_CONSOLIDATION.JOB_TAG, '0 0 4 * * 1', '[Maintenance]', 'memory-consolidation', '~/.code-agent']) {
+        expect(detailText).not.toContain(forbidden);
+      }
+
+      rerender(<CronJobDetail job={{ ...userJob, tags: ['light-memory-consolidation-notes'] }} />);
+      expect(screen.getByRole('button', { name: edit })).toBeTruthy();
+      expect(screen.getByRole('button', { name: remove })).toBeTruthy();
+      expect(screen.getByTestId('cron-copy-by-location')).toBeTruthy();
+      expect(screen.getByText('#light-memory-consolidation-notes', { exact: true })).toBeTruthy();
       expect(screen.queryByTestId('cron-detail-builtin-note')).toBeNull();
     });
 

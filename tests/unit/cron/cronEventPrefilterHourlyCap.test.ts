@@ -194,6 +194,30 @@ describe('② ③ 预筛', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('cause: not_configured'));
   });
 
+  it('20 条事件分四次预筛，只有判断失败的 5 条放行', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const judge = vi.fn<CronPrefilterJudge>(async (prompt, signal) => {
+      const ids = JSON.parse(/事件 id 列表：(\[.*\])/.exec(prompt)![1]) as string[];
+      return ids.includes('e6') ? { success: true, content: 'incomplete JSON' } : keywordJudge(prompt, signal);
+    });
+    const h = harness(job({ prefilter: '只处理催款' }), { judge });
+    const ids = Array.from({ length: 20 }, (_, index) => `e${index + 1}`);
+    for (const id of ids) h.emit(id, '闲聊');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(h.runs.map(({ trigger }) => trigger.eventIds)).toEqual([ids.slice(5, 10)]);
+    const rows = decisions();
+    expect(rows.filter((row) => row.decision === 'ignored').map((row) => row.event_id))
+      .toEqual([...ids.slice(0, 5), ...ids.slice(10)]);
+    expect(rows.filter((row) => row.decision === 'unavailable' && row.event_id === null)).toEqual([{
+      event_id: null, decision: 'unavailable', reason: 'prefilter could not judge this batch (bad-json); ran it unfiltered',
+    }]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('cause: bad-json'));
+    expect(judge).toHaveBeenCalledTimes(4);
+    expect(loadCronEventStats('job-1')).toMatchObject({ prefilterCalls: 4, prefilterSkipped: 15 });
+  });
+
   it('④ 坏 JSON 同样放行并区分原因', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const h = harness(job({ prefilter: '只处理客户催款的消息' }), { judge: async () => ({ success: true, content: 'sorry' }) });

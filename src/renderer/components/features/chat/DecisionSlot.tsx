@@ -31,6 +31,7 @@ import type { PendingPlanApprovalTarget } from '../../../utils/planApprovalView'
 import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords';
 import { hasCurrentTurnJevInjectionFlag } from '../../../utils/jevInjectionAdvisory';
 import { ParkedApprovalCards } from './ParkedApprovalCards';
+import { interpolatePlural } from '../../../i18n/interpolate';
 
 const GLOBAL_PERMISSION_SESSION_ID = 'global';
 
@@ -86,7 +87,7 @@ function interruptionSummary(
     .replace('{outcome}', outcome.label)
     .replace('{action}', action || t.chat.unknownTool)
     .replace('{extra}', snapshot.toolCalls.length > 1
-      ? t.chat.streamInterruptedDecisionExtra.replace('{count}', String(snapshot.toolCalls.length - 1))
+      ? interpolatePlural(t.chat.streamInterruptedDecisionExtra, snapshot.toolCalls.length - 1)
       : '');
 }
 
@@ -321,14 +322,21 @@ function LiveDecisionSlot({
     if (requestSignature) setCollapsed(false);
   }, [requestSignature]);
 
-  // 有待决卡时不挂这行。等审批或提问的时间由 host 停表，不算模型卡住。
-  if (decisionCount === 0) return <StallNoticeLine agentRowFlagged={agentRowFlagged} />;
+  // 挡住这一轮的待决卡在等时隐藏这行：等审批或提问的时间由 host 停表，不算模型卡住。视图里按钮发起的
+  // 审批（outsideAgentTurn）不挡这一轮、host 不停表，主轮照样可能想了很久没回答，所以提示行照常挂着。
+  // 这行始终挂在同一位置（只切 hidden），待决卡出现/消失时不重挂、不丢已到的提示。
+  const blocksTurn = candidates.some((candidate) => candidate.request.outsideAgentTurn !== true)
+    || decisionCount > candidates.length;
+  const stallLine = <StallNoticeLine hidden={blocksTurn} agentRowFlagged={agentRowFlagged} />;
+  if (decisionCount === 0) return <>{stallLine}</>;
 
-  return (
+  return (<>
+    {stallLine}
     <section
       aria-label={t.decisionCard.pendingLabel}
       className="w-full shrink-0 chat-col-pad pb-2"
       data-testid="decision-slot"
+      data-permission-request-id={current?.request.id}
     >
       {collapsed && (
         <div className="mx-auto flex max-w-3xl justify-end">
@@ -354,6 +362,7 @@ function LiveDecisionSlot({
             </div>
           )}
           <PermissionCard
+            key={current.request.id}
             requestOverride={current.request}
             sessionIdOverride={current.sessionId}
             remainingCount={decisionCount - 1}
@@ -362,6 +371,7 @@ function LiveDecisionSlot({
         </>
       ) : !current && userQuestion ? (
         <UserQuestionCard
+          key={userQuestion.id}
           request={userQuestion}
           collapsed={collapsed}
           onCollapse={() => setCollapsed(true)}
@@ -381,5 +391,5 @@ function LiveDecisionSlot({
         />
       ) : null}
     </section>
-  );
+  </>);
 }

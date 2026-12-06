@@ -12,7 +12,7 @@ import { createLogger } from '../services/infra/logger';
 import { getProjectConfigDir, getUserConfigDir } from '../config/configPaths';
 import { canonicalizeCommand } from './canonicalizeCommand';
 import { commandWordsFromParse, parseShellCommand, qualificationExecutable } from './commandParse';
-import { classifyCommand, isKnownSafeCommand, splitCompoundCommand } from './commandSafety';
+import { classifyCommand, isKnownSafeCommand, splitCompoundCommand, validateCommand, type RiskLevel } from './commandSafety';
 import { recordPolicyMutation, type PolicyMutationSource } from '../permissions/policyMutationSource';
 
 const logger = createLogger('ExecPolicy');
@@ -96,18 +96,49 @@ export function matchPolicyRule(
   return bestMatch;
 }
 
+// Deletion programs whose approval prefixes must never be learned or auto-allowed:
+// approving one narrow delete must not silently authorize later, broader deletes.
+const DELETION_PROGRAMS = new Set(['rm', 'rmdir', 'unlink', 'shred']);
+
+const RISK_LEVEL_RANK: Record<RiskLevel, number> = {
+  safe: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+};
+
 /**
- * 前缀是否装下了整条命令的风险：前缀自己是已知安全命令、整条却不是 ⇒ 风险在前缀外（false）。
- * 两者同安全（cat x）或前缀自身就不安全（git push / npm install）⇒ true。
+ * 前缀是否装下了整条命令的风险：
+ * - 删除程序（rm/rmdir/unlink/shred）永不学成 allow，已有用户规则也不放行；
+ * - 委托执行（env/xargs）不承载后续 argv/stdin 的风险；
+ * - 前缀自己是已知安全命令、整条却不是 ⇒ 风险在前缀外（false）；
+ * - 整条命令的 validateCommand 风险级别高于前缀自身 ⇒ 风险在前缀外（false）。
  */
 function prefixCarriesTheRisk(pattern: readonly string[], command: string): boolean {
+  const prefixProgram = path.posix.basename(pattern[0] ?? '').toLowerCase();
+  const commandProgram = qualificationExecutable(command)?.program?.toLowerCase();
+  if (
+    DELETION_PROGRAMS.has(prefixProgram)
+    || (commandProgram !== undefined && DELETION_PROGRAMS.has(commandProgram))
+  ) {
+    return false;
+  }
+
+  const prefixCommand = pattern.join(' ');
   // Use the command analyzer's execution semantics, not a second wrapper-name
   // blacklist. Delegating the operation to later argv/stdin cannot carry its risk,
   // including when an older policy file already contains this prefix.
-  if (classifyCommand(pattern.join(' ')) === 'delegated' || classifyCommand(command) === 'delegated') {
+  if (classifyCommand(prefixCommand) === 'delegated' || classifyCommand(command) === 'delegated') {
     return false;
   }
-  return !(isKnownSafeCommand(pattern.join(' ')) && !isKnownSafeCommand(command));
+  if (isKnownSafeCommand(prefixCommand) && !isKnownSafeCommand(command)) {
+    return false;
+  }
+  if (RISK_LEVEL_RANK[validateCommand(command).riskLevel] > RISK_LEVEL_RANK[validateCommand(prefixCommand).riskLevel]) {
+    return false;
+  }
+  return true;
 }
 
 /**

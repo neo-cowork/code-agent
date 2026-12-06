@@ -124,6 +124,7 @@ function normalizeSession(session: Session & {
     turnCount: session.turnCount || 0,
     workbenchSnapshot: session.workbenchSnapshot || deriveSessionWorkbenchSnapshot([], {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }
@@ -137,6 +138,7 @@ function deriveCurrentSessionMeta(session: SessionWithMeta, messages: Message[])
     turnCount: Math.max(session.turnCount, nextTurnCount),
     workbenchSnapshot: deriveSessionWorkbenchSnapshot(visibleMessages, {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }
@@ -174,11 +176,12 @@ function explicitSpaceProjectId(projectId?: string | null): string {
  */
 export function isBlankNewSession(
   session: Pick<SessionWithMeta, 'title' | 'messageCount' | 'turnCount' | 'isArchived' | 'status'>,
+  language = useAppStore.getState().language,
 ): boolean {
   if (session.isArchived || session.status === 'archived') {
     return false;
   }
-  if (getSessionTitlePlaceholder(session.title, useAppStore.getState().language) === null) {
+  if (getSessionTitlePlaceholder(session.title, language) === null) {
     return false;
   }
   return (session.messageCount ?? 0) === 0 && (session.turnCount ?? 0) === 0;
@@ -261,7 +264,7 @@ interface SessionState {
   /** 侧栏会话列表「加载更多」在途。 */
   isLoadingOlderSessions: boolean;
   pendingUserQuestionsBySessionId: Map<string, UserQuestionRequest[]>;
-  // 当前会话锁定的 design brief（来自 question-form 提交，仅运行时内存态，不进 DB）
+  // 当前会话锁定的 design brief（仅运行时内存态，不进 DB）
   sessionDesignBriefs: Map<string, DesignBrief>;
 }
 
@@ -296,7 +299,7 @@ interface SessionActions {
   getRunningSessionCount: () => number;
   moveToBackground: (sessionId: string) => Promise<boolean>;
   moveToForeground: (sessionId: string) => Promise<void>;
-  stopBackgroundSession: (sessionId: string) => Promise<void>;
+  stopBackgroundSession: (sessionId: string, backgroundStopAt: number) => Promise<void>;
   dismissBackgroundSession: (sessionId: string) => Promise<void>;
   updateBackgroundTask: (event: BackgroundTaskUpdateEvent) => void;
   getBackgroundTaskCount: () => number;
@@ -950,9 +953,9 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       }
     },
 
-    stopBackgroundSession: async (sessionId: string) => {
+    stopBackgroundSession: async (sessionId, backgroundStopAt) => {
       try {
-        await ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId });
+        await ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId, backgroundStopAt });
         logger.info('Background session stop requested', { sessionId });
       } catch (error) {
         logger.error('Failed to stop background session', error);

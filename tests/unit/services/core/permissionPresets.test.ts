@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getPresetConfig, isCommandBlocked, isPathTrusted } from '../../../../src/host/services/core/permissionPresets';
+import { getPresetConfig, isCommandBlocked, isDangerousCommand, isPathTrusted } from '../../../../src/host/services/core/permissionPresets';
 
 describe('getPresetConfig autoApprove（子 agent 权限档）', () => {
   it('development 放开 network（研究型子 agent 联网调研），write/execute 仍受控', () => {
@@ -89,5 +89,47 @@ describe('ci 档（详情页「放手」）保留硬门', () => {
 
   it('危险命令仍要二次确认', () => {
     expect(getPresetConfig('ci').confirmDangerousCommands).toBe(true);
+  });
+});
+
+const RM_FLAG_FORMS = [
+  '-R', '-r', '-f', '-rf', '-fr', '-Rf', '--recursive', '--force', '-r -f', '-- -rf',
+];
+const RM_OPERANDS = ['x', '/tmp/x', '~/x', ''];
+const rmVariants = RM_FLAG_FORMS.flatMap((flags) =>
+  RM_OPERANDS.map((operand) => `rm ${flags} ${operand}`.trimEnd()),
+);
+
+describe('isDangerousCommand rm flag variants', () => {
+  it.each(rmVariants)('dangerous: %s', (command) => {
+    expect(isDangerousCommand(command)).toBe(true);
+  });
+
+  it('dangerous: bare rm -rf', () => {
+    expect(isDangerousCommand('rm -rf')).toBe(true);
+  });
+
+  it.each(['rm /tmp/x', 'rm ~/x', 'rm -rf /', 'sudo rm a', 'git reset --hard', 'mkfs.ext4 /dev/sda'])(
+    'no narrowing: %s',
+    (command) => {
+      expect(isDangerousCommand(command)).toBe(true);
+    },
+  );
+
+  it.each(['rm file.txt', 'grep -rn rm', 'docker rm'])('not flagged: %s', (command) => {
+    expect(isDangerousCommand(command)).toBe(false);
+  });
+
+  // 展开 / 通配粘在 flag 或 rm 上：`-rf{,}` 展开成 `-rf -rf`，`-rf$x` 在 x 为空时就是 `-rf`
+  it.each([
+    'rm -rf{,} ./build',
+    'rm -rf$empty ./build',
+    'rm -rf"$empty" ./build',
+    'rm -v -rf{,} ./build',
+    'rm ./build --force{,}',
+    '${x}rm -rf ./build',
+    'grm -rf ./build',
+  ])('dangerous with glued expansion: %s', (command) => {
+    expect(isDangerousCommand(command)).toBe(true);
   });
 });

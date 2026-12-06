@@ -24,13 +24,12 @@ import {
   registerDistilledSkillPromotion,
 } from './distillSignalStore';
 
-export type { SkillDraftOrigin };
-
 const logger = createLogger('SkillDraftQueue');
 
 const DRAFT_META_FILENAME = 'draft.json';
 const REJECTED_LEDGER_FILENAME = 'rejected.json';
 const ACCEPTED_LEDGER_FILENAME = 'accepted.json';
+const enqueuingUserDraftKeys = new Set<string>();
 
 interface RejectedLedgerEntry {
   patternKey: string;
@@ -62,7 +61,7 @@ export interface SkillDraftMeta {
   status: 'pending';
 }
 
-export interface SkillDraftStep {
+interface SkillDraftStep {
   toolName: string;
   args: Record<string, unknown>;
 }
@@ -83,12 +82,12 @@ function getAcceptedLedgerPath(): string {
 // 草稿生成
 // ----------------------------------------------------------------------------
 
-function sanitizeDraftId(name: string, timestamp: number): string {
+function sanitizeDraftId(name: string, timestamp: number, maxNameChars: number): string {
   const safe = name
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
+    .slice(0, maxNameChars);
   return `${safe || 'workflow'}-${timestamp}`;
 }
 
@@ -117,10 +116,13 @@ export function generateDraftSkillMd(input: {
   applicability?: ReviewedSkillApplicability;
 }): string {
   const origin: SkillDraftOrigin = input.origin ?? 'telemetry-distilled';
+  const descriptionYaml = origin === 'user-described'
+    ? JSON.stringify(input.description)
+    : `"${input.description.replace(/"/g, "'")}"`;
   const fm: string[] = [
     '---',
-    `name: ${input.name}`,
-    `description: "${input.description.replace(/"/g, "'")}"`,
+    `name: ${origin === 'user-described' ? JSON.stringify(input.name) : input.name}`,
+    `description: ${descriptionYaml}`,
     'depends: []',
     `provides: [skill:${input.name}]`,
     'user-invocable: true',
@@ -154,6 +156,8 @@ export function generateDraftSkillMd(input: {
   }
   fm.push('---');
   const frontmatter = fm.join('\n');
+
+  if (origin === 'user-described' && input.body) return `${frontmatter}\n\n${input.body.trim()}\n`;
 
   // LLM 复盘草稿：正文 = 模型提炼的可复用指南
   if (input.body?.trim()) {
@@ -313,9 +317,9 @@ export async function listSkillDrafts(): Promise<SkillDraftMeta[]> {
 }
 
 /**
- * 把成功模式入队为草稿。同一 patternKey 已在队列中、已被接受，或仍在拒绝冷却期则跳过。
+ * 草稿入队所需的描述、来源与正文。
  */
-export async function enqueueSkillDraft(input: {
+type SkillDraftInput = {
   name: string;
   description: string;
   patternKey: string;
@@ -326,12 +330,25 @@ export async function enqueueSkillDraft(input: {
   toolSequence?: string[];
   occurrences?: number;
   exampleSteps?: SkillDraftStep[];
-  /** LLM 复盘路径用：直接采用的 skill 正文（Markdown） */
+  /** LLM 复盘或用户描述路径用：直接采用的 skill 正文（Markdown） */
   body?: string;
   /** LLM 复盘生成的机器可判适用字段；语义 [IF] 已固化在 body */
   applicability?: ReviewedSkillApplicability;
   timestamp?: number;
-}): Promise<SkillDraftMeta | null> {
+};
+
+export async function enqueueSkillDraft(input: SkillDraftInput): Promise<SkillDraftMeta | null> {
+  if (input.origin !== 'user-described') return writePendingDraft(input);
+  if (enqueuingUserDraftKeys.has(input.patternKey)) return null;
+  enqueuingUserDraftKeys.add(input.patternKey);
+  try {
+    return await writePendingDraft(input);
+  } finally {
+    enqueuingUserDraftKeys.delete(input.patternKey);
+  }
+}
+
+async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta | null> {
   const createdAt = input.timestamp ?? Date.now();
   const origin: SkillDraftOrigin = input.origin ?? 'telemetry-distilled';
 
@@ -366,7 +383,7 @@ export async function enqueueSkillDraft(input: {
     return null;
   }
 
-  const id = sanitizeDraftId(input.name, createdAt);
+  const id = sanitizeDraftId(input.name, createdAt, origin === 'user-described' ? 64 : 48);
   const draftDir = path.join(getSkillDraftsDir(), id);
   await fs.mkdir(draftDir, { recursive: true });
 
@@ -408,6 +425,16 @@ export async function enqueueSkillDraft(input: {
   return meta;
 }
 
+export async function readSkillDraftBody(id: string): Promise<string | null> {
+  if (typeof id !== 'string' || !id || id === '.' || id === '..' || id !== path.basename(id)) return null;
+  try {
+    const draft = await parseSkillMd(path.join(getSkillDraftsDir(), id), 'user');
+    return draft.promptContent;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 用户确认草稿：把 SKILL.md 移入用户 skills 目录并刷新 discovery。
  */
@@ -439,23 +466,27 @@ export async function confirmSkillDraft(
       };
     }
 
-    // ADR-034 层④：草稿照常生成和保留，但转正必须拿到 N 个不同真实会话的正向证据。
-    // DB 不可用时 fail-closed，不能把“无法核验”当成“证据足够”。
-    const positiveEvidence = getDistillPositiveEvidenceCount(meta.patternKey);
-    const requiredEvidence = getSkillPromotionEvidenceThreshold();
-    if (positiveEvidence === null || positiveEvidence < requiredEvidence) {
-      logger.info('Skill draft promotion blocked: insufficient positive usage evidence', {
-        id,
-        name: meta.name,
-        positiveEvidence,
-        requiredEvidence,
-      });
-      return {
-        success: false,
-        error: positiveEvidence === null
-          ? '使用证据账本不可用，无法安全转正。'
-          : `真实使用正向证据不足：当前 ${positiveEvidence} 次，至少需要 ${requiredEvidence} 次。`,
-      };
+    // 2026-12-02 owner decision A1: a user-described draft relies on explicit confirmation.
+    const requiresUsageEvidence = meta.origin !== 'user-described';
+    if (requiresUsageEvidence) {
+      // ADR-034 层④：草稿照常生成和保留，但转正必须拿到 N 个不同真实会话的正向证据。
+      // DB 不可用时 fail-closed，不能把“无法核验”当成“证据足够”。
+      const positiveEvidence = getDistillPositiveEvidenceCount(meta.patternKey);
+      const requiredEvidence = getSkillPromotionEvidenceThreshold();
+      if (positiveEvidence === null || positiveEvidence < requiredEvidence) {
+        logger.info('Skill draft promotion blocked: insufficient positive usage evidence', {
+          id,
+          name: meta.name,
+          positiveEvidence,
+          requiredEvidence,
+        });
+        return {
+          success: false,
+          error: positiveEvidence === null
+            ? '使用证据账本不可用，无法安全转正。'
+            : `真实使用正向证据不足：当前 ${positiveEvidence} 次，至少需要 ${requiredEvidence} 次。`,
+        };
+      }
     }
 
     // fail-closed 安全闸：草稿入库前过内容扫描，命中 critical 危险命令 / 明文密钥则拒绝。
@@ -473,13 +504,15 @@ export async function confirmSkillDraft(
     }
 
     const acceptedAt = Date.now();
-    const lifecycle = registerDistilledSkillPromotion({
-      skillName: meta.name,
-      patternKey: meta.patternKey,
-      promotedAt: acceptedAt,
-    });
-    if (!lifecycle) {
-      return { success: false, error: '使用证据账本写入失败，草稿未转正。' };
+    if (requiresUsageEvidence) {
+      const lifecycle = registerDistilledSkillPromotion({
+        skillName: meta.name,
+        patternKey: meta.patternKey,
+        promotedAt: acceptedAt,
+      });
+      if (!lifecycle) {
+        return { success: false, error: '使用证据账本写入失败，草稿未转正。' };
+      }
     }
 
     const skillsDir = getSkillsDir(workingDirectory);
@@ -487,7 +520,7 @@ export async function confirmSkillDraft(
     await fs.mkdir(targetDir, { recursive: true });
 
     const skillPath = path.join(targetDir, 'SKILL.md');
-    await fs.writeFile(skillPath, skillContent, 'utf-8');
+    await fs.writeFile(skillPath, skillContent, { encoding: 'utf-8', flag: requiresUsageEvidence ? 'w' : 'wx' });
     await fs.rm(draftDir, { recursive: true, force: true });
     // 记入 accepted ledger：同一 pattern 已采纳后不再跨会话重复蒸馏打扰
     await recordAcceptedKey(meta.patternKey, meta.name, acceptedAt);

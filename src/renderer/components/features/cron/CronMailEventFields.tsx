@@ -4,7 +4,8 @@
 // 账号与邮箱都来自 useMailSources（cron:listMailSources → mail 连接器），全程下拉、
 // 不给自由文本（账号名手滑打错 = 任务静默永不触发）。邮箱缺省 INBOX；换账号时
 // 旧邮箱绑定不再有意义，回落默认。连接器不可用按 reason 给三态可区分提示
-//（没启用 / 没授权 / 非 macOS），前两态带「去设置」按钮直达连接器设置。
+//（没启用 / 没授权 / 非 macOS）：没启用带「去设置」直达连接器设置；没授权时
+// macOS 记住了拒绝、不会再弹窗，改给「打开系统设置」（隐私与安全性 > 自动化）+「重试」。
 // 预算字段与护栏提示与通道事件字段（CronEventScheduleFields）同款：event 任务
 // 必填单次预算，判据来自 shared 校验器，呈现走 reason → 本地化文案。
 // ============================================================================
@@ -18,7 +19,10 @@ import { Input } from '../../primitives/Input';
 import { Select } from '../../primitives/Select';
 import { FormField } from '../../composites/FormField';
 import { useI18n } from '../../../hooks/useI18n';
+import { ConnectorSystemSettingsButton } from '../../composites/ConnectorSystemSettingsButton';
+import { getMailDeniedRecovery } from '../../../utils/connectorDeniedRecovery';
 import { useAppStore } from '../../../stores/appStore';
+import { mailboxOptionLabels } from '../../../utils/mailboxDisplayName';
 import { useMailSources } from './useMailSources';
 
 interface CronMailEventFieldsProps {
@@ -54,7 +58,7 @@ export const CronMailEventFields: React.FC<CronMailEventFieldsProps> = ({
   onBudgetChange,
   violation,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const cc = t.cronCenter;
   const openSettingsTab = useAppStore((state) => state.openSettingsTab);
   const { state, reload } = useMailSources();
@@ -63,6 +67,8 @@ export const CronMailEventFields: React.FC<CronMailEventFieldsProps> = ({
   const accounts = state.status === 'ready' ? state.accounts : [];
   const listedMailboxes = state.status === 'ready' ? (state.mailboxesByAccount[accountId] ?? []) : [];
   const staleAccount = state.status === 'ready' && accountId !== '' && !accounts.some((account) => account.name === accountId);
+
+  const recovery = getMailDeniedRecovery(state.status === 'unavailable' ? state.reason : undefined, t);
 
   const handleAccountChange = (value: string) => {
     if (value === '__unavailable__') return;
@@ -77,12 +83,14 @@ export const CronMailEventFields: React.FC<CronMailEventFieldsProps> = ({
     ...accounts.map((account) => ({ value: account.name, label: account.name })),
   ];
 
+  const mailboxLabels = mailboxOptionLabels(listedMailboxes, language);
   const mailboxOptions = [
     // 空 value = 缺省 INBOX（不落键）；排在首位，显式选其他邮箱后仍可切回。
     { value: '', label: cc.eventMailboxDefaultLabel },
+    // 显示名只换 label（中文界面把常见系统邮箱译成中文），value 始终是连接器给的原名。
     ...listedMailboxes
-      .filter((name) => name !== CRON_EVENT_TRIGGER.DEFAULT_MAILBOX)
-      .map((name) => ({ value: name, label: name })),
+      .map((name, index) => ({ value: name, label: mailboxLabels[index] }))
+      .filter((option) => option.value !== CRON_EVENT_TRIGGER.DEFAULT_MAILBOX),
   ];
 
   return (
@@ -112,17 +120,18 @@ export const CronMailEventFields: React.FC<CronMailEventFieldsProps> = ({
         >
           <p>
             {state.reason === 'connector-not-enabled' && cc.eventMailUnavailableNotEnabled}
-            {state.reason === 'not-authorized' && cc.eventMailUnavailableNotAuthorized}
+            {recovery?.guidance}
             {state.reason === 'unsupported-platform' && cc.eventMailUnavailablePlatform}
             {state.reason === 'read-error' && cc.eventMailReadError}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {(state.reason === 'connector-not-enabled' || state.reason === 'not-authorized') && (
+            {state.reason === 'connector-not-enabled' && (
               <Button type="button" size="sm" variant="ghost" onClick={() => openSettingsTab('mcp')}>
                 {cc.eventMailGoSettings}
               </Button>
             )}
-            {state.reason === 'read-error' && (
+            {recovery && <ConnectorSystemSettingsButton recovery={recovery} />}
+            {(state.reason === 'not-authorized' || state.reason === 'read-error') && (
               <Button type="button" size="sm" variant="ghost" onClick={reload}>
                 {cc.eventMailRetry}
               </Button>

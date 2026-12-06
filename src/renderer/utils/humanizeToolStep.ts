@@ -1,4 +1,5 @@
 import { EXCEL_READ_ACTIONS, EXCEL_WRITE_ACTIONS } from '@shared/constants/excelActions';
+import { ASK_USER_QUESTION_TOOL_NAMES } from '@shared/constants/tools';
 import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy';
 import { resolveSkillName } from '@shared/resolveSkillName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
@@ -15,6 +16,7 @@ import { formatDisplayPath } from './displayPath';
 import type { Translations } from '../i18n';
 import type { OfficeToolKind } from '../i18n/toolStepVerbs';
 import type { ToolCallTargetContext, ToolStepLabelKey, ToolStepStatus } from '@shared/contract';
+import type { Task } from '@shared/contract/backgroundTask';
 import { getHumanToolLabel } from './toolHumanLabel';
 import { isComputerUseMcpServer, parseMcpToolName, shouldHideMcpServerSlug } from './mcpServerLabel';
 import {
@@ -23,6 +25,7 @@ import {
 } from '@shared/contract/workbenchTools';
 
 const ARG_PREVIEW_MAX = 80;
+const ANCHORED_PATH_RE = /^(?:[\\/]|[a-z]:[\\/]|~[\\/])/i;
 
 function takePreview(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -32,7 +35,7 @@ function takePreview(value: unknown): string {
 }
 
 /** 路径专用：不走 takePreview 尾部截断，交给 formatDisplayPath 做中段省略 */
-function firstPath(args: Record<string, unknown>, keys: string[]): string {
+function firstPath(args: Record<string, unknown>, keys: string[], display?: 'basename' | 'absolute-basename'): string {
   for (const key of keys) {
     const value = args[key];
     if (typeof value !== 'string') continue;
@@ -42,7 +45,8 @@ function firstPath(args: Record<string, unknown>, keys: string[]): string {
     const cleaned = trimmed.includes(' offset=') || trimmed.includes(' limit=')
       ? trimmed.split(' ')[0]
       : trimmed;
-    return formatDisplayPath(cleaned);
+    const basenameOnly = display === 'basename' || (display === 'absolute-basename' && ANCHORED_PATH_RE.test(cleaned));
+    return formatDisplayPath(basenameOnly ? cleaned.split(/[\\/]/).filter(Boolean).pop() ?? '' : cleaned);
   }
   return '';
 }
@@ -101,11 +105,11 @@ function isMessagingMcpTool(server: string, tool: string): boolean {
 }
 
 type ToolCategory =
-  | 'read' | 'write' | 'edit' | 'bash' | 'search' | 'listDir' | 'office' | 'fileStat'
+  | 'read' | 'write' | 'append' | 'edit' | 'bash' | 'search' | 'listDir' | 'office' | 'fileStat'
   | 'webSearch' | 'webFetch' | 'mcpChannel' | 'mcp'
   | 'subagentSpawn' | 'subagentMessage' | 'agentConversation' | 'todo' | 'planUpdate' | 'planRead'
   | 'delegateSession' | 'listSessionCandidates' | 'delegateTask' | 'taskStatus' | 'steerTask' | 'cancelTask'
-  | 'taskManager' | 'skill' | 'screenshot' | 'computerUse' | 'browserAction'
+  | 'taskManager' | 'skill' | 'skillDraft' | 'screenshot' | 'computerUse' | 'browserAction'
   | 'askUser' | 'memoryStore' | 'memorySearch' | 'toolSearch' | 'unknown';
 
 const READ_TOOLS = new Set(['Read', 'read_file', 'read_pdf', 'read_xlsx', 'ReadDocument']);
@@ -147,7 +151,7 @@ const SKILL_TOOLS = new Set(['skill', 'Skill']);
 const SCREENSHOT_TOOLS = new Set(['screenshot']);
 const COMPUTER_TOOLS = new Set(['computer_use']);
 const BROWSER_TOOLS = new Set(['browser_action']);
-const ASK_USER_TOOLS = new Set(['AskUserQuestion']);
+const ASK_USER_TOOLS = new Set<string>(ASK_USER_QUESTION_TOOL_NAMES);
 const MEMORY_STORE_TOOLS = new Set(['memory_store']);
 const MEMORY_SEARCH_TOOLS = new Set(['memory_search']);
 // ToolSearch：工具目录检索，对用户零意义的纯内部动作，不进主流聚合行
@@ -168,6 +172,9 @@ export function classifyToolCall(name: string, args: Record<string, unknown> | u
   return classifyToolName(name);
 }
 
+/** The background task a handed-off call went to: only its outcome and recorded outputs matter here. */
+type HandoffTaskOutcome = Pick<Task, 'status' | 'outputRefs'>;
+
 /** ExcelAutomate 的步骤只显示文件名（不露完整路径）；generate 用 output_path。 */
 function excelFileName(args: Record<string, unknown>): string {
   const raw = (args.action === 'generate' ? [args.output_path] : [args.file_path]).find((v): v is string => typeof v === 'string' && v.trim() !== '');
@@ -183,6 +190,7 @@ function officeFileName(args: Record<string, unknown>): string {
 export function classifyToolName(name: string): ToolCategory {
   if (READ_TOOLS.has(name)) return 'read';
   if (WRITE_TOOLS.has(name)) return 'write';
+  if (name === 'Append') return 'append';
   if (EDIT_TOOLS.has(name)) return 'edit';
   if (BASH_TOOLS.has(name)) return 'bash';
   if (SEARCH_TOOLS.has(name)) return 'search';
@@ -204,6 +212,7 @@ export function classifyToolName(name: string): ToolCategory {
   if (PLAN_READ_TOOLS.has(name)) return 'planRead';
   if (TASK_MANAGER_TOOLS.has(name)) return 'taskManager';
   if (SKILL_TOOLS.has(name)) return 'skill';
+  if (name === 'propose_skill') return 'skillDraft';
   if (SCREENSHOT_TOOLS.has(name)) return 'screenshot';
   if (COMPUTER_TOOLS.has(name)) return 'computerUse';
   if (BROWSER_TOOLS.has(name)) return 'browserAction';
@@ -497,6 +506,17 @@ export function parseDelegateSessionReceipt(result?: { success?: boolean; output
   }
 }
 
+/**
+ * A handed-off ExcelAutomate write reads as the write itself once the background task it went to
+ * finished and recorded that very workbook among its outputs. Until then, or when the task wrote
+ * something else, the row keeps saying it was handed off.
+ */
+function handedOffExcelWriteDone(name: string, args: Record<string, unknown> | undefined, task: HandoffTaskOutcome | undefined): boolean {
+  if (name !== 'ExcelAutomate' || classifyToolCall(name, args) !== 'write' || task?.status !== 'completed') return false;
+  const target = excelFileName(args ?? {});
+  return Boolean(target) && task.outputRefs.some((ref) => ref.path?.split(/[\\/]/).filter(Boolean).pop() === target);
+}
+
 export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): string {
   const t = args[2];
   const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
@@ -504,13 +524,36 @@ export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): str
   const notRun = args[4] === 'failed' && args[6]?.notRun === true;
   const skippedBash = args[6]?.skipped === true && classifyToolName(args[0]) === 'bash';
   const step = args[6]?.handedOff === true
-    ? t.toolStepHumanize.handedOffStep
+    ? handedOffExcelWriteDone(args[0], args[1], args[6].handoffTask)
+      ? buildToolStep(args[0], args[1], t, args[3], 'completed', args[5])
+      : t.toolStepHumanize.handedOffStep
     : skippedBash
     ? t.toolStepHumanize.skippedCommands.one
     : notRun
     ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], 'pending-approval', args[5], args[6])}`
     : buildToolStep(...args);
   return humanizeInternalText(step, language).text;
+}
+
+/**
+ * 「你已允许」回执在工具没有成功时的动作句：只说批准了什么（「邮件 · 保存邮件草稿」），不用完成时，
+ * 也不下结论——结论只在失败行给一次。取请求式，剥掉带 intentWrap 外壳的那一段（连接器句是
+ * 「邮件 · 请求保存邮件草稿」，外壳在分隔符之后）；没有这一段的保持请求式。
+ */
+export function humanizeApprovedToolAction(
+  name: string,
+  args: Record<string, unknown> | undefined,
+  t: Translations,
+  stepLabel?: ToolStepLabelKey,
+): string {
+  const parts = humanizeToolStep(name, args, t, undefined, 'pending-approval', stepLabel).split(' · ');
+  const [prefix = '', suffix = ''] = t.toolStepHumanize.intentWrap['pending-approval'].split('{action}');
+  const index = parts.findIndex((part) => part.startsWith(prefix) && part.endsWith(suffix));
+  if (index >= 0) {
+    const action = parts[index].slice(prefix.length, parts[index].length - suffix.length);
+    parts[index] = `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
+  }
+  return parts.join(' · ');
 }
 
 function buildToolStep(
@@ -520,7 +563,7 @@ function buildToolStep(
   shortDescription?: string,
   status: ToolStepStatus = 'completed',
   stepLabel?: ToolStepLabelKey,
-  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
+  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
 ): string {
   // Both an observed reply and a sent reply can complete this step.
   if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
@@ -573,7 +616,9 @@ function buildToolStep(
     : schemaDescription;
   if (
     isSemanticToolUIEnabled()
-    && !(name === 'ExcelAutomate' && (toolKind === 'read' || toolKind === 'write'))
+    && toolKind !== 'read'
+    && toolKind !== 'listDir'
+    && !(name === 'ExcelAutomate' && toolKind === 'write')
     && status === 'completed'
     && preferredDescription
     && matchesUiScript(preferredDescription, t)
@@ -589,12 +634,16 @@ function buildToolStep(
 
   switch (toolKind) {
     case 'read': {
-      const target = name === 'ExcelAutomate' ? excelFileName(a) : firstPath(a, ['file_path', 'path']);
+      const target = name === 'ExcelAutomate' ? excelFileName(a) : firstPath(a, ['file_path', 'path'], 'absolute-basename');
       return target ? (name === 'ExcelAutomate' && status === 'completed' ? t.toolStepHumanize.excelRead : h.read).replace('{target}', target) : h.readFallback;
     }
     case 'write': {
       const target = name === 'ExcelAutomate' ? excelFileName(a) : firstPath(a, ['file_path', 'path']);
       return target ? (name === 'ExcelAutomate' && status === 'completed' ? t.toolStepHumanize.excelWrite : h.write).replace('{target}', target) : h.writeFallback;
+    }
+    case 'append': {
+      const target = firstPath(a, ['file_path'], 'basename');
+      return target ? h.append.replace('{target}', target) : h.appendFallback;
     }
     case 'edit': {
       const target = firstPath(a, ['file_path', 'path']);
@@ -606,11 +655,11 @@ function buildToolStep(
     }
     case 'listDir': {
       // "."/"./"/缺省 = 工作目录本身（ListDirectory schema：path 默认 workingDir）；
-      // "~"/"~/" = 主目录。裸符号「查看了 . 目录」「查看了 ~ 目录」对用户不可读，
-      // 换成对应的人话目标；其余路径照旧走 {target} 模板。
+      // "~"/"~/" = 主目录。绝对位置缺少可读的工作区名称，默认行只描述查看动作。
       const rawPath = typeof a.path === 'string' ? a.path.trim() : '';
       if (rawPath === '' || rawPath === '.' || rawPath === './') return h.listDirWorking;
       if (rawPath === '~' || rawPath === '~/') return h.listDirHome;
+      if (ANCHORED_PATH_RE.test(rawPath)) return h.listDirFallback;
       const target = firstPath(a, ['path']);
       return target ? h.listDir.replace('{target}', target) : h.listDirFallback;
     }
@@ -716,6 +765,8 @@ function buildToolStep(
       return h.planRead;
     case 'taskManager':
       return h.taskManager;
+    case 'skillDraft':
+      return t.toolStepHumanize.skillDraft[status];
     case 'skill': {
       // Skill schema 用 command 传技能名；历史/别名可能用 skill / name
       const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
@@ -772,6 +823,7 @@ function groupBucketFor(category: ToolCategory): GroupBucket | null {
       return null;
     case 'read':
     case 'write':
+    case 'append':
     case 'edit':
     case 'listDir':
     case 'search':

@@ -1174,13 +1174,13 @@ describe('TurnBasedTraceView streaming scroll drivers', () => {
       activeTurnIndex: -1,
       turns: [
         { ...makeStreamingTurn(), status: 'completed' },
-        { ...makeStreamingTurn({ turnNumber: 2, turnId: 'turn-2', startTime: 200 }), status: 'completed' },
+        { ...makeStreamingTurn({ turnNumber: 2, turnId: 'turn-2', startTime: 200, nodes: [{ id: 'user-2', type: 'user', content: 'question', timestamp: 200 }, { id: 'assistant-live-2', type: 'assistant_text', content: 'partial answer', timestamp: 220 }] }), status: 'completed' },
         { ...makeStreamingTurn({ turnNumber: 3, turnId: 'turn-3', startTime: 300 }), status: 'completed' },
       ],
     };
     render(React.createElement(TurnBasedTraceView, {
       projection,
-      searchMatches: [{ turnIndex: 1, nodeIndex: 0, offset: 5 }],
+      searchMatches: [{ turnIndex: 1, nodeIndex: 0, messageId: '', nodeId: 'user-2', offset: 5 }],
       activeMatchIndex: 0,
     }));
     flushView();
@@ -1208,10 +1208,10 @@ describe('TurnBasedTraceView streaming scroll drivers', () => {
       activeTurnIndex: -1,
       turns: [
         { ...makeStreamingTurn(), status: 'completed' },
-        { ...makeStreamingTurn({ turnNumber: 2, turnId: 'turn-2', startTime: 200 }), status: 'completed' },
+        { ...makeStreamingTurn({ turnNumber: 2, turnId: 'turn-2', startTime: 200, nodes: [{ id: 'user-2', type: 'user', content: 'question', timestamp: 200 }, { id: 'assistant-live-2', type: 'assistant_text', content: 'partial answer', timestamp: 220 }] }), status: 'completed' },
       ],
     };
-    const match = { turnIndex: 1, nodeIndex: 0, offset: 5 };
+    const match = { turnIndex: 1, nodeIndex: 0, messageId: '', nodeId: 'user-2', offset: 5 };
     const view = render(React.createElement(TurnBasedTraceView, {
       projection,
       searchMatches: [match],

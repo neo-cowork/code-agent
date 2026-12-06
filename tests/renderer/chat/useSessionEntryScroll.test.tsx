@@ -6,7 +6,7 @@ import { isContentHiddenBelow, revealTurnEnd, useSessionEntryScroll } from '../.
 
 const turns = (n: number) => Array.from({ length: n }, (_, i) => ({ turnId: `t${i}` })) as unknown as TraceTurn[];
 
-function setup(sessionId: string, list: TraceTurn[], overrides: { streaming?: boolean } = {}) {
+function setup(sessionId: string, list: TraceTurn[], overrides: { streaming?: boolean; searchLanding?: boolean } = {}) {
   const scroller = document.createElement('div');
   Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true });
   Object.defineProperty(scroller, 'clientHeight', { value: 1000, configurable: true });
@@ -23,6 +23,7 @@ function setup(sessionId: string, list: TraceTurn[], overrides: { streaming?: bo
     sessionEntrySettlingRef: { current: false },
     userScrollLastInteractionAtRef: { current: 0 },
     setIsAtBottom: vi.fn(),
+    searchLandingActive: Boolean(overrides.searchLanding),
   };
   return props;
 }
@@ -73,12 +74,43 @@ describe('useSessionEntryScroll · 入场隐藏', () => {
     expect(result.current.entryHidden).toBe(false);
   });
 
+  it('单轮会话（新会话首条消息/刚点停止）不隐藏列表，避免消息区空白', () => {
+    const props = setup('s1', turns(1));
+    const { result } = renderHook(() => useSessionEntryScroll(props));
+    expect(result.current.entryHidden).toBe(false);
+  });
+
   it('空会话不隐藏；切换到新会话重新隐藏', () => {
     const props = setup('s1', []);
     const { result, rerender } = renderHook((p) => useSessionEntryScroll(p), { initialProps: props });
     expect(result.current.entryHidden).toBe(false);
     rerender({ ...props, sessionId: 's2', turns: turns(10), projectionTurnsRef: { current: turns(10) } });
     expect(result.current.entryHidden).toBe(true);
+  });
+
+  it('有激活搜索命中时入场不落底：range 回报即揭示，不 scrollToIndex(end)、不起落底结算', async () => {
+    const props = setup('s1', turns(45), { searchLanding: true });
+    const scrollToIndex = vi.fn();
+    props.virtuosoRef.current = { scrollToIndex } as never;
+    const { result } = renderHook(() => useSessionEntryScroll(props));
+    expect(result.current.entryHidden).toBe(true);
+    act(() => { result.current.noteRange(); });
+    expect(result.current.entryHidden).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(scrollToIndex).not.toHaveBeenCalled();
+    expect(props.activeDisplayScrollCancelRef.current).toBeNull();
+  });
+
+  it('range 回报后、落底前才出现的搜索命中也让入场放弃落底', async () => {
+    const props = setup('s1', turns(45));
+    const scrollToIndex = vi.fn();
+    props.virtuosoRef.current = { scrollToIndex } as never;
+    const { result, rerender } = renderHook((p) => useSessionEntryScroll(p), { initialProps: props });
+    act(() => { result.current.noteRange(); });
+    rerender({ ...props, searchLandingActive: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(scrollToIndex).not.toHaveBeenCalled();
+    expect(result.current.entryHidden).toBe(false);
   });
 
   it('pending 期间用户滚轮取消入场（main #3091 路径）时也揭示', async () => {

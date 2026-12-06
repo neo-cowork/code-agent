@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import {
+  buildWorkbenchMcpRegistryItem,
+  type WorkbenchMcpRegistryItem,
+} from '../../../src/renderer/utils/workbenchCapabilityRegistry';
 import {
   getWorkbenchCapabilityQuickActionFeedback,
   getWorkbenchCapabilityQuickActions,
@@ -12,6 +15,27 @@ const invalidMcpTokenError = [
 ].join(' ');
 
 describe('workbenchQuickActions', () => {
+  it('keeps the MCP settings resend hint for chat and suppresses it on the Connectors page', () => {
+    const capability = buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id: 'github',
+      label: 'GitHub',
+      selected: true,
+      enabled: true,
+      status: 'error',
+      error: 'Connection closed',
+      transport: 'stdio',
+      toolCount: 0,
+      resourceCount: 0,
+    });
+    const completion = { kind: 'open_mcp_settings', completedAt: 1 } as const;
+    const chatFeedback = getWorkbenchCapabilityQuickActionFeedback(capability, completion);
+    const connectorsFeedback = getWorkbenchCapabilityQuickActionFeedback(capability, completion, 'connectorsPage');
+    expect(chatFeedback?.message).toContain('修好后重发这条消息');
+    expect(connectorsFeedback).toBeNull();
+    process.stdout.write(`default chat feedback: ${chatFeedback?.message} | Connectors page feedback: ${connectorsFeedback}\n`);
+  });
+
   it('builds the shortest-path quick actions for blocked capabilities', () => {
     const skillActions = getWorkbenchCapabilityQuickActions({
       kind: 'skill',
@@ -300,6 +324,7 @@ describe('workbenchQuickActions', () => {
       retryConnector,
       probeConnector,
       repairConnectorPermission,
+      openConnectorSystemSettings: vi.fn(),
       disconnectConnector,
       removeConnector,
       openConnectorApp,
@@ -346,6 +371,7 @@ describe('workbenchQuickActions', () => {
       retryConnector,
       probeConnector,
       repairConnectorPermission,
+      openConnectorSystemSettings: vi.fn(),
       disconnectConnector,
       removeConnector,
       openConnectorApp,
@@ -389,6 +415,7 @@ describe('workbenchQuickActions', () => {
       retryConnector,
       probeConnector,
       repairConnectorPermission,
+      openConnectorSystemSettings: vi.fn(),
       disconnectConnector,
       removeConnector,
       openConnectorApp,
@@ -433,6 +460,7 @@ describe('workbenchQuickActions', () => {
       retryConnector,
       probeConnector,
       repairConnectorPermission,
+      openConnectorSystemSettings: vi.fn(),
       disconnectConnector,
       removeConnector,
       openConnectorApp,
@@ -478,6 +506,7 @@ describe('workbenchQuickActions', () => {
       retryConnector,
       probeConnector,
       repairConnectorPermission,
+      openConnectorSystemSettings: vi.fn(),
       disconnectConnector,
       removeConnector,
       openConnectorApp,
@@ -517,6 +546,7 @@ describe('workbenchQuickActions', () => {
       retryConnector,
       probeConnector,
       repairConnectorPermission,
+      openConnectorSystemSettings: vi.fn(),
       disconnectConnector,
       removeConnector,
       openConnectorApp,
@@ -556,6 +586,7 @@ describe('workbenchQuickActions', () => {
       retryConnector,
       probeConnector,
       repairConnectorPermission,
+      openConnectorSystemSettings: vi.fn(),
       disconnectConnector,
       removeConnector,
       openConnectorApp,
@@ -617,6 +648,7 @@ describe('workbenchQuickActions', () => {
       retryConnector: vi.fn(),
       probeConnector: vi.fn(),
       repairConnectorPermission: vi.fn(),
+      openConnectorSystemSettings: vi.fn(),
       disconnectConnector: vi.fn(),
       removeConnector: vi.fn(),
       openConnectorApp: vi.fn(),
@@ -712,7 +744,7 @@ describe('workbenchQuickActions', () => {
       completedAt: 2,
     })).toEqual({
       tone: 'info',
-      message: '已断开 connector；它不会进入后续运行时 scope。',
+      message: '已断开连接器，后续消息将不再使用它。',
     });
   });
 
@@ -888,6 +920,7 @@ describe('workbenchQuickActions', () => {
       retryConnector: vi.fn(),
       probeConnector: vi.fn(),
       repairConnectorPermission: vi.fn(),
+      openConnectorSystemSettings: vi.fn(),
       disconnectConnector: vi.fn(),
       removeConnector: vi.fn(),
       openConnectorApp: vi.fn(),

@@ -1,6 +1,8 @@
 import type { TraceNode, TraceProjection } from '@shared/contract/trace';
 import type { CrossSessionSearchResultItem } from '@shared/ipc/types';
 import type { SearchMatch } from '../components/features/chat/ChatSearchBar';
+import { createSearchMatch } from '../components/features/chat/searchMatchIdentity';
+import { isSkillStatusContent } from '../components/features/chat/MessageBubble/SkillStatusMessage';
 import type { PendingSessionSearchJump } from '../stores/sessionUIStore';
 import { stripLegacyTeamRecipeSeed } from '@shared/utils/legacyTeamRecipeDisplay';
 
@@ -10,6 +12,7 @@ import { stripLegacyTeamRecipeSeed } from '@shared/utils/legacyTeamRecipeDisplay
  * 用户节点先剥掉旧组队配方前缀（legacyTeamRecipeDisplay.ts），与气泡展示同一口径。
  */
 export function getTraceNodeSearchText(node: TraceNode): string {
+  if (node.subtype === 'skill_status' || (node.type === 'user' && isSkillStatusContent(node.content))) return '';
   const content = node.type === 'user' ? stripLegacyTeamRecipeSeed(node.content) : node.content;
   const result = node.toolCall?.result;
   return typeof result === 'string' && result ? `${content}\n${result}` : content;
@@ -43,7 +46,7 @@ function findQueryInTurn(
     const node = turn.nodes[nodeIndex];
     const offset = getTraceNodeSearchText(node).toLowerCase().indexOf(query);
     if (offset >= 0) {
-      return { turnIndex, nodeIndex, offset };
+      return createSearchMatch(node, turnIndex, nodeIndex, offset, query.length);
     }
   }
 
@@ -76,7 +79,7 @@ export function findSearchMatchForPendingJump(
         const content = getTraceNodeSearchText(node).toLowerCase();
         const queryOffset = query ? content.indexOf(query) : -1;
         if (query && queryOffset === -1) {
-          fallback ??= { turnIndex, nodeIndex, offset: 0 };
+          fallback ??= createSearchMatch(node, turnIndex, nodeIndex, 0);
           continue;
         }
 
@@ -87,11 +90,7 @@ export function findSearchMatchForPendingJump(
             ? preferredOffset
             : 0;
 
-        return {
-          turnIndex,
-          nodeIndex,
-          offset: Math.max(0, offset),
-        };
+        return createSearchMatch(node, turnIndex, nodeIndex, Math.max(0, offset), queryOffset >= 0 ? query.length : undefined);
       }
     }
 

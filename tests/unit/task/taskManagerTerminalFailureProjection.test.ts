@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Message } from '../../../src/shared/contract';
+import type { AgentEvent, Message } from '../../../src/shared/contract';
 import { HostReasonCode } from '../../../src/shared/contract/permission';
 import type { SessionCommandTask } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 
@@ -57,13 +57,16 @@ vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
   getToolResolver: () => ({
     getDefinition: (name: string) => {
       if (name === 'Write' || name === 'Edit') return { permissionLevel: 'write' };
+      if (name === 'Bash' || name === 'mcp__cua-driver__click') return { permissionLevel: 'execute' };
       if (name === 'Read' || name === 'read_xlsx') return { permissionLevel: 'read' };
       return undefined;
     },
   }),
 }));
 
-import { TaskManager } from '../../../src/host/task/TaskManager';
+import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/cuaSensitiveStep';
+import { modelVisibleTaskResultContent } from '../../../src/host/services/commandCenter/taskResultHandback';
+import { TaskManager, getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { projectTerminalResult } from '../../../src/host/services/commandCenter/terminalResultProjection';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
@@ -83,6 +86,7 @@ function runMessages(input: {
     name: string;
     success: boolean;
     metadata?: Record<string, unknown>;
+    output?: string;
   }>;
   conclusion: string;
 }): Message[] {
@@ -102,7 +106,7 @@ function runMessages(input: {
       toolResults: input.calls.map((call) => ({
         toolCallId: call.id,
         success: call.success,
-        ...(call.success ? { output: 'ok' } : { error: 'tool failed' }),
+        ...(call.success ? { output: call.output ?? 'ok' } : { error: 'tool failed' }),
         ...(call.metadata ? { metadata: call.metadata } : {}),
       })),
     },
@@ -134,10 +138,11 @@ async function runProjectedTask(
   orchestratorState.messageRuns.push(messages);
   const manager = new TaskManager({ maxConcurrentTasks: 1 });
   manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+  const wakeForegroundBrain = vi.fn();
   const center = new SessionCommandCenter(manager, {
     projectTerminalResult,
     persistMemberInput: vi.fn(),
-    wakeForegroundBrain: vi.fn(),
+    wakeForegroundBrain,
   });
   const spawned = await center.spawn({
     sessionId: 'session-1',
@@ -158,7 +163,7 @@ async function runProjectedTask(
   const card = resultCards()[0];
   const ledger = getBackgroundTaskLedger().listTasks({ sessionId: 'session-1' })[0];
   center.dispose();
-  return { task, card, ledger };
+  return { task, card, ledger, wakeForegroundBrain };
 }
 
 describe('background terminal failure projection', () => {
@@ -168,6 +173,128 @@ describe('background terminal failure projection', () => {
     projectionState.language = 'zh';
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
+  });
+
+  it('delivers the recorded user payment to the parent instead of the child claiming the click', async () => {
+    const handback = sensitiveStepHandbackResolution({ kind: 'payment', elementLabel: 'Pay now' }, 'done_by_user');
+    const { card, wakeForegroundBrain } = await runProjectedTask(runMessages({
+      calls: [{
+        id: 'payment-click', name: 'mcp__cua-driver__click', success: true,
+        output: handback.result,
+        metadata: { ...handback.metadata, executionStarted: false },
+      }],
+      conclusion: '__NEO_TASK_OUTCOME__{"status":"done","reason":"I clicked Pay now."}\nI clicked Pay now and confirmed the order.',
+    }), 'completed', 'en');
+
+    const report = 'You completed the payment yourself. Neo did not click the payment button.';
+    expect(modelVisibleTaskResultContent(card)).toContain(report);
+    expect(card.content).not.toContain('I clicked');
+    expect(projectionState.addMessage.mock.calls.map((call) => call[1])).toContainEqual(expect.objectContaining({
+      role: 'assistant',
+      content: report,
+    }));
+    expect(wakeForegroundBrain).not.toHaveBeenCalled();
+  });
+
+  // Foreground wake, background-agent wake and voice runs read an assistant message without a task id as their own reply.
+  it('announces the stored hand-back receipt to the chat window only, never to run observers', async () => {
+    const windowEvents: Array<{ sessionId: string; event: AgentEvent }> = [];
+    const observed: AgentEvent[] = [];
+    getTaskManager().initialize({ configService: {} as never, onAgentEvent: (sessionId, event) => windowEvents.push({ sessionId, event }) });
+    const stopObserving = getTaskManager().observeAgentEvents((_sessionId, event) => observed.push(event));
+    try {
+      const handback = sensitiveStepHandbackResolution({ kind: 'payment', elementLabel: 'Pay now' }, 'done_by_user');
+      await runProjectedTask(runMessages({
+        calls: [{ id: 'payment-click', name: 'mcp__cua-driver__click', success: true, output: handback.result,
+          metadata: { ...handback.metadata, executionStarted: false } }],
+        conclusion: '__NEO_TASK_OUTCOME__{"status":"done"}\nI clicked Pay now.',
+      }), 'completed');
+
+      const stored = projectionState.addMessage.mock.calls.map((call) => call[1] as Message)
+        .filter((message) => message.role === 'assistant');
+      expect(stored).toEqual([expect.objectContaining({ content: '你亲手完成了付款。Neo 没有点击付款按钮。' })]);
+      expect(windowEvents).toEqual([{ sessionId: 'session-1', event: { type: 'message', data: stored[0] } }]);
+      expect(observed).toEqual([]);
+    } finally {
+      stopObserving();
+      resetTaskManager();
+    }
+  });
+
+  it('reports a separate completed desktop action alongside the recorded payment', async () => {
+    const handback = sensitiveStepHandbackResolution({ kind: 'payment', elementLabel: 'Pay now' }, 'done_by_user');
+    const { card } = await runProjectedTask(runMessages({
+      calls: [
+        { id: 'favourite-click', name: 'mcp__cua-driver__click', success: true,
+          output: '✅ Performed AXPress on [1] AXButton "Add to favourites".' },
+        { id: 'payment-click', name: 'mcp__cua-driver__click', success: true, output: handback.result,
+          metadata: { ...handback.metadata, executionStarted: false } },
+      ],
+      conclusion: '__NEO_TASK_OUTCOME__{"status":"done","reason":"Both steps are done."}\nI added the headphones to favourites and clicked Pay now. Want me to click it again?',
+    }), 'completed', 'en');
+
+    expect(modelVisibleTaskResultContent(card)).toContain('Add to favourites');
+    expect(projectionState.addMessage.mock.calls.map((call) => call[1])).toContainEqual(expect.objectContaining({
+      role: 'assistant',
+      content: expect.stringMatching(/You completed the payment yourself\.[\s\S]*Add to favourites/),
+    }));
+    expect(card.content).not.toMatch(/clicked Pay now|click it again/);
+  });
+
+  it.each([
+    { outcome: 'done_by_user', expectedStatus: 'completed', receipt: '你亲手完成了付款。' },
+    { outcome: 'skipped', expectedStatus: 'failed', receipt: '付款步骤已跳过。' },
+  ] as const)('settles $outcome independently of the child’s partial report', async ({ outcome, expectedStatus, receipt }) => {
+    const handback = sensitiveStepHandbackResolution({ kind: 'payment' }, outcome);
+    const { card, wakeForegroundBrain } = await runProjectedTask(runMessages({
+      calls: [{
+        id: 'payment-click', name: 'mcp__cua-driver__click', success: true,
+        output: handback.result,
+        metadata: { ...handback.metadata, executionStarted: false },
+      }],
+      conclusion: '__NEO_TASK_OUTCOME__{"status":"partial","reason":"I did not click Pay now."}\nWant me to try again?',
+    }), expectedStatus);
+
+    expect(card.content).toContain(receipt);
+    expect(card.content).not.toMatch(/Pay now|再试一次|try again/);
+    expect(wakeForegroundBrain).not.toHaveBeenCalled();
+  });
+
+  it('preserves other unfinished work after a user completes the payment', async () => {
+    const handback = sensitiveStepHandbackResolution({ kind: 'payment' }, 'done_by_user');
+    const { card } = await runProjectedTask(runMessages({
+      calls: [{
+        id: 'payment-click', name: 'mcp__cua-driver__click', success: true,
+        output: handback.result,
+        metadata: { ...handback.metadata, executionStarted: false },
+      }],
+      conclusion: '__NEO_TASK_OUTCOME__{"status":"partial","remainingWork":true,"reason":"The receipt was unavailable."}\nPayment done.',
+    }), 'failed', 'en');
+
+    expect(card.content).toContain('You completed the payment yourself.');
+    expect(card.content).toContain('The receipt was unavailable.');
+    expect(projectionState.addMessage.mock.calls.map((call) => call[1])).toContainEqual(expect.objectContaining({
+      role: 'assistant',
+      content: expect.stringMatching(/You completed the payment yourself\.[\s\S]*The receipt was unavailable\./),
+    }));
+  });
+
+  it('does not count a hand-back as successful execution that clears a separate command failure', async () => {
+    const handback = sensitiveStepHandbackResolution({ kind: 'payment' }, 'done_by_user');
+    const { card } = await runProjectedTask(runMessages({
+      calls: [
+        { id: 'failed-command', name: 'Bash', success: false, metadata: { code: 'COMMAND_FAILED' } },
+        {
+          id: 'payment-click', name: 'mcp__cua-driver__click', success: true,
+          output: handback.result,
+          metadata: { ...handback.metadata, executionStarted: false },
+        },
+      ],
+      conclusion: '__NEO_TASK_OUTCOME__{"status":"done"}\nEverything worked.',
+    }), 'failed', 'en');
+
+    expect(card.content).toContain('You completed the payment yourself.');
+    expect(card.metadata?.backgroundTaskResult?.status).toBe('failed');
   });
 
   it('① approval timeout projects a failed task and one plain Chinese sentence', async () => {

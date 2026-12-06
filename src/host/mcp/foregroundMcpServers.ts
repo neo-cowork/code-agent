@@ -49,7 +49,10 @@ function selectEnabledUserMcpConfigs(configs: readonly MCPServerConfig[]): MCPSe
 export async function resolveForegroundMcpToolScope(
   toolScope?: WorkbenchToolScope,
   options?: { preconnect?: boolean },
-): Promise<WorkbenchToolScope | undefined> {
+): Promise<{
+  toolScope: WorkbenchToolScope | undefined;
+  foregroundAutoMcpServerIds: readonly string[] | undefined;
+}> {
   // 不传 workingDirectory：只读 user scope，不触发 project/local 的 folder-trust 判定。
   const enabledUserConfigs = selectEnabledUserMcpConfigs(await loadMcpConfigFiles());
   const explicitIds = toolScope?.allowedMcpServerIds?.filter(Boolean) ?? [];
@@ -58,7 +61,7 @@ export async function resolveForegroundMcpToolScope(
     : enabledUserConfigs.map((config) => config.name);
 
   if (allowedMcpServerIds.length === 0) {
-    return toolScope;
+    return { toolScope, foregroundAutoMcpServerIds: undefined };
   }
 
   if (options?.preconnect !== false) {
@@ -97,8 +100,9 @@ export async function resolveForegroundMcpToolScope(
     }
   }
 
-  return normalizeWorkbenchToolScope({
-    ...(toolScope ?? {}),
-    allowedMcpServerIds,
-  });
+  const resolvedScope = normalizeWorkbenchToolScope({ ...toolScope, allowedMcpServerIds });
+  return {
+    toolScope: resolvedScope,
+    foregroundAutoMcpServerIds: explicitIds.length === 0 ? resolvedScope?.allowedMcpServerIds : undefined,
+  };
 }

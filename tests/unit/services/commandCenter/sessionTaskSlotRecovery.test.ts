@@ -19,6 +19,7 @@ import {
 import { SqliteBackgroundTaskStore } from '../../../../src/host/task/backgroundTaskStore';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { SESSION_TASK_SLOT_TIMEOUT_MS } from '../../../../src/shared/constants/voice';
+import { formatSessionCommandTaskIdleFailure } from '../../../../src/shared/i18n/sessionTaskSlot';
 
 const PROJECT_SCOPE = createWorkspaceScope('slot-recovery-session', [{
   sourceId: 'slot-recovery-source',
@@ -53,6 +54,21 @@ function commandInput(index: number) {
     workspaceScope: PROJECT_SCOPE,
   };
 }
+
+describe('formatSessionCommandTaskIdleFailure', () => {
+  const jargon = /槽位|终态|占位|lane|slot/i;
+
+  it('names the silence and the next step in both languages', () => {
+    const zh = formatSessionCommandTaskIdleFailure({ idleMs: 60_000, locale: 'zh' });
+    const en = formatSessionCommandTaskIdleFailure({ idleMs: 60_000, locale: 'en' });
+    expect(zh).toBe('后台任务失败：命令已 1 分钟没有响应，可以重试');
+    expect(en).toBe('Background task failed: the command stopped responding for 1 minute. You can retry it.');
+    expect(zh).toContain('可以重试');
+    expect(en).toContain('retry');
+    expect(zh).not.toMatch(jargon);
+    expect(en).not.toMatch(jargon);
+  });
+});
 
 describe('session task slot crash recovery', () => {
   beforeEach(() => {
@@ -199,7 +215,7 @@ describe('session task slot crash recovery', () => {
     expect(center.list('session-a')).toMatchObject([
       {
         status: 'failed',
-        detail: '后台任务失败：命令已 1 秒没有响应',
+        detail: '后台任务失败：命令已 1 秒没有响应，可以重试',
       },
       { status: 'running' },
     ]);
@@ -235,14 +251,14 @@ describe('session task slot crash recovery', () => {
 
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: the command stopped responding for 2 minutes',
+      detail: 'Background task failed: the command stopped responding for 2 minutes. You can retry it.',
     });
     expect(wakeForegroundBrain).toHaveBeenCalledTimes(1);
     expect(wakeForegroundBrain).toHaveBeenCalledWith(
       expect.objectContaining({
         id: first.task.id,
         status: 'failed',
-        detail: 'Background task failed: the command stopped responding for 2 minutes',
+        detail: 'Background task failed: the command stopped responding for 2 minutes. You can retry it.',
       }),
       'failed',
     );

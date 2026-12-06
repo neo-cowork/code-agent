@@ -15,17 +15,17 @@ describe('startWebServer idle managed browser lifecycle wiring', () => {
 
   it('shell EOF resident branch logs the decision then closes idle browsers before returning', () => {
     const callback = source.slice(source.indexOf('const onShellPipeClosed ='), source.indexOf('if (daemonExitRechecker) {'));
-    const close = callback.indexOf("closeIdleManagedBrowsers('shell-exit-resident')");
+    const close = callback.indexOf("closeDetachedManagedBrowsers('shell-exit-resident')");
     expect(close).toBeGreaterThan(callback.indexOf('if (!shouldStay) {'));
     expect(close).toBeGreaterThan(callback.indexOf('[daemon] shell exited while busy'));
     expect(callback).toContain('shellPipeAttached = false');
   });
 
   it('residency transitions close idle browsers only with the shell pipe detached, before rechecking exit', () => {
-    const hook = /const onResidencySignal = \(\) => \{([^\n]+)\};/.exec(source)?.[1];
+    const hook = /const onResidencySignal = async \(\) => \{([^\n]+)\};/.exec(source)?.[1];
     expect(hook).toBeDefined();
-    expect(hook).toContain("if (!shellPipeAttached) closeIdleManagedBrowsers('residency-idle')");
-    expect(hook!.indexOf('closeIdleManagedBrowsers(')).toBeLessThan(hook!.indexOf('daemonExitRechecker.recheck()'));
+    expect(hook).toContain("if (!shellPipeAttached) await closeDetachedManagedBrowsers('residency-idle')");
+    expect(hook!.indexOf('await closeDetachedManagedBrowsers(')).toBeLessThan(hook!.indexOf('daemonExitRechecker.recheck()'));
     expect(source).toContain('runRegistry.onIdleTransition(onResidencySignal)');
     expect(source).toContain('onForegroundPermissionStateChange(onResidencySignal)');
     expect(source).toContain("getTaskManager().on('event', onResidencySignal)");

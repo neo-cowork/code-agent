@@ -341,7 +341,7 @@ describe('SessionReplaySummaryDialog', () => {
     // 迁移到 Modal primitive 后的无障碍契约（手搓版本没有）
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
-    expect(html).toContain('Replay');
+    expect(html).toContain('回放过程');
     expect(html).toContain('Alma Project / Session Organization');
     expect(html).toContain('轨迹');
     expect(html).toContain('G1');
@@ -359,15 +359,15 @@ describe('SessionReplaySummaryDialog', () => {
     expect(html).toContain('证据缺口');
     expect(html).toContain('stale evidence present');
     expect(html).toContain('轨迹门禁');
-    expect(html).toContain('missing_tool_result');
+    expect(html).toContain('有步骤没有返回结果');
     expect(html).toContain('轮次');
     expect(html).toContain('3');
-    expect(html).toContain('title="偏差指 Replay 质量评估发现的异常、缺口或不一致项数量。"');
+    expect(html).toContain('title="偏差指回放质量评估发现的异常、缺口或不一致项数量。"');
     expect(html).toContain('Read 2');
     expect(html).toContain('Edit 1');
     expect(html).toContain('1 分 5 秒');
-    expect(html).toContain('Replay 数据不完整');
-    expect(html).toContain('missing_event_trace');
+    expect(html).toContain('回放数据不完整');
+    expect(html).toContain('没有事件记录');
     expect(html).toContain('时间线');
     expect(html).toContain('第 1 轮');
     expect(html).toContain('4 blocks');
@@ -458,7 +458,7 @@ describe('SessionReplaySummaryDialog', () => {
       />,
     );
 
-    expect(html).toContain('Replay 暂无轮次明细');
+    expect(html).toContain('回放暂无轮次明细');
   });
 
   it('event block 带 durationMs 时仍渲染 summary（去重修复不得吞掉事件摘要）', () => {

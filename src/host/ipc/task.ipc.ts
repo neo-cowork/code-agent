@@ -106,7 +106,7 @@ async function handleCancelBackgroundTask(
     if (originalTaskId) {
       const shellTask = getBackgroundTask(originalTaskId);
       if (shellTask?.status === 'running') {
-        cancelled = (await killBackgroundTask(originalTaskId)).success;
+        cancelled = (await killBackgroundTask(originalTaskId, { reason: 'user-stop' })).success;
       }
     } else if (originalPtySessionId) {
       const ptySession = getAllPtySessions()

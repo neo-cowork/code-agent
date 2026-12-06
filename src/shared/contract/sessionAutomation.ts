@@ -2,7 +2,11 @@
 // Session Automation — 会话级自动化闭环契约
 // ============================================================================
 
-import type { CronMissedReason } from './cron';
+import type {
+  CronMissedReason,
+  DeniedApprovalReplayResult,
+  UnattendedApprovalDenial,
+} from './cron';
 
 export type SessionAutomationType = 'cron' | 'heartbeat' | 'loop' | 'role_wake' | 'goal_phase' | 'external_event';
 
@@ -21,6 +25,8 @@ export type CronPermissionDeniedReason = 'user' | 'timeout' | 'cancelled' | 'oth
 export interface CronPermissionDeniedMarker {
   /** 被拒的 ask 级工具调用条数（= steps.length）。 */
   count: number;
+  /** 其他来源已成功产出部分报告（如晨间简报已汇总已读来源），不宣称「没有产出」。 */
+  partialReport?: boolean;
   steps: Array<{
     /** 工具内部名（bash / mcp__… 等）。 */
     tool: string;
@@ -138,14 +144,25 @@ export interface SessionAutomationConfig extends Record<string, unknown> {
       summaryLine?: string;
       /** Complete result summary for click-to-expand, without the urgency header. */
       summaryText?: string;
+      notDone?: true;
       artifacts?: Array<{ path: string; openable: boolean }>;
     };
     /** 到达运行次数上限后由 cron 记录的待过目原因。 */
     maxRunsReached?: { maxRuns: number; summary?: string };
     /** 无人值守运行发现连接器登录丢失：按连接器记最近一次写入的本地日历日（YYYY-MM-DD），同日去重；summary（面向用户，每个连接器一句）只属于 summaryDay 那一天。 */
     connectorLost?: { days: Record<string, string>; summary?: string; summaryDay?: string };
+    mailboxFollowUpDue?: {
+      day: string;
+      items: Array<{ id: string; sessionId: string; counterparty: string | null; promise: string | null; dueDate: string }>;
+    };
     /** 有命令没获批准且无产出的运行标记（N-CRON-RUN-COMPLETED-BUT-DENIED）：收件箱据此显示「需处理」。 */
     permissionDenied?: CronPermissionDeniedMarker;
+    /** 关联的 cron 执行 id（供待过目收件箱对超时降级拒绝的步骤触发单独重跑）。 */
+    executionId?: string;
+    /** 无人值守审批超时降级拒绝的步骤（排除 mail_send 草稿），供收件箱展示「批准并重跑这一步」。 */
+    unattendedApprovalDenials?: UnattendedApprovalDenial[];
+    /** 用户批准并单独重跑后补回的结果，写回后按钮消失并展示补充结果。 */
+    deniedApprovalReplays?: DeniedApprovalReplayResult[];
   };
   /** 最近一次无人值守运行遇到登录墙；用户过目后清除。 */
   loginWall?: { siteOrigin: string; at: number };
@@ -255,6 +272,8 @@ export interface AwaitingApprovalRun {
   tool?: string;
   /** 已脱敏的命令/路径预览（argsPreview ?? argsSummary），没有则不带。 */
   commandPreview?: string;
+  /** 模型给出的单步人话说明（仅经渲染层安全过滤后展示）。 */
+  displayAction?: string;
 }
 
 /** Persisted wake lifecycle and approval outcome, without inventing a cron execution. */

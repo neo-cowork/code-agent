@@ -136,6 +136,28 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "${APPLE_KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
           security find-identity -v -p codesigning "${KEYCHAIN_PATH}"
 
+      # 按需下载组件 whisper-cli（本机转写程序）：每个架构 runner 从锁定的 whisper.cpp tag+commit
+      # 原生编译（whisper/ggml 静态链接，只依赖系统库），用团队 Developer ID + hardened runtime +
+      # 时间戳签名；不进 .app，由下方「Build and upload runtime assets」打进 runtime-assets manifest，
+      # 用户用到本机转写时才下载并校验 sha256。缺签名身份或签成 ad-hoc 都直接失败。
+      - name: Build and sign whisper-cli runtime asset
+        env:
+          WHISPER_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          WHISPER_CLI_STAGE_DIR: ${{ runner.temp }}/whisper-cli-stage
+        run: |
+          if [[ -z "${WHISPER_SIGN_IDENTITY}" ]]; then
+            echo "APPLE_SIGNING_IDENTITY is required to sign whisper-cli"
+            exit 1
+          fi
+          bash scripts/runtime-assets/build-whisper-cli.sh
+          WHISPER_CLI_BIN="${WHISPER_CLI_STAGE_DIR}/bin/whisper-cli"
+          codesign --verify --strict --verbose=2 "${WHISPER_CLI_BIN}"
+          codesign -dv --verbose=2 "${WHISPER_CLI_BIN}" 2>&1 | tee "${RUNNER_TEMP}/whisper-cli-codesign.txt"
+          grep -q '^Authority=Developer ID Application:' "${RUNNER_TEMP}/whisper-cli-codesign.txt"
+          grep -q 'flags=0x10000(runtime)' "${RUNNER_TEMP}/whisper-cli-codesign.txt"
+          grep -q '^Timestamp=' "${RUNNER_TEMP}/whisper-cli-codesign.txt"
+          file "${WHISPER_CLI_BIN}"
+
       - name: Fetch and re-sign CUA driver 0.14.2
         env:
           CUA_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -318,12 +340,14 @@ jobs:
             "oss://${ALIYUN_OSS_BUCKET}/v${VERSION}/${DMG_NAME}"
 
       - name: Build and upload runtime assets
-        # 双架构都发布：arm64 包含 VAD + Playwright；x64 由构建脚本显式跳过
-        # arm64-only 的 VAD，但仍发布 Playwright。manifest/sha/archive 按架构命名，
+        # 双架构都发布：arm64 包含 VAD + Playwright + whisper-cli；x64 由构建脚本显式跳过
+        # arm64-only 的 VAD，但仍发布 Playwright 与 whisper-cli（读上面签好名的暂存目录，
+        # 缺了构建脚本直接失败）。manifest/sha/archive 按架构命名，
         # 不共享对象名，也不会覆盖另一侧制品。
         env:
           ALIYUN_OSS_BUCKET: ${{ secrets.ALIYUN_OSS_BUCKET }}
           ALIYUN_OSS_REGION: ${{ secrets.ALIYUN_OSS_REGION }}
+          WHISPER_CLI_STAGE_DIR: ${{ runner.temp }}/whisper-cli-stage
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           ARTIFACT_BASE_URL="https://${ALIYUN_OSS_BUCKET}.oss-${ALIYUN_OSS_REGION}.aliyuncs.com/${GITHUB_REF_NAME}"
@@ -371,6 +395,8 @@ jobs:
           if [[ "${{ matrix.arch }}" == "arm64" ]]; then
             EXPECTED_RUNTIME_ASSETS="onnxruntime-vad,playwright-browser-runtime"
           fi
+          # whisper-cli（本机转写程序）两个架构都必须发布
+          EXPECTED_RUNTIME_ASSETS="${EXPECTED_RUNTIME_ASSETS},whisper-cli"
           npx tsx scripts/verify-runtime-assets-publish.mjs \
             --manifest-url "${RUNTIME_ASSETS_MANIFEST_URL}" \
             --manifest-sha256-url "${RUNTIME_ASSETS_MANIFEST_SHA_URL}" \
@@ -474,6 +500,10 @@ jobs:
           npm run release:security-scan
 
       - name: Prepare Windows overlay and native manifest
+        # overlay 在这一步把 updater pubkey 写进 tauri.win32.json：env 必须跟着这一步走，
+        # 否则配置里留着占位公钥，cargo tauri build 打完 NSIS 后签更新包时解码失败（v0.34.1 run 46234154430）。
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
         run: |
           node scripts/tauri-platform-config.mjs win32-x64 --out "${RUNNER_TEMP}/tauri.win32.json"
           node scripts/gen-native-dep-manifest.mjs win32-x64

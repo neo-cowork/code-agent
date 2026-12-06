@@ -211,7 +211,8 @@ pub fn daemon_watcher_should_report(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplacementPlan {
     /// 活守护（或换了新一代守护）在场：重新附着。**绝不** spawn、**绝不**走
-    /// clear_stale_web_server_port（那条路径对端口占用者无差别 kill -9）。
+    /// clear_stale_web_server_port（那条路径会 kill -9 对得上本次 webServer
+    /// 脚本的占用者，活守护算在内）。
     Reattach(DaemonPidRecord),
     /// 端口上已有健康应答（如 window-recreate 抢先拉起）：不再竞争 spawn。
     AlreadyHealthy,
@@ -233,8 +234,8 @@ pub fn plan_replacement(daemon_record: Option<DaemonPidRecord>, already_healthy:
 
 /// SpawnOwned 前的最后一道闸：附着槽里还有记录、且该记录的身份**此刻仍**
 /// 吻合（ps lstart+command 对得上）= 守护活着只是不应答（忙/暂时不健康）——
-/// spawn 路径会经 clear_stale_web_server_port 对端口占用者无差别 kill -9，
-/// 活守护绝不能走到那。返回 false = 拒绝 spawn，按一次失败处理。
+/// spawn 路径会经 clear_stale_web_server_port 对「命令行对得上本次 webServer
+/// 脚本」的占用者 kill -9，活守护绝不能走到那。返回 false = 拒绝 spawn，按一次失败处理。
 /// 槽为 None（本就是 owned 子进程路径）或身份已不吻合（真死/pid 复用）→ 放行。
 pub fn spawn_owned_allowed(attached: Option<&DaemonPidRecord>, attached_identity_ok: bool) -> bool {
     match attached {

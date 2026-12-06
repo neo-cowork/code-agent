@@ -141,6 +141,8 @@ export interface ChannelMessage {
   context: ChannelContext;
   /** 消息文本内容 */
   content: string;
+  /** Speaker labels rendered in readable Feishu/Lark forwards for reply formatting. */
+  forwardSpeakerLabels?: readonly string[];
   /** 附件列表 */
   attachments?: ChannelAttachment[];
   /** 消息时间戳 */
@@ -151,6 +153,17 @@ export interface ChannelMessage {
   ingressAuth?: 'paired' | 'guest';
   /** 原始消息对象 (平台特定) */
   raw?: unknown;
+}
+
+/**
+ * 访客轮标记（ingressAuth === 'guest' 时由通道桥下发到运行时）：被拒的请求据此说清
+ * 原因（访客身份）和下一步（谁、在哪里把这个人设为可信）。
+ */
+export interface ChannelGuestTurn {
+  /** 发送者在平台上的 ID（Telegram 数字 ID、飞书 open_id）。 */
+  readonly senderId: string;
+  /** 成为可信用户的途径：Telegram 由主人把 ID 加进通道白名单；飞书/Lark 走私聊配对。 */
+  readonly trustVia: 'allowlist' | 'pairing';
 }
 
 /**

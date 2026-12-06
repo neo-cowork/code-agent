@@ -13,6 +13,7 @@
 import type { InboundAccessLocale } from './inboundAccessI18n';
 import { channelCommandText } from './channelCommandI18n';
 import { CHANNEL_REPLY_CHAR_LIMIT_DEFAULT } from '../../shared/constants';
+import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
 
 export const CHANNEL_REPLY_STYLE_INSTRUCTION = [
   '[IM 回复纪律]',
@@ -22,6 +23,40 @@ export const CHANNEL_REPLY_STYLE_INSTRUCTION = [
 ].join('\n');
 
 const CHANNEL_REPLY_FULL_TEXT_NOTE = '（完整内容见 Neo 会话）';
+const CHANNEL_REPLY_FULL_TEXT_NOTE_EN = '(Full reply in the Neo conversation)';
+
+/**
+ * 软上限是「150 个汉字」，按显示宽度量：全角字符（汉字、假名、韩文、全角标点、emoji）记 1，
+ * 半角字符记 0.5。按字符数量的话，同样一句话英文只剩一半篇幅——访客的英文拒绝说明还没说到
+ * 「去哪放开」就被切在半个单词上（访客真跑实测「→ Allowliste」）。纯中文的量法不变。
+ */
+const FULL_WIDTH_CHAR = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}\p{Extended_Pictographic}]/u;
+
+function charWidth(char: string): number {
+  return FULL_WIDTH_CHAR.test(char) ? 1 : 0.5;
+}
+
+function replyWidth(text: string): number {
+  let width = 0;
+  for (const char of text) width += charWidth(char);
+  return width;
+}
+
+function sliceToWidth(text: string, limit: number): string {
+  let width = 0;
+  let end = 0;
+  for (const char of text) {
+    width += charWidth(char);
+    if (width > limit) break;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
+/** 「完整内容见 Neo 会话」跟着回复本身的语言走，英文回复后面不挂中文。 */
+function fullTextNote(text: string): string {
+  return detectMessageLanguage(text) === 'en' ? CHANNEL_REPLY_FULL_TEXT_NOTE_EN : CHANNEL_REPLY_FULL_TEXT_NOTE;
+}
 
 /** 回执里携带的请求开头长度（字符） */
 const ACK_REQUEST_HEAD_CHARS = 30;
@@ -44,25 +79,26 @@ function isHeadingOnlyParagraph(paragraph: string): boolean {
  * 断点前的尾部标题段（下面已没有内容）一并丢弃，避免群里出现孤标题。
  */
 export function softLimitChannelReply(text: string, limit: number): string {
-  if (text.length <= limit) return text;
+  if (replyWidth(text) <= limit) return text;
+  const note = fullTextNote(text);
   const paragraphs = text.split(/\n\s*\n/);
   const kept: string[] = [];
-  let keptLength = 0;
+  let keptWidth = 0;
   for (const paragraph of paragraphs) {
-    const nextLength = keptLength ? keptLength + 2 + paragraph.length : paragraph.length;
-    if (nextLength > limit) break;
+    const nextWidth = keptWidth ? keptWidth + 1 + replyWidth(paragraph) : replyWidth(paragraph);
+    if (nextWidth > limit) break;
     kept.push(paragraph);
-    keptLength = nextLength;
+    keptWidth = nextWidth;
   }
   if (kept.length < paragraphs.length) {
     while (kept.length > 0 && isHeadingOnlyParagraph(kept[kept.length - 1])) kept.pop();
   }
   if (kept.length === 0) {
-    const head = paragraphs[0].slice(0, limit);
+    const head = sliceToWidth(paragraphs[0], limit);
     const cut = Math.max(head.lastIndexOf('。'), head.lastIndexOf('. '), head.lastIndexOf('！'), head.lastIndexOf('？'));
-    return `${cut > 0 ? head.slice(0, cut + 1) : head}\n\n${CHANNEL_REPLY_FULL_TEXT_NOTE}`;
+    return `${cut > 0 ? head.slice(0, cut + 1) : head}\n\n${note}`;
   }
-  return `${kept.join('\n\n')}\n\n${CHANNEL_REPLY_FULL_TEXT_NOTE}`;
+  return `${kept.join('\n\n')}\n\n${note}`;
 }
 
 /** 开跑回执：「收到，开始处理：<请求前 30 字>」。空请求返回空串（调用方跳过回执）。 */

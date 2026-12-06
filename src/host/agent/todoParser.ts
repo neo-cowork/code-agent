@@ -299,11 +299,12 @@ function todoToTaskStatus(status: TodoStatus): SessionTask['status'] {
 }
 
 /**
- * markdown todo 同步不得覆盖的状态：终态（completed/cancelled）之外还有 blocked——
+ * markdown todo 同步不得覆盖的状态：终态（completed/failed/cancelled）之外还有 blocked——
  * blocked 带着证据门写入的原因，一个复选框把它抹掉就等于凭空解除阻塞（ADR-050）。
  */
 function isStickySessionTaskStatus(status: SessionTask['status']): boolean {
   return status === 'completed'
+    || status === 'failed'
     || status === 'cancelled'
     || status === 'blocked'
     || status === 'needs_decision'

@@ -1,6 +1,8 @@
 import React from 'react';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedMarker } from '@shared/contract';
+import { isIncompleteCronResult, readCronDigestReason } from '@shared/cronRunDigest';
+import { cronPermissionDeniedRunSentence } from '@shared/cronPermissionDenied';
 import { useI18n } from '../../../hooks/useI18n';
 import {
   formatDuration,
@@ -25,7 +27,7 @@ interface CronExecutionListProps {
   /** Immutable execution location keyed by job id. */
   runsOnByJobId?: Record<string, CronJobDefinition['runsOn']>;
   /** jobId → 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：running 行状态格换 amber 徽章。 */
-  awaitingByJobId?: Map<string, Pick<AwaitingApprovalRun, 'tool' | 'commandPreview'>>;
+  awaitingByJobId?: Map<string, Pick<AwaitingApprovalRun, 'tool' | 'commandPreview' | 'displayAction'>>;
 }
 
 const thClass = 'whitespace-nowrap px-1 py-2';
@@ -91,20 +93,14 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
             const deniedMarker = permissionDenied
               ? (execution.result as { permissionDenied: CronPermissionDeniedMarker }).permissionDenied
               : undefined;
-            const deniedReasons = {
-              user: cc.permissionDeniedReasonUser,
-              timeout: cc.permissionDeniedReasonTimeout,
-              cancelled: cc.permissionDeniedReasonCancelled,
-              other: cc.permissionDeniedReasonOther,
-            };
-            const deniedSentence = deniedMarker
-              ? [...new Set(deniedMarker.steps.map((step) => step.reason))]
-                .map((reason) => cc.permissionDeniedListSentence.replace('{reason}', deniedReasons[reason]))
-                .join(' ')
+            const deniedSentence = deniedMarker ? cronPermissionDeniedRunSentence(deniedMarker, language) : undefined;
+            const incompleteReason = execution.status === 'completed'
+              && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)
+              ? readCronDigestReason((execution.result as { digest?: unknown }).digest)
               : undefined;
-            const rowReason = deniedSentence ?? wakeSkipText;
+            const rowReason = deniedSentence ?? wakeSkipText ?? incompleteReason;
             const costRunsOn = execution.runsOn ?? runsOnByJobId?.[execution.jobId];
-            const awaitingLabel = awaitingApprovalLabel(cc, awaitingByJobId?.get(execution.jobId));
+            const awaitingLabel = awaitingApprovalLabel(cc, awaitingByJobId?.get(execution.jobId), t);
             const isSelected = execution.id === selectedExecutionId;
             const rowTone = isSelected ? 'bg-zinc-800/80' : 'bg-zinc-900/40 hover:bg-zinc-800/50';
             return (
@@ -168,7 +164,8 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                     <td
                       colSpan={columnCount}
                       className="px-2 pb-2 text-xs text-zinc-500"
-                      data-testid={deniedSentence ? 'cron-execution-permission-denied-reason' : 'cron-wake-skip-reason'}
+                      data-testid={deniedSentence ? 'cron-execution-permission-denied-reason'
+                        : wakeSkipText ? 'cron-wake-skip-reason' : 'cron-execution-incomplete-reason'}
                     >
                       {rowReason}
                     </td>

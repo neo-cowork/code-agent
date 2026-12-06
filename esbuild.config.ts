@@ -224,14 +224,15 @@ const inkCjsCompatPlugin: esbuild.Plugin = {
     buildApi.onResolve({ filter: /^yoga-layout\/dist\// }, (args) => ({
       path: path.resolve('node_modules', args.path),
     }));
-    buildApi.onLoad({ filter: /node_modules\/ink\/build\/reconciler\.js$/ }, (args) => ({
+    // onLoad 的 path 是本机绝对路径：Windows 是反斜杠，分隔符必须写 [\\/]（v0.34.0 run 46221783809 的 Windows 腿因此挂在 TLA）
+    buildApi.onLoad({ filter: /node_modules[\\/]ink[\\/]build[\\/]reconciler\.js$/ }, (args) => ({
       contents: readFileSync(args.path, 'utf8').replaceAll("process.env['DEV'] === 'true'", 'false'),
       loader: 'js',
     }));
     // marked-terminal 顶层静态 import cli-highlight（拖入 highlight.js + parse5，
     // MB 级），P1 代码块不高亮：源码层剔除 import 并把调用点改成 markdown 样式
     // 函数直出（与其 catch 分支行为一致）；后续要做高亮时移除此 onLoad 即可
-    buildApi.onLoad({ filter: /node_modules\/marked-terminal\/index\.js$/ }, (args) => ({
+    buildApi.onLoad({ filter: /node_modules[\\/]marked-terminal[\\/]index\.js$/ }, (args) => ({
       contents: readFileSync(args.path, 'utf8')
         .replace("import { highlight as highlightCli } from 'cli-highlight';", '')
         .replace(

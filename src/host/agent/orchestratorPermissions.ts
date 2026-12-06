@@ -2,15 +2,15 @@
 // Orchestrator Permissions - Permission and approval state
 // ============================================================================
 
+import { beginWorkflowChildApproval } from './workflowToolApprovals';
 import type { AgentEvent, AppSettings, PermissionRequest, PermissionResponse } from '../../shared/contract';
 import type { PermissionAskResult, PermissionDeliveryOutcome, PermissionDenialSource } from '../../shared/contract/permission';
-import { isApprovePermissionResponse } from '../../shared/contract/permission';
-import type { ToolApprovalPayload, PendingApprovalKind } from '../../shared/contract/pendingApproval';
+import { isApprovePermissionResponse, PermissionRequestReason } from '../../shared/contract/permission';
+import type { PendingApprovalKind } from '../../shared/contract/pendingApproval';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
-import { OUTBOUND_APPROVAL_DEGRADE, PARKED_APPROVAL_PREVIEW_MAX_CHARS } from '../../shared/constants/pendingApproval';
+import { OUTBOUND_APPROVAL_DEGRADE } from '../../shared/constants/pendingApproval';
 import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../shared/parkedApprovalClosure';
 import { getDenialRegistry } from '../security/denialRegistry';
-import { redactCommandSecrets } from '../security/secretRedaction';
 import { generatePermissionRequestId } from '../../shared/utils/id';
 import type { ExecutionTopology } from '../permissions';
 import { getPermissionModeManager } from '../permissions/modes';
@@ -19,9 +19,10 @@ import { approveByScheduleWriteGrant, writeGrantFolderForParking } from '../cron
 import { getSessionAutomationService } from '../services/sessionAutomation/sessionAutomationService';
 import { notificationService } from '../services/infra/notificationService';
 import type { InsertPendingApprovalInput, PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
-import { isExternalSideEffectTool } from '../tools/externalSideEffect';
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 import { EDITABLE_PERMISSION_TIMEOUT_MS, isEditableTool } from '../../shared/contract/permissionEdit';
+import { buildApprovalLedgerRow, buildBashApprovalDescription, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
+import { clearAttendedApprovalLive, markAttendedApprovalLive } from './attendedLiveApprovals';
 import { approvalParkEvents } from './approvalParkEvents';
 import {
   buildUnattendedDegradeFeedback,
@@ -29,11 +30,12 @@ import {
   noteUnattendedApprovalTimeout,
   UNATTENDED_APPROVAL_TIMEOUT,
 } from './unattendedApprovalTerminal';
+import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { connectorApprovalDetails } from '../permissions/connectorApprovalDetails';
 import { withUserRequestQuote } from '../permissions/approvalUserRequest';
-import { pickApprovalOrigin } from '../permissions/approvalOriginFields';
 import { commandGrantKey } from '../permissions/commandGrantTarget';
 import { connectorToolGrantIdentity } from '../permissions/connectorToolAccess';
+import { noteRunScopedApproval, resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
 import { matchToolGrant } from '../permissions/toolGrantStore';
 import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
@@ -48,16 +50,6 @@ const logger = createLogger('AgentOrchestrator');
 
 /** 交互审批只提醒、不裁决；运行取消/会话切换负责最终清理。 */
 const INTERACTIVE_PERMISSION_REMINDER_MS = 30 * 60_000;
-
-/**
- * 后台任务/子代理 lane 的审批带着自己的 run 身份（subagentToolRuntime 把
- * { agentId, runId } 摊进请求；前台请求两者皆无）。run 收线清理据此放过它们
- * （N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO）。
- */
-function hasBackgroundRunIdentity(request: PermissionRequest): boolean {
-  return (typeof request.runId === 'string' && request.runId.length > 0)
-    || (typeof request.agentId === 'string' && request.agentId.length > 0);
-}
 
 /**
  * 重新确认「还有没有面能裁决这条审批」的节拍。
@@ -85,27 +77,10 @@ function isApproveResponse(response: PermissionResponse): boolean {
   return isApprovePermissionResponse(response);
 }
 
-/**
- * 停车审批的参数预览（N-PARKED-APPROVAL-SURVIVE-RESTART-PERSIST）：argsSummary 的取值字段
- * 加上 url/changes，脱敏后截断。这里只去密钥形态（redactSecrets：API key / Bearer / .env 值），
- * 不走 guardSensitiveText 的路径/邮箱掩码——路径与命令本体正是「这步要干什么」要给用户看的信息。
- */
-function buildParkedArgsPreview(request: PermissionRequest): string | undefined {
-  const parts = [
-    request.details?.command,
-    terminalApprovalPreviewText(request.tool, request.details?.preview),
-    request.details?.path,
-    request.details?.filePath,
-    request.details?.url,
-    request.details?.changes,
-    // 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：参数摘要显示「会发出的正文」。
-    request.details?.replyText,
-  ].filter((part): part is string => typeof part === 'string' && part.length > 0);
-  if (parts.length === 0) return undefined;
-  const redacted = redactCommandSecrets(parts.join(' · '));
-  return redacted.length > PARKED_APPROVAL_PREVIEW_MAX_CHARS
-    ? `${redacted.slice(0, PARKED_APPROVAL_PREVIEW_MAX_CHARS - 1)}…`
-    : redacted;
+/** decisionTrace.steps → `<layer>:<rule>` 规则 id 列表；截 8 条，无 trace 时为空数组
+ * （N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1 的「Approval request raised」取证件）。 */
+function decisionRuleIdsFromTrace(trace: PermissionRequest['decisionTrace']): string[] {
+  return (trace?.steps ?? []).slice(0, 8).map((step) => `${step.layer}:${step.rule}`);
 }
 
 /**
@@ -119,6 +94,11 @@ function toAskResult(
   updatedArgs?: Record<string, unknown>,
   message?: string,
 ): PermissionAskResult {
+  // N-PERM-NL-RULES-K2：handback「我做完了」——不执行，把「用户亲自做、勿重试、继续
+  // 别的活」的说明带给模型；userDidIt 让消费端以成功形落结果，不记失败。
+  if (response === 'user_did_it') {
+    return { approved: false, denialSource: machineDenial ?? 'user', userDidIt: true, ...(message ? { message } : {}) };
+  }
   if (isApproveResponse(response)) {
     if (!updatedArgs) return { approved: true, approvalSource: 'user' };
     // N-WRITEBACK-EDIT：改过的参数只配一次性放行。配会话/长期授权 = 把改过的内容当成
@@ -142,6 +122,7 @@ export class OrchestratorPermissionIsland {
       machineDenial?: PermissionDenialSource,
       updatedArgs?: Record<string, unknown>,
       message?: string,
+      attendedFeedback?: 'superseded',
     ) => void;
     request: PermissionRequest;
     /** B2: 无人值守停车挂起的审批（有 pending_approvals 行）。resolve 走 repo-changes 裁决口。 */
@@ -157,6 +138,8 @@ export class OrchestratorPermissionIsland {
     getExecutionTopology,
     hasApprovalUi,
     isDetachedRun = () => false,
+    backgroundTaskLane = false,
+    backgroundTask,
     onEvent,
     injectedPendingApprovalRepo,
   }: {
@@ -165,6 +148,8 @@ export class OrchestratorPermissionIsland {
     getExecutionTopology: () => ExecutionTopology;
     hasApprovalUi: (request: PermissionRequest) => boolean;
     isDetachedRun?: () => boolean;
+    backgroundTaskLane?: boolean;
+    backgroundTask?: PermissionRequest['backgroundTask'];
     onEvent: (event: AgentEvent) => void;
     injectedPendingApprovalRepo?: PendingApprovalRepository;
   }) {
@@ -173,6 +158,8 @@ export class OrchestratorPermissionIsland {
     this.getExecutionTopology = getExecutionTopology;
     this.hasApprovalUi = hasApprovalUi;
     this.isDetachedRun = isDetachedRun;
+    this.backgroundTaskLane = backgroundTaskLane;
+    this.backgroundTask = backgroundTask;
     this.onEvent = onEvent;
     this.injectedPendingApprovalRepo = injectedPendingApprovalRepo;
   }
@@ -181,6 +168,8 @@ export class OrchestratorPermissionIsland {
   private readonly isDevModeAutoApproveEnabled: () => boolean;
   private readonly getExecutionTopology: () => ExecutionTopology;
   private readonly isDetachedRun: () => boolean;
+  private readonly backgroundTaskLane: boolean;
+  private readonly backgroundTask: PermissionRequest['backgroundTask'];
   private readonly hasApprovalUi: (request: PermissionRequest) => boolean;
   private readonly onEvent: (event: AgentEvent) => void;
 
@@ -243,7 +232,7 @@ export class OrchestratorPermissionIsland {
     }
     pending.resolve(response, undefined, updatedArgs);
     if (response === 'allow_run' || response === 'allow_24h' || response === 'allow_session') {
-      this.settleSiblingsCoveredByGrant(pending.request);
+      this.settleSiblingsCoveredByGrant(pending.request, response === 'allow_run');
     }
     return 'delivered';
   }
@@ -254,31 +243,42 @@ export class OrchestratorPermissionIsland {
    * 只放行 host 标过 grantEligible（询问时无任何强制确认）且现在确能命中授权的同会话请求，
    * 按一次性 allow 结、不再铸权，并告诉界面这张已在别处裁决。
    */
-  private settleSiblingsCoveredByGrant(answered: PermissionRequest): void {
+  settleSiblingsCoveredByGrant(answered: PermissionRequest, runOnly: boolean): string[] {
     const sessionId = answered.sessionId;
-    if (!sessionId) return;
+    if (!sessionId) return [];
+    const answeredScope = resolveRunGrantScopeForRequest(answered);
+    if (runOnly && !answeredScope) return [];
+    const settledIds: string[] = [];
     for (const [id, sibling] of [...this.pendingPermissions]) {
       const req = sibling.request;
-      if (sibling.parked || req?.sessionId !== sessionId || req.details?.grantEligible !== true || req.forceConfirm || req.reasonCode) continue;
+      // ShellHighRisk labels every Bash request. Only a grant-eligible command can reuse this run grant.
+      const blockedReason = req?.reasonCode
+        && !(runOnly && req.reasonCode === PermissionRequestReason.ShellHighRisk && req.type === 'command');
+      if (sibling.parked || req?.sessionId !== sessionId || req.details?.grantEligible !== true || req.forceConfirm || blockedReason) continue;
       const identity = connectorToolGrantIdentity(req.tool, req.details?.standingGrantTarget ?? null);
       if (!identity) continue;
       const commandTarget = commandGrantKey(req.tool, req.details?.commandGrantTarget, sessionId, req.details);
+      const scopeKey = resolveRunGrantScopeForRequest(req);
+      if (runOnly && scopeKey !== answeredScope) continue;
       const tier = commandTarget
-        ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget)
-        : matchToolGrant(sessionId, identity.tool, identity.target);
-      if (!tier) continue;
+        ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget, scopeKey)
+        : matchToolGrant(sessionId, identity.tool, identity.target, undefined, undefined, scopeKey);
+      if (!tier || (runOnly && tier !== 'run')) continue;
       // 与 preAsk 同判据：本会话刚被拒过的同目标动作不因授权顺带放行。
       if (getDenialRegistry().refuseIfGoalDenied(req, { log: false })) continue;
       logger.info('Pending approval settled by a grant answered on a sibling card', { requestId: id, tool: req.tool, via: answered.id });
       this.pendingPermissions.delete(id);
+      settledIds.push(id);
       try {
         notificationService.retractNeedsInput(id);
       } catch (err) {
         logger.warn('Sibling approval notification retract failed', err);
       }
       this.onEvent({ type: 'permission_request', data: { ...req, resolved: true } });
+      if (tier === 'run') noteRunScopedApproval(req);
       sibling.resolve('allow');
     }
+    return settledIds;
   }
 
   /**
@@ -332,7 +332,7 @@ export class OrchestratorPermissionIsland {
         const settlement = {
           id,
           status,
-          feedback: feedbackOverride ?? null,
+          feedback: feedbackOverride ?? (response === 'user_did_it' ? 'user did it themselves' : null),
           resolvedAt: Date.now(),
         } as const;
         changes = draft ? repo.replaceTimedOutApprovalWithDraft(settlement, draft) : repo.resolve(settlement);
@@ -448,8 +448,43 @@ export class OrchestratorPermissionIsland {
       }
       // 取消/新消息统一解除 ≠ 用户拒绝（N-PERMTRACE）。
       entry.resolve(response, 'cancelled');
+      clearAttendedApprovalLive(id);
     }
     logger.info(`Drained ${count} pending permission(s)`, { response });
+  }
+
+  /**
+   * 解除一条还挂着的审批。连接器界面放弃等待（notifications/cancelled）时用：
+   * 机器取消，不是用户拒绝；界面收卡靠 resolved 且不带 decision。
+   */
+  cancelPendingRequest(id: string): boolean {
+    const entry = this.pendingPermissions.get(id);
+    if (!entry) return false;
+    noteCompanionApprovalSettlement({ requestId: id, outcome: 'cancelled' });
+    const repo = this.getPendingApprovalRepo();
+    if (entry.parked && repo) {
+      try {
+        const changes = repo.resolve({ id, status: 'rejected', feedback: 'run cancelled', resolvedAt: Date.now() });
+        if (changes > 0) {
+          approvalParkEvents.emit('resolved', { id, sessionId: entry.request.sessionId ?? null, status: 'rejected' });
+        }
+      } catch (err) {
+        logger.warn(`Parked approval cancel-resolve failed for ${id}`, err);
+      }
+    }
+    this.pendingPermissions.delete(id);
+    try {
+      this.onEvent({
+        type: 'permission_request',
+        data: { ...entry.request, resolved: true },
+      });
+    } catch (err) {
+      logger.warn('Cancelled permission event could not be emitted; resolving cancelled anyway', err);
+    }
+    entry.resolve('deny', 'cancelled');
+    clearAttendedApprovalLive(id);
+    logger.info('Cancelled pending permission', { requestId: id, tool: entry.request.tool });
+    return true;
   }
 
   /** 还有未裁决的请求吗（含后台 lane 的）。run 收线后据此决定岛要不要继续注册。 */
@@ -459,7 +494,7 @@ export class OrchestratorPermissionIsland {
 
   /**
    * 用户中途改向：只作废还挂着的交互审批卡。停车（无人值守）审批不动，
-   * 也不写停车台账。解除语义与 drain 相同——机器取消，不是用户拒绝。
+   * 解除语义与 drain 相同——机器取消，不是用户拒绝。
    */
   supersedeInteractivePendingApprovals(): void {
     const interactive = [...this.pendingPermissions.entries()].filter(([, entry]) => !entry.parked);
@@ -474,7 +509,8 @@ export class OrchestratorPermissionIsland {
       } catch (error) {
         logger.warn('Superseded permission event could not be emitted; resolving cancelled anyway', error);
       }
-      entry.resolve('deny', 'cancelled');
+      entry.resolve('deny', 'cancelled', undefined, undefined, 'superseded');
+      clearAttendedApprovalLive(id);
     }
   }
 
@@ -502,7 +538,15 @@ export class OrchestratorPermissionIsland {
       details,
       id: generatePermissionRequestId(),
       timestamp: Date.now(),
+      ...(this.backgroundTaskLane ? { backgroundLane: true as const } : {}),
+      ...(this.backgroundTask ? { backgroundTask: this.backgroundTask } : {}),
     };
+
+    // 执行侧溯源（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：host 内部字段，只喂
+    // 「Approval request raised」日志。fullRequest 是本方法新建的副本，在这里摘掉 origin，
+    // 下面所有 emit（permission_request 事件）与落库（pending_approvals 载荷）就都带不走它。
+    const origin = fullRequest.origin;
+    delete fullRequest.origin;
 
     // 目录访问是信任边界扩权（新增一整个 Project Source），不受 devMode/autoApprove-by-level
     // 影响（那些开关是为读/写/执行类日常操作设的，不该顺带放行扩权决定）；也不论 attended/
@@ -533,15 +577,15 @@ export class OrchestratorPermissionIsland {
       path: request.details?.path ?? request.details?.filePath,
     });
 
-    // 无人值守（async_agent）会话：连接器显式声明为只读的 MCP 工具免交互审批直接放行。
+    // 无人值守（async_agent）会话：连接器显式声明为只读的工具免交互审批直接放行。
     // 这条既有豁免须在停车前生效；否则读飞书日历/表格会被停车等人，无人值守 cron 永远跑不完
-    // （真机 dogfood 2026-07-24 实证）。判据是我方 catalog 声明，不信第三方 server 自报。
+    // （真机 dogfood 2026-07-24 实证）。判据是我方 catalog 或原生工具 schema 声明。
     if (
       !forceConfirm
       && this.getExecutionTopology() === 'async_agent'
-      && isUnattendedAllowedReadOnlyTool(request.tool)
+      && isUnattendedAllowedReadOnlyTool(request.tool, request)
     ) {
-      logger.info(`[Unattended] Auto-approving declared read-only MCP tool: ${request.tool}`);
+      logger.info(`[Unattended] Auto-approving declared read-only ${request.tool.startsWith('mcp__') ? 'MCP ' : ''}tool: ${request.tool}`);
       return { approved: true, approvalSource: 'unattended-readonly' };
     }
 
@@ -573,6 +617,13 @@ export class OrchestratorPermissionIsland {
       // boundary-only 形态，真跑日志必须能直接核这三元组（Rework r3 证据要求）。
       forceConfirmBoundaryOnly: request.forceConfirmBoundaryOnly === true,
       reasonCode: request.reasonCode ?? null,
+      // Full Access 仍弹卡的取证（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：
+      // 一行日志点破「谁在问」——问了什么（脱敏命令摘要）、哪条规则（decisionTrace 的
+      // <layer>:<rule>，截 8 条）、哪个 skill 边界、哪个执行器来源（desktop/subagent/...）。
+      commandSummary: buildParkedArgsPreview(fullRequest) ?? null,
+      decisionRuleIds: decisionRuleIdsFromTrace(fullRequest.decisionTrace),
+      skillBoundary: origin?.skillBoundary ?? null,
+      ledgerOrigin: origin?.ledgerOrigin ?? null,
       unattended,
       voice,
       approvalTerminal,
@@ -642,7 +693,9 @@ export class OrchestratorPermissionIsland {
     // 交互路径的 30min 计时器只留泄漏诊断，不删除请求、不发 timeout 终态。
     const PERMISSION_TIMEOUT = isEditableTool(request.tool) ? EDITABLE_PERMISSION_TIMEOUT_MS : 60000;
 
-    const releaseHold = holdStallClock(fullRequest.sessionId);
+    // 视图里按钮发起的审批（outsideAgentTurn）不挡这一轮，不停主轮的卡住时钟。
+    const releaseHold = fullRequest.outsideAgentTurn === true ? () => {} : holdStallClock(fullRequest.sessionId);
+    let settleWorkflowApproval = () => {};
     return new Promise<PermissionAskResult>((resolve) => {
       // 免超时是一个**可撤回**的决定，不是 t=0 那一次问出来就永久生效的结论。
       // 判据既要对空间（这条请求渲染得出卡片吗——见 hasApprovalUi 的入参），也要对时间：
@@ -650,13 +703,8 @@ export class OrchestratorPermissionIsland {
       // 停在 t=0 的 true 上，就等于这条 run 永久挂在一个两端都看不见的 tool call 上——
       // 比不接这个功能更糟（同样输入在没有 companion 时是到点 fail-closed 拒绝、run 继续）。
       // 所以按节拍重新问：有面就把 fail-closed 时钟清零，面没了就让它接着走完。
-      //
-      // 这段跑在定时器回调里，而**回调抛出的异常没有任何东西接**：src/web 与 src/host
-      // 都没有注册 process.on('uncaughtException')，所以一次抛出 = webServer 进程直接
-      // 退出、全部会话与在飞 run 一起丢。判据链上确实有会抛的东西——hasApprovalUi 会
-      // 经 identityDevice / sessionProject 走到 SQLite，DB 重建窗口里 ensureDb() 抛
-      // 'Database not initialized'；hasInteractiveUi 走的是外部注入的 probe；onEvent 要
-      // 写 SSE；连 logger 自己也可能坏。所以下面每一处外部调用都必须自己兜住。
+      // hasApprovalUi 读 SQLite、探测交互面时可能抛错，onEvent 和日志也可能失败。
+      // 定时器回调没有上层异常处理，必须就地兜底以免 webServer 退出。
       let withoutUiMs = 0;
       let withUiMs = 0;
 
@@ -672,10 +720,22 @@ export class OrchestratorPermissionIsland {
         } catch { /* 留痕失败不值得再赔上一个进程 */ }
       };
 
+      let mirrorRepo: PendingApprovalRepository | null = null;
+      const settleMirror = (status: 'approved' | 'rejected', feedback: string | null): void => {
+        clearAttendedApprovalLive(fullRequest.id);
+        try {
+          mirrorRepo?.resolve({ id: fullRequest.id, status, feedback, resolvedAt: Date.now() });
+        } catch (error) {
+          safeWarn('Attended approval ledger settlement failed', error);
+        }
+      };
+
       const settleTimedOut = (): void => {
         clearInterval(watchdog);
         this.pendingPermissions.delete(fullRequest.id);
+        clearAttendedApprovalLive(fullRequest.id);
         noteCompanionApprovalSettlement({ requestId: fullRequest.id, outcome: 'expired' });
+        settleMirror('rejected', 'attended approval timed out');
         safeWarn(`Timeout for ${request.type} on ${request.tool}, denying`);
         try {
           // 同一稳定 permission_request 事件做加法回传终态；renderer 以 host 结果为准，
@@ -715,9 +775,12 @@ export class OrchestratorPermissionIsland {
             if (repo) {
               clearInterval(watchdog);
               this.pendingPermissions.delete(fullRequest.id);
+              clearAttendedApprovalLive(fullRequest.id);
               void this.parkApproval(fullRequest, permissionLevel, repo, 'tool_approval', 'degrade').then(resolve, (error) => {
                 safeWarn('Detached approval could not be parked; denying', error);
-                this.resolveParkedApproval(fullRequest.id, 'deny', undefined, 'fail-closed');
+                if (!this.resolveParkedApproval(fullRequest.id, 'deny', undefined, 'fail-closed')) {
+                  settleMirror('rejected', 'run cancelled');
+                }
                 resolve({ approved: false, denialSource: 'fail-closed' });
               });
               return;
@@ -740,15 +803,45 @@ export class OrchestratorPermissionIsland {
       }, APPROVAL_UI_RECHECK_MS);
 
       this.pendingPermissions.set(fullRequest.id, {
-        resolve: (response, machineDenial, updatedArgs) => {
+        resolve: (response, machineDenial, updatedArgs, _message, attendedFeedback) => {
           clearInterval(watchdog);
           recordHumanGrant(response, fullRequest, updatedArgs);
-          resolve(toAskResult(response, machineDenial, updatedArgs));
+          settleMirror(
+            isApproveResponse(response) ? 'approved' : 'rejected',
+            attendedFeedback ?? (response === 'user_did_it' ? 'user did it themselves' : machineDenial === 'cancelled' ? 'run cancelled' : null),
+          );
+          resolve(toAskResult(response, machineDenial, updatedArgs, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : undefined));
         },
         request: fullRequest,
       });
-      this.onEvent({ type: 'permission_request', data: fullRequest });
-    }).finally(releaseHold);
+      const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
+      // The explicit legacy unattended terminal mode still times out without a ledger row.
+      if (sessionId && parentToolUseId && !approvalTerminal) {
+        try {
+          const repo = this.getPendingApprovalRepo();
+          if (repo) {
+            const row = buildApprovalLedgerRow(fullRequest, permissionLevel, 'tool_approval', buildParkedArgsPreview(fullRequest));
+            if (this.backgroundTaskLane) row.payload.backgroundLane = true;
+            repo.insert(row);
+            mirrorRepo = repo;
+            markAttendedApprovalLive(requestId);
+            logger.info('Attended approval mirrored to ledger', { requestId, sessionId, tool });
+          }
+        } catch (error) {
+          safeWarn('Attended approval ledger insert failed', error);
+        }
+      }
+      settleWorkflowApproval = beginWorkflowChildApproval(fullRequest);
+      try {
+        this.onEvent({ type: 'permission_request', data: fullRequest });
+      } catch (error) {
+        clearInterval(watchdog);
+        this.pendingPermissions.delete(requestId);
+        clearAttendedApprovalLive(requestId);
+        settleMirror('rejected', 'run cancelled');
+        throw error;
+      }
+    }).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 
   /**
@@ -764,6 +857,7 @@ export class OrchestratorPermissionIsland {
     writeGrantFolder?: string,
   ): Promise<PermissionAskResult> {
     const releaseHold = holdStallClock(fullRequest.sessionId);
+    let settleWorkflowApproval = () => {};
     return new Promise<PermissionAskResult>((resolve) => {
       const unattendedDeadline = deadline === 'unattended';
       const degradeDeadline = deadline === 'degrade';
@@ -809,72 +903,14 @@ export class OrchestratorPermissionIsland {
         resolve: (response, machineDenial, _updatedArgs, message) => {
           clearTimeout(timeoutId);
           recordHumanGrant(response, fullRequest);
-          resolve(toAskResult(response, machineDenial, undefined, message));
+          resolve(toAskResult(response, machineDenial, undefined, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : message));
         },
         request: fullRequest,
       });
 
-      const isDirectoryAccess = kind === 'directory_access';
-      // 跨重启引用只在两个 id 都真实在时写；messageId 权限路径上没有真源，不填（不许发明）。
-      const argsRef = fullRequest.sessionId && fullRequest.parentToolUseId
-        ? { sessionId: fullRequest.sessionId, toolCallId: fullRequest.parentToolUseId }
-        : undefined;
-      const argsSummaryRaw = fullRequest.details?.command
-        ?? fullRequest.details?.path
-        ?? fullRequest.details?.filePath
-        ?? fullRequest.details?.url;
-      const payload: ToolApprovalPayload = {
-        sessionId: fullRequest.sessionId ?? null,
-        ...(fullRequest.parentToolUseId ? { toolCallId: fullRequest.parentToolUseId } : {}),
-        tool: fullRequest.tool,
-        type: fullRequest.type,
-        permissionLevel,
-        ...(fullRequest.forceConfirm === true ? { forceConfirm: true } : {}),
-        ...(hasBackgroundRunIdentity(fullRequest) ? { backgroundLane: true as const } : {}),
-        ...pickApprovalOrigin(fullRequest.details),
-        requestedAt: fullRequest.timestamp,
-        argsSummary: argsSummaryRaw === undefined ? undefined : redactCommandSecrets(argsSummaryRaw),
-        ...(argsRef ? { argsRef } : {}),
-        // 跨重启存活原料（N-PARKED-APPROVAL-SURVIVE-RESTART-RESUME）：指纹 + 忠实标记由
-        // toolExecutor 随请求上抛；不忠实（台账形 ≠ 原始 args）的行照写数据，判据侧拦。
-        ...(argsRef && fullRequest.argsFingerprint
-          ? {
-            argsFingerprint: fullRequest.argsFingerprint,
-            ledgerFaithful: fullRequest.ledgerFaithful === true,
-          }
-          : {}),
-        ...(argsPreview ? { argsPreview } : {}),
-        ...(writeGrantFolder ? { writeGrantFolder } : {}),
-        // ADR-088 敏感步骤交回：收件箱/会话卡据此渲染单状态交回卡（展示元数据，无秘密本体）。
-        ...(fullRequest.details?.sensitiveStep
-          ? { sensitiveStep: fullRequest.details.sensitiveStep }
-          : {}),
-        // 目录授权卡直接给人话："访问 <path>（只读/读写）· <agent 理由>"，不用通用 tool 名。
-        displayTool: isDirectoryAccess
-          ? `目录访问：${fullRequest.details?.path ?? '(unknown path)'}（${
-              fullRequest.details?.requestedAccess === 'read_write' ? '读写' : '只读'
-            }）${fullRequest.reason ? `· ${fullRequest.reason}` : ''}`
-          // 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：卡上点名宿主绑定的去向
-          // （群名），不裸奔工具内部名；正文在 argsPreview（参数行）。
-          : typeof fullRequest.details?.replyDestination === 'string' && fullRequest.details.replyDestination
-            ? `回复 ${fullRequest.details.replyDestination}`
-            : undefined,
-        riskClass: isExternalSideEffectTool(fullRequest.tool) ? 'external' : null,
-        // B4：external+可提取 target 时非空 → 收件箱审批卡出「每次都允许发 <target>」铸权入口。
-        standingGrantTarget: fullRequest.details?.standingGrantTarget ?? null,
-        ...(fullRequest.details.targetApp ? { targetApp: fullRequest.details.targetApp } : {}),
-        ...(fullRequest.details.browserSessionGrant ? { browserSessionGrant: fullRequest.details.browserSessionGrant, displayAction: fullRequest.reason } : {}),
-      };
+      const row = buildApprovalLedgerRow(fullRequest, permissionLevel, kind, argsPreview, writeGrantFolder);
       try {
-        repo.insert({
-          id: fullRequest.id,
-          kind,
-          agentId: null,
-          agentName: null,
-          coordinatorId: fullRequest.sessionId ?? null,
-          payload,
-          submittedAt: fullRequest.timestamp,
-        });
+        repo.insert(row);
       } catch (err) {
         logger.warn(`Parked approval persist failed for ${fullRequest.id}`, err);
       }
@@ -888,12 +924,16 @@ export class OrchestratorPermissionIsland {
           && !modes.isLiveVoiceSession(fullRequest.sessionId);
         const noticeContext = modes.isFirstWakeSession(fullRequest.sessionId) ? 'first_wake' : ownChat ? 'approval' : 'parked';
         try {
+          // 停车口先发；同一条请求随后经 permission_request 事件再进落库通知口，
+          // 同键去重，用户只看到这一条更具体的横幅。
+          // N-PERM-NL-RULES-K2：handback 停车用专属文案（这一步要你亲手做，不是等你批准），
+          // 优先于通用「需要授权」。
           notificationService.notifyNeedsInput({
             sessionId: fullRequest.sessionId,
-            ...buildApprovalNotification(fullRequest.tool, noticeContext, fullRequest.sessionId),
+            ...(fullRequest.handback
+              ? { title: NL_RULE_K2_TEXT.notify.title, body: NL_RULE_K2_TEXT.notify.body(fullRequest.tool) }
+              : buildApprovalNotification(fullRequest.tool, noticeContext, fullRequest.sessionId)),
             tool: fullRequest.tool,
-            // 停车口先发；同一条请求随后经 permission_request 事件再进落库通知口，
-            // 同键去重，用户只看到这一条更具体的「到自动化的运行记录处理」横幅。
             dedupeKey: fullRequest.id,
           });
         } catch (err) {
@@ -904,33 +944,32 @@ export class OrchestratorPermissionIsland {
         id: fullRequest.id,
         sessionId: fullRequest.sessionId ?? null,
         tool: fullRequest.tool,
-        riskClass: payload.riskClass,
+        riskClass: row.payload.riskClass,
       });
 
+      settleWorkflowApproval = beginWorkflowChildApproval(fullRequest);
       this.onEvent({ type: 'permission_request', data: fullRequest });
-    }).finally(releaseHold);
+    }).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 
   private degradeParkedApproval(request: PermissionRequest, repo: PendingApprovalRepository, timeoutMs: number): void {
     type Draft = Awaited<ReturnType<typeof import('./outboundDraft').prepareOutboundDraft>>;
+    const stepDesc = buildBashApprovalDescription(request);
     const finish = (draft?: Draft) => {
       let outcome = this.tryResolveParkedApproval(
-        request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs, draft && (draft.payload.scheduledTaskName ?? '')), 'timeout', draft,
+        request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs, draft && (draft.payload.scheduledTaskName ?? ''), stepDesc), 'timeout', draft,
       );
       if (draft && outcome === 'storage_unavailable') {
         logger.warn('Unattended mail draft could not be saved', { requestId: request.id });
         draft = undefined;
-        outcome = this.tryResolveParkedApproval(
-          request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs), 'timeout',
-        );
+        outcome = this.tryResolveParkedApproval(request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs, undefined, stepDesc), 'timeout');
       }
       if (outcome !== 'resolved') return;
       if (draft) logger.info('Unattended mail draft created', { requestId: request.id, draftId: draft.id });
       else logger.warn(`Unattended parked approval ${request.id} unanswered, degrading to deny`);
       if (request.sessionId) noteUnattendedApprovalDenial(request.sessionId, {
-        tool: request.tool,
-        argsPreview: request.argsPreview,
-        requestedAt: request.timestamp,
+        approvalId: request.id, tool: request.tool, ...(stepDesc ? { displayAction: stepDesc } : {}),
+        argsPreview: request.argsPreview, requestedAt: request.timestamp,
         code: draft ? OUTBOUND_APPROVAL_DEGRADE.saved.code : UNATTENDED_APPROVAL_TIMEOUT,
       });
     };

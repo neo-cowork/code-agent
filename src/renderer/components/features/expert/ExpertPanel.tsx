@@ -48,6 +48,9 @@ import { RecentlyDeletedRoles } from './RecentlyDeletedRoles';
 import { TeamRecipeDetailPage } from './TeamRecipeDetailPage';
 import { groupRolesByCategory, matchesRoleSearch } from './roleCategoryGroups';
 import { HubTabHeader } from '../capabilityHub/HubTabHeader';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
+import { localizeRoleWakeTitle } from '@shared/cronSessionTitle';
+import { interpolatePlural } from '../../../i18n/interpolate';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 
 type ExpertTab = 'mine' | 'discover';
@@ -137,7 +140,7 @@ const ExpertCard: React.FC<{
     {/* truncate 只对块级生效：外层必须 flex + min-w-0，否则长履历会撑破卡片 */}
     {tab === 'mine' ? (
       <div className="flex min-w-0 items-baseline text-[11px] text-zinc-500">
-        {entry.memoryCount > 0 || entry.lastWork ? <><span className="flex-shrink-0">{text.memoryCount.replace('{count}', String(entry.memoryCount))}</span>{entry.lastWork ? <span className="ml-2 min-w-0 truncate" title={formatRoleHistoryLine(entry.lastWork, text.roleDetail.historyDecision, text.roleDetail.historyWake)}>{text.lastWorkPrefix}{formatRoleHistoryLine(entry.lastWork, text.roleDetail.historyDecision, text.roleDetail.historyWake)}</span> : null}</> : text.noRecordYet}
+        {entry.memoryCount > 0 || entry.lastWork ? <><span className="flex-shrink-0">{interpolatePlural(text.memoryCount, entry.memoryCount)}</span>{entry.lastWork ? <span className="ml-2 min-w-0 truncate" title={formatRoleHistoryLine(entry.lastWork, text.roleDetail.historyDecision, text.roleDetail.historyWake)}>{text.lastWorkPrefix}{formatRoleHistoryLine(entry.lastWork, text.roleDetail.historyDecision, text.roleDetail.historyWake)}</span> : null}</> : text.noRecordYet}
       </div>
     ) : null}
     {tab === 'mine' ? <RolePackHealthNotice item={rolePacksByRoleId.get(entry.roleId)} busy={busyRolePackId === entry.roleId} onRetryMissingSkills={onRetryMissingSkills} /> : null}
@@ -161,7 +164,7 @@ const ExpertCard: React.FC<{
 );
 
 export const ExpertPanel: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const text = t.expert;
   const openExpertRoleDetail = useAppStore((s) => s.openExpertRoleDetail);
   const tab = useAppStore((s) => s.expertPanelTab);
@@ -299,7 +302,11 @@ export const ExpertPanel: React.FC = () => {
   };
 
   const discoverEntries = entries.filter((e) => e.source === 'builtin');
-  const shown = tab === 'mine' ? entries : discoverEntries;
+  // Display copy (en swaps factory description/tags/quick prompts) is applied before search so search matches what the card shows.
+  const shown = (tab === 'mine' ? entries : discoverEntries).map((entry) => ({
+    ...localizeBuiltinRoleCopy(entry.roleId, entry, language),
+    ...(entry.lastWork ? { lastWork: localizeRoleWakeTitle(entry.lastWork, language) } : {}),
+  }));
   // 分类 chips 推导口径：category 是角色数据的现成字段（SkillCategory 子集），
   // 直接复用 groupRolesByCategory（顺序跟 SKILL_CATEGORIES，无 category 归「其他」），
   // 不另起 tag 聚类——tags 是自由文本，聚出来不可控。
@@ -381,7 +388,7 @@ export const ExpertPanel: React.FC = () => {
 
   const recipeMode = (recipe: TeamRecipe) => {
     const leadId = recipe.lead?.roleId;
-    if (!leadId) return t.team.expertGroup.replace('{count}', String(recipe.members.length));
+    if (!leadId) return interpolatePlural(t.team.expertGroup, recipe.members.length);
     const rawName = entries.find((entry) => entry.roleId === leadId)?.displayName ?? '';
     return t.team.expertTeam.replace('{lead}', () => localizeRole(leadId, { name: rawName }).name || leadId);
   };

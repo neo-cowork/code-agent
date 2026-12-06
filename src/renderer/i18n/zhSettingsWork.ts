@@ -2,6 +2,8 @@ import { hooksLoadStateZh } from './hooksLoadState';
 import { outcomeWordsZh } from './outcomeWords';
 import { zhAppshotsSettingsBase } from './appshotsSettingsBase';
 import { permissionGrantsZh } from './permissionGrants';
+import { memoryInjectionPauseZh } from './memoryInjectionPause';
+import { zhSettingsScreenMemory } from './zhSettingsScreenMemory';
 // Settings namespace translations (zh/Work) — 纯平移拆分（债务门）
 export const zhSettingsWork = {
     workspace: {
@@ -271,7 +273,11 @@ export const zhSettingsWork = {
         lark: 'Lark',
         telegram: 'Telegram',
       },
+      apiKeySet: '密钥已设置',
       modal: {
+        credentialSet: '已设置，留空则保留',
+        appSecretLabel: '应用密钥',
+        botTokenLabel: '机器人令牌',
         addTitle: '添加通道',
         editTitle: '编辑通道',
         nameLabel: '名称',
@@ -345,6 +351,7 @@ export const zhSettingsWork = {
         deleteConfirm: '确定要删除这个通道吗？',
         deleted: '通道已删除',
         deleteFailed: '删除失败',
+        apiKeyCopyFailed: '复制密钥失败',
         apiKeyCopied: '密钥已复制到剪贴板',
       },
       status: {
@@ -446,7 +453,7 @@ export const zhSettingsWork = {
           },
           realtime: {
             label: '实时介入',
-            hint: '可自定义频率（每天最多 4 次）+ 有产出时桌面通知',
+            hint: '和「每日简报」同一时间醒来，有新内容时再发桌面通知提醒你（每天最多醒来 4 次）',
           },
         },
       },
@@ -586,7 +593,7 @@ export const zhSettingsWork = {
         deleteSuccessPrefix: '已归档 ',
         deleteFailed: '归档失败',
         managementTitle: '记忆文件管理',
-        managementDescription: '查看本地 Light Memory 文件、类型、更新时间和内容长度。',
+        managementDescription: '查看已保存的记忆、类型、更新时间和内容长度。',
         stats: {
           memoryFiles: '记忆文件',
           matchSuffix: ' 个匹配当前筛选',
@@ -624,7 +631,7 @@ export const zhSettingsWork = {
         emptyContent: '(空)',
         summaryTitle: '文件摘要',
         diagnosticsTitle: '诊断信息',
-        diagnosticsDescription: '注入记录、Light Memory 健康与会话统计属于诊断信息，默认折叠。',
+        diagnosticsDescription: '注入记录、记忆文件健康状况与会话统计属于诊断信息，默认折叠。',
         modelUsage: '模型使用',
         recentConversations: '最近会话',
         noStats: '暂无会话统计。',
@@ -635,14 +642,7 @@ export const zhSettingsWork = {
         loadFailed: '加载统一记忆失败',
         updateSuccess: '记忆已更新',
         updateFailed: '更新失败',
-        injectionPaused: {
-          badge: '已暂停自动带上',
-          neverUsed: '这条记忆一直没被用到，{date} 起不再自动带进对话。它还在库里，搜索和读取照常可用。',
-          staleUsed: '这条记忆很久没再被用到，{date} 起不再自动带进对话。它还在库里，搜索和读取照常可用。',
-          resume: '恢复自动带上',
-          resumeSuccess: '已恢复，之后的对话会重新自动带上这条记忆',
-          resumeFailed: '恢复失败',
-        },
+        injectionPaused: memoryInjectionPauseZh,
         deleteSuccess: '记忆已删除',
         deleteFailed: '删除失败',
         statusLabels: {
@@ -698,7 +698,7 @@ export const zhSettingsWork = {
         delete: '删除',
         evidence: '证据',
         noEvidence: '无证据记录',
-        evidenceCount: '共 {count} 条来源记录',
+        evidenceCount: { one: '共 {count} 条来源记录', other: '共 {count} 条来源记录' },
         sourceSession: {
           open: '打开来源会话',
           missing: '来源会话已不存在，无法跳转',
@@ -744,107 +744,7 @@ export const zhSettingsWork = {
         },
       },
     },
-    openchronicle: {
-      operationFailed: '操作失败',
-      webUnavailable: '屏幕记忆功能仅在 macOS 桌面版可用——它需要本地后台 daemon 监听系统活动。',
-      refresh: '刷新',
-      stateLabels: {
-        running: '运行中',
-        starting: '启动中…',
-        stopping: '停止中…',
-        stopped: '已停止',
-        error: '异常',
-      },
-      header: {
-        introPrefix: '通过外部 ',
-        introMiddle: ' daemon ',
-        introSuffix: '抓取你的跨 app 工作活动（macOS AX Tree），让 Agent Neo 在新对话开始时知道你刚才在干啥。',
-        warning: '开启后 OpenChronicle 会 7×24 在后台运行（即使关闭 Agent Neo），直到你在这里关掉它。',
-      },
-      control: {
-        enableScreenMemory: '启用屏幕记忆',
-        description: 'ON：启动 OC daemon + 注册 MCP server · OFF：彻底退出 daemon',
-      },
-      status: {
-        daemon: 'Daemon 状态',
-        mcpEndpoint: 'MCP 端点',
-        connected: '✓ 已连通',
-        disconnected: '— 未连接',
-        dataDirPrefix: '数据目录: ',
-      },
-      autoInject: {
-        title: '自动注入上下文到对话',
-        description: '新会话第一轮时把"你刚才在哪个 app 看什么"作为 system message 注入（限 500 tokens）',
-      },
-      blacklist: {
-        title: '隐私黑名单',
-        description: '命中黑名单的 app 或 URL 不会被注入到对话上下文（OC daemon 仍会捕获，但 Agent Neo 端过滤）',
-        appsLabel: '黑名单 App（每行一个）',
-        appsPlaceholder: '1Password\nBitwarden\n微信',
-        urlPatternsLabel: '黑名单 URL pattern（glob，每行一个）',
-      },
-      screenMemory: {
-        refresh: '刷新',
-        webDescription: 'Web 模式不直接控制本机屏幕记忆。请在桌面版里配置。',
-        webBody: '统一入口已保留，但 OpenChronicle daemon 和 Native Desktop provider 都需要桌面壳能力。',
-        pageDescription: '配置屏幕记忆采集、注入和隐私边界。预览与桌面活动控制默认收在诊断区。',
-        providerStateLabels: {
-          running: '运行中',
-          starting: '启动中',
-          stopping: '停止中',
-          stopped: '已停止',
-          available: '可用',
-          unavailable: '不可用',
-          error: '异常',
-        },
-        status: {
-          currentRuntime: '当前运行',
-          webFallback: 'Web 降级',
-          automaticScreenMemory: '自动屏幕记忆',
-          openchronicleConfigurable: 'OpenChronicle 可配置',
-          desktopAvailable: '桌面版可用',
-          manualDesktopActivity: '手动桌面活动',
-          nativeDesktopAvailable: 'Native Desktop 可用',
-          tauriOnly: '仅 Tauri 可用',
-        },
-        activityContext: {
-          empty: {
-            recentContextSummary: '正在读取最近屏幕上下文。',
-            agentInjectionPreview: '正在读取将注入 agent 的内容。',
-          },
-          error: {
-            recentContextUnavailable: 'ActivityContext 暂不可用。',
-            agentInjectionUnavailable: '本轮不会从屏幕记忆注入额外上下文。',
-          },
-          capturedAt: {
-            none: '尚无时间',
-          },
-          title: 'ActivityContext 预览',
-          degraded: '降级',
-          noSources: '暂无来源',
-          recentContextPreview: '最近上下文预览',
-          agentInjectionPreview: '将注入 agent 的内容预览',
-          evidenceFallback: '证据预览只展示摘要，本地截图路径和文件路径不会在这里展开。',
-        },
-        nativeUnavailable: {
-          title: '当前桌面壳没有 Tauri Native Desktop provider',
-          description: '这里保留入口和能力说明；手动桌面活动采集、截图和录音控制只在 Tauri 桌面版执行。',
-        },
-        captureSection: {
-          title: '采集与注入设置',
-          openchronicleTitle: '自动屏幕记忆 / OpenChronicle 外部 provider',
-          openchronicleDescription: '通过 Agent Neo 桥设置 OpenChronicle daemon，不改变采集内核和后台生命周期。',
-        },
-        diagnostics: {
-          title: '诊断与预览',
-          description: 'ActivityContext 预览和手动桌面活动控制用于排查采集链路，默认收起。',
-          activityTitle: '统一 ActivityContext 预览',
-          activityDescription: '预览最近屏幕上下文和即将注入 agent 的摘要，不展示本地截图路径。',
-          nativeDesktopTitle: '手动桌面活动 / Tauri Native Desktop provider',
-          nativeDesktopDescription: 'Tauri 桌面版可直接查看和控制本机桌面活动采集；其他桌面壳只展示能力边界。',
-        },
-      },
-    },
+    openchronicle: zhSettingsScreenMemory,
     privacy: {
       webDescription: '本地 PII 防线，启用后协作内容进入云端 LLM 前自动脱敏命名实体（姓名/地址/医疗 ID 等）。',
       pageDescription: '权限与数据边界总览。默认本地优先；会出云端的路径、通道凭证和诊断包单独表达。',
@@ -926,13 +826,17 @@ export const zhSettingsWork = {
         body: '往对话里粘贴 .env、密钥、登录令牌、银行卡号或邮箱地址时，厂商请求体里只会出现占位符，本机收到回复后自动还原。掩码失败时该次请求不会发出。',
       },
       evaluation: {
-        title: '评测反馈池钩子',
-        description: '评测抽屉里「进反馈池」按钮要跑的命令。留空 = 按钮退化成复制 fb add 命令文本。',
-        label: '钩子命令',
-        body: '宿主先把这条反馈的证据写成 JSON 落到应用数据目录，再用系统 shell 跑这条命令，证据目录经环境变量 NEO_EVAL_FEEDBACK_DIR 传进去（题 id 不会拼进命令串）。命令超过 30 秒会被掐断，证据仍然保留。',
-        placeholder: '例如：~/Downloads/ai/fleet-console/cli/fb add --from-dir "$NEO_EVAL_FEEDBACK_DIR"',
+        // 默认可见的六个键只说人话（N-FIX-PRIVACY-EVAL-FEEDBACK-HOOK-JARGON）：
+        // 技术细节（环境变量名、证据格式、运行环境、命令示例）只进 advancedBody，默认折叠。
+        title: '评测问题反馈',
+        description: '在评测里把问题送进反馈池时，Neo 会把这条问题交给下面填写的命令处理。',
+        label: '反馈命令',
+        body: '留空的话，点「进反馈池」只会把一条现成的命令复制到剪贴板，不会运行任何命令。',
+        placeholder: '留空，或粘贴管理员给你的命令',
         savedHint: '已保存',
-        adminHint: '这条命令由宿主用系统 shell 执行，只有管理员可以更改。',
+        adminHint: '这条命令在运行 Neo 的那台电脑上执行，只有管理员可以更改。',
+        advancedToggle: '高级',
+        advancedBody: '给管理员的技术说明：点「进反馈池」时，这条问题的证据会先存成 JSON 文件放进应用数据目录，然后这条命令在系统命令行（shell）里运行。证据所在的文件夹通过环境变量 NEO_EVAL_FEEDBACK_DIR 传给命令，题目编号不会拼进命令里。命令运行超过 30 秒会被强制结束，已经存好的证据仍然保留。示例：fb add --from-dir "$NEO_EVAL_FEEDBACK_DIR"',
       },
       status: {
         title: '状态',

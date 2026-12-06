@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WHISPER_DEFAULT_MODEL } from '../../../../../src/shared/constants/voice';
 import type {
   CanUseToolFn,
   Logger,
@@ -12,10 +13,12 @@ import type {
 const {
   existsSyncMock,
   unlinkSyncMock,
+  statSyncMock,
   execFileAsyncMock,
 } = vi.hoisted(() => ({
   existsSyncMock: vi.fn().mockReturnValue(true),
   unlinkSyncMock: vi.fn(),
+  statSyncMock: vi.fn(),
   execFileAsyncMock: vi.fn(),
 }));
 
@@ -24,6 +27,8 @@ vi.mock('fs', () => {
   const mod = {
     existsSync: (...args: unknown[]) => existsSyncMock(...args),
     unlinkSync: (...args: unknown[]) => unlinkSyncMock(...args),
+    statSync: (...args: unknown[]) => statSyncMock(...args),
+    readdirSync: () => [],
   };
   return { ...mod, default: mod };
 });
@@ -79,6 +84,10 @@ describe('local_speech_to_text - execute', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     existsSyncMock.mockReturnValue(true);
+    statSyncMock.mockImplementation((target: unknown) => ({
+      isFile: () => true,
+      size: String(target).endsWith(WHISPER_DEFAULT_MODEL.fileName) ? WHISPER_DEFAULT_MODEL.byteSize : 8,
+    }));
     execFileAsyncMock.mockResolvedValue({
       stdout: '[00:00.000 --> 00:01.000] hello world\n',
       stderr: '',
@@ -95,7 +104,7 @@ describe('local_speech_to_text - execute', () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.output).toBe('hello world');
-      expect(result.meta?.model).toBe('ggml-large-v3-turbo.bin');
+      expect(result.meta?.model).toBe(WHISPER_DEFAULT_MODEL.fileName);
       expect(result.meta?.textLength).toBe(11);
       expect(result.meta?.artifact).toMatchObject({
         kind: 'text',

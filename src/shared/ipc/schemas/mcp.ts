@@ -12,6 +12,8 @@ import { channelSchema } from './core';
 const McpDomainRequestSchema = z.object({
   action: z.enum([
     'addServer',
+    'callAppTool',
+    'cancelAppTool',
     'cancelServerInstall',
     'externalImportMcpApply',
     'externalImportMcpPreview',
@@ -20,6 +22,7 @@ const McpDomainRequestSchema = z.object({
     'getStatus',
     'listResources',
     'listTools',
+    'readAppResource',
     'reauthorizeServer',
     'reconnectServer',
     'refreshFromCloud',
@@ -33,7 +36,17 @@ const McpDomainRequestSchema = z.object({
 
 export type McpDomainRequest = z.infer<typeof McpDomainRequestSchema>;
 
+const McpEnableOutcomeSchema = z.object({
+  // registration_rejected：授权方拒绝 Neo 自动登记（动态客户端注册被拒），重新登录也没用。
+  status: z.enum(['connected', 'disabled', 'unchanged', 'authorization_not_completed', 'registration_rejected']),
+});
+export type McpEnableOutcome = z.infer<typeof McpEnableOutcomeSchema>;
+
+/** MCP 服务器状态里的稳定错误码：授权方拒绝自动登记。用户文案在 renderer i18n。 */
+export const MCP_OAUTH_REGISTRATION_REJECTED_ERROR = 'mcp-oauth-registration-rejected';
+
 export const McpSchemas = {
+  ENABLE_OUTCOME: McpEnableOutcomeSchema,
   REQUEST: channelSchema({ channel: IPC_DOMAINS.MCP, payload: McpDomainRequestSchema }),
   /** action 字面量集合：shellCapabilities 派生用（shared 层零 host 依赖） */
   ACTIONS: McpDomainRequestSchema.shape.action.options,

@@ -28,9 +28,11 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
+import { MCP_APP_MIME_TYPE, MCP_RESOURCE_READ_MAX_CHARS } from '../../../../shared/constants';
 import { getMCPClient } from '../../../mcp/mcpClient';
 import { isCuaStateV2Enabled } from '../../../mcp/cuaStateConfig';
 import { CUA_DRIVER_SERVER_NAME } from '../../../mcp/types';
+import { isMcpToolVisibleToModel } from '../../../mcp/mcpAppTools';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { normalizeWorkbenchToolScope } from '../../workbenchToolScope';
 import { mcpUnifiedSchema as schema } from './mcpUnified.schema';
@@ -151,8 +153,10 @@ function actionListTools(args: Record<string, unknown>, ctx: ToolContext): ToolR
   }
 
   const scopeIds = scopeAllowedMcpServerIds(ctx);
+  // 只给连接器自带界面用的工具（MCP Apps visibility 不含 model）不列给模型，与 getToolDefinitions 同一判据
   const tools = mcpClient.getTools().filter((tool) =>
     !(isCuaStateV2Enabled() && tool.serverName === CUA_DRIVER_SERVER_NAME)
+    && isMcpToolVisibleToModel(tool)
     && (!scopeIds || scopeIds.includes(tool.serverName)));
   const visibleToolCount = tools.length;
   // connectedServers 不含进程内 server（memory-kv/code-index 在 inProcessServers 里），
@@ -400,6 +404,19 @@ function actionListResources(args: Record<string, unknown>, ctx: ToolContext): T
 // Action: read_resource (1:1 from legacy mcpReadResourceTool)
 // ----------------------------------------------------------------------------
 
+function isMcpAppMimeType(mimeType: string): boolean {
+  const normalized = mimeType
+    .split(';')
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean)
+    .join(';');
+  return normalized === MCP_APP_MIME_TYPE;
+}
+
+function formatMcpUiResourceNote(server: string, uri: string, charCount: number): string {
+  return `Resource ${uri} (${charCount} characters) is the '${server}' connector's in-chat interface rather than readable content; to show it to the user, call that connector's tool that declares this interface, because Neo renders it as an app card.`;
+}
+
 async function actionReadResource(
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -447,27 +464,83 @@ async function actionReadResource(
   }
 
   try {
-    const content = await withAbort(mcpClient.readResource(server, uri, ctx.abortSignal), ctx.abortSignal);
+    const { text: content, mimeTypes } = await withAbort(
+      mcpClient.readResource(server, uri, ctx.abortSignal),
+      ctx.abortSignal,
+    );
+    const originalLength = content.length;
+    const isUiResource = /^ui:\/\//i.test(uri) || mimeTypes.some(isMcpAppMimeType);
+
+    if (isUiResource) {
+      const note = formatMcpUiResourceNote(server, uri, originalLength);
+      const primaryMimeType = mimeTypes.find(isMcpAppMimeType) ?? mimeTypes[0] ?? MCP_APP_MIME_TYPE;
+      return {
+        ok: true,
+        output: note,
+        meta: {
+          server,
+          uri,
+          resourceUri: uri,
+          action: 'read_resource',
+          resultKind: 'text',
+          count: originalLength > 0 ? 1 : 0,
+          contentLength: originalLength,
+          uiResource: true,
+          truncated: false,
+          artifact: createVirtualArtifact({
+            sourceTool: schema.name,
+            kind: 'text',
+            sessionId: ctx.sessionId,
+            name: `MCP resource: ${uri}`,
+            url: uri,
+            mimeType: primaryMimeType,
+            contentLength: originalLength,
+            preview: note.slice(0, 500),
+            metadata: {
+              mcpResource: true,
+              uiResource: true,
+              server,
+              uri,
+              resourceUri: uri,
+              action: 'read_resource',
+              resultKind: 'text',
+              count: originalLength > 0 ? 1 : 0,
+              contentLength: originalLength,
+              truncated: false,
+            },
+          }),
+        },
+      };
+    }
+
+    const truncated = originalLength > MCP_RESOURCE_READ_MAX_CHARS;
+    const keptText = truncated ? content.slice(0, MCP_RESOURCE_READ_MAX_CHARS) : content;
+    const output = truncated
+      ? `${keptText}\nResource content was truncated at ${MCP_RESOURCE_READ_MAX_CHARS} characters (original size: ${originalLength} characters).`
+      : content;
+    const primaryMimeType = mimeTypes[0] ?? 'text/plain';
+
     return {
       ok: true,
-      output: content,
+      output,
       meta: {
         server,
         uri,
         resourceUri: uri,
         action: 'read_resource',
         resultKind: 'text',
-        count: content.length > 0 ? 1 : 0,
-        truncated: false,
+        count: originalLength > 0 ? 1 : 0,
+        contentLength: originalLength,
+        truncated,
         artifact: createVirtualArtifact({
           sourceTool: schema.name,
           kind: 'text',
           sessionId: ctx.sessionId,
           name: `MCP resource: ${uri}`,
           url: uri,
-          mimeType: 'text/plain',
-          contentLength: content.length,
-          preview: content.slice(0, 500),
+          mimeType: primaryMimeType,
+          contentLength: originalLength,
+          preview: keptText.slice(0, 500),
           metadata: {
             mcpResource: true,
             server,
@@ -475,8 +548,9 @@ async function actionReadResource(
             resourceUri: uri,
             action: 'read_resource',
             resultKind: 'text',
-            count: content.length > 0 ? 1 : 0,
-            truncated: false,
+            count: originalLength > 0 ? 1 : 0,
+            contentLength: originalLength,
+            truncated,
           },
         }),
       },

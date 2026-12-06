@@ -15,6 +15,7 @@ import type {
 } from '../../../protocol/tools';
 import { bashSchema as schema } from './bash.schema';
 import { BASH, OS_SANDBOX_CODES, SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } from '../../../../shared/constants';
+import { sandboxDeniedWritePathAfterApprovedRm } from '../../shell/approvedRmPrivacyDenial';
 import { HostReasonCode, createHostReason } from '../../../../shared/contract/permission';
 import { resolveBackgroundTaskName, startBackgroundTask } from '../../shell/backgroundTasks';
 import { handoverTimedOutCommand } from '../../shell/timeoutHandover';
@@ -27,7 +28,6 @@ import {
   appendFailureDiagnostics,
   diagnoseCompletedBashTcc,
   sandboxDeniedWriteCreatesDirectory,
-  sandboxDeniedWritePath,
 } from '../../shell/sandboxFailureDiagnostics';
 import {
   directoryEscalationReason,
@@ -41,6 +41,7 @@ import { extractBashFacts, dataFingerprintStore } from '../../dataFingerprint';
 import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { findChangedOfficeFiles, snapshotOfficeFiles } from './newOfficeFiles';
 import { createEvalSafeShellEnv } from './evalSafeShellEnv';
+import { parkMissingRuntime } from '../../../agent/runtime/runtimeMissingTurn';
 import { truncateMiddleErrorAware } from '../../../utils/truncate';
 import { spillToolResultArchive, buildSpillNotice } from '../../../utils/toolResultSpill';
 import { checkCommandPolicy } from './commandPolicy';
@@ -504,6 +505,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       });
       if (!childEnv.ok) {
         cleanupSandbox();
+        parkMissingRuntime(childEnv, ctx);
         return {
           ok: false,
           error: childEnv.error,
@@ -655,6 +657,7 @@ Use process_kill to terminate the session.`;
       });
       if (!childEnv.ok) {
         cleanupSandbox();
+        parkMissingRuntime(childEnv, ctx);
         return {
           ok: false,
           error: childEnv.error,
@@ -797,6 +800,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
     });
     if (!childEnvFg.ok) {
       cleanupSandbox();
+      parkMissingRuntime(childEnvFg, ctx);
       return {
         ok: false,
         error: childEnvFg.error,
@@ -846,7 +850,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
           errObj.stdout,
           errObj.stderr,
         ].filter((value): value is string => typeof value === 'string').join('\n');
-        const deniedPath = sandboxDeniedWritePath(failureText);
+        const deniedPath = sandboxDeniedWritePathAfterApprovedRm(ctx.sessionId, failureText);
         const eligibility = {
           sandboxDecision,
           foreground: true,
@@ -862,6 +866,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
           newFileGrantSupported: getSandboxManager().supportsNewFileWriteGrant(),
           workingDirectory,
           policyEnforcer: ctx.policyEnforcer as PolicyEnforcer | null | undefined,
+          sessionId: ctx.sessionId, runId: ctx.runId,
         };
         // 文件门优先：文件拒绝今天看到哪张卡一个字不改；文件不合格再看目录子树（N-SANDBOX-ESCALATE-DIR）
         const offeredFilePath = shouldOfferEscalation(eligibility);
@@ -1018,7 +1023,6 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       const errObj = (error ?? {}) as Record<string, unknown>;
       const errMsg = error instanceof Error ? error.message : String(error);
 
-      // 合并 stdout + stderr，确保 traceback 等错误信息对模型可见
       let errorOutput = String(errObj.stdout || '');
       if (errObj.stderr) {
         errorOutput += (errorOutput ? '\n' : '') + `[stderr]: ${String(errObj.stderr)}`;
@@ -1078,7 +1082,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
         ok: false,
         error: withEscalation(withDiagnostics(withOutput(errMsg || 'Command execution failed'))),
         code: 'COMMAND_FAILED',
-        meta: { ...buildSandboxMeta(sandboxDecision), ...(ctx.approvedSandboxWriteFile && sandboxDecision.sandboxed && sandboxDeniedWritePath([errMsg, String(errObj.stdout || ''), String(errObj.stderr || '')].join('\n')) ? { failureCode: SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } : {}), ...(sandboxEscalationMeta ? { sandboxEscalation: sandboxEscalationMeta } : {}), ...(errorOutput ? { output: errorOutput } : {}), shellPath: shellPathMeta },
+        meta: { ...buildSandboxMeta(sandboxDecision), ...(ctx.approvedSandboxWriteFile && sandboxDecision.sandboxed && sandboxDeniedWritePathAfterApprovedRm(ctx.sessionId, [errMsg, errObj.stdout, errObj.stderr].join('\n')) ? { failureCode: SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } : {}), ...(sandboxEscalationMeta ? { sandboxEscalation: sandboxEscalationMeta } : {}), ...(errorOutput ? { output: errorOutput } : {}), shellPath: shellPathMeta },
       };
     } finally {
       // PTY/后台路径把 cleanup 交给执行器的退出回调；这里只收前台路径。

@@ -77,7 +77,7 @@ import { CronService } from '../../../src/host/cron/cronService';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { permissionDenialError } from '../../../src/host/tools/toolPermissionClassification';
 import { AgentFailureCode } from '../../../src/shared/contract';
-import { buildCronAgentPrompt, CRON_NO_WORKING_FOLDER_NOTICE } from '../../../src/host/cron/cronAgentPrompt';
+import { buildCronAgentPrompt, CRON_NO_WORKING_FOLDER_NOTICE, CRON_NO_WORKING_FOLDER_NOTICE_EN } from '../../../src/host/cron/cronAgentPrompt';
 import { stripCronPromptDecoration } from '../../../src/shared/cronRunMessage';
 
 interface CronServiceHarness {
@@ -187,6 +187,20 @@ describe('CronService agent run snapshot wiring', () => {
     agentState.createSession.mockResolvedValue({ id: 'cron-session-2', workingDirectory: '/Users/me/notes' });
     await harness.executeAction(definition, definition.action);
     expect(agentState.sendMessage.mock.calls[0][2].systemInstructions).toEqual([UNATTENDED_TRUST_NOTICE]);
+  });
+
+  it('an English task without a working folder gets the English notice that names the reply language', async () => {
+    const service = new CronService();
+    const harness = service as unknown as CronServiceHarness;
+    const definition = makeDefinition();
+    if (definition.action.type !== 'agent') throw new Error('Expected agent');
+    definition.action.prompt = 'Every Friday evening, turn the to-dos I noted this week into a weekly report and save it as out/weekly-report.md.';
+    await harness.executeAction(definition, definition.action);
+    const [sentPrompt, , options] = agentState.sendMessage.mock.calls[0];
+    expect(options.systemInstructions).toEqual([UNATTENDED_TRUST_NOTICE, CRON_NO_WORKING_FOLDER_NOTICE_EN]);
+    expect(CRON_NO_WORKING_FOLDER_NOTICE_EN).toContain('Reply in English');
+    expect(CRON_NO_WORKING_FOLDER_NOTICE_EN).not.toMatch(/[一-鿿]/);
+    expect(sentPrompt).toContain('Write the summary, including any reason the task was not done, in English.');
   });
 
   it('subscribes unattended cron and heartbeat runs without streaming deltas', async () => {

@@ -186,7 +186,8 @@ FOR EACH toolCall:
 
 - 边界外工具调用强制走用户审批（rule: `skill.allowed-tools-boundary`），通过 `runtimeContext.skillToolBoundary` 传递；
 - 仅 builtin/plugin skill 的**边界内**工具可继续免审批；只读工具不受门控；
-- fork 模式语义不变（已通过 subagent `availableTools` 天然受限）。
+- fork 模式语义不变（已通过 subagent `availableTools` 天然受限）；
+- 例外（[ADR-092](decisions/ADR-092-full-access-builtin-skill-boundary.md)）：会话档为完全访问（`bypassPermissions`）且边界来自内置 skill（`SkillToolBoundary.source === 'builtin'`）时，边界外调用不再弹边界卡，交给正常分类；其他来源和缺少来源的边界照旧弹。
 
 关键文件：`src/host/tools/modules/skill/skill.ts`、`src/host/tools/toolExecutor.ts`、`src/host/services/skills/skillInvocationResolver.ts`、`src/shared/contract/agentSkill.ts`。细节见 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
 

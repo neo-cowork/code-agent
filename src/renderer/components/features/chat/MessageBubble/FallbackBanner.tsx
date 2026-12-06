@@ -8,7 +8,9 @@ import type {
   ModelProviderIdentity,
 } from '@shared/contract/modelDecision';
 import { useI18n } from '../../../../hooks/useI18n';
-import type { Translations } from '../../../../i18n';
+import { isDynamicCustomProviderId } from '@shared/modelRuntime';
+import { resolveProviderLabel } from '../../../../i18n/providerDisplay';
+import type { Language, Translations } from '../../../../i18n';
 import { getHumanToolLabel } from '../../../../utils/toolHumanLabel';
 import { GhostButton } from '../../../primitives/Button';
 
@@ -19,14 +21,23 @@ type FallbackCopy = Translations['rendererHumanPipe']['fallbackBanner'];
 // itself is not copied into the tooltip.
 const CONNECTION_ERROR_RE = /econnreset|econnrefused|enotfound|eai_again|socket hang up|fetch failed/;
 
-function formatStepTarget(step: ModelFallbackTraceStep): string {
-  return step.model ? `${step.provider}/${step.model}` : step.provider;
+function formatStepTarget(step: ModelFallbackTraceStep, language: Language): string {
+  const label = isDynamicCustomProviderId(step.provider) ? step.providerIdentity?.sourceLabel : step.provider;
+  const provider = resolveProviderLabel(step.provider, label, language);
+  return step.model ? `${provider}/${step.model}` : provider;
 }
 
-function stepTitle(step: ModelFallbackTraceStep, copy: FallbackCopy): string {
+function formatNoticeTarget(target: string, language: Language, identity?: ModelProviderIdentity): string {
+  const [provider] = target.split('/', 1);
+  if (!provider || !isDynamicCustomProviderId(provider)) return target;
+  const label = resolveProviderLabel(provider, identity?.sourceLabel, language);
+  return label + target.slice(provider.length);
+}
+
+function stepTitle(step: ModelFallbackTraceStep, copy: FallbackCopy, language: Language): string {
   return [
-    formatStepTarget(step),
-    formatProviderIdentity(step.providerIdentity, copy),
+    formatStepTarget(step, language),
+    formatProviderIdentity(step.providerIdentity, copy, language),
     humanizeFallbackReason(step.category, step.detail, copy),
   ].filter(Boolean).join(' · ');
 }
@@ -34,11 +45,12 @@ function stepTitle(step: ModelFallbackTraceStep, copy: FallbackCopy): string {
 function formatProviderIdentity(
   identity: ModelProviderIdentity | undefined,
   copy: FallbackCopy,
+  language: Language,
 ): string | null {
   if (!identity) return null;
   const parts = [
     identity.sourceLabel
-      ? `${copy.source} ${identity.sourceLabel}`
+      ? `${copy.source} ${resolveProviderLabel(identity.provider, identity.sourceLabel, language)}`
       : identity.displayName
         ? `${copy.name} ${identity.displayName}`
         : null,
@@ -98,7 +110,7 @@ function technicalDetailLines(notice: ModelFallbackNoticePayload): string[] {
   return lines;
 }
 
-function renderStepGroup(label: string, steps: ModelFallbackTraceStep[], copy: FallbackCopy) {
+function renderStepGroup(label: string, steps: ModelFallbackTraceStep[], copy: FallbackCopy, language: Language) {
   if (steps.length === 0) return null;
   return (
     <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
@@ -106,10 +118,10 @@ function renderStepGroup(label: string, steps: ModelFallbackTraceStep[], copy: F
       {steps.map((step, index) => (
         <span
           key={`${step.status}-${step.provider}-${step.model || ''}-${index}`}
-          title={stepTitle(step, copy)}
+          title={stepTitle(step, copy, language)}
           className={`max-w-[220px] truncate rounded border px-1.5 py-0.5 font-mono ${stepTone[step.status]}`}
         >
-          {formatStepTarget(step)}
+          {formatStepTarget(step, language)}
         </span>
       ))}
     </div>
@@ -148,9 +160,10 @@ function renderIdentityLine(
   fromIdentity: ModelProviderIdentity | undefined,
   toIdentity: ModelProviderIdentity | undefined,
   copy: FallbackCopy,
+  language: Language,
 ) {
-  const from = formatProviderIdentity(fromIdentity, copy);
-  const to = formatProviderIdentity(toIdentity, copy);
+  const from = formatProviderIdentity(fromIdentity, copy, language);
+  const to = formatProviderIdentity(toIdentity, copy, language);
   if (!from && !to) return null;
 
   return (
@@ -167,7 +180,7 @@ export const FallbackBanner: React.FC<{ content: string; defaultExpanded?: boole
 }) => {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [technicalOpen, setTechnicalOpen] = useState(false);
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const copy = t.rendererHumanPipe.fallbackBanner;
   const notice = parseModelFallbackNotice(content);
   if (!notice) return null;
@@ -203,13 +216,13 @@ export const FallbackBanner: React.FC<{ content: string; defaultExpanded?: boole
           <div className="mb-1 text-[10px] uppercase tracking-wider text-zinc-500">{copy.switchDetails}</div>
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
             <span>{copy.fromModel}</span>
-            <span className="max-w-[180px] truncate font-mono text-zinc-400">{notice.from}</span>
+            <span className="max-w-[180px] truncate font-mono text-zinc-400">{formatNoticeTarget(notice.from, language, notice.fromIdentity)}</span>
             <span>→</span>
             <span>{copy.currentModel}</span>
             {/* 链耗尽（exhausted）时没有切到的模型可展示，按 UI 语言渲染"未切换"；
                 旧会话落盘的 zh 字面量 '未切换' 已在 parseModelFallbackNotice 里映射回 exhausted。 */}
             <span className="max-w-[180px] truncate font-mono text-zinc-400">
-              {notice.exhausted ? copy.notSwitched : notice.to}
+              {notice.exhausted ? copy.notSwitched : formatNoticeTarget(notice.to ?? '', language, notice.toIdentity)}
             </span>
           </div>
           {notice.strategy && (
@@ -219,11 +232,11 @@ export const FallbackBanner: React.FC<{ content: string; defaultExpanded?: boole
               </span>
             </div>
           )}
-          {renderIdentityLine(notice.fromIdentity, notice.toIdentity, copy)}
-          {renderStepGroup(copy.tried, tried, copy)}
-          {renderStepGroup(copy.skipped, skipped, copy)}
-          {renderStepGroup(copy.selected, selected, copy)}
-          {renderStepGroup(copy.exhausted, exhausted, copy)}
+          {renderIdentityLine(notice.fromIdentity, notice.toIdentity, copy, language)}
+          {renderStepGroup(copy.tried, tried, copy, language)}
+          {renderStepGroup(copy.skipped, skipped, copy, language)}
+          {renderStepGroup(copy.selected, selected, copy, language)}
+          {renderStepGroup(copy.exhausted, exhausted, copy, language)}
           {renderToolPolicy(notice.toolPolicy, copy, t)}
           <div className="mt-1">
             <GhostButton

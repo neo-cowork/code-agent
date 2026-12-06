@@ -102,10 +102,11 @@ describe('background task ledger typed IPC', () => {
         toolIndex: 0,
         toolTotal: 2,
         target: '/repo/spec.md',
+        failed: true,
         at: 123,
       },
     })).toMatchObject({
-      lastToolStep: { tool: 'Read', target: '/repo/spec.md', at: 123 },
+      lastToolStep: { tool: 'Read', target: '/repo/spec.md', failed: true, at: 123 },
     });
   });
 

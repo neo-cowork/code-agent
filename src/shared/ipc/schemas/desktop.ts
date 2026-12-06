@@ -17,6 +17,7 @@ const DesktopDomainRequestSchema = z.object({
     'closeManagedBrowserSession',
     'detachBrowserRelayTab',
     'dismissMeetingUpcoming',
+    'downloadDefaultWhisperModel',
     'ensureManagedBrowserSession',
     'getAudioCaptureStatus',
     'getAudioSegments',

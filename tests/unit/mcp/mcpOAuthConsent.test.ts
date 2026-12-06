@@ -161,6 +161,18 @@ describe('MCP OAuth consent bridge', () => {
     });
   });
 
+  it('cancels only the MCP consent when another connector has the same display name', async () => {
+    const { requestMcpOAuthConsent, cancelPendingMcpOAuthConsent, getResponseHandler } = await loadSubject();
+    const connector = requestMcpOAuthConsent({ ...consentPayload(), kind: 'connector' });
+    const mcp = requestMcpOAuthConsent(consentPayload());
+
+    expect(cancelPendingMcpOAuthConsent('Notion MCP', 'mcp')).toBe(true);
+    await expect(mcp).resolves.toMatchObject({ granted: false, timedOut: false });
+    const request = platformMocks.send.mock.calls[0][1];
+    await getResponseHandler()!({}, { requestId: request.requestId, action: 'authorize' });
+    await expect(connector).resolves.toMatchObject({ granted: true });
+  });
+
   it('registers a cancellable pending request before the first renderer dispatch', async () => {
     const { requestMcpOAuthConsent, cancelPendingMcpOAuthConsent } = await loadSubject();
     platformMocks.send.mockImplementationOnce((_channel, request) => {

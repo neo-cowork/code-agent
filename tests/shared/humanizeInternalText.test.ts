@@ -243,4 +243,79 @@ describe('humanizeInternalText', () => {
       expect(humanizeInternalText(prose, 'en')).toEqual({ text: prose, detectedFormats: [] });
     }
   });
+  const userOwnedTmpPathFixtures = [
+    '~/work/tmp/旧导出/a.txt',
+    '~/projects/var/tmp/x',
+    '放到后台帮我把 ~/work/tmp/r',
+    '~/文档/tmp/x',
+  ];
+
+  it.each(userOwnedTmpPathFixtures)('keeps user-owned tmp/var path unchanged in zh: %s', (raw) => {
+    const result = humanizeInternalText(raw, 'zh');
+    expect(result.text).toBe(raw);
+    expect(result.detectedFormats).not.toContain('temp_path');
+    expect(result.text).not.toContain('临时工作文件');
+  });
+
+  it.each(userOwnedTmpPathFixtures)('keeps user-owned tmp/var path unchanged in en: %s', (raw) => {
+    const result = humanizeInternalText(raw, 'en');
+    expect(result.text).toBe(raw);
+    expect(result.detectedFormats).not.toContain('temp_path');
+    expect(result.text).not.toContain('temporary workspace file');
+  });
+
+  it.each([
+    {
+      raw: '/tmp/abc123def456',
+      zh: '临时工作文件',
+      en: 'temporary workspace file',
+    },
+    {
+      raw: '/private/var/folders/xx/T/neo-1/out.png',
+      zh: '临时文件（out.png）',
+      en: 'temporary file (out.png)',
+    },
+    {
+      raw: '已保存到/tmp/neo-x/out.png',
+      zh: '已保存到临时文件（out.png）',
+      en: '已保存到temporary file (out.png)',
+    },
+    {
+      raw: '已用Python/Node生成图片，保存在/tmp/neo-1/out.png',
+      zh: '已用Python/Node生成图片，保存在临时文件（out.png）',
+      en: '已用Python/Node生成图片，保存在temporary file (out.png)',
+    },
+    {
+      raw: '输出：docs/a.md、/tmp/neo/b.png',
+      zh: '输出：docs/a.md、临时文件（b.png）',
+      en: '输出：docs/a.md、temporary file (b.png)',
+    },
+    {
+      raw: '"/var/tmp/x.log"',
+      zh: '"临时文件（x.log）"',
+      en: '"temporary file (x.log)"',
+    },
+  ])('still rewrites a real system temp path in zh and en: $raw', ({ raw, zh, en }) => {
+    expect(humanizeInternalText(raw, 'zh').text).toBe(zh);
+    expect(humanizeInternalText(raw, 'en').text).toBe(en);
+    expect(detectInternalTextLeaks(raw).map((leak) => leak.format)).toContain('temp_path');
+  });
+});
+
+it('reports project ids only in directory segments and preserves terminal ids and URLs', () => {
+  expect(detectInternalTextLeaks('…/proj_abc123def456/x.md')).toEqual([
+    { format: 'project_id', sample: 'proj_abc123def456' },
+  ]);
+  expect(humanizeInternalText('Saved (proj_unsorted/x.md), then reopened it.', 'en').text)
+    .toBe('Saved (x.md), then reopened it.');
+  for (const text of [
+    'Use proj_abc123def456 for the project.',
+    '…/proj_unsorted/proj_abc123def456',
+    'https://example.com/proj_unsorted/x.md',
+    'backup-proj_unsorted/x.md',
+    '…/proj_short/x.md',
+  ]) {
+    expect(humanizeInternalText(text, 'en').text).toBe(text);
+  }
+  expect(detectInternalTextLeaks('Use proj_abc123def456 or backup-proj_unsorted/x.md.')).toEqual([]);
 });

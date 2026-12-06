@@ -1,19 +1,26 @@
 // 门打回整批工具调用时，合成的 tool 结果文本是模型最容易原样转述给用户的一句话：
 // 不许带内部机制黑话，错误码 / 元数据保持不变。
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 import { getInabilityReplyGuidance } from '../../../src/shared/inabilityReplyContract';
 import { sealBouncedToolCalls } from '../../../src/host/agent/runtime/bouncedToolCallSeal';
+import { getConfigService } from '../../../src/host/services/core/configService';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import type { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
 import type { ModelResponse } from '../../../src/host/agent/loopTypes';
 
 vi.mock('../../../src/host/agent/runtime/turnQuality', () => ({ attachTurnQualityMetadata: () => undefined }));
+vi.mock('../../../src/host/services/core/configService', () => ({ getConfigService: vi.fn() }));
 
 const BANNED = /被禁用|本轮|这一轮|本次运行|disabled for this|tool face|bash|shell/i;
+const CHINESE_PROMPT = '按 corporate 风格生成 8 页季度汇报 PPT';
 
-async function seal(kind: 'goal' | 'denied' | 'repair', denied?: Set<string>, runUserPrompt = '') {
+function setUiLanguage(language: 'en' | 'zh') {
+  vi.mocked(getConfigService).mockReturnValue({ getSettings: () => ({ ui: { language } }) } as ReturnType<typeof getConfigService>);
+}
+
+async function seal(kind: 'goal' | 'denied' | 'repair', denied?: Set<string>, runUserPrompt = '', firstCall?: ToolCall) {
   const persisted: Message[] = [];
   let n = 0;
   const contextAssembly = {
@@ -22,7 +29,7 @@ async function seal(kind: 'goal' | 'denied' | 'repair', denied?: Set<string>, ru
   } as unknown as ContextAssembly;
   const ctx = { onEvent: vi.fn(), turn: { effortLevel: undefined, currentTurnId: 't1', runUserPrompt } } as unknown as RuntimeContext;
   const calls = [
-    { id: 'c1', name: 'Bash', arguments: { command: 'rm x' } },
+    firstCall ?? { id: 'c1', name: 'Bash', arguments: { command: 'rm x' } },
     { id: 'c2', name: 'Read', arguments: { file_path: 'a' } },
   ] as ToolCall[];
   await sealBouncedToolCalls({ ctx, contextAssembly }, { content: '' } as ModelResponse, calls, kind, denied);
@@ -30,6 +37,36 @@ async function seal(kind: 'goal' | 'denied' | 'repair', denied?: Set<string>, ru
 }
 
 describe('sealBouncedToolCalls wording', () => {
+  beforeEach(() => setUiLanguage('zh'));
+
+  it.each(['delegate_task', 'spawn_agent', 'delegate_session'])('English UI and Chinese request show the hand-off reason for refused %s', async (name) => {
+    setUiLanguage('en');
+    const [result] = await seal('denied', new Set(['c1']), CHINESE_PROMPT, { id: 'c1', name, arguments: {} });
+    expect(result.userMessage).toBe('This was not handed to a background task, and nothing was changed.');
+    expect(result.userMessage).not.toMatch(/command|\p{Script=Han}/iu);
+  });
+
+  it('English UI and Chinese request show the generic reason for refused Bash and its skipped sibling', async () => {
+    setUiLanguage('en');
+    for (const result of await seal('denied', new Set(['c1']), CHINESE_PROMPT)) {
+      expect(result.userMessage).toBe('The command did not run, and nothing was changed. I can inspect the affected items first or hand it to a background task, which will ask you before acting.');
+    }
+  });
+
+  it('English UI preserves Chinese model guidance for the denied and skipped calls', async () => {
+    setUiLanguage('en');
+    for (const result of await seal('denied', new Set(['c1']), CHINESE_PROMPT)) {
+      expect(result.error).toBe(getInabilityReplyGuidance(CHINESE_PROMPT));
+      expect(result.error).toContain('用中文回复');
+    }
+  });
+
+  it('Chinese UI shows the Chinese hand-off reason for refused delegate_task', async () => {
+    const [result] = await seal('denied', new Set(['c1']), CHINESE_PROMPT, { id: 'c1', name: 'delegate_task', arguments: {} });
+    expect(result.userMessage).toBe('这件事没有交给后台去做，相关内容没有改动。');
+    expect(result.userMessage).not.toContain('命令');
+  });
+
   it('denied: denied call and skipped sibling read as everyday speech, codes/metadata unchanged', async () => {
     const results = await seal('denied', new Set(['c1']));
     expect(results.map((r) => r.error)).toHaveLength(2);

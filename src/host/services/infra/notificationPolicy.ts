@@ -44,6 +44,8 @@ function stripMarkdownForBanner(text: string): string {
   return text
     .replace(/```[^\n]*\n?([\s\S]*?)```/g, '$1')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`\n]+)`\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '$1')
+    .replace(/\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '')
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
     .replace(/^\s*>\s?/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')

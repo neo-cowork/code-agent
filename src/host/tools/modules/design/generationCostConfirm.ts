@@ -10,6 +10,7 @@
 // fail-closed：无 renderer / 超时 / abort / 取消 → false，绝不花钱。
 // ============================================================================
 import type { UserQuestion } from '../../../../shared/contract';
+import type { UserQuestionAnswer } from '../../../../shared/contract/askUserQuestion';
 import { formatCny } from '../../../../shared/media/imageCost';
 import { promptUserInChat } from '../../utils/userQuestionPrompt';
 import { readUiLanguage } from '../../../session/sessionTitleHostPrompt';
@@ -71,6 +72,7 @@ export interface GenerationCostConfirmInput {
   detail?: string;
   sessionId?: string;
   abortSignal?: AbortSignal;
+  onAnswer?: (answer: UserQuestionAnswer) => void;
 }
 
 /**
@@ -103,7 +105,10 @@ export async function confirmGenerationCost(
   });
 
   if (result.status !== 'answered' || !result.response || result.response.declined) return false;
-  const answer = result.response.answers[copy.header];
+  const answer = result.response.answers?.[copy.header];
   const picked = Array.isArray(answer) ? answer[0] : answer;
+  if (picked === confirmLabel || picked === copy.cancelLabel) {
+    input.onAnswer?.({ header: question.header, question: question.question, answer: picked });
+  }
   return picked === confirmLabel;
 }

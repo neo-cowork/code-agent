@@ -13,6 +13,7 @@ const OUTCOME_KEYS = [
   'working',
   'waiting-input',
   'cancelled-by-user',
+  'approval-withdrawn',
   'interrupted-session-switch',
   'interrupted-restart',
   'interrupted-stream-break',

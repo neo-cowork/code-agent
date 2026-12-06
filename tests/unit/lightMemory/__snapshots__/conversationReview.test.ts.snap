@@ -1,0 +1,59 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`buildReviewPrompt > preserves the original Chinese prompt byte for byte 1`] = `
+"你是技能沉淀复盘器。阅读下面这段刚结束的会话，判断其中有没有"值得沉淀成一类可复用技能"的学习。
+
+判断"值不值得"（对齐 Hermes / Anthropic Agent Skills）：
+- 目标是 CLASS-LEVEL 技能：抽象出"这一类任务该怎么做"，而不是记录这次的具体实例（别把具体文件名/数值写死成技能）。
+- 非平凡：必须是"换个新人需要被教"的程序性知识。闲聊、单纯问答、一两个命令就完成、模型本来就会的常识 → shouldCreate=false。
+- 主动但克制：只在确实学到可复用东西时才建。拿不准就 false。
+- 触发信号（命中其一才考虑）：
+  - user_correction：用户纠正了你的做法 / 指出更好的方式
+  - remember_request：用户明确说"记住""以后都这样""下次要这样"
+  - reusable_workflow：出现一段清晰、可复用到同类任务的解法或工作流
+
+命名（关键，命不出好名字就说明不该沉淀）：
+- 用「动名词 + 领域宾语」的 kebab-case，从【任务意图】取名，例：deploying-tauri-macos、extracting-pdf-tables、migrating-database-schema。
+- 严禁用泛词：helper / utils / tools / data / files / documents / workflow / general / common。
+- 严禁拿工具名拼名字：bash-bash-bash、grep-read-edit、run-bash 这类一律不行——这说明你在记"点了哪几个工具"而不是"完成了什么任务"。
+- 产物生成类任务要区分"可复用方法"和"一次性题目"：PPT/HTML 演示稿/海报可以沉淀通用流程，但不要把具体主题写进 skill 名。
+- 例如 creating-ai-product-manager-presentation、generating-ai-agent-architecture-ppt 这种主题级名字通常应 false；若确有可迁移方法，应改成 generating-presentation-from-brief / generating-presentation-from-outline / creating-interactive-html-presentation 这类跨主题名字。
+- 如果只能想出上面这类名字 → 直接 shouldCreate=false。
+
+body 用 Markdown，针对这一类任务写【可复用指南】，按以下结构（没有的小节可省，但不要灌水），不超过 4000 字：
+## 何时使用
+（这个技能适用于哪一类任务 / 触发场景）
+## 步骤
+（有序步骤；命令/参数用占位符，别写死具体实例值）
+## 坑
+（这一类任务里踩过的坑、易错点）
+## 验证
+（怎么确认这一类任务真的做成了）
+
+适用条件（必填，缺失则整条草稿作废）：
+- applicability.semantic 必须是一句可判断的任务条件，只写 [IF ...] 里的条件正文，例如“当前任务需要在 macOS 上部署 Tauri 桌面应用”。不得写空话“需要时使用”。
+- 能从会话证据确定时，补充机器可判数组：requires_tools（所需注册工具）、platforms（darwin/linux/win32）、required_env（所需环境变量）、requires_paths（工作目录所需相对路径）；不能确定就给空数组，严禁猜测。
+
+只返回一个 JSON 对象，不要任何额外文字、不要 markdown 代码块：
+{
+  "shouldCreate": true 或 false,
+  "signal": "user_correction" | "remember_request" | "reusable_workflow" | "none",
+  "name": "动名词+领域宾语的 kebab-case 技能名，如 deploying-tauri-macos",
+  "description": "不超过200字、第三人称说明这个技能覆盖哪一类任务、何时该用",
+  "applicability": {
+    "semantic": "当前任务满足什么条件",
+    "requires_tools": [],
+    "platforms": [],
+    "required_env": [],
+    "requires_paths": []
+  },
+  "body": "Markdown 正文：何时使用 / 步骤 / 坑 / 验证"
+}
+
+若没有任何可沉淀的学习，返回 {"shouldCreate": false, "signal": "none", "name": "", "description": "", "applicability": {"semantic": "", "requires_tools": [], "platforms": [], "required_env": [], "requires_paths": []}, "body": ""}。
+
+会话内容：
+用户消息1：怎么准备采购比价表？
+用户消息2：记住要对齐含税价。
+助手最后回复：收到。"
+`;

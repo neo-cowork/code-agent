@@ -54,6 +54,15 @@ export const MCP_TIMEOUTS = {
   RATE_LIMIT_JITTER_RATIO: 0.25,
   /** 连接器 HTTP 429：单次工具调用内的最大重试次数（不含首发） */
   RATE_LIMIT_MAX_RETRIES: 2,
+  /**
+   * 连接器自带界面（MCP Apps）从挂载到收到 ui/notifications/initialized 的上限。
+   * 含懒连接 + resources/read + 沙箱页加载；到点没握手完就留在文字结果，不转圈。
+   */
+  APP_HANDSHAKE: 15_000,
+} as const;
+
+export const CUA_APP_NAME_TIMEOUTS = {
+  PLIST_READ_MS: 1_000,
 } as const;
 
 /** DAG 调度器配置 */
@@ -72,6 +81,22 @@ export const DAG_SCHEDULER = {
 export const AUTH_TIMEOUTS = {
   /** 拉取 supabase session 的超时（启动后台校验与按需重校验共用） */
   SESSION_FETCH_MS: 5_000,
+  /**
+   * 会占住 auth-js 会话锁的 GoTrue 后台请求（refresh_token 刷新、取用户）的单次上限。挂住的刷新会让后面的
+   * getSession() 全部排队到 undici 默认的 300 s，所以要截断；但服务端可能已经轮换了 refresh token 只是回包慢，
+   * 中断后 auth-js 会用旧 token 重试，必须让第一次重试（上限 + 200 ms 退避）落在 GoTrue 的 refresh token
+   * 复用窗口（默认 10 s）内，否则会触发复用检测把整组会话作废。用户主动的登录/注册/找回密码不受此限。
+   */
+  SUPABASE_AUTH_REFRESH_MS: 8_000,
+  /** 认证后端健康探测（不占锁）的上限；须小于 SESSION_FETCH_MS，断网时「重试」仍在 5 s 预算内给出结果。 */
+  AUTH_BACKEND_PROBE_MS: 3_000,
+  /**
+   * 按需重校验超出 SESSION_FETCH_MS 但认证后端连得上时，再等同一个 getSession() 的时长。
+   * auth-js 在会话锁里按 200 ms 起翻倍的退避重试刷新（30 s 窗口内两次之间最长 12.8 s），
+   * 网络刚恢复时的「重试」可能正好落在退避里，或排在一个尚未到 SUPABASE_AUTH_REFRESH_MS 的挂起刷新后面；
+   * 5 s + 10 s 覆盖最长一次退避（12.8 s），也覆盖 8 s 上限 + 其后的退避（≤ 0.8 s）。
+   */
+  REVALIDATE_REACHABLE_EXTRA_MS: 10_000,
 } as const;
 
 /** 服务初始化超时 */
@@ -88,6 +113,7 @@ export const SERVICE_TIMEOUTS = {
 
 export const NOTIFICATION_BUDGET = {
   WINDOW_MS: 15 * 60_000,
+  COMPLETION_DEDUPE_MS: 5_000,
   /** 窗口内暂存队列的落盘文件名（位于 userData 目录），重启后补发一条汇总。 */
   HELD_FILE_NAME: 'held-notifications.json',
 } as const;
@@ -100,6 +126,8 @@ export const NEEDS_INPUT_NATIVE_FALLBACK = {
 
 /** 用户交互超时 */
 export const INTERACTION_TIMEOUTS = {
+  /** Grace period for recognizing a pointer gesture that activated the window. */
+  ACTIVATION_CLICK_GUARD: 600,
   /** 无交互 renderer 时的用户问题等待超时 */
   USER_QUESTION: 300_000,
   /** 确认操作超时 */
@@ -303,6 +331,8 @@ export const MEMORY_TIMEOUTS = {
   TRIGGER: 5_000,
   /** 用户规则写入确认弹窗等待上限 */
   DIRECTIVE_CONFIRM: 120_000,
+  /** 自动全局记忆写入前，对照手写记忆的语义分类调用超时 */
+  MANUAL_RECONCILE_CLASSIFY: 20_000,
 } as const;
 
 /** 测试运行器超时 */
@@ -319,6 +349,8 @@ export const TEST_TIMEOUTS = {
 
 /** Startup gates must not remain blocked forever when the renderer signal is lost. */
 export const STARTUP_TIMEOUTS = {
+  /** Bound the advisory judgment before the first main-model request. */
+  PARALLEL_JUDGMENT_MS: 10_000,
   /** Replace unchanged send/startup feedback with an honest, static slow-start notice. */
   SLOW_START_NOTICE_MS: 10_000,
   /** Warn once when an accepted send has not dispatched its first main-model request. */
@@ -349,6 +381,18 @@ export const LSP_TIMEOUTS = {
   INSTALL: 180_000,
   /** PATH 命令探测超时 */
   COMMAND_CHECK: 5_000,
+} as const;
+
+/** 事件循环卡顿诊断（watchdog）与 SkillWatcher 项目级目录轮询 */
+export const EVENT_LOOP_DIAG_TIMEOUTS = {
+  /** 单次事件循环停顿超过这个值就打 stall 警告（env CODE_AGENT_LOOP_WATCHDOG_MS 覆盖） */
+  STALL_THRESHOLD: 1_000,
+  /** 每个统计窗口的长度（env CODE_AGENT_LOOP_WATCHDOG_WINDOW_MS 覆盖） */
+  WINDOW: 5_000,
+  /** 事件循环延迟采样分辨率 */
+  SAMPLE_RESOLUTION: 20,
+  /** SkillWatcher 项目级 skills 目录的异步轮询间隔（取代 FSEvents 目录监听） */
+  SKILL_PROJECT_POLL_INTERVAL: 2_000,
 } as const;
 
 /** Live Preview dev server 管理超时 */
@@ -514,11 +558,27 @@ export const CANCELLATION_TIMEOUTS = {
   ROUTE_SETTLE_WAIT: 15_000,
   /** `/api/cancel` 终态轮询间隔 */
   ROUTE_SETTLE_POLL: 50,
+  /** Release queued Stop intent when the original HTTP request never arrives. */
+  BACKGROUND_STOP_ADMISSION_TIMEOUT: 10 * 60_000,
   /**
    * 用户 Stop 时等待会话后台任务收线的上限（须小于验收口径的 3 s）。
    * 超时只 warn 未收线的任务 id，不阻塞前台取消返回。
    */
   SESSION_BACKGROUND_SETTLE_WAIT: 2_500,
+} as const;
+
+/**
+ * 前台一轮的「卡住了」提示节拍（stallObserver）。工具阶段的提示阈值仍是
+ * WORKFLOW_STALL_THRESHOLDS.N_SOFT_MS（与专家行「暂无进展」对齐）；模型阶段
+ * 没有回答进展（思考增量不算）到 MODEL_HINT_MS 就提示，最迟再晚一个检查间隔。
+ */
+export const FOREGROUND_STALL_TIMEOUTS = {
+  /** 模型阶段（等首字、或只在思考不出正文）多久没有回答进展就提示。 */
+  MODEL_HINT_MS: 90_000,
+  /** 观察器检查间隔：提示最多比阈值晚这么久。 */
+  CHECK_INTERVAL_MS: 5_000,
+  /** 任一阶段多久没有进展升级为「还是卡住」。 */
+  ESCALATE_MS: 300_000,
 } as const;
 
 /** Subagent 执行生命周期预算。 */
@@ -582,6 +642,7 @@ export const RENDERER_POLLING = {
    * 在此窗口内注册的新监听器补发一次（N-FIX-BGPANEL-STOP-TERMINAL-FU1-FU1-FU1）。
    */
   SSE_PERMISSION_SNAPSHOT_REPLAY_WINDOW: 10_000,
+  PERMISSION_RETURN_RESYNC_DELAY: 150,
 } as const;
 
 /** 工具执行超时警告阈值 (ms)，按工具名或前缀匹配 */
@@ -747,3 +808,13 @@ export const ARTIFACT_PREVIEW_CAPTURE_TIMEOUTS = {
 
 /** Wait for the renderer to prepare and display an attended schedule draft. */
 export const SCHEDULE_DRAFT_ACK_TIMEOUT_MS = 90_000;
+
+/**
+ * Background task terminal notification title wait budget.
+ * Holds only the OS banner until an in-flight auto-title job settles, so a
+ * fast failure does not freeze a truncated draft title on the immutable banner.
+ */
+export const BACKGROUND_NOTIFICATION_TIMEOUTS = {
+  /** Max wait for an in-flight session auto-title job before notifying. */
+  TITLE_WAIT_MS: 20_000,
+} as const;

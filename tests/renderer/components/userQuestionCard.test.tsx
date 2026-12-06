@@ -8,14 +8,19 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { UserQuestionRequest } from '../../../src/shared/contract';
 import { zh } from '../../../src/renderer/i18n/zh';
 
 const invokeMock = vi.hoisted(() => vi.fn());
+const invokeDomainMock = vi.hoisted(() => vi.fn());
+
+vi.mock('../../../src/renderer/hooks/useAgentTreeSnapshot', () => ({
+  useAgentTreeSnapshot: () => ({ snapshot: { nodes: [{ id: 'agent-1', displayName: '语气助手' }] } }),
+}));
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
-  default: { invoke: invokeMock },
+  default: { invoke: invokeMock, invokeDomain: invokeDomainMock },
 }));
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
   useI18n: () => ({ t: zh, language: 'zh' }),
@@ -79,6 +84,37 @@ describe('UserQuestionCard（G2 打断式选项卡）', () => {
   afterEach(() => {
     cleanup();
     useSessionStore.getState().clearPendingUserQuestionsForSession('s1');
+  });
+
+  it('keeps main-agent questions free of helper attribution and actions', () => {
+    render(<UserQuestionCard request={makeRequest()} />);
+    expect(screen.getByText(zh.userQuestion.title)).toBeTruthy();
+    expect(screen.queryByText(zh.userQuestion.requestedBy('语气助手'))).toBeNull();
+    expect(screen.queryByRole('button', { name: zh.userQuestion.delegateChoice })).toBeNull();
+    expect(screen.queryByRole('button', { name: zh.userQuestion.cancelTask })).toBeNull();
+  });
+
+  it('names the helper and sends explicit delegation', async () => {
+    const request = makeRequest({ agentId: 'agent-1' });
+    useSessionStore.getState().addPendingUserQuestion(request);
+    render(<UserQuestionCard request={request} />);
+    expect(screen.getByText(zh.userQuestion.requestedBy('语气助手'))).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: zh.userQuestion.delegateChoice }));
+    expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.USER_QUESTION_RESPONSE, {
+      requestId: request.id, delegated: true,
+    });
+    await waitFor(() => expect(pendingOf('s1')).toEqual([]));
+  });
+
+  it('cancels only the helper in the current session', async () => {
+    invokeDomainMock.mockResolvedValueOnce({ cancelled: true });
+    const request = makeRequest({ agentId: 'agent-1' });
+    useSessionStore.getState().addPendingUserQuestion(request);
+    render(<UserQuestionCard request={request} />);
+    fireEvent.click(screen.getByRole('button', { name: zh.userQuestion.cancelTask }));
+    expect(invokeDomainMock).toHaveBeenCalledWith(IPC_DOMAINS.AGENT, 'closeAgent', { agentId: 'agent-1', sessionId: 's1' });
+    expect(invokeMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(pendingOf('s1')).toEqual([]));
   });
 
   it('未作答时提交禁用，选择后可提交', async () => {

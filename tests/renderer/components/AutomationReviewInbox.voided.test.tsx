@@ -133,3 +133,18 @@ describe('channel approval task title parity', () => {
     }
   });
 });
+
+describe('parked Append titles through the production inbox', () => {
+  it.each([
+    ['zh', 'Append', '追加到文件'],
+    ['zh', '重启前发起 · Append', '重启前发起 · 追加到文件'],
+    ['en', 'Append', 'Append to file'],
+    ['en', '重启前发起 · Append', 'Started before restart · Append to file'],
+  ] as const)('renders the localized %s title for %s', async (language, displayTool, expected) => {
+    state.language = language;
+    state.rows = [{ ...row('Append'), displayTool, status: 'pending' }];
+    render(<AutomationReviewInbox />);
+    const card = await screen.findByTestId('parked-approval-item');
+    expect(within(card).getByText(expected, { exact: true })).toBeTruthy();
+  });
+});

@@ -15,13 +15,13 @@ type WorkflowStallLevel = 'none' | 'quiet' | 'long';
  * - 'long' 要求 stallNoticeEpoch >= 1 且 idle > N_HARD_MS：宿主确实公告过，
  *   「已提醒 Neo」的文案才不会说谎（in-flight agent call 档检测器要等 SINGLE_CALL_MS，
  *   中间空档仍是 'quiet'）。
- * - idle 只统计到最近真实活动（lastActivityAt），停顿状态事件不刷它（reducer 契约）。
+ * - 工具审批解除后，从解除时间或之后的活动重新计时。
  */
 export function deriveWorkflowStallLevel(snapshot: ScriptRunSnapshot, now: number): WorkflowStallLevel {
   if (snapshot.status !== 'running' || snapshot.parked) return 'none';
   const anchor = snapshot.lastActivityAt ?? snapshot.startedAt;
   if (anchor === undefined) return 'none'; // fail-closed：没有可算的锚点就不误报
-  const idle = now - anchor;
+  const idle = now - Math.max(anchor, snapshot.stallResumedAt ?? anchor);
   if ((snapshot.stallNoticeEpoch ?? 0) >= 1 && idle > WORKFLOW_STALL_THRESHOLDS.N_HARD_MS) return 'long';
   if (idle > WORKFLOW_STALL_THRESHOLDS.N_SOFT_MS) return 'quiet';
   return 'none';

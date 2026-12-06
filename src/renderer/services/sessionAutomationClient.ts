@@ -6,6 +6,7 @@ import type {
 } from '@shared/contract';
 import type { OutboundDraftActionCode, OutboundDraftInboxItem, ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
+import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import ipcService from './ipcService';
 
 export const sessionAutomationClient = {
@@ -14,6 +15,12 @@ export const sessionAutomationClient = {
       IPC_DOMAINS.SESSION_AUTOMATION,
       'listBySession',
       { sessionId },
+    );
+  },
+
+  listLaunchApprovalsBySession(sessionId: string) {
+    return ipcService.invokeDomain<SwarmLaunchRequest[]>(
+      IPC_DOMAINS.SESSION_AUTOMATION, 'listLaunchApprovalsBySession', { sessionId },
     );
   },
 

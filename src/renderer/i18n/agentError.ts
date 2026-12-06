@@ -1,3 +1,4 @@
+import { permissionDenialCopy } from '../../shared/permissionDenialCopy';
 import { FOREIGN_SLOT_DENIAL_ZH } from '@shared/i18n/foreignSlotDenial';
 // ============================================================================
 
@@ -17,7 +18,8 @@ const hostReasonZh = {
   [HostReasonCode.PermissionCommandAnalysisFailed]: { summary: '这条命令无法可靠检查，已按安全规则拦截' },
   [HostReasonCode.PermissionClassifierFailed]: { summary: '安全检查暂时不可用，这次操作需要人工确认' },
   [HostReasonCode.PermissionDeniedByUser]: { summary: '你拒绝了{toolName}', detail: '审批被拒绝，没有执行。你刚才拒绝了这类操作。请在新消息里再告诉 Neo 要做什么，确认卡片就会重新出现。' },
-  [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: '当前运行环境无法显示审批，{toolName}已按安全规则拒绝' },
+  [HostReasonCode.PermissionSkippedAfterUserDenial]: { summary: '已自动跳过{toolName}：你刚拒绝过这类操作，没有再问你', detail: '你刚才拒绝了这类操作。请在新消息里再告诉 Neo 要做什么，确认卡片就会重新出现。' },
+  [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: permissionDenialCopy[HostReasonCode.PermissionDeniedNoApprovalUi].zh },
   [HostReasonCode.PermissionDeniedPeerOriginUnattended]: { summary: '{toolName}由 agent {senderAgentId} 的消息触发，无人值守下已按安全规则拒绝', detail: '其他 agent 转述的写入或执行，必须有你当场确认；请你在交互会话里直接发起这个操作。' },
   [HostReasonCode.PermissionPeerOriginConfirmationRequired]: { summary: '{toolName}由其他 agent 的消息触发，需要你确认' },
   [HostReasonCode.PermissionDeniedPeermsgLaunder]: { summary: '{toolName}与刚被拒绝的操作相同，由 agent {senderAgentId} 转述，已按权限洗白拦截', detail: '同一个动作你刚拒绝过一次。其他 agent 转述同一动作属于权限洗白，一律拦截；如果确实要做，请你本人直接发起并确认。' },
@@ -49,6 +51,10 @@ const hostReasonZh = {
   [HostReasonCode.UploadExpired]: { summary: '这个上传的文件已过期，读取不了', detail: '请重新上传该文件。' },
   [HostReasonCode.ToolArgsInvalid]: { summary: '{toolName}的调用缺少必要信息，没有执行' },
   [HostReasonCode.ForeignDataDir]: { summary: FOREIGN_SLOT_DENIAL_ZH, detail: '需要的话，直接告诉 Neo 你想找什么。' },
+  [HostReasonCode.SubagentStepDenied]: {
+    summary: '这个后台任务不能执行这一步',
+    detail: 'Neo 会跳过这一步，并告诉你哪些事没做。如果还需要做这一步，可以在聊天里请 Neo 帮你做。',
+  },
 } satisfies Record<HostReasonCode, { summary: string; detail?: string }>;
 
 const hostReasonEn: typeof hostReasonZh = {
@@ -65,7 +71,8 @@ const hostReasonEn: typeof hostReasonZh = {
   [HostReasonCode.PermissionCommandAnalysisFailed]: { summary: 'This command could not be checked reliably and was blocked by the safety policy' },
   [HostReasonCode.PermissionClassifierFailed]: { summary: 'The safety check is temporarily unavailable, so this action needs manual confirmation' },
   [HostReasonCode.PermissionDeniedByUser]: { summary: 'You declined {toolName}', detail: 'The approval was denied, so nothing ran. You declined this kind of action. Tell Neo what you want in a new message to bring the approval card back.' },
-  [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: 'This environment cannot show approvals, so {toolName} was denied by the safety policy' },
+  [HostReasonCode.PermissionSkippedAfterUserDenial]: { summary: "Skipped {toolName} automatically because you just declined this kind of action. Neo didn't ask again.", detail: 'You declined this kind of action. Tell Neo what you want in a new message to bring the approval card back.' },
+  [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: permissionDenialCopy[HostReasonCode.PermissionDeniedNoApprovalUi].en },
   [HostReasonCode.PermissionDeniedPeerOriginUnattended]: { summary: '{toolName} was triggered by a message from agent {senderAgentId} and was denied by the safety policy while unattended', detail: 'Writes or executions relayed by another agent need your explicit confirmation. Start this action yourself in an interactive session.' },
   [HostReasonCode.PermissionPeerOriginConfirmationRequired]: { summary: '{toolName} was triggered by a message from another agent and needs your confirmation' },
   [HostReasonCode.PermissionDeniedPeermsgLaunder]: { summary: '{toolName} matches an action you just denied, relayed by agent {senderAgentId}, and was blocked as permission laundering', detail: 'You already denied this exact action once. Another agent relaying it is permission laundering and is always blocked. If you really want it, start it yourself and confirm.' },
@@ -97,6 +104,10 @@ const hostReasonEn: typeof hostReasonZh = {
   [HostReasonCode.UploadExpired]: { summary: 'This uploaded file has expired and cannot be read', detail: 'Please upload the file again.' },
   [HostReasonCode.ToolArgsInvalid]: { summary: 'This action was missing required information and did not run' },
   [HostReasonCode.ForeignDataDir]: { summary: 'This belongs to a separate Neo data directory and cannot be read from here', detail: 'If you need something from it, just tell Neo what you are looking for.' },
+  [HostReasonCode.SubagentStepDenied]: {
+    summary: 'This background task cannot do this step',
+    detail: 'Neo will skip this step and tell you what was left undone. If you still need it, ask Neo to do it in the chat.',
+  },
 };
 // agentError 域词条（AgentErrorCard 会话区错误卡片）—— zh/en 同文件相邻维护。
 // 卡片文案按 category 表驱动：title 一句话说发生了什么，suggestion 给建议动作，
@@ -105,6 +116,7 @@ const hostReasonEn: typeof hostReasonZh = {
 
 export const agentErrorZh = {
   agentError: {
+    deniedActionPrefix: '',
     ariaLabel: '运行失败',
     backgroundContinuing: { one: '后台还有 {count} 个代理在继续，完成后会告诉你', other: '后台还有 {count} 个代理在继续，完成后会告诉你' },
     rateLimitedInline: '模型服务商限流，稍后重试',
@@ -130,8 +142,8 @@ export const agentErrorZh = {
       generic: '运行失败',
     },
     repeat: {
-      noRetry: '同样的问题已连续出现 {n} 次。可以先换个模型继续，或按上面的提示处理好再发。',
-      retryable: '同样的问题已连续出现 {n} 次。',
+      noRetry: { one: '同样的问题已连续出现 {n} 次。可以先换个模型继续，或按上面的提示处理好再发。', other: '同样的问题已连续出现 {n} 次。可以先换个模型继续，或按上面的提示处理好再发。' },
+      retryable: { one: '同样的问题已连续出现 {n} 次。', other: '同样的问题已连续出现 {n} 次。' },
     },
     categories: {
       auth: {
@@ -233,6 +245,7 @@ export const agentErrorZh = {
 
 export const agentErrorEn: typeof agentErrorZh = {
   agentError: {
+    deniedActionPrefix: 'the request to ',
     ariaLabel: 'Run failed',
     backgroundContinuing: { one: '{count} agent is still working in the background. I’ll let you know when it finishes.', other: '{count} agents are still working in the background. I’ll let you know when they finish.' },
     rateLimitedInline: 'Model provider rate limit reached. Retry in a moment',
@@ -255,8 +268,8 @@ export const agentErrorEn: typeof agentErrorZh = {
       generic: 'run failed',
     },
     repeat: {
-      noRetry: 'This has happened {n} times in a row. Switch to another model to keep going, or fix the issue above before sending again.',
-      retryable: 'This has happened {n} times in a row.',
+      noRetry: { one: 'This has happened {n} time in a row. Switch to another model to keep going, or fix the issue above before sending again.', other: 'This has happened {n} times in a row. Switch to another model to keep going, or fix the issue above before sending again.' },
+      retryable: { one: 'This has happened {n} time in a row.', other: 'This has happened {n} times in a row.' },
     },
     categories: {
       auth: {

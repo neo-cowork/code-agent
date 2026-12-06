@@ -212,6 +212,54 @@ describe.each([['zh', '已完成', '代理工作中'], ['en', 'Completed', 'Agen
       expect(mocks.sendPrompt).not.toHaveBeenCalled();
     });
 
+    // 助手自报 failed、宿主又已有更具体的判决（等不到批准）：卡片保留宿主那一句，
+    // 不被「补上缺少的内容后再试」的通用句盖掉。
+    it('a helper that reported failed after an approval timeout keeps the host sentence on the card', () => {
+      const sentence = language === 'zh'
+        ? '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'
+        : 'The background task could not finish: an action that needed your approval was never approved, so it stopped.';
+      mocks.tasks = [{
+        id: 'task-1', sessionId: 'session-1', toolCallId: 'delegate-1', source: 'delegate_task',
+        title: 'Copy the report into the archive folder', status: 'failed', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+        failure: {
+          message: sentence, reason: 'session_command_task_failed',
+          outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout',
+        },
+      } as unknown as Task];
+      const call: ToolCall = {
+        id: 'delegate-1', name: 'delegate_task', arguments: { task: 'Copy the report into the archive folder' },
+        result: { toolCallId: 'delegate-1', success: true, output: '', metadata: { sessionTask: { tasks: [{ taskId: 'task-1' }] } } },
+      };
+      const view = render(<ToolCallDisplay toolCall={call} index={0} total={1} />);
+      const failure = view.getByTestId('delegation-failure').textContent ?? '';
+      expect(failure).toContain(sentence);
+      expect(view.container.textContent).not.toMatch(/补上缺少的内容|Add what is missing/);
+      expect(view.getByTestId('delegation-retry')).toBeTruthy();
+      // 助手的 reason 是中文，en 界面的卡片里一个字都不能带出来
+      if (language === 'en') expect(view.container.textContent).not.toMatch(/[一-鿿]/);
+    });
+
+    it('explains the unavailable folder addition and offers only task details', () => {
+      const sentence = language === 'zh'
+        ? '无法添加所请求的文件夹，因为当前对话没有项目文件夹。'
+        : 'The requested folder could not be added because this conversation has no project folder.';
+      mocks.tasks = [{
+        id: 'task-1', sessionId: 'session-1', toolCallId: 'delegate-1', source: 'session_command_center',
+        title: 'Combine the weekly reports', status: 'failed', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+        failure: { message: 'x', verdict: 'directory_no_project' },
+      }];
+      const call: ToolCall = {
+        id: 'delegate-1', name: 'delegate_task', arguments: { task: 'Combine the weekly reports' },
+        result: { toolCallId: 'delegate-1', success: true, output: '', metadata: { sessionTask: { tasks: [{ taskId: 'task-1' }] } } },
+      };
+      const view = render(<ToolCallDisplay toolCall={call} index={0} total={1} />);
+      expect(view.getByTestId('delegation-failure').textContent).toBe(sentence);
+      expect(view.queryByTestId('delegation-retry')).toBeNull();
+      fireEvent.click(view.getByTestId('delegation-view-details'));
+      expect(useMemberViewStore.getState().viewingMemberId).toBe('task-1');
+      expect(mocks.sendPrompt).not.toHaveBeenCalled();
+    });
+
     it('a blank task text never produces an empty redo sentence: the sent text carries the receipt label instead', () => {
       mocks.snapshot = withNodes(node({ failureCode: AgentFailureCode.ModelError, task: '   ' }));
       const call = backgroundSpawn();
@@ -266,6 +314,19 @@ function sentClientMessageId(callIndex: number): string {
   const call = mocks.sendPrompt.mock.calls[callIndex] as unknown as [string, { clientMessageId: string }];
   return call[1].clientMessageId;
 }
+
+describe('step-count wording on cards that did not finish', () => {
+  it('a failed card does not say "Completed N steps"; a completed card still does', () => {
+    mocks.language = 'en';
+    const failed = render(<DelegationReceipt presentation={{ ...failedCard('task-steps'), stepCount: 1 }} />);
+    expect(failed.container.textContent).toContain('Ran 1 step');
+    expect(failed.container.textContent).not.toContain('Completed 1');
+    failed.unmount();
+    const done = render(<DelegationReceipt presentation={{ ...failedCard('task-steps'), state: 'completed', failure: undefined, stepCount: 3 }} />);
+    expect(done.container.textContent).toContain('Completed 3 steps');
+    mocks.language = 'zh';
+  });
+});
 
 describe('delegation retry id and persisted sent state', () => {
   it('click Retry, unmount, remount: the same failed card stays disabled', () => {

@@ -45,6 +45,7 @@ function buildChannelCommandDeps(hooks: ChannelCommandHooks): ChannelCommandDeps
       if (!orchestrator) return null;
       return {
         isProcessing: () => orchestrator.isProcessing(),
+        canStop: () => orchestrator.canStop(),
         cancel: (reason) => orchestrator.cancel(reason),
       };
     },
@@ -77,11 +78,20 @@ export async function deliverChannelCommandText(
   message: ChannelMessage,
 ): Promise<void> {
   try {
-    const text = hooks.guest
+    const reply = hooks.guest
       ? channelCommandText(hooks.locale, 'unauthorized')
       : await handleChannelCommand(buildChannelCommandDeps(hooks), message, command);
-    await hooks.send(text);
+    await hooks.send(typeof reply === 'string' ? reply : reply.text);
     hooks.complete();
+    if (typeof reply !== 'string') {
+      void reply.afterCancel.then(async (stopped) => {
+        if (stopped) await hooks.send(channelCommandText(hooks.locale, 'stopped'));
+      }).catch((error: unknown) => {
+        logger.warn('Channel stop receipt failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
   } catch (error) {
     hooks.fail();
     logger.error('Channel command failed', {

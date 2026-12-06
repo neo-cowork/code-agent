@@ -43,7 +43,7 @@ import {
   isNativeDesktopAvailable,
 } from '../../../../services/nativeDesktop';
 import { zh } from '../../../../i18n/zh';
-import { RuntimeAssetRow, getRuntimeAssetDisplayName } from './RuntimeAssetRow';
+import { RuntimeAssetRow, buildRuntimeCapabilityRows, getRuntimeAssetDisplayName } from './RuntimeAssetRow';
 import { DesktopShellDiagnosticRows } from './DesktopShellDiagnosticRows';
 
 export {
@@ -155,21 +155,16 @@ export function getRuntimeAssetsSummaryText(
   text: UpdateSettingsText['runtimeAssets'] = DEFAULT_UPDATE_SETTINGS_TEXT.runtimeAssets,
 ): string | null {
   if (!status) return null;
-  const optionalMissing = status.assets.filter((asset) => asset.delivery === 'optional' && asset.state === 'missing').length;
-  const bundledMissingAssets = status.assets.filter((asset) => asset.delivery === 'bundled' && asset.state === 'missing');
-  const bundledMissing = bundledMissingAssets.length;
-  const bundledReady = status.assets.filter((asset) => asset.delivery === 'bundled' && asset.state === 'bundledFallback').length;
-  if (bundledMissing > 0) {
-    const names = Array.from(new Set(
-      bundledMissingAssets.map((asset) => getRuntimeAssetDisplayName(asset, text.displayNames)),
-    )).slice(0, 3);
-    return `${names.join(text.listSeparator)}${text.summary.unavailableSuffix}`;
+  const rows = buildRuntimeCapabilityRows(status, text, false);
+  const missingNames = rows.filter((row) => row.state === 'missing').map((row) => row.displayName);
+  if (missingNames.length > 0) {
+    return `${missingNames.join(text.listSeparator)}${text.summary.unavailableSuffix}`;
   }
-  if (optionalMissing > 0 && bundledReady > 0) return text.summary.optionalWithBundled;
-  if (optionalMissing > 0) return text.summary.optionalOnly;
-  if (status.summary.missing > 0) return text.summary.partialUnavailable;
-  if (status.summary.installed > 0) return text.summary.allReady;
-  return text.summary.imageReady;
+  const firstUseNames = rows.filter((row) => row.state === 'firstUseDownload').map((row) => row.displayName);
+  if (firstUseNames.length > 0) {
+    return `${firstUseNames.join(text.listSeparator)}${text.summary.firstUseDownloadSuffix}`;
+  }
+  return text.summary.allReady;
 }
 
 export function shouldShowRuntimeAssetsPrepare(updateInfo: UpdateInfo | null): boolean {
@@ -749,9 +744,7 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
   const rendererBundleReloadBlockedReason = rendererBundlePendingActivation
     ? getRendererBundleReloadBlockedReason({ runningSessionCount, processingSessionCount, isProcessing })
     : null;
-  const visibleRuntimeAssets = runtimeAssetsStatus?.assets.filter(
-    (asset) => isDeveloperMode || asset.delivery === 'optional',
-  ) ?? [];
+  const visibleRuntimeCapabilities = buildRuntimeCapabilityRows(runtimeAssetsStatus, updateText.runtimeAssets, isDeveloperMode);
 
   return (
     <SettingsPage
@@ -790,17 +783,18 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
               </div>
             </div>
             <div className="space-y-2 text-right">
-              {visibleRuntimeAssets.map((asset) => {
-                const isPreparing = preparingRuntimeAssetId === asset.id;
-                const preparation = runtimeAssetsStatus.preparation?.assetId === asset.id
-                  ? runtimeAssetsStatus.preparation
-                  : null;
-                // python-env 行的安装中/失败态来自 preparation，映射集中在 helper
-                const pythonEnvRow = getPythonEnvAssetRowDisplay(asset, preparation, updateText.runtimeAssets);
+              {visibleRuntimeCapabilities.map((capability) => {
+                const singleAsset = capability.assets.length === 1 ? capability.assets[0] : null;
+                const actionAssetId = capability.actionableAsset?.id ?? singleAsset?.id ?? capability.id;
+                const isPreparing = preparingRuntimeAssetId === actionAssetId;
+                const preparation = singleAsset && runtimeAssetsStatus.preparation?.assetId === singleAsset.id
+                  ? runtimeAssetsStatus.preparation : null;
+                const pythonEnvRow = singleAsset
+                  ? getPythonEnvAssetRowDisplay(singleAsset, preparation, updateText.runtimeAssets) : null;
                 return (
                   <RuntimeAssetRow
-                    key={asset.id}
-                    asset={asset}
+                    key={capability.id}
+                    capability={capability}
                     pythonEnvRow={pythonEnvRow}
                     text={updateText.runtimeAssets}
                     preparingAssetId={preparingRuntimeAssetId}

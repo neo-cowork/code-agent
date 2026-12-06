@@ -5,7 +5,6 @@
 import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
-import { formatFilePath } from './utils';
 import { humanizeToolPath } from '@shared/utils/humanizeToolPath';
 import { catalogConnectorParamRows } from '@shared/utils/catalogConnectorToolLabel';
 import { DiffView } from '../DiffView';
@@ -16,18 +15,23 @@ import { Button } from '../primitives/Button';
 import { Eye, EyeOff } from 'lucide-react';
 import { useI18n } from '../../hooks/useI18n';
 import { useAppStore } from '../../stores/appStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import { resolveHostReasonCopy } from '../../utils/hostReasonPresentation';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { isDangerousRequestShape, isSafeDefaultDeny } from './permissionPresentation';
 import { describeApproval } from './describeApproval';
+import { excelApprovalFilePath } from './excelApprovalPresentation';
+import { formatFilePath, resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { describeRoleSettingChange } from './roleSettingRows';
 import { ConnectorWriteDisclosure } from './ConnectorWriteDisclosure';
 import { estimateMediaPriceCny } from './mediaPriceEstimate';
 import { formatCny } from '@shared/media/imageCost';
 import { OS_SANDBOX_CODES } from '@shared/constants/sandbox';
+import { interpolatePlural } from '../../i18n/interpolate';
 
 interface RequestDetailsProps {
   hideConsequence?: boolean;
+  pathContext?: ApprovalPathContext;
   request: PermissionRequest;
 }
 
@@ -100,26 +104,70 @@ function sandboxStatusCopy(
   return labels.sandboxDegraded;
 }
 
-export function RequestDetails({ request, hideConsequence = false }: RequestDetailsProps) {
+const FORM_SUBMIT_KNOWN_RE = /Browser click submits a form \(([A-Z]+) to ([^,)]+?)(, cross-origin)?\) and requires confirmation/;
+const FORM_SUBMIT_UNKNOWN_RE = /Browser click may submit a form \(target host unknown; live-target probe unavailable\) and requires confirmation/;
+
+function formatBrowserFormSubmitReason(
+  request: PermissionRequest,
+  copy: typeof browserSessionGrantZh,
+): string | null {
+  const candidates: string[] = [];
+  if (typeof request.reason === 'string') candidates.push(request.reason);
+  for (const step of request.decisionTrace?.steps ?? []) {
+    if (step.rule !== 'browser_computer_consequence') continue;
+    if (typeof step.reason === 'string') {
+      candidates.push(step.reason);
+    } else if (step.reason && typeof step.reason === 'object' && typeof step.reason.modelText === 'string') {
+      candidates.push(step.reason.modelText);
+    }
+  }
+  for (const text of candidates) {
+    const known = FORM_SUBMIT_KNOWN_RE.exec(text);
+    if (known) {
+      const [, method, site, crossOrigin] = known;
+      const template = crossOrigin ? copy.formSubmitCrossOrigin : copy.formSubmit;
+      return template.replace('{method}', method).replace('{site}', site);
+    }
+    if (FORM_SUBMIT_UNKNOWN_RE.test(text)) {
+      return copy.formSubmitUnknownSite;
+    }
+  }
+  return null;
+}
+
+export function RequestDetails({ request, hideConsequence = false, pathContext }: RequestDetailsProps) {
   const { language, t } = useI18n();
-  const developerMode = useAppStore().developerMode === true;
+  const appStore = useAppStore();
+  const developerMode = appStore.developerMode === true;
+  const currentSessionId = useSessionStore((state) => state?.currentSessionId);
+  const sessions = useSessionStore((state) => state?.sessions);
+  const resolvedPathContext: ApprovalPathContext = pathContext ?? {
+    workspaceRoot: resolveApprovalWorkspaceRoot({
+      requestSessionId: request.sessionId,
+      currentSessionId,
+      sessions,
+      appWorkingDirectory: appStore.workingDirectory,
+    }),
+    homeDir: appStore.hostHomeDir ?? null,
+  };
   const { type, details } = request;
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, consequence, dedicatedBrowserCard } = describeApproval(request, t, language);
+  const { kind, consequence, dedicatedBrowserCard } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
   if (browser && dedicatedBrowserCard) {
     const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
     const site = browser.target?.slice(browser.target.indexOf('@') + 1);
+    const formSubmitReason = !site ? formatBrowserFormSubmitReason(request, copy) : null;
     return <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
-      {!site ? copy.unresolved : browser.previousOrigins.length > 0
+      {!site ? (formSubmitReason ?? copy.unresolved) : browser.previousOrigins.length > 0
         ? copy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', site)
         : null}
     </p>;
   }
-  // 兼容旧版 API：path -> filePath
-  const filePath = details.filePath || details.path;
+  // 兼容旧版 API：path -> filePath；Excel 卡的工作簿路径在 file_path / output_path。
+  const filePath = details.filePath || details.path || (kind === 'excel_workbook' ? excelApprovalFilePath(request) : undefined);
 
   // ADR-067 D3：peer 消息触发的动作必须在卡上标明来源（写回分支同样适用）。
   const peerOriginNotice = details.triggeredByAgentMessage ? (
@@ -196,7 +244,15 @@ export function RequestDetails({ request, hideConsequence = false }: RequestDeta
       <MediaPriceNotice request={request} />
 
       {/* 文件路径 */}
-      {filePath && type !== 'directory_access' && <DetailItem label={labels.detailFile} value={filePath} isPath pathDisplay={details.pathDisplay} />}
+      {filePath && type !== 'directory_access' && (
+        <DetailItem
+          label={labels.detailFile}
+          value={filePath}
+          isPath
+          pathDisplay={details.pathDisplay}
+          pathContext={resolvedPathContext}
+        />
+      )}
 
       {/* 命令 */}
       {details.command && (
@@ -255,7 +311,8 @@ export function RequestDetails({ request, hideConsequence = false }: RequestDeta
       )}
 
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
-      {details.preview && details.preview.type !== 'diff' && !(details.preview.type === 'command' && details.command) && (
+      {/* Excel 卡的问句与「文件」行已说清楚，通用逐参数预览会把内部动作名（automate / run_macro）带上卡。 */}
+      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
             && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
@@ -360,7 +417,7 @@ function DecisionTraceView({ trace }: { trace: DecisionTrace }) {
       >
         <span>{expanded ? '\u25BC' : '\u25B6'}</span>
         <span>{t.decisionCard.permission.traceToggle}</span>
-        <span className="text-zinc-600">({t.decisionCard.permission.traceSteps.replace('{count}', String(trace.steps.length))})</span>
+        <span className="text-zinc-600">({interpolatePlural(t.decisionCard.permission.traceSteps, trace.steps.length)})</span>
       </button>
       {expanded && (
         <div className="mt-1.5 space-y-1">
@@ -394,7 +451,7 @@ function DecisionTraceView({ trace }: { trace: DecisionTrace }) {
 // ----------------------------------------------------------------------------
 
 // 价格经 mediaPriceEstimate 查 shared/media/*Cost 单一真源；文案走 decisionCard.permission
-// 词条（zh/en 同 key）。取参说明：PermissionCard.normalizeRequest 的 details 白名单不透传
+// 词条（zh/en 同 key）。取参说明：normalizePermissionRequest 的 details 白名单不透传
 // 生成工具的 prompt/model/duration（N-WRITEBACK-EDIT 的「其余不背这份」），而审批期间
 // store 里的原始请求（host 默认分支 details = {...params}）按 id+tool 对齐后就是整份参数。
 function MediaPriceNotice({ request }: { request: PermissionRequest }) {
@@ -416,10 +473,7 @@ function MediaPriceNotice({ request }: { request: PermissionRequest }) {
   } else if (estimate.kind === 'music') {
     text = labels.mediaPriceMusic.replace('{price}', formatCny(estimate.totalCny));
   } else if (estimate.count > 1) {
-    text = labels.mediaPriceImageBatch
-      .replace('{count}', String(estimate.count))
-      .replace('{unitPrice}', formatCny(estimate.unitPriceCny))
-      .replace('{total}', formatCny(estimate.totalCny));
+    text = interpolatePlural(labels.mediaPriceImageBatch, estimate.count, { unitPrice: formatCny(estimate.unitPriceCny), total: formatCny(estimate.totalCny) });
   } else {
     text = labels.mediaPriceImage.replace('{price}', formatCny(estimate.unitPriceCny));
   }
@@ -437,6 +491,7 @@ interface DetailItemProps {
   value: string;
   isPath?: boolean;
   pathDisplay?: NonNullable<PermissionRequest['details']['pathDisplay']>;
+  pathContext?: ApprovalPathContext;
   isCode?: boolean;
   isUrl?: boolean;
   isDangerous?: boolean;
@@ -484,7 +539,7 @@ function ConfirmationDiffPreview({ before, after, summary, filePath }: Confirmat
   );
 }
 
-function DetailItem({ label, value, isPath, pathDisplay, isCode, isUrl, isDangerous, collapsible }: DetailItemProps) {
+function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, isUrl, isDangerous, collapsible }: DetailItemProps) {
   const { t, language } = useI18n();
   const [revealed, setRevealed] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -493,7 +548,10 @@ function DetailItem({ label, value, isPath, pathDisplay, isCode, isUrl, isDanger
   const hasRedaction = redactedValue !== value;
   const visibleValue = revealed && isCode ? value : redactedValue;
   const humanPath = isPath ? humanizeToolPath(visibleValue, language === 'en' ? 'en' : 'zh', pathDisplay) : visibleValue;
-  const rawDisplayValue = isPath ? (humanPath !== visibleValue ? humanPath : formatFilePath(visibleValue)) : visibleValue;
+  // 审批卡：工作区内 ./相对；宿主真实家目录下 ~/…（未知时不折）；其余完整绝对路径，可见文字与 title 保持同口径。
+  const isPlainPath = isPath && humanPath === visibleValue;
+  const fullPathText = isPlainPath ? formatFilePath(visibleValue, pathContext) : humanPath;
+  const rawDisplayValue = fullPathText;
 
   const lines = rawDisplayValue.split('\n');
   const shouldFold = Boolean(
@@ -509,9 +567,7 @@ function DetailItem({ label, value, isPath, pathDisplay, isCode, isUrl, isDanger
     : foldedByLines;
   const displayValue = shouldFold && !expanded ? foldedValue : rawDisplayValue;
   const shownLinesCount = Math.min(lines.length, COMMAND_FOLD_MAX_LINES);
-  const foldHint = t.decisionCard.permission.commandFoldLineHint
-    .replace('{total}', String(lines.length))
-    .replace('{shown}', String(shownLinesCount));
+  const foldHint = interpolatePlural(t.decisionCard.permission.commandFoldLineHint, lines.length, { total: lines.length, shown: String(shownLinesCount) });
 
   return (
     <div>
@@ -531,7 +587,7 @@ function DetailItem({ label, value, isPath, pathDisplay, isCode, isUrl, isDanger
           ${isUrl ? 'bg-zinc-800 text-badge-info' : ''}
           ${!isCode && !isPath && !isUrl ? 'bg-zinc-800 text-zinc-400' : ''}
         `}
-        title={isCode ? undefined : (isPath && humanPath !== visibleValue ? humanPath : redactedValue)}
+        title={isCode ? undefined : (isPath ? fullPathText : redactedValue)}
       >
         {displayValue}
       </div>

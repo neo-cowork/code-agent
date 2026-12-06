@@ -15,6 +15,8 @@ import { getActiveConversationTurnIndex, getLastConversationTurnIndex } from '..
 import { TurnRail } from './TurnRail';
 import { useTurnRailJump } from './useTurnRailJump';
 import { startSearchMatchSettlement } from './searchMatchSettlement';
+import { findSearchToolRevealElement, SearchToolRevealProvider } from './searchToolReveal';
+import { searchMatchKey, turnSearchMatchFlags } from './searchMatchIdentity';
 import { isScrollerNearBottom, revealTurnEnd, scheduleAfterLayout, startBottomSettlement, isContentHiddenBelow, useListResizeFollow, useScrollGeometryChange, useSessionEntryScroll, useToastReserveBottomKeep } from './useSessionEntryScroll';
 export { isScrollerNearBottom } from './useSessionEntryScroll';
 import { useAppStore } from '../../../stores/appStore';
@@ -281,12 +283,14 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   suppressActiveBusySignal,
   userSendAt = null,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const workDetailPolicy = useWorkDetailPolicy();
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const scrollerElementRef = useRef<HTMLElement | null>(null);
   const [scrollerElement, setScrollerElement] = useState<HTMLElement | null>(null);
   const prevActiveMatchRef = useRef('');
+  // 在途命中滚动 settlement 的取消函数；清空搜索时按所有权取消在途滚动（见下方 effect）。
+  const searchSettlementCancelRef = useRef<(() => void) | null>(null);
   const prevFocusedTurnRef = useRef<string | null>(null);
   const prevAssistantAnchorRef = useRef<string | null>(null);
   // 进入落点由 Virtuoso 初始定位与 useSessionEntryScroll 测量结算共同负责；
@@ -324,7 +328,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   // 轮次导航（N-TURNRAIL）：当前轮 = 视口顶部那一轮，由 Virtuoso 的可见范围回报驱动；
   // 宽/窄两态由容器查询（外层 @container）切换。历史整段加载，跳转直接 scrollToIndex。
   const roleLabels = useRoleLabels();
-  const railItems = useMemo(() => buildTurnRailItems(projection.turns, t.roleEditReceipt.userPrompt, roleLabels), [projection.turns, t.roleEditReceipt.userPrompt, roleLabels]);
+  const railItems = useMemo(() => buildTurnRailItems(projection.turns, t.roleEditReceipt.userPrompt, roleLabels, language), [projection.turns, t.roleEditReceipt.userPrompt, roleLabels, language]);
   const [railActiveTurnId, setRailActiveTurnId] = useState<string | null>(null);
   // Virtuoso 的可见范围含预渲染余量（overscan / increaseViewportBy），顶部那项不等于视口里最上面那轮；
   // 有真实布局时以 DOM 位置为准（滚动监听里顺手算），范围回报只在 DOM 还没判过时兜底（jsdom）。
@@ -386,6 +390,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     sessionEntrySettlingRef,
     userScrollLastInteractionAtRef,
     setIsAtBottom,
+    searchLandingActive: searchMatches.length > 0,
   });
   entryHiddenRef.current = entryHidden;
   useScrollGeometryChange(scrollerElement, syncJumpToBottom);
@@ -690,19 +695,26 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   }, [projection.turns, scrollerElement, updateFollowedOutputTurnId]);
 
   // Scroll to active search match when it changes.
-  // 以命中「位置」而非下标判重：搜索栏带词打开时会用同一位置的新数组回写，
-  // 不能因此取消在途 settlement（也不能重发——位置没变）。取消只发生在
-  // 位置变了（activeDisplayScrollCancelRef 先取消旧的）或组件卸载时。
+  // 以命中的稳定身份（消息 id + 节点 id + offset，见 searchMatchIdentity）判重：搜索栏带词打开时会用同一命中的新数组回写，
+  // 不能因此取消在途 settlement（也不能重发——命中没变）；前插更早的消息只让下标、轮 id 重排，也不算换命中。
+  // 取消只发生在命中换了（activeDisplayScrollCancelRef 先取消旧的）或组件卸载时。
   // Clearing the match list resets the cursor: the same match must scroll again
   // after search is re-armed, instead of being swallowed as a duplicate.
   useEffect(() => {
     if (searchMatches.length === 0) {
       prevActiveMatchRef.current = '';
+      // 清空/关闭搜索时取消仍在途的命中滚动，否则用户移开视线会被拉回命中轮（90 帧窗口内）。
+      // 滚动槽已换主人（跳底/rail/跟随输出）时不动它。
+      if (activeDisplayScrollCancelRef.current === searchSettlementCancelRef.current) {
+        activeDisplayScrollCancelRef.current?.();
+        activeDisplayScrollCancelRef.current = null;
+      }
+      searchSettlementCancelRef.current = null;
       return;
     }
     const activeMatch = searchMatches[activeMatchIndex];
     if (!activeMatch) return;
-    const activeKey = `${activeMatch.turnIndex}:${activeMatch.nodeIndex}:${activeMatch.offset}`;
+    const activeKey = searchMatchKey(activeMatch);
     if (activeKey === prevActiveMatchRef.current) return;
     prevActiveMatchRef.current = activeKey;
     keepActiveOutputVisibleRef.current = false;
@@ -711,7 +723,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
 
     // N-MEM-JOURNAL-SOURCEJUMP r3：落点滚动用 settlement（跨帧重发，见
     // searchMatchSettlement 的头注释与真跑证据），不再是一次性 scrollToIndex。
-    startSearchMatchSettlement({
+    searchSettlementCancelRef.current = startSearchMatchSettlement({
       activeMatch,
       turns: projectionTurnsRef.current,
       readTurns: () => projectionTurnsRef.current,
@@ -721,6 +733,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       cancelSlotRef: activeDisplayScrollCancelRef,
       findTurnElement: (scroller, turnId) =>
         scroller.querySelector<HTMLElement>(getTraceTurnSelector(turnId)),
+      findRevealElement: (scroller) => findSearchToolRevealElement(scroller, projectionTurnsRef.current, activeMatch),
     });
   }, [activeMatchIndex, searchMatches]);
 
@@ -1055,6 +1068,10 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     cancelRef: activeDisplayScrollCancelRef, nodeSelector: getTraceNodeSelector,
   });
 
+  const firstConversationTurnIndex = useMemo(
+    () => projection.turns.findIndex((turn) => !turn.standalone),
+    [projection.turns],
+  );
   const itemContent = useCallback(
     (virtuosoIndex: number, turn: TraceTurn) => {
       const index = virtuosoIndex - firstItemIndex;
@@ -1063,9 +1080,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       const isLast = index === getLastConversationTurnIndex(projection.turns);
       const isStreaming = !turn.standalone && index === projection.activeTurnIndex;
       const shouldFollowOutput = index === outputFollowTurnIndex;
-      const hasSearchMatch = searchMatches.some(m => m.turnIndex === index);
-      const activeMatch = searchMatches.length > 0 ? searchMatches[activeMatchIndex] : undefined;
-      const isActiveMatchTurn = activeMatch?.turnIndex === index;
+      const { hasSearchMatch, isActiveMatchTurn } = turnSearchMatchFlags(turn, searchMatches, activeMatchIndex);
       const exposesSessionRuntime = isLast || isStreaming;
       const previousTurn = index > 0 ? projection.turns[index - 1] : null;
 
@@ -1091,7 +1106,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               }
               onRewindUserPrompt={onRewindUserPrompt}
               beforeUserMessage={index === 0 ? beforeFirstUserMessage : undefined}
-              afterUserMessage={index === 0 ? afterFirstUserMessage : undefined}
+              afterUserMessage={index === firstConversationTurnIndex ? afterFirstUserMessage : undefined}
               suppressBusySignal={isStreaming && suppressActiveBusySignal}
             />
             {!turn.standalone && <ConversationTurnTailSlot
@@ -1102,7 +1117,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         </div>
       );
     },
-    [activeMatchIndex, afterFirstUserMessage, beforeFirstUserMessage, expansionRequest, firstItemIndex, isProjectionSessionProcessing, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
+    [activeMatchIndex, afterFirstUserMessage, beforeFirstUserMessage, expansionRequest, firstConversationTurnIndex, firstItemIndex, isProjectionSessionProcessing, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
   );
 
   // Header: load-older indicator
@@ -1124,6 +1139,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
 
   return (
     <I18nKeyCacheProvider enabled={projection.turns.length >= 40}><SessionModelsContext.Provider value={sessionModels}>
+    <SearchToolRevealProvider turns={projection.turns} activeMatch={searchMatches[activeMatchIndex]}>
     <ConversationTurnTailSlotHost />
     <div className="relative h-full min-h-0 @container" data-virtuoso-first-item-index={firstItemIndex}>
       <Virtuoso
@@ -1133,12 +1149,14 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         role="log"
         aria-live="polite"
         aria-label={t.traceView.conversationLog}
-        className={`h-full min-h-0 pt-3 pb-0 overflow-x-hidden chat-scroll-fade${railItems.length >= TURN_RAIL_MIN_TURNS ? ' @min-[640px]:[scrollbar-width:none] @min-[640px]:[&::-webkit-scrollbar]:hidden' : ''}${entryHidden ? ' invisible' : ''}`}
+        className={`h-full min-h-0 pt-3 pb-0 overflow-x-hidden chat-scroll-fade${railItems.length >= TURN_RAIL_MIN_TURNS ? ' @min-[640px]:[scrollbar-width:none] @min-[640px]:[&::-webkit-scrollbar]:hidden' : ''}${entryHidden ? ' invisible' : ' [&_[data-testid="virtuoso-item-list"]]:!visible'}`}
         scrollerRef={handleScrollerRef}
         data={projection.turns}
         firstItemIndex={firstItemIndex}
         itemContent={itemContent}
-        followOutput={followOutput}
+        // 有激活的搜索命中时不跟随：followOutput 只要不是 false，Virtuoso 就会在列表变高时自行
+        // 落底（不经我们的回调，真跑：命中居中后 100ms 被它拉到底），停在命中上直到搜索清空。
+        followOutput={searchMatches.length > 0 ? false : followOutput}
         atBottomStateChange={(atBottom) => {
           const scroller = scrollerElementRef.current;
           const atBottomOrFits = atBottom || Boolean(
@@ -1183,6 +1201,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       )}
       <TurnRail items={railItems} activeTurnId={railActiveTurnId} onJump={handleRailJump} onJumpToNode={handleRailNodeJump} />
     </div>
+    </SearchToolRevealProvider>
     </SessionModelsContext.Provider></I18nKeyCacheProvider>
   );
 };

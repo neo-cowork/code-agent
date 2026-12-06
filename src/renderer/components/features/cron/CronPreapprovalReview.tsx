@@ -1,0 +1,93 @@
+import React, { useEffect, useState } from 'react';
+import type { CronJobAction } from '@shared/contract/cron';
+import type { CronPreapprovalPreview } from '@shared/cronPreapproval';
+import { TOOL_SPECIFIER_PATTERN } from '@shared/permissionRuleSyntax';
+import { useI18n } from '../../../hooks/useI18n';
+import { cronClient } from '../../../services/cronClient';
+import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
+import { Button } from '../../primitives/Button';
+import { redactCronDisplayText } from './types';
+
+type ReviewState = {
+  key: string;
+  preview: CronPreapprovalPreview | null;
+  checked: number[];
+  failed?: boolean;
+};
+
+export function useCronPreapprovalReview(action: CronJobAction, jobId?: string, revision?: string | number) {
+  const prompt = action.type === 'agent' && window.domainAPI ? action.prompt : undefined;
+  const roleId = action.type === 'agent' ? action.roleId : undefined;
+  const [retry, setRetry] = useState(0);
+  const key = JSON.stringify([prompt, roleId, jobId, revision, retry]);
+  const [state, setState] = useState<ReviewState | null>(null);
+  useEffect(() => {
+    if (prompt === undefined) return;
+    let active = true;
+    void cronClient.getSchedulePreapproval(prompt, roleId, jobId)
+      .then((preview) => { if (active) setState({ key, preview, checked: [] }); })
+      .catch(() => { if (active) setState({ key, preview: null, checked: [], failed: true }); });
+    return () => { active = false; };
+  }, [key, prompt, roleId, jobId]);
+
+  const current = state?.key === key ? state : null;
+  return {
+    rules: current?.preview?.rules ?? [],
+    checked: current?.checked ?? [],
+    failed: current?.failed === true,
+    blocked: prompt !== undefined && (!current || current.failed === true
+      || (current.preview !== null && current.checked.length !== current.preview.rules.length)),
+    confirmation: current?.preview?.confirmation,
+    refresh: () => setRetry((count) => count + 1),
+    toggle: (index: number) => setState((value) => {
+      if (value?.key !== key) return value;
+      const checked = value.checked.includes(index) ? value.checked.filter((item) => item !== index) : [...value.checked, index];
+      return { ...value, checked };
+    }),
+  };
+}
+
+export function CronPreapprovalReview({ review, disabled }: {
+  review: ReturnType<typeof useCronPreapprovalReview>;
+  disabled: boolean;
+}) {
+  const { t } = useI18n();
+  const labels = t.cronPreapproval;
+  if (review.failed) {
+    return <div className="flex items-center gap-2 text-xs text-badge-warning">
+      {labels.preapprovalCheckFailed}
+      <Button type="button" variant="ghost" size="sm" onClick={review.refresh}>{labels.preapprovalRetry}</Button>
+    </div>;
+  }
+  if (!review.rules.length) return null;
+  return (
+    <fieldset
+      data-cron-preapproval
+      aria-label={labels.preapprovalIntro}
+      disabled={disabled}
+      className="space-y-2 rounded-md bg-amber-500/10 p-2.5 text-xs"
+    >
+      <p className="text-zinc-200">{labels.preapprovalIntro}</p>
+      {review.rules.map(({ rule, roleId, phrases }, index) => {
+        const match = TOOL_SPECIFIER_PATTERN.exec(rule);
+        const toolName = match?.[1] ?? rule;
+        const pattern = match?.[2];
+        const toolLabel = getHumanToolLabel({ toolName, labels: t.receiptPresentation.humanToolLabels, fallback: () => toolName });
+        return (
+          <label key={`${index}:${roleId ?? ''}:${rule}:${phrases.join('|')}`} className="flex items-start gap-2 rounded border border-amber-500/20 px-2 py-1.5">
+            <input type="checkbox" checked={review.checked.includes(index)} onChange={() => review.toggle(index)} className="mt-0.5" />
+            <span className="min-w-0 break-words">
+              <span className="block font-medium text-zinc-100">
+                {roleId ? labels.preapprovalRole : labels.preapprovalGlobal} · {toolLabel}{pattern && ` (${redactCronDisplayText(pattern)})`}
+              </span>
+              <span className="block space-x-1">
+                {phrases.map((phrase) => <mark className="whitespace-pre-wrap rounded bg-amber-200 px-1 text-amber-950" key={phrase}>{phrase}</mark>)}
+              </span>
+              <span className="block text-zinc-200">{labels.preapprovalAccept}</span>
+            </span>
+          </label>
+        );
+      })}
+    </fieldset>
+  );
+}

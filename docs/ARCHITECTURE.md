@@ -151,12 +151,12 @@ flowchart TB
   Browser <--> Bridge[packages/bridge 本地服务]
   Host --> DB[(本地 SQLite 与文件)]
   Host <--> Remote[模型 MCP 云端控制面]
-  Admin[admin-console 独立后台] <--> Supabase[(Supabase)]
+  Admin[app Settings > Admin 管理组] --> Host
   Host <--> Supabase
   Packages[packages 内部评测与复用包] -.按分发边界装载.-> Host
 ```
 
-Container 入口分别是 `src-tauri/src/main.rs`、`src/web/webServer.ts`、`src/renderer/index.tsx`、`src/host/app/createAgentRuntime.ts`、`src/cli/index.ts`、`packages/bridge/src/index.ts`、`admin-console/app/page.tsx`；包边界由 `packages/internal/evaluation-center/README.md` 规定。
+Container 入口分别是 `src-tauri/src/main.rs`、`src/web/webServer.ts`、`src/renderer/index.tsx`、`src/host/app/createAgentRuntime.ts`、`src/cli/index.ts`、`packages/bridge/src/index.ts`；admin renderer 入口是 `src/renderer/components/features/settings/admin/`，host 入口是 `src/host/services/admin/`；包边界由 `packages/internal/evaluation-center/README.md` 规定。
 
 ```mermaid
 flowchart LR
@@ -657,7 +657,7 @@ Context Health 的 bySource 是当前消息、system prompt 与已挂载技能�
 | Session spine | 同一会话跨消息、任务、审批与工具账本的按需合并时间线 | `src/host/session/spine/packageBuilder.ts`；`docs/architecture/debugging-map.md` |
 | 调试快照 | 某轮实际 prompt/API 视图与压缩前后发生了什么 | `src/host/agent/runtime/turnSnapshotWriter.ts`、`src/host/context/compactionAuditRecorder.ts` |
 | 诊断包 | 能否在离开现场后定位版本、环境、span 与内容问题 | `src/host/telemetry/diagnosticBundleService.ts` |
-| Sentry / PostHog / 管理后台 | 分发后的崩溃与使用行为、需运营跟进的错误会话 | `src/host/observability/`、`src/shared/observability/scrubEvent.ts`、`admin-console/` |
+| Sentry / PostHog / 管理后台 | 分发后的崩溃与使用行为、需运营跟进的错误会话 | `src/host/observability/`、`src/shared/observability/scrubEvent.ts`、`src/renderer/components/features/settings/admin/`、`src/host/services/admin/` |
 | Shell health | 卡在找资源、起 Node、监听还是首窗导航 | `src/shared/contract/desktopShell.ts`、`docs/architecture/desktop-shell.md` |
 
 用 `sessionId / turnId / traceId / toolCallId` 串证据，而不是以工具同名或日志关键词猜归属。trace 按 8 条或 2 秒增量写，终态 flush；崩溃可读前缀并不保证内存最后一条零丢失。缺 telemetry 不等于缺会话，诊断旁路不能推翻 SQLite 已有事实。（`docs/architecture/debugging-map.md`、`src/host/agent/runtime/turnTrace.ts`）
@@ -759,3 +759,5 @@ Context Health 的 bySource 是当前消息、system prompt 与已挂载技能�
 | 089 | Web 版通道账号管理保持仅桌面版（Web 只读查看账号与状态；添加/连接断开/编辑/删除在桌面版；开放 Web 管理需另开单做鉴权与远程凭据写入安全评估） | 已接受（方案 A，11-04） | [ADR-089](./architecture/decisions/ADR-089-web-channels-desktop-only.md) |
 | 090 | 环境自愈 Env Assist（统一环境提示卡=一句人话+一个按钮；诊断只用被动探针、永不弹系统授权框；能自修的自己修、修完沿用同一 run 自动续做；确认不了老实说并给替代路径；仅 macOS，Windows 明说不支持；含 EventKit 日历数据类 perm_calendars；11-17 修订：用户本人前台请求碰到「未决定」直接弹一次系统框） | 已接受（方案 A，11-09） | [ADR-090](./architecture/decisions/ADR-090-env-assist.md) |
 | 091 | 协作空间用「归档」代替「删除」（有聊天的空间因 `PROJECT_BOUNDARY_IMMUTABLE` 无法删除；空间从列表隐藏、会话保留原归属仍可从侧边栏和搜索查看；列表页「已归档（N）」视图可恢复；隔离边界不变，设置对话框删除路径暂未改） | 已接受（方案 B，爸 11-16） | [ADR-091](./architecture/decisions/ADR-091-project-space-archive-not-delete.md) |
+| 092 | 完全访问档下内置技能的 allowed-tools 边界不再弹审批（会话档 `bypassPermissions` 且边界 `source` 为 `builtin` 时，边界外调用交给正常分类；user / project / plugin / cloud / library 与缺少来源的边界照旧弹；其他档位不变） | 已接受（方案 B，决策点 11-08） | [ADR-092](./architecture/decisions/ADR-092-full-access-builtin-skill-boundary.md) |
+| 093 | 「本次任务内允许」run 档授权按用户指令作用域管理（作用域键 `message:<用户消息 id>`，经 `SessionCommandCenter.spawn` 派出的后台与排队运行沿 `parentRunId` 继承，无用户消息起点退回 `run:<runId>`；单 run 收尾仅摘除自身，作用域归零才清授权；不跨下一句话与跨会话，其他档位和默认不变） | 已接受（方案 B，爸 11-28） | [ADR-093](./architecture/decisions/ADR-093-run-grant-instruction-scope.md) |

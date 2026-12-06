@@ -613,10 +613,11 @@ async function probeVisibility(page, loc) {
 const ACTIONS = {
   async 'new-session'({ page }) {
     await page.getByRole('button', { name: /^(新任务|New task)$/ }).first().click();
-    const active = page.locator('[data-session-id][aria-current="true"]').first();
+    // 空白新会话没有侧栏行（侧栏只列有内容的会话），当前会话 id 从聊天视图读。
+    const active = page.locator('[data-current-session-id]').first();
     await active.waitFor({ timeout: 15_000 });
     await page.locator('[data-chat-input]').waitFor({ timeout: 15_000 });
-    return { sessionId: await active.getAttribute('data-session-id') };
+    return { sessionId: await active.getAttribute('data-current-session-id') };
   },
   async 'select-model'({ page }, step) {
     const name = step.model ?? step.arg;
@@ -679,7 +680,7 @@ const ACTIONS = {
     await page.locator(`[data-session-id=${JSON.stringify(sessionId)}][aria-current="true"]`).first()
       .waitFor({ timeout: 15_000 })
       .catch(async () => {
-        const current = await page.locator('[data-session-id][aria-current="true"]').first().getAttribute('data-session-id').catch(() => null);
+        const current = await page.locator('[data-current-session-id]').first().getAttribute('data-current-session-id').catch(() => null);
         throw new Error(`点了会话 ${sessionId}，但当前会话是 ${current ?? '（无）'}`);
       });
     await page.locator('[data-chat-input]').waitFor({ timeout: 15_000 });

@@ -18,6 +18,7 @@ import type {
   CronPermissionDeniedReason,
 } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
+import { isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
 import { isUnattendedAllowedReadOnlyTool } from '../permissions/unattendedReadOnlyTools';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import { READ_ONLY_TOOLS } from '../tools/permissionClassifier';
@@ -54,7 +55,7 @@ function buildStepSummary(toolName: string, args: Record<string, unknown> | unde
  * 推导「需处理」标记（纯函数）。只在三条件同时成立时返回标记，否则 undefined：
  *   1. 被拒的 ask 级调用 ≥ 1；
  *   2. 没有任何**非只读**工具的成功结果（只读放行工具的成功不抵消——它们本来
- *      就免审批，成功不代表产出了东西；复用内置分类集合与 MCP 只读判定）；
+ *      就免审批，成功不代表产出了东西；复用内置分类集合与连接器只读判定）；
  *   3. digest 没有产物（有产物说明别的活干成了，运行仍是普通成功）。
  * 这是最小判据（设计选项 B）：部分被拒但有产出的运行保持绿色「成功」。
  */
@@ -78,6 +79,7 @@ export function deriveCronPermissionDenied(
       const metadata = result.metadata;
       if (metadata?.failureCode === AgentFailureCode.PermissionDenied) {
         const hostReason = metadata.hostReason as { code?: unknown; modelText?: unknown } | null | undefined;
+        if (hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial) continue;
         // The run already produced a draft. Its pending Send is tracked separately in the inbox.
         if (call?.name === 'mail_send' && hostReason?.code === HostReasonCode.PermissionDeniedTimeout
           && typeof hostReason.modelText === 'string'
@@ -96,6 +98,7 @@ export function deriveCronPermissionDenied(
       // 说成「没有产出」（标记宁缺勿滥，最小判据）。
       if (result.success && !(call?.name && (
         READ_ONLY_TOOLS.has(call.name) || isUnattendedAllowedReadOnlyTool(call.name)
+        || (isNativeReadOnlyConnectorTool(call.name) && !metadata?.attachmentDir)
       ))) {
         hasProductiveSuccess = true;
       }

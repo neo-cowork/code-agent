@@ -1,3 +1,4 @@
+import { peekEnvBlockedNote } from './envBlockedTurn';
 // ============================================================================
 // RunFinalizer — Session end processing, trace, telemetry, budget, todos
 // Extracted from AgentLoop
@@ -74,7 +75,7 @@ import { captureTurnDiff } from '../../services/checkpoint/turnDiffService';
 import { emitGoalAbort } from './goalAbort';
 import { finalizeWebDeliverablePreviewRepairs } from './webDeliverablePreviewRepair';
 import { clearAskUserQuestionReplay } from '../../tools/modules/planning/askUserQuestionReplay';
-import { clearToolRunGrants } from '../../permissions/toolGrantStore';
+import { finalizeRunGrantScope } from '../../permissions/runGrantScope';
 
 const logger = createLogger('AgentLoop');
 
@@ -336,9 +337,9 @@ export class RunFinalizer {
     // runId 缺省时退化为 session 级整清（评测/旧路径无 runId，缓存本就随 run 生灭）。
     clearAskUserQuestionReplay(this.ctx.sessionId, this.ctx.runId?.trim() || undefined);
 
-    // 「到这次做完为止」run 档工具授权随 run 结束失效（N-PERM-GRANT-TIERS）：
-    // 本轮结束 = 承诺兑现，该会话下一次同类操作重新询问。内存操作，不会抛。
-    clearToolRunGrants(this.ctx.sessionId);
+    // 「到这次做完为止」run 档工具授权按指令作用域释放（ADR-093）：仅摘除本 run，
+    // 同一句话派出的全部运行都结束时才清空；缺失 runId 时 fail-closed 整会话清空并留 warn。
+    finalizeRunGrantScope(this.ctx.sessionId, this.ctx.runId);
 
     let terminalStatus = terminal.status
       ?? (this.ctx.control.isCancelled
@@ -543,10 +544,11 @@ export class RunFinalizer {
     const terminalEventType = getRunTerminalAgentEventType(terminalStatus);
     logger.debug(`[AgentLoop] ========== run() END, emitting ${terminalEventType} ==========`);
     logCollector.agent('INFO', `Agent run ${terminalStatus}, ${iterations} iterations`);
+    const waitingForNetwork = peekEnvBlockedNote(this.ctx.runId)?.class === 'offline';
     if (terminalEventType === 'agent_cancelled') {
       this.ctx.onEvent({
         type: 'agent_cancelled',
-        data: this.ctx.control.cancelReason === 'client-disconnect' ? { reason: 'client_disconnect' } : this.ctx.control.cancelReason === 'idle-reaped' ? { reason: 'idle_reaped' } : null,
+        data: waitingForNetwork ? { reason: 'offline' } : this.ctx.control.cancelReason === 'client-disconnect' ? { reason: 'client_disconnect' } : this.ctx.control.cancelReason === 'idle-reaped' ? { reason: 'idle_reaped' } : null,
       });
     } else {
       this.ctx.onEvent({ type: terminalEventType, data: null });
@@ -772,7 +774,7 @@ export class RunFinalizer {
   }
 
   emitTaskComplete(): void {
-    const duration = Date.now() - this.ctx.turn.turnStartTime;
+    const duration = Date.now() - this.ctx.stats.runStartTime;
     this.ctx.onEvent({
       type: 'task_complete',
       data: {
@@ -911,7 +913,7 @@ export class RunFinalizer {
     this.enlistPostTerminal((async () => {
       try {
         const { generateContextSuggestions } = await import('../../services/core/promptSuggestions');
-        const suggestions = await generateContextSuggestions(this.ctx.messages);
+        const suggestions = await generateContextSuggestions(this.ctx.messages, { sessionId: this.ctx.sessionId, runId: this.ctx.runId, auxiliaryRun: this.ctx.auxiliaryRun === true });
         if (suggestions.length > 0) {
           this.ctx.onEvent({ type: 'suggestions_update', data: suggestions });
         }

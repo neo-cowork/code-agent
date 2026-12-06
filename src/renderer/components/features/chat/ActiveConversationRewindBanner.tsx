@@ -4,6 +4,7 @@ import { History, Loader2, X as XIcon } from 'lucide-react';
 
 import type { ConversationReplay } from '@shared/contract/conversationBranch';
 import type { TurnRedoResult } from '@shared/contract/turnCheckout';
+import { isRelayedInputMessage } from '@shared/contract/message';
 import { extractUserRequest } from '@shared/utils/turnScaffold';
 import { stripLegacyTeamRecipeSeed } from '@shared/utils/legacyTeamRecipeDisplay';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -11,6 +12,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
 import ipcService, { DomainInvokeError } from '../../../services/ipcService';
 import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
+import { isSkillStatusMessage } from './MessageBubble/SkillStatusMessage';
 
 interface ActiveConversationRewindBannerProps {
   sessionId: string | null;
@@ -31,7 +33,7 @@ export const ActiveConversationRewindBanner: React.FC<ActiveConversationRewindBa
   disabled = false,
   onRestored,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const roleLabels = useRoleLabels();
   const currentSessionIdRef = useRef(sessionId);
   currentSessionIdRef.current = sessionId;
@@ -67,16 +69,19 @@ export const ActiveConversationRewindBanner: React.FC<ActiveConversationRewindBa
     const rewindId = latestOpenRewindId(replay);
     if (!rewindId) return { rewindId: null, excerpt: null };
 
-    const anchor = [...replay.messages].reverse().find((entry) => entry.message.role === 'user');
+    const anchor = [...replay.messages].reverse().find(
+      (entry) => entry.message.role === 'user' && !isSkillStatusMessage(entry.message) && !isRelayedInputMessage(entry.message),
+    );
     const projected = formatEditRoleUserPrompt(
       stripLegacyTeamRecipeSeed(extractUserRequest(anchor?.message.content ?? '')),
       t.roleEditReceipt.userPrompt,
       roleLabels,
+      language,
     );
     const raw = projected.replace(/\s+/g, ' ').trim();
     const excerpt = raw.length > 24 ? `${raw.slice(0, 24)}…` : raw || null;
     return { rewindId, excerpt };
-  }, [t.roleEditReceipt.userPrompt, roleLabels]);
+  }, [t.roleEditReceipt.userPrompt, roleLabels, language]);
 
   const clearBanner = useCallback(() => {
     if (dismissTimerRef.current) {

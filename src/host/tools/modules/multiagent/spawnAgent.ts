@@ -1,4 +1,5 @@
-import { publishBackgroundSubagentVisibility, resolveSingleSpawnRunScope } from '../../../agent/multiagentTools/spawnAgentForegroundBackground';
+import { truncateAtWordBoundary } from '../../../utils/truncate';
+import { createBackgroundSnapshotRelay, publishBackgroundSubagentVisibility, resolveSingleSpawnRunScope } from '../../../agent/multiagentTools/spawnAgentForegroundBackground';
 import { randomUUID } from 'crypto';
 import { createScopedSwarmAgentId } from '../../../../shared/contract/swarm';
 // ============================================================================
@@ -66,7 +67,9 @@ const ROLE_ALIASES: Record<string, string> = {
 function shortBackgroundTitle(title: string): string {
   const normalized = title.replace(/\s+/g, ' ').trim();
   const chars = Array.from(normalized);
-  return chars.length > 30 ? `${chars.slice(0, 29).join('')}…` : normalized;
+  if (chars.length <= 30) return normalized;
+  // 整词截断；预算内没有边界（一个长 token）时退回旧的硬切——这里没有固定文案可回落。
+  return truncateAtWordBoundary(normalized, 30) ?? `${chars.slice(0, 29).join('')}…`;
 }
 
 function normalizeRole(role: unknown): unknown {
@@ -139,8 +142,10 @@ async function runBackgroundSubagent(
     success: bgResult.success,
     output: bgResult.success && typeof bgResult.output === 'string' ? bgResult.output : '',
     error: bgResult.success ? undefined : bgResult.error,
-    toolsUsed: [],
-    iterations: 0,
+    toolsUsed: Array.isArray(bgResult.metadata?.toolsUsed)
+      ? bgResult.metadata.toolsUsed.filter((tool): tool is string => typeof tool === 'string')
+      : [],
+    iterations: typeof bgResult.metadata?.iterations === 'number' ? bgResult.metadata.iterations : 0,
     ...(cost !== undefined ? { cost } : {}),
     ...(tokensUsed !== undefined ? { tokensUsed } : {}),
     ...(failureCode ? { failureCode } : {}),
@@ -262,15 +267,25 @@ async function runSpawnAgent(
     const backgroundAgentId = ctx.swarmRunScope
       ? createScopedSwarmAgentId(ctx.swarmRunScope, localAgentId) : localAgentId;
     const agentId = getBackgroundSubagentRegistry().spawn(async (): Promise<SubagentResult> => {
+      const snapshotRelay = createBackgroundSnapshotRelay(executionContext.onContextSnapshot, bgController.signal);
       try {
-        const promise = runBackgroundSubagent(normalizedArgs, executionContext, bgController, agentId);
+        const promise = runBackgroundSubagent(
+          normalizedArgs,
+          { ...executionContext, onContextSnapshot: snapshotRelay.onContextSnapshot },
+          bgController,
+          agentId,
+        );
         const scope = resolveSingleSpawnRunScope(executionContext, ctx.spawnTreeId ?? ctx.sessionId ?? agentId, agentId);
         publishBackgroundSubagentVisibility({
           promise, scope, agentId, agentName: backgroundRole ?? 'agent', role: backgroundRole ?? 'dynamic',
           task: backgroundTitle, startedAt: Date.now(), ownsRunLifecycle: !ctx.swarmRunScope,
           publisher: 'spawnAgent.run_in_background',
+          snapshotRelay,
         });
         return await promise;
+      } catch (error) {
+        snapshotRelay.close();
+        throw error;
       } finally {
         endWorkDirectoryRun(bgWorkDir);
       }

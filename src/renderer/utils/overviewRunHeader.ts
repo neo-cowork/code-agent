@@ -79,9 +79,14 @@ export function buildOverviewRunHeaderModel(args: {
   // 拿状态判存在会给从没跑过的会话摆一条「已完成」表头。
   if (!args.run.identity.turnId) return null;
 
-  const status = (args.backgroundChildren ?? 0) > 0 ? 'running'
+  const liveChildren = (args.backgroundChildren ?? 0) > 0;
+  // 父 run「已完成」只是派出去了：本轮交给后台的活全部结束且失败/取消时，表头报它的结局。
+  const delegated = !liveChildren && !args.primaryFailed && args.run.status === 'completed'
+    ? args.run.delegatedTerminal : undefined;
+  const status = liveChildren ? 'running'
     : args.primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
-      : args.run.status;
+      : delegated ? (delegated === 'cancelled-by-user' ? 'cancelled' : 'blocked')
+        : args.run.status;
   const live = isLiveRunStatus(status);
   const tone = deriveRunOverviewTone(status);
   const language = args.language ?? 'zh';
@@ -89,7 +94,7 @@ export function buildOverviewRunHeaderModel(args: {
   const automaticTitle = sessionTitle && splitCronSessionTitleParts(sessionTitle)
     ? getLocalizedSessionTitle(sessionTitle, language) : null;
   const runTitle = args.run.title?.trim()
-    ? formatEditRoleUserPrompt(args.run.title.trim(), languages[language].roleEditReceipt.userPrompt, args.roleLabels)
+    ? formatEditRoleUserPrompt(args.run.title.trim(), languages[language].roleEditReceipt.userPrompt, args.roleLabels, language)
     : undefined;
   const displaySessionTitle = sessionTitle ? getLocalizedSessionTitle(sessionTitle, language).trim() : '';
   const title = automaticTitle || displaySessionTitle || runTitle || args.run.phase;
@@ -109,7 +114,7 @@ export function buildOverviewRunHeaderModel(args: {
     steps: total > 0
       ? { current: tone === 'done' ? total : Math.min(completed + 1, total), total }
       : null,
-    terminal: resolveRunTerminalKey({ ...args.run, status }),
+    terminal: delegated ?? resolveRunTerminalKey({ ...args.run, status }),
     elapsedMs: elapsedMs(args.run, live, args.now),
     live,
   };

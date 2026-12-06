@@ -40,6 +40,7 @@ const resources = conf.bundle?.resources ?? [];
 // macOS 专属资源：Windows bundle 必须剔除（按"平台不支持→优雅降级"决策，
 // 对应能力的代码层降级见 windows-support.md §1.5）
 const MACOS_ONLY_PREFIXES = [
+  'infoplist/',
   '../scripts/system-audio-capture',
   '../scripts/voice-aec-io',
   '../scripts/vision-ocr',

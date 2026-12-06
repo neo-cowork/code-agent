@@ -13,7 +13,7 @@
 // ============================================================================
 
 import * as path from 'node:path';
-import { lenientCommandWords, parseShellCommand, type ShellExecution } from './commandParse';
+import { lenientCommandWords, parseShellCommand, type ParsedShellCommand, type ShellExecution } from './commandParse';
 import { isPrivateOrLocalHost } from './ssrfGuard';
 
 // 抽取名单（ADR-066 D5）：nc/ncat/netcat 只进本名单，不改 sandbox 的 NETWORK_COMMANDS。
@@ -159,12 +159,14 @@ function hostFromBareToken(token: string): string | null {
 
 interface TargetScan {
   hosts: string[];
+  targets: string[];
   dynamic: boolean;
   configFile: boolean;
 }
 
 function scanToolArgv(spec: ToolSpec, args: string[]): TargetScan {
   const hosts: string[] = [];
+  const targets: string[] = [];
   let dynamic = false;
   let configFile = false;
   let optionsRegion = true;
@@ -178,11 +180,12 @@ function scanToolArgv(spec: ToolSpec, args: string[]): TargetScan {
     }
     if (SCHEME_PREFIX.test(token)) {
       const host = hostFromUrlToken(token);
-      if (host) hosts.push(host);
+      if (host) { hosts.push(host); targets.push(token); }
       return;
     }
     const host = hostFromBareToken(token);
     if (host) hosts.push(host);
+    targets.push(`http://${token}`);
   };
 
   for (let index = 0; index < args.length; index += 1) {
@@ -216,7 +219,7 @@ function scanToolArgv(spec: ToolSpec, args: string[]): TargetScan {
     operandIndex += 1;
     considerTarget(arg);
   }
-  return { hosts, dynamic, configFile };
+  return { hosts, targets, dynamic, configFile };
 }
 
 /**
@@ -236,6 +239,15 @@ function substituteAssignments(execution: ShellExecution): string[] {
     const match = arg.match(/^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/);
     if (!match) return arg;
     return vars.get(match[1] ?? match[2] ?? '') ?? arg;
+  });
+}
+
+/** Literal curl/wget URLs, retaining scheme and port for origin matching. */
+export function extractHttpEgressTargets(parsed: ParsedShellCommand): string[] {
+  return parsed.executions.flatMap((execution) => {
+    const tool = basenameOf(execution.program);
+    if (tool !== 'curl' && tool !== 'wget') return [];
+    return scanToolArgv(TOOL_SPECS[tool], substituteAssignments(execution)).targets;
   });
 }
 

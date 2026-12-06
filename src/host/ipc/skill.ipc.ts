@@ -15,7 +15,7 @@ import type { SkillRepository } from '../../shared/contract/skillRepository';
 import { createLogger } from '../services/infra/logger';
 import { getConfigService } from '../services/core/configService';
 import { getComboRecorder } from '../services/skills/comboRecorder';
-import { listSkillDrafts, confirmSkillDraft, rejectSkillDraft } from '../services/skills/skillDraftQueue';
+import { listSkillDrafts, readSkillDraftBody, confirmSkillDraft, rejectSkillDraft } from '../services/skills/skillDraftQueue';
 import { getRemoteSkillRegistryService } from '../skills/marketplace/remoteSkillRegistryService';
 import { installFromRegistryEntry } from '../skills/marketplace/installService';
 import { installFromLocalZip } from '../skills/marketplace/localZipInstall';
@@ -1023,6 +1023,8 @@ export function registerSkillHandlers(ipcMain: IpcMain): void {
       throw error;
     }
   });
+
+  ipcMain.handle(SKILL_CHANNELS.DRAFT_READ, (_, draftId: string) => readSkillDraftBody(draftId));
 
   ipcMain.handle(
     SKILL_CHANNELS.DRAFT_CONFIRM,

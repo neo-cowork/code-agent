@@ -17,7 +17,14 @@
 // 必须显式 retry 或 cancel 才能放行后续流程。
 // ============================================================================
 
-export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft';
+export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft' | 'user_question';
+
+export interface BackgroundUserQuestionPayload {
+  request: import('./question').UserQuestionRequest & { sessionId: string };
+  requesterName: string;
+  sessionId: string;
+  askedAt: number;
+}
 
 export interface OutboundDraftInboxItem {
   id: string;
@@ -50,6 +57,8 @@ export interface ToolApprovalPayload {
   sessionId: string | null;
   /** 原始 assistant tool_call id；恢复批准后用它把审批行接回同一条调用。 */
   toolCallId?: string;
+  /** Native run identity used to restore its role when replaying this approval. */
+  nativeRunId?: string;
   /** 工具内部名（如 mcp__lark__...） */
   tool: string;
   /** 权限类型（file_write / command / mcp ...） */
@@ -105,6 +114,11 @@ export interface ToolApprovalPayload {
   /** 脱敏（密钥/Bearer/.env 值）+ 截断的参数预览：收件箱/审批卡一眼看清这步要干什么。 */
   argsPreview?: string;
   /**
+   * N-PERM-NL-RULES-K2：这步来自「交回我亲手做」规则——收件箱行出「我做完了 /
+   * 让 Neo 做这一次」两键，而非批准/拒绝；通知文案也不同。缺省 = 普通停车审批。
+   */
+  handback?: boolean;
+  /**
    * ADR-088 敏感步骤交回（透传自 permission request details.sensitiveStep）：该行渲染为
    * 单状态交回卡（[完成后继续]/[这步不做了]），不出任何「每次都允许」铸权入口。
    */
@@ -118,8 +132,10 @@ export interface ToolApprovalPayload {
 /** 收件箱「等待批准的操作」分组的行数据（B2）。id=requestId，回传 permissionResponse 用。 */
 export interface ParkedApprovalInboxItem {
   id: string;
-  kind?: 'tool_approval' | 'directory_access' | 'channel_pairing';
+  kind?: 'tool_approval' | 'directory_access' | 'channel_pairing' | 'launch';
   sessionId: string | null;
+  /** kind='launch' only: how many team members the pending launch would start. */
+  launchMemberCount?: number;
   /** 原始 assistant tool_call id；渲染端据此把「等批准」精确对到会话里那一步。老行没有。 */
   toolCallId?: string;
   sessionTitle?: string;
@@ -127,6 +143,7 @@ export interface ParkedApprovalInboxItem {
   taskTitle?: string;
   tool: string;
   displayTool?: string;
+  displayAction?: string;
   /** epoch ms，UI 算等待时长 */
   requestedAt: number;
   /** pending=可批准/拒绝；orphaned=应用重启后过期，灰态不可操作；voided=重启后被自动作废（留痕只读） */
@@ -145,6 +162,8 @@ export interface ParkedApprovalInboxItem {
   userRequest?: { text: string; truncated: boolean };
   /** 脱敏 + 截断的参数预览；老行没有该字段，收件箱按缺省不渲染。 */
   argsPreview?: string;
+  /** N-PERM-NL-RULES-K2：handback 行（出「我做完了/让 Neo 做这一次」两键）。 */
+  handback?: boolean;
   /** Complete redacted shell command for one-click inspection; never truncated. */
   commandPreview?: string;
   /** 可一键授权的文件夹（绝对路径，仅用于 title 与取文件夹名）；缺省不出第三个按钮。 */

@@ -674,7 +674,8 @@ describe('browser/computer action preview rendering', () => {
     const expandedHtml = renderToStaticMarkup(
       React.createElement(ToolStepGroup, { nodes, defaultExpanded: true }),
     );
-    expect(expandedHtml).toContain('/Users/linchen/.claude/projects/-Users-linchen/memory/openclaw.md');
+    expect(expandedHtml).toContain('~/.claude/projects/-Users-linchen/memory/openclaw.md');
+    expect(expandedHtml).not.toContain('/Users/linchen/');
   });
 
   // ai-review #1693 第三轮②：「空结果摘要交给状态行」只对 Grep/Glob 成立——别的工具

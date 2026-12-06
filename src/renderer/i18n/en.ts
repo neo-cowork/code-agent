@@ -1,3 +1,4 @@
+import { connectorRecoveryEn } from './connectorRecovery';
 import { toolCreateConfirmEn } from './toolCreateConfirm'; import { authModalEn } from './authModal'; import { modelSetupEn } from './modelSetup'; import { agentRoleLabelsEn } from './agentRoleLabels'; import { authEn } from './auth';
 // ============================================================================
 // English Translations
@@ -9,9 +10,9 @@ import { chatTranscriptEn } from './chatTranscript';
 import { attachmentPreviewEn } from './attachmentPreview'; import { chatImageAnnotateEn } from './chatImageAnnotate';
 import { chatInputEn } from './chatInput';
 import { backgroundPanelEn } from './backgroundPanel';
-import { voiceEn } from './voice'; import { cronWorkingFolderEn } from './cronWorkingFolder'; import { cronWakeCadenceEn } from './cronWakeCadence';
+import { voiceEn } from './voice'; import { cronWorkingFolderEn } from './cronWorkingFolder'; import { cronWakeCadenceEn } from './cronWakeCadence'; import { cronDeniedReplayEn } from './cronDeniedReplay'; import { cronMailAccessEn } from './cronMailAccess'; import { cronMailSyncEn } from './cronMailSync';
 import { sidebarEn } from './sidebar';
-import { cronCenterEn } from './cronCenter';
+import { cronCenterEn } from './cronCenter'; import { cronPreapprovalEn } from './cronPreapproval';
 import { cronScheduleEstimateEn } from './cronScheduleEstimate';
 import { deliveryExperienceEn } from './deliveryExperience';
 import { previewWorkspaceEn } from './previewWorkspace';
@@ -22,7 +23,7 @@ import { planApprovalEn } from './planApproval';
 import { taskStatusPanelsEn } from './taskStatusPanels';
 import { noticesEn } from './notices';
 import { serverConnectionEn } from './serverConnection';
-import { envAssistEn } from './envAssist'; import { guiTakeoverEn } from './guiTakeover';
+import { envAssistEn } from './envAssist'; import { guiTakeoverEn } from './guiTakeover'; import { mcpAppViewEn } from './mcpAppView';
 import { agentErrorEn } from './agentError';
 import { labEn } from './lab';
 import { labGpt1En } from './labGpt1';
@@ -61,6 +62,7 @@ import { roleFirstWakeEn } from './roleFirstWake';
 import { roleWakeProposalsEn } from './roleWakeProposals';
 import { permissionRuleNlEn } from './permissionRuleNl';
 import { sessionTaskPresentationEn } from './sessionTaskPresentation'; import { toolResultSummaryEn } from './toolResultSummary'; import { codeBlockEn } from './codeBlock';
+import { confirmPromptsEn } from './confirmPrompts';
 // satisfies（而非 `: Translations` 注解）：key 集合必须与 zh 完全一致——zh 多 key /
 // en 缺 key / en 多 key 都在此报红，同时保留 en 自身的推断类型。zh.ts 是形状真源
 //（Translations = typeof zh），与叶子先例 artifactShare.ts 的 satisfies 锁同范式。
@@ -85,8 +87,7 @@ export const en = {
   ...connectorRequiredEn,
   ...roleFirstWakeEn,
   ...roleWakeProposalsEn,
-  ...permissionRuleNlEn,
-  ...sessionTaskPresentationEn, ...toolResultSummaryEn, ...codeBlockEn,
+  ...permissionRuleNlEn, ...sessionTaskPresentationEn, ...toolResultSummaryEn, ...codeBlockEn, ...confirmPromptsEn,
   // Common
   common: {
     save: 'Save',
@@ -185,7 +186,7 @@ export const en = {
     slidesAiOutline: 'AI-enhanced outline (topic-specific, higher quality)',
     slidesAiCostHint: 'paid, billed to your BYOK key',
     slidesIllustrate: 'AI illustrations (generate art for content slides, paid)',
-    slidesIllustrateCount: '~{n} images',
+    slidesIllustrateCount: { one: '~{n} image', other: '~{n} images' },
     slidesIllustrateEst: 'est.',
     slidesIllustrateSpent: 'illustration cost',
     slidesAiFellBack: 'No text-model key configured — fell back to the template outline (free). Configure a key in settings and retry.',
@@ -588,7 +589,7 @@ export const en = {
       // Engine rows
       remoteDefaultLabel: 'Remote default: ',
       localDefaultLabel: 'Local default selection',
-      modelSelectableSummary: '{enabled}/{total} models available',
+      modelSelectableSummary: { one: '{enabled}/{total} model available', other: '{enabled}/{total} models available' },
       loading: 'Loading model catalog...',
       // toast
       defaultUpdated: '{engine} default model updated',
@@ -712,7 +713,7 @@ export const en = {
       unknown: 'Hit an obstacle it could not work around',
     },
     taskDependencySummaryWaiting: '{count} waiting on dependencies',
-    taskDependencySummaryUnlocking: '{count} unlocking follow-ups',
+    taskDependencySummaryUnlocking: { one: '{count} unlocking follow-up', other: '{count} unlocking follow-ups' },
     taskDependencySummarySeparator: ' · ',
     showMore: 'Show {count} more',
     phaseThinking: 'Understanding request',
@@ -726,7 +727,7 @@ export const en = {
     phaseExecute: 'Running commands',
     phaseSearch: 'Searching',
     phaseMcp: 'Tool calls',
-    phaseOps: '{count} ops',
+    phaseOps: { one: '{count} op', other: '{count} ops' },
     taskProgressTool: 'Tool: {tool}',
     taskProgressToolPosition: 'tool {index}/{total}',
     toolActivity: 'Tool activity',
@@ -735,7 +736,7 @@ export const en = {
     toolActivityExecute: 'Command activity',
     toolActivitySearch: 'Search activity',
     toolActivityMcp: 'External tool activity',
-    toolActivityOps: '{count} tool ops',
+    toolActivityOps: { one: '{count} tool op', other: '{count} tool ops' },
     // StatusRail
     runtimeApprovalsBadge: 'Approvals',
     sectionContext: 'Context',
@@ -805,39 +806,6 @@ export const en = {
   },
 
 
-  // Question Form (design brief collection)
-  questionForm: {
-    title: 'Complete the design brief',
-    subtitle: 'Pick a surface and direction—I’ll lock it into this session and generate the next deliverable straight from the brief.',
-    modeDirection: 'Pick a direction',
-    modeReference: 'Match a reference screenshot',
-    referenceTitle: 'Match a reference screenshot',
-    referenceHint: 'Once locked, attach the reference screenshot in the composer below and send—I’ll pull palette / type / layout from it and match, instead of applying a preset direction.',
-    surface: 'Surface',
-    direction: 'Direction',
-    intent: 'Intent',
-    audience: 'Audience',
-    constraints: 'Constraints',
-    references: 'References',
-    refs: 'Refs',
-    surfacePlaceholder: '— pick one —',
-    intentPlaceholder: 'One-line goal, e.g. feature launch page / Q4 growth report',
-    audiencePlaceholder: 'Who it’s for, e.g. existing paid users / investors / internal team',
-    constraintsPlaceholder: 'One per line, e.g.\nLock brand colors\nNo English headlines',
-    referencesPlaceholder: 'One per line, reference site URL',
-    requiredHint: 'Surface is required—then pick a direction or choose “Match a reference screenshot”.',
-    lockedHint: 'Locked. Waiting for the next deliverable to apply the brief.',
-    referenceLockedHint: 'Reference-screenshot mode locked. Attach the image in the composer and send.',
-    submit: 'Lock brief',
-    submitted: 'Submitted',
-    skip: 'Generate now',
-    skipHint: 'Don’t want to fill this in? Skip clarification and let the AI decide.',
-    sampleSerif: 'Design system sample',
-    sampleSans: 'Aa Bb Cc Font sample',
-    continueMessage: 'Design brief locked—generate the deliverable directly from it.',
-    skipMessage: 'Skip design clarification—generate the deliverable using your best judgment, and do not emit another question-form.',
-  },
-
   // /agent 命令与面板
   agentCommand: {
     roleGroupLabel: 'Roles',
@@ -886,7 +854,7 @@ export const en = {
     roleTitle: 'Create role',
     teamPlaceholder: 'Describe in one sentence what the team should solve',
     rolePlaceholder: 'Describe in one sentence what the role should handle',
-    availableExpertsHint: '{count} local experts available',
+    availableExpertsHint: { one: '{count} local expert available', other: '{count} local experts available' },
     cancel: 'Cancel',
     start: 'Start',
   },
@@ -945,7 +913,8 @@ export const en = {
   ...backgroundPanelEn,
   ...voiceEn,
   ...sidebarEn,
-  ...cronScheduleEstimateEn, ...cronCenterEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn,
+  ...connectorRecoveryEn,
+  ...cronScheduleEstimateEn, ...cronCenterEn, ...cronPreapprovalEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn, ...cronDeniedReplayEn, ...cronMailAccessEn, ...cronMailSyncEn,
   ...previewWorkspaceEn,
   ...deliveryExperienceEn,
   ...modalPrimitivesEn,
@@ -954,7 +923,7 @@ export const en = {
   ...planApprovalEn,
   ...taskStatusPanelsEn,
   ...noticesEn,
-  ...serverConnectionEn, ...agentErrorEn, env: envAssistEn, guiTakeover: guiTakeoverEn,
+  ...serverConnectionEn, ...agentErrorEn, env: envAssistEn, guiTakeover: guiTakeoverEn, mcpAppView: mcpAppViewEn,
   ...labEn,
   ...labGpt1En,
   ...labNanogptEn,

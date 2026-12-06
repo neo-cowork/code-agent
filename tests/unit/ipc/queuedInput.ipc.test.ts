@@ -452,17 +452,18 @@ describe('queued input IPC · 委托守卫（ADR-072 K1C）', () => {
 
   const targetSessionId = 'target-session';
   const content = '把周报的数据表补完';
-  const submissionKey = deriveSubmissionKey({
-    originSessionId: 'origin-1',
-    originTurnId: 'turn-1',
-    action: 'delegate_existing',
-    targetIdentity: `session:${targetSessionId}`,
-  });
   const actionFingerprint = deriveActionFingerprint({
     action: 'delegate_existing',
     targetIdentity: `session:${targetSessionId}`,
     content,
     attachmentRefs: [],
+  });
+  const submissionKey = deriveSubmissionKey({
+    originSessionId: 'origin-1',
+    originTurnId: 'turn-1',
+    action: 'delegate_existing',
+    targetIdentity: `session:${targetSessionId}`,
+    actionFingerprint,
   });
   const delegationQueuedInputId = `delegation:${submissionKey}`;
 

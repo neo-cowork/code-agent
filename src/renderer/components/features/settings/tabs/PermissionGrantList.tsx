@@ -16,7 +16,7 @@ import ipcService from '../../../../services/ipcService';
 import { SettingsSection } from '../SettingsLayout';
 import { useI18n } from '../../../../hooks/useI18n';
 import { formatDateTime } from '../../../../utils/formatDateTime';
-import { getHumanToolLabel } from '../../../../utils/toolHumanLabel';
+import { getConnectorActionLabel, getHumanToolLabel } from '../../../../utils/toolHumanLabel';
 import { zh } from '../../../../i18n/zh';
 import { Button } from '../../../primitives';
 
@@ -73,6 +73,7 @@ function remainingTime(expiresAt: number, copy: PermissionGrantsText): string {
 const PermissionGrantList: React.FC = () => {
   const { t, language } = useI18n();
   const copy = t.settings.privacy.permissionGrants;
+  const presetCopy = t.settings.connectorPresets;
   const [grants, setGrants] = useState<PermissionGrantEntry[]>([]);
 
   useEffect(() => {
@@ -98,7 +99,15 @@ const PermissionGrantList: React.FC = () => {
         'revokePermissionGrant',
         { id },
       );
-      if (result?.revoked) setGrants((rows) => rows.filter((row) => row.id !== id));
+      if (result?.revoked) {
+        setGrants((rows) => {
+          const revoked = rows.find((row) => row.id === id);
+          return rows.filter((row) => row.id !== id && !(
+            revoked?.kind === 'preset' && revoked.presetRule === 'deny'
+            && row.kind === 'preset' && row.label === revoked.label
+          ));
+        });
+      }
     } catch {
       // 撤销没落地就留着这一行。
     }
@@ -117,16 +126,24 @@ const PermissionGrantList: React.FC = () => {
             <li key={grant.id} data-testid="permission-grant-row" className="flex items-center justify-between gap-3 py-2">
               <div className="min-w-0">
                 <div className="truncate text-sm text-zinc-200">
-                  {toolGrantLabel(grant, t.receiptPresentation.humanToolLabels, language)}
+                  {grant.kind === 'preset'
+                    ? getConnectorActionLabel(grant.label, language, presetCopy.reads, t.receiptPresentation.humanToolLabels)
+                    : toolGrantLabel(grant, t.receiptPresentation.humanToolLabels, language)}
                 </div>
-                <div className="mt-0.5 text-xs text-zinc-500">
-                  {[kindLabel(grant, copy.kind), grant.connectorAccess === 'read' ? copy.readOnly : '', scopeLabel(grant.source, copy.scope)].filter(Boolean).join(' · ')}
-                  {' · '}
-                  {copy.grantedOn.replace('{date}', formatDateTime(grant.grantedAt, language))}
-                  {grant.expiresAt !== null ? ` · ${grant.kind === 'tool-timed'
-                    ? remainingTime(grant.expiresAt, copy)
-                    : copy.expiresOn.replace('{date}', formatDateTime(grant.expiresAt, language))}` : ''}
-                </div>
+                {grant.kind === 'preset' ? (
+                  <div className="mt-0.5 text-xs text-zinc-400">
+                    {copy.preset.replace('{level}', presetCopy.levels[grant.presetRule === 'allow' ? 'allow' : 'block'])}
+                  </div>
+                ) : (
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    {[kindLabel(grant, copy.kind), grant.connectorAccess === 'read' ? copy.readOnly : '', scopeLabel(grant.source, copy.scope)].filter(Boolean).join(' · ')}
+                    {' · '}
+                    {copy.grantedOn.replace('{date}', formatDateTime(grant.grantedAt, language))}
+                    {grant.expiresAt !== null ? ` · ${grant.kind === 'tool-timed'
+                      ? remainingTime(grant.expiresAt, copy)
+                      : copy.expiresOn.replace('{date}', formatDateTime(grant.expiresAt, language))}` : ''}
+                  </div>
+                )}
                 {(grant.kind === 'tool-target' || grant.kind === 'tool-timed') && grant.detail ? (
                   <div className="mt-0.5 truncate text-xs text-zinc-400" title={grant.detail}>{copy.targetLabel.replace('{target}', () => grant.detail ?? '')}</div>
                 ) : null}

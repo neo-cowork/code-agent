@@ -43,6 +43,13 @@ import {
   Mic,
   Phone,
   Search,
+  Users,
+  KeyRound,
+  Network,
+  List,
+  CircleAlert,
+  ChartNoAxesColumnIncreasing,
+  MessagesSquare,
 } from 'lucide-react';
 import { useAppStore } from '../../../stores/appStore';
 import { useAuthStore } from '../../../stores/authStore';
@@ -58,7 +65,6 @@ import type { UpdateInfo } from '@shared/contract';
 import { usePageReturnPosition } from '../../../hooks/usePageReturn';
 import { createLogger } from '../../../utils/logger';
 import { isDesktopShellMode, isTauriMode } from '../../../utils/platform';
-import { createAccessSubject, type AccessSubject } from '../../../utils/accessControl';
 import { SettingsSearch } from './SettingsSearch';
 import { FullScreenPage } from '../shared/FullScreenPage';
 import {
@@ -69,6 +75,8 @@ import {
   resolveSettingsDeepLink,
   canAccessSettingsTab,
   isSettingsTabCapabilityAvailable,
+  isAdminSettingsTab,
+  type SettingsAccessSubject,
   type SettingsTab,
   type SettingsTabGroupId,
 } from '../../../utils/settingsTabs';
@@ -89,10 +97,19 @@ export const WIDE_SETTINGS_TABS = new Set<SettingsTab>([
   'memory',
   'openchronicle',
   'workspace',
+  'adminUsers',
+  'adminEntitlements',
+  'adminSessions',
+  'adminQuality',
+  'adminErrors',
+  'adminFeedback',
 ]);
 
 // Tab Components: the settings shell loads only the active tab. Keep the shell
 // itself eager so opening settings does not add another lazy boundary.
+const AdminSettings = React.lazy(() => import('./admin/AdminSettings').then(({ AdminSettings: component }) => ({
+  default: component,
+})));
 const GeneralSettings = React.lazy(() => import('./tabs/GeneralSettings').then(({ GeneralSettings: component }) => ({
   default: component,
 })));
@@ -169,7 +186,7 @@ function SettingsTabSkeleton() {
     </div>
   );
 }
-// 用户管理 / 邀请码 / 控制平面 / 能力治理四个 tab 已迁 admin-console（2026-07 方案 9C），
+// 用户管理 / 邀请码 / 控制平面 / 能力治理四个旧 tab 已随管理面重构下线（2026-07 方案 9C）；
 // 组件文件保留在 ./tabs 下待清死代码，但设置页不再 import、不提供任何入口。
 import ipcService from '../../../services/ipcService';
 import { useBundledCapabilityStore } from '../../../stores/bundledCapabilityStore';
@@ -196,7 +213,7 @@ interface BuildSettingsTabsOptions {
   hasOptionalUpdate: boolean;
   /** 检测到其他 AI 应用来源才出现「从其他 AI 应用导入」入口（N-EXTHISTORY-IMPORT-K1A）；缺省不出现 */
   showExternalImportTab?: boolean;
-  access?: AccessSubject | null;
+  access?: SettingsAccessSubject | null;
   installedCapabilities?: ReadonlySet<BundledHostCapabilityId>;
 }
 
@@ -209,10 +226,15 @@ export function buildSettingsTabGroups({
   access,
   installedCapabilities,
 }: BuildSettingsTabsOptions): SettingsTabGroupConfig[] {
-  const accessSubject = createAccessSubject(access);
-  // 顺序即侧栏顺序（Settings IA v2 拍板 2026-07-03：默认 5 组 + 高级折叠组；
-  // 2026-07 方案 9C：admin 管理组迁 admin-console，设置页不再出现）
+  // Order within each group follows the order below.
   const tabs: SettingsTabConfig[] = [
+    { id: 'adminUsers', label: t.settings.tabs.adminUsers, icon: <Users className="w-4 h-4" /> },
+    { id: 'adminEntitlements', label: t.settings.tabs.adminEntitlements, icon: <KeyRound className="w-4 h-4" /> },
+    { id: 'adminRelays', label: t.settings.tabs.adminRelays, icon: <Network className="w-4 h-4" /> },
+    { id: 'adminSessions', label: t.settings.tabs.adminSessions, icon: <List className="w-4 h-4" /> },
+    { id: 'adminQuality', label: t.settings.tabs.adminQuality, icon: <ChartNoAxesColumnIncreasing className="w-4 h-4" /> },
+    { id: 'adminErrors', label: t.settings.tabs.adminErrors, icon: <CircleAlert className="w-4 h-4" /> },
+    { id: 'adminFeedback', label: t.settings.tabs.adminFeedback, icon: <MessagesSquare className="w-4 h-4" /> },
     // 模型与能力
     { id: 'model', label: t.settings.tabs.model, icon: <Brain className="w-4 h-4" /> },
     { id: 'visualModels', label: t.settings.tabs.visualModels, icon: <ImageIcon className="w-4 h-4" /> },
@@ -267,7 +289,7 @@ export function buildSettingsTabGroups({
     groups.set(groupId, []);
   }
   for (const tab of tabs.filter((tab) => (
-    canAccessSettingsTab(tab.id, accessSubject)
+    canAccessSettingsTab(tab.id, access)
     && isSettingsTabCapabilityAvailable(tab.id, installedCapabilities)
   ))) {
     groups.get(SETTINGS_TAB_GROUP_BY_TAB[tab.id])?.push(tab);
@@ -321,7 +343,11 @@ export const SettingsModal: React.FC = () => {
     setOptionalUpdateInfo,
   } = useAppStore();
   const currentUser = useAuthStore((state) => state.user);
-  const accessSubject = useMemo(() => createAccessSubject(currentUser), [currentUser]);
+  const sessionTrustState = useAuthStore((state) => state.sessionTrustState);
+  const accessSubject = useMemo(() => ({
+    isAdmin: currentUser?.isAdmin,
+    sessionTrustState,
+  }), [currentUser, sessionTrustState]);
   const { t } = useI18n();
   const installedCapabilityState = useBundledCapabilityStore((state) => state.installed);
   const installedCapabilities = useMemo<ReadonlySet<BundledHostCapabilityId>>(
@@ -331,9 +357,11 @@ export const SettingsModal: React.FC = () => {
     ),
     [installedCapabilityState],
   );
-  const [activeTab, setActiveTab] = useState<SettingsTab>(
-    settingsInitialTab ?? DEFAULT_SETTINGS_TAB
-  );
+  const [requestedTab, setActiveTab] = useState<SettingsTab>(settingsInitialTab ?? DEFAULT_SETTINGS_TAB);
+  const activeTab = isAdminSettingsTab(requestedTab) && !canAccessSettingsTab(requestedTab, accessSubject)
+    ? DEFAULT_SETTINGS_TAB
+    : requestedTab;
+  const [adminUser, setAdminUser] = useState<{ adminId: string; userId: string } | null>(null);
   usePageReturnPosition({ page: 'settings', tab: activeTab });
   // 「高级」等默认折叠组的展开状态（无权限语义，纯侧栏收纳）
   const [expandedCollapsedGroups, setExpandedCollapsedGroups] = useState<Set<SettingsTabGroupId>>(
@@ -404,6 +432,7 @@ export const SettingsModal: React.FC = () => {
 
   // 搜到的条目落点未必还在设置页（自动化 / 能力中心那几项已搬走），交给同一个判定函数分流
   const handleSearchNavigate = useCallback((tab: SettingsTab) => {
+    if (isAdminSettingsTab(tab) && !canAccessSettingsTab(tab, accessSubject)) return;
     guardWhileModelDirty(() => {
       if (resolveSettingsDeepLink(tab, installedCapabilities).kind !== 'settings') {
         openSettingsTab(tab);
@@ -411,7 +440,7 @@ export const SettingsModal: React.FC = () => {
       }
       setActiveTab(tab);
     });
-  }, [guardWhileModelDirty, installedCapabilities, openSettingsTab]);
+  }, [accessSubject, guardWhileModelDirty, installedCapabilities, openSettingsTab]);
 
   const handleClose = useCallback(() => {
     // closeSettings：带返回落点（自动化门「去设置」）时回自动化页，否则等同关掉设置回聊天。
@@ -471,6 +500,11 @@ export const SettingsModal: React.FC = () => {
     () => tabGroups.flatMap((group) => group.tabs),
     [tabGroups]
   );
+  // 搜索可见性与侧栏同一条规则：直接用这份 tab 列表的 id，不另抄平台判定
+  const visibleTabIds = useMemo(
+    () => new Set<SettingsTab>(tabs.map((tab) => tab.id)),
+    [tabs]
+  );
   const activeTabConfig = useMemo(
     () => tabs.find((tab) => tab.id === activeTab),
     [activeTab, tabs]
@@ -483,9 +517,20 @@ export const SettingsModal: React.FC = () => {
 
   useEffect(() => {
     if (!settingsInitialTab) return;
-    setActiveTab(settingsInitialTab);
+    setActiveTab(
+      isAdminSettingsTab(settingsInitialTab) && !canAccessSettingsTab(settingsInitialTab, accessSubject)
+        ? DEFAULT_SETTINGS_TAB
+        : settingsInitialTab,
+    );
     clearSettingsInitialTab();
-  }, [settingsInitialTab, clearSettingsInitialTab]);
+  }, [accessSubject, settingsInitialTab, clearSettingsInitialTab]);
+
+  useEffect(() => {
+    if (activeTab !== requestedTab) {
+      setActiveTab(activeTab);
+      setAdminUser(null);
+    }
+  }, [activeTab, requestedTab]);
 
   useEffect(() => {
     if (tabs.some((tab) => tab.id === activeTab)) return;
@@ -525,6 +570,7 @@ export const SettingsModal: React.FC = () => {
                 access={accessSubject}
                 installedCapabilities={installedCapabilities}
                 externalImportAvailable={externalImportStatus === 'available'}
+                visibleTabs={visibleTabIds}
               />
             </div>
           </div>
@@ -565,6 +611,7 @@ export const SettingsModal: React.FC = () => {
                       type="button"
                       onClick={() => {
                         if (tab.id === activeTab) return;
+                        if (tab.id === 'adminEntitlements') setAdminUser(null);
                         guardWhileModelDirty(() => setActiveTab(tab.id));
                       }}
                       className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
@@ -626,6 +673,17 @@ export const SettingsModal: React.FC = () => {
               fallback={<SettingsLoadFallback />}
             >
               <React.Suspense fallback={<SettingsTabSkeleton />}>
+                {isAdminSettingsTab(activeTab) && currentUser && (
+                  <AdminSettings
+                    key={currentUser.id}
+                    tab={activeTab}
+                    selectedUserId={adminUser?.adminId === currentUser.id ? adminUser?.userId : undefined}
+                    onManageAccess={(userId) => {
+                      setAdminUser({ adminId: currentUser.id, userId });
+                      setActiveTab('adminEntitlements');
+                    }}
+                  />
+                )}
                 {activeTab === 'general' && <GeneralSettings />}
                 {activeTab === 'doctor' && <DoctorSettings />}
                 {activeTab === 'conversation' && <ConversationSettings />}

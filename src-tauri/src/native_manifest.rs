@@ -334,13 +334,70 @@ mod tests {
         fs::remove_dir_all(root).ok();
     }
 
-    use crate::{desktop_shell_resource_preflight, DesktopShellResourceCheck};
+    use crate::{
+        desktop_shell_resource_preflight, format_required_resource_failures,
+        required_resource_failures, DesktopShellResourceCheck,
+    };
 
     fn preflight_native_check(root: &Path) -> DesktopShellResourceCheck {
         desktop_shell_resource_preflight(root, None)
             .into_iter()
             .find(|resource| resource.id == "better-sqlite3-native")
             .expect("better-sqlite3-native entry")
+    }
+
+    #[test]
+    fn native_manifest_startup_failure_names_manifest_in_all_three_states() {
+        let root = temp_root("agent-shell-popup");
+        let manifest = manifest_path(&root);
+        let native = "dist/native/better-sqlite3/not-shipped.node";
+        let format_failures = || {
+            let resources = desktop_shell_resource_preflight(&root, None);
+            format_required_resource_failures(&required_resource_failures(&resources))
+        };
+
+        let absent = format_failures();
+        write_file(
+            &manifest,
+            r#"{"kind":"something-else","schemaVersion":9,"modules":{}}"#,
+        );
+        let invalid = format_failures();
+        write_manifest(&root, native);
+        let declared_missing = format_failures();
+        fs::remove_dir_all(&root).ok();
+
+        let manifest = manifest.display();
+        assert!(
+            declared_missing.contains(&format!(
+                "better-sqlite3 native module (native file {} declared by native manifest {manifest} is missing from the bundle)",
+                root.join(native).display()
+            )),
+            "{declared_missing}"
+        );
+        assert!(
+            absent.contains(&format!(
+                "better-sqlite3 native module (native manifest {manifest} unusable: unreadable ("
+            )),
+            "{absent}"
+        );
+        assert!(
+            invalid.contains(&format!(
+                "better-sqlite3 native module (native manifest {manifest} unusable: invalid manifest: kind=\"something-else\" schemaVersion=9)"
+            )),
+            "{invalid}"
+        );
+        assert_ne!(absent, invalid);
+        assert_ne!(absent, declared_missing);
+        assert_ne!(invalid, declared_missing);
+
+        let web_server = root.join("dist").join("web").join("webServer.cjs");
+        assert!(
+            absent.contains(&format!(
+                "webServer bundle (resource missing from packaged bundle, {})",
+                web_server.display()
+            )),
+            "{absent}"
+        );
     }
 
     /// 清单三态失败（缺席 / 无效 / 声明的文件不在盘上）各自给出**不同**的 message，

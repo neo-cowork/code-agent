@@ -18,6 +18,9 @@
 // 用户拒绝 sticky 的作用域（refuseIfGoalDenied）：(sessionId, `message:<sourceMessageId>`, 工具族)，
 // 外加一个「改文件」效果类（Write/Edit/删除请求 + 非已知只读的 Bash，fail-closed）：同一条消息里
 // 用户拒绝过任一改文件动作，换工具（Write→Bash 重定向/rm）也同样拦；只读 Bash 与新用户消息照常出卡。
+// boundary.id 为 connector.external_write 的请求不算改文件：连接器写回的 type 仍是 file_write，
+// 若算进效果类，取消一张提醒卡会把同消息的日历/邮件卡直接拒掉。登记仍按 type 武装效果类，
+// 所以这次拒绝之后同消息的 Write / 改文件 Bash 继续被拒；同工具粘性不变。
 // 静态不可解析的命令（analysisFailed）只拒不登记——用户没拒绝过它。
 // 子代理（含后台/workflow/skill）沿 spawn 链继承父的 sourceMessageId，所以主聊天里的一次
 // 拒绝同样拦同一条用户消息派出的子代理；无用户消息起点的 run（cron/心跳/恢复）退回
@@ -27,7 +30,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import nodePath from 'path';
 import type { PermissionAskResult, PermissionDenialSource } from '../../shared/contract/permission';
-import { permissionDenialError, userDeniedGoalStickyError } from '../tools/toolPermissionClassification';
+import { permissionDenialError, userDenialGuidance, userDeniedGoalStickyError } from '../tools/toolPermissionClassification';
 import { createLogger } from '../services/infra/logger';
 import { canonicalizeCommand } from './canonicalizeCommand';
 import { canonicalToolName, isBashToolName } from '../tools/toolNames';
@@ -95,15 +98,18 @@ interface GoalApprovalScope {
 interface EffectRequest {
   tool: string;
   type?: string;
-  details?: { command?: unknown };
+  details?: { command?: unknown; [key: string]: unknown };
+  boundary?: { id?: string };
 }
 
 const FILE_CHANGING_TYPES = new Set(['file_write', 'file_edit', 'file_delete']);
 const FILE_CHANGING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const EFFECT_FILE_CHANGING = '@effect:file-changing';
 
-/** 「会改文件」效果类。拿不准一律算改文件（fail-closed）：Bash 只有已知只读白名单才排除。 */
+/** 「会改文件」效果类。拿不准一律算改文件（fail-closed）：Bash 只有已知只读白名单才排除。
+ *  连接器对外写与改文件共用 file_write 类型，靠 boundary 把它们排出这一类。 */
 function isFileChanging(request: EffectRequest, analysisFailed?: boolean): boolean {
+  if (request.boundary?.id === 'connector.external_write') return false;
   if (analysisFailed) return true;
   if (request.type && FILE_CHANGING_TYPES.has(request.type)) return true;
   if (isBashToolName(request.tool)) {
@@ -157,7 +163,8 @@ class DenialRegistry {
       turnOrigin?: ReadonlyArray<{ runId?: string }>;
       tool: string;
       type?: string;
-      details?: { sensitiveStep?: unknown; command?: unknown };
+      details?: { sensitiveStep?: unknown; command?: unknown; [key: string]: unknown };
+      boundary?: { id?: string };
     },
     options?: { log?: boolean },
   ): (PermissionAskResult & { denialSource: 'goal-sticky-host' }) | null {
@@ -216,7 +223,12 @@ class DenialRegistry {
           }
         }
         const keys = [entry.key];
-        if (isFileChanging(input.request ?? { tool: input.toolName })) keys.push(entry.effectKey);
+        const recorded = input.request ?? { tool: input.toolName };
+        // 出卡判定看 boundary；登记不看。file_write 仍在 FILE_CHANGING_TYPES，连接器拒绝继续武装效果类。
+        const effectSource = recorded.boundary?.id === 'connector.external_write'
+          ? { tool: recorded.tool, type: recorded.type, details: recorded.details }
+          : recorded;
+        if (isFileChanging(effectSource)) keys.push(entry.effectKey);
         for (const key of keys) {
           bucket.delete(key);
           bucket.add(key);
@@ -226,7 +238,7 @@ class DenialRegistry {
           }
         }
       }
-      const guidance = userDeniedGoalStickyError(input.toolName).modelText;
+      const guidance = userDenialGuidance;
       // A responder-supplied reason must not hide the instruction to end the turn without a question;
       // an in-handler sticky refusal already carries `guidance` verbatim.
       result.message = !result.message

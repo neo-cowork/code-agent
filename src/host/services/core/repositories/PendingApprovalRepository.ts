@@ -104,6 +104,29 @@ export class PendingApprovalRepository {
     return info.changes;
   }
 
+  /**
+   * 无人值守超时降级拒绝后的「批准并重跑这一步」原子认领：
+   * 单条 UPDATE 校验 id + kind='tool_approval' + status='rejected' + feedback LIKE 'UNATTENDED_APPROVAL_TIMEOUT%'；
+   * changes === 1 的调用方独占执行权，其余并发或重复点击得 0，保证至多执行一次。
+   */
+  claimTimedOutDenialForReplay(input: {
+    id: string;
+    feedback: string;
+    resolvedAt: number;
+  }): number {
+    const info = this.db
+      .prepare(
+        `UPDATE pending_approvals
+            SET status = 'approved', feedback = ?, resolved_at = ?
+          WHERE id = ?
+            AND kind = 'tool_approval'
+            AND status = 'rejected'
+            AND feedback LIKE 'UNATTENDED_APPROVAL_TIMEOUT%'`,
+      )
+      .run(input.feedback, input.resolvedAt, input.id);
+    return info.changes;
+  }
+
   /** The timer wins the original approval and creates its draft in the same SQLite transaction. */
   replaceTimedOutApprovalWithDraft(input: ResolvePendingApprovalInput, draft: InsertPendingApprovalInput): number {
     return this.db.transaction(() => {
@@ -229,11 +252,29 @@ export class PendingApprovalRepository {
     ).map(rowToRecord);
   }
 
+  hasRecoveredQuestionDisposition(agentId: string, outcome?: 'handoff'): boolean {
+    return Boolean(this.db.prepare(`
+      SELECT 1 FROM pending_approvals
+      WHERE kind = 'user_question' AND agent_id = ? AND feedback IN ('handoff', ?)
+      LIMIT 1
+    `).get(agentId, outcome ?? 'dismissed'));
+  }
+
   getById(id: string): PendingApprovalRecord | null {
     const row = this.db
       .prepare(`SELECT * FROM pending_approvals WHERE id = ?`)
       .get(id) as SQLiteRow | undefined;
     return row ? rowToRecord(row) : null;
+  }
+
+  listLaunchRowsBySession(sessionId: string): PendingApprovalRecord[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM pending_approvals
+      WHERE kind = 'launch' AND status IN ('pending', 'approved', 'rejected')
+        AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.sessionId') END = ?
+      ORDER BY submitted_at DESC, id DESC
+    `).all(sessionId) as SQLiteRow[];
+    return rows.map(rowToRecord);
   }
 
   listClosedToolApprovalsWithPrefixStack(prefix: string): PendingApprovalRecord[] {

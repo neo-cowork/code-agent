@@ -1,3 +1,5 @@
+import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
+
 // Cloud creation guidance and scheduler settings, shared by automation and chat entries.
 export const cronCloudZh = {
   cloudCreate: {
@@ -19,6 +21,8 @@ export const cronCloudZh = {
     tokenRequired: '请先填写访问令牌。',
     note: '令牌只保存在本机的安全存储里，不会写进设置文件。',
   },
+  cloudRunCancelledHeading: '原因',
+  cloudRunCancelledByOperator: CRON_CLOUD_RUN_CANCELLED_SUMMARY.zh,
 };
 
 export const cronCloudEn: typeof cronCloudZh = {
@@ -41,4 +45,6 @@ export const cronCloudEn: typeof cronCloudZh = {
     tokenRequired: 'Enter the access token first.',
     note: 'The token is kept in this device\'s secure storage and is never written to the settings file.',
   },
+  cloudRunCancelledHeading: 'Reason',
+  cloudRunCancelledByOperator: CRON_CLOUD_RUN_CANCELLED_SUMMARY.en,
 };

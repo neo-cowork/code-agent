@@ -336,6 +336,29 @@ npm run release:neo -- --version <version> --post-publish-verify
 
 边界：该命令只读生产入口，不上传 artifact、不写 control-plane、不创建 tag。正式发布仍由 `release:neo --publish` 推 main 和 tag 触发 GitHub Actions；生产验收在 CI 完成后执行。
 
+### 2026-11-27 renderer manifest 根因
+
+2026-11-27 的 push run `45919035384`（`a936cab5c9`，`publish-renderer-bundle` job `140245078669`）发布了 `minShellVersion=0.33.0` 的 manifest。该版本通过 v0.33.0 壳的版本检查，但 379 项必需能力中有 83 项不在该壳的 431 项能力里，壳按 `missing-shell-capability` 跳过更新（`v0.33.0:src/host/services/renderer/rendererBundlePolicy.ts:114-126`）。这些计数记录在私有归档 `code-agent-private-archive/docs/evidence/N-RELEASE-034-HOTUPDATE-OLD-SHELL-REJECT-VERIFY-2026-11-26.md:41-43`。该归档的发布历史核对把首次拒绝追溯到 2026-08-22 的 run `32557978318`（`fb7e3cdd54`）。
+
+- **最低壳版本来自包版本。** 下列历史行号以 `a936cab5c9` 为准。`.github/workflows/renderer-bundle.yml:75-80` 只在 `workflow_dispatch` 定义手动调高用的 `min_shell_version`。`package.json:3` 的版本是 `0.33.0`，workflow 在 `:278` 读为 `VERSION`，在 `:332` 读事件输入，在 `:342-348` 传入 `--version` 并只在输入非空时传 `--min-shell-version`。这次 push 打印了 `MIN_SHELL_VERSION=""`，因此 `scripts/build-renderer-bundle.mjs:258-259` 的 `readArg('--min-shell-version') || version` 回落到 `0.33.0`，日志显示 `version=0.33.0 minShell=0.33.0`。脚本注释（`:95-97`）依赖新增 IPC 时手动调高，常规 push 缺少这个输入。
+- **必需能力来自当前源码扫描。** `scripts/build-renderer-bundle.mjs:261,288,344-355` 默认调用 `collectRendererShellCapabilities`，让它扫描 `src/renderer`，以 `src/shared/ipc/domains.ts` 解析域（`scripts/renderer-capability-scanner.mjs:62-68`），再合并可选的 `--required-shell-capabilities` 与重复的 `--require-shell-capability`（builder `:267-273`），规范化、去重后写入 manifest（`:99-111,369-375`）。日志显示 `379 required (379 detected)`。83 项缺失指的是已发布壳的能力集合，83 项都已列在 manifest 里。错误字段是 `minShellVersion`。
+
+历史检查使用发布树或 PR head 的壳能力，因而无法发现这个最低版本与必需能力的冲突。
+
+| 检查 | 能力对照及通过原因（`a936cab5c9`） |
+|---|---|
+| 构建 | `scripts/build-renderer-bundle.mjs:358-365` 对照当前构建树的 `getShellCapabilityIds()`，发布树含这 379 项。 |
+| 发布后校验 | `scripts/verify-renderer-bundle-publish.mjs:474,521-526,300-313` 默认把同一发布树的 `getShellCapabilityIds()` 传给 manifest 校验。Run `45919035384` 打印 `[verify-renderer-bundle-publish] passed`。 |
+| PR 能力差异检查 | `.github/workflows/renderer-bundle.yml:124-154` 只在 PR 运行。base worktree 用于统计增删，`scripts/renderer-capability-diff.mjs:37-48,121-145` 只在 head renderer 所需能力超出 head 树的 `getShellCapabilityIds()` 时失败。随壳和 renderer 同时加入的 IPC 不会触发该条件。 |
+
+**生成逻辑仍有缺陷。** bundle 版本不能证明相同版本的已发布壳支持当前 renderer。#4086（`9d20b5dd1d`）增加的是生成后的发布门。该提交的 `.github/workflows/renderer-bundle.yml:364-371` 用 `MIN="${MIN_SHELL_VERSION:-$VERSION}"` 拉取 `v${MIN}` 标签 worktree 并传入 `--shell-baseline-root`。`scripts/build-renderer-bundle.mjs:362,496-512` 仍按原规则选版本并先落盘 manifest，再调用 `evaluateShellBaselineGate` 用标签树的能力检查该 manifest（`:132-197`）。缺能力或标签缺失会阻断后续 OSS 上传（workflow `:374-376,438-439`）。门消费已写定的 `minShellVersion`，不会求出兼容版本。
+
+后续修复建议：
+
+- 生成前用已发布壳的版本及能力集合求出兼容下限，或者要求常规 push 读取显式维护且可校验的壳基线。没有兼容的已发布壳时，等待发壳或先让 renderer 兼容旧壳。
+- 在 PR 展示 renderer 需求相对已发布壳基线的缺项，并保留 #4086 的上传前检查。
+- 用固定的旧壳基线测试 push 无版本输入、显式覆盖和新 IPC 随壳一起加入的情况，断言生成的下限与壳的实际能力一致。
+
 ---
 
 ## 更新流程

@@ -52,6 +52,8 @@ import {
   type VoiceSpawnRequest,
 } from './voiceSpawnRequest';
 import { voiceStartRunSpeech } from './voiceStartRunSpeech';
+import { buildBackgroundTaskOverflowQuestion } from '../../../shared/i18n/backgroundTaskOverflow';
+import { resolveSessionTaskResultLocale } from '../commandCenter/sessionTaskResultLocale';
 import { recoverVoiceTaskSlots } from './voiceTaskSlotRecovery';
 import { upsertVoiceWorkItem as upsert } from './voiceWorkItemState';
 import {
@@ -963,29 +965,22 @@ function describeStartRunOutcome(
 
 function offerOverflowChoice(state: LedgerState, request: VoiceSpawnRequest): void {
   const active = [...state.items.values()].filter((item) => item.status === 'running');
-  const options = [
-    { label: '排队', description: '等任一槽位释放后自动开始。' },
-    ...active.slice(0, 2).map((item) => ({
-      label: `替换${item.shortName ?? item.title}`,
-      description: `先确认停止「${item.shortName ?? item.title}」，再开始「${request.shortName}」。`,
-    })),
-    { label: '暂不创建', description: '本次不创建后台任务。' },
-  ];
+  const card = buildBackgroundTaskOverflowQuestion({
+    locale: resolveSessionTaskResultLocale(),
+    shortName: request.shortName,
+    replaceableNames: active.slice(0, 2).map((item) => item.shortName ?? item.title),
+  });
   void promptUserInChat([{
-    header: '任务已满',
-    question: active.length > 0
-      ? `当前后台任务槽位已满，「${request.shortName}」要排队等待，还是替换一件本会话的任务？`
-      : `当前后台任务槽位已满，「${request.shortName}」要排队等待空闲槽位，还是暂不创建？`,
-    options,
+    header: card.header, question: card.question, options: card.options,
   }], { sessionId: state.neoSessionId }).then(async (result) => {
     if (result.status !== 'answered') return;
-    const answer = result.response?.answers?.['任务已满'];
-    if (answer === '排队') return startRun(state, request, { queueWhenFull: true });
-    if (answer === '暂不创建' || typeof answer !== 'string' || !answer.startsWith('替换')) return;
-    const shortName = answer.slice(2);
-    const target = active.find((item) => (item.shortName ?? item.title) === shortName);
+    const answer = result.response?.answers?.[card.header];
+    if (answer === card.queueLabel) return startRun(state, request, { queueWhenFull: true });
+    if (answer === card.declineLabel || typeof answer !== 'string' || !answer.startsWith(card.replacePrefix)) return;
+    const name = answer.slice(card.replacePrefix.length).trim();
+    const target = active.find((item) => (item.shortName ?? item.title) === name);
     if (!target || TERMINAL.includes(target.status)) return;
-    await requestStop(state, { workItemId: target.id, title: shortName }, request);
+    await requestStop(state, { workItemId: target.id, title: name }, request);
   });
 }
 

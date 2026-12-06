@@ -4,16 +4,18 @@
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Search, X } from 'lucide-react';
-import type { AccessSubject } from '../../../utils/accessControl';
+import type { SettingsAccessSubject } from '../../../utils/settingsTabs';
 import { searchSettings, type SettingsTab, type SettingsEntry } from '../../../utils/settingsIndex';
 import { useI18n } from '../../../hooks/useI18n';
 import type { BundledHostCapabilityId } from '@shared/contract/bundledHostCapability';
 
 interface SettingsSearchProps {
   onNavigate: (tab: SettingsTab) => void;
-  access?: AccessSubject | null;
+  access?: SettingsAccessSubject | null;
   installedCapabilities?: ReadonlySet<BundledHostCapabilityId>;
   externalImportAvailable?: boolean;
+  /** 设置页当前真实展示的 tab id（SettingsModal 侧栏同一来源），不传则不过滤 */
+  visibleTabs?: ReadonlySet<SettingsTab>;
 }
 
 export const SettingsSearch: React.FC<SettingsSearchProps> = ({
@@ -21,6 +23,7 @@ export const SettingsSearch: React.FC<SettingsSearchProps> = ({
   access = null,
   installedCapabilities,
   externalImportAvailable = false,
+  visibleTabs,
 }) => {
   const [query, setQuery] = useState('');
   const [isFocused, setIsFocused] = useState(false);
@@ -32,7 +35,8 @@ export const SettingsSearch: React.FC<SettingsSearchProps> = ({
     ...(access ?? {}),
     installedCapabilities,
     externalImportAvailable,
-  }), [access, installedCapabilities, externalImportAvailable, query]);
+    visibleTabs,
+  }), [access, installedCapabilities, externalImportAvailable, visibleTabs, query]);
 
   // Deduplicate results by tab — show one entry per tab with all matching labels
   const groupedResults = useMemo(() => {

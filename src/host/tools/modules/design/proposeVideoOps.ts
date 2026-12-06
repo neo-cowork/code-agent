@@ -24,6 +24,7 @@ import { INTERACTION_TIMEOUTS } from '../../../../shared/constants';
 import { videoModelById, videoModelsWithCap, clampVideoDuration } from '../../../../shared/constants/visualModels';
 import { estimateVideoCostCny } from '../../../../shared/media/videoCost';
 import { confirmGenerationCost } from './generationCostConfirm';
+import type { UserQuestionAnswer } from '../../../../shared/contract/askUserQuestion';
 import { readUiLanguage } from '../../../session/sessionTitleHostPrompt';
 import { proposeVideoOpsSchema as schema } from './proposeVideoOps.schema';
 
@@ -95,23 +96,27 @@ export async function executeProposeVideoOps(
   // ── 会话区成本确认（不抢画布焦点；fail-closed：取消/无 renderer/超时 → 不花钱）──
   // en 卡片明细用模型 id（ASCII）而不是中文 label（如「通义万相 文生视频」），避免英文卡混中文。
   const uiLang = readUiLanguage();
+  let generationCostAnswer: UserQuestionAnswer | undefined;
   const confirmed = await confirmGenerationCost({
     mediaLabel: 'video',
     estCny,
     detail: `${mode} · ${durationSec}s · ${uiLang === 'en' ? resolved.id : resolved.label}`,
     sessionId: ctx.sessionId,
     abortSignal: ctx.abortSignal,
+    onAnswer: (answer) => { generationCostAnswer = answer; },
   });
+  const answerResult = generationCostAnswer ? { meta: { generationCostAnswer } } : {};
   if (!confirmed) {
     onProgress?.({ stage: 'completing', percent: 100 });
     return {
       ok: true,
+      ...answerResult,
       output: `用户未确认本次视频生成（预估 ¥${estCny.toFixed(2)}），已取消，未产生费用。可在确认成本后重试，或先用文字与用户对齐需求。`,
     };
   }
 
   if (ctx.abortSignal.aborted) {
-    return { ok: false, error: 'aborted', code: 'ABORTED' };
+    return { ok: false, ...answerResult, error: 'aborted', code: 'ABORTED' };
   }
 
   // ── 已确认 → 请求 renderer 出视频并落画布节点 ──
@@ -133,6 +138,7 @@ export async function executeProposeVideoOps(
     // 成本确认能过说明刚才有 renderer；走到这里基本不会发生，兜底不假装已出图。
     return {
       ok: true,
+      ...answerResult,
       output: `[设计画布不可用 - 无法落地视频] 已确认成本但当前无交互式画布，未生成。请在桌面 app 的设计画布中重试。`,
     };
   }
@@ -170,19 +176,21 @@ export async function executeProposeVideoOps(
     if (decision.status === 'applied') {
       const cost = typeof decision.costCny === 'number' ? `，实际花费 ¥${decision.costCny.toFixed(2)}` : '';
       const dur = typeof decision.durationSec === 'number' ? `${decision.durationSec}s ` : '';
-      return { ok: true, output: `已生成${dur}视频并落到设计画布${cost}。` };
+      return { ok: true, ...answerResult, output: `已生成${dur}视频并落到设计画布${cost}。` };
     }
     if (decision.status === 'rejected') {
-      return { ok: true, output: `视频生成被画布属主隔离拒绝${decision.error ? `：${decision.error}` : ''}。当前画布不属于该会话。` };
+      return { ok: true, ...answerResult, output: `视频生成被画布属主隔离拒绝${decision.error ? `：${decision.error}` : ''}。当前画布不属于该会话。` };
     }
     return {
       ok: false,
+      ...answerResult,
       error: decision.error || 'video generation failed',
       code: 'DOMAIN_ERROR',
     };
   } catch (error) {
     return {
       ok: false,
+      ...answerResult,
       error: error instanceof Error ? error.message : 'Failed to generate video',
       code: 'DOMAIN_ERROR',
     };

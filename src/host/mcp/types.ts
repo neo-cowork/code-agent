@@ -153,6 +153,12 @@ export interface MCPServerTaskCapabilities {
   update: boolean;
 }
 
+/** MCP Apps 工具 _meta.ui（apps.mdx:380-400）：界面资源地址 + 谁能调用（缺省 model+app） */
+export interface MCPToolUi {
+  resourceUri?: string;
+  visibility: Array<'model' | 'app'>;
+}
+
 export interface MCPTool {
   name: string;
   description: string;
@@ -160,6 +166,8 @@ export interface MCPTool {
   serverName: string;
   annotations?: MCPToolAnnotations;
   execution?: MCPToolExecution;
+  /** 只有服务器声明了 _meta.ui 才有；不进模型工具定义，只决定可见性与结果挂界面 */
+  ui?: MCPToolUi;
 }
 
 export interface MCPResource {
@@ -168,6 +176,11 @@ export interface MCPResource {
   description?: string;
   mimeType?: string;
   serverName: string;
+}
+
+export interface MCPReadResourceResult {
+  text: string;
+  mimeTypes: string[];
 }
 
 export interface MCPPrompt {

@@ -21,6 +21,7 @@ import { reloadSessionsForAuthChange } from '../../../src/renderer/stores/sessio
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 
 const mockReload = vi.mocked(reloadSessionsForAuthChange);
+const invokeAuthDomain = vi.fn<NonNullable<Window['domainAPI']>['invoke']>();
 
 function makeUser(id: string) {
   return { id, email: `${id}@test.dev` };
@@ -39,17 +40,11 @@ describe('authStore auth 事件 → 会话重载的主体判定', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     listeners.clear();
+    invokeAuthDomain.mockReset().mockResolvedValue({ success: true, data: null });
     (globalThis as Record<string, unknown>).window = {
-      domainAPI: {
-        invoke: vi.fn(async (_domain: string, action: string) => {
-          if (action === 'getStatus') {
-            return { success: true, data: null };
-          }
-          return { success: true, data: null };
-        }),
-      },
+      domainAPI: { invoke: invokeAuthDomain },
     };
-    useAuthStore.setState({ user: null, isAuthenticated: false });
+    useAuthStore.setState({ user: null, isAuthenticated: false, signInSkipped: false });
     await initializeAuthStore();
   });
 
@@ -65,6 +60,31 @@ describe('authStore auth 事件 → 会话重载的主体判定', () => {
     await flushMicrotasks();
     expect(mockReload).toHaveBeenLastCalledWith({ principalChanged: false });
   });
+
+  it('clears the skip after an asynchronous signed-in event', () => {
+    useAuthStore.getState().setSignInSkipped(true);
+    listeners.get(IPC_CHANNELS.AUTH_EVENT)!({ type: 'signed_in', user: makeUser('u1') });
+
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, signInSkipped: false });
+  });
+
+  it.each([
+    ['email sign-in', () => useAuthStore.getState().signInWithEmail('u1@test.dev', 'test-password')],
+    ['email sign-up', () => useAuthStore.getState().signUpWithEmail('u1@test.dev', 'test-password')],
+    ['token sign-in', () => useAuthStore.getState().signInWithToken('test-token')],
+  ] as const)(
+    'clears the skip after successful %s',
+    async (_method, signIn) => {
+      invokeAuthDomain.mockResolvedValue({
+        success: true,
+        data: { success: true, user: makeUser('u1') },
+      });
+      useAuthStore.getState().setSignInSkipped(true);
+
+      expect(await signIn()).toBe(true);
+      expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, signInSkipped: false });
+    },
+  );
 
   it('换账号（userA→userB）按主体变化处理', async () => {
     const authHandler = listeners.get(IPC_CHANNELS.AUTH_EVENT)!;
@@ -88,5 +108,80 @@ describe('authStore auth 事件 → 会话重载的主体判定', () => {
     authHandler({ type: 'signed_out' });
     await flushMicrotasks();
     expect(mockReload).toHaveBeenLastCalledWith({ principalChanged: false });
+  });
+});
+
+describe('authStore 冷启动首次 getStatus 主体判定', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    listeners.clear();
+    useAuthStore.setState({
+      user: null,
+      isAuthenticated: false,
+      hasResolvedStatus: false,
+    });
+  });
+
+  it('(a) 冷启动首次 getStatus 返回 u1 时以 principalChanged:false 静默刷新', async () => {
+    (globalThis as Record<string, unknown>).window = {
+      domainAPI: {
+        invoke: vi.fn(async (_domain: string, action: string) => {
+          if (action === 'getStatus') {
+            return { success: true, data: { user: makeUser('u1') } };
+          }
+          return { success: true, data: null };
+        }),
+      },
+    };
+
+    await initializeAuthStore();
+    await flushMicrotasks();
+    expect(mockReload).toHaveBeenLastCalledWith({ principalChanged: false });
+  });
+
+  it('(b) 冷启动首次 getStatus 返回 u1 后，再收到 signed_in u2 按主体变化处理', async () => {
+    (globalThis as Record<string, unknown>).window = {
+      domainAPI: {
+        invoke: vi.fn(async (_domain: string, action: string) => {
+          if (action === 'getStatus') {
+            return { success: true, data: { user: makeUser('u1') } };
+          }
+          return { success: true, data: null };
+        }),
+      },
+    };
+
+    await initializeAuthStore();
+    await flushMicrotasks();
+    expect(mockReload).toHaveBeenLastCalledWith({ principalChanged: false });
+
+    const authHandler = listeners.get(IPC_CHANNELS.AUTH_EVENT);
+    expect(authHandler).toBeDefined();
+    authHandler!({ type: 'signed_in', user: makeUser('u2') });
+    await flushMicrotasks();
+    expect(mockReload).toHaveBeenLastCalledWith({ principalChanged: true });
+  });
+
+  it('(c) 冷启动首次 getStatus 返回无用户，随后 signed_in u1 按主体变化处理', async () => {
+    (globalThis as Record<string, unknown>).window = {
+      domainAPI: {
+        invoke: vi.fn(async (_domain: string, action: string) => {
+          if (action === 'getStatus') {
+            return { success: true, data: { user: null } };
+          }
+          return { success: true, data: null };
+        }),
+      },
+    };
+
+    await initializeAuthStore();
+    await flushMicrotasks();
+    expect(mockReload).not.toHaveBeenCalled();
+
+    const authHandler = listeners.get(IPC_CHANNELS.AUTH_EVENT);
+    expect(authHandler).toBeDefined();
+    authHandler!({ type: 'signed_in', user: makeUser('u1') });
+    await flushMicrotasks();
+    expect(mockReload).toHaveBeenLastCalledWith({ principalChanged: true });
   });
 });

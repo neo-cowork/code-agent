@@ -22,7 +22,7 @@ import {
   type CuaJevStepDeps,
   type CuaJevStepDispatch,
 } from '../../../../../src/host/agent/runtime/desktop/jevCuaStep';
-import type { JevAnswers, JevSystemOneCall } from '../../../../../src/shared/constants/jevQuestions';
+import type { JevAnswers, JevSystemOneCall, JevTypeValueMiss } from '../../../../../src/shared/constants/jevQuestions';
 import type { TurnCostEstimateInput } from '../../../../../src/shared/contract/turnCost';
 
 // ④ 全 mock：判官/快模型/账本/驱动都是本文件内的假件，不构造任何真实网络客户端。
@@ -169,16 +169,22 @@ interface Harness {
   driver: LoopFakeDriver;
   handler: CuaStatefulComputerUseHandler;
   events: AgentEvent[];
+  infoLogs: Array<{ message: string; meta: unknown }>;
   permissionHints: Array<{ tool: string; args: Record<string, unknown>; hint: CanUseToolRequestHint | undefined }>;
   permissionsAllowed: boolean;
   systemOne: ScriptedSystemOne;
   quickTypePrompts: string[];
-  quickTypeResult: string | null;
+  quickTypeResult: string | JevTypeValueMiss;
   costRows: TurnCostEstimateInput[];
   nowMs: () => number;
 }
 
-function toolContext(source: { sessionId: string; runId: string; events: AgentEvent[] }): ToolContext {
+function toolContext(source: {
+  sessionId: string;
+  runId: string;
+  events: AgentEvent[];
+  infoLogs?: Array<{ message: string; meta: unknown }>;
+}): ToolContext {
   eventSeq += 1;
   return {
     runId: source.runId,
@@ -191,7 +197,9 @@ function toolContext(source: { sessionId: string; runId: string; events: AgentEv
     currentToolCallId: `tool-${eventSeq}`,
     logger: {
       debug() {},
-      info() {},
+      info(message, meta) {
+        source.infoLogs?.push({ message, meta });
+      },
       warn() {},
       error() {},
     },
@@ -221,6 +229,7 @@ function createHarness(input: {
     runId: `run-${input.sessionId}`,
     driver,
     events: [],
+    infoLogs: [],
     permissionHints: [],
     permissionsAllowed: true,
     systemOne,
@@ -289,7 +298,7 @@ function clickAnswers(ref: string, riskNoul = 0.1): FakeAnswers {
 }
 
 describe('cua execute_goal happy path', () => {
-  it('clicks via elementRef, reuses the act successor as the next state, then stops on its own evidence', async () => {
+  it('clicks via elementRef, reuses the act successor as the next state, then hands back without outcome evidence', async () => {
     const harness = createHarness({
       sessionId: 'conv-happy',
       script: [clickAnswers('e1'), STOP_DONE],
@@ -308,7 +317,7 @@ describe('cua execute_goal happy path', () => {
     const payload = JSON.parse(result.output) as {
       result: { status: string; steps: number; jev_calls: number; done_signals: number };
     };
-    expect(payload.result.status).toBe('done_verified');
+    expect(payload.result.status).toBe('fallback');
     expect(payload.result.steps).toBe(1);
     expect(payload.result.jev_calls).toBe(2);
     expect(payload.result.done_signals).toBe(1);
@@ -545,9 +554,13 @@ describe('cua execute_goal hand-backs', () => {
     expect(harness.driver.actionCalls).toHaveLength(0);
   });
 
-  it('low confidence falls back before any act or approval', async () => {
-    const lowConfHarness = createHarness({
-      sessionId: 'conv-lowconf',
+  it('low mutation confidence falls back with low_mutation_confidence before any act or approval', async () => {
+    const lowMutationHarness = createHarness({
+      sessionId: 'conv-lowconf-mutation',
+      observations: [[{
+        ...buttonElement(0, 'SecretBtnLabel', 'AXTextArea'),
+        value: 'SecretBodyValue',
+      }]],
       script: [{
         mutation: { choice: 'click', confidence: 0.5 },
         target: { choice: 'e1', confidence: 0.9 },
@@ -555,19 +568,79 @@ describe('cua execute_goal hand-backs', () => {
         risk: { noul: 0.1 },
       }],
     });
-    const lowConfResult = await lowConfHarness.handler.execute(
-      { operation: 'execute_goal', task: 'low confidence Notes task' },
-      toolContext(lowConfHarness),
-      canUseToolFor(lowConfHarness),
+    const lowMutationResult = await lowMutationHarness.handler.execute(
+      { operation: 'execute_goal', task: 'low mutation confidence Notes task' },
+      toolContext(lowMutationHarness),
+      canUseToolFor(lowMutationHarness),
     );
-    const lowConfPayload = JSON.parse(lowConfResult.ok ? lowConfResult.output : lowConfResult.error) as {
+    const lowMutationPayload = JSON.parse(
+      lowMutationResult.ok ? lowMutationResult.output : lowMutationResult.error,
+    ) as {
       result: { reason: string; observe?: unknown };
     };
-    expect(lowConfPayload.result.reason).toBe('low_confidence');
+    expect(lowMutationPayload.result.reason).toBe('low_mutation_confidence');
+    expect((lowMutationResult.meta?.cuaJevStepV1 as { reason?: string })?.reason).toBe('low_mutation_confidence');
     // ③ 交回后主模型能自己 observe+act：交回载荷带 observe 证据
-    expect(lowConfPayload.result.observe).toBeTruthy();
-    expect(lowConfHarness.driver.actionCalls).toHaveLength(0);
-    expect(lowConfHarness.permissionHints).toHaveLength(0);
+    expect(lowMutationPayload.result.observe).toBeTruthy();
+    expect(lowMutationHarness.driver.actionCalls).toHaveLength(0);
+    expect(lowMutationHarness.permissionHints).toHaveLength(0);
+    const handbackLogs = lowMutationHarness.infoLogs.filter(
+      (entry) => entry.message === 'cua jev step fallback handback',
+    );
+    expect(handbackLogs).toHaveLength(1);
+    expect(handbackLogs[0]?.meta).toMatchObject({
+      reason: 'low_mutation_confidence',
+      mutationChoice: 'click',
+      mutationConfidence: 0.5,
+      targetRef: 'e1',
+      targetConfidence: 0.9,
+    });
+    expect(JSON.stringify(handbackLogs[0])).not.toContain('SecretBtnLabel');
+    expect(JSON.stringify(handbackLogs[0])).not.toContain('SecretBodyValue');
+  });
+
+  it('low target confidence on element operation falls back with low_target_confidence before any act or approval', async () => {
+    const lowTargetHarness = createHarness({
+      sessionId: 'conv-lowconf-target',
+      observations: [[{
+        ...buttonElement(0, 'SecretTargetLabel', 'AXButton'),
+        value: 'SecretTargetValue',
+      }]],
+      script: [{
+        mutation: { choice: 'click', confidence: 0.92 },
+        target: { choice: 'e1', confidence: 0.45 },
+        done: { noul: 0.1 },
+        risk: { noul: 0.1 },
+      }],
+    });
+    const lowTargetResult = await lowTargetHarness.handler.execute(
+      { operation: 'execute_goal', task: 'low target confidence Notes task' },
+      toolContext(lowTargetHarness),
+      canUseToolFor(lowTargetHarness),
+    );
+    const lowTargetPayload = JSON.parse(
+      lowTargetResult.ok ? lowTargetResult.output : lowTargetResult.error,
+    ) as {
+      result: { reason: string; observe?: unknown };
+    };
+    expect(lowTargetPayload.result.reason).toBe('low_target_confidence');
+    expect((lowTargetResult.meta?.cuaJevStepV1 as { reason?: string })?.reason).toBe('low_target_confidence');
+    expect(lowTargetPayload.result.observe).toBeTruthy();
+    expect(lowTargetHarness.driver.actionCalls).toHaveLength(0);
+    expect(lowTargetHarness.permissionHints).toHaveLength(0);
+    const handbackLogs = lowTargetHarness.infoLogs.filter(
+      (entry) => entry.message === 'cua jev step fallback handback',
+    );
+    expect(handbackLogs).toHaveLength(1);
+    expect(handbackLogs[0]?.meta).toMatchObject({
+      reason: 'low_target_confidence',
+      mutationChoice: 'click',
+      mutationConfidence: 0.92,
+      targetRef: 'e1',
+      targetConfidence: 0.45,
+    });
+    expect(JSON.stringify(handbackLogs[0])).not.toContain('SecretTargetLabel');
+    expect(JSON.stringify(handbackLogs[0])).not.toContain('SecretTargetValue');
   });
 
   it('stop without a done signal is not a termination; done alone never terminates either', async () => {
@@ -652,7 +725,7 @@ describe('cua execute_goal safety', () => {
     const riskPayload = JSON.parse(result.ok ? result.output : result.error) as {
       result: { status: string };
     };
-    expect(riskPayload.result.status).toBe('done_verified');
+    expect(riskPayload.result.status).toBe('fallback');
     const clickCalls = harness.driver.calls.filter((call) => call.toolName === 'click');
     expect(clickCalls).toHaveLength(2);
     expect(clickCalls.map((call) => call.args.element_token)).toEqual(['token-1', 'token-2']);
@@ -765,7 +838,7 @@ describe('cua execute_goal safety', () => {
         buttonElement(2, 'Done'),
       ]],
     });
-    harness.quickTypeResult = null;
+    harness.quickTypeResult = { miss: 'type_value_empty' };
     const ctx = toolContext(harness);
 
     const result = await harness.handler.execute(
@@ -776,7 +849,7 @@ describe('cua execute_goal safety', () => {
     const payload = JSON.parse(result.ok ? result.output : result.error) as {
       result: { reason: string };
     };
-    expect(payload.result.reason).toBe('type_value_unavailable');
+    expect(payload.result.reason).toBe('type_value_empty');
     expect(harness.driver.actionCalls).toHaveLength(0);
   });
 });

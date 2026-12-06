@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
+import { AgentLoop } from '../../../src/host/agent/agentLoop';
+import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { parseChannelCommand } from '../../../src/host/channels/channelCommand';
 import { clearStoppedChannelRuns } from '../../../src/host/channels/channelCommandRuntime';
 import { ChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
+import { webSearchModule } from '../../../src/host/tools/modules/network/webSearch';
+import { getAvailableSources } from '../../../src/host/tools/web/search';
 
 const sessionManager = vi.hoisted(() => {
   const sessions = new Map<string, { id: string; messages: Array<{ role: string; content: string }> }>();
@@ -38,6 +42,7 @@ const orchestrator = vi.hoisted(() => {
   const api = {
     state,
     isProcessing: vi.fn(() => state.processing),
+    canStop: vi.fn(() => state.processing),
     cancel: vi.fn(async () => {
       state.processing = false;
       state.release();
@@ -95,6 +100,11 @@ const healthBySession = vi.hoisted(() => new Map<string, {
 
 vi.mock('../../../src/host/services', () => ({
   getSessionManager: () => sessionManager,
+}));
+
+vi.mock('../../../src/host/tools/web/search/searchStrategies', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/tools/web/search/searchStrategies')>(),
+  getAvailableSources: vi.fn(),
 }));
 
 vi.mock('../../../src/host/channels/channelManager', () => ({
@@ -232,6 +242,7 @@ describe('channel slash commands', () => {
     orchestrator.state.release = () => {};
     orchestrator.state.transcript = [];
     orchestrator.isProcessing.mockClear();
+    orchestrator.canStop.mockReset();
     orchestrator.cancel.mockReset();
     orchestrator.cancel.mockImplementation(async () => {
       orchestrator.state.processing = false;
@@ -311,20 +322,159 @@ describe('channel slash commands', () => {
     }
   });
 
-  it('replies that stop is still winding down when cancel exceeds 3s', async () => {
-    await startHeldRun('feishu-1', 'chat-wind');
-    orchestrator.cancel.mockImplementation(() => new Promise(() => {}));
-    const pending = deliver('feishu-1', message({
-      id: 'stop-wind',
-      content: '/stop',
-      context: { chatId: 'chat-wind', chatType: 'p2p' },
+  it('sends winding down at 3s and exactly one stopped receipt after cancel resolves', async () => {
+    await startHeldRun('telegram-1', 'chat-wind');
+    let finishCancel = () => {};
+    orchestrator.cancel.mockImplementation(() => new Promise<void>((resolve) => {
+      finishCancel = resolve;
     }));
+    const stop = message({
+      id: 'stop-wind',
+      content: '停',
+      context: { chatId: 'chat-wind', chatType: 'p2p' },
+    });
+    const pending = deliver('telegram-1', stop);
     await vi.advanceTimersByTimeAsync(2_999);
     expect(texts().some((text) => text.includes('仍在收尾'))).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     await pending;
+    expect(texts().slice(1)).toEqual(['已请求停止，仍在收尾']);
+    await vi.advanceTimersByTimeAsync(1_000);
+    finishCancel();
+    await vi.advanceTimersByTimeAsync(0);
+    await deliver('telegram-1', stop);
     expect(orchestrator.cancel).toHaveBeenCalledWith('user');
-    expect(texts().at(-1)).toContain('已请求停止，仍在收尾');
+    expect(texts().slice(1)).toEqual(['已请求停止，仍在收尾', '已停止']);
+  });
+
+  it('sends no follow-up if cancel rejects after winding down', async () => {
+    await startHeldRun('telegram-1', 'chat-1');
+    orchestrator.cancel.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 4_000));
+      throw new Error('test cancellation failure');
+    });
+    const pending = deliver('telegram-1', message({ id: 'stop-rejected', content: '停' }));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await pending;
+    expect(texts().slice(1)).toEqual(['已请求停止，仍在收尾']);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(texts().slice(1)).toEqual(['已请求停止，仍在收尾']);
+  });
+
+  it('stops a running WebSearch through the bridge within 3s and sends only the stopped receipt', async () => {
+    const controller = new AbortController();
+    const sourceSearch = vi.fn(() => new Promise<{ source: string; success: false }>((resolve) => {
+      controller.signal.addEventListener('abort', () => {
+        setTimeout(() => resolve({ source: 'exa', success: false }), 4_000);
+      }, { once: true });
+    }));
+    vi.mocked(getAvailableSources).mockReturnValue([
+      { name: 'exa', priority: 1, isAvailable: () => true, search: sourceSearch },
+    ]);
+    const handler = await webSearchModule.createHandler();
+    let turn: Promise<void> | undefined;
+    orchestrator.sendMessage.mockImplementationOnce(() => {
+      orchestrator.state.processing = true;
+      turn = handler.execute({ query: 'weekly AI news' }, {
+        sessionId: 'session-1',
+        workingDir: process.cwd(),
+        abortSignal: controller.signal,
+        logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        emit: vi.fn(),
+      }, async () => ({ allow: true })).then(() => {
+        orchestrator.state.transcript.push({ role: 'assistant', content: 'half answer\n\n[cancelled]' });
+        orchestrator.state.processing = false;
+      });
+      return turn;
+    });
+    orchestrator.cancel.mockImplementation(async () => {
+      controller.abort();
+      await turn;
+    });
+    await startHeldRun('telegram-1', 'chat-1');
+    expect(sourceSearch).toHaveBeenCalledTimes(1);
+    const started = Date.now();
+    let receivedAt: number | undefined;
+    const pending = deliver('telegram-1', message({ id: 'stop-search', content: '停' }))
+      .then(() => { receivedAt = Date.now() - started; });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await pending;
+    console.info('Mid-search receipt:', JSON.stringify({ elapsedMs: receivedAt, texts: texts().slice(1) }));
+    expect(receivedAt).toBeLessThan(3_000);
+    // Flush past provider settlement to check for late sends.
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(harness.getPipelineStats().activeSession).toBe(0);
+    console.info('Mid-search outbound:', JSON.stringify(texts()));
+    expect(texts()).toEqual(['收到，开始处理：do the work', '已停止']);
+
+    orchestrator.state.hold = false;
+    await deliver('telegram-1', message({ id: 'next-task', content: 'follow-up task' }));
+    await flushIngress();
+    expect(texts().at(-1)).toBe('ok');
+  });
+
+  it('sends no follow-up for a marker-only assistant row after a stop before any tool', async () => {
+    await startHeldRun('telegram-1', 'chat-1');
+    orchestrator.cancel.mockImplementation(async () => {
+      setTimeout(() => {
+        orchestrator.state.transcript.push({ role: 'assistant', content: '[cancelled]' });
+        orchestrator.state.release();
+      }, 1);
+    });
+    await deliver('telegram-1', message({ id: 'stop-before-tool', content: '停' }));
+    expect(texts().at(-1)).toBe('已停止');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.getPipelineStats().activeSession).toBe(0);
+    console.info('Before-tool outbound:', JSON.stringify(texts()));
+    expect(texts()).toEqual(['收到，开始处理：do the work', '已停止']);
+  });
+
+  it.each(['停', '/stop'])('preserves the completed reply when %j arrives during finalization', async (content) => {
+    await startHeldRun('telegram-1', 'chat-1');
+    orchestrator.state.transcript.push({ role: 'assistant', content: 'Completed answer' });
+    // The loop has settled, but sendMessage and the pipeline are still finalizing.
+    const control = new ControlState();
+    control.markSettled();
+    orchestrator.canStop.mockImplementationOnce(() => AgentLoop.prototype.canStop.call({ ctx: { control } }));
+    orchestrator.cancel.mockResolvedValueOnce(undefined);
+    await deliver('telegram-1', message({ id: 'stop-during-finalization', content }));
+    orchestrator.state.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(harness.getPipelineStats().activeSession).toBe(0);
+    console.info('Finalizing outbound:', JSON.stringify(texts()));
+    expect(texts()).toEqual(['收到，开始处理：do the work', '没有运行中的任务', 'Completed answer']);
+    expect(orchestrator.cancel).not.toHaveBeenCalled();
+    expect(orchestrator.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses a partial reply when the channel stop arrives after cancellation by another surface', async () => {
+    await startHeldRun('telegram-1', 'chat-1');
+    orchestrator.state.transcript.push({ role: 'assistant', content: 'half answer\n\n[cancelled]' });
+    const control = new ControlState();
+    control.markCancelled('user');
+    control.markSettled();
+    orchestrator.canStop.mockImplementationOnce(() => AgentLoop.prototype.canStop.call({ ctx: { control } }));
+    orchestrator.cancel.mockResolvedValueOnce(undefined);
+    await deliver('telegram-1', message({ id: 'stop-after-external-cancel', content: '停' }));
+    orchestrator.state.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(harness.getPipelineStats().activeSession).toBe(0);
+    console.info('Already-cancelled outbound:', JSON.stringify(texts()));
+    expect(texts()).toEqual(['收到，开始处理：do the work', '已停止']);
+  });
+
+  it.each([
+    ['Final answer\n\n[未完成 — 切换会话中断]', ['Final answer']],
+    ['[cancelled]  ', []],
+  ])('strips markers from an unstopped reply %j and skips it if empty', async (content, replies) => {
+    orchestrator.sendMessage.mockImplementationOnce(async () => {
+      orchestrator.state.transcript.push({ role: 'assistant', content });
+    });
+    await deliver('telegram-1', message({ id: 'normal-reply', content: 'work' }));
+    await flushIngress();
+    expect(texts().slice(1)).toEqual(replies);
   });
 
   it('replies that nothing is running', async () => {

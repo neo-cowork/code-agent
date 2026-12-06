@@ -54,9 +54,6 @@ vi.mock('../../../src/renderer/components/TaskPanel', () => ({
     overviewContent ?? <div data-testid="task-progress-marker">task progress</div>
   ),
 }));
-vi.mock('../../../src/renderer/components/WorkspacePreviewPanel', () => ({
-  WorkspacePreviewPanel: () => <div data-testid="artifact-marker">artifacts</div>,
-}));
 
 afterEach(() => cleanup());
 
@@ -76,7 +73,6 @@ describe('WorkbenchOverview', () => {
     expect(screen.queryByTestId('task-progress-marker')).toBeNull();
     // 空态是叙事（运行中的任务会实时显示在这里），不再是产物区自己的空壳
     expect(screen.getByTestId('workbench-overview-empty')).toBeTruthy();
-    expect(screen.queryByTestId('artifact-marker')).toBeNull();
     // 没有会话快照时不挂「最近产物」预览
     expect(screen.queryByTestId('workbench-overview-recent')).toBeNull();
   });
@@ -94,10 +90,10 @@ describe('WorkbenchOverview', () => {
     expect(recent.className).toContain('text-center');
   });
 
-  it('does not treat a plain-chat snapshot as a deliverable scene', () => {
+  it.each(['纯对话', 'Chat only'])('does not treat %s as a deliverable scene', (summary) => {
     sessionState.currentSessionId = 'session-1';
     sessionState.sessions = [
-      { id: 'session-1', workbenchSnapshot: { summary: '纯对话' } },
+      { id: 'session-1', workbenchSnapshot: { summary } },
     ];
     render(<WorkbenchOverview />);
 
@@ -113,7 +109,6 @@ describe('WorkbenchOverview', () => {
     expect(screen.queryByTestId('workbench-overview-empty')).toBeNull();
     expect(screen.getByTestId('workbench-overview-workspace')).toBeTruthy();
     expect(screen.getByTestId('task-progress-marker')).toBeTruthy();
-    expect(screen.queryByTestId('artifact-marker')).toBeNull();
   });
 
   it('renders one complete task workspace when any task activity exists', () => {
@@ -122,7 +117,6 @@ describe('WorkbenchOverview', () => {
 
     expect(screen.getByTestId('workbench-overview-workspace')).toBeTruthy();
     expect(screen.getByTestId('task-progress-marker')).toBeTruthy();
-    expect(screen.queryByTestId('artifact-marker')).toBeNull();
     expect(screen.queryByTestId('workbench-overview-empty')).toBeNull();
   });
 
@@ -132,7 +126,6 @@ describe('WorkbenchOverview', () => {
 
     expect(screen.getByTestId('workbench-overview-workspace')).toBeTruthy();
     expect(screen.queryByTestId('workbench-overview-preview')).toBeNull();
-    expect(screen.queryByTestId('artifact-marker')).toBeNull();
   });
 
   it('recognizes agent trees, tasks, stored progress, and live runs as activity', () => {

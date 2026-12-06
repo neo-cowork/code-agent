@@ -117,6 +117,50 @@ describe('ScheduleConfirmCard event auto-preselect', () => {
     await waitFor(async () => expect((await chatSelect()).value).toBe('oc_rel'));
   });
 
+  it('preselects the account and full group name for a unique short name across two accounts', async () => {
+    const fullName = 'Neo 测试群（mini 真机验收）';
+    mockCatalog([workA, workB], {
+      'acc-a': [{ id: 'oc_x', name: '闲聊群' }],
+      'acc-b': [{ id: 'oc_neo', name: fullName }],
+    });
+    render(<Harness initial={makeDraft(20, 'Neo 测试群')} />);
+
+    await waitFor(() => expect(accountSelect().value).toBe('acc-b'));
+    await waitFor(async () => expect((await chatSelect()).value).toBe('oc_neo'));
+    expect((await chatSelect()).selectedOptions[0].textContent).toBe(fullName);
+    expect(confirmButton().disabled).toBe(false);
+  });
+
+  it('prefers normalized equality over a partial match across accounts', async () => {
+    mockCatalog([workA, workB], {
+      'acc-a': [{ id: 'oc_partial', name: 'Neo 测试群（发布）' }],
+      'acc-b': [{ id: 'oc_equal', name: 'Ｎｅｏ 测试群' }],
+    });
+    render(<Harness initial={makeDraft(21, 'neo测试群')} />);
+
+    await waitFor(() => expect(accountSelect().value).toBe('acc-b'));
+    await waitFor(async () => expect((await chatSelect()).value).toBe('oc_equal'));
+    expect(confirmButton().disabled).toBe(false);
+  });
+
+  it.each(['acc-a', 'acc-b'])('keeps two partial group matches unresolved when the second match is in %s', async (accountId) => {
+    const catalog: Catalog = { 'acc-a': [{ id: 'oc_a', name: 'Neo 测试群 A' }], 'acc-b': [] };
+    catalog[accountId].push({ id: 'oc_b', name: 'Neo 测试群 B' });
+    mockCatalog([workA, workB], catalog);
+    render(<Harness initial={makeDraft(22, 'Neo 测试群')} />);
+
+    expect(await screen.findByTestId('cron-event-chat-ambiguous')).toBeTruthy();
+    expect(accountSelect().value).toBe('');
+    expect(lastSchedule.current).not.toHaveProperty('chatId');
+    expect(confirmButton().disabled).toBe(true);
+
+    fireEvent.change(accountSelect(), { target: { value: 'acc-a' } });
+    expect((await chatSelect()).value).toBe('');
+    expect(confirmButton().disabled).toBe(true);
+    fireEvent.change(await chatSelect(), { target: { value: 'oc_a' } });
+    expect(confirmButton().disabled).toBe(false);
+  });
+
   it('② several accounts: same name in two accounts → nothing guessed', async () => {
     mockCatalog([workA, workB], {
       'acc-a': [{ id: 'oc_1', name: '发布群' }],

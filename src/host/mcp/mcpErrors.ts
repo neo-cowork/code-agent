@@ -1,12 +1,17 @@
 import {
   InsufficientScopeError,
   METHOD_NOT_FOUND,
+  OAuthError,
+  OAuthErrorCode,
   ProtocolError,
+  RegistrationRejectedError,
   SdkErrorCode,
   SdkHttpError,
   UnauthorizedError,
 } from '@modelcontextprotocol/client';
 import { MCP_RATE_LIMIT_DEFERRED_CODE } from './mcpRateLimit';
+import { MCP_OAUTH_REGISTRATION_REJECTED_ERROR } from '../../shared/ipc/schemas/mcp';
+import { sanitizeLogValue } from '../security/secretRedaction';
 
 export const MCP_TOOL_DELIVERY_UNKNOWN_CODE = 'MCP_TOOL_DELIVERY_UNKNOWN' as const;
 const MCP_TASK_UNAVAILABLE_CODE = 'MCP_TASK_UNAVAILABLE' as const;
@@ -17,6 +22,7 @@ const SERVICE_UNAVAILABLE_ERROR_PREFIX = 'mcp-service-unavailable';
 
 export function isOAuthAuthorizationRequiredError(error: unknown): boolean {
   if (UnauthorizedError.isInstance(error)) return true;
+  if (OAuthError.isInstance(error) && error.code !== OAuthErrorCode.ServerError) return true;
   if (SdkHttpError.isInstance(error)) {
     return error.code === SdkErrorCode.ClientHttpAuthentication || error.status === 401;
   }
@@ -25,9 +31,39 @@ export function isOAuthAuthorizationRequiredError(error: unknown): boolean {
   return candidate.code === SdkErrorCode.ClientHttpAuthentication || candidate.status === 401;
 }
 
+/**
+ * 授权方拒绝 Neo 的动态客户端登记（如 Figma 对 /register 回 403）：重试、重连、重新登录都改变不了结果。
+ * 沿 cause 链找 SDK 的 RegistrationRejectedError（transport 可能包一层）。
+ */
+export function mcpOAuthRegistrationRejectionOf(error: unknown): RegistrationRejectedError | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current; depth += 1) {
+    if (RegistrationRejectedError.isInstance(current)) return current;
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return undefined;
+}
+
+const REGISTRATION_REJECTION_LOG_BODY_MAX = 500;
+
+/** 日志字段：状态码 + 截断后的响应体；JSON 体按键脱敏（client_secret 之类不落日志）。 */
+export function describeMcpOAuthRegistrationRejection(error: RegistrationRejectedError): { status: number; body: unknown } {
+  let body: unknown = error.body.slice(0, REGISTRATION_REJECTION_LOG_BODY_MAX);
+  try {
+    body = JSON.parse(error.body) as unknown;
+  } catch {
+    // 非 JSON（如纯文本 Forbidden）：保留截断后的原文。
+  }
+  return { status: error.status, body: sanitizeLogValue(body) };
+}
+
 export function formatMcpConnectionError(error: unknown): string {
+  // 稳定错误码，用户文案在 renderer i18n 翻译（connectorCardPresentation.localizeMcpServerError）。
+  if (mcpOAuthRegistrationRejectionOf(error)) return MCP_OAUTH_REGISTRATION_REJECTED_ERROR;
   if (isOAuthAuthorizationRequiredError(error)) {
-    const message = error instanceof Error ? error.message : 'authorization required';
+    const message = OAuthError.isInstance(error)
+      ? `${error.code}${error.message ? `: ${error.message}` : ''}`
+      : (error instanceof Error ? error.message : 'authorization required');
     return `${OAUTH_AUTHORIZATION_REQUIRED_ERROR_PREFIX}: ${message}`;
   }
   // 设置页 state.error 面向用户：中文短句。给模型的英文出路在 formatMcpConnectorErrorExit。
@@ -115,6 +151,8 @@ function wwwAuthenticateChallengeOf(error: unknown): string | undefined {
 
 /** 权限范围不足：重连无用，出路是去连接器设置补授权或换账号。 */
 export function isMcpInsufficientScopeError(error: unknown): boolean {
+  // 登记被拒也带 403，但那不是账号缺权限，补授权没用。
+  if (mcpOAuthRegistrationRejectionOf(error)) return false;
   // SDK 已把 WWW-Authenticate: insufficient_scope 挑战解析成 InsufficientScopeError（带 requiredScope）。
   if (InsufficientScopeError.isInstance(error)) return true;
   if (SdkHttpError.isInstance(error)) {
@@ -202,6 +240,13 @@ export function formatMcpConnectorErrorExit(
       `mcp-rate-limit-deferred: ${message}`,
       `${deferred.serverName} is rate-limiting this account and asked to wait ${waitSeconds}s — retrying now will keep failing.`,
       `Tell the user to resend this request in about ${waitSeconds} seconds, or switch to another connector for now. Do not retry automatically.`,
+    ].join(' ');
+  }
+  if (mcpOAuthRegistrationRejectionOf(error)) {
+    return [
+      `${MCP_OAUTH_REGISTRATION_REJECTED_ERROR}: ${message}`,
+      'This service does not allow Agent Neo to register itself automatically, so sign-in cannot start; retrying or reconnecting will not change that.',
+      "Tell the user this connector cannot be connected from Neo for now and offer another path (for example, the provider's own website). Do not retry automatically.",
     ].join(' ');
   }
   if (isMcpCredentialsMissingError(error)) {

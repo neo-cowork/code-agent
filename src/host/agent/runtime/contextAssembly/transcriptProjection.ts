@@ -13,6 +13,7 @@ import {
   resolveArtifactRepairPath,
 } from './artifactRepairProjection';
 import { modelVisibleToolOutput } from '../../../tools/toolResultMessageContent';
+import { modelVisibleTaskResultContent } from '../../../services/commandCenter/taskResultHandback';
 
 export function buildContextTranscriptEntries(ctx: ContextAssemblyCtx, messages: Message[]): ContextTranscriptEntry[] {
   const artifactRepairMode = isArtifactRepairMode(ctx);
@@ -99,7 +100,7 @@ export function buildContextTranscriptEntries(ctx: ContextAssemblyCtx, messages:
       ...baseEntry,
       id: message.id,
       role: message.role,
-      content: message.content,
+      content: modelVisibleTaskResultContent(message),
       ...(message.attachments?.length ? { attachments: message.attachments } : {}),
       ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
       ...(message.thinking ? { thinking: message.thinking } : {}),

@@ -208,6 +208,8 @@ async function finishPdfResult(
     meta: {
       artifact: await createFileArtifact(filePath, schema.name, ctx, {
         kind: 'document',
+        // The PDF it read is source material, not something this turn produced (same as read_xlsx).
+        role: 'material',
         mimeType: 'application/pdf',
         preview: content.slice(0, 500),
         metadata: {

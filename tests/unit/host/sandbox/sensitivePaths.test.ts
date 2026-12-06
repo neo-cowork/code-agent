@@ -119,6 +119,13 @@ describe('sensitive sandbox paths', () => {
     expect(isProtectedWritePath(path.join(project, '.NPMRC'), opts)).toBe(true);
     expect(isProtectedWritePath(path.join(home, devSlotDataDirName(2), 'settings.json'), opts)).toBe(true);
     expect(isProtectedWritePath(path.join(home, devSlotDataDirName(9), 'policy.toml'), opts)).toBe(true);
+    expect(isProtectedWritePath(path.join(home, '.zshrc'), opts)).toBe(true);
+    expect(isProtectedWritePath(path.join(home, '.bashrc'), opts)).toBe(true);
+    expect(isProtectedWritePath(path.join(home, '.profile'), opts)).toBe(true);
+    expect(isProtectedWritePath(path.join(home, '.zprofile'), opts)).toBe(true);
+    expect(isProtectedWritePath(path.join(home, '.bash_profile'), opts)).toBe(true);
+    expect(isProtectedWritePath(path.join(home, '.ZSHRC'), opts)).toBe(true);
+    expect(isProtectedWritePath(path.join(project, '.zshrc'), opts)).toBe(false);
     expect(isProtectedWritePath(path.join(project, 'notes.txt'), opts)).toBe(false);
     expect(isProtectedWritePath(path.join(dataDir, 'notes.txt'), opts)).toBe(false);
     expect(isProtectedWritePath(path.join(dataDir, 'code-agent-policy.toml'), opts)).toBe(false);

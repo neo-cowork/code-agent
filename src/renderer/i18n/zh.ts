@@ -1,3 +1,4 @@
+import { connectorRecoveryZh } from './connectorRecovery';
 import { toolCreateConfirmZh } from './toolCreateConfirm'; import { authModalZh } from './authModal'; import { modelSetupZh } from './modelSetup'; import { agentRoleLabelsZh } from './agentRoleLabels'; import { authZh } from './auth';
 // ============================================================================
 // Chinese (Simplified) Translations - 简体中文
@@ -9,9 +10,9 @@ import { chatTranscriptZh } from './chatTranscript';
 import { attachmentPreviewZh } from './attachmentPreview'; import { chatImageAnnotateZh } from './chatImageAnnotate';
 import { chatInputZh } from './chatInput';
 import { backgroundPanelZh } from './backgroundPanel';
-import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence';
+import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence'; import { cronDeniedReplayZh } from './cronDeniedReplay'; import { cronMailAccessZh } from './cronMailAccess'; import { cronMailSyncZh } from './cronMailSync';
 import { sidebarZh } from './sidebar';
-import { cronCenterZh } from './cronCenter';
+import { cronCenterZh } from './cronCenter'; import { cronPreapprovalZh } from './cronPreapproval';
 import { cronScheduleEstimateZh } from './cronScheduleEstimate';
 import { deliveryExperienceZh } from './deliveryExperience';
 import { previewWorkspaceZh } from './previewWorkspace';
@@ -22,7 +23,7 @@ import { planApprovalZh } from './planApproval';
 import { taskStatusPanelsZh } from './taskStatusPanels';
 import { noticesZh } from './notices';
 import { serverConnectionZh } from './serverConnection';
-import { envAssistZh } from './envAssist'; import { guiTakeoverZh } from './guiTakeover';
+import { envAssistZh } from './envAssist'; import { guiTakeoverZh } from './guiTakeover'; import { mcpAppViewZh } from './mcpAppView';
 import { agentErrorZh } from './agentError';
 import { labZh } from './lab';
 import { labGpt1Zh } from './labGpt1';
@@ -61,6 +62,7 @@ import { roleFirstWakeZh } from './roleFirstWake';
 import { roleWakeProposalsZh } from './roleWakeProposals';
 import { permissionRuleNlZh } from './permissionRuleNl';
 import { sessionTaskPresentationZh } from './sessionTaskPresentation'; import { toolResultSummaryZh } from './toolResultSummary'; import { codeBlockZh } from './codeBlock';
+import { confirmPromptsZh } from './confirmPrompts';
 
 export const zh = {
   ...authModalZh, ...toolCreateConfirmZh, ...modelSetupZh, ...agentRoleLabelsZh, ...canvasActorZh, ...activityPanelZh, ...authZh,
@@ -84,8 +86,7 @@ export const zh = {
   ...connectorRequiredZh,
   ...roleFirstWakeZh,
   ...roleWakeProposalsZh,
-  ...permissionRuleNlZh,
-  ...sessionTaskPresentationZh, ...toolResultSummaryZh, ...codeBlockZh,
+  ...permissionRuleNlZh, ...sessionTaskPresentationZh, ...toolResultSummaryZh, ...codeBlockZh, ...confirmPromptsZh,
   // Common
   common: {
     save: '保存',
@@ -185,7 +186,7 @@ export const zh = {
     slidesAiOutline: 'AI 增强大纲（针对主题生成，质量更高）',
     slidesAiCostHint: '付费，按 BYOK 实际计费',
     slidesIllustrate: 'AI 配图（为内容页生成插画，付费）',
-    slidesIllustrateCount: '约 {n} 张',
+    slidesIllustrateCount: { one: '约 {n} 张', other: '约 {n} 张' },
     slidesIllustrateEst: '预估',
     slidesIllustrateSpent: '配图花费',
     slidesAiFellBack: '未配置文本模型 Key，已降级为模板大纲（免费）。可在设置里配 Key 后重试。',
@@ -604,7 +605,7 @@ export const zh = {
       // 引擎行
       remoteDefaultLabel: '远程默认：',
       localDefaultLabel: '本机默认选择',
-      modelSelectableSummary: '{enabled}/{total} 个模型可选',
+      modelSelectableSummary: { one: '{enabled}/{total} 个模型可选', other: '{enabled}/{total} 个模型可选' },
       loading: '正在读取模型目录…',
       // toast
       defaultUpdated: '{engine} 默认模型已更新',
@@ -718,7 +719,7 @@ export const zh = {
       unknown: '遇到了没能自动处理的障碍',
     },
     taskDependencySummaryWaiting: '{count} 项等待前置',
-    taskDependencySummaryUnlocking: '{count} 项解锁后续',
+    taskDependencySummaryUnlocking: { one: '{count} 项解锁后续', other: '{count} 项解锁后续' },
     taskDependencySummarySeparator: ' · ',
     showMore: '展开 {count} 项',
     phaseThinking: '分析请求中',
@@ -732,7 +733,7 @@ export const zh = {
     phaseExecute: '执行命令',
     phaseSearch: '搜索信息',
     phaseMcp: '调用工具',
-    phaseOps: '{count} 次操作',
+    phaseOps: { one: '{count} 次操作', other: '{count} 次操作' },
     taskProgressTool: '工具：{tool}',
     taskProgressToolPosition: '第 {index}/{total} 个工具',
     toolActivity: '工具活动',
@@ -741,7 +742,7 @@ export const zh = {
     toolActivityExecute: '命令执行活动',
     toolActivitySearch: '搜索活动',
     toolActivityMcp: '外部工具活动',
-    toolActivityOps: '{count} 次工具操作',
+    toolActivityOps: { one: '{count} 次工具操作', other: '{count} 次工具操作' },
     // StatusRail
     runtimeApprovalsBadge: '待审',
     sectionContext: '上下文',
@@ -811,39 +812,6 @@ export const zh = {
   },
 
 
-  // Question Form (design brief 收集表单)
-  questionForm: {
-    title: '补齐 design brief',
-    subtitle: '选定 surface 和方向，我会把它锁进当前会话，下一条产物直接按 brief 出。',
-    modeDirection: '挑一个方向',
-    modeReference: '匹配参考截图',
-    referenceTitle: '匹配参考截图',
-    referenceHint: '锁定后，在下方输入框附上参考截图再发送——我会从图里提取配色 / 字体 / 版式并尽力复刻，不套预设方向。',
-    surface: 'Surface',
-    direction: 'Direction',
-    intent: 'Intent',
-    audience: 'Audience',
-    constraints: 'Constraints',
-    references: 'References',
-    refs: '参考',
-    surfacePlaceholder: '— 选一个 —',
-    intentPlaceholder: '一句话目标，例如：新功能发布页 / Q4 增长报告',
-    audiencePlaceholder: '给谁看，例如：现有付费用户 / 投资人 / 内部团队',
-    constraintsPlaceholder: '一行一条，例如\n品牌色锁死\n不要英文标题',
-    referencesPlaceholder: '一行一条，参考站点 URL',
-    requiredHint: 'Surface 必填，并挑一个方向或选「匹配参考截图」。',
-    lockedHint: '已锁定，等待下一条产物应用 brief。',
-    referenceLockedHint: '参考截图模式已锁定，在输入框附图后发送即可。',
-    submit: '锁定 brief',
-    submitted: '已提交',
-    skip: '直接生成',
-    skipHint: '不想填？跳过澄清，按 AI 最佳判断直接生成',
-    sampleSerif: 'Design system sample',
-    sampleSans: '中文字体样例',
-    continueMessage: '已锁定 design brief，请按它直接生成成品。',
-    skipMessage: '跳过设计澄清，请按你的最佳判断直接生成成品，不要再 emit question-form。',
-  },
-
   // /agent 命令与面板
   agentCommand: {
     roleGroupLabel: '角色',
@@ -892,7 +860,7 @@ export const zh = {
     roleTitle: '创建角色',
     teamPlaceholder: '用一句话说明团队要解决什么问题',
     rolePlaceholder: '用一句话说明角色要负责什么',
-    availableExpertsHint: '本机现有 {count} 位专家可用',
+    availableExpertsHint: { one: '本机现有 {count} 位专家可用', other: '本机现有 {count} 位专家可用' },
     cancel: '取消',
     start: '开始',
   },
@@ -952,7 +920,8 @@ export const zh = {
   ...backgroundPanelZh,
   ...voiceZh,
   ...sidebarZh,
-  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh,
+  ...connectorRecoveryZh,
+  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronPreapprovalZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronDeniedReplayZh, ...cronMailAccessZh, ...cronMailSyncZh,
   ...previewWorkspaceZh,
   ...deliveryExperienceZh,
   ...modalPrimitivesZh,
@@ -961,7 +930,7 @@ export const zh = {
   ...planApprovalZh,
   ...taskStatusPanelsZh,
   ...noticesZh,
-  ...serverConnectionZh, ...agentErrorZh, env: envAssistZh, guiTakeover: guiTakeoverZh,
+  ...serverConnectionZh, ...agentErrorZh, env: envAssistZh, guiTakeover: guiTakeoverZh, mcpAppView: mcpAppViewZh,
   ...labZh,
   ...labGpt1Zh,
   ...labNanogptZh,
