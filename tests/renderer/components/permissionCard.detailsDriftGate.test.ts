@@ -23,10 +23,11 @@ const EXEMPT_CONTRACT_DETAIL_KEYS: Record<string, string> = {
   commandGrantTarget: 'read directly from sourceRequest.details.commandGrantTarget in PermissionCard.tsx',
   grantEligible: 'host-only auto-approval eligibility flag; not rendered on the approval card',
   filePath: 'local details.filePath is populated from request.details.path; contract filePath is not copied',
-  replyDestination: 'no renderer consumer yet (existing omission; suspected silent drop)',
-  replyText: 'no renderer consumer yet (existing omission; suspected silent drop)',
-  oldContent: 'declared in PermissionDialog/types.ts but no renderer consumer yet',
-  newContent: 'declared in PermissionDialog/types.ts but no renderer consumer yet',
+  replyDestination: 'suspected silent drop (reply_to_event card): no renderer consumer; only the host-built reason names it',
+  replyText: 'suspected silent drop (reply_to_event card): no renderer consumer; the reply body never reaches the card',
+  oldContent: 'ACP file-write duplicate of preview.before, which RequestDetails renders as the diff; no direct consumer',
+  newContent: 'ACP file-write duplicate of preview.after, which RequestDetails renders as the diff; no direct consumer',
+  description: 'suspected silent drop (live card): Bash step summary; only the host parked-approval displayAction uses it',
 };
 
 function readContractDetailKeys(): string[] {
