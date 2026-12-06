@@ -302,4 +302,23 @@ describe('memory_amend update on a light-file mirror (FIX ②)', () => {
     expect(lightEntries.length).toBeGreaterThanOrEqual(6);
     for (const entry of lightEntries) expect(mirrorIdsOf(entry.id), entry.id).toHaveLength(1);
   }, 60_000);
+
+  // 镜像重建改用 SQL 认镜像后，一行坏 metadata（例如外部写入时被截断）不能让 json_extract 报错、
+  // 拖垮每一次重建；原窗口扫描用 JS 安全解析，是跳过这种行的。
+  it('still amends a light-file entry when some row carries malformed metadata (rework r2 I2)', async () => {
+    const entry = await createManualMemoryEntry(db(), { kind: 'project', content: 'Stretch film supplier: Godwit Wraps', projectPath: workspace }, { actor: 'user_manual' });
+    const mirror = db().findMemoryByEntryId(entry.entry.id)!;
+    const now = Date.now();
+    db().getDb()!.prepare(
+      `INSERT INTO memories (id, type, category, content, summary, source, confidence, metadata, status, access_count, created_at, updated_at)
+       VALUES (?, 'project_knowledge', 'imported_note', ?, NULL, 'import', 1, ?, 'active', 0, ?, ?)`,
+    ).run('mem_truncated_metadata', 'Imported note whose metadata was cut off', '{"memoryEntry": {"sourceOfTruth": "light_file"', now, now);
+
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as Logger;
+    const handler = await memoryAmendModule.createHandler();
+    const result = await handler.execute({ id: mirror.id, action: 'update', content: 'Stretch film supplier: Godwit Wraps, 23 micron rolls' }, makeCtx(WAKE_SESSION, workspace, logger), allow);
+    expect(result).toMatchObject({ ok: true });
+    expect(db().getMemory(mirror.id)?.content).toBe('Stretch film supplier: Godwit Wraps, 23 micron rolls');
+    expect(db().getMemory('mem_truncated_metadata')?.status).toBe('active');
+  });
 });
