@@ -399,6 +399,7 @@ describe('连接器操作设为「阻止」：模型可见文本指回连接器�
   afterEach(async () => {
     vi.restoreAllMocks();
     resetPolicyEngine();
+    resetPermissionModeManager();
     await fs.rm(workspace, { recursive: true, force: true });
   });
 
@@ -449,6 +450,20 @@ describe('连接器操作设为「阻止」：模型可见文本指回连接器�
       // 发送邮件是红线动作，没有「允许」档，不能叫用户去选它。
       expect(text).not.toMatch(/「允许」|"Allow"/);
       expect(text).not.toMatch(/Permissions & security|权限与安全|mail_send|user-deny|User deny/);
+    }
+  });
+
+  it('定时任务（cron 会话，审批降级档）里被「阻止」：说明改成「每次询问」后下次运行会停下来请你批准', async () => {
+    useUiLanguage('zh');
+    getPolicyEngine().loadUserRules({ deny: ['mail_send'] }, 'user-ui');
+    // sessionManager 给 cron/heartbeat 会话打的同一个标记。
+    getPermissionModeManager().markUnattendedApprovalDegrade('connector-block-mail_send');
+    const result = await deniedResult('mail_send', { to: ['me@example.test'], subject: 'Summary', body: 'hi' });
+    for (const text of modelTexts(result)) {
+      expect(text).toContain('能力中心 > 连接器 > 邮件');
+      expect(text).toContain('「发送邮件」设为了「阻止」');
+      expect(text).toContain('改成「每次询问」后，下次运行到这一步会停下来请你批准');
+      expect(text).not.toMatch(/再让我重试|Permissions & security|权限与安全|mail_send/);
     }
   });
 

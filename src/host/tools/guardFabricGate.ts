@@ -11,6 +11,7 @@ import { getPolicyEngine } from '../permissions/policyEngine';
 import { resolveEffectivePolicyRules } from '../permissions/runPolicySnapshot';
 import { createLogger } from '../services/infra/logger';
 import { getHostUiLocale } from '../config/hostUiLocale';
+import { getPermissionModeManager } from '../permissions/modes';
 import { isRedLineConnectorAction } from '../../shared/permissionRuleSyntax';
 import { createTraceBuilder, createTraceStep } from '../security/decisionTraceBuilder';
 import { isBashToolName } from './toolNames';
@@ -84,7 +85,9 @@ function evaluateUserDeny(input: GuardFabricGateInput): GuardFabricGateResult['d
   const trace = createTraceBuilder(input.executionToolName)
     .addStep('policy_enforcer', matchedRule.id, 'deny', reason)
     .build('deny');
-  const modelText = userPermissionDeniedModelText(input.executionToolName, getHostUiLocale());
+  // Scheduled runs (cron/heartbeat) say what the next run does after the switch; chats ask the user to ask again.
+  const context = getPermissionModeManager().isUnattendedApprovalDegrade(input.sessionId) ? 'unattended' : 'chat';
+  const modelText = userPermissionDeniedModelText(input.executionToolName, getHostUiLocale(), context);
   const commonError = `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`;
   const protectedError = isRedLineConnectorAction(input.executionToolName)
     ? `${commonError} A saved permission setting blocked this action automatically. No approval request was shown. Tell the user their settings blocked the action.`

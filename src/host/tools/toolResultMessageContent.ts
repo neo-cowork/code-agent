@@ -4,28 +4,36 @@ import { formatConnectorPresetBlockSentence } from '../../shared/i18n/connectorP
 export const USER_PERMISSION_REPLY_PRIVACY_GUIDANCE = 'Do not repeat absolute paths, tool names, or rule patterns in the user-facing reply.';
 export const USER_PERMISSION_DENIED_MODEL_TEXT = `Blocked by your permission deny rule. This action is denied by your settings; do not retry it or try to achieve the same effect another way. The user can change the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}`;
 
+type DeniedTextContext = 'chat' | 'unattended';
+
 /**
  * Model text for a result denied by a user permission rule. A native connector action set to Block under
  * Capability Hub > Connectors gets the exact sentence the user sees on the result card (connector, action,
- * location, level to switch to); every other rule keeps the generic text. Other steps of the task may have
- * succeeded, so the sentence covers the blocked step and does not replace the rest of the answer.
+ * location, level to switch to; `unattended` says what the next scheduled run does after the switch); every other
+ * rule keeps the generic text. Other steps of the task may have succeeded, so the sentence covers the blocked step
+ * and does not replace the rest of the answer.
  */
-export function userPermissionDeniedModelText(toolName: unknown, locale: 'zh' | 'en'): string {
-  const sentence = typeof toolName === 'string' ? formatConnectorPresetBlockSentence(toolName, locale) : undefined;
+export function userPermissionDeniedModelText(toolName: unknown, locale: 'zh' | 'en', context: DeniedTextContext = 'chat'): string {
+  const sentence = typeof toolName === 'string' ? formatConnectorPresetBlockSentence(toolName, locale, context) : undefined;
   if (!sentence) return USER_PERMISSION_DENIED_MODEL_TEXT;
   return `This step was blocked by the user's own connector setting. When you tell the user about it, use exactly this everyday sentence: “${sentence}” `
     + 'Translate only that sentence for another user language. Do not retry it or try to achieve the same effect another way. '
     + 'Do not mention internal tool names, rule names or English error codes.';
 }
 
+const STORED_TEXT_VARIANTS: ReadonlyArray<['zh' | 'en', DeniedTextContext]> = [['zh', 'chat'], ['en', 'chat'], ['zh', 'unattended'], ['en', 'unattended']];
+
 /**
- * The gate writes the text in the user's UI language at deny time. It is kept only when it is exactly this tool's
- * sentence: an older stored text may name the rule or a path. Older results get the zh sentence (the host's
- * language fallback), which the model translates for another user language.
+ * The gate writes the text in the user's UI language (and run kind) at deny time. It is kept only when it is
+ * exactly one of this tool's sentences: an older stored text may name the rule or a path. Older results get the zh
+ * chat sentence (the host's language fallback), which the model translates for another user language.
  */
 function deniedByUserRuleModelText(reason: HostReasonPayload): string {
-  const en = userPermissionDeniedModelText(reason.metadata?.toolName, 'en');
-  return reason.modelText === en ? en : userPermissionDeniedModelText(reason.metadata?.toolName, 'zh');
+  const toolName = reason.metadata?.toolName;
+  const stored = STORED_TEXT_VARIANTS
+    .map(([locale, context]) => userPermissionDeniedModelText(toolName, locale, context))
+    .find((text) => text === reason.modelText);
+  return stored ?? userPermissionDeniedModelText(toolName, 'zh');
 }
 
 /**
