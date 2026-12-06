@@ -112,9 +112,32 @@ describe('notification-clicked 路由', () => {
       vi.mocked(postOsNotification).mock.lastCall?.[1]?.onOpen?.();
       expect(useAppStore.getState().sidebarCollapsed).toBe(false);
       expect(useAppStore.getState().showCronCenter).toBe(true);
-      expect(useSessionStore.getState().currentSessionId).toBe('sess-a');
+      expect(useSessionStore.getState().unreadSessionIds).toEqual(new Set(['sess-a']));
+      expect(open).toHaveBeenCalledExactlyOnceWith('sess-b');
+    } finally {
+      useSessionStore.setState({ currentSessionId, unreadSessionIds });
+      useAppStore.setState({ sidebarCollapsed });
+    }
+  });
+
+  it('notification-clicked for a digest id routes through clickById to the newest session', async () => {
+    const { currentSessionId, unreadSessionIds } = useSessionStore.getState();
+    const { sidebarCollapsed } = useAppStore.getState();
+    useSessionStore.setState({ currentSessionId: 'sess-outside', unreadSessionIds: new Set() });
+    useAppStore.setState({ sidebarCollapsed: true });
+    try {
+      await mount();
+      h.show!({
+        id: 'digest-click',
+        title: '3 more notifications',
+        body: 'folded completions',
+        sessionId: '',
+        sessionIds: ['sess-a', 'sess-b', 'sess-c'],
+      });
+      await click('digest-click');
+      expect(open).toHaveBeenCalledExactlyOnceWith('sess-c');
       expect(useSessionStore.getState().unreadSessionIds).toEqual(new Set(['sess-a', 'sess-b']));
-      expect(open).not.toHaveBeenCalled();
+      expect(useAppStore.getState().sidebarCollapsed).toBe(false);
     } finally {
       useSessionStore.setState({ currentSessionId, unreadSessionIds });
       useAppStore.setState({ sidebarCollapsed });
