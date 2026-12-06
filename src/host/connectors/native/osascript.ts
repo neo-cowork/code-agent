@@ -37,10 +37,7 @@ async function automationAnswerPending(targetBundleId: string): Promise<boolean>
  * `permissionTarget` (the controlled app's bundle id) opts a connector into the permission-dialog budget: while the
  * automation answer is still pending, the first script shows the system dialog and blocks until the user answers.
  */
-export async function runAppleScript(
-  lines: string[],
-  options?: { permissionTarget?: string; timeoutMs?: number },
-): Promise<string> {
+export async function runAppleScript(lines: string[], options?: { permissionTarget?: string; timeoutMs?: number }): Promise<string> {
   const args = lines.flatMap((line) => ['-e', line]);
   const timeoutMs = options?.permissionTarget && await automationAnswerPending(options.permissionTarget)
     ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS

@@ -85,8 +85,10 @@ describe('a Mail read refused by macOS Automation in the real card', () => {
     runScript.mockResolvedValueOnce('wired');
     expect(await runAppleScript(['return 1'])).toBe('wired');
     const toolCall = await refusedRead();
-    // The guard's probe, then the real Mail read: the native builder selected the Mail app and the INBOX mailbox.
-    expect(runScript).toHaveBeenCalledTimes(2);
+    // The guard's probe, the Mail refresh before the read (sync_before_read, refused the same way), then the real
+    // Mail read: the native builder selected the Mail app and the INBOX mailbox.
+    expect(runScript).toHaveBeenCalledTimes(3);
+    expect(runScript.mock.calls[1][0]).toContain('synchronize with acc');
     expect(runScript).toHaveBeenLastCalledWith(expect.arrayContaining(['tell application "Mail"', 'set targetMailbox to mailbox "INBOX"']));
     const copy = zh.toolStepHumanize.connectorFailureCodes.not_authorized.mail;
     expect(toolCall.result).toMatchObject({ success: false, metadata: { code: 'not_authorized' } });

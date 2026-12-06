@@ -119,7 +119,10 @@ describe('Connector failure cards (real executeMail / executeRemindersCreate sha
       new Error('Command failed: osascript -e \'tell application "Mail" to get name of every account\''),
       { stderr: 'execution error: Not authorized to send Apple events to Mail. (-1743)' },
     );
-    execMock.mockRejectedValueOnce(deniedErr);
+    // list_messages first asks the connector to refresh Mail (sync_before_read); Apple events are refused there too.
+    execMock
+      .mockResolvedValueOnce({ data: { ok: false, accounts: [], failures: [{ account: '', reason: 'script_error' }], reused: false } })
+      .mockRejectedValueOnce(deniedErr);
     const handler = await mailModule.createHandler();
     const res = await handler.execute({ action: 'list_messages', limit: 3 }, makeCtx(), allowAll);
     expect(res.ok).toBe(false);
@@ -164,7 +167,10 @@ describe('Connector failure cards (real executeMail / executeRemindersCreate sha
       new Error('Command failed: osascript -e \'tell application "Mail" to get mailbox "Nope"\''),
       { stderr: 'execution error: Mail got an error: Can’t get mailbox "Nope". (-1728)' },
     );
-    execMock.mockRejectedValueOnce(notFoundErr);
+    // list_messages first asks the connector to refresh Mail (sync_before_read); the account itself syncs fine.
+    execMock
+      .mockResolvedValueOnce({ data: { ok: true, accounts: ['iCloud'], failures: [], reused: false } })
+      .mockRejectedValueOnce(notFoundErr);
     const handler = await mailModule.createHandler();
     const res = await handler.execute({ action: 'list_messages', mailbox: 'Nope', limit: 3 }, makeCtx(), allowAll);
     expect(res.ok).toBe(false);
