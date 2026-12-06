@@ -175,6 +175,7 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     'First, call the `ask_user_question` tool, then draft.',
     'Steps:\n1. AskUserQuestion tool: confirm the tone.\n2. Draft the notice.',
     '用 AskUserQuestion 提出语气问题，再写通知。',
+    '用 AskUserQuestion 的方式确认语气，再写通知。',
     '先问我用正式还是随意的语气。',
     '请向我提问确认语气。',
     '请特别问我希望用哪种语气。',
@@ -295,6 +296,7 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     '不要用 AskUserQuestion，直接写。',
     'Explain how the AskUserQuestion tool works.',
     'Fix the AskUserQuestion tool: it drops the header.',
+    '测试子代理调用 AskUserQuestion 的行为。',
   ])('starts a foreground helper when the task does not request a question: %s', async (task) => {
     const result = { success: true, output: 'Report complete.', iterations: 1, toolsUsed: [] };
     harness.executorExecute.mockResolvedValue(result);

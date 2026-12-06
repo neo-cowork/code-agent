@@ -12,7 +12,7 @@ const TOOL_NAME = /[`"'「“*]*ask_?user_?question\b[`"'」”*]*/.source;
 const TOOL_USE_EN = /(?<!\b(?:that|which|who|we|they|(?:how|when|where|why|whether)\s+to)\s+)\b(?:use|call|invoke|run)\s+(?:(?:the|a|an|your|this|that)\s+)?/.source;
 const TOOL_USE_ZH = /(?:使用|调用|通过|借助|利用|用)\s*/.source;
 // Work on the tool itself, such as its schema or tests, is not a request to ask.
-const NOT_TOOL_WORK = /(?!['’]?s\b|\s*(?:tool\s+|工具\s*)?(?:tests?|specs?|schemas?|input|output|handlers?|implementation|module|file|types?|component|code|definitions?|description|registration|source|param(?:eter)?s?|fields?|的))/.source;
+const NOT_TOOL_WORK = /(?!['’]?s\b|\s*(?:tool\s+|工具\s*)?(?:tests?|specs?|schemas?|input|output|handlers?|implementation|module|file|types?|component|code|definitions?|description|registration|source|param(?:eter)?s?|fields?|的\s*(?:行为|逻辑|代码|实现|定义|参数|字段|测试|源码|接口|结构|输入|输出|返回)))/.source;
 const QUESTION_TOOL = `(?:${TOOL_USE_EN}|${TOOL_USE_ZH})${TOOL_NAME}${NOT_TOOL_WORK}`;
 // A step label such as "AskUserQuestion tool:" at the start of a line, list item or clause.
 const QUESTION_TOOL_LABEL = `${/(?<=(?:^|[^\p{L}\p{N}_\s]|\n)\s*)/u.source}${TOOL_NAME}${/\s*(?:tool|工具)?\s*[:：]/.source}`;
