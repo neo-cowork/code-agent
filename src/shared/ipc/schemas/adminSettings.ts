@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { IPC_DOMAINS } from '../domains';
 import { channelSchema, IPCResponseSchema } from './core';
 
+export const JEV_JUDGE_WINDOW_DAYS = 14;
+
 const request = <Action extends string>(action: Action) => z.object({
   action: z.literal(action),
   payload: z.undefined().optional(),
