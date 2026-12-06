@@ -154,6 +154,27 @@ describe('notification budget one-hour replay', () => {
     });
   });
 
+  it('digest carries three non-user-initiated completion sessionIds in held order', () => {
+    const complete = (sessionId: string) => notificationService.notifyTaskComplete({
+      sessionId,
+      sessionTitle: `Weekly report ${sessionId}`,
+      duration: 1_000,
+      toolsUsed: [],
+    }, { force: true, userInitiated: false });
+
+    complete('session-first');
+    complete('session-a');
+    complete('session-b');
+    complete('session-c');
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+
+    expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
+      type: 'digest',
+      sessionId: '',
+      sessionIds: ['session-a', 'session-b', 'session-c'],
+    });
+  });
+
   it('appends an ellipsis only when the 320-character digest body is cut', () => {
     notificationService.notifyPlugin({ title: 'First', body: '' });
     for (let i = 0; i < 4; i++) {
