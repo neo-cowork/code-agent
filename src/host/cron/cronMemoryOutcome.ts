@@ -57,6 +57,7 @@ export function readCronMemoryOutcome(
   let otherSucceeded = false;
   // The run-level marker is absent once any approved step succeeded (an approved shell listing,
   // say), so count the denials here too. Automatic retry skips are not the user's decisions.
+  // A send that timed out after saving its draft still counts, on purpose: that run keeps its verdict.
   const deniedSteps: CronPermissionDeniedMarker['steps'] = [];
 
   for (const message of messages) {
