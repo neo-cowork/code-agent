@@ -259,7 +259,11 @@ describe('foreground narrowing gate', () => {
     const title = '东桥图书馆 · 西馆本周值班';
     const registry = getKeptBrowserRegistry();
 
-    async function spawnHandoff(parkedState: 'alive' | 'reclaimed' | 'absent') {
+    async function spawnHandoff(
+      parkedState: 'alive' | 'reclaimed' | 'absent',
+      userText = continuation,
+      call: ToolCall = { id: 'resume-browser', name: 'Browser', arguments: { action: 'get_content' } },
+    ) {
       using _alive = vi.spyOn(browserPool, 'isServiceAlive').mockReturnValue(true);
       if (parkedState !== 'absent') {
         registry.register({
@@ -273,7 +277,7 @@ describe('foreground narrowing gate', () => {
         });
         if (parkedState === 'reclaimed') registry.unpark(sessionId);
       }
-      const ctx = prepare(continuation, {
+      const ctx = prepare(userText, {
         sessionId,
         messages: [
           { id: 'old', role: 'user', content: 'Earlier unrelated request', timestamp: 1 },
@@ -281,11 +285,10 @@ describe('foreground narrowing gate', () => {
           { id: 'rewound', role: 'user', content: 'Discarded request', visibility: 'rewound', timestamp: 3 },
           { id: 'meta', role: 'user', content: 'Internal turn', isMeta: true, timestamp: 4 },
           { id: 'equal', role: 'user', content: 'At parking time', timestamp: 5 },
-          { id: 'user-1', role: 'user', content: continuation, timestamp: 6 },
+          { id: 'user-1', role: 'user', content: userText, timestamp: 6 },
         ] satisfies Message[],
       });
       const { contextAssembly } = buildDeps(ctx);
-      const call: ToolCall = { id: 'resume-browser', name: 'Browser', arguments: { action: 'get_content' } };
       expect(await settleForegroundToolDenial({
         ctx: ctx as unknown as RuntimeContext,
         contextAssembly: contextAssembly as unknown as ContextAssembly,
@@ -313,6 +316,54 @@ describe('foreground narrowing gate', () => {
       const task = await spawnHandoff(state);
       expect(task.title).toBe('好了，继续');
       expect(task.prompt).toBe(buildDelegatedTaskPrompt(continuation, continuation));
+    });
+
+    it.each([
+      '用命令行数一下 ~/Downloads 里有几个 PDF 文件',
+      '继续之前，先帮我抓一下 https://example.com/news 的标题',
+      '继续帮我数 PDF',
+      'continue counting PDFs',
+      '我已经登录了，先帮我数 PDF',
+      '好了继续吧，再数一下 PDF',
+      "I'm done, please count the PDFs",
+      '好，帮我数 PDF',
+      '嗯，帮我数 PDF',
+    ])('hands off a new request independently while keeping the parked window: %s', async (userText) => {
+      const task = await spawnHandoff('alive', userText, {
+        id: 'new-request',
+        name: 'Bash',
+        arguments: { command: 'ls' },
+      });
+      expect(task.title).not.toBe('读取图书馆本周值班');
+      expect(task.prompt).toBe(buildDelegatedTaskPrompt(userText, userText));
+      expect(task.prompt).not.toContain('Do not navigate again');
+      expect(task.prompt).not.toContain(url);
+      using _alive = vi.spyOn(browserPool, 'isServiceAlive').mockReturnValue(true);
+      expect(registry.getParkedAlive(sessionId)?.url).toBe(url);
+    });
+
+    it.each([
+      '好',
+      '嗯',
+      ' 好！ ',
+      '嗯。',
+      'done, continue',
+      '登录好了',
+      '我登录好了',
+      '已经登录了',
+      '我已经登录了',
+      '好了继续吧',
+      'ok 继续',
+      "I'm done",
+      'done, please continue',
+    ])('resumes the parked page for %s', async (userText) => {
+      const task = await spawnHandoff('alive', userText);
+      const reply = userText.trim();
+      expect(task.title).toBe('读取图书馆本周值班');
+      expect(task.prompt).toContain(`<original_user_request context_only="true">\n${earlierRequest}\n\n${reply}\n</original_user_request>`);
+      expect(task.prompt).toContain(`<drafted_task_plan>\n${reply}\n\n`);
+      expect(task.prompt).toContain(`"${title}" <${url}>`);
+      expect(task.prompt).toContain('Do not navigate again');
     });
 
     it('refuses a shell fetch from the spawned task before approval or dispatch', async () => {
