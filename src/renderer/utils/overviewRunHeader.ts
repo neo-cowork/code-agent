@@ -74,19 +74,30 @@ export function buildOverviewRunHeaderModel(args: {
   now: number;
   /** TODO 进度（summarizeTodoProgress）；total=0 视为无 TODO，不出步骤段 */
   todoProgress?: { completed: number; total: number } | null;
+  /**
+   * 会话 runtime 已 idle 且回合有结束时间。投影仍可能把没写上 result 的工具
+   * 当成 using_tools（前台未完成调用必须保持这样，否则终态词会提前出现）。
+   * 表头在这个旗标下不再走秒表，也不再被后台子节点计数拉回 running。
+   */
+  runtimeSettledIdle?: boolean;
 }): OverviewRunHeaderModel | null {
   // 「有没有 run」只认 turn 的存在：run.status 在空会话里也默认 'completed'，
   // 拿状态判存在会给从没跑过的会话摆一条「已完成」表头。
   if (!args.run.identity.turnId) return null;
 
-  const liveChildren = (args.backgroundChildren ?? 0) > 0;
+  const settledIdle = args.runtimeSettledIdle === true && args.run.endedAt !== undefined;
+  const liveChildren = !settledIdle && (args.backgroundChildren ?? 0) > 0;
   // 父 run「已完成」只是派出去了：本轮交给后台的活全部结束且失败/取消时，表头报它的结局。
   const delegated = !liveChildren && !args.primaryFailed && args.run.status === 'completed'
     ? args.run.delegatedTerminal : undefined;
-  const status = liveChildren ? 'running'
+  const projected = liveChildren ? 'running'
     : args.primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
       : delegated ? (delegated === 'cancelled-by-user' ? 'cancelled' : 'blocked')
         : args.run.status;
+  // 回合已经有结束时间、宿主也说闲了：悬空工具不再让表头秒表继续走。
+  const status = settledIdle && isLiveRunStatus(projected) && projected !== 'waiting_approval'
+    ? 'completed'
+    : projected;
   const live = isLiveRunStatus(status);
   const tone = deriveRunOverviewTone(status);
   const language = args.language ?? 'zh';

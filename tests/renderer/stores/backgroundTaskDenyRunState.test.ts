@@ -255,8 +255,11 @@ describe('detached background run leaves the composer when the host says it ende
       sessionStatus: 'idle',
       taskProgress: null,
     });
-    const header = buildOverviewRunHeaderModel({ run, now, backgroundChildren: 0 });
-    expect(run.status).toBe('completed');
+    // 投影仍把没写上 result 的工具当成 using_tools，这样前台还在写的调用不会提前出终态词。
+    // 秒表停在表头：runtime 已 idle 且回合有结束时间。
+    const header = buildOverviewRunHeaderModel({ run, now, backgroundChildren: 1, runtimeSettledIdle: true });
+    expect(run.status).toBe('using_tools');
+    expect(header?.status).toBe('completed');
     expect(header?.live).toBe(false);
     expect(header?.elapsedMs).toBe(endedAt - startedAt);
 

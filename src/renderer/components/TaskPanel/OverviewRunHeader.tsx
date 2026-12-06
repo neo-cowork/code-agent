@@ -90,7 +90,7 @@ export const OverviewRunHeader: React.FC = () => {
   // 不能再把表头秒表强制成 running。树计数是另一路数据源，见 useLiveBackgroundAgentCount。
   const runtimeSettledIdle = useSessionStore((state) => {
     if (!sessionId) return false;
-    const runtime = state.sessionRuntimes.get(sessionId);
+    const runtime = state.sessionRuntimes?.get(sessionId);
     return runtime?.status === 'idle' && (runtime.activeAgentCount ?? 0) === 0;
   });
   const backgroundChildren = useLiveBackgroundAgentCount(
@@ -103,7 +103,7 @@ export const OverviewRunHeader: React.FC = () => {
 
   // 秒表只在活跃回合里装 interval；无 run 时 hook 照样要调用（hooks 规则），
   // 但 active=false 不会起定时器。
-  const now = useNow(isLiveRunStatus(runWorkbench.run.status) || backgroundChildren > 0);
+  const now = useNow(!runtimeSettledIdle && (isLiveRunStatus(runWorkbench.run.status) || backgroundChildren > 0));
   const model = buildOverviewRunHeaderModel({
     run: runWorkbench.run,
     primaryFailed: primaryFailed || sessionStatus === 'error',
@@ -113,6 +113,7 @@ export const OverviewRunHeader: React.FC = () => {
     roleLabels,
     now,
     todoProgress: summarizeTodoProgress(runWorkbench.tasks),
+    runtimeSettledIdle,
   });
 
   if (!model) return null;
