@@ -91,6 +91,6 @@ export function formatConnectorPresetBlockSentence(
   const fact = `你在「${location}」里把「${action}」设为了「${block}」，所以这一步没有执行`;
   if (context === 'chat') return `${fact}；要继续的话，请把它改成${switchTo}，再让我重试。`;
   return allowOffered(toolName)
-    ? `${fact}；改成「${levels.allow}」后下次会直接执行，改成「${levels.ask}」则下次运行到这一步会停下来等你批准。`
-    : `${fact}；改成「${levels.ask}」后，下次运行到这一步会停下来等你批准。`;
+    ? `${fact}；改成「${levels.allow}」后下次会直接执行，改成「${levels.ask}」则下次运行到这一步会停下来请你批准。`
+    : `${fact}；改成「${levels.ask}」后，下次运行到这一步会停下来请你批准。`;
 }

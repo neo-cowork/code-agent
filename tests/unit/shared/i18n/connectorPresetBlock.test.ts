@@ -6,7 +6,7 @@ import { connectorPresetsEn, connectorPresetsZh } from '../../../../src/renderer
 
 describe('mail_send_blocked 回执', () => {
   it.each([
-    ['zh', '能力中心 > 连接器 > 邮件', '「发送邮件」', '「阻止」', '改成「每次询问」后，下次运行到这一步会停下来等你批准'],
+    ['zh', '能力中心 > 连接器 > 邮件', '「发送邮件」', '「阻止」', '改成「每次询问」后，下次运行到这一步会停下来请你批准'],
     ['en', 'Capability Hub > Connectors > Mail', '"Send an email"', '"Block"', 'after you change it to "Ask every time", the next run will pause at this step and wait for your approval'],
   ] as const)('%s：说清是哪个操作设为了阻止、去哪改、改完下次会怎样', (locale, location, action, block, nextRun) => {
     const receipt = formatSessionTaskDeliveryFailure('mail_send_blocked', locale) ?? '';
