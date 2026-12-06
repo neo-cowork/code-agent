@@ -87,18 +87,20 @@ describe('standing app grant integrity during a parked password hand-back', () =
         name: TYPE_TEXT,
         description: 'Type text into a desktop UI element',
         inputSchema: { type: 'object', properties: {}, required: [] },
+        outputSchema: { type: 'string' },
         requiresPermission: true,
         permissionLevel: 'execute',
         readOnly: false,
       }]);
-      const callDriver = vi.spyOn(client, 'callTool').mockImplementation(async (_server, _session, toolName) =>
+      const callDriver = vi.spyOn(client, 'callTool').mockImplementation(async (toolCallId, _server, toolName) =>
         toolName === 'list_apps'
           ? {
+              toolCallId,
               success: true,
               output: `- ${SHOP.name} (pid ${SHOP_PID}) [${SHOP.bundleId}]`,
               metadata: { mcpStructuredContent: { apps: [{ pid: SHOP_PID, name: SHOP.name, bundle_id: SHOP.bundleId }] } },
             }
-          : { success: false, output: '' });
+          : { toolCallId, success: false, output: '' });
       const dispatch = vi.spyOn(getToolResolver(), 'execute').mockResolvedValue({ success: true, result: 'typed' });
       recordCuaResult('get_window_state', { pid: SHOP_PID, window_id: SHOP_WINDOW_ID }, LOGIN_WINDOW);
       getPermissionModeManager().markUnattendedSession(sessionId);
