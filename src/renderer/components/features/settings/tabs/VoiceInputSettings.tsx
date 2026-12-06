@@ -3,20 +3,41 @@
 // ============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AudioLines, Check, Cloud, Cpu, Mic, RotateCcw, SlidersHorizontal, Trash2, Wand2 } from 'lucide-react';
+import { AudioLines, Check, Cloud, Cpu, KeyRound, Mic, RotateCcw, SlidersHorizontal, Trash2, Wand2 } from 'lucide-react';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
-import type { AppSettings, SpeechInputSettings, SpeechRetainedAudioClearResult, SpeechTranscriptionMode } from '@shared/contract';
+import type {
+  AppSettings,
+  ModelProviderSettings,
+  SpeechInputSettings,
+  SpeechRetainedAudioClearResult,
+  SpeechTranscriptionMode,
+} from '@shared/contract';
 import type { BundledHostCapabilityReadiness } from '@shared/contract/bundledHostCapability';
 import { DEFAULT_SPEECH_INPUT_SETTINGS, VOICE_INPUT_SETTINGS_UPDATED_EVENT } from '@shared/contract';
 import { VOICE_VOCABULARY_MAX_ENTRIES, VOICE_VOCABULARY_MAX_TERM_LENGTH } from '@shared/constants/voice';
 import ipcService from '../../../../services/ipcService';
 import { createLogger } from '../../../../utils/logger';
 import { useI18n } from '../../../../hooks/useI18n';
+import { toast } from '../../../../hooks/useToast';
 import { useAppStore } from '../../../../stores/appStore';
 import { Toggle } from '../../../primitives/Toggle';
-import { Button } from '../../../primitives';
+import { Button, Input } from '../../../primitives';
+import { ConfirmDialog } from '../../../composites/ConfirmDialog';
 
 const logger = createLogger('VoiceInputSettings');
+
+/** 与 VoiceApiKeyConfig / JevKeyConfig 同一打码规则：前 8 位 + `...`。只用于本次刚保存的 key。 */
+const maskApiKey = (key: string) => (key.length > 8 ? `${key.substring(0, 8)}...` : key);
+/** host 不回传 key，只回 apiKeySource；重新进页时已保存态显示固定掩码。 */
+const SAVED_KEY_MASK = '••••••••';
+
+/**
+ * 「说完再转写」读的就是 groq 这一格（speechTranscriptionService → getApiKey('groq')）。
+ * 空串 = 删除已保存的 key（ConfigService.updateSettings 的显式空串分支）。
+ */
+function groqKeyUpdate(apiKey: string) {
+  return { models: { providers: { groq: { apiKey } } } };
+}
 
 const MODE_OPTIONS: Array<{
   id: SpeechTranscriptionMode;
@@ -69,6 +90,7 @@ export function cleanVocabularyInput(raw: string): string[] {
 export const VoiceInputSettings: React.FC = () => {
   const { t } = useI18n();
   const voiceText = t.settings.voiceInput;
+  const groqText = voiceText.groqKey;
   const providerName = t.settings.model.providers.qwen.name;
   const openModelSettings = useAppStore((state) => state.openModelSettings);
   const [settings, setSettings] = useState<SpeechInputSettings>(DEFAULT_SPEECH_INPUT_SETTINGS);
@@ -78,6 +100,18 @@ export const VoiceInputSettings: React.FC = () => {
   const [vocabularyText, setVocabularyText] = useState('');
   const [localReadiness, setLocalReadiness] = useState<BundledHostCapabilityReadiness['status'] | null>();
   const readinessRequest = useRef<Promise<BundledHostCapabilityReadiness['status'] | null> | null>(null);
+  // Groq 密钥行：已保存与否只认 host 回的 apiKeySource（'environment' / 'account' 不算已保存，照常给输入框）。
+  const [groqKeySource, setGroqKeySource] = useState<ModelProviderSettings['apiKeySource']>();
+  const [groqDraft, setGroqDraft] = useState('');
+  const [groqEditing, setGroqEditing] = useState(false);
+  const [groqBusy, setGroqBusy] = useState(false);
+  const [groqMasked, setGroqMasked] = useState<string | null>(null);
+  const [groqRemovePending, setGroqRemovePending] = useState(false);
+  const [groqFocusRequest, setGroqFocusRequest] = useState(0);
+  const groqRowRef = useRef<HTMLDivElement>(null);
+  const groqInputRef = useRef<HTMLInputElement>(null);
+  const groqSaved = groqKeySource === 'saved';
+  const showGroqInput = !groqSaved || groqEditing;
 
   const vocabularyCount = useMemo(() => cleanVocabularyInput(vocabularyText).length, [vocabularyText]);
 
@@ -90,6 +124,7 @@ export const VoiceInputSettings: React.FC = () => {
           setSettings(mergeSpeechSettings(appSettings.speech));
           const cleaned = cleanVocabularyInput((appSettings.voice?.vocabulary ?? []).join('\n'));
           setVocabularyText(cleaned.join('\n'));
+          setGroqKeySource(appSettings.models?.providers?.groq?.apiKeySource);
         }
       } catch (error) {
         logger.error(voiceText.loadSettingsFailedLog, error);
@@ -100,6 +135,11 @@ export const VoiceInputSettings: React.FC = () => {
       cancelled = true;
     };
   }, [voiceText.loadSettingsFailedLog]);
+
+  // 输入框要等「已保存 → 编辑」这次渲染挂上去才能聚焦，所以聚焦放在渲染之后。
+  useEffect(() => {
+    if (groqFocusRequest > 0) groqInputRef.current?.focus({ preventScroll: true });
+  }, [groqFocusRequest]);
 
   useEffect(() => {
     let cancelled = false;
@@ -162,6 +202,67 @@ export const VoiceInputSettings: React.FC = () => {
     }
   };
 
+  const refreshGroqKeySource = async () => {
+    try {
+      const appSettings = await ipcService.invokeDomain<AppSettings>(IPC_DOMAINS.SETTINGS, 'get');
+      setGroqKeySource(appSettings.models?.providers?.groq?.apiKeySource);
+    } catch (error) {
+      logger.error(voiceText.loadSettingsFailedLog, error);
+    }
+  };
+
+  const editGroqKey = () => {
+    setGroqEditing(true);
+    setGroqFocusRequest((count) => count + 1);
+  };
+
+  const jumpToGroqKey = () => {
+    groqRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    editGroqKey();
+  };
+
+  const cancelGroqEdit = () => {
+    setGroqEditing(false);
+    setGroqDraft('');
+  };
+
+  const saveGroqKey = async () => {
+    const draft = groqDraft.trim();
+    if (!draft) return;
+    setGroqBusy(true);
+    try {
+      await ipcService.invokeDomain(IPC_DOMAINS.SETTINGS, 'set', groqKeyUpdate(draft));
+      setGroqMasked(maskApiKey(draft));
+      setGroqDraft('');
+      setGroqEditing(false);
+      toast.success(groqText.savedToast);
+      await refreshGroqKeySource();
+    } catch (error) {
+      logger.error(voiceText.saveSettingsFailedLog, error);
+      toast.error(groqText.saveFailed);
+    } finally {
+      setGroqBusy(false);
+    }
+  };
+
+  const removeGroqKey = async () => {
+    setGroqRemovePending(false);
+    setGroqBusy(true);
+    try {
+      await ipcService.invokeDomain(IPC_DOMAINS.SETTINGS, 'set', groqKeyUpdate(''));
+      setGroqMasked(null);
+      setGroqDraft('');
+      setGroqEditing(false);
+      toast.success(groqText.removedToast);
+      await refreshGroqKeySource();
+    } catch (error) {
+      logger.error(voiceText.saveSettingsFailedLog, error);
+      toast.error(groqText.removeFailed);
+    } finally {
+      setGroqBusy(false);
+    }
+  };
+
   // 本地模型 / 线程数仅本地档（local-first / local-only）有意义，非本地档置灰
   const isLocalMode = settings.mode === 'local-first' || settings.mode === 'local-only';
   const localStatus = localReadiness === 'ready' ? voiceText.localReady
@@ -194,6 +295,12 @@ export const VoiceInputSettings: React.FC = () => {
               if (option.id === 'local-first') status = localStatus ?? voiceText.localFirstNotReady;
               if (option.id === 'local-only') status = localStatus ?? voiceText.localOnlyNotReady;
             }
+            // 卡内的「去填密钥」按钮：放在选模式的 button 外面，点它不切换模式
+            const keyAction = option.id === 'stream'
+              ? { label: voiceText.fillProviderKey.replace('{provider}', providerName), onClick: () => openModelSettings('qwen') }
+              : option.id === 'cloud-only'
+                ? { label: voiceText.fillGroqKey, onClick: jumpToGroqKey }
+                : null;
             return (
               <div
                 key={option.id}
@@ -223,15 +330,15 @@ export const VoiceInputSettings: React.FC = () => {
                     </span>
                   )}
                 </button>
-                {option.id === 'stream' && (
+                {keyAction && (
                   <div className="px-3 pb-3">
                     <Button
                       variant="secondary"
                       size="sm"
                       className="h-auto max-w-full whitespace-normal py-1.5 text-left"
-                      onClick={() => openModelSettings('qwen')}
+                      onClick={keyAction.onClick}
                     >
-                      {voiceText.fillProviderKey.replace('{provider}', providerName)}
+                      {keyAction.label}
                     </Button>
                   </div>
                 )}
@@ -239,6 +346,65 @@ export const VoiceInputSettings: React.FC = () => {
             );
           })}
         </div>
+
+        {/* Groq 密钥行（「说完再转写」用）：没保存 = 输入框 + 保存；已保存 = 掩码 + 更换 + 移除（先确认） */}
+        <div ref={groqRowRef} className="mt-4 rounded-lg border border-zinc-700 p-3" data-testid="voice-groq-key-row">
+          <h4 className="mb-1 text-sm font-medium text-zinc-200">{groqText.title}</h4>
+          <p className="mb-3 text-xs text-zinc-500">{groqText.help}</p>
+          {showGroqInput ? (
+            <div className="flex items-center gap-2">
+              <div className="w-72 max-w-full">
+                <Input
+                  ref={groqInputRef}
+                  type="password"
+                  inputSize="sm"
+                  autoComplete="off"
+                  value={groqDraft}
+                  onChange={(event) => setGroqDraft(event.target.value)}
+                  placeholder={groqText.placeholder}
+                  aria-label={groqText.title}
+                  data-testid="voice-groq-key-input"
+                />
+              </div>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={groqBusy}
+                disabled={!groqDraft.trim()}
+                onClick={() => void saveGroqKey()}
+              >
+                {groqText.save}
+              </Button>
+              {groqSaved && (
+                <Button variant="ghost" size="sm" disabled={groqBusy} onClick={cancelGroqEdit}>
+                  {t.common.cancel}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-xs text-zinc-400">
+              <KeyRound className="h-3.5 w-3.5 text-zinc-500" />
+              <span className="font-mono" data-testid="voice-groq-key-masked">{groqMasked ?? SAVED_KEY_MASK}</span>
+              <span>{groqText.saved}</span>
+              <Button variant="ghost" size="sm" disabled={groqBusy} onClick={editGroqKey}>
+                {groqText.replace}
+              </Button>
+              <Button variant="ghost" size="sm" disabled={groqBusy} onClick={() => setGroqRemovePending(true)}>
+                {groqText.remove}
+              </Button>
+            </div>
+          )}
+        </div>
+        <ConfirmDialog
+          isOpen={groqRemovePending}
+          title={groqText.removeTitle}
+          message={groqText.removeMessage}
+          variant="danger"
+          confirmText={groqText.remove}
+          cancelText={t.common.cancel}
+          onConfirm={() => void removeGroqKey()}
+          onCancel={() => setGroqRemovePending(false)}
+        />
       </div>
 
       {/* 识别组：语言（本地模型已搬「模型与能力」组的「语音模型」tab，T1） */}

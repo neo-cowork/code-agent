@@ -42,6 +42,7 @@ const actions = [
   ['listSettingsSessions', { page: 1 }],
   ['listSettingsErrors', { page: 1 }],
   ['listSettingsFeedback', { page: 1 }],
+  ['getSettingsPostLaunchQuality'],
   ['getSettingsSessionDetail', { id: 'test-session' }],
   ['updateAdminSettings', { kind: 'access', userId, enabled: true }],
   ['updateAdminSettings', { kind: 'toggle', id: 'custom-disposable', enabled: true }],
@@ -103,6 +104,89 @@ describe('Admin settings authenticated IPC', () => {
       if (action === 'listSettingsFeedback') expect(query.eq).toHaveBeenCalledWith('rating', -1);
     },
   );
+
+  it('rolls up weekly quality by week, versions, rubric and sampling source across days and users', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-05T14:30:00Z'));
+      const row = {
+        week_start: '2026-11-30T00:00:00+00:00', app_version: '1.0', prompt_version: '2',
+        judge_version: '3', rubric_version: '4', sampled_by: 'signal',
+        day_start: '2026-11-30T00:00:00+00:00', user_id: userId,
+        goal_judged: 20, goal_passed: 19, orchestration_judged: 5, orchestration_passed: 3,
+        tools_judged: 0, tools_passed: 0, permission_judged: 1, permission_passed: 0,
+        safety_judged: 1, safety_passed: 1, artifact_judged: 4, artifact_passed: 3,
+      };
+      const rows = [
+        row,
+        { ...row, day_start: '2026-12-01T00:00:00+00:00', user_id: 'other-user', goal_judged: 5, goal_passed: 4 },
+        { ...row, sampled_by: 'sample' },
+        { ...row, rubric_version: '5' },
+        { ...row, judge_version: '6' },
+        { ...row, prompt_version: null },
+        { ...row, app_version: '1.1' },
+        { ...row, week_start: '2026-11-23T00:00:00+00:00' },
+      ];
+      const returns = vi.fn().mockResolvedValue({ data: rows, count: 1001, error: null });
+      const query = { gte: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(), limit: vi.fn().mockReturnThis(), returns };
+      const select = vi.fn().mockReturnValue(query);
+      mocks.from.mockReturnValue({ select });
+
+      const handle = publicHandler();
+      const result = await handle('getSettingsPostLaunchQuality');
+      expect(mocks.getPinnedClient).toHaveBeenCalledWith('disposable-token');
+      expect(mocks.from).toHaveBeenCalledExactlyOnceWith('admin_postlaunch_quality');
+      expect(select).toHaveBeenCalledWith(expect.any(String), { count: 'exact' });
+      expect(query.gte).toHaveBeenCalledWith('day_start', '2026-11-07T14:30:00.000Z');
+      expect(result).toMatchObject({
+        success: true,
+        data: {
+          partial: true,
+          buckets: expect.arrayContaining([
+            {
+              key: expect.any(String), weekStart: row.week_start, appVersion: '1.0', promptVersion: '2',
+              judgeVersion: '3', rubricVersion: '4', sampledBy: 'signal',
+              dims: {
+                goal: { judged: 25, passed: 23, rate: 0.92 },
+                orchestration: { judged: 10, passed: 6, rate: 0.6 },
+                tools: { judged: 0, passed: 0, rate: null },
+                permission: { judged: 2, passed: 0, rate: 0 },
+                safety: { judged: 2, passed: 2, rate: 1 },
+                artifact: { judged: 8, passed: 6, rate: 0.75 },
+              },
+            },
+            expect.objectContaining({ sampledBy: 'sample', rubricVersion: '4' }),
+            expect.objectContaining({ sampledBy: 'signal', rubricVersion: '5' }),
+            expect.objectContaining({ judgeVersion: '6' }),
+            expect.objectContaining({ promptVersion: null }),
+            expect.objectContaining({ appVersion: '1.1' }),
+            expect.objectContaining({ weekStart: '2026-11-23T00:00:00+00:00' }),
+          ]),
+        },
+      });
+      expect(result).toMatchObject({ data: { buckets: { length: 7 } } });
+      returns.mockResolvedValue({ data: rows, count: rows.length, error: null });
+      expect(await handle('getSettingsPostLaunchQuality')).toMatchObject({ data: { partial: false } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { data: null, count: null, error: { message: 'raw database error' } },
+    { data: [], count: null, error: null },
+  ])('returns a stable quality read error for %j', async (response) => {
+    const query = {
+      gte: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      returns: vi.fn().mockResolvedValue(response),
+    };
+    mocks.from.mockReturnValue({ select: vi.fn().mockReturnValue(query) });
+    expect(await publicHandler()('getSettingsPostLaunchQuality')).toEqual({
+      success: false, error: { code: 'INTERNAL_ERROR', message: 'ADMIN_SETTINGS_POST_LAUNCH_QUALITY_FAILED' },
+    });
+  });
 
   it('returns just the response excerpt from stored feedback with optional content fields', async () => {
     const feedback = {
