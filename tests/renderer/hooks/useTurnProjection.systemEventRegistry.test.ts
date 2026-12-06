@@ -58,6 +58,7 @@ const SAMPLE_PAYLOADS: { [K in UserVisibleSystemEventKey]: NonNullable<MessageMe
   backgroundTaskStopped: { taskId: 'task-stop', kind: 'step_cap' },
   backgroundWakeFailed: { taskId: 'session-work-1', reason: 'wake_failed' },
   backgroundWakeDeferred: { taskId: 'session-work-1', outcome: 'completed' },
+  mailForwardReplyWithheld: true,
   backgroundTaskInterrupted: { taskId: 'session-work-1' },
   turnCheckoutNote: {
     operation: 'checkout',

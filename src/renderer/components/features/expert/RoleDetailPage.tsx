@@ -27,6 +27,7 @@ import type {
 } from "@shared/contract/roleAssets";
 import type { SkillCategory } from "@shared/contract/skillRepository";
 import ipcService from "../../../services/ipcService";
+import { useRoleLabelsStore } from "../../../stores/roleLabelsStore";
 import { createLogger } from "../../../utils/logger";
 import { startEditRoleChat } from "../../../utils/startEditRoleChat";
 import { goToExpertThread } from "../../../utils/inviteExpert";
@@ -250,13 +251,17 @@ const VisualEditor: React.FC<{
     setBusy(true);
     setError(null);
     try {
-      await updateRoleVisual(roleId, {
+      const saved = await updateRoleVisual(roleId, {
         ...visual,
         displayName: visual.displayName?.trim(),
         profession: visual.profession?.trim(),
         tags: (visual.tags ?? []).map((value) => value.trim()).filter(Boolean),
         quickPrompts: (visual.quickPrompts ?? []).map((value) => value.trim()).filter(Boolean),
       });
+      // Label from what the host kept, not the form: built-in experts keep their own name.
+      if (saved) {
+        useRoleLabelsStore.getState().setRoleLabel({ roleId, displayName: saved.displayName, profession: saved.profession });
+      }
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

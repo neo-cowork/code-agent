@@ -4,8 +4,8 @@ export const WORKFLOW_STALL_THRESHOLDS = {
   N_HARD_MS: 600_000,
   /** UI-only soft threshold; the detector does not announce at this threshold. */
   N_SOFT_MS: 120_000,
-  /** No activity allowed while at least one agent call is in flight. */
-  SINGLE_CALL_MS: 1_800_000,
+  /** No activity allowed while at least one agent call is in flight (15 min; < SCRIPT_RUNTIME.WORKER_TIMEOUT_MS). */
+  SINGLE_CALL_MS: 900_000,
   /** Maximum durable stall epochs announced for one run. */
   MAX_EPOCHS: 3,
 } as const;

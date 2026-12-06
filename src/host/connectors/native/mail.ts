@@ -2,12 +2,15 @@
 // Native Mail Connector - macOS Mail via AppleScript
 // ============================================================================
 
+import { AUTOMATION_BUNDLE_IDS, MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS } from '../../../shared/constants/envAssist';
 import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import fs from 'fs';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
 import { appleScriptFailureLogDetail, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
+import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { syncMailAccountsBeforeRead } from './mailSync';
 import {
   describeAppleScriptFailure,
   escapeAppleScriptString,
@@ -18,6 +21,17 @@ import {
 } from './osascript';
 
 const logger = createLogger('NativeMail', { lane: 'mcp' });
+
+let mailScriptChain: Promise<unknown> = Promise.resolve();
+
+function runMailScript(
+  lines: string[],
+  options?: { permissionTarget?: string; timeoutMs?: number },
+): Promise<string> {
+  const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));
+  mailScriptChain = next.then(() => undefined, () => undefined);
+  return next;
+}
 
 interface MailAccountItem {
   name: string;
@@ -70,13 +84,55 @@ let mailProbeCheckedAt: number | undefined;
 // 最近一次探测拿到的账户列表是否为空（授权通过但 Mail 无账号）——getStatus 的
 // ready 分支作为 noAccessibleItems 结构化信号下发，渲染层不做文案匹配
 let mailProbeListEmpty = false;
+// A real check passed, but the latest passive reading could not confirm the grant: -600 means Mail is not running,
+// so a revoke or reset while it was closed looks exactly like a grant that still stands. The ready record is kept
+// but withheld until the system confirms the grant again or a Check answers for real.
+let mailGrantUnconfirmed = false;
 
-export function resetMailConnectorReadiness(): void {
+function clearMailReadinessState(): void {
   mailReadiness = initialMailReadiness();
   mailProbeDetailCode = undefined;
   mailProbeErrorCode = undefined;
   mailProbeCheckedAt = undefined;
   mailProbeListEmpty = false;
+  mailGrantUnconfirmed = false;
+}
+
+export function resetMailConnectorReadiness(): void {
+  clearMailReadinessState();
+  resetPassiveAutomationBridge();
+}
+
+async function syncMailPassiveAuthorization(): Promise<void> {
+  const status = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.mail);
+  if (status === 'denied') {
+    if (mailReadiness !== 'failed' || mailProbeDetailCode !== 'automation_not_authorized') {
+      mailProbeCheckedAt = Date.now();
+    }
+    mailReadiness = 'failed';
+    mailProbeDetailCode = 'automation_not_authorized';
+    mailProbeErrorCode = 'not_authorized';
+    mailProbeListEmpty = false;
+    mailGrantUnconfirmed = false;
+    return;
+  }
+  if (status === 'undecided') {
+    if (mailReadiness === 'ready' || mailProbeDetailCode === 'automation_not_authorized') {
+      clearMailReadinessState();
+    }
+    return;
+  }
+  if (status === 'not_running') {
+    // No evidence either way: only a cached grant is withheld. Explicit denial and genuine failures keep their own.
+    mailGrantUnconfirmed = mailReadiness === 'ready';
+    return;
+  }
+  if (status === 'granted') {
+    mailGrantUnconfirmed = false;
+    if (mailProbeDetailCode === 'automation_not_authorized') {
+      clearMailReadinessState();
+    }
+  }
 }
 
 function parseLine(line: string): string[] {
@@ -94,7 +150,7 @@ function buildMailStatus(capabilities: string[]): ConnectorStatus {
     };
   }
 
-  if (mailReadiness === 'ready') {
+  if (mailReadiness === 'ready' && !mailGrantUnconfirmed) {
     return {
       connected: true,
       readiness: 'ready',
@@ -347,7 +403,7 @@ async function readMessageSource(
     'end tell',
   );
   try {
-    return await runAppleScript(lines);
+    return await runMailScript(lines);
   } catch (error) {
     logger.warn('Mail source fallback failed', {
       mailbox: mailboxName,
@@ -363,7 +419,7 @@ async function readMessageSource(
 }
 
 async function listAccounts(): Promise<MailAccountItem[]> {
-  const output = await runAppleScript([
+  const output = await runMailScript([
     ...sharedAppleScriptHandlers(),
     'tell application "Mail"',
     'set outputLines to {}',
@@ -372,7 +428,7 @@ async function listAccounts(): Promise<MailAccountItem[]> {
     'end repeat',
     'return my joinLines(outputLines)',
     'end tell',
-  ]);
+  ], { permissionTarget: AUTOMATION_BUNDLE_IDS.mail });
 
   return output
     .split('\n')
@@ -392,8 +448,10 @@ async function probeMailAccess(): Promise<MailAccountItem[]> {
   try {
     const accounts = await listAccounts();
     mailReadiness = 'ready';
+    mailGrantUnconfirmed = false;
     mailProbeCheckedAt = Date.now();
     mailProbeDetailCode = undefined;
+    mailProbeErrorCode = undefined;
     mailProbeListEmpty = accounts.length === 0;
     return accounts;
   } catch (error) {
@@ -430,7 +488,7 @@ async function listMailboxes(payload: Record<string, unknown>): Promise<MailboxI
     'end tell'
   );
 
-  const output = await runAppleScript(lines);
+  const output = await runMailScript(lines);
   return output
     .split('\n')
     .map((line) => line.trim())
@@ -480,7 +538,7 @@ async function listMessages(payload: Record<string, unknown>): Promise<MailMessa
     'end tell'
   );
 
-  const output = await runAppleScript(lines);
+  const output = await runMailScript(lines);
   return output
     .split('\n')
     .map((line) => line.trim())
@@ -539,7 +597,7 @@ async function readMessage(payload: Record<string, unknown>): Promise<MailMessag
     'end tell'
   );
 
-  const output = await runAppleScript(lines);
+  const output = await runMailScript(lines);
   const [idRaw, subject, sender, receivedRaw, readRaw, content, attachmentCountRaw, attachmentNamesRaw] = parseLine(output);
   const attachmentCount = Number(attachmentCountRaw);
   const attachments = parseAttachmentNames(attachmentNamesRaw || '');
@@ -606,7 +664,10 @@ async function draftMessage(payload: Record<string, unknown>): Promise<MailDraft
     'end tell',
   ];
 
-  const output = await runAppleScript(lines);
+  const output = await runMailScript(lines, {
+    permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+    timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
+  });
   return {
     subject: output || subject,
     to,
@@ -633,7 +694,7 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
     throw new Error('to is required for send_message');
   }
 
-  await runAppleScript([
+  await runMailScript([
     ...sharedAppleScriptHandlers(),
     `set toAddresses to ${appleScriptAddressList(to)}`,
     `set ccAddresses to ${appleScriptAddressList(cc)}`,
@@ -657,7 +718,10 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
     'send',
     'end tell',
     'end tell',
-  ]);
+  ], {
+    permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+    timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
+  });
 
   return {
     subject,
@@ -678,6 +742,7 @@ export const mailConnector: Connector = {
     return buildMailStatus(this.capabilities);
   },
   async getStatus(): Promise<ConnectorStatus> {
+    if (process.platform === 'darwin') await syncMailPassiveAuthorization();
     return buildMailStatus(this.capabilities);
   },
   async execute(action: string, payload: Record<string, unknown>): Promise<ConnectorExecutionResult> {
@@ -723,6 +788,11 @@ export const mailConnector: Connector = {
           data: mailboxes,
           summary: mailboxes.length > 0 ? `找到 ${mailboxes.length} 个邮箱` : '没有找到可访问的邮箱',
         };
+      }
+      // Host-only refresh used by the mail tool before list_messages (not a capability the model sees).
+      case 'sync_before_read': {
+        const account = typeof payload.account === 'string' ? payload.account : undefined;
+        return { data: await syncMailAccountsBeforeRead(account, runMailScript) };
       }
       case 'list_messages': {
         const messages = await listMessages(payload);

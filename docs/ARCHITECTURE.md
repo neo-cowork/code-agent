@@ -151,12 +151,12 @@ flowchart TB
   Browser <--> Bridge[packages/bridge 本地服务]
   Host --> DB[(本地 SQLite 与文件)]
   Host <--> Remote[模型 MCP 云端控制面]
-  Admin[admin-console 独立后台] <--> Supabase[(Supabase)]
+  Admin[app Settings > Admin 管理组] --> Host
   Host <--> Supabase
   Packages[packages 内部评测与复用包] -.按分发边界装载.-> Host
 ```
 
-Container 入口分别是 `src-tauri/src/main.rs`、`src/web/webServer.ts`、`src/renderer/index.tsx`、`src/host/app/createAgentRuntime.ts`、`src/cli/index.ts`、`packages/bridge/src/index.ts`、`admin-console/app/page.tsx`；包边界由 `packages/internal/evaluation-center/README.md` 规定。
+Container 入口分别是 `src-tauri/src/main.rs`、`src/web/webServer.ts`、`src/renderer/index.tsx`、`src/host/app/createAgentRuntime.ts`、`src/cli/index.ts`、`packages/bridge/src/index.ts`；admin renderer 入口是 `src/renderer/components/features/settings/admin/`，host 入口是 `src/host/services/admin/`；包边界由 `packages/internal/evaluation-center/README.md` 规定。
 
 ```mermaid
 flowchart LR
@@ -657,7 +657,7 @@ Context Health 的 bySource 是当前消息、system prompt 与已挂载技能�
 | Session spine | 同一会话跨消息、任务、审批与工具账本的按需合并时间线 | `src/host/session/spine/packageBuilder.ts`；`docs/architecture/debugging-map.md` |
 | 调试快照 | 某轮实际 prompt/API 视图与压缩前后发生了什么 | `src/host/agent/runtime/turnSnapshotWriter.ts`、`src/host/context/compactionAuditRecorder.ts` |
 | 诊断包 | 能否在离开现场后定位版本、环境、span 与内容问题 | `src/host/telemetry/diagnosticBundleService.ts` |
-| Sentry / PostHog / 管理后台 | 分发后的崩溃与使用行为、需运营跟进的错误会话 | `src/host/observability/`、`src/shared/observability/scrubEvent.ts`、`admin-console/` |
+| Sentry / PostHog / 管理后台 | 分发后的崩溃与使用行为、需运营跟进的错误会话 | `src/host/observability/`、`src/shared/observability/scrubEvent.ts`、`src/renderer/components/features/settings/admin/`、`src/host/services/admin/` |
 | Shell health | 卡在找资源、起 Node、监听还是首窗导航 | `src/shared/contract/desktopShell.ts`、`docs/architecture/desktop-shell.md` |
 
 用 `sessionId / turnId / traceId / toolCallId` 串证据，而不是以工具同名或日志关键词猜归属。trace 按 8 条或 2 秒增量写，终态 flush；崩溃可读前缀并不保证内存最后一条零丢失。缺 telemetry 不等于缺会话，诊断旁路不能推翻 SQLite 已有事实。（`docs/architecture/debugging-map.md`、`src/host/agent/runtime/turnTrace.ts`）

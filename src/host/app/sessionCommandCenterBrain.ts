@@ -1,4 +1,5 @@
-import { BACKGROUND_HANDOFF_REPLY, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
+import { BACKGROUND_HANDOFF_REPLY, BACKGROUND_REFUSED_GUIDANCE, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
+import { hasUserDeclinedBackground } from '../agent/runtime/toolRunPolicy';
 import { resolveTurnToolFace } from '../agent/runtime/turnToolFace';
 import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
@@ -15,6 +16,8 @@ import { getConfigService } from '../services/core/configService';
 import { resolveRunModelConfig } from '../agent/orchestrator/modelConfigResolver';
 import type { MessageAttachment } from '../../shared/contract/message';
 import type { ConversationModelSpec } from '../../shared/contract/conversationEnvelope';
+import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../shared/utils/turnScaffold';
 
 type CommandCenterBrainOptions = AppServiceRunOptions & Pick<AgentRunOptions, 'foregroundAutoMcpServerIds'>;
 
@@ -60,13 +63,6 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
  * Excel 交付进面——多工作表（原始数据 + 汇总）靠它 add_sheet/set_range 追加。
  * 命中时这几个名字进 allowedToolNames，deferred 预载层会照白名单把 schema 送上轮。
  */
-// 与 systemReminders 的 OFFICE_*_DELIVERABLE_RE 保持同一判据。种类看扩展名本身，
-// 不看 isDocumentTask / isExcelTask：后者会被正文里的代码语境词一票否决
-// （中文周报卡示例素材含「供应商接口」，isDocumentTask 为 false），提醒已经点名
-// docx_generate，模型可见工具表里却没有它（r2b 真机）。
-const OFFICE_DOC_DELIVERABLE_RE = /\.docx\b|\bword\s*文档|\bword\s+(?:document|file|report)\b/i;
-const OFFICE_SHEET_DELIVERABLE_RE = /\.xlsx\b|\bexcel\s*(?:工作簿|表格|文件)|\bexcel\s+(?:workbook|spreadsheet|file)\b/i;
-
 // 非交付轮的表格阅读/改写/跑宏：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
 // 生成轮仍走上面的 excel_generate + DocEdit，不把自动化工具塞进交付卡。
 // 跑宏（.xlsm / 宏 / macro / VBA）也进面：前台点名 automate 后由交接把这次调用原样交给后台任务，
@@ -113,8 +109,11 @@ export function isMorningBriefSaveDraftReply(prompt: string): boolean {
  * （routes/agent.ts 的 config.systemPrompt）直接展开同一份块——见
  * shared/constants/sessionCommandCenter.ts 的警告：装配形状各异，判据与内容必须只有一份。
  */
-export function getSessionCommandCenterBrainContextForPrompt(prompt: string): string[] {
-  return [SESSION_COMMAND_CENTER_BRAIN_CONTEXT, ...getSessionCommandCenterTurnRulesForPrompt(prompt)];
+export function getSessionCommandCenterBrainContextForPrompt(
+  prompt: string,
+  priorMessages?: NativeConnectorIntentInput['priorMessages'],
+): string[] {
+  return [SESSION_COMMAND_CENTER_BRAIN_CONTEXT, ...getSessionCommandCenterTurnRulesForPrompt(prompt, priorMessages)];
 }
 
 /**
@@ -123,8 +122,19 @@ export function getSessionCommandCenterBrainContextForPrompt(prompt: string): st
  * 由 contextAssembly 保留为系统身份的一部分；桌面 envelope 路仍走
  * withSessionCommandCenterBrain 的全量清单。
  */
-export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): string[] {
+export function getSessionCommandCenterTurnRulesForPrompt(
+  prompt: string,
+  priorMessages?: NativeConnectorIntentInput['priorMessages'],
+): string[] {
   const rules = isMorningBriefSaveDraftReply(prompt) ? [MORNING_BRIEF_SAVE_DRAFT_CONTEXT] : [];
+  if (hasUserDeclinedBackground(prompt, priorMessages)) rules.push(BACKGROUND_REFUSED_GUIDANCE);
+  const { isOneTurnFileDeliverable, isWordFileDeliverable } = detectTaskFeatures(prompt);
+  if (isOneTurnFileDeliverable && isWordFileDeliverable) {
+    const language = detectMessageLanguage(extractUserRequest(prompt));
+    rules.push(language === 'en'
+      ? 'One-turn Word delivery: Read the source if it is a workspace file. Use docx_generate with a clear .docx filename in output_path. Its success receipt confirms the write and format checks. Do not reopen, verify again, or rename the file after success. The generated file card opens the document. Write the final reply in English with the plain filename and one sentence about the contents. Omit links and instructions for opening the file.'
+      : '单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。成功回执已确认文件写入和格式检查，以它为准，不再读取、检查或重命名这份文件。生成的文件卡片可打开文档。最终回复使用中文，只写文件名和一句内容摘要，省略链接和打开文件的指引。');
+  }
   if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',
     '用户要求新建定时、周期、自动执行或一次性预约任务时，调用 schedule_task 一次，description 原样传入用户请求（包括时间和要做的事），不要翻译。它打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',
@@ -200,10 +210,11 @@ export function getTextForegroundToolNamesForPrompt(
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  // 素材里的代码术语会否决通用 isDocumentTask，文件工具仍按点名的交付物入面。
   const features = detectTaskFeatures(prompt);
   if (features.isOneTurnFileDeliverable) {
-    if (OFFICE_DOC_DELIVERABLE_RE.test(prompt)) extras.push('docx_generate');
-    if (OFFICE_SHEET_DELIVERABLE_RE.test(prompt)) extras.push('excel_generate', 'DocEdit');
+    if (features.isWordFileDeliverable) extras.push('docx_generate');
+    if (features.isExcelFileDeliverable) extras.push('excel_generate', 'DocEdit');
   } else if (isSpreadsheetReadOrRevisePrompt(prompt)) {
     extras.push('ExcelAutomate');
   }
@@ -248,7 +259,7 @@ export function withSessionCommandCenterBrain(
   const text = prompt ?? '';
   const turnSystemContext = [
     ...(options?.turnSystemContext ?? []),
-    ...getSessionCommandCenterBrainContextForPrompt(text),
+    ...getSessionCommandCenterBrainContextForPrompt(text, priorMessages),
   ];
   return {
     ...(options ?? {}),

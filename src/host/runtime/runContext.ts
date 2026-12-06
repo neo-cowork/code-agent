@@ -82,6 +82,16 @@ export interface RunHandle extends RunControlTarget {
   attach(target: RunControlTarget): Promise<void>;
 }
 
+const backgroundStops = new WeakSet<RunHandle>();
+
+export function recordBackgroundStop(handle: RunHandle): void {
+  backgroundStops.add(handle);
+}
+
+export function hasBackgroundStop(handle: RunHandle): boolean {
+  return backgroundStops.has(handle);
+}
+
 function requireIdentifier(value: string, label: string): string {
   const normalized = value.trim();
   if (!normalized) {

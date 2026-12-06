@@ -232,7 +232,7 @@
     "src/host/tools/media/ppt/parser.ts": 1,
     "src/host/tools/modules/design/proposeCanvasOps.ts": 1,
     "src/host/tools/modules/design/requestDesignAutonomy.ts": 1,
-    "src/host/tools/modules/file/requestDirectory.ts": 5,
+    "src/host/tools/modules/file/requestDirectory.ts": 3,
     "src/host/tools/modules/mcp/mcpInvoke.ts": 2,
     "src/host/tools/modules/mcp/mcpUnified.ts": 3,
     "src/host/tools/modules/multiagent/task.ts": 1,

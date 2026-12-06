@@ -143,7 +143,7 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
       sessionId: 'session-1',
       sessionTitle: '长任务',
       summary: '周报已写好',
-    }));
+    }), { userInitiated: true });
   });
 
   const wakeSession = (trigger: string) => ({
@@ -167,7 +167,10 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
     sessionManagerState.getSession.mockResolvedValue(wakeSession('cadence'));
     await persistTaskComplete();
     expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(1);
-    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1' }));
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1' }),
+      { userInitiated: false },
+    );
   });
 
   it('whenAgentEventsSettled waits for in-flight (un-awaited) event handling of that session only', async () => {
@@ -197,7 +200,10 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
       persistEventToSession: (sessionId: string, event: unknown, snapshot?: unknown, eventKey?: string) => Promise<void>;
     }).persistEventToSession('session-1', TASK_COMPLETE_EVENT, undefined, 'session-1');
     expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(1);
-    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', summary: '周报已写好' }));
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1', summary: '周报已写好' }),
+      { userInitiated: false },
+    );
   });
 
   it('skips a sub-task completion banner while the primary run is running', async () => {
@@ -222,7 +228,7 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
     const manager = newManager();
     vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
     notificationService.clearRecentNotifications();
-    notifyState.notifyTaskComplete.mockImplementationOnce((data) => notificationService.notifyTaskComplete(data));
+    notifyState.notifyTaskComplete.mockImplementationOnce((data, options) => notificationService.notifyTaskComplete(data, options));
     try {
       await (manager as unknown as {
         persistEventToSession: (sessionId: string, event: unknown, snapshot?: unknown, eventKey?: string) => Promise<void>;
@@ -261,7 +267,7 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
       summary: '周报已写好',
       duration: 27_000,
       toolsUsed: ['Write'],
-    });
+    }, { userInitiated: true });
   });
 });
 

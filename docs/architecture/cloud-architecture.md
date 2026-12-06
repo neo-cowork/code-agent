@@ -8,11 +8,11 @@
 
 > 这是**当前生效**的云端形态。下方「架构总览」起的大图是 Gen 5-8 的历史设计归档（云端任务调度 / cloud agent 已删除），勿当现状。
 
-桌面 app 的云端能力由三个**分开部署、互不直接调用**的部分构成，它们共享 Supabase 的 `control_plane_*` / `telemetry_*` 表作为**单一真源**，靠 DB 解耦：
+桌面 app 的云端能力共享 Supabase 的 `control_plane_*` / `telemetry_*` 表作为**单一真源**；admin features live in the app's Settings > Admin group (admin-only)，控制平面 API 与 app 消费端靠 DB 解耦：
 
 ```
-admin-console (管理员 UI · Next.js)
-      │ 写配置 / 看数据（直连 Supabase，不调 vercel-api）
+app Settings > Admin 管理组（admin-only）
+      │ 写配置 / 看数据（经 src/host/services/admin/ 直连 Supabase，不调 vercel-api）
       ▼
   Supabase (真源 DB)
    ├ control_plane_entitlements         权限发放
@@ -28,12 +28,12 @@ vercel-api (控制平面 API · Vercel + 阿里云 FC3 双托管)
 
 | 部分 | 仓库目录 | 职责 | 部署在 |
 |------|---------|------|--------|
-| 管理后台 | `admin-console/` | 管理员改权限 / 共享中转配置，看会话 / 报错 / 反馈。**直连 Supabase**（30 处引用），不调 `vercel-api` | 独立 Next.js 网站 |
+| 管理后台 | `src/renderer/components/features/settings/admin/`、`src/host/services/admin/` | 管理员改权限 / 共享中转配置，看会话 / 报错 / 反馈。**经 host 直连 Supabase**，不调 `vercel-api` | 桌面 app 的 Settings > Admin 组（admin-only） |
 | 真源 DB | `supabase/` | `control_plane_*` / `telemetry_*` 等表 + 迁移 / 函数 | Supabase |
 | 控制平面 API | `vercel-api/` | 读 Supabase 配置 → 下发 app；含 `api/update`、`api/v1/{capabilities,config,agent-engine-models,control-plane}`、`api/prompts` 等路由 + `lib/controlPlane*` | Vercel + 阿里云 FC3（`agentneo.llmxy.xyz`） |
 | 消费方 | `src/host/services/cloud/` | app 端读取下发：`updateService.ts` 查更新、`builtinConfig.ts` 收 cloud config | 桌面 app 内 |
 
-**关键性质**：配置存在 Supabase，管理员在 `admin-console` 改完，`vercel-api` 立即读到并下发——**改配置零部署**（无需重新部署 `vercel-api`）。三者互不直接握手，全靠共享 DB 解耦。
+**关键性质**：配置存在 Supabase，管理员在 app 的 Settings > Admin 组改完，`vercel-api` 立即读到并下发——**改配置零部署**（无需重新部署 `vercel-api`）。各方互不直接握手，全靠共享 DB 解耦。
 
 > 命名注记：`vercel-api/` 名义是"部署在 Vercel 的 API"，实际承载的是**整套控制平面**（update 只是其中一条路由），不止"更新服务"。
 

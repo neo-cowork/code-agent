@@ -32,6 +32,8 @@ import {
 import { clearStoppedChannelRuns, consumeStoppedChannelRun, deliverChannelCommandText, parseChannelCommand } from './channelCommandRuntime';
 import { channelCommandText } from './channelCommandI18n';
 import { buildChannelAckText, resolveChannelReplyLimit, softLimitChannelReply } from './channelReplyBrevity';
+import { feishuForwardAckPreview, isFeishuForwardDiscussion } from './feishu/feishuInboundContext';
+import { formatFeishuForwardReply } from './feishu/feishuForwardReply';
 import { getChannelCloudRunPort } from './channelCloudRunPort';
 import { admitChannelIngressThroughCloud, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
 
@@ -266,6 +268,7 @@ export class ChannelAgentBridge {
         messageId: message.id,
         ingressKey,
         attachments: message.attachments,
+        forwardSpeakerLabels: message.forwardSpeakerLabels,
         sender: message.sender,
         context: message.context,
         raw: message.raw,
@@ -333,10 +336,13 @@ export class ChannelAgentBridge {
     }
 
     // 使用合并后的内容（可能是多条消息 debounce 合并的）
+    const forwardSpeakerLabels = parts.flatMap(part =>
+      (part.metadata?.forwardSpeakerLabels as readonly string[] | undefined) ?? []);
     const processMessage: ChannelMessage = {
       ...message,
       content: msg.content,
       attachments: this.collectPartAttachments(parts) ?? message.attachments,
+      forwardSpeakerLabels: forwardSpeakerLabels.length > 0 ? forwardSpeakerLabels : undefined,
       timestamp: msg.timestamp,
     };
 
@@ -423,14 +429,19 @@ export class ChannelAgentBridge {
     // 收集响应
     let fullResponse = '';
     // 出站文本统一在这一处加发起人前缀，覆盖成功/兜底/失败三条 sendText 路径
-    const replyLimit = resolveChannelReplyLimit(this.channelManager.getAccount(accountId)?.config?.replyCharLimit);
-    const send = (text: string) => responseCallback.sendText(withSenderAttribution(message, softLimitChannelReply(text, replyLimit)));
+    const account = this.channelManager.getAccount(accountId);
+    const replyLimit = resolveChannelReplyLimit(account?.config?.replyCharLimit);
+    const send = (text: string, format = softLimitChannelReply) =>
+      responseCallback.sendText(withSenderAttribution(message, format(text, replyLimit)));
     const busyHinted = this.busyHintedSessions.delete(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '');
     try {
       // ③ 开跑回执：整轮只此一条（指令与访客不回执；刚发过「正在处理上一条」的轮次
       // 也不回执，连发两句是噪音）。回执失败不挡运行。
       if (message.ingressAuth !== 'guest' && !busyHinted && message.content.trim()) {
-        const ack = buildChannelAckText(this.resolveChannelLocale(), message.content);
+        const preview = account?.type === 'feishu' || account?.type === 'lark'
+          ? feishuForwardAckPreview(message.content)
+          : message.content;
+        const ack = buildChannelAckText(this.resolveChannelLocale(), preview);
         if (ack) {
           try {
             await send(ack);
@@ -486,7 +497,9 @@ export class ChannelAgentBridge {
       if (fullResponse) {
         const body = stripInterruptionMarkers(fullResponse);
         if (!body.trim()) return true;
-        const result = await send(body);
+        const result = await send(body, isFeishuForwardDiscussion(account?.type, message.content)
+          ? (text, limit) => formatFeishuForwardReply(text, limit, message.forwardSpeakerLabels)
+          : softLimitChannelReply);
         logCollector.log('agent', 'INFO', `[Channel] Response sent: success=${result.success}, error=${result.error || 'none'}`);
       } else {
         const result = await send('处理完成，但没有生成响应。');

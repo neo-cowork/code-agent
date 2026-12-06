@@ -34,11 +34,60 @@ const BASH_ALLOW_ALL_PROBES = [
   'x'.repeat(300),
 ];
 
-type UserPermissionRuleList = 'allow' | 'ask' | 'deny';
+type UserPermissionRuleList = 'allow' | 'ask' | 'deny' | 'preapprove';
 
 type UserPermissionRuleVerdict =
   | { ok: true }
-  | { ok: false; reason: 'empty' | 'malformed' | 'specifier_not_supported' | 'allow_all_bash' };
+  | { ok: false; reason: 'empty' | 'malformed' | 'specifier_not_supported' | 'allow_all_bash' | 'protected_action' };
+
+const RED_LINE_NATIVE_CONNECTOR_TOOLS = new Set([
+  'mail_send',
+  'reply_to_event',
+  'calendar_delete_event',
+  'reminders_delete',
+]);
+
+const RED_LINE_ACTION_PATTERN = new RegExp(
+  [
+    '(?:^|_)(?:send|dispatch|deliver|broadcast|publish)(?:_|$)',
+    '(?:^|_)post_.*message(?:_|$)',
+    '(?:^|_)message_.*(?:create|reply)(?:_|$)',
+    '(?:^|_)(?:create|reply)_.*message(?:_|$)',
+    '(?:^|_)(?:delete|remove|destroy|purge|erase|drop|trash|wipe)(?:_|$)',
+    '(?:^|_)(?:pay|payment|charge|transfer|refund|checkout|purchase|payout|wire|billing)(?:_|$)',
+  ].join('|'),
+  'i',
+);
+
+/**
+ * Canonicalize connector action identity so dotted MCP registry names
+ * (`mcp__lark__calendar.v4.calendar.primary`) and provider-normalized underscore
+ * names (`mcp__lark__calendar_v4_calendar_primary`) map to one identity.
+ */
+export function canonicalConnectorActionName(toolName: string): string {
+  const trimmed = toolName.trim();
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(trimmed);
+  if (mcp) {
+    return `mcp__${mcp[1]}__${mcp[2].replace(/\./g, '_')}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Red-line connector actions (sending, deleting, paying) must never be eligible
+ * for an Allow rule, whether saved through settings or injected as stale config.
+ */
+export function isRedLineConnectorAction(toolName: string): boolean {
+  const canonical = canonicalConnectorActionName(toolName);
+  const lower = canonical.toLowerCase();
+  if (RED_LINE_NATIVE_CONNECTOR_TOOLS.has(lower)) return true;
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(canonical);
+  if (mcp) {
+    const action = mcp[2].replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/-/g, '_');
+    return RED_LINE_ACTION_PATTERN.test(action);
+  }
+  return false;
+}
 
 function isStarOnly(specifier: string): boolean {
   return specifier.length === 0 || /^\*+$/.test(specifier);
@@ -53,7 +102,7 @@ function matchesEveryBashProbe(specifier: string): boolean {
 /**
  * A rule is ok when it is non-empty after trim and is either a bare tool name
  * or `Tool(pattern)` whose tool actually takes a command or path specifier.
- * On the allow list, a rule equivalent to "allow every Bash command" is rejected.
+ * Allow and preapprove reject rules that cover every Bash command or a red-line connector action.
  */
 export function validateUserPermissionRule(
   rule: string,
@@ -62,9 +111,11 @@ export function validateUserPermissionRule(
   const trimmed = rule.trim();
   if (trimmed.length === 0) return { ok: false, reason: 'empty' };
 
+  const mayApprove = list === 'allow' || list === 'preapprove';
   // MCP names are mcp__${serverName}__${tool.name} and keep '-' and '.' (mcpToolRegistry).
   if (/^[\w.-]+$/.test(trimmed)) {
-    if (list === 'allow' && trimmed.toLowerCase() === 'bash') {
+    if (mayApprove && isRedLineConnectorAction(trimmed)) return { ok: false, reason: 'protected_action' };
+    if (mayApprove && trimmed.toLowerCase() === 'bash') {
       return { ok: false, reason: 'allow_all_bash' };
     }
     return { ok: true };
@@ -80,7 +131,7 @@ export function validateUserPermissionRule(
     return { ok: false, reason: 'specifier_not_supported' };
   }
 
-  if (list === 'allow' && toolName.toLowerCase() === 'bash'
+  if (mayApprove && toolName.toLowerCase() === 'bash'
     && (isStarOnly(specifier) || matchesEveryBashProbe(specifier))) {
     return { ok: false, reason: 'allow_all_bash' };
   }
@@ -160,14 +211,14 @@ function isNlRuleShapeValid(
   }
   // rule 本体仍走同一张 Tool(pattern) 语法表：allow/preapprove 按 allow 侧把关
   //（放行全部 Bash 这类形状不许进 preapprove），其余按 ask 侧（只查形状）。
-  const list = behavior === 'allow' || behavior === 'preapprove' ? 'allow' : 'ask';
+  const list = behavior === 'allow' || behavior === 'preapprove' ? behavior : 'ask';
   const verdict = validateUserPermissionRule(candidate.rule, list);
   if (!verdict.ok) {
     return { ok: false, reason: `entry ${index} rule invalid (${verdict.reason}): ${candidate.rule}` };
   }
   // 放行类两档（preapprove 运行时真的免审批；allow 与翻译器同口径一并拒）不得盖到受保护
   // 动作。此前这道探针只在翻译器里跑，settings set / 改配置文件能绕过（PR #2911）。
-  if (list === 'allow' && isProtectedAllow(candidate.rule.trim())) {
+  if (list !== 'ask' && isProtectedAllow(candidate.rule.trim())) {
     return { ok: false, reason: `entry ${index} ${behavior} rule covers a protected action: ${candidate.rule}` };
   }
   if (candidate.roleId !== undefined) {

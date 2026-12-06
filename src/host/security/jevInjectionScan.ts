@@ -24,7 +24,7 @@ const REMOTE_TOOL_PREFIXES = [
   'web_fetch', 'web_search', 'read_pdf', 'read_document', 'read_docx', 'read_xlsx',
   'academic_search', 'external_search', 'twitter_fetch', 'github_pr', 'jira', 'http_request',
   'browser', 'Browser', 'mcp__', 'mcp_',
-  'memory_write', 'remote_skill',
+  'memory_write', 'remote_skill', 'mailbox_follow_up',
 ];
 
 function isRemoteInjectionSource(source: string): boolean {

@@ -2,7 +2,8 @@ import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../ba
 import { createLogger } from '../../services/infra/logger';
 import { MAILBOX_CONNECTOR_ID } from '../../../shared/constants';
 import { MailboxOperationError } from './errors';
-import { listInbox, probeInbox, readInboxMessage, type MailboxEndpoint } from './imap';
+import { listInbox, probeInbox, readInboxMessage, type InboxMessageIdentity, type MailboxEndpoint } from './imap';
+import { rememberSentMessageId } from './sentMessageIds';
 import { sendMailboxMessage } from './smtp';
 import { getMailboxStore, type MailboxStore } from './store';
 
@@ -42,6 +43,13 @@ function endpointFromPayload(payload: Record<string, unknown>, authCode: string)
     throw new MailboxOperationError('invalid_request', 'mailbox connection details are incomplete');
   }
   return { address, imapHost, imapPort, authCode };
+}
+
+function isInboxMessageIdentity(value: unknown): value is InboxMessageIdentity {
+  if (!value || typeof value !== 'object') return false;
+  const identity = value as Partial<InboxMessageIdentity>;
+  return typeof identity.account === 'string' && typeof identity.uidValidity === 'number'
+    && Number.isSafeInteger(identity.uidValidity) && typeof identity.senderAddress === 'string';
 }
 
 async function storedEndpoint(store: MailboxStore): Promise<MailboxEndpoint> {
@@ -127,7 +135,11 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
             throw new MailboxOperationError('invalid_request', 'message uid or attachment directory is missing');
           }
           const saveAttachments = payload.saveAttachments !== false;
-          return { data: await readInboxMessage(await storedEndpoint(store), uid, dir, saveAttachments) };
+          const { identity } = payload;
+          if (identity !== undefined && !isInboxMessageIdentity(identity)) {
+            throw new MailboxOperationError('invalid_request', 'message identity is invalid');
+          }
+          return { data: await readInboxMessage(await storedEndpoint(store), uid, dir, saveAttachments, identity) };
         }
         if (action === 'send_message') {
           const account = store.loadAccount();
@@ -152,6 +164,8 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
             content: typeof payload.content === 'string' ? payload.content : '',
             attachments: stringList(payload.attachments),
           });
+          // Its copy can come back to this inbox; the mail-forward poller must not read it as a new task.
+          rememberSentMessageId(sent.messageId);
           return { data: sent };
         }
         throw new MailboxOperationError('invalid_request', `unsupported mailbox action: ${action}`);

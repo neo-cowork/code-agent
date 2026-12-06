@@ -73,8 +73,25 @@ export function useAppIpcListeners({
       }
     );
 
+    const unsubscribeClosed = ipcService.on(
+      IPC_CHANNELS.USER_QUESTION_CLOSED,
+      (request) => useSessionStore.getState().clearPendingUserQuestion(request),
+    );
+    const unsubscribeReset = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, (event) => {
+      // Only the global web stream replays questions after its snapshot boundary.
+      // Run-specific sequence gaps refresh messages, with no question snapshot.
+      if (event.transport !== 'http-sse' || event.sessionId) return;
+      const sessionStore = useSessionStore.getState();
+      for (const requests of sessionStore.pendingUserQuestionsBySessionId.values()) {
+        for (const request of requests) {
+          if (request.agentId || request.requesterTaskId) sessionStore.clearPendingUserQuestion(request);
+        }
+      }
+    });
     return () => {
       unsubscribe?.();
+      unsubscribeClosed?.();
+      unsubscribeReset?.();
     };
   }, []);
 

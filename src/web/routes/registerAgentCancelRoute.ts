@@ -3,6 +3,8 @@ import type { DurableRunReadService } from '../../host/app/durableRunReadService
 import type { RunRegistry } from '../../host/runtime/runRegistry';
 import { CANCELLATION_TIMEOUTS } from '../../shared/constants';
 import { getTaskManager } from '../../host/task/TaskManager';
+import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
+import { requestBackgroundRowStop } from '../../host/session/backgroundSettlementHold';
 import { drainForegroundPermissionIsland } from '../foregroundPermissionRegistry';
 import { AgentCancelBodySchema } from './agentBodySchemas';
 import { isDurableTerminalNativeControl } from './agentDurableRouteLifecycle';
@@ -81,8 +83,16 @@ export function registerAgentCancelRoute(
       res.status(400).json({ error: 'Invalid cancel target', code: 'INVALID_PAYLOAD' });
       return;
     }
-    const { runId, sessionId, abandonParked } = parsedBody.data;
-    const target = runRegistry.resolve({ runId, sessionId });
+    const { runId, sessionId, abandonParked, backgroundStopAt } = parsedBody.data;
+    const backgroundStop = backgroundStopAt !== undefined;
+    const rowStop = backgroundStop && sessionId
+      ? requestBackgroundRowStop({ manager: getBackgroundTaskManager(), registry: runRegistry, sessionId, backgroundedAt: backgroundStopAt, runId })
+      : undefined;
+    if (backgroundStop && !rowStop) {
+      res.json({ message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' });
+      return;
+    }
+    const target = rowStop ? rowStop.target : runRegistry.resolve({ runId, sessionId });
     // Web 主链的前台 run 只在 RunRegistry，TaskManager 看不到它——会话的后台委派任务/子代理
     // 必须在这里同步发出 abort（idle 前台时 target 为空，也不能因此漏停后台）。
     const stopSessionId = target?.context.sessionId ?? sessionId;
@@ -94,14 +104,17 @@ export function registerAgentCancelRoute(
       // 不收回它就既收不了线（拖满 settle 等待），卡也一直留着、点了也只会撞上已取消的锁。
       if (stopSessionId) drainForegroundPermissionIsland(stopSessionId);
       await backgroundSettled;
+      if (rowStop?.pending) {
+        res.status(202).json({ message: 'cancel_requested', code: 'CANCEL_REQUESTED', runId: rowStop.runId, sessionId });
+        return;
+      }
       // 恢复成 waiting 的 durable run 没有 handle，resolve() 查不到；不兜底的话
       // 路由只会回 "No active agent"，run 永远到不了终态，同一会话也起不了新 run。
-      // user_stop 停靠除外：那是用户自己停出来的（保留「继续」），重复 Stop 对它是
-      // no-op，只有显式「放弃」（abandonParked）才终态化。
-      const recovered = await runRegistry.terminalRecoveredWaitingRun(
-        { runId, sessionId },
+      // 前台重复 Stop 保留 user_stop 的「继续」。显式放弃和后台行 Stop 可终态化匹配的停靠 run。
+      const recovered = rowStop && !rowStop.runId ? undefined : await runRegistry.terminalRecoveredWaitingRun(
+        { runId: rowStop?.runId ?? runId, sessionId },
         undefined,
-        { abandonParked: abandonParked === true },
+        { abandonParked: backgroundStop || abandonParked === true },
       );
       if (recovered) {
         if (!recovered.joined) onRecoveredWaitingCancelled?.({ runId: recovered.runId, sessionId: recovered.sessionId });
@@ -112,7 +125,7 @@ export function registerAgentCancelRoute(
       const code = await readNoTargetCancelCode({
         readService: getReadService?.(),
         runRegistry,
-        runId,
+        runId: rowStop?.runId ?? runId,
         sessionId,
       });
       if (code) {

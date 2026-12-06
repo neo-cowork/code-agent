@@ -76,29 +76,33 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
       setResolved(preview);
       setLoading(false);
       setLoadError(null);
-      // 缓存结果仍是「LibreOffice 准备中且无失败码」时不短路：继续走下面的
-      // 有界自动重试，后台装完即自动出页图，不要求用户手动刷新。
-      if (!filePath || !shouldRetryMissingPreview(preview)) return;
     } else if (!filePath) {
       setResolved(undefined);
       setLoading(false);
       return;
     }
 
+    if (!filePath) return;
+
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryIndex = 0;
+    let conversionRetried = false;
+    const scheduleRetry = (result: PresentationPagePreviewResult): void => {
+      if (result.state === 'conversion-failed' && !conversionRetried) {
+        conversionRetried = true;
+        retryTimer = setTimeout(request, MISSING_RETRY_DELAYS_MS[0]);
+      } else if (shouldRetryMissingPreview(result) && retryIndex < MISSING_RETRY_DELAYS_MS.length) {
+        retryTimer = setTimeout(request, MISSING_RETRY_DELAYS_MS[retryIndex]);
+        retryIndex += 1;
+      }
+    };
     const request = (): void => {
       void loadPresentationPreview(filePath)
         .then((result) => {
           if (cancelled) return;
           setResolved(result);
-          // 安装仍在后台准备：按有界节奏自动重发一次预览请求，成功出页图或
-          // 拿到具体失败码后由条件自然停止。
-          if (shouldRetryMissingPreview(result) && retryIndex < MISSING_RETRY_DELAYS_MS.length) {
-            retryTimer = setTimeout(request, MISSING_RETRY_DELAYS_MS[retryIndex]);
-            retryIndex += 1;
-          }
+          scheduleRetry(result);
         })
         .catch((error) => {
           if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error));
@@ -108,10 +112,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
         });
     };
     if (preview) {
-      // 首屏结果已有（缓存 missing）：不立即重发，从第一档退避开始等，
-      // 节奏与聊天附件路径一致。
-      retryTimer = setTimeout(request, MISSING_RETRY_DELAYS_MS[retryIndex]);
-      retryIndex += 1;
+      scheduleRetry(preview);
     } else {
       setLoading(true);
       setLoadError(null);

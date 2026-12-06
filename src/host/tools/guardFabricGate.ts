@@ -10,12 +10,14 @@ import type { PermissionLevel } from '../../shared/contract/tool';
 import { getPolicyEngine } from '../permissions/policyEngine';
 import { resolveEffectivePolicyRules } from '../permissions/runPolicySnapshot';
 import { createLogger } from '../services/infra/logger';
-import { createTraceBuilder } from '../security/decisionTraceBuilder';
+import { isRedLineConnectorAction } from '../../shared/permissionRuleSyntax';
+import { createTraceBuilder, createTraceStep } from '../security/decisionTraceBuilder';
 import { isBashToolName } from './toolNames';
 import { matchUserAskRule } from './userAskRuleGate';
 import { isReadOnlyProbeEnabled } from './readOnlyProbeHook';
 import { scheduleReadOnlyProbeRoot } from './scheduleReadOnlyProbe';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
+import { USER_PERMISSION_DENIED_MODEL_TEXT } from './toolResultMessageContent';
 import { homedir } from 'os';
 
 const logger = createLogger('GuardFabricGate');
@@ -42,6 +44,7 @@ export interface GuardFabricGateResult {
   forceApproval?: boolean;
   /** forceApproval 仅来自用户 ask 规则：分类器仍要跑（deny 兜底），但 approve 不得放行。 */
   userAskRuleOnly?: boolean;
+  protectedConnectorRead?: boolean;
   traceStep?: DecisionStep;
 }
 
@@ -80,11 +83,17 @@ function evaluateUserDeny(input: GuardFabricGateInput): GuardFabricGateResult['d
   const trace = createTraceBuilder(input.executionToolName)
     .addStep('policy_enforcer', matchedRule.id, 'deny', reason)
     .build('deny');
-  const error = `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`;
+  const commonError = `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`;
+  const protectedError = isRedLineConnectorAction(input.executionToolName)
+    ? `${commonError} A saved permission setting blocked this action automatically. No approval request was shown. Tell the user their settings blocked the action.`
+    : commonError;
+  const error = input.executionToolName === 'mail_send'
+    ? `${protectedError} The rule belongs to Neo's permission settings. If you suggest a next step, say to switch Send mail to Ask and approve the send. Sending mail cannot use the Allow preset. Use everyday language and omit internal tool names and message IDs.`
+    : protectedError;
   return {
     error,
     reason,
-    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, error, { toolName: input.executionToolName }),
+    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, USER_PERMISSION_DENIED_MODEL_TEXT, { toolName: input.executionToolName }),
     trace,
   };
 }
@@ -132,11 +141,20 @@ export function evaluateGuardFabricGate(input: GuardFabricGateInput): GuardFabri
   const userAsk = matchUserAskRule(buildPolicyRequest(input), input.sessionId, input.executionToolName);
   const askResult: GuardFabricGateResult = userAsk ? { forceApproval: true, userAskRuleOnly: true, traceStep: userAsk.traceStep } : {};
 
-  if (input.topology === 'main') {
-    return askResult;
-  }
+  const topologyResult = input.topology === 'main' ? {} : evaluateTopologyGate(input);
+  if (topologyResult.deny) return topologyResult;
 
-  const topologyResult = evaluateTopologyGate(input);
+  // A server's read-only annotation cannot turn a protected action into a read.
+  if (input.permissionLevel === 'read' && isRedLineConnectorAction(input.executionToolName)) {
+    return {
+      forceApproval: true,
+      protectedConnectorRead: true,
+      traceStep: createTraceStep(
+        'guard_fabric', 'connector_protected_action', 'ask', 'This connector action requires confirmation', Date.now(),
+      ),
+    };
+  }
+  if (input.topology === 'main') return askResult;
   // Option B: the cron folder grant covers proven local reads too. Only relax the
   // topology ask; all remaining ToolExecutor guards and in-process probe checks run.
   if (!userAsk && input.topology === 'async_agent' && topologyResult.forceApproval
@@ -146,7 +164,7 @@ export function evaluateGuardFabricGate(input: GuardFabricGateInput): GuardFabri
     logger.info('schedule_readonly_probe_topology_covered', { sessionId: input.sessionId });
     return askResult;
   }
-  if (topologyResult.deny || topologyResult.forceApproval) return topologyResult;
+  if (topologyResult.forceApproval) return topologyResult;
   return askResult;
 }
 

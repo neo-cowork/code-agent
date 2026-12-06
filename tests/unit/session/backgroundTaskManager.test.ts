@@ -287,7 +287,7 @@ describe('background notification locale', () => {
     locale.language = 'en';
     await backgroundSession('english-complete');
     await getBackgroundTaskManager().markCompleted('english-complete');
-    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({ summary: 'Task completed' }), { force: true });
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({ summary: 'Task completed' }), { force: true, userInitiated: true });
     await backgroundSession('english-failure');
     await getBackgroundTaskManager().markFailed('english-failure');
     expect(getBackgroundTaskManager().getAllTasks().find((task) => task.sessionId === 'english-failure')?.completionMessage).toBe('Task failed');

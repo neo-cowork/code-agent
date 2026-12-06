@@ -47,7 +47,7 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('../../../src/host/services/core/configService', () => ({
-  initConfigService: () => ({ onSettingsUpdated: vi.fn(), initialize: mocks.configInitialize }),
+  initConfigService: () => ({ onSettingsUpdated: vi.fn(), initialize: mocks.configInitialize, getSettings: () => ({}) }),
 }));
 
 vi.mock('../../../src/cli/database', () => ({

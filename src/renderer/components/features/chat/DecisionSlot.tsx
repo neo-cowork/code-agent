@@ -371,6 +371,7 @@ function LiveDecisionSlot({
         </>
       ) : !current && userQuestion ? (
         <UserQuestionCard
+          key={userQuestion.id}
           request={userQuestion}
           collapsed={collapsed}
           onCollapse={() => setCollapsed(true)}

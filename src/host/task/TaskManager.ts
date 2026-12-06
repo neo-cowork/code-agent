@@ -24,6 +24,7 @@ import type { PlanningService } from '../planning';
 import { getPermissionModeManager } from '../permissions/modes';
 import { settleCrossRunSiblingApprovals } from '../permissions/runGrantScope';
 import { Semaphore } from './Semaphore';
+import { registerAutomationRunTracker } from './automationRunTracker';
 import { createLogger } from '../services/infra/logger';
 import { getDatabase } from '../services/core/databaseService';
 import { DAG_CHANNELS } from '../../shared/ipc/channels';
@@ -40,15 +41,12 @@ import { executingBackgroundPrimaryRunId, interruptHeldBackgroundRuns, withBackg
 import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
-import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
-import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
-import { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import { releaseBackgroundRun, resolveBackgroundRunCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
-import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
 import {
@@ -125,6 +123,7 @@ export class TaskManager extends EventEmitter {
   private backgroundRunTerminalErrors = new Map<string, BackgroundRunErrorRecord>();
   private activeModelSpecs = new Map<string, ConversationModelSpec>();
   private sessionStates: Map<string, SessionState> = new Map();
+  private readonly automationRuns = registerAutomationRunTracker(this, (id) => this.emitEvent('state_change', id, this.getSessionState(id)));
   private waitingQueue: string[] = [];
   private queueTimeouts: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private cancellingSessions: Set<string> = new Set();
@@ -350,13 +349,14 @@ export class TaskManager extends EventEmitter {
     messageMetadata?: MessageMetadata,
     workspaceScope?: WorkspaceScope,
     title?: string,
+    questionTaskName?: string,
   ): Promise<void> {
     if (!this.configService || !this.onAgentEvent) {
       throw new Error('TaskManager not initialized. Call initialize() first.');
     }
     if (this.backgroundRuns.has(taskId)) throw new Error(`Background task ${taskId} is already running`);
 
-    const orchestrator = this.createOrchestrator(sessionId, taskId, title);
+    const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName);
     const { getBackgroundTaskSessionContext } = await import('./backgroundTaskSessionContext');
     const session = await getBackgroundTaskSessionContext(sessionId);
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
@@ -386,33 +386,8 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const messages = typeof orchestrator.getMessages === 'function'
-          ? orchestrator.getMessages().filter((message) => !inheritedMessageIds.has(message.id))
-          : [];
-        const finalMessage = [...messages]
-          .reverse()
-          .find((message) => message.role === 'assistant' && message.content?.trim());
-        const seenArtifactLocations = new Set<string>();
-        const artifacts = messages.flatMap((message) => (
-          (message.toolResults ?? []).flatMap((result) => collectToolArtifactsFromMetadata(result.metadata))
-        )).filter((artifact) => {
-          const location = artifact.path ?? artifact.url;
-          if (!isDeliverableArtifact(artifact) || !location || seenArtifactLocations.has(location)) return false;
-          seenArtifactLocations.add(location);
-          return true;
-        });
-        const terminal = resolveBackgroundRunTerminal({
-          messages,
-          finalText: finalMessage?.content,
-          artifactCount: artifacts.length,
-          workingDirectory: session?.workingDirectory,
-          locale: resolveSessionTaskResultLocale(),
-        });
-        this.emitEvent(terminal.type, sessionId, {
-          taskId,
-          ...terminal.data,
-          ...(terminal.type !== 'task_cancelled' && artifacts.length ? { artifacts } : {}),
-        });
+        const completion = resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory);
+        this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
       }
     } catch (error) {
       const live = this.backgroundRuns.get(taskId);
@@ -428,11 +403,7 @@ export class TaskManager extends EventEmitter {
         });
       }
     } finally {
-      this.backgroundRuns.delete(taskId);
-      this.outcomeEventFilter.clear(taskId);
-      for (const [requestId, ownerTaskId] of this.backgroundPermissionOwners) {
-        if (ownerTaskId === taskId) this.backgroundPermissionOwners.delete(requestId);
-      }
+      releaseBackgroundRun(taskId, this.backgroundRuns, this.outcomeEventFilter, this.backgroundPermissionOwners);
     }
   }
 
@@ -491,7 +462,7 @@ export class TaskManager extends EventEmitter {
     clientMessageId?: string,
     expectedTurnId?: string,
   ): Promise<SteerOrQueueOutcome> {
-    const state = this.getSessionState(sessionId);
+    const state = this.getSessionState(sessionId, { managedOnly: true });
 
     if (state.status === 'queued') {
       await this.cancelTask(sessionId, { keepBackground: true });
@@ -677,17 +648,18 @@ export class TaskManager extends EventEmitter {
   }
 
   /**
-   * 获取会话状态
+   * 获取会话状态。任务控制路径可只读取 TaskManager 接管的状态。
    */
-  getSessionState(sessionId: string): SessionState {
-    return this.sessionStates.get(sessionId) || { status: 'idle' };
+  getSessionState(sessionId: string, options?: { managedOnly?: boolean }): SessionState {
+    const automationState = options?.managedOnly ? undefined : this.automationRuns.get(sessionId);
+    return automationState ?? this.sessionStates.get(sessionId) ?? { status: 'idle' };
   }
 
   /**
    * 获取所有会话状态
    */
   getAllStates(): Map<string, SessionState> {
-    return new Map(this.sessionStates);
+    return this.automationRuns.merge(this.sessionStates);
   }
 
   getActiveModelSpec(sessionId: string): ConversationModelSpec | undefined {
@@ -726,7 +698,7 @@ export class TaskManager extends EventEmitter {
     maxConcurrent: number;
   } {
     return {
-      running: this.semaphore.inUse(),
+      running: this.semaphore.inUse() + this.automationRuns.count,
       queued: this.waitingQueue.length,
       available: this.semaphore.available(),
       maxConcurrent: this.config.maxConcurrentTasks,
@@ -852,6 +824,18 @@ export class TaskManager extends EventEmitter {
       return;
     }
     void this.handleAgentEvent(sessionId, event);
+  }
+
+  /** Persist a standalone reply and broadcast it without notifying run observers. */
+  async deliverForegroundReply(sessionId: string, message: Message): Promise<void> {
+    const { getSessionManager } = await import('../services/infra/sessionManager');
+    await getSessionManager().addMessageToSession(sessionId, message);
+    this.broadcastPersistedMessage(sessionId, message);
+  }
+
+  /** Show a stored standalone reply in open windows only; run observers would take it for their own run's reply. */
+  broadcastPersistedMessage(sessionId: string, message: Message): void {
+    this.onAgentEvent?.(sessionId, { type: 'message', data: message });
   }
 
   /**
@@ -1236,7 +1220,7 @@ export class TaskManager extends EventEmitter {
     return wrapper;
   }
 
-  private createOrchestrator(sessionId: string, eventKey: string, title?: string): AgentOrchestrator {
+  private createOrchestrator(sessionId: string, eventKey: string, title?: string, questionTaskName?: string): AgentOrchestrator {
     const configService = this.configService;
     if (!configService) throw new Error('TaskManager not initialized. Call initialize() first.');
     const orchestrator = new AgentOrchestrator({
@@ -1250,6 +1234,7 @@ export class TaskManager extends EventEmitter {
       backgroundTaskLane: eventKey !== sessionId,
       backgroundTaskId: eventKey !== sessionId ? eventKey : undefined,
       backgroundTaskTitle: eventKey !== sessionId ? title : undefined,
+      questionTaskName,
       onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {
