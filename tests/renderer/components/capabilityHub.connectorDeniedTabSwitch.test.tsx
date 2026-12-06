@@ -80,7 +80,8 @@ function mount(probedStatus: ConnectorStatusSummary) {
 
   useAppStore.setState({ capabilityHubTab: 'connectors', language: 'zh' });
   render(React.createElement(CapabilityHubPage));
-  return screen.findByTestId(cardId);
+  // The first render waits for the production lazy tab to load in the Vitest worker.
+  return screen.findByTestId(cardId, {}, { timeout: 8_000 });
 }
 
 async function check(card: HTMLElement) {
