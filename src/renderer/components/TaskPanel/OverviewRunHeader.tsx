@@ -86,7 +86,18 @@ export const OverviewRunHeader: React.FC = () => {
   }, [cronJobId, sessionId, looksCompleted, cronStatus]);
   const sessionStatus = session?.status;
   const primaryFailed = useSessionStore((state) => hasFailedCurrentRequest(state.messages)) || cronStatus === 'failed';
-  const backgroundChildren = useLiveBackgroundAgentCount(sessionId, true, sessionStatus === 'running' && !primaryFailed);
+  // 会话 runtime 已经 idle（脱离回合收口或宿主 idle）时，代理树上残留的 live 节点
+  // 不能再把表头秒表强制成 running。树计数是另一路数据源，见 useLiveBackgroundAgentCount。
+  const runtimeSettledIdle = useSessionStore((state) => {
+    if (!sessionId) return false;
+    const runtime = state.sessionRuntimes.get(sessionId);
+    return runtime?.status === 'idle' && (runtime.activeAgentCount ?? 0) === 0;
+  });
+  const backgroundChildren = useLiveBackgroundAgentCount(
+    sessionId,
+    !runtimeSettledIdle,
+    sessionStatus === 'running' && !primaryFailed,
+  );
   const interrupt = useRunControlStore((state) => state.actions?.interrupt);
   const sessionTitle = session?.title ?? null;
 

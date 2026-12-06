@@ -13,6 +13,7 @@ import { usePendingStopStore } from '../../../stores/pendingStopStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { useTaskStore, type SessionStatus } from '../../../stores/taskStore';
+import { closeFinishedRunState } from '../../../stores/closeFinishedRunState';
 import { useTerminalRunGuardStore } from '../../../stores/terminalRunGuardStore';
 import ipcService from '../../../services/ipcService';
 import type { AgentEffectsProps } from '../useAgentEffects';
@@ -214,9 +215,17 @@ export const useSessionLifecycleEffects = ({
             useTerminalRunGuardStore.getState().markTerminal(eventSessionId);
             // 终态 error 也是收口：run 流把终局送到了，未收口记录合上（对账据此不再兜底重灌）
             useTerminalRunGuardStore.getState().markRunEndObserved(eventSessionId);
+            // 失败/撞顶的后台回合常常没有 task_complete，终态 error 就是收口信号。
+            closeFinishedRunState(eventSessionId);
           }
           clearSessionProcessing();
           refreshContextHealth();
+          break;
+
+        case 'task_complete':
+          // 脱离回合的终局（拒绝审批、正常做完）。主回合的第一次 agent_complete
+          // 不能收：那时后台代理还在跑。task_complete 才是这段活结束。
+          if (eventSessionId) closeFinishedRunState(eventSessionId);
           break;
 
         case 'agent_complete':
@@ -228,6 +237,12 @@ export const useSessionLifecycleEffects = ({
           //（守卫与判据见 terminalRunGuardStore）。终局事件到达即收口未收口记录——
           // stream_end 不在此列（httpTransport 会在 reader 正常结束时合成它，不是
           // 答案到过的证明）。
+          // 第一次终局（交给后台）还不能清 runningSessionIds：后台代理仍在跑。
+          // 已经终局过再来一次 agent_complete，是脱离回合自己的收口（成功轮可能
+          // 不发 task_complete）。用户停止则不论是不是第一次，都要收。
+          const detachedTerminal = Boolean(
+            eventSessionId && useTerminalRunGuardStore.getState().hasTerminal(eventSessionId),
+          );
           if (eventSessionId) {
             useTerminalRunGuardStore.getState().markTerminal(eventSessionId);
             useTerminalRunGuardStore.getState().markRunEndObserved(eventSessionId);
@@ -252,8 +267,12 @@ export const useSessionLifecycleEffects = ({
             if (event.type === 'agent_cancelled' && !waitingForNetwork) {
               usePendingStopStore.getState().clear(eventSessionId);
               markRuntimeSessionCancelled(eventSessionId);
+              closeFinishedRunState(eventSessionId);
             } else {
               clearRuntimeSessionState(eventSessionId);
+              if (event.type === 'agent_complete' && detachedTerminal) {
+                closeFinishedRunState(eventSessionId);
+              }
             }
           }
           if (eventSessionId) {

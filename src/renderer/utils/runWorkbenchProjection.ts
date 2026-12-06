@@ -70,6 +70,17 @@ function isToolUnfinished(toolCall: ReturnType<typeof lastToolCall>): boolean {
   return Boolean(toolCall && (toolCall._streaming || toolCall.result === undefined));
 }
 
+/**
+ * 回合已经收完、会话也不在跑时，一条没写上 result 的工具调用不是「还在用工具」。
+ * 脱离后台的 Bash 被拒绝后，tool_call_end 对不上前台那条消息，结果一直空着，
+ * 概览秒表会按 using_tools 一直走到刷新（F06 截图 4:22）。
+ */
+function unfinishedToolKeepsRunLive(args: BuildRunWorkbenchModelInput, turn: TraceTurn | null): boolean {
+  if (!turn) return true;
+  if (turn.status === 'streaming') return true;
+  return args.sessionStatus === 'running' || args.sessionStatus === 'queued' || args.sessionStatus === 'cancelling';
+}
+
 function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | null): RunUiStatus {
   if (args.pendingApprovalId) return 'waiting_approval';
   if (args.sessionStatus === 'cancelling') return 'cancelled';
@@ -81,12 +92,13 @@ function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | nu
 
   const timelines = getTimelineNodes(turn);
   if (timelines.some((timeline) => timeline.tone === 'error')) return 'blocked';
-  if (args.taskProgress?.phase === 'tool_pending' || args.taskProgress?.phase === 'tool_running') {
+  const toolKeepsLive = unfinishedToolKeepsRunLive(args, turn);
+  if (toolKeepsLive && (args.taskProgress?.phase === 'tool_pending' || args.taskProgress?.phase === 'tool_running')) {
     return 'using_tools';
   }
 
   const toolCall = lastToolCall(turn);
-  if (isToolUnfinished(toolCall)) return 'using_tools';
+  if (toolKeepsLive && isToolUnfinished(toolCall)) return 'using_tools';
   if (turn?.status === 'streaming' || args.sessionStatus === 'running') return 'running';
   if (args.taskProgress?.phase === 'completed' || turn?.status === 'completed') return 'completed';
   // A missing turn also occurs between Send and the first stream event.
