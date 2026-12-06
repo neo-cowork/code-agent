@@ -512,6 +512,7 @@ export const zhSettingsSystem = {
         defaultExpert: '主题里没写 @名字，或写的名字找不到时，交给',
         defaultExpertNone: 'Neo',
         replyWithResult: '把结果用邮件发回给发件人（发送前会先问你）',
+        replyWithResultHint: '交给无法发邮件的专家（包括内置专家和关闭了对外发送的专家）的邮件，不会收到回信。请到 Neo 里该专家的会话查看结果。其他情况下，Neo 会在你确认后回信。',
         saveFailed: '没有保存上，请再试一次。',
         needsMailbox: '先连接邮箱，才能打开这个功能。',
       },

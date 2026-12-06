@@ -203,6 +203,7 @@ vi.mock('../../../src/host/task', () => ({
       return state.orchestrator;
     },
     setWorkingDirectory: () => undefined,
+    emitAgentEventForSession: () => undefined,
     cleanup: () => undefined,
   }),
 }));
@@ -528,6 +529,9 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     // Approval was asked once, for the model's own call (the tool's check matches the approved call).
     expect(asked).toEqual([{ to: [ADDRESS], subject: 'Re: quarterly numbers', content: 'Revenue is up 12%.' }]);
     expect(promptOf(0)).toContain(`from 填转来这封邮件的邮箱 ${ADDRESS}`);
+    expect(state.sessions[0].mailForward).toMatchObject({ replyTo: ADDRESS });
+    expect(state.sessions[0].mailForward).not.toHaveProperty('replyWithheld');
+    expect(state.orchestrator.sendMessage.mock.calls[0][2].toolScope.allowedConnectorIds).toEqual(['mail']);
 
     // SMTP on the fake clock only moves while time moves: let these sends run the way the run's send did.
     const sendLater = async (laterSessionId: string) => {
@@ -626,10 +630,23 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
       await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
       await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed']));
       expect(forwardLogs()).toContain('INFO mail-forward reply withheld uid=4 role=writer cause=expert-cannot-send-mail');
+      expect(state.sessions[0].mailForward?.replyWithheld).toBe(true);
       expect(state.sessions[0].mailForward?.replyTo).toBeUndefined();
       expect(state.orchestrator.sendMessage.mock.calls[0][2]).toMatchObject({ deniedToolNames: ['mail_send', 'mail_draft'] });
       expect(state.orchestrator.sendMessage.mock.calls[0][2].toolScope.allowedConnectorIds).toBeUndefined();
-      expect(promptOf(0)).toContain('这位专家没有发邮件的工具');
+      expect(promptOf(0)).toContain('这次不要发送任何邮件，结果只写在回复里。');
+      expect(promptOf(0)).not.toContain('请在回复末尾用一句话说明');
+      expect(state.connectorCalls.filter((call) => call.action === 'send_message')).toEqual([]);
+      expect(state.smtpMessages).toEqual([]);
+      const sessionId = executions(jobId)[0].session_id!;
+      const notices = state.db!.prepare(`
+        SELECT role, content, json_extract(metadata, '$.mailForwardReplyWithheld') AS reply_withheld
+        FROM messages WHERE session_id = ? AND json_extract(metadata, '$.mailForwardReplyWithheld') = 1
+      `).all(sessionId);
+      expect(notices).toEqual([{
+        role: 'system', content: mailboxForwardCopy.zh.replyWithheldNotice, reply_withheld: 1,
+      }]);
+      expect(forwardLogs()).toContain(`INFO mail-forward reply-withheld notice written session=${sessionId}`);
     } finally {
       fs.rmSync(roleDir, { recursive: true, force: true });
     }

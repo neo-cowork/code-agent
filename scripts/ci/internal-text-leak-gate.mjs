@@ -66,6 +66,7 @@ const SHARED_PATTERNS = JSON.parse(
 
 const VALID_RULES = new Set([
   'uuid',
+  'project_id',
   'session_id',
   'call_id',
   'ou_id',
@@ -112,6 +113,7 @@ collectCatalogNames(catalogSource);
 const CATALOG_SLUG_RE = new RegExp(`(?<![A-Za-z0-9_./-])(?:${[...catalogNames].join('|')})(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])`);
 
 const UUID_RE = new RegExp(SHARED_PATTERNS.uuid, 'i');
+const PROJECT_ID_RE = new RegExp(SHARED_PATTERNS.projectId);
 const SESSION_ID_RE = new RegExp(SHARED_PATTERNS.sessionId);
 const SESSION_PREFIX_RE = /^(?:session_|session-work-)$/;
 const CALL_ID_RE = new RegExp(SHARED_PATTERNS.callId);
@@ -140,6 +142,7 @@ export function detectStaticStringLeaks(text, language) {
   if (language === 'en' && /[\u3400-\u9fff\uf900-\ufaff]/.test(text)) push('cjk_in_en_ui');
   if (CATALOG_SLUG_RE.test(text)) push('catalog_slug');
   if (UUID_RE.test(text)) push('uuid');
+  if (PROJECT_ID_RE.test(text)) push('project_id');
   if (SESSION_ID_RE.test(text) || SESSION_PREFIX_RE.test(text)) push('session_id');
   if (CALL_ID_RE.test(text) || CALL_PREFIX_RE.test(text)) push('call_id');
   if (OU_ID_RE.test(text) || OU_PREFIX_RE.test(text)) push('ou_id');

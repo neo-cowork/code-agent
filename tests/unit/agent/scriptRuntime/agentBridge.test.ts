@@ -24,6 +24,7 @@ vi.mock('../../../../src/host/agent/subagentExecutor', () => ({
 }));
 
 import { runAgentCall, type ScriptRunContext } from '../../../../src/host/agent/scriptRuntime/agentBridge';
+import { SCRIPT_RUNTIME, WORKFLOW_STALL_THRESHOLDS } from '../../../../src/shared/constants';
 import type { AgentCallPayload } from '../../../../src/host/agent/scriptRuntime/types';
 import { BudgetTracker } from '../../../../src/host/agent/scriptRuntime/budget';
 import { resolveToolProfile } from '../../../../src/host/agent/scriptRuntime/toolProfiles';
@@ -266,6 +267,15 @@ describe('runAgentCall 工具分档 + 并行写护栏', () => {
     await runAgentCall({ prompt: 'p' }, ctx);
     const config = executeMock.mock.calls[0][1] as { availableTools: string[] };
     expect(config.availableTools).toEqual(['WebSearch', 'WebFetch', 'Read', 'Glob', 'Grep']);
+  });
+
+  it('sets full-agent maxExecutionTimeMs to SCRIPT_RUNTIME.WORKER_TIMEOUT_MS (> SINGLE_CALL_MS)', async () => {
+    const ctx = makeCtx();
+    executeMock.mockResolvedValue({ success: true, output: 'ok' });
+    await runAgentCall({ prompt: 'p' }, ctx);
+    const config = executeMock.mock.calls[0][1] as { maxExecutionTimeMs?: number };
+    expect(config.maxExecutionTimeMs).toBe(SCRIPT_RUNTIME.WORKER_TIMEOUT_MS);
+    expect(config.maxExecutionTimeMs!).toBeGreaterThan(WORKFLOW_STALL_THRESHOLDS.SINGLE_CALL_MS);
   });
 
   it('passes the resolved tool list for the requested profile', async () => {

@@ -110,6 +110,8 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   progress?: TaskProgress;
   /** 用户在成员视图直接给这个任务补话/改道的次数（N-SUBAGENT-INPUT）；终态唤醒摘要据此带一句。 */
   userInputCount?: number;
+  /** 宿主内部标记：回收时在途命令可能卡在系统授权框，前台唤醒改投固定回复、不起模型轮（FB-4070）。 */
+  reapedAtSystemPrompt?: boolean;
 }
 
 /** 谁在 steer：团长的 steer_task 工具（缺省）还是用户在成员视图亲手补的话。 */
@@ -548,6 +550,7 @@ export class SessionCommandCenter {
         // thread/666528 里授权调用本身还能无限阻塞）；靠辅助功能替用户点系统框既要多一项
         // 权限、又可能误点「允许」，已否决。所以回收后只能如实告诉用户框可能还在，不假装关掉。
         const mayAwaitSystemPrompt = this.mayAwaitSystemPrompt(task.id);
+        if (mayAwaitSystemPrompt) task.reapedAtSystemPrompt = true;
         const detail = waitMs !== undefined
           ? formatSessionTaskApprovalWaitFailure({ waitMs, locale, mayAwaitSystemPrompt })
           : formatSessionCommandTaskIdleFailure({ idleMs: occupiedMs, locale, mayAwaitSystemPrompt });
