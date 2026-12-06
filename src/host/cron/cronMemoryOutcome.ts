@@ -55,7 +55,6 @@ export function readCronMemoryOutcome(
   let saveDeclinedAfterRead = false;
   let memorySaved = false;
   let otherSucceeded = false;
-  // Any other failed step (an export that errored, say) means the declined save is not the only gap.
   let otherFailed = false;
   // The run-level marker is absent once any approved step succeeded (an approved shell listing,
   // say), so count the denials here too. Automatic retry skips are not the user's decisions.
@@ -84,7 +83,10 @@ export function readCronMemoryOutcome(
   }
   if (!digest.notDone && memorySaved && !otherSucceeded && !permissionDenied) return { memorySaved: true };
   const declined = permissionDenied ?? { count: deniedSteps.length, steps: deniedSteps };
-  if (!saveDeclinedAfterRead || otherFailed || declined.count !== 1 || declined.steps[0]?.reason !== 'user') return {};
+  // Only override the model's verdict when the declined save is the run's only gap: no other step
+  // failed (an export that errored, say) and the run listed nothing it produced (a written report).
+  if (!saveDeclinedAfterRead || otherFailed || digest.artifacts.length > 0
+    || declined.count !== 1 || declined.steps[0]?.reason !== 'user') return {};
 
   const reason = readCronDigestReason(digest);
   const finding = reason && findCompletedReadConclusion(reason);

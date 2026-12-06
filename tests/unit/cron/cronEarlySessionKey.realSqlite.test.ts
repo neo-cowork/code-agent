@@ -189,6 +189,18 @@ const approvedListingAndReadMessages: RunMessage[] = [
     { toolCallId: 'read', success: true, output: '项目,金额\n办公用品,240\n快递费,85\n印刷服务,1280\n软件续费,790\n' },
   ] },
 ];
+// The r1 real run: the report text was written, a successful check found no pandoc, so no PDF.
+const reportWrittenExportSkippedMessages: RunMessage[] = [
+  { role: 'assistant', content: '', toolCalls: [
+    { id: 'report', name: 'Write', arguments: { file_path: 'billing/report.md', content: '# 账单核查\n印刷服务 1280 元\n' } },
+    { id: 'pandoc', name: 'Bash', arguments: { command: 'which pandoc; echo "exit=$?"' } },
+  ] },
+  { role: 'tool', content: '', toolResults: [
+    { toolCallId: 'report', success: true, output: 'Created file: billing/report.md (19 chars)',
+      metadata: { outputPath: 'billing/report.md', userApproved: true } },
+    { toolCallId: 'pandoc', success: true, output: 'exit=1\n', metadata: { executionStarted: true, userApproved: true } },
+  ] },
+];
 const declinedSaveMessages: RunMessage[] = saveMessages([{
   ...approvalDenied,
   metadata: {
@@ -245,6 +257,7 @@ describe.each([
     doneTitle: 'Task completed',
     incompleteTitle: 'Task incomplete',
     exportFailed: 'Exporting the report to PDF failed, so no report file was made.',
+    exportSkipped: 'The report was written as text, but pandoc is not installed here, so it could not be exported to PDF.',
   },
   {
     locale: 'zh',
@@ -264,10 +277,11 @@ describe.each([
     doneTitle: '任务完成',
     incompleteTitle: '任务未完成',
     exportFailed: '报告导出为 PDF 时失败了，所以没有生成报告文件。',
+    exportSkipped: '报告已写成文字版，但这台电脑没有装 pandoc，所以没能导出成 PDF。',
   },
 ])('scheduled memory outcomes ($locale)', ({
   locale, name, finding, saved, refusal, sameSentence, preparation, noChanges, notSaved,
-  billFinding, billRest, doneTitle, incompleteTitle, exportFailed,
+  billFinding, billRest, doneTitle, incompleteTitle, exportFailed, exportSkipped,
 }) => {
   beforeEach(() => { state.locale = locale; });
 
@@ -430,6 +444,30 @@ ${exportFailed}
 outcome: not_done
 </cron_summary>`);
     expect(result.digest).toMatchObject({ notDone: true });
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ succeeded: true, incomplete: true }),
+      expect.anything(),
+    );
+    expect(recentBanners()[0]?.title.startsWith(`${incompleteTitle} - `)).toBe(true);
+  });
+
+  it('keeps incomplete when the run also wrote a report but could not export it', async () => {
+    const recentBanners = await deliverNextCompletionForReal();
+    const period = locale === 'en' ? '.' : '。';
+    const { result } = await triggerWithMessages(name, [
+      ...approvedListingAndReadMessages, ...reportWrittenExportSkippedMessages,
+      ...discoveryMessages, ...declinedSaveMessages,
+    ], `<cron_summary>
+urgency: fyi
+${billFinding}${period}
+${exportSkipped}
+${refusal}${period}
+artifact: billing/report.md
+outcome: not_done
+</cron_summary>`);
+    expect(result.digest).toMatchObject({ notDone: true, artifacts: ['billing/report.md'] });
     expect(result).not.toHaveProperty('declinedMemorySave');
     expect(result).not.toHaveProperty('readFinding');
     expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
