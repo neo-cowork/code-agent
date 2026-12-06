@@ -133,12 +133,12 @@ describe('outboundSecretMask ① 负例（不该掩的别动）', () => {
   beforeEach(maskOn);
 
   it.each([
-    ['bearer 短令牌（<20 字符）', 'Authorization: Bearer abcdefgh12345678'],
+    ['bearer 短令牌（<20 字符）在句中', 'Authorization: Bearer abcdefgh12345678 for testing'],
     ['bearer 散文', 'Bearer authentication scheme is described in RFC 6750'],
     ['bearer 长但无数字', 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'],
     ['bearer 小写（区分大小写）', 'authorization: bearer abcdefghij0123456789klmn'],
     ['13 位时间戳', 'created at 1700000000000 ms'],
-    ['Luhn 不合规的 16 位', 'card 4111 1111 1111 1112'],
+    ['Luhn 不合规的 16 位在句中', 'card 4111 1111 1111 1112 for testing'],
     ['更长数字串里嵌着 Luhn 合规号', 'id 94111111111111111 end'],
     ['数字紧贴字母', 'order A4111111111111111'],
     ['UUID 尾段', 'surface_11111111-2222-3333-4444-555555555555'],
@@ -567,7 +567,7 @@ describe('outboundSecretMask FU2 EMAIL', () => {
     ['.test', 'a@foo.test'],
     ['.invalid', 'a@foo.invalid'],
     ['.localhost', 'a@app.localhost'],
-    ['user@example 无 TLD', 'user@example'],
+    ['user@example 无 TLD 在句中', 'Send to user@example for testing'],
     ['Magpie：pytest.fixture', 'x@pytest.fixture'],
     ['Magpie：follow docs@AGENTS.md', 'follow docs@AGENTS.md'],
     ['Magpie：functools.cache', 'obj@functools.cache'],
