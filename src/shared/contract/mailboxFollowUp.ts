@@ -2,12 +2,13 @@ export interface MailboxFollowUpView {
   counterparty: string | null;
   promise: string | null;
   dueDate: string | null;
+  nudgeDraft: string | null;
   status: 'open' | 'closed' | 'deleted';
 }
 
 export interface MailboxFollowUpReceipt {
   id: string;
-  kind: 'tracking' | 'reply';
+  kind: 'tracking' | 'reply' | 'due';
 }
 
 export function isMailboxFollowUpDate(value: unknown): value is string {

@@ -29,6 +29,7 @@ import type { CronMailWatermarkStore } from './cronMailWatermarkStore';
 import {
   classifyMailboxFollowUp,
   deliverMailboxFollowUpReceipts,
+  remindDueMailboxFollowUps,
   trackMailboxFollowUp,
   type FollowUpMailHeaders,
 } from './cronMailboxFollowUp';
@@ -228,13 +229,16 @@ export async function pollMailboxJob(
   const knownValidity = uidValidityOf(state.seededFor, prefix);
   const sinceUid = knownValidity === undefined || !state.seededFor ? undefined : highestUid(state.seenKeys, state.seededFor);
   let listing: Awaited<ReturnType<CronMailboxReader['list']>>;
-  let address: string | null;
+  let address: string;
+  let account: string | undefined;
   try {
-    address = await deps.reader.connectedAddress();
-    if (address?.toLowerCase() !== schedule.accountId.toLowerCase()) {
-      logger.warn(`mail-forward poll skipped job=${definition.id} cause=${address ? 'address-changed' : 'mailbox-not-connected'}`);
+    const connected = await deps.reader.connectedAddress();
+    if (connected?.toLowerCase() !== schedule.accountId.toLowerCase()) {
+      logger.warn(`mail-forward poll skipped job=${definition.id} cause=${connected ? 'address-changed' : 'mailbox-not-connected'}`);
       return;
     }
+    address = connected;
+    account = address.toLowerCase();
     listing = await deps.reader.list({
       ...(knownValidity !== undefined ? { uidValidity: knownValidity } : {}),
       ...(sinceUid !== undefined ? { sinceUid } : {}),
@@ -242,6 +246,7 @@ export async function pollMailboxJob(
     });
   } catch (error) {
     logger.error(`mail-forward poll failed job=${definition.id} cause=${errorCause(error)}`);
+    if (account) await remindDueMailboxFollowUps(definition, account, deps.now, isCurrent);
     return;
   }
   if (!isCurrent()) return;
@@ -257,6 +262,7 @@ export async function pollMailboxJob(
     remember(state, keys);
     saveWatermark(deps, definition.id, state);
     logger.info(`mail-forward seeded job=${definition.id} uidValidity=${listing.uidValidity} count=${keys.length} cause=${cause}`);
+    await remindDueMailboxFollowUps(definition, account, deps.now, isCurrent);
     return;
   }
   if (ascending.length >= CRON_EVENT_TRIGGER.MAIL_POLL_LIST_LIMIT) {
@@ -265,7 +271,6 @@ export async function pollMailboxJob(
   }
 
   const forward = readMailboxForward(address);
-  const account = address.toLowerCase();
   let roles: ForwardRole[] | undefined;
   for (const message of ascending) {
     const key = eventKey(binding, message.uid);
@@ -346,6 +351,7 @@ export async function pollMailboxJob(
   } catch (error) {
     logger.warn(`mail-follow-up receipt lookup failed cause=${errorCause(error)}`);
   }
+  await remindDueMailboxFollowUps(definition, account, deps.now, isCurrent);
 }
 
 // ---------------------------------------------------------------------------

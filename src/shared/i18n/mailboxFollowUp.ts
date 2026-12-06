@@ -12,3 +12,22 @@ export const mailboxFollowUpReceiptCopy = {
     reply: '收到这封邮件的回复了，已停止跟进。',
   },
 } as const;
+
+export const mailboxFollowUpDueTitle = {
+  zh: '邮件跟进到期',
+  en: 'Email follow-up due',
+} as const;
+
+export function formatMailboxFollowUpDue(
+  language: keyof typeof mailboxFollowUpDueTitle,
+  { counterparty, promise, dueDate }: { counterparty: string | null; promise: string | null; dueDate: string },
+): string {
+  if (language === 'zh') {
+    return counterparty && promise
+      ? `${counterparty}答应的「${promise}」${dueDate}到期，还没有回音。`
+      : `${counterparty ?? '对方'}还没有回复，${promise ? `「${promise}」的` : ''}跟进日期是${dueDate}。`;
+  }
+  return counterparty && promise
+    ? `${counterparty}'s promised ${promise} was due ${dueDate} and there's no reply yet.`
+    : `There's no reply yet${counterparty ? ` from ${counterparty}` : ''}. The follow-up${promise ? ` about ${promise}` : ''} was due ${dueDate}.`;
+}

@@ -5,35 +5,52 @@ import {
   type MailboxFollowUpReceipt,
   type MailboxFollowUpView,
 } from '@shared/contract/mailboxFollowUp';
+import { formatMailboxFollowUpDue, mailboxFollowUpDueTitle } from '@shared/i18n/mailboxFollowUp';
 import type { Message } from '@shared/contract';
 import { useI18n } from '../../../hooks/useI18n';
 import { mailboxFollowUpCopy } from '../../../i18n/mailboxFollowUp';
 import ipcService from '../../../services/ipcService';
 import { Button, Input } from '../../primitives';
 
+const followUpUpdates = new EventTarget();
+type FollowUpUpdate = CustomEvent<{ id: string; sessionId: string; item: MailboxFollowUpView }>;
+
 export function MailboxFollowUpCard({ receipt, sessionId }: {
   receipt: MailboxFollowUpReceipt;
   sessionId: string;
 }) {
   const { language } = useI18n();
-  const copy = mailboxFollowUpCopy[language === 'en' ? 'en' : 'zh'];
+  const locale = language === 'en' ? 'en' : 'zh';
+  const copy = mailboxFollowUpCopy[locale];
   const [item, setItem] = useState<MailboxFollowUpView | null>();
   const [draft, setDraft] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'copyFailed'>();
   const [busy, setBusy] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const { id, kind } = receipt;
 
   useEffect(() => {
-    if (kind !== 'tracking') return;
+    if (kind === 'reply') return;
     let current = true;
     let closed = false;
+    let updated = false;
     void ipcService.invokeDomain<MailboxFollowUpView | null>(IPC_DOMAINS.CONNECTOR, 'mailboxFollowUpGet', { id, sessionId })
       .then((result) => {
-        if (current) setItem(result && closed ? { ...result, status: 'closed' } : result);
+        if (current && !updated) setItem(result && closed ? { ...result, status: 'closed' } : result);
       }, () => {
-        if (current) setItem(null);
+        if (current && !updated) setItem(null);
       });
+    const receiveUpdate = (event: Event) => {
+      const { detail } = event as FollowUpUpdate;
+      if (detail.id !== id || detail.sessionId !== sessionId || (closed && detail.item.status === 'open')) return;
+      updated = true;
+      closed = detail.item.status === 'closed';
+      setItem(detail.item);
+      setDraft(null);
+      setSaveFailed(false);
+    };
+    followUpUpdates.addEventListener('update', receiveUpdate);
     const unsubscribe = ipcService.on(
       IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE,
       (payload: { sessionId?: string; message?: Message }) => {
@@ -47,25 +64,34 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
     );
     return () => {
       current = false;
+      followUpUpdates.removeEventListener('update', receiveUpdate);
       unsubscribe?.();
     };
   }, [attempt, id, kind, sessionId]);
 
-  async function update(action: 'mailboxFollowUpChangeDate' | 'mailboxFollowUpStop', dueDate?: string) {
+  async function update(action: 'mailboxFollowUpChangeDate' | 'mailboxFollowUpStop' | 'mailboxFollowUpReceived', dueDate?: string) {
     setBusy(true);
     setSaveFailed(false);
     try {
       const result = await ipcService.invokeDomain<MailboxFollowUpView | null>(IPC_DOMAINS.CONNECTOR, action, { id, sessionId, dueDate });
-      if (!result) {
+      if (!result || (action === 'mailboxFollowUpReceived' && result.status === 'open')) {
         setSaveFailed(true);
         return;
       }
-      setItem((previous) => previous?.status === 'closed' ? previous : result);
-      setDraft(null);
+      followUpUpdates.dispatchEvent(new CustomEvent('update', { detail: { id, sessionId, item: result } }));
     } catch {
       setSaveFailed(true);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function copyNudge(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('copyFailed');
     }
   }
 
@@ -78,6 +104,34 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
         <p>{copy.loadFailed}</p>
         <Button size="sm" variant="secondary" onClick={() => setAttempt((value) => value + 1)}>{copy.retry}</Button>
       </div>
+    );
+  }
+  if (kind === 'due') {
+    const nudgeDraft = item.nudgeDraft;
+    return (
+      <section aria-label={mailboxFollowUpDueTitle[locale]} data-testid="mailbox-follow-up-due"
+        className="space-y-2 rounded-lg border border-border p-3 text-sm">
+        {item.status === 'closed' && <p>{copy.markedReceived}</p>}
+        {item.status === 'deleted' && <p>{copy.stopped}</p>}
+        {item.status === 'open' && (
+          <>
+            <p>{item.dueDate && formatMailboxFollowUpDue(locale, { ...item, dueDate: item.dueDate })}</p>
+            {nudgeDraft ? (
+              <div data-testid="mailbox-follow-up-draft" dir="auto"
+                className="whitespace-pre-wrap rounded-md bg-muted p-3 [overflow-wrap:anywhere]">{nudgeDraft}</div>
+            ) : <p>{copy.noNudgeDraft}</p>}
+            <div className="flex flex-wrap items-center gap-2">
+              {nudgeDraft && (
+                <Button size="sm" variant="secondary" onClick={() => void copyNudge(nudgeDraft)}>{copy.copy}</Button>
+              )}
+              <Button size="sm" variant="ghost" disabled={busy}
+                onClick={() => void update('mailboxFollowUpReceived')}>{copy.received}</Button>
+            </div>
+            {copyStatus && <p role="status">{copy[copyStatus]}</p>}
+            {saveFailed && <p role="status">{copy.saveFailed}</p>}
+          </>
+        )}
+      </section>
     );
   }
   const summary = item.status === 'closed' ? copy.closed

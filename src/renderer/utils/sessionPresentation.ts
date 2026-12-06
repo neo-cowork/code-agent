@@ -1,4 +1,5 @@
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
+import { mailboxFollowUpReceiptCopy } from '@shared/i18n/mailboxFollowUp';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { localizeCronSessionTitle, parseCronSessionTitle } from '@shared/cronSessionTitle';
 import type { SessionStatus } from '@shared/contract/session';
@@ -101,6 +102,9 @@ const opaqueChannelId = /^(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:oc|ou|c
 
 function localizeDisplaySessionTitle(title: string, language: Language): string {
   const rawTitle = title?.trim() ?? '';
+  if (rawTitle === mailboxFollowUpReceiptCopy.zh.thread || rawTitle === mailboxFollowUpReceiptCopy.en.thread) {
+    return mailboxFollowUpReceiptCopy[language].thread;
+  }
   const placeholder = getSessionTitlePlaceholder(rawTitle, language);
   if (placeholder !== null) return placeholder;
   const stripped = stripAppshotBlocks(rawTitle);

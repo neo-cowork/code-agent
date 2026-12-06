@@ -63,6 +63,15 @@ export function applySessionsMigrations(db: BetterSqlite3.Database, logger: Logg
   }
 }
 
+export function applyMailboxFollowUpMigrations(db: BetterSqlite3.Database, logger: Logger): void {
+  for (const sql of [
+    'ALTER TABLE mailbox_follow_ups ADD COLUMN subject TEXT',
+    'ALTER TABLE mailbox_follow_ups ADD COLUMN counterparty_addresses TEXT',
+    'ALTER TABLE mailbox_follow_ups ADD COLUMN nudged_at INTEGER',
+    'ALTER TABLE mailbox_follow_ups ADD COLUMN nudge_draft TEXT',
+  ]) safeExec(db, sql, logger);
+}
+
 export function applyTelemetryTurnsMigrations(db: BetterSqlite3.Database, logger: Logger): void {
   safeExec(db, "ALTER TABLE telemetry_turns ADD COLUMN agent_id TEXT DEFAULT 'main'", logger);
   safeExec(db, "ALTER TABLE telemetry_turns ADD COLUMN turn_type TEXT NOT NULL DEFAULT 'user'", logger);
