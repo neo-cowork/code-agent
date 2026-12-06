@@ -193,10 +193,9 @@ it.each([
 ] as const)('records notify-only shell argv after window-end (%s, %s)', async (kind, language, title) => {
   await setLanguage(language);
   if (process.platform !== 'darwin') vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
-  const executable = join(testDir, 'record-notify-argv');
-  const argvFile = join(testDir, 'notify-argv');
-  rmSync(argvFile, { force: true });
-  writeFileSync(executable, '#!/bin/sh\nprintf "%s\\0" "$@" > "$0.tmp"\nmv "$0.tmp" "$(dirname "$0")/notify-argv"\n', { mode: 0o700 });
+  const executable = join(testDir, `record-notify-argv-${kind}-${language}`);
+  const argvFile = `${executable}.argv`;
+  writeFileSync(executable, '#!/bin/sh\nprintf "%s\\0" "$@" > "$0.tmp"\nmv "$0.tmp" "$0.argv"\n', { mode: 0o700 });
   vi.stubEnv('CODE_AGENT_SHELL_EXE', executable);
   notificationService.setNativeNotificationSender(null);
   appWindow = new bridge.AppWindow();
@@ -212,10 +211,11 @@ it.each([
   vi.useRealTimers();
 
   const entry = notificationService.getRecentNotifications().at(-1);
+  // The real subprocess may take longer to start on a busy worker.
   await vi.waitFor(() => expect(console.error).toHaveBeenCalledWith(
     expect.stringContaining('Notification delivered natively'),
     expect.objectContaining({ reason: 'no-window-background', via: kind === 'single' ? 'window-end' : 'digest' }),
-  ));
+  ), { timeout: 10_000 });
   const argv = readFileSync(argvFile, 'utf8').split('\0').slice(0, -1);
   expect(argv).toEqual(fixture.argv.map((arg, index) => {
     switch (fixture.argv[index - 1]) {

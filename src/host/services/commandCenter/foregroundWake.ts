@@ -30,6 +30,7 @@ import type { SessionCommandTask } from './sessionCommandCenter';
 import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
 import { relayedInputMetadata } from './relayedInput';
 import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
+import { getReapedSystemPromptReply } from '../../../shared/i18n/sessionTaskSlot';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
@@ -625,16 +626,19 @@ export function createForegroundWake(
         pending = undefined;
       }
 
-      if (status === 'failed' && task.verdict === 'browser_capacity') {
+      // 回收时在途命令可能卡在系统授权框（FB-4070）：模型轮曾回「允许或不允许都行」「去系统设置里打开」，
+      // 与任务卡相反，提示词约束也压不住。和浏览器满载一样由宿主投固定回复，不起模型轮。
+      if (status === 'failed' && (task.verdict === 'browser_capacity' || task.reapedAtSystemPrompt)) {
         const userRequest = session.messages.findLast((message) => (
           message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp <= task.createdAt
         ));
         const locale = detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
+        const capacity = task.verdict === 'browser_capacity';
         await manager.deliverForegroundReply(sessionId, {
-          id: `session-browser-capacity-${task.id}`,
+          id: capacity ? `session-browser-capacity-${task.id}` : `session-reaped-system-prompt-${task.id}`,
           role: 'assistant',
-          content: BROWSER_CAPACITY_WAIT_REPLY[locale],
+          content: capacity ? BROWSER_CAPACITY_WAIT_REPLY[locale] : getReapedSystemPromptReply(locale),
           timestamp: Date.now(),
           ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
         });
