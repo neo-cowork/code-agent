@@ -8,7 +8,8 @@
 // ============================================================================
 
 import React from 'react';
-import { Bot, CalendarDays, FileSpreadsheet, Globe, Settings2, Shield, Terminal } from 'lucide-react';
+import { Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, Settings2, Shield, Terminal } from 'lucide-react';
+import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../../hooks/useI18n';
 import type { Language } from '../../i18n';
@@ -33,6 +34,7 @@ type ApprovalKind =
   | 'web_action'
   | 'web_upload'
   | 'web_clipboard'
+  | 'memory_draft'
   | 'role_setting'
   | 'subtask'
   | 'calendar_read'
@@ -91,6 +93,7 @@ function readObjectLabel(request: PermissionRequest, t: Translations): string | 
 
 function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   const tool = request.tool.trim();
+  if (tool === 'ProposeProjectMemory') return 'memory_draft';
   const lower = tool.toLowerCase();
   if (lower === 'set_role_proactivity') return 'role_setting';
   if (lower === 'spawn_agent' || lower === 'agentspawn') return 'subtask';
@@ -196,6 +199,8 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
     case 'web_upload':
     case 'web_clipboard':
       return React.createElement(Globe, { size: 20 });
+    case 'memory_draft':
+      return React.createElement(FilePenLine, { size: 20 });
     case 'role_setting':
       return React.createElement(Settings2, { size: 20 });
     case 'subtask':
@@ -292,6 +297,16 @@ function describeKind(
     }
     case 'web_clipboard':
       return { kind, title: p.titleWebClipboard, question: p.questionWebClipboard, consequence: p.consequenceWebClipboard, icon };
+    case 'memory_draft': {
+      const copy = getProposeProjectMemoryPreviewMessages(language);
+      return {
+        kind,
+        title: copy.cardTitle,
+        question: request.details.preview?.summary || copy.summaryNoTopic,
+        consequence: copy.cardNote,
+        icon,
+      };
+    }
     case 'role_setting':
       return {
         kind,

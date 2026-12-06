@@ -33,6 +33,7 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 
 import { markInterruptedLoops } from '../../../src/host/loop/loopStartupRecovery';
 import { captureLoopOwnerStamp } from '../../../src/host/loop/loopOwnership';
+import * as hostUiLocale from '../../../src/host/config/hostUiLocale';
 import type { SessionAutomationOwnerIdentity } from '../../../src/shared/contract/sessionAutomation';
 import {
   createBackgroundTaskLedger,
@@ -265,6 +266,36 @@ describe('markInterruptedLoops（N-LOOP-DURABLE 刀1：启动时把残留 runnin
       recordStatus: 'failed',
       summary: '应用关闭时中断，未能继续',
     }));
+  });
+
+  it('界面语言为 en 时，中断收口写给用户的摘要与通知是英文', async () => {
+    const localeSpy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue('en');
+    try {
+      automationState.record = {
+        id: 'loop:loop_en', sourceSessionId: 'session-1', type: 'loop', status: 'running', title: 'Loop · watch the build',
+      };
+      const db = createGhostDb();
+      insertAutomation(db, {
+        id: 'loop:loop_en', sessionId: 'session-1', title: 'Loop · watch the build', sourceRefId: 'loop_en',
+        owner: { pid: deadOwnerPid() },
+      });
+
+      expect(await markInterruptedLoops(db)).toBe(1);
+
+      expect(automationState.recordEvent).toHaveBeenCalledWith(expect.objectContaining({
+        automationId: 'loop:loop_en',
+        summary: 'Interrupted when the app closed, so it could not continue',
+      }));
+      const task = getBackgroundTaskLedger().getTask('loop_en');
+      expect(task?.summary).toBe('Interrupted when the app closed, so it could not continue');
+      const revived = createBackgroundTaskLedger();
+      revived.setStore(new SqliteBackgroundTaskStore(db));
+      const drained = revived.drainNotifications('session-1');
+      expect(drained[0].message).toBe('Loop · watch the build was interrupted when the app closed, so it could not continue');
+      expect(JSON.stringify([drained, task?.summary, automationState.recordEvent.mock.calls])).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      localeSpy.mockRestore();
+    }
   });
 
   it('库不可用或没有 session_automations 表时静默跳过，不算错误', async () => {

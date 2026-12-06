@@ -75,6 +75,8 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
   'web_action', 'web_upload', 'web_clipboard', 'folder_access',
   // 跑宏 / 经 Excel 写工作簿会改动用户的文件，卡面说一句。
   'excel_workbook',
+  // 记忆草稿允许后不会马上用上，卡面说清要去「设置 → 记忆」确认。
+  'memory_draft',
 ]);
 
 export function PermissionCard({

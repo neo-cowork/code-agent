@@ -316,6 +316,8 @@ toolStepHumanize: {
   browserAction: '浏览器',
   askUser: '向你提了一个问题',
   memoryStore: '记住了一条信息',
+  memoryDraft: '保存了项目记忆草稿',
+  memoryDraftExisted: '项目记忆已存在，未覆盖',
   memorySearch: '搜索了记忆',
   // 纯内部动作（ToolSearch）：只进展开明细，不进主流聚合
   toolSearch: '查找了可用工具',
@@ -830,6 +832,8 @@ toolStepHumanize: {
   browserAction: 'Browser',
   askUser: 'Asked you a question',
   memoryStore: 'Saved a memory',
+  memoryDraft: 'Saved a project-memory draft',
+  memoryDraftExisted: 'Project memory already exists; not overwritten',
   memorySearch: 'Searched memory',
   // Internal-only (ToolSearch): expanded detail only, never main-stream aggregate
   toolSearch: 'Looked up available tools',
