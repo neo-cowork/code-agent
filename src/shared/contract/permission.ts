@@ -502,6 +502,9 @@ export function normalizePermissionAskResult(
 export enum PermissionRequestReason {
   /** 写入工作区目录之外的文件 */
   FileWriteOutsideWorkspace = 'file_write_outside_workspace',
+  FileWriteOutsideHome = 'file_write_outside_home',
+  ProtectedSettingsWrite = 'protected_settings_write',
+  OutboundSend = 'outbound_send',
   /** 写目标无法解析，且运行已配置路径禁止 */
   UncertainWriteTargetWithPathDeny = 'uncertain_write_target_with_path_deny',
   /** 执行 Shell 命令（潜在高风险操作面） */
@@ -517,15 +520,21 @@ export enum PermissionRequestReason {
 }
 
 /**
- * 把结构化原因码映射为人类可读文案（中文）。
+ * Bind each reason code to a fallback message. The renderer localizes Full access reasons.
  *
- * 这是 reason 文案的**唯一来源**（i18n 集中点）。switch 穷尽所有枚举值，
+ * switch 穷尽所有枚举值，
  * 末尾的 `never` 守卫保证：未来给枚举新增值却忘了补文案时，TypeScript 编译报错。
  */
 export function permissionReasonText(code: PermissionRequestReason): string {
   switch (code) {
     case PermissionRequestReason.FileWriteOutsideWorkspace:
       return '写入工作区外的文件';
+    case PermissionRequestReason.FileWriteOutsideHome:
+      return 'This writes outside your home folder. Full access still asks before writing there.';
+    case PermissionRequestReason.ProtectedSettingsWrite:
+      return 'This changes files that protect Neo’s settings and permissions. Full access still asks before changing them.';
+    case PermissionRequestReason.OutboundSend:
+      return 'This sends information to someone or to an external service. Full access still asks before sending.';
     case PermissionRequestReason.UncertainWriteTargetWithPathDeny:
       return '写目标无法解析且已配置路径禁止';
     case PermissionRequestReason.ShellHighRisk:
