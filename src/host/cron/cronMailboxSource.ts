@@ -16,6 +16,7 @@
 // ============================================================================
 
 import type { CronJobDefinition, CronMailForwardRoute, EventConnectorMailScheduleConfig } from '../../shared/contract/cron';
+import type { MailboxForwardReference } from '../../shared/contract/mailboxForward';
 import { CRON_EVENT_TRIGGER, MAILBOX_CONNECTOR_ID, MAILBOX_INBOX } from '../../shared/constants';
 import { mailboxForwardCopy } from '../../shared/i18n/mailboxForward';
 import type { BoundedDedupeSet } from '../channels/inboundDedupe';
@@ -33,7 +34,8 @@ import {
   trackMailboxFollowUp,
   type FollowUpMailHeaders,
 } from './cronMailboxFollowUp';
-import { ensureMailboxForwardLanguageSync } from './cronMailboxForwardJob';
+import type { InboxMessageIdentity } from '../connectors/mailbox/imap';
+import { ensureMailboxForwardLanguageSync, readSendCapableRoleIds } from './cronMailboxForwardJob';
 
 const logger = createLogger('MailForward');
 
@@ -48,6 +50,7 @@ interface MailboxListedMail extends FollowUpMailHeaders {
 
 interface MailboxReadout {
   text: string;
+  subject: string;
   attachments: Array<{ name: string; path: string }>;
 }
 
@@ -58,7 +61,7 @@ export interface CronMailboxReader {
     uidValidity: number;
     messages: readonly MailboxListedMail[];
   }>;
-  read(uid: number, attachmentDir: string, saveAttachments?: boolean): Promise<MailboxReadout>;
+  read(uid: number, attachmentDir: string, saveAttachments?: boolean, identity?: InboxMessageIdentity): Promise<MailboxReadout>;
 }
 
 /** Routing a polled mail carries into the run (all of it derived from untrusted mail). */
@@ -71,6 +74,8 @@ export interface MailForwardFields {
   reply: boolean;
   /** The user wants the result mailed back, but the routed expert cannot send mail. */
   replyWithheld?: true;
+  reference?: MailboxForwardReference;
+  redo?: true;
   /** Set when the run starts: the folder made for this mail and the files saved in it. */
   workingDirectory?: string;
   attachments?: string[];
@@ -96,17 +101,25 @@ export function createDefaultMailboxReader(): CronMailboxReader {
       const data = result.data as { uidValidity: number; messages: MailboxListedMail[] };
       return { uidValidity: data.uidValidity, messages: Array.isArray(data.messages) ? data.messages : [] };
     },
-    async read(uid, attachmentDir, saveAttachments) {
-      const result = await mailboxConnector().execute('read_message', { uid, attachmentDir, ...(saveAttachments === false ? { saveAttachments } : {}) });
-      const data = result.data as { text?: unknown; attachments?: unknown };
+    async read(uid, attachmentDir, saveAttachments, identity) {
+      const result = await mailboxConnector().execute('read_message', { uid, attachmentDir, ...(saveAttachments === false ? { saveAttachments } : {}), ...(identity ? { identity } : {}) });
+      const data = result.data as { text?: unknown; subject?: unknown; attachments?: unknown };
       const attachments = Array.isArray(data.attachments)
         ? (data.attachments as Array<{ name?: unknown; path?: unknown }>)
           .filter((item) => typeof item.path === 'string' && item.path)
           .map((item) => ({ name: String(item.name ?? ''), path: String(item.path) }))
         : [];
-      return { text: typeof data.text === 'string' ? data.text : '', attachments };
+      return {
+        text: typeof data.text === 'string' ? data.text : '',
+        subject: typeof data.subject === 'string' ? data.subject : '',
+        attachments,
+      };
     },
   };
+}
+
+export function inboxIdentity({ account, uidValidity, senderAddress }: MailboxForwardReference): InboxMessageIdentity {
+  return { account, uidValidity, senderAddress };
 }
 
 function errorCause(error: unknown): string {
@@ -339,7 +352,10 @@ export async function pollMailboxJob(
           ...(route.unknownName ? { unknownName: route.unknownName } : {}),
           title: route.title,
           reply: forward.replyWithResult && expertCanSend,
-          ...(forward.replyWithResult && !expertCanSend ? { replyWithheld: true as const } : {}),
+          ...(forward.replyWithResult && !expertCanSend ? {
+            replyWithheld: true as const,
+            reference: { jobId: definition.id, account, mailbox: MAILBOX_INBOX, uid: message.uid, uidValidity: listing.uidValidity, senderAddress },
+          } : {}),
         },
       },
     });
@@ -396,10 +412,19 @@ export async function prepareForwardedMail<T extends ForwardedMail>(reader: Cron
     await workDirectory.materializeSessionWorkDirectory(workingDirectory);
   } catch (error) {
     logger.error(`mail-forward folder not made job=${jobId} uid=${mail.messageId} cause=${errorCause(error)}`);
+    if (forward.redo) throw error;
     return { ...mail, bodyUnavailable: true, forward: { ...forward, title, workingDirectory: '', attachments: [] } };
   }
   try {
-    const readout = await reader.read(mail.messageId, workingDirectory);
+    const { reference } = forward;
+    const readout = await reader.read(mail.messageId, workingDirectory, undefined, reference && inboxIdentity(reference));
+    if (forward.redo) {
+      const eligible = !forward.roleId || (await readSendCapableRoleIds()).includes(forward.roleId);
+      const settings = readMailboxForward(mail.account);
+      if (!eligible || !settings.enabled || !settings.allowedSenders.includes(forward.senderAddress)) {
+        throw new Error('MAIL_FORWARD_REDO_NO_LONGER_ALLOWED');
+      }
+    }
     const sanitized = getInputSanitizer().sanitize(readout.text, 'mailbox-forward', { scope: 'lenient' });
     if (sanitized.warnings.length > 0) {
       logger.warn(`mail-forward body flagged uid=${mail.messageId} warnings=${sanitized.warnings.length} blocked=${sanitized.blocked}`);
@@ -415,6 +440,7 @@ export async function prepareForwardedMail<T extends ForwardedMail>(reader: Cron
     };
   } catch (error) {
     logger.error(`mail-forward read failed job=${jobId} uid=${mail.messageId} cause=${errorCause(error)}`);
+    if (forward.redo) throw error;
     return { ...mail, bodyUnavailable: true, forward: { ...forward, title, workingDirectory, attachments: [] } };
   }
 }
@@ -466,6 +492,6 @@ export function forwardedMailRoute(forward: MailForwardFields): CronMailForwardR
     ...(forward.workingDirectory ? { workingDirectory: forward.workingDirectory } : {}),
     ...(forward.attachments && forward.attachments.length > 0 ? { inputFiles: [...forward.attachments] } : {}),
     ...(forward.reply ? { replyTo: forward.senderAddress } : {}),
-    ...(forward.replyWithheld ? { replyWithheld: true } : {}),
+    ...(forward.replyWithheld ? { replyWithheld: true, reference: forward.reference } : {}),
   };
 }

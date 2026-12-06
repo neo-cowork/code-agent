@@ -59,6 +59,8 @@ import { TurnTimelineNodeRenderer } from './TraceTimelineNodes';
 import { MessageContextFrame, MessageContextMenu } from './MessageContextMenu';
 import { messageContextMenuId } from './useMessageContextInterventions';
 import { BackgroundWakeFailureNote } from './BackgroundWakeFailureNote';
+import { mailboxForwardCopy } from '@shared/i18n/mailboxForward';
+import { MailboxForwardRedo } from './MailboxForwardRedo';
 import { MailboxFollowUpCard } from './MailboxFollowUpCard';
 import { StepLimitContinue } from './StepLimitContinue';
 
@@ -886,6 +888,16 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
     return (
       <div className="py-1.5 text-sm leading-relaxed text-zinc-300" data-testid="background-task-stopped-note">
         {node.content}
+      </div>
+    );
+  }
+
+  if (node.metadata?.mailForwardReplyWithheld && node.metadata.mailForwardReference && sessionId) {
+    const messageId = node.messageId ?? node.id;
+    return (
+      <div className="space-y-2 px-3 py-1.5 text-xs text-muted-foreground">
+        <p><HumanizedText text={mailboxForwardCopy[language === 'en' ? 'en' : 'zh'].replyWithheldNotice} /></p>
+        <MailboxForwardRedo key={messageId} sessionId={sessionId} messageId={messageId} />
       </div>
     );
   }

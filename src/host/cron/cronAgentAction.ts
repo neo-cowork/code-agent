@@ -184,7 +184,7 @@ export async function executeCronAgentAction(
         role: 'system',
         content: mailboxForwardCopy[getHostUiLocale()].replyWithheldNotice,
         timestamp: Date.now(),
-        metadata: { mailForwardReplyWithheld: true } satisfies SystemEventMessageMetadata,
+        metadata: { mailForwardReplyWithheld: true, mailForwardReference: mailForward.reference } satisfies SystemEventMessageMetadata,
       };
       await getSessionManager().addMessageToSession(cronSession.id, message);
       tm.emitAgentEventForSession(cronSession.id, { type: 'message', data: message });
