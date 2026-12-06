@@ -171,7 +171,11 @@ function isShortResumeReply(userText: string): boolean {
   const text = userText.trim();
   if (text.search(HANDOFF_PATH) !== -1) return false;
 
-  const compactLength = [...text.replace(RESUME_PUNCTUATION, '')].length;
+  const compactText = text.replace(RESUME_PUNCTUATION, '');
+  // A standalone acknowledgement can answer the parked browser's wait.
+  if (compactText === '好' || compactText === '嗯') return true;
+
+  const compactLength = [...compactText].length;
   if (compactLength === 0 || text.replace(RESUME_TOKEN, '').replace(RESUME_PUNCTUATION, '') !== '') return false;
   if (compactLength <= 20) return true;
 

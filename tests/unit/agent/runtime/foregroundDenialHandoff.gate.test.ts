@@ -323,8 +323,8 @@ describe('foreground narrowing gate', () => {
       '我已经登录了，先帮我数 PDF',
       '好了继续吧，再数一下 PDF',
       "I'm done, please count the PDFs",
-      '好',
-      '嗯',
+      '好，帮我数 PDF',
+      '嗯，帮我数 PDF',
     ])('hands off a new request independently while keeping the parked window: %s', async (userText) => {
       const task = await spawnHandoff('alive', userText, {
         id: 'new-request',
@@ -340,6 +340,10 @@ describe('foreground narrowing gate', () => {
     });
 
     it.each([
+      '好',
+      '嗯',
+      ' 好！ ',
+      '嗯。',
       'done, continue',
       '登录好了',
       '我登录好了',
@@ -351,9 +355,10 @@ describe('foreground narrowing gate', () => {
       'done, please continue',
     ])('resumes the parked page for %s', async (userText) => {
       const task = await spawnHandoff('alive', userText);
+      const reply = userText.trim();
       expect(task.title).toBe('读取图书馆本周值班');
-      expect(task.prompt).toContain(`<original_user_request context_only="true">\n${earlierRequest}\n\n${userText}\n</original_user_request>`);
-      expect(task.prompt).toContain(`<drafted_task_plan>\n${userText}\n\n`);
+      expect(task.prompt).toContain(`<original_user_request context_only="true">\n${earlierRequest}\n\n${reply}\n</original_user_request>`);
+      expect(task.prompt).toContain(`<drafted_task_plan>\n${reply}\n\n`);
       expect(task.prompt).toContain(`"${title}" <${url}>`);
       expect(task.prompt).toContain('Do not navigate again');
     });
