@@ -222,6 +222,12 @@ export interface PermissionRequestData {
   agentId?: string;
   runId?: string;
   parentToolUseId?: string;
+  /**
+   * Host-owned anchor: id of the user message of the turn that started this call.
+   * toolExecutor stamps it from ExecuteOptions; a value arriving inside a tool's own
+   * request is overwritten, never trusted.
+   */
+  sourceMessageId?: string;
   forceConfirm?: boolean;
   /**
    * forceConfirm 的成因标记（N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2）：

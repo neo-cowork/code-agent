@@ -226,6 +226,11 @@ export interface AgentRunOptions {
   parentRunId?: string;
   /** Host-captured permission context of the turn that delegated this background task. */
   delegatedUserRuleContext?: import('../permissions/runPolicySnapshot').RunUserRuleContext;
+  /**
+   * 审批卡「用户原话」锚点覆盖：发起这个 run 的那一轮的用户消息 id（后台 lane 自己的
+   * 用户行是任务书 meta，不能当引用）。由 spawn 方在派活时捕获并随 run 透传。
+   */
+  approvalQuoteMessageId?: string;
   /** 已由上层分配独立执行槽时，禁止分析器再次进入 AutoAgent 扇出。 */
   disableAutoAgent?: boolean;
   /**

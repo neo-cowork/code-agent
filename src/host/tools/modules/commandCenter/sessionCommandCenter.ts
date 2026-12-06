@@ -242,6 +242,9 @@ export async function executeDelegateTask(
     parentRunId: ctx.runId,
     parentTurnId: ctx.turnId,
     toolCallId: ctx.currentToolCallId,
+    // 审批卡「用户原话」锚点在 spawn 这一刻捕获：排队任务可能等会话里又进了新话才开工，
+    // 开工时再查最新消息就会引用到别轮的话。
+    approvalQuoteMessageId: ctx.sourceMessageId,
   };
   const result = await getSessionCommandCenter().spawn(spawnInput);
   if (result.outcome === 'requires_choice') {
