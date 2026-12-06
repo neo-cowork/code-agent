@@ -727,7 +727,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           existingPreannounce: commandCenterPreannounce,
           userMessage: extractUserRequestText(latestUserMessage),
           emitPreview: (preview) => {
-            ctx.runtime.turn.appendStreamedContent(preview);
+            ctx.runtime.turn.appendCommandCenterPreannounce(preview);
             emitAssistantMessageDelta(ctx, 'content', preview);
           },
           emitToolStart: () => ctx.runtime.onEvent({
