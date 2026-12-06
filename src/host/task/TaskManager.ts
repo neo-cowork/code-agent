@@ -12,7 +12,6 @@
 //   侧栏经 messageCount 兜底推导为「已完成」。
 // ============================================================================
 
-import { abortBackgroundQuestionsForHelper } from '../tools/utils/backgroundQuestionLedger';
 import { EventEmitter } from 'events';
 import { app, AppWindow, hasInteractiveUi } from '../platform';
 import type { AgentEvent, Message, MessageMetadata, MessageSnapshotData, PermissionRequest } from '../../shared/contract';
@@ -42,15 +41,12 @@ import { executingBackgroundPrimaryRunId, interruptHeldBackgroundRuns, withBackg
 import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
-import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
-import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
-import { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import { releaseBackgroundRun, resolveBackgroundRunCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
-import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
 import {
@@ -390,33 +386,8 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const messages = typeof orchestrator.getMessages === 'function'
-          ? orchestrator.getMessages().filter((message) => !inheritedMessageIds.has(message.id))
-          : [];
-        const finalMessage = [...messages]
-          .reverse()
-          .find((message) => message.role === 'assistant' && message.content?.trim());
-        const seenArtifactLocations = new Set<string>();
-        const artifacts = messages.flatMap((message) => (
-          (message.toolResults ?? []).flatMap((result) => collectToolArtifactsFromMetadata(result.metadata))
-        )).filter((artifact) => {
-          const location = artifact.path ?? artifact.url;
-          if (!isDeliverableArtifact(artifact) || !location || seenArtifactLocations.has(location)) return false;
-          seenArtifactLocations.add(location);
-          return true;
-        });
-        const terminal = resolveBackgroundRunTerminal({
-          messages,
-          finalText: finalMessage?.content,
-          artifactCount: artifacts.length,
-          workingDirectory: session?.workingDirectory,
-          locale: resolveSessionTaskResultLocale(),
-        });
-        this.emitEvent(terminal.type, sessionId, {
-          taskId,
-          ...terminal.data,
-          ...(terminal.type !== 'task_cancelled' && artifacts.length ? { artifacts } : {}),
-        });
+        const completion = resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory);
+        this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
       }
     } catch (error) {
       const live = this.backgroundRuns.get(taskId);
@@ -432,12 +403,7 @@ export class TaskManager extends EventEmitter {
         });
       }
     } finally {
-      abortBackgroundQuestionsForHelper(taskId);
-      this.backgroundRuns.delete(taskId);
-      this.outcomeEventFilter.clear(taskId);
-      for (const [requestId, ownerTaskId] of this.backgroundPermissionOwners) {
-        if (ownerTaskId === taskId) this.backgroundPermissionOwners.delete(requestId);
-      }
+      releaseBackgroundRun(taskId, this.backgroundRuns, this.outcomeEventFilter, this.backgroundPermissionOwners);
     }
   }
 
