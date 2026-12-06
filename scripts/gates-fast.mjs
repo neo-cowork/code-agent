@@ -260,7 +260,7 @@ try {
     await command(['bash', 'scripts/check-prompt-version-bump.sh', '--base', receipt.baseSha, '--head', receipt.headSha]);
     const tsFiles = receipt.changedFiles.filter((file) => /\.tsx?$/.test(file) && fs.existsSync(file));
     for (const file of tsFiles) await command(['bash', 'scripts/check-hardcoded-models.sh', '--file', file]);
-    const lintFiles = tsFiles.filter((file) => !file.startsWith('admin-console/') && !file.startsWith('docs/'));
+    const lintFiles = tsFiles.filter((file) => !file.startsWith('docs/'));
     if (lintFiles.length) await command([process.execPath, 'node_modules/eslint/bin/eslint.js', ...lintFiles]);
   });
   await gate('vitest', true, async () => {

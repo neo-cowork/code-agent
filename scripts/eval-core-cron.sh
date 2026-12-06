@@ -115,7 +115,7 @@ else
   fi || { echo "!!! 专用树准备失败：$TREE"; exit 1; }
   # -e 对悬空软链是假：主仓那三处还没装依赖时会每次重建，得连 -L 一起判。
   # ⚠ 上限：依赖借的是主仓的。主仓停在一个 package-lock 与 main 不一致的分支上时，专用树跑的是别人的依赖树。
-  for M in node_modules vercel-api/node_modules admin-console/node_modules; do
+  for M in node_modules vercel-api/node_modules; do
     [ -e "$TREE/$M" ] || [ -L "$TREE/$M" ] || ln -s "$REPO/$M" "$TREE/$M"
   done
   mkdir -p "$TREE/src-tauri/target"
