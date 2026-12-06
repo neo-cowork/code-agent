@@ -3,8 +3,9 @@
 // 监听 AI 学习事件，显示 toast 通知，处理低置信度确认
 // ============================================================================
 
-import { useEffect, useCallback, useState } from 'react';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import { IPC_CHANNELS } from '@shared/ipc';
+import { MEMORY_TIMEOUTS } from '@shared/constants';
 import type { MemoryLearnedEvent, MemoryConfirmRequest, MemoryConfirmView } from '@shared/contract/memory';
 import { toast } from './useToast';
 import { createLogger } from '../utils/logger';
@@ -55,6 +56,16 @@ const TYPE_LABELS: Record<string, string> = {
 export function useMemoryLearning() {
   const showToast = toast.show;
   const [pendingConfirms, setPendingConfirms] = useState<PendingMemoryConfirm[]>([]);
+  // host 等待确认满 MEMORY_TIMEOUTS.DIRECTIVE_CONFIRM 就按「未确认」放弃（directiveMemoryConfirmation.ts），
+  // 且不会再通知页面；弹窗必须同步到期撤下，否则任务早已结束弹窗还挂着，迟到的点击也不会再保存任何东西。
+  const expiryTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  const dropPendingConfirm = useCallback((id: string) => {
+    const timer = expiryTimersRef.current.get(id);
+    if (timer) clearTimeout(timer);
+    expiryTimersRef.current.delete(id);
+    setPendingConfirms((prev) => prev.filter((p) => p.id !== id));
+  }, []);
 
   /**
    * 处理学习完成事件
@@ -99,8 +110,12 @@ export function useMemoryLearning() {
           view: request.view,
         },
       ]);
+      const timers = expiryTimersRef.current;
+      const previous = timers.get(request.id);
+      if (previous) clearTimeout(previous);
+      timers.set(request.id, setTimeout(() => dropPendingConfirm(request.id), MEMORY_TIMEOUTS.DIRECTIVE_CONFIRM));
     },
-    []
+    [dropPendingConfirm]
   );
 
   /**
@@ -113,7 +128,7 @@ export function useMemoryLearning() {
       await ipcService.invoke(IPC_CHANNELS.MEMORY_CONFIRM_RESPONSE, { id, confirmed });
 
       // 从待确认列表中移除
-      setPendingConfirms((prev) => prev.filter((p) => p.id !== id));
+      dropPendingConfirm(id);
 
       // 显示反馈
       if (confirmed) {
@@ -125,7 +140,7 @@ export function useMemoryLearning() {
       logger.error('Failed to respond to confirm', error);
       showToast('error', '响应失败', 3000);
     }
-  }, [showToast]);
+  }, [showToast, dropPendingConfirm]);
 
   /**
    * 确认保存
@@ -165,10 +180,13 @@ export function useMemoryLearning() {
     );
 
     logger.info('Memory learning listeners registered');
+    const timers = expiryTimersRef.current;
 
     return () => {
       unsubscribeLearned?.();
       unsubscribeConfirm?.();
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
       logger.info('Memory learning listeners unregistered');
     };
   }, [handleMemoryLearned, handleConfirmRequest]);

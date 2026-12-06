@@ -10,8 +10,10 @@ import { languages } from '../../../src/renderer/i18n';
 beforeEach(() => {
   useAuthStore.setState({ showAuthModal: true, isAuthenticated: false, isLoading: false, error: null });
   window.domainAPI = { invoke: vi.fn(async () => ({ success: true, data: { success: false } })) } as typeof window.domainAPI;
+  // FB-3585 起「记住密码」只在桌面壳出现：语言覆盖放在桌面壳里跑（web 模式见 authModal.savedCredentials.test.tsx）
+  Object.assign(window, { __TAURI_INTERNALS__: {} });
 });
-afterEach(() => { cleanup(); window.domainAPI = undefined; });
+afterEach(() => { cleanup(); window.domainAPI = undefined; Reflect.deleteProperty(window, '__TAURI_INTERNALS__'); });
 
 describe('AuthModal language', () => {
   it.each(['en', 'zh'] as const)('localises sign-in, sign-up and reset including success: %s', async (language) => {

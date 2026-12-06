@@ -40,6 +40,7 @@ import { findPendingPlanApproval, getPlanApprovalRecord } from '../../../utils/p
 import { PlanApprovalEvidence } from '../../PlanApprovalCard';
 import { isDelegationTool } from '../../../utils/agentActivity';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
+import { useSearchToolReveal } from './searchToolReveal';
 import { buildToolStatusLineCopy, envWaitingStepText } from '../../../utils/toolStatusLinePresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords';
 import { useAppStore } from '../../../stores/appStore';
@@ -415,9 +416,11 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   );
   const isFailureStatus = status === 'error' || status === 'partial';
   const needsUserActionShell = isFailureStatus && hasEscalatedError;
-  // 三态档位（ADR-043）：需介入失败/用户已展开 → 全展开；未冻结且流式中且有正在跑的
+  const searchReveal = useSearchToolReveal();
+  const hasSearchReveal = Boolean(searchReveal && toolCalls.some((tc) => tc.id === searchReveal.toolCallId));
+  // 三态档位（ADR-043）：需介入失败/搜索命中揭示/用户已展开 → 全展开；未冻结且流式中且有正在跑的
   // 一步且组内还没出现失败 → 中间档；其余 → 收起。中间档不进 aria-expanded 语义。
-  const tier: 'collapsed' | 'truncated' | 'expanded' = forceExpandOnFailure || expanded
+  const tier: 'collapsed' | 'truncated' | 'expanded' = forceExpandOnFailure || hasSearchReveal || expanded
     ? 'expanded'
     : !userToggled && isStreamingTurn && runningToolCall && !isFailureStatus
       ? 'truncated'
@@ -505,8 +508,8 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return (
       <div
         className="my-0.5"
-        data-deferred-content={!isStreamingTurn ? 'tool-card' : undefined}
-        style={!isStreamingTurn ? getDeferredContentStyle('toolCard') : undefined}
+        data-deferred-content={!isStreamingTurn && !hasSearchReveal ? 'tool-card' : undefined}
+        style={!isStreamingTurn && !hasSearchReveal ? getDeferredContentStyle('toolCard') : undefined}
       >
         <ToolCallDisplay
           sessionLive={isStreamingTurn || undefined}
@@ -528,8 +531,8 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   return (
     <div
       className="my-0.5"
-      data-deferred-content={!isStreamingTurn ? 'tool-card' : undefined}
-      style={!isStreamingTurn ? getDeferredContentStyle('toolCard') : undefined}
+      data-deferred-content={!isStreamingTurn && !hasSearchReveal ? 'tool-card' : undefined}
+      style={!isStreamingTurn && !hasSearchReveal ? getDeferredContentStyle('toolCard') : undefined}
     >
       <button
         onClick={() => {

@@ -318,8 +318,8 @@ async function postOsNotificationInner(
       await Notification.requestPermission();
     }
     if (Notification.permission === 'granted') {
-
-      new Notification(opts.title, { body: opts.body });
+      const notification = new Notification(opts.title, { body: opts.body });
+      if (flags.onOpen) notification.addEventListener('click', flags.onOpen);
     }
   } catch {
     /* ignore */

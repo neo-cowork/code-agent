@@ -248,6 +248,7 @@ describe('座位清单与宿主接线防退化', () => {
       'model', 'visualModels', 'voiceModel', 'agentEngine', 'appearance', 'soul', 'workspace',
       'automation', 'appshots', 'cache', 'capabilities', 'plugins', 'mcp', 'skills', 'roles',
       'channels', 'hooks', 'memory', 'openchronicle', 'external-import', 'privacy', 'update', 'about',
+      'adminUsers', 'adminEntitlements', 'adminRelays', 'adminSessions', 'adminQuality', 'adminErrors', 'adminFeedback',
     ]);
   });
 });

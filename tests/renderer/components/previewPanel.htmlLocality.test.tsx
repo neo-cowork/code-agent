@@ -88,7 +88,7 @@ describe('StaticHtmlPreview 圈选与反馈', () => {
     expect(sandbox).not.toContain('allow-same-origin');
     expect(ARTIFACT_PREVIEW_SANDBOX.split(/\s+/)).not.toContain('allow-same-origin');
     expect(sandbox).toEqual(['allow-scripts', 'allow-forms', 'allow-popups', 'allow-pointer-lock']);
-    expect(iframeRef.current?.getAttribute('allow')).toBe('fullscreen; gamepad; autoplay');
+    expect(iframeRef.current?.getAttribute('allow')).toBe('fullscreen *; gamepad; autoplay');
   });
 
   it('keeps spoofed selector and tag text inside sanitized user data when submitting feedback', async () => {

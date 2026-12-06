@@ -8,10 +8,12 @@ import { getBrowserComputerNextSteps } from '../../../../../src/renderer/compone
 import { en } from '../../../../../src/renderer/i18n/en';
 import { zh } from '../../../../../src/renderer/i18n/zh';
 
-const { execFile, resolveBridge, post } = vi.hoisted(() => ({
+const { execFile, resolveBridge, post, captureComputerSurfaceScreenshot, readFile } = vi.hoisted(() => ({
   execFile: vi.fn(),
   resolveBridge: vi.fn(),
   post: vi.fn(),
+  captureComputerSurfaceScreenshot: vi.fn(async () => '/virtual/screen.png'),
+  readFile: vi.fn(async () => Buffer.from('screen')),
 }));
 
 vi.mock('child_process', async (importOriginal) => ({
@@ -23,12 +25,12 @@ vi.mock('../../../../../src/host/permissions/envAssist/shellBridge/client', asyn
   resolveShellBridgeClientFromEnv: resolveBridge,
 }));
 vi.mock('../../../../../src/host/services/desktop/computerSurfaceScreenshots', () => ({
-  captureComputerSurfaceScreenshot: vi.fn(async () => '/virtual/screen.png'),
+  captureComputerSurfaceScreenshot,
   captureComputerSurfaceAppScreenshot: vi.fn(),
 }));
 vi.mock('fs/promises', async (importOriginal) => ({
   ...await importOriginal<typeof import('fs/promises')>(),
-  readFile: vi.fn(async () => Buffer.from('screen')),
+  readFile,
 }));
 
 const { observeComputerSurface, listComputerSurfaceElements } = registerDesktopHandlers.routes.actions;
@@ -39,12 +41,21 @@ const probeArgs = ['/v1/passive/automation', { targetBundleId: 'com.apple.system
 const readCode = 'system_events_not_granted';
 const commands = () => execFile.mock.calls.map(([file]) => file);
 const scripts = () => execFile.mock.calls.filter(([file]) => file === 'osascript');
+// The guard only reports through the host logger, which writes to console.error.
+const guardSkipLine = 'WARN [SystemEventsReadGuard] System Events read skipped';
+function guardSkipReasons(warn: { mock: { calls: unknown[][] } }): unknown[] {
+  return warn.mock.calls
+    .filter(([message]) => typeof message === 'string' && message.includes(guardSkipLine))
+    .map(([, data]) => data);
+}
 
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   vi.stubEnv('CODE_AGENT_COMPUTER_BACKGROUND_SURFACE', '1');
   resolveBridge.mockReset().mockReturnValue({ post });
   post.mockReset();
+  captureComputerSurfaceScreenshot.mockReset().mockResolvedValue('/virtual/screen.png');
+  readFile.mockReset().mockResolvedValue(Buffer.from('screen'));
   execFile.mockReset().mockImplementation((
     file: string,
     args: string[],
@@ -140,14 +151,63 @@ it('IPC observe and element listing each issue one System Events read after 0', 
   expect(commands()).toEqual(['osascript', 'osascript']);
 });
 
-it('voiceScreenContext spawns zero scripts when Automation returns -1744', async () => {
+it('voiceScreenContext keeps the screenshot and skips the window read when Automation returns -1744', async () => {
   post.mockResolvedValue({ code: -1744 });
+  const warn = vi.spyOn(console, 'error');
 
   const result = await captureVoiceScreenContext();
 
-  expect(scripts()).toHaveLength(0);
-  expect(result).toMatchObject({ ok: true, capture: { appName: 'Finder', windowTitle: null } });
+  // The screenshot is captured and read back before the context lookup, so a skipped read never costs it.
+  expect(captureComputerSurfaceScreenshot).toHaveBeenCalledTimes(1);
+  expect(readFile).toHaveBeenCalledExactlyOnceWith('/virtual/screen.png');
+  // The only subprocess is lsappinfo naming the frontmost app: no osascript, no launch of System Events.
+  expect(commands()).toEqual(['lsappinfo', 'lsappinfo']);
+  // That holds because the passive Automation probe was asked once and the guard refused on it.
   expect(post).toHaveBeenCalledExactlyOnceWith(...probeArgs);
+  expect(guardSkipReasons(warn)).toEqual([{ reason: 'not_determined' }]);
+  expect(result).toMatchObject({
+    ok: true,
+    capture: {
+      appName: 'Finder',
+      windowTitle: null,
+      screenshotPath: '/virtual/screen.png',
+      screenshotDataUrl: 'data:image/png;base64,c2NyZWVu',
+    },
+  });
+});
+
+it('IPC observe recovery action reports the skipped window read for -1744 without touching System Events', async () => {
+  post.mockResolvedValue({ code: -1744 });
+  const warn = vi.spyOn(console, 'error');
+
+  const response = await observeComputerSurface(service, { includeScreenshot: false });
+
+  expect(response).toMatchObject({
+    success: true,
+    data: { snapshot: { appName: 'Finder', windowTitle: null, windowReadCode: readCode } },
+  });
+  expect(post).toHaveBeenCalledExactlyOnceWith(...probeArgs);
+  // lsappinfo only names the frontmost app; nothing reads the window and System Events is never launched.
+  expect(commands()).toEqual(['lsappinfo', 'lsappinfo']);
+  expect(scripts()).toHaveLength(0);
+  expect(commands()).not.toContain('open');
+  expect(guardSkipReasons(warn)).toEqual([{ reason: 'not_determined' }]);
+});
+
+it('IPC element-list recovery action reports the skipped window read for -1744 without touching System Events', async () => {
+  post.mockResolvedValue({ code: -1744 });
+  const warn = vi.spyOn(console, 'error');
+
+  const response = await listComputerSurfaceElements(service, { targetApp: 'Finder', limit: 12 });
+
+  expect(response).toMatchObject({
+    success: true,
+    data: { metadata: { targetApp: 'Finder', elements: [], windowReadCode: readCode } },
+  });
+  expect(post).toHaveBeenCalledExactlyOnceWith(...probeArgs);
+  // The refusal comes back as an empty read, so there is no subprocess at all: no osascript, no launch.
+  expect(commands()).toEqual([]);
+  expect(guardSkipReasons(warn)).toEqual([{ reason: 'not_determined' }]);
 });
 
 it('passive element location preserves the read-skip code', async () => {

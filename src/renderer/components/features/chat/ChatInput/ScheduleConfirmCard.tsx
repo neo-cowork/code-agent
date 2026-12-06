@@ -391,7 +391,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
         />
       </div>
 
-      <div className="mt-2.5 space-y-1.5">
+      <div data-schedule-confirm-body className="mt-2.5 min-h-0 max-h-[30dvh] space-y-1.5 overflow-y-auto">
         {rows.map((row) => (
           <div
             key={row.key}
@@ -550,10 +550,9 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
             </div>
           </div>
         )}
-      </div>
-
-      <div className="mt-2.5 empty:hidden">
-        <CronPreapprovalReview review={preapproval} disabled={confirming} />
+        <div className="pt-1 empty:hidden">
+          <CronPreapprovalReview review={preapproval} disabled={confirming} />
+        </div>
       </div>
       <div className="flex items-center justify-end gap-2 pt-2.5">
         <Button

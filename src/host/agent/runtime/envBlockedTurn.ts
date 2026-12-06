@@ -96,7 +96,7 @@ export function envBlockedCancelledClosures(runId: string | undefined, toolCalls
  * failing. Calendar replays the same call once the grant lands; mail_draft is never replayed in place (the
  * continuation records a "not run" result and the model re-issues it once). Non-parkable runs (sub-agents,
  * non-durable hosts) keep the ordinary failure and its card + model guidance.
- * ponytail: only calendar and mail_draft park; mail_send, reminders, screen and accessibility keep the ordinary failure.
+ * Helper-identity permissions park after notice classification in helperEnvBlock. Other native permissions keep the ordinary failure.
  */
 export function envBlockForToolFailure(input: {
   toolName: string; code: unknown; metadata?: Record<string, unknown>; runId?: string; toolCallId?: string;

@@ -1,3 +1,6 @@
+import { languages } from '../i18n';
+import { useAppStore } from '../stores/appStore';
+import { getConnectorDeniedRecovery } from './connectorDeniedRecovery';
 import type { ConnectorStatusSummary } from '@shared/ipc';
 import type { SessionSkillMount } from '@shared/contract/skillRepository';
 import type { ParsedSkill } from '@shared/contract/agentSkill';
@@ -169,11 +172,18 @@ function buildConnectorBlockedReason(connector: WorkbenchConnectorCapability): W
     return undefined;
   }
 
+  const t = languages[useAppStore.getState().language];
+  const recovery = getConnectorDeniedRecovery(connector, t);
+  if (recovery) {
+    return { code: 'connector_auth_failed', detail: recovery.guidance, hint: '', severity: 'error' };
+  }
+
+  const copy = t.connectorRecovery;
   if (connector.readiness === 'unchecked') {
     return {
       code: 'connector_unverified',
-      detail: `Connector ${connector.label} 已启用但还没检查本地授权，本轮不会调用。`,
-      hint: '点"检查/授权"执行一次显式探测；这一步可能拉起本地应用或触发系统授权。',
+      detail: copy.unchecked.detail.replace('{name}', connector.label),
+      hint: copy.unchecked.hint,
       severity: 'warning',
     };
   }
@@ -181,16 +191,16 @@ function buildConnectorBlockedReason(connector: WorkbenchConnectorCapability): W
   if (connector.readiness === 'failed') {
     return {
       code: 'connector_auth_failed',
-      detail: `Connector ${connector.label} 授权/可用性检查失败，本轮不会调用。`,
-      hint: '打开本地应用确认登录和系统授权后，再点"检查/授权"。',
+      detail: copy.failed.detail.replace('{name}', connector.label),
+      hint: copy.failed.hint,
       severity: 'error',
     };
   }
 
   return {
     code: 'connector_disconnected',
-    detail: `Connector ${connector.label} 当前未连接，本轮不会调用。`,
-    hint: '先点"启用/重试"把连接器加入 registry；启用后还需要单独做授权/可用性检查。',
+    detail: copy.disconnected.detail.replace('{name}', connector.label),
+    hint: copy.disconnected.hint,
     severity: 'warning',
   };
 }
@@ -288,17 +298,18 @@ export function buildWorkbenchConnectorRegistryItem(
   connector: WorkbenchConnectorCapability,
 ): WorkbenchConnectorRegistryItem {
   const available = connector.connected;
+  const denied = !available && Boolean(getConnectorDeniedRecovery(connector));
   const blockedReason = connector.selected ? buildConnectorBlockedReason(connector) : undefined;
   const connectionState: WorkbenchCapabilityConnectionState = connector.connected
     ? 'connected'
-    : connector.readiness === 'unchecked'
-      ? 'lazy'
-      : connector.readiness === 'failed'
-        ? 'error'
+    : denied || connector.readiness === 'failed'
+      ? 'error'
+      : connector.readiness === 'unchecked'
+        ? 'lazy'
         : 'disconnected';
   const health: WorkbenchCapabilityHealth = connector.connected
     ? 'healthy'
-    : connector.readiness === 'failed'
+    : denied || connector.readiness === 'failed'
       ? 'error'
       : connector.readiness === 'unchecked'
         ? 'degraded'
@@ -392,19 +403,7 @@ function withMissingConnectors(
     if (connectorMap.has(connector.id)) {
       continue;
     }
-    next.push({
-      kind: 'connector',
-      id: connector.id,
-      label: connector.label,
-      selected: false,
-      connected: connector.connected,
-      readiness: connector.readiness,
-      detail: connector.detail,
-      error: connector.error,
-      checkedAt: connector.checkedAt,
-      actions: connector.actions,
-      capabilities: connector.capabilities,
-    });
+    next.push({ ...connector, kind: 'connector', selected: false });
   }
 
   return next;

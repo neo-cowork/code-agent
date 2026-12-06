@@ -64,6 +64,20 @@ describe('background task 「助手 N」 is the same task-to-name mapping in eve
     expect(rowNames['task-z']).toBe(rail['task-z']);
   });
 
+  it.each([
+    ['shell', 'https://example.com/health', 'example.com'],
+    ['pty', 'http://localhost:80/health', 'localhost'],
+    ['shell', 'http://127.0.0.1/health', '127.0.0.1'],
+    ['pty', 'https://example.com:8443/health', 'example.com:8443'],
+  ] as const)('keeps the %s URL target %s in the member list and task rail', (source, url, host) => {
+    const task = mk(`${source}:url-target`, host, 1000, { source, command: `curl ${url}` });
+    useBackgroundTaskStore.getState().setTasks([task]);
+    const [row] = renderHook(() => useSessionAgentRows(SESSION)).result.current.rows;
+    const [record] = buildLedgerTaskRecords([task], SESSION, 'zh');
+    expect({ member: row?.name, rail: deriveTaskRailView(record, null, 'zh').title })
+      .toEqual({ member: host, rail: host });
+  });
+
   it('replay summary shows distinct numbered cards (same minute, same status) matching the rail', () => {
     const html = renderToStaticMarkup(
       <SessionReplaySummaryDialog

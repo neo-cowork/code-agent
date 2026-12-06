@@ -66,6 +66,29 @@ describe('httpTransport background 通道（web 模式）', () => {
     expect(JSON.parse(String((init as RequestInit).body))).toEqual({ sessionId: 'session-1' });
   });
 
+  it('sends the pending attempt ID with handoff and gives a retry of the same message a fresh ID', async () => {
+    const api = createHttpCodeAgentAPI('http://localhost:8180');
+    const fetchMock = vi.mocked(fetch);
+    const envelope = { sessionId: 'session-1', clientMessageId: 'message-1', content: 'Plan the equipment handoff' };
+    const admission = Promise.withResolvers<Response>();
+    fetchMock.mockImplementationOnce(() => admission.promise);
+    const send = api.invoke(IPC_CHANNELS.AGENT_SEND_MESSAGE, envelope);
+    await api.invoke(IPC_CHANNELS.BACKGROUND_MOVE_TO_BACKGROUND, envelope.sessionId);
+    const body = (call: number) => JSON.parse(String(fetchMock.mock.calls[call]?.[1]?.body));
+    const firstAttempt = body(0).backgroundInvocationId;
+    expect(firstAttempt).toEqual(expect.any(String));
+    expect(body(1)).toEqual({ sessionId: envelope.sessionId, backgroundInvocationId: firstAttempt });
+    const failed = expect(send).rejects.toMatchObject({ status: 400 });
+    admission.resolve(new Response('{"code":"INVALID_REQUEST"}', { status: 400 }));
+    await failed;
+
+    await api.invoke(IPC_CHANNELS.BACKGROUND_MOVE_TO_BACKGROUND, envelope.sessionId);
+    expect(body(2)).toEqual({ sessionId: envelope.sessionId });
+    await api.invoke(IPC_CHANNELS.AGENT_SEND_MESSAGE, envelope);
+    expect(body(3)).toMatchObject({ clientMessageId: envelope.clientMessageId, backgroundInvocationId: expect.any(String) });
+    expect(body(3).backgroundInvocationId).not.toBe(firstAttempt);
+  });
+
   it('background:get-tasks 映射到 GET /api/background/tasks（而非通用 get-tasks 路径）', async () => {
     const api = createHttpCodeAgentAPI('http://localhost:8180');
 

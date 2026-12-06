@@ -104,6 +104,37 @@ function sandboxStatusCopy(
   return labels.sandboxDegraded;
 }
 
+const FORM_SUBMIT_KNOWN_RE = /Browser click submits a form \(([A-Z]+) to ([^,)]+?)(, cross-origin)?\) and requires confirmation/;
+const FORM_SUBMIT_UNKNOWN_RE = /Browser click may submit a form \(target host unknown; live-target probe unavailable\) and requires confirmation/;
+
+function formatBrowserFormSubmitReason(
+  request: PermissionRequest,
+  copy: typeof browserSessionGrantZh,
+): string | null {
+  const candidates: string[] = [];
+  if (typeof request.reason === 'string') candidates.push(request.reason);
+  for (const step of request.decisionTrace?.steps ?? []) {
+    if (step.rule !== 'browser_computer_consequence') continue;
+    if (typeof step.reason === 'string') {
+      candidates.push(step.reason);
+    } else if (step.reason && typeof step.reason === 'object' && typeof step.reason.modelText === 'string') {
+      candidates.push(step.reason.modelText);
+    }
+  }
+  for (const text of candidates) {
+    const known = FORM_SUBMIT_KNOWN_RE.exec(text);
+    if (known) {
+      const [, method, site, crossOrigin] = known;
+      const template = crossOrigin ? copy.formSubmitCrossOrigin : copy.formSubmit;
+      return template.replace('{method}', method).replace('{site}', site);
+    }
+    if (FORM_SUBMIT_UNKNOWN_RE.test(text)) {
+      return copy.formSubmitUnknownSite;
+    }
+  }
+  return null;
+}
+
 export function RequestDetails({ request, hideConsequence = false, pathContext }: RequestDetailsProps) {
   const { language, t } = useI18n();
   const appStore = useAppStore();
@@ -128,8 +159,9 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   if (browser && dedicatedBrowserCard) {
     const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
     const site = browser.target?.slice(browser.target.indexOf('@') + 1);
+    const formSubmitReason = !site ? formatBrowserFormSubmitReason(request, copy) : null;
     return <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
-      {!site ? copy.unresolved : browser.previousOrigins.length > 0
+      {!site ? (formSubmitReason ?? copy.unresolved) : browser.previousOrigins.length > 0
         ? copy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', site)
         : null}
     </p>;
@@ -419,7 +451,7 @@ function DecisionTraceView({ trace }: { trace: DecisionTrace }) {
 // ----------------------------------------------------------------------------
 
 // 价格经 mediaPriceEstimate 查 shared/media/*Cost 单一真源；文案走 decisionCard.permission
-// 词条（zh/en 同 key）。取参说明：PermissionCard.normalizeRequest 的 details 白名单不透传
+// 词条（zh/en 同 key）。取参说明：normalizePermissionRequest 的 details 白名单不透传
 // 生成工具的 prompt/model/duration（N-WRITEBACK-EDIT 的「其余不背这份」），而审批期间
 // store 里的原始请求（host 默认分支 details = {...params}）按 id+tool 对齐后就是整份参数。
 function MediaPriceNotice({ request }: { request: PermissionRequest }) {

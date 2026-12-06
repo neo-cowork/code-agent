@@ -26,6 +26,7 @@ import {
 } from '@shared/contract/workbenchTools';
 
 const ARG_PREVIEW_MAX = 80;
+const ANCHORED_PATH_RE = /^(?:[\\/]|[a-z]:[\\/]|~[\\/])/i;
 
 function takePreview(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -35,7 +36,7 @@ function takePreview(value: unknown): string {
 }
 
 /** 路径专用：不走 takePreview 尾部截断，交给 formatDisplayPath 做中段省略 */
-function firstPath(args: Record<string, unknown>, keys: string[], basenameOnly = false): string {
+function firstPath(args: Record<string, unknown>, keys: string[], display?: 'basename' | 'absolute-basename'): string {
   for (const key of keys) {
     const value = args[key];
     if (typeof value !== 'string') continue;
@@ -45,6 +46,7 @@ function firstPath(args: Record<string, unknown>, keys: string[], basenameOnly =
     const cleaned = trimmed.includes(' offset=') || trimmed.includes(' limit=')
       ? trimmed.split(' ')[0]
       : trimmed;
+    const basenameOnly = display === 'basename' || (display === 'absolute-basename' && ANCHORED_PATH_RE.test(cleaned));
     return formatDisplayPath(basenameOnly ? cleaned.split(/[\\/]/).filter(Boolean).pop() ?? '' : cleaned);
   }
   return '';
@@ -615,7 +617,9 @@ function buildToolStep(
     : schemaDescription;
   if (
     isSemanticToolUIEnabled()
-    && !(name === 'ExcelAutomate' && (toolKind === 'read' || toolKind === 'write'))
+    && toolKind !== 'read'
+    && toolKind !== 'listDir'
+    && !(name === 'ExcelAutomate' && toolKind === 'write')
     && status === 'completed'
     && preferredDescription
     && matchesUiScript(preferredDescription, t)
@@ -631,7 +635,7 @@ function buildToolStep(
 
   switch (toolKind) {
     case 'read': {
-      const target = name === 'ExcelAutomate' ? excelFileName(a) : firstPath(a, ['file_path', 'path']);
+      const target = name === 'ExcelAutomate' ? excelFileName(a) : firstPath(a, ['file_path', 'path'], 'absolute-basename');
       return target ? (name === 'ExcelAutomate' && status === 'completed' ? t.toolStepHumanize.excelRead : h.read).replace('{target}', target) : h.readFallback;
     }
     case 'write': {
@@ -639,7 +643,7 @@ function buildToolStep(
       return target ? (name === 'ExcelAutomate' && status === 'completed' ? t.toolStepHumanize.excelWrite : h.write).replace('{target}', target) : h.writeFallback;
     }
     case 'append': {
-      const target = firstPath(a, ['file_path'], true);
+      const target = firstPath(a, ['file_path'], 'basename');
       return target ? h.append.replace('{target}', target) : h.appendFallback;
     }
     case 'edit': {
@@ -652,11 +656,11 @@ function buildToolStep(
     }
     case 'listDir': {
       // "."/"./"/缺省 = 工作目录本身（ListDirectory schema：path 默认 workingDir）；
-      // "~"/"~/" = 主目录。裸符号「查看了 . 目录」「查看了 ~ 目录」对用户不可读，
-      // 换成对应的人话目标；其余路径照旧走 {target} 模板。
+      // "~"/"~/" = 主目录。绝对位置缺少可读的工作区名称，默认行只描述查看动作。
       const rawPath = typeof a.path === 'string' ? a.path.trim() : '';
       if (rawPath === '' || rawPath === '.' || rawPath === './') return h.listDirWorking;
       if (rawPath === '~' || rawPath === '~/') return h.listDirHome;
+      if (ANCHORED_PATH_RE.test(rawPath)) return h.listDirFallback;
       const target = firstPath(a, ['path']);
       return target ? h.listDir.replace('{target}', target) : h.listDirFallback;
     }

@@ -287,7 +287,7 @@ export async function handleUnavailableToolCalls(
     const finalMessage: Message = {
       id: contextAssembly.generateId(),
       role: 'assistant',
-      content: buildForcedFinalAssistantContent(ctx.control.forceFinalResponseReason),
+      content: buildForcedFinalAssistantContent(ctx.control.forceFinalResponseReason, ctx),
       timestamp: Date.now(),
       effortLevel: ctx.turn.effortLevel,
       metadata: attachTurnQualityMetadata(ctx, undefined, response),

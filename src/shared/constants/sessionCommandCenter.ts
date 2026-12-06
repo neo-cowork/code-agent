@@ -55,6 +55,14 @@ export const BACKGROUND_WAKE_DEFER_NOTICE_MS = 10_000;
 export const BACKGROUND_WAKE_OWNER_RETRY_MAX_ATTEMPTS = 6;
 export const BACKGROUND_WAKE_OWNER_RETRY_INTERVAL_MS = 5_000;
 
+/**
+ * A wake deferred for queued user input re-checks the durable queue on a timer: a row leaves
+ * queued/sending (consumed only after its foreground run has already ended, retracted, failed)
+ * without any host idle signal. Bounded; session/run idle signals still deliver after the cap.
+ */
+export const BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS = 1_000;
+export const BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS = 60;
+
 /** Keep the task title readable when it is embedded in the deferred-wake conversation note. */
 export const BACKGROUND_WAKE_DEFER_TASK_TITLE_MAX_CHARS = 80;
 
@@ -243,9 +251,11 @@ export function isSessionTaskCommandFailedDetail(detail: string | undefined): bo
     && (detail.startsWith(SESSION_TASK_COMMAND_FAILED_LEAD.zh) || detail.startsWith(SESSION_TASK_COMMAND_FAILED_LEAD.en));
 }
 
-/** 终态交付判决的判决码（等不到批准 / 工具连续出错）；不是这两个码一律当没有。宿主发、渲染端读，同一判据。 */
+/** Accept only registered delivery verdicts from terminal events. */
 export function sessionTaskDeliveryFailureCode(reason: unknown): SessionTaskDeliveryFailure | undefined {
-  return reason === 'approval_timeout' || reason === 'repair_exhausted' ? reason : undefined;
+  return typeof reason === 'string' && Object.hasOwn(SESSION_TASK_DELIVERY_FAILURE_MESSAGES.zh, reason)
+    ? reason as SessionTaskDeliveryFailure
+    : undefined;
 }
 
 export function formatSessionTaskDeliveryFailure(

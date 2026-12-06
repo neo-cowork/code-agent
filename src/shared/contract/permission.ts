@@ -97,6 +97,7 @@ export enum HostReasonCode {
   ToolArgsInvalid = 'TOOL_ARGS_INVALID',
   ForeignDataDir = 'FOREIGN_DATA_DIR',
   SubagentStepDenied = 'SUBAGENT_STEP_DENIED',
+  PermissionSkippedAfterUserDenial = 'PERMISSION_SKIPPED_AFTER_USER_DENIAL',
 }
 
 export interface HostReasonPayload {
@@ -209,6 +210,7 @@ export interface PermissionRequest {
     /** Browser upload approval: host-built ".../<file name>" display string; never an absolute path. */
     file?: string;
     command?: string;
+    description?: string;
     url?: string;
     changes?: string;
     /** 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：宿主绑定的去向（群名）与本会发出的正文。 */
@@ -407,7 +409,7 @@ export type PermissionDeliveryOutcome =
  *
  * 2026-08-15 立此类型的原因：`toolExecutor` 的 ask-denied 分支把 reason 写死成 `'user'`，
  * 而 `/api/run`（桌面 renderer 每次发送都走这条）的审批处理器是 `createCLIPermissionHandler`，
- * `requiresHumanConfirmation` 恒 true ⇒ **一律自动拒绝，用户压根没看见过审批卡**。
+ * 需要真人确认时自动拒绝，用户没有看到审批卡。
  * 账本把机器拒的记成人拒的，事后审计分不出来（与 08-13「devModeAutoApprove 冒名 user」同族）。
  *
  * 判据来源必须是**处理器自己回报**，不许按调用方名字枚举——那种清单一加新入口就漏。

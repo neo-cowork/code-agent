@@ -55,7 +55,7 @@ export function reportSubagentLeftoverShells(
       : '';
     const rawTitle = resolveBackgroundTaskName(safeDisplayName, reportCommand, locale);
     const title = resolveBackgroundTaskTitle(
-      { source: 'shell', title: rawTitle },
+      { source: 'shell', title: rawTitle, command: reportCommand },
       locale,
       BACKGROUND_COMMAND_TITLE[locale],
     );

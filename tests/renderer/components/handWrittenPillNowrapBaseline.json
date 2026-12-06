@@ -19,7 +19,6 @@
     "src/renderer/components/PlanApprovalCard.tsx": 2,
     "src/renderer/components/PresentationPagePicker.tsx": 1,
     "src/renderer/components/PreviewPanel.tsx": 9,
-    "src/renderer/components/QuestionFormPreview.tsx": 2,
     "src/renderer/components/ReceiptRows.tsx": 1,
     "src/renderer/components/SessionActionsMenu.tsx": 1,
     "src/renderer/components/SkillsPanel.tsx": 1,
@@ -34,8 +33,6 @@
     "src/renderer/components/TaskPanel/orchestration/components.tsx": 14,
     "src/renderer/components/UserQuestionCard.tsx": 2,
     "src/renderer/components/WorkbenchTabs.tsx": 1,
-    "src/renderer/components/WorkspaceAssets.tsx": 3,
-    "src/renderer/components/WorkspacePreviewPanel.tsx": 2,
     "src/renderer/components/design/BrandManager.tsx": 2,
     "src/renderer/components/design/CanvasProposalReviewBar.tsx": 5,
     "src/renderer/components/design/CustomImageModelManager.tsx": 3,
@@ -223,7 +220,7 @@
     "src/renderer/components/features/surfaceExecution/SurfaceSessionHeader.tsx": 1,
     "src/renderer/components/features/swarm/LaunchRequestCard.tsx": 4,
     "src/renderer/components/features/swarm/SwarmTraceHistory.tsx": 2,
-    "src/renderer/components/features/timeCapability/TimeCapabilityPanel.tsx": 11,
+    "src/renderer/components/features/timeCapability/TimeCapabilityPanel.tsx": 10,
     "src/renderer/components/features/voice/VoiceAuditDialog.tsx": 8,
     "src/renderer/components/features/voice/VoiceStartDialog.tsx": 1,
     "src/renderer/components/features/workflow/TaskDetailPanel.tsx": 2,
@@ -232,8 +229,6 @@
     "src/renderer/components/features/workflow/WorkflowPanel.tsx": 1,
     "src/renderer/components/onboarding/ModelOnboardingModal.tsx": 1,
     "src/renderer/components/workbench/BrowserAgentWindow.tsx": 3,
-    "src/renderer/components/workbench/WorkbenchCapabilitySheetLite.tsx": 1,
-    "src/renderer/components/workbench/WorkbenchPrimitives.tsx": 1,
-    "src/renderer/components/workspacePreview/parts.tsx": 10
+    "src/renderer/components/workbench/WorkbenchPrimitives.tsx": 1
   }
 }

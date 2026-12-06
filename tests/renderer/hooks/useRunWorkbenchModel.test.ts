@@ -133,6 +133,50 @@ describe('buildDurableSubagentViews', () => {
 });
 
 describe('buildLedgerTaskRecords', () => {
+  it('uses one localized helper title across the task overview and member bar', () => {
+    const task = makeLedgerTask({
+      id: 'helper', source: 'session_command_center', sessionId: 'session-1',
+      title: 'Start local preview server', metadata: { shortName: '预览服务' },
+    });
+    const previousLanguage = useAppStore.getState().language;
+    useAppStore.setState({ language: 'en' });
+    try {
+      const [overview] = buildLedgerTaskRecords([task], 'session-1', 'en');
+      const [member] = buildAgentRows({ members: [], nodes: [], tasks: [task] });
+      expect(member.displayName ?? member.name).toBe('Start local preview server');
+      expect(deriveTaskRailView(overview, null, 'en').title).toBe(member.displayName ?? member.name);
+    } finally {
+      useAppStore.setState({ language: previousLanguage });
+    }
+  });
+
+  it('counts a helper and its managed preview process as one background task', () => {
+    const helper = makeLedgerTask({
+      id: 'helper', source: 'session_command_center', sessionId: 'session-1', title: 'Start a preview',
+      progress: { bashSteps: [{ callId: 'launch', command: 'npm run preview' }] },
+    });
+    const shell = makeLedgerTask({
+      id: 'shell:preview', source: 'shell', sessionId: 'session-1', title: '本地预览服务',
+      toolCallId: 'launch', status: 'running',
+    });
+    const records = buildLedgerTaskRecords([helper, shell], 'session-1', 'en');
+    expect(records.map((record) => [record.id, deriveTaskRailView(record, null, 'en').title]))
+      .toEqual([['background:shell:preview', 'Local preview server']]);
+    const failedLaunch = buildLedgerTaskRecords([helper, { ...shell, status: 'failed' }], 'session-1', 'en');
+    expect(failedLaunch.map((record) => record.id)).toEqual(['background:helper']);
+    const hostFailedHelper = {
+      ...helper, status: 'failed' as const,
+      failure: { reason: 'approval_timeout', message: 'The helper was waiting for approval.' },
+    };
+    expect(buildLedgerTaskRecords([hostFailedHelper, shell], 'session-1', 'en').map((record) => record.id))
+      .toEqual(['background:helper', 'background:shell:preview']);
+    const helperWithLaterStep = { ...helper, progress: {
+      ...helper.progress, lastToolStep: { tool: 'Bash', callId: 'verify-output', at: 2 },
+    } };
+    expect(buildLedgerTaskRecords([helperWithLaterStep, shell], 'session-1', 'en').map((record) => record.id))
+      .toEqual(['background:helper', 'background:shell:preview']);
+  });
+
   it('projects shell and PTY display titles in the UI language', () => {
     const description = '把缺失的报告移入归档';
     const english = 'Copy missing-report.txt into archive in background';

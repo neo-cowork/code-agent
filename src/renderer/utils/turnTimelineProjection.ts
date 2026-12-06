@@ -62,7 +62,8 @@ function isWithinWindow(timestamp: number | undefined, window: TurnWindow): bool
 
 function hasRuntimeTurnId(turn: TraceTurn, runtimeTurnId: string): boolean {
   return turn.nodes.some((node) => (
-    node.id === runtimeTurnId
+    node.metadata?.correlation?.turnId === runtimeTurnId
+    || node.id === runtimeTurnId
     || node.id.startsWith(`${runtimeTurnId}-`)
   ));
 }

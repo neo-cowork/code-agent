@@ -1,3 +1,4 @@
+import { connectorRecoveryEn } from './connectorRecovery';
 import { toolCreateConfirmEn } from './toolCreateConfirm'; import { authModalEn } from './authModal'; import { modelSetupEn } from './modelSetup'; import { agentRoleLabelsEn } from './agentRoleLabels'; import { authEn } from './auth';
 // ============================================================================
 // English Translations
@@ -9,7 +10,7 @@ import { chatTranscriptEn } from './chatTranscript';
 import { attachmentPreviewEn } from './attachmentPreview'; import { chatImageAnnotateEn } from './chatImageAnnotate';
 import { chatInputEn } from './chatInput';
 import { backgroundPanelEn } from './backgroundPanel';
-import { voiceEn } from './voice'; import { cronWorkingFolderEn } from './cronWorkingFolder'; import { cronWakeCadenceEn } from './cronWakeCadence'; import { cronDeniedReplayEn } from './cronDeniedReplay'; import { cronMailAccessEn } from './cronMailAccess';
+import { voiceEn } from './voice'; import { cronWorkingFolderEn } from './cronWorkingFolder'; import { cronWakeCadenceEn } from './cronWakeCadence'; import { cronDeniedReplayEn } from './cronDeniedReplay'; import { cronMailAccessEn } from './cronMailAccess'; import { cronMailSyncEn } from './cronMailSync';
 import { sidebarEn } from './sidebar';
 import { cronCenterEn } from './cronCenter'; import { cronPreapprovalEn } from './cronPreapproval';
 import { cronScheduleEstimateEn } from './cronScheduleEstimate';
@@ -805,39 +806,6 @@ export const en = {
   },
 
 
-  // Question Form (design brief collection)
-  questionForm: {
-    title: 'Complete the design brief',
-    subtitle: 'Pick a surface and direction—I’ll lock it into this session and generate the next deliverable straight from the brief.',
-    modeDirection: 'Pick a direction',
-    modeReference: 'Match a reference screenshot',
-    referenceTitle: 'Match a reference screenshot',
-    referenceHint: 'Once locked, attach the reference screenshot in the composer below and send—I’ll pull palette / type / layout from it and match, instead of applying a preset direction.',
-    surface: 'Surface',
-    direction: 'Direction',
-    intent: 'Intent',
-    audience: 'Audience',
-    constraints: 'Constraints',
-    references: 'References',
-    refs: 'Refs',
-    surfacePlaceholder: '— pick one —',
-    intentPlaceholder: 'One-line goal, e.g. feature launch page / Q4 growth report',
-    audiencePlaceholder: 'Who it’s for, e.g. existing paid users / investors / internal team',
-    constraintsPlaceholder: 'One per line, e.g.\nLock brand colors\nNo English headlines',
-    referencesPlaceholder: 'One per line, reference site URL',
-    requiredHint: 'Surface is required—then pick a direction or choose “Match a reference screenshot”.',
-    lockedHint: 'Locked. Waiting for the next deliverable to apply the brief.',
-    referenceLockedHint: 'Reference-screenshot mode locked. Attach the image in the composer and send.',
-    submit: 'Lock brief',
-    submitted: 'Submitted',
-    skip: 'Generate now',
-    skipHint: 'Don’t want to fill this in? Skip clarification and let the AI decide.',
-    sampleSerif: 'Design system sample',
-    sampleSans: 'Aa Bb Cc Font sample',
-    continueMessage: 'Design brief locked—generate the deliverable directly from it.',
-    skipMessage: 'Skip design clarification—generate the deliverable using your best judgment, and do not emit another question-form.',
-  },
-
   // /agent 命令与面板
   agentCommand: {
     roleGroupLabel: 'Roles',
@@ -945,7 +913,8 @@ export const en = {
   ...backgroundPanelEn,
   ...voiceEn,
   ...sidebarEn,
-  ...cronScheduleEstimateEn, ...cronCenterEn, ...cronPreapprovalEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn, ...cronDeniedReplayEn, ...cronMailAccessEn,
+  ...connectorRecoveryEn,
+  ...cronScheduleEstimateEn, ...cronCenterEn, ...cronPreapprovalEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn, ...cronDeniedReplayEn, ...cronMailAccessEn, ...cronMailSyncEn,
   ...previewWorkspaceEn,
   ...deliveryExperienceEn,
   ...modalPrimitivesEn,

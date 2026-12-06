@@ -7,6 +7,8 @@ import { humanizeInternalText } from '@shared/humanizeInternalText';
 // ============================================================================
 
 import type { CronJobDefinition } from '@shared/contract';
+import { mailboxForwardCopy } from '@shared/i18n/mailboxForward';
+import { isMailboxForwardJob } from '@shared/mailboxForwardJob';
 import { MEMORY_CONSOLIDATION, BUILTIN_MAINTENANCE_JOB_TAGS, ROLE_PROACTIVITY } from '@shared/constants/memory';
 import type { Language } from '../../../i18n';
 
@@ -81,9 +83,15 @@ export function getVisibleJobTags(job: Pick<CronJobDefinition, 'tags'>): string[
 }
 
 export function getBuiltinJobDisplay(
-  job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'>,
+  job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'> & Partial<Pick<CronJobDefinition, 'metadata'>>,
   language: Language,
 ): BuiltinJobDisplay | null {
+  // The host-managed mail-forward automation: its stored name/prompt were written in whatever
+  // language the UI had when it was switched on; what the user reads follows the current one.
+  if (isMailboxForwardJob(job)) {
+    const copy = mailboxForwardCopy[language === 'en' ? 'en' : 'zh'];
+    return { name: copy.jobName, description: copy.description, actionLabel: copy.actionLabel };
+  }
   const tag = findBuiltinTag(job.tags);
   if (!tag) return null;
 
@@ -95,7 +103,10 @@ export function getBuiltinJobDisplay(
 }
 
 /** Names are display projections; keep the original identity in storage and edit forms. */
-export function getJobDisplayName(job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'>, language: Language): string {
+export function getJobDisplayName(
+  job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'> & Partial<Pick<CronJobDefinition, 'metadata'>>,
+  language: Language,
+): string {
   const roleWake = getRoleWakeJobLabel(job.name, language);
   if (roleWake) return roleWake;
   return humanizeInternalText(getBuiltinJobDisplay(job, language)?.name ?? job.name, language, { omitIds: true }).text;

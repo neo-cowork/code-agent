@@ -17,7 +17,14 @@
 // 必须显式 retry 或 cancel 才能放行后续流程。
 // ============================================================================
 
-export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft';
+export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft' | 'user_question';
+
+export interface BackgroundUserQuestionPayload {
+  request: import('./question').UserQuestionRequest & { sessionId: string };
+  requesterName: string;
+  sessionId: string;
+  askedAt: number;
+}
 
 export interface OutboundDraftInboxItem {
   id: string;
@@ -136,6 +143,7 @@ export interface ParkedApprovalInboxItem {
   taskTitle?: string;
   tool: string;
   displayTool?: string;
+  displayAction?: string;
   /** epoch ms，UI 算等待时长 */
   requestedAt: number;
   /** pending=可批准/拒绝；orphaned=应用重启后过期，灰态不可操作；voided=重启后被自动作废（留痕只读） */

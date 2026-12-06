@@ -9,15 +9,17 @@ const mocks = vi.hoisted(() => ({
   switchSession: vi.fn(),
   openWorkbenchTab: vi.fn(),
   setTaskPanelTab: vi.fn(),
+  language: 'zh',
+  cronOnly: false,
 }));
 
 vi.mock('../../../src/renderer/stores/taskStore', () => ({
   useTaskStore: () => ({
-    sessionStates: {
+    sessionStates: mocks.cronOnly ? { cron: { status: 'running', startTime: Date.now() } } : {
       current: { status: 'running', startTime: Date.now() - 65_000 },
       queued: { status: 'queued', queuePosition: 2 },
     },
-    stats: { running: 1, queued: 1, available: 1, maxConcurrent: 3 },
+    stats: mocks.cronOnly ? { running: 1, queued: 0, available: 3, maxConcurrent: 3 } : { running: 1, queued: 1, available: 1, maxConcurrent: 3 },
     refreshStates: mocks.refreshStates,
     refreshStats: mocks.refreshStats,
     initialized: true,
@@ -26,7 +28,7 @@ vi.mock('../../../src/renderer/stores/taskStore', () => ({
 
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
   useSessionStore: () => ({
-    sessions: [
+    sessions: mocks.cronOnly ? [{ id: 'cron', title: '[Schedule] 晨会审批准备' }] : [
       { id: 'current', title: '当前任务' },
       { id: 'queued', title: '排队任务' },
     ],
@@ -37,7 +39,7 @@ vi.mock('../../../src/renderer/stores/sessionStore', () => ({
 
 vi.mock('../../../src/renderer/stores/appStore', () => ({
   useAppStore: () => ({
-    language: 'zh',
+    language: mocks.language,
     openWorkbenchTab: mocks.openWorkbenchTab,
     setTaskPanelTab: mocks.setTaskPanelTab,
   }),
@@ -50,6 +52,8 @@ describe('TaskStatusBar 布局与交互', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-27T10:00:00+08:00'));
     vi.clearAllMocks();
+    mocks.language = 'zh';
+    mocks.cronOnly = false;
   });
 
   afterEach(() => {
@@ -85,5 +89,17 @@ describe('TaskStatusBar 布局与交互', () => {
     expect(mocks.switchSession).toHaveBeenCalledWith('queued');
     expect(mocks.openWorkbenchTab).toHaveBeenCalledWith('task');
     expect(mocks.setTaskPanelTab).toHaveBeenCalledWith('monitor');
+  });
+
+  it.each([
+    ['zh', '[定时] 晨会审批准备'],
+    ['en', '[Schedule] 晨会审批准备'],
+  ])('shows a scheduled run as the only task in %s', (language, title) => {
+    mocks.language = language;
+    mocks.cronOnly = true;
+    render(<TaskStatusBar />);
+
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByText(title).closest('button')).toBe(screen.getByRole('button'));
   });
 });

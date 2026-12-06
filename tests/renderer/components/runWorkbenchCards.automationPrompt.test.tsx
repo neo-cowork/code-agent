@@ -15,7 +15,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 afterEach(() => cleanup());
 
 describe('background task Automation prompt reason row', () => {
-  it('renders the full flagged reason in the DOM and title with a three-line clamp', () => {
+  it('renders the dismiss instruction first without clipping so it wraps in a narrow rail', () => {
     const recoveryPlan = buildBackgroundTaskRecoveryPlan({
       status: 'failed',
       recoveryStatus: 'failed',
@@ -35,7 +35,7 @@ describe('background task Automation prompt reason row', () => {
       updatedAt: 2,
       events: [],
       outputRefs: [],
-      metadata: { recoveryPlan },
+      metadata: { recoveryPlan, automationPromptLikely: true },
     };
     const records = buildLedgerTaskRecords([task], 'session-1', 'zh');
     const fullText = `原因：${recoveryPlan.summary}`;
@@ -44,9 +44,9 @@ describe('background task Automation prompt reason row', () => {
 
     const reasonRow = screen.getByTitle(fullText);
     expect(reasonRow.textContent).toBe(fullText);
-    expect(reasonRow.classList.contains('line-clamp-3')).toBe(true);
+    expect(reasonRow.textContent?.startsWith('原因：系统授权框可能还在屏幕上，请手动点掉或点「不允许」。')).toBe(true);
+    expect(reasonRow.classList.contains('break-words')).toBe(true);
+    expect(reasonRow.classList.contains('line-clamp-3')).toBe(false);
     expect(reasonRow.classList.contains('truncate')).toBe(false);
-    expect(reasonRow.textContent).toContain('授权框');
-    expect(reasonRow.textContent).toContain('请手动点掉或点「不允许」');
   });
 });

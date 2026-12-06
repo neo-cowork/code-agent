@@ -32,6 +32,8 @@ vi.mock('mammoth', () => ({
 }));
 
 import { readDocxModule } from '../../../../../src/host/tools/modules/network/readDocx';
+import { isDeliverableArtifact } from '../../../../../src/shared/contract/artifactRoleRegistry';
+import { collectToolArtifactsFromMetadata } from '../../../../../src/shared/contract/artifactBlob';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -155,8 +157,10 @@ describe('readDocxModule (native)', () => {
       if (result.ok) {
         expect(result.output).toContain('hello');
         expect(result.output).toContain('格式: text');
+        expect(collectToolArtifactsFromMetadata(result.meta).filter(isDeliverableArtifact)).toEqual([]);
         expect(result.meta?.artifact).toMatchObject({
           kind: 'document',
+          role: 'material',
           sourceTool: 'read_docx',
           path: '/abs/doc.docx',
           preview: 'hello',

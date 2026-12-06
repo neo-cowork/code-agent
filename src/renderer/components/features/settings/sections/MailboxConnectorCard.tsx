@@ -5,6 +5,7 @@ import { mailboxDomain, presetMailboxServers, resolveMailboxServers } from '@sha
 import ipcService from '../../../../services/ipcService';
 import { useI18n } from '../../../../hooks/useI18n';
 import { Button, Input } from '../../../primitives';
+import { MailboxForwardSection } from './MailboxForwardSection';
 
 interface MailboxCardState {
   configured: boolean;
@@ -255,6 +256,7 @@ export function MailboxConnectorCard() {
           </Button>
         )}
       </div>
+      {remote.configured && <MailboxForwardSection connected={connected} />}
     </div>
   );
 }

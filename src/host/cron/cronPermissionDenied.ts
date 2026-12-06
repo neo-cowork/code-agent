@@ -18,7 +18,8 @@ import type {
   CronPermissionDeniedReason,
 } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
-import { isNativeReadOnlyConnectorTool, isUnattendedAllowedReadOnlyTool } from '../permissions/unattendedReadOnlyTools';
+import { isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
+import { isUnattendedAllowedReadOnlyTool } from '../permissions/unattendedReadOnlyTools';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import { READ_ONLY_TOOLS } from '../tools/permissionClassifier';
 
@@ -78,6 +79,7 @@ export function deriveCronPermissionDenied(
       const metadata = result.metadata;
       if (metadata?.failureCode === AgentFailureCode.PermissionDenied) {
         const hostReason = metadata.hostReason as { code?: unknown; modelText?: unknown } | null | undefined;
+        if (hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial) continue;
         // The run already produced a draft. Its pending Send is tracked separately in the inbox.
         if (call?.name === 'mail_send' && hostReason?.code === HostReasonCode.PermissionDeniedTimeout
           && typeof hostReason.modelText === 'string'

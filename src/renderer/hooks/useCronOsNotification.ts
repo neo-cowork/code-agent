@@ -57,6 +57,19 @@ export function useCronOsNotification(
   useEffect(() => {
     // 原生点击读「最近一条」事件；toast 动作必须绑定自己那条，否则连续两条失败时点 A 会开 B。
     const openForEvent = (event: NotificationShowEvent | null) => {
+      if (event?.sessionIds) {
+        const sessionIds = [...new Set(event.sessionIds.filter(Boolean))];
+        if (sessionIds.length === 1) {
+          onOpenSessionRef.current(sessionIds[0]);
+        } else if (sessionIds.length > 1) {
+          useAppStore.getState().setSidebarCollapsed(false);
+          const newestSessionId = sessionIds.at(-1);
+          const { markSessionUnread } = useSessionStore.getState();
+          for (const sessionId of sessionIds.slice(0, -1)) markSessionUnread(sessionId, { includeCurrent: true });
+          if (newestSessionId) onOpenSessionRef.current(newestSessionId);
+        }
+        return;
+      }
       if (event?.code === CRON_CONNECTOR_LOST) {
         const app = useAppStore.getState();
         if (event.connectorId) {

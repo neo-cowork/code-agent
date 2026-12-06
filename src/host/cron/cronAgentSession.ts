@@ -1,4 +1,5 @@
-import type { CronJobAction, CronJobDefinition } from '../../shared/contract/cron';
+import type { CronJobAction, CronJobDefinition, CronMailForwardRoute } from '../../shared/contract/cron';
+import { MAILBOX_FORWARD } from '../../shared/constants';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { readCronSourceSessionId } from './cronAutomationBridge';
 import { formatCronAgentSessionTitle, getCronAgentSessionType } from './cronNormalizers';
@@ -31,7 +32,9 @@ function cronLoginGatedSiteOrigin(definition: CronJobDefinition): string | undef
 export async function createCronAgentSession(
   definition: CronJobDefinition,
   action: CronJobAction,
-  executionId?: string
+  executionId?: string,
+  /** 邮件转交专家：会话标题是去掉 @名字的主题，文件夹是为这封邮件建的那个（附件在里面）。 */
+  mailForward?: CronMailForwardRoute,
 ) {
   const { getSessionManager } = await import('../services');
 
@@ -53,14 +56,16 @@ export async function createCronAgentSession(
   const writeGrantRoot = writeGrantRootFromMetadata(definition.metadata);
 
   return sessionManager.createSession({
-    title: formatCronAgentSessionTitle(definition, sessionType),
+    title: mailForward?.title || formatCronAgentSessionTitle(definition, sessionType),
     modelConfig: resolveSessionDefaultModelConfig({
       provider: baseSession?.modelConfig.provider,
       model: baseSession?.modelConfig.model,
       temperature: baseSession?.modelConfig.temperature,
       maxTokens: baseSession?.modelConfig.maxTokens,
     }),
-    workingDirectory: cronAgentWorkingDirectory(definition, sourceSession?.workingDirectory),
+    workingDirectory: mailForward
+      ? mailForward.workingDirectory
+      : cronAgentWorkingDirectory(definition, sourceSession?.workingDirectory),
     type: sessionType,
     origin: {
       kind: originKind,
@@ -72,6 +77,9 @@ export async function createCronAgentSession(
         sourceSessionId,
         ...(loginGatedSiteOrigin ? { loginPassThroughOrigin: loginGatedSiteOrigin } : {}),
         ...(writeGrantRoot ? { writeGrantRoot } : {}),
+        // 每封转交邮件是一项独立任务：侧栏据此不把它折进同一自动化的「xN 次运行」。
+        ...(mailForward ? { [MAILBOX_FORWARD.JOB_METADATA_KEY]: true } : {}),
+        ...(mailForward?.roleId ? { roleId: mailForward.roleId } : {}),
       },
     },
     parentSessionId: sourceSessionId,

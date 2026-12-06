@@ -30,6 +30,8 @@ export interface ToolContext {
   runId?: string;
   /** Native parent used for child-agent settlement, distinct from a surface owner. */
   spawnParentRunId?: string;
+  questionAgentId?: string;
+  questionTask?: { id: string; name: string };
   /** Conversation turn that owns this tool call and its durable projections. */
   turnId?: string;
   /** Stable user message that originated this native turn. */
