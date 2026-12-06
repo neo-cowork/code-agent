@@ -23,7 +23,7 @@ import type {
   MCPToolAnnotations,
   MCPToolExecution,
   MCPServerTaskCapabilities,
-  MCPResource,
+  MCPResource, MCPReadResourceResult,
   MCPPrompt,
   InProcessMCPServerInterface,
 } from './types';
@@ -891,21 +891,18 @@ export class MCPToolRegistry {
   /**
    * 读取资源（外部服务器）
    */
-  async readExternalResource(client: Client, uri: string): Promise<string> {
+  async readExternalResource(client: Client, uri: string): Promise<MCPReadResourceResult> {
     const result = await client.readResource({ uri });
-
-    let content = '';
+    let text = '';
+    const mimeTypes: string[] = [];
     if (result.contents && Array.isArray(result.contents)) {
       for (const item of result.contents) {
-        if ('text' in item && typeof item.text === 'string') {
-          content += item.text;
-        } else if ('blob' in item) {
-          content += `[Binary data: ${(item as { mimeType?: string }).mimeType || 'unknown'}]`;
-        }
+        if (typeof item.mimeType === 'string' && item.mimeType.length > 0) mimeTypes.push(item.mimeType);
+        if ('text' in item && typeof item.text === 'string') text += item.text;
+        else if ('blob' in item) text += `[Binary data: ${(item as { mimeType?: string }).mimeType || 'unknown'}]`;
       }
     }
-
-    return content;
+    return { text, mimeTypes };
   }
 
   // --------------------------------------------------------------------------

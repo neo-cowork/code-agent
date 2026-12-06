@@ -102,7 +102,7 @@ function makeMockClient(overrides: Partial<MockClient> = {}): MockClient {
     getResources: vi.fn().mockReturnValue([]),
     getPrompts: vi.fn().mockReturnValue([]),
     callTool: vi.fn().mockResolvedValue({ toolCallId: 'x', success: true, output: 'ok' }),
-    readResource: vi.fn().mockResolvedValue('resource-content'),
+    readResource: vi.fn().mockResolvedValue({ text: 'resource-content', mimeTypes: [] }),
     addServer: vi.fn(),
     connect: vi.fn().mockResolvedValue(undefined),
     getServerState: vi.fn().mockReturnValue(undefined),
@@ -673,7 +673,7 @@ describe('mcpUnifiedModule (native)', () => {
 
     it('returns content + meta on success', async () => {
       const client = makeMockClient({
-        readResource: vi.fn().mockResolvedValue('hello world'),
+        readResource: vi.fn().mockResolvedValue({ text: 'hello world', mimeTypes: ['text/plain'] }),
       });
       getMCPClientMock.mockReturnValue(client);
       const result = await run({

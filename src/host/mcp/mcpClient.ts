@@ -33,7 +33,7 @@ import type {
   MCPInProcessServerConfig,
   MCPTool,
   MCPToolAnnotations,
-  MCPResource,
+  MCPResource, MCPReadResourceResult,
   MCPPrompt,
   MCPServerStatus,
   MCPServerState,
@@ -1137,9 +1137,9 @@ export class MCPClient extends EventEmitter {
     return this.registry.getResources();
   }
 
-  async readResource(serverName: string, uri: string, signal?: AbortSignal): Promise<string> {
+  async readResource(serverName: string, uri: string, signal?: AbortSignal): Promise<MCPReadResourceResult> {
     const inProcessServer = this.inProcessServers.get(serverName);
-    if (inProcessServer) return inProcessServer.readResource(uri);
+    if (inProcessServer) return { text: await inProcessServer.readResource(uri), mimeTypes: [] };
     return this.withExternalClient(serverName, client => this.registry.readExternalResource(client, uri), signal);
   }
   /** 借一条外部连接（懒连接 + 空闲回收租用，与 readResource 同一通道）；MCP Apps 读界面资源要原始 contents（mimeType/_meta），见 mcpAppResource.ts */

@@ -8,6 +8,7 @@ import type {
 } from '@shared/contract';
 import { isRoleBoundCronJob } from '@shared/cronRoleBinding';
 import { isWebhookCronJob } from '@shared/cronWebhookJob';
+import { stashSimpleCronEditorDraft } from '../components/features/cron/cronEditorDraftStash';
 import { getBuiltinJobDisplay, isBuiltinMaintenanceJob } from '../components/features/cron/builtinJobDisplay';
 import type { Language } from '../i18n';
 import {
@@ -178,7 +179,10 @@ export const useCronStore = create<CronState>()((set, get) => ({
   openCreateEditor: () => set({ isEditorOpen: true, editingJobId: null, copyingJobId: null }),
   openEditEditor: (jobId) => set({ isEditorOpen: true, editingJobId: jobId, copyingJobId: null }),
   openCopyEditor: (jobId) => set({ isEditorOpen: true, editingJobId: null, copyingJobId: jobId }),
-  closeEditor: () => set({ isEditorOpen: false, editingJobId: null, copyingJobId: null }),
+  closeEditor: () => {
+    stashSimpleCronEditorDraft(null);
+    set({ isEditorOpen: false, editingJobId: null, copyingJobId: null });
+  },
 
   loadJobs: async () => {
     const { filterMode } = get();
@@ -344,6 +348,7 @@ export const useCronStore = create<CronState>()((set, get) => ({
     const created = confirmation === undefined
       ? await cronClient.createJob(input)
       : await cronClient.createJob(input, undefined, confirmation);
+    stashSimpleCronEditorDraft(null);
     await get().refresh();
     set((state) => {
       const candidateJobs = state.jobs.some((job) => job.id === created.id)

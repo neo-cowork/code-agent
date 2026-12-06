@@ -130,8 +130,8 @@ export function createWorkbenchActions({
       }
 
       const activate = options?.activate !== false;
-      // 后台自动开页只登记 tab，不夺走用户正在看的二级页或右栏视图。
-      if (activate) get().closeSecondaryPages();
+      // 后台活动可以切换右栏 tab，二级页由用户决定何时离开。
+      if (activate && options?.source !== 'auto') get().closeSecondaryPages();
       const view = target.view;
       set((state) => {
         const taskWorkbenchOpenSource = id === 'task' || id === 'overview'

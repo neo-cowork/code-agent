@@ -178,6 +178,11 @@ export interface MCPResource {
   serverName: string;
 }
 
+export interface MCPReadResourceResult {
+  text: string;
+  mimeTypes: string[];
+}
+
 export interface MCPPrompt {
   name: string;
   description?: string;

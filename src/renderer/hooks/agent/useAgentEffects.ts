@@ -8,7 +8,6 @@ import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { MessageUpdate } from '../useMessageBatcher';
 import { useConversationStreamEffects } from './effects/useConversationStreamEffects';
-import { usePermissionQueueEffects } from './effects/usePermissionQueueEffects';
 import { useSessionLifecycleEffects } from './effects/useSessionLifecycleEffects';
 import { useTaskProgressEffects } from './effects/useTaskProgressEffects';
 import { useToolExecutionEffects } from './effects/useToolExecutionEffects';
@@ -45,7 +44,6 @@ export interface AgentEffectsProps {
 export const useAgentEffects = (props: AgentEffectsProps) => {
   useConversationStreamEffects(props);
   useToolExecutionEffects(props);
-  usePermissionQueueEffects(props);
   useTaskProgressEffects(props);
   useSessionLifecycleEffects(props);
 };

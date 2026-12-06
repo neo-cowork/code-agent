@@ -28,6 +28,7 @@ trackRenderer(POSTHOG_EVENTS.APP_OPENED);
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { PermissionQueueSync } from './components/PermissionQueueSync';
 import './styles/global.css';
 import type { Message } from '@shared/contract';
 import { useAppStore } from './stores/appStore';
@@ -181,6 +182,7 @@ performance.mark('boot:before-createRoot');
 const root = createRoot(container);
 root.render(
   <React.StrictMode>
+    <PermissionQueueSync />
     <App />
   </React.StrictMode>
 );
