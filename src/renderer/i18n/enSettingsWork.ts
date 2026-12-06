@@ -712,6 +712,11 @@ export const enSettingsWork = {
             user_manual: 'Manual', auto_review: 'Auto review', role_wake: 'Role wake',
             dream: 'Background tidy', eviction: 'Auto cleanup', import: 'Import', unknown: 'Unknown source',
           },
+          wakeSession: {
+            open: "Open this wake's conversation",
+            missing: 'This conversation was deleted',
+            probeFailed: "Couldn't confirm this conversation still exists",
+          },
           undo: {
             button: 'Undo', confirmTitle: 'Undo this rewrite?',
             confirmBody: 'This memory will be restored to its pre-rewrite content; later changes will be overwritten. History records are kept.',

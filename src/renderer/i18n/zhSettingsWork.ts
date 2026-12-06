@@ -714,6 +714,11 @@ export const zhSettingsWork = {
             user_manual: '手动', auto_review: '自动审阅', role_wake: '角色唤醒',
             dream: '后台整理', eviction: '自动清理', import: '导入', unknown: '未知来源',
           },
+          wakeSession: {
+            open: '打开这次唤醒的会话',
+            missing: '这次会话已删除',
+            probeFailed: '暂时无法确认这次会话是否还在',
+          },
           undo: {
             button: '撤回', confirmTitle: '撤回这次改写？',
             confirmBody: '将把这条记忆恢复为改写前的内容，其后的新改动会被覆盖；历史记录仍完整保留。',

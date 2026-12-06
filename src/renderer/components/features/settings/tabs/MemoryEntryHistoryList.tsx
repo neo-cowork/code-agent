@@ -7,11 +7,13 @@
 // 的 update/delete/evict 行给「撤回」：确认后把 before 快照整段写回记忆。
 // 快照被截断 / 没有快照 / 恢复失败 → 按钮禁用并给一行原因，绝不假装恢复。
 // 撤回本身走面板既有 memoryEntryUpdate 通道，journal 自动多一条 user_manual 行。
+// 角色唤醒行（N-MEM-JOURNAL-SOURCEJUMP-FU1-FU1-FIX）：带可用 session_id 时不再露原始
+// 会话 id，换成「打开这次唤醒的会话」；会话已删就给一行原因，不报错。
 // ============================================================================
 
 import { formatDateTime } from '../../../../utils/formatDateTime';
 import React, { useState } from 'react';
-import { History, Loader2, Undo2 } from 'lucide-react';
+import { History, Loader2, MessageSquareText, Undo2 } from 'lucide-react';
 import type {
   MemoryChangeJournalRow,
   MemoryEntryStatus,
@@ -24,6 +26,7 @@ import {
   parseMemoryJournalSnapshot,
   snapshotPreview,
 } from './memoryJournalSnapshot';
+import { wakeSessionIdForJournalRow } from './MemoryEntriesManager.helpers';
 
 type MemorySettingsText = typeof zh.settings.memory;
 
@@ -44,6 +47,8 @@ export interface MemoryEntryHistoryListProps {
   /** 恢复尝试失败过的行 id（按行禁用 + 原因，不许重试到假装成功） */
   restoreFailedRowIds: ReadonlySet<number>;
   onRestore: (row: MemoryChangeJournalRow, snapshot: RestorableSnapshot) => Promise<boolean>;
+  /** 打开唤醒会话：先探测存在性再跳转；返回打不开的原因，null = 已打开 */
+  onOpenWakeSession: (sessionId: string) => Promise<'missing' | 'probe-failed' | null>;
 }
 
 export const MemoryEntryHistoryList: React.FC<MemoryEntryHistoryListProps> = ({
@@ -54,11 +59,31 @@ export const MemoryEntryHistoryList: React.FC<MemoryEntryHistoryListProps> = ({
   busy,
   restoreFailedRowIds,
   onRestore,
+  onOpenWakeSession,
 }) => {
   const [pending, setPending] = useState<{ row: MemoryChangeJournalRow; snapshot: RestorableSnapshot } | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [openingWakeRowId, setOpeningWakeRowId] = useState<number | null>(null);
+  const [wakeProblems, setWakeProblems] = useState<Record<number, 'missing' | 'probe-failed'>>({});
   const historyText = labels.entries.history;
   const undoText = historyText.undo;
+  const wakeText = historyText.wakeSession;
+
+  const openWakeSession = async (rowId: number, sessionId: string) => {
+    if (openingWakeRowId !== null) return;
+    setOpeningWakeRowId(rowId);
+    try {
+      const problem = await onOpenWakeSession(sessionId);
+      setWakeProblems((current) => {
+        const next = { ...current };
+        if (problem) next[rowId] = problem;
+        else delete next[rowId];
+        return next;
+      });
+    } finally {
+      setOpeningWakeRowId(null);
+    }
+  };
 
   const confirmRestore = async () => {
     if (!pending || restoring) return;
@@ -89,6 +114,8 @@ export const MemoryEntryHistoryList: React.FC<MemoryEntryHistoryListProps> = ({
             const snapshot = parseMemoryJournalSnapshot(row.beforeContent);
             const undoable = isUndoableJournalRow(row);
             const restoreFailed = undoable && restoreFailedRowIds.has(row.id);
+            const wakeSessionId = wakeSessionIdForJournalRow(row);
+            const wakeProblem = wakeSessionId ? wakeProblems[row.id] : undefined;
             // 禁用原因只描述「这行为什么撤不了」；busy/restoring 是临时态，不解释
             const disabledReason = !undoable
               ? null
@@ -106,7 +133,21 @@ export const MemoryEntryHistoryList: React.FC<MemoryEntryHistoryListProps> = ({
                 <span className={row.actor === 'user_manual' ? 'text-zinc-500' : 'text-badge-info'}>
                   {historyText.actorLabels[row.actor] ?? row.actor}
                 </span>
-                {row.sessionId && (
+                {wakeSessionId ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="self-center px-2 py-0.5 text-[11px]"
+                    disabled={openingWakeRowId !== null || wakeProblem === 'missing'}
+                    loading={openingWakeRowId === row.id}
+                    onClick={() => { void openWakeSession(row.id, wakeSessionId); }}
+                    leftIcon={<MessageSquareText className="h-3 w-3" />}
+                    data-testid="memory-entry-history-open-wake"
+                  >
+                    {wakeText.open}
+                  </Button>
+                ) : row.sessionId && (
                   <span className="truncate font-mono text-[10px] text-zinc-600">{row.sessionId.slice(0, 12)}</span>
                 )}
                 {undoable && (
@@ -124,6 +165,14 @@ export const MemoryEntryHistoryList: React.FC<MemoryEntryHistoryListProps> = ({
                   >
                     {undoText.button}
                   </Button>
+                )}
+                {wakeProblem && (
+                  <span
+                    className="basis-full pl-0.5 text-[11px] text-zinc-500"
+                    data-testid="memory-entry-history-wake-reason"
+                  >
+                    {wakeProblem === 'missing' ? wakeText.missing : wakeText.probeFailed}
+                  </span>
                 )}
                 {disabledReason && (
                   <span

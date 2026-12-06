@@ -42,7 +42,8 @@ describe.each(['zh', 'en'] as const)('date-time screens in %s', (language) => {
       memoryId: 'preferences', entryId: 'short-answers', actor: 'user_manual',
       beforeContent: 'I prefer short answers.', afterContent: 'I prefer short answers in three bullets.', sessionId: null,
     }]} failed={false} labels={(language === 'en' ? en : zh).settings.memory}
-    locale={language === 'en' ? 'en-US' : 'zh-CN'} busy={false} restoreFailedRowIds={new Set()} onRestore={async () => true} />);
+    locale={language === 'en' ? 'en-US' : 'zh-CN'} busy={false} restoreFailedRowIds={new Set()} onRestore={async () => true}
+    onOpenWakeSession={async () => null} />);
     expect(screen.getByTestId('memory-entry-history-row').textContent).toContain('2026/11/04 00:35');
     expect(screen.getByTestId('memory-entry-history-row').textContent).not.toMatch(/AM|PM|00:35:28/);
   });
