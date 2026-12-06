@@ -24,8 +24,15 @@ export const f08: FlowDef = {
         const startedAt = performance.now();
         await driveTurn(env.page, {
           onPermissionCard: async (page) => { env.note(`有审批卡，脚本点了「${await approveCard(page)}」`); },
-          until: async () => (await env.page.getByTestId('composer-stop-button').count()) === 0
-            && Boolean(await backgroundTaskRow(env.page)),
+          // 停止键在后台代理还活着时会留在输入框里。面板已有条目且交接回复落库，
+          // 就结束这一步；停止键先消失时同样结束。完成仍交给下一步。
+          until: async () => {
+            if (!(await backgroundTaskRow(env.page))) return false;
+            if ((await env.page.getByTestId('composer-stop-button').count()) === 0) return true;
+            const { data } = await env.readDb();
+            const said = inSessions(data.messages, env.sessionIds).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
+            return /后台/.test(said);
+          },
         }, TURN_TIMEOUT_MS);
         const elapsedSeconds = ((performance.now() - startedAt) / 1_000).toFixed(1);
         const task = await backgroundTaskRow(env.page);
