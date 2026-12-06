@@ -673,3 +673,17 @@ describe('Append step row', () => {
     expect(humanizeToolStep('Append', {}, en, undefined, status)).toBe(fallbackEn);
   });
 });
+
+describe.each(['Read', 'Write', 'Edit'])('%s project tool rows', (tool) => {
+  it.each([
+    '/Users/me/.code-agent/projects/proj_abc123def456/notes.md',
+    'proj_abc123def456/notes.md',
+    '…/proj_unsorted/notes.md',
+  ])('shows only the filename for %s in zh and en', (file_path) => {
+    for (const locale of [zh, en]) {
+      const step = humanizeToolStep(tool, { file_path }, locale);
+      expect(step).toMatch(/ notes\.md$/);
+      expect(step).not.toContain('proj_');
+    }
+  });
+});
