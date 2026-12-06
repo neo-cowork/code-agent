@@ -34,6 +34,9 @@ export const FILE = {
   MAX_READ_CHARS: 100000,
 } as const;
 
+/** MCP read_resource 普通文本资源返回上限（字符数；ui:// 与 MCP Apps HTML 不返回正文） */
+export const MCP_RESOURCE_READ_MAX_CHARS = 32_000;
+
 /** Bash 工具配置 */
 export const BASH = {
   /** 默认超时 (2 分钟) */

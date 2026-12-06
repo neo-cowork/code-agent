@@ -4,6 +4,7 @@
 //   C. #700：用户**自己按过**收起之后，活动信号不许把它弹回来
 // A + B 单看会推翻 C；靠 workbenchCollapsedByUser 把「产品默认收起」和「用户意图收起」分开。
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { applyPermissionQueueEvent } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 beforeEach(() => {
@@ -14,6 +15,9 @@ beforeEach(() => {
     dispatchEvent: vi.fn(),
   };
   useAppStore.setState({
+    showCronCenter: false,
+    pendingPermissionRequest: null,
+    pendingPermissionSessionId: null,
     workbenchCollapsed: true,
     workbenchCollapsedByUser: false,
     workbenchTabs: [],
@@ -72,5 +76,67 @@ describe('右栏按需出现', () => {
     useAppStore.getState().setWorkbenchCollapsed(true);
     useAppStore.getState().openWorkbenchTab('files', { source: 'user' });
     expect(useAppStore.getState().workbenchCollapsed).toBe(false);
+  });
+});
+
+describe('自动化页面上的后台活动', () => {
+  it('自动打开任务概览时保留自动化页面并选中右栏标签', () => {
+    useAppStore.setState({ showCronCenter: true });
+    useAppStore.getState().openWorkbenchTab('task', { source: 'auto' });
+
+    expect(useAppStore.getState()).toMatchObject({
+      showCronCenter: true,
+      workbenchTabs: ['overview'],
+      activeWorkbenchTab: 'overview',
+    });
+  });
+
+  it('在自动化页面收到终端审批和后台活动时保留页面及审批请求', () => {
+    const sessionId = 'session-1';
+    const request = {
+      id: 'approval-1',
+      type: 'command',
+      tool: 'Bash',
+      details: { command: 'rm old-draft.txt' },
+    };
+    useAppStore.setState({ showCronCenter: true });
+    const store = useAppStore.getState();
+
+    applyPermissionQueueEvent({ type: 'permission_request', sessionId, data: request }, {
+      clearForegroundPermissionRequestsForSession: store.clearForegroundPermissionRequestsForSession,
+      removePermissionRequestsForBackgroundRun: store.removePermissionRequestsForBackgroundRun,
+      debug: vi.fn(),
+      enqueuePermissionRequest: store.enqueuePermissionRequest,
+      getCurrentSessionId: () => sessionId,
+      hasPermissionRequest: () => false,
+      getPendingPermissionRequest: () => useAppStore.getState().pendingPermissionRequest,
+      markSessionUnread: vi.fn(),
+      now: Date.now,
+      setLastEventAt: vi.fn(),
+      setPendingPermissionRequest: store.setPendingPermissionRequest,
+      recordPermissionDecision: store.recordPermissionDecision,
+      dismissPermissionRequest: store.dismissPermissionRequest,
+    });
+
+    store.syncTaskWorkbenchForActivity(sessionId, 'task-1');
+
+    expect(useAppStore.getState()).toMatchObject({
+      showCronCenter: true,
+      pendingPermissionRequest: request,
+      pendingPermissionSessionId: sessionId,
+      workbenchTabs: ['overview'],
+      activeWorkbenchTab: 'overview',
+    });
+  });
+
+  it('用户主动打开任务概览时离开自动化页面', () => {
+    useAppStore.setState({ showCronCenter: true });
+    useAppStore.getState().openWorkbenchTab('task', { source: 'user' });
+
+    expect(useAppStore.getState()).toMatchObject({
+      showCronCenter: false,
+      workbenchTabs: ['overview'],
+      activeWorkbenchTab: 'overview',
+    });
   });
 });

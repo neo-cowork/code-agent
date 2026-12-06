@@ -12,16 +12,21 @@ type PageProps<Data extends PageData> = {
   children: (data: Data, open: (id: string) => void) => ReactNode;
 };
 
-export function AdminTelemetryList<Data extends PageData>({ load, children, title }: PageProps<Data> & { title: string }) {
+export function AdminTelemetryList<Data extends PageData>({
+  load, children, title, aboveList,
+}: PageProps<Data> & { title: string; aboveList?: (open: (id: string) => void) => ReactNode }) {
   const [page, setPage] = useState(1);
   const [sessionId, setSessionId] = useState<string | null>(null);
   if (sessionId !== null) {
     return <AdminSessionDetail id={sessionId} listTitle={title} onBack={() => setSessionId(null)} />;
   }
   return (
-    <AdminTelemetryPage key={page} page={page} setPage={setPage} open={setSessionId} load={load}>
-      {children}
-    </AdminTelemetryPage>
+    <div className="space-y-4">
+      {aboveList?.(setSessionId)}
+      <AdminTelemetryPage key={page} page={page} setPage={setPage} open={setSessionId} load={load}>
+        {children}
+      </AdminTelemetryPage>
+    </div>
   );
 }
 

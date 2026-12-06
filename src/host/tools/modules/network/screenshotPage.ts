@@ -30,6 +30,7 @@ import { ZHIPU_VISION_MODEL, MODEL_API_ENDPOINTS } from '../../../../shared/cons
 import { formatFileSize } from '../../utils/fileSize';
 import { getToolScreenshotDir } from '../../utils/toolScreenshotDir';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
+import { shouldDemoteBackgroundRunScreenshots } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 import { screenshotPageSchema as schema } from './screenshotPage.schema';
 
 const VISION_CONFIG = {
@@ -351,6 +352,7 @@ export async function executeScreenshotPage(
       meta: {
         artifact: await createFileArtifact(finalPath, schema.name, ctx, {
           kind: 'image',
+          ...(shouldDemoteBackgroundRunScreenshots(ctx.runId) ? { role: 'material' } : {}),
           mimeType: `image/${format === 'jpg' ? 'jpeg' : 'png'}`,
           sizeBytes: stats.size,
           metadata: {

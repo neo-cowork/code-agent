@@ -14,7 +14,7 @@ const GLOBAL_PERMISSION_REQUEST_SESSION_ID = 'global';
 
 type AgentEvent = { type: string; data?: unknown; sessionId?: string };
 
-export interface PermissionQueueStateDeps {
+interface PermissionQueueStateDeps {
   currentSessionId: string | null;
   pendingPermissionRequest: PermissionRequest | null;
   pendingPermissionSessionId: string | null;
@@ -23,7 +23,7 @@ export interface PermissionQueueStateDeps {
   shiftQueuedPermissionRequest: AgentEffectsProps['shiftQueuedPermissionRequest'];
 }
 
-export interface PermissionQueueEventDeps {
+interface PermissionQueueEventDeps {
   clearForegroundPermissionRequestsForSession: (sessionId: string) => void;
   removePermissionRequestsForBackgroundRun: (identity: { runId?: string | null; agentId?: string | null }) => void;
   debug: (message: string, context: Record<string, unknown>) => void;
@@ -183,12 +183,11 @@ export const usePermissionQueueEffects = ({
 }: Pick<AgentEffectsProps,
   | 'currentSessionId'
   | 'enqueuePermissionRequest'
-  | 'lastEventAtRef'
   | 'pendingPermissionRequest'
   | 'pendingPermissionSessionId'
   | 'setPendingPermissionRequest'
   | 'shiftQueuedPermissionRequest'
->) => {
+> & Partial<Pick<AgentEffectsProps, 'lastEventAtRef'>>) => {
   useEffect(() => {
     reconcilePermissionQueue({
       currentSessionId,
@@ -227,7 +226,7 @@ export const usePermissionQueueEffects = ({
         markSessionUnread: (sessionId) => useSessionStore.getState().markSessionUnread(sessionId),
         now: Date.now,
         setLastEventAt: (timestamp) => {
-          lastEventAtRef.current = timestamp;
+          if (lastEventAtRef) lastEventAtRef.current = timestamp;
         },
         setPendingPermissionRequest,
         recordPermissionDecision: useAppStore.getState().recordPermissionDecision,
