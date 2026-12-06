@@ -27,6 +27,7 @@ import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { resolveTurnToolFace } from '../../agent/runtime/turnToolFace';
 import { correctDecisionForUnreadableSources, lastWakeDateFromHistory, resolveWakeExternalDelta, storeWakeProposalsFromWake } from './roleWakeFindWork';
 import {
+  abortedWakeGoal,
   observeGoalPauseFromEvents,
   withGoalPauseAbort,
   withWakeRunTimeout,
@@ -442,13 +443,13 @@ export async function wakeRole(
     // ---- 步骤 6.5：advance 合流（P4）——多步推进升级为带完成判定的 goal run ----
     // 醒来实例是侦察兵（便宜，判断要不要推进/推进什么）；goal run 是执行者（带闸，干完过验证）。
     // 仅当 advance 且模型给出 <goal> 提案时升级；提案缺省 → 按普通 advance（侦察兵已自己做完）处理。
-    let advanceGoalStatus: 'met' | 'aborted' | undefined;
+    let advanceGoal: Pick<RoleWakeResult, 'advanceGoalStatus' | 'advanceGoalPauseReason'> = { advanceGoalStatus: undefined };
     if (decision === 'advance' && !excluded) {
       const proposal = parseAdvanceGoalProposal(finalOutput) ?? inferredAdvanceProposal;
       if (proposal) {
         logger.info('Advance → goal run', { roleId, goal: proposal.goal, hasVerify: !!proposal.verify });
         assertUnattendedBudgetAvailable();
-        advanceGoalStatus = await launchAdvanceGoalRun({
+        advanceGoal = await launchAdvanceGoalRun({
           sessionId: session.id,
           roleId,
           proposal,
@@ -458,7 +459,7 @@ export async function wakeRole(
           taskManager: tm,
           timeoutMs: wakeTimeoutMs,
         });
-        summary = `[goal:${advanceGoalStatus}] ${proposal.goal}`.slice(0, ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
+        summary = `[goal:${advanceGoal.advanceGoalStatus}] ${proposal.goal}`.slice(0, ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
       }
     }
 
@@ -481,7 +482,7 @@ export async function wakeRole(
         notificationService.notifyRoleWakeOutput({
           sessionId: session.id,
           title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`,
-          body: summary || `角色 ${roleId} 醒来产出了新内容`,
+          body: summary, roleId,
         });
       }
       logger.info('Wake completed with output', { roleId, trigger, decision, sessionId: session.id });
@@ -546,7 +547,7 @@ export async function wakeRole(
       decision,
       sessionId: session.id,
       summary,
-      advanceGoalStatus,
+      ...advanceGoal,
       ...(recordWhy ? {
         ...(parsedRationale.rationale ? { rationale: parsedRationale.rationale } : {}),
         ...(parsedRationale.evidence ? { evidence: parsedRationale.evidence } : {}),
@@ -820,7 +821,7 @@ async function launchAdvanceGoalRun(params: {
   orchestrator?: import('../../agent/agentOrchestrator').AgentOrchestrator;
   taskManager: import('../../task').TaskManager;
   timeoutMs: number;
-}): Promise<'met' | 'aborted'> {
+}): Promise<Pick<RoleWakeResult, 'advanceGoalStatus' | 'advanceGoalPauseReason'>> {
   const goalPrompt = buildAdvanceGoalPrompt(params.proposal);
   // 无 verify → 把 goal 文本作为闸2 软评审条件，保证契约有完成判据（buildGoalContract 要求二选一）
   const goalInput = {
@@ -866,11 +867,11 @@ async function launchAdvanceGoalRun(params: {
           cancel: () => orchestrator.cancel(),
         },
       );
-      if (outcome === 'goal-paused') return 'aborted';
+      if (outcome) return abortedWakeGoal(outcome);
     } finally {
       params.taskManager.cleanup(params.sessionId);
     }
-    return await readGoalTerminalFromEvents(params.sessionId);
+    return { advanceGoalStatus: await readGoalTerminalFromEvents(params.sessionId) };
   }
 
   // headless：CLI loop + goalContract，onEvent 捕获终态与暂停
@@ -939,8 +940,7 @@ async function launchAdvanceGoalRun(params: {
       cancel: () => agentLoop.cancel(),
     },
   );
-  if (outcome === 'goal-paused') return 'aborted';
-  return terminal;
+  return outcome ? abortedWakeGoal(outcome) : { advanceGoalStatus: terminal };
 }
 
 /** fire RoleWake hook 事件（observer-only，不影响醒来结果）。

@@ -1575,12 +1575,12 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       const session = actualPty.getAllPtySessions().find((item) => item.sessionId === sessionId);
       expect(session).toMatchObject({
         displayCommand: 'npm run dev',
-        displayName: 'npm',
+        displayName: '本地预览服务',
       });
       const ledger = new BackgroundTaskLedger();
       syncPtySessionSnapshotToLedger(session!, ledger);
       expect(ledger.getTask(`pty:${sessionId}`)).toMatchObject({
-        title: 'npm',
+        title: '本地预览服务',
         command: 'npm run dev',
       });
     } finally {

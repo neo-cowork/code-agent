@@ -45,7 +45,9 @@ function createFakeBrowser() {
     ensureSession: vi.fn(async () => { running = true; return {}; }),
     isRunning: () => running,
     getActiveTab: () => (running ? { ...tab } : null),
+    getLiveActiveTab: async () => service.getActiveTab(),
     listTabs: () => (running ? [{ ...tab }] : []),
+    listLiveTabs: async () => service.listTabs(),
     getLiveTabUrl: () => tab.url,
     getPageContent: vi.fn(async () => ({ url: tab.url, title: tab.title, text: 'Welcome back, portal home.', links: [] })),
     getSessionState: () => ({

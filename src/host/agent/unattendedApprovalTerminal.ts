@@ -1,9 +1,11 @@
-import { OUTBOUND_APPROVAL_DEGRADE } from '../../shared/constants/pendingApproval';
+import type { UnattendedApprovalDenial } from '../../shared/contract/cron';
+import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '../../shared/cronDeniedApprovalReplay';
+import { buildUnattendedStepSourceNote, OUTBOUND_APPROVAL_DEGRADE } from '../../shared/constants/pendingApproval';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
 import { isExternalSideEffectTool } from '../tools/externalSideEffect';
 
 /** 无人值守审批超时写进执行记录的原因码。交互会话不使用这条。 */
-export const UNATTENDED_APPROVAL_TIMEOUT = 'UNATTENDED_APPROVAL_TIMEOUT';
+export const UNATTENDED_APPROVAL_TIMEOUT = UNATTENDED_APPROVAL_TIMEOUT_CODE;
 
 const pending = new Map<string, string>();
 
@@ -24,14 +26,6 @@ export function takeUnattendedApprovalTimeout(sessionId: string): string | undef
   return code;
 }
 
-/** 降级拒绝（30 分钟无人批准）的执行留痕：run 照常完成，只记下哪一步没被批准。 */
-export interface UnattendedApprovalDenial {
-  tool: string;
-  argsPreview?: string;
-  requestedAt: number;
-  code: string;
-}
-
 const denials = new Map<string, UnattendedApprovalDenial[]>();
 
 export function noteUnattendedApprovalDenial(sessionId: string, denial: UnattendedApprovalDenial): void {
@@ -45,12 +39,19 @@ export function takeUnattendedApprovalDenials(sessionId: string): UnattendedAppr
 }
 
 /** 给模型看的降级拒绝说明：不重试、继续其他来源、最终报告点名。 */
-export function buildUnattendedDegradeFeedback(tool: string, waitedMs: number, savedDraftTask?: string): string {
+export function buildUnattendedDegradeFeedback(
+  tool: string,
+  waitedMs: number,
+  savedDraftTask?: string,
+  stepDescription?: string,
+): string {
   if (savedDraftTask !== undefined) {
     const language = detectMessageLanguage(savedDraftTask) ?? 'zh';
     return `${OUTBOUND_APPROVAL_DEGRADE.saved.code}: ${OUTBOUND_APPROVAL_DEGRADE.saved.feedback[language]}`;
   }
   if (isExternalSideEffectTool(tool)) return `${UNATTENDED_APPROVAL_TIMEOUT}: ${OUTBOUND_APPROVAL_DEGRADE.denied.feedback}`;
-  return `${UNATTENDED_APPROVAL_TIMEOUT}: 工具 ${tool} 的审批等了 ${Math.round(waitedMs / 60_000)} 分钟仍无人批准（当前无人在场），已自动拒绝。`
+  const base = `${UNATTENDED_APPROVAL_TIMEOUT}: 工具 ${tool} 的审批等了 ${Math.round(waitedMs / 60_000)} 分钟仍无人批准（当前无人在场），已自动拒绝。`
     + '不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。';
+  const trimmed = stepDescription?.trim();
+  return trimmed ? `${base}${buildUnattendedStepSourceNote(trimmed)}` : base;
 }

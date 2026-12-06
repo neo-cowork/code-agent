@@ -17,7 +17,10 @@ import { estimateImageTokens } from '../../../context/tokenEstimator';
 import { assessContextPressure } from '../../../context/contextPressureController';
 import { resolveContextWindow, resolveModelMaxOutputTokens } from '../../../model/modelLimits';
 import { applyToolResultBudget, resolveToolResultBudget } from '../../../context/layers/toolResultBudget';
-import { tryInsertCheckpointRebuildBoundary } from '../../../context/checkpoint/runtimeBoundary';
+import {
+  isMainSessionCheckpointAgent,
+  tryInsertCheckpointRebuildBoundary,
+} from '../../../context/checkpoint/runtimeBoundary';
 import { readExistingCheckpointStore, resolveCheckpointStorePaths } from '../../../context/checkpoint/store';
 import { validateCheckpointDocument } from '../../../context/checkpoint/validator';
 import { logCollector } from '../../../mcp/logCollector.js';
@@ -429,7 +432,8 @@ export async function checkAndAutoCompress(
       workingDirectory: ctx.runtime.workingDirectory,
       rootDir: ctx.runtime.checkpointRootDir,
     });
-    const existingCheckpoint = !ctx.runtime.agentId
+    const isMainCheckpointAgent = isMainSessionCheckpointAgent(ctx.runtime);
+    const existingCheckpoint = isMainCheckpointAgent
       ? await readExistingCheckpointStore(paths)
       : null;
     const checkpointRebuildAvailable = Boolean(
@@ -450,7 +454,7 @@ export async function checkAndAutoCompress(
       checkpointRebuildAvailable,
       checkpointRebuildAlreadyInserted: checkpointWatermark !== undefined
         && ctx.runtime.contextHealth.checkpointRebuildLastWatermarkId === checkpointWatermark,
-      isMainAgent: !ctx.runtime.agentId,
+      isMainAgent: isMainCheckpointAgent,
       compressionEnabled: compressorConfig.enabled,
       providerConfirmedOverflow: options?.providerConfirmedOverflow,
     });

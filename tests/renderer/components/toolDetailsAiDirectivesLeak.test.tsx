@@ -394,11 +394,12 @@ describe('N-FIX-ERROR-CARD-AI-DIRECTIVES-LEAK — renderer cards for all 4 scene
       );
 
       expect(hostResult.success).toBe(false);
-      // Model-facing error still contains internal tool names & 槽
+      // Model-facing error keeps internal memory-tool recovery hint without slot jargon
       expect(hostResult.error).toContain('MemoryRead');
       expect(hostResult.error).toContain('memory_search');
       expect(hostResult.error).toContain('ToolSearch');
-      expect(hostResult.error).toContain('槽');
+      expect(hostResult.error).toContain('这是 Neo 另一份独立数据目录，当前不能直接读取');
+      expect(hostResult.error).not.toContain('槽');
 
       const call: ToolCall = {
         id: 'scene-4-foreign-slot',

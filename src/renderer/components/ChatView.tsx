@@ -26,6 +26,7 @@ import { useRequireAuth } from '../hooks/useRequireAuth';
 import { useTurnProjection } from '../hooks/useTurnProjection';
 import { useSessionTurnActive } from '../hooks/useSessionTurnActive';
 import { useTurnExecutionClarity } from '../hooks/useTurnExecutionClarity';
+import { McpAppConversationProvider } from './features/chat/McpAppConversation';
 import { TurnBasedTraceView } from './features/chat/TurnBasedTraceView';
 import { AssistantFeedbackIndicator } from './features/chat/AssistantFeedbackIndicator';
 import { NewSessionWelcome } from './features/chat/NewSessionWelcome';
@@ -43,8 +44,6 @@ import { RoleFirstWakeThreadBanner } from './features/chat/RoleFirstWakeCard';
 import { ForkSourceHint } from './features/chat/ForkSourceHint';
 import { CronRunSessionIntro } from './features/chat/CronRunSessionIntro';
 import { CronRunSessionStatusBar } from './features/chat/CronRunSessionStatusBar';
-import { ChatTraceFallback } from './features/chat/ChatTraceFallback';
-import { ErrorBoundary } from './ErrorBoundary';
 import { ActiveConversationRewindBanner } from './features/chat/ActiveConversationRewindBanner';
 import { ChatInput } from './features/chat/ChatInput';
 import { applyVoicePartialsToProjection } from '../utils/voicePartialOverlay';
@@ -667,7 +666,7 @@ export const ChatView: React.FC = () => {
               clientMessageId,
               sessionId: feedbackSessionId ?? undefined,
             }));
-            if (getOfflineAutoReplaySurface(clientMessageId) === 'composer') {
+            if (envelope.context?.mcpAppSource || getOfflineAutoReplaySurface(clientMessageId) === 'composer') {
               return false;
             }
           }
@@ -992,10 +991,7 @@ export const ChatView: React.FC = () => {
             // 会话级错误边界：消息区一旦渲染失败（如虚拟列表反馈环打满 React 嵌套
             // 更新上限），只塌陷这一块并允许重试，不再让 App 级边界罩死整个应用。
             // key 绑会话 —— 切走再切回自动复位，不用用户手动点重试。
-            <ErrorBoundary
-              key={currentSessionId ?? 'no-session'}
-              fallback={<ChatTraceFallback />}
-            >
+            <McpAppConversationProvider sessionId={currentSessionId} buildEnvelope={buildEnvelope} send={handleSendEnvelopeWithCronFollowUp}>
               <TurnBasedTraceView
                 projection={projection}
                 hasOlderMessages={hasOlderMessages}
@@ -1010,7 +1006,7 @@ export const ChatView: React.FC = () => {
                 suppressActiveBusySignal={pendingAssistantFeedback !== null}
                 userSendAt={pendingAssistantFeedback?.startedAt ?? null}
               />
-            </ErrorBoundary>
+            </McpAppConversationProvider>
           )}
         </div>
 

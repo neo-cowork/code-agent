@@ -30,6 +30,7 @@ import type {
 } from '@shared/contract';
 import { isHostReasonPayload } from '@shared/contract';
 import { EnvAssistNoticeSchema } from '@shared/contract/envAssistSchema';
+import { CUA_HAND_BACK_REPLY_ID_PREFIX } from '@shared/constants/cuaSensitiveStep';
 import type {
   AssistantMessagePayload,
   MessageDeltaPayload,
@@ -680,12 +681,20 @@ export function normalizeStandaloneMessagePayload(data: unknown): Message | null
   const content = getStringField(data, 'content');
   if (!id || content === undefined) return null;
   if (data.role === 'system') return data as unknown as Message;
+  const timestamp = getNumberField(data, 'timestamp');
+  if (data.role === 'assistant' && id.startsWith(CUA_HAND_BACK_REPLY_ID_PREFIX) && timestamp !== undefined) {
+    return { id, role: 'assistant', content, timestamp };
+  }
   if (data.role !== 'assistant' || !id.startsWith('env-assist:') || !isRecord(data.metadata)) return null;
 
-  const timestamp = getNumberField(data, 'timestamp');
   const notice = EnvAssistNoticeSchema.safeParse(data.metadata.envAssist);
   if (timestamp === undefined || !notice.success || (!notice.data.parkedToolCallId && notice.data.sentenceKey !== 'env.reused.mail') || id !== `env-assist:${notice.data.id}`) return null;
   return { id, role: 'assistant', content, timestamp, metadata: { ...data.metadata, envAssist: notice.data } };
+}
+
+/** Timeline rows and hidden messages are neutral to the visible turn's lifecycle. */
+export function isTurnNeutralMessage(data: unknown): boolean {
+  return isRecord(data) && (data.isMeta === true || normalizeStandaloneMessagePayload(data) !== null);
 }
 
 export function normalizeMessageDeltaPayload(data: unknown): MessageDeltaPayload | null {
@@ -744,7 +753,6 @@ function isArtifactType(value: unknown): value is NonNullable<Message['artifacts
     || value === 'generative_ui'
     || value === 'neo_ui'
     || value === 'mermaid'
-    || value === 'question_form'
   );
 }
 

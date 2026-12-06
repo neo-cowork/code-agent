@@ -48,6 +48,8 @@ import { RecentlyDeletedRoles } from './RecentlyDeletedRoles';
 import { TeamRecipeDetailPage } from './TeamRecipeDetailPage';
 import { groupRolesByCategory, matchesRoleSearch } from './roleCategoryGroups';
 import { HubTabHeader } from '../capabilityHub/HubTabHeader';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
+import { localizeRoleWakeTitle } from '@shared/cronSessionTitle';
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 
@@ -162,7 +164,7 @@ const ExpertCard: React.FC<{
 );
 
 export const ExpertPanel: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const text = t.expert;
   const openExpertRoleDetail = useAppStore((s) => s.openExpertRoleDetail);
   const tab = useAppStore((s) => s.expertPanelTab);
@@ -300,7 +302,11 @@ export const ExpertPanel: React.FC = () => {
   };
 
   const discoverEntries = entries.filter((e) => e.source === 'builtin');
-  const shown = tab === 'mine' ? entries : discoverEntries;
+  // Display copy (en swaps factory description/tags/quick prompts) is applied before search so search matches what the card shows.
+  const shown = (tab === 'mine' ? entries : discoverEntries).map((entry) => ({
+    ...localizeBuiltinRoleCopy(entry.roleId, entry, language),
+    ...(entry.lastWork ? { lastWork: localizeRoleWakeTitle(entry.lastWork, language) } : {}),
+  }));
   // 分类 chips 推导口径：category 是角色数据的现成字段（SkillCategory 子集），
   // 直接复用 groupRolesByCategory（顺序跟 SKILL_CATEGORIES，无 category 归「其他」），
   // 不另起 tag 聚类——tags 是自由文本，聚出来不可控。

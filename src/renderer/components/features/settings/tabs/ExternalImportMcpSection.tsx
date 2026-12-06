@@ -9,15 +9,14 @@
 // 命令行/地址。禁用不需要确认。启用/禁用复用 MCP 设置页同一 setServerEnabled。
 
 import React, { useState } from 'react';
-import { Loader2, Server } from 'lucide-react';
+import { Server } from 'lucide-react';
 import type {
   ExternalMcpApplyResult,
   ExternalMcpApplyResultItem,
   ExternalMcpPreviewResult,
   ExternalMcpPlanItem,
 } from '@shared/contract/externalImport';
-import { IPC_DOMAINS } from '@shared/ipc';
-import ipcService from '../../../../services/ipcService';
+import { isMcpEnablePending, McpEnableFeedback, useMcpEnable } from './McpEnableFeedback';
 import { useI18n } from '../../../../hooks/useI18n';
 import { Toggle } from '../../../primitives';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
@@ -32,12 +31,14 @@ function ItemLine({
   sourceNames,
   muted,
   trailing,
+  feedback,
 }: {
   item: ExternalMcpPlanItem | ExternalMcpApplyResultItem;
   copy: ExternalImportMcpCopy;
   sourceNames: ExternalImportSourceNames;
   muted?: boolean;
   trailing?: React.ReactNode;
+  feedback?: React.ReactNode;
 }) {
   const reason = 'reason' in item && item.reason ? copy.reasonLabels[item.reason] : null;
   return (
@@ -63,6 +64,7 @@ function ItemLine({
             {copy.neededKeysLine.replace('{keys}', item.neededEnvKeys.join(', '))}
           </div>
         )}
+        {feedback}
       </div>
       {trailing}
     </div>
@@ -128,25 +130,19 @@ export function ExternalImportMcpResults({
 }) {
   const [enabledNames, setEnabledNames] = useState<Set<string>>(new Set());
   const [pendingEnable, setPendingEnable] = useState<ExternalMcpApplyResultItem | null>(null);
-  const [busyName, setBusyName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { states, toggle, cancel } = useMcpEnable((name, enabled) => {
+    setEnabledNames((current) => {
+      const next = new Set(current);
+      if (enabled) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+  }, () => setError(copy.enableFailed));
 
-  const setEnabled = async (name: string, enabled: boolean): Promise<void> => {
-    setBusyName(name);
+  const setEnabled = (name: string, enabled: boolean) => {
     setError(null);
-    try {
-      await ipcService.invokeDomain(IPC_DOMAINS.MCP, 'setServerEnabled', { serverName: name, enabled });
-      setEnabledNames((current) => {
-        const next = new Set(current);
-        if (enabled) next.add(name);
-        else next.delete(name);
-        return next;
-      });
-    } catch {
-      setError(copy.enableFailed);
-    } finally {
-      setBusyName(null);
-    }
+    return toggle(name, enabled);
   };
 
   const importedItems = result.items.filter((item) => item.action === 'imported');
@@ -167,15 +163,19 @@ export function ExternalImportMcpResults({
             item={item}
             copy={copy}
             sourceNames={sourceNames}
+            feedback={(
+              <McpEnableFeedback state={states[item.name]} remote={item.kind === 'remote'}
+                onCancel={() => void cancel(item.name)}
+                onRetry={() => setPendingEnable(item)} />
+            )}
             trailing={
               <div className="flex shrink-0 items-center gap-1.5">
-                {busyName === item.name && <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-500" />}
                 <span className="text-[11px] text-zinc-500">
                   {enabledNames.has(item.name) ? copy.enabledLabel : copy.importedLabel}
                 </span>
                 <Toggle
                   checked={enabledNames.has(item.name)}
-                  disabled={busyName === item.name}
+                  disabled={isMcpEnablePending(states[item.name])}
                   onChange={(checked) => {
                     if (checked) setPendingEnable(item);
                     else void setEnabled(item.name, false);

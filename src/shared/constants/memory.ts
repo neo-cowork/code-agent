@@ -44,13 +44,13 @@ export const MEMORY_OFF_NOTICE =
 /** session 收尾 LLM 判断（runFinalizer → conversationJudge） */
 export const SESSION_JUDGE = {
   /** quick model max_tokens：需要容纳判断结果与少量长期事实正文 */
-  MAX_TOKENS: 1024,
+  MAX_TOKENS: 2048,
+  RETRY_MAX_TOKENS: 6144,
   /**
-   * quick model 调用超时（ms）。收尾异步执行，不阻塞会话，给比 intent 分类宽松的窗口。
-   * 8000→20000：dogfood 模型关思考后判官典型 4–5s，但实测会有 14s 的尾延迟，8s 线上会整段降级成
-   * 「一条长期记忆也写不出」；仍须小于 SKILL_REVIEW.TIMEOUT_MS（conversationReview 单测钉着）。
+   * 两次尝试共享的超时（ms）。11-30 dogfood 实跑中 5/5 次重试被 20s 共享截止时间截断。
+   * 收尾异步执行，延长窗口给重试留出时间，仍须小于 SKILL_REVIEW.TIMEOUT_MS。
    */
-  TIMEOUT_MS: 20000,
+  TIMEOUT_MS: 80000,
   /** 参与判断的最近用户轮数（多轮会话取最近 N 轮即可锁定当前主题） */
   RECENT_USER_TURNS: 8,
   /** 单轮最多沉淀的长期事实条数 */
@@ -72,6 +72,18 @@ export const SESSION_JUDGE = {
    * 是尽力而为，写入侧只对真实存在的文件记录链接。
    */
   DURABLE_FACT_SUPERSEDES_LIST_MAX: 60,
+} as const;
+
+/** 自动全局记忆写入前对照手写记忆的语义分类（manualMemoryClassifier） */
+export const MANUAL_RECONCILE = {
+  /** quick model max_tokens：只返回一个小 JSON */
+  MAX_TOKENS: 128,
+  /** 参与对照的手写记忆条数上限（最新优先） */
+  MAX_ENTRIES: 40,
+  /** 每条手写记忆正文截断字符数 */
+  ENTRY_CONTENT_CHARS: 400,
+  /** 待写入新内容截断字符数 */
+  CANDIDATE_CONTENT_CHARS: 1200,
 } as const;
 
 /**

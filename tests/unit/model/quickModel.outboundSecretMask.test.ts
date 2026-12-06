@@ -71,6 +71,20 @@ describe('quickModel × outboundSecretMask', () => {
     expect(result).toMatchObject({ success: true, content: `reply:检查 OPENAI_KEY=${SECRET} 是否合法` });
   });
 
+  it('被截断的私钥块（只有 BEGIN 头）：请求体里既没有头部也没有半截正文（N-PROMPT-SECRET-MASK-FU3）', async () => {
+    mockConfig(true);
+    const fetchMock = mockEchoFetch();
+    const prompt = 'Generate a short session title for the following user message.\n\ndeploy_key.pem:\n'
+      + '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwFAKEFAKEFAKEnotarealkeyQQ\nFAKEFAKEFAKEFAKEthisisnotarealpri...';
+    const result = await quickTask(prompt);
+    const body = fetchMock.mock.calls[0][1].body as string;
+    for (const leaked of ['BEGIN PRIVATE KEY', 'MIIEvQIBADANBgkq', 'notarealkeyQQ', 'thisisnotarealpri']) {
+      expect(body).not.toContain(leaked);
+    }
+    expect(body).toMatch(/\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}/);
+    expect(result).toMatchObject({ success: true, content: `reply:${prompt}` });
+  });
+
   it('开关关 / 缺省：请求体字节不变（原文），回包不动', async () => {
     for (const flag of [false, undefined]) {
       resetQuickModel();
@@ -80,6 +94,18 @@ describe('quickModel × outboundSecretMask', () => {
       expect(fetchMock.mock.calls[0][1].body).toContain(SECRET);
       expect(result.content).toContain(SECRET);
     }
+  });
+
+  it('masks a cut email in the quickTask request body and restores the echo', async () => {
+    mockConfig(true);
+    const fetchMock = mockEchoFetch();
+    const prompt = 'Assistant: Contact alice.chen@corp-mail.c\n\n后续建议：';
+    const result = await quickTask(prompt);
+    const body = fetchMock.mock.calls[0][1].body as string;
+    expect(body).not.toContain('alice.chen');
+    expect(body).toMatch(/Assistant: Contact \{\{SECRET_EMAIL_[0-9a-f]{8}\}\}\\n/);
+    expect(result).toMatchObject({ success: true, content: 'reply:' + prompt });
+    console.info(body);
   });
 
   it('fail-closed：掩码抛错 → 不发请求，失败结果带可读提示', async () => {

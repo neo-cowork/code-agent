@@ -1,4 +1,5 @@
-// 委派任务里 Bash 步骤的「未执行」落标：身份在源头（toolCallId），结果到达时按同一个 id 精确标记。
+// 委派任务工具步骤的结局落标：Bash 步骤记「未执行」，最近一步记「执行但失败」；
+// 身份在源头（toolCallId），结果到达时按同一个 id 精确标记。
 // 没有该 callId 的步骤 → 什么都不做；绝不回退到命令文本/位置匹配（命令文本相同的两次调用只有一次被拒时会标错）。
 import type { BashStep, LastToolStep, TaskProgress } from '../../shared/contract/backgroundTask';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
@@ -21,7 +22,7 @@ function toolResultNeverRan(result: Pick<ToolResult, 'metadata'>): boolean {
   if (meta.skipped === true && meta.executed !== true && meta.code !== HANDED_OFF_CODE) return true;
   if (meta.failureCode === AgentFailureCode.PermissionDenied) return true;
   const code = (meta.hostReason as { code?: unknown } | undefined)?.code;
-  return code === HostReasonCode.PermissionDeniedByUser;
+  return code === HostReasonCode.PermissionDeniedByUser || code === HostReasonCode.PermissionSkippedAfterUserDenial;
 }
 
 export function appendBashStep(steps: readonly BashStep[] | undefined, step: BashStep): BashStep[] {
@@ -37,13 +38,17 @@ export function markBashStepNotRun(
   return steps.map((step) => (step.callId === callId ? { ...step, notRun: true } : step));
 }
 
-function markLastToolStepNotRun(
+function markLastToolStepOutcome(
   step: LastToolStep | undefined,
   callId: string,
-  result: Pick<ToolResult, 'metadata'>,
+  result: Pick<ToolResult, 'metadata' | 'success'>,
 ): LastToolStep | undefined {
-  if (step?.callId !== callId || !isBashTool(step.tool) || !toolResultNeverRan(result)) return step;
-  return { ...step, notRun: true };
+  if (step?.callId !== callId) return step;
+  if (toolResultNeverRan(result)) {
+    return isBashTool(step.tool) ? { ...step, notRun: true } : step;
+  }
+  if (result.success === false) return { ...step, failed: true };
+  return step;
 }
 
 /** task_progress 事件 → 一条 Bash 步骤（callId 来自 prepare 阶段的 toolCallId）。 */
@@ -59,7 +64,7 @@ export function bashStepFromProgress(data: { description?: string; target?: stri
 export function withToolCallOutcome(progress: TaskProgress | undefined, result: ToolResult): TaskProgress | undefined {
   if (!progress) return progress;
   const bashSteps = markBashStepNotRun(progress.bashSteps, result.toolCallId, result);
-  const lastToolStep = markLastToolStepNotRun(progress.lastToolStep, result.toolCallId, result);
+  const lastToolStep = markLastToolStepOutcome(progress.lastToolStep, result.toolCallId, result);
   if (bashSteps === progress.bashSteps && lastToolStep === progress.lastToolStep) return progress;
   return { ...progress, ...(bashSteps ? { bashSteps } : {}), ...(lastToolStep ? { lastToolStep } : {}) };
 }

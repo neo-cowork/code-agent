@@ -2,15 +2,19 @@
 
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { SwarmLaunchRequest } from '../../../src/shared/contract/swarm';
 
-const invokeMock = vi.hoisted(() => vi.fn());
+const { invokeMock, invokeDomainMock } = vi.hoisted(() => ({
+  invokeMock: vi.fn(),
+  invokeDomainMock: vi.fn(),
+}));
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: {
     invoke: invokeMock,
+    invokeDomain: invokeDomainMock,
   },
 }));
 
@@ -18,6 +22,8 @@ import { LaunchRequestCard } from '../../../src/renderer/components/features/swa
 import { ApprovalCard } from '../../../src/renderer/components/TaskPanel/orchestration/components';
 import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionLaunchApprovals } from '../../../src/renderer/hooks/useSessionLaunchApprovals';
 
 const scope = { sessionId: 'session-scope', runId: 'run-scope' };
 
@@ -25,12 +31,87 @@ describe('scoped swarm mutations', () => {
   beforeEach(() => {
     invokeMock.mockReset();
     invokeMock.mockResolvedValue(true);
+    invokeDomainMock.mockReset();
     useSwarmStore.getState().reset();
     useSwarmStore.getState().activateScope('session-scope', 'run-old');
     useSessionStore.setState({ currentSessionId: 'session-scope' });
   });
 
   afterEach(() => cleanup());
+
+  it('rehydrates pending launches, preserves live decisions and accepts newer attempts of the same id', async () => {
+    const request: SwarmLaunchRequest = {
+      ...scope,
+      id: 'request-replay',
+      treeId: 'tree-scope',
+      status: 'pending',
+      requestedAt: 10,
+      summary: 'Weekly report',
+      agentCount: 2,
+      dependencyCount: 0,
+      writeAgentCount: 2,
+      tasks: [],
+    };
+    invokeDomainMock.mockResolvedValue([request]);
+    const { rerender } = renderHook(({ sessionId }) => useSessionLaunchApprovals(sessionId), {
+      initialProps: { sessionId: scope.sessionId as string | null },
+    });
+    await waitFor(() => expect(useSwarmStore.getState().launchRequests).toEqual([request]));
+
+    const approved: SwarmLaunchRequest = { ...request, status: 'approved', resolvedAt: 20 };
+    useSwarmStore.getState().handleEvent({
+      ...scope, treeId: request.treeId, type: 'swarm:launch:approved', timestamp: 20,
+      data: { launchRequest: approved },
+    });
+    rerender({ sessionId: null });
+    rerender({ sessionId: scope.sessionId });
+    await waitFor(() => expect(invokeDomainMock).toHaveBeenCalledTimes(2));
+    expect(useSwarmStore.getState().launchRequests).toEqual([approved]);
+    expect(useSwarmStore.getState().eventLog.map((event) => event.type)).toEqual([
+      'swarm:launch:requested', 'swarm:launch:approved',
+    ]);
+
+    const nextAttempt = { ...request, requestedAt: 30 };
+    invokeDomainMock.mockResolvedValue([nextAttempt]);
+    rerender({ sessionId: null });
+    rerender({ sessionId: scope.sessionId });
+    await waitFor(() => expect(useSwarmStore.getState().launchRequests).toEqual([nextAttempt]));
+  });
+
+  it.each([
+    ['zh', 'run_ended', undefined, '已作废', '应用重启时，这次运行已结束，因此没有派出任何团队成员。'],
+    ['en', 'run_ended', undefined, 'Expired', 'This run ended when the app restarted, so no team members were sent.'],
+    ['zh', 'timeout', 30, '已作废', '30 分钟内无人确认，因此没有派出任何团队成员。'],
+    ['en', 'timeout', 30, 'Expired', 'Nobody confirmed within 30 minutes, so no team members were sent.'],
+  ] as const)('renders the %s %s launch badge and reason without internal feedback', (language, voidReason, waitedMinutes, badge, reason) => {
+    const previousLanguage = useAppStore.getState().language;
+    useAppStore.setState({ language });
+    try {
+      const view = render(<LaunchRequestCard request={{
+        ...scope,
+        id: 'request-voided',
+        treeId: 'tree-scope',
+        status: 'rejected',
+        requestedAt: 1,
+        summary: 'Weekly report',
+        agentCount: 2,
+        dependencyCount: 0,
+        writeAgentCount: 2,
+        tasks: [{ id: 'writer', role: 'coder', task: 'Draft `report.md` with heading: # **Weekly report**.', tools: [], writeAccess: true }],
+        voidReason,
+        waitedMinutes,
+        feedback: 'Auto-rejected after restart: run_ended_after_restart',
+      }} />);
+      expect(view.getByText(badge)).toBeTruthy();
+      expect(view.getByText(reason)).toBeTruthy();
+      expect(view.getByText('Draft report.md with heading: Weekly report.')).toBeTruthy();
+      expect(view.getByTestId('swarm-launch-history').textContent).not.toMatch(/run_ended_after_restart|Auto-rejected/);
+      expect(view.queryAllByRole('button')).toHaveLength(0);
+    } finally {
+      cleanup();
+      useAppStore.setState({ language: previousLanguage });
+    }
+  });
 
   it('sends launch approval with the request session and run', async () => {
     const request: SwarmLaunchRequest = {

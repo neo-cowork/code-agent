@@ -2,7 +2,8 @@ import { isStandaloneSpawnTrace, reconcileAgentNodeLifecycle } from './agentNode
 import { parseSwarmTraceStorageId } from '@shared/contract/swarm';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel, backgroundTaskLabels } from './agentRoleLabel';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
-import { agentFailureCopy, backgroundTaskFailureCopy, deleteIncompleteFileNames } from './agentFailureCopy';
+import { agentFailureCopy, backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
+import { duplicateManagedProcessRows } from './agentActivity';
 import { languages } from '../i18n';
 import { resolveAgentNodeOutcomeKey, type OutcomeKey } from '../i18n/outcomeWords';
 import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
@@ -173,6 +174,10 @@ export function buildAgentRows(input: {
   const taskLabels = input.taskLabels ?? backgroundTaskLabels(tasks, t);
   const rows: AgentRow[] = [];
   const memberById = new Map(members.map((member) => [member.key, member]));
+  // Keep the process row so Stop still targets the running command.
+  const duplicateTasks = duplicateManagedProcessRows(tasks);
+  const allNodeIds = new Set(nodes.map((node) => node.id));
+  const duplicateNodeIds = new Set([...duplicateTasks].map((task) => taskLinkedNodeId(task, allNodeIds)));
 
   for (const member of members) {
     const name = member.status !== 'standby' && member.name === member.roleId
@@ -200,6 +205,7 @@ export function buildAgentRows(input: {
   const nodeIds = new Set<string>();
   for (const candidate of nodes) {
     const member = memberById.get(candidate.id);
+    if (!member && duplicateNodeIds.has(candidate.id)) continue;
     const node = reconcileAgentNodeLifecycle(candidate, member);
     const outcome = resolveAgentNodeOutcomeKey(node.status, node.failureCode);
     // Team 成员同时出现在 spawnGuard/parallelCoordinator 里：专家行已经代表他，不重复列；
@@ -253,19 +259,31 @@ export function buildAgentRows(input: {
     });
   }
 
+  // 助手自报没做完时，它名下的 Bash 行（shell Task.toolCallId = 助手 progress.bashSteps[].callId）不能显示成「完成」；
+  // 行自己的退出码照实保留，只是状态词不报完成。
+  const notDoneBashCalls = new Set(tasks.filter(notDoneOutcome).flatMap((task) => (
+    task.progress?.bashSteps?.flatMap((step) => (step.callId ? [step.callId] : [])) ?? [])));
   for (const task of tasks) {
-    const status = agentRowStatus(task.status);
+    if (duplicateTasks.has(task)) continue;
+    const masked = isShellBackgroundTask(task) && task.status === 'completed'
+      && !!task.toolCallId && notDoneBashCalls.has(task.toolCallId);
+    const status = masked ? 'failed' : agentRowStatus(task.status);
     const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
+    const name = taskLabels.get(task.id) ?? backgroundTaskLabel(task, t);
     const linkedNodeId = taskLinkedNodeId(task, nodeIds);
     if (linkedNodeId) {
       // 同一个代理在 agentTree 与 Task 两边都有：只留节点行，把 Task 挂上去供成员视图取产出
       const row = rows.find((candidate) => candidate.key === linkedNodeId);
       if (row) {
         row.task = task;
+        if (task.source === 'session_command_center' || task.metadata?.shortName) row.displayName = name;
         if (incomplete) {
-          row.displayName = deleteIncompleteFileNames(task.leftoverPaths) ?? row.displayName;
           row.status = 'failed';
           row.outcomeKey = 'delete-incomplete';
+          row.failureReason = backgroundTaskFailureCopy(task, t) ?? undefined;
+          row.stoppable = false;
+        } else if (notDoneOutcome(task)) {
+          row.status = 'failed';
           row.failureReason = backgroundTaskFailureCopy(task, t) ?? undefined;
           row.stoppable = false;
         }
@@ -275,11 +293,10 @@ export function buildAgentRows(input: {
     rows.push({
       key: task.id,
       kind: 'task',
-      name: (incomplete ? deleteIncompleteFileNames(task.leftoverPaths) : undefined)
-        ?? taskLabels.get(task.id) ?? backgroundTaskLabel(task, t),
+      name,
       isLead: false,
       status,
-      failureReason: backgroundTaskFailureCopy(task, t) ?? undefined,
+      failureReason: masked ? t.backgroundPanel.shellOfNotDoneTask : backgroundTaskFailureCopy(task, t) ?? undefined,
       outcomeKey: incomplete ? 'delete-incomplete' : undefined,
       stoppable: status === 'working',
       task,

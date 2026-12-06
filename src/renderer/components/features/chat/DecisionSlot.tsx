@@ -322,10 +322,16 @@ function LiveDecisionSlot({
     if (requestSignature) setCollapsed(false);
   }, [requestSignature]);
 
-  // 有待决卡时不挂这行。等审批或提问的时间由 host 停表，不算模型卡住。
-  if (decisionCount === 0) return <StallNoticeLine agentRowFlagged={agentRowFlagged} />;
+  // 挡住这一轮的待决卡在等时隐藏这行：等审批或提问的时间由 host 停表，不算模型卡住。视图里按钮发起的
+  // 审批（outsideAgentTurn）不挡这一轮、host 不停表，主轮照样可能想了很久没回答，所以提示行照常挂着。
+  // 这行始终挂在同一位置（只切 hidden），待决卡出现/消失时不重挂、不丢已到的提示。
+  const blocksTurn = candidates.some((candidate) => candidate.request.outsideAgentTurn !== true)
+    || decisionCount > candidates.length;
+  const stallLine = <StallNoticeLine hidden={blocksTurn} agentRowFlagged={agentRowFlagged} />;
+  if (decisionCount === 0) return <>{stallLine}</>;
 
-  return (
+  return (<>
+    {stallLine}
     <section
       aria-label={t.decisionCard.pendingLabel}
       className="w-full shrink-0 chat-col-pad pb-2"
@@ -365,6 +371,7 @@ function LiveDecisionSlot({
         </>
       ) : !current && userQuestion ? (
         <UserQuestionCard
+          key={userQuestion.id}
           request={userQuestion}
           collapsed={collapsed}
           onCollapse={() => setCollapsed(true)}
@@ -384,5 +391,5 @@ function LiveDecisionSlot({
         />
       ) : null}
     </section>
-  );
+  </>);
 }

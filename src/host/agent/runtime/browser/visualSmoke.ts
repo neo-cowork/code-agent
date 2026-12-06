@@ -274,10 +274,15 @@ async function runInteractionStep(
             try {
               const context = canvas.getContext('2d', { willReadFrequently: true });
               if (!context || canvas.width <= 0 || canvas.height <= 0) continue;
-              const x = Math.floor(canvas.width / 2);
-              const y = Math.floor(canvas.height / 2);
-              const pixel = context.getImageData(x, y, 1, 1).data;
-              if (pixel[3] > 8 && pixel[0] + pixel[1] + pixel[2] > 28) count += 1;
+              // 只读中心单像素会被落在 1px 缝隙/纯底色上的中心点骗成"全空"，
+              // 整幅读一遍逐像素找第一个非空像素即可。
+              const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+              for (let index = 0; index < data.length; index += 4) {
+                if (data[index + 3] > 8 && data[index] + data[index + 1] + data[index + 2] > 28) {
+                  count += 1;
+                  break;
+                }
+              }
             } catch {
               // ignore tainted canvas
             }
@@ -482,17 +487,15 @@ export async function runBrowserVisualSmoke(
           try {
             const context = canvas.getContext('2d', { willReadFrequently: true });
             if (context && canvas.width > 0 && canvas.height > 0) {
-              const columns = Math.min(10, Math.max(1, Math.floor(canvas.width / 40)));
-              const rows = Math.min(10, Math.max(1, Math.floor(canvas.height / 40)));
-              for (let row = 0; row < rows; row += 1) {
-                for (let column = 0; column < columns; column += 1) {
-                  const x = Math.min(canvas.width - 1, Math.floor((column + 0.5) * canvas.width / columns));
-                  const y = Math.min(canvas.height - 1, Math.floor((row + 0.5) * canvas.height / rows));
-                  const pixel = context.getImageData(x, y, 1, 1).data;
-                  sampledPixels += 1;
-                  if (pixel[3] > 8 && pixel[0] + pixel[1] + pixel[2] > 28) {
-                    coloredPixels += 1;
-                  }
+              // 整幅 ImageData 读一次后逐像素扫，找到第一个非空像素即可提前收工。
+              // 抽样网格（≤10x10 单像素）会被 1px 缝隙隔开的棋盘格骗成"全空"——
+              // 样本可能恰好全落在缝隙上；调用方只用 coloredPixels > 0 / sampledPixels > 0。
+              const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+              sampledPixels = data.length / 4;
+              for (let index = 0; index < data.length; index += 4) {
+                if (data[index + 3] > 8 && data[index] + data[index + 1] + data[index + 2] > 28) {
+                  coloredPixels = 1;
+                  break;
                 }
               }
             }

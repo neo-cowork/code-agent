@@ -333,3 +333,16 @@ N-ENV-ASSIST-S3-RESUME-REST2-FU2（owner 11-23 知情后拍板选 A；此前「�
 5. 透明：沿用凭证执行成功后，聊天里出一行人话（`env.reused`：「已按你刚才的确认保存草稿。」/ “Saved the draft as you confirmed a moment ago.”），不出工具名、id。
 
 已知旁支问题（本单不修）：「本次任务内允许」这条绕行看起来不管用——run 停靠时 `conversationRuntime.ts` 仍会调 `finalizeRun`，`runFinalizer.ts` 在其中 `clearToolRunGrants(sessionId)`，run 档授权随之清空。此结论只来自读代码，未做运行时验证；另立单修。
+
+## 修订六（2026-12-02）：登录过期停靠的调用续跑后，同样沿用那次确认执行一次
+
+N-FIX-ENV-ASSIST-S7-RELOGIN-FU1（设计方案 A1）：用户在审批卡上允许了一次连接器调用（真机例：MCP 连接器只读读取会议纪要），服务端回 401（access token 过期，refresh token 也被拒），这一轮按 `login_expired` 停靠；用户在登录过期卡上重新登录后同一 run 续跑，模型按「not run … Call this tool again once with the same arguments」重发同一调用。此前重发拿到新 toolCallId，又弹一张同一调用的审批卡（`pending_approvals` 两行，`argsFingerprint` 相同），会话停在「等你处理」，直到用户再点一次允许。
+
+口径与修订五相同：401 表示服务端什么都没执行，续跑执行的就是那一次被确认的调用，确认与执行仍一对一。凭证从 `mail_draft` 扩到 `login_expired` 停靠的任意工具，五条约束不变：
+1. 一次性：停靠时记录，续跑执行一次即作废。
+2. 严格匹配：同 sessionId + 同 runId + 同工具名 + 参数规范化后 sha256 一致。工具名现在进键（`sha256(canonical([tool, args]))`），同参数的别的工具永不匹配；修订五时只有 `mail_draft` 一个工具，键里不需要工具名。
+3. 只在停靠后续跑这一条路径：凭证只由 `EnvBlockedError` 停靠处写入，且只在真人点了允许（`approvalSource === 'user'`）时写；skill 预授权、分类器 / autoApprove 放行的调用不记。其余硬门（`blockedByOtherGate`）与目标已被拒（denial registry）仍然优先。
+4. 有效期 10 分钟（`PARKED_CALL_APPROVAL_TTL_MS` 不变）：用户超过 10 分钟才登录完，凭证过期，重发照常弹一张卡（接受的兜底）。仅放进程内存，run 终态清理。
+5. 透明：登录续跑已有自己的一句（登录卡 resolved 态「已重新登录「X」」）；修订五的「已按你刚才的确认保存草稿」只属于 `mail_draft`，登录路径不出这一行。
+
+接线点：`toolExecutor.ts` catch 一行（`userApproved && (mail_draft || error.class === 'login_expired')`）+ 复用提示一行（只给 `mail_draft`）；`envBlockedTurn.ts` 把停靠类别传给 `recordParkedCallApproval`。宿主原地重放（可自动重放的只读工具，同一 toolCallId）若仍要审批，同样在同一 run 内消费这张凭证，仍是一次确认对一次执行；可重放判定本身不改（方案 A2「改宿主原地重放」被拒）。测试：`tests/unit/host/permissions/parkedCallApproval.test.ts`（键含工具名、一次性、门优先）、`tests/unit/host/permissions/envAssist/loginExpiredParkedApproval.test.ts`（生产 ToolExecutor 权限闸 + 真 MCPClient + 本地假 OAuth 服务端：允许一次 → 401 停靠 → 重新登录 → 同参重发不弹卡，账本 `parked_call_approval`；预授权的停靠调用不记，重发照常问）。

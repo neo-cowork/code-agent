@@ -20,6 +20,7 @@ import {
 } from '../../shared/constants';
 import { getPRLinkService } from '../../host/services/github/prLinkService';
 import { initializeCommands, getCommandRegistry } from '../../shared/commands';
+import { isRelayedInputMessage } from '../../shared/contract/message';
 import type { CommandContext, CommandOutput } from '../../shared/commands';
 import { getPromptCommandService } from '../../host/services/commands/promptCommandService';
 import { resolveCLIPermissionModeFlag } from '../permissionPolicy';
@@ -777,7 +778,8 @@ async function handleCommand(
       return false;
 
     case 'history': {
-      const history = agent.getHistory();
+      // 宿主转交的任务说明/回写通知不是用户说的话，不按「用户」列出。
+      const history = agent.getHistory().filter((msg) => !isRelayedInputMessage(msg));
       if (history.length === 0) {
         terminalOutput.info('暂无对话历史');
       } else {

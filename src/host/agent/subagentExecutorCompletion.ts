@@ -35,8 +35,9 @@ import { buildStepCapConclusion } from './subagentStepCapConclusion';
 import {
   agentFailureCodeFromCancellationReason,
   inferAgentFailureCode,
+  isAgentFailureCode,
 } from '../../shared/contract/agentFailure';
-import { normalizeCancellationReason, type CancellationReason } from '../../shared/contract/cancellation';
+import { isKnownCancellationReason, normalizeCancellationReason, type CancellationReason } from '../../shared/contract/cancellation';
 import {
   appendSubagentLeftoverShellReport,
   appendSubagentLeftoverShellReportToError,
@@ -141,6 +142,10 @@ export async function handleSubagentAbort(
       : rawReason === 'idle-timeout'
         ? 'idle-timeout'
         : normalizeCancellationReason(rawReason, 'parent-cancel');
+  // abort 方已经给出失败码（后台子代理的审批被真人拒绝 → permission-denied，被收回 → cancelled-by-user）时以它为准：
+  // 归一化会把它压成 parent-cancel，被拒就误记成「取消」不唤醒父级汇报。错误串不带中文，用户可见的收尾说明
+  // 才会按失败码换成白话原因（describeSubagentStopReason 原样放行中文串）。
+  const abortFailureCode = isAgentFailureCode(rawReason) && !isKnownCancellationReason(rawReason) ? rawReason : undefined;
 
   logger.info(
     `[${config.name}] Execution aborted reason=${cancellationReason} after ${Date.now() - startTime}ms`,
@@ -165,7 +170,7 @@ export async function handleSubagentAbort(
     ? `执行超时 (${Math.round(timeout / 1000)}秒)，已完成 ${iterations} 次迭代`
     : cancellationReason === 'idle-timeout'
       ? `子代理 ${Math.round(getSubagentIdleTimeout(timeout) / 1000)}s 无 stream/progress, 已自动取消 (idle-timeout)`
-      : `任务已取消 (${cancellationReason})`;
+      : abortFailureCode ? `Subagent stopped: ${abortFailureCode}` : `任务已取消 (${cancellationReason})`;
   terminal.status = 'cancelled';
   terminal.error = errorMsg;
   agentTask.fail(errorMsg);
@@ -190,7 +195,8 @@ export async function handleSubagentAbort(
     agentId: executionAgentId,
     contextSnapshot: latestContextSnapshot,
     cancellationReason,
-    failureCode: agentFailureCodeFromCancellationReason(cancellationReason)
+    failureCode: abortFailureCode
+      ?? agentFailureCodeFromCancellationReason(cancellationReason)
       ?? inferAgentFailureCode({ error: errorMsg }),
   };
 }

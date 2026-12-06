@@ -79,13 +79,52 @@ describe('mailDraftModule (native)', () => {
     it('rejects missing to', async () => {
       const result = await run({ subject: 'Draft' });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.code).toBe('INVALID_ARGS');
+      if (!result.ok) expect(result.code).toBe('MAIL_RECIPIENT_REQUIRED');
     });
 
     it('rejects empty to array', async () => {
       const result = await run({ subject: 'Draft', to: [] });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.code).toBe('INVALID_ARGS');
+      if (!result.ok) expect(result.code).toBe('MAIL_RECIPIENT_REQUIRED');
+    });
+
+    // N-FIX-MAIL-DRAFT-INVALID-ARGS-AFTER-APPROVAL-CONTRADICT：占位串、保留域名都不是收件人，
+    // 不问权限、不碰 Mail，给模型「去问用户要地址」的下一步。
+    it.each([
+      ['a placeholder', ['请填写同事邮箱']],
+      ['text without @', ['colleague']],
+      ['whitespace inside the address', ['li wei@acme.com']],
+      ['a bracketed placeholder', ['同事 <请填写邮箱>']],
+      ['example.com', ['colleague@example.com']],
+      ['example.net', ['colleague@example.net']],
+      ['example.org', ['colleague@mail.example.org']],
+      ['*.example', ['colleague@corp.example']],
+      ['*.invalid', ['colleague@corp.invalid']],
+      ['*.test', ['colleague@acme.test']],
+      ['localhost', ['colleague@localhost']],
+      ['a placeholder in cc', { to: ['li.wei@acme.com'], cc: ['请填写抄送人邮箱'] }],
+    ])('rejects %s without asking permission or touching Mail', async (_case, recipients) => {
+      const canUseTool = vi.fn(allowAll);
+      const args = Array.isArray(recipients) ? { subject: 'Draft', to: recipients } : { subject: 'Draft', ...recipients };
+      const result = await run(args, makeCtx(), canUseTool);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe('MAIL_RECIPIENT_REQUIRED');
+        expect(result.error).toContain('Ask the user in chat for the recipient\'s email address');
+      }
+      expect(canUseTool).not.toHaveBeenCalled();
+      expect(execMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a bare address', ['a@x.com']],
+      ['a display name with address', ['李伟 <li.wei@acme.com>']],
+      ['a comma-separated string', 'a@x.com, b@x.com'],
+    ])('accepts %s', async (_case, to) => {
+      execMock.mockResolvedValue({ data: { subject: 'Draft', to, cc: [], bcc: [], attachments: [], saved: true } });
+      const result = await run({ subject: 'Draft', to });
+      expect(result.ok).toBe(true);
+      expect(execMock).toHaveBeenCalledWith('draft_message', { subject: 'Draft', to });
     });
 
     it('returns PERMISSION_DENIED when canUseTool denies', async () => {

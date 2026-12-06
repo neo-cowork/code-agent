@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Pin, Search } from 'lucide-react';
 import { RoleInitialAvatar } from '../../expert/RoleInitialAvatar';
 import { useI18n } from '../../../../hooks/useI18n';
@@ -29,18 +29,27 @@ interface InputAddSubmenuProps {
   items: InputAddSubmenuItem[];
   onSelect: (item: InputAddSubmenuItem) => void;
   footerActions: FooterAction[];
+  /** 面板宽度（CSS length）：右探 flyout 固定 300px；overlay 由父级传 min(...) */
+  panelWidth?: string;
 }
 
 /** 输入框「+」菜单的能力二级面板，供专家、技能和连接器共用。 */
-export const InputAddSubmenu: React.FC<InputAddSubmenuProps> = ({ scope, items, onSelect, footerActions }) => {
+export const InputAddSubmenu: React.FC<InputAddSubmenuProps> = ({ scope, items, onSelect, footerActions, panelWidth = '300px' }) => {
   const { t } = useI18n();
   const [keyword, setKeyword] = useState('');
   const [prefs, setPrefs] = useState<InputAddSubmenuPrefs>(() => readInputAddSubmenuPrefs(scope));
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const normalizedKeyword = keyword.trim().toLocaleLowerCase();
 
   useEffect(() => {
     setPrefs(readInputAddSubmenuPrefs(scope));
   }, [scope]);
+
+  useEffect(() => {
+    // autoFocus 不带 preventScroll：面板探出可视区时聚焦会推祖先容器横向滚动
+    // （overflow-hidden 容器也会改 scrollLeft），把聊天列整体顶出屏幕
+    searchInputRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const filteredItems = useMemo(() => {
     const pinnedIds = new Set(prefs.pinnedIds);
@@ -82,11 +91,11 @@ export const InputAddSubmenu: React.FC<InputAddSubmenuProps> = ({ scope, items, 
   };
 
   return (
-    <div className="w-[300px] overflow-hidden rounded-lg border border-zinc-700 bg-zinc-800 shadow-md dark:shadow-2xl">
+    <div className="overflow-hidden rounded-lg border border-zinc-700 bg-zinc-800 shadow-md dark:shadow-2xl" style={{ width: panelWidth }}>
       <label className="flex items-center gap-2 border-b border-zinc-700/60 px-3 py-2 text-zinc-500">
         <Search className="h-3.5 w-3.5 shrink-0" />
         <input
-          autoFocus
+          ref={searchInputRef}
           value={keyword}
           onChange={(event) => setKeyword(event.target.value)}
           placeholder={t.inputAddMenu.submenuSearchPlaceholder}

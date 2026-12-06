@@ -27,7 +27,8 @@ import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useVoiceLiveRuntime } from '../../hooks/useVoiceLiveRuntime';
 import { deriveAgentMergeState } from '../../utils/agentMergeState';
 import { useAgentRowStallLevels } from '../../hooks/useAgentRowStallLevels';
-import { stopSessionAgent } from '../../utils/stopSessionAgent';
+import { stopSessionAgent, type StopSessionAgentTarget } from '../../utils/stopSessionAgent';
+import { isStandaloneSpawnTrace } from '../../utils/agentNodeLifecycle';
 import type { AgentRow } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
@@ -90,14 +91,25 @@ export const SessionAgentsPanel: React.FC = () => {
   const removeStandbyMember = (row: AgentRow) => {
     const standbyKey = row.member?.standbyKey;
     if (!standbyKey) return;
+    const isViewingRemovedRow = useMemberViewStore.getState().viewingMemberId === row.key;
     const store = useComposerStore.getState();
     const remaining = rows.filter((candidate) => candidate.member?.standbyKey !== standbyKey);
     if (remaining.length === 0) {
       store.setSelectedTeamRecipeId(null);
+      if (isViewingRemovedRow) setViewingMemberId(null);
       return;
     }
     store.setStandbyExcludedMemberKeys([...store.standbyExcludedMemberKeys, standbyKey]);
+    if (isViewingRemovedRow) setViewingMemberId(null);
   };
+
+  // A standalone background helper can also have a synthetic team row.
+  // Its live cancellation handle is the ordinary agent in the parent session.
+  const stopTarget = (row: AgentRow): StopSessionAgentTarget => (
+    row.node?.background && isStandaloneSpawnTrace(row.key, row.member?.record?.runId)
+      ? { kind: 'agent', key: row.key }
+      : row
+  );
 
   // 行级停：三类通道在 stopSessionAgent 里（成员视图顶栏「停掉这位成员」共用）
   const stopRow = async (row: AgentRow) => {
@@ -105,7 +117,7 @@ export const SessionAgentsPanel: React.FC = () => {
     setStoppingKey(row.key);
     setStopHintKey(null);
     try {
-      const result = await stopSessionAgent(row, sessionId, activeRunId ?? undefined);
+      const result = await stopSessionAgent(stopTarget(row), sessionId, activeRunId ?? undefined);
       if (result !== 'stopped') setStopHintKey(row.key);
       if (row.kind === 'task') {
         await useBackgroundTaskStore.getState().refreshTasks().catch(() => undefined);
@@ -119,13 +131,12 @@ export const SessionAgentsPanel: React.FC = () => {
     if (stoppingAll || stoppableRows.length === 0) return;
     setStoppingAll(true);
     try {
-      const expertRows = stoppableRows.filter((row) => row.kind === 'expert');
+      const targets = stoppableRows.map(stopTarget);
+      const expertRows = targets.filter((target) => target.kind === 'expert');
       const swarmStop = sessionId && activeRunId && expertRows.length > 0
         ? cancelSwarmRunOrFallback({ sessionId, runId: activeRunId }, expertRows.map((row) => ({ id: row.key })))
         : Promise.resolve();
-      await Promise.all([swarmStop, ...stoppableRows.map((row) => (
-        row.kind === 'expert' ? Promise.resolve() : stopSessionAgent(row, sessionId)
-      ))]);
+      await Promise.all([swarmStop, ...targets.filter((target) => target.kind !== 'expert').map((target) => stopSessionAgent(target, sessionId))]);
     } finally {
       setStoppingAll(false);
     }
@@ -145,7 +156,7 @@ export const SessionAgentsPanel: React.FC = () => {
 
   const statusLabel = (row: AgentRow): string => {
     const labels = text.panel.status;
-    if (row.hold === 'approval') return labels.needsApproval;
+    if (row.hold === 'approval') return t.taskStatusPanels.runWorkbench.statusWaitingApproval;
     const outcomeKey = row.outcomeKey;
     const label = outcomeKey ? t.outcomeWords[outcomeKey].badge.label : labels[row.status];
     if (row.status === 'failed') {
@@ -283,10 +294,10 @@ export const SessionAgentsPanel: React.FC = () => {
                     <span
                       data-testid={`agents-panel-status-${row.key}`}
                       className={`text-[10px] ${
-                        row.status === 'failed'
-                          ? 'text-badge-danger'
-                          : row.status === 'waiting'
-                            ? 'text-badge-warning'
+                        row.hold === 'approval' || row.status === 'waiting'
+                          ? 'text-badge-warning'
+                          : row.status === 'failed'
+                            ? 'text-badge-danger'
                             : 'text-zinc-500'
                       }`}
                     >

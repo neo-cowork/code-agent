@@ -161,6 +161,8 @@ const browserMocks = vi.hoisted(() => {
       return tab.id;
     }),
     listTabs: vi.fn(() => state.tabs.map((tab) => ({ ...tab }))),
+    listLiveTabs: vi.fn(async () => state.tabs.map((tab) => ({ ...tab }))),
+    refreshLiveTabMetadata: vi.fn(async () => undefined),
     navigate: vi.fn(async (url: string) => {
       const activeTab = getActiveTabRecord();
       if (!activeTab) {

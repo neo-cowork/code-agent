@@ -1,4 +1,5 @@
 import { ControlState } from '../../../../src/host/agent/runtime/controlState';
+import { AgentLoop } from '../../../../src/host/agent/agentLoop';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
 import { handleToolResultBookkeeping } from '../../../../src/host/agent/runtime/toolResultLifecycle';
 import * as protocolTools from '../../../../src/host/tools/protocolToolRegistration';
@@ -135,7 +136,6 @@ async function runSummaryExtraction(extra: Partial<RuntimeContext> = {}): Promis
 
 describe('默认助手长期事实写回', () => {
   it.each([true, false])('records role participation while gating only memory write-back (tainted=%s)', async (tainted) => {
-    const { AgentLoop } = await import('../../../../src/host/agent/agentLoop');
     roleMocks.writeBack.mockClear();
     roleMocks.participation.mockClear();
     const control = new ControlState();

@@ -11,6 +11,10 @@ import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 export const chatTranscriptZh = {
   ...turnRailZh,
 chat: {
+  previewFile: '预览文件',
+  inlineImageUnavailable: '无法显示这张图片',
+  inlineImageTooLarge: '图片太大，无法在这里预览',
+  inlineImageZoom: '放大查看',
   thinking: '正在思考…',
   waitingModel: '信号传输中，正在等待模型回响…',
   waitingApproval: `${WAITING_ON_USER_LABELS.zh.approval}，请处理审批卡…`,
@@ -19,15 +23,17 @@ chat: {
   // 编队信号带真实并发数版，{count} 来自当前回合仍在运行的子任务工具调用数
   waitingSubagentFleet: { one: '{count} 个代理并行中', other: '{count} 个代理并行中' },
   activityIdle: '正在整理任务…',
+  delegationSource: '来自「{title}」的委托',
   delegationReceipt: {
     failureDetail: '{status}：{reason}',
-    headlines: { working: '{name} · 正在处理', completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
+    headlines: { working: '{name} · 正在处理', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.zh.approval}`, completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
     working: '代理工作中',
     completed: outcomeWordsZh.outcomeWords.completed.timeline.label,
     failed: outcomeWordsZh.outcomeWords['failed-unknown'].timeline.label,
     cancelled: outcomeWordsZh.outcomeWords['cancelled-by-user'].detail.label,
     dispatched: '已派出',
     steps: { one: '做了 {count} 步', other: '做了 {count} 步' },
+    stepsNotDone: { one: '做了 {count} 步', other: '做了 {count} 步' },
     output: '产出',
     mergeBranch: '改动在分支 {branch}，合并后才会生效',
     viewTargetSession: '查看目标会话',
@@ -85,7 +91,7 @@ chat: {
   streamInterruptedWriteFallback: '写入一个文件',
   streamResumeReconnecting: '连接中断，正在续接 {n}/{N}', streamResumeSegmentNote: '连接已恢复，继续生成',
   streamBreakKeptSegment: '连接中断，这段回答已分段保留',
-  durableResumeNotice: '正在从中断处继续 · 本轮成本未知/估算；继续运行会消耗额度',
+  durableResumeNotice: '正在接着上次中断的地方继续 · 这一轮的用量是估算的',
   durableResumeQueuedNotice: '排队等待继续 · 前面的会话完成后会自动继续',
   continueInterrupted: '继续',
   durableGuardContinueTitle: '继续这个被拦下的任务？',
@@ -510,6 +516,10 @@ toolDisplay: {
 export const chatTranscriptEn: typeof chatTranscriptZh = {
   ...turnRailEn,
 chat: {
+  previewFile: 'Preview file',
+  inlineImageUnavailable: 'This image could not be displayed',
+  inlineImageTooLarge: 'This image is too large to preview here',
+  inlineImageZoom: 'Enlarge image',
   thinking: 'Thinking…',
   // Echo signal (waiting on the model)
   waitingModel: 'Signal sent, awaiting model echo…',
@@ -519,15 +529,17 @@ chat: {
   // Fleet signal with the real concurrency count; {count} comes from the turn's still-running subtask tool calls
   waitingSubagentFleet: { one: '{count} agent working in parallel', other: '{count} agents working in parallel' },
   activityIdle: 'Organizing the task…',
+  delegationSource: 'Delegated from “{title}”',
   delegationReceipt: {
     failureDetail: '{status}: {reason}',
-    headlines: { working: '{name} · is working', completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
+    headlines: { working: '{name} · is working', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.en.approval}`, completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
     working: 'Agent working',
     completed: 'Completed',
     failed: 'Not completed',
     cancelled: outcomeWordsEn.outcomeWords['cancelled-by-user'].detail.label,
     dispatched: 'Dispatched',
     steps: { one: 'Completed {count} step', other: 'Completed {count} steps' },
+    stepsNotDone: { one: 'Ran {count} step', other: 'Ran {count} steps' },
     output: 'Output',
     mergeBranch: 'Changes are on branch {branch}; merge it to apply them',
     viewTargetSession: 'View target chat',
@@ -585,7 +597,7 @@ chat: {
   streamInterruptedWriteFallback: 'Write a file',
   streamResumeReconnecting: 'Connection lost — resuming ({n}/{N})', streamResumeSegmentNote: 'Connection restored — continuing',
   streamBreakKeptSegment: 'Connection dropped — this part of the answer was kept',
-  durableResumeNotice: 'Resuming from the interruption · this turn cost is unknown/estimated; continuing uses quota',
+  durableResumeNotice: 'Continuing from where it was interrupted · usage for this turn is estimated',
   durableResumeQueuedNotice: 'Queued to resume · it will continue after the earlier session finishes',
   continueInterrupted: 'Continue',
   durableGuardContinueTitle: 'Continue this halted task?',

@@ -126,7 +126,9 @@ describe('自定义库 staged 装前预览', () => {
     ]);
     // 来源徽标 + layout 说明
     expect(screen.getByText(zh.settings.skills.preview.sourceGithub)).toBeTruthy();
-    expect(screen.getByText(/技能库 · 共 2 个 Skill/)).toBeTruthy();
+    expect(screen.getByText(
+      `${zh.settings.skills.preview.layoutLibraryPrefix}2${zh.settings.skills.preview.layoutLibrarySuffix}`,
+    )).toBeTruthy();
     // skill 列表
     expect(screen.getByText('alpha')).toBeTruthy();
     expect(screen.getByText('beta')).toBeTruthy();

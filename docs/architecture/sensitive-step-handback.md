@@ -1,6 +1,6 @@
 # 屏幕控制敏感步骤交回用户（Sensitive Step Hand-back）
 
-> ADR-088 · 状态：已拍板（方案 B，2026-11-03）· 实施载体：N-CUA-SCREEN-GUARDS-SENSITIVE-PROBE-FU2（一期 · 密码框输入，含 FU2-FU2 字符按键/粘贴补齐）、N-CUA-SCREEN-GUARDS-SENSITIVE-PROBE-FU3（二期 · 支付/验证码点击词表）
+> ADR-088 · 状态：已拍板（方案 B，2026-11-03）· 实施载体：N-CUA-SCREEN-GUARDS-SENSITIVE-PROBE-FU2（一期 · 密码框输入，含 FU2-FU2 字符按键/粘贴补齐）、N-CUA-SCREEN-GUARDS-SENSITIVE-PROBE-FU3（二期 · 支付/验证码点击词表）、N-FIX-CUA-SCREEN-GUARDS-SENSITIVE-PROBE-FU2-FU2-FU1（`press_key` 粘贴组合 + 二期输入类 label join）
 >
 > 本文是 FU2 / FU3 的**唯一实施规格**：读完本文不需要再问任何问题就能开工。行号会漂移，锚点以 `路径:标识符` 为准（grep 是唯一真源）；文中行号均为 2026-11-03 时点。
 
@@ -26,19 +26,19 @@
 
 | 项 | 内容 |
 |---|---|
-| 工具 | `type_text`、`set_value`（含 invoke 期别名 `type_text_chars`），以及会产出内容的按键调用：`press_key`（单个可打印字符，仅允许无修饰键或单独 `shift`）与粘贴 `hotkey`（`cmd`/`ctrl` + `v`，含 `cmd+shift+v` 等变体，大小写不敏感）。`Return`/`Tab`/`Escape`/方向键/`Delete` 及 `cmd+a`/`cmd+c`/`cmd+tab` 等导航/非粘贴键**刻意不交回**（保留原按应用审批链，避免手输密码后按回车提交二次弹卡） |
+| 工具 | `type_text`、`set_value`（含 invoke 期别名 `type_text_chars`），以及会产出内容的按键调用：`press_key`（单个可打印字符，仅允许无修饰键或单独 `shift`；或粘贴组合——`key` 为 `v`（大小写不敏感，也认 `"cmd+v"` 串形），`modifiers` 至少一个 `cmd`/`ctrl` 类粘贴主修饰键、其余只许已知修饰键，即 `press_key {key:"v",modifiers:["cmd"]}`，与粘贴 `hotkey` 同口径）与粘贴 `hotkey`（`cmd`/`ctrl` + `v`，含 `cmd+shift+v` 等变体，大小写不敏感）。`Return`/`Tab`/`Escape`/方向键/`Delete` 及 `cmd+a`/`cmd+c`/`cmd+tab` 等导航/非粘贴键**刻意不交回**（保留原按应用审批链，避免手输密码后按回车提交二次弹卡） |
 | 信号（主） | cuaNarration 缓存 join：`(pid:window_id) → element_index → {role,label}`（`recordCuaResult` 每次 `get_window_state` 成功后由 mcpClient 自动喂，索引跨快照整体替换）。目标 `role` 命中 `AXSecureTextField`（正则先例 `CU_SECURE_ROLE` = `/^axsecuretextfield$/i`，jev 内环注释原文「AX 树里唯一确定性的密码信号」）→ `kind = password` |
-| 信号（兜底） | 调用只带 `x/y`（无 element_index）、无元素概念（`press_key` / `hotkey`）或 join 失败时：该 `(pid:window_id)` **最新一次快照**含任一 AXSecureTextField（`readCuaWindowSecureField`）→ 该窗口内的上述文本输入、单字符可打印 `press_key` 与粘贴 `hotkey` 一律交回（窗口级规则，覆盖像素与按键路径，无需逐动作 join 成功） |
+| 信号（兜底） | 调用只带 `x/y`（无 element_index）、无元素概念（`press_key` / `hotkey`）或 join 失败时：该 `(pid:window_id)` **最新一次快照**含任一 AXSecureTextField（`readCuaWindowSecureField`）→ 该窗口内的上述文本输入、单字符可打印或粘贴组合 `press_key` 与粘贴 `hotkey` 一律交回（窗口级规则，覆盖像素与按键路径，无需逐动作 join 成功） |
 | kind | 一期只产出 `password` |
 
 ### 二期（FU3）：支付 / 验证码 —— 词表信号
 
 | 项 | 内容 |
 |---|---|
-| 工具 | `click`、`double_click`、`right_click`（element_index 路径），以及一期之外**目标 label 命中词表的输入类调用**（2FA 短信码输入框常是普通 AXTextField，非 Secure，一期结构性信号接不住——归这里） |
-| 信号 | element_index join 到 `{role,label}`，label 命中**窄词表** → `kind = payment` 或 `verification_code`（按命中的词表归属） |
-| 词表（起点，从窄开始） | payment：`支付 / 付款 / 结算 / 提交订单 / pay / checkout`；verification_code：`验证码 / 密码 / verification / 2FA / OTP / password`。**禁止**整族搬 `CU_RISK_KEYWORD`（实测其 `upload` 误拦、`preferences` 类分析性误拦；实测三族全漏 `Submit` / `PIN`——词表是概率网，只能当第二道网） |
-| kind | `payment` / `verification_code` |
+| 工具 | `click`、`double_click`、`right_click`（element_index 路径），以及一期之外**目标 label 命中词表的输入类调用**（2FA 短信码输入框常是普通 AXTextField，非 Secure，一期结构性信号接不住——归这里）。**输入类已实施**（N-FIX-CUA-SCREEN-GUARDS-SENSITIVE-PROBE-FU2-FU2-FU1）：一期口径的输入候选（`type_text` / `set_value` / `type_text_chars` / 字符或粘贴 `press_key` / 粘贴 `hotkey`）带 `element_index` 时，先经 `readCuaClickTargets` join 缓存里的目标元素 label，命中词表即按词表归属交回；join 不到或未命中，再落一期窗口级 AXSecureTextField 规则（不变）。驱动 0.14.2 把原生密码框（AppKit NSSecureTextField）报成无 subrole 的 `AXTextField`，这条 label 路径是现阶段原生密码框的主要信号（realrun146：`[2] AXTextField (密码)`） |
+| 信号 | element_index join 到 `{role,label}`，label 命中**窄词表** → `kind = payment`、`verification_code` 或 `password`（按命中的词表归属） |
+| 词表（起点，从窄开始） | payment：`支付 / 付款 / 结算 / 提交订单 / pay / checkout`；verification_code：`验证码 / verification / 2FA / OTP`；password：`密码 / password`（词表唯一真源 `src/shared/constants/cuaSensitiveStep.ts:CUA_SENSITIVE_BUTTON_WORDS`，表序即多词同时命中时的优先序）。**禁止**整族搬 `CU_RISK_KEYWORD`（实测其 `upload` 误拦、`preferences` 类分析性误拦；实测三族全漏 `Submit` / `PIN`——词表是概率网，只能当第二道网） |
+| kind | `payment` / `verification_code` / `password` |
 
 两期共同的判定位置：**早于一切自动放行消费**。敏感判定必须在 `resolvePreAskGrant` 消费（toolExecutor 的 pre-ask 点）与 skill 预授权（`cuaAppGrantForcesClassification` 已把 cua 应用动作排除出 `isPreApproved`）之前完成——否则一张已记住的应用授权会把交回卡直接吞掉。判定顺序：敏感判定 → （未命中才进入）既有按应用审批链。
 
@@ -176,7 +176,9 @@ SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose t
 
 | 缺口 / 边界 | 现状与原因 | 缓解与取舍 |
 |---|---|---|
-| `press_key` / `hotkey` 打进已聚焦的密码框 | **已覆盖可打印字符与粘贴键，刻意不覆盖导航键**（FU2-FU2）：目标窗口最新快照含 `AXSecureTextField` 时，单个可打印字符 `press_key`（无修饰键或仅 `shift`）与粘贴 `hotkey`（`cmd`/`ctrl` + `v`，大小写不敏感）已走同一窗口级交回门并剥离 `key`/`keys`/`modifiers`；`Return`/`Tab`/`Escape`/方向键/`Delete` 及 `cmd+a`/`cmd+c`/`cmd+tab` 等非粘贴键不交回 | key 事件无目标元素索引，若对登录页一切按键交回，用户手输密码并点「完成后继续」后模型按 `Return` 提交会因快照仍含密码框而二次弹交回卡（卡片通胀）；保留导航键在原按应用审批链是避免卡膨胀的有意取舍 |
+| `press_key` / `hotkey` 打进已聚焦的密码框 | **已覆盖可打印字符与粘贴键，刻意不覆盖导航键**（FU2-FU2）：目标窗口最新快照含 `AXSecureTextField` 时，单个可打印字符 `press_key`（无修饰键或仅 `shift`）、粘贴组合 `press_key`（`cmd`/`ctrl` + `v`）与粘贴 `hotkey`（`cmd`/`ctrl` + `v`，大小写不敏感）已走同一窗口级交回门并剥离 `key`/`keys`/`modifiers`；`Return`/`Tab`/`Escape`/方向键/`Delete` 及 `cmd+a`/`cmd+c`/`cmd+tab` 等非粘贴键不交回 | key 事件无目标元素索引，若对登录页一切按键交回，用户手输密码并点「完成后继续」后模型按 `Return` 提交会因快照仍含密码框而二次弹交回卡（卡片通胀）；保留导航键在原按应用审批链是避免卡膨胀的有意取舍 |
+| 驱动 0.14.2 原生密码窗里不带 `element_index` 的 `press_key` / `hotkey` | **未覆盖**：0.14.2 `get_window_state` 把原生密码框报成 `AXTextField`、无 subrole（realrun146 AppKit 登录窗 `[2] AXTextField (密码)`），窗口级 AXSecureTextField 信号不亮；按键调用没带 `element_index` 时没有目标元素可 join label，于是粘贴 / 逐字按键照旧走按应用审批链（已记住授权时免卡直跑）。带 `element_index` 的同一调用已由二期输入类 label join 交回 | 等驱动升级：上游 trycua/cua `get_window_state` 自 commit e298a4f0b（#6893，2026-11-07，晚于 0.14.2）起输出 `subrole`，`set_value.rs` 也按 `AXSubrole == "AXSecureTextField"` 判定；升级后读 subrole 恢复窗口级结构性信号（需打包真机核验，另立单）。不做「窗口里任一字段 label 含密码就全部交回」：卡片通胀，与 §2 从窄开始的取舍相反 |
+| 系统钥匙串授权框（SecurityAgent）的密码框 | **未覆盖**：0.14.2 报成 `[1] AXTextField [id=_NS:105 …]`，元素 label 是 AX 标识 `_NS:105` 而不是「Password」，可见的「Password:」是相邻的 AXStaticText；label 词表命不中，窗口级信号同样不亮 | 同上，等驱动升级读 subrole；不按相邻静态文本猜 label（无结构性依据，易误拦） |
 | Bash / osascript GUI 输入 | **已被 shell 桌面自动化分类器强制审批，但不进交回门**：`src/host/permissions/shellDesktopAutomation.ts:classifyShellDesktopAutomation` 已识别 `tell [app/application] "System Events" … keystroke\|key code\|click at\|scroll\|mouse down/up`、`pyautogui`/`pydirectinput` 合成键鼠、坐标 token 与桌面 CLI 语法，并在 `toolExecutor` 强制升格审批（`shell_desktop_automation` → `ask`，绕过 Bash 预授权、安全命令白名单与 lenient 档）；但 shell 命令不含 `pid` / `window_id`，无法与 `readCuaWindowSecureField` 做目标窗口 join | 若改成「只要任意已缓存窗口含 `AXSecureTextField` 就把 shell GUI 命令交回」，后台留着一个已读过的登录窗就会误伤无关窗口的自动化命令；因此刻意不接入 `SensitiveStepHandback`，维持 `classifyShellDesktopAutomation` 的强制人工审批 |
 | 盲坐标 `x/y` / 无缓存快照与像素坐标点击 | （1）**无缓存快照（盲窗口 / 盲 `x/y` 输入与按键）**：目标 `(pid, window_id)` 从未跑过 `get_window_state` 时，`readCuaWindowSecureField` 返回 `null`（无信号），按 §9 不升格交回；（2）**有缓存快照时的像素坐标（`x/y`）点击**：缓存只存 `{role,label}` 不存 `frame` 几何，`x/y` 无法 join 到具体按钮 | （1）无快照缺口在 `src/host/permissions/cuaSensitiveStep.ts:classifyCuaSensitiveStep` 打 debug 日志留痕：`cua sensitive step: no window snapshot cached, no signal (gap)`（带 `tool`/`pid`/`windowId`），不无差别升格以避免卡片通胀；（2）一期窗口级规则已覆盖有快照窗口内的输入与字符按键/粘贴，二期 FU3 起**点击**的像素路径走窗口级兜底（窗口最新快照含命中词表的带 label 可点击元素才交回）；无缓存快照 / 图标按钮 / 词表外 label 仍是缺口，精确 join 到具体按钮需扩缓存存 `frame`（另立单） |
 | 纯图标 / 无 label 按钮 | 词表靠 label，无 label 无从命中 | 词表网的结构性漏报；二期可选 frame+视觉模型辅助，成本另评 |
@@ -210,7 +212,7 @@ SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose t
 - 权限链：`src/host/permissions/preAskGrant.ts:resolvePreAskGrant`、`src/host/permissions/appGrantStore.ts:matchAppGrant`、`src/host/permissions/appGrantStore.ts:mintAppGrantSession`、`src/host/permissions/appGrantStore.ts:mintAppGrantStanding`、`src/host/agent/orchestratorPermissions.ts:recordHumanGrant`、`src/host/agent/orchestratorPermissions.ts:parkApproval`、`src/host/agent/orchestratorPermissions.ts:drainPendingPermissions`、`src/host/agent/confirmationGate.ts:recordApproval`
 - 卡片：`src/renderer/components/PermissionDialog/PermissionCard.tsx:hideStandingGrants`
 - 先例与范围：`src/host/tools/vision/browserCaptchaGate.ts:enforceBrowserCaptchaTakeoverGate`、`src/host/permissions/cuaAppTarget.ts:cuaToolNeedsAppGrant`、`src/host/permissions/cuaAppTarget.ts:resolveCuaAppTarget`、`src/host/mcp/mcpToolRegistry.ts:mapCuaToolPermission`
-- 信号源与分类器：`src/host/mcp/cuaNarration.ts:recordCuaResult`、`src/host/mcp/cuaNarration.ts:readCuaWindowSecureField`、`src/host/mcp/cuaNarration.ts:narrateCuaToolCall`、`src/host/mcp/mcpClient.ts:recordCuaResult`、`src/host/permissions/cuaSensitiveStep.ts:classifyCuaSensitiveStep`、`src/host/permissions/cuaSensitiveStep.ts:stripSensitiveStepParams`、`src/host/permissions/cuaSensitiveStep.ts:decorateSensitiveStepRequest`、`src/host/permissions/cuaSensitiveStep.ts:sensitiveStepHandbackResolution`、`src/host/permissions/shellDesktopAutomation.ts:classifyShellDesktopAutomation`、`src/host/agent/runtime/desktop/jevCuaStepCandidates.ts:CU_SECURE_ROLE`、`src/host/agent/runtime/desktop/jevCuaStepCandidates.ts:CU_RISK_KEYWORD`
+- 信号源与分类器：`src/host/mcp/cuaNarration.ts:recordCuaResult`、`src/host/mcp/cuaNarration.ts:readCuaWindowSecureField`、`src/host/mcp/cuaNarration.ts:readCuaClickTargets`、`src/host/mcp/cuaNarration.ts:narrateCuaToolCall`、`src/host/mcp/mcpClient.ts:recordCuaResult`、`src/host/permissions/cuaSensitiveStep.ts:classifyCuaSensitiveStep`、`src/host/permissions/cuaSensitiveStep.ts:stripSensitiveStepParams`、`src/host/permissions/cuaSensitiveStep.ts:decorateSensitiveStepRequest`、`src/host/permissions/cuaSensitiveStep.ts:sensitiveStepHandbackResolution`、`src/host/permissions/shellDesktopAutomation.ts:classifyShellDesktopAutomation`、`src/host/agent/runtime/desktop/jevCuaStepCandidates.ts:CU_SECURE_ROLE`、`src/host/agent/runtime/desktop/jevCuaStepCandidates.ts:CU_RISK_KEYWORD`
 - 判定位置：`src/host/tools/toolExecutor.ts:resolvePreAskGrant`、`src/host/tools/toolExecutor.ts:cuaAppGrantForcesClassification`、`src/host/tools/toolExecutor.ts:buildPermissionRequest`
 - 契约与常量：`src/shared/contract/permission.ts:PermissionRequestReason`、`src/shared/contract/permission.ts:permissionReasonText`、`src/shared/constants/timeouts.ts:INTERACTION_TIMEOUTS`
 - 无人值守：`src/host/permissions/modes.ts:markUnattendedSession`、`src/host/permissions/modes.ts:isUnattendedSession`、`src/host/permissions/modes.ts:isUnattendedApprovalTerminal`、`src/host/permissions/unattendedReadOnlyTools.ts:isUnattendedAllowedReadOnlyTool`、`src/host/agent/unattendedApprovalTerminal.ts:UNATTENDED_APPROVAL_TIMEOUT`、`src/host/services/infra/notificationService.ts:notifyNeedsInput`

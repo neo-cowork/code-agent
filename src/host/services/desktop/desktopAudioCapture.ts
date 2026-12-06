@@ -20,8 +20,8 @@ import { dropMicEchoes } from './audioCrossEcho';
 import { AudioStreamClock } from './audioStreamClock';
 import { BLOCK_SIZE, SAMPLE_RATE, VadStateMachine } from './vadStateMachine';
 import { AUDIO_SPEAKER_ID, type AudioCaptureMode } from '@shared/contract/audioCapture';
+import { WHISPER_DEFAULT_MODEL as WHISPER_MODEL_ASSET } from '@shared/constants/voice';
 import type { InferenceSession, Tensor as OrtTensor } from 'onnxruntime-node';
-
 const logger = createLogger('DesktopAudioCapture');
 const execFileAsync = promisify(execFile);
 
@@ -86,7 +86,7 @@ function parseJsonArray(raw: string): unknown[] {
 const SYSTEM_AUDIO_CAPTURE_NAME = 'system-audio-capture';
 
 // Whisper-cpp 首选模型（目录与查找在 media/whisperBinary）
-const WHISPER_DEFAULT_MODEL = 'ggml-large-v3-turbo.bin';
+const WHISPER_DEFAULT_MODEL = WHISPER_MODEL_ASSET.fileName;
 
 // Qwen3-ASR paths
 const QWEN_ASR_PATHS = [

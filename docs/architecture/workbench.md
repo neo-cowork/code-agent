@@ -587,11 +587,11 @@ prompt builder 要求 _meta
 - **"Direct routing 是 renderer-only 短路"** — 不是。renderer 先写 optimistic，但主进程 `swarm:send-user-message` 会先持久化再 fanout。失败回滚，不假装成功。
 - **"Auto routing 靠解析 notification 文案"** — 不是。主进程发出结构化 `routing_resolved` 事件，renderer 写进 `turnExecutionStore`。
 - **"Phase 1-6 都还没开始"** — 错。Phase 1-2 已关账，Phase 3 有基础骨架、native connector 最小 lifecycle 和设置页入口；Phase 4/5 已有最小闭环；Phase 6.1/6.2 已落，6.3/6.4 有 failure asset draft、preset 资产化和 recipe store。剩下的是 backlog，不是主实现。
-- **"未聚焦时点窗口，要么拖不动，要么会误触危险按钮，所以该关掉 `acceptFirstMouse`"** — 见 7.1。静态结论是保持打开，不加第二步确认。
+- **"未聚焦时点窗口，要么拖不动，要么会误触危险按钮，所以该关掉 `acceptFirstMouse`"** — 见 7.1。保持首击直通，危险审批的「允许」拦截激活窗口的点击。
 
 ### 7.1 未聚焦窗口的第一次点击（acceptFirstMouse）
 
-主窗口打开 `acceptFirstMouse`（`src-tauri/tauri.conf.json:23`；重建路径 `src-tauri/src/main.rs:2424`）。wry 0.55.1（`src-tauri/Cargo.lock`）的 `with_accept_first_mouse` 写明这只影响 macOS，默认 false：为 true 时，点一个还不是前台的窗口，这次点击进入网页。WKWebView 的 `acceptsFirstMouse:` 返回该标志。关掉时系统把窗口调到前面并丢掉这次点击，按钮和拖拽脚本都看不到它。
+macOS 主窗口启用 `acceptFirstMouse`（`src-tauri/tauri.conf.json`，重建路径见 `src-tauri/src/main.rs` 的 `.accept_first_mouse(true)`）。启动时还调用 `appshots::enable_first_mouse_click`，遍历主窗口内容视图及其子视图（包括 WebKit 内部视图），按 Objective-C 类替换 `acceptsFirstMouse:`，统一返回 YES。替换作用于命中类的实例，因此只改 Tauri 配置不能关闭这条首击直通路径（`src-tauri/src/appshots.rs`）。
 
 拖拽由 Tauri 2.11.2（`src-tauri/Cargo.lock:3920`）自带的 `src/window/scripts/drag.js` 决定：
 
@@ -599,12 +599,12 @@ prompt builder 要求 _meta
 - `A` / `BUTTON` / `INPUT` / `SELECT` / `TEXTAREA` / `LABEL` / `SUMMARY`，以及 `role` 为 button、link、menuitem、tab、checkbox、radio、switch、option 的元素，自己没写该属性时不拖，点击交给页面（12–39、57–58 行）。`WebkitAppRegion: 'no-drag'` 不参与判断（`TitleBar.tsx:33-34`）。
 - 落在拖拽区的左键 mousedown 会 `preventDefault` 并调用 `start_dragging`（78–104 行）。macOS 上双击且指针没移动时，mouseup 切换最大化（109–127 行）。
 
-开关只改变「窗口还不是前台」的那一次：
+以下对比的是窗口位于后台时，系统只激活窗口与 Neo 首击直通的行为：
 
-| 落点 | 关掉 | 打开 |
+| 落点 | 系统只激活窗口 | Neo 首击直通 |
 |---|---|---|
 | 拖拽区空白（裸属性须直接点在该元素上） | 窗口调到前面，点击被丢掉 | 窗口调到前面，页面收到 mousedown，开始拖 |
-| 按钮（拖拽区内外相同） | 窗口调到前面，按钮不执行 | 窗口调到前面，并执行该按钮 |
+| 按钮（拖拽区内外相同） | 窗口调到前面，按钮不执行 | 页面收到点击。危险审批的「允许」会拦截激活窗口的点击 |
 | 没有处理函数的空白 | 窗口调到前面 | 页面收到点击，没有处理函数，窗口同样只是到前面 |
 
 `grep -rn data-tauri-drag-region src/renderer` 的持有者只有这些（注释行除外）：
@@ -624,8 +624,9 @@ prompt builder 要求 _meta
 
 | 控件 | 位置 | 撤销或确认 | 判断 |
 |---|---|---|---|
-| 审批允许 / 拒绝 | `DecisionCard.tsx:248`，权限卡 `PermissionCard.tsx:699-708` | 无。危险卡只禁用回车（`:694`） | 可接受。这是该开关要放行的点击 |
-| 停车审批、定时任务状态行、任务详情、自动化收件箱、敏感步骤跳过 | `ParkedApprovalCards.tsx:75-78`，`CronRunSessionStatusBar.tsx:246-256`，`CronJobApprovalHint.tsx:54-58`，`AutomationReviewInbox.tsx:477`，`SensitiveStepHandbackCard.tsx:146-156` | 无，与上表同一裁决口 | 可接受，同上 |
+| 常规审批的「允许」和「暂不」 | `PermissionCard.tsx` 的 `onDirectAction`，按钮由 `DecisionCard.tsx` 渲染 | 一次点击裁决 | 可接受，首击直通 |
+| 默认拒绝的高风险审批（`safeDefaultDeny`） | `PermissionCard.tsx` 的 `dangerActionId` 和 `onDirectAction` | 激活窗口的点击落在「允许」时，保留待审批状态并提示再点一次。「暂不」首击生效 | 永久删除等高风险操作由 `useActivationClickGuard.ts` 拦截首击 |
+| 停车审批、定时任务状态行、任务详情、自动化收件箱、敏感步骤跳过 | `ParkedApprovalCards.tsx:75-78`，`CronRunSessionStatusBar.tsx:246-256`，`CronJobApprovalHint.tsx:54-58`，`AutomationReviewInbox.tsx:477`，`SensitiveStepHandbackCard.tsx:146-156` | 首击直通 | 沿用现有行为 |
 | 中断条放弃 / 继续 | `DecisionSlot.tsx:161`、`:175` | 无。放弃调用 `interrupt()` | 可接受。运行已经中断；放弃是收掉，继续才重放 |
 | 会话冲突放弃 | `SessionConflictCard.tsx:79` | 无 | 可接受。结束占着会话的旧运行，不删文件 |
 | 计划取消、生成界面拒绝、死循环停止 | `PlanApprovalCard.tsx:595`，`GenerativeUIHost.tsx:89`，`DoomLoopHandbackBar.tsx:44` | 无 | 可接受。都是决策条上的一下 |
@@ -638,7 +639,9 @@ prompt builder 要求 _meta
 | 后台会话停止 / 清掉，协作面板停止全部 | `BackgroundSessionPanel.tsx:140`、`:149`，`SessionAgentsPanel.tsx:198`、`:209` | 停止与作曲家停止同类；清掉的是面板上已结束的行 | 可接受。不在拖拽区 |
 | 剪藏删除 | `CaptureCard.tsx:88` | 无。图标默认隐藏，悬停才出现 | 可接受。不在拖拽区，点标题栏碰不到 |
 
-没有「不能恢复、没有确认、又铺在标题或拖拽空白上」的项。保持 `acceptFirstMouse`，不加第二步确认，本单不改行为。同一取舍的上游讨论是 tauri-apps/tauri#4316：打开之后，窗口里的控件会在第一次点击时生效；拖拽区空白则开始拖，点击不会被丢掉。
+FB-2170 报告了真实误删：Neo 在后台时，点红色「永久删除」审批卡上的「允许一次」，激活窗口的同一次点击就执行了删除。现在真实的删除审批卡刚激活时，第一下「允许」不会生效。按下时窗口未聚焦、按下后到点击前才聚焦，或按下发生在聚焦后 600 毫秒内且属于首次点击，都视为激活窗口的点击。卡片提示用户再点一次「允许」，第二次点击才执行。「暂不」首击生效，用户已在 Neo 操作时仍可一次允许。
+
+回车由 `PermissionCard.tsx` 的 `enterDisabled={isDangerous || editable}` 决定；普通 `file_delete` 卡属于 `safeDefaultDeny`，但不属于更窄的 `isDangerousRequestShape`，其默认主按钮是「暂不」。首击保护只作用于指针点击「允许」，键盘操作沿用现有行为。Tauri 的按元素细分首击诉求见 tauri-apps/tauri#4316。
 
 ## 8. 外部参考
 

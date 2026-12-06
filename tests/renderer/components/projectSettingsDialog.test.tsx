@@ -121,12 +121,12 @@ describe('ProjectSettingsDialog', () => {
       title: 'Add folder',
     });
     expect(mocks.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'setCurrent', { dir: '/repo/docs' });
-    const access = screen.getByLabelText('Source access /repo/docs') as HTMLSelectElement;
+    const access = screen.getByLabelText('Folder access /repo/docs') as HTMLSelectElement;
     expect(access.value).toBe('read_only');
 
     fireEvent.change(access, { target: { value: 'read_write' } });
     const confirmation = await screen.findByRole('dialog', { name: 'Allow writing' });
-    expect(confirmation.textContent).toContain('Allow Agent Neo to write to this Source?\n/repo/docs');
+    expect(confirmation.textContent).toContain('Allow Agent Neo to write to this folder?\n/repo/docs');
     expect(access.value).toBe('read_only');
     fireEvent.click(within(confirmation).getByRole('button', { name: 'Allow writing' }));
     await waitFor(() => expect(access.value).toBe('read_write'));
@@ -228,13 +228,13 @@ describe('ProjectSettingsDialog', () => {
     render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
     await screen.findByRole('dialog', { name: 'Edit project' });
 
-    fireEvent.change(screen.getByLabelText('Source folder path'), {
+    fireEvent.change(screen.getByLabelText('Folder path'), {
       target: { value: '/repo/web-docs' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
 
     await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(2));
-    expect((screen.getByLabelText('Source access /repo/web-docs') as HTMLSelectElement).value).toBe('read_only');
+    expect((screen.getByLabelText('Folder access /repo/web-docs') as HTMLSelectElement).value).toBe('read_only');
     expect(mocks.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'set', expect.objectContaining({
       workingDirectory: '/repo/web-docs',
     }));
@@ -253,5 +253,162 @@ describe('ProjectSettingsDialog', () => {
     if (lang === 'zh') {
       expect(rows[0].textContent).not.toContain('Primary');
     }
+  });
+
+  it.each(['zh', 'en'] as const)('shows no internal jargon in the dialog or its confirmations (%s)', async (lang) => {
+    mocks.language.value = lang;
+    const base = detail();
+    mocks.getProjectDetail.mockResolvedValue({
+      ...base,
+      sources: [
+        base.sources[0],
+        {
+          ...base.sources[0], id: 'source-docs', path: '/repo/docs', canonicalPath: '/repo/docs',
+          role: 'additional', access: 'read_only', trustState: 'blocked',
+        },
+      ],
+    });
+    mocks.getProjectSourceGitStates.mockResolvedValue([
+      { sourceId: 'source-docs', isRepository: true, dirtyFiles: ['notes.md'] },
+    ]);
+    const jargon = /Source|Primary|Additional|Folder Trust|\bRun\b|Hooks|MCP|Skills|Commands/;
+    const t = lang === 'zh' ? zh : en;
+    const copy = t.sidebarProject.settings;
+    render(<><ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} /><ConfirmPromptHost /></>);
+
+    const dialog = await screen.findByRole('dialog', { name: copy.title });
+    await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(2));
+    expect(dialog.textContent).not.toMatch(jargon);
+    if (lang === 'zh') {
+      expect(dialog.textContent).toContain('主文件夹');
+      expect(dialog.textContent).toContain('还没确认信任');
+    }
+
+    fireEvent.change(screen.getByLabelText(copy.sourceAccessAria.replace('{path}', '/repo/docs')), { target: { value: 'read_write' } });
+    const allow = await screen.findByRole('dialog', { name: t.confirmPrompts.allowWriting });
+    expect(allow.textContent).not.toMatch(jargon);
+    expect(allow.textContent).toContain(copy.promoteConfirm.replace('{path}', '/repo/docs'));
+    fireEvent.click(within(allow).getByRole('button', { name: t.confirmPrompts.allowWriting }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: t.confirmPrompts.allowWriting })).toBeNull());
+
+    fireEvent.click(within(screen.getAllByTestId('project-source-row')[1]).getByRole('button', { name: copy.remove }));
+    const removal = await screen.findByRole('dialog', { name: t.confirmPrompts.removeSource });
+    expect(removal.textContent).not.toMatch(jargon);
+    expect(removal.textContent).toContain(copy.removeDirtyConfirm.replace('{path}', '/repo/docs'));
+    fireEvent.click(within(removal).getByRole('button', { name: t.confirmPrompts.remove }));
+    await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(1));
+  });
+
+  describe('cancel then reopen without remounting (component stays mounted while closed)', () => {
+    function detailWithDocs(): ProjectDetail {
+      const base = detail();
+      return {
+        ...base,
+        sources: [
+          base.sources[0],
+          {
+            ...base.sources[0], id: 'source-docs', path: '/repo/docs', canonicalPath: '/repo/docs',
+            role: 'additional', access: 'read_only',
+          },
+        ],
+      };
+    }
+
+    // 在第一次打开里制造全部草稿：新增目录并设为主文件夹、确认移除有未提交改动的目录、输入框里留一条没添加的路径。
+    async function makeDraft(copy: typeof en.sidebarProject.settings) {
+      fireEvent.change(screen.getByLabelText(copy.sourcePathAria), { target: { value: '/repo/draft' } });
+      fireEvent.click(screen.getByRole('button', { name: copy.addFolder }));
+      await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(3));
+      const draftRow = screen.getAllByTestId('project-source-row')[2];
+      fireEvent.click(within(draftRow).getByRole('button', { name: copy.setPrimary }));
+      await waitFor(() => expect(within(screen.getAllByTestId('project-source-row')[2]).queryByText(copy.primaryBadge)).not.toBeNull());
+      fireEvent.click(within(screen.getAllByTestId('project-source-row')[1]).getByRole('button', { name: copy.remove }));
+      const removal = await screen.findByRole('dialog', { name: en.confirmPrompts.removeSource });
+      fireEvent.click(within(removal).getByRole('button', { name: en.confirmPrompts.remove }));
+      await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(2));
+      fireEvent.change(screen.getByLabelText(copy.sourcePathAria), { target: { value: '/repo/typed-not-added' } });
+    }
+
+    beforeEach(() => {
+      mocks.isWebMode.mockReturnValue(true);
+      mocks.getProjectDetail.mockResolvedValue(detailWithDocs());
+      mocks.getProjectSourceGitStates.mockResolvedValue([
+        { sourceId: 'source-docs', isRepository: true, dirtyFiles: ['notes.md'] },
+      ]);
+    });
+
+    it('shows nothing from the cancelled draft on reopen, and only the saved folders once the detail has loaded', async () => {
+      const copy = en.sidebarProject.settings;
+      const ui = (open: boolean) => (
+        <><ProjectSettingsDialog projectId="project-1" open={open} onClose={() => undefined} /><ConfirmPromptHost /></>
+      );
+      const view = render(ui(true));
+      await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(2));
+      await makeDraft(copy);
+      fireEvent.change(screen.getByLabelText(copy.name), { target: { value: 'Draft name' } });
+      fireEvent.change(screen.getByLabelText(copy.description), { target: { value: 'Draft description' } });
+
+      view.rerender(ui(false));
+      expect(screen.queryByRole('dialog', { name: copy.title })).toBeNull();
+
+      let resolveDetail!: (value: ProjectDetail) => void;
+      mocks.getProjectDetail.mockImplementationOnce(() => new Promise<ProjectDetail>((resolve) => { resolveDetail = resolve; }));
+      view.rerender(ui(true));
+      await screen.findByRole('dialog', { name: copy.title });
+
+      // 详情还没回来：表单里不能有任何上一次的内容
+      expect(screen.queryAllByTestId('project-source-row')).toHaveLength(0);
+      expect((screen.getByLabelText(copy.sourcePathAria) as HTMLInputElement).value).toBe('');
+      expect((screen.getByLabelText(copy.name) as HTMLInputElement).value).toBe('');
+      expect((screen.getByLabelText(copy.description) as HTMLTextAreaElement).value).toBe('');
+      expect(document.body.textContent).not.toContain('/repo/draft');
+      expect(document.body.textContent).not.toContain(copy.primaryRequired);
+
+      resolveDetail(detailWithDocs());
+      await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(2));
+      const rows = screen.getAllByTestId('project-source-row');
+      expect(rows[0].textContent).toContain('/repo/main');
+      expect(rows[0].textContent).toContain(copy.primaryBadge);
+      expect(rows[1].textContent).toContain('/repo/docs');
+      expect(rows[1].textContent).not.toContain(copy.primaryBadge);
+      expect(document.body.textContent).not.toContain('/repo/draft');
+      expect((screen.getByLabelText(copy.name) as HTMLInputElement).value).toBe('Neo');
+      expect((screen.getByLabelText(copy.description) as HTMLTextAreaElement).value).toBe('Multi-source');
+      expect((screen.getByLabelText(copy.sourcePathAria) as HTMLInputElement).value).toBe('');
+
+      // 保存时提交的是服务端数据，上一次确认过的"移除有改动目录"也被清掉
+      fireEvent.click(screen.getByRole('button', { name: copy.save }));
+      await waitFor(() => expect(mocks.updateProject).toHaveBeenCalledTimes(1));
+      const input = mocks.updateProject.mock.calls[0][0];
+      expect(input.sources.map((source: { path: string }) => source.path)).toEqual(['/repo/main', '/repo/docs']);
+      expect(input.name).toBe('Neo');
+      expect(input.confirmedDirtySourceIds).toEqual([]);
+    });
+
+    it('never falls back to the previous draft when the reload on reopen fails', async () => {
+      const copy = en.sidebarProject.settings;
+      const ui = (open: boolean) => (
+        <><ProjectSettingsDialog projectId="project-1" open={open} onClose={() => undefined} /><ConfirmPromptHost /></>
+      );
+      const view = render(ui(true));
+      await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(2));
+      await makeDraft(copy);
+
+      view.rerender(ui(false));
+      mocks.getProjectDetail.mockRejectedValueOnce(new Error('reconnecting'));
+      view.rerender(ui(true));
+
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe(copy.loadFailed);
+      expect(screen.queryAllByTestId('project-source-row')).toHaveLength(0);
+      expect(document.body.textContent).not.toContain('/repo/draft');
+      expect(document.body.textContent).not.toContain(copy.primaryBadge);
+      expect((screen.getByLabelText(copy.sourcePathAria) as HTMLInputElement).value).toBe('');
+
+      // 没有加载成功的数据可存：保存不能把上一次的草稿写进去
+      fireEvent.click(screen.getByRole('button', { name: copy.save }));
+      await Promise.resolve();
+      expect(mocks.updateProject).not.toHaveBeenCalled();
+    });
   });
 });

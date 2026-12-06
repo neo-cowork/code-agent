@@ -25,6 +25,7 @@ import type { Project, ProjectCapabilitySelection, ProjectDetail } from '@shared
 import type { CronJobDefinition } from '@shared/contract';
 import { useI18n } from '../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getJobDisplayName } from '../cron/builtinJobDisplay';
 import * as projectClient from '../../../services/projectClient';
 import * as rolesClient from '../../../services/rolesClient';
@@ -115,7 +116,7 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
         return {
           id: entry.roleId,
           label: entry.displayName ? localized.name : entry.roleId,
-          description: entry.description || undefined,
+          description: localizeBuiltinRoleCopy(entry.roleId, { description: entry.description }, language).description || undefined,
           icon: entry.icon,
           profession: localized.profession || undefined,
         };

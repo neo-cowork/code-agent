@@ -12,10 +12,13 @@
 // 静默降级，绝不阻塞会话、绝不污染主对话。
 // ============================================================================
 
+import { hasMatchingClosingBrace } from './jsonObjectBraces';
 import { memoryTask, type QuickModelResult } from '../model/quickModel';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
+import { readUiLanguage } from '../session/sessionTitleHostPrompt';
 import { SKILL_REVIEW } from '../../shared/constants';
+import { detectMessageLanguage, type SessionTitleLanguage } from '../../shared/sessionTitlePrompt';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../shared/telemetryRecovery';
 
 const logger = createLogger('ConversationReview');
@@ -250,16 +253,30 @@ body 用 Markdown，针对这一类任务写【可复用指南】，按以下结
 const REVIEW_RETRY_BREVITY_LINE =
   '补充要求：上一轮复盘输出被截断或为空。本次请大幅精简 body 篇幅（只写核心步骤与关键坑点，省略背景铺垫），确保返回完整闭合的 JSON 对象。';
 
+const ENGLISH_REVIEW_RULE = `For a skill candidate, write "description" and "applicability.semantic" in English.
+Start "description" with a short noun phrase (at most 6 words) naming the task type, followed by a period and one concise sentence explaining when to use the skill.
+Keep the complete description within ${SKILL_REVIEW.MAX_DESCRIPTION_CHARS} characters, including spaces and punctuation.
+Keep "name" in kebab-case.`;
+
+function cleanReviewUserMessages(userMessages: string[]): string[] {
+  return userMessages
+    .map((message) => stripTelemetryRecoveryNoticeOrResidue(message))
+    .filter((message) => message.trim().length > 0);
+}
+
+function recentReviewUserMessages(userMessages: string[]): string[] {
+  return cleanReviewUserMessages(userMessages)
+    .slice(-SKILL_REVIEW.RECENT_USER_TURNS)
+    .map((message) => message.trim());
+}
+
 /** 构造投喂给复盘器的会话片段（最近 N 轮用户消息 + 最后助手回复）；用户消息先过恢复提示清洗入口。 */
 export function buildReviewSnippet(input: {
   userMessages: string[];
   lastAssistant?: string;
 }): string {
-  const recent = input.userMessages
-    .map((m) => stripTelemetryRecoveryNoticeOrResidue(m))
-    .filter((m) => m && m.trim().length > 0)
-    .slice(-SKILL_REVIEW.RECENT_USER_TURNS);
-  const lines = recent.map((msg, i) => `用户消息${i + 1}：${msg.trim()}`);
+  const recent = recentReviewUserMessages(input.userMessages);
+  const lines = recent.map((msg, i) => `用户消息${i + 1}：${msg}`);
   if (input.lastAssistant?.trim()) {
     lines.push(`助手最后回复：${truncate(input.lastAssistant, SKILL_REVIEW.ASSISTANT_SNIPPET_CHARS)}`);
   }
@@ -267,8 +284,13 @@ export function buildReviewSnippet(input: {
 }
 
 /** 组装完整复盘 prompt */
-export function buildReviewPrompt(input: { userMessages: string[]; lastAssistant?: string }): string {
-  return `${REVIEW_PROMPT}\n\n会话内容：\n${buildReviewSnippet(input)}`;
+export function buildReviewPrompt(input: {
+  userMessages: string[];
+  lastAssistant?: string;
+  language?: SessionTitleLanguage;
+}): string {
+  const languageRule = input.language === 'en' ? `\n\n${ENGLISH_REVIEW_RULE}` : '';
+  return `${REVIEW_PROMPT}${languageRule}\n\n会话内容：\n${buildReviewSnippet(input)}`;
 }
 
 function parseStringArray(value: unknown, accept: (item: string) => boolean = () => true): string[] {
@@ -328,34 +350,6 @@ type SkillReviewClassification =
       reason: SkillReviewClassifyReason;
       detail: SkillReviewClassifyDetail;
     };
-
-function hasMatchingClosingBrace(raw: string, start: number): boolean {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < raw.length; i++) {
-    const ch = raw[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth++;
-    } else if (ch === '}') {
-      depth--;
-      if (depth === 0) return true;
-    }
-  }
-  return false;
-}
 
 function classifyReviewedSkill(raw: string): SkillReviewClassification {
   const rawLength = raw.length;
@@ -508,12 +502,12 @@ export async function reviewConversationForSkill(input: {
   lastAssistant?: string;
 }): Promise<ReviewedSkill | null> {
   // 复盘共用入口：剥旧恢复提示、丢弃只剩提示的消息；清洗后不足门槛即视为没有可复盘的用户轮次。
-  const userMessages = input.userMessages
-    .map((m) => stripTelemetryRecoveryNoticeOrResidue(m))
-    .filter((m) => m && m.trim().length > 0);
+  const userMessages = cleanReviewUserMessages(input.userMessages);
   if (userMessages.length < SKILL_REVIEW.MIN_USER_TURNS) return null;
 
-  const basePrompt = buildReviewPrompt({ userMessages, lastAssistant: input.lastAssistant });
+  const recentUserMessages = recentReviewUserMessages(userMessages);
+  const language = detectMessageLanguage(recentUserMessages.join('\n')) ?? readUiLanguage();
+  const basePrompt = buildReviewPrompt({ userMessages, lastAssistant: input.lastAssistant, language });
   const plans = [
     { prompt: basePrompt, maxTokens: SKILL_REVIEW.MAX_TOKENS },
     { prompt: `${basePrompt}\n\n${REVIEW_RETRY_BREVITY_LINE}`, maxTokens: SKILL_REVIEW.RETRY_MAX_TOKENS },

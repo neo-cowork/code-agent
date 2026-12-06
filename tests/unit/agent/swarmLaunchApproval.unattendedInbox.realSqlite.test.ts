@@ -30,12 +30,15 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
   }),
 }));
 
-import { AppWindow } from '../../../src/host/platform';
+import { AppWindow, ipcHost, type HandlerFn } from '../../../src/host/platform';
+import { IPC_DOMAINS, type IPCResponse } from '../../../src/shared/ipc';
+import { registerSessionAutomationHandlers } from '../../../src/host/ipc/sessionAutomation.ipc';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { applySessionsMigrations } from '../../../src/host/services/core/database/migrations';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 import { getSwarmLaunchApprovalGate, type SwarmLaunchApprovalResult } from '../../../src/host/agent/swarmLaunchApproval';
+import { hydrateApprovalGatesAtBoot } from '../../../src/host/agent/parkedApprovalHydration';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { SessionAutomationService } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 import { installPermissionResponseHandler } from '../../../src/web/webPermissionResponseHandler';
@@ -46,7 +49,7 @@ import {
 } from '../../../src/host/agent/unattendedApprovalTerminal';
 import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import type { Session } from '../../../src/shared/contract';
-import type { SwarmRunScope } from '../../../src/shared/contract/swarm';
+import type { SwarmLaunchRequest, SwarmRunScope } from '../../../src/shared/contract/swarm';
 
 type OriginKind = 'cron' | 'heartbeat' | 'channel';
 type LogFn = ReturnType<typeof vi.fn<(message: string, ...args: unknown[]) => void>>;
@@ -139,6 +142,88 @@ describe('unattended team-launch approval (real SQLite, production entries)', ()
     dbState.sessions = null;
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('session launch approval IPC', () => {
+    let installedHandler: HandlerFn;
+
+    beforeEach(() => {
+      vi.spyOn(ipcHost, 'handle').mockImplementation((channel, handler) => {
+        if (channel === IPC_DOMAINS.SESSION_AUTOMATION) installedHandler = handler;
+      });
+      registerSessionAutomationHandlers();
+    });
+
+    async function readSessionLaunches(sessionId: string): Promise<SwarmLaunchRequest[]> {
+      const result = await installedHandler(null, {
+        action: 'listLaunchApprovalsBySession',
+        payload: { sessionId },
+      }) as IPCResponse<SwarmLaunchRequest[]>;
+      expect(result.success).toBe(true);
+      return result.data ?? [];
+    }
+
+    it('returns the live pending launch for the requested session and projects approval', async () => {
+      const sessionId = createSession('Weekly report', 'cron');
+      const otherSessionId = createSession('Other job', 'cron');
+      const decision = requestLaunch(sessionId);
+      void requestLaunch(otherSessionId);
+      const requestId = pendingLaunchId(sessionId);
+      expect(await readSessionLaunches(sessionId)).toEqual([
+        expect.objectContaining({ id: requestId, sessionId, status: 'pending' }),
+      ]);
+      getSwarmLaunchApprovalGate().approve(requestId);
+      await decision;
+      expect(await readSessionLaunches(sessionId)).toEqual([
+        expect.objectContaining({ id: requestId, status: 'approved' }),
+      ]);
+    });
+
+    it('returns the timeout code and minutes without the model-facing feedback', async () => {
+      vi.useFakeTimers();
+      const sessionId = createSession('Weekly report', 'cron');
+      const decision = requestLaunch(sessionId);
+      const requestId = pendingLaunchId(sessionId);
+      await vi.advanceTimersByTimeAsync(INTERACTION_TIMEOUTS.UNATTENDED_PARKED_APPROVAL_DEGRADE);
+      await decision;
+      const [request] = await readSessionLaunches(sessionId);
+      expect(request).toMatchObject({ id: requestId, status: 'rejected', voidReason: 'timeout', waitedMinutes: 30 });
+      expect(request).not.toHaveProperty('feedback');
+    });
+
+    it('returns the restart code after boot hydration without internal feedback', async () => {
+      const sessionId = createSession('Weekly report', 'cron');
+      void requestLaunch(sessionId);
+      const requestId = pendingLaunchId(sessionId);
+      hydrateApprovalGatesAtBoot(approvals);
+      const [request] = await readSessionLaunches(sessionId);
+      expect(request).toMatchObject({ id: requestId, status: 'rejected', voidReason: 'run_ended' });
+      expect(request).not.toHaveProperty('waitedMinutes');
+      expect(request).not.toHaveProperty('feedback');
+    });
+
+    it('preserves the feedback when a user rejects the launch', async () => {
+      const sessionId = createSession('Weekly report', 'cron');
+      const decision = requestLaunch(sessionId);
+      const requestId = pendingLaunchId(sessionId);
+      getSwarmLaunchApprovalGate().reject(requestId, 'I will write the report myself.', scopeFor(sessionId));
+      await decision;
+      const [request] = await readSessionLaunches(sessionId);
+      expect(request).toMatchObject({ id: requestId, status: 'rejected', feedback: 'I will write the report myself.' });
+      expect(request).not.toHaveProperty('voidReason');
+      expect(request).not.toHaveProperty('waitedMinutes');
+    });
+
+    it('does not offer a pending row with no live waiter', async () => {
+      const sessionId = createSession('Weekly report');
+      const decision = requestLaunch(sessionId);
+      const requestId = pendingLaunchId(sessionId);
+      const row = approvals.getById(requestId)!;
+      getSwarmLaunchApprovalGate().approve(requestId);
+      await decision;
+      approvals.insert({ ...row, payload: JSON.parse(row.payloadJson) });
+      expect(await readSessionLaunches(sessionId)).toEqual([]);
+    });
   });
 
   describe('① inbox listing and delivery', () => {

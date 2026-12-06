@@ -1,8 +1,11 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, Plug, Sparkles, Wrench } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Plug, Sparkles, Wrench } from 'lucide-react';
 import type { BlockedCapabilityReason } from '@shared/contract/turnTimeline';
 import type { WorkbenchHistoryItem } from '../../hooks/useWorkbenchCapabilities';
 import { Modal } from '../primitives/Modal';
+import { Button } from '../primitives/Button';
+import { useI18n } from '../../hooks/useI18n';
+import { getConnectorDeniedRecovery } from '../../utils/connectorDeniedRecovery';
 import { WorkbenchPill, type WorkbenchPillTone } from './WorkbenchPrimitives';
 import {
   formatWorkbenchHistoryActionSummary,
@@ -18,6 +21,7 @@ import {
   getWorkbenchCapabilityQuickActions,
   getWorkbenchCapabilityQuickActionFeedback,
   type WorkbenchQuickAction,
+  type WorkbenchQuickActionOrigin,
 } from '../../utils/workbenchQuickActions';
 
 interface WorkbenchCapabilitySheetLiteProps {
@@ -28,6 +32,7 @@ interface WorkbenchCapabilitySheetLiteProps {
   runningActionKey: string | null;
   actionError?: string | null;
   completedAction?: { kind: WorkbenchQuickAction['kind']; completedAt: number } | null;
+  quickActionOrigin?: WorkbenchQuickActionOrigin;
   onQuickAction: (
     capability: WorkbenchCapabilityRegistryItem,
     action: WorkbenchQuickAction,
@@ -125,7 +130,7 @@ function formatLifecycleValue(value: string): string {
     case 'error':
       return '错误';
     case 'lazy':
-      return '懒加载';
+      return '需要时自动连接';
     default:
       return value;
   }
@@ -151,9 +156,11 @@ function getLifecycleRows(capability: WorkbenchCapabilityRegistryItem): Array<{ 
   if (capability.lifecycle.connectionState !== 'not_applicable') {
     rows.push({
       label: '连接',
-      value: capability.kind === 'connector' && capability.lifecycle.connectionState === 'lazy'
-        ? '待检查'
-        : formatLifecycleValue(capability.lifecycle.connectionState),
+      value: capability.kind === 'mcp' && capability.enabled === false
+        ? '已停用'
+        : capability.kind === 'connector' && capability.lifecycle.connectionState === 'lazy'
+          ? '待检查'
+          : formatLifecycleValue(capability.lifecycle.connectionState),
     });
   }
 
@@ -196,7 +203,7 @@ function renderCapabilityMeta(capability: WorkbenchCapabilityRegistryItem): Reac
         && Number.isFinite(capability.resourceCount) && (
         <div>tools: {capability.toolCount} · resources: {capability.resourceCount}</div>
       )}
-      <div>{capability.enabled ? '当前已启用' : '当前已禁用'}</div>
+      <div>{capability.enabled ? '当前已启用' : '当前已停用'}</div>
       <div className="leading-relaxed">{getMcpTrustSummary(capability)}</div>
       {capability.error && (
         <div className="leading-relaxed text-zinc-300">{capability.error}</div>
@@ -229,17 +236,25 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   runningActionKey,
   actionError,
   completedAction,
+  quickActionOrigin,
   onQuickAction,
   onClose,
 }) => {
+  const { t } = useI18n();
   if (!capability) {
     return null;
   }
 
-  const status = getWorkbenchCapabilityStatusPresentation(capability, { locale: 'zh' });
+  const recovery = capability.kind === 'connector' && !capability.connected
+    ? getConnectorDeniedRecovery(capability, t)
+    : undefined;
+  const copy = t.connectorRecovery;
+  const status = recovery
+    ? { label: copy.denied, colorClass: 'text-badge-danger' }
+    : getWorkbenchCapabilityStatusPresentation(capability, { locale: 'zh' });
   const lifecycleRows = getLifecycleRows(capability);
   const quickActions = getWorkbenchCapabilityQuickActions(capability, { includeUnselected: true });
-  const feedback = getWorkbenchCapabilityQuickActionFeedback(capability, completedAction);
+  const feedback = getWorkbenchCapabilityQuickActionFeedback(capability, completedAction, quickActionOrigin);
   const actionSummary = historyItem ? formatWorkbenchHistoryActionSummary(historyItem.topActions, { maxActions: 3 }) : null;
   const effectiveBlockedReason = blockedReason || getWorkbenchCapabilityBlockedState(capability) || null;
 
@@ -247,7 +262,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={capability.label}
+      title={recovery?.name ?? capability.label}
       size="lg"
       className="ml-auto mr-0 h-full max-h-full rounded-none rounded-l-2xl border-r-0"
       headerIcon={getCapabilityIcon(capability)}
@@ -255,44 +270,48 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
       <div className="space-y-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <WorkbenchPill tone={getCapabilityTone(capability)}>
-            {getCapabilityKindLabel(capability)}
+            {recovery ? copy.sheet.kind : getCapabilityKindLabel(capability)}
           </WorkbenchPill>
           <span className={`text-sm ${status.colorClass}`}>{status.label}</span>
           {capability.selected && (
-            <WorkbenchPill tone="info">当前消息已选</WorkbenchPill>
+            <WorkbenchPill tone="info">{recovery ? copy.sheet.selected : '当前消息已选'}</WorkbenchPill>
           )}
-          {capability.assessment ? (
+          {!recovery && capability.assessment ? (
             <WorkbenchPill tone={capability.assessment.priority === 'P0' ? 'mcp' : 'info'}>
               {capability.assessment.priority}
             </WorkbenchPill>
           ) : null}
         </div>
 
-        <Section title="概览">
-          {renderCapabilityMeta(capability)}
-        </Section>
+        {!recovery && (
+          <>
+            <Section title="概览">
+              {renderCapabilityMeta(capability)}
+            </Section>
 
-        <Section title="当前状态">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-sm text-zinc-200">
-              <CheckCircle2 className={`h-4 w-4 ${status.colorClass}`} />
-              <span>{status.label}</span>
-            </div>
-            {lifecycleRows.length > 0 && (
-              <div className="space-y-1 text-[11px] text-zinc-400">
-                {lifecycleRows.map((row) => (
-                  <div key={row.label} className="flex items-center justify-between gap-3">
-                    <span>{row.label}</span>
-                    <span className="text-zinc-300">{row.value}</span>
+            <Section title="当前状态">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm text-zinc-200">
+                  <CheckCircle2 className={`h-4 w-4 ${status.colorClass}`} />
+                  <span>{status.label}</span>
+                </div>
+                {lifecycleRows.length > 0 && (
+                  <div className="space-y-1 text-[11px] text-zinc-400">
+                    {lifecycleRows.map((row) => (
+                      <div key={row.label} className="flex items-center justify-between gap-3">
+                        <span>{row.label}</span>
+                        <span className="text-zinc-300">{row.value}</span>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
-            )}
-          </div>
-        </Section>
+            </Section>
+          </>
+        )}
 
         {effectiveBlockedReason && (
-          <Section title={blockedReason ? '本轮阻塞原因' : '阻塞原因'}>
+          <Section title={recovery ? copy.sheet.blocked : blockedReason ? '本轮阻塞原因' : '阻塞原因'}>
             <div className="flex items-start gap-2 text-[11px] text-zinc-300">
               <AlertTriangle
                 className={`mt-0.5 h-3.5 w-3.5 flex-shrink-0 ${
@@ -300,8 +319,8 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
                 }`}
               />
               <div className="space-y-1">
-                <div className="text-zinc-200">{effectiveBlockedReason.detail}</div>
-                {effectiveBlockedReason.hint && (
+                <div className="text-zinc-200">{recovery?.guidance ?? effectiveBlockedReason.detail}</div>
+                {!recovery && effectiveBlockedReason.hint && (
                   <div className="text-zinc-500">{effectiveBlockedReason.hint}</div>
                 )}
               </div>
@@ -310,7 +329,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
         )}
 
         {(quickActions.length > 0 || actionError || feedback) && (
-          <Section title="快速动作">
+          <Section title={recovery ? copy.sheet.actions : '快速动作'}>
             <div className="space-y-2">
               {quickActions.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -318,26 +337,22 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
                     const actionKey = `${capability.key}:${action.kind}`;
                     const loading = runningActionKey === actionKey;
                     return (
-                      <button
+                      <Button
                         key={action.kind}
                         type="button"
+                        size="sm"
+                        variant={action.emphasis === 'primary' ? 'primary' : 'secondary'}
+                        loading={loading}
                         onClick={() => void onQuickAction(capability, action)}
-                        disabled={loading}
-                        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                          action.emphasis === 'primary'
-                            ? 'border-badge-warning/30 bg-amber-500/10 text-badge-warning hover:border-badge-warning/50 hover:bg-amber-500/15'
-                            : 'border-white/[0.08] bg-zinc-900/60 text-zinc-300 hover:border-white/[0.14] hover:text-zinc-100'
-                        }`}
                       >
-                        {loading && <Loader2 className="h-3 w-3 animate-spin" />}
-                        <span>{action.label}</span>
-                      </button>
+                        {action.label}
+                      </Button>
                     );
                   })}
                 </div>
               )}
               {actionError && (
-                <div className="text-[11px] text-badge-danger">{actionError}</div>
+                <div role="alert" className="text-[11px] text-badge-danger">{actionError}</div>
               )}
               {feedback && !actionError && (
                 <div className={`text-[11px] ${feedback.tone === 'success' ? 'text-badge-success' : 'text-badge-info'}`}>
@@ -348,20 +363,22 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
           </Section>
         )}
 
-        <Section title="最近使用">
-          {historyItem ? (
-            <div className="space-y-1 text-[11px] text-zinc-400">
-              <div>本会话调用 {historyItem.count} 次</div>
-              {actionSummary ? (
-                <div className="text-zinc-300">最近动作: {actionSummary}</div>
-              ) : (
-                <div className="text-zinc-500">最近没有额外 action summary。</div>
-              )}
-            </div>
-          ) : (
-            <div className="text-[11px] text-zinc-500">本会话还没有这项能力的调用记录。</div>
-          )}
-        </Section>
+        {!recovery && (
+          <Section title="最近使用">
+            {historyItem ? (
+              <div className="space-y-1 text-[11px] text-zinc-400">
+                <div>本会话调用 {historyItem.count} 次</div>
+                {actionSummary ? (
+                  <div className="text-zinc-300">最近动作: {actionSummary}</div>
+                ) : (
+                  <div className="text-zinc-500">最近没有额外 action summary。</div>
+                )}
+              </div>
+            ) : (
+              <div className="text-[11px] text-zinc-500">本会话还没有这项能力的调用记录。</div>
+            )}
+          </Section>
+        )}
       </div>
     </Modal>
   );

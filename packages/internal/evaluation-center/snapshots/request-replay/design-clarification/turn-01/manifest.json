@@ -1,0 +1,76 @@
+{
+  "requestId": "design-clarification-request-01",
+  "messageRefs": [
+    {
+      "kind": "content",
+      "contentHash": "a5a0b37e610237a2b14efac532af91a03dda322d5a67a90389c06c52f36eb295",
+      "reason": "system_prompt_fallback"
+    },
+    {
+      "kind": "ledger_message",
+      "messageId": "msg-01"
+    },
+    {
+      "kind": "content",
+      "contentHash": "a9659df8c2a0221b7fa9d3653e6ae766191e29998ae34c77c2361d8005d0f7eb",
+      "reason": "dynamic_tail",
+      "blocks": [
+        {
+          "contentHash": "f1ed6994abc0a9e316d33b30b64b51bccf5c1160068434ef70d82b8c81ae5acc",
+          "bytes": 28
+        },
+        {
+          "contentHash": "b318648d10b461fd2916471811e0bf590370a34b78907cdc5126bfb666bb89b1",
+          "bytes": 23
+        },
+        {
+          "contentHash": "eacde090d9dffa516f03eb5dc32abc07fce0192b388603903ceda593faf2da44",
+          "bytes": 4
+        },
+        {
+          "contentHash": "04aaf20957e7e7a8b77757aaf7aa464731dc9b82fa0fc7fe70a6d00a60602842",
+          "bytes": 281
+        },
+        {
+          "contentHash": "4321bbd880e301948c0b880c24a5ffdfe73f103e23585e37904da5434cfdd520",
+          "bytes": 19
+        }
+      ]
+    }
+  ],
+  "toolSchemaHash": "dd5d94df84a3b3354174e31b1807903842b58158f72a57a4b054b324f99ff464",
+  "toolNames": [
+    "Append",
+    "AskUserQuestion",
+    "Bash",
+    "Blob",
+    "Edit",
+    "Glob",
+    "Grep",
+    "ListDirectory",
+    "Read",
+    "Skill",
+    "ToolSearch",
+    "WebSearch",
+    "Write",
+    "recommend_capability"
+  ],
+  "requested": {
+    "provider": "openai",
+    "model": "e2e-local-agent-model",
+    "temperature": 0.3,
+    "maxTokens": 16384,
+    "reasoningEffort": "high",
+    "thinkingBudget": 16384
+  },
+  "actualProvider": "acceptance",
+  "actualModel": "e2e-local-agent-model",
+  "appVersion": "0.34.2",
+  "adapterDefaults": {
+    "engine": "legacy",
+    "temperature": null,
+    "maxTokens": null
+  },
+  "compactionReplacements": [],
+  "degraded": false
+}

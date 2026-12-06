@@ -7,7 +7,9 @@ import { getDenialRegistry } from '../security/denialRegistry';
 import { getSessionAutomationService } from '../services/sessionAutomation/sessionAutomationService';
 import { matchAppGrant } from './appGrantStore';
 import { appGrantKey, type ComputerTargetApp } from './computerAppTarget';
-import { connectorToolGrantIdentity } from './connectorToolAccess';
+import { resolveUserRuleOutcomeForTool } from './userRuleOutcome';
+import { connectorToolGrantIdentity, isConnectorPresetEligible } from './connectorToolAccess';
+import { isCuaBundleTarget, requiresCuaBundleBoundGrant } from './cuaAppTarget';
 import { resolveRunGrantScopeForLookup } from './runGrantScope';
 import { matchToolGrant } from './toolGrantStore';
 
@@ -23,6 +25,8 @@ export function resolvePreAskGrant(input: {
   computerApp: ComputerTargetApp | null;
   browserSessionTarget?: string | null;
   blocked: boolean;
+  connectorPresetParams?: Record<string, unknown>;
+  connectorPresetOnly?: boolean;
 }): { ledgerReason: string; traceRule: string; traceDetail: string } | null {
   if (input.blocked) return null;
   if (
@@ -40,12 +44,29 @@ export function resolvePreAskGrant(input: {
   ) {
     return null;
   }
-  if (input.computerApp && matchAppGrant(input.sessionId ?? '', input.computerApp)) {
-    return {
-      ledgerReason: `app_grant:${appGrantKey(input.computerApp)}`,
-      traceRule: 'app_grant',
-      traceDetail: `app grant hit: ${input.computerApp.name}`,
-    };
+  if (input.connectorPresetParams && isConnectorPresetEligible(input.toolName)) {
+    const rule = resolveUserRuleOutcomeForTool(input.sessionId, input.toolName, input.connectorPresetParams, input.runId, true);
+    if (rule.kind === 'denied' || rule.kind === 'ask' || rule.kind === 'handback') return null;
+    if (rule.kind === 'connector-allow') {
+      return {
+        ledgerReason: `connector-allow:${rule.rule}`,
+        traceRule: 'connector-allow',
+        traceDetail: `Matched user permission rule: ${rule.rule}`,
+      };
+    }
+  }
+  if (input.connectorPresetOnly) return null;
+  if (input.computerApp) {
+    const app = input.computerApp;
+    const scope = requiresCuaBundleBoundGrant(app) ? 'cua-bundle-only'
+      : isCuaBundleTarget(input.toolName, app) ? 'cua-bundle' : 'legacy';
+    if (matchAppGrant(input.sessionId ?? '', app, undefined, scope)) {
+      return {
+        ledgerReason: `app_grant:${appGrantKey(app)}`,
+        traceRule: 'app_grant',
+        traceDetail: `app grant hit: ${app.name}`,
+      };
+    }
   }
   // N-PERM-GRANT-TIERS：host 侧工具授权两档。target 精确一致（null 只匹配 null），
   // run 档只在授权所属会话内命中。排在 standingGrants 之前：时间盒比永久授权窄。

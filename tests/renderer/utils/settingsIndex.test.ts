@@ -5,8 +5,10 @@ import { SETTINGS_INDEX, searchSettings } from '../../../src/renderer/utils/sett
 import {
   CAPABILITY_HUB_TAB_BY_SETTINGS_TAB,
   SETTINGS_TAB_IDS,
+  resolveSettingsDeepLink,
   type SettingsTab,
 } from '../../../src/renderer/utils/settingsTabs';
+import { buildSettingsTabs } from '../../../src/renderer/components/features/settings/SettingsModal';
 
 const zhSearchIndex = zh.settings.searchIndex as Record<string, string>;
 const enSearchIndex = en.settings.searchIndex as Record<string, string>;
@@ -54,7 +56,7 @@ describe('settings search index', () => {
     expect(searchSettings(zh.settings.searchIndex.configScope).map((entry) => entry.tab)).toContain('workspace');
   });
 
-  it('管理组迁 admin-console 后不再被搜索索引覆盖（2026-07 方案 9C）', () => {
+  it('管理面重构后旧管理 tab 不再被搜索索引覆盖（2026-07 方案 9C）', () => {
     expect(searchSettings('user management', { isAdmin: true })).toHaveLength(0);
     expect(searchSettings('invite', { isAdmin: true })).toHaveLength(0);
     expect(searchSettings('control plane', { isAdmin: true })).toHaveLength(0);
@@ -160,5 +162,81 @@ describe('settings search index', () => {
       if (exemptedTabs.has(tab)) continue;
       expect(indexedTabs.has(tab)).toBe(true);
     }
+  });
+});
+
+describe('settings search only offers tabs the settings page actually shows', () => {
+  // 搜索可见性 = 侧栏可见性：visibleTabs 直接取自 buildSettingsTabs 的输出，
+  // web 壳（无屏幕记忆/更新 tab）与桌面壳各构造一份。
+  const webVisibleTabs = new Set(
+    buildSettingsTabs({ t: zh, showScreenMemoryTab: false, showUpdateTab: false, hasOptionalUpdate: false })
+      .map((tab) => tab.id),
+  );
+  const desktopVisibleTabs = new Set(
+    buildSettingsTabs({ t: zh, showScreenMemoryTab: true, showUpdateTab: true, hasOptionalUpdate: false })
+      .map((tab) => tab.id),
+  );
+
+  it('构造出的可见集合符合两种壳的侧栏真实形态', () => {
+    expect(webVisibleTabs.has('openchronicle')).toBe(false);
+    expect(webVisibleTabs.has('update')).toBe(false);
+    expect(desktopVisibleTabs.has('openchronicle')).toBe(true);
+    expect(desktopVisibleTabs.has('update')).toBe(true);
+  });
+
+  it('web 壳下搜不到屏幕记忆与更新条目（含 openchronicle 的全部子项）', () => {
+    for (const q of [
+      '屏幕记忆', '会前提醒', '桌面活动', 'screen memory', 'meeting reminder', 'calendar',
+      '检查更新', '版本更新', 'check for updates', 'version update',
+    ]) {
+      const tabs = searchSettings(q, { visibleTabs: webVisibleTabs }).map((entry) => entry.tab);
+      expect(tabs, q).not.toContain('openchronicle');
+      expect(tabs, q).not.toContain('update');
+    }
+  });
+
+  it('桌面壳下仍能搜到屏幕记忆与更新条目', () => {
+    expect(searchSettings('屏幕记忆', { visibleTabs: desktopVisibleTabs }).map((entry) => entry.tab))
+      .toContain('openchronicle');
+    expect(searchSettings('会前提醒', { visibleTabs: desktopVisibleTabs }).map((entry) => entry.labelKey))
+      .toContain('meetingCalendarReminder');
+    expect(searchSettings('检查更新', { visibleTabs: desktopVisibleTabs }).map((entry) => entry.tab))
+      .toContain('update');
+    expect(searchSettings('版本更新', { visibleTabs: desktopVisibleTabs }).map((entry) => entry.labelKey))
+      .toContain('versionUpdate');
+  });
+
+  it('搜索结果里每个 tab 都在当前可见集合内，或落点在设置页外（全量 zh/en 标签遍历）', () => {
+    const queries = new Set<string>();
+    for (const entry of SETTINGS_INDEX) {
+      for (const label of [zhSearchIndex[entry.labelKey], enSearchIndex[entry.labelKey]]) {
+        if (label) queries.add(label);
+      }
+    }
+    for (const q of queries) {
+      for (const result of searchSettings(q, { visibleTabs: webVisibleTabs })) {
+        const opensOutsideSettings = resolveSettingsDeepLink(result.tab).kind !== 'settings';
+        expect(
+          opensOutsideSettings || webVisibleTabs.has(result.tab),
+          `查询「${q}」返回了当前不可见 tab「${result.tab}」`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('落点在设置页外的条目不受 visibleTabs 影响（自动化 / 能力中心各 tab）', () => {
+    // automation → cronCenter，skills/mcp/plugins → 能力中心：这些 tab 不在侧栏列表里，
+    // 但搜索保持原行为（点击经 resolveSettingsDeepLink 落到页外）。
+    for (const tab of ['automation', 'skills', 'mcp', 'plugins'] as const) {
+      expect(resolveSettingsDeepLink(tab).kind, tab).not.toBe('settings');
+    }
+    expect(searchSettings(zh.settings.searchIndex.scheduledTasks, { visibleTabs: webVisibleTabs })
+      .map((entry) => entry.tab)).toContain('automation');
+    expect(searchSettings(zh.settings.searchIndex.skillLibraryManagement, { visibleTabs: webVisibleTabs })
+      .map((entry) => entry.tab)).toContain('skills');
+    expect(searchSettings(zh.settings.searchIndex.mcpServers, { visibleTabs: webVisibleTabs })
+      .map((entry) => entry.tab)).toContain('mcp');
+    expect(searchSettings(zh.settings.searchIndex.pluginMarketplace, { visibleTabs: webVisibleTabs })
+      .map((entry) => entry.tab)).toContain('plugins');
   });
 });

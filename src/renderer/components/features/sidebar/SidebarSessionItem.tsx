@@ -265,7 +265,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
             onDoubleClick={(e) => handleDoubleClick(e, session)}
             className="flex min-w-0 flex-1 items-baseline gap-1"
           >
-            <span data-testid="sidebar-cron-task-prefix" className="shrink-0 text-[11px] text-zinc-500">{displayTitle.slice(0, -cronTitleParts.name.length).trimEnd()}</span>
+            <span data-testid="sidebar-cron-task-prefix" className="shrink-0 text-[11px] text-zinc-500">{cronTitleParts.prefix}</span>
             <span
               data-testid="sidebar-cron-task-name"
               className={`min-w-0 flex-1 truncate text-sm ${titleToneClass}`}

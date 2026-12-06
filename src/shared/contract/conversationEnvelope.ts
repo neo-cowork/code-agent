@@ -151,6 +151,7 @@ export interface ConversationEnvelopeContext {
   executionIntent?: ConversationExecutionIntent;
   runtimeInput?: RuntimeInputIntent;
   voiceInput?: ConversationVoiceInputMetadata;
+  mcpAppSource?: string;
   sessionReferences?: ConversationSessionReference[];
   artifactReferences?: ConversationArtifactReference[];
   /** host 发送前按 sessionReferenceDigest 分档解析；renderer 不得填。 */
@@ -219,10 +220,13 @@ export interface WorkbenchMessageMetadata {
   executionIntent?: ConversationExecutionIntent;
   runtimeInputMode?: RuntimeInputMode;
   voiceInput?: ConversationVoiceInputMetadata;
+  mcpAppSource?: string;
   directRoutingDelivery?: DirectRoutingDeliverySnapshot;
   runCancellation?: {
     status: 'cancelled';
     cancelledAt: number;
     reason?: string;
+    /** User message that owns a standalone Stop marker. */
+    userMessageId?: string;
   };
 }

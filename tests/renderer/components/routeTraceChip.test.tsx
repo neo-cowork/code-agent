@@ -178,7 +178,7 @@ describe('RouteTraceChip', () => {
 	      }),
 	    );
 
-	    expect(html).toContain('custom-commonstack/anthropic/claude-opus-4-8');
+	    expect(html).toContain('CommonStack/anthropic/claude-opus-4-8');
 	    expect(html).toContain('来源 CommonStack');
 	    expect(html).toContain('协议 OpenAI-compatible');
 	    expect(html).toContain('地址 https://commonstack.example/v1');

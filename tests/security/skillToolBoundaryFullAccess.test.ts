@@ -319,4 +319,51 @@ describe('完全访问档 × skill allowed-tools 边界（ADR-092）', () => {
     expect(requests).toHaveLength(1);
     expect(traceRules(requests[0])).toContain(BOUNDARY_RULE);
   });
+
+  // ========================================================================
+  // classifier 硬 deny × 边界来源 × 档位真值表：边界 ask 不得把危险命令洗成可批卡。
+  // 与 toolExecutor「Protected write means "cannot auto-approve", not "skip the
+  // classifier"」同一不变量——classifier 先行，deny 保持原判。
+  // ========================================================================
+  it.each([
+    ['builtin', 'default'],
+    ['builtin', 'bypassPermissions'],
+    ['project', 'default'],
+    ['project', 'bypassPermissions'],
+    ['plugin', 'default'],
+    ['plugin', 'bypassPermissions'],
+  ] as const)(
+    '%s skill boundary + %s mode: a hard-denied chmod 777 stays denied, no approval card',
+    async (source, mode) => {
+      if (mode !== 'default') selectMode(mode);
+      const result = await makeExecutor().execute('bash', { command: 'chmod -R 777 ~/.ssh' }, {
+        sessionId: `boundary-deny-${source}-${mode}`,
+        skillToolBoundary: readOnlyBoundary(source),
+      });
+
+      expect(result.success).toBe(false);
+      expect(String(result.error)).toMatch(/Denied:.*危险权限变更/);
+      expect(requests).toEqual([]);
+      const decisions = getDecisionHistory().getAll();
+      expect(decisions[decisions.length - 1]?.outcome).toBe('classifier-deny');
+      expect(decisions[decisions.length - 1]?.decisionTrace?.steps.map((step) => step.rule))
+        .not.toContain(BOUNDARY_RULE);
+    },
+  );
+
+  it.each(['default', 'bypassPermissions'] as const)(
+    'safe command outside a project skill boundary in %s mode: still exactly one boundary card',
+    async (mode) => {
+      if (mode !== 'default') selectMode(mode);
+      await makeExecutor().execute('bash', { command: 'npm install' }, {
+        sessionId: `boundary-safe-project-${mode}`,
+        skillToolBoundary: readOnlyBoundary('project'),
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0].tool).toBe('bash');
+      expect(traceRules(requests[0])).toContain(BOUNDARY_RULE);
+      expect(traceRules(requests[0])).not.toContain('permission_mode_auto_approve');
+    },
+  );
 });

@@ -125,6 +125,21 @@ function crossSessionSetup() {
   return { sessions, db };
 }
 
+function expectNoCandidatesGuidance(text: string) {
+  expect(text).toContain('## What to tell the user');
+  expect(text).toContain('no draft was created');
+  expect(text).toContain(
+    `at least ${DISTILL.MIN_OCCURRENCES} times in sessions from the last ${DISTILL.WINDOW_DAYS} days`,
+  );
+  expect(text).toContain(
+    'It does not use the workflow description in your current message to draft a skill directly.',
+  );
+  expect(text).toContain('Have Neo do this workflow a few times, then run /distill again.');
+  expect(text).toContain(
+    'Without /distill, say “save this workflow as a skill” and include the steps. Neo can help you draft it.',
+  );
+}
+
 describe('distillService', () => {
   describe('runDistill — 六阶段编排', () => {
     it('窗口内无会话 → nothing-to-distill，零产出且不调用 extractor', async () => {
@@ -146,6 +161,7 @@ describe('distillService', () => {
       expect(report.emitted).toHaveLength(0);
       expect(extractor).not.toHaveBeenCalled();
       expect(calls).toHaveLength(0);
+      expectNoCandidatesGuidance(formatDistillRunReport(report));
     });
 
     it('频率硬门：信号只在轨迹中出现 1 次 → 拒绝（frequency-below-threshold），不进提案', async () => {
@@ -167,12 +183,14 @@ describe('distillService', () => {
         emitters,
       });
 
+      expect(report.phase).toBe('completed');
       expect(report.verified).toHaveLength(0);
       expect(report.skippedSignals).toContainEqual(
         expect.objectContaining({ signalId: 'sig-1', reason: 'frequency-below-threshold' }),
       );
       expect(generator).not.toHaveBeenCalled();
       expect(report.emitted).toHaveLength(0);
+      expectNoCandidatesGuidance(formatDistillRunReport(report));
     });
 
     it('频率硬门：跨 session 出现 2 次 → 通过，frequency=2 / sessionBreadth=2，提案落盘', async () => {
@@ -484,6 +502,7 @@ describe('distillService', () => {
       expect(text).toContain('打分');
       expect(text).toContain('产出');
       expect(text).toContain('deploy-report');
+      expect(text).not.toContain('## What to tell the user');
     });
   });
 });

@@ -155,8 +155,8 @@ export interface MemoryLearnedData {
 }
 
 // GAP-005: Skill 蒸馏草稿待确认事件数据（半自动确认制，严禁自动入库）
-/** skill 草稿来源：telemetry n-gram 机械蒸馏 vs LLM 语义复盘自沉淀 */
-export type SkillDraftOrigin = 'telemetry-distilled' | 'llm-review';
+/** skill 草稿来源：telemetry 蒸馏、LLM 复盘或用户描述 */
+export type SkillDraftOrigin = 'telemetry-distilled' | 'llm-review' | 'user-described';
 
 export interface SkillDraftPendingData {
   sessionId: string;

@@ -462,7 +462,7 @@ describe('member GUI disclosures through SubagentExecutor.execute', () => {
       { id: 'open-zh', name: 'computer_use', args: { action: 'open_application', targetApp: '计算器' }, app: '计算器' },
       { id: 'observe', name: 'computer_use', args: { action: 'observe' }, app: null },
       { id: 'launch-name', name: 'mcp__cua-driver__launch_app', args: { name: 'Calculator' }, app: 'Calculator' },
-      { id: 'launch-bundle', name: 'mcp__cua-driver__launch_app', args: { bundle_id: 'com.apple.calculator' }, app: 'com.apple.calculator' },
+      { id: 'launch-bundle', name: 'mcp__cua-driver__launch_app', args: { bundle_id: 'com.apple.calculator' }, app: 'Calculator' },
       { id: 'state-pid', name: 'mcp__cua-driver__get_window_state', args: { pid: 456 }, app: 'Calculator' },
       { id: 'state-window', name: 'mcp__cua-driver__get_window_state', args: { window_id: 77 }, app: 'Calculator' },
       { id: 'shot', name: 'mcp__cua-driver__screenshot', args: { window_id: 77 }, app: null },

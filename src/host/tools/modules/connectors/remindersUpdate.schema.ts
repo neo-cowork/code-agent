@@ -57,4 +57,5 @@ Use this when the user wants to edit or complete a real local reminder.`,
   readOnly: false,
   touchesWorkDirectory: false,
   allowInPlanMode: false,
+  accesses: [{ kind: 'write', expression: 'resource(reminders)' }],
 };

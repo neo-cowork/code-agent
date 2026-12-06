@@ -236,7 +236,7 @@ describe('NativeConnectorItems', () => {
 
   it('does not render lifecycle buttons for disabled connectors', () => {
     const rows = buildNativeConnectorRows([inventory[1]], []);
-    const html = renderToStaticMarkup(React.createElement(NativeConnectorItems, {
+    const view = render(React.createElement(NativeConnectorItems, {
       rows,
       locale: 'zh-CN',
       busyKey: null,
@@ -244,9 +244,11 @@ describe('NativeConnectorItems', () => {
       onLifecycleAction: vi.fn(),
     }));
 
-    expect(html).toContain('邮件');
-    expect(html).toContain('已停用');
-    expect(html).not.toContain('<button');
+    expect(view.container.textContent).toContain('邮件');
+    expect(view.container.textContent).toContain('已停用');
+    const presets = view.getByRole('button', { name: zh.settings.connectorPresets.title });
+    expect(presets.getAttribute('aria-expanded')).toBe('false');
+    expect(view.getAllByRole('button')).toEqual([presets]);
   });
 });
 

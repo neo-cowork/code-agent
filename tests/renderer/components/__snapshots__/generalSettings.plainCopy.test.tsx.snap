@@ -131,6 +131,7 @@ exports[`preserves existing English permission strings outside the sandbox 1`] =
       "allowAllBash": "Allowing every Bash command is not permitted. Use a narrower pattern or the ask list.",
       "empty": "The rule is empty.",
       "malformed": "The rule syntax is invalid. Use a tool name or Tool(pattern).",
+      "protectedAction": "This action cannot be set to Allow. Choose Ask or Block.",
       "specifierNotSupported": "This tool does not take a pattern.",
     },
     "title": "User-level permission rules",

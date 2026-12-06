@@ -24,6 +24,7 @@ import { getNativeDesktopService } from '../services/desktop/nativeDesktopServic
 import { getComputerSurface } from '../services/desktop/computerSurface';
 import { startDesktopVisionAnalyzer } from '../services/desktop/desktopVisionAnalyzer';
 import { startDesktopAudioCapture, stopDesktopAudioCapture, getAudioCaptureStatus, clearAudioRecordings } from '../services/desktop/desktopAudioCapture';
+import { downloadDefaultWhisperModel, WHISPER_MODEL_HASH_MISMATCH } from '../services/media/whisperModelDownload';
 import { createMeetingIpc } from './desktopMeeting';
 import type { AudioCaptureMissingPrerequisiteCode, AudioCaptureMode, AudioCapturePrerequisites } from '@shared/contract/audioCapture';
 import { browserService } from '../services/infra/browserService';
@@ -172,12 +173,10 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
   getCurrentContext: async (service, _raw) => {
     return { success: true, data: service.getCurrentContext() } satisfies IPCResponse<unknown>;
   },
-  getManagedBrowserSession: async (_service, _raw) => {
-    // 画面/地址栏读的是 surface 绑定那扇窗（user-browser-link 等），不是默认单例
+  getManagedBrowserSession: async (_service, raw) => {
     return {
       success: true,
-      data: getManagedBrowserProviderAdapter().getPreferredUiSessionState()
-        ?? browserService.getSessionState(),
+      data: getManagedBrowserUiState(readManagedBrowserConversationId(raw)),
     } satisfies IPCResponse<unknown>;
   },
   ensureManagedBrowserSession: async (_service, raw) => {
@@ -460,9 +459,12 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
       },
     } satisfies IPCResponse<unknown>;
   },
-  closeManagedBrowserSession: async (_service, _raw) => {
-    await browserService.close();
-    return { success: true, data: browserService.getSessionState() } satisfies IPCResponse<unknown>;
+  closeManagedBrowserSession: async (_service, raw) => {
+    const conversationId = readManagedBrowserConversationId(raw);
+    if (!await getManagedBrowserProviderAdapter().closePreferredUiBrowser(conversationId)) {
+      await browserService.close();
+    }
+    return { success: true, data: getManagedBrowserUiState(conversationId) } satisfies IPCResponse<unknown>;
   },
   getComputerSurfaceState: async (_service, raw) => {
     const payload = raw as { targetApp?: string } | undefined;
@@ -488,6 +490,10 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
   getAudioSegments: async (service, raw) => {
     const payload = raw as { from: number; to: number };
     return { success: true, data: service.listAudioSegments(payload.from, payload.to) } satisfies IPCResponse<unknown>;
+  },
+  downloadDefaultWhisperModel: async () => {
+    await downloadDefaultWhisperModel();
+    return { success: true } satisfies IPCResponse<unknown>;
   },
   startAudioCapture: async (_service, raw) => {
     if (manualAudioActive) {
@@ -580,6 +586,16 @@ async function startMeetingCapture(service: NativeDesktopService): Promise<IPCRe
   return desktopHandlers.startAudioCapture(service, { mode: 'meeting' });
 }
 
+function readManagedBrowserConversationId(raw: unknown) {
+  const conversationId = asRecord(raw)?.conversationId;
+  return typeof conversationId === 'string' ? conversationId : undefined;
+}
+
+function getManagedBrowserUiState(conversationId?: string) {
+  return getManagedBrowserProviderAdapter().getPreferredUiSessionState(conversationId)
+    ?? browserService.getSessionState();
+}
+
 const desktopRoutes = defineDomainRoutes<DesktopDomainRequest, NativeDesktopService>(
   DesktopSchemas.REQUEST,
   desktopHandlers,
@@ -589,7 +605,10 @@ const desktopRoutes = defineDomainRoutes<DesktopDomainRequest, NativeDesktopServ
     mapError: (error, action) => {
       const message = error instanceof Error ? error.message : 'Unknown error';
       logger.error('Desktop IPC error', { action, error: message });
-      return { code: 'DESKTOP_ERROR', message };
+      const code = action === 'downloadDefaultWhisperModel' && message === WHISPER_MODEL_HASH_MISMATCH
+        ? WHISPER_MODEL_HASH_MISMATCH
+        : 'DESKTOP_ERROR';
+      return { code, message };
     },
   },
 );

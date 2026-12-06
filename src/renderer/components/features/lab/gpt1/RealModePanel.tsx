@@ -27,6 +27,7 @@ import { isWebMode, isTauriMode } from '../../../../utils/platform';
 import ipcService from '../../../../services/ipcService';
 import { pickNativeDirectory } from '../../../../services/tauriPluginFacade';
 import { useI18n } from '../../../../hooks/useI18n';
+import { formatPathForDisplay } from '../../../../utils/formatPathForDisplay';
 import type {
   PythonEnvStatus,
   LabProjectStatus,
@@ -434,7 +435,7 @@ export const RealModePanel: React.FC = () => {
                       <Check className="w-4 h-4" />
                       <span>{rm.projectReadyLabel}</span>
                     </div>
-                    <p className="text-xs text-zinc-500 mt-1 truncate">{projectPath}</p>
+                    <p className="text-xs text-zinc-500 mt-1 truncate">{formatPathForDisplay(projectPath)}</p>
                     {projectStatus?.hasTrainedModel && (
                       <p className="text-xs text-badge-success/70 mt-1">{rm.hasTrainedModelLabel}</p>
                     )}

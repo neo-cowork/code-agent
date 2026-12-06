@@ -48,6 +48,7 @@ vi.mock('../../../../src/host/services/skills/distillSignalStore', () => evidenc
 import {
   enqueueSkillDraft,
   listSkillDrafts,
+  readSkillDraftBody,
   confirmSkillDraft,
   rejectSkillDraft,
   getSkillDraftsDir,
@@ -93,6 +94,56 @@ describe('skillDraftQueue', () => {
   // --------------------------------------------------------------------------
   // 草稿生成
   // --------------------------------------------------------------------------
+
+  const describedBody = '[IF Comparing supplier quotes]\n\n1. Check prices and currencies.';
+  const describedInput = () => makeDraftInput({
+    name: 'compare-supplier-quotes',
+    description: 'Compare "supplier quotes" for allocation',
+    origin: 'user-described',
+    patternKey: 'user-described:compare-supplier-quotes',
+    toolSequence: [],
+    occurrences: 0,
+    body: describedBody,
+  });
+
+  it('confirms a user-described draft with zero evidence and no distillation registration', async () => {
+    evidenceMocks.getDistillPositiveEvidenceCount.mockReturnValue(0);
+    const draft = (await enqueueSkillDraft(describedInput()))!;
+    await expect(fs.access(path.join(tmpDir, 'skills'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const result = await confirmSkillDraft(draft.id);
+    expect(result.success).toBe(true);
+    expect(await fs.readFile(result.skillPath!, 'utf8')).toContain(describedBody);
+    expect(await listSkillDrafts()).toEqual([]);
+    expect(await enqueueSkillDraft(describedInput())).toBeNull();
+    expect(evidenceMocks.getDistillPositiveEvidenceCount).not.toHaveBeenCalled();
+    expect(evidenceMocks.registerDistilledSkillPromotion).not.toHaveBeenCalled();
+  });
+
+  it.each(['telemetry-distilled', 'llm-review'])('keeps the usage evidence gate for %s', async (origin) => {
+    evidenceMocks.getDistillPositiveEvidenceCount.mockReturnValue(0);
+    const draft = (await enqueueSkillDraft(makeDraftInput({ origin, body: describedBody })))!;
+    expect(await confirmSkillDraft(draft.id)).toMatchObject({ success: false, error: expect.stringContaining('正向证据不足') });
+    expect(await listSkillDrafts()).toHaveLength(1);
+  });
+
+  it('reads the draft Markdown without frontmatter and rejects invalid IDs', async () => {
+    const draft = (await enqueueSkillDraft(describedInput()))!;
+    await expect(readSkillDraftBody(draft.id)).resolves.toBe(describedBody);
+    await expect(readSkillDraftBody(`../${draft.id}`)).resolves.toBeNull();
+    await expect(readSkillDraftBody('..')).resolves.toBeNull();
+    await expect(readSkillDraftBody('missing')).resolves.toBeNull();
+  });
+
+  it('preserves an existing saved skill with the same name', async () => {
+    const draft = (await enqueueSkillDraft(describedInput()))!;
+    const existingDir = path.join(tmpDir, 'skills', draft.name);
+    await fs.mkdir(existingDir, { recursive: true });
+    await fs.writeFile(path.join(existingDir, 'SKILL.md'), 'original');
+    expect(await confirmSkillDraft(draft.id)).toMatchObject({ success: false });
+    expect(await fs.readFile(path.join(existingDir, 'SKILL.md'), 'utf8')).toBe('original');
+    expect(await listSkillDrafts()).toHaveLength(1);
+  });
 
   describe('generateDraftSkillMd', () => {
     it('should generate SKILL.md with frontmatter and steps', () => {

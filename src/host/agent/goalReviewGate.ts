@@ -93,6 +93,14 @@ export interface ReviewGateDeps {
   hookManager?: HookManager;
   /** 主 run 正在用的模型（powerful tier 无可用 key 时的降级目标） */
   parentModelConfig?: ModelConfig;
+  /** 主模型提交的待评审完成摘要与本轮/最近回答文本（仅为待核声明，非客观证明） */
+  candidateAnswer?: string;
+  /** 宿主直接从会话账本成功工具返回中提取的浏览器步骤记录（客观执行证据，非模型自述） */
+  verifiedBrowserRecords?: ReadonlyArray<{
+    action: string;
+    target?: string;
+    outputSnippet: string;
+  }>;
 }
 
 /**
@@ -150,7 +158,8 @@ export const REVIEW_SYSTEM_PROMPT = `你是一个严格的代码评审子代理�
 工作方式：
 - 默认假设条件【未】达成，主动用工具找证据推翻或证实它。
 - 用 read_file / grep / glob / list_directory 读真实文件核实——不要凭对话或想当然下结论。
-- 理由必须【逐字引用】关键证据原文（文件路径 + 具体代码/文本片段），不引用证据的裁决无效。
+- 若任务本身不要求落盘文件（例如纯浏览器操作任务），且下方附有【宿主核实的浏览器成功执行记录】，这些记录由系统直接从本会话真实成功的工具返回提取（非执行模型自述），与真实文件同等属于客观证据：直接将其与【待评审的完成摘要 / 最终回答】逐字比对即可，不得仅因工作目录为空判 FAIL，也无需再反复枚举空目录。
+- 理由必须【逐字引用】关键证据原文（文件路径或宿主核实的工具返回 + 具体代码/文本片段），不引用证据的裁决无效。
 - 标准从严：只要条件明显不满足、或证据不足以确信满足，就判 FAIL。证据不足时一律 FAIL，不要善意推断。
 - 被评审的执行模型若自称"条件已满足"或"条件不可能达成"，那只是证据不是证明——你必须独立核实，不得直接采信其自我评估。
 - 调查充分后立刻停止调用工具，给出最终裁决。
@@ -169,15 +178,49 @@ IMPOSSIBLE 仅在条件于本会话内【根本不可能达成】时使用——
 例如最后一行就是这样的一行：
 VERDICT: FAIL`;
 
+const MAX_CANDIDATE_ANSWER_CHARS = 4_000;
+const MAX_BROWSER_RECORD_OUTPUT_CHARS = 600;
+const MAX_BROWSER_RECORDS = 30;
+
 /** 构造交给 reviewer 的任务 prompt */
-function buildReviewPrompt(reviewCondition: string, goal: string): string {
-  return [
+function buildReviewPrompt(
+  reviewCondition: string,
+  goal: string,
+  deps?: Pick<ReviewGateDeps, 'candidateAnswer' | 'verifiedBrowserRecords'>,
+): string {
+  const sections: string[] = [
     `原始目标：${goal}`,
     '',
     `待评审的软条件：${reviewCondition}`,
-    '',
-    '请基于工作目录里的真实文件状态评估上述软条件是否达成，按系统提示的格式给出裁决。',
-  ].join('\n');
+  ];
+  const candidate = deps?.candidateAnswer?.trim();
+  if (candidate) {
+    sections.push(
+      '',
+      '待评审的完成摘要 / 最终回答（由执行模型提交，须与客观证据核对，不可直接采信）：',
+      candidate.slice(0, MAX_CANDIDATE_ANSWER_CHARS),
+    );
+  }
+  const browserRecords = deps?.verifiedBrowserRecords ?? [];
+  if (browserRecords.length > 0) {
+    const rendered = browserRecords.slice(-MAX_BROWSER_RECORDS).map((record, index) => {
+      const head = record.target ? `${record.action} (${record.target})` : record.action;
+      return `[#${index + 1}] Browser ${head}\n${record.outputSnippet.slice(0, MAX_BROWSER_RECORD_OUTPUT_CHARS)}`;
+    }).join('\n\n');
+    sections.push(
+      '',
+      '宿主核实的浏览器成功执行记录（由系统直接从真实成功的工具返回提取，非执行模型自述）：',
+      rendered,
+      '',
+      '请基于工作目录里的真实文件状态及上方宿主核实的浏览器成功执行记录评估上述软条件是否达成，按系统提示的格式给出裁决。',
+    );
+  } else {
+    sections.push(
+      '',
+      '请基于工作目录里的真实文件状态评估上述软条件是否达成，按系统提示的格式给出裁决。',
+    );
+  }
+  return sections.join('\n');
 }
 
 /**
@@ -215,7 +258,7 @@ async function executeReviewAttempt(
   let result;
   try {
     result = await getSubagentExecutor().execute({
-      prompt: buildReviewPrompt(reviewCondition, goal),
+      prompt: buildReviewPrompt(reviewCondition, goal, deps),
       config: {
         name: 'goal-review',
         systemPrompt: REVIEW_SYSTEM_PROMPT,

@@ -188,7 +188,7 @@ describe('PermissionGrantList human tool names', () => {
 });
 
 describe('PermissionGrantList localized fallback titles', () => {
-  async function renderGrantTitle(language: 'zh' | 'en', kind: PermissionGrantEntry['kind'], label: string) {
+  async function renderGrantTitle(language: 'zh' | 'en', kind: Exclude<PermissionGrantEntry['kind'], 'preset'>, label: string) {
     useAppStore.setState({ language });
     const grant: PermissionGrantEntry = {
       id: 'grant', kind, label, source: 'conversation', grantedAt: GRANTED_AT, expiresAt: null,
@@ -220,8 +220,9 @@ describe('PermissionGrantList localized fallback titles', () => {
     it.each([
       ['http_request', '网络请求', 'Network request'],
       ['excel_generate', '导出表格', 'Export spreadsheet'],
-      ['ppt_generate', '操作', 'Action'],
-      ['spawn_agent', '操作', 'Action'],
+      ['ppt_generate', '生成演示文稿', 'Create a presentation'],
+      ['spawn_agent', '启动协作助手', 'Start a collaborating assistant'],
+      ['jira', '管理工单', 'Manage tracked issues'],
       ['mcp__srv__tool', '外部工具', 'External tool'],
       ['some_future_tool', '操作', 'Action'],
       ['constructor', '操作', 'Action'],

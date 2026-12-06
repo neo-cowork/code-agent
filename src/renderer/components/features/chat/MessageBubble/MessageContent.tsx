@@ -12,6 +12,8 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { wrapFilePathsInBackticks, wrapTicketsAsLinks } from './filePathProcessor';
 import { parseRunHref } from './runHref';
+import { parseFileActionHref } from './fileActionHref';
+import { autoLinkAroundFileActions, normalizeFileActionLinks } from './normalizeFileActionLinks';
 import { RunCommandCard } from './RunCommandCard';
 import { dedupeCodeCopyLinks } from './dedupeCodeCopyLinks';
 import { parseLeadingTriggerToken } from './triggerTokenHighlight';
@@ -179,8 +181,12 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   const prepareSlice = useCallback((raw: string) => {
     const cleaned = filterSystemTags(raw);
     const noRawHtml = stripRawHtmlOutsideCode(cleaned);
-    const withTickets = wrapTicketsAsLinks(noRawHtml);
-    return dedupeCodeCopyLinks(wrapFilePathsInBackticks(withTickets));
+    const withFileActions = normalizeFileActionLinks(noRawHtml);
+    const withAutoLinks = autoLinkAroundFileActions(
+      withFileActions,
+      (text) => wrapFilePathsInBackticks(wrapTicketsAsLinks(text)),
+    );
+    return dedupeCodeCopyLinks(withAutoLinks);
   }, []);
   const preparedContent = useMemo(() => prepareSlice(markdownSource), [markdownSource, prepareSlice]);
   const filteredContent = useMemo(
@@ -370,8 +376,16 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
       ul({ children }) {
         return <ul className="my-2 pl-5 space-y-1 list-disc marker:text-zinc-600">{children}</ul>;
       },
-      ol({ children }) {
-        return <ol className="my-2 pl-5 space-y-1 list-decimal marker:text-zinc-600">{children}</ol>;
+      ol({ node, start, children }) {
+        const nodeItemCount = node?.children.filter((child) => child.type === 'element' && child.tagName === 'li').length;
+        const itemCount = nodeItemCount ?? React.Children.toArray(children).filter(React.isValidElement).length;
+        const largestOrdinal = (start ?? 1) + itemCount - 1;
+        const className = largestOrdinal >= 100
+          ? 'my-2 pl-9 space-y-1 list-decimal marker:text-zinc-600'
+          : largestOrdinal >= 10
+            ? 'my-2 pl-7 space-y-1 list-decimal marker:text-zinc-600'
+            : 'my-2 pl-5 space-y-1 list-decimal marker:text-zinc-600';
+        return <ol className={className}>{children}</ol>;
       },
       li({ children }) {
         return <li className="text-zinc-400">{children}</li>;
@@ -439,12 +453,13 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         }
 
         // IACT: [filepath](!open) — click to open file in editor/Finder
-        if (href === '!open') {
-          const text = plainText(children);
+        const fileAction = parseFileActionHref(href);
+        if (fileAction?.action === 'open') {
+          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
-              onClick={() => void handleOpenFile(text)}
+              onClick={() => void handleOpenFile(target)}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-blue-500/10 text-badge-info hover:bg-blue-500/20 hover:text-badge-info border border-badge-info/20 hover:border-badge-info/40 transition-all cursor-pointer text-sm font-medium"
               title={t.deliverable.openFile}
             >
@@ -455,16 +470,16 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         }
 
         // IACT: [filepath](!preview) — click to preview in PreviewPanel
-        if (href === '!preview') {
-          const text = plainText(children);
+        if (fileAction?.action === 'preview') {
+          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
               onClick={() => {
-                useAppStore.getState().openPreview(text);
+                useAppStore.getState().openPreview(target);
               }}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-violet-500/10 text-badge-accent hover:bg-violet-500/20 hover:text-badge-accent border border-badge-accent/20 hover:border-badge-accent/40 transition-all cursor-pointer text-sm font-medium"
-              title="预览文件"
+              title={t.chat.previewFile}
             >
               <Eye className="w-3 h-3 opacity-60" />
               {children}
@@ -556,6 +571,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
       img({ src, alt }) {
         return (
           <MarkdownMediaImage
+            key={src}
             src={src}
             alt={alt}
             messageId={messageId}

@@ -113,7 +113,10 @@ function start(cron: boolean | 'first_wake', parked = false, sameTitle = true) {
     return island.handlePermissionResponse(id, response);
   });
   // A positive result is the only route to the connected write executor.
-  const completion = island.requestPermission({ type: 'mcp', tool, sessionId: 's1', details: { server: 'lark', toolName: 'calendar_v4_calendarEvent_create' } })
+  const completion = island.requestPermission({
+    type: 'mcp', tool, sessionId: 's1', parentToolUseId: 'calendar-call-1',
+    details: { server: 'lark', toolName: 'calendar_v4_calendarEvent_create' },
+  })
     .then((result) => { if (result.approved) executor(); return result; });
   const event = events.find((item) => item.type === 'permission_request');
   expect(event).toBeDefined();
@@ -158,9 +161,13 @@ describe('Feishu connector approval host -> renderer chain', () => {
     const { payload, completion } = start(false);
     expect(payload.details.userRequest?.text).toBe(userWords);
     render(<PermissionCard requestOverride={payload} sessionIdOverride="s1" />);
-    expect(screen.getByTestId('user-request-quote').textContent).toBe(`来自你的消息：「${userWords}」`);
+    const quote = screen.getByTestId('user-request-quote').textContent;
+    expect(quote).toBe(`来自你的消息：「${userWords}」`);
     expect(screen.queryAllByTestId('scheduled-task-origin')).toHaveLength(0);
     await deny(completion);
+    const row = db.prepare('SELECT status FROM pending_approvals WHERE id = ?').get(payload.id);
+    expect(row).toEqual({ status: 'rejected' });
+    console.info('Manual approval card text:', quote);
   });
 
   it.each([true, false])('② cron event: same title=%s, one origin and 0/1 purpose rows, deny never executes', async (sameTitle) => {

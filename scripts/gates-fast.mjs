@@ -34,6 +34,7 @@ const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8'
 let privateRoot;
 let initial;
 let activeGate = null;
+let hiddenLockNotePrinted = false;
 
 function hashFiles(files) {
   return digest(JSON.stringify(files.sort().map((file) => [file, digest(fs.readFileSync(path.join(root, file)))])));
@@ -52,6 +53,54 @@ function hashPrivate() {
   visit(privateRoot);
   return digest(JSON.stringify(values));
 }
+function packageNameFromEntry(entry) {
+  const marker = 'node_modules/';
+  const index = entry.lastIndexOf(marker);
+  return index === -1 ? entry : entry.slice(index + marker.length);
+}
+function skippableAbsentDependency(info) {
+  return Boolean(info.optional || info.os?.length || info.cpu?.length || info.libc?.length);
+}
+function scanInstalledDependencies(prefix = '') {
+  const lock = JSON.parse(fs.readFileSync(path.join(root, prefix, 'package-lock.json'), 'utf8'));
+  const nodeModules = path.join(root, prefix, 'node_modules');
+  const sharedNodeModules = fs.realpathSync(nodeModules);
+  const hiddenLock = (() => {
+    try { return JSON.parse(fs.readFileSync(path.join(nodeModules, '.package-lock.json'), 'utf8')); }
+    catch { return null; }
+  })();
+  const pairs = [];
+  const missing = [];
+  const mismatches = [];
+  let hiddenDiffers = false;
+  for (const [entry, info] of Object.entries(lock.packages)) {
+    if (!entry) continue;
+    const hiddenVersion = hiddenLock?.packages?.[entry]?.version;
+    if (hiddenLock && hiddenVersion !== info.version && (hiddenVersion !== undefined || !skippableAbsentDependency(info))) hiddenDiffers = true;
+    const packageJson = path.join(root, prefix, entry, 'package.json');
+    if (!fs.existsSync(packageJson)) {
+      if (!skippableAbsentDependency(info)) missing.push({ entry, lockVersion: info.version });
+      continue;
+    }
+    const installedVersion = JSON.parse(fs.readFileSync(packageJson, 'utf8')).version;
+    pairs.push(`${prefix ? `${prefix}/` : ''}${packageNameFromEntry(entry)}@${installedVersion}`);
+    if (info.version !== installedVersion) mismatches.push({ entry, lockVersion: info.version, installedVersion });
+  }
+  if (hiddenLock) {
+    for (const entry of Object.keys(hiddenLock.packages ?? {})) {
+      if (entry && !lock.packages[entry]) hiddenDiffers = true;
+    }
+  }
+  return { pairs: pairs.sort(), missing, mismatches, hiddenDiffers, sharedNodeModules };
+}
+function dependencyDetail(prefix, state, entry, lockVersion, installedVersion) {
+  const location = `${prefix ? `${prefix}/` : ''}${entry}`;
+  return `${packageNameFromEntry(entry)} (${location}): lock version ${lockVersion}, installed version ${installedVersion}; shared node_modules at ${state.sharedNodeModules} needs a fresh npm ci in the main tree`;
+}
+function installedDependencyPairs() {
+  const prefixes = ['', ...(receipt.packageChecks?.includes('vercel-api') ? ['vercel-api'] : [])];
+  return prefixes.flatMap((prefix) => scanInstalledDependencies(prefix).pairs).sort();
+}
 function snapshot(frozenBaseSha) {
   if (git('status', '--porcelain', '--untracked-files=all')) throw new Error('FAIL: clean committed HEAD required');
   return {
@@ -62,23 +111,30 @@ function snapshot(frozenBaseSha) {
     policyHash: hashFiles([policyPath, 'vitest.fast.config.ts', 'vitest.config.ts', 'scripts/gates-fast.mjs', 'scripts/lib/gates-fast-contract.mjs']),
     lockHash: hashFiles(git('ls-files').split('\n').filter((file) => /(^|\/)package-lock\.json$/.test(file))),
     privateInputsHash: hashPrivate(),
-    installedHash: hashFiles(['node_modules/.package-lock.json', ...receipt.packageChecks.flatMap((pkg) => pkg === 'vercel-api' ? ['vercel-api/node_modules/.package-lock.json'] : [])]),
+    installedHash: digest(JSON.stringify(installedDependencyPairs())),
     regressionsHash: digest(options.regressions ? fs.readFileSync(options.regressions) : JSON.stringify(regressions)),
   };
 }
 function checkDependencies(prefix = '') {
-  const lock = JSON.parse(fs.readFileSync(path.join(root, prefix, 'package-lock.json'), 'utf8'));
-  const installed = JSON.parse(fs.readFileSync(path.join(root, prefix, 'node_modules/.package-lock.json'), 'utf8'));
-  for (const [name, info] of Object.entries(lock.packages)) {
-    if (name && installed.packages[name] && info.version !== installed.packages[name].version) {
-      throw new Error(`FAIL: installed dependency differs from lock: ${prefix}/${name}`);
-    }
+  const state = scanInstalledDependencies(prefix);
+  if (state.missing.length) {
+    const missing = state.missing[0];
+    throw new Error(`FAIL: installed dependency missing: ${dependencyDetail(prefix, state, missing.entry, missing.lockVersion, 'absent')}`);
   }
+  if (state.mismatches.length) {
+    const mismatch = state.mismatches[0];
+    throw new Error(`FAIL: installed dependency differs from lock: ${dependencyDetail(prefix, state, mismatch.entry, mismatch.lockVersion, mismatch.installedVersion)}`);
+  }
+  const lock = JSON.parse(fs.readFileSync(path.join(root, prefix, 'package-lock.json'), 'utf8'));
   const manifest = JSON.parse(fs.readFileSync(path.join(root, prefix, 'package.json'), 'utf8'));
   for (const name of Object.keys({ ...manifest.dependencies, ...manifest.devDependencies })) {
     const expected = lock.packages[`node_modules/${name}`]?.version;
     const actual = JSON.parse(fs.readFileSync(path.join(root, prefix, 'node_modules', name, 'package.json'), 'utf8')).version;
     if (!expected || expected !== actual) throw new Error(`FAIL: missing/incorrect installed dependency: ${prefix}/${name}`);
+  }
+  if (state.hiddenDiffers && !hiddenLockNotePrinted) {
+    hiddenLockNotePrinted = true;
+    console.log(`note: shared node_modules hidden lock was rewritten by another npm run (${state.sharedNodeModules}); gates:fast checks installed package.json versions`);
   }
 }
 async function command(argv, env = {}) {
@@ -204,7 +260,7 @@ try {
     await command(['bash', 'scripts/check-prompt-version-bump.sh', '--base', receipt.baseSha, '--head', receipt.headSha]);
     const tsFiles = receipt.changedFiles.filter((file) => /\.tsx?$/.test(file) && fs.existsSync(file));
     for (const file of tsFiles) await command(['bash', 'scripts/check-hardcoded-models.sh', '--file', file]);
-    const lintFiles = tsFiles.filter((file) => !file.startsWith('admin-console/') && !file.startsWith('docs/'));
+    const lintFiles = tsFiles.filter((file) => !file.startsWith('docs/'));
     if (lintFiles.length) await command([process.execPath, 'node_modules/eslint/bin/eslint.js', ...lintFiles]);
   });
   await gate('vitest', true, async () => {

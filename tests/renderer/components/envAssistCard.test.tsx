@@ -62,7 +62,7 @@ describe('EnvAssistCard', () => {
     expect(container.innerHTML).not.toContain(rawMessage);
     expect(container.textContent).not.toMatch(/raw-env-secret|-1743|osascript|Apple events|TCC|\/login|\/model/i);
     // This existing public builder is the text source used by both copy handlers.
-    const report = buildAgentErrorReport({ error, title: 'Safe title', suggestion: 'Safe suggestion', t });
+    const report = buildAgentErrorReport({ error, title: 'Safe title', suggestion: 'Safe suggestion', t, language, providerNames: {} });
     expect(report).not.toContain(rawMessage);
     expect(report).toBe('');
   });
@@ -129,6 +129,51 @@ describe('EnvAssistCard', () => {
     fireEvent.click(view);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', { noticeId: cua.id, actionKind: 'request_grant', payload: { pane } }));
   });
+  it.each(['zh', 'en'] as const)('helperScreen card shows the helper-restart hint whether parked or not, hides when resolved, and never appears on helperComputer (%s)', async (language) => {
+    mocks.language = language;
+    const t = language === 'zh' ? zh : en;
+    const helperScreenNotice: EnvAssistNotice = {
+      ...notice, id: 'run|perm_screen_recording|helperScreen', class: 'perm_screen_recording',
+      target: { id: 'helperScreen', labelKey: 'env.target.helperScreen' }, sentenceKey: 'env.sentence.helperScreen',
+      action: { kind: 'request_grant', labelKey: 'env.allow.helperScreen', payload: { pane: 'screenCapture' } },
+    };
+    // Unparked helperScreen card: restart hint visible, no autoResume suffix.
+    const unparked = render(<EnvAssistCard notice={helperScreenNotice} />);
+    await screen.findByRole('button');
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(t.env.helperScreenRestartHint);
+    expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.autoResume);
+    unparked.unmount();
+
+    // Parked helperScreen card: both autoResume suffix and restart hint visible.
+    const parked = {
+      runId: 'run', mode: 'continue', interruptCause: 'env_blocked', autoResumeCount: 0, maxAutoResumeCount: 3, canContinue: true,
+      envBlocked: { class: 'perm_screen_recording', target: 'helperScreen', toolCallId: 'c1' },
+    };
+    useSessionStore.setState({ sessions: [{ id: 'session', title: 't', createdAt: 1, updatedAt: 1, durableResume: parked }] as never });
+    const parkedView = render(<EnvAssistCard notice={helperScreenNotice} />);
+    await screen.findByRole('button');
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(`${t.env.sentence.helperScreen}${t.env.autoResume}`);
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(t.env.helperScreenRestartHint);
+    parkedView.unmount();
+
+    // Resolved helperScreen card: restart hint disappears.
+    const resolvedView = render(<EnvAssistCard notice={{ ...helperScreenNotice, phase: 'resolved', doneKey: 'env.done.helperScreen', action: undefined, updatedAt: 2 }} />);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'getAvailability'));
+    expect(screen.getByTestId('env-assist-card').textContent).toBe(t.env.done.helperScreen);
+    expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.helperScreenRestartHint);
+    resolvedView.unmount();
+
+    // helperComputer card: no screen-restart hint.
+    const helperComputerNotice: EnvAssistNotice = {
+      ...notice, id: 'run|perm_accessibility|helperComputer', class: 'perm_accessibility',
+      target: { id: 'helperComputer', labelKey: 'env.target.helperComputer' }, sentenceKey: 'env.sentence.helperComputer',
+      action: { kind: 'request_grant', labelKey: 'env.allow.helperComputer', payload: { pane: 'accessibility' } },
+    };
+    render(<EnvAssistCard notice={helperComputerNotice} />);
+    await screen.findByRole('button');
+    expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.helperScreenRestartHint);
+    useSessionStore.setState({ sessions: [] });
+  });
   // N-FIX-STEP-HEADER-AND-STOPPED-ROW-REPEAT：停车等授权的那一轮，卡上说清「允许后会自动接着做」，
   // 输入框上方不再另起一行重复；不属于停车 run 的卡（不会自动续做的失败路径）不许这么说。
   it.each(['zh', 'en'] as const)('says the task picks back up by itself only for the parked run (%s)', async (language) => {
@@ -145,6 +190,119 @@ describe('EnvAssistCard', () => {
     expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.autoResume);
     useSessionStore.setState({ sessions: [] });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
+  });
+
+  describe('login_expired card (S7)', () => {
+    const loginNotice = (over: Partial<EnvAssistNotice> = {}): EnvAssistNotice => ({
+      id: 'run|login_expired|feishu',
+      sessionId: 'session',
+      runId: 'run',
+      class: 'login_expired',
+      target: { id: 'feishu', labelKey: 'env.target.feishu' },
+      phase: 'needs_user',
+      sentenceKey: 'env.sentence.loginExpired',
+      action: { kind: 'reauthorize', labelKey: 'env.allow.loginExpired', payload: { serverName: 'feishu' } },
+      resume: { mode: 'auto' },
+      updatedAt: 1,
+      ...over,
+    });
+
+    it.each([
+      ['zh', '「飞书」登录过期了，重新登录后我会继续。', '重新登录'],
+      ['en', 'Feishu sign-in expired — sign in and I will continue.', 'Sign in again'],
+    ] as const)('renders one sentence and one Sign in again button even without desktop settings availability (%s)', async (language, expectedSentence, expectedButton) => {
+      mocks.language = language;
+      mocks.invoke.mockImplementation(async (_domain, action) => (
+        action === 'getAvailability' ? { available: false } : { status: 'checked', outcome: { status: 'denied' } }
+      ));
+      const { container } = render(<EnvAssistCard notice={loginNotice()} />);
+      const buttons = await screen.findAllByRole('button');
+      expect(buttons).toHaveLength(1);
+      expect(container.querySelectorAll('p')).toHaveLength(1);
+      expect(container.querySelector('p')!.textContent).toBe(expectedSentence);
+      expect(buttons[0].textContent).toBe(expectedButton);
+      expect(container.textContent).not.toMatch(/401|oauth|token|cli_not_logged_in|reauthorize|mcp__/i);
+      fireEvent.click(buttons[0]);
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', {
+        noticeId: 'run|login_expired|feishu',
+        actionKind: 'reauthorize',
+        payload: { serverName: 'feishu' },
+      }));
+    });
+
+    it.each([
+      ['zh', '「飞书」登录过期了，重新登录后再试一次。'],
+      ['en', 'Feishu sign-in expired — sign in again and try again.'],
+    ] as const)('non-parkable run card (loginExpiredRetry) says sign in and try again, never the auto-continue promise (%s)', async (language, expectedSentence) => {
+      mocks.language = language;
+      mocks.invoke.mockImplementation(async (_domain, action) => (
+        action === 'getAvailability' ? { available: false } : { status: 'checked', outcome: { status: 'denied' } }
+      ));
+      const { container } = render(<EnvAssistCard notice={loginNotice({ sentenceKey: 'env.sentence.loginExpiredRetry', resume: { mode: 'manual' } })} />);
+      const buttons = await screen.findAllByRole('button');
+      expect(buttons).toHaveLength(1);
+      expect(container.querySelector('p')!.textContent).toBe(expectedSentence);
+      expect(container.textContent).not.toContain('重新登录后我会继续');
+      expect(container.textContent).not.toContain('I will continue');
+      expect(container.textContent).not.toContain('自动接着做');
+      expect(container.textContent).not.toContain('picks the task back up');
+    });
+
+    it.each([
+      ['zh', '「飞书」还没登录成功。你可以再试一次，或者这次先不用它。', '再试一次', '这次先跳过', '好的，这次先不用「飞书」。'],
+      ['en', 'Feishu is not signed in yet. You can try again, or skip it this time.', 'Try again', 'Skip this time', 'Okay, skipping Feishu this time.'],
+    ] as const)('cancel/abandon renders honest copy with Retry and secondary Skip, no internal words (%s)', async (language, expectedSentence, expectedRetry, expectedSkip, expectedDeclined) => {
+      mocks.language = language;
+      const unconfirmed = loginNotice({
+        phase: 'unconfirmed',
+        sentenceKey: 'env.sentence.loginUnconfirmed',
+        action: { kind: 'reauthorize', labelKey: 'env.retry.loginExpired', payload: { serverName: 'feishu' } },
+        updatedAt: 2,
+      });
+      const declined = loginNotice({
+        phase: 'declined',
+        sentenceKey: 'env.sentence.loginSkipped',
+        action: undefined,
+        updatedAt: 3,
+      });
+      mocks.invoke.mockImplementation(async (_domain, action, payload) => {
+        if (action === 'act' && (payload as { actionKind?: string }).actionKind === 'skip_step') {
+          return { status: 'checked', outcome: { status: 'denied' }, notice: declined };
+        }
+        return { status: 'checked', outcome: { status: 'denied' } };
+      });
+      const { container } = render(<EnvAssistCard notice={unconfirmed} />);
+      const buttons = await screen.findAllByRole('button');
+      expect(buttons.map((b) => b.textContent)).toEqual([expectedRetry, expectedSkip]);
+      expect(container.querySelector('p')!.textContent).toBe(expectedSentence);
+      expect(container.textContent).not.toMatch(/401|oauth|token|cli_not_logged_in|unconfirmed|reauthorize|skip_step/i);
+      fireEvent.click(buttons[1]);
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', {
+        noticeId: unconfirmed.id,
+        actionKind: 'skip_step',
+        payload: { serverName: 'feishu' },
+      }));
+      await waitFor(() => expect(screen.queryByRole('button')).toBeNull());
+      expect(container.querySelector('p')!.textContent).toBe(expectedDeclined);
+    });
+
+    it.each([
+      ['zh', '已重新登录「notes」。'],
+      ['en', 'Signed in to notes again.'],
+    ] as const)('resolved custom MCP server renders done sentence with no button (%s)', async (language, expectedDone) => {
+      mocks.language = language;
+      const resolved = loginNotice({
+        id: 'run|login_expired|notes',
+        target: { id: 'notes', labelKey: 'env.target.notes' },
+        phase: 'resolved',
+        doneKey: 'env.done.loginExpired',
+        action: undefined,
+        updatedAt: 4,
+      });
+      render(<EnvAssistCard notice={resolved} />);
+      expect(screen.getByTestId('env-assist-card').textContent).toBe(expectedDone);
+      expect(screen.queryByRole('button')).toBeNull();
+    });
   });
   it.each(['zh', 'en'] as const)('runtime_missing card shows preparing progress (no button) → resolved, and offline retry works without desktop settings (%s)', async (language) => {
     mocks.language = language;
@@ -221,6 +379,102 @@ describe('EnvAssistCard', () => {
     await screen.findByRole('button');
     window.dispatchEvent(new Event('online'));
     expect(mocks.invoke).not.toHaveBeenCalledWith('domain:envAssist', 'recheck', expect.anything());
+  });
+
+  it.each([
+    ['zh', 'Kimi 的额度用完了，要改用 DeepSeek 接着做吗？', '改用 DeepSeek 继续', '已改用 DeepSeek 接着做。'],
+    ['en', 'Kimi ran out of quota. Switch to DeepSeek and continue?', 'Switch to DeepSeek and continue', 'Switched to DeepSeek and continuing.'],
+  ] as const)('renders model quota switch card with display names, one button, no permission wording, and resolves on click (%s)', async (language, question, buttonLabel, doneText) => {
+    mocks.language = language;
+    const openSettingsTab = vi.fn();
+    useAppStore.setState({ openSettingsTab } as never);
+    const modelNotice: EnvAssistNotice = {
+      id: 'run|quota_exhausted|moonshot',
+      sessionId: 'session',
+      runId: 'run',
+      class: 'quota_exhausted',
+      target: { id: 'moonshot', labelKey: 'env.target.moonshot' },
+      phase: 'needs_user',
+      sentenceKey: 'env.sentence.quotaSwitch',
+      sentenceParams: { from: 'Kimi', to: 'DeepSeek' },
+      action: { kind: 'confirm_model_switch', labelKey: 'env.action.confirmModelSwitch', payload: { provider: 'deepseek', model: 'deepseek-flash' } },
+      resume: { mode: 'manual' },
+      updatedAt: 1,
+    };
+    const resolvedNotice: EnvAssistNotice = {
+      ...modelNotice,
+      phase: 'resolved',
+      doneKey: 'env.done.modelSwitch',
+      action: undefined,
+      updatedAt: 2,
+    };
+    mocks.invoke.mockImplementation(async (_domain, action) => (
+      action === 'getAvailability' ? { available: false }
+        : action === 'act' ? { status: 'checked', notice: resolvedNotice }
+          : { status: 'rejected' }
+    ));
+
+    const { container } = render(<EnvAssistCard notice={modelNotice} />);
+    const btn = await screen.findByRole('button');
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(container.querySelector('p')!.textContent).toBe(question);
+    expect(btn.textContent).toBe(buttonLabel);
+    expect(container.textContent).not.toMatch(/402|429|\/model|\/login|允许后会自动接着做|picks the task back up once you allow/i);
+    expect(mocks.invoke).not.toHaveBeenCalledWith('domain:envAssist', 'recheck', expect.anything());
+
+    fireEvent.click(btn);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', {
+      noticeId: modelNotice.id,
+      actionKind: 'confirm_model_switch',
+      payload: { provider: 'deepseek', model: 'deepseek-flash' },
+    }));
+    await waitFor(() => expect(screen.getByTestId('env-assist-card').textContent).toBe(doneText));
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it.each([
+    ['zh', '现有的模型都用不了了，添加一个我就能继续。', '添加模型', '添加并选好模型后，点「继续」接着做。'],
+    ['en', 'None of your models can be used right now. Add a model so Neo can continue.', 'Add a model', 'Add and select a model, then choose Continue.'],
+  ] as const)('renders Add a model button when no fallback candidate exists and opens model settings (%s)', async (language, sentence, buttonLabel, doneText) => {
+    mocks.language = language;
+    const openSettingsTab = vi.fn();
+    useAppStore.setState({ openSettingsTab } as never);
+    const noModelNotice: EnvAssistNotice = {
+      id: 'run|quota_exhausted|moonshot',
+      sessionId: 'session',
+      runId: 'run',
+      class: 'quota_exhausted',
+      target: { id: 'moonshot', labelKey: 'env.target.moonshot' },
+      phase: 'needs_user',
+      sentenceKey: 'env.sentence.quotaNoModel',
+      sentenceParams: { from: 'Kimi' },
+      action: { kind: 'open_app_settings', labelKey: 'env.action.addModel', payload: { route: 'settings/models' } },
+      resume: { mode: 'manual' },
+      updatedAt: 1,
+    };
+    mocks.invoke.mockImplementation(async (_domain, action) => (
+      action === 'getAvailability' ? { available: false }
+        : action === 'act' ? {
+          status: 'opened',
+          notice: { ...noModelNotice, phase: 'resolved', action: undefined, doneKey: 'env.done.modelSettingsOpened', updatedAt: 2 },
+        }
+          : { status: 'rejected' }
+    ));
+
+    render(<EnvAssistCard notice={noModelNotice} />);
+    const btn = await screen.findByRole('button');
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByTestId('env-assist-card').querySelector('p')!.textContent).toBe(sentence);
+    expect(btn.textContent).toBe(buttonLabel);
+    fireEvent.click(btn);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', {
+      noticeId: noModelNotice.id,
+      actionKind: 'open_app_settings',
+      payload: { route: 'settings/models' },
+    }));
+    expect(openSettingsTab).toHaveBeenCalledWith('model');
+    expect(screen.getByTestId('env-assist-card').textContent).toBe(doneText);
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });
 

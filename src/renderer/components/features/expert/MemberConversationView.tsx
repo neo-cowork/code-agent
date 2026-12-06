@@ -19,9 +19,11 @@ import { useAppStore } from '../../../stores/appStore';
 import { useDurableSwarmRunDetail } from '../../../hooks/useDurableSwarmRunDetail';
 import { useAgentTreeSnapshot } from '../../../hooks/useAgentTreeSnapshot';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { delegatedTaskGoal } from '../../../utils/delegatedTaskGoal';
 import { useI18n } from '../../../hooks/useI18n';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../utils/agentRoleLabel';
-import { agentOutputAfterFailure } from '../../../utils/agentFailureCopy';
+import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
 import {
@@ -34,6 +36,7 @@ import {
   taskActivityIds,
 } from '../../../utils/agentActivity';
 import { GuiTakeoverDisclosureRows } from '../GuiTakeoverDisclosureRows';
+import { keepMarkdownImageLabels } from '../chat/MessageBubble/messageContentParts';
 import { MemberOutputMarkdown } from './MemberOutputMarkdown';
 import { RoleInitialAvatar } from './RoleInitialAvatar';
 import { useSessionMembers } from './SessionMemberBar';
@@ -216,6 +219,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // 普通代理（非 Team 成员）的两条既有脊柱：agentTree 快照 + delegate_task 后台任务
   const { snapshot } = useAgentTreeSnapshot(sessionId);
   const backgroundTasks = useBackgroundTaskStore((state) => state.tasks);
+  // 派活那次工具调用在会话消息里：「收到的任务」只取它收成人话的一句目标
+  const sessionMessages = useSessionStore((state) => state.messages);
   // 审批未决时普通代理页的「当前动作」不得谎报完成态（N-APPROVAL-PENDING-STATUS-COPY）
   const pendingPermissionRequest = useAppStore((state) => state.pendingPermissionRequest);
   const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
@@ -334,11 +339,18 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       label: humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, 'completed', undefined, step.notRun ? { skipped: true } : undefined),
     }));
     const dispatchedTask = plainNode?.task ?? plainTask?.title ?? '';
+    const dispatchedGoal = plainTask ? delegatedTaskGoal(sessionMessages, plainTask.toolCallId) : '';
     // summary 是 240 字单行（侧栏/账本用）；成员页优先读保留换行的完整结果，围栏代码块才能成立
     const taskResultMarkdown = plainTask?.metadata?.resultMarkdown;
+    // 节点进度会缩短路径和文本。已完成的后台代理应使用账本中保留原始地址的产出。
+    const completedTraceOutput = tracedMember?.status === 'completed' ? tracedMember.agent?.finalOutput : undefined;
     const nodeOutput = plainNode && (plainNode.status === 'failed' || plainNode.status === 'cancelled')
-      ? agentOutputAfterFailure(plainNode, t, tracedMember?.agent?.finalOutput) : plainNode?.progress;
-    const finalOutput = nodeOutput
+      ? agentOutputAfterFailure(plainNode, t, tracedMember?.agent?.finalOutput)
+      : completedTraceOutput || plainNode?.progress;
+    const directoryRefusal = plainTask?.failure?.verdict === 'directory_no_project'
+      ? backgroundTaskFailureCopy(plainTask, t)
+      : undefined;
+    const finalOutput = directoryRefusal ?? nodeOutput
       ?? (typeof taskResultMarkdown === 'string' && taskResultMarkdown ? taskResultMarkdown : plainTask?.summary)
       ?? '';
     const outputRefs = plainTask?.outputRefs ?? [];
@@ -375,7 +387,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         <div className="mx-auto max-w-3xl space-y-4 py-4 text-sm">
           <GuiTakeoverDisclosureRows disclosures={plainNode?.guiDisclosures ?? plainTask?.progress?.guiDisclosures} />
           {/* 当前动作置顶高亮（S3）；没有真实工具步时不编造活动。 */}
-          {currentAction && (
+          {currentAction && !directoryRefusal && (
             <section data-testid="member-current-action">
               <div className="rounded-lg border border-badge-accent/40 bg-violet-500/10 px-3 py-2 text-xs text-zinc-200">
                 {currentAction}
@@ -397,7 +409,10 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           <section data-testid="member-dispatched-task">
             <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
             <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
-              {dispatchedTask || text.noTask}
+              {keepMarkdownImageLabels(dispatchedTask) || text.noTask}
+              {dispatchedGoal && dispatchedGoal !== dispatchedTask && (
+                <p data-testid="member-dispatched-goal" className="mt-1 text-zinc-400">{keepMarkdownImageLabels(dispatchedGoal)}</p>
+              )}
             </div>
           </section>
 
@@ -411,7 +426,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           )}
 
           <section data-testid="member-final-output">
-            <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.output}</h3>
+            {!directoryRefusal && <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.output}</h3>}
             <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
               <MemberOutputMarkdown output={finalOutput} fallback={text.noOutput} />
               {outputRefs.length > 0 && (
@@ -444,7 +459,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           </section>
         </div>
       </div>
-      <MemberInputBar sessionId={sessionId} runId={activeRunId} member={plainTarget} />
+      {!directoryRefusal && <MemberInputBar sessionId={sessionId} runId={activeRunId} member={plainTarget} />}
       </div>
     );
   }
@@ -452,6 +467,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const tokens = (agent.tokenUsage?.input ?? 0) + (agent.tokenUsage?.output ?? 0);
   const elapsed = agent.startTime ? (agent.endTime ?? now) - agent.startTime : null;
   const durationText = formatMemberDuration(elapsed, text);
+
+  const isTerminal = member.status === 'completed' || member.status === 'failed' || member.status === 'cancelled';
 
   // 专家团成员：投递要带 swarm run id（宿主 swarm:send-user-message 按 run 作用域解析）
   const memberRunId = durableDetail?.run.id ?? activeRunId;
@@ -502,29 +519,31 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         <section data-testid="member-dispatched-task">
           <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
           <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
-            {agent.dispatchedTask || text.noTask}
+            {keepMarkdownImageLabels(agent.dispatchedTask ?? '') || text.noTask}
           </div>
         </section>
 
         {/* 过程可见（D2）：不再是「下发任务 → 黑箱 → 终局产出」，中间这段能滚动看见 */}
-        <section data-testid="member-recent-actions">
-          <h3 className="mb-1 text-xs font-medium text-zinc-400">{memberText.recentActions}</h3>
-          {recentActions.length === 0 ? (
-            <p className="text-xs text-zinc-500">{memberText.noRecentActions}</p>
-          ) : (
-            <ul className="space-y-1">
-              {recentActions.map((action) => (
-                <li
-                  key={action.key}
-                  data-testid="member-recent-action"
-                  className="truncate rounded-md bg-zinc-950/40 px-3 py-1.5 text-xs text-zinc-300"
-                >
-                  {action.label}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+        {(recentActions.length > 0 || !isTerminal) && (
+          <section data-testid="member-recent-actions">
+            <h3 className="mb-1 text-xs font-medium text-zinc-400">{memberText.recentActions}</h3>
+            {recentActions.length === 0 ? (
+              <p className="text-xs text-zinc-500">{memberText.noRecentActions}</p>
+            ) : (
+              <ul className="space-y-1">
+                {recentActions.map((action) => (
+                  <li
+                    key={action.key}
+                    data-testid="member-recent-action"
+                    className="truncate rounded-md bg-zinc-950/40 px-3 py-1.5 text-xs text-zinc-300"
+                  >
+                    {action.label}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
         {runTrail.length > 0 && (
           <section data-testid="member-run-trail">

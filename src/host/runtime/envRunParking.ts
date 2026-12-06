@@ -3,7 +3,7 @@ import type { RunRehydrationPlan } from './durableRunStores';
 import type { RunOwnerLease } from '../../shared/contract/durableRun';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
 import type { RunRegistry } from './runRegistry';
-import { armEnvResumeOnPark } from './envResumeWaiter';
+import { armEnvResumeOnPark, requiresEnvResumePolling } from './envResumeWaiter';
 
 export interface DurableParkInput {
   now?: number;
@@ -25,7 +25,9 @@ export async function parkEnvBlockedRun(registry: RunRegistry, runId: string, in
     childRuns: envelope.childRuns, interruptCause: 'env_blocked', envBlocked: input.envBlocked,
     events: [{ type: 'run_interrupted', payload: { cause: 'env_blocked', envBlocked: input.envBlocked }, recordedAt: now }],
   });
-  if (input.armEnvWaiter !== false) armEnvResumeOnPark({ runId, sessionId: envelope.sessionId, envBlocked: input.envBlocked });
+  if (input.armEnvWaiter !== false && requiresEnvResumePolling(input.envBlocked)) {
+    armEnvResumeOnPark({ runId, sessionId: envelope.sessionId, envBlocked: input.envBlocked });
+  }
 }
 
 export async function readEnvContinuationPlan(kernel: RunKernelAdapter, runId: string,

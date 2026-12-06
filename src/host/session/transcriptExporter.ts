@@ -19,6 +19,7 @@ import {
   CachedMessage,
 } from './localCache';
 import { guardSensitiveText, guardSensitiveTextAsync } from '../security/sensitiveDataGuard';
+import { isRelayedInputMessage } from '../../shared/contract/message';
 import {
   collectSurfaceExecutionExportProjection,
   formatSurfaceExecutionProjectionForMarkdown,
@@ -312,8 +313,8 @@ export class TranscriptExporter extends MarkdownExporter {
     }
 
     try {
-      // Get messages
-      let messages = [...session.messages];
+      // Get messages (宿主转交的任务说明/回写通知不是用户原话，不进导出)
+      let messages = session.messages.filter((m) => !isRelayedInputMessage(m));
 
       // Filter by role if specified
       if (options.filterRoles && options.filterRoles.length > 0) {

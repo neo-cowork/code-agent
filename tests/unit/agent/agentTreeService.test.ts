@@ -146,6 +146,56 @@ describe('agentTreeService', () => {
     ]);
   });
 
+  it('marks lastToolStep failed only for the matching structured tool result callId', () => {
+    const record = (agentId: string, callId: string, resultCallId: string) => ({
+      sessionId: 'session-1',
+      agentId,
+      messages: [
+        {
+          id: `${agentId}-call`,
+          role: 'assistant' as const,
+          content: '',
+          timestamp: 10,
+          toolCalls: [{ id: callId, name: 'Read', arguments: { file_path: '/repo/spec.md' } }],
+        },
+        {
+          id: `${agentId}-result`,
+          role: 'tool' as const,
+          content: '',
+          timestamp: 11,
+          toolResults: [{ toolCallId: resultCallId, success: false, error: 'missing file' }],
+        },
+      ],
+      lifecycle: { status: 'failed' as const, displayName: agentId, task: 'check the file', background: true, startedAt: 1 },
+      updatedAt: 20,
+      snapshot: {
+        currentTokens: 10,
+        maxTokens: 100,
+        usagePercent: 10,
+        messageCount: 2,
+        warningLevel: 'normal' as const,
+        lastUpdated: 20,
+        tools: ['Read'],
+        attachments: [],
+        previews: [],
+        truncatedMessages: 0,
+      },
+    });
+    const snapshot = buildAgentTreeSnapshot({
+      sessionId: 'session-1',
+      contextRecords: [
+        record('failed-read', 'read-call', 'read-call'),
+        record('mismatched-read', 'read-call', 'other-call'),
+      ],
+    });
+    expect(snapshot.nodes.find((node) => node.id === 'failed-read')?.lastToolStep).toMatchObject({
+      tool: 'Read',
+      target: '/repo/spec.md',
+      failed: true,
+    });
+    expect(snapshot.nodes.find((node) => node.id === 'mismatched-read')?.lastToolStep?.failed).toBeUndefined();
+  });
+
   it('keeps the stable background id when merging its execution context after restart', () => {
     const snapshot = buildAgentTreeSnapshot({
       sessionId: 'session-1',

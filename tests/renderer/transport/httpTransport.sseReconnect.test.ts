@@ -131,7 +131,7 @@ describe('httpTransport SSE reconnect chaos', () => {
 
     api.on('swarm:event', () => {});
     expect(fake.instances).toHaveLength(1);
-    expect(fake.instances[0].url).toBe('http://localhost:8180/api/events');
+    expect(fake.instances[0].url).toMatch(/^http:\/\/localhost:8180\/api\/events\?clientInstanceId=[^&]+$/);
   });
 
   it('触发 error 后会关闭旧连接，并在 5 秒后新建一个 EventSource 实例', () => {
@@ -151,7 +151,7 @@ describe('httpTransport SSE reconnect chaos', () => {
     vi.advanceTimersByTime(1);
     expect(fake.instances).toHaveLength(2);
     expect(fake.instances[1]._closed).toBe(false);
-    expect(fake.instances[1].url).toBe('http://localhost:8180/api/events');
+    expect(fake.instances[1].url).toMatch(/^http:\/\/localhost:8180\/api\/events\?clientInstanceId=[^&]+$/);
   });
 
   it('重连后的 EventSource 收到的消息能正常 dispatch 到 listener', () => {
@@ -333,7 +333,8 @@ describe('httpTransport SSE reconnect chaos', () => {
   it('第一次连接且没有 lastEventId 时 URL 里不带该参数', () => {
     const api = createHttpCodeAgentAPI('http://localhost:8180');
     api.on('swarm:event', () => {});
-    expect(fake.instances[0].url).toBe('http://localhost:8180/api/events');
+    expect(fake.instances[0].url).toMatch(/^http:\/\/localhost:8180\/api\/events\?clientInstanceId=[^&]+$/);
+    expect(fake.instances[0].url).not.toContain('lastEventId');
   });
 
   it('乱序到达的事件 id 不会让游标后退', () => {

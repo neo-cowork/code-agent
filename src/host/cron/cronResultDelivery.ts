@@ -3,7 +3,7 @@ import { CRON_AGENT_SNAPSHOT, CRON_RESULT_PUSH } from '../../shared/constants';
 import { guardOutboundText } from '../security/sensitiveDataGuard';
 import { saveCronExecution, upsertCronExecutionInMemory } from './cronPersistence';
 import { truncateUtf8Snapshot } from './cronAgentPrompt';
-import { CRON_SUMMARY_TAG_PATTERN, extractCronAlertText } from '../../shared/cronRunDigest';
+import { CRON_SUMMARY_TAG_PATTERN, extractCronAlertText, stripCronOutcomeLine } from '../../shared/cronRunDigest';
 import { CRON_EVENT_DECISION_BLOCK_PATTERN } from './cronEventDecisions';
 import { isCronObserveMode, recordObservedChannelReply } from './cronObserveMode';
 
@@ -67,16 +67,16 @@ function parseTarget(raw: string): { account: string; chatId?: string } {
  * alert 分支走 shared/cronRunDigest.extractCronAlertText（与完成系统通知共用同一提取，
  * N-CRON-RESTATE-HUMAN-WHEN-FU1）；快照正则复用 shared/constants 的 pattern source。
  */
-function sanitizePushBody(rawWithDecisions: string): string {
+export function sanitizePushBody(rawWithDecisions: string): string {
   // 逐事件决策标签（N-TRIGGER-OBSERVE-MODE）是台账数据，不进通道。
-  const raw = rawWithDecisions.replace(CRON_EVENT_DECISION_BLOCK_PATTERN, '');
+  const raw = stripCronOutcomeLine(rawWithDecisions.replace(CRON_EVENT_DECISION_BLOCK_PATTERN, ''));
   const alerts = extractCronAlertText(raw);
   if (alerts) return alerts;
   const snapshotBlocks = new RegExp(CRON_AGENT_SNAPSHOT.TAG_PATTERN.source, 'gi');
   const withoutSnapshots = raw.replace(snapshotBlocks, '');
   const summaryBlocks = new RegExp(CRON_SUMMARY_TAG_PATTERN.source, 'gi');
   const summaries = [...withoutSnapshots.matchAll(summaryBlocks)]
-    .map((match) => match[1].replace(/^[^\S\r\n]*urgency[^\S\r\n]*:[^\r\n]*(?:\r?\n|$)/gim, '').trim())
+    .map((match) => stripCronOutcomeLine(match[1]).replace(/^[^\S\r\n]*urgency[^\S\r\n]*:[^\r\n]*(?:\r?\n|$)/gim, '').trim())
     .filter(Boolean);
   const plainBody = withoutSnapshots.replace(summaryBlocks, '').trim();
   return plainBody || summaries.join('\n');

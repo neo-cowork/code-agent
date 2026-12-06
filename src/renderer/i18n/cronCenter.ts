@@ -1,11 +1,9 @@
-import { parkedApprovalInboxEn, parkedApprovalInboxZh } from './parkedApprovalInbox';
-import { automationPresentationEn, automationPresentationZh } from './automationPresentation';
+import { parkedApprovalInboxEn, parkedApprovalInboxZh } from './parkedApprovalInbox'; import { automationPresentationEn, automationPresentationZh } from './automationPresentation';
 import { cronCloudEn, cronCloudZh } from './cronCloud'; import { cronRoutineRestateEn, cronRoutineRestateZh } from './cronRoutineRestate';
-import { parkedApprovalVoidedEn, parkedApprovalVoidedZh } from './parkedApprovalVoided';
-import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels'; import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
+import { parkedApprovalVoidedEn, parkedApprovalVoidedZh } from './parkedApprovalVoided'; import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels'; import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import type { EventScheduleValidationReason } from '@shared/cronEventValidation';
 import { cronPermissionDeniedReasonText } from '@shared/cronPermissionDenied'; import { cronEditorChromeEn, cronEditorChromeZh } from './cronEditorChrome'; import { cronEventLimitsEn, cronEventLimitsZh } from './cronEventLimits';
-import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy';
+import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy'; import { cronRunIncompleteEn, cronRunIncompleteZh } from './cronRunIncomplete';
 // 自动化面板词条（features/cron 全家桶）—— zh/en 同文件相邻维护。
 // 独立文件避免 zh.ts/en.ts 撞 max-lines 棘轮（同 sidebar.ts / chatInput.ts 先例）。
 // 注：types.ts 里的 formatActionSummary/formatDateTime 等格式化函数文案暂未迁移
@@ -15,10 +13,8 @@ import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCop
 export const cronCenterZh = {
   ...automationPresentationZh,
   cronCenter: {
-    ...cronEditorChromeZh, ...cronEventLimitsZh,
-    ...cronCloudZh,
-    parkedVoided: parkedApprovalVoidedZh,
-    ...parkedApprovalInboxZh,
+    ...cronEditorChromeZh, ...cronEventLimitsZh, ...cronRunIncompleteZh, ...cronCloudZh,
+    parkedVoided: parkedApprovalVoidedZh, ...parkedApprovalInboxZh,
     groupListenCheck: {
       title: '检查群消息是否连通',
       start: '发条测试消息',
@@ -77,7 +73,7 @@ export const cronCenterZh = {
     localPointApp: '需要 app 保持开启',
     cloudPointOffline: 'app 关闭时也能继续执行',
     cloudPointIsolated: '每次使用全新隔离环境',
-    cloudPointAutonomous: '不弹审批，自主运行',
+    cloudPointAutonomous: '不能做需要你确认的事（比如写文件、运行命令），需要的话改在本机运行',
     compareNeedsApp: '需要 app 开着',
     compareNeedsAppLocal: '是（关机即跳过）',
     compareNeedsAppCloud: '否',
@@ -89,7 +85,7 @@ export const cronCenterZh = {
     compareEnvironmentCloud: '全新隔离环境',
     comparePermissions: '权限提示',
     comparePermissionsLocal: '有（弹审批）',
-    comparePermissionsCloud: '无（自主运行）',
+    comparePermissionsCloud: '无（不做要确认的事）',
     compareMinimum: '最小触发间隔',
     compareMinimumLocal: '分钟级',
     compareMinimumCloud: '1 小时',
@@ -116,6 +112,7 @@ export const cronCenterZh = {
     failureQuotaUnknownWithLimit: '模型额度/余额用完了（{limit}）。恢复时间以服务商为准',
     failureRateLimit: '服务商暂时限流，下次运行会自动再试',
     failureTimeout: '这次运行超时被停了',
+    failureGoalPaused: '专家连续几轮没有进展，已自动停下',
     failureAuth: '模型账号没通过授权（密钥错误或已过期）',
     failureNetwork: '暂时连不上模型服务',
     failureCloudUnavailable: '云端定时服务暂时连不上，这次任务没有执行。',
@@ -129,7 +126,6 @@ export const cronCenterZh = {
     permissionDeniedBadge: '需处理',
     permissionDeniedTitle: '有命令没获批准',
     permissionDeniedSentence: '「{summary}」没有获批准（{reason}），这次运行没有产出。',
-    permissionDeniedListSentence: '有操作没有获批准（{reason}），这次运行没有产出。',
     // 四条原因措辞与 host 完成通知同源（shared/cronPermissionDenied，Rework r2）
     permissionDeniedReasonUser: cronPermissionDeniedReasonText('user', 'zh'),
     permissionDeniedReasonTimeout: cronPermissionDeniedReasonText('timeout', 'zh'),
@@ -284,7 +280,7 @@ export const cronCenterZh = {
       retryDelayHint: '留空会自动逐步增加等待时间（30 秒到 15 分钟）。',
       durationInvalid: '请输入有效的非负时长。',
       durationUnits: { seconds: '秒', minutes: '分钟', hours: '小时' },
-      agentTypeLabel: 'Agent 类型',
+      agentTypeLabel: '执行方式',
       taskInstructionsLabel: '任务指令',
       extraParametersDisclosure: '高级：附加参数（可选）',
       extraParametersHint: '填写 JSON 对象，为任务传入额外参数。没有附加参数时保持空白或 {} 即可。',
@@ -312,7 +308,7 @@ export const cronCenterZh = {
     webhook: {
       gateUnconfigured: '使用 Webhook 触发前，需要先填写云端计划任务服务的地址和令牌。已填的内容会保留，设置好回来继续。',
       gotoSettings: '去设置',
-      budgetRequired: 'Webhook 任务只能在本机以 Agent 方式运行，并且必须设置单次预算上限。',
+      budgetRequired: 'Webhook 任务只能在本机由 Neo 自动执行，并且必须设置单次预算上限。',
       cardTitle: 'Webhook 链接',
       cardUrlLabel: '把这个链接粘贴到 Sentry / Linear 等系统的 Webhook 设置里',
       copy: '复制链接',
@@ -333,19 +329,21 @@ export const cronCenterZh = {
       regenerateFailed: '没能重新生成链接',
     },
     eventMailAccountLabel: '邮件账号',
-    eventMailAccountPlaceholder: '选择 Mail 里的一个账号',
+    eventMailAccountPlaceholder: '选择“邮件”中的账号',
     eventMailAccountUnavailable: '之前绑定的邮件账号“{value}”已不在列表里。原配置已保留，重新选择后再保存。',
     eventMailboxLabel: '监听邮箱',
     eventMailboxDefaultLabel: '收件箱（默认）',
     eventMailNoAccounts: '已连接 Mail，但没有找到可用的邮件账户。',
     eventMailUnavailableNotEnabled: '还没有启用邮件连接器。先去设置里启用 Mail 连接器，再回来选择账号。',
-    eventMailUnavailableNotAuthorized: '邮件连接器还没有通过授权。去设置里点「检查/授权」，允许访问「邮件」后再回来。',
     eventMailUnavailablePlatform: '邮件触发只在 macOS 的「邮件」应用上可用，当前平台不支持。',
     eventMailReadError: '读取邮件账户失败，稍后可以重试。',
     eventMailGoSettings: '去设置',
     eventMailRetry: '重试',
     eventMailSeedHint: '只有保存之后到达的新邮件会触发任务；保存时已经在邮箱里的未读邮件不会触发。',
     eventMailInvalidAccount: '先选一个邮件账号：新邮件触发需要绑定 Mail 里的一个账号。',
+    eventChatRequiredLabel: '要监听的群',
+    eventChatRequiredManualLabel: '要监听的群 ID',
+    eventChatRequired: '请先选择要监听的群',
     eventChatLabel: '限定会话 / 群（可选）',
     eventChatAny: '任意会话（不限群，私聊消息也触发）',
     eventChatHint: '选定一个群 = 群监听：群里未 @ 你的消息也会触发；留空 = 该账号的任意会话。',
@@ -356,7 +354,7 @@ export const cronCenterZh = {
     eventChatManualLabel: '会话 / 群 ID（可选）',
     eventChatManualPlaceholder: '粘贴会话或群的 ID，留空 = 任意会话',
     eventChatManualHint: '该通道不能自动列出会话。请打开对应会话详情复制 ID；留空 = 任意会话。',
-    eventConstraintsHint: '事件触发任务只能在本机运行，动作固定为 Agent 任务；必须设置「单次预算上限 (USD)」。',
+    eventConstraintsHint: '事件触发任务只能在本机运行，动作固定为「Neo 自动执行任务」；必须设置「单次预算上限 (USD)」。',
     eventBudgetLabel: '单次预算上限 (USD)',
     eventBudgetHint: '事件触发任务必填：本次运行花费超过该金额即停车并自动停用。',
     flatFeeBudgetNoteSettings: '{model} 是包月模型，不按美元计费，美元上限对它不生效。要让上限起作用，请换成按量计费的模型。',
@@ -368,7 +366,7 @@ export const cronCenterZh = {
     eventValidation: {
       'invalid-schedule': '先选一个触发账号：通道消息触发需要绑定一个已连接的消息通道账号。',
       'requires-local': '事件触发任务只能在本机运行，执行位置请保持「本地」。',
-      'agent-only': '事件触发任务只支持 Agent 动作，请把动作类型换成 Agent 任务。',
+      'agent-only': '事件触发任务只能由 Neo 自动执行，请把动作类型换成「Neo 自动执行任务」。',
       'requires-budget': '事件触发任务必须设置单次预算上限：请在「单次预算上限 (USD)」里填一个大于 0 的数，单次运行花费超过它就会停车并自动停用。',
     } satisfies Record<EventScheduleValidationReason, string>,
     // /schedule 确认卡的 event 草案行（N-CRON-EVENT-CREATE-CHAT）：群行/预算行的标签与兜底。
@@ -545,10 +543,8 @@ export const cronCenterZh = {
 export const cronCenterEn: typeof cronCenterZh = {
   ...automationPresentationEn,
   cronCenter: {
-    ...cronEditorChromeEn, ...cronEventLimitsEn,
-    ...cronCloudEn,
-    parkedVoided: parkedApprovalVoidedEn,
-    ...parkedApprovalInboxEn,
+    ...cronEditorChromeEn, ...cronEventLimitsEn, ...cronRunIncompleteEn, ...cronCloudEn,
+    parkedVoided: parkedApprovalVoidedEn, ...parkedApprovalInboxEn,
     groupListenCheck: {
       title: 'Check group message reception',
       start: 'Send a test message',
@@ -605,7 +601,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     localPointApp: 'The app must stay open',
     cloudPointOffline: 'Keeps running while the app is closed',
     cloudPointIsolated: 'Uses a fresh isolated environment each run',
-    cloudPointAutonomous: 'Runs autonomously without approval prompts',
+    cloudPointAutonomous: "Can't do anything that needs your approval (like writing files or running commands) — run it locally if it needs that",
     compareNeedsApp: 'App must stay open',
     compareNeedsAppLocal: 'Yes (shutdown skips the run)',
     compareNeedsAppCloud: 'No',
@@ -617,7 +613,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     compareEnvironmentCloud: 'Fresh isolated environment',
     comparePermissions: 'Permission prompts',
     comparePermissionsLocal: 'Yes (approval prompt)',
-    comparePermissionsCloud: 'No (autonomous)',
+    comparePermissionsCloud: 'No (skips anything that needs approval)',
     compareMinimum: 'Minimum interval',
     compareMinimumLocal: 'Minutes',
     compareMinimumCloud: '1 hour',
@@ -643,6 +639,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     failureQuotaUnknownWithLimit: 'The model quota or balance is used up ({limit}). The provider decides when it resets.',
     failureRateLimit: 'The provider is rate-limiting for now. The next run will try again on its own.',
     failureTimeout: 'This run was stopped because it timed out.',
+    failureGoalPaused: 'The expert stopped on its own after several rounds without progress.',
     failureAuth: 'The model account was not authorized (the key is wrong or expired).',
     failureNetwork: "The model service can't be reached right now.",
     failureCloudUnavailable: "The cloud scheduler can't be reached right now, so this run didn't happen.",
@@ -655,7 +652,6 @@ export const cronCenterEn: typeof cronCenterZh = {
     permissionDeniedBadge: 'Needs attention',
     permissionDeniedTitle: 'A command was not approved',
     permissionDeniedSentence: '“{summary}” was not approved ({reason}); this run produced nothing.',
-    permissionDeniedListSentence: 'An action was not approved ({reason}); this run produced nothing.',
     permissionDeniedReasonUser: cronPermissionDeniedReasonText('user', 'en'),
     permissionDeniedReasonTimeout: cronPermissionDeniedReasonText('timeout', 'en'),
     permissionDeniedReasonCancelled: cronPermissionDeniedReasonText('cancelled', 'en'),
@@ -802,7 +798,7 @@ export const cronCenterEn: typeof cronCenterZh = {
       retryDelayHint: 'Leave blank for automatic increasing waits (30 seconds to 15 minutes).',
       durationInvalid: 'Enter a valid non-negative duration.',
       durationUnits: { seconds: 'seconds', minutes: 'minutes', hours: 'hours' },
-      agentTypeLabel: 'Agent type',
+      agentTypeLabel: 'Task type',
       taskInstructionsLabel: 'Task instructions',
       extraParametersDisclosure: 'Advanced: extra parameters (optional)',
       extraParametersHint: 'Enter a JSON object to pass extra parameters to the task. Leave it blank or use {} when none are needed.',
@@ -829,7 +825,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     webhook: {
       gateUnconfigured: 'Webhook triggers need the cloud scheduler address and token first. What you have filled in is kept; finish setup and come back.',
       gotoSettings: 'Go to settings',
-      budgetRequired: 'Webhook jobs run locally as an agent task and must have a per-run budget cap.',
+      budgetRequired: 'Webhook jobs run on this machine, are carried out by Neo, and must have a per-run budget cap.',
       cardTitle: 'Webhook link',
       cardUrlLabel: 'Paste this link into the webhook settings of Sentry, Linear or any other system',
       copy: 'Copy link',
@@ -856,13 +852,15 @@ export const cronCenterEn: typeof cronCenterZh = {
     eventMailboxDefaultLabel: 'INBOX (inbox, default)',
     eventMailNoAccounts: 'Mail is connected, but no accessible mail accounts were found.',
     eventMailUnavailableNotEnabled: 'The Mail connector is not enabled yet. Enable the Mail connector in settings first, then come back to pick an account.',
-    eventMailUnavailableNotAuthorized: 'The Mail connector has not been authorized yet. Open settings, run "Check / Authorize" and allow access to Mail, then come back.',
     eventMailUnavailablePlatform: 'New-mail triggers work only with the Mail app on macOS; this platform is not supported.',
     eventMailReadError: 'Reading mail accounts failed — you can retry in a moment.',
     eventMailGoSettings: 'Open settings',
     eventMailRetry: 'Retry',
     eventMailSeedHint: 'Only mail arriving after you save triggers the job; unread mail already in the mailbox when you save does not.',
     eventMailInvalidAccount: 'Pick a mail account first: a new-mail trigger binds to one of your Mail accounts.',
+    eventChatRequiredLabel: 'Group to listen to',
+    eventChatRequiredManualLabel: 'ID of the group to listen to',
+    eventChatRequired: 'Choose the group to listen to first',
     eventChatLabel: 'Restrict to chat / group (optional)',
     eventChatAny: 'Any chat (group or direct message)',
     eventChatHint: 'Picking a group = group listen: messages that do not mention you still trigger it. Leave empty = any chat on this account.',
@@ -873,7 +871,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     eventChatManualLabel: 'Chat / group ID (optional)',
     eventChatManualPlaceholder: 'Paste the chat or group ID; empty = any chat',
     eventChatManualHint: 'This channel cannot list conversations automatically. Open the chat details and copy its ID; leave empty for any chat.',
-    eventConstraintsHint: 'Event-triggered jobs run on this machine only, use an Agent action, and require a "Per-run budget cap (USD)".',
+    eventConstraintsHint: 'Event-triggered jobs run on this machine only, are carried out by Neo, and require a "Per-run budget cap (USD)".',
     eventBudgetLabel: 'Per-run budget cap (USD)',
     eventBudgetHint: 'Required for event jobs: the run stops and the job is disabled once spending exceeds this cap.',
     flatFeeBudgetNoteSettings: '{model} is a flat-fee model and is not billed in USD, so the USD cap does not apply to it. Switch to a pay-per-use model for the cap to take effect.',
@@ -885,7 +883,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     eventValidation: {
       'invalid-schedule': 'Pick a trigger account first: a channel-message trigger needs a connected messaging account.',
       'requires-local': 'Event-triggered jobs run on this machine only — keep the execution location on Local.',
-      'agent-only': 'Event-triggered jobs only support agent actions — switch the action type to Agent.',
+      'agent-only': 'Event-triggered jobs can only be carried out by Neo. Switch the action type to "Neo runs the task".',
       'requires-budget': 'Event-triggered jobs need a per-run budget cap: enter a number greater than 0 in "Per-run budget cap (USD)"; a run stops and the job is disabled once spending exceeds it.',
     } satisfies Record<EventScheduleValidationReason, string>,
     // /schedule confirm-card rows for event drafts (N-CRON-EVENT-CREATE-CHAT).

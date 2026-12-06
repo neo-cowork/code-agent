@@ -78,6 +78,8 @@ describe('ToolExecutor rm approval requests', () => {
     ['-v ', 'old-notes.txt', 'command', 'medium', 'single_file_delete', 1],
     ['-r ', 'old-drafts', 'dangerous_command', 'high', 'recursive_delete_targeted', 2],
     ['-rf ', 'old-drafts', 'dangerous_command', 'high', 'recursive_delete_targeted', 2],
+    ['-rfv ', 'old-drafts', 'dangerous_command', 'high', 'recursive_delete_targeted', 2],
+    ['-R ', 'old-drafts', 'dangerous_command', 'high', 'recursive_delete_targeted', 2],
     ['-f ', 'old-notes.txt', 'dangerous_command', 'high', 'recursive_delete_targeted', 1],
   ])('requests permission for rm %s%s as %s (%s, %s)', async (options, name, type, risk, flag, count) => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-single-file-delete-'));

@@ -3,8 +3,15 @@
 // ============================================================================
 
 import { createLogger } from '../infra/logger';
-import { stripTelemetryRecoveryNotice } from '../../../shared/telemetryRecovery';
+import {
+  stripTelemetryRecoveryNotice,
+  stripTelemetryRecoveryNoticeOrResidue,
+} from '../../../shared/telemetryRecovery';
 import { LANGUAGE_NAME, type SessionTitleLanguage } from '../../../shared/sessionTitlePrompt';
+import { HostReasonCode } from '../../../shared/contract/permission';
+import { isRelayedInputMessage } from '../../../shared/contract/message';
+import { isSessionTaskUserDeniedDetail } from '../../../shared/constants/sessionCommandCenter';
+import { USER_DENIED_SUGGESTION_IDS, USER_DENIED_SUGGESTION_SOURCE } from '../../../shared/constants/followUpSuggestions';
 import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
 
 const logger = createLogger('PromptSuggestions');
@@ -65,10 +72,105 @@ function mentionsTerm(text: string, term: string): boolean {
 export interface PromptSuggestion {
   id: string;
   text: string;
-  source: 'context' | 'git' | 'history' | 'files';
+  source: 'context' | 'git' | 'history' | 'files' | 'user_denied';
   category?: 'plan_step' | 'desktop_task' | 'workspace_signal';
   timestampMs?: number;
   priority?: 'high' | 'medium' | 'low';
+}
+
+/** finalizer 传的是本 run 的完整 Message[]；这里只声明判终态要读的字段。 */
+interface SuggestionSourceMessage {
+  role: string;
+  content?: string;
+  metadata?: object | null;
+  toolResults?: ReadonlyArray<{ success: boolean; metadata?: Record<string, unknown> }>;
+}
+
+type RunTerminalKind = 'user_denied' | 'default';
+
+/**
+ * 记日志用：哪个 run 收的尾。后台任务的 run 和前台主 run 共用会话 id，而且后台 run 跑在主 run
+ * 那次 delegate_task 调用的追踪上下文里（环境里的 runId 是主 run 的），只有 finalizer 自己的 runId / auxiliaryRun 分得开。
+ */
+interface SuggestionRunIdentity {
+  sessionId: string;
+  runId?: string;
+  auxiliaryRun: boolean;
+}
+
+/**
+ * 每个会话里还在等快模型的建议调用。同一会话有 run 以用户拒绝收尾时，把它们全标成过时：
+ * 它们算的是拒绝之前的对话，晚几秒回来会盖掉拒绝后的三条（F06 实测：主 run 的「把文件发给我」
+ * 比后台 run 的拒绝建议晚到 2 秒）。调用结束即移除，不留常驻状态（quickTask 走 fetch，挂住的请求
+ * 也会被 undici 的默认超时结束）。
+ */
+const inFlightQuickCalls = new Map<string, Set<{ stale: boolean }>>();
+
+/** 登记一次在途的快模型调用；end 在调用结束（含抛错）时把它移除。没有会话身份的调用不登记。 */
+function beginQuickCall(sessionId: string | undefined): { stale: boolean; end: () => void } {
+  const call = { stale: false, end: () => {} };
+  if (!sessionId) return call;
+  const calls = inFlightQuickCalls.get(sessionId) ?? new Set<{ stale: boolean }>();
+  inFlightQuickCalls.set(sessionId, calls.add(call));
+  call.end = () => {
+    calls.delete(call);
+    if (calls.size === 0) inFlightQuickCalls.delete(sessionId);
+  };
+  return call;
+}
+
+type ResultLike = { success: boolean; metadata?: Record<string, unknown> };
+type SessionTaskRow = { shortName?: unknown; status?: unknown; detail?: unknown } | null;
+
+/** delegate_task / task_status 的回执（metadata.sessionTask）；delegate_task 的 outcome 是 accepted / queued / reused。 */
+function sessionTaskReceipt(result: ResultLike): { delegated: boolean; tasks: SessionTaskRow[] } | undefined {
+  const receipt = result.metadata?.sessionTask as { outcome?: unknown; tasks?: unknown } | undefined;
+  if (!receipt || !Array.isArray(receipt.tasks)) return undefined;
+  return { delegated: receipt.outcome !== 'status', tasks: receipt.tasks as SessionTaskRow[] };
+}
+
+/**
+ * 本 run 自己派出去的后台任务，在回执里显示为「用户拒绝 → 已停」。task_status 列的是整个会话的任务
+ * （按创建先后，更早轮次被拒的也在里面），所以只认本 run 用 delegate_task 派出的短名，同名取最后一行。
+ */
+function reportsOwnTaskDenied(result: ResultLike, ownTasks: ReadonlySet<string>): boolean {
+  const receipt = sessionTaskReceipt(result);
+  if (!receipt) return false;
+  const latest = new Map<string, SessionTaskRow>();
+  for (const task of receipt.tasks) if (typeof task?.shortName === 'string') latest.set(task.shortName, task);
+  return [...ownTasks].some((name) => {
+    const task = latest.get(name);
+    return task?.status === 'cancelled' && typeof task.detail === 'string' && isSessionTaskUserDeniedDetail(task.detail);
+  });
+}
+
+function isUserDeniedResult(result: ResultLike, ownTasks: ReadonlySet<string>): boolean {
+  if (result.success) return reportsOwnTaskDenied(result, ownTasks);
+  const code = (result.metadata?.hostReason as { code?: unknown } | undefined)?.code;
+  return code === HostReasonCode.PermissionDeniedByUser || code === HostReasonCode.PermissionSkippedAfterUserDenial;
+}
+
+/**
+ * 本 run 怎么收的尾：只看最后一条 user 消息之后（本 run 自己的消息），更早轮次的拒绝不算。
+ * 最后一批工具结果里有用户拒绝（同批并发的调用算一起），或本 run 派出的后台任务回报「用户拒绝 → 已停」→ user_denied；
+ * 之后又有任何别的工具结果（成功或别的失败）就不再算。
+ */
+function classifyRunTerminal(messages: readonly SuggestionSourceMessage[]): RunTerminalKind {
+  let start = messages.length;
+  while (start > 0 && messages[start - 1].role !== 'user') start--;
+  const ownTasks = new Set<string>();
+  let denied = false;
+  for (const message of messages.slice(start)) {
+    const results = message.toolResults ?? [];
+    if (!results.length) continue;
+    for (const result of results) {
+      const receipt = sessionTaskReceipt(result);
+      if (!receipt?.delegated) continue;
+      for (const task of receipt.tasks) if (typeof task?.shortName === 'string') ownTasks.add(task.shortName);
+    }
+    denied = results.some((result) => isUserDeniedResult(result, ownTasks));
+  }
+  return denied ? 'user_denied' : 'default';
 }
 
 /**
@@ -76,20 +178,38 @@ export interface PromptSuggestion {
  * Called after each assistant turn completes
  */
 export async function generateContextSuggestions(
-  messages: Array<{ role: string; content?: string }>,
+  messages: readonly SuggestionSourceMessage[],
+  run?: SuggestionRunIdentity,
 ): Promise<PromptSuggestion[]> {
   try {
+    const terminalKind = classifyRunTerminal(messages);
+    logger.info('Follow-up suggestions: run terminal kind', {
+      terminalKind,
+      sessionId: run?.sessionId,
+      runId: run?.runId,
+      auxiliaryRun: run?.auxiliaryRun,
+    });
+    if (terminalKind === 'user_denied') {
+      for (const call of (run && inFlightQuickCalls.get(run.sessionId)) || []) call.stale = true;
+      // 用户自己在确认卡上拒绝的，不是故障：不让快模型去猜「检查网络 / 重新执行」，直接给三条固定的下一步。
+      return Object.values(USER_DENIED_SUGGESTION_IDS).map((id) => ({ id, text: '', source: USER_DENIED_SUGGESTION_SOURCE }));
+    }
+
     const language = readUiLanguage();
     const labels = TRANSCRIPT_LABEL[language];
     // Extract recent conversation context
     const windowed = messages
-      .filter(m => (m.role === 'user' || m.role === 'assistant') && m.content)
+      // 宿主转交的任务说明/回写通知不当「用户」那一侧的话（建议与禁用词都只看用户原话）
+      .filter(m => (m.role === 'user' || m.role === 'assistant') && m.content && !isRelayedInputMessage(m))
       .slice(-CONTEXT_MESSAGE_LIMIT);
     const recentMessages = windowed
       .map(m => {
         const limit = m.role === 'user' ? USER_MESSAGE_MAX_CHARS : ASSISTANT_MESSAGE_MAX_CHARS;
         const label = m.role === 'user' ? labels.user : labels.assistant;
-        return `${label}: ${stripTelemetryRecoveryNotice(m.content || '').slice(0, limit)}`;
+        const cleaned = m.role === 'user'
+          ? stripTelemetryRecoveryNoticeOrResidue(m.content || '')
+          : stripTelemetryRecoveryNotice(m.content || '');
+        return `${label}: ${cleaned.slice(0, limit)}`;
       })
       .join('\n');
 
@@ -115,7 +235,15 @@ ${recentMessages}
       rule: `Write every suggestion in ${LANGUAGE_NAME[language]}.`,
     });
 
-    const result = await quickTask(prompt);
+    const call = beginQuickCall(run?.sessionId);
+    const result = await quickTask(prompt).finally(call.end);
+    if (call.stale) {
+      logger.info('Follow-up suggestions dropped: a later run in this session ended on a user deny', {
+        sessionId: run?.sessionId,
+        runId: run?.runId,
+      });
+      return [];
+    }
     if (!result.success || !result.content) return [];
 
     const lines = result.content

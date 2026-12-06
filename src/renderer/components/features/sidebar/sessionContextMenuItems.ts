@@ -19,13 +19,13 @@ import type { Translations } from '../../../i18n';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { createLogger } from '../../../utils/logger';
 import { copyPathToClipboard } from '../../../utils/platform';
-import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 import { pickNativeFile } from '../../../services/tauriPluginFacade';
 import {
   canReuseSessionWorkbench,
   formatPresetMenuLabel,
   getReusableWorkbenchDirectory,
 } from './sidebarPresentation';
+import { getInitialSessionRenameValue } from './useSidebarRowActions';
 import type { ContextMenuItem } from './SessionContextMenu';
 
 const logger = createLogger('Sidebar');
@@ -469,8 +469,8 @@ export function buildSessionContextMenuItems(
       icon: createElement(Pencil, { className: 'h-4 w-4' }),
       onClick: () => {
         setRenamingId(session.id);
-        // 预填当前显示标题：parseCronSessionTitle 同时识别 zh/en 前缀，round-trip 安全（main #3198 口径）
-        setRenameValue(getDisplaySessionTitle(session.title, useAppStore.getState().language));
+        // 预填重命名初始值：含路径存量标题保留原样，其余保持 #3198 本地化显示标题 round-trip
+        setRenameValue(getInitialSessionRenameValue(session.title, useAppStore.getState().language));
       },
     },
     {

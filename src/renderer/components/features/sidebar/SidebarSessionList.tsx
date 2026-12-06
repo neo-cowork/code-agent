@@ -7,7 +7,7 @@
 import { formatDateTime } from '../../../utils/formatDateTime';
 import React, { useCallback } from 'react';
 import { ChevronRight, Cloud, Loader2, Plus } from 'lucide-react';
-import { PLAIN_CHAT_SUMMARY_LABEL } from '@shared/contract/sessionWorkspace';
+import { isPlainChatSummary } from '@shared/i18n/sessionWorkbenchLabels';
 import { SESSION_LIST_PAGE_SIZE } from '@shared/constants';
 import { useSessionListLoadStore } from '../../../stores/sessionListPagination';
 import { retrySessionRead } from '../../../stores/sessionLoadRecovery';
@@ -149,7 +149,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
           !snapshot.recentToolNames?.length;
         const hasMeaningfulSummary = Boolean(
           snapshotSummary &&
-            snapshotSummary !== PLAIN_CHAT_SUMMARY_LABEL &&
+            !isPlainChatSummary(snapshotSummary) &&
             !isDefaultWorkspaceChat,
         );
 

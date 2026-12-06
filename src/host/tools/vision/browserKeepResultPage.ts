@@ -17,7 +17,7 @@ import type { SurfaceRuntimeIdentityV1 } from '../../services/surfaceExecution/S
 
 interface KeepResultPageBrowserService {
   listTabs(): Array<{ id: string; url: string; title: string }>;
-  getActiveTab(): { id: string; url: string; title: string } | null;
+  getLiveActiveTab(): Promise<{ id: string; url: string; title: string } | null>;
   closeTab(tabId: string): Promise<void>;
 }
 
@@ -58,7 +58,7 @@ export async function executeKeepResultPage(input: KeepResultPageInput): Promise
     return refuse('This run shares the personal browser profile, so its window cannot be kept as a result page. Finish the task and give the user the result URL instead.');
   }
 
-  const activeTab = input.browserService.getActiveTab();
+  const activeTab = await input.browserService.getLiveActiveTab();
   if (!activeTab) {
     return refuse('No active tab to keep. Navigate to the result page first.');
   }

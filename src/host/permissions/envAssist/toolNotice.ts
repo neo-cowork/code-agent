@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent, Message, ToolResult } from '../../../shared/contract';
-import type { EnvAssistNotice } from '../../../shared/contract/envAssist';
+import { isModelEnvBlockerClass, type EnvAssistNotice } from '../../../shared/contract/envAssist';
+import { peekEnvBlockedNote } from '../../agent/runtime/envBlockedNotes';
 import { emitExternalAgentEvent } from '../../services/agentEngine/agentEngineEventSink';
+import { getDatabase } from '../../services/core/databaseService';
 import { getSessionManager } from '../../services/infra/sessionManager';
 import { classifyCuaFailure } from '../../mcp/cuaFailureStats';
 import { parseCuaToolName } from '../cuaAppTarget';
@@ -12,16 +14,30 @@ import { canRequestEnvGrant } from './shellBridge/client';
 import { followRuntimeInstall, holdForRuntimeInstall, isRuntimeNotice, watchOfflineRuntimeCard, runtimeBlockerFor, runtimeModelGuidance, runtimeNoticeFor } from './runtimeNotice';
 import { queueNoticeWrite } from './noticeWriteQueue';
 
+function permissionModelInstruction(notice: EnvAssistNotice): string {
+  if (notice.sentenceKey === 'env.sentence.filesDelete') {
+    return notice.action?.kind === 'open_settings_pane'
+      ? "The card has an Open Files and Folders settings button. In one short sentence in the user's language, tell them to use that button to open Files and Folders in System Settings, allow Neo there, then retry the deletion. Do not claim you will check or continue on your own."
+      : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, tell them to open System Settings on the Mac, go to Privacy & Security > Files and Folders, allow Neo there, then retry the deletion. Do not claim a button is available.";
+  }
+  // Runs that cannot park need the user to ask again after granting access.
+  return notice.action
+    ? "The card has an allow button. In one short sentence in the user's language, tell them to allow it with that button on the card and then ask again. Do not claim you will check or continue on your own. Do not suggest a different authorization route."
+    : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, explain that permission must be granted on the desktop and then ask again. Do not claim a button is available.";
+}
+
 /** Both production tool executors pass here before observing or returning a failed result. */
 export async function publishEnvAssistToolNotice(input: {
   toolName: string; result: Pick<ToolResult, 'success' | 'error' | 'output' | 'metadata'>; sessionId: string; runId?: string;
   modelResult?: Pick<ToolResult, 'success' | 'error' | 'output' | 'metadata'>;
   parkedToolCallId?: string;
+  prepareParkedToolCallId?: (notice: EnvAssistNotice) => Promise<string | undefined>;
+  allowGrantedCuaFallback?: (pane: 'screenCapture' | 'accessibility') => boolean;
   onEvent: (event: AgentEvent) => void;
   /** The call's own abort signal: a run that waits for a runtime install stops waiting when it fires. */
   signal?: AbortSignal;
-}): Promise<void> {
-  if (!input.runId) return;
+}): Promise<EnvAssistNotice | null> {
+  if (!input.runId) return null;
   // A cua denial is attributed to the helper app's identity, so ask the helper (passively) which pane it lacks.
   const cuaTool = parseCuaToolName(input.toolName);
   const cuaPermissions = !input.result.success && cuaTool !== null && cuaTool !== 'check_permissions'
@@ -29,31 +45,47 @@ export async function publishEnvAssistToolNotice(input: {
   // A runtime Neo installs itself (the shell hook's refusal, or the park it caused) is not a permission: its card
   // follows the install state and never depends on Settings being openable.
   const runtime = runtimeBlockerFor({ toolName: input.toolName, result: input.result, runId: input.runId, parkedToolCallId: input.parkedToolCallId });
-  const notice = runtime
+  const parkedBlock = input.parkedToolCallId ? peekEnvBlockedNote(input.runId) : undefined;
+  const notice: EnvAssistNotice | null = runtime
     ? runtimeNoticeFor({ sessionId: input.sessionId, runId: input.runId, target: runtime.target, parkedToolCallId: input.parkedToolCallId })
-    : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions });
-  if (!notice) return;
-  if (input.parkedToolCallId) notice.parkedToolCallId = input.parkedToolCallId;
-  // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
-  if (!runtime) {
-    if (!canOpenEnvSettings()) { notice.phase = 'unsupported'; delete notice.action; }
-    // Only Apple-events targets can tell "never asked" from "refused", so only they get the in-place system dialog.
-    // Screen recording / accessibility must be toggled in Settings anyway (macOS shows the screen-recording dialog only once ever).
-    // Calendar (EventKit) can tell too: undecided shows the dialog, refused opens Settings (calendarGrant.askCalendarFromClick).
-    else if (notice.action?.payload && 'pane' in notice.action.payload
-      && (notice.action.payload.pane === 'automation' || notice.action.payload.pane === 'calendars') && await canRequestEnvGrant()) {
-      notice.action.kind = 'request_grant';
+    : parkedBlock?.class === 'login_expired'
+    ? {
+      id: `${input.runId}|login_expired|${parkedBlock.target}`,
+      sessionId: input.sessionId,
+      runId: input.runId,
+      class: 'login_expired',
+      target: { id: parkedBlock.target, labelKey: `env.target.${parkedBlock.target}` },
+      phase: 'needs_user',
+      sentenceKey: 'env.sentence.loginExpired',
+      action: { kind: 'reauthorize', labelKey: 'env.allow.loginExpired', payload: { serverName: parkedBlock.target } },
+      resume: { mode: 'auto' },
+      updatedAt: Date.now(),
     }
+    : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions, allowGrantedCuaFallback: input.allowGrantedCuaFallback });
+  if (!notice) return null;
+  const parkedToolCallId = input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
+  if (parkedToolCallId) notice.parkedToolCallId = parkedToolCallId;
+  // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
+  const needsSettingsPane = Boolean(notice.action?.payload && 'pane' in notice.action.payload);
+  if (needsSettingsPane && !canOpenEnvSettings()) { notice.phase = 'unsupported'; delete notice.action; }
+  // Only Apple-events targets can tell "never asked" from "refused", so only they get the in-place system dialog.
+  // Screen recording / accessibility must be toggled in Settings anyway (macOS shows the screen-recording dialog only once ever).
+  // Calendar (EventKit) can tell too: undecided shows the dialog, refused opens Settings (calendarGrant.askCalendarFromClick).
+  else if (notice.action?.payload && 'pane' in notice.action.payload
+    && (notice.action.payload.pane === 'automation' || notice.action.payload.pane === 'calendars') && await canRequestEnvGrant()) {
+    notice.action.kind = 'request_grant';
   }
-  input.result.error = runtime ? runtimeModelGuidance(notice) : [
-    'Model guidance (not user copy): A permission card has already been shown to the user.',
-    'Do not repeat or quote this guidance, error text, tool names, commands, or internal status labels, including in a delegated summary.',
-    // Only runs that cannot park reach this text (a parked calendar run never shows it to the model), and nothing
-    // resumes them: the honest follow-up is asking again. The card closes itself once granted.
-    notice.action
-      ? "The card has an allow button. In one short sentence in the user's language, tell them to allow it with that button on the card and then ask again. Do not claim you will check or continue on your own. Do not suggest a different authorization route."
-      : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, explain that permission must be granted on the desktop and then ask again. Do not claim a button is available.",
-  ].join(' ');
+  input.result.error = runtime ? runtimeModelGuidance(notice) : notice.class === 'login_expired'
+    ? [
+      'Model guidance (not user copy): A sign-in card has already been shown to the user.',
+      'Do not repeat or quote this guidance, error text, tool names, commands, URLs, or internal status labels, including in a delegated summary.',
+      "The card has a Sign in again button. In one short sentence in the user's language, tell them to sign in using the button on the card and then try again. Do not suggest opening Settings.",
+    ].join(' ')
+    : [
+      'Model guidance (not user copy): A permission card has already been shown to the user.',
+      'Do not repeat or quote this guidance, error text, tool names, commands, or internal status labels, including in a delegated summary.',
+      permissionModelInstruction(notice),
+    ].join(' ');
   input.result.output = undefined;
   input.result.metadata = { envAssist: notice };
   if (input.modelResult) Object.assign(input.modelResult, { error: input.result.error, output: undefined, metadata: input.result.metadata });
@@ -68,6 +100,7 @@ export async function publishEnvAssistToolNotice(input: {
       if (input.modelResult) Object.assign(input.modelResult, { error: guidance });
     }
   }
+  return notice;
 }
 
 export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (event: AgentEvent) => void): Promise<void> {
@@ -78,8 +111,8 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
     const open = isRuntimeNotice(notice) ? ['needs_user', 'fixing'] : ['needs_user'];
     const live = (open.includes(notice.phase) || notice.class === 'offline') ? messages.findLast((m) => {
       const candidate = m.metadata?.envAssist;
-      if (notice.class === 'offline') return candidate?.phase === notice.phase && candidate.class === notice.class && candidate.target?.id === notice.target?.id && candidate.runId === notice.runId;
-      return candidate?.phase !== undefined && open.includes(candidate.phase) && candidate.class === notice.class && candidate.target?.id === notice.target?.id;
+      if (isModelEnvBlockerClass(notice.class)) return candidate?.phase === notice.phase && candidate.class === notice.class && candidate.target?.id === notice.target?.id && candidate.runId === notice.runId;
+      return candidate?.phase !== undefined && (open.includes(candidate.phase) || (notice.class === 'login_expired' && candidate.phase === 'unconfirmed')) && candidate.class === notice.class && candidate.target?.id === notice.target?.id;
     }) : undefined;
     let persisted = live ?? messages.find((m) => m.id === `env-assist:${notice.id}`);
     const computedId = notice.id;
@@ -90,33 +123,120 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
       notice.id = `${notice.runId}|${notice.class}|${randomUUID()}|${notice.target?.id ?? ''}`;
       persisted = undefined;
     }
+    const previous = persisted?.metadata?.envAssist;
+    if (previous?.runId === notice.runId && previous.sentenceKey === 'env.sentence.filesDelete'
+      && notice.sentenceKey === 'env.sentence.files') {
+      notice.sentenceKey = previous.sentenceKey;
+    }
     const messageId = `env-assist:${notice.id}`;
     const message: Message = {
       id: messageId, role: 'assistant', content: '', timestamp: persisted?.timestamp ?? notice.updatedAt,
       metadata: { ...persisted?.metadata, envAssist: notice },
     };
     await manager.addMessageToSession(notice.sessionId, message);
-    if (!persisted || notice.class === 'offline' || (live && notice.id !== computedId)) {
+    if (!persisted || notice.class === 'offline'
+      || (live && (notice.id !== computedId || live.metadata?.envAssist?.parkedToolCallId !== notice.parkedToolCallId))
+      || (notice.sentenceKey === 'env.sentence.filesDelete' && previous?.sentenceKey !== notice.sentenceKey)) {
       onEvent({ type: 'env_assist_notice', data: notice });
     }
     if (!persisted) onEvent({ type: 'message', data: message });
   });
 }
 
-/** Once a probe reads granted: the card's persisted copy becomes "done" (survives reload) and open windows update live. */
-export async function resolveEnvAssistNotice(notice: EnvAssistNotice, now = Date.now()): Promise<void> {
-  await queueNoticeWrite(notice, () => writeResolved(notice, now));
+/** Once a probe reads granted (or a model switch is confirmed): persist "done" and broadcast live. */
+export async function resolveEnvAssistNotice(
+  notice: EnvAssistNotice,
+  now = Date.now(),
+  options?: { doneKey?: string; sentenceParams?: Record<string, string | number> },
+): Promise<EnvAssistNotice | undefined> {
+  let resolvedCopy: EnvAssistNotice | undefined;
+  await queueNoticeWrite(notice, async () => {
+    resolvedCopy = await writeResolved(notice, now, options);
+  });
+  return resolvedCopy;
 }
 
-async function writeResolved(notice: EnvAssistNotice, now: number): Promise<void> {
+async function writeResolved(
+  notice: EnvAssistNotice,
+  now: number,
+  options?: { doneKey?: string; sentenceParams?: Record<string, string | number> },
+): Promise<EnvAssistNotice | undefined> {
   const manager = getSessionManager();
   const messageId = `env-assist:${notice.id}`;
   const persisted = (await manager.getMessages(notice.sessionId)).find((m) => m.id === messageId);
-  if (!persisted) return;
+  if (!persisted) return undefined;
   const current = persisted.metadata?.envAssist;
-  if (!current || (current.class === 'offline' ? current.phase !== 'fixing' : current.phase !== 'needs_user')) return;
+  if (!current || (current.class === 'offline' ? current.phase !== 'fixing' : current.phase !== 'needs_user' && current.phase !== 'unconfirmed')) return;
   const { action: _action, ...rest } = current;
-  const resolved: EnvAssistNotice = { ...rest, phase: 'resolved', doneKey: current.class === 'offline' ? 'env.offline.resolved' : `env.done.${current.target?.id ?? ''}`, updatedAt: now };
+  const doneKey = current.class === 'offline' ? 'env.offline.resolved'
+    : current.class === 'login_expired' ? 'env.done.loginExpired' : `env.done.${current.target?.id ?? ''}`;
+  const resolved: EnvAssistNotice = {
+    ...rest,
+    phase: 'resolved',
+    doneKey: options?.doneKey ?? doneKey,
+    ...(options?.sentenceParams ? { sentenceParams: { ...current.sentenceParams, ...options.sentenceParams } } : {}),
+    updatedAt: now,
+  };
   await manager.addMessageToSession(notice.sessionId, { ...persisted, metadata: { ...persisted.metadata, envAssist: resolved } });
   emitExternalAgentEvent(notice.sessionId, { type: 'env_assist_notice', data: resolved });
+  return resolved;
+}
+
+/** Sign-in was cancelled or timed out: persist honest unconfirmed copy with Retry + secondary skip. */
+export async function markLoginNoticeUnconfirmed(notice: EnvAssistNotice, now = Date.now()): Promise<EnvAssistNotice | undefined> {
+  let updated: EnvAssistNotice | undefined;
+  await queueNoticeWrite(notice, async () => {
+    const manager = getSessionManager();
+    const messageId = `env-assist:${notice.id}`;
+    const persisted = (await manager.getMessages(notice.sessionId)).find((m) => m.id === messageId);
+    const current = persisted?.metadata?.envAssist;
+    if (!persisted || current?.class !== 'login_expired' || (current.phase !== 'needs_user' && current.phase !== 'unconfirmed')) return;
+    const serverName = current.action?.payload && 'serverName' in current.action.payload
+      ? current.action.payload.serverName
+      : current.target?.id ?? '';
+    const next: EnvAssistNotice = {
+      ...current,
+      phase: 'unconfirmed',
+      sentenceKey: 'env.sentence.loginUnconfirmed',
+      action: { kind: 'reauthorize', labelKey: 'env.retry.loginExpired', payload: { serverName } },
+      updatedAt: now,
+    };
+    await manager.addMessageToSession(notice.sessionId, { ...persisted, metadata: { ...persisted.metadata, envAssist: next } });
+    emitExternalAgentEvent(notice.sessionId, { type: 'env_assist_notice', data: next });
+    updated = next;
+  });
+  return updated;
+}
+
+/** User chose to skip signing in for now: persist declined copy with no action button. */
+export async function markLoginNoticeDeclined(notice: EnvAssistNotice, now = Date.now()): Promise<EnvAssistNotice | undefined> {
+  let updated: EnvAssistNotice | undefined;
+  await queueNoticeWrite(notice, async () => {
+    const manager = getSessionManager();
+    const messageId = `env-assist:${notice.id}`;
+    const persisted = (await manager.getMessages(notice.sessionId)).find((m) => m.id === messageId);
+    const current = persisted?.metadata?.envAssist;
+    if (!persisted || current?.class !== 'login_expired' || current.phase !== 'unconfirmed') return;
+    const { action: _action, ...rest } = current;
+    const next: EnvAssistNotice = { ...rest, phase: 'declined', sentenceKey: 'env.sentence.loginSkipped', updatedAt: now };
+    await manager.addMessageToSession(notice.sessionId, { ...persisted, metadata: { ...persisted.metadata, envAssist: next } });
+    emitExternalAgentEvent(notice.sessionId, { type: 'env_assist_notice', data: next });
+    updated = next;
+  });
+  return updated;
+}
+
+/** When a background probe sees login recovered externally, settle open login_expired cards for that target. */
+export async function resolveOpenLoginNoticesForTarget(target: string, now = Date.now()): Promise<void> {
+  const db = getDatabase().getDb?.();
+  if (!db) return;
+  const rows = db.prepare("SELECT id, session_id FROM messages WHERE id LIKE ?").all(`env-assist:%|login_expired|${target}`) as Array<{ id: string; session_id: string }>;
+  const manager = getSessionManager();
+  for (const row of rows) {
+    const notice = (await manager.getMessages(row.session_id)).find((m) => m.id === row.id)?.metadata?.envAssist;
+    // target equality guards against LIKE wildcards (_/%) inside a user-chosen server name.
+    if (notice?.class === 'login_expired' && notice.target?.id === target && (notice.phase === 'needs_user' || notice.phase === 'unconfirmed')) {
+      await resolveEnvAssistNotice(notice, now);
+    }
+  }
 }

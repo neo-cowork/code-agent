@@ -308,6 +308,11 @@ function formatTaskEventDetail(event: TaskEvent, lang: Language): string {
   return formatDateTime(event.timestamp, lang);
 }
 
+function formatReplayGateCode(code: string, t: Pick<Translations, 'sessionReplay'>): string {
+  const labels = t.sessionReplay.gateCodes as Readonly<Record<string, string>>;
+  return labels[code] ?? t.sessionReplay.dialog.unknownRecordGap;
+}
+
 function formatBlockLabel(block: ReplayBlock, { dialog: d }: SessionReplayLabels): string {
   if (block.type === 'tool_call' && block.toolCall) {
     return (block.toolCall.success ? d.blockToolSuccess : d.blockToolFailed).replace('{name}', block.toolCall.name);
@@ -399,6 +404,7 @@ export {
   formatBackgroundTaskMeta,
   formatBlockDetail,
   formatBlockLabel,
+  formatReplayGateCode,
   formatDuration,
   formatEvidenceControlTitle,
   formatEvidenceLabel,

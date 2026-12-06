@@ -13,6 +13,7 @@ import {
   resetBackgroundTaskLedgerForTest,
 } from '../../../../src/host/task/backgroundTaskLedger';
 import {
+  cancelTaskModule,
   delegateTaskModule,
   executeCancelTask,
   executeDelegateTask,
@@ -22,7 +23,14 @@ import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCe
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 
 const persistMessage = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const uiLanguage = vi.hoisted(() => ({ current: 'zh' as 'zh' | 'en' }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => ({ addMessageToSession: persistMessage }) }));
+vi.mock('../../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({
+    getSettings: () => ({ ui: { language: uiLanguage.current } }),
+    onSettingsUpdated: vi.fn(),
+  }),
+}));
 
 const promptMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../../src/host/tools/utils/userQuestionPrompt', () => ({
@@ -93,11 +101,18 @@ function taskArgs(index: number, overrides: Record<string, unknown> = {}): Recor
 }
 
 const allow: CanUseToolFn = vi.fn().mockResolvedValue({ allow: true });
+const ENGINEERING_JARGON = /槽位|终态|占位|lane|slot/i;
+const ZH_UNANSWERED = '后台同时能做的任务已经满了，任务「任务3」尚未创建，也没有加入排队。要排队等前面的做完，请回复“排队”。';
+
+function assertPlain(text: string): void {
+  expect(text).not.toMatch(ENGINEERING_JARGON);
+}
 
 describe('delegate_task overflow choice in host', () => {
   let fakeManager: FakeTaskManager;
 
   beforeEach(() => {
+    uiLanguage.current = 'zh';
     resetSessionCommandCenterForTest();
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
@@ -134,7 +149,9 @@ describe('delegate_task overflow choice in host', () => {
     const [questions] = promptMock.mock.calls[0];
     expect(questions).toHaveLength(1);
     expect(questions[0].header).toBe('任务已满');
-    expect(questions[0].question).toContain('任务3');
+    expect(questions[0].question).toBe('后台同时能做的任务已经满了，「任务3」要排队等前面的做完，还是换掉一件正在做的？');
+    expect(questions[0].options[0].description).toBe('前面的任务做完后，这个会自动开始。');
+    assertPlain([questions[0].header, questions[0].question, ...questions[0].options.flatMap((opt: { label: string; description: string }) => [opt.label, opt.description])].join('\n'));
     expect(questions[0].options.map((opt: { label: string }) => opt.label)).toEqual([
       '排队',
       '替换任务1',
@@ -151,6 +168,73 @@ describe('delegate_task overflow choice in host', () => {
     const allTasks = getSessionCommandCenter().list(session);
     expect(allTasks).toHaveLength(3);
     expect(allTasks[2]).toMatchObject({ shortName: '任务3', status: 'queued' });
+  });
+
+  it('queues after the English Queue answer when the UI language is English', async () => {
+    uiLanguage.current = 'en';
+    const session = 'session-en-queue';
+    const progress: string[] = [];
+    const onProgress = (event: { detail?: string }) => {
+      if (event.detail) progress.push(event.detail);
+    };
+    await executeDelegateTask(taskArgs(1, { short_name: 'Weekly report', title: 'Weekly report' }), toolContext(session), allow);
+    await executeDelegateTask(taskArgs(2, { short_name: 'Meeting notes', title: 'Meeting notes' }), toolContext(session), allow);
+    promptMock.mockResolvedValueOnce({
+      status: 'answered',
+      response: { requestId: 'req-en-queue', answers: { 'Background tasks full': 'Queue' } },
+    });
+
+    const third = await executeDelegateTask(
+      taskArgs(3, { short_name: 'Sales summary', title: 'Sales summary' }),
+      toolContext(session),
+      allow,
+      onProgress,
+    );
+
+    expect(promptMock).toHaveBeenCalledOnce();
+    const [questions] = promptMock.mock.calls[0];
+    const question = 'Only so many background tasks can run at once. Should "Sales summary" wait until an earlier one finishes, or replace one that is running?';
+    expect(questions[0].header).toBe('Background tasks full');
+    expect(questions[0].question).toBe(question);
+    expect(questions[0].options[0].description).toBe('It starts automatically when an earlier task finishes.');
+    expect(questions[0].options.map((opt: { label: string }) => opt.label)).toEqual([
+      'Queue',
+      'Replace Weekly report',
+      'Replace Meeting notes',
+      'Not now',
+    ]);
+    const cardText = [
+      questions[0].header,
+      questions[0].question,
+      ...questions[0].options.flatMap((opt: { label: string; description: string }) => [opt.label, opt.description]),
+    ].join('\n');
+    assertPlain(cardText);
+    expect(cardText).not.toMatch(/\p{Script=Han}/u);
+    expect(progress.join('\n')).toContain(question);
+    assertPlain(progress.join('\n'));
+    assert(third.ok);
+    expect(third.output).toBe('You chose to queue this. No need to choose again. "Sales summary" is queued and will start automatically when an earlier task finishes.');
+    expect(getSessionCommandCenter().list(session).find((task) => task.shortName === 'Sales summary')).toMatchObject({ status: 'queued' });
+  });
+
+  it('returns the English unanswered fallback when the UI language is English', async () => {
+    uiLanguage.current = 'en';
+    const session = 'session-en-fallback';
+    await executeDelegateTask(taskArgs(1, { short_name: 'Weekly report', title: 'Weekly report' }), toolContext(session), allow);
+    await executeDelegateTask(taskArgs(2, { short_name: 'Meeting notes', title: 'Meeting notes' }), toolContext(session), allow);
+    promptMock.mockResolvedValueOnce({ status: 'timeout', reason: '等待超时' });
+
+    const result = await executeDelegateTask(
+      taskArgs(3, { short_name: 'Sales summary', title: 'Sales summary' }),
+      toolContext(session),
+      allow,
+    );
+
+    assert(result.ok);
+    expect(result.output).toBe('Background work is already full. "Sales summary" was not created and was not queued. To queue it until an earlier task finishes, reply "Queue".');
+    assertPlain(result.output);
+    expect(result.output).not.toMatch(/\p{Script=Han}/u);
+    expect(getSessionCommandCenter().list(session)).toHaveLength(2);
   });
 
   it('when global pool is filled by other sessions and this session has empty active list, still offers >= 2 options (Queue and Not now)', async () => {
@@ -172,6 +256,8 @@ describe('delegate_task overflow choice in host', () => {
     expect(promptMock).toHaveBeenCalledOnce();
     const [questions] = promptMock.mock.calls[0];
     expect(questions[0].header).toBe('任务已满');
+    expect(questions[0].question).toBe('后台同时能做的任务已经满了，「任务5」要排队等前面的做完，还是先不做？');
+    assertPlain(questions[0].question);
     expect(questions[0].options.map((opt: { label: string }) => opt.label)).toEqual([
       '排队',
       '暂不创建',
@@ -287,9 +373,8 @@ describe('delegate_task overflow choice in host', () => {
       const result = await executeDelegateTask(taskArgs(3), toolContext(session), allow);
       assert(result.ok);
       expect(result.output).not.toMatch(/已停止|已请求停止/);
-      expect(result.output).toContain('尚未创建');
-      expect(result.output).toContain('没有加入排队');
-      expect(result.output).toContain('回复“排队”');
+      expect(result.output).toBe(ZH_UNANSWERED);
+      assertPlain(result.output);
       expect(center.list(session)).toHaveLength(2);
       expect(result.meta).toBeUndefined();
       cancel.mockRestore();
@@ -353,9 +438,8 @@ describe('delegate_task overflow choice in host', () => {
 
     expect(result.ok).toBe(true);
     assert(result.ok);
-    expect(result.output).toContain('尚未创建');
-    expect(result.output).toContain('没有加入排队');
-    expect(result.output).toContain('回复“排队”');
+    expect(result.output).toBe(ZH_UNANSWERED);
+    assertPlain(result.output);
     expect(persistMessage).toHaveBeenCalledWith(session, expect.objectContaining({ role: 'assistant', content: result.output }));
     expect(result.output).not.toMatch(/no-renderer|aborted|timeout|declined|INVALID_ARGS/i);
     expect(getSessionCommandCenter().list(session)).toHaveLength(2);
@@ -387,16 +471,16 @@ describe('delegate_task overflow choice in host', () => {
     const second = await handler.execute(taskArgs(2), toolContext(session), allow);
     assert(first.ok && second.ok);
     const tasks = getSessionCommandCenter().list(session);
-    expect(first.meta).toEqual({ sessionTask: { outcome: 'accepted', tasks: [{ taskId: tasks[0].id, shortName: '任务1', status: 'running' }] } });
+    expect(first.meta).toEqual({ sessionTask: { outcome: 'accepted', tasks: [{ taskId: tasks[0].id, shortName: '任务1', status: 'running' }] }, modelGuidance: '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：不要让用户去等或确认一张还没出现的审批卡。' });
     const reused = await handler.execute(taskArgs(1), toolContext(session), allow);
     assert(reused.ok);
-    expect(reused.meta).toEqual({ sessionTask: { outcome: 'reused', tasks: [{ taskId: tasks[0].id, shortName: '任务1', status: 'running' }] } });
+    expect(reused.meta).toEqual({ sessionTask: { outcome: 'reused', tasks: [{ taskId: tasks[0].id, shortName: '任务1', status: 'running' }] }, modelGuidance: '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：不要让用户去等或确认一张还没出现的审批卡。' });
     promptMock.mockResolvedValueOnce({ status: 'answered', response: { requestId: 'queue', answers: { 任务已满: '排队' } } });
     const third = await handler.execute(taskArgs(3), toolContext(session), allow);
     assert(third.ok);
     const queued = getSessionCommandCenter().list(session).find((task) => task.shortName === '任务3');
     assert(queued);
-    expect(third.meta).toEqual({ sessionTask: { outcome: 'queued', tasks: [{ taskId: queued.id, shortName: '任务3', status: 'queued' }] } });
+    expect(third.meta).toEqual({ sessionTask: { outcome: 'queued', tasks: [{ taskId: queued.id, shortName: '任务3', status: 'queued' }] }, modelGuidance: '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：不要让用户去等或确认一张还没出现的审批卡。' });
   });
 
   it('documents queue_when_full without telling the model to call AskUserQuestion on overflow', () => {
@@ -426,5 +510,26 @@ describe('delegate_task overflow choice in host', () => {
     const active = getSessionCommandCenter().active(session);
     expect(cancelled.ok ? cancelled.output : '').toContain('同名');
     expect(active.map((t) => t.title)).toEqual(['后台任务 2']);
+  });
+
+  it('keeps readable English short_names in receipts and cancel_task ambiguity lists', async () => {
+    const session = 'session-readable-en';
+    const first = await executeDelegateTask(
+      taskArgs(1, { short_name: 'GitHub Issues', title: 'Summarize GitHub issues notes' }),
+      toolContext(session),
+      allow,
+    );
+    const second = await executeDelegateTask(
+      taskArgs(2, { short_name: 'Pricing Notes', title: 'Summarize pricing notes' }),
+      toolContext(session),
+      allow,
+    );
+    expect(first.ok ? first.output : '').toContain('后台任务「GitHub Issues」已开始');
+    expect(second.ok ? second.output : '').toContain('后台任务「Pricing Notes」已开始');
+
+    const cancelHandler = await cancelTaskModule.createHandler();
+    const ambiguous = await cancelHandler.execute({ target: 'notes' }, toolContext(session), allow);
+    expect(ambiguous.ok ? ambiguous.output : '').toContain('目标不唯一');
+    expect(ambiguous.ok ? ambiguous.output : '').toContain('第1个「GitHub Issues」、第2个「Pricing Notes」');
   });
 });

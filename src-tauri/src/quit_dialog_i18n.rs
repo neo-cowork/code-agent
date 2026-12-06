@@ -48,6 +48,18 @@ pub(crate) fn background_hint(language: QuitDialogLanguage) -> &'static str {
     }
 }
 
+macro_rules! en_three_button_prompt {
+    ($lead:literal) => {
+        concat!(
+            $lead,
+            "\n\n",
+            "Keep Running in Background: Close the window; tasks and scheduled tasks will continue\u{a0}running",
+            "\n\n",
+            "Stop and Quit: Stop all tasks (including scheduled tasks) and\u{a0}quit",
+        )
+    };
+}
+
 pub(crate) fn prompt_text(
     prompt: QuitPrompt,
     offers_background_continue: bool,
@@ -73,13 +85,13 @@ pub(crate) fn prompt_text(
             "无法确认是否有任务在运行。退出将停止运行中的任务和定时任务。"
         }
         (QuitDialogLanguage::En, true, QuitPrompt::RunningTasks) => {
-            "Tasks are currently running.\n\nKeep Running in Background: Close the window; tasks and scheduled tasks will continue running\n\nStop and Quit: Stop all tasks (including scheduled tasks) and quit"
+            en_three_button_prompt!("Tasks are currently running.")
         }
         (QuitDialogLanguage::En, true, QuitPrompt::Both) => {
-            "Tasks are currently running, and there are scheduled tasks.\n\nKeep Running in Background: Close the window; tasks and scheduled tasks will continue running\n\nStop and Quit: Stop all tasks (including scheduled tasks) and quit"
+            en_three_button_prompt!("Tasks are currently running, and there are scheduled tasks.")
         }
         (QuitDialogLanguage::En, true, QuitPrompt::Unverified) => {
-            "Unable to confirm whether tasks are running.\n\nKeep Running in Background: Close the window; tasks and scheduled tasks will continue running\n\nStop and Quit: Stop all tasks (including scheduled tasks) and quit"
+            en_three_button_prompt!("Unable to confirm whether tasks are running.")
         }
         (QuitDialogLanguage::En, false, QuitPrompt::RunningTasks) => {
             "Tasks are currently running. Quitting will stop these tasks."
@@ -112,7 +124,9 @@ mod tests {
                 assert_eq!(parts.len(), 3);
                 assert!(parts[1].starts_with(copy.background_button));
                 assert!(parts[2].starts_with(copy.quit_button));
-                assert!(parts.iter().all(|part| !part.is_empty() && !part.contains('\n')));
+                assert!(parts
+                    .iter()
+                    .all(|part| !part.is_empty() && !part.contains('\n')));
                 assert!(!prompt_text(prompt, false, language).contains('\n'));
             }
         }
@@ -166,5 +180,38 @@ mod tests {
                 .dialog_answer_action(Some(copy.cancel_button)),
             QuitAnswerAction::StayRunning
         );
+    }
+
+    #[test]
+    fn english_three_button_explanations_join_last_two_words_with_nbsp() {
+        for prompt in [
+            QuitPrompt::RunningTasks,
+            QuitPrompt::Both,
+            QuitPrompt::Unverified,
+        ] {
+            let body = quit_prompt_text(prompt, true, QuitDialogLanguage::En);
+            let parts: Vec<&str> = body.split("\n\n").collect();
+            assert_eq!(parts.len(), 3);
+            for paragraph in &parts[1..3] {
+                assert_eq!(*paragraph, paragraph.trim());
+                let words: Vec<&str> = paragraph.split_whitespace().collect();
+                assert!(
+                    words.len() >= 2,
+                    "expected at least two words in paragraph: {paragraph:?}"
+                );
+                let second_last = words[words.len() - 2];
+                let last = words[words.len() - 1];
+                let expected_tail = format!("{second_last}\u{a0}{last}");
+                let Some(before_tail) = paragraph.strip_suffix(&expected_tail) else {
+                    panic!(
+                        "expected U+00A0 (and no other whitespace) between last two words {second_last:?} and {last:?} in {paragraph:?}"
+                    );
+                };
+                assert!(
+                    before_tail.ends_with(' ') && !before_tail.contains('\u{a0}'),
+                    "expected a regular space before the final two-word NBSP pair in {paragraph:?}"
+                );
+            }
+        }
     }
 }

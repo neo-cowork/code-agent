@@ -2,6 +2,7 @@ import type { Message } from '../../shared/contract';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
 import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
+import { OAUTH_FLOW_TIMEOUT_MS } from '../connectors/oauth/oauthCoordinator';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { createLogger } from '../services/infra/logger';
 import type { RunRegistry } from './runRegistry';
@@ -20,6 +21,19 @@ let continuer: Continuer | null = null;
 let probeFactory: EnvResumeProbeFactory | undefined;
 const pendingReclaims = new Map<string, ReturnType<typeof setTimeout>>();
 const loops = new Map<string, { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> }>();
+
+/** Model switch asks the user once and waits for their click — never auto-polls or auto-switches. */
+export function requiresEnvResumePolling(block: Block): boolean {
+  return block.class !== 'quota_exhausted' && block.class !== 'model_capability';
+}
+
+/** Explicit user-confirmed continuation (e.g. model switch click) goes through the registered production continue route. */
+export async function continueParkedEnvRun(input: { sessionId: string; runId: string }): Promise<void> {
+  clearEnvResumeWaiter(input.runId);
+  const fn = continuer;
+  if (!fn) throw new Error('Environment continuation route is unavailable');
+  await fn(input);
+}
 
 /** Registered once by the continue route; arming happens on session return (armEnvResumeOnSessionReturn), never at startup recovery. */
 export function registerEnvResumeContinuer(next: Continuer | null, probe?: EnvResumeProbeFactory): void {
@@ -57,7 +71,7 @@ export function armEnvResumeOnPark(input: { runId: string; sessionId: string; en
   // A permission wait is bounded by one fixed window; a runtime install only by lack of progress (re-armed below on each change).
   const armDeadline = () => {
     if (loop.deadline) clearTimeout(loop.deadline);
-    const window = offline ? offline.deadlineAt - Date.now() : stalled ? ENV_RESUME_RUNTIME_STALL_MS : ENV_RESUME_TIMEOUT_MS;
+    const window = offline ? offline.deadlineAt - Date.now() : stalled ? ENV_RESUME_RUNTIME_STALL_MS : input.envBlocked.class === 'login_expired' ? OAUTH_FLOW_TIMEOUT_MS : ENV_RESUME_TIMEOUT_MS;
     loop.deadline = setTimeout(() => stop(stalled ? 'stalled' : 'timeout'), window);
     loop.deadline.unref?.();
   };
@@ -69,6 +83,9 @@ export function armEnvResumeOnPark(input: { runId: string; sessionId: string; en
     if (!probeFactory) { stop('probe_unavailable'); return; }
     probe = probeFactory(input.envBlocked, { runId: input.runId, sessionId: input.sessionId });
   } catch (error) { stop('probe_unavailable', error); return; }
+  logger.info('Environment auto-continue armed', {
+    runId: input.runId, sessionId: input.sessionId, class: input.envBlocked.class, target: input.envBlocked.target,
+  });
   let lastProgress: number | undefined;
   const poll = async () => {
     try {
@@ -85,6 +102,9 @@ export function armEnvResumeOnPark(input: { runId: string; sessionId: string; en
         const fn = continuer;
         if (!fn) { stop('continuer_unavailable'); return; }
         clearEnvResumeWaiter(input.runId);
+        logger.info('Environment auto-continue continuing', {
+          runId: input.runId, sessionId: input.sessionId, class: input.envBlocked.class, target: input.envBlocked.target,
+        });
         try { await fn({ sessionId: input.sessionId, runId: input.runId }); }
         catch (error) {
           logger.warn('Environment auto-continue stopped', {
@@ -152,6 +172,7 @@ export function armEnvResumeOnSessionReturn(
     const envelope = registry.getDurableEnvelope(recovered.runId);
     if (!envelope || getRunInterruptCause(envelope) !== 'env_blocked' || !envelope.envBlocked) return;
     if (envelope.envBlocked.class === 'offline' && envelope.envBlocked.deadlineAt <= Date.now()) return;
+    if (!requiresEnvResumePolling(envelope.envBlocked)) return;
     armEnvResumeOnPark({ runId: recovered.runId, sessionId: recovered.sessionId, envBlocked: envelope.envBlocked });
     logger.info('Environment auto-continue armed on session return', { runId: recovered.runId, sessionId: recovered.sessionId, entry });
   } catch (error) {

@@ -7,6 +7,9 @@
 // （structuredContent 优先 → JSON in output → list_apps 文本行），无结构化内容且无
 // 可解析文本行时 fail closed。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -20,6 +23,14 @@ const mcpClientState = vi.hoisted(() => ({
   callTool: vi.fn(),
 }));
 
+const execFileMock = vi.hoisted(() => vi.fn());
+const warnMock = vi.hoisted(() => vi.fn());
+
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  execFile: execFileMock,
+}));
+
 vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
   getToolResolver: () => ({
     getDefinition: resolverState.getDefinition,
@@ -29,7 +40,7 @@ vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
 
 vi.mock('../../../src/host/services/infra/logger', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: warnMock, error: vi.fn() }),
 }));
 
 vi.mock('../../../src/host/mcp/mcpClient', () => ({
@@ -37,12 +48,16 @@ vi.mock('../../../src/host/mcp/mcpClient', () => ({
 }));
 
 import { resetDecisionHistory, getDecisionHistory } from '../../../src/host/security/decisionHistory';
+import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { applyAppGrantsSchema } from '../../../src/host/services/core/database/schemaAppGrants';
+import { getConfigService } from '../../../src/host/services/core/configService';
 import {
   bindAppGrantDatabase,
+  listAppSessionGrants,
   mintAppGrantSession,
   mintAppGrantStanding,
+  revokeAppSessionGrant,
 } from '../../../src/host/permissions/appGrantStore';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
 
@@ -97,8 +112,28 @@ function driverListWindows(windows: Array<Record<string, unknown>>) {
   };
 }
 
+function mockBundlePlists(plists: Record<string, unknown>) {
+  execFileMock.mockImplementation((
+    _file: string,
+    args: string[],
+    _options: unknown,
+    callback: (error: Error | null, stdout: string, stderr: string) => void,
+  ) => {
+    const plist = plists[args[4]];
+    if (plist === undefined) callback(new Error('Unreadable plist'), '', '');
+    else callback(null, JSON.stringify(plist), '');
+  });
+}
+
+function setUiLanguage(language: 'zh' | 'en') {
+  const config = getConfigService();
+  const settings = config.getSettings();
+  vi.spyOn(config, 'getSettings').mockReturnValue({ ...settings, ui: { ...settings.ui, language } });
+}
+
 describe('ToolExecutor cua-driver app grants', () => {
   let db: Database.Database;
+  let fixtureDir: string | undefined;
 
   beforeEach(() => {
     resetDecisionHistory();
@@ -111,18 +146,57 @@ describe('ToolExecutor cua-driver app grants', () => {
     resolverState.execute.mockResolvedValue({ success: true, result: 'ok' });
     mcpClientState.callTool.mockReset();
     mcpClientState.callTool.mockResolvedValue({ success: false, output: '' });
+    execFileMock.mockReset();
+    mockBundlePlists({});
+    warnMock.mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    vi.restoreAllMocks();
     resetPermissionModeManager();
     db.close();
+    if (fixtureDir) {
+      await rm(fixtureDir, { recursive: true });
+      fixtureDir = undefined;
+    }
   });
+
+  async function calculatorBundleFixture() {
+    fixtureDir = await mkdtemp(join(tmpdir(), 'cua-app-grant-'));
+    const path = join(fixtureDir, 'Calculator.app');
+    const file = join(path, 'Contents', 'Resources', 'InfoPlist.loctable');
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, 'first revision');
+    return { path, file };
+  }
 
   function driverLookupResolves(payloadByTool: Record<string, unknown>) {
     mcpClientState.callTool.mockImplementation(
       async (_id: string, _server: string, toolName: string) =>
         payloadByTool[toolName] ?? { success: false, output: '' },
     );
+  }
+
+  function executorWithApprovalResponse(response: 'allow_session' | 'allow_standing') {
+    const cards: unknown[] = [];
+    const responses: string[] = [];
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => getConfigService().getSettings(),
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      onEvent: (event) => {
+        if (event.type !== 'permission_request' || event.data.resolved) return;
+        const { id, details } = event.data;
+        cards.push(details.targetApp);
+        queueMicrotask(() => responses.push(island.handlePermissionResponse(id, response)));
+      },
+    });
+    const executor = new ToolExecutor({
+      requestPermission: (request) => island.requestPermission(request),
+      workingDirectory: '/tmp/workbench',
+    });
+    return { executor, cards, responses };
   }
 
   it('asks with the resolved target app before a grant exists', async () => {
@@ -448,22 +522,215 @@ describe('ToolExecutor cua-driver app grants', () => {
     expect(resolverState.execute).toHaveBeenCalledTimes(1);
   });
 
-  it('launch_app takes its app identity from bundle_id/name args without a driver lookup', async () => {
+  it('launch_app with only a name uses that name without a driver lookup', async () => {
     resolverState.getDefinition.mockReturnValue(cuaActionDefinition('launch_app'));
     const requestPermission = vi.fn().mockResolvedValue(true);
     const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
     const result = await executor.execute(
       'mcp__cua-driver__launch_app',
-      { bundle_id: 'com.apple.TextEdit', name: 'TextEdit' },
+      { name: 'TextEdit' },
       { sessionId: 's1' },
     );
     expect(result.success).toBe(true);
     expect(requestPermission).toHaveBeenCalledTimes(1);
-    expect(requestPermission.mock.calls[0][0].details.targetApp).toEqual({
-      name: 'TextEdit',
-      bundleId: 'com.apple.TextEdit',
-    });
+    expect(requestPermission.mock.calls[0][0].details.targetApp).toEqual({ name: 'TextEdit' });
     expect(mcpClientState.callTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { language: 'zh', bundleId: 'com.apple.calculator', app: 'Calculator', expected: '计算器' },
+    { language: 'en', bundleId: 'com.apple.calculator', app: 'Calculator', expected: 'Calculator' },
+    { language: 'zh', bundleId: 'com.apple.TextEdit', app: 'TextEdit', expected: '文本编辑', modelName: 'Model label' },
+  ] as const)('shows the $language launch card for $app as $expected', async ({
+    language, bundleId, app, expected, ...row
+  }) => {
+    setUiLanguage(language);
+    resolverState.getDefinition.mockReturnValue(cuaActionDefinition('launch_app'));
+    const path = `/Applications/${app}.app`;
+    driverLookupResolves({
+      list_apps: driverListApps([{ pid: 0, running: false, name: app, bundle_id: bundleId, launch_path: path }]),
+    });
+    mockBundlePlists({
+      '/Applications/Calculator.app/Contents/Resources/InfoPlist.loctable': {
+        zh_CN: { CFBundleDisplayName: '计算器', CFBundleName: 'Calculator' },
+        en_GB: { CFBundleDisplayName: 'Calculator' },
+      },
+      '/Applications/TextEdit.app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings': {
+        CFBundleName: '文本编辑',
+      },
+    });
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
+
+    const result = await executor.execute('mcp__cua-driver__launch_app', {
+      bundle_id: bundleId,
+      ...('modelName' in row ? { name: row.modelName } : {}),
+    }, { sessionId: 's1' });
+
+    expect(result.success).toBe(true);
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(requestPermission.mock.calls[0][0].details.targetApp).toEqual({ name: expected, bundleId });
+    expect(execFileMock).toHaveBeenCalledWith(
+      'plutil', ['-convert', 'json', '-o', '-', `${path}/Contents/Resources/InfoPlist.loctable`],
+      expect.anything(), expect.any(Function),
+    );
+  });
+
+  it('one allow_session covers later Calculator launches and clicks in the same conversation', async () => {
+    setUiLanguage('zh');
+    const bundleId = 'com.apple.calculator';
+    const { path, file } = await calculatorBundleFixture();
+    mockBundlePlists({
+      [file]: { zh_CN: { CFBundleDisplayName: '计算器' } },
+    });
+    driverLookupResolves({
+      list_apps: driverListApps([
+        { pid: 111, running: true, name: 'Calculator', bundle_id: bundleId, launch_path: path },
+      ]),
+    });
+    resolverState.getDefinition.mockImplementation((toolName: string) =>
+      cuaActionDefinition(toolName.replace('mcp__cua-driver__', '')),
+    );
+
+    const { executor, cards, responses } = executorWithApprovalResponse('allow_session');
+    const launch = { bundle_id: bundleId };
+    const click = { pid: 111, x: 10, y: 20 };
+    const cardCounts: number[] = [];
+    for (const [tool, args, sessionId, runId] of [
+      ['launch_app', launch, 's1', 'turn-1'],
+      ['click', click, 's1', 'turn-1'],
+      ['launch_app', launch, 's1', 'turn-2'],
+      ['click', click, 's1', 'turn-2'],
+      ['click', click, 's2', 'turn-3'],
+    ] as const) {
+      const before = cards.length;
+      const result = await executor.execute(`mcp__cua-driver__${tool}`, args, { sessionId, runId });
+      expect(result.success).toBe(true);
+      cardCounts.push(cards.length - before);
+    }
+
+    expect(cardCounts).toEqual([1, 0, 0, 0, 1]);
+    expect(responses).toEqual(['delivered', 'delivered']);
+    expect(cards).toEqual([
+      { name: '计算器', bundleId },
+      { name: '计算器', bundleId },
+    ]);
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+    const appKey = `bundle:${bundleId}`;
+    expect(listAppSessionGrants()).toContainEqual(expect.objectContaining({ sessionId: 's1', appKey, name: '计算器' }));
+    expect(revokeAppSessionGrant('s1', appKey)).toBe(true);
+    const afterRevoke = await executor.execute('mcp__cua-driver__click', click, { sessionId: 's1', runId: 'turn-4' });
+    expect(afterRevoke.success).toBe(true);
+    expect(cards).toHaveLength(3);
+  });
+
+  it('requires fresh approval when a localized bundle shares the name of an existing grant', async () => {
+    setUiLanguage('zh');
+    const bundleId = 'example.other-calculator';
+    const path = '/Applications/Other Calculator.app';
+    mockBundlePlists({
+      [`${path}/Contents/Resources/InfoPlist.loctable`]: { zh_CN: { CFBundleDisplayName: '计算器' } },
+    });
+    driverLookupResolves({
+      list_apps: driverListApps([
+        { pid: 211, name: 'Other Calculator', bundle_id: bundleId, launch_path: path },
+      ]),
+    });
+    resolverState.getDefinition.mockImplementation((toolName: string) =>
+      cuaActionDefinition(toolName.replace('mcp__cua-driver__', '')),
+    );
+    mintAppGrantSession('s1', { name: '计算器' });
+    mintAppGrantStanding({ name: '计算器', bundleId });
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
+
+    expect((await executor.execute('mcp__cua-driver__launch_app', { bundle_id: bundleId }, { sessionId: 's1' })).success).toBe(true);
+    expect((await executor.execute('mcp__cua-driver__click', { pid: 211, x: 1, y: 2 }, { sessionId: 's1' })).success).toBe(true);
+    expect(requestPermission).toHaveBeenCalledTimes(2);
+    for (const [request] of requestPermission.mock.calls) {
+      expect(request.details.targetApp).toEqual({ name: '计算器', bundleId });
+    }
+  });
+
+  it('keeps localized standing grants bundle-bound across a store restart', async () => {
+    setUiLanguage('zh');
+    const bundleId = 'example.calculator';
+    const { path, file } = await calculatorBundleFixture();
+    mockBundlePlists({
+      [file]: { zh_CN: { CFBundleDisplayName: '计算器' } },
+    });
+    driverLookupResolves({
+      list_apps: driverListApps([{ pid: 411, name: 'Example Calculator', bundle_id: bundleId, launch_path: path }]),
+      list_windows: driverListWindows([{ window_id: 55, pid: 412, app_name: '计算器' }]),
+    });
+    resolverState.getDefinition.mockImplementation((toolName: string) =>
+      cuaActionDefinition(toolName.replace('mcp__cua-driver__', '')),
+    );
+    const { executor, cards, responses } = executorWithApprovalResponse('allow_standing');
+
+    expect((await executor.execute('mcp__cua-driver__launch_app', { bundle_id: bundleId }, { sessionId: 's1' })).success).toBe(true);
+    expect(responses).toEqual(['delivered']);
+    bindAppGrantDatabase(db, true);
+    expect((await executor.execute('mcp__cua-driver__click', { pid: 411, x: 1, y: 2 }, { sessionId: 's2' })).success).toBe(true);
+    expect(cards).toEqual([{ name: '计算器', bundleId }]);
+    expect((await executor.execute('mcp__cua-driver__click', { window_id: 55, x: 1, y: 2 }, { sessionId: 's2' })).success).toBe(true);
+    expect(cards).toEqual([{ name: '计算器', bundleId }, { name: '计算器' }]);
+
+    await writeFile(file, 'changed bundle display name');
+    mockBundlePlists({ [file]: { zh_CN: { CFBundleDisplayName: '新计算器' } } });
+    expect((await executor.execute('mcp__cua-driver__launch_app', { bundle_id: bundleId }, { sessionId: 's2' })).success).toBe(true);
+    expect(cards).toEqual([{ name: '计算器', bundleId }, { name: '计算器' }, { name: '新计算器', bundleId }]);
+  });
+
+  it('uses the driver name if the localized bundle is unreadable and warns why', async () => {
+    resolverState.getDefinition.mockReturnValue(cuaActionDefinition('launch_app'));
+    const bundleId = 'example.unreadable';
+    driverLookupResolves({
+      list_apps: driverListApps([{
+        pid: 0, running: false, name: 'Driver name', bundle_id: bundleId, launch_path: '/Applications/Unreadable.app',
+      }]),
+    });
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
+    const result = await executor.execute('mcp__cua-driver__launch_app', { bundle_id: bundleId, name: 'Model name' }, { sessionId: 's1' });
+
+    expect(result.success).toBe(true);
+    expect(execFileMock).toHaveBeenCalled();
+    expect(requestPermission.mock.calls[0][0].details.targetApp).toEqual({ name: 'Driver name', bundleId });
+    expect(warnMock).toHaveBeenCalledWith('Localized app bundle name unavailable', expect.objectContaining({ bundleId }));
+  });
+
+  it('uses the bundle id if list_apps has no matching entry and warns why', async () => {
+    resolverState.getDefinition.mockReturnValue(cuaActionDefinition('launch_app'));
+    const bundleId = 'example.missing';
+    driverLookupResolves({ list_apps: driverListApps([]) });
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
+    const result = await executor.execute('mcp__cua-driver__launch_app', { bundle_id: bundleId, name: 'Model name' }, { sessionId: 's1' });
+
+    expect(result.success).toBe(true);
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(requestPermission.mock.calls[0][0].details.targetApp).toEqual({ name: bundleId, bundleId });
+    expect(warnMock).toHaveBeenCalledWith('Driver app entry not found', { bundleId });
+    expect(warnMock).toHaveBeenCalledWith('Driver app name unavailable; using bundle identifier', { bundleId });
+  });
+
+  it('never sends a bundle id containing shell characters to execFile', async () => {
+    resolverState.getDefinition.mockReturnValue(cuaActionDefinition('launch_app'));
+    const bundleId = 'example;invalid';
+    driverLookupResolves({
+      list_apps: driverListApps([{
+        pid: 0, running: false, name: 'Driver name', bundle_id: bundleId, launch_path: '/Applications/Invalid.app',
+      }]),
+    });
+    const requestPermission = vi.fn().mockResolvedValue(false);
+    const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
+    const result = await executor.execute('mcp__cua-driver__launch_app', { bundle_id: bundleId }, { sessionId: 's1' });
+
+    expect(result.success).toBe(false);
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(requestPermission.mock.calls[0][0].details.targetApp).toEqual({ name: bundleId, bundleId });
+    expect(warnMock).toHaveBeenCalledWith('Invalid app bundle identifier; using literal identifier as app name');
   });
 
   it('launch_app without bundle_id/name fails closed', async () => {

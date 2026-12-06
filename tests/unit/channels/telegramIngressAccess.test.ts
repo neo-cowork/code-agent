@@ -69,7 +69,7 @@ async function drive(config: Partial<TelegramChannelConfig>, input: unknown) {
 }
 
 describe('Telegram ingress access', () => {
-  it('emits an unknown private sender as guest and the bridge physically crops the tool table', async () => {
+  it('emits an unknown private sender as guest and passes an explicit empty tool list', async () => {
     const result = await drive({}, ctx({ chatType: 'private' }));
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0].ingressAuth).toBe('guest');
@@ -93,7 +93,7 @@ describe('Telegram ingress access', () => {
       undefined,
       { sendText: vi.fn(async () => ({ success: true })) },
     );
-    expect(allowedToolNames).toEqual(['Read']);
+    expect(allowedToolNames).toEqual([]);
   });
 
   it('drops a group message that neither mentions nor replies to the bot', async () => {

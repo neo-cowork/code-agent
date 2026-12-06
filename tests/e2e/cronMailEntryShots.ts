@@ -5,7 +5,7 @@
 // getConnectorRegistry().register() 注入假 mail 连接器，不触碰真实 Mail.app）。
 // 形态由 NEO_FAKE_MAIL_STATE 驱动（每次 playwright 进程跑一种）：
 //   ready / not-authorized / denied-after-ready / unsupported / not-enabled
-// ready 跑编辑器 + /schedule 确认卡两组截图；四种不可用态各出一张状态截图。
+// ready 跑编辑器 + /schedule 确认卡两组截图；四种不可用态各出 zh/en 两张状态截图。
 // /schedule 的 generateFromPrompt 在 HTTP 层固定回放一份 mail 草案（被验的是
 // 确认卡与卡内选择，不是模型；真模型真跑见证据档 ⑦）。
 // ============================================================================
@@ -15,6 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { cronCenterEn, cronCenterZh } from '../../src/renderer/i18n/cronCenter';
 import { cronEditorChromeEn, cronEditorChromeZh } from '../../src/renderer/i18n/cronEditorChrome';
+import { enSettingsSystem } from '../../src/renderer/i18n/enSettingsSystem';
+import { zhSettingsSystem } from '../../src/renderer/i18n/zhSettingsSystem';
 
 test.setTimeout(120_000);
 test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -24,8 +26,20 @@ const STATE = process.env.NEO_FAKE_MAIL_STATE ?? 'ready';
 
 type Lang = 'zh' | 'en';
 const COPY = {
-  zh: { cc: cronCenterZh.cronCenter, chrome: cronEditorChromeZh.editorChrome, newTask: '新任务' },
-  en: { cc: cronCenterEn.cronCenter, chrome: cronEditorChromeEn.editorChrome, newTask: 'New task' },
+  zh: {
+    cc: cronCenterZh.cronCenter,
+    chrome: cronEditorChromeZh.editorChrome,
+    native: zhSettingsSystem.nativeConnectors,
+    openSystemSettings: zhSettingsSystem.nativeConnectors.openAutomationSettings,
+    newTask: '新任务',
+  },
+  en: {
+    cc: cronCenterEn.cronCenter,
+    chrome: cronEditorChromeEn.editorChrome,
+    native: enSettingsSystem.nativeConnectors,
+    openSystemSettings: enSettingsSystem.nativeConnectors.openAutomationSettings,
+    newTask: 'New task',
+  },
 };
 
 /** 界面语言走设置读取口（同 cronCloudUnconfiguredScheduleShots）：只改 ui.language，其余原样。 */
@@ -267,30 +281,42 @@ for (const lang of ['zh', 'en'] as const) {
   });
 }
 
-test('编辑器：连接器不可用三态的可区分提示', async ({ page }) => {
-  // denied-after-ready（FB-541：缓存 ready 后 -1743）走 not-authorized 同款验收：
-  // 专用「未授权」提示 + 去设置按钮，而不是只有重试的通用 read-error 提示。
-  test.skip(!['not-authorized', 'denied-after-ready', 'unsupported', 'not-enabled'].includes(STATE), '仅不可用态跑');
-  await waitForAppReady(page);
-  await openEditorOnMailSchedule(page);
+for (const lang of ['zh', 'en'] as const) {
+  test(`编辑器：连接器不可用态的可区分提示与按钮 · ${lang}`, async ({ page }) => {
+    // denied-after-ready（FB-541：缓存 ready 后 -1743）走 not-authorized 同款验收：
+    // 专用「未授权」提示 +「打开系统设置」+「重试」，而不是只有重试的通用 read-error 提示。
+    test.skip(!['not-authorized', 'denied-after-ready', 'unsupported', 'not-enabled'].includes(STATE), '仅不可用态跑');
+    const { cc, native, openSystemSettings } = COPY[lang];
+    await useLanguage(page, lang);
+    await waitForAppReady(page);
+    await openEditorOnMailSchedule(page, lang);
 
-  const expected = {
-    'not-authorized': '还没有通过授权',
-    'denied-after-ready': '还没有通过授权',
-    unsupported: '只在 macOS',
-    'not-enabled': '还没有启用邮件连接器',
-  }[STATE] ?? '';
-  await expect(page.getByTestId('cron-event-mail-unavailable')).toContainText(expected, { timeout: 10_000 });
+    const notAuthorized = STATE === 'not-authorized' || STATE === 'denied-after-ready';
+    const expected = notAuthorized
+      ? native.grid.detailCode.automation_not_authorized.replace('{name}', native.grid.labels.mail)
+      : STATE === 'unsupported' ? cc.eventMailUnavailablePlatform : cc.eventMailUnavailableNotEnabled;
+    // 没授权：系统设置（macOS 记住了拒绝，不会再弹窗）+ 重试；没启用：Neo 的连接器设置；平台不支持：无可修复动作。
+    const buttons = notAuthorized
+      ? [openSystemSettings, cc.eventMailRetry]
+      : STATE === 'not-enabled' ? [cc.eventMailGoSettings] : [];
+    const banner = page.getByTestId('cron-event-mail-unavailable');
+    await expect(banner.locator('p')).toHaveText(expected, { timeout: 10_000 });
+    if (buttons.length > 0) {
+      await expect(banner.getByRole('button')).toHaveText(buttons);
+    } else {
+      await expect(banner.getByRole('button')).toHaveCount(0);
+    }
+    const visible = await Promise.all(buttons.map(async (name) => {
+      const button = banner.getByRole('button', { name, exact: true });
+      await expect(button).toBeVisible();
+      return `${name}=${await button.isVisible()}`;
+    }));
+    // 不点「打开系统设置」：本夹具跑真 host IPC，会在共用的 Mac 上真的打开系统设置（抢焦点）；点击由 jsdom 用例证明。
+    console.log(`ASSERT mail-entry-editor-${STATE}-${lang}: banner=${JSON.stringify(await banner.locator('p').innerText())} buttons=${JSON.stringify(await banner.getByRole('button').allInnerTexts())} visible=${JSON.stringify(visible)}`);
 
-  if (STATE === 'not-authorized' || STATE === 'denied-after-ready' || STATE === 'not-enabled') {
-    await expect(page.getByRole('dialog').getByRole('button', { name: '去设置' })).toBeVisible();
-  } else {
-    // 平台不支持：无可修复动作，不出去设置按钮。
-    await expect(page.getByRole('dialog').getByRole('button', { name: '去设置' })).toHaveCount(0);
-  }
-
-  fs.mkdirSync(SHOT_DIR, { recursive: true });
-  // 不可用提示在 modal 滚动区内：滚进视口再截（否则截到的只有上半段任务信息）。
-  await page.getByTestId('cron-event-mail-unavailable').evaluate((el) => el.scrollIntoView({ block: 'center' }));
-  await page.screenshot({ path: path.join(SHOT_DIR, `mail-entry-editor-${STATE}.png`) });
-});
+    fs.mkdirSync(SHOT_DIR, { recursive: true });
+    // 不可用提示在 modal 滚动区内：滚进视口再截（否则截到的只有上半段任务信息）。
+    await banner.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: path.join(SHOT_DIR, `mail-entry-editor-${STATE}-${lang}.png`) });
+  });
+}

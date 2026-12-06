@@ -49,9 +49,29 @@ export function truncateToolOutput(output: string, maxLength = 1000): string {
   return output;
 }
 
+// rm 的选项是一串 token（-rfv / -R / --recursive / -fr / -r -f 互为等价写法），不是
+// 固定词表——按 `(-r|-rf|-f)` 词表匹配会漏掉等价写法。token = `-<字母簇>` 或
+// `--<单词>`（可带 `=值`），后随空白。沿用旧正则的无锚点风格：左侧不加 `\b`，
+// 避免把当前判危险的串（如 `confirm /x` 里的 rm 子串）放回安全侧。
+// 已知天花板：`--` 结束选项符不是 token（`rm -- /x`、`rm -rf -- /x` 新旧都不命中）；
+// `rm -rf/x` 这类选项后无空白的形状新文法不再命中（旧 `\s*` 命中），
+// 但 rm 本身会拒绝执行这种非法选项写法，收窄方向无害。带引号目标
+// `rm -rf "/x"` 不受影响：canonicalizeCommand 已先剥引号。
+const RM_OPTION_TOKEN = String.raw`(?:-[A-Za-z]+|--[A-Za-z][\w-]*(?:=\S+)?)`;
+const RM_RECURSIVE_OR_FORCE_TOKEN = String.raw`(?:-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)`;
+const RM_ABSOLUTE_TARGET = String.raw`(?:${RM_OPTION_TOKEN}\s+)*[/~]`;
+// 默认档：rm + 零个或多个选项 token + `/`/`~` 目标 → 危险（裸 `rm /abs/file` 仍命中）。
+const RM_ABSOLUTE_DELETE = new RegExp(`rm\\s+${RM_ABSOLUTE_TARGET}`);
+// 单文件删除档：同上，但至少一个选项 token 必须是递归/强制（含 r/R/f 的短簇或
+// --recursive/--force），否则 `rm /abs/file`、`rm -v /abs/file` 这类普通单文件
+// 删除会被误标成不可逆。
+const RM_TARGETED_DELETE = new RegExp(
+  `rm\\s+(?=(?:${RM_OPTION_TOKEN}\\s+)*${RM_RECURSIVE_OR_FORCE_TOKEN}\\s)${RM_ABSOLUTE_TARGET}`,
+);
+
 export function isDangerousCommand(command: string, singleFileDelete = false): boolean {
   const dangerousPatterns = [
-    singleFileDelete ? /rm\s+(-r|-rf|-f)\s*[/~]/ : /rm\s+(-r|-rf|-f)?\s*[/~]/,
+    singleFileDelete ? RM_TARGETED_DELETE : RM_ABSOLUTE_DELETE,
     /rm\s+-rf?\s+\*/,
     />\s*\/dev\/sd/,
     /mkfs/,

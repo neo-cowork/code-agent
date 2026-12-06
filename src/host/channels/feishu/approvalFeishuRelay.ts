@@ -13,7 +13,9 @@
 // first-responder-wins，重复点击/多口抢答天然幂等）。
 // ============================================================================
 
-import { PARKED_APPROVAL_ENTRY_PATH } from '../../../shared/parkedApprovalLocation';
+import { FEISHU_APPROVAL_CARD_TEXT } from '../../../shared/i18n/feishuApprovalCard';
+import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { approvalParkEvents } from '../../agent/approvalParkEvents';
 import { getChannelManager } from '../channelManager';
 import { getSessionManager } from '../../services';
@@ -98,13 +100,15 @@ export function decodeApprovalValue(value: string | undefined | null): DecodedAp
   return { resolution: r, approvalId: a, sessionId: s };
 }
 
-/** 卡片人话正文：工具名 + external 徽标 + 真实页面入口提示。 */
+/** 卡片人话正文：用户语义动作名（与网页审批卡同源）+ external 徽标 + 真实页面入口提示，不露内部工具名。 */
 function buildParkedCardText(tool: string, riskClass: string | null | undefined): string {
-  const lines = ['**有操作等你确认**', `无人值守任务想执行 \`${tool}\`。`];
+  const locale = getHostUiLocale();
+  const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
+  const lines = [copy.heading, copy.action.replace('{label}', () => toolUserLabel(tool, locale))];
   if (riskClass === 'external') {
-    lines.push('⚠️ 离开本机：该操作会发送到外部，发出后收不回。');
+    lines.push(copy.external);
   }
-  lines.push(`在${PARKED_APPROVAL_ENTRY_PATH}也能处理；点下方按钮可直接批准或拒绝。`);
+  lines.push(copy.entry);
   return lines.join('\n');
 }
 
@@ -158,9 +162,10 @@ export class ApprovalFeishuRelay {
       const channel = getChannelManager().getActiveChannel(target.accountId);
       if (!hasFeishuCardApi(channel)) return;
 
+      const copy = FEISHU_APPROVAL_CARD_TEXT[getHostUiLocale()];
       const buttons = [
-        { text: '✅ 批准', value: encodeApprovalValue('allow', event.id, event.sessionId) },
-        { text: '⛔ 拒绝', value: encodeApprovalValue('deny', event.id, event.sessionId) },
+        { text: copy.approve, value: encodeApprovalValue('allow', event.id, event.sessionId) },
+        { text: copy.reject, value: encodeApprovalValue('deny', event.id, event.sessionId) },
       ];
       const result = await channel.sendCard(
         target.chatId,
@@ -191,8 +196,10 @@ export class ApprovalFeishuRelay {
     try {
       const channel = getChannelManager().getActiveChannel(record.accountId);
       if (!hasFeishuCardApi(channel)) return;
-      const label = event.status === 'approved' ? '✅ 已批准' : '⛔ 已拒绝';
-      await channel.updateCard(record.messageId, `${label}：\`${record.tool}\``);
+      const locale = getHostUiLocale();
+      const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
+      const verdict = event.status === 'approved' ? copy.approved : copy.rejected;
+      await channel.updateCard(record.messageId, verdict.replace('{label}', () => toolUserLabel(record.tool, locale)));
     } catch (err) {
       logger.warn('Failed to update resolved approval card', err);
     }
@@ -257,7 +264,7 @@ export class ApprovalFeishuRelay {
     const channel = getChannelManager().getActiveChannel(accountId);
     if (!channel || typeof channel.sendMessage !== 'function') return;
     try {
-      await channel.sendMessage({ chatId, content: '无权批准' });
+      await channel.sendMessage({ chatId, content: FEISHU_APPROVAL_CARD_TEXT[getHostUiLocale()].unauthorized });
     } catch (err) {
       logger.warn('Failed to reply to unauthorised Feishu approval click', err);
     }

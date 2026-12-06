@@ -14,7 +14,9 @@ type HandedOffOutcome = 'completed' | 'failed' | 'running' | 'neutral';
 
 /** The call's own outcome sources, which always outrank any agent row. */
 function ownOutcome(toolCall: ToolCall | undefined, sessionId: string | null | undefined, tasks?: readonly Task[]) {
-  const result = isToolInterruptionPlaceholder(toolCall?.result?.error) ? undefined : toolCall?.result;
+  // 取消/崩溃清算占位不是执行结局。剥掉之后不能再被「整轮还在流」复活成运行中。
+  const interruptedByClosure = isToolInterruptionPlaceholder(toolCall?.result?.error);
+  const result = interruptedByClosure ? undefined : toolCall?.result;
   // A call the host handed to a background task is settled by that task's row, which is keyed by the
   // handoff's own id (stamped on the sealed result), not by this call's id.
   const handoffTaskId = result?.metadata?.code === 'HANDED_OFF_TO_BACKGROUND'
@@ -22,7 +24,7 @@ function ownOutcome(toolCall: ToolCall | undefined, sessionId: string | null | u
   const task = toolCall && sessionId ? tasks?.find(candidate =>
     candidate.sessionId === sessionId && (candidate.toolCallId === toolCall.id
       || (handoffTaskId !== undefined && candidate.toolCallId === handoffTaskId))) : undefined;
-  return { result, task };
+  return { result, task, interruptedByClosure };
 }
 
 /** An agent row can only settle a result-less call that has no ledger task and names its owning agent. */
@@ -49,7 +51,7 @@ export function resolveToolCallTerminalState(input: {
   delegatedWork?: 'working' | 'completed' | 'failed' | 'cancelled';
 }) {
   const { toolCall, sessionId, sessionLive, awaitingApproval, approvalAnswered, interruptionReason, delegatedWork } = input;
-  const { result, task } = ownOutcome(toolCall, sessionId, input.tasks);
+  const { result, task, interruptedByClosure } = ownOutcome(toolCall, sessionId, input.tasks);
   // 同一轮已交给后台任务的调用：工作没丢，不当失败、也不读作「没执行」。
   const handedOff = result?.metadata?.code === 'HANDED_OFF_TO_BACKGROUND';
   const agentId = input.agentId
@@ -60,9 +62,11 @@ export function resolveToolCallTerminalState(input: {
     || (toolCall && candidate.task?.toolCallId === toolCall.id && candidate.task.sessionId === sessionId));
   let state: TerminalState;
   let handedOffOutcome: HandedOffOutcome | undefined;
+  // 崩溃/取消清算是这条调用自己的终态。委托进度、审批在途、任务行和整轮 sessionLive 都不能把它复活成运行中。
+  if (interruptedByClosure) state = 'interrupted';
   // A delegation's result only acknowledges the dispatch, so the delegated work's own record outranks it
   // (a failure already recovered by a later success stays settled).
-  if (delegatedWork && result?.metadata?.recovered !== true) state = delegatedWork === 'working' ? 'running' : delegatedWork === 'cancelled' ? 'interrupted' : delegatedWork;
+  else if (delegatedWork && result?.metadata?.recovered !== true) state = delegatedWork === 'working' ? 'running' : delegatedWork === 'cancelled' ? 'interrupted' : delegatedWork;
   // Otherwise an actual call outcome takes precedence over every inferred task/agent outcome.
   else if (result && handedOff) {
     // Not a failure a later success fixed: the step's state is whatever the task it was handed to ended as.

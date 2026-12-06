@@ -1,5 +1,6 @@
 import type { RuntimeAssetResolverOptions } from './runtimeAssetResolver';
 import { requireOptionalNodeModule } from './nodeModuleLoader';
+import { traceLoopSyncOp } from '../services/infra/loopBreadcrumbs';
 
 type PlaywrightModule = typeof import('playwright');
 
@@ -27,17 +28,19 @@ function isPlaywrightModule(value: unknown): value is PlaywrightModule {
 }
 
 export async function loadPlaywright(options: PlaywrightLoadOptions = {}): Promise<PlaywrightLoadResult> {
-  let loaded = requireOptionalNodeModule<unknown>('playwright', options);
+  const requirePlaywright = () => traceLoopSyncOp('playwright', 'load-module',
+    () => requireOptionalNodeModule<unknown>('playwright', options));
+  let loaded = requirePlaywright();
   if (!loaded.ok && loaded.missingPackage) {
     try {
       if (options.prepareRuntimeAsset) {
         await options.prepareRuntimeAsset('playwright-browser-runtime');
-        loaded = requireOptionalNodeModule<unknown>('playwright', options);
+        loaded = requirePlaywright();
       } else {
         const { isUpdateServiceInitialized, prepareRuntimeAssetOnDemand } = await import('../services/cloud/updateService');
         if (isUpdateServiceInitialized()) {
           await prepareRuntimeAssetOnDemand('playwright-browser-runtime');
-          loaded = requireOptionalNodeModule<unknown>('playwright', options);
+          loaded = requirePlaywright();
         }
       }
     } catch (error) {

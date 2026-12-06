@@ -57,10 +57,11 @@ function taskPanelSegment(): TurnSegment {
     stamp: null,
     inProgress: false,
     toolDispatches: [
-      { toolName: 'TaskManager', success: true, durationMs: 8, error: null, fromCache: false, bucket: 'other' },
+      { toolName: 'TaskManager', success: true, notRun: false, durationMs: 8, error: null, fromCache: false, bucket: 'other' },
       {
         toolName: 'futureCamelTool',
         success: false,
+        notRun: false,
         durationMs: 12,
         error: '[cancelled] VendorRouterError at internal.ts:18',
         fromCache: false,
@@ -76,6 +77,7 @@ function taskPanelSegment(): TurnSegment {
     tokens: { input: 0, output: 0, cacheRead: 0 },
     toolCounts: { read: 0, write: 0, command: 0, browser: 0, other: 2 },
     failedToolCount: 1,
+    notRunToolCount: 0,
     tokenAnomaly: false,
     lastToolBucket: 'other',
     inferenceCalls: [],
@@ -137,11 +139,11 @@ describe('renderer human-pipe consumer contract', () => {
     const segment = taskPanelSegment();
     segment.toolDispatches = [
       {
-        toolName: 'calendar', toolAction: 'list_calendars', success: true,
+        toolName: 'calendar', toolAction: 'list_calendars', success: true, notRun: false,
         durationMs: 8, error: null, fromCache: false, bucket: 'other',
       },
       {
-        toolName: 'calendar', toolAction: 'list_events', success: true,
+        toolName: 'calendar', toolAction: 'list_events', success: true, notRun: false,
         durationMs: 12, error: null, fromCache: false, bucket: 'other',
       },
     ];

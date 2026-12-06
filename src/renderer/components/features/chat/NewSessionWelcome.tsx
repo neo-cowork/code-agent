@@ -1,8 +1,9 @@
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, CalendarCheck, ClipboardList, FileSpreadsheet, Radar } from 'lucide-react';
 import type { SessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
-import { PLAIN_CHAT_SUMMARY_LABEL } from '@shared/contract/sessionWorkspace';
+import { isPlainChatSummary } from '@shared/i18n/sessionWorkbenchLabels';
 import { useI18n } from '../../../hooks/useI18n';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import type { Translations } from '../../../i18n';
@@ -167,7 +168,7 @@ export const NewSessionWelcome: React.FC<{
         const entry = entries.find((candidate) => candidate.roleId === expertRoleId);
         setExpert({
           name: (entry?.displayName?.trim() ? localizeBuiltinRole(expertRoleId, { name: entry.displayName.trim() }, language).name : '') || expertRoleId,
-          cards: buildExpertRoleCards(entry?.icon, entry?.quickPrompts ?? [], proposals),
+          cards: buildExpertRoleCards(entry?.icon, localizeBuiltinRoleCopy(expertRoleId, { quickPrompts: entry?.quickPrompts ?? [] }, language).quickPrompts, proposals),
         });
       })
       .catch(() => {
@@ -328,7 +329,7 @@ function buildNewSessionContextDetails(t: Translations, snapshot?: SessionWorkbe
 
   const parts: string[] = [];
   const summary = snapshot.summary?.trim();
-  if (summary && summary !== PLAIN_CHAT_SUMMARY_LABEL) {
+  if (summary && !isPlainChatSummary(summary)) {
     parts.push(summary);
   }
 

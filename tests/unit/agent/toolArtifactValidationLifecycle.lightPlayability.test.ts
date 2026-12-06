@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -8,6 +8,7 @@ import type { RunFinalizer } from '../../../src/host/agent/runtime/runFinalizer'
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { handleModifiedArtifactValidation } from '../../../src/host/agent/runtime/toolArtifactValidationLifecycle';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
+import { getConfigService } from '../../../src/host/services/core/configService';
 
 // 端到端接线测试（不 mock 校验器）：Write 落盘 → light 契约 → 真实浏览器可玩性冒烟
 // → 崩溃产物翻 failure 进 repair / 健康产物放行。复刻 dogfood 实锤的
@@ -82,21 +83,35 @@ function makeCtx(overrides: Partial<RuntimeContext> = {}): RuntimeContext {
 
 function makeHarness(filePath: string, content: string) {
   const contextAssembly = { injectSystemMessage: vi.fn() } as unknown as ContextAssembly;
-  const runFinalizer = { emitTaskProgress: vi.fn() } as unknown as RunFinalizer;
+  const emitTaskProgress = vi.fn<RunFinalizer['emitTaskProgress']>();
+  const runFinalizer = { emitTaskProgress } as unknown as RunFinalizer;
   const toolCall: ToolCall = {
     id: 'call_write_game',
     name: 'Write',
     arguments: { file_path: filePath, content },
   };
   const toolResult: ToolResult = { toolCallId: 'call_write_game', success: true, output: 'created' };
-  return { contextAssembly, runFinalizer, toolCall, toolResult };
+  return { contextAssembly, runFinalizer, toolCall, toolResult, emitTaskProgress };
+}
+
+function setUiLanguage(language: 'zh' | 'en') {
+  const config = getConfigService();
+  const settings = config.getSettings();
+  vi.spyOn(config, 'getSettings').mockReturnValue({ ...settings, ui: { ...settings.ui, language } });
 }
 
 describe('lifecycle light contract + playability smoke wiring', () => {
-  it('flips a crash-on-play game into repair on the light path', async () => {
+  beforeEach(() => setUiLanguage('zh'));
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { language: 'zh', repair: '第 1/4 次修复' },
+    { language: 'en', repair: 'The file failed its check. Preparing fix 1/4' },
+  ] as const)('flips a crash-on-play game into repair on the light path ($language)', async ({ language, repair }) => {
+    setUiLanguage(language);
     const filePath = await writeTempHtml(CRASH_GAME, 'crash.html');
     const ctx = makeCtx();
-    const { contextAssembly, runFinalizer, toolCall, toolResult } = makeHarness(filePath, CRASH_GAME);
+    const { contextAssembly, runFinalizer, toolCall, toolResult, emitTaskProgress } = makeHarness(filePath, CRASH_GAME);
 
     await handleModifiedArtifactValidation({
       ctx,
@@ -114,8 +129,13 @@ describe('lifecycle light contract + playability smoke wiring', () => {
     expect(toolResult.success).toBe(false);
     expect(String(toolResult.error)).toContain('runtime page errors');
     expect(ctx.artifact.repairGuard).toMatchObject({ targetFile: filePath, attempts: 1 });
-    expect((runFinalizer as unknown as { emitTaskProgress: ReturnType<typeof vi.fn> }).emitTaskProgress)
-      .toHaveBeenCalledWith('tool_running', expect.stringContaining('第 1/4 次修复'));
+    expect(emitTaskProgress).toHaveBeenCalledWith('tool_running', expect.stringContaining(repair));
+    if (language === 'en') {
+      expect(emitTaskProgress.mock.calls).toEqual([
+        ['tool_running', 'Checking that the file works'],
+        ['tool_running', repair],
+      ]);
+    }
   });
 
   // 任务面板的「当前动作」行原样显示 emitTaskProgress 的文案：切换重写那条曾把内部原因
@@ -200,10 +220,14 @@ describe('lifecycle light contract + playability smoke wiring', () => {
     expect(String(toolResult.error)).toContain('artifact_repair_spec');
   });
 
-  it('passes a healthy game on the light path and records the pass marker', async () => {
+  it.each([
+    { language: 'zh', checking: '正在检查产物能否正常使用…', passed: '产物检查通过' },
+    { language: 'en', checking: 'Checking that the file works', passed: 'File check passed' },
+  ] as const)('passes a healthy game on the light path and records the pass marker ($language)', async ({ language, checking, passed }) => {
+    setUiLanguage(language);
     const filePath = await writeTempHtml(HEALTHY_GAME, 'healthy.html');
     const ctx = makeCtx();
-    const { contextAssembly, runFinalizer, toolCall, toolResult } = makeHarness(filePath, HEALTHY_GAME);
+    const { contextAssembly, runFinalizer, toolCall, toolResult, emitTaskProgress } = makeHarness(filePath, HEALTHY_GAME);
 
     await handleModifiedArtifactValidation({
       ctx,
@@ -218,5 +242,12 @@ describe('lifecycle light contract + playability smoke wiring', () => {
     expect(toolResult.success).toBe(true);
     expect(ctx.artifact.repairGuard).toBeUndefined();
     expect(ctx.artifact.validationPassedTargetFile).toBe(filePath);
+    expect(emitTaskProgress.mock.calls).toEqual([
+      ['tool_running', checking],
+      ['tool_running', passed],
+    ]);
+    if (language === 'en') {
+      for (const [, step] of emitTaskProgress.mock.calls) expect(step).not.toMatch(/[一-鿿]/);
+    }
   });
 });

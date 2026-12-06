@@ -17,6 +17,7 @@ import type { ChannelAccount } from '../../../src/shared/contract/channel';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { CreateCronJobInput } from '../../../src/renderer/services/cronClient';
 import { cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
+import { zh } from '../../../src/renderer/i18n/zh';
 
 const mocks = vi.hoisted(() => ({
   generateFromPrompt: vi.fn(),
@@ -712,8 +713,11 @@ describe('mail schedule confirm card', () => {
     mocks.listMailSources.mockResolvedValue({ ok: false, reason: 'not-authorized', detail: 'authorization denied' });
     render(<DraftHost initial={makeMailPending()} />);
 
-    expect(await screen.findByText(cronCenterZh.cronCenter.eventMailUnavailableNotAuthorized)).toBeTruthy();
-    expect(screen.getByText(cronCenterZh.cronCenter.eventMailGoSettings)).toBeTruthy();
+    expect(await screen.findByText(zh.settings.nativeConnectors.grid.detailCode.automation_not_authorized.replace('{name}', zh.settings.nativeConnectors.grid.labels.mail))).toBeTruthy();
+    // 卡内与编辑器共用 CronMailEventFields：没授权给「打开系统设置」+「重试」，不再是去 Neo 设置页。
+    expect(screen.getByRole('button', { name: zh.settings.nativeConnectors.openAutomationSettings })).toBeTruthy();
+    expect(screen.getByRole('button', { name: cronCenterZh.cronCenter.eventMailRetry })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: cronCenterZh.cronCenter.eventMailGoSettings })).toBeNull();
     expect(confirmButton().disabled).toBe(true);
   });
 });

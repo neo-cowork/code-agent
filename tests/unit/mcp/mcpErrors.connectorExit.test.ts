@@ -3,6 +3,7 @@ import {
   InsufficientScopeError,
   METHOD_NOT_FOUND,
   ProtocolError,
+  RegistrationRejectedError,
   SdkError,
   SdkErrorCode,
   SdkHttpError,
@@ -260,6 +261,23 @@ describe('connector error exit text（失败态带出路）', () => {
     );
     expect(formatMcpConnectionError(forbidden())).not.toContain('Tell the user');
     expect(formatMcpConnectionError(new Error('connection failed'))).toBe('connection failed');
+  });
+
+  it('classifies a rejected client registration (403) by its own code, not as a missing scope', () => {
+    const rejection = new RegistrationRejectedError({
+      status: 403,
+      body: 'Forbidden',
+      submittedMetadata: { redirect_uris: ['http://127.0.0.1:50000/callback'] },
+    });
+    const wrapped = new Error('connect failed', { cause: rejection });
+    for (const error of [rejection, wrapped]) {
+      expect(isMcpInsufficientScopeError(error)).toBe(false);
+      expect(isRetryableRemoteMCPConnectionError(error)).toBe(false);
+      expect(formatMcpConnectionError(error)).toBe('mcp-oauth-registration-rejected');
+    }
+    const exit = formatMcpConnectorErrorExit(rejection, { connectPhase: true });
+    expect(exit).toMatch(/^mcp-oauth-registration-rejected: /);
+    expect(exit).toContain('Do not retry automatically');
   });
 
   it('treats connect-phase 404 as an endpoint-missing exit for the model', () => {

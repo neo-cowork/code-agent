@@ -415,7 +415,12 @@ export function humanizeToolError(
       detail: outcome.reason,
     };
   }
-  const hostReason = readHostReasonFromMetadata(metadata);
+  const originalHostReason = readHostReasonFromMetadata(metadata);
+  const hostReason = typeof originalHostReason !== 'string'
+    && originalHostReason?.code === HostReasonCode.PermissionReadOnlyConfirmationRequired
+    && metadata?.denialSource === 'user'
+    ? { ...originalHostReason, code: HostReasonCode.PermissionDeniedByUser }
+    : originalHostReason;
   // Linux 上每条已执行的命令都带 OS_SANDBOX_DEGRADED（环境说明，不是退出原因）。
   // 结果码已是 COMMAND_FAILED 时，折叠行和琥珀框说命令失败；沙箱不可用（拒绝执行）仍走 hostReason。
   const commandResultOutranksSandboxNote = metadata?.code === 'COMMAND_FAILED'
@@ -440,7 +445,8 @@ export function humanizeToolError(
         : null;
     return {
       summary: hostReasonCopy.summary,
-      detail: typeof hostReason !== 'string' && hostReason?.code === HostReasonCode.PermissionDeniedByUser
+      detail: typeof hostReason !== 'string' && (hostReason?.code === HostReasonCode.PermissionDeniedByUser
+        || hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial)
         ? hostReasonCopy.detail ?? outcome?.reason
         : outcome?.reason ?? hostReasonCopy.detail,
     };
@@ -568,6 +574,15 @@ function mapRawToolCodeCopy(code: string, t: Translations): string | null {
   return null;
 }
 
+// 这些码的 error 原文是写给模型的下一步指令（英文），不是给人看的诊断：展开详情与「复制错误」也只给那句人话。
+const MODEL_FACING_ERROR_CODES: ReadonlySet<string> = new Set(['MAIL_RECIPIENT_REQUIRED']);
+
+/** 失败结果的码在上表里时，返回界面该显示的那句人话；其余返回 undefined。 */
+export function resolveModelFacingErrorCopy(result: ToolCall['result'], t: Translations): string | undefined {
+  const code = result?.success === false ? result.metadata?.code : undefined;
+  return typeof code === 'string' && MODEL_FACING_ERROR_CODES.has(code) ? mapRawToolCodeCopy(code, t) ?? undefined : undefined;
+}
+
 /**
  * Folded-row failure reason. Structured code/reason wins; absent structured evidence is stated
  * explicitly instead of filling the row with a generic claim that the tool failed.
@@ -615,6 +630,10 @@ export function localizeToolUserMessage(message: string, t: Translations): strin
 }
 
 export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'result'>, t: Translations): string {
+  if (toolCall.result?.userMessage === FOREIGN_SLOT_DENIAL_ZH) {
+    const { summary, detail } = t.agentError.hostReasons[HostReasonCode.ForeignDataDir];
+    return `${summary} · ${detail}`;
+  }
   if (toolCall.result?.userMessage !== undefined) return localizeToolUserMessage(toolCall.result.userMessage, t);
   const closure = resolveParkedApprovalClosureCopy(toolCall, t);
   if (closure) return closure;
@@ -640,9 +659,19 @@ export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'res
   // 审批被拒绝」的兜底一起提前：那一档命中的多半是 CLI auto 档 fail-closed、从没到过人眼，
   // 说成「审批被拒绝」同样是把机器判定冒充成人的决定（demoAcceptance.presentation 的
   // 「mixed group」用例正是钉这个）。所以那一档仍然排在 preflight 之后。
-  if (resolveHostReasonCopy(readHostReasonFromMetadata(metadata), t)) {
+  const hostReason = readHostReasonFromMetadata(metadata);
+  if (typeof hostReason !== 'string' && hostReason?.code === HostReasonCode.SubagentStepDenied) {
+    const { summary, detail } = t.agentError.hostReasons[HostReasonCode.SubagentStepDenied];
+    return `${summary} · ${detail}`;
+  }
+  if (resolveHostReasonCopy(hostReason, t)) {
     const hostCopy = humanizeToolError(undefined, toolCall.name, t, metadata);
-    if (hostCopy) return hostCopy.detail ?? hostCopy.summary;
+    if (hostCopy) {
+      if (typeof hostReason !== 'string' && hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial) {
+        return hostCopy.summary;
+      }
+      return hostCopy.detail ?? hostCopy.summary;
+    }
   }
 
   const preflight = toolPreflightCopy(toolCall, t);
@@ -749,13 +778,14 @@ export interface ToolErrorActionState {
 export function buildToolErrorActions(
   toolCall: ToolCall,
   messageId: string | undefined,
+  t: Translations,
 ): ToolErrorActionState {
   const result = toolCall.result;
   const failed = !!result && result.success === false;
   if (!failed) {
     return { show: false, errorText: '', canRetry: false };
   }
-  const errorText = result.userMessage ?? (result.error
+  const errorText = result.userMessage ?? resolveModelFacingErrorCopy(result, t) ?? (result.error
     || (typeof result.output === 'string' ? result.output : ''));
   return {
     show: true,

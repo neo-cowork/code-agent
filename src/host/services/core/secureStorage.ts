@@ -11,6 +11,7 @@ import os from 'os';
 import path from 'path';
 import { getUserConfigDir } from '../../config/configPaths';
 import { devSlotFromBundleId } from '../../../shared/devSlot';
+import type { SavedCredentialsSummary } from '../../../shared/ipc/schemas/auth';
 import { loadKeytar } from './keytarAdapter';
 import { getFreshUserChannelName } from './freshUserChannel';
 import { warnSessionStorageTrace } from '../auth/sessionStorageTrace';
@@ -393,20 +394,30 @@ class SecureStorageService {
   }
 
   /**
-   * Get saved login credentials
-   * @returns { email, password } or null if not saved
+   * Get a summary of the saved login credentials: the email and a flag, never the password.
+   * The store lives in the instance data dir and every client holding the page token can
+   * reach this read (FB-3585), so the password must not leave the host.
+   * @returns { email, hasSavedPassword: true } or null if not saved
    */
-  getSavedCredentials(): { email: string; password: string } | null {
-    const enabled = this.store.get('auth.remember_enabled');
-    if (enabled !== 'true') return null;
+  getSavedCredentials(): SavedCredentialsSummary | null {
+    const saved = this.readSavedLogin();
+    return saved ? { email: saved.email, hasSavedPassword: true } : null;
+  }
 
+  /**
+   * Host-only lookup for "sign in with the saved password": returns the stored password
+   * only when `email` equals the saved email exactly, otherwise null.
+   */
+  getSavedPasswordFor(email: string): string | null {
+    const saved = this.readSavedLogin();
+    return saved?.email === email ? saved.password : null;
+  }
+
+  private readSavedLogin(): { email: string; password: string } | null {
+    if (this.store.get('auth.remember_enabled') !== 'true') return null;
     const email = this.store.get('auth.saved_email');
     const password = this.store.get('auth.saved_password');
-
-    if (email && password) {
-      return { email, password };
-    }
-    return null;
+    return email && password ? { email, password } : null;
   }
 
   /**
