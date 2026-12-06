@@ -2,6 +2,7 @@
 // Message Types
 // ============================================================================
 
+import type { MailboxForwardReference } from './mailboxForward';
 import type { MailboxFollowUpReceipt } from './mailboxFollowUp';
 import type { EnvAssistNotice } from './envAssist';
 import type { ToolCall, ToolResult } from './tool';
@@ -510,6 +511,7 @@ export interface MessageMetadata {
   };
   /** A forwarded mail's result stays in this conversation because the expert cannot send mail. */
   mailForwardReplyWithheld?: true;
+  mailForwardReference?: MailboxForwardReference;
   /** Persisted receipt after the user confirms an existing expert edit. */
   roleEditReceipt?: {
     roleId: string;

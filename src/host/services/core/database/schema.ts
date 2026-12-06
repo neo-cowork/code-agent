@@ -7,6 +7,7 @@ import { applyToolGrantsSchema } from './schemaToolGrants';
 import { applySessionDelegationsSchema } from './schemaSessionDelegations';
 import { applyCloudRunLedgerSchema } from './schemaCloudRunLedger';
 import { applyCloudCronSchedulesSchema } from './schemaCloudCronSchedules';
+import { applyMailboxForwardRedoSchema } from './schemaMailboxForwardRedo';
 import { applyMailboxFollowUpsSchema } from './schemaMailboxFollowUps';
 import { applyCronEventDecisionsSchema } from './schemaCronEventDecisions';
 import { safeAlter, type Logger } from './schemaHelpers';
@@ -762,6 +763,7 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   // N-TRIGGER-OBSERVE-MODE：事件自动化执行档（带一次性迁移戳）+ 逐事件决策台账。
   applyCronEventDecisionsSchema(db, logger);
   applyMailboxFollowUpsSchema(db);
+  applyMailboxForwardRedoSchema(db);
 
   // Session Automations 表：把 cron / heartbeat / loop / role wake 按 source session 串回原会话
   db.exec(`

@@ -71,7 +71,7 @@ export interface MailEventFields {
 }
 
 /** mail 轮询喂回合批链路的事件形状（CronEventTrigger 补齐通道侧字段后入队）。 */
-interface MailEventRecord {
+export interface MailEventRecord {
   /** account|mailbox|id 组合键（去重与 eventIds 溯源共用）。 */
   messageId: string;
   senderName: string;

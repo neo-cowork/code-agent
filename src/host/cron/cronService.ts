@@ -129,6 +129,12 @@ export class CronService implements Disposable {
   private unsubscribeCronMissed?: () => void;
   /** 'event' 调度的本地事件源（通道入站消息 → 合批 → executeJob）。 */
   private cronEventTrigger?: CronEventTrigger;
+
+  enqueueMailboxEvent(definition: CronJobDefinition, record: import('./cronMailPoller').MailEventRecord): boolean {
+    if (!this.cronEventTrigger) return false;
+    this.cronEventTrigger.enqueueMailboxEvent(definition, record);
+    return true;
+  }
   /** webhook 事件源的中继接线（cron_hook 帧 → ingestWebhook；hook 生命周期）。 */
   private cronWebhookRelay?: CronWebhookRelay;
   private readonly failureNoticeGate = new CronFailureNoticeGate();

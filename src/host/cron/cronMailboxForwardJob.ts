@@ -16,6 +16,8 @@ import { isMailboxForwardJob } from '../../shared/mailboxForwardJob';
 import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 import { getConfigService } from '../services/core/configService';
 import { parseMailboxForwardInput, readMailboxForward, saveMailboxForward } from '../connectors/mailbox/forwardSettings';
+import type { MailboxForwardCard, MailboxForwardSaveResult } from '../../shared/contract/mailboxForward';
+import { listForwardRoles } from '../connectors/mailbox/forwardRouting';
 import { getMailboxStore } from '../connectors/mailbox/store';
 import { createLogger } from '../services/infra/logger';
 import { sqliteCronMailWatermarkStore } from './cronMailWatermarkStore';
@@ -139,23 +141,31 @@ async function syncMailboxForwardJob(): Promise<void> {
   logger.info(`mail-forward job synced job=${existing.id} enabled=${wanted} rebound=${rebind}`);
 }
 
-type MailboxForwardCard = ReturnType<typeof readMailboxForward>;
+export async function readSendCapableRoleIds(): Promise<string[]> {
+  try {
+    return (await listForwardRoles()).filter((role) => role.canSendMail).map((role) => role.roleId);
+  } catch (error) {
+    logger.warn(`mail-forward expert list unavailable cause=${error instanceof Error ? error.name : typeof error}`);
+    return [];
+  }
+}
 
 /** Mailbox card: what the forward section shows. */
-export function readMailboxForwardCard(): MailboxForwardCard {
-  return readMailboxForward(getMailboxStore().loadAccount()?.address ?? null);
+export async function readMailboxForwardCard(): Promise<MailboxForwardCard> {
+  const state = readMailboxForward(getMailboxStore().loadAccount()?.address ?? null);
+  return { ...state, sendCapableRoleIds: await readSendCapableRoleIds() };
 }
 
 /** Mailbox card: save the forward section, then make the job match it. */
 export async function saveMailboxForwardCard(
   payload: unknown,
-): Promise<{ ok: true; state: MailboxForwardCard } | { ok: false; code: 'invalid_args' }> {
+): Promise<MailboxForwardSaveResult> {
   const parsed = parseMailboxForwardInput(payload);
   if (!parsed) return { ok: false, code: 'invalid_args' };
   await saveMailboxForward(parsed);
   await syncMailboxForwardJob();
   ensureMailboxForwardLanguageSync();
-  return { ok: true, state: readMailboxForwardCard() };
+  return { ok: true, state: await readMailboxForwardCard() };
 }
 
 /** After the mailbox is connected again or disconnected: the job follows the address, or stops. */

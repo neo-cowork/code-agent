@@ -36,6 +36,8 @@ const ConnectorDomainRequestSchema = z.object({
     'mailboxGet',
     'mailboxForwardGet',
     'mailboxForwardSave',
+    'mailboxForwardRedo',
+    'mailboxForwardRedoGet',
     'mailboxFollowUpGet',
     'mailboxFollowUpChangeDate',
     'mailboxFollowUpStop',

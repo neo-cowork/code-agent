@@ -913,6 +913,8 @@ const connectorHandlers: DomainRouteHandlers<ConnectorDomainRequest, ConnectorRo
   },
   mailboxForwardGet: async () => readMailboxForwardCard(),
   mailboxForwardSave: async (_ctx, payload) => saveMailboxForwardCard(payload),
+  mailboxForwardRedo: async (_ctx, payload) => (await import('./mailboxForwardRedo')).mailboxForwardRedo(payload),
+  mailboxForwardRedoGet: async (_ctx, payload) => (await import('./mailboxForwardRedo')).readMailboxForwardRedo(payload),
   mailboxFollowUpGet: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('get', payload),
   mailboxFollowUpChangeDate: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('changeDate', payload),
   mailboxFollowUpStop: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('stop', payload),
