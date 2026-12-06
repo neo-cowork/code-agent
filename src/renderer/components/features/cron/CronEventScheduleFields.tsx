@@ -60,7 +60,9 @@ interface CronEventScheduleFieldsProps {
    * 编辑器不传 = 行为不变。
    */
   autoPreselect?: boolean;
-  /** 用户在群下拉里显式选了「任意会话」（或清空手填框）时通知；确认卡据此放行「点名了群却没选群」的拦截。 */
+  /** 模板要求选择一个群，或通过独立按钮确认监听所有会话。 */
+  requireChat?: boolean;
+  /** 显式选择任意会话时通知调用方。 */
   onAnyChatChosen?: () => void;
 }
 
@@ -74,6 +76,7 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
   validationMessage,
   preferredChatName,
   autoPreselect,
+  requireChat,
   onAnyChatChosen,
 }) => {
   const { t } = useI18n();
@@ -134,7 +137,7 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
     if (value === '__unavailable__') return;
     accountPreselectDoneRef.current = true;
     onAccountChange(value, accounts.find((account) => account.id === value)?.name);
-    // 会话/群隶属于账号：换账号时旧绑定不再有意义，清掉回到「任意会话」。
+    // 会话/群隶属于账号：换账号时旧绑定不再有意义，清掉旧会话。
     onChatChange('');
   };
 
@@ -150,7 +153,10 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
 
   const chatListed = conversationState?.conversations.some((conversation) => conversation.id === chatId) ?? false;
   const nameFoundInAccount = Boolean(groupInAccount);
-  const chatNotice = autoPreselect && !chatId
+  const chatScope = requireChat ? chatId.trim() : chatId;
+  const chatNotice = requireChat && selectedAccount && !chatScope
+    ? 'required'
+    : autoPreselect && !chatId
     ? (resolution === 'ambiguous' ? 'ambiguous' : wantedName && !nameFoundInAccount ? 'not-found' : 'any-notice')
     : null;
   // 点名了群却没选群时确认卡会拦确认；放行入口必须是独立按钮——原生 select 重选已选中的
@@ -158,24 +164,26 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
   const [anyChosen, setAnyChosen] = useState(false);
   useEffect(() => {
     setAnyChosen(false);
-  }, [accountId, chatId]);
+  }, [accountId, chatScope]);
   const chooseAnyChat = () => {
     setAnyChosen(true);
     onChatChange('');
     onAnyChatChosen?.();
   };
+  const showChatNotice = chatNotice !== 'required' || !anyChosen;
   const chatNoticeBlock = chatNotice && (
     <div
       className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-badge-warning"
-      data-testid={`cron-event-chat-${chatNotice}`}
+      data-testid={showChatNotice ? `cron-event-chat-${chatNotice}` : undefined}
     >
-      <p>
-        {chatNotice === 'ambiguous' ? cc.editorChrome.eventChatAmbiguous
+      {showChatNotice && <p>
+        {chatNotice === 'required' ? cc.eventChatRequired
+          : chatNotice === 'ambiguous' ? cc.editorChrome.eventChatAmbiguous
           : chatNotice === 'not-found'
           ? cc.eventChatNotFoundNotice.replace('{name}', wantedName ?? '')
           : cc.eventChatAnyNotice}
-      </p>
-      {wantedName && selectedAccount && (
+      </p>}
+      {(requireChat || wantedName) && selectedAccount && (
         anyChosen ? (
           <p className="mt-1.5" data-testid="cron-event-chat-any-chosen">{cc.eventChatAnyChosen}</p>
         ) : (
@@ -194,7 +202,9 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
     </div>
   );
   const chatOptions = [
-    { value: '', label: cc.eventChatAny },
+    requireChat && !anyChosen
+      ? { value: '', label: cc.eventChatRequiredLabel, disabled: true }
+      : { value: '', label: cc.eventChatAny },
     ...(!chatListed && chatId ? [{ value: chatId, label: chatId }] : []),
     ...(conversationState?.conversations.map((conversation) => ({
       value: conversation.id,
@@ -242,7 +252,7 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
 
       {selectedAccount && conversationState && !conversationState.loading && conversationState.supported && !conversationState.error && (
         <div>
-          <FormField label={cc.eventChatLabel} htmlFor="cron-event-chat">
+          <FormField label={requireChat ? cc.eventChatRequiredLabel : cc.eventChatLabel} htmlFor="cron-event-chat">
             <Select
               id="cron-event-chat"
               value={chatId}
@@ -252,31 +262,33 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
                   event.target.value,
                   conversationState.conversations.find((conversation) => conversation.id === event.target.value)?.name,
                 );
-                if (!event.target.value) onAnyChatChosen?.();
+                if (!requireChat && !event.target.value) onAnyChatChosen?.();
               }}
             />
           </FormField>
-          <p className="mt-1 text-xs text-zinc-500">{cc.eventChatHint}</p>
+          {!requireChat && <p className="mt-1 text-xs text-zinc-500">{cc.eventChatHint}</p>}
           {chatNoticeBlock}
         </div>
       )}
 
       {selectedAccount && conversationState && !conversationState.loading && (!conversationState.supported || conversationState.error) && (
         <div>
-          <FormField label={cc.eventChatManualLabel} htmlFor="cron-event-chat-manual">
+          <FormField label={requireChat ? cc.eventChatRequiredManualLabel : cc.eventChatManualLabel} htmlFor="cron-event-chat-manual">
             <Input
               id="cron-event-chat-manual"
               value={chatId}
-              placeholder={cc.eventChatManualPlaceholder}
+              placeholder={requireChat ? undefined : cc.eventChatManualPlaceholder}
               onChange={(event) => {
                 onChatChange(event.target.value);
-                if (!event.target.value) onAnyChatChosen?.();
+                if (!requireChat && !event.target.value) onAnyChatChosen?.();
               }}
             />
           </FormField>
-          <p className="mt-1 text-xs text-zinc-500">
-            {conversationState.error ? cc.resultPushListFailed : cc.eventChatManualHint}
-          </p>
+          {(conversationState.error || !requireChat) && (
+            <p className="mt-1 text-xs text-zinc-500">
+              {conversationState.error ? cc.resultPushListFailed : cc.eventChatManualHint}
+            </p>
+          )}
           {chatNoticeBlock}
         </div>
       )}
