@@ -60,9 +60,9 @@ const FALLBACK_ALLOWLIST = new Set<string>([
   // operation 动词表（check/get_active/run_macro/…）没接进 classifyGenericAction
   //（那条路径只读 action 参数）；接新参数键超出本单范围。
   'xlwings_execute',
-  // 设计工作台 proposal 家族（ProposeCanvasOps/ProposeVideoOps/ProposeProjectMemory 同款），
+  // 设计工作台 proposal 家族，
   // 有自己的预览面与成套文案，配句走整家族的单子。
-  'ProposeSlidesOps', 'ProposeCanvasOps', 'ProposeVideoOps', 'ProposeProjectMemory',
+  'ProposeSlidesOps', 'ProposeCanvasOps', 'ProposeVideoOps',
   // ── 其余存量：尚未配步骤句的注册名（本单不动）──
   // Blob 已配句（read_text/read_base64 → read 句、stat → 「文件信息」句）——收录器返修 r1
   // （2026-11-19）：Blob 在本单用户路径上出现过，不允许留兜底，已从名单移除。

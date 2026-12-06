@@ -101,7 +101,11 @@ describe('cron login-gated site warning detection', () => {
   });
 });
 
+// 这份文件的 platform 桩不带 app，真 ConfigService 起不来：界面语言默认钉在 zh，英文用例各自覆盖。
+let defaultLocaleSpy: ReturnType<typeof vi.spyOn> | undefined;
+
 beforeEach(() => {
+  defaultLocaleSpy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue('zh');
   sessionLookup.byId = {};
   service.recordCreated.mockReset();
   service.upsert.mockReset();
@@ -122,6 +126,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  defaultLocaleSpy?.mockRestore();
   dbState.db?.close();
   dbState.db = null;
 });
