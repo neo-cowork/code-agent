@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +27,16 @@ import { getPermissionModeManager, resetPermissionModeManager } from '../../../.
 import { taskOutputDirectoryForShell } from '../../../../src/host/permissions/taskOutputDirectory';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 
+import { PendingApprovalRepository } from '../../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { askUserQuestionModule } from '../../../../src/host/tools/modules/planning/askUserQuestion';
+import { ToolRegistry } from '../../../../src/host/tools/registry';
+import { setProtocolToolRegistryPort } from '../../../../src/host/tools/protocolToolRegistration';
+import { AppWindow, ipcHost, setBrowserWindowInteractionProbe } from '../../../../src/host/platform';
+import * as backgroundWake from '../../../../src/host/agent/backgroundSubagentIdleWake';
+import { IPC_CHANNELS } from '../../../../src/shared/ipc';
+import {
+  hydrateUserQuestionsAtBoot, listPendingUserQuestions,
+} from '../../../../src/host/tools/utils/userQuestionPrompt';
 
 const repo = () => store.sessions as SessionRepository;
 const store = vi.hoisted(() => ({ db: undefined as unknown, sessions: undefined as unknown }));
@@ -34,6 +44,10 @@ const databaseStub = vi.hoisted(() => () => {
   const repoOf = () => store.sessions as SessionRepository;
   const known: Record<string, unknown> = {
     getDb: () => store.db,
+    isReady: true,
+    isDegradedMode: () => false,
+    getPendingApprovalRepo: () => new PendingApprovalRepository(store.db as Database.Database),
+    getMessageById: (sessionId: string, messageId: string) => repoOf().getMessageById(sessionId, messageId),
     addMessage: (id: string, message: Message) => repoOf().addMessage(id, message),
     getSession: (id: string) => repoOf().getSession(id),
     getMessages: (id: string) => repoOf().getMessages(id),
@@ -190,6 +204,79 @@ describe('delegate_task persists only the drafted plan as the background run use
       expect(requests.join('\n')).toContain(marker);
     }
   });
+  it('persists a question from the real delegate tool and restores it after its process is gone', async () => {
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(workspace);
+    repo().updateSession('chat-session', { workingDirectory: workspace });
+    const registry = new ToolRegistry();
+    registry.register(askUserQuestionModule.schema, async () => askUserQuestionModule);
+    setProtocolToolRegistryPort(registry);
+    const window = Object.assign(new AppWindow(), { isDestroyed: () => false });
+    vi.spyOn(AppWindow, 'getAllWindows').mockReturnValue([window]);
+    const ipc = vi.spyOn(ipcHost, 'handle');
+    vi.spyOn(backgroundWake, 'scheduleBackgroundSubagentIdleWake').mockImplementation(() => {});
+    const approvals = new PendingApprovalRepository(db);
+    const questions = [{
+      header: 'Tone',
+      question: 'Formal or casual?',
+      options: [{ label: 'Formal', description: 'Professional' }, { label: 'Casual', description: 'Conversational' }],
+    }];
+    vi.mocked(ModelRouter.prototype.inference).mockImplementationOnce(async () => ({
+      type: 'tool_use',
+      toolCalls: [{ id: 'ask-tone', name: askUserQuestionModule.schema.name, arguments: { questions } }],
+      finishReason: 'tool_calls',
+      usage: { inputTokens: 10, outputTokens: 1 },
+    }));
+    setBrowserWindowInteractionProbe(() => true);
+    try {
+      const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
+      const ctx = {
+        sessionId: 'chat-session', workspace, workspaceScope: scope, sourceMessageId: 'user-1',
+        abortSignal: new AbortController().signal, logger: { debug() {}, info() {}, warn() {}, error() {} },
+      } as unknown as ToolContext;
+      const allow = vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true });
+      const result = await executeDelegateTask({
+        title: 'Write the opening paragraph', short_name: 'Update Writer', lane_key: 'writing',
+        submission_key: 'writing-1', prompt: 'Ask about the tone before writing the client update.',
+      }, ctx, allow);
+      expect(result).toMatchObject({ ok: true });
+      const [task] = getSessionCommandCenter().list('chat-session');
+      await vi.waitFor(() => expect(approvals.listByKindAndStatus('user_question', 'pending')).toEqual([
+        expect.objectContaining({ agentId: task.id, agentName: 'Update Writer', coordinatorId: 'chat-session' }),
+      ]), { timeout: 12000 });
+      const [row] = approvals.listByKindAndStatus('user_question', 'pending');
+      expect(listPendingUserQuestions()).toContainEqual(expect.objectContaining({
+        id: row.id, requesterTaskId: task.id, requesterName: 'Update Writer',
+      }));
+
+      const backup = path.join(root, 'interrupted.sqlite');
+      await db.backup(backup);
+      await getTaskManager().cancelBackgroundTask(task.id);
+      await vi.waitFor(() => expect(listPendingUserQuestions()).toEqual([]));
+      expect(approvals.getById(row.id)?.status).toBe('rejected');
+
+      const reopened = new Database(backup);
+      try {
+        const restoredApprovals = new PendingApprovalRepository(reopened);
+        hydrateUserQuestionsAtBoot(restoredApprovals);
+        expect(listPendingUserQuestions()).toEqual([expect.objectContaining({
+          id: row.id, requesterTaskId: task.id, requesterName: 'Update Writer', helperStopped: true,
+        })]);
+        const handler = ipc.mock.calls.find(([channel]) => channel === IPC_CHANNELS.USER_QUESTION_RESPONSE)?.[1];
+        expect(handler).toBeDefined();
+        await handler?.(null, { requestId: row.id, declined: true });
+        expect(restoredApprovals.getById(row.id)).toMatchObject({ status: 'rejected', feedback: 'dismissed' });
+        expect(listPendingUserQuestions()).toEqual([]);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      setBrowserWindowInteractionProbe(null);
+      await getTaskManager().cancelTask('chat-session');
+    }
+  });
+
   it('stores a steer sent to an idle delegated run as the instruction, not the inherited plan', async () => {
     const settings = structuredClone(DEFAULT_SETTINGS);
     settings.models = { ...settings.models, default: 'xiaomi', providers: { xiaomi: { enabled: true, apiKey: 'fixture-key', model: 'mimo-v2.6-flash' } } };

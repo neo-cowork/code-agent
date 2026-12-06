@@ -175,7 +175,7 @@ function approvalPayloadToolCallId(approvalId: string | undefined): string | und
   if (!approvalId) return undefined;
   try {
     const approval = getDatabase().getPendingApprovalRepo().getById(approvalId);
-    if (!approval) return undefined;
+    if (!approval || approval.kind === 'user_question') return undefined;
     const payload = JSON.parse(approval.payloadJson) as { toolCallId?: unknown };
     return typeof payload.toolCallId === 'string' && payload.toolCallId.length > 0
       ? payload.toolCallId
@@ -637,7 +637,7 @@ export function createApplicationNativeRecoveryPorts(
     approval: {
       async read(approvalId) {
         const approval = getDatabase().getPendingApprovalRepo().getById(approvalId);
-        if (!approval) return 'missing';
+        if (!approval || approval.kind === 'user_question') return 'missing';
         if (approval.status === 'pending') return 'pending';
         if (approval.status === 'approved') return 'approved';
         if (approval.status === 'rejected') return { status: 'rejected' as const, feedback: approval.feedback };

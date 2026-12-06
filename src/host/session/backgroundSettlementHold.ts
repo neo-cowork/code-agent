@@ -211,17 +211,19 @@ export function interruptHeldBackgroundRuns(sessionId: string, runId?: string): 
  * still in flight, without creating a hold yet. If the user later moves the session to
  * background (even before RunRegistry.unregister finishes async post-turn work such as
  * cloud sync), holdBackgroundSessionOnMove uses this outcome instead of assuming completed.
+ * Returns true when the primary run still owns unfinished delegated work.
  */
 export function recordForegroundPrimaryRunTerminal(
   sessionId: string,
   runId: string | undefined,
   input: SettlementInput,
-): void {
-  if (!runId) return;
+): boolean {
+  if (!runId) return false;
   const latest = latestRunBySession.get(sessionId)?.runId;
-  if (latest && runId !== latest) return;
-  if (inFlightChildren(sessionId, runId) === 0) return;
+  if (latest && runId !== latest) return false;
+  if (inFlightChildren(sessionId, runId) === 0) return false;
   foregroundTerminalByRun.set(runId, input);
+  return true;
 }
 
 /** Terminal producers supply their row manager so primary registration stays independent of host services. */

@@ -1171,6 +1171,7 @@ export class ConversationRuntime {
 
     markStreamSnapshotInterruptionReason({ workingDir: this.ctx.workingDirectory, sessionId: this.ctx.sessionId }, reason === 'client-disconnect' ? 'stream-break' : reason === 'session-switch' || reason === 'idle-reaped' || reason === 'approval-withdrawn' ? reason : 'user');
     this.ctx.control.markCancelled(reason);
+    this.ctx.turn.dropUnexecutedDelegateTaskPreannounce();
 
     await this.preserveStreamedPartial(
       reason === 'client-disconnect' ? '\n\n[连接中断 — 部分回答已保留]' : reason === 'session-switch' ? '\n\n[未完成 — 切换会话中断]' : reason === 'approval-withdrawn' ? '\n\n[approval-withdrawn]' : '\n\n[cancelled]',

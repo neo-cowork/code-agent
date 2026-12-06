@@ -22,6 +22,7 @@ import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultStatusWord } fr
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
+import { INTERACTION_TIMEOUTS } from '../../../shared/constants';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
@@ -483,10 +484,22 @@ export async function recoverInterruptedSessionCommandTasks(): Promise<number> {
     writeInterruptedLedgerRow(ledger, marker, text);
     try {
       const database = getDatabase();
-      await closeInterruptedCommandTaskChild(database.getDurableRunRepository(), database.getPendingApprovalRepo(),
-        marker.sessionId, marker.taskId, Date.now());
+      const approvals = database.getPendingApprovalRepo();
+      const now = Date.now();
+      await closeInterruptedCommandTaskChild(database.getDurableRunRepository(), approvals, marker.sessionId, marker.taskId, now);
+      const pendingQuestion = approvals.listByKindAndStatus('user_question', 'pending').some((row) =>
+        row.agentId === marker.taskId && row.coordinatorId === marker.sessionId
+        && now - row.submittedAt < INTERACTION_TIMEOUTS.PARKED_APPROVAL);
+      if (pendingQuestion || approvals.hasRecoveredQuestionDisposition(marker.taskId)) {
+        // The child is terminal, but the question owns its report. The question
+        // row also survives another restart if the user hasn't made a choice.
+        fs.rmSync(file, { force: true });
+        logger.info('Session command task interruption held for its question', { taskId: marker.taskId });
+        recovered += 1;
+        continue;
+      }
     } catch (error) {
-      logger.warn('Lost approval restart closure unavailable', {
+      logger.warn('Interrupted command task closure unavailable', {
         sessionId: marker.sessionId,
         message: error instanceof Error ? error.message : String(error),
       });

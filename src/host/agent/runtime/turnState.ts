@@ -57,6 +57,7 @@ export class TurnState {
 
   // --- 推理流转 ---
   private _lastStreamedContent = '';
+  private _commandCenterPreannounce = '';
   private _needsReinference = false;
   private _isSimpleTaskMode = false;
   /**
@@ -173,10 +174,23 @@ export class TurnState {
 
   resetStreamedContent(): void {
     this._lastStreamedContent = '';
+    this._commandCenterPreannounce = '';
   }
 
   appendStreamedContent(chunk: string): void {
     this._lastStreamedContent += chunk;
+  }
+
+  appendCommandCenterPreannounce(preview: string): void {
+    this._commandCenterPreannounce = preview;
+    this.appendStreamedContent(preview);
+  }
+
+  dropUnexecutedDelegateTaskPreannounce(): void {
+    if (!this._commandCenterPreannounce || this._toolsUsedInTurn.includes('delegate_task')) return;
+    const previewIndex = this._lastStreamedContent.indexOf(this._commandCenterPreannounce);
+    if (previewIndex < 0 || this._lastStreamedContent.slice(0, previewIndex).trim()) return;
+    this._lastStreamedContent = this._lastStreamedContent.slice(previewIndex + this._commandCenterPreannounce.length);
   }
 
   requestReinference(): void {

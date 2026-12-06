@@ -41,7 +41,8 @@ vi.mock('../../../src/host/agent/agentWorktree', () => ({
   resolveAgentWorktreeIsolation: vi.fn().mockResolvedValue('none'),
 }));
 
-vi.mock('../../../src/host/agent/multiagentTools/spawnAgentForegroundBackground', () => ({
+vi.mock('../../../src/host/agent/multiagentTools/spawnAgentForegroundBackground', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/agent/multiagentTools/spawnAgentForegroundBackground')>()),
   adoptForegroundSubagent: harness.adoptForegroundSubagent,
   delegateSpawnAgentWorktreeCleanup: vi.fn(),
   finalizeForegroundSpawnAgentWorktree: harness.finalizeForegroundSpawnAgentWorktree,
