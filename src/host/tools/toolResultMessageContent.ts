@@ -16,7 +16,7 @@ type DeniedTextContext = 'chat' | 'unattended';
 export function userPermissionDeniedModelText(toolName: unknown, locale: 'zh' | 'en', context: DeniedTextContext = 'chat'): string {
   const sentence = typeof toolName === 'string' ? formatConnectorPresetBlockSentence(toolName, locale, context) : undefined;
   if (!sentence) return USER_PERMISSION_DENIED_MODEL_TEXT;
-  return `This step was blocked by the user's own connector setting. When you tell the user about it, use exactly this everyday sentence: “${sentence}” `
+  return `This step was blocked by the user's own connector setting. When you tell the user about it, in your reply and in any summary you write, use exactly this everyday sentence: “${sentence}” `
     + 'Translate only that sentence for another user language. Do not retry it or try to achieve the same effect another way. '
     + 'Do not mention internal tool names, rule names or English error codes.';
 }
