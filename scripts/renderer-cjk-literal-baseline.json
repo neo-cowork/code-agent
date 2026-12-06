@@ -129,7 +129,7 @@
     "src/renderer/utils/toolOutputCompletenessWarning.ts": 1,
     "src/renderer/utils/toolSummary.ts": 42,
     "src/renderer/utils/turnTimelineProjection.ts": 37,
-    "src/renderer/utils/workbenchCapabilityRegistry.ts": 17,
+    "src/renderer/utils/workbenchCapabilityRegistry.ts": 8,
     "src/renderer/utils/workbenchPresentation.ts": 26,
     "src/renderer/utils/workbenchQuickActions.ts": 13,
     "src/shared/constants/agent.ts": 1,
