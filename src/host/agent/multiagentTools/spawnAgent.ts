@@ -156,7 +156,7 @@ async function executeParallelAgents(
   context: SubagentExecutionContext,
   background = false,
 ): Promise<MultiagentExecutionResult> {
-  if (!background && agents.some(agent => asksHelperToQuestionUser(agent.task))) {
+  if (!background && agents.some(agent => asksHelperToQuestionUser(agent))) {
     return helperCannotAskUser();
   }
 

@@ -67,7 +67,7 @@ export async function executeSingleSpawnAgent(
     const ownedPaths = params.ownedPaths as string[] | undefined;
     const waitForCompletion = Boolean(managedAgentId) || params.waitForCompletion !== false;
     const background = !waitForCompletion || Boolean(managedAgentId && context.events.detached);
-    if (!background && asksHelperToQuestionUser(task)) return helperCannotAskUser();
+    if (!background && asksHelperToQuestionUser({ task, customPrompt, customTools })) return helperCannotAskUser();
 
     const guard = getSpawnGuard();
     const maxIterations = (params.maxIterations as number) || 20;

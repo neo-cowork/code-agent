@@ -316,11 +316,15 @@ describe('Task five-link gates', () => {
   });
 });
 
-it('refuses a Task that asks to question the user before launch', async () => {
+it.each([
+  '先向我提问确认语气，再写通知。',
+  'Use the AskUserQuestion tool to confirm the tone, then draft.',
+  'Call the ask_user_question tool with two options, then draft.',
+])('refuses a Task that asks to question the user before launch: %s', async (prompt) => {
   const handler = await taskModule.createHandler();
   const onProgress = vi.fn();
   const result = await handler.execute(
-    { prompt: '先向我提问确认语气，再写通知。', subagent_type: 'coder', description: 'Draft the notice' },
+    { prompt, subagent_type: 'coder', description: 'Draft the notice' },
     makeCtx(),
     allowAll,
     onProgress,
@@ -330,6 +334,19 @@ it('refuses a Task that asks to question the user before launch', async () => {
   expect(onProgress).not.toHaveBeenCalled();
   expect(taskDedupMock.registerTask).not.toHaveBeenCalled();
   expect(executorExecuteMock).not.toHaveBeenCalled();
+});
+
+it('starts a Task whose prompt rules out the question', async () => {
+  executorExecuteMock.mockResolvedValue({ success: true, output: 'Notice drafted.', iterations: 1, toolsUsed: [] });
+  const handler = await taskModule.createHandler();
+  const result = await handler.execute(
+    { prompt: 'Do not use the AskUserQuestion tool. Pick the tone yourself and draft.', subagent_type: 'coder', description: 'Draft the notice' },
+    makeCtx(),
+    allowAll,
+  );
+
+  expect(result.ok).toBe(true);
+  expect(executorExecuteMock).toHaveBeenCalledOnce();
 });
 
 describe('Task happy / failure', () => {

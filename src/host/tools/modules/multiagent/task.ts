@@ -162,7 +162,7 @@ export async function executeTask(
     return { ok: false, error: validation.error, code: 'INVALID_ARGS' };
   }
 
-  if (asksHelperToQuestionUser(validation.params.prompt)) {
+  if (asksHelperToQuestionUser({ task: validation.params.prompt })) {
     const { error, metadata: { code } } = helperCannotAskUser();
     return { ok: false, error, code };
   }
