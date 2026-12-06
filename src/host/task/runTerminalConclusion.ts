@@ -13,6 +13,7 @@ import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
+import { getBrowserComputerActionCatalogEntry } from '../../shared/utils/browserComputerActionCatalog';
 import { getTaskDeliveryFailure } from './taskDeliveryVerdict';
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 
@@ -32,11 +33,9 @@ export interface RunTerminalConclusion {
   detail?: string;
 }
 
-const COMPUTER_USE_READ_ACTIONS = new Set(['get_state', 'observe', 'get_ax_elements', 'get_windows', 'diagnose_app']);
-
 function messagesForCurrentRun(messages: readonly Message[]): Message[] {
   for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index]?.role === 'user' && !messages[index]?.isMeta) return messages.slice(index);
+    if (messages[index]?.role === 'user') return messages.slice(index);
   }
   return [...messages];
 }
@@ -67,8 +66,8 @@ function isMutatingComputerUseCall(call: ToolCall | undefined): boolean {
   const cuaTool = call.name.startsWith(cuaPrefix) ? call.name.slice(cuaPrefix.length) : null;
   if (cuaTool) return !CUA_READONLY_TOOLS.has(cuaTool);
   if (call.name !== 'computer_use' && call.name !== 'Computer') return false;
-  const action = typeof call.arguments?.action === 'string' ? call.arguments.action : '';
-  return !COMPUTER_USE_READ_ACTIONS.has(action);
+  const entry = getBrowserComputerActionCatalogEntry(call.name, call.arguments?.action, call.arguments);
+  return entry?.risk !== 'read';
 }
 
 /** 只看最后一个桌面写动作：点歪后被成功重试救援时不报失败；最后一次仍没落点/被拒才算。 */

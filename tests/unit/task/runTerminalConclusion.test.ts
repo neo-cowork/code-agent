@@ -211,6 +211,36 @@ describe('run terminal conclusion through the production event entry', () => {
     expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId).map((entry) => entry.type)).not.toContain('task_complete');
   });
 
+
+  it('does not inherit earlier failures across a hidden user-turn boundary', async () => {
+    const hiddenTurn = { ...userMessage('后台任务摘要：重新开始'), isMeta: true };
+    messages = [...failedShellMessages(), hiddenTurn, assistantMessage('这一轮正常完成。')];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('completed');
+    expect(await terminalNotificationType()).toBe('task_complete');
+  });
+
+  it('ignores a failed readonly computer observation after a successful mutation', async () => {
+    const click = { id: 'click-ok', name: 'computer_use', arguments: { action: 'click' } };
+    const shot = { id: 'shot-failed', name: 'computer_use', arguments: { action: 'screenshot' } };
+    messages = [
+      userMessage('点击保存按钮'),
+      assistantMessage('', [click]),
+      toolMessage([{ toolCallId: click.id, success: true, output: 'clicked' }]),
+      assistantMessage('', [shot]),
+      toolMessage([{ toolCallId: shot.id, success: false, error: 'screen capture unavailable' }]),
+      assistantMessage('已经点击保存。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('completed');
+  });
+
   it('(g) chat-only control with no structured failure still settles completed', async () => {
     messages = [userMessage('聊一下'), assistantMessage('好的，这是回答。')];
 
