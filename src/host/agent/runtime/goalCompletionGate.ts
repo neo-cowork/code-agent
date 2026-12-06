@@ -6,8 +6,9 @@
 // 真实失败输出注回让模型继续修。
 // ============================================================================
 
-import { HostReasonCode, type ToolCall } from '../../../shared/contract';
+import { HostReasonCode, type Message, type ToolCall } from '../../../shared/contract';
 import type { GoalGateVerdict } from '../../../shared/contract/agent';
+import type { ModelResponse } from '../loopTypes';
 import type { RuntimeContext } from './runtimeContext';
 import type { ContextAssembly } from './contextAssembly';
 import { GOAL_MODE } from '../../../shared/constants';
@@ -16,6 +17,7 @@ import { runReviewGate } from '../goalReviewGate';
 import { runGoalEvidenceGate } from './goalEvidenceGate';
 import { goalTokensUsedWithSwarm } from './swarmGoalIntegration';
 import { emitGoalAbort } from './goalAbort';
+import { userFacingMessage } from './narrationSuppression';
 import {
   buildVerificationCard,
   buildNotRunVerificationEvidence,
@@ -55,6 +57,68 @@ function recordGateVerdict(
   } catch { /* fail-safe：账本写入永不阻断裁决 */ }
 }
 
+const BROWSER_TOOL_NAME_RE = /^(?:browser|browser_action)$/i;
+
+function compactOptionalText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.replace(/\s+/g, ' ').trim();
+  return normalized || undefined;
+}
+
+function collectVerifiedBrowserRecords(
+  ctx: RuntimeContext,
+): Array<{ action: string; target?: string; outputSnippet: string }> {
+  const succeededOutputs = new Map<string, string>();
+  for (const message of ctx.messages || []) {
+    for (const result of message.toolResults || []) {
+      if (result.toolCallId && result.success === true) {
+        succeededOutputs.set(result.toolCallId, typeof result.output === 'string' ? result.output.trim() : '');
+      }
+    }
+  }
+  const records: Array<{ action: string; target?: string; outputSnippet: string }> = [];
+  for (const message of ctx.messages || []) {
+    for (const toolCall of message.toolCalls || []) {
+      if (!BROWSER_TOOL_NAME_RE.test(toolCall.name || '')) continue;
+      const output = succeededOutputs.get(toolCall.id);
+      if (output === undefined) continue;
+      const action = compactOptionalText(toolCall.arguments?.action);
+      if (!action) continue;
+      const target = compactOptionalText(toolCall.arguments?.url)
+        ?? compactOptionalText(toolCall.arguments?.selector)
+        ?? compactOptionalText(toolCall.arguments?.text);
+      records.push({
+        action,
+        ...(target ? { target } : {}),
+        outputSnippet: output.slice(0, 600),
+      });
+    }
+  }
+  return records;
+}
+
+function buildCandidateAnswer(
+  ctx: RuntimeContext,
+  summary: string,
+  currentTurnContent?: string,
+): string | undefined {
+  const messages = ctx.messages || [];
+  let latestAssistantText = '';
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message?.role === 'assistant' && typeof message.content === 'string' && message.content.trim()) {
+      latestAssistantText = message.content.trim();
+      break;
+    }
+  }
+  const uniqueParts: string[] = [];
+  for (const raw of [currentTurnContent, latestAssistantText, summary]) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (trimmed && !uniqueParts.includes(trimmed)) uniqueParts.push(trimmed);
+  }
+  return uniqueParts.length > 0 ? uniqueParts.join('\n\n---\n\n') : undefined;
+}
+
 /**
  * 拦截 goal 模式下的 attempt_completion，跑双闸验证。
  *
@@ -68,6 +132,7 @@ export async function handleGoalCompletionGate(
   contextAssembly: ContextAssembly,
   toolCalls: ToolCall[],
   iterations: number,
+  response?: Pick<ModelResponse, 'content'>,
 ): Promise<'continue' | 'break' | null> {
   if (!ctx.goalMode?.isPending()) return null;
   const completionCall = toolCalls.find((tc) => tc.name === 'attempt_completion');
@@ -308,6 +373,7 @@ export async function handleGoalCompletionGate(
   // 闸2（软评审）：闸1 pass/跳过后，若契约带 reviewCondition，派 Reviewer 子代理（强模型）
   // 评无法落退出码的软条件。fail → 注理由 + continue 让模型继续改。
   if (reviewCondition) {
+    const verifiedBrowserRecords = collectVerifiedBrowserRecords(ctx);
     const review = await runReviewGate(reviewCondition, ctx.goalMode.getGoal(), {
       workingDirectory: ctx.workingDirectory,
       sessionId: ctx.sessionId,
@@ -315,6 +381,8 @@ export async function handleGoalCompletionGate(
       hookManager: ctx.hookManager,
       // 可用性降级链：powerful tier 没配 key 时，闸2 降级用主 run 的模型
       parentModelConfig: ctx.modelConfig,
+      candidateAnswer: buildCandidateAnswer(ctx, summary, response?.content),
+      ...(verifiedBrowserRecords.length > 0 ? { verifiedBrowserRecords } : {}),
     });
     // 观测事件：闸2 判定结果（UI 用）。unverifiable 时带 not_run 标记——
     // "评审没跑成"与"评审不过"必须可区分（infra 错误不许伪装成能力信号）。
@@ -471,6 +539,23 @@ export async function handleGoalCompletionGate(
 
   // 闸1（或跳过）+ 闸2（或跳过）全过 → 达成。终态已被占住则不注入第二份完成摘要。
   if (!ctx.goalMode.markMet()) return 'break';
+  if (response && typeof contextAssembly.addAndPersistMessage === 'function') {
+    const rawTurnText = typeof contextAssembly.stripInternalFormatMimicry === 'function'
+      ? contextAssembly.stripInternalFormatMimicry(response.content || '')
+      : (response.content || '');
+    const lastMessage = (ctx.messages || [])[(ctx.messages || []).length - 1];
+    const finalContent = rawTurnText.trim() || (lastMessage?.role !== 'assistant' ? summary.trim() : '');
+    if (finalContent) {
+      const finalAssistantMessage: Message = {
+        id: typeof contextAssembly.generateId === 'function' ? contextAssembly.generateId() : `goal-final-${Date.now()}`,
+        role: 'assistant',
+        content: finalContent,
+        timestamp: Date.now(),
+      };
+      await contextAssembly.addAndPersistMessage(finalAssistantMessage);
+      ctx.onEvent({ type: 'message', data: userFacingMessage(finalAssistantMessage) });
+    }
+  }
   const passedGates = [
     verifyCommand ? `验证命令 \`${verifyCommand}\` 退出码 0` : null,
     reviewCondition ? '软评审通过' : null,
