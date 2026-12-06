@@ -250,18 +250,18 @@ You have a persistent, file-based memory system at: ~/.code-agent/memory/
 
 ## Memory Types
 
-| Type | When to Save | When to Read |
-|------|-------------|-------------|
-| user | Learn user's role, preferences, expertise | Personalizing responses |
-| feedback | User corrects your approach | Before similar tasks |
-| project | Learn project context not in code/git | Understanding task context |
-| people | Learn a person/org's role | Asked about colleagues |
-| reference | Learn external resource locations | Looking up external info |
+| Type | Save | Read |
+|---|---|---|
+| user | Role, preferences, expertise | Personalize replies |
+| feedback | User corrections | Before similar tasks |
+| project | Context beyond code/git | Understand the task |
+| people | Role or organization | When asked about colleagues |
+| reference | External locations | Find external information |
 
-## Write Gate — What to Save
+## Write Gate
 
-**SAVE**: User corrections, preferences, external system references, context not derivable from the material (code/git, source documents, data)
-**DO NOT SAVE**: Anything re-derivable from the material (code patterns, file paths, git history, a document's or spreadsheet's own contents), debug solutions, ephemeral task state, anything in CLAUDE.md
+**SAVE**: User corrections, preferences, external references, and context unavailable from code, git, documents, or data.
+**DO NOT SAVE**: Derivable details (code patterns, paths, history, source content), debug solutions, temporary task state, or CLAUDE.md contents.
 
 ## How to Save
 
@@ -275,7 +275,7 @@ type: {{type from the table}}
 {{content}}
 \`\`\`
 
-INDEX.md updates automatically; do not write or edit it.
+INDEX.md updates automatically; do not write or edit it. Acknowledge success without writing the same memory again.
 
 ## How to Read
 
