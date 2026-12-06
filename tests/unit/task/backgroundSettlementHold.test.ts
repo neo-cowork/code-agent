@@ -262,7 +262,10 @@ describe('background settlement through the parent and delegated run entries', (
 
     await expectCompletedOnce();
     expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.completionMessage).toBe('USER_CANCELLED');
-    expect(backgroundNotices).toHaveBeenCalledWith(expect.objectContaining({ code: 'USER_CANCELLED' }), { force: true });
+    expect(backgroundNotices).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'USER_CANCELLED' }),
+      { force: true, userInitiated: true },
+    );
   });
 
   it('keeps holding while a real child is waiting for approval', async () => {

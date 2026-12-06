@@ -200,3 +200,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-04 / N-FIX-DOCX-GENERATE-SKIPPED-IN-BATCH rework r1 / 重录并自验 7 个会话、16 轮。归一化录制时的日期、星期后，16 份 canonical request 与已提交版本逐字节一致。保留现有快照，用生产入口回归和 Web 真跑覆盖前台 Word/PDF 分流及 Word 回复语种。
 - 2026-12-04 / N-FIX-DOCX-GENERATE-SKIPPED-IN-BATCH rework r2 / 重录并自验 7 个会话、16 轮。归一化录制日期与星期后，16 份 canonical request 与已提交版本一致。前台 Word 完成回复由生产入口回归和独立 Web 真跑覆盖。
 - 2026-12-04 / N-FIX-DOCX-GENERATE-SKIPPED-IN-BATCH 集成返修（合入 origin/main 641b920481，PROMPT_VERSION 与主干 sys-v173 合并为 sys-v174）/ 合并后在最终代码上重录并自验 7 个会话、16 轮，快照目录 `git status` 零字节变更。语料没有前台 Word 纪要请求，前台 Word 准入、工具面与交付指引由生产入口回归及独立 Web 真跑覆盖。
+- 2026-12-05 / N-FIX-MICROCOMPACT-MAIN-THREAD-AGENTID-DEFAULT / Re-recorded 8 sessions and 17 turns with zero corpus file changes. The existing requests retain their bytes. The production-entry regression exercises the high-pressure hot-cache path where the default agent now compacts tool output.
