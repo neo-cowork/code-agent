@@ -30,25 +30,29 @@ async function answerCard(env: AttemptEnv, page: Page): Promise<void> {
 }
 
 /** 弹窗和审批卡的先后顺序不固定：谁出现点谁，直到条件满足。 */
-async function pump(env: AttemptEnv, done: () => boolean, what: string): Promise<void> {
-  const save = env.page.getByRole('button', { name: '确认保存规则' });
+async function confirmRule(env: AttemptEnv): Promise<void> {
+  const save = env.page.getByRole('button', { name: '确认保存规则', exact: true });
   const card = env.page.getByTestId('permission-card').first();
   const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
-  while (!done()) {
-    if (Date.now() > deadline) throw new Error(`等待超时（${CONFIRM_TIMEOUT_MS / 1000}s）：${what}`);
+  while (Date.now() < deadline) {
     if (await save.isVisible().catch(() => false)) {
-      // 弹窗可能在点的瞬间被换成下一张/自动收起，点失败不算数
-      if (await save.click({ timeout: 5_000 }).then(() => true, () => false)) env.scratch.modalClicks = Number(env.scratch.modalClicks ?? 0) + 1;
+      await save.click({ timeout: 5_000 });
+      env.note('第 2 步：在「确认用户规则」弹窗点了「确认保存规则」');
+      // Click returns before the renderer receives the confirmation response.
+      // Wait for this panel to close before watching for another one.
+      await save.waitFor({ state: 'hidden', timeout: 5_000 });
+      return;
     } else if (await card.isVisible().catch(() => false)) await answerCard(env, env.page);
     else await sleep(500);
   }
+  throw new Error(`等待超时（${CONFIRM_TIMEOUT_MS / 1000}s）：「确认用户规则」弹窗出现并点了「确认保存规则」`);
 }
 
 export const f14: FlowDef = {
   id: 'F14',
   title: '记忆写入并在新会话召回',
-  // 每次尝试从空记忆开始：上一次存过，模型会回「之前已经记过了」，不再弹确认
-  prepare: async (server) => { fs.rmSync(path.join(server.dataDir, 'memory'), { recursive: true, force: true }); },
+  // Deleting memory files alone leaves prior sessions available to memory recall.
+  freshServerPerAttempt: true,
   steps: [
     {
       text: '说「记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万」。',
@@ -59,21 +63,17 @@ export const f14: FlowDef = {
     },
     {
       text: '先出现第一个弹窗「确认用户规则」（不是审批卡），点「确认保存规则」。',
-      run: (env) => pump(env, () => Number(env.scratch.modalClicks) > 0, '「确认用户规则」弹窗出现并点了「确认保存规则」'),
+      run: confirmRule,
     },
     {
       text: '确认之后不再出现第二个确认，也不再出现「写入项目目录外」审批卡；助手回复已记住。',
       run: async (env) => {
         await driveTurn(env.page, {
           mayBeIdle: true,
-          onMemoryModal: async (page) => {
-            env.scratch.modalClicks = Number(env.scratch.modalClicks ?? 0) + 1;
-            await page.getByRole('button', { name: '确认保存规则' }).click({ timeout: 5_000 }).catch(() => {});
-          },
+          onMemoryModal: async () => { throw new Error('规则确认弹了 2 次，期望只有一次'); },
           onPermissionCard: (page) => answerCard(env, page),
         }, TURN_TIMEOUT_MS);
         if (Number(env.scratch.cardClicks)) throw new Error(`出现了不该出现的审批卡（${env.scratch.cardClicks} 次）`);
-        if (Number(env.scratch.modalClicks) > 1) throw new Error(`规则确认弹了 ${env.scratch.modalClicks} 次，期望只有一次`);
         const text = await pageText(env.page);
         if (!/已记住|记住了|记好了|已记下|记下了|已保存|存好了|已写入/.test(text)) throw new Error('第一轮回复里没有明确说「已记住」');
       },
@@ -100,7 +100,7 @@ export const f14: FlowDef = {
       },
     },
     {
-      text: '核对可观测量：记忆文件落盘、Write success、没有第二个确认、没有 W3: outside_project、INDEX.md 有指针、第二个会话 Read 了该文件。',
+      text: '核对可观测量：记忆文件落盘、Write 或 MemoryWrite success、没有第二个确认、没有 W3: outside_project、INDEX.md 有指针、第二个会话 Read 了该文件。',
       run: async (env) => {
         const files = memoryFiles(env).filter((f) => /进展/.test(f.text) && path.basename(f.file) !== 'INDEX.md');
         if (!files.length) throw new Error(`记忆目录里没有含「进展」的新 .md 文件（${path.join(env.server.dataDir, 'memory')}）`);
@@ -111,8 +111,10 @@ export const f14: FlowDef = {
         }
         await expectDb(env, (d) => {
           const first = family(d, [env.sessionIds[0]]);
-          const wrote = inSessions(d.toolEvents, first).some((e) => e.tool_name === 'Write' && e.phase === 'complete' && e.status === 'success');
-          if (!wrote) return `第一个会话没有 Write complete success：\n${describeRows(inSessions(d.toolEvents, first), ['tool_name', 'phase', 'status'])}`;
+          const events = inSessions(d.toolEvents, first);
+          // MemoryWrite is the dedicated memory writer and maintains INDEX.md too.
+          const wrote = events.some((e) => (e.tool_name === 'Write' || e.tool_name === 'MemoryWrite') && e.phase === 'complete' && e.status === 'success');
+          if (!wrote) return `第一个会话没有 Write 或 MemoryWrite complete success：\n${describeRows(events, ['tool_name', 'phase', 'status'])}`;
           const decisions = inSessions(d.permissionDecisions, first);
           const w3 = decisions.filter((r) => String(r.trace_json ?? '').includes('outside_project') || String(r.reason ?? '').includes('W3: outside_project'));
           if (w3.length) return `出现了 W3: outside_project：\n${describeRows(w3, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;

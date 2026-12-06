@@ -1,5 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { DbSnapshot, ServerInfo } from './types';
 
@@ -67,15 +68,24 @@ export function assertRealrunBin(bin: string): void {
  * neo-realrun 的服务从 <输出目录>/../renderer 读前端；我们把 dist/renderer 软链到 <out>/renderer，
  * 服务目录放在 <out>/server-<时间戳>，这样页面才有得 serve。
  */
-export function startServer(bin: string, repoRoot: string, out: string): ServerInfo {
-  fs.mkdirSync(out, { recursive: true });
-  const link = path.join(out, 'renderer');
+export function startServer(bin: string, repoRoot: string, out: string, neutralPaths = false): ServerInfo {
+  // On the nightly host, both workspace and HOME are derived from --out. Keep
+  // their real paths outside the account home so its name never seeds a guess.
+  const runtimeRoot = neutralPaths
+    ? fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'neo-e2e-core-'))
+    : undefined;
+  const root = runtimeRoot ?? out;
+  fs.mkdirSync(root, { recursive: true });
+  const link = path.join(root, 'renderer');
   fs.rmSync(link, { force: true, recursive: true });
   fs.symlinkSync(path.join(repoRoot, 'dist/renderer'), link);
-  const dir = path.join(out, `server-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  const name = `server-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  const dir = path.join(out, name);
+  const runtimeDir = path.join(root, name);
+  if (runtimeRoot) fs.symlinkSync(runtimeDir, dir, 'dir');
   let output: string;
   try {
-    output = runRealrun(bin, ['start', '--wt', repoRoot, '--out', dir], START_TIMEOUT_MS);
+    output = runRealrun(bin, ['start', '--wt', repoRoot, '--out', runtimeDir], START_TIMEOUT_MS);
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string; message: string };
     throw new Error(`neo-realrun start 失败：${err.message}\n${err.stdout ?? ''}${err.stderr ?? ''}`, { cause: e });
@@ -84,7 +94,7 @@ export function startServer(bin: string, repoRoot: string, out: string): ServerI
   const state = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')) as Record<string, string | number>;
   return {
     port: Number(state.port), token: String(state.token), home: String(state.home), dataDir: String(state.dataDir),
-    workspace: String(state.workspace), dir, model: String(state.model),
+    workspace: String(state.workspace), dir, runtimeRoot, model: String(state.model),
   };
 }
 
@@ -103,6 +113,14 @@ export function stopServer(bin: string, server: ServerInfo): void {
   if (alive) throw new Error(`neo-realrun stop/kill9 之后 pid ${state.pid} 仍然存活`);
   // 服务派生的语言服务器等子进程：命令行里带着本次服务目录，按它清残留
   try { execFileSync('pkill', ['-f', server.dir]); } catch { /* 没有残留 */ }
+  if (server.runtimeRoot) {
+    // Keep DB and log paths under --out after the temporary runtime is gone.
+    const archive = `${server.dir}.archive`;
+    fs.cpSync(fs.realpathSync(server.dir), archive, { recursive: true, verbatimSymlinks: true });
+    fs.unlinkSync(server.dir);
+    fs.renameSync(archive, server.dir);
+    fs.rmSync(server.runtimeRoot, { recursive: true });
+  }
 }
 
 export function dumpDb(bin: string, server: ServerInfo): { file: string; data: DbSnapshot } {

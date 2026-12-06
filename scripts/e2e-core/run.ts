@@ -162,13 +162,27 @@ async function main(): Promise<number> {
     : (server) => Promise.resolve(dumpDb(args.realrunBin, server));
   const server = args.slot
     ? await attachSlot(args.slot, args.out)
-    : startServer(args.realrunBin, REPO_ROOT, args.out);
+    : flows.some((flow) => !flow.freshServerPerAttempt)
+      ? startServer(args.realrunBin, REPO_ROOT, args.out)
+      : null;
   const results: FlowResult[] = [];
+  let model = server?.model ?? '';
   try {
     for (const flow of flows) {
       const attempts: AttemptResult[] = [];
       for (let n = 1; n <= args.repeat; n++) {
-        const attempt = await runIsolated(flow, n, { headed: args.headed, server, bin: args.realrunBin, out: args.out, slot: args.slot !== null, readDb });
+        const fresh = !args.slot && flow.freshServerPerAttempt
+          ? startServer(args.realrunBin, REPO_ROOT, args.out, true)
+          : null;
+        const attemptServer = fresh ?? server;
+        if (!attemptServer) throw new Error(`No server for ${flow.id}`);
+        let attempt: AttemptResult;
+        try {
+          model ||= attemptServer.model;
+          attempt = await runIsolated(flow, n, { headed: args.headed, server: attemptServer, bin: args.realrunBin, out: args.out, slot: args.slot !== null, readDb });
+        } finally {
+          if (fresh) stopServer(args.realrunBin, fresh);
+        }
         attempts.push(attempt);
         console.log(attempt.status === 'pass'
           ? `PASS ${flow.id} attempt ${n} (${Math.round(attempt.durationMs / 1000)}s)${attempt.reason ? ` — ${attempt.reason}` : ''}`
@@ -178,12 +192,12 @@ async function main(): Promise<number> {
     }
   } finally {
     // 挂靠槽不是我们起的服务：只清自己的会话，从不 stop / kill9 / restart 槽
-    if (!args.slot) {
+    if (!args.slot && server) {
       try { stopServer(args.realrunBin, server); } catch (e) { console.error(`e2e-core: 停服务失败：${(e as Error).message}`); process.exitCode = 1; }
     }
   }
   const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
-  const result = buildResult({ startedAt, commit, model: server.model }, results);
+  const result = buildResult({ startedAt, commit, model }, results);
   const file = path.join(args.out, 'result.json');
   fs.writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`);
   console.log(`result.json: ${file}\nsummary: ${JSON.stringify(result.summary)}`);
