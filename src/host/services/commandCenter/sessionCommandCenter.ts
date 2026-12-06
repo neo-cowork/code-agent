@@ -1,3 +1,4 @@
+import { hasBackgroundQuestionAtShutdown } from '../../tools/utils/backgroundQuestionLedger';
 import { readableBrowserPage, browserPageFromOutput } from '../../agent/subagentStepCapConclusion';
 import { collectDeliverableFileArtifacts } from '../../tools/artifacts/collectDeliverableFileArtifacts';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../session/approvedRmSettlementTargets';
@@ -34,6 +35,7 @@ import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { createForegroundWake } from './foregroundWake';
 import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
+import { SessionTaskWaitHold } from './sessionTaskWaitHold';
 import {
   clearSessionCommandTaskMarker,
   markSessionCommandTaskRunning,
@@ -51,9 +53,7 @@ import {
 } from '../../../shared/i18n/sessionTaskSlot';
 import {
   SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS,
-  SESSION_COMMAND_TASK_APPROVAL_WAIT_CAP_MS,
   resolveSessionCommandTaskIdleTimeoutMs,
-  resolveSessionCommandTaskApprovalWaitCapMs,
 } from '../../../shared/constants/sessionCommandCenter';
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
@@ -197,13 +197,10 @@ export class SessionCommandCenter {
   private readonly stepCapHitTasks = new Set<string>();
   /** 在途 shell 调用的命令文本（key 同 toolNamesByCallId），只供回收时判断是否可能卡在系统授权框。 */
   private readonly shellCommandsByCallId = new Map<string, string>();
-  /** permission_request ids still unresolved on the agent event stream, per task. */
-  private readonly pendingApprovalIdsByTask = new Map<string, Set<string>>();
-  /** 本轮审批等待的起点（首张未答审批时刻）；审批清空即删，下一张重新计时。 */
-  private readonly approvalWaitStartedAtByTask = new Map<string, number>();
   /** 子 run 起了后台 Bash 又没再调工具就结束：挂起收尾，等命令退出（见 backgroundShellHold.ts）。 */
   private readonly shellHold = new BackgroundShellHold();
-  private readonly approvalWaitCapMs: number;
+  /** 空闲回收的「在等人」豁免：助手提问未答 / 审批等待未到上限（见 sessionTaskWaitHold.ts）。 */
+  private readonly waitHold: SessionTaskWaitHold;
   private readonly manager: TaskManager;
   private readonly projectTerminalResult: NonNullable<SessionCommandCenterDependencies['projectTerminalResult']>;
   private readonly persistMemberInput: NonNullable<SessionCommandCenterDependencies['persistMemberInput']>;
@@ -233,10 +230,7 @@ export class SessionCommandCenter {
     this.wakeForegroundBrain = dependencies.wakeForegroundBrain ?? createForegroundWake();
     this.slotLedgerOptions = dependencies.slotLedgerOptions ?? {};
     this.slotRecoveryLocale = dependencies.slotRecoveryLocale;
-    this.approvalWaitCapMs = resolveSessionCommandTaskApprovalWaitCapMs(
-      undefined,
-      SESSION_COMMAND_TASK_APPROVAL_WAIT_CAP_MS,
-    );
+    this.waitHold = new SessionTaskWaitHold(this.manager, (slot) => this.ledger(slot.sessionId).touch(slot.workItemId));
     for (const eventName of TASK_LIFECYCLE_EVENTS) {
       this.manager.on(eventName, this.onTaskEvent);
     }
@@ -482,8 +476,7 @@ export class SessionCommandCenter {
     this.shellHold.dispose();
     this.toolNamesByCallId.clear();
     this.shellCommandsByCallId.clear();
-    this.pendingApprovalIdsByTask.clear();
-    this.approvalWaitStartedAtByTask.clear();
+    this.waitHold.clear();
     clearAllBackgroundRunScreenshotDemotions();
   }
 
@@ -523,7 +516,7 @@ export class SessionCommandCenter {
     if (!ledger) {
       ledger = new SessionTaskSlotLedger(sessionId, getSessionTaskConcurrencyPool(), {
         slotTimeoutMs: resolveSessionCommandTaskIdleTimeoutMs(undefined, SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS),
-        shouldSkipExpiry: (slot) => this.shouldSkipIdleExpiry(slot),
+        shouldSkipExpiry: (slot) => this.waitHold.shouldSkipIdleExpiry(slot),
         ...this.slotLedgerOptions,
         onRecovery: (recovery) => this.handleSlotRecovery(sessionId, recovery),
       });
@@ -550,7 +543,7 @@ export class SessionCommandCenter {
         if (!task || TERMINAL.has(task.status)) continue;
         // 回收此刻审批还挂着 = 这轮到期是「等审批等到上限」造成的（豁免期内审批在，
         // 就不会被静默空闲回收），说审批句；否则按静默空闲句。
-        const waitMs = this.approvalWaitMs(task.id, Date.now());
+        const waitMs = this.waitHold.approvalWaitMs(task.id, Date.now());
         // 结论：macOS 没有公开 API 能关掉系统自己弹出的 TCC 自动化授权框（Apple 论坛
         // thread/666528 里授权调用本身还能无限阻塞）；靠辅助功能替用户点系统框既要多一项
         // 权限、又可能误点「允许」，已否决。所以回收后只能如实告诉用户框可能还在，不假装关掉。
@@ -605,6 +598,7 @@ export class SessionCommandCenter {
         relayedInputMetadata('delegated-task', task),
         task.workspaceScope,
         task.title,
+        task.shortName,
       ).catch(failLaunch);
     } catch (error) {
       failLaunch(error);
@@ -694,11 +688,11 @@ export class SessionCommandCenter {
       ? (event.data as ToolProgressData | undefined)?.inactiveMs
       : undefined;
     if (typeof heartbeatInactiveMs === 'number' && Number.isFinite(heartbeatInactiveMs)) {
-      if (!this.taskAwaitsApproval(taskId)) this.ledger(sessionId).touch(taskId, Date.now() - Math.max(0, heartbeatInactiveMs));
+      if (!this.waitHold.taskAwaitsApproval(taskId)) this.ledger(sessionId).touch(taskId, Date.now() - Math.max(0, heartbeatInactiveMs));
     } else {
       this.ledger(sessionId).touch(taskId);
     }
-    this.noteApprovalEvent(taskId, event);
+    this.waitHold.noteApprovalEvent(taskId, event);
     if (event.type === 'error' && (event.data as { code?: unknown } | undefined)?.code === RUN_ERROR_CODE_MAX_ITERATIONS) {
       this.stepCapHitTasks.add(taskId);
     }
@@ -816,80 +810,6 @@ export class SessionCommandCenter {
     this.projectTask(task);
   }
 
-  private noteApprovalEvent(taskId: string, event: AgentEvent): void {
-    if (event.type !== 'permission_request') return;
-    const data = event.data as { id?: unknown; resolved?: unknown } | undefined;
-    if (!data || typeof data.id !== 'string' || data.id.length === 0) return;
-    const pending = this.pendingApprovalIdsByTask.get(taskId) ?? new Set<string>();
-    if (data.resolved === true) pending.delete(data.id);
-    else pending.add(data.id);
-    if (pending.size === 0) {
-      this.pendingApprovalIdsByTask.delete(taskId);
-      // 本轮等待结束：下一张未答审批重新计时，不沿用旧起点。
-      this.approvalWaitStartedAtByTask.delete(taskId);
-    } else {
-      this.pendingApprovalIdsByTask.set(taskId, pending);
-      // 首张未答审批落下起点；并行第二张不挪动它（上限按「本轮等待」算）。
-      if (!this.approvalWaitStartedAtByTask.has(taskId)) {
-        this.approvalWaitStartedAtByTask.set(taskId, Date.now());
-      }
-    }
-  }
-
-  /**
-   * Live orchestrator state wins when TaskManager can answer. The event set is
-   * the fallback for a manager that does not expose the query (unit fakes).
-   * A desktop approval does not emit a resolution event. When that wait ends,
-   * start the idle window at this tick instead of at the original request.
-   * 未答审批只豁免到等待上限（approvalWaitCapMs，默认 24h）：超过后豁免停止，
-   * 空闲回收链照常 fail + cancel + 唤醒，审批卡不再无限占位。
-   */
-  private shouldSkipIdleExpiry(slot: { workItemId: string; sessionId: string }): boolean {
-    const waitMs = this.approvalWaitMs(slot.workItemId, Date.now());
-    if (waitMs !== undefined) return waitMs < this.approvalWaitCapMs;
-    if (!this.pendingApprovalIdsByTask.has(slot.workItemId)) return false;
-    this.ledger(slot.sessionId).touch(slot.workItemId);
-    this.pendingApprovalIdsByTask.delete(slot.workItemId);
-    return true;
-  }
-
-  /**
-   * 该任务本轮审批等待已等多久；不在等审批 → undefined（并顺手清掉残留起点）。
-   * 只从实时查询/事件集得知在等、却还没有起点时（观察晚了），以首次观察到的那拍起算。
-   */
-  private approvalWaitMs(taskId: string, now: number): number | undefined {
-    if (!this.taskAwaitsApproval(taskId)) {
-      this.approvalWaitStartedAtByTask.delete(taskId);
-      return undefined;
-    }
-    const startedAt = this.approvalWaitStartedAtByTask.get(taskId) ?? now;
-    this.approvalWaitStartedAtByTask.set(taskId, startedAt);
-    return now - startedAt;
-  }
-
-  private taskAwaitsApproval(taskId: string): boolean {
-    const live = this.liveApprovalPending(taskId);
-    if (live !== null) return live;
-    return (this.pendingApprovalIdsByTask.get(taskId)?.size ?? 0) > 0;
-  }
-
-  private liveApprovalPending(taskId: string): boolean | null {
-    const manager = this.manager as TaskManager & {
-      hasPendingBackgroundPermission?(taskId: string): boolean;
-    };
-    if (typeof manager.hasPendingBackgroundPermission !== 'function') return null;
-    try {
-      return manager.hasPendingBackgroundPermission(taskId);
-    } catch (error) {
-      logger.warn('Failed to read whether a background task is waiting for approval', {
-        taskId,
-        reason: 'idle_timeout_approval_query_failed',
-        message: error instanceof Error ? error.message : String(error),
-      });
-      return null;
-    }
-  }
-
   private cancelIdleRun(taskId: string): void {
     try {
       const cancel = this.manager.cancelBackgroundTask(taskId, 'idle-reaped');
@@ -917,7 +837,7 @@ export class SessionCommandCenter {
     checkDelete = status === 'completed',
     modelNote?: string,
   ): Promise<void> {
-    if (TERMINAL.has(task.status)) return;
+    if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete);
     const settlement = resolveBackgroundRunSettlement({ status: 'completed', leftoverPaths });
@@ -940,7 +860,7 @@ export class SessionCommandCenter {
       task.stopped = { content: stopped.notice ?? stopped.detail, kind: stopped.kind ?? 'error' };
     }
     this.shellHold.drop(task.id);
-    this.approvalWaitStartedAtByTask.delete(task.id);
+    this.waitHold.endApprovalWait(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);
     this.userRuleContexts.set(task, { roleId: this.userRuleContexts.get(task)?.roleId });

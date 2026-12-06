@@ -73,11 +73,18 @@ function makeWorkspaceScope(root: string): WorkspaceScope {
 
 describe('N-FIX-BG-BROWSER-FINAL-REPORT-OPEN-LINK-LEAK', () => {
   let workspaceDir: string;
+  let dataDir: string;
+  let previousDataDir: string | undefined;
   let fakeManager: FakeTaskManager;
   let center: SessionCommandCenter;
 
   beforeEach(() => {
     workspaceDir = realpathSync(mkdtempSync(join(tmpdir(), 'bg-browser-leak-')));
+    // Restart recovery reads and deletes every running marker under the data dir:
+    // keep this suite's markers away from the real one and from concurrent suites.
+    previousDataDir = process.env.CODE_AGENT_DATA_DIR;
+    dataDir = mkdtempSync(join(tmpdir(), 'bg-browser-leak-data-'));
+    process.env.CODE_AGENT_DATA_DIR = dataDir;
     harness.added = [];
     harness.language = 'zh';
     harness.sessionWorkingDir = undefined;
@@ -92,6 +99,9 @@ describe('N-FIX-BG-BROWSER-FINAL-REPORT-OPEN-LINK-LEAK', () => {
     center.dispose();
     resetBackgroundTaskLedgerForTest();
     rmSync(workspaceDir, { recursive: true, force: true });
+    if (previousDataDir === undefined) delete process.env.CODE_AGENT_DATA_DIR;
+    else process.env.CODE_AGENT_DATA_DIR = previousDataDir;
+    rmSync(dataDir, { recursive: true, force: true });
   });
 
   describe('inline (!open) / (!preview) normalization in background task reports', () => {

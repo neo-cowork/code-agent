@@ -320,6 +320,7 @@ export interface ToolExecutorConfig {
   /** Preserve child-agent Stop ancestry when this executor owns an auxiliary surface run. */
   spawnParentRunId?: string;
   questionAgentId?: string;
+  questionTask?: ToolContext['questionTask'];
   /** Optional final dispatch hop. Returning null falls back to the protocol resolver. */
   dispatchTool?: ToolExecutionDelegate;
   /** A single host-resolved MCP App tool, scoped to this executor. */
@@ -483,6 +484,7 @@ export class ToolExecutor {
   private readonly runContext?: RunContext;
   private readonly spawnParentRunId?: string;
   private readonly questionAgentId?: string;
+  private readonly questionTask?: ToolContext['questionTask'];
   private readonly restrictWritesToWorkspace: boolean;
   private readonly dispatchTool?: ToolExecutionDelegate;
   private executionTopology: ExecutionTopology;
@@ -507,6 +509,7 @@ export class ToolExecutor {
     this.runContext = config.runContext;
     this.spawnParentRunId = config.spawnParentRunId;
     this.questionAgentId = config.questionAgentId;
+    this.questionTask = config.questionTask;
     this.dispatchTool = config.dispatchTool;
     this.executionTopology = config.executionTopology ?? 'main';
     this.ledgerOrigin = config.ledgerOrigin ?? 'desktop';
@@ -555,6 +558,7 @@ export class ToolExecutor {
       spawnMaxDepth: this.spawnMaxDepth,
       spawnParentRunId: this.spawnParentRunId,
       questionAgentId: this.questionAgentId,
+      ...(this.questionTask ? { questionTask: this.questionTask } : {}),
       // 写边界同样必须继承：子代理走 forRun 派生，漏传就等于子调用绕过边界
       // （#1686 ai-review 第三轮）。与上面的收缩档同理——边界只在主 executor 上生效不算边界。
       restrictWritesToWorkspace: this.restrictWritesToWorkspace,
@@ -1381,6 +1385,7 @@ export class ToolExecutor {
       spawnParentRunId: this.spawnParentRunId,
       sourceMessageId: options.sourceMessageId,
       questionAgentId: this.questionAgentId,
+      ...(this.questionTask ? { questionTask: this.questionTask } : {}),
       sessionId: effectiveSessionId,
       workspace: this.writeWorkspaceRoot ?? this.runtimeWorkspace,
       workspaceScope: this.runContext?.workspaceScope,
