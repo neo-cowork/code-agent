@@ -1406,7 +1406,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         // 回合级规则块（如存草稿）与工具面同一真源，都从 sessionCommandCenterBrain 取，
         // 不能只同步 getTextForegroundToolNamesForPrompt 一边（rework r1：存草稿曾只送
         // mail_draft 不送解析规则，模型即兴解析晨报草稿块）。
-        config.systemPrompt = [config.systemPrompt, ...getSessionCommandCenterBrainContextForPrompt(prompt)]
+        config.systemPrompt = [
+          config.systemPrompt,
+          ...getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+        ]
           .filter((part): part is string => Boolean(part?.trim()))
           .join('\n\n');
       }
@@ -1530,7 +1533,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 回合级规则块（存草稿解析规则，FU1 rework r2）：必须并进模型面 turn 脚手架——
       // 基块由 config.systemPrompt 保留，回合规则与桌面 envelope 路
       // （withSessionCommandCenterBrain → turnSystemContext）同源同形。
-      capabilityContextLines.push(...getSessionCommandCenterTurnRulesForPrompt(prompt));
+      capabilityContextLines.push(
+        ...getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory),
+      );
       const missingAttachmentContext = withMissingAttachmentTurnSystemContext(
         { turnSystemContext: capabilityContextLines },
         {

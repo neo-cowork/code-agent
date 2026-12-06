@@ -16,6 +16,7 @@ import {
   withAdminSettingsSession,
 } from '../services/admin/adminSettingsService';
 
+import { getSettingsPostLaunchQuality } from '../services/admin/adminPostLaunchQuality';
 import {
   getSettingsSessionDetail,
   listSettingsErrors,
@@ -51,6 +52,8 @@ export function registerAdminHandlers(ipcMain: IpcMain): void {
           return { success: true, data: await withAdminSettingsSession((client) => listSettingsErrors(client, request.payload.page)) };
         case 'listSettingsFeedback':
           return { success: true, data: await withAdminSettingsSession((client) => listSettingsFeedback(client, request.payload.page)) };
+        case 'getSettingsPostLaunchQuality':
+          return { success: true, data: await withAdminSettingsSession(getSettingsPostLaunchQuality) };
         case 'getSettingsSessionDetail':
           return { success: true, data: await withAdminSettingsSession((client) => getSettingsSessionDetail(client, request.payload.id)) };
         case 'updateAdminSettings':

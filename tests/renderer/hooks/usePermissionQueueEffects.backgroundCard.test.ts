@@ -13,8 +13,9 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import {
   applyPermissionQueueEvent,
   reconcilePermissionQueue,
-  type PermissionQueueEventDeps,
 } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
+
+type PermissionQueueEventDeps = Parameters<typeof applyPermissionQueueEvent>[1];
 
 const invoke = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());

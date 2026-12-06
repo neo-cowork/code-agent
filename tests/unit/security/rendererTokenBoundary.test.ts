@@ -119,6 +119,7 @@ const ALLOWLIST: AllowlistEntry[] = [
   { file: 'src/renderer/components/features/settings/tabs/PrivacySettings.tsx', name: 'outboundSecretMask', reason: '布尔设置开关（privacy.outboundSecretMask，出云密钥掩码），不承载凭据值' },
   { file: 'src/renderer/components/features/settings/tabs/VisualModelsSettings.tsx', name: 'apiKey', reason: '视觉模型表单态：用户手输、只写' },
   { file: 'src/renderer/components/features/settings/tabs/VoiceApiKeyConfig.tsx', name: 'apiKey', reason: '语音 key 表单态：用户手输、只写' },
+  { file: 'src/renderer/components/features/settings/tabs/VoiceInputSettings.tsx', name: 'apiKey', reason: 'Groq 密钥行的 settings set 载荷成员（models.providers.groq.apiKey）：用户手输、只写，空串=移除；回显只走掩码，host 只回 apiKeySource' },
   { file: 'src/renderer/components/features/settings/tabs/VoiceModelSettings.tsx', name: 'apiKey', reason: '语音 provider 表单态：用户手输、只写' },
   { file: 'src/renderer/components/onboarding/modelOnboarding.ts', name: 'apiKey', reason: 'onboarding 选型入参：用户手输 key 写向 host' },
   { file: 'src/renderer/components/onboarding/ModelOnboardingModal.tsx', name: 'apiKey', reason: 'onboarding 表单态：用户手输 key 写向 host' },

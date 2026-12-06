@@ -3,6 +3,8 @@ import { IPC_DOMAINS } from '../domains';
 import { channelSchema, IPCResponseSchema } from './core';
 
 export const ADMIN_TELEMETRY_PAGE_SIZE = 50;
+export const ADMIN_QUALITY_WINDOW_DAYS = 28;
+export const ADMIN_QUALITY_DIMENSIONS = ['goal', 'orchestration', 'tools', 'permission', 'safety', 'artifact'] as const;
 const pageInput = z.object({
   // PostgREST offsets are signed 32-bit integers.
   page: z.number().int().min(1).max(Math.floor(2_147_483_647 / ADMIN_TELEMETRY_PAGE_SIZE)),
@@ -15,6 +17,7 @@ const sessionsRequest = request('listSettingsSessions', pageInput);
 const errorsRequest = request('listSettingsErrors', pageInput);
 const feedbackRequest = request('listSettingsFeedback', pageInput);
 const detailRequest = request('getSettingsSessionDetail', detailInput);
+const qualityRequest = z.object({ action: z.literal('getSettingsPostLaunchQuality'), requestId: z.string().optional() });
 
 const text = z.string().nullable();
 const metric = z.number().nullable();
@@ -109,18 +112,38 @@ const detailData = z.object({
   }).nullable(),
 });
 
-export const adminTelemetryRequests = [sessionsRequest, errorsRequest, feedbackRequest, detailRequest] as const;
+const qualityData = z.object({
+  buckets: z.array(z.object({
+    key: z.string(),
+    weekStart: z.string(),
+    appVersion: text,
+    promptVersion: text,
+    judgeVersion: z.string(),
+    rubricVersion: z.string(),
+    sampledBy: z.enum(['signal', 'sample']),
+    dims: z.record(z.enum(ADMIN_QUALITY_DIMENSIONS), z.object({
+      judged: z.number().int().nonnegative(),
+      passed: z.number().int().nonnegative(),
+      rate: metric,
+    })),
+  })),
+  partial: z.boolean(),
+});
+
+export const adminTelemetryRequests = [sessionsRequest, errorsRequest, feedbackRequest, detailRequest, qualityRequest] as const;
 // The richer errors result must be tried before the sessions result. The generic
 // response parser otherwise accepts the shared row shape and strips the rollup.
-export const adminTelemetryResults = [errorsData, detailData, sessionsData, feedbackData] as const;
+export const adminTelemetryResults = [errorsData, detailData, sessionsData, feedbackData, qualityData] as const;
 
 export const AdminTelemetrySchemas = {
   SESSIONS: channelSchema({ channel: IPC_DOMAINS.ADMIN, payload: sessionsRequest, response: IPCResponseSchema(sessionsData) }),
   ERRORS: channelSchema({ channel: IPC_DOMAINS.ADMIN, payload: errorsRequest, response: IPCResponseSchema(errorsData) }),
   FEEDBACK: channelSchema({ channel: IPC_DOMAINS.ADMIN, payload: feedbackRequest, response: IPCResponseSchema(feedbackData) }),
+  QUALITY: channelSchema({ channel: IPC_DOMAINS.ADMIN, payload: qualityRequest, response: IPCResponseSchema(qualityData) }),
   DETAIL: channelSchema({ channel: IPC_DOMAINS.ADMIN, payload: detailRequest, response: IPCResponseSchema(detailData) }),
 } as const;
 
+export type AdminPostLaunchQualityData = z.infer<typeof qualityData>;
 export type AdminSessionsData = z.infer<typeof sessionsData>;
 export type AdminErrorsData = z.infer<typeof errorsData>;
 export type AdminFeedbackData = z.infer<typeof feedbackData>;
