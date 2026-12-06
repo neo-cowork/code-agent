@@ -477,15 +477,26 @@ describe('连接器操作设为「阻止」：模型可见文本指回连接器�
     expect(existsSync(path.join(workspace, 'victim.txt'))).toBe(true);
   });
 
-  it('句中「允许」是否出现与连接器页是否提供「允许」档（isConnectorPresetEligible）逐个工具一致', async () => {
-    useUiLanguage('en');
+  it('句中「允许」是否出现与连接器页是否提供「允许」档（isConnectorPresetEligible）逐个工具一致', () => {
     for (const tool of Object.values(NATIVE_CONNECTOR_TOOL_NAMES).flat()) {
       const [text] = modelTexts({
         toolCallId: tool, success: false, error: 'denied',
         metadata: { hostReason: { code: HostReasonCode.PermissionDeniedUserRule, modelText: '', metadata: { toolName: tool } } },
       });
-      expect(text, tool).toContain('Capability Hub > Connectors > ');
-      expect(text.includes('"Allow"'), tool).toBe(isConnectorPresetEligible(tool));
+      expect(text, tool).toContain('能力中心 > 连接器 > ');
+      expect(text.includes('「允许」'), tool).toBe(isConnectorPresetEligible(tool));
+    }
+  });
+
+  it('修复前存下的发送邮件拒绝（modelText 是通用句）回放给模型时也换成连接器那句话', () => {
+    const stored: ToolResult = {
+      toolCallId: 'old-mail-send', success: false, error: 'Blocked by your permission deny rule (User deny: mail_send).',
+      metadata: { hostReason: { code: HostReasonCode.PermissionDeniedUserRule, modelText: 'Blocked by your permission deny rule. The user can change the rule in Settings → Permissions & security.', metadata: { toolName: 'mail_send' } } },
+    };
+    for (const text of modelTexts(stored).slice(0, 3)) {
+      expect(text).toContain('能力中心 > 连接器 > 邮件');
+      expect(text).toContain('「发送邮件」');
+      expect(text).not.toMatch(/Permissions & security|mail_send|User deny/);
     }
   });
 });

@@ -1,6 +1,5 @@
-import { HostReasonCode, isHostReasonPayload, type ToolResult } from '../../shared/contract';
+import { HostReasonCode, isHostReasonPayload, type HostReasonPayload, type ToolResult } from '../../shared/contract';
 import { formatConnectorPresetBlockSentence } from '../../shared/i18n/connectorPresetBlock';
-import { getHostUiLocale } from '../config/hostUiLocale';
 
 export const USER_PERMISSION_REPLY_PRIVACY_GUIDANCE = 'Do not repeat absolute paths, tool names, or rule patterns in the user-facing reply.';
 export const USER_PERMISSION_DENIED_MODEL_TEXT = `Blocked by your permission deny rule. This action is denied by your settings; do not retry it or try to achieve the same effect another way. The user can change the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}`;
@@ -11,12 +10,22 @@ export const USER_PERMISSION_DENIED_MODEL_TEXT = `Blocked by your permission den
  * location, level to switch to); every other rule keeps the generic text. Other steps of the task may have
  * succeeded, so the sentence covers the blocked step and does not replace the rest of the answer.
  */
-export function userPermissionDeniedModelText(toolName: unknown): string {
-  const sentence = typeof toolName === 'string' ? formatConnectorPresetBlockSentence(toolName, getHostUiLocale()) : undefined;
+export function userPermissionDeniedModelText(toolName: unknown, locale: 'zh' | 'en'): string {
+  const sentence = typeof toolName === 'string' ? formatConnectorPresetBlockSentence(toolName, locale) : undefined;
   if (!sentence) return USER_PERMISSION_DENIED_MODEL_TEXT;
   return `This step was blocked by the user's own connector setting. When you tell the user about it, use exactly this everyday sentence: “${sentence}” `
     + 'Translate only that sentence for another user language. Do not retry it or try to achieve the same effect another way. '
     + 'Do not mention internal tool names, rule names or English error codes.';
+}
+
+/**
+ * The gate writes the text in the user's UI language at deny time. It is kept only when it is exactly this tool's
+ * sentence: an older stored text may name the rule or a path. Older results get the zh sentence (the host's
+ * language fallback), which the model translates for another user language.
+ */
+function deniedByUserRuleModelText(reason: HostReasonPayload): string {
+  const en = userPermissionDeniedModelText(reason.metadata?.toolName, 'en');
+  return reason.modelText === en ? en : userPermissionDeniedModelText(reason.metadata?.toolName, 'zh');
 }
 
 /**
@@ -28,7 +37,7 @@ export function userPermissionDeniedModelText(toolName: unknown): string {
  */
 export function modelVisibleToolOutput(result: Pick<ToolResult, 'output' | 'error' | 'metadata'>): string {
   const reason = result.metadata?.hostReason;
-  if (isHostReasonPayload(reason) && reason.code === HostReasonCode.PermissionDeniedUserRule) return userPermissionDeniedModelText(reason.metadata?.toolName);
+  if (isHostReasonPayload(reason) && reason.code === HostReasonCode.PermissionDeniedUserRule) return deniedByUserRuleModelText(reason);
   const guidance = result.metadata?.modelGuidance;
   if (typeof guidance !== 'string' || !guidance) return result.output || result.error || '';
   if (result.metadata?.modelGuidanceReplacesOutput === true || !result.output) return guidance;
@@ -41,7 +50,7 @@ export function serializeToolResultsForModel(results: ToolResult[]): string {
     const { modelGuidance, modelGuidanceReplacesOutput: _replaces, ...metadata } = modelResult.metadata ?? {};
     const reason = metadata.hostReason;
     if (isHostReasonPayload(reason) && reason.code === HostReasonCode.PermissionDeniedUserRule) {
-      const text = userPermissionDeniedModelText(reason.metadata?.toolName);
+      const text = deniedByUserRuleModelText(reason);
       return { ...modelResult, error: text, ...(modelResult.output ? { output: text } : {}), metadata: { ...metadata, hostReason: { ...reason, modelText: text } } };
     }
     if (typeof modelGuidance !== 'string') return modelResult;
