@@ -189,6 +189,23 @@ describe('detached background run leaves the composer when the host says it ende
     expect(isSessionTurnActiveNow(SESSION_ID)).toBe(false);
   });
 
+  it('completed session:updated before the handoff agent_complete keeps the stop button', () => {
+    emitAgent({ type: 'turn_start', data: { turnId: 'turn-main' } });
+    emitRuntime('running', 1);
+    act(() => {
+      emit(IPC_CHANNELS.SESSION_UPDATED, {
+        sessionId: SESSION_ID,
+        updates: { status: 'completed', updatedAt: 5_000 },
+      });
+    });
+    emitAgent({ type: 'agent_complete', data: null });
+    expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
+    expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+
+    emitAgent({ type: 'task_complete', data: { turnId: 'turn-detached', duration: 1, toolsUsed: [] } });
+    expectTurnInactive();
+  });
+
   it('completed: a second agent_complete (no task_complete) clears the run', () => {
     handOffToBackground();
     expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);

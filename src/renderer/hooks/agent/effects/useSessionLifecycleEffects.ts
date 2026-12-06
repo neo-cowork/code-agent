@@ -238,11 +238,21 @@ export const useSessionLifecycleEffects = ({
           // stream_end 不在此列（httpTransport 会在 reader 正常结束时合成它，不是
           // 答案到过的证明）。
           // 第一次终局（交给后台）还不能清 runningSessionIds：后台代理仍在跑。
-          // 已经终局过再来一次 agent_complete，是脱离回合自己的收口（成功轮可能
-          // 不发 task_complete）。用户停止则不论是不是第一次，都要收。
-          const detachedTerminal = Boolean(
-            eventSessionId && useTerminalRunGuardStore.getState().hasTerminal(eventSessionId),
-          );
+          // hasTerminal 分不清「流已经收过口」和「只有终态 session:updated 先到」：
+          // 终态广播会 markTerminal，但不动 unendedRuns。广播先到时，runtime 仍在
+          // running 就不能收；普通前台回合（runtime 已经不是 running）仍要收。
+          // 流已经收过口再来一次 agent_complete，才是脱离回合自己的收口。
+          let detachedTerminal = false;
+          if (eventSessionId) {
+            const guard = useTerminalRunGuardStore.getState();
+            const hasTerminal = guard.hasTerminal(eventSessionId);
+            const streamAlreadyEnded = hasTerminal && !guard.hasUnendedRun(eventSessionId);
+            const runtime = useSessionStore.getState().sessionRuntimes.get(eventSessionId);
+            const backgroundStillLive = Boolean(
+              runtime && (runtime.status === 'running' || (runtime.activeAgentCount ?? 0) > 0),
+            );
+            detachedTerminal = streamAlreadyEnded || (hasTerminal && !backgroundStillLive);
+          }
           if (eventSessionId) {
             useTerminalRunGuardStore.getState().markTerminal(eventSessionId);
             useTerminalRunGuardStore.getState().markRunEndObserved(eventSessionId);
