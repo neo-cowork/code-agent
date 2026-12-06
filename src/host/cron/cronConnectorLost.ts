@@ -22,14 +22,17 @@ import {
   isCliConnectorId,
 } from '../connectors/cli/cliConnectorStatusCache';
 import { getSessionAutomationService } from '../services/sessionAutomation';
+import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
+import { sessionAutomationNoticeCopy } from '../../shared/i18n/sessionAutomationNotice';
 import { notificationService } from '../services/infra/notificationService';
 import { getCronAutomationType, localDayKey } from './cronAutomationBridge';
 
 const recordedKeys = new Set<string>();
 const recordingKeys = new Map<string, Promise<void>>();
 
-function displayName(connectorId: string): string {
-  return CLI_CONNECTOR_DESCRIPTORS.find((item) => item.id === connectorId)?.displayName ?? connectorId;
+function displayName(connectorId: string, locale: HostUiLocale): string {
+  const descriptor = CLI_CONNECTOR_DESCRIPTORS.find((item) => item.id === connectorId);
+  return (locale === 'en' ? descriptor?.displayNameEn : undefined) ?? descriptor?.displayName ?? connectorId;
 }
 
 function coreCliConnectorIds(roleId: string | undefined): string[] {
@@ -113,7 +116,8 @@ export async function recordCronConnectorLost(
         recordedKeys.add(eventId);
         continue;
       }
-      const line = `今天的定时运行没能读取「${displayName(connectorId)}」：它当前未登录。请在聊天或设置里重新连接后再运行。`;
+      const locale = getHostUiLocale();
+      const line = sessionAutomationNoticeCopy[locale].cronConnectorLost(displayName(connectorId, locale));
       // 同一天丢了多个连接器：追加而不是覆盖；换了一天则从新一天重新记
       const summary = previous?.summary && previous.summaryDay === day ? `${previous.summary}\n${line}` : line;
       const recorded = await service.recordEvent({
