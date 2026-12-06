@@ -66,7 +66,7 @@ function connectorRequest(): PermissionRequest {
   };
 }
 
-describe('PermissionCard user request quote (whole card, normalizeRequest whitelist)', () => {
+describe('PermissionCard user request quote (whole card, normalizePermissionRequest whitelist)', () => {
   afterEach(() => {
     cleanup();
     state.request = null;
