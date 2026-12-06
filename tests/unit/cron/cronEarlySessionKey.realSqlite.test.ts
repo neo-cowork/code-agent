@@ -244,6 +244,7 @@ describe.each([
       + 'You declined saving the rule for charges over 1000 to project memory, so the rule was not recorded.',
     doneTitle: 'Task completed',
     incompleteTitle: 'Task incomplete',
+    exportFailed: 'Exporting the report to PDF failed, so no report file was made.',
   },
   {
     locale: 'zh',
@@ -262,10 +263,11 @@ describe.each([
       + '以后核对账单时不会自动按此口径执行。本次没有创建或修改任何文件。',
     doneTitle: '任务完成',
     incompleteTitle: '任务未完成',
+    exportFailed: '报告导出为 PDF 时失败了，所以没有生成报告文件。',
   },
 ])('scheduled memory outcomes ($locale)', ({
   locale, name, finding, saved, refusal, sameSentence, preparation, noChanges, notSaved,
-  billFinding, billRest, doneTitle, incompleteTitle,
+  billFinding, billRest, doneTitle, incompleteTitle, exportFailed,
 }) => {
   beforeEach(() => { state.locale = locale; });
 
@@ -394,6 +396,37 @@ outcome: not_done
     ], `<cron_summary>
 urgency: fyi
 ${scenario === 'required save' ? `${refusal}${locale === 'en' ? '.' : '。'}` : `${billFinding}${billRest}`}
+outcome: not_done
+</cron_summary>`);
+    expect(result.digest).toMatchObject({ notDone: true });
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ succeeded: true, incomplete: true }),
+      expect.anything(),
+    );
+    expect(recentBanners()[0]?.title.startsWith(`${incompleteTitle} - `)).toBe(true);
+  });
+
+  it.each(['after', 'without'])('keeps incomplete when the report export failed %s an approved listing', async (listing) => {
+    const recentBanners = await deliverNextCompletionForReal();
+    const failedExport: RunMessage[] = [
+      { role: 'assistant', content: '', toolCalls: [
+        { id: 'export', name: 'Bash', arguments: { command: 'pandoc billing/report.md -o billing/report.pdf' } },
+      ] },
+      { role: 'tool', content: '', toolResults: [{
+        toolCallId: 'export', success: false,
+        error: 'Command failed with exit code 1\n[stderr]: pandoc: billing/report.md: withBinaryFile: does not exist',
+        metadata: { executionStarted: true, userApproved: true },
+      }] },
+    ];
+    const { result } = await triggerWithMessages(name, [
+      ...(listing === 'after' ? approvedListingAndReadMessages : readMessages(true)),
+      ...failedExport, ...discoveryMessages, ...declinedSaveMessages,
+    ], `<cron_summary>
+urgency: fyi
+${billFinding}${billRest}
+${exportFailed}
 outcome: not_done
 </cron_summary>`);
     expect(result.digest).toMatchObject({ notDone: true });

@@ -55,6 +55,8 @@ export function readCronMemoryOutcome(
   let saveDeclinedAfterRead = false;
   let memorySaved = false;
   let otherSucceeded = false;
+  // Any other failed step (an export that errored, say) means the declined save is not the only gap.
+  let otherFailed = false;
   // The run-level marker is absent once any approved step succeeded (an approved shell listing,
   // say), so count the denials here too. Automatic retry skips are not the user's decisions.
   // A send that timed out after saving its draft still counts, on purpose: that run keeps its verdict.
@@ -70,8 +72,9 @@ export function readCronMemoryOutcome(
         if (isSave && result.metadata?.action === 'write') memorySaved = true;
         else if (call?.name !== toolSearchSchema.name) otherSucceeded = true;
         if (call?.name === 'Read') readSucceeded = true;
-      } else if (result.metadata?.failureCode === AgentFailureCode.PermissionDenied
-        && hostReasonCode !== HostReasonCode.PermissionSkippedAfterUserDenial) {
+      } else if (result.metadata?.failureCode !== AgentFailureCode.PermissionDenied) {
+        otherFailed = true;
+      } else if (hostReasonCode !== HostReasonCode.PermissionSkippedAfterUserDenial) {
         const denialReason = reasonFromHostReasonCode(hostReasonCode);
         const tool = call?.name ?? '';
         deniedSteps.push({ tool, summary: buildStepSummary(tool, call?.arguments), reason: denialReason });
@@ -81,7 +84,7 @@ export function readCronMemoryOutcome(
   }
   if (!digest.notDone && memorySaved && !otherSucceeded && !permissionDenied) return { memorySaved: true };
   const declined = permissionDenied ?? { count: deniedSteps.length, steps: deniedSteps };
-  if (!saveDeclinedAfterRead || declined.count !== 1 || declined.steps[0]?.reason !== 'user') return {};
+  if (!saveDeclinedAfterRead || otherFailed || declined.count !== 1 || declined.steps[0]?.reason !== 'user') return {};
 
   const reason = readCronDigestReason(digest);
   const finding = reason && findCompletedReadConclusion(reason);
