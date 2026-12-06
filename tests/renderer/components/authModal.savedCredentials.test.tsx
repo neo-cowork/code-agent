@@ -145,9 +145,23 @@ describe('AuthModal in the desktop shell (__TAURI_INTERNALS__ present)', () => {
   it('empty-password submit signs in through signInWithSavedCredentials with the email only and does not re-save', async () => {
     render(<AuthModal />);
     await waitFor(() => expect(emailInput().value).toBe(OWNER_EMAIL));
-    fireEvent.submit(passwordInput().closest('form')!);
+    expect(passwordInput().value).toBe('');
+    const dialog = screen.getByRole('dialog');
 
-    await waitFor(() => expect(useAuthStore.getState().isAuthenticated).toBe(true));
+    // Capture the store's success transition before the modal's own submit handler closes it.
+    const modalVisibilityAtSignIn = vi.fn();
+    const unsubscribe = useAuthStore.subscribe((state, previous) => {
+      if (state.isAuthenticated && !previous.isAuthenticated) modalVisibilityAtSignIn(state.showAuthModal);
+    });
+    try {
+      fireEvent.click(passwordInput().closest('form')!.querySelector('button[type="submit"]')!);
+      await waitFor(() => expect(useAuthStore.getState().isAuthenticated).toBe(true));
+    } finally {
+      unsubscribe();
+    }
+    expect(modalVisibilityAtSignIn).toHaveBeenCalledExactlyOnceWith(false);
+    expect(useAuthStore.getState().showAuthModal).toBe(false);
+    expect(dialog.isConnected).toBe(false);
     expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.AUTH, 'signInWithSavedCredentials', { email: OWNER_EMAIL });
     expect(actionsCalled()).not.toContain('signInEmail');
     expect(actionsCalled()).not.toContain('saveCredentials');
