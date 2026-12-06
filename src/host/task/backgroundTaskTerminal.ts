@@ -22,6 +22,7 @@ import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../sess
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { broadcastToRenderer } from '../platform';
 import { getSessionManager, notificationService } from '../services';
+import { resolveStoredRunTerminalConclusion } from './runTerminalConclusion';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
@@ -149,11 +150,17 @@ export async function closeBackgroundRunAtTerminal(
   const isBackground = backgroundManager.isInBackground(sessionId) && backgroundManager.isTaskRunning(sessionId);
   const leftovers = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
     isBackground && eventType === 'agent_complete' && !runError);
+  const conclusion = eventType === 'agent_complete' && !runError
+    ? await resolveStoredRunTerminalConclusion(sessionId, runId)
+    : { status: 'completed' as const };
+  const conclusionError = conclusion.status === 'error'
+    ? { status: 'error' as const, errorMessage: conclusion.detail ?? conclusion.code }
+    : undefined;
   const settlementInput = eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }
     : runError
       ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
-      : { status: 'completed' as const, ...leftovers };
+      : conclusionError ?? { status: 'completed' as const, ...leftovers };
   if (!backgroundManager.isInBackground(sessionId)) {
     recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
     return;
@@ -180,11 +187,15 @@ export async function settlePrimaryRunSessionStatus(
   sessionId: string,
   eventType: 'agent_complete' | 'agent_cancelled',
   errors: Map<string, BackgroundRunErrorRecord>,
+  runId?: string,
 ): Promise<void> {
   const runError = errors.get(sessionId);
+  const conclusion = eventType === 'agent_complete' && !runError
+    ? await resolveStoredRunTerminalConclusion(sessionId, runId)
+    : { status: 'completed' as const };
   const status: SessionStatus = eventType === 'agent_cancelled'
     ? 'interrupted'
-    : runError && !runError.goalAbortOnly ? 'error' : 'completed';
+    : (runError && !runError.goalAbortOnly) || conclusion.status === 'error' ? 'error' : 'completed';
   const updatedAt = Date.now();
   try {
     await getSessionManager().updateSession(sessionId, { status, updatedAt });

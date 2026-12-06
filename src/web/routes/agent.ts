@@ -80,6 +80,7 @@ import { getTaskManager } from '../../host/task/TaskManager';
 import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
+import { resolveStoredRunTerminalConclusion } from '../../host/task/runTerminalConclusion';
 import { notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
@@ -1793,11 +1794,16 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 原来排在云同步之后——未登录时每次访问云端都要先失败一轮恢复登录，回复早已显示，
       // 手机上的执行条却要多挂 3 秒左右（爸 2026-09-16 真机「回复都出了，正在处理没及时消失」）。
       // 云同步自带 try/catch，失败不改变这一轮的结果。
+      const terminalConclusion = runEventCollector.runCancelled || runController.hadTerminalError
+        ? { status: 'completed' as const }
+        : await resolveStoredRunTerminalConclusion(sessionId, runContext.runId);
       const finalStatus: SessionStatus = runEventCollector.runCancelled
         ? 'interrupted'
         : runController.hadTerminalError && (turnTerminalFailure !== null || !getAgentErrorMessage(runController.lastTerminalErrorData))
           ? 'error'
-          : 'completed';
+          : terminalConclusion.status === 'error'
+            ? 'error'
+            : 'completed';
       cloudRunTerminalState = finalStatus === 'completed'
         ? 'succeeded'
         : finalStatus === 'interrupted' ? 'cancelled' : 'failed';

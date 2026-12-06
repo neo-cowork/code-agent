@@ -58,7 +58,7 @@ function failedShellMessages(): Message[] {
   return [
     userMessage('读取 missing.txt'),
     assistantMessage('', [call]),
-    toolMessage([{ toolCallId: call.id, success: false, error: 'COMMAND_FAILED: No such file or directory' }]),
+    toolMessage([{ toolCallId: call.id, success: false, error: 'No such file or directory', metadata: { code: 'COMMAND_FAILED' } }]),
     assistantMessage('读取完成。'),
   ];
 }
