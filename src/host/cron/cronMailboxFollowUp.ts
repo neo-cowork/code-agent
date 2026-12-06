@@ -88,7 +88,7 @@ export async function trackMailboxFollowUp(input: {
   }
   if (!input.isCurrent()) return;
   const existing = roleId ? undefined : findUnassignedFollowUpThread(account);
-  const sessionId = existing ?? await ensureCronReceiptThread({ roleId, title: mailboxFollowUpReceiptCopy[getHostUiLocale()].thread });
+  const sessionId = existing ?? await ensureCronReceiptThread({ roleId, title: roleId ?? mailboxFollowUpReceiptCopy[getHostUiLocale()].thread });
   if (body !== undefined && input.isCurrent()) {
     details = await extractMailboxFollowUp({
       uid: mail.uid, sessionId, roleId, dateMs: mail.dateMs ?? now,

@@ -173,10 +173,10 @@ vi.mock('../../../src/host/cron/cronAgentRoleContext', () => ({
 }));
 vi.mock('../../../src/host/model/adapters/aiSdkAdapter', () => ({ inferenceViaAiSdk: state.extract }));
 vi.mock('../../../src/host/cron/cronReceiptThread', () => ({
-  ensureCronReceiptThread: async () => {
+  ensureCronReceiptThread: async ({ title }: { title: string }) => {
     state.db!.prepare(`INSERT OR IGNORE INTO sessions
       (id, title, model_provider, model_name, created_at, updated_at)
-      VALUES ('expert-thread', 'Writer', 'xiaomi', 'fixture-model', ?, ?)`).run(Date.now(), Date.now());
+      VALUES ('expert-thread', ?, 'xiaomi', 'fixture-model', ?, ?)`).run(title, Date.now(), Date.now());
     return 'expert-thread';
   },
 }));
@@ -770,6 +770,9 @@ describe('mailbox Cc follow-ups', () => {
     await vi.waitFor(() => expect(executions(jobId)).toHaveLength(1));
     expect(executions(jobId)[0].trigger_json).toContain(keyOf(5));
     expect(followUps()).toMatchObject([{ role_id: 'writer', status: 'open' }]);
+    expect(state.db!.prepare(`
+      SELECT s.title FROM sessions s JOIN mailbox_follow_ups f ON f.session_id = s.id WHERE f.role_id = ?
+    `).pluck().get('writer'), 'the first Cc receipt seeds the expert thread with its role ID').toBe('writer');
     expect(state.sessions).toHaveLength(1);
     expect(state.extract).toHaveBeenCalledTimes(1);
   });
@@ -913,6 +916,7 @@ describe('mailbox Cc follow-ups', () => {
     });
     expect(state.db!.prepare('SELECT subject, counterparty_addresses FROM mailbox_follow_ups').get())
       .toEqual({ subject: original.subject, counterparty_addresses: JSON.stringify([supplier]) });
+    expect(state.db!.prepare('SELECT title FROM sessions').pluck().get()).toBe('邮件跟进');
   });
 
   it('reminds on the due day, skips tomorrow, closed, stopped and undated items, and does not repeat on the second poll', async () => {
