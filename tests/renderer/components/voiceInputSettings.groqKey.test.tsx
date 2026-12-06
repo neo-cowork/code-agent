@@ -21,12 +21,13 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 
 import { VoiceInputSettings } from '../../../src/renderer/components/features/settings/tabs/VoiceInputSettings';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useToastStore } from '../../../src/renderer/hooks/useToast';
 
 const DUMMY_KEY = 'gsk_test_dummy_0001';
 type KeySource = ModelProviderSettings['apiKeySource'];
 
-/** 假 host：set 非空 groq.apiKey → 之后 get 回 'saved'；set 空串 → 回到未配置。 */
-function fakeHost(initialSource: KeySource) {
+/** 假 host：set 非空 groq.apiKey → 之后 get 回 'saved'；set 空串 → 回到未配置；failSet 模拟本机服务不可达。 */
+function fakeHost(initialSource: KeySource, { failSet = false } = {}) {
   let source = initialSource;
   invokeDomainMock.mockImplementation((_domain: string, action: string, payload?: Partial<AppSettings>) => {
     if (action === 'get') {
@@ -35,6 +36,7 @@ function fakeHost(initialSource: KeySource) {
       } as unknown as AppSettings);
     }
     if (action === 'set') {
+      if (failSet) return Promise.reject(new Error('fetch failed'));
       const apiKey = payload?.models?.providers?.groq?.apiKey;
       if (apiKey) source = 'saved';
       else if (apiKey === '') source = undefined;
@@ -42,6 +44,8 @@ function fakeHost(initialSource: KeySource) {
     return Promise.resolve(undefined);
   });
 }
+
+const toasts = () => useToastStore.getState().toasts.map(({ type, message }) => ({ type, message }));
 
 const callsOf = (action: string) => invokeDomainMock.mock.calls.filter(([, name]) => name === action);
 const groqSetPayloads = () => callsOf('set').map(([, , payload]) => (payload as Partial<AppSettings>).models?.providers?.groq);
@@ -70,6 +74,7 @@ describe.each([
     vi.clearAllMocks();
     invokeMock.mockReset().mockResolvedValue(null);
     useAppStore.setState({ language });
+    useToastStore.setState({ toasts: [] });
     scrolled = [];
     Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); };
   });
@@ -119,6 +124,21 @@ describe.each([
     expect(rowButton(groq.remove)).toBeTruthy();
     expect(within(row()).getByText(groq.saved)).toBeTruthy();
     expect(document.body.textContent).not.toContain(DUMMY_KEY);
+    expect(toasts()).toEqual([{ type: 'success', message: groq.savedToast }]);
+  });
+
+  it('a failed save shows the localized error toast (no raw error) and keeps the typed key for a retry', async () => {
+    fakeHost(undefined, { failSet: true });
+    render(<VoiceInputSettings />);
+    await settleInitialGet();
+
+    fireEvent.change(keyInput() as HTMLInputElement, { target: { value: DUMMY_KEY } });
+    fireEvent.click(rowButton(groq.save));
+
+    await waitFor(() => expect(toasts()).toEqual([{ type: 'error', message: groq.saveFailed }]));
+    expect((keyInput() as HTMLInputElement).value).toBe(DUMMY_KEY);
+    expect(within(row()).queryByTestId('voice-groq-key-masked')).toBeNull();
+    expect(callsOf('get')).toHaveLength(1);
   });
 
   it('Remove asks first; only confirming sends models.providers.groq.apiKey: ""', async () => {
@@ -144,6 +164,7 @@ describe.each([
     expect(await within(row()).findByLabelText(groq.title)).toBeTruthy();
     expect(within(row()).queryByText('••••••••')).toBeNull();
     expect(within(row()).queryByRole('button', { name: groq.remove })).toBeNull();
+    expect(toasts()).toEqual([{ type: 'success', message: groq.removedToast }]);
   });
 
   it('a saved key: the card button and Replace switch to the input and focus it; Cancel goes back', async () => {
