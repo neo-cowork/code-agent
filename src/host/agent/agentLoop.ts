@@ -233,6 +233,7 @@ export class AgentLoop {
       publishContextHealth: config.publishContextHealth,
       unattendedTurn: config.unattendedTurn,
       auxiliaryRun: config.auxiliaryRun,
+      approvalQuoteMessageId: config.approvalQuoteMessageId,
       deniedToolNames: config.deniedToolNames,
       allowedToolNames: config.allowedToolNames,
       foregroundToolFace: config.foregroundToolFace,
