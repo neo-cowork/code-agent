@@ -169,6 +169,35 @@ describe('PresentationPagePicker libreoffice-missing 有界自动重试', () => 
     vi.useRealTimers();
   });
 
+  it.each(['request', 'cached'] as const)('retries a %s conversion failure after 3 seconds and renders page images', async (source) => {
+    const failure = { ...missingPreview, state: 'conversion-failed' } as const;
+    const cached = source === 'cached';
+    mockInvoke(...(cached ? [readyPreview] : [failure, readyPreview]));
+    const invoke = vi.mocked(window.domainAPI!.invoke);
+    const view = render(<PresentationPagePicker title="deck.pptx" filePath={failure.filePath} preview={cached ? failure : undefined} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_999); });
+    expect(view.container.textContent).toContain('截图转换失败');
+    expect(invoke).toHaveBeenCalledTimes(cached ? 0 : 1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getAllByRole('img')).toHaveLength(2);
+    expect(view.container.textContent).not.toContain('截图转换失败');
+    expect(invoke).toHaveBeenCalledTimes(cached ? 1 : 2);
+  });
+
+  it('stops after a second conversion failure', async () => {
+    const failure = { ...missingPreview, state: 'conversion-failed' } as const;
+    mockInvoke(failure, failure);
+    const invoke = vi.mocked(window.domainAPI!.invoke);
+    const view = render(<PresentationPagePicker title="deck.pptx" filePath={failure.filePath} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(view.container.textContent).toContain('截图转换失败');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it('missing 且无失败码：自动重发预览请求，下一次 ready 即渲染页图并停止轮询', async () => {
     mockInvoke(missingPreview, readyPreview);
     const invoke = (window.domainAPI as { invoke: ReturnType<typeof vi.fn> }).invoke;
