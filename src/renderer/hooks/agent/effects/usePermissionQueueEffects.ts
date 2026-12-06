@@ -183,12 +183,11 @@ export const usePermissionQueueEffects = ({
 }: Pick<AgentEffectsProps,
   | 'currentSessionId'
   | 'enqueuePermissionRequest'
-  | 'lastEventAtRef'
   | 'pendingPermissionRequest'
   | 'pendingPermissionSessionId'
   | 'setPendingPermissionRequest'
   | 'shiftQueuedPermissionRequest'
->) => {
+> & Partial<Pick<AgentEffectsProps, 'lastEventAtRef'>>) => {
   useEffect(() => {
     reconcilePermissionQueue({
       currentSessionId,
@@ -227,7 +226,7 @@ export const usePermissionQueueEffects = ({
         markSessionUnread: (sessionId) => useSessionStore.getState().markSessionUnread(sessionId),
         now: Date.now,
         setLastEventAt: (timestamp) => {
-          lastEventAtRef.current = timestamp;
+          if (lastEventAtRef) lastEventAtRef.current = timestamp;
         },
         setPendingPermissionRequest,
         recordPermissionDecision: useAppStore.getState().recordPermissionDecision,
@@ -273,3 +272,17 @@ export const usePermissionQueueEffects = ({
     lastEventAtRef,
   ]);
 };
+
+
+// Approval events belong to the app shell: secondary pages unmount ChatView.
+export function PermissionQueueSync(): null {
+  usePermissionQueueEffects({
+    currentSessionId: useSessionStore((state) => state.currentSessionId),
+    pendingPermissionRequest: useAppStore((state) => state.pendingPermissionRequest),
+    pendingPermissionSessionId: useAppStore((state) => state.pendingPermissionSessionId),
+    enqueuePermissionRequest: useAppStore((state) => state.enqueuePermissionRequest),
+    shiftQueuedPermissionRequest: useAppStore((state) => state.shiftQueuedPermissionRequest),
+    setPendingPermissionRequest: useAppStore((state) => state.setPendingPermissionRequest),
+  });
+  return null;
+}
