@@ -17,10 +17,10 @@ describe('/init-memory builtin prompt command', () => {
     expect(command?.template).toContain('read_pdf');
     expect(command?.template).toContain('ReadDocument');
     expect(command?.template).toContain('已存在，未覆盖');
-    expect(command?.template).toContain('逐字转述工具返回的中文状态说明行');
+    expect(command?.template).toContain('逐字转述工具回执里的状态说明行');
     expect(command?.template).toContain('仍待确认，需在设置→记忆页确认才生效');
-    expect(command?.template).toContain('不要把原始状态词、编号或英文回执句子贴给用户');
-    expect(command?.template).toContain('主题只用中文名称呼：用途、关键文件、约定');
+    expect(command?.template).toContain('不要把原始状态词或编号贴给用户');
+    expect(command?.template).toContain('主题用工具回执里的主题名称呼');
     expect(command?.template).toContain('不要把同一条记忆同时描述为待确认、部分已生效、以设置页为准或已生效');
     expect(command?.description).toBeTruthy();
   });
@@ -34,6 +34,16 @@ describe('/init-memory builtin prompt command', () => {
     for (const word of ['candidate', 'active', 'exists', 'purpose', 'key-files', 'conventions']) {
       expect(outsideParameterList).not.toContain(word);
     }
+  });
+
+  it('follows the receipt language instead of hard-requiring the Chinese status line', () => {
+    const template = BUILTIN_PROMPT_COMMANDS.find((item) => item.name === 'init-memory')?.template ?? '';
+    // 英文界面下回执是英文：模板不能再点名"中文状态说明行"、禁止英文回执句或只许中文主题名。
+    expect(template).not.toContain('中文状态说明行');
+    expect(template).not.toContain('英文回执句子');
+    expect(template).not.toContain('主题只用中文名称呼');
+    expect(template).toContain('最终回复用工具回执的语言写');
+    expect(template).toContain('不要翻译、改写或混用不同状态的说法');
   });
 
   it('is not a handler command', () => {
