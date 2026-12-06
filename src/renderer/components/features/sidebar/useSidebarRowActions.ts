@@ -19,7 +19,7 @@ const logger = createLogger('Sidebar');
 /** 重命名输入框预填值：含路径的原始标题保留原样（避免把路径静默抹掉写回库），其余沿用显示标题（#3198 cron 前缀 / 专家名 round-trip）。 */
 export function getInitialSessionRenameValue(title: string | null | undefined, language: Language): string {
   const raw = title ?? '';
-  return rewriteSessionTitlePaths(raw, language) !== raw ? raw : getDisplaySessionTitle(raw, language);
+  return rewriteSessionTitlePaths(raw) !== raw ? raw : getDisplaySessionTitle(raw, language);
 }
 
 function dirname(filePath: string): string | null {

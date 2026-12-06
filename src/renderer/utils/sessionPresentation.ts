@@ -91,7 +91,7 @@ export function getDisplaySessionTitle(title?: string | null, language: Language
   const cleanTitle = humanizeInternalText(projectedTitle, language, { omitIds: true }).text;
   // Expert threads are titled with the roleId; show the localized nickname. Display only: never write this back.
   const roleTitle = cleanTitle.trim();
-  return rewriteSessionTitlePaths(localizeDisplaySessionTitle(localizeBuiltinRole(roleTitle, { name: roleTitle }, language).name, language), language);
+  return localizeDisplaySessionTitle(rewriteSessionTitlePaths(localizeBuiltinRole(roleTitle, { name: roleTitle }, language).name), language);
 }
 
 const channelTitleLabels = Object.fromEntries(

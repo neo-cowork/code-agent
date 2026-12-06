@@ -245,6 +245,8 @@ describe('sessionTitlePlaceholder rewrites absolute paths in fallback and draft 
     const enTwo = 'Compare /Users/example/a/x.pdf and C:\\Users\\example\\y.docx';
     expect(deriveRuleSummaryTitle(enTwo, 'en', { avoidFragment: true })).toBe('Compare 2 files');
     expect(deriveFallbackSessionTitle(enTwo, 'en')).toBe('Compare 2 files');
+    expect(deriveRuleSummaryTitle(enTwo, 'zh')).toBe('Compare 2 files');
+    expect(deriveFallbackSessionTitle(enTwo, 'zh')).toBe('Compare 2 files');
     expect(buildSessionTitle(enTwo)).toBe('Compare 2 files');
 
     const enThree = 'Merge /Users/example/a.csv, C:/Users/example/b.csv, and ~/Downloads/c.csv';

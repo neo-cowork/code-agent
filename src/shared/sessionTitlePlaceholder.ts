@@ -126,7 +126,7 @@ function extractTitlePathBasename(rawPath: string): string {
  * 把标题里的绝对路径（`/Users/...`、`/home/...`、`~/...`、Windows 盘符路径）改写为文件名；
  * 出现 2 个及以上路径时合并为首路径位置处的计数短语（`N 个文件` / `N files`）并去掉中间连接词。
  */
-export function rewriteSessionTitlePaths(text: string, language?: TitleLanguage): string {
+export function rewriteSessionTitlePaths(text: string): string {
   if (!text || !/\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/]/.test(text)) return text;
 
   const spans: Array<{ start: number; end: number; rawPath: string }> = [];
@@ -161,8 +161,7 @@ export function rewriteSessionTitlePaths(text: string, language?: TitleLanguage)
   const [firstSpan] = spans;
   const lastSpan = spans[spans.length - 1];
   if (!firstSpan || !lastSpan) return text;
-  const resolvedLanguage = language ?? detectTitleLanguage(text);
-  const countPhrase = resolvedLanguage === 'zh' ? `${spans.length} 个文件` : `${spans.length} files`;
+  const countPhrase = detectTitleLanguage(text) === 'zh' ? `${spans.length} 个文件` : `${spans.length} files`;
   let out = `${text.slice(0, firstSpan.start)}${countPhrase}`;
   for (let i = 0; i < spans.length - 1; i += 1) {
     const cur = spans[i];
@@ -220,11 +219,11 @@ export function isPlaceholderSessionTitle(title: string | null | undefined): boo
 }
 
 /** 首轮草稿标题与后台通知共用可见正文和截断规则。 */
-export function buildSessionTitle(prompt: string, attachmentName?: string, language?: TitleLanguage): string {
+export function buildSessionTitle(prompt: string, attachmentName?: string): string {
   const strippedAppshot = stripAppshotBlocks(prompt).trim();
   const visibleMessage = stripShellCommandFragments(stripLeadingInternalToolDirective(strippedAppshot)).trim();
   const rawSource = visibleMessage || attachmentName || '';
-  const source = rewriteSessionTitlePaths(rawSource, language ?? detectTitleLanguage(strippedAppshot || rawSource)).trim();
+  const source = rewriteSessionTitlePaths(rawSource).trim();
   return source.length > 30 ? source.substring(0, 30) + '...' : source;
 }
 
@@ -259,10 +258,8 @@ export function isProvisionalAutoTitle(title: string | null | undefined, sourceT
     const firstLine = src.trimStart().split('\n')[0] ?? '';
     return [
       src,
-      rewriteSessionTitlePaths(src, 'zh'),
-      rewriteSessionTitlePaths(src, 'en'),
-      rewriteSessionTitlePaths(firstLine, 'zh'),
-      rewriteSessionTitlePaths(firstLine, 'en'),
+      rewriteSessionTitlePaths(src),
+      rewriteSessionTitlePaths(firstLine),
     ];
   })));
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -293,10 +290,9 @@ export function shouldKeepLocalTitleOverCloud(
 
 /** 小模型不可用时的标题：首行，最多 50 字，超出加 `...`。来源只剩恢复提示时返回空串 = 不起标题，保留占位。 */
 export function deriveFallbackSessionTitle(sourceText: string, language?: TitleLanguage): string {
-  const resolvedLanguage = language ?? detectTitleLanguage(sourceText);
   const source = sessionTitleSource(sourceText, language ?? 'zh');
   if (!source.trim()) return '';
-  const firstLine = rewriteSessionTitlePaths(source.trim().split('\n')[0] ?? '', resolvedLanguage).trim();
+  const firstLine = rewriteSessionTitlePaths(source.trim().split('\n')[0] ?? '').trim();
   if (!firstLine) return '';
   const title = firstLine.slice(0, 50);
   return firstLine.length > 50 ? `${title}...` : title;
@@ -402,7 +398,7 @@ export function deriveRuleSummaryTitle(
   const resolvedLanguage = language ?? detectTitleLanguage(sourceText);
   const source = sessionTitleSource(sourceText, language ?? 'zh');
   if (!source.trim()) return '';
-  const first = rewriteSessionTitlePaths(firstLineOf(source), resolvedLanguage).trim() || APPSHOT_SESSION_TITLE[language ?? 'zh'];
+  const first = rewriteSessionTitlePaths(firstLineOf(source)).trim() || APPSHOT_SESSION_TITLE[language ?? 'zh'];
   const clause = stripTitleRequestBoilerplate((first.split(CLAUSE_SPLIT).find((part) => part.trim()) ?? first).trim());
   const chars = Array.from(clause || first);
   if (chars.length <= TITLE_RULE_MAX_CHARS) return chars.join('');

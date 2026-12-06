@@ -277,6 +277,10 @@ describe('automatic-session run titles', () => {
     }
   });
 
+  it('uses the stored title language for file counts in an English UI', () => {
+    expect(getDisplaySessionTitle('比较 /Users/example/a/x.pdf 和 ~/b/y.xlsx', 'en')).toBe('比较 2 个文件');
+  });
+
   it('rewrites stored absolute paths in getDisplaySessionTitle for display only', () => {
     expect(getDisplaySessionTitle('分析文件 /Users/example/work/report.pdf', 'zh')).toBe('分析文件 report.pdf');
     expect(getDisplaySessionTitle('分析文件 /Users/…/report.pdf', 'zh')).toBe('分析文件 report.pdf');
