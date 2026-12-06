@@ -1284,6 +1284,37 @@ eslint strict (2 changed files) exit=0
 
 证据档位：hermetic-protocol + static-contract（本轮）。No real-runtime evidence for this round, and here is why none is needed. The edit changes only the argument count of the read-path call into `runAppleScript`. Since `runAppleScript` reads that parameter only through optional chaining, the spawned `osascript` arguments, timeout and failure log are identical for reads and unchanged for writes. The hermetic tests above enter through the production resolver / `mailConnector.execute`. Real-device evidence for the timeout fix itself remains in ①–⑬; the post-merge packaged-app re-run is the dispatcher's check.
 
+### Queue self-check gate and pre-review (raw)
+
+`zsh ~/work/fleet-console/mini/bin/mq-gate.sh --check N-FIX-ENV-ASSIST-S3-RESUME-REST1-REST2-FU1-TIMEOUT` ran twice on `af68123e2c` (18:23 and 18:27). Both exited 0 with identical lines:
+
+```text
+ℹ CI 预检：名额满（同时最多 2 个），这次不跑；交付后 CI 照常跑
+✓ tsc-tests
+✓ knip-prod
+✓ chinese-error
+✓ attention
+✓ eslint-changed
+✓ sdk-hash
+✓ event-schema
+✓ request-replay
+✓ snapshot-replay
+✓ snapshot-sync
+✓ tool-output-schemas
+✓ ptc-determinism
+✓ ptc-transport-name
+✓ context-overhead
+✓ esm-cjs
+✓ visual-baselines
+✓ repo-structure
+✓ messages-ddl
+✓ prompt-gate（无需新鲜证据）
+✓ vitest
+ahead=11 dirs=tests/unit/connectors tests/unit/host/permissions/envAssist
+```
+
+The GitHub Swarm CI pre-check did not run in either attempt (both concurrent slots were taken). The ℹ line is not a red. The PR CI, including the renderer shard that was red, runs after delivery. Locally, all of `tests/renderer/components` + `tests/unit/connectors` (the whole set that contains the CI-red test) is green on `73fb1c49e8` (command 2 above). `mq-prereview.sh` printed `ℹ 预审次数已用完（每张单 2 次），直接交付。` (both pre-reviews were used in earlier rounds).
+
 ## 同类位置
 
 Pattern: a wrapper forwards an optional `options` parameter to `runAppleScript` even when the caller passed none, which creates an explicit trailing `undefined` argument. I also checked tests that pin `runAppleScript` arity.
