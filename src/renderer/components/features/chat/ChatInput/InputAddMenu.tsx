@@ -437,7 +437,7 @@ export const InputAddMenu: React.FC<Props> = ({
               >
                 <button /* ds-allow:button: "+"菜单的二级入口是图标、文案和 chevron 对齐的完整菜单行，Button primitive 不适配 */
                   type="button"
-                  onClick={() => (submenu === kind ? closeSubmenuNow() : openSubmenu(kind))}
+                  onClick={(event) => (event.detail === 0 && submenu === kind ? closeSubmenuNow() : openSubmenu(kind))}
                   aria-expanded={submenu === kind}
                   className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-700"
                 >
