@@ -374,7 +374,7 @@ describe('denial recovery sentence in the real chat detail row', () => {
     const options = { sessionId: 'sticky-row-copy', sourceMessageId: 'same-user-message' };
     await executor.execute('Bash', { command: 'find . -name draft -delete' }, options);
     const result = await executor.execute('Bash', { command: 'find . -name draft -delete' }, options);
-    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedByUser });
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionSkippedAfterUserDenial });
     i18nState.lang = language;
     const markup = renderToStaticMarkup(React.createElement(ToolDetails, {
       toolCall: asToolCall('sticky-refusal', 'Bash', {}, result),

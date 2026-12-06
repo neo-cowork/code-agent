@@ -97,6 +97,7 @@ export enum HostReasonCode {
   ToolArgsInvalid = 'TOOL_ARGS_INVALID',
   ForeignDataDir = 'FOREIGN_DATA_DIR',
   SubagentStepDenied = 'SUBAGENT_STEP_DENIED',
+  PermissionSkippedAfterUserDenial = 'PERMISSION_SKIPPED_AFTER_USER_DENIAL',
 }
 
 export interface HostReasonPayload {
