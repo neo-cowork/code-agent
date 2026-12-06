@@ -1,11 +1,14 @@
+import * as os from 'os';
 import { HostReasonCode } from '../../shared/contract/permission';
 import { AgentFailureCode } from '../../shared/contract';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 import { readCronDigestReason, type CronRunDigest } from '../../shared/cronRunDigest';
 import { memoryWriteSchema } from '../tools/modules/lightMemory/memoryWrite.schema';
 import { toolSearchSchema } from '../tools/modules/search/toolSearch.schema';
+import { bashSchema } from '../tools/modules/shell/bash.schema';
+import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
 import { redactCommandSecrets } from '../security/secretRedaction';
-import { buildStepSummary, reasonFromHostReasonCode } from './cronPermissionDenied';
+import { buildStepSummary, isReadOnlyCronSuccess, reasonFromHostReasonCode } from './cronPermissionDenied';
 import type { CronRunArtifactContext } from './cronRunArtifacts';
 
 export function firstCronReasonSentence(reason: string): string {
@@ -56,6 +59,7 @@ export function readCronMemoryOutcome(
   let memorySaved = false;
   let otherSucceeded = false;
   let otherFailed = false;
+  let producedOutput = false;
   // The run-level marker is absent once any approved step succeeded (an approved shell listing,
   // say), so count the denials here too. Automatic retry skips are not the user's decisions.
   // A send that timed out after saving its draft still counts, on purpose: that run keeps its verdict.
@@ -71,6 +75,12 @@ export function readCronMemoryOutcome(
         if (isSave && result.metadata?.action === 'write') memorySaved = true;
         else if (call?.name !== toolSearchSchema.name) otherSucceeded = true;
         if (call?.name === 'Read') readSucceeded = true;
+        // What a step actually did, not what the summary lists: only reads and approved read-only
+        // probes (an `ls` / `wc` listing) leave the declined save as the run's possible gap.
+        const command = call?.name === bashSchema.name ? call.arguments.command : undefined;
+        const readOnlyProbe = typeof command === 'string'
+          && compileReadOnlyProbePlan(command, { homeDir: os.homedir(), platform: process.platform }) !== null;
+        if (!readOnlyProbe && !isReadOnlyCronSuccess(call?.name, result.metadata)) producedOutput = true;
       } else if (result.metadata?.failureCode !== AgentFailureCode.PermissionDenied) {
         otherFailed = true;
       } else if (hostReasonCode !== HostReasonCode.PermissionSkippedAfterUserDenial) {
@@ -84,8 +94,8 @@ export function readCronMemoryOutcome(
   if (!digest.notDone && memorySaved && !otherSucceeded && !permissionDenied) return { memorySaved: true };
   const declined = permissionDenied ?? { count: deniedSteps.length, steps: deniedSteps };
   // Only override the model's verdict when the declined save is the run's only gap: no other step
-  // failed (an export that errored, say) and the run listed nothing it produced (a written report).
-  if (!saveDeclinedAfterRead || otherFailed || digest.artifacts.length > 0
+  // failed (an export that errored, say) and none produced anything (a written report).
+  if (!saveDeclinedAfterRead || otherFailed || producedOutput
     || declined.count !== 1 || declined.steps[0]?.reason !== 'user') return {};
 
   const reason = readCronDigestReason(digest);

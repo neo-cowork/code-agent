@@ -51,6 +51,17 @@ export function buildStepSummary(toolName: string, args: Record<string, unknown>
     : redacted;
 }
 
+/** 成功结果是否只读：内置读取类工具、无人值守免审批只读工具、连接器只读动作（附件落盘的不算）。 */
+export function isReadOnlyCronSuccess(
+  toolName: string | undefined,
+  metadata: Record<string, unknown> | undefined,
+): boolean {
+  return Boolean(toolName && (
+    READ_ONLY_TOOLS.has(toolName) || isUnattendedAllowedReadOnlyTool(toolName)
+    || (isNativeReadOnlyConnectorTool(toolName) && !metadata?.attachmentDir)
+  ));
+}
+
 /**
  * 推导「需处理」标记（纯函数）。只在三条件同时成立时返回标记，否则 undefined：
  *   1. 被拒的 ask 级调用 ≥ 1；
@@ -96,10 +107,7 @@ export function deriveCronPermissionDenied(
       }
       // 名字对不回的成功结果按「有产出」处理：证不了它只读，就不该把运行
       // 说成「没有产出」（标记宁缺勿滥，最小判据）。
-      if (result.success && !(call?.name && (
-        READ_ONLY_TOOLS.has(call.name) || isUnattendedAllowedReadOnlyTool(call.name)
-        || (isNativeReadOnlyConnectorTool(call.name) && !metadata?.attachmentDir)
-      ))) {
+      if (result.success && !isReadOnlyCronSuccess(call?.name, metadata)) {
         hasProductiveSuccess = true;
       }
     }

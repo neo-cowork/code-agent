@@ -453,27 +453,52 @@ outcome: not_done
     expect(recentBanners()[0]?.title.startsWith(`${incompleteTitle} - `)).toBe(true);
   });
 
-  it('keeps incomplete when the run also wrote a report but could not export it', async () => {
+  it.each(['with', 'without'])('keeps incomplete when the run also wrote a report, %s an artifact line, but could not export it', async (artifactLine) => {
     const recentBanners = await deliverNextCompletionForReal();
     const period = locale === 'en' ? '.' : '。';
     const { result } = await triggerWithMessages(name, [
       ...approvedListingAndReadMessages, ...reportWrittenExportSkippedMessages,
       ...discoveryMessages, ...declinedSaveMessages,
-    ], `<cron_summary>
-urgency: fyi
-${billFinding}${period}
-${exportSkipped}
-${refusal}${period}
-artifact: billing/report.md
-outcome: not_done
-</cron_summary>`);
-    expect(result.digest).toMatchObject({ notDone: true, artifacts: ['billing/report.md'] });
+    ], [
+      '<cron_summary>',
+      'urgency: fyi',
+      `${billFinding}${period}`,
+      exportSkipped,
+      `${refusal}${period}`,
+      ...(artifactLine === 'with' ? ['artifact: billing/report.md'] : []),
+      'outcome: not_done',
+      '</cron_summary>',
+    ].join('\n'));
+    expect(result.digest).toMatchObject({ notDone: true, artifacts: artifactLine === 'with' ? ['billing/report.md'] : [] });
     expect(result).not.toHaveProperty('declinedMemorySave');
     expect(result).not.toHaveProperty('readFinding');
     expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
       expect.objectContaining({ succeeded: true, incomplete: true }),
       expect.anything(),
     );
+    expect(recentBanners()[0]?.title.startsWith(`${incompleteTitle} - `)).toBe(true);
+  });
+
+  it('keeps incomplete after an approved command that is not a read-only probe', async () => {
+    const recentBanners = await deliverNextCompletionForReal();
+    const period = locale === 'en' ? '.' : '。';
+    const { result } = await triggerWithMessages(name, [
+      { role: 'assistant', content: '', toolCalls: [
+        { id: 'archive', name: 'Bash', arguments: { command: 'cp billing/bill.csv billing/archive/bill.csv' } },
+      ] },
+      { role: 'tool', content: '', toolResults: [
+        { toolCallId: 'archive', success: true, output: '', metadata: { executionStarted: true, userApproved: true } },
+      ] },
+      ...readMessages(true), ...discoveryMessages, ...declinedSaveMessages,
+    ], `<cron_summary>
+urgency: fyi
+${billFinding}${period}
+${refusal}${period}
+outcome: not_done
+</cron_summary>`);
+    expect(result.digest).toMatchObject({ notDone: true });
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
     expect(recentBanners()[0]?.title.startsWith(`${incompleteTitle} - `)).toBe(true);
   });
 
