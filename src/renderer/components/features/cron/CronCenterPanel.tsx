@@ -348,8 +348,9 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
       : cc.budgetSummaryUnlimited.replace('{cost}', formatUsd(unattendedBudgetStatus.currentCost))
     : cc.budgetSummaryUnavailable;
 
+  // Keep the editor backdrop inside Automation so the sidebar remains clickable.
   return (
-    <FullScreenPage testId="cron-center-panel" variant="inline">
+    <FullScreenPage testId="cron-center-panel" variant="inline" className={isEditorOpen ? 'contain-layout' : undefined}>
       <FullScreenPageHeader
         icon={<Clock3 className="h-4 w-4 text-badge-warning" />}
         title={cc.title}
