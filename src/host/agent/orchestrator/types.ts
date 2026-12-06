@@ -27,6 +27,7 @@ export interface AgentOrchestratorConfig {
   backgroundTaskLane?: boolean;
   backgroundTaskId?: string;
   backgroundTaskTitle?: string;
+  questionTaskName?: string;
   planningService?: PlanningService;
   runRegistry?: RunRegistry;
   getHomeDir?: () => string;

@@ -38,20 +38,23 @@ export function resolveRoleChatToolFace(
   declaredToolNames: readonly string[] | undefined,
   roleId?: string,
   foregroundFace = false,
+  turnExtraToolNames?: readonly string[],
 ): string[] | undefined {
   const key = (name: string) => resolveToolAlias(name).toLowerCase();
   const declared = declaredToolNames?.length ? declaredToolNames : undefined;
   if (!declared || !baseToolNames) {
     return applyMorningBriefSaveDraftRoleTools(prompt, resolveTurnToolFace({
-      baseToolNames, declaredToolNames, roleId,
+      baseToolNames, declaredToolNames, roleId, turnExtraToolNames,
     }), declaredToolNames);
   }
   const standing = new Set((foregroundFace ? getTextForegroundToolNames() : []).map(key));
   const callerAllowed = new Set(baseToolNames.map(key));
+  const faceTurnExtraToolNames = foregroundFace
+    ? [...(turnExtraToolNames ?? []), ...baseToolNames.filter((name) => !standing.has(key(name)))]
+    : turnExtraToolNames;
   return applyMorningBriefSaveDraftRoleTools(prompt, resolveTurnToolFace({
     declaredToolNames: declared, roleId,
-    ...(foregroundFace
-      ? { turnExtraToolNames: baseToolNames.filter((name) => !standing.has(key(name))) }
-      : { hardBoundary: (name: string) => callerAllowed.has(key(name)) }),
+    turnExtraToolNames: faceTurnExtraToolNames,
+    ...(foregroundFace ? {} : { hardBoundary: (name: string) => callerAllowed.has(key(name)) }),
   }), declaredToolNames);
 }
