@@ -130,7 +130,8 @@ describe('WorkbenchCapabilitySheetLite', () => {
 
     expect(html).toContain('Calendar');
     expect(html).toContain('阻塞原因');
-    expect(html).toContain('Connector Calendar 已启用但还没检查本地授权，本轮不会调用。');
+    expect(html).toContain('Calendar已启用，等待检查授权。');
+    expect(html).not.toContain('打开系统设置');
     expect(html).toContain('快速动作');
     expect(html).toContain('修复权限');
     expect(html).toContain('打开本地应用');

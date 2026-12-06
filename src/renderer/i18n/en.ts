@@ -1,3 +1,4 @@
+import { connectorRecoveryEn } from './connectorRecovery';
 import { toolCreateConfirmEn } from './toolCreateConfirm'; import { authModalEn } from './authModal'; import { modelSetupEn } from './modelSetup'; import { agentRoleLabelsEn } from './agentRoleLabels'; import { authEn } from './auth';
 // ============================================================================
 // English Translations
@@ -912,6 +913,7 @@ export const en = {
   ...backgroundPanelEn,
   ...voiceEn,
   ...sidebarEn,
+  ...connectorRecoveryEn,
   ...cronScheduleEstimateEn, ...cronCenterEn, ...cronPreapprovalEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn, ...cronDeniedReplayEn, ...cronMailAccessEn,
   ...previewWorkspaceEn,
   ...deliveryExperienceEn,
