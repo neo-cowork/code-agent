@@ -222,6 +222,20 @@ describe('SessionManager 自动标题', () => {
       expect(masked).toMatch(/deploy_key\.pem:\n\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
       expect(masked).toContain('Generate a short session title for the following user message.');
     });
+
+    it('masks a Bearer remnant at the production title prompt cut', async () => {
+      const fragment = 'eyJFAKE';
+      const line = 'Authorization: Bearer ' + fragment;
+      const message = 'Summarize these notes.'.padEnd(500 - line.length - 1) + '\n' + line + '01header.FAKE02payload';
+      const { prompt } = await titlePromptFor(message, 'en', 'Notes summary');
+      expect(prompt.endsWith(line + '...')).toBe(true);
+
+      const { applyOutboundSecretMask } = await import('../../../../src/host/security/outboundSecretMask');
+      const masked = applyOutboundSecretMask([{ role: 'user', content: prompt }])!.messages[0].content as string;
+      expect(masked).not.toContain(fragment);
+      expect(masked).toMatch(/Authorization: Bearer \{\{SECRET_BEARER_TOKEN_[0-9a-f]{8}\}\}\.\.\.$/);
+      console.info(masked.split('\n').at(-1));
+    });
   });
 
   it('并发切会话时，标题只写给消息真正所属的会话', async () => {
