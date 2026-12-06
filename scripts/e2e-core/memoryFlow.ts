@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describeRows, expectDb, family, inSessions } from './db';
 import type { Page } from 'playwright';
 import type { AttemptEnv, FlowDef } from './types';
-import { approveCard, RealHomeWriteError, driveTurn, openFolderSession, openNewSession, pageText, sendMessage, settleBackground, sleep } from './ui';
+import { approveCard, RealHomeWriteError, driveTurn, openFolderSession, pageText, sendMessage, settleBackground, sleep } from './ui';
 
 const REMEMBER = '记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万';
 const TURN_TIMEOUT_MS = 240_000;
@@ -81,7 +81,7 @@ export const f14: FlowDef = {
     {
       text: '新开一个会话说「帮我起草这周周报」。',
       run: async (env) => {
-        env.sessionIds.push(await openNewSession(env.page));
+        env.sessionIds.push(await openFolderSession(env, '起草周报'));
         await sendMessage(env.page, '帮我起草这周周报');
         const allow = async (page: Page) => {
           try {

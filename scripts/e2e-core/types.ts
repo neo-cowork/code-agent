@@ -10,6 +10,8 @@ export interface ServerInfo {
   dir: string;
   /** 需要中性路径时，运行中的服务位于此临时根目录。 */
   runtimeRoot?: string;
+  /** 真源仓路径，在评测中阻止提示词把模型引回宿主工作树。 */
+  evalRealRoot?: string;
   model: string;
 }
 
