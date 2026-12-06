@@ -1,8 +1,6 @@
-import { parkedApprovalInboxEn, parkedApprovalInboxZh } from './parkedApprovalInbox';
-import { automationPresentationEn, automationPresentationZh } from './automationPresentation';
+import { parkedApprovalInboxEn, parkedApprovalInboxZh } from './parkedApprovalInbox'; import { automationPresentationEn, automationPresentationZh } from './automationPresentation';
 import { cronCloudEn, cronCloudZh } from './cronCloud'; import { cronRoutineRestateEn, cronRoutineRestateZh } from './cronRoutineRestate';
-import { parkedApprovalVoidedEn, parkedApprovalVoidedZh } from './parkedApprovalVoided';
-import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels'; import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
+import { parkedApprovalVoidedEn, parkedApprovalVoidedZh } from './parkedApprovalVoided'; import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels'; import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import type { EventScheduleValidationReason } from '@shared/cronEventValidation';
 import { cronPermissionDeniedReasonText } from '@shared/cronPermissionDenied'; import { cronEditorChromeEn, cronEditorChromeZh } from './cronEditorChrome'; import { cronEventLimitsEn, cronEventLimitsZh } from './cronEventLimits';
 import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy'; import { cronRunIncompleteEn, cronRunIncompleteZh } from './cronRunIncomplete';
@@ -15,10 +13,8 @@ import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCop
 export const cronCenterZh = {
   ...automationPresentationZh,
   cronCenter: {
-    ...cronEditorChromeZh, ...cronEventLimitsZh, ...cronRunIncompleteZh,
-    ...cronCloudZh,
-    parkedVoided: parkedApprovalVoidedZh,
-    ...parkedApprovalInboxZh,
+    ...cronEditorChromeZh, ...cronEventLimitsZh, ...cronRunIncompleteZh, ...cronCloudZh,
+    parkedVoided: parkedApprovalVoidedZh, ...parkedApprovalInboxZh,
     groupListenCheck: {
       title: '检查群消息是否连通',
       start: '发条测试消息',
@@ -345,6 +341,9 @@ export const cronCenterZh = {
     eventMailRetry: '重试',
     eventMailSeedHint: '只有保存之后到达的新邮件会触发任务；保存时已经在邮箱里的未读邮件不会触发。',
     eventMailInvalidAccount: '先选一个邮件账号：新邮件触发需要绑定 Mail 里的一个账号。',
+    eventChatRequiredLabel: '要监听的群',
+    eventChatRequiredManualLabel: '要监听的群 ID',
+    eventChatRequired: '请先选择要监听的群',
     eventChatLabel: '限定会话 / 群（可选）',
     eventChatAny: '任意会话（不限群，私聊消息也触发）',
     eventChatHint: '选定一个群 = 群监听：群里未 @ 你的消息也会触发；留空 = 该账号的任意会话。',
@@ -544,10 +543,8 @@ export const cronCenterZh = {
 export const cronCenterEn: typeof cronCenterZh = {
   ...automationPresentationEn,
   cronCenter: {
-    ...cronEditorChromeEn, ...cronEventLimitsEn, ...cronRunIncompleteEn,
-    ...cronCloudEn,
-    parkedVoided: parkedApprovalVoidedEn,
-    ...parkedApprovalInboxEn,
+    ...cronEditorChromeEn, ...cronEventLimitsEn, ...cronRunIncompleteEn, ...cronCloudEn,
+    parkedVoided: parkedApprovalVoidedEn, ...parkedApprovalInboxEn,
     groupListenCheck: {
       title: 'Check group message reception',
       start: 'Send a test message',
@@ -861,6 +858,9 @@ export const cronCenterEn: typeof cronCenterZh = {
     eventMailRetry: 'Retry',
     eventMailSeedHint: 'Only mail arriving after you save triggers the job; unread mail already in the mailbox when you save does not.',
     eventMailInvalidAccount: 'Pick a mail account first: a new-mail trigger binds to one of your Mail accounts.',
+    eventChatRequiredLabel: 'Group to listen to',
+    eventChatRequiredManualLabel: 'ID of the group to listen to',
+    eventChatRequired: 'Choose the group to listen to first',
     eventChatLabel: 'Restrict to chat / group (optional)',
     eventChatAny: 'Any chat (group or direct message)',
     eventChatHint: 'Picking a group = group listen: messages that do not mention you still trigger it. Leave empty = any chat on this account.',
