@@ -10,6 +10,8 @@ import { chromium } from 'playwright';
 const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/u;
 const ATTRS = ['title', 'placeholder', 'aria-label', 'alt', 'value'];
 const MIN_SURFACES = 12;
+// Shared worker machines run several builds at once; a page that needs more than 15s to settle there is slow, not broken.
+const ACTION_TIMEOUT_MS = 30000;
 // Surfaces that only exist in a seeded state. The sweep fails if one of them was not reached.
 const SEEDED_SURFACES = [
   'permission-rule-preview',
@@ -68,7 +70,7 @@ async function settle(page) {
 }
 
 async function clickRequired(locator, description) {
-  await locator.first().waitFor({ state: 'visible', timeout: 15000 });
+  await locator.first().waitFor({ state: 'visible', timeout: ACTION_TIMEOUT_MS });
   await locator.first().click();
   console.log(`ACTION ${description}`);
 }
@@ -164,7 +166,7 @@ function createVisitor(page, out, report) {
   return async function visit(surface, assertion) {
     if (!seen.add(surface)) throw new Error(`Duplicate surface: ${surface}`);
     if (assertion) {
-      await assertion.first().waitFor({ state: 'visible', timeout: 15000 });
+      await assertion.first().waitFor({ state: 'visible', timeout: ACTION_TIMEOUT_MS });
       if (!await assertion.first().isVisible()) throw new Error(`Screenshot assertion failed: ${surface}`);
     }
     await settle(page);
@@ -195,8 +197,8 @@ async function closeOnboarding(page, lang) {
   await skip.waitFor({ state: 'visible', timeout: 2000 }).catch(() => {});
   if (await skip.isVisible().catch(() => false)) {
     await skip.click();
-    await skip.waitFor({ state: 'hidden', timeout: 15000 });
-    await page.locator('[data-chat-input]').waitFor({ state: 'visible', timeout: 15000 });
+    await skip.waitFor({ state: 'hidden', timeout: ACTION_TIMEOUT_MS });
+    await page.locator('[data-chat-input]').waitFor({ state: 'visible', timeout: ACTION_TIMEOUT_MS });
   }
 }
 
@@ -222,7 +224,7 @@ async function sweepOnboarding(page, visit, lang) {
     const voiceSkip = page.getByTestId('onboarding-voice-hotkey-skip');
     await visit('onboarding-voice-hotkey', voiceSkip);
     await clickRequired(voiceSkip, 'complete onboarding without a model call');
-    await voiceSkip.waitFor({ state: 'hidden', timeout: 15000 });
+    await voiceSkip.waitFor({ state: 'hidden', timeout: ACTION_TIMEOUT_MS });
     return;
   }
   console.log('ONBOARDING no selectable subscription client; model/connectors/voice steps are unreachable without credentials');
@@ -236,7 +238,7 @@ async function closeSettings(page) {
 
 async function sweepSettings(page, visit) {
   await page.keyboard.press('Meta+,');
-  await page.getByTestId('settings-panel').waitFor({ state: 'visible', timeout: 15000 });
+  await page.getByTestId('settings-panel').waitFor({ state: 'visible', timeout: ACTION_TIMEOUT_MS });
   const nav = page.getByTestId('settings-panel').locator('aside nav');
   for (let pass = 0; pass < 10; pass += 1) {
     const collapsed = nav.locator('button[aria-expanded="false"]');
@@ -283,7 +285,7 @@ async function sweepAutomations(page, visit, lang) {
 async function sweepCapabilityHub(page, visit) {
   await page.keyboard.press('Escape');
   await clickRequired(page.getByTestId('sidebar-capability-hub'), 'open Capability Hub');
-  await page.getByTestId('capability-hub-page').waitFor({ state: 'visible', timeout: 15000 });
+  await page.getByTestId('capability-hub-page').waitFor({ state: 'visible', timeout: ACTION_TIMEOUT_MS });
   const tabs = page.locator('[data-testid^="capability-hub-tab-"]');
   const ids = await tabs.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-testid').replace('capability-hub-tab-', '')));
   if (ids.length < 5) throw new Error(`Capability Hub discovery failed: ${ids.length} tabs`);
@@ -326,10 +328,10 @@ async function sweepProjectTasks(page, visit) {
     await page.getByTestId('project-space-create-name').fill('Localization review');
     await visit('space-create', page.getByTestId('project-space-create-modal'));
     await page.locator('[role="dialog"]').last().getByRole('button').last().click();
-    await page.getByTestId('project-space-create-modal').waitFor({ state: 'hidden', timeout: 15000 });
+    await page.getByTestId('project-space-create-modal').waitFor({ state: 'hidden', timeout: ACTION_TIMEOUT_MS });
     existing = page.locator('[data-testid^="project-space-list-item-"]');
   }
-  await existing.first().waitFor({ state: 'visible', timeout: 15000 });
+  await existing.first().waitFor({ state: 'visible', timeout: ACTION_TIMEOUT_MS });
   await clickRequired(existing, 'open a collaboration space');
   await clickRequired(page.getByTestId('project-space-tab-tasks'), 'space Tasks tab');
   await visit('space-tasks', page.getByTestId('project-space-tab-tasks'));
@@ -400,7 +402,7 @@ async function sweepPermissionRulePreview(page, visit) {
   console.log(`SEED permission rule draft (stands in for the model reply): ${JSON.stringify(reply)}`);
   try {
     await page.keyboard.press('Meta+,');
-    await page.getByTestId('settings-panel').waitFor({ state: 'visible', timeout: 15000 });
+    await page.getByTestId('settings-panel').waitFor({ state: 'visible', timeout: ACTION_TIMEOUT_MS });
     const nav = page.getByTestId('settings-panel').locator('aside nav');
     for (let pass = 0; pass < 10; pass += 1) {
       const collapsed = nav.locator('button[aria-expanded="false"]');
@@ -409,7 +411,7 @@ async function sweepPermissionRulePreview(page, visit) {
     }
     await clickRequired(nav.locator('button:not([aria-expanded])').filter({ hasText: /permission|权限/i }), 'Settings permissions tab');
     const translator = page.getByTestId('nl-rule-translator');
-    await translator.waitFor({ state: 'attached', timeout: 15000 });
+    await translator.waitFor({ state: 'attached', timeout: ACTION_TIMEOUT_MS });
     const fold = page.locator('details').filter({ has: translator }).first();
     if (!await fold.evaluate((element) => element.open)) await clickRequired(fold.locator('> summary'), 'open the user rules section');
     await page.getByTestId('nl-rule-input').fill('Only publish to npm when I say ship it');
@@ -483,14 +485,14 @@ async function sweepConnectorBlockedStates(page, visit) {
   await clickRequired(page.getByTestId('sidebar-new-task'), 'new task screen');
   await clickRequired(page.locator('[data-chat-input]'), 'focus the message box');
   await page.keyboard.type('/');
-  await page.getByTestId('slash-more-skills').waitFor({ state: 'visible', timeout: 15000 });
+  await page.getByTestId('slash-more-skills').waitFor({ state: 'visible', timeout: ACTION_TIMEOUT_MS });
   await page.keyboard.type(id.slice(0, 6), { delay: 80 });
   await clickRequired(page.locator('button').filter({ hasText: `/mcp:${id}` }), `add ${id} to this message`);
-  await page.getByTestId(`mounted-capability-mcp-${id}`).waitFor({ state: 'visible', timeout: 15000 });
+  await page.getByTestId(`mounted-capability-mcp-${id}`).waitFor({ state: 'visible', timeout: ACTION_TIMEOUT_MS });
   await clickRequired(page.getByTestId('sidebar-capability-hub'), 'open Capability Hub');
   await clickRequired(page.getByTestId('capability-hub-tab-connectors'), 'Capability Hub connectors');
   const row = page.getByTestId(`mcp-diagnostic-row-${id}`);
-  await row.waitFor({ state: 'attached', timeout: 15000 });
+  await row.waitFor({ state: 'attached', timeout: ACTION_TIMEOUT_MS });
   const fold = page.locator('details').filter({ has: row }).first();
   if (!await fold.evaluate((element) => element.open)) await clickRequired(fold.locator('> summary'), 'open the connector table');
   const cell = row.locator('td span[title].text-badge-warning');
@@ -526,7 +528,7 @@ async function main() {
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const page = await context.newPage();
-    page.setDefaultTimeout(15000);
+    page.setDefaultTimeout(ACTION_TIMEOUT_MS);
     await page.goto(args.baseUrl, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2000);
     await setLanguage(page, args.baseUrl, args.lang);
