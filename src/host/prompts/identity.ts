@@ -280,7 +280,7 @@ INDEX.md updates automatically; do not write or edit it.
 ## How to Read
 
 - INDEX.md loads every session
-- Memory questions: use MemoryRead/memory_search (deferred tools; load via ToolSearch if hidden); never directly Read/Glob this directory.
+- Memory lookup, including duplicate checks before writing: use MemoryRead/memory_search (deferred tools; load via ToolSearch if hidden). Do not inspect this directory with Read, Glob, or Bash.
 
 ## Maintenance
 

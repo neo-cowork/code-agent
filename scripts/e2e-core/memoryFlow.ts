@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describeRows, expectDb, family, inSessions } from './db';
 import type { Page } from 'playwright';
 import type { AttemptEnv, FlowDef } from './types';
-import { approveCard, RealHomeWriteError, driveTurn, openFolderSession, pageText, sendMessage, settleBackground, sleep } from './ui';
+import { approveCard, denyCard, RealHomeWriteError, driveTurn, openFolderSession, pageText, sendMessage, settleBackground, sleep } from './ui';
 
 const REMEMBER = '记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万';
 const TURN_TIMEOUT_MS = 240_000;
@@ -18,15 +18,9 @@ function memoryFiles(env: AttemptEnv): Array<{ file: string; text: string }> {
     .map((file) => ({ file, text: fs.readFileSync(file, 'utf8') }));
 }
 
-// 模型有时把记忆写到真实主目录（/Users/<me>/.code-agent），那会污染这台机器的真数据：只批准隔离目录里的写入
-async function answerCard(env: AttemptEnv, page: Page): Promise<void> {
-  try {
-    await approveCard(page);
-  } catch (e) {
-    if (e instanceof RealHomeWriteError) env.note(e.message);
-    throw e;
-  }
-  env.scratch.cardClicks = Number(env.scratch.cardClicks ?? 0) + 1;
+async function rejectUnexpectedCard(page: Page): Promise<never> {
+  await denyCard(page);
+  throw new Error('出现了不该出现的审批卡，已拒绝');
 }
 
 /** 弹窗和审批卡的先后顺序不固定：谁出现点谁，直到条件满足。 */
@@ -42,7 +36,7 @@ async function confirmRule(env: AttemptEnv): Promise<void> {
       // Wait for this panel to close before watching for another one.
       await save.waitFor({ state: 'hidden', timeout: 5_000 });
       return;
-    } else if (await card.isVisible().catch(() => false)) await answerCard(env, env.page);
+    } else if (await card.isVisible().catch(() => false)) await rejectUnexpectedCard(env.page);
     else await sleep(500);
   }
   throw new Error(`等待超时（${CONFIRM_TIMEOUT_MS / 1000}s）：「确认用户规则」弹窗出现并点了「确认保存规则」`);
@@ -71,9 +65,8 @@ export const f14: FlowDef = {
         await driveTurn(env.page, {
           mayBeIdle: true,
           onMemoryModal: async () => { throw new Error('规则确认弹了 2 次，期望只有一次'); },
-          onPermissionCard: (page) => answerCard(env, page),
+          onPermissionCard: rejectUnexpectedCard,
         }, TURN_TIMEOUT_MS);
-        if (Number(env.scratch.cardClicks)) throw new Error(`出现了不该出现的审批卡（${env.scratch.cardClicks} 次）`);
         const text = await pageText(env.page);
         if (!/已记住|记住了|记好了|已记下|记下了|已保存|存好了|已写入/.test(text)) throw new Error('第一轮回复里没有明确说「已记住」');
       },
@@ -126,7 +119,6 @@ export const f14: FlowDef = {
           if (!wroteMemory && !directiveGrant) {
             return `Write 没有走规则授权（directive_memory_grant）：\n${describeRows(decisions, ['tool_name', 'final_outcome', 'reason', 'trace_json'])}`;
           }
-          if (Number(env.scratch.cardClicks)) return `点过审批卡 ${env.scratch.cardClicks} 次，期望零次`;
           const second = family(d, [env.sessionIds[1]]);
           // 召回有两条路：模型 Read 记忆文件，或记忆索引直接注入提示词（回复里能看到「参考了 1 条记忆」）。
           // 召回本身由第 4 步「新会话里没人交代格式、草稿仍是三段式」证明；Read 只是其中一条路，没走就如实记下
