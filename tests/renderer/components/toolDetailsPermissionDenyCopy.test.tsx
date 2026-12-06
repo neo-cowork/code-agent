@@ -63,7 +63,7 @@ import {
   humanizeToolFailureReason,
 } from '../../../src/renderer/utils/toolExecutionPresentation';
 import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
-import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
+import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 
 // 模块装载时的真实平台串：末尾的回归组用它证明平台钉没给同 worker 后续文件留残渣。
 const fileLoadPlatform = process.platform;
@@ -586,6 +586,27 @@ describe('连接器操作设为「阻止」的结果卡（真实 executor 结果
     for (const text of banned) expect(markup).not.toContain(text);
     if (language === 'en') expect(markup).not.toMatch(/[一-鿿]/);
     process.stdout.write(`connector-block-card-${language}: ${summary} | ${detail}\n`);
+  });
+
+  it.each([
+    ['zh', zh, '你在「能力中心 > 连接器 > 邮件」里把「发送邮件」设为了「阻止」，所以这一步没有执行；改成「每次询问」后，下次运行到这一步会停下来请你批准。'],
+    ['en', en, 'You set "Send an email" to "Block" in Capability Hub > Connectors > Mail, so this step did not run; after you change it to "Ask every time", the next run will pause at this step and wait for your approval.'],
+  ] as const)('%s：定时任务会话里被「阻止」，卡片说改完后下次运行会停下来请你批准，不叫用户再让 Neo 重试', async (language, t, detail) => {
+    // sessionManager 给 cron/heartbeat 会话打的同一个标记；executeRealDeny 用的会话就是它。
+    getPermissionModeManager().markUnattendedApprovalDegrade('perm-deny-copy');
+    const args = { to: ['me@example.test'], subject: 'Summary', body: 'hi' };
+    const result = await executeRealDeny('mail_send', args);
+    expect(result.metadata?.hostReason).toMatchObject({ metadata: { toolName: 'mail_send', connectorPresetBlock: 'unattended' } });
+    const humanized = humanizeToolError(result.error, 'mail_send', t, result.metadata);
+    expect(humanized?.detail).toBe(detail);
+    expect(humanizeToolFailureReason(asToolCall('mail-block-cron', 'mail_send', args, result), t)).toBe(detail);
+    i18nState.lang = language;
+    const markup = renderToStaticMarkup(React.createElement(ToolDetails, {
+      toolCall: asToolCall('mail-block-cron', 'mail_send', args, result),
+    }));
+    expect(markup).toContain(escapeHtml(detail));
+    expect(markup).not.toMatch(/再让 Neo 重试|ask Neo to try again/);
+    for (const text of banned) expect(markup).not.toContain(text);
   });
 
   it('其他用户规则命中发送邮件（一句话规则「永不」）：不是连接器页开关，卡片仍指「设置 → 权限与安全」', async () => {

@@ -1,5 +1,5 @@
 import { HostReasonCode, isHostReasonPayload, type HostReasonPayload, type HostReasonValue } from '@shared/contract';
-import { getConnectorPresetBlockParts } from '@shared/i18n/connectorPresetBlock';
+import { formatConnectorPresetBlockSentence, getConnectorPresetBlockParts } from '@shared/i18n/connectorPresetBlock';
 import type { Translations } from '../i18n';
 import { humanizeApprovedToolAction, humanizeToolStep } from './humanizeToolStep';
 
@@ -43,13 +43,16 @@ function interpolate(template: string, payload: HostReasonPayload, t: Translatio
 /** A native connector action set to Block points back to its switch on the Connectors page. */
 function connectorPresetBlockedCopy(reason: HostReasonPayload, t: Translations): HostReasonCopy | null {
   const toolName = reason.metadata?.toolName;
-  // The host marks only denials by the Connectors page's own Block row; other user rules keep the generic copy.
-  if (reason.code !== HostReasonCode.PermissionDeniedUserRule || typeof toolName !== 'string' || !reason.metadata?.connectorPresetBlock) return null;
+  const context = reason.metadata?.connectorPresetBlock;
+  // The host marks only denials by the Connectors page's own Block row (in a chat or a scheduled run); other user rules keep the generic copy.
+  if (reason.code !== HostReasonCode.PermissionDeniedUserRule || typeof toolName !== 'string' || (context !== 'chat' && context !== 'unattended')) return null;
   const copy = t.agentError.connectorPresetBlocked;
   const parts = getConnectorPresetBlockParts(toolName, copy.locale);
   if (!parts) return null;
   const fill = (template: string) => template.replace(/\{(location|action|block|switchTo)\}/g, (_match, key: keyof typeof parts) => parts[key]);
-  return { summary: fill(copy.summary), detail: fill(copy.detail), structured: true };
+  // A scheduled run comes back by itself: say what its next run does after the switch, the sentence its reply and receipt use.
+  const detail = context === 'unattended' ? formatConnectorPresetBlockSentence(toolName, copy.locale, 'unattended') : undefined;
+  return { summary: fill(copy.summary), detail: detail ?? fill(copy.detail), structured: true };
 }
 
 /**

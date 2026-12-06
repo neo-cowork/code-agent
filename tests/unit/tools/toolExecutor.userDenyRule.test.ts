@@ -41,6 +41,8 @@ import { modelVisibleToolOutput, serializeToolResultsForModel } from '../../../s
 import { isConnectorPresetEligible } from '../../../src/host/permissions/connectorToolAccess';
 import { NATIVE_CONNECTOR_TOOL_NAMES } from '../../../src/shared/contract/workbenchTools';
 import type { ToolResult } from '../../../src/shared/contract/tool';
+import type { Message } from '../../../src/shared/contract';
+import { resolveBackgroundRunTerminal } from '../../../src/host/task/backgroundRunOutcome';
 
 // N-PERM-USER-DENY-MAIN：设置里写的 deny Bash(rm *) 必须在审批之前硬拒——哪怕审批处理器
 // 会点「允许」。此前主拓扑没有任何消费方，rm 落到审批卡，点允许就执行（FB-401 真跑实证）。
@@ -519,6 +521,52 @@ describe('连接器操作设为「阻止」：模型可见文本指回连接器�
       expect(text).toContain('Settings → Permissions & security');
       expect(text).not.toMatch(/Capability Hub|能力中心|设为了「阻止」/);
     }
+  });
+
+  /** A background run's messages as TaskManager hands them to the verdict: each tool call, then its result. */
+  function runMessages(...steps: Array<[name: string, result: ToolResult]>): Message[] {
+    return steps.flatMap(([name, result], index): Message[] => [
+      { id: `call-${index}`, role: 'assistant', content: '', timestamp: 2 * index, toolCalls: [{ id: result.toolCallId, name, arguments: {} }] },
+      { id: `result-${index}`, role: 'tool', content: '', timestamp: 2 * index + 1, toolResults: [result] },
+    ]);
+  }
+
+  function backgroundReceipt(messages: Message[], locale: 'zh' | 'en') {
+    return resolveBackgroundRunTerminal({ messages, finalText: 'Done.', artifactCount: 0, workingDirectory: undefined, locale });
+  }
+
+  it.each([
+    ['zh', '你在「能力中心 > 连接器 > 邮件」里把「发送邮件」设为了「阻止」，所以这一步没有执行；要继续的话，请把它改成「每次询问」，再让我重试。'],
+    ['en', 'You set "Send an email" to "Block" in Capability Hub > Connectors > Mail, so this step did not run; to go ahead, change it to "Ask every time", then ask me to try again.'],
+  ] as const)('%s：普通会话里的后台任务发信被「阻止」，回执是聊天那句，不让用户等不会再来的「下次运行」', async (language, receipt) => {
+    useUiLanguage(language);
+    getPolicyEngine().loadUserRules({ deny: ['mail_send'] }, 'user-ui');
+    const denied = await deniedResult('mail_send', { to: ['me@example.test'], subject: 'Fwd', body: 'hi' });
+    expect(backgroundReceipt(runMessages(['mail_send', denied]), language))
+      .toEqual({ type: 'task_error', data: { verdict: 'mail_send_blocked', error: receipt } });
+  });
+
+  it('定时任务会话里的后台任务发信被「阻止」：回执说改成「每次询问」后下次运行会停下来请你批准', async () => {
+    useUiLanguage('zh');
+    getPolicyEngine().loadUserRules({ deny: ['mail_send'] }, 'user-ui');
+    getPermissionModeManager().markUnattendedApprovalDegrade('connector-block-mail_send');
+    const denied = await deniedResult('mail_send', { to: ['me@example.test'], subject: 'Summary', body: 'hi' });
+    expect(backgroundReceipt(runMessages(['mail_send', denied]), 'zh')).toEqual({
+      type: 'task_error',
+      data: { verdict: 'mail_send_blocked', error: '你在「能力中心 > 连接器 > 邮件」里把「发送邮件」设为了「阻止」，所以这一步没有执行；改成「每次询问」后，下次运行到这一步会停下来请你批准。' },
+    });
+  });
+
+  it.each([
+    ['zh', '邮件没有发出：你设置的一条权限规则禁止发送邮件。要发送的话，请先到「设置 → 权限与安全」里修改或删除这条规则。'],
+    ['en', 'The email was not sent: one of your permission rules blocks sending mail. To send it, first edit or remove that rule under Settings → Permissions & security.'],
+  ] as const)('%s：一句话规则拦下发信、同一次运行里另有写入成功：任务仍判邮件没发出，回执指回权限设置', async (language, receipt) => {
+    useUiLanguage(language);
+    getPolicyEngine().loadUserRules({ nlRules: [{ behavior: 'deny', rule: 'mail_send' }] }, 'user-ui');
+    const denied = await deniedResult('mail_send', { to: ['me@example.test'], subject: 'Fwd', body: 'hi' });
+    const saved: ToolResult = { toolCallId: 'call-Write', success: true, output: 'Saved summary.md' };
+    expect(backgroundReceipt(runMessages(['mail_send', denied], ['Write', saved]), language))
+      .toEqual({ type: 'task_error', data: { verdict: 'mail_send_blocked', error: receipt } });
   });
 
   it('没有连接器标记的旧记录（含规则名）回放给模型时用通用句，不原样回放存下的文本', () => {

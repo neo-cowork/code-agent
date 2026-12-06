@@ -185,26 +185,43 @@ const SESSION_TASK_RESULT_STATUS_WORDS = {
 
 export type SessionTaskResultStatusWordLocale = keyof typeof SESSION_TASK_RESULT_STATUS_WORDS;
 
-/** The Send mail = Block sentence for background receipts; fails loudly if mail_send stops being a preset tool. */
-function mailSendBlockedReceipt(locale: 'zh' | 'en'): string {
-  const sentence = formatConnectorPresetBlockSentence('mail_send', locale, 'unattended');
-  if (!sentence) throw new Error('mail_send is not a native connector preset tool');
-  return sentence;
+/**
+ * Who stopped an unsent mail (verdict mail_send_blocked). `chat` / `unattended` follow the gate's marker for the
+ * Connectors page's own Block row (a chat, or a scheduled run that runs again); `rule` is any other user rule.
+ */
+export type MailSendBlockedBy = 'chat' | 'unattended' | 'rule';
+
+const MAIL_SEND_BLOCKED_BY_RULE = {
+  zh: '邮件没有发出：你设置的一条权限规则禁止发送邮件。要发送的话，请先到「设置 → 权限与安全」里修改或删除这条规则。',
+  en: 'The email was not sent: one of your permission rules blocks sending mail. To send it, first edit or remove that rule under Settings → Permissions & security.',
+} as const;
+
+/** One receipt per MailSendBlockedBy; fails loudly if mail_send stops being a preset tool. */
+function mailSendBlockedReceipts(locale: 'zh' | 'en'): Record<MailSendBlockedBy, string> {
+  const connectorBlock = (context: 'chat' | 'unattended') => {
+    const sentence = formatConnectorPresetBlockSentence('mail_send', locale, context);
+    if (!sentence) throw new Error('mail_send is not a native connector preset tool');
+    return sentence;
+  };
+  return { chat: connectorBlock('chat'), unattended: connectorBlock('unattended'), rule: MAIL_SEND_BLOCKED_BY_RULE[locale] };
 }
+
+const MAIL_SEND_BLOCKED_RECEIPTS = { zh: mailSendBlockedReceipts('zh'), en: mailSendBlockedReceipts('en') };
 
 const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
   zh: {
     browser_capacity: BROWSER_CAPACITY_WAIT_REPLY.zh,
     approval_timeout: '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。',
     repair_exhausted: '后台任务没能完成：它调用的工具连续出错，已停止。',
-    mail_send_blocked: mailSendBlockedReceipt('zh'),
+    // Background tasks run in a chat unless a scheduled run started them; the host picks the variant per send.
+    mail_send_blocked: MAIL_SEND_BLOCKED_RECEIPTS.zh.chat,
     directory_no_project: '无法添加所请求的文件夹，因为当前对话没有项目文件夹。',
   },
   en: {
     browser_capacity: BROWSER_CAPACITY_WAIT_REPLY.en,
     approval_timeout: 'The background task could not finish: an action that needed your approval was never approved, so it stopped.',
     repair_exhausted: 'The background task could not finish: a tool it used kept failing, so it stopped.',
-    mail_send_blocked: mailSendBlockedReceipt('en'),
+    mail_send_blocked: MAIL_SEND_BLOCKED_RECEIPTS.en.chat,
     directory_no_project: 'The requested folder could not be added because this conversation has no project folder.',
   },
 } as const;
@@ -315,12 +332,28 @@ export function sessionTaskDeliveryFailureCode(reason: unknown): SessionTaskDeli
     : undefined;
 }
 
+/**
+ * The folded sentence for a host verdict. mail_send_blocked has one sentence per MailSendBlockedBy: pass the
+ * host-written detail (either locale, possibly behind a hint prefix) to keep its variant in `locale`.
+ */
 export function formatSessionTaskDeliveryFailure(
   reason: unknown,
   locale: SessionTaskResultStatusWordLocale,
+  hostDetail?: string,
 ): string | undefined {
   const code = sessionTaskDeliveryFailureCode(reason);
-  return code ? SESSION_TASK_DELIVERY_FAILURE_MESSAGES[locale][code] : undefined;
+  if (!code) return undefined;
+  if (code === 'mail_send_blocked' && hostDetail) {
+    const by = (Object.keys(MAIL_SEND_BLOCKED_RECEIPTS.zh) as MailSendBlockedBy[]).find((variant) => (
+      hostDetail.endsWith(MAIL_SEND_BLOCKED_RECEIPTS.zh[variant]) || hostDetail.endsWith(MAIL_SEND_BLOCKED_RECEIPTS.en[variant])));
+    if (by) return MAIL_SEND_BLOCKED_RECEIPTS[locale][by];
+  }
+  return SESSION_TASK_DELIVERY_FAILURE_MESSAGES[locale][code];
+}
+
+/** The mail_send_blocked sentence for who stopped the send (host side, from the gate's marker on the denial). */
+export function formatMailSendBlockedReceipt(locale: SessionTaskResultStatusWordLocale, by: MailSendBlockedBy): string {
+  return MAIL_SEND_BLOCKED_RECEIPTS[locale][by];
 }
 
 export function formatSessionTaskResultStatusWord(
