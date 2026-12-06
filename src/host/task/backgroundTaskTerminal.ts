@@ -18,6 +18,7 @@ import type { SessionStatus } from '../../shared/contract/session';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
 import { backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
+import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { broadcastToRenderer } from '../platform';
@@ -138,12 +139,19 @@ export function trackBackgroundRunGoalAbort(
  *    markCompleted，成功通知由 markCompleted 内发（research/auto-agent 成功形状，r4）。
  * 已被 task_complete 收过的条目被 running-guard 挡住，天然幂等。
  */
+export interface BackgroundRunTerminalCloseResult {
+  settlementInput: BackgroundRunSettlementInput;
+  inBackground: boolean;
+  hasUnfinishedDelegates?: boolean;
+}
+
 export async function closeBackgroundRunAtTerminal(
   sessionId: string,
   eventType: 'agent_complete' | 'agent_cancelled',
   errors: Map<string, BackgroundRunErrorRecord>,
   runId?: string,
-): Promise<void> {
+  options: { settlementInput?: BackgroundRunSettlementInput } = {},
+): Promise<BackgroundRunTerminalCloseResult> {
   const runError = errors.get(sessionId);
   errors.delete(sessionId);
   const backgroundManager = getBackgroundTaskManager();
@@ -156,16 +164,17 @@ export async function closeBackgroundRunAtTerminal(
   const conclusionError = conclusion.status === 'error'
     ? { status: 'error' as const, errorMessage: conclusion.detail ?? conclusion.code }
     : undefined;
-  const settlementInput = eventType === 'agent_cancelled'
+  const settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }
     : runError
       ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
-      : conclusionError ?? { status: 'completed' as const, ...leftovers };
+      : conclusionError ?? { status: 'completed' as const, ...leftovers });
   if (!backgroundManager.isInBackground(sessionId)) {
-    recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
-    return;
+    const hasUnfinishedDelegates = recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
+    return { settlementInput, inBackground: false, hasUnfinishedDelegates };
   }
   await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, settlementInput);
+  return { settlementInput, inBackground: true };
 }
 
 /**

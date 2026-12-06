@@ -79,9 +79,9 @@ import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManag
 import { getTaskManager } from '../../host/task/TaskManager';
 import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
-import { recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
+import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { resolveStoredRunTerminalConclusion } from '../../host/task/runTerminalConclusion';
-import { notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
+import { closeBackgroundRunAtTerminal, notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
 import { AgentRunEventCollector } from './agentRunEventCollector';
@@ -1828,17 +1828,22 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
-      if (isBackground) {
-        await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext.runId, settlementInput);
-      } else {
-        const hasUnfinishedDelegates = recordForegroundPrimaryRunTerminal(sessionId, runContext.runId, settlementInput);
-        if (!hasUnfinishedDelegates && finalStatus === 'completed' && settlementInput.status === 'completed') {
-          if (isWebServiceMode()) {
-            logger.info('Foreground completion notice skipped', { sessionId, reason: 'web-service-mode' });
-          } else {
-            await notifyForegroundTaskComplete(sessionId, { duration: Date.now() - runContext.createdAt })
-              .catch((error: unknown) => logger.warn('Foreground completion notice failed', { sessionId, error }));
-          }
+      const closeResult = await closeBackgroundRunAtTerminal(
+        sessionId,
+        finalStatus === 'interrupted' ? 'agent_cancelled' : 'agent_complete',
+        new Map(),
+        runContext.runId,
+        { settlementInput },
+      );
+      if (!closeResult.inBackground
+        && !closeResult.hasUnfinishedDelegates
+        && finalStatus === 'completed'
+        && closeResult.settlementInput.status === 'completed') {
+        if (isWebServiceMode()) {
+          logger.info('Foreground completion notice skipped', { sessionId, reason: 'web-service-mode' });
+        } else {
+          await notifyForegroundTaskComplete(sessionId, { duration: Date.now() - runContext.createdAt })
+            .catch((error: unknown) => logger.warn('Foreground completion notice failed', { sessionId, error }));
         }
       }
 
