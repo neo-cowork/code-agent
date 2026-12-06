@@ -1821,8 +1821,12 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
         ...leftovers,
-        errorMessage: typeof errorData?.message === 'string' ? errorData.message : undefined,
-        errorCode: typeof errorData?.code === 'string' ? errorData.code : undefined,
+        errorMessage: typeof errorData?.message === 'string'
+          ? errorData.message
+          : terminalConclusion.status === 'error'
+            ? terminalConclusion.detail ?? terminalConclusion.code
+            : undefined,
+        errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
       if (isBackground) {
         await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext.runId, settlementInput);

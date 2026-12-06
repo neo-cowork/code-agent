@@ -95,7 +95,7 @@ function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean 
  */
 export function resolveRunTerminalConclusion(
   messages: readonly Message[],
-  options: { finalText?: string; artifactCount?: number; requireOutput?: boolean } = {},
+  options: { finalText?: string; artifactCount?: number; requireOutput?: boolean; includeOutcome?: boolean } = {},
 ): RunTerminalConclusion {
   const runMessages = messagesForCurrentRun(messages);
   if (runMessages.length === 0) return { status: 'completed' };
@@ -108,12 +108,12 @@ export function resolveRunTerminalConclusion(
 
   const finalAssistant = [...runMessages].reverse().find((message) => message.role === 'assistant');
   const finalText = options.finalText ?? finalAssistant?.content;
-  const outcome = extractTaskOutcome(finalText).outcome;
+  const outcome = options.includeOutcome === false ? undefined : extractTaskOutcome(finalText).outcome;
   if (outcome && outcome.status !== 'done') {
     return { status: 'error', code: 'outcome_not_done', detail: outcome.reason || outcome.status };
   }
 
-  if (parseCronRunDigest(finalText).notDone === true) {
+  if (options.includeOutcome !== false && parseCronRunDigest(finalText).notDone === true) {
     return { status: 'error', code: 'cron_not_done', detail: 'outcome: not_done' };
   }
 

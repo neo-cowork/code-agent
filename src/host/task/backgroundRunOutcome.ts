@@ -183,6 +183,7 @@ export function resolveBackgroundRunTerminal(input: {
     finalText: input.finalText,
     artifactCount: input.artifactCount,
     requireOutput: false,
+    includeOutcome: false,
   });
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
   const handback = resolveSensitiveStepReport(messages, locale);
