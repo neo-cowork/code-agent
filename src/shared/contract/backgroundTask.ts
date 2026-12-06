@@ -138,6 +138,8 @@ export interface TaskProgress {
   lastToolFailure?: LastToolFailure;
   /** 委派任务内失败的工具调用累计数（不论 code，不随后续成功清零）；缺省 = 无失败记录。 */
   failedToolCalls?: number;
+  /** Number of distinct tool calls started in this task. */
+  toolSteps?: number;
 }
 
 export interface TaskNotification {
