@@ -1,0 +1,198 @@
+// N-FIX-TASK-COMPLETED-STATUS-IGNORES-OUTCOME-SYSTEMIC
+// 终态判决必须看本轮结构化结果：助手自报 not-done、写/执行被拒或失败、
+// computer-use 点击没落点、模型终态失败，都不能再落成 completed。
+// 测试从 persistTaskManagerEvent 这一生产事件入口进入，同时核对三类出口：
+// sessions.status、后台账本行、系统通知类型。
+
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type { AgentEvent, Message, ToolCall, ToolResult } from '../../../src/shared/contract';
+import { HostReasonCode } from '../../../src/shared/contract';
+import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
+import { notificationService } from '../../../src/host/services/infra/notificationService';
+import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
+import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
+import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
+import { resolveBackgroundRunCompletion } from '../../../src/host/task/backgroundRunFinish';
+
+vi.unmock('better-sqlite3');
+
+function userMessage(content = '把周报写到桌面'): Message {
+  return { id: randomUUID(), role: 'user', content, timestamp: Date.now() - 100 };
+}
+
+function assistantMessage(content: string, toolCalls?: ToolCall[], metadata?: Message['metadata']): Message {
+  return {
+    id: randomUUID(), role: 'assistant', content, timestamp: Date.now(),
+    ...(toolCalls ? { toolCalls } : {}),
+    ...(metadata ? { metadata } : {}),
+  };
+}
+
+function toolMessage(results: ToolResult[]): Message {
+  return {
+    id: randomUUID(), role: 'tool', content: 'Tool results:', timestamp: Date.now(), toolResults: results,
+  };
+}
+
+function deniedWriteMessages(): Message[] {
+  const call: ToolCall = { id: 'write-call', name: 'Write', arguments: { file_path: '/tmp/weekly-summary.md', content: 'weekly' } };
+  return [
+    userMessage(),
+    assistantMessage('', [call]),
+    toolMessage([{
+      toolCallId: call.id,
+      success: false,
+      error: 'The user denied this write operation.',
+      metadata: { hostReason: { code: HostReasonCode.PermissionDeniedByUser } },
+    }]),
+    assistantMessage('已经写好了。'),
+  ];
+}
+
+function failedShellMessages(): Message[] {
+  const call: ToolCall = { id: 'bash-call', name: 'Bash', arguments: { command: 'cat missing.txt' } };
+  return [
+    userMessage('读取 missing.txt'),
+    assistantMessage('', [call]),
+    toolMessage([{ toolCallId: call.id, success: false, error: 'COMMAND_FAILED: No such file or directory' }]),
+    assistantMessage('读取完成。'),
+  ];
+}
+
+function missedClickMessages(): Message[] {
+  const call: ToolCall = { id: 'click-call', name: 'mcp__cua-driver__click', arguments: { element_index: 7 } };
+  return [
+    userMessage('点击保存按钮'),
+    assistantMessage('', [call]),
+    toolMessage([{ toolCallId: call.id, success: false, error: 'click did not land: target element is stale' }]),
+    assistantMessage('已经点击保存。'),
+  ];
+}
+
+function markerMessages(status: 'done' | 'partial' | 'failed'): Message[] {
+  return [
+    userMessage(),
+    assistantMessage(`__NEO_TASK_OUTCOME__{"status":"${status}","reason":"没有写完"}\n这次没有写完。`),
+  ];
+}
+
+describe('run terminal conclusion through the production event entry', () => {
+  const background = getBackgroundTaskManager();
+  let workspace = '';
+  let sessionId = '';
+  let messages: Message[] = [];
+  let updateSession: MockInstance;
+
+  beforeEach(async () => {
+    workspace = await mkdtemp(join(tmpdir(), 'neo-run-conclusion-'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', workspace);
+    vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+    sessionId = randomUUID();
+    messages = [userMessage(), assistantMessage('完成了。')];
+    const sessions = getSessionManager();
+    vi.spyOn(sessions, 'getSession').mockImplementation(async (id: string) => id === sessionId ? {
+      id: sessionId,
+      title: '终态判决测试',
+      workingDirectory: workspace,
+      modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash' },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: [],
+      todos: [],
+      messageCount: messages.length,
+    } : null);
+    vi.spyOn(sessions, 'getMessages').mockImplementation(async (id: string) => id === sessionId ? messages : []);
+    vi.spyOn(sessions, 'getSessionTitle').mockImplementation((id: string) => id === sessionId ? '终态判决测试' : undefined);
+    vi.spyOn(sessions, 'addMessageToSession').mockResolvedValue(undefined);
+    vi.spyOn(sessions, 'updateMessage').mockResolvedValue(undefined);
+    updateSession = vi.spyOn(sessions, 'updateSession').mockResolvedValue(undefined);
+    notificationService.clearRecentNotifications();
+  });
+
+  afterEach(async () => {
+    background.moveToForeground(sessionId);
+    notificationService.clearRecentNotifications();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  async function persistTerminal(eventType: 'agent_complete' | 'agent_cancelled' = 'agent_complete') {
+    const errors = new Map();
+    await persistTaskManagerEvent({
+      turnStateBySession: new Map(),
+      backgroundPermissionOwners: new Map(),
+      backgroundRunTerminalErrors: errors,
+      messageDeltaAccumulator: new MessageDeltaAccumulator(),
+    }, sessionId, { type: eventType, data: null } as AgentEvent);
+  }
+
+  async function settleMovedToBackground() {
+    expect(await background.moveToBackground(sessionId)).toBe(true);
+    await persistTerminal();
+    await vi.waitFor(() => {
+      expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).not.toBe('running');
+    });
+  }
+
+  function terminalUpdateStatus(): unknown {
+    return updateSession.mock.calls.find(([id]) => id === sessionId)?.[1]?.status;
+  }
+
+  async function terminalNotificationType(): Promise<string | undefined> {
+    await vi.waitFor(() => {
+      expect(notificationService.getRecentNotifications().some((entry) => entry.sessionId === sessionId)).toBe(true);
+    });
+    return notificationService.getRecentNotifications().find((entry) => entry.sessionId === sessionId)?.type;
+  }
+
+  it.each([
+    ['(a) helper outcome marker failed', markerMessages('failed')],
+    ['(a2) helper outcome marker partial', markerMessages('partial')],
+    ['(b) user refused the write', deniedWriteMessages()],
+    ['(d) shell execution failed', failedShellMessages()],
+    ['(e) computer-use click did not land', missedClickMessages()],
+    ['(f) terminal model failure is persisted', [
+      userMessage(),
+      assistantMessage('', undefined, {
+        agentError: { category: 'rate_limited', message: '1308 rate limited', timestamp: Date.now() },
+      } as Message['metadata']),
+    ]],
+    ['(cron) structured cron outcome not_done', [
+      userMessage('生成周报'),
+      assistantMessage('<cron_summary>没有生成周报。\noutcome: not_done</cron_summary>'),
+    ]],
+    ['zero output', [userMessage(), assistantMessage('')]],
+  ] as const)('%s: session row, background row and notification all settle as failure', async (_name, fixture) => {
+    messages = [...fixture];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('error');
+    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('failed');
+    expect(await terminalNotificationType()).toBe('task_failed');
+  });
+
+  it('(g) chat-only control with no structured failure still settles completed', async () => {
+    messages = [userMessage('聊一下'), assistantMessage('好的，这是回答。')];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('completed');
+    expect(await terminalNotificationType()).toBe('task_complete');
+  });
+
+  it('delegated helper production entry reads a not-done outcome marker as task_error', () => {
+    const helperMessages = markerMessages('failed');
+    const terminal = resolveBackgroundRunCompletion({
+      getMessages: () => helperMessages,
+    } as never, new Set(), undefined);
+
+    expect(terminal.type).toBe('task_error');
+  });
+});
