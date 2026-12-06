@@ -358,6 +358,12 @@ export interface ExecuteOptions {
   runId?: string; turnId?: string;
   /** Stable user message that originated this native turn. */
   sourceMessageId?: string;
+  /**
+   * 审批卡「用户原话」锚点覆盖：后台 lane（command-center 任务）在 spawn 时捕获发起轮
+   * 的用户消息 id 一路透传到本执行；缺省回落 sourceMessageId。与 grants/parking 的
+   * sourceMessageId 语义不同——那边仍认本 lane 自己的用户行，不许混用。
+   */
+  approvalQuoteMessageId?: string;
   /** 当前 agent run 的 JSONL trace；补偿登记必须与所属 turn 同账。 */
   turnTrace?: TurnTraceRecorder;
   planningService?: unknown; // PlanningService instance for persistent planning
@@ -649,6 +655,10 @@ export class ToolExecutor {
     }
     const effectiveRunId = this.runContext?.runId ?? options.runId;
     const effectiveSessionId = this.runContext?.sessionId ?? options.sessionId;
+    // 审批卡「用户原话」锚点：发起这次工具调用的那一轮的用户消息 id。host 从执行选项
+    // 锚定并盖到每条上抛的审批请求上；后台 lane 由 spawn 时捕获的 approvalQuoteMessageId
+    // 提供，缺省回落本 lane 的 sourceMessageId。工具参数里的同名值一律不信。
+    const approvalQuoteMessageId = options.approvalQuoteMessageId ?? options.sourceMessageId;
     const parentNativeRunId = options.swarmRunScope?.parentNativeRunId;
     if (parentNativeRunId && parentNativeRunId !== effectiveRunId) {
       return {
@@ -1116,6 +1126,7 @@ export class ToolExecutor {
         const headlessAsk = await probeHeadlessPermission(this.requestPermission, {
           type: 'file_write',
           tool: executionToolName,
+          sourceMessageId: approvalQuoteMessageId,
           details: { path: getMemoryDir(), preview: directiveMemoryAssessment.preview },
           reason: `全局记忆写入需要用户确认（${executionToolName}）`,
         });
@@ -1413,11 +1424,14 @@ export class ToolExecutor {
         // cron 自己的停车行标了 backgroundLane 躲过放弃清理成死卡。
         const request = sessionId === rawRequest.sessionId
           && (rawRequest.turnOrigin || !options.turnOrigin)
+          && rawRequest.sourceMessageId === approvalQuoteMessageId
           ? rawRequest
           : {
             ...rawRequest,
             sessionId,
             ...(options.turnOrigin && !rawRequest.turnOrigin ? { turnOrigin: options.turnOrigin } : {}),
+            // 用户原话锚点只由 host 锚定：工具体内自报的同名值在这里被盖掉或清掉。
+            sourceMessageId: approvalQuoteMessageId,
           };
         if (browserApprovedAction && browserApprovedAction === request.tool && request.details?.action === params.action && request.forceConfirm !== true) return true;
         // 工具体内的开头授权（shadowAdapter 标 grantEligible）先消费已记住的工具级授权：
@@ -2464,6 +2478,9 @@ export class ToolExecutor {
         };
       }
       permissionRequest.sessionId = effectiveSessionId;
+      // 审批卡「用户原话」锚点随请求上抛：buildPermissionRequest 由模型参数拼出 details，
+      // 顶层锚点只在这里由 host 赋值，参数里的同名值进不了这个字段。
+      permissionRequest.sourceMessageId = approvalQuoteMessageId;
       // resolved 审批结果回到 renderer 后，靠现成 tool call id 锚到对应步骤旁展示。
       // 只补关联字段，不复制参数或另建历史存储。
       permissionRequest.parentToolUseId = options.currentToolCallId;
