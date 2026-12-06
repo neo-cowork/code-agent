@@ -144,11 +144,14 @@ describe('cross-tool / analysis-failed goal denial at the ToolExecutor ask bound
     const target = join(outside, 'plan.md');
     const first = await tool.execute('Write', { file_path: target, content: 'plan' }, options);
     expect(first.success).toBe(false);
+    expect(first.metadata?.hostReason).toMatchObject({ code: 'PERMISSION_DENIED_BY_USER' });
     expect(getHumanPrompts()).toBe(1);
     const pending = db.prepare('SELECT * FROM pending_approvals').all();
     expect(pending).toHaveLength(1);
     const retry = await tool.execute('Bash', { command: cmd(target) }, options);
     expect(retry.success).toBe(false);
+    expect(retry.metadata?.hostReason).toMatchObject({ code: 'PERMISSION_SKIPPED_AFTER_USER_DENIAL' });
+
     expect(getHumanPrompts()).toBe(1);
     expect(db.prepare('SELECT * FROM pending_approvals').all()).toEqual(pending);
     expect(rows().map((r) => r.reason)).toContain('goal-sticky-host');
@@ -186,6 +189,7 @@ describe('cross-tool / analysis-failed goal denial at the ToolExecutor ask bound
     expect(requestPermission).toHaveBeenCalledTimes(1);
     expect(stickyLogs()[0]?.[1]).toMatchObject({ reason: 'analysis-failed' });
     expect(rows().at(-1)).toMatchObject({ reason: 'command_analysis_failed/goal-sticky-host', wait_ms: null });
+    expect(retry.metadata?.hostReason).toMatchObject({ code: 'PERMISSION_SKIPPED_AFTER_USER_DENIAL' });
     expect(retry.error).toContain('Wait for a new user message');
   });
 
