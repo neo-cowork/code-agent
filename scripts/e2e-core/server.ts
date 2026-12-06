@@ -119,8 +119,6 @@ export function stopServer(bin: string, server: ServerInfo): void {
     try { process.kill(state.pid, 0); } catch { alive = false; }
   }
   if (alive) throw new Error(`neo-realrun stop/kill9 之后 pid ${state.pid} 仍然存活`);
-  // 服务派生的语言服务器等子进程：命令行里带着本次服务目录，按它清残留
-  try { execFileSync('pkill', ['-f', server.dir]); } catch { /* 没有残留 */ }
   if (server.runtimeRoot) {
     // Keep DB and log paths under --out after the temporary runtime is gone.
     const archive = `${server.dir}.archive`;
@@ -134,7 +132,10 @@ export function stopServer(bin: string, server: ServerInfo): void {
     fs.unlinkSync(server.dir);
     fs.renameSync(archive, server.dir);
     fs.rmSync(server.runtimeRoot, { recursive: true });
+    return;
   }
+  // 服务派生的语言服务器等子进程：命令行里带着本次服务目录，按它清残留
+  try { execFileSync('pkill', ['-f', server.dir]); } catch { /* 没有残留 */ }
 }
 
 export function dumpDb(bin: string, server: ServerInfo): { file: string; data: DbSnapshot } {

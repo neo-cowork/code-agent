@@ -167,6 +167,14 @@ async function main(): Promise<number> {
       : null;
   const results: FlowResult[] = [];
   let model = server?.model ?? '';
+  const stop = (attemptServer: ServerInfo): void => {
+    try {
+      stopServer(args.realrunBin, attemptServer);
+    } catch (error) {
+      console.error(`e2e-core: 停服务失败：${(error as Error).message}`);
+      process.exitCode = 1;
+    }
+  };
   try {
     for (const flow of flows) {
       const attempts: AttemptResult[] = [];
@@ -181,7 +189,7 @@ async function main(): Promise<number> {
           model ||= attemptServer.model;
           attempt = await runIsolated(flow, n, { headed: args.headed, server: attemptServer, bin: args.realrunBin, out: args.out, slot: args.slot !== null, readDb });
         } finally {
-          if (fresh) stopServer(args.realrunBin, fresh);
+          if (fresh) stop(fresh);
         }
         attempts.push(attempt);
         console.log(attempt.status === 'pass'
@@ -192,9 +200,7 @@ async function main(): Promise<number> {
     }
   } finally {
     // 挂靠槽不是我们起的服务：只清自己的会话，从不 stop / kill9 / restart 槽
-    if (!args.slot && server) {
-      try { stopServer(args.realrunBin, server); } catch (e) { console.error(`e2e-core: 停服务失败：${(e as Error).message}`); process.exitCode = 1; }
-    }
+    if (!args.slot && server) stop(server);
   }
   const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
   const result = buildResult({ startedAt, commit, model }, results);
