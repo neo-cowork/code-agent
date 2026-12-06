@@ -621,6 +621,10 @@ export class BackgroundSubagentRegistry {
       && (!scope.agentId || record.agentId === scope.agentId));
   }
 
+  hasRegisteredCompletionOwner(scope: BackgroundSubagentScopeFilter & { agentId: string }): boolean {
+    return this.entries.get(scope.agentId)?.sessionId === scope.sessionId;
+  }
+
   drainCompletionNotifications(scope?: BackgroundSubagentScopeFilter): SubagentCompletionRecord[] {
     if (this.pendingNotifications.length === 0) return [];
     const matched: SubagentCompletionRecord[] = [];

@@ -17,7 +17,7 @@ import { HostReasonCode, type AgentEvent } from '../../shared/contract';
 import type { SessionStatus } from '../../shared/contract/session';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
-import { backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
+import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { broadcastToRenderer } from '../platform';
@@ -65,6 +65,8 @@ export async function settleBackgroundOnTaskComplete(
   }
   if (isSubTask && (
     getBackgroundSubagentRegistry().hasCompletionNotification({ sessionId, agentId: eventKey })
+    || getBackgroundSubagentRegistry().hasRegisteredCompletionOwner({ sessionId, agentId: eventKey })
+    || backgroundChildCompletionOwned(sessionId, eventKey)
     || isBackgroundSubagentCompletionWakePending(sessionId)
   )) {
     logger.info('sub-task completion banner deferred to parent wake', { sessionId, eventKey });

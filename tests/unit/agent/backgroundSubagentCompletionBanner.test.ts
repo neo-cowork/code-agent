@@ -7,6 +7,7 @@ import type { SubagentResult } from '../../../src/host/agent/subagentExecutorTyp
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../src/host/app/applicationRunRegistry';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
 import { settleBackgroundOnTaskComplete } from '../../../src/host/task/backgroundTaskTerminal';
+import { backgroundChildAdmitted } from '../../../src/host/session/backgroundSettlementHold';
 import { getTaskManager } from '../../../src/host/task/TaskManager';
 
 const sessionManagerHarness = vi.hoisted(() => ({
@@ -307,6 +308,34 @@ describe('background subagent completion banner timing', () => {
 
     expect(completionNotifications(sessionId)).toHaveLength(1);
     expect(loggerIncludes('Background wake completion fallback banner', { sessionId, reason: 'wake_empty' })).toBe(true);
+  });
+
+  it('defers a registered background subagent even when its task_complete arrives before the completion record is queued', async () => {
+    const sessionId = 'banner-registry-race';
+    const agentId = 'helper-registry-race';
+    getBackgroundSubagentRegistry().spawn(() => new Promise<SubagentResult>(() => {}), {
+      agentId,
+      sessionId,
+      title: 'Read three text files',
+      completionKind: 'user_visible',
+      onComplete: scheduleBackgroundSubagentIdleWake,
+    });
+
+    await settleBackgroundOnTaskComplete(sessionId, agentId, {}, () => false);
+
+    expect(completionNotifications(sessionId)).toHaveLength(0);
+    expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: agentId })).toBe(true);
+  });
+
+  it('defers an admitted command-center child whose terminal wake owns the report', async () => {
+    const sessionId = 'banner-command-child';
+    const agentId = 'helper-command-child';
+    backgroundChildAdmitted({ id: agentId, sessionId });
+
+    await settleBackgroundOnTaskComplete(sessionId, agentId, {}, () => false);
+
+    expect(completionNotifications(sessionId)).toHaveLength(0);
+    expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: agentId })).toBe(true);
   });
 
   it('keeps the helper completion silent while the primary run is active', async () => {
