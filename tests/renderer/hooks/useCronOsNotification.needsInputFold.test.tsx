@@ -212,6 +212,49 @@ describe('needs-input banner fold on the renderer delivery path', () => {
     await waitFor(() => expect(nativeRetracts()).toEqual([['retract_system_notification', { id: 'f1' }]]));
   });
 
+  it.each(['click', 'retract'] as const)('can %s an active fold after its first event leaves recent history', async (action) => {
+    const onOpenSession = await mount();
+    const first = needsInput('old-first', 'S2', 'Write');
+    const second = needsInput('old-second', 'S2', 'Edit');
+    await emit(first);
+    await emit(second);
+    await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+    expect(nativePosts()).toHaveLength(1);
+
+    for (let i = 0; i < 49; i++) {
+      act(() => show!({ id: `recent-${i}`, title: 'Done', body: '', sessionId: 'S3' }));
+    }
+    if (action === 'click') {
+      await click(first.id);
+      expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('S2');
+      return;
+    }
+
+    await emit(retractEvent(first.dedupeKey!));
+    expect(retractOsNotification).not.toHaveBeenCalled();
+    await emit(retractEvent(second.dedupeKey!));
+    expect(nativeRetracts()).toEqual([['retract_system_notification', { id: first.id }]]);
+    await emit(retractEvent(second.dedupeKey!));
+    expect(retractOsNotification).toHaveBeenCalledExactlyOnceWith(first.id);
+  });
+
+  it('keeps the oldest fold retractable with more than 50 outstanding folded banners', async () => {
+    await mount();
+    for (let i = 0; i < 51; i++) {
+      act(() => {
+        show!(needsInput(`first-${i}`, `fold-${i}`, 'Write'));
+        show!(needsInput(`second-${i}`, `fold-${i}`, 'Edit'));
+      });
+    }
+    await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+    expect(nativePosts()).toHaveLength(51);
+
+    await emit(retractEvent('approval-second-0'));
+    expect(retractOsNotification).not.toHaveBeenCalled();
+    await emit(retractEvent('approval-first-0'));
+    expect(nativeRetracts()).toEqual([['retract_system_notification', { id: 'first-0' }]]);
+  });
+
   it('leaves keyless urgent notices out of the fold: posted at once, approvals keep their copy and retract', async () => {
     await mount();
     const approval = needsInput('k1', 'S2', 'Write');

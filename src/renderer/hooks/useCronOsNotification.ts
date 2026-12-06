@@ -145,16 +145,6 @@ export function useCronOsNotification(
       if (handled.size > RECENT_EVENT_LIMIT * 2) handled.delete(handled.values().next().value as string);
       return true;
     };
-    const clickById = (id: string, sessionId?: string) => {
-      const event = recentEventsRef.current.get(id)
-        ?? (sessionId ? { id, sessionId, title: '', body: '', urgent: true } : undefined);
-      if (!event) {
-        console.warn('[useCronOsNotification] notification-clicked: unknown notification id', id);
-        return;
-      }
-      if (!claimClick(id)) return;
-      void routeClick(event);
-    };
     // 旧 onAction 路径：优先用最近事件的 id 过同一道去重，没有就退回最近事件。
     const openFromNotification = () => {
       const last = lastEventRef.current;
@@ -204,6 +194,17 @@ export function useCronOsNotification(
         body: getNeedsInputNativeFallbackText(language).multiple(events.length, [...actions]),
       });
     });
+    const clickById = (id: string, sessionId?: string) => {
+      const event = needsInputFold.eventForClick(id)
+        ?? recentEventsRef.current.get(id)
+        ?? (sessionId ? { id, sessionId, title: '', body: '', urgent: true } : undefined);
+      if (!event) {
+        console.warn('[useCronOsNotification] notification-clicked: unknown notification id', id);
+        return;
+      }
+      if (!claimClick(id)) return;
+      void routeClick(event);
+    };
     const unsubscribe = ipcService.on(
       IPC_CHANNELS.NOTIFICATION_SHOW,
       (event: NotificationShowEvent) => {
@@ -211,15 +212,15 @@ export function useCronOsNotification(
         // 不弹 OS 通知、不作点击目标（retract 本身没有任何用户可见动作）。
         if (event.retract) {
           missedRef.current.remove(event.dedupeKey);
-          const matchedIds: string[] = [];
+          const recentMatches: NotificationShowEvent[] = [];
           if (event.dedupeKey) {
             for (const recentEvent of recentEventsRef.current.values()) {
               if (recentEvent.dedupeKey === event.dedupeKey) {
-                matchedIds.push(recentEvent.id);
+                recentMatches.push(recentEvent);
               }
             }
           }
-          const { ids: retractIds, folded } = needsInputFold.retract(event.dedupeKey, matchedIds);
+          const { ids: retractIds, folded } = needsInputFold.retract(event.dedupeKey, recentMatches);
           for (const id of retractIds) {
             void retractOsNotification(id);
           }

@@ -5,28 +5,35 @@
 import { NEEDS_INPUT_NATIVE_FALLBACK } from '@shared/constants';
 import type { NotificationShowEvent } from '@shared/ipc';
 
-const DELIVERED_FOLD_LIMIT = 50;
-
 type Batch = { events: NotificationShowEvent[]; timer: ReturnType<typeof setTimeout> };
-/** 已送达的折叠横幅：members 是折进来的事件 id，keys 是还没撤回的 dedupeKey。 */
-type DeliveredFold = { members: Set<string>; keys: Set<string> };
+type DeliveredFold = { first: NotificationShowEvent; keys: Set<string> };
 
 export function createNeedsInputBannerFold(deliver: (events: readonly NotificationShowEvent[]) => void) {
   const batches = new Map<string, Batch>();
+  // Pending approvals own the fold lifetime even after recent history drops their events.
   const delivered = new Map<string, DeliveredFold>();
+  // Keep recent-history retracts from treating absorbed events as standalone banners.
+  const absorbedEvents = new WeakSet<NotificationShowEvent>();
 
   const flush = (sessionId: string, batch: Batch) => {
     if (batches.get(sessionId) !== batch) return;
     batches.delete(sessionId);
     if (batch.events.length > 1) {
-      const keys = new Set(batch.events.map((e) => e.dedupeKey as string));
-      delivered.set(batch.events[0].id, { members: new Set(batch.events.map((e) => e.id)), keys });
-      if (delivered.size > DELIVERED_FOLD_LIMIT) delivered.delete(delivered.keys().next().value as string);
+      const [first] = batch.events;
+      const keys = new Set<string>();
+      for (const event of batch.events) {
+        if (event.dedupeKey) keys.add(event.dedupeKey);
+        absorbedEvents.add(event);
+      }
+      delivered.set(first.id, { first, keys });
     }
     deliver(batch.events);
   };
 
   return {
+    eventForClick(id: string): NotificationShowEvent | undefined {
+      return delivered.get(id)?.first;
+    },
     /** 只收带 dedupeKey 的审批；按 sessionId 攒 FOLD_WINDOW_MS（自该会话第一条起算），窗尾一条照常发，多条折成一条。 */
     add(event: NotificationShowEvent): void {
       const existing = batches.get(event.sessionId);
@@ -41,31 +48,32 @@ export function createNeedsInputBannerFold(deliver: (events: readonly Notificati
      * 审批已裁决：还在攒的项直接移出（攒空则窗尾什么都不发）；已送达的折叠横幅要等它所有
      * dedupeKey 都撤回才撤。返回真要撤的横幅 id，以及这个键是否落在折叠里（攒着或已折叠送达）。
      */
-    retract(dedupeKey: string | undefined, matchedIds: readonly string[]): { ids: string[]; folded: boolean } {
-      const unsent = new Set<string>();
+    retract(dedupeKey: string | undefined, recentMatches: readonly NotificationShowEvent[]): { ids: string[]; folded: boolean } {
+      let folded = false;
+      const ids: string[] = [];
       if (dedupeKey) {
         for (const [sessionId, batch] of batches) {
-          for (const e of batch.events) if (e.dedupeKey === dedupeKey) unsent.add(e.id);
-          batch.events = batch.events.filter((e) => e.dedupeKey !== dedupeKey);
+          batch.events = batch.events.filter((event) => {
+            if (event.dedupeKey !== dedupeKey) return true;
+            folded = true;
+            absorbedEvents.add(event);
+            return false;
+          });
           if (batch.events.length > 0) continue;
           clearTimeout(batch.timer);
           batches.delete(sessionId);
         }
-      }
-      let folded = unsent.size > 0;
-      const ids: string[] = [];
-      for (const id of matchedIds) {
-        if (unsent.has(id)) continue;
-        const fold = [...delivered].find(([, entry]) => entry.members.has(id));
-        if (!fold) {
-          ids.push(id);
-          continue;
+        for (const [bannerId, entry] of delivered) {
+          if (!entry.keys.delete(dedupeKey)) continue;
+          folded = true;
+          if (entry.keys.size > 0) continue;
+          delivered.delete(bannerId);
+          ids.push(bannerId);
         }
-        folded = true;
-        const [bannerId, entry] = fold;
-        if (!dedupeKey || !entry.keys.delete(dedupeKey) || entry.keys.size > 0) continue;
-        delivered.delete(bannerId);
-        ids.push(bannerId);
+      }
+      for (const event of recentMatches) {
+        if (absorbedEvents.has(event)) folded = true;
+        else ids.push(event.id);
       }
       return { ids, folded };
     },
