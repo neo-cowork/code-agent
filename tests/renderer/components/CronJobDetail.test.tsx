@@ -66,17 +66,17 @@ describe('CronJobDetail', () => {
       const { rerender } = render(<CronJobDetail job={job} />);
       expect(screen.getByText('邮件授权已失效')).toBeTruthy();
       expect(screen.getByText(/新邮件不会触发这个任务/)).toBeTruthy();
-      const button = screen.getByRole('button', { name: '去设置' });
+      const button = screen.getByRole('button', { name: '打开系统设置' });
       fireEvent.click(button);
       expect(openSettings).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'openAutomationSettings');
-      expect((await screen.findByRole('alert')).textContent).toBe('System Settings did not respond');
+      expect((await screen.findByRole('alert')).textContent).toContain('系统设置 > 隐私与安全性 > 自动化');
       fireEvent.click(button);
-      expect((await screen.findByRole('alert')).textContent).toBe('无法打开系统设置。');
+      expect((await screen.findByRole('alert')).textContent).toContain('系统设置 > 隐私与安全性 > 自动化');
       fireEvent.click(button);
       await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
       rerender(<CronJobDetail job={{ ...job, enabled: false }} />);
       expect(screen.queryByText('邮件授权已失效')).toBeNull();
-      expect(screen.queryByRole('button', { name: '去设置' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '打开系统设置' })).toBeNull();
     } finally {
       openSettings.mockRestore();
     }

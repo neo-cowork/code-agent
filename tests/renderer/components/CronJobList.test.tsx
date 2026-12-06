@@ -67,7 +67,7 @@ describe('CronJobList 人话副标题 + 触发源 chip', () => {
     expect(badge.className).toContain('text-badge-warning');
     expect(badge.closest('button')).not.toBeNull();
     expect(screen.queryByText('启用')).toBeNull();
-    expect(screen.queryByRole('button', { name: '去设置' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '打开系统设置' })).toBeNull();
     act(() => useCronStore.setState({ jobs: [{ ...job, mailSourceIssue: undefined }] }));
     expect(screen.getByText('启用')).toBeTruthy();
   });

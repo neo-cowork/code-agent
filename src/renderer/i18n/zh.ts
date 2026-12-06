@@ -1,3 +1,4 @@
+import { connectorRecoveryZh } from './connectorRecovery';
 import { toolCreateConfirmZh } from './toolCreateConfirm'; import { authModalZh } from './authModal'; import { modelSetupZh } from './modelSetup'; import { agentRoleLabelsZh } from './agentRoleLabels'; import { authZh } from './auth';
 // ============================================================================
 // Chinese (Simplified) Translations - 简体中文
@@ -919,6 +920,7 @@ export const zh = {
   ...backgroundPanelZh,
   ...voiceZh,
   ...sidebarZh,
+  ...connectorRecoveryZh,
   ...cronScheduleEstimateZh, ...cronCenterZh, ...cronPreapprovalZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronDeniedReplayZh, ...cronMailAccessZh,
   ...previewWorkspaceZh,
   ...deliveryExperienceZh,
