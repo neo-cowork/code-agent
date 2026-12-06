@@ -137,7 +137,11 @@ export function serializeMessageMetadata(
   existingJson?: unknown,
 ): string | null {
   const { modelDecision: storedDecision, ...storedRest } = parseStoredJson<Record<string, unknown>>(existingJson) ?? {};
-  const base = metadata === undefined ? (Object.keys(storedRest).length > 0 ? storedRest : undefined) : metadata;
+  const base = metadata === undefined
+    ? (Object.keys(storedRest).length > 0 ? storedRest : undefined)
+    : metadata?.taskOutcome
+      ? { ...storedRest, ...metadata }
+      : metadata;
   const decision = modelDecision ?? storedDecision;
   if (!base && !decision) return null;
   return JSON.stringify(decision ? { ...base, modelDecision: decision } : base);

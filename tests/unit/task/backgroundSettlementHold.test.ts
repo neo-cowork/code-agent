@@ -383,7 +383,7 @@ describe('background settlement through the parent and delegated run entries', (
     const run = vi.fn(() => parent.promise);
     vi.mocked(createAgentLoop).mockReturnValue({ run, cancel: vi.fn(), steer: vi.fn() } as unknown as ReturnType<typeof createAgentLoop>);
     const sessions = getSessionManager();
-    vi.spyOn(sessions, 'getMessages').mockResolvedValue([]);
+    vi.spyOn(sessions, 'getMessages').mockResolvedValue([{ id: 'assistant-final', role: 'assistant', content: 'Scratch file task finished.', timestamp: Date.now() } as never]);
     const app = express();
     app.use(express.json());
     app.use('/api', createAgentRouter({
@@ -440,7 +440,7 @@ describe('background settlement through the parent and delegated run entries', (
     const session = await sessions.getSession(sessionId);
     if (!session) throw new Error('Fixture session is missing');
     session.origin = { kind: origin };
-    vi.spyOn(sessions, 'getMessages').mockResolvedValue([]);
+    vi.spyOn(sessions, 'getMessages').mockResolvedValue([{ id: 'assistant-final', role: 'assistant', content: 'Scratch file task finished.', timestamp: Date.now() } as never]);
     const run = vi.fn(async () => {
       if (inBackground) await background.moveToBackground(sessionId);
     });
@@ -560,7 +560,7 @@ describe('background settlement through the parent and delegated run entries', (
     const run = vi.fn(() => parent.promise);
     vi.mocked(createAgentLoop).mockReturnValue({ run, cancel: vi.fn(), steer: vi.fn() } as unknown as ReturnType<typeof createAgentLoop>);
     const sessions = getSessionManager();
-    vi.spyOn(sessions, 'getMessages').mockResolvedValue([]);
+    vi.spyOn(sessions, 'getMessages').mockResolvedValue([{ id: 'assistant-final', role: 'assistant', content: 'Scratch file task finished.', timestamp: Date.now() } as never]);
     const app = express();
     app.use(express.json());
     app.use('/api', createAgentRouter({

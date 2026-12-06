@@ -19,7 +19,7 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
 import { backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
 import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
-import { formatSessionTaskDeliveryFailure, formatSessionTaskUserDenied } from '../../shared/constants/sessionCommandCenter';
+import { formatSessionTaskDeliveryFailure, formatSessionTaskOutcomeNotDone, formatSessionTaskUserDenied } from '../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
@@ -145,8 +145,7 @@ export function formatRunTerminalConclusionFailure(conclusion: RunTerminalConclu
   const locale = resolveSessionTaskResultLocale();
   if (conclusion.detail === 'user_denied') return formatSessionTaskUserDenied(locale);
   return formatSessionTaskDeliveryFailure(conclusion.detail, locale)
-    ?? conclusion.detail
-    ?? conclusion.code;
+    ?? formatSessionTaskOutcomeNotDone(locale, 'failed');
 }
 
 export interface BackgroundRunTerminalCloseResult {
@@ -172,7 +171,7 @@ export async function closeBackgroundRunAtTerminal(
     ? await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal')
     : { status: 'completed' as const };
   const conclusionError = conclusion.status === 'error'
-    ? { status: 'error' as const, errorMessage: formatRunTerminalConclusionFailure(conclusion) }
+    ? { status: 'error' as const, errorMessage: formatRunTerminalConclusionFailure(conclusion), ...leftovers }
     : undefined;
   const settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }

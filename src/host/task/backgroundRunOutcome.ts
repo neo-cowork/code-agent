@@ -26,6 +26,7 @@ import { CUA_HAND_BACK_REMAINING_WORK, formatCuaSensitiveStepReport } from '../.
 import { parseCuaToolName } from '../permissions/cuaAppTarget';
 import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
 import {
+  removeTaskOutcomeMarkerTokens,
   stripTaskOutcomeMarker,
   TASK_OUTCOME_MARKER as OUTCOME_MARKER,
 } from './taskOutcomeMarkerStrip';
@@ -44,7 +45,7 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
   ].join('\n');
 }
 
-import { extractTaskOutcome } from './taskOutcomeParse';
+import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 import { resolveRunTerminalConclusion } from './runTerminalConclusion';
 
 export { stripTaskOutcomeMarker };
@@ -59,7 +60,7 @@ const UNSAFE_HAND_BACK_REPORT = /再(?:点|试|做|执行)|重试|重复|确认�
 const INTERNAL_CUA_REPORT = /元素编号|界面快照|坐标定位|控件树|终端命令|\b(?:AXPress|AXButton|element_index|element (?:index|number)|cua-driver|desktop accessibility|coordinates?|terminal commands?)\b/iu;
 
 function cleanIndependentReport(text: string | undefined, isSensitive: (text: string) => boolean): string {
-  return stripCardToolCallMarkup(text ?? '')
+  return stripCardToolCallMarkup(removeTaskOutcomeMarkerTokens(text ?? ''))
     .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/u)
     .map((line) => line.trim())
     .filter((line) => /[\p{L}\p{N}]/u.test(line) && !isSensitive(line)
@@ -246,8 +247,18 @@ export function resolveBackgroundRunTerminal(input: {
       },
     };
   }
+  const sharedFailureSentence = sharedConclusion.status === 'error'
+    ? formatSessionTaskDeliveryFailure(sharedConclusion.detail, locale)
+      ?? formatSessionTaskOutcomeNotDone(locale, 'failed')
+    : undefined;
   return {
     type: 'task_error',
-    data: { ...reportField, error: verdictSentence || (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : text) || 'Task delivery failed.', ...(verdict ? { verdict } : {}) },
+    data: {
+      ...reportField,
+      error: verdictSentence
+        ?? sharedFailureSentence
+        ?? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : formatSessionTaskOutcomeNotDone(locale, 'failed')),
+      ...(verdict ? { verdict } : {}),
+    },
   };
 }

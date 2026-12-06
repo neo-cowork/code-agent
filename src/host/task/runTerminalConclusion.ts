@@ -14,7 +14,7 @@ import { getSessionManager } from '../services';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getTaskDeliveryFailure } from './taskDeliveryVerdict';
-import { extractTaskOutcome } from './taskOutcomeParse';
+import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 
 const logger = createLogger('RunTerminalConclusion');
 
@@ -108,7 +108,9 @@ export function resolveRunTerminalConclusion(
 
   const finalAssistant = [...runMessages].reverse().find((message) => message.role === 'assistant');
   const finalText = options.finalText ?? finalAssistant?.content;
-  const outcome = options.includeOutcome === false ? undefined : extractTaskOutcome(finalText).outcome;
+  const outcome = options.includeOutcome === false
+    ? undefined
+    : extractTaskOutcome(finalText).outcome ?? finalAssistant?.metadata?.taskOutcome;
   if (outcome && outcome.status !== 'done') {
     return { status: 'error', code: 'outcome_not_done', detail: outcome.reason || outcome.status };
   }

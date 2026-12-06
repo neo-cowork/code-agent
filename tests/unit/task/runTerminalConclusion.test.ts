@@ -74,9 +74,28 @@ function missedClickMessages(): Message[] {
 }
 
 function markerMessages(status: 'done' | 'partial' | 'failed'): Message[] {
+  // The production store strips the visible marker before persistence; the structured
+  // outcome survives on metadata. This fixture models the stored readback, not the raw stream.
   return [
     userMessage(),
-    assistantMessage(`__NEO_TASK_OUTCOME__{"status":"${status}","reason":"没有写完"}\n这次没有写完。`),
+    assistantMessage('这次没有写完。', undefined, {
+      taskOutcome: { status, reason: '没有写完' },
+    }),
+  ];
+}
+
+function rawMarkerMessages(status: 'done' | 'partial' | 'failed'): Message[] {
+  return [
+    userMessage(),
+    assistantMessage(`__NEO_TASK_OUTCOME__{"status":"${status}","reason":"没有写完"}
+这次没有写完。`),
+  ];
+}
+
+function cronNotDoneMessages(): Message[] {
+  return [
+    userMessage('生成周报'),
+    assistantMessage('<cron_summary>没有生成周报。\noutcome: not_done</cron_summary>'),
   ];
 }
 
@@ -123,12 +142,16 @@ describe('run terminal conclusion through the production event entry', () => {
 
   async function persistTerminal(eventType: 'agent_complete' | 'agent_cancelled' = 'agent_complete') {
     const errors = new Map();
-    await persistTaskManagerEvent({
+    const deps = {
       turnStateBySession: new Map(),
       backgroundPermissionOwners: new Map(),
       backgroundRunTerminalErrors: errors,
       messageDeltaAccumulator: new MessageDeltaAccumulator(),
-    }, sessionId, { type: eventType, data: null } as AgentEvent);
+    };
+    if (eventType === 'agent_complete') {
+      await persistTaskManagerEvent(deps, sessionId, { type: 'task_complete', data: { summary: '收尾', duration: 1 } } as AgentEvent);
+    }
+    await persistTaskManagerEvent(deps, sessionId, { type: eventType, data: null } as AgentEvent);
   }
 
   async function settleMovedToBackground() {
@@ -162,10 +185,7 @@ describe('run terminal conclusion through the production event entry', () => {
         agentError: { category: 'rate_limited', message: '1308 rate limited', timestamp: Date.now() },
       } as unknown as Message['metadata']),
     ]],
-    ['(cron) structured cron outcome not_done', [
-      userMessage('生成周报'),
-      assistantMessage('<cron_summary>没有生成周报。\noutcome: not_done</cron_summary>'),
-    ]],
+    ['(cron) structured cron outcome not_done', cronNotDoneMessages()],
     ['zero output', [userMessage(), assistantMessage('')]],
   ] as const)('%s: session row, background row and notification all settle as failure', async (_name, fixture) => {
     messages = [...fixture];
@@ -173,8 +193,22 @@ describe('run terminal conclusion through the production event entry', () => {
     await settleMovedToBackground();
 
     expect(terminalUpdateStatus()).toBe('error');
-    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('failed');
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    expect(row?.status).toBe('failed');
+    expect(row?.completionMessage).toBeTruthy();
+    expect(row?.completionMessage).not.toMatch(/user_denied|write_failed|command_failed|no_output|outcome_not_done|outcome: not_done/);
     expect(await terminalNotificationType()).toBe('task_failed');
+  });
+
+  it.each([
+    ['refused write', deniedWriteMessages()],
+    ['cron outcome not_done', cronNotDoneMessages()],
+  ] as const)('foreground %s under production event order records no task_complete banner', async (_name, fixture) => {
+    messages = [...fixture];
+
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('error');
+    expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId).map((entry) => entry.type)).not.toContain('task_complete');
   });
 
   it('(g) chat-only control with no structured failure still settles completed', async () => {
@@ -188,7 +222,7 @@ describe('run terminal conclusion through the production event entry', () => {
   });
 
   it('delegated helper production entry reads a not-done outcome marker as task_error', () => {
-    const helperMessages = markerMessages('failed');
+    const helperMessages = rawMarkerMessages('failed');
     const terminal = resolveBackgroundRunCompletion({
       getMessages: () => helperMessages,
     } as never, new Set(), undefined);
