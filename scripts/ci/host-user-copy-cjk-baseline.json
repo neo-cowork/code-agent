@@ -46,7 +46,6 @@
     "src/host/connectors/native/reminders.ts": 1,
     "src/host/connectors/oauth/connectorAuth.ts": 2,
     "src/host/connectors/oauth/oauthFetch.ts": 2,
-    "src/host/cron/cronAutomationBridge.ts": 1,
     "src/host/cron/cronExecutionPolicy.ts": 1,
     "src/host/cron/cronService.ts": 2,
     "src/host/diagnostics/checks/hooks.ts": 3,
