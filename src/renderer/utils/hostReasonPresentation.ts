@@ -43,7 +43,8 @@ function interpolate(template: string, payload: HostReasonPayload, t: Translatio
 /** A native connector action set to Block points back to its switch on the Connectors page. */
 function connectorPresetBlockedCopy(reason: HostReasonPayload, t: Translations): HostReasonCopy | null {
   const toolName = reason.metadata?.toolName;
-  if (reason.code !== HostReasonCode.PermissionDeniedUserRule || typeof toolName !== 'string') return null;
+  // The host marks only denials by the Connectors page's own Block row; other user rules keep the generic copy.
+  if (reason.code !== HostReasonCode.PermissionDeniedUserRule || typeof toolName !== 'string' || !reason.metadata?.connectorPresetBlock) return null;
   const copy = t.agentError.connectorPresetBlocked;
   const parts = getConnectorPresetBlockParts(toolName, copy.locale);
   if (!parts) return null;

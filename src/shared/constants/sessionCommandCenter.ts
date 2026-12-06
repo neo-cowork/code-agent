@@ -185,19 +185,26 @@ const SESSION_TASK_RESULT_STATUS_WORDS = {
 
 export type SessionTaskResultStatusWordLocale = keyof typeof SESSION_TASK_RESULT_STATUS_WORDS;
 
+/** The Send mail = Block sentence for background receipts; fails loudly if mail_send stops being a preset tool. */
+function mailSendBlockedReceipt(locale: 'zh' | 'en'): string {
+  const sentence = formatConnectorPresetBlockSentence('mail_send', locale, 'unattended');
+  if (!sentence) throw new Error('mail_send is not a native connector preset tool');
+  return sentence;
+}
+
 const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
   zh: {
     browser_capacity: BROWSER_CAPACITY_WAIT_REPLY.zh,
     approval_timeout: '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。',
     repair_exhausted: '后台任务没能完成：它调用的工具连续出错，已停止。',
-    mail_send_blocked: formatConnectorPresetBlockSentence('mail_send', 'zh', 'unattended') ?? '',
+    mail_send_blocked: mailSendBlockedReceipt('zh'),
     directory_no_project: '无法添加所请求的文件夹，因为当前对话没有项目文件夹。',
   },
   en: {
     browser_capacity: BROWSER_CAPACITY_WAIT_REPLY.en,
     approval_timeout: 'The background task could not finish: an action that needed your approval was never approved, so it stopped.',
     repair_exhausted: 'The background task could not finish: a tool it used kept failing, so it stopped.',
-    mail_send_blocked: formatConnectorPresetBlockSentence('mail_send', 'en', 'unattended') ?? '',
+    mail_send_blocked: mailSendBlockedReceipt('en'),
     directory_no_project: 'The requested folder could not be added because this conversation has no project folder.',
   },
 } as const;

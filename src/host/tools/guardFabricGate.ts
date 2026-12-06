@@ -85,19 +85,24 @@ function evaluateUserDeny(input: GuardFabricGateInput): GuardFabricGateResult['d
   const trace = createTraceBuilder(input.executionToolName)
     .addStep('policy_enforcer', matchedRule.id, 'deny', reason)
     .build('deny');
+  // Only the Connectors page's own Block row (the bare tool name in permissions.deny) points back to that switch.
+  // Other rules that hit the same tool (nlRules, role-scoped or patterned denies) live in Settings → Permissions & security.
   // Scheduled runs (cron/heartbeat) say what the next run does after the switch; chats ask the user to ask again.
-  const context = getPermissionModeManager().isUnattendedApprovalDegrade(input.sessionId) ? 'unattended' : 'chat';
-  const modelText = userPermissionDeniedModelText(input.executionToolName, getHostUiLocale(), context);
+  const context = matchedRule.id !== `user-deny-${input.executionToolName}` ? undefined
+    : getPermissionModeManager().isUnattendedApprovalDegrade(input.sessionId) ? 'unattended' : 'chat';
+  const locale = getHostUiLocale();
+  const modelText = context ? userPermissionDeniedModelText(input.executionToolName, locale, context) : USER_PERMISSION_DENIED_MODEL_TEXT;
+  const presetBlock = context && modelText !== USER_PERMISSION_DENIED_MODEL_TEXT ? { connectorPresetBlock: context, locale } : undefined;
   const commonError = `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`;
   const protectedError = isRedLineConnectorAction(input.executionToolName)
     ? `${commonError} A saved permission setting blocked this action automatically. No approval request was shown. Tell the user their settings blocked the action.`
     : commonError;
   // A native connector action set to Block: the error is the same everyday sentence (connector page location).
-  const error = modelText === USER_PERMISSION_DENIED_MODEL_TEXT ? protectedError : modelText;
+  const error = presetBlock ? modelText : protectedError;
   return {
     error,
     reason,
-    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, modelText, { toolName: input.executionToolName }),
+    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, modelText, { toolName: input.executionToolName, ...presetBlock }),
     trace,
   };
 }

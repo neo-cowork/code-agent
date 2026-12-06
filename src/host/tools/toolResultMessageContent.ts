@@ -21,19 +21,15 @@ export function userPermissionDeniedModelText(toolName: unknown, locale: 'zh' | 
     + 'Do not mention internal tool names, rule names or English error codes.';
 }
 
-const STORED_TEXT_VARIANTS: ReadonlyArray<['zh' | 'en', DeniedTextContext]> = [['zh', 'chat'], ['en', 'chat'], ['zh', 'unattended'], ['en', 'unattended']];
-
 /**
- * The gate writes the text in the user's UI language (and run kind) at deny time. It is kept only when it is
- * exactly one of this tool's sentences: an older stored text may name the rule or a path. Older results get the zh
- * chat sentence (the host's language fallback), which the model translates for another user language.
+ * The gate marks a result (`connectorPresetBlock` + `locale`) only when the Connectors page's own Block row denied it;
+ * the sentence is rebuilt from that marker. Every other user rule, and results stored before the marker existed, keep
+ * the generic text: a stored modelText may name the rule or a path, and is never replayed as is.
  */
 function deniedByUserRuleModelText(reason: HostReasonPayload): string {
-  const toolName = reason.metadata?.toolName;
-  const stored = STORED_TEXT_VARIANTS
-    .map(([locale, context]) => userPermissionDeniedModelText(toolName, locale, context))
-    .find((text) => text === reason.modelText);
-  return stored ?? userPermissionDeniedModelText(toolName, 'zh');
+  const context = reason.metadata?.connectorPresetBlock;
+  if (context !== 'chat' && context !== 'unattended') return USER_PERMISSION_DENIED_MODEL_TEXT;
+  return userPermissionDeniedModelText(reason.metadata?.toolName, reason.metadata?.locale === 'en' ? 'en' : 'zh', context);
 }
 
 /**

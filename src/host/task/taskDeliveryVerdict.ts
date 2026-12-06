@@ -79,10 +79,12 @@ export function getTaskDeliveryFailure(
       const call = toolCallsById.get(result.toolCallId);
       if (!call) continue;
       const toolName = call.name;
-      const hostReason = result.metadata?.hostReason as { code?: unknown } | undefined;
+      const hostReason = result.metadata?.hostReason as { code?: unknown; metadata?: Record<string, unknown> } | undefined;
       if (toolName === 'mail_send') {
         mailSent ||= result.success;
-        mailSendBlocked ||= !result.success && hostReason?.code === HostReasonCode.PermissionDeniedUserRule;
+        // Only the Connectors page's own Block row (marked by the gate); other user rules are not that switch.
+        mailSendBlocked ||= !result.success && hostReason?.code === HostReasonCode.PermissionDeniedUserRule
+          && hostReason.metadata?.connectorPresetBlock !== undefined;
       }
       if (toolName === 'request_directory') {
         directoryNoProject = !result.success && result.metadata?.code === 'NO_PROJECT';

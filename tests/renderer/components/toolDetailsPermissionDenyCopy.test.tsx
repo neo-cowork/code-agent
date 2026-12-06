@@ -587,4 +587,16 @@ describe('连接器操作设为「阻止」的结果卡（真实 executor 结果
     if (language === 'en') expect(markup).not.toMatch(/[一-鿿]/);
     process.stdout.write(`connector-block-card-${language}: ${summary} | ${detail}\n`);
   });
+
+  it('其他用户规则命中发送邮件（一句话规则「永不」）：不是连接器页开关，卡片仍指「设置 → 权限与安全」', async () => {
+    resetPolicyEngine();
+    getPolicyEngine().loadUserRules({ nlRules: [{ behavior: 'deny', rule: 'mail_send' }] }, 'user-ui');
+    const result = await executeRealDeny('mail_send', { to: ['me@example.test'], subject: 'Fwd', body: 'hi' });
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedUserRule });
+    const zhCopy = humanizeToolError(result.error, 'mail_send', zh, result.metadata);
+    const enCopy = humanizeToolError(result.error, 'mail_send', en, result.metadata);
+    expect(zhCopy?.detail).toContain('权限与安全');
+    expect(enCopy?.detail).toContain('Permissions & security');
+    expect(`${zhCopy?.summary}${zhCopy?.detail}${enCopy?.summary}${enCopy?.detail}`).not.toMatch(/能力中心|Capability Hub|设为了「阻止」/);
+  });
 });

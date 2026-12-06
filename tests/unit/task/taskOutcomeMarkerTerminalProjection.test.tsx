@@ -344,7 +344,8 @@ it('reports a saved mail Block in the original chat without a model wake or work
       id: 'send-result', role: 'tool', content: '', timestamp: 2,
       toolResults: [{
         toolCallId: 'send-call-id', success: false,
-        metadata: { hostReason: { code: HostReasonCode.PermissionDeniedUserRule } },
+        // Same shape the gate writes for the Connectors page's own Block row (guardFabricGate.evaluateUserDeny).
+        metadata: { hostReason: { code: HostReasonCode.PermissionDeniedUserRule, metadata: { toolName: 'mail_send', connectorPresetBlock: 'unattended', locale: 'zh' } } },
       }],
     },
   ];
