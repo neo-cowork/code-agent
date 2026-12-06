@@ -162,14 +162,17 @@ export function MailboxForwardSection(props: { connected: boolean }) {
               onChange={(event) => void save({ ...current, defaultRoleId: event.target.value || null })}
             />
           </label>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-zinc-300">{copy.replyWithResult}</span>
-            <Toggle
-              checked={current.replyWithResult}
-              disabled={busy}
-              aria-label={copy.replyWithResult}
-              onChange={(replyWithResult) => void save({ ...current, replyWithResult })}
-            />
+          <div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-zinc-300">{copy.replyWithResult}</span>
+              <Toggle
+                checked={current.replyWithResult}
+                disabled={busy}
+                aria-label={copy.replyWithResult}
+                onChange={(replyWithResult) => void save({ ...current, replyWithResult })}
+              />
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-zinc-400">{copy.replyWithResultHint}</p>
           </div>
         </div>
       )}

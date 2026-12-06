@@ -18,10 +18,55 @@
 // ============================================================================
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
+import type { CanUseToolFn, Logger, ToolContext } from '../../../src/host/protocol/tools';
+import type { ScriptRunHostDeps, ScriptRunSpec, ScriptRunState } from '../../../src/host/agent/scriptRuntime';
+import type { ScriptRunEvent } from '../../../src/shared/contract/scriptRun';
+import { BackgroundSubagentRegistry, getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import { WorkflowStallDetector } from '../../../src/host/agent/workflowStallDetector';
 import { formatSystemReminderForCompletions } from '../../../src/host/agent/subagentCompletionNotification';
-import { WORKFLOW_STALL_THRESHOLDS } from '../../../src/shared/constants';
+import { SCRIPT_RUNTIME, WORKFLOW_STALL_THRESHOLDS } from '../../../src/shared/constants';
+
+const { startRunMock, publishMock, idleWakeMock } = vi.hoisted(() => ({
+  startRunMock: vi.fn(),
+  publishMock: vi.fn(),
+  idleWakeMock: vi.fn(),
+}));
+
+vi.mock('../../../src/host/agent/scriptRuntime', async (orig) => {
+  const actual = await orig<typeof import('../../../src/host/agent/scriptRuntime')>();
+  return {
+    ...actual,
+    startRun: (spec: ScriptRunSpec, deps: ScriptRunHostDeps) => startRunMock(spec, deps),
+  };
+});
+
+vi.mock('../../../src/host/services/eventing/bus', () => ({
+  getEventBus: () => ({ publish: publishMock }),
+}));
+
+vi.mock('../../../src/host/agent/backgroundSubagentIdleWake', () => ({
+  scheduleBackgroundSubagentIdleWake: (record: unknown) => idleWakeMock(record),
+}));
+
+vi.mock('../../../src/host/agent/workflowLaunchApproval', async (orig) => {
+  const actual = await orig<typeof import('../../../src/host/agent/workflowLaunchApproval')>();
+  return {
+    ...actual,
+    getWorkflowLaunchApprovalGate: () => ({
+      requestApproval: async ({ request }: { request: unknown }) => ({
+        approved: true,
+        autoApproved: true,
+        request,
+      }),
+    }),
+  };
+});
+
+vi.mock('../../../src/host/services/core/repositories/WorkflowJournalRepository', () => ({
+  getWorkflowJournalRepository: () => null,
+}));
+
+import { workflowModule } from '../../../src/host/tools/modules/multiagent/workflow';
 
 /** 可拨时钟：recordInterruptedCompletion 用 registry 的 now() 当 finishedAt。 */
 function createMutableClock(startAtMs: number) {
@@ -226,5 +271,135 @@ describe('workflow stall notice real path (detector → recordStallNotice → qu
     // epoch 耗尽：检测器不再排表，时钟走再多也没有第 4 条。
     await vi.advanceTimersByTimeAsync(WORKFLOW_STALL_THRESHOLDS.N_HARD_MS * 2);
     expect(registry.drainCompletionNotifications({ sessionId: SESSION_ID })).toEqual([]);
+  });
+});
+
+describe('workflow.ts production wiring (in-flight agent call < WORKER_TIMEOUT_MS)', () => {
+  const allowAll: CanUseToolFn = async () => ({ allow: true });
+
+  function makeLogger(): Logger {
+    return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  }
+
+  function makeCtx(sessionId: string): ToolContext {
+    return {
+      sessionId,
+      workingDir: process.cwd(),
+      abortSignal: new AbortController().signal,
+      logger: makeLogger(),
+      emit: () => void 0,
+      modelConfig: { provider: 'xiaomi', model: 'mimo-v2.5-pro', apiKey: 'base-key', baseUrl: 'https://base' },
+      resolver: {
+        list: () => [],
+        has: () => false,
+        getDefinition: () => undefined,
+        listDefinitions: () => [],
+        execute: vi.fn(),
+      },
+    } as unknown as ToolContext;
+  }
+
+  function completedState(over: Partial<ScriptRunState> = {}): ScriptRunState {
+    return {
+      runId: 'x',
+      status: 'completed',
+      scriptHash: 'h',
+      startedAt: 0,
+      agentCallCount: 1,
+      tokensSpent: 0,
+      cacheHits: 0,
+      phases: ['p'],
+      result: { ok: 1 },
+      ...over,
+    };
+  }
+
+  beforeEach(() => {
+    startRunMock.mockReset();
+    publishMock.mockReset();
+    idleWakeMock.mockReset();
+  });
+
+  afterEach(async () => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    const registry = getBackgroundSubagentRegistry();
+    const running = registry.list().filter((entry) => entry.status === 'running');
+    await Promise.all(running.map((entry) => registry.await(entry.agentId)));
+  });
+
+  it('in-flight agent() silent for 15 min records one stall notice and schedules idle wake strictly before WORKER_TIMEOUT_MS', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+
+    let finishRun: (state: ScriptRunState) => void = () => {};
+    let workerKillTimer: ReturnType<typeof setTimeout> | undefined;
+    let launchedRunId: string | undefined;
+
+    startRunMock.mockImplementation((spec: ScriptRunSpec, deps: ScriptRunHostDeps) => {
+      deps.emit?.({
+        runId: spec.runId,
+        type: 'agent:start',
+        ts: Date.now(),
+        data: { agentId: `${spec.runId}-a1`, label: 'nightly-export-watcher' },
+      });
+      return new Promise<ScriptRunState>((resolve) => {
+        finishRun = resolve;
+        workerKillTimer = setTimeout(() => {
+          deps.emit?.({ runId: spec.runId, type: 'run:error', ts: Date.now(), data: { error: 'worker timeout' } });
+          resolve(completedState({
+            runId: spec.runId,
+            status: 'failed',
+            error: 'worker timeout',
+            finishedAt: Date.now(),
+          }));
+        }, SCRIPT_RUNTIME.WORKER_TIMEOUT_MS);
+      });
+    });
+
+    try {
+      const sessionId = 'sess-stall-inflight-15m';
+      const handler = await workflowModule.createHandler();
+      const result = await handler.execute(
+        { script: 'return await agent("wait for nightly export")' },
+        makeCtx(sessionId),
+        allowAll,
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok || typeof result.meta?.runId !== 'string') {
+        throw new Error('missing background runId');
+      }
+      const runId = result.meta.runId;
+      launchedRunId = runId;
+
+      const fifteenMinutesMs = 15 * 60 * 1000;
+      await vi.advanceTimersByTimeAsync(fifteenMinutesMs);
+      expect(getBackgroundSubagentRegistry().drainCompletionNotifications({ sessionId })).toEqual([]);
+      expect(idleWakeMock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(Date.now()).toBeLessThan(SCRIPT_RUNTIME.WORKER_TIMEOUT_MS);
+
+      const drained = getBackgroundSubagentRegistry().drainCompletionNotifications({ sessionId });
+      expect(drained).toHaveLength(1);
+      expect(drained[0]?.dedupeKey).toBe(`${runId}:stall:1`);
+      expect(drained[0]?.summary).toContain('no progress for 900s');
+      expect(drained[0]?.summary).toContain('last activity agent:start: nightly-export-watcher');
+      expect(idleWakeMock).toHaveBeenCalledTimes(1);
+      expect(idleWakeMock).toHaveBeenCalledWith(drained[0]);
+
+      const stallEpochEvents = publishMock.mock.calls
+        .filter((call) => call[0] === 'workflow' && call[1] === 'run:log')
+        .map((call) => call[2] as ScriptRunEvent)
+        .filter((ev) => (ev.data as { stall?: { epoch?: number } } | undefined)?.stall?.epoch === 1);
+      expect(stallEpochEvents).toHaveLength(1);
+      expect(stallEpochEvents[0]?.runId).toBe(runId);
+    } finally {
+      if (workerKillTimer) clearTimeout(workerKillTimer);
+      if (launchedRunId) {
+        finishRun(completedState({ runId: launchedRunId }));
+        await getBackgroundSubagentRegistry().await(launchedRunId);
+      }
+    }
   });
 });
