@@ -49,7 +49,7 @@ function DetailSections({ detail }: { detail: Detail }) {
         {sentrySearchUrl ? (
           <div className="space-y-2">
             <a
-              className="inline-flex rounded-lg bg-btn-secondary px-3 py-1.5 text-xs font-medium text-btn-secondary hover:bg-btn-secondary-hover focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              className="inline-flex whitespace-nowrap rounded-lg bg-btn-secondary px-3 py-1.5 text-xs font-medium text-btn-secondary hover:bg-btn-secondary-hover focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               href={sentrySearchUrl}
               target="_blank"
               rel="noreferrer"
