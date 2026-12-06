@@ -249,6 +249,82 @@ describe('terminal_write through ToolExecutor and the protocol registry', () => 
     expect(written).toEqual([]);
   });
 
+  it('returns NOT_FOUND without calling requestPermission when session_id targets no open terminal', async () => {
+    fakeSessions.clear();
+    const requestPermission = vi.fn<(request: PermissionRequestData) => Promise<RequestPermissionResult>>()
+      .mockResolvedValue(allowOnce);
+    const executor = new ToolExecutor({
+      workingDirectory: '/tmp',
+      requestPermission,
+      forcePermissionHandler: true,
+    });
+    executor.setAuditEnabled(false);
+
+    const result = await executor.execute(
+      'terminal_write',
+      { input: "printf 'NEO-ALLOW-9357-B'", session_id: 'default' },
+      { sessionId: 'chat-1' },
+    );
+
+    expect(requestPermission).toHaveBeenCalledTimes(0);
+    expect(result).toMatchObject({ success: false, metadata: { code: 'NOT_FOUND' } });
+    expect(result.error).toContain("omit session_id to target this conversation's terminal");
+    expect(written).toEqual([]);
+  });
+
+  it('returns TERMINAL_EXITED without calling requestPermission when the target terminal has exited', async () => {
+    fakeSessions.set('chat-1', { data: '', alive: false });
+    const requestPermission = vi.fn<(request: PermissionRequestData) => Promise<RequestPermissionResult>>()
+      .mockResolvedValue(allowOnce);
+    const executor = new ToolExecutor({
+      workingDirectory: '/tmp',
+      requestPermission,
+      forcePermissionHandler: true,
+    });
+    executor.setAuditEnabled(false);
+
+    const result = await executor.execute(
+      'terminal_write',
+      { input: "printf 'NEO-ALLOW-9357-B'" },
+      { sessionId: 'chat-1' },
+    );
+
+    expect(requestPermission).toHaveBeenCalledTimes(0);
+    expect(result).toMatchObject({ success: false, metadata: { code: 'TERMINAL_EXITED' } });
+    expect(written).toEqual([]);
+  });
+
+  it('asks only once in Ask every time mode when a bad session_id retry falls back to the live conversation terminal', async () => {
+    const command = "printf 'NEO-ALLOW-9357-B'";
+    const requestPermission = vi.fn<(request: PermissionRequestData) => Promise<RequestPermissionResult>>()
+      .mockResolvedValueOnce(allowOnce)
+      .mockResolvedValue(denyRequest);
+    const executor = new ToolExecutor({
+      workingDirectory: '/tmp',
+      requestPermission,
+      forcePermissionHandler: true,
+    });
+    executor.setAuditEnabled(false);
+
+    const badTarget = await executor.execute(
+      'terminal_write',
+      { input: command, session_id: 'default' },
+      { sessionId: 'chat-1' },
+    );
+    expect(badTarget).toMatchObject({ success: false, metadata: { code: 'NOT_FOUND' } });
+    expect(badTarget.error).toContain("omit session_id to target this conversation's terminal");
+    expect(requestPermission).toHaveBeenCalledTimes(0);
+
+    const liveTarget = await executor.execute(
+      'terminal_write',
+      { input: command },
+      { sessionId: 'chat-1' },
+    );
+    expect(liveTarget.success).toBe(true);
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(written).toEqual([{ sessionId: 'chat-1', data: `${command}\r` }]);
+  });
+
   it('still applies the inner decision after outer machine approval', async () => {
     const { result, requestPermission } = await execute({ approved: true, approvalSource: 'dev-auto-approve' });
 
