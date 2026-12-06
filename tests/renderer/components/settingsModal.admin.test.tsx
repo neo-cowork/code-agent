@@ -4,6 +4,7 @@ import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } f
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdminFeedbackData, AdminPostLaunchQualityData, AdminSessionDetailData } from '../../../src/shared/ipc/schemas/adminTelemetry';
 import type { AdminUsersData } from '../../../src/shared/ipc/schemas/adminSettings';
+import { buildSentrySearchLink } from '../../../src/host/services/admin/sentrySearchLink';
 import { SettingsModal } from '../../../src/renderer/components/features/settings/SettingsModal';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -305,12 +306,13 @@ const feedback: AdminFeedbackData['rows'][number] = {
   excerpt: null,
   uploaded_at: session.uploaded_at,
 };
-const detail: AdminSessionDetailData = {
+const detail: { detail: NonNullable<AdminSessionDetailData['detail']> } = {
   detail: {
     session: {
       ...session, app_version: '1.0', start_time: 1, duration_ms: 1200, turn_count: 1,
       total_input_tokens: 66, total_output_tokens: 34, total_tool_calls: 2, tool_success_rate: 0.5,
     },
+    sentrySearchUrl: null,
     turns: [{
       id: 'private-turn-id', turn_number: 1, outcome_status: 'failure', duration_ms: 1200,
       total_input_tokens: 66, total_output_tokens: 34, tool_call_count: 2, error_count: 2,
@@ -337,6 +339,33 @@ function openTelemetry(language: 'en' | 'zh', label: string) {
 describe.each([['en', en], ['zh', zh]] as const)('Admin telemetry in %s', (language, translations) => {
   const copy = translations.settings.admin.telemetry;
   const tabs = translations.settings.tabs;
+  it('renders the Sentry link with its session scope when configured', async () => {
+    const href = 'https://sentry.io/organizations/demo-org/issues/?query=sessionId%3A%22test-session%22';
+    invoke.mockResolvedValueOnce({ success: true, data: { rows: [session], total: 1 } })
+      .mockResolvedValueOnce({ success: true, data: { detail: { ...detail.detail, sentrySearchUrl: href } } });
+    openTelemetry(language, tabs.adminSessions);
+    fireEvent.click(await screen.findByRole('button', { name: copy.view }));
+    expect(await screen.findByRole('heading', { name: copy.errorReports })).toBeTruthy();
+    const link = screen.getByRole('link', { name: copy.searchInSentry });
+    expect(link.getAttribute('href')).toBe(href);
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noreferrer');
+    expect(screen.getByText(copy.sentrySearchHint)).toBeTruthy();
+    expect(screen.queryByText(copy.sentryNotConfigured)).toBeNull();
+  });
+
+  it('keeps the Sentry button absent when the organization is unset', async () => {
+    const record = detail.detail;
+    const sentrySearchUrl = buildSentrySearchLink({}, record.session);
+    invoke.mockResolvedValueOnce({ success: true, data: { rows: [session], total: 1 } })
+      .mockResolvedValueOnce({ success: true, data: { detail: { ...record, sentrySearchUrl } } });
+    openTelemetry(language, tabs.adminSessions);
+    fireEvent.click(await screen.findByRole('button', { name: copy.view }));
+    expect(await screen.findByRole('heading', { name: copy.errorReports })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: copy.searchInSentry })).toBeNull();
+    expect(screen.getAllByText(copy.sentryNotConfigured)).toHaveLength(1);
+    expect(screen.queryByText(copy.sentrySearchHint)).toBeNull();
+  });
   it('shows weekly pass rates, judged counts, unscored cells and partial coverage', async () => {
     const bucket: AdminPostLaunchQualityData['buckets'][number] = {
       key: 'nov-30-signal', weekStart: '2026-11-30T00:00:00+00:00',
