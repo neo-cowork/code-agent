@@ -107,6 +107,11 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;
+  /**
+   * 审批卡「用户原话」锚点：spawn 时捕获的发起轮用户消息 id（排队任务可能很晚才开工，
+   * 届时会话里已有更新的用户消息——必须存任务上随 launch 带走，不能开工时再查）。
+   */
+  approvalQuoteMessageId?: string;
   progress?: TaskProgress;
   /** 用户在成员视图直接给这个任务补话/改道的次数（N-SUBAGENT-INPUT）；终态唤醒摘要据此带一句。 */
   userInputCount?: number;
@@ -138,6 +143,8 @@ export interface SpawnSessionTaskInput {
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;
+  /** 审批卡「用户原话」锚点：发起这次 spawn 的那一轮的用户消息 id，存入任务随 launch 带走。 */
+  approvalQuoteMessageId?: string;
 }
 
 export type SpawnSessionTaskResult =
@@ -187,6 +194,7 @@ function compactSummary(value: string | undefined, fallback: string): string {
 }
 
 export class SessionCommandCenter {
+  private readonly startedToolCallsByTask = new Map<string, Set<string>>();
   private readonly tasksBySession = new Map<string, Map<string, SessionCommandTask>>();
   private readonly ledgers = new Map<string, SessionTaskSlotLedger>();
   /** 在途工具调用的名字（`${taskId}:${toolCallId}` → 工具名）；tool_call_end 即删，只活在途调用。 */
@@ -300,6 +308,7 @@ export class SessionCommandCenter {
       parentRunId: input.parentRunId,
       parentTurnId: input.parentTurnId,
       toolCallId: input.toolCallId,
+      approvalQuoteMessageId: input.approvalQuoteMessageId,
     };
     this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
@@ -474,6 +483,7 @@ export class SessionCommandCenter {
     for (const ledger of this.ledgers.values()) ledger.dispose();
     this.stopAgentEventObservation?.();
     this.shellHold.dispose();
+    this.startedToolCallsByTask.clear();
     this.toolNamesByCallId.clear();
     this.shellCommandsByCallId.clear();
     this.waitHold.clear();
@@ -594,6 +604,7 @@ export class SessionCommandCenter {
           delegatedUserRuleContext,
           runId: task.id,
           parentRunId: task.parentRunId,
+          approvalQuoteMessageId: task.approvalQuoteMessageId,
         },
         relayedInputMetadata('delegated-task', task),
         task.workspaceScope,
@@ -737,9 +748,14 @@ export class SessionCommandCenter {
     const data = event.data as TaskProgressData | undefined;
     if (!data?.tool) return;
 
+    const startedCalls = this.startedToolCallsByTask.get(taskId) ?? new Set<string>();
+    if (data.toolCallId) startedCalls.add(data.toolCallId);
+    this.startedToolCallsByTask.set(taskId, startedCalls);
+
     const current = data.toolIndex === undefined ? task.progress?.current : data.toolIndex + 1;
     task.progress = {
       ...task.progress,
+      toolSteps: startedCalls.size,
       ...(current === undefined ? {} : { current }),
       ...(data.toolTotal === undefined ? {} : { total: data.toolTotal }),
       ...(data.tool === 'Bash' || data.tool === 'bash'
@@ -860,6 +876,7 @@ export class SessionCommandCenter {
       task.stopped = { content: stopped.notice ?? stopped.detail, kind: stopped.kind ?? 'error' };
     }
     this.shellHold.drop(task.id);
+    this.startedToolCallsByTask.delete(task.id);
     this.waitHold.endApprovalWait(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);
