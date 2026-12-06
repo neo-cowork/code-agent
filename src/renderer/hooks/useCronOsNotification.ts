@@ -64,9 +64,9 @@ export function useCronOsNotification(
         } else if (sessionIds.length > 1) {
           useAppStore.getState().setSidebarCollapsed(false);
           const newestSessionId = sessionIds.at(-1);
-          if (newestSessionId) onOpenSessionRef.current(newestSessionId);
           const { markSessionUnread } = useSessionStore.getState();
           for (const sessionId of sessionIds.slice(0, -1)) markSessionUnread(sessionId, { includeCurrent: true });
+          if (newestSessionId) onOpenSessionRef.current(newestSessionId);
         }
         return;
       }
