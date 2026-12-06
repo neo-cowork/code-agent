@@ -20,6 +20,7 @@ import type { OutboundDraftInboxItem, ParkedApprovalInboxItem } from '@shared/co
 import { isCronUrgency } from '@shared/cronUrgency';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
 import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { formatMailboxFollowUpDue } from '@shared/i18n/mailboxFollowUp';
 import { Check, CircleCheck, Cloud, ExternalLink, Inbox, MessageSquareText, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { cronClient } from '../../../services/cronClient';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
@@ -291,15 +292,17 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
     }
   };
 
+  const openResultSession = async (sessionId: string) => {
+    await switchSession(sessionId);
+    setShowCronCenter(false);
+  };
+
   const handleOpenResult = async (record: SessionAutomationRecord) => {
     const sessionId = reviewResultSessionId(record);
     setBusyId(record.id);
     try {
       await sessionAutomationClient.markReviewed(record.id);
-      if (sessionId) {
-        await switchSession(sessionId);
-        setShowCronCenter(false);
-      }
+      if (sessionId) await openResultSession(sessionId);
       load();
     } finally {
       setBusyId(null);
@@ -688,6 +691,14 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                 {record.config.pendingReview.connectorLost.summary}
                               </div>
                             )}
+                            {record.config?.pendingReview?.mailboxFollowUpDue?.items.map((item) => (
+                              <Button key={item.id} size="sm" variant="ghost" disabled={busyId === record.id}
+                                className="h-auto max-w-full whitespace-normal text-left"
+                                data-testid="automation-review-mailbox-follow-up"
+                                onClick={() => { void openResultSession(item.sessionId); }}>
+                                {formatMailboxFollowUpDue(language, item)}
+                              </Button>
+                            ))}
                             {urgencyRaw && (
                               <div className="whitespace-pre-wrap break-words text-[11px] text-zinc-500" data-testid="automation-urgency-raw">
                                 {cc.inboxUrgencyRawPrefix}{urgencyRaw}

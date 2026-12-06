@@ -696,6 +696,20 @@ class NotificationService implements Disposable {
     });
   }
 
+  notifyMailboxFollowUpDue(data: { sessionId: string; title: string; body: string }): boolean {
+    if (!this.isIntentAllowed('needs_input') || !this.shouldNotify(true)) return false;
+    const disposition = this.enqueueBudgeted({
+      intent: 'needs_input',
+      type: 'plugin',
+      sessionId: data.sessionId,
+      title: data.title,
+      body: sanitizeNotificationText(data.body, 320, { omitIds: true }),
+      delivery: { urgent: true },
+    });
+    logger.info('Mailbox follow-up due notification', { sessionId: data.sessionId, disposition });
+    return disposition === 'delivered';
+  }
+
   notifyCronConnectorLost(data: { connectorId: string }): void {
     if (!this.isIntentAllowed('needs_input')) return;
     if (!this.shouldNotify(true)) return;
