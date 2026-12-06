@@ -119,6 +119,23 @@ describe('SessionForkRepository', () => {
       .toBe(sourceMessagesBefore);
   });
 
+  it('forks through the persisted reply ID when the runtime turn ID differs', () => {
+    const anchor = 'persisted-reply';
+    db.prepare("UPDATE messages SET id = ?, metadata = ? WHERE id = 'a2'")
+      .run(anchor, JSON.stringify({ correlation: { turnId: 'live-turn', traceId: 'run-trace' } }));
+
+    const result = repo.createFork(forkInput({ anchorAssistantMessageId: anchor }));
+    const childHistory = db.prepare('SELECT id, role, content FROM messages WHERE session_id = ? ORDER BY rowid')
+      .all(result.childSessionId);
+
+    const anchorMapping = result.messageMappings.at(-1);
+    expect(anchorMapping?.sourceMessageId).toBe(anchor);
+    expect(childHistory).toHaveLength(4);
+    expect(childHistory.at(-1)).toEqual({
+      id: anchorMapping?.childMessageId, role: 'assistant', content: 'two answer',
+    });
+  });
+
   it('uses the stable (timestamp, rowid) anchor boundary for out-of-order timestamps', () => {
     db.prepare("UPDATE messages SET timestamp = 50 WHERE id = 'u2'").run();
     db.prepare(`
