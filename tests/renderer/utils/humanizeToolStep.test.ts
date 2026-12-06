@@ -20,6 +20,20 @@ describe('project-memory draft step', () => {
     expect(humanizeToolStep('ProposeProjectMemory', args, zh, undefined, status)).toBe(expectedZh);
     expect(humanizeToolStep('ProposeProjectMemory', args, en, undefined, status)).toBe(expectedEn);
   });
+
+  it('does not call a same-key call saved: the host returned the existing memory without writing', () => {
+    const args = { topic: 'conventions', content: 'Write amounts in plain sentences.' };
+    // proposeProjectMemory.ts: same project + topic returns `meta: { outcome: 'exists', id, topic, status }`.
+    const meta = (outcome: string, status: string) => ({
+      resultMetadata: { outcome, id: 'initmem_5f0c2b8a', topic: 'conventions', status, executionStarted: true, userApproved: true },
+    });
+    for (const status of ['active', 'candidate']) {
+      expect(humanizeToolStep('ProposeProjectMemory', args, zh, undefined, 'completed', undefined, meta('exists', status))).toBe('项目记忆已存在，未覆盖');
+      expect(humanizeToolStep('ProposeProjectMemory', args, en, undefined, 'completed', undefined, meta('exists', status))).toBe('Project memory already exists; not overwritten');
+    }
+    expect(humanizeToolStep('ProposeProjectMemory', args, zh, undefined, 'completed', undefined, meta('written', 'candidate'))).toBe('保存了项目记忆草稿');
+    expect(humanizeToolStep('ProposeProjectMemory', args, en, undefined, 'completed', undefined, meta('written', 'candidate'))).toBe('Saved a project-memory draft');
+  });
 });
 
 describe('event reply step', () => {

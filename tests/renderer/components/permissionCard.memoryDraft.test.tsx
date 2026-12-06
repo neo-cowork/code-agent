@@ -40,7 +40,7 @@ const locales = [
       '保存一份项目记忆草稿：项目约定（3/3）',
     ],
     noTopic: '保存一份项目记忆草稿',
-    note: '确认前不生效：允许后草稿会放进「设置 → 记忆」，你在那里确认后才会用上。',
+    note: '确认前不生效：允许后新草稿会放进「设置 → 记忆」等你确认；这一项已有记忆时保留原样，不覆盖。',
     detailsLabel: '更多选项与详情',
   },
   {
@@ -52,7 +52,7 @@ const locales = [
       'Save a project-memory draft: conventions (3/3)',
     ],
     noTopic: 'Save a project-memory draft',
-    note: 'Not used until you confirm it: after you allow this, the draft waits in Settings → Memory for your confirmation.',
+    note: 'Not used until you confirm it: after you allow this, a new draft waits in Settings → Memory for your confirmation. If this item already has a memory, that memory stays as it is and is not overwritten.',
     detailsLabel: 'More options & details',
   },
 ] as const;

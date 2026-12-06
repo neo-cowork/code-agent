@@ -564,7 +564,7 @@ function buildToolStep(
   shortDescription?: string,
   status: ToolStepStatus = 'completed',
   stepLabel?: ToolStepLabelKey,
-  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
+  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt>; resultMetadata?: Record<string, unknown> } = {},
 ): string {
   // Both an observed reply and a sent reply can complete this step.
   if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
@@ -785,7 +785,10 @@ function buildToolStep(
     case 'memoryStore':
       return h.memoryStore;
     case 'memoryDraft':
-      return h.memoryDraft;
+      // 同项目同主题已有记忆时宿主不写入（meta.outcome = 'exists'），完成行不能说「保存了」。
+      return status === 'completed' && renderContext.resultMetadata?.outcome === 'exists'
+        ? t.toolStepHumanize.memoryDraftExisted
+        : h.memoryDraft;
     case 'memorySearch':
       return h.memorySearch;
     case 'toolSearch':
