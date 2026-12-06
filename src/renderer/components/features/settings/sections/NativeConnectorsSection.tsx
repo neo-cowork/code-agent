@@ -27,7 +27,11 @@ import { createLogger } from '../../../../utils/logger';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localeForLanguage } from '../../../../utils/i18nTime';
 import { zh } from '../../../../i18n/zh';
-import { Button, Toggle } from '../../../primitives';
+import { Toggle } from '../../../primitives';
+import { ConnectorSystemSettingsButton } from '../../../composites/ConnectorSystemSettingsButton';
+import { getConnectorDeniedRecovery } from '../../../../utils/connectorDeniedRecovery';
+
+import { NativeConnectorPresets } from './NativeConnectorPresets';
 
 const logger = createLogger('NativeConnectorsSection');
 
@@ -126,12 +130,8 @@ function nativeDetailText(row: NativeConnectorRow, label: string, text: NativeCo
   return template?.replaceAll('{name}', label);
 }
 
-function isExplicitCalendarDenied(status: ConnectorStatusSummary | undefined): boolean {
-  return status?.detailCode === 'calendar_denied';
-}
-
 function isNativeConnectorFailed(status: ConnectorStatusSummary | undefined): boolean {
-  return status?.readiness === 'failed' || isExplicitCalendarDenied(status);
+  return status?.readiness === 'failed' || getConnectorDeniedRecovery(status, zh)?.denied === true;
 }
 
 export function getNativeConnectorReadiness(
@@ -290,10 +290,12 @@ interface NativeConnectorItemsProps {
   onToggle: (id: string, enabled: boolean) => void;
   onLifecycleAction: (id: string, action: NativeConnectorUiAction) => void;
   locale: string;
+  translations?: ReturnType<typeof useI18n>['t'];
 }
 
 export const NativeConnectorItems: React.FC<NativeConnectorItemsProps> = ({
   locale,
+  translations = zh,
   rows,
   busyKey,
   text = DEFAULT_NATIVE_CONNECTORS_TEXT,
@@ -307,7 +309,8 @@ export const NativeConnectorItems: React.FC<NativeConnectorItemsProps> = ({
       const rowBusy = Boolean(busyKey?.startsWith(`${row.id}:`));
       const checkedAt = formatCheckedAt(row.status?.checkedAt, locale);
       const label = text.grid.labels[row.id as keyof typeof text.grid.labels] ?? row.label;
-      const detail = nativeDetailText(row, label, text);
+      const recovery = row.enabled ? getConnectorDeniedRecovery(row.status, translations) : undefined;
+      const detail = recovery?.guidance ?? nativeDetailText(row, label, text);
 
       return (
         <div
@@ -353,6 +356,7 @@ export const NativeConnectorItems: React.FC<NativeConnectorItemsProps> = ({
             </label>
           </div>
 
+          {recovery && <div className="mt-3"><ConnectorSystemSettingsButton recovery={recovery} /></div>}
           {lifecycleActions.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2">
               {lifecycleActions.map((action) => {
@@ -384,6 +388,7 @@ export const NativeConnectorItems: React.FC<NativeConnectorItemsProps> = ({
               })}
             </div>
           )}
+          <NativeConnectorPresets connectorId={row.id} connected={row.enabled && Boolean(row.status?.connected)} />
         </div>
       );
     })}
@@ -486,23 +491,15 @@ interface NativeConnectorsSectionProps {
   presentation?: 'diagnostic' | 'grid';
 }
 
-function isAutomationDenied(status: ConnectorStatusSummary | undefined): boolean {
-  return status?.readiness === 'failed' && status.errorCode === 'not_authorized';
-}
-
 const OperationError: React.FC<{
   className: string;
   prefix: string;
   error: string;
-  showOpenSettings: boolean;
-  openSettingsLabel: string;
-  onOpenSettings: () => void;
-}> = ({ className, prefix, error, showOpenSettings, openSettingsLabel, onOpenSettings }) => (
+  recovery?: ReturnType<typeof getConnectorDeniedRecovery>;
+}> = ({ className, prefix, error, recovery }) => (
   <div className={`${className} flex flex-wrap items-center gap-2`}>
     <span>{prefix}{error}</span>
-    {showOpenSettings && (
-      <Button size="sm" variant="secondary" onClick={onOpenSettings}>{openSettingsLabel}</Button>
-    )}
+    {recovery && <ConnectorSystemSettingsButton recovery={recovery} />}
   </div>
 );
 
@@ -515,23 +512,10 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
   const [statuses, setStatuses] = useState<ConnectorStatusSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // 只认 host 的结构化 errorCode，不做文案匹配
-  const needsAutomationSettings = statuses.some((status) => status.errorCode === 'not_authorized');
-  const openAutomationSettings = useCallback(async () => {
-    try {
-      await ipcService.invokeDomain(IPC_DOMAINS.CONNECTOR, 'openAutomationSettings');
-    } catch (err) {
-      logger.error('Failed to open Automation settings', err);
-    }
-  }, []);
-  const openCalendarSettings = useCallback(async () => {
-    try {
-      await ipcService.invokeDomain(IPC_DOMAINS.CONNECTOR, 'openCalendarSettings');
-    } catch (err) {
-      logger.error('Failed to open Calendar settings', err);
-    }
-  }, []);
+  const [error, setError] = useState<{ message: string; connectorId?: string } | null>(null);
+  const operationRecovery = getConnectorDeniedRecovery(
+    statuses.find((status) => status.id === error?.connectorId), t,
+  );
 
   const refresh = useCallback(async () => {
     try {
@@ -550,7 +534,7 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
       setError(null);
     } catch (err) {
       logger.error('Failed to load native connector inventory/statuses', err);
-      setError(err instanceof Error ? err.message : String(err));
+      setError({ message: err instanceof Error ? err.message : String(err) });
     } finally {
       setLoading(false);
     }
@@ -572,7 +556,7 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
       await refresh();
     } catch (err) {
       logger.error('Failed to toggle native connector', { id, enabled, err });
-      setError(err instanceof Error ? err.message : String(err));
+      setError({ message: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusyKey(null);
     }
@@ -607,10 +591,9 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
       const nextStatus = nextStatuses?.find((status) => status.id === id);
       const cardExplainsFailure = presentation === 'grid'
         && items.some((item) => item.id === id && item.enabled)
-        && isAutomationDenied(nextStatus)
-        && Boolean(nextStatus?.detailCode);
+        && Boolean(getConnectorDeniedRecovery(nextStatus));
       if (!cardExplainsFailure) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError({ message: err instanceof Error ? err.message : String(err), connectorId: id });
       }
     } finally {
       setBusyKey(null);
@@ -639,7 +622,7 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
       await refresh();
     } catch (err) {
       logger.error('Failed to run runtime connector lifecycle action', { id, action, err });
-      setError(err instanceof Error ? err.message : String(err));
+      setError({ message: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusyKey(null);
     }
@@ -669,8 +652,8 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
             ? `${connectorText.capabilitiesPrefix}${formatCapabilities(row.status?.capabilities ?? [], connectorText)}`
             : '');
           const codedDetail = row.enabled ? nativeDetailText(row, label, connectorText) : undefined;
-          const automationDenied = row.enabled && isAutomationDenied(row.status);
-          const statusDetail = codedDetail
+          const recovery = row.enabled ? getConnectorDeniedRecovery(row.status, t) : undefined;
+          const statusDetail = recovery?.guidance ?? codedDetail
             ?? (row.enabled && row.status?.readiness
               ? connectorText.grid.statusDetail[row.status.readiness]
               : description);
@@ -708,20 +691,7 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
               <p className="mt-3 text-xs leading-relaxed text-zinc-400">
                 {statusDetail}
               </p>
-              {row.enabled && row.status?.settingsPane === 'calendars' && (
-                <div className="mt-3">
-                  <Button size="sm" variant="secondary" type="button" onClick={() => void openCalendarSettings()}>
-                    {connectorText.openAutomationSettings}
-                  </Button>
-                </div>
-              )}
-              {automationDenied && (
-                <div className="mt-3">
-                  <Button size="sm" variant="secondary" type="button" onClick={() => void openAutomationSettings()}>
-                    {connectorText.openAutomationSettings}
-                  </Button>
-                </div>
-              )}
+              {recovery && <div className="mt-3"><ConnectorSystemSettingsButton recovery={recovery} /></div>}
               {lifecycleActions.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-2">
                   {lifecycleActions.map((action) => {
@@ -750,6 +720,7 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
                   })}
                 </div>
               )}
+              <NativeConnectorPresets connectorId={row.id} connected={row.enabled && Boolean(row.status?.connected)} />
             </div>
           );
         })}
@@ -757,10 +728,8 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
           <OperationError
             className="col-span-full text-xs text-badge-danger"
             prefix={connectorText.operationFailedPrefix}
-            error={error}
-            showOpenSettings={needsAutomationSettings}
-            openSettingsLabel={connectorText.openAutomationSettings}
-            onOpenSettings={() => void openAutomationSettings()}
+            error={error.message}
+            recovery={operationRecovery}
           />
         )}
       </div>
@@ -786,6 +755,7 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
       ) : (
         <>
           <NativeConnectorItems
+            translations={t}
             locale={localeForLanguage(language)}
             rows={rows}
             busyKey={busyKey}
@@ -813,10 +783,8 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
         <OperationError
           className="mt-3 text-xs text-badge-danger"
           prefix={connectorText.operationFailedPrefix}
-          error={error}
-          showOpenSettings={needsAutomationSettings}
-          openSettingsLabel={connectorText.openAutomationSettings}
-          onOpenSettings={() => void openAutomationSettings()}
+          error={error.message}
+          recovery={operationRecovery}
         />
       )}
     </div>

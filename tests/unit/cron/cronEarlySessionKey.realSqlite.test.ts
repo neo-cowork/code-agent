@@ -253,6 +253,55 @@ ${summary}
     expect(options?.urgent).toBe(true);
   });
 
+  it('reports a declined memory save after an automatic retry skip', async () => {
+    const skippedRetry = {
+      ...approvalDenied,
+      toolCallId: 'retry',
+      metadata: {
+        ...approvalDenied.metadata,
+        hostReason: { code: HostReasonCode.PermissionSkippedAfterUserDenial },
+      },
+    };
+    const { result } = await triggerWithMessages(name, [
+      ...readMessages(true), ...saveMessages([approvalDenied]),
+      { role: 'assistant', content: '', toolCalls: [
+        { id: 'retry', name: 'MemoryWrite', arguments: { action: 'write', filename: 'private-note.md' } },
+      ] },
+      { role: 'tool', content: '', toolResults: [skippedRetry] },
+    ], `<cron_summary>
+${refusal}${locale === 'en' ? '.' : '。'} ${finding}
+</cron_summary>`);
+
+    expect(result).toMatchObject({
+      declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+    });
+    expect(result).not.toHaveProperty('permissionDenied');
+  });
+
+  it('keeps the finding and completed banner when outcome: not_done follows a declined optional memory save', async () => {
+    const period = locale === 'en' ? '.' : '。';
+    const { execution, result } = await triggerWithMessages(name, [
+      ...readMessages(true), ...saveMessages([approvalDenied]),
+    ], `<cron_summary>
+urgency: must_today
+${finding}
+${refusal}${period}
+outcome: not_done
+</cron_summary>`);
+    expect(result).toMatchObject({
+      urgency: 'must_today',
+      readFinding: finding,
+      declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+    });
+    expect(result).not.toHaveProperty('permissionDenied');
+    expect(result.digest).not.toHaveProperty('notDone');
+    const [notice, options] = vi.mocked(notificationService.notifyTaskComplete).mock.calls[0];
+    console.log(`[notifyTaskComplete ${locale}] ${JSON.stringify({ notice, options })}`);
+    expect(notice).toMatchObject({ sessionId: execution?.sessionId, summary: finding, succeeded: true });
+    expect(notice).not.toHaveProperty('incomplete');
+    expect(options?.urgent).toBe(true);
+  });
+
   it.each(['refusal only', 'refusal and read acknowledgement'])('keeps the original denial with %s', async (scenario) => {
     const period = locale === 'en' ? '.' : '。';
     const summary = scenario === 'refusal only' ? `${refusal}${period}`
@@ -275,26 +324,55 @@ ${summary}
     );
   });
 
-  it.each(['deny only', 'failed read', 'missing digest', 'unsafe digest', 'not_done'])(
+  it.each(['deny only', 'failed read', 'missing digest', 'unsafe digest', 'refusal only with not_done'])(
     'keeps the incomplete treatment with %s',
     async (scenario) => {
+      const period = locale === 'en' ? '.' : '。';
       const read = scenario === 'deny only' ? [] : readMessages(scenario !== 'failed read');
+      const body = scenario === 'unsafe digest' ? 'MemoryWrite | raw'
+        : scenario === 'refusal only with not_done' ? `${refusal}${period}`
+          : finding;
       const summary = [
         '<cron_summary>',
         'urgency: must_today',
-        scenario === 'unsafe digest' ? 'MemoryWrite | raw' : finding,
-        ...(scenario === 'not_done' ? ['outcome: not_done'] : []),
+        body,
+        ...(scenario === 'refusal only with not_done' ? ['outcome: not_done'] : []),
         '</cron_summary>',
       ].join('\n');
       const reply = scenario === 'missing digest' ? finding : summary;
       const { result } = await triggerWithMessages(name, [...read, ...saveMessages([approvalDenied])], reply);
       expect(result).toMatchObject({ permissionDenied: { count: 1 }, urgency: 'fyi' });
+      if (scenario === 'refusal only with not_done') {
+        expect(result.digest).toMatchObject({ notDone: true });
+      }
       expect(result).not.toHaveProperty('memorySaved');
       expect(result).not.toHaveProperty('declinedMemorySave');
+      expect(result).not.toHaveProperty('readFinding');
       expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
         expect.objectContaining({ incomplete: true }),
         expect.objectContaining({ urgent: false }),
       );
     },
   );
+
+  it('keeps incomplete when the memory save was approved but outcome: not_done is written', async () => {
+    const { execution, result } = await triggerWithMessages(name, [
+      ...discoveryMessages, ...saveMessages([memorySaved]),
+    ], `<cron_summary>
+urgency: must_today
+${saved}
+outcome: not_done
+</cron_summary>`);
+    expect(result).toMatchObject({
+      urgency: 'must_today',
+      digest: { notDone: true, artifacts: [] },
+    });
+    expect(result).not.toHaveProperty('memorySaved');
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: execution?.sessionId, summary: saved, incomplete: true }),
+      expect.objectContaining({ urgent: true }),
+    );
+  });
 });

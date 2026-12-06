@@ -218,8 +218,7 @@ describe('F4 切回重水化：streamSnapshot partial 合入与流式续接', ()
     const overlaidTurn = overlaid.turns[overlaid.turns.length - 1];
     expect(turnText(overlaidTurn)).toBe('已经生成的部分，切走期间的后续');
 
-    // 5) 模型 iteration 提交（'message' 事件，host 落库同款内容）：按 turnId 找到同一条
-    //    消息落账，不新增重复消息；accumulator 被消费后投影内容不翻倍。
+    // 5) 提交按 turnId 找到草稿，用落库 id 替换它；accumulator 被消费后投影内容不翻倍。
     useStreamingMessageAccumulatorStore.getState().consumeDelta(SNAPSHOT_TURN_ID);
     applyConversationStreamEvent(
       {
@@ -236,8 +235,8 @@ describe('F4 切回重水化：streamSnapshot partial 合入与流式续接', ()
       makeRealActions(),
     );
     const committed = useSessionStore.getState().messages;
-    expect(committed.filter((message) => message.role === 'assistant' && message.id === SNAPSHOT_TURN_ID)).toHaveLength(1);
-    expect(committed.find((message) => message.id === SNAPSHOT_TURN_ID)?.content)
+    expect(committed.map((message) => message.id)).toEqual(['u-1', 'a-1', 'u-2', 'host-msg-1']);
+    expect(committed.find((message) => message.id === 'host-msg-1')?.content)
       .toBe('已经生成的部分，切走期间的后续');
 
     const finalProjection = projectTurns(committed, 'session-1', false);

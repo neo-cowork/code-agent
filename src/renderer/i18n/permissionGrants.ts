@@ -4,10 +4,11 @@
 
 export const permissionGrantsZh = {
   title: '你授权过的权限',
-  description: '你交给 Neo 的每一项「允许」都在这里，每一行都可以单独撤销；撤销后下一次同类操作会重新询问。',
-  empty: '你还没有给过任何长期允许。',
+  description: '这里列出你给 Neo 的授权和保存的连接器设置，你可以逐项撤销。',
+  empty: '还没有已保存的授权或连接器设置。',
   kind: { app: '电脑操作', toolTarget: '外部动作', toolSession: '会话内放行', toolTimed: '限时放行' },
   scope: { always: '始终', conversation: '本次对话', run: '本次任务', hours24: '24 小时内', automation: '自动化「{title}」' },
+  preset: '预设：{level}',
   readOnly: '只读',
   targetLabel: '对象：{target}',
   grantedOn: '授权于 {date}',
@@ -19,10 +20,11 @@ export const permissionGrantsZh = {
 
 export const permissionGrantsEn = {
   title: 'Permissions you have granted',
-  description: 'Every "allow" you have given Neo is listed here, revocable row by row; the next identical action asks again after a revoke.',
-  empty: 'You have not granted any standing permissions yet.',
+  description: 'Review and revoke individual permissions and saved connector settings.',
+  empty: 'No saved permissions or connector settings yet.',
   kind: { app: 'Computer use', toolTarget: 'External action', toolSession: 'Conversation allow', toolTimed: 'Temporary allow' },
   scope: { always: 'Always', conversation: 'This conversation', run: 'This task', hours24: '24 hours', automation: 'Automation "{title}"' },
+  preset: 'Preset: {level}',
   readOnly: 'Read-only',
   targetLabel: 'Target: {target}',
   grantedOn: 'Granted {date}',

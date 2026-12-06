@@ -104,6 +104,10 @@ loadEnvFile();
 logger.info('SUPABASE_URL from env:', process.env.SUPABASE_URL ? 'SET' : 'NOT SET');
 
 // Default settings
+type SettingsUpdate = Omit<Partial<AppSettings>, 'permissions'> & {
+  permissions?: Partial<AppSettings['permissions']>;
+};
+
 export class ConfigService implements IReadConfigService {
   private settings: AppSettings = DEFAULT_SETTINGS;
   private configPath: string;
@@ -661,7 +665,7 @@ export class ConfigService implements IReadConfigService {
     await this.save();
   }
 
-  async updateSettings(updates: Partial<AppSettings>): Promise<void> {
+  async updateSettings(updates: SettingsUpdate): Promise<void> {
     // hostHomeDir 是只读运行时注入字段，绝不落盘
     if ('hostHomeDir' in updates) delete updates.hostHomeDir;
     // SECURITY: Prevent enabling devModeAutoApprove outside an explicit dev slot.
@@ -1172,8 +1176,9 @@ export class ConfigService implements IReadConfigService {
   }
 
   // pinMissingDisclosure：已存在的 config.json 缺合法级别时钉回 standard，不吃新默认 simple。
-  private mergeAppSettings(base: AppSettings, updates: Partial<AppSettings>, pinMissingDisclosure = false): AppSettings {
-    const merged = this.mergeSettings(base, updates);
+  private mergeAppSettings(base: AppSettings, updates: SettingsUpdate, pinMissingDisclosure = false): AppSettings {
+    // The recursive merge applies partial permission fields to the complete base.
+    const merged = this.mergeSettings(base, updates as Partial<AppSettings>);
     // 先拷贝再改，避免浅合并时写穿 DEFAULT_SETTINGS。
     const mergedUi = merged.ui ?? DEFAULT_SETTINGS.ui;
     const diskLevel = updates.ui?.disclosureLevel;
