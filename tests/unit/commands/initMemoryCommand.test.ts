@@ -44,6 +44,7 @@ describe('/init-memory builtin prompt command', () => {
     expect(template).not.toContain('主题只用中文名称呼');
     expect(template).toContain('最终回复用工具回执的语言写');
     expect(template).toContain('不要翻译、改写或混用不同状态的说法');
+    expect(template).toContain('只写回执里那一个名字，不要中英并列');
   });
 
   it('is not a handler command', () => {
