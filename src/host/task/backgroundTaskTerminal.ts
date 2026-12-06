@@ -26,6 +26,7 @@ import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
 import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
+import { isBackgroundCompletionWake } from './backgroundCompletionWakeScope';
 
 const logger = createLogger('BackgroundTaskTerminal');
 
@@ -51,10 +52,12 @@ export async function settleBackgroundOnTaskComplete(
   error?: BackgroundRunErrorRecord,
 ): Promise<void> {
   const isSubTask = eventKey !== sessionId;
+  // The wake measures only the report turn. The completed job also includes the helper's work.
+  const duration = !isSubTask && !isBackgroundCompletionWake(sessionId) ? data.duration : undefined;
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
     if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
-    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'completed' }, { summary: data.summary, duration: data.duration });
+    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'completed' }, { summary: data.summary, duration });
     return;
   }
   if (isSubTask && (hasApprovedRmSettlementTargets(sessionId, eventKey) || backgroundParentOwnsChildNotice(sessionId, eventKey))) return;
@@ -75,7 +78,7 @@ export async function settleBackgroundOnTaskComplete(
   }
   await notifyForegroundTaskComplete(sessionId, {
     summary: data.summary,
-    ...(!isSubTask ? { duration: data.duration } : {}),
+    duration,
     toolsUsed: data.toolsUsed,
   });
 }

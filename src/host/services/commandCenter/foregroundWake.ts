@@ -18,6 +18,7 @@ import { isSessionNotAccessibleError } from './sessionAccessRetry';
 import type { AgentRunOptions } from '../../research/types';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
+import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
 import { truncateObserveText } from '../../tools/observeModeGate';
 import { withSessionCommandCenterBrain } from '../../app/sessionCommandCenterBrain';
 import { getDatabase } from '../core/databaseService';
@@ -735,7 +736,8 @@ export function createForegroundWake(
           && !message.toolCalls?.length) reportedToUser = true;
       });
       try {
-        await orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task));
+        await withBackgroundCompletionWake(sessionId, () =>
+          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)));
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;

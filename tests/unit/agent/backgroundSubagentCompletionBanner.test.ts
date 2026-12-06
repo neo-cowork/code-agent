@@ -251,6 +251,24 @@ describe('background subagent completion banner timing', () => {
       && (entry.meta as { reason?: unknown } | undefined)?.reason === 'completion-duplicate')).toBe(false);
   });
 
+  it('omits the report-only wake runtime from the completion banner', async () => {
+    await runDeferredSuccessScenario('duration');
+
+    const notifications = completionNotifications('banner-success-duration');
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]?.body).toBe('');
+  });
+
+  it('keeps the duration on an ordinary primary completion banner', async () => {
+    const sessionId = 'banner-primary-duration';
+
+    await settleBackgroundOnTaskComplete(sessionId, sessionId, { duration: 1_000 });
+
+    const notifications = completionNotifications(sessionId);
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]?.body).toBe('Duration: 1 sec');
+  });
+
   it('emits exactly one fallback completion notice with wake_failed when the wake turn reports an error', async () => {
     const sessionId = 'banner-wake-failed';
     const agentId = 'helper-wake-failed';
@@ -268,6 +286,7 @@ describe('background subagent completion banner timing', () => {
     await vi.advanceTimersByTimeAsync(50);
 
     expect(completionNotifications(sessionId)).toHaveLength(1);
+    expect(completionNotifications(sessionId)[0]?.body).toBe('');
     expect(loggerIncludes('Background wake completion fallback banner', { sessionId, reason: 'wake_failed' })).toBe(true);
     expect(wakeNoteHarness.recordWithRetry).toHaveBeenCalledWith(expect.objectContaining({
       sessionId,

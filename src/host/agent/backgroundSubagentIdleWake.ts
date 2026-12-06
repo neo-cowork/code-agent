@@ -7,6 +7,7 @@ import { classifyError } from '../model/errorClassifier';
 import { createLogger } from '../services/infra/logger';
 import { formatSystemReminderForCompletions, type SubagentCompletionRecord } from './subagentCompletionNotification';
 import { isSessionNotAccessibleError } from '../services/commandCenter/sessionAccessRetry';
+import { withBackgroundCompletionWake } from '../task/backgroundCompletionWakeScope';
 
 const logger = createLogger('BackgroundSubagentIdleWake');
 
@@ -141,7 +142,7 @@ async function flushWake(sessionId: string): Promise<void> {
     });
     logger.info('Background subagent completion wake starting', { sessionId, agentIds: records.map((record) => record.agentId) });
     try {
-      await taskManager.startTask(
+      await withBackgroundCompletionWake(sessionId, () => taskManager.startTask(
         sessionId,
         content,
         undefined,
@@ -161,7 +162,7 @@ async function flushWake(sessionId: string): Promise<void> {
         },
         messageMetadata,
         `background-subagent:${sessionId}:${Date.now()}`,
-      );
+      ));
     } catch (error) {
       if (!(error instanceof RunSessionConflictError)) throw error;
       registry.restoreCompletionNotifications(records);
