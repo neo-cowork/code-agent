@@ -6,8 +6,10 @@
 // 检索侧配对：memory_search（同一张 memories 表）。这里只补纠错/遗忘的工具外壳，
 // 复用已有的 MemoryRepository.updateMemory，不另造存储层；forget 只归档，不物理删除。
 //
-// 注意：这个工具只管 DB 侧 MemoryRecord，不碰文件式记忆（那是 MemoryRead/MemoryWrite
-// 的地盘，memory/*.md）。
+// 注意：目标是 DB 侧 MemoryRecord。若该行只是 light 文件的镜像
+// （metadata.memoryEntry.sourceOfTruth = 'light_file'），update 改走 updateMemoryEntry：
+// 写 light 文件真源 → 重建索引 → 带同一 journal 重建镜像。只改镜像行的话，列表/面板
+// 照旧读文件旧文，下次镜像重建还会把它覆盖回去（N-MEM-JOURNAL-SOURCEJUMP-FU1-FU1-FIX）。
 // ============================================================================
 
 import type {
@@ -20,6 +22,8 @@ import type {
 } from '../../../protocol/tools';
 import { getDatabase } from '../../../services/core/databaseService';
 import { resolveJournalContext } from '../../../memory/memoryJournalActor';
+import { memoryEntryMetadata } from '../../../memory/memoryEntryMetadata';
+import { updateMemoryEntry } from '../../../memory/memoryEntryRuntime';
 import { memoryAmendSchema } from './memoryAmend.schema';
 
 const schema: ToolSchema = memoryAmendSchema;
@@ -85,6 +89,23 @@ class MemoryAmendHandler implements ToolHandler<Record<string, unknown>, string>
     const content = typeof args.content === 'string' ? args.content.trim() : '';
     if (!content) {
       return { ok: false, error: 'update action requires: content', code: 'INVALID_ARGS' };
+    }
+
+    const entryMeta = memoryEntryMetadata(existing);
+    if (entryMeta?.sourceOfTruth === 'light_file' && typeof entryMeta.id === 'string') {
+      // 标题/摘要随新正文重派生，与下方 DB 分支（summary 列即镜像标题）口径一致
+      const result = await updateMemoryEntry(db, {
+        entryId: entryMeta.id,
+        title: content,
+        summary: content,
+        content,
+      }, { journal });
+      ctx.logger.info('memory_amend update done', { id, entryId: entryMeta.id, sourceOfTruth: 'light_file' });
+      return {
+        ok: true,
+        output: `Memory updated: ${id}`,
+        meta: { action, id, content: result.entry.content },
+      };
     }
 
     const summary = content.length > SUMMARY_MAX_CHARS ? `${content.slice(0, SUMMARY_MAX_CHARS)}…` : content;
