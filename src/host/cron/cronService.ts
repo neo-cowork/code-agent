@@ -56,6 +56,7 @@ import {
 import { CronCloudRuntime } from './cronCloudRuntime';
 import { CloudNotConfiguredError } from './cronCloudErrors';
 import { CronEventTrigger, assertEventScheduleConstraints, hasExplicitChatListenBinding } from './cronEventTrigger';
+import type { MailEventRecord } from './cronMailPoller';
 import { buildCronRuntimeScheduleState, type ActiveJob } from './cronRuntimeScheduleState';
 import { buildCronServiceStats } from './cronServiceStats';
 import { CronWebhookRelay, assertWebhookScheduleCloudConfigured } from './cronWebhookRelay';
@@ -130,7 +131,7 @@ export class CronService implements Disposable {
   /** 'event' 调度的本地事件源（通道入站消息 → 合批 → executeJob）。 */
   private cronEventTrigger?: CronEventTrigger;
 
-  enqueueMailboxEvent(definition: CronJobDefinition, record: import('./cronMailPoller').MailEventRecord): boolean {
+  enqueueMailboxEvent(definition: CronJobDefinition, record: MailEventRecord): boolean {
     if (!this.cronEventTrigger) return false;
     this.cronEventTrigger.enqueueMailboxEvent(definition, record);
     return true;

@@ -43,6 +43,7 @@ import {
   mailErrorMessage,
   type CronMailReader,
   type MailEventFields,
+  type MailEventRecord,
 } from './cronMailPoller';
 import { resolveCronEventActionMode } from '../../shared/cronEventActionMode';
 import { truncateObserveText } from '../tools/observeModeGate';
@@ -575,7 +576,7 @@ export class CronEventTrigger {
   }
 
   /** 通道/mail/webhook 事件共用的入队路径：有界队列 + 合批窗定时器（不重置已有窗口）。 */
-  enqueueMailboxEvent(definition: CronJobDefinition, record: import('./cronMailPoller').MailEventRecord): void {
+  enqueueMailboxEvent(definition: CronJobDefinition, record: MailEventRecord): void {
     this.enqueueRecord(definition, { ...record, chatId: '', chatType: '', senderId: '' });
   }
 
