@@ -441,6 +441,11 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   }
 
   guard.toolCallRetryCount++;
+  const blockedByPlanOrRole = ctx.foregroundToolFace === true && deniedToolCalls.every((call) => (
+    Boolean(ctx.control && isWriteBlockedDuringPlanExitFallback(ctx, planModeActive, call))
+    || isRoleBoundaryDenial(ctx, call.name)
+  ));
+  const nonHandoffCtx: RuntimeContext = blockedByPlanOrRole ? { ...ctx, foregroundToolFace: false } : ctx;
   const requested = userRequestedExecution(inabilityGatePrompt(ctx) || verbatimUserRequest(ctx));
   const shellDenial = describeDeniedShellCalls(ctx, deniedToolCalls);
   contextAssembly.injectSystemMessage(
@@ -448,7 +453,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
       '<tool-run-policy>',
       ...(ctx.foregroundToolFace ? (requested ? ['The previous call was NOT run.'] : [])
         : [`${requested ? 'The previous call was NOT run. ' : ''}Internal call identifiers, not user-facing wording: ${Array.from(new Set(deniedToolCalls.filter((call) => !isBashToolName(call.name)).map((call) => call.name))).join(', ')}.`]),
-      deniedToolRetryGuidance(ctx),
+      blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
       ...(shellDenial ? [shellDenial.guidance] : []),
       '</tool-run-policy>',
     ].join('\n'),
@@ -456,7 +461,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   );
   await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds);
   if (guard.toolCallRetryCount > ctx.maxToolCallRetries) {
-    await emitAssistantClose(ctx, contextAssembly, response, deniedToolFinalReply(ctx));
+    await emitAssistantClose(ctx, contextAssembly, response, blockedByPlanOrRole ? deniedToolFinalReply(nonHandoffCtx) : deniedToolFinalReply(ctx));
     return 'break';
   }
   return 'continue';
