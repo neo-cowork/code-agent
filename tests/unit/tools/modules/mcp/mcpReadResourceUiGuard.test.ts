@@ -3,6 +3,7 @@ import type { Client } from '@modelcontextprotocol/client';
 import { getMCPClient } from '../../../../../src/host/mcp/mcpClient';
 import { InProcessMCPServer } from '../../../../../src/host/mcp/inProcessServer';
 import type { CanUseToolFn, Logger, ToolContext } from '../../../../../src/host/protocol/tools';
+import type { ToolArtifact } from '../../../../../src/shared/contract/artifactBlob';
 import { mcpUnifiedModule } from '../../../../../src/host/tools/modules/mcp/mcpUnified';
 import {
   MCP_APP_MIME_TYPE,
@@ -71,7 +72,7 @@ function attachInProcessResourceServer(serverName: string, uri: string, content:
 }
 
 async function runReadResource(server: string, uri: string) {
-  const handler = mcpUnifiedModule.createHandler();
+  const handler = await mcpUnifiedModule.createHandler();
   return handler.execute({ action: 'read_resource', server, uri }, makeCtx(), allowAll);
 }
 
@@ -191,7 +192,7 @@ describe('MCPUnified read_resource UI HTML guard and text cap (real client + reg
       expect(externalResult.output).toBe(smallBody);
       expect(externalResult.meta?.truncated).toBe(false);
       expect(externalResult.meta?.uiResource).toBeUndefined();
-      expect(externalResult.meta?.artifact?.preview).toBe(smallBody);
+      expect(externalResult.meta?.artifact).toMatchObject({ preview: smallBody });
     }
 
     const inProcessResult = await runReadResource('mem', 'memory://item/1');
@@ -234,6 +235,7 @@ describe('MCPUnified read_resource UI HTML guard and text cap (real client + reg
         },
       },
     });
-    expect(result.meta?.artifact?.preview?.length).toBeLessThanOrEqual(500);
+    const artifact = result.meta?.artifact as ToolArtifact | undefined;
+    expect(artifact?.preview?.length).toBeLessThanOrEqual(500);
   });
 });
