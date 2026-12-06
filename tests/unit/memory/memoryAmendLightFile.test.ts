@@ -131,17 +131,16 @@ describe('memory_amend update on a light-file mirror (FIX ②)', () => {
       allow,
     );
     expect(result).toMatchObject({ ok: true, meta: { action: 'update', id: mirror!.id, content: NEW_TEXT } });
-    expect(logger.info).toHaveBeenCalledWith('memory_amend update done', expect.objectContaining({ id: mirror!.id, entryId }));
-
-    // 真源文件已改
-    const fileText = await fs.readFile(path.join(dataDir, 'memory', filename!), 'utf-8');
-    expect(fileText).toContain(NEW_TEXT);
-    expect(fileText).not.toContain(OLD_TEXT);
 
     // memoryEntries API 读的就是这条：新内容（列表标题也跟着换），来源仍是手动添加
     const after = (await listUnifiedMemoryEntries(db())).entries.find((entry) => entry.id === entryId);
     expect(after).toMatchObject({ content: NEW_TEXT, title: NEW_TEXT, source: { kind: 'manual', sourceOfTruth: 'light_file' } });
     expect(after?.lastChange).toMatchObject({ actor: 'role_wake', operation: 'update' });
+
+    // 真源文件已改
+    const fileText = await fs.readFile(path.join(dataDir, 'memory', filename!), 'utf-8');
+    expect(fileText).toContain(NEW_TEXT);
+    expect(fileText).not.toContain(OLD_TEXT);
 
     // journal：唤醒归因 + 唤醒会话 id（设置页历史行的跳转目标）
     const journal = db().listMemoryJournal({ entryId });
@@ -156,5 +155,8 @@ describe('memory_amend update on a light-file mirror (FIX ②)', () => {
     const rebuilt = (await listUnifiedMemoryEntries(db())).entries.find((entry) => entry.id === entryId);
     expect(rebuilt?.content).toBe(NEW_TEXT);
     expect(db().listMemoryJournal({ entryId })).toHaveLength(journal.length);
+
+    // 走的是 light 文件分支（真跑时日志里同一行可证分支）
+    expect(logger.info).toHaveBeenCalledWith('memory_amend update done', expect.objectContaining({ id: mirror!.id, entryId }));
   });
 });
