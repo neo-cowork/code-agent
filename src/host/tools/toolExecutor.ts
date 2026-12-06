@@ -900,8 +900,15 @@ export class ToolExecutor {
         metadata: { code: 'ARG_VALIDATION_FAILED' },
       };
     }
-    if (executionToolName === 'terminal_write' && params.input === '') {
-      return { success: false, error: 'input is required', metadata: { code: 'INVALID_ARGS' } };
+    if (executionToolName === 'terminal_write') {
+      if (params.input === '') {
+        return { success: false, error: 'input is required', metadata: { code: 'INVALID_ARGS' } };
+      }
+      const { checkTerminalWriteTarget } = await import('./modules/terminal/terminal');
+      const terminalTarget = checkTerminalWriteTarget(params, effectiveSessionId);
+      if (!terminalTarget.ok) {
+        return { success: false, error: terminalTarget.error, metadata: { code: terminalTarget.code } };
+      }
     }
     // 未声明字段不硬拒：剥离后放行 + 上报（生产档），开发档额外 fail-loud。
     if (schemaIssues.length > 0) {
