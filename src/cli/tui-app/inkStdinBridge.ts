@@ -5,6 +5,7 @@
 //    在 stdin.read 上改写成 Kitty CSI-u（ESC [13;2u），现有
 //    key.return && key.shift 分支就会插入换行，且和同一 chunk 里的文字保序。
 //    不改写 bracketed-paste 正文，避免把粘贴内容里的同形字节当成按键。
+//    分片到达的前缀先扣住等补齐，超时原样放行（单独按 Esc 只有一个 ESC 字节）。
 // 2. bracketed paste 走独立 paste 通道，不再把 ESC [200~ 标记交给 useInput。
 //    不订阅 usePaste 时，长单行正文会变成普通输入，到不了 chip。
 // ============================================================================
@@ -23,13 +24,28 @@ const DROPPED_SHIFT_ENTER = [
 ] as const;
 /** Ink 8 能解析成 key.return && key.shift 的 CSI-u。 */
 const KITTY_SHIFT_ENTER = '\x1b[13;2u';
+/**
+ * 扣住的前缀最多等这么久，没补齐就原样交给 Ink。和 Ink 8 自己等分片转义序列的
+ * 20ms 一致（components/App.js pendingInputFlushDelayMilliseconds）；之后 Ink 再按
+ * 它的规则把单独的 ESC 识别成 Esc 键。不放行的话 Esc 永远不生效，还会和下一个键
+ * 拼成 Meta+键。
+ */
+const HELD_PREFIX_RELEASE_MS = 20;
 
 function isStrictPrefix(rest: string, sequences: readonly string[]): boolean {
   return sequences.some((sequence) => sequence.startsWith(rest) && rest.length < sequence.length);
 }
 
+interface ShiftEnterRewriter {
+  push: (chunk: string) => string;
+  /** paste 外正扣着没补齐的前缀（需要定时放行）。paste 内 Ink 自己也一直等结束标记，不放行。 */
+  holdsOutsidePaste: () => boolean;
+  /** 交出 paste 外扣着的前缀，原样不改写。 */
+  releaseHeld: () => string;
+}
+
 /** 跨 read() 调用保持 paste 内外状态和未写完的 CSI 前缀。 */
-function createShiftEnterRewriter(): { push: (chunk: string) => string } {
+function createShiftEnterRewriter(): ShiftEnterRewriter {
   let held = '';
   let inPaste = false;
   return {
@@ -76,6 +92,13 @@ function createShiftEnterRewriter(): { push: (chunk: string) => string } {
       }
       return output;
     },
+    holdsOutsidePaste: () => held !== '' && !inPaste,
+    releaseHeld(): string {
+      if (inPaste) return '';
+      const output = held;
+      held = '';
+      return output;
+    },
   };
 }
 
@@ -89,13 +112,28 @@ function installDroppedShiftEnterRewrite(stdin: NodeJS.ReadableStream): () => vo
   const stream = stdin as unknown as ReadableRead;
   const originalRead = stream.read.bind(stream);
   const rewriter = createShiftEnterRewriter();
+  let released = '';
+  let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+  const releaseAfterTimeout = () => {
+    releaseTimer = undefined;
+    released += rewriter.releaseHeld();
+    // Ink 只在 'readable' 时 read()；没有新字节到达，就自己通知一次让它取走。
+    if (released) stdin.emit('readable');
+  };
   stream.read = (size?: number) => {
     const chunk = originalRead(size);
-    if (typeof chunk !== 'string' && !Buffer.isBuffer(chunk)) return chunk;
-    const output = rewriter.push(typeof chunk === 'string' ? chunk : chunk.toString());
+    // 已放行的前缀排在新字节前面，保持按键顺序。
+    let output = released;
+    released = '';
+    if (typeof chunk === 'string' || Buffer.isBuffer(chunk)) {
+      clearTimeout(releaseTimer);
+      output += rewriter.push(typeof chunk === 'string' ? chunk : chunk.toString());
+      if (rewriter.holdsOutsidePaste()) releaseTimer = setTimeout(releaseAfterTimeout, HELD_PREFIX_RELEASE_MS);
+    }
     return output ? output : null;
   };
   return () => {
+    clearTimeout(releaseTimer);
     stream.read = originalRead;
   };
 }
