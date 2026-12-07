@@ -30,8 +30,8 @@ export async function continueEnvBlockedRun(input: {
   await registry.checkpointDurable(runId, {
     now,
     status: 'running',
-    // Recovery of the old tool keeps this descriptor. The first live model/tool
-    // checkpoint replaces it, so a later crash follows ordinary crash recovery.
+    // Model checkpoints keep envResumePending so a kill during inference re-parks
+    // as env_blocked. The first tool checkpoint drops it, so a saved draft is not issued again.
     state: { ...checkpointState, envResumePending: envBlocked },
     engineCursor: parked.cursor.engineCursor,
     pendingOperations: settleModelOpsForManualContinue(parked.pendingOperations ?? [], now, parked),

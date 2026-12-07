@@ -17,6 +17,11 @@ export const ENV_RUNTIME_OFFLINE_RECHECK_INTERVAL_MS = 30_000;
 export const PARKED_CALL_APPROVAL_TTL_MS = 600_000;
 
 export const OFFLINE_RESUME_POLL_INTERVAL_MS = 5_000;
+/**
+ * How long a session return keeps retrying an arm while the durable lease is still
+ * held by the dead process. Covers the 15s lease, one sweep (lease / 2 = 7.5s), and margin.
+ */
+export const ENV_RESUME_RECLAIM_WAIT_MS = 30_000;
 export const OFFLINE_RESUME_TIMEOUT_MS = 10 * 60_000;
 export const OFFLINE_PROBE_TIMEOUT_MS = 3_000;
 export const OFFLINE_NEUTRAL_PROBE_ENDPOINT = 'https://www.cloudflare.com/cdn-cgi/trace';

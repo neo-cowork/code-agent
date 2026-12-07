@@ -1,7 +1,7 @@
 import type { Message } from '../../shared/contract';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
 import { getRunInterruptCause } from '../../shared/contract/durableRun';
-import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
+import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RECLAIM_WAIT_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
 import { OAUTH_FLOW_TIMEOUT_MS } from '../connectors/oauth/oauthCoordinator';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { createLogger } from '../services/infra/logger';
@@ -20,6 +20,8 @@ const logger = createLogger('EnvResumeWaiter');
 let continuer: Continuer | null = null;
 let probeFactory: EnvResumeProbeFactory | undefined;
 const pendingReclaims = new Map<string, ReturnType<typeof setTimeout>>();
+/** When the session return that is still waiting for lease reclaim first asked. */
+const reclaimStartedAt = new Map<string, number>();
 const loops = new Map<string, { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> }>();
 
 /** Model switch asks the user once and waits for their click — never auto-polls or auto-switches. */
@@ -45,6 +47,7 @@ export function clearEnvResumeWaiter(runId: string): void {
   const reclaim = pendingReclaims.get(runId);
   if (reclaim) clearTimeout(reclaim);
   pendingReclaims.delete(runId);
+  reclaimStartedAt.delete(runId);
   const loop = loops.get(runId);
   if (loop?.poll) clearTimeout(loop.poll);
   if (loop?.deadline) clearTimeout(loop.deadline);
@@ -153,18 +156,26 @@ export function armEnvResumeOnSessionReturn(
   sessionId: string, registry: SessionReturnRunRegistry, entry: string, messages?: readonly Message[],
 ): void {
   try {
-    const latestCard = messages?.findLast(({ metadata }) => metadata?.envAssist?.class === 'offline');
+    const latestCard = messages?.findLast((message) => message.metadata?.envAssist !== undefined);
     const notice = latestCard?.metadata?.envAssist;
     const recovered = registry.findRecoveredWaitingRun({ sessionId });
     if (!recovered) {
-      // An immediate visit after a crash can precede fenced lease reclaim.
-      if (notice?.phase === 'fixing' && (notice.resume.deadlineAt ?? 0) > Date.now() && !pendingReclaims.has(notice.runId)) {
-        const timer = setTimeout(() => {
-          pendingReclaims.delete(notice.runId);
-          armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : []);
-        }, OFFLINE_RESUME_POLL_INTERVAL_MS);
-        timer.unref?.();
-        pendingReclaims.set(notice.runId, timer);
+      // A return can precede fenced lease reclaim. Retry for every env class until the window closes.
+      // Offline keeps its deadline: a card past deadlineAt is not armed.
+      const offlineExpired = notice?.class === 'offline' && (notice.resume.deadlineAt ?? 0) <= Date.now();
+      if (notice?.runId && !pendingReclaims.has(notice.runId) && !offlineExpired) {
+        const startedAt = reclaimStartedAt.get(notice.runId) ?? Date.now();
+        reclaimStartedAt.set(notice.runId, startedAt);
+        if (Date.now() - startedAt < ENV_RESUME_RECLAIM_WAIT_MS) {
+          const timer = setTimeout(() => {
+            pendingReclaims.delete(notice.runId);
+            armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : []);
+          }, OFFLINE_RESUME_POLL_INTERVAL_MS);
+          timer.unref?.();
+          pendingReclaims.set(notice.runId, timer);
+        } else {
+          reclaimStartedAt.delete(notice.runId);
+        }
       }
       return;
     }
