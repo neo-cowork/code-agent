@@ -822,7 +822,7 @@ describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消�
     useAppStore.setState({ resolvedPermissionRequests: {} });
   });
 
-  it.each([zh, en])('落库的取代步骤（staleIntent）原因行说被新消息取代：%#', (translations) => {
+  it.each([['zh', zh], ['en', en]] as const)('落库的取代步骤（staleIntent）原因行说被新消息取代（%s）', (_language, translations) => {
     const call = deniedBash('call-persisted', 'cancelled', HostReasonCode.PermissionDeniedCancelled, { staleIntent: true });
     const reason = humanizeToolFailureReason(call, translations);
     expect(reason).toBe(translations.decisionCard.permission.settledSuperseded);
@@ -832,7 +832,7 @@ describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消�
     expect(resolveCollapsedFailureSummary(call, translations)).toBeNull();
   });
 
-  it.each([zh, en])('直播的取代步骤（结果不带 staleIntent，已决存证 decision superseded）也说被新消息取代：%#', (translations) => {
+  it.each([['zh', zh], ['en', en]] as const)('直播的取代步骤（结果不带 staleIntent，已决存证 decision superseded）也说被新消息取代（%s）', (_language, translations) => {
     const call = deniedBash('call-live', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
     expect(humanizeToolFailureReason(call, translations)).toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
     recordDecision('call-live', 'superseded');
@@ -847,7 +847,7 @@ describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消�
     expect(humanizeToolFailureReason(call, en)).toBe('Superseded by your new message');
   });
 
-  it.each([zh, en])('分不出子类的机器取消（Stop / 整岛解除 / 连接器放弃）说这一步取消了，不说拒绝也不说整次运行取消：%#', (translations) => {
+  it.each([['zh', zh], ['en', en]] as const)('分不出子类的机器取消（Stop / 整岛解除 / 连接器放弃）说这一步取消了，不说拒绝也不说整次运行取消（%s）', (_language, translations) => {
     const call = deniedBash('call-drained', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
     const reason = humanizeToolFailureReason(call, translations);
     expect(reason).toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);

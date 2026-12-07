@@ -1,0 +1,367 @@
+// @vitest-environment jsdom
+// ============================================================================
+// 待确认步骤被机器取消后，聊天步骤的原因行说清为什么没执行
+// （N-FIX-STEER-SUPERSEDED-STEP-SAYS-REJECTED）
+// ----------------------------------------------------------------------------
+// hermetic-protocol：真实 OrchestratorPermissionIsland + 真实 ToolExecutor（接线同
+// src/web/routes/agent.ts：island.requestPermission 直接当审批处理器）+ 真实 web 前台
+// 审批登记表的三个入口（/interrupt 的 supersedeForegroundInteractiveApprovals、
+// /cancel 的 drainForegroundPermissionIsland、新 run 注册时整岛解除上一座岛），
+// 岛发出的 permission_request 原样喂给渲染层真实的 applyPermissionQueueEvent（落进
+// 真实 appStore），执行结果按 useTurnProjection 的字段映射做成步骤节点，渲染真实
+// ToolStepGroup，断言原因行本身。落库形状由真实 settleSteerDuringToolExecution 产出。
+// ============================================================================
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import React from 'react';
+import { cleanup, render } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../src/host/services/infra/logger', () => {
+  const fake = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  return { createLogger: vi.fn(() => fake), logger: fake, default: fake };
+});
+vi.mock('../../../src/host/tools/shell/dynamicDescription', () => ({
+  generateBashDescription: async () => null,
+}));
+vi.mock('../../../src/host/services/infra/notificationService', () => ({
+  notificationService: { notifyNeedsInput: vi.fn(), retractNeedsInput: vi.fn() },
+}));
+
+const i18nState = vi.hoisted(() => ({ lang: 'zh' as 'zh' | 'en' }));
+vi.mock('../../../src/renderer/hooks/useI18n', async () => {
+  const { zh: zhTable } = await import('../../../src/renderer/i18n/zh');
+  const { en: enTable } = await import('../../../src/renderer/i18n/en');
+  return {
+    useI18n: () => (i18nState.lang === 'en' ? { t: enTable, language: 'en' } : { t: zhTable, language: 'zh' }),
+  };
+});
+vi.mock('../../../src/renderer/stores/sessionStore', () => ({
+  useSessionStore: (selector: (state: { currentSessionId: string; messages: [] }) => unknown) => (
+    selector({ currentSessionId: 'session-steer', messages: [] })
+  ),
+}));
+vi.mock('../../../src/renderer/stores/backgroundTaskStore', () => ({
+  useBackgroundTaskStore: (selector: (state: { tasks: [] }) => unknown) => selector({ tasks: [] }),
+}));
+vi.mock('../../../src/renderer/hooks/useAgentTreeSnapshot', () => ({
+  useAgentTreeSnapshot: () => ({ snapshot: null, refresh: vi.fn() }),
+}));
+
+import type { AgentEvent, AppSettings, Message, PermissionRequest, ToolCall, ToolResult } from '../../../src/shared/contract';
+import { HostReasonCode } from '../../../src/shared/contract';
+import type { TraceNode } from '../../../src/shared/contract/trace';
+import type { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
+import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import { settleSteerDuringToolExecution } from '../../../src/host/agent/runtime/staleIntentSteer';
+import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
+import { getToolCache } from '../../../src/host/services/infra/toolCache';
+import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
+import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
+import {
+  drainForegroundPermissionIsland,
+  registerForegroundPermissionIsland,
+  supersedeForegroundInteractiveApprovals,
+  unregisterForegroundPermissionIsland,
+} from '../../../src/web/foregroundPermissionRegistry';
+import { applyPermissionQueueEvent } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
+import { zh } from '../../../src/renderer/i18n/zh';
+import { en } from '../../../src/renderer/i18n/en';
+
+const SESSION = 'session-steer';
+
+const askEverySetting = (): AppSettings => ({
+  permissions: {
+    autoApprove: { read: false, write: false, execute: false, network: false },
+    blockedCommands: [],
+    devModeAutoApprove: false,
+  },
+} as unknown as AppSettings);
+
+interface LedgerRow { id: string; status: string; feedback: string | null }
+
+/** 前台交互审批的台账镜像（pending_approvals）：只记 insert / resolve，看第二张卡最后落成什么。 */
+function ledgerRepo(rows: LedgerRow[]): PendingApprovalRepository {
+  return {
+    insert: (row: { id: string }) => { rows.push({ id: row.id, status: 'pending', feedback: null }); },
+    resolve: (update: { id: string; status: string; feedback?: string | null }) => {
+      const row = rows.find((candidate) => candidate.id === update.id && candidate.status === 'pending');
+      if (!row) return 0;
+      row.status = update.status;
+      row.feedback = update.feedback ?? null;
+      return 1;
+    },
+  } as unknown as PendingApprovalRepository;
+}
+
+/** 渲染层收 agent:event 的那条 reducer，依赖全接真实 appStore（同 usePermissionQueueEffects）。 */
+function deliverToRenderer(event: AgentEvent): void {
+  applyPermissionQueueEvent({ ...event, sessionId: SESSION } as AgentEvent, {
+    clearForegroundPermissionRequestsForSession: (id) => useAppStore.getState().clearForegroundPermissionRequestsForSession(id),
+    removePermissionRequestsForBackgroundRun: (identity) => useAppStore.getState().removePermissionRequestsForBackgroundRun(identity),
+    debug: () => undefined,
+    enqueuePermissionRequest: (...args) => useAppStore.getState().enqueuePermissionRequest(...args),
+    getCurrentSessionId: () => SESSION,
+    hasPermissionRequest: (requestId) => {
+      const state = useAppStore.getState();
+      return state.pendingPermissionRequest?.id === requestId
+        || Object.values(state.queuedPermissionRequests).some((queue) => queue.some((request) => request.id === requestId));
+    },
+    getPendingPermissionRequest: () => useAppStore.getState().pendingPermissionRequest,
+    markSessionUnread: () => undefined,
+    now: Date.now,
+    setLastEventAt: () => undefined,
+    setPendingPermissionRequest: (...args) => useAppStore.getState().setPendingPermissionRequest(...args),
+    recordPermissionDecision: (...args) => useAppStore.getState().recordPermissionDecision(...args),
+    dismissPermissionRequest: (requestId) => useAppStore.getState().dismissPermissionRequest(requestId),
+  });
+}
+
+interface PendingDelete {
+  island: OrchestratorPermissionIsland;
+  events: AgentEvent[];
+  ledger: LedgerRow[];
+  toolCallId: string;
+  target: string;
+  result: Promise<ToolResult>;
+  request: PermissionRequest;
+}
+
+let workspace: string;
+
+/** 和 web 前台 run 同一接线：岛登记进前台登记表，执行器的审批处理器就是 island.requestPermission。 */
+async function startPendingDelete(toolCallId: string, island?: OrchestratorPermissionIsland, events: AgentEvent[] = [], ledger: LedgerRow[] = []): Promise<PendingDelete> {
+  const target = path.join(workspace, `${toolCallId}.txt`);
+  fs.writeFileSync(target, 'old draft');
+  const ownIsland = island ?? new OrchestratorPermissionIsland({
+    getSettings: askEverySetting,
+    isDevModeAutoApproveEnabled: () => false,
+    getExecutionTopology: () => 'main',
+    hasApprovalUi: () => true,
+    onEvent: (event) => { events.push(event); deliverToRenderer(event); },
+    injectedPendingApprovalRepo: ledgerRepo(ledger),
+  });
+  registerForegroundPermissionIsland(SESSION, ownIsland);
+  const executor = new ToolExecutor({ workingDirectory: workspace, requestPermission: ownIsland.requestPermission.bind(ownIsland) });
+  executor.setAuditEnabled(false);
+  const result = executor.execute('Bash', { command: `rm ${path.basename(target)}`, description: `Delete ${path.basename(target)}` }, {
+    sessionId: SESSION,
+    currentToolCallId: toolCallId,
+  }) as Promise<ToolResult>;
+  await vi.waitFor(() => expect(ownIsland.listPendingRequests().some((request) => request.parentToolUseId === toolCallId)).toBe(true));
+  const request = ownIsland.listPendingRequests().find((candidate) => candidate.parentToolUseId === toolCallId)!;
+  return { island: ownIsland, events, ledger, toolCallId, target, result, request };
+}
+
+/** useTurnProjection 的 pushToolCallNode 同一套字段映射。 */
+function toolNode(toolCallId: string, result: ToolResult): TraceNode {
+  return {
+    id: `assistant-1-tc-${toolCallId}`,
+    messageId: 'assistant-1',
+    type: 'tool_call',
+    content: '',
+    timestamp: 1,
+    toolCall: {
+      id: toolCallId,
+      name: 'Bash',
+      args: { command: `rm ${toolCallId}.txt`, description: `Delete ${toolCallId}.txt` },
+      result: result.output || result.error,
+      success: result.success,
+      duration: result.duration,
+      metadata: result.metadata,
+    },
+  };
+}
+
+/** 渲染真实 ToolStepGroup，取这一步的组头和原因行（组头 data-testid 的兄弟节点）。 */
+function renderStep(toolCallId: string, result: ToolResult, lang: 'zh' | 'en'): { head: string; reason: string; text: string } {
+  i18nState.lang = lang;
+  const { container, unmount } = render(<ToolStepGroup nodes={[toolNode(toolCallId, result)]} sessionId={SESSION} />);
+  const head = container.querySelector('[data-testid="tool-group-head-label"]');
+  const step = {
+    head: head?.textContent ?? '',
+    reason: head?.nextElementSibling?.textContent ?? '',
+    text: container.textContent ?? '',
+  };
+  unmount();
+  return step;
+}
+
+beforeAll(() => {
+  getProtocolRegistry();
+});
+
+beforeEach(() => {
+  workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'steer-cancelled-step-'));
+  resetPolicyEngine();
+  resetPermissionModeManager();
+  getToolCache().clear();
+  useAppStore.setState({ resolvedPermissionRequests: {}, queuedPermissionRequests: {}, pendingPermissionRequest: null, pendingPermissionSessionId: null });
+});
+
+afterEach(() => {
+  cleanup();
+  i18nState.lang = 'zh';
+  drainForegroundPermissionIsland(SESSION);
+  fs.rmSync(workspace, { recursive: true, force: true });
+});
+
+afterAll(() => {
+  resetPolicyEngine();
+  resetPermissionModeManager();
+});
+
+describe('改向作废第二张删除卡（/interrupt → supersedeForegroundInteractiveApprovals）', () => {
+  it('直播与落库两条路：步骤仍是未执行，原因行说已被你的新消息取代，不说审批被拒绝', async () => {
+    const pending = await startPendingDelete('call-delete-2');
+    expect(pending.request).toMatchObject({ tool: 'Bash', sessionId: SESSION, parentToolUseId: 'call-delete-2' });
+
+    supersedeForegroundInteractiveApprovals(SESSION);
+    const live = await pending.result;
+
+    // 岛发出的 SSE 帧与台账：第二张卡 resolved+superseded，镜像行 rejected/superseded。
+    expect(pending.events).toContainEqual(expect.objectContaining({
+      type: 'permission_request',
+      data: expect.objectContaining({ id: pending.request.id, parentToolUseId: 'call-delete-2', resolved: true, decision: 'superseded' }),
+    }));
+    expect(pending.ledger).toEqual([{ id: pending.request.id, status: 'rejected', feedback: 'superseded' }]);
+    // 直播 tool_call_end 的结果：机器取消、没派发，且不带 staleIntent。
+    expect(live.success).toBe(false);
+    expect(live.metadata).toMatchObject({
+      executionStarted: false,
+      denialSource: 'cancelled',
+      hostReason: expect.objectContaining({ code: HostReasonCode.PermissionDeniedCancelled }),
+    });
+    expect(live.metadata?.staleIntent).toBeUndefined();
+    expect(fs.existsSync(pending.target)).toBe(true);
+    expect(useAppStore.getState().resolvedPermissionRequests[SESSION]).toEqual([
+      expect.objectContaining({ parentToolUseId: 'call-delete-2', decision: 'superseded' }),
+    ]);
+
+    const zhLive = renderStep('call-delete-2', live, 'zh');
+    expect(zhLive.head).toContain('未执行');
+    expect(zhLive.reason).toBe('已被你的新消息取代');
+    expect(zhLive.text).not.toContain('审批被拒绝');
+    const enLive = renderStep('call-delete-2', live, 'en');
+    expect(enLive.head).toContain(en.deliveryExperience.blocked);
+    expect(enLive.reason).toBe('Superseded by your new message');
+    expect(enLive.text).not.toContain('The approval was denied');
+
+    // 落库：同一轮里改向被检测到，staleIntentSteer 把这批结果加 staleIntent 再写进对话记录。
+    const persisted: Message[] = [];
+    const call: ToolCall = { id: 'call-delete-2', name: 'Bash', arguments: { command: 'rm call-delete-2.txt' } };
+    await settleSteerDuringToolExecution({
+      ctx: { onEvent: () => undefined } as unknown as RuntimeContext,
+      contextAssembly: {
+        generateId: () => 'tool-message-1',
+        addAndPersistMessage: async (message) => { persisted.push(message); },
+        pushPersistentSystemContext: () => undefined,
+      },
+      toolResults: [{ ...live, toolCallId: 'call-delete-2' }],
+      toolCalls: [call],
+      applyDeferredSkillActivations: () => undefined,
+    });
+    const stored = persisted[0]?.toolResults?.[0];
+    expect(stored?.metadata).toMatchObject({ staleIntent: true, denialSource: 'cancelled', executionStarted: false });
+
+    // 刷新页面后已决存证没了，只剩落库结果。
+    useAppStore.setState({ resolvedPermissionRequests: {} });
+    const zhStored = renderStep('call-delete-2', stored!, 'zh');
+    expect(zhStored.head).toContain('未执行');
+    expect(zhStored.reason).toBe('已被你的新消息取代');
+    expect(zhStored.text).not.toContain('审批被拒绝');
+    const enStored = renderStep('call-delete-2', stored!, 'en');
+    expect(enStored.reason).toBe('Superseded by your new message');
+    expect(enStored.text).not.toContain('The approval was denied');
+  });
+});
+
+describe('整岛解除（drainPendingPermissions）：Stop 与新 run 注册时的新消息收口', () => {
+  it('Stop（/cancel → drainForegroundPermissionIsland）：原因行说这一步取消了，不说拒绝、不说整次运行取消', async () => {
+    const pending = await startPendingDelete('call-stop');
+    drainForegroundPermissionIsland(SESSION);
+    const live = await pending.result;
+
+    // drain 的终态帧不带 decision：渲染层只收卡，不进已决存证。
+    expect(pending.events).toContainEqual(expect.objectContaining({
+      type: 'permission_request',
+      data: expect.objectContaining({ id: pending.request.id, resolved: true }),
+    }));
+    expect(pending.events.some((event) => event.type === 'permission_request' && event.data.decision !== undefined)).toBe(false);
+    expect(pending.ledger).toEqual([{ id: pending.request.id, status: 'rejected', feedback: 'run cancelled' }]);
+    expect(useAppStore.getState().resolvedPermissionRequests[SESSION]).toBeUndefined();
+    expect(live.metadata).toMatchObject({ executionStarted: false, denialSource: 'cancelled' });
+    expect(fs.existsSync(pending.target)).toBe(true);
+
+    const zhStep = renderStep('call-stop', live, 'zh');
+    expect(zhStep.head).toContain('未执行');
+    expect(zhStep.reason).toBe(zh.toolStepHumanize.cancelledWhileAwaitingApproval);
+    expect(zhStep.text).not.toContain('审批被拒绝');
+    expect(zhStep.text).not.toContain('本次运行已取消');
+    const enStep = renderStep('call-stop', live, 'en');
+    expect(enStep.reason).toBe(en.toolStepHumanize.cancelledWhileAwaitingApproval);
+    expect(enStep.text).not.toContain('The approval was denied');
+    expect(enStep.text).not.toContain('This run was cancelled');
+  });
+
+  it('同会话新 run 注册新岛（registerForegroundPermissionIsland）整岛解除上一座岛：同样说这一步取消了', async () => {
+    const pending = await startPendingDelete('call-next-run');
+    const nextIsland = new OrchestratorPermissionIsland({
+      getSettings: askEverySetting,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      onEvent: deliverToRenderer,
+    });
+    registerForegroundPermissionIsland(SESSION, nextIsland);
+    const live = await pending.result;
+    unregisterForegroundPermissionIsland(SESSION, nextIsland);
+
+    expect(live.metadata).toMatchObject({ executionStarted: false, denialSource: 'cancelled' });
+    expect(pending.ledger).toEqual([{ id: pending.request.id, status: 'rejected', feedback: 'run cancelled' }]);
+    expect(renderStep('call-next-run', live, 'zh').reason).toBe('这一步在等你确认时已取消');
+    expect(renderStep('call-next-run', live, 'en').reason).toBe('This step was cancelled while it waited for your approval');
+  });
+});
+
+describe('单条解除（cancelPendingRequest）与真人拒绝', () => {
+  it('cancelPendingRequest 解除的这一条：原因行说这一步取消了（生产里只有 MCP 应用界面放弃等待会叫它，见证据档）', async () => {
+    const pending = await startPendingDelete('call-withdrawn');
+    expect(pending.island.cancelPendingRequest(pending.request.id)).toBe(true);
+    const live = await pending.result;
+
+    expect(pending.events.some((event) => event.type === 'permission_request' && event.data.decision !== undefined)).toBe(false);
+    expect(live.metadata).toMatchObject({ executionStarted: false, denialSource: 'cancelled' });
+    const zhStep = renderStep('call-withdrawn', live, 'zh');
+    expect(zhStep.reason).toBe('这一步在等你确认时已取消');
+    expect(zhStep.text).not.toContain('审批被拒绝');
+    expect(renderStep('call-withdrawn', live, 'en').reason).toBe('This step was cancelled while it waited for your approval');
+  });
+
+  it('真人在卡上点拒绝：原因行仍说审批被拒绝和下一步，取代/取消文案不出现', async () => {
+    const pending = await startPendingDelete('call-user-denied');
+    // PermissionCard 的点击路径：先把应答送到岛上，送达后由本机记已决存证（岛不回发终态帧）。
+    const card = useAppStore.getState().pendingPermissionRequest;
+    expect(card?.id).toBe(pending.request.id);
+    expect(pending.island.handlePermissionResponse(pending.request.id, 'deny')).toBe('delivered');
+    useAppStore.getState().recordPermissionDecision(card!, 'deny', SESSION);
+    const live = await pending.result;
+
+    expect(useAppStore.getState().resolvedPermissionRequests[SESSION]).toEqual([
+      expect.objectContaining({ parentToolUseId: 'call-user-denied', decision: 'deny' }),
+    ]);
+    expect(live.metadata).toMatchObject({ denialSource: 'user', hostReason: expect.objectContaining({ code: HostReasonCode.PermissionDeniedByUser }) });
+    const zhStep = renderStep('call-user-denied', live, 'zh');
+    expect(zhStep.reason).toBe(`${zh.outcomeWords['failed-approval-denied'].timeline.reason}。${zh.decisionCard.permission.deniedNextStep}`);
+    expect(zhStep.text).not.toContain('已被你的新消息取代');
+    expect(zhStep.text).not.toContain(zh.toolStepHumanize.cancelledWhileAwaitingApproval);
+    const enStep = renderStep('call-user-denied', live, 'en');
+    expect(enStep.reason).toBe(`The approval was denied. ${en.decisionCard.permission.deniedNextStep}`);
+    expect(fs.existsSync(pending.target)).toBe(true);
+  });
+});
