@@ -71,21 +71,24 @@ function writeInterruptionDecision(sessionId: string | null, turnId: string, dec
 
 function interruptionSummary(
   snapshot: StreamRecoverySnapshot,
-  retryMessage: Message,
   t: ReturnType<typeof useI18n>['t'],
 ): string {
   const firstToolCall = buildStreamRecoveryMessage(snapshot).toolCalls?.[0];
-  // 工具流在第一个周期快照前就被打断时，仍按完整版呈现；原请求是此时唯一可复核的
-  // action 证据。正常 Write/Edit 路径由 snapshot 工具参数给出文件名，不会走这里。
-  const action = firstToolCall
-    ? humanizeInterruptedToolAction(firstToolCall, t)
-    : retryMessage.content.trim();
+  // 不回显用户原话：按「有没有工具调用 × 上方有没有已写出的正文」选句，只有思考不算写出。
+  const hasPartialText = snapshot.content.trim() !== '';
+  // 结果词是徽标写法（英文首字母大写），放进句子中间要小写；中文没有大小写，不变。
   const outcome = t.outcomeWords[
     resolveStreamInterruptionOutcomeKey(snapshot.interruptionReason)
-  ].timeline;
-  return t.chat.streamInterruptedDecision
-    .replace('{outcome}', outcome.label)
-    .replace('{action}', action || t.chat.unknownTool)
+  ].timeline.label.toLowerCase();
+  if (!firstToolCall) {
+    return (hasPartialText
+      ? t.chat.streamInterruptedDecisionPartial
+      : t.chat.streamInterruptedDecisionNothingWritten
+    ).replace('{outcome}', outcome);
+  }
+  return (hasPartialText ? t.chat.streamInterruptedDecisionToolPartial : t.chat.streamInterruptedDecision)
+    .replace('{outcome}', outcome)
+    .replace('{action}', humanizeInterruptedToolAction(firstToolCall, t) || t.chat.unknownTool)
     .replace('{extra}', snapshot.toolCalls.length > 1
       ? interpolatePlural(t.chat.streamInterruptedDecisionExtra, snapshot.toolCalls.length - 1)
       : '');
@@ -99,7 +102,7 @@ const StreamInterruptionDecisionRow: React.FC<{
   const { t } = useI18n();
   const [isContinuing, setIsContinuing] = useState(false);
   const [isAbandoning, setIsAbandoning] = useState(false);
-  const summary = interruptionSummary(decision.snapshot, decision.retryMessage, t);
+  const summary = interruptionSummary(decision.snapshot, t);
   const resolve = useCallback((result: 'continued' | 'abandoned') => {
     writeInterruptionDecision(sessionId, decision.snapshot.turnId, result);
     onResolved(decision.snapshot.turnId);
