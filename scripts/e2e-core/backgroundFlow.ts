@@ -1,7 +1,7 @@
 import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
 import { writeHtmlPages } from './fixtures';
 import type { FlowDef } from './types';
-import { approveCard, backgroundTaskRow, driveTurn, openFolderSession, sendMessage, waitFor } from './ui';
+import { approveCard, backgroundTaskRow, driveTurn, openFolderSession, sendMessage, settleBackground } from './ui';
 
 const TURN_TIMEOUT_MS = 240_000;
 const BACKGROUND_TIMEOUT_MS = 600_000;
@@ -21,9 +21,20 @@ export const f08: FlowDef = {
     {
       text: '看到「后台任务」面板出现任务。',
       run: async (env) => {
+        const startedAt = performance.now();
         await driveTurn(env.page, {
           onPermissionCard: async (page) => { env.note(`有审批卡，脚本点了「${await approveCard(page)}」`); },
+          // 停止键在后台代理还活着时会留在输入框里。面板已有条目且交接回复落库，
+          // 就结束这一步；停止键先消失时同样结束。完成仍交给下一步。
+          until: async () => {
+            if (!(await backgroundTaskRow(env.page))) return false;
+            if ((await env.page.getByTestId('composer-stop-button').count()) === 0) return true;
+            const { data } = await env.readDb();
+            const said = inSessions(data.messages, env.sessionIds).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
+            return /后台/.test(said);
+          },
         }, TURN_TIMEOUT_MS);
+        const elapsedSeconds = ((performance.now() - startedAt) / 1_000).toFixed(1);
         const task = await backgroundTaskRow(env.page);
         if (!task) {
           env.note('模型没有走 delegate_task，面板里没有后台任务（模型分支）');
@@ -32,13 +43,14 @@ export const f08: FlowDef = {
         const { data } = await env.readDb();
         const said = inSessions(data.messages, env.sessionIds).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
         if (!/后台/.test(said)) throw new Error(`回复里没有说已交给后台：${said.slice(0, 120)}`);
-        env.note(`面板条目：${task.status} ${task.title.slice(0, 30)}`);
+        env.note(`面板条目：${task.status} ${task.title.slice(0, 30)}（等待 ${elapsedSeconds} 秒）`);
       },
     },
     {
       text: '任务完成后回到会话看结果。',
       run: async (env) => {
-        await waitFor('后台任务不再是「进行中」', async () => (await backgroundTaskRow(env.page))?.status !== '进行中', BACKGROUND_TIMEOUT_MS);
+        // 步骤 2 在交接时就结束了，后台任务之后才弹的审批卡（写周报文件）要在等完成的这段里点掉。
+        await settleBackground(env.page, async (page) => { env.note(`后台任务弹了审批卡，脚本点了「${await approveCard(page)}」`); }, BACKGROUND_TIMEOUT_MS);
         await driveTurn(env.page, { mayBeIdle: true, onPermissionCard: async (page) => { await approveCard(page); } }, TURN_TIMEOUT_MS);
         const row = await backgroundTaskRow(env.page);
         if (row?.status !== '完成') throw new Error(`后台任务结束了但状态是「${row?.status ?? '没有条目'}」`);
