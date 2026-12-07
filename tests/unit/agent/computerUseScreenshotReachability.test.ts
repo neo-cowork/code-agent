@@ -29,6 +29,7 @@ import type { ModelResponse } from '../../../src/host/agent/loopTypes';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { PluginRegistry } from '../../../src/host/plugins/pluginRegistry';
 import { COMPUTER_USE_CAPABILITY_ID } from '../../../src/host/plugins/builtin/builtinCapabilityIds';
+import { BUILTIN_PLUGIN_CATALOG } from '../../../src/host/plugins/builtin/catalog';
 import { writeBuiltinCapabilityState } from '../../../src/host/plugins/builtin/computerUse/installState';
 import { resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { getToolSearchService, resetToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
@@ -99,7 +100,7 @@ describe('Computer Use 插件工具在装好后可加载（真插件激活入口
   });
 
   afterEach(async () => {
-    await registry?.removeBuiltinCapability(COMPUTER_USE_CAPABILITY_ID);
+    for (const { manifest } of BUILTIN_PLUGIN_CATALOG) await registry?.removeBuiltinCapability(manifest.id);
     vi.unstubAllEnvs();
     resetProtocolRegistry();
     resetToolSearchService();
@@ -132,6 +133,34 @@ describe('Computer Use 插件工具在装好后可加载（真插件激活入口
       expect(getLoadedDeferredToolDefinitions().map((definition) => definition.name)).toContain(toolName);
     },
   );
+
+  it('同类：每个内置插件注册的工具被模型直接调用时都当轮加载并放行，没有一个落到「当前修复步骤不可用」', async () => {
+    await installComputerUse();
+    for (const { manifest } of BUILTIN_PLUGIN_CATALOG) {
+      expect(await registry.installBuiltinCapability(manifest.id)).toBe(true);
+    }
+    const toolNames = BUILTIN_PLUGIN_CATALOG.flatMap(({ manifest }) => registry.getPlugin(manifest.id)?.registeredTools ?? []);
+    expect(toolNames).toEqual(expect.arrayContaining(['screenshot', 'ocr_search', 'Browser', 'browser_action', 'browser_navigate']));
+
+    const blocked: Array<{ tool: string; outcome: string; results: unknown[] }> = [];
+    for (const toolName of toolNames) {
+      const ctx = buildCtx(SCREEN_PROMPT);
+      const { contextAssembly, persisted } = buildContextAssembly(ctx);
+      const call: ToolCall = { id: `call-${toolName}`, name: toolName, arguments: {} };
+      const outcome = await handleUnavailableToolCalls(
+        { ctx, contextAssembly: contextAssembly as never, emitArtifactRepairStopError: () => undefined },
+        { type: 'tool_use', content: '', toolCalls: [call] } as unknown as ModelResponse,
+        [call],
+        [call],
+        new Set(['Read', 'ToolSearch']),
+      );
+      if (outcome !== 'proceed') {
+        blocked.push({ tool: toolName, outcome, results: persisted.flatMap((message) => message.toolResults ?? []) });
+      }
+    }
+
+    expect(blocked).toEqual([]);
+  });
 
   it('ToolSearch 的 select:screenshot 加载的是 screenshot 本身，不再改写成没注册的 computer_use', async () => {
     await installComputerUse();
