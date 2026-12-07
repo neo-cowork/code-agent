@@ -29,6 +29,7 @@ import {
   runDeliverableDiskCheckGate,
   type DeliverableDiskCheckResult,
 } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import { collectReplyFileArtifacts } from '../../../../src/host/agent/runtime/deliverableProducedFiles';
 import { TURN_OUTCOME } from '../../../../src/shared/constants/agent';
 import type { Message, ToolResult } from '../../../../src/shared/contract';
 
@@ -407,5 +408,34 @@ describe('the parent turn woken by the finished background task', () => {
     if (result.action !== 'pass') return;
     expect(result.content).not.toContain(NOT_GENERATED);
     expect(result.check.missing).toEqual([]);
+  });
+});
+
+describe('collectReplyFileArtifacts', () => {
+  it.each([
+    ['build_ppt.py', 'material'],
+    ['sales_agg.json', 'material'],
+    ['.venv/lib/x.py', 'material'],
+    ['.venv/lib/template.pptx', 'material'],
+    ['deck.pptx', 'deliverable'],
+    ['index.html', 'deliverable'],
+    ['notes.md', 'deliverable'],
+  ])('classifies a link to %s as %s', async (filename, role) => {
+    const workingDirectory = mkdtempSync(path.join(os.tmpdir(), 'reply-file-artifact-'));
+    try {
+      const filePath = path.join(workingDirectory, filename);
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      writeFileSync(filePath, 'non-empty file');
+
+      const artifacts = await collectReplyFileArtifacts({
+        finalText: `已保存到 [${filename}](${filename})`,
+        messages: [],
+        workingDirectory,
+      });
+
+      expect(artifacts).toEqual([expect.objectContaining({ path: filePath, role, sourceTool: 'assistant' })]);
+    } finally {
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
   });
 });

@@ -20,6 +20,7 @@ import os from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
+import { SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
@@ -307,7 +308,6 @@ const REQUESTED_FILE_FORMATS: readonly { format: string; pattern: RegExp }[] = [
 const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save)\b|创建|制作|生成|做|填充|导出|保存|存为|输出/i;
 const NEGATED_REQUESTED_DELIVERABLE_PATTERN = /(?:不要|无需|不用|不需要|don't|do not|never)\s*(?:帮我)?\s*(?:创建|制作|生成|做|填充|导出|保存|存为|输出|create|make|produce|generate|fill|export|save)/i;
 const HOW_TO_QUESTION_PATTERN = /^\s*(?:(?:how|what|why|when|where)\b|请问|如何|怎么|怎样|什么是|能否解释|可以解释)[\s\S]*[?？]?\s*$/i;
-const SCRIPT_EXTENSIONS = new Set(['.py', '.js', '.ts', '.sh', '.mjs']);
 const FILE_FORMAT_SOURCE = REQUESTED_FILE_FORMATS.map(({ pattern }) => `(?:${pattern.source})`).join('|');
 const PRODUCE_VERB_SOURCE = '创建|制作|生成|做|填充|导出|保存|输出';
 /** 量化交付（生成一个/一份）才算要文件；「生成 pdf 的流程」这种紧挨着的提及不算。 */

@@ -13,6 +13,7 @@
 // ============================================================================
 
 import type { Message, ToolResult } from '../../../shared/contract';
+import { resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
 import { createFileArtifact } from '../../tools/artifacts/artifactMeta';
@@ -99,10 +100,11 @@ function replyFreshnessAnchor(messages: readonly Message[]): number {
 }
 
 /** 最终回复里链接到的、盘上核对过的本轮新文件（绝对路径）。 */
-function collectReplyProducedPaths(input: ProducedFileInput & { finalText: string }): string[] {
+function collectReplyProducedPaths(input: ProducedFileInput & { finalText: string }, forReplyArtifacts = false): string[] {
   return collectReportedFilesOnDisk(input.finalText, {
     cwd: input.workingDirectory,
     sinceMs: replyFreshnessAnchor(input.messages),
+    forReplyArtifacts,
   }).map((file) => file.path);
 }
 
@@ -137,10 +139,10 @@ function toolCarriedFilePaths(messages: readonly Message[]): Set<string> {
  */
 export async function collectReplyFileArtifacts(input: ProducedFileInput & { finalText: string }): Promise<ToolArtifact[] | undefined> {
   const carried = toolCarriedFilePaths(input.messages);
-  const paths = collectReplyProducedPaths(input).filter((filePath) => !carried.has(filePath.normalize('NFC')));
+  const paths = collectReplyProducedPaths(input, true).filter((filePath) => !carried.has(filePath.normalize('NFC')));
   if (paths.length === 0) return undefined;
   const artifacts = await Promise.all(paths.map((filePath) => createFileArtifact(
-    filePath, 'assistant', undefined, { role: 'deliverable' },
+    filePath, 'assistant', undefined, { role: resolveWrittenFileArtifactRole(filePath) },
   ).catch(() => undefined)));
   return artifacts.filter((artifact): artifact is ToolArtifact => artifact !== undefined);
 }

@@ -15,6 +15,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { NON_DELIVERABLE_DIRECTORY_NAMES, SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import type { ToolContext } from '../../protocol/tools';
 import { createFileArtifact } from './artifactMeta';
@@ -28,17 +29,26 @@ const COMMAND_OUTPUT_TOOL_NAMES = new Set(['bash', 'process', 'task_output']);
  */
 const PRODUCED_FILE_EXTENSION_SOURCE = 'xlsx|xls|docx|pptx|ppt|pdf|csv|png|jpe?g|wav|mp3|html?|zip';
 
-/** 扩展名锚点：`.xlsx` 后面不能再接字母数字（a.html5、a.xlsx.bak 都不是这种扩展名）。 */
-const EXTENSION_ANCHOR = new RegExp(
-  String.raw`\.(?:${PRODUCED_FILE_EXTENSION_SOURCE})(?![A-Za-z0-9_]|\.[A-Za-z0-9])`,
-  'gi',
-);
+function reportedPathPatterns(extensionSource: string) {
+  return {
+    extensionAnchor: new RegExp(
+      String.raw`\.(?:${extensionSource})(?![A-Za-z0-9_]|\.[A-Za-z0-9])`,
+      'gi',
+    ),
+    windowsDrivePath: new RegExp(
+      String.raw`[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]*?\.(?:${extensionSource})(?![A-Za-z0-9_]|\.[A-Za-z0-9])`,
+      'gi',
+    ),
+  };
+}
 
-/** 盘符路径（C:\Users\me\report.xlsx）：反斜杠在通用扫描里是边界，整段单独认。 */
-const WINDOWS_DRIVE_PATH = new RegExp(
-  String.raw`[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]*?\.(?:${PRODUCED_FILE_EXTENSION_SOURCE})(?![A-Za-z0-9_]|\.[A-Za-z0-9])`,
-  'gi',
-);
+const COMMAND_PATH_PATTERNS = reportedPathPatterns(PRODUCED_FILE_EXTENSION_SOURCE);
+const REPLY_ARTIFACT_PATH_PATTERNS = reportedPathPatterns([
+  PRODUCED_FILE_EXTENSION_SOURCE,
+  'md',
+  'json',
+  ...Array.from(SCRIPT_EXTENSIONS, (extension) => extension.slice(1)),
+].join('|'));
 
 /** 路径 token 的左边界：空白、引号、括号、中英文标点。反斜杠也算边界（盘符路径单独认）。 */
 const PATH_DELIMITER = /[\s"'`<>|*?()[\]{}，。；：！？、：「」『』【】《》（）；;！？,，=\\]/u;
@@ -55,13 +65,6 @@ const MAX_REPORTED_PATHS_PER_TEXT = 40;
  * 刚写出的文件不会因为盘上记的时间比启动时刻略早而被判成旧文件。
  */
 const PRODUCED_FILE_MTIME_SKEW_MS = 2_000;
-
-/** 依赖、版本控制和工具缓存目录：里面的文件是装出来的，不是用户带走的产物。 */
-const NON_DELIVERABLE_DIRECTORY_NAMES = new Set([
-  'node_modules', 'site-packages', 'dist-packages', '__pycache__', '.git', '.venv', 'venv',
-  '.cache', '.npm', '.pnpm-store', '.yarn', '.tox', '.pytest_cache', '.mypy_cache', '.ruff_cache',
-  'deriveddata', 'pods', '.gradle', '.m2', '.cargo', 'caches',
-]);
 
 interface ReportedProducedFile {
   /** 盘上真实命中的路径（macOS 可能是 NFD 形态，读文件要用它） */
@@ -96,12 +99,12 @@ function candidateRaws(token: string): string[] {
 }
 
 /** 从一段文本里抽出「像文件路径、且以交付物扩展名结尾」的 token（原样，未解析）。 */
-function extractReportedFilePaths(text: string): string[] {
-  const drivePaths = text.match(WINDOWS_DRIVE_PATH) ?? [];
+function extractReportedFilePaths(text: string, { extensionAnchor, windowsDrivePath }: ReturnType<typeof reportedPathPatterns>): string[] {
+  const drivePaths = text.match(windowsDrivePath) ?? [];
   // 先把盘符路径整段认走并抹平，通用扫描才不会把它的最后一段当成相对路径。
-  const scanned = drivePaths.length > 0 ? text.replace(WINDOWS_DRIVE_PATH, (match) => ' '.repeat(match.length)) : text;
+  const scanned = drivePaths.length > 0 ? text.replace(windowsDrivePath, (match) => ' '.repeat(match.length)) : text;
   const raws: string[] = [...drivePaths];
-  for (const match of scanned.matchAll(EXTENSION_ANCHOR)) {
+  for (const match of scanned.matchAll(extensionAnchor)) {
     const dotIndex = match.index ?? -1;
     if (dotIndex < 0) continue;
     const end = dotIndex + match[0].length;
@@ -122,9 +125,9 @@ function extractReportedFilePaths(text: string): string[] {
   return raws;
 }
 
-function isNonDeliverableLocation(filePath: string): boolean {
+function isNonDeliverableLocation(filePath: string, forReplyArtifacts: boolean): boolean {
   if (filePath.split(/[\\/]+/).some((segment) => NON_DELIVERABLE_DIRECTORY_NAMES.has(segment.toLowerCase()))) {
-    return true;
+    return !forReplyArtifacts;
   }
   // pip install --target 装进来的 Python 包目录自带模板 .docx，不是交付物（与 newOfficeFiles 同一条规矩）。
   const parent = dirname(filePath);
@@ -151,15 +154,17 @@ function statFreshNonEmptyFile(filePath: string, sinceMs: number): ReportedProdu
  */
 export function collectReportedFilesOnDisk(
   text: string,
-  options: { cwd: string; sinceMs: number },
+  options: { cwd: string; sinceMs: number; forReplyArtifacts?: boolean },
 ): ReportedProducedFile[] {
   const files: ReportedProducedFile[] = [];
   const seen = new Set<string>();
-  for (const raw of extractReportedFilePaths(text)) {
+  const forReplyArtifacts = options.forReplyArtifacts ?? false;
+  const patterns = forReplyArtifacts ? REPLY_ARTIFACT_PATH_PATTERNS : COMMAND_PATH_PATTERNS;
+  for (const raw of extractReportedFilePaths(text, patterns)) {
     const resolved = resolveReportedPath(raw, options.cwd).normalize('NFC');
     if (seen.has(resolved)) continue;
     seen.add(resolved);
-    if (isNonDeliverableLocation(resolved)) continue;
+    if (isNonDeliverableLocation(resolved, forReplyArtifacts)) continue;
     const info = statFreshNonEmptyFile(resolved, options.sinceMs);
     if (info) files.push(info);
   }
