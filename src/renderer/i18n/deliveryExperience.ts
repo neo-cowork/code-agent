@@ -28,7 +28,7 @@ export const deliveryExperienceZh = {
     recovered: '后续修改已成功', checkCharacters: '检查文档中的异常字符',
     labelSeparator: '；',
     // Neo 操作电脑 / 浏览器时自动保存的截图（文件名是「工具名-时间戳」）在卡片上的显示名；文件本身不改名。
-    toolScreenshot: '截图', toolScreenshotAt: '截图 · {time}',
+    toolScreenshot: '屏幕截图', toolScreenshotAt: '屏幕截图 · {time}',
     // 媒体结果卡 / 放大查看的来源行（工具结果 / 输出文件 · N 个输入素材 · 失败）
     mediaSource: { attachment: '附件', markdown: '正文图片', tool_result: '工具结果', artifact: '输出文件' },
     mediaInputCount: { one: '{count} 个输入素材', other: '{count} 个输入素材' },

@@ -73,10 +73,10 @@ function clock(timestamp: number, lang: Lang): string {
 const COPY = {
   zh: {
     heading: '电脑操作',
-    listRoots: '找到 Neo 能用的窗口',
-    generic: '电脑动作',
-    done: '找到 Neo 能用的窗口 · 已执行',
-    unsupported: '电脑动作 · 暂不支持',
+    listRoots: '查看可操作的窗口',
+    generic: '电脑操作',
+    done: '查看可操作的窗口 · 已执行',
+    unsupported: '电脑操作 · 暂不支持',
     executeGoalDone: '在应用里逐步完成任务 · 已执行',
     ended: '本次操作已结束，控制权已交还给你',
     ending: '正在结束本次操作并交还控制权',
@@ -86,7 +86,7 @@ const COPY = {
     evidenceAnalyzed: '已查看证据；这一步没有设定预期结果。',
     delivery: '动作送达',
     output: '产物 1',
-    screenshot: '截图',
+    screenshot: '屏幕截图',
   },
   en: {
     heading: 'Computer use',
