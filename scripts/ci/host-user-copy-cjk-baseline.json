@@ -280,7 +280,6 @@
     "src/host/tools/vision/browserRiskGate.ts": 1,
     "src/host/tools/vision/browserUploadApproval.ts": 1,
     "src/host/tools/vision/browserWorkbenchIntent.ts": 1,
-    "src/host/tools/vision/guiAgent.ts": 3,
     "src/host/tools/vision/screenshot.ts": 1,
     "src/host/tools/web/firecrawlClient.ts": 1
   }
