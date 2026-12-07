@@ -12,6 +12,7 @@ import {
   Panel,
   useNodesState,
   useEdgesState,
+  useViewportStore,
   BackgroundVariant,
   MarkerType,
   type Node,
@@ -52,6 +53,9 @@ const nodeTypes = {
 const edgeTypes = {
   dependency: DependencyEdge,
 };
+
+// React Flow 12 reserved (1 - 1 / 1.2) / 2 of the viewport on each side.
+const fitViewOptions = { padding: `${100 / 12}%` } as const;
 
 // 默认边样式
 const defaultEdgeOptions = {
@@ -229,21 +233,14 @@ export const DAGViewer = memo(({
           edgeTypes={edgeTypes}
           defaultEdgeOptions={defaultEdgeOptions}
           fitView
-          fitViewOptions={{ padding: '8.3333%' }}
+          fitViewOptions={fitViewOptions}
           forceColorMode="light"
           minZoom={0.1}
           maxZoom={2}
           proOptions={{ hideAttribution: true }}
         >
           {/* 背景 */}
-          {showBackground && (
-            <Background
-              variant={BackgroundVariant.Dots}
-              gap={20}
-              size={1}
-              color="#374151"
-            />
-          )}
+          {showBackground && <DAGBackground />}
 
           {/* 控制器 */}
           {showControls && (
@@ -285,6 +282,20 @@ export const DAGViewer = memo(({
 });
 
 DAGViewer.displayName = 'DAGViewer';
+
+function DAGBackground() {
+  const zoom = useViewportStore((state) => state.transform[2]);
+  return (
+    <Background
+      variant={BackgroundVariant.Dots}
+      gap={20}
+      size={1}
+      color="#374151"
+      // React Flow 12 applied a one-screen-pixel offset at every zoom level.
+      offset={1 / zoom}
+    />
+  );
+}
 
 /**
  * DAG 状态面板
