@@ -23,6 +23,7 @@ import { useAppStore } from '../../../../stores/appStore';
 import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import type { Language } from '../../../../i18n';
+import { interpolatePlural, type PluralTemplates } from '../../../../i18n/interpolate';
 import { toolScreenshotDisplayName } from '../../../../utils/toolScreenshotLabel';
 
 // react-konva 经 AnnotationLayer 进入，懒加载让它留在聊天主 chunk 之外。
@@ -162,18 +163,22 @@ export function getMediaAssetAvailableActions(
   return actions;
 }
 
-const SOURCE_LABELS: Record<SessionMediaAsset['source'], string> = {
-  attachment: '附件',
-  markdown: '正文图片',
-  tool_result: '工具结果',
-  artifact: '输出文件',
-};
+interface MediaSourceCopy {
+  mediaSource: Record<SessionMediaAsset['source'], string>;
+  mediaInputCount: PluralTemplates;
+  mediaStateFailed: string;
+  mediaStatePending: string;
+}
 
-export function getMediaAssetSourceSummary(asset: SessionMediaAsset): string {
-  const sourceLabels = Array.from(new Set(asset.sources.map((source) => SOURCE_LABELS[source.source])));
-  const sourceText = sourceLabels.length ? sourceLabels.join(' / ') : SOURCE_LABELS[asset.source];
-  const parentText = asset.parentAssetIds?.length ? ` · ${asset.parentAssetIds.length} 个输入素材` : '';
-  const stateText = asset.state === 'failed' ? ' · 失败' : asset.state === 'pending' ? ' · 生成中' : '';
+export function getMediaAssetSourceSummary(asset: SessionMediaAsset, copy: MediaSourceCopy): string {
+  const sourceLabels = Array.from(new Set(asset.sources.map((source) => copy.mediaSource[source.source])));
+  const sourceText = sourceLabels.length ? sourceLabels.join(' / ') : copy.mediaSource[asset.source];
+  const parentText = asset.parentAssetIds?.length
+    ? ` · ${interpolatePlural(copy.mediaInputCount, asset.parentAssetIds.length)}`
+    : '';
+  const stateText = asset.state === 'failed'
+    ? ` · ${copy.mediaStateFailed}`
+    : asset.state === 'pending' ? ` · ${copy.mediaStatePending}` : '';
   return `${sourceText}${parentText}${stateText}`;
 }
 
@@ -506,7 +511,7 @@ export function MediaAssetLightbox({
   const { t, language } = useI18n();
   const src = getRenderableMediaSrc(asset);
   const displayName = getMediaAssetDisplayName(asset, t.deliveryExperience, language);
-  const sourceSummary = getMediaAssetSourceSummary(asset);
+  const sourceSummary = getMediaAssetSourceSummary(asset, t.deliveryExperience);
   const parentLabels = getMediaAssetParentLabels(asset);
   const sourceLabels = getMediaAssetSourceLabels(asset, t.deliveryExperience, language);
 

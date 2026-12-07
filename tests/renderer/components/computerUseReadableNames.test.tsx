@@ -546,6 +546,9 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
     );
     expect(container.textContent).toContain(label());
     expect(container.querySelector(`img[alt="${label()}"]`)).toBeTruthy();
+    // 结果卡的来源行跟随界面语言（英文界面不出现「工具结果」）。
+    expect(container.textContent).toContain(lang === 'en' ? 'Tool result' : '工具结果');
+    if (lang === 'en') expect(container.textContent).not.toContain('工具结果');
     expectNoInternalNames(container.textContent);
     cleanup();
 

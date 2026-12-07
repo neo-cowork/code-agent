@@ -29,6 +29,10 @@ export const deliveryExperienceZh = {
     labelSeparator: '；',
     // Neo 操作电脑 / 浏览器时自动保存的截图（文件名是「工具名-时间戳」）在卡片上的显示名；文件本身不改名。
     toolScreenshot: '截图', toolScreenshotAt: '截图 · {time}',
+    // 媒体结果卡 / 放大查看的来源行（工具结果 / 输出文件 · N 个输入素材 · 失败）
+    mediaSource: { attachment: '附件', markdown: '正文图片', tool_result: '工具结果', artifact: '输出文件' },
+    mediaInputCount: { one: '{count} 个输入素材', other: '{count} 个输入素材' },
+    mediaStateFailed: '失败', mediaStatePending: '生成中',
   },
 };
 export const deliveryExperienceEn: typeof deliveryExperienceZh = {
@@ -61,5 +65,8 @@ export const deliveryExperienceEn: typeof deliveryExperienceZh = {
     recovered: 'A later edit succeeded', checkCharacters: 'Check the document for invalid characters',
     labelSeparator: '; ',
     toolScreenshot: 'Screenshot', toolScreenshotAt: 'Screenshot · {time}',
+    mediaSource: { attachment: 'Attachment', markdown: 'Image in reply', tool_result: 'Tool result', artifact: 'Output file' },
+    mediaInputCount: { one: '{count} input image', other: '{count} input images' },
+    mediaStateFailed: 'Failed', mediaStatePending: 'Generating',
   },
 };

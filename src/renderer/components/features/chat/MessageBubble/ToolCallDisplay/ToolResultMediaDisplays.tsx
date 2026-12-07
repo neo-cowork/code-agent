@@ -191,7 +191,7 @@ export function GenericMediaResultDisplay({
   const [lightboxAsset, setLightboxAsset] = useState<SessionMediaAsset | null>(null);
   const mediaSrc = getRenderableMediaSrc(asset);
   const displayName = getMediaAssetDisplayName(asset, t.deliveryExperience, language);
-  const sourceText = getMediaAssetSourceSummary(asset);
+  const sourceText = getMediaAssetSourceSummary(asset, t.deliveryExperience);
   const placeholderText = asset.state === 'failed'
     ? '媒体生成失败'
     : asset.state === 'pending'
