@@ -872,6 +872,8 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     aliases: ['ocr', 'image text', '识别图片文字', '截图找字'],
     source: 'builtin',
   },
+  // Computer Use 插件注册才可加载；不进默认摘要（固定开销不变），靠截屏意图预载 / ToolSearch / 未加载自愈拿到
+  { name: 'screenshot', shortDescription: '截取当前屏幕或指定窗口（Computer Use 插件）', tags: ['vision'], aliases: ['screen capture', 'capture screen', '截屏', '截图', '屏幕截图'], omitFromPromptSummary: true, source: 'builtin' },
   {
     name: 'photo_archive',
     shortDescription: '照片归档：人脸聚类 + 主题分类并入库',
@@ -1161,7 +1163,7 @@ export const TOOL_ALIASES: Record<string, string> = {
   web_fetch: 'WebFetch',
   browser_action: 'Browser',
   Computer: 'computer_use',
-  screenshot: 'computer_use',
+  // screenshot 不设别名：Computer Use 插件常驻注册它，computer_use 只在 CUA V2 下注册，改名会指向不存在的工具
   ask_user_question: 'AskUserQuestion',
   session_manager: 'SessionManager',
   create_session: 'SessionManager',
