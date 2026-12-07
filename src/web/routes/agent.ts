@@ -77,6 +77,7 @@ import { composeDesignCanvasSystemPrompt } from '../../shared/design/canvasSessi
 import { AgentRunController } from './agentRunController';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
 import { getTaskManager } from '../../host/task/TaskManager';
+import { beginSteerSupersede, clearSteerSupersede } from '../../host/agent/steerSupersedeRegistry';
 import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
@@ -947,6 +948,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // user turn; leave background work that is not awaiting approval running.
     if (!('delegationOrigin' in transport && transport.delegationOrigin)) {
       getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
+      clearSteerSupersede(sessionId, clientMessageId);
     }
 
     if (transport.connectedClient) {
@@ -2108,6 +2110,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         attachments,
         context,
       };
+      beginSteerSupersede(sessionId, clientMessageId);
       // 等新一轮真登记起跑再回执：先答 steered 再只写日志，起跑失败（会话被旧 run 占着等）时
       // 界面永远停在「正在发送消息…」（N-FIX-SEND-HANGS-WHEN-PARKED-RUN-SUPERSEDE-FAILS）。
       const started = await new Promise<{ ok: true } | { ok: false; status: number; code: string }>((resolve) => {
@@ -2161,7 +2164,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     });
 
     try {
+      beginSteerSupersede(targetSessionId, clientMessageId);
       supersedeForegroundInteractiveApprovals(targetSessionId);
+      getTaskManager().supersedeBackgroundApprovalsForSteer(targetSessionId);
       logger.info('[AgentRouter] /interrupt checked foreground approvals before steer', { runId: targetRunId });
       const outcome = await steerOrQueue(activeLoop, {
         sessionId: targetSessionId,

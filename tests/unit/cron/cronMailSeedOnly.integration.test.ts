@@ -92,6 +92,8 @@ vi.mock('../../../src/host/task', () => ({
   getTaskManager: () => ({
     waitUntilReady: async () => true,
     getOrCreateCurrentOrchestrator: () => state.orchestrator,
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: vi.fn(),
     cleanup: vi.fn(),
   }),
 }));

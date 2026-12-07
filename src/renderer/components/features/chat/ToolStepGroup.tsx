@@ -314,7 +314,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     const timedOut = request.decision === 'timeout';
     const superseded = request.decision === 'superseded';
     const statusLabel = superseded
-      ? p.settledSuperseded
+      ? `${p.settledSuperseded} · ${p.settledSupersededHint}`
       : timedOut ? p.settledTimeout : denied ? p.settledDenied : p.settledAllowed;
     // 批了但没成功（失败或还没结果）：回执只说批准了什么，不用完成时；结论由失败行给一次。
     const humanizedStep = denied || timedOut || toolCall.success === true
