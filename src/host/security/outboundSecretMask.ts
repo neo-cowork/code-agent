@@ -684,3 +684,47 @@ export function applyOutboundSecretMask(
     },
   };
 }
+
+/**
+ * 先掩后截。调用方若先 slice 再把残段放进引号，remnant 规则只认 `...` / 换行 / 文末，
+ * 引号会把被切开的令牌、卡号、邮箱尾段挡住，明文出云。全文先走 maskText，占位符进
+ * 同一张 placeholderToValue，回包还原仍然认得；截断点落在占位符内部时退到占位符之前。
+ * 开关关或 settings 不可读时与 `text.slice(0, maxChars)` 字节相同。替换回执的收集窗口
+ * 与 applyOutboundSecretMask 相同：同步、结束即清空，真发生替换才记入回执。
+ */
+export function truncateForOutbound(text: string, maxChars: number): string {
+  let enabled: boolean;
+  try {
+    enabled = getConfigService().getSettings().privacy?.outboundSecretMask === true;
+  } catch {
+    return text.slice(0, maxChars);
+  }
+  if (!enabled) return text.slice(0, maxChars);
+
+  const replacements: OutboundMaskReplacementRecord[] = [];
+  replacementReceipt = replacements;
+  let masked: string;
+  try {
+    masked = maskText(text);
+  } catch (error) {
+    throw new Error(MASK_FAILED_MESSAGE, { cause: error });
+  } finally {
+    replacementReceipt = null;
+  }
+  recordOutboundMaskedRequest(replacements);
+  return sliceBeforeSplitPlaceholder(masked, maxChars);
+}
+
+function sliceBeforeSplitPlaceholder(masked: string, maxChars: number): string {
+  const sliced = masked.slice(0, maxChars);
+  if (sliced.length === masked.length) return masked;
+  const pattern = /\{\{SECRET_[A-Z0-9_]+_[0-9a-f]{8}\}\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(masked)) !== null) {
+    const start = match.index;
+    const finish = start + match[0].length;
+    if (start >= sliced.length) break;
+    if (finish > sliced.length) return masked.slice(0, start);
+  }
+  return sliced;
+}
