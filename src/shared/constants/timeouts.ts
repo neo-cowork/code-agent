@@ -118,7 +118,7 @@ export const NOTIFICATION_BUDGET = {
   HELD_FILE_NAME: 'held-notifications.json',
 } as const;
 
-/** Shell-absent needs-input banners: fold a burst, then wait for resolution or quiet. */
+/** Needs-input banner fold window: drives the renderer per-session fold (production path) and the shell-absent native fallback (fold a burst, then wait for resolution or quiet). */
 export const NEEDS_INPUT_NATIVE_FALLBACK = {
   FOLD_WINDOW_MS: 3_000,
   QUIET_PERIOD_MS: 600_000,
