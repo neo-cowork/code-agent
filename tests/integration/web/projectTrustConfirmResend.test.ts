@@ -28,7 +28,7 @@ beforeAll(async () => {
     logOverride: { 'empty-import-meta': 'silent' },
     alias: { electron: './src/web/electronMock.ts', pdfkit: 'pdfkit/js/pdfkit.standalone.js' },
     external: ['better-sqlite3', 'keytar', 'playwright', 'playwright-core', 'chromium-bidi',
-      'sharp', 'node-pty', '@ui-tars/sdk', 'onnxruntime-node'],
+      'sharp', 'node-pty', 'onnxruntime-node'],
   };
   const results = await Promise.allSettled([
     build({ ...options, entryPoints: ['src/web/webServer.ts'], outfile: path.join(bundleRoot, 'webServer.cjs') }),

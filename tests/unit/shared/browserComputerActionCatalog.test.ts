@@ -11,7 +11,6 @@ import { browserActionSchema } from '../../../src/host/plugins/builtin/browserCo
 import { browserSchema } from '../../../src/host/plugins/builtin/browserControl/browser.schema';
 import { computerUseSchema } from '../../../src/host/plugins/builtin/computerUse/computerUse.schema';
 import { computerSchema } from '../../../src/host/plugins/builtin/computerUse/computer.schema';
-import { guiAgentSchema } from '../../../src/host/plugins/builtin/computerUse/guiAgent.schema';
 import { cuaStatefulComputerUseSchema } from '../../../src/host/plugins/builtin/computerUse/cuaStatefulComputerUse.schema';
 
 function stringEnum(schema: typeof browserActionSchema, property: string): string[] {
@@ -63,7 +62,6 @@ describe('browser/computer action catalog', () => {
         .toContain(entry!.consequence);
     }
 
-    expect(guiAgentSchema.inputSchema.required).toContain('task');
     expect(getStrictBrowserComputerActionCatalogEntry('gui_agent', 'run', { action: 'run' }))
       .toMatchObject({ tool: 'gui_agent', action: 'run', consequence: 'external_side_effect' });
   });
