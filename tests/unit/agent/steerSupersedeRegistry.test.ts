@@ -88,6 +88,11 @@ describe('改向作废登记', () => {
     noteSteerSuperseded(request());
     beginSteerSupersede('s1');
     expect(refuseSupersededReRequest(request({ id: 'perm-4' }), () => {})).toBeUndefined();
+
+    // 没有改向在场时作废的卡不留记录（审批岛的作废只在改向入口之后才算数）。
+    clearSteerSupersede('s1');
+    noteSteerSuperseded(request());
+    expect(refuseSupersededReRequest(request({ id: 'perm-5' }), () => {})).toBeUndefined();
   });
 
   it('卡片引用锚点：锚在改向之前的那句话不再引用，改向消息自己和之后的话照常引用', () => {

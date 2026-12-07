@@ -54,16 +54,14 @@ export function beginSteerSupersede(sessionId: string | null | undefined, steerM
   logger.info('Steer recorded: approvals it voids are remembered until the next user message', { sessionId, steerMessageId: steerMessageId ?? null });
 }
 
-/** 改向作废了一张卡：记下它的操作指纹。各审批岛在作废时逐张调用。 */
+/**
+ * 改向作废了一张卡：记下它的操作指纹。各审批岛在作废时逐张调用。
+ * 只记进已开始的改向（改向入口先 beginSteerSupersede）；没有改向在场的作废不留记录。
+ */
 export function noteSteerSuperseded(request: PermissionRequest): void {
-  const fingerprints = fingerprintsOf(request);
-  if (!request.sessionId || fingerprints.length === 0) return;
-  let entry = steers.get(request.sessionId);
-  if (!entry) {
-    entry = { steeredAt: Date.now(), fingerprints: new Set() };
-    steers.set(request.sessionId, entry);
-  }
-  for (const fingerprint of fingerprints) entry.fingerprints.add(fingerprint);
+  const entry = request.sessionId ? steers.get(request.sessionId) : undefined;
+  if (!entry) return;
+  for (const fingerprint of fingerprintsOf(request)) entry.fingerprints.add(fingerprint);
 }
 
 /** 这个会话来了下一条用户消息：改向记录作废。改向本身起的那一轮（同一条消息）不算。 */
