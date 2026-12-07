@@ -48,6 +48,12 @@ export async function loadMermaid(theme: MermaidThemeName = 'dark'): Promise<Mer
       startOnLoad: false,
       // 流式中部分代码必然阶段性 parse 失败，禁止 mermaid 往 document.body 插错误炸弹 SVG
       suppressErrorRendering: true,
+      layout: 'dagre',
+      look: 'classic',
+      flowchart: {
+        wrappingWidth: 200,
+        minNodeWidth: 0,
+      },
       theme: BASE_THEME[theme],
       themeVariables: THEME_VARIABLES[theme],
     });
