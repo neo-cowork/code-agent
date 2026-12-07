@@ -8,6 +8,8 @@
 //   * INTERACTION_TIMEOUTS.USER_QUESTION 超时
 // ============================================================================
 
+import { designNotificationCopy } from '../../../../shared/i18n/designNotifications';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type {
   ToolHandler,
   ToolModule,
@@ -118,10 +120,11 @@ export async function executeProposeCanvasOps(
 
   try {
     const { notificationService } = await import('../../../services/infra/notificationService');
+    const copy = designNotificationCopy[getHostUiLocale()];
     notificationService.notifyNeedsInput({
       sessionId: ctx.sessionId || '',
-      title: '画布修改待确认',
-      body: rationale || `${ops.length} 项画布修改待你确认`,
+      title: copy.canvasTitle,
+      body: rationale || copy.canvasBodyFallback(ops.length),
     });
   } catch {
     /* ignore */

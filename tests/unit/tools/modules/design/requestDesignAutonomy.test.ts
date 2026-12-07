@@ -6,6 +6,12 @@ const sendMock = vi.hoisted(() => vi.fn());
 const getAllWindowsMock = vi.hoisted(() => vi.fn());
 const hasInteractiveRendererMock = vi.hoisted(() => vi.fn());
 const notifyNeedsInputMock = vi.hoisted(() => vi.fn());
+const ui = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
+
+vi.mock('../../../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui }) }),
+}));
+
 const captured = vi.hoisted(() => ({ responseCb: undefined as undefined | ((e: unknown, d: unknown) => unknown) }));
 
 vi.mock('../../../../../src/host/platform', () => ({
@@ -36,6 +42,7 @@ const denyAll: CanUseToolFn = async () => ({ allow: false, reason: 'blocked' });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  ui.language = 'zh';
   getAllWindowsMock.mockReturnValue([]);
   hasInteractiveRendererMock.mockReturnValue(false);
 });
@@ -47,6 +54,30 @@ describe('schema', () => {
     expect(requestDesignAutonomyModule.schema.permissionLevel).toBe('execute');
     expect(requestDesignAutonomyModule.schema.inputSchema.required).toEqual(['goal']);
   });
+});
+
+it.each([
+  { language: 'zh', title: '设计自动探索待确认', body: '探索设计方向', args: { goal: '探索设计方向' } },
+  { language: 'en', title: 'Design exploration needs your approval', body: 'Explore design directions', args: { goal: 'Explore design directions' } },
+] as const)('localizes the $language approval notification with body "$body"', async ({ language, title, body, args }) => {
+  ui.language = language;
+  getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+  hasInteractiveRendererMock.mockReturnValue(true);
+  const controller = new AbortController();
+  const handler = await requestDesignAutonomyModule.createHandler();
+  const execute = handler.execute(args, makeCtx({ abortSignal: controller.signal }), allowAll);
+  try {
+    await vi.waitFor(() => expect(notifyNeedsInputMock).toHaveBeenCalledTimes(1));
+    const notification = notifyNeedsInputMock.mock.calls[0][0];
+    expect(notification).toMatchObject({ title, body });
+    if (language === 'en') {
+      expect(notification.title).toMatch(/^[^㐀-鿿]*$/);
+      expect(notification.body).toMatch(/^[^㐀-鿿]*$/);
+    }
+  } finally {
+    controller.abort();
+    await execute;
+  }
 });
 
 describe('IPC 协议契约', () => {
