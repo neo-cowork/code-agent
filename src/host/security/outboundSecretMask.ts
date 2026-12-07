@@ -28,8 +28,9 @@
 // 止，绝不静默明文外发。接线点同语义：ModelRouter._callProvider（legacy 引擎）、
 // adapters/aiSdkAdapter.inferenceViaAiSdk（默认引擎的主 loop / provider fallback /
 // 子代理公共入口）与 quickModel（后续建议 / 归档判断这类快模型旁路）。
-// 每份出云消息只过一次掩码。规则只吃明文：占位符文本再过一遍 env-secret 规则会被掩成
-// 嵌套占位符，所以 maskOutboundText 里反查排在规则之后（见该函数注释）。
+// 规则只吃明文。maskText 遇到已经生成的完整占位符会原样留下，不喂给规则：env-secret
+// 的值字符集含 `{` 不含 `}`，`KEY={{SECRET_…}}` 再扫一遍会套成嵌套占位符，并把半截
+// 占位符记成原值。maskOutboundText 里反查仍排在规则之后（见该函数注释）。
 
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
@@ -281,7 +282,14 @@ function maskPrivateRules(text: string): string {
 }
 
 function maskText(text: string): string {
-  return maskPrivateRules(maskSharedRules(text));
+  // 先掩后截的文本还会再进 applyOutboundSecretMask。完整占位符按段隔开，规则只扫明文段。
+  // 同一次调用里刚产出的占位符仍留在该段，后面的规则看得到（url-query-token 会展开内层）。
+  if (!text.includes('{{SECRET_')) return maskPrivateRules(maskSharedRules(text));
+  const pattern = new RegExp(`(${PLACEHOLDER_PATTERN.source})`, 'g');
+  return text
+    .split(pattern)
+    .map((part, index) => (index % 2 === 1 ? part : maskPrivateRules(maskSharedRules(part))))
+    .join('');
 }
 
 function maskSharedRules(text: string): string {
@@ -689,6 +697,8 @@ export function applyOutboundSecretMask(
  * 先掩后截。调用方若先 slice 再把残段放进引号，remnant 规则只认 `...` / 换行 / 文末，
  * 引号会把被切开的令牌、卡号、邮箱尾段挡住，明文出云。全文先走 maskText，占位符进
  * 同一张 placeholderToValue，回包还原仍然认得；截断点落在占位符内部时退到占位符之前。
+ * 调用方随后还会进 applyOutboundSecretMask。maskText 跳过这里已经写好的完整占位符，
+ * 第二次不会把 `KEY={{SECRET_…}}` 套成嵌套占位符，也不会把半截占位符写进反查表。
  * 开关关或 settings 不可读时与 `text.slice(0, maxChars)` 字节相同。替换回执的收集窗口
  * 与 applyOutboundSecretMask 相同：同步、结束即清空，真发生替换才记入回执。
  */

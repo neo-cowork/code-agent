@@ -170,4 +170,50 @@ describe('intent classifier truncated secret', () => {
     const text = `Bearer ${TOKEN}TAIL`;
     expect(truncateForOutbound(text, 12)).toBe(text.slice(0, 12));
   });
+
+  it('does not nest an env-assignment placeholder when the masked cut is masked again', async () => {
+    // env-secret 的值字符集含 `{` 不含 `}`。先掩后截再走 applyOutboundSecretMask 时，
+    // `KEY={{SECRET_…}}` 会被套成 `KEY={{SECRET_…}}}}`，半截占位符写进反查表，
+    // 下一轮同一密钥还原只剩字面占位符。
+    const secret = 'sk-n3st9k4pLm2qW8xY';
+    const beside = 'Lm2qW8xY91.Lm2qW8xY92.Lm2qW8xY93';
+    const message = `OPENAI_API_KEY=${secret}\n${'a'.repeat(200)}`;
+    const captured = await capturedMessages(message);
+    const session = applyOutboundSecretMask(captured);
+    if (!session) throw new Error('mask session missing');
+    const sent = session.messages[0]?.content;
+    if (typeof sent !== 'string') throw new Error('missing outbound text');
+    expect(sent).toMatch(/OPENAI_API_KEY=\{\{SECRET_ENV_SECRET_[0-9a-f]{8}\}\}(?!\})/);
+    expect(sent).not.toContain(secret);
+    expect(sent).not.toContain('}}}}');
+    const restoredCut = session.restore({ type: 'text', content: sent }).content;
+    expect(restoredCut).toContain(`OPENAI_API_KEY=${secret}`);
+    expect(restoredCut).not.toContain('{{SECRET');
+
+    const follow = applyOutboundSecretMask([
+      { role: 'user', content: `OPENAI_API_KEY=${secret}` },
+    ]);
+    if (!follow) throw new Error('follow-up mask session missing');
+    const followText = follow.messages[0]?.content;
+    if (typeof followText !== 'string') throw new Error('missing follow-up text');
+    expect(followText).toMatch(/^OPENAI_API_KEY=\{\{SECRET_ENV_SECRET_[0-9a-f]{8}\}\}$/);
+    expect(followText).not.toContain(secret);
+    expect(followText).not.toContain('}}}}');
+    expect(follow.restore({ type: 'text', content: followText }).content).toBe(`OPENAI_API_KEY=${secret}`);
+
+    const premasked = truncateForOutbound(`OPENAI_API_KEY=${secret}`, 500);
+    const combined = applyOutboundSecretMask([
+      { role: 'user', content: `${premasked} Bearer ${beside}` },
+    ]);
+    if (!combined) throw new Error('combined mask session missing');
+    const combinedText = combined.messages[0]?.content;
+    if (typeof combinedText !== 'string') throw new Error('missing combined text');
+    expect(combinedText).toMatch(/OPENAI_API_KEY=\{\{SECRET_ENV_SECRET_[0-9a-f]{8}\}\}(?!\})/);
+    expect(combinedText).not.toContain(secret);
+    expect(combinedText).not.toContain(beside);
+    expect(combinedText).not.toContain('}}}}');
+    expect(combined.restore({ type: 'text', content: combinedText }).content).toBe(
+      `OPENAI_API_KEY=${secret} Bearer ${beside}`,
+    );
+  });
 });
