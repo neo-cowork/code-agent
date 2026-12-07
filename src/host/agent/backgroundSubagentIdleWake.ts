@@ -8,7 +8,8 @@ import { createLogger } from '../services/infra/logger';
 import { formatSystemReminderForCompletions, type SubagentCompletionRecord } from './subagentCompletionNotification';
 import { isSessionNotAccessibleError } from '../services/commandCenter/sessionAccessRetry';
 import { withBackgroundCompletionWake } from '../task/backgroundCompletionWakeScope';
-import { createBackgroundWakeCompletionFallback } from '../task/backgroundWakeCompletionNotice';
+import { settleWakeCompletionNotice } from '../task/backgroundWakeCompletionNotice';
+import { taskNoticeMark } from '../services/infra/taskNoticeMarks';
 
 const logger = createLogger('BackgroundSubagentIdleWake');
 
@@ -28,13 +29,16 @@ async function flushWake(sessionId: string): Promise<void> {
   if (!batch) return;
   pendingWakeBySession.delete(sessionId);
   let recordFailure: ((error: unknown) => Promise<void>) | undefined;
-  let emitFallbackCompletionBanner: ((reason: string) => Promise<void>) | undefined;
+  // Notice marks of the helpers this wake took over; empty while nothing is owned.
+  let ownedNoticeMarks: number[] = [];
+  let noticeReason = 'wake_start_failed';
+  let whenAgentEventsSettled: (() => Promise<void>) | undefined;
 
   try {
-    emitFallbackCompletionBanner = await createBackgroundWakeCompletionFallback(sessionId, logger);
     const { getTaskManager } = await import('../task/TaskManager');
     const { getApplicationRunRegistry } = await import('../app/applicationRunRegistry');
     const taskManager = getTaskManager();
+    whenAgentEventsSettled = () => taskManager.whenAgentEventsSettled(sessionId);
     const runRegistry = getApplicationRunRegistry();
     const state = taskManager.getSessionState(sessionId);
     const parentRunRegistered = runRegistry.hasSession(sessionId);
@@ -61,6 +65,8 @@ async function flushWake(sessionId: string): Promise<void> {
       logger.info('Background subagent completion wake skipped: no unconsumed completion records', { sessionId });
       return;
     }
+    // Helpers without a hand-off mark (recovered after a restart) are owed from this point.
+    ownedNoticeMarks = records.map((record) => registry.parentWakeNoticeMark(sessionId, record.agentId) ?? taskNoticeMark(sessionId));
 
     const messageMetadata: MessageMetadata = {
       automation: {
@@ -150,6 +156,8 @@ async function flushWake(sessionId: string): Promise<void> {
       ));
     } catch (error) {
       if (!(error instanceof RunSessionConflictError)) throw error;
+      // The parent run that won admission reads these records and owns their report.
+      ownedNoticeMarks = [];
       registry.restoreCompletionNotifications(records);
       logger.info('Background subagent completion wake deferred: parent run won admission', { sessionId });
       watchForIdleTransition(sessionId, runRegistry);
@@ -157,13 +165,9 @@ async function flushWake(sessionId: string): Promise<void> {
     } finally {
       stopObserving();
     }
-    if (failureMessage) {
-      await recordFailure(failureError ?? failureMessage);
-      await emitFallbackCompletionBanner('wake_failed');
-    } else if (!reportedToUser) {
-      await recordFailure('Wake turn returned without an assistant report');
-      await emitFallbackCompletionBanner('wake_no_report');
-    }
+    noticeReason = failureMessage ? 'wake_failed' : reportedToUser ? 'wake_report_without_notice' : 'wake_no_report';
+    if (failureMessage) await recordFailure(failureError ?? failureMessage);
+    else if (!reportedToUser) await recordFailure('Wake turn returned without an assistant report');
   } catch (error) {
     logger.warn('Failed to wake idle parent session for background subagent completion', {
       sessionId,
@@ -171,7 +175,9 @@ async function flushWake(sessionId: string): Promise<void> {
       error: String(error),
     });
     await recordFailure?.(error);
-    await emitFallbackCompletionBanner?.('wake_start_failed');
+  } finally {
+    // The reason only labels the log line; whether a banner goes out depends on the notice marks.
+    await settleWakeCompletionNotice({ sessionId, marks: ownedNoticeMarks, reason: noticeReason, logger, whenAgentEventsSettled });
   }
 }
 

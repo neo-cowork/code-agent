@@ -1,13 +1,6 @@
 // FB-2336：后台任务结束后的隐藏汇报轮，契约要正向告诉模型「确认交付物在不在用 ListDirectory，
 // 核对内容用 Read」——只描述这一轮能做什么，不点名工具面以外的工具，也不写「不能/禁用」（ADR-056）。
 // 经生产入口 createForegroundWake 取真实下发的 turnSystemContext 与工具面。
-// 唤醒失败兜底横幅走动态 import 的真模块会连带真实服务图；这里只拦执行不拦加载，
-// 其余 export 保持真实（sessionCommandCenter 等同图模块还指着 settleBackgroundOnTaskComplete）。
-vi.mock('../../../src/host/task/backgroundTaskTerminal', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  notifyForegroundTaskComplete: async () => {},
-}));
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionCommandTask } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import {

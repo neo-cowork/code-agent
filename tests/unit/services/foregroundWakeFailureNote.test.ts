@@ -1,10 +1,3 @@
-vi.mock('../../../src/host/task/backgroundTaskTerminal', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  notifyForegroundTaskComplete: async (sessionId: string, data: unknown) => {
-    h.fallbackCalls.push({ sessionId, data });
-  },
-}));
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Message } from '../../../src/shared/contract';
 import { findRegisteredSystemEvent } from '../../../src/shared/contract/systemEventRegistry';
@@ -22,7 +15,6 @@ import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 const h = vi.hoisted(() => ({
   added: [] as Array<{ sessionId: string; message: Message }>,
   emitted: [] as Array<{ sessionId: string; event: AgentEvent }>,
-  fallbackCalls: [] as Array<{ sessionId: string; data: unknown }>,
   busy: false,
   accessible: true,
 }));
@@ -87,7 +79,6 @@ describe('foreground wake failure note (default dependencies)', () => {
   beforeEach(() => {
     h.added.length = 0;
     h.emitted.length = 0;
-    h.fallbackCalls.length = 0;
     h.busy = false;
     h.accessible = true;
     orchestrator.sendMessage.mockImplementation(async () => {
@@ -233,28 +224,6 @@ describe('foreground wake failure note (default dependencies)', () => {
     await createForegroundWake()(task, 'completed');
     expect(h.added[0].message.metadata?.backgroundWakeFailed?.reason).toBe('owner_missing');
     expect(h.added[0].message.content).toContain('恢复原账号登录');
-  });
-
-  it('emits exactly one fallback completion banner when the wake turn fails for a completed task', async () => {
-    await createForegroundWake()(task, 'completed');
-
-    expect(h.added).toHaveLength(1);
-    expect(h.fallbackCalls).toEqual([{ sessionId: 'session-n', data: {} }]);
-  });
-
-  it('emits no fallback completion banner when the woken task itself failed', async () => {
-    await createForegroundWake()(task, 'failed');
-
-    expect(h.added).toHaveLength(1);
-    expect(h.fallbackCalls).toEqual([]);
-  });
-
-  it('emits no fallback completion banner when the wake turn runs clean', async () => {
-    orchestrator.sendMessage.mockImplementationOnce(async () => undefined);
-    await createForegroundWake()(task, 'completed');
-
-    expect(h.added).toHaveLength(0);
-    expect(h.fallbackCalls).toEqual([]);
   });
 
 });

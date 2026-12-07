@@ -3,6 +3,7 @@ import { readableBrowserPage, browserPageFromOutput } from '../../agent/subagent
 import { collectDeliverableFileArtifacts } from '../../tools/artifacts/collectDeliverableFileArtifacts';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../session/approvedRmSettlementTargets';
 import { settleBackgroundOnTaskComplete } from '../../task/backgroundTaskTerminal';
+import { settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { resolveBackgroundRunSettlement } from '../../session/backgroundRunSettlement';
 import { backgroundChildAdmitted, backgroundChildSettled, backgroundParentOwnsChildNotice } from '../../session/backgroundSettlementHold';
 import { registerBackgroundRunGrantScope, releaseRunGrantScope } from '../../permissions/runGrantScope';
@@ -931,13 +932,16 @@ export class SessionCommandCenter {
     // Settle the slot synchronously so a retry cannot reuse an already terminal task.
     // Only then release any waiting parent.
     const startable = this.ledger(task.sessionId).settle(task.id, status);
-    if (!backgroundChildSettled(task) && trackedDelete && status === 'completed') {
+    // The child's own completion skipped its banner until the delete was verified. Decide it
+    // while the child is still admitted, so the wake that follows owns it like any child's.
+    if (trackedDelete && status === 'completed') {
       void settleBackgroundOnTaskComplete(task.sessionId, task.id, {}, () => (
         this.manager.getSessionState(task.sessionId).status === 'running' || this.manager.hasActivePrimaryRun(task.sessionId)
       )).catch((error: unknown) => {
         logger.warn('Unable to send completion notice', { taskId: task.id, message: String(error) });
       });
     }
+    backgroundChildSettled(task);
 
     // 投影与唤醒各用各的 try：投影失败（登录恢复窗口里 addMessageToSession 抛
     // Session not found）绝不能把唤醒一起跳过——旧代码两者同一个 try，一抛就只剩
@@ -973,20 +977,34 @@ export class SessionCommandCenter {
         clearSessionCommandTaskMarker(task.id);
       }
     }
+    let wakeSkipped = 'wake_skipped_delete_incomplete';
     if (task.leftoverPaths) {
       // The plain result and failure notification already report the outcome. A wake
       // turn would also emit a generic completion notification for the same session.
       logger.info('foreground_wake_skipped_delete_incomplete', { taskId: task.id });
     } else if (task.sensitiveStepReport) {
+      wakeSkipped = 'wake_skipped_sensitive_step_report';
       logger.info('foreground_wake_skipped_sensitive_step_report', { taskId: task.id });
     } else if (terminalResultDelivered && (task.stopped?.kind === 'step_cap' || task.stopped?.kind === 'no_conclusion' || task.verdict === 'mail_send_blocked')) {
+      wakeSkipped = 'wake_skipped_stop_note_delivered';
       logger.info('foreground_wake_skipped_stop_note_delivered', { taskId: task.id });
     } else {
+      wakeSkipped = '';
       void Promise.resolve(this.wakeForegroundBrain(task, status)).catch((error) => {
         logger.warn('Failed to wake text foreground brain after task settlement', {
           taskId: task.id,
           message: error instanceof Error ? error.message : String(error),
         });
+      });
+    }
+    // No wake will report this child, so the banner it withheld for one is settled here.
+    if (wakeSkipped) {
+      void settleWakeCompletionNotice({
+        sessionId: task.sessionId,
+        taskId: task.id,
+        marks: takeWithheldCompletionNoticeMarks(task.sessionId, task.id),
+        reason: wakeSkipped,
+        logger,
       });
     }
 

@@ -1,23 +1,3 @@
-// 唤醒失败兜底横幅走动态 import 的真模块会连带真实服务图：本文件整模块换桩，只留
-// notifyForegroundTaskComplete 空转，其余 export 全部是投掷桩（被调到就当场炸出来）。
-vi.mock('../../../src/host/task/backgroundTaskTerminal', () => {
-  // 真模块一加载就会拖入 services 桶与服务注册表，污染本文件的真实服务 harness（owner 重试计时因此漂移，
-  // 备注落库跨测试串扰）。本文件只验唤醒与失败注记，永不走 task_complete 收口——除兜底横幅外的
-  // 其余 export 用投掷桩：真被调到就当场炸出来，而不是静默空转。
-  const unexpected = (name: string) => () => {
-    throw new Error(`backgroundTaskTerminal.${name} must not run in foreground-wake owner-restore tests`);
-  };
-  return {
-    notifyForegroundTaskComplete: async () => {},
-    settleBackgroundOnTaskComplete: unexpected('settleBackgroundOnTaskComplete'),
-    settleBackgroundRunOnRejection: unexpected('settleBackgroundRunOnRejection'),
-    trackBackgroundRunTerminalError: unexpected('trackBackgroundRunTerminalError'),
-    trackBackgroundRunGoalAbort: unexpected('trackBackgroundRunGoalAbort'),
-    closeBackgroundRunAtTerminal: unexpected('closeBackgroundRunAtTerminal'),
-    settlePrimaryRunSessionStatus: unexpected('settlePrimaryRunSessionStatus'),
-  };
-});
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';

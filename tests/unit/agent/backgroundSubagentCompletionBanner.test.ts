@@ -10,11 +10,17 @@ import { notificationService } from '../../../src/host/services/infra/notificati
 import { settleBackgroundOnTaskComplete } from '../../../src/host/task/backgroundTaskTerminal';
 import { backgroundChildAdmitted, backgroundChildSettled, settleOrHoldBackgroundRun, withBackgroundPrimaryRun } from '../../../src/host/session/backgroundSettlementHold';
 import { getBackgroundTaskManager, resetBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
+import { trackPendingSessionTitle } from '../../../src/host/session/pendingSessionTitle';
 import { getTaskManager } from '../../../src/host/task/TaskManager';
 import { createForegroundWake } from '../../../src/host/services/commandCenter/foregroundWake';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { WAKE_NOOP_TOOL_NAME } from '../../../src/shared/constants/agent';
+import { BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS } from '../../../src/shared/constants/sessionCommandCenter';
 import { createLogger } from '../../../src/host/services/infra/logger';
+import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
+import { recordApprovedRmSettlementTargets } from '../../../src/host/session/approvedRmSettlementTargets';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const sessionManagerHarness = vi.hoisted(() => ({
   messages: [] as Array<{ sessionId: string; id: string; content: string; timestamp: number }>,
@@ -29,7 +35,12 @@ const loggerHarness = vi.hoisted(() => ({
 }));
 
 const orchestration = vi.hoisted(() => ({
-  send: vi.fn<(sessionId: string, onEvent: (event: AgentEvent) => Promise<void>, content: string) => Promise<void>>(),
+  send: vi.fn<(
+    sessionId: string,
+    onEvent: (event: AgentEvent) => Promise<void>,
+    content: string,
+    runMessages: Array<{ id: string; role: string; content: string; timestamp: number }>,
+  ) => Promise<void>>(),
 }));
 
 const wakeNoteHarness = vi.hoisted(() => ({
@@ -102,10 +113,18 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
 
     setWorkingDirectory(): void {}
 
+    setWorkspaceScopeAuthority(): void {}
+
     isProcessing(): boolean { return false; }
 
+    private readonly runMessages: Array<{ id: string; role: string; content: string; timestamp: number }> = [];
+
+    getMessages() {
+      return this.runMessages;
+    }
+
     sendMessage(content: string) {
-      return orchestration.send(this.sessionId, this.config.onEvent, content);
+      return orchestration.send(this.sessionId, this.config.onEvent, content, this.runMessages);
     }
   },
 }));
@@ -177,6 +196,90 @@ async function runDeferredSuccessScenario(label: string): Promise<void> {
 
   await settleBackgroundOnTaskComplete(sessionId, agentId, {}, () => false);
   await vi.advanceTimersByTimeAsync(50);
+}
+
+const CHILD_PROMPT = 'Read the three text files and summarise them';
+
+type ChildRun = { conclusion?: string; wake: 'report' | 'silent' | 'error'; trackedDelete?: boolean };
+
+/** Real command center, TaskManager, wake and notification service; only the model turns are scripted. */
+async function runCommandCenterChild(sessionId: string, run: ChildRun) {
+  const session = {
+    ...await sessionManagerHarness.getSession(sessionId),
+    type: 'chat', modelConfig: { provider: 'openai', model: 'test' },
+    createdAt: Date.now(), updatedAt: Date.now(), messageCount: 0, todos: [],
+  };
+  const recordWakeFailureNote = vi.fn().mockResolvedValue(undefined);
+  const wake = createForegroundWake({
+    getTaskManager,
+    loadSession: async () => session,
+    hasQueuedUserInput: () => false,
+    isVoiceSession: () => false,
+    recordWakeFailureNote,
+    recordWakeDeferredNote: vi.fn().mockResolvedValue(undefined),
+    setTimeout,
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    logger: createLogger('ForegroundWake'),
+  });
+  const center = new SessionCommandCenter(getTaskManager(), { projectTerminalResult: async () => undefined, wakeForegroundBrain: wake });
+  const seen = { atChildEnd: -1, atWakeStart: -1, turns: 0 };
+  orchestration.send.mockImplementation(async (sid, onEvent, content, runMessages) => {
+    seen.turns += 1;
+    if (content === CHILD_PROMPT) {
+      if (run.conclusion) {
+        const message = { id: `child-report-${sid}`, role: 'assistant', content: run.conclusion, timestamp: Date.now() };
+        runMessages.push(message);
+        await onEvent({ type: 'message', data: message });
+      }
+      await onEvent({ type: 'task_complete', data: { turnId: `child-turn-${sid}`, duration: 2_000, toolsUsed: ['Read'] } });
+      seen.atChildEnd = completionNotifications(sid).length;
+      return;
+    }
+    seen.atWakeStart = completionNotifications(sid).length;
+    vi.setSystemTime(Date.now() + 1_000);
+    if (run.wake === 'error') throw new Error('model unavailable');
+    if (run.wake === 'silent') {
+      await onEvent({
+        type: 'message',
+        data: {
+          id: `silent-${sid}`, role: 'assistant', content: '', isMeta: true, timestamp: Date.now(),
+          toolCalls: [{ id: 'noop-call', name: WAKE_NOOP_TOOL_NAME, arguments: {} }],
+        },
+      });
+      await onEvent({ type: 'turn_end', data: { turnId: `silent-turn-${sid}` } });
+      return;
+    }
+    const timestamp = Date.now();
+    await onEvent({
+      type: 'message',
+      data: { id: `wake-report-${sid}`, role: 'assistant', content: 'The files hold a shopping list, a meeting note and a travel plan.', timestamp },
+    });
+    vi.setSystemTime(timestamp + 1);
+    await onEvent({ type: 'task_complete', data: { turnId: `wake-turn-${sid}`, duration: 1_000, toolsUsed: [] } });
+  });
+  try {
+    const spawned = await center.spawn({
+      sessionId,
+      title: 'Read three text files',
+      shortName: 'File summaries',
+      laneKey: 'read',
+      submissionKey: `submission-${sessionId}`,
+      prompt: CHILD_PROMPT,
+      workspaceScope: createWorkspaceScope('wake-project', [{
+        sourceId: 'wake-source', path: process.cwd(), role: 'primary', access: 'read_write',
+      }]),
+      parentRunId: `parent-${sessionId}`,
+    });
+    if (spawned.outcome !== 'started') throw new Error(`unexpected spawn outcome ${spawned.outcome}`);
+    const taskId = spawned.task.id;
+    if (run.trackedDelete) recordApprovedRmSettlementTargets(sessionId, taskId, [join(tmpdir(), `already-deleted-${taskId}.txt`)]);
+    await vi.waitFor(() => expect(loggerHarness.entries.some((entry) => (
+      entry.message === 'Background wake completion fallback banner' || entry.message === 'Background wake completion notice already sent'
+    ) && (entry.meta as { taskId?: unknown } | undefined)?.taskId === taskId)).toBe(true));
+    return { taskId, seen, recordWakeFailureNote };
+  } finally {
+    center.dispose();
+  }
 }
 
 function completionNotifications(sessionId: string) {
@@ -342,9 +445,43 @@ describe('background subagent completion banner timing', () => {
     expect(orchestration.send).toHaveBeenCalledTimes(1);
     expect(getBackgroundTaskManager().isInBackground(sessionId)).toBe(false);
     expect(completionNotifications(sessionId)).toEqual(settlementNotices);
-    expect(loggerIncludes('Background wake completion fallback suppressed: background settlement owns notice', {
-      sessionId, reason: 'wake_no_report',
-    })).toBe(true);
+    expect(loggerIncludes('Background wake completion notice already sent', { sessionId, reason: 'wake_no_report' })).toBe(true);
+    expect(loggerIncludes('Background wake completion fallback banner', { sessionId })).toBe(false);
+  });
+
+  it('still sends one banner when the wake start clears a background row whose notice was never sent', async () => {
+    const sessionId = 'banner-abandoned-settlement-notice';
+    const agentId = 'helper-abandoned-settlement-notice';
+    const backgroundManager = getBackgroundTaskManager();
+    expect(await backgroundManager.moveToBackground(sessionId)).toBe(true);
+    let finishHelper: (result: SubagentResult) => void = () => undefined;
+    getBackgroundSubagentRegistry().spawn(() => new Promise<SubagentResult>((resolve) => { finishHelper = resolve; }), {
+      agentId,
+      sessionId,
+      role: 'coder',
+      title: 'Read three text files',
+      completionKind: 'user_visible',
+      onComplete: scheduleBackgroundSubagentIdleWake,
+    });
+    let finishTitle: () => void = () => undefined;
+    trackPendingSessionTitle(sessionId, new Promise<void>((resolve) => { finishTitle = resolve; }));
+    await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    expect(backgroundManager.isInBackground(sessionId) && !backgroundManager.isTaskRunning(sessionId)).toBe(true);
+    orchestration.send.mockImplementation(async (sid) => {
+      const unregister = registerWakeRun(sid);
+      unregister();
+    });
+
+    finishHelper(completionOutput(agentId));
+    await getBackgroundSubagentRegistry().await(agentId);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(orchestration.send).toHaveBeenCalledTimes(1);
+    expect(backgroundManager.isInBackground(sessionId)).toBe(false);
+    finishTitle();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(completionNotifications(sessionId)).toHaveLength(1);
+    expect(loggerIncludes('Background wake completion fallback banner', { sessionId, reason: 'wake_no_report' })).toBe(true);
   });
 
   it('stays silent when the drain is empty because another consumer already owns the report', async () => {
@@ -472,9 +609,105 @@ describe('background subagent completion banner timing', () => {
     expect(loggerIncludes('Background wake completion fallback banner', {
       sessionId, taskId, reason: 'wake_no_report',
     })).toBe(outcome === 'wake_noop');
-    expect(loggerIncludes('Background wake completion fallback suppressed: background settlement owns notice', {
-      sessionId, taskId, reason: 'wake_no_report',
-    })).toBe(backgroundOwned);
+    expect(loggerIncludes('Background wake completion notice already sent', { sessionId, taskId })).toBe(outcome === 'report');
+  });
+
+  it('lets a background settlement notice that is still reading the title cover the wake', async () => {
+    const sessionId = 'banner-command-title-wait';
+    const taskId = 'helper-command-title-wait';
+    const backgroundManager = getBackgroundTaskManager();
+    expect(await backgroundManager.moveToBackground(sessionId)).toBe(true);
+    let finishTitle: () => void = () => undefined;
+    trackPendingSessionTitle(sessionId, new Promise<void>((resolve) => { finishTitle = resolve; }));
+    await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    backgroundChildAdmitted({ id: taskId, sessionId, parentRunId: `parent-${sessionId}` });
+    await settleBackgroundOnTaskComplete(sessionId, taskId, {}, () => false);
+    expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: taskId })).toBe(true);
+    orchestration.send.mockImplementation(async (_sid, onEvent) => {
+      await onEvent({ type: 'turn_end', data: { turnId: 'silent-wake-turn' } });
+    });
+    const session = {
+      ...await sessionManagerHarness.getSession(sessionId),
+      type: 'chat', modelConfig: { provider: 'openai', model: 'test' },
+      createdAt: Date.now(), updatedAt: Date.now(), messageCount: 0, todos: [],
+    };
+    const wake = createForegroundWake({
+      getTaskManager,
+      loadSession: async () => session,
+      hasQueuedUserInput: () => false,
+      isVoiceSession: () => false,
+      recordWakeFailureNote: vi.fn().mockResolvedValue(undefined),
+      recordWakeDeferredNote: vi.fn().mockResolvedValue(undefined),
+      setTimeout,
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      logger: createLogger('ForegroundWake'),
+    });
+
+    const woke = wake({
+      id: taskId, sessionId, title: 'Read three text files', shortName: 'File summaries',
+      laneKey: 'read', submissionKey: taskId, prompt: 'Read three text files',
+      workspaceScope: createWorkspaceScope('wake-project', [{
+        sourceId: 'wake-source', path: process.cwd(), role: 'primary', access: 'read_write',
+      }]),
+      status: 'completed', attempt: 1, createdAt: Date.now(), updatedAt: Date.now(),
+    }, 'completed');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(orchestration.send).toHaveBeenCalledTimes(1);
+    expect(completionNotifications(sessionId)).toHaveLength(0);
+    vi.setSystemTime(Date.now() + NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS + 1);
+    finishTitle();
+    await woke;
+
+    expect(completionNotifications(sessionId)).toHaveLength(1);
+    expect(loggerIncludes('Background wake completion notice already sent', { sessionId, taskId, reason: 'wake_no_report' })).toBe(true);
+    expect(loggerIncludes('Background wake completion fallback banner', { sessionId })).toBe(false);
+  });
+
+  it('hands a withheld banner to the newer wake that replaces its deferred wake', async () => {
+    const sessionId = 'banner-command-superseded';
+    const scope = createWorkspaceScope('wake-project', [{
+      sourceId: 'wake-source', path: process.cwd(), role: 'primary', access: 'read_write',
+    }]);
+    const task = (id: string, status: 'completed' | 'failed') => ({
+      id, sessionId, title: 'Read three text files', shortName: 'File summaries',
+      laneKey: id, submissionKey: id, prompt: 'Read three text files', workspaceScope: scope,
+      status, attempt: 1, createdAt: Date.now(), updatedAt: Date.now(),
+    });
+    backgroundChildAdmitted({ id: 'helper-first', sessionId, parentRunId: `parent-${sessionId}` });
+    await settleBackgroundOnTaskComplete(sessionId, 'helper-first', {}, () => false);
+    let queuedInput = true;
+    orchestration.send.mockImplementation(async (_sid, onEvent) => {
+      await onEvent({ type: 'turn_end', data: { turnId: 'silent-wake-turn' } });
+    });
+    const session = {
+      ...await sessionManagerHarness.getSession(sessionId),
+      type: 'chat', modelConfig: { provider: 'openai', model: 'test' },
+      createdAt: Date.now(), updatedAt: Date.now(), messageCount: 0, todos: [],
+    };
+    const wake = createForegroundWake({
+      getTaskManager,
+      loadSession: async () => session,
+      hasQueuedUserInput: () => queuedInput,
+      isVoiceSession: () => false,
+      recordWakeFailureNote: vi.fn().mockResolvedValue(undefined),
+      recordWakeDeferredNote: vi.fn().mockResolvedValue(undefined),
+      setTimeout,
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      logger: createLogger('ForegroundWake'),
+    });
+
+    await wake(task('helper-first', 'completed'), 'completed');
+    await wake(task('helper-second', 'failed'), 'failed');
+    expect(orchestration.send).not.toHaveBeenCalled();
+    expect(completionNotifications(sessionId)).toHaveLength(0);
+    queuedInput = false;
+    await vi.advanceTimersByTimeAsync(BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS + 50);
+
+    expect(orchestration.send).toHaveBeenCalledTimes(1);
+    expect(completionNotifications(sessionId)).toHaveLength(1);
+    expect(loggerIncludes('Background wake completion fallback banner', {
+      sessionId, taskId: 'helper-second', reason: 'wake_no_report',
+    })).toBe(true);
   });
 
   it('keeps the helper completion silent while the primary run is active', async () => {
@@ -485,5 +718,39 @@ describe('background subagent completion banner timing', () => {
 
     expect(completionNotifications(sessionId)).toHaveLength(0);
     expect(loggerIncludes('sub-task completion banner skipped: primary run active', { sessionId, eventKey: agentId })).toBe(true);
+  });
+
+  it.each([
+    { label: 'report', run: { conclusion: 'Three short notes.', wake: 'report' } },
+    { label: 'tracked delete', run: { conclusion: 'Deleted the scratch file.', wake: 'report', trackedDelete: true } },
+  ] satisfies Array<{ label: string; run: ChildRun }>)('sends the delegated child banner only after the wake reports ($label)', async ({ label, run }) => {
+    const sessionId = `banner-command-chain-${label.replace(' ', '-')}`;
+    const { taskId, seen } = await runCommandCenterChild(sessionId, run);
+
+    expect(seen).toEqual({ atChildEnd: 0, atWakeStart: 0, turns: 2 });
+    const notifications = completionNotifications(sessionId);
+    expect(notifications).toHaveLength(1);
+    const report = sessionManagerHarness.messages.find((message) => message.id === `wake-report-${sessionId}`);
+    expect(notifications[0]?.createdAt).toBeGreaterThan(Number(report?.timestamp));
+    expect(notifications[0]?.body).toBe('');
+    expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: taskId })).toBe(true);
+    expect(loggerIncludes('Background wake completion notice already sent', { sessionId, taskId })).toBe(true);
+  });
+
+  it.each([
+    { label: 'the wake stays silent', run: { conclusion: 'Three short notes.', wake: 'silent' }, reason: 'wake_no_report', turns: 2 },
+    { label: 'the wake turn fails', run: { conclusion: 'Three short notes.', wake: 'error' }, reason: 'wake_failed', turns: 2 },
+    { label: 'no wake follows a missing conclusion', run: { wake: 'report' }, reason: 'wake_skipped_stop_note_delivered', turns: 1 },
+  ] satisfies Array<{ label: string; run: ChildRun; reason: string; turns: number }>)('sends one fallback for a delegated child when $label', async ({ label, run, reason, turns }) => {
+    const sessionId = `banner-command-fallback-${label.replaceAll(' ', '-')}`;
+    const { taskId, seen, recordWakeFailureNote } = await runCommandCenterChild(sessionId, run);
+
+    expect(seen.atChildEnd).toBe(0);
+    expect(seen.turns).toBe(turns);
+    const notifications = completionNotifications(sessionId);
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toMatchObject({ title: 'Task completed - Three text file summaries', body: '', delivery: 'dry_run' });
+    expect(loggerIncludes('Background wake completion fallback banner', { sessionId, taskId, reason })).toBe(true);
+    expect(recordWakeFailureNote).toHaveBeenCalledTimes(run.wake === 'error' ? 1 : 0);
   });
 });

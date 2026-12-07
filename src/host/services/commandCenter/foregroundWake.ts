@@ -19,7 +19,7 @@ import type { AgentRunOptions } from '../../research/types';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
-import { createBackgroundWakeCompletionFallback } from '../../task/backgroundWakeCompletionNotice';
+import { moveWithheldCompletionNotice, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
 import { withSessionCommandCenterBrain } from '../../app/sessionCommandCenterBrain';
 import { getDatabase } from '../core/databaseService';
@@ -96,6 +96,8 @@ interface WakeTaskManager {
   observeAgentEvents(
     observer: (sessionId: string, event: AgentEvent, taskId?: string) => void,
   ): () => void;
+  /** The wake turn's own completion notice is handled after sendMessage resolves. */
+  whenAgentEventsSettled?(sessionId: string): Promise<void>;
 }
 
 interface WakeLogger {
@@ -370,9 +372,13 @@ export function createForegroundWake(
       // flush 等待 loadSession 时可能已来了更新的结果；保留「最新一次」的既有语义。
       clearPendingTimer(resumedPending);
       resumedPending.flushing = false;
+      moveWithheldCompletionNotice(task.id, existing.task.id);
       pending = existing;
     } else {
-      if (existing) dropPending(existing);
+      if (existing) {
+        dropPending(existing);
+        moveWithheldCompletionNotice(existing.task.id, task.id);
+      }
       pending = resumedPending ?? {
         task,
         status,
@@ -537,12 +543,22 @@ export function createForegroundWake(
     pending?: PendingWake,
   ): Promise<void> => {
     const sessionId = task.sessionId;
+    const manager = dependencies.getTaskManager();
+    // A withheld helper banner stays with this task until an attempt ends without handing it on.
+    const settleWithheldNotice = (reason: string): Promise<void> => settleWakeCompletionNotice({
+      sessionId,
+      taskId: task.id,
+      marks: takeWithheldCompletionNoticeMarks(sessionId, task.id),
+      reason,
+      logger: dependencies.logger,
+      whenAgentEventsSettled: () => manager.whenAgentEventsSettled?.(sessionId) ?? Promise.resolve(),
+    });
     if (status === 'cancelled') {
       if (pending) dropPending(pending);
       dependencies.logger.info('Foreground wake skipped: task cancelled', { sessionId, taskId: task.id });
+      await settleWithheldNotice('wake_skipped_cancelled');
       return;
     }
-    const manager = dependencies.getTaskManager();
     if (inFlightSessions.has(sessionId)) {
       // 在途唤醒结束后补投，别丢第二个任务的结果
       defer(manager, task, status, 'wake already in flight', undefined, pending);
@@ -551,12 +567,9 @@ export function createForegroundWake(
 
     inFlightSessions.add(sessionId);
     let turnRan = false;
+    // Labels the settlement log line only; the banner decision reads the notice marks.
+    let noticeReason = 'wake_owner_missing';
     try {
-      // The helper deferred its banner to this wake. A skipped, failed, or silent
-      // wake needs a fallback for a completed task. A deferred wake still has a report owner.
-      const emitWakeCompletionFallback = status === 'completed'
-        ? await createBackgroundWakeCompletionFallback(sessionId, dependencies.logger, task.id)
-        : undefined;
       const session = await dependencies.loadSession(sessionId);
       if (!session) {
         // 已重新入队则 pending 的所有权交给 defer；耗尽则留给 finally 清掉
@@ -569,7 +582,7 @@ export function createForegroundWake(
           taskId: task.id,
           sessionType: session.type,
         });
-        await emitWakeCompletionFallback?.('wake_skipped_non_text');
+        noticeReason = 'wake_skipped_non_text';
         return;
       }
       if (pending) {
@@ -579,7 +592,7 @@ export function createForegroundWake(
       }
       if (dependencies.isVoiceSession(sessionId)) {
         dependencies.logger.info('Foreground wake skipped: voice session', { sessionId, taskId: task.id });
-        await emitWakeCompletionFallback?.('wake_skipped_voice');
+        noticeReason = 'wake_skipped_voice';
         return;
       }
 
@@ -613,7 +626,7 @@ export function createForegroundWake(
           consecutive,
           limit: MAX_CONSECUTIVE_WAKES,
         });
-        await emitWakeCompletionFallback?.('wake_skipped_consecutive_cap');
+        noticeReason = 'wake_skipped_consecutive_cap';
         return;
       }
 
@@ -623,7 +636,7 @@ export function createForegroundWake(
           sessionId,
           taskId: task.id,
         });
-        await emitWakeCompletionFallback?.('wake_skipped_no_orchestrator');
+        noticeReason = 'wake_skipped_no_orchestrator';
         return;
       }
       if (orchestrator.isProcessing()) {
@@ -654,6 +667,7 @@ export function createForegroundWake(
           ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
         });
         turnRan = true;
+        noticeReason = 'wake_fixed_reply';
         return;
       }
 
@@ -715,15 +729,9 @@ export function createForegroundWake(
       let thrownError: string | null = null;
       let thrownFailure: unknown;
       let reportedToUser = false;
-      let sawSilentWake = false;
       const stopObserving = manager.observeAgentEvents((eventSessionId, event, taskId) => {
         if (eventSessionId !== sessionId || taskId || event.type !== 'message') return;
         const message = event.data as Message;
-        // The runtime marks a sole wake_noop call as meta when it uses the silent exit.
-        if (message.role === 'assistant' && message.isMeta
-          && message.toolCalls?.length === 1 && message.toolCalls[0]?.name === WAKE_NOOP_TOOL_NAME) {
-          sawSilentWake = true;
-        }
         if (message.role === 'assistant' && !message.isMeta
           && typeof message.content === 'string' && message.content.trim()
           && !message.toolCalls?.length) reportedToUser = true;
@@ -739,6 +747,7 @@ export function createForegroundWake(
       }
       const failureMessage = capturedError === 'Max iterations reached' && thrownError
         ? thrownError : capturedError ?? thrownError;
+      noticeReason = reportedToUser ? 'wake_report_without_notice' : failureMessage !== null ? 'wake_failed' : 'wake_no_report';
       if (reportedToUser && failureMessage === 'Max iterations reached') {
         dependencies.logger.info('Foreground wake reported to user; ignoring max-iterations marker', {
           sessionId, taskId: task.id,
@@ -768,12 +777,11 @@ export function createForegroundWake(
             message: noteError instanceof Error ? noteError.message : String(noteError),
           });
         });
-        await emitWakeCompletionFallback?.('wake_failed');
-      } else if (sawSilentWake && !reportedToUser) {
-        await emitWakeCompletionFallback?.('wake_no_report');
       }
     } finally {
       if (pending) dropPending(pending);
+      // A pending wake for this same task still owns the banner; every other exit ends it here.
+      if (pendingBySession.get(sessionId)?.task.id !== task.id) await settleWithheldNotice(noticeReason);
       inFlightSessions.delete(sessionId);
       // 只有真跑过唤醒轮才补投在途期间攒下的那次；推迟/跳过的路径补投会自旋
       if (turnRan) flushPending(sessionId);
