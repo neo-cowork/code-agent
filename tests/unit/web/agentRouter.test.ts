@@ -19,6 +19,16 @@ import { handleServerError } from '../../../src/web/middleware/serverErrors';
 import { ProjectSourceTrustError } from '../../../src/host/services/project/projectSourceTrustError';
 import { getAuthService } from '../../../src/host/services/auth/authService';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { createLogger } from '../../../src/host/services/infra/logger';
+import { BUILTIN_SKILLS } from '../../../src/host/services/skills/builtinSkillsData';
+import { buildSkillInvocationContext, resolveSkillInvocationFromSkills } from '../../../src/host/services/skills/skillInvocationResolver';
+import {
+  deliverForegroundPermissionResponse,
+  drainForegroundPermissionIsland,
+  listForegroundPermissionRequests,
+} from '../../../src/web/foregroundPermissionRegistry';
 import { getTaskManager } from '../../../src/host/task/TaskManager';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
@@ -3824,6 +3834,88 @@ describe('createAgentRouter', () => {
       'interrupt_start',
       'interrupt_complete',
     ]);
+  });
+
+  it('supersedes the second foreground Bash approval before steering and leaves parked approval pending', async () => {
+    const sessionId = 'skill-interrupt-approval';
+    const db = new Database(':memory:');
+    applySchema(db, createLogger('SkillInterruptApprovalTest'));
+    const repo = new PendingApprovalRepository(db);
+    // Vitest module mocks do not intercept the island's lazy require of the DB singleton.
+    const repository = vi.spyOn(OrchestratorPermissionIsland.prototype as unknown as {
+      getPendingApprovalRepo(): PendingApprovalRepository;
+    }, 'getPendingApprovalRepo').mockReturnValue(repo);
+    const post = (endpoint: string, body: Record<string, unknown>) => fetch(`${baseUrl}/api/${endpoint}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, ...body }),
+    });
+    const ledgerRow = (id: string) => db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(id);
+    const pendingRequest = (toolCallId: string) => listForegroundPermissionRequests().find(
+      request => request.sessionId === sessionId && request.parentToolUseId === toolCallId,
+    );
+    const controller = new AbortController();
+    try {
+      const prompt = '/test run the tests in this folder directly';
+      const run = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, prompt }), signal: controller.signal,
+      });
+      expect(run.ok).toBe(true);
+      await waitForAssertion(() => expect(mockRun).toHaveBeenCalled());
+      // The loop is mocked at the model boundary. Resolve the real skill, then
+      // feed the run's real permission callback the two Bash asks after redirect.
+      const skill = resolveSkillInvocationFromSkills(mockRun.mock.calls.at(-1)![1], BUILTIN_SKILLS);
+      expect(skill?.skill.name).toBe('test');
+      const { contextModifier } = await buildSkillInvocationContext(skill!, tempDataDir!);
+      expect(contextModifier.preApprovedTools).toContain('bash');
+      expect((await post('interrupt', { content: 'Delete two old drafts one at a time' })).ok).toBe(true);
+
+      const ask = mockCreateRunToolExecutor.mock.calls.at(-1)![2] as OrchestratorPermissionIsland['requestPermission'];
+      const askDelete = (draft: number) => ask({
+        type: 'file_delete', tool: 'Bash', sessionId, parentToolUseId: `delete-${draft}`,
+        forceConfirm: true, details: { command: `rm old-draft-${draft}.txt` },
+      });
+      const first = askDelete(1);
+      const firstId = pendingRequest('delete-1')!.id;
+      expect(deliverForegroundPermissionResponse(sessionId, firstId, 'allow')).toBe('delivered');
+      await expect(first).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
+      expect(ledgerRow(firstId)).toEqual({ status: 'approved', feedback: null });
+
+      const second = askDelete(2);
+      const secondId = pendingRequest('delete-2')!.id;
+      expect(ledgerRow(secondId)).toEqual({ status: 'pending', feedback: null });
+      getPermissionModeManager().markUnattendedSession(sessionId);
+      const parked = askDelete(3);
+      const parkedId = pendingRequest('delete-3')!.id;
+      expect(ledgerRow(parkedId)).toEqual({ status: 'pending', feedback: null });
+
+      let ledgerAtSteer: unknown;
+      mockSteer.mockImplementationOnce(() => { ledgerAtSteer = ledgerRow(secondId); });
+      const interrupted = await post('interrupt', { content: '别删了' });
+      expect(await interrupted.json()).toEqual({ success: true, data: { outcome: 'steered' } });
+      expect(mockSteer).toHaveBeenLastCalledWith('别删了', undefined, undefined, undefined, undefined, undefined);
+      expect(ledgerAtSteer).toEqual({ status: 'rejected', feedback: 'superseded' });
+      expect(ledgerRow(secondId)).toEqual({ status: 'rejected', feedback: 'superseded' });
+      await expect(second).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(ledgerRow(parkedId)).toEqual({ status: 'pending', feedback: null });
+      expect(deliverForegroundPermissionResponse(sessionId, parkedId, 'deny')).toBe('delivered');
+      await expect(parked).resolves.toMatchObject({ approved: false });
+
+      finishRun?.();
+      const stream = await run.text();
+      const superseded = stream.split('\n\n').filter(frame =>
+        frame.startsWith('event: permission_request\n') && frame.includes('"decision":"superseded"'),
+      );
+      expect(superseded).toHaveLength(1);
+      expect(superseded[0]).toContain(`"id":"${secondId}"`);
+    } finally {
+      drainForegroundPermissionIsland(sessionId);
+      finishRun?.();
+      controller.abort();
+      repository.mockRestore();
+      resetPermissionModeManager();
+      db.close();
+    }
   });
 
   it('queues a late /api/interrupt with its raw web context and completes the interrupt', async () => {

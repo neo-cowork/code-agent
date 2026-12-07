@@ -1,4 +1,5 @@
 import { HostReasonCode, isHostReasonPayload, type HostReasonPayload, type HostReasonValue } from '@shared/contract';
+import { formatConnectorPresetBlockSentence, getConnectorPresetBlockParts } from '@shared/i18n/connectorPresetBlock';
 import type { Translations } from '../i18n';
 import { humanizeApprovedToolAction, humanizeToolStep } from './humanizeToolStep';
 
@@ -39,6 +40,21 @@ function interpolate(template: string, payload: HostReasonPayload, t: Translatio
   });
 }
 
+/** A native connector action set to Block points back to its switch on the Connectors page. */
+function connectorPresetBlockedCopy(reason: HostReasonPayload, t: Translations): HostReasonCopy | null {
+  const toolName = reason.metadata?.toolName;
+  const context = reason.metadata?.connectorPresetBlock;
+  // The host marks only denials by the Connectors page's own Block row (in a chat or a scheduled run); other user rules keep the generic copy.
+  if (reason.code !== HostReasonCode.PermissionDeniedUserRule || typeof toolName !== 'string' || (context !== 'chat' && context !== 'unattended')) return null;
+  const copy = t.agentError.connectorPresetBlocked;
+  const parts = getConnectorPresetBlockParts(toolName, copy.locale);
+  if (!parts) return null;
+  const fill = (template: string) => template.replace(/\{(location|action|block|switchTo)\}/g, (_match, key: keyof typeof parts) => parts[key]);
+  // A scheduled run comes back by itself: say what its next run does after the switch, the sentence its reply and receipt use.
+  const detail = context === 'unattended' ? formatConnectorPresetBlockSentence(toolName, copy.locale, 'unattended') : undefined;
+  return { summary: fill(copy.summary), detail: detail ?? fill(copy.detail), structured: true };
+}
+
 /**
  * 新载荷只查 renderer 登记表，绝不读取 modelText。string 是兼容一版的旧载荷，
  * 仍按旧路径原样返回，保证升级过程中不崩、不空白。
@@ -52,6 +68,8 @@ export function resolveHostReasonCopy(
     return legacy ? { summary: legacy, structured: false } : null;
   }
   if (!isHostReasonPayload(reason)) return null;
+  const connectorPreset = connectorPresetBlockedCopy(reason, t);
+  if (connectorPreset) return connectorPreset;
   const copy: { summary: string; detail?: string } = t.agentError.hostReasons[reason.code];
   return {
     summary: interpolate(copy.summary, reason, t),

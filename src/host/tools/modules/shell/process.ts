@@ -20,6 +20,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
+import { commandReportedFileArtifacts } from '../../artifacts/commandProducedFiles';
 import { processSchema as schema } from './process.schema';
 import { resolveForegroundTimeoutTier, resolveShortTierWait, grantShortTierWait, settleShortTierWait } from '../../shell/foregroundTier';
 import {
@@ -90,6 +91,22 @@ function processArtifact(
     contentLength: output.length,
     preview: output.slice(0, 500),
     metadata: { action, ...metadata },
+  });
+}
+
+/**
+ * 后台命令的输出里报告的新文件挂成文件 artifact（与 Bash 同一条产物链）。
+ * 只认命令启动之后写出的；还在跑的输出可能半截，不挂。
+ */
+async function taskReportedArtifacts(
+  task: { cwd: string; startTime: number } | undefined,
+  status: string | undefined,
+  output: string | undefined,
+  ctx: ToolContext,
+) {
+  if (!task || status === 'running') return undefined;
+  return commandReportedFileArtifacts({
+    output: output ?? '', cwd: task.cwd, sinceMs: task.startTime, sourceTool: schema.name, ctx,
   });
 }
 
@@ -308,10 +325,12 @@ async function handlePoll(args: Record<string, unknown>, ctx: ToolContext): Prom
       ? appendBackgroundFailureHints(baseText, output.output, task, output.exitCode)
       : { text: baseText, automationPromptLikely: false };
     const text = failureHints.text;
+    const reportedArtifacts = await taskReportedArtifacts(task, output.status, output.output, ctx);
     return {
       ok: true,
       output: text,
       meta: {
+        ...(reportedArtifacts ? { artifacts: reportedArtifacts } : {}),
         action: 'poll',
         session: ctx.sessionId,
         thread: ctx.currentToolCallId,
@@ -636,10 +655,12 @@ async function handleOutput(args: Record<string, unknown>, ctx: ToolContext): Pr
     ? appendBackgroundFailureHints(baseOutput, result.output, task, result.exitCode)
     : { text: baseOutput, automationPromptLikely: false };
   const output = failureHints.text;
+  const reportedArtifacts = await taskReportedArtifacts(task, result.status, result.output, ctx);
   return {
     ok: true,
     output,
     meta: {
+      ...(reportedArtifacts ? { artifacts: reportedArtifacts } : {}),
       action: 'output',
       session: ctx.sessionId,
       thread: ctx.currentToolCallId,

@@ -11,6 +11,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Response } from 'express';
 import { IPC_CHANNELS, type NotificationShowEvent } from '../../../src/shared/ipc';
+import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../src/shared/constants';
 import type { PermissionRequest, Session } from '../../../src/shared/contract';
 
 vi.unmock('better-sqlite3');
@@ -558,7 +559,7 @@ describe('attended foreground approval stale-reminder retraction (real SQLite + 
         { dedupeKey: requestA.id, retract: true },
         { dedupeKey: requestB.id, retract: false },
       ]);
-      const [notifyA, , notifyB] = notificationPayloads;
+      const [notifyA, retractA, notifyB] = notificationPayloads;
 
       const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
       useSessionStore.setState({
@@ -571,11 +572,21 @@ describe('attended foreground approval stale-reminder retraction (real SQLite + 
       renderHook(() => useCronOsNotification(copy, openSession));
       expect(rendererHandlers.show).toBeTypeOf('function');
 
-      act(() => {
-        for (const payload of notificationPayloads) {
-          rendererHandlers.show!(payload);
-        }
+      // needs-input banners fold per session for FOLD_WINDOW_MS: replay with live spacing —
+      // A's banner is out before A is resolved (timeout / superseded), then B gets its own window.
+      const now = Date.now();
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'], now });
+      await act(async () => {
+        rendererHandlers.show!(notifyA);
+        await vi.advanceTimersByTimeAsync(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+        rendererHandlers.show!(retractA);
+        rendererHandlers.show!(notifyB);
+        await vi.advanceTimersByTimeAsync(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
       });
+      const replayedAt = Date.now();
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: replayedAt });
 
       expect(vi.mocked(retractOsNotification)).toHaveBeenCalledExactlyOnceWith(notifyA.id);
       expect(vi.mocked(retractOsNotification)).not.toHaveBeenCalledWith(notifyB.id);
