@@ -17,7 +17,7 @@ import { getProtocolToolSchemas } from '../../tools/protocolToolRegistration';
 import { createLogger } from '../../services/infra/logger';
 
 const logger = createLogger('TurnToolFace');
-const FOREGROUND_EXECUTION_TOOLS = new Set(['bash', 'browser', 'computer_use']);
+const FOREGROUND_EXECUTION_TOOLS = new Set(['bash', 'browser', 'computer_use', 'screenshot']);
 
 interface TurnToolFaceInput {
   baseToolNames?: readonly string[];
