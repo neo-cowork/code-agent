@@ -109,7 +109,8 @@ function ledgerRepo(rows: LedgerRow[]): PendingApprovalRepository {
 
 /** 渲染层收 agent:event 的那条 reducer，依赖全接真实 appStore（同 usePermissionQueueEffects）。 */
 function deliverToRenderer(event: AgentEvent): void {
-  applyPermissionQueueEvent({ ...event, sessionId: SESSION } as AgentEvent, {
+  if (event.type !== 'permission_request') return;
+  applyPermissionQueueEvent({ type: 'permission_request', data: event.data, sessionId: SESSION }, {
     clearForegroundPermissionRequestsForSession: (id) => useAppStore.getState().clearForegroundPermissionRequestsForSession(id),
     removePermissionRequestsForBackgroundRun: (identity) => useAppStore.getState().removePermissionRequestsForBackgroundRun(identity),
     debug: () => undefined,
