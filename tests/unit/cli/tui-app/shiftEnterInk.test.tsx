@@ -99,4 +99,71 @@ describe('Ink 8 useInput Shift+Enter', () => {
     );
     expect(frame).toMatch(/❯ one\s+│\n│\s+two/);
   });
+
+  it('modifyOtherKeys Shift+Enter（ESC [27;2;13~）经真实 stdin 插入草稿换行', async () => {
+    const stdin = createTtyInput();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    let output = '';
+    stdout.on('data', (chunk) => {
+      output += chunk.toString();
+    });
+
+    instance = render(
+      <App agent={createAgent()} options={createOptions()} onExit={() => {}} />,
+      {
+        stdin,
+        stdout,
+        stderr,
+        exitOnCtrlC: false,
+        interactive: true,
+        debug: true,
+      },
+    );
+
+    stdin.write('one');
+    await waitForFrame(() => output, (frame) => frame.includes('❯ one'));
+    // 同一 chunk 里序列在「two」前面，换行必须插在中间而不是末尾。
+    stdin.write('\x1b[27;2;13~two');
+
+    const frame = await waitForFrame(
+      () => output,
+      (text) => /❯ one\s+│\n│\s+two/.test(text),
+    );
+    expect(frame).toMatch(/❯ one\s+│\n│\s+two/);
+    expect(frame).not.toContain('[27;2;13~');
+  });
+
+  it('bracketed paste 的长单行走 usePaste，折叠成 chip', async () => {
+    const stdin = createTtyInput();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    let output = '';
+    stdout.on('data', (chunk) => {
+      output += chunk.toString();
+    });
+
+    instance = render(
+      <App agent={createAgent()} options={createOptions()} onExit={() => {}} />,
+      {
+        stdin,
+        stdout,
+        stderr,
+        exitOnCtrlC: false,
+        interactive: true,
+        debug: true,
+      },
+    );
+
+    await waitForFrame(() => output, (frame) => frame.includes('让 Neo 做点什么'));
+    const payload = 'Z'.repeat(10 * 1024);
+    stdin.write(`\x1b[200~${payload}\x1b[201~`);
+
+    const frame = await waitForFrame(
+      () => output,
+      (text) => text.includes('[Pasted: 1 lines]'),
+    );
+    expect(frame).toContain('[Pasted: 1 lines]');
+    expect(frame).not.toContain(payload.slice(0, 80));
+  });
 });
