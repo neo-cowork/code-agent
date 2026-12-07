@@ -56,9 +56,9 @@ function asString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-/** 与 host 目录同一口径：action 优先，其次 operation（cua 状态工具只带 operation）；都缺省记 unknown。 */
+/** 与 host 目录同一口径（`action ?? operation`）：给了 action 就用 action，没给才看 operation（cua 状态工具只带 operation）；取不到记 unknown。 */
 function previewActionOf(args: Record<string, unknown>): string {
-  return asString(args.action) || asString(args.operation) || 'unknown';
+  return asString(args.action ?? args.operation) || 'unknown';
 }
 
 function asNumber(value: unknown): number | null {

@@ -330,6 +330,13 @@ const MISSING_ACTION: ToolCall = {
   arguments: { targetApp: 'Calculator' },
   result: { toolCallId: 'call-missing', success: true, output: 'ok' },
 };
+// host 按 `action ?? operation` 取动作：给了空白 action 就不再借 operation 的名字。
+const BLANK_ACTION: ToolCall = {
+  id: 'call-blank',
+  name: 'computer_use',
+  arguments: { action: ' ', operation: 'list_roots', targetApp: 'Calculator' },
+  result: { toolCallId: 'call-blank', success: true, output: 'ok' },
+};
 
 // ---------------------------------------------------------------------------
 // 截图卡：A5 observe 结果自动保存的截图（文件名原样，目录换成中性路径）
@@ -401,6 +408,7 @@ describe.each(['zh', 'en'] as const)('computer use step rows read as plain actio
   it.each([
     ['unrecognized', UNRECOGNIZED_ACTION],
     ['missing', MISSING_ACTION],
+    ['blank', BLANK_ACTION],
   ] as const)('falls back to the generic label for a %s action', (_kind, toolCall) => {
     const { container } = render(<ToolCallDisplay toolCall={toolCall} index={0} total={1} />);
     expect(actionPreviewLine(container, lang).children[1]?.textContent).toBe(COPY[lang].generic);
@@ -518,6 +526,69 @@ describe.each(['zh', 'en'] as const)('computer use execution panel (%s)', (lang)
       expect(text).not.toContain(guessed);
     }
     expectNoInternalNames(text);
+  });
+
+  it('observation after a cua input, checkpoint continuation and Relay tab observation read as plain sentences', () => {
+    const computer = surfaceSession({
+      id: 'cua-live',
+      conversationId: CONVERSATION_ID,
+      title: 'Calculator',
+      surface: 'computer',
+      provider: 'cua-driver',
+      events: [
+        // cuaStatefulComputerUse 在动作送达后记录的后继观察。
+        a4Event({
+          eventId: 'surface_event_cua-after-input',
+          sequence: 1,
+          userSummary: 'Observed the Computer target after input',
+          target: CALCULATOR_TARGET,
+          completedAt: 1795914380000,
+        }),
+        // surfaceContinuationRuntime：从只读记录续跑后的第一条事件。
+        a4Event({
+          eventId: 'surface_event_continued',
+          sequence: 2,
+          phase: 'recover',
+          userSummary: 'Continued from a read-only Surface checkpoint; a fresh observation is required.',
+          operation: { action: 'continue_from_checkpoint', risk: 'control' },
+          completedAt: 1795914390000,
+        }),
+      ].map((event) => ({ ...event, sessionId: 'surface-cua-live', runId: 'run-cua-live', agentId: 'agent-cua-live' })),
+    });
+    // 浏览器会话只在需要你处理时展开成完整卡（否则是紧凑条，不列时间线）。
+    const relay = surfaceSession({
+      id: 'relay-live',
+      conversationId: CONVERSATION_ID,
+      title: 'Docs',
+      surface: 'browser',
+      provider: 'relay',
+      state: 'waiting_permission',
+      events: [{
+        ...a4Event({
+          eventId: 'surface_event_relay-after-click',
+          sequence: 1,
+          userSummary: 'Observed the Relay tab after click',
+          completedAt: 1795914395000,
+        }),
+        surface: 'browser' as const,
+        provider: 'relay',
+        sessionId: 'surface-relay-live',
+        runId: 'run-relay-live',
+        agentId: 'agent-relay-live',
+      }],
+    });
+    const { container } = render(
+      <SurfaceExecutionConversationPanel conversationId={CONVERSATION_ID} sessions={[computer, relay]} now={1795914400000} />,
+    );
+    const timelines = within(container).getAllByTestId('surface-semantic-timeline').map((timeline) => timeline.textContent ?? '');
+    const text = timelines.join('\n');
+    expect(text).toContain(lang === 'en' ? 'Looked at the target app after input' : '输入后查看了目标应用');
+    expect(text).toContain(lang === 'en'
+      ? 'Continued from the read-only record; Neo needs to look at the target again first'
+      : '已从只读记录续跑，需要先重新查看目标');
+    expect(text).toContain(lang === 'en' ? 'Looked at the browser tab' : '查看了浏览器标签页');
+    expect(text).not.toMatch(/Relay tab|checkpoint|fresh observation/);
+    expectNoInternalNames(container.textContent);
   });
 
   it('stored A4 Calculator session: observe line, end-of-session and evidence are localized; app name kept', () => {

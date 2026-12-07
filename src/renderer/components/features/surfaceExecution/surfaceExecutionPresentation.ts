@@ -106,7 +106,7 @@ type SurfaceStock = SurfaceExecutionTranslationsV1['stock'];
 type SurfaceLanguage = 'zh' | 'en';
 
 // host 写死的系统句（SurfaceExecutionRuntime / surfaceComputerRuntimeHelpers / SurfaceProofService /
-// shared 旧版结果投影 / SurfaceOperationCoordinator / Surface 产出登记）。事件与证据原样存，
+// shared 旧版结果投影 / SurfaceOperationCoordinator / Surface 产出登记 / cua 状态工具 / 检查点续跑 / Relay 观察）。事件与证据原样存，
 // 只在这里按原句识别、换成本地化文案，所以已落库的旧事件同样生效。
 // Map 而不是对象字面量：模型写的 userSummary 可能恰好是 constructor / toString 这类原型键。
 const STOCK_EVENT_SUMMARIES = new Map<string, (stock: SurfaceStock) => string>([
@@ -114,6 +114,8 @@ const STOCK_EVENT_SUMMARIES = new Map<string, (stock: SurfaceStock) => string>([
   ['Ending Surface session and releasing control', (stock) => stock.sessionEnding],
   ['Surface cleanup failed', (stock) => stock.cleanupFailed],
   ['Observed browser tab', (stock) => stock.observedTab],
+  ['Observed the Computer target after input', (stock) => stock.observedAfterInput],
+  ['Continued from a read-only Surface checkpoint; a fresh observation is required.', (stock) => stock.continuedFromCheckpoint],
   ['Computer input ownership acquired', (stock) => stock.inputLock.acquired],
   ['Computer input ownership refreshed', (stock) => stock.inputLock.refreshed],
   ['Computer input ownership is unavailable', (stock) => stock.inputLock.unavailable],
@@ -124,6 +126,7 @@ const STOCK_EVENT_SUMMARIES = new Map<string, (stock: SurfaceStock) => string>([
   ['Computer input ownership recovery failed', (stock) => stock.inputLock.recoveryFailed],
 ]);
 const OBSERVED_APP_WINDOW = /^Observed (.+) window$/;
+const OBSERVED_RELAY_TAB = /^Observed the Relay tab after \S+$/;
 // shared 旧版结果投影写入的「电脑操作 list_roots 已执行 / 未完成」（host 存的是中文模板 + 动作 ID）。
 const LEGACY_ACTION_SUMMARY = /^(?:电脑|浏览器)操作 (\S+) (已执行|未完成)$/;
 const LEGACY_UNSUPPORTED_SUMMARY = /^Surface capability (\S+) is unsupported$/;
@@ -176,6 +179,7 @@ function stockSurfaceEventSummary(
   if (observed && event.phase === 'observe') {
     return formatSurfaceExecutionCopy(copy.stock.observedWindow, { app: observed[1] });
   }
+  if (OBSERVED_RELAY_TAB.test(summary) && event.phase === 'observe') return copy.stock.observedTab;
   const action = event.operation?.action;
   const targetApp = computerAppName(event.target);
   const legacy = LEGACY_ACTION_SUMMARY.exec(summary);
@@ -185,7 +189,7 @@ function stockSurfaceEventSummary(
   }
   const unsupported = LEGACY_UNSUPPORTED_SUMMARY.exec(summary);
   if (unsupported && (!action || action === unsupported[1])) {
-    // 未登记的动作不给名字：只用通用的「电脑动作 / 浏览器动作」。
+    // 未登记的动作不给名字：只用通用的「电脑操作 / 浏览器操作」。
     return surfaceActionCopy(copy.stock.action.unsupported, event.surface, undefined, language, targetApp);
   }
   const operation = OPERATION_STATUS_SUMMARY.exec(summary);

@@ -166,6 +166,8 @@ export interface SurfaceExecutionTranslationsV1 {
     cleanupFailed: string;
     observedWindow: string;
     observedTab: string;
+    observedAfterInput: string;
+    continuedFromCheckpoint: string;
     inputLock: Record<
       'acquired' | 'refreshed' | 'unavailable' | 'released' | 'alreadyReleased' | 'releaseRejected' | 'recovered' | 'recoveryFailed',
       string
@@ -373,6 +375,8 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
     cleanupFailed: '结束操作时没有清理完成',
     observedWindow: '查看了 {app} 窗口',
     observedTab: '查看了浏览器标签页',
+    observedAfterInput: '输入后查看了目标应用',
+    continuedFromCheckpoint: '已从只读记录续跑，需要先重新查看目标',
     inputLock: {
       acquired: 'Neo 已取得输入控制',
       refreshed: 'Neo 仍保有输入控制',
@@ -601,6 +605,8 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     cleanupFailed: "Cleanup didn't finish when the session ended",
     observedWindow: 'Looked at the {app} window',
     observedTab: 'Looked at the browser tab',
+    observedAfterInput: 'Looked at the target app after input',
+    continuedFromCheckpoint: 'Continued from the read-only record; Neo needs to look at the target again first',
     inputLock: {
       acquired: 'Neo has input control',
       refreshed: 'Neo still has input control',
