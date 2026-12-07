@@ -157,6 +157,8 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
   failure?: boolean;
   /** needs-input 去重键：随通知带给 renderer，裁决后按它撤回（retractNeedsInput）。 */
   dedupeKey?: string;
+  /** needs-input 请求审批的工具名：renderer 折叠横幅时列操作名。 */
+  tool?: string;
 }
 
 interface BudgetedNotification extends NotificationBudgetItem {
@@ -536,6 +538,7 @@ class NotificationService implements Disposable {
         urgent: true,
         markSessionUnread: true,
         ...(data.dedupeKey ? { dedupeKey: data.dedupeKey } : {}),
+        ...(data.tool ? { tool: data.tool } : {}),
       },
     }, id);
     // Fallback B: the shell declared background continuation; fold native banners per session.

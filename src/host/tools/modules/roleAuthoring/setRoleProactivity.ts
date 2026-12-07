@@ -26,25 +26,101 @@ import { isPersistentRole, listPersistentRoles } from '../../../services/roleAss
 import { resolveRoleProactivityConfig } from '../../../services/roleAssets/roleProactivity';
 import { writeRoleProactivityConfig } from '../../../services/roleAssets/roleProactivityWrite';
 import { setRoleProactivitySchema as schema } from './setRoleProactivity.schema';
+import { getHostUiLocale, type HostUiLocale } from '../../../config/hostUiLocale';
 
-const LEVEL_LABELS: Record<RoleProactivityLevel, string> = {
-  silent: '静默（不主动）',
-  daily: '每日简报',
-  realtime: '实时介入',
+const LEVEL_LABELS: Record<HostUiLocale, Record<RoleProactivityLevel, string>> = {
+  zh: {
+    silent: '静默（不主动）',
+    daily: '每日简报',
+    realtime: '实时介入',
+  },
+  en: {
+    silent: 'Silent (not proactive)',
+    daily: 'Daily brief',
+    realtime: 'Real-time',
+  },
+};
+
+interface ProactivityCopy {
+  noSchedule: string;
+  cadenceWrap: (cadence: string) => string;
+  unchanged: (roleId: string, current: string) => string;
+  header: (roleId: string) => string;
+  row: (label: string, value: string) => string;
+  frequency: string;
+  never: string;
+  want: string;
+  quiet: string;
+  listSeparator: string;
+  quietRange: (start: string, end: string) => string;
+  notSet: string;
+  quietUnchanged: string;
+  success: (roleId: string, restatement: string) => string;
+  syncDone: (registered: number, removed: number) => string;
+  syncSkipped: string;
+  syncLine: (status: string) => string;
+  confirmHint: string;
+}
+
+const COPY: Record<HostUiLocale, ProactivityCopy> = {
+  zh: {
+    noSchedule: '（无定时）',
+    cadenceWrap: (cadence) => `（${cadence}）`,
+    unchanged: (roleId, current) => `角色「${roleId}」的主动性配置没有需要变更的内容，未弹出确认卡。当前：${current}。`,
+    header: (roleId) => `角色「${roleId}」主动性调整：`,
+    row: (label, value) => `${label}：${value}`,
+    frequency: '打扰频率',
+    never: '永远别提',
+    want: '想听什么',
+    quiet: '免打扰时段',
+    listSeparator: '、',
+    quietRange: (start, end) => `${start} 至 ${end}`,
+    notSet: '未设置',
+    quietUnchanged: '未变',
+    success: (roleId, restatement) => `已按用户确认更新「${roleId}」的主动性：\n${restatement}\n`,
+    syncDone: (registered, removed) => `已同步（注册/更新 ${registered}、移除 ${removed}）`,
+    syncSkipped: '本次未同步（下次启动兜底）',
+    syncLine: (status) => `定时任务同步：${status}。`,
+    confirmHint: '请用一句话向用户确认改动已生效。',
+  },
+  en: {
+    noSchedule: '(no schedule)',
+    cadenceWrap: (cadence) => ` (${cadence})`,
+    unchanged: (roleId, current) => `Role "${roleId}" proactivity settings need no change; no confirmation card was shown. Current: ${current}.`,
+    header: (roleId) => `Role "${roleId}" proactivity changes:`,
+    row: (label, value) => `${label}: ${value}`,
+    frequency: 'How often to interrupt',
+    never: 'Never mention',
+    want: 'Topics to hear about',
+    quiet: 'Quiet hours',
+    listSeparator: ', ',
+    quietRange: (start, end) => `${start} to ${end}`,
+    notSet: 'Not set',
+    quietUnchanged: 'unchanged',
+    success: (roleId, restatement) => `Updated proactivity for "${roleId}" as the user confirmed:\n${restatement}\n`,
+    syncDone: (registered, removed) => `synced (registered/updated ${registered}, removed ${removed})`,
+    syncSkipped: 'not synced this time (will catch up on next start)',
+    syncLine: (status) => `Scheduled task sync: ${status}. `,
+    confirmHint: 'Confirm to the user in one sentence that the change is in effect.',
+  },
 };
 
 const VALID_LEVELS = new Set<RoleProactivityLevel>(['silent', 'daily', 'realtime']);
 
-function levelLabel(level: RoleProactivityLevel): string {
-  return LEVEL_LABELS[level] ?? level;
+function levelLabel(level: RoleProactivityLevel, locale: HostUiLocale): string {
+  return LEVEL_LABELS[locale][level] ?? level;
 }
 
 /** cadence 是 croner 6 段表达式（含秒位），humanize 只认 5 段——秒位为 0 时去掉再翻，翻不了回退原文。 */
-function cadenceLabel(cadence: string | undefined): string {
-  if (!cadence) return '（无定时）';
+function cadenceLabel(cadence: string | undefined, locale: HostUiLocale): string {
+  if (!cadence) return COPY[locale].noSchedule;
   const fields = cadence.trim().split(/\s+/);
   const fiveField = fields.length === 6 && fields[0] === '0' ? fields.slice(1).join(' ') : cadence;
-  return formatCronExpressionLabel(fiveField, undefined, 'zh');
+  return formatCronExpressionLabel(fiveField, undefined, locale);
+}
+
+function frequencyLabel(level: RoleProactivityLevel, cadence: string | undefined, locale: HostUiLocale): string {
+  return `${levelLabel(level, locale)}${cadence ? COPY[locale].cadenceWrap(cadenceLabel(cadence, locale)) : ''}`;
 }
 
 function toStringArray(value: unknown): string[] | undefined {
@@ -172,37 +248,40 @@ export async function executeSetRoleProactivity(
     && quietHoursEqual(nextQuietHours, current.quietHours)
     && JSON.stringify(nextTopicsInclude) === JSON.stringify(current.topicsInclude ?? [])
     && JSON.stringify(nextTopicsExclude) === JSON.stringify(current.topicsExclude ?? []);
+  const locale = getHostUiLocale();
+  const copy = COPY[locale];
   if (unchanged) {
     return {
       ok: true,
-      output: `角色「${roleId}」的主动性配置没有需要变更的内容，未弹出确认卡。当前：${levelLabel(current.level)}${current.cadence ? `（${cadenceLabel(current.cadence)}）` : ''}。`,
+      output: copy.unchanged(roleId, frequencyLabel(current.level, current.cadence, locale)),
       meta: { roleId, changed: false },
     };
   }
 
   // ---- 审批卡文案：逐字段「旧 -> 新」，大白话 ----
-  const lines: string[] = [`角色「${roleId}」主动性调整：`];
+  const lines: string[] = [copy.header(roleId)];
   if (nextLevel !== current.level || nextCadence !== current.cadence) {
     lines.push(
-      `打扰频率：${levelLabel(current.level)}${current.cadence ? `（${cadenceLabel(current.cadence)}）` : ''} -> ${levelLabel(nextLevel)}${nextCadence ? `（${cadenceLabel(nextCadence)}）` : ''}`,
+      copy.row(copy.frequency, `${frequencyLabel(current.level, current.cadence, locale)} -> ${frequencyLabel(nextLevel, nextCadence, locale)}`),
     );
   }
   const topicDiff = (label: string, from: string[] | undefined, to: string[]): void => {
     const fromList = from ?? [];
     const added = to.filter((topic) => !fromList.includes(topic));
     const removed = fromList.filter((topic) => !to.includes(topic));
-    if (added.length > 0) lines.push(`${label}：+ ${added.join('、')}`);
-    if (removed.length > 0) lines.push(`${label}：- ${removed.join('、')}`);
+    if (added.length > 0) lines.push(copy.row(label, `+ ${added.join(copy.listSeparator)}`));
+    if (removed.length > 0) lines.push(copy.row(label, `- ${removed.join(copy.listSeparator)}`));
   };
-  topicDiff('永远别提', current.topicsExclude, nextTopicsExclude);
-  topicDiff('想听什么', current.topicsInclude, nextTopicsInclude);
+  topicDiff(copy.never, current.topicsExclude, nextTopicsExclude);
+  topicDiff(copy.want, current.topicsInclude, nextTopicsInclude);
+  const quietLabel = (quietHours: RoleProactivityConfig['quietHours']): string => (
+    quietHours ? copy.quietRange(quietHours.start, quietHours.end) : copy.notSet
+  );
   if (!quietHoursEqual(nextQuietHours, current.quietHours)) {
-    lines.push(
-      `免打扰时段：${current.quietHours ? `${current.quietHours.start} 至 ${current.quietHours.end}` : '未设置'} -> ${nextQuietHours ? `${nextQuietHours.start} 至 ${nextQuietHours.end}` : '未设置'}`,
-    );
+    lines.push(copy.row(copy.quiet, `${quietLabel(current.quietHours)} -> ${quietLabel(nextQuietHours)}`));
   } else {
     // 没动的免打扰也写明「未变」，避免用户以为这张卡把整份设置换掉了。
-    lines.push('免打扰时段：未变');
+    lines.push(copy.row(copy.quiet, copy.quietUnchanged));
   }
   const restatement = lines.join('\n');
 
@@ -251,9 +330,9 @@ export async function executeSetRoleProactivity(
     return {
       ok: true,
       output:
-        `已按用户确认更新「${roleId}」的主动性：\n${restatement}\n` +
-        `定时任务同步：${synced ? `已同步（注册/更新 ${synced.registered.length}、移除 ${synced.removed.length}）` : '本次未同步（下次启动兜底）'}。` +
-        '请用一句话向用户确认改动已生效。',
+        copy.success(roleId, restatement) +
+        copy.syncLine(synced ? copy.syncDone(synced.registered.length, synced.removed.length) : copy.syncSkipped) +
+        copy.confirmHint,
       meta: { roleId, changed: true, proactivity, synced },
     };
   } catch (error) {

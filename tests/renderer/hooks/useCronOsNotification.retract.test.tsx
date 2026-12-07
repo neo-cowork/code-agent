@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '../../../src/shared/ipc';
+import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../src/shared/constants';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
@@ -44,6 +45,7 @@ function installTauriRuntime(): void {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   show = undefined;
   postHandler = async () => ({ backend: 'unc', ok: true });
   retractHandler = async () => ({ backend: 'unc', ok: true });
@@ -73,6 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   for (const key of ['__TAURI_INTERNALS__', '__TAURI_EVENT_PLUGIN_INTERNALS__', 'codeAgentAPI', 'domainAPI']) {
     Reflect.deleteProperty(window, key);
@@ -85,6 +88,8 @@ async function mount(): Promise<void> {
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
+// needs-input 横幅按会话攒一个折叠窗才发：推过整个窗口。
+const passFoldWindow = () => act(async () => { await vi.advanceTimersByTimeAsync(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS); });
 
 describe('useCronOsNotification retract native chain', () => {
   it('retracts a delivered banner by notification id looked up via dedupeKey', async () => {
@@ -99,6 +104,7 @@ describe('useCronOsNotification retract native chain', () => {
         dedupeKey: 'approval-req-1',
       });
     });
+    await passFoldWindow();
     await waitFor(() => expect(invoke).toHaveBeenCalledWith(
       'post_system_notification',
       expect.objectContaining({ id: 'notif-approval-1' }),
@@ -152,6 +158,7 @@ describe('useCronOsNotification retract native chain', () => {
         dedupeKey: 'key-b',
       });
     });
+    await passFoldWindow();
     await waitFor(() => expect(
       invoke.mock.calls.filter(([cmd]) => cmd === 'post_system_notification'),
     ).toHaveLength(2));
@@ -202,6 +209,7 @@ describe('useCronOsNotification retract native chain', () => {
         dedupeKey: 'key-raced',
       });
     });
+    await passFoldWindow();
     await waitFor(() => expect(order).toEqual(['post-started']));
 
     act(() => {
@@ -245,6 +253,7 @@ describe('useCronOsNotification retract native chain', () => {
         dedupeKey: 'key-legacy',
       });
     });
+    await passFoldWindow();
     await waitFor(() => expect(invoke).toHaveBeenCalledWith(
       'post_system_notification',
       expect.objectContaining({ id: 'notif-legacy' }),
@@ -286,11 +295,13 @@ describe('useCronOsNotification retract native chain', () => {
         id: 'notif-err-2',
         title: '有操作等你确认',
         body: '审批 2',
-        sessionId: 'S2',
+        // 另一会话：同会话两条会折成一条横幅，这里要的是两条各自撤回。
+        sessionId: 'S3',
         urgent: true,
         dedupeKey: 'key-err-2',
       });
     });
+    await passFoldWindow();
     await waitFor(() => expect(
       invoke.mock.calls.filter(([cmd]) => cmd === 'post_system_notification'),
     ).toHaveLength(2));
