@@ -674,6 +674,26 @@ describe('background subagent completion banner timing', () => {
     expect(loggerIncludes('Background wake completion fallback banner', { sessionId })).toBe(false);
   });
 
+  it('sends the fallback when a settled background row swallows the wake report notice', async () => {
+    const sessionId = 'banner-command-terminal-row';
+    expect(await getBackgroundTaskManager().moveToBackground(sessionId)).toBe(true);
+    await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    expect(completionNotifications(sessionId)).toHaveLength(1);
+    vi.setSystemTime(Date.now() + NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS + 1);
+    const childFinishedAt = Date.now();
+
+    const { taskId, seen } = await runCommandCenterChild(sessionId, { conclusion: 'Three short notes.', wake: 'report' });
+
+    expect(seen).toEqual({ atChildEnd: 1, atWakeStart: 1, turns: 2 });
+    const afterChild = completionNotifications(sessionId).filter((notification) => notification.createdAt >= childFinishedAt);
+    expect(afterChild).toHaveLength(1);
+    const report = sessionManagerHarness.messages.find((message) => message.id === `wake-report-${sessionId}`);
+    expect(afterChild[0]?.createdAt).toBeGreaterThan(Number(report?.timestamp));
+    expect(loggerIncludes('Background wake completion fallback banner', {
+      sessionId, taskId, reason: 'wake_report_without_notice',
+    })).toBe(true);
+  });
+
   it('hands a withheld banner to the newer wake that replaces its deferred wake', async () => {
     const sessionId = 'banner-command-superseded';
     const scope = createWorkspaceScope('wake-project', [{
