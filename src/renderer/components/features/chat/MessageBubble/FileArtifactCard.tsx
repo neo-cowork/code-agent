@@ -190,7 +190,7 @@ export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileCha
                     setExpandedMedia(mediaAsset);
                   }
                 }}
-                title={item.path || mediaAsset.path ? '在右侧预览中查看' : '放大查看'}
+                title={item.path || mediaAsset.path ? t.deliveryExperience.previewOnRight : t.chat.inlineImageZoom}
               >
                 <img
                   src={mediaSrc}

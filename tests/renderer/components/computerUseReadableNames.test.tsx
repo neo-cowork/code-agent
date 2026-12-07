@@ -506,6 +506,9 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
     const image = getByRole('img', { name: label() });
     expect(decodeURIComponent(image.getAttribute('src') ?? '')).toContain(SCREENSHOT_PATH);
     expect(container.querySelector(`[title="${label()}"]`)).toBeTruthy();
+    // 缩略图按钮的悬停提示同样跟随界面语言。
+    expect(image.closest('button')?.getAttribute('title'))
+      .toBe(lang === 'en' ? 'Open in the preview on the right' : '在右侧预览中查看');
     expectNoInternalNames(container.textContent);
     // 文件身份与路径不变：卡片数据里仍是原文件名与原路径。
     expect(items[0].label).toBe(SCREENSHOT_NAME);
@@ -546,8 +549,10 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
     );
     expect(container.textContent).toContain(label());
     expect(container.querySelector(`img[alt="${label()}"]`)).toBeTruthy();
-    // 结果卡的来源行跟随界面语言（英文界面不出现「工具结果」）。
+    // 结果卡的来源行与放大按钮提示跟随界面语言（英文界面不出现「工具结果」「放大查看」）。
     expect(container.textContent).toContain(lang === 'en' ? 'Tool result' : '工具结果');
+    expect(container.querySelector(`img[alt="${label()}"]`)?.closest('button')?.getAttribute('title'))
+      .toBe(lang === 'en' ? 'Enlarge image' : '放大查看');
     if (lang === 'en') expect(container.textContent).not.toContain('工具结果');
     expectNoInternalNames(container.textContent);
     cleanup();

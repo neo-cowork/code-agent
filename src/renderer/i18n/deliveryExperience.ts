@@ -33,6 +33,7 @@ export const deliveryExperienceZh = {
     mediaSource: { attachment: '附件', markdown: '正文图片', tool_result: '工具结果', artifact: '输出文件' },
     mediaInputCount: { one: '{count} 个输入素材', other: '{count} 个输入素材' },
     mediaStateFailed: '失败', mediaStatePending: '生成中',
+    previewOnRight: '在右侧预览中查看',
   },
 };
 export const deliveryExperienceEn: typeof deliveryExperienceZh = {
@@ -68,5 +69,6 @@ export const deliveryExperienceEn: typeof deliveryExperienceZh = {
     mediaSource: { attachment: 'Attachment', markdown: 'Image in reply', tool_result: 'Tool result', artifact: 'Output file' },
     mediaInputCount: { one: '{count} input image', other: '{count} input images' },
     mediaStateFailed: 'Failed', mediaStatePending: 'Generating',
+    previewOnRight: 'Open in the preview on the right',
   },
 };

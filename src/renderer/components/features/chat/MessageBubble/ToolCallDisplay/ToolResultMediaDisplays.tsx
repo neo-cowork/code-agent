@@ -205,7 +205,7 @@ export function GenericMediaResultDisplay({
           type="button"
           className="relative block w-full cursor-zoom-in bg-black/20"
           onClick={() => setLightboxAsset(asset)}
-          title="放大查看"
+          title={t.chat.inlineImageZoom}
         >
           <img
             src={mediaSrc}
