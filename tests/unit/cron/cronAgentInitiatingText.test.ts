@@ -28,6 +28,8 @@ vi.mock('../../../src/host/task', () => ({
       },
     }),
     setWorkingDirectory: vi.fn(),
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: vi.fn(),
     cleanup: vi.fn(),
   }),
 }));
