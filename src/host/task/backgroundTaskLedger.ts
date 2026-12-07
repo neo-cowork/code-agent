@@ -90,7 +90,7 @@ export class BackgroundTaskLedger {
 
     this.tasks.set(next.id, next);
     this.persistIfTerminal(next);
-    this.publishChanged(next.id, next.sessionId);
+    this.publishChanged(next);
     return cloneTask(next);
   }
 
@@ -127,7 +127,7 @@ export class BackgroundTaskLedger {
 
     this.tasks.set(task.id, next);
     this.persistEvent(next, event);
-    this.publishChanged(next.id, next.sessionId);
+    this.publishChanged(next);
     return cloneTaskEvent(event);
   }
 
@@ -164,7 +164,7 @@ export class BackgroundTaskLedger {
 
     this.tasks.set(task.id, next);
     this.persistIfTerminal(next);
-    this.publishChanged(next.id, next.sessionId);
+    this.publishChanged(next);
     return cloneOutputRef(outputRef);
   }
 
@@ -196,7 +196,12 @@ export class BackgroundTaskLedger {
     this.notifications.set(notification.id, notification);
     this.notificationOrder.push(notification.id);
     this.store?.queueNotification(cloneNotification(notification));
-    this.publishChanged(notification.taskId, notification.sessionId);
+    this.publishChanged({
+      id: notification.taskId,
+      sessionId: notification.sessionId,
+      status: task?.status,
+      updatedAt: task?.updatedAt,
+    });
     return cloneNotification(notification);
   }
 
@@ -350,13 +355,15 @@ export class BackgroundTaskLedger {
     }
   }
 
-  private publishChanged(taskId: string, sessionId?: string): void {
+  private publishChanged(task: { id: string; sessionId?: string; status?: TaskStatus; updatedAt?: number }): void {
     if (this.quietDepth > 0) return;
     const data: BackgroundTaskLedgerChangedData = {
-      taskId,
-      ...(sessionId ? { sessionId } : {}),
+      taskId: task.id,
+      ...(task.sessionId ? { sessionId: task.sessionId } : {}),
+      ...(task.status !== undefined ? { status: task.status } : {}),
+      ...(task.updatedAt !== undefined ? { updatedAt: task.updatedAt } : {}),
     };
-    getEventBus().publish('agent', 'background_task_ledger_changed', data, { sessionId });
+    getEventBus().publish('agent', 'background_task_ledger_changed', data, { sessionId: task.sessionId });
   }
 
   private persistIfTerminal(task: Task): void {

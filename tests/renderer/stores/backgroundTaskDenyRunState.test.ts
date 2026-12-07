@@ -5,10 +5,13 @@
 // 判成 using_tools，一直走到刷新。事件顺序裁自 2026-12-06 F06-a1.sse。
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventBridge } from '../../../src/host/services/eventing/bridge';
+import { BackgroundTaskLedger } from '../../../src/host/task/backgroundTaskLedger';
 import type { Session } from '../../../src/shared/contract';
 import type { TraceProjection } from '../../../src/shared/contract/trace';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import { isTerminalTaskStatus } from '../../../src/shared/contract/backgroundTask';
+import { RENDERER_POLLING } from '../../../src/shared/constants';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { AgentEffectsProps } from '../../../src/renderer/hooks/agent/useAgentEffects';
 import { useConversationStreamEffects } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
@@ -423,27 +426,82 @@ describe('detached background run leaves the composer when the host says it ende
     expect(composerPrimary()).toBe('send');
   });
 
-  it('completed: the result message settles the task so the stop button leaves', async () => {
+  async function settleFromHostLedger(status: 'completed' | 'failed'): Promise<void> {
     handOffToBackground();
     emitAgent({ type: 'agent_complete', data: null });
     expectTurnInactive();
-    await settleAgainstStaleRunningList({
-      id: 'session-task-result-session-work-deny',
-      role: 'system',
-      content: '网页已经保存。',
-      timestamp: 5_000,
-      metadata: {
-        backgroundTaskResult: {
-          source: 'agent-result',
-          taskId: 'session-work-deny',
-          shortName: '网页抓取',
-          status: 'completed',
-          summary: '网页已经保存。',
-        },
-      },
+    emitRuntime('idle', 0);
+    const running = commandCenterTask('running', 1_000);
+    useBackgroundTaskStore.setState({
+      tasks: [running],
+      settledByTaskId: {},
+      consecutiveReadFailures: RENDERER_POLLING.BACKGROUND_TASK_READ_FAILURE_THRESHOLD - 1,
+      readFailure: null,
     });
-    expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('completed');
-    expect(composerPrimary()).toBe('send');
+    const listTasks = vi.fn(async () => {
+      throw new Error('ledger unavailable');
+    });
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'listTasks') return listTasks();
+      return { success: true, data: [] };
+    });
+    // 生产转发：EventBridge 把台账总线事件送进 agent:event。不手造 backgroundTaskResult 消息。
+    const bridge = new EventBridge(() => null, (channel, payload) => {
+      if (channel !== 'agent:event') return;
+      const event = payload as { type?: string; data?: unknown };
+      emitAgent({ type: event.type, data: event.data });
+    });
+    bridge.start();
+    vi.useFakeTimers();
+    const view = renderHook(() => useBackgroundTaskSync({ pollInterval: 0 }));
+    try {
+      await act(async () => {});
+      expect(listTasks).toHaveBeenCalledTimes(1);
+      expect(useBackgroundTaskStore.getState().readFailure?.message).toContain('ledger unavailable');
+      expect(composerPrimary()).toBe('stop');
+
+      const ledger = new BackgroundTaskLedger();
+      act(() => {
+        ledger.upsertTask({
+          id: running.id,
+          sessionId: SESSION_ID,
+          source: 'session_command_center',
+          title: '网页抓取',
+          status: 'running',
+          updatedAt: 2_000,
+        });
+      });
+      expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('running');
+      expect(composerPrimary()).toBe('stop');
+
+      act(() => {
+        ledger.upsertTask({ id: running.id, status, updatedAt: 5_000 });
+      });
+      // 推送本身带终态。后面那次 listTasks 仍然失败，也不能把停止键留住。
+      expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe(status);
+      expect(composerPrimary()).toBe('send');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(RENDERER_POLLING.BACKGROUND_TASK_INVALIDATION_DEBOUNCE);
+      });
+      expect(listTasks.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(useBackgroundTaskStore.getState().readFailure?.message).toContain('ledger unavailable');
+      expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe(status);
+      expect(composerPrimary()).toBe('send');
+    } finally {
+      view.unmount();
+      bridge.stop();
+      vi.useRealTimers();
+      installDefaultDomainMock();
+    }
+  }
+
+  it('completed: the host ledger push clears Stop even while listTasks keeps failing', async () => {
+    await settleFromHostLedger('completed');
+  });
+
+  it('failed: the host ledger push clears Stop even while listTasks keeps failing', async () => {
+    await settleFromHostLedger('failed');
   });
 
   it('cancelled: a user stop note settles the task so the stop button leaves', async () => {

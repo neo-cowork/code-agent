@@ -373,6 +373,26 @@ describe('useBackgroundTaskSync', () => {
     expect(backgroundTaskStore.refreshTasks).toHaveBeenCalledTimes(1);
   });
 
+  it('a terminal ledger push settles without a result message', () => {
+    renderHook(() => useBackgroundTaskSync({ pollInterval: 0 }));
+    act(() => {
+      ipc.handler?.({
+        type: 'background_task_ledger_changed',
+        data: { taskId: 'task-1', status: 'completed', updatedAt: 5_000 },
+      });
+      ipc.handler?.({
+        type: 'background_task_ledger_changed',
+        data: { taskId: 'task-1', status: 'running', updatedAt: 6_000 },
+      });
+    });
+    expect(backgroundTaskStore.noteTaskSettled).toHaveBeenCalledTimes(1);
+    expect(backgroundTaskStore.noteTaskSettled).toHaveBeenCalledWith({
+      taskId: 'task-1',
+      status: 'completed',
+      updatedAt: 5_000,
+    });
+  });
+
   it('a stop-note message settles the task without waiting for listTasks', () => {
     renderHook(() => useBackgroundTaskSync({ pollInterval: 0 }));
     act(() => {

@@ -3,7 +3,7 @@
 // 又会在终态之后落地。作曲栏的停止键看的就是这份列表（session_command_center
 // 且未终态）。这里记下事件流里已经送达的终态，盖住更旧的 running 快照。
 
-import { isTerminalTaskStatus, type Task, type TaskStatus } from '@shared/contract/backgroundTask';
+import { isTerminalTaskStatus, TERMINAL_TASK_STATUSES, type Task, type TaskStatus } from '@shared/contract/backgroundTask';
 
 export interface SettledTaskFact {
   taskId: string;
@@ -22,8 +22,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-/** 事件流里已经写明的终态。未终态（unverified）不是收口。 */
+function isTerminalStatus(status: unknown): status is TaskStatus {
+  return typeof status === 'string' && TERMINAL_TASK_STATUSES.some((item) => item === status);
+}
+
+/**
+ * 事件流里已经写明的终态。
+ * 正常完成的 [任务结果] 只落库，不进 agent:event。直播收口看台账推送上的 status：
+ * 那条事件宿主本来就会广播，listTasks 持续失败时也能记下完成。
+ * 未终态（running / unverified）不是收口。
+ */
 export function terminalFactFromAgentEvent(event: { type?: string; data?: unknown }): SettledTaskFact | null {
+  if (event.type === 'background_task_ledger_changed') {
+    if (!isRecord(event.data)) return null;
+    const taskId = event.data.taskId;
+    if (typeof taskId !== 'string' || taskId.length === 0 || !isTerminalStatus(event.data.status)) return null;
+    return {
+      taskId,
+      status: event.data.status,
+      updatedAt: typeof event.data.updatedAt === 'number' ? event.data.updatedAt : 0,
+    };
+  }
   if (event.type !== 'message' || !isRecord(event.data)) return null;
   const metadata = event.data.metadata;
   if (!isRecord(metadata)) return null;
