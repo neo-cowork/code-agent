@@ -438,4 +438,27 @@ describe('collectReplyFileArtifacts', () => {
       rmSync(workingDirectory, { recursive: true, force: true });
     }
   });
+  it('keeps newly supported reply paths within the workspace', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'reply-artifact-scope-'));
+    try {
+      const workingDirectory = path.join(root, 'workspace');
+      const externalDeck = path.join(root, 'deck.pptx');
+      mkdirSync(workingDirectory);
+      mkdirSync(path.join(root, '.venv'));
+      writeFileSync(externalDeck, 'existing office-file discovery');
+      writeFileSync(path.join(root, 'sales_agg.json'), 'outside data');
+      writeFileSync(path.join(root, '.venv', 'template.pptx'), 'outside dependency');
+
+      const artifacts = await collectReplyFileArtifacts({
+        finalText: '[sales](../sales_agg.json) [template](../.venv/template.pptx) [deck](../deck.pptx)',
+        messages: [],
+        workingDirectory,
+      });
+
+      expect(artifacts).toEqual([expect.objectContaining({ path: externalDeck, role: 'deliverable' })]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
 });

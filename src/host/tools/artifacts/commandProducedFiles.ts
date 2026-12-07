@@ -14,10 +14,11 @@
 
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 import { NON_DELIVERABLE_DIRECTORY_NAMES, SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import type { ToolContext } from '../../protocol/tools';
+import { isPathWithinRoot } from '../../runtime/workspaceScope';
 import { createFileArtifact } from './artifactMeta';
 
 /** 命令/脚本输出类工具：output 是命令的 stdout/stderr，脚本把写出文件的路径打印在这里。 */
@@ -43,6 +44,7 @@ function reportedPathPatterns(extensionSource: string) {
 }
 
 const COMMAND_PATH_PATTERNS = reportedPathPatterns(PRODUCED_FILE_EXTENSION_SOURCE);
+const COMMAND_FILE_EXTENSION = new RegExp(`^(?:${PRODUCED_FILE_EXTENSION_SOURCE})$`, 'i');
 const REPLY_ARTIFACT_PATH_PATTERNS = reportedPathPatterns([
   PRODUCED_FILE_EXTENSION_SOURCE,
   'md',
@@ -125,10 +127,7 @@ function extractReportedFilePaths(text: string, { extensionAnchor, windowsDriveP
   return raws;
 }
 
-function isNonDeliverableLocation(filePath: string, forReplyArtifacts: boolean): boolean {
-  if (filePath.split(/[\\/]+/).some((segment) => NON_DELIVERABLE_DIRECTORY_NAMES.has(segment.toLowerCase()))) {
-    return !forReplyArtifacts;
-  }
+function isPythonPackageFile(filePath: string): boolean {
   // pip install --target 装进来的 Python 包目录自带模板 .docx，不是交付物（与 newOfficeFiles 同一条规矩）。
   const parent = dirname(filePath);
   return existsSync(join(parent, '__init__.py')) || existsSync(join(dirname(parent), '__init__.py'));
@@ -164,9 +163,18 @@ export function collectReportedFilesOnDisk(
     const resolved = resolveReportedPath(raw, options.cwd).normalize('NFC');
     if (seen.has(resolved)) continue;
     seen.add(resolved);
-    if (isNonDeliverableLocation(resolved, forReplyArtifacts)) continue;
+    const inDependencyDirectory = resolved.split(/[\\/]+/).some(
+      (segment) => NON_DELIVERABLE_DIRECTORY_NAMES.has(segment.toLowerCase()),
+    );
+    if (inDependencyDirectory ? !forReplyArtifacts : isPythonPackageFile(resolved)) continue;
     const info = statFreshNonEmptyFile(resolved, options.sinceMs);
-    if (info) files.push(info);
+    if (!info) continue;
+    // A reply is not authorization to open a newly supported path outside the workspace.
+    const replyOnly = forReplyArtifacts && (
+      inDependencyDirectory || !COMMAND_FILE_EXTENSION.test(extname(info.path).slice(1))
+    );
+    if (replyOnly && !isPathWithinRoot(info.path, options.cwd)) continue;
+    files.push(info);
   }
   return files;
 }
