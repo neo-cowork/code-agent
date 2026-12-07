@@ -8,6 +8,9 @@ import { Button } from '../../primitives';
 import {
   formatSurfaceTimestamp,
   hasVerifiedInspection,
+  localizedSurfaceChecklistText,
+  localizedSurfaceEvidenceSummary,
+  localizedSurfaceEvidenceTitle,
   safeSurfaceText,
 } from './surfaceExecutionPresentation';
 
@@ -53,19 +56,22 @@ function EvidenceChecklist({ evidence, copy }: SurfaceEvidenceCardProps) {
     <div className="mt-2 border-t border-white/[0.04] pt-2">
       <div className="text-[10px] text-zinc-600">{copy.evidence.checklist}</div>
       <ul className="mt-1 space-y-1">
-        {evidence.inspection.checklist.map((item) => (
-          <li key={item.id} className="flex min-w-0 items-start justify-between gap-2 text-[10px]">
-            <span className="min-w-0 text-zinc-400">
-              {safeSurfaceText(item.label, copy.evidence.checklist, 120)}
-              {item.finding && (
-                <span className="ml-1 text-zinc-600">
-                  · {safeSurfaceText(item.finding, '', 140)}
-                </span>
-              )}
-            </span>
-            <span className="shrink-0 text-zinc-500">{copy.evidence.checklistState[item.status]}</span>
-          </li>
-        ))}
+        {evidence.inspection.checklist.map((item) => {
+          const text = localizedSurfaceChecklistText(item, copy);
+          return (
+            <li key={item.id} className="flex min-w-0 items-start justify-between gap-2 text-[10px]">
+              <span className="min-w-0 text-zinc-400">
+                {text.label}
+                {item.finding && (
+                  <span className="ml-1 text-zinc-600">
+                    · {text.finding}
+                  </span>
+                )}
+              </span>
+              <span className="shrink-0 text-zinc-500">{copy.evidence.checklistState[item.status]}</span>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -166,8 +172,8 @@ export function SurfaceEvidenceCard({ evidence, copy, language, scope }: Surface
   const analysisLabel = analysisState === 'incomplete'
     ? copy.evidence.analysisIncomplete
     : copy.evidence.analysisState[evidence.inspection.analysisState];
-  const title = safeSurfaceText(evidence.title, copy.fallback.evidence, 140);
-  const summary = safeSurfaceText(evidence.summary, '', 220);
+  const title = localizedSurfaceEvidenceTitle(evidence, copy, language);
+  const summary = localizedSurfaceEvidenceSummary(evidence, copy);
 
   return (
     <article

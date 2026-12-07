@@ -37,7 +37,7 @@ import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permis
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
-import { publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
+import { consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite } from './fileWriteClassification';
 import { createLogger } from '../services/infra/logger';
 import { getAuditLogger, maskSensitiveData, isKnownSafeCommand, validateCommand, getShellSafetyMode, getExecPolicyStore, getPolicyEnforcer, type PolicyEnforcer, type PolicyCheckResult, type ValidationResult } from '../security';
@@ -2466,6 +2466,11 @@ export class ToolExecutor {
         permissionRequest.dangerLevel = confirmationRiskLevel === 'high'
           ? 'danger'
           : (confirmationRiskLevel === 'medium' ? 'warning' : 'normal');
+      }
+
+      delete permissionRequest.details.approvedBeforeRestart;
+      if (consumeRestartApprovalNote({ toolName: executionToolName, params, sessionId: effectiveSessionId, runId: effectiveRunId })) {
+        permissionRequest.details.approvedBeforeRestart = true;
       }
 
       // ADR-088 一期：敏感步骤交回卡（放在确认门之后，details 整体替换——被键入的文本、
