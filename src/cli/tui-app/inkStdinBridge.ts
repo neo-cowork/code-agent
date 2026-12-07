@@ -121,14 +121,21 @@ function installDroppedShiftEnterRewrite(stdin: NodeJS.ReadableStream): () => vo
     if (released) stdin.emit('readable');
   };
   stream.read = (size?: number) => {
-    const chunk = originalRead(size);
+    // read(0) 是 Node 内部的补货/通知调用，不取数据，原样转发。
+    if (size === 0) return originalRead(0);
     // 已放行的前缀排在新字节前面，保持按键顺序。
     let output = released;
     released = '';
-    if (typeof chunk === 'string' || Buffer.isBuffer(chunk)) {
+    // 整块都被扣住时接着读，直到底层返回 null：TTY 的 highWaterMark 是 0，
+    // 只有读空的那次 read 才让它恢复从终端读；提前返回 null 会让之后的按键全收不到。
+    for (let chunk = originalRead(size); typeof chunk === 'string' || Buffer.isBuffer(chunk); chunk = originalRead(size)) {
       clearTimeout(releaseTimer);
+      releaseTimer = undefined;
       output += rewriter.push(typeof chunk === 'string' ? chunk : chunk.toString());
-      if (rewriter.holdsOutsidePaste()) releaseTimer = setTimeout(releaseAfterTimeout, HELD_PREFIX_RELEASE_MS);
+      if (output) break;
+    }
+    if (releaseTimer === undefined && rewriter.holdsOutsidePaste()) {
+      releaseTimer = setTimeout(releaseAfterTimeout, HELD_PREFIX_RELEASE_MS);
     }
     return output ? output : null;
   };

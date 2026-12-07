@@ -18,8 +18,9 @@ type TtyInput = PassThrough & {
   unref: () => void;
 };
 
+/** readableHighWaterMark 0 和 tty.ReadStream 一致：缓冲里有字节就不再往下读，直到有一次 read 读空。 */
 function createTtyInput(): TtyInput {
-  const input = new PassThrough() as TtyInput;
+  const input = new PassThrough({ readableHighWaterMark: 0 }) as TtyInput;
   input.isTTY = true;
   input.setRawMode = () => {};
   input.ref = () => {};
@@ -160,6 +161,23 @@ describe('Ink 8 useInput Shift+Enter', () => {
     );
     expect(frame).toContain('[Pasted: 1 lines]');
     expect(frame).not.toContain(payload.slice(0, 80));
+  });
+
+  it('bracketed paste 的结束标记被拆开、某次 read 只读到它的前缀时，粘贴照常完成，后面的键照常到达', async () => {
+    const { stdin, readOutput } = renderApp();
+
+    await waitForFrame(readOutput, (frame) => frame.includes('让 Neo 做点什么'));
+    stdin.write('\x1b[200~hello paste');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 这一次 read 整块都是结束标记的前缀，全部被扣住。
+    stdin.write('\x1b[20');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('1~');
+    await waitForFrame(readOutput, (frame) => frame.includes('❯ hello paste'));
+    stdin.write('x');
+
+    const frame = await waitForFrame(readOutput, (text) => text.includes('❯ hello pastex'));
+    expect(frame).toContain('❯ hello pastex');
   });
 });
 
