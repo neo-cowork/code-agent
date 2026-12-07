@@ -46,6 +46,21 @@ export function revealTurnEnd(
   virtuoso?.scrollToIndex({ index: turnIndex, align: 'end', behavior: 'auto' });
 }
 
+/**
+ * 结束 Virtuoso 在途的 scrollToIndex 重试：初始定位（initialTopMostItemIndex）和落底结算开头那次 scrollToIndex
+ * 在列表尺寸刷新后 150ms 内会重滚到目标，用户入场期刚上翻的位置被拽回底部。Virtuoso 没有取消接口；对当前
+ * scrollTop 发一次 smooth scrollToIndex（第 0 项起点恒为 0，偏移扣掉 Virtuoso 按 Math.round(rect.height) 量的
+ * Header 高），目标等于当前位置时它当场判到达、清掉在途重试，不留新的粘滞目标。
+ */
+function releaseVirtuosoScrollTarget(
+  virtuoso: Pick<VirtuosoHandle, 'scrollToIndex'> | null,
+  scroller: HTMLElement,
+): void {
+  const header = scroller.querySelector('[data-testid="virtuoso-item-list"]')?.previousElementSibling;
+  const headerHeight = header ? Math.round(header.getBoundingClientRect().height) : 0;
+  virtuoso?.scrollToIndex({ index: 0, align: 'start', offset: scroller.scrollTop - headerHeight, behavior: 'smooth' });
+}
+
 // 末尾内容超出 Footer 呼吸带（h-6）再多 8px 被挡在可视区下方，就算「下面还有」。
 const HIDDEN_BELOW_TOLERANCE_PX = 32;
 
@@ -327,7 +342,12 @@ interface SessionEntryScrollState {
   pending: boolean;
   resetBottom: boolean;
   interactionAt: number;
+  /** 列表隐藏期吸收的滚轮净位移（px，负为往上），落底收敛后相对底部补上。 */
+  deferredScrollPx: number;
 }
+
+// 按行计量的滚轮（deltaMode=LINE）每行折算的像素。
+const WHEEL_LINE_PX = 16;
 
 export interface SessionEntryScroll {
   noteRange: () => void;
@@ -387,6 +407,7 @@ export function useSessionEntryScroll({
     pending: turns.length > 0,
     resetBottom: false,
     interactionAt: userScrollLastInteractionAtRef.current,
+    deferredScrollPx: 0,
   });
   const entry = entryRef.current;
   if (entry.sessionId !== sessionId) {
@@ -396,11 +417,13 @@ export function useSessionEntryScroll({
       pending: turns.length > 0,
       resetBottom: false,
       interactionAt: userScrollLastInteractionAtRef.current,
+      deferredScrollPx: 0,
     };
   } else if (!entry.hasTurns && turns.length > 0) {
     entry.hasTurns = true;
     entry.pending = true;
     entry.resetBottom = true;
+    entry.deferredScrollPx = 0;
   }
   const currentEntry = entryRef.current;
   if (turns.length === 0) {
@@ -420,6 +443,24 @@ export function useSessionEntryScroll({
   }, [scrollerElementRef, setIsAtBottom]);
 
   const scrollerElement = scrollerElementRef.current;
+  // 列表隐藏、落底还没收敛时用户的滚轮先不滚它：这时滚了会被 Virtuoso 初始定位/落底结算拽回底部，或停在估算
+  // 高度下的半截位置。记下净位移，收敛后相对底部补上（见 onSettled）；能拦的拦下原生滚动，并截住同元素上后面的
+  // 滚轮监听（那条路会当作用户接管、取消落底），让落底照常收敛。capture 保证它先跑。脚本派发的滚轮（isTrusted
+  // 为 false）不吸收，照旧算接管。
+  useEffect(() => {
+    if (!entryHidden || !scrollerElement) return;
+    const absorbWheel = (event: WheelEvent) => {
+      if (!event.isTrusted || event.ctrlKey || event.deltaY === 0 || !sessionEntrySettlingRef.current) return;
+      if (event.cancelable) event.preventDefault();
+      event.stopImmediatePropagation();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? WHEEL_LINE_PX
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? scrollerElement.clientHeight : 1;
+      entryRef.current.deferredScrollPx += event.deltaY * unit;
+    };
+    scrollerElement.addEventListener('wheel', absorbWheel, { capture: true, passive: false });
+    return () => scrollerElement.removeEventListener('wheel', absorbWheel, { capture: true });
+  }, [entryHidden, scrollerElement, sessionEntrySettlingRef]);
+
   useEffect(() => {
     if (!currentEntry.pending || !scrollerElement) return;
     const cancelPending = () => {
@@ -500,7 +541,18 @@ export function useSessionEntryScroll({
         ),
         onSettled: () => {
           sessionEntrySettlingRef.current = false;
-          setIsAtBottom(true);
+          // 隐藏期吸收的上翻在这里补上：相对真实底部上移并停止跟随，否则晚到的高度变化又把它拽回底部。
+          const scroller = scrollerElementRef.current;
+          const deferred = entry.deferredScrollPx;
+          entry.deferredScrollPx = 0;
+          if (scroller && deferred < 0) {
+            releaseVirtuosoScrollTarget(virtuosoRef.current, scroller);
+            keepActiveOutputVisibleRef.current = false;
+            scroller.scrollTop = Math.max(0, scroller.scrollTop + deferred);
+            setIsAtBottomFromScroller();
+          } else {
+            setIsAtBottom(true);
+          }
           reveal();
         },
         onCancel: () => {
