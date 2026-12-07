@@ -25,7 +25,7 @@ const CASES: BarCase[] = [
     name: 'no tool call + partial reply above',
     snapshot: { turnId: 'tea-partial', content: PARTIAL_TEA_LIST, reasoning: '先列甜点，再列咸点', toolCalls: [], interruptionReason: 'user' },
     zh: '上次回复已取消，已写出的部分保留在上方，可以继续',
-    en: 'The last reply was cancelled partway; what it wrote so far is above, and you can continue',
+    en: 'The last reply was cancelled partway; what it wrote is above. You can continue',
   },
   {
     name: 'no tool call + nothing written yet (reasoning only counts as none)',
@@ -37,7 +37,7 @@ const CASES: BarCase[] = [
     name: 'tool call + partial reply above',
     snapshot: { turnId: 'tea-tool-partial', content: PARTIAL_TEA_LIST, reasoning: '', toolCalls: [WRITE_REPORT, SECOND_STEP], interruptionReason: 'user' },
     zh: '上次回复已取消，写入 report.md 未执行，另有 1 个步骤，已写出的部分保留在上方',
-    en: 'The last reply was cancelled; Write report.md was not executed, plus 1 more step, and what it wrote so far is above',
+    en: 'The last reply was cancelled; Write report.md was not executed, plus 1 more step; what it wrote is above',
   },
   {
     name: 'tool call + nothing written yet',
