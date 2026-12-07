@@ -4,6 +4,7 @@ import type { TaskNotification } from '@shared/contract/backgroundTask';
 import { BASH, RENDERER_POLLING } from '@shared/constants';
 import { withAutomationPromptTimeoutHint } from '@shared/i18n/sessionTaskSlot';
 import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
+import { terminalFactFromAgentEvent } from '../stores/backgroundTaskTerminalPatch';
 import { useSessionStore } from '../stores/sessionStore';
 import { useMessageActionStore } from '../stores/messageActionStore';
 import ipcService from '../services/ipcService';
@@ -147,8 +148,13 @@ export function useBackgroundTaskSync(options: UseBackgroundTaskSyncOptions = {}
 
     let invalidationTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = ipcService.on('agent:event', (event: AgentEventEnvelope) => {
+      // 收尾句已经在事件流里（拒绝 / 取消 / 失败 / 完成）。不等 listTasks：
+      // 台账读失败会冻住轮询，停止键就会一直留着，直到刷新页面。
+      const fact = terminalFactFromAgentEvent(event);
+      if (fact) useBackgroundTaskStore.getState().noteTaskSettled(fact);
       if (event.type !== 'background_task_ledger_changed') return;
-      if (statusReadBlocked) return;
+      // 宿主推了「台账变了」。冻住的轮询不能把这次推送丢掉，否则终态永远到不了页面。
+      if (statusReadBlocked) statusReadBlocked = false;
       if (invalidationTimer !== null) clearTimeout(invalidationTimer);
       invalidationTimer = setTimeout(() => {
         invalidationTimer = null;

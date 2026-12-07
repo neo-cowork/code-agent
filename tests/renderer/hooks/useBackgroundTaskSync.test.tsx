@@ -9,6 +9,7 @@ const backgroundTaskStore = vi.hoisted(() => ({
   tasks: [] as Task[],
   refreshTasks: vi.fn(async () => {}),
   drainNotifications: vi.fn<() => Promise<TaskNotification[]>>(async () => []),
+  noteTaskSettled: vi.fn(),
   readRetryNonce: 0,
   readFailure: null as { message: string; failedAt: number } | null,
 }));
@@ -101,6 +102,7 @@ describe('useBackgroundTaskSync', () => {
     backgroundTaskStore.tasks = [];
     backgroundTaskStore.refreshTasks.mockResolvedValue(undefined);
     backgroundTaskStore.drainNotifications.mockResolvedValue([]);
+    backgroundTaskStore.noteTaskSettled.mockReset();
     poller.tasks.length = 0;
   });
 
@@ -348,6 +350,45 @@ describe('useBackgroundTaskSync', () => {
 
     await expect(sync()).resolves.toBeUndefined();
     expect(backgroundTaskStore.refreshTasks).not.toHaveBeenCalled();
+  });
+
+  it('a ledger push retries one sync after the poller has frozen', async () => {
+    backgroundTaskStore.refreshTasks.mockRejectedValueOnce(new Error('ledger unavailable'));
+    backgroundTaskStore.readFailure = { message: 'ledger unavailable', failedAt: Date.now() };
+    renderHook(() => useBackgroundTaskSync());
+
+    const sync = poller.tasks.at(-1);
+    if (!sync) throw new Error('Expected background task sync callback');
+    await expect(sync()).rejects.toThrow('ledger unavailable');
+    expect(poller.stop).toHaveBeenCalledTimes(1);
+    backgroundTaskStore.refreshTasks.mockClear();
+
+    act(() => {
+      ipc.handler?.({ type: 'background_task_ledger_changed', data: { taskId: 'task-1' } });
+    });
+    expect(backgroundTaskStore.refreshTasks).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RENDERER_POLLING.BACKGROUND_TASK_INVALIDATION_DEBOUNCE);
+    });
+    expect(backgroundTaskStore.refreshTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it('a stop-note message settles the task without waiting for listTasks', () => {
+    renderHook(() => useBackgroundTaskSync({ pollInterval: 0 }));
+    act(() => {
+      ipc.handler?.({
+        type: 'message',
+        data: {
+          timestamp: 5_000,
+          metadata: { backgroundTaskStopped: { taskId: 'session-work-1', kind: 'cancelled' } },
+        },
+      });
+    });
+    expect(backgroundTaskStore.noteTaskSettled).toHaveBeenCalledWith({
+      taskId: 'session-work-1',
+      status: 'cancelled',
+      updatedAt: 5_000,
+    });
   });
 
   it('keeps polling when an empty-ledger read fails (0 rows ≠ failure)', async () => {

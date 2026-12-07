@@ -7,13 +7,18 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../../src/shared/contract';
 import type { TraceProjection } from '../../../src/shared/contract/trace';
+import type { Task } from '../../../src/shared/contract/backgroundTask';
+import { isTerminalTaskStatus } from '../../../src/shared/contract/backgroundTask';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { AgentEffectsProps } from '../../../src/renderer/hooks/agent/useAgentEffects';
 import { useConversationStreamEffects } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
 import { useSessionLifecycleEffects } from '../../../src/renderer/hooks/agent/effects/useSessionLifecycleEffects';
+import { useBackgroundTaskSync } from '../../../src/renderer/hooks/useBackgroundTaskSync';
 import { isSessionTurnActiveNow } from '../../../src/renderer/hooks/useSessionTurnActive';
+import { resolveComposerCoreActions } from '../../../src/renderer/components/features/chat/ChatInput';
 import { initializeSessionStore, useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { useTerminalRunGuardStore } from '../../../src/renderer/stores/terminalRunGuardStore';
 import { buildOverviewRunHeaderModel } from '../../../src/renderer/utils/overviewRunHeader';
@@ -40,6 +45,16 @@ function installBridge(): void {
     domainAPI: { invoke: mockDomainInvoke },
     codeAgentAPI: bridge,
     electronAPI: bridge,
+  });
+}
+
+function installDefaultDomainMock(): void {
+  mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+    if (action === 'list') return { success: true, data: [baseSession()] };
+    if (action === 'load') return { success: true, data: baseSession() };
+    if (action === 'getSessionTasks') return { success: true, data: [] };
+    if (action === 'drainNotifications') return { success: true, data: [] };
+    return { success: true, data: null };
   });
 }
 
@@ -130,12 +145,7 @@ function expectTurnInactive(): void {
 describe('detached background run leaves the composer when the host says it ended', () => {
   beforeAll(async () => {
     installBridge();
-    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
-      if (action === 'list') return { success: true, data: [baseSession()] };
-      if (action === 'load') return { success: true, data: baseSession() };
-      if (action === 'getSessionTasks') return { success: true, data: [] };
-      return { success: true, data: null };
-    });
+    installDefaultDomainMock();
     await initializeSessionStore();
   });
 
@@ -150,6 +160,13 @@ describe('detached background run leaves the composer when the host says it ende
       sessionTaskComplete: {},
     });
     useTaskStore.setState({ sessionStates: {} });
+    useBackgroundTaskStore.setState({
+      tasks: [],
+      settledByTaskId: {},
+      readFailure: null,
+      consecutiveReadFailures: 0,
+      error: null,
+    });
     useSessionStore.setState({
       currentSessionId: SESSION_ID,
       sessions: [baseSession()] as ReturnType<typeof useSessionStore.getState>['sessions'],
@@ -297,5 +314,185 @@ describe('detached background run leaves the composer when the host says it ende
     });
     expect(stillRunning.status).toBe('using_tools');
     expect(buildOverviewRunHeaderModel({ run: stillRunning, now, backgroundChildren: 0 })?.live).toBe(true);
+  });
+
+  function commandCenterTask(status: Task['status'], updatedAt: number): Task {
+    return {
+      id: 'session-work-deny',
+      sessionId: SESSION_ID,
+      runId: 'session-work-deny',
+      source: 'session_command_center',
+      title: '网页抓取',
+      status,
+      createdAt: 1,
+      updatedAt,
+      events: [],
+      outputRefs: [],
+    };
+  }
+
+  /** 与 ChatView 里喂给停止键的判断同一份：指挥台任务还没终态，主按钮就是停止。 */
+  function composerPrimary(): string {
+    const hasStoppableBackgroundWork = useBackgroundTaskStore.getState().tasks.some((task) => (
+      task.sessionId === SESSION_ID
+      && task.source === 'session_command_center'
+      && !isTerminalTaskStatus(task.status)
+    ));
+    const actions = resolveComposerCoreActions({
+      hasContent: false,
+      isProcessing: isSessionTurnActiveNow(SESSION_ID),
+      hasStoppableBackgroundWork,
+      sessionId: SESSION_ID,
+      enabled: false,
+      phase: 'idle',
+      hasMessages: true,
+      hadLiveVoice: false,
+      configured: true,
+    });
+    return actions[actions.length - 1] ?? 'send';
+  }
+
+  async function settleAgainstStaleRunningList(message: Record<string, unknown>): Promise<void> {
+    const running = commandCenterTask('running', 1_000);
+    let release: (tasks: Task[]) => void = () => undefined;
+    const gate = new Promise<Task[]>((resolve) => {
+      release = resolve;
+    });
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'list') return { success: true, data: [baseSession()] };
+      if (action === 'load') return { success: true, data: baseSession() };
+      if (action === 'getSessionTasks') return { success: true, data: [] };
+      if (action === 'listTasks') return { success: true, data: await gate };
+      if (action === 'drainNotifications') return { success: true, data: [] };
+      return { success: true, data: null };
+    });
+    useBackgroundTaskStore.setState({ tasks: [running] });
+    const view = renderHook(() => useBackgroundTaskSync());
+    try {
+      emitAgent({ type: 'message', data: message });
+      expect(useBackgroundTaskStore.getState().tasks[0]?.status).not.toBe('running');
+      release([running]);
+      await act(async () => {
+        await gate;
+      });
+      for (let i = 0; i < 20 && useBackgroundTaskStore.getState().isLoading; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      // 更早发出的 listTasks 带着同一份 running 落地，也不能把停止键重新点亮。
+      expect(useBackgroundTaskStore.getState().isLoading).toBe(false);
+      expect(useBackgroundTaskStore.getState().tasks[0]?.status).not.toBe('running');
+    } finally {
+      view.unmount();
+      installDefaultDomainMock();
+    }
+  }
+
+  it('deny: the stop note clears the command-center task even when listTasks still says running', async () => {
+    handOffToBackground();
+    emitAgent({ type: 'task_complete', data: { turnId: 'turn-detached', duration: 10583, toolsUsed: [] } });
+    emitRuntime('idle', 0);
+    expectTurnInactive();
+
+    await settleAgainstStaleRunningList({
+      id: 'background-task-stopped-session-work-deny',
+      role: 'system',
+      content: '抓取网页的操作已跳过。',
+      timestamp: 5_000,
+      metadata: { backgroundTaskStopped: { taskId: 'session-work-deny', kind: 'cancelled' } },
+    });
+
+    expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('cancelled');
+    expect(isTerminalTaskStatus('cancelled')).toBe(true);
+    expect(composerPrimary()).toBe('send');
+  });
+
+  it('failed: a stop note with kind error settles the task so the stop button leaves', async () => {
+    handOffToBackground();
+    emitAgent({ type: 'error', data: { message: 'background failed', terminal: true } });
+    expectTurnInactive();
+    await settleAgainstStaleRunningList({
+      id: 'background-task-stopped-session-work-deny',
+      role: 'system',
+      content: '这次没有做完。',
+      timestamp: 5_000,
+      metadata: { backgroundTaskStopped: { taskId: 'session-work-deny', kind: 'error' } },
+    });
+    expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('failed');
+    expect(composerPrimary()).toBe('send');
+  });
+
+  it('completed: the result message settles the task so the stop button leaves', async () => {
+    handOffToBackground();
+    emitAgent({ type: 'agent_complete', data: null });
+    expectTurnInactive();
+    await settleAgainstStaleRunningList({
+      id: 'session-task-result-session-work-deny',
+      role: 'system',
+      content: '网页已经保存。',
+      timestamp: 5_000,
+      metadata: {
+        backgroundTaskResult: {
+          source: 'agent-result',
+          taskId: 'session-work-deny',
+          shortName: '网页抓取',
+          status: 'completed',
+          summary: '网页已经保存。',
+        },
+      },
+    });
+    expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('completed');
+    expect(composerPrimary()).toBe('send');
+  });
+
+  it('cancelled: a user stop note settles the task so the stop button leaves', async () => {
+    handOffToBackground();
+    emitAgent({ type: 'agent_cancelled', data: { reason: 'user_cancelled' } });
+    expectTurnInactive();
+    await settleAgainstStaleRunningList({
+      id: 'background-task-stopped-session-work-deny',
+      role: 'system',
+      content: '你停止了这次执行。',
+      timestamp: 5_000,
+      metadata: { backgroundTaskStopped: { taskId: 'session-work-deny', kind: 'cancelled' } },
+    });
+    expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('cancelled');
+    expect(composerPrimary()).toBe('send');
+  });
+
+  it('an older listTasks cannot put a running row back over a newer terminal snapshot', async () => {
+    const running = commandCenterTask('running', 1_000);
+    const cancelled = commandCenterTask('cancelled', 5_000);
+    let releaseFirst: (tasks: Task[]) => void = () => undefined;
+    let releaseSecond: (tasks: Task[]) => void = () => undefined;
+    const first = new Promise<Task[]>((resolve) => { releaseFirst = resolve; });
+    const second = new Promise<Task[]>((resolve) => { releaseSecond = resolve; });
+    let calls = 0;
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'listTasks') {
+        calls += 1;
+        return { success: true, data: await (calls === 1 ? first : second) };
+      }
+      if (action === 'drainNotifications') return { success: true, data: [] };
+      return { success: true, data: null };
+    });
+    try {
+      const older = useBackgroundTaskStore.getState().refreshTasks();
+      const newer = useBackgroundTaskStore.getState().refreshTasks();
+      releaseSecond([cancelled]);
+      await act(async () => {
+        await newer;
+      });
+      expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('cancelled');
+      releaseFirst([running]);
+      await act(async () => {
+        await older;
+      });
+      expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('cancelled');
+      expect(composerPrimary()).toBe('send');
+    } finally {
+      installDefaultDomainMock();
+    }
   });
 });
