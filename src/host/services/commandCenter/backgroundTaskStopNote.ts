@@ -1,5 +1,6 @@
 import type { Message, MessageMetadata } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
+import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 
 /** 「」里名字的长度上限（按码点数）：超过才截断，且只在词边界下刀。 */
 const STOP_NOTE_LABEL_MAX_CODE_POINTS = 24;
@@ -31,13 +32,15 @@ export async function recordBackgroundTaskStopNote(
   content: string,
   detail: NonNullable<MessageMetadata['backgroundTaskStopped']>,
 ): Promise<void> {
+  const label = buildStopNoteLabel(title);
+  const line = resolveSessionTaskResultLocale() === 'en' ? `"${label}": ${content}` : `「${label}」：${content}`;
   const [{ getSessionManager }, { getTaskManager }] = await Promise.all([
     import('../infra/sessionManager'), import('../../task/TaskManager'),
   ]);
   const message: Message = {
     id: `background-task-stopped-${detail.taskId}`,
     role: 'system',
-    content: `「${buildStopNoteLabel(title)}」：${content}`,
+    content: line,
     timestamp: Date.now(),
     metadata: { backgroundTaskStopped: detail } satisfies SystemEventMessageMetadata,
   };
