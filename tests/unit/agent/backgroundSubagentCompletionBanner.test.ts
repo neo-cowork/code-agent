@@ -224,7 +224,7 @@ async function runCommandCenterChild(sessionId: string, run: ChildRun) {
     seen.turns += 1;
     if (content === CHILD_PROMPT) {
       if (run.conclusion) {
-        const message = { id: `child-report-${sid}`, role: 'assistant', content: run.conclusion, timestamp: Date.now() };
+        const message = { id: `child-report-${sid}`, role: 'assistant' as const, content: run.conclusion, timestamp: Date.now() };
         turn.messages.push(message);
         await onEvent({ type: 'message', data: message });
       }
