@@ -609,6 +609,24 @@ describe('writeModule (native)', () => {
       expect(await fs.readFile(file, 'utf-8')).toBe(original);
     });
 
+  it.each([
+    ['build_ppt.py', 'print("deck")', 'material'],
+    ['sales_agg.json', '{"sales": 42}', 'material'],
+    ['.venv/lib/x.py', 'x = 1', 'material'],
+    ['.venv/lib/template.html', '<p>template</p>', 'material'],
+    ['generate.CJS', 'module.exports = {}', 'material'],
+    ['deck.pptx', 'presentation artifact', 'deliverable'],
+    ['index.html', '<!doctype html><html><body>report</body></html>', 'deliverable'],
+    ['notes.md', '# Sales', 'deliverable'],
+  ])('writes %s with the expected artifact role', async (filename, content, role) => {
+    const file = path.join(tmpDir, filename);
+    const handler = await writeModule.createHandler();
+    const result = await handler.execute({ file_path: file, content }, makeCtx(), allowAll);
+
+    expect(result.ok).toBe(true);
+    expect(result.meta?.artifact).toMatchObject({ path: file, role });
+  });
+
   describe('code completeness detection', () => {
     it('warns on unclosed JS braces', async () => {
       const file = path.join(tmpDir, 'broken.ts');
@@ -631,6 +649,7 @@ describe('writeModule (native)', () => {
         expect(result.meta?.artifact).toMatchObject({
           sourceTool: 'Write',
           path: file,
+          role: 'material',
           metadata: {
             action: 'created',
             completenessIssues: expect.arrayContaining([
