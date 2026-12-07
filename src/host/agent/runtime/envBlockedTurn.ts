@@ -8,7 +8,7 @@ import { EnvBlockedError } from '../../permissions/envAssist/EnvBlockedError';
 import { resolveLoginExpiredTarget } from '../../permissions/envAssist/loginRecovery';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
-import { recordParkedCallApproval } from '../../permissions/parkedCallApproval';
+import { callKey, recordParkedCallApproval } from '../../permissions/parkedCallApproval';
 import { createLogger } from '../../services/infra/logger';
 import { envBlockedNotes as notes } from './envBlockedNotes';
 
@@ -27,6 +27,9 @@ export function settleEnvBlockedTool(error: unknown, input: {
   // A parallel batch can encounter several blockers; the first owns this park.
   if (!notes.has(input.runId)) notes.set(input.runId, {
     class: error.class, target: error.target, toolCallId: error.toolCallId,
+    ...(error.class === 'perm_automation' && input.toolName === 'mail_draft' && error.approvedCallArgs !== undefined
+      ? { approvedCallKey: callKey(input.toolName, error.approvedCallArgs) }
+      : {}),
   });
   // The user already confirmed this call and it never ran: keep a one-shot credential for the resumed run (parkedCallApproval.ts).
   if (input.toolName && error.approvedCallArgs !== undefined) recordParkedCallApproval({ sessionId: input.sessionId, runId: input.runId, tool: input.toolName, args: error.approvedCallArgs, blockerClass: error.class });
