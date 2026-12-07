@@ -7,6 +7,8 @@ import type { ToolCall } from '@shared/contract';
 import { AgentFailureCode, HostReasonCode, inferAgentFailureCode } from '@shared/contract';
 import type { ToolCapabilitySource } from '../types/runWorkbench';
 import type { Translations } from '../i18n';
+import { useAppStore } from '../stores/appStore';
+import { useSessionStore } from '../stores/sessionStore';
 import { readHostReasonFromMetadata, resolveHostReasonCopy } from './hostReasonPresentation';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import { isParkedApprovalClosureSentence, lookupParkedApprovalClosureKey } from '@shared/parkedApprovalClosure';
@@ -391,6 +393,34 @@ function resolveConnectorFailureCodeCopy(
 }
 
 /**
+ * 机器解除的审批（新消息改向、Stop、整岛解除、连接器放弃等待）：toolExecutor 拒绝出口写的
+ * denialSource 'cancelled' 或 hostReason PERMISSION_DENIED_CANCELLED。没有人点拒绝，不能说「审批被拒绝」。
+ */
+function isMachineCancelledApproval(metadata: Record<string, unknown> | null | undefined): boolean {
+  if (metadata?.denialSource === 'cancelled') return true;
+  const hostReason = readHostReasonFromMetadata(metadata);
+  return typeof hostReason !== 'string' && hostReason?.code === HostReasonCode.PermissionDeniedCancelled;
+}
+
+/**
+ * 被新消息取代：落库结果带 staleIntent（staleIntentSteer 写入）；直播的 tool_call_end 不带它，
+ * 取代只在 permission_request 的 decision 'superseded' 里，渲染层按会话记在 resolvedPermissionRequests。
+ * 只查正在看的会话：宿主只在会话内保证 toolCallId 唯一（toolCallIdUniqueness.ts），别的会话可能重名。
+ * 其余取消从结果里看不出是不是整次运行停了，只说这一步取消了，不用「本次运行已取消」。
+ */
+function machineCancelledApprovalReason(
+  metadata: Record<string, unknown> | null | undefined,
+  toolCallId: string | undefined,
+  t: Translations,
+): string {
+  const sessionId = toolCallId === undefined ? null : useSessionStore.getState().currentSessionId;
+  const superseded = metadata?.staleIntent === true || (sessionId !== null
+    && (useAppStore.getState().resolvedPermissionRequests[sessionId] ?? []).some((request) => (
+      request.parentToolUseId === toolCallId && request.decision === 'superseded')));
+  return superseded ? t.decisionCard.permission.settledSuperseded : t.toolStepHumanize.cancelledWhileAwaitingApproval;
+}
+
+/**
  * 把工具的原始报错翻成人话 + 可操作提示。识别不了的返回 null（让调用方退回原始展示）。
  * 目标：报错说人话、可操作，而不是把 HTTP 401/402/429/503 + JSON 糊用户一脸。
  *
@@ -404,6 +434,8 @@ export function humanizeToolError(
   toolName: string | undefined,
   t: Translations,
   metadata?: Record<string, unknown> | null,
+  /** 直播结果不带 staleIntent，认取代要靠调用 id 对上已决存证；拿不到时只认落库标记。 */
+  toolCallId?: string,
 ): HumanizedToolError | null {
   if (isRemindersReadAuthorizationFailure(toolName, metadata)) {
     return { summary: t.toolErrors.remindersReadDenied };
@@ -414,6 +446,10 @@ export function humanizeToolError(
       summary: outcome.label,
       detail: outcome.reason,
     };
+  }
+  // 原因放 detail：展开卡缺 detail 时会补一句「可以重试一次」，对没执行的这一步是错的出路。
+  if (isMachineCancelledApproval(metadata)) {
+    return { summary: t.toolStepHumanize.notRunPrefix, detail: machineCancelledApprovalReason(metadata, toolCallId, t) };
   }
   const originalHostReason = readHostReasonFromMetadata(metadata);
   const hostReason = typeof originalHostReason !== 'string'
@@ -649,6 +685,7 @@ export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'res
   const error = result?.error || (typeof result?.output === 'string' ? result.output : undefined);
   const mappedFailureCode = mapToolFailureCodeCopy(metadata, t, toolCall.name, error);
   if (mappedFailureCode) return mappedFailureCode;
+  if (result && isMachineCancelledApproval(metadata)) return machineCancelledApprovalReason(metadata, result.toolCallId, t);
   // hostReason 登记表要排在 preflight 之前：那 7 个 permission host code 各有专属文案
   // （「你拒绝了写入 report.md」/「审批超时」…），而 preflight 只会给一句笼统的
   // 「这一步需要人工确认，当时未能自动批准」——把用户在弹窗上亲手点的拒绝说成系统没批准，
@@ -720,6 +757,8 @@ export function resolveCollapsedFailureSummary(
   t: Translations,
 ): string | null {
   if (toolCall.result?.success !== false || toolCall.result.userMessage !== undefined) return null;
+  // 机器取消的审批只有一个原因（取代 / 取消），原因行已经说了。
+  if (isMachineCancelledApproval(toolCall.result.metadata)) return null;
   const reason = humanizeToolFailureReason(toolCall, t);
   const error = toolCall.result.error
     || (typeof toolCall.result.output === 'string' ? toolCall.result.output : undefined);

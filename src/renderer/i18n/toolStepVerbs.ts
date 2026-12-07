@@ -118,6 +118,8 @@ interface ToolStepVerbBundle {
   failureCode: string;
   failureReasonMissing: string;
   notRunPrefix: string;
+  /** 等确认时被机器取消（Stop、整岛解除等）、又分不出是否整次运行被停的步骤：只说这一步 */
+  cancelledWhileAwaitingApproval: string;
   /** 同一轮已交给后台任务的步骤（HANDED_OFF_TO_BACKGROUND）：整句 */
   handedOffStep: string;
   /** 并行助手各自结局：done / notDone 带 {name}，notDone 的 {reason} 是人话原因 */
@@ -287,6 +289,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
   failureCode: '错误码 {code}',
   failureReasonMissing: '暂无失败原因摘要，可展开详情查看记录',
   notRunPrefix: '未执行',
+  cancelledWhileAwaitingApproval: '这一步在等你确认时已取消',
   handedOffStep: '这一步已交给后台任务去做',
   helperOutcome: { done: '{name}已完成', notDone: '{name}未完成 — {reason}', notDoneTitle: '{name}未完成', separator: '；' },
   skippedCommands: { one: '有一条命令没有执行', other: '有 {count} 条命令没有执行' },
@@ -448,6 +451,7 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
   failureCode: 'Error code {code}',
   failureReasonMissing: 'No failure summary is available; expand the details to inspect the record',
   notRunPrefix: 'Not run',
+  cancelledWhileAwaitingApproval: 'This step was cancelled while it waited for your approval',
   handedOffStep: 'Handed to a background task',
   helperOutcome: { done: '{name} done', notDone: '{name} not done — {reason}', notDoneTitle: '{name} not done', separator: '; ' },
   skippedCommands: { one: 'A command did not run', other: '{count} commands did not run' },
