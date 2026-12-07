@@ -932,16 +932,13 @@ export class SessionCommandCenter {
     // Settle the slot synchronously so a retry cannot reuse an already terminal task.
     // Only then release any waiting parent.
     const startable = this.ledger(task.sessionId).settle(task.id, status);
-    // The child's own completion skipped its banner until the delete was verified. Decide it
-    // while the child is still admitted, so the wake that follows owns it like any child's.
-    if (trackedDelete && status === 'completed') {
+    if (!backgroundChildSettled(task) && trackedDelete && status === 'completed') {
       void settleBackgroundOnTaskComplete(task.sessionId, task.id, {}, () => (
         this.manager.getSessionState(task.sessionId).status === 'running' || this.manager.hasActivePrimaryRun(task.sessionId)
       )).catch((error: unknown) => {
         logger.warn('Unable to send completion notice', { taskId: task.id, message: String(error) });
       });
     }
-    backgroundChildSettled(task);
 
     // 投影与唤醒各用各的 try：投影失败（登录恢复窗口里 addMessageToSession 抛
     // Session not found）绝不能把唤醒一起跳过——旧代码两者同一个 try，一抛就只剩

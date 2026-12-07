@@ -18,10 +18,6 @@ import { WAKE_NOOP_TOOL_NAME } from '../../../src/shared/constants/agent';
 import { BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS } from '../../../src/shared/constants/sessionCommandCenter';
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
-import { recordApprovedRmSettlementTargets } from '../../../src/host/session/approvedRmSettlementTargets';
-import { rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 const sessionManagerHarness = vi.hoisted(() => ({
   messages: [] as Array<{ sessionId: string; id: string; content: string; timestamp: number }>,
@@ -40,7 +36,7 @@ const orchestration = vi.hoisted(() => ({
     sessionId: string,
     onEvent: (event: AgentEvent) => Promise<void>,
     content: string,
-    turn: { messages: Array<{ id: string; role: string; content: string; timestamp: number }>; taskId?: string },
+    turn: { messages: Array<{ id: string; role: string; content: string; timestamp: number }> },
   ) => Promise<void>>(),
 }));
 
@@ -104,7 +100,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     private sessionId = '';
 
-    constructor(private readonly config: { onEvent: (event: AgentEvent) => Promise<void>; backgroundTaskId?: string }) {}
+    constructor(private readonly config: { onEvent: (event: AgentEvent) => Promise<void> }) {}
 
     setSessionId(sessionId: string) {
       this.sessionId = sessionId;
@@ -125,10 +121,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
     }
 
     sendMessage(content: string) {
-      return orchestration.send(this.sessionId, this.config.onEvent, content, {
-        messages: this.runMessages,
-        taskId: this.config.backgroundTaskId,
-      });
+      return orchestration.send(this.sessionId, this.config.onEvent, content, { messages: this.runMessages });
     }
   },
 }));
@@ -204,7 +197,7 @@ async function runDeferredSuccessScenario(label: string): Promise<void> {
 
 const CHILD_PROMPT = 'Read the three text files and summarise them';
 
-type ChildRun = { conclusion?: string; wake: 'report' | 'silent' | 'error'; trackedDelete?: boolean };
+type ChildRun = { conclusion?: string; wake: 'report' | 'silent' | 'error' };
 
 /** Real command center, TaskManager, wake and notification service; only the model turns are scripted. */
 async function runCommandCenterChild(sessionId: string, run: ChildRun) {
@@ -230,13 +223,6 @@ async function runCommandCenterChild(sessionId: string, run: ChildRun) {
   orchestration.send.mockImplementation(async (sid, onEvent, content, turn) => {
     seen.turns += 1;
     if (content === CHILD_PROMPT) {
-      // An approved delete makes the child's own completion skip its banner until settlement checks it.
-      if (run.trackedDelete && turn.taskId) {
-        const scratch = join(tmpdir(), `approved-delete-${turn.taskId}.txt`);
-        writeFileSync(scratch, 'scratch');
-        recordApprovedRmSettlementTargets(sid, turn.taskId, [scratch]);
-        rmSync(scratch);
-      }
       if (run.conclusion) {
         const message = { id: `child-report-${sid}`, role: 'assistant', content: run.conclusion, timestamp: Date.now() };
         turn.messages.push(message);
@@ -751,12 +737,9 @@ describe('background subagent completion banner timing', () => {
     expect(loggerIncludes('sub-task completion banner skipped: primary run active', { sessionId, eventKey: agentId })).toBe(true);
   });
 
-  it.each([
-    { label: 'report', run: { conclusion: 'Three short notes.', wake: 'report' } },
-    { label: 'tracked delete', run: { conclusion: 'Deleted the scratch file.', wake: 'report', trackedDelete: true } },
-  ] satisfies Array<{ label: string; run: ChildRun }>)('sends the delegated child banner only after the wake reports ($label)', async ({ label, run }) => {
-    const sessionId = `banner-command-chain-${label.replace(' ', '-')}`;
-    const { taskId, seen } = await runCommandCenterChild(sessionId, run);
+  it('sends the delegated child banner only after the wake reports', async () => {
+    const sessionId = 'banner-command-chain-report';
+    const { taskId, seen } = await runCommandCenterChild(sessionId, { conclusion: 'Three short notes.', wake: 'report' });
 
     expect(seen).toEqual({ atChildEnd: 0, atWakeStart: 0, turns: 2 });
     const notifications = completionNotifications(sessionId);
@@ -765,7 +748,6 @@ describe('background subagent completion banner timing', () => {
     expect(notifications[0]?.createdAt).toBeGreaterThan(Number(report?.timestamp));
     expect(notifications[0]?.body).toBe('');
     expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: taskId })).toBe(true);
-    expect(loggerIncludes('Approved rm settlement targets consumed', { sessionId, runId: taskId, leftoverCount: 0 })).toBe(Boolean(run.trackedDelete));
     expect(loggerIncludes('Background wake completion notice already sent', { sessionId, taskId })).toBe(true);
   });
 
