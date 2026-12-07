@@ -318,6 +318,7 @@ describe('Task five-link gates', () => {
 
 it.each([
   '先向我提问确认语气，再写通知。',
+  '问我为什么登录 401。',
   'Use the AskUserQuestion tool to confirm the tone, then draft.',
   'Call the ask_user_question tool with two options, then draft.',
 ])('refuses a Task that asks to question the user before launch: %s', async (prompt) => {
@@ -336,11 +337,15 @@ it.each([
   expect(executorExecuteMock).not.toHaveBeenCalled();
 });
 
-it('starts a Task whose prompt rules out the question', async () => {
+it.each([
+  'Do not use the AskUserQuestion tool. Pick the tone yourself and draft.',
+  '请问我为什么登录 401',
+  '请问用户为什么登录返回 401。',
+])('starts a Task whose prompt does not ask the user a question: %s', async (prompt) => {
   executorExecuteMock.mockResolvedValue({ success: true, output: 'Notice drafted.', iterations: 1, toolsUsed: [] });
   const handler = await taskModule.createHandler();
   const result = await handler.execute(
-    { prompt: 'Do not use the AskUserQuestion tool. Pick the tone yourself and draft.', subagent_type: 'coder', description: 'Draft the notice' },
+    { prompt, subagent_type: 'coder', description: 'Draft the notice' },
     makeCtx(),
     allowAll,
   );

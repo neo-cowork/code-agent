@@ -5,8 +5,8 @@ const ENGLISH_NEGATION = /\b(?:\w+n['’]t|cannot|do\s+not|never|not|without|no)
 const CHINESE_NEGATION = /(?:不要|不需要?|没必要|用不着|(?<![特分])别|不用|无需|不必|禁止|不)\s*(?:直接\s*)?[「“`]?/.source;
 
 const DIRECT_ASK_EN = /\bask(?:ing)?\s+(?:me|(?:the\s+)?user)\b/.source;
-// Match the question verb and the addressee, excluding compounds such as 访问 and possessives such as 我的.
-const DIRECT_ASK_ZH = /(?:(?<![访探拜慰])问(?:\s*(?:一下|下|问))?|询问)\s*(?:我(?![的们方])|用户(?![的们]))|向\s*(?:我|用户)\s*提问/.source;
+// Match the question verb and the addressee. Skip compounds such as 访问, the polite formula 请问 ("please tell me"), and possessives such as 我的.
+const DIRECT_ASK_ZH = /(?:(?<![访探拜慰请])问(?:\s*(?:一下|下|问))?|询问)\s*(?:我(?![的们方])|用户(?![的们]))|向\s*(?:我|用户)\s*提问/.source;
 const TOOL_NAME = /[`"'「“*]*ask_?user_?question\b[`"'」”*]*/.source;
 // An instruction to use the tool, not a description of who uses it or when.
 const TOOL_USE_EN = /(?<!\b(?:that|which|who|we|they|(?:how|when|where|why|whether)\s+to)\s+)\b(?:use|call|invoke|run)\s+(?:(?:the|a|an|your|this|that)\s+)?/.source;
