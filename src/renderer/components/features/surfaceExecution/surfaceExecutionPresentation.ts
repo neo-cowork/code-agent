@@ -128,7 +128,7 @@ const OBSERVED_APP_WINDOW = /^Observed (.+) window$/;
 const LEGACY_ACTION_SUMMARY = /^(?:电脑|浏览器)操作 (\S+) (已执行|未完成)$/;
 const LEGACY_UNSUPPORTED_SUMMARY = /^Surface capability (\S+) is unsupported$/;
 // SurfaceOperationCoordinator 的「act running / act succeeded」：只认与事件 operation.action 同名的整句。
-const OPERATION_STATUS_SUMMARY = /^(\S+) (running|succeeded|failed|ambiguous)$/;
+const OPERATION_STATUS_SUMMARY = /^(\S+) (running|succeeded|failed|ambiguous|delivered_unverified)$/;
 const PROOF_TITLE = /^(Browser|Computer) (\S+) proof$/;
 const LEGACY_EVIDENCE_TITLE = /^Browser\/Computer evidence$/i;
 const OUTPUT_INDEX_LABEL = /^Output (\d+)$/;
@@ -190,7 +190,7 @@ function stockSurfaceEventSummary(
   }
   const operation = OPERATION_STATUS_SUMMARY.exec(summary);
   if (operation && action === operation[1]) {
-    const status = operation[2] as 'running' | 'succeeded' | 'failed' | 'ambiguous';
+    const status = operation[2] as 'running' | 'succeeded' | 'failed' | 'ambiguous' | 'delivered_unverified';
     return surfaceActionCopy(copy.stock.action[status], event.surface, action, language, targetApp);
   }
   return null;

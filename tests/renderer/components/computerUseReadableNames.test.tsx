@@ -471,6 +471,55 @@ describe.each(['zh', 'en'] as const)('computer use execution panel (%s)', (lang)
     expectNoInternalNames(text);
   });
 
+  it('action-ID-only labels stay neutral: no guessed click kind, no typed placeholder, delivery status localized', () => {
+    const base = {
+      sessionId: 'legacy-surface:neutral',
+      runId: 'run-neutral',
+      agentId: 'default',
+      toolName: 'computer_use' as const,
+      startedAt: 1_000,
+      completedAt: 2_000,
+    };
+    const click = projectLegacyBrowserComputerResultToSurfaceEventV1({
+      ...base,
+      eventId: 'surface-tool:neutral-click',
+      sequence: 1,
+      arguments: { action: 'click', x: 10, y: 20 },
+      result: { success: true, output: 'ok' },
+    });
+    const typed = projectLegacyBrowserComputerResultToSurfaceEventV1({
+      ...base,
+      eventId: 'surface-tool:neutral-type',
+      sequence: 2,
+      arguments: { action: 'type', text: 'meeting moved to 3pm' },
+      result: { success: true, output: 'ok' },
+    });
+    // SurfaceOperationCoordinator 的原生动作事件：`${action} ${overall}`。
+    const delivered: SurfaceExecutionEventV1 = {
+      ...click,
+      eventId: 'surface-operation:neutral-act',
+      sequence: 3,
+      phase: 'act',
+      status: 'succeeded',
+      userSummary: 'act delivered_unverified',
+      operation: { action: 'act', risk: 'desktop_input', approvalScope: 'surface-session' },
+    };
+    const projection = compatProjection('neutral-call', [click, typed, delivered]);
+    const { container } = render(
+      <SurfaceExecutionConversationPanel conversationId={CONVERSATION_ID} projection={projection} now={10_000} />,
+    );
+    const text = container.textContent;
+    expect(text).toContain(lang === 'en' ? 'Clicked · done' : '点击 · 已执行');
+    expect(text).toContain(lang === 'en' ? 'Typed text · done' : '输入文字 · 已执行');
+    expect(text).toContain(lang === 'en'
+      ? 'Computer action · delivered, outcome not confirmed'
+      : '电脑操作 · 已送达，结果未确认');
+    for (const guessed of ['点击坐标', '桌面输入 文本', 'a screen position', 'Typed on the desktop text', 'meeting moved to 3pm', 'delivered_unverified']) {
+      expect(text).not.toContain(guessed);
+    }
+    expectNoInternalNames(text);
+  });
+
   it('stored A4 Calculator session: observe line, end-of-session and evidence are localized; app name kept', () => {
     const { container, getByRole } = render(
       <SurfaceExecutionConversationPanel

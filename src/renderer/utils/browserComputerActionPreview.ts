@@ -435,6 +435,11 @@ export function browserComputerActionLabel(
 ): string {
   const messages = getBrowserComputerActionPreviewMessages(locale ?? getPreviewLocale());
   if (!action) return surface === 'browser' ? messages.browserAction : messages.computerAction;
+  // 没有参数就分不清坐标点击 / 元素点击、也不知道输入了什么：用中性名，不套带参数的写法。
+  if (action === 'type' || action === 'smart_type') return messages.typedText;
+  if (surface === 'computer' && (action === 'click' || action === 'doubleClick' || action === 'rightClick')) {
+    return messages.clickedAction(action);
+  }
   if (surface === 'browser') {
     // 浏览器面上的事件也可能来自「浏览器内的电脑动作」（smart_click 等），浏览器词表没有时再查电脑词表。
     const browser = buildBrowserSummary(action, {}, messages).summary;

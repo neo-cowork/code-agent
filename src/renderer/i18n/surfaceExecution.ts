@@ -170,7 +170,7 @@ export interface SurfaceExecutionTranslationsV1 {
       'acquired' | 'refreshed' | 'unavailable' | 'released' | 'alreadyReleased' | 'releaseRejected' | 'recovered' | 'recoveryFailed',
       string
     >;
-    action: Record<'running' | 'succeeded' | 'failed' | 'ambiguous' | 'unsupported', string>;
+    action: Record<'running' | 'succeeded' | 'failed' | 'ambiguous' | 'delivered_unverified' | 'unsupported', string>;
     output: string;
     evidenceSummary: Record<'blocked' | 'verified' | 'rejected' | 'inconclusive' | 'analyzed' | 'captured' | 'missing', string>;
     checklist: Record<'delivery' | 'verification' | 'redaction', string>;
@@ -388,6 +388,7 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
       succeeded: '{action} · 已执行',
       failed: '{action} · 未完成',
       ambiguous: '{action} · 结果待确认',
+      delivered_unverified: '{action} · 已送达，结果未确认',
       unsupported: '{action} · 暂不支持',
     },
     output: '产物 {index}',
@@ -615,6 +616,7 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
       succeeded: '{action} · done',
       failed: "{action} · didn't finish",
       ambiguous: '{action} · needs confirmation',
+      delivered_unverified: '{action} · delivered, outcome not confirmed',
       unsupported: '{action} · not supported',
     },
     output: 'Output {index}',

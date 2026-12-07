@@ -71,6 +71,9 @@ type Messages = {
   smartType: (text: string) => string;
   browserAction: string;
   computerAction: string;
+  /** 只有动作 ID、没有参数时（执行面板）用的中性名：不猜坐标 / 元素，也不拿占位词当输入内容。 */
+  clickedAction: (action: 'click' | 'doubleClick' | 'rightClick') => string;
+  typedText: string;
   backgroundWindowClick: (action: 'click' | 'doubleClick' | 'rightClick') => string;
   backgroundElementClick: (action: 'click' | 'doubleClick' | 'rightClick') => string;
   coordinateClick: (action: 'click' | 'doubleClick' | 'rightClick') => string;
@@ -169,6 +172,8 @@ const messages: Record<Language, Messages> = {
     smartType: text => `智能输入 ${text}`,
     browserAction: '浏览器操作',
     computerAction: '电脑操作',
+    clickedAction: action => zhClickVerb[action],
+    typedText: '输入文字',
     backgroundWindowClick: action => `${zhClickVerb[action]}后台窗口`,
     backgroundElementClick: action => `${zhClickVerb[action]}后台元素`,
     coordinateClick: action => `${zhClickVerb[action]}坐标`,
@@ -253,6 +258,8 @@ const messages: Record<Language, Messages> = {
     smartType: text => `Typed in the browser ${text}`,
     browserAction: 'Browser action',
     computerAction: 'Computer action',
+    clickedAction: action => desktopClickVerb[action],
+    typedText: 'Typed text',
     backgroundWindowClick: action => `${desktopClickVerb[action]} a background window`,
     backgroundElementClick: action => `${desktopClickVerb[action]} a background element`,
     coordinateClick: action => `${desktopClickVerb[action]} a screen position`,
