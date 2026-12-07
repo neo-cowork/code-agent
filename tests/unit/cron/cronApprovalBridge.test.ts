@@ -13,6 +13,7 @@ import { CompanionApprovalService } from '../../../src/host/services/companion/C
 import { CompanionGateway } from '../../../src/host/services/companion/CompanionGateway';
 import { bindCompanionApprovalListener } from '../../../src/host/services/companion/companionDecisionSink';
 import { applySchema } from '../../../src/host/services/core/database/schema';
+import { createLogger } from '../../../src/host/services/infra/logger';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { SessionAutomationService } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 import { CLOUD_CRON_APPROVAL_RETRY } from '../../../src/shared/constants/cronErrors';
@@ -145,8 +146,7 @@ describe('cloud cron approval over HTTP SSE', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     db = new Database(':memory:');
-    const log = { debug() {}, info() {}, warn() {}, error() {} };
-    applySchema(db, log as Parameters<typeof applySchema>[1]);
+    applySchema(db, createLogger('CronApprovalFixture'));
     repo = mocks.repo = new PendingApprovalRepository(db);
     mocks.channelManager = new EventEmitter();
     approvalParkEvents.on('parked', parked);
