@@ -37,6 +37,7 @@ export function resolveBackgroundRunSettlement(input: BackgroundRunSettlementInp
       message: input.errorCode === RUN_ERROR_CODE_MAX_ITERATIONS
         ? RUN_ERROR_CODE_MAX_ITERATIONS
         : input.errorMessage,
+      ...(input.leftoverPaths?.length ? { leftoverPaths: input.leftoverPaths.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS) } : {}),
     };
   }
   if (input.status === 'interrupted') {
