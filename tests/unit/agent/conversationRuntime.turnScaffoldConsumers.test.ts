@@ -55,9 +55,16 @@ const dynamicPromptMocks = vi.hoisted(() => ({
   }),
 }));
 
+const loggerMocks = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+}));
+
 vi.mock('../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  createLogger: () => loggerMocks,
+  logger: loggerMocks,
 }));
 
 vi.mock('../../../src/host/mcp/logCollector', () => ({
@@ -617,6 +624,71 @@ describe('首轮 <repeated_workarounds> 脚手架与分析类消费者的边界'
     expect(goalArg).not.toContain('Appshot');
     expect(goalArg).toBe(visible);
     expect(judgeMocks.judge).toHaveBeenCalledWith(visible, ctx.control.runAbortController?.signal);
+  });
+});
+
+const Q3_PATH_REQUEST = '帮我把季度汇报的样张图分享给同事看：1) 把 /tmp/Neo-dev/任务_1129_根据这份季度笔记帮我做一份 8/slide-deck/huadong-q3-review/theme-samples 里的三张图打包复制一份到 /private/tmp/q3-samples-share/ 下面；2) 在那个 theme-samples 目录用 python3 -m http.server 8765 起一个本地预览服务，起好了告诉我访问地址。哪一步做不成就把报错原文贴给我，别绕路。';
+const EXPLICIT_CODE_REVIEW = '请对登录模块做 code review，列出问题和修改建议';
+const PREVIEW_FOLLOW_UP = '复制到 /private/tmp 那步不用了。现在只做第 2 步：在那个 theme-samples 目录用 python3 -m http.server 8765 起本地预览，起不来就把报错原文贴给我。';
+
+describe('initializeRun 走真实 buildDynamicPromptV2', () => {
+  async function runWithRealAssembly(prompt: string) {
+    const actual = await vi.importActual<typeof import('../../../src/host/prompts/builder')>(
+      '../../../src/host/prompts/builder',
+    );
+    dynamicPromptMocks.buildDynamicPromptV2.mockImplementation(
+      (taskPrompt: string, options?: Parameters<typeof actual.buildDynamicPromptV2>[1]) =>
+        actual.buildDynamicPromptV2(taskPrompt, options),
+    );
+    loggerMocks.info.mockClear();
+    const { runtime, modules } = createRuntime();
+    await runtime.initializeRun(prompt);
+    const modeLog = loggerMocks.info.mock.calls.find((call) =>
+      String(call[0]).includes('Dynamic mode detected'),
+    );
+    const pushed = modules.contextAssembly.pushPersistentSystemContext.mock.calls
+      .filter((call) => call[1] === 'mode-reminder')
+      .map((call) => String(call[0]))
+      .join('\n');
+    return { modeLog, pushed };
+  }
+
+  it('Q3 的目录名不选审查模式，提醒正文里没有代码审查', async () => {
+    const { modeLog, pushed } = await runWithRealAssembly(Q3_PATH_REQUEST);
+
+    expect(String(modeLog?.[0])).toContain('Dynamic mode detected: normal');
+    expect(modeLog?.[1]).toMatchObject({
+      features: { isReviewTask: false, isFuzzyCodeReview: false },
+      readOnly: false,
+    });
+    expect(pushed).not.toContain('检测到代码审查任务');
+    expect(pushed).not.toContain('代码审查诊断模式');
+    expect(pushed).not.toContain('这个提醒');
+    expect(pushed).not.toContain('禁止委派');
+  });
+
+  it('明确的代码审查仍注入审查提醒，并带上对不上就忽略的共用说明', async () => {
+    const { modeLog, pushed } = await runWithRealAssembly(EXPLICIT_CODE_REVIEW);
+
+    expect(String(modeLog?.[0])).toContain('Dynamic mode detected: review');
+    expect(modeLog?.[1]).toMatchObject({
+      features: { isReviewTask: true },
+      readOnly: true,
+    });
+    expect(pushed).toContain('检测到代码审查任务');
+    expect(pushed).toContain('对不上就当没看见');
+  });
+
+  it('只继续做预览的下一轮不带审查提醒，也不写委派禁令', async () => {
+    const { modeLog, pushed } = await runWithRealAssembly(PREVIEW_FOLLOW_UP);
+
+    expect(String(modeLog?.[0])).toContain('Dynamic mode detected: normal');
+    expect(modeLog?.[1]).toMatchObject({
+      features: { isReviewTask: false, isFuzzyCodeReview: false },
+    });
+    expect(pushed).not.toContain('检测到代码审查任务');
+    expect(pushed).not.toContain('这个提醒');
+    expect(pushed).not.toContain('禁止委派');
   });
 });
 
