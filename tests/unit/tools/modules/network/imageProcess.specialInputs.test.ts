@@ -27,7 +27,7 @@ describe('image_process special inputs', () => {
     await rm(workingDir, { recursive: true, force: true });
   });
 
-  function execute(args: Record<string, unknown>) {
+  async function execute(args: Record<string, unknown>) {
     const ctx = {
       workingDir,
       sessionId: 'test-session',
@@ -35,7 +35,8 @@ describe('image_process special inputs', () => {
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       emit: vi.fn(),
     } as unknown as ToolContext;
-    return imageProcessModule.createHandler().execute(args, ctx, async () => ({ allow: true }));
+    const handler = await imageProcessModule.createHandler();
+    return handler.execute(args, ctx, async () => ({ allow: true }));
   }
 
   function writeRedPng() {
