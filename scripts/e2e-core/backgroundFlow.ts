@@ -1,7 +1,7 @@
 import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
 import { writeHtmlPages } from './fixtures';
 import type { FlowDef } from './types';
-import { approveCard, backgroundTaskRow, driveTurn, openFolderSession, sendMessage, waitFor } from './ui';
+import { approveCard, backgroundTaskRow, driveTurn, openFolderSession, sendMessage, settleBackground } from './ui';
 
 const TURN_TIMEOUT_MS = 240_000;
 const BACKGROUND_TIMEOUT_MS = 600_000;
@@ -49,7 +49,8 @@ export const f08: FlowDef = {
     {
       text: '任务完成后回到会话看结果。',
       run: async (env) => {
-        await waitFor('后台任务不再是「进行中」', async () => (await backgroundTaskRow(env.page))?.status !== '进行中', BACKGROUND_TIMEOUT_MS);
+        // 步骤 2 在交接时就结束了，后台任务之后才弹的审批卡（写周报文件）要在等完成的这段里点掉。
+        await settleBackground(env.page, async (page) => { env.note(`后台任务弹了审批卡，脚本点了「${await approveCard(page)}」`); }, BACKGROUND_TIMEOUT_MS);
         await driveTurn(env.page, { mayBeIdle: true, onPermissionCard: async (page) => { await approveCard(page); } }, TURN_TIMEOUT_MS);
         const row = await backgroundTaskRow(env.page);
         if (row?.status !== '完成') throw new Error(`后台任务结束了但状态是「${row?.status ?? '没有条目'}」`);
