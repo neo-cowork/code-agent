@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { ToolCall } from '../../../src/shared/contract/tool';
+import type { PermissionRequest } from '../../../src/shared/contract';
+import { AgentFailureCode, HostReasonCode } from '../../../src/shared/contract';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import {
   formatToolDuration,
   getToolCapabilitySource,
@@ -771,5 +774,111 @@ describe('connector failure codes folded reason (mail / calendar / reminders)', 
     expect(humanizeToolFailureReason(remindersCreateDenied, zh))
       .toBe(zh.toolStepHumanize.connectorFailureCodes.not_authorized.reminders.folded);
     expect(humanizeToolFailureReason(remindersCreateDenied, zh)).not.toContain('osascript');
+  });
+});
+
+// 机器解除的审批不是拒绝（N-FIX-STEER-SUPERSEDED-STEP-SAYS-REJECTED）。夹具是 toolExecutor 拒绝出口
+// 的真实形状（executionStarted/failureCode/denialSource/hostReason），落库的取代步骤另带 staleIntent。
+describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消，不说审批被拒绝', () => {
+  const cancelledModelText = 'Bash 被自动拒绝：本次运行已被取消（或有新消息到达），挂起的审批被统一解除。';
+  function deniedBash(
+    id: string,
+    denialSource: 'cancelled' | 'user' | 'timeout',
+    hostCode: HostReasonCode,
+    extra: Record<string, unknown> = {},
+  ): ToolCall {
+    return makeToolCall({
+      id,
+      name: 'Bash',
+      arguments: { command: 'rm old-draft-2.txt' },
+      result: {
+        toolCallId: id,
+        success: false,
+        error: cancelledModelText,
+        duration: 1406,
+        metadata: {
+          executionStarted: false,
+          failureCode: AgentFailureCode.PermissionDenied,
+          denialSource,
+          hostReason: { code: hostCode, metadata: { toolName: 'Bash' }, modelText: cancelledModelText },
+          ...extra,
+        },
+      },
+    });
+  }
+  function recordDecision(toolCallId: string, decision: NonNullable<PermissionRequest['decision']>): void {
+    const request: PermissionRequest = {
+      id: `perm-${toolCallId}`,
+      type: 'command',
+      tool: 'Bash',
+      details: { command: 'rm old-draft-2.txt' },
+      timestamp: 1,
+      sessionId: 'session-steer',
+      parentToolUseId: toolCallId,
+    };
+    useAppStore.getState().recordPermissionDecision(request, decision, 'session-steer');
+  }
+  afterEach(() => {
+    useAppStore.setState({ resolvedPermissionRequests: {} });
+  });
+
+  it.each([zh, en])('落库的取代步骤（staleIntent）原因行说被新消息取代：%#', (translations) => {
+    const call = deniedBash('call-persisted', 'cancelled', HostReasonCode.PermissionDeniedCancelled, { staleIntent: true });
+    const reason = humanizeToolFailureReason(call, translations);
+    expect(reason).toBe(translations.decisionCard.permission.settledSuperseded);
+    expect(reason).not.toBe(translations.outcomeWords['failed-approval-denied'].timeline.reason);
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata)?.summary)
+      .toBe(translations.decisionCard.permission.settledSuperseded);
+    expect(resolveCollapsedFailureSummary(call, translations)).toBeNull();
+  });
+
+  it.each([zh, en])('直播的取代步骤（结果不带 staleIntent，已决存证 decision superseded）也说被新消息取代：%#', (translations) => {
+    const call = deniedBash('call-live', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
+    expect(humanizeToolFailureReason(call, translations)).toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
+    recordDecision('call-live', 'superseded');
+    const reason = humanizeToolFailureReason(call, translations);
+    expect(reason).toBe(translations.decisionCard.permission.settledSuperseded);
+    expect(reason).not.toBe(translations.outcomeWords['failed-approval-denied'].timeline.reason);
+  });
+
+  it('取代文案中英各自成句：已被你的新消息取代 / Superseded by your new message', () => {
+    const call = deniedBash('call-copy', 'cancelled', HostReasonCode.PermissionDeniedCancelled, { staleIntent: true });
+    expect(humanizeToolFailureReason(call, zh)).toBe('已被你的新消息取代');
+    expect(humanizeToolFailureReason(call, en)).toBe('Superseded by your new message');
+  });
+
+  it.each([zh, en])('分不出子类的机器取消（Stop / 整岛解除 / 连接器放弃）说这一步取消了，不说拒绝也不说整次运行取消：%#', (translations) => {
+    const call = deniedBash('call-drained', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
+    const reason = humanizeToolFailureReason(call, translations);
+    expect(reason).toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
+    expect(reason).not.toBe(translations.outcomeWords['failed-approval-denied'].timeline.reason);
+    expect(reason).not.toContain(translations.agentError.hostReasons[HostReasonCode.PermissionDeniedCancelled].summary.split('{toolName}')[0]);
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata)?.summary).toBe(reason);
+    expect(resolveCollapsedFailureSummary(call, translations)).toBeNull();
+    // 只读探索档被取消也是机器取消：hostReason 是确认档位，denialSource 才是取消来源。
+    const readOnly = deniedBash('call-read-only', 'cancelled', HostReasonCode.PermissionReadOnlyConfirmationRequired);
+    expect(humanizeToolFailureReason(readOnly, translations)).toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
+  });
+
+  it('取消文案中英对齐：这一步在等你确认时已取消 / This step was cancelled while it waited for your approval', () => {
+    const call = deniedBash('call-drained-copy', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
+    expect(humanizeToolFailureReason(call, zh)).toBe('这一步在等你确认时已取消');
+    expect(humanizeToolFailureReason(call, en)).toBe('This step was cancelled while it waited for your approval');
+  });
+
+  it('真人点拒绝仍是原来那句具体文案（取代存证不会把拒绝改写）', () => {
+    const call = deniedBash('call-user-denied', 'user', HostReasonCode.PermissionDeniedByUser);
+    recordDecision('call-user-denied', 'deny');
+    expect(humanizeToolFailureReason(call, zh))
+      .toBe('审批被拒绝，没有执行。你刚才拒绝了这类操作。请在新消息里再告诉 Neo 要做什么，确认卡片就会重新出现。');
+    expect(humanizeToolFailureReason(call, en))
+      .toBe('The approval was denied, so nothing ran. You declined this kind of action. Tell Neo what you want in a new message to bring the approval card back.');
+  });
+
+  it('审批超时仍是超时文案', () => {
+    const call = deniedBash('call-timeout', 'timeout', HostReasonCode.PermissionDeniedTimeout);
+    expect(humanizeToolFailureReason(call, zh)).toBe('等待回答或权限确认超时');
+    expect(humanizeToolFailureReason(call, en)).toBe('Waiting for an answer or permission timed out');
+    expect(humanizeToolFailureReason(call, zh)).toBe(zh.outcomeWords['failed-timeout'].timeline.reason);
   });
 });
