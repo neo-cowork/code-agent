@@ -61,6 +61,7 @@ describe('ToolSearchService loadable results', () => {
     resetProtocolRegistry();
     registerProtocolToolForSearch('Browser');
     registerProtocolToolForSearch('computer_use');
+    registerProtocolToolForSearch('screenshot');
     resetToolSearchService();
     mcpClientMocks.discoverLazyServersForSearch.mockReset();
     mcpClientMocks.discoverLazyServersForSearch.mockResolvedValue([]);
@@ -361,20 +362,23 @@ describe('ToolSearchService loadable results', () => {
     expect(computerResult.tools[0]?.canonicalInvocation).toBe('computer_use');
     expect(service.isToolLoaded('computer_use')).toBe(true);
 
-    // screenshot 是 Computer Use 插件注册的真工具，不再被改写成 computer_use（默认安装下
-    // computer_use 不注册，改写后模型永远加载不到截屏工具）。这里没激活插件，select 不加载任何东西；
-    // 插件激活后的正向路径见 tests/unit/agent/computerUseScreenshotReachability.test.ts。
-    expect(screenshotResult.loadedTools).toEqual([]);
-    expect(screenshotResult.tools.map((tool) => tool.name)).not.toContain('computer_use');
+    // screenshot 是 Computer Use 插件注册的真工具，select 加载它本身，不再改写成 computer_use
+    // （默认安装下 computer_use 不注册，改写后模型永远加载不到截屏工具）。
+    // 真插件激活后的整条路径见 tests/unit/agent/computerUseScreenshotReachability.test.ts。
+    expect(screenshotResult.loadedTools).toEqual(['screenshot']);
+    expect(screenshotResult.tools[0]?.canonicalInvocation).toBe('screenshot');
   });
 
-  it('ranks computer_use first but does not unlock a tied result', async () => {
+  it('ranks the screenshot tool itself first for an exact-name query but does not unlock a result that is not clearly ahead', async () => {
     const service = new ToolSearchService();
 
     const result = await service.searchTools('screenshot', { maxResults: 3, includeMCP: false });
 
-    expect(result.tools[0]?.name).toBe('computer_use');
-    expect(result.loadedTools).not.toContain('computer_use');
+    // 精确名排第一的是 screenshot 本身（不再把「截图」路由到 computer_use）；
+    // 它的分数并不领先 computer_use / screenshot_page，所以不自动加载任何一个。
+    expect(result.tools[0]?.name).toBe('screenshot');
+    expect(result.tools.map((tool) => tool.name)).toContain('computer_use');
+    expect(result.loadedTools).toEqual([]);
   });
 
   it('does not treat maxResults truncation as a unique match for auto-loading', async () => {

@@ -872,6 +872,8 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     aliases: ['ocr', 'image text', '识别图片文字', '截图找字'],
     source: 'builtin',
   },
+  // Computer Use 插件注册才可加载；不进默认摘要（固定开销不变），靠截屏意图预载 / ToolSearch / 未加载自愈拿到
+  { name: 'screenshot', shortDescription: '截取当前屏幕或指定窗口（Computer Use 插件）', tags: ['vision'], aliases: ['screen capture', 'capture screen', '截屏', '截图', '屏幕截图'], omitFromPromptSummary: true, source: 'builtin' },
   {
     name: 'photo_archive',
     shortDescription: '照片归档：人脸聚类 + 主题分类并入库',
