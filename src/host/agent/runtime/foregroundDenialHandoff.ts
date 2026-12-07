@@ -35,7 +35,7 @@ import { userRequestedExecution } from '../../../shared/inabilityReplyContract';
 const logger = createLogger('ForegroundDenialHandoff');
 
 /** Execution tools the foreground face drops. Excel non-read is the extra from the read-only guard. */
-const HANDOFF_EXECUTION_TOOLS = new Set(['bash', 'browser', 'computer_use']);
+const HANDOFF_EXECUTION_TOOLS = new Set(['bash', 'browser', 'computer_use', 'screenshot']);
 
 const attemptedTurns = new WeakMap<RuntimeContext, Set<string>>();
 
