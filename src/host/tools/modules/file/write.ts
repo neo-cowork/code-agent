@@ -19,6 +19,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { resolveWrittenFileArtifactRole } from '../../../../shared/contract/artifactRoleRegistry';
 import { confineEvalPath } from '../../file/pathUtils';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import type {
@@ -526,7 +527,7 @@ class WriteHandler implements ToolHandler<Record<string, unknown>, string> {
             meta: {
               artifact: newStats.isFile()
                 ? await createFileArtifact(resolvedPath, schema.name, ctx, {
-                  role: 'deliverable',
+                  role: resolveWrittenFileArtifactRole(resolvedPath),
                   metadata: {
                     action: action.toLowerCase(),
                     completenessIssues: check.issues,
@@ -573,7 +574,7 @@ class WriteHandler implements ToolHandler<Record<string, unknown>, string> {
         meta: {
           artifact: newStats.isFile()
             ? await createFileArtifact(resolvedPath, schema.name, ctx, {
-              role: 'deliverable',
+              role: resolveWrittenFileArtifactRole(resolvedPath),
               metadata: {
                 action: action.toLowerCase(),
                 contentLength: content.length,
