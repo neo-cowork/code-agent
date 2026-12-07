@@ -26,3 +26,10 @@ export function cancelBackgroundApprovalsForNewMessage(
     });
   }
 }
+
+/** A steer voids only the live (non-parked) approval cards of this session's background runs; the runs keep going. */
+export function supersedeBackgroundApprovalsOnSteer(sessionId: string, runs: ReadonlyMap<string, BackgroundTaskRun>): void {
+  for (const run of runs.values()) {
+    if (run.sessionId === sessionId && run.status === 'running') run.orchestrator.supersedeInteractivePendingApprovals();
+  }
+}

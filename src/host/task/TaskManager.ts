@@ -44,7 +44,7 @@ import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
-import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
+import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker, supersedeBackgroundApprovalsOnSteer } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { releaseBackgroundRun, resolveBackgroundRunCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
@@ -420,6 +420,11 @@ export class TaskManager extends EventEmitter {
   /** A new message withdraws only background tasks currently waiting for approval. */
   cancelBackgroundTasksAwaitingApproval(sessionId: string): void {
     cancelBackgroundApprovalsForNewMessage(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'));
+  }
+
+  /** A steer (redirect while a run is live) voids this session's background approval cards without stopping the runs. */
+  supersedeBackgroundApprovalsForSteer(sessionId: string): void {
+    supersedeBackgroundApprovalsOnSteer(sessionId, this.backgroundRuns);
   }
 
   /** True while this background run still holds an approval resolver. */
