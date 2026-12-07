@@ -19,6 +19,7 @@ import type { AgentRunOptions } from '../../research/types';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
+import { createBackgroundWakeCompletionFallback } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
 import { withSessionCommandCenterBrain } from '../../app/sessionCommandCenterBrain';
 import { getDatabase } from '../core/databaseService';
@@ -552,20 +553,9 @@ export function createForegroundWake(
     let turnRan = false;
     // The helper deferred its banner to this wake. A skipped, failed, or silent
     // wake needs a fallback for a completed task. A deferred wake still has a report owner.
-    const emitWakeCompletionFallback = async (reason: string): Promise<void> => {
-      if (status !== 'completed') return;
-      try {
-        const { notifyForegroundTaskComplete } = await import('../../task/backgroundTaskTerminal');
-        await notifyForegroundTaskComplete(sessionId, {});
-        dependencies.logger.info('Background wake completion fallback banner', { sessionId, taskId: task.id, reason });
-      } catch (bannerError) {
-        dependencies.logger.warn('Background wake completion fallback banner failed', {
-          sessionId,
-          taskId: task.id,
-          message: bannerError instanceof Error ? bannerError.message : String(bannerError),
-        });
-      }
-    };
+    const emitWakeCompletionFallback = status === 'completed'
+      ? createBackgroundWakeCompletionFallback(sessionId, dependencies.logger, task.id)
+      : undefined;
     try {
       const session = await dependencies.loadSession(sessionId);
       if (!session) {
@@ -579,7 +569,7 @@ export function createForegroundWake(
           taskId: task.id,
           sessionType: session.type,
         });
-        await emitWakeCompletionFallback('wake_skipped_non_text');
+        await emitWakeCompletionFallback?.('wake_skipped_non_text');
         return;
       }
       if (pending) {
@@ -589,7 +579,7 @@ export function createForegroundWake(
       }
       if (dependencies.isVoiceSession(sessionId)) {
         dependencies.logger.info('Foreground wake skipped: voice session', { sessionId, taskId: task.id });
-        await emitWakeCompletionFallback('wake_skipped_voice');
+        await emitWakeCompletionFallback?.('wake_skipped_voice');
         return;
       }
 
@@ -623,7 +613,7 @@ export function createForegroundWake(
           consecutive,
           limit: MAX_CONSECUTIVE_WAKES,
         });
-        await emitWakeCompletionFallback('wake_skipped_consecutive_cap');
+        await emitWakeCompletionFallback?.('wake_skipped_consecutive_cap');
         return;
       }
 
@@ -633,7 +623,7 @@ export function createForegroundWake(
           sessionId,
           taskId: task.id,
         });
-        await emitWakeCompletionFallback('wake_skipped_no_orchestrator');
+        await emitWakeCompletionFallback?.('wake_skipped_no_orchestrator');
         return;
       }
       if (orchestrator.isProcessing()) {
@@ -778,9 +768,9 @@ export function createForegroundWake(
             message: noteError instanceof Error ? noteError.message : String(noteError),
           });
         });
-        await emitWakeCompletionFallback('wake_failed');
+        await emitWakeCompletionFallback?.('wake_failed');
       } else if (sawSilentWake && !reportedToUser) {
-        await emitWakeCompletionFallback('wake_no_report');
+        await emitWakeCompletionFallback?.('wake_no_report');
       }
     } finally {
       if (pending) dropPending(pending);

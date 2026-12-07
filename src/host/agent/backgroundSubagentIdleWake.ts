@@ -8,6 +8,7 @@ import { createLogger } from '../services/infra/logger';
 import { formatSystemReminderForCompletions, type SubagentCompletionRecord } from './subagentCompletionNotification';
 import { isSessionNotAccessibleError } from '../services/commandCenter/sessionAccessRetry';
 import { withBackgroundCompletionWake } from '../task/backgroundCompletionWakeScope';
+import { createBackgroundWakeCompletionFallback } from '../task/backgroundWakeCompletionNotice';
 
 const logger = createLogger('BackgroundSubagentIdleWake');
 
@@ -18,8 +19,6 @@ interface PendingWakeBatch {
 const pendingWakeBySession = new Map<string, PendingWakeBatch>();
 const idleTransitionCleanupBySession = new Map<string, () => void>();
 
-type WakeFallbackReason = 'wake_failed' | 'wake_no_report' | 'wake_start_failed';
-
 function wakeKey(record: SubagentCompletionRecord): string | undefined {
   return record.sessionId;
 }
@@ -29,22 +28,7 @@ async function flushWake(sessionId: string): Promise<void> {
   if (!batch) return;
   pendingWakeBySession.delete(sessionId);
   let recordFailure: ((error: unknown) => Promise<void>) | undefined;
-  let fallbackAttempted = false;
-  const emitFallbackCompletionBanner = async (reason: WakeFallbackReason): Promise<void> => {
-    if (fallbackAttempted) return;
-    fallbackAttempted = true;
-    try {
-      const { notifyForegroundTaskComplete } = await import('../task/backgroundTaskTerminal');
-      await notifyForegroundTaskComplete(sessionId, {});
-      logger.info('Background wake completion fallback banner', { sessionId, reason });
-    } catch (error) {
-      logger.warn('Background wake completion fallback banner failed', {
-        sessionId,
-        reason,
-        error: String(error),
-      });
-    }
-  };
+  const emitFallbackCompletionBanner = createBackgroundWakeCompletionFallback(sessionId, logger);
 
   try {
     const { getTaskManager } = await import('../task/TaskManager');

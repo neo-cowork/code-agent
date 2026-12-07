@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '../../../src/shared/contract';
+import { NOTIFICATION_BUDGET } from '../../../src/shared/constants';
 import { scheduleBackgroundSubagentIdleWake } from '../../../src/host/agent/backgroundSubagentIdleWake';
 import { getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import type { SubagentCompletionRecord } from '../../../src/host/agent/subagentCompletionNotification';
@@ -7,7 +8,8 @@ import type { SubagentResult } from '../../../src/host/agent/subagentExecutorTyp
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../src/host/app/applicationRunRegistry';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
 import { settleBackgroundOnTaskComplete } from '../../../src/host/task/backgroundTaskTerminal';
-import { backgroundChildAdmitted } from '../../../src/host/session/backgroundSettlementHold';
+import { backgroundChildAdmitted, backgroundChildSettled, settleOrHoldBackgroundRun, withBackgroundPrimaryRun } from '../../../src/host/session/backgroundSettlementHold';
+import { getBackgroundTaskManager, resetBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
 import { getTaskManager } from '../../../src/host/task/TaskManager';
 import { createForegroundWake } from '../../../src/host/services/commandCenter/foregroundWake';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
@@ -222,6 +224,7 @@ describe('background subagent completion banner timing', () => {
       });
     });
     notificationService.clearRecentNotifications();
+    resetBackgroundTaskManager();
     getTaskManager().initialize({
       configService: {} as never,
       runRegistry: getApplicationRunRegistry(),
@@ -322,6 +325,28 @@ describe('background subagent completion banner timing', () => {
     }));
   });
 
+  it('leaves the spawn wake fallback to a settled background row', async () => {
+    const sessionId = 'banner-spawn-background-owned';
+    const agentId = 'helper-spawn-background-owned';
+    expect(await getBackgroundTaskManager().moveToBackground(sessionId)).toBe(true);
+    orchestration.send.mockResolvedValue(undefined);
+    await seedUserVisibleCompletion(agentId, sessionId);
+    await settleBackgroundOnTaskComplete(sessionId, agentId, {}, () => false);
+    await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    const settlementNotices = completionNotifications(sessionId);
+    expect(settlementNotices).toHaveLength(1);
+
+    vi.setSystemTime(Date.now() + NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS + 1);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(orchestration.send).toHaveBeenCalledTimes(1);
+    expect(getBackgroundTaskManager().isInBackground(sessionId)).toBe(false);
+    expect(completionNotifications(sessionId)).toEqual(settlementNotices);
+    expect(loggerIncludes('Background wake completion fallback suppressed: background settlement owns notice', {
+      sessionId, reason: 'wake_no_report',
+    })).toBe(true);
+  });
+
   it('stays silent when the drain is empty because another consumer already owns the report', async () => {
     const sessionId = 'banner-empty-wake';
     scheduleBackgroundSubagentIdleWake({
@@ -363,7 +388,7 @@ describe('background subagent completion banner timing', () => {
     expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: agentId })).toBe(true);
   });
 
-  it.each(['wake_noop', 'report'] as const)('records exactly one command-center banner after %s', async (outcome) => {
+  it.each(['wake_noop', 'report', 'background wake_noop'] as const)('records exactly one command-center banner after %s', async (outcome) => {
     const sessionId = `banner-command-${outcome}`;
     const taskId = `helper-command-${outcome}`;
     const session = {
@@ -386,8 +411,9 @@ describe('background subagent completion banner timing', () => {
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
       logger: createLogger('ForegroundWake'),
     });
-    const wakeFinishedAt = Date.now() + 1;
-    if (outcome === 'wake_noop') {
+    const backgroundOwned = outcome === 'background wake_noop';
+    const wakeFinishedAt = Date.now() + (backgroundOwned ? NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS + 1 : 1);
+    if (outcome !== 'report') {
       orchestration.send.mockImplementation(async (_sid, onEvent) => {
         await onEvent({
           type: 'message',
@@ -396,17 +422,33 @@ describe('background subagent completion banner timing', () => {
             toolCalls: [{ id: 'noop-call', name: WAKE_NOOP_TOOL_NAME, arguments: {} }],
           },
         });
-        expect(completionNotifications(sessionId)).toHaveLength(0);
-        vi.setSystemTime(wakeFinishedAt);
+        expect(completionNotifications(sessionId)).toHaveLength(backgroundOwned ? 1 : 0);
+        await vi.advanceTimersByTimeAsync(wakeFinishedAt - Date.now());
         await onEvent({ type: 'turn_end', data: { turnId: 'silent-wake-turn' } });
       });
     } else {
       mockSuccessfulWake('The shopping list, meeting notes, and travel plan are ready.');
     }
-    backgroundChildAdmitted({ id: taskId, sessionId });
+    const parentRunId = `parent-${sessionId}`;
+    const child = { id: taskId, sessionId, parentRunId };
+    const backgroundManager = getBackgroundTaskManager();
+    if (backgroundOwned) {
+      await withBackgroundPrimaryRun(sessionId, parentRunId, async () => {
+        expect(await backgroundManager.moveToBackground(sessionId)).toBe(true);
+        backgroundChildAdmitted(child);
+        await settleOrHoldBackgroundRun(backgroundManager, sessionId, parentRunId, { status: 'completed' });
+      });
+      expect(loggerIncludes('BACKGROUND_SETTLEMENT_HELD', { sessionId, runId: parentRunId })).toBe(true);
+    } else {
+      backgroundChildAdmitted(child);
+    }
     await settleBackgroundOnTaskComplete(sessionId, taskId, {}, () => false);
     expect(completionNotifications(sessionId)).toHaveLength(0);
-    expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: taskId })).toBe(true);
+    expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: taskId })).toBe(!backgroundOwned);
+    expect(backgroundChildSettled(child)).toBe(backgroundOwned);
+    await vi.advanceTimersByTimeAsync(0);
+    const settlementNotice = completionNotifications(sessionId)[0];
+    if (backgroundOwned) expect(settlementNotice?.createdAt).toBeLessThan(wakeFinishedAt - NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS);
 
     await wake({
       id: taskId, sessionId, title: 'Read three text files', shortName: 'File summaries',
@@ -415,15 +457,24 @@ describe('background subagent completion banner timing', () => {
         sourceId: 'wake-source', path: process.cwd(), role: 'primary', access: 'read_write',
       }]),
       status: 'completed', attempt: 1, createdAt: Date.now(), updatedAt: Date.now(),
+      parentRunId,
     }, 'completed');
 
     const notifications = completionNotifications(sessionId);
     expect(notifications).toHaveLength(1);
-    expect(notifications[0]).toMatchObject({ body: '', delivery: 'dry_run' });
-    expect(notifications[0]?.createdAt).toBeGreaterThanOrEqual(wakeFinishedAt);
+    expect(notifications[0]).toMatchObject({ delivery: 'dry_run' });
+    if (backgroundOwned) {
+      expect(notifications[0]).toEqual(settlementNotice);
+    } else {
+      expect(notifications[0]?.body).toBe('');
+      expect(notifications[0]?.createdAt).toBeGreaterThanOrEqual(wakeFinishedAt);
+    }
     expect(loggerIncludes('Background wake completion fallback banner', {
       sessionId, taskId, reason: 'wake_no_report',
     })).toBe(outcome === 'wake_noop');
+    expect(loggerIncludes('Background wake completion fallback suppressed: background settlement owns notice', {
+      sessionId, taskId, reason: 'wake_no_report',
+    })).toBe(backgroundOwned);
   });
 
   it('keeps the helper completion silent while the primary run is active', async () => {
