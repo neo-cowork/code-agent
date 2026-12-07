@@ -31,6 +31,7 @@ import {
   MediaAssetLightbox,
 } from './MediaAssetControls';
 import { interpolatePlural } from '../../../../i18n/interpolate';
+import { toolScreenshotDisplayName } from '../../../../utils/toolScreenshotLabel';
 
 interface Props {
   items: TurnArtifactOwnershipItem[];
@@ -114,6 +115,7 @@ function pickIcon(ext: string): React.ReactNode {
 }
 
 export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileChangesByPath }) => {
+  const { t, language } = useI18n();
   const [expandedMedia, setExpandedMedia] = useState<SessionMediaAsset | null>(null);
   const openFilePreview = useAppStore((state) => state.openPreview);
   // 会话工作目录：只喂给交付卡去重键（相对/绝对同一文件折叠），展示与打开目标不变。
@@ -154,6 +156,8 @@ export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileCha
     <div className="space-y-1.5">
       {mediaEntries.map(({ item, ext, mediaAsset }) => {
         const mediaSrc = getRenderableMediaSrc(mediaAsset);
+        // Neo 自动保存的操作截图只换显示名（含悬停与替代文字），路径与打开 / 保存行为不变。
+        const screenshotName = toolScreenshotDisplayName(item.label || item.path, t.deliveryExperience, language);
         return (
           <div
             key={`${item.sourceNodeId || ''}:${mediaAsset.path || mediaAsset.url || item.label}`}
@@ -161,12 +165,12 @@ export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileCha
                overflow-visible：动作条的 ⋯ 溢出菜单朝卡片外弹，overflow-hidden 会把菜单整个裁掉
                （2026-08-05 真机：「三个点点了没反应」）；圆角由尾行自己的 rounded-b 补。 */
             className="w-fit min-w-64 max-w-full overflow-visible rounded-md border border-border-muted bg-surface-subtle transition-colors hover:border-border-muted hover:bg-surface-subtle"
-            title={formatDisplayPath(mediaAsset.path || mediaAsset.url || item.label)}
+            title={screenshotName ?? formatDisplayPath(mediaAsset.path || mediaAsset.url || item.label)}
           >
             <div className="flex items-center gap-2 px-2.5 py-1.5">
               {pickIcon(ext)}
               <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-100">
-                {item.label}
+                {screenshotName ?? item.label}
               </span>
               {/* 2026-08-05 产品负责人：媒体产物卡不摆文件状态角标——生成图被标 Modified 是错的，
                   且英文黑话对用户零信息量；文件编辑状态由「已编辑文件」卡（TurnDiffSummary）负责。 */}
@@ -190,7 +194,7 @@ export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileCha
               >
                 <img
                   src={mediaSrc}
-                  alt={item.label}
+                  alt={screenshotName ?? item.label}
                   className="max-h-28 w-auto rounded-md"
                   loading="lazy"
                 />

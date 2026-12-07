@@ -37,6 +37,8 @@ type Messages = {
   keepResultPage: string;
   waitForUser: string;
   getComputerState: string;
+  listRoots: string;
+  executeGoal: string;
   observeApp: string;
   observeFrontWindow: string;
   getAxElements: string;
@@ -67,8 +69,8 @@ type Messages = {
   browserType: (text: string) => string;
   desktopType: (text: string) => string;
   smartType: (text: string) => string;
-  browserAction: (action: string) => string;
-  computerAction: (action: string) => string;
+  browserAction: string;
+  computerAction: string;
   backgroundWindowClick: (action: 'click' | 'doubleClick' | 'rightClick') => string;
   backgroundElementClick: (action: 'click' | 'doubleClick' | 'rightClick') => string;
   coordinateClick: (action: 'click' | 'doubleClick' | 'rightClick') => string;
@@ -133,6 +135,8 @@ const messages: Record<Language, Messages> = {
     keepResultPage: '保留结果页给用户',
     waitForUser: '等你来处理',
     getComputerState: '读取电脑操作状态',
+    listRoots: '找到 Neo 能用的窗口',
+    executeGoal: '在应用里逐步完成任务',
     observeApp: '观察目标应用窗口',
     observeFrontWindow: '观察前台窗口',
     getAxElements: '读取后台无障碍元素',
@@ -163,8 +167,8 @@ const messages: Record<Language, Messages> = {
     browserType: text => `输入 ${text}`,
     desktopType: text => `桌面输入 ${text}`,
     smartType: text => `智能输入 ${text}`,
-    browserAction: action => `浏览器动作: ${action}`,
-    computerAction: action => `电脑动作: ${action}`,
+    browserAction: '浏览器动作',
+    computerAction: '电脑动作',
     backgroundWindowClick: action => `${zhClickVerb[action]}后台窗口`,
     backgroundElementClick: action => `${zhClickVerb[action]}后台元素`,
     coordinateClick: action => `${zhClickVerb[action]}坐标`,
@@ -215,6 +219,8 @@ const messages: Record<Language, Messages> = {
     keepResultPage: 'Kept the results page open',
     waitForUser: 'Waiting for you to continue',
     getComputerState: 'Checked the desktop controls',
+    listRoots: 'Find windows Neo can use',
+    executeGoal: 'Work through the task in the app',
     observeApp: 'Looked at the target app',
     observeFrontWindow: 'Looked at the front window',
     getAxElements: 'Read accessibility info in the background',
@@ -245,8 +251,8 @@ const messages: Record<Language, Messages> = {
     browserType: text => `Typed ${text}`,
     desktopType: text => `Typed on the desktop ${text}`,
     smartType: text => `Typed in the browser ${text}`,
-    browserAction: action => `Browser action: ${action}`,
-    computerAction: action => `Computer action: ${action}`,
+    browserAction: 'Browser action',
+    computerAction: 'Computer action',
     backgroundWindowClick: action => `${desktopClickVerb[action]} a background window`,
     backgroundElementClick: action => `${desktopClickVerb[action]} a background element`,
     coordinateClick: action => `${desktopClickVerb[action]} a screen position`,

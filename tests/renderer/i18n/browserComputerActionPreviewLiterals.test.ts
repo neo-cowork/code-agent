@@ -32,8 +32,8 @@ describe('browser/computer action preview localization', () => {
   });
 });
 
-// 中文文案里有意保留的英文词（secretRef 为参数名；SAMPLE/click 是测试喂入的占位参数回显）。新增英文词必须先登记到这里。
-const RETAINED_LATIN_TERMS = new Set<string>(['secretRef', 'SAMPLE', 'click']);
+// 中文文案里有意保留的英文词（secretRef 为参数名；SAMPLE/click 是测试喂入的占位参数回显；Neo 是产品名）。新增英文词必须先登记到这里。
+const RETAINED_LATIN_TERMS = new Set<string>(['secretRef', 'SAMPLE', 'click', 'Neo']);
 
 describe('browser/computer action preview zh copy keeps no stray English', () => {
   it('only registered Latin terms appear in zh messages', () => {

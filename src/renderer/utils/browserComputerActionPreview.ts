@@ -9,6 +9,7 @@ import {
 } from '@shared/utils/browserComputerRedaction';
 import {
   getBrowserComputerActionCatalogEntry,
+  isBrowserScopedComputerUseAction,
   normalizeBrowserComputerCatalogToolName,
   type BrowserComputerActionCatalogEntry,
   type BrowserComputerCatalogApprovalKind,
@@ -53,6 +54,11 @@ export interface BrowserComputerActionPreview {
 
 function asString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/** 与 host 目录同一口径：action 优先，其次 operation（cua 状态工具只带 operation）；都缺省记 unknown。 */
+function previewActionOf(args: Record<string, unknown>): string {
+  return asString(args.action) || asString(args.operation) || 'unknown';
 }
 
 function asNumber(value: unknown): number | null {
@@ -335,7 +341,7 @@ function buildBrowserSummary(action: string, args: Record<string, unknown>, mess
     case 'wait_for_user':
       return { summary: messages.waitForUser, target: asString(args.reason) };
     default:
-      return { summary: messages.browserAction(action) };
+      return { summary: messages.browserAction };
   }
 }
 
@@ -352,6 +358,10 @@ function buildComputerSummary(
   switch (action) {
     case 'get_state':
       return { summary: messages.getComputerState };
+    case 'list_roots':
+      return { summary: messages.listRoots };
+    case 'execute_goal':
+      return { summary: messages.executeGoal, target: asString(args.targetApp) };
     case 'observe':
       return {
         summary: args.targetApp ? messages.observeApp : messages.observeFrontWindow,
@@ -408,8 +418,29 @@ function buildComputerSummary(
     case 'get_elements':
       return { summary: messages.getInteractiveElements };
     default:
-      return { summary: messages.computerAction(action) };
+      // act（单步动作）、缺省与未登记的动作都用通用名，内部动作 ID 不上屏。
+      return { summary: messages.computerAction, target: asString(args.targetApp) };
   }
+}
+
+/**
+ * 步骤行与执行面板共用的一套动作名：同一个 action / operation 在两处叫同一个名字。
+ * 面板只有动作 ID（没有完整参数），targetApp 用来区分「观察目标应用」与「观察前台窗口」。
+ */
+export function browserComputerActionLabel(
+  surface: 'browser' | 'computer',
+  action: string | undefined,
+  locale?: Language,
+  targetApp?: string,
+): string {
+  const messages = getBrowserComputerActionPreviewMessages(locale ?? getPreviewLocale());
+  if (!action) return surface === 'browser' ? messages.browserAction : messages.computerAction;
+  if (surface === 'browser') {
+    // 浏览器面上的事件也可能来自「浏览器内的电脑动作」（smart_click 等），浏览器词表没有时再查电脑词表。
+    const browser = buildBrowserSummary(action, {}, messages).summary;
+    if (browser !== messages.browserAction || !isBrowserScopedComputerUseAction(action)) return browser;
+  }
+  return buildComputerSummary(action, targetApp ? { targetApp } : {}, {}, null, messages).summary;
 }
 
 export function buildBrowserComputerActionPreview(
@@ -422,7 +453,7 @@ export function buildBrowserComputerActionPreview(
   }
 
   const args = toolCall.arguments || {};
-  const action = asString(args.action) || 'unknown';
+  const action = previewActionOf(args);
   const catalog = getBrowserComputerActionCatalogEntry(toolName, action, args);
   if (!catalog) {
     return null;
@@ -622,7 +653,7 @@ export function summarizeBrowserComputerActionResult(
   }
 
   const args = toolCall.arguments || {};
-  const action = asString(args.action) || 'unknown';
+  const action = previewActionOf(args);
   const metadata = toolCall.result.metadata || {};
 
   if (!toolCall.result.success) {
@@ -726,7 +757,7 @@ export function formatBrowserComputerActionArguments(
     return null;
   }
 
-  const action = asString(args.action) || 'unknown';
+  const action = previewActionOf(args);
   if (!isInputPayloadAction(action)) {
     return null;
   }
@@ -774,7 +805,7 @@ export function formatBrowserComputerActionResultDetails(
     return recovery;
   }
 
-  const action = asString(toolCall.arguments?.action) || 'unknown';
+  const action = previewActionOf(args);
   if (!isInputPayloadAction(action)) {
     return null;
   }

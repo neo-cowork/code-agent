@@ -27,6 +27,8 @@ export const deliveryExperienceZh = {
     blockedCommands: { one: '{count} 条命令未执行', other: '{count} 条命令未执行' }, blockedSteps: { one: '{count} 个步骤未执行', other: '{count} 个步骤未执行' },
     recovered: '后续修改已成功', checkCharacters: '检查文档中的异常字符',
     labelSeparator: '；',
+    // Neo 操作电脑 / 浏览器时自动保存的截图（文件名是「工具名-时间戳」）在卡片上的显示名；文件本身不改名。
+    toolScreenshot: '截图', toolScreenshotAt: '截图 · {time}',
   },
 };
 export const deliveryExperienceEn: typeof deliveryExperienceZh = {
@@ -58,5 +60,6 @@ export const deliveryExperienceEn: typeof deliveryExperienceZh = {
     blockedCommands: { one: '{count} command not executed', other: '{count} commands not executed' }, blockedSteps: { one: '{count} step not executed', other: '{count} steps not executed' },
     recovered: 'A later edit succeeded', checkCharacters: 'Check the document for invalid characters',
     labelSeparator: '; ',
+    toolScreenshot: 'Screenshot', toolScreenshotAt: 'Screenshot · {time}',
   },
 };

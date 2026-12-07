@@ -22,6 +22,8 @@ import { importAssetToCanvas } from '../../../design/importAssetToCanvas';
 import { useAppStore } from '../../../../stores/appStore';
 import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
+import type { Language } from '../../../../i18n';
+import { toolScreenshotDisplayName } from '../../../../utils/toolScreenshotLabel';
 
 // react-konva 经 AnnotationLayer 进入，懒加载让它留在聊天主 chunk 之外。
 const ChatImageAnnotateModal = lazy(() => import('./ChatImageAnnotateModal')
@@ -36,6 +38,18 @@ export function getMediaAssetFileName(asset: SessionMediaAsset): string {
   return source.split(/[?#]/, 1)[0]?.split('/').filter(Boolean).pop() || source;
 }
 
+type ToolScreenshotCopy = Parameters<typeof toolScreenshotDisplayName>[1];
+
+/** 卡片 / 放大查看里显示的名字：Neo 自动保存的操作截图换成「截图 · 时间」，其余仍是文件名（下载名不走这里）。 */
+export function getMediaAssetDisplayName(
+  asset: SessionMediaAsset,
+  copy: ToolScreenshotCopy,
+  language: Language,
+): string {
+  const fileName = getMediaAssetFileName(asset);
+  return toolScreenshotDisplayName(fileName, copy, language) ?? fileName;
+}
+
 function labelFromMediaRef(ref: string): string {
   const value = ref.replace(/^(path|url|data|thumb):/i, '');
   const clean = value.split(/[?#]/, 1)[0] || value;
@@ -46,9 +60,14 @@ function getMediaAssetParentLabels(asset: SessionMediaAsset): string[] {
   return Array.from(new Set((asset.parentAssetIds || []).map(labelFromMediaRef)));
 }
 
-function getMediaAssetSourceLabels(asset: SessionMediaAsset): string[] {
+function getMediaAssetSourceLabels(
+  asset: SessionMediaAsset,
+  copy: ToolScreenshotCopy,
+  language: Language,
+): string[] {
   return Array.from(new Set(asset.sources.map((source) => {
-    const label = source.label
+    const label = toolScreenshotDisplayName(source.label, copy, language)
+      || source.label
       || source.attachmentId
       || source.toolCallId
       || source.artifactId
@@ -484,11 +503,12 @@ export function MediaAssetLightbox({
   asset: SessionMediaAsset;
   onClose: () => void;
 }) {
+  const { t, language } = useI18n();
   const src = getRenderableMediaSrc(asset);
-  const fileName = getMediaAssetFileName(asset);
+  const displayName = getMediaAssetDisplayName(asset, t.deliveryExperience, language);
   const sourceSummary = getMediaAssetSourceSummary(asset);
   const parentLabels = getMediaAssetParentLabels(asset);
-  const sourceLabels = getMediaAssetSourceLabels(asset);
+  const sourceLabels = getMediaAssetSourceLabels(asset, t.deliveryExperience, language);
 
   return (
     <div
@@ -500,7 +520,7 @@ export function MediaAssetLightbox({
       data-media-tool-call-id={asset.toolCallId}
       role="dialog"
       aria-modal="true"
-      aria-label={fileName}
+      aria-label={displayName}
       onClick={onClose}
     >
       <div
@@ -509,8 +529,8 @@ export function MediaAssetLightbox({
       >
         <div className="flex items-center gap-3 rounded-lg border border-border-muted bg-zinc-950/80 px-3 py-2 shadow-xl">
           <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-medium text-zinc-100" title={fileName}>
-              {fileName}
+            <div className="truncate text-sm font-medium text-zinc-100" title={displayName}>
+              {displayName}
             </div>
             <div className="truncate text-xs text-zinc-500">{sourceSummary}</div>
             {sourceLabels.length > 0 && (
@@ -570,7 +590,7 @@ export function MediaAssetLightbox({
           ) : (
             <img
               src={src}
-              alt={fileName}
+              alt={displayName}
               className="max-h-[calc(100vh-7rem)] max-w-full rounded-lg object-contain shadow-md dark:shadow-2xl"
             />
           )}
