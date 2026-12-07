@@ -26,6 +26,9 @@ const logger = createLogger('ParkedCallApproval');
 const PARKED_APPROVAL_TOOL = 'mail_draft';
 /** runId → credentials (one per distinct tool name + argument hash). */
 const credentials = new Map<string, Map<string, { sessionId: string; expiresAt: number }>>();
+// A consumed or expired credential still identifies a same-process resume.
+const recordedRuns = new Set<string>();
+const restartNotes = new Map<string, { sessionId: string; key: string }>();
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -38,7 +41,7 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-const callKey = (tool: string, args: unknown) => createHash('sha256').update(canonical([tool, args])).digest('hex');
+export const callKey = (tool: string, args: unknown) => createHash('sha256').update(canonical([tool, args])).digest('hex');
 
 export function recordParkedCallApproval(input: {
   sessionId?: string; runId?: string; tool: string; args: unknown; blockerClass?: EnvBlockedError['class'];
@@ -48,10 +51,30 @@ export function recordParkedCallApproval(input: {
   const perRun = credentials.get(input.runId) ?? new Map<string, { sessionId: string; expiresAt: number }>();
   perRun.set(callKey(input.tool, input.args), { sessionId: input.sessionId, expiresAt: Date.now() + PARKED_CALL_APPROVAL_TTL_MS });
   credentials.set(input.runId, perRun);
+  recordedRuns.add(input.runId);
+  restartNotes.delete(input.runId);
+}
+
+/** Card copy only. The durable hash never becomes an approval credential. */
+export function noteRestartApproval(runId: string, sessionId: string, key: string): void {
+  if (recordedRuns.has(runId)) return;
+  restartNotes.set(runId, { sessionId, key });
+}
+
+export function consumeRestartApprovalNote(input: {
+  toolName: string; params: unknown; sessionId: string | undefined; runId: string | undefined;
+}): boolean {
+  if (input.toolName !== PARKED_APPROVAL_TOOL || !input.runId || !input.sessionId) return false;
+  const note = restartNotes.get(input.runId);
+  if (note?.sessionId !== input.sessionId || note.key !== callKey(input.toolName, input.params)) return false;
+  restartNotes.delete(input.runId);
+  return true;
 }
 
 export function clearParkedCallApprovals(runId: string): void {
   credentials.delete(runId);
+  recordedRuns.delete(runId);
+  restartNotes.delete(runId);
 }
 
 /**
