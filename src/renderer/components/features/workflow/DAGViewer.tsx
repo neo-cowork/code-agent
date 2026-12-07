@@ -17,7 +17,7 @@ import {
   type Node,
   type Edge,
 } from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
+import './DAGViewer.css';
 
 import { TaskNode } from './TaskNode';
 import { DependencyEdge } from './DependencyEdge';
@@ -229,12 +229,11 @@ export const DAGViewer = memo(({
           edgeTypes={edgeTypes}
           defaultEdgeOptions={defaultEdgeOptions}
           fitView
-          fitViewOptions={{ padding: '8%' }}
+          fitViewOptions={{ padding: '8.3333%' }}
           forceColorMode="light"
           minZoom={0.1}
           maxZoom={2}
           proOptions={{ hideAttribution: true }}
-          className="bg-gray-900"
         >
           {/* 背景 */}
           {showBackground && (
