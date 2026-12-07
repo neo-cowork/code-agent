@@ -165,7 +165,7 @@ async function flushWake(sessionId: string): Promise<void> {
     } finally {
       stopObserving();
     }
-    noticeReason = failureMessage ? 'wake_failed' : reportedToUser ? 'wake_report_without_notice' : 'wake_no_report';
+    noticeReason = failureMessage ? 'wake_failed' : reportedToUser ? 'wake_reported' : 'wake_no_report';
     if (failureMessage) await recordFailure(failureError ?? failureMessage);
     else if (!reportedToUser) await recordFailure('Wake turn returned without an assistant report');
   } catch (error) {

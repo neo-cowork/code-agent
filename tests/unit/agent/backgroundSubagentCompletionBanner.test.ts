@@ -676,7 +676,7 @@ describe('background subagent completion banner timing', () => {
     const report = sessionManagerHarness.messages.find((message) => message.id === `wake-report-${sessionId}`);
     expect(afterChild[0]?.createdAt).toBeGreaterThan(Number(report?.timestamp));
     expect(loggerIncludes('Background wake completion fallback banner', {
-      sessionId, taskId, reason: 'wake_report_without_notice',
+      sessionId, taskId, reason: 'wake_reported',
     })).toBe(true);
   });
 

@@ -747,7 +747,7 @@ export function createForegroundWake(
       }
       const failureMessage = capturedError === 'Max iterations reached' && thrownError
         ? thrownError : capturedError ?? thrownError;
-      noticeReason = reportedToUser ? 'wake_report_without_notice' : failureMessage !== null ? 'wake_failed' : 'wake_no_report';
+      noticeReason = reportedToUser ? 'wake_reported' : failureMessage !== null ? 'wake_failed' : 'wake_no_report';
       if (reportedToUser && failureMessage === 'Max iterations reached') {
         dependencies.logger.info('Foreground wake reported to user; ignoring max-iterations marker', {
           sessionId, taskId: task.id,
