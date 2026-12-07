@@ -59,6 +59,8 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 
 ## 重录确认
 
+- 2026-12-06 / N-FIX-BG-PREANNOUNCE-TRUNCATED-QUOTE-AND-RETRY-DUP（分支 mq/fix-bg-preannounce-truncated-quote-and-retry-dup，未开 PR）/ 敏感变更：src/host/agent/runtime/contextAssembly/inference.ts、sessionCommandCenterPreannounce.ts（预告先看完整请求：命令、路径、参数片段和需要截断的标题改用既有泛化句；同一用户提交里参数校验失败后的重试复用已发出的预告，不追加第二条。applyCommandCenterPreannounce 改为文件内函数，不进请求字节）。录制语料 8 会话 17 轮不含 delegate_task 预告轮。本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过；与已提交快照的 42 个文件在日期归一化后逐值一致（`Today's date` 与中文日期锚 2026-12-05→2026-12-06、星期六→星期日、明天 2026-12-06→2026-12-07，以及 WebSearch 描述里的「当前日期为 2026年12月5日」→「2026年12月6日」），内容哈希与 toolSchemaHash 只跟着日期锚轮换。快照本体不更新，重录字节已丢弃，以本行作为同 PR 快照目录更新。
+
 - 2026-12-06 / N-FIX-E2E-NIGHTLY-F11-20261206 / 文字前台明确委派 URL 和浏览器请求，前台装配仅保留可用的工具指引。语料使用 StandaloneAgentAdapter，未走文字前台。重录 8 会话 17 轮并自验通过，规范请求的差异均来自日期锚点和工具描述日期，保留已提交语料。
 
 - 2026-12-03 / N-FIX-FIX-FG-HANDOFF-TITLE-TRUNCATED-GENERIC-SHORTNAME-REALR-REQDIR-NO-PROJECT 返修 r1（分支 mq/fix-fix-fg-handoff-title-truncated-generic-shortname-realr-reqdir-no-project，未开 PR）/ 敏感变更：src/host/tools/modules/file/requestDirectory.schema.ts 的 description 加了三句（没有项目文件夹的对话加不了别的文件夹，调用返回 NO_PROJECT、不问用户、不出审批卡；文件仍可直接读写），PROMPT_VERSION sys-v172 → sys-v173；同轮 src/host/tools/modules/commandCenter/sessionCommandCenter.ts 给 delegate_task 回执加了只进模型侧的 meta.modelGuidance。`request_directory` 是延迟工具，语料不加载它的 schema（语料里出现这个名字只在 Bash 的说明和 ToolSearch 的延迟工具名单里），语料里也没有 delegate_task 调用。最终代码上本机 `npm run acceptance:snapshot-replay:record` 重录 7 会话 16 轮并逐条自验通过，快照目录 `git status` 零 diff。以本行作为同 PR 快照目录更新。
