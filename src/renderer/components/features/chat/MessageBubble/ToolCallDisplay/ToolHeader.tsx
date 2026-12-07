@@ -155,6 +155,7 @@ export function ToolHeader({
           handoffTask,
           helperOutcomes: readHelperOutcomes(toolCall.result?.metadata),
           delegationReceipt: toolCall.name === 'delegate_session' ? parseDelegateSessionReceipt(toolCall.result) : undefined,
+          resultMetadata: toolCall.result?.metadata,
         },
       ));
   const statusLabel = assembled
