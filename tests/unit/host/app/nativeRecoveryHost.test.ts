@@ -575,6 +575,43 @@ describe('application Native tool continuation ports', () => {
       }],
     });
   });
+
+  it('settles an interrupted question card with the re-ask sentence and other tools with the plain placeholder', async () => {
+    const plain = 'interrupted: process crashed before a result was recorded; do not assume it ran or succeeded';
+    const settle = async (toolName: string): Promise<string | undefined> => {
+      const input = toolInput();
+      const persisted: Message[] = [];
+      const messages: Message[] = [sourceMessage(), {
+        id: 'assistant-tool-call',
+        role: 'assistant',
+        content: '',
+        timestamp: 2,
+        toolCalls: [{ id: 'call-read', name: toolName, arguments: {} }],
+      }];
+      const ports = createApplicationNativeRecoveryPorts(undefined, {
+        sessions: {
+          getMessages: vi.fn(async () => [...messages, ...persisted]),
+          updateMessage: vi.fn(async () => undefined),
+        },
+        tasks: { resumeExistingDurableRun: vi.fn(async () => undefined) },
+        resolveToolDefinition: vi.fn(() => undefined),
+        storedToolReplaySafety: vi.fn(() => 'unknown' as const),
+        executeTool: vi.fn(async () => ({ success: true, output: 'must not run' })),
+        persistToolMessage: vi.fn(async (_sessionId, message) => { persisted.push(message); }),
+        acknowledgeToolRecovery: vi.fn(),
+        now: () => 20,
+      });
+      await ports.tool.interrupt(input);
+      return persisted[0]?.toolResults?.[0]?.error;
+    };
+
+    const question = await settle('AskUserQuestion');
+    expect(question?.startsWith(`${plain}. `)).toBe(true);
+    expect(question).toContain('not this question card');
+    expect(question).toContain('call this same tool again with the same question');
+    expect(question).toContain('do not ask it in your reply text or as (!send) links');
+    await expect(settle('Bash')).resolves.toBe(plain);
+  });
 });
 
 describe('application Native approval recovery ports', () => {

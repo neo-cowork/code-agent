@@ -76,6 +76,23 @@ describe('toolExecutionPresentation', () => {
     });
   });
 
+  it('still shows the interrupted-by-restart word when a question card settle text carries the re-ask sentence', () => {
+    // host 给崩溃中断的提问卡在原占位句后追加了一句给模型的话；renderer 仍要认出「已中断」，且不把原文上屏
+    const crashedQuestion = 'interrupted: process crashed before a result was recorded; do not assume it ran or succeeded. '
+      + 'It was the previous app process that stopped, not this question card, so the question was never answered; '
+      + 'if you still need the answer, call this same tool again with the same question (that is not a rerun of a failed command), '
+      + 'and do not ask it in your reply text or as (!send) links instead.';
+
+    expect(isToolInterruptionPlaceholder(crashedQuestion)).toBe(true);
+    expect(resolveToolTerminalOutcomeKey({
+      result: { toolCallId: 'call-ask', success: false, error: crashedQuestion },
+    })).toBe('interrupted-restart');
+    expect(humanizeToolError(crashedQuestion, 'AskUserQuestion', zh)).toEqual({
+      summary: zh.outcomeWords['interrupted-restart'].badge.label,
+      detail: zh.outcomeWords['interrupted-restart'].badge.reason,
+    });
+  });
+
   it('requires explicit user provenance before a tool outcome can say cancelled', () => {
     expect(resolveToolTerminalOutcomeKey({
       result: {
