@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ToolCall } from '../../../src/shared/contract/tool';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { AgentFailureCode, HostReasonCode } from '../../../src/shared/contract';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import {
   formatToolDuration,
   getToolCapabilitySource,
@@ -806,20 +807,24 @@ describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消�
       },
     });
   }
-  function recordDecision(toolCallId: string, decision: NonNullable<PermissionRequest['decision']>): void {
+  function recordDecision(toolCallId: string, decision: NonNullable<PermissionRequest['decision']>, sessionId = 'session-steer'): void {
     const request: PermissionRequest = {
-      id: `perm-${toolCallId}`,
+      id: `perm-${sessionId}-${toolCallId}`,
       type: 'command',
       tool: 'Bash',
       details: { command: 'rm old-draft-2.txt' },
       timestamp: 1,
-      sessionId: 'session-steer',
+      sessionId,
       parentToolUseId: toolCallId,
     };
-    useAppStore.getState().recordPermissionDecision(request, decision, 'session-steer');
+    useAppStore.getState().recordPermissionDecision(request, decision, sessionId);
   }
+  beforeEach(() => {
+    useSessionStore.setState({ currentSessionId: 'session-steer' });
+  });
   afterEach(() => {
     useAppStore.setState({ resolvedPermissionRequests: {} });
+    useSessionStore.setState({ currentSessionId: null });
   });
 
   it.each([['zh', zh], ['en', en]] as const)('落库的取代步骤（staleIntent）原因行说被新消息取代（%s）', (_language, translations) => {
@@ -847,6 +852,17 @@ describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消�
       .toBe(translations.decisionCard.permission.settledSuperseded);
     expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata)?.detail)
       .toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
+  });
+
+  it('别的会话里同名调用被取代，不会把正在看的会话里被取消的这一步说成取代', () => {
+    // 宿主只在会话内保证 toolCallId 唯一；弱模型每轮都叫 call_1 时，跨会话会重名。
+    const call = deniedBash('call_1', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
+    recordDecision('call_1', 'superseded', 'session-other');
+    expect(humanizeToolFailureReason(call, zh)).toBe(zh.toolStepHumanize.cancelledWhileAwaitingApproval);
+    expect(humanizeToolError(call.result?.error, 'Bash', en, call.result?.metadata, 'call_1')?.detail)
+      .toBe(en.toolStepHumanize.cancelledWhileAwaitingApproval);
+    useSessionStore.setState({ currentSessionId: 'session-other' });
+    expect(humanizeToolFailureReason(call, zh)).toBe(zh.decisionCard.permission.settledSuperseded);
   });
 
   it('取代文案中英各自成句：已被你的新消息取代 / Superseded by your new message', () => {

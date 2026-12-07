@@ -45,11 +45,16 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
     useI18n: () => (i18nState.lang === 'en' ? { t: enTable, language: 'en' } : { t: zhTable, language: 'zh' }),
   };
 });
-vi.mock('../../../src/renderer/stores/sessionStore', () => ({
-  useSessionStore: (selector: (state: { currentSessionId: string; messages: [] }) => unknown) => (
-    selector({ currentSessionId: 'session-steer', messages: [] })
-  ),
-}));
+vi.mock('../../../src/renderer/stores/sessionStore', () => {
+  // 原因判据用 getState() 读正在看的会话；selector 形态给组件用。
+  const sessionState = { currentSessionId: 'session-steer', messages: [] as [] };
+  return {
+    useSessionStore: Object.assign(
+      (selector: (state: typeof sessionState) => unknown) => selector(sessionState),
+      { getState: () => sessionState },
+    ),
+  };
+});
 vi.mock('../../../src/renderer/stores/backgroundTaskStore', () => ({
   useBackgroundTaskStore: (selector: (state: { tasks: [] }) => unknown) => selector({ tasks: [] }),
 }));
