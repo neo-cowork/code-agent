@@ -354,3 +354,78 @@ describe('set_role_proactivity（真实 configService，临时数据目录）', 
     expect(result.ok === true && result.output).toContain('没有需要变更的内容');
   });
 });
+
+describe('set_role_proactivity English UI (ui.language: en)', () => {
+  const HAN = /[\u4e00-\u9fff]/;
+
+  beforeEach(async () => {
+    const config = configMod.getConfigService();
+    await config.updateSettings({ ui: { ...config.getSettings().ui, language: 'en' } });
+    await fs.mkdir(path.join(mockConfigDir.dir, 'roles', 'researcher'), { recursive: true });
+  });
+
+  it('restates the card old -> new in English and confirms in English', async () => {
+    await seedOverride('researcher', {
+      level: 'realtime',
+      cadence: '0 0 */3 * * *',
+      quietHours: { start: '23:00', end: '07:00' },
+      topicsExclude: ['stocks'],
+    });
+    const handler = await toolModule.setRoleProactivityModule.createHandler();
+    const result = await handler.execute(
+      { roleId: 'researcher', once_a_day: true, add_exclude: ['weather', 'sports'] },
+      makeCtx(),
+      allow,
+    );
+
+    expect(allow).toHaveBeenCalledTimes(1);
+    const [, , reason, hint] = allow.mock.calls[0] as [string, Record<string, unknown>, string | undefined, Parameters<CanUseToolFn>[3] | undefined];
+    const expected = [
+      'Role "researcher" proactivity changes:',
+      'How often to interrupt: Real-time (Every 3 hours) -> Daily brief (Daily at 09:00)',
+      'Never mention: + weather, sports',
+      'Quiet hours: unchanged',
+    ].join('\n');
+    const hintRecord = hint as { reason?: string; details?: { preview?: { summary?: string }; changes?: string } };
+    expect(hintRecord.details?.preview?.summary).toBe(expected);
+    expect(hintRecord.details?.preview?.summary).not.toMatch(HAN);
+    expect(hintRecord.reason).toBe(expected);
+    expect(hintRecord.details?.changes).toBe(expected);
+    expect(reason).toBe(expected);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.output.startsWith(`Updated proactivity for "researcher" as the user confirmed:\n${expected}\nScheduled task sync: `)).toBe(true);
+    expect(result.output).toContain('Confirm to the user in one sentence that the change is in effect.');
+    expect(result.output).not.toMatch(HAN);
+  });
+
+  it('restates quiet-hour changes with "to" and "Not set" in English', async () => {
+    await seedOverride('researcher', {
+      level: 'daily',
+      quietHours: { start: '23:00', end: '07:00' },
+    });
+    const handler = await toolModule.setRoleProactivityModule.createHandler();
+    await handler.execute({ roleId: 'researcher', quiet_hours: { start: '22:00', end: '08:00' } }, makeCtx(), allow);
+    await handler.execute({ roleId: 'researcher', quiet_hours: null }, makeCtx(), allow);
+
+    const summaries = allow.mock.calls.map((call) => (call[3] as { details?: { preview?: { summary?: string } } }).details?.preview?.summary);
+    expect(summaries).toEqual([
+      'Role "researcher" proactivity changes:\nQuiet hours: 23:00 to 07:00 -> 22:00 to 08:00',
+      'Role "researcher" proactivity changes:\nQuiet hours: 22:00 to 08:00 -> Not set',
+    ]);
+    for (const summary of summaries) expect(summary).not.toMatch(HAN);
+  });
+
+  it('explains a no-op in English without showing a card', async () => {
+    await seedOverride('researcher', { level: 'daily', cadence: '0 0 9 * * *' });
+    const handler = await toolModule.setRoleProactivityModule.createHandler();
+    const result = await handler.execute({ roleId: 'researcher', level: 'daily' }, makeCtx(), allow);
+
+    expect(result.ok).toBe(true);
+    expect(allow).not.toHaveBeenCalled();
+    if (!result.ok) return;
+    expect(result.output).toBe('Role "researcher" proactivity settings need no change; no confirmation card was shown. Current: Daily brief (Daily at 09:00).');
+    expect(result.output).not.toMatch(HAN);
+  });
+});

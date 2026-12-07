@@ -7,6 +7,7 @@ import type { CanUseToolFn, Logger, ToolContext } from '../../../src/host/protoc
 
 const mockConfigDir = vi.hoisted(() => ({ dir: '' }));
 const mockDb = vi.hoisted(() => ({ current: null as MemoryDb | null }));
+const mockUiLanguage = vi.hoisted(() => ({ value: 'zh' as 'zh' | 'en' }));
 
 vi.mock('../../../src/host/config/configPaths', () => ({
   getUserConfigDir: () => mockConfigDir.dir,
@@ -19,6 +20,10 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
     error: vi.fn(),
     debug: vi.fn(),
   }),
+}));
+
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: mockUiLanguage.value } }) }),
 }));
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
@@ -105,6 +110,7 @@ describe('ProposeProjectMemory', () => {
     projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'propose-memory-src-'));
     mockConfigDir.dir = configDir;
     mockDb.current = new MemoryDb();
+    mockUiLanguage.value = 'zh';
     await write(path.join(projectDir, 'notes.md'), 'Household expense notes.\n');
   });
 
@@ -355,5 +361,76 @@ describe('ProposeProjectMemory', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toBe('content is required');
     await expect(fs.readdir(path.join(configDir, 'memory'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  describe('English UI (ui.language: en)', () => {
+    const HAN = /[\u4e00-\u9fff]/;
+
+    beforeEach(() => {
+      mockUiLanguage.value = 'en';
+    });
+
+    it('writes an English receipt and stores an English draft title', async () => {
+      const handler = await proposeProjectMemoryModule.createHandler();
+      const result = await handler.execute({
+        topic: 'purpose',
+        summary: 'Household expense notes',
+        content: 'This folder tracks household expenses in plain notes.',
+        sources: ['notes.md'],
+      }, toolContext(projectDir), allow);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.output).toBe([
+        '"Purpose" draft saved, waiting for your confirmation.',
+        'Still waiting for confirmation; confirm it in Settings → Memory to use it',
+        'This folder tracks household expenses in plain notes.',
+      ].join('\n'));
+      expect(result.output).not.toMatch(HAN);
+
+      const drafted = (await listUnifiedMemoryEntries(mockDb.current!)).entries.filter((entry) => entry.id.startsWith('initmem_'));
+      expect(drafted).toHaveLength(1);
+      expect(drafted[0].title).toBe('Project purpose (init-memory draft)');
+      expect(drafted[0].title).not.toMatch(HAN);
+    });
+
+    it('writes an English exists receipt for every status without overwriting', async () => {
+      const handler = await proposeProjectMemoryModule.createHandler();
+      const first = await handler.execute({
+        topic: 'key-files',
+        summary: 'Notes file',
+        content: 'notes.md - household expense notes.',
+        sources: ['notes.md'],
+      }, toolContext(projectDir), allow);
+      expect(first.ok).toBe(true);
+
+      const draftPath = path.join(configDir, 'memory', `initmem-${draftEntryId(projectDir, 'key-files').slice('initmem_'.length)}.md`);
+      const statusSentences = {
+        candidate: 'Still waiting for confirmation; confirm it in Settings → Memory to use it',
+        active: 'Already in use',
+        rejected: 'This memory was declined and is not in use',
+        stale: 'This memory is out of date and is not in use',
+        archived: 'This memory was archived and is not in use',
+      } as const;
+      for (const status of Object.keys(statusSentences) as Array<keyof typeof statusSentences>) {
+        const raw = await fs.readFile(draftPath, 'utf8');
+        await fs.writeFile(draftPath, raw.replace(/^status: .+$/m, `status: ${status}`), 'utf8');
+        const again = await handler.execute({
+          topic: 'key-files',
+          summary: 'Notes file',
+          content: 'Must not replace the stored note.',
+          sources: ['notes.md'],
+        }, toolContext(projectDir), allow);
+        expect(again.ok).toBe(true);
+        if (!again.ok) return;
+        expect(again.meta).toMatchObject({ outcome: 'exists', status });
+        expect(again.output).toBe([
+          '"Key files" draft already exists; not overwritten.',
+          statusSentences[status],
+          'notes.md - household expense notes.',
+        ].join('\n'));
+        expect(again.output).not.toMatch(HAN);
+      }
+    });
   });
 });
