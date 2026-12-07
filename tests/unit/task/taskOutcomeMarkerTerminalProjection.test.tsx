@@ -334,8 +334,9 @@ afterEach(() => {
   db.close();
 });
 
-it('reports a saved mail Block in the original chat without a model wake or worker advice', async () => {
-  host.toolMessages = [
+/** The worker's blocked send, with the hostReason the gate writes (guardFabricGate.evaluateUserDeny); extra steps follow it. */
+function blockedSend(hostReasonMetadata: Record<string, unknown>, ...after: Message[]): Message[] {
+  return [
     {
       id: 'send-call', role: 'assistant', content: '', timestamp: 1,
       toolCalls: [{ id: 'send-call-id', name: 'mail_send', arguments: {} }],
@@ -344,20 +345,49 @@ it('reports a saved mail Block in the original chat without a model wake or work
       id: 'send-result', role: 'tool', content: '', timestamp: 2,
       toolResults: [{
         toolCallId: 'send-call-id', success: false,
-        metadata: { hostReason: { code: HostReasonCode.PermissionDeniedUserRule } },
+        metadata: { hostReason: { code: HostReasonCode.PermissionDeniedUserRule, metadata: { toolName: 'mail_send', ...hostReasonMetadata } } },
       }],
     },
+    ...after,
   ];
+}
+
+it('reports a saved mail Block in the original chat without a model wake or worker advice', async () => {
+  // The gate's marker for the Connectors page's own Block row in a chat session (this task's session is a chat).
+  host.toolMessages = blockedSend({ connectorPresetBlock: 'chat', locale: 'zh' });
   const projection = await project(reply('done', '错误建议：设为允许', 'mail_send: message id'), 'failed', false);
-  const copy = '邮件没有发出，因为 Neo 保存的权限规则禁止发送邮件。若要发送，请将发送邮件设为「询问」，然后确认这次发送。';
+  const copy = '你在「能力中心 > 连接器 > 邮件」里把「发送邮件」设为了「阻止」，所以这一步没有执行；要继续的话，请把它改成「每次询问」，再让我重试。';
   expect(projection.event.data).toMatchObject({ verdict: 'mail_send_blocked', error: copy });
   expect(projection.result.metadata?.backgroundTaskResult?.summary).toBe(copy);
   expect(projection.stopNoteBlock).toContain(copy);
+  expect(projection.card).toContain(copy);
   expect(projection.parentChat.lastIndexOf(copy)).toBeGreaterThan(projection.parentChat.indexOf('后台任务还在进行中。'));
   expect(projection.expandedDetail).toContain(copy);
   expect(projection.wake).toBeUndefined();
-  expect(projection.parentChat).not.toMatch(/mail_send|message id|设为允许/);
-  expect(projection.expandedDetail).not.toMatch(/mail_send|message id|设为允许/);
+  // A chat has no "next run": the receipt must not tell the user to wait for one.
+  expect(projection.parentChat).not.toMatch(/mail_send|message id|设为允许|下次运行/);
+  expect(projection.expandedDetail).not.toMatch(/mail_send|message id|设为允许|下次运行/);
+});
+
+it('another user rule that blocks the send still fails the task after a later write succeeds, and points to the permission settings', async () => {
+  // A one-sentence "never" rule: the gate writes no connector marker.
+  host.toolMessages = blockedSend({}, {
+    id: 'write-call', role: 'assistant', content: '', timestamp: 3,
+    toolCalls: [{ id: 'write-call-id', name: 'Write', arguments: { file_path: 'summary.md' } }],
+  }, {
+    id: 'write-result', role: 'tool', content: '', timestamp: 4,
+    toolResults: [{ toolCallId: 'write-call-id', success: true, output: 'Saved summary.md' }],
+  });
+  const projection = await project(reply('done', '已完成', '摘要已写好并发出。'), 'failed', false);
+  const copy = '邮件没有发出：你设置的一条权限规则禁止发送邮件。要发送的话，请先到「设置 → 权限与安全」里修改或删除这条规则。';
+  expect(projection.event.data).toMatchObject({ verdict: 'mail_send_blocked', error: copy });
+  expect(projection.row.status).toBe('failed');
+  expect(projection.result.metadata?.backgroundTaskResult?.summary).toBe(copy);
+  expect(projection.stopNoteBlock).toContain(copy);
+  expect(projection.card).toContain(copy);
+  expect(projection.expandedDetail).toContain(copy);
+  expect(projection.wake).toBeUndefined();
+  expect(projection.parentChat).not.toMatch(/能力中心|设为了「阻止」|摘要已写好并发出/);
 });
 
 describe('terminal projection of a background reply whose outcome reason repeats the marker', () => {

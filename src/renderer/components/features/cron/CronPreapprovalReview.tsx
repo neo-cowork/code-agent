@@ -60,18 +60,22 @@ export function CronPreapprovalReview({ review, disabled }: {
     </div>;
   }
   if (!review.rules.length) return null;
+  const rules = review.rules.map((row) => {
+    const match = TOOL_SPECIFIER_PATTERN.exec(row.rule);
+    return { ...row, toolName: match?.[1] ?? row.rule, pattern: match?.[2] };
+  });
+  const intro = rules.some(({ toolName }) => toolName === 'Bash')
+    ? labels.preapprovalIntroWithBash
+    : labels.preapprovalIntro;
   return (
     <fieldset
       data-cron-preapproval
-      aria-label={labels.preapprovalIntro}
+      aria-label={intro}
       disabled={disabled}
       className="space-y-2 rounded-md bg-amber-500/10 p-2.5 text-xs"
     >
-      <p className="text-zinc-200">{labels.preapprovalIntro}</p>
-      {review.rules.map(({ rule, roleId, phrases }, index) => {
-        const match = TOOL_SPECIFIER_PATTERN.exec(rule);
-        const toolName = match?.[1] ?? rule;
-        const pattern = match?.[2];
+      <p className="text-zinc-200">{intro}</p>
+      {rules.map(({ rule, roleId, phrases, toolName, pattern }, index) => {
         const toolLabel = getHumanToolLabel({ toolName, labels: t.receiptPresentation.humanToolLabels, fallback: () => toolName });
         return (
           <label key={`${index}:${roleId ?? ''}:${rule}:${phrases.join('|')}`} className="flex items-start gap-2 rounded border border-amber-500/20 px-2 py-1.5">
@@ -83,7 +87,7 @@ export function CronPreapprovalReview({ review, disabled }: {
               <span className="block space-x-1">
                 {phrases.map((phrase) => <mark className="whitespace-pre-wrap rounded bg-amber-200 px-1 text-amber-950" key={phrase}>{phrase}</mark>)}
               </span>
-              <span className="block text-zinc-200">{labels.preapprovalAccept}</span>
+              <span className="block text-zinc-200">{toolName === 'Bash' ? labels.preapprovalBashHint : labels.preapprovalAccept}</span>
             </span>
           </label>
         );
