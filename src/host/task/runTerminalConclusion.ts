@@ -7,7 +7,9 @@
 
 import type { Message, ToolCall, ToolResult } from '../../shared/contract';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
+import { PLAN_APPROVAL_CONFIRMATION_TYPE } from '../../shared/contract/planApproval';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
+import { WAKE_NOOP_TOOL_NAME } from '../../shared/constants/agent';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services';
@@ -82,10 +84,28 @@ function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult
   return last;
 }
 
+/**
+ * 宿主认可的「不出正文也算正常收尾」，判据都是宿主写的结构化标记、且工具结果成功：
+ * - 工具结果自带 endRunWithoutAssistant（runFinalizer 的 tool-owned terminal）；
+ * - 隐藏唤醒轮以 wake_noop 收尾（该轮 assistant 消息由 messageProcessor 标 isMeta）；
+ * - 计划等用户批准（planApprovalRunBoundary 的 run 硬边界；宿主合成的审批卡把结果挂在
+ *   toolCall.result 上，没有单独的 tool 消息）。
+ */
 function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean {
-  return messages.some((message) => (message.toolResults ?? []).some((result) => (
-    result.success && result.metadata?.endRunWithoutAssistant === true
-  )));
+  const wakeNoopCallIds = new Set(messages
+    .filter((message) => message.role === 'assistant' && message.isMeta === true)
+    .flatMap((message) => message.toolCalls ?? [])
+    .filter((call) => call.name === WAKE_NOOP_TOOL_NAME)
+    .map((call) => call.id));
+  const results = messages.flatMap((message) => [
+    ...(message.toolResults ?? []),
+    ...(message.toolCalls ?? []).flatMap((call) => (call.result ? [call.result] : [])),
+  ]);
+  return results.some((result) => result.success && (
+    result.metadata?.endRunWithoutAssistant === true
+    || wakeNoopCallIds.has(result.toolCallId)
+    || (result.metadata?.requiresUserConfirmation === true && result.metadata?.confirmationType === PLAN_APPROVAL_CONFIRMATION_TYPE)
+  ));
 }
 
 /**

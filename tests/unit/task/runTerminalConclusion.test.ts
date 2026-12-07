@@ -11,6 +11,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { AgentEvent, Message, ToolCall, ToolResult } from '../../../src/shared/contract';
 import { HostReasonCode } from '../../../src/shared/contract';
+import { WAKE_NOOP_TOOL_NAME } from '../../../src/shared/constants/agent';
+import { PLAN_APPROVAL_CONFIRMATION_TYPE } from '../../../src/shared/contract/planApproval';
 import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
 import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
@@ -221,6 +223,79 @@ describe('run terminal conclusion through the production event entry', () => {
     expect(terminalUpdateStatus()).toBe('completed');
     expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('completed');
     expect(await terminalNotificationType()).toBe('task_complete');
+  });
+
+  // PR#4512 I1：隐藏唤醒轮「没什么可说」只调 wake_noop、正文为空，是成功的静默终态，
+  // 不是 zero output。夹具照 messageProcessor 的落库形状：assistant/tool 两条都带 isMeta。
+  function wakeNoopMessages(): Message[] {
+    const call: ToolCall = { id: 'wake-noop-call', name: WAKE_NOOP_TOOL_NAME, arguments: {} };
+    return [
+      userMessage('聊一下'),
+      assistantMessage('好的，这是回答。'),
+      { ...userMessage('后台任务摘要：没有新结果'), isMeta: true },
+      { ...assistantMessage('', [call]), isMeta: true },
+      { ...toolMessage([{ toolCallId: call.id, success: true, output: '' }]), isMeta: true },
+    ];
+  }
+
+  it('hidden wake that only calls wake_noop settles the session completed with no failure notice', async () => {
+    messages = wakeNoopMessages();
+
+    await persistTerminal();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId).map((entry) => entry.type)).not.toContain('task_failed');
+  });
+
+  it('hidden wake_noop on a session listed in the background does not mark the row failed', async () => {
+    messages = wakeNoopMessages();
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('completed');
+    expect(await terminalNotificationType()).toBe('task_complete');
+  });
+
+  it('a failed wake_noop call with an empty reply is still zero output', async () => {
+    const call: ToolCall = { id: 'wake-noop-failed', name: WAKE_NOOP_TOOL_NAME, arguments: {} };
+    messages = [
+      { ...userMessage('后台任务摘要：没有新结果'), isMeta: true },
+      { ...assistantMessage('', [call]), isMeta: true },
+      { ...toolMessage([{ toolCallId: call.id, success: false, error: 'tool unavailable' }]), isMeta: true },
+    ];
+
+    await persistTerminal();
+
+    expect(terminalUpdateStatus()).toBe('error');
+  });
+
+  // 同类静默终态：计划审批是 run 的硬边界（planApprovalRunBoundary），等用户批准时最后一条
+  // assistant 消息正文可以为空。两种落库形状：模型自己调 ExitPlanMode（结果在 tool 消息上），
+  // 宿主合成的审批卡（planExitFallbackCard：结果挂在 toolCall.result 上）。
+  const pendingPlanResult = (toolCallId: string): ToolResult => ({
+    toolCallId,
+    success: true,
+    output: 'Plan submitted for approval.',
+    metadata: { requiresUserConfirmation: true, confirmationType: PLAN_APPROVAL_CONFIRMATION_TYPE, plan: '1. 汇总三份纪要' },
+  });
+
+  it.each([
+    ['model exit', (() => {
+      const call: ToolCall = { id: 'exit-plan-call', name: 'ExitPlanMode', arguments: { plan: '1. 汇总三份纪要' } };
+      return [userMessage('先出个计划'), assistantMessage('我先看一下三份纪要。'), assistantMessage('', [call]), toolMessage([pendingPlanResult(call.id)])];
+    })()],
+    ['synthetic card', (() => {
+      const call: ToolCall = { id: 'synthetic-plan-run', name: 'ExitPlanMode', arguments: { plan: '1. 汇总三份纪要' }, result: pendingPlanResult('synthetic-plan-run') };
+      return [userMessage('先出个计划'), assistantMessage('1. 汇总三份纪要'), assistantMessage('', [call])];
+    })()],
+  ] as const)('run waiting for plan approval (%s) is not judged zero output', async (_name, fixture) => {
+    messages = [...fixture];
+
+    await persistTerminal();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId).map((entry) => entry.type)).not.toContain('task_failed');
   });
 
   it('ignores a failed readonly computer observation after a successful mutation', async () => {
