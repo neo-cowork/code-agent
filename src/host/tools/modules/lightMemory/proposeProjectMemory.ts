@@ -27,29 +27,64 @@ import {
 import { getDatabase } from '../../../services/core/databaseService';
 import { resolveJournalContext } from '../../../memory/memoryJournalActor';
 import { proposeProjectMemorySchema } from './proposeProjectMemory.schema';
+import { getHostUiLocale, type HostUiLocale } from '../../../config/hostUiLocale';
 
 const schema: ToolSchema = proposeProjectMemorySchema;
 
-const TOPIC_TITLES: Record<ProjectMemoryDraftTopic, string> = {
-  purpose: '项目用途（init-memory 草稿）',
-  'key-files': '关键文件（init-memory 草稿）',
-  conventions: '使用约定（init-memory 草稿）',
+const TOPIC_TITLES: Record<HostUiLocale, Record<ProjectMemoryDraftTopic, string>> = {
+  zh: {
+    purpose: '项目用途（init-memory 草稿）',
+    'key-files': '关键文件（init-memory 草稿）',
+    conventions: '使用约定（init-memory 草稿）',
+  },
+  en: {
+    purpose: 'Project purpose (init-memory draft)',
+    'key-files': 'Key files (init-memory draft)',
+    conventions: 'Working conventions (init-memory draft)',
+  },
 };
 
-/** 回执里的中文主题名（模型会转述给用户，不能再出现英文 topic 值）。 */
-const RECEIPT_TOPIC_LABELS: Record<ProjectMemoryDraftTopic, string> = {
-  purpose: '用途',
-  'key-files': '关键文件',
-  conventions: '约定',
+/** 回执里的主题名（模型会转述给用户，不能再出现英文 topic 值）。 */
+const RECEIPT_TOPIC_LABELS: Record<HostUiLocale, Record<ProjectMemoryDraftTopic, string>> = {
+  zh: {
+    purpose: '用途',
+    'key-files': '关键文件',
+    conventions: '约定',
+  },
+  en: {
+    purpose: 'Purpose',
+    'key-files': 'Key files',
+    conventions: 'Conventions',
+  },
 };
 
-/** exists 回执按 status 给一句中文状态说明；每个 status 一句，不混用措辞。 */
-const EXISTS_STATUS_SENTENCES: Record<MemoryEntryStatus, string> = {
-  candidate: '仍待确认，需在设置→记忆页确认才生效',
-  active: '已生效',
-  rejected: '该条记忆已被拒绝，未生效',
-  stale: '该条记忆已过期，未生效',
-  archived: '该条记忆已归档，未生效',
+/** exists 回执按 status 给一句状态说明；每个 status 一句，不混用措辞。 */
+const EXISTS_STATUS_SENTENCES: Record<HostUiLocale, Record<MemoryEntryStatus, string>> = {
+  zh: {
+    candidate: '仍待确认，需在设置→记忆页确认才生效',
+    active: '已生效',
+    rejected: '该条记忆已被拒绝，未生效',
+    stale: '该条记忆已过期，未生效',
+    archived: '该条记忆已归档，未生效',
+  },
+  en: {
+    candidate: 'Still waiting for confirmation; confirm it in Settings → Memory to use it',
+    active: 'Already in use',
+    rejected: 'This memory was declined and is not in use',
+    stale: 'This memory is out of date and is not in use',
+    archived: 'This memory was archived and is not in use',
+  },
+};
+
+const RECEIPT_HEADINGS: Record<HostUiLocale, { exists: (label: string) => string; written: (label: string) => string }> = {
+  zh: {
+    exists: (label) => `「${label}」草稿已存在，未覆盖。`,
+    written: (label) => `「${label}」草稿已保存，等待确认。`,
+  },
+  en: {
+    exists: (label) => `"${label}" draft already exists; not overwritten.`,
+    written: (label) => `"${label}" draft saved, waiting for your confirmation.`,
+  },
 };
 
 function isTopic(value: unknown): value is ProjectMemoryDraftTopic {
@@ -89,6 +124,7 @@ function candidateEntry(
   content: string,
   sources: string[],
   now: number,
+  locale: HostUiLocale,
 ): MemoryEntry {
   const id = draftEntryId(projectDir, topic);
   const hash = id.slice('initmem_'.length);
@@ -103,7 +139,7 @@ function candidateEntry(
     deprecatedBy: null,
     kind: 'project',
     scope: 'project',
-    title: TOPIC_TITLES[topic],
+    title: TOPIC_TITLES[locale][topic],
     summary,
     content,
     source: {
@@ -121,18 +157,18 @@ function candidateEntry(
   };
 }
 
-function formatExists(topic: ProjectMemoryDraftTopic, entry: MemoryEntry): string {
+function formatExists(topic: ProjectMemoryDraftTopic, entry: MemoryEntry, locale: HostUiLocale): string {
   return [
-    `「${RECEIPT_TOPIC_LABELS[topic]}」草稿已存在，未覆盖。`,
-    EXISTS_STATUS_SENTENCES[entry.status],
+    RECEIPT_HEADINGS[locale].exists(RECEIPT_TOPIC_LABELS[locale][topic]),
+    EXISTS_STATUS_SENTENCES[locale][entry.status],
     entry.content,
   ].join('\n');
 }
 
-function formatWritten(topic: ProjectMemoryDraftTopic, entry: MemoryEntry): string {
+function formatWritten(topic: ProjectMemoryDraftTopic, entry: MemoryEntry, locale: HostUiLocale): string {
   return [
-    `「${RECEIPT_TOPIC_LABELS[topic]}」草稿已保存，等待确认。`,
-    '仍待确认，需在设置→记忆页确认才生效',
+    RECEIPT_HEADINGS[locale].written(RECEIPT_TOPIC_LABELS[locale][topic]),
+    EXISTS_STATUS_SENTENCES[locale].candidate,
     entry.content,
   ].join('\n');
 }
@@ -163,16 +199,17 @@ async function propose(
   now: number,
   sessionId: string,
 ): Promise<ToolResult<string>> {
+  const locale = getHostUiLocale();
   const id = draftEntryId(projectDir, topic);
   const existing = (await listUnifiedMemoryEntries(db)).entries.find((entry) => entry.id === id);
   if (existing) {
     return {
       ok: true,
-      output: formatExists(topic, existing),
+      output: formatExists(topic, existing, locale),
       meta: { outcome: 'exists', id, topic, status: existing.status },
     };
   }
-  const entry = candidateEntry(projectDir, topic, summary, content, sources, now);
+  const entry = candidateEntry(projectDir, topic, summary, content, sources, now, locale);
   await writeEntryToLightMemory(entry);
   // actor 归因：/init-memory 的候选是 agent 从项目材料自动采集的（entry.source.kind
   // 本就是 'import'），不是用户在面板手写的——归入后台自动写入一类；醒来会话里
@@ -183,7 +220,7 @@ async function propose(
   }
   return {
     ok: true,
-    output: formatWritten(topic, entry),
+    output: formatWritten(topic, entry, locale),
     meta: { outcome: 'written', id, topic, status: 'candidate' },
   };
 }
