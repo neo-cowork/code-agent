@@ -110,6 +110,8 @@ vi.mock('../../../src/host/task', () => ({
     waitUntilReady: async () => true,
     getOrCreateCurrentOrchestrator: (sessionId: string) => state.orchestrators.get(sessionId) ?? null,
     setWorkingDirectory: vi.fn(),
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: vi.fn(),
     cleanup: vi.fn(),
   }),
 }));
