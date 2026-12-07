@@ -443,22 +443,34 @@ export function useSessionEntryScroll({
   }, [scrollerElementRef, setIsAtBottom]);
 
   const scrollerElement = scrollerElementRef.current;
-  // 列表隐藏、落底还没收敛时用户的滚轮先不滚它：这时滚了会被 Virtuoso 初始定位/落底结算拽回底部，或停在估算
-  // 高度下的半截位置。记下净位移，收敛后相对底部补上（见 onSettled）；能拦的拦下原生滚动，并截住同元素上后面的
-  // 滚轮监听（那条路会当作用户接管、取消落底），让落底照常收敛。capture 保证它先跑。脚本派发的滚轮（isTrusted
-  // 为 false）不吸收，照旧算接管。
+  // 列表隐藏、落底还没收敛时，打在滚动容器上的滚轮和触摸先不交给后面的监听：那些监听把任何 wheel / touchmove
+  // 当成用户接管，取消尚未收敛的落底并关掉跟随（本钩子的 cancelPending，以及 TurnBasedTraceView 的
+  // handleWheel / handleTouchMove）。落底帧循环一停，晚到的高度不再补落底，末条就停在离底几十到一两百像素。
+  // 纵向滚轮记下净位移，收敛后相对底部补上（见 onSettled）；ctrl 是缩放、deltaY 为 0 是纯水平滚轮、触摸
+  // 不是可见内容上的阅读，只截住、不记位移，落底照常收敛、跟随保持开。capture 保证先跑。脚本派发的事件
+  // （isTrusted 为 false）不吸收，照旧算接管。
   useEffect(() => {
     if (!entryHidden || !scrollerElement) return;
     const absorbWheel = (event: WheelEvent) => {
-      if (!event.isTrusted || event.ctrlKey || event.deltaY === 0 || !sessionEntrySettlingRef.current) return;
+      if (!event.isTrusted || !sessionEntrySettlingRef.current) return;
       if (event.cancelable) event.preventDefault();
       event.stopImmediatePropagation();
+      if (event.ctrlKey || event.deltaY === 0) return;
       const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? WHEEL_LINE_PX
         : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? scrollerElement.clientHeight : 1;
       entryRef.current.deferredScrollPx += event.deltaY * unit;
     };
+    const absorbTouchMove = (event: TouchEvent) => {
+      if (!event.isTrusted || !sessionEntrySettlingRef.current) return;
+      if (event.cancelable) event.preventDefault();
+      event.stopImmediatePropagation();
+    };
     scrollerElement.addEventListener('wheel', absorbWheel, { capture: true, passive: false });
-    return () => scrollerElement.removeEventListener('wheel', absorbWheel, { capture: true });
+    scrollerElement.addEventListener('touchmove', absorbTouchMove, { capture: true, passive: false });
+    return () => {
+      scrollerElement.removeEventListener('wheel', absorbWheel, { capture: true });
+      scrollerElement.removeEventListener('touchmove', absorbTouchMove, { capture: true });
+    };
   }, [entryHidden, scrollerElement, sessionEntrySettlingRef]);
 
   useEffect(() => {

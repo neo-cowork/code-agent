@@ -188,6 +188,153 @@ describe('useSessionEntryScroll · 隐藏期滚轮', () => {
     expect(wheel.stopImmediatePropagation).not.toHaveBeenCalled();
     expect(result.current.entryHidden).toBe(true);
   });
+
+  // jsdom 造不出 isTrusted=true。直接喂 capture 吸收器；它没调用 stopImmediatePropagation 时，
+  // 再把事件派发给冒泡监听——这就是 TurnBasedTraceView 的 handleWheel / handleTouchMove
+  // （markUserScrollInteraction + 上翻则 stopFollowing）和本钩子的 cancelPending。
+  function captureEntryAbsorbers(scroller: HTMLElement) {
+    const wheel: Array<(event: WheelEvent) => void> = [];
+    const touch: Array<(event: TouchEvent) => void> = [];
+    const add = scroller.addEventListener.bind(scroller);
+    vi.spyOn(scroller, 'addEventListener').mockImplementation((type, listener, options) => {
+      if (typeof options === 'object' && options?.capture) {
+        if (type === 'wheel') wheel.push(listener as (event: WheelEvent) => void);
+        if (type === 'touchmove') touch.push(listener as (event: TouchEvent) => void);
+      }
+      add(type, listener, options);
+    });
+    return { wheel, touch };
+  }
+
+  function armBubbleTakeover(scroller: HTMLElement, props: ReturnType<typeof setup>) {
+    const onWheel = (event: WheelEvent) => {
+      props.userScrollLastInteractionAtRef.current = 999;
+      if (event.deltaY < 0) props.keepActiveOutputVisibleRef.current = false;
+    };
+    const onTouchMove = () => {
+      props.userScrollLastInteractionAtRef.current = 999;
+      props.keepActiveOutputVisibleRef.current = false;
+    };
+    scroller.addEventListener('wheel', onWheel);
+    scroller.addEventListener('touchmove', onTouchMove);
+  }
+
+  function deliverTrusted(
+    absorbers: Array<(event: WheelEvent) => void> | Array<(event: TouchEvent) => void>,
+    event: { stopImmediatePropagation: ReturnType<typeof vi.fn> },
+    dispatch: () => void,
+  ) {
+    for (const absorb of absorbers) absorb(event as never);
+    if (event.stopImmediatePropagation.mock.calls.length > 0) return;
+    dispatch();
+  }
+
+  function withScrollGeometry(props: ReturnType<typeof setup>) {
+    const scroller = props.scrollerElementRef.current;
+    let scrollTop = 0;
+    const scrollHeight = 5000;
+    const clientHeight = 800;
+    Object.defineProperty(scroller, 'scrollHeight', { value: scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => { scrollTop = Math.max(0, Math.min(value, scrollHeight - clientHeight)); },
+    });
+    return { scroller, bottom: scrollHeight - clientHeight };
+  }
+
+  it.each([
+    ['ctrl 滚轮', { ctrlKey: true, deltaY: -80, deltaX: 0 }],
+    ['纯水平滚轮', { ctrlKey: false, deltaY: 0, deltaX: -40 }],
+  ])('隐藏期 %s：不取消尚未收敛的落底，也不关掉跟随', async (_label, init) => {
+    const props = setup('s1', turns(45));
+    const { scroller, bottom } = withScrollGeometry(props);
+    const absorbers = captureEntryAbsorbers(scroller);
+    const { result } = renderHook(() => useSessionEntryScroll(props));
+    armBubbleTakeover(scroller, props);
+    expect(absorbers.wheel).toHaveLength(1);
+
+    const wheel = () => ({
+      isTrusted: true, cancelable: true, deltaMode: 0, preventDefault: vi.fn(), stopImmediatePropagation: vi.fn(), ...init,
+    });
+    const first = wheel();
+    act(() => {
+      deliverTrusted(absorbers.wheel, first, () => {
+        scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }));
+      });
+    });
+    expect(first.stopImmediatePropagation).toHaveBeenCalled();
+    expect(result.current.entryHidden).toBe(true);
+    expect(props.userScrollLastInteractionAtRef.current).toBe(0);
+    expect(props.keepActiveOutputVisibleRef.current).toBe(true);
+
+    act(() => { result.current.noteRange(); });
+    const duringSettle = wheel();
+    act(() => {
+      deliverTrusted(absorbers.wheel, duringSettle, () => {
+        scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }));
+      });
+    });
+    expect(duringSettle.stopImmediatePropagation).toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(result.current.entryHidden).toBe(false);
+    expect(props.keepActiveOutputVisibleRef.current).toBe(true);
+    expect(props.userScrollLastInteractionAtRef.current).toBe(0);
+    expect(scroller.scrollTop).toBe(bottom);
+    expect(props.setIsAtBottom).toHaveBeenLastCalledWith(true);
+  });
+
+  it('隐藏期向上的 touchmove 不取消尚未收敛的落底，也不关掉跟随', async () => {
+    const props = setup('s1', turns(45));
+    const { scroller, bottom } = withScrollGeometry(props);
+    const absorbers = captureEntryAbsorbers(scroller);
+    const { result } = renderHook(() => useSessionEntryScroll(props));
+    armBubbleTakeover(scroller, props);
+    expect(absorbers.touch).toHaveLength(1);
+
+    const touch = () => ({
+      isTrusted: true, cancelable: true, preventDefault: vi.fn(), stopImmediatePropagation: vi.fn(),
+    });
+    const first = touch();
+    act(() => {
+      deliverTrusted(absorbers.touch, first, () => {
+        scroller.dispatchEvent(new Event('touchmove', { bubbles: true }));
+      });
+    });
+    expect(first.stopImmediatePropagation).toHaveBeenCalled();
+    expect(first.preventDefault).toHaveBeenCalled();
+    expect(result.current.entryHidden).toBe(true);
+    expect(props.userScrollLastInteractionAtRef.current).toBe(0);
+    expect(props.keepActiveOutputVisibleRef.current).toBe(true);
+
+    act(() => { result.current.noteRange(); });
+    const duringSettle = touch();
+    act(() => {
+      deliverTrusted(absorbers.touch, duringSettle, () => {
+        scroller.dispatchEvent(new Event('touchmove', { bubbles: true }));
+      });
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(result.current.entryHidden).toBe(false);
+    expect(props.keepActiveOutputVisibleRef.current).toBe(true);
+    expect(props.userScrollLastInteractionAtRef.current).toBe(0);
+    expect(scroller.scrollTop).toBe(bottom);
+    expect(props.setIsAtBottom).toHaveBeenLastCalledWith(true);
+  });
+
+  it('脚本派发的 touchmove（isTrusted=false）不吸收，照旧当作用户接管取消入场', async () => {
+    const props = setup('s1', turns(45));
+    const absorbers = captureEntryAbsorbers(props.scrollerElementRef.current);
+    const { result } = renderHook(() => useSessionEntryScroll(props));
+    const touch = { isTrusted: false, cancelable: true, preventDefault: vi.fn(), stopImmediatePropagation: vi.fn() };
+    act(() => { absorbers.touch[0](touch as unknown as TouchEvent); });
+    expect(touch.preventDefault).not.toHaveBeenCalled();
+    expect(touch.stopImmediatePropagation).not.toHaveBeenCalled();
+    expect(result.current.entryHidden).toBe(true);
+    act(() => { props.scrollerElementRef.current.dispatchEvent(new Event('touchmove')); });
+    expect(result.current.entryHidden).toBe(false);
+  });
 });
 
 describe('revealTurnEnd', () => {
