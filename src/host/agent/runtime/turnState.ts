@@ -58,6 +58,9 @@ export class TurnState {
   // --- 推理流转 ---
   private _lastStreamedContent = '';
   private _commandCenterPreannounce = '';
+  /** Preview already shown for this user submission. Survives inference retries; beginRun clears it. */
+  private _submissionCommandCenterPreannounce = '';
+  private _submissionCommandCenterPreannouncePublished = false;
   private _needsReinference = false;
   private _isSimpleTaskMode = false;
   /**
@@ -127,6 +130,8 @@ export class TurnState {
     this._deferredPreloadWarnings.clear();
     this._advisoryTailBlocks.clear();
     this._runUserPrompt = runUserPrompt ?? '';
+    this._submissionCommandCenterPreannounce = '';
+    this._submissionCommandCenterPreannouncePublished = false;
   }
 
   recordBrowserCapacityFailure(): boolean {
@@ -179,6 +184,26 @@ export class TurnState {
 
   appendStreamedContent(chunk: string): void {
     this._lastStreamedContent += chunk;
+  }
+
+  get submissionCommandCenterPreannounce(): string {
+    return this._submissionCommandCenterPreannounce;
+  }
+
+  get submissionCommandCenterPreannouncePublished(): boolean {
+    return this._submissionCommandCenterPreannouncePublished;
+  }
+
+  /** First preview for this submission also fills the per-inference buffer. A retry does not append again. */
+  noteSubmissionCommandCenterPreannounce(preview: string): boolean {
+    if (this._submissionCommandCenterPreannounce) return false;
+    this._submissionCommandCenterPreannounce = preview;
+    this.appendCommandCenterPreannounce(preview);
+    return true;
+  }
+
+  markSubmissionCommandCenterPreannouncePublished(): void {
+    this._submissionCommandCenterPreannouncePublished = true;
   }
 
   appendCommandCenterPreannounce(preview: string): void {
