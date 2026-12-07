@@ -6,6 +6,7 @@ import type { AgentTreeNode } from '../../../src/shared/contract/agentTree';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import { deriveDelegationPresentation } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
 import { getSystemPromptHint, withAutomationPromptTimeoutHint } from '../../../src/shared/i18n/sessionTaskSlot';
+import { formatMailSendBlockedReceipt } from '../../../src/shared/constants/sessionCommandCenter';
 import { en } from '../../../src/renderer/i18n/en';
 import { languages } from '../../../src/renderer/i18n';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -171,5 +172,25 @@ describe('helper reported not done', () => {
     const task = helperTask({ status: 'completed', failure: undefined, summary: 'The copy did not happen.' });
     const [row] = buildAgentRows({ members: [], nodes: [], tasks: [task] });
     expect(row.status).toBe('done');
+  });
+});
+
+// N-CONNECTOR-PRESET-BLOCK-EXPLAIN r1：发信被拦的判决有三种说法（连接器开关·聊天 / 连接器开关·定时任务 / 其他规则）。
+// 任务卡、面板行和失败说明都按宿主写下的那句取同一说法，再换成界面语言；不能一律回到某一种。
+describe('host verdict mail_send_blocked', () => {
+  it.each(['chat', 'unattended', 'rule'] as const)('%s: a Chinese host sentence shows as the same sentence in English on the card, the panel row and the failure copy', (by) => {
+    useAppStore.setState({ language: 'en' });
+    const task = helperTask({ failure: { message: formatMailSendBlockedReceipt('zh', by), reason: 'session_command_task_failed', verdict: 'mail_send_blocked' } });
+    const sentence = formatMailSendBlockedReceipt('en', by);
+    expect(backgroundTaskFailureCopy(task, en)).toBe(sentence);
+    expect(deriveDelegationPresentation(delegateCall, [task], [], en)?.failure).toBe(sentence);
+    expect(buildAgentRows({ members: [], nodes: [], tasks: [task] })[0].failureReason).toBe(sentence);
+    expect(backgroundTaskFailureCopy(task, zh)).toBe(formatMailSendBlockedReceipt('zh', by));
+  });
+
+  it('another user rule never reads as the Connectors switch', () => {
+    const task = helperTask({ failure: { message: formatMailSendBlockedReceipt('zh', 'rule'), verdict: 'mail_send_blocked' } });
+    expect(backgroundTaskFailureCopy(task, en)).toBe('The email was not sent: one of your permission rules blocks sending mail. To send it, first edit or remove that rule under Settings → Permissions & security.');
+    expect(backgroundTaskFailureCopy(task, zh)).not.toMatch(/能力中心|「阻止」/);
   });
 });

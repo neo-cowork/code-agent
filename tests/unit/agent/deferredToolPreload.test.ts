@@ -267,6 +267,11 @@ describe('deferred tool preload', () => {
     '以后每天只跟我说一次，别报天气',
     '少烦我',
     'Please change this role proactivity to daily',
+    'From now on only message me once a day and never bring up weather',
+    'One message a day is enough',
+    "Don't mention the weather again",
+    'Stop bothering me so much',
+    'Stop reaching out to me on your own',
   ])('preloads set_role_proactivity for role proactivity chat intent: %s', (content) => {
     expect(getDeferredToolsToPreloadForTurn(runtime({
       messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }],
@@ -280,6 +285,15 @@ describe('deferred tool preload', () => {
     }))).not.toContain('set_role_proactivity');
     expect(getTextForegroundToolNamesForPrompt('每天早上我都会看天气'))
       .not.toContain('set_role_proactivity');
+  });
+
+  it('does not preload set_role_proactivity for unrelated English weather or daily talk', () => {
+    for (const content of ['Every morning I check the weather', 'What is the weather like today?']) {
+      expect(getDeferredToolsToPreloadForTurn(runtime({
+        messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }],
+      }))).not.toContain('set_role_proactivity');
+      expect(getTextForegroundToolNamesForPrompt(content)).not.toContain('set_role_proactivity');
+    }
   });
 
   it('preloads dynamic workflow for /workflow and script workflow requests', () => {

@@ -6,6 +6,7 @@ import type { UserQuestionRequest } from '../../../src/shared/contract';
 import { IPC_CHANNELS, type NotificationShowEvent } from '../../../src/shared/ipc';
 import { UserQuestionCard } from '../../../src/renderer/components/UserQuestionCard';
 import { SettingsShell } from '../../../src/renderer/components/features/settings/SettingsShell';
+import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../src/shared/constants';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -61,6 +62,8 @@ function deliver(index: number) {
     body: request.questions[0].question,
     urgent: true,
   }));
+  // needs-input 横幅按会话攒一个折叠窗才发：推过整个窗口。
+  act(() => { vi.advanceTimersByTime(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS); });
   const notice = notices.find(candidate => candidate.options.body === request.questions[0].question);
   expect(notice).toBeDefined();
   return notice!;
@@ -79,6 +82,7 @@ function expectAnswerable(index: number) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   notices.length = 0;
   vi.stubGlobal('Notification', BrowserNotification);
   vi.stubGlobal('codeAgentAPI', {
@@ -102,6 +106,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   onShow = undefined;
 });

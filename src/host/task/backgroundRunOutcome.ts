@@ -24,7 +24,7 @@ import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';
 import { isBashToolName } from '../tools/toolNames';
 import { CUA_HAND_BACK_REMAINING_WORK, formatCuaSensitiveStepReport } from '../../shared/constants/cuaSensitiveStep';
 import { parseCuaToolName } from '../permissions/cuaAppTarget';
-import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
+import { describeFailedCommand, describeMailSendBlocked, getTaskDeliveryFailure } from './taskDeliveryVerdict';
 import {
   removeTaskOutcomeMarkerTokens,
   stripTaskOutcomeMarker,
@@ -232,8 +232,7 @@ export function resolveBackgroundRunTerminal(input: {
     : parsed.outcome;
   const text = sensitiveStepReport ?? parsed.text;
   if (!handback && deliveryFailure === 'mail_send_blocked') {
-    const error = formatSessionTaskDeliveryFailure(deliveryFailure, locale);
-    if (error) return { type: 'task_error', data: { error, verdict: deliveryFailure } };
+    return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
   if (deliveryFailure === 'user_denied') {
     // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
@@ -249,7 +248,8 @@ export function resolveBackgroundRunTerminal(input: {
     return { type: 'task_completed', data: { ...reportField, conclusion: text || undefined, ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
-  const verdictSentence = verdict ? formatSessionTaskDeliveryFailure(verdict, locale) : undefined;
+  const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)
+    : verdict ? formatSessionTaskDeliveryFailure(verdict, locale) : undefined;
   if (verdict === 'directory_no_project' && verdictSentence) {
     // Both the card and its details use the verified reason. The worker's prose can
     // suggest project setup that the current client cannot perform.
