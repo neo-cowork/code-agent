@@ -182,8 +182,16 @@ export async function closeBackgroundRunAtTerminal(
     const hasUnfinishedDelegates = recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
     return { settlementInput, inBackground: false, hasUnfinishedDelegates };
   }
+  // 终态卡片常驻列表直到用户清除：到点已不是 running 的卡片不归这一轮，settleOrHold 会被
+  // running-guard 挡下（not_running），这一轮按前台轮回报，调用方照常发前台完成通知。
+  const ownsRunningRow = backgroundManager.isTaskRunning(sessionId);
   await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, settlementInput);
-  return { settlementInput, inBackground: true };
+  if (ownsRunningRow) return { settlementInput, inBackground: true };
+  return {
+    settlementInput,
+    inBackground: false,
+    hasUnfinishedDelegates: recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput),
+  };
 }
 
 /**

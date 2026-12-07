@@ -504,6 +504,91 @@ describe('background settlement through the parent and delegated run entries', (
     }
   });
 
+  /** One real POST /api/run through the production router; resolves once the SSE stream has ended. */
+  async function postWebRun(run: () => Promise<void>, prompt: string): Promise<void> {
+    registry.unregister(parentRunId);
+    vi.stubEnv(WEB_SERVER_SERVICE.MODE_ENV, '0');
+    vi.mocked(createAgentLoop).mockReturnValue({ run, cancel: vi.fn(), steer: vi.fn() } as unknown as ReturnType<typeof createAgentLoop>);
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createAgentRouter({
+      runRegistry: registry,
+      pendingLocalToolCalls: new Map(),
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      tryGetSessionManager: async () => getSessionManager(),
+      getSupabaseForSession: async () => null,
+      getDurableRunRollout: () => ({
+        policy: { mode: 'legacy', configuredValue: null, valid: true, durableActivation: false, durableReadPreference: false },
+        ready: false,
+      }),
+    }));
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Fixture did not open a TCP port');
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, prompt, project: workspace }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('event: agent_complete');
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  // PR#4512 I3: a settled card stays listed until the user clears it. The next direct web round
+  // does not belong to that card, so its successful end still owes the foreground completion notice.
+  it.each(['completed', 'failed'] as const)('sends the foreground completion notice on real POST /api/run while an earlier %s background card is still listed', async (cardStatus) => {
+    const sessions = getSessionManager();
+    const session = await sessions.getSession(sessionId);
+    if (!session) throw new Error('Fixture session is missing');
+    session.origin = { kind: 'manual' };
+    vi.spyOn(sessions, 'getMessages').mockResolvedValue([{ id: 'assistant-final', role: 'assistant', content: 'Scratch file task finished.', timestamp: Date.now() } as never]);
+    await background.moveToBackground(sessionId);
+    if (cardStatus === 'completed') await background.markCompleted(sessionId);
+    else await background.markFailed(sessionId, 'Earlier round failed');
+    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe(cardStatus);
+    backgroundNotices.mockClear();
+
+    await postWebRun(async () => undefined, 'Check the disposable scratch file');
+
+    expect(backgroundNotices).toHaveBeenCalledTimes(1);
+    expect(backgroundNotices).toHaveBeenCalledWith(expect.objectContaining({ sessionId }), { userInitiated: true });
+    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe(cardStatus);
+  });
+
+  // PR#4512 I2: a structured failure must not erase the approved rm targets that are still on disk.
+  it('keeps undeleted approved rm targets on the failed row when a backgrounded web run also has a structured failure', async () => {
+    const leftoverFile = join(workspace, 'scratch.txt');
+    const now = Date.now();
+    vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue([
+      { id: 'user-clean', role: 'user', content: 'Clean up the scratch file', timestamp: now },
+      { id: 'assistant-rm', role: 'assistant', content: '', timestamp: now, toolCalls: [toolCall] },
+      {
+        id: 'tool-rm', role: 'tool', content: 'Tool results:', timestamp: now,
+        toolResults: [{ toolCallId: toolCall.id, success: false, error: 'rm: scratch.txt: Operation not permitted', metadata: { code: 'COMMAND_FAILED' } }],
+      },
+      { id: 'assistant-final', role: 'assistant', content: 'Scratch file removed.', timestamp: now },
+    ] as never);
+
+    await postWebRun(async () => {
+      const webRunId = registry.getBySessionId(sessionId)?.context.runId;
+      expect(webRunId).toBeDefined();
+      recordApprovedRmSettlementTargets(sessionId, webRunId, [leftoverFile]);
+      await background.moveToBackground(sessionId);
+    }, 'Clean up the scratch file');
+
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    expect(row?.status).toBe('failed');
+    expect(row?.leftoverPaths).toEqual([leftoverFile]);
+    expect(backgroundNotices).toHaveBeenCalledTimes(1);
+    expect(backgroundNotices).toHaveBeenCalledWith(expect.objectContaining({ sessionId, succeeded: false }), { force: true });
+  });
+
   it('settles immediately when no child was delegated', async () => {
     await background.moveToBackground(sessionId);
     await closeParent();

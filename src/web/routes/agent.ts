@@ -1816,8 +1816,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 挂在 running 永不收线（2026-10-11 验收实测 12/22 分钟不落，reload 后依旧）。
       const backgroundManager = getBackgroundTaskManager();
       const isBackground = backgroundManager.isTaskRunning(sessionId);
+      // 判决翻成失败的轮同样要核对已批准的删除目标：还在磁盘上的路径随失败行一起落
+      // （与 closeBackgroundRunAtTerminal 的桌面口径一致），只有取消/运行时终态 error 不核对。
       const leftovers = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
-        isBackground && finalStatus === 'completed');
+        isBackground && (finalStatus === 'completed' || terminalConclusion.status === 'error'));
       const errorData = runController.lastTerminalErrorData;
       const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
