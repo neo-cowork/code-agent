@@ -1,0 +1,7 @@
+/* Keep React Flow 13's component defaults above Tailwind preflight even when its chunk loads first. */
+@layer theme, base, components, utilities, xyflow;
+@import '@xyflow/react/dist/style.css';
+
+.react-flow__controls-button {
+  color: inherit;
+}
