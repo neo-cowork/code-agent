@@ -170,7 +170,7 @@ Shell exit: ${exitCode}`,
   it('preserves error and cancellation despite approved delete leftovers', () => {
     const leftoverPaths = ['export.csv'];
     expect(resolveBackgroundRunSettlement({ status: 'error', errorMessage: 'provider error', leftoverPaths }))
-      .toEqual({ action: 'markFailed', message: 'provider error' });
+      .toEqual({ action: 'markFailed', message: 'provider error', leftoverPaths });
     expect(resolveBackgroundRunSettlement({ status: 'interrupted', leftoverPaths }))
       .toEqual({ action: 'markCompleted', message: BACKGROUND_TASK_CANCELLED });
   });
