@@ -646,7 +646,8 @@ describe('initializeRun 走真实 buildDynamicPromptV2', () => {
     const modeLog = loggerMocks.info.mock.calls.find((call) =>
       String(call[0]).includes('Dynamic mode detected'),
     );
-    const pushed = modules.contextAssembly.pushPersistentSystemContext.mock.calls
+    const reminderCalls = modules.contextAssembly.pushPersistentSystemContext.mock.calls as ReadonlyArray<readonly unknown[]>;
+    const pushed = reminderCalls
       .filter((call) => call[1] === 'mode-reminder')
       .map((call) => String(call[0]))
       .join('\n');
