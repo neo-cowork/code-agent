@@ -4,9 +4,11 @@
 // ----------------------------------------------------------------------------
 // 真入口：PluginRegistry.installBuiltinCapability 激活插件；主链 AgentOrchestrator.sendMessage；
 // 后台 delegate_task 的 executeDelegateTask → 指挥台 spawn → TaskManager.startBackgroundTask。
-// 只替身三样外部依赖：模型回复（ModelRouter.inference）、系统截屏命令（exec 里的
-// screencapture / import，照命令里的输出路径写一张 PNG）、vision-ocr 二进制（visionOcr）。
-// 预载、工具表收窄、未加载工具自愈、执行链全部走生产代码。
+// 替身：模型回复（ModelRouter.inference）、系统截屏命令（exec 里的 screencapture / import，
+// 照命令里的输出路径写一张 PNG）、vision-ocr 二进制（visionOcr）；持久层沿用
+// delegatedPromptPersistence.test.ts 的做法（内存 SQLite + 真 SessionRepository，getDatabase /
+// sessionManager 指向它），并静音与本链路无关的 agentRequirementsAnalyzer / agentRoutingResolver / userReturn。
+// 委派、插件激活、预载、工具表收窄、未加载工具自愈、执行链全部走生产代码。
 // ============================================================================
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
