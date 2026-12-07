@@ -4,6 +4,7 @@ import { NativeRecoveryHost, isNativeRecoveryDescriptor, type NativeRecoveryHost
 import { settleModelOpsForManualContinue } from '../runtime/recoveredWaitingRun';
 import { createApplicationNativeRecoveryPorts } from './nativeRecoveryHost';
 import { resolveEnvAssistNotice } from '../permissions/envAssist/toolNotice';
+import { noteRestartApproval } from '../permissions/parkedCallApproval';
 import { createLogger } from '../services/infra/logger';
 import type { TaskManager } from '../task';
 import { ToolExecutor } from '../tools/toolExecutor';
@@ -42,6 +43,9 @@ export async function continueEnvBlockedRun(input: {
   });
   const loaded = await registry.getDurableRehydrationPlan(runId);
   const plan = { ...loaded, envelope: { ...loaded.envelope, envBlocked } };
+  if ('approvedCallKey' in envBlocked && typeof envBlocked.approvedCallKey === 'string') {
+    noteRestartApproval(runId, parked.sessionId, envBlocked.approvedCallKey);
+  }
   const descriptor = checkpointState;
   const ports = input.ports ?? createApplicationNativeRecoveryPorts(registry, {
     tasks: input.tasks,
