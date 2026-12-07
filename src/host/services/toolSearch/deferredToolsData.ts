@@ -1161,7 +1161,7 @@ export const TOOL_ALIASES: Record<string, string> = {
   web_fetch: 'WebFetch',
   browser_action: 'Browser',
   Computer: 'computer_use',
-  screenshot: 'computer_use',
+  // screenshot 不设别名：Computer Use 插件常驻注册它，computer_use 只在 CUA V2 下注册，改名会指向不存在的工具
   ask_user_question: 'AskUserQuestion',
   session_manager: 'SessionManager',
   create_session: 'SessionManager',

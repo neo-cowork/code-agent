@@ -1,0 +1,365 @@
+// ============================================================================
+// 装了 Computer Use 后整轮跑：主链与 delegate_task 后台任务都能把 screenshot / ocr_search
+// 加载进来并执行，截图落在 <数据目录>/tool-screenshots/<会话>/（N-FIX-CU-SCREENSHOT-UNAVAILABLE-IN-TASK）
+// ----------------------------------------------------------------------------
+// 真入口：PluginRegistry.installBuiltinCapability 激活插件；主链 AgentOrchestrator.sendMessage；
+// 后台 delegate_task 的 executeDelegateTask → 指挥台 spawn → TaskManager.startBackgroundTask。
+// 只替身三样外部依赖：模型回复（ModelRouter.inference）、系统截屏命令（exec 里的
+// screencapture / import，照命令里的输出路径写一张 PNG）、vision-ocr 二进制（visionOcr）。
+// 预载、工具表收窄、未加载工具自愈、执行链全部走生产代码。
+// ============================================================================
+
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Message, Session, ToolCall, ToolDefinition } from '../../../src/shared/contract';
+import type { ModelMessage } from '../../../src/host/model/types';
+import type { ConfigService } from '../../../src/host/services/core/configService';
+import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
+
+const osCapture = vi.hoisted(() => ({
+  commands: [] as string[],
+  png: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+}));
+const OCR_TEXT = vi.hoisted(() => 'Finder 访达 微信 WeChat');
+
+// 只接管系统截屏命令（macOS screencapture / Linux import）：照命令里的输出路径写一张 PNG，
+// 其余命令原样交给真 exec（含 promisify 形态）。
+vi.mock('child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  type Exec = ((...args: unknown[]) => unknown) & { [key: symbol]: (...args: unknown[]) => Promise<unknown> };
+  const realExec = actual.exec as unknown as Exec;
+  const captureTarget = (command: unknown): string | undefined => (
+    typeof command === 'string' && /^(?:screencapture|import -window root)\b/.test(command)
+      ? /"([^"]+\.png)"\s*$/.exec(command)?.[1]
+      : undefined
+  );
+  const capture = (command: string, target: string): void => {
+    osCapture.commands.push(command);
+    writeFileSync(target, osCapture.png);
+  };
+  const exec = Object.assign((...args: unknown[]) => {
+    const target = captureTarget(args[0]);
+    if (!target) return realExec(...args);
+    capture(args[0] as string, target);
+    const callback = args.find((arg) => typeof arg === 'function') as ((error: null, stdout: string, stderr: string) => void) | undefined;
+    queueMicrotask(() => callback?.(null, '', ''));
+    return undefined;
+  }, {
+    [promisify.custom]: (...args: unknown[]) => {
+      const target = captureTarget(args[0]);
+      if (!target) return realExec[promisify.custom](...args);
+      capture(args[0] as string, target);
+      return Promise.resolve({ stdout: '', stderr: '' });
+    },
+  });
+  return { ...actual, exec, default: { ...actual, exec } };
+});
+
+vi.mock('../../../src/host/plugins/builtin/computerUse/visionOcr', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/plugins/builtin/computerUse/visionOcr')>()),
+  findVisionOcrBinary: () => '/opt/neo-test/vision-ocr',
+  runVisionOcr: async (_binary: string, imagePath: string) => ({
+    ok: true, path: imagePath, fullText: OCR_TEXT, regions: [], imageSize: { width: 1, height: 1 }, languages: ['zh-Hans', 'en-US'],
+  }),
+}));
+
+vi.unmock('better-sqlite3');
+import Database from 'better-sqlite3';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { applySessionsMigrations, applyTelemetryTurnsMigrations } from '../../../src/host/services/core/database/migrations';
+import { applyConversationBranchSchema } from '../../../src/host/services/core/database/schemaConversationBranch';
+import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
+import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
+import { ModelRouter } from '../../../src/host/model/modelRouter';
+import { resetTaskManager, getTaskManager } from '../../../src/host/task/TaskManager';
+import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../../../src/host/services/commandCenter/sessionCommandCenter';
+import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
+import { resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
+import { executeDelegateTask } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
+import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
+import { PluginRegistry } from '../../../src/host/plugins/pluginRegistry';
+import { COMPUTER_USE_CAPABILITY_ID } from '../../../src/host/plugins/builtin/builtinCapabilityIds';
+import { writeBuiltinCapabilityState } from '../../../src/host/plugins/builtin/computerUse/installState';
+import { resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { resetToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
+
+const repo = () => store.sessions as SessionRepository;
+const store = vi.hoisted(() => ({ db: undefined as unknown, sessions: undefined as unknown }));
+const databaseStub = vi.hoisted(() => () => {
+  const repoOf = () => store.sessions as SessionRepository;
+  const known: Record<string, unknown> = {
+    getDb: () => store.db,
+    isReady: true,
+    isDegradedMode: () => false,
+    getMessageById: (sessionId: string, messageId: string) => repoOf().getMessageById(sessionId, messageId),
+    addMessage: (id: string, message: Message) => repoOf().addMessage(id, message),
+    getSession: (id: string) => repoOf().getSession(id),
+    getMessages: (id: string) => repoOf().getMessages(id),
+    listSessions: () => [],
+    listMemories: () => [],
+    getTodos: () => [],
+    getSessionTasks: () => [],
+  };
+  // The agent loop touches many unrelated persistence helpers; unknown ones are inert.
+  return new Proxy(known, { get: (target, key) => (key in target ? target[key as string] : () => undefined) });
+});
+vi.mock('../../../src/host/services/core', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()), getDatabase: databaseStub,
+}));
+vi.mock('../../../src/host/services/core/databaseService', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()), getDatabase: databaseStub,
+}));
+vi.mock('../../../src/host/services/infra/sessionManager', () => ({
+  getSessionManager: () => ({
+    getCurrentSessionId: () => SESSION_ID,
+    getSession: async (id: string) => { const s = repo().getSession(id); return s ? { ...s, messages: repo().getMessages(id) } : null; },
+    getMessages: async (id: string) => repo().getMessages(id),
+    addMessageToSession: async (id: string, message: Message) => repo().addMessage(id, message),
+    updateSession: async (id: string, updates: Partial<Session>) => repo().updateSession(id, updates),
+    getSessionMetadata: () => undefined,
+    getTodos: async () => [],
+    saveTodos: async () => {},
+  }),
+}));
+vi.mock('../../../src/host/agent/agentRequirementsAnalyzer', () => ({
+  getAgentRequirementsAnalyzer: () => ({ analyze: async () => ({ needsAutoAgent: false }) }),
+}));
+vi.mock('../../../src/host/agent/orchestrator/agentRoutingResolver', () => ({ resolveAgentRouting: async () => null }));
+vi.mock('../../../src/host/services/wake/userReturn', () => ({ cancelTimeWakesOnUserReturn: async () => {} }));
+
+const SESSION_ID = vi.hoisted(() => 'cu-session');
+const SCREEN_PROMPT = '帮我截一下现在的屏幕，看看开着哪些应用';
+const BACKGROUND_PROMPT = '在后台帮我截一下现在的屏幕，看看开着哪些应用，好了告诉我';
+const REPAIR_STEP_TEXT = 'is not available in the current repair step';
+const TERMINAL_TASK_STATUSES = new Set<string>(['completed', 'failed', 'cancelled']);
+// 整轮真跑（技能/会话/后台任务装配）在多工人共用的机器上会慢很多：等待与超时放宽，断言不放宽。
+const RUN_TIMEOUT_MS = 180_000;
+const SETTLE_TIMEOUT_MS = 120_000;
+
+interface SeenRequest { tools: string[]; text: string; issued?: string }
+
+describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮可加载、可执行', () => {
+  let root: string;
+  let dataDir: string;
+  let workspace: string;
+  let db: Database.Database;
+  let config: ConfigService;
+  let plugins: PluginRegistry;
+  let requests: SeenRequest[];
+  let pendingCall: { match: (request: SeenRequest) => boolean; call: ToolCall } | undefined;
+  const builtOrchestrators: AgentOrchestrator[] = [];
+  const messageRowExists = (id: string): boolean =>
+    db.prepare('select 1 as present from messages where id = ?').get(id) !== undefined;
+  const sessionShots = (): string[] => {
+    const dir = path.join(dataDir, 'tool-screenshots', SESSION_ID);
+    return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith('.png')) : [];
+  };
+  const addUserMessage = (id: string, content: string): void => {
+    repo().addMessage(SESSION_ID, { id, role: 'user', content, timestamp: Date.now() } as Message);
+  };
+  const callOnce = (match: (request: SeenRequest) => boolean, call: ToolCall): void => {
+    pendingCall = { match, call };
+  };
+
+  beforeEach(async () => {
+    vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+    vi.stubEnv('EVAL_DISABLED', 'true');
+    vi.stubEnv('CODE_AGENT_CUA_STATE_V2', '');
+    root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cu-screenshot-runs-')));
+    // 项目目录与数据目录分开：后台任务的写边界不接受「包含数据目录」的项目根
+    dataDir = path.join(root, 'data');
+    workspace = path.join(root, 'workspace');
+    mkdirSync(dataDir);
+    mkdirSync(workspace);
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
+    osCapture.commands.length = 0;
+
+    db = new Database(':memory:');
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    applySchema(db, logger as never);
+    applySessionsMigrations(db, logger as never);
+    applyTelemetryTurnsMigrations(db, logger as never);
+    applyConversationBranchSchema(db, { backfillLegacy: false });
+    store.db = db;
+    store.sessions = new SessionRepository(db);
+    repo().createSession({
+      id: SESSION_ID, title: 'Screen', modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash' },
+      workingDirectory: workspace, createdAt: 1, updatedAt: 1, status: 'idle',
+    } as Session);
+
+    requests = [];
+    pendingCall = undefined;
+    vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (messages: ModelMessage[], tools: ToolDefinition[]) => {
+      const request: SeenRequest = { tools: (tools ?? []).map((tool) => tool.name), text: JSON.stringify(messages) };
+      requests.push(request);
+      if (pendingCall?.match(request)) {
+        const { call } = pendingCall;
+        pendingCall = undefined;
+        request.issued = call.name;
+        return { type: 'tool_use', toolCalls: [call], finishReason: 'tool_calls', usage: { inputTokens: 10, outputTokens: 1 } } as never;
+      }
+      return { type: 'text', content: '好了。', finishReason: 'stop' } as never;
+    });
+
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    settings.models = { ...settings.models, default: 'xiaomi', providers: { xiaomi: { enabled: true, apiKey: 'fixture-key', model: 'mimo-v2.6-flash' } } };
+    config = { getSettings: () => settings, getApiKey: () => 'fixture-key', getServiceApiKey: () => '', isDevModeAutoApproveEnabled: () => false } as unknown as ConfigService;
+    resetTaskManager();
+    resetSessionCommandCenterForTest();
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+    getTaskManager().initialize({ configService: config, onAgentEvent: () => {} });
+
+    // 插件页确认安装 = 落安装状态 + PluginRegistry.installBuiltinCapability 激活（同一个入口）
+    resetProtocolRegistry();
+    resetToolSearchService();
+    await writeBuiltinCapabilityState(COMPUTER_USE_CAPABILITY_ID, 'installed', { dataDir });
+    plugins = new PluginRegistry();
+    expect(await plugins.installBuiltinCapability(COMPUTER_USE_CAPABILITY_ID)).toBe(true);
+  }, RUN_TIMEOUT_MS);
+
+  afterEach(async () => {
+    const manager = getTaskManager();
+    await manager.cancelTask(SESSION_ID);
+    // 后台任务收尾（结果投影、完成后叫醒前台那一轮）是悬空的监听链，按可观察的终态等它落地。
+    let quietPolls = 0;
+    await vi.waitFor(async () => {
+      await vi.dynamicImportSettled();
+      const tasks = getSessionCommandCenter().list(SESSION_ID);
+      const foreground = manager.getOrchestrator(SESSION_ID);
+      const quiet = tasks.every((task) => {
+        if (!TERMINAL_TASK_STATUSES.has(task.status)) return false;
+        if (manager.getBackgroundTaskState(task.id) !== undefined) return false;
+        if (!messageRowExists(`session-task-result-${task.id}`)) return false;
+        return !(task.stopped || task.status === 'cancelled') || messageRowExists(`background-task-stopped-${task.id}`);
+      }) && (!foreground || !foreground.isProcessing());
+      quietPolls = quiet ? quietPolls + 1 : 0;
+      expect(quietPolls).toBeGreaterThanOrEqual(2);
+    }, { timeout: SETTLE_TIMEOUT_MS, interval: 25 });
+    await vi.dynamicImportSettled();
+    await manager.whenAgentEventsSettled(SESSION_ID);
+    const foreground = manager.getOrchestrator(SESSION_ID);
+    const toDrain = builtOrchestrators.splice(0);
+    if (foreground) toDrain.push(foreground);
+    for (const orchestrator of toDrain) {
+      await orchestrator.drainWorkspaceServices();
+      await orchestrator.drainPostTerminalWork();
+    }
+    await vi.dynamicImportSettled();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await plugins.removeBuiltinCapability(COMPUTER_USE_CAPABILITY_ID);
+    resetProtocolRegistry();
+    resetToolSearchService();
+    resetSessionCommandCenterForTest();
+    resetSessionTaskConcurrencyPoolForTest();
+    resetTaskManager();
+    resetBackgroundTaskLedgerForTest();
+    vi.restoreAllMocks(); vi.unstubAllEnvs();
+    db.close(); rmSync(root, { recursive: true, force: true });
+  }, RUN_TIMEOUT_MS);
+
+  async function runMainTurn(prompt: string): Promise<void> {
+    const orchestrator = new AgentOrchestrator({ configService: config, hasApprovalUi: () => false, getHomeDir: () => root, onEvent: () => {} });
+    builtOrchestrators.push(orchestrator);
+    orchestrator.setSessionId(SESSION_ID);
+    orchestrator.setWorkingDirectory(workspace, { syncWorkspaceServices: false });
+    await orchestrator.sendMessage(prompt, undefined, { mode: 'normal', disableAutoAgent: true });
+    await orchestrator.drainWorkspaceServices();
+  }
+
+  async function delegate(prompt: string, sourceMessageId: string): Promise<void> {
+    const scope = createWorkspaceScope('project-cu', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
+    const ctx = {
+      sessionId: SESSION_ID, workspace, workspaceScope: scope, sourceMessageId,
+      abortSignal: new AbortController().signal, logger: { debug() {}, info() {}, warn() {}, error() {} },
+    } as unknown as ToolContext;
+    const allow = vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true });
+    // delegate_task 工具的真 handler：前台模型「交给后台」走的就是它（主机同轮交接也调它）
+    const result = await executeDelegateTask({
+      title: '看看开着哪些应用', short_name: '截屏', lane_key: 'screen', submission_key: `screen-${sourceMessageId}`, prompt,
+    }, ctx, allow);
+    expect(result.ok).toBe(true);
+  }
+
+  const followUpAfter = (issuedTool: string): SeenRequest | undefined => {
+    const issuedAt = requests.findIndex((request) => request.issued === issuedTool);
+    return issuedAt < 0 ? undefined : requests.slice(issuedAt + 1).find((request) => request.text.includes('"role":"tool"') || request.text.includes(issuedTool));
+  };
+
+  it('主链：模型直接调还没加载的 screenshot → 当轮自愈加载并执行，截图落进会话目录', async () => {
+    const prompt = '看看现在开着哪些应用，列给我';
+    addUserMessage('user-main', prompt);
+    callOnce((request) => request.text.includes(prompt), { id: 'shot-main', name: 'screenshot', arguments: {} });
+
+    await runMainTurn(prompt);
+
+    const issued = requests.find((request) => request.issued === 'screenshot');
+    expect(issued).toBeDefined();
+    expect(issued?.tools).not.toContain('screenshot'); // 本轮没预载：调用确实走「工具未加载」那一支
+    const followUp = followUpAfter('screenshot');
+    expect(followUp?.text).not.toContain(REPAIR_STEP_TEXT);
+    expect(followUp?.text).toContain('Screenshot captured successfully');
+    expect(osCapture.commands).toHaveLength(1);
+    expect(sessionShots()).toHaveLength(1);
+  }, RUN_TIMEOUT_MS);
+
+  it('主链：「帮我截一下现在的屏幕，看看开着哪些应用」→ 截屏意图预载 screenshot 进工具表并执行', async () => {
+    addUserMessage('user-screen', SCREEN_PROMPT);
+    callOnce((request) => request.text.includes(SCREEN_PROMPT), { id: 'shot-screen', name: 'screenshot', arguments: {} });
+
+    await runMainTurn(SCREEN_PROMPT);
+
+    const issued = requests.find((request) => request.issued === 'screenshot');
+    expect(issued).toBeDefined();
+    expect(issued?.tools).toContain('screenshot');
+    expect(followUpAfter('screenshot')?.text).toContain('Screenshot captured successfully');
+    expect(sessionShots()).toHaveLength(1);
+  }, RUN_TIMEOUT_MS);
+
+  it('后台：delegate_task 交出去的后台任务把 screenshot 留在工具表里并执行，截图落进同一会话目录', async () => {
+    addUserMessage('user-bg', BACKGROUND_PROMPT);
+    const plan = '截一下现在的屏幕，列出当前开着的应用，完成后汇报。';
+    callOnce((request) => request.text.includes(plan), { id: 'shot-bg', name: 'screenshot', arguments: {} });
+
+    await delegate(plan, 'user-bg');
+    await vi.waitFor(() => {
+      expect(followUpAfter('screenshot')?.text).toContain('Screenshot captured successfully');
+    }, { timeout: SETTLE_TIMEOUT_MS, interval: 50 });
+
+    const [task] = getSessionCommandCenter().list(SESSION_ID);
+    expect(task?.prompt).toContain(plan);
+    const issued = requests.find((request) => request.issued === 'screenshot');
+    // 后台 run 带着多 agent / 指挥台工具禁用表，工具表照样留着 screenshot
+    expect(issued?.tools).toContain('screenshot');
+    expect(issued?.tools).not.toContain('delegate_task');
+    expect(followUpAfter('screenshot')?.text).not.toContain(REPAIR_STEP_TEXT);
+    expect(sessionShots()).toHaveLength(1);
+  }, RUN_TIMEOUT_MS);
+
+  it('后台：同类的 ocr_search 被模型直接调用 → 后台任务当轮加载并由插件 handler 执行', async () => {
+    const image = path.join(workspace, 'apps.png');
+    writeFileSync(image, osCapture.png);
+    const request = '在后台识别一下这张图片里的文字，好了告诉我';
+    addUserMessage('user-ocr', request);
+    const plan = `识别这张图片里的文字：${image}`;
+    callOnce((seen) => seen.text.includes(plan), { id: 'ocr-bg', name: 'ocr_search', arguments: { imagePath: image } });
+
+    await delegate(plan, 'user-ocr');
+    await vi.waitFor(() => expect(followUpAfter('ocr_search')).toBeDefined(), { timeout: SETTLE_TIMEOUT_MS, interval: 50 });
+
+    const issued = requests.find((seen) => seen.issued === 'ocr_search');
+    expect(issued).toBeDefined();
+    expect(issued?.tools).not.toContain('ocr_search'); // 没预载：走的是「工具未加载」自愈那一支
+    const followUp = followUpAfter('ocr_search')?.text ?? '';
+    expect(followUp).not.toContain(REPAIR_STEP_TEXT);
+    // 插件 handler 真执行了：macOS 上拿到 vision-ocr 的识别结果；其他平台是 handler 自己的平台提示
+    expect(followUp).toContain(process.platform === 'darwin' ? OCR_TEXT : '仅支持 macOS');
+  }, RUN_TIMEOUT_MS);
+});

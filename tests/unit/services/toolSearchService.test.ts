@@ -346,7 +346,7 @@ describe('ToolSearchService loadable results', () => {
     expect(searched.tools[0]?.canonicalInvocation).toBe('spawn_agent');
   });
 
-  it('normalizes browser/computer/screenshot compatibility aliases to unified tools', () => {
+  it('normalizes browser/computer compatibility aliases to unified tools; screenshot keeps its own name', () => {
     const service = new ToolSearchService();
 
     const browserResult = service.selectTool('browser_action');
@@ -361,8 +361,11 @@ describe('ToolSearchService loadable results', () => {
     expect(computerResult.tools[0]?.canonicalInvocation).toBe('computer_use');
     expect(service.isToolLoaded('computer_use')).toBe(true);
 
-    expect(screenshotResult.loadedTools).toEqual(['computer_use']);
-    expect(screenshotResult.tools[0]?.canonicalInvocation).toBe('computer_use');
+    // screenshot 是 Computer Use 插件注册的真工具，不再被改写成 computer_use（默认安装下
+    // computer_use 不注册，改写后模型永远加载不到截屏工具）。这里没激活插件，select 不加载任何东西；
+    // 插件激活后的正向路径见 tests/unit/agent/computerUseScreenshotReachability.test.ts。
+    expect(screenshotResult.loadedTools).toEqual([]);
+    expect(screenshotResult.tools.map((tool) => tool.name)).not.toContain('computer_use');
   });
 
   it('ranks computer_use first but does not unlock a tied result', async () => {

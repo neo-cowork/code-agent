@@ -82,7 +82,7 @@ export function buildStrictToolsetNotice(boundary: SkillToolBoundary): string {
 
 /**
  * 边界比较只折叠「同一工具的旧名/大小写写法」。TOOL_ALIASES 里还有语义别名
- * （screenshot→computer_use）和多对一别名（create/new/archive_session→SessionManager），
+ * （browser_action→Browser）和多对一别名（create/new/archive_session→SessionManager），
  * 折叠它们会让声明一个窄工具就授权另一个更宽的工具，所以不在此白名单内。
  */
 const BOUNDARY_FOLDABLE_NAMES = new Set([
