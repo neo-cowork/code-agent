@@ -37,12 +37,16 @@ async function killThenRecover(parkMode: string, recoverMode: string): Promise<{
     rmSync(directory, { recursive: true, force: true });
   };
   onTestFinished(cleanup);
-  const start = (mode: string) => {
+  const start = (mode: string, parkPid?: number) => {
     if (stopped) throw new Error('Kill harness already stopped');
     // Recover children need DEBUG=true: CLI mode gates info/warn at the logger instance
     // level, and the EnvResumeWaiter arm/stop lines are the evidence under test.
-    const child = spawn(process.execPath, ['--import', 'tsx', script, mode, directory, file, parkMode], {
-      env: { ...process.env, CODE_AGENT_CLI_MODE: 'true', CODE_AGENT_WEB_MODE: 'false', DEBUG: mode.startsWith('park') ? 'false' : 'true', CODE_AGENT_NO_RUNTIME_AUTOINSTALL: '1', CODE_AGENT_DATA_DIR: directory },
+    const args = ['--import', 'tsx', script, mode, directory, file, parkMode];
+    if (parkPid !== undefined) args.push(String(parkPid));
+    const env = { ...process.env, CODE_AGENT_CLI_MODE: 'true', CODE_AGENT_WEB_MODE: 'false', DEBUG: mode.startsWith('park') ? 'false' : 'true', CODE_AGENT_NO_RUNTIME_AUTOINSTALL: '1', CODE_AGENT_DATA_DIR: directory, NO_COLOR: '1' };
+    delete env.FORCE_COLOR;
+    const child = spawn(process.execPath, args, {
+      env,
       detached: useProcessGroup,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -58,19 +62,36 @@ async function killThenRecover(parkMode: string, recoverMode: string): Promise<{
       child.once('error', reject); child.once('exit', (code) => reject(new Error(`park process exited ${code}: ${first}`)));
     });
     expect(first).toContain('env_blocked');
+    const early = recoverMode.startsWith('recover-mail-early');
+    const earlyChild = early ? start(recoverMode, child.pid) : undefined;
+    if (earlyChild) {
+      await new Promise<void>((resolve, reject) => {
+        let bootSettled = false;
+        const take = (chunk: Buffer | string) => {
+          second += String(chunk);
+          if (!bootSettled && second.includes('BOOTED')) { bootSettled = true; resolve(); }
+        };
+        earlyChild.stdout!.on('data', take);
+        earlyChild.stderr!.on('data', take);
+        earlyChild.once('error', reject);
+        earlyChild.once('exit', (code) => { if (!bootSettled) reject(new Error(`recover exited ${code} before BOOTED: ${second}`)); });
+      });
+    }
     const killLine = `KILL -9 ${child.pid}\n`;
     process.stdout.write(killLine);
     killChild(child); await exited;
     expect(child.signalCode).toBe('SIGKILL');
-    const next = start(recoverMode);
+    const next = earlyChild ?? start(recoverMode);
     const code = await new Promise<number | null>((resolve, reject) => {
-      next.stdout!.on('data', (chunk) => { second += String(chunk); });
-      next.stderr!.on('data', (chunk) => { second += String(chunk); });
+      if (!earlyChild) {
+        next.stdout!.on('data', (chunk) => { second += String(chunk); });
+        next.stderr!.on('data', (chunk) => { second += String(chunk); });
+      }
       next.once('error', reject); next.once('close', resolve);
     });
     console.log(`PROCESS_ONE_RAW (${parkMode})\n` + first); console.log(`PROCESS_TWO_RAW (${recoverMode})\n` + second);
     if (process.env.ENV_RESUME_EVIDENCE_DIR) {
-      const name = parkMode === 'park-mail-continuing' ? parkMode : recoverMode;
+      const name = `${parkMode}--${recoverMode}`;
       writeFileSync(path.join(process.env.ENV_RESUME_EVIDENCE_DIR, `kill-${name}.log`), first + killLine + second);
     }
     expect(code, second).toBe(0);
@@ -84,6 +105,14 @@ async function killThenRecover(parkMode: string, recoverMode: string): Promise<{
 
 const labeledLine = (raw: string, label: string): string | undefined =>
   raw.split('\n').find((line) => line.startsWith(`${label} `));
+/** util.inspect prints `entry` on the lines after the arm log header. */
+const armBlock = (raw: string): string => {
+  const lines = raw.split('\n');
+  const start = lines.findIndex((line) => line.includes('Environment auto-continue armed on session return'));
+  if (start < 0) return '';
+  const end = lines.findIndex((line, index) => index > start && line.trim() === '}');
+  return lines.slice(start, end < 0 ? start + 6 : end + 1).join('\n');
+};
 const countUserMessages = (raw: string): number =>
   (labeledLine(raw, 'MESSAGES')?.match(/"role":"user"/g) ?? []).length;
 const countsLine = (raw: string): Record<string, unknown> | undefined => {
@@ -206,5 +235,58 @@ describe('environment park survives process kill', () => {
     expect(labeledLine(second, 'MAIL_DRAFT')).toContain('"attempts":1,"saved":1,"saves":1');
     expect(labeledLine(second, 'APPROVAL_CARDS')).toContain('["mail_draft"]');
     expect(countUserMessages(second)).toBe(1);
+  }, PROCESS_CASE_TIMEOUT_MS);
+
+  it.each([
+    [200, 'recover-mail-model', 'GET /sessions/:id'],
+    [500, 'recover-mail-model', 'GET /sessions/:id'],
+    [1000, 'recover-mail-model', 'GET /sessions/:id'],
+    [200, 'recover-mail-model-domain', 'domain:session:load'],
+    [500, 'recover-mail-model-domain', 'domain:session:load'],
+    [1000, 'recover-mail-model-domain', 'domain:session:load'],
+  ] as const)('model call killed at %dms via %s re-parks env_blocked and saves one draft', async (offset, recoverMode, entry) => {
+    const { first, second } = await killThenRecover(`park-mail-model-${offset}`, recoverMode);
+    const kill = labeledLine(first, 'KILL_SESSION');
+    expect(kill).toContain('"phase":"after_model_dispatch"');
+    expect(kill).toContain('"envResumePending":{');
+    expect(second).toContain('STARTUP_AUTO_CONTINUES 0 RECOVERY_HANDLER_CALLS 0');
+    expect(labeledLine(second, 'STARTUP_PARK')).toContain('"status":"waiting"');
+    expect(labeledLine(second, 'STARTUP_PARK')).toContain('"interruptCause":"env_blocked"');
+    const arm = armBlock(second);
+    expect(arm).toContain('Environment auto-continue armed on session return');
+    expect(arm).toContain(`entry: '${entry}'`);
+    expect(labeledLine(second, 'MAIL_DRAFT')).toContain('"attempts":1,"saved":1,"saves":1');
+    expect(labeledLine(second, 'SESSION')).toContain('"status":"idle"');
+    expect(labeledLine(second, 'AFTER_GREEN')).not.toContain('"interruptCause":"env_blocked"');
+    expect(second).toContain('not run: Mail automation permission was missing');
+  }, PROCESS_CASE_TIMEOUT_MS);
+
+  it.each([
+    ['recover-mail-early', 'GET /sessions/:id'],
+    ['recover-mail-early-domain', 'domain:session:load'],
+  ] as const)('entry before reclaim via %s waits for the sweeper and saves one draft', async (recoverMode, entry) => {
+    const { first, second } = await killThenRecover('park-mail-early', recoverMode);
+    expect(labeledLine(first, 'KILL_SESSION')).toContain('"envResumePending":{');
+    expect(second).toContain('BOOTED');
+    expect(second).toContain('STARTUP_AUTO_CONTINUES 0 RECOVERY_HANDLER_CALLS 0');
+    expect(labeledLine(second, 'AFTER_RECLAIM')).toContain('"status":"waiting"');
+    expect(labeledLine(second, 'AFTER_RECLAIM')).toContain('"interruptCause":"env_blocked"');
+    expect(labeledLine(second, 'AFTER_RECLAIM_STATE')).toContain('"envResumePending"');
+    const arm = armBlock(second);
+    expect(arm).toContain('Environment auto-continue armed on session return');
+    expect(arm).toContain(`entry: '${entry}'`);
+    expect(labeledLine(second, 'MAIL_DRAFT')).toContain('"attempts":1,"saved":1,"saves":1');
+    expect(labeledLine(second, 'SESSION')).toContain('"status":"idle"');
+    expect(labeledLine(second, 'AFTER_GREEN')).not.toContain('"interruptCause":"env_blocked"');
+  }, PROCESS_CASE_TIMEOUT_MS);
+
+  it('kill after the resumed tool checkpoint leaves exactly one saved draft', async () => {
+    const { first, second } = await killThenRecover('park-mail-tool', 'recover-mail-tool');
+    const kill = labeledLine(first, 'KILL_SESSION');
+    expect(kill).toContain('"phase":"tool_dispatched"');
+    expect(kill).toContain('"envResumePending":null');
+    expect(kill).toContain('"saved":1');
+    expect(labeledLine(second, 'MAIL_DRAFT')).toContain('"attempts":0,"saved":0,"saves":1');
+    expect(second).not.toContain('Environment auto-continue armed on session return');
   }, PROCESS_CASE_TIMEOUT_MS);
 });

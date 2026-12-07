@@ -13,16 +13,29 @@
 //   recover-write   — sideEffect fixture through entry (a): write tool must not re-execute
 //   park-mail       — real mail_draft refused (-1743) → env_blocked park
 //   park-mail-continuing — grant turns green; hold inside the continued turn before its first model call
+//   park-mail-model-<ms> — grant, then kill <ms> after the resumed model call checkpoints (first chunk is 1339ms)
+//   park-mail-tool    — grant, model chunk, kill after the resumed mail_draft checkpoint has saved
+//   park-mail-early   — grant, hold before the model call, short lease; recover enters before reclaim
 //   recover-mail    — kill before grant: restart, user returns, probe red then green → one draft
 //   recover-mail-granted — kill after grant, before resume: restart with the grant already in place → one draft
+//   recover-mail-model / recover-mail-model-domain — reclaim first, then REST or domain return
+//   recover-mail-tool — crash review after the draft is saved; return must not issue a second draft
+//   recover-mail-early / recover-mail-early-domain — entry before the production sweeper reclaims
 import http from 'node:http';
 import { harness } from '../unit/host/runtime/envResumeHarness';
 import { registerEnvResumeContinuer } from '../../src/host/runtime/envResumeWaiter';
 import { DurableRecoveryDispatcher } from '../../src/host/runtime/durableRecoveryDispatcher';
 import { NativeRecoveryHost } from '../../src/host/runtime/nativeRecoveryHost';
+import { createDurableRecoveryRuntime } from '../../src/host/runtime/durableRecoveryRuntime';
+import { createNativeRecoveryHandler } from '../../src/host/runtime/durableRecoveryHandlers';
 import { createLogger } from '../../src/host/services/infra/logger';
+import type { EnvAssistNotice } from '../../src/shared/contract/envAssist';
+import type { Message } from '../../src/shared/contract';
 
-const [mode, workspace, file, crashPoint] = process.argv.slice(2);
+const [mode, workspace, file, crashPoint, parkPidArg] = process.argv.slice(2);
+/** Measured cold first-chunk delay. Offsets 200/500/1000 all fall before it. Owned by the kill test, not product constants. */
+const MODEL_FIRST_CHUNK_MS = 1339;
+const EARLY_LEASE_MS = 8_000;
 if (!workspace || !file) throw new Error('mode, workspace and database are required');
 const sideEffect = mode.endsWith('-write');
 const mail = mode.startsWith('park-mail') || mode.startsWith('recover-mail');
@@ -83,29 +96,157 @@ async function returnViaRest(fixture: Awaited<ReturnType<typeof harness>>, cwd: 
 }
 
 /** Entry (b): the shared domain session-load handler with the production desktop context factory. */
-async function returnViaDomain(cwd: string): Promise<void> {
+async function returnViaDomain(cwd: string, messages: Message[] = []): Promise<void> {
   const { createDesktopSessionContext, sessionRoutes } = await import('../../src/host/ipc/domainRoutes/sessionRoutes');
-  const session = { id: 'env-session', title: 'Environment fixture', workingDirectory: cwd, createdAt: 1, updatedAt: 1, messages: [] };
+  const session = { id: 'env-session', title: 'Environment fixture', workingDirectory: cwd, createdAt: 1, updatedAt: 1, messages };
   const getAppService = ((): unknown => ({ loadSession: async () => session })) as Parameters<typeof createDesktopSessionContext>[0];
   const ctx = createDesktopSessionContext(getAppService);
   const loaded = await sessionRoutes.actions.load(ctx, { sessionId: 'env-session' });
   console.log('ENTRY_DOMAIN', JSON.stringify({ id: (loaded as { id?: string } | null)?.id ?? null }));
 }
 
+function mailDraftLine(fixture: Awaited<ReturnType<typeof harness>>): string {
+  const results = fixture.messages().filter((message) => message.role === 'tool').flatMap((message) => message.toolResults ?? []);
+  const saves = results.filter((result) => result.success && result.toolCallId === 'env-call-2').length;
+  return JSON.stringify({ ...fixture.mailSaved(), saves, parkedResult: results.find((result) => result.toolCallId === 'env-call')?.error });
+}
+
+/** The harness session manager does not write the production card. Persist the emitted notice so a pre-reclaim return can key the retry. */
+function persistEnvCard(fixture: Awaited<ReturnType<typeof harness>>, emitted: Array<{ type?: string; data?: unknown }>): void {
+  const already = fixture.messages().findLast((message) => message.metadata?.envAssist?.runId === 'env-run');
+  if (already?.metadata?.envAssist) {
+    console.log('ENV_CARD', JSON.stringify({ fromEvent: true, alreadyPersisted: true, id: already.metadata.envAssist.id }));
+    return;
+  }
+  const eventNotice = emitted.find((event) => event.type === 'env_assist_notice')?.data as EnvAssistNotice | undefined;
+  const notice: EnvAssistNotice = eventNotice?.runId ? eventNotice : {
+    id: 'env-run|perm_automation|mail',
+    sessionId: 'env-session',
+    runId: 'env-run',
+    class: 'perm_automation',
+    target: { id: 'mail', labelKey: 'env.target.mail' },
+    phase: 'needs_user',
+    sentenceKey: 'env.sentence.automation',
+    resume: { mode: 'auto' },
+    parkedToolCallId: 'env-call',
+    updatedAt: Date.now(),
+  };
+  console.log('ENV_CARD', JSON.stringify({ fromEvent: Boolean(eventNotice?.runId), id: notice.id, runId: notice.runId, class: notice.class, phase: notice.phase }));
+  fixture.sessions.addMessage('env-session', {
+    id: `env-assist:${notice.id}`, role: 'assistant', content: '', timestamp: notice.updatedAt, metadata: { envAssist: notice },
+  });
+}
+
+async function waitUntilParkDead(pid: number): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+      throw error;
+    }
+    await sleep(50);
+  }
+  throw new Error(`park process ${pid} still alive`);
+}
+
+/** Session return is printed before the production sweeper can reclaim the still-valid lease. */
+async function runEarlyRecover(): Promise<void> {
+  process.stdout.write('BOOTED\n');
+  const parkPid = Number(parkPidArg);
+  if (!Number.isInteger(parkPid) || parkPid <= 0) throw new Error('park pid required before reclaim');
+  await waitUntilParkDead(parkPid);
+  const fixture = await harness(workspace, file, false, false, true, undefined, undefined, { leaseDurationMs: EARLY_LEASE_MS });
+  fixture.green();
+  let probeCalls = 0;
+  registerEnvResumeContinuer(async () => fixture.continueRun(), () => () => { probeCalls++; return Promise.resolve('green'); });
+  let recoveredAutomatically = 0;
+  const native = createNativeRecoveryHandler({ registry: fixture.registry, ports: fixture.ports });
+  const runtime = createDurableRecoveryRuntime({
+    registry: fixture.registry,
+    kernel: fixture.kernel,
+    dataDir: process.env.CODE_AGENT_DATA_DIR ?? workspace,
+    nativeRecoveryPorts: fixture.ports,
+    handlerOverrides: {
+      native: { ...native, recover: async (plan, now, onAutoResumeStart) => { recoveredAutomatically++; return native.recover(plan, now, onAutoResumeStart); } },
+    },
+  });
+  try {
+    const startup = await runtime.recoverAndDispatch(Date.now());
+    console.log('STARTUP_DISPATCH', JSON.stringify(startup));
+    console.log('STARTUP_PARK', JSON.stringify(await fixture.repository.get('env-run')));
+    console.log('STARTUP_AUTO_CONTINUES', fixture.counts().resumes, 'RECOVERY_HANDLER_CALLS', recoveredAutomatically);
+    if (fixture.counts().resumes !== 0 || recoveredAutomatically !== 0 || startup.length !== 0) throw new Error('startup automatically continued');
+    runtime.startSweeper(Math.floor(EARLY_LEASE_MS / 2));
+    if (mode.endsWith('-domain')) await returnViaDomain(workspace, fixture.messages());
+    else await returnViaRest(fixture, workspace);
+    const reclaimed = await waitFor(async () => {
+      const envelope = await fixture.repository.get('env-run');
+      return envelope?.status === 'waiting' && envelope.interruptCause === 'env_blocked' ? envelope : undefined;
+    }, 30_000);
+    const latest = await fixture.repository.getLatest('env-run');
+    console.log('AFTER_RECLAIM', JSON.stringify(reclaimed ?? await fixture.repository.get('env-run')));
+    console.log('AFTER_RECLAIM_STATE', JSON.stringify(latest?.state ?? null));
+    if (!reclaimed) throw new Error('lease reclaim did not re-park env_blocked');
+    const completed = await waitFor(async () => ((await fixture.repository.get('env-run'))?.status === 'completed' ? true : undefined), 30_000);
+    const envelope = await fixture.repository.get('env-run');
+    console.log('AFTER_GREEN', JSON.stringify(envelope));
+    console.log('SESSION', JSON.stringify({ status: fixture.sessions.getSession('env-session')?.status }));
+    console.log('MAIL_DRAFT', mailDraftLine(fixture));
+    console.log('APPROVAL_CARDS', JSON.stringify(fixture.approvalCards()));
+    console.log('PROBE_CALLS', probeCalls);
+    for (const line of waiterLines) console.log('WAITER_LOG', line);
+    fixture.dump();
+    if (!completed || envelope?.status !== 'completed' || fixture.sessions.getSession('env-session')?.status !== 'idle') throw new Error('early return did not finish idle');
+    if (envelope.interruptCause === 'env_blocked') throw new Error('completed run still env_blocked');
+    const draft = JSON.parse(mailDraftLine(fixture)) as { saves: number; saved: number };
+    if (draft.saves !== 1 || draft.saved !== 1) throw new Error('expected exactly one saved draft');
+  } finally {
+    await runtime.shutdown();
+    fixture.close();
+  }
+  process.exit(0);
+}
+
 if (mode.startsWith('park')) {
+  const modelOffset = /^park-mail-model-(\d+)$/.exec(mode);
+  const offsetMs = modelOffset ? Number(modelOffset[1]) : undefined;
+  const toolKill = mode === 'park-mail-tool';
+  const early = mode === 'park-mail-early';
+  const holdLive = continuingCrash || early;
+  const resumedGrant = holdLive || offsetMs !== undefined || toolKill;
   const holdBeforeResumedTurn = async () => {
     const envelope = await fixture.repository.get('env-run');
+    const latest = await fixture.repository.getLatest('env-run');
+    const state = (latest?.state ?? null) as { phase?: string; envResumePending?: unknown } | null;
     console.log('INSIDE_CONTINUATION', JSON.stringify(envelope));
-    console.log('KILL_SESSION', JSON.stringify({ status: fixture.sessions.getSession('env-session')?.status, ...fixture.mailSaved() }));
+    console.log('KILL_SESSION', JSON.stringify({
+      status: fixture.sessions.getSession('env-session')?.status,
+      ...fixture.mailSaved(),
+      runStatus: envelope?.status ?? null,
+      interruptCause: envelope?.interruptCause ?? null,
+      phase: state?.phase ?? null,
+      envResumePending: state?.envResumePending ?? null,
+    }));
     if (envelope?.status !== 'running' || fixture.mailSaved().saved !== 0) throw new Error('did not reach the live continuation before saving');
     process.stdout.write(`READY ${process.pid}\n`);
     await new Promise<never>(() => {});
   };
-  const fixture: Awaited<ReturnType<typeof harness>> = await harness(workspace, file, sideEffect, false, mail, continuingCrash ? holdBeforeResumedTurn : undefined);
-  if (continuingCrash) {
+  const fixture: Awaited<ReturnType<typeof harness>> = await harness(
+    workspace, file, sideEffect, false, mail, holdLive ? holdBeforeResumedTurn : undefined, undefined,
+    early || offsetMs !== undefined || toolKill ? {
+      ...(early ? { leaseDurationMs: EARLY_LEASE_MS } : {}),
+      ...(offsetMs !== undefined || toolKill ? { modelFirstChunkMs: MODEL_FIRST_CHUNK_MS } : {}),
+      ...(offsetMs !== undefined ? { killAfterModelStartMs: offsetMs } : {}),
+      ...(toolKill ? { killAfterToolSave: true } : {}),
+    } : undefined,
+  );
+  if (resumedGrant) {
     let grant = false;
     registerEnvResumeContinuer(async () => fixture.continueRun(), () => async () => grant ? 'green' : 'red');
-    await fixture.park();
+    const parked = await fixture.park();
+    if (early) persistEnvCard(fixture, parked.emitted);
     fixture.green();
     grant = true;
   } else {
@@ -113,12 +254,16 @@ if (mode.startsWith('park')) {
     process.stdout.write(`READY ${process.pid}\n`);
   }
   setInterval(() => {}, 1_000);
+} else if (mode.startsWith('recover-mail-early')) {
+  await runEarlyRecover();
 } else {
+  const modelRecover = mode === 'recover-mail-model' || mode === 'recover-mail-model-domain';
+  const toolRecover = mode === 'recover-mail-tool';
   if (mode === 'recover-timeout') warpLongTimeouts();
-  const fixture = await harness(workspace, file, sideEffect, false, mail);
-  if (mode === 'recover-mail-granted') fixture.green();
+  const fixture = await harness(workspace, file, sideEffect, false, mail, undefined, undefined, modelRecover || toolRecover ? { modelFirstChunkMs: MODEL_FIRST_CHUNK_MS } : undefined);
+  if (mode === 'recover-mail-granted' || modelRecover || toolRecover) fixture.green();
   let probeCalls = 0;
-  let probeState: 'red' | 'green' = mode === 'recover-noentry' || mode === 'recover-mail-granted' ? 'green' : 'red';
+  let probeState: 'red' | 'green' = mode === 'recover-noentry' || mode === 'recover-mail-granted' || modelRecover || toolRecover ? 'green' : 'red';
   // Continuer keeps the fixture's proven registration shape (continueParkedDurableRun with
   // the harness recovery ports); registerAgentContinueRoute's own registration is exercised
   // in-process by envResumePark.test.ts and sessionDomainHandler.envResume.test.ts. The
@@ -165,7 +310,9 @@ if (mode.startsWith('park')) {
   console.log('STARTUP_PARK', JSON.stringify(await fixture.repository.get('env-run')));
   console.log('STARTUP_AUTO_CONTINUES', fixture.counts().resumes, 'RECOVERY_HANDLER_CALLS', recoveredAutomatically);
   const startupStayedParked = fixture.counts().resumes === 0 && recoveredAutomatically === 0 && plans.length === 1 && plans[0].resumeBlocked;
-  if (!continuingCrash && !startupStayedParked) throw new Error('startup automatically continued');
+  if (toolRecover) {
+    if (fixture.counts().resumes !== 0) throw new Error('startup resumed the settled tool turn');
+  } else if (!continuingCrash && !startupStayedParked) throw new Error('startup automatically continued');
   const userMessageCount = () => fixture.messages().filter((message) => message.role === 'user').length;
 
   if (mode === 'recover-noentry') {
@@ -173,8 +320,18 @@ if (mode.startsWith('park')) {
     console.log('AFTER_NOENTRY', JSON.stringify(await fixture.repository.get('env-run')));
     if (probeCalls !== 0 || fixture.counts().resumes !== 0) throw new Error('noentry case polled or continued');
     if ((await fixture.repository.get('env-run'))?.status !== 'waiting') throw new Error('noentry case left waiting');
+  } else if (toolRecover) {
+    await returnViaRest(fixture, workspace);
+    await sleep(5_000);
+    const envelope = await fixture.repository.get('env-run');
+    console.log('AFTER_TOOL', JSON.stringify(envelope));
+    console.log('MAIL_DRAFT', mailDraftLine(fixture));
+    console.log('SESSION', JSON.stringify({ status: fixture.sessions.getSession('env-session')?.status }));
+    if (waiterLines.some((line) => line.includes('armed on session return'))) throw new Error('settled tool turn armed an environment continue');
+    const draft = JSON.parse(mailDraftLine(fixture)) as { saves: number; saved: number };
+    if (draft.saves !== 1 || draft.saved !== 0 || fixture.counts().resumes !== 0) throw new Error('settled tool turn issued another draft');
   } else {
-    if (mode === 'recover-domain') await returnViaDomain(workspace);
+    if (mode === 'recover-domain' || mode === 'recover-mail-model-domain') await returnViaDomain(workspace, fixture.messages());
     else await returnViaRest(fixture, workspace);
     if (mode === 'recover-repeat') { await returnViaRest(fixture, workspace); await returnViaRest(fixture, workspace); }
 
@@ -190,7 +347,7 @@ if (mode.startsWith('park')) {
       console.log('AFTER_MANUAL', JSON.stringify(await fixture.repository.get('env-run')));
       if ((await fixture.repository.get('env-run'))?.status !== 'completed') throw new Error('manual continue after timeout failed');
     } else {
-      if (mode !== 'recover-mail-granted') { // the grant is already in place there: the first probe tick resumes
+      if (mode !== 'recover-mail-granted' && !modelRecover) { // the grant is already in place there: the first probe tick resumes
         await sleep(mode === 'recover-repeat' ? 2_300 : 1_300); // red poll ticks before the environment is fixed
         if (probeCalls < 1) throw new Error('probe never polled while red');
         if ((await fixture.repository.get('env-run'))?.status !== 'waiting') throw new Error('run continued before green');
@@ -218,6 +375,12 @@ if (mode.startsWith('park')) {
           if (!startupStayedParked) throw new Error('startup did not leave the environment continuation parked for session return');
         }
         if (saves !== 1 || fixture.mailSaved().saved !== 1) throw new Error('expected exactly one saved draft');
+        if (modelRecover) {
+          const sessionStatus = fixture.sessions.getSession('env-session')?.status;
+          console.log('SESSION', JSON.stringify({ status: sessionStatus }));
+          if (sessionStatus !== 'idle') throw new Error(`session status ${sessionStatus}`);
+          if (envelope?.interruptCause === 'env_blocked') throw new Error('completed run still env_blocked');
+        }
       }
       if (envelope?.status !== 'completed' || fixture.counts().resumes !== 1) throw new Error('green did not continue same run exactly once');
       if (userMessageCount() !== 1) throw new Error(`expected exactly one user message, saw ${userMessageCount()}`);
