@@ -1283,18 +1283,26 @@
               "type": "string"
             },
             "commandGrantTarget": {
-              "type": [
-                "string",
-                "null"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "browserSessionGrant": {
               "type": "object",
               "properties": {
                 "target": {
-                  "type": [
-                    "string",
-                    "null"
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "previousOrigins": {
@@ -1507,9 +1515,13 @@
           "type": "string"
         },
         "role": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "reason": {
@@ -1538,9 +1550,13 @@
           ]
         },
         "fallbackFrom": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "turnId": {
@@ -2673,11 +2689,19 @@
             "type": "string"
           },
           "additionalProperties": {
-            "type": [
-              "string",
-              "number",
-              "boolean",
-              "null"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },
@@ -2853,9 +2877,13 @@
             "type": "string"
           },
           "additionalProperties": {
-            "type": [
-              "string",
-              "number"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
             ]
           }
         },
@@ -3250,9 +3278,13 @@
           "type": "boolean"
         },
         "exitCode": {
-          "type": [
-            "number",
-            "null"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "timedOut": {
@@ -3433,9 +3465,13 @@
                     "type": "boolean"
                   },
                   "exitCode": {
-                    "type": [
-                      "number",
-                      "null"
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
                     ]
                   },
                   "durationMs": {
@@ -5763,10 +5799,7 @@
                   {
                     "type": "number"
                   }
-                ],
-                "items": false,
-                "minItems": 2,
-                "maxItems": 2
+                ]
               }
             },
             "required": [
