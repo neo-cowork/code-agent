@@ -12,6 +12,7 @@ import { runningBroadcastLightsTurn } from './parkedContinueTurn';
 import { useSessionStore, type SessionWithMeta } from './sessionStore';
 import { useStatusStore } from './statusStore';
 import { useTaskStore } from './taskStore';
+import { closeFinishedRunState } from './closeFinishedRunState';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { createTerminalStatusReconciler } from './terminalStatusReconcile';
 
@@ -102,6 +103,10 @@ export async function bindInitializedSessionBroadcasts(
 
   ipcService.on(IPC_CHANNELS.SESSION_STATUS_UPDATE, (event: SessionStatusUpdateEvent) => {
     useSessionStore.getState().updateSessionRuntime(event);
+    // idle + 没有活跃代理：脱离回合的 task_complete 若没送到，这是宿主说会话已空闲的另一条出口。
+    if (event.status === 'idle' && event.activeAgentCount === 0) {
+      closeFinishedRunState(event.sessionId);
+    }
   });
 
   ipcService.on(IPC_CHANNELS.BACKGROUND_TASK_UPDATE, (event: BackgroundTaskUpdateEvent) => {
