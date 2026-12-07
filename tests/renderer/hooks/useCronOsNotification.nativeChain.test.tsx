@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '../../../src/shared/ipc';
 import type { ParkedApprovalInboxItem } from '../../../src/shared/contract/pendingApproval';
+import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../src/shared/constants';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
@@ -30,6 +31,7 @@ const domainInvoke = vi.fn(async (_domain: string, action: string, _payload?: un
 });
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   callbacks.clear();
   show = undefined;
   parked = [];
@@ -66,6 +68,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   for (const key of ['__TAURI_INTERNALS__', '__TAURI_EVENT_PLUGIN_INTERNALS__', 'codeAgentAPI', 'domainAPI']) {
     Reflect.deleteProperty(window, key);
@@ -82,6 +85,8 @@ async function mount() {
 
 async function deliver(event: NotificationShowEvent) {
   act(() => show!(event));
+  // needs-input 横幅按会话攒一个折叠窗才发：推过整个窗口。
+  await act(async () => { await vi.advanceTimersByTimeAsync(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS); });
   await waitFor(() => expect(domainInvoke).toHaveBeenCalledWith(IPC_DOMAINS.NOTIFICATION,
     'reportClientDelivery', expect.any(Object)));
 }

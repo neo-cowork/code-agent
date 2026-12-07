@@ -1,6 +1,7 @@
 import type { NativeConnectorDetailCode } from '../ipc/types';
 
-const CONNECTOR_ENTRY_ZH = '能力中心 > 连接器';
+export const CONNECTOR_ENTRY_ZH = '能力中心 > 连接器';
+export const CONNECTOR_ENTRY_EN = 'Capability Hub > Connectors';
 
 export const CONNECTOR_RECONNECT_ZH = {
   reconnect: `这次还没读到所需数据，请在${CONNECTOR_ENTRY_ZH}重新连接后再试。`,

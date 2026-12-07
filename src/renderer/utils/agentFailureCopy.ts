@@ -69,8 +69,9 @@ export function backgroundTaskFailureCopy(task: Task, t: Translations): string |
   const hostMessage = task.failure?.message;
   const hasAutomationHint = task.metadata?.automationPromptLikely === true
     || Boolean(hostMessage?.startsWith(getSystemPromptHint('zh')) || hostMessage?.startsWith(getSystemPromptHint('en')));
+  // 同一判决可能有几种说法（如发信被拦：连接器开关 / 定时任务 / 其他规则）：按宿主写下的那句取同一说法。
   const hostVerdict = task.failure?.verdict
-    ? formatSessionTaskDeliveryFailure(task.failure.verdict, locale)
+    ? formatSessionTaskDeliveryFailure(task.failure.verdict, locale, hostMessage)
     : undefined;
   if (hostVerdict) return withAutomationPromptTimeoutHint(hostVerdict, locale, hasAutomationHint);
   if (task.failure?.reason === AgentFailureCode.StepCapReached) return agentFailureCopy(AgentFailureCode.StepCapReached, t);
