@@ -23,6 +23,7 @@ const agentState = vi.hoisted(() => ({
   setExecutionTopology: vi.fn(),
   setWorkingDirectory: vi.fn(),
   cleanup: vi.fn(),
+  releaseSettledSession: vi.fn(),
   createSession: vi.fn(),
 }));
 
@@ -69,6 +70,8 @@ vi.mock('../../../src/host/task', () => ({
       setExecutionTopology: agentState.setExecutionTopology,
     }),
     setWorkingDirectory: agentState.setWorkingDirectory,
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: agentState.releaseSettledSession,
     cleanup: agentState.cleanup,
   }),
 }));
@@ -160,7 +163,7 @@ describe('CronService agent run snapshot wiring', () => {
     await expect(
       harness.executeAction(definition, definition.action, undefined, 'execution-budget'),
     ).rejects.toThrow('Cron job run exceeded its $0.01 budget limit (spent $0.0200).');
-    expect(agentState.cleanup).toHaveBeenCalledWith('cron-session-1');
+    expect(agentState.releaseSettledSession).toHaveBeenCalledWith('cron-session-1');
   });
 
   it('passes task personal opt-ins into runtime scope and removes the default personal-source denial', async () => {
@@ -304,7 +307,7 @@ describe('CronService agent run snapshot wiring', () => {
     expect(sentPrompt).toContain('回复末尾请用 <cron_snapshot>...</cron_snapshot> 包住本次需要记住的简短快照，供下次对比。');
   });
 
-  it('从最后一条 assistant 消息提取快照，经 updateJob 写回并在 cleanup 前完成', async () => {
+  it('从最后一条 assistant 消息提取快照，经 updateJob 写回并在 releaseSettledSession 前完成', async () => {
     const { service, definition, updateJob } = await runAgentAction(
       { [CRON_AGENT_SNAPSHOT.ENABLED_KEY]: true },
       '标题从 A 改成 B。\n<cron_snapshot>\n标题 B\n状态：开放\n</cron_snapshot>',
@@ -331,7 +334,7 @@ describe('CronService agent run snapshot wiring', () => {
       [CRON_AGENT_SNAPSHOT.CONTEXT_KEY]: '标题 B\n状态：开放',
     });
     expect(updateJob.mock.invocationCallOrder[0]).toBeLessThan(
-      agentState.cleanup.mock.invocationCallOrder[0],
+      agentState.releaseSettledSession.mock.invocationCallOrder[0],
     );
   });
 
@@ -497,6 +500,6 @@ describe('executeCronAgentAction — declined scheduled step', () => {
       expect(result.permissionDenied).toBeUndefined();
       expect(result.urgency).toBe('must_today');
     }
-    expect(agentState.cleanup).toHaveBeenCalledWith('cron-session-1');
+    expect(agentState.releaseSettledSession).toHaveBeenCalledWith('cron-session-1');
   });
 });
