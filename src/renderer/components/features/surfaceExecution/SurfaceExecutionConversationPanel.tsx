@@ -87,13 +87,17 @@ export function SurfaceExecutionConversationPanel({
     ? 'compatibility'
     : 'native';
   const renderedAt = now ?? Date.now();
+  const surfaces = new Set(visibleSessions.map((session) => session.session.surface));
+  const heading = surfaces.size > 1
+    ? copy.panel.label.mixed
+    : copy.panel.label[surfaces.has('computer') ? 'computer' : 'browser'];
   // 全部会话都收敛为紧凑条时，面板头（标题 + 会话计数 + 账本徽标）一并省掉，
   // 它只服务于完整卡的导读；只要有一张完整卡就保留。
   const hasFullCard = visibleSessions.some(surfaceNeedsFullCard);
 
   return (
     <section
-      aria-label={copy.panel.label}
+      aria-label={heading}
       data-testid="surface-execution-conversation-panel"
       data-placement="conversation"
       data-mode={mode}
@@ -102,7 +106,7 @@ export function SurfaceExecutionConversationPanel({
       {hasFullCard && (
         <div className="flex items-center justify-between gap-3 px-1">
           <div>
-            <h2 className="text-xs font-medium text-zinc-300">{copy.panel.label}</h2>
+            <h2 className="text-xs font-medium text-zinc-300">{heading}</h2>
             <p className="mt-0.5 text-[10px] text-zinc-600">
               {interpolatePlural(copy.panel.sessionCount, visibleSessions.length)}
             </p>

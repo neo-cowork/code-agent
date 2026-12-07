@@ -1498,7 +1498,7 @@ async function main(): Promise<void> {
       'stop request -> stopping state',
       `${stopControl?.controlAction}/${await session.getAttribute('data-state')}`,
     );
-    await clickControl(page, /结束 Session/);
+    await clickControl(page, /结束操作/);
     await page.waitForFunction(() => (
       document.querySelector('[data-testid="surface-execution-session"]')?.getAttribute('data-state') === 'completed'
     ));

@@ -8,7 +8,7 @@ import type { SurfaceExecutionTranslationsV1 } from '../../../i18n/surfaceExecut
 import { getSurfaceExecutionOutput } from '../../../services/surfaceExecutionClient';
 import type { SurfaceExecutionScopeV1 } from '../../../utils/surfaceExecutionProjection';
 import { Button } from '../../primitives';
-import { safeSurfaceText } from './surfaceExecutionPresentation';
+import { localizedSurfaceOutputLabel } from './surfaceExecutionPresentation';
 
 interface SurfaceOutputEntryProps {
   output: SurfaceOutputRefV1;
@@ -34,7 +34,7 @@ export function SurfaceOutputEntry({ output, scope, copy }: SurfaceOutputEntryPr
   const [expanded, setExpanded] = useState(false);
   const requestGeneration = useRef(0);
   const readable = OPAQUE_OUTPUT_REF.test(output.ref);
-  const label = safeSurfaceText(output.label, copy.fallback.output, 120);
+  const label = localizedSurfaceOutputLabel(output, copy);
 
   useEffect(() => () => { requestGeneration.current += 1; }, []);
 
