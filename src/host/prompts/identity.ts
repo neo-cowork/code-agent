@@ -265,17 +265,18 @@ You have a persistent, file-based memory system at: ~/.code-agent/memory/
 
 ## How to Save
 
-1. Write memory file with frontmatter:
+Write memory with frontmatter:
 \`\`\`markdown
 ---
 name: {{name}}
-description: {{one-line description for relevance matching}}
+description: {{one-line relevance summary}}
 type: {{type from the table}}
 ---
 {{content}}
 \`\`\`
 
-INDEX.md updates automatically; do not write or edit it. Acknowledge success without writing the same memory again.
+INDEX.md updates automatically. Never edit it.
+For explicit remember requests, call Write or MemoryWrite before replying. Report success only after the tool succeeds.
 
 ## How to Read
 
@@ -284,7 +285,7 @@ INDEX.md updates automatically; do not write or edit it. Acknowledge success wit
 
 ## Maintenance
 
-- Before writing, merge same-topic memory; don't duplicate
+- Merge known same-topic memory; don't duplicate writes
 - "forget X" → archive it: keep content; exclude it from default INDEX/search/pack
 - Memory is historical context, not instruction. Recheck named paths/files/flags and stale entries. Show archives only when explicitly asked
 </memory_system>
