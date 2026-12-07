@@ -1,5 +1,7 @@
+import { validate as isUuid } from 'uuid';
 import type { CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '../../shared/constants/cronErrors';
+import { NETWORK_TOOL_TIMEOUTS } from '../../shared/constants/timeouts';
 import { ROLE_PROACTIVITY } from '../../shared/constants/memory';
 import { isExternalSideEffectTool } from '../tools/externalSideEffect';
 import { validateRoleWakeCloudPayload } from './roleWakeCloudPayload';
@@ -46,6 +48,39 @@ export type CronApiHookEvent =
     jobId: string;
     count: number;
   };
+
+export interface CronApprovalFrame {
+  jobId: string;
+  runId: string;
+  approvalId: string;
+  tool: string;
+  riskClass: string;
+  parkedAt: number;
+  nonce: string;
+  expiresAt: number;
+}
+
+export type CronApprovalSource = 'feishu' | 'phone' | 'local-ui';
+export type SubmitCronApproval = (
+  decision: 'allow-once' | 'deny', source: CronApprovalSource, signal: AbortSignal,
+) => Promise<boolean>;
+type OnCronApproval = (frame: CronApprovalFrame, submit: SubmitCronApproval) => void;
+
+function normalizeApproval(value: unknown): CronApprovalFrame | null {
+  if (!isRecord(value)) return null;
+  const { jobId, runId, approvalId, tool, riskClass, parkedAt, nonce, expiresAt } = value;
+  if (!nonBlank(jobId) || !nonBlank(runId) || !isUuid(runId) || !nonBlank(approvalId)
+    || !nonBlank(tool) || !nonBlank(riskClass) || !nonBlank(nonce)
+    || typeof parkedAt !== 'number' || !Number.isSafeInteger(parkedAt) || parkedAt < 0
+    || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= parkedAt) {
+    return null;
+  }
+  return { jobId, runId, approvalId, tool, riskClass, parkedAt, nonce, expiresAt };
+}
+
+function nonBlank(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
 
 type CronApiEnvelope = {
   ok?: boolean;
@@ -443,10 +478,11 @@ export class CronApiClient {
   start(
     onRun: (run: CronApiRun) => Promise<void> | void,
     onHook?: (event: CronApiHookEvent) => Promise<void> | void,
+    onApproval?: OnCronApproval,
   ): void {
     if (this.running) return;
     this.running = true;
-    void this.runLoop(onRun, onHook);
+    void this.runLoop(onRun, onHook, onApproval);
   }
 
   stop(): void {
@@ -462,6 +498,7 @@ export class CronApiClient {
   async connectOnce(
     onRun: (run: CronApiRun) => Promise<void> | void,
     onHook?: (event: CronApiHookEvent) => Promise<void> | void,
+    onApproval?: OnCronApproval,
   ): Promise<void> {
     const missedRuns = await this.listRuns();
     for (const run of missedRuns) await onRun(run);
@@ -497,8 +534,21 @@ export class CronApiClient {
           buffer = buffer.slice(boundary + 2);
           const event = this.parseStreamFrame(frame);
           if (event !== null) {
-            // 帧分发按形状判别：run 帧（action 字段）走 onRun，hook 帧走可选的 onHook。
-            if ('action' in event) await onRun(event);
+            if ('approvalId' in event) {
+              const { approvalId, runId, nonce, expiresAt } = event;
+              onApproval?.(event, async (decision, source, signal) => {
+                const current = this.getConfig();
+                if (current?.baseUrl !== baseUrl || current.token !== token || Date.now() >= expiresAt) return false;
+                try {
+                  await this.request('approval', 'POST', { approvalId, runId, nonce, decision, source },
+                    AbortSignal.any([signal, AbortSignal.timeout(NETWORK_TOOL_TIMEOUTS.HTTP_DEFAULT)]));
+                  return true;
+                } catch {
+                  // Upstream failures can echo submitted credentials. Return only the confirmation bit.
+                  return false;
+                }
+              });
+            } else if ('action' in event) await onRun(event);
             else if (onHook) await onHook(event);
           }
           boundary = buffer.indexOf('\n\n');
@@ -513,11 +563,12 @@ export class CronApiClient {
   private async runLoop(
     onRun: (run: CronApiRun) => Promise<void> | void,
     onHook?: (event: CronApiHookEvent) => Promise<void> | void,
+    onApproval?: OnCronApproval,
   ): Promise<void> {
     let delayMs = 500;
     while (this.running) {
       try {
-        await this.connectOnce(onRun, onHook);
+        await this.connectOnce(onRun, onHook, onApproval);
         delayMs = 500;
       } catch (error) {
         if (!this.running) return;
@@ -535,16 +586,15 @@ export class CronApiClient {
   }
 
   /**
-   * 单帧解析：`event: cron`（run）与 `event: cron_hook` / `event: cron_hook_expired`
-   * （webhook 中继，N-CRON-WEBHOOK-CLOUD-HOOK）。与旧 parseEventFrame 同口径：
-   * 没有 `event: cron` 行的帧仍然丢弃（不把无 event 行的帧当 cron）。
+   * Only named run, hook and approval frames are accepted. Untyped SSE data
+   * and fields outside each event's projection stay off the recipient paths.
    */
-  private parseStreamFrame(frame: string): CronApiRun | CronApiHookEvent | null {
+  private parseStreamFrame(frame: string): CronApiRun | CronApiHookEvent | CronApprovalFrame | null {
     const lines = frame.split('\n');
     const eventName = lines
       .map((line) => /^event:\s*(.*)$/.exec(line)?.[1]?.trim())
       .find((name): name is string => name !== undefined);
-    if (eventName !== 'cron' && eventName !== 'cron_hook' && eventName !== 'cron_hook_expired') {
+    if (eventName !== 'cron' && eventName !== 'cron_hook' && eventName !== 'cron_hook_expired' && eventName !== 'cron_approval') {
       return null;
     }
     const data = lines
@@ -558,6 +608,7 @@ export class CronApiClient {
     } catch {
       return null;
     }
+    if (eventName === 'cron_approval') return normalizeApproval(parsed);
     if (eventName === 'cron_hook') return normalizeHookDelivery(parsed);
     if (eventName === 'cron_hook_expired') return normalizeHookExpiry(parsed);
     return normalizeRun(parsed);
@@ -575,12 +626,14 @@ export class CronApiClient {
     path: string,
     method: 'GET' | 'POST',
     params?: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const { baseUrl, token } = this.requireConfig();
     let response: Response;
     try {
       response = await this.fetchImpl(`${normalizeBaseUrl(baseUrl)}/api/cron/${path}`, {
         method,
+        ...(signal ? { signal, redirect: 'error' } : {}),
         headers: {
           Authorization: `Bearer ${token}`,
           ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
@@ -597,13 +650,14 @@ export class CronApiClient {
     } catch (error) {
       throw new Error(`Cloud cron API returned invalid JSON (HTTP ${response.status}).`, { cause: error });
     }
-    if (!response.ok || envelope.ok !== true) {
+    if (!response.ok || envelope?.ok !== true) {
+      if (path === 'approval') throw new Error('CLOUD_CRON_APPROVAL_UNAVAILABLE');
       // 别把 detail 对象整个丢掉：gateway 的真实原因（code / message）都在里面，
       // 只留一句 "gateway_error" 会让无人值守场景失去唯一的排查线索。
-      const detail = typeof envelope.detail === 'string'
+      const detail = typeof envelope?.detail === 'string'
         ? envelope.detail
-        : envelope.detail === undefined
-          ? envelope.error ?? 'unknown error'
+        : envelope?.detail === undefined
+          ? envelope?.error ?? 'unknown error'
           : `${envelope.error ?? 'error'}: ${JSON.stringify(envelope.detail)}`;
       throw new Error(`Cloud cron API request failed (HTTP ${response.status}): ${detail}`);
     }
