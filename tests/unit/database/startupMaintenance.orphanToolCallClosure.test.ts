@@ -363,14 +363,13 @@ describe('startup maintenance orphan tool-call closure', () => {
       closure.toolResults?.find((result) => result.toolCallId === toolCallId)?.error ?? '';
     for (const toolCallId of ['call-ask', 'call-ask-alias']) {
       const text = settleText(toolCallId);
+      expect(text).toContain('previous app process that stopped, not this question card');
+      expect(text).toContain('the question was never answered');
+      expect(text).toContain('call this same tool again with the same question');
+      expect(text).toContain('that is not a rerun of a failed command');
+      expect(text).toContain('do not ask it in your reply text or as (!send) links');
       // 前缀逐字不变：renderer 的 isToolInterruptionPlaceholder 靠它显示「已中断」
-      expect(text.startsWith(`${INTERRUPTED_PLACEHOLDER}. `)).toBe(true);
-      const note = text.slice(INTERRUPTED_PLACEHOLDER.length);
-      expect(note).toContain('previous app process that stopped, not this question card');
-      expect(note).toContain('the question was never answered');
-      expect(note).toContain('call this same tool again with the same question');
-      expect(note).toContain('that is not a rerun of a failed command');
-      expect(note).toContain('do not ask it in your reply text or as (!send) links');
+      expect(text.slice(0, INTERRUPTED_PLACEHOLDER.length + 2)).toBe(`${INTERRUPTED_PLACEHOLDER}. `);
       // 不得出现让模型放弃这个工具的说法
       expect(text).not.toMatch(/\b(?:do not|don't|never|avoid)\s+(?:call|calling|retry|retrying|use|using|re-?run)\b/i);
       expect(text).not.toMatch(/\b(?:question card|card|tool)\s+(?:crashed|failed|is broken|is unavailable)\b/i);

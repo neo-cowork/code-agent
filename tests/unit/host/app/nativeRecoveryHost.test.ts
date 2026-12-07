@@ -606,10 +606,10 @@ describe('application Native tool continuation ports', () => {
     };
 
     const question = await settle('AskUserQuestion');
-    expect(question?.startsWith(`${plain}. `)).toBe(true);
     expect(question).toContain('not this question card');
     expect(question).toContain('call this same tool again with the same question');
     expect(question).toContain('do not ask it in your reply text or as (!send) links');
+    expect(question?.slice(0, plain.length + 2)).toBe(`${plain}. `);
     await expect(settle('Bash')).resolves.toBe(plain);
   });
 });
