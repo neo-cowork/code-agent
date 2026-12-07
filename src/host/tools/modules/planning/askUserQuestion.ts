@@ -31,6 +31,8 @@ import {
   ASK_USER_QUESTION_DECLINED_OUTPUT,
   ASK_USER_QUESTION_UNANSWERED_PREFIX,
 } from '../../../../shared/contract/askUserQuestion';
+import { backgroundQuestionCopy } from '../../../../shared/i18n/backgroundQuestion';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { promptUserInChat } from '../../utils/userQuestionPrompt';
 import {
   lookupAskUserQuestionReplay,
@@ -123,14 +125,15 @@ export async function executeAskUserQuestion(
 
   onProgress?.({ stage: 'starting', detail: schema.name });
 
+  const copy = backgroundQuestionCopy[getHostUiLocale()];
   const result = await promptUserInChat(questions, {
     sessionId: ctx.sessionId,
     agentId: ctx.questionAgentId,
     requesterTask: ctx.questionTask,
     abortSignal: ctx.abortSignal,
     notify: {
-      title: '等待回答',
-      body: questions[0]?.question || '请回答问题',
+      title: copy.notificationTitle,
+      body: questions[0]?.question || copy.notificationBodyFallback,
     },
   });
 

@@ -7,12 +7,12 @@
 // 「文件本轮没有生成」。这里补第四处来源，判据是盘上事实而不是模型声明：
 //   · 命令输出（Bash / Process / task_output）里报告的文件；
 //   · 最终回复里链接到的文件。
-// 两者都经 commandProducedFiles 逐个核对：存在、非空、修改时间不早于本轮起点。
-// 同一个 helper 也用在工作目录之外写文件的 Bash 工具上（给产物链挂 artifact），
-// 列出来的和算「写过」的是同一批文件。
+// 两者都经 commandProducedFiles 核对文件存在、非空及本轮时间。
+// 收尾核对和 Bash 沿用成品发现规则，最终回复挂卡还可纳入工作区内的过程材料。
 // ============================================================================
 
 import type { Message, ToolResult } from '../../../shared/contract';
+import { resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
 import { createFileArtifact } from '../../tools/artifacts/artifactMeta';
@@ -99,10 +99,11 @@ function replyFreshnessAnchor(messages: readonly Message[]): number {
 }
 
 /** 最终回复里链接到的、盘上核对过的本轮新文件（绝对路径）。 */
-function collectReplyProducedPaths(input: ProducedFileInput & { finalText: string }): string[] {
+function collectReplyProducedPaths(input: ProducedFileInput & { finalText: string }, forReplyArtifacts = false): string[] {
   return collectReportedFilesOnDisk(input.finalText, {
     cwd: input.workingDirectory,
     sinceMs: replyFreshnessAnchor(input.messages),
+    forReplyArtifacts,
   }).map((file) => file.path);
 }
 
@@ -137,10 +138,10 @@ function toolCarriedFilePaths(messages: readonly Message[]): Set<string> {
  */
 export async function collectReplyFileArtifacts(input: ProducedFileInput & { finalText: string }): Promise<ToolArtifact[] | undefined> {
   const carried = toolCarriedFilePaths(input.messages);
-  const paths = collectReplyProducedPaths(input).filter((filePath) => !carried.has(filePath.normalize('NFC')));
+  const paths = collectReplyProducedPaths(input, true).filter((filePath) => !carried.has(filePath.normalize('NFC')));
   if (paths.length === 0) return undefined;
   const artifacts = await Promise.all(paths.map((filePath) => createFileArtifact(
-    filePath, 'assistant', undefined, { role: 'deliverable' },
+    filePath, 'assistant', undefined, { role: resolveWrittenFileArtifactRole(filePath) },
   ).catch(() => undefined)));
   return artifacts.filter((artifact): artifact is ToolArtifact => artifact !== undefined);
 }
