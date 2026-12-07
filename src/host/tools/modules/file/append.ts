@@ -1,5 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { resolveWrittenFileArtifactRole } from '../../../../shared/contract/artifactRoleRegistry';
 import type {
   ToolHandler,
   ToolModule,
@@ -134,7 +135,7 @@ class AppendHandler implements ToolHandler<Record<string, unknown>, string> {
           `${final ? ', final chunk' : ''})`,
         meta: {
           artifact: await createFileArtifact(resolvedPath, schema.name, ctx, {
-            role: 'deliverable',
+            role: resolveWrittenFileArtifactRole(resolvedPath),
             metadata: {
               final,
               appendedChars: content.length,

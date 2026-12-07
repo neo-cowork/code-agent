@@ -27,6 +27,28 @@ export type ArtifactRole =
   | 'material'    // 过程材料：来源、检索结果、读取内容、命令输出
   | 'receipt';    // 动作回执：发了邮件、建了日程、开了 issue
 
+export const SCRIPT_EXTENSIONS: ReadonlySet<string> = new Set(['.py', '.js', '.mjs', '.cjs', '.ts', '.sh']);
+
+/** 依赖、版本控制和工具缓存目录：里面的文件是装出来的，不是用户带走的产物。 */
+export const NON_DELIVERABLE_DIRECTORY_NAMES: ReadonlySet<string> = new Set([
+  'node_modules', 'site-packages', 'dist-packages', '__pycache__', '.git', '.venv', 'venv',
+  '.cache', '.npm', '.pnpm-store', '.yarn', '.tox', '.pytest_cache', '.mypy_cache', '.ruff_cache',
+  'deriveddata', 'pods', '.gradle', '.m2', '.cargo', 'caches',
+]);
+
+/** Resolve a file's role at the point where a write or reply creates its artifact. */
+export function resolveWrittenFileArtifactRole(filePath: string): ArtifactRole {
+  const segments = filePath.toLowerCase().split(/[\\/]+/);
+  const filename = segments.pop() ?? '';
+  const dot = filename.lastIndexOf('.');
+  const extension = dot > 0 ? filename.slice(dot) : '';
+  return SCRIPT_EXTENSIONS.has(extension)
+    || extension === '.json'
+    || segments.some((segment) => NON_DELIVERABLE_DIRECTORY_NAMES.has(segment))
+    ? 'material'
+    : 'deliverable';
+}
+
 /** kind → role 默认登记表（单一真源）。新增 kind 必须在这里补 role，否则编译期报错。 */
 export const ARTIFACT_KIND_ROLE_REGISTRY = {
   document: 'deliverable',

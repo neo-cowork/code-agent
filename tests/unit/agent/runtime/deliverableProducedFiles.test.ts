@@ -29,6 +29,7 @@ import {
   runDeliverableDiskCheckGate,
   type DeliverableDiskCheckResult,
 } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import { collectReplyFileArtifacts } from '../../../../src/host/agent/runtime/deliverableProducedFiles';
 import { TURN_OUTCOME } from '../../../../src/shared/constants/agent';
 import type { Message, ToolResult } from '../../../../src/shared/contract';
 
@@ -408,4 +409,56 @@ describe('the parent turn woken by the finished background task', () => {
     expect(result.content).not.toContain(NOT_GENERATED);
     expect(result.check.missing).toEqual([]);
   });
+});
+
+describe('collectReplyFileArtifacts', () => {
+  it.each([
+    ['build_ppt.py', 'material'],
+    ['sales_agg.json', 'material'],
+    ['.venv/lib/x.py', 'material'],
+    ['.venv/lib/template.pptx', 'material'],
+    ['deck.pptx', 'deliverable'],
+    ['index.html', 'deliverable'],
+    ['notes.md', 'deliverable'],
+  ])('classifies a link to %s as %s', async (filename, role) => {
+    const workingDirectory = mkdtempSync(path.join(os.tmpdir(), 'reply-file-artifact-'));
+    try {
+      const filePath = path.join(workingDirectory, filename);
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      writeFileSync(filePath, 'non-empty file');
+
+      const artifacts = await collectReplyFileArtifacts({
+        finalText: `已保存到 [${filename}](${filename})`,
+        messages: [],
+        workingDirectory,
+      });
+
+      expect(artifacts).toEqual([expect.objectContaining({ path: filePath, role, sourceTool: 'assistant' })]);
+    } finally {
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
+  });
+  it('keeps newly supported reply paths within the workspace', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'reply-artifact-scope-'));
+    try {
+      const workingDirectory = path.join(root, 'workspace');
+      const externalDeck = path.join(root, 'deck.pptx');
+      mkdirSync(workingDirectory);
+      mkdirSync(path.join(root, '.venv'));
+      writeFileSync(externalDeck, 'existing office-file discovery');
+      writeFileSync(path.join(root, 'sales_agg.json'), 'outside data');
+      writeFileSync(path.join(root, '.venv', 'template.pptx'), 'outside dependency');
+
+      const artifacts = await collectReplyFileArtifacts({
+        finalText: '[sales](../sales_agg.json) [template](../.venv/template.pptx) [deck](../deck.pptx)',
+        messages: [],
+        workingDirectory,
+      });
+
+      expect(artifacts).toEqual([expect.objectContaining({ path: externalDeck, role: 'deliverable' })]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
 });
