@@ -43,6 +43,17 @@ describe('needs-input notification focus policy', () => {
     expect(platformMocks.broadcast.mock.calls.at(-1)?.[1]).not.toHaveProperty('failure');
   });
 
+  it('带上 tool：renderer 折叠同会话横幅时据此列操作名；不带则事件里也没有', () => {
+    notificationService.notifyNeedsInput({ sessionId: 's1', title: '需要授权', body: '写文件', dedupeKey: 'req-tool', tool: 'write_file' });
+    notificationService.notifyNeedsInput({ sessionId: 's1', title: '需要授权', body: '无工具' });
+    expect(platformMocks.broadcast).toHaveBeenCalledTimes(2);
+    expect(platformMocks.broadcast.mock.calls[0]).toEqual([
+      IPC_CHANNELS.NOTIFICATION_SHOW,
+      expect.objectContaining({ sessionId: 's1', urgent: true, dedupeKey: 'req-tool', tool: 'write_file' }),
+    ]);
+    expect(platformMocks.broadcast.mock.calls[1][1]).not.toHaveProperty('tool');
+  });
+
   it('窗口未聚焦时每次请求只投递一次', () => {
     notificationService.notifyNeedsInput({ sessionId: 's1', title: '等待回答', body: '请选择' });
     expect(platformMocks.broadcast).toHaveBeenCalledTimes(1);

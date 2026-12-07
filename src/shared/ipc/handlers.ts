@@ -647,6 +647,8 @@ export interface NotificationShowEvent {
   failure?: boolean;
   /** needs-input 通知的去重键（审批请求 id）。审批裁决后 host 按它广播 retract 撤回。 */
   dedupeKey?: string;
+  /** needs-input 通知请求审批的工具名；renderer 折叠同会话一阵审批横幅时据此列出操作名。 */
+  tool?: string;
   /** 撤回事件：按 dedupeKey 撤掉 renderer 侧「离开期间的提醒」队列里那条 needs-input；不弹任何 OS 通知。 */
   retract?: boolean;
 }
