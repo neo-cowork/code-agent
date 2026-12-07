@@ -2,6 +2,7 @@
 import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
+import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../src/shared/constants';
 
 const handlers = vi.hoisted(() => ({ show: null as null | ((e: unknown) => void) }));
 const invokeDomain = vi.hoisted(() => vi.fn());
@@ -47,6 +48,7 @@ beforeEach(() => {
   useAppStore.setState({ showSettings: false, showCronCenter: false, showCapabilityHub: false });
   setViewing('other-session');
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  vi.useFakeTimers();
   vi.spyOn(document, 'hasFocus').mockReturnValue(true); // app 聚焦且页面可见
   plugin.isPermissionGranted.mockResolvedValue(true);
   plugin.onAction.mockResolvedValue({ unregister: vi.fn() });
@@ -60,9 +62,11 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  vi.useRealTimers();
 });
 
-const flush = () => new Promise((r) => setTimeout(r, 20));
+// needs-input 横幅按会话攒一个折叠窗才发：推过整个窗口再断言。
+const flush = () => vi.advanceTimersByTimeAsync(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS + 20);
 
 describe('needs_input 聚焦链路（hook → postOsNotification）', () => {
   it('urgent 事件（看别的会话）在聚焦时仍 sendNotification 并回报 dispatched:true, urgent:true', async () => {
@@ -168,6 +172,7 @@ describe('needs_input × 专注模式（聊天列收起 = 没在看）', () => {
     useAppStore.setState({ showSettings: false, showCronCenter: false, showCapabilityHub: false });
     setViewing('s');
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.useFakeTimers();
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     plugin.isPermissionGranted.mockResolvedValue(true);
     plugin.onAction.mockResolvedValue({ unregister: vi.fn() });
@@ -182,6 +187,7 @@ describe('needs_input × 专注模式（聊天列收起 = 没在看）', () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    vi.useRealTimers();
   });
 
   it('专注模式开（聊天列收起）→ 横幅照弹，不再按「正看着该会话」抑制', async () => {
