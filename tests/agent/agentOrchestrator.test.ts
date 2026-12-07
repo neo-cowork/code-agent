@@ -213,6 +213,8 @@ vi.mock('electron', () => ({
     getPath: vi.fn(() => '/tmp/code-agent-test'),
   },
   AppWindow: { getAllWindows: vi.fn(() => []) },
+  // 后台任务 run 的审批据此判定「有人在界面上能答」（无界面时会改走停车审批）。
+  hasInteractiveUi: vi.fn(() => true),
 }));
 
 // Mock services
@@ -365,7 +367,9 @@ import { getToolSearchService } from '../../src/host/services/toolSearch/toolSea
 import { createRunContext } from '../../src/host/runtime/runContext';
 import { createWorkspaceScope } from '../../src/host/runtime/workspaceScope';
 import { resolveToolPermissionClassification } from '../../src/host/tools/toolPermissionClassification';
-import { TaskManager } from '../../src/host/task/TaskManager';
+import { TaskManager, getTaskManager, resetTaskManager } from '../../src/host/task/TaskManager';
+import { getDatabase } from '../../src/host/services/core/databaseService';
+import { clearSteerSupersede } from '../../src/host/agent/steerSupersedeRegistry';
 import { SessionCommandCenter } from '../../src/host/services/commandCenter/sessionCommandCenter';
 import { OrchestratorPermissionIsland } from '../../src/host/agent/orchestratorPermissions';
 import { beginRunPolicy, endRunPolicy } from '../../src/host/permissions/runPolicySnapshot';
@@ -1648,6 +1652,114 @@ describe('AgentOrchestrator', () => {
   // --------------------------------------------------------------------------
   // Permission Response Tests
   // --------------------------------------------------------------------------
+  // FB-3497：改向（interruptAndContinue）也作废同会话后台任务 run 还挂着的审批卡；
+  // 之后同参数指纹的再次请求不出卡、按已取代收口；换参数的卡照常出但不再引用改向前那句话；
+  // 下一条用户消息之后同参数重新出卡。后台 run 走真实 TaskManager + 真实 ToolExecutor（指纹由执行器算）。
+  describe('改向作废后台任务审批与同指纹重问', () => {
+    it('后台任务的待批卡被改向作废，同参数重问被拦下，换参数照常出卡且不引用改向前的话，新消息后同参数重新出卡', async () => {
+      const sessionId = 'test-session-id';
+      const workspace = await nodeFs.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'steer-background-'));
+      for (const n of [2, 3]) await nodeFs.writeFile(nodePath.join(workspace, `old-draft-${n}.txt`), `draft ${n}\n`);
+      const anchorAt = Date.now() - 60_000;
+      const anchor = { id: 'user-delete-drafts', role: 'user' as const, content: '把这个文件夹里的旧草稿一个个删掉，交给后台去做', timestamp: anchorAt };
+      const database = vi.mocked(getDatabase);
+      const databaseImpl = database.getMockImplementation();
+      database.mockImplementation(() => ({
+        getDb: queuedInputMocks.getDb,
+        getSession: () => ({ id: sessionId, origin: { kind: 'manual' } }),
+        getRecentMessages: () => [anchor],
+        getMessageById: (_session: string, id: string) => (id === anchor.id ? anchor : null),
+      }) as unknown as ReturnType<typeof getDatabase>);
+      voiceBackgroundChain.session = { id: sessionId, messages: [], workingDirectory: workspace };
+      orchestrator.setSessionId(sessionId);
+      clearSteerSupersede(sessionId);
+      getDenialRegistry().clearAll();
+      const dispatch = vi.spyOn(getToolResolver(), 'execute').mockResolvedValue({ success: true, output: 'removed' });
+      const events: AgentEvent[] = [];
+      resetTaskManager();
+      const manager = getTaskManager();
+      manager.initialize({ configService: mockConfigService, onAgentEvent: (_session, event) => { events.push(event); } });
+      const executorReady = Promise.withResolvers<ToolExecutor>();
+      const finishBackground = Promise.withResolvers<void>();
+      let backgroundEntered = false;
+      agentLoopProbe.onRun = async ({ toolExecutor }) => {
+        if (backgroundEntered) return; // 前台那一轮（新用户消息）不做事
+        backgroundEntered = true;
+        executorReady.resolve(toolExecutor as ToolExecutor);
+        await finishBackground.promise;
+      };
+      const run = manager.startBackgroundTask('task-delete-drafts', sessionId, '逐个删除旧草稿', undefined, { mode: 'normal' });
+      // 这套替身下 TaskManager 的事件落库链不登记审批属主，应答直接投给后台 run 自己的 orchestrator（TaskManager 路由的终点）。
+      const backgroundOrchestrator = () => (manager as unknown as {
+        backgroundRuns: Map<string, { orchestrator: AgentOrchestrator }>;
+      }).backgroundRuns.get('task-delete-drafts')!.orchestrator;
+      const requestsFor = (toolCallId: string) => events
+        .filter((event): event is Extract<AgentEvent, { type: 'permission_request' }> => event.type === 'permission_request')
+        .map((event) => event.data)
+        .filter((request) => request.parentToolUseId === toolCallId);
+      try {
+        const executor = await executorReady.promise;
+        const rm = (draft: number, toolCallId: string) => executor.execute(
+          'Bash',
+          { command: `rm old-draft-${draft}.txt` },
+          { sessionId, currentToolCallId: toolCallId, sourceMessageId: anchor.id },
+        );
+
+        const second = rm(2, 'call-rm-2');
+        await vi.waitFor(() => expect(requestsFor('call-rm-2')).toHaveLength(1), { timeout: 10_000 });
+        const [card] = requestsFor('call-rm-2');
+        expect(card.resolved).toBeUndefined();
+        expect(card.backgroundLane).toBe(true);
+        expect(card.argsFingerprint).toEqual(expect.any(String));
+        // 对照：改向之前，这张卡引用的是用户原话。
+        expect(card.details.userRequest?.text).toBe(anchor.content);
+
+        internals(orchestrator).agentLoop = { steer: vi.fn().mockResolvedValue(undefined) };
+        await expect(orchestrator.interruptAndContinue('别删了')).resolves.toEqual({ outcome: 'steered' });
+
+        // ① 改向作废后台任务 run 的待批卡。
+        expect(requestsFor('call-rm-2')).toContainEqual(expect.objectContaining({ id: card.id, resolved: true, decision: 'superseded' }));
+        await expect(second).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        expect(manager.listPendingPermissionRequests()).toEqual([]);
+        expect(manager.getBackgroundTaskState('task-delete-drafts')?.status).toBe('running');
+
+        // ② 同参数再要：不出卡（没有未裁决的 permission_request），按已取代收口。
+        await expect(rm(2, 'call-rm-2-again')).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        expect(requestsFor('call-rm-2-again')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+        expect(manager.listPendingPermissionRequests()).toEqual([]);
+
+        // ② 换参数：照常出卡；③ 卡上不再把改向前那句话当「来自你的消息」。
+        const third = rm(3, 'call-rm-3');
+        await vi.waitFor(() => expect(requestsFor('call-rm-3')).toHaveLength(1), { timeout: 10_000 });
+        const [thirdCard] = requestsFor('call-rm-3');
+        expect(thirdCard.resolved).toBeUndefined();
+        expect(thirdCard.details.userRequest).toBeUndefined();
+        expect(backgroundOrchestrator().handlePermissionResponse(thirdCard.id, 'allow')).toBe('delivered');
+        await expect(third).resolves.toMatchObject({ success: true });
+
+        // ② 下一条用户消息到来后，同参数重新出卡。
+        await orchestrator.sendMessage('还是删吧');
+        const again = rm(2, 'call-rm-2-after-new-message');
+        await vi.waitFor(() => expect(requestsFor('call-rm-2-after-new-message')).toHaveLength(1), { timeout: 10_000 });
+        const [againCard] = requestsFor('call-rm-2-after-new-message');
+        expect(againCard.resolved).toBeUndefined();
+        expect(backgroundOrchestrator().handlePermissionResponse(againCard.id, 'allow')).toBe('delivered');
+        await expect(again).resolves.toMatchObject({ success: true });
+        expect(dispatch).toHaveBeenCalledTimes(2);
+      } finally {
+        finishBackground.resolve();
+        await run;
+        agentLoopProbe.onRun = undefined;
+        voiceBackgroundChain.session = undefined;
+        clearSteerSupersede(sessionId);
+        resetTaskManager();
+        dispatch.mockRestore();
+        if (databaseImpl) database.mockImplementation(databaseImpl);
+        await nodeFs.rm(workspace, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe('权限响应处理', () => {
     /** 汇总所有 mock logger 的 warn 调用（模块级 logger 抓不到具体实例，扫全量）。 */
     const collectWarns = (): string =>
