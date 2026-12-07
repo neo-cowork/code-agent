@@ -78,6 +78,7 @@ import {
 import { applyPermissionQueueEvent } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
+import { ToolDetails } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/ToolDetails';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
@@ -260,6 +261,19 @@ describe('改向作废第二张删除卡（/interrupt → supersedeForegroundInt
     expect(enLive.head).toContain(en.deliveryExperience.blocked);
     expect(enLive.reason).toBe('Superseded by your new message');
     expect(enLive.text).not.toContain('The approval was denied');
+
+    // 展开这一步的详情卡：带调用 id（tool_call_end 的 toolCallId）也认得直播取代，不补「可以重试一次」。
+    const liveCall: ToolCall = { id: 'call-delete-2', name: 'Bash', arguments: { command: 'rm call-delete-2.txt' }, result: { ...live, toolCallId: 'call-delete-2' } };
+    for (const [lang, table] of [['zh', zh], ['en', en]] as const) {
+      i18nState.lang = lang;
+      const card = render(<ToolDetails toolCall={liveCall} />);
+      const cardText = card.container.textContent ?? '';
+      expect(cardText).toContain(table.toolStepHumanize.notRunPrefix);
+      expect(cardText).toContain(table.decisionCard.permission.settledSuperseded);
+      expect(cardText).not.toContain(table.rendererHumanPipe.toolDetails.genericErrorDetail);
+      expect(cardText).not.toContain(table.outcomeWords['failed-approval-denied'].timeline.reason);
+      card.unmount();
+    }
 
     // 落库：同一轮里改向被检测到，staleIntentSteer 把这批结果加 staleIntent 再写进对话记录。
     const persisted: Message[] = [];

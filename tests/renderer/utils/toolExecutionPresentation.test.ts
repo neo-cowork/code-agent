@@ -827,8 +827,11 @@ describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消�
     const reason = humanizeToolFailureReason(call, translations);
     expect(reason).toBe(translations.decisionCard.permission.settledSuperseded);
     expect(reason).not.toBe(translations.outcomeWords['failed-approval-denied'].timeline.reason);
-    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata)?.summary)
-      .toBe(translations.decisionCard.permission.settledSuperseded);
+    // 展开卡：标题是「未执行」，原因放 detail（缺 detail 时卡片会补「可以重试一次」）。
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata)).toEqual({
+      summary: translations.toolStepHumanize.notRunPrefix,
+      detail: translations.decisionCard.permission.settledSuperseded,
+    });
     expect(resolveCollapsedFailureSummary(call, translations)).toBeNull();
   });
 
@@ -839,6 +842,11 @@ describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消�
     const reason = humanizeToolFailureReason(call, translations);
     expect(reason).toBe(translations.decisionCard.permission.settledSuperseded);
     expect(reason).not.toBe(translations.outcomeWords['failed-approval-denied'].timeline.reason);
+    // 展开卡带上调用 id 也认得直播取代；不带 id 时只能说这一步取消了。
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata, 'call-live')?.detail)
+      .toBe(translations.decisionCard.permission.settledSuperseded);
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata)?.detail)
+      .toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
   });
 
   it('取代文案中英各自成句：已被你的新消息取代 / Superseded by your new message', () => {
@@ -853,7 +861,8 @@ describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消�
     expect(reason).toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
     expect(reason).not.toBe(translations.outcomeWords['failed-approval-denied'].timeline.reason);
     expect(reason).not.toContain(translations.agentError.hostReasons[HostReasonCode.PermissionDeniedCancelled].summary.split('{toolName}')[0]);
-    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata)?.summary).toBe(reason);
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata, 'call-drained'))
+      .toEqual({ summary: translations.toolStepHumanize.notRunPrefix, detail: reason });
     expect(resolveCollapsedFailureSummary(call, translations)).toBeNull();
     // 只读探索档被取消也是机器取消：hostReason 是确认档位，denialSource 才是取消来源。
     const readOnly = deniedBash('call-read-only', 'cancelled', HostReasonCode.PermissionReadOnlyConfirmationRequired);

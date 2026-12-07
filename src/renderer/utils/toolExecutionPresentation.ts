@@ -431,6 +431,8 @@ export function humanizeToolError(
   toolName: string | undefined,
   t: Translations,
   metadata?: Record<string, unknown> | null,
+  /** 直播结果不带 staleIntent，认取代要靠调用 id 对上已决存证；拿不到时只认落库标记。 */
+  toolCallId?: string,
 ): HumanizedToolError | null {
   if (isRemindersReadAuthorizationFailure(toolName, metadata)) {
     return { summary: t.toolErrors.remindersReadDenied };
@@ -442,8 +444,10 @@ export function humanizeToolError(
       detail: outcome.reason,
     };
   }
-  // 这里拿不到调用 id，只认落库结果上的 staleIntent；直播里的取代由 humanizeToolFailureReason 补认。
-  if (isMachineCancelledApproval(metadata)) return { summary: machineCancelledApprovalReason(metadata, undefined, t) };
+  // 原因放 detail：展开卡缺 detail 时会补一句「可以重试一次」，对没执行的这一步是错的出路。
+  if (isMachineCancelledApproval(metadata)) {
+    return { summary: t.toolStepHumanize.notRunPrefix, detail: machineCancelledApprovalReason(metadata, toolCallId, t) };
+  }
   const originalHostReason = readHostReasonFromMetadata(metadata);
   const hostReason = typeof originalHostReason !== 'string'
     && originalHostReason?.code === HostReasonCode.PermissionReadOnlyConfirmationRequired
