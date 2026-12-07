@@ -19,6 +19,7 @@ import { BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS } from '../../../src/s
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { recordApprovedRmSettlementTargets } from '../../../src/host/session/approvedRmSettlementTargets';
+import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -39,7 +40,7 @@ const orchestration = vi.hoisted(() => ({
     sessionId: string,
     onEvent: (event: AgentEvent) => Promise<void>,
     content: string,
-    runMessages: Array<{ id: string; role: string; content: string; timestamp: number }>,
+    turn: { messages: Array<{ id: string; role: string; content: string; timestamp: number }>; taskId?: string },
   ) => Promise<void>>(),
 }));
 
@@ -103,7 +104,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     private sessionId = '';
 
-    constructor(private readonly config: { onEvent: (event: AgentEvent) => Promise<void> }) {}
+    constructor(private readonly config: { onEvent: (event: AgentEvent) => Promise<void>; backgroundTaskId?: string }) {}
 
     setSessionId(sessionId: string) {
       this.sessionId = sessionId;
@@ -124,7 +125,10 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
     }
 
     sendMessage(content: string) {
-      return orchestration.send(this.sessionId, this.config.onEvent, content, this.runMessages);
+      return orchestration.send(this.sessionId, this.config.onEvent, content, {
+        messages: this.runMessages,
+        taskId: this.config.backgroundTaskId,
+      });
     }
   },
 }));
@@ -223,12 +227,19 @@ async function runCommandCenterChild(sessionId: string, run: ChildRun) {
   });
   const center = new SessionCommandCenter(getTaskManager(), { projectTerminalResult: async () => undefined, wakeForegroundBrain: wake });
   const seen = { atChildEnd: -1, atWakeStart: -1, turns: 0 };
-  orchestration.send.mockImplementation(async (sid, onEvent, content, runMessages) => {
+  orchestration.send.mockImplementation(async (sid, onEvent, content, turn) => {
     seen.turns += 1;
     if (content === CHILD_PROMPT) {
+      // An approved delete makes the child's own completion skip its banner until settlement checks it.
+      if (run.trackedDelete && turn.taskId) {
+        const scratch = join(tmpdir(), `approved-delete-${turn.taskId}.txt`);
+        writeFileSync(scratch, 'scratch');
+        recordApprovedRmSettlementTargets(sid, turn.taskId, [scratch]);
+        rmSync(scratch);
+      }
       if (run.conclusion) {
         const message = { id: `child-report-${sid}`, role: 'assistant', content: run.conclusion, timestamp: Date.now() };
-        runMessages.push(message);
+        turn.messages.push(message);
         await onEvent({ type: 'message', data: message });
       }
       await onEvent({ type: 'task_complete', data: { turnId: `child-turn-${sid}`, duration: 2_000, toolsUsed: ['Read'] } });
@@ -272,10 +283,10 @@ async function runCommandCenterChild(sessionId: string, run: ChildRun) {
     });
     if (spawned.outcome !== 'started') throw new Error(`unexpected spawn outcome ${spawned.outcome}`);
     const taskId = spawned.task.id;
-    if (run.trackedDelete) recordApprovedRmSettlementTargets(sessionId, taskId, [join(tmpdir(), `already-deleted-${taskId}.txt`)]);
+    // Bounded wait for the chain to close; the assertions in each test decide what it produced.
     await vi.waitFor(() => expect(loggerHarness.entries.some((entry) => (
       entry.message === 'Background wake completion fallback banner' || entry.message === 'Background wake completion notice already sent'
-    ) && (entry.meta as { taskId?: unknown } | undefined)?.taskId === taskId)).toBe(true));
+    ) && (entry.meta as { taskId?: unknown } | undefined)?.taskId === taskId)).toBe(true)).catch(() => undefined);
     return { taskId, seen, recordWakeFailureNote };
   } finally {
     center.dispose();
@@ -734,6 +745,7 @@ describe('background subagent completion banner timing', () => {
     expect(notifications[0]?.createdAt).toBeGreaterThan(Number(report?.timestamp));
     expect(notifications[0]?.body).toBe('');
     expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: taskId })).toBe(true);
+    expect(loggerIncludes('Approved rm settlement targets consumed', { sessionId, runId: taskId, leftoverCount: 0 })).toBe(Boolean(run.trackedDelete));
     expect(loggerIncludes('Background wake completion notice already sent', { sessionId, taskId })).toBe(true);
   });
 
