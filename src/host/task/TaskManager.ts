@@ -10,6 +10,8 @@
 //   DB 覆盖回 idle——否则重启后侧栏把失败会话误显示为「已完成」。
 // - 成功终态沿用 'idle' 约定（与 codex/kimi 引擎 adapter 一致），
 //   侧栏经 messageCount 兜底推导为「已完成」。
+// - 定时运行的终态由 settlePrimaryRunSessionStatus 先落库。收尾走
+//   releaseSettledSession，只放运行时资源，不再把 sessions.status 写回 idle。
 // ============================================================================
 
 import { EventEmitter } from 'events';
@@ -715,6 +717,14 @@ export class TaskManager extends EventEmitter {
   }
 
   /**
+   * 定时运行收尾。终态已经落库并广播过，这里只放 orchestrator、队列和回合状态。
+   * 不写 sessions.status，也不改那次终态的 updated_at。
+   */
+  releaseSettledSession(sessionId: string): void {
+    this.cleanupSession(sessionId, { preservePersistedStatus: true });
+  }
+
+  /**
    * 设置工作目录
    */
   setWorkingDirectory(sessionId: string, directory: string): void {
@@ -1342,7 +1352,7 @@ export class TaskManager extends EventEmitter {
   /**
    * 清理会话资源
    */
-  private cleanupSession(sessionId: string): void {
+  private cleanupSession(sessionId: string, options?: { preservePersistedStatus?: boolean }): void {
     logger.debug(`Cleaning up session ${sessionId}`);
 
     // 移除 orchestrator
@@ -1355,6 +1365,11 @@ export class TaskManager extends EventEmitter {
     this.turnStateBySession.delete(sessionId);
     this.outcomeEventFilter.clear(sessionId);
     this.activeModelSpecs.delete(sessionId);
+
+    if (options?.preservePersistedStatus) {
+      this.sessionStates.delete(sessionId);
+      return;
+    }
 
     // 更新状态
     this.updateSessionState(sessionId, { status: 'idle' });
