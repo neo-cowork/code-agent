@@ -57,6 +57,40 @@ describe('image_process special inputs', () => {
     });
   });
 
+  it('returns promptly when an svg tag never closes', async () => {
+    await writeFile(path.join(workingDir, 'open-tag.svg'), `<${'a'.repeat(80_000)}`);
+
+    const started = Date.now();
+    const result = await execute({ input_path: 'open-tag.svg', action: 'convert' });
+
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(result.ok).toBe(false);
+  });
+
+  it('counts only real external hrefs outside comments and data urls', async () => {
+    await writeRedPng();
+    await writeFile(path.join(workingDir, 'logo.svg'), `<?xml version="1.0"?>
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="16">
+        <!-- <image href="red.png"/> -->
+        <![CDATA[ <image href="red.png"/> ]]>
+        <image href="#icon"/>
+        <image href="data:image/png;base64,aaaa"/>
+        <image href=" DATA:image/png,xx"/>
+        <image xlink:href="red.png" width="16" height="16"/>
+        <rect width="16" height="16" fill="blue"/>
+      </svg>`);
+
+    const result = await execute({ input_path: 'logo.svg', action: 'convert' });
+
+    expect(result).toMatchObject({
+      ok: true,
+      output: expect.stringContaining('1 referenced external image was not loaded.'),
+      meta: { externalRefsIgnored: 1 },
+    });
+    const pixels = await sharp(path.join(workingDir, 'logo_convert.png')).removeAlpha().raw().toBuffer();
+    expect([...pixels.subarray(0, 3)]).toEqual([0, 0, 255]);
+  });
+
   it('ignores an SVG image pointing to a neighboring red PNG', async () => {
     await writeRedPng();
     await writeFile(path.join(workingDir, 'logo.svg'), `${SVG_START}
