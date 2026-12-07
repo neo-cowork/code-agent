@@ -240,16 +240,15 @@
     "prepare": "husky"
   },
   "dependencies": {
-    "@ui-tars/sdk": "^1.2.3",
     "avr-vad": "^1.0.10",
     "better-sqlite3": "^13.0.3",
     "jszip": "^3.10.1",
     "keytar": "^7.9.0",
     "node-pty": "^1.1.0",
-    "onnxruntime-node": "^1.24.3",
+    "onnxruntime-node": "^1.31.1",
     "playwright": "^1.60.0",
     "playwright-core": "^1.60.0",
-    "sharp": "^0.35.3"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "^2.12.0",

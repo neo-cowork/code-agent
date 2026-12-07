@@ -1,6 +1,6 @@
 // MemoryEntriesManager 的纯函数逻辑，独立成模块以便单测直接消费
 // （组件内 export 的纯函数对 production knip 扫描是 dead export）。
-import type { MemoryEntry, MemoryEntryBatchReviewResult } from '@shared/contract/memory';
+import type { MemoryChangeJournalRow, MemoryEntry, MemoryEntryBatchReviewResult } from '@shared/contract/memory';
 import type { zh } from '../../../../i18n/zh';
 
 type BatchReviewLabels = typeof zh.settings.memory.entries.batchReview;
@@ -46,6 +46,14 @@ export function findSourceSessionRef(entry: MemoryEntry | null | undefined): Mem
     if (notProvablyForeign?.messageId) return { sessionId, messageId: notProvablyForeign.messageId };
   }
   return { sessionId, messageId: null };
+}
+
+/**
+ * 变更历史行的唤醒会话（N-MEM-JOURNAL-SOURCEJUMP-FU1-FU1-FIX）：只有 actor=role_wake 且
+ * journal 带可用 session_id 的行能跳。归因跟着这一次变更走，条目级来源（findSourceSessionRef）不动。
+ */
+export function wakeSessionIdForJournalRow(row: Pick<MemoryChangeJournalRow, 'actor' | 'sessionId'>): string | null {
+  return row.actor === 'role_wake' ? usableSessionId(row.sessionId) : null;
 }
 
 /** 批量转正的可勾选集合：仅「可见 + candidate + 非 directive」；directive 必须逐条人工审。 */

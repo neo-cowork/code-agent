@@ -121,6 +121,13 @@ export const agentErrorZh = {
     backgroundContinuing: { one: '后台还有 {count} 个代理在继续，完成后会告诉你', other: '后台还有 {count} 个代理在继续，完成后会告诉你' },
     rateLimitedInline: '模型服务商限流，稍后重试',
     hostReasons: hostReasonZh,
+    // 连接器「可以做什么」里设为「阻止」的操作被拦（N-CONNECTOR-PRESET-BLOCK-EXPLAIN）：指回那个开关，不指「权限与安全」。
+    connectorPresetBlocked: {
+      // 选哪份共享词（连接器名、操作名、入口、档位）；与本表语言一致。
+      locale: 'zh' as 'zh' | 'en',
+      summary: '「{action}」已设为「{block}」，没有执行',
+      detail: '你在「{location}」里把「{action}」设为了「{block}」。想继续的话，请把它改成{switchTo}，再让 Neo 重试。',
+    },
     // 连续同因折叠（N-UI-AGENT-ERROR-REPEAT-COLLAPSE）：早先失败轮压成的灰字行
     // 与整卡上的「连续 N 次」说明。noRetry 只用于重试必然无效的分类：说明情况 + 给下一步，
     // 不说「再发也不会好」这类像在怪用户的话（N-FIX-AGENT-ERROR-CARD-STICKS-TO-LATER-TURNS）。
@@ -250,6 +257,11 @@ export const agentErrorEn: typeof agentErrorZh = {
     backgroundContinuing: { one: '{count} agent is still working in the background. I’ll let you know when it finishes.', other: '{count} agents are still working in the background. I’ll let you know when they finish.' },
     rateLimitedInline: 'Model provider rate limit reached. Retry in a moment',
     hostReasons: hostReasonEn,
+    connectorPresetBlocked: {
+      locale: 'en',
+      summary: '"{action}" is set to "{block}", so it did not run',
+      detail: 'You set "{action}" to "{block}" in {location}. To go ahead, change it to {switchTo}, then ask Neo to try again.',
+    },
     mutedLine: 'No reply · {reason}',
     shortReasons: {
       auth: 'account authorization failed',
