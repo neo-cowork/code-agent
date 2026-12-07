@@ -3,7 +3,8 @@
 // ============================================================================
 //
 // 用户中途改向（steer）时，被作废的交互审批卡按会话记一份：改向时刻 + 每张卡的操作指纹
-// （工具名 + toolExecutor 算好的账本形参数 sha256，即 hashLedgerFormArgs）。直到这个会话的
+// （工具名 + toolExecutor 算好的账本形参数 sha256，即 hashLedgerFormArgs；命令类再按「命令 + 执行位置」
+// 记一份，模型重试时常只换一句步骤说明 description，命令本身不变，仍是同一个操作）。直到这个会话的
 // 下一条用户消息到来之前：
 //   - 同指纹的再次请求不出卡，按「已被你的新消息取代」机器取消，并告诉模型别再原样重试
 //     （同 openai/codex 的做法：改向后到达的审批按 Abort 处理，不把一个「被拒」交给模型去重试）；
@@ -14,6 +15,7 @@
 import type { AgentEvent, PermissionAskResult, PermissionRequest } from '../../shared/contract';
 import { getDatabase } from '../services/core/databaseService';
 import { createLogger } from '../services/infra/logger';
+import { hashLedgerFormArgs } from './parkedApprovalSurvival';
 
 const logger = createLogger('SteerSupersede');
 
@@ -30,9 +32,19 @@ interface SteerEntry {
 
 const steers = new Map<string, SteerEntry>();
 
-/** 工具名 + 账本形参数指纹。没有参数指纹的请求（工具体内直发、无 tool call id）不参与。 */
-function fingerprintOf(request: Pick<PermissionRequest, 'tool' | 'argsFingerprint'>): string | undefined {
-  return request.argsFingerprint ? `${request.tool}:${request.argsFingerprint}` : undefined;
+/**
+ * 一个操作的指纹：工具名 + 账本形参数指纹；命令类另加「工具名 + 命令原文 + 执行位置」。
+ * 2026-12-07 真跑：后台 run 被改向作废后 7 秒原样再要同一条 rm，参数里只有 description 从「删除第二个旧草稿」
+ * 换成「重试删除第二个旧草稿」——只认全参数指纹就把它当成了另一个操作。
+ * 两样都没有的请求（工具体内直发、无 tool call id）不参与。
+ */
+function fingerprintsOf(request: Pick<PermissionRequest, 'tool' | 'argsFingerprint' | 'details'>): string[] {
+  const details = request.details as Record<string, unknown> | undefined;
+  const command = typeof details?.command === 'string' ? details.command.trim() : '';
+  return [
+    ...(request.argsFingerprint ? [`${request.tool}:args:${request.argsFingerprint}`] : []),
+    ...(command ? [`${request.tool}:command:${hashLedgerFormArgs({ command, sourceId: details?.sourceId, at: details?.relativePathWithinSource })}`] : []),
+  ];
 }
 
 /** 一次改向开始：这个会话上一次改向的记录作废，从此刻重新记。 */
@@ -44,14 +56,14 @@ export function beginSteerSupersede(sessionId: string | null | undefined, steerM
 
 /** 改向作废了一张卡：记下它的操作指纹。各审批岛在作废时逐张调用。 */
 export function noteSteerSuperseded(request: PermissionRequest): void {
-  const fingerprint = fingerprintOf(request);
-  if (!request.sessionId || !fingerprint) return;
+  const fingerprints = fingerprintsOf(request);
+  if (!request.sessionId || fingerprints.length === 0) return;
   let entry = steers.get(request.sessionId);
   if (!entry) {
     entry = { steeredAt: Date.now(), fingerprints: new Set() };
     steers.set(request.sessionId, entry);
   }
-  entry.fingerprints.add(fingerprint);
+  for (const fingerprint of fingerprints) entry.fingerprints.add(fingerprint);
 }
 
 /** 这个会话来了下一条用户消息：改向记录作废。改向本身起的那一轮（同一条消息）不算。 */
@@ -71,8 +83,7 @@ export function refuseSupersededReRequest(
   emit: (event: AgentEvent) => void,
 ): PermissionAskResult | undefined {
   const entry = request.sessionId ? steers.get(request.sessionId) : undefined;
-  const fingerprint = fingerprintOf(request);
-  if (!entry || !fingerprint || !entry.fingerprints.has(fingerprint)) return undefined;
+  if (!entry || !fingerprintsOf(request).some((fingerprint) => entry.fingerprints.has(fingerprint))) return undefined;
   logger.info('Re-request after steer blocked as superseded', {
     requestId: request.id,
     sessionId: request.sessionId,

@@ -36,7 +36,7 @@ describe('改向作废登记', () => {
     state.messages = [];
   });
 
-  it('同指纹重问被拦下并发出已取代事件；别的会话、别的参数、没有参数指纹的请求不受影响', () => {
+  it('同指纹重问被拦下并发出已取代事件；别的会话、别的参数、没有任何指纹的请求不受影响', () => {
     beginSteerSupersede('s1');
     noteSteerSuperseded(request());
     const events: AgentEvent[] = [];
@@ -52,10 +52,27 @@ describe('改向作废登记', () => {
       data: expect.objectContaining({ id: 'perm-2', parentToolUseId: 'call-2', resolved: true, decision: 'superseded' }),
     }]);
     expect(refuseSupersededReRequest(request({ id: 'perm-3', sessionId: 's2' }), emit)).toBeUndefined();
-    expect(refuseSupersededReRequest(request({ id: 'perm-4', argsFingerprint: 'fp-rm-3' }), emit)).toBeUndefined();
+    expect(refuseSupersededReRequest(request({ id: 'perm-4', argsFingerprint: 'fp-rm-3', details: { command: 'rm old-draft-3.txt' } }), emit)).toBeUndefined();
     expect(refuseSupersededReRequest(request({ id: 'perm-5', tool: 'Write' }), emit)).toBeUndefined();
-    expect(refuseSupersededReRequest(request({ id: 'perm-6', argsFingerprint: undefined }), emit)).toBeUndefined();
+    expect(refuseSupersededReRequest(request({ id: 'perm-6', type: 'file_write', argsFingerprint: undefined, details: { path: '/tmp/a.md' } }), emit)).toBeUndefined();
     expect(events).toHaveLength(1);
+  });
+
+  it('命令类重试只换了步骤说明（参数指纹不同、命令与位置相同）仍算同一操作；换个目录执行同一命令不算', () => {
+    beginSteerSupersede('s1');
+    noteSteerSuperseded(request({ details: { command: 'rm old-draft-2.txt', description: '删除第二个旧草稿', sourceId: 'src-1', relativePathWithinSource: 'drafts' } as PermissionRequest['details'] }));
+    const retried = request({
+      id: 'perm-retry',
+      argsFingerprint: 'fp-rm-2-with-new-description',
+      details: { command: 'rm old-draft-2.txt', description: '重试删除第二个旧草稿', sourceId: 'src-1', relativePathWithinSource: 'drafts' } as PermissionRequest['details'],
+    });
+    expect(refuseSupersededReRequest(retried, () => {})).toMatchObject({ approved: false, denialSource: 'cancelled' });
+    const elsewhere = request({
+      id: 'perm-elsewhere',
+      argsFingerprint: 'fp-rm-2-elsewhere',
+      details: { command: 'rm old-draft-2.txt', sourceId: 'src-1', relativePathWithinSource: 'archive' } as PermissionRequest['details'],
+    });
+    expect(refuseSupersededReRequest(elsewhere, () => {})).toBeUndefined();
   });
 
   it('下一条用户消息清掉记录；改向自己起的那一轮（同一条消息）不清；再次改向重新记', () => {

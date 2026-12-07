@@ -1699,9 +1699,9 @@ describe('AgentOrchestrator', () => {
         .filter((request) => request.parentToolUseId === toolCallId);
       try {
         const executor = await executorReady.promise;
-        const rm = (draft: number, toolCallId: string) => executor.execute(
+        const rm = (draft: number, toolCallId: string, description?: string) => executor.execute(
           'Bash',
-          { command: `rm old-draft-${draft}.txt` },
+          { command: `rm old-draft-${draft}.txt`, ...(description ? { description } : {}) },
           { sessionId, currentToolCallId: toolCallId, sourceMessageId: anchor.id },
         );
 
@@ -1726,6 +1726,11 @@ describe('AgentOrchestrator', () => {
         // ② 同参数再要：不出卡（没有未裁决的 permission_request），按已取代收口。
         await expect(rm(2, 'call-rm-2-again')).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
         expect(requestsFor('call-rm-2-again')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+        expect(manager.listPendingPermissionRequests()).toEqual([]);
+        // 真跑里模型重试时只把步骤说明换成「重试删除…」：参数指纹变了，命令和位置没变，仍是同一操作。
+        await expect(rm(2, 'call-rm-2-retry', '重试删除第二个旧草稿')).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        expect(requestsFor('call-rm-2-retry')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+        expect(requestsFor('call-rm-2-retry')[0]?.argsFingerprint).not.toBe(card.argsFingerprint);
         expect(manager.listPendingPermissionRequests()).toEqual([]);
 
         // ② 换参数：照常出卡；③ 卡上不再把改向前那句话当「来自你的消息」。
