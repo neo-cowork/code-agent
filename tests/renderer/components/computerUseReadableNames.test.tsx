@@ -275,7 +275,7 @@ const A4_OBSERVE_PROOF: SurfaceEvidenceCardV1 = {
 };
 
 function a4StoredSession() {
-  return surfaceSession({
+  const session = surfaceSession({
     id: 'a4',
     conversationId: CONVERSATION_ID,
     title: 'Calculator',
@@ -288,6 +288,8 @@ function a4StoredSession() {
     evidence: [A4_OBSERVE_PROOF],
     outputs: [{ ref: 'surface-output://ed2932a1-1748-4321-9584-a14be3f25115', kind: 'artifact', label: 'Output 1' }],
   });
+  // 落库会话回读后只剩「从检查点续跑」（host normalizePersistedSnapshot 同口径）。
+  return { ...session, availableControls: ['continue' as const] };
 }
 
 // ---------------------------------------------------------------------------
@@ -475,6 +477,7 @@ describe.each(['zh', 'en'] as const)('computer use execution panel (%s)', (lang)
         conversationId={CONVERSATION_ID}
         sessions={[a4StoredSession()]}
         now={1795914977000}
+        onControl={() => undefined}
       />,
     );
     const panel = getByRole('region', { name: COPY[lang].heading });
@@ -490,6 +493,14 @@ describe.each(['zh', 'en'] as const)('computer use execution panel (%s)', (lang)
     expect(evidence.textContent).toContain(COPY[lang].evidenceAnalyzed);
     expect(within(panel).getByTestId('surface-output-entry').textContent).toContain(COPY[lang].output);
     expectNoInternalNames(container.textContent);
+    // 悬停提示 / 读屏名也算上屏文案：续跑按钮的说明不出现 Session 等内部词。
+    const hover = Array.from(panel.querySelectorAll('[title], [aria-label]'))
+      .flatMap((element) => [element.getAttribute('title'), element.getAttribute('aria-label')])
+      .filter(Boolean)
+      .join('\n');
+    expect(hover).toContain(lang === 'en' ? 'Create a new controlled run' : '以这条只读记录为起点，新建一次受控执行');
+    expectNoInternalNames(hover);
+    if (lang === 'zh') expect(hover).not.toMatch(/Session/);
   });
 });
 
