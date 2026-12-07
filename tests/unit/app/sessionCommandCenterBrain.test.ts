@@ -63,7 +63,7 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
   // 「不要说 X」和 X 写在同一句是经典失效形态——这道门钉住「只讲能做什么」，
   // 防止有人再把负向枚举加回来。
   it('does not hand the model the refusal vocabulary it echoed back', () => {
-    for (const name of ['WebSearch', 'ToolSearch']) {
+    for (const name of ['WebSearch', 'WebFetch', 'ToolSearch']) {
       expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).not.toContain(name);
     }
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT.match(/\bBash\b/g)).toHaveLength(1);
@@ -95,6 +95,12 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
     for (const intent of ['跑命令', '联网查证', '等待审批', '生成级长任务']) {
       expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain(intent);
     }
+  });
+
+  it('routes opening a URL or using the browser directly to delegate_task', () => {
+    const [context] = getSessionCommandCenterBrainContextForPrompt('用浏览器打开 https://example.com');
+    expect(context).toContain('用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。');
+    expect(context).toContain('只调用本轮工具表中的工具。');
   });
 
   it('routes an explicitly named command method to a background task with positive wording', () => {

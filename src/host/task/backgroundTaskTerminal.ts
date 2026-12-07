@@ -18,10 +18,14 @@ import type { SessionStatus } from '../../shared/contract/session';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
 import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
+import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
+import { formatSessionTaskDeliveryFailure, formatSessionTaskOutcomeNotDone, formatSessionTaskUserDenied } from '../../shared/constants/sessionCommandCenter';
+import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { broadcastToRenderer } from '../platform';
 import { getSessionManager, notificationService } from '../services';
+import { resolveStoredRunTerminalConclusion, type RunTerminalConclusion } from './runTerminalConclusion';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
@@ -150,28 +154,57 @@ export function trackBackgroundRunGoalAbort(
  *    markCompleted，成功通知由 markCompleted 内发（research/auto-agent 成功形状，r4）。
  * 已被 task_complete 收过的条目被 running-guard 挡住，天然幂等。
  */
+export function formatRunTerminalConclusionFailure(conclusion: RunTerminalConclusion): string | undefined {
+  const locale = resolveSessionTaskResultLocale();
+  if (conclusion.detail === 'user_denied') return formatSessionTaskUserDenied(locale);
+  return formatSessionTaskDeliveryFailure(conclusion.detail, locale)
+    ?? formatSessionTaskOutcomeNotDone(locale, 'failed');
+}
+
+export interface BackgroundRunTerminalCloseResult {
+  settlementInput: BackgroundRunSettlementInput;
+  inBackground: boolean;
+  hasUnfinishedDelegates?: boolean;
+}
+
 export async function closeBackgroundRunAtTerminal(
   sessionId: string,
   eventType: 'agent_complete' | 'agent_cancelled',
   errors: Map<string, BackgroundRunErrorRecord>,
   runId?: string,
-): Promise<void> {
+  options: { settlementInput?: BackgroundRunSettlementInput } = {},
+): Promise<BackgroundRunTerminalCloseResult> {
   const runError = errors.get(sessionId);
   errors.delete(sessionId);
   const backgroundManager = getBackgroundTaskManager();
   const isBackground = backgroundManager.isInBackground(sessionId) && backgroundManager.isTaskRunning(sessionId);
   const leftovers = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
     isBackground && eventType === 'agent_complete' && !runError);
-  const settlementInput = eventType === 'agent_cancelled'
+  const conclusion = eventType === 'agent_complete' && !runError
+    ? await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal')
+    : { status: 'completed' as const };
+  const conclusionError = conclusion.status === 'error'
+    ? { status: 'error' as const, errorMessage: formatRunTerminalConclusionFailure(conclusion), ...leftovers }
+    : undefined;
+  const settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }
     : runError
       ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
-      : { status: 'completed' as const, ...leftovers };
+      : conclusionError ?? { status: 'completed' as const, ...leftovers });
   if (!backgroundManager.isInBackground(sessionId)) {
-    recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
-    return;
+    const hasUnfinishedDelegates = recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
+    return { settlementInput, inBackground: false, hasUnfinishedDelegates };
   }
+  // 终态卡片常驻列表直到用户清除：到点已不是 running 的卡片不归这一轮，settleOrHold 会被
+  // running-guard 挡下（not_running），这一轮按前台轮回报，调用方照常发前台完成通知。
+  const ownsRunningRow = backgroundManager.isTaskRunning(sessionId);
   await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, settlementInput);
+  if (ownsRunningRow) return { settlementInput, inBackground: true };
+  return {
+    settlementInput,
+    inBackground: false,
+    hasUnfinishedDelegates: recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput),
+  };
 }
 
 /**
@@ -193,11 +226,15 @@ export async function settlePrimaryRunSessionStatus(
   sessionId: string,
   eventType: 'agent_complete' | 'agent_cancelled',
   errors: Map<string, BackgroundRunErrorRecord>,
+  runId?: string,
 ): Promise<void> {
   const runError = errors.get(sessionId);
+  const conclusion = eventType === 'agent_complete' && !runError
+    ? await resolveStoredRunTerminalConclusion(sessionId, runId)
+    : { status: 'completed' as const };
   const status: SessionStatus = eventType === 'agent_cancelled'
     ? 'interrupted'
-    : runError && !runError.goalAbortOnly ? 'error' : 'completed';
+    : (runError && !runError.goalAbortOnly) || conclusion.status === 'error' ? 'error' : 'completed';
   const updatedAt = Date.now();
   try {
     await getSessionManager().updateSession(sessionId, { status, updatedAt });

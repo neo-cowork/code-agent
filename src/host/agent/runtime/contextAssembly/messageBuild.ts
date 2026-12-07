@@ -40,6 +40,7 @@ import {
   type ProjectSystemPromptResult,
 } from '../../../prompts/projectSystemPrompt';
 import { getTrustedRemotePromptFragmentsRevision } from '../../../prompts/remoteFragments';
+import { DEFERRED_MEMORY_READ_GUIDANCE, GUI_TOOL_ROUTING } from '../../../prompts/base/tools';
 import {
   GAME_ARTIFACT_CONTRACT_PROMPT,
   GAME_ARTIFACT_REPAIR_CONTRACT_PROMPT,
@@ -160,6 +161,7 @@ export function buildDynamicPromptCacheKey(
     ctx.runtime.systemPrompt || '',
     ctx.runtime.workingDirectory || '',
     String(ctx.runtime.isDefaultWorkingDirectory),
+    String(ctx.runtime.foregroundToolFace),
     String(ctx.runtime.turn.isSimpleTaskMode),
     String(ctx.runtime.enableToolDeferredLoading),
     ctx.runtime.modelConfig.provider || '',
@@ -253,6 +255,11 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
   } else {
     // Keep the entry point's existing identity/routing instructions when rebuilding requests.
     systemPrompt = ctx.runtime.systemPrompt || getPromptForTask();
+    if (ctx.runtime.foregroundToolFace) {
+      systemPrompt = systemPrompt.toString()
+        .replace(`${GUI_TOOL_ROUTING}\n`, '')
+        .replace(DEFERRED_MEMORY_READ_GUIDANCE, '- Use the injected memory context; never directly Read/Glob this directory.');
+    }
   }
 
   // provider 变体（roadmap 2.4）：按 provider 家族追加纪律段落
@@ -362,8 +369,8 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
     systemPrompt = await buildEnhancedSystemPrompt(systemPrompt, userQuery, ctx.runtime.turn.isSimpleTaskMode);
   }
 
-  systemPrompt = injectWorkingDirectoryContext(systemPrompt, ctx.runtime.workingDirectory, ctx.runtime.isDefaultWorkingDirectory);
-  systemPrompt += buildRuntimeModeBlock(ctx.runtime.workingDirectory);
+  systemPrompt = injectWorkingDirectoryContext(systemPrompt, ctx.runtime.workingDirectory, ctx.runtime.isDefaultWorkingDirectory, ctx.runtime.foregroundToolFace);
+  systemPrompt += buildRuntimeModeBlock(ctx.runtime.workingDirectory, ctx.runtime.foregroundToolFace);
   recordBasePromptLayer(ctx, systemPrompt, projectSystemPrompt.custom === null ? CONTEXT_LEDGER.BASE_SOURCE.TASK : CONTEXT_LEDGER.BASE_SOURCE.PROJECT, appendedBlocks.values());
 
   // GAP-023: 注入块优先级排序 —— 能力发现类块（plugins / skills / deferred-tools）
