@@ -87,7 +87,7 @@ export function emitCommandCenterToolStart(input: CommandCenterToolStartInput): 
   return preannounce;
 }
 
-export function applyCommandCenterPreannounce(
+function applyCommandCenterPreannounce(
   response: ModelResponse,
   preannounce: string,
   userMessage = '',
