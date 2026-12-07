@@ -551,12 +551,12 @@ export function createForegroundWake(
 
     inFlightSessions.add(sessionId);
     let turnRan = false;
-    // The helper deferred its banner to this wake. A skipped, failed, or silent
-    // wake needs a fallback for a completed task. A deferred wake still has a report owner.
-    const emitWakeCompletionFallback = status === 'completed'
-      ? createBackgroundWakeCompletionFallback(sessionId, dependencies.logger, task.id)
-      : undefined;
     try {
+      // The helper deferred its banner to this wake. A skipped, failed, or silent
+      // wake needs a fallback for a completed task. A deferred wake still has a report owner.
+      const emitWakeCompletionFallback = status === 'completed'
+        ? await createBackgroundWakeCompletionFallback(sessionId, dependencies.logger, task.id)
+        : undefined;
       const session = await dependencies.loadSession(sessionId);
       if (!session) {
         // 已重新入队则 pending 的所有权交给 defer；耗尽则留给 finally 清掉

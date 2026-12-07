@@ -28,9 +28,10 @@ async function flushWake(sessionId: string): Promise<void> {
   if (!batch) return;
   pendingWakeBySession.delete(sessionId);
   let recordFailure: ((error: unknown) => Promise<void>) | undefined;
-  const emitFallbackCompletionBanner = createBackgroundWakeCompletionFallback(sessionId, logger);
+  let emitFallbackCompletionBanner: ((reason: string) => Promise<void>) | undefined;
 
   try {
+    emitFallbackCompletionBanner = await createBackgroundWakeCompletionFallback(sessionId, logger);
     const { getTaskManager } = await import('../task/TaskManager');
     const { getApplicationRunRegistry } = await import('../app/applicationRunRegistry');
     const taskManager = getTaskManager();
@@ -170,7 +171,7 @@ async function flushWake(sessionId: string): Promise<void> {
       error: String(error),
     });
     await recordFailure?.(error);
-    await emitFallbackCompletionBanner('wake_start_failed');
+    await emitFallbackCompletionBanner?.('wake_start_failed');
   }
 }
 

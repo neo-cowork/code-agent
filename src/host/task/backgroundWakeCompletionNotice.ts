@@ -1,10 +1,9 @@
-import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
-
-export function createBackgroundWakeCompletionFallback(
+export async function createBackgroundWakeCompletionFallback(
   sessionId: string,
   logger: { info(message: string, meta?: unknown): void; warn(message: string, meta?: unknown): void },
   taskId?: string,
-): (reason: string) => Promise<void> {
+): Promise<(reason: string) => Promise<void>> {
+  const { getBackgroundTaskManager } = await import('../session/backgroundTaskManager');
   const manager = getBackgroundTaskManager();
   // TaskManager can dismiss a terminal row when the wake starts. Preserve its
   // ownership for this wake even after that row is removed.
