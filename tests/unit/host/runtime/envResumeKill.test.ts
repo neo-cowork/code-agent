@@ -43,7 +43,10 @@ async function killThenRecover(parkMode: string, recoverMode: string): Promise<{
     // level, and the EnvResumeWaiter arm/stop lines are the evidence under test.
     const args = ['--import', 'tsx', script, mode, directory, file, parkMode];
     if (parkPid !== undefined) args.push(String(parkPid));
-    const env = { ...process.env, CODE_AGENT_CLI_MODE: 'true', CODE_AGENT_WEB_MODE: 'false', DEBUG: mode.startsWith('park') ? 'false' : 'true', CODE_AGENT_NO_RUNTIME_AUTOINSTALL: '1', CODE_AGENT_DATA_DIR: directory, NO_COLOR: '1' };
+    // ProcessEnv keeps the index signature so FORCE_COLOR can be removed.
+    // A fresh object of only the keys written here does not have that property,
+    // and FORCE_COLOR left set makes Node ignore NO_COLOR in the child.
+    const env: NodeJS.ProcessEnv = { ...process.env, CODE_AGENT_CLI_MODE: 'true', CODE_AGENT_WEB_MODE: 'false', DEBUG: mode.startsWith('park') ? 'false' : 'true', CODE_AGENT_NO_RUNTIME_AUTOINSTALL: '1', CODE_AGENT_DATA_DIR: directory, NO_COLOR: '1' };
     delete env.FORCE_COLOR;
     const child = spawn(process.execPath, args, {
       env,
