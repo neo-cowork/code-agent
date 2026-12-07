@@ -14,6 +14,7 @@
 // ============================================================================
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import type {
   ToolHandler,
@@ -28,8 +29,27 @@ import { createFileArtifact } from '../../../tools/artifacts/artifactMeta';
 import { buildMediaArtifactMetadata } from '../../../tools/artifacts/mediaArtifactMetadata';
 import { imageProcessSchema as schema } from './imageProcess.schema';
 import { requireSharp } from '../../../runtime/sharpRuntime';
+import { decodeHeic } from '../../../tools/media/systemImageDecode';
 
-const SUPPORTED_FORMATS = ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'];
+const SUPPORTED_FORMATS = ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff', 'svg', 'heic', 'heif'];
+
+const HEIC_DECODE_ERROR = 'Tell the user in their language, in one sentence, that the photo could not be opened and they can resend it as a JPEG from their iPhone (Most Compatible) or export it as a PNG using File → Export in Preview. Omit technical details.';
+
+function countSvgExternalRefs(svg: Buffer): number {
+  // Inspect quoted XML attributes for reporting. The buffer loader enforces isolation.
+  const tags = /<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>|<\?[^]*?\?>|<[\w:.-]+((?:"[^"]*"|'[^']*'|[^"'<>])*)>/g;
+  const attributes = /\s+([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let count = 0;
+  for (const [, tag] of svg.toString('utf8').matchAll(tags)) {
+    if (tag === undefined) continue;
+    for (const [, name, doubleQuoted, singleQuoted] of tag.matchAll(attributes)) {
+      if (name !== 'href' && name !== 'xlink:href') continue;
+      const target = (doubleQuoted ?? singleQuoted).trim();
+      if (!target.startsWith('#') && !/^data:/i.test(target)) count += 1;
+    }
+  }
+  return count;
+}
 
 interface ImageProcessParams {
   input_path?: string;
@@ -164,8 +184,44 @@ export async function executeImageProcess(
       };
     }
 
+    const isSvg = inputExt === 'svg';
+    const isHeic = inputExt === 'heic' || inputExt === 'heif';
+    const isSpecialInput = isSvg || isHeic;
+    let outputFormat = params.format || (isSpecialInput ? 'png' : inputExt);
+    let sharpInput: string | Buffer = absInputPath;
+    let externalRefsIgnored = 0;
+
+    if (isSvg) {
+      const svg = await fs.promises.readFile(absInputPath, { signal: ctx.abortSignal });
+      externalRefsIgnored = countSvgExternalRefs(svg);
+      // A filename gives librsvg a base URL for local file references.
+      sharpInput = svg;
+    }
+
+    if (isHeic) {
+      let tempDir: string | undefined;
+      try {
+        if (process.platform !== 'darwin') throw new Error('System image decoder requires macOS');
+        tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'image-process-'));
+        const tempPath = path.join(tempDir, 'decoded.png');
+        await decodeHeic(absInputPath, tempPath, 'png');
+        sharpInput = await fs.promises.readFile(tempPath, { signal: ctx.abortSignal });
+        if (sharpInput.length === 0) throw new Error('System image decoder returned an empty image');
+      } catch (error) {
+        if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
+        ctx.logger.warn('image_process HEIC decode failed', { reason: String(error) });
+        return { ok: false, code: 'IMAGE_DECODE_UNAVAILABLE', error: HEIC_DECODE_ERROR };
+      } finally {
+        if (tempDir) await fs.promises.rm(tempDir, { recursive: true, force: true });
+      }
+    }
+
     const sharp = requireSharp();
-    const metadata = await withAbort(sharp(absInputPath).metadata(), ctx.abortSignal);
+    let image = sharp(sharpInput);
+    const metadata = await withAbort(image.metadata(), ctx.abortSignal);
+    if (isSpecialInput) {
+      ctx.logger.info('image_process special input decoded', { kind: isSvg ? 'svg-buffer' : 'heic-system' });
+    }
     const originalSize = fs.statSync(absInputPath).size;
 
     ctx.emit({
@@ -174,16 +230,14 @@ export async function executeImageProcess(
       message: `🖼️ 处理中: ${path.basename(absInputPath)} (${metadata.width}x${metadata.height})`,
     } as never);
 
-    let image = sharp(absInputPath);
-    let outputFormat: string = params.format || inputExt;
     let actionDescription = '';
 
     switch (action) {
       case 'convert':
-        if (!params.format) {
+        if (!params.format && !isSpecialInput) {
           return { ok: false, error: '格式转换需要指定 format 参数', code: 'INVALID_ARGS' };
         }
-        actionDescription = `格式转换 → ${params.format.toUpperCase()}`;
+        actionDescription = `格式转换 → ${outputFormat.toUpperCase()}`;
         break;
 
       case 'compress':
@@ -309,6 +363,9 @@ export async function executeImageProcess(
       fallbackUsed: usedInputFallback,
     });
 
+    const externalRefsNotice = externalRefsIgnored > 0
+      ? `\n\n${externalRefsIgnored} referenced external ${externalRefsIgnored === 1 ? 'image was' : 'images were'} not loaded.`
+      : '';
     return {
       ok: true,
       output: `✅ 图片处理完成！
@@ -320,8 +377,9 @@ export async function executeImageProcess(
 📦 处理后: ${formatFileSize(outputStats.size)} (${compressionRatio}% ${Number(compressionRatio) > 0 ? '减少' : '增加'})
 📄 文件: ${finalPath}
 
-点击上方路径可直接打开。`,
+点击上方路径可直接打开。${externalRefsNotice}`,
       meta: {
+        ...(externalRefsIgnored > 0 ? { externalRefsIgnored } : {}),
         artifact: await createFileArtifact(finalPath, schema.name, ctx, {
           kind: 'image',
           mimeType: `image/${outputFormat === 'jpg' ? 'jpeg' : outputFormat}`,
