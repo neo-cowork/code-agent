@@ -28,6 +28,14 @@ vi.mock('../../../src/host/tools/shell/dynamicDescription', () => ({
 vi.mock('../../../src/host/services/infra/notificationService', () => ({
   notificationService: { notifyNeedsInput: vi.fn(), retractNeedsInput: vi.fn() },
 }));
+// 不往磁盘写诊断日志（同 messageProcessor.stopHook.test.ts 的替身）。
+vi.mock('../../../src/host/mcp/logCollector.js', () => ({
+  logCollector: {
+    agent: vi.fn(),
+    tool: vi.fn(),
+    browser: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  },
+}));
 
 const i18nState = vi.hoisted(() => ({ lang: 'zh' as 'zh' | 'en' }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
