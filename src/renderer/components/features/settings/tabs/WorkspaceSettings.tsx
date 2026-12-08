@@ -887,85 +887,88 @@ const ConfigScopeLayerBlock: React.FC<{
   layer: ConfigScopeLayer;
   onReveal: (path: string) => void;
   labels: WorkspaceSettingsText;
-}> = ({ layer, onReveal, labels }) => (
-  <div className="px-3 py-3">
-    <div className="mb-2 flex items-center justify-between gap-3">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="rounded-md border border-zinc-700 bg-zinc-800 p-1 text-zinc-300">
-          {scopeIcon(layer.id)}
-        </span>
-        <div className="min-w-0">
-          <div className="text-sm font-medium text-zinc-200">{scopeLayerLabel(layer.id, labels.scopeLayers)}</div>
-          <div className="truncate text-[11px] text-zinc-500" title={layer.description}>
-            {layer.description}
+}> = ({ layer, onReveal, labels }) => {
+  const layerTitle = scopeLayerLabel(layer.id, labels.scopeLayers);
+  return (
+    <div className="px-3 py-3">
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="rounded-md border border-zinc-700 bg-zinc-800 p-1 text-zinc-300">
+            {scopeIcon(layer.id)}
+          </span>
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-zinc-200">{layerTitle}</div>
+            <div className="truncate text-[11px] text-zinc-500" title={layer.description}>
+              {layer.description}
+            </div>
           </div>
         </div>
+        <div className="shrink-0 text-[11px] text-zinc-500">
+          {layer.presentCount}{labels.configScope.presentCountMiddle}{layer.items.length}{labels.configScope.presentCountSuffix}
+        </div>
       </div>
-      <div className="shrink-0 text-[11px] text-zinc-500">
-        {layer.presentCount}{labels.configScope.presentCountMiddle}{layer.items.length}{labels.configScope.presentCountSuffix}
-      </div>
-    </div>
-    {layer.items.length === 0 ? (
-      <div className="rounded border border-zinc-800 bg-zinc-950/40 px-3 py-2 text-xs text-zinc-500">
-        {labels.configScope.noWorkspacePrefix}{scopeLayerLabel(layer.id, labels.scopeLayers)}{labels.configScope.noWorkspaceSuffix}
-      </div>
-    ) : (
-      <div className="overflow-hidden rounded border border-zinc-800">
-        <table className="w-full table-fixed text-left text-xs">
-          <tbody className="divide-y divide-zinc-800">
-            {layer.items.map((item) => {
-              const canReveal = item.exists && item.kind !== 'runtime' && !isWebMode();
-              return (
-                <tr key={item.id} className="bg-zinc-950/25">
-                  <td className="w-[28%] px-3 py-2 align-top">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-zinc-200">{item.label}</span>
-                      {item.private && (
-                        <span className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                          {labels.configScope.privateBadge}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 text-[11px] leading-relaxed text-zinc-500">
-                      {item.description}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    <code className="block truncate text-[11px] text-zinc-300" title={formatPathForDisplay(item.path)}>
-                      {formatPathForDisplay(item.path)}
-                    </code>
-                    {item.detail && (
-                      <div className="mt-1 text-[11px] text-zinc-500">{item.detail}</div>
-                    )}
-                    {item.warning && (
-                      <div className="mt-1 flex items-start gap-1.5 text-[11px] leading-relaxed text-badge-warning">
-                        <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                        <span>{item.warning}</span>
+      {layer.items.length === 0 ? (
+        <div className="rounded border border-zinc-800 bg-zinc-950/40 px-3 py-2 text-xs text-zinc-500">
+          {labels.configScope.noWorkspacePrefix}{layerTitle}{labels.configScope.noWorkspaceSuffix}
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded border border-zinc-800">
+          <table className="w-full table-fixed text-left text-xs">
+            <tbody className="divide-y divide-zinc-800">
+              {layer.items.map((item) => {
+                const canReveal = item.exists && item.kind !== 'runtime' && !isWebMode();
+                return (
+                  <tr key={item.id} className="bg-zinc-950/25">
+                    <td className="w-[28%] px-3 py-2 align-top">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-zinc-200">{item.label}</span>
+                        {item.private && (
+                          <span className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                            {labels.configScope.privateBadge}
+                          </span>
+                        )}
                       </div>
-                    )}
-                  </td>
-                  <td className="w-[160px] px-3 py-2 align-top">
-                    <div className="flex items-center justify-end gap-2">
-                      <span className={`rounded border px-1.5 py-0.5 text-[10px] ${scopeStatusClass(item.status)}`}>
-                        {scopeStatusLabel(item, labels.scopeStatus)}
-                      </span>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={!canReveal}
-                        onClick={() => onReveal(item.path)}
-                        leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
-                      >
-                        {labels.actions.locate}
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    )}
-  </div>
-);
+                      <div className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+                        {item.description}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 align-top">
+                      <code className="block truncate text-[11px] text-zinc-300" title={formatPathForDisplay(item.path)}>
+                        {formatPathForDisplay(item.path)}
+                      </code>
+                      {item.detail && (
+                        <div className="mt-1 text-[11px] text-zinc-500">{item.detail}</div>
+                      )}
+                      {item.warning && (
+                        <div className="mt-1 flex items-start gap-1.5 text-[11px] leading-relaxed text-badge-warning">
+                          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                          <span>{item.warning}</span>
+                        </div>
+                      )}
+                    </td>
+                    <td className="w-[160px] px-3 py-2 align-top">
+                      <div className="flex items-center justify-end gap-2">
+                        <span className={`rounded border px-1.5 py-0.5 text-[10px] ${scopeStatusClass(item.status)}`}>
+                          {scopeStatusLabel(item, labels.scopeStatus)}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={!canReveal}
+                          onClick={() => onReveal(item.path)}
+                          leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
+                        >
+                          {labels.actions.locate}
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+};
