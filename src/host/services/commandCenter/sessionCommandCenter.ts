@@ -3,6 +3,7 @@ import { readableBrowserPage, browserPageFromOutput } from '../../agent/subagent
 import { collectDeliverableFileArtifacts } from '../../tools/artifacts/collectDeliverableFileArtifacts';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../session/approvedRmSettlementTargets';
 import { settleBackgroundOnTaskComplete } from '../../task/backgroundTaskTerminal';
+import { settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { resolveBackgroundRunSettlement } from '../../session/backgroundRunSettlement';
 import { backgroundChildAdmitted, backgroundChildSettled, backgroundParentOwnsChildNotice } from '../../session/backgroundSettlementHold';
 import { registerBackgroundRunGrantScope, releaseRunGrantScope } from '../../permissions/runGrantScope';
@@ -973,20 +974,34 @@ export class SessionCommandCenter {
         clearSessionCommandTaskMarker(task.id);
       }
     }
+    let wakeSkipped = 'wake_skipped_delete_incomplete';
     if (task.leftoverPaths) {
       // The plain result and failure notification already report the outcome. A wake
       // turn would also emit a generic completion notification for the same session.
       logger.info('foreground_wake_skipped_delete_incomplete', { taskId: task.id });
     } else if (task.sensitiveStepReport) {
+      wakeSkipped = 'wake_skipped_sensitive_step_report';
       logger.info('foreground_wake_skipped_sensitive_step_report', { taskId: task.id });
     } else if (terminalResultDelivered && (task.stopped?.kind === 'step_cap' || task.stopped?.kind === 'no_conclusion' || task.verdict === 'mail_send_blocked')) {
+      wakeSkipped = 'wake_skipped_stop_note_delivered';
       logger.info('foreground_wake_skipped_stop_note_delivered', { taskId: task.id });
     } else {
+      wakeSkipped = '';
       void Promise.resolve(this.wakeForegroundBrain(task, status)).catch((error) => {
         logger.warn('Failed to wake text foreground brain after task settlement', {
           taskId: task.id,
           message: error instanceof Error ? error.message : String(error),
         });
+      });
+    }
+    // No wake will report this child, so the banner it withheld for one is settled here.
+    if (wakeSkipped) {
+      void settleWakeCompletionNotice({
+        sessionId: task.sessionId,
+        taskId: task.id,
+        marks: takeWithheldCompletionNoticeMarks(task.sessionId, task.id),
+        reason: wakeSkipped,
+        logger,
       });
     }
 
