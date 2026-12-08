@@ -45,7 +45,10 @@ export function voiceStartRunSpeech(shortName: string, outcome: VoiceStartRunOut
     return `现在对用户说：「『${shortName}』已经排在同一条任务线后面，前一件结束就开始。」`;
   }
   if (outcome === 'requires_choice') {
-    return '并发槽已经占满，已通过 AskUserQuestion 请用户选择排队或顶替哪一件；等待回答，不要替用户选。';
+    return [
+      `现在对用户说：「现在同时在做的任务已经满了，『${shortName}』你是想先排队等前面的做完，还是换掉一件正在做的？」`,
+      '已通过 AskUserQuestion 请用户选择排队或替换哪一件；等待回答，不要替用户选。',
+    ].join('\n');
   }
   // 谎报的根治（批 X ①，2026-07-30）：上一版返回「已经排上队，还在后台跑，没做完。
   // 别说已经完成」——「已排队」是个可润色的状态名词，离「已完成」只差一次善意润色，
