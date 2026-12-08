@@ -13,6 +13,9 @@ const SHORT_NAME = '写入';
 /** 「已经开始」的各种说法——模型只要收到其中任何一种就会向用户复述。 */
 const STARTED_CLAIMS = ['已经开始', '开始做', '已经在跑', '已经派出'];
 
+/** 内部工程槽位黑话——语音模型会把工具回执直接念给电话那头的人，绝不许出现在台词指令里。 */
+const SLOT_JARGON = ['并发槽', '槽', '占满'];
+
 describe('startRun 结果 → 通话 brain 台词', () => {
   it('started：这是唯一允许说「已经开始做」的一种', () => {
     const speech = voiceStartRunSpeech(SHORT_NAME, 'started');
@@ -38,15 +41,24 @@ describe('startRun 结果 → 通话 brain 台词', () => {
     for (const claim of STARTED_CLAIMS) expect(speech).not.toContain(claim);
   });
 
-  it('requires_choice：正在等用户选，更不该说已经开始', () => {
+  it('requires_choice：用大白话提示已满并让用户选排队或替换，不漏工程槽位黑话且不声称已开始', () => {
     const speech = voiceStartRunSpeech(SHORT_NAME, 'requires_choice');
 
+    expect(speech).toContain(SHORT_NAME);
+    expect(speech).toContain('现在对用户说：');
+    expect(speech).toContain('就说这一个意思');
+    expect(speech).toContain('排队');
+    expect(speech).toContain('暂不创建');
+    expect(speech).toContain('替换');
+    expect(speech).toContain('已通过 AskUserQuestion 请用户选择');
     expect(speech).toContain('等待回答');
+    expect(speech).toContain('不要替用户选');
     for (const claim of STARTED_CLAIMS) expect(speech).not.toContain(claim);
+    for (const jargon of SLOT_JARGON) expect(speech).not.toContain(jargon);
   });
 
   it('短名原样带进每一种台词：用户听到的必须是他自己那件活的名字', () => {
-    for (const outcome of ['started', 'queued', 'reused'] as const) {
+    for (const outcome of ['started', 'queued', 'reused', 'requires_choice'] as const) {
       expect(voiceStartRunSpeech('周报', outcome)).toContain('周报');
     }
   });
