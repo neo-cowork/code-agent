@@ -36,7 +36,10 @@ const mocks = vi.hoisted(() => {
     logger,
     getCurrentUser: vi.fn(),
     hasVerifiedSession: vi.fn(() => true),
-    getSession: vi.fn(async () => ({
+    getSession: vi.fn(async (): Promise<{
+      data: { session: { access_token: string; user: { id: string } } | null };
+      error: unknown;
+    }> => ({
       data: { session: { access_token: 'token-user-1', user: { id: 'user-1' } } },
       error: null,
     })),
@@ -326,7 +329,7 @@ describe('renderer bundle RLS predicates from migrations', () => {
 
   it('does not push renderer bundle attempts while the cached user is unverified (auth.uid() = null)', async () => {
     mocks.hasVerifiedSession.mockReturnValue(false);
-    mocks.getSession.mockResolvedValue({ data: { session: { access_token: 'token-user-1', user: { id: USER_ID } } }, error: null });
+    mocks.getSession.mockResolvedValue({ data: { session: null }, error: null });
     mocks.storage.getUnsyncedRendererBundleAttempts.mockReturnValue([rendererAttempt()]);
     const service = await makeService();
 
@@ -336,6 +339,24 @@ describe('renderer bundle RLS predicates from migrations', () => {
     expect(capturedUpserts.filter((call) => call.table === 'telemetry_renderer_bundle_attempts')).toEqual([]);
     expect(mocks.storage.markRendererBundleAttemptsSynced).not.toHaveBeenCalled();
     expect(skipReasons()).toEqual(['unverified_or_missing_jwt']);
+  });
+
+  it('uploads when trust is still cached but getSession already has a matching access token', async () => {
+    mocks.hasVerifiedSession.mockReturnValue(false);
+    mocks.getSession.mockResolvedValue({
+      data: { session: { access_token: 'token-user-1', user: { id: USER_ID } } },
+      error: null,
+    });
+    mocks.storage.getUnsyncedRendererBundleAttempts.mockReturnValue([rendererAttempt()]);
+    const service = await makeService();
+
+    await expect(service.upload()).resolves.toBe(0);
+
+    const attemptUpserts = capturedUpserts.filter((call) => call.table === 'telemetry_renderer_bundle_attempts');
+    expect(attemptUpserts).toHaveLength(1);
+    expect(attemptUpserts[0]?.rows[0]).toMatchObject({ user_id: USER_ID });
+    expect(policyAllows(USER_ID, USER_ID)).toBe(true);
+    expect(mocks.storage.markRendererBundleAttemptsSynced).toHaveBeenCalledWith(['attempt-1']);
   });
 
   it('does not push when the JWT user does not match the cached user', async () => {
@@ -390,6 +411,7 @@ describe('renderer bundle RLS predicates from migrations', () => {
 
     mocks.getCurrentUser.mockReturnValue({ id: USER_ID });
     mocks.hasVerifiedSession.mockReturnValue(false);
+    mocks.getSession.mockResolvedValue({ data: { session: null }, error: null });
     await service.upload();
     await service.upload();
     expect(skipReasons()).toEqual(['no_user', 'unverified_or_missing_jwt']);
@@ -435,6 +457,21 @@ describe('renderer bundle RLS predicates from migrations', () => {
       { reason: 'unverified_or_missing_jwt', error: failure },
     );
   });
+
+  it('logs a later getSession exception after an unverified skip that had no error', async () => {
+    mocks.getSession.mockResolvedValue({ data: { session: null }, error: null });
+    const service = await makeService();
+    await service.upload();
+
+    const failure = new Error('session refresh failed');
+    mocks.getSession.mockRejectedValue(failure);
+    await service.upload();
+
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Telemetry upload skipped: unverified_or_missing_jwt',
+      { reason: 'unverified_or_missing_jwt', error: failure },
+    );
+  });
 });
 
 describe('TelemetryUploaderService syncAutoUpload verified session', () => {
@@ -454,11 +491,10 @@ describe('TelemetryUploaderService syncAutoUpload verified session', () => {
     vi.useRealTimers();
   });
 
-  it('does not start while the cached user is unverified, and starts after the session is verified', async () => {
+  it('starts while trust is still cached so upload() can read a late JWT', async () => {
     service.syncAutoUpload({ id: USER_ID });
     await vi.advanceTimersByTimeAsync(0);
-    expect(upload).not.toHaveBeenCalled();
-    expect(skipReasons()).toEqual(['unverified_or_missing_jwt']);
+    expect(upload).toHaveBeenCalledTimes(1);
 
     mocks.hasVerifiedSession.mockReturnValue(true);
     service.syncAutoUpload({ id: USER_ID });

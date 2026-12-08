@@ -172,8 +172,8 @@ export class TelemetryUploaderService implements Disposable {
   private enabled = true; // 运行时开关（privacy.cloudUpload）
   // 登录态曾经要求自动上传。关开关会停掉调度；重新打开时只有这个标记为真才恢复。
   private autoUploadWanted = false;
-  // auth-gated skip 只在原因变化时记一次，避免每 5min 刷同一条。
-  private authSkipReason: 'no_user' | 'unverified_or_missing_jwt' | null = null;
+  // auth-gated skip 只在原因和异常原文都没变时记一次，避免每 5min 刷同一条。
+  private authSkipKey: string | null = null;
   private uploadHealth: TelemetryUploadHealth = {
     lastUploadAt: null,
     lastUploadError: null,
@@ -217,12 +217,10 @@ export class TelemetryUploaderService implements Disposable {
    * webServer 的登录回调走这里，测试不用把整台 server 拉起来。
    */
   syncAutoUpload(user: unknown): void {
-    const auth = getAuthService();
-    // 方法缺失（旧测试桩）视为未显式拒绝。缓存态 hasVerifiedSession() === false 时不启动，
-    // 否则启动即用未验证身份去写 RLS 表，anon 请求会 42501。
-    const verifiedFlagAllows = auth.hasVerifiedSession?.() !== false;
-    this.autoUploadWanted = user != null && verifiedFlagAllows;
-    if (user != null && !verifiedFlagAllows) this.noteAuthSkip('unverified_or_missing_jwt');
+    // 启动后台校验超时后 sessionTrustState 会停在 cached，且不一定再发登录回调，
+    // 但本地 access token 可能还没过期。定时器照常起，真正写不写由 upload() 看 getSession。
+    // 没有 token 就跳过，不会用缓存 user id 发 anon 请求去撞 42501。
+    this.autoUploadWanted = user != null;
     if (this.autoUploadWanted && this.enabled) this.startAutoUpload();
     else this.stopAutoUpload();
   }
@@ -261,10 +259,12 @@ export class TelemetryUploaderService implements Disposable {
     }
   }
 
-  /** 原因没变就不再打。no_user 与 unverified_or_missing_jwt 要能从日志直接分开。 */
+  /** 原因和异常原文都没变就不再打。no_user 与 unverified_or_missing_jwt 要能从日志直接分开。 */
   private noteAuthSkip(reason: 'no_user' | 'unverified_or_missing_jwt', error?: unknown): void {
-    if (this.authSkipReason === reason) return;
-    this.authSkipReason = reason;
+    const detail = error instanceof Error ? error.message : (error === undefined ? '' : String(error));
+    const key = `${reason}\0${detail}`;
+    if (this.authSkipKey === key) return;
+    this.authSkipKey = key;
     logger.warn(`Telemetry upload skipped: ${reason}`, {
       reason,
       ...(error !== undefined ? { error } : {}),
@@ -272,16 +272,22 @@ export class TelemetryUploaderService implements Disposable {
   }
 
   /**
-   * getSession 不存在时（未接 supabase auth 的测试桩）沿用缓存 user id。
-   * 存在时必须有 access_token，且 session.user.id 与缓存用户一致，否则不传。
-   * getSession 抛错时把异常原样带回，调用方写进跳过日志，避免和 token 空、id 不一致混成一条没细节的警告。
+   * getSession 存在时必须有 access_token，且 session.user.id 与缓存用户一致，否则不传。
+   * 信任态仍是 cached 也不提前拒绝：后台校验超时后标志会停在 cached，token 可能还在。
+   * 没有 getSession 的旧测试桩，只在没有显式 hasVerifiedSession() === false 时沿用缓存 id。
+   * getSession 抛错时把异常原样带回，调用方写进跳过日志。
    */
   private async readVerifiedSessionUserId(
     cachedUserId: string,
   ): Promise<{ userId: string | null; error?: unknown }> {
     const client = getSupabase() as { auth?: { getSession?: () => Promise<unknown> } };
     const authApi = client.auth;
-    if (!authApi || typeof authApi.getSession !== 'function') return { userId: cachedUserId };
+    if (!authApi || typeof authApi.getSession !== 'function') {
+      // 旧测试桩没有 getSession。缓存态（hasVerifiedSession() === false）不能退回缓存 id，
+      // 那正是 anon 请求撞 42501 的路径。方法缺失且没有显式拒绝时，才沿用缓存 id。
+      if (getAuthService().hasVerifiedSession?.() === false) return { userId: null };
+      return { userId: cachedUserId };
+    }
     let raw: unknown;
     try {
       raw = await authApi.getSession();
@@ -380,14 +386,10 @@ export class TelemetryUploaderService implements Disposable {
       this.noteAuthSkip('no_user');
       return 0;
     }
-    // 缓存用户（sessionTrustState = 'cached'）还没有已验证 JWT。此时去写 RLS 表，
-    // auth.uid() 为 null，必中 42501。等登录回调把会话标成 verified 再传。
-    if (auth.hasVerifiedSession?.() === false) {
-      this.noteAuthSkip('unverified_or_missing_jwt');
-      return 0;
-    }
     // 先占住 uploading 再 await getSession。反馈提交会同步再入 upload()，
     // 等待期间放行会共享 roundFailureSignature，后入的那轮能把已记下的失败签名清掉。
+    // 不在这里因 hasVerifiedSession() === false 直接返回：后台校验超时后信任态会停在
+    // cached，本地 token 仍可能有效。有没有 JWT 以 getSession 为准，没有 token 才跳过。
     this.uploading = true;
     const verified = await this.readVerifiedSessionUserId(user.id);
     if (!verified.userId) {
@@ -396,7 +398,7 @@ export class TelemetryUploaderService implements Disposable {
       return 0;
     }
     const userId = verified.userId;
-    this.authSkipReason = null;
+    this.authSkipKey = null;
 
     this.roundFailureSignature = null;
     this.roundFailureIsNonRetryable = false;
