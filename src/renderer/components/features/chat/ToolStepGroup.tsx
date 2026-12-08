@@ -40,6 +40,7 @@ import { findPendingPlanApproval, getPlanApprovalRecord } from '../../../utils/p
 import { PlanApprovalEvidence } from '../../PlanApprovalCard';
 import { isDelegationTool } from '../../../utils/agentActivity';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
+import { useSearchToolReveal } from './searchToolReveal';
 import { buildToolStatusLineCopy, envWaitingStepText } from '../../../utils/toolStatusLinePresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords';
 import { useAppStore } from '../../../stores/appStore';
@@ -149,7 +150,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           stepStatus,
           tc.stepLabel,
           { notRun: terminal.notRun, skipped: terminal.skipped, handedOff: terminal.handedOff, handoffTask: terminal.handoffTask, helperOutcomes: readHelperOutcomes(tc.metadata), connectorPrefixRendered: Boolean(connectorId), delegationReceipt: tc.name === 'delegate_session'
-            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result }) : undefined },
+            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result }) : undefined, resultMetadata: tc.metadata },
         );
         if (!connectorId) return step;
         const connector = getHumanToolLabel({
@@ -313,7 +314,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     const timedOut = request.decision === 'timeout';
     const superseded = request.decision === 'superseded';
     const statusLabel = superseded
-      ? p.settledSuperseded
+      ? `${p.settledSuperseded} · ${p.settledSupersededHint}`
       : timedOut ? p.settledTimeout : denied ? p.settledDenied : p.settledAllowed;
     // 批了但没成功（失败或还没结果）：回执只说批准了什么，不用完成时；结论由失败行给一次。
     const humanizedStep = denied || timedOut || toolCall.success === true
@@ -324,6 +325,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         toolCall.shortDescription,
         denied || timedOut ? 'failed' : 'completed',
         toolCall.stepLabel,
+        { resultMetadata: toolCall.metadata },
       )
       : humanizeApprovedToolAction(request.tool, requestDetails, t, toolCall.stepLabel);
     const connectorLabel = getHumanToolLabel({
@@ -415,9 +417,11 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   );
   const isFailureStatus = status === 'error' || status === 'partial';
   const needsUserActionShell = isFailureStatus && hasEscalatedError;
-  // 三态档位（ADR-043）：需介入失败/用户已展开 → 全展开；未冻结且流式中且有正在跑的
+  const searchReveal = useSearchToolReveal();
+  const hasSearchReveal = Boolean(searchReveal && toolCalls.some((tc) => tc.id === searchReveal.toolCallId));
+  // 三态档位（ADR-043）：需介入失败/搜索命中揭示/用户已展开 → 全展开；未冻结且流式中且有正在跑的
   // 一步且组内还没出现失败 → 中间档；其余 → 收起。中间档不进 aria-expanded 语义。
-  const tier: 'collapsed' | 'truncated' | 'expanded' = forceExpandOnFailure || expanded
+  const tier: 'collapsed' | 'truncated' | 'expanded' = forceExpandOnFailure || hasSearchReveal || expanded
     ? 'expanded'
     : !userToggled && isStreamingTurn && runningToolCall && !isFailureStatus
       ? 'truncated'
@@ -505,8 +509,8 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return (
       <div
         className="my-0.5"
-        data-deferred-content={!isStreamingTurn ? 'tool-card' : undefined}
-        style={!isStreamingTurn ? getDeferredContentStyle('toolCard') : undefined}
+        data-deferred-content={!isStreamingTurn && !hasSearchReveal ? 'tool-card' : undefined}
+        style={!isStreamingTurn && !hasSearchReveal ? getDeferredContentStyle('toolCard') : undefined}
       >
         <ToolCallDisplay
           sessionLive={isStreamingTurn || undefined}
@@ -528,8 +532,8 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   return (
     <div
       className="my-0.5"
-      data-deferred-content={!isStreamingTurn ? 'tool-card' : undefined}
-      style={!isStreamingTurn ? getDeferredContentStyle('toolCard') : undefined}
+      data-deferred-content={!isStreamingTurn && !hasSearchReveal ? 'tool-card' : undefined}
+      style={!isStreamingTurn && !hasSearchReveal ? getDeferredContentStyle('toolCard') : undefined}
     >
       <button
         onClick={() => {

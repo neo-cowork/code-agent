@@ -367,7 +367,10 @@ export class SemanticResearchOrchestrator {
       createdAt: state.startTime,
     };
 
-    return await generator.generate(pseudoPlan, reportStyle);
+    // 来源表 = 抓到的页面（url + 标题），第 N 项对应 [srcN]：同一张表驱动提示词与收尾引用核对
+    const sourceTable = state.sources.map(({ title, url }) => ({ title, url }));
+
+    return await generator.generate(pseudoPlan, reportStyle, {}, sourceTable);
   }
 
   /**

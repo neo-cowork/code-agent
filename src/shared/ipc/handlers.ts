@@ -86,6 +86,7 @@ export interface IpcInvokeHandlers {
   [IPC_CHANNELS.AGENT_SEND_MESSAGE]: (message: string | AgentMessageRequest) => Promise<void>;
   [IPC_CHANNELS.AGENT_CANCEL]: (payload?: AgentCancelRequest) => Promise<void>;
   [IPC_CHANNELS.AGENT_PERMISSION_RESPONSE]: (requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>) => Promise<void>;
+  [IPC_CHANNELS.AGENT_LIST_PENDING_PERMISSIONS]: () => Promise<PermissionRequest[]>;
   [IPC_CHANNELS.AGENT_DOOM_LOOP_HANDBACK]: (sessionId: string, choice: 'retry' | 'stop') => Promise<boolean>;
 
   // Session
@@ -425,6 +426,7 @@ export interface IpcInvokeHandlers {
 
   // Channel (多通道接入)
   [IPC_CHANNELS.CHANNEL_LIST_ACCOUNTS]: () => Promise<ChannelAccount[]>;
+  [IPC_CHANNELS.CHANNEL_GET_HTTP_API_KEY]: (accountId: string) => Promise<string | null>;
   [IPC_CHANNELS.CHANNEL_LIST_CONVERSATIONS]: (accountId: string) => Promise<ChannelConversationListResponse>;
   [IPC_CHANNELS.CHANNEL_GET_TYPES]: () => Promise<Array<{ type: ChannelType; name: string; description?: string }>>;
   [IPC_CHANNELS.CHANNEL_ADD_ACCOUNT]: (request: AddChannelAccountRequest) => Promise<ChannelAccount>;
@@ -617,6 +619,8 @@ export interface NotificationShowEvent {
   title: string;
   body: string;
   sessionId: string;
+  /** Distinct chat targets carried by a folded notification. */
+  sessionIds?: string[];
   /** Source cron job for explicit login-wall consent from the notification. */
   jobId?: string;
   /** Signed-out connector card to focus when the notification is opened. */
@@ -643,6 +647,8 @@ export interface NotificationShowEvent {
   failure?: boolean;
   /** needs-input 通知的去重键（审批请求 id）。审批裁决后 host 按它广播 retract 撤回。 */
   dedupeKey?: string;
+  /** needs-input 通知请求审批的工具名；renderer 折叠同会话一阵审批横幅时据此列出操作名。 */
+  tool?: string;
   /** 撤回事件：按 dedupeKey 撤掉 renderer 侧「离开期间的提醒」队列里那条 needs-input；不弹任何 OS 通知。 */
   retract?: boolean;
 }
@@ -715,6 +721,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.PLANNING_EVENT]: (event: PlanningEvent) => void;
   [IPC_CHANNELS.SECURITY_TOOL_CREATE_REQUEST]: (request: ToolCreateRequestEvent) => void;
   [IPC_CHANNELS.USER_QUESTION_ASK]: (request: UserQuestionRequest) => void;
+  [IPC_CHANNELS.USER_QUESTION_CLOSED]: (request: Pick<UserQuestionRequest, 'id' | 'sessionId'>) => void;
   [IPC_CHANNELS.CANVAS_PROPOSAL_ASK]: (request: CanvasOpProposal) => void;
   [IPC_CHANNELS.CANVAS_PROPOSAL_CANCEL]: (payload: { requestId: string }) => void;
   [IPC_CHANNELS.CANVAS_VIDEO_ASK]: (request: CanvasVideoRequest) => void;

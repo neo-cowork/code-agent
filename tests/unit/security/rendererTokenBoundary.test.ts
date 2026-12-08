@@ -65,6 +65,8 @@ const ALLOWLIST: AllowlistEntry[] = [
   { file: 'src/shared/ipc/handlers.ts', name: 'accessToken', reason: 'AUTH_PASSWORD_RESET_CALLBACK 事件载荷：深链恢复 token 写穿转发给 host，非 host 存量凭据回传' },
   { file: 'src/shared/ipc/handlers.ts', name: 'refreshToken', reason: 'AUTH_PASSWORD_RESET_CALLBACK 事件载荷：深链恢复 token 写穿转发给 host，非 host 存量凭据回传' },
   // IPC 通道名字符串常量，不是数据载荷。
+  { file: 'src/shared/ipc/channels.ts', name: 'GET_HTTP_API_KEY', reason: 'HTTP API 密钥的专用复制操作通道名，用户点击后按账号请求，常量本身不含凭据' },
+  { file: 'src/shared/ipc/legacy-channels.ts', name: 'CHANNEL_GET_HTTP_API_KEY', reason: '专用复制操作在类型化 IPC 表中的通道名映射，不承载凭据' },
   { file: 'src/shared/ipc/legacy-channels.ts', name: 'SETTINGS_TEST_API_KEY', reason: 'IPC 通道名字符串常量（settings:test-api-key），非凭据数据' },
   { file: 'src/shared/ipc/legacy-channels.ts', name: 'SECURITY_CHECK_API_KEY_CONFIGURED', reason: 'IPC 通道名字符串常量，非凭据数据' },
 
@@ -73,6 +75,7 @@ const ALLOWLIST: AllowlistEntry[] = [
   { file: 'src/renderer/stores/authStore.ts', name: 'refreshToken', reason: '密码重置回调 token：来自恢复链接深链，转发 host 建会话后仅暂存供改密弹窗用，非 host 回传的存量凭据' },
 
   // ---- UI 状态（与凭据无关的同名物）----
+  { file: 'src/renderer/components/features/settings/tabs/ChannelHttpApiKey.tsx', name: 'apiKeySet', reason: '解构出的静态文案，用于显示密钥已设置，值不含密钥' },
   { file: 'src/renderer/components/features/chat/ActiveConversationRewindBanner.tsx', name: 'refreshToken', reason: '同名异物：会话重做后的 UI 重取计数器（number），与认证 token 无关' },
   { file: 'src/renderer/components/features/expert/RoleWakeLedger.tsx', name: 'refreshToken', reason: '同名异物：角色页「现在运行」结束后的重拉计数器（number），父组件递增触发 refetch，与认证 token 无关' },
   { file: 'src/renderer/components/StatusBar/modelSwitcherHelpers.tsx', name: 'api_key_payg', reason: '计费模式判别值 api_key_payg（按量付费徽标样式键），非凭据' },
@@ -116,6 +119,7 @@ const ALLOWLIST: AllowlistEntry[] = [
   { file: 'src/renderer/components/features/settings/tabs/PrivacySettings.tsx', name: 'outboundSecretMask', reason: '布尔设置开关（privacy.outboundSecretMask，出云密钥掩码），不承载凭据值' },
   { file: 'src/renderer/components/features/settings/tabs/VisualModelsSettings.tsx', name: 'apiKey', reason: '视觉模型表单态：用户手输、只写' },
   { file: 'src/renderer/components/features/settings/tabs/VoiceApiKeyConfig.tsx', name: 'apiKey', reason: '语音 key 表单态：用户手输、只写' },
+  { file: 'src/renderer/components/features/settings/tabs/VoiceInputSettings.tsx', name: 'apiKey', reason: 'Groq 密钥行的 settings set 载荷成员（models.providers.groq.apiKey）：用户手输、只写，空串=移除；回显只走掩码，host 只回 apiKeySource' },
   { file: 'src/renderer/components/features/settings/tabs/VoiceModelSettings.tsx', name: 'apiKey', reason: '语音 provider 表单态：用户手输、只写' },
   { file: 'src/renderer/components/onboarding/modelOnboarding.ts', name: 'apiKey', reason: 'onboarding 选型入参：用户手输 key 写向 host' },
   { file: 'src/renderer/components/onboarding/ModelOnboardingModal.tsx', name: 'apiKey', reason: 'onboarding 表单态：用户手输 key 写向 host' },
@@ -167,7 +171,10 @@ const ALLOWLIST: AllowlistEntry[] = [
   { file: 'src/renderer/i18n/enSettingsSystem.ts', name: 'requiresClientSecret', reason: 'i18n 文案键，值为说明文案' },
   { file: 'src/renderer/i18n/enSettingsSystem.ts', name: 'secret', reason: 'i18n 文案键，值为表单标签' },
   { file: 'src/renderer/i18n/enSettingsWork.ts', name: 'apiKeyCopied', reason: 'i18n 文案键，值为复制成功提示' },
+  { file: 'src/renderer/i18n/enSettingsWork.ts', name: 'apiKeyCopyFailed', reason: 'i18n 文案键，值为复制失败提示' },
   { file: 'src/renderer/i18n/enSettingsWork.ts', name: 'apiKeyPlaceholder', reason: 'i18n 文案键，值为输入框占位文案' },
+  { file: 'src/renderer/i18n/enSettingsWork.ts', name: 'apiKeySet', reason: 'i18n 文案键，值为密钥已设置的静态提示' },
+  { file: 'src/renderer/i18n/enSettingsWork.ts', name: 'appSecretLabel', reason: 'i18n 文案键，值为应用密钥输入框标签' },
   { file: 'src/renderer/i18n/enSettingsWork.ts', name: 'copyApiKey', reason: 'i18n 文案键，值为按钮文案' },
   { file: 'src/renderer/i18n/onboarding.ts', name: 'apiKeyPlaceholder', reason: 'i18n 文案键，值为输入框占位文案' },
   { file: 'src/renderer/i18n/onboarding.ts', name: 'missingApiKey', reason: 'i18n 文案键，值为校验提示文案' },
@@ -216,7 +223,10 @@ const ALLOWLIST: AllowlistEntry[] = [
   { file: 'src/renderer/i18n/zhSettingsSystem.ts', name: 'requiresClientSecret', reason: 'i18n 文案键，值为说明文案' },
   { file: 'src/renderer/i18n/zhSettingsSystem.ts', name: 'secret', reason: 'i18n 文案键，值为表单标签' },
   { file: 'src/renderer/i18n/zhSettingsWork.ts', name: 'apiKeyCopied', reason: 'i18n 文案键，值为复制成功提示' },
+  { file: 'src/renderer/i18n/zhSettingsWork.ts', name: 'apiKeyCopyFailed', reason: 'i18n 文案键，值为复制失败提示' },
   { file: 'src/renderer/i18n/zhSettingsWork.ts', name: 'apiKeyPlaceholder', reason: 'i18n 文案键，值为输入框占位文案' },
+  { file: 'src/renderer/i18n/zhSettingsWork.ts', name: 'apiKeySet', reason: 'i18n 文案键，值为密钥已设置的静态提示' },
+  { file: 'src/renderer/i18n/zhSettingsWork.ts', name: 'appSecretLabel', reason: 'i18n 文案键，值为应用密钥输入框标签' },
   { file: 'src/renderer/i18n/zhSettingsWork.ts', name: 'copyApiKey', reason: 'i18n 文案键，值为按钮文案' },
 ];
 

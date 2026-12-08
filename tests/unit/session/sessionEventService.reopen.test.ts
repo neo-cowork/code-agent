@@ -104,7 +104,7 @@ describe('SessionEventService database handle lifecycle', () => {
       format: 'cjs',
       logLevel: 'silent',
       external: ['better-sqlite3', 'keytar', 'playwright', 'playwright-core', 'chromium-bidi',
-        'sharp', 'node-pty', '@ui-tars/sdk', 'onnxruntime-node'],
+        'sharp', 'node-pty', 'onnxruntime-node'],
       alias: { electron: './src/web/electronMock.ts', pdfkit: 'pdfkit/js/pdfkit.standalone.js' },
     });
     const portProbe = createServer();

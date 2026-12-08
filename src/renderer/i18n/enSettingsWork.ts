@@ -272,7 +272,11 @@ export const enSettingsWork = {
         lark: 'Lark',
         telegram: 'Telegram',
       },
+      apiKeySet: 'API key set',
       modal: {
+        credentialSet: 'Set. Leave blank to keep it.',
+        appSecretLabel: 'App Secret',
+        botTokenLabel: 'Bot Token',
         addTitle: 'Add channel',
         editTitle: 'Edit channel',
         nameLabel: 'Name',
@@ -346,6 +350,7 @@ export const enSettingsWork = {
         deleteConfirm: 'Delete this channel?',
         deleted: 'Channel deleted',
         deleteFailed: 'Delete failed',
+        apiKeyCopyFailed: 'Could not copy the API key',
         apiKeyCopied: 'API Key copied to clipboard',
       },
       status: {
@@ -447,7 +452,7 @@ export const enSettingsWork = {
           },
           realtime: {
             label: 'Real-time involvement',
-            hint: 'Custom schedule (up to 4 times per day) plus desktop notifications when there is output',
+            hint: 'Wakes on the same schedule as Daily brief, and also sends a desktop notification when there is something new (at most 4 wakes per day)',
           },
         },
       },
@@ -625,7 +630,7 @@ export const enSettingsWork = {
         emptyContent: '(empty)',
         summaryTitle: 'File summary',
         diagnosticsTitle: 'Diagnostics',
-        diagnosticsDescription: 'Injection traces, Light Memory health, and session stats are diagnostic information and are collapsed by default.',
+        diagnosticsDescription: 'Injection traces, memory file health, and session stats are diagnostic information and are collapsed by default.',
         modelUsage: 'Model usage',
         recentConversations: 'Recent sessions',
         noStats: 'No session stats yet.',
@@ -706,6 +711,11 @@ export const enSettingsWork = {
           actorLabels: {
             user_manual: 'Manual', auto_review: 'Auto review', role_wake: 'Role wake',
             dream: 'Background tidy', eviction: 'Auto cleanup', import: 'Import', unknown: 'Unknown source',
+          },
+          wakeSession: {
+            open: "Open this wake's conversation",
+            missing: 'This conversation was deleted',
+            probeFailed: "Couldn't confirm this conversation still exists",
           },
           undo: {
             button: 'Undo', confirmTitle: 'Undo this rewrite?',

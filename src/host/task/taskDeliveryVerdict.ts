@@ -1,12 +1,13 @@
+import { BROWSER_CAPACITY_GUARD } from '../../shared/constants/circuitBreaker';
 import * as os from 'os';
 import type { Message, ToolResult } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
-import type { SessionTaskDeliveryFailure } from '../../shared/constants/sessionCommandCenter';
+import type { MailSendBlockedBy, SessionTaskDeliveryFailure } from '../../shared/constants/sessionCommandCenter';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { isBashToolName } from '../tools/toolNames';
 import { shortenDisplayPaths } from '../agent/workspacePathDisplay';
-import { formatSessionTaskCommandFailed } from '../../shared/constants/sessionCommandCenter';
+import { formatMailSendBlockedReceipt, formatSessionTaskCommandFailed } from '../../shared/constants/sessionCommandCenter';
 
 export type TaskDeliveryFailure = SessionTaskDeliveryFailure | 'write_failed' | 'user_denied' | 'command_failed';
 
@@ -15,8 +16,17 @@ const FAILED_REASON_MAX_CHARS = 120;
 
 function terminalDeliveryFailure(messages: readonly Message[]): SessionTaskDeliveryFailure | undefined {
   let lastResult: ToolResult | undefined;
+  let lastExecutedResult: ToolResult | undefined;
   for (const message of messages) {
-    for (const result of message.toolResults ?? []) lastResult = result;
+    for (const result of message.toolResults ?? []) {
+      lastResult = result;
+      if (result.metadata?.skipped !== true) lastExecutedResult = result;
+    }
+  }
+  if (lastExecutedResult?.success === false && lastExecutedResult.metadata?.code === BROWSER_CAPACITY_GUARD.CODE) {
+    const call = messages.flatMap((message) => message.toolCalls ?? [])
+      .find(({ id }) => id === lastExecutedResult.toolCallId);
+    if (call?.name === 'Browser' || call?.name === 'browser_action') return 'browser_capacity';
   }
   if (!lastResult || lastResult.success) return undefined;
   if (lastResult.metadata?.repairExhausted === true) return 'repair_exhausted';
@@ -54,22 +64,36 @@ export function getTaskDeliveryFailure(
     }
   }
 
+  let mailSendBlocked = false;
+  let mailSent = false;
   let writeSucceeded = false;
   let executeSucceeded = false;
   let writeFailed = false;
   let writeDeniedByUser = false;
   let executeDeniedByUser = false;
   let commandFailed = false;
+  let directoryNoProject = false;
   const resolver = getToolResolver();
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
       const call = toolCallsById.get(result.toolCallId);
       if (!call) continue;
       const toolName = call.name;
+      const hostReason = result.metadata?.hostReason as { code?: unknown } | undefined;
+      if (toolName === 'mail_send') {
+        mailSent ||= result.success;
+        // Any user rule (the Connectors page's Block row or another rule); the receipt says which (describeMailSendBlocked).
+        mailSendBlocked ||= !result.success && hostReason?.code === HostReasonCode.PermissionDeniedUserRule;
+      }
+      if (toolName === 'request_directory') {
+        directoryNoProject = !result.success && result.metadata?.code === 'NO_PROJECT';
+        if (directoryNoProject) continue;
+      }
       const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
       const isWrite = permissionLevel === 'write';
       if (!isWrite && permissionLevel !== 'execute') continue;
       if (result.success) {
+        if (result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false) continue;
         if (isWrite) writeSucceeded = true;
         else if (executeSuccessClearsFailure(toolName, call.arguments?.command)) {
           executeSucceeded = true;
@@ -77,8 +101,8 @@ export function getTaskDeliveryFailure(
         }
         continue;
       }
-      const hostReason = result.metadata?.hostReason as { code?: unknown } | undefined;
-      const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser;
+      const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser
+        || hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial;
       if (isWrite) {
         writeFailed = true;
         if (deniedByUser) writeDeniedByUser = true;
@@ -87,6 +111,7 @@ export function getTaskDeliveryFailure(
     }
   }
 
+  if (mailSendBlocked && !mailSent) return 'mail_send_blocked';
   if (deliverableArtifactCount > 0 || writeSucceeded) return undefined;
   // 写失败语义与原来一致：只有成功的写（或交付产物）能救；执行类成功不救。
   if (writeFailed) return writeDeniedByUser ? 'user_denied' : 'write_failed';
@@ -94,7 +119,27 @@ export function getTaskDeliveryFailure(
   if (executeDeniedByUser && !executeSucceeded) return 'user_denied';
   // 最后一条会算进展的执行是失败的 Bash（COMMAND_FAILED），之后没有成功的执行也没有交付物。
   if (commandFailed) return 'command_failed';
+  if (directoryNoProject) return 'directory_no_project';
   return undefined;
+}
+
+/**
+ * mail_send_blocked → the receipt for who stopped the last blocked send: the gate marks only the Connectors page's
+ * own Block row (chat, or a scheduled run that runs again); any other user rule points to its settings page.
+ */
+export function describeMailSendBlocked(messages: readonly Message[], locale: 'zh' | 'en'): string {
+  const sendCallIds = new Set(messages.filter((message) => message.role === 'assistant')
+    .flatMap((message) => message.toolCalls ?? []).filter((call) => call.name === 'mail_send').map((call) => call.id));
+  let by: MailSendBlockedBy = 'rule';
+  for (const message of messages) {
+    for (const result of message.toolResults ?? []) {
+      const hostReason = result.metadata?.hostReason as { code?: unknown; metadata?: Record<string, unknown> } | undefined;
+      if (result.success || !sendCallIds.has(result.toolCallId) || hostReason?.code !== HostReasonCode.PermissionDeniedUserRule) continue;
+      const marker = hostReason.metadata?.connectorPresetBlock;
+      by = marker === 'chat' || marker === 'unattended' ? marker : 'rule';
+    }
+  }
+  return formatMailSendBlockedReceipt(locale, by);
 }
 
 /**

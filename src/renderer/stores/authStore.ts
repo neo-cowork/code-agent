@@ -7,7 +7,9 @@ import { languages } from '../i18n';
 import { useAppStore } from './appStore';
 import type { AuthSessionTrustState, AuthStatus, AuthUser, SyncStatus } from '../../shared/contract';
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../shared/ipc';
+import type { SignInWithSavedCredentialsPayload } from '../../shared/ipc/schemas/auth';
 import { createLogger } from '../utils/logger';
+import { registerSettingsAccessSubjectReader } from '../utils/settingsTabs';
 import ipcService from '../services/ipcService';
 import { reloadSessionsForAuthChange } from './sessionStore';
 import { identifyRenderer, resetRendererIdentity } from '../observability/posthogRenderer';
@@ -164,6 +166,8 @@ interface AuthState {
 
   // Auth actions
   signInWithEmail: (email: string, password: string) => Promise<boolean>;
+  /** 桌面壳：用本机已存密码登录（密码只在 host 里，渲染端只送邮箱） */
+  signInWithSavedCredentials: (email: string) => Promise<boolean>;
   signUpWithEmail: (
     email: string,
     password: string,
@@ -182,6 +186,39 @@ interface AuthState {
   startSync: () => Promise<void>;
   stopSync: () => Promise<void>;
   forceFullSync: () => Promise<boolean>;
+}
+
+type AuthStoreSet = (partial: Partial<AuthState>) => void;
+
+// 邮箱密码登录与「用本机已存密码登录」共用：同一回包形状、同一成功态与失败文案。
+async function signInThroughHost(
+  set: AuthStoreSet,
+  action: 'signInEmail' | 'signInWithSavedCredentials',
+  payload: { email: string; password: string } | SignInWithSavedCredentialsPayload,
+): Promise<boolean> {
+  set({ isLoading: true, error: null });
+  try {
+    const result = await invokeDomain<AuthActionResult>(IPC_DOMAINS.AUTH, action, payload);
+    if (result?.success && result.user) {
+      set({
+        user: result.user,
+        isAuthenticated: true,
+        signInSkipped: false,
+        isLoading: false,
+        showAuthModal: false,
+        sessionTrustState: 'verified',
+        authBackendAvailable: true,
+        hasCachedAdminClaim: false,
+      });
+      await reloadSessionsForAuthenticatedUser();
+      return true;
+    }
+    set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].authModal.signInFailed), isLoading: false });
+    return false;
+  } catch (error) {
+    set({ error: getDisplayErrorMessage(error), isLoading: false });
+    return false;
+  }
 }
 
 export const useAuthStore = create<AuthState>()((set, get) => ({
@@ -231,31 +268,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   setPasswordResetTokens: (passwordResetTokens) => set({ passwordResetTokens }),
 
   // Auth actions
-  signInWithEmail: async (email, password) => {
-    set({ isLoading: true, error: null });
-    try {
-      const result = await invokeDomain<AuthActionResult>(IPC_DOMAINS.AUTH, 'signInEmail', { email, password });
-      if (result?.success && result.user) {
-        set({
-          user: result.user,
-          isAuthenticated: true,
-          signInSkipped: false,
-          isLoading: false,
-          showAuthModal: false,
-          sessionTrustState: 'verified',
-          authBackendAvailable: true,
-          hasCachedAdminClaim: false,
-        });
-        await reloadSessionsForAuthenticatedUser();
-        return true;
-      }
-      set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].authModal.signInFailed), isLoading: false });
-      return false;
-    } catch (error) {
-      set({ error: getDisplayErrorMessage(error), isLoading: false });
-      return false;
-    }
-  },
+  signInWithEmail: (email, password) => signInThroughHost(set, 'signInEmail', { email, password }),
+
+  signInWithSavedCredentials: (email) => signInThroughHost(set, 'signInWithSavedCredentials', { email }),
 
   signUpWithEmail: async (email, password, inviteCode) => {
     set({ isLoading: true, error: null });
@@ -452,6 +467,11 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     }
   },
 }));
+
+registerSettingsAccessSubjectReader(() => {
+  const { user, sessionTrustState } = useAuthStore.getState();
+  return { isAdmin: user?.isAdmin, sessionTrustState };
+});
 
 let authSubscriptions: Array<(() => void) | undefined> = [];
 /** 每应用一次带身份的 auth 事件（signed_in / signed_out / user_updated）就 +1 */

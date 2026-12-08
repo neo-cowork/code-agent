@@ -8,7 +8,7 @@ import { EnvBlockedError } from '../../permissions/envAssist/EnvBlockedError';
 import { resolveLoginExpiredTarget } from '../../permissions/envAssist/loginRecovery';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
-import { recordParkedCallApproval } from '../../permissions/parkedCallApproval';
+import { callKey, recordParkedCallApproval } from '../../permissions/parkedCallApproval';
 import { createLogger } from '../../services/infra/logger';
 import { envBlockedNotes as notes } from './envBlockedNotes';
 
@@ -27,6 +27,9 @@ export function settleEnvBlockedTool(error: unknown, input: {
   // A parallel batch can encounter several blockers; the first owns this park.
   if (!notes.has(input.runId)) notes.set(input.runId, {
     class: error.class, target: error.target, toolCallId: error.toolCallId,
+    ...(error.class === 'perm_automation' && input.toolName === 'mail_draft' && error.approvedCallArgs !== undefined
+      ? { approvedCallKey: callKey(input.toolName, error.approvedCallArgs) }
+      : {}),
   });
   // The user already confirmed this call and it never ran: keep a one-shot credential for the resumed run (parkedCallApproval.ts).
   if (input.toolName && error.approvedCallArgs !== undefined) recordParkedCallApproval({ sessionId: input.sessionId, runId: input.runId, tool: input.toolName, args: error.approvedCallArgs, blockerClass: error.class });
@@ -96,7 +99,7 @@ export function envBlockedCancelledClosures(runId: string | undefined, toolCalls
  * failing. Calendar replays the same call once the grant lands; mail_draft is never replayed in place (the
  * continuation records a "not run" result and the model re-issues it once). Non-parkable runs (sub-agents,
  * non-durable hosts) keep the ordinary failure and its card + model guidance.
- * ponytail: only calendar and mail_draft park; mail_send, reminders, screen and accessibility keep the ordinary failure.
+ * Helper-identity permissions park after notice classification in helperEnvBlock. Other native permissions keep the ordinary failure.
  */
 export function envBlockForToolFailure(input: {
   toolName: string; code: unknown; metadata?: Record<string, unknown>; runId?: string; toolCallId?: string;

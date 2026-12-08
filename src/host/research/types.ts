@@ -110,8 +110,6 @@ export interface DeepResearchConfig {
   enableReflection?: boolean;
   /** 最大 reflection 迭代次数（默认 2） */
   maxReflectionRounds?: number;
-  /** 启用 URL 压缩（默认 true） */
-  enableUrlCompression?: boolean;
   /** 存储研究结果到记忆（默认 false） */
   enableMemory?: boolean;
   /** 在 TaskList 中追踪研究步骤（默认 false） */
@@ -185,6 +183,8 @@ export interface AgentRunOptions {
   deniedToolNames?: string[];
   /** 当前 run 唯一可见且可调用的工具名。用于前台 brain 等严格窄工具面。 */
   allowedToolNames?: string[];
+  /** 本轮在角色声明之外显式追加的工具名；角色硬边界仍在最后扣除。 */
+  turnExtraToolNames?: string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   foregroundToolFace?: boolean;
   /** 通道访客轮标记：ToolSearch 不搜白名单外的工具，被拒收尾说清访客原因与下一步。 */
@@ -226,6 +226,11 @@ export interface AgentRunOptions {
   parentRunId?: string;
   /** Host-captured permission context of the turn that delegated this background task. */
   delegatedUserRuleContext?: import('../permissions/runPolicySnapshot').RunUserRuleContext;
+  /**
+   * 审批卡「用户原话」锚点覆盖：发起这个 run 的那一轮的用户消息 id（后台 lane 自己的
+   * 用户行是任务书 meta，不能当引用）。由 spawn 方在派活时捕获并随 run 透传。
+   */
+  approvalQuoteMessageId?: string;
   /** 已由上层分配独立执行槽时，禁止分析器再次进入 AutoAgent 扇出。 */
   disableAutoAgent?: boolean;
   /**

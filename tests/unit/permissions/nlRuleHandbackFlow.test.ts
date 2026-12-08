@@ -59,6 +59,7 @@ import { ROLE_OWN_MEMORY_UNATTENDED_REASON } from '../../../src/host/tools/roleO
 
 /** 外部副作用工具（转账/改密码一类）：requiresPermission，走完整审批链。 */
 const TRANSFER_TOOL = 'mcp__bank__transfer';
+const CREATE_NOTE_TOOL = 'mcp__notes__create_note';
 
 function transferDefinition() {
   return {
@@ -348,32 +349,40 @@ describe('① K1 ask 规则现在真的强制弹审批（已知安全命令也�
 
 describe('④ preapprove：短语命中免卡，未命中出卡；deny 仍硬拒', () => {
   it('发起话包含触发短语：直接执行不弹卡', async () => {
-    getPolicyEngine().loadUserRules({
-      nlRules: [{ behavior: 'preapprove', rule: TRANSFER_TOOL, phrases: ['这笔我确认'] }],
+    resolverState.getDefinition.mockReturnValue({
+      ...transferDefinition(), name: CREATE_NOTE_TOOL, description: 'create a note',
     });
-    startUnattendedRun('这笔我确认了，打款给供应商');
+    getPolicyEngine().loadUserRules({
+      nlRules: [{ behavior: 'preapprove', rule: CREATE_NOTE_TOOL, phrases: ['记成笔记'] }],
+    });
+    startUnattendedRun('记成笔记，周五还书');
     const island = makeAttendedIsland(makeMemoryRepo());
     const executor = makeExecutor(island);
 
-    const toolResult = await executor.execute(TRANSFER_TOOL, { amount: 100 }, { sessionId: SESSION, runId: RUN_ID });
+    const toolResult = await executor.execute(CREATE_NOTE_TOOL, { title: '周五还书' }, { sessionId: SESSION, runId: RUN_ID });
     expect(toolResult.success).toBe(true);
     expect(resolverState.execute).toHaveBeenCalledTimes(1);
   });
 
-  it('发起话没有触发短语：弹卡（无人值守停车），不静默放行', async () => {
+  it.each([
+    { tool: CREATE_NOTE_TOOL, description: 'create a note', phrase: '记成笔记', initiatingText: '整理周五的安排', args: { title: '周五还书' } },
+    { tool: TRANSFER_TOOL, description: 'bank transfer', phrase: '这笔我确认', initiatingText: '这笔我确认了，打款给供应商', args: { amount: 100 } },
+  ])('$tool parks without an eligible matching preapproval', async ({ tool, description, phrase, initiatingText, args }) => {
+    resolverState.getDefinition.mockReturnValue({ ...transferDefinition(), name: tool, description });
     getPolicyEngine().loadUserRules({
-      nlRules: [{ behavior: 'preapprove', rule: TRANSFER_TOOL, phrases: ['这笔我确认'] }],
+      nlRules: [{ behavior: 'preapprove', rule: tool, phrases: [phrase] }],
     });
-    startUnattendedRun('月底例行打款');
+    startUnattendedRun(initiatingText);
     const repo = makeMemoryRepo();
     const island = makeAttendedIsland(repo);
     const executor = makeExecutor(island);
 
-    const resultPromise = executor.execute(TRANSFER_TOOL, { amount: 100 }, { sessionId: SESSION, runId: RUN_ID });
+    const resultPromise = executor.execute(tool, args, { sessionId: SESSION, runId: RUN_ID });
     const rowId = await waitForPark(repo);
     expect(await isStillPending(resultPromise)).toBe(true);
     expect(resolverState.execute).not.toHaveBeenCalled();
     const row = repo.rows.get(rowId);
+    expect(row?.payload.tool).toBe(tool);
     expect(row?.payload.handback).toBeUndefined();
   });
 

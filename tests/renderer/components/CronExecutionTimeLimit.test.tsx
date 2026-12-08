@@ -62,7 +62,7 @@ describe('buildCronJobInput agentType 校验', () => {
   };
 
   it('abc 抛出点名坏值并列出可选值的错误', () => {
-    expect(() => buildCronJobInput(agentDraft('abc'))).toThrow('Agent 类型“abc”不存在，可选值：default、heartbeat、dream、distill。');
+    expect(() => buildCronJobInput(agentDraft('abc'))).toThrow('执行方式“abc”已不可用，请从这几种里选：通用助手、定时巡检、记忆整理、经验提炼。');
   });
 
   it('default 通过', () => {

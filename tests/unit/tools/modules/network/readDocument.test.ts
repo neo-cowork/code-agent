@@ -24,6 +24,8 @@ vi.mock('../../../../../src/host/tools/modules/network/readXlsx', () => ({
 }));
 
 import { readDocumentModule } from '../../../../../src/host/tools/modules/network/readDocument';
+import { buildCanUseToolFromLegacy } from '../../../../../src/host/tools/dispatch/shadowAdapter';
+import type { ToolContext as LegacyToolContext } from '../../../../../src/host/tools/types';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -158,6 +160,44 @@ describe('readDocumentModule (native)', () => {
     it('extension matching is case-insensitive', async () => {
       await run({ file_path: 'REPORT.PDF' });
       expect(readPdfMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('permission for the read it dispatches', () => {
+    it('reuses the granted ReadDocument permit for the same file: no second approval that would park an unattended run', async () => {
+      const args = { file_path: '/abs/contract.pdf' };
+      // The executor approved the top-level ReadDocument call; an unattended run parks every
+      // requestPermission it gets (here: answered no, as a parked request never answered).
+      const requestPermission = vi.fn(async () => false);
+      const outer = buildCanUseToolFromLegacy({
+        sessionId: 'cron-session',
+        approvedToolCall: { toolName: 'ReadDocument', args },
+        requestPermission,
+      } as unknown as LegacyToolContext, 'ReadDocument');
+      readPdfMock.mockImplementation(async (pdfArgs: Record<string, unknown>, _ctx: unknown, canUseTool: CanUseToolFn) => {
+        const permit = await canUseTool('read_pdf', pdfArgs);
+        return permit.allow ? { ok: true, output: 'contract text' } : { ok: false, error: 'denied', code: 'PERMISSION_DENIED' };
+      });
+      const handler = await readDocumentModule.createHandler();
+      const result = await handler.execute(args, makeCtx(), outer);
+      expect(result).toEqual({ ok: true, output: 'contract text' });
+      expect(requestPermission).not.toHaveBeenCalled();
+    });
+
+    it('still asks for a check the read makes with a reason or other input', async () => {
+      const seen: string[] = [];
+      const recording: CanUseToolFn = async (name, _input, reason) => {
+        seen.push(`${name}:${reason ?? ''}`);
+        return { allow: true };
+      };
+      readPdfMock.mockImplementation(async (pdfArgs: Record<string, unknown>, _ctx: unknown, canUseTool: CanUseToolFn) => {
+        await canUseTool('read_pdf', pdfArgs);
+        await canUseTool('read_pdf', pdfArgs, 'second confirmation');
+        await canUseTool('read_pdf', { file_path: '/abs/other.pdf' });
+        return { ok: true, output: 'x' };
+      });
+      await run({ file_path: '/abs/report.pdf' }, makeCtx(), recording);
+      expect(seen).toEqual(['ReadDocument:', 'read_pdf:second confirmation', 'read_pdf:']);
     });
   });
 

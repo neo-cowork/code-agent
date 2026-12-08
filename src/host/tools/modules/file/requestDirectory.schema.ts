@@ -7,6 +7,8 @@ export const requestDirectorySchema: ToolSchema = {
 
 Use this when a task needs to read or write a folder you don't currently have access to, instead of failing the operation and giving up. The user reviews and approves/denies the request from the approval inbox — this can take a while, so continue other work if possible while waiting.
 
+A conversation that has no project folder cannot add another folder: there the call returns NO_PROJECT and the user is not asked, so no approval card appears. Its files can still be read directly, and writing them goes through the usual write confirmation. Do not say that an approval card for this request is waiting or has appeared unless the task reports it.
+
 If approved, the directory is added as an additional Project Source starting with the NEXT message in this conversation (not the current tool call) — after approval, tell the user you now have access and ask them to continue, or state clearly that you'll pick the task back up next turn.
 
 Only request 'read_write' when the task actually needs to write into that directory; default to 'read_only'.`,
@@ -32,6 +34,10 @@ Only request 'read_write' when the task actually needs to write into that direct
   },
   category: 'fs',
   permissionLevel: 'write',
+  // Handler owns the single directory_access approval after pre-checks (path exists,
+  // not already in scope, session bound to a real Project). Leaving the executor gate
+  // on raises a generic file_write card first, even when no grant can ever take effect.
+  requiresPermission: false,
   readOnly: false,
   allowInPlanMode: false,
 };

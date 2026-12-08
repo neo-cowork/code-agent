@@ -4,6 +4,7 @@ import type { RecordAutomationEventInput } from '../sessionAutomation/sessionAut
 import { createLogger } from '../infra/logger';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { roleWakeNextStageTitle } from '../../../shared/i18n/roleWakeNextStage';
+import { sessionAutomationNoticeCopy } from '../../../shared/i18n/sessionAutomationNotice';
 import { UnattendedBudgetUsedUpError } from './unattendedBudgetGate';
 import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
 
@@ -24,6 +25,7 @@ export async function withRoleWakeAutomation(input: {
 }, run: () => Promise<RoleWakeResult>): Promise<RoleWakeResult> {
   const service = getSessionAutomationService();
   const automationId = roleWakeAutomationId(input.sessionId);
+  const copy = sessionAutomationNoticeCopy[getHostUiLocale()];
   const handoff = input.handoffPrompt ? {
     handoffPrompt: input.handoffPrompt,
     nextStage: { prompt: input.handoffPrompt, title: roleWakeNextStageTitle(getHostUiLocale()) },
@@ -32,7 +34,7 @@ export async function withRoleWakeAutomation(input: {
     await service.recordCreated({
       id: automationId, sourceSessionId: input.sourceSessionId ?? null,
       type: 'role_wake', status: 'running', title: input.title,
-      cadenceLabel: input.trigger === 'event' ? '任务完成后唤醒' : '定时醒来',
+      cadenceLabel: input.trigger === 'event' ? copy.cadenceWakeAfterTask : copy.cadenceWakeScheduled,
       sourceRefId: input.sessionId, resultSessionId: input.sessionId,
       config: { roleId: input.roleId, trigger: input.trigger, ...handoff },
     });
@@ -59,7 +61,7 @@ export async function withRoleWakeAutomation(input: {
       status: silent ? 'skipped' : goalFailed ? 'failed' : 'completed',
       recordStatus: silent ? 'skipped' : goalFailed ? 'failed' : awaitingUser ? 'pending_review' : 'completed',
       resultSessionId: input.sessionId,
-      summary: silent ? '巡检无需行动。' : `[${result.decision}] ${result.summary || '角色醒来产出了新内容'}`,
+      summary: silent ? copy.roleWakeSilent : `[${result.decision}] ${result.summary || copy.roleWakeFallbackSummary}`,
       eventId: `${automationId}:${result.decision}:${result.advanceGoalStatus ?? 'none'}`,
       lastRunAt: finishedAt,
       configPatch: {

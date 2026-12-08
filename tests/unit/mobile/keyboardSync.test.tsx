@@ -58,7 +58,7 @@ describe('输入区跟 iOS 键盘 willShow 同步（爸 2026-09-13：同一条�
     await mount();
     const area = document.querySelector('.composer-area') as HTMLElement;
     act(() => { onFrame!({ height: 336, phase: 'will-show' }); });
-    expect(area.style.transform).toBe('translate3d(0, -336px, 0)');
+    expect(area.style.transform).toBe('translate3d(0px, -336px, 0px)');
     expect(document.documentElement.style.getPropertyValue('--keyboard-h')).toBe('336px');
 
     const afterWill = area.style.transform;

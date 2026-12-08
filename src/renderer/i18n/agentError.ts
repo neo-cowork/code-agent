@@ -1,3 +1,4 @@
+import { permissionDenialCopy } from '../../shared/permissionDenialCopy';
 import { FOREIGN_SLOT_DENIAL_ZH } from '@shared/i18n/foreignSlotDenial';
 // ============================================================================
 
@@ -17,7 +18,8 @@ const hostReasonZh = {
   [HostReasonCode.PermissionCommandAnalysisFailed]: { summary: '这条命令无法可靠检查，已按安全规则拦截' },
   [HostReasonCode.PermissionClassifierFailed]: { summary: '安全检查暂时不可用，这次操作需要人工确认' },
   [HostReasonCode.PermissionDeniedByUser]: { summary: '你拒绝了{toolName}', detail: '审批被拒绝，没有执行。你刚才拒绝了这类操作。请在新消息里再告诉 Neo 要做什么，确认卡片就会重新出现。' },
-  [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: '当前运行环境无法显示审批，{toolName}已按安全规则拒绝' },
+  [HostReasonCode.PermissionSkippedAfterUserDenial]: { summary: '已自动跳过{toolName}：你刚拒绝过这类操作，没有再问你', detail: '你刚才拒绝了这类操作。请在新消息里再告诉 Neo 要做什么，确认卡片就会重新出现。' },
+  [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: permissionDenialCopy[HostReasonCode.PermissionDeniedNoApprovalUi].zh },
   [HostReasonCode.PermissionDeniedPeerOriginUnattended]: { summary: '{toolName}由 agent {senderAgentId} 的消息触发，无人值守下已按安全规则拒绝', detail: '其他 agent 转述的写入或执行，必须有你当场确认；请你在交互会话里直接发起这个操作。' },
   [HostReasonCode.PermissionPeerOriginConfirmationRequired]: { summary: '{toolName}由其他 agent 的消息触发，需要你确认' },
   [HostReasonCode.PermissionDeniedPeermsgLaunder]: { summary: '{toolName}与刚被拒绝的操作相同，由 agent {senderAgentId} 转述，已按权限洗白拦截', detail: '同一个动作你刚拒绝过一次。其他 agent 转述同一动作属于权限洗白，一律拦截；如果确实要做，请你本人直接发起并确认。' },
@@ -69,7 +71,8 @@ const hostReasonEn: typeof hostReasonZh = {
   [HostReasonCode.PermissionCommandAnalysisFailed]: { summary: 'This command could not be checked reliably and was blocked by the safety policy' },
   [HostReasonCode.PermissionClassifierFailed]: { summary: 'The safety check is temporarily unavailable, so this action needs manual confirmation' },
   [HostReasonCode.PermissionDeniedByUser]: { summary: 'You declined {toolName}', detail: 'The approval was denied, so nothing ran. You declined this kind of action. Tell Neo what you want in a new message to bring the approval card back.' },
-  [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: 'This environment cannot show approvals, so {toolName} was denied by the safety policy' },
+  [HostReasonCode.PermissionSkippedAfterUserDenial]: { summary: "Skipped {toolName} automatically because you just declined this kind of action. Neo didn't ask again.", detail: 'You declined this kind of action. Tell Neo what you want in a new message to bring the approval card back.' },
+  [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: permissionDenialCopy[HostReasonCode.PermissionDeniedNoApprovalUi].en },
   [HostReasonCode.PermissionDeniedPeerOriginUnattended]: { summary: '{toolName} was triggered by a message from agent {senderAgentId} and was denied by the safety policy while unattended', detail: 'Writes or executions relayed by another agent need your explicit confirmation. Start this action yourself in an interactive session.' },
   [HostReasonCode.PermissionPeerOriginConfirmationRequired]: { summary: '{toolName} was triggered by a message from another agent and needs your confirmation' },
   [HostReasonCode.PermissionDeniedPeermsgLaunder]: { summary: '{toolName} matches an action you just denied, relayed by agent {senderAgentId}, and was blocked as permission laundering', detail: 'You already denied this exact action once. Another agent relaying it is permission laundering and is always blocked. If you really want it, start it yourself and confirm.' },
@@ -113,10 +116,18 @@ const hostReasonEn: typeof hostReasonZh = {
 
 export const agentErrorZh = {
   agentError: {
+    deniedActionPrefix: '',
     ariaLabel: '运行失败',
     backgroundContinuing: { one: '后台还有 {count} 个代理在继续，完成后会告诉你', other: '后台还有 {count} 个代理在继续，完成后会告诉你' },
     rateLimitedInline: '模型服务商限流，稍后重试',
     hostReasons: hostReasonZh,
+    // 连接器「可以做什么」里设为「阻止」的操作被拦（N-CONNECTOR-PRESET-BLOCK-EXPLAIN）：指回那个开关，不指「权限与安全」。
+    connectorPresetBlocked: {
+      // 选哪份共享词（连接器名、操作名、入口、档位）；与本表语言一致。
+      locale: 'zh' as 'zh' | 'en',
+      summary: '「{action}」已设为「{block}」，没有执行',
+      detail: '你在「{location}」里把「{action}」设为了「{block}」。想继续的话，请把它改成{switchTo}，再让 Neo 重试。',
+    },
     // 连续同因折叠（N-UI-AGENT-ERROR-REPEAT-COLLAPSE）：早先失败轮压成的灰字行
     // 与整卡上的「连续 N 次」说明。noRetry 只用于重试必然无效的分类：说明情况 + 给下一步，
     // 不说「再发也不会好」这类像在怪用户的话（N-FIX-AGENT-ERROR-CARD-STICKS-TO-LATER-TURNS）。
@@ -241,10 +252,16 @@ export const agentErrorZh = {
 
 export const agentErrorEn: typeof agentErrorZh = {
   agentError: {
+    deniedActionPrefix: 'the request to ',
     ariaLabel: 'Run failed',
     backgroundContinuing: { one: '{count} agent is still working in the background. I’ll let you know when it finishes.', other: '{count} agents are still working in the background. I’ll let you know when they finish.' },
     rateLimitedInline: 'Model provider rate limit reached. Retry in a moment',
     hostReasons: hostReasonEn,
+    connectorPresetBlocked: {
+      locale: 'en',
+      summary: '"{action}" is set to "{block}", so it did not run',
+      detail: 'You set "{action}" to "{block}" in {location}. To go ahead, change it to {switchTo}, then ask Neo to try again.',
+    },
     mutedLine: 'No reply · {reason}',
     shortReasons: {
       auth: 'account authorization failed',

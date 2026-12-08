@@ -27,7 +27,7 @@ import { useCronStore } from '../../../stores/cronStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import type { Translations } from '../../../i18n';
-import { classifyToolName, humanizeToolStep } from '../../../utils/humanizeToolStep';
+import { classifyToolName, humanizeToolStep, usableBashDescription } from '../../../utils/humanizeToolStep';
 import { approvalPreviewBasename } from '../../../utils/approvalPreviewBasename';
 import { toast } from '../../../hooks/useToast';
 import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
@@ -54,19 +54,22 @@ function findParkedApprovalForSession(
   t: Translations,
   language: 'zh' | 'en',
 ): CronRunAwaitingApproval | null {
-  const pending = (rows ?? []).find((item) => item.sessionId === sessionId && item.status === 'pending');
+  const pending = (rows ?? []).find((item) => item.sessionId === sessionId && item.status === 'pending' && !item.sensitiveStep);
   if (!pending) return null;
   const category = classifyToolName(pending.tool);
   const basename = approvalPreviewBasename(pending.argsPreview);
   const args = ['read', 'write', 'edit'].includes(category) && basename ? { file_path: basename } : undefined;
   // 团队启动审批没有工具人话名可查：用会话卡同一个标题（「启动团队」），不落到泛称「操作」。
+  const bashDescription = category === 'bash'
+    ? usableBashDescription('Bash', { description: pending.displayAction, command: pending.commandPreview ?? pending.argsPreview }, t)
+    : undefined;
   const label = pending.kind === 'launch'
     ? t.decisionCard.swarm.title
     : args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language);
   return {
     id: pending.id,
     requestedAt: pending.requestedAt,
-    label: category === 'bash' ? t.automationPresentation.runCommand : label,
+    label: category === 'bash' ? (bashDescription ?? t.automationPresentation.runCommand) : label,
     command: category === 'bash' ? pending.commandPreview ?? pending.argsPreview : undefined,
     origin: pending,
   };

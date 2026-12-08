@@ -302,6 +302,7 @@ export async function finalizeSurfaceAwareToolResult(input: {
     sourceTool: input.toolName,
     workingDirectory: input.workingDirectory,
     sessionId: input.conversationId,
+    runId: input.runId,
   });
   const withProof = input.toolName === 'browser_action'
     ? finalizeDeferredBrowserActionProof(withArtifacts, {

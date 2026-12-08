@@ -3,8 +3,9 @@ import type { PermissionRequest } from '../../../src/shared/contract';
 import {
   applyPermissionQueueEvent,
   reconcilePermissionQueue,
-  type PermissionQueueEventDeps,
 } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
+
+type PermissionQueueEventDeps = Parameters<typeof applyPermissionQueueEvent>[1];
 
 interface PermissionQueueState {
   currentSessionId: string | null;

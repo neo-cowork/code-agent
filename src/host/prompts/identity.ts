@@ -6,6 +6,7 @@
 // ============================================================================
 
 import { applyOverride, dynamic } from './registry';
+import { DEFERRED_MEMORY_READ_GUIDANCE } from './base/tools';
 
 /**
  * 身份声明 + 角色定义（可被用户 SOUL.md 整块替换）
@@ -275,12 +276,12 @@ type: {{type from the table}}
 {{content}}
 \`\`\`
 
-2. Update INDEX.md — add a pointer: \`- [filename](path) — description\`
+INDEX.md updates automatically; do not write or edit it.
 
 ## How to Read
 
 - INDEX.md loads every session
-- Memory questions: use MemoryRead/memory_search (deferred tools; load via ToolSearch if hidden); never directly Read/Glob this directory.
+${DEFERRED_MEMORY_READ_GUIDANCE}
 
 ## Maintenance
 

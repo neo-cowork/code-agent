@@ -36,6 +36,8 @@ vi.mock('node:child_process', () => ({
 }));
 
 import { readPdfModule } from '../../../../../src/host/tools/modules/network/readPdf';
+import { isDeliverableArtifact } from '../../../../../src/shared/contract/artifactRoleRegistry';
+import { collectToolArtifactsFromMetadata } from '../../../../../src/shared/contract/artifactBlob';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -189,6 +191,7 @@ describe('readPdfModule (native)', () => {
         expect(result.output).toContain('视觉模型');
         expect(result.meta?.artifact).toMatchObject({
           kind: 'document',
+          role: 'material',
           sourceTool: 'read_pdf',
           path: '/abs/doc.pdf',
           mimeType: 'application/pdf',
@@ -198,6 +201,8 @@ describe('readPdfModule (native)', () => {
             fileSizeMB: 1,
           },
         });
+        // The PDF it read is input: never offered as this turn's draft / publishable output.
+        expect(collectToolArtifactsFromMetadata(result.meta).filter(isDeliverableArtifact)).toEqual([]);
       }
     });
 

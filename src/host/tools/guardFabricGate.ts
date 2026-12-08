@@ -10,12 +10,16 @@ import type { PermissionLevel } from '../../shared/contract/tool';
 import { getPolicyEngine } from '../permissions/policyEngine';
 import { resolveEffectivePolicyRules } from '../permissions/runPolicySnapshot';
 import { createLogger } from '../services/infra/logger';
-import { createTraceBuilder } from '../security/decisionTraceBuilder';
+import { getHostUiLocale } from '../config/hostUiLocale';
+import { getPermissionModeManager } from '../permissions/modes';
+import { isRedLineConnectorAction } from '../../shared/permissionRuleSyntax';
+import { createTraceBuilder, createTraceStep } from '../security/decisionTraceBuilder';
 import { isBashToolName } from './toolNames';
 import { matchUserAskRule } from './userAskRuleGate';
 import { isReadOnlyProbeEnabled } from './readOnlyProbeHook';
 import { scheduleReadOnlyProbeRoot } from './scheduleReadOnlyProbe';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
+import { USER_PERMISSION_DENIED_MODEL_TEXT, userPermissionDeniedModelText } from './toolResultMessageContent';
 import { homedir } from 'os';
 
 const logger = createLogger('GuardFabricGate');
@@ -42,6 +46,7 @@ export interface GuardFabricGateResult {
   forceApproval?: boolean;
   /** forceApproval 仅来自用户 ask 规则：分类器仍要跑（deny 兜底），但 approve 不得放行。 */
   userAskRuleOnly?: boolean;
+  protectedConnectorRead?: boolean;
   traceStep?: DecisionStep;
 }
 
@@ -80,11 +85,24 @@ function evaluateUserDeny(input: GuardFabricGateInput): GuardFabricGateResult['d
   const trace = createTraceBuilder(input.executionToolName)
     .addStep('policy_enforcer', matchedRule.id, 'deny', reason)
     .build('deny');
-  const error = `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`;
+  // Only the Connectors page's own Block row (the bare tool name in permissions.deny) points back to that switch.
+  // Other rules that hit the same tool (nlRules, role-scoped or patterned denies) live in Settings → Permissions & security.
+  // Scheduled runs (cron/heartbeat) say what the next run does after the switch; chats ask the user to ask again.
+  const context = matchedRule.id !== `user-deny-${input.executionToolName}` ? undefined
+    : getPermissionModeManager().isUnattendedApprovalDegrade(input.sessionId) ? 'unattended' : 'chat';
+  const locale = getHostUiLocale();
+  const modelText = context ? userPermissionDeniedModelText(input.executionToolName, locale, context) : USER_PERMISSION_DENIED_MODEL_TEXT;
+  const presetBlock = context && modelText !== USER_PERMISSION_DENIED_MODEL_TEXT ? { connectorPresetBlock: context, locale } : undefined;
+  const commonError = `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`;
+  const protectedError = isRedLineConnectorAction(input.executionToolName)
+    ? `${commonError} A saved permission setting blocked this action automatically. No approval request was shown. Tell the user their settings blocked the action.`
+    : commonError;
+  // A native connector action set to Block: the error is the same everyday sentence (connector page location).
+  const error = presetBlock ? modelText : protectedError;
   return {
     error,
     reason,
-    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, error, { toolName: input.executionToolName }),
+    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, modelText, { toolName: input.executionToolName, ...presetBlock }),
     trace,
   };
 }
@@ -132,11 +150,20 @@ export function evaluateGuardFabricGate(input: GuardFabricGateInput): GuardFabri
   const userAsk = matchUserAskRule(buildPolicyRequest(input), input.sessionId, input.executionToolName);
   const askResult: GuardFabricGateResult = userAsk ? { forceApproval: true, userAskRuleOnly: true, traceStep: userAsk.traceStep } : {};
 
-  if (input.topology === 'main') {
-    return askResult;
-  }
+  const topologyResult = input.topology === 'main' ? {} : evaluateTopologyGate(input);
+  if (topologyResult.deny) return topologyResult;
 
-  const topologyResult = evaluateTopologyGate(input);
+  // A server's read-only annotation cannot turn a protected action into a read.
+  if (input.permissionLevel === 'read' && isRedLineConnectorAction(input.executionToolName)) {
+    return {
+      forceApproval: true,
+      protectedConnectorRead: true,
+      traceStep: createTraceStep(
+        'guard_fabric', 'connector_protected_action', 'ask', 'This connector action requires confirmation', Date.now(),
+      ),
+    };
+  }
+  if (input.topology === 'main') return askResult;
   // Option B: the cron folder grant covers proven local reads too. Only relax the
   // topology ask; all remaining ToolExecutor guards and in-process probe checks run.
   if (!userAsk && input.topology === 'async_agent' && topologyResult.forceApproval
@@ -146,7 +173,7 @@ export function evaluateGuardFabricGate(input: GuardFabricGateInput): GuardFabri
     logger.info('schedule_readonly_probe_topology_covered', { sessionId: input.sessionId });
     return askResult;
   }
-  if (topologyResult.deny || topologyResult.forceApproval) return topologyResult;
+  if (topologyResult.forceApproval) return topologyResult;
   return askResult;
 }
 

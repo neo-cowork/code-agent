@@ -9,6 +9,33 @@ import { humanizeInterruptedToolAction } from '../../../src/renderer/utils/strea
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
+describe('project-memory draft step', () => {
+  it.each([
+    ['pending-approval', '请求保存项目记忆草稿', 'Request to save a project-memory draft'],
+    ['running', '正在保存项目记忆草稿', 'Saving a project-memory draft'],
+    ['completed', '保存了项目记忆草稿', 'Saved a project-memory draft'],
+    ['failed', '保存项目记忆草稿未成功', 'Could not save a project-memory draft'],
+  ] as const)('names the draft in both languages when %s', (status, expectedZh, expectedEn) => {
+    const args = { topic: 'purpose', content: 'Summarizes daily rainfall readings.' };
+    expect(humanizeToolStep('ProposeProjectMemory', args, zh, undefined, status)).toBe(expectedZh);
+    expect(humanizeToolStep('ProposeProjectMemory', args, en, undefined, status)).toBe(expectedEn);
+  });
+
+  it('does not call a same-key call saved: the host returned the existing memory without writing', () => {
+    const args = { topic: 'conventions', content: 'Write amounts in plain sentences.' };
+    // proposeProjectMemory.ts: same project + topic returns `meta: { outcome: 'exists', id, topic, status }`.
+    const meta = (outcome: string, status: string) => ({
+      resultMetadata: { outcome, id: 'initmem_5f0c2b8a', topic: 'conventions', status, executionStarted: true, userApproved: true },
+    });
+    for (const status of ['active', 'candidate']) {
+      expect(humanizeToolStep('ProposeProjectMemory', args, zh, undefined, 'completed', undefined, meta('exists', status))).toBe('项目记忆已存在，未覆盖');
+      expect(humanizeToolStep('ProposeProjectMemory', args, en, undefined, 'completed', undefined, meta('exists', status))).toBe('Project memory already exists; not overwritten');
+    }
+    expect(humanizeToolStep('ProposeProjectMemory', args, zh, undefined, 'completed', undefined, meta('written', 'candidate'))).toBe('保存了项目记忆草稿');
+    expect(humanizeToolStep('ProposeProjectMemory', args, en, undefined, 'completed', undefined, meta('written', 'candidate'))).toBe('Saved a project-memory draft');
+  });
+});
+
 describe('event reply step', () => {
   it.each([
     ['pending-approval', '请求回复消息', 'Request to reply to a message'],
@@ -23,9 +50,18 @@ describe('event reply step', () => {
 });
 
 describe('humanizeToolStep — per-category snapshots (zh)', () => {
-  it('read: file path shortened', () => {
+  it.each([
+    [zh, '读取了 逐字稿.txt', '查看了目录', '查看了 …/neo/workspace 目录'],
+    [en, 'Read 逐字稿.txt', 'Viewed a directory', 'Viewed …/neo/workspace'],
+  ] as const)('keeps internal workspace segments out of the default read and folder labels', (t, read, list, description) => {
+    const path = '/var/isolated/neo/workspace';
+    expect.soft(humanizeToolStep('Read', { file_path: `${path}/逐字稿.txt` }, t)).toBe(read);
+    expect.soft(humanizeToolStep('ListDirectory', { path }, t, description)).toBe(list);
+  });
+
+  it('read: absolute path uses the filename', () => {
     expect(humanizeToolStep('Read', { file_path: '/Users/me/project/docs/报告.md' }, zh))
-      .toBe('读取了 …/docs/报告.md');
+      .toBe('读取了 报告.md');
   });
 
   it('read: fallback with no path', () => {
@@ -69,7 +105,7 @@ describe('humanizeToolStep — per-category snapshots (zh)', () => {
 
   it('listDir', () => {
     expect(humanizeToolStep('list_directory', { path: '/Users/me/project/src/renderer' }, zh))
-      .toBe('查看了 …/src/renderer 目录');
+      .toBe('查看了目录');
   });
 
   it('webSearch', () => {
@@ -451,9 +487,9 @@ describe('file selection patterns use plain step copy', () => {
 describe('ListDirectory — schema 注册名复用 listDir 句式', () => {
   it('completed: 与 list_directory 同句式（zh/en）', () => {
     expect(humanizeToolStep('ListDirectory', { path: '/Users/me/project/src/renderer' }, zh))
-      .toBe('查看了 …/src/renderer 目录');
+      .toBe('查看了目录');
     expect(humanizeToolStep('ListDirectory', { path: '/Users/me/project/src/renderer' }, en))
-      .toBe('Viewed the …/src/renderer directory');
+      .toBe('Viewed a directory');
   });
 
   it('四态使用 listDir 词表，不落工具操作兜底、不露内部名', () => {
@@ -662,5 +698,19 @@ describe('Append step row', () => {
     expect(humanizeToolStep('Append', {}, zh, undefined, status)).toBe(fallbackZh);
     expect(humanizeToolStep('Append', args, en, undefined, status)).toBe(targetEn);
     expect(humanizeToolStep('Append', {}, en, undefined, status)).toBe(fallbackEn);
+  });
+});
+
+describe.each(['Read', 'Write', 'Edit'])('%s project tool rows', (tool) => {
+  it.each([
+    '/Users/me/.code-agent/projects/proj_abc123def456/notes.md',
+    'proj_abc123def456/notes.md',
+    '…/proj_unsorted/notes.md',
+  ])('shows only the filename for %s in zh and en', (file_path) => {
+    for (const locale of [zh, en]) {
+      const step = humanizeToolStep(tool, { file_path }, locale);
+      expect(step).toMatch(/ notes\.md$/);
+      expect(step).not.toContain('proj_');
+    }
   });
 });

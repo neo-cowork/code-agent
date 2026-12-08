@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -21,6 +21,8 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import type { ChannelAccount } from '../../../src/shared/contract/channel';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { CHANNEL_CREDENTIAL_PLACEHOLDER } from '../../../src/shared/constants/channelCredentials';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
 
 const accounts: ChannelAccount[] = [
   {
@@ -51,6 +53,24 @@ const accounts: ChannelAccount[] = [
     enabled: true,
     createdAt: 3,
     config: { type: 'feishu', appId: 'app-id', appSecret: 'app-secret', useWebSocket: true },
+  },
+  {
+    id: 'http-configured',
+    name: 'HTTP account',
+    type: 'http-api',
+    status: 'disconnected',
+    enabled: true,
+    createdAt: 4,
+    config: { type: 'http-api', port: 8080, apiKey: CHANNEL_CREDENTIAL_PLACEHOLDER },
+  },
+  {
+    id: 'feishu-configured',
+    name: 'Feishu configured',
+    type: 'feishu',
+    status: 'connected',
+    enabled: true,
+    createdAt: 5,
+    config: { type: 'feishu', appId: 'app-id', appSecret: CHANNEL_CREDENTIAL_PLACEHOLDER, verificationToken: CHANNEL_CREDENTIAL_PLACEHOLDER, useWebSocket: true },
   },
 ];
 const types = [
@@ -120,5 +140,39 @@ describe.each([['zh', zh], ['en', en]] as const)('ChannelsSettings warning strip
     expect(strip.closest('[data-testid="channel-account-warnings"]')).toBeTruthy();
     expect(strip.querySelector('svg')).toBeTruthy();
     expect(strip.className).not.toMatch(/truncate|line-clamp/);
+    expect(within(accountRow('Feishu configured')).queryByText(locale.settings.channels.modal.approvalCardSecurityWarning)).toBeNull();
+  });
+
+  it('requests the full API key only on Copy and handles a clipboard failure', async () => {
+    useAppStore.setState({ language });
+    const writeText = vi.fn<(key: string) => Promise<void>>().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Denied'));
+    const clipboard = vi.spyOn(window, 'navigator', 'get').mockReturnValue(Object.create(navigator, {
+      clipboard: { value: { writeText } },
+    }) as Navigator);
+    const key = 'fixture-http-key';
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === IPC_CHANNELS.CHANNEL_GET_HTTP_API_KEY) return key;
+      return channel === IPC_CHANNELS.CHANNEL_GET_TYPES ? types : accounts;
+    });
+    try {
+      render(<ChannelsSettings />);
+      await screen.findByText('HTTP account');
+      const row = accountRow('HTTP account');
+      expect(within(row).getByText(locale.settings.channels.apiKeySet)).toBeTruthy();
+      expect(row.innerHTML).not.toContain(CHANNEL_CREDENTIAL_PLACEHOLDER);
+      expect(invoke).not.toHaveBeenCalledWith(IPC_CHANNELS.CHANNEL_GET_HTTP_API_KEY, expect.anything());
+
+      const button = within(row).getByRole('button', { name: locale.settings.channels.actions.copy });
+      fireEvent.click(button);
+      await screen.findByText(locale.settings.channels.toast.apiKeyCopied);
+      expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.CHANNEL_GET_HTTP_API_KEY, 'http-configured');
+      expect(writeText).toHaveBeenCalledWith(key);
+      expect(row.innerHTML).not.toContain(key);
+
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.getByText(locale.settings.channels.toast.apiKeyCopyFailed)).toBeTruthy());
+    } finally {
+      clipboard.mockRestore();
+    }
   });
 });

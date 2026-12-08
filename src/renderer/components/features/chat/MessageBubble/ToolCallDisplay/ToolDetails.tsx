@@ -146,7 +146,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
   const humanError = userMessage === undefined
-    ? result && !result.success ? humanizeToolError(displayError, name, t, result.metadata) : null
+    ? result && !result.success ? humanizeToolError(displayError, name, t, result.metadata, result.toolCallId) : null
     : { summary: stripAnsiCodes(userMessage), detail: structuredHostReason ? humanizeToolError(undefined, name, t, result?.metadata)?.detail : undefined };
   const remindersReadDenied = isRemindersReadAuthorizationFailure(name, result?.metadata);
   const errorDetail = humanError?.detail ?? (userMessage !== undefined || remindersReadDenied ? undefined : copy.genericErrorDetail);
@@ -336,13 +336,15 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                   copy={copy}
                 />
               )}
+              {/* The reason and its next step use the full-strength warning ink: the 90% / 60% tints measured
+                  3.97:1 and about 2.4:1 on the light amber panel, below the 4.5:1 readable-text minimum. */}
               {!result.success && !safeBrowserComputerResult ? (
                 <div className="rounded-lg border border-badge-warning/20 bg-amber-500/[0.04] p-3 text-xs">
-                  <div className="font-medium text-badge-warning/90">
+                  <div className="font-medium text-badge-warning">
                     {humanError?.summary ?? copy.genericErrorSummary}
                   </div>
                   {errorDetail && (
-                    <div className="mt-1 text-badge-warning/60">
+                    <div className="mt-1 text-badge-warning">
                       {errorDetail}
                     </div>
                   )}
@@ -384,6 +386,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                 <JsonHighlight code={JSON.stringify(result.output, null, 2)} error={!result.success} />
               ) : (
                 <CappedResultBody
+                  toolCallId={toolCall.id}
                   markdown={result.success && userMessage === undefined && !displayError && !safeBrowserComputerResult
                     && typeof result.output === 'string' && readSessionTask(result.metadata)?.outcome === 'status'}
                   text={

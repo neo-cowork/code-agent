@@ -1,3 +1,4 @@
+import { holdInterruptedQuestionCompletion, shouldHoldInterruptedQuestionWake } from '../tools/utils/recoveredBackgroundQuestions';
 import path from 'node:path';
 import type { AgentEngineRunResult } from '../../shared/contract/agentEngine';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
@@ -178,12 +179,14 @@ export function createBackgroundSubagentRecoveryHandler(input: {
           recordedAt: now,
         },
       });
+      const holdWake = completion.status !== 'cancelled' && shouldHoldInterruptedQuestionWake(plan.envelope.runId);
       const record = getBackgroundSubagentRegistry().recordInterruptedCompletion({
         ...completion,
         agentId: plan.envelope.runId,
         ...(metadata?.title ? { title: metadata.title } : {}),
         ...(metadata?.role ? { role: metadata.role } : {}),
-        ...(metadata?.completionKind ? { completionKind: metadata.completionKind } : {}),
+        ...(holdWake ? { completionKind: 'user_visible' as const }
+          : metadata?.completionKind ? { completionKind: metadata.completionKind } : {}),
         sessionId: plan.envelope.sessionId,
         ...(plan.envelope.parentRunId ? { runId: plan.envelope.parentRunId } : {}),
         ...(metadata?.treeId ? { treeId: metadata.treeId } : {}),
@@ -193,8 +196,9 @@ export function createBackgroundSubagentRecoveryHandler(input: {
         ...(metadata?.iterations !== undefined ? { iterations: metadata.iterations } : {}),
         ...(metadata?.toolCalls !== undefined ? { toolCalls: metadata.toolCalls } : {}),
         ...(backgroundCursorHasLiveProgress(metadata) ? { progressRecorded: true } : {}),
-      });
-      if (record.status !== 'cancelled') scheduleBackgroundSubagentIdleWake(record);
+      }, { enqueue: !holdWake });
+      if (holdWake) holdInterruptedQuestionCompletion(record);
+      else if (record.status !== 'cancelled') scheduleBackgroundSubagentIdleWake(record);
       return {
         status: 'recovered',
         reason,

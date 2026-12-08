@@ -10,6 +10,8 @@ import type {
   ResearchStep,
 } from './types';
 import type { ModelRouter } from '../model/modelRouter';
+import { webFetchSchema } from '../tools/modules/network/webFetch.schema';
+import { webSearchSchema } from '../tools/modules/network/webSearch.schema';
 import type { ToolExecutor } from '../tools/toolExecutor';
 import type { ModelProvider } from '../../shared/contract/model';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
@@ -552,7 +554,7 @@ export class ResearchExecutor {
     try {
       // 执行网络搜索
       const searchResult = await this.toolExecutor.execute(
-        'web_search',
+        webSearchSchema.name,
         { query, count: 5 },
         {}
       );
@@ -600,7 +602,7 @@ export class ResearchExecutor {
   private async fetchUrl(url: string): Promise<string | null> {
     try {
       const fetchResult = await this.toolExecutor.execute(
-        'web_fetch',
+        webFetchSchema.name,
         { url },
         {}
       );

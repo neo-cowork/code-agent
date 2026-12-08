@@ -1,3 +1,4 @@
+import { connectorPresetsEn } from './connectorPresets';
 // ============================================================================
 // Settings namespace translations (en/System) — 纯平移拆分（债务门）
 // ============================================================================
@@ -407,6 +408,7 @@ export const enSettingsSystem = {
       },
       meetingRecordPrefix: 'Meeting record ',
     },
+    connectorPresets: connectorPresetsEn,
     nativeConnectors: {
       title: 'Native connectors',
       description: 'Enable macOS native app connectors as needed. After enabling, you can check authorization, repair permissions, disconnect, or remove them here.',
@@ -495,6 +497,35 @@ export const enSettingsSystem = {
       network: 'The mail server could not be reached. Check the network and try again.',
       invalid_args: 'Enter the full email address and authorization code.',
       loadFailed: 'The connection status for this mailbox could not be read.',
+      forward: {
+        title: 'Hand mail sent to this address to an expert',
+        lead: 'New mail from the addresses on this list can start a task or a follow-up. This starts with the next incoming email.',
+        toOrCc: 'To = hand over work, Cc = keep an eye on it.',
+        howTo: 'Write @ and an expert\'s name in the subject to hand the mail to that expert.',
+        allowedSenders: 'Allow these addresses to start tasks or follow-ups',
+        addSender: 'Add',
+        addSenderLabel: 'Sender address to add',
+        removeSender: 'Remove {address}',
+        invalidSender: 'Enter a full email address.',
+        defaultExpert: 'When the subject names no expert, or a name that is not found, hand it to',
+        defaultExpertNone: 'Neo',
+        replyWithResult: 'Email the result back to the sender (asks you before sending)',
+        replyWithResultHint: 'Mail handed to an expert that can’t send email, including built-in experts and those with outside sending turned off, gets no email reply. See the result in that expert’s conversation in Neo. Otherwise Neo replies after you confirm.',
+        replyExpertWarning: "{expert} can't send email, so mail handed to it won't get a reply.",
+        switchReplyExpert: 'Switch to one that can reply',
+        turnOffReplies: 'Turn off replies',
+        expertNameUnavailable: 'Selected expert',
+        redo: 'Redo with an expert that can reply',
+        redoStart: 'Start',
+        redoSuccess: 'Handed to {expert} again. The result and the reply confirmation will be in a new conversation.',
+        redoMailMissing: 'The original email is unavailable, or mail forwarding is turned off.',
+        redoSenderNotAllowed: 'The original sender is no longer on the allowed list.',
+        redoExpertCannotSend: 'This expert can’t reply by email. Choose another expert.',
+        redoAlreadyRedone: 'This email has already been handed over again.',
+        redoUnavailable: 'Couldn’t hand over this email again. Please try again.',
+        saveFailed: 'This was not saved. Try again.',
+        needsMailbox: 'Connect the mailbox first to turn this on.',
+      },
     },
     saasConnectors: {
       title: 'SaaS connectors',

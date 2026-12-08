@@ -74,19 +74,32 @@ export function buildOverviewRunHeaderModel(args: {
   now: number;
   /** TODO 进度（summarizeTodoProgress）；total=0 视为无 TODO，不出步骤段 */
   todoProgress?: { completed: number; total: number } | null;
+  /**
+   * 会话 runtime 已 idle 且回合有结束时间。投影仍可能把没写上 result 的工具
+   * 当成 using_tools（前台未完成调用必须保持这样，否则终态词会提前出现）。
+   * 没有活着的后台子节点时，表头不再为这种悬空工具走秒表。
+   * 活着的后台子节点仍保持 running：宿主每次前台结束都会把会话标 idle，
+   * activeAgentCount 不计代理树上的后台子节点。
+   */
+  runtimeSettledIdle?: boolean;
 }): OverviewRunHeaderModel | null {
   // 「有没有 run」只认 turn 的存在：run.status 在空会话里也默认 'completed'，
   // 拿状态判存在会给从没跑过的会话摆一条「已完成」表头。
   if (!args.run.identity.turnId) return null;
 
+  const settledIdle = args.runtimeSettledIdle === true && args.run.endedAt !== undefined;
   const liveChildren = (args.backgroundChildren ?? 0) > 0;
   // 父 run「已完成」只是派出去了：本轮交给后台的活全部结束且失败/取消时，表头报它的结局。
   const delegated = !liveChildren && !args.primaryFailed && args.run.status === 'completed'
     ? args.run.delegatedTerminal : undefined;
-  const status = liveChildren ? 'running'
+  const projected = liveChildren ? 'running'
     : args.primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
       : delegated ? (delegated === 'cancelled-by-user' ? 'cancelled' : 'blocked')
         : args.run.status;
+  // 悬空工具不再让表头秒表继续走。活着的后台子节点除外。
+  const status = settledIdle && !liveChildren && isLiveRunStatus(projected) && projected !== 'waiting_approval'
+    ? 'completed'
+    : projected;
   const live = isLiveRunStatus(status);
   const tone = deriveRunOverviewTone(status);
   const language = args.language ?? 'zh';
@@ -94,7 +107,7 @@ export function buildOverviewRunHeaderModel(args: {
   const automaticTitle = sessionTitle && splitCronSessionTitleParts(sessionTitle)
     ? getLocalizedSessionTitle(sessionTitle, language) : null;
   const runTitle = args.run.title?.trim()
-    ? formatEditRoleUserPrompt(args.run.title.trim(), languages[language].roleEditReceipt.userPrompt, args.roleLabels)
+    ? formatEditRoleUserPrompt(args.run.title.trim(), languages[language].roleEditReceipt.userPrompt, args.roleLabels, language)
     : undefined;
   const displaySessionTitle = sessionTitle ? getLocalizedSessionTitle(sessionTitle, language).trim() : '';
   const title = automaticTitle || displaySessionTitle || runTitle || args.run.phase;

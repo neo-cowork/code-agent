@@ -18,7 +18,8 @@ import type {
   CronPermissionDeniedReason,
 } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
-import { isNativeReadOnlyConnectorTool, isUnattendedAllowedReadOnlyTool } from '../permissions/unattendedReadOnlyTools';
+import { isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
+import { isUnattendedAllowedReadOnlyTool } from '../permissions/unattendedReadOnlyTools';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import { READ_ONLY_TOOLS } from '../tools/permissionClassifier';
 
@@ -29,7 +30,7 @@ const SUMMARY_MAX_CHARS = 80;
 export type CronPermissionScanMessage = Pick<Message, 'role' | 'toolCalls' | 'toolResults'>;
 
 /** reason 归并：其余 hostReason 码（fail-closed / no-approval-ui / scripted …）都归 other。 */
-function reasonFromHostReasonCode(code: unknown): CronPermissionDeniedReason {
+export function reasonFromHostReasonCode(code: unknown): CronPermissionDeniedReason {
   if (code === HostReasonCode.PermissionDeniedByUser) return 'user';
   if (code === HostReasonCode.PermissionDeniedTimeout) return 'timeout';
   if (code === HostReasonCode.PermissionDeniedCancelled) return 'cancelled';
@@ -40,7 +41,7 @@ function reasonFromHostReasonCode(code: unknown): CronPermissionDeniedReason {
  * 被拒调用的摘要：命令/文件路径/URL 优先，都没有就用工具名；先过审批预览
  * 同款脱敏（password=… 等密钥形态）再截断，原始命令里的机密不进执行结果。
  */
-function buildStepSummary(toolName: string, args: Record<string, unknown> | undefined): string {
+export function buildStepSummary(toolName: string, args: Record<string, unknown> | undefined): string {
   const raw = [args?.command, args?.file_path, args?.path, args?.url]
     .find((value): value is string => typeof value === 'string' && value.length > 0)
     ?? toolName;
@@ -48,6 +49,17 @@ function buildStepSummary(toolName: string, args: Record<string, unknown> | unde
   return redacted.length > SUMMARY_MAX_CHARS
     ? `${redacted.slice(0, SUMMARY_MAX_CHARS - 1)}…`
     : redacted;
+}
+
+/** 成功结果是否只读：内置读取类工具、无人值守免审批只读工具、连接器只读动作（附件落盘的不算）。 */
+export function isReadOnlyCronSuccess(
+  toolName: string | undefined,
+  metadata: Record<string, unknown> | undefined,
+): boolean {
+  return Boolean(toolName && (
+    READ_ONLY_TOOLS.has(toolName) || isUnattendedAllowedReadOnlyTool(toolName)
+    || (isNativeReadOnlyConnectorTool(toolName) && !metadata?.attachmentDir)
+  ));
 }
 
 /**
@@ -78,6 +90,7 @@ export function deriveCronPermissionDenied(
       const metadata = result.metadata;
       if (metadata?.failureCode === AgentFailureCode.PermissionDenied) {
         const hostReason = metadata.hostReason as { code?: unknown; modelText?: unknown } | null | undefined;
+        if (hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial) continue;
         // The run already produced a draft. Its pending Send is tracked separately in the inbox.
         if (call?.name === 'mail_send' && hostReason?.code === HostReasonCode.PermissionDeniedTimeout
           && typeof hostReason.modelText === 'string'
@@ -94,10 +107,7 @@ export function deriveCronPermissionDenied(
       }
       // 名字对不回的成功结果按「有产出」处理：证不了它只读，就不该把运行
       // 说成「没有产出」（标记宁缺勿滥，最小判据）。
-      if (result.success && !(call?.name && (
-        READ_ONLY_TOOLS.has(call.name) || isUnattendedAllowedReadOnlyTool(call.name)
-        || (isNativeReadOnlyConnectorTool(call.name) && !metadata?.attachmentDir)
-      ))) {
+      if (result.success && !isReadOnlyCronSuccess(call?.name, metadata)) {
         hasProductiveSuccess = true;
       }
     }

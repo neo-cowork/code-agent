@@ -24,6 +24,8 @@ export interface MarkdownCoreProps {
   allowSchemes?: string[];
   /** Additional destinations consumed by a custom link renderer. */
   allowHrefPrefixes?: string[];
+  /** Local file URLs are consumed by the chat image renderer. */
+  allowLocalImageSources?: boolean;
   components?: Components;
 }
 
@@ -34,6 +36,7 @@ const MarkdownCore = ({
   breaks = false,
   allowSchemes,
   allowHrefPrefixes,
+  allowLocalImageSources,
   components,
 }: MarkdownCoreProps) => {
   const remarkPlugins = [
@@ -47,6 +50,9 @@ const MarkdownCore = ({
     if (allowSchemes?.some((scheme) => url.startsWith(scheme))) return url;
     if (key === 'href' && node.tagName === 'a'
       && allowHrefPrefixes?.some((prefix) => url.startsWith(prefix))) return url;
+    if (allowLocalImageSources && components?.img && typeof components.img !== 'string'
+      && key === 'src' && node.tagName === 'img'
+      && /^(?:file:\/\/|[a-z]:(?:\/|%5c))/i.test(url)) return url;
     return defaultUrlTransform(url);
   };
 

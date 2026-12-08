@@ -15,7 +15,6 @@ import type {
   ModelConfig,
 } from '../../shared/contract';
 import type { AgentRunOptions, ResearchUserSettings } from '../research/types';
-import { CHANNEL_REPLY_STYLE_INSTRUCTION } from '../channels/channelReplyBrevity';
 import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
 import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun';
 import { AgentLoop } from './agentLoop';
@@ -58,7 +57,8 @@ import { getUserPresenceToolNames } from '../tools/dispatch/toolDefinitions';
 import { OrchestratorRunSettings } from './orchestratorRunSettings';
 import { OrchestratorMessageHistory } from './orchestratorMessageHistory';
 import { OrchestratorPermissionIsland } from './orchestratorPermissions';
-import { applyTurnSystemContext, buildLiveVoicePermissionNotice } from './orchestratorTurnContext';
+import { beginSteerSupersede, clearSteerSupersede } from './steerSupersedeRegistry';
+import { applyTurnSystemContext, buildChannelReplyStyleContext, buildLiveVoicePermissionNotice } from './orchestratorTurnContext';
 import {
   resolveExplicitAgentRouting,
   syncAutoAgentDAGStatus,
@@ -172,6 +172,8 @@ export class AgentOrchestrator {
       requestPermission: this.permissions.requestPermission.bind(this.permissions),
       workingDirectory: this.workingDirectory,
       ledgerOrigin: 'desktop',
+      ...(config.backgroundTaskId && config.questionTaskName
+        ? { questionTask: { id: config.backgroundTaskId, name: config.questionTaskName } } : {}),
     });
 
     this.taskListManager = getTaskListManager();
@@ -228,6 +230,7 @@ export class AgentOrchestrator {
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
     const sessionId = await this.resolveSessionId();
+    if (persistUserMessage && !this.backgroundTaskId) clearSteerSupersede(sessionId, clientMessageId);
     const priorMessages = [...this.messageHistory.getMessages()];
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
@@ -303,7 +306,7 @@ export class AgentOrchestrator {
       runOptions = withMissingAttachmentTurnSystemContext(
         {
           ...(options ?? { mode: 'normal' as const }),
-          turnSystemContext: [...(options?.turnSystemContext ?? []), CHANNEL_REPLY_STYLE_INSTRUCTION],
+          turnSystemContext: [...(options?.turnSystemContext ?? []), ...buildChannelReplyStyleContext(messageMetadata.channel.platform, content)],
         },
         {
           sessionId: sessionId ?? 'channel',
@@ -428,13 +431,17 @@ export class AgentOrchestrator {
 
     if (this.agentLoop) {
       try {
+        beginSteerSupersede(sessionId, clientMessageId);
         this.permissions.supersedeInteractivePendingApprovals();
+        if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
         const outcome = await steerOrQueue(this.agentLoop, {
           sessionId, content: effectiveMessage, displayContent: newMessage, clientMessageId, attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata, expectedTurnId,
         });
         while (this.pendingSteerMessages.length > 0) {
           const queued = this.pendingSteerMessages.shift()!;
+          beginSteerSupersede(sessionId, queued.clientMessageId);
           this.permissions.supersedeInteractivePendingApprovals();
+          if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
           await steerOrQueue(this.agentLoop, {
             sessionId, content: queued.content, displayContent: queued.displayContent, clientMessageId: queued.clientMessageId, attachments: queued.attachments, metadata: queued.messageMetadata, expectedTurnId: queued.expectedTurnId,
           });
@@ -519,6 +526,9 @@ export class AgentOrchestrator {
   settlePendingSiblingsCoveredByGrant(answered: PermissionRequest): string[] {
     return this.permissions.settleSiblingsCoveredByGrant(answered, true);
   }
+
+  /** 会话改向：作废本 run 还挂着的交互审批卡（停车审批不动）。TaskManager 对后台 run 调用。 */
+  supersedeInteractivePendingApprovals(): void { this.permissions.supersedeInteractivePendingApprovals(); }
 
   /** 当前仍由本 orchestrator 持有 resolver 的审批请求。供 renderer 重建快照使用。 */
   getPendingPermissionRequests(): PermissionRequest[] {
@@ -950,6 +960,7 @@ export class AgentOrchestrator {
     // 新增一处就顶破基线）。
     const boundaryAllowedToolNames = resolveRoleChatToolFace(
       content, options?.allowedToolNames, routedRole?.tools, routedRole?.id, options?.foregroundToolFace === true,
+      options?.turnExtraToolNames,
     );
     if (roleToolBoundary) {
       logger.info('[RoleBoundary] foreground role tool allowlist applied', {
@@ -1079,6 +1090,7 @@ export class AgentOrchestrator {
       // ADR-068 D4 断流续接分档：调用方显式声明（loop 轮）或会话已标无人值守（cron/heartbeat/channel）
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
       auxiliaryRun,
+      approvalQuoteMessageId: options?.approvalQuoteMessageId,
       deniedToolNames,
       allowedToolNames: boundaryAllowedToolNames,
       foregroundToolFace: options?.foregroundToolFace === true && !roleToolBoundary,

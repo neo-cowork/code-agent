@@ -77,6 +77,9 @@ describe('被新消息取代的审批卡', () => {
     const html = renderToStaticMarkup(<ToolStepGroup nodes={[node]} sessionId="session-1" />);
     const permission = zh.decisionCard.permission;
     expect(html).toContain(permission.settledSuperseded);
+    // 被取代的步骤给出下一步：要继续就直接跟 Neo 说（FB-3497）。
+    expect(permission.settledSupersededHint).toBe('要继续就直接跟 Neo 说');
+    expect(html).toContain(`${permission.settledSuperseded} · ${permission.settledSupersededHint}`);
     expect(html).not.toContain(permission.settledDenied);
     expect(html).not.toContain(permission.settledTimeout);
     expect(html).not.toContain(permission.retry);

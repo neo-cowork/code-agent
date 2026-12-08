@@ -9,8 +9,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
+import { AgentFailureCode } from '../../../src/shared/contract';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
+import type { Message } from '../../../src/shared/contract/message';
+import { notificationService } from '../../../src/host/services/infra/notificationService';
 
-const state = vi.hoisted(() => ({ db: null as BetterSqlite3.Database | null }));
+type RunMessage = Pick<Message, 'role' | 'content' | 'toolCalls' | 'toolResults'>;
+
+const state = vi.hoisted(() => ({
+  db: null as BetterSqlite3.Database | null,
+  locale: 'zh',
+  modelMessages: undefined as RunMessage[] | undefined,
+}));
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({ getDb: () => state.db }),
@@ -31,7 +41,7 @@ vi.mock('../../../src/host/services/infra/logger', () => {
 vi.mock('../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
     onSettingsUpdated: vi.fn(),
-    getSettings: () => ({ ui: { language: 'zh' } }),
+    getSettings: () => ({ ui: { language: state.locale } }),
   }),
 }));
 vi.mock('../../../src/host/services/sessionAutomation', () => ({
@@ -56,10 +66,12 @@ vi.mock('../../../src/host/task', () => ({
     waitUntilReady: async () => true,
     getOrCreateCurrentOrchestrator: () => ({
       setExecutionTopology: vi.fn(),
-      sendMessage: () => new Promise(() => undefined), // 永不返回：模拟被 kill -9
-      getMessages: () => [],
+      sendMessage: () => state.modelMessages ? Promise.resolve() : new Promise(() => undefined),
+      getMessages: () => state.modelMessages ?? [],
     }),
     setWorkingDirectory: vi.fn(),
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: vi.fn(),
     cleanup: vi.fn(),
   }),
 }));
@@ -88,12 +100,16 @@ const SCHEMA = `
 
 let dir: string;
 beforeEach(() => {
+  state.locale = 'zh';
+  state.modelMessages = undefined;
+  vi.mocked(notificationService.notifyTaskComplete).mockClear();
   dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'cron-early-session-')));
   state.db = new Database(path.join(dir, 'cron.db'));
   state.db.pragma('foreign_keys = ON');
   state.db.exec(SCHEMA);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   state.db?.close();
   state.db = null;
   rmSync(dir, { recursive: true, force: true });
@@ -125,5 +141,440 @@ describe('cron 执行在停车/运行中被杀前已持久化 session key', () =
     const after = state.db!.prepare('SELECT status, session_id FROM cron_executions WHERE job_id = ?').get(job.id);
     console.log(`[ROW after restart] ${JSON.stringify(after)}`);
     expect(after).toEqual({ status: 'interrupted', session_id: `session-of-${row?.id}` });
+  });
+});
+
+
+const approvalDenied = {
+  toolCallId: 'memory',
+  success: false,
+  metadata: {
+    failureCode: AgentFailureCode.PermissionDenied,
+    hostReason: { code: HostReasonCode.PermissionDeniedByUser },
+  },
+};
+const memorySaved = {
+  toolCallId: 'memory',
+  success: true,
+  output: 'Memory saved: private-note.md',
+  metadata: { action: 'write', filename: 'private-note.md', description: 'Private note contents' },
+};
+const saveMessages = (result: Message['toolResults']): RunMessage[] => [
+  { role: 'assistant', content: '', toolCalls: [
+    { id: 'memory', name: 'MemoryWrite', arguments: { action: 'write', filename: 'private-note.md' } },
+  ] },
+  { role: 'tool', content: '', toolResults: result },
+];
+const readMessages = (success: boolean): RunMessage[] => [
+  { role: 'assistant', content: '', toolCalls: [
+    { id: 'read', name: 'Read', arguments: { file_path: 'bill.csv' } },
+  ] },
+  { role: 'tool', content: '', toolResults: [{ toolCallId: 'read', success, output: success ? 'Computer Store,1280' : '' }] },
+];
+const discoveryMessages: RunMessage[] = [
+  { role: 'assistant', content: '', toolCalls: [
+    { id: 'discovery', name: 'ToolSearch', arguments: { query: 'select:MemoryWrite' } },
+  ] },
+  { role: 'tool', content: '', toolResults: [
+    { toolCallId: 'discovery', success: true, output: 'MemoryWrite is available' },
+  ] },
+];
+// realrun184/02: an approved listing command and the bill read in one batch, then the declined save.
+const approvedListingAndReadMessages: RunMessage[] = [
+  { role: 'assistant', content: '', toolCalls: [
+    { id: 'bash', name: 'Bash', arguments: { command: 'ls -la billing && wc -l billing/bill.csv' } },
+    { id: 'read', name: 'Read', arguments: { file_path: 'billing/bill.csv' } },
+  ] },
+  { role: 'tool', content: '', toolResults: [
+    { toolCallId: 'bash', success: true, output: 'bill.csv\n       5 billing/bill.csv\n',
+      metadata: { executionStarted: true, userApproved: true } },
+    { toolCallId: 'read', success: true, output: '项目,金额\n办公用品,240\n快递费,85\n印刷服务,1280\n软件续费,790\n' },
+  ] },
+];
+// The r1 real run: the report text was written, a successful check found no pandoc, so no PDF.
+const reportWrittenExportSkippedMessages: RunMessage[] = [
+  { role: 'assistant', content: '', toolCalls: [
+    { id: 'report', name: 'Write', arguments: { file_path: 'billing/report.md', content: '# 账单核查\n印刷服务 1280 元\n' } },
+    { id: 'pandoc', name: 'Bash', arguments: { command: 'which pandoc; echo "exit=$?"' } },
+  ] },
+  { role: 'tool', content: '', toolResults: [
+    { toolCallId: 'report', success: true, output: 'Created file: billing/report.md (19 chars)',
+      metadata: { outputPath: 'billing/report.md', userApproved: true } },
+    { toolCallId: 'pandoc', success: true, output: 'exit=1\n', metadata: { executionStarted: true, userApproved: true } },
+  ] },
+];
+const declinedSaveMessages: RunMessage[] = saveMessages([{
+  ...approvalDenied,
+  metadata: {
+    ...approvalDenied.metadata,
+    executionStarted: false,
+    denialSource: 'user',
+    hostReason: { code: HostReasonCode.PermissionDeniedByUser, metadata: { toolName: 'MemoryWrite' } },
+  },
+}]);
+
+/** Lets the production call reach the real notification service (dry run) so the banner title is asserted too. */
+async function deliverNextCompletionForReal() {
+  const actual = await vi.importActual<typeof import('../../../src/host/services/infra/notificationService')>(
+    '../../../src/host/services/infra/notificationService',
+  );
+  vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+  actual.notificationService.clearRecentNotifications();
+  vi.mocked(notificationService.notifyTaskComplete).mockImplementationOnce(
+    (data, options) => actual.notificationService.notifyTaskComplete(data, options),
+  );
+  return () => actual.notificationService.getRecentNotifications();
+}
+
+async function triggerWithMessages(name: string, messages: RunMessage[], reply: string) {
+  state.modelMessages = [...messages, { role: 'assistant', content: reply }];
+  const service = getCronService();
+  const job = await service.createJob({
+    name,
+    scheduleType: 'every',
+    schedule: { type: 'every', interval: 12, unit: 'hours' },
+    action: { type: 'agent', agentType: 'default', prompt: name },
+    enabled: true,
+  });
+  const execution = await service.triggerJob(job.id);
+  expect(execution?.status).toBe('completed');
+  const stored = state.db!.prepare('SELECT result FROM cron_executions WHERE id = ?').get(execution?.id) as { result: string };
+  return { execution, result: JSON.parse(stored.result) as Record<string, unknown> };
+}
+
+describe.each([
+  {
+    locale: 'en',
+    name: 'Check bill',
+    finding: 'One charge exceeded 1,000: Computer Store, 1,280.',
+    saved: 'Saved to memory.',
+    refusal: 'You declined to save the note',
+    sameSentence: ', but ',
+    preparation: 'I successfully read bill.csv.',
+    noChanges: 'No changes were made.',
+    notSaved: 'The memory change was not approved.',
+    billFinding: 'Checked all 4 charges: only Printing Services is over 1000, at 1280',
+    billRest: '; the other three (Office Supplies 240, Courier 85, Software Renewal 790) are under the limit.\n\n'
+      + 'You declined saving the rule for charges over 1000 to project memory, so the rule was not recorded.',
+    doneTitle: 'Task completed',
+    incompleteTitle: 'Task incomplete',
+    exportFailed: 'Exporting the report to PDF failed, so no report file was made.',
+    exportSkipped: 'The report was written as text, but pandoc is not installed here, so it could not be exported to PDF.',
+  },
+  {
+    locale: 'zh',
+    name: '检查账单',
+    finding: '有一笔超过 1000 元：电脑城，1280 元。',
+    saved: '已保存到记忆。',
+    refusal: '你拒绝了保存记忆',
+    sameSentence: '，但',
+    preparation: '我已读取账单。',
+    noChanges: '本次没有创建或修改文件。',
+    notSaved: '这次没有获准更改记忆。',
+    // Verbatim cron_summary body of realrun184/02.
+    billFinding: '账单已逐笔核对完成：共 4 笔支出，其中单笔超过 1000 元的只有「印刷服务」一项，金额 1280 元',
+    billRest: '；其余三笔分别为办公用品 240 元、快递费 85 元、软件续费 790 元，均未超额。账单文件未做任何修改。\n\n'
+      + '你拒绝了把「单笔超过 1000 元需列明项目和金额」这条规则保存到项目记忆的申请，因此该规则未被记录，'
+      + '以后核对账单时不会自动按此口径执行。本次没有创建或修改任何文件。',
+    doneTitle: '任务完成',
+    incompleteTitle: '任务未完成',
+    exportFailed: '报告导出为 PDF 时失败了，所以没有生成报告文件。',
+    exportSkipped: '报告已写成文字版，但这台电脑没有装 pandoc，所以没能导出成 PDF。',
+  },
+])('scheduled memory outcomes ($locale)', ({
+  locale, name, finding, saved, refusal, sameSentence, preparation, noChanges, notSaved,
+  billFinding, billRest, doneTitle, incompleteTitle, exportFailed, exportSkipped,
+}) => {
+  beforeEach(() => { state.locale = locale; });
+
+  it('reports a confirmed memory-only save even without a summary', async () => {
+    const { execution, result } = await triggerWithMessages(name, [
+      ...discoveryMessages, ...saveMessages([memorySaved]),
+    ], 'Private note contents');
+    expect(result).toMatchObject({ memorySaved: true, digest: { artifacts: [] } });
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: execution?.sessionId, summary: saved, succeeded: true }),
+      expect.anything(),
+    );
+  });
+
+  it.each(['finding first', 'refusal first', 'same sentence'])('keeps the finding and urgency with %s', async (order) => {
+    const period = locale === 'en' ? '.' : '。';
+    const summary = order === 'finding first' ? finding
+      : order === 'refusal first' ? `${refusal}${period} ${finding}`
+        : `${refusal}${sameSentence}${finding}`;
+    const { execution, result } = await triggerWithMessages(name, [
+      ...readMessages(true), ...saveMessages([approvalDenied]),
+    ], `<cron_summary>
+urgency: must_today
+${summary}
+</cron_summary>`);
+    expect(result).toMatchObject({
+      urgency: 'must_today',
+      readFinding: finding,
+      declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+    });
+    expect(result).not.toHaveProperty('permissionDenied');
+    const [notice, options] = vi.mocked(notificationService.notifyTaskComplete).mock.calls[0];
+    expect(notice).toMatchObject({ sessionId: execution?.sessionId, summary: finding, succeeded: true });
+    expect(notice).not.toHaveProperty('incomplete');
+    expect(options?.urgent).toBe(true);
+  });
+
+  it('reports a declined memory save after an automatic retry skip', async () => {
+    const skippedRetry = {
+      ...approvalDenied,
+      toolCallId: 'retry',
+      metadata: {
+        ...approvalDenied.metadata,
+        hostReason: { code: HostReasonCode.PermissionSkippedAfterUserDenial },
+      },
+    };
+    const { result } = await triggerWithMessages(name, [
+      ...readMessages(true), ...saveMessages([approvalDenied]),
+      { role: 'assistant', content: '', toolCalls: [
+        { id: 'retry', name: 'MemoryWrite', arguments: { action: 'write', filename: 'private-note.md' } },
+      ] },
+      { role: 'tool', content: '', toolResults: [skippedRetry] },
+    ], `<cron_summary>
+${refusal}${locale === 'en' ? '.' : '。'} ${finding}
+</cron_summary>`);
+
+    expect(result).toMatchObject({
+      declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+    });
+    expect(result).not.toHaveProperty('permissionDenied');
+  });
+
+  it('keeps the finding and completed banner when outcome: not_done follows a declined optional memory save', async () => {
+    const period = locale === 'en' ? '.' : '。';
+    const { execution, result } = await triggerWithMessages(name, [
+      ...readMessages(true), ...saveMessages([approvalDenied]),
+    ], `<cron_summary>
+urgency: must_today
+${finding}
+${refusal}${period}
+outcome: not_done
+</cron_summary>`);
+    expect(result).toMatchObject({
+      urgency: 'must_today',
+      readFinding: finding,
+      declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+    });
+    expect(result).not.toHaveProperty('permissionDenied');
+    expect(result.digest).not.toHaveProperty('notDone');
+    const [notice, options] = vi.mocked(notificationService.notifyTaskComplete).mock.calls[0];
+    console.log(`[notifyTaskComplete ${locale}] ${JSON.stringify({ notice, options })}`);
+    expect(notice).toMatchObject({ sessionId: execution?.sessionId, summary: finding, succeeded: true });
+    expect(notice).not.toHaveProperty('incomplete');
+    expect(options?.urgent).toBe(true);
+  });
+
+  it('keeps the finding and completed banner when an approved command also ran before the declined optional save', async () => {
+    const recentBanners = await deliverNextCompletionForReal();
+    const { execution, result } = await triggerWithMessages(name, [
+      ...approvedListingAndReadMessages, ...discoveryMessages, ...declinedSaveMessages,
+    ], `<cron_summary>
+urgency: fyi
+${billFinding}${billRest}
+outcome: not_done
+</cron_summary>`);
+    expect(result).toMatchObject({
+      urgency: 'fyi',
+      readFinding: billFinding,
+      declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+    });
+    expect(result.declinedMemorySave).toEqual({ count: 1, steps: [{ tool: 'MemoryWrite', summary: 'MemoryWrite', reason: 'user' }] });
+    expect(result.readFinding).toContain('1280');
+    expect(result).not.toHaveProperty('permissionDenied');
+    expect(result.digest).not.toHaveProperty('notDone');
+    const [notice] = vi.mocked(notificationService.notifyTaskComplete).mock.calls[0];
+    expect(notice).toMatchObject({ sessionId: execution?.sessionId, summary: billFinding, succeeded: true });
+    expect(notice).not.toHaveProperty('incomplete');
+    const [banner] = recentBanners();
+    console.log(`[banner ${locale}] ${JSON.stringify({ title: banner?.title, body: banner?.body })}`);
+    expect(banner?.title.startsWith(`${doneTitle} - `)).toBe(true);
+    expect(banner?.body).toContain(billFinding);
+  });
+
+  it.each(['required save', 'second denial'])('keeps incomplete after an approved command with %s', async (scenario) => {
+    const recentBanners = await deliverNextCompletionForReal();
+    const timedOutCommand: RunMessage[] = scenario === 'second denial' ? [
+      { role: 'assistant', content: '', toolCalls: [
+        { id: 'late', name: 'Bash', arguments: { command: 'cp billing/bill.csv archive/' } },
+      ] },
+      { role: 'tool', content: '', toolResults: [{ toolCallId: 'late', success: false, metadata: {
+        failureCode: AgentFailureCode.PermissionDenied, hostReason: { code: HostReasonCode.PermissionDeniedTimeout },
+      } }] },
+    ] : [];
+    const { result } = await triggerWithMessages(name, [
+      ...approvedListingAndReadMessages, ...discoveryMessages, ...declinedSaveMessages, ...timedOutCommand,
+    ], `<cron_summary>
+urgency: fyi
+${scenario === 'required save' ? `${refusal}${locale === 'en' ? '.' : '。'}` : `${billFinding}${billRest}`}
+outcome: not_done
+</cron_summary>`);
+    expect(result.digest).toMatchObject({ notDone: true });
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ succeeded: true, incomplete: true }),
+      expect.anything(),
+    );
+    expect(recentBanners()[0]?.title.startsWith(`${incompleteTitle} - `)).toBe(true);
+  });
+
+  it.each(['after', 'without'])('keeps incomplete when the report export failed %s an approved listing', async (listing) => {
+    const recentBanners = await deliverNextCompletionForReal();
+    const failedExport: RunMessage[] = [
+      { role: 'assistant', content: '', toolCalls: [
+        { id: 'export', name: 'Bash', arguments: { command: 'pandoc billing/report.md -o billing/report.pdf' } },
+      ] },
+      { role: 'tool', content: '', toolResults: [{
+        toolCallId: 'export', success: false,
+        error: 'Command failed with exit code 1\n[stderr]: pandoc: billing/report.md: withBinaryFile: does not exist',
+        metadata: { executionStarted: true, userApproved: true },
+      }] },
+    ];
+    const { result } = await triggerWithMessages(name, [
+      ...(listing === 'after' ? approvedListingAndReadMessages : readMessages(true)),
+      ...failedExport, ...discoveryMessages, ...declinedSaveMessages,
+    ], `<cron_summary>
+urgency: fyi
+${billFinding}${billRest}
+${exportFailed}
+outcome: not_done
+</cron_summary>`);
+    expect(result.digest).toMatchObject({ notDone: true });
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ succeeded: true, incomplete: true }),
+      expect.anything(),
+    );
+    expect(recentBanners()[0]?.title.startsWith(`${incompleteTitle} - `)).toBe(true);
+  });
+
+  it.each(['with', 'without'])('keeps incomplete when the run also wrote a report, %s an artifact line, but could not export it', async (artifactLine) => {
+    const recentBanners = await deliverNextCompletionForReal();
+    const period = locale === 'en' ? '.' : '。';
+    const { result } = await triggerWithMessages(name, [
+      ...approvedListingAndReadMessages, ...reportWrittenExportSkippedMessages,
+      ...discoveryMessages, ...declinedSaveMessages,
+    ], [
+      '<cron_summary>',
+      'urgency: fyi',
+      `${billFinding}${period}`,
+      exportSkipped,
+      `${refusal}${period}`,
+      ...(artifactLine === 'with' ? ['artifact: billing/report.md'] : []),
+      'outcome: not_done',
+      '</cron_summary>',
+    ].join('\n'));
+    expect(result.digest).toMatchObject({ notDone: true, artifacts: artifactLine === 'with' ? ['billing/report.md'] : [] });
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ succeeded: true, incomplete: true }),
+      expect.anything(),
+    );
+    expect(recentBanners()[0]?.title.startsWith(`${incompleteTitle} - `)).toBe(true);
+  });
+
+  it('keeps incomplete after an approved command that is not a read-only probe', async () => {
+    const recentBanners = await deliverNextCompletionForReal();
+    const period = locale === 'en' ? '.' : '。';
+    const { result } = await triggerWithMessages(name, [
+      { role: 'assistant', content: '', toolCalls: [
+        { id: 'archive', name: 'Bash', arguments: { command: 'cp billing/bill.csv billing/archive/bill.csv' } },
+      ] },
+      { role: 'tool', content: '', toolResults: [
+        { toolCallId: 'archive', success: true, output: '', metadata: { executionStarted: true, userApproved: true } },
+      ] },
+      ...readMessages(true), ...discoveryMessages, ...declinedSaveMessages,
+    ], `<cron_summary>
+urgency: fyi
+${billFinding}${period}
+${refusal}${period}
+outcome: not_done
+</cron_summary>`);
+    expect(result.digest).toMatchObject({ notDone: true });
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(recentBanners()[0]?.title.startsWith(`${incompleteTitle} - `)).toBe(true);
+  });
+
+  it.each(['refusal only', 'refusal and read acknowledgement'])('keeps the original denial with %s', async (scenario) => {
+    const period = locale === 'en' ? '.' : '。';
+    const summary = scenario === 'refusal only' ? `${refusal}${period}`
+      : `${preparation} ${refusal}${period} ${noChanges}`;
+    const { execution, result } = await triggerWithMessages(name, [
+      ...readMessages(true), ...saveMessages([approvalDenied]),
+    ], `<cron_summary>
+urgency: must_today
+${summary}
+</cron_summary>`);
+    expect(result).toMatchObject({
+      urgency: 'fyi',
+      permissionDenied: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+    });
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: execution?.sessionId, summary: notSaved, incomplete: true }),
+      expect.objectContaining({ urgent: false }),
+    );
+  });
+
+  it.each(['deny only', 'failed read', 'missing digest', 'unsafe digest', 'refusal only with not_done'])(
+    'keeps the incomplete treatment with %s',
+    async (scenario) => {
+      const period = locale === 'en' ? '.' : '。';
+      const read = scenario === 'deny only' ? [] : readMessages(scenario !== 'failed read');
+      const body = scenario === 'unsafe digest' ? 'MemoryWrite | raw'
+        : scenario === 'refusal only with not_done' ? `${refusal}${period}`
+          : finding;
+      const summary = [
+        '<cron_summary>',
+        'urgency: must_today',
+        body,
+        ...(scenario === 'refusal only with not_done' ? ['outcome: not_done'] : []),
+        '</cron_summary>',
+      ].join('\n');
+      const reply = scenario === 'missing digest' ? finding : summary;
+      const { result } = await triggerWithMessages(name, [...read, ...saveMessages([approvalDenied])], reply);
+      expect(result).toMatchObject({ permissionDenied: { count: 1 }, urgency: 'fyi' });
+      if (scenario === 'refusal only with not_done') {
+        expect(result.digest).toMatchObject({ notDone: true });
+      }
+      expect(result).not.toHaveProperty('memorySaved');
+      expect(result).not.toHaveProperty('declinedMemorySave');
+      expect(result).not.toHaveProperty('readFinding');
+      expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+        expect.objectContaining({ incomplete: true }),
+        expect.objectContaining({ urgent: false }),
+      );
+    },
+  );
+
+  it('keeps incomplete when the memory save was approved but outcome: not_done is written', async () => {
+    const { execution, result } = await triggerWithMessages(name, [
+      ...discoveryMessages, ...saveMessages([memorySaved]),
+    ], `<cron_summary>
+urgency: must_today
+${saved}
+outcome: not_done
+</cron_summary>`);
+    expect(result).toMatchObject({
+      urgency: 'must_today',
+      digest: { notDone: true, artifacts: [] },
+    });
+    expect(result).not.toHaveProperty('memorySaved');
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: execution?.sessionId, summary: saved, incomplete: true }),
+      expect.objectContaining({ urgent: true }),
+    );
   });
 });

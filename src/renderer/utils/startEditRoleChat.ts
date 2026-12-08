@@ -40,6 +40,7 @@ export async function startEditRoleChat(roleId: string): Promise<void> {
   const title = formatEditRoleUserPrompt(
     buildEditRoleSeed(trimmed), languages[app.language].roleEditReceipt.userPrompt,
     useRoleLabelsStore.getState().labels[app.language],
+    app.language,
   );
   const session = await useSessionStore.getState().createSession(title);
   if (!session) return;

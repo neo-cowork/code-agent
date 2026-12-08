@@ -7,6 +7,7 @@
 import type { UnattendedApprovalDenial } from '@shared/contract/cron';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import type { Translations } from '../../../i18n';
+import { usableBashDescription } from '../../../utils/humanizeToolStep';
 
 type Copy = Translations['cronDeniedReplay'];
 type StepKind = 'list' | 'read' | 'search';
@@ -63,13 +64,18 @@ export function deniedStepKind(denial: UnattendedApprovalDenial | undefined): St
 
 /** 一句点名步骤的人话（≤80 字），不含命令行、绝对路径或工具内部名。 */
 export function describeDeniedStep(
-  denial: Pick<UnattendedApprovalDenial, 'tool' | 'argsPreview'>,
+  denial: Pick<UnattendedApprovalDenial, 'tool' | 'argsPreview' | 'displayAction'>,
   copy: Copy,
   language: 'zh' | 'en',
+  t: Translations,
 ): string {
   const label = toolUserLabel(denial.tool, language).trim();
   const preview = denial.argsPreview?.trim();
   if (BASH_TOOLS.has(denial.tool.trim().toLowerCase())) {
+    if (denial.tool.trim().toLowerCase() === 'bash') {
+      const desc = usableBashDescription('Bash', { description: denial.displayAction, command: preview }, t);
+      if (desc) return clamp(desc);
+    }
     const parsed = parseCommand(preview);
     if (parsed === 'compound') return clamp(copy.stepCompound);
     if (parsed?.kind === 'list') {

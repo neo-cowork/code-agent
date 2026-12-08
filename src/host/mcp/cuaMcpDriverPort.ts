@@ -29,6 +29,7 @@ export class CuaMcpDriverPort implements CuaDriverPort {
           cuaLockScope: context.surfaceSessionId,
           abortSignal: context.abortSignal,
           cuaStatefulFacade: true,
+          cuaPrivateGoalPayload: context.privateGoalPayload,
         },
       );
     } catch (error) {

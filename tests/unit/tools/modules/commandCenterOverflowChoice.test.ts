@@ -471,16 +471,16 @@ describe('delegate_task overflow choice in host', () => {
     const second = await handler.execute(taskArgs(2), toolContext(session), allow);
     assert(first.ok && second.ok);
     const tasks = getSessionCommandCenter().list(session);
-    expect(first.meta).toEqual({ sessionTask: { outcome: 'accepted', tasks: [{ taskId: tasks[0].id, shortName: '任务1', status: 'running' }] } });
+    expect(first.meta).toEqual({ sessionTask: { outcome: 'accepted', tasks: [{ taskId: tasks[0].id, shortName: '任务1', status: 'running' }] }, modelGuidance: '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：不要让用户去等或确认一张还没出现的审批卡。' });
     const reused = await handler.execute(taskArgs(1), toolContext(session), allow);
     assert(reused.ok);
-    expect(reused.meta).toEqual({ sessionTask: { outcome: 'reused', tasks: [{ taskId: tasks[0].id, shortName: '任务1', status: 'running' }] } });
+    expect(reused.meta).toEqual({ sessionTask: { outcome: 'reused', tasks: [{ taskId: tasks[0].id, shortName: '任务1', status: 'running' }] }, modelGuidance: '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：不要让用户去等或确认一张还没出现的审批卡。' });
     promptMock.mockResolvedValueOnce({ status: 'answered', response: { requestId: 'queue', answers: { 任务已满: '排队' } } });
     const third = await handler.execute(taskArgs(3), toolContext(session), allow);
     assert(third.ok);
     const queued = getSessionCommandCenter().list(session).find((task) => task.shortName === '任务3');
     assert(queued);
-    expect(third.meta).toEqual({ sessionTask: { outcome: 'queued', tasks: [{ taskId: queued.id, shortName: '任务3', status: 'queued' }] } });
+    expect(third.meta).toEqual({ sessionTask: { outcome: 'queued', tasks: [{ taskId: queued.id, shortName: '任务3', status: 'queued' }] }, modelGuidance: '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：不要让用户去等或确认一张还没出现的审批卡。' });
   });
 
   it('documents queue_when_full without telling the model to call AskUserQuestion on overflow', () => {

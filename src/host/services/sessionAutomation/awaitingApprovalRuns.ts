@@ -67,6 +67,7 @@ export class AwaitingApprovalRunListing {
         requestedAt: payload.requestedAt ?? row.submittedAt,
         ...(payload.tool ? { tool: payload.tool } : {}),
         ...((payload.argsPreview ?? payload.argsSummary) ? { commandPreview: payload.argsPreview ?? payload.argsSummary } : {}),
+        ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
       });
     }
     for (const sessionId of this.warned) if (!invalidSessions.has(sessionId)) this.warned.delete(sessionId);

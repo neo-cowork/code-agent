@@ -11,6 +11,7 @@ import { cronProjectTrustFailureText } from './cronFailureNoticeCopy';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { broadcastToRenderer } from '../platform';
 import { getSessionManager } from '../services/infra/sessionManager';
+import { ensureCronReceiptThread } from './cronReceiptThread';
 
 /** 角色线程收据里「这次的结论」的字数上限。晨报草稿要整段留下，1200 会切断。 */
 const RECEIPT_SUMMARY_MAX_CHARS = 4_000;
@@ -66,43 +67,14 @@ function formatReceiptContent(input: CronExpertThreadReceiptInput): string {
   ].join('\n');
 }
 
-async function createExpertThread(input: CronExpertThreadReceiptInput): Promise<string> {
-  const sessionManager = getSessionManager();
-  const [{ SessionLifecycleAppService }, { getTaskManager }, { getConfigService }] = await Promise.all([
-    import('../app/sessionLifecycleAppService'),
-    import('../task'),
-    import('../services/core/configService'),
-  ]);
-  const lifecycle = new SessionLifecycleAppService({
-    getTaskManager,
-    getConfigService,
-    getCurrentSessionId: () => sessionManager.getCurrentSessionId(),
-    setCurrentSessionId: (sessionId) => sessionManager.setCurrentSession(sessionId),
-    getWorkingDirectory: () => input.workingDirectory,
-  });
-  await lifecycle.createSession({
-    title: input.roleId,
-    workingDirectory: input.workingDirectory,
-    expertRoleId: input.roleId,
-    activate: false,
-  }, 'settings-default');
-
-  // createSession 的 marker 持久化保持兼容性的 non-blocking 语义；cron 回灌必须确认
-  // SQL 真能找回这条 thread，否则消息没有稳定归宿，应交给上层 fail-loud。
-  const persisted = await sessionManager.findLatestExpertThreadSession(input.roleId);
-  if (!persisted) {
-    throw new Error(`expert thread was created but its role marker is not queryable (roleId=${input.roleId})`);
-  }
-  return persisted.id;
-}
-
 /** 将具名角色 cron 的终态收据写进该角色唯一的常驻 thread。 */
 export async function appendCronAgentExpertThreadReceipt(
   input: CronExpertThreadReceiptInput,
 ): Promise<{ expertThreadSessionId: string }> {
   const sessionManager = getSessionManager();
-  const existing = await sessionManager.findLatestExpertThreadSession(input.roleId);
-  const expertThreadSessionId = existing?.id ?? await createExpertThread(input);
+  const expertThreadSessionId = await ensureCronReceiptThread({
+    roleId: input.roleId, title: input.roleId, workingDirectory: input.workingDirectory,
+  });
   const message: Message = {
     id: `cron-expert-receipt:${input.executionId ?? input.cronSessionId}`,
     role: 'assistant',

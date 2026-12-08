@@ -24,6 +24,7 @@ import type {
   ToolExecutionResult,
 } from '../types';
 import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
+import { permissionDenialError } from '../toolPermissionClassification';
 import { sameToolName } from '../toolNames';
 import { getActiveRunTraceContext } from '../../telemetry/runTraceContext';
 import { buildTerminalApprovalPreview } from '../modules/terminal/terminalApprovalPreview';
@@ -129,6 +130,8 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
   return {
     runId: input.runId,
     spawnParentRunId: legacy?.spawnParentRunId as string | undefined,
+    questionAgentId: legacy?.questionAgentId as string | undefined,
+    ...(input.legacyCtx.questionTask ? { questionTask: input.legacyCtx.questionTask } : {}),
     // FB-772：委托幂等键（submission_key）按发起轮 origin_turn_id 派生，漏搬 =
     // 协议工具恒看到 undefined，delegate_session 只能落跨轮共享的 'unknown-turn'
     // 常量，同目标第二个不同正文的委托被 G4 误拒。
@@ -275,6 +278,7 @@ export function buildCanUseToolFromLegacy(
         ...(requestHint?.origin ? { origin: requestHint.origin } : {}),
         ...(requestHint?.ledgerRecordedByChild ? { ledgerRecordedByChild: true } : {}),
       };
+      delete permissionRequest.details.approvedBeforeRestart;
       const allowed = await legacyCtx.requestPermission(permissionRequest);
       const ask = legacyCtx.permissionAskResults?.get(permissionRequest);
       return allowed
@@ -284,7 +288,9 @@ export function buildCanUseToolFromLegacy(
           }
         : {
             allow: false,
-            reason: reason ?? 'denied by user',
+            reason: ask && !ask.approved && ask.denialSource === 'no-approval-ui'
+              ? ask.message ?? permissionDenialError(requestedToolName, 'no-approval-ui').modelText
+              : reason ?? 'denied by user',
             ...(ask && !ask.approved && ask.denialSource ? { denialSource: ask.denialSource } : {}),
           };
     } catch (err) {

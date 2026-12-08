@@ -301,3 +301,21 @@ describe('humanizeInternalText', () => {
     expect(detectInternalTextLeaks(raw).map((leak) => leak.format)).toContain('temp_path');
   });
 });
+
+it('reports project ids only in directory segments and preserves terminal ids and URLs', () => {
+  expect(detectInternalTextLeaks('…/proj_abc123def456/x.md')).toEqual([
+    { format: 'project_id', sample: 'proj_abc123def456' },
+  ]);
+  expect(humanizeInternalText('Saved (proj_unsorted/x.md), then reopened it.', 'en').text)
+    .toBe('Saved (x.md), then reopened it.');
+  for (const text of [
+    'Use proj_abc123def456 for the project.',
+    '…/proj_unsorted/proj_abc123def456',
+    'https://example.com/proj_unsorted/x.md',
+    'backup-proj_unsorted/x.md',
+    '…/proj_short/x.md',
+  ]) {
+    expect(humanizeInternalText(text, 'en').text).toBe(text);
+  }
+  expect(detectInternalTextLeaks('Use proj_abc123def456 or backup-proj_unsorted/x.md.')).toEqual([]);
+});
