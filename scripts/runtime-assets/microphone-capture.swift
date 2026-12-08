@@ -13,6 +13,8 @@ import CoreAudio
 
 private let targetSampleRate: Double = 16_000
 private let targetChannels: AVAudioChannelCount = 1
+private let recoveryWindow: TimeInterval = 10
+private let maxRecoveriesInWindow = 3
 private let virtualDeviceSubstrings = [
     "BlackHole",
     "LarkAudioDevice",
@@ -254,12 +256,16 @@ private final class MicrophoneCapture {
     private let outputHandle: FileHandle
     private let closeOutputOnStop: Bool
     private let stateLock = NSLock()
+    private let engineLock = NSLock()
     private let writeLock = NSLock()
     private let recoveryQueue = DispatchQueue(label: "microphone-capture.recovery")
 
     private var converter: AVAudioConverter?
     private var tapInstalled = false
     private var stopped = false
+    private var writeClosed = false
+    private var recoveryPending = false
+    private var recoveryTimestamps: [TimeInterval] = []
     private var configObserver: NSObjectProtocol?
     private var firstFrameLogged = false
 
@@ -286,7 +292,9 @@ private final class MicrophoneCapture {
         ) { [weak self] _ in
             self?.handleConfigurationChange()
         }
-        try rebuildAndStartEngine()
+        engineLock.lock()
+        defer { engineLock.unlock() }
+        try rebuildAndStartEngineLocked()
         fputs("microphone-capture: started (16kHz mono s16le)\n", stderr)
     }
 
@@ -297,6 +305,7 @@ private final class MicrophoneCapture {
             return
         }
         stopped = true
+        writeClosed = true
         let observer = configObserver
         configObserver = nil
         stateLock.unlock()
@@ -304,23 +313,28 @@ private final class MicrophoneCapture {
         if let observer {
             NotificationCenter.default.removeObserver(observer)
         }
-        removeTap()
+        engineLock.lock()
+        removeTapLocked()
         engine.stop()
+        engineLock.unlock()
+
         if closeOutputOnStop {
+            writeLock.lock()
             try? outputHandle.close()
+            writeLock.unlock()
         }
         fputs("microphone-capture: stopped\n", stderr)
     }
 
-    private func removeTap() {
+    private func removeTapLocked() {
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
     }
 
-    private func rebuildAndStartEngine() throws {
-        removeTap()
+    private func rebuildAndStartEngineLocked() throws {
+        removeTapLocked()
         engine.stop()
 
         let inputNode = engine.inputNode
@@ -350,24 +364,87 @@ private final class MicrophoneCapture {
     }
 
     private func handleConfigurationChange() {
+        stateLock.lock()
+        guard !stopped, !writeClosed, !recoveryPending else {
+            stateLock.unlock()
+            return
+        }
+        recoveryPending = true
+        stateLock.unlock()
+
         recoveryQueue.async { [weak self] in
             guard let self else { return }
+            let now = Date.timeIntervalSinceReferenceDate
+
             self.stateLock.lock()
-            let isStopped = self.stopped
+            let inactive = self.stopped || self.writeClosed
+            self.recoveryTimestamps.removeAll { now - $0 > recoveryWindow }
+            self.recoveryTimestamps.append(now)
+            let attempts = self.recoveryTimestamps.count
             self.stateLock.unlock()
-            guard !isStopped else { return }
+
+            guard !inactive else {
+                self.stateLock.lock()
+                self.recoveryPending = false
+                self.stateLock.unlock()
+                return
+            }
+
+            if attempts > maxRecoveriesInWindow {
+                fputs(
+                    "microphone-capture: configuration changed too frequently (\(attempts)/\(maxRecoveriesInWindow) in \(Int(recoveryWindow))s); exiting\n",
+                    stderr
+                )
+                DispatchQueue.main.async {
+                    self.stop()
+                    exit(1)
+                }
+                return
+            }
+
+            self.engineLock.lock()
+            self.stateLock.lock()
+            let cancelled = self.stopped || self.writeClosed
+            self.stateLock.unlock()
+            if cancelled {
+                self.engineLock.unlock()
+                self.stateLock.lock()
+                self.recoveryPending = false
+                self.stateLock.unlock()
+                return
+            }
+            var recoveryError: Error?
             do {
-                try self.rebuildAndStartEngine()
-                fputs("microphone-capture: restarted after configuration change\n", stderr)
+                try self.rebuildAndStartEngineLocked()
+                fputs(
+                    "microphone-capture: restarted after configuration change (\(attempts)/\(maxRecoveriesInWindow))\n",
+                    stderr
+                )
             } catch {
-                fputs("microphone-capture: failed to recover after configuration change: \(error)\n", stderr)
-                self.stop()
-                exit(1)
+                recoveryError = error
+            }
+            self.engineLock.unlock()
+
+            self.stateLock.lock()
+            self.recoveryPending = false
+            self.stateLock.unlock()
+
+            if let recoveryError {
+                fputs("microphone-capture: failed to recover after configuration change: \(recoveryError)\n", stderr)
+                DispatchQueue.main.async {
+                    self.stop()
+                    exit(1)
+                }
             }
         }
     }
 
     private func consumeInput(_ input: AVAudioPCMBuffer, converter: AVAudioConverter) {
+        stateLock.lock()
+        let inactive = stopped || writeClosed
+        stateLock.unlock()
+        guard !inactive else { return }
+
         let ratio = targetSampleRate / input.format.sampleRate
         let capacity = max(1, AVAudioFrameCount(ceil(Double(input.frameLength) * ratio)) + 1)
         guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else {
@@ -395,25 +472,40 @@ private final class MicrophoneCapture {
         let pcm = Data(bytes: raw, count: byteCount)
 
         stateLock.lock()
-        let isStopped = stopped
-        let logFirst = !firstFrameLogged
+        let shouldSkip = stopped || writeClosed
+        let logFirst = !shouldSkip && !firstFrameLogged
         if logFirst {
             firstFrameLogged = true
         }
         stateLock.unlock()
-        guard !isStopped else { return }
+        guard !shouldSkip else { return }
 
         if logFirst {
             fputs("microphone-capture: capturing (first PCM frame written)\n", stderr)
         }
 
+        var writeFailed = false
         writeLock.lock()
-        defer { writeLock.unlock() }
         do {
             try outputHandle.write(contentsOf: pcm)
         } catch {
-            stop()
-            exit(0)
+            writeFailed = true
+        }
+        writeLock.unlock()
+
+        if writeFailed {
+            // Never call removeTap/engine.stop synchronously inside the audio tap callback thread
+            // (CoreAudio deadlocks waiting for the in-flight tap callback to return).
+            stateLock.lock()
+            let shouldScheduleExit = !writeClosed
+            writeClosed = true
+            stateLock.unlock()
+            if shouldScheduleExit {
+                DispatchQueue.main.async { [weak self] in
+                    self?.stop()
+                    exit(0)
+                }
+            }
         }
     }
 }
