@@ -39,6 +39,12 @@ import {
   getBrowserWorkbenchOperationalHint,
 } from '../../../../utils/workbenchPresentation';
 import { useI18n } from '../../../../hooks/useI18n';
+import {
+  WORKSPACE_INSPECTOR_LABELS,
+  normalizeBrowserOperationalHintForDisplay,
+  normalizeBrowserStatusRowsForDisplay,
+  normalizeConfigScopeForDisplay,
+} from '../../../../i18n/workspacePlainCopy';
 import { getDesktopShellLabel, isWebMode } from '../../../../utils/platform';
 import { formatPathForDisplay } from '../../../../utils/formatPathForDisplay';
 import { WebModeBanner } from '../WebModeBanner';
@@ -76,8 +82,9 @@ export { buildConfigScopeTiles };
 const logger = createLogger('WorkspaceSettings');
 
 export const WorkspaceSettings: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const workspaceText = t.settings.workspace;
+  const inspectorLabels = WORKSPACE_INSPECTOR_LABELS[language === 'en' ? 'en' : 'zh'];
   const browserSessionMode = useComposerStore((s) => s.browserSessionMode);
   const setBrowserSessionMode = useComposerStore((s) => s.setBrowserSessionMode);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
@@ -98,12 +105,18 @@ export const WorkspaceSettings: React.FC = () => {
   const [configScope, setConfigScope] = useState<ConfigScopeSummary | null>(null);
 
   const browserStatusRows = useMemo(
-    () => buildBrowserWorkbenchStatusRows({ mode: browserSessionMode, browserSession }),
-    [browserSession, browserSessionMode],
+    () => normalizeBrowserStatusRowsForDisplay(
+      buildBrowserWorkbenchStatusRows({ mode: browserSessionMode, browserSession }),
+      language,
+    ),
+    [browserSession, browserSessionMode, language],
   );
   const browserOperationalHint = useMemo(
-    () => getBrowserWorkbenchOperationalHint({ mode: browserSessionMode, browserSession }),
-    [browserSession, browserSessionMode],
+    () => normalizeBrowserOperationalHintForDisplay(
+      getBrowserWorkbenchOperationalHint({ mode: browserSessionMode, browserSession }),
+      language,
+    ),
+    [browserSession, browserSessionMode, language],
   );
 
   const load = useCallback(async () => {
@@ -160,7 +173,14 @@ export const WorkspaceSettings: React.FC = () => {
     setPickFeedback(null);
   }, [displayedCurrentDir]);
   const rows = useMemo(() => buildRecentRows(displayedCurrentDir, recentDirs), [displayedCurrentDir, recentDirs]);
-  const configScopeTiles = useMemo(() => buildConfigScopeTiles(configScope), [configScope]);
+  const localizedConfigScope = useMemo(
+    () => normalizeConfigScopeForDisplay(configScope, language, workspaceText.scopeLayers),
+    [configScope, language, workspaceText.scopeLayers],
+  );
+  const configScopeTiles = useMemo(
+    () => buildConfigScopeTiles(localizedConfigScope, workspaceText.scopeLayers),
+    [localizedConfigScope, workspaceText.scopeLayers],
+  );
   const browserOptions = useMemo(
     () => BROWSER_OPTIONS.map((option) => ({
       ...option,
@@ -296,14 +316,18 @@ export const WorkspaceSettings: React.FC = () => {
         <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60">
           <div className="grid grid-cols-2 gap-px border-b border-zinc-700/60 bg-zinc-800/80 lg:grid-cols-4">
             {[
-              [workspaceText.summary.currentCwd, displayedCurrentDir ? formatPathForDisplay(displayedCurrentDir) : workspaceText.values.notSet, workspaceText.summary.currentCwdCaption],
-              [workspaceText.summary.defaultOpenTarget, describeOpenTarget(defaultOpenTarget, workspaceText.openTargets), workspaceText.summary.defaultOpenTargetCaption],
-              [workspaceText.summary.localBridge, getDesktopShellLabel(), isWebMode() ? workspaceText.summary.localBridgeWebCaption : workspaceText.summary.localBridgeIpcCaption],
-              [workspaceText.summary.recentCount, String(rows.length), workspaceText.summary.recentCountCaption],
-            ].map(([label, value, caption]) => (
+              { label: workspaceText.summary.currentCwd, value: displayedCurrentDir ? formatPathForDisplay(displayedCurrentDir) : workspaceText.values.notSet, caption: workspaceText.summary.currentCwdCaption, isPath: Boolean(displayedCurrentDir) },
+              { label: workspaceText.summary.defaultOpenTarget, value: describeOpenTarget(defaultOpenTarget, workspaceText.openTargets), caption: workspaceText.summary.defaultOpenTargetCaption, isPath: false },
+              { label: workspaceText.summary.localBridge, value: getDesktopShellLabel(workspaceText.shellLabels), caption: isWebMode() ? workspaceText.summary.localBridgeWebCaption : workspaceText.summary.localBridgeIpcCaption, isPath: false },
+              { label: workspaceText.summary.recentCount, value: String(rows.length), caption: workspaceText.summary.recentCountCaption, isPath: false },
+            ].map(({ label, value, caption, isPath }) => (
               <div key={label} className="bg-zinc-900/80 px-3 py-3">
                 <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-zinc-500">{label}</div>
-                <div className="mt-1 truncate text-sm font-semibold text-zinc-100" title={value}>{value}</div>
+                {isPath ? (
+                  <code className="mt-1 block truncate font-sans text-sm font-semibold text-zinc-100" title={value}>{value}</code>
+                ) : (
+                  <div className="mt-1 truncate text-sm font-semibold text-zinc-100" title={value}>{value}</div>
+                )}
                 <div className="mt-0.5 truncate text-[11px] text-zinc-500">{caption}</div>
               </div>
             ))}
@@ -417,9 +441,9 @@ export const WorkspaceSettings: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <div className="mt-0.5 truncate text-[11px] text-zinc-500" title={tile.caption}>
+                <code className="mt-0.5 block truncate font-sans text-[11px] text-zinc-500" title={tile.caption}>
                   {tile.caption}
-                </div>
+                </code>
               </div>
             )) : (
               <div className="col-span-full bg-zinc-900/80 px-3 py-4 text-xs text-zinc-500">
@@ -428,14 +452,14 @@ export const WorkspaceSettings: React.FC = () => {
             )}
           </div>
 
-          {configScope && (
+          {localizedConfigScope && (
             <div className="divide-y divide-zinc-800">
               <ConfigScopeGuidance
-                recommendations={configScope.writeRecommendations}
-                safetyScan={configScope.safetyScan}
+                recommendations={localizedConfigScope.writeRecommendations}
+                safetyScan={localizedConfigScope.safetyScan}
                 labels={workspaceText}
               />
-              {configScope.layers.map((layer) => (
+              {localizedConfigScope.layers.map((layer) => (
                 <ConfigScopeLayerBlock
                   key={layer.id}
                   layer={layer}
@@ -483,7 +507,7 @@ export const WorkspaceSettings: React.FC = () => {
               <div className="flex min-w-0 items-center gap-2">
                 <Monitor className="h-4 w-4 flex-shrink-0 text-zinc-400" />
                 <div className="min-w-0">
-                  <div className="text-sm font-medium text-zinc-200">Session Inspector</div>
+                  <div className="text-sm font-medium text-zinc-200">{inspectorLabels.title}</div>
                   <div className="text-[11px] text-zinc-500">
                     {browserSessionMode === 'managed'
                       ? workspaceText.browser.managedSummary
@@ -492,7 +516,7 @@ export const WorkspaceSettings: React.FC = () => {
                 </div>
               </div>
               <span className={`text-xs ${browserSession.blocked ? 'text-badge-warning' : 'text-badge-success'}`}>
-                {browserSession.blocked ? 'Blocked' : 'Ready'}
+                {browserSession.blocked ? inspectorLabels.blocked : inspectorLabels.ready}
               </span>
             </div>
 
@@ -871,7 +895,7 @@ const ConfigScopeLayerBlock: React.FC<{
           {scopeIcon(layer.id)}
         </span>
         <div className="min-w-0">
-          <div className="text-sm font-medium text-zinc-200">{layer.label}</div>
+          <div className="text-sm font-medium text-zinc-200">{scopeLayerLabel(layer.id, labels.scopeLayers)}</div>
           <div className="truncate text-[11px] text-zinc-500" title={layer.description}>
             {layer.description}
           </div>
@@ -883,7 +907,7 @@ const ConfigScopeLayerBlock: React.FC<{
     </div>
     {layer.items.length === 0 ? (
       <div className="rounded border border-zinc-800 bg-zinc-950/40 px-3 py-2 text-xs text-zinc-500">
-        {labels.configScope.noWorkspacePrefix}{layer.label}{labels.configScope.noWorkspaceSuffix}
+        {labels.configScope.noWorkspacePrefix}{scopeLayerLabel(layer.id, labels.scopeLayers)}{labels.configScope.noWorkspaceSuffix}
       </div>
     ) : (
       <div className="overflow-hidden rounded border border-zinc-800">

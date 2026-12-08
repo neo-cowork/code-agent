@@ -176,17 +176,18 @@ export const ActivityPanel: React.FC = () => {
     refresh();
   }, [refresh]);
 
+  const shellLabels = t.settings.workspace.shellLabels;
   const model = useMemo(
     () => buildActivityPanelModel({
       mode,
-      shellLabel: getDesktopShellLabel(),
+      shellLabel: getDesktopShellLabel(shellLabels),
       providers,
       context,
       preview,
       native,
       copy: ap,
     }),
-    [ap, context, mode, native, preview, providers],
+    [ap, context, mode, native, preview, providers, shellLabels],
   );
 
   const sourceRows = useMemo(() => {
