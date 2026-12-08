@@ -132,7 +132,7 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
     transportSpy = vi.spyOn(nodemailer, 'createTransport').mockImplementation(((options: object) => {
       const transport = createTransport(options as never);
       const sendMail = transport.sendMail.bind(transport);
-      transport.sendMail = (async (mail: unknown) => {
+      transport.sendMail = (async (mail: Record<string, unknown>) => {
         sendMailCalls += 1;
         return sendMail(mail);
       }) as typeof transport.sendMail;
@@ -274,7 +274,7 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
     const { pending, request } = await raise({ sessionId: SESSION_ID, id, content: edited });
     expect(request.tool).toBe('mail_send');
     expect(request.forceConfirm).toBe(true);
-    expect(request.details.content).toBe(edited);
+    expect(request.details).toMatchObject({ content: edited });
     expect(sendMailCalls).toBe(0);
     expect(messages).toHaveLength(0);
     expect(row(id).nudge_sent_at).toBeNull();
@@ -336,9 +336,8 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
   it('still asks when the expert is allowed to send, and does not double Re: or repeat a recipient on cc', async () => {
     const capable = seed({ roleId: 'writer', subject: 'Re: Quote', initiator: SUPPLIER, to: [SUPPLIER] });
     const { pending, request } = await raise({ sessionId: SESSION_ID, id: capable });
-    expect(request.details.subject).toBe('Re: Quote');
-    expect(request.details.cc).toBeUndefined();
-    expect(request.details.to).toEqual([SUPPLIER]);
+    expect(request.details).toMatchObject({ subject: 'Re: Quote', to: [SUPPLIER] });
+    expect(request.details).not.toHaveProperty('cc');
     expect(sendMailCalls).toBe(0);
     orchestrator.handlePermissionResponse(request.id, 'deny');
     await pending;
