@@ -41,9 +41,23 @@ export async function createCronAgentSession(
   const sessionManager = getSessionManager();
   const currentSessionId = sessionManager.getCurrentSessionId();
   const sourceSessionId = readCronSourceSessionId(definition, action);
-  const sourceSession = sourceSessionId
+  let sourceArchivedInDb = false;
+  if (sourceSessionId) {
+    try {
+      const [{ getDatabase }, { getAuthService }] = await Promise.all([
+        import('../services/core/databaseService'),
+        import('../services/auth/authService'),
+      ]);
+      const userId = getAuthService().getCurrentUser()?.id ?? null;
+      sourceArchivedInDb = getDatabase().getSession(sourceSessionId, { userId })?.status === 'archived';
+    } catch {
+      // Isolated unit tests that mock only SessionManager without SQLite fall through below.
+    }
+  }
+  const rawSourceSession = sourceSessionId && !sourceArchivedInDb
     ? await sessionManager.getSession(sourceSessionId).catch(() => null)
     : null;
+  const sourceSession = rawSourceSession?.status === 'archived' ? null : rawSourceSession;
   const currentSession = currentSessionId
     ? await sessionManager.getSession(currentSessionId)
     : null;
@@ -84,6 +98,6 @@ export async function createCronAgentSession(
     },
     parentSessionId: sourceSessionId,
     sourceRunId: executionId,
-    readOnly: true, memoryMode: sourceSession?.memoryMode === 'off' ? 'off' : undefined,
+    readOnly: true, memoryMode: (sourceSession?.memoryMode === 'off' || (Boolean(sourceSessionId) && !sourceSession)) ? 'off' : undefined,
   });
 }
