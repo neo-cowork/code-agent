@@ -724,6 +724,7 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
     const originalTerminalDurable = registry.terminalDurable.bind(registry);
     let agentCompleteBeforeTerminal = false;
     let assistantMessageBeforeTerminal = false;
+    let terminalStatusPersistedBeforeTerminal = false;
     let nextTurnRunId: string | undefined;
 
     vi.spyOn(registry, 'terminalDurable').mockImplementation(async (runId, input, expected) => {
@@ -733,6 +734,9 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
       agentCompleteBeforeTerminal = eventsBefore.some((evt) => evt?.type === 'agent_complete');
       assistantMessageBeforeTerminal = eventsBefore.some(
         (evt) => evt?.type === 'message' && evt?.data?.role === 'assistant',
+      );
+      terminalStatusPersistedBeforeTerminal = mocks.updateSession.mock.calls.some(
+        ([sid, updates]) => sid === sessionId && (updates?.status === 'completed' || updates?.status === 'error'),
       );
 
       const envelope = await originalTerminalDurable(runId, input, expected);
@@ -771,6 +775,7 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
 
     expect(agentCompleteBeforeTerminal).toBe(false);
     expect(assistantMessageBeforeTerminal).toBe(false);
+    expect(terminalStatusPersistedBeforeTerminal).toBe(false);
     expect(nextTurnRunId).toBeDefined();
     expect(getSessionStateManager().get(sessionId)?.status).toBe('running');
     expect(sessionStatus).toBe('running');
@@ -779,6 +784,36 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
       (item) => item.channel === IPC_CHANNELS.AGENT_EVENT
         && (item.data as { type?: string })?.type === 'agent_complete',
     )).toBe(false);
+  });
+
+  it('I2: unregisters deterministic parent run even if terminalDurable throws so subsequent turns do not hit 409', async () => {
+    const sessionId = 'session-i2-terminal-durable-throws';
+    mocks.executeSubagent.mockResolvedValue({
+      success: true,
+      output: '专家建议：带伞提醒。',
+      toolsUsed: [],
+      iterations: 1,
+      duration: 15,
+    });
+
+    const registry = getApplicationRunRegistry();
+    vi.spyOn(registry, 'terminalDurable').mockRejectedValueOnce(new Error('durable terminal write failed'));
+
+    const launched = await launchTeamRecipe({
+      sessionId,
+      recipeId: 'leadless-spec',
+      topic: '通勤者雨伞提醒',
+    });
+    expect(launched.ok).toBe(true);
+
+    await eventually(() => {
+      expect(getSessionStateManager().get(sessionId)?.status).toBe('idle');
+      expect(sessionStatus).toBe('completed');
+    });
+
+    expect(registry.hasSession(sessionId)).toBe(false);
+    // Clean up durable DB row or verify in-memory registry slot is free for a fresh run.
+    expect(registry.getBySessionId(sessionId)).toBeUndefined();
   });
 
   it('I2: restores DB session status to running if a newer turn takes over while persistSessionStatus is awaiting', async () => {

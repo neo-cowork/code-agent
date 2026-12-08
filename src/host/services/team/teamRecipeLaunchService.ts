@@ -173,7 +173,6 @@ const DURABLE_TEAM_NOT_READY_RESULT: LaunchTeamRecipeResult = {
 };
 
 interface ActiveRunCheckOptions {
-  ignoreRunId?: string;
   taskManager?: {
     hasActivePrimaryRun?: (sessionId: string) => boolean;
     getSessionState?: (sessionId: string) => { status?: string } | undefined;
@@ -188,10 +187,10 @@ function hasActivePrimarySessionRun(
   const activeHandle = typeof registry?.getBySessionId === 'function'
     ? registry.getBySessionId(sessionId)
     : undefined;
-  if (activeHandle && activeHandle.context.runId !== options.ignoreRunId) {
+  if (activeHandle) {
     return true;
   }
-  if (!options.ignoreRunId && options.taskManager?.hasActivePrimaryRun?.(sessionId)) {
+  if (options.taskManager?.hasActivePrimaryRun?.(sessionId)) {
     return true;
   }
   const taskStatus = options.taskManager?.getSessionState?.(sessionId)?.status;
@@ -545,6 +544,11 @@ async function launchTeamRecipeDeterministic(
       }, parentRun);
     } catch (error) {
       console.warn('[TeamRecipe] parent Durable Run 清理失败', error);
+      // Release the in-memory session slot even when durable terminal persistence fails so
+      // subsequent turns on this session do not hit permanent 409 session conflicts.
+      if (typeof registry.unregister === 'function') {
+        registry.unregister(parentRunId, parentRun);
+      }
     }
   };
 
@@ -612,19 +616,18 @@ async function launchTeamRecipeDeterministic(
     const terminalReason = result
       ? result.error
       : (error instanceof Error ? error.message : String(error));
+    // Release parentRunId BEFORE calling updateSession (which broadcasts SESSION_UPDATED
+    // via SessionManager.notifySessionUpdated) or emitting assistant message / agent_complete,
+    // so the UI cannot unlock while parentRunId still holds the primary session slot.
+    await terminalParent(durableStatus, terminalReason);
+
     const settledAt = Date.now();
-    // Persist terminal DB status while parentRunId still owns the primary session slot,
-    // finish terminalParent before emitting ANY turn-ending event (message / SESSION_UPDATED /
-    // agent_complete), then synchronously broadcast everything only if no newer run took over.
     const statusPersisted = await persistTerminalSessionStatusIfUnclaimed(
       input.sessionId,
       sessionStatus,
       settledAt,
-      { ignoreRunId: parentRunId },
     );
-    await terminalParent(durableStatus, terminalReason);
-
-    const supersededByNewRun = hasActivePrimarySessionRun(input.sessionId, { ignoreRunId: parentRunId });
+    const supersededByNewRun = hasActivePrimarySessionRun(input.sessionId);
     if (!supersededByNewRun) {
       emitTerminalSettlement({
         sessionId: input.sessionId,
