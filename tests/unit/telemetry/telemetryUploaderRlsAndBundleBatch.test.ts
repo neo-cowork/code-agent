@@ -397,10 +397,18 @@ describe('renderer bundle RLS predicates from migrations', () => {
   });
 
   it('does not start a second upload while getSession is still pending', async () => {
-    let release: (value: unknown) => void = () => {};
-    mocks.getSession.mockReturnValue(new Promise((resolve) => {
-      release = resolve;
-    }));
+    const sessionResponse: {
+      data: { session: { access_token: string; user: { id: string } } };
+      error: null;
+    } = {
+      data: { session: { access_token: 'token-user-1', user: { id: USER_ID } } },
+      error: null,
+    };
+    let resolveSession: (value: typeof sessionResponse) => void = () => {};
+    const pendingSession = new Promise<typeof sessionResponse>((resolve) => {
+      resolveSession = (value) => resolve(value);
+    });
+    mocks.getSession.mockReturnValue(pendingSession);
     mocks.storage.getUnsyncedRendererBundleAttempts.mockReturnValue([rendererAttempt()]);
     const service = await makeService();
 
@@ -409,10 +417,7 @@ describe('renderer bundle RLS predicates from migrations', () => {
     expect(mocks.getSession).toHaveBeenCalledTimes(1);
     expect(capturedUpserts).toEqual([]);
 
-    release({
-      data: { session: { access_token: 'token-user-1', user: { id: USER_ID } } },
-      error: null,
-    });
+    resolveSession(sessionResponse);
     await first;
     expect(capturedUpserts.filter((call) => call.table === 'telemetry_renderer_bundle_attempts')).toHaveLength(1);
   });
