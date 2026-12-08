@@ -19,7 +19,7 @@ import type { AgentEvent, Message } from '../../../src/shared/contract';
 
 const { mockGetApiKey, mockGetSettings } = vi.hoisted(() => ({
   mockGetApiKey: vi.fn(() => 'mock-key'),
-  mockGetSettings: vi.fn(() => ({ models: { providers: {} }, ui: { language: 'zh' as const } })),
+  mockGetSettings: vi.fn(() => ({ models: { providers: {} }, ui: { language: 'zh' as 'zh' | 'en' } })),
 }));
 
 vi.mock('../../../src/host/observability/posthogNode', () => ({ trackNode: vi.fn() }));
