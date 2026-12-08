@@ -645,4 +645,261 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
       }),
     }));
   });
+
+  it('I1: direct leadless startDurable failure does not broadcast an unclosed topic user message that leaves renderer stuck running', async () => {
+    const sessionId = 'session-i1-direct-start-failed';
+    const registry = getApplicationRunRegistry();
+    vi.spyOn(registry, 'startDurable').mockRejectedValueOnce(new Error('durable kernel not ready'));
+
+    const launched = await launchTeamRecipe({
+      sessionId,
+      recipeId: 'leadless-spec',
+      topic: '通勤者雨伞提醒',
+    });
+
+    expect(launched).toEqual({ ok: false, error: '组队运行时尚未就绪，请稍后重试' });
+
+    const agentEvents = pushedEvents
+      .filter((item) => item.channel === IPC_CHANNELS.AGENT_EVENT)
+      .map((item) => item.data as { type?: string; data?: { role?: string } });
+    const broadcastUserTopic = agentEvents.some(
+      (evt) => evt?.type === 'message' && evt?.data?.role === 'user',
+    );
+    expect(broadcastUserTopic).toBe(false);
+    expect(storedMessages).toHaveLength(0);
+  });
+
+  it('I1: lead degradation after topic broadcast settles error/idle + agent_complete when fallback startDurable fails', async () => {
+    const sessionId = 'session-i1-degrade-start-failed';
+    mocks.sendMessage.mockRejectedValue(new Error('lead stream error'));
+    const registry = getApplicationRunRegistry();
+    vi.spyOn(registry, 'startDurable').mockRejectedValue(new Error('durable kernel not ready'));
+
+    await expect(launchTeamRecipe({
+      sessionId,
+      recipeId: 'product-spec',
+      topic: '通勤者雨伞提醒',
+    })).resolves.toEqual({ ok: true, sessionId });
+
+    await eventually(() => {
+      expect(sessionStatus).toBe('error');
+      expect(getSessionStateManager().get(sessionId)?.status).toBe('idle');
+      expect(pushedEvents).toContainEqual({
+        channel: IPC_CHANNELS.SESSION_UPDATED,
+        data: expect.objectContaining({
+          sessionId,
+          updates: expect.objectContaining({ status: 'error' }),
+        }),
+      });
+      const agentEvents = pushedEvents
+        .filter((item) => item.channel === IPC_CHANNELS.AGENT_EVENT)
+        .map((item) => item.data as { type?: string });
+      expect(agentEvents.some((evt) => evt?.type === 'agent_complete')).toBe(true);
+    });
+
+    const assistantMessages = storedMessages.filter((m) => m.role === 'assistant');
+    expect(assistantMessages).toHaveLength(1);
+    expect(assistantMessages[0].content).not.toMatch(/spawn_agent|Error:/);
+    expect(mocks.logRecords).toContainEqual(expect.objectContaining({
+      scope: 'TeamRecipeLaunch',
+      data: expect.objectContaining({
+        milestone: 'deterministic_fallback_start_failed',
+        reason: 'lead_turn_error',
+        sessionId,
+      }),
+    }));
+  });
+
+  it('I2: deterministic settlement waits for terminalDurable before agent_complete and never clobbers a newer active turn', async () => {
+    const sessionId = 'session-i2-det-new-turn';
+    mocks.executeSubagent.mockResolvedValue({
+      success: true,
+      output: '专家建议：出门前提醒带伞。',
+      toolsUsed: [],
+      iterations: 1,
+      duration: 20,
+    });
+
+    const registry = getApplicationRunRegistry();
+    const originalTerminalDurable = registry.terminalDurable.bind(registry);
+    let agentCompleteBeforeTerminal = false;
+    let nextTurnRunId: string | undefined;
+
+    vi.spyOn(registry, 'terminalDurable').mockImplementation(async (runId, input, expected) => {
+      const eventsBefore = pushedEvents
+        .filter((item) => item.channel === IPC_CHANNELS.AGENT_EVENT)
+        .map((item) => item.data as { type?: string });
+      agentCompleteBeforeTerminal = eventsBefore.some((evt) => evt?.type === 'agent_complete');
+
+      const envelope = await originalTerminalDurable(runId, input, expected);
+
+      // Simulate the user starting Turn #2 right after parentRunId is unregistered.
+      const nextHandle = await registry.startDurable({
+        sessionId,
+        runId: `next_turn_${Date.now()}`,
+        workspace: '/repo',
+        cwd: '/repo',
+      });
+      nextTurnRunId = nextHandle.context.runId;
+      sessionStatus = 'running';
+      getSessionStateManager().updateStatus(sessionId, 'running');
+      pushedEvents.length = 0;
+
+      return envelope;
+    });
+
+    const launched = await launchTeamRecipe({
+      sessionId,
+      recipeId: 'leadless-spec',
+      topic: '通勤者雨伞提醒',
+    });
+    expect(launched.ok).toBe(true);
+
+    await eventually(() => {
+      expect(mocks.logRecords).toContainEqual(expect.objectContaining({
+        scope: 'TeamRecipeLaunch',
+        data: expect.objectContaining({
+          milestone: 'deterministic_parent_settled',
+          sessionId,
+        }),
+      }));
+    });
+
+    expect(agentCompleteBeforeTerminal).toBe(false);
+    expect(nextTurnRunId).toBeDefined();
+    expect(getSessionStateManager().get(sessionId)?.status).toBe('running');
+    expect(sessionStatus).toBe('running');
+    expect(pushedEvents.some((item) => item.channel === IPC_CHANNELS.SESSION_UPDATED)).toBe(false);
+    expect(pushedEvents.some(
+      (item) => item.channel === IPC_CHANNELS.AGENT_EVENT
+        && (item.data as { type?: string })?.type === 'agent_complete',
+    )).toBe(false);
+  });
+
+  it('I2: lead empty-summary and lead success settlement do not clobber a newer turn started after orchestrator.sendMessage resolves', async () => {
+    const registry = getApplicationRunRegistry();
+
+    // Case A: empty-summary path with a newer active turn started before getSession finishes.
+    const emptySessionId = 'session-i2-lead-empty-new-turn';
+    mocks.sendMessage.mockImplementationOnce(async () => {
+      const now = Date.now();
+      mocks.listRuns.mockReturnValue([{
+        sessionId: emptySessionId,
+        startedAt: now,
+        endedAt: now + 30,
+        completedCount: 2,
+      }]);
+    });
+    const baseGetSession = mocks.getSession.getMockImplementation()!;
+    let getSessionCallsEmpty = 0;
+    mocks.getSession.mockImplementation(async (sid: string) => {
+      const result = await baseGetSession(sid);
+      if (sid === emptySessionId) {
+        getSessionCallsEmpty += 1;
+        if (getSessionCallsEmpty === 2) {
+          await registry.startDurable({
+            sessionId: emptySessionId,
+            runId: 'next_turn_empty_case',
+            workspace: '/repo',
+            cwd: '/repo',
+          });
+          sessionStatus = 'running';
+          getSessionStateManager().updateStatus(emptySessionId, 'running');
+          pushedEvents.length = 0;
+          return { ...result, status: 'running' };
+        }
+      }
+      return result;
+    });
+
+    await launchTeamRecipe({
+      sessionId: emptySessionId,
+      recipeId: 'product-spec',
+      topic: '通勤者雨伞提醒',
+    });
+
+    await eventually(() => {
+      expect(mocks.logRecords).toContainEqual(expect.objectContaining({
+        scope: 'TeamRecipeLaunch',
+        data: expect.objectContaining({
+          milestone: 'lead_empty_summary_fallback',
+          sessionId: emptySessionId,
+        }),
+      }));
+    });
+
+    expect(getSessionStateManager().get(emptySessionId)?.status).toBe('running');
+    expect(sessionStatus).toBe('running');
+    expect(pushedEvents.some((item) => item.channel === IPC_CHANNELS.SESSION_UPDATED)).toBe(false);
+    expect(pushedEvents.some(
+      (item) => item.channel === IPC_CHANNELS.AGENT_EVENT
+        && (item.data as { type?: string })?.type === 'agent_complete',
+    )).toBe(false);
+
+    // Case B: lead success path with a newer active turn whose running status appears in getSession snapshot.
+    const successSessionId = 'session-i2-lead-success-new-turn';
+    storedMessages = [];
+    sessionStatus = 'idle';
+    pushedEvents.length = 0;
+    mocks.sendMessage.mockImplementationOnce(async () => {
+      const now = Date.now();
+      mocks.listRuns.mockReturnValue([{
+        sessionId: successSessionId,
+        startedAt: now,
+        endedAt: now + 30,
+        completedCount: 2,
+      }]);
+      storedMessages.push({
+        id: 'lead-summary-before-next-turn',
+        role: 'assistant',
+        content: '汇总：采用门厅感应提醒方案。',
+        timestamp: now + 40,
+      });
+    });
+
+    let getSessionCallsSuccess = 0;
+    mocks.getSession.mockImplementation(async (sid: string) => {
+      const result = await baseGetSession(sid);
+      if (sid === successSessionId) {
+        getSessionCallsSuccess += 1;
+        if (getSessionCallsSuccess === 2) {
+          await registry.startDurable({
+            sessionId: successSessionId,
+            runId: 'next_turn_success_case',
+            workspace: '/repo',
+            cwd: '/repo',
+          });
+          sessionStatus = 'running';
+          getSessionStateManager().updateStatus(successSessionId, 'running');
+          pushedEvents.length = 0;
+          return { ...result, status: 'running' };
+        }
+      }
+      return result;
+    });
+
+    await launchTeamRecipe({
+      sessionId: successSessionId,
+      recipeId: 'product-spec',
+      topic: '通勤者雨伞提醒',
+    });
+
+    await eventually(() => {
+      expect(mocks.logRecords).toContainEqual(expect.objectContaining({
+        scope: 'TeamRecipeLaunch',
+        data: expect.objectContaining({
+          milestone: 'lead_summary_settled',
+          sessionId: successSessionId,
+        }),
+      }));
+      expect(mocks.archiveText).toHaveBeenCalledWith(expect.objectContaining({
+        sourceSessionId: successSessionId,
+        text: '汇总：采用门厅感应提醒方案。',
+      }));
+    });
+
+    expect(getSessionStateManager().get(successSessionId)?.status).toBe('running');
+    expect(sessionStatus).toBe('running');
+    expect(pushedEvents.some((item) => item.channel === IPC_CHANNELS.SESSION_UPDATED)).toBe(false);
+  });
 });
