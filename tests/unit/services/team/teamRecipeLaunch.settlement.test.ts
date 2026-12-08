@@ -723,13 +723,17 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
     const registry = getApplicationRunRegistry();
     const originalTerminalDurable = registry.terminalDurable.bind(registry);
     let agentCompleteBeforeTerminal = false;
+    let assistantMessageBeforeTerminal = false;
     let nextTurnRunId: string | undefined;
 
     vi.spyOn(registry, 'terminalDurable').mockImplementation(async (runId, input, expected) => {
       const eventsBefore = pushedEvents
         .filter((item) => item.channel === IPC_CHANNELS.AGENT_EVENT)
-        .map((item) => item.data as { type?: string });
+        .map((item) => item.data as { type?: string; data?: { role?: string } });
       agentCompleteBeforeTerminal = eventsBefore.some((evt) => evt?.type === 'agent_complete');
+      assistantMessageBeforeTerminal = eventsBefore.some(
+        (evt) => evt?.type === 'message' && evt?.data?.role === 'assistant',
+      );
 
       const envelope = await originalTerminalDurable(runId, input, expected);
 
@@ -766,6 +770,7 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
     });
 
     expect(agentCompleteBeforeTerminal).toBe(false);
+    expect(assistantMessageBeforeTerminal).toBe(false);
     expect(nextTurnRunId).toBeDefined();
     expect(getSessionStateManager().get(sessionId)?.status).toBe('running');
     expect(sessionStatus).toBe('running');
@@ -774,6 +779,70 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
       (item) => item.channel === IPC_CHANNELS.AGENT_EVENT
         && (item.data as { type?: string })?.type === 'agent_complete',
     )).toBe(false);
+  });
+
+  it('I2: restores DB session status to running if a newer turn takes over while persistSessionStatus is awaiting', async () => {
+    const registry = getApplicationRunRegistry();
+    const sessionId = 'session-i2-persist-race';
+
+    mocks.sendMessage.mockImplementationOnce(async () => {
+      const now = Date.now();
+      sessionStatus = 'running';
+      getSessionStateManager().updateStatus(sessionId, 'running');
+      mocks.listRuns.mockReturnValue([{
+        sessionId,
+        startedAt: now,
+        endedAt: now + 30,
+        completedCount: 2,
+      }]);
+      storedMessages.push({
+        id: 'lead-summary-before-db-race',
+        role: 'assistant',
+        content: '汇总：采用天气联动提醒。',
+        timestamp: now + 40,
+      });
+    });
+
+    let racedNewTurn = false;
+    mocks.updateSession.mockImplementation(async (sid: string, updates: { status?: SessionStatus }) => {
+      if (sid === sessionId && updates.status === 'completed' && !racedNewTurn) {
+        racedNewTurn = true;
+        // Simulate a newer turn claiming the session and setting DB running while this
+        // late terminal updateSession write is in flight, then this write overwrites it.
+        await registry.startDurable({
+          sessionId,
+          runId: 'next_turn_during_persist',
+          workspace: '/repo',
+          cwd: '/repo',
+        });
+        getSessionStateManager().updateStatus(sessionId, 'running');
+        pushedEvents.length = 0;
+        sessionStatus = 'completed';
+        return;
+      }
+      if (updates.status) sessionStatus = updates.status;
+    });
+
+    await launchTeamRecipe({
+      sessionId,
+      recipeId: 'product-spec',
+      topic: '通勤者雨伞提醒',
+    });
+
+    await eventually(() => {
+      expect(mocks.logRecords).toContainEqual(expect.objectContaining({
+        scope: 'TeamRecipeLaunch',
+        data: expect.objectContaining({
+          milestone: 'lead_summary_settled',
+          sessionId,
+        }),
+      }));
+    });
+
+    expect(racedNewTurn).toBe(true);
+    expect(sessionStatus).toBe('running');
+    expect(getSessionStateManager().get(sessionId)?.status).toBe('running');
+    expect(pushedEvents.some((item) => item.channel === IPC_CHANNELS.SESSION_UPDATED)).toBe(false);
   });
 
   it('I2: lead empty-summary and lead success settlement do not clobber a newer turn started after orchestrator.sendMessage resolves', async () => {
