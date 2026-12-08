@@ -73,7 +73,7 @@ export async function settleBackgroundOnTaskComplete(
   // A parent wake reports this helper: its banner waits for that report, and the wake's
   // settlement sends the fallback if no task notice reaches the session first.
   const admittedChild = isSubTask && backgroundChildCompletionOwned(sessionId, eventKey);
-  if (admittedChild || (isSubTask && getBackgroundSubagentRegistry().parentWakeNoticeMark(sessionId, eventKey) !== undefined)) {
+  if (admittedChild || (isSubTask && getBackgroundSubagentRegistry().withholdCompletionNotice(sessionId, eventKey))) {
     if (admittedChild) withholdHelperCompletionNotice(sessionId, eventKey);
     logger.info('sub-task completion banner deferred to parent wake', { sessionId, eventKey });
     return;

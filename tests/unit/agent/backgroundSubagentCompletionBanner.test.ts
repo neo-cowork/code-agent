@@ -511,6 +511,119 @@ describe('background subagent completion banner timing', () => {
     expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: agentId })).toBe(true);
   });
 
+  it.each([
+    { registration: 'spawn', reason: 'wake_no_report' },
+    { registration: 'spawn', reason: 'wake_failed' },
+    { registration: 'adopt', reason: 'wake_no_report' },
+    { registration: 'adopt', reason: 'wake_failed' },
+  ] as const)(
+    'emits the fallback banner after an earlier parent notice when a $registration helper ends and wake stops with $reason',
+    async ({ registration, reason }) => {
+      const sessionId = `banner-after-parent-${registration}-${reason}`;
+      const agentId = `helper-after-parent-${registration}-${reason}`;
+      const registry = getBackgroundSubagentRegistry();
+      let finishHelper: (result: SubagentResult) => void = () => undefined;
+      const pending = new Promise<SubagentResult>((resolve) => { finishHelper = resolve; });
+      const options = {
+        agentId,
+        sessionId,
+        role: 'coder',
+        title: 'Read three text files',
+        completionKind: 'user_visible' as const,
+        onComplete: scheduleBackgroundSubagentIdleWake,
+      };
+      if (registration === 'spawn') {
+        registry.spawn(() => pending, options);
+      } else {
+        registry.adopt(pending, options);
+      }
+
+      await settleBackgroundOnTaskComplete(sessionId, sessionId, {
+        summary: 'Parent turn finished while helper continues in background',
+        duration: 1_000,
+      });
+      expect(completionNotifications(sessionId)).toHaveLength(1);
+
+      vi.setSystemTime(Date.now() + NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS + 1);
+      const afterDedupeWindow = Date.now();
+      orchestration.send.mockImplementation(async (sid, onEvent) => {
+        const unregister = registerWakeRun(sid);
+        try {
+          if (reason === 'wake_failed') {
+            await onEvent({ type: 'error', data: { message: 'model unavailable' } });
+          }
+        } finally {
+          unregister();
+        }
+      });
+
+      await settleBackgroundOnTaskComplete(sessionId, agentId, {}, () => false);
+      expect(completionNotifications(sessionId)).toHaveLength(1);
+      expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: agentId })).toBe(true);
+
+      finishHelper(completionOutput(agentId));
+      await registry.await(agentId);
+      const handle = registry.getStatus(agentId);
+      expect(handle).toBeDefined();
+      expect(handle).not.toHaveProperty('parentWakeOwnsNotice');
+      expect(handle).not.toHaveProperty('parentWakeNoticeMark');
+      await vi.advanceTimersByTimeAsync(50);
+
+      const notifications = completionNotifications(sessionId);
+      expect(notifications).toHaveLength(2);
+      expect(notifications[1]).toMatchObject({
+        title: 'Task completed - Three text file summaries',
+        body: '',
+        delivery: 'dry_run',
+      });
+      expect(notifications[1]?.createdAt).toBeGreaterThanOrEqual(afterDedupeWindow);
+      expect(loggerIncludes('Background wake completion fallback banner', { sessionId, reason })).toBe(true);
+    },
+  );
+
+  it.each(['spawn', 'adopt'] as const)(
+    'captures the completion-time watermark in recordCompletion when a %s helper settles without a task_complete yield',
+    async (registration) => {
+      const sessionId = `banner-record-only-${registration}`;
+      const agentId = `helper-record-only-${registration}`;
+      const registry = getBackgroundSubagentRegistry();
+      let finishHelper: (result: SubagentResult) => void = () => undefined;
+      const pending = new Promise<SubagentResult>((resolve) => { finishHelper = resolve; });
+      const options = {
+        agentId,
+        sessionId,
+        role: 'coder',
+        title: 'Read three text files',
+        completionKind: 'user_visible' as const,
+        onComplete: scheduleBackgroundSubagentIdleWake,
+      };
+      if (registration === 'spawn') {
+        registry.spawn(() => pending, options);
+      } else {
+        registry.adopt(pending, options);
+      }
+
+      await settleBackgroundOnTaskComplete(sessionId, sessionId, { duration: 1_000 });
+      expect(completionNotifications(sessionId)).toHaveLength(1);
+
+      vi.setSystemTime(Date.now() + NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS + 1);
+      orchestration.send.mockImplementation(async (sid) => {
+        const unregister = registerWakeRun(sid);
+        unregister();
+      });
+
+      finishHelper(completionOutput(agentId));
+      await registry.await(agentId);
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(completionNotifications(sessionId)).toHaveLength(2);
+      expect(loggerIncludes('Background wake completion fallback banner', {
+        sessionId,
+        reason: 'wake_no_report',
+      })).toBe(true);
+    },
+  );
+
   it('defers an admitted command-center child whose terminal wake owns the report', async () => {
     const sessionId = 'banner-command-child';
     const agentId = 'helper-command-child';
