@@ -184,6 +184,11 @@ export function backgroundChildAdmitted(child: Child): void {
   childrenBySession.set(child.sessionId, children);
 }
 
+/** The command-center child is still admitted, so its terminal projection/wake owns the user report. */
+export function backgroundChildCompletionOwned(sessionId: string, childId: string): boolean {
+  return childrenBySession.get(sessionId)?.has(childId) ?? false;
+}
+
 function applyOutcome(sessionId: string, { manager, input, completion }: Outcome): Promise<void> {
   const settlement = resolveBackgroundRunSettlement(input);
   if (settlement.leftoverPaths && input.deletePrivacyFolder) {
