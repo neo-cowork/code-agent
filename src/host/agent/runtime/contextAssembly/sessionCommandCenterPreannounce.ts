@@ -10,6 +10,8 @@ export interface CommandCenterToolStartInput {
   commandCenterEnabled: boolean;
   streamedContent: string;
   existingPreannounce: string;
+  /** Transcript used to tell a schema repair of the published call from a later delegation. */
+  messages?: readonly Message[];
   userMessage: string;
   emitPreview(text: string): void;
   emitToolStart(): void;
@@ -71,15 +73,47 @@ function buildCommandCenterPreannounce(userMessage: string, locale: 'en' | 'zh')
   return title ? copy.named.replace('{title}', title) : copy.generic;
 }
 
+/**
+ * The newest tool result is an open schema repair of this preview when it failed
+ * validation, still accepts a retry, and no user message has arrived since the
+ * preview was published. A later delegation or an interjection is not that repair.
+ */
+function openSchemaRepairOwner(messages: readonly Message[] | undefined, previewText: string): Message | undefined {
+  if (!messages?.length || !previewText) return undefined;
+  let newestToolIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const role = messages[i].role;
+    if (role === 'user') return undefined;
+    if (role === 'tool') {
+      newestToolIndex = i;
+      break;
+    }
+  }
+  if (newestToolIndex < 0) return undefined;
+  const failedId = (messages[newestToolIndex].toolResults ?? []).find((result) => (
+    result.metadata?.validationFailed === true && result.metadata.repairExhausted !== true
+  ))?.toolCallId;
+  if (!failedId) return undefined;
+  for (let i = newestToolIndex - 1; i >= 0; i--) {
+    const candidate = messages[i];
+    if (candidate.role === 'user') return undefined;
+    if (candidate.role !== 'assistant') continue;
+    const preview = candidate.metadata?.backgroundTaskPreannounce;
+    if (preview?.text === previewText && preview.toolCallId === failedId) return candidate;
+  }
+  return undefined;
+}
+
 /** Emits the renderer-visible preview before the pending tool row. */
 export function emitCommandCenterToolStart(input: CommandCenterToolStartInput): string {
   let preannounce = input.existingPreannounce;
-  if (
-    input.toolName === 'delegate_task'
+  const canPreview = input.toolName === 'delegate_task'
     && input.commandCenterEnabled
-    && !input.streamedContent.trim()
-    && !preannounce
-  ) {
+    && !input.streamedContent.trim();
+  if (canPreview && !preannounce) {
+    preannounce = buildCommandCenterPreannounce(input.userMessage, input.locale ?? 'zh');
+    input.emitPreview(preannounce);
+  } else if (canPreview && preannounce && !openSchemaRepairOwner(input.messages, preannounce)) {
     preannounce = buildCommandCenterPreannounce(input.userMessage, input.locale ?? 'zh');
     input.emitPreview(preannounce);
   }
@@ -114,12 +148,15 @@ function applyCommandCenterPreannounce(
 
 interface SubmissionPreannounceTurn {
   readonly submissionCommandCenterPreannouncePublished: boolean;
+  /** Preview sentence streamed during this inference. Empty when this pass reused one. */
+  readonly commandCenterPreannounceThisInference?: string;
   markSubmissionCommandCenterPreannouncePublished(): void;
 }
 
 /**
- * First inference of a submission publishes the preview. A later inference
- * (schema repair) retargets the stored tool call and does not write the text again.
+ * First inference of a submission publishes the preview. Only the schema repair
+ * of that same call retargets its tool id. A later delegation or interjection
+ * keeps the published preview and can announce itself.
  */
 export async function finishCommandCenterPreannounce(
   response: ModelResponse,
@@ -130,25 +167,22 @@ export async function finishCommandCenterPreannounce(
   persistMessage?: (message: Message) => Promise<unknown>,
 ): Promise<ModelResponse> {
   if (!preannounce || response.type !== 'tool_use') return response;
-  if (turn.submissionCommandCenterPreannouncePublished) {
-    const stored = [...messages].reverse().find((message) =>
-      message.role === 'assistant' && message.metadata?.backgroundTaskPreannounce?.text === preannounce,
-    );
-    const current = stored?.metadata?.backgroundTaskPreannounce;
-    if (stored?.metadata && current) {
+  const emitted = turn.commandCenterPreannounceThisInference ?? '';
+  if (!emitted) {
+    const owner = openSchemaRepairOwner(messages, preannounce);
+    const current = owner?.metadata?.backgroundTaskPreannounce;
+    if (owner?.metadata && current) {
       const delegates = response.toolCalls?.filter((call) => call.name === 'delegate_task') ?? [];
-      const title = preannounceTitle(userMessage) ?? current.title;
-      stored.metadata = {
-        ...stored.metadata,
-        backgroundTaskPreannounce: {
-          ...current,
-          ...(title ? { title } : {}),
-          ...(delegates.length === 1 ? { toolCallId: delegates[0].id } : {}),
-        },
-      };
-      if (persistMessage) await persistMessage(stored);
+      if (delegates.length === 1) {
+        owner.metadata = {
+          ...owner.metadata,
+          backgroundTaskPreannounce: { ...current, toolCallId: delegates[0].id },
+        };
+        if (persistMessage) await persistMessage(owner);
+      }
+      return response;
     }
-    return response;
+    if (turn.submissionCommandCenterPreannouncePublished) return response;
   }
   const applied = applyCommandCenterPreannounce(response, preannounce, userMessage);
   turn.markSubmissionCommandCenterPreannouncePublished();

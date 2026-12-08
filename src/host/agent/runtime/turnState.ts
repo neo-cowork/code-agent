@@ -194,9 +194,18 @@ export class TurnState {
     return this._submissionCommandCenterPreannouncePublished;
   }
 
-  /** First preview for this submission also fills the per-inference buffer. A retry does not append again. */
+  /** Sentence streamed during the current inference. `resetStreamedContent` clears it. */
+  get commandCenterPreannounceThisInference(): string {
+    return this._commandCenterPreannounce;
+  }
+
+  /**
+   * Records a preview for this submission and fills the per-inference buffer.
+   * Returns false when this inference already streamed the same sentence.
+   * Schema repair does not call this; a later delegation may replace the sentence.
+   */
   noteSubmissionCommandCenterPreannounce(preview: string): boolean {
-    if (this._submissionCommandCenterPreannounce) return false;
+    if (this._commandCenterPreannounce === preview) return false;
     this._submissionCommandCenterPreannounce = preview;
     this.appendCommandCenterPreannounce(preview);
     return true;

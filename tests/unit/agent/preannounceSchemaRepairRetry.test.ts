@@ -220,6 +220,13 @@ describe('delegate_task schema repair reuses one preannounce', () => {
     expect(firstResult.metadata?.validationFailed).toBe(true);
     expect(JSON.stringify(firstResult.metadata?.validationIssues)).toContain('lane_key');
     expect(hasOnlySoftValidationFailures([firstResult])).toBe(true);
+    ctx.runtime.messages.push({
+      id: 'tool-1',
+      role: 'tool',
+      content: firstResult.error ?? '',
+      timestamp: 2,
+      toolResults: [firstResult],
+    });
 
     ctx.runtime.turn.beginTurn('turn-2', 'span-2');
     const secondResponse = await inference(ctx);
@@ -259,5 +266,170 @@ describe('delegate_task schema repair reuses one preannounce', () => {
     expect(cancelled?.content).not.toContain(NEXT_NAMED);
     expect(cancelled?.content).not.toContain('汇总');
     expect(ctx.runtime.turn.toolsUsedInTurn).not.toContain('delegate_task');
+  });
+
+  const validArguments = {
+    title: USER_REQUEST,
+    short_name: '笔记',
+    submission_key: 'sub-1',
+    prompt: USER_REQUEST,
+    lane_key: 'weekly-notes',
+  };
+
+  function armTool(ctx: ContextAssemblyCtx, id: string, name: string, args: Record<string, unknown>) {
+    ctx.runtime.modelRouter.inference = vi.fn((_messages, _tools, _config, onStream) => (
+      Promise.resolve(onStream?.({
+        type: 'tool_call_start',
+        toolCall: { index: 0, id, name },
+      })).then(() => ({
+        type: 'tool_use' as const,
+        content: '',
+        toolCalls: [{ id, name, arguments: args }],
+      }))
+    ));
+  }
+
+  async function publishFirstPreview(ctx: ContextAssemblyCtx, callId: string): Promise<Message> {
+    armTool(ctx, callId, 'delegate_task', validArguments);
+    const firstResponse = await inference(ctx);
+    const stored: Message = {
+      id: 'asst-1',
+      role: 'assistant',
+      content: firstResponse.content ?? '',
+      timestamp: 1,
+      metadata: firstResponse.backgroundTaskPreannounce
+        ? { backgroundTaskPreannounce: { ...firstResponse.backgroundTaskPreannounce } }
+        : undefined,
+    };
+    ctx.runtime.messages.push(stored);
+    return stored;
+  }
+
+  it('keeps the published preview when the same submission delegates again', async () => {
+    const ctx = buildCtx();
+    const stored = await publishFirstPreview(ctx, 'call-first');
+    ctx.runtime.messages.push({
+      id: 'tool-ok',
+      role: 'tool',
+      content: 'started',
+      timestamp: 2,
+      toolResults: [{ toolCallId: 'call-first', success: true, output: 'started' }],
+    });
+
+    ctx.runtime.turn.beginTurn('turn-2', 'span-2');
+    armTool(ctx, 'call-again', 'delegate_task', { ...validArguments, submission_key: 'sub-2' });
+    const secondResponse = await inference(ctx);
+
+    expect(contentDeltas(ctx)).toEqual([NAMED, NAMED]);
+    expect(stored.metadata?.backgroundTaskPreannounce).toEqual({
+      text: NAMED,
+      title: USER_REQUEST,
+      toolCallId: 'call-first',
+    });
+    expect(stored.content).toBe(NAMED);
+    expect(secondResponse.backgroundTaskPreannounce).toEqual({
+      text: NAMED,
+      title: USER_REQUEST,
+      toolCallId: 'call-again',
+    });
+    expect(secondResponse.content).toBe(NAMED);
+    expect(vi.mocked(ctx.runtime.persistMessage!).mock.calls).toEqual([]);
+  });
+
+  it('keeps the published preview when the user interjects after a validation failure', async () => {
+    const ctx = buildCtx();
+    armTool(ctx, 'call-missing', 'delegate_task', {
+      title: USER_REQUEST,
+      short_name: '笔记',
+      submission_key: 'sub-1',
+      prompt: USER_REQUEST,
+    });
+    const firstResponse = await inference(ctx);
+    const stored: Message = {
+      id: 'asst-1',
+      role: 'assistant',
+      content: firstResponse.content ?? '',
+      timestamp: 1,
+      metadata: firstResponse.backgroundTaskPreannounce
+        ? { backgroundTaskPreannounce: { ...firstResponse.backgroundTaskPreannounce } }
+        : undefined,
+    };
+    ctx.runtime.messages.push(stored);
+    const engine = new ToolExecutionEngine(ctx.runtime as never);
+    engine.setModules(
+      { injectSystemMessage: vi.fn(), pushPersistentSystemContext: vi.fn(), getCurrentAttachments: vi.fn().mockReturnValue([]) } as never,
+      { emitTaskProgress: vi.fn() } as never,
+      { setPlanMode: vi.fn(), isPlanMode: vi.fn().mockReturnValue(false) } as never,
+    );
+    const failed = await engine.executeSingleTool(firstResponse.toolCalls![0], 0, 1);
+    expect(failed.metadata?.validationFailed).toBe(true);
+    ctx.runtime.messages.push({
+      id: 'tool-failed',
+      role: 'tool',
+      content: failed.error ?? '',
+      timestamp: 2,
+      toolResults: [failed],
+    });
+    ctx.runtime.messages.push({
+      id: 'user-steer',
+      role: 'user',
+      content: NEXT_REQUEST,
+      timestamp: 3,
+      metadata: { runtimeSteer: true },
+    });
+    ctx.buildModelMessages = vi.fn().mockResolvedValue([{ role: 'user', content: NEXT_REQUEST }]);
+
+    ctx.runtime.turn.beginTurn('turn-2', 'span-2');
+    armTool(ctx, 'call-steer', 'delegate_task', { ...validArguments, title: NEXT_REQUEST, prompt: NEXT_REQUEST });
+    const secondResponse = await inference(ctx);
+
+    expect(contentDeltas(ctx)).toEqual([NAMED, NEXT_NAMED]);
+    expect(stored.metadata?.backgroundTaskPreannounce).toEqual({
+      text: NAMED,
+      title: USER_REQUEST,
+      toolCallId: 'call-missing',
+    });
+    expect(stored.content).toBe(NAMED);
+    expect(secondResponse.backgroundTaskPreannounce).toEqual({
+      text: NEXT_NAMED,
+      title: NEXT_REQUEST,
+      toolCallId: 'call-steer',
+    });
+    expect(secondResponse.content).toContain(NEXT_NAMED);
+    expect(vi.mocked(ctx.runtime.persistMessage!).mock.calls).toEqual([]);
+  });
+
+  it('does not retitle the published preview when a later tool call is not a delegate repair', async () => {
+    const ctx = buildCtx();
+    const stored = await publishFirstPreview(ctx, 'call-first');
+    ctx.runtime.messages.push({
+      id: 'tool-ok',
+      role: 'tool',
+      content: 'started',
+      timestamp: 2,
+      toolResults: [{ toolCallId: 'call-first', success: true, output: 'started' }],
+    });
+    ctx.runtime.messages.push({
+      id: 'user-steer',
+      role: 'user',
+      content: NEXT_REQUEST,
+      timestamp: 3,
+      metadata: { runtimeSteer: true },
+    });
+    ctx.buildModelMessages = vi.fn().mockResolvedValue([{ role: 'user', content: NEXT_REQUEST }]);
+
+    ctx.runtime.turn.beginTurn('turn-2', 'span-2');
+    armTool(ctx, 'call-read', 'Read', { file_path: 'notes.md' });
+    const secondResponse = await inference(ctx);
+
+    expect(contentDeltas(ctx)).toEqual([NAMED]);
+    expect(stored.metadata?.backgroundTaskPreannounce).toEqual({
+      text: NAMED,
+      title: USER_REQUEST,
+      toolCallId: 'call-first',
+    });
+    expect(secondResponse.backgroundTaskPreannounce).toBeUndefined();
+    expect(secondResponse.content ?? '').not.toContain(NEXT_REQUEST);
+    expect(vi.mocked(ctx.runtime.persistMessage!).mock.calls).toEqual([]);
   });
 });

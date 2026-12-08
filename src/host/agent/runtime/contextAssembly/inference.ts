@@ -724,7 +724,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           locale: getConfigService().getSettings().ui.language,
           commandCenterEnabled: ctx.runtime.allowedToolNames?.includes('delegate_task') === true,
           streamedContent: ctx.runtime.turn.lastStreamedContent,
-          existingPreannounce: commandCenterPreannounce,
+          existingPreannounce: commandCenterPreannounce, messages: ctx.runtime.messages,
           userMessage: extractUserRequestText(latestUserMessage),
           emitPreview: (preview) => {
             if (ctx.runtime.turn.noteSubmissionCommandCenterPreannounce(preview)) emitAssistantMessageDelta(ctx, 'content', preview);
