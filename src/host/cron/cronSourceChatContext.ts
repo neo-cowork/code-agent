@@ -47,7 +47,7 @@ function isEligibleSourceMessage(message: Message): boolean {
   if (message.isMeta === true) return false;
   if (message.compaction) return false;
   const meta = message.metadata as Record<string, unknown> | undefined;
-  if (meta?.source === 'automation' || meta?.isMeta === true || Boolean(meta?.compacted)) return false;
+  if (meta?.source === 'automation' || meta?.automation || meta?.isMeta === true || meta?.compacted) return false;
   if ((message as { compacted?: unknown }).compacted) return false;
   return typeof message.content === 'string' && message.content.trim().length > 0;
 }

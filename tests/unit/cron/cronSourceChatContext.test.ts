@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -25,7 +25,7 @@ const state = vi.hoisted(() => ({
   assistantReply: '已完成检查。\n<cron_summary>\nurgency: fyi\n已检查两个选题的新进展。\n</cron_summary>',
   orchestratorMessages: [] as Message[],
   policyRules: [] as Array<Record<string, unknown>>,
-  getMessagesSpy: null as ReturnType<typeof vi.spyOn> | null,
+  getMessagesSpy: null as MockInstance<SessionRepository['getMessages']> | null,
 }));
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
@@ -89,7 +89,7 @@ const sessionManagerStub = {
       title: String(input.title ?? 'Cron run'),
       modelConfig,
       workingDirectory: input.workingDirectory as string | undefined,
-      type: (input.type as Session['type']) ?? 'cron',
+      type: (input.type as Session['type']) ?? 'schedule',
       origin: input.origin as Session['origin'],
       parentSessionId: input.parentSessionId as string | undefined,
       sourceRunId: input.sourceRunId as string | undefined,
@@ -175,6 +175,7 @@ function makeDefinition(overrides: Partial<CronJobDefinition> = {}, prompt = '�
     scheduleType: 'cron',
     schedule: { type: 'cron', expression: '0 9 * * *' },
     action,
+    runsOn: 'local',
     enabled: true,
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_000_000,
@@ -227,7 +228,7 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     state.db?.close();
   });
 
-  function seedSourceSession(id = 'source-chat-1', options: { userId?: string; workingDirectory?: string; memoryMode?: 'on' | 'off'; model?: string } = {}): number {
+  function seedSourceSession(id = 'source-chat-1', options: { userId?: string; workingDirectory?: string; memoryMode?: Session['memoryMode']; model?: string } = {}): number {
     const updatedAt = 1_700_000_123_456;
     state.sessionRepo!.createSession({
       id,
@@ -262,10 +263,28 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     }
     addSourceMessage('source-chat-1', { id: 'm-sys', role: 'system', content: 'SHOULD_NOT_APPEAR_SYSTEM', timestamp: 2000 });
     addSourceMessage('source-chat-1', { id: 'm-tool', role: 'tool', content: 'SHOULD_NOT_APPEAR_TOOL', timestamp: 2001 });
-    addSourceMessage('source-chat-1', { id: 'm-auto', role: 'user', source: 'automation', content: 'SHOULD_NOT_APPEAR_AUTOMATION', timestamp: 2002, metadata: { source: 'automation' } });
+    addSourceMessage('source-chat-1', {
+      id: 'm-auto',
+      role: 'user',
+      source: 'automation',
+      content: 'SHOULD_NOT_APPEAR_AUTOMATION',
+      timestamp: 2002,
+      metadata: {
+        automation: {
+          automationId: 'cron:job-source-chat',
+          automationType: 'cron',
+          event: 'completed',
+          sourceSessionId: 'source-chat-1',
+          sourceRefId: 'job-source-chat',
+          status: 'active',
+          title: '选题进展追踪',
+          cadenceLabel: '每天 09:00',
+        },
+      },
+    });
     addSourceMessage('source-chat-1', { id: 'm-meta', role: 'user', isMeta: true, content: 'SHOULD_NOT_APPEAR_META', timestamp: 2003 });
     addSourceMessage('source-chat-1', { id: 'm-meta-field', role: 'assistant', content: 'SHOULD_NOT_APPEAR_META_FIELD', timestamp: 2004, metadata: { isMeta: true } as unknown as Message['metadata'] });
-    addSourceMessage('source-chat-1', { id: 'm-compacted', role: 'assistant', content: 'SHOULD_NOT_APPEAR_COMPACTED', timestamp: 2005, compaction: { summary: 'compacted', compactedMessageCount: 5, timestamp: 2005 } });
+    addSourceMessage('source-chat-1', { id: 'm-compacted', role: 'assistant', content: 'SHOULD_NOT_APPEAR_COMPACTED', timestamp: 2005, compaction: { type: 'compaction', content: 'compacted', compactedMessageCount: 5, compactedTokenCount: 200, timestamp: 2005 } });
     addSourceMessage('source-chat-1', { id: 'm-blank', role: 'user', content: '   \n\t  ', timestamp: 2006 });
 
     const beforeMessages = state.sessionRepo!.getMessages('source-chat-1');
