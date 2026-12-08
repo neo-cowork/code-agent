@@ -24,7 +24,9 @@ const PREANNOUNCE_TITLE_CODE_POINTS = 28;
 
 // Tool/shell words, snake_case identifiers, backtick spans and `$ ` prompt lines in the
 // user's words would leak internal names into the quoted title (FB-3029) — generic copy instead.
-const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|applescript|powershell|curl|sudo|dd)\b/i;
+const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|applescript|powershell|curl|sudo)\b/i;
+// `dd` is a command word too. It stays off the frozen shell-word line above.
+const DD_COMMAND_WORD_PATTERN = /\bdd\b/i;
 const SNAKE_CASE_IDENTIFIER_PATTERN = /\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/;
 const BACKTICK_SPAN_PATTERN = /`[^`]*`/;
 const SHELL_PROMPT_LINE_PATTERN = /^[ \t]*\$ /m;
@@ -36,6 +38,7 @@ const ARGUMENT_ASSIGNMENT_PATTERN = /(?:^|\s)[A-Za-z_][\w-]*=\S+/;
 
 function looksLikeToolOrCommandText(request: string): boolean {
   return TOOL_OR_SHELL_WORD_PATTERN.test(request)
+    || DD_COMMAND_WORD_PATTERN.test(request)
     || SNAKE_CASE_IDENTIFIER_PATTERN.test(request)
     || BACKTICK_SPAN_PATTERN.test(request)
     || SHELL_PROMPT_LINE_PATTERN.test(request);
