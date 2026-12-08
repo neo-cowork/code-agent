@@ -44,14 +44,26 @@ describe('录音程序与 whisper 模型只有一个查找入口', () => {
     expect(hostFilesMatching(/'\.cache',\s*'whisper'/)).toEqual([WHISPER_MODULE]);
   });
 
-  it('Rust 壳留着的那份 ffmpeg 候选路径和 TS 一致，找不到时报稳定码而不是安装命令', () => {
+  it('Rust 壳优先内置 microphone-capture 并保留一致的 ffmpeg 回落路径，都缺时报稳定码而不是安装命令', () => {
     const rust = fs.readFileSync(path.join(process.cwd(), RUST_SHELL), 'utf-8');
     const recorder = fs.readFileSync(path.join(process.cwd(), RECORDER_MODULE), 'utf-8');
+    const desktopCapture = fs.readFileSync(
+      path.join(process.cwd(), 'src/host/services/desktop/desktopAudioCapture.ts'),
+      'utf-8',
+    );
     const contract = fs.readFileSync(path.join(process.cwd(), 'src/shared/contract/audioCapture.ts'), 'utf-8');
 
     expect(quotedPaths(rust, 'ffmpeg')).toEqual(quotedPaths(recorder, 'ffmpeg'));
     expect(rust).not.toMatch(/brew install/);
-    expect(rust).toContain('find_ffmpeg_binary().ok_or("recorder_missing")?');
+    expect(desktopCapture).not.toMatch(/brew install ffmpeg/);
+    expect(rust).toContain('resolve_microphone_capture_binary(&app)');
+    expect(rust).toContain('find_ffmpeg_binary()');
+    expect(rust).toContain('Err("recorder_missing".to_string())');
+    // bundled 优先于 ffmpeg 回落
+    const bundledIdx = rust.indexOf('resolve_microphone_capture_binary(&app)');
+    const ffmpegIdx = rust.indexOf('find_ffmpeg_binary()', bundledIdx);
+    expect(bundledIdx).toBeGreaterThan(-1);
+    expect(ffmpegIdx).toBeGreaterThan(bundledIdx);
     // 这个码就是设置页已经会翻译的那个（renderer i18n 的 recorderMissing）
     expect(contract).toContain("| 'recorder_missing'");
   });
