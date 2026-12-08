@@ -34,13 +34,23 @@ vi.mock('../../../src/renderer/hooks/useWorkbenchBrowserSession', () => ({
     },
     managedSession: {
       running: false,
-      mode: 'headless',
-      profileMode: 'persistent',
-      profileId: 'default',
+      mode: 'visible',
+      profileMode: 'isolated',
+      profileId: 'managed-browser-profile',
       accountState: {
-        status: 'ready',
+        status: 'available',
         cookieCount: 3,
+        expiredCookieCount: 1,
         originCount: 2,
+      },
+      lease: {
+        leaseId: 'lease-1',
+        owner: 'managed-browser',
+        acquiredAtMs: Date.now() - 5_000,
+        lastHeartbeatAtMs: Date.now() - 1_000,
+        expiresAtMs: Date.now() + 30_000,
+        ttlMs: 30_000,
+        status: 'active',
       },
       activeTab: null,
       lastTrace: null,
@@ -313,13 +323,14 @@ function extractProseOutsideCodeAndFilenames(root: HTMLElement): string {
   const clone = root.cloneNode(true) as HTMLElement;
   clone.querySelectorAll('code, .font-mono').forEach((el) => el.remove());
   const raw = clone.textContent ?? '';
-  // Strip real config filenames, paths, and URLs that legitimately name on-disk files or links.
+  // Strip real config filenames, paths, URLs, and opaque lease owner IDs.
   return raw
     .replace(/https?:\/\/[^\s，。；、）)》」"']+/g, ' ')
     .replace(/\.code-agent\/[A-Za-z0-9._/-]+/g, ' ')
     .replace(/\bhooks\/hooks\.json\b/g, ' ')
     .replace(/\b(?:SOUL|PROFILE|AGENTS|CLAUDE)\.md\b/g, ' ')
-    .replace(/\bsettings\.json\b/g, ' ');
+    .replace(/\bsettings\.json\b/g, ' ')
+    .replace(/\bmanaged-browser\b/g, ' ');
 }
 
 const FORBIDDEN_ZH_PATTERNS: Array<[string, RegExp]> = [
@@ -406,7 +417,7 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
     },
   );
 
-  it('preserves file paths and URLs while translating surrounding Chinese prose and account status', async () => {
+  it('preserves file paths, URLs, and hyphenated lease owners while translating production browser enums', async () => {
     useAppStore.setState({ language: 'zh' });
     useComposerStore.setState({ browserSessionMode: 'desktop' });
 
@@ -416,7 +427,7 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
     });
 
     const desktopText = container.textContent ?? '';
-    expect(desktopText).toContain('把项目 自动化钩子 移到 .code-agent/hooks/hooks.json，settings.json 只保留非 自动化钩子 设置。');
+    expect(desktopText).toContain('把项目自动化钩子移到 .code-agent/hooks/hooks.json，settings.json 只保留非自动化钩子设置。');
     expect(desktopText).not.toContain('.code-agent/自动化钩子');
     expect(desktopText).toContain('https://example.com/org/repo/tree/main/profile');
 
@@ -425,8 +436,13 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
     });
     rerender(<WorkspaceSettings />);
     await waitFor(() => {
-      expect(container.textContent).toContain('已就绪 / 3 项登录凭证 / 2 个站点');
+      expect(container.textContent).toContain('已就绪 / 3 项登录凭证 / 2 个站点 / 1 项已过期');
     });
+    const managedText = container.textContent ?? '';
+    expect(managedText).toContain('可见窗口');
+    expect(managedText).toContain('独立隔离 / 托管浏览器默认环境');
+    expect(managedText).toMatch(/有效 \/ 剩余 \d+ 秒 \/ managed-browser/);
+    expect(managedText).not.toContain('托管浏览器-browser');
   });
 
   it('does not double 级 when workspace is unset in Chinese config scope', async () => {
