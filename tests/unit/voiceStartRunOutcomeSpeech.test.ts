@@ -46,6 +46,10 @@ describe('startRun 结果 → 通话 brain 台词', () => {
 
     expect(speech).toContain(SHORT_NAME);
     expect(speech).toContain('现在对用户说：');
+    expect(speech).toContain('就说这一个意思');
+    expect(speech).toContain('排队');
+    expect(speech).toContain('暂不创建');
+    expect(speech).toContain('替换');
     expect(speech).toContain('已通过 AskUserQuestion 请用户选择');
     expect(speech).toContain('等待回答');
     expect(speech).toContain('不要替用户选');
