@@ -19,7 +19,7 @@ interface ApprovalParkedEvent {
 interface ApprovalResolvedEvent {
   id: string;
   sessionId: string | null;
-  status: 'approved' | 'rejected';
+  status: 'approved' | 'rejected' | 'expired';
 }
 
 interface ApprovalParkEventMap {

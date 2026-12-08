@@ -14,6 +14,8 @@
 // ============================================================================
 
 import { FEISHU_APPROVAL_CARD_TEXT } from '../../../shared/i18n/feishuApprovalCard';
+import { CLOUD_CRON_APPROVAL_COPY } from '../../../shared/i18n/cloudCronApproval';
+import { isCloudCronApproval, listCloudCronApprovalRequests, readCloudCronApprovalSettlement, respondToCloudCronApproval } from '../../cron/cronApprovalBridge';
 import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { approvalParkEvents } from '../../agent/approvalParkEvents';
@@ -167,9 +169,14 @@ export class ApprovalFeishuRelay {
         { text: copy.approve, value: encodeApprovalValue('allow', event.id, event.sessionId) },
         { text: copy.reject, value: encodeApprovalValue('deny', event.id, event.sessionId) },
       ];
+      const cloud = isCloudCronApproval(event.id);
+      const request = cloud ? listCloudCronApprovalRequests().find((item) => item.id === event.id) : undefined;
+      if (cloud && !request) return;
+      const actionText = buildParkedCardText(event.tool, event.riskClass);
+      const taskName = request?.details.scheduledTaskName;
       const result = await channel.sendCard(
         target.chatId,
-        buildParkedCardText(event.tool, event.riskClass),
+        taskName ? `${taskName}\n${actionText}` : actionText,
         buttons,
       );
       if (result.success && result.messageId) {
@@ -179,6 +186,10 @@ export class ApprovalFeishuRelay {
           messageId: result.messageId,
           tool: event.tool,
         });
+        if (cloud) {
+          const status = readCloudCronApprovalSettlement(event.id);
+          if (status) await this.onResolved({ id: event.id, sessionId: event.sessionId, status });
+        }
       }
     } catch (err) {
       logger.warn('Failed to mirror parked approval to Feishu', err);
@@ -188,7 +199,7 @@ export class ApprovalFeishuRelay {
   private async onResolved(event: {
     id: string;
     sessionId: string | null;
-    status: 'approved' | 'rejected';
+    status: 'approved' | 'rejected' | 'expired';
   }): Promise<void> {
     const record = this.cards.get(event.id);
     if (!record) return;
@@ -198,7 +209,8 @@ export class ApprovalFeishuRelay {
       if (!hasFeishuCardApi(channel)) return;
       const locale = getHostUiLocale();
       const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
-      const verdict = event.status === 'approved' ? copy.approved : copy.rejected;
+      const verdict = event.status === 'expired' ? CLOUD_CRON_APPROVAL_COPY[locale].expired
+        : event.status === 'approved' ? copy.approved : copy.rejected;
       await channel.updateCard(record.messageId, verdict.replace('{label}', () => toolUserLabel(record.tool, locale)));
     } catch (err) {
       logger.warn('Failed to update resolved approval card', err);
@@ -211,7 +223,8 @@ export class ApprovalFeishuRelay {
 
     // Channel callback handlers are the first credential gate. Keep the relay fail-closed
     // when a test adapter or another ingress path explicitly marks credentials as absent.
-    if (payload.verificationConfigured === false) {
+    if (payload.verificationConfigured === false
+      || (isCloudCronApproval(decoded.approvalId) && payload.verificationConfigured !== true)) {
       this.recordRejectedClick(accountId, decoded, payload.operatorOpenId, undefined, 'verification credential missing');
       return;
     }
@@ -244,6 +257,21 @@ export class ApprovalFeishuRelay {
     if (!operatorAllowed) {
       this.recordRejectedClick(accountId, decoded, payload.operatorOpenId, payload.chatId, 'operator not paired or owner');
       await this.sendUnauthorizedReply(accountId, payload.chatId ?? target.chatId);
+      return;
+    }
+
+    if (isCloudCronApproval(decoded.approvalId)) {
+      const card = this.cards.get(decoded.approvalId);
+      if (card?.accountId !== accountId || card.chatId !== target.chatId || payload.chatId !== target.chatId) return;
+      const outcome = await respondToCloudCronApproval(decoded.approvalId, decoded.sessionId, decoded.resolution, 'feishu');
+      if (outcome === 'retryable') {
+        const channel = getChannelManager().getActiveChannel(accountId);
+        try {
+          await channel?.sendMessage({ chatId: target.chatId, content: CLOUD_CRON_APPROVAL_COPY[getHostUiLocale()].retry });
+        } catch {
+          logger.warn('Failed to send cloud schedule approval retry notice');
+        }
+      }
       return;
     }
 

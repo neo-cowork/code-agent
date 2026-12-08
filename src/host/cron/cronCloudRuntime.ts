@@ -1,4 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
+import { CronApprovalBridge } from './cronApprovalBridge';
+import { readCronSourceSessionId } from './cronAutomationBridge';
 import type { CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
 import {
   buildCronApiAddParams,
@@ -65,6 +67,7 @@ const MAX_SETTLED_MANUAL_RUN_IDS = 500;
 
 export class CronCloudRuntime {
   private readonly client: CronApiClient;
+  private readonly approvals = new CronApprovalBridge();
   private reconcileTimer?: ReturnType<typeof setInterval>;
   private readonly pendingManualRuns = new Map<string, PendingManualRun>();
   private readonly settledManualRunIds = new Map<string, string>();
@@ -89,13 +92,27 @@ export class CronCloudRuntime {
   }
 
   start(onHook?: (event: CronApiHookEvent) => Promise<void> | void): void {
-    this.client.start((run) => this.projectRun(run), onHook);
+    this.client.start((run) => this.projectRun(run), onHook, (frame, submit) => {
+      if (!this.reconcileTimer) return;
+      const remoteJobId = frame.jobId;
+      const findJob = () => [...this.deps.getJobs()].find((job) =>
+        job.cloudJobId === remoteJobId && job.definition.runsOn === 'cloud' && job.definition.enabled);
+      const job = findJob();
+      if (!job) return;
+      const { id } = job.definition;
+      const source = readCronSourceSessionId(job.definition);
+      this.approvals.park(frame, job.definition, source, submit, () => {
+        const current = findJob()?.definition;
+        return current?.id === id && readCronSourceSessionId(current) === source;
+      });
+    });
     this.reconcileTimer ??= setInterval(() => { void this.reconcile(); }, RECONCILE_INTERVAL_MS);
     this.reconcileTimer.unref?.();
   }
 
   stop(): void {
     this.client.stop();
+    this.approvals.stop();
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     this.reconcileTimer = undefined;
   }

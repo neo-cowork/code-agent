@@ -44,6 +44,18 @@ describe('delegate_session rejection receipt copy', () => {
     expect(reason).not.toContain('错误码');
   });
 
+  it('idempotency_conflict (G4) says this hand-off collided with the earlier one, which is unaffected, and gives a next step', () => {
+    const call = { name: 'delegate_session', result: { toolCallId: 'x', success: false, metadata: { code: 'idempotency_conflict', gate: 'G4' } } } as never;
+    const zhReason = humanizeToolFailureReason(call, zh);
+    expect(zhReason).toContain('刚才那条不受影响');
+    expect(zhReason).toContain('请再说一次这件事');
+    expect(zhReason).not.toContain('不一致');
+    const enReason = humanizeToolFailureReason(call, en);
+    expect(enReason).toContain('the earlier one is unaffected');
+    expect(enReason).toContain('Say this item again');
+    expect(enReason).not.toContain('different content');
+  });
+
   it('every rejection code has en and zh copy without the code name; unknown codes use the fallback', () => {
     for (const code of CODES) {
       for (const t of [en, zh]) {

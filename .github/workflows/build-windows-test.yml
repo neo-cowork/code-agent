@@ -7,12 +7,22 @@ name: Build Windows Test Bundle (x64)
 #
 # 设计（复刻 build-x64-test.yml 模式）：
 #   - 仅 workflow_dispatch（手动），绝不在 tag/push 触发，不碰生产 release.yml。
-#   - 只产 artifact，不上传 OSS、不提升 stable、不发 GitHub Release。
+#   - 默认构建保留测试 artifact 和可选 OSS 上传，不提升 stable、不发 GitHub Release。
+#   - GUI 场景使用无 updater 签名的本地安装包，仅上传证据。
 #   - 不买 Authenticode 证书（已决策）：包是 unsigned 的，朋友安装走
 #     SmartScreen「更多信息→仍要运行」；updater 完整性走 minisign .sig。
 #   - 验证通过后，再把 windows 折进生产 release.yml 矩阵（windows-support.md §4 P2）。
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Build a test bundle or run a Windows GUI evidence scenario
+        required: false
+        default: build-only
+        type: choice
+        options:
+          - build-only
+          - ctrl-p-ctrl-f-session-search
 
 permissions:
   contents: read
@@ -27,6 +37,29 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Resolve checkout SHA and isolated runner-temp directories
+        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        env:
+          REALRUN_SCENARIO: ${{ inputs.scenario }}
+        run: |
+          TESTED_SHA="$(git rev-parse HEAD)"
+          if [[ "${TESTED_SHA}" != "${GITHUB_SHA}" ]]; then
+            echo "Checkout SHA mismatch: HEAD=${TESTED_SHA} vs GITHUB_SHA=${GITHUB_SHA}" >&2
+            exit 1
+          fi
+          REALRUN_DATA_DIR="$(cygpath -w "${RUNNER_TEMP}/agent-neo-realrun-data-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")"
+          EVIDENCE_DIR="$(cygpath -w "${RUNNER_TEMP}/windows-realrun-evidence")"
+          mkdir -p "${RUNNER_TEMP}/windows-realrun-evidence/diagnostics/app-logs" "${RUNNER_TEMP}/windows-realrun-evidence/screenshots"
+          printf '[%s] workflow initialized sha=%s scenario=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${TESTED_SHA}" "${REALRUN_SCENARIO}" \
+            > "${RUNNER_TEMP}/windows-realrun-evidence/diagnostics/scenario.log"
+          {
+            echo "TESTED_SHA=${TESTED_SHA}"
+            echo "REALRUN_DATA_DIR=${REALRUN_DATA_DIR}"
+            echo "EVIDENCE_DIR=${EVIDENCE_DIR}"
+          } >> "${GITHUB_ENV}"
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -79,6 +112,7 @@ jobs:
           npm run release:security-scan
 
       - name: Prepare Windows overlay and native manifest
+        if: inputs.scenario == 'build-only'
         # overlay 在这一步把 updater pubkey 写进 tauri.win32.json：env 必须跟着这一步走，
         # 否则配置里留着占位公钥，cargo tauri build 打完 NSIS 后签更新包时解码失败（v0.34.1 run 46234154430）。
         env:
@@ -87,11 +121,22 @@ jobs:
           node scripts/tauri-platform-config.mjs win32-x64 --out "${RUNNER_TEMP}/tauri.win32.json"
           node scripts/gen-native-dep-manifest.mjs win32-x64
 
+      - name: Prepare unsigned test-only Windows overlay and native manifest
+        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        run: |
+          node scripts/tauri-platform-config.mjs win32-x64 --out "${RUNNER_TEMP}/tauri.win32.base.json"
+          node scripts/acceptance/windows-realrun/build-unsigned-tauri-overlay.mjs \
+            --base "${RUNNER_TEMP}/tauri.win32.base.json" \
+            --out "${RUNNER_TEMP}/tauri.win32.realrun-unsigned.json" \
+            --pubkey-out "${RUNNER_TEMP}/tauri.win32.realrun.pubkey"
+          node scripts/gen-native-dep-manifest.mjs win32-x64
+
       - name: Verify bundle resources (pre)
         # 缺资源 tauri build 直接 fail（x64 先例 v0.16.89）——提前给可读报错
         run: node scripts/verify-windows-release.mjs --stage pre
 
       - name: Smoke-probe renderer startup
+        if: inputs.scenario == 'build-only'
         # typecheck/vitest 全过 ≠ renderer 真能 mount（v0.16.89 教训，双平台都拦）。
         # Windows 侧还能拦住 native 模块（better-sqlite3/keytar）编错 ABI 的启动崩。
         env:
@@ -99,6 +144,7 @@ jobs:
         run: node scripts/release-renderer-probe.mjs 8182
 
       - name: Build NSIS bundle (unsigned, minisign updater artifacts)
+        if: inputs.scenario == 'build-only'
         timeout-minutes: 45
         env:
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
@@ -107,13 +153,26 @@ jobs:
         run: cargo tauri build --config "${RUNNER_TEMP}/tauri.win32.json"
 
       - name: Verify NSIS artifact (post)
+        if: inputs.scenario == 'build-only'
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           # 与 release.yml 对齐：精确公钥匹配，而非仅占位符检查
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
         run: node scripts/verify-windows-release.mjs --stage post
 
+      - name: Build unsigned x64 NSIS installer (updater artifact signing disabled)
+        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        timeout-minutes: 45
+        run: cargo tauri build --config "${RUNNER_TEMP}/tauri.win32.realrun-unsigned.json"
+
+      - name: Verify unsigned NSIS artifact (post)
+        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        run: |
+          TAURI_UPDATER_PUBKEY="$(tr -d '\r\n' < "${RUNNER_TEMP}/tauri.win32.realrun.pubkey")" \
+            node scripts/verify-windows-release.mjs --stage post
+
       - name: Rename installer with TEST marker
+        if: inputs.scenario == 'build-only'
         run: |
           SETUP_SRC="$(ls src-tauri/target/release/bundle/nsis/*.exe | head -1)"
           VERSION="$(node -p "require('./package.json').version")"
@@ -125,6 +184,7 @@ jobs:
           echo "产物: Agent-Neo-${VERSION}-win-x64-TEST-setup.exe"
 
       - name: Upload windows installer artifact
+        if: inputs.scenario == 'build-only'
         uses: actions/upload-artifact@v4
         with:
           name: agent-neo-win-x64-test-setup
@@ -137,6 +197,7 @@ jobs:
       # 打印 https URL，云电脑 Chrome 直接下，免文件中转。
       # 仅在配齐 OSS secrets 时执行；缺则跳过（仍有 GH artifact 兜底）。
       - name: Upload installer to Aliyun OSS (China-reachable test URL)
+        if: inputs.scenario == 'build-only'
         env:
           ALIYUN_OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
           ALIYUN_OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}
@@ -166,3 +227,81 @@ jobs:
           echo "## Windows 测试包（国内直连）" >> "${GITHUB_STEP_SUMMARY}"
           echo "" >> "${GITHUB_STEP_SUMMARY}"
           echo "\`${URL}\`" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Hash verified x64 NSIS installer and run silent install (/S)
+        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis/*.exe')
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly 1 NSIS .exe installer, found $($installers.Count)"
+          }
+          $installer = $installers[0].FullName
+          if ($installer -notmatch 'x64') {
+            throw "Expected x64 NSIS installer filename, got $installer"
+          }
+          $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
+          Write-Host "Installing verified local NSIS installer: $installer (sha256=$sha256)"
+          $proc = Start-Process -FilePath $installer -ArgumentList @('/S') -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) {
+            throw "Silent NSIS installation (/S) failed with exit code $($proc.ExitCode)"
+          }
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "INSTALLER_PATH=$installer`nINSTALLER_SHA256=$sha256`n", $utf8NoBom)
+
+      - name: Run Windows GUI scenario and validate complete evidence
+        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        env:
+          REALRUN_SCENARIO: ${{ inputs.scenario }}
+        run: |
+          node scripts/acceptance/windows-realrun/run-windows-realrun.mjs \
+            --scenario "${REALRUN_SCENARIO}" \
+            --sha "${TESTED_SHA}" \
+            --installer "${INSTALLER_PATH}" \
+            --installer-sha256 "${INSTALLER_SHA256}" \
+            --data-dir "${REALRUN_DATA_DIR}" \
+            --out-dir "${EVIDENCE_DIR}"
+          node scripts/acceptance/windows-realrun/validate-windows-realrun-evidence.mjs \
+            --dir "${EVIDENCE_DIR}" \
+            --expected-sha "${TESTED_SHA}" \
+            --expected-installer-sha256 "${INSTALLER_SHA256}" \
+            --expected-scenario "${REALRUN_SCENARIO}"
+
+      - name: Collect fallback diagnostics on setup or scenario failure
+        if: always() && inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'SilentlyContinue'
+          $evDir = $env:EVIDENCE_DIR
+          if (-not $evDir) {
+            $evDir = Join-Path $env:RUNNER_TEMP 'windows-realrun-evidence'
+          }
+          $diagDir = Join-Path $evDir 'diagnostics'
+          $logsDir = Join-Path $diagDir 'app-logs'
+          New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
+          $tasklistFile = Join-Path $diagDir 'tasklist.txt'
+          if (-not (Test-Path -LiteralPath $tasklistFile)) {
+            $tlText = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
+            [System.IO.File]::WriteAllText($tasklistFile, $tlText, [System.Text.UTF8Encoding]::new($false))
+          }
+          if ($env:REALRUN_DATA_DIR -and (Test-Path -LiteralPath (Join-Path $env:REALRUN_DATA_DIR 'logs'))) {
+            $hostDest = Join-Path $logsDir 'host-fallback'
+            New-Item -ItemType Directory -Path $hostDest -Force | Out-Null
+            Copy-Item -Path (Join-Path $env:REALRUN_DATA_DIR 'logs\*') -Destination $hostDest -Recurse -Force
+          }
+          $shellRoaming = Join-Path (Join-Path $env:APPDATA 'com.linchen.code-agent') 'logs'
+          if (Test-Path -LiteralPath $shellRoaming) {
+            $shellDest = Join-Path $logsDir 'shell-fallback'
+            New-Item -ItemType Directory -Path $shellDest -Force | Out-Null
+            Copy-Item -Path (Join-Path $shellRoaming '*') -Destination $shellDest -Recurse -Force
+          }
+
+      - name: Upload Windows GUI realrun evidence and diagnostics
+        if: always() && inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-gui-realrun-evidence
+          path: ${{ runner.temp }}/windows-realrun-evidence
+          retention-days: 14
+          if-no-files-found: error
