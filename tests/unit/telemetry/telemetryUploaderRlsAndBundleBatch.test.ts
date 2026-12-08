@@ -395,6 +395,41 @@ describe('renderer bundle RLS predicates from migrations', () => {
     expect(skipReasons()).toEqual(['no_user', 'unverified_or_missing_jwt']);
     expect(capturedUpserts).toEqual([]);
   });
+
+  it('does not start a second upload while getSession is still pending', async () => {
+    let release: (value: unknown) => void = () => {};
+    mocks.getSession.mockReturnValue(new Promise((resolve) => {
+      release = resolve;
+    }));
+    mocks.storage.getUnsyncedRendererBundleAttempts.mockReturnValue([rendererAttempt()]);
+    const service = await makeService();
+
+    const first = service.upload();
+    await expect(service.upload()).resolves.toBe(0);
+    expect(mocks.getSession).toHaveBeenCalledTimes(1);
+    expect(capturedUpserts).toEqual([]);
+
+    release({
+      data: { session: { access_token: 'token-user-1', user: { id: USER_ID } } },
+      error: null,
+    });
+    await first;
+    expect(capturedUpserts.filter((call) => call.table === 'telemetry_renderer_bundle_attempts')).toHaveLength(1);
+  });
+
+  it('logs the getSession exception on the unverified skip', async () => {
+    const failure = new Error('session refresh failed');
+    mocks.getSession.mockRejectedValue(failure);
+    const service = await makeService();
+
+    await expect(service.upload()).resolves.toBe(0);
+
+    expect(capturedUpserts).toEqual([]);
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Telemetry upload skipped: unverified_or_missing_jwt',
+      { reason: 'unverified_or_missing_jwt', error: failure },
+    );
+  });
 });
 
 describe('TelemetryUploaderService syncAutoUpload verified session', () => {
@@ -586,6 +621,26 @@ describe('diagnostic bundle byte batches and statement timeout', () => {
       code: '42501',
       batchSize: 2,
     }));
+  });
+
+  it('stops error-logging a repeated multi-row timeout after the circuit breaker trips', async () => {
+    mocks.storage.getUnsyncedDiagnosticBundles.mockReturnValue([
+      diagnosticBundle('stuck-a', 8),
+      diagnosticBundle('stuck-b', 8),
+    ]);
+    installUpsert(() => ({ error: { code: '57014', message: 'canceling statement due to statement timeout' } }));
+    const service = await makeService();
+    for (let round = 0; round < TELEMETRY_UPLOAD_RESILIENCE.CIRCUIT_BREAKER_THRESHOLD; round += 1) {
+      await service.upload();
+    }
+
+    mocks.logger.error.mockClear();
+    mocks.logger.debug.mockClear();
+    await service.upload();
+
+    expect(mocks.logger.error.mock.calls.filter((call) => String(call[0]).startsWith('Failed to push'))).toEqual([]);
+    expect(mocks.logger.debug.mock.calls.some((call) => String(call[0]).includes('circuit breaker active'))).toBe(true);
+    expect(mocks.storage.markDiagnosticBundlesSynced).not.toHaveBeenCalled();
   });
 });
 

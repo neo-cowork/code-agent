@@ -262,29 +262,35 @@ export class TelemetryUploaderService implements Disposable {
   }
 
   /** 原因没变就不再打。no_user 与 unverified_or_missing_jwt 要能从日志直接分开。 */
-  private noteAuthSkip(reason: 'no_user' | 'unverified_or_missing_jwt'): void {
+  private noteAuthSkip(reason: 'no_user' | 'unverified_or_missing_jwt', error?: unknown): void {
     if (this.authSkipReason === reason) return;
     this.authSkipReason = reason;
-    logger.warn(`Telemetry upload skipped: ${reason}`, { reason });
+    logger.warn(`Telemetry upload skipped: ${reason}`, {
+      reason,
+      ...(error !== undefined ? { error } : {}),
+    });
   }
 
   /**
    * getSession 不存在时（未接 supabase auth 的测试桩）沿用缓存 user id。
    * 存在时必须有 access_token，且 session.user.id 与缓存用户一致，否则不传。
+   * getSession 抛错时把异常原样带回，调用方写进跳过日志，避免和 token 空、id 不一致混成一条没细节的警告。
    */
-  private async readVerifiedSessionUserId(cachedUserId: string): Promise<string | null> {
+  private async readVerifiedSessionUserId(
+    cachedUserId: string,
+  ): Promise<{ userId: string | null; error?: unknown }> {
     const client = getSupabase() as { auth?: { getSession?: () => Promise<unknown> } };
     const authApi = client.auth;
-    if (!authApi || typeof authApi.getSession !== 'function') return cachedUserId;
+    if (!authApi || typeof authApi.getSession !== 'function') return { userId: cachedUserId };
     let raw: unknown;
     try {
       raw = await authApi.getSession();
-    } catch {
-      return null;
+    } catch (error) {
+      return { userId: null, error };
     }
     const sessionUserId = readVerifiedSessionIdentity(raw)?.userId;
-    if (sessionUserId !== cachedUserId) return null;
-    return sessionUserId;
+    if (sessionUserId !== cachedUserId) return { userId: null };
+    return { userId: sessionUserId };
   }
 
   /**
@@ -380,14 +386,18 @@ export class TelemetryUploaderService implements Disposable {
       this.noteAuthSkip('unverified_or_missing_jwt');
       return 0;
     }
-    const userId = await this.readVerifiedSessionUserId(user.id);
-    if (!userId) {
-      this.noteAuthSkip('unverified_or_missing_jwt');
+    // 先占住 uploading 再 await getSession。反馈提交会同步再入 upload()，
+    // 等待期间放行会共享 roundFailureSignature，后入的那轮能把已记下的失败签名清掉。
+    this.uploading = true;
+    const verified = await this.readVerifiedSessionUserId(user.id);
+    if (!verified.userId) {
+      this.uploading = false;
+      this.noteAuthSkip('unverified_or_missing_jwt', verified.error);
       return 0;
     }
+    const userId = verified.userId;
     this.authSkipReason = null;
 
-    this.uploading = true;
     this.roundFailureSignature = null;
     this.roundFailureIsNonRetryable = false;
     try {
@@ -795,13 +805,21 @@ export class TelemetryUploaderService implements Disposable {
     if (timeout && rows.length > 1) {
       // 拆开重试可能整批救回。这里只留下可区分的超时日志，不把这一轮记成失败，
       // 否则一次已恢复的 57014 会把后续上传退避到小时级。单行最终失败仍走 recordUploadFailure。
-      logger.error('Failed to push telemetry_diagnostic_bundles', {
+      // 熔断已经对同一签名生效时改打 debug，避免拆批前的 ERROR 在熔断之后继续每轮刷屏。
+      const code = getPostgrestErrorCode(error);
+      const signature = `telemetry_diagnostic_bundles:${code ?? 'unknown'}`;
+      const details = {
         table: 'telemetry_diagnostic_bundles',
-        code: getPostgrestErrorCode(error),
+        code,
         batchSize: rows.length,
         batchBytes,
         error,
-      });
+      };
+      if (this.circuitBreakerTrippedSignature === signature) {
+        logger.debug(`Telemetry upload still failing (circuit breaker active): ${signature}`, details);
+      } else {
+        logger.error('Failed to push telemetry_diagnostic_bundles', details);
+      }
       let synced = 0;
       let failed = false;
       for (const row of rows) {
