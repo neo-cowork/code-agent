@@ -120,6 +120,8 @@ describe('P0-2 派活载荷带通话近窗字幕', () => {
     expect(context).toContain('a点text的文件');
     expect(context).toContain('正式执行边界');
     expect(context).toContain('派发指令已经被 Host 消费');
+    expect(context).toContain('本次任务');
+    expect(context).not.toContain('槽');
     // 原文只走 system 上下文，不许混进会显示给用户的那条消息
     expect(lastRun().message).toBe('创建 a.txt');
     expect(lastRun().message).not.toContain('通话近窗');

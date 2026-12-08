@@ -17,7 +17,7 @@ import { HostReasonCode, type AgentEvent } from '../../shared/contract';
 import type { SessionStatus } from '../../shared/contract/session';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
-import { backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
+import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
 import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
 import { formatSessionTaskDeliveryFailure, formatSessionTaskOutcomeNotDone, formatSessionTaskUserDenied } from '../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
@@ -29,6 +29,9 @@ import { resolveStoredRunTerminalConclusion, type RunTerminalConclusion } from '
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
+import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
+import { isBackgroundCompletionWake } from './backgroundCompletionWakeScope';
+import { withholdHelperCompletionNotice } from './backgroundWakeCompletionNotice';
 
 const logger = createLogger('BackgroundTaskTerminal');
 
@@ -54,10 +57,12 @@ export async function settleBackgroundOnTaskComplete(
   error?: BackgroundRunErrorRecord,
 ): Promise<void> {
   const isSubTask = eventKey !== sessionId;
+  // The wake measures only the report turn. The completed job also includes the helper's work.
+  const duration = !isSubTask && !isBackgroundCompletionWake(sessionId) ? data.duration : undefined;
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
     if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
-    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'completed' }, { summary: data.summary, duration: data.duration });
+    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'completed' }, { summary: data.summary, duration });
     return;
   }
   if (isSubTask && (hasApprovedRmSettlementTargets(sessionId, eventKey) || backgroundParentOwnsChildNotice(sessionId, eventKey))) return;
@@ -65,9 +70,17 @@ export async function settleBackgroundOnTaskComplete(
     logger.info('sub-task completion banner skipped: primary run active', { sessionId, eventKey });
     return;
   }
+  // A parent wake reports this helper: its banner waits for that report, and the wake's
+  // settlement sends the fallback if no task notice reaches the session first.
+  const admittedChild = isSubTask && backgroundChildCompletionOwned(sessionId, eventKey);
+  if (admittedChild || (isSubTask && getBackgroundSubagentRegistry().parentWakeNoticeMark(sessionId, eventKey) !== undefined)) {
+    if (admittedChild) withholdHelperCompletionNotice(sessionId, eventKey);
+    logger.info('sub-task completion banner deferred to parent wake', { sessionId, eventKey });
+    return;
+  }
   await notifyForegroundTaskComplete(sessionId, {
     summary: data.summary,
-    ...(!isSubTask ? { duration: data.duration } : {}),
+    duration,
     toolsUsed: data.toolsUsed,
   });
 }
