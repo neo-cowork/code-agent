@@ -1,8 +1,11 @@
 import type { ToolDefinition } from '../../../../shared/contract';
 import type { ModelConfig } from '../../../../shared/contract/model';
 import { formatVisionPreflightNotice } from '../../../../shared/i18n/visionPreflight';
+import { detectMessageLanguage } from '../../../../shared/sessionTitlePrompt';
+import { extractUserRequest, stripSystemReminderBlocks } from '../../../../shared/utils/turnScaffold';
 import type { MessageContent, ModelMessage } from '../../../agent/loopTypes';
 import type { InferenceOptions, ModelResponse as RouterModelResponse, StreamCallback } from '../../../model/types';
+import { isBackgroundWakeMessage } from '../backgroundWakeMessage';
 import { readPreviewHealthLocale } from '../browser/previewHealthLocale';
 import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
@@ -22,6 +25,54 @@ type RunEngineInference = (
   signal?: AbortSignal,
   options?: InferenceOptions,
 ) => Promise<RouterModelResponse>;
+
+type VisionNoticeLocaleMessage = {
+  role: string;
+  content?: unknown;
+  isMeta?: boolean;
+  visibility?: string;
+  metadata?: { automation?: { automationId?: string } } | null;
+};
+
+const HOST_ATTACHMENT_ANNOTATION_START_RE =
+  /(?:^|\s)(?:🖼️ 用户上传了图片:|📍 图片文件路径:|⚠️ (?:图片文件不存在|无法读取图片|附件内容已达上限，跳过|附件处理失败，已跳过):|\[用户上传了图片，但当前模型不支持直接处理图片。)/u;
+
+function stripHostAttachmentAnnotations(text: string): string {
+  const match = HOST_ATTACHMENT_ANNOTATION_START_RE.exec(text);
+  return match ? text.slice(0, match.index) : text;
+}
+
+function detectUserProseLanguage(rawText: string): 'zh' | 'en' | undefined {
+  const cleaned = stripSystemReminderBlocks(stripHostAttachmentAnnotations(rawText)).trim();
+  if (!cleaned) return undefined;
+  return detectMessageLanguage(extractUserRequest(cleaned));
+}
+
+export function resolveVisionNoticeLocale(
+  userRequestText: string,
+  messages?: ReadonlyArray<VisionNoticeLocaleMessage>,
+): 'zh' | 'en' {
+  // Always read UI locale so unreadable/invalid configService settings emit a distinguishable warn.
+  const uiLocale = readPreviewHealthLocale();
+  if (userRequestText && !isBackgroundWakeMessage({ content: userRequestText })) {
+    const detected = detectUserProseLanguage(userRequestText);
+    if (detected) return detected;
+  }
+  const list = messages ?? [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const message = list[i];
+    if (
+      message.role !== 'user'
+      || message.isMeta
+      || message.visibility === 'rewound'
+      || typeof message.content !== 'string'
+      || isBackgroundWakeMessage(message)
+    ) continue;
+    const detected = detectUserProseLanguage(message.content);
+    if (detected) return detected;
+  }
+  return uiLocale;
+}
 
 export function contentHasImageParts(content: ModelMessage['content']): content is MessageContent[] {
   return Array.isArray(content) && content.some((part) => part.type === 'image');
@@ -152,11 +203,11 @@ export async function runVisionPreflightCandidates(
       );
       if (!preflightMessages) continue;
       logger.info(`[Fallback] 使用 ${visionConfig.provider}/${visionConfig.model} 预处理图片，继续使用主模型 ${ctx.runtime.modelConfig.model}`);
-      // 用户可见的补注不掺内部模型 id，语言随 UI 设置（日志行保留 id 供诊断）。
+      // 用户可见的补注不掺内部模型 id，按对话语言优先、无正文时随 UI 设置（日志行保留 id 供诊断）。
       await writeAgentRecoveryNotice(
         ctx,
         'vision_preflight_used',
-        formatVisionPreflightNotice(readPreviewHealthLocale()),
+        formatVisionPreflightNotice(resolveVisionNoticeLocale(userRequestText, ctx.runtime.messages)),
       );
       const content = preflightMessages[lastUserIndex]?.content;
       const summary = Array.isArray(content) ? content.at(-1) : undefined;
