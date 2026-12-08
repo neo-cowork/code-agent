@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { ConfigScopeSummary } from '../../../src/shared/contract/configScope';
 import type { BrowserSessionMode } from '../../../src/shared/contract/conversationEnvelope';
@@ -26,12 +26,22 @@ vi.mock('../../../src/renderer/hooks/useWorkbenchBrowserSession', () => ({
     repairActions: [],
     busyActionKind: null,
     runRepairAction: vi.fn(),
-    preview: null,
+    preview: {
+      mode: 'desktop',
+      title: 'Workspace Preview',
+      url: 'https://example.com/org/repo/tree/main/profile',
+      frontmostApp: 'Google Chrome',
+    },
     managedSession: {
       running: false,
       mode: 'headless',
       profileMode: 'persistent',
       profileId: 'default',
+      accountState: {
+        status: 'ready',
+        cookieCount: 3,
+        originCount: 2,
+      },
       activeTab: null,
       lastTrace: null,
     },
@@ -283,6 +293,17 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
           detail: '发现 1 处疑似凭证或敏感字段。',
           recommendation: '不要共享原值；改用环境变量、secretRef，或放入本机私有配置。',
         },
+        {
+          id: 'finding-hooks-loc',
+          kind: 'hooks_location',
+          severity: 'warning',
+          label: 'hooks 写在 settings.json',
+          target: '.code-agent/settings.json',
+          targetLabel: 'Project settings',
+          locations: ['settings.json:1'],
+          detail: 'settings.json 内含 hooks 字段，但当前 hook parser 读取 hooks/hooks.json。',
+          recommendation: '把项目 hooks 移到 .code-agent/hooks/hooks.json，settings.json 只保留非 hooks 设置。',
+        },
       ],
     },
   };
@@ -292,8 +313,13 @@ function extractProseOutsideCodeAndFilenames(root: HTMLElement): string {
   const clone = root.cloneNode(true) as HTMLElement;
   clone.querySelectorAll('code, .font-mono').forEach((el) => el.remove());
   const raw = clone.textContent ?? '';
-  // Strip real config filenames that legitimately name on-disk files.
-  return raw.replace(/\b(?:SOUL|PROFILE|AGENTS|CLAUDE)\.md\b/g, ' ');
+  // Strip real config filenames, paths, and URLs that legitimately name on-disk files or links.
+  return raw
+    .replace(/https?:\/\/[^\s，。；、）)》」"']+/g, ' ')
+    .replace(/\.code-agent\/[A-Za-z0-9._/-]+/g, ' ')
+    .replace(/\bhooks\/hooks\.json\b/g, ' ')
+    .replace(/\b(?:SOUL|PROFILE|AGENTS|CLAUDE)\.md\b/g, ' ')
+    .replace(/\bsettings\.json\b/g, ' ');
 }
 
 const FORBIDDEN_ZH_PATTERNS: Array<[string, RegExp]> = [
@@ -379,6 +405,29 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
       }
     },
   );
+
+  it('preserves file paths and URLs while translating surrounding Chinese prose and account status', async () => {
+    useAppStore.setState({ language: 'zh' });
+    useComposerStore.setState({ browserSessionMode: 'desktop' });
+
+    const { container, rerender } = render(<WorkspaceSettings />);
+    await waitFor(() => {
+      expect(container.textContent).toContain('.code-agent/hooks/hooks.json');
+    });
+
+    const desktopText = container.textContent ?? '';
+    expect(desktopText).toContain('把项目 自动化钩子 移到 .code-agent/hooks/hooks.json，settings.json 只保留非 自动化钩子 设置。');
+    expect(desktopText).not.toContain('.code-agent/自动化钩子');
+    expect(desktopText).toContain('https://example.com/org/repo/tree/main/profile');
+
+    act(() => {
+      useComposerStore.setState({ browserSessionMode: 'managed' });
+    });
+    rerender(<WorkspaceSettings />);
+    await waitFor(() => {
+      expect(container.textContent).toContain('已就绪 / 3 项登录凭证 / 2 个站点');
+    });
+  });
 
   it('does not double 级 when workspace is unset in Chinese config scope', async () => {
     useAppStore.setState({ language: 'zh', workingDirectory: null });

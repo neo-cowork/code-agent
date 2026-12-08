@@ -194,12 +194,17 @@ const ZH_BROWSER_ROW_VALUES: Record<string, string> = {
 
 const REAL_FILENAME_RE = /^[A-Za-z0-9._-]+\.(?:md|json|yaml|yml|toml|db)$/i;
 
+// Protect URLs, file paths (e.g. .code-agent/hooks/hooks.json), and filenames (e.g. settings.json)
+// from prose word replacement so actionable paths and links are never corrupted.
+const PROTECTED_PATH_OR_URL_RE =
+  /https?:\/\/[^\s，。；、）)》」"']+|[~.]?\/[A-Za-z0-9._/@-]+|\.[A-Za-z0-9_-]+\/[A-Za-z0-9._/-]+|[A-Za-z0-9_-]+\/[A-Za-z0-9._/-]+|\b[A-Za-z0-9_-]+\.(?:json|md|markdown|ya?ml|toml|ts|tsx|js|jsx|sh|db)\b/gi;
+
 const ZH_PROSE_REPLACEMENTS: Array<[RegExp, string]> = [
   [/managed-browser-profile/gi, '托管浏览器默认环境'],
   [/桌面\s*runtime/gi, '桌面运行环境'],
   [/\bComputer Surface\b/gi, '本机桌面操作通道'],
-  [/\bManaged browser\b/gi, '托管浏览器'],
   [/\bin-app managed browser\b/gi, '应用内托管浏览器'],
+  [/\bManaged browser\b/gi, '托管浏览器'],
   [/\bbrowser session\b/gi, '浏览器运行状态'],
   [/\bworking dir(?:ectory)?\b/gi, '工作文件夹'],
   [/\bSettings UI\b/gi, '设置界面'],
@@ -238,11 +243,20 @@ const ZH_PROSE_REPLACEMENTS: Array<[RegExp, string]> = [
 ];
 
 function normalizeZhPlainProse(text: string): string {
-  let result = text;
+  const saved: string[] = [];
+  let result = text.replace(PROTECTED_PATH_OR_URL_RE, (match) => {
+    // Allow prose phrase "app/window" and layer pairs "Local/User" / "User/Local" to be translated.
+    if (/^(?:app\/window|local\/user|user\/local)$/i.test(match)) {
+      return match;
+    }
+    const token = `\uE000${saved.length}\uE001`;
+    saved.push(match);
+    return token;
+  });
   for (const [pattern, replacement] of ZH_PROSE_REPLACEMENTS) {
     result = result.replace(pattern, replacement);
   }
-  return result;
+  return result.replace(/\uE000(\d+)\uE001/g, (_, idx: string) => saved[Number(idx)] ?? '');
 }
 
 function normalizeScopeItemZh(item: ConfigScopeItem): ConfigScopeItem {
@@ -343,9 +357,26 @@ export function normalizeConfigScopeForDisplay(
   };
 }
 
+const VERBATIM_BROWSER_ROW_LABELS = new Set(['URL', 'Session', 'Tab', 'Window', 'App', 'Trace']);
+
+function normalizeAccountValueZh(value: string): string {
+  return value
+    .replace(/\baccount_state_expired\b/gi, '登录态已过期')
+    .replace(/\bready\b/gi, '已就绪')
+    .replace(/(\d+)\s*cookies?\b/gi, '$1 项登录凭证')
+    .replace(/(\d+)\s*origins?\b/gi, '$1 个站点')
+    .replace(/(\d+)\s*expired\b/gi, '$1 项已过期');
+}
+
 function normalizeBrowserRowValueZh(row: BrowserWorkbenchStatusRow): string {
+  if (VERBATIM_BROWSER_ROW_LABELS.has(row.label)) {
+    return row.value;
+  }
   const exact = ZH_BROWSER_ROW_VALUES[row.value];
   if (exact) return exact;
+  if (row.label === 'Account') {
+    return normalizeAccountValueZh(row.value);
+  }
   if (row.label === 'Profile') {
     return normalizeZhPlainProse(
       row.value
