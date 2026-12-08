@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { MailboxFollowUpView } from '../../shared/contract/mailboxFollowUp';
+import { messageIds } from '../connectors/mailbox/messageHeaders';
 import { getAuthService } from '../services/auth/authService';
 import { getDatabase } from '../services/core/databaseService';
 
@@ -7,9 +8,14 @@ interface FollowUpRow {
   id: string;
   session_id: string;
   role_id: string | null;
+  mailbox_account: string;
+  initiator: string;
   subject: string | null;
+  message_ids: string;
+  counterparty_addresses: string | null;
   nudge_draft: string | null;
   nudged_at: number | null;
+  nudge_sent_at: number | null;
   counterparty: string | null;
   promise: string | null;
   due_date: string | null;
@@ -20,8 +26,53 @@ interface FollowUpRow {
   reply_receipt_at: number | null;
 }
 
+interface MailboxFollowUpSendSource {
+  roleId: string | null;
+  mailboxAccount: string;
+  initiator: string;
+  subject: string | null;
+  counterpartyAddresses: string[];
+  messageIds: string[];
+  nudgeDraft: string | null;
+  open: boolean;
+  reminded: boolean;
+  nudgeSent: boolean;
+}
+
 function ownerId(): string | null {
   return getAuthService().getCurrentUser()?.id ?? null;
+}
+
+function jsonStringList(value: string | null | undefined): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && item.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toMailboxFollowUpView(row: FollowUpRow, capableRoleIds: readonly string[]): MailboxFollowUpView {
+  const nudgeSent = row.nudge_sent_at != null;
+  const expertCannotSend = row.role_id != null && !capableRoleIds.includes(row.role_id);
+  const canSend = !expertCannotSend
+    && !nudgeSent
+    && row.status === 'open'
+    && row.nudged_at != null
+    && Boolean(row.nudge_draft?.trim())
+    && jsonStringList(row.counterparty_addresses).length > 0;
+  return {
+    status: row.status,
+    counterparty: row.counterparty,
+    promise: row.promise,
+    dueDate: row.due_date,
+    nudgeDraft: row.nudge_draft,
+    reminded: row.nudged_at !== null,
+    canSend,
+    expertCannotSend,
+    nudgeSent,
+  };
 }
 
 function db() {
@@ -124,23 +175,63 @@ export function markFollowUpReceipt(id: string, kind: 'tracking' | 'reply', at: 
   db().prepare(`UPDATE mailbox_follow_ups SET ${column} = ? WHERE id = ?`).run(at, id);
 }
 
-export function readMailboxFollowUp(sessionId: string, id: string): MailboxFollowUpView | null {
-  const row = db().prepare('SELECT * FROM mailbox_follow_ups WHERE id = ? AND session_id = ?')
+function readFollowUpRow(sessionId: string, id: string): FollowUpRow | undefined {
+  return db().prepare('SELECT * FROM mailbox_follow_ups WHERE id = ? AND session_id = ?')
     .get(id, sessionId) as FollowUpRow | undefined;
-  return row ? {
-    status: row.status,
-    counterparty: row.counterparty,
-    promise: row.promise,
-    dueDate: row.due_date,
+}
+
+export function readMailboxFollowUp(
+  sessionId: string,
+  id: string,
+  capableRoleIds: readonly string[],
+): MailboxFollowUpView | null {
+  const row = readFollowUpRow(sessionId, id);
+  return row ? toMailboxFollowUpView(row, capableRoleIds) : null;
+}
+
+export function readMailboxFollowUpSendSource(sessionId: string, id: string): MailboxFollowUpSendSource | null {
+  const row = readFollowUpRow(sessionId, id);
+  if (!row) return null;
+  return {
+    roleId: row.role_id,
+    mailboxAccount: row.mailbox_account,
+    initiator: row.initiator,
+    subject: row.subject,
+    counterpartyAddresses: jsonStringList(row.counterparty_addresses),
+    messageIds: jsonStringList(row.message_ids),
     nudgeDraft: row.nudge_draft,
-    reminded: row.nudged_at !== null,
-  } : null;
+    open: row.status === 'open',
+    reminded: row.nudged_at != null,
+    nudgeSent: row.nudge_sent_at != null,
+  };
+}
+
+export function markMailboxFollowUpNudgeSent(
+  sessionId: string,
+  id: string,
+  sentMessageId: string | null,
+  updatedAt?: number,
+): boolean {
+  const row = db().prepare(`
+    SELECT message_ids FROM mailbox_follow_ups
+    WHERE id = ? AND session_id = ? AND status = 'open' AND nudged_at IS NOT NULL AND nudge_sent_at IS NULL
+  `).get(id, sessionId) as { message_ids: string } | undefined;
+  if (!row) return false;
+  const ids = jsonStringList(row.message_ids);
+  const bare = sentMessageId ? messageIds(sentMessageId)[0] : undefined;
+  if (bare && !ids.includes(bare)) ids.push(bare);
+  const at = updatedAt ?? Date.now();
+  return db().prepare(`
+    UPDATE mailbox_follow_ups SET nudge_sent_at = ?, message_ids = ?, updated_at = ?
+    WHERE id = ? AND session_id = ? AND status = 'open' AND nudged_at IS NOT NULL AND nudge_sent_at IS NULL
+  `).run(at, JSON.stringify(ids), at, id, sessionId).changes === 1;
 }
 
 export function updateMailboxFollowUp(
   sessionId: string,
   id: string,
   change: { dueDate: string } | { stop: true } | { received: true },
+  capableRoleIds: readonly string[],
   updatedAt?: number,
 ): MailboxFollowUpView | null {
   if ('received' in change) {
@@ -160,5 +251,5 @@ export function updateMailboxFollowUp(
       WHERE id = ? AND session_id = ? AND ${awaitingNudge}
     `).run(change.dueDate, updatedAt ?? Date.now(), id, sessionId);
   }
-  return readMailboxFollowUp(sessionId, id);
+  return readMailboxFollowUp(sessionId, id, capableRoleIds);
 }
