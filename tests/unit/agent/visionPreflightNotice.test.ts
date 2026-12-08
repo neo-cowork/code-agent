@@ -162,6 +162,36 @@ describe('vision preflight notice copy', () => {
     expect(notice).toHaveProperty('metadata.agentRecoveryNotice.kind', 'vision_preflight_used');
   });
 
+  it('ignores Chinese host templates for Excel/PDF attachments placed before an image attachment', async () => {
+    mockGetSettings.mockReturnValue({ ui: { language: 'en' } });
+    const excelAndPdfBeforeImage =
+      'Check total 📊 **Excel 文件: report.xlsx** (2 个工作表, 50 行数据)\n📍 路径: /tmp/report.xlsx\n\n⚠️ 以下是已解析的表格数据（CSV 格式），无需调用工具读取：\n\n```csv\n项目,金额\n差旅,1234\n``` 📄 **PDF 文档: invoice.pdf**\n\n报销说明 🖼️ 用户上传了图片: receipt.png\n路径: /tmp/receipt.png\n如果当前模型不能直接看图，先调用 image_analyze 读取这个路径，再回答用户问题。';
+
+    // Even when runtime.messages is empty, stripping all host attachment templates preserves the short English prompt.
+    const noHistoryCtx = buildCtx([]);
+    const res1 = await runVisionPreflightCandidates(
+      noHistoryCtx,
+      [IMAGE_MESSAGE],
+      [{ provider: 'zhipu', model: ZHIPU_VISION_MODEL, apiKey: 'key', maxTokens: 4096 }],
+      excelAndPdfBeforeImage,
+      vi.fn().mockResolvedValue({ type: 'text', content: 'Total is 1234.', finishReason: 'stop' }),
+    );
+    expect(res1.succeeded).toBe(true);
+    expect(lastPersistedSystemMessage(noHistoryCtx)?.content).toBe('Read the image first, then continued with your answer.');
+
+    // Attachment-only turn (Excel + image, no user prose) under ui.language='en' falls back to en, not zh.
+    const attachmentOnlyCtx = buildCtx([{ role: 'user', content: '' }]);
+    const res2 = await runVisionPreflightCandidates(
+      attachmentOnlyCtx,
+      [IMAGE_ONLY_MESSAGE],
+      [{ provider: 'zhipu', model: ZHIPU_VISION_MODEL, apiKey: 'key', maxTokens: 4096 }],
+      '📊 **Excel 文件: report.xlsx** (1 个工作表, 10 行数据)\n\n⚠️ 以下是已解析的表格数据（CSV 格式），无需调用工具读取： 🖼️ 用户上传了图片: chart.png',
+      vi.fn().mockResolvedValue({ type: 'text', content: 'Chart summary.', finishReason: 'stop' }),
+    );
+    expect(res2.succeeded).toBe(true);
+    expect(lastPersistedSystemMessage(attachmentOnlyCtx)?.content).toBe('Read the image first, then continued with your answer.');
+  });
+
   it('uses the latest non-meta user message language on an image-only follow-up turn when ui.language is zh', async () => {
     mockGetSettings.mockReturnValue({ ui: { language: 'zh' } });
     const ctx = buildCtx([

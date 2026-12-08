@@ -664,6 +664,16 @@ describe('contextAssembly inference artifact retry', () => {
     });
     expect(enUnderZhUi.notice?.content).toBe(VISION_TOOL_UNSUPPORTED_COPY.en);
 
+    const enWithExcelBeforeImage = await runVisionToolUnsupportedFallback('en', {
+      userContent: [
+        { type: 'text', text: 'Check total' },
+        { type: 'text', text: '📊 **Excel 文件: report.xlsx** (2 个工作表, 50 行数据)\n\n⚠️ 以下是已解析的表格数据（CSV 格式），无需调用工具读取：\n\n```csv\n项目,金额\n差旅,1234\n```' },
+        { type: 'text', text: '🖼️ 用户上传了图片: receipt.png\n路径: /tmp/receipt.png\n如果当前模型不能直接看图，先调用 image_analyze 读取这个路径，再回答用户问题。' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } },
+      ],
+    });
+    expect(enWithExcelBeforeImage.notice?.content).toBe(VISION_TOOL_UNSUPPORTED_COPY.en);
+
     const imageOnlyUnderEnUi = await runVisionToolUnsupportedFallback('en', {
       userContent: [
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } },

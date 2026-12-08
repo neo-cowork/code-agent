@@ -35,7 +35,7 @@ type VisionNoticeLocaleMessage = {
 };
 
 const HOST_ATTACHMENT_ANNOTATION_START_RE =
-  /(?:^|\s)(?:🖼️ 用户上传了图片:|📍 图片文件路径:|⚠️ (?:图片文件不存在|无法读取图片|附件内容已达上限，跳过|附件处理失败，已跳过):|\[用户上传了图片，但当前模型不支持直接处理图片。)/u;
+  /(?:^|\s)(?:🖼️ 用户上传了图片:|📍 图片文件路径:|⚠️ (?:图片文件不存在|无法读取图片|附件内容已达上限，跳过|附件处理失败，已跳过):|\[用户上传了图片，但当前模型不支持直接处理图片。|🎞️ \*\*(?:音频|视频)附件:|📄 \*\*(?:PDF 文档|文本文件):|📝 \*\*(?:代码文件|Markdown 文件):|📊 \*\*(?:数据文件|Excel 文件):|🌐 \*\*HTML 文件:|📽️ \*\*演示文稿:|🗜️ \*\*压缩包:|📁 \*\*文件夹:|📎 \*\*文件:)/u;
 
 function stripHostAttachmentAnnotations(text: string): string {
   const match = HOST_ATTACHMENT_ANNOTATION_START_RE.exec(text);
@@ -48,26 +48,36 @@ function detectUserProseLanguage(rawText: string): 'zh' | 'en' | undefined {
   return detectMessageLanguage(extractUserRequest(cleaned));
 }
 
+function isRealUserMessage(message: VisionNoticeLocaleMessage): message is VisionNoticeLocaleMessage & { content: string } {
+  return (
+    message.role === 'user'
+    && !message.isMeta
+    && message.visibility !== 'rewound'
+    && typeof message.content === 'string'
+    && !isBackgroundWakeMessage(message)
+  );
+}
+
 export function resolveVisionNoticeLocale(
   userRequestText: string,
   messages?: ReadonlyArray<VisionNoticeLocaleMessage>,
 ): 'zh' | 'en' {
   // Always read UI locale so unreadable/invalid configService settings emit a distinguishable warn.
   const uiLocale = readPreviewHealthLocale();
+  const list = messages ?? [];
+  const latestRealUser = list.findLast(isRealUserMessage);
   if (userRequestText && !isBackgroundWakeMessage({ content: userRequestText })) {
-    const detected = detectUserProseLanguage(userRequestText);
+    const rawTurnText = latestRealUser ? stripSystemReminderBlocks(latestRealUser.content).trim() : '';
+    const candidateText = latestRealUser && rawTurnText
+      && stripSystemReminderBlocks(userRequestText).trimStart().startsWith(rawTurnText)
+      ? latestRealUser.content
+      : userRequestText;
+    const detected = detectUserProseLanguage(candidateText);
     if (detected) return detected;
   }
-  const list = messages ?? [];
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const message = list[i];
-    if (
-      message.role !== 'user'
-      || message.isMeta
-      || message.visibility === 'rewound'
-      || typeof message.content !== 'string'
-      || isBackgroundWakeMessage(message)
-    ) continue;
+    if (!isRealUserMessage(message)) continue;
     const detected = detectUserProseLanguage(message.content);
     if (detected) return detected;
   }
