@@ -20,7 +20,10 @@ import type { CreateCronJobInput } from '../../../../services/cronClient';
 import type { PendingScheduleDraft } from './useScheduleDraft';
 import { CRON_CLOUD_NOT_CONFIGURED } from '@shared/constants/cronErrors';
 import { useScheduleSettingsDraftStore } from '../../../../stores/scheduleSettingsDraftStore';
+import { useSessionStore } from '../../../../stores/sessionStore';
 import { openCloudCronSettings } from '../../../../utils/cronCloudSettingsNavigation';
+import { getDisplaySessionTitle } from '../../../../utils/sessionPresentation';
+import { getSessionTitlePlaceholder } from '../../../../utils/sessionTitlePlaceholder';
 import { CronCloudCreateNotice } from '../../cron/CronCloudCreateNotice';
 import { useScheduleEstimateHistory } from '../../cron/useScheduleEstimateHistory';
 import { buildScheduleConfirmRows } from './scheduleConfirm';
@@ -124,6 +127,21 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
   const preapproval = useCronPreapprovalReview(draft.input.action, undefined, draft.draftId);
   const cc = t.cronCenter;
   const estimateHistory = useScheduleEstimateHistory(draft.input);
+  const rawSourceSessionTitle = useSessionStore((state) => (
+    draft.sourceSessionId
+      ? state.sessions.find((session) => session.id === draft.sourceSessionId)?.title
+      : undefined
+  ));
+  const sourceChatTitle = useMemo(() => {
+    if (!draft.sourceSessionId) return undefined;
+    const trimmed = rawSourceSessionTitle?.trim() ?? '';
+    if (!trimmed || getSessionTitlePlaceholder(trimmed, language) !== null) return undefined;
+    const display = getDisplaySessionTitle(trimmed, language).trim();
+    if (!display || display === t.sidebar.newSessionTitle || display === t.sidebar.unnamedSessionTitle) {
+      return undefined;
+    }
+    return display;
+  }, [draft.sourceSessionId, rawSourceSessionTitle, language, t.sidebar.newSessionTitle, t.sidebar.unnamedSessionTitle]);
   const rows = useMemo(
     () => buildScheduleConfirmRows(draft, labels, language, {
       group: cc.eventConfirmGroup,
@@ -133,8 +151,8 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
       mail: cc.eventConfirmMail,
       mailFallback: cc.eventConfirmMailFallback,
       mailTrigger: cc.eventMailTriggerPrefix,
-    }, estimateHistory),
-    [draft, labels, language, cc, estimateHistory],
+    }, estimateHistory, sourceChatTitle),
+    [draft, labels, language, cc, estimateHistory, sourceChatTitle],
   );
 
   // event 草案（N-CRON-EVENT-CREATE-CHAT）：没有「什么时候」行/时间编辑器，
