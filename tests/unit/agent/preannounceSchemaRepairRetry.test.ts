@@ -511,4 +511,72 @@ describe('delegate_task schema repair reuses one preannounce', () => {
     expect(stored.contentParts?.[0]).toEqual({ type: 'text', text: generic });
     expect(stored.metadata?.backgroundTaskPreannounce?.toolCallId).toBe('call-fixed');
   });
+
+  it('keeps the failed preview intact and emits a new preview when a newer non-delegate tool result intervenes', async () => {
+    const ctx = buildCtx();
+    armTool(ctx, 'call-missing', 'delegate_task', {
+      title: USER_REQUEST,
+      short_name: '笔记',
+      submission_key: 'sub-1',
+      prompt: USER_REQUEST,
+    });
+    const firstResponse = await inference(ctx);
+    const stored: Message = {
+      id: 'asst-1',
+      role: 'assistant',
+      content: firstResponse.content ?? '',
+      timestamp: 1,
+      metadata: firstResponse.backgroundTaskPreannounce
+        ? { backgroundTaskPreannounce: { ...firstResponse.backgroundTaskPreannounce } }
+        : undefined,
+    };
+    ctx.runtime.messages.push(stored);
+
+    const engine = new ToolExecutionEngine(ctx.runtime as never);
+    engine.setModules(
+      { injectSystemMessage: vi.fn(), pushPersistentSystemContext: vi.fn(), getCurrentAttachments: vi.fn().mockReturnValue([]) } as never,
+      { emitTaskProgress: vi.fn() } as never,
+      { setPlanMode: vi.fn(), isPlanMode: vi.fn().mockReturnValue(false) } as never,
+    );
+    const failed = await engine.executeSingleTool(firstResponse.toolCalls![0], 0, 1);
+    expect(failed.metadata?.validationFailed).toBe(true);
+    expect(failed.metadata?.repairExhausted).not.toBe(true);
+    ctx.runtime.messages.push({
+      id: 'tool-failed',
+      role: 'tool',
+      content: failed.error ?? '',
+      timestamp: 2,
+      toolResults: [failed],
+    });
+    ctx.runtime.messages.push({
+      id: 'tool-read',
+      role: 'tool',
+      content: 'notes content',
+      timestamp: 3,
+      toolResults: [{ toolCallId: 'call-read', success: true, output: 'notes content' }],
+    });
+
+    const deltasBeforeSecond = contentDeltas(ctx).length;
+    expect(deltasBeforeSecond).toBe(1);
+
+    ctx.runtime.turn.beginTurn('turn-2', 'span-2');
+    armTool(ctx, 'call-second', 'delegate_task', { ...validArguments, submission_key: 'sub-2' });
+    const secondResponse = await inference(ctx);
+
+    expect(contentDeltas(ctx).slice(deltasBeforeSecond)).toEqual([NAMED]);
+    expect(contentDeltas(ctx)).toEqual([NAMED, NAMED]);
+    expect(stored.metadata?.backgroundTaskPreannounce).toEqual({
+      text: NAMED,
+      title: USER_REQUEST,
+      toolCallId: 'call-missing',
+    });
+    expect(stored.content).toBe(NAMED);
+    expect(secondResponse.backgroundTaskPreannounce).toEqual({
+      text: NAMED,
+      title: USER_REQUEST,
+      toolCallId: 'call-second',
+    });
+    expect(secondResponse.content).toBe(NAMED);
+    expect(vi.mocked(ctx.runtime.persistMessage!).mock.calls).toEqual([]);
+  });
 });
