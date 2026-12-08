@@ -21,7 +21,7 @@ describe('SurfaceControls', () => {
     expect(screen.getByRole('button', { name: /^暂停:/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^我来操作:/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^停止:/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /^结束 Session:/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^结束操作:/ })).toBeTruthy();
     expect(screen.queryByText('skip')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /^我来操作:/ }));

@@ -61,7 +61,7 @@ export function SurfaceSessionHeader({
             </span>
           </div>
           <p className="mt-1 line-clamp-2 text-xs leading-5 text-zinc-400">
-            {surfaceStageLabel(session, copy)}
+            {surfaceStageLabel(session, copy, language)}
           </p>
         </div>
         <div className="shrink-0 text-right">

@@ -57,6 +57,7 @@ import { getUserPresenceToolNames } from '../tools/dispatch/toolDefinitions';
 import { OrchestratorRunSettings } from './orchestratorRunSettings';
 import { OrchestratorMessageHistory } from './orchestratorMessageHistory';
 import { OrchestratorPermissionIsland } from './orchestratorPermissions';
+import { beginSteerSupersede, clearSteerSupersede } from './steerSupersedeRegistry';
 import { applyTurnSystemContext, buildChannelReplyStyleContext, buildLiveVoicePermissionNotice } from './orchestratorTurnContext';
 import {
   resolveExplicitAgentRouting,
@@ -229,6 +230,7 @@ export class AgentOrchestrator {
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
     const sessionId = await this.resolveSessionId();
+    if (persistUserMessage && !this.backgroundTaskId) clearSteerSupersede(sessionId, clientMessageId);
     const priorMessages = [...this.messageHistory.getMessages()];
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
@@ -429,13 +431,17 @@ export class AgentOrchestrator {
 
     if (this.agentLoop) {
       try {
+        beginSteerSupersede(sessionId, clientMessageId);
         this.permissions.supersedeInteractivePendingApprovals();
+        if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
         const outcome = await steerOrQueue(this.agentLoop, {
           sessionId, content: effectiveMessage, displayContent: newMessage, clientMessageId, attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata, expectedTurnId,
         });
         while (this.pendingSteerMessages.length > 0) {
           const queued = this.pendingSteerMessages.shift()!;
+          beginSteerSupersede(sessionId, queued.clientMessageId);
           this.permissions.supersedeInteractivePendingApprovals();
+          if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
           await steerOrQueue(this.agentLoop, {
             sessionId, content: queued.content, displayContent: queued.displayContent, clientMessageId: queued.clientMessageId, attachments: queued.attachments, metadata: queued.messageMetadata, expectedTurnId: queued.expectedTurnId,
           });
@@ -520,6 +526,9 @@ export class AgentOrchestrator {
   settlePendingSiblingsCoveredByGrant(answered: PermissionRequest): string[] {
     return this.permissions.settleSiblingsCoveredByGrant(answered, true);
   }
+
+  /** 会话改向：作废本 run 还挂着的交互审批卡（停车审批不动）。TaskManager 对后台 run 调用。 */
+  supersedeInteractivePendingApprovals(): void { this.permissions.supersedeInteractivePendingApprovals(); }
 
   /** 当前仍由本 orchestrator 持有 resolver 的审批请求。供 renderer 重建快照使用。 */
   getPendingPermissionRequests(): PermissionRequest[] {
