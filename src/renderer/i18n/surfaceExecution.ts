@@ -11,7 +11,8 @@ type SurfaceEventStatusV1 = 'queued' | 'running' | 'waiting' | 'succeeded' | 'fa
 
 export interface SurfaceExecutionTranslationsV1 {
   panel: {
-    label: string;
+    /** 面板标题按会话所在的面命名：只有电脑 / 只有浏览器 / 两者都有。 */
+    label: Record<'computer' | 'browser' | 'mixed', string>;
     sessionCount: PluralTemplates;
     native: string;
     compatibility: string;
@@ -155,11 +156,33 @@ export interface SurfaceExecutionTranslationsV1 {
     output: string;
     source: string;
   };
+  /**
+   * host 写死的系统句（英文 / 内部动作 ID），渲染时按原句换成本地化文案，存量事件同样生效；
+   * 事件本身原样保留。{action} 是步骤行同一套动作名，{app} 是事件里记录的应用名。
+   */
+  stock: {
+    sessionEnded: string;
+    sessionEnding: string;
+    cleanupFailed: string;
+    observedWindow: string;
+    observedTab: string;
+    observedAfterInput: string;
+    continuedFromCheckpoint: string;
+    inputLock: Record<
+      'acquired' | 'refreshed' | 'unavailable' | 'released' | 'alreadyReleased' | 'releaseRejected' | 'recovered' | 'recoveryFailed',
+      string
+    >;
+    action: Record<'running' | 'succeeded' | 'failed' | 'ambiguous' | 'delivered_unverified' | 'unsupported', string>;
+    output: string;
+    evidenceSummary: Record<'blocked' | 'verified' | 'rejected' | 'inconclusive' | 'analyzed' | 'captured' | 'missing', string>;
+    checklist: Record<'delivery' | 'verification' | 'redaction', string>;
+    checklistRetry: string;
+  };
 }
 
 export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
   panel: {
-    label: 'Surface 执行',
+    label: { computer: '电脑操作', browser: '浏览器操作', mixed: '电脑与浏览器操作' },
     sessionCount: { one: '{count} 个执行会话', other: '{count} 个执行会话' },
     native: '实时执行账本',
     compatibility: '历史兼容记录',
@@ -334,23 +357,62 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
       continue: '从检查点续跑',
       takeover: '我来操作',
       stop: '停止',
-      end_session: '结束 Session',
+      end_session: '结束操作',
     },
     hint: {
-      pause: '暂停后保留当前 Session，可继续执行',
+      pause: '暂停后保留本次操作，可继续执行',
       resume: '基于最新目标状态继续执行',
-      continue: '创建新的受控执行，并以这条只读记录为父 Session',
+      continue: '以这条只读记录为起点，新建一次受控执行',
       takeover: '释放 Neo 的输入控制，由你完成操作',
       stop: '停止当前执行，不再发出新操作',
-      end_session: '结束 Session 并清理目标资源',
+      end_session: '结束本次操作并清理目标资源',
     },
   },
   fallback: { stage: '执行状态已更新', evidence: '执行证据', output: '未命名产物', source: '执行来源' },
+  stock: {
+    sessionEnded: '本次操作已结束，控制权已交还给你',
+    sessionEnding: '正在结束本次操作并交还控制权',
+    cleanupFailed: '结束操作时没有清理完成',
+    observedWindow: '查看了 {app} 窗口',
+    observedTab: '查看了浏览器标签页',
+    observedAfterInput: '输入后查看了目标应用',
+    continuedFromCheckpoint: '已从只读记录续跑，需要先重新查看目标',
+    inputLock: {
+      acquired: 'Neo 已取得输入控制',
+      refreshed: 'Neo 仍保有输入控制',
+      unavailable: '暂时拿不到输入控制',
+      released: '已交还输入控制',
+      alreadyReleased: '输入控制此前已交还',
+      releaseRejected: '交还输入控制没有成功',
+      recovered: '已收回之前遗留的输入控制',
+      recoveryFailed: '收回之前遗留的输入控制没有成功',
+    },
+    action: {
+      running: '{action} · 进行中',
+      succeeded: '{action} · 已执行',
+      failed: '{action} · 未完成',
+      ambiguous: '{action} · 结果待确认',
+      delivered_unverified: '{action} · 已送达，结果未确认',
+      unsupported: '{action} · 暂不支持',
+    },
+    output: '产物 {index}',
+    evidenceSummary: {
+      blocked: '证据含敏感内容已被拦下，需要重新采集干净的画面再验证。',
+      verified: '已根据操作后的画面确认结果。',
+      rejected: '结果没有通过检查。重试前请重新查看目标，再检查一遍。',
+      inconclusive: '暂时无法确认结果。重试前先看看操作后的状态，不要自动重复这一步。',
+      analyzed: '已查看证据；这一步没有设定预期结果。',
+      captured: '证据已采集，确认结果前需要先查看。',
+      missing: '没有采集到可用的证据；确认结果前需要先查看目标。',
+    },
+    checklist: { delivery: '动作送达', verification: '预期结果', redaction: '敏感内容检查' },
+    checklistRetry: '重试前请重新查看目标，再检查一遍。',
+  },
 };
 
 const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
   panel: {
-    label: 'Surface execution',
+    label: { computer: 'Computer use', browser: 'Browser use', mixed: 'Computer and browser use' },
     sessionCount: { one: '{count} execution session', other: '{count} execution sessions' },
     native: 'Live execution ledger',
     compatibility: 'Historical compatibility record',
@@ -537,6 +599,45 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     },
   },
   fallback: { stage: 'Execution state updated', evidence: 'Execution evidence', output: 'Untitled output', source: 'Execution source' },
+  stock: {
+    sessionEnded: 'Session ended and control was handed back to you',
+    sessionEnding: 'Ending the session and handing control back',
+    cleanupFailed: "Cleanup didn't finish when the session ended",
+    observedWindow: 'Looked at the {app} window',
+    observedTab: 'Looked at the browser tab',
+    observedAfterInput: 'Looked at the target app after input',
+    continuedFromCheckpoint: 'Continued from the read-only record; Neo needs to look at the target again first',
+    inputLock: {
+      acquired: 'Neo has input control',
+      refreshed: 'Neo still has input control',
+      unavailable: "Input control isn't available right now",
+      released: 'Input control handed back',
+      alreadyReleased: 'Input control was already handed back',
+      releaseRejected: "Couldn't hand back input control",
+      recovered: 'Cleared input control left over from earlier',
+      recoveryFailed: "Couldn't clear input control left over from earlier",
+    },
+    action: {
+      running: '{action} · in progress',
+      succeeded: '{action} · done',
+      failed: "{action} · didn't finish",
+      ambiguous: '{action} · needs confirmation',
+      delivered_unverified: '{action} · delivered, outcome not confirmed',
+      unsupported: '{action} · not supported',
+    },
+    output: 'Output {index}',
+    evidenceSummary: {
+      blocked: 'Evidence was blocked because it contained sensitive content; capture a clean one before checking.',
+      verified: 'Outcome confirmed from the view after the action.',
+      rejected: "The outcome didn't pass the check. Look at the target again and recheck before retrying.",
+      inconclusive: "The outcome can't be confirmed yet. Check the state after the action before retrying; don't repeat the step automatically.",
+      analyzed: 'Evidence reviewed; this step had no expected outcome to check.',
+      captured: 'Evidence captured; review it before confirming the outcome.',
+      missing: 'No usable evidence was captured; look at the target before confirming the outcome.',
+    },
+    checklist: { delivery: 'Action reached the target', verification: 'Expected outcome', redaction: 'Sensitive content check' },
+    checklistRetry: 'Look at the target again and rerun this check before retrying.',
+  },
 };
 
 export function getSurfaceExecutionTranslations(
