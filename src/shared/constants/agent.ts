@@ -142,7 +142,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v179: same ticket, prereview r1: narrow stay-in-foreground detection to imperative non-negated clauses and scope refusal guidance to handoff-eligible foreground denials.
 // sys-v180: remove the unreachable gui_agent schema with its unused SDK.
 // sys-v182: review intent ignores path, filename and URL tokens; mismatched dynamic reminders stay silent.
-export const PROMPT_VERSION = 'sys-v182' as const;
+// sys-v183: same ticket, rework r2: mask only path/URL spans and normalize code_review so glued review words stay detected.
+export const PROMPT_VERSION = 'sys-v183' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

@@ -565,24 +565,32 @@ const DOC_FILE_EXTENSIONS = ['.docx', '.doc', '.pdf'];
 const IMAGE_FILE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.svg', '.gif'];
 const VIDEO_FILE_EXTENSIONS = ['.mp4', '.avi', '.mov', '.mkv', '.webm'];
 
+const URL_SPAN_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s\u3000-\u303f\u4e00-\u9fff\uff00-\uffef"'`<>]+/gi;
+const PATH_SPAN_RE =
+  /(?:(?<![A-Za-z0-9_])(?:~|\.\.?|[A-Za-z]:))?(?:[/\\](?:[^\s/\\"'`<>，。！？；：、（）【】《》]+(?=[/\\])|[A-Za-z0-9._~@%+:-]+))+[/\\]?/g;
+
 /**
  * 路径、文件名、URL 里的 review / code 不是用户说出来的意图。
- * 含 `/` 或 `\` 的片段整段抹掉（路径中间可以有空格，后半段仍算路径）；
- * 带扩展名的文件名、http(s) URL 同样抹掉。
+ * 只抹掉 URL、路径片段与带扩展名的文件名本身，保留紧贴在路径前后的自然语言词
+ * （如「审查一下/src/login.ts有没有问题」「review/src/login.ts」）。
  */
 function maskIncidentalLocationTokens(text: string): string {
   return text
-    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ')
-    .replace(/(?:^|\s)[^\s]*[/\\][^\s]*/g, ' ')
+    .replace(URL_SPAN_RE, ' ')
+    .replace(PATH_SPAN_RE, ' ')
     .replace(/\b[\w.-]+\.[a-z0-9]{1,8}\b/gi, ' ');
 }
 
-/** 连字符/下划线粘在一起的 review 是名字，不是「请 review」。`code-review` 保留。 */
+/**
+ * 连字符/下划线粘在一起的 review 是名字，不是「请 review」。
+ * `code-review` / `code_review` 是明确的审查请求，归一成 `code review` 供词边界匹配。
+ */
 function textForReviewIntent(prompt: string): string {
   const masked = maskIncidentalLocationTokens(prompt).toLowerCase();
   return masked
-    .replace(/\b(?!code[-_])[a-z0-9]+(?:[-_][a-z0-9]+)*[-_]review\b/g, ' ')
-    .replace(/\breview[-_][a-z0-9]+(?:[-_][a-z0-9]+)*\b/g, ' ');
+    .replace(/\b(?!code[-_]review\b)[a-z0-9]+(?:[-_][a-z0-9]+)*[-_]review\b/g, ' ')
+    .replace(/\breview[-_][a-z0-9]+(?:[-_][a-z0-9]+)*\b/g, ' ')
+    .replace(/\bcode[-_]review\b/g, 'code review');
 }
 
 function hasExpressedReviewIntent(prompt: string, keywords: readonly string[]): boolean {

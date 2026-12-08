@@ -42,6 +42,9 @@ describe('review intent ignores incidental location tokens', () => {
       '打开 https://example.com/docs/huadong-q3-review 把说明转给同事',
       '把 quarterly-review.md 复制到旁边的目录',
       '处理一下 huadong-q3-review 这个目录里的三张图',
+      '把 huadong-q3-review/theme-samples 里的图发给同事',
+      '把 docs/review/notes.md 发给同事',
+      '处理一下 huadong_q3_review 这个目录里的三张图',
       '先起一个 preview 给同事看这三张图',
     ]) {
       expect(detectTaskFeatures(prompt).isReviewTask, prompt).toBe(false);
@@ -59,6 +62,38 @@ describe('review intent ignores incidental location tokens', () => {
     expect(assembled.userMessage).toContain(REVIEW_MODE_MARK);
     expect(assembled.userMessage).toContain(SILENT_MISMATCH);
     expect(assembled.userMessage).toContain(EXPLICIT_REVIEW);
+  });
+
+  it('review word glued to a path or URL still selects review mode and injects the review reminder', () => {
+    for (const prompt of [
+      '审查一下/src/login.ts有没有问题',
+      '帮我审查/src/login.ts',
+      'review/src/login.ts',
+      '代码检查/src/login.ts',
+      '帮我审查https://github.com/org/repo/pull/1',
+    ]) {
+      const features = detectTaskFeatures(prompt);
+      const assembled = buildDynamicPromptV2(prompt, { includeFewShot: false });
+
+      expect(features.isReviewTask, prompt).toBe(true);
+      expect(selectMode(prompt), prompt).toBe('review');
+      expect(assembled.mode, prompt).toBe('review');
+      expect(assembled.userMessage, prompt).toContain(REVIEW_MODE_MARK);
+      expect(assembled.userMessage, prompt).toContain(SILENT_MISMATCH);
+    }
+  });
+
+  it('underscored code_review matches expressed review intent like code-review', () => {
+    for (const prompt of ['做一次 code_review', '做一次 code-review']) {
+      const features = detectTaskFeatures(prompt);
+      const assembled = buildDynamicPromptV2(prompt, { includeFewShot: false });
+
+      expect(features.isReviewTask, prompt).toBe(true);
+      expect(selectMode(prompt), prompt).toBe('review');
+      expect(assembled.mode, prompt).toBe('review');
+      expect(assembled.userMessage, prompt).toContain(REVIEW_MODE_MARK);
+      expect(assembled.userMessage, prompt).toContain(SILENT_MISMATCH);
+    }
   });
 
   it('review outside a path still counts when the path itself contains review', () => {
