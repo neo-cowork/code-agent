@@ -8,7 +8,7 @@
 |------|--------|----------|
 | 发布 | `release.yml` | tag 触发的 macOS / Windows 构建、签名、公证和 GitHub Release 发布 |
 | Renderer | `renderer-bundle.yml` | renderer capability diff、hot-update smoke、bundle 发布 |
-| 平台构建 | `build-windows-test.yml`、`build-x64-test.yml` | Windows 和 Intel macOS 构建验证 |
+| 平台构建 | `build-windows-test.yml`、`build-x64-test.yml` | Windows 和 Intel macOS 构建验证。Windows 构建可选手动 GUI 取证场景（见 [操作手册](../docs/testing/windows-gui-realrun.md)） |
 | Poppler promotion | `build-poppler-sidecar.yml` | 在原生 arm64 / Intel runner 生成待复核的 sidecar、完整源码包和 manifest；不发布、不修改 lock |
 | 运行时质量门 | `webserver-boot.yml`、`swarm-ci.yml`、`eval-harness-gate.yml`、`main-full-gate.yml`、`rust-ci.yml`、`release-evidence-gate.yml`、`prompt-gate-evidence.yml`、`long-session-scroll-gate.yml`、`desktop-lifecycle.yml` | webServer 启动、Swarm、评测框架回归、main 合后全量组合检测、src-tauri 的 cargo test + clippy、发版证据产出器合同、prompt/tool schema 新鲜评测证据、每 PR 长会话滚动正确性、nightly 双平台生命周期验收 |
 | 能力与 provider | `capability-evidence.yml`、`provider-symmetry.yml` | 能力证据和 provider 对称性合同 |

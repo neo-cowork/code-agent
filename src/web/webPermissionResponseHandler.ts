@@ -12,6 +12,8 @@
 // 修法：不再经过 AppService，直接投给 TaskManager 单例（web 路径在 createAgentRuntime
 // 里已经初始化过它），并且每一个出口都指名道姓留痕 + 回报 outcome，绝不静默 200。
 
+import { CLOUD_CRON_APPROVAL_RETRY } from '../shared/constants/cronErrors';
+import { respondToCloudCronApproval } from '../host/cron/cronApprovalBridge';
 import { IPC_CHANNELS } from '../shared/ipc';
 import { getTaskManager } from '../host/task/TaskManager';
 import { closeDeadParkedApproval } from '../host/agent/parkedApprovalHydration';
@@ -83,6 +85,13 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         };
       }
       const updatedArgs = (rawUpdatedArgs ?? undefined) as Record<string, unknown> | undefined;
+
+      const cloudOutcome = await respondToCloudCronApproval(requestId, sessionId, response, 'local-ui', updatedArgs);
+      if (cloudOutcome) {
+        return cloudOutcome === 'delivered'
+          ? { success: true, data: { requestId, sessionId, source: 'cloud-cron' } }
+          : { success: false, error: { code: cloudOutcome === 'retryable' ? CLOUD_CRON_APPROVAL_RETRY : FAILURE_CODES.unknown_request, message: 'Cloud schedule approval could not be delivered.' } };
+      }
 
       const targetSessionId = sessionId || getCurrentSessionId();
 
