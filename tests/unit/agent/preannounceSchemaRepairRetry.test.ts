@@ -432,4 +432,83 @@ describe('delegate_task schema repair reuses one preannounce', () => {
     expect(secondResponse.content ?? '').not.toContain(NEXT_REQUEST);
     expect(vi.mocked(ctx.runtime.persistMessage!).mock.calls).toEqual([]);
   });
+
+  it('keeps a suppressed English preview blank when the schema repair retargets the call', async () => {
+    const pathRequest = '整理 ./projects/team-planning/weekly-notes 里的三份笔记';
+    const generic = BACKGROUND_TASK_PREANNOUNCE.en.generic;
+    mockGetSettings.mockReturnValue({ models: { providers: {} }, ui: { language: 'en' } });
+    const ctx = buildCtx();
+    ctx.buildModelMessages = vi.fn().mockResolvedValue([{ role: 'user', content: pathRequest }]);
+    const missingArguments = {
+      title: 'weekly notes',
+      short_name: 'notes',
+      submission_key: 'sub-1',
+      prompt: pathRequest,
+    };
+    let attempt = 0;
+    ctx.runtime.modelRouter.inference = vi.fn((_messages, _tools, _config, onStream) => {
+      attempt += 1;
+      const id = attempt === 1 ? 'call-missing' : 'call-fixed';
+      const args = attempt === 1 ? missingArguments : { ...missingArguments, lane_key: 'weekly-notes' };
+      return Promise.resolve(onStream?.({
+        type: 'tool_call_start',
+        toolCall: { index: 0, id, name: 'delegate_task' },
+      })).then(() => ({
+        type: 'tool_use' as const,
+        content: '',
+        toolCalls: [{ id, name: 'delegate_task', arguments: args }],
+      }));
+    });
+
+    const firstResponse = await inference(ctx);
+    expect(firstResponse.content).toBe(generic);
+    expect(firstResponse.content).not.toContain('weekly-notes');
+    const stored: Message = {
+      id: 'asst-1',
+      role: 'assistant',
+      content: firstResponse.content ?? '',
+      timestamp: 1,
+      contentParts: [
+        { type: 'text', text: generic },
+        { type: 'tool_call', toolCallId: 'call-missing' },
+      ],
+      metadata: {
+        narrationSuppressed: true,
+        backgroundTaskPreannounce: { ...firstResponse.backgroundTaskPreannounce! },
+      },
+    };
+    ctx.runtime.messages.push(stored);
+
+    const engine = new ToolExecutionEngine(ctx.runtime as never);
+    engine.setModules(
+      { injectSystemMessage: vi.fn(), pushPersistentSystemContext: vi.fn(), getCurrentAttachments: vi.fn().mockReturnValue([]) } as never,
+      { emitTaskProgress: vi.fn() } as never,
+      { setPlanMode: vi.fn(), isPlanMode: vi.fn().mockReturnValue(false) } as never,
+    );
+    const firstResult = await engine.executeSingleTool(firstResponse.toolCalls![0], 0, 1);
+    expect(firstResult.metadata?.validationFailed).toBe(true);
+    ctx.runtime.messages.push({
+      id: 'tool-1',
+      role: 'tool',
+      content: firstResult.error ?? '',
+      timestamp: 2,
+      toolResults: [firstResult],
+    });
+
+    ctx.runtime.turn.beginTurn('turn-2', 'span-2');
+    await inference(ctx);
+
+    const written = vi.mocked(ctx.runtime.persistMessage!).mock.calls.at(-1)?.[0];
+    expect(written?.content).toBe('');
+    expect(written?.contentParts).toEqual([
+      { type: 'text', text: '' },
+      { type: 'tool_call', toolCallId: 'call-missing' },
+    ]);
+    expect(written?.metadata?.suppressedNarration).toBe(generic);
+    expect(written?.metadata?.narrationSuppressed).toBe(true);
+    expect(written?.metadata?.backgroundTaskPreannounce?.toolCallId).toBe('call-fixed');
+    expect(stored.content).toBe(generic);
+    expect(stored.contentParts?.[0]).toEqual({ type: 'text', text: generic });
+    expect(stored.metadata?.backgroundTaskPreannounce?.toolCallId).toBe('call-fixed');
+  });
 });

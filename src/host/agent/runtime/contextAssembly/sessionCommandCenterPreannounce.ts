@@ -3,6 +3,7 @@ import type { Message } from '../../../../shared/contract';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
 import { extractUserRequest } from '../../turnScaffold';
 import type { ModelResponse } from '../../loopTypes';
+import { userFacingMessage } from '../narrationSuppression';
 
 export interface CommandCenterToolStartInput {
   toolName?: string;
@@ -181,7 +182,9 @@ export async function finishCommandCenterPreannounce(
           ...owner.metadata,
           backgroundTaskPreannounce: { ...current, toolCallId: delegates[0].id },
         };
-        if (persistMessage) await persistMessage(owner);
+        // The callback writes the row as given. The in-memory copy still has the
+        // model-facing sentence; a suppressed narration must stay blank in the store.
+        if (persistMessage) await persistMessage(userFacingMessage(owner));
       }
       return response;
     }
