@@ -1,0 +1,90 @@
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../shared/constants';
+import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
+import type { Message } from '../../../shared/contract';
+import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
+import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
+import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
+import { getTaskDeliveryFailure } from '../../task/taskDeliveryVerdict';
+import { getSessionManager } from '../infra/sessionManager';
+import { notificationService } from '../infra/notificationService';
+import { getKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistry';
+import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
+
+export const BROWSER_TAKEOVER_TASK_COPY = {
+  zh: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
+  en: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
+} satisfies Record<SessionTaskResultStatusWordLocale, { label: string; reason: string }>;
+
+function withOrderedToolResults(messages: readonly Message[]): Message[] {
+  const standaloneIds = new Set(messages.flatMap((message) => (message.toolResults ?? []).map((result) => result.toolCallId)));
+  return messages.map((message) => ({
+    ...message,
+    toolResults: [
+      ...(message.toolResults ?? []),
+      ...(message.toolCalls ?? []).flatMap((call) => call.result && !standaloneIds.has(call.id) ? [call.result] : []),
+    ],
+  }));
+}
+
+export function resolveBrowserTakeoverTaskHandoff(
+  sessionId: string | undefined,
+  messages: readonly Message[],
+  deliveryFailure: ReturnType<typeof getTaskDeliveryFailure>,
+): string | undefined {
+  if (!sessionId || deliveryFailure !== undefined) return undefined;
+  const results = withOrderedToolResults(messages).flatMap((message) => message.toolResults ?? []);
+  const lastError = results.findLast((result) => !result.success && result.metadata?.code !== 'SURFACE_SESSION_BUSY');
+  if (lastError?.metadata?.code !== 'SECRET_REF_ORIGIN_MISMATCH'
+    || lastError.metadata.surfaceSessionState !== 'waiting_human') return undefined;
+  return getKeptBrowserRegistry().getTakeoverParkAlive(sessionId)?.serviceKey;
+}
+
+export async function readStoredBrowserTakeoverTaskHandoff(sessionId: string): Promise<string | undefined> {
+  if (!getKeptBrowserRegistry().getTakeoverParkAlive(sessionId)) return undefined;
+  try {
+    const messages = await getSessionManager().getMessages(sessionId);
+    const lastUser = messages.findLastIndex((message) => message.role === 'user');
+    const turn = withOrderedToolResults(messages.slice(Math.max(lastUser, 0)));
+    const artifactCount = turn.flatMap((message) => message.toolResults ?? [])
+      .flatMap((result) => collectToolArtifactsFromMetadata(result.metadata)).filter(isDeliverableArtifact).length;
+    return resolveBrowserTakeoverTaskHandoff(sessionId, turn, getTaskDeliveryFailure(turn, artifactCount));
+  } catch {
+    return undefined;
+  }
+}
+
+export function isBrowserTakeoverParkCurrent(sessionId: string, serviceKey: string): boolean {
+  return getKeptBrowserRegistry().getTakeoverParkAlive(sessionId)?.serviceKey === serviceKey;
+}
+
+export function notifyBrowserTakeoverTaskHandoff(
+  sessionId: string,
+  serviceKey: string,
+  onResolved: (claimed: boolean) => void,
+): boolean {
+  const dedupeKey = `browser-takeover:${sessionId}`;
+  if (!getKeptBrowserRegistry().onTakeoverParkResolved(sessionId, serviceKey, (claimed) => {
+    notificationService.retractNeedsInput(dedupeKey, { reusable: true });
+    onResolved(claimed);
+  })) return false;
+  const { label, reason } = BROWSER_TAKEOVER_TASK_COPY[resolveSessionTaskResultLocale()];
+  notificationService.notifyNeedsInput({ sessionId, title: label, body: reason, dedupeKey, tool: 'Browser' });
+  return true;
+}
+
+export function settleBrowserTakeoverLedgerTask(taskId: string, claimed: boolean): void {
+  const ledger = getBackgroundTaskLedger();
+  const task = ledger.getTask(taskId);
+  if (task?.failure?.reason !== BACKGROUND_TASK_BROWSER_TAKEOVER) return;
+  const now = Date.now();
+  ledger.upsertTask({
+    id: taskId,
+    status: claimed ? 'completed' : 'cancelled',
+    updatedAt: now,
+    completedAt: now,
+    summary: '',
+    metadata: { ...task.metadata, resultMarkdown: undefined },
+    // The existing upsert preserves an omitted failure. Clear its reason and message.
+    failure: { message: '' },
+  });
+}

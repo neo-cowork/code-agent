@@ -82,6 +82,7 @@ import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlement
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { resolveStoredRunTerminalConclusion } from '../../host/task/runTerminalConclusion';
+import { readStoredBrowserTakeoverTaskHandoff } from '../../host/services/commandCenter/browserTakeoverTaskHandoff';
 import { closeBackgroundRunAtTerminal, formatRunTerminalConclusionFailure, notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
@@ -1800,7 +1801,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const terminalConclusion = runEventCollector.runCancelled || runController.hadTerminalError
         ? { status: 'completed' as const }
         : await resolveStoredRunTerminalConclusion(sessionId, runContext.runId);
-      const finalStatus: SessionStatus = runEventCollector.runCancelled
+      const browserTakeoverServiceKey = !runEventCollector.runCancelled && !runController.hadTerminalError
+        ? await readStoredBrowserTakeoverTaskHandoff(sessionId)
+        : undefined;
+      const finalStatus: SessionStatus = browserTakeoverServiceKey ? 'completed' : runEventCollector.runCancelled
         ? 'interrupted'
         : runController.hadTerminalError && (turnTerminalFailure !== null || !getAgentErrorMessage(runController.lastTerminalErrorData))
           ? 'error'
@@ -1825,6 +1829,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const errorData = runController.lastTerminalErrorData;
       const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
+        browserTakeoverServiceKey,
         ...leftovers,
         errorMessage: typeof errorData?.message === 'string'
           ? errorData.message
@@ -1843,7 +1848,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (!closeResult.inBackground
         && !closeResult.hasUnfinishedDelegates
         && finalStatus === 'completed'
-        && closeResult.settlementInput.status === 'completed') {
+        && closeResult.settlementInput.status === 'completed'
+        && !closeResult.settlementInput.browserTakeoverServiceKey) {
         if (isWebServiceMode()) {
           logger.info('Foreground completion notice skipped', { sessionId, reason: 'web-service-mode' });
         } else {

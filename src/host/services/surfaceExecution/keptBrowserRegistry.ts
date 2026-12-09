@@ -69,6 +69,7 @@ export interface RegisterKeptBrowserInput {
 
 export class KeptBrowserRegistry {
   private readonly entries = new Map<string, KeptBrowserEntry>();
+  private readonly takeoverListeners = new Map<KeptBrowserEntry, Set<(claimed: boolean) => void>>();
   private readonly unsubs = new Map<string, () => void>();
 
   constructor(
@@ -85,6 +86,7 @@ export class KeptBrowserRegistry {
     const previous = this.entries.get(key);
     this.entries.delete(key);
     if (previous && previous.serviceKey !== input.serviceKey && previous.state === 'kept') {
+      this.finishTakeover(previous, false);
       this.retireKeptService(previous);
     }
     this.unsubs.get(key)?.();
@@ -101,6 +103,15 @@ export class KeptBrowserRegistry {
       ...(input.parkedForUser ? { parkedForUser: true } : {}),
     };
     this.entries.set(key, entry);
+    if (previous?.serviceKey === entry.serviceKey) {
+      const listeners = this.takeoverListeners.get(previous);
+      if (listeners && entry.reason === 'takeover') {
+        this.takeoverListeners.delete(previous);
+        this.takeoverListeners.set(entry, listeners);
+      } else {
+        this.finishTakeover(previous, false);
+      }
+    }
     this.pool.setKept(entry.serviceKey, true);
     logger.info(`Kept browser window parked (${entry.reason}, conversation ${entry.conversationId}): ${entry.url}`);
 
@@ -146,6 +157,27 @@ export class KeptBrowserRegistry {
     return entry?.state === 'kept' && entry.reason === 'takeover' ? this.present(entry) : null;
   }
 
+  onTakeoverParkResolved(conversationId: string, serviceKey: string, listener: (claimed: boolean) => void): boolean {
+    const entry = this.entries.get(this.entryKey(conversationId));
+    if (entry?.state !== 'kept' || entry.reason !== 'takeover' || entry.serviceKey !== serviceKey) return false;
+    const listeners = this.takeoverListeners.get(entry) ?? new Set();
+    listeners.add(listener);
+    this.takeoverListeners.set(entry, listeners);
+    return true;
+  }
+
+  private finishTakeover(entry: KeptBrowserEntry, claimed: boolean): void {
+    const listeners = this.takeoverListeners.get(entry);
+    this.takeoverListeners.delete(entry);
+    for (const listener of listeners ?? []) {
+      try {
+        listener(claimed);
+      } catch (error) {
+        logger.warn('Unable to settle resolved browser takeover', { conversationId: entry.conversationId, error: String(error) });
+      }
+    }
+  }
+
   private entryKey(conversationId: string, parkedForUser = false): string {
     return JSON.stringify([conversationId, parkedForUser]);
   }
@@ -163,6 +195,7 @@ export class KeptBrowserRegistry {
       this.unsubs.get(key)?.();
       this.unsubs.delete(key);
       this.pool.setKept(serviceKey, false);
+      this.finishTakeover(entry, true);
       logger.info(`Kept takeover window claimed (conversation ${conversationId}): ${entry.url}`);
       return true;
     }
@@ -261,6 +294,7 @@ export class KeptBrowserRegistry {
     for (const [key, entry] of this.entries) {
       if (entry.conversationId !== conversationId || entry.serviceKey !== serviceKey || entry.state !== 'kept') continue;
       entry.state = 'closed';
+      this.finishTakeover(entry, false);
       this.unsubs.get(key)?.();
       this.unsubs.delete(key);
       closed = entry;

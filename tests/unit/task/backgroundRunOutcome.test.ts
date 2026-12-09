@@ -4,11 +4,14 @@ import { HostReasonCode } from '../../../src/shared/contract/permission';
 
 vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
   getToolResolver: () => ({
-    getDefinition: (name: string) => (name === 'Bash' ? { permissionLevel: 'execute' } : undefined),
+    getDefinition: (name: string) => (name.toLowerCase() === 'bash' ? { permissionLevel: 'execute' } : undefined),
   }),
 }));
 
 import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from '../../../src/host/task/backgroundRunOutcome';
+
+import { getKeptBrowserRegistry } from '../../../src/host/services/surfaceExecution/keptBrowserRegistry';
+import { browserPool } from '../../../src/host/services/infra/browserPool';
 
 const M = '__NEO_TASK_OUTCOME__';
 const noTools: Message[] = [];
@@ -18,6 +21,46 @@ function terminal(finalText: string | undefined) {
 }
 
 describe('background run marker parsing (via the terminal resolver)', () => {
+  it('requires a live park, the waiting-handoff result, and no independent failure', () => {
+    const sessionId = 'handoff-outcome';
+    const serviceKey = 'handoff-outcome-browser';
+    const alive = vi.spyOn(browserPool, 'isServiceAlive').mockReturnValue(true);
+    const registry = getKeptBrowserRegistry();
+    const messages: Message[] = [
+      { id: 'calls', role: 'assistant', content: '', timestamp: 1, toolCalls: [
+        { id: 'fill', name: 'Browser', arguments: {} },
+        { id: 'retry', name: 'Browser', arguments: {} },
+        { id: 'command', name: 'bash', arguments: {} },
+      ] },
+      { id: 'results', role: 'tool', content: '', timestamp: 2, toolResults: [
+        { toolCallId: 'fill', success: false, metadata: { code: 'SECRET_REF_ORIGIN_MISMATCH', surfaceSessionState: 'waiting_human' } },
+        { toolCallId: 'retry', success: false, metadata: { code: 'SURFACE_SESSION_BUSY' } },
+      ] },
+    ];
+    const resolve = () => resolveBackgroundRunTerminal({
+      messages, finalText: `${M}{"status":"failed"}`, artifactCount: 0, workingDirectory: undefined, locale: 'en', sessionId,
+    });
+    try {
+      expect(resolve().type).toBe('task_error');
+      registry.register({ conversationId: sessionId, serviceKey, url: 'http://example.test/login', title: 'Login',
+        reason: 'takeover', browserService: { listTabs: () => [{}] } });
+      expect(resolve()).toEqual({ type: 'task_waiting_for_user', data: {
+        serviceKey, detail: 'The browser is yours — finish there, then press Continue',
+      } });
+      messages[1].toolResults!.push({ toolCallId: 'command', success: false, metadata: { code: 'COMMAND_FAILED' } });
+      expect(resolve()).toMatchObject({ type: 'task_error', data: { error: expect.any(String) } });
+      // A later copy of the takeover result cannot hide a separately failed delivery.
+      messages[1].toolResults!.push({ toolCallId: 'fill-again', success: false, metadata: { code: 'SECRET_REF_ORIGIN_MISMATCH', surfaceSessionState: 'waiting_human' } });
+      expect(resolve().type).toBe('task_error');
+      messages[1].toolResults!.splice(2);
+      messages[1].toolResults!.push({ toolCallId: 'navigation', success: false, metadata: { code: 'NAVIGATION_FAILED' } });
+      expect(resolve().type).toBe('task_error');
+    } finally {
+      registry.consumeTakeoverPark(sessionId, serviceKey);
+      alive.mockRestore();
+    }
+  });
+
   it('reads the first-line marker, strips it and records the trimmed reason', () => {
     const result = terminal(`${M}{"status":"failed","reason":" 源文件不存在 "}\n没复制。`);
     expect(result.type).toBe('task_error');

@@ -556,12 +556,13 @@ class NotificationService implements Disposable {
    * 已知局限：桌面壳已弹出的系统横幅撤不回（tauri-plugin-notification desktop 端无
    * remove_active），只收回 renderer 侧的补提醒队列。
    */
-  retractNeedsInput(dedupeKey: string): void {
+  retractNeedsInput(dedupeKey: string, options?: { reusable?: boolean }): void {
     this.nativeNeedsInput.retract(dedupeKey);
     if (!this.deliveredNeedsInputKeys.has(dedupeKey)) {
       logger.debug('Skip retract for a needs-input key that was never delivered', { dedupeKey });
       return;
     }
+    if (options?.reusable) this.deliveredNeedsInputKeys.delete(dedupeKey);
     if (this.isDryRun()) return;
     broadcastToRenderer(IPC_CHANNELS.NOTIFICATION_SHOW, {
       id: `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,

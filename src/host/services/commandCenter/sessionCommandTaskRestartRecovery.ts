@@ -26,6 +26,7 @@ import { INTERACTION_TIMEOUTS } from '../../../shared/constants';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
+import { BROWSER_TAKEOVER_TASK_COPY } from './browserTakeoverTaskHandoff';
 import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
 const logger = createLogger('SessionCommandRestartRecovery');
@@ -57,6 +58,7 @@ interface RunningMarker {
     summary?: string;
     detail?: string;
     settledAt: number;
+    browserTakeoverWaiting?: true;
   };
 }
 
@@ -116,6 +118,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   shortName: string;
   createdAt: number;
   status: ResultStatus;
+  browserTakeoverWaiting?: true;
   resultText?: string;
   resultDisplayText?: string;
   sensitiveStepReport?: string;
@@ -146,6 +149,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
       ...(task.workspaceScope?.primaryRoot ? { workingDirectory: task.workspaceScope.primaryRoot } : {}),
       terminal: {
         status: task.status,
+        ...(task.browserTakeoverWaiting ? { browserTakeoverWaiting: true } : {}),
         resultText: task.resultText,
         resultDisplayText: task.resultDisplayText,
         ...(task.sensitiveStepReport ? { sensitiveStepReport: task.sensitiveStepReport } : {}),
@@ -166,7 +170,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
 
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
-  task: { id: string; shortName: string; resultDisplayText?: string; workingDirectory?: string },
+  task: { id: string; shortName: string; browserTakeoverWaiting?: true; resultDisplayText?: string; workingDirectory?: string },
   status: ResultStatus,
   resultText: string | undefined,
   id: string = `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -187,7 +191,7 @@ export function buildSessionTaskResultMessage(
   return {
     id,
     role: 'system',
-    content: `[任务结果] ${task.shortName}｜${formatSessionTaskResultStatusWord(status, locale)}｜${cleanResultText}`,
+    content: `[任务结果] ${task.shortName}｜${task.browserTakeoverWaiting ? BROWSER_TAKEOVER_TASK_COPY[locale].label : formatSessionTaskResultStatusWord(status, locale)}｜${cleanResultText}`,
     timestamp: Date.now(),
     metadata: {
       backgroundTaskResult: {
@@ -315,7 +319,7 @@ async function writeDeferredTerminalResultMessage(
   await getSessionManager().addMessageToSession(
     marker.sessionId,
     buildSessionTaskResultMessage(
-      { id: marker.taskId, shortName: marker.shortName, resultDisplayText, workingDirectory },
+      { id: marker.taskId, shortName: marker.shortName, browserTakeoverWaiting: terminal.browserTakeoverWaiting, resultDisplayText, workingDirectory },
       terminal.status,
       resultText,
       `session-task-result-${marker.taskId}`,

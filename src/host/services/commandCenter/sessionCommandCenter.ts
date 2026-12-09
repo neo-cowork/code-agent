@@ -33,6 +33,8 @@ import {
   type SessionTaskSlotRecovery,
 } from './sessionTaskSlotLedger';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
+import { notifyBrowserTakeoverTaskHandoff, settleBrowserTakeoverLedgerTask } from './browserTakeoverTaskHandoff';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../shared/constants/agent';
 import { createForegroundWake } from './foregroundWake';
 import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
@@ -100,6 +102,8 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   /** Public result when the model result carries private execution details. */
   resultDisplayText?: string;
   sensitiveStepReport?: string;
+  browserTakeoverWaiting?: true;
+  browserTakeoverServiceKey?: string;
   stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
   /** 这个任务自己的工具调用确认产出的文件交付物（按 taskId 归属的 tool_call_end 累积，终态写进 [任务结果]）。 */
   deliverableArtifacts?: NormalizedToolArtifactMeta[];
@@ -159,7 +163,7 @@ export type SessionTaskReferenceResult =
   | { outcome: 'ambiguous'; candidates: SessionCommandTask[] };
 
 const TERMINAL = new Set<SessionCommandTaskStatus>(['completed', 'failed', 'cancelled']);
-const TASK_LIFECYCLE_EVENTS = ['task_started', 'task_completed', 'task_error', 'task_cancelled'] as const;
+const TASK_LIFECYCLE_EVENTS = ['task_started', 'task_completed', 'task_waiting_for_user', 'task_error', 'task_cancelled'] as const;
 
 /**
  * progress.lastToolFailure 的准入码表（N-MEDIA-GEN-MUSIC-FALLBACK-FU1）：只登记
@@ -625,6 +629,7 @@ export class SessionCommandCenter {
       detail?: unknown;
       artifacts?: unknown;
       cancellationReason?: unknown;
+      serviceKey?: unknown;
     } | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
     if (!id) return;
@@ -638,6 +643,14 @@ export class SessionCommandCenter {
       return;
     }
     const stepCap = this.stepCapHitTasks.has(task.id) ? { max: task.options?.maxIterations ?? getMaxIterations() } : undefined;
+    if (event.type === 'task_waiting_for_user' && !TERMINAL.has(task.status) && typeof data?.serviceKey === 'string') {
+      if (notifyBrowserTakeoverTaskHandoff(task.sessionId, data.serviceKey, (claimed) => settleBrowserTakeoverLedgerTask(task.id, claimed))) {
+        task.browserTakeoverWaiting = true;
+        task.browserTakeoverServiceKey = data.serviceKey;
+      }
+      await this.settle(task, task.browserTakeoverWaiting ? 'completed' : 'failed', typeof data.detail === 'string' ? data.detail : undefined);
+      return;
+    }
     if (event.type === 'task_completed') {
       const conclusion = typeof data?.conclusion === 'string' ? data.conclusion : undefined;
       const artifacts = Array.isArray(data?.artifacts)
@@ -860,6 +873,8 @@ export class SessionCommandCenter {
     const settlement = resolveBackgroundRunSettlement({ status: 'completed', leftoverPaths });
     if (settlement.leftoverPaths) {
       status = 'failed';
+      delete task.browserTakeoverWaiting;
+      delete task.browserTakeoverServiceKey;
       Object.assign(task, { leftoverPaths: settlement.leftoverPaths, deletePrivacyFolder });
       task.deliverableArtifacts = undefined;
       const locale = resolveSessionTaskResultLocale();
@@ -932,7 +947,7 @@ export class SessionCommandCenter {
     // Settle the slot synchronously so a retry cannot reuse an already terminal task.
     // Only then release any waiting parent.
     const startable = this.ledger(task.sessionId).settle(task.id, status);
-    if (!backgroundChildSettled(task) && trackedDelete && status === 'completed') {
+    if (!backgroundChildSettled(task) && trackedDelete && status === 'completed' && !task.browserTakeoverWaiting) {
       void settleBackgroundOnTaskComplete(task.sessionId, task.id, {}, () => (
         this.manager.getSessionState(task.sessionId).status === 'running' || this.manager.hasActivePrimaryRun(task.sessionId)
       )).catch((error: unknown) => {
@@ -995,7 +1010,7 @@ export class SessionCommandCenter {
       });
     }
     // No wake will report this child, so the banner it withheld for one is settled here.
-    if (wakeSkipped) {
+    if (wakeSkipped && !task.browserTakeoverWaiting) {
       void settleWakeCompletionNotice({
         sessionId: task.sessionId,
         taskId: task.id,
@@ -1026,14 +1041,15 @@ export class SessionCommandCenter {
         runId: task.id,
         title: task.title,
         summary: task.summary,
-        status: task.status === 'cancelling' ? 'running' : task.status,
+        status: task.browserTakeoverWaiting ? 'failed' : task.status === 'cancelling' ? 'running' : task.status,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
         startedAt: task.status === 'running' ? task.updatedAt : undefined,
         completedAt: TERMINAL.has(task.status) ? task.updatedAt : undefined,
         progress: task.progress,
         ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths, deletePrivacyFolder: task.deletePrivacyFolder } : {}),
-        ...(task.status === 'failed' && task.detail
+        ...(task.browserTakeoverWaiting ? { failure: { message: task.detail ?? '', reason: BACKGROUND_TASK_BROWSER_TAKEOVER } }
+          : task.status === 'failed' && task.detail
           ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
           : {}),
         metadata: {

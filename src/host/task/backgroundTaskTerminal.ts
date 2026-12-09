@@ -12,6 +12,7 @@
 // 中段可恢复 error（terminal:false / warning 级）不再单独决定失败。判据与
 // createTerminalEventTracker（durableRunTerminal）同形：isTerminalAgentError。
 
+import { readStoredBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
 import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
 import { HostReasonCode, type AgentEvent } from '../../shared/contract';
 import type { SessionStatus } from '../../shared/contract/session';
@@ -62,7 +63,8 @@ export async function settleBackgroundOnTaskComplete(
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
     if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
-    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'completed' }, { summary: data.summary, duration });
+    const browserTakeoverServiceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
+    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'completed', browserTakeoverServiceKey }, { summary: data.summary, duration });
     return;
   }
   if (isSubTask && (hasApprovedRmSettlementTargets(sessionId, eventKey) || backgroundParentOwnsChildNotice(sessionId, eventKey))) return;
@@ -186,11 +188,16 @@ export async function closeBackgroundRunAtTerminal(
   const conclusionError = conclusion.status === 'error'
     ? { status: 'error' as const, errorMessage: formatRunTerminalConclusionFailure(conclusion), ...leftovers }
     : undefined;
-  const settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
+  let settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }
     : runError
       ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
       : conclusionError ?? { status: 'completed' as const, ...leftovers });
+  if (eventType === 'agent_complete' && !runError && !settlementInput.leftoverPaths?.length
+    && (settlementInput.status === 'completed' || conclusion.status === 'error')) {
+    const serviceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
+    if (serviceKey) settlementInput = { status: 'completed', browserTakeoverServiceKey: serviceKey };
+  }
   if (!backgroundManager.isInBackground(sessionId)) {
     const hasUnfinishedDelegates = recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
     return { settlementInput, inBackground: false, hasUnfinishedDelegates };
@@ -232,7 +239,8 @@ export async function settlePrimaryRunSessionStatus(
   const conclusion = eventType === 'agent_complete' && !runError
     ? await resolveStoredRunTerminalConclusion(sessionId, runId)
     : { status: 'completed' as const };
-  const status: SessionStatus = eventType === 'agent_cancelled'
+  const takeover = eventType === 'agent_complete' && !runError && await readStoredBrowserTakeoverTaskHandoff(sessionId);
+  const status: SessionStatus = takeover ? 'completed' : eventType === 'agent_cancelled'
     ? 'interrupted'
     : (runError && !runError.goalAbortOnly) || conclusion.status === 'error' ? 'error' : 'completed';
   const updatedAt = Date.now();
