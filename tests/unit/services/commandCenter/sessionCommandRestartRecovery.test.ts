@@ -170,15 +170,23 @@ describe('指挥台任务：宿主重启后的收口', () => {
       id: 'orphaned-takeover',
       source: 'session_command_center',
       sessionId: SESSION_ID,
+      title: 'Check orders',
+      toolCallId: 'takeover-delegate-call',
       status: 'failed',
       summary: 'Waiting for you',
       failure: { reason: BACKGROUND_TASK_BROWSER_TAKEOVER, message: 'Waiting for you' },
     });
-    await restartHost();
-    expect(getBackgroundTaskLedger().getTask('orphaned-takeover')).toMatchObject({
-      status: 'cancelled', summary: '',
+    getBackgroundTaskLedger().addOutputRef({
+      taskId: 'orphaned-takeover', type: 'url', uri: 'http://example.test/portal', label: 'Purchasing portal',
     });
-    expect(getBackgroundTaskLedger().getTask('orphaned-takeover')?.failure?.reason).toBeUndefined();
+    await restartHost();
+    const recovered = getBackgroundTaskLedger().getTask('orphaned-takeover');
+    expect(recovered).toMatchObject({
+      status: 'cancelled', summary: '', source: 'session_command_center', sessionId: SESSION_ID,
+      title: 'Check orders', toolCallId: 'takeover-delegate-call',
+      outputRefs: [expect.objectContaining({ uri: 'http://example.test/portal' })],
+    });
+    expect(recovered?.failure).toBeUndefined();
     expect(await transcript()).toHaveLength(0);
   });
 

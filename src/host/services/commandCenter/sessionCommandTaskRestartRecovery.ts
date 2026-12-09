@@ -469,15 +469,16 @@ export async function recoverInterruptedSessionCommandTasks(): Promise<number> {
   try {
     const db = getDatabase().getDb();
     if (db) {
-      ledger.setStore(new SqliteBackgroundTaskStore(db));
+      const store = new SqliteBackgroundTaskStore(db);
+      ledger.setStore(store);
       // Recovery also covers rows outside the UI's bounded recent-task list.
       const waiting = db.prepare(`
-        SELECT id, session_id AS sessionId
+        SELECT id
         FROM background_task_terminal_tasks
         WHERE source = 'session_command_center' AND status = 'failed'
           AND json_extract(task_json, '$.failure.reason') = ?
-      `).all(BACKGROUND_TASK_BROWSER_TAKEOVER) as Array<{ id: string; sessionId: string | null }>;
-      cancelOrphanedBrowserTakeoverTasks(waiting);
+      `).all(BACKGROUND_TASK_BROWSER_TAKEOVER) as Array<{ id: string }>;
+      cancelOrphanedBrowserTakeoverTasks(store, waiting.map(({ id }) => id));
     }
   } catch (error) {
     logger.warn('Background task store unavailable during restart recovery; ledger rows stay in memory', {

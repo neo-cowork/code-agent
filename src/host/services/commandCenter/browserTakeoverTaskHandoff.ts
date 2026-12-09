@@ -4,6 +4,7 @@ import type { Message } from '../../../shared/contract';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
+import type { BackgroundTaskStore } from '../../task/backgroundTaskStore';
 import { getTaskDeliveryFailure } from '../../task/taskDeliveryVerdict';
 import { createLogger } from '../infra/logger';
 import { notificationService } from '..';
@@ -95,10 +96,22 @@ export function settleBrowserTakeoverLedgerTask(taskId: string, claimed: boolean
 }
 
 /** Browser parks are process-local; recovered ledger rows can outlive their windows. */
-export function cancelOrphanedBrowserTakeoverTasks(rows: ReadonlyArray<{ id: string; sessionId: string | null }>): void {
+export function cancelOrphanedBrowserTakeoverTasks(
+  store: BackgroundTaskStore, taskIds: readonly string[], settledAt = Date.now(),
+): void {
   const registry = getConfiguredKeptBrowserRegistry();
-  for (const { id, sessionId } of rows) {
-    if (sessionId && registry?.getTakeoverParkAlive(sessionId)) continue;
-    settleBrowserTakeoverLedgerTask(id, false);
+  for (const id of taskIds) {
+    const task = store.loadTerminalTask(id);
+    if (task?.failure?.reason !== BACKGROUND_TASK_BROWSER_TAKEOVER) continue;
+    if (task.sessionId && registry?.getTakeoverParkAlive(task.sessionId)) continue;
+    store.persistTerminalTask({
+      ...task,
+      status: 'cancelled',
+      updatedAt: settledAt,
+      completedAt: settledAt,
+      summary: '',
+      metadata: task.metadata ? { ...task.metadata, resultMarkdown: undefined } : undefined,
+      failure: undefined,
+    });
   }
 }
