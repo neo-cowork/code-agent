@@ -196,8 +196,12 @@ describe('voice multi-slot coordinator', () => {
     expect(questions[0].options[0].description).toBe('前面的任务做完后，这个会自动开始。');
     assertPlainOverflowCard(questions[0]);
     expect(options).toEqual({ sessionId: 'session-1' });
+    expect(reply).toContain('短名9');
+    expect(reply).toContain('已通过 AskUserQuestion 请用户选择');
     expect(reply).toContain('等待回答');
+    expect(reply).toContain('不要替用户选');
     expect(reply).not.toContain('已经开始');
+    expect(reply).not.toMatch(/并发槽|槽|占满/);
     expect(workItems).toEqual([]);
     expect(runtime.startBackgroundTask).not.toHaveBeenCalled();
   });

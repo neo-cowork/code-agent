@@ -29,7 +29,11 @@ import {
   drainForegroundPermissionIsland,
   listForegroundPermissionRequests,
 } from '../../../src/web/foregroundPermissionRegistry';
-import { getTaskManager } from '../../../src/host/task/TaskManager';
+import { getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
+import { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
+import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
+import { clearSteerSupersede } from '../../../src/host/agent/steerSupersedeRegistry';
+import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { getModelAuthFailureMarker } from '../../../src/host/model/errorClassifier';
@@ -3915,6 +3919,70 @@ describe('createAgentRouter', () => {
       repository.mockRestore();
       resetPermissionModeManager();
       db.close();
+    }
+  });
+
+  // FB-3497：/api/interrupt 改向时，同会话后台任务 run（TaskManager 自己的审批岛）还挂着的卡也作废；
+  // 后台 run 继续跑，它再要同参数的同一操作不出卡、按已取代收口。
+  it('steer through /api/interrupt voids a real background task run approval and blocks its same-args re-request', async () => {
+    const sessionId = 'steer-background-task-approval';
+    const taskId = 'task-delete-old-drafts';
+    const restoreUi = overrideBrowserWindowInteractionProbe(() => true);
+    const events: Array<{ type: string; data?: unknown }> = [];
+    const holdBackgroundRun = Promise.withResolvers<void>();
+    // 只替掉驱动模型的那一段；后台 run 的 orchestrator 与它的审批岛都是真的。
+    const sendMessage = vi.spyOn(AgentOrchestrator.prototype, 'sendMessage').mockImplementation(() => holdBackgroundRun.promise);
+    resetTaskManager();
+    const manager = getTaskManager();
+    manager.initialize({
+      configService: { getSettings: () => baseSettings, isDevModeAutoApproveEnabled: () => false, getApiKey: () => '' } as never,
+      onAgentEvent: (_session, event) => { events.push(event); },
+    });
+    const handle = runRegistry.start({ runId: 'run-steer-background', sessionId, workspace: process.cwd() });
+    await handle.attach({ cancel: mockCancel, steer: mockSteer });
+    const run = manager.startBackgroundTask(taskId, sessionId, 'Delete the old drafts one at a time');
+    const permissionEvents = () => events.filter(event => event.type === 'permission_request')
+      .map(event => event.data as { id: string; parentToolUseId?: string; resolved?: boolean; decision?: string });
+    try {
+      await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());
+      const background = (manager as unknown as { backgroundRuns: Map<string, { orchestrator: AgentOrchestrator }> })
+        .backgroundRuns.get(taskId)!.orchestrator;
+      const command = 'rm old-draft-2.txt';
+      const askDelete = (toolCallId: string) => background.requestInteractiveToolPermission({
+        type: 'command', tool: 'Bash', sessionId, parentToolUseId: toolCallId, forceConfirm: true,
+        details: { command },
+        // toolExecutor 对同一份参数算出的账本形指纹（同一个函数）。
+        argsFingerprint: computeLedgerArgsSurvival('Bash', { command }).argsFingerprint,
+      });
+      const second = askDelete('call-delete-2');
+      const [pending] = manager.listPendingPermissionRequests();
+      expect(pending).toMatchObject({ sessionId, parentToolUseId: 'call-delete-2', backgroundLane: true });
+
+      const interrupted = await fetch(`${baseUrl}/api/interrupt`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, content: '别删了', clientMessageId: 'steer-stop-deleting' }),
+      });
+      expect(await interrupted.json()).toEqual({ success: true, data: { outcome: 'steered' } });
+      expect(mockSteer).toHaveBeenCalledWith('别删了', 'steer-stop-deleting', undefined, undefined, undefined, undefined);
+
+      // ① 后台任务 run 的待批卡被改向作废，run 本身继续。
+      expect(permissionEvents()).toContainEqual(expect.objectContaining({ id: pending.id, resolved: true, decision: 'superseded' }));
+      await expect(second).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(manager.listPendingPermissionRequests()).toEqual([]);
+      expect(manager.getBackgroundTaskState(taskId)?.status).toBe('running');
+
+      // ② 同参数再要：不出卡，直接按已取代收口。
+      await expect(askDelete('call-delete-2-again')).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(permissionEvents().filter(event => event.parentToolUseId === 'call-delete-2-again'))
+        .toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+      expect(manager.listPendingPermissionRequests()).toEqual([]);
+    } finally {
+      holdBackgroundRun.resolve();
+      await run;
+      sendMessage.mockRestore();
+      clearSteerSupersede(sessionId);
+      resetTaskManager();
+      restoreUi();
     }
   });
 

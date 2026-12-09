@@ -1,4 +1,8 @@
+import { CLOUD_CRON_APPROVAL_COPY } from '../../shared/i18n/cloudCronApproval';
+
 export const parkedApprovalInboxZh = {
+  parkedExpired: CLOUD_CRON_APPROVAL_COPY.zh.expired,
+  parkedCloudUnavailable: CLOUD_CRON_APPROVAL_COPY.zh.unavailable,
   parkedPendingAction: '一项待确认的操作',
   parkedWaitingLessThanMinute: '不到 1 分钟',
   parkedWaitingMinutes: '{n} 分钟',
@@ -29,6 +33,8 @@ export const parkedApprovalInboxZh = {
 };
 
 export const parkedApprovalInboxEn = {
+  parkedExpired: CLOUD_CRON_APPROVAL_COPY.en.expired,
+  parkedCloudUnavailable: CLOUD_CRON_APPROVAL_COPY.en.unavailable,
   parkedPendingAction: 'A pending action',
   parkedWaitingLessThanMinute: '<1 min',
   parkedWaitingMinutes: '{n} min',

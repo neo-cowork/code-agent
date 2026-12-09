@@ -132,7 +132,26 @@ describe('停止行标题：完整任务名，词边界截断，中文界面不�
     harness.messages.length = 0;
     harness.locale = 'en';
     await projectTerminalResult(makeTask({ title: 'Fetch GUI documentation', shortName: 'GUI' }), 'cancelled');
-    expect(stopNoteRows()[0].content).toBe('「Fetch GUI documentation」：This background task was cancelled.');
+    expect(stopNoteRows()[0].content).toBe('"Fetch GUI documentation": This background task was cancelled.');
+  });
+
+  it('English UI preserves a Chinese title in the early-stop projection', async () => {
+    harness.locale = 'en';
+    await projectTerminalResult(makeTask({
+      title: '抓取 GUI 文档', shortName: '抓取',
+      stopped: { content: 'The task reached its step limit.', kind: 'step_cap' },
+    }), 'failed');
+
+    expect(stopNoteRows()[0].content).toBe('"抓取 GUI 文档": The task reached its step limit.');
+  });
+
+  it('English UI keeps the truncation mark inside the quotes in a directly recorded note', async () => {
+    harness.locale = 'en';
+    await recordBackgroundTaskStopNote('session-label', 'Fetch the GUI documentation pages and summarise', 'The task stopped.', {
+      taskId: 'task-direct-en', kind: 'error',
+    });
+
+    expect(stopNoteRows()[0].content).toBe('"Fetch the GUI…": The task stopped.');
   });
 
   it('zh locale + English-only title + half-word short key falls back to the full title', async () => {

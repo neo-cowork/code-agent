@@ -644,6 +644,7 @@ export function PermissionCard({
       faceContent={<>
         <UserRequestQuote details={editable ? { ...request.details, userRequest: undefined } : request.details} labels={p} />
         {faceConsequence && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
+        {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
       details={
         <>

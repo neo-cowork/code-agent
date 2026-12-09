@@ -253,6 +253,7 @@ export const decisionCardZh = {
       deniedReasonWithNextStep: '{reason}。{nextStep}',
       settledTimeout: '已超时',
       settledSuperseded: '已被你的新消息取代',
+      settledSupersededHint: '要继续就直接跟 Neo 说',
       settledElsewhere: '已在其他设备处理',
       retry: '重试',
       retryPrompt: '刚才的审批超时了，请重试',
@@ -270,6 +271,7 @@ export const decisionCardZh = {
       writeback: {
         mailSendTitle: '发送邮件',
         outboundMaskedNote: '已去掉敏感信息，邮件里的 […hidden] 是打码后的内容，收件人看到的也是这样',
+        approvedBeforeRestartNote: '你重启前已批准过这份草稿',
         mailSendQuestion: '发这封邮件给 {target}？',
         mailSendQuestionFallback: '发这封邮件？',
         tmeetCreateTitle: '创建腾讯会议',
@@ -656,6 +658,7 @@ export const decisionCardEn: typeof decisionCardZh = {
       deniedReasonWithNextStep: '{reason}. {nextStep}',
       settledTimeout: 'Timed out',
       settledSuperseded: 'Superseded by your new message',
+      settledSupersededHint: 'To continue, just tell Neo',
       settledElsewhere: 'Already handled on another device',
       retry: 'Retry',
       retryPrompt: 'The approval timed out. Please retry.',
@@ -672,6 +675,7 @@ export const decisionCardEn: typeof decisionCardZh = {
       writeback: {
         mailSendTitle: 'Send email',
         outboundMaskedNote: 'Sensitive information removed. […hidden] markers in the email are masked content, and recipients will see them the same way.',
+        approvedBeforeRestartNote: 'You approved this draft before the restart.',
         mailSendQuestion: 'Send this email to {target}?',
         mailSendQuestionFallback: 'Send this email?',
         tmeetCreateTitle: 'Create Tencent Meeting',
