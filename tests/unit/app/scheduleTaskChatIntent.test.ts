@@ -26,6 +26,9 @@ const positives = [
   '每晨7点半提醒我查看日程',
   '每小时检查一次价格变化',
   '每隔2小时提醒我喝水',
+  '每两小时提醒我喝水',
+  '每半小时检查一次服务器状态',
+  '每隔半小时提醒我起身活动',
   '每周末上午10点整理一周笔记',
   '每个周末帮我备份照片',
   '每个月1号生成账单汇总',
@@ -75,7 +78,15 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
     })).toContain('schedule_task');
   });
 
-  it.each(['add automation tests to this repo', 'remind me tomorrow 3pm to call Mr Wang', '帮我明天下午3点提醒联系王先生', 'fix the backup error', 'hello'])('does not expose scheduling for %s', (text) => {
+  it.each([
+    'add automation tests to this repo',
+    'remind me tomorrow 3pm to call Mr Wang',
+    '帮我明天下午3点提醒联系王先生',
+    '定时提醒我明天下午3点给客户打电话',
+    '请把段落每隔一行空开',
+    'fix the backup error',
+    'hello',
+  ])('does not expose scheduling for %s', (text) => {
     expect(isScheduleTaskChatIntent(text)).toBe(false);
     expect(getTextForegroundToolNamesForPrompt(text)).not.toContain('schedule_task');
   });
@@ -157,6 +168,8 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
     '每晚北京时间 9 点提醒我整理周报',
     'every night at 9pm Beijing time remind me to organize my weekly report',
     'every 2 hours remind me to drink water',
+    '每两小时提醒我喝水',
+    '每半小时检查一次服务器状态',
     '定时提醒我提交周报',
   ])('withholds delegate_task and suppresses reminders on direct schedule creation: %s', (text) => {
     enableReadyReminders();
@@ -172,6 +185,15 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
   });
 
   it.each([
+    '每晚9点提醒我完成周报',
+    'every Fri at 5pm remind me to send the weekly update',
+  ])('withholds delegate_task even when recurring creation text mentions 完成/update: %s', (text) => {
+    const foreground = getTextForegroundToolNamesForPrompt(text);
+    expect(foreground).toContain('schedule_task');
+    expect(foreground).not.toContain('delegate_task');
+  });
+
+  it.each([
     ['how-to en', 'how do I create a scheduled task in Neo?', false],
     ['how-to zh', '怎么创建每天执行的定时任务？', false],
     ['failure log en', 'the daily auto backup failed, check the log', false],
@@ -181,6 +203,9 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
     ['reminder management en', 'show my weekly reminders', true],
     ['one-shot reminder en', 'remind me tomorrow 3pm to call Mr Wang', true],
     ['one-shot reminder zh', '帮我明天下午3点提醒联系王先生', true],
+    ['one-shot timed reminder zh', '定时提醒我明天下午3点给客户打电话', true],
+    ['daily news lookup zh', '帮我查一下每天的行业新闻，写一份今天的简报', false],
+    ['non-time interval spacing zh', '请把段落每隔一行空开', false],
     ['role proactivity', '每天最多提醒我一次', false],
     ['skill draft', '起草一个每天汇总日报的技能草稿', false],
     ['morning brief save draft', '存草稿 1，每天提醒我跟进', false],
