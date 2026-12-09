@@ -46,7 +46,7 @@ import { DiagramTextInput, AnnotTextDraftInput } from './DesignCanvasTextInputs'
 import { dispatchCanvasUndoKey } from './canvasUndoKeybinding';
 import { dispatchCanvasDeleteKey } from './canvasDeleteKeybinding';
 import type { ResizeScales } from './designCanvasResizeRatio';
-import { imageModelsWithCap } from '@shared/constants/visualModels';
+import { IMAGE_MULTI_REF, imageModelsWithCap } from '@shared/constants/visualModels';
 import { estimateImageCostCny, formatCny } from '@shared/media/imageCost';
 import { DESIGN_IMAGE_MODELS } from '@shared/constants/pricing';
 import {
@@ -258,7 +258,9 @@ export const DesignCanvas: React.FC<{
     if (annotating) return;
     const cur = useDesignCanvasStore.getState().selectedIds;
     if (additive) {
-      const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id].slice(-2);
+      const next = cur.includes(id)
+        ? cur.filter((x) => x !== id)
+        : [...cur, id].slice(-IMAGE_MULTI_REF.MAX_REFERENCE_IMAGES);
       setSelected(next);
     } else {
       setSelected([id]);
@@ -720,6 +722,15 @@ export const DesignCanvas: React.FC<{
     top: topBarBottom + 8,
     maxWidth: sidePanelOpen ? hintMaxWidth : 'calc(100% - 2rem)',
   };
+  const selectedImageCount = selectedIds.filter((id) => {
+    const node = visibleNodes.find((n) => n.id === id);
+    return node !== undefined && isImageNode(node);
+  }).length;
+  const diagramHintActive = diagramTool === 'connect' || (isShapeTool && diagramTool !== 'text');
+  const showReferenceHint =
+    ((selectedNode !== null && isReferenceNode(selectedNode)) || selectedImageCount >= 2) &&
+    !diagramHintActive &&
+    (size.w === 0 || hintSlotFits);
   const sidePanelTop = topBarBottom + 8;
 
   return (
@@ -984,6 +995,15 @@ export const DesignCanvas: React.FC<{
           style={hintSlotStyle}
         >
           {t.design.diagramDrawHint}
+        </div>
+      )}
+      {showReferenceHint && (
+        <div
+          data-testid="design-canvas-reference-hint"
+          className="pointer-events-none absolute left-4 z-10 rounded-md bg-zinc-900/85 px-2.5 py-1 text-[11px] leading-relaxed text-zinc-300 shadow"
+          style={hintSlotStyle}
+        >
+          {t.design.referenceHint}
         </div>
       )}
 
