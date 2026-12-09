@@ -256,8 +256,8 @@ You have a persistent, file-based memory system at: ~/.code-agent/memory/
 | user | Role, preferences, expertise | Personalize replies |
 | feedback | User corrections | Before similar tasks |
 | project | Context beyond code/git | Understand the task |
-| people | Role or organization | When asked about colleagues |
-| reference | External locations | Find external information |
+| people | Role or organization | Colleague questions |
+| reference | External locations | Lookups |
 
 ## Write Gate
 

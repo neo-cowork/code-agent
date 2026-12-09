@@ -143,8 +143,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v180: remove the unreachable gui_agent schema with its unused SDK.
 // sys-v183: integrate main's tool removal with the memory path and save guidance.
 // sys-v184: require the first write before acknowledging a saved preference.
-// sys-v185: integrate main's deferred memory read guidance.
-export const PROMPT_VERSION = 'sys-v185' as const;
+// sys-v186: compact memory guidance after main integration.
+export const PROMPT_VERSION = 'sys-v186' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
