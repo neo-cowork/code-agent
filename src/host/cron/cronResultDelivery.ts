@@ -1,6 +1,12 @@
+import { Cron } from 'croner';
 import type { ChannelAccount, ChannelAccountStatus } from '../../shared/contract/channel';
 import type { CronJobAction, CronJobDefinition, CronJobExecution, CronPushNote } from '../../shared/contract/cron';
-import { CRON_AGENT_SNAPSHOT, CRON_GUARDRAILS, CRON_RESULT_PUSH } from '../../shared/constants';
+import {
+  CHANNEL_CONNECT_RETRY,
+  CRON_AGENT_SNAPSHOT,
+  CRON_GUARDRAILS,
+  CRON_RESULT_PUSH,
+} from '../../shared/constants';
 import { isChannelConnectFailureRetryable } from '../channels/channelReconnectScheduler';
 import { createLogger } from '../services/infra/logger';
 
@@ -88,7 +94,12 @@ export function sanitizePushBody(rawWithDecisions: string): string {
 }
 
 const CHANNEL_ACCOUNTS_STORAGE_KEY = 'channel.accounts';
+const NEXT_TICK_HEADROOM_MS = 5_000;
 const RETRY_IN_PROGRESS_PATTERN = /\u6b63\u5728\u81ea\u52a8\u91cd\u8bd5|\u91cd\u8fde\u4e2d|\bretry(?:ing)?\b|\breconnect(?:ing)?\b/i;
+const RECONNECT_BACKOFF_ATTEMPT_PATTERN = /\u91cd\u8fde\u4e2d\uff08\u7b2c\s*(\d+)\s*\u6b21\uff09/;
+
+/** Accounts that already timed out while sitting in `disconnected` (e.g. manual disconnect); cleared once status changes. */
+const timedOutDisconnectedByManager = new WeakMap<object, Set<string>>();
 
 interface ChannelAccountLike {
   id: string;
@@ -122,8 +133,6 @@ function isChannelAccountReady(
   statusOverride?: ChannelAccountStatus,
 ): boolean {
   const status = statusOverride ?? account.status;
-  // Minimal unit-test doubles (e.g. cronService.test.ts) omit `status` while stubbing `.on`.
-  if (status === undefined) return true;
   if (status !== 'connected') return false;
   if (typeof channelManager.getActiveChannel === 'function') {
     return Boolean(channelManager.getActiveChannel(account.id));
@@ -135,20 +144,95 @@ function findTargetAccount(
   channelManager: ChannelManagerLike,
   accountRef: string,
 ): ChannelAccountLike | undefined {
-  const matches = channelManager
+  return channelManager
     .getAllAccounts()
-    .filter((account) => account.type === accountRef || account.name === accountRef);
-  if (matches.length <= 1) return matches[0];
-  return (
-    matches.find((account) => isChannelAccountReady(channelManager, account))
-    ?? matches.find((account) => account.enabled !== false)
-    ?? matches[0]
-  );
+    .find((account) => account.type === accountRef || account.name === accountRef);
 }
 
 function hasPendingChannelRetry(error?: string): boolean {
   if (!error) return false;
   return isChannelConnectFailureRetryable(error) || RETRY_IN_PROGRESS_PATTERN.test(error);
+}
+
+function parseReconnectBackoffAttempt(error?: string): number | undefined {
+  if (!error) return undefined;
+  const match = RECONNECT_BACKOFF_ATTEMPT_PATTERN.exec(error);
+  if (!match) return undefined;
+  const attempt = Number.parseInt(match[1] ?? '', 10);
+  return Number.isFinite(attempt) && attempt >= 1 ? attempt : undefined;
+}
+
+function scheduledBackoffDelayMs(attempt: number): number {
+  return Math.min(
+    CHANNEL_CONNECT_RETRY.INITIAL_DELAY_MS * 2 ** (attempt - 1),
+    CHANNEL_CONNECT_RETRY.MAX_DELAY_MS,
+  );
+}
+
+function intervalToMs(interval: number, unit: string): number | undefined {
+  if (!Number.isFinite(interval) || interval <= 0) return undefined;
+  switch (unit) {
+    case 'seconds': return interval * 1_000;
+    case 'minutes': return interval * 60_000;
+    case 'hours': return interval * 3_600_000;
+    case 'days': return interval * 86_400_000;
+    case 'weeks': return interval * 604_800_000;
+    default: return undefined;
+  }
+}
+
+/**
+ * Bound channel readiness wait so a recurring short-interval local job never holds
+ * `inFlightJobIds` past its next scheduled tick.
+ */
+function computeChannelReadyWaitMs(
+  definition: CronJobDefinition,
+  execution: CronJobExecution | undefined,
+): number {
+  const maxWait = CRON_GUARDRAILS.CHANNEL_READY_WAIT_MS;
+  const now = Date.now();
+  let nextTickAt: number | undefined;
+
+  if (definition.schedule.type === 'every') {
+    const intervalMs = intervalToMs(definition.schedule.interval, definition.schedule.unit);
+    if (intervalMs !== undefined) {
+      const startedAt = execution?.startedAt;
+      const anchor = startedAt !== undefined && startedAt <= now && now - startedAt < intervalMs
+        ? startedAt
+        : now;
+      nextTickAt = anchor + intervalMs;
+    }
+  } else if (definition.schedule.type === 'cron') {
+    try {
+      const next = new Cron(definition.schedule.expression, {
+        timezone: definition.schedule.timezone,
+      }).nextRun(new Date(now));
+      if (next) nextTickAt = next.getTime();
+    } catch {
+      // Invalid expression falls back to the default bounded wait.
+    }
+  }
+
+  if (nextTickAt === undefined) return maxWait;
+  const remainingBeforeNextTick = Math.max(0, nextTickAt - now - NEXT_TICK_HEADROOM_MS);
+  return Math.min(maxWait, remainingBeforeNextTick);
+}
+
+function markTimedOutDisconnected(channelManager: ChannelManagerLike, accountId: string): void {
+  let set = timedOutDisconnectedByManager.get(channelManager);
+  if (!set) {
+    set = new Set<string>();
+    timedOutDisconnectedByManager.set(channelManager, set);
+  }
+  set.add(accountId);
+}
+
+function clearTimedOutDisconnected(channelManager: ChannelManagerLike, accountId: string): void {
+  timedOutDisconnectedByManager.get(channelManager)?.delete(accountId);
+}
+
+function isTimedOutDisconnected(channelManager: ChannelManagerLike, accountId: string): boolean {
+  return timedOutDisconnectedByManager.get(channelManager)?.has(accountId) === true;
 }
 
 async function hasEnabledAccountOnDisk(accountRef: string): Promise<boolean> {
@@ -163,7 +247,11 @@ async function hasEnabledAccountOnDisk(accountRef: string): Promise<boolean> {
       const account = candidate as Partial<ChannelAccount>;
       return (account.type === accountRef || account.name === accountRef) && account.enabled !== false;
     });
-  } catch {
+  } catch (error) {
+    logger.warn('Failed to inspect persisted channel accounts', {
+      accountRef,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return false;
   }
 }
@@ -215,6 +303,9 @@ function waitForChannelAccountReady(
       const matchedEvent = statusEvent?.accountId === account.id ? statusEvent : undefined;
       const effectiveStatus = matchedEvent?.status ?? account.status;
       const effectiveError = matchedEvent?.error ?? account.errorMessage;
+      if (effectiveStatus && effectiveStatus !== 'disconnected') {
+        clearTimedOutDisconnected(channelManager, account.id);
+      }
       if (isChannelAccountReady(channelManager, account, effectiveStatus)) {
         return { ok: true, account };
       }
@@ -222,6 +313,13 @@ function waitForChannelAccountReady(
         return {
           ok: false,
           reason: `channel account "${accountRef}" failed to connect: ${effectiveError || 'error'}`,
+        };
+      }
+      const backoffAttempt = parseReconnectBackoffAttempt(effectiveError);
+      if (backoffAttempt !== undefined && scheduledBackoffDelayMs(backoffAttempt) >= waitMs) {
+        return {
+          ok: false,
+          reason: `channel account "${accountRef}" is waiting in reconnect backoff: ${effectiveError}`,
         };
       }
       return null;
@@ -257,6 +355,15 @@ function waitForChannelAccountReady(
       return;
     }
 
+    if (waitMs <= 0) {
+      const latest = findTargetAccount(channelManager, accountRef);
+      finish({
+        ok: false,
+        reason: `channel account "${accountRef}" is not connected (status: ${latest?.status ?? 'not_loaded'})`,
+      });
+      return;
+    }
+
     logger.info('Waiting for channel to become ready before pushing cron result', {
       accountRef,
       initialStatus: initialAccount?.status ?? 'not_loaded',
@@ -277,6 +384,9 @@ function waitForChannelAccountReady(
         });
         return;
       }
+      if (latest.status === 'disconnected') {
+        markTimedOutDisconnected(channelManager, latest.id);
+      }
       finish({
         ok: false,
         reason: `channel account "${accountRef}" did not connect within ${waitMs}ms (status: ${latest.status ?? 'unknown'})`,
@@ -289,6 +399,7 @@ function waitForChannelAccountReady(
 async function resolveReadyChannelAccount(
   channelManager: ChannelManagerLike,
   accountRef: string,
+  waitMs: number,
 ): Promise<ChannelReadyResult> {
   const initialAccount = findTargetAccount(channelManager, accountRef);
   const canListen = typeof channelManager.on === 'function';
@@ -301,19 +412,24 @@ async function resolveReadyChannelAccount(
     if (!(await hasEnabledAccountOnDisk(accountRef))) {
       return { ok: false, reason: `channel account "${accountRef}" is not configured` };
     }
-    return waitForChannelAccountReady(
-      channelManager,
-      accountRef,
-      undefined,
-      CRON_GUARDRAILS.CHANNEL_READY_WAIT_MS,
-    );
+    return waitForChannelAccountReady(channelManager, accountRef, undefined, waitMs);
   }
 
+  // Non-stateful test doubles that stub `.on` without populating `status` bypass lifecycle waiting.
+  if (initialAccount.status === undefined) {
+    return { ok: true, account: initialAccount };
+  }
+  if (initialAccount.status !== 'disconnected') {
+    clearTimedOutDisconnected(channelManager, initialAccount.id);
+  }
   if (isChannelAccountReady(channelManager, initialAccount)) {
     return { ok: true, account: initialAccount };
   }
   if (initialAccount.enabled === false) {
     return { ok: false, reason: `channel account "${accountRef}" is disabled` };
+  }
+  if (initialAccount.status === 'disconnected' && isTimedOutDisconnected(channelManager, initialAccount.id)) {
+    return { ok: false, reason: `channel account "${accountRef}" is disconnected` };
   }
   if (initialAccount.status === 'error' && !hasPendingChannelRetry(initialAccount.errorMessage)) {
     return {
@@ -321,12 +437,13 @@ async function resolveReadyChannelAccount(
       reason: `channel account "${accountRef}" failed to connect: ${initialAccount.errorMessage || 'error'}`,
     };
   }
-  return waitForChannelAccountReady(
-    channelManager,
-    accountRef,
-    initialAccount,
-    CRON_GUARDRAILS.CHANNEL_READY_WAIT_MS,
-  );
+  if (parseReconnectBackoffAttempt(initialAccount.errorMessage) !== undefined) {
+    return {
+      ok: false,
+      reason: `channel account "${accountRef}" is waiting in reconnect backoff: ${initialAccount.errorMessage}`,
+    };
+  }
+  return waitForChannelAccountReady(channelManager, accountRef, initialAccount, waitMs);
 }
 
 function extractPushText(result: unknown): string {
@@ -342,6 +459,7 @@ async function pushCronResult(
   definition: CronJobDefinition,
   result: unknown,
   executionId: string | undefined,
+  execution?: CronJobExecution,
 ): Promise<CronResultDeliveryOutcome> {
   const targetChannel = resolveTargetChannel(definition);
   if (!targetChannel) return { delivered: false };
@@ -382,7 +500,11 @@ async function pushCronResult(
       return fail(`push target "${targetChannel}" has no conversation id (expected "<channel>:<chatId>")`);
     }
 
-    const ready = await resolveReadyChannelAccount(channelManager, accountRef);
+    const ready = await resolveReadyChannelAccount(
+      channelManager,
+      accountRef,
+      computeChannelReadyWaitMs(definition, execution),
+    );
     if (!ready.ok) return fail(ready.reason);
     const targetAccount = ready.account;
 
@@ -420,16 +542,17 @@ export async function deliverCronResultToChannel(
   persistence: CronResultDeliveryPersistence,
   gate?: CronResultDeliverySkip,
 ): Promise<CronResultDeliveryOutcome> {
+  const executionsForJob = executions.get(definition.id) ?? [];
+  const execution = executionId
+    ? executionsForJob.find((candidate) => candidate.id === executionId)
+    : undefined;
   const outcome: CronResultDeliveryOutcome = gate
     ? { delivered: false, ...(resolveTargetChannel(definition) ? { note: gate.skip } : {}) }
-    : await pushCronResult(definition, result, executionId);
+    : await pushCronResult(definition, result, executionId, execution);
   if (outcome.delivered) {
     await rememberPushedBody(definition, outcome.pushedBody, persistence);
   }
-  if ((!outcome.reason && !outcome.note) || !executionId) return outcome;
-  const executionsForJob = executions.get(definition.id) ?? [];
-  const execution = executionsForJob.find((candidate) => candidate.id === executionId);
-  if (!execution) return outcome;
+  if ((!outcome.reason && !outcome.note) || !execution) return outcome;
   if (outcome.note) execution.pushNote = outcome.note;
   if (outcome.reason) {
     const note = `结果推送失败：${outcome.reason}`;

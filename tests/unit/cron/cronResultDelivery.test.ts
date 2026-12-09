@@ -461,13 +461,18 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
     };
   }
 
-  function runWithRecord(definition: CronJobDefinition, result: string) {
+  function runWithRecord(
+    definition: CronJobDefinition,
+    result: unknown,
+    startedAt?: number,
+  ) {
     const execution: CronJobExecution = {
       id: 'exec-wait-1',
       jobId: definition.id,
       runsOn: 'local',
       status: 'completed',
       scheduledAt: 1,
+      ...(startedAt === undefined ? {} : { startedAt }),
       retryAttempt: 0,
       result,
     };
@@ -484,6 +489,7 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
 
   it('waits for a connecting enabled account to become active and sends masked text', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
     const account: MockAccount = {
       id: 'acc-1',
       name: '飞书 · Neo 助手',
@@ -518,6 +524,7 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
 
   it('waits for a disk-configured enabled account that has not finished loadAccounts() yet', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
     const harness = createEventedChannelManager([]);
     secureStorageGet.mockImplementation((key) =>
       key === 'channel.accounts'
@@ -556,6 +563,7 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
 
   it('keeps waiting through a retryable transient error until the retry connects', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
     const account: MockAccount = {
       id: 'acc-retry',
       name: '飞书测试',
@@ -584,6 +592,7 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
 
   it('fails immediately in 0ms with not configured when absent from memory and SecureStorage', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
     const harness = createEventedChannelManager([]);
     secureStorageGet.mockReturnValue(undefined);
 
@@ -602,6 +611,7 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
 
   it('fails after CHANNEL_READY_WAIT_MS timeout without updating lastPushedResult', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
     const account: MockAccount = {
       id: 'acc-timeout',
       name: '飞书测试',
@@ -622,10 +632,120 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
     expect(sendMessage).not.toHaveBeenCalled();
     expect(persistAction).not.toHaveBeenCalled();
     expect(harness.listenerCount()).toBe(0);
+
+    // 同一 disconnected 账号超时后，后续运行不重复空等 45s，立即失败；恢复连接后自动恢复。
+    const second = runWithRecord(job('feishu:oc_group1'), '第二次超时内容');
+    const secondResult = await second.outcome;
+    expect(secondResult.delivered).toBe(false);
+    expect(secondResult.reason).toContain('disconnected');
+    expect(harness.listenerCount()).toBe(0);
+
+    harness.setStatus('acc-timeout', 'connected', { attachActiveChannel: true });
+    const third = await runWithRecord(job('feishu:oc_group1'), '恢复后内容').outcome;
+    expect(third).toEqual({ delivered: true, pushedBody: '恢复后内容', note: 'pushed' });
+  });
+
+  it('caps readiness wait before the next tick of a short-interval local job', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-12-09T12:00:20Z').getTime();
+    vi.setSystemTime(now);
+    const account: MockAccount = {
+      id: 'acc-cadence',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'connecting',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([account]);
+    const shortIntervalJob: CronJobDefinition = {
+      ...job('feishu:oc_group1'),
+      scheduleType: 'every',
+      schedule: { type: 'every', interval: 60, unit: 'seconds' },
+    };
+
+    // 本趟已跑 20s，距下次 60s tick 剩 40s，留 5s 余量 → 最多等 35s，不会占满 45s 导致下趟被跳过。
+    const { outcome } = runWithRecord(shortIntervalJob, '高频任务正文', now - 20_000);
+    await vi.advanceTimersByTimeAsync(35_000);
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain('35000ms');
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('fails fast without waiting when an account is already parked in reconnect backoff', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const account: MockAccount = {
+      id: 'acc-backoff',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'connecting',
+      enabled: true,
+      errorMessage: '重连中（第 1 次）：连不上飞书服务器，正在自动重试',
+    };
+    const harness = createEventedChannelManager([account]);
+
+    const { execution, outcome, persistAction } = runWithRecord(job('feishu:oc_group1'), '退避期间内容');
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain('reconnect backoff');
+    expect(execution.error).toContain('结果推送失败');
+    expect(persistAction).not.toHaveBeenCalled();
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('preserves first-match account selection and does not switch bots when another feishu account is connected', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const firstDisabled: MockAccount = {
+      id: 'acc-primary',
+      name: '飞书主号',
+      type: 'feishu',
+      status: 'disconnected',
+      enabled: false,
+    };
+    const secondConnected: MockAccount = {
+      id: 'acc-secondary',
+      name: '飞书副号',
+      type: 'feishu',
+      status: 'connected',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([firstDisabled, secondConnected]);
+    harness.setStatus('acc-secondary', 'connected', { attachActiveChannel: true });
+
+    const { outcome } = runWithRecord(job('feishu:oc_group1'), '不许切号');
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain('disabled');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('unwraps shell action stdout and masks sensitive text before sending', async () => {
+    const shellDefinition: CronJobDefinition = {
+      ...job('feishu:oc_group1'),
+      action: { type: 'shell', command: 'cat digest.txt' },
+    };
+    const { outcome } = runWithRecord(shellDefinition, {
+      stdout: '周报卡号 4111 1111 1111 1111\n',
+      stderr: '',
+    });
+    const result = await outcome;
+
+    expect(result).toEqual({
+      delivered: true,
+      pushedBody: '周报卡号 4111 1111 1111 1111',
+      note: 'pushed',
+    });
+    expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', '周报卡号 [credit card hidden]');
   });
 
   it('aborts early without waiting for timeout when the account is disabled', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
     const account: MockAccount = {
       id: 'acc-disabled',
       name: '飞书测试',
@@ -653,6 +773,7 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
 
   it('aborts early without waiting for timeout on a permanent connect error', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
     const account: MockAccount = {
       id: 'acc-perm-err',
       name: '飞书测试',
