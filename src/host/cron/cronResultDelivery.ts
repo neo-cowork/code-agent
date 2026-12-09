@@ -1,5 +1,10 @@
+import type { ChannelAccount, ChannelAccountStatus } from '../../shared/contract/channel';
 import type { CronJobAction, CronJobDefinition, CronJobExecution, CronPushNote } from '../../shared/contract/cron';
-import { CRON_AGENT_SNAPSHOT, CRON_RESULT_PUSH } from '../../shared/constants';
+import { CRON_AGENT_SNAPSHOT, CRON_GUARDRAILS, CRON_RESULT_PUSH } from '../../shared/constants';
+import { isChannelConnectFailureRetryable } from '../channels/channelReconnectScheduler';
+import { createLogger } from '../services/infra/logger';
+
+const logger = createLogger('CronResultDelivery');
 import { guardOutboundText } from '../security/sensitiveDataGuard';
 import { saveCronExecution, upsertCronExecutionInMemory } from './cronPersistence';
 import { truncateUtf8Snapshot } from './cronAgentPrompt';
@@ -82,6 +87,257 @@ export function sanitizePushBody(rawWithDecisions: string): string {
   return plainBody || summaries.join('\n');
 }
 
+const CHANNEL_ACCOUNTS_STORAGE_KEY = 'channel.accounts';
+const RETRY_IN_PROGRESS_PATTERN = /\u6b63\u5728\u81ea\u52a8\u91cd\u8bd5|\u91cd\u8fde\u4e2d|\bretry(?:ing)?\b|\breconnect(?:ing)?\b/i;
+
+interface ChannelAccountLike {
+  id: string;
+  name: string;
+  type: string;
+  status?: ChannelAccountStatus;
+  enabled?: boolean;
+  errorMessage?: string;
+}
+
+interface ChannelManagerLike {
+  getAllAccounts: () => ChannelAccountLike[];
+  sendMessage: (
+    accountId: string,
+    chatId: string,
+    content: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  getActiveChannel?: (accountId: string) => unknown;
+  on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  removeListener?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+}
+
+type ChannelReadyResult =
+  | { ok: true; account: ChannelAccountLike }
+  | { ok: false; reason: string };
+
+function isChannelAccountReady(
+  channelManager: ChannelManagerLike,
+  account: ChannelAccountLike,
+  statusOverride?: ChannelAccountStatus,
+): boolean {
+  const status = statusOverride ?? account.status;
+  // Minimal unit-test doubles (e.g. cronService.test.ts) omit `status` while stubbing `.on`.
+  if (status === undefined) return true;
+  if (status !== 'connected') return false;
+  if (typeof channelManager.getActiveChannel === 'function') {
+    return Boolean(channelManager.getActiveChannel(account.id));
+  }
+  return true;
+}
+
+function findTargetAccount(
+  channelManager: ChannelManagerLike,
+  accountRef: string,
+): ChannelAccountLike | undefined {
+  const matches = channelManager
+    .getAllAccounts()
+    .filter((account) => account.type === accountRef || account.name === accountRef);
+  if (matches.length <= 1) return matches[0];
+  return (
+    matches.find((account) => isChannelAccountReady(channelManager, account))
+    ?? matches.find((account) => account.enabled !== false)
+    ?? matches[0]
+  );
+}
+
+function hasPendingChannelRetry(error?: string): boolean {
+  if (!error) return false;
+  return isChannelConnectFailureRetryable(error) || RETRY_IN_PROGRESS_PATTERN.test(error);
+}
+
+async function hasEnabledAccountOnDisk(accountRef: string): Promise<boolean> {
+  try {
+    const { getSecureStorage } = await import('../services/core/secureStorage');
+    const raw = getSecureStorage().get(CHANNEL_ACCOUNTS_STORAGE_KEY as never);
+    if (!raw) return false;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return false;
+    return parsed.some((candidate) => {
+      if (!candidate || typeof candidate !== 'object') return false;
+      const account = candidate as Partial<ChannelAccount>;
+      return (account.type === accountRef || account.name === accountRef) && account.enabled !== false;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function waitForChannelAccountReady(
+  channelManager: ChannelManagerLike,
+  accountRef: string,
+  initialAccount: ChannelAccountLike | undefined,
+  waitMs: number,
+): Promise<ChannelReadyResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let seenInMemory = Boolean(initialAccount);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const unsubscribe = (event: string, listener: (...args: unknown[]) => void): void => {
+      if (typeof channelManager.off === 'function') {
+        channelManager.off(event, listener);
+      } else if (typeof channelManager.removeListener === 'function') {
+        channelManager.removeListener(event, listener);
+      }
+    };
+
+    const finish = (outcome: ChannelReadyResult): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      unsubscribe('account_status_change', onStatusChange);
+      unsubscribe('accounts_changed', onAccountsChanged);
+      resolve(outcome);
+    };
+
+    const evaluate = (
+      statusEvent?: { accountId: string; status: ChannelAccountStatus; error?: string },
+    ): ChannelReadyResult | null => {
+      const account = findTargetAccount(channelManager, accountRef);
+      if (!account) {
+        return seenInMemory
+          ? { ok: false, reason: `channel account "${accountRef}" is not configured` }
+          : null;
+      }
+      seenInMemory = true;
+      if (account.enabled === false) {
+        return { ok: false, reason: `channel account "${accountRef}" is disabled` };
+      }
+      const matchedEvent = statusEvent?.accountId === account.id ? statusEvent : undefined;
+      const effectiveStatus = matchedEvent?.status ?? account.status;
+      const effectiveError = matchedEvent?.error ?? account.errorMessage;
+      if (isChannelAccountReady(channelManager, account, effectiveStatus)) {
+        return { ok: true, account };
+      }
+      if (effectiveStatus === 'error' && !hasPendingChannelRetry(effectiveError)) {
+        return {
+          ok: false,
+          reason: `channel account "${accountRef}" failed to connect: ${effectiveError || 'error'}`,
+        };
+      }
+      return null;
+    };
+
+    const onStatusChange = (...args: unknown[]): void => {
+      const [accountId, status, error] = args as [string, ChannelAccountStatus, string | undefined];
+      const resolution = evaluate({ accountId, status, error });
+      if (resolution) {
+        if (resolution.ok) {
+          logger.info('Channel ready for cron result push', { accountRef, accountId: resolution.account.id });
+        }
+        finish(resolution);
+      }
+    };
+
+    const onAccountsChanged = (): void => {
+      const resolution = evaluate();
+      if (resolution) {
+        if (resolution.ok) {
+          logger.info('Channel ready for cron result push', { accountRef, accountId: resolution.account.id });
+        }
+        finish(resolution);
+      }
+    };
+
+    channelManager.on?.('account_status_change', onStatusChange);
+    channelManager.on?.('accounts_changed', onAccountsChanged);
+
+    const immediate = evaluate();
+    if (immediate) {
+      finish(immediate);
+      return;
+    }
+
+    logger.info('Waiting for channel to become ready before pushing cron result', {
+      accountRef,
+      initialStatus: initialAccount?.status ?? 'not_loaded',
+      waitMs,
+    });
+
+    timer = setTimeout(() => {
+      const finalCheck = evaluate();
+      if (finalCheck) {
+        finish(finalCheck);
+        return;
+      }
+      const latest = findTargetAccount(channelManager, accountRef);
+      if (!latest) {
+        finish({
+          ok: false,
+          reason: `channel account "${accountRef}" did not load within ${waitMs}ms`,
+        });
+        return;
+      }
+      finish({
+        ok: false,
+        reason: `channel account "${accountRef}" did not connect within ${waitMs}ms (status: ${latest.status ?? 'unknown'})`,
+      });
+    }, waitMs);
+    timer.unref?.();
+  });
+}
+
+async function resolveReadyChannelAccount(
+  channelManager: ChannelManagerLike,
+  accountRef: string,
+): Promise<ChannelReadyResult> {
+  const initialAccount = findTargetAccount(channelManager, accountRef);
+  const canListen = typeof channelManager.on === 'function';
+  if (!canListen) {
+    if (!initialAccount) return { ok: false, reason: `channel account "${accountRef}" is not configured` };
+    return { ok: true, account: initialAccount };
+  }
+
+  if (!initialAccount) {
+    if (!(await hasEnabledAccountOnDisk(accountRef))) {
+      return { ok: false, reason: `channel account "${accountRef}" is not configured` };
+    }
+    return waitForChannelAccountReady(
+      channelManager,
+      accountRef,
+      undefined,
+      CRON_GUARDRAILS.CHANNEL_READY_WAIT_MS,
+    );
+  }
+
+  if (isChannelAccountReady(channelManager, initialAccount)) {
+    return { ok: true, account: initialAccount };
+  }
+  if (initialAccount.enabled === false) {
+    return { ok: false, reason: `channel account "${accountRef}" is disabled` };
+  }
+  if (initialAccount.status === 'error' && !hasPendingChannelRetry(initialAccount.errorMessage)) {
+    return {
+      ok: false,
+      reason: `channel account "${accountRef}" failed to connect: ${initialAccount.errorMessage || 'error'}`,
+    };
+  }
+  return waitForChannelAccountReady(
+    channelManager,
+    accountRef,
+    initialAccount,
+    CRON_GUARDRAILS.CHANNEL_READY_WAIT_MS,
+  );
+}
+
+function extractPushText(result: unknown): string {
+  if (typeof result === 'string') return result;
+  if (result && typeof result === 'object' && 'stdout' in result) {
+    const stdout = (result as { stdout?: unknown }).stdout;
+    if (typeof stdout === 'string') return stdout;
+  }
+  return String(result);
+}
+
 async function pushCronResult(
   definition: CronJobDefinition,
   result: unknown,
@@ -91,7 +347,7 @@ async function pushCronResult(
   if (!targetChannel) return { delivered: false };
   if (!result) return { delivered: false, note: 'empty-result' };
 
-  const body = sanitizePushBody(String(result));
+  const body = sanitizePushBody(extractPushText(result));
   if (!body) return { delivered: false, note: 'empty-body' };
   // 字面去重（免费路径，不受任何开关限制；借鉴 OWB scheduler.js:293「跟上次真推出去的比」）：
   // 正文与上次真推成功的一字不差就不推。判错最坏是少推一条重复内容，不是永远不知道。
@@ -116,16 +372,19 @@ async function pushCronResult(
   const { account: accountRef, chatId } = parseTarget(targetChannel);
   try {
     const { getChannelManager } = await import('../channels/channelManager');
-    const channelManager = getChannelManager();
-    const accounts = channelManager.getAllAccounts();
-    const targetAccount = accounts.find(
-      (account) => account.type === accountRef || account.name === accountRef,
-    );
-    if (!targetAccount) return fail(`channel account "${accountRef}" is not configured`);
+    const channelManager = getChannelManager() as unknown as ChannelManagerLike;
     if (!chatId) {
+      const existing = findTargetAccount(channelManager, accountRef);
+      if (!existing && (typeof channelManager.on !== 'function' || !(await hasEnabledAccountOnDisk(accountRef)))) {
+        return fail(`channel account "${accountRef}" is not configured`);
+      }
       // 🚫 不许猜一个会话 id 顶上：猜错就是把任务结果发给了错误的人。
       return fail(`push target "${targetChannel}" has no conversation id (expected "<channel>:<chatId>")`);
     }
+
+    const ready = await resolveReadyChannelAccount(channelManager, accountRef);
+    if (!ready.ok) return fail(ready.reason);
+    const targetAccount = ready.account;
 
     // 出站掩码（N-OUTBOUND-SENSITIVE-GUARD）：真发出去的正文过 shape-only 掩码；
     // 去重键 dedupBody 与 execution.result 仍持原文——原文只留本地，出口只见掩码。
