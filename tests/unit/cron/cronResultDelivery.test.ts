@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobAction, CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
-import { CRON_AGENT_SNAPSHOT } from '../../../src/shared/constants';
+import { CRON_AGENT_SNAPSHOT, CRON_GUARDRAILS } from '../../../src/shared/constants';
 import { truncateUtf8Snapshot } from '../../../src/host/cron/cronAgentPrompt';
 import { extractCronAlertText } from '../../../src/shared/cronRunDigest';
 
@@ -8,9 +9,15 @@ import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
 
 const sendMessage = vi.fn();
 const getAllAccounts = vi.fn();
+const secureStorageGet = vi.fn<(key: string) => string | undefined>();
+let currentChannelManager: Record<string, unknown> = { getAllAccounts, sendMessage };
 
 vi.mock('../../../src/host/channels/channelManager', () => ({
-  getChannelManager: () => ({ getAllAccounts, sendMessage }),
+  getChannelManager: () => currentChannelManager,
+}));
+
+vi.mock('../../../src/host/services/core/secureStorage', () => ({
+  getSecureStorage: () => ({ get: secureStorageGet }),
 }));
 
 const { deliverCronResultToChannel } = await import('../../../src/host/cron/cronResultDelivery');
@@ -47,10 +54,17 @@ function deliver(definition: CronJobDefinition, result: unknown) {
 const feishuAccount = { id: 'account-uuid', name: '飞书 · Neo 助手', type: 'feishu' };
 
 beforeEach(() => {
+  currentChannelManager = { getAllAccounts, sendMessage };
   sendMessage.mockReset();
   getAllAccounts.mockReset();
+  secureStorageGet.mockReset();
+  secureStorageGet.mockReturnValue(undefined);
   getAllAccounts.mockReturnValue([feishuAccount]);
   sendMessage.mockResolvedValue({ success: true, messageId: 'om_1' });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('deliverCronResultToChannel', () => {
@@ -388,5 +402,425 @@ describe('deliverCronResultToChannel push note on the run record', () => {
     const { execution, outcome } = run(job(undefined), '内容');
     await outcome;
     expect(execution.pushNote).toBeUndefined();
+  });
+});
+
+// ============================================================================
+// N-OUTBOUND-SENSITIVE-GUARD-FU1-CRON-DELIVERY — 通道就绪等待（重启/重连竞态）
+// ============================================================================
+describe('deliverCronResultToChannel channel readiness wait', () => {
+  interface MockAccount {
+    id: string;
+    name: string;
+    type: string;
+    status: 'disconnected' | 'connecting' | 'connected' | 'error';
+    enabled: boolean;
+    errorMessage?: string;
+  }
+
+  function createEventedChannelManager(initialAccounts: MockAccount[]) {
+    const emitter = new EventEmitter();
+    let accounts = initialAccounts;
+    const activeChannels = new Map<string, object>();
+
+    const manager = {
+      getAllAccounts: () => accounts,
+      getActiveChannel: (accountId: string) => activeChannels.get(accountId),
+      sendMessage,
+      on: (event: string, listener: (...args: unknown[]) => void) => emitter.on(event, listener),
+      off: (event: string, listener: (...args: unknown[]) => void) => emitter.off(event, listener),
+    };
+    currentChannelManager = manager;
+
+    return {
+      emitter,
+      setAccounts(next: MockAccount[], emitAccountsChanged = false) {
+        accounts = next;
+        if (emitAccountsChanged) emitter.emit('accounts_changed', accounts);
+      },
+      setStatus(
+        accountId: string,
+        status: MockAccount['status'],
+        options?: { error?: string; attachActiveChannel?: boolean },
+      ) {
+        const target = accounts.find((account) => account.id === accountId);
+        if (target) {
+          target.status = status;
+          target.errorMessage = options?.error;
+        }
+        if (options?.attachActiveChannel) {
+          activeChannels.set(accountId, { sendMessage });
+        } else if (status !== 'connected') {
+          activeChannels.delete(accountId);
+        }
+        emitter.emit('account_status_change', accountId, status, options?.error);
+      },
+      listenerCount() {
+        return emitter.listenerCount('account_status_change') + emitter.listenerCount('accounts_changed');
+      },
+    };
+  }
+
+  function runWithRecord(
+    definition: CronJobDefinition,
+    result: unknown,
+    startedAt?: number,
+  ) {
+    const execution: CronJobExecution = {
+      id: 'exec-wait-1',
+      jobId: definition.id,
+      runsOn: 'local',
+      status: 'completed',
+      scheduledAt: 1,
+      ...(startedAt === undefined ? {} : { startedAt }),
+      retryAttempt: 0,
+      result,
+    };
+    const executions = new Map<string, CronJobExecution[]>([[definition.id, [execution]]]);
+    const persistAction = vi.fn(async (_jobId: string, action: CronJobAction) => {
+      definition.action = action;
+    });
+    const outcome = deliverCronResultToChannel(definition, result, executions, execution.id, {
+      getLatestDefinition: () => definition,
+      persistAction,
+    });
+    return { execution, outcome, persistAction };
+  }
+
+  it('waits for a connecting enabled account to become active and sends masked text', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const account: MockAccount = {
+      id: 'acc-1',
+      name: '飞书 · Neo 助手',
+      type: 'feishu',
+      status: 'connecting',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([account]);
+    const rawBody = '周报摘要：测试卡 4111 1111 1111 1111 已核对。';
+    const maskedBody = '周报摘要：测试卡 [credit card hidden] 已核对。';
+
+    const { execution, outcome, persistAction } = runWithRecord(job('feishu:oc_group1'), rawBody);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // 模拟真实飞书握手顺序：channel 先发 status_change('connected')，此时 activeChannels 尚未挂载；
+    // 随后 ChannelManager 挂载 activeChannels 并再次发 account_status_change('connected')。
+    harness.setStatus('acc-1', 'connected', { attachActiveChannel: false });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    harness.setStatus('acc-1', 'connected', { attachActiveChannel: true });
+    const result = await outcome;
+
+    expect(result).toEqual({ delivered: true, pushedBody: rawBody, note: 'pushed' });
+    expect(sendMessage).toHaveBeenCalledWith('acc-1', 'oc_group1', maskedBody);
+    expect(execution.pushNote).toBe('pushed');
+    expect(execution.error).toBeUndefined();
+    expect(persistAction).toHaveBeenCalledTimes(1);
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('waits for a disk-configured enabled account that has not finished loadAccounts() yet', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const harness = createEventedChannelManager([]);
+    secureStorageGet.mockImplementation((key) =>
+      key === 'channel.accounts'
+        ? JSON.stringify([{ id: 'acc-disk', name: '飞书测试', type: 'feishu', enabled: true, status: 'disconnected' }])
+        : undefined,
+    );
+    const rawBody = '重启补跑周报：卡号 4111 1111 1111 1111。';
+
+    const { execution, outcome, persistAction } = runWithRecord(job('feishu:oc_group1'), rawBody);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // 模拟 channelManager.loadAccounts() 静默加载账号（不发 accounts_changed），随后 connectAccount 开始连接
+    const loaded: MockAccount = {
+      id: 'acc-disk',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'disconnected',
+      enabled: true,
+    };
+    harness.setAccounts([loaded], false);
+    harness.setStatus('acc-disk', 'connecting');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    harness.setStatus('acc-disk', 'connected', { attachActiveChannel: true });
+    const result = await outcome;
+
+    expect(result).toEqual({ delivered: true, pushedBody: rawBody, note: 'pushed' });
+    expect(sendMessage).toHaveBeenCalledWith('acc-disk', 'oc_group1', '重启补跑周报：卡号 [credit card hidden]。');
+    expect(execution.pushNote).toBe('pushed');
+    expect(execution.error).toBeUndefined();
+    expect(persistAction).toHaveBeenCalledTimes(1);
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('keeps waiting through a retryable transient error until the retry connects', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const account: MockAccount = {
+      id: 'acc-retry',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'connecting',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([account]);
+
+    const { execution, outcome } = runWithRecord(job('feishu:oc_group1'), '重试后送达');
+    await vi.advanceTimersByTimeAsync(50);
+
+    harness.setStatus('acc-retry', 'error', { error: '连不上飞书服务器，正在自动重试' });
+    harness.setStatus('acc-retry', 'connecting', { error: '重连中（第 1 次）：连不上飞书服务器，正在自动重试' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    harness.setStatus('acc-retry', 'connected', { attachActiveChannel: true });
+    const result = await outcome;
+
+    expect(result).toEqual({ delivered: true, pushedBody: '重试后送达', note: 'pushed' });
+    expect(execution.pushNote).toBe('pushed');
+    expect(execution.error).toBeUndefined();
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('fails immediately in 0ms with not configured when absent from memory and SecureStorage', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const harness = createEventedChannelManager([]);
+    secureStorageGet.mockReturnValue(undefined);
+
+    const { execution, outcome, persistAction } = runWithRecord(job('feishu:oc_group1'), '内容');
+    // 不推进任何 fake timer，必须立即 settle
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain('not configured');
+    expect(execution.error).toContain('结果推送失败');
+    expect(execution.pushNote).toBeUndefined();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(persistAction).not.toHaveBeenCalled();
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('fails after CHANNEL_READY_WAIT_MS timeout without updating lastPushedResult', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const account: MockAccount = {
+      id: 'acc-timeout',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'disconnected',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([account]);
+
+    const { execution, outcome, persistAction } = runWithRecord(job('feishu:oc_group1'), '超时内容');
+    await vi.advanceTimersByTimeAsync(CRON_GUARDRAILS.CHANNEL_READY_WAIT_MS);
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain(`${CRON_GUARDRAILS.CHANNEL_READY_WAIT_MS}ms`);
+    expect(execution.error).toContain('结果推送失败');
+    expect(execution.pushNote).toBeUndefined();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(persistAction).not.toHaveBeenCalled();
+    expect(harness.listenerCount()).toBe(0);
+
+    // 同一 disconnected 账号超时后，后续运行不重复空等 45s，立即失败；恢复连接后自动恢复。
+    const second = runWithRecord(job('feishu:oc_group1'), '第二次超时内容');
+    const secondResult = await second.outcome;
+    expect(secondResult.delivered).toBe(false);
+    expect(secondResult.reason).toContain('disconnected');
+    expect(harness.listenerCount()).toBe(0);
+
+    harness.setStatus('acc-timeout', 'connected', { attachActiveChannel: true });
+    const third = await runWithRecord(job('feishu:oc_group1'), '恢复后内容').outcome;
+    expect(third).toEqual({ delivered: true, pushedBody: '恢复后内容', note: 'pushed' });
+  });
+
+  it('caps readiness wait before the wall-clock next tick of a short-interval local job', async () => {
+    vi.useFakeTimers();
+    // 钟面 :50 重启补跑 1 分钟周期任务：intervalToCron 下一跳在 :00（10s 后），留 5s 余量 → 最多等 5s，
+    // 绝不跨过 :00 导致下一趟被 inFlightJobIds/protect 跳过。
+    vi.setSystemTime(new Date('2026-12-09T12:00:50Z'));
+    const account: MockAccount = {
+      id: 'acc-cadence',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'connecting',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([account]);
+    const shortIntervalJob: CronJobDefinition = {
+      ...job('feishu:oc_group1'),
+      scheduleType: 'every',
+      schedule: { type: 'every', interval: 1, unit: 'minutes' },
+    };
+
+    const { outcome } = runWithRecord(shortIntervalJob, '高频任务正文');
+    await vi.advanceTimersByTimeAsync(5_000);
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain('5000ms');
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('still delivers immediately when an inbound error left status=error on an active channel', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const account: MockAccount = {
+      id: 'acc-active-err',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'connected',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([account]);
+    harness.setStatus('acc-active-err', 'connected', { attachActiveChannel: true });
+    // 模拟 ChannelManager.ts:393 入站处理抛错：只把 status 写成 error，不摘 activeChannels。
+    account.status = 'error';
+    account.errorMessage = 'inbound handler failed';
+
+    const { execution, outcome } = runWithRecord(job('feishu:oc_group1'), '仍可投递的正文');
+    const result = await outcome;
+
+    expect(result).toEqual({ delivered: true, pushedBody: '仍可投递的正文', note: 'pushed' });
+    expect(sendMessage).toHaveBeenCalledWith('acc-active-err', 'oc_group1', '仍可投递的正文');
+    expect(execution.pushNote).toBe('pushed');
+    expect(execution.error).toBeUndefined();
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('fails fast without waiting when an account is already parked in reconnect backoff beyond wait budget', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const account: MockAccount = {
+      id: 'acc-backoff',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'connecting',
+      enabled: true,
+      errorMessage: '重连中（第 2 次）：连不上飞书服务器，正在自动重试',
+    };
+    const harness = createEventedChannelManager([account]);
+
+    const { execution, outcome, persistAction } = runWithRecord(job('feishu:oc_group1'), '退避期间内容');
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain('reconnect backoff');
+    expect(execution.error).toContain('结果推送失败');
+    expect(persistAction).not.toHaveBeenCalled();
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('preserves first-match account selection and does not switch bots when another feishu account is connected', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const firstDisabled: MockAccount = {
+      id: 'acc-primary',
+      name: '飞书主号',
+      type: 'feishu',
+      status: 'disconnected',
+      enabled: false,
+    };
+    const secondConnected: MockAccount = {
+      id: 'acc-secondary',
+      name: '飞书副号',
+      type: 'feishu',
+      status: 'connected',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([firstDisabled, secondConnected]);
+    harness.setStatus('acc-secondary', 'connected', { attachActiveChannel: true });
+
+    const { outcome } = runWithRecord(job('feishu:oc_group1'), '不许切号');
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain('disabled');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('unwraps shell action stdout and masks sensitive text before sending', async () => {
+    const shellDefinition: CronJobDefinition = {
+      ...job('feishu:oc_group1'),
+      action: { type: 'shell', command: 'cat digest.txt' },
+    };
+    const { outcome } = runWithRecord(shellDefinition, {
+      stdout: '周报卡号 4111 1111 1111 1111\n',
+      stderr: '',
+    });
+    const result = await outcome;
+
+    expect(result).toEqual({
+      delivered: true,
+      pushedBody: '周报卡号 4111 1111 1111 1111',
+      note: 'pushed',
+    });
+    expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', '周报卡号 [credit card hidden]');
+  });
+
+  it('aborts early without waiting for timeout when the account is disabled', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const account: MockAccount = {
+      id: 'acc-disabled',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'connecting',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([account]);
+
+    const { execution, outcome, persistAction } = runWithRecord(job('feishu:oc_group1'), '停用内容');
+    await vi.advanceTimersByTimeAsync(50);
+
+    account.enabled = false;
+    harness.setAccounts([account], true);
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain('disabled');
+    expect(execution.error).toContain('结果推送失败');
+    expect(execution.pushNote).toBeUndefined();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(persistAction).not.toHaveBeenCalled();
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('aborts early without waiting for timeout on a permanent connect error', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const account: MockAccount = {
+      id: 'acc-perm-err',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'connecting',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([account]);
+
+    const { execution, outcome, persistAction } = runWithRecord(job('feishu:oc_group1'), '凭据错内容');
+    await vi.advanceTimersByTimeAsync(50);
+
+    harness.setStatus('acc-perm-err', 'error', { error: '飞书应用凭据或权限有误，请检查 App ID 和 App Secret' });
+    const result = await outcome;
+
+    expect(result.delivered).toBe(false);
+    expect(result.reason).toContain('failed to connect');
+    expect(execution.error).toContain('结果推送失败');
+    expect(execution.pushNote).toBeUndefined();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(persistAction).not.toHaveBeenCalled();
+    expect(harness.listenerCount()).toBe(0);
   });
 });

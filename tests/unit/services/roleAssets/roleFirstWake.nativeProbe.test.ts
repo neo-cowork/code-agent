@@ -251,6 +251,39 @@ describe('醒来前探测 unchecked 的 native 连接器', () => {
     expect(fake.state.grants).toBe(0);
   });
 
+  it('(e2) EventKit denial in first wake logs the reason and the next wake re-probes after grant', async () => {
+    enableCalendar(true);
+    fake.state.status = 2;
+    await seedCalendarRole('cal-denied-role');
+
+    await enqueueFirstWake('cal-denied-role', {
+      runner: async (input) => {
+        harness.runnerCalls.push(input);
+        return { finalOutput: '你好。' };
+      },
+    });
+    const deniedState = await completedWake('cal-denied-role');
+
+    expect(deniedState).toMatchObject({ sourcesMode: 'none', sourceNames: [] });
+    expect(harness.logs.warn).toContain('Native connector probe failed (connector: calendar): calendar_denied');
+    expect(harness.logs.info).toContain('Native connectors not counted as sources — not enabled: []; probe-failed: [calendar]; unavailable: []');
+    expect(fake.state.grants).toBe(0);
+    expect(harness.registry!.get('calendar')!.getCachedStatus!().readiness).toBe('unchecked');
+
+    fake.state.status = 3;
+    await seedCalendarRole('cal-granted-role');
+    await enqueueFirstWake('cal-granted-role', {
+      runner: async (input) => {
+        harness.runnerCalls.push(input);
+        return { finalOutput: '你好。' };
+      },
+    });
+    const grantedState = await completedWake('cal-granted-role');
+
+    expect(grantedState).toMatchObject({ sourcesMode: 'connected', sourceNames: ['Calendar'] });
+    expect(fake.state.grants).toBe(0);
+  });
+
   it('(f) declared calendar in daily wake probes only calendar and lists it', async () => {
     const spies = watchAllConnectorProbes();
 
