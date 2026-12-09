@@ -34,7 +34,7 @@ const SCHEDULE_MANAGEMENT_RE =
   /查看|查询|查找|列出|显示|有哪些|有什么|修改|更改|调整|改到|改成|改一下|删除|删掉|移除|取消|停用|禁用|暂停|关闭|启用|开启|恢复|重命名|完成.{0,6}(?:提醒|待办|任务)|推迟|提前|已有|现有的|当前的|\b(?:show|list|view|find|search|edit|change|modify|move|reschedule|delete|remove|cancel|disable|pause|stop|enable|resume|rename)\b|\b(?:read|get|check|update|complete)\s+(?:my|the|all|existing|current)\s+(?:(?:daily|weekly|monthly|hourly|recurring|scheduled|automation)\s+)?(?:tasks?|reminders?|schedules?|jobs?|logs?)\b/i;
 
 const SCHEDULE_EXPLICIT_CLI_DEV_OR_ROLE_RE =
-  /终端|命令行|脚本|代码|代码库|代码仓|这个仓库|仓库里|git\s*提交|代码提交|代码分支|git\s*分支|重构|编译|构建|安装依赖|角色|指派|委派|派给|\b(?:bash|zsh|shell|terminal|cli|command\s+line|script|crontab|launchd|launchctl|systemd|osascript|spawn_agent|codebase|repo(?:sitory)?|refactor|compile|deploy|role|sub-?agent)\b|\b(?:python|node|npm|git)\s+(?:script|command|repo|branch|commit|test|install|run|build)\b|\b(?:write|run|fix|debug|review)\s+(?:a\s+)?(?:python|node|shell|bash)?\s*(?:script|code)\b/i;
+  /终端|命令行|脚本|代码|代码库|代码仓|这个仓库|仓库里|git\s*提交|代码提交|代码分支|git\s*分支|重构|编译|构建|安装依赖|角色|指派|委派|派给|\b(?:bash|zsh|shell|terminal|cli|command\s+line|script|crontab|launchd|launchctl|systemd|applescript|spawn_agent|codebase|repo(?:sitory)?|refactor|compile|deploy|role|sub-?agent)\b|\b(?:python|node|npm|git)\s+(?:script|command|repo|branch|commit|test|install|run|build)\b|\b(?:write|run|fix|debug|review)\s+(?:a\s+)?(?:python|node|shell|bash)?\s*(?:script|code)\b/i;
 
 function isRecurringOrExplicitTask(text: string): boolean {
   return EXPLICIT_SCHEDULE_TASK_RE.test(text)
