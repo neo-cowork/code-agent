@@ -114,6 +114,11 @@ function markMailReadReady(noAccessibleAccounts?: boolean): void {
   }
 }
 
+/** A passed check whose latest passive reading could not confirm the grant. Status looks unchecked. */
+export function isMailGrantWithheld(): boolean {
+  return mailReadiness === 'ready' && mailGrantUnconfirmed;
+}
+
 export function resetMailConnectorReadiness(): void {
   clearMailReadinessState();
   resetPassiveAutomationBridge();

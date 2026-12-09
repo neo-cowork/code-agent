@@ -321,6 +321,42 @@ describe('mail get_status after Automation grant through real protocol dispatch'
     }
   });
 
+  it.each(paths)('%s does not probe when a prior ready check is withheld after Mail quit (-600)', async (path) => {
+    seam.automationCode = 0;
+    await mailConnector.execute('probe_access', {});
+    expect(mailConnector.getCachedStatus!()).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+
+    seam.observedExec = [];
+    seam.automationCode = -600;
+    seam.script = { stdout: '163' };
+
+    const first = await dispatchMail(path, { action: 'get_status' });
+    const second = await dispatchMail(path, { action: 'get_status' });
+
+    expect(seam.observedExec).toEqual([]);
+    for (const result of [first, second]) {
+      expect(result.error).toBeUndefined();
+      expect(result.success).toBe(true);
+      expect(result.metadata?.status).toMatchObject({
+        connected: false,
+        readiness: 'unchecked',
+        detailCode: 'unchecked',
+      });
+      expect(result.output).toContain('还没检查邮件的访问权限');
+      expect(String(result.metadata?.modelGuidance ?? '')).not.toMatch(/重新连接|Reconnect/);
+    }
+
+    seam.script = {
+      stdout: '163',
+      onSettle: () => {
+        seam.automationCode = 0;
+      },
+    };
+    await mailConnector.execute('probe_access', {});
+    expect(seam.observedExec).toEqual([{ cmd: 'osascript', timeout: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS }]);
+    expect(mailConnector.getCachedStatus!()).toMatchObject({ connected: true, readiness: 'ready' });
+  });
+
   it.each(paths)('%s routes remaining unchecked mail status to mailUnchecked Check guidance instead of reconnectExit', async (path) => {
     const unchecked: ConnectorStatus = {
       connected: false,

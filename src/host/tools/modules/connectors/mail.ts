@@ -21,6 +21,7 @@ import type {
 import { getConnectorRegistry } from '../../../connectors';
 import type { Connector } from '../../../connectors/base';
 import type { MailSyncResult } from '../../../connectors/native/mailSync';
+import { isMailGrantWithheld } from '../../../connectors/native/mail';
 import {
   appleScriptFailureLogDetail,
   describeAppleScriptFailure,
@@ -438,7 +439,9 @@ async function executeMail(
         detailCode?: NativeConnectorDetailCode;
         capabilities: string[];
       };
-      if (status.connected === false && status.readiness === 'unchecked') {
+      // Withheld grant uses the same unchecked shape as never-checked. Probing would launch Mail
+      // and wait out the permission-dialog budget while the passive reading is still not running.
+      if (status.connected === false && status.readiness === 'unchecked' && !isMailGrantWithheld()) {
         let probe = pendingAccessProbes.get(connector);
         if (!probe) {
           ctx.logger.debug('mail', { action: 'probe_access', requestedAction: action });
