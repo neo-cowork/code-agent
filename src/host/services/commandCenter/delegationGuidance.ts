@@ -62,6 +62,10 @@ export function isDelegatedTaskPrompt(text: string): boolean {
   return text.startsWith(DELEGATED_SCOPE_RULE);
 }
 
+export function delegatedOriginalUserRequest(text: string): string | undefined {
+  return /<original_user_request[^>]*>([\s\S]*?)<\/original_user_request>/i.exec(text)?.[1]?.trim();
+}
+
 /** The human-readable plan inside an already wrapped prompt; any other text is returned unchanged. */
 export function delegatedPlanText(text: string): string {
   if (!isDelegatedTaskPrompt(text)) return text;
@@ -107,6 +111,10 @@ export function bouncedExcelCallsNote(calls: ReadonlyArray<Record<string, unknow
  * the user's message rides along only so a drafted fallback cannot replace the named method.
  */
 
+const SCREEN_CAPTURE_INTENT = /截图|截屏|截[^\n，。]{0,16}屏幕|\b(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|capture (?:the |my |this )?screen)\b/iu;
+const SCREEN_CAPTURE_RULE = 'For any screen capture in this task, call the screenshot tool instead of Bash or screencapture. '
+  + 'Omit outputPath unless <original_user_request> explicitly asks for a save path or filename.';
+
 export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string): string {
   return [
     DELEGATED_SCOPE_RULE,
@@ -115,6 +123,7 @@ export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string)
     DELEGATED_USER_COMMAND_RULE,
     ...(originalRequest ? [
       DELEGATED_CONTEXT_RULE,
+      ...(SCREEN_CAPTURE_INTENT.test(originalRequest) ? [SCREEN_CAPTURE_RULE] : []),
       '<original_user_request context_only="true">', originalRequest, '</original_user_request>',
     ] : []),
     DELEGATED_TASK_PLAN_TAG, plan, '</drafted_task_plan>',

@@ -39,7 +39,10 @@ export function resolveFileUrl(filePath: string): string {
     const normalized = filePath.replace(/\\/g, '/');
     // 聊天上传副本（<数据目录>/uploads）含视频/音频等非图片，必须走通用 workspace 文件路由，截图路由只认图片。
     const isChatUploadCopy = normalized.includes(`/${CONFIG_DIR_NEW}`) && normalized.includes(`/${CHAT_UPLOAD_SUBDIR_NAME}/`);
-    if (!isChatUploadCopy && (normalized.includes(`/${CONFIG_DIR_NEW}/`) || normalized.includes(`/${CONFIG_DIR_DEV}/`))) {
+    if (!isChatUploadCopy && (
+      normalized.includes(`/${CONFIG_DIR_NEW}/`)
+      || normalized.includes(`/${CONFIG_DIR_DEV}/`)
+    )) {
       return resolveScreenshotUrl(filePath);
     }
 

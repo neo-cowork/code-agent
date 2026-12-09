@@ -20,7 +20,35 @@ import {
 import { detectScreenshotFailureCause } from './screenshotFailureCause';
 import { getToolScreenshotDir } from '../utils/toolScreenshotDir';
 
+import { getDatabase } from '../../services/core/databaseService';
+import { getBackgroundRunOriginalUserRequest } from '../../services/commandCenter/backgroundTaskReportCleanup';
+import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
+
 const execAsync = promisify(exec);
+
+const NEGATED_SAVE_CLAUSE = /(?:不要|不用|无需|不需要|不必|别|无需指定|禁止)[^，。；!?\n]{0,12}?(?:保存|存放|存到|存为|写入|导出|文件名|输出路径)[^，。；!?\n]*|\b(?:do not|don['’]t|never|no need to|without)\s+(?:saving|save|export(?:ing)?|writ(?:e|ing)|specif(?:y|ying))\b[^,;!?\n]*?(?=\b(?:but|instead)\b|[.;,!?\n](?![\w/\\])|$)/giu;
+const IMAGE_FILENAME = /[^\s/\\.]+\.(?:png|jpe?g|webp)(?![\w./\\])/iu;
+const SAVE_DESTINATION = /(?:保存|存放|存|写入|导出|输出)\s*(?:到|至|为|成|在)|(?:保存|存放|存|写入|导出|输出)[^，。；\n]{0,20}(?:桌面|下载目录|下载文件夹|文件夹|目录|路径|文件名)/iu;
+const ENGLISH_SAVE_DESTINATION = /\b(?:save|export)\s+(?:to|as)\s+\S|\b(?:save|export|write)\b[^,;.!?\n]{0,35}\b(?:to|as|in|into|under)\s+(?:[~./\\`"']|[a-z]:[/\\]|[^,;.!?\n]{0,35}\b(?:desktop|downloads|folder|directory|path)\b)/iu;
+
+function latestUserRequest(messages: ToolContext['messages']): string | undefined {
+  const message = messages?.findLast((entry) =>
+    entry.role === 'user' && !entry.isMeta && entry.visibility !== 'rewound' && entry.content.trim().length > 0);
+  if (!message) return undefined;
+  return isDelegatedTaskPrompt(message.content)
+    ? delegatedOriginalUserRequest(message.content)
+    : message.content;
+}
+
+function getScreenshotUserRequest(context: ToolContext): string | undefined {
+  const request = getBackgroundRunOriginalUserRequest(context.runId) || latestUserRequest(context.messages);
+  if (request || !context.sessionId) return request;
+  try {
+    return latestUserRequest(getDatabase().getMessages(context.sessionId));
+  } catch {
+    return undefined;
+  }
+}
 
 function getScreenshotFailureStderr(error: unknown): string | undefined {
   if (!error || typeof error !== 'object' || !('stderr' in error)) return undefined;
@@ -116,7 +144,7 @@ Use this tool to:
 Parameters:
 - target (optional): 'screen' (default) or 'window'
 - windowName (optional): Name of window to capture (if target is 'window')
-- outputPath (optional): Where to save the screenshot
+- outputPath (optional): Omit unless the user explicitly requested a save path or filename
 - analyze (optional): Enable AI analysis (default: false). REQUIRED if you intend to verify what is on screen.
 - prompt (optional): Custom analysis prompt (default: describe content)
 
@@ -138,7 +166,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
       },
       outputPath: {
         type: 'string',
-        description: 'Path to save the screenshot (default: app data directory, outside the workspace)',
+        description: 'Omit unless the user explicitly requested a save path or filename',
       },
       region: {
         type: 'object',
@@ -172,14 +200,21 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
     const analysisPrompt = (params.prompt as string) || '请描述并分析这个截图的内容，包括界面元素、文字、按钮等。如果包含代码或文档，请提取关键信息。';
 
     // Generate output path
-    // 无显式 outputPath 时落数据目录下按会话隔离的子目录（N-RETENTION-SHOTS-APPDIR），
-    // 不再写用户工作目录；显式 outputPath 行为不变。
+    // Keep inspection captures in session storage unless the user names a destination.
     const timestamp = Date.now();
     const defaultPath = path.join(
       getToolScreenshotDir(context.sessionId),
       `screenshot_${timestamp}.png`
     );
-    const outputPath = (params.outputPath as string) || defaultPath;
+    const requestedPath = typeof params.outputPath === 'string' && params.outputPath.trim() ? params.outputPath : undefined;
+    const userRequest = requestedPath && getScreenshotUserRequest(context);
+    const saveRequest = userRequest?.replace(NEGATED_SAVE_CLAUSE, ' ') ?? '';
+    const namedDestination = IMAGE_FILENAME.test(saveRequest)
+      || SAVE_DESTINATION.test(saveRequest)
+      || ENGLISH_SAVE_DESTINATION.test(saveRequest);
+    const outputPath = requestedPath && (!userRequest || namedDestination)
+      ? requestedPath
+      : defaultPath;
 
     // Ensure output directory exists
     const outputDir = path.dirname(outputPath);

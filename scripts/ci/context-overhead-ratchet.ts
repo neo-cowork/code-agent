@@ -13,8 +13,7 @@
 // 新增 deferred 工具不增加每轮固定开销，把它锁进棘轮只会制造无意义的基线维护。
 //
 // 确定性口径（同配置两次运行必须逐字节同数）：
-//   - CODE_AGENT_HOME 指向空临时目录，CODE_AGENT_DATA_DIR 为其默认配置子目录 → 无 SOUL.md / prompts-overrides /
-//     config.json，全部走内置默认文本（probe 实测 buildPrompt() 两次调用逐字节相同）
+//   - 在空临时目录加载内置配置。计数前恢复默认数据目录写法，排除临时路径的随机长度与分词差异。
 //   - Date 钉死在 FIXED_MEASURE_CLOCK（today anchor / WebSearch dynamicDescription
 //     都是日期函数，不钉会出现跨日漂移）
 //   - 诊断值 deferred 展开/折叠对比同样受上述口径约束
@@ -80,11 +79,10 @@ function readBaseline(): RatchetBaseline {
 const FIXED_MEASURE_CLOCK_MS = new Date('2026-08-14T04:00:00Z').getTime();
 
 const measureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-overhead-ratchet-'));
-// Measure default-directory bytes while keeping all configuration reads/writes isolated.
-// A non-default data dir renders its absolute slot path, whose length is not fixed overhead.
+const measureDataDir = path.join(measureDir, CONFIG_DIR_NEW);
 process.env.CODE_AGENT_HOME = measureDir;
-process.env.CODE_AGENT_DATA_DIR = path.join(measureDir, CONFIG_DIR_NEW);
-fs.mkdirSync(process.env.CODE_AGENT_DATA_DIR);
+process.env.CODE_AGENT_DATA_DIR = measureDataDir;
+fs.mkdirSync(measureDataDir);
 
 // 环境里的 Jev key（官方 TYPESAFE_API_KEY / OpenRouter OPENROUTER_API_KEY）会把条件工具
 // decide 翻进 <deferred-tools> 折叠索引；智谱 key（ZHIPU_API_KEY / ZHIPU_OFFICIAL_API_KEY）
@@ -149,7 +147,7 @@ async function main(): Promise<void> {
   // 1) 默认配置系统提示词
   const systemPrompt = buildPrompt();
   if (systemPrompt.length < 1000) fail(`buildPrompt() 只返回 ${systemPrompt.length} 字符，构建链路坏了，不是变省了`);
-  const systemPromptTokens = estimateTokens(systemPrompt);
+  const systemPromptTokens = estimateTokens(systemPrompt.replaceAll(measureDataDir, `~/${CONFIG_DIR_NEW}`));
 
   // 2) <deferred-tools> 折叠索引块（默认参数 = builtin-only、无 MCP、无 denied/allowlist）
   const summary = getDeferredToolsSummary([], undefined);

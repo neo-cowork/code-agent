@@ -4,8 +4,10 @@ import os from 'os';
 import path from 'path';
 import type { Request, Response } from 'express';
 
+const appPaths = vi.hoisted(() => ({ dataDir: '/fake/userdata' }));
+
 vi.mock('../../../src/host/platform/appPaths', () => ({
-  getUserDataPath: () => '/fake/userdata',
+  getUserDataPath: () => appPaths.dataDir,
 }));
 
 vi.mock('../../../src/host/services/infra/browser/managedBrowserHelpers', () => ({
@@ -34,7 +36,11 @@ function mockRes() {
 }
 
 describe('handleScreenshot whitelist', () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    appPaths.dataDir = '/fake/userdata';
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   it('serves browser screenshots from the runtime userData/screenshots dir', () => {
     vi.spyOn(fs, 'existsSync').mockReturnValue(true);
@@ -242,6 +248,53 @@ describe('handleScreenshot whitelist', () => {
     handleScreenshot(mockReq('/tmp/evil/.code-agent/native-desktop/screenshots/a.png'), res);
 
     expect(res.statusCode).toBe(403);
+  });
+
+  it.each(['.code-agent-dev2', 'custom-data'])('serves managed images and denies symlink escapes under %s', (dataName) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-managed-capture-'));
+    try {
+      const dataDir = path.join(home, dataName);
+      vi.stubEnv('CODE_AGENT_HOME', home);
+      vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
+      appPaths.dataDir = dataDir;
+      const dir = path.join(dataDir, 'tool-screenshots', 'session');
+      fs.mkdirSync(dir, { recursive: true });
+      const imagePath = path.join(dir, 'screenshot_123.png');
+      const notePath = path.join(dir, 'notes.md');
+      const outside = path.join(home, 'outside.png');
+      fs.writeFileSync(imagePath, 'png');
+      fs.writeFileSync(notePath, 'private');
+      fs.writeFileSync(outside, 'png');
+      fs.symlinkSync(outside, path.join(dir, 'escape.png'));
+      fs.symlinkSync(notePath, path.join(dir, 'disguised.png'));
+      const pipe = vi.fn();
+      const stream = vi.spyOn(fs, 'createReadStream').mockReturnValue({ pipe } as unknown as fs.ReadStream);
+
+      for (const target of [imagePath, `~/${path.relative(home, imagePath)}`]) {
+        const res = mockRes();
+        handleScreenshot(mockReq(target), res);
+        expect(res.statusCode).toBe(0);
+        expect(res.headers['Content-Type']).toBe('image/png');
+      }
+      expect(stream).toHaveBeenCalledTimes(2);
+      expect(stream).toHaveBeenCalledWith(fs.realpathSync(imagePath));
+
+      for (const name of ['notes.md', 'escape.png', 'disguised.png']) {
+        const res = mockRes();
+        handleScreenshot(mockReq(path.join(dir, name)), res);
+        expect(res.statusCode).toBe(403);
+      }
+      const root = path.dirname(dir);
+      const moved = path.join(home, 'moved-outside');
+      fs.renameSync(root, moved);
+      fs.symlinkSync(moved, root);
+      const res = mockRes();
+      handleScreenshot(mockReq(imagePath), res);
+      expect(res.statusCode).toBe(403);
+      expect(stream).toHaveBeenCalledTimes(2);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('denies traversal that escapes the screenshots dir', () => {
