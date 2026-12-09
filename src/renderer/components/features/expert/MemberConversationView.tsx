@@ -26,6 +26,9 @@ import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../ut
 import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
+import type { SwarmAgentToolStep, ToolStepOutcome, ToolStepStatus } from '@shared/contract';
+import type { BashStep } from '@shared/contract/backgroundTask';
+import type { Translations } from '../../../i18n';
 import {
   describeLastToolFailure,
   describeLastToolStep,
@@ -48,6 +51,33 @@ import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 const RUN_TRAIL_LIMIT = 12;
 const LIVE_NODE_STATUSES = new Set(['running', 'running-recovered']);
 const LIVE_TASK_STATUSES = new Set(['queued', 'running']);
+
+type StepRender = [ToolStepStatus, { notRun?: boolean; skipped?: boolean } | undefined];
+
+/**
+ * 步骤结局 → humanizeToolStep 的 status 与 renderContext：执行了但失败走 failed 词表；从未执行时 Bash 沿用
+ * 既有整句（skipped），其余工具走「未执行 · 请求…」；没带结局（结果未到）= 旧词形。
+ */
+function stepRender(outcome: ToolStepOutcome | undefined, isBash: boolean): StepRender {
+  if (outcome === 'notRun') return isBash ? ['completed', { skipped: true }] : ['failed', { notRun: true }];
+  if (outcome === 'failed') return ['failed', undefined];
+  return ['completed', undefined];
+}
+
+function bashStepLabel(step: BashStep, t: Translations): string {
+  const [status, renderContext] = stepRender(step.notRun ? 'notRun' : step.failed ? 'failed' : undefined, true);
+  return humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, status, undefined, renderContext);
+}
+
+/** 每个工具名最近一次有结局的调用（toolSteps 按调用序，倒着遇到的第一条就是）。 */
+function latestToolOutcomes(steps: SwarmAgentToolStep[] | undefined): Map<string, ToolStepOutcome> {
+  const latest = new Map<string, ToolStepOutcome>();
+  for (let index = (steps?.length ?? 0) - 1; index >= 0; index -= 1) {
+    const step = steps?.[index];
+    if (step?.status && !latest.has(step.tool)) latest.set(step.tool, step.status);
+  }
+  return latest;
+}
 
 type MemberDurationCopy = {
   durationUnderOneSecond: string;
@@ -252,18 +282,23 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // D2 最近动作：contextSnapshot.tools 是执行器每轮真实用过的工具名（去重后最近 6 个），
   // 经 task:progress → agentUpdated 一路活着送到 store。工具名对非程序员没意义，
   // 过一遍聊天流那套 humanizeToolStep；没有 args 时它落到各类目的人话兜底句。
+  // 结局（失败 / 未执行）随快照带来：Bash 看 bashSteps 自己的标记，其余工具在 toolSteps 里取该工具
+  // 最近一次调用——同一个工具调过多次时，这一行说的是最新那次。
   const recentActions = useMemo(() => {
     const snapshot = liveContextSnapshot ?? agent?.contextSnapshot;
     // 去重后的 tools 会把多条 Bash 折成一个名字；每次 Bash 的 description 随快照带来，
     // 逐条过 humanizeToolStep 的描述过滤（命令样/错语种退通用文案），连续命令才分得清。
     const bashRows = [...(snapshot?.bashSteps ?? [])].reverse().map((step, index) => ({
       key: `Bash-step-${index}`,
-      label: humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, 'completed', undefined, step.notRun ? { skipped: true } : undefined),
+      label: bashStepLabel(step, t),
     }));
+    const outcomes = latestToolOutcomes(snapshot?.toolSteps);
+    const toolRow = (tool: string, index: number) => {
+      const [status, renderContext] = stepRender(outcomes.get(tool), tool === 'Bash' || tool === 'bash');
+      return { key: `${tool}-${index}`, label: humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext) };
+    };
     return [...(snapshot?.tools ?? [])].reverse().flatMap((tool, index) => (
-      (tool === 'Bash' || tool === 'bash') && bashRows.length > 0
-        ? bashRows
-        : [{ key: `${tool}-${index}`, label: humanizeToolStep(tool, undefined, t) }]
+      (tool === 'Bash' || tool === 'bash') && bashRows.length > 0 ? bashRows : [toolRow(tool, index)]
     ));
   }, [liveContextSnapshot, agent?.contextSnapshot, t]);
 
@@ -333,10 +368,11 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       const currentAction = plainNode
         ? describeLastToolStep(plainNode.lastToolStep, t, activityStatus)
         : describeLastToolStep(plainTask?.progress?.lastToolStep, t, activityStatus);
-    // 委派任务的 Bash 步骤逐条一行（任务结束后仍在），描述过同一过滤，缺描述/命令样退通用文案。
+    // 委派任务的 Bash 步骤逐条一行（任务结束后仍在），描述过同一过滤，缺描述/命令样退通用文案；
+    // 执行失败 / 被拒未执行的步骤按步骤自带的结局换词形，不写成「运行了」。
     const stepRows = (plainNode?.bashSteps ?? plainTask?.progress?.bashSteps ?? []).map((step, index) => ({
       key: `step-${index}`,
-      label: humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, 'completed', undefined, step.notRun ? { skipped: true } : undefined),
+      label: bashStepLabel(step, t),
     }));
     const dispatchedTask = plainNode?.task ?? plainTask?.title ?? '';
     const dispatchedGoal = plainTask ? delegatedTaskGoal(sessionMessages, plainTask.toolCallId) : '';
