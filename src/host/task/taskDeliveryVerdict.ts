@@ -8,6 +8,7 @@ import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { isBashToolName } from '../tools/toolNames';
 import { shortenDisplayPaths } from '../agent/workspacePathDisplay';
 import { formatMailSendBlockedReceipt, formatSessionTaskCommandFailed } from '../../shared/constants/sessionCommandCenter';
+import { isPlanningBookkeepingToolName } from '../../shared/utils/planningToolNames';
 
 export type TaskDeliveryFailure = SessionTaskDeliveryFailure | 'write_failed' | 'user_denied' | 'command_failed';
 
@@ -47,6 +48,36 @@ function bashExecuteSuccessCounts(command: unknown): boolean {
 /** 成功的执行类工具是否算「有进展」：证明得了只读的 Bash 不算。判决与失败文案共用这一条清零规则。 */
 function executeSuccessClearsFailure(toolName: string, command: unknown): boolean {
   return !isBashToolName(toolName) || bashExecuteSuccessCounts(command);
+}
+
+function isDeliverableWriteSuccess(
+  toolName: string,
+  result: ToolResult,
+  permissionLevel: string | undefined,
+): boolean {
+  if (!result.success || permissionLevel !== 'write' || isPlanningBookkeepingToolName(toolName)) return false;
+  return !(result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false);
+}
+
+export function hasDeliverableWriteSuccess(messages: readonly Message[]): boolean {
+  const toolCallsById = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue;
+    for (const call of message.toolCalls ?? []) {
+      toolCallsById.set(call.id, call.name);
+    }
+  }
+  const resolver = getToolResolver();
+  for (const message of messages) {
+    for (const result of message.toolResults ?? []) {
+      const toolName = toolCallsById.get(result.toolCallId);
+      if (!toolName) continue;
+      if (isDeliverableWriteSuccess(toolName, result, resolver.getDefinition(toolName)?.permissionLevel)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function getTaskDeliveryFailure(
@@ -91,11 +122,13 @@ export function getTaskDeliveryFailure(
       }
       const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
       const isWrite = permissionLevel === 'write';
+      const isPlanning = isPlanningBookkeepingToolName(toolName);
       if (!isWrite && permissionLevel !== 'execute') continue;
       if (result.success) {
         if (result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false) continue;
-        if (isWrite) writeSucceeded = true;
-        else if (executeSuccessClearsFailure(toolName, call.arguments?.command)) {
+        if (isWrite) {
+          if (!isPlanning) writeSucceeded = true;
+        } else if (executeSuccessClearsFailure(toolName, call.arguments?.command)) {
           executeSucceeded = true;
           commandFailed = false;
         }
@@ -104,8 +137,10 @@ export function getTaskDeliveryFailure(
       const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser
         || hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial;
       if (isWrite) {
-        writeFailed = true;
-        if (deniedByUser) writeDeniedByUser = true;
+        if (!isPlanning || deniedByUser) {
+          writeFailed = true;
+          if (deniedByUser) writeDeniedByUser = true;
+        }
       } else if (deniedByUser) executeDeniedByUser = true;
       else if (isBashToolName(toolName) && result.metadata?.code === 'COMMAND_FAILED') commandFailed = true;
     }

@@ -16,7 +16,7 @@ import { getSessionManager } from '../services';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getBrowserComputerActionCatalogEntry } from '../../shared/utils/browserComputerActionCatalog';
-import { getTaskDeliveryFailure } from './taskDeliveryVerdict';
+import { getTaskDeliveryFailure, hasDeliverableWriteSuccess } from './taskDeliveryVerdict';
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 
 const logger = createLogger('RunTerminalConclusion');
@@ -60,6 +60,67 @@ function toolCallsById(messages: readonly Message[]): Map<string, ToolCall> {
     for (const call of message.toolCalls ?? []) calls.set(call.id, call);
   }
   return calls;
+}
+
+const EXPLICIT_TASK_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'task_create',
+  'task_update',
+  'task_get',
+  'task_list',
+  'TaskManager',
+]);
+
+function allBlockedExplicitTaskDetail(messages: readonly Message[]): string | undefined {
+  const calls = toolCallsById(messages);
+  const tasksById = new Map<string, { status: string; blockedReason?: string }>();
+
+  const applyTaskResult = (result: ToolResult, toolName: string | undefined) => {
+    if (!result.success || !result.metadata) return;
+    if (toolName && !EXPLICIT_TASK_TOOL_NAMES.has(toolName)) return;
+    const meta = result.metadata;
+    if (meta.deleted === true && typeof meta.taskId === 'string') {
+      tasksById.delete(meta.taskId);
+      return;
+    }
+    if (Array.isArray(meta.tasks)) {
+      const previous = new Map(tasksById);
+      tasksById.clear();
+      for (const item of meta.tasks) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Record<string, unknown>;
+        if (typeof record.id !== 'string' || typeof record.status !== 'string') continue;
+        const reason = typeof record.blockedReason === 'string' && record.blockedReason.trim()
+          ? record.blockedReason.trim()
+          : record.status === 'blocked' ? previous.get(record.id)?.blockedReason : undefined;
+        tasksById.set(record.id, { status: record.status, blockedReason: reason });
+      }
+      return;
+    }
+    if (meta.task && typeof meta.task === 'object') {
+      const record = meta.task as Record<string, unknown>;
+      if (typeof record.id !== 'string' || typeof record.status !== 'string') return;
+      const reason = typeof record.blockedReason === 'string' && record.blockedReason.trim()
+        ? record.blockedReason.trim()
+        : record.status === 'blocked' ? tasksById.get(record.id)?.blockedReason : undefined;
+      tasksById.set(record.id, { status: record.status, blockedReason: reason });
+    }
+  };
+
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) {
+      if (call.result) applyTaskResult(call.result, call.name);
+    }
+    for (const result of message.toolResults ?? []) {
+      applyTaskResult(result, calls.get(result.toolCallId)?.name);
+    }
+  }
+
+  const actionable = [...tasksById.values()].filter((task) => task.status !== 'cancelled' && task.status !== 'deleted');
+  if (actionable.length === 0 || !actionable.every((task) => task.status === 'blocked')) {
+    return undefined;
+  }
+  const blockedReason = actionable.find((task) => task.blockedReason)?.blockedReason;
+  return blockedReason ?? 'all_tasks_blocked';
 }
 
 function isMutatingComputerUseCall(call: ToolCall | undefined): boolean {
@@ -136,6 +197,13 @@ export function resolveRunTerminalConclusion(
 
   if (options.includeOutcome !== false && parseCronRunDigest(finalText).notDone === true) {
     return { status: 'error', code: 'cron_not_done', detail: 'outcome: not_done' };
+  }
+
+  if (options.includeOutcome !== false && artifactCount === 0 && !hasDeliverableWriteSuccess(runMessages)) {
+    const blockedDetail = allBlockedExplicitTaskDetail(runMessages);
+    if (blockedDetail) {
+      return { status: 'error', code: 'outcome_not_done', detail: blockedDetail };
+    }
   }
 
   const computerUse = lastMutatingComputerUseResult(runMessages);
