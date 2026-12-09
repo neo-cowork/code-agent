@@ -735,7 +735,7 @@ function nonFormValueNeedles(
     // (including values to type like "把备注填成「明天开会」") as element_text_includes.
     // Only forbid self-extracted element_text_includes needles when they live in a completion clause.
     if (!hasExplicitAssertions && assertion.kind === 'element_text_includes') {
-      if (!completionTail || !completionTail.includes(needle.toLowerCase())) continue;
+      if (!completionTail.includes(needle.toLowerCase())) continue;
     }
     needles.push(needle);
   }
