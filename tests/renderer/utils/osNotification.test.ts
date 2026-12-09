@@ -206,6 +206,58 @@ describe('osNotification', () => {
     }
   });
 
+  describe('UNC authorization-denial delivery reports', () => {
+    it.each([
+      'UNUserNotificationCenter authorization request failed: UNErrorDomain 1 Notifications are not allowed for this application',
+      'UNUserNotificationCenter authorization denied',
+    ])('reports granted:false and dispatched:false for native denial: %s', async (reason) => {
+      tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        await postOsNotification({ title: '任务完成 - 循环', body: '已完成 1 轮' });
+
+        const reports = domainInvoke.mock.calls.filter((call) => call[1] === 'reportClientDelivery');
+        expect(reports).toHaveLength(1);
+        expect(reports[0][2]).toEqual({
+          mode: 'tauri',
+          backend: 'unc',
+          granted: false,
+          dispatched: false,
+          error: reason,
+          fallbackToast: true,
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it.each([
+      'authorization denied',
+      'UNUserNotificationCenter authorization timed out',
+    ])('omits granted and dispatched for ordinary UNC failure: %s', async (reason) => {
+      tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        await postOsNotification({ title: '任务完成 - 循环', body: '已完成 1 轮' });
+
+        const reports = domainInvoke.mock.calls.filter((call) => call[1] === 'reportClientDelivery');
+        expect(reports).toHaveLength(1);
+        expect(reports[0][2]).toEqual({
+          mode: 'tauri',
+          backend: 'unc',
+          error: reason,
+          fallbackToast: true,
+        });
+        expect(reports[0][2]).not.toHaveProperty('granted');
+        expect(reports[0][2]).not.toHaveProperty('dispatched');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
   it('away from the window an urgent UNC failure adds no fallback toast (the missed-alert merge on return owns it)', async () => {
     tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason: 'authorization denied' });
     (globalThis as Record<string, unknown>).document = { hasFocus: () => false, hidden: false };
