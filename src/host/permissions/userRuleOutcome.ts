@@ -114,14 +114,10 @@ function resolveUserRuleOutcome(input: UserRuleOutcomeInput): UserRuleOutcome {
   // preapprove：任一触发短语逐字出现在本轮发起话里 → 免询问；否则回落 ask
   //（绝不静默放行，也绝不静默拦死）。
   const { initiatingText, cronPreapprovedRuleIds } = runContext;
-  // A rule can be added or edited after cron starts sending the message.
-  const hasUnconfirmedPhrase = initiatingText && cronPreapprovedRuleIds && rules.some((rule) =>
-    rule.id.startsWith('user-')
-    && (!rule.userNlRule?.roleId || rule.userNlRule.roleId === runContext.roleId)
-    && !cronPreapprovedRuleIds.includes(rule.id)
-    && matchingPreapprovalPhrases(rule, initiatingText).length > 0);
-  if (initiatingText && !hasUnconfirmedPhrase) {
+  if (initiatingText) {
     for (const rule of matched) {
+      // A rule can be left unchecked at schedule save time or added after the run starts.
+      if (cronPreapprovedRuleIds && !cronPreapprovedRuleIds.includes(rule.id)) continue;
       const [phrase] = matchingPreapprovalPhrases(rule, initiatingText);
       if (phrase) return { kind: 'preapproved', rule: ruleString(rule), phrase };
     }

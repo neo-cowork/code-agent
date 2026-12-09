@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import type { CronJobAction } from '@shared/contract/cron';
-import type { CronPreapprovalPreview } from '@shared/cronPreapproval';
+import {
+  encodeCronPreapprovalConfirmation,
+  type CronPreapprovalPreview,
+} from '@shared/cronPreapproval';
 import { TOOL_SPECIFIER_PATTERN } from '@shared/permissionRuleSyntax';
 import { useI18n } from '../../../hooks/useI18n';
 import { cronClient } from '../../../services/cronClient';
@@ -25,7 +28,13 @@ export function useCronPreapprovalReview(action: CronJobAction, jobId?: string, 
     if (prompt === undefined) return;
     let active = true;
     void cronClient.getSchedulePreapproval(prompt, roleId, jobId)
-      .then((preview) => { if (active) setState({ key, preview, checked: [] }); })
+      .then((preview) => {
+        if (!active) return;
+        const checked = preview?.checked
+          ? [...new Set(preview.checked.filter((index) => Number.isInteger(index) && index >= 0 && index < preview.rules.length))]
+          : [];
+        setState({ key, preview, checked });
+      })
       .catch(() => { if (active) setState({ key, preview: null, checked: [], failed: true }); });
     return () => { active = false; };
   }, [key, prompt, roleId, jobId]);
@@ -35,9 +44,12 @@ export function useCronPreapprovalReview(action: CronJobAction, jobId?: string, 
     rules: current?.preview?.rules ?? [],
     checked: current?.checked ?? [],
     failed: current?.failed === true,
-    blocked: prompt !== undefined && (!current || current.failed === true
-      || (current.preview !== null && current.checked.length !== current.preview.rules.length)),
-    confirmation: current?.preview?.confirmation,
+    blocked: prompt !== undefined && (!current || current.failed === true),
+    confirmation: current?.preview
+      ? (current.preview.rules.length
+        ? encodeCronPreapprovalConfirmation(current.preview.confirmation, current.checked)
+        : current.preview.confirmation)
+      : undefined,
     refresh: () => setRetry((count) => count + 1),
     toggle: (index: number) => setState((value) => {
       if (value?.key !== key) return value;
