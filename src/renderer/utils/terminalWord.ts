@@ -8,6 +8,7 @@ import type { RunUiState } from '../types/runWorkbench';
 import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { TERMINAL_TASK_STATUSES } from '@shared/contract/backgroundTask';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
+import { isPlanningBookkeepingToolName } from '@shared/utils/planningToolNames';
 
 /** 「已完成」是否被失败步骤推翻：全败 → failed-tool，部分败 → completed-with-warnings。前台 run 与后台行共用。 */
 function resolveCompletedKey(steps: ToolStepOutcome | undefined): OutcomeKey {
@@ -184,15 +185,16 @@ export function classifyToolSteps(
   steps: readonly FinishedToolStep[],
   tasks: readonly DelegationLedgerTask[] = [],
 ): ToolStepOutcome | undefined {
-  if (!steps.length) return undefined;
+  const workSteps = steps.filter((step) => !isPlanningBookkeepingToolName(step.name));
+  if (!workSteps.length) return undefined;
   const successfulTargets = new Set<string>();
   // Untargeted steps (npm test, List): only an identical later call (same tool + same arguments) is a retry.
   const successfulUntargetedCalls = new Set<string>();
   const delegatedPrompts: string[] = [];
   const callKey = (step: FinishedToolStep) => `${step.name}\u0000${JSON.stringify(step.arguments ?? null)}`;
   let failed = 0;
-  for (let index = steps.length - 1; index >= 0; index--) {
-    const step = steps[index];
+  for (let index = workSteps.length - 1; index >= 0; index--) {
+    const step = workSteps[index];
     const { targets, pathTargets } = targetTokens(step.arguments, step.name);
     if (step.success !== false) {
       const delegated = completedDelegationPrompt(step, tasks);
@@ -216,7 +218,7 @@ export function classifyToolSteps(
       if (!recovered && !delegatedRecovery) failed += 1;
     }
   }
-  return { failed, total: steps.length };
+  return { failed, total: workSteps.length };
 }
 
 /**
