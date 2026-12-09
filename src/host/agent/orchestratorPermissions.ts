@@ -33,6 +33,7 @@ import {
 import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { connectorApprovalDetails } from '../permissions/connectorApprovalDetails';
 import { withUserRequestQuote } from '../permissions/approvalUserRequest';
+import { noteSteerSuperseded, quoteAnchorAfterSteer, refuseSupersededReRequest } from './steerSupersedeRegistry';
 import { commandGrantKey } from '../permissions/commandGrantTarget';
 import { connectorToolGrantIdentity } from '../permissions/connectorToolAccess';
 import { noteRunScopedApproval, resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
@@ -511,6 +512,7 @@ export class OrchestratorPermissionIsland {
       }
       entry.resolve('deny', 'cancelled', undefined, undefined, 'superseded');
       clearAttendedApprovalLive(id);
+      noteSteerSuperseded(entry.request);
     }
   }
 
@@ -531,7 +533,7 @@ export class OrchestratorPermissionIsland {
   async requestPermission(
     request: OrchestratorPermissionRequest,
   ): Promise<PermissionAskResult> {
-    const details = withUserRequestQuote(request.sessionId, connectorApprovalDetails(request));
+    const details = withUserRequestQuote(request.sessionId, connectorApprovalDetails(request), quoteAnchorAfterSteer(request.sessionId, request.sourceMessageId));
     const fullRequest: PermissionRequest = {
       ...request,
       type: details.connectorAccess ? 'mcp' : request.type,
@@ -547,6 +549,7 @@ export class OrchestratorPermissionIsland {
     // 下面所有 emit（permission_request 事件）与落库（pending_approvals 载荷）就都带不走它。
     const origin = fullRequest.origin;
     delete fullRequest.origin;
+    const supersededReRequest = refuseSupersededReRequest(fullRequest, this.onEvent); if (supersededReRequest) return supersededReRequest;
 
     // 目录访问是信任边界扩权（新增一整个 Project Source），不受 devMode/autoApprove-by-level
     // 影响（那些开关是为读/写/执行类日常操作设的，不该顺带放行扩权决定）；也不论 attended/

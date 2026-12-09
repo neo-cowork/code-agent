@@ -264,9 +264,8 @@ function buildManagedAgentRecoveryPlan(
  * Tools disabled for all subagents.
  *
  * Nested spawning is intentionally allowed through spawn_agent / AgentSpawn / Task.
- * User-interactive, workflow orchestration, and agent-control tools stay disabled:
- * subagents should return distilled results to their parent, not ask the user,
- * manage siblings, drive teams, or mutate the parent orchestration state.
+ * Workflow orchestration and agent-control tools stay disabled for children.
+ * The spawn entry points separately keep question tools out of foreground children.
  */
 const SUBAGENT_DISABLED_TOOLS = [
   'agent_message',      // 子代理不能操控其他 agent
@@ -277,8 +276,6 @@ const SUBAGENT_DISABLED_TOOLS = [
   'CloseAgent',
   'send_input',         // Phase 3
   'SendInput',
-  'ask_user_question',  // 子代理不能问用户
-  'AskUserQuestion',
   'workflow',
   'DynamicWorkflow',
   'workflow_orchestrate',

@@ -1,5 +1,5 @@
-import { JEV_JUDGE_WINDOW_DAYS, formatCalls, formatCostUsd } from '../../../../../../admin-console/lib/jevJudgeUsage';
-import type { AdminUsersData } from '@shared/ipc/schemas/adminSettings';
+import { JEV_JUDGE_WINDOW_DAYS, type AdminUsersData } from '@shared/ipc/schemas/adminSettings';
+import { formatCalls, formatCostUsd } from './jevJudgeFormat';
 import { useI18n } from '../../../../hooks/useI18n';
 import { interpolate } from '../../../../i18n/interpolate';
 import { SettingsSection } from '../SettingsLayout';

@@ -1,0 +1,330 @@
+// ============================================================================
+// Morning triage that read Mac Mail without a confirmed refresh (N-FIX-CRON-MORNING-TRIAGE-MAIL-STALE-CACHE-NOTICE).
+// Real CronService.triggerJob → executeCronAgentAction → completion notice gate, real SQLite (:memory:),
+// real mail tool through the real tool resolver, real Mail connector and runAppleScript. Scripted: the
+// model step (it calls the mail tool, then answers) and the osascript process.
+// ============================================================================
+import { promisify } from 'node:util';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.unmock('better-sqlite3');
+import Database from 'better-sqlite3';
+import type BetterSqlite3 from 'better-sqlite3';
+import type { Message, ToolCall } from '../../../src/shared/contract';
+
+const state = vi.hoisted(() => ({
+  db: null as BetterSqlite3.Database | null,
+  orchestrator: null as unknown,
+  runProcess: vi.fn(),
+  notifyTaskComplete: vi.fn(),
+  log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock('child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('child_process')>();
+  return {
+    ...original,
+    execFile: Object.assign(original.execFile.bind(null), {
+      [Symbol.for('nodejs.util.promisify.custom')]: (
+        file: string,
+        args: string[],
+        options: unknown,
+      ) => file === 'osascript'
+        ? state.runProcess(file, args, options)
+        : promisify(original.execFile)(file, args, options as import('child_process').ExecFileOptions),
+    }),
+  };
+});
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({ getDb: () => state.db }),
+}));
+vi.mock('../../../src/host/platform', () => ({
+  Notification: { isSupported: () => true },
+  AppWindow: { getFocusedWindow: () => null },
+  broadcastToRenderer: vi.fn(),
+  ipcHost: { handle: vi.fn() },
+}));
+vi.mock('../../../src/host/services/serviceRegistry', () => ({
+  getServiceRegistry: () => ({ register: vi.fn() }),
+}));
+vi.mock('../../../src/host/services/infra/logger', () => ({
+  createLogger: vi.fn(() => state.log),
+  logger: state.log,
+  default: state.log,
+}));
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({
+    onSettingsUpdated: vi.fn(),
+    getSettings: () => ({ ui: { language: 'zh' } }),
+  }),
+}));
+vi.mock('../../../src/host/services/sessionAutomation', () => ({
+  getSessionAutomationService: () => ({
+    recordCreated: vi.fn(async () => undefined),
+    recordEvent: vi.fn(async () => undefined),
+    getBySourceRef: vi.fn(() => null),
+    upsert: vi.fn(() => undefined),
+  }),
+}));
+vi.mock('../../../src/host/services/infra/notificationService', () => ({
+  notificationService: { notifyTaskComplete: state.notifyTaskComplete, notifyNeedsInput: vi.fn() },
+}));
+vi.mock('../../../src/host/cron/cronAgentSession', () => ({
+  createCronAgentSession: async () => ({ id: 'cron-mail-sync-session', workingDirectory: undefined }),
+}));
+vi.mock('../../../src/host/cron/cronAgentRoleContext', () => ({
+  buildCronAgentRunOptions: async () => ({}),
+}));
+vi.mock('../../../src/host/task', () => ({
+  getTaskManager: () => ({
+    waitUntilReady: async () => true,
+    getOrCreateCurrentOrchestrator: () => state.orchestrator,
+    setWorkingDirectory: vi.fn(),
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: vi.fn(),
+    cleanup: vi.fn(),
+  }),
+}));
+
+import { sanitizeToolResultsForHistoryWithCalls } from '../../../src/host/agent/messageHandling/converter';
+import { getConnectorRegistry } from '../../../src/host/connectors';
+import { mailConnector } from '../../../src/host/connectors/native/mail';
+import { CRON_MAIL_SYNC_FAILED_NOTICE, CRON_MAIL_SYNC_FAILED_NOTICE_EN } from '../../../src/host/cron/cronAgentPrompt';
+import { executeCronAgentAction, type CronAgentActionHost } from '../../../src/host/cron/cronAgentAction';
+import { loadRecentCronExecutions } from '../../../src/host/cron/cronPersistence';
+import { getCronService } from '../../../src/host/cron/cronService';
+import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
+import { mailSchema } from '../../../src/host/tools/modules/connectors/mail.schema';
+import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { CRON_TEMPLATES } from '../../../src/renderer/components/features/cron/cronTemplates';
+import { buildCronJobInput } from '../../../src/renderer/components/features/cron/types';
+import { MAIL_APP_SYNC } from '../../../src/shared/constants';
+import { readableCronRunText } from '../../../src/shared/cronRunMessage';
+import type { AgentAction, CronJobDefinition } from '../../../src/shared/contract/cron';
+
+const SCHEMA = `
+  CREATE TABLE cron_jobs (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+    schedule_type TEXT NOT NULL, schedule TEXT NOT NULL, action TEXT NOT NULL,
+    runs_on TEXT NOT NULL DEFAULT 'local', max_run_budget REAL, max_runs INTEGER,
+    run_count INTEGER NOT NULL DEFAULT 0, min_interval_seconds INTEGER NOT NULL DEFAULT 60,
+    result_channel TEXT, cloud_job_id TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+    max_retries INTEGER DEFAULT 0, retry_delay INTEGER DEFAULT 5000, timeout INTEGER DEFAULT 60000,
+    tags TEXT, metadata TEXT DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE cron_executions (
+    id TEXT PRIMARY KEY, job_id TEXT NOT NULL, session_id TEXT, status TEXT NOT NULL,
+    scheduled_at INTEGER NOT NULL, started_at INTEGER, completed_at INTEGER, duration INTEGER,
+    result TEXT, error TEXT, retry_attempt INTEGER NOT NULL DEFAULT 0, exit_code INTEGER,
+    trigger_json TEXT, cost_usd REAL, push_note TEXT, flat_fee INTEGER,
+    FOREIGN KEY (job_id) REFERENCES cron_jobs(id) ON DELETE CASCADE
+  );
+`;
+
+const LIST_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false';
+const MUST_TODAY_ANSWER = [
+  '今早的晨间分诊整理好了。',
+  '<cron_summary>',
+  'urgency: must_today',
+  '今天必须处理：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com · 今天11:00前必须本人到场签合同）。',
+  '</cron_summary>',
+].join('\n');
+
+interface ScriptedRun {
+  /** Mail lists the model makes, in order; each gets the next sync reply for its account. */
+  lists: Array<{ account: string; mailbox: string }>;
+  syncReplies: string[];
+  answer: string;
+}
+
+let toolOutputs: string[] = [];
+
+function scriptOf(args: string[]): string[] {
+  return args.filter((_, index) => index % 2 === 1);
+}
+
+/** The model step: list mail through the real tool resolver, store results the way the agent loop does, then answer. */
+function scriptRun(run: ScriptedRun): void {
+  const syncReplies = [...run.syncReplies];
+  state.runProcess.mockReset();
+  state.runProcess.mockImplementation(async (_file: string, args: string[]) => {
+    const script = scriptOf(args);
+    if (script.includes('synchronize with acc')) return { stdout: syncReplies.shift() ?? '', stderr: '' };
+    if (script.includes('set msgRefs to messages of targetMailbox')) return { stdout: LIST_OUTPUT, stderr: '' };
+    throw new Error(`unexpected osascript: ${script.join(' / ')}`);
+  });
+  let messages: Message[] = [];
+  state.orchestrator = {
+    setExecutionTopology: vi.fn(),
+    getMessages: () => messages,
+    sendMessage: async () => {
+      messages = [{ id: 'u1', role: 'user', content: 'morning triage', timestamp: 1 }];
+      for (const [index, list] of run.lists.entries()) {
+        const call: ToolCall = {
+          id: `call-list-${index}`,
+          name: mailSchema.name,
+          arguments: { action: 'list_messages', account: list.account, mailbox: list.mailbox, limit: 25 },
+        };
+        const result = await getToolResolver().execute(mailSchema.name, call.arguments, {
+          workingDirectory: process.cwd(),
+          currentToolCallId: call.id,
+          abortSignal: new AbortController().signal,
+          requestPermission: async () => true,
+        } as never);
+        toolOutputs.push(result.output ?? '');
+        messages.push(
+          { id: `a${index}`, role: 'assistant', content: '', toolCalls: [call], timestamp: 2 },
+          { id: `t${index}`, role: 'tool', content: result.output ?? '', timestamp: 3, toolResults: sanitizeToolResultsForHistoryWithCalls([{ toolCallId: call.id, ...result }], [call]) },
+        );
+      }
+      messages.push({ id: 'final', role: 'assistant', content: run.answer, timestamp: 4 });
+    },
+  };
+}
+
+function morningTriageInput(language: 'zh' | 'en') {
+  const template = CRON_TEMPLATES.find((item) => item.id === 'morning-triage');
+  if (!template) throw new Error('morning-triage template not found');
+  return buildCronJobInput(template.generate({}, language));
+}
+
+/** Manual "Run now" through the real service; lets each Mail refresh wait elapse. */
+async function runNow(input: ReturnType<typeof morningTriageInput>, refreshes: number) {
+  const service = getCronService();
+  const job = await service.createJob(input);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const settled = service.triggerJob(job.id);
+  for (let index = 0; index < refreshes; index += 1) await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+  vi.useRealTimers();
+  const execution = await settled;
+  const row = loadRecentCronExecutions(5).find((item) => item.id === execution?.id);
+  return { job, execution, result: row?.result as Record<string, unknown> & { digest: { summary: string } } };
+}
+
+const gateWarnings = () => state.log.warn.mock.calls.filter(([message]) => String(message).startsWith('Cron run read Mail without a confirmed sync'));
+const syncWarnings = () => state.log.warn.mock.calls.filter(([message]) => message === 'Mail sync before read');
+
+const registry = getProtocolRegistry();
+const mailToolRegistered = registry.has(mailSchema.name);
+
+beforeAll(() => {
+  getConnectorRegistry().register(mailConnector);
+  if (!mailToolRegistered) {
+    registry.register(mailSchema, async () => (await import('../../../src/host/tools/modules/connectors/mail')).mailModule);
+  }
+});
+
+afterAll(() => {
+  getConnectorRegistry().unregister(mailConnector.id);
+  if (!mailToolRegistered) registry.unregister(mailSchema.name);
+});
+
+beforeEach(() => {
+  state.db = new Database(':memory:');
+  state.db.pragma('foreign_keys = ON');
+  state.db.exec(SCHEMA);
+  state.notifyTaskComplete.mockClear();
+  state.log.warn.mockClear();
+  state.log.info.mockClear();
+  toolOutputs = [];
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  state.db?.close();
+  state.db = null;
+});
+
+describe('morning triage: the mailbox sync failed', () => {
+  it('stores can_wait + mailSyncFailed, opens the summary with the warning, and sends no completion notice', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163', mailbox: 'INBOX' }], syncReplies: ['163|disabled'], answer: MUST_TODAY_ANSWER });
+    const { job, execution, result } = await runNow(morningTriageInput('zh'), 0);
+
+    expect(execution?.status).toBe('completed');
+    expect(toolOutputs[0].split('\n')[0]).toContain('Mail could not refresh the account "163" from the server');
+    expect(syncWarnings()).toEqual([['Mail sync before read', expect.objectContaining({
+      ok: false, failures: [{ account: '163', reason: 'disabled' }],
+    })]]);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.mailSyncFailed).toBe(true);
+    expect(result.notifySuppressed).toBe(true);
+    expect(result.digest.summary.split('\n').slice(0, 2)).toEqual(['urgency: can_wait', CRON_MAIL_SYNC_FAILED_NOTICE]);
+    expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE);
+    expect(readableCronRunText(result.digest.summary)).toContain('客户要求你今天 11:00 前本人到场签合同');
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(`[CronService] notify suppressed: urgency can_wait/fyi job=${job.id}`);
+    expect(gateWarnings()).toEqual([[expect.any(String), { jobId: job.id, urgency: 'must_today' }]]);
+  });
+
+  it('the English template gets the English warning', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163-en', mailbox: 'INBOX' }], syncReplies: ['163-en|disabled'], answer: MUST_TODAY_ANSWER });
+    const { result } = await runNow(morningTriageInput('en'), 0);
+    expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE_EN);
+    expect(result.urgency).toBe('can_wait');
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+});
+
+describe('morning triage: the mailbox sync is confirmed', () => {
+  it('keeps must_today and sends the urgent completion notice, unchanged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({ lists: [{ account: '163-ok', mailbox: 'INBOX' }], syncReplies: ['163-ok|ok'], answer: MUST_TODAY_ANSWER });
+    const { execution, result } = await runNow(morningTriageInput('zh'), 1);
+
+    expect(execution?.status).toBe('completed');
+    expect(toolOutputs[0].startsWith('邮件列表 (1)：')).toBe(true);
+    expect(result.urgency).toBe('must_today');
+    expect(result).not.toHaveProperty('mailSyncFailed');
+    expect(result).not.toHaveProperty('notifySuppressed');
+    expect(result.digest.summary.startsWith('urgency: must_today\n今天必须处理')).toBe(true);
+    expect(state.notifyTaskComplete).toHaveBeenCalledTimes(1);
+    expect(state.notifyTaskComplete.mock.calls[0]?.[1]).toEqual({ force: true, urgent: true });
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('notify suppressed'));
+    expect(gateWarnings()).toEqual([]);
+  });
+
+  it('a mailbox listed again after its refresh came through counts as refreshed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    scriptRun({
+      lists: [{ account: '163-retry', mailbox: 'INBOX' }, { account: '163-retry', mailbox: 'INBOX' }],
+      syncReplies: ['163-retry|error|-10000|AppleEvent handler failed.', '163-retry|ok'],
+      answer: MUST_TODAY_ANSWER,
+    });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(toolOutputs.map((output) => output.startsWith('Mail could not refresh'))).toEqual([true, false]);
+    expect(result.urgency).toBe('must_today');
+    expect(result).not.toHaveProperty('mailSyncFailed');
+    expect(state.notifyTaskComplete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a mail task without urgency criteria that pushes its result', () => {
+  it('still notifies, but the pushed text and the summary open with the warning and must_today is capped', async () => {
+    scriptRun({ lists: [{ account: '163-push', mailbox: 'INBOX' }], syncReplies: ['163-push|disabled'], answer: MUST_TODAY_ANSWER });
+    const action: AgentAction = { type: 'agent', agentType: 'default', prompt: '看看我的收件箱，告诉我今天要处理什么。' };
+    const definition = {
+      id: 'job-mail-push', name: 'Inbox check', runsOn: 'local', scheduleType: 'every',
+      schedule: { type: 'every', interval: 12, unit: 'hours' }, action, enabled: true, createdAt: 1, updatedAt: 1,
+    } as CronJobDefinition;
+    const deliverCronResult = vi.fn<CronAgentActionHost['deliverCronResult']>(async () => undefined);
+    const result = await executeCronAgentAction({
+      loadJob: () => definition,
+      updateJob: vi.fn(async () => undefined),
+      deliverCronResult,
+      recordSessionId: vi.fn(async () => undefined),
+    }, definition, action, 'exec-mail-push') as Record<string, unknown> & { digest: { summary: string } };
+
+    expect(deliverCronResult).toHaveBeenCalledTimes(1);
+    const pushed = deliverCronResult.mock.calls[0]?.[1] as string;
+    expect(pushed.split('\n\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE);
+    expect(pushed).toContain('今早的晨间分诊整理好了。');
+    expect(pushed).not.toMatch(/<cron_summary>|urgency:/);
+    expect(result.urgency).toBe('can_wait');
+    expect(result.mailSyncFailed).toBe(true);
+    expect(result).not.toHaveProperty('notifySuppressed');
+    expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE);
+  });
+});

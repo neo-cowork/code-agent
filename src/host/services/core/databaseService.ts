@@ -3438,6 +3438,10 @@ export class DatabaseService extends DurableRunDatabaseSupport {
     this.ensureDb();
     return this.memoryRepo.listMemoriesWithInjectionFeedback();
   }
+  listLightFileMirrors(): import('./repositories').MemoryRecord[] {
+    this.ensureDb();
+    return this.memoryRepo.listLightFileMirrors();
+  }
   getMemoryStats(): {
     total: number;
     byType: Record<string, number>;

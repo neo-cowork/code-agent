@@ -2,7 +2,10 @@
 // OutboundSecretMask 单测（N-PROMPT-SECRET-MASK ①②④）
 // ① 各密钥种类正/负例；同值同占位符；掩码后不含原值。
 // ② 还原：纯文本、JSON 工具参数（引号/反斜杠往返）、流式占位符 2/3 分片、complete 冲刷尾巴。
-// ④ thinking / responsesOutput 两个方向都不动。
+// ④ thinking 类型的 content 部件 / responsesOutput 两个方向都不动。
+// thinking 字符串字段两个方向都过掩码（N-FIX-OUTBOUND-MASK-THINKING-PLACEHOLDER-SHOWN）：
+// 回包（非流式 thinking + 流式 reasoning 分片）还原成原值；回放的 thinking 出云前换回占位符
+// ——用例在 outboundSecretMask.thinking.test.ts。
 // fail-closed：掩码/还原异常 → 带稳定 code 的可读错误。
 // ============================================================================
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -60,6 +63,16 @@ function joinedText(chunks: Array<string | StreamChunk>): string {
     .filter((chunk): chunk is StreamChunk => typeof chunk !== 'string' && chunk.type === 'text')
     .map((chunk) => chunk.content ?? '')
     .join('');
+}
+
+function reasoningChunks(chunks: Array<string | StreamChunk>): string[] {
+  return chunks
+    .filter((chunk): chunk is StreamChunk => typeof chunk !== 'string' && chunk.type === 'reasoning')
+    .map((chunk) => chunk.content ?? '');
+}
+
+function chunkTypes(chunks: Array<string | StreamChunk>): string[] {
+  return chunks.map((chunk) => (typeof chunk === 'string' ? 'string' : chunk.type));
 }
 
 // ---------------------------------------------------------------------------
@@ -133,12 +146,12 @@ describe('outboundSecretMask ① 负例（不该掩的别动）', () => {
   beforeEach(maskOn);
 
   it.each([
-    ['bearer 短令牌（<20 字符）', 'Authorization: Bearer abcdefgh12345678'],
+    ['bearer 短令牌（<20 字符）在句中', 'Authorization: Bearer abcdefgh12345678 for testing'],
     ['bearer 散文', 'Bearer authentication scheme is described in RFC 6750'],
     ['bearer 长但无数字', 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'],
     ['bearer 小写（区分大小写）', 'authorization: bearer abcdefghij0123456789klmn'],
     ['13 位时间戳', 'created at 1700000000000 ms'],
-    ['Luhn 不合规的 16 位', 'card 4111 1111 1111 1112'],
+    ['Luhn 不合规的 16 位在句中', 'card 4111 1111 1111 1112 for testing'],
     ['更长数字串里嵌着 Luhn 合规号', 'id 94111111111111111 end'],
     ['数字紧贴字母', 'order A4111111111111111'],
     ['UUID 尾段', 'surface_11111111-2222-3333-4444-555555555555'],
@@ -355,16 +368,18 @@ describe('outboundSecretMask ② 流式还原与尾巴驻留', () => {
     expect(args).toBe('{"s":"ab\\\\cdef12345"}');
   });
 
-  it('reasoning 分片直通，与文本互不干扰', async () => {
+  it('reasoning 分片走自己的缓冲，夹在中间不冲文本尾巴，与文本互不干扰', async () => {
     const { chunks, onStream } = collector();
     const wrapped = applyOutboundSecretMask([{ role: 'user', content: 'x' }], onStream)!;
     await wrapped.onStream?.({ type: 'text', content: 'hello {{SEC' });
     await wrapped.onStream?.({ type: 'reasoning', content: 'thinking hard' });
     await wrapped.onStream?.({ type: 'text', content: 'RET_X}}' });
     await wrapped.onStream?.({ type: 'complete', finishReason: 'stop' });
-    const reasoning = chunks.filter((chunk): chunk is StreamChunk => typeof chunk !== 'string' && chunk.type === 'reasoning');
-    expect(reasoning).toHaveLength(1);
-    expect(reasoning[0].content).toBe('thinking hard');
+    // reasoning 到来不冲文本尾巴：`hello ` 先发，`{{SEC` 仍扣着等下一条 text，最后拼回
+    expect(reasoningChunks(chunks)).toEqual(['thinking hard']);
+    expect(chunkTypes(chunks)).toEqual(['text', 'reasoning', 'text', 'complete']);
+    expect(chunks.filter((chunk): chunk is StreamChunk => typeof chunk !== 'string' && chunk.type === 'text').map((chunk) => chunk.content))
+      .toEqual(['hello ', '{{SECRET_X}}']);
     // 未知完整占位符不还原，原样拼回
     expect(joinedText(chunks)).toBe('hello {{SECRET_X}}');
   });
@@ -382,13 +397,13 @@ describe('outboundSecretMask ② 流式还原与尾巴驻留', () => {
 });
 
 // ---------------------------------------------------------------------------
-// ④ thinking / responsesOutput 不动
+// ④ thinking 类型的 content 部件 / responsesOutput 不动
 // ---------------------------------------------------------------------------
 
-describe('outboundSecretMask ④ thinking / responsesOutput 不动', () => {
+describe('outboundSecretMask ④ thinking 部件 / responsesOutput 不动', () => {
   beforeEach(maskOn);
 
-  it('出云方向：thinking 字段/部件、responsesOutput 原样（同引用）', async () => {
+  it('出云方向：thinking 类型的 content 部件、responsesOutput 原样（同引用）', async () => {
     const thinkingPart = { type: 'thinking' as const, thinking: 'secret sk-Abc123defGHI789xyz thought' };
     const responsesOutput = [{ type: 'message', content: 'sk-Abc123defGHI789xyz' }];
     const messages: ModelMessage[] = [
@@ -398,28 +413,26 @@ describe('outboundSecretMask ④ thinking / responsesOutput 不动', () => {
           { type: 'text', text: 'visible sk-Abc123defGHI789xyz here' },
           thinkingPart,
         ],
-        thinking: 'private sk-Abc123defGHI789xyz',
         responsesOutput,
       },
     ];
     const out = applyOutboundSecretMask(messages)!.messages[0];
-    expect(out.thinking).toBe('private sk-Abc123defGHI789xyz');
     expect(out.responsesOutput).toBe(responsesOutput);
-    const parts = out.content as Array<{ type: string; text?: string }>;
+    const parts = out.content as Array<{ type: string; text?: string; thinking?: string }>;
     expect(parts[1]).toBe(thinkingPart);
+    expect(parts[1].thinking).toBe('secret sk-Abc123defGHI789xyz thought');
     expect(parts[0].text).not.toContain('Abc123defGHI789xyz');
     expect(parts[0].text).toMatch(PLACEHOLDER_RE);
   });
 
-  it('回包方向：content 还原但 thinking 里的占位符不还原', async () => {
+  it('回包方向：content 还原，responsesOutput 里的占位符不还原（同引用、字节不变）', async () => {
     const { placeholder } = maskOne('key sk-Abc123defGHI789xyz');
-    const restored = session().restore({
-      type: 'thinking',
-      content: `plain ${placeholder}`,
-      thinking: `reasoning ${placeholder}`,
-    });
+    const responsesOutput = [{ type: 'reasoning', summary: [{ type: 'summary_text', text: `Bearer ${placeholder}` }] }];
+    const before = JSON.stringify(responsesOutput);
+    const restored = session().restore({ type: 'thinking', content: `plain ${placeholder}`, responsesOutput });
     expect(restored.content).toBe('plain Abc123defGHI789xyz');
-    expect(restored.thinking).toBe(`reasoning ${placeholder}`);
+    expect(restored.responsesOutput).toBe(responsesOutput);
+    expect(JSON.stringify(restored.responsesOutput)).toBe(before);
   });
 });
 
@@ -567,7 +580,7 @@ describe('outboundSecretMask FU2 EMAIL', () => {
     ['.test', 'a@foo.test'],
     ['.invalid', 'a@foo.invalid'],
     ['.localhost', 'a@app.localhost'],
-    ['user@example 无 TLD', 'user@example'],
+    ['user@example 无 TLD 在句中', 'Send to user@example for testing'],
     ['Magpie：pytest.fixture', 'x@pytest.fixture'],
     ['Magpie：follow docs@AGENTS.md', 'follow docs@AGENTS.md'],
     ['Magpie：functools.cache', 'obj@functools.cache'],

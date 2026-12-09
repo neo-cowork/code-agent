@@ -14,6 +14,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
+import { commandReportedFileArtifacts } from '../../artifacts/commandProducedFiles';
 import { taskOutputSchema as schema } from './taskOutput.schema';
 import {
   getTaskOutput,
@@ -179,6 +180,13 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
       }
     }
 
+    // 后台命令的输出里报告的新文件同样挂上（命令启动之后写出的才算）；还在跑的输出可能半截，不挂。
+    const reportedArtifacts = task && result.status !== 'running'
+      ? await commandReportedFileArtifacts({
+        output: result.output ?? '', cwd: task.cwd, sinceMs: task.startTime, sourceTool: schema.name, ctx,
+      })
+      : undefined;
+
     onProgress?.({ stage: 'completing', percent: 100 });
     ctx.logger.info('task_output done', { taskId, status: result.status });
 
@@ -186,6 +194,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
       ok: true,
       output: lines.join('\n'),
       meta: {
+        ...(reportedArtifacts ? { artifacts: reportedArtifacts } : {}),
         artifact: task?.outputFile
           ? await createFileArtifact(task.outputFile, schema.name, ctx, {
             kind: 'process-log',

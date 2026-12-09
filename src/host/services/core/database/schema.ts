@@ -7,7 +7,9 @@ import { applyToolGrantsSchema } from './schemaToolGrants';
 import { applySessionDelegationsSchema } from './schemaSessionDelegations';
 import { applyCloudRunLedgerSchema } from './schemaCloudRunLedger';
 import { applyCloudCronSchedulesSchema } from './schemaCloudCronSchedules';
+import { applyMailboxForwardRedoSchema } from './schemaMailboxForwardRedo';
 import { applyMailboxFollowUpsSchema } from './schemaMailboxFollowUps';
+import { applyMailboxFollowUpMigrations } from './migrations';
 import { applyCronEventDecisionsSchema } from './schemaCronEventDecisions';
 import { safeAlter, type Logger } from './schemaHelpers';
 import { applyTranscriptFtsSchema } from '../../../../shared/transcriptFts.sql';
@@ -762,6 +764,8 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   // N-TRIGGER-OBSERVE-MODE：事件自动化执行档（带一次性迁移戳）+ 逐事件决策台账。
   applyCronEventDecisionsSchema(db, logger);
   applyMailboxFollowUpsSchema(db);
+  applyMailboxForwardRedoSchema(db);
+  applyMailboxFollowUpMigrations(db, logger);
 
   // Session Automations 表：把 cron / heartbeat / loop / role wake 按 source session 串回原会话
   db.exec(`
@@ -1029,10 +1033,8 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
     )
   `);
 
-  // ========================================================================
-  // Swarm Trace 持久化表（ADR-010 #5）
-  // ========================================================================
-
+  // =================================================================  // Swarm Trace 持久化表（ADR-010 #5）
+  // =================================================================
   // swarm_runs - 一行/swarm 运行
   db.exec(`
     CREATE TABLE IF NOT EXISTS swarm_runs (
@@ -1394,10 +1396,8 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   safeAlter(db, 'ALTER TABLE compaction_snapshots ADD COLUMN shape_hash_before TEXT', logger);
   safeAlter(db, 'ALTER TABLE compaction_snapshots ADD COLUMN shape_hash_after TEXT', logger);
 
-  // ========================================================================
-  // dynamic-workflow resumable journal（P4-B）
-  // ========================================================================
-  // workflow_runs (1) ──< workflow_run_calls (N)
+  // =================================================================  // dynamic-workflow resumable journal（P4-B）
+  // =================================================================  // workflow_runs (1) ──< workflow_run_calls (N)
   // resumable 重放靠逐 agent() 调用的「位置序 call_index + prompt/opts 内容 hash」缓存命中。
   // 不 FK 到 sessions：workflow journal 独立于会话生命周期（会话删了仍可 resume / 审计）。
 

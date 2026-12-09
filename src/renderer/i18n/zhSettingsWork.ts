@@ -273,7 +273,11 @@ export const zhSettingsWork = {
         lark: 'Lark',
         telegram: 'Telegram',
       },
+      apiKeySet: '密钥已设置',
       modal: {
+        credentialSet: '已设置，留空则保留',
+        appSecretLabel: '应用密钥',
+        botTokenLabel: '机器人令牌',
         addTitle: '添加通道',
         editTitle: '编辑通道',
         nameLabel: '名称',
@@ -347,6 +351,7 @@ export const zhSettingsWork = {
         deleteConfirm: '确定要删除这个通道吗？',
         deleted: '通道已删除',
         deleteFailed: '删除失败',
+        apiKeyCopyFailed: '复制密钥失败',
         apiKeyCopied: '密钥已复制到剪贴板',
       },
       status: {
@@ -708,6 +713,11 @@ export const zhSettingsWork = {
           actorLabels: {
             user_manual: '手动', auto_review: '自动审阅', role_wake: '角色唤醒',
             dream: '后台整理', eviction: '自动清理', import: '导入', unknown: '未知来源',
+          },
+          wakeSession: {
+            open: '打开这次唤醒的会话',
+            missing: '这次会话已删除',
+            probeFailed: '暂时无法确认这次会话是否还在',
           },
           undo: {
             button: '撤回', confirmTitle: '撤回这次改写？',

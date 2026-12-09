@@ -28,7 +28,7 @@ import { isPlannedSessionWorkDirectory } from '../config/sessionWorkDirectory';
 import { materializeRunWorkDirectoryOnce } from '../agent/runtime/workDirectoryMaterializer';
 import type { TurnCostEstimateInput } from '../../shared/contract/turnCost';
 import type { GoalRecoverySnapshot } from '../agent/goalModeController';
-import { INTERRUPTED_TOOL_CALL_PLACEHOLDER } from '../agent/runtime/cancelledToolCallClosure';
+import { interruptedToolCallSettleText } from '../agent/runtime/cancelledToolCallClosure';
 import { parseCuaToolName } from '../permissions/cuaAppTarget';
 import { isHelperEnvBlocker, type HelperEnvBlockerTarget } from '../permissions/envAssist/EnvBlockedError';
 import {
@@ -175,7 +175,7 @@ function approvalPayloadToolCallId(approvalId: string | undefined): string | und
   if (!approvalId) return undefined;
   try {
     const approval = getDatabase().getPendingApprovalRepo().getById(approvalId);
-    if (!approval) return undefined;
+    if (!approval || approval.kind === 'user_question') return undefined;
     const payload = JSON.parse(approval.payloadJson) as { toolCallId?: unknown };
     return typeof payload.toolCallId === 'string' && payload.toolCallId.length > 0
       ? payload.toolCallId
@@ -609,7 +609,7 @@ export function createApplicationNativeRecoveryPorts(
           : runtimeReady ? RUNTIME_READY_NOT_RUN
           : loginSkipped ? LOGIN_SKIPPED_NOT_RUN(parkedHere.target)
           : loginBlocked ? LOGIN_RECOVERED_NOT_RUN(parkedHere.target)
-          : INTERRUPTED_TOOL_CALL_PLACEHOLDER;
+          : interruptedToolCallSettleText(persisted.toolCall.name);
         const toolResult: ToolResult = {
           toolCallId: persisted.toolCall.id,
           success: false,
@@ -637,7 +637,7 @@ export function createApplicationNativeRecoveryPorts(
     approval: {
       async read(approvalId) {
         const approval = getDatabase().getPendingApprovalRepo().getById(approvalId);
-        if (!approval) return 'missing';
+        if (!approval || approval.kind === 'user_question') return 'missing';
         if (approval.status === 'pending') return 'pending';
         if (approval.status === 'approved') return 'approved';
         if (approval.status === 'rejected') return { status: 'rejected' as const, feedback: approval.feedback };

@@ -521,6 +521,9 @@ export interface CronMailForwardRoute {
    * mail_send it one result (approval first). Absent = the run's mail tools are withheld.
    */
   replyTo?: string;
+  /** Result reply was requested, but the selected expert cannot send mail. */
+  replyWithheld?: true;
+  reference?: import('./mailboxForward').MailboxForwardReference;
 }
 
 /** Per-event reply destination carried by a channel-event run trigger. */

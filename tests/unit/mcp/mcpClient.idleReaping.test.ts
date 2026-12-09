@@ -104,8 +104,8 @@ describe('MCPClient idle connection reaping', () => {
     expect(client.isConnected('local')).toBe(false);
 
     const registry = (client as unknown as { registry: MCPToolRegistry }).registry;
-    vi.spyOn(registry, 'readExternalResource').mockResolvedValue('resource');
-    await expect(client.readResource('local', 'mcp://resource')).resolves.toBe('resource');
+    vi.spyOn(registry, 'readExternalResource').mockResolvedValue({ text: 'resource', mimeTypes: [] });
+    await expect(client.readResource('local', 'mcp://resource')).resolves.toEqual({ text: 'resource', mimeTypes: [] });
     expect(connect).toHaveBeenCalledOnce();
   });
 
@@ -165,7 +165,7 @@ describe('MCPClient idle connection reaping', () => {
     const registry = (client as unknown as { registry: MCPToolRegistry }).registry;
     let finish!: () => void;
     vi.spyOn(registry, 'readExternalResource').mockImplementation(() => new Promise((resolve) => {
-      finish = () => resolve('resource');
+      finish = () => resolve({ text: 'resource', mimeTypes: [] });
     }));
     const pending = client.readResource('local', 'mcp://resource');
     now = 100;

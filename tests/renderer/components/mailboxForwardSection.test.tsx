@@ -30,10 +30,11 @@ interface ForwardState {
   allowedSenders: string[];
   defaultRoleId: string | null;
   replyWithResult: boolean;
+  sendCapableRoleIds?: string[];
 }
 
 function serve(forward: ForwardState, card: { connected: boolean } = { connected: true }) {
-  let current = forward;
+  let current = { sendCapableRoleIds: ['持衡'], ...forward };
   mockInvokeDomain.mockImplementation((domain: string, action: string, payload?: Omit<ForwardState, 'connectedAddress'>) => {
     if (action === 'mailboxGet') {
       return Promise.resolve({
@@ -48,7 +49,7 @@ function serve(forward: ForwardState, card: { connected: boolean } = { connected
     if (domain === IPC_DOMAINS.ROLES && action === 'list') {
       return Promise.resolve([
         { roleId: '持衡', displayName: '持衡', profession: '合同审查顾问', description: '', source: 'builtin', memoryCount: 0, lastWork: null },
-        { roleId: 'writer', description: '', source: 'user', memoryCount: 0, lastWork: null },
+        { roleId: 'writer', displayName: 'writer', description: '', source: 'user', memoryCount: 0, lastWork: null },
       ]);
     }
     return Promise.resolve(undefined);
@@ -90,6 +91,7 @@ describe('MailboxForwardSection on the mailbox card', () => {
     render(React.createElement(MailboxConnectorCard));
     const copy = zh.settings.mailboxConnector.forward;
     const input = await screen.findByTestId('mailbox-forward-sender-input');
+    expect(screen.getByText(copy.replyWithResultHint)).toBeTruthy();
 
     fireEvent.change(input, { target: { value: 'not an address' } });
     fireEvent.click(screen.getByRole('button', { name: copy.addSender }));
@@ -126,10 +128,38 @@ describe('MailboxForwardSection on the mailbox card', () => {
     const picker = screen.getByTestId('mailbox-forward-default-expert') as HTMLSelectElement;
     await waitFor(() => expect([...picker.options].map((option) => option.textContent)).toEqual(['Neo', 'Chiheng', 'writer']));
     const copy = en.settings.mailboxConnector.forward;
-    for (const text of [copy.title, copy.lead, copy.howTo, copy.allowedSenders, copy.defaultExpert, copy.replyWithResult]) {
+    for (const text of [copy.title, copy.lead, copy.howTo, copy.allowedSenders, copy.defaultExpert, copy.replyWithResult, copy.replyWithResultHint]) {
       expect(section.textContent).toContain(text);
     }
     expect(section.textContent).not.toMatch(CJK);
+  });
+
+  it.each(['zh', 'en'] as const)('%s: explains an expert without reply access and saves each immediate fix', async (locale) => {
+    testLocale.value = locale;
+    act(() => useAppStore.setState({ language: locale }));
+    const config = { connectedAddress: ADDRESS, enabled: true, allowedSenders: [ADDRESS], defaultRoleId: 'writer', replyWithResult: true };
+    const copy = (locale === 'zh' ? zh : en).settings.mailboxConnector.forward;
+    const warning = copy.replyExpertWarning.replace('{expert}', 'writer');
+    for (const choice of ['neo', 'expert', 'off']) {
+      serve(config);
+      const mounted = render(<MailboxConnectorCard />);
+      expect(await screen.findByText(warning)).toBeTruthy();
+      const select = screen.getByRole<HTMLSelectElement>('combobox', { name: copy.switchReplyExpert });
+      expect(Array.from(select.options, (option) => option.textContent)).toEqual([
+        copy.switchReplyExpert, copy.defaultExpertNone, locale === 'zh' ? '持衡' : 'Chiheng',
+      ]);
+      const off = screen.getByRole('button', { name: copy.turnOffReplies });
+      if (choice === 'off') fireEvent.click(off);
+      else fireEvent.change(select, { target: { value: choice === 'neo' ? 'role:' : 'role:持衡' } });
+      await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+      expect(screen.queryByRole('combobox', { name: copy.switchReplyExpert })).toBeNull();
+      expect(saves().at(-1)).toEqual({
+        enabled: true, allowedSenders: [ADDRESS],
+        defaultRoleId: choice === 'neo' ? '' : choice === 'expert' ? '持衡' : 'writer',
+        replyWithResult: choice !== 'off',
+      });
+      mounted.unmount();
+    }
   });
 
   it('cannot be turned on while the mailbox needs connecting again', async () => {

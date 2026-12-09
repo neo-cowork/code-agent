@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { formatCalls, formatCostUsd } from '../../../../../../admin-console/lib/jevJudgeUsage';
+import { formatCalls, formatCostUsd } from './jevJudgeFormat';
 import type { AdminUsersData } from '@shared/ipc/schemas/adminSettings';
 import { useI18n } from '../../../../hooks/useI18n';
 import { interpolate } from '../../../../i18n/interpolate';

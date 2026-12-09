@@ -23,7 +23,7 @@ import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
 describe('Settings IA 分组 v2', () => {
-  const administratorTabs = ['adminUsers', 'adminEntitlements', 'adminRelays'];
+  const administratorTabs = ['adminUsers', 'adminEntitlements', 'adminRelays', 'adminSessions', 'adminQuality', 'adminErrors', 'adminFeedback'];
 
   it('每个 tab 都有组，且组在排序表里', () => {
     for (const tab of SETTINGS_TAB_IDS) {

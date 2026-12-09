@@ -6,6 +6,7 @@ import type { PlanApprovalRecord } from '@shared/contract/planApproval';
 import { applyPlanApprovalToMessage } from '../../../utils/planApprovalView';
 import { createLogger } from '../../../utils/logger';
 import { stripStreamRecoveryMarker } from '../../../utils/streamRecoveryMessage';
+import { streamInterruptionReasonFromContent } from '../../../utils/streamInterruptionPresentation';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { userMessageReplacement } from '../../../utils/optimisticUserSend';
@@ -46,6 +47,7 @@ import ipcService from '../../../services/ipcService';
 import type { AgentEffectsProps } from '../useAgentEffects';
 import { getAgentEventSessionId, isAgentEventForCurrentSession } from '../agentEventSession';
 import type { AgentEvent, ConversationStreamEventActions } from './streamEventTypes';
+import { applyOwnedStopMarker } from './ownedStopMarker';
 import { buildCloseAfterSealedTools, isSealedToolResultsMessage, resolveUndraftedQuestionMessage } from './hostSealedTurnMessage';
 import {
   getBooleanField,
@@ -236,9 +238,10 @@ export function applyConversationStreamEvent(
           state.committedAssistantMessageIds.delete(turnId);
           break;
         }
-        const existing = getFreshMessages().find((message) => message.id === turnId);
+        const existing = getFreshMessages().findLast((message) => message.id === turnId
+          || (message.metadata?.correlation?.turnId === turnId && state.committedAssistantMessageIds.has(message.id)));
         if (existing?.role === 'assistant') {
-          state.currentTurnMessageId = turnId;
+          state.currentTurnMessageId = existing.id;
           state.committedAssistantMessageIds.delete(turnId);
           break;
         }
@@ -563,15 +566,14 @@ export function applyConversationStreamEvent(
           break;
         }
 
-        // Host-owned rows and questions without a draft keep their own position and metadata.
+        if (applyOwnedStopMarker(event.data, actions)) break;
         const standaloneMessage = normalizeStandaloneMessagePayload(event.data)
           ?? resolveUndraftedQuestionMessage(event.data, getFreshMessages());
         if (standaloneMessage) {
           if (!getFreshMessages().some((message) => message.id === standaloneMessage.id)) actions.addMessage(standaloneMessage);
           break;
         }
-
-        // 结果由 addMessage 回填到工具调用上；当正文提交会把结果 JSON 写进草稿、盖掉模型前言。
+        // Tool results belong to their calls and must not overwrite assistant prose.
         const sealedResults = isSealedToolResultsMessage(event.data) ? event.data : undefined;
         if (sealedResults) {
           if (!getFreshMessages().some((message) => message.id === sealedResults.id)) actions.addMessage(sealedResults);
@@ -604,6 +606,8 @@ export function applyConversationStreamEvent(
           : getFreshMessages()[getFreshMessages().length - 1];
 
         if (targetMessage?.role === 'assistant') {
+          if (messageData.id && messageData.id !== targetMessage.id
+            && getFreshMessages().some((message) => message.id === messageData.id)) break;
           const close = buildCloseAfterSealedTools({ draft: targetMessage, commit: messageData, now: now() });
           if (close) {
             actions.addMessage(close);
@@ -612,15 +616,14 @@ export function applyConversationStreamEvent(
             break;
           }
           state.committedAssistantMessageIds.add(targetMessage.id);
-          if (messageData.id) {
-            state.committedAssistantMessageIds.add(messageData.id);
-          }
+          if (messageData.id) state.committedAssistantMessageIds.add(messageData.id);
           // 续答终稿落到分段消息 = 恢复完成，消除断流信号（B1 同消息 commit 同理）
           actions.notifyStreamResumeActivity?.(targetMessage.id);
-
-          const existingContent = targetMessage.content || '';
-          const newContent = messageData.content || '';
-
+          // Tool preludes and interruption markers still use the live turn ID.
+          const replyId = messageData.id && !messageData.toolCalls?.length
+            && messageData.content?.trim() && !streamInterruptionReasonFromContent(messageData.content)
+            ? messageData.id : targetMessage.id;
+          if (state.currentTurnMessageId === targetMessage.id) state.currentTurnMessageId = replyId;
           let mergedToolCalls = targetMessage.toolCalls;
           if (messageData.toolCalls && messageData.toolCalls.length > 0) {
             const existingToolCalls = targetMessage.toolCalls || [];
@@ -656,16 +659,13 @@ export function applyConversationStreamEvent(
           const recoveryUpdate = stripStreamRecoveryMarker(targetMessage);
           const draftMetadata = 'metadata' in recoveryUpdate ? recoveryUpdate.metadata : targetMessage.metadata;
           actions.updateMessage(targetMessage.id, {
-            // commit 落到 recovery 回填消息上 = 这一轮在宿主侧真实跑完了，重启中断
-            // 标记必须随 commit 撤掉（快照重灌留下的标记会让成功工具步报「应用重启时中断」）。
+            // The persisted reply keeps its turn correlation and clears any recovery marker.
             ...recoveryUpdate,
-            ...(messageData.metadata ? {
-              metadata: { ...draftMetadata, ...messageData.metadata },
-            } : {}),
-            // turn_start 建草稿时打的是开轮时间；不随 commit 推进，整轮（含工具）
-            // 都落在同一条草稿上时轮次用时恒为 0s（N-FIX-TURN-DURATION-ZERO-AND-SENDING-OVERLAP）。
+            id: replyId,
+            ...(messageData.metadata ? { metadata: { ...draftMetadata, ...messageData.metadata } } : {}),
+            // The commit timestamp closes the duration even when all output uses one draft.
             timestamp: Math.max(targetMessage.timestamp, now()),
-            content: mergeCommittedAssistantContent(existingContent, newContent),
+            content: mergeCommittedAssistantContent(targetMessage.content || '', messageData.content || ''),
             toolCalls: mergedToolCalls,
             ...(messageData.reasoning !== undefined ? { reasoning: messageData.reasoning } : {}),
             ...(messageData.thinking !== undefined ? { thinking: messageData.thinking } : {}),

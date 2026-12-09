@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 
-const forbidden = /osascript|runAppleScript|CGRequest|IOHIDRequestAccess|askUserIfNeeded\s*:\s*true|requestAccess|requestAccessibility/;
+const forbidden = /osascript|runAppleScript|runMailScript|CGRequest|IOHIDRequestAccess|askUserIfNeeded\s*:\s*true|requestAccess|requestAccessibility/;
 const probes = 'src/host/permissions/envAssist/probes/';
 const grantFiles = new Set([
   'src/host/permissions/envAssist/grants/requestGrant.ts',
@@ -59,7 +59,6 @@ const legacyLines: Record<string, string[]> = {
   // Existing desktop platform action executes AppleScript.
   "src/host/tools/vision/computerUsePlatformActions.ts": ["await execFileAsync('osascript', ["],
   // Existing GUI tool executes click, key and scroll actions.
-  "src/host/tools/vision/guiAgent.ts": ["`osascript -e 'tell application \"System Events\" to click at {${Math.round(pos.x)}, ${Math.round(pos.y)}}'`", "`osascript -e 'tell application \"System Events\" to click at {${Math.round(pos.x)}, ${Math.round(pos.y)}}' && ` +", "`osascript -e 'tell application \"System Events\" to click at {${Math.round(pos.x)}, ${Math.round(pos.y)}}'`", "`osascript -e 'tell application \"System Events\" to click at {${Math.round(pos.x)}, ${Math.round(pos.y)}} with control down'`", "`osascript -e 'tell application \"System Events\" to key code ${specialKeys[mainKey]}${modStr}'`", "`osascript -e 'tell application \"System Events\" to keystroke \"${mainKey}\"${modStr}'`", "`osascript -e 'tell application \"System Events\" to keystroke \"${mainKey}\"${modStr}'`", "`osascript -e 'tell application \"System Events\" to keystroke \"${escaped.slice(0, -1)}\"' && ` +", "`osascript -e 'tell application \"System Events\" to key code 36'`", "`osascript -e 'tell application \"System Events\" to keystroke \"${escaped}\"'`", "`osascript -e 'tell application \"System Events\" to scroll {${deltaX}, ${deltaY}}'`"],
   // Existing reminders write tool failure handling and safety copy.
   "src/host/tools/modules/connectors/remindersCreate.ts": ["} from '../../../connectors/native/osascript';", "'Do not work around this by running osascript or AppleScript through Bash or any script; at most retry reminders_create once or tell the user.';", "'Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user.';", "ctx.logger.warn('reminders_create osascript failed', {"],
   // Existing connector failure logging and safety guidance.
@@ -73,9 +72,13 @@ const legacyLines: Record<string, string[]> = {
   // Reminders connector execution/failure translation (S4).
   "src/host/connectors/native/reminders.ts": ["runAppleScript,", "} from './osascript';", "const output = await runAppleScript([", "const output = await runAppleScript(lines);", "const output = await runAppleScript([", "const output = await runAppleScript(lines);", "const output = await runAppleScript(lines);", "const output = await runAppleScript(["],
   // Shared existing AppleScript subprocess executor (S4).
-  "src/host/connectors/native/osascript.ts": ["// TCC 拒绝 Apple Events 自动化时 osascript 以 errno -1743 退出（典型文案", "* 把 osascript 异常转成一句给用户/模型看的人话。execFile 的 error.message 以", "* \"Command failed: osascript -e <整段脚本>\" 开头，绝不能原样外露；这里只按错误码/信号分类，", "* 是否为 osascript/execFile 失败（而非连接器自己 throw 的参数/平台校验错误）。", "/** 写 host 日志用的排查详情：stderr 优先；否则去掉开头的 \"Command failed: osascript …\" 命令行，截断 300 字。 */", "// 脚本以多个 -e 参数内联，命令行之后的最后几行是 osascript 的 stderr（取末 3 行，避开脚本正文）", "export async function runAppleScript(lines: string[], options?: { permissionTarget?: string }): Promise<string> {", "const { stdout } = await execFileAsync('osascript', args, {"],
+  "src/host/connectors/native/osascript.ts": ["// TCC 拒绝 Apple Events 自动化时 osascript 以 errno -1743 退出（典型文案", "* 把 osascript 异常转成一句给用户/模型看的人话。execFile 的 error.message 以", "* \"Command failed: osascript -e <整段脚本>\" 开头，绝不能原样外露；这里只按错误码/信号分类，", "* 是否为 osascript/execFile 失败（而非连接器自己 throw 的参数/平台校验错误）。", "/** 写 host 日志用的排查详情：stderr 优先；否则去掉开头的 \"Command failed: osascript …\" 命令行，截断 300 字。 */", "// 脚本以多个 -e 参数内联，命令行之后的最后几行是 osascript 的 stderr（取末 3 行，避开脚本正文）", "export async function runAppleScript(", "const { stdout } = await execFileAsync('osascript', args, {"],
+  // Mail refresh before the mail tool lists messages (sync_before_read): builds the script with the shared helpers and
+  // runs it through the Mail connector's queue (the sync_before_read line below); no runner of its own, no new prompt surface.
+  // Exempt only while the "pre-read Mail refresh" contract below holds.
+  "src/host/connectors/native/mailSync.ts": ["} from './osascript';"],
   // Mail connector execution/failure translation (S4).
-  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "return await runAppleScript(lines);", "const output = await runAppleScript([", "const output = await runAppleScript(lines);", "const output = await runAppleScript(lines);", "const output = await runAppleScript(lines);", "const output = await runAppleScript(lines);", "await runAppleScript(["],
+  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "function runMailScript(", "const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));", "return await runMailScript(lines);", "const output = await runMailScript([", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines, {", "await runMailScript([", "return { data: await syncMailAccountsBeforeRead(account, runMailScript) };"],
 };
 
 function files(dir: string): string[] {
@@ -111,6 +114,93 @@ it('static-contract: diagnosis contains no prompting calls or grant imports', ()
     }
   }
   expect(violations, 'prompting symbols outside the grant boundary').toEqual([]);
+});
+
+/** What a tracked name is doing where it sits. */
+function roleOf(node: ts.Node, ast: ts.SourceFile): string {
+  const { parent } = node;
+  if (ts.isImportSpecifier(parent)) return 'import';
+  if (ts.isFunctionDeclaration(parent) && parent.name === node) return 'declaration';
+  if (ts.isCaseClause(parent)) return 'case label';
+  if (ts.isCallExpression(parent)) return parent.expression === node ? 'call' : `argument of ${parent.expression.getText(ast)}`;
+  return ts.SyntaxKind[parent.kind];
+}
+
+/** Where a tracked name sits: enclosing functions, objects and case clauses, then its role. */
+function siteOf(node: ts.Node, ast: ts.SourceFile): string {
+  const scopes: string[] = [];
+  for (let at = node.parent; !ts.isSourceFile(at); at = at.parent) {
+    if ((ts.isFunctionDeclaration(at) || ts.isMethodDeclaration(at)) && at.name && at.name !== node) scopes.unshift(at.name.getText(ast));
+    else if (ts.isVariableDeclaration(at) && at.initializer && ts.isObjectLiteralExpression(at.initializer)) scopes.unshift(at.name.getText(ast));
+    else if (ts.isCaseClause(at) && at.expression !== node) scopes.unshift(`case ${at.expression.getText(ast)}`);
+  }
+  return `${scopes.length > 0 ? `${scopes.join(' > ')}: ` : ''}${roleOf(node, ast)} ${node.getText(ast)}`;
+}
+
+// The mailSync.ts and sync_before_read entries above are exempt only while the pre-read Mail refresh keeps one
+// dispatcher (the Mail connector's sync_before_read case) and one requester (the mail tool, inside executeMail after
+// the call's permission check, for list_messages only). The model cannot name the action, nothing else in src asks for
+// it (no poller, index, IPC or cron path), and the refresh module has no way to run a script except the runner it is given.
+it('static-contract: the pre-read Mail refresh runs only inside an approved mail tool call', () => {
+  const tracked = /sync_before_read|syncMailAccountsBeforeRead|syncBeforeList/;
+  const exact = new RegExp(`^(?:${tracked.source})$`);
+  const sites: string[] = [];
+  for (const file of files('src')) {
+    const source = readFileSync(file, 'utf8');
+    if (!tracked.test(source)) continue;
+    const path = relative('.', file).replaceAll('\\', '/');
+    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node): void => {
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && exact.test(node.text)) sites.push(`${path}: ${siteOf(node, ast)}`);
+      ts.forEachChild(node, visit);
+    };
+    visit(ast);
+  }
+  expect(sites.sort(), 'every place in src that names the pre-read Mail refresh').toEqual([
+    "src/host/connectors/native/mail.ts: import syncMailAccountsBeforeRead",
+    "src/host/connectors/native/mail.ts: mailConnector > execute > case 'sync_before_read': call syncMailAccountsBeforeRead",
+    "src/host/connectors/native/mail.ts: mailConnector > execute: case label 'sync_before_read'",
+    "src/host/connectors/native/mailSync.ts: declaration syncMailAccountsBeforeRead",
+    "src/host/tools/modules/connectors/mail.ts: declaration syncBeforeList",
+    "src/host/tools/modules/connectors/mail.ts: executeMail: call syncBeforeList",
+    "src/host/tools/modules/connectors/mail.ts: syncBeforeList: argument of connector.execute 'sync_before_read'",
+  ]);
+
+  // The one request comes after a refused call has already returned, and only for list_messages.
+  const toolPath = 'src/host/tools/modules/connectors/mail.ts';
+  const tool = ts.createSourceFile(toolPath, readFileSync(toolPath, 'utf8'), ts.ScriptTarget.Latest, true);
+  const executeMail = tool.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'executeMail');
+  const body = executeMail?.body?.statements ?? [];
+  const permit = body.findIndex((node) => node.getText(tool) === 'const permit = await canUseTool(schema.name, args);');
+  const refused = body.findIndex((node) => ts.isIfStatement(node) && node.expression.getText(tool) === '!permit.allow'
+    && ts.isBlock(node.thenStatement) && node.thenStatement.statements.length === 1 && ts.isReturnStatement(node.thenStatement.statements[0]));
+  const request = body.findIndex((node) => node.getText(tool).includes('syncBeforeList('));
+  expect(permit, 'executeMail asks canUseTool').toBeGreaterThanOrEqual(0);
+  expect(refused, 'a refused call returns right after the permission check').toBe(permit + 1);
+  expect(request, 'the refresh is requested after that return').toBeGreaterThan(refused);
+  let guard: ts.Node = body[request];
+  const findCall = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.expression.getText(tool) === 'syncBeforeList') guard = node;
+    else ts.forEachChild(node, findCall);
+  };
+  findCall(body[request]);
+  while (!ts.isConditionalExpression(guard) && !ts.isIfStatement(guard) && guard !== body[request]) guard = guard.parent;
+  const condition = ts.isConditionalExpression(guard) ? guard.condition : ts.isIfStatement(guard) ? guard.expression : undefined;
+  expect(condition?.getText(tool), 'only list_messages asks for the refresh').toBe("action === 'list_messages'");
+
+  // The refresh module imports no runner: only the shared constants, the logger and the pure AppleScript helpers.
+  const syncPath = 'src/host/connectors/native/mailSync.ts';
+  const syncModule = ts.createSourceFile(syncPath, readFileSync(syncPath, 'utf8'), ts.ScriptTarget.Latest, true);
+  const imports = syncModule.statements.filter(ts.isImportDeclaration).map((node) => {
+    const names = node.importClause?.namedBindings;
+    const list = names && ts.isNamedImports(names) ? names.elements.map((item) => item.getText(syncModule)).join(', ') : names?.getText(syncModule);
+    return `${(node.moduleSpecifier as ts.StringLiteral).text}: ${node.importClause?.name?.text ?? ''}${list ?? ''}`;
+  });
+  expect(imports, 'what the refresh module imports').toEqual([
+    '../../../shared/constants: MAIL_APP_SYNC',
+    '../../services/infra/logger: createLogger',
+    './osascript: appleScriptFailureLogDetail, describeAppleScriptFailure, escapeAppleScriptString, sharedAppleScriptHandlers',
+  ]);
 });
 
 it('static-contract: probes never contain /grant strings and grants never contain /passive strings', () => {

@@ -17,6 +17,7 @@ import { kindForTurnArtifact } from '../../../utils/deliverables';
 import { iconForKind } from './MessageBubble/DeliverableCardList';
 import { ReceiptRows } from '../../ReceiptRows';
 import { useI18n } from '../../../hooks/useI18n';
+import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
 import { AlertTriangle, ChevronDown, ChevronRight, FileText, Link, Send, Wrench } from 'lucide-react';
 
@@ -283,7 +284,7 @@ const SkillActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timeli
 type ArtifactItem = NonNullable<TurnTimelinePayload['artifactOwnership']>[number];
 
 const ArtifactItemPills: React.FC<{ items: ArtifactItem[]; className?: string }> = ({ items, className }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   return (
     <div className={`space-y-1.5 ${className ?? ''}`}>
       {items.map((item, index) => (
@@ -297,7 +298,9 @@ const ArtifactItemPills: React.FC<{ items: ArtifactItem[]; className?: string }>
             iconForKind(kindForTurnArtifact(item))
           )}
           <div className="min-w-0 flex-1">
-            <div className="truncate text-xs text-zinc-100">{item.label}</div>
+            <div className="truncate text-xs text-zinc-100">
+              {toolScreenshotDisplayName(item.label || item.path, t.deliveryExperience, language) ?? item.label}
+            </div>
             {/* 非 link 项的 ownerLabel 恒为「Assistant」类零信息文案，不渲染次行；
                 link 项的次行是抓取来源（WebFetch 等），有信息量，保留。 */}
             {item.kind === 'link' && (

@@ -25,6 +25,12 @@ const sendMock = vi.hoisted(() => vi.fn());
 const getAllWindowsMock = vi.hoisted(() => vi.fn());
 const hasInteractiveRendererMock = vi.hoisted(() => vi.fn());
 const notifyNeedsInputMock = vi.hoisted(() => vi.fn());
+const ui = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
+
+vi.mock('../../../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui }) }),
+}));
+
 const responseHandlerRef = vi.hoisted(() => ({
   fn: undefined as undefined | ((event: unknown, response: unknown) => Promise<void>),
 }));
@@ -87,6 +93,7 @@ const denyAll: CanUseToolFn = async () => ({ allow: false, reason: 'blocked' });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  ui.language = 'zh';
   cleanupVoiceQuestionRoute = registerUserQuestionRoute({
     canOffer: canOfferVoiceQuestion,
     offer: offerVoiceQuestion,
@@ -410,6 +417,37 @@ describe('AskUserQuestion renderer response', () => {
       ],
     },
   ];
+
+  it.each([
+    { language: 'zh', title: '等待回答', question: '选哪个城市？', body: '选哪个城市？' },
+    { language: 'en', title: 'Answer needed', question: 'Which city?', body: 'Which city?' },
+    { language: 'zh', title: '等待回答', question: '', body: '请回答问题' },
+    { language: 'en', title: 'Answer needed', question: '', body: 'Please answer the question' },
+  ] as const)('localizes the $language notification with question "$question"', async ({ language, title, question, body }) => {
+    ui.language = language;
+    getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+    hasInteractiveRendererMock.mockReturnValue(true);
+    const controller = new AbortController();
+    const input = { ...questions[0] };
+    const handler = await askUserQuestionModule.createHandler();
+    // Exercise the defensive fallback after validation without accepting empty tool input.
+    const execute = handler.execute({ questions: [input] }, makeCtx({ abortSignal: controller.signal }), async () => {
+      input.question = question;
+      return { allow: true };
+    });
+    try {
+      await vi.waitFor(() => expect(notifyNeedsInputMock).toHaveBeenCalledTimes(1));
+      const notification = notifyNeedsInputMock.mock.calls[0][0];
+      expect(notification).toMatchObject({ title, body });
+      if (language === 'en') {
+        expect(notification.title).toMatch(/^[^㐀-鿿]*$/);
+        expect(notification.body).toMatch(/^[^㐀-鿿]*$/);
+      }
+    } finally {
+      controller.abort();
+      await execute;
+    }
+  });
 
   it('交互环境挂 10 分钟不失败，仍可作答回传', async () => {
     vi.useFakeTimers();

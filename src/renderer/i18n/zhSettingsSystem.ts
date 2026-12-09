@@ -1,3 +1,4 @@
+import { connectorPresetsZh } from './connectorPresets';
 // ============================================================================
 
 import { outcomeWordsZh } from './outcomeWords';
@@ -409,6 +410,7 @@ export const zhSettingsSystem = {
       },
       meetingRecordPrefix: '会议记录 ',
     },
+    connectorPresets: connectorPresetsZh,
     nativeConnectors: {
       title: '原生连接器',
       description: '按需启用 macOS 原生应用的连接器；启用后可在这里检查授权、修复权限、断开或移除。',
@@ -510,6 +512,19 @@ export const zhSettingsSystem = {
         defaultExpert: '主题里没写 @名字，或写的名字找不到时，交给',
         defaultExpertNone: 'Neo',
         replyWithResult: '把结果用邮件发回给发件人（发送前会先问你）',
+        replyWithResultHint: '交给无法发邮件的专家（包括内置专家和关闭了对外发送的专家）的邮件，不会收到回信。请到 Neo 里该专家的会话查看结果。其他情况下，Neo 会在你确认后回信。',
+        replyExpertWarning: '「{expert}」不能发邮件，交给它的邮件不会收到回信。',
+        switchReplyExpert: '换成能回信的',
+        turnOffReplies: '关掉回信',
+        expertNameUnavailable: '所选专家',
+        redo: '换个能回信的专家重新处理',
+        redoStart: '开始',
+        redoSuccess: '已交给「{expert}」重新处理，结果和回信确认在新的会话里。',
+        redoMailMissing: '找不到原邮件，或邮件转交已关闭。',
+        redoSenderNotAllowed: '原发件人已不在允许名单里。',
+        redoExpertCannotSend: '这位专家无法回信，请换一位。',
+        redoAlreadyRedone: '这封邮件已经重新处理过了。',
+        redoUnavailable: '暂时无法重新处理，请再试一次。',
         saveFailed: '没有保存上，请再试一次。',
         needsMailbox: '先连接邮箱，才能打开这个功能。',
       },

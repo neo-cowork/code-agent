@@ -26,7 +26,7 @@ export default defineConfig({
   // .ts（非 .spec.ts）：证据采集剧本（单 ⑤ 截图），不进 a11yAxeRatchet 的 33 个
   // spec 钉数，也不会被 playwright.e2e.config.ts 的 '**/*.spec.ts' 捞进主套件
   //（它必须配 fakeMailWebServer，共享 webServer 环境里必红）。
-  testMatch: ['**/cronMailEntryShots.ts'],
+  testMatch: ['**/cronMailEntryShots.ts', '**/scheduleConfirmSmallWindowShots.ts'],
   fullyParallel: false,
   workers: 1,
   retries: 0,
@@ -43,7 +43,7 @@ export default defineConfig({
     //（见证据档；bundle gitignore，跑前重建）。
     command: `cd ../.. && npx esbuild tests/e2e/fakeMailWebServer.ts --bundle --platform=node --format=cjs --target=node24`
       + ` --external:better-sqlite3 --external:keytar --external:playwright --external:playwright-core`
-      + ` --external:chromium-bidi --external:sharp --external:node-pty --external:@ui-tars/sdk --external:onnxruntime-node`
+      + ` --external:chromium-bidi --external:sharp --external:node-pty --external:onnxruntime-node`
       + ` --alias:electron=./src/web/electronMock.ts --alias:pdfkit=pdfkit/js/pdfkit.standalone.js`
       + ` --outfile=dist/web/fakeMailWebServer.cjs`
       + ` && WEB_HOST=127.0.0.1 WEB_PORT=${webPort} NEO_FAKE_MAIL_STATE=${state} node dist/web/fakeMailWebServer.cjs`,

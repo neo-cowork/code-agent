@@ -2,7 +2,7 @@
 // Native Mail Connector - macOS Mail via AppleScript
 // ============================================================================
 
-import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
+import { AUTOMATION_BUNDLE_IDS, MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS } from '../../../shared/constants/envAssist';
 import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import fs from 'fs';
@@ -10,6 +10,7 @@ import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../ba
 import { appleScriptFailureLogDetail, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
 import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { syncMailAccountsBeforeRead } from './mailSync';
 import {
   describeAppleScriptFailure,
   escapeAppleScriptString,
@@ -20,6 +21,17 @@ import {
 } from './osascript';
 
 const logger = createLogger('NativeMail', { lane: 'mcp' });
+
+let mailScriptChain: Promise<unknown> = Promise.resolve();
+
+function runMailScript(
+  lines: string[],
+  options?: { permissionTarget?: string; timeoutMs?: number },
+): Promise<string> {
+  const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));
+  mailScriptChain = next.then(() => undefined, () => undefined);
+  return next;
+}
 
 interface MailAccountItem {
   name: string;
@@ -391,7 +403,7 @@ async function readMessageSource(
     'end tell',
   );
   try {
-    return await runAppleScript(lines);
+    return await runMailScript(lines);
   } catch (error) {
     logger.warn('Mail source fallback failed', {
       mailbox: mailboxName,
@@ -407,7 +419,7 @@ async function readMessageSource(
 }
 
 async function listAccounts(): Promise<MailAccountItem[]> {
-  const output = await runAppleScript([
+  const output = await runMailScript([
     ...sharedAppleScriptHandlers(),
     'tell application "Mail"',
     'set outputLines to {}',
@@ -476,7 +488,7 @@ async function listMailboxes(payload: Record<string, unknown>): Promise<MailboxI
     'end tell'
   );
 
-  const output = await runAppleScript(lines);
+  const output = await runMailScript(lines);
   return output
     .split('\n')
     .map((line) => line.trim())
@@ -526,7 +538,7 @@ async function listMessages(payload: Record<string, unknown>): Promise<MailMessa
     'end tell'
   );
 
-  const output = await runAppleScript(lines);
+  const output = await runMailScript(lines);
   return output
     .split('\n')
     .map((line) => line.trim())
@@ -585,7 +597,7 @@ async function readMessage(payload: Record<string, unknown>): Promise<MailMessag
     'end tell'
   );
 
-  const output = await runAppleScript(lines);
+  const output = await runMailScript(lines);
   const [idRaw, subject, sender, receivedRaw, readRaw, content, attachmentCountRaw, attachmentNamesRaw] = parseLine(output);
   const attachmentCount = Number(attachmentCountRaw);
   const attachments = parseAttachmentNames(attachmentNamesRaw || '');
@@ -652,7 +664,10 @@ async function draftMessage(payload: Record<string, unknown>): Promise<MailDraft
     'end tell',
   ];
 
-  const output = await runAppleScript(lines);
+  const output = await runMailScript(lines, {
+    permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+    timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
+  });
   return {
     subject: output || subject,
     to,
@@ -679,7 +694,7 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
     throw new Error('to is required for send_message');
   }
 
-  await runAppleScript([
+  await runMailScript([
     ...sharedAppleScriptHandlers(),
     `set toAddresses to ${appleScriptAddressList(to)}`,
     `set ccAddresses to ${appleScriptAddressList(cc)}`,
@@ -703,7 +718,10 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
     'send',
     'end tell',
     'end tell',
-  ]);
+  ], {
+    permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+    timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
+  });
 
   return {
     subject,
@@ -770,6 +788,11 @@ export const mailConnector: Connector = {
           data: mailboxes,
           summary: mailboxes.length > 0 ? `找到 ${mailboxes.length} 个邮箱` : '没有找到可访问的邮箱',
         };
+      }
+      // Host-only refresh used by the mail tool before list_messages (not a capability the model sees).
+      case 'sync_before_read': {
+        const account = typeof payload.account === 'string' ? payload.account : undefined;
+        return { data: await syncMailAccountsBeforeRead(account, runMailScript) };
       }
       case 'list_messages': {
         const messages = await listMessages(payload);

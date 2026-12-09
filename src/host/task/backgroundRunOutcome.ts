@@ -24,14 +24,12 @@ import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';
 import { isBashToolName } from '../tools/toolNames';
 import { CUA_HAND_BACK_REMAINING_WORK, formatCuaSensitiveStepReport } from '../../shared/constants/cuaSensitiveStep';
 import { parseCuaToolName } from '../permissions/cuaAppTarget';
-import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
+import { describeFailedCommand, describeMailSendBlocked, getTaskDeliveryFailure } from './taskDeliveryVerdict';
 import {
   removeTaskOutcomeMarkerTokens,
   stripTaskOutcomeMarker,
   TASK_OUTCOME_MARKER as OUTCOME_MARKER,
 } from './taskOutcomeMarkerStrip';
-
-const OUTCOME_REASON_MAX_CHARS = 300;
 
 export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLocale): string {
   return [
@@ -47,40 +45,10 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
   ].join('\n');
 }
 
-const OUTCOME_STATUSES = new Set(['done', 'partial', 'failed']);
+import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
+import { resolveRunTerminalConclusion } from './runTerminalConclusion';
 
-// 读结局（下面的 extractTaskOutcome）和剥标记是同一套协议的两半，一并从这里对外。
-// 实现放在零依赖的 taskOutcomeMarkerStrip：落库、事件、快照、遥测共用同一份剥除规则。
 export { stripTaskOutcomeMarker };
-
-/** 剥掉含标记的行；能读出结局时一并返回。标记只认第一行，别处出现的标记行只剥不认。 */
-function extractTaskOutcome(text: string | undefined): { text: string; outcome?: TaskOutcome; remainingWork?: true; otherWork?: string } {
-  const source = text?.trim() ?? '';
-  if (!source.includes(OUTCOME_MARKER)) return { text: source };
-  const lines = source.split('\n');
-  let outcome: TaskOutcome | undefined;
-  let remainingWork: true | undefined;
-  let otherWork: string | undefined;
-  const first = lines[0]?.trim() ?? '';
-  if (first.startsWith(OUTCOME_MARKER)) {
-    try {
-      const parsed = JSON.parse(first.slice(OUTCOME_MARKER.length)) as Partial<Record<'status' | 'reason' | 'remainingWork' | 'otherWork', unknown>>;
-      if (typeof parsed.status === 'string' && OUTCOME_STATUSES.has(parsed.status)) {
-        // 助手会在 reason 里再提一次标记：status 照常读，reason 只抠掉标记、其余的话保留。
-        const reason = typeof parsed.reason === 'string'
-          ? removeTaskOutcomeMarkerTokens(parsed.reason).trim().slice(0, OUTCOME_REASON_MAX_CHARS)
-          : '';
-        outcome = { status: parsed.status as TaskOutcome['status'], ...(reason ? { reason } : {}) };
-        if (parsed.remainingWork === true) remainingWork = true;
-        if (typeof parsed.otherWork === 'string') otherWork = parsed.otherWork.trim();
-      }
-    } catch {
-      // 标记坏了：仍然剥掉，不当作任何结局。
-    }
-  }
-  const kept = stripTaskOutcomeMarker(source);
-  return { text: kept, outcome, remainingWork, otherWork };
-}
 
 const SENSITIVE_REPORT_TOPICS = {
   payment: /付款|支付|扣款|付了|下单|订单已提交|\b(?:pay(?:ment|ing)?|paid|charged|(?:place[ds]?|submit(?:ted)?|confirm(?:ed)?)\s+(?:the\s+|your\s+|\d+\s+)?(?:test\s+)?orders?)\b/iu,
@@ -92,7 +60,7 @@ const UNSAFE_HAND_BACK_REPORT = /再(?:点|试|做|执行)|重试|重复|确认�
 const INTERNAL_CUA_REPORT = /元素编号|界面快照|坐标定位|控件树|终端命令|\b(?:AXPress|AXButton|element_index|element (?:index|number)|cua-driver|desktop accessibility|coordinates?|terminal commands?)\b/iu;
 
 function cleanIndependentReport(text: string | undefined, isSensitive: (text: string) => boolean): string {
-  return stripCardToolCallMarkup(text ?? '')
+  return stripCardToolCallMarkup(removeTaskOutcomeMarkerTokens(text ?? ''))
     .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/u)
     .map((line) => line.trim())
     .filter((line) => /[\p{L}\p{N}]/u.test(line) && !isSensitive(line)
@@ -212,6 +180,12 @@ export function resolveBackgroundRunTerminal(input: {
 }): BackgroundRunTerminal {
   const { messages, locale } = input;
   const parsed = extractTaskOutcome(input.finalText);
+  const sharedConclusion = resolveRunTerminalConclusion(messages, {
+    finalText: input.finalText,
+    artifactCount: input.artifactCount,
+    requireOutput: false,
+    includeOutcome: false,
+  });
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
   const handback = resolveSensitiveStepReport(messages, locale);
   const independentDetail = handback && cleanIndependentReport(parsed.otherWork ?? parsed.text, handback.isSensitive);
@@ -232,8 +206,7 @@ export function resolveBackgroundRunTerminal(input: {
     : parsed.outcome;
   const text = sensitiveStepReport ?? parsed.text;
   if (!handback && deliveryFailure === 'mail_send_blocked') {
-    const error = formatSessionTaskDeliveryFailure(deliveryFailure, locale);
-    if (error) return { type: 'task_error', data: { error, verdict: deliveryFailure } };
+    return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
   if (deliveryFailure === 'user_denied') {
     // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
@@ -245,11 +218,12 @@ export function resolveBackgroundRunTerminal(input: {
     };
   }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
-  if (!deliveryFailure && !reportedNotDone) {
+  if (!deliveryFailure && !reportedNotDone && sharedConclusion.status !== 'error') {
     return { type: 'task_completed', data: { ...reportField, conclusion: text || undefined, ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
-  const verdictSentence = verdict ? formatSessionTaskDeliveryFailure(verdict, locale) : undefined;
+  const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)
+    : verdict ? formatSessionTaskDeliveryFailure(verdict, locale) : undefined;
   if (verdict === 'directory_no_project' && verdictSentence) {
     // Both the card and its details use the verified reason. The worker's prose can
     // suggest project setup that the current client cannot perform.
@@ -273,8 +247,19 @@ export function resolveBackgroundRunTerminal(input: {
       },
     };
   }
+  const sharedFailureSentence = sharedConclusion.status === 'error'
+    ? formatSessionTaskDeliveryFailure(sharedConclusion.detail, locale)
+      ?? formatSessionTaskOutcomeNotDone(locale, 'failed')
+    : undefined;
   return {
     type: 'task_error',
-    data: { ...reportField, error: verdictSentence || (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : text) || 'Task delivery failed.', ...(verdict ? { verdict } : {}) },
+    data: {
+      ...reportField,
+      error: verdictSentence
+        ?? (deliveryFailure
+          ? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : text || formatSessionTaskOutcomeNotDone(locale, 'failed'))
+          : sharedFailureSentence ?? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : formatSessionTaskOutcomeNotDone(locale, 'failed'))),
+      ...(verdict ? { verdict } : {}),
+    },
   };
 }

@@ -62,10 +62,10 @@ import { applyEffortControls } from './effortControls';
 import { buildCompactArtifactRepairWriteRetryMessages } from './artifactRepairRetryMessages';
 import {
   contentHasImageParts,
+  resolveVisionNoticeLocale,
   runVisionPreflightCandidates,
 } from './visionPreflight';
 import { formatVisionToolUnsupportedNotice } from '../../../../shared/i18n/visionPreflight';
-import { readPreviewHealthLocale } from '../browser/previewHealthLocale';
 import {
   writeAgentRecoveryNotice,
   persistStreamedPartialBeforeResend,
@@ -654,7 +654,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         await writeAgentRecoveryNotice(
           ctx,
           'vision_tool_unsupported',
-          formatVisionToolUnsupportedNotice(readPreviewHealthLocale()),
+          formatVisionToolUnsupportedNotice(resolveVisionNoticeLocale(userRequestText, ctx.runtime.messages)),
         );
       }
     }
@@ -727,7 +727,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           existingPreannounce: commandCenterPreannounce,
           userMessage: extractUserRequestText(latestUserMessage),
           emitPreview: (preview) => {
-            ctx.runtime.turn.appendStreamedContent(preview);
+            ctx.runtime.turn.appendCommandCenterPreannounce(preview);
             emitAssistantMessageDelta(ctx, 'content', preview);
           },
           emitToolStart: () => ctx.runtime.onEvent({

@@ -274,6 +274,7 @@ export function createApp(deps: CreateAppDeps): express.Express {
     )),
     getPendingPermissionRequests,
     getPendingUserQuestions: listPendingUserQuestions,
+    logger,
     onRendererReady,
   }));
 

@@ -9,6 +9,7 @@ import { enSettingsWork } from './enSettingsWork';
 import { enSettingsSystem } from './enSettingsSystem';
 import { enSettingsExternalImport } from './enSettingsExternalImport';
 import { enSettingsExternalImportMcp } from './enSettingsExternalImportMcp';
+import { enSettingsMcpOAuthRestore } from './enSettingsMcpOAuthRestore';
 import { enSettingsPrivacyReceipt } from './enSettingsPrivacyReceipt';
 import { enSettingsMeeting } from './settingsMeeting';
 import { enSettingsMemoryTidy } from './enSettingsMemoryTidy';
@@ -25,6 +26,7 @@ export const enSettings = {
   ...enSettingsSystem,
   ...enSettingsExternalImport,
   ...enSettingsExternalImportMcp,
+  ...enSettingsMcpOAuthRestore,
   ...enSettingsPrivacyReceipt,
   ...enSettingsMeeting,
   ...enSettingsMemoryTidy,

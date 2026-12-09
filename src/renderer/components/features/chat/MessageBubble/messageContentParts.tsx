@@ -7,9 +7,13 @@ import React, { useState, useMemo, useCallback, memo, useEffect, lazy, Suspense 
 import { Code2, Copy, Check, ExternalLink, ClipboardCopy, MessageSquare, MessageSquarePlus, Settings } from 'lucide-react';
 import { UI } from '@shared/constants';
 import type { Components } from 'react-markdown';
+import type { Nodes } from 'mdast';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useI18n } from '../../../../hooks/useI18n';
+import { Button } from '../../../primitives';
 import { interpolatePlural } from '../../../../i18n/interpolate';
 import { isAdminSettingsTab, SETTINGS_TAB_IDS, type SettingsTab } from '../../../../utils/settingsTabs';
 import {
@@ -474,16 +478,41 @@ export function filterSystemTags(text: string): string {
  */
 const RAW_HTML_TAG_PATTERN = /<\/?(?:span|div|p|br|hr|b|i|em|strong|u|s|del|ins|mark|small|sub|sup|a|img|table|thead|tbody|tr|td|th|ul|ol|li|h[1-6]|section|article|header|footer|nav|aside|main|figure|figcaption|button|input|select|option|textarea|label|form|style|script|font|center|details|summary|kbd|samp|var|abbr|cite|q|blockquote)(?:\s[^>]*)?\/?>/gi;
 
+const plainMarkdownParser = unified().use(remarkParse);
+
+export function keepMarkdownImageLabels(source: string): string {
+  if (!source.includes('![')) return source;
+  let cursor = 0;
+  let result = '';
+  const visit = (node: Nodes) => {
+    if (node.type === 'image' || node.type === 'imageReference') {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start !== undefined && end !== undefined) {
+        result += source.slice(cursor, start) + (node.alt ?? '');
+        cursor = end;
+      }
+    } else if ('children' in node) {
+      node.children.forEach(visit);
+    }
+  };
+  visit(plainMarkdownParser.parse(source));
+  return result + source.slice(cursor);
+}
+
 /**
  * 纯文本兜底通道（流式中途的 plain-text 渲染、MarkdownCore 懒加载 fallback）没有
  * markdown/HTML 解析能力，模型偶尔输出的原始 HTML 标签（如 <span style=...>）和
  * IACT 链接语法（[text](!add)）会被原样露出。这里做降级清洗：
  * - IACT 链接降级为链接文字（协议在纯文本下不可点击，露出 "!add" 只会困惑）；
+ * - Markdown 图片只显示替代文字，等渲染器就绪再显示图像。
  * - HTML 标签剥掉只留内部文本（与 react-markdown 默认丢弃 html 节点的行为对齐）。
  */
 export function sanitizePlainTextFallback(text: string): string {
-  return text
+  return keepMarkdownImageLabels(text)
     .replace(/\[([^\]]*)\]\(![^)]*\)/g, '$1')
+    .replace(/`([^`\n]+)`\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '$1')
+    .replace(/\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '')
     .replace(RAW_HTML_TAG_PATTERN, '');
 }
 
@@ -624,6 +653,7 @@ const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
       breaks
       allowSchemes={NEO_URL_SCHEMES}
       allowHrefPrefixes={FILE_ACTION_HREF_PREFIXES}
+      allowLocalImageSources
       components={offsetComponents}
     />
   );
@@ -686,6 +716,7 @@ function MarkdownContent({
           breaks
           allowSchemes={NEO_URL_SCHEMES}
           allowHrefPrefixes={FILE_ACTION_HREF_PREFIXES}
+          allowLocalImageSources
           components={components}
         />
       );
@@ -717,6 +748,17 @@ export const MarkdownRenderer = memo(function markdownRenderer(props: MarkdownRe
 export function decodeMarkdownImagePath(src: string | undefined): string | undefined {
   if (!src) return src;
   if (/^(data:|https?:|blob:)/i.test(src)) return src;
+  if (/^file:\/\//i.test(src)) {
+    try {
+      const url = new URL(src);
+      if (url.hostname || /%(?:2f|5c)/i.test(url.pathname)) return undefined;
+      const path = decodeURIComponent(url.pathname);
+      if (path.startsWith('//') || path.includes('\0')) return undefined;
+      return path.replace(/^\/([a-z]:\/)/i, '$1');
+    } catch {
+      return undefined;
+    }
+  }
   try {
     const decoded = decodeURIComponent(src);
     return decoded === src ? src : decoded;
@@ -737,38 +779,37 @@ export const MarkdownMediaImage = memo(function MarkdownMediaImage({
   messageId?: string;
   mediaContext?: SessionMediaContext;
 }) {
+  const { t } = useI18n();
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string>();
+  const isHomePath = src?.startsWith('~/');
+  const homeDir = useAppStore(state => isHomePath ? state.hostHomeDir : null);
   // 渲染器给的 src 是编码态；当文件路径用之前必须解回来（见 decodeMarkdownImagePath 注释）
-  const decodedSrc = useMemo(() => decodeMarkdownImagePath(src), [src]);
+  const decodedSrc = decodeMarkdownImagePath(src);
+  const target = isHomePath
+    ? homeDir && decodedSrc && `${homeDir.replace(/[/\\]+$/, '')}${decodedSrc.slice(1)}`
+    : decodedSrc;
   const asset = useMemo(
-    () => buildMarkdownMediaAsset(decodedSrc, alt, {
+    () => buildMarkdownMediaAsset(target || undefined, alt, {
       ...mediaContext,
       messageId: mediaContext?.messageId || messageId,
     }),
-    [decodedSrc, alt, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId],
+    [target, alt, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId],
   );
 
-  if (!asset) {
-    return (
-      <img
-        src={src}
-        alt={alt || ''}
-        className="max-w-full h-auto rounded-lg my-2"
-        loading="lazy"
-      />
-    );
-  }
-
-  const renderSrc = getRenderableMediaSrc(asset);
-  if (!renderSrc) {
+  const renderSrc = asset && getRenderableMediaSrc(asset);
+  if (!asset || !renderSrc || failedSrc === renderSrc) {
     return (
       <span className="my-2 inline-block max-w-full overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/60 align-top">
-        <span className="block px-3 py-2 text-xs text-zinc-500">
-          图片过大，已跳过内联预览
+        <span className="block px-3 py-2 text-xs text-zinc-400">
+          {alt && <span className="block text-zinc-200">{alt}</span>}
+          {asset && !renderSrc && asset.largeInlineData ? t.chat.inlineImageTooLarge : t.chat.inlineImageUnavailable}
         </span>
-        <span className="flex items-center justify-end border-t border-zinc-800 bg-zinc-950/70 px-2 py-1">
-          <MediaAssetActionBar asset={asset} compact />
-        </span>
+        {asset && !renderSrc && asset.largeInlineData && (
+          <span className="flex items-center justify-end border-t border-zinc-800 bg-zinc-950/70 px-2 py-1">
+            <MediaAssetActionBar asset={asset} compact />
+          </span>
+        )}
       </span>
     );
   }
@@ -776,19 +817,22 @@ export const MarkdownMediaImage = memo(function MarkdownMediaImage({
   return (
     // group：操作条默认淡出，hover 这张图（整张卡片）才浮现（2026-08-02 产品负责人拍板）。
     <span className="group my-2 inline-block max-w-full overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/60 align-top">
-      <button
+      <Button
         type="button"
-        className="block max-w-full cursor-zoom-in bg-transparent p-0"
+        variant="ghost"
+        size="sm"
+        className="max-w-full cursor-zoom-in !p-0"
         onClick={() => setLightboxOpen(true)}
-        title="放大查看"
+        title={t.chat.inlineImageZoom}
       >
         <img
           src={renderSrc}
           alt={alt || ''}
           className="max-h-[420px] max-w-full object-contain"
           loading="lazy"
+          onError={() => setFailedSrc(renderSrc)}
         />
-      </button>
+      </Button>
       {/* 只淡透明度、不改布局——否则 hover 时整段正文会跳。三个兜底缺一不可：
           ① focus-within：键盘 Tab 进来时必须看得见，否则键盘用户永远够不到这些动作；
           ② 触屏恒显（.media-actions-hover-reveal，规则写在 global.css）——那类设备根本没有 hover 态。

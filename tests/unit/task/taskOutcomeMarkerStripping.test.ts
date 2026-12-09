@@ -109,7 +109,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
 }));
 
 import { resolveBackgroundRunTerminal, stripTaskOutcomeMarker } from '../../../src/host/task/backgroundRunOutcome';
-import { removeTaskOutcomeMarkerTokens, stripTaskOutcomeMarkerFromError } from '../../../src/host/task/taskOutcomeMarkerStrip';
+import { removeTaskOutcomeMarkerTokens, stripTaskOutcomeMarkerFromError, withoutTaskOutcomeMarker } from '../../../src/host/task/taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter } from '../../../src/host/task/backgroundRunEventFilter';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SessionManager } from '../../../src/host/services/infra/sessionManager';
@@ -762,5 +762,16 @@ describe('task outcome marker across SessionManager, TaskManager, stream snapsho
     expect(observedTypes).toEqual(['turn_start', 'message_delta', 'message_delta', 'turn_end', 'agent_complete']);
     expect(forwardedTypes.filter((t) => t === 'message_snapshot')).toHaveLength(1);
     expect(forwardedTypes).toEqual(['message_delta', 'message_delta', 'message_snapshot']);
+  });
+
+  it('preserves the parsed outcome in metadata while stripping the visible marker', () => {
+    const stored: Partial<Message> = withoutTaskOutcomeMarker({
+      role: 'assistant',
+      content: `__NEO_TASK_OUTCOME__{"status":"failed","reason":"没有写完"}
+这次没有写完。`,
+    });
+
+    expect(stored.content).toBe('这次没有写完。');
+    expect(stored.metadata?.taskOutcome).toEqual({ status: 'failed', reason: '没有写完' });
   });
 });

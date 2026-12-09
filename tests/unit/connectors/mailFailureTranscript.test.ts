@@ -101,10 +101,16 @@ describe.each(hostLanguages)('host language %s: native Mail failure transcripts 
     };
     const normalized = await getToolResolver().execute(mailSchema.name, args, legacyCtx);
 
-    expect(runProcess).toHaveBeenCalledExactlyOnceWith('osascript', expect.arrayContaining([
-      'tell application "Mail"',
-      scriptLine,
-    ]), expect.any(Object));
+    // list_messages first asks Mail to refresh (sync_before_read, refused the same way); the read still runs once.
+    expect(runProcess.mock.calls).toEqual([
+      ...(args.action === 'list_messages'
+        ? [['osascript', expect.arrayContaining(['tell application "Mail"', 'synchronize with acc']), expect.any(Object)]]
+        : []),
+      ['osascript', expect.arrayContaining([
+        'tell application "Mail"',
+        scriptLine,
+      ]), expect.any(Object)],
+    ]);
     expect(normalized).toMatchObject({ success: false, metadata: { code } });
     expect(normalized).not.toHaveProperty('userMessage');
     expect(normalized.error).not.toMatch(/osascript|targetMailbox|-1743|-1728|execution error/);

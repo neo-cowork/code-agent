@@ -7,12 +7,15 @@ import { VOICE_TEARDOWN_DRAIN_MS } from '../../src/shared/constants/voice';
 import type { Message } from '../../src/shared/contract/message';
 import type { VoiceTransport, VoiceTransportHandle } from '../../src/shared/contract/voice';
 import { guardSensitiveText } from '../../src/host/security/sensitiveDataGuard';
-import { attachVoiceClient, endActiveVoiceSession } from '../../src/host/services/voice/voiceSessionService';
+import { attachVoiceClient, endActiveVoiceSession, refreshVoiceInstructions } from '../../src/host/services/voice/voiceSessionService';
 
 const runtime = vi.hoisted(() => ({
   enabled: true,
+  speechRate: undefined as 'slow' | 'normal' | 'fast' | undefined,
   connect: vi.fn<VoiceTransport['connect']>(),
+  updateInstructions: vi.fn(),
   priorMessages: [] as Message[],
+  currentMessages: [] as Message[],
   logs: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
@@ -20,7 +23,10 @@ vi.mock('../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
     getApiKey: () => 'simulated-voice-key',
     getSettings: () => ({
-      voice: { live: { voiceprint: false }, userProfile: { enabled: runtime.enabled, override: '' } },
+      voice: {
+        live: { voiceprint: false, ...(runtime.speechRate ? { speechRate: runtime.speechRate } : {}) },
+        userProfile: { enabled: runtime.enabled, override: '' },
+      },
     }),
   }),
 }));
@@ -33,7 +39,9 @@ vi.mock('../../src/host/services/infra/sessionManager', () => ({
       { id: 'current-session', updatedAt: Date.now() },
       { id: 'earlier-session', updatedAt: runtime.priorMessages[0]?.timestamp },
     ],
-    getMessages: async (id: string) => id === 'earlier-session' ? runtime.priorMessages : [],
+    getMessages: async (id: string) => (
+      id === 'earlier-session' ? runtime.priorMessages : runtime.currentMessages
+    ),
     getSessionMetadata: () => undefined,
     patchSessionMetadata: async () => undefined,
   }),
@@ -64,6 +72,8 @@ beforeEach(() => {
   vi.stubEnv('DASHSCOPE_API_KEY', undefined);
   vi.useFakeTimers({ now: new Date(2026, 10, 27, 15) });
   runtime.enabled = true;
+  runtime.speechRate = undefined;
+  runtime.currentMessages = [];
   runtime.priorMessages = [{
     id: 'prior-user-message',
     role: 'user',
@@ -75,7 +85,7 @@ beforeEach(() => {
     kind: 'relay',
     provider: 'qwen-omni',
     interrupt: vi.fn(() => null),
-    updateInstructions: vi.fn(),
+    updateInstructions: runtime.updateInstructions,
     close: vi.fn(async () => undefined),
     sendAudio: vi.fn(),
     commit: vi.fn(),
@@ -147,4 +157,74 @@ it('drops the whole sensitive line when memory is enabled', async () => {
   expect(instructions).toContain(DEADLINE);
   expect(instructions).not.toContain('我的卡号是');
   expect(instructions).not.toContain(card);
+});
+
+function recentCallMessages(): Message[] {
+  const now = Date.now();
+  const startedAt = now - 10 * 60_000;
+  const endedAt = now - 8 * 60_000;
+  return [
+    {
+      id: 'recent-voice-user',
+      role: 'user',
+      content: '布展灯光方案先按南翼展厅的恒湿展柜排。',
+      timestamp: startedAt + 30_000,
+      metadata: { source: 'voice', voiceCallId: 'recent-call-1' },
+    },
+    {
+      id: 'recent-voice-assistant',
+      role: 'assistant',
+      content: '好的，南翼展厅恒湿展柜的灯光排期我记下了。',
+      timestamp: startedAt + 60_000,
+      metadata: { source: 'voice', voiceCallId: 'recent-call-1' },
+    },
+    {
+      id: 'recent-voice-summary',
+      role: 'system',
+      content: '语音通话结束，时长 2 分 0 秒',
+      timestamp: endedAt,
+      metadata: {
+        source: 'voice',
+        voiceCallSummary: {
+          durationSec: 120,
+          provider: 'qwen-omni',
+          conversationModel: 'qwen3.5-omni-flash-realtime',
+          workItemCount: 0,
+          transcriptCount: 2,
+          startedAt,
+          endedAt,
+          voiceCallId: 'recent-call-1',
+        },
+      },
+    },
+  ];
+}
+
+it('keeps previous-call continuity when sharing is enabled and withholds it on initial dial and refreshes when disabled', async () => {
+  runtime.currentMessages = recentCallMessages();
+  const enabledInstructions = await dial();
+  expect(enabledInstructions).toContain('[Context — Recent voice]');
+  expect(enabledInstructions).toContain('布展灯光方案先按南翼展厅的恒湿展柜排。');
+
+  const ending = endActiveVoiceSession();
+  await vi.advanceTimersByTimeAsync(VOICE_TEARDOWN_DRAIN_MS);
+  await ending;
+  runtime.connect.mockClear();
+  runtime.updateInstructions.mockClear();
+  runtime.logs.info.mockClear();
+
+  runtime.enabled = false;
+  const disabledInstructions = await dial();
+  expect(disabledInstructions).toContain('你是 Neo，正在和用户实时通话。');
+  expect(disabledInstructions).not.toContain('[Context — Recent voice]');
+  expect(disabledInstructions).not.toContain('布展灯光方案先按南翼展厅的恒湿展柜排');
+  expect(runtime.logs.info).toHaveBeenCalledWith('voice continuity skipped', { reason: 'disabled' });
+
+  runtime.speechRate = 'fast';
+  refreshVoiceInstructions();
+  expect(runtime.updateInstructions).toHaveBeenCalledTimes(1);
+  const refreshed = runtime.updateInstructions.mock.calls[0][0] as string;
+  expect(refreshed).toContain('你是 Neo，正在和用户实时通话。');
+  expect(refreshed).not.toContain('[Context — Recent voice]');
+  expect(refreshed).not.toContain('布展灯光方案先按南翼展厅的恒湿展柜排');
 });

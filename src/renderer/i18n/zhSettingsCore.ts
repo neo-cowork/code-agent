@@ -2,6 +2,7 @@
 // Settings namespace translations (zh/Core) — 纯平移拆分（债务门）
 // ============================================================================
 
+import { zhAdminSettings } from './adminSettings';
 import { permissionVocabularyZh } from './permissionVocabulary';
 import { getSettingsVocabulary } from './settingsVocabulary';
 
@@ -11,6 +12,7 @@ export const zhSettingsCore = {
     pageLoadFailed: '这个设置页面暂时无法打开。',
     reloadPage: '重新载入',
     tabs: {
+      ...zhAdminSettings.telemetry.tabs,
       adminUsers: '用户',
       adminEntitlements: '授权',
       adminRelays: '共享中转站',
@@ -49,7 +51,7 @@ export const zhSettingsCore = {
       hooks: 'Hook',
       appshots: '应用截图',
       cache: '数据与存储',
-      // users/invites/controlPlane 已随管理组迁 admin-console（2026-07 方案 9C）；
+      // users/invites/controlPlane 已随管理面重构下线（2026-07 方案 9C）；
       // capabilities 仅留 id 作深链重定向，不在设置导航出现
       capabilities: '能力中心',
     },
@@ -73,6 +75,7 @@ export const zhSettingsCore = {
       stay: '继续编辑',
     },
     searchIndex: {
+      ...zhAdminSettings.telemetry.tabs,
       adminUsage: '云端评估用量',
       adminEntitlements: '授权',
       adminRelays: '共享中转站',
@@ -754,6 +757,22 @@ export const zhSettingsCore = {
       saving: '正在保存',
       effectiveNextRecording: '设置会在下一次录音时生效',
       fillProviderKey: '去模型服务填写 {provider} 密钥',
+      fillGroqKey: '填写 Groq 密钥',
+      groqKey: {
+        title: 'Groq 密钥',
+        help: '在 console.groq.com/keys（Groq 网站的密钥页面）创建密钥，打开这个网站需要能访问海外网络。',
+        placeholder: '粘贴 Groq 密钥',
+        save: '保存',
+        saved: '已保存',
+        replace: '更换',
+        remove: '移除',
+        savedToast: '已保存 Groq 密钥',
+        removedToast: '已移除 Groq 密钥',
+        saveFailed: '没能保存 Groq 密钥，请再试一次。',
+        removeFailed: '没能移除 Groq 密钥，请再试一次。',
+        removeTitle: '移除 Groq 密钥？',
+        removeMessage: '移除后，转写不再使用这把密钥。之后可以随时重新填写。',
+      },
       localReady: '这台电脑已可在本地识别语音。',
       localFirstNotReady: '本地识别还没准备好，将改用云端的「说完再转写」。',
       localOnlyNotReady: '本地识别还没准备好，当前无法转写。请切换到云端模式。',

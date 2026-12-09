@@ -576,4 +576,8 @@ export const VOICE_USER_PROFILE = {
   MAX_ENTRIES: 8,
   MAX_PROJECTS: 2,
   MAX_PROJECT_TITLE_CHARS: 80,
+  /** Call instructions carry the section header and project row; Settings hides and restores them. */
+  HEADER: '[Context — User profile]',
+  PROJECTS_LABEL: '最近在做：',
+  PROJECTS_SEPARATOR: '、',
 } as const;

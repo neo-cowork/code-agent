@@ -97,6 +97,7 @@ export enum HostReasonCode {
   ToolArgsInvalid = 'TOOL_ARGS_INVALID',
   ForeignDataDir = 'FOREIGN_DATA_DIR',
   SubagentStepDenied = 'SUBAGENT_STEP_DENIED',
+  PermissionSkippedAfterUserDenial = 'PERMISSION_SKIPPED_AFTER_USER_DENIAL',
 }
 
 export interface HostReasonPayload {
@@ -185,6 +186,12 @@ export interface PermissionRequest {
   backgroundTask?: { id: string; title?: string };
   /** Host marker for an interactive approval independent of an assistant turn. */
   outsideAgentTurn?: true;
+  /**
+   * Host-owned anchor: id of the user message of the turn that started this call.
+   * toolExecutor sets it from its own execution options; never trusted from tool arguments.
+   * The approval card's userRequest quote is resolved against this row, never the newest row.
+   */
+  sourceMessageId?: string;
   forceConfirm?: boolean;
   /**
    * N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2：forceConfirm 的成因标记。
@@ -204,6 +211,8 @@ export interface PermissionRequest {
     calendarApprovalSnapshotFields?: string[];
     /** Host-resolved only; true when outbound sensitive data was masked. */
     outboundMasked?: boolean;
+    /** Host-resolved card annotation for the same draft after a restart. */
+    approvedBeforeRestart?: boolean;
     path?: string;
     filePath?: string;
     /** Browser upload approval: host-built ".../<file name>" display string; never an absolute path. */
@@ -222,7 +231,7 @@ export interface PermissionRequest {
     /** Host catalog classification; never trusted from tool arguments or renderer input. */
     connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
     purpose?: string;
-    /** Host-owned quote of the user's latest own message in this session; never trusted from tool arguments. */
+    /** Host-owned quote of the user message of the turn that started this call; never trusted from tool arguments. */
     userRequest?: { text: string; truncated: boolean };
     /** Host-owned: the session was started by a scheduled/background task, so there is no user quote. */
     startedByAutomation?: boolean;

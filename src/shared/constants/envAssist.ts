@@ -8,6 +8,9 @@ export const ENV_ASSIST_CLICK_TTL_MS = 30_000;
  */
 export const APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS = 90_000;
 
+/** Authorized warm Mail.app can still stall 16-27s on the main thread when creating a new outgoing message. */
+export const MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS = 45_000;
+
 /** Loopback request timeout when calling the desktop shell env-assist endpoint. */
 export const ENV_ASSIST_BRIDGE_TIMEOUT_MS = 15_000;
 

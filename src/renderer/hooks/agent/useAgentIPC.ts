@@ -352,7 +352,7 @@ export function useAgentIPC({
       const swarmAgents = sessionSnapshot?.agents ?? [];
       const directRouting = resolveDirectRouting(envelope, swarmAgents);
 
-      // 读取当前 session 锁定的 design brief（来自 question-form 提交，仅运行时内存态）。
+      // 读取当前 session 锁定的 design brief（仅运行时内存态）。
       // 三条 IPC 路径（direct routing / runtime follow-up / auto）都会在 content 前面 prepend
       // 一段 <system-reminder> 让下一轮 LLM 按 brief 出 artifact，不进 store/DB。
       const sessionDesignBrief = enrichDesignBrief(effectiveSessionId

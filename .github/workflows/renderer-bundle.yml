@@ -75,7 +75,7 @@ on:
   workflow_dispatch:
     inputs:
       min_shell_version:
-        description: '最低壳版本（前端用了需要新壳的 IPC 时手动调高；默认=当前 app 版本）'
+        description: '最低壳版本（留空时从已发布 v* 壳标签自动推导兼容下限；显式传入时覆盖）'
         required: false
         default: ''
       required_shell_capabilities:
@@ -361,15 +361,17 @@ jobs:
               ARGS+=(--rollback-reason "${ROLLBACK_REASON}")
             fi
           else
-            # See docs/architecture/hot-update.md#2026-11-27-renderer-manifest-根因 for the manifest generation defect this gate catches.
-            MIN="${MIN_SHELL_VERSION:-$VERSION}"
-            MIN="${MIN#v}"
             rm -rf "$RUNNER_TEMP/shell-baseline"
-            if git fetch --no-tags --depth=1 origin "+refs/tags/v${MIN}:refs/tags/v${MIN}"; then
-              git worktree add --detach "$RUNNER_TEMP/shell-baseline" "v${MIN}"
-              ln -s "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/shell-baseline/node_modules"
+            if [ -n "${MIN_SHELL_VERSION}" ]; then
+              # Explicit override: build the v${MIN} baseline worktree for evaluateShellBaselineGate.
+              # Without MIN_SHELL_VERSION, build-renderer-bundle.mjs derives minShellVersion from published v* tags and gates itself.
+              MIN="${MIN_SHELL_VERSION#v}"
+              if git fetch --no-tags --depth=1 origin "+refs/tags/v${MIN}:refs/tags/v${MIN}"; then
+                git worktree add --detach "$RUNNER_TEMP/shell-baseline" "v${MIN}"
+                ln -s "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/shell-baseline/node_modules"
+              fi
+              ARGS+=(--shell-baseline-root "$RUNNER_TEMP/shell-baseline")
             fi
-            ARGS+=(--shell-baseline-root "$RUNNER_TEMP/shell-baseline")
           fi
           npm run release:renderer-bundle -- "${ARGS[@]}"
           if [ -f dist/renderer-bundle/publish-gate.json ] && [ "$(node -p "Boolean(require('./dist/renderer-bundle/publish-gate.json').blocked)")" = "true" ]; then

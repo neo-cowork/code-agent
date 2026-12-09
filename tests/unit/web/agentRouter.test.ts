@@ -19,7 +19,21 @@ import { handleServerError } from '../../../src/web/middleware/serverErrors';
 import { ProjectSourceTrustError } from '../../../src/host/services/project/projectSourceTrustError';
 import { getAuthService } from '../../../src/host/services/auth/authService';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
-import { getTaskManager } from '../../../src/host/task/TaskManager';
+import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { createLogger } from '../../../src/host/services/infra/logger';
+import { BUILTIN_SKILLS } from '../../../src/host/services/skills/builtinSkillsData';
+import { buildSkillInvocationContext, resolveSkillInvocationFromSkills } from '../../../src/host/services/skills/skillInvocationResolver';
+import {
+  deliverForegroundPermissionResponse,
+  drainForegroundPermissionIsland,
+  listForegroundPermissionRequests,
+} from '../../../src/web/foregroundPermissionRegistry';
+import { getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
+import { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
+import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
+import { clearSteerSupersede } from '../../../src/host/agent/steerSupersedeRegistry';
+import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { getModelAuthFailureMarker } from '../../../src/host/model/errorClassifier';
@@ -2740,6 +2754,7 @@ describe('createAgentRouter', () => {
     });
 
     it('remembers cancellation before loop attachment and keeps the session reserved until settlement', async () => {
+      setDbAvailable(true);
       type Agent = Awaited<ReturnType<typeof createCLIAgent>>;
       let releaseAgent!: (agent: Agent) => void;
       const delayedAgent = new Promise<Agent>((resolve) => {
@@ -2782,6 +2797,11 @@ describe('createAgentRouter', () => {
       const response = await responsePromise;
       await response.text();
       await waitForAssertion(() => expect(loop.cancel).toHaveBeenCalledOnce(), 3000);
+      expect(mockDb.addMessage).toHaveBeenCalledWith(
+        'session-s2-pre-attach',
+        expect.objectContaining({ role: 'user', content: 'delayed' }),
+      );
+      expect(mockDb.addMessage).toHaveBeenCalledBefore(loop.cancel);
       expect(loop.run).not.toHaveBeenCalled();
       expect(runRegistry.hasSession('session-s2-pre-attach')).toBe(false);
 
@@ -3818,6 +3838,152 @@ describe('createAgentRouter', () => {
       'interrupt_start',
       'interrupt_complete',
     ]);
+  });
+
+  it('supersedes the second foreground Bash approval before steering and leaves parked approval pending', async () => {
+    const sessionId = 'skill-interrupt-approval';
+    const db = new Database(':memory:');
+    applySchema(db, createLogger('SkillInterruptApprovalTest'));
+    const repo = new PendingApprovalRepository(db);
+    // Vitest module mocks do not intercept the island's lazy require of the DB singleton.
+    const repository = vi.spyOn(OrchestratorPermissionIsland.prototype as unknown as {
+      getPendingApprovalRepo(): PendingApprovalRepository;
+    }, 'getPendingApprovalRepo').mockReturnValue(repo);
+    const post = (endpoint: string, body: Record<string, unknown>) => fetch(`${baseUrl}/api/${endpoint}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, ...body }),
+    });
+    const ledgerRow = (id: string) => db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(id);
+    const pendingRequest = (toolCallId: string) => listForegroundPermissionRequests().find(
+      request => request.sessionId === sessionId && request.parentToolUseId === toolCallId,
+    );
+    const controller = new AbortController();
+    try {
+      const prompt = '/test run the tests in this folder directly';
+      const run = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, prompt }), signal: controller.signal,
+      });
+      expect(run.ok).toBe(true);
+      await waitForAssertion(() => expect(mockRun).toHaveBeenCalled());
+      // The loop is mocked at the model boundary. Resolve the real skill, then
+      // feed the run's real permission callback the two Bash asks after redirect.
+      const skill = resolveSkillInvocationFromSkills(mockRun.mock.calls.at(-1)![1], BUILTIN_SKILLS);
+      expect(skill?.skill.name).toBe('test');
+      const { contextModifier } = await buildSkillInvocationContext(skill!, tempDataDir!);
+      expect(contextModifier.preApprovedTools).toContain('bash');
+      expect((await post('interrupt', { content: 'Delete two old drafts one at a time' })).ok).toBe(true);
+
+      const ask = mockCreateRunToolExecutor.mock.calls.at(-1)![2] as OrchestratorPermissionIsland['requestPermission'];
+      const askDelete = (draft: number) => ask({
+        type: 'file_delete', tool: 'Bash', sessionId, parentToolUseId: `delete-${draft}`,
+        forceConfirm: true, details: { command: `rm old-draft-${draft}.txt` },
+      });
+      const first = askDelete(1);
+      const firstId = pendingRequest('delete-1')!.id;
+      expect(deliverForegroundPermissionResponse(sessionId, firstId, 'allow')).toBe('delivered');
+      await expect(first).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
+      expect(ledgerRow(firstId)).toEqual({ status: 'approved', feedback: null });
+
+      const second = askDelete(2);
+      const secondId = pendingRequest('delete-2')!.id;
+      expect(ledgerRow(secondId)).toEqual({ status: 'pending', feedback: null });
+      getPermissionModeManager().markUnattendedSession(sessionId);
+      const parked = askDelete(3);
+      const parkedId = pendingRequest('delete-3')!.id;
+      expect(ledgerRow(parkedId)).toEqual({ status: 'pending', feedback: null });
+
+      let ledgerAtSteer: unknown;
+      mockSteer.mockImplementationOnce(() => { ledgerAtSteer = ledgerRow(secondId); });
+      const interrupted = await post('interrupt', { content: '别删了' });
+      expect(await interrupted.json()).toEqual({ success: true, data: { outcome: 'steered' } });
+      expect(mockSteer).toHaveBeenLastCalledWith('别删了', undefined, undefined, undefined, undefined, undefined);
+      expect(ledgerAtSteer).toEqual({ status: 'rejected', feedback: 'superseded' });
+      expect(ledgerRow(secondId)).toEqual({ status: 'rejected', feedback: 'superseded' });
+      await expect(second).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(ledgerRow(parkedId)).toEqual({ status: 'pending', feedback: null });
+      expect(deliverForegroundPermissionResponse(sessionId, parkedId, 'deny')).toBe('delivered');
+      await expect(parked).resolves.toMatchObject({ approved: false });
+
+      finishRun?.();
+      const stream = await run.text();
+      const superseded = stream.split('\n\n').filter(frame =>
+        frame.startsWith('event: permission_request\n') && frame.includes('"decision":"superseded"'),
+      );
+      expect(superseded).toHaveLength(1);
+      expect(superseded[0]).toContain(`"id":"${secondId}"`);
+    } finally {
+      drainForegroundPermissionIsland(sessionId);
+      finishRun?.();
+      controller.abort();
+      repository.mockRestore();
+      resetPermissionModeManager();
+      db.close();
+    }
+  });
+
+  // FB-3497：/api/interrupt 改向时，同会话后台任务 run（TaskManager 自己的审批岛）还挂着的卡也作废；
+  // 后台 run 继续跑，它再要同参数的同一操作不出卡、按已取代收口。
+  it('steer through /api/interrupt voids a real background task run approval and blocks its same-args re-request', async () => {
+    const sessionId = 'steer-background-task-approval';
+    const taskId = 'task-delete-old-drafts';
+    const restoreUi = overrideBrowserWindowInteractionProbe(() => true);
+    const events: Array<{ type: string; data?: unknown }> = [];
+    const holdBackgroundRun = Promise.withResolvers<void>();
+    // 只替掉驱动模型的那一段；后台 run 的 orchestrator 与它的审批岛都是真的。
+    const sendMessage = vi.spyOn(AgentOrchestrator.prototype, 'sendMessage').mockImplementation(() => holdBackgroundRun.promise);
+    resetTaskManager();
+    const manager = getTaskManager();
+    manager.initialize({
+      configService: { getSettings: () => baseSettings, isDevModeAutoApproveEnabled: () => false, getApiKey: () => '' } as never,
+      onAgentEvent: (_session, event) => { events.push(event); },
+    });
+    const handle = runRegistry.start({ runId: 'run-steer-background', sessionId, workspace: process.cwd() });
+    await handle.attach({ cancel: mockCancel, steer: mockSteer });
+    const run = manager.startBackgroundTask(taskId, sessionId, 'Delete the old drafts one at a time');
+    const permissionEvents = () => events.filter(event => event.type === 'permission_request')
+      .map(event => event.data as { id: string; parentToolUseId?: string; resolved?: boolean; decision?: string });
+    try {
+      await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());
+      const background = (manager as unknown as { backgroundRuns: Map<string, { orchestrator: AgentOrchestrator }> })
+        .backgroundRuns.get(taskId)!.orchestrator;
+      const command = 'rm old-draft-2.txt';
+      const askDelete = (toolCallId: string) => background.requestInteractiveToolPermission({
+        type: 'command', tool: 'Bash', sessionId, parentToolUseId: toolCallId, forceConfirm: true,
+        details: { command },
+        // toolExecutor 对同一份参数算出的账本形指纹（同一个函数）。
+        argsFingerprint: computeLedgerArgsSurvival('Bash', { command }).argsFingerprint,
+      });
+      const second = askDelete('call-delete-2');
+      const [pending] = manager.listPendingPermissionRequests();
+      expect(pending).toMatchObject({ sessionId, parentToolUseId: 'call-delete-2', backgroundLane: true });
+
+      const interrupted = await fetch(`${baseUrl}/api/interrupt`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, content: '别删了', clientMessageId: 'steer-stop-deleting' }),
+      });
+      expect(await interrupted.json()).toEqual({ success: true, data: { outcome: 'steered' } });
+      expect(mockSteer).toHaveBeenCalledWith('别删了', 'steer-stop-deleting', undefined, undefined, undefined, undefined);
+
+      // ① 后台任务 run 的待批卡被改向作废，run 本身继续。
+      expect(permissionEvents()).toContainEqual(expect.objectContaining({ id: pending.id, resolved: true, decision: 'superseded' }));
+      await expect(second).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(manager.listPendingPermissionRequests()).toEqual([]);
+      expect(manager.getBackgroundTaskState(taskId)?.status).toBe('running');
+
+      // ② 同参数再要：不出卡，直接按已取代收口。
+      await expect(askDelete('call-delete-2-again')).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(permissionEvents().filter(event => event.parentToolUseId === 'call-delete-2-again'))
+        .toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+      expect(manager.listPendingPermissionRequests()).toEqual([]);
+    } finally {
+      holdBackgroundRun.resolve();
+      await run;
+      sendMessage.mockRestore();
+      clearSteerSupersede(sessionId);
+      resetTaskManager();
+      restoreUi();
+    }
   });
 
   it('queues a late /api/interrupt with its raw web context and completes the interrupt', async () => {

@@ -10,7 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { validateDraft } from '../../../src/host/permissions/permissionRuleDraft';
 import { translatePermissionSentence } from '../../../src/host/permissions/permissionRuleTranslator';
-import { NL_RULE_K2_TEXT } from '../../../src/shared/nlRuleRestate';
+import { NL_RULE_K2_TEXT, describeNlRule } from '../../../src/shared/nlRuleRestate';
 
 const CATALOG = ['Bash', 'Read', 'Edit', 'Write', 'mail_send'];
 const ROLES = [{ id: 'finance', name: '财务助理' }];
@@ -122,5 +122,71 @@ describe('translatePermissionSentence：K2 编排', () => {
     }));
     const result = await translatePermissionSentence('我说了才构建', { chat, toolCatalog: CATALOG });
     expect(result.status).toBe('unrecognized');
+  });
+});
+
+// N-PERM-NL-RULES-K2-FU1：终端命令的「我说了才做」在后台运行（定时任务、角色自己做事）里
+// 仍会先问（内置后台终端闸比用户规则更严）。复述要在保存前就把这句告诉用户。
+const BACKGROUND_NOTE = '后台运行（定时任务、角色自己做事）时，终端命令仍会先问你，说了约定的话也一样';
+
+describe('describeNlRule：终端命令的 preapprove 附后台运行提示', () => {
+  it('preapprove Bash(echo *) + 确认回显 → 复述以后台提示收尾', () => {
+    const text = describeNlRule({ behavior: 'preapprove', rule: 'Bash(echo *)', phrases: ['确认回显'] });
+    expect(text).toContain('「确认回显」');
+    expect(text).toContain(BACKGROUND_NOTE);
+    expect(text.endsWith(BACKGROUND_NOTE)).toBe(true);
+  });
+
+  it('preapprove 裸 Bash（整个终端）同样附提示；带角色范围时提示在范围之后', () => {
+    expect(describeNlRule({ behavior: 'preapprove', rule: 'Bash', phrases: ['确认回显'] })).toContain(BACKGROUND_NOTE);
+    const scoped = describeNlRule(
+      { behavior: 'preapprove', rule: 'Bash(echo *)', phrases: ['确认回显'], roleId: 'finance' },
+      () => '财务助理',
+    );
+    expect(scoped).toContain(`（${NL_RULE_K2_TEXT.scopeRole('财务助理')}）。${BACKGROUND_NOTE}`);
+  });
+
+  it.each([
+    ['WebFetch(domain:example.com)'],
+    ['Write(src/**)'],
+    ['mail_send'],
+  ])('preapprove 非终端规则 %s → 不附提示', (rule) => {
+    const text = describeNlRule({ behavior: 'preapprove', rule, phrases: ['确认回显'] });
+    expect(text).toContain('「确认回显」');
+    expect(text).not.toContain(BACKGROUND_NOTE);
+  });
+
+  it.each(['allow', 'ask', 'deny', 'handback'] as const)('%s 档的 Bash(rm *) → 不附提示', (behavior) => {
+    expect(describeNlRule({ behavior, rule: 'Bash(rm *)' })).not.toContain(BACKGROUND_NOTE);
+  });
+});
+
+// 用 date 而不是 echo：Bash(echo *) 命中受保护探针（echo … > /etc/hosts），放行档会被翻译成 protected。
+describe('translatePermissionSentence：preapprove 终端规则的复述带后台提示（生产翻译入口）', () => {
+  it('模型给出 preapprove Bash(date *) 草稿 → restatement 含后台提示', async () => {
+    const chat = vi.fn().mockResolvedValue(JSON.stringify({
+      status: 'ok', tool: 'Bash', pattern: 'date *', behavior: 'preapprove', phrases: ['确认报时'],
+      examples: { hit: ['date +%H:%M', 'date -u'], miss: ['ls -la', 'rm notes.txt'] },
+    }));
+    const result = await translatePermissionSentence('我说「确认报时」的时候，date 命令直接跑，不用问', {
+      chat, toolCatalog: CATALOG,
+    });
+    expect(result.status).toBe('ok');
+    expect(result.rule).toBe('Bash(date *)');
+    expect(result.behavior).toBe('preapprove');
+    expect(result.restatement).toContain('「确认报时」');
+    expect(result.restatement).toContain(BACKGROUND_NOTE);
+  });
+
+  it('模型给出 preapprove 非终端草稿 Read(docs/**) → restatement 不含后台提示', async () => {
+    const chat = vi.fn().mockResolvedValue(JSON.stringify({
+      status: 'ok', tool: 'Read', pattern: 'docs/**', behavior: 'preapprove', phrases: ['确认查阅'],
+      examples: { hit: ['docs/a.md', 'docs/guide/b.md'], miss: ['src/a.ts'] },
+    }));
+    const result = await translatePermissionSentence('我说确认查阅才直接读 docs 下的文件', { chat, toolCatalog: CATALOG });
+    expect(result.status).toBe('ok');
+    expect(result.behavior).toBe('preapprove');
+    expect(result.restatement).toContain('「确认查阅」');
+    expect(result.restatement).not.toContain(BACKGROUND_NOTE);
   });
 });

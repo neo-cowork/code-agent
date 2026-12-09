@@ -146,7 +146,8 @@ function reportsOwnTaskDenied(result: ResultLike, ownTasks: ReadonlySet<string>)
 
 function isUserDeniedResult(result: ResultLike, ownTasks: ReadonlySet<string>): boolean {
   if (result.success) return reportsOwnTaskDenied(result, ownTasks);
-  return (result.metadata?.hostReason as { code?: unknown } | undefined)?.code === HostReasonCode.PermissionDeniedByUser;
+  const code = (result.metadata?.hostReason as { code?: unknown } | undefined)?.code;
+  return code === HostReasonCode.PermissionDeniedByUser || code === HostReasonCode.PermissionSkippedAfterUserDenial;
 }
 
 /**

@@ -7,6 +7,8 @@
 //   * INTERACTION_TIMEOUTS.USER_QUESTION 超时（这步仅审批，出图在后续 proposeCanvasOps 各自计时）
 // 信封态由 renderer 在审批时建立并持有（成本权威所在，红线④）；本工具只取审批结果 + 告诉 agent 信封条款。
 // ============================================================================
+import { designNotificationCopy } from '../../../../shared/i18n/designNotifications';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type {
   ToolHandler,
   ToolModule,
@@ -101,9 +103,10 @@ export async function executeRequestDesignAutonomy(
 
   try {
     const { notificationService } = await import('../../../services/infra/notificationService');
+    const copy = designNotificationCopy[getHostUiLocale()];
     notificationService.notifyNeedsInput({
       sessionId: ctx.sessionId || '',
-      title: '设计自动探索待确认',
+      title: copy.autonomyTitle,
       body: rationale || goal,
     });
   } catch {

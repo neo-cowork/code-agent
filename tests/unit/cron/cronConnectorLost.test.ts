@@ -47,6 +47,8 @@ vi.mock('../../../src/host/task', () => ({
       getMessages: () => state.orchestratorMessages,
     }),
     setWorkingDirectory: vi.fn(),
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: vi.fn(),
     cleanup: vi.fn(),
   }),
 }));

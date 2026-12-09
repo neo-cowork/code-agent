@@ -81,6 +81,7 @@ import { filterSlashCommands, type SlashItem } from './slashCommands';
 import { editorVisualRows, hitLiveToolGroup, partitionScrollback, planDynamicLayout } from './layout';
 import { HistorySearchBar, QueueBar, ShortcutsBar, StatusBar, Toast, TurnStatus } from './chrome';
 import { Editor } from './Editor';
+import { dispatchTypedChunk, useInkPasteBridge } from './inkStdinBridge';
 import { SlashMenu } from './SlashMenu';
 import { MessageView } from './MessageView';
 import { ModelPicker } from './ModelPicker';
@@ -138,7 +139,7 @@ export function App({ agent, options, onExit }: {
   onExit: () => void;
 }) {
   const { stdout } = useStdout();
-  const columns = stdout?.columns ?? 80;
+  const columns = process.stdout.columns ?? 80;
 
   const [state, setState] = useState<ChatState>(createChatState);
   const [editor, setEditorState] = useState<EditorState>(createEditorState);
@@ -562,13 +563,27 @@ export function App({ agent, options, onExit }: {
     setEditor(withContent({ ...editorRef.current, chips: {} }, expandedContent(editorRef.current)));
   }, [setEditor]);
 
+  useInkPasteBridge((text) => {
+    if (approvalRef.current) {
+      if (approvalFeedback !== null) setApprovalFeedback((prev) => (prev ?? '') + text);
+      return;
+    }
+    if (modelPickerRef.current) return;
+    if (historySearchRef.current) {
+      setHistorySearch({ query: historySearchRef.current.query + text, index: 0 });
+      return;
+    }
+    if (welcomeSelectedRef.current >= 0) setWelcomeSelected(-1);
+    setEditor(applyPaste(editorRef.current, text));
+  });
+
   useInput((input, key) => {
     // 焦点事件残片（DECSET 1004 的 \x1b[I/\x1b[O 被 Ink 剥 ESC 后成 '[I'/'[O'）：
     // 丢弃，不进草稿、不触发任何快捷键
     if (isFocusEventInput(input) || isMouseEventInput(input)) return;
     const strippedCsi = classifyStrippedCsi(input);
     if (strippedCsi === 'drop') return;
-    if (strippedCsi === 'shift-enter') {
+    if (strippedCsi === 'shift-enter' || (key.return && key.shift)) {
       if (approvalRef.current && approvalFeedback !== null) {
         setApprovalFeedback((prev) => (prev ?? '') + '\n');
         return;
@@ -820,7 +835,7 @@ export function App({ agent, options, onExit }: {
       }
     }
 
-    if ((key.return && key.shift) || (key.ctrl && (input === 'j' || input === '\n'))) {
+    if (key.ctrl && (input === 'j' || input === '\n')) {
       if (welcomeSelectedRef.current >= 0) setWelcomeSelected(-1);
       setEditor(insertNewline(editorRef.current));
       return;
@@ -894,53 +909,16 @@ export function App({ agent, options, onExit }: {
     }
 
     if (input && !key.ctrl && !key.meta) {
-      // 逐字符状态机（合批按键不乱序）：\n 换行、\x7f 退格、可打印字符插入
-      const insertTyped = (s: string) => {
-        if (welcomeSelectedRef.current >= 0) setWelcomeSelected(-1);
-        for (const ch of s) {
-          if (ch === '\n') {
-            setEditor(insertNewline(editorRef.current));
-            continue;
-          }
-          if (ch === '\x7f' || ch === '\b') {
-            setEditor(backspace(editorRef.current));
-            continue;
-          }
-          if (ch < ' ') continue; // 其余控制字符丢弃
-          setEditor(insertText(editorRef.current, ch));
-        }
-      };
-
-      // 粘贴判定：bracketed-paste 标记（可能和前一个合批按键粘在同 chunk 里，
-      // 且 Ink use-input 会剥掉开头的 \x1b），或含换行的多字符 chunk。
-      // 多字符 chunk 里的 \r 不再当提交（修掉 P1"粘贴分段提交"）——
-      // 真实 Enter 是单字符 '\r'（key.return=true，走上面的分支）。
-      const text = input;
-      // eslint-disable-next-line no-control-regex -- ANSI bracketed-paste 标记必须匹配 ESC
-      const startMatch = /\x1b?\[200~/.exec(text);
-      if (startMatch && startMatch.index <= 8) {
-        if (startMatch.index > 0) insertTyped(text.slice(0, startMatch.index));
-        // eslint-disable-next-line no-control-regex -- 同上，结束标记含 ESC
-        const body = text.slice(startMatch.index + startMatch[0].length).replace(/\x1b?\[201~$/, '');
-        const normalized = body.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-        if (normalized) setEditor(applyPaste(editorRef.current, normalized));
-        return;
-      }
-      if (text.length > 1 && /[\r\n]/.test(text) && !/[\x7f\b]/.test(text)) {
-        // 含退格键的 chunk 是打字合批不是粘贴（剪贴板内容不会带 \x7f），落到逐字符路径。
-        // 末尾恰好一个 \r 且无其他换行：判定为"打字+Enter"合批（laggy 终端），
-        // 先插入文本再提交；否则按粘贴处理（修掉 P1"粘贴分段提交"）。
-        const breaks = text.match(/[\r\n]/g) ?? [];
-        if (breaks.length === 1 && text.endsWith('\r')) {
-          insertTyped(text.slice(0, -1));
-          handleReturnKey(); // 与 Enter 同路径：菜单激活时先采纳
-          return;
-        }
-        const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-        if (normalized) setEditor(applyPaste(editorRef.current, normalized));
-        return;
-      }
-      insertTyped(text);
+      dispatchTypedChunk(input, {
+        insertChar: (ch) => setEditor(insertText(editorRef.current, ch)),
+        insertNewline: () => setEditor(insertNewline(editorRef.current)),
+        backspace: () => setEditor(backspace(editorRef.current)),
+        applyPaste: (text) => setEditor(applyPaste(editorRef.current, text)),
+        submitReturn: handleReturnKey,
+        clearWelcome: () => {
+          if (welcomeSelectedRef.current >= 0) setWelcomeSelected(-1);
+        },
+      });
     }
   });
 
@@ -962,7 +940,7 @@ export function App({ agent, options, onExit }: {
   // ── 全屏钉底布局（2026-08-31 用户实测决策：Grok 式全屏零噪音首屏）──
   // 动态块恒等于终端行高：输入区钉在屏幕底部，留白在内容之上；
   // live 消息预算分配防溢出（Ink v7 裁剪护栏保留）。StatusBar 在输入框下。
-  const rows = stdout?.rows ?? 24;
+  const rows = process.stdout.rows ?? 24;
   const editorMaxRows = Math.min(10, Math.max(3, rows - 6));
   const approvalRows = approval
     ? Math.min(

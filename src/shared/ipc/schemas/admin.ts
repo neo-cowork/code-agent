@@ -15,6 +15,7 @@ import type {
 } from '../../contract/admin';
 import { IPC_DOMAINS, type IPCResponse } from '../domains';
 import { adminSettingsRequests, adminSettingsResults } from './adminSettings';
+import { adminTelemetryRequests, adminTelemetryResults } from './adminTelemetry';
 import { IPCResponseSchema, channelSchema } from './core';
 
 const OptionalStringSchema = z.string().optional();
@@ -208,6 +209,7 @@ const AdminRequestSchema = z.discriminatedUnion('action', [
   SetSharedRelayRequestSchema,
   SetUserAdminRequestSchema,
   ...adminSettingsRequests,
+  ...adminTelemetryRequests,
 ]);
 
 const AdminResultDataSchema = z.union([
@@ -216,6 +218,7 @@ const AdminResultDataSchema = z.union([
   AdminControlPlaneAuditEventListResultSchema,
   AdminControlPlaneRolloutSummaryResultSchema,
   ...adminSettingsResults,
+  ...adminTelemetryResults,
 ]);
 
 const AdminResponseSchema: z.ZodType<IPCResponse<z.infer<typeof AdminResultDataSchema>>> =

@@ -1068,6 +1068,10 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     cancelRef: activeDisplayScrollCancelRef, nodeSelector: getTraceNodeSelector,
   });
 
+  const firstConversationTurnIndex = useMemo(
+    () => projection.turns.findIndex((turn) => !turn.standalone),
+    [projection.turns],
+  );
   const itemContent = useCallback(
     (virtuosoIndex: number, turn: TraceTurn) => {
       const index = virtuosoIndex - firstItemIndex;
@@ -1102,7 +1106,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               }
               onRewindUserPrompt={onRewindUserPrompt}
               beforeUserMessage={index === 0 ? beforeFirstUserMessage : undefined}
-              afterUserMessage={index === 0 ? afterFirstUserMessage : undefined}
+              afterUserMessage={index === firstConversationTurnIndex ? afterFirstUserMessage : undefined}
               suppressBusySignal={isStreaming && suppressActiveBusySignal}
             />
             {!turn.standalone && <ConversationTurnTailSlot
@@ -1113,7 +1117,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         </div>
       );
     },
-    [activeMatchIndex, afterFirstUserMessage, beforeFirstUserMessage, expansionRequest, firstItemIndex, isProjectionSessionProcessing, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
+    [activeMatchIndex, afterFirstUserMessage, beforeFirstUserMessage, expansionRequest, firstConversationTurnIndex, firstItemIndex, isProjectionSessionProcessing, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
   );
 
   // Header: load-older indicator

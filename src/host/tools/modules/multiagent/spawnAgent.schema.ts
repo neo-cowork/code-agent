@@ -96,6 +96,10 @@ const spawnInputSchema = {
       type: 'string',
       description: 'The task for the agent to complete',
     },
+    name: {
+      type: 'string',
+      description: 'Optional short display name for this helper.',
+    },
     customPrompt: {
       type: 'string',
       description: 'Custom system prompt (overrides role default, enables dynamic mode)',

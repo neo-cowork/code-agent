@@ -15,6 +15,7 @@ import { deriveDelegationPresentation } from '../../../src/renderer/components/f
 import { zh } from '../../../src/renderer/i18n/zh';
 import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contract/agentTree';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
+import { createSingleSpawnRunId, createSwarmTraceStorageId } from '../../../src/shared/contract/swarm';
 import type { SwarmAgentContextSnapshot, SwarmAgentState } from '../../../src/shared/contract/swarm';
 import type { SwarmRunAgentRecord, SwarmRunDetail, SwarmRunListItem } from '../../../src/shared/contract/swarmTrace';
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
@@ -484,6 +485,24 @@ describe('SessionAgentsPanel', () => {
       runId: 'logical-run-1',
       agentId: 'researcher',
     }));
+  });
+
+  it('stops a standalone background helper through its session-scoped handle even when it has a team row', async () => {
+    const agentId = 'background-helper';
+    const runId = createSwarmTraceStorageId({ sessionId: 'session-1', runId: createSingleSpawnRunId(agentId), treeId: 'tree-1' });
+    mockLedger([record({ agentId, runId, status: 'running' })], { id: runId, status: 'running' });
+    invokeDomainMock.mockImplementation((_domain: unknown, action: unknown) => {
+      if (action === 'getTree') return Promise.resolve(snapshotOf([treeNode({ id: agentId, background: true })]));
+      if (action === 'closeAgent') return Promise.resolve({ cancelled: true });
+      return Promise.resolve(null);
+    });
+
+    render(<SessionAgentsPanel />);
+    fireEvent.click(await screen.findByTestId('agents-panel-stop-background-helper'));
+    await waitFor(() => expect(invokeDomainMock).toHaveBeenCalledWith(IPC_DOMAINS.AGENT, 'closeAgent', {
+      agentId, sessionId: 'session-1',
+    }));
+    expect(invokeMock).not.toHaveBeenCalledWith(IPC_CHANNELS.SWARM_CANCEL_AGENT, expect.anything());
   });
 
   it('行级停：普通代理走 agent.closeAgent，后台任务走 task.cancelBackgroundTask', async () => {

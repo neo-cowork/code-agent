@@ -1,3 +1,6 @@
+import { languages } from '../i18n';
+import { useAppStore } from '../stores/appStore';
+import { getConnectorDeniedRecovery } from './connectorDeniedRecovery';
 import type { SettingsTab } from '../stores/appStore';
 import type {
   WorkbenchCapabilityRegistryItem,
@@ -20,6 +23,7 @@ type WorkbenchQuickActionKind =
   | 'retry_connector'
   | 'probe_connector'
   | 'repair_connector_permission'
+  | 'open_connector_system_settings'
   | 'disconnect_connector'
   | 'remove_connector'
   | 'open_connector_app'
@@ -54,6 +58,7 @@ export interface WorkbenchQuickActionHandlers {
   retryConnector: (connectorId: string) => Promise<boolean>;
   probeConnector: (connectorId: string) => Promise<boolean>;
   repairConnectorPermission: (connectorId: string) => Promise<boolean>;
+  openConnectorSystemSettings: (connector: WorkbenchConnectorRegistryItem) => Promise<boolean>;
   disconnectConnector: (connectorId: string) => Promise<boolean>;
   removeConnector: (connectorId: string) => Promise<boolean>;
   openConnectorApp: (connectorId: string) => Promise<boolean>;
@@ -94,12 +99,13 @@ function connectorSupports(
 function buildConnectorLifecycleActions(
   connector: WorkbenchConnectorRegistryItem,
 ): WorkbenchQuickAction[] {
+  const copy = languages[useAppStore.getState().language].settings.nativeConnectors.actions;
   const actions: WorkbenchQuickAction[] = [];
 
   if (connectorSupports(connector, 'disconnect')) {
     actions.push({
       kind: 'disconnect_connector',
-      label: '断开',
+      label: copy.disconnect.label,
       emphasis: 'secondary',
     });
   }
@@ -107,7 +113,7 @@ function buildConnectorLifecycleActions(
   if (connectorSupports(connector, 'remove')) {
     actions.push({
       kind: 'remove_connector',
-      label: '移除',
+      label: copy.remove.label,
       emphasis: 'secondary',
     });
   }
@@ -123,22 +129,30 @@ function buildConnectorQuickActions(
     return buildConnectorLifecycleActions(connector);
   }
 
-  if (blockedReason?.code === 'connector_unverified' || blockedReason?.code === 'connector_auth_failed') {
+  const t = languages[useAppStore.getState().language];
+  const copy = t.connectorRecovery;
+  const recovery = getConnectorDeniedRecovery(connector, t);
+  if (recovery || blockedReason?.code === 'connector_unverified' || blockedReason?.code === 'connector_auth_failed') {
+    const actions: WorkbenchQuickAction[] = [];
+    if (recovery) {
+      actions.push({ kind: 'open_connector_system_settings', label: recovery.label, emphasis: 'primary' });
+    }
+    actions.push({
+      kind: recovery ? 'probe_connector' : 'repair_connector_permission',
+      label: recovery ? t.settings.nativeConnectors.actions.probe.label : copy.repair,
+      emphasis: recovery ? 'secondary' : 'primary',
+    });
     return [
-      {
-        kind: 'repair_connector_permission',
-        label: '修复权限',
-        emphasis: 'primary',
-      },
+      ...actions,
       {
         kind: 'open_connector_app',
-        label: '打开本地应用',
+        label: copy.openApp,
         emphasis: 'secondary',
       },
       ...buildConnectorLifecycleActions(connector),
       {
         kind: 'open_connector_settings',
-        label: '打开连接器设置',
+        label: copy.openConnectorSettings,
         emphasis: 'secondary',
       },
     ];
@@ -151,17 +165,17 @@ function buildConnectorQuickActions(
   return [
     {
       kind: 'retry_connector',
-      label: '启用/重试',
+      label: copy.retry,
       emphasis: 'primary',
     },
     {
       kind: 'open_connector_app',
-      label: '打开本地应用',
+      label: copy.openApp,
       emphasis: 'secondary',
     },
     {
       kind: 'open_connector_settings',
-      label: '打开连接器设置',
+      label: copy.openConnectorSettings,
       emphasis: 'secondary',
     },
   ];
@@ -250,6 +264,7 @@ export function getWorkbenchCapabilityQuickActionFeedback(
   completion?: WorkbenchQuickActionCompletion | null,
   origin: WorkbenchQuickActionOrigin = 'chat',
 ): WorkbenchQuickActionFeedback | null {
+  const copy = languages[useAppStore.getState().language].connectorRecovery;
   const isOpenMcpSettings = completion?.kind === 'open_mcp_settings';
   const authFailure = isOpenMcpSettings && capability.kind === 'mcp' && isMcpAuthenticationFailure(capability);
   if (origin === 'connectorsPage' && isOpenMcpSettings && !authFailure) {
@@ -259,14 +274,14 @@ export function getWorkbenchCapabilityQuickActionFeedback(
   if (completion?.kind === 'disconnect_connector') {
     return {
       tone: 'info',
-      message: '已断开 connector；它不会进入后续运行时 scope。',
+      message: copy.disconnectedFeedback,
     };
   }
 
   if (completion?.kind === 'remove_connector') {
     return {
       tone: 'info',
-      message: '已移除 connector；需要时可从连接器设置重新启用。',
+      message: copy.removedFeedback,
     };
   }
 
@@ -280,12 +295,17 @@ export function getWorkbenchCapabilityQuickActionFeedback(
   if (capability.available && !capability.blocked) {
     return {
       tone: 'success',
-      message: '当前已修复，下条消息可用。',
+      message: capability.kind === 'connector' ? copy.readyFeedback : '当前已修复，下条消息可用。',
     };
   }
 
   if (!completion) {
     return null;
+  }
+
+  if (capability.kind === 'connector' && completion.kind === 'probe_connector') {
+    const recovery = getConnectorDeniedRecovery(capability);
+    if (recovery) return { tone: 'info', message: recovery.guidance };
   }
 
   switch (completion.kind) {
@@ -311,30 +331,32 @@ export function getWorkbenchCapabilityQuickActionFeedback(
           ? getMcpAuthenticationRecoveryMessage(capability)
           : '已打开 MCP 设置，修好后重发这条消息。',
       };
+    case 'open_connector_system_settings':
+      return { tone: 'info', message: copy.openedFeedback };
     case 'retry_connector':
       return {
         tone: 'info',
-        message: '已启用/刷新 connector；这只是启用，授权/可用性要再点"检查/授权"。',
+        message: copy.retryFeedback,
       };
     case 'probe_connector':
       return {
         tone: 'info',
-        message: '已触发授权/可用性检查；如果还没恢复，打开本地应用确认登录和系统授权。',
+        message: copy.probeFeedback,
       };
     case 'repair_connector_permission':
       return {
         tone: 'info',
-        message: '已触发权限修复；修复成功后，下条消息才会进入运行时 scope。',
+        message: copy.repairFeedback,
       };
     case 'open_connector_app':
       return {
         tone: 'info',
-        message: '已拉起本地应用；未启用时先点"启用/重试"，已启用后再点"检查/授权"。',
+        message: copy.openAppFeedback,
       };
     case 'open_connector_settings':
       return {
         tone: 'info',
-        message: '已打开连接器设置，启用后回到能力详情再点"检查/授权"。',
+        message: copy.openConnectorSettingsFeedback,
       };
     default:
       return null;
@@ -398,6 +420,8 @@ export async function runWorkbenchCapabilityQuickAction(
         return false;
       }
       return handlers.repairConnectorPermission(capability.id);
+    case 'open_connector_system_settings':
+      return capability.kind === 'connector' && handlers.openConnectorSystemSettings(capability);
     case 'disconnect_connector':
       if (capability.kind !== 'connector') {
         return false;

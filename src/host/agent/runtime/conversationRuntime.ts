@@ -11,16 +11,13 @@ import type { RunCancelReason } from '../../runtime/runContext';
 
 import {
   HostReasonCode,
-  type Message,
   type MessageAttachment,
   type MessageMetadata,
-  type InputRedirectReceiptMetadata,
 } from '../../../shared/contract';
 import { type StructuredOutputConfig, type StructuredOutputResult, generateFormatCorrectionPrompt } from '../../agent/structuredOutput';
 import type { PlanningService } from '../../planning';
 import { getLangfuseService, getBudgetService } from '../../services';
 import { logCollector } from '../../mcp/logCollector.js';
-import { generateMessageId } from '../../../shared/utils/id';
 import { taskComplexityAnalyzer } from '../../planning/taskComplexityAnalyzer';
 import { getTaskOrchestrator } from '../../planning/taskOrchestrator';
 import { preloadToolsForIntent } from './intentToolPreload';
@@ -59,6 +56,7 @@ import type { ToolExecutionEngine } from './toolExecutionEngine';
 import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer, RunTerminalInfo } from './runFinalizer';
 import type { LearningPipeline } from './learningPipeline';
+import { persistInterruptedAssistantMessage, stopMarkerMetadata, type InterruptedAssistantMessageOptions } from './interruptedAssistantMessage';
 import { MessageProcessor } from './messageProcessor';
 import { StreamHandler } from './streamHandler';
 import { goalTokensUsedWithSwarm, maybeInjectSwarmGuidance } from './swarmGoalIntegration';
@@ -1162,44 +1160,8 @@ export class ConversationRuntime {
   // Control methods (cancel, interrupt, steer)
   // ========================================================================
 
-  /**
-   * 把已经吐出来的半截内容留住，再让 abort 生效。
-   *
-   * 必须 await — abort 触发后 inference Promise 立刻 reject，post-inference persist
-   * 路径不会再走，partial 不在这里落库就永远没了。停止(cancel)和转向(steer)都要走
-   * 这一条：2026-08-01 真机实测，转向那条路只 abortInference 不留 partial，被打断
-   * 那一轮写了一半的长回答在库里一个字都没有。
-   *
-   * broadcast：把落库的 marker 消息同时广播给 renderer（message 事件）。首字前 Stop
-   * 时没有任何 delta 进过前端，不广播的话当场页面上一行停止提示都没有，要等整页
-   * 重载才出现（N-FIX-STOP-BEFORE-FIRST-RESPONSE-STUCK-RUNNING-FU1）。renderer 按
-   * message id/合并路径幂等，重复广播不会多出行。
-   */
-  private async preserveStreamedPartial(suffix: string, options: { persistMarkerWithoutText?: boolean; metadata?: Message['metadata']; broadcast?: boolean } = {}): Promise<InputRedirectReceiptMetadata['partial']> {
-    const streamedContent = this.ctx.turn.lastStreamedContent;
-    if (!streamedContent && !options.persistMarkerWithoutText) return { charCount: 0 };
-    const partialMessage: Message = {
-      id: generateMessageId(),
-      role: 'assistant',
-      content: streamedContent ? streamedContent + suffix : suffix.trim(),
-      ...(options.metadata ? { metadata: options.metadata } : {}),
-      timestamp: Date.now(),
-    };
-    this.ctx.messages.push(partialMessage);
-    try {
-      await this.ctx.persistMessage?.(partialMessage);
-    } catch (err) {
-      logger.warn('[ConversationRuntime] persist partial before abort failed:', err);
-    }
-    // 只在 turn_start 已发出（currentTurnId 非空）时广播：renderer 侧按 currentTurnMessageId
-    // 合并，装配期（turn 未开）广播会错并到上一轮的助手消息上；那一窗口保持只落库。
-    if (options.broadcast && this.ctx.turn.currentTurnId) this.ctx.onEvent({ type: 'message', data: partialMessage });
-    this.ctx.turn.resetStreamedContent();
-    const trailingText = streamedContent.slice(-80).trim();
-    return {
-      charCount: streamedContent.length,
-      ...(trailingText ? { trailingText } : {}),
-    };
+  private preserveStreamedPartial(suffix: string, options?: InterruptedAssistantMessageOptions) {
+    return persistInterruptedAssistantMessage(this.ctx, suffix, options);
   }
 
   async cancel(reason?: RunCancelReason): Promise<void> {
@@ -1209,12 +1171,15 @@ export class ConversationRuntime {
 
     markStreamSnapshotInterruptionReason({ workingDir: this.ctx.workingDirectory, sessionId: this.ctx.sessionId }, reason === 'client-disconnect' ? 'stream-break' : reason === 'session-switch' || reason === 'idle-reaped' || reason === 'approval-withdrawn' ? reason : 'user');
     this.ctx.control.markCancelled(reason);
+    this.ctx.turn.dropUnexecutedDelegateTaskPreannounce();
 
     await this.preserveStreamedPartial(
       reason === 'client-disconnect' ? '\n\n[连接中断 — 部分回答已保留]' : reason === 'session-switch' ? '\n\n[未完成 — 切换会话中断]' : reason === 'approval-withdrawn' ? '\n\n[approval-withdrawn]' : '\n\n[cancelled]',
-      // tool-only 流也落 marker；中断投影会过滤它，不形成第三行。用户 Stop 的
-      // [cancelled] marker 同步广播给 renderer（断流/切换会话各有自己的投影链路，不广播）。
-      { persistMarkerWithoutText: true, ...(reason !== 'client-disconnect' && reason !== 'session-switch' && reason !== 'approval-withdrawn' ? { broadcast: true } : {}), ...(reason === 'client-disconnect' ? { metadata: { streamInterruptionReason: 'stream-break' as const, workbench: { runCancellation: { status: 'cancelled' as const, cancelledAt: Date.now(), reason: 'client_disconnect' } } } } : {}) },
+      {
+        persistMarkerWithoutText: true,
+        broadcast: reason !== 'client-disconnect' && reason !== 'session-switch' && reason !== 'approval-withdrawn',
+        metadata: stopMarkerMetadata(this.ctx, reason),
+      },
     );
     this.ctx.control.abortInference();
     this.ctx.control.abortRun();

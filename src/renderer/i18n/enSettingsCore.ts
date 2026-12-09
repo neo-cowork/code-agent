@@ -2,12 +2,14 @@
 // Settings namespace translations (en/Core) — 纯平移拆分（债务门）
 // ============================================================================
 
+import { enAdminSettings } from './adminSettings';
 import { permissionVocabularyEn } from './permissionVocabulary';
 
 export const enSettingsCore = {
     pageLoadFailed: 'This settings page can’t load right now.',
     reloadPage: 'Reload',
     tabs: {
+      ...enAdminSettings.telemetry.tabs,
       adminUsers: 'Users',
       adminEntitlements: 'Entitlements',
       adminRelays: 'Shared relays',
@@ -70,6 +72,7 @@ export const enSettingsCore = {
       stay: 'Keep editing',
     },
     searchIndex: {
+      ...enAdminSettings.telemetry.tabs,
       adminUsage: 'Cloud evaluator usage',
       adminEntitlements: 'Entitlements',
       adminRelays: 'Shared relays',
@@ -751,6 +754,23 @@ export const enSettingsCore = {
       saving: 'Saving',
       effectiveNextRecording: 'Settings take effect on the next recording',
       fillProviderKey: 'Fill in the {provider} key in Model services',
+      // 不写成「Groq Key」：模式卡文案门禁止这个词形（voiceInputSettings.test.tsx）
+      fillGroqKey: 'Fill in your Groq API key',
+      groqKey: {
+        title: 'Groq API key',
+        help: 'Create a key on the API Keys page at console.groq.com/keys. Opening that site requires access to overseas networks.',
+        placeholder: 'Paste your Groq API key',
+        save: 'Save',
+        saved: 'Saved',
+        replace: 'Replace',
+        remove: 'Remove',
+        savedToast: 'Groq API key saved',
+        removedToast: 'Groq API key removed',
+        saveFailed: 'Couldn’t save the Groq API key. Try again.',
+        removeFailed: 'Couldn’t remove the Groq API key. Try again.',
+        removeTitle: 'Remove the Groq API key?',
+        removeMessage: 'Transcription will stop using this key. You can enter a key again at any time.',
+      },
       localReady: 'Local speech recognition is ready on this computer.',
       localFirstNotReady: 'Local speech recognition isn’t ready yet. This mode will use “Transcribe after speaking” in the cloud.',
       localOnlyNotReady: 'Local speech recognition isn’t ready yet. This mode can’t transcribe now. Switch to a cloud mode.',

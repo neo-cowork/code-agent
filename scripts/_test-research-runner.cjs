@@ -48,13 +48,12 @@ async function main() {
     const dr = new bundle.DeepResearchMode({ modelRouter, toolExecutor, onEvent });
 
     console.log(`Topic: ${topic}`);
-    console.log('Config: enableReflection=true, maxReflectionRounds=1, enableUrlCompression=true');
+    console.log('Config: enableReflection=true, maxReflectionRounds=1');
     console.log('');
 
     const result = await dr.run(topic, 'default', {
       enableReflection: true,
       maxReflectionRounds: 1,
-      enableUrlCompression: true,
       enableMemory: false,
     });
 

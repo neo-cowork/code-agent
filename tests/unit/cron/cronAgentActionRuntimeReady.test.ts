@@ -12,6 +12,7 @@ import {
 const state = vi.hoisted(() => ({
   createSession: vi.fn(),
   sendMessage: vi.fn(),
+  cancel: vi.fn(),
 }));
 
 vi.mock('../../../src/host/services/infra/logger', () => {
@@ -29,6 +30,8 @@ vi.mock('../../../src/host/cron/cronConnectorLost', () => ({
   refreshLostCoreCliConnectors: async () => ({ kind: 'none' }),
 }));
 
+import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
+import { getDatabase } from '../../../src/host/services/core/databaseService';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { getTaskManager, initTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 
@@ -73,6 +76,7 @@ beforeEach(() => {
   vi.spyOn(getTaskManager(), 'getOrCreateCurrentOrchestrator').mockReturnValue({
     setExecutionTopology: vi.fn(),
     sendMessage: state.sendMessage,
+    cancel: state.cancel,
     getMessages: () => [{ id: 'a1', role: 'assistant', content: 'done', timestamp: 2 }],
   } as never);
 });
@@ -80,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   resetTaskManager();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('executeCronAgentAction 等待运行时就绪', () => {
@@ -113,5 +118,79 @@ describe('executeCronAgentAction 等待运行时就绪', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(state.createSession).toHaveBeenCalledTimes(1);
     await run;
+  });
+});
+
+describe('scheduled runs in TaskManager', () => {
+  it.each(['success', 'failure'])('releases the published running state after %s without persisting it', async (outcome) => {
+    initializeRuntime();
+    const tm = getTaskManager();
+    const previousStats = tm.getStats();
+    const previousStates = tm.getAllStates();
+    const changes = vi.fn();
+    tm.on('state_change', changes);
+    const db = getDatabase();
+    vi.spyOn(db, 'isReady', 'get').mockReturnValue(true);
+    const updateSession = vi.spyOn(db, 'updateSession').mockImplementation(() => undefined);
+    const release = tm.releaseSettledSession.bind(tm);
+    const beforeCleanup = vi.fn();
+    vi.spyOn(tm, 'releaseSettledSession').mockImplementation((sessionId) => {
+      beforeCleanup(tm.getAllStates(), updateSession.mock.calls.length);
+      release(sessionId);
+    });
+    const send = Promise.withResolvers<void>();
+    state.sendMessage.mockReturnValue(send.promise);
+
+    const run = executeCronAgentAction(host, definition, action, 'exec-tracked');
+    const error = new Error('scripted send failure');
+    const settled = outcome === 'failure' ? expect(run).rejects.toThrow(error.message) : expect(run).resolves.toBeDefined();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.sendMessage).toHaveBeenCalledOnce();
+      expect(tm.getStats()).toEqual({ ...previousStats, running: previousStats.running + 1 });
+      const runningState = { status: 'running', startTime: Date.now() };
+      expect(tm.getAllStates().get('cron-session-1')).toEqual(runningState);
+      expect(tm.getSessionState('cron-session-1')).toEqual(runningState);
+      expect(changes).toHaveBeenNthCalledWith(1, {
+        type: 'state_change', sessionId: 'cron-session-1', data: runningState,
+      });
+    } finally {
+      if (outcome === 'failure') send.reject(error);
+      else send.resolve();
+      await settled;
+    }
+
+    expect(tm.getStats()).toEqual(previousStats);
+    // 槽位在清理前释放。清理不再把 idle 写进 sessions，也不再发第三次 state_change。
+    expect(beforeCleanup).toHaveBeenCalledExactlyOnceWith(previousStates, 0);
+    expect(tm.getAllStates()).toEqual(previousStates);
+    expect(tm.getSessionState('cron-session-1')).toEqual({ status: 'idle' });
+    expect(changes).toHaveBeenNthCalledWith(2, {
+      type: 'state_change', sessionId: 'cron-session-1', data: { status: 'idle' },
+    });
+    expect(changes).toHaveBeenCalledTimes(2);
+    expect(updateSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps chat Stop routed to the scheduled run orchestrator', async () => {
+    initializeRuntime();
+    const tm = getTaskManager();
+    const app = new AgentAppServiceImpl(getTaskManager, () => null, () => null, vi.fn());
+    const send = Promise.withResolvers<void>();
+    state.sendMessage.mockReturnValue(send.promise);
+    state.cancel.mockImplementationOnce(async () => send.resolve());
+
+    const sessionId = 'cron-session-1';
+    const run = executeCronAgentAction(host, definition, action, 'exec-stop');
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tm.getSessionState(sessionId).status).toBe('running');
+      await app.cancel(sessionId);
+      expect(state.cancel).toHaveBeenCalledExactlyOnceWith('user');
+    } finally {
+      send.resolve();
+      await run;
+    }
+    expect(tm.getStats().running).toBe(0);
   });
 });

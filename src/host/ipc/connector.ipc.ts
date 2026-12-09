@@ -2,6 +2,7 @@
 // Connector IPC Handlers - connector:* 通道
 // ============================================================================
 
+import { connectorPresetHandlers } from './connectorPresetHandlers';
 import { exec } from 'child_process';
 import { createLogger } from '../services/infra/logger';
 import {
@@ -796,6 +797,7 @@ interface ConnectorRouteCtx {
  * （IPC reject），现返回 INVALID_ACTION。
  */
 const connectorHandlers: DomainRouteHandlers<ConnectorDomainRequest, ConnectorRouteCtx> = {
+  ...connectorPresetHandlers,
   listStatuses: async (_ctx, _payload) => {
     return await handleListStatuses();
   },
@@ -911,9 +913,12 @@ const connectorHandlers: DomainRouteHandlers<ConnectorDomainRequest, ConnectorRo
   },
   mailboxForwardGet: async () => readMailboxForwardCard(),
   mailboxForwardSave: async (_ctx, payload) => saveMailboxForwardCard(payload),
+  mailboxForwardRedo: async (_ctx, payload) => (await import('./mailboxForwardRedo')).mailboxForwardRedo(payload),
+  mailboxForwardRedoGet: async (_ctx, payload) => (await import('./mailboxForwardRedo')).readMailboxForwardRedo(payload),
   mailboxFollowUpGet: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('get', payload),
   mailboxFollowUpChangeDate: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('changeDate', payload),
   mailboxFollowUpStop: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('stop', payload),
+  mailboxFollowUpReceived: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('received', payload),
   /** 结果卡上的「撤销」：按会话 + 工具调用 id 用宿主自存的删除前快照重建那条日程 */
   undoCalendarDelete: async (_ctx, payload) => {
     const { sessionId, toolCallId } = (payload ?? {}) as { sessionId?: unknown; toolCallId?: unknown };

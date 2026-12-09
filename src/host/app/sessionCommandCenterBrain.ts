@@ -1,4 +1,5 @@
-import { BACKGROUND_HANDOFF_REPLY, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
+import { BACKGROUND_HANDOFF_REPLY, BACKGROUND_REFUSED_GUIDANCE, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
+import { hasUserDeclinedBackground } from '../agent/runtime/toolRunPolicy';
 import { resolveTurnToolFace } from '../agent/runtime/turnToolFace';
 import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
@@ -30,7 +31,7 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '分诊规则：',
   '用户要求分步计划或需要跟踪多步进度时，先用 task_create 建立少量面向成果的任务，再用 task_update 如实更新进度；完成时提供 completionEvidence。任务标题和说明使用用户的语言。任务清单不改变下述执行分诊规则。',
   '1. 闲聊、解释、基于现有上下文即可回答的问题，直接回答，不调用工具。',
-  '2. 只要读几个文件、搜一下代码、看看目录就能回答的问题，自己用 Read/Grep/Glob/ListDirectory 读完直接答，不要派活——为一次文件读取开一个后台任务是浪费。',
+  '2. 用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。只调用本轮工具表中的工具。只要读几个文件、搜一下代码、看看目录就能回答的问题，自己用 Read/Grep/Glob/ListDirectory 读完直接答。',
   '2a. 用户问过去的会（某场会定了什么、谁说要做什么、会议纪要），或消息里带会议编号，用 meeting_records 查本机会议记录（list / search / read），不要去文件里搜。',
   '3. 短小的本地文件修改，先 Read 再用 Edit 或 Write 直接完成；写报告/文档/表格时若本轮工具表已有对应生成工具（docx_generate、excel_generate），直接调用它把文件交付掉；运行命令、联网查证、多步骤执行、等待审批，以及做网页等其他生成级长任务，调用 delegate_task。读的量大到要翻遍整个仓库时也派活。',
   '3a. 本轮工具表里已有邮件、日历、提醒事项工具时，发邮件、建日程、设提醒这类请求直接调用对应工具完成，不派 delegate_task；发送或创建前聊天里会出现确认卡片，按用户在卡片上的选择如实回复，只在工具返回成功后才说已发送或已创建。',
@@ -108,8 +109,11 @@ export function isMorningBriefSaveDraftReply(prompt: string): boolean {
  * （routes/agent.ts 的 config.systemPrompt）直接展开同一份块——见
  * shared/constants/sessionCommandCenter.ts 的警告：装配形状各异，判据与内容必须只有一份。
  */
-export function getSessionCommandCenterBrainContextForPrompt(prompt: string): string[] {
-  return [SESSION_COMMAND_CENTER_BRAIN_CONTEXT, ...getSessionCommandCenterTurnRulesForPrompt(prompt)];
+export function getSessionCommandCenterBrainContextForPrompt(
+  prompt: string,
+  priorMessages?: NativeConnectorIntentInput['priorMessages'],
+): string[] {
+  return [SESSION_COMMAND_CENTER_BRAIN_CONTEXT, ...getSessionCommandCenterTurnRulesForPrompt(prompt, priorMessages)];
 }
 
 /**
@@ -118,8 +122,12 @@ export function getSessionCommandCenterBrainContextForPrompt(prompt: string): st
  * 由 contextAssembly 保留为系统身份的一部分；桌面 envelope 路仍走
  * withSessionCommandCenterBrain 的全量清单。
  */
-export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): string[] {
+export function getSessionCommandCenterTurnRulesForPrompt(
+  prompt: string,
+  priorMessages?: NativeConnectorIntentInput['priorMessages'],
+): string[] {
   const rules = isMorningBriefSaveDraftReply(prompt) ? [MORNING_BRIEF_SAVE_DRAFT_CONTEXT] : [];
+  if (hasUserDeclinedBackground(prompt, priorMessages)) rules.push(BACKGROUND_REFUSED_GUIDANCE);
   const { isOneTurnFileDeliverable, isWordFileDeliverable } = detectTaskFeatures(prompt);
   if (isOneTurnFileDeliverable && isWordFileDeliverable) {
     const language = detectMessageLanguage(extractUserRequest(prompt));
@@ -251,7 +259,7 @@ export function withSessionCommandCenterBrain(
   const text = prompt ?? '';
   const turnSystemContext = [
     ...(options?.turnSystemContext ?? []),
-    ...getSessionCommandCenterBrainContextForPrompt(text),
+    ...getSessionCommandCenterBrainContextForPrompt(text, priorMessages),
   ];
   return {
     ...(options ?? {}),

@@ -30,6 +30,9 @@ import { listenTauriEvent } from '../services/tauriPluginFacade';
 import { isTauriMode } from '../utils/platform';
 import { deferRendererReadyUntil } from '../utils/rendererReady';
 import { interpolatePlural } from '../i18n/interpolate';
+import { getNeedsInputNativeFallbackText } from '@shared/i18n/needsInputNativeFallback';
+import { resolveToolUserLabel } from '@shared/utils/toolUserLabel';
+import { createNeedsInputBannerFold } from './needsInputBannerFold';
 
 const MISSED_ALERT_TOAST_MS = 10_000;
 const RECENT_EVENT_LIMIT = 50;
@@ -57,6 +60,19 @@ export function useCronOsNotification(
   useEffect(() => {
     // 原生点击读「最近一条」事件；toast 动作必须绑定自己那条，否则连续两条失败时点 A 会开 B。
     const openForEvent = (event: NotificationShowEvent | null) => {
+      if (event?.sessionIds) {
+        const sessionIds = [...new Set(event.sessionIds.filter(Boolean))];
+        if (sessionIds.length === 1) {
+          onOpenSessionRef.current(sessionIds[0]);
+        } else if (sessionIds.length > 1) {
+          useAppStore.getState().setSidebarCollapsed(false);
+          const newestSessionId = sessionIds.at(-1);
+          const { markSessionUnread } = useSessionStore.getState();
+          for (const sessionId of sessionIds.slice(0, -1)) markSessionUnread(sessionId, { includeCurrent: true });
+          if (newestSessionId) onOpenSessionRef.current(newestSessionId);
+        }
+        return;
+      }
       if (event?.code === CRON_CONNECTOR_LOST) {
         const app = useAppStore.getState();
         if (event.connectorId) {
@@ -129,8 +145,58 @@ export function useCronOsNotification(
       if (handled.size > RECENT_EVENT_LIMIT * 2) handled.delete(handled.values().next().value as string);
       return true;
     };
+    // 旧 onAction 路径：优先用最近事件的 id 过同一道去重，没有就退回最近事件。
+    const openFromNotification = () => {
+      const last = lastEventRef.current;
+      if (last && !claimClick(last.id)) return;
+      void (last ? routeClick(last) : Promise.resolve(openForEvent(null)));
+    };
+    const isViewingSession = (event: NotificationShowEvent): boolean => event.urgent === true
+      && event.failure !== true
+      && !!event.sessionId
+      && !isSecondaryPageActive(useAppStore.getState())
+      // 专注模式收起聊天列，审批卡不在屏幕上（App.tsx 只在 !workbenchFocusActive
+      // 时渲染聊天列，且右栏不可见时 store 会被复位）——不能算「正看着该会话」。
+      && !useWorkbenchFocusStore.getState().workbenchFocused
+      && useSessionStore.getState().currentSessionId === event.sessionId;
+    const postBanner = (event: NotificationShowEvent, notice: { title: string; body: string }) => {
+      void postOsNotification(notice, {
+        id: event.id,
+        urgent: event.urgent === true,
+        failure: event.failure === true,
+        viewingSession: isViewingSession(event),
+        onOpen: () => { void routeClick(event); },
+        openLabel: copyRef.current.failureToastView,
+      });
+    };
+    const translate = (event: NotificationShowEvent) => translateCronOsNotification(
+      event,
+      copyRef.current,
+      useAppStore.getState().language,
+    );
+    // 同会话一阵审批折成一条：标题取第一条，正文「等你确认：A、B、C，还有 N 项」；
+    // id 与点击落点沿用第一条，撤回等所有折进来的键都撤完才撤这条横幅。
+    const needsInputFold = createNeedsInputBannerFold((events) => {
+      const [first] = events;
+      if (events.length === 1) {
+        postBanner(first, translate(first));
+        return;
+      }
+      const language = useAppStore.getState().language;
+      const actions = new Set<string>();
+      for (const item of events) {
+        const label = resolveToolUserLabel(item.tool, language);
+        if (label) actions.add(label);
+        if (actions.size === 3) break;
+      }
+      postBanner(first, {
+        title: translate(first).title,
+        body: getNeedsInputNativeFallbackText(language).multiple(events.length, [...actions]),
+      });
+    });
     const clickById = (id: string, sessionId?: string) => {
-      const event = recentEventsRef.current.get(id)
+      const event = needsInputFold.eventForClick(id)
+        ?? recentEventsRef.current.get(id)
         ?? (sessionId ? { id, sessionId, title: '', body: '', urgent: true } : undefined);
       if (!event) {
         console.warn('[useCronOsNotification] notification-clicked: unknown notification id', id);
@@ -139,12 +205,6 @@ export function useCronOsNotification(
       if (!claimClick(id)) return;
       void routeClick(event);
     };
-    // 旧 onAction 路径：优先用最近事件的 id 过同一道去重，没有就退回最近事件。
-    const openFromNotification = () => {
-      const last = lastEventRef.current;
-      if (last && !claimClick(last.id)) return;
-      void (last ? routeClick(last) : Promise.resolve(openForEvent(null)));
-    };
     const unsubscribe = ipcService.on(
       IPC_CHANNELS.NOTIFICATION_SHOW,
       (event: NotificationShowEvent) => {
@@ -152,15 +212,16 @@ export function useCronOsNotification(
         // 不弹 OS 通知、不作点击目标（retract 本身没有任何用户可见动作）。
         if (event.retract) {
           missedRef.current.remove(event.dedupeKey);
-          const matchedIds: string[] = [];
+          const recentMatches: NotificationShowEvent[] = [];
           if (event.dedupeKey) {
             for (const recentEvent of recentEventsRef.current.values()) {
               if (recentEvent.dedupeKey === event.dedupeKey) {
-                matchedIds.push(recentEvent.id);
+                recentMatches.push(recentEvent);
               }
             }
           }
-          for (const id of matchedIds) {
+          const { ids: retractIds, folded } = needsInputFold.retract(event.dedupeKey, recentMatches);
+          for (const id of retractIds) {
             void retractOsNotification(id);
           }
           reportNotificationHandled({
@@ -168,7 +229,7 @@ export function useCronOsNotification(
             reason: 'retract',
             dispatched: false,
             dedupeKey: event.dedupeKey,
-            ...(matchedIds.length > 0 ? { retractedIds: matchedIds } : { retractIdNotFound: true }),
+            ...(retractIds.length > 0 ? { retractedIds: retractIds } : folded ? { retractFolded: true } : { retractIdNotFound: true }),
           });
           return;
         }
@@ -183,26 +244,14 @@ export function useCronOsNotification(
         recent.set(event.id, event);
         if (recent.size > RECENT_EVENT_LIMIT) recent.delete(recent.keys().next().value as string);
         missedRef.current.record(event, windowAttended());
-        const needsInput = event.urgent === true && event.failure !== true;
-        const viewingSession = needsInput
-          && !!event.sessionId
-          && !isSecondaryPageActive(useAppStore.getState())
-          // 专注模式收起聊天列，审批卡不在屏幕上（App.tsx 只在 !workbenchFocusActive
-          // 时渲染聊天列，且右栏不可见时 store 会被复位）——不能算「正看着该会话」。
-          && !useWorkbenchFocusStore.getState().workbenchFocused
-          && useSessionStore.getState().currentSessionId === event.sessionId;
-        void postOsNotification(translateCronOsNotification(
-          event,
-          copyRef.current,
-          useAppStore.getState().language,
-        ), {
-          id: event.id,
-          urgent: event.urgent === true,
-          failure: event.failure === true,
-          viewingSession,
-          onOpen: () => { void routeClick(event); },
-          openLabel: copyRef.current.failureToastView,
-        });
+        // 带 dedupeKey 的审批且此刻横幅不会被「正看着该会话」压掉：按会话攒一个折叠窗再发。
+        // 无键的 urgent（设计/画布确认、提问等）不是审批、也撤不回，照旧立刻单发。
+        const needsInput = event.urgent === true && event.failure !== true && !!event.dedupeKey;
+        if (needsInput && event.sessionId && !(isViewingSession(event) && windowAttended())) {
+          needsInputFold.add(event);
+          return;
+        }
+        postBanner(event, translate(event));
       },
     );
     // 回到前台：把离开期间攒下的 urgent 提醒合成一条可点的 toast（侧栏红点由 Sidebar 另管）。
@@ -249,6 +298,7 @@ export function useCronOsNotification(
       window.removeEventListener('focus', flushMissed);
       document.removeEventListener('visibilitychange', flushMissed);
       unsubscribe?.();
+      needsInputFold.dispose();
       void unregister?.();
     };
   }, []);

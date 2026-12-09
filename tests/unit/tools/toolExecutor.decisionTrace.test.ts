@@ -52,7 +52,7 @@ import { ToolExecutor, type ToolExecutorConfig } from '../../../src/host/tools/t
 import {
   CLASSIFIER_ERROR_TRACE_RULE,
   permissionDenialError,
-  userDeniedGoalStickyError,
+  userDenialGuidance,
 } from '../../../src/host/tools/toolPermissionClassification';
 import { HostReasonCode } from '../../../src/shared/contract/permission';
 import { getToolLedgerSink, setToolLedgerSink } from '../../../src/host/tools/toolLedgerSink';
@@ -402,7 +402,7 @@ describe('N-PERMTRACE 审批拒绝路径可观测性', () => {
     const { result, entry } = await denyOnce(vi.fn().mockResolvedValue(false));
 
     expect(entry).toMatchObject({ outcome: 'ask-denied', reason: 'user' });
-    expect(result.error).toBe(`Permission denied by user. ${userDeniedGoalStickyError('Write').modelText}`);
+    expect(result.error).toBe(`Permission denied by user. ${userDenialGuidance}`);
   });
 
   it('无人值守降级拒绝的说明原样作为工具结果交给模型', async () => {

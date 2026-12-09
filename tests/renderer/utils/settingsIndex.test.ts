@@ -56,7 +56,7 @@ describe('settings search index', () => {
     expect(searchSettings(zh.settings.searchIndex.configScope).map((entry) => entry.tab)).toContain('workspace');
   });
 
-  it('管理组迁 admin-console 后不再被搜索索引覆盖（2026-07 方案 9C）', () => {
+  it('管理面重构后旧管理 tab 不再被搜索索引覆盖（2026-07 方案 9C）', () => {
     expect(searchSettings('user management', { isAdmin: true })).toHaveLength(0);
     expect(searchSettings('invite', { isAdmin: true })).toHaveLength(0);
     expect(searchSettings('control plane', { isAdmin: true })).toHaveLength(0);

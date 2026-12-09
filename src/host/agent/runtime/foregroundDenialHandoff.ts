@@ -35,7 +35,7 @@ import { userRequestedExecution } from '../../../shared/inabilityReplyContract';
 const logger = createLogger('ForegroundDenialHandoff');
 
 /** Execution tools the foreground face drops. Excel non-read is the extra from the read-only guard. */
-const HANDOFF_EXECUTION_TOOLS = new Set(['bash', 'browser', 'computer_use']);
+const HANDOFF_EXECUTION_TOOLS = new Set(['bash', 'browser', 'computer_use', 'screenshot']);
 
 const attemptedTurns = new WeakMap<RuntimeContext, Set<string>>();
 
@@ -163,6 +163,25 @@ const SHORT_NAME_MAX_COMPACT = 4;
 const SHORT_NAME_MAX_LATIN = 24;
 const ENGLISH_OBJECT_END = /\b(?:to|at|from|in|under|into|on|with|of|for|before|after|then|and|exists?|contains?)\b/i;
 const ENGLISH_FILLER_WORD = /^(?:a|an|the|this|that|my|your|it|if|whether)$/i;
+
+const RESUME_TOKEN = /(?:好了|好的|可以了|继续吧?|接着|弄好了|登好了|(?:我已经|我|已经)?登录(?:好了|了)|搞定|完成了|\b(?:ok|okay|(?:i['’]m\s+)?done|(?:please\s+)?continue|go\s+on|carry\s+on|resume|ready|i['’]m\s+in|logged\s+in|signed\s+in)\b)/giu;
+const RESUME_PUNCTUATION = /[\s\p{P}]/gu;
+
+function isShortResumeReply(userText: string): boolean {
+  const text = userText.trim();
+  if (text.search(HANDOFF_PATH) !== -1) return false;
+
+  const compactText = text.replace(RESUME_PUNCTUATION, '');
+  // A standalone acknowledgement can answer the parked browser's wait.
+  if (compactText === '好' || compactText === '嗯') return true;
+
+  const compactLength = [...compactText].length;
+  if (compactLength === 0 || text.replace(RESUME_TOKEN, '').replace(RESUME_PUNCTUATION, '') !== '') return false;
+  if (compactLength <= 20) return true;
+
+  const wordCount = text.match(/\p{sc=Latin}+(?:['’]\p{sc=Latin}+)*/gu)?.length ?? 0;
+  return !CJK_CHARACTER.test(text) && wordCount <= 8;
+}
 
 function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
@@ -302,7 +321,7 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       : null;
     let earlierRequest = '';
     let plan = userText;
-    if (parked) {
+    if (parked && isShortResumeReply(userText)) {
       const earlier = ctx.messages.findLast((message) => (
         message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp < parked.keptAt
       ));
@@ -311,6 +330,8 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
         + `${JSON.stringify(parked.title)} <${parked.url}>. Read that page with browser actions (the window is reused) `
         + 'and finish the earlier request from what it shows now. Do not navigate again and do not fetch the page '
         + 'with shell commands or any other way.';
+    } else if (parked) {
+      logger.info('Parked browser window not attached: new request', { sessionId: ctx.sessionId });
     }
     plan += bouncedExcelNote(handedOffCalls);
     const title = handoffTitle(earlierRequest || userText);
@@ -420,6 +441,11 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   }
 
   guard.toolCallRetryCount++;
+  const blockedByPlanOrRole = ctx.foregroundToolFace === true && deniedToolCalls.every((call) => (
+    Boolean(ctx.control && isWriteBlockedDuringPlanExitFallback(ctx, planModeActive, call))
+    || isRoleBoundaryDenial(ctx, call.name)
+  ));
+  const nonHandoffCtx: RuntimeContext = blockedByPlanOrRole ? { ...ctx, foregroundToolFace: false } : ctx;
   const requested = userRequestedExecution(inabilityGatePrompt(ctx) || verbatimUserRequest(ctx));
   const shellDenial = describeDeniedShellCalls(ctx, deniedToolCalls);
   contextAssembly.injectSystemMessage(
@@ -427,7 +453,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
       '<tool-run-policy>',
       ...(ctx.foregroundToolFace ? (requested ? ['The previous call was NOT run.'] : [])
         : [`${requested ? 'The previous call was NOT run. ' : ''}Internal call identifiers, not user-facing wording: ${Array.from(new Set(deniedToolCalls.filter((call) => !isBashToolName(call.name)).map((call) => call.name))).join(', ')}.`]),
-      deniedToolRetryGuidance(ctx),
+      blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
       ...(shellDenial ? [shellDenial.guidance] : []),
       '</tool-run-policy>',
     ].join('\n'),
@@ -435,7 +461,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   );
   await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds);
   if (guard.toolCallRetryCount > ctx.maxToolCallRetries) {
-    await emitAssistantClose(ctx, contextAssembly, response, deniedToolFinalReply(ctx));
+    await emitAssistantClose(ctx, contextAssembly, response, blockedByPlanOrRole ? deniedToolFinalReply(nonHandoffCtx) : deniedToolFinalReply(ctx));
     return 'break';
   }
   return 'continue';

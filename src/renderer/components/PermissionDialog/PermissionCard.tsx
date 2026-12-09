@@ -19,7 +19,7 @@ import { Button } from '../primitives/Button';
 import { RequestDetails } from './RequestDetails';
 import { OutboundMaskNotice } from './OutboundMaskNotice';
 import { UserRequestQuote, scheduledTaskOriginName } from './UserRequestQuote';
-import type { PermissionRequest, ApprovalLevel, PermissionType } from './types';
+import type { PermissionRequest, ApprovalLevel } from './types';
 import type { PermissionRequest as ContractPermissionRequest, PermissionResponse } from '@shared/contract';
 import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
@@ -47,97 +47,7 @@ import { classifyPermissionDelivery } from './permissionDelivery';
 import { useAgentTreeSnapshot } from '../../hooks/useAgentTreeSnapshot';
 import { agentNodeLabel } from '../../utils/agentRoleLabel';
 import { logPermissionClickExit } from '../../services/permissionClickLog';
-
-function stringField(source: object, key: string): string | undefined {
-  const value = (source as Record<string, unknown>)[key];
-  return typeof value === 'string' ? value : undefined;
-}
-
-function unknownField(source: object, key: string): unknown {
-  return (source as Record<string, unknown>)[key];
-}
-
-// 将共享类型的 PermissionRequest 转换为本地类型
-function normalizeRequest(
-  request: import('@shared/contract').PermissionRequest
-): PermissionRequest {
-  return {
-    id: request.id,
-    sessionId: request.sessionId,
-    agentId: request.agentId,
-    backgroundTask: request.backgroundTask,
-    backgroundLane: request.backgroundLane,
-    forceConfirm: request.forceConfirm,
-    tool: request.tool,
-    type: request.type as PermissionType,
-    reason: request.reason,
-    reasonCode: request.reasonCode,
-    argsPreview: request.argsPreview,
-    dangerLevel: request.dangerLevel,
-    riskClass: request.riskClass,
-    handback: request.handback,
-    boundary: request.boundary,
-    details: {
-      pluginId: request.details.pluginId,
-      pluginName: request.details.pluginName,
-      outboundMasked: request.details.outboundMasked,
-      filePath: request.details.path,
-      command: request.details.command,
-      url: request.details.url,
-      changes: request.details.changes,
-      server: request.details.server,
-      toolName: request.details.toolName,
-      connectorAccess: request.details.connectorAccess,
-      purpose: request.details.purpose,
-      userRequest: request.outsideAgentTurn ? undefined : request.details.userRequest,
-      startedByAutomation: request.details.startedByAutomation,
-      startedByFirstWake: request.details.startedByFirstWake,
-      scheduledTaskName: request.details.scheduledTaskName,
-      commandRiskLevel: request.details.commandRiskLevel,
-      commandSecurityFlags: request.details.commandSecurityFlags,
-      affectedPath: request.details.affectedPath,
-      affectedFileCount: request.details.affectedFileCount,
-      pathDisplay: request.details.pathDisplay,
-      targetKind: request.details.targetKind,
-      standingGrantTarget: request.details.standingGrantTarget,
-      browserSessionGrant: request.details.browserSessionGrant,
-      targetApp: request.details.targetApp,
-      triggeredByAgentMessage: request.details.triggeredByAgentMessage,
-      method: request.details.method,
-      body: request.details.body,
-      connectorTokenAttached: request.details.connectorTokenAttached,
-      path: request.details.path,
-      file: request.details.file,
-      requestedAccess: request.details.requestedAccess,
-      access: stringField(request.details, 'access'),
-      preview: request.details.preview,
-      roleId: stringField(request.details, 'roleId'),
-      before: unknownField(request.details, 'before'),
-      after: unknownField(request.details, 'after'),
-      sandbox: request.details.sandbox,
-      deniedPath: request.details.deniedPath,
-      action: request.details.action,
-      from_ms: unknownField(request.details, 'from_ms'),
-      to_ms: unknownField(request.details, 'to_ms'),
-      calendar: unknownField(request.details, 'calendar'),
-      sensitiveStep: request.details.sensitiveStep,
-      title: stringField(request.details, 'title'),
-      subject: stringField(request.details, 'subject'),
-      to: unknownField(request.details, 'to'),
-      name: stringField(request.details, 'name'),
-      operation: stringField(request.details, 'operation'),
-      macro_name: stringField(request.details, 'macro_name'),
-      file_path: stringField(request.details, 'file_path'),
-      output_path: stringField(request.details, 'output_path'),
-    },
-    // 可编辑工具才带原参数（host 默认分支 details = {...params} + 透传字段）；其余不背这份
-    rawArgs: isEditableTool(request.tool) ? (request.details as Record<string, unknown>) : undefined,
-    timestamp: request.timestamp,
-    decisionTrace: request.decisionTrace,
-    resolved: request.resolved,
-    decision: request.decision,
-  };
-}
+import { normalizePermissionRequest } from './normalizePermissionRequest';
 
 // 转换为权限记忆 store 使用的格式
 function toMemoryRequest(request: PermissionRequest): PermissionRequestForMemory {
@@ -167,6 +77,8 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
   'web_action', 'web_upload', 'web_clipboard', 'folder_access',
   // 跑宏 / 经 Excel 写工作簿会改动用户的文件，卡面说一句。
   'excel_workbook',
+  // 记忆草稿允许后不会马上用上，卡面说清要去「设置 → 记忆」确认。
+  'memory_draft',
 ]);
 
 export function PermissionCard({
@@ -205,7 +117,7 @@ export function PermissionCard({
     currentSessionId &&
     sourceSessionId !== currentSessionId
   )
-    ? normalizeRequest(sourceRequest)
+    ? normalizePermissionRequest(sourceRequest)
     : null;
   const agentId = request?.agentId;
   const requestingSessionId = request?.sessionId ?? sourceSessionId ?? currentSessionId;
@@ -735,6 +647,7 @@ export function PermissionCard({
         <UserRequestQuote details={editable ? { ...request.details, userRequest: undefined } : request.details} labels={p} />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
         {faceConsequence && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
+        {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
       details={
         <>
