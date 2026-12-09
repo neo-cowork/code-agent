@@ -589,6 +589,27 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     expect(unresolvedOpen.html).not.toContain('browser-session-reason');
   });
 
+  it('window/tab browser controls with null-site grant stay on the dedicated card instead of claiming click/type', () => {
+    const click = captured.find((c) => c.origin === 'executor:Browser click_text')!;
+    for (const action of ['close_window', 'nav_back', 'nav_forward', 'refresh', 'switchTab', 'newTab']) {
+      const request = {
+        ...click.request,
+        id: `approval-browser-${action}`,
+        details: {
+          action,
+          grantEligible: false,
+          browserSessionGrant: { target: null, previousOrigins: [] },
+          preview: { type: 'generic', summary: '执行工具 Browser', diff: `action: ${action}` },
+        },
+      } as unknown as PermissionRequest;
+      for (const language of LANGUAGES) {
+        const { text, html } = renderCard(request, language);
+        expect(html, `${action} ${language}: keeps dedicated browser card`).toContain('data-testid="browser-session-reason"');
+        expect(text, `${action} ${language}: must not claim click or type`).not.toMatch(/点击或输入|click or type/iu);
+      }
+    }
+  });
+
   it('production Browser navigate request (grant marker kept) says only that it opens/visits the URL, identically when repeated', () => {
     const navigate = captured.find((c) => c.origin === 'executor:Browser navigate')!;
     expect((navigate.request.details as Record<string, unknown>).browserSessionGrant).toBeDefined();
