@@ -14,6 +14,7 @@ import type { StreamInterruptionReason } from '@shared/contract';
 export type OutcomeKey =
   | 'working'
   | 'waiting-input'
+  | 'waiting-user-action'
   | 'cancelled-by-user'
   | 'approval-withdrawn'
   | 'interrupted-session-switch'
@@ -130,6 +131,13 @@ export const outcomeWordsZh: OutcomeWordsBundle = {
       detail: { label: '助手正在等你回应', reason: '助手需要你的回应才能继续' },
       notification: { label: '助手正在等你回应', reason: '助手需要你的回应才能继续' },
       assistant: { label: '{name} · 正在等你回应', reason: '助手需要你的回应才能继续' },
+    },
+    'waiting-user-action': {
+      timeline: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
+      badge: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
+      detail: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
+      notification: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
+      assistant: { label: '{name} · 等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
     },
     'cancelled-by-user': {
       timeline: { label: '已取消', reason: '你停止了这次执行' },
@@ -304,6 +312,13 @@ export const outcomeWordsEn: OutcomeWordsBundle = {
       detail: { label: 'The assistant is waiting for you', reason: 'The assistant needs your response to continue' },
       notification: { label: 'The assistant is waiting for you', reason: 'The assistant needs your response to continue' },
       assistant: { label: '{name} · is waiting for you', reason: 'The assistant needs your response to continue' },
+    },
+    'waiting-user-action': {
+      timeline: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
+      badge: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
+      detail: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
+      notification: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
+      assistant: { label: '{name} · Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
     },
     'cancelled-by-user': {
       timeline: { label: 'Cancelled', reason: 'You stopped this run' },

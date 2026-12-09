@@ -13,7 +13,7 @@ import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 
 import React from 'react';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { Play, CheckCircle, CircleStop, XCircle, Loader2, X, Square, Trash2 } from 'lucide-react';
+import { Play, CheckCircle, CircleStop, Hand, XCircle, Loader2, X, Square, Trash2 } from 'lucide-react';
 import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { Z_LAYERS } from '../../../styles/zLayers';
@@ -32,7 +32,7 @@ import { DeleteIncompleteActions } from './DeleteIncompleteActions';
 
 interface BackgroundTaskLineLabels {
   /** 终态词：统一取 outcomeWords（与任务面板同一词表） */
-  words: { completed: string; failed: string; stopped: string; failedTool: string; warnings: string };
+  words: { completed: string; failed: string; stopped: string; failedTool: string; warnings: string; waitingForUser: string };
   maxIterations: string;
   deleteIncomplete: (folder: BackgroundSessionInfo['deletePrivacyFolder']) => string;
   /** 失败原因被清洗掉时按类别兜底的一句话（与任务面板同一组文案） */
@@ -59,6 +59,7 @@ function resolveBackgroundTaskStatusLine(
 ): { isRunning: boolean; line: string; failure?: BackgroundFailureDetails } {
   if (!terminal) return { isRunning: true, line: '' };
   const isRunning = session.status === 'running' && terminal !== 'cancelled-by-user';
+  if (terminal === 'waiting-user-action') return { isRunning: false, line: labels.words.waitingForUser };
   if (terminal === 'cancelled-by-user') return { isRunning, line: labels.words.stopped };
   const message = session.completionMessage;
   if (message === BACKGROUND_TASK_DELETE_INCOMPLETE) return { isRunning: false, line: labels.deleteIncomplete(session.deletePrivacyFolder) };
@@ -99,6 +100,7 @@ interface BackgroundSessionItemProps {
   onClear: () => void;
   line: string;
   cancelled: boolean;
+  waitingForUser: boolean;
   failure?: BackgroundFailureDetails;
   foregroundAria: string;
   stopAria: string;
@@ -113,6 +115,7 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
   onClear,
   line,
   cancelled,
+  waitingForUser,
   failure,
   foregroundAria,
   stopAria,
@@ -120,7 +123,7 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
 }) => {
   const { t } = useI18n();
   const [rawErrorOpen, setRawErrorOpen] = React.useState(false);
-  const statusIcon = cancelled ? <CircleStop className="w-4 h-4 text-zinc-400" /> : {
+  const statusIcon = waitingForUser ? <Hand className="w-4 h-4 text-badge-warning" /> : cancelled ? <CircleStop className="w-4 h-4 text-zinc-400" /> : {
     running: <Loader2 className="w-4 h-4 animate-spin text-badge-info" />,
     completed: <CheckCircle className="w-4 h-4 text-badge-success" />,
     failed: <XCircle className="w-4 h-4 text-badge-danger" />,
@@ -130,7 +133,7 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
   return (
     <div
       data-testid="background-session-item"
-      data-status={session.status}
+      data-status={waitingForUser ? 'user_action' : session.status}
       className="flex flex-wrap items-center gap-1 bg-zinc-700 rounded-lg pr-1"
     >
       <button
@@ -265,6 +268,7 @@ export const BackgroundSessionPanel: React.FC = () => {
       stopped: t.backgroundPanel.stoppedLine,
       failedTool: t.outcomeWords['failed-tool'].timeline.label,
       warnings: t.outcomeWords['completed-with-warnings'].timeline.label,
+      waitingForUser: t.outcomeWords['waiting-user-action'].timeline.label,
     },
     maxIterations: t.backgroundPanel.maxIterationsLine,
     blockedReason: t.taskPanel.taskBlockedReason,
@@ -330,6 +334,7 @@ export const BackgroundSessionPanel: React.FC = () => {
                   onStop={() => void stopBackgroundSession(session.sessionId, session.backgroundedAt)}
                   onClear={() => void dismissBackgroundSession(session.sessionId)}
                   line={isRunning ? formatBackgroundDuration(session.startedAt, now, durationLabels) : line}
+                  waitingForUser={terminal === 'waiting-user-action'}
                   cancelled={terminal === 'cancelled-by-user'}
                   failure={isRunning ? undefined : failure}
                   foregroundAria={t.backgroundPanel.foregroundAria.replace('{title}', titleOf(session))}
