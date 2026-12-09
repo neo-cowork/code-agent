@@ -274,17 +274,19 @@ describe('mail get_status after Automation grant through real protocol dispatch'
 
     vi.useRealTimers();
     seam.script = { stdout: 'Work\nPersonal' };
-    await mailConnector.execute('probe_access', {});
+    const retriedRead = await dispatchMail(path, { action: 'list_accounts' });
+    expect(retriedRead.success).toBe(true);
     const recovered = await dispatchMail(path, { action: 'get_status' });
     expect(recovered.success).toBe(true);
     expect(recovered.metadata?.status).toMatchObject({
       connected: true,
       readiness: 'ready',
       detailCode: 'ready',
+      noAccessibleItems: false,
     });
   });
 
-  it.each(paths)('%s deduplicates a single probe_access when mail get_status stays unchecked (e.g. Mail closed -600)', async (path) => {
+  it.each(paths)('%s deduplicates a single probe_access when mail get_status starts unchecked while Mail was closed (-600) and launches on probe', async (path) => {
     seam.automationCode = -600;
     const gate = Promise.withResolvers<void>();
     seam.script = {

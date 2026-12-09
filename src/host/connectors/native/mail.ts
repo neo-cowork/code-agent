@@ -102,6 +102,18 @@ function clearMailReadinessState(): void {
   mailTimeoutWhileGranted = false;
 }
 
+function markMailReadReady(noAccessibleAccounts?: boolean): void {
+  mailReadiness = 'ready';
+  mailGrantUnconfirmed = false;
+  mailTimeoutWhileGranted = false;
+  mailProbeCheckedAt = Date.now();
+  mailProbeDetailCode = undefined;
+  mailProbeErrorCode = undefined;
+  if (noAccessibleAccounts !== undefined) {
+    mailProbeListEmpty = noAccessibleAccounts;
+  }
+}
+
 export function resetMailConnectorReadiness(): void {
   clearMailReadinessState();
   resetPassiveAutomationBridge();
@@ -465,13 +477,7 @@ async function probeMailAccess(): Promise<MailAccountItem[]> {
   const passiveBeforeProbe = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.mail);
   try {
     const accounts = await listAccounts();
-    mailReadiness = 'ready';
-    mailGrantUnconfirmed = false;
-    mailTimeoutWhileGranted = false;
-    mailProbeCheckedAt = Date.now();
-    mailProbeDetailCode = undefined;
-    mailProbeErrorCode = undefined;
-    mailProbeListEmpty = accounts.length === 0;
+    markMailReadReady(accounts.length === 0);
     return accounts;
   } catch (error) {
     mailReadiness = 'failed';
@@ -797,6 +803,7 @@ export const mailConnector: Connector = {
         };
       case 'list_accounts': {
         const accounts = await listAccounts();
+        markMailReadReady(accounts.length === 0);
         return {
           data: accounts,
           summary: accounts.length > 0 ? `找到 ${accounts.length} 个邮件账户` : '没有找到可访问的邮件账户',
@@ -804,6 +811,7 @@ export const mailConnector: Connector = {
       }
       case 'list_mailboxes': {
         const mailboxes = await listMailboxes(payload);
+        markMailReadReady();
         return {
           data: mailboxes,
           summary: mailboxes.length > 0 ? `找到 ${mailboxes.length} 个邮箱` : '没有找到可访问的邮箱',
@@ -816,6 +824,7 @@ export const mailConnector: Connector = {
       }
       case 'list_messages': {
         const messages = await listMessages(payload);
+        markMailReadReady();
         return {
           data: messages,
           summary: messages.length > 0 ? `找到 ${messages.length} 封邮件` : '没有找到匹配的邮件',
@@ -823,6 +832,7 @@ export const mailConnector: Connector = {
       }
       case 'read_message': {
         const message = await readMessage(payload);
+        markMailReadReady();
         return {
           data: message,
           summary: `读取邮件：${message.subject}`,
