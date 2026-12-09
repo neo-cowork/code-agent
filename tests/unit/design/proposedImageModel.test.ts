@@ -1,6 +1,8 @@
 // ADR-026 二刀红线②：agent 不得引入新模型/端点——resolveProposedImageModel 解析口径。
 import { describe, it, expect } from 'vitest';
 import { resolveProposedImageModel } from '../../../src/renderer/components/design/designProposedImageGen';
+import { DESIGN_IMAGE_MODELS } from '../../../src/shared/constants/pricing';
+import { IMAGE_MULTI_REF } from '../../../src/shared/constants/visualModels';
 
 describe('resolveProposedImageModel（红线②）', () => {
   it('agent 指定的内置 t2i 模型：采纳', () => {
@@ -16,5 +18,12 @@ describe('resolveProposedImageModel（红线②）', () => {
   it('未指定 model：用表单默认', () => {
     expect(resolveProposedImageModel(undefined, 'wanx-t2i')).toBe('wanx-t2i');
     expect(resolveProposedImageModel('', 'flux-2')).toBe('flux-2');
+  });
+
+  it('带画布参考图：1 张走万相编辑，2-3 张走 qwen 多图编辑', () => {
+    expect(resolveProposedImageModel('cogview-4', 'wanx-t2i', 1)).toBe(DESIGN_IMAGE_MODELS.edit);
+    expect(resolveProposedImageModel(undefined, 'cogview-4', 1)).toBe(DESIGN_IMAGE_MODELS.edit);
+    expect(resolveProposedImageModel('cogview-4', 'wanx-t2i', 2)).toBe(IMAGE_MULTI_REF.MODEL);
+    expect(resolveProposedImageModel(undefined, 'wanx-t2i', 3)).toBe(IMAGE_MULTI_REF.MODEL);
   });
 });

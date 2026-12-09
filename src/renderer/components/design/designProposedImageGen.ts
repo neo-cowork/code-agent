@@ -4,20 +4,29 @@
 // 故本函数是无 React 依赖的纯过程（全经 store getState），可被非 hook 的 controllerDeps 直接调用。
 import { IPC_DOMAINS } from '@shared/ipc';
 import { DESIGN_WORKSPACE } from '@shared/constants';
-import { imageModelById } from '@shared/constants/visualModels';
+import { DESIGN_IMAGE_MODELS } from '@shared/constants/pricing';
+import { IMAGE_MULTI_REF, imageModelById } from '@shared/constants/visualModels';
 import type { ProposeGenerateImageOp } from '@shared/contract/canvasProposal';
 import { useDesignStore } from './designStore';
 import { useDesignCanvasStore } from './designCanvasStore';
+import { buildDesignSelectionContext, pickCanvasReferenceNodes } from './designSelectionContext';
 import { buildImagePrompt } from './designTypes';
 import { emptyCanvasDoc, nextNodePlacement, type CanvasImageNode } from './designCanvasTypes';
 import { resolveDesignDir, readWorkspaceImageAsDataUrl } from './designFiles';
 import { loadImageDims, nextVariantNodeId } from './useDesignCanvasGeneration';
 
 /**
- * 解析提议生成实际用的图像模型（红线②）：agent 指定的 model 仅当它是注册表里声明 t2i 能力的
- * 内置模型才采纳；否则（未知 id / 无 t2i / 自定义端点）回退表单当前选择，**绝不让 agent 引入新模型/端点**。
+ * 解析提议生成实际用的图像模型（红线②）：带参考图时与 host generateDesignImage 路由对齐
+ * （1 张走万相编辑、2-3 张走 qwen 多图编辑）；0 张参考图时 agent 指定的 model 仅当它是注册表里
+ * 声明 t2i 能力的内置模型才采纳，否则回退表单当前选择，**绝不让 agent 引入新模型/端点**。
  */
-export function resolveProposedImageModel(opModel: string | undefined, formModel: string): string {
+export function resolveProposedImageModel(
+  opModel: string | undefined,
+  formModel: string,
+  refCount = 0,
+): string {
+  if (refCount >= 2) return IMAGE_MULTI_REF.MODEL;
+  if (refCount === 1) return DESIGN_IMAGE_MODELS.edit;
   if (opModel) {
     const m = imageModelById(opModel);
     if (m?.caps.includes('t2i')) return opModel;
@@ -59,9 +68,21 @@ export async function generateProposedImage(
     if (!runDir) return { ok: false };
 
     const form = useDesignStore.getState();
-    const model = resolveProposedImageModel(op.model, form.imageModel);
+    const canvasState = useDesignCanvasStore.getState();
+    const selectionContext = buildDesignSelectionContext(canvasState.nodes, canvasState.selectedIds);
+    const refNodes = pickCanvasReferenceNodes(canvasState.nodes, canvasState.selectedIds);
+    const referenceImageDataUrls: string[] = [];
+    const normalizedRunDir = runDir.replace(/\/+$/, '');
+    for (const refNode of refNodes) {
+      const dataUrl = await readWorkspaceImageAsDataUrl(`${normalizedRunDir}/${refNode.src}`);
+      // 参考图读失败时显式失败、不静默退化成纯文生图（与 useDesignCanvasGeneration 同口径）。
+      if (!dataUrl) return { ok: false };
+      referenceImageDataUrls.push(dataUrl);
+    }
+    const referenceImageDataUrl = referenceImageDataUrls[0];
+    const model = resolveProposedImageModel(op.model, form.imageModel, referenceImageDataUrls.length);
     const aspectRatio = op.aspectRatio || form.aspectRatio;
-    // 用 agent 的 prompt 作 requirement，套画布当前品牌上下文保持视觉一致（outputType 收敛到图类）。
+    // 用 agent 的 prompt 作 requirement，套画布当前品牌上下文与选中参考图保持视觉一致（outputType 收敛到图类）。
     const prompt = buildImagePrompt({
       requirement: op.prompt,
       outputType: form.outputType === 'infographic' ? 'infographic' : 'mockup',
@@ -70,6 +91,7 @@ export async function generateProposedImage(
         brandColor: form.brandColor.trim() || undefined,
         tone: form.tone,
       },
+      selectionContext,
     });
 
     const assetRel = `${DESIGN_WORKSPACE.CANVAS_ASSETS_DIR}/gen-${Date.now()}.png`;
@@ -78,7 +100,15 @@ export async function generateProposedImage(
     const res = await window.domainAPI?.invoke<{ path: string; actualModel: string; costCny: number }>(
       IPC_DOMAINS.WORKSPACE,
       'generateDesignImage',
-      { prompt, aspectRatio, model, outputPath: assetAbs },
+      {
+        prompt,
+        aspectRatio,
+        model,
+        outputPath: assetAbs,
+        ...(referenceImageDataUrl ? { referenceImageDataUrl } : {}),
+        ...(referenceImageDataUrls.length > 1 ? { referenceImageDataUrls } : {}),
+        ...(selectionContext ? { selectionContext } : {}),
+      },
     );
     if (!res?.success) return { ok: false };
     // 出图期间用户切到别的 run：丢弃回灌（与表单 generate 一致），不落到错画布。
