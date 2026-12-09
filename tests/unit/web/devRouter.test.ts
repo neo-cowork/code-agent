@@ -115,6 +115,7 @@ describe('workspace file previews', () => {
     const appPaths = await import('../../../src/host/platform/appPaths');
     const dataPath = vi.spyOn(appPaths, 'getUserDataPath').mockReturnValue(dataDir);
     vi.stubEnv('CODE_AGENT_HOME', home);
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
     const app = express().use('/api', createDevRouter({
       pendingDevPermissions: new Map(),
       runRegistry: new RunRegistry(),
