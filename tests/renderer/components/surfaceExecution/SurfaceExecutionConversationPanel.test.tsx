@@ -214,7 +214,7 @@ describe('SurfaceExecutionConversationPanel', () => {
       />,
     );
 
-    expect(screen.getByRole('region', { name: 'Surface execution' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Browser use' })).toBeTruthy();
     expect(screen.getByText('Live execution ledger')).toBeTruthy();
     expect(screen.getByText('Permission scope')).toBeTruthy();
     expect(screen.getByText('Execution timeline')).toBeTruthy();
@@ -241,8 +241,8 @@ describe('SurfaceExecutionConversationPanel', () => {
       expect(bars[1].getAttribute('data-state')).toBe('running');
       expect(bars[1].textContent).toContain('浏览器 · 正在操作 managed.example.test');
       expect(screen.queryByTestId('surface-execution-session')).toBeNull();
-      // 全部紧凑时连面板头（Surface 执行 / N 个执行会话 / 账本徽标）也一并省掉
-      expect(screen.queryByText('Surface 执行')).toBeNull();
+      // 全部紧凑时连面板头（浏览器操作 / N 个执行会话 / 账本徽标）也一并省掉
+      expect(screen.queryByText('浏览器操作')).toBeNull();
       expect(screen.queryByText('实时执行账本')).toBeNull();
     });
 

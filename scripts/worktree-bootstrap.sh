@@ -134,6 +134,7 @@ remedy_for() {
     dist/bundled-node)             echo "node scripts/prepare-bundled-node.mjs" ;;
     scripts/system-audio-capture)  echo "bash scripts/build-audio-capture.sh" ;;
     scripts/voice-aec-io)          echo "bash scripts/build-audio-capture.sh" ;;
+    scripts/microphone-capture)    echo "bash scripts/build-audio-capture.sh" ;;
     scripts/vision-ocr)            echo "bash scripts/build-vision-ocr.sh" ;;
     scripts/vision-tagger)         echo "bash scripts/build-vision-tagger.sh" ;;
     *)                             echo "" ;;
@@ -154,6 +155,7 @@ COPY_ITEMS=(
   "dist/bundled-node"
   "scripts/system-audio-capture"
   "scripts/voice-aec-io"
+  "scripts/microphone-capture"
   "scripts/vision-ocr"
   "scripts/vision-tagger"
 )

@@ -29,11 +29,13 @@ vi.mock('../../../../src/host/services/desktop/nativeDesktopService', () => ({
 type AudioCaptureModule = typeof import('../../../../src/host/services/desktop/desktopAudioCapture');
 type PrerequisitesModule = typeof import('../../../../src/host/services/desktop/audioCapturePrerequisites');
 
-const PROGRAM_NAMES = ['ffmpeg', 'rec', 'whisper-cli', 'whisper-cpp'];
+const PROGRAM_NAMES = ['microphone-capture', 'ffmpeg', 'rec', 'whisper-cli', 'whisper-cpp'];
 const realExistsSync = fs.existsSync;
+const originalPlatform = process.platform;
 const originalEnv = {
   home: process.env.CODE_AGENT_HOME,
   dataDir: process.env.CODE_AGENT_DATA_DIR,
+  resourceDir: process.env.AGENT_NEO_RESOURCE_DIR,
   path: process.env.PATH,
 };
 
@@ -60,6 +62,22 @@ function programCalls(name: string): string[] {
   return realExistsSync(file) ? fs.readFileSync(file, 'utf-8').split('\n').filter(Boolean) : [];
 }
 
+/** 在 sandbox 资源目录里放一个真的可执行内置 microphone-capture：记录是否无参调用 */
+function installBundledMicrophoneCapture(): string {
+  const resourceDir = path.join(sandbox, 'resources');
+  const binaryPath = path.join(resourceDir, 'scripts', 'microphone-capture');
+  fs.mkdirSync(path.dirname(binaryPath), { recursive: true });
+  const callLog = path.join(binDir, 'microphone-capture.calls');
+  fs.writeFileSync(
+    binaryPath,
+    `#!/bin/sh\nprintf 'invoked:%s\\n' "$*" >> '${callLog}'\n`,
+    { mode: 0o755 },
+  );
+  process.env.AGENT_NEO_RESOURCE_DIR = resourceDir;
+  systemPrograms.add(binaryPath);
+  return binaryPath;
+}
+
 beforeAll(async () => {
   // 操作系统的家目录换成空目录：机器上真有的 ~/.cache/whisper 不参与，结论只取决于夹具
   osHome = fs.mkdtempSync(path.join(os.tmpdir(), 'audio-shared-os-home-'));
@@ -76,7 +94,9 @@ beforeEach(() => {
   fs.mkdirSync(binDir, { recursive: true });
   process.env.CODE_AGENT_HOME = neoHome;
   process.env.CODE_AGENT_DATA_DIR = path.join(sandbox, 'config');
+  delete process.env.AGENT_NEO_RESOURCE_DIR;
   process.env.PATH = [binDir, '/usr/bin', '/bin'].join(path.delimiter);
+  Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' });
   systemPrograms = new Set<string>();
   speechProbability = 0;
   vadRuns = 0;
@@ -116,6 +136,9 @@ afterAll(() => {
   else process.env.CODE_AGENT_HOME = originalEnv.home;
   if (originalEnv.dataDir === undefined) delete process.env.CODE_AGENT_DATA_DIR;
   else process.env.CODE_AGENT_DATA_DIR = originalEnv.dataDir;
+  if (originalEnv.resourceDir === undefined) delete process.env.AGENT_NEO_RESOURCE_DIR;
+  else process.env.AGENT_NEO_RESOURCE_DIR = originalEnv.resourceDir;
+  Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform });
   process.env.PATH = originalEnv.path;
 });
 
@@ -201,6 +224,40 @@ describe('录音程序：状态和真实录音用同一个查找', () => {
     await vi.waitFor(() => {
       expect(programCalls('rec')).toEqual([expect.stringMatching(/^-q -t raw -r 16000 -c 1 /)]);
     }, { timeout: 5000 });
+  });
+
+  it('只有内置 microphone-capture（无 ffmpeg / rec）：状态就绪且无 recorder_missing，录音直接无参起它', async () => {
+    installBundledMicrophoneCapture();
+
+    expect(prerequisites.getAudioCapturePrerequisites('microphone').recorder.microphone).toBe('ready');
+    const status = capture.getAudioCaptureStatus();
+    expect(status.prerequisites.recorder.microphone).toBe('ready');
+    expect(status.missingPrerequisites).not.toContain('recorder_missing');
+
+    await capture.startDesktopAudioCapture(undefined, 'microphone');
+
+    expect(capture.getAudioCaptureStatus().capturing).toBe(true);
+    await vi.waitFor(() => {
+      expect(programCalls('microphone-capture')).toEqual(['invoked:']);
+    }, { timeout: 5000 });
+    expect(programCalls('ffmpeg')).toEqual([]);
+    expect(programCalls('rec')).toEqual([]);
+  });
+
+  it('内置 microphone-capture 与 ffmpeg / rec 同时存在：优先用内置工具，不起 ffmpeg / rec', async () => {
+    installBundledMicrophoneCapture();
+    installProgram('ffmpeg');
+    installProgram('rec');
+
+    expect(prerequisites.getAudioCapturePrerequisites('microphone').recorder.microphone).toBe('ready');
+    await capture.startDesktopAudioCapture(undefined, 'microphone');
+
+    expect(capture.getAudioCaptureStatus().capturing).toBe(true);
+    await vi.waitFor(() => {
+      expect(programCalls('microphone-capture')).toEqual(['invoked:']);
+    }, { timeout: 5000 });
+    expect(programCalls('ffmpeg')).toEqual([]);
+    expect(programCalls('rec')).toEqual([]);
   });
 
   it('ffmpeg 和 rec 都有：录音用 ffmpeg，不起 rec', async () => {

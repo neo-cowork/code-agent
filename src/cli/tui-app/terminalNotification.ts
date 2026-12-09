@@ -88,8 +88,9 @@ export function isFocusEventInput(input: string): boolean {
 
 /**
  * Ink 剥 ESC 后的 CSI 残片分类。整段匹配，避免手敲 '[' 被吃。
- * Ghostty/xterm modifyOtherKeys 的 Shift+Enter 是 `[27;2;13~`，不识别就会
- * 当文本插进草稿（截图像 `1111[27;2;13~`）。
+ * Ink 8 对认不出的完整 CSI（modifyOtherKeys 的 `[27;2;13~`）会在进 useInput
+ * 之前丢掉；那种序列由 inkStdinBridge 改写成 CSI-u。这里仍认残片，避免
+ * 一旦漏进草稿就显示成 `1111[27;2;13~`。
  */
 export type StrippedCsiKind = 'shift-enter' | 'drop';
 

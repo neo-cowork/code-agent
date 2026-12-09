@@ -33,6 +33,8 @@ const UNNAMED_SESSION_TITLE = '未命名会话';
 class BackgroundTaskManager extends EventEmitter {
   private backgroundSessions: Map<string, BackgroundSessionInfo> = new Map();
   private mainWindow: AppWindow | null = null;
+  /** Terminal notices still reading the title or session; they may yet send or be dropped. */
+  private noticesInFlight: Map<string, Set<Promise<void>>> = new Map();
 
   /**
    * 设置主窗口引用（用于发送事件）
@@ -160,7 +162,7 @@ class BackgroundTaskManager extends EventEmitter {
     // Only the OS banner waits for an in-flight auto-title job; detach so terminal
     // settlement callers (agent_complete, companion push, semaphore release) never block.
     if (hasPendingSessionTitle(sessionId)) {
-      void this.finishMarkCompletedNotification(sessionId, task, message, duration).catch((err: unknown) => {
+      void this.trackNotice(sessionId, this.finishMarkCompletedNotification(sessionId, task, message, duration)).catch((err: unknown) => {
         logger.warn('Deferred completion notification failed', {
           sessionId,
           error: err instanceof Error ? err.message : String(err),
@@ -169,7 +171,7 @@ class BackgroundTaskManager extends EventEmitter {
       return;
     }
 
-    await this.finishMarkCompletedNotification(sessionId, task, message, duration);
+    await this.trackNotice(sessionId, this.finishMarkCompletedNotification(sessionId, task, message, duration));
   }
 
   private async finishMarkCompletedNotification(
@@ -225,7 +227,7 @@ class BackgroundTaskManager extends EventEmitter {
     // Only the OS banner waits for an in-flight auto-title job; detach so terminal
     // settlement callers (agent_complete, companion push, semaphore release) never block.
     if (hasPendingSessionTitle(sessionId)) {
-      void this.finishMarkFailedNotification(sessionId, task, error, duration).catch((err: unknown) => {
+      void this.trackNotice(sessionId, this.finishMarkFailedNotification(sessionId, task, error, duration)).catch((err: unknown) => {
         logger.warn('Deferred failure notification failed', {
           sessionId,
           error: err instanceof Error ? err.message : String(err),
@@ -234,7 +236,23 @@ class BackgroundTaskManager extends EventEmitter {
       return;
     }
 
-    await this.finishMarkFailedNotification(sessionId, task, error, duration);
+    await this.trackNotice(sessionId, this.finishMarkFailedNotification(sessionId, task, error, duration));
+  }
+
+  private trackNotice(sessionId: string, notice: Promise<void>): Promise<void> {
+    const notices = this.noticesInFlight.get(sessionId) ?? new Set<Promise<void>>();
+    this.noticesInFlight.set(sessionId, notices);
+    notices.add(notice);
+    void notice.catch(() => undefined).finally(() => {
+      notices.delete(notice);
+      if (notices.size === 0 && this.noticesInFlight.get(sessionId) === notices) this.noticesInFlight.delete(sessionId);
+    });
+    return notice;
+  }
+
+  /** Resolves once every terminal notice already underway for the session has sent or been dropped. */
+  async whenNoticesSettled(sessionId: string): Promise<void> {
+    await Promise.allSettled([...this.noticesInFlight.get(sessionId) ?? []]);
   }
 
   private async finishMarkFailedNotification(

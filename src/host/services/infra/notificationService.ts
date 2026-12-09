@@ -35,6 +35,7 @@ import {
 } from '../../../shared/i18n/notificationDigest';
 import { readHeldFile, writeHeldFile } from './notificationHeldStore';
 import { NotificationBudget, type NotificationBudgetDisposition, type NotificationBudgetItem } from './notificationBudget';
+import { recordTaskNotice } from './taskNoticeMarks';
 
 const logger = createLogger('NotificationService');
 
@@ -578,6 +579,9 @@ class NotificationService implements Disposable {
    * @param options.force 后台任务（loop/定时任务）完成时传 true，绕过焦点门强制提醒
    */
   notifyTaskComplete(data: TaskNotificationData, options?: { force?: boolean; urgent?: boolean; userInitiated?: boolean }): void {
+    // Every hand-off counts, including ones the gates below hold back: a background wake
+    // only sends its fallback when nothing reached this point for the session.
+    recordTaskNotice(data.sessionId);
     const intent: NotificationIntent = data.succeeded === false ? 'task_failed' : 'task_complete';
     if (!this.isIntentAllowed(intent)) {
       logger.info('Notification not delivered', { reason: 'intent-blocked-by-policy', intent });

@@ -25,6 +25,7 @@ const SIDECAR_SPECS = {
 const SWIFT_HELPER_RESOURCES = [
   '../scripts/system-audio-capture',
   '../scripts/voice-aec-io',
+  '../scripts/microphone-capture',
   '../scripts/vision-ocr',
   '../scripts/vision-tagger',
 ];

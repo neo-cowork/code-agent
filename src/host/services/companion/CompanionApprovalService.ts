@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isCloudCronApproval, listCloudCronApprovalRequests, respondToCloudCronApproval } from '../../cron/cronApprovalBridge';
 import type { PermissionRequest, PermissionResponse } from '../../../shared/contract/permission';
 import type { CompanionApprovalAnswer, CompanionCommand, CompanionSubmitResult } from '../../../shared/contract/companion';
 import { COMPANION_LIMITS } from '../../../shared/constants/companion';
@@ -40,7 +41,9 @@ export class CompanionApprovalService {
    */
   private card(request: PermissionRequest): { preview: string; sessionId: string } | null {
     if (!request.sessionId || request.resolved) return null;
-    const preview = JSON.stringify({ type: request.type, tool: request.tool, details: request.details, boundary: request.boundary }, null, 2);
+    const preview = JSON.stringify(isCloudCronApproval(request.id)
+      ? { type: request.type, details: { scheduledTaskName: request.details.scheduledTaskName } }
+      : { type: request.type, tool: request.tool, details: request.details, boundary: request.boundary }, null, 2);
     return preview.length > COMPANION_LIMITS.approvalPreviewLength ? null : { preview, sessionId: request.sessionId };
   }
 
@@ -56,7 +59,7 @@ export class CompanionApprovalService {
 
   refresh(): void {
     if (!this.gateway.hasLiveDevices()) return;
-    const live = this.pending();
+    const live = [...this.pending(), ...listCloudCronApprovalRequests()];
     const displayable = new Set<string>();
     for (const request of live) {
       const card = this.card(request);
@@ -89,7 +92,8 @@ export class CompanionApprovalService {
   settleFromHost(event: CompanionApprovalHostSettlement): void {
     // respond 的 deliver 同步窗口内，宿主结算是回声：respond 自己会带 resolvedBy 发布，
     // 这里不得再发第二条（标记真源在 companionDecisionSink，审批岛也问它）。
-    if (isCompanionApprovalResponding(event.requestId)) return;
+    if (isCompanionApprovalResponding(event.requestId)
+      && !(isCloudCronApproval(event.requestId) && event.outcome === 'expired')) return;
     const current = this.gateway.getDecision(event.requestId);
     if (current?.status !== 'pending') return;
     const status = event.outcome === 'answered'
@@ -114,11 +118,16 @@ export class CompanionApprovalService {
     if (current.status !== 'pending' || current.revision !== command.expectedRevision || current.operationDigest !== command.payload.operationDigest) {
       return { kind: 'approval_conflict', current };
     }
+    const cloud = isCloudCronApproval(current.requestId);
+    if (cloud && isCompanionApprovalResponding(current.requestId)) return { kind: 'approval_conflict', current };
     markCompanionApprovalResponding(current.requestId);
     let outcome: { success: boolean; data?: { closed?: boolean } };
     try {
       // 幸存停车审批的重启恢复在投递链内部 await（台账单发执行一次），这里跟着异步化。
-      outcome = await this.deliver(current.requestId, command.payload.decision === 'approved' ? 'allow' : 'deny', current.sessionId);
+      const response = command.payload.decision === 'approved' ? 'allow' : 'deny';
+      outcome = cloud
+        ? { success: await respondToCloudCronApproval(current.requestId, current.sessionId, response, 'phone') === 'delivered' }
+        : await this.deliver(current.requestId, response, current.sessionId);
     } finally {
       unmarkCompanionApprovalResponding(current.requestId);
     }

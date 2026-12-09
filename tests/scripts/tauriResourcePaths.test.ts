@@ -49,6 +49,7 @@ const BUILD_ARTIFACT_SOURCES = new Map<string, string>([
   ['../dist/renderer', 'npm run build:renderer'],
   ['../scripts/system-audio-capture', 'scripts/build-audio-capture.sh'],
   ['../scripts/voice-aec-io', 'scripts/build-audio-capture.sh'],
+  ['../scripts/microphone-capture', 'scripts/build-audio-capture.sh'],
   ['../scripts/vision-ocr', 'scripts/build-audio-capture.sh'],
   ['../scripts/vision-tagger', 'scripts/build-audio-capture.sh'],
   ['../scripts/rtk', 'scripts/fetch-rtk.sh'],

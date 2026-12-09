@@ -13,12 +13,13 @@ import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { trackNode } from '../../../src/host/observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../src/shared/observability/posthog-events';
 
-const { mockGetApiKey, mockGetSettings } = vi.hoisted(() => ({
+const { mockGetApiKey, mockGetSettings, mockWarn } = vi.hoisted(() => ({
   mockGetApiKey: vi.fn(() => 'mock-key'),
   mockGetSettings: vi.fn((): {
     ui?: { language?: string };
     models: { providers: Record<string, { enabled?: boolean; displayName?: string; protocol?: string; baseUrl?: string }> };
   } => ({ models: { providers: {} } })),
+  mockWarn: vi.fn(),
 }));
 
 vi.mock('../../../src/host/observability/posthogNode', () => ({ trackNode: vi.fn() }));
@@ -26,13 +27,13 @@ vi.mock('../../../src/host/observability/posthogNode', () => ({ trackNode: vi.fn
 vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: mockWarn,
     error: vi.fn(),
     debug: vi.fn(),
   }),
   logger: {
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: mockWarn,
     error: vi.fn(),
     debug: vi.fn(),
   },
@@ -550,23 +551,38 @@ describe('contextAssembly inference artifact retry', () => {
     en: "The image-reading model can't use tools, so this reply will be text only.",
   } as const;
 
-  async function runVisionToolUnsupportedFallback(language: 'zh' | 'en') {
-    mockGetSettings.mockReturnValue({
-      ui: { language },
-      models: {
-        providers: {
-          zhipu: {
-            enabled: true,
-            displayName: 'Zhipu Relay',
-            protocol: 'openai',
-            baseUrl: 'https://relay.example.com/zhipu/v1',
+  async function runVisionToolUnsupportedFallback(
+    language: 'zh' | 'en' | undefined,
+    options?: {
+      userContent?: string | Array<{ type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/png'; data: string } }>;
+      messages?: Array<{ role: string; content: string; isMeta?: boolean }>;
+      settingsError?: Error;
+    },
+  ) {
+    mockWarn.mockClear();
+    if (options?.settingsError) {
+      mockGetSettings.mockImplementation(() => {
+        throw options.settingsError;
+      });
+    } else {
+      mockGetSettings.mockReturnValue({
+        ...(language !== undefined ? { ui: { language } } : {}),
+        models: {
+          providers: {
+            zhipu: {
+              enabled: true,
+              displayName: 'Zhipu Relay',
+              protocol: 'openai',
+              baseUrl: 'https://relay.example.com/zhipu/v1',
+            },
           },
         },
-      },
-    });
+      });
+    }
     const persistMessage = vi.fn().mockResolvedValue(undefined);
     const ctx = buildCtx({
       persistMessage,
+      ...(options?.messages ? { messages: options.messages as any } : {}),
       modelConfig: {
         provider: 'mock',
         model: 'text-only',
@@ -600,9 +616,12 @@ describe('contextAssembly inference artifact retry', () => {
       content: 'vision answer',
       finishReason: 'stop',
     });
+    const defaultUserContent = options?.userContent ?? (language === 'en'
+      ? 'Please analyze the contents of this image'
+      : '请分析这张图片里的内容');
     ctx.buildModelMessages = vi.fn().mockResolvedValue([
       { role: 'system', content: 'system' },
-      { role: 'user', content: '请分析这张图片里的内容' },
+      { role: 'user', content: defaultUserContent },
     ]);
 
     const response = await inference(ctx);
@@ -632,6 +651,75 @@ describe('contextAssembly inference artifact retry', () => {
     expect(notice).toHaveProperty('metadata.agentRecoveryNotice.kind', 'vision_tool_unsupported');
     expect(persistMessage).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'system', content: notice!.content }),
+    );
+  });
+
+  it('matches vision_tool_unsupported notice to English conversation even when UI language is zh, and follows UI language on image-only turns', async () => {
+    const enUnderZhUi = await runVisionToolUnsupportedFallback('zh', {
+      userContent: [
+        { type: 'text', text: 'What error code is shown in this dialog screenshot?' },
+        { type: 'text', text: '🖼️ 用户上传了图片: dialog.png\n路径: /tmp/dialog.png\n如果当前模型不能直接看图，先调用 image_analyze 读取这个路径，再回答用户问题。' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } },
+      ],
+    });
+    expect(enUnderZhUi.notice?.content).toBe(VISION_TOOL_UNSUPPORTED_COPY.en);
+
+    const enWithExcelBeforeImage = await runVisionToolUnsupportedFallback('en', {
+      userContent: [
+        { type: 'text', text: 'Check total' },
+        { type: 'text', text: '📊 **Excel 文件: report.xlsx** (2 个工作表, 50 行数据)\n\n⚠️ 以下是已解析的表格数据（CSV 格式），无需调用工具读取：\n\n```csv\n项目,金额\n差旅,1234\n```' },
+        { type: 'text', text: '🖼️ 用户上传了图片: receipt.png\n路径: /tmp/receipt.png\n如果当前模型不能直接看图，先调用 image_analyze 读取这个路径，再回答用户问题。' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } },
+      ],
+    });
+    expect(enWithExcelBeforeImage.notice?.content).toBe(VISION_TOOL_UNSUPPORTED_COPY.en);
+
+    const imageOnlyUnderEnUi = await runVisionToolUnsupportedFallback('en', {
+      userContent: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } },
+      ],
+    });
+    expect(imageOnlyUnderEnUi.notice?.content).toBe(VISION_TOOL_UNSUPPORTED_COPY.en);
+
+    const imageOnlyFollowUp = await runVisionToolUnsupportedFallback('zh', {
+      userContent: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } }],
+      messages: [
+        { role: 'user', content: 'Please help me read this screenshot.' },
+        { role: 'user', content: '隐藏中文 meta', isMeta: true },
+        { role: 'user', content: '' },
+      ],
+    });
+    expect(imageOnlyFollowUp.notice?.content).toBe(VISION_TOOL_UNSUPPORTED_COPY.en);
+  });
+
+  it('logs distinguishable warn when configService throws or ui.language is missing on vision_tool_unsupported fallback', async () => {
+    const enThrowing = await runVisionToolUnsupportedFallback('zh', {
+      userContent: 'What error code is shown in this dialog screenshot?',
+      settingsError: new Error('settings store failed'),
+    });
+    expect(enThrowing.notice?.content).toBe(VISION_TOOL_UNSUPPORTED_COPY.en);
+    expect(mockWarn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: 'config_read_failed', error: 'settings store failed' }),
+    );
+
+    const neutralThrowing = await runVisionToolUnsupportedFallback('zh', {
+      userContent: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } }],
+      settingsError: new Error('settings store failed'),
+    });
+    expect(neutralThrowing.notice?.content).toBe(VISION_TOOL_UNSUPPORTED_COPY.zh);
+    expect(mockWarn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: 'config_read_failed', error: 'settings store failed' }),
+    );
+
+    const missingLang = await runVisionToolUnsupportedFallback(undefined, {
+      userContent: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } }],
+    });
+    expect(missingLang.notice?.content).toBe(VISION_TOOL_UNSUPPORTED_COPY.zh);
+    expect(mockWarn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: 'missing_or_invalid_ui_language', language: undefined }),
     );
   });
 

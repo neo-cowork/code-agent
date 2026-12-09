@@ -23,6 +23,7 @@ const RESOURCES = {
   '../scripts/poppler': 'scripts/poppler',
   '../scripts/system-audio-capture': 'scripts/system-audio-capture',
   '../scripts/voice-aec-io': 'scripts/voice-aec-io',
+  '../scripts/microphone-capture': 'scripts/microphone-capture',
   '../scripts/vision-ocr': 'scripts/vision-ocr',
   '../scripts/vision-tagger': 'scripts/vision-tagger',
   '../.tauri-resources.noindex/scripts/Agent Neo Computer Use.app': 'scripts/Agent Neo Computer Use.app',
@@ -87,7 +88,7 @@ function createFixture(
 
   if (target.startsWith('darwin')) {
     writeFile(root, 'scripts/poppler/bin/pdfinfo', '', true);
-    for (const helper of ['system-audio-capture', 'voice-aec-io', 'vision-ocr', 'vision-tagger']) {
+    for (const helper of ['system-audio-capture', 'voice-aec-io', 'microphone-capture', 'vision-ocr', 'vision-tagger']) {
       writeFile(root, `scripts/${helper}`, '', true);
     }
     // The dev chain only stages the Dev-named app (tauri.dev.conf.json nulls the
@@ -155,7 +156,7 @@ function expectedModules(target: Target) {
   };
   if (target.startsWith('darwin')) {
     modules.poppler = { kind: 'helper-dir', path: 'scripts/poppler' };
-    for (const helper of ['system-audio-capture', 'voice-aec-io', 'vision-ocr', 'vision-tagger']) {
+    for (const helper of ['system-audio-capture', 'voice-aec-io', 'microphone-capture', 'vision-ocr', 'vision-tagger']) {
       modules[helper] = { kind: 'helper-binary', path: `scripts/${helper}`, executable: true };
     }
     modules['computer-use-app'] = { kind: 'app-bundle', path: 'scripts/Agent Neo Computer Use.app' };
@@ -192,7 +193,7 @@ describe('gen-native-dep-manifest', () => {
     expect(modules['node-pty'].natives).toContain('node_modules/node-pty/prebuilds/win32-x64/conpty.node');
     expect(modules['node-pty'].natives).toContain('node_modules/node-pty/prebuilds/win32-x64/pty.node');
     expect(Object.keys(modules)).toEqual(expect.not.arrayContaining(['poppler', 'computer-use-app',
-      'system-audio-capture', 'voice-aec-io', 'vision-ocr', 'vision-tagger']));
+      'system-audio-capture', 'voice-aec-io', 'microphone-capture', 'vision-ocr', 'vision-tagger']));
     expect(modules.rtk.path).toBe('scripts/rtk.exe');
     expect(modules.uv.path).toBe('scripts/uv.exe');
   });
