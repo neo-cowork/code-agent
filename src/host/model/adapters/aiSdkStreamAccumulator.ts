@@ -30,7 +30,7 @@ export interface StreamAccumulator {
   // 按 toolCallId 索引；index 保留模型发出的先后顺序，对齐 SSE delta.tool_calls[].index 语义。
   toolCalls: Map<string, { id: string; name: string; argsText: string; input?: Record<string, unknown>; index: number }>;
   contentParts: ResponseContentPart[];
-  compactionPartIds?: Map<string, number>;
+  activeCompactionParts?: Map<string, string>;
   compactionBlocks?: string[];
   lastPartType: 'text' | 'tool_call' | null;
   charCount: number;
@@ -50,10 +50,8 @@ export function startStreamTextBlock(
   providerMetadata: unknown,
 ): void {
   if (!isAnthropicCompactionMetadata(providerMetadata)) return;
-  const partIds = acc.compactionPartIds ?? (acc.compactionPartIds = new Map());
-  const blocks = acc.compactionBlocks ?? (acc.compactionBlocks = []);
-  partIds.set(id, blocks.length);
-  blocks.push('');
+  const active = acc.activeCompactionParts ?? (acc.activeCompactionParts = new Map());
+  active.set(id, '');
 }
 
 export function consumeCompactionTextDelta(
@@ -61,10 +59,23 @@ export function consumeCompactionTextDelta(
   id: string,
   text: string,
 ): boolean {
-  const index = acc.compactionPartIds?.get(id);
-  if (index === undefined || !acc.compactionBlocks) return false;
-  acc.compactionBlocks[index] = (acc.compactionBlocks[index] ?? '') + text;
+  const prev = acc.activeCompactionParts?.get(id);
+  if (prev === undefined || !acc.activeCompactionParts) return false;
+  acc.activeCompactionParts.set(id, prev + text);
   return true;
+}
+
+export function finishStreamTextBlock(
+  acc: StreamAccumulator,
+  id: string,
+): void {
+  const completed = acc.activeCompactionParts?.get(id);
+  if (completed === undefined || !acc.activeCompactionParts) return;
+  acc.activeCompactionParts.delete(id);
+  if (completed.length > 0) {
+    const blocks = acc.compactionBlocks ?? (acc.compactionBlocks = []);
+    blocks.push(completed);
+  }
 }
 
 export function registerToolCall(acc: StreamAccumulator, id: string, name: string) {

@@ -645,11 +645,15 @@ export function convertToClaudeMessages(messages: ModelMessage[]): ClaudeMessage
         continue;
       }
     }
-    // 其他消息保持不变
+    // 其他消息保持不变（开关关闭时不把残留 compaction 块发给 2023-06-01 端点）
     if (typeof m.content === 'string') {
       result.push({ role: m.role as ClaudeMessage['role'], content: m.content });
     } else {
-      result.push({ role: m.role as ClaudeMessage['role'], content: m.content as unknown as ClaudeContentBlock[] });
+      const filtered = m.content.filter((part) => part.type !== 'compaction');
+      result.push({
+        role: m.role as ClaudeMessage['role'],
+        content: filtered.length > 0 ? (filtered as unknown as ClaudeContentBlock[]) : '',
+      });
     }
   }
 

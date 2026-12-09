@@ -38,10 +38,14 @@ export function buildClaudeApi20261021ContextManagement(
   };
 }
 
-export function extractAssistantCompactionBlocks(message: {
-  content?: unknown;
-  responsesOutput?: unknown[];
-}): string[] {
+export function extractAssistantCompactionBlocks(
+  message: {
+    content?: unknown;
+    responsesOutput?: unknown[];
+  },
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (!isClaudeApi20261021Enabled(env)) return [];
   const out: string[] = [];
   if (Array.isArray(message.responsesOutput)) {
     for (const item of message.responsesOutput) {

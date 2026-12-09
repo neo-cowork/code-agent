@@ -101,6 +101,7 @@ import {
   consumeCompactionTextDelta,
   createAccumulator,
   finalToolInput,
+  finishStreamTextBlock,
   mergeAttemptUsage,
   registerToolCall,
   safeParse,
@@ -988,6 +989,10 @@ async function streamViaAiSdk(params: {
         switch (part.type) {
           case 'text-start': {
             startStreamTextBlock(acc, part.id, part.providerMetadata);
+            break;
+          }
+          case 'text-end': {
+            finishStreamTextBlock(acc, part.id);
             break;
           }
           case 'text-delta': {

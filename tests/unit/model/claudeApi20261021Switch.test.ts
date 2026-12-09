@@ -439,6 +439,19 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
           expect.objectContaining({ type: 'text', text: 'VISIBLE_ANSWER_ONLY' }),
         ],
       });
+
+      delete process.env[CLAUDE_API_2026_10_21.SWITCH_ENV];
+      if (engine === 'aisdk') {
+        await inferenceViaAiSdk(replayHistory, [], cfg, streaming ? () => {} : undefined);
+      } else {
+        await new ClaudeProvider().inference(replayHistory, [], cfg, streaming ? () => {} : undefined);
+      }
+
+      const offReplayReq = captured.at(-1);
+      if (!offReplayReq) throw new Error('Expected switch-OFF replay request');
+      expect(offReplayReq.headers['anthropic-version']).toBe('2023-06-01');
+      expect(JSON.stringify(offReplayReq.jsonBody.messages)).not.toContain('SERVER_COMPACTION_SUMMARY_V1');
+      expect(JSON.stringify(offReplayReq.jsonBody.messages)).not.toContain('"type":"compaction"');
     });
   });
 });
