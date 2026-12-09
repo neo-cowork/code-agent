@@ -9,6 +9,7 @@
 // 单次探测的耗时上限沿用 osascript 的 AppleScript 调用上限，不另设超时。
 // ============================================================================
 
+import type { Connector, ConnectorStatus } from '../../connectors/base';
 import { createLogger } from '../infra/logger';
 import { NATIVE_CONNECTOR_IDS } from '../../../shared/constants';
 
@@ -28,7 +29,7 @@ export async function probeUncheckedNativeConnectors(onlyIds?: ReadonlySet<strin
     const registered = new Map(getConnectorRegistry().list().map((connector) => [connector.id, connector]));
     const notEnabled: string[] = [];
     const unavailable: string[] = [];
-    const probeTargets: Array<{ id: string; execute: () => Promise<unknown> }> = [];
+    const probeTargets: Array<{ id: string; connector: Connector }> = [];
 
     for (const id of NATIVE_CONNECTOR_IDS) {
       if (onlyIds && !onlyIds.has(id)) continue;
@@ -40,14 +41,24 @@ export async function probeUncheckedNativeConnectors(onlyIds?: ReadonlySet<strin
       const readiness = connector.getCachedStatus?.().readiness;
       if (readiness === 'unavailable') unavailable.push(id);
       else if (readiness === 'unchecked') {
-        probeTargets.push({ id, execute: () => connector.execute('probe_access', {}) });
+        probeTargets.push({ id, connector });
       }
     }
 
     const probeFailed: string[] = [];
     await Promise.allSettled(probeTargets.map(async (target) => {
       try {
-        await target.execute();
+        const result = await target.connector.execute('probe_access', {});
+        const status = (result.data as ConnectorStatus | undefined) ?? target.connector.getCachedStatus?.();
+        if (status?.connected !== true) {
+          if (status?.readiness === 'unavailable') {
+            unavailable.push(target.id);
+          } else {
+            probeFailed.push(target.id);
+            const reason = status?.detailCode ?? status?.detail ?? status?.readiness;
+            logger.warn(`Native connector probe failed (connector: ${target.id}): ${reason}`);
+          }
+        }
       } catch (error) {
         probeFailed.push(target.id);
         logger.warn(`Native connector probe failed (connector: ${target.id}): ${errorMessage(error)}`);
