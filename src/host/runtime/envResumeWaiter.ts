@@ -160,21 +160,27 @@ export function armEnvResumeOnSessionReturn(
     const notice = latestCard?.metadata?.envAssist;
     const recovered = registry.findRecoveredWaitingRun({ sessionId });
     if (!recovered) {
-      // A return can precede fenced lease reclaim. Retry for every env class until the window closes.
-      // Offline keeps its deadline: a card past deadlineAt is not armed.
-      const offlineExpired = notice?.class === 'offline' && (notice.resume.deadlineAt ?? 0) <= Date.now();
-      if (notice?.runId && !pendingReclaims.has(notice.runId) && !offlineExpired) {
-        const startedAt = reclaimStartedAt.get(notice.runId) ?? Date.now();
-        reclaimStartedAt.set(notice.runId, startedAt);
-        if (Date.now() - startedAt < ENV_RESUME_RECLAIM_WAIT_MS) {
+      // Session load can precede lease reclaim (capability bootstrap, then the sweeper's
+      // first interval tick). Every class retries through ENV_RESUME_RECLAIM_WAIT_MS.
+      // An offline card still in phase "fixing" keeps polling until deadlineAt, the
+      // same as before this window. A card past deadlineAt is not armed.
+      const runId = notice?.runId;
+      const deadlineAt = notice?.resume.deadlineAt ?? 0;
+      const offlineExpired = notice?.class === 'offline' && deadlineAt <= Date.now();
+      const offlineFixing = notice?.class === 'offline' && notice.phase === 'fixing' && deadlineAt > Date.now();
+      if (offlineExpired && runId) reclaimStartedAt.delete(runId);
+      if (runId && !pendingReclaims.has(runId) && !offlineExpired) {
+        const startedAt = reclaimStartedAt.get(runId) ?? Date.now();
+        reclaimStartedAt.set(runId, startedAt);
+        if (Date.now() - startedAt < ENV_RESUME_RECLAIM_WAIT_MS || offlineFixing) {
           const timer = setTimeout(() => {
-            pendingReclaims.delete(notice.runId);
+            pendingReclaims.delete(runId);
             armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : []);
           }, OFFLINE_RESUME_POLL_INTERVAL_MS);
           timer.unref?.();
-          pendingReclaims.set(notice.runId, timer);
+          pendingReclaims.set(runId, timer);
         } else {
-          reclaimStartedAt.delete(notice.runId);
+          reclaimStartedAt.delete(runId);
         }
       }
       return;

@@ -1,3 +1,5 @@
+import { MCP_TIMEOUTS } from './timeouts';
+
 /** Bounded passive environment polling (ADR-090 §8). */
 export const ENV_RESUME_POLL_INTERVAL_MS = 1_000;
 export const ENV_RESUME_TIMEOUT_MS = 120_000;
@@ -18,10 +20,21 @@ export const PARKED_CALL_APPROVAL_TTL_MS = 600_000;
 
 export const OFFLINE_RESUME_POLL_INTERVAL_MS = 5_000;
 /**
- * How long a session return keeps retrying an arm while the durable lease is still
- * held by the dead process. Covers the 15s lease, one sweep (lease / 2 = 7.5s), and margin.
+ * How long a session return keeps retrying an arm before the sweeper can reclaim
+ * the dead process. Session load can run as soon as the page is up, while durable
+ * recover waits for capability bootstrap. One hung remote MCP server spends
+ * MCP_TIMEOUTS.SSE_CONNECT on each attempt and retries once
+ * (REMOTE_MCP_CONNECT_MAX_ATTEMPTS in src/host/mcp/mcpTransport.ts; shared code
+ * does not import that host constant). The sweeper is a setInterval started only
+ * after bootstrap, so its first tick is one interval later (default lease 15s / 2).
+ * Adding that lease covers the delayed tick, and a lease that is still valid when
+ * MCP connects quickly. This is a floor: an offline card still in phase "fixing"
+ * keeps polling until its own deadlineAt.
  */
-export const ENV_RESUME_RECLAIM_WAIT_MS = 30_000;
+const REMOTE_MCP_CONNECT_ATTEMPTS = 2;
+const DURABLE_LEASE_BEFORE_FIRST_SWEEP_MS = 15_000;
+export const ENV_RESUME_RECLAIM_WAIT_MS =
+  MCP_TIMEOUTS.SSE_CONNECT * REMOTE_MCP_CONNECT_ATTEMPTS + DURABLE_LEASE_BEFORE_FIRST_SWEEP_MS;
 export const OFFLINE_RESUME_TIMEOUT_MS = 10 * 60_000;
 export const OFFLINE_PROBE_TIMEOUT_MS = 3_000;
 export const OFFLINE_NEUTRAL_PROBE_ENDPOINT = 'https://www.cloudflare.com/cdn-cgi/trace';
