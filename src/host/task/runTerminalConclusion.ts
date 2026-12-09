@@ -105,22 +105,29 @@ function allBlockedExplicitTaskDetail(
         if (!item || typeof item !== 'object') continue;
         const record = item as Record<string, unknown>;
         if (typeof record.id !== 'string' || typeof record.status !== 'string') continue;
+        const prevStatus = previous.get(record.id)?.status;
         const reason = typeof record.blockedReason === 'string' && record.blockedReason.trim()
           ? record.blockedReason.trim()
           : record.status === 'blocked' ? previous.get(record.id)?.blockedReason : undefined;
         tasksById.set(record.id, { status: record.status, blockedReason: reason });
-        if (mutatingInCurrentRun && record.status === 'blocked') sawBlockedMutation = true;
+        if (mutatingInCurrentRun && record.status === 'blocked' && prevStatus !== 'blocked') {
+          sawBlockedMutation = true;
+        }
       }
       return;
     }
     if (meta.task && typeof meta.task === 'object') {
       const record = meta.task as Record<string, unknown>;
       if (typeof record.id !== 'string' || typeof record.status !== 'string') return;
+      const prevStatus = tasksById.get(record.id)?.status;
       const reason = typeof record.blockedReason === 'string' && record.blockedReason.trim()
         ? record.blockedReason.trim()
         : record.status === 'blocked' ? tasksById.get(record.id)?.blockedReason : undefined;
       tasksById.set(record.id, { status: record.status, blockedReason: reason });
-      if (mutatingInCurrentRun && record.status === 'blocked') sawBlockedMutation = true;
+      const explicitBlockedArg = call?.arguments?.status === 'blocked';
+      if (mutatingInCurrentRun && record.status === 'blocked' && (prevStatus !== 'blocked' || explicitBlockedArg)) {
+        sawBlockedMutation = true;
+      }
     }
   };
 

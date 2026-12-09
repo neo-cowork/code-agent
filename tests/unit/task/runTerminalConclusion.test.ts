@@ -580,4 +580,53 @@ describe('run terminal conclusion through the production event entry', () => {
     await persistTerminal();
     expect(terminalUpdateStatus()).toBe('completed');
   });
+
+  it('editing title of an already-blocked task or patching another task cancelled settles completed', async () => {
+    const create1: ToolCall = { id: 'e-c1', name: 'task_create', arguments: { subject: 'Archive report' } };
+    const block1: ToolCall = { id: 'e-b1', name: 'task_update', arguments: { taskId: '1', status: 'blocked', blockedReason: 'Path missing' } };
+    const rename1: ToolCall = { id: 'e-r1', name: 'task_update', arguments: { taskId: '1', subject: 'Archive Q4 report' } };
+    messages = [
+      userMessage('归档报告'),
+      assistantMessage('', [create1]),
+      toolMessage([{ toolCallId: create1.id, success: true, metadata: { task: { id: '1', subject: 'Archive report', status: 'pending' } } }]),
+      assistantMessage('', [block1]),
+      toolMessage([{ toolCallId: block1.id, success: true, metadata: { task: { id: '1', subject: 'Archive report', status: 'blocked', blockedReason: 'Path missing' } } }]),
+      assistantMessage('已阻塞。'),
+      userMessage('把任务 #1 标题改成 Archive Q4 report'),
+      assistantMessage('', [rename1]),
+      toolMessage([{ toolCallId: rename1.id, success: true, metadata: { task: { id: '1', subject: 'Archive Q4 report', status: 'blocked', blockedReason: 'Path missing' } } }]),
+      assistantMessage('已更新标题。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+
+    updateSession.mockClear();
+    const create2: ToolCall = { id: 'e-c2', name: 'task_create', arguments: { subject: 'Optional cleanup' } };
+    const patchCancel2: ToolCall = { id: 'e-p2', name: 'TaskManager', arguments: { action: 'patch', tasks: [{ taskId: '2', status: 'cancelled' }] } };
+    messages = [
+      userMessage('归档报告'),
+      assistantMessage('', [create1]),
+      toolMessage([{ toolCallId: create1.id, success: true, metadata: { task: { id: '1', subject: 'Archive report', status: 'pending' } } }]),
+      assistantMessage('', [create2]),
+      toolMessage([{ toolCallId: create2.id, success: true, metadata: { task: { id: '2', subject: 'Optional cleanup', status: 'pending' } } }]),
+      assistantMessage('', [block1]),
+      toolMessage([{ toolCallId: block1.id, success: true, metadata: { task: { id: '1', subject: 'Archive report', status: 'blocked', blockedReason: 'Path missing' } } }]),
+      assistantMessage('第一步阻塞。'),
+      userMessage('取消第二步'),
+      assistantMessage('', [patchCancel2]),
+      toolMessage([{
+        toolCallId: patchCancel2.id,
+        success: true,
+        metadata: {
+          tasks: [
+            { id: '1', subject: 'Archive report', status: 'blocked', blockedReason: 'Path missing' },
+            { id: '2', subject: 'Optional cleanup', status: 'cancelled' },
+          ],
+        },
+      }]),
+      assistantMessage('已取消第二步。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+  });
 });
