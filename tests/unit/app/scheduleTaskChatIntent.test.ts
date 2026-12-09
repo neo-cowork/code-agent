@@ -20,6 +20,35 @@ const positives = [
   '每天早上9点汇总销售表', '每月1号自动生成报表', '每个工作日帮我导出报表',
   'automatically summarize sales every weekday', 'at 09:00 daily export invoices',
   'make this recurring', '创建自动化任务', '安排一次性任务：明天早上8点导出上个月的发票',
+  '每天北京时间晚上 9 点提醒我整理周报',
+  '每晚北京时间 9 点提醒我整理周报',
+  '每早8点汇总行业新闻',
+  '每晨7点半提醒我查看日程',
+  '每小时检查一次价格变化',
+  '每隔2小时提醒我喝水',
+  '每周末上午10点整理一周笔记',
+  '每个周末帮我备份照片',
+  '每个月1号生成账单汇总',
+  '每个星期五下午5点整理周报',
+  '每礼拜一早上9点提醒开例会',
+  '每个礼拜三发送项目同步',
+  '每年1月1日提醒我续费会员',
+  '定时提醒我提交周报',
+  '定时汇总本周客户反馈',
+  '定时备份桌面文档',
+  'every night at 9pm Beijing time remind me to organize my weekly report',
+  'every morning at 8am New York time summarize overnight updates',
+  'every evening at 7pm remind me to review my notes',
+  'every hour check service status',
+  'hourly digest of team updates',
+  'every weekend remind me to tidy up my downloads',
+  'every Mon at 9am summarize open action items',
+  'every Fri at 5pm remind me to send the weekly update',
+  'every 2 hours remind me to stretch',
+  'every 30 minutes check the status page',
+  'every 3 days back up my notes',
+  'every 2 weeks prepare the sprint summary',
+  'every 6 months remind me to renew my domain',
 ];
 
 function enableReadyReminders(): void {
@@ -121,5 +150,76 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
       expect(rules).toContain('用户确认前不创建任务');
     }
     expect(getSessionCommandCenterTurnRulesForPrompt('hello')).toEqual([]);
+  });
+
+  it.each([
+    '每天北京时间晚上 9 点提醒我整理周报',
+    '每晚北京时间 9 点提醒我整理周报',
+    'every night at 9pm Beijing time remind me to organize my weekly report',
+    'every 2 hours remind me to drink water',
+    '定时提醒我提交周报',
+  ])('withholds delegate_task and suppresses reminders on direct schedule creation: %s', (text) => {
+    enableReadyReminders();
+    const foreground = getTextForegroundToolNamesForPrompt(text);
+    expect(foreground).toContain('schedule_task');
+    expect(foreground).not.toContain('delegate_task');
+    expect(foreground.filter((name) => name.startsWith('reminders'))).toEqual([]);
+    expect(getDeferredToolsToPreloadForTurn({
+      enableToolDeferredLoading: true,
+      messages: [{ id: 'u', role: 'user', content: text, timestamp: 1 }],
+      turn: TurnState.forTest(),
+    })).toContain('schedule_task');
+  });
+
+  it.each([
+    ['how-to en', 'how do I create a scheduled task in Neo?', false],
+    ['how-to zh', '怎么创建每天执行的定时任务？', false],
+    ['failure log en', 'the daily auto backup failed, check the log', false],
+    ['failure log zh', '每天的自动备份失败了，帮我查一下日志', false],
+    ['existing task delete', 'delete my scheduled task', false],
+    ['reminder management zh', '查看每天的提醒事项', true],
+    ['reminder management en', 'show my weekly reminders', true],
+    ['one-shot reminder en', 'remind me tomorrow 3pm to call Mr Wang', true],
+    ['one-shot reminder zh', '帮我明天下午3点提醒联系王先生', true],
+    ['role proactivity', '每天最多提醒我一次', false],
+    ['skill draft', '起草一个每天汇总日报的技能草稿', false],
+    ['morning brief save draft', '存草稿 1，每天提醒我跟进', false],
+    ['explicit Bash/script zh', '用 Bash 每天定时运行 backup.sh', false],
+    ['explicit script/code en', 'write a python script to run daily in this repo', false],
+    ['explicit role request', '让调研角色每天汇总行业动态', false],
+    ['declined background in prompt', '每天北京时间晚上 9 点提醒我整理周报，别交给后台', false],
+    ['noun modifier weekly notes', 'Weekly sync notes for q 403 review please', false],
+  ])('preserves delegate_task for non-creation / special turn (%s): %s', (_label, text, expectReminders) => {
+    enableReadyReminders();
+    const foreground = getTextForegroundToolNamesForPrompt(text);
+    expect(foreground).toContain('delegate_task');
+    if (expectReminders) {
+      expect(foreground.some((name) => name.startsWith('reminders'))).toBe(true);
+    }
+  });
+
+  it('preserves delegate_task when an earlier user message declined background execution', () => {
+    const foreground = getTextForegroundToolNamesForPrompt(
+      '每晚北京时间 9 点提醒我整理周报',
+      undefined,
+      undefined,
+      [{ role: 'user', content: '后面的事别交给后台' }],
+    );
+    expect(foreground).toContain('schedule_task');
+    expect(foreground).toContain('delegate_task');
+  });
+
+  it('turn rule covers recurring reminders and named timezones without leaking forbidden scheduler identifiers', () => {
+    const rules = getSessionCommandCenterTurnRulesForPrompt('每晚北京时间 9 点提醒我整理周报').join('\n');
+    expect(rules).toContain('<schedule_task_draft>');
+    expect(rules).toContain('周期提醒');
+    expect(rules).toContain('北京时间');
+    expect(rules).toContain('纽约时间');
+    expect(rules).toContain('schedule_task');
+    expect(rules).toContain('description 原样传入用户请求');
+    expect(rules).toContain('用日常时间说法');
+    for (const forbidden of ['TZ=Asia/Shanghai', 'cron', 'lane_key', 'submission_key', 'ToolSearch', 'Bash']) {
+      expect(rules).not.toContain(forbidden);
+    }
   });
 });
