@@ -122,6 +122,8 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     setRuntimeTarget('darwin', 'arm64');
+    // Mock Darwin kernel release so tests stay deterministic on Linux CI runners (where os.release() is e.g. 6.8.0).
+    vi.spyOn(os, 'release').mockReturnValue('24.0.0');
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-audio-test-'));
     tempHome = path.join(tempRoot, 'home');
     tempDataDir = path.join(tempRoot, 'data');
