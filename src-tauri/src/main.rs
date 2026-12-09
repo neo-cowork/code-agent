@@ -4219,6 +4219,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .icon_as_template(true)
         .tooltip(&product)
         .menu(&menu)
+        .show_menu_on_left_click(true)
         .on_menu_event(move |app_handle, event| {
             let activate_window = |handle: &tauri::AppHandle| {
                 if let Some(win) = handle.get_webview_window("main") {

@@ -3,6 +3,7 @@ import { buildSessionSearchText, getSessionStatusPresentation, getDisplaySession
 import { buildOverviewRunHeaderModel } from '../../../src/renderer/utils/overviewRunHeader';
 import { stripCronPromptDecoration } from '../../../src/shared/cronRunMessage';
 import { buildSessionTitle, resolveSessionTitle, sessionTitleSource } from '../../../src/shared/sessionTitlePlaceholder';
+import { useRoleLabelsStore } from '../../../src/renderer/stores/roleLabelsStore';
 import type { SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 
 describe('sessionPresentation', () => {
@@ -261,5 +262,30 @@ describe('automatic-session run titles', () => {
 
   it('strips host decoration from the user instruction used as a run title', () => {
     expect(stripCronPromptDecoration(decorated).trim()).toBe('读取 notes.txt');
+  });
+
+  it('projects a raw /edit-role seed title to the expert display name', () => {
+    const before = useRoleLabelsStore.getState().labels;
+    useRoleLabelsStore.setState({ labels: { zh: { 'morning-briefing-helper': '晨间简报官' }, en: { 'morning-briefing-helper': 'Morning Briefer' } } });
+    try {
+      expect(getDisplaySessionTitle('/edit-role morning-briefing-helper', 'zh')).toBe('修改专家：晨间简报官');
+      expect(getDisplaySessionTitle('/edit-role morning-briefing-helper', 'en')).toBe('Edit expert: Morning Briefer');
+      // 旧版自动标题截断出来的种子（前缀唯一命中）
+      expect(getDisplaySessionTitle('/edit-role morning-briefing-he...', 'zh')).toBe('修改专家：晨间简报官');
+    } finally {
+      useRoleLabelsStore.setState({ labels: before });
+    }
+  });
+
+  it('uses the stored title language for file counts in an English UI', () => {
+    expect(getDisplaySessionTitle('比较 /Users/example/a/x.pdf 和 ~/b/y.xlsx', 'en')).toBe('比较 2 个文件');
+  });
+
+  it('rewrites stored absolute paths in getDisplaySessionTitle for display only', () => {
+    expect(getDisplaySessionTitle('分析文件 /Users/example/work/report.pdf', 'zh')).toBe('分析文件 report.pdf');
+    expect(getDisplaySessionTitle('分析文件 /Users/…/report.pdf', 'zh')).toBe('分析文件 report.pdf');
+    expect(getDisplaySessionTitle('Analyze file C:\\Users\\example\\work\\report.pdf', 'en')).toBe('Analyze file report.pdf');
+    expect(getDisplaySessionTitle('比较 /Users/example/a/x.pdf 和 ~/Desktop/y.xlsx', 'zh')).toBe('比较 2 个文件');
+    expect(getDisplaySessionTitle('Compare /Users/example/a/x.pdf and C:/Users/example/y.docx', 'en')).toBe('Compare 2 files');
   });
 });

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { WriteStream } from 'node:fs';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -233,7 +234,8 @@ describe('createCLIPermissionHandler --permission-mode auto', () => {
     }));
     expect(result.approved).toBe(false);
     expect(result.denialSource).toBe('no-approval-ui');
-    expect(result.message).toContain('--permission-mode auto');
+    expect(result.message).toContain('打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+    expect(result.message).not.toMatch(/--dangerously-skip-permissions|--permission-mode|CLI|headless|GUI|启动参数/i);
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
@@ -246,6 +248,40 @@ describe('createCLIPermissionHandler --permission-mode auto', () => {
     }));
     expect(result.approved).toBe(false);
     expect(result.denialSource).toBe('no-approval-ui');
+  });
+
+  it.each(['denied', 'threw'] as const)('records the classifier outcome (%s) outside the model message', async (outcome) => {
+    const diagnostic = 'classifier diagnostic for this test';
+    const classify = vi.spyOn(getPermissionClassifier(), 'classify');
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logWrite = vi.spyOn(WriteStream.prototype, 'write');
+    vi.stubEnv('CODE_AGENT_CLI_MODE', 'true');
+    vi.stubEnv('CODE_AGENT_WEB_MODE', undefined);
+    vi.stubEnv('DEBUG', undefined);
+    try {
+      if (outcome === 'denied') {
+        classify.mockResolvedValueOnce({ decision: 'deny', reason: diagnostic, confidence: 1, cached: false });
+      } else {
+        classify.mockRejectedValueOnce(new Error(diagnostic));
+      }
+
+      const { handler, warn } = autoHandler();
+      const result = await handler(makeRequest());
+
+      expect(result).toMatchObject(DENIED_BY_ENV);
+      expect(result.message).toContain('打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+      expect(result.message).not.toContain(diagnostic);
+      expect(result.message).not.toMatch(/--dangerously-skip-permissions|--permission-mode|CLI|headless|GUI|启动参数/i);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const reason = outcome === 'denied' ? 'classifier decision deny' : 'classification failed';
+      expect(logWrite).toHaveBeenCalledWith(expect.stringContaining(`${reason}: ${diagnostic}`));
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      classify.mockRestore();
+      stderr.mockRestore();
+      logWrite.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('分类器无法判定的命令（ask）拒绝', async () => {
@@ -281,7 +317,7 @@ describe('createCLIPermissionHandler --permission-mode auto', () => {
       decisionTrace: makeTrace([{ layer, rule }]),
     }));
     expect(result.approved).toBe(false);
-    expect(result.message).toContain('硬性审批门');
+    expect(result.message).toContain('这一步需要用户本人确认');
   });
 
   it('TTY auto：分类器放行的安全命令不弹卡', async () => {
@@ -354,7 +390,9 @@ describe('ADR-067 D3：skip 档不豁免 peer 消息触发的写/执行', () => 
     }));
     expect(result.approved).toBe(false);
     expect(result.denialSource).toBe('no-approval-ui');
-    expect(result.message).toContain('agent-b');
+    expect(result.message).toContain('这一步来自另一个助手');
+    expect(result.message).toContain('用户本人打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+    expect(result.message).not.toMatch(/--dangerously-skip-permissions|CLI|headless|GUI|启动参数/i);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain('这一步来自另一个助手');
   });

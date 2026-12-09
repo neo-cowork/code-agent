@@ -457,7 +457,7 @@ function DecisionTraceView({ trace }: { trace: DecisionTrace }) {
 // ----------------------------------------------------------------------------
 
 // 价格经 mediaPriceEstimate 查 shared/media/*Cost 单一真源；文案走 decisionCard.permission
-// 词条（zh/en 同 key）。取参说明：PermissionCard.normalizeRequest 的 details 白名单不透传
+// 词条（zh/en 同 key）。取参说明：normalizePermissionRequest 的 details 白名单不透传
 // 生成工具的 prompt/model/duration（N-WRITEBACK-EDIT 的「其余不背这份」），而审批期间
 // store 里的原始请求（host 默认分支 details = {...params}）按 id+tool 对齐后就是整份参数。
 function MediaPriceNotice({ request }: { request: PermissionRequest }) {

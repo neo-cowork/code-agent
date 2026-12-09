@@ -140,8 +140,8 @@ describe('connector follow-up through MessageProcessor.handleToolResponse', () =
     const warn = vi.spyOn(Object.getPrototypeOf(createLogger('DenialRegistry')) as ReturnType<typeof createLogger>, 'warn');
     const retry = await first.call('calendar_create_event', 1794960000000);
     expect(cards()).toHaveLength(1);
-    expect(retry?.metadata?.hostReason).toMatchObject({ code: 'PERMISSION_DENIED_BY_USER' });
-    expect(retry?.error).toContain('The user just declined this kind of action');
+    expect(retry?.metadata?.hostReason).toMatchObject({ code: 'PERMISSION_SKIPPED_AFTER_USER_DENIAL' });
+    expect(retry?.error).toContain('The user was not asked again.');
     expect(warn).toHaveBeenCalledWith('user-denied-goal-sticky: refusing approval before ask/park', expect.objectContaining({ toolFamily: 'calendar_create_event', scope: 'message:user-1', reason: 'same-tool' }));
     process.stdout.write(`calendar same-message refusal: ${JSON.stringify(warn.mock.calls.find(([name]) => name.startsWith('user-denied-goal-sticky')))}\n`);
   });

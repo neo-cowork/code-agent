@@ -3,9 +3,10 @@ import React, { useCallback, useEffect, type Dispatch, type SetStateAction } fro
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import type { ConfigScopeSummary } from '@shared/contract/configScope';
 import type { StructuredReplay } from '@shared/contract/evaluation';
+import { rewriteSessionTitlePaths } from '@shared/sessionTitlePlaceholder';
 import { useSessionStore, type SessionWithMeta } from '../../../stores/sessionStore';
 import type { ToastType } from '../../../hooks/useToast';
-import type { Translations } from '../../../i18n';
+import type { Language, Translations } from '../../../i18n';
 import ipcService from '../../../services/ipcService';
 import { createLogger } from '../../../utils/logger';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
@@ -14,6 +15,12 @@ import { type SessionReplayEvidence } from '../../../utils/sessionReplayEvidence
 import { copyPathToClipboard, openExternalLink } from '../../../utils/platform';
 
 const logger = createLogger('Sidebar');
+
+/** 重命名输入框预填值：含路径的原始标题保留原样（避免把路径静默抹掉写回库），其余沿用显示标题（#3198 cron 前缀 / 专家名 round-trip）。 */
+export function getInitialSessionRenameValue(title: string | null | undefined, language: Language): string {
+  const raw = title ?? '';
+  return rewriteSessionTitlePaths(raw) !== raw ? raw : getDisplaySessionTitle(raw, language);
+}
 
 function dirname(filePath: string): string | null {
   const index = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
@@ -231,19 +238,19 @@ export function useSidebarRowActions(params: UseSidebarRowActionsParams): Sideba
     e.preventDefault();
     e.stopPropagation();
     setRenamingId(session.id);
-    // 预填当前显示标题：parseCronSessionTitle 同时识别 zh/en 前缀，
-    // 保存后 round-trip 仍被识别（main #3198 口径，sidebarSessionItem.cronFolding 钉死）
-    setRenameValue(getDisplaySessionTitle(session.title, language));
+    // 预填当前显示标题（含绝对路径的存量标题保留原始值，不把路径改写带进编辑框）；
+    // parseCronSessionTitle 同时识别 zh/en 前缀，保存后 round-trip 仍被识别（main #3198 口径，sidebarSessionItem.cronFolding 钉死）
+    setRenameValue(getInitialSessionRenameValue(session.title, language));
   }, [setRenamingId, setRenameValue, language]);
 
   // 提交重命名
   const handleRenameSubmit = useCallback(() => {
     const nextTitle = renameValue.trim();
     if (renamingId && nextTitle) {
-      // The box is pre-filled with the *display* title; submitting it untouched must not write it back as the stored title.
+      // The box is pre-filled with the initial rename value; submitting it untouched must not write it back as the stored title.
       const current = useSessionStore.getState().sessions?.find((item) => item.id === renamingId);
       const unchanged = current !== undefined
-        && (nextTitle === getDisplaySessionTitle(current.title, language) || nextTitle === (current.title ?? '').trim());
+        && (nextTitle === getInitialSessionRenameValue(current.title, language) || nextTitle === (current.title ?? '').trim());
       if (!unchanged) renameSession(renamingId, nextTitle);
     }
     setRenamingId(null);

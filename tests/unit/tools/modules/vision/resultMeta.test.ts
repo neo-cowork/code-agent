@@ -16,7 +16,6 @@ const legacyExecute = vi.hoisted(() => ({
   computer: vi.fn(),
   computerUse: vi.fn(),
   screenshot: vi.fn(),
-  guiAgent: vi.fn(),
 }));
 
 vi.mock('../../../../../src/host/tools/vision/BrowserTool', () => ({
@@ -43,17 +42,12 @@ vi.mock('../../../../../src/host/tools/vision/screenshot', () => ({
   screenshotTool: { execute: legacyExecute.screenshot },
 }));
 
-vi.mock('../../../../../src/host/tools/vision/guiAgent', () => ({
-  guiAgentTool: { execute: legacyExecute.guiAgent },
-}));
-
 import { browserModule } from '../../../../../src/host/plugins/builtin/browserControl/browser';
 import { browserActionModule } from '../../../../../src/host/plugins/builtin/browserControl/browserAction';
 import { browserNavigateModule } from '../../../../../src/host/plugins/builtin/browserControl/browserNavigate';
 import { computerModule } from '../../../../../src/host/plugins/builtin/computerUse/computer';
 import { computerUseModule } from '../../../../../src/host/plugins/builtin/computerUse/computerUse';
 import { screenshotModule } from '../../../../../src/host/plugins/builtin/computerUse/screenshot';
-import { guiAgentModule } from '../../../../../src/host/plugins/builtin/computerUse/guiAgent';
 
 function makeEightyElementBrowserMetadata(): Record<string, unknown> {
   const interactiveElements = Array.from({ length: 80 }, (_, index) => {
@@ -258,16 +252,6 @@ describe('vision wrapper ToolResult contract', () => {
       outputPath: () => imagePath,
       expectedAction: 'capture',
       expectedTarget: 'screen',
-      expectedArtifactKind: 'image',
-    },
-    {
-      label: 'gui_agent',
-      module: guiAgentModule,
-      execute: legacyExecute.guiAgent,
-      args: { task: 'Click the submit button and report the result' },
-      metadata: () => ({ path: imagePath, legacyFlag: 'gui-agent' }),
-      expectedAction: 'run',
-      expectedTarget: undefined,
       expectedArtifactKind: 'image',
     },
   ] satisfies Array<{

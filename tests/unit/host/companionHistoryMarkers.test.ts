@@ -19,16 +19,19 @@ vi.mock('../../../src/host/services/auth/authService', () => ({ getAuthService: 
 
 import { CompanionLibraryService } from '../../../src/host/services/companion/CompanionLibraryService';
 
-describe('中断协议标记不出手机边界', () => {
+describe.each(['[cancelled]', '[approval-withdrawn]'])('companion interruption marker %s', (marker) => {
   it('实时事件：尾部标记剥掉；只剩标记的助手消息整条不发；用户原话不动', () => {
-    expect(projectCompanionEvent('message', { id: 'a1', role: 'assistant', content: '写到一半\n\n[cancelled]' })).toEqual({ id: 'a1', role: 'assistant', content: '写到一半' });
-    expect(projectCompanionEvent('message', { id: 'a2', role: 'assistant', content: '\n\n[cancelled]' })).toBeNull();
-    for (const marker of ['[未完成 — 切换会话中断]', '[已被新消息打断]', '[连接中断 — 部分回答已保留]', '[生成中断 — 部分回答已保留]']) {
-      expect(projectCompanionEvent('message', { id: 'a3', role: 'assistant', content: `前文\n\n${marker}` })).toMatchObject({ content: '前文' });
+    expect(projectCompanionEvent('message', { id: 'a1', role: 'assistant', content: `写到一半\n\n${marker}` })).toEqual({ id: 'a1', role: 'assistant', content: '写到一半' });
+    expect(projectCompanionEvent('message', { id: 'a2', role: 'assistant', content: `\n\n${marker}` })).toBeNull();
+    for (const otherMarker of ['[未完成 — 切换会话中断]', '[已被新消息打断]', '[连接中断 — 部分回答已保留]', '[生成中断 — 部分回答已保留]']) {
+      expect(projectCompanionEvent('message', { id: 'a3', role: 'assistant', content: `前文\n\n${otherMarker}` })).toMatchObject({ content: '前文' });
     }
-    expect(projectCompanionEvent('message_snapshot', { content: '片段\n\n[cancelled]' })).toMatchObject({ content: '片段' });
+    expect(projectCompanionEvent('message_snapshot', { content: `片段\n\n${marker}` })).toMatchObject({ content: '片段' });
+    expect(projectCompanionEvent('message_snapshot', { content: marker })).toBeNull();
+    expect(projectCompanionEvent('message_delta', { role: 'assistant', path: 'content', op: 'append', text: `写到一半\n\n${marker}` })).toMatchObject({ text: '写到一半' });
+    expect(projectCompanionEvent('message_delta', { role: 'assistant', path: 'content', op: 'append', text: marker })).toBeNull();
     // 用户自己打的字不是协议标记
-    expect(projectCompanionEvent('message', { id: 'u1', role: 'user', content: '[cancelled]' })).toMatchObject({ content: '[cancelled]' });
+    expect(projectCompanionEvent('message', { id: 'u1', role: 'user', content: marker })).toMatchObject({ content: marker });
     // 空正文的助手消息（工具轮）照旧放行——只有「剥完才空」的才丢
     expect(projectCompanionEvent('message', { id: 'a4', role: 'assistant', content: '' })).toMatchObject({ content: '' });
   });
@@ -39,14 +42,15 @@ describe('中断协议标记不出手机边界', () => {
       applyTestSessionSchema(store.db);
       store.db.prepare(`INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at) VALUES ('s1', 't', 'p', 'm', 1, 1)`).run();
       const insert = store.db.prepare('INSERT INTO messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)');
-      insert.run('u1', 's1', 'user', '你好', 1);
-      insert.run('a1', 's1', 'assistant', '\n\n[cancelled]', 2);
+      insert.run('u1', 's1', 'user', marker, 1);
+      insert.run('a1', 's1', 'assistant', `\n\n${marker}`, 2);
       insert.run('u2', 's1', 'user', '再试', 3);
-      insert.run('a2', 's1', 'assistant', '好的\n\n[已被新消息打断]', 4);
+      insert.run('a2', 's1', 'assistant', `好的\n\n${marker}`, 4);
       const gateway = new CompanionGateway(new Database(':memory:'));
       const service = new CompanionLibraryService(gateway, () => false);
       const history = await service.read('device', { kind: 'history', sessionId: 's1', offset: 0 }) as CompanionHistory;
-      expect(history.messages.map(m => [m.id, m.content])).toEqual([['u1', '你好'], ['u2', '再试'], ['a2', '好的']]);
+      expect(history.messages.map(m => [m.id, m.content])).toEqual([['u1', marker], ['u2', '再试'], ['a2', '好的']]);
+      expect(store.db.prepare('SELECT content FROM messages WHERE id = ?').get('a1')).toEqual({ content: `\n\n${marker}` });
       expect(history.nextOffset).toBeNull();
     } finally { store.db.close(); }
   });

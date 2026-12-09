@@ -14,6 +14,9 @@ import { inMemorySessionsProjection, sessionMessagesProjection } from '../../../
 const mocks = vi.hoisted(() => ({
   info: vi.fn(),
   run: vi.fn(async () => undefined),
+  pause: vi.fn(),
+  resume: vi.fn(),
+  steer: vi.fn(),
   db: {
     getDb: vi.fn(() => ({})), getSession: vi.fn(), getMessages: vi.fn(() => []),
     getRecentMessages: vi.fn(() => []), getTodos: vi.fn(() => []),
@@ -34,7 +37,7 @@ vi.mock('../../../src/cli/adapter', () => ({
   }) })),
 }));
 vi.mock('../../../src/cli/bootstrap', () => ({
-  createAgentLoop: () => ({ run: mocks.run, cancel: vi.fn(), steer: vi.fn() }),
+  createAgentLoop: () => ({ run: mocks.run, cancel: vi.fn(), pause: mocks.pause, resume: mocks.resume, steer: mocks.steer }),
   createRunToolExecutor: () => ({ execute: vi.fn() }), getToolExecutor: () => undefined,
 }));
 vi.mock('../../../src/host/services/core/configService', async importOriginal => ({
@@ -62,14 +65,14 @@ function delay(ms: number) {
   return new Promise<void>(resolve => setTimeout(resolve, ms));
 }
 
-function fakeSupabase() {
+function fakeSupabase(writeUserMessage = () => delay(10)) {
   const sessionsTable = {
     upsert: vi.fn(async () => { await delay(10); return { error: null }; }),
     select: vi.fn(() => ({ eq: vi.fn(async () => { await delay(10); return { data: [{ title: '云同步首轮' }], error: null }; }) })),
     update: vi.fn(() => ({ eq: vi.fn(async () => { await delay(10); return { error: null }; }) })),
   };
   const messagesTable = {
-    insert: vi.fn(async () => { await delay(10); return { error: null }; }),
+    insert: vi.fn(async () => { await writeUserMessage(); return { error: null }; }),
   };
   return { from: vi.fn((table: string) => table === 'sessions' ? sessionsTable : messagesTable) };
 }
@@ -158,6 +161,45 @@ describe('POST /api/run first-turn folderless cloud write phase probes', () => {
     // 挪到同一侧时相位顺序不变、但被测段塌缩到 ~0ms，这两个下限会红。
     expect(cloud[1].previousPhaseElapsedMs).toBeGreaterThanOrEqual(25);
     expect(cloud[2].previousPhaseElapsedMs).toBeGreaterThanOrEqual(5);
+  });
+
+  it('accepts steer, pause, and resume before the cloud user write completes', async () => {
+    let beginWrite!: () => void;
+    const writeStarted = new Promise<void>((resolve) => { beginWrite = resolve; });
+    let finishWrite!: () => void;
+    const writeReleased = new Promise<void>((resolve) => { finishWrite = resolve; });
+    await startApi(async () => ({
+      supabase: fakeSupabase(async () => {
+        beginWrite();
+        await writeReleased;
+      }),
+      userId: 'user-probe',
+    }));
+    const run = postRun();
+    try {
+      await Promise.race([writeStarted, run]);
+      expect(mocks.run).not.toHaveBeenCalled();
+      const results = [];
+      for (const action of ['interrupt', 'pause', 'resume']) {
+        const response = await fetch(`${baseUrl}/api/${action}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: session.id, content: 'Focus on the initial results.' }),
+        });
+        results.push({ status: response.status, body: await response.json() });
+      }
+      expect(results).toEqual([
+        { status: 200, body: { success: true, data: { outcome: 'steered' } } },
+        { status: 200, body: { success: true, data: expect.objectContaining({ message: 'Paused' }) } },
+        { status: 200, body: { success: true, data: expect.objectContaining({ message: 'Resumed' }) } },
+      ]);
+      expect(mocks.steer).toHaveBeenCalledWith('Focus on the initial results.', undefined, undefined, undefined, undefined, undefined);
+      expect(mocks.pause).toHaveBeenCalledOnce();
+      expect(mocks.resume).toHaveBeenCalledOnce();
+    } finally {
+      finishWrite();
+      await run;
+    }
   });
 
   it('signed-out run logs none of the three cloud write phases', async () => {

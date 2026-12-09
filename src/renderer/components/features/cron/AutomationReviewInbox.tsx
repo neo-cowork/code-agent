@@ -20,6 +20,7 @@ import type { OutboundDraftInboxItem, ParkedApprovalInboxItem } from '@shared/co
 import { isCronUrgency } from '@shared/cronUrgency';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
 import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { formatMailboxFollowUpDue } from '@shared/i18n/mailboxFollowUp';
 import { Check, CircleCheck, Cloud, ExternalLink, Inbox, MessageSquareText, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { cronClient } from '../../../services/cronClient';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
@@ -256,7 +257,9 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
       const delivery = classifyPermissionDelivery(await ipcService.invoke(
         IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, item.id, response, item.sessionId ?? undefined,
       ));
-      if (delivery === 'stale') toast.info(cc.parkedResolveStale);
+      if (delivery === 'stale') {
+        toast.info(item.kind === 'cloud_cron_approval' ? cc.parkedCloudUnavailable : cc.parkedResolveStale);
+      }
       if (delivery === 'retryable') toast.error(cc.parkedResolveFailed);
     } catch {
       toast.error(cc.parkedResolveFailed);
@@ -291,15 +294,17 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
     }
   };
 
+  const openResultSession = async (sessionId: string) => {
+    await switchSession(sessionId);
+    setShowCronCenter(false);
+  };
+
   const handleOpenResult = async (record: SessionAutomationRecord) => {
     const sessionId = reviewResultSessionId(record);
     setBusyId(record.id);
     try {
       await sessionAutomationClient.markReviewed(record.id);
-      if (sessionId) {
-        await switchSession(sessionId);
-        setShowCronCenter(false);
-      }
+      if (sessionId) await openResultSession(sessionId);
       load();
     } finally {
       setBusyId(null);
@@ -357,7 +362,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
         <div className={`rounded-xl border border-badge-warning/25 bg-amber-500/5 px-4 py-3 ${drafts.length === 0 ? 'max-h-[32vh] overflow-y-auto' : ''}`}>
           {(parked.length > 0 || drafts.length > 0) && (
             <div className="mb-3" data-testid="parked-approval-group">
-              {(drafts.length > 0 || parked.some((item) => item.status !== 'voided')) && (
+              {(drafts.length > 0 || parked.some((item) => item.status !== 'voided' && item.status !== 'expired')) && (
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-badge-warning">
                   <span className="flex items-center gap-2">
                     <ShieldAlert className="h-3.5 w-3.5" />
@@ -377,7 +382,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
               )}
               <div className="space-y-1.5">
                 {groupParkedWrites(parked).filter((item) => item.status !== 'voided').map((item) => {
-                  const isOrphaned = item.status === 'orphaned';
+                  const isInactive = item.status === 'orphaned' || item.status === 'expired';
                   const isPairing = item.kind === 'channel_pairing';
                   // 团队启动审批：复用会话卡的问句，只有批准 / 拒绝（没有「本次运行都允许」之类的铸权入口）。
                   const isLaunch = item.kind === 'launch';
@@ -388,7 +393,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                     return (
                       <div
                         key={item.id}
-                        className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 ${isOrphaned ? 'opacity-50' : ''}`}
+                        className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 ${isInactive ? 'opacity-50' : ''}`}
                         data-testid="parked-approval-item"
                       >
                         <div className="min-w-0 flex-1">
@@ -397,7 +402,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                           <SensitiveStepParkedRow
                             step={item.sensitiveStep}
                             onRespond={(response) => { void handleResolveParked(item, response); }}
-                            disabled={busyId === item.id || isOrphaned}
+                            disabled={busyId === item.id || isInactive}
                           />
                         </div>
                       </div>
@@ -405,7 +410,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                   }
                   // A4 作用域提示：external 动作离开本机（暖色边框强调）；有 target 时点名去向。
                   // 非 external 审批卡不变（不加 scopeNote、不换边框）。
-                  const scopeNote = isExternal
+                  const scopeNote = isExternal && item.kind !== 'cloud_cron_approval'
                     ? cc.parkedScopeExternal.replace('{target}', item.standingGrantTarget ?? (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh', t)))
                     : null;
                   // B4 铸权入口：仅 external + 能确定性提取 target 时出现（模型侧无入口）。
@@ -413,7 +418,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                   return (
                     <div
                       key={item.id}
-                      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border ${isExternal ? 'border-badge-warning/40 bg-orange-500/[0.03]' : 'border-zinc-800 bg-zinc-950/50'} px-3 py-2 ${isOrphaned ? 'opacity-50' : ''}`}
+                      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border ${isExternal ? 'border-badge-warning/40 bg-orange-500/[0.03]' : 'border-zinc-800 bg-zinc-950/50'} px-3 py-2 ${isInactive ? 'opacity-50' : ''}`}
                       data-testid="parked-approval-item"
                     >
                       <div className="min-w-0 flex-1">
@@ -459,10 +464,10 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         {/* 参数预览（host 已脱敏 + 截断）：命令与完整路径折在披露里；老行没有该字段不渲染 */}
                         {!isPairing && parkedArgs(item)}
                         <div className="text-[11px] text-zinc-500">
-                          {isOrphaned ? cc.parkedOrphaned : cc.parkedWaiting.replace('{duration}', formatWaiting(item.requestedAt, cc))}
+                          {item.status === 'expired' ? cc.parkedExpired : isInactive ? cc.parkedOrphaned : cc.parkedWaiting.replace('{duration}', formatWaiting(item.requestedAt, cc))}
                         </div>
                       </div>
-                      {!isOrphaned && item.handback ? (
+                      {!isInactive && item.handback ? (
                         <>
                           {/* N-PERM-NL-RULES-K2 handback 行：出「我做完了 / 让 Neo 做这一次」两键，语义见 shared/nlRuleRestate */}
                           <Button
@@ -486,7 +491,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             {NL_RULE_K2_TEXT.inbox.letNeoOnce}
                           </Button>
                         </>
-                      ) : !isOrphaned && (
+                      ) : !isInactive && (
                         <>
                           <button /* ds-allow:button: 收件箱行内超小文本按钮（py-1 text-xs） */
                             onClick={() => handleResolveParked(item, 'allow')}
@@ -688,6 +693,14 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                 {record.config.pendingReview.connectorLost.summary}
                               </div>
                             )}
+                            {record.config?.pendingReview?.mailboxFollowUpDue?.items.map((item) => (
+                              <Button key={item.id} size="sm" variant="ghost" disabled={busyId === record.id}
+                                className="h-auto max-w-full whitespace-normal text-left"
+                                data-testid="automation-review-mailbox-follow-up"
+                                onClick={() => { void openResultSession(item.sessionId); }}>
+                                {formatMailboxFollowUpDue(language, item)}
+                              </Button>
+                            ))}
                             {urgencyRaw && (
                               <div className="whitespace-pre-wrap break-words text-[11px] text-zinc-500" data-testid="automation-urgency-raw">
                                 {cc.inboxUrgencyRawPrefix}{urgencyRaw}

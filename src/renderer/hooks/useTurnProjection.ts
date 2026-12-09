@@ -30,7 +30,7 @@ import {
   stripStreamBreakMarker,
 } from '../utils/streamInterruptionPresentation';
 import { normalizeEditArgs } from '@shared/utils/editToolArgs';
-import { isRecoverableAfterLaterSuccess } from './failureRecovery';
+import { dropSelfCorrectedWakeBounces, isRecoverableAfterLaterSuccess } from './failureRecovery';
 import { isToolInterruptionPlaceholder } from '../utils/toolExecutionPresentation';
 import { buildModelDecisionProjectionKey } from './modelDecisionProjectionKey';
 
@@ -230,6 +230,7 @@ export function projectTurns(
     if (isSkillStatusMessage(msg)) {
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -257,6 +258,7 @@ export function projectTurns(
     if (msg.source === 'goal' && isGoalNoticeContent(msg.content)) {
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -284,6 +286,7 @@ export function projectTurns(
     if (msg.source === 'model' && isModelFallbackNoticeContent(msg.content)) {
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -311,6 +314,7 @@ export function projectTurns(
     if (msg.source === 'system' && isContextCompressionSignalContent(msg.content)) {
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -373,6 +377,7 @@ export function projectTurns(
     if (msg.compaction) {
       const node: TraceNode = {
         id: `${msg.id}-compaction`,
+        messageId: msg.id,
         type: 'system',
         content: msg.compaction.content,
         timestamp: msg.timestamp,
@@ -423,6 +428,7 @@ export function projectTurns(
       }
       const node: TraceNode = {
         id: msg.id,
+        messageId: msg.id,
         type: 'system',
         subtype: spec.subtype,
         content: spec.displayContent ? spec.displayContent(msg.metadata ?? {}) : msg.content,
@@ -462,6 +468,7 @@ export function projectTurns(
     ) {
       currentTurn.nodes.push({
         id: msg.id,
+        messageId: msg.id,
         type: 'user',
         content: msg.content,
         timestamp: msg.timestamp,
@@ -499,6 +506,7 @@ export function projectTurns(
 
       currentTurn.nodes.push({
         id: msg.id,
+        messageId: msg.id,
         // 语音派出的那条指令是通话 brain 改写的，不是用户原话（原话是字幕那条）。
         // 存的是 role:'user'（runtime 需要一条用户轮），但**不能顶着用户身份显示在右边**——
         // 那等于把机器编的话安在用户嘴里。投成左侧节点，由渲染层标明来源。
@@ -832,6 +840,7 @@ export function projectTurns(
   projectAgentErrorRuns(messages, turns);
   markFeedbackEligibleNodes(turns);
   markRecoveredFailures(turns);
+  dropSelfCorrectedWakeBounces(turns, messages);
 
   for (const turn of turns) {
     if (turn.endTime !== undefined) turn.endTime = Math.max(turn.endTime, turn.startTime);

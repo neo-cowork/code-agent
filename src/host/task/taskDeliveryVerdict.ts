@@ -2,12 +2,12 @@ import { BROWSER_CAPACITY_GUARD } from '../../shared/constants/circuitBreaker';
 import * as os from 'os';
 import type { Message, ToolResult } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
-import type { SessionTaskDeliveryFailure } from '../../shared/constants/sessionCommandCenter';
+import type { MailSendBlockedBy, SessionTaskDeliveryFailure } from '../../shared/constants/sessionCommandCenter';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { isBashToolName } from '../tools/toolNames';
 import { shortenDisplayPaths } from '../agent/workspacePathDisplay';
-import { formatSessionTaskCommandFailed } from '../../shared/constants/sessionCommandCenter';
+import { formatMailSendBlockedReceipt, formatSessionTaskCommandFailed } from '../../shared/constants/sessionCommandCenter';
 
 export type TaskDeliveryFailure = SessionTaskDeliveryFailure | 'write_failed' | 'user_denied' | 'command_failed';
 
@@ -82,6 +82,7 @@ export function getTaskDeliveryFailure(
       const hostReason = result.metadata?.hostReason as { code?: unknown } | undefined;
       if (toolName === 'mail_send') {
         mailSent ||= result.success;
+        // Any user rule (the Connectors page's Block row or another rule); the receipt says which (describeMailSendBlocked).
         mailSendBlocked ||= !result.success && hostReason?.code === HostReasonCode.PermissionDeniedUserRule;
       }
       if (toolName === 'request_directory') {
@@ -100,7 +101,8 @@ export function getTaskDeliveryFailure(
         }
         continue;
       }
-      const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser;
+      const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser
+        || hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial;
       if (isWrite) {
         writeFailed = true;
         if (deniedByUser) writeDeniedByUser = true;
@@ -119,6 +121,25 @@ export function getTaskDeliveryFailure(
   if (commandFailed) return 'command_failed';
   if (directoryNoProject) return 'directory_no_project';
   return undefined;
+}
+
+/**
+ * mail_send_blocked → the receipt for who stopped the last blocked send: the gate marks only the Connectors page's
+ * own Block row (chat, or a scheduled run that runs again); any other user rule points to its settings page.
+ */
+export function describeMailSendBlocked(messages: readonly Message[], locale: 'zh' | 'en'): string {
+  const sendCallIds = new Set(messages.filter((message) => message.role === 'assistant')
+    .flatMap((message) => message.toolCalls ?? []).filter((call) => call.name === 'mail_send').map((call) => call.id));
+  let by: MailSendBlockedBy = 'rule';
+  for (const message of messages) {
+    for (const result of message.toolResults ?? []) {
+      const hostReason = result.metadata?.hostReason as { code?: unknown; metadata?: Record<string, unknown> } | undefined;
+      if (result.success || !sendCallIds.has(result.toolCallId) || hostReason?.code !== HostReasonCode.PermissionDeniedUserRule) continue;
+      const marker = hostReason.metadata?.connectorPresetBlock;
+      by = marker === 'chat' || marker === 'unattended' ? marker : 'rule';
+    }
+  }
+  return formatMailSendBlockedReceipt(locale, by);
 }
 
 /**

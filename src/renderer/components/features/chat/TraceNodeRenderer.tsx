@@ -8,7 +8,7 @@ import { HumanizedText } from '../../HumanizedText';
 // dead code removed in ADR-043 T2 遗留刀2).
 // ============================================================================
 
-import { useRoleLabels } from '../../../stores/roleLabelsStore';
+import { resolveRoleLabel, useRoleLabels } from '../../../stores/roleLabelsStore';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { TraceNode } from '@shared/contract/trace';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
@@ -42,7 +42,6 @@ import { VoiceCallSummaryCard } from '../voice/VoiceCallSummaryCard';
 import { useSmoothStreamingText } from '../../../hooks/useSmoothStreamingText';
 import { Archive, AudioLines, ChevronDown, ChevronRight, AlertTriangle, Copy, Check, RefreshCw, RotateCcw } from 'lucide-react';
 import { UI } from '@shared/constants';
-import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { humanizeToolError } from '../../../utils/toolExecutionPresentation';
 import { useI18n } from '../../../hooks/useI18n';
 import { getRoleToolCapabilities } from '../../../utils/roleToolCapabilities';
@@ -60,6 +59,8 @@ import { TurnTimelineNodeRenderer } from './TraceTimelineNodes';
 import { MessageContextFrame, MessageContextMenu } from './MessageContextMenu';
 import { messageContextMenuId } from './useMessageContextInterventions';
 import { BackgroundWakeFailureNote } from './BackgroundWakeFailureNote';
+import { mailboxForwardCopy } from '@shared/i18n/mailboxForward';
+import { MailboxForwardRedo } from './MailboxForwardRedo';
 import { MailboxFollowUpCard } from './MailboxFollowUpCard';
 import { StepLimitContinue } from './StepLimitContinue';
 
@@ -220,7 +221,7 @@ const UserNode: React.FC<{
   rewindDisabled?: boolean;
   streaming?: boolean;
 }> = ({ messageId, sessionId, content, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const roleLabels = useRoleLabels();
   const editAndResendMessage = useMessageActionStore((state) => state.editAndResendMessage);
   // 展示面还原：带 turnSystemContext 脚手架（<user_request> 包裹）的历史/泄漏消息只显示
@@ -233,7 +234,7 @@ const UserNode: React.FC<{
   const displayContent = sourceType === 'voice'
     ? normalizeSpokenFileName(rawDisplayContent)
     : rawDisplayContent;
-  const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels);
+  const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels, language);
   const showUserChrome = Boolean(shownContent) || sendFailed || imageDataLost;
 
   return (
@@ -748,6 +749,7 @@ const SystemErrorNode: React.FC<{ node: TraceNode }> = ({ node }) => {
 const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, sessionId }) => {
   const [expanded, setExpanded] = useState(false);
   const { t, language } = useI18n();
+  const roleLabels = useRoleLabels();
 
   if (node.metadata?.backgroundWakeFailed) {
     return (
@@ -765,7 +767,7 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
     const unchanged = !receipt.addedTools.length && !receipt.removedTools.length
       && !receipt.descriptionChanged && !receipt.promptChanged;
     const title = (receipt.diffAvailable === false ? copy.unavailable : unchanged ? copy.unchanged : copy.updated)
-      .replace('{role}', localizeBuiltinRole(receipt.roleId, { name: receipt.roleId }, language).name);
+      .replace('{role}', () => resolveRoleLabel(receipt.roleId, language, roleLabels));
     const capabilities = (toolNames: string[]) => getRoleToolCapabilities({
       toolNames,
       capabilityLabels: t.receiptPresentation.roleCapabilityLabels,
@@ -886,6 +888,16 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
     return (
       <div className="py-1.5 text-sm leading-relaxed text-zinc-300" data-testid="background-task-stopped-note">
         {node.content}
+      </div>
+    );
+  }
+
+  if (node.metadata?.mailForwardReplyWithheld && node.metadata.mailForwardReference && sessionId) {
+    const messageId = node.messageId ?? node.id;
+    return (
+      <div className="space-y-2 px-3 py-1.5 text-xs text-muted-foreground">
+        <p><HumanizedText text={mailboxForwardCopy[language === 'en' ? 'en' : 'zh'].replyWithheldNotice} /></p>
+        <MailboxForwardRedo key={messageId} sessionId={sessionId} messageId={messageId} />
       </div>
     );
   }

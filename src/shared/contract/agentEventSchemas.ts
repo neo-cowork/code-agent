@@ -157,7 +157,7 @@ const messageSchema = typed<Message>(z.object({
   modelDecision: unknownRecordSchema.optional(),
   artifacts: z.array(z.object({
     id: z.string(),
-    type: z.enum(['chart', 'spreadsheet', 'document', 'generative_ui', 'neo_ui', 'mermaid', 'question_form']),
+    type: z.enum(['chart', 'spreadsheet', 'document', 'generative_ui', 'neo_ui', 'mermaid']),
     title: z.string().optional(),
     content: z.string(),
     version: z.number(),
@@ -176,6 +176,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   backgroundLane: z.literal(true).optional(),
   backgroundTask: z.object({ id: z.string(), title: z.string().optional() }).optional(),
   outsideAgentTurn: z.literal(true).optional(),
+  sourceMessageId: z.string().optional(),
   forceConfirm: z.boolean().optional(),
   type: z.enum(['file_read', 'file_write', 'file_edit', 'file_delete', 'command', 'dangerous_command', 'network', 'mcp', 'directory_access']),
   tool: z.string(),
@@ -212,6 +213,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     method: z.string().optional(),
     body: z.string().optional(),
     connectorTokenAttached: z.boolean().optional(),
+    approvedBeforeRestart: z.boolean().optional(),
     preview: z.object({
       type: z.enum(['diff', 'command', 'network', 'generic']),
       before: z.string().optional(),

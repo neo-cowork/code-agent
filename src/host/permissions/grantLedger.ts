@@ -6,6 +6,7 @@
 //   ② automation config_json.standingGrants（(tool,target) 长期授权，SessionAutomationService）
 //   ③ ConfirmationGate.sessionApprovals（会话内工具放行）
 //   ④ toolGrantStore（N-PERM-GRANT-TIERS 工具授权 run / 24h 两档，source 即档位）
+//   ⑤ settings.permissions 中的原生连接器预设
 // 撤销键是 id：`<variant>:<uri-encoded 分段>`——段内冒号已被 encodeURIComponent 转义，
 // split(':') 无歧义；拼/拆都只在本文件。已过期条目不列出（各后端的 match 自己也不匹配）。
 // 本模块只被设置 IPC 消费，不注册成任何 agent 可调用的工具（no-self-revoke）。
@@ -24,11 +25,14 @@ import {
   revokeToolSessionGrant,
 } from './toolGrantStore';
 import { commandGrantDisplayTarget } from './commandGrantTarget';
+import { listSavedConnectorPresetRules, revokeConnectorPresetRule } from './connectorPresets';
+import type { ConfigService } from '../services/core/configService';
 import { connectorReadGrantName } from './connectorToolAccess';
 import { getConfirmationGate } from '../agent/confirmationGate';
 import { getSessionAutomationService } from '../services/sessionAutomation/sessionAutomationService';
 
 const ID_VARIANT = {
+  preset: 'rule-preset',
   appStanding: 'app-standing',
   appSession: 'app-session',
   standingGrant: 'standing-grant',
@@ -61,7 +65,7 @@ function parseId(id: string): { variant: string; segments: string[] } | null {
  * 列出用户已给的每一项「允许」。now 可注入（测试用同一判据；缺省 Date.now()）。
  * source：'settings'（常驻）| 'conversation'（本次对话）| automation 标题。
  */
-export function listGrants(now: number = Date.now()): PermissionGrantEntry[] {
+export function listGrants(now: number = Date.now(), config?: ConfigService): PermissionGrantEntry[] {
   const entries: PermissionGrantEntry[] = [];
 
   for (const row of listAppGrants(now)) {
@@ -132,6 +136,18 @@ export function listGrants(now: number = Date.now()): PermissionGrantEntry[] {
     });
   }
 
+  for (const { tool, rule } of config ? listSavedConnectorPresetRules(config) : []) {
+    entries.push({
+      id: buildId(ID_VARIANT.preset, rule, tool),
+      kind: 'preset',
+      label: tool,
+      presetRule: rule,
+      source: 'settings',
+      grantedAt: null,
+      expiresAt: null,
+    });
+  }
+
   return entries;
 }
 
@@ -139,11 +155,13 @@ export function listGrants(now: number = Date.now()): PermissionGrantEntry[] {
  * 按 id 撤销一条授权，分发到对应后端；下一次同类检查按「从未授权」处理。
  * 返回是否真的撤掉了（id 不认识 / 后端里已没有这条 → false）。
  */
-export function revokeGrant(id: string): boolean {
+export function revokeGrant(id: string, config?: ConfigService): boolean | Promise<boolean> {
   const parsed = parseId(id);
   if (!parsed) return false;
   const { variant, segments } = parsed;
   switch (variant) {
+    case ID_VARIANT.preset:
+      return config !== undefined && segments.length === 2 && revokeConnectorPresetRule(segments[1], segments[0], config);
     case ID_VARIANT.appStanding:
       return segments.length === 1 && revokeAppGrant(segments[0]);
     case ID_VARIANT.appSession:

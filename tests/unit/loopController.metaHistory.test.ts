@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoopController } from '../../src/host/loop/loopController';
 import { resetLoopDurableLedger } from '../../src/host/loop/loopDurableLedger';
+import * as hostUiLocale from '../../src/host/config/hostUiLocale';
 
 const orchestratorState = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -143,5 +144,33 @@ describe('LoopController meta history', () => {
       event: 'completed',
       status: 'completed',
     }));
+  });
+
+  it.each([
+    ['zh', 30_000, '每 30 秒'],
+    ['zh', 5 * 60_000, '每 5 分钟'],
+    ['zh', 2 * 60 * 60_000, '每 2 小时'],
+    ['zh', undefined, '自定步调'],
+    ['en', 30_000, 'Every 30 seconds'],
+    ['en', 60_000, 'Every minute'],
+    ['en', 2 * 60 * 60_000, 'Every 2 hours'],
+    ['en', undefined, 'Self-paced'],
+  ] as const)('records the loop cadence label in the UI language (%s, %s ms)', async (locale, intervalMs, cadenceLabel) => {
+    const localeSpy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue(locale);
+    try {
+      sessionManagerState.getSession.mockResolvedValue({
+        messages: [{ id: 'a1', role: 'assistant', content: 'checking', timestamp: 2 }],
+      });
+      orchestratorState.sendMessage.mockResolvedValue(undefined);
+
+      const controller = new LoopController();
+      const run = await controller.start({ sessionId: 'session-1', prompt: 'check the build', maxTurns: 1, intervalMs });
+      await waitForCall(automationState.recordCreated);
+      controller.stop(run.id);
+
+      expect(automationState.recordCreated).toHaveBeenCalledWith(expect.objectContaining({ type: 'loop', cadenceLabel }));
+    } finally {
+      localeSpy.mockRestore();
+    }
   });
 });

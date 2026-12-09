@@ -487,11 +487,22 @@ const OFFICE_FILE_OPERATION_RE = new RegExp([
  * 列在同一张表里：左起扫描先吃掉它们，紧随的祈使「别」就不会被当成复合词尾巴摘掉；「别开（灯）」
  * 「别提」「别说」「别处理/别处于」是祈使，不进表。
  */
-const EXPLICIT_BACKGROUND_REQUEST_RE = new RegExp([
-  String.raw`(?:在|放到?|转到?|丢到?|扔到?)\s*后台(?!管理|系统|页面|界面|登录|账号|入口|数据)`,
+const BACKGROUND_NOUN_EXCLUSION = '(?!管理|系统|页面|界面|登录|账号|入口|数据)';
+const EXPLICIT_BACKGROUND_PATTERNS = [
+  String.raw`(?:在|放到?|转到?|丢到?|扔到?)\s*后台${BACKGROUND_NOUN_EXCLUSION}`,
   String.raw`后台\s*(?:任务|运行|执行|跑|做|处理|生成)`,
   String.raw`\bbackground\s+(?:task|job|agent)s?\b`,
   String.raw`\b(?:in|to|as)\s+(?:the\s+|a\s+)?background\b`,
+];
+const EXPLICIT_BACKGROUND_REQUEST_RE = new RegExp(EXPLICIT_BACKGROUND_PATTERNS.join('|'), 'gi');
+const BACKGROUND_REFUSAL_MENTION_RE = new RegExp([
+  ...EXPLICIT_BACKGROUND_PATTERNS,
+  String.raw`(?:交给|交到)\s*后台${BACKGROUND_NOUN_EXCLUSION}`,
+].join('|'), 'gi');
+const STAY_IN_FOREGROUND_RE = new RegExp([
+  String.raw`(?:就|直接)\s*在\s*(?:这里|这儿|(?:这个|当前|本次)\s*(?:对话|会话|聊天)\s*里?)\s*(?:做|完成|处理|执行|跑)(?![的过生饭菜客梦])`,
+  String.raw`\bright\s+here\s+in\s+this\s+(?:chat|conversation)\b`,
+  String.raw`\b(?:(?:do|run|handle|complete|finish|perform|execute|keep|solve|calculate|compute|answer|process|work\s+on)\s+(?:it|this|that|everything|the\s+\w+)?\s*(?:directly\s+|right\s+|just\s+)?|(?:directly|right\s+here|stay)\s+)in\s+this\s+(?:conversation|chat)\b`,
 ].join('|'), 'gi');
 const BACKGROUND_NEGATION_RE = /不要|别|不用|不必|无需|不需要|不想|不许|禁止|勿|\b(?:don'?t|do not|never|not|no need to|without|instead of)\b/i;
 
@@ -506,13 +517,28 @@ const BACKGROUND_NEGATION_RE = /不要|别|不用|不必|无需|不需要|不想
  */
 const BIE_COMPOUND_WORDS_RE = /分门别类|分别|特别|差别|区别|派别|鉴别|判别|辨别|诀别|惜别|阔别|暂别|(?<![\u4e00-\u9fff])(?:个别|类别|级别|告别|识别|送别|性别|国别|种别)|别人|别的|别处(?![理于置])|别名(?![单])|别称|别国|别墅|别致(?![函电谢])|别论|报告|广告|部分|这个|那个|哪个|某个|每个|各个|这种|那种|各种|某种|每种|分类|归类|种类|地区|校区|街区|社区|小区|园区|误差|时差|温差|偏差|升级|等级|降级|知识|常识|学识|标识|发送|属性|个性|中国|美国|部门|专门/g;
 
+function isBackgroundClauseNegated(message: string, matchIndex: number): boolean {
+  const clause = message.slice(0, matchIndex).split(/[，,。.;；!！?？\n]/).pop() ?? '';
+  return BACKGROUND_NEGATION_RE.test(clause.replace(BIE_COMPOUND_WORDS_RE, '□'));
+}
+
 function hasExplicitBackgroundRequest(message: string): boolean {
   for (const m of message.matchAll(EXPLICIT_BACKGROUND_REQUEST_RE)) {
-    const clause = message.slice(0, m.index).split(/[，,。.;；!！?？\n]/).pop() ?? '';
-    const bieScrubbed = clause.replace(BIE_COMPOUND_WORDS_RE, '□');
-    if (!BACKGROUND_NEGATION_RE.test(bieScrubbed)) return true;
+    if (!isBackgroundClauseNegated(message, m.index ?? 0)) return true;
   }
   return false;
+}
+
+export function backgroundPreferenceOf(message: string): 'requested' | 'refused' | null {
+  if (!message) return null;
+  if (hasExplicitBackgroundRequest(message)) return 'requested';
+  for (const m of message.matchAll(BACKGROUND_REFUSAL_MENTION_RE)) {
+    if (isBackgroundClauseNegated(message, m.index ?? 0)) return 'refused';
+  }
+  for (const m of message.matchAll(STAY_IN_FOREGROUND_RE)) {
+    if (!isBackgroundClauseNegated(message, m.index ?? 0)) return 'refused';
+  }
+  return null;
 }
 
 const hasAnyKeyword = (normalizedText: string, keywords: string[]): boolean =>

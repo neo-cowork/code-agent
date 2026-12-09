@@ -17,6 +17,7 @@
 
 import fs from 'fs/promises';
 import path from 'path';
+import { resolveWrittenFileArtifactRole } from '../../../../shared/contract/artifactRoleRegistry';
 import type {
   ToolHandler,
   ToolModule,
@@ -374,7 +375,7 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
       ctx.logger.info('Edit done', { filePath, edits: edits.length, totalReplacements });
 
       const artifact = await createFileArtifact(filePath, schema.name, ctx, {
-        role: 'deliverable',
+        role: resolveWrittenFileArtifactRole(filePath),
         metadata: {
           action: 'edit',
           operation: 'multi_edit',

@@ -32,14 +32,13 @@ export const DIRECTIVE_MEMORY_CONFIRMATION_DECLINED_ERROR =
   '（给模型：用户已明确拒绝，不要自动重试同一次写入；先与用户确认意图。）';
 
 /**
- * headless/非交互环境（CLI run、无 renderer 的 web）：确认窗根本不存在，
- * 确认门 fail-fast 立即关闭。文案必须有效阻止模型重试——重试结果必然相同。
+ * 无法显示确认卡时立即拒绝写入。文案必须阻止模型重试，因为结果相同。
  */
 export const DIRECTIVE_MEMORY_HEADLESS_NO_UI_ERROR =
-  '保存到全局记忆需要用户确认，但当前运行环境没有交互确认能力（CLI/headless），确认门已立即关闭，这次没有写入。' +
-  '全局记忆会影响之后的所有会话，所以必须用户本人点头；重试同一次写入会得到完全相同的结果，不会成功。' +
-  '需要保存的话：① 用 --dangerously-skip-permissions 重跑（显式授权本次运行自动批准，含全局记忆写入）；② 或在有界面的交互模式（GUI）里重新发起，弹窗出现时点「确认」。' +
-  '（给模型：不要重试同一次写入，也不要改用 Bash 等其他工具写全局记忆目录绕过确认门——那会被同一道门拦截；把上述两个选项告诉用户，由用户选择。）';
+  '这条偏好需要用户本人确认才能保存，但这次无法显示确认卡，所以还没保存。' +
+  '重试同一次写入会得到相同的结果。' +
+  '请打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」。' +
+  '（给模型：不要重试，也不要用 Bash 等其他工具绕过确认。向用户说明未保存的原因和下一步，不要提及技术参数、命令行或运行环境名称。）';
 
 /** 没有有效确认记录就试图写入（dispatch / 模块层的 fail-closed 兜底，正常不会触达）。 */
 export const DIRECTIVE_MEMORY_WRITE_NO_GRANT_ERROR =
@@ -49,7 +48,7 @@ export const DIRECTIVE_MEMORY_WRITE_NO_GRANT_ERROR =
   '（给模型：不要重试或绕过；走正常确认流程重新发起。）';
 
 /**
- * 按确认结果分流失败文案：headless 无界面 / 超时 / 用户明确拒绝是三种不同处境，
+ * 按确认结果分流失败文案：无法显示确认卡、超时和用户明确拒绝是三种不同处境，
  * 「没法弹窗」「没看见弹窗」和「点了拒绝」需要的下一步完全不一样。
  */
 export function directiveMemoryConfirmationFailureError(

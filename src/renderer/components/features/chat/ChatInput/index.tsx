@@ -122,6 +122,7 @@ import { useSelectionChipDelete } from './useSelectionChipDelete';
 import { buildMentionAttachment } from './mentionAttachment';
 import { getAttachmentDisplayName, getCollisionHoverTitles } from './attachmentDisplayName';
 import { AgentChip } from './AgentChip';
+import { WorkbenchConnectorRecoverySheet } from '../../../workbench/WorkbenchConnectorRecoverySheet';
 import { MountedConnectorIcons } from './MountedConnectorIcons';
 import { getAgentSlashCommandQuery } from './agentCommand';
 import { ComposerUploadStatus } from './ComposerUploadStatus';
@@ -1060,6 +1061,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
 
   // 斜杠命令 / 能力选择单元：slash popover 选择分发 + skill/connector/mcp 当轮挂载
   const {
+    deniedConnectorId,
+    setDeniedConnectorId,
     handleSlashCommandSelect,
     selectWorkbenchCapabilityForCurrentTurn,
   } = useChatInputSlashCommands({
@@ -1351,6 +1354,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     voiceInputInstalled,
   });
 
+  const deniedConnector = capabilityRegistry.connectors.find((connector) => connector.id === deniedConnectorId);
+
   return (
     // 看某位成员时主输入框整块让位给成员视图自己的输入条（N-SUBAGENT-INPUT），状态与排队托盘都留着
     <div
@@ -1360,6 +1365,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       onDragLeave={handleDragLeave}
       onDrop={(event) => { markUserDraftEdit(); handleDrop(event); }}
     >
+      {deniedConnector && (
+        <WorkbenchConnectorRecoverySheet capability={deniedConnector} onClose={() => setDeniedConnectorId(null)} />
+      )}
       {voiceInputInstalled && (
         <VoiceInputController
           onStreamStart={handleVoiceStreamStart}

@@ -250,6 +250,22 @@ describe('delegation receipt', () => {
     expect(mocks.openPreview).toHaveBeenCalledWith('/repo/report.md');
   });
 
+  it('shows the cumulative tool count on a failed receipt', () => {
+    mocks.tasks = [task({
+      status: 'failed',
+      progress: {
+        current: 1,
+        total: 1,
+        toolSteps: 50,
+        lastToolStep: { tool: 'Read', toolIndex: 0, toolTotal: 1, at: 3 },
+      },
+    })];
+    const view = renderCall();
+
+    expect(view.getByText('做了 50 步')).toBeTruthy();
+    expect(view.queryByText('做了 1 步')).toBeNull();
+  });
+
   it('shows one failure reason on the terminal receipt', () => {
     mocks.tasks = [task({
       status: 'failed',
@@ -340,6 +356,7 @@ describe('delegation receipt', () => {
     expect(view.getByText('· 已完成')).toBeTruthy();
     expect(receipt.querySelectorAll('[data-testid="delegation-branch"]')).toHaveLength(1);
     expect(view.getByTestId('delegation-branch').textContent).toBe('改动在分支 agent/launch-polish，合并后才会生效');
+    expect(view.queryByText('做了 1 步')).toBeNull();
     expect(receipt.textContent).not.toContain('/tmp/worktree/launch');
   });
 

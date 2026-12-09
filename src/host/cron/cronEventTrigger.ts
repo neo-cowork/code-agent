@@ -43,6 +43,7 @@ import {
   mailErrorMessage,
   type CronMailReader,
   type MailEventFields,
+  type MailEventRecord,
 } from './cronMailPoller';
 import { resolveCronEventActionMode } from '../../shared/cronEventActionMode';
 import { truncateObserveText } from '../tools/observeModeGate';
@@ -415,16 +416,7 @@ export class CronEventTrigger {
     this.mailPoller = new CronMailPoller({
       host: { getJobDefinitions: () => this.host.getJobDefinitions() },
       dedupe: this.dedupe,
-      enqueue: (definition, record) => this.enqueueRecord(definition, {
-        messageId: record.messageId,
-        chatId: '',
-        chatType: '',
-        senderId: '',
-        senderName: record.senderName,
-        text: record.text,
-        timestamp: record.timestamp,
-        mail: record.mail,
-      }),
+      enqueue: (definition, record) => this.enqueueMailboxEvent(definition, record),
       mailReader: this.mailReader,
       mailboxReader: this.mailboxReader,
       recordDropped: (definition, eventId, eventLabel) => this.decisionStore.record(
@@ -584,6 +576,10 @@ export class CronEventTrigger {
   }
 
   /** 通道/mail/webhook 事件共用的入队路径：有界队列 + 合批窗定时器（不重置已有窗口）。 */
+  enqueueMailboxEvent(definition: CronJobDefinition, record: MailEventRecord): void {
+    this.enqueueRecord(definition, { ...record, chatId: '', chatType: '', senderId: '' });
+  }
+
   private enqueueRecord(definition: CronJobDefinition, record: ChannelEventRecord): void {
     const state = this.stateFor(definition.id);
     state.pending.push(record);

@@ -2,6 +2,7 @@
 // Settings namespace translations (zh/Core) — 纯平移拆分（债务门）
 // ============================================================================
 
+import { zhAdminSettings } from './adminSettings';
 import { permissionVocabularyZh } from './permissionVocabulary';
 import { getSettingsVocabulary } from './settingsVocabulary';
 
@@ -11,6 +12,7 @@ export const zhSettingsCore = {
     pageLoadFailed: '这个设置页面暂时无法打开。',
     reloadPage: '重新载入',
     tabs: {
+      ...zhAdminSettings.telemetry.tabs,
       adminUsers: '用户',
       adminEntitlements: '授权',
       adminRelays: '共享中转站',
@@ -49,7 +51,7 @@ export const zhSettingsCore = {
       hooks: 'Hook',
       appshots: '应用截图',
       cache: '数据与存储',
-      // users/invites/controlPlane 已随管理组迁 admin-console（2026-07 方案 9C）；
+      // users/invites/controlPlane 已随管理面重构下线（2026-07 方案 9C）；
       // capabilities 仅留 id 作深链重定向，不在设置导航出现
       capabilities: '能力中心',
     },
@@ -73,6 +75,7 @@ export const zhSettingsCore = {
       stay: '继续编辑',
     },
     searchIndex: {
+      ...zhAdminSettings.telemetry.tabs,
       adminUsage: '云端评估用量',
       adminEntitlements: '授权',
       adminRelays: '共享中转站',
@@ -753,22 +756,43 @@ export const zhSettingsCore = {
       vocabularyCount: '有效词条 {count}/100',
       saving: '正在保存',
       effectiveNextRecording: '设置会在下一次录音时生效',
+      fillProviderKey: '去模型服务填写 {provider} 密钥',
+      fillGroqKey: '填写 Groq 密钥',
+      groqKey: {
+        title: 'Groq 密钥',
+        help: '在 console.groq.com/keys（Groq 网站的密钥页面）创建密钥，打开这个网站需要能访问海外网络。',
+        placeholder: '粘贴 Groq 密钥',
+        save: '保存',
+        saved: '已保存',
+        replace: '更换',
+        remove: '移除',
+        savedToast: '已保存 Groq 密钥',
+        removedToast: '已移除 Groq 密钥',
+        saveFailed: '没能保存 Groq 密钥，请再试一次。',
+        removeFailed: '没能移除 Groq 密钥，请再试一次。',
+        removeTitle: '移除 Groq 密钥？',
+        removeMessage: '移除后，转写不再使用这把密钥。之后可以随时重新填写。',
+      },
+      localReady: '这台电脑已可在本地识别语音。',
+      localFirstNotReady: '本地识别还没准备好，将改用云端的「说完再转写」。',
+      localOnlyNotReady: '本地识别还没准备好，当前无法转写。请切换到云端模式。',
+      localCheckUnavailable: '暂时无法检查这台电脑的本地识别状态。',
       modes: {
         stream: {
           label: '边说边出字',
-          description: '说话过程中就把字写进输入框。用你自己的 DashScope Key（按时长计费，约 ¥0.009/分钟）',
+          description: '边说边把文字写进输入框，使用你在「{provider}」下保存的密钥。按说话时长计费，约 ¥0.009/分钟。',
         },
         'cloud-only': {
           label: '说完再转写',
-          description: '停止录音后一次性转写。用你自己的 Groq Key，识别率高、按量计费',
+          description: '说完后一次转成文字，识别准确率高。使用你自己的 Groq 密钥，按用量付费。Groq 是海外服务，需要能访问海外网络。',
         },
         'local-first': {
           label: '本地优先',
-          description: '先用本机 whisper-cpp，失败再走 Groq。需自行安装：brew install whisper-cpp 并下载模型到 ~/.cache/whisper/',
+          description: '先在这台电脑上识别。无法在本机识别时，改用云端的「说完再转写」。',
         },
         'local-only': {
           label: '仅本地',
-          description: '音频不离开本机，也不花钱；识别率低于云端。同样需要自行安装 whisper-cpp 和模型',
+          description: '录音始终留在这台电脑上，转成文字不收费。识别准确率比云端低。',
         },
       },
       languages: {

@@ -2,7 +2,6 @@ import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { normalizeReminderCreateTime } from './reminderCreateTime';
 import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
 import { normalizeCalendarEventTime } from './calendarEventTime';
-import { mailDraftRecipientError } from './modules/connectors/mailRecipientCheck';
 import { isEmergencyStopActive } from '../security/emergencyStop';
 import { emergencyStopMessage } from '../../shared/i18n/emergencyStop';
 import { getLocale } from '../platform/appPaths';
@@ -38,9 +37,8 @@ import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permis
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
-import { publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
+import { consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite } from './fileWriteClassification';
-import { classifyToolPath } from './utils/toolPathKind';
 import { createLogger } from '../services/infra/logger';
 import { getAuditLogger, maskSensitiveData, isKnownSafeCommand, validateCommand, getShellSafetyMode, getExecPolicyStore, getPolicyEnforcer, type PolicyEnforcer, type PolicyCheckResult, type ValidationResult } from '../security';
 import { evaluateToolSlotDataDirAccess, FOREIGN_SLOT_DATA_DIR_CODE, type SlotDataDirAccess } from '../security/slotDataDirGuard';
@@ -49,7 +47,6 @@ import { getFileCheckpointService } from '../services/checkpoint';
 import { getConfirmationGate } from '../agent/confirmationGate';
 import { resolveDelegationApprovalTarget } from '../services/delegation/delegationApprovalTarget';
 import type { ConfirmationPreview } from '../../shared/contract/confirmation';
-import { computeLedgerArgsSurvival } from '../agent/parkedApprovalSurvival';
 import {
   bashCommandRequiresPermission,
   readArgumentsRequirePermission,
@@ -102,15 +99,10 @@ import { applyEditedArgs } from '../../shared/contract/permissionEdit';
 import { appendUserEditedArgsNote } from './userEditedArgsNote';
 import { interceptObserveModeToolCall } from './observeModeGate';
 import { EXTERNAL_SIDE_EFFECT_TRACE_RULE, EXTERNAL_SIDE_EFFECT_TRACE_REASON, isExternalSideEffectTool, extractStandingGrantTarget } from './externalSideEffect';
-import { maskMailSendOutboundParams, omitMailBodyFromDiagnostics, OUTBOUND_MASK_REASON_LINE } from './outboundGuard';
+import { maskMailSendOutboundParams, omitMailBodyFromDiagnostics } from './outboundGuard';
 import { resolveCanonicalRunPath, type RunContext } from '../runtime/runContext';
 import { isUnattendedRoleOwnMemoryWrite, ROLE_OWN_MEMORY_UNATTENDED_REASON } from './roleOwnMemoryAllow';
 import { writeFenceObligationRoot } from '../sandbox/writeFence';
-import { getSandboxManager } from '../sandbox';
-import {
-  resolveOsSandboxDecision,
-  type OsSandboxPermissionMode,
-} from '../sandbox/osSandboxPolicy';
 import { resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
 import { skillBoundaryAllowsTool } from './skillBoundaryScope';
@@ -130,6 +122,7 @@ import {
   getFileBoundaryId,
   type PermissionRequestBuilderContext,
 } from './permissionRequestBuilder';
+import { decorateApprovalRequest } from './approvalRequestDetails';
 import { evaluateGuardFabricGate } from './guardFabricGate';
 import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
 import { getPolicyEngine, isUserDenyRule } from '../permissions/policyEngine';
@@ -139,7 +132,6 @@ import { askInsteadOfApprove, readOnlyLookupMustAsk } from './readOnlyLookupAsk'
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
 import { noteReadOnlyProbeSkipped, tryReadOnlyProbeBehindGates } from './readOnlyProbeGate';
 import { classifyShellDesktopAutomation } from '../permissions/shellDesktopAutomation';
-import { resolveFileTargetKind } from '../permissions/fileTargetKind';
 import { completeArtifactLocatorGuardedWrite } from './artifacts/artifactLocatorHost';
 import { ensureFailedToolResultError } from './toolResultError';
 import { probeHeadlessPermission, requestDirectiveMemoryConfirmation } from '../memory/directiveMemoryConfirmation';
@@ -159,7 +151,7 @@ import { resolveToolWriteTargets } from './writeTargets';
 import { isProtectedWritePath } from '../sandbox/sensitivePaths';
 import { parseShellCommand } from '../security/commandParse';
 // N-PERM-POLICYVERSION E2/E4/E5/E6：run 有效视图（外部放宽冻结、收紧与 UI 放宽即时）
-import { matchEffectiveExecPolicy, resolveEffectivePolicyEnforcer, resolveEffectivePolicyRules, resolveEffectiveSessionMode } from '../permissions/runPolicySnapshot';
+import { matchEffectiveExecPolicy, resolveEffectivePolicyEnforcer, resolveEffectivePolicyRules } from '../permissions/runPolicySnapshot';
 import {
   createFileOwnershipActor,
   getFileOwnershipRegistry,
@@ -285,7 +277,6 @@ async function fileExists(filePath: string): Promise<boolean> {
 }
 
 import { validateToolInputSchema, formatToolSchemaValidationError, stripUndeclaredToolParams } from './toolSchemaValidator';
-import { computeDeleteImpact } from './deleteImpact';
 import { trimIdentifierArgs } from './trimIdentifierArgs';
 
 // ----------------------------------------------------------------------------
@@ -319,6 +310,8 @@ export interface ToolExecutorConfig {
   runContext?: RunContext;
   /** Preserve child-agent Stop ancestry when this executor owns an auxiliary surface run. */
   spawnParentRunId?: string;
+  questionAgentId?: string;
+  questionTask?: ToolContext['questionTask'];
   /** Optional final dispatch hop. Returning null falls back to the protocol resolver. */
   dispatchTool?: ToolExecutionDelegate;
   /** A single host-resolved MCP App tool, scoped to this executor. */
@@ -356,6 +349,12 @@ export interface ExecuteOptions {
   runId?: string; turnId?: string;
   /** Stable user message that originated this native turn. */
   sourceMessageId?: string;
+  /**
+   * 审批卡「用户原话」锚点覆盖：后台 lane（command-center 任务）在 spawn 时捕获发起轮
+   * 的用户消息 id 一路透传到本执行；缺省回落 sourceMessageId。与 grants/parking 的
+   * sourceMessageId 语义不同——那边仍认本 lane 自己的用户行，不许混用。
+   */
+  approvalQuoteMessageId?: string;
   /** 当前 agent run 的 JSONL trace；补偿登记必须与所属 turn 同账。 */
   turnTrace?: TurnTraceRecorder;
   planningService?: unknown; // PlanningService instance for persistent planning
@@ -481,6 +480,8 @@ export class ToolExecutor {
   private workingDirectory: string;
   private readonly runContext?: RunContext;
   private readonly spawnParentRunId?: string;
+  private readonly questionAgentId?: string;
+  private readonly questionTask?: ToolContext['questionTask'];
   private readonly restrictWritesToWorkspace: boolean;
   private readonly dispatchTool?: ToolExecutionDelegate;
   private executionTopology: ExecutionTopology;
@@ -504,6 +505,8 @@ export class ToolExecutor {
     this.forcePermissionHandler = config.forcePermissionHandler === true;
     this.runContext = config.runContext;
     this.spawnParentRunId = config.spawnParentRunId;
+    this.questionAgentId = config.questionAgentId;
+    this.questionTask = config.questionTask;
     this.dispatchTool = config.dispatchTool;
     this.executionTopology = config.executionTopology ?? 'main';
     this.ledgerOrigin = config.ledgerOrigin ?? 'desktop';
@@ -551,6 +554,8 @@ export class ToolExecutor {
       ledgerOrigin: this.ledgerOrigin,
       spawnMaxDepth: this.spawnMaxDepth,
       spawnParentRunId: this.spawnParentRunId,
+      questionAgentId: this.questionAgentId,
+      ...(this.questionTask ? { questionTask: this.questionTask } : {}),
       // 写边界同样必须继承：子代理走 forRun 派生，漏传就等于子调用绕过边界
       // （#1686 ai-review 第三轮）。与上面的收缩档同理——边界只在主 executor 上生效不算边界。
       restrictWritesToWorkspace: this.restrictWritesToWorkspace,
@@ -641,6 +646,10 @@ export class ToolExecutor {
     }
     const effectiveRunId = this.runContext?.runId ?? options.runId;
     const effectiveSessionId = this.runContext?.sessionId ?? options.sessionId;
+    // 审批卡「用户原话」锚点：发起这次工具调用的那一轮的用户消息 id。host 从执行选项
+    // 锚定并盖到每条上抛的审批请求上；后台 lane 由 spawn 时捕获的 approvalQuoteMessageId
+    // 提供，缺省回落本 lane 的 sourceMessageId。工具参数里的同名值一律不信。
+    const approvalQuoteMessageId = options.approvalQuoteMessageId ?? options.sourceMessageId;
     const parentNativeRunId = options.swarmRunScope?.parentNativeRunId;
     if (parentNativeRunId && parentNativeRunId !== effectiveRunId) {
       return {
@@ -896,8 +905,15 @@ export class ToolExecutor {
         metadata: { code: 'ARG_VALIDATION_FAILED' },
       };
     }
-    if (executionToolName === 'terminal_write' && params.input === '') {
-      return { success: false, error: 'input is required', metadata: { code: 'INVALID_ARGS' } };
+    if (executionToolName === 'terminal_write') {
+      if (params.input === '') {
+        return { success: false, error: 'input is required', metadata: { code: 'INVALID_ARGS' } };
+      }
+      const { checkTerminalWriteTarget } = await import('./modules/terminal/terminal');
+      const terminalTarget = checkTerminalWriteTarget(params, effectiveSessionId);
+      if (!terminalTarget.ok) {
+        return { success: false, error: terminalTarget.error, metadata: { code: terminalTarget.code } };
+      }
     }
     // 未声明字段不硬拒：剥离后放行 + 上报（生产档），开发档额外 fail-loud。
     if (schemaIssues.length > 0) {
@@ -1101,6 +1117,7 @@ export class ToolExecutor {
         const headlessAsk = await probeHeadlessPermission(this.requestPermission, {
           type: 'file_write',
           tool: executionToolName,
+          sourceMessageId: approvalQuoteMessageId,
           details: { path: getMemoryDir(), preview: directiveMemoryAssessment.preview },
           reason: `全局记忆写入需要用户确认（${executionToolName}）`,
         });
@@ -1369,6 +1386,8 @@ export class ToolExecutor {
       runId: effectiveRunId, turnId: options.turnId,
       spawnParentRunId: this.spawnParentRunId,
       sourceMessageId: options.sourceMessageId,
+      questionAgentId: this.questionAgentId,
+      ...(this.questionTask ? { questionTask: this.questionTask } : {}),
       sessionId: effectiveSessionId,
       workspace: this.writeWorkspaceRoot ?? this.runtimeWorkspace,
       workspaceScope: this.runContext?.workspaceScope,
@@ -1396,11 +1415,14 @@ export class ToolExecutor {
         // cron 自己的停车行标了 backgroundLane 躲过放弃清理成死卡。
         const request = sessionId === rawRequest.sessionId
           && (rawRequest.turnOrigin || !options.turnOrigin)
+          && rawRequest.sourceMessageId === approvalQuoteMessageId
           ? rawRequest
           : {
             ...rawRequest,
             sessionId,
             ...(options.turnOrigin && !rawRequest.turnOrigin ? { turnOrigin: options.turnOrigin } : {}),
+            // 用户原话锚点只由 host 锚定：工具体内自报的同名值在这里被盖掉或清掉。
+            sourceMessageId: approvalQuoteMessageId,
           };
         if (browserApprovedAction && browserApprovedAction === request.tool && request.details?.action === params.action && request.forceConfirm !== true) return true;
         // 工具体内的开头授权（shadowAdapter 标 grantEligible）先消费已记住的工具级授权：
@@ -2339,144 +2361,33 @@ export class ToolExecutor {
         effectiveSessionId,
       );
       // 上传 / 临时路径的位置词只由 host 按真实根判定；details 含整份模型参数，先清掉同名键防伪造。
-      delete permissionRequest.details.pathDisplay;
-      const displayTarget = [permissionRequest.details.path, permissionRequest.details.filePath, params.file_path]
-        .find((v): v is string => typeof v === 'string' && v.length > 0);
-      const pathDisplay = displayTarget ? classifyToolPath(displayTarget) : undefined;
-      if (pathDisplay) permissionRequest.details.pathDisplay = pathDisplay;
-      // 日历写回：批准卡的补充信息（默认日历名 / 要改或删那条的标题时间）只在这唯一一次审批里补，不改 params
-      // Only the host enrichment may label display-only calendar snapshot fields.
-      delete permissionRequest.details.calendarApprovalSnapshotFields;
-      if (executionToolName.startsWith('calendar_')) {
-        const { calendarApprovalDetails, calendarUpdateNoChangeError } = await import('./modules/connectors/calendarApprovalDetails');
-        const noChangeError = executionToolName === 'calendar_update_event' ? calendarUpdateNoChangeError(params) : null;
-        if (noChangeError) return { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } };
-        try {
-          Object.assign(permissionRequest.details, await calendarApprovalDetails(executionToolName, params));
-        } catch (error) {
-          // 要改 / 删的日程找不到：不弹一张说不清是哪条的卡，直接让模型重新 list_events
-          return { success: false, error: error instanceof Error ? error.message : String(error), metadata: { code: 'CALENDAR_EVENT_NOT_FOUND' } };
-        }
-      }
-      if (executionToolName === 'reminders_update' || executionToolName === 'reminders_delete') {
-        if (executionToolName === 'reminders_delete') { delete permissionRequest.details.title; delete permissionRequest.details.remind_at_ms; }
-        const { remindersApprovalDetails, remindersUpdateNoChangeError } = await import('./modules/connectors/remindersApprovalDetails');
-        // 空更新（模型只传了认不出的字段名）：不弹一张拿旧时间冒充修改的卡，直接让模型补字段重试。
-        const noChangeError = executionToolName === 'reminders_update' ? remindersUpdateNoChangeError(params) : null;
-        if (noChangeError) return { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } };
-        try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params)); }
-        catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
-      }
-      // 邮件草稿没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。
-      const mailRecipientError = executionToolName === 'mail_draft' ? mailDraftRecipientError(params) : null;
-      if (mailRecipientError) return { success: false, error: mailRecipientError, metadata: { code: 'MAIL_RECIPIENT_REQUIRED' } };
-      // Never trust an identically named model argument in the default request branch.
-      delete permissionRequest.details.scheduleWriteTargets;
-      if (scheduleWriteGrantRequired) permissionRequest.details.scheduleWriteTargets = scheduledWrite?.scheduleWriteTargets;
-      if (pluginOrigin) {
-        Object.assign(permissionRequest.details, pluginOrigin);
-      } else if (pluginId) {
-        // builtin 工具：参数自带的 pluginId/pluginName 会随 { ...params } 进 details（schema 根上
-        // 不剥额外字段），把审批卡来源伪造成「来自插件《…》」——必须删掉。
-        delete permissionRequest.details.pluginId;
-        delete permissionRequest.details.pluginName;
-      }
-      // 出站掩码命中：审批 reason 注明一行，可信标记供桌面卡双语提示。
-      if (outboundMask.redacted) {
-        permissionRequest.details.outboundMasked = true;
-        permissionRequest.reason = [permissionRequest.reason, OUTBOUND_MASK_REASON_LINE]
-          .filter(Boolean)
-          .join('；');
-      } else {
-        delete permissionRequest.details.outboundMasked;
-      }
-      if (
-        permissionRequest.type === 'file_read'
-        || permissionRequest.type === 'file_write'
-        || permissionRequest.type === 'file_edit'
-      ) {
-        // Append 直写穿透（fs.appendFile 跟 symlink 到目标）；file_read 同样跟随链接。
-        // 其余写类工具走 atomicWriteFile 的 rename，替换的是链接/节点本身。
-        // Edit 不展开 ~（multiEdit 的字面语义，权限分类器也按字面放行），两侧必须一致。
-        permissionRequest.details.targetKind = resolveFileTargetKind(
-          permissionRequest.details.path
-            ?? permissionRequest.details.filePath
-            ?? params.file_path
-            ?? params.path,
-          this.executionCwd,
-          {
-            writeMode: permissionRequest.tool === 'Append' || permissionRequest.type === 'file_read'
-              ? 'write-through'
-              : 'atomic-replace',
-            expandTilde: permissionRequest.tool !== 'Edit',
-          },
-        );
-      }
-      if (deterministicAskReason) {
-        const risk = permissionRequest.details.commandRiskLevel;
-        permissionRequest.reason = risk === 'high' || risk === 'critical'
-          ? [permissionRequest.reason, deterministicAskReason].filter(Boolean).join('；')
-          : deterministicAskReason;
-      }
-      // 删除影响盘点抽到 deleteImpact.ts：与渲染层共用 shared/rmCommandTargets 的解析，
-      // 多目标确切命令求和、通配符/变量/管道一律缺省，绝不定格成 1。
-      const deleteImpact = commandValidation && typeof params.command === 'string'
-        ? await computeDeleteImpact(params.command, commandValidation.securityFlags, bashWorkingDirectory)
-        : undefined;
-      if (deleteImpact) {
-        permissionRequest.details.affectedPath = deleteImpact.affectedPath;
-        if (deleteImpact.affectedFileCount !== undefined) {
-          permissionRequest.details.affectedFileCount = deleteImpact.affectedFileCount;
-        }
-      }
-      if (isBashToolName(policyToolName) && typeof params.command === 'string') {
-        const sandboxDecision = resolveOsSandboxDecision({
-          command: params.command,
-          permissionMode: resolveEffectiveSessionMode(effectiveSessionId) as OsSandboxPermissionMode,
-          unattended: getPermissionModeManager().isUnattendedSession(effectiveSessionId),
-          writeFence: context.requiresOsWriteFence === true,
-          evalRealRoot: process.env.CODE_AGENT_EVAL_REAL_ROOT !== undefined,
-          multiRoot: (this.runContext?.workspaceScope?.roots.length ?? 0) > 1,
-          sandboxAvailable: getSandboxManager().isAvailable(),
-        });
-        permissionRequest.details.sandbox = {
-          applied: sandboxDecision.sandboxed,
-          degraded: sandboxDecision.degraded,
-          code: sandboxDecision.code,
-          ...(sandboxDecision.exception ? { exception: sandboxDecision.exception } : {}),
-        };
-      }
-      permissionRequest.sessionId = effectiveSessionId;
-      // resolved 审批结果回到 renderer 后，靠现成 tool call id 锚到对应步骤旁展示。
-      // 只补关联字段，不复制参数或另建历史存储。
-      permissionRequest.parentToolUseId = options.currentToolCallId;
-      // N-PARKED-APPROVAL-SURVIVE-RESTART-RESUME：对「现在真会执行的参数」取账本形
-      // （与 messageProcessor 落库同一套 sanitize）算指纹 + 忠实标记，随请求上抛给
-      // parkApproval 落进行 payload——重启批准时从台账重算比对，点的是 A 就绝不执行 B。
-      if (options.currentToolCallId) {
-        // ADR-088 §3：交回请求的指纹输入必须剔除 text（低熵密码的哈希可被爆破）。
-        const survival = computeLedgerArgsSurvival(
-          requestedToolName,
-          cuaSensitiveStep ? stripSensitiveStepParams(params) : params,
-        );
-        permissionRequest.argsFingerprint = survival.argsFingerprint;
-        permissionRequest.ledgerFaithful = survival.ledgerFaithful;
-      }
-      if (exactCommandTarget === undefined) delete permissionRequest.details.commandGrantTarget;
-      else permissionRequest.details.commandGrantTarget = exactCommandTarget;
-      if (standingGrantTarget) permissionRequest.details.standingGrantTarget = standingGrantTarget;
-      // 与 preAsk 同一判据：没有任何强制确认、也不是按应用/浏览器站点授权的请求，才允许被同任务后点的授权顺带放行。
-      permissionRequest.details.grantEligible = !preAskBlocked && !computerApp && !browserSessionGrant;
-      if (browserSessionGrant) {
-        delete permissionRequest.details.targetApp;
-        permissionRequest.details.browserSessionGrant = browserSessionGrant;
-        if (browserSessionGrant.previousOrigins.length) permissionRequest.reason =
-          `Earlier approval covered only ${browserSessionGrant.previousOrigins.join(', ')}. This action is on ${browserSessionGrant.target?.split('@')[1]}; please approve this site separately.`;
-      }
-      // B1：external 工具（离开本机、发出去收不回）在交互审批卡上标作用域（N-APPROVAL-EXTERNAL-SCOPENOTE）。
-      // 只打标：非 external 不写该属性（缺省≠null），不改任何 allow/deny/ask 裁决。
-      if (isExternalSideEffectTool(executionToolName)) permissionRequest.riskClass = 'external';
-      if (computerApp) permissionRequest.details.targetApp = computerApp;
+      const decorated = await decorateApprovalRequest(permissionRequest, {
+        params,
+        executionToolName,
+        policyToolName,
+        requestedToolName,
+        commandValidation,
+        scheduleWriteGrantRequired,
+        scheduledWrite,
+        pluginOrigin,
+        pluginId,
+        outboundMask,
+        deterministicAskReason,
+        bashWorkingDirectory,
+        effectiveSessionId,
+        approvalQuoteMessageId,
+        options,
+        cuaSensitiveStep,
+        exactCommandTarget,
+        standingGrantTarget,
+        preAskBlocked,
+        computerApp,
+        browserSessionGrant,
+        context,
+        executionCwd: () => this.executionCwd,
+        runContext: this.runContext,
+      });
+      if (decorated.kind === 'early') return decorated.result;
 
       // B1 readOnly（审出 HIGH）：最终审批层的自动放行捷径（agentOrchestrator 的
       // devModeAutoApprove / autoApprove[level]、renderer PermissionCard 的
@@ -2555,6 +2466,11 @@ export class ToolExecutor {
         permissionRequest.dangerLevel = confirmationRiskLevel === 'high'
           ? 'danger'
           : (confirmationRiskLevel === 'medium' ? 'warning' : 'normal');
+      }
+
+      delete permissionRequest.details.approvedBeforeRestart;
+      if (consumeRestartApprovalNote({ toolName: executionToolName, params, sessionId: effectiveSessionId, runId: effectiveRunId })) {
+        permissionRequest.details.approvedBeforeRestart = true;
       }
 
       // ADR-088 一期：敏感步骤交回卡（放在确认门之后，details 整体替换——被键入的文本、
@@ -2776,6 +2692,7 @@ export class ToolExecutor {
           success: false,
           error: denialError,
           metadata: {
+            executionStarted: false,
             failureCode: AgentFailureCode.PermissionDenied,
             denialSource,
             hostReason,

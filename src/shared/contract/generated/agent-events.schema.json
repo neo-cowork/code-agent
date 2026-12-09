@@ -525,8 +525,7 @@
                   "document",
                   "generative_ui",
                   "neo_ui",
-                  "mermaid",
-                  "question_form"
+                  "mermaid"
                 ]
               },
               "title": {
@@ -1135,6 +1134,9 @@
           "type": "boolean",
           "const": true
         },
+        "sourceMessageId": {
+          "type": "string"
+        },
         "forceConfirm": {
           "type": "boolean"
         },
@@ -1345,6 +1347,9 @@
               "type": "string"
             },
             "connectorTokenAttached": {
+              "type": "boolean"
+            },
+            "approvedBeforeRestart": {
               "type": "boolean"
             },
             "preview": {

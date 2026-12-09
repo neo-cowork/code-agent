@@ -202,6 +202,10 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { tab: 'adminUsers', labelKey: 'adminUsage', keywords: ['admin', 'administration', 'user usage'] },
   { tab: 'adminEntitlements', labelKey: 'adminEntitlements', keywords: ['admin', 'administration', 'relay access'] },
   { tab: 'adminRelays', labelKey: 'adminRelays', keywords: ['admin', 'administration', 'shared relays'] },
+  { tab: 'adminSessions', labelKey: 'adminSessions', keywords: ['admin', 'session details'] },
+  { tab: 'adminQuality', labelKey: 'adminQuality', keywords: ['admin', 'quality', 'weekly pass rates'] },
+  { tab: 'adminErrors', labelKey: 'adminErrors', keywords: ['admin', 'error rate', 'failed sessions'] },
+  { tab: 'adminFeedback', labelKey: 'adminFeedback', keywords: ['admin', 'negative feedback'] },
 
   // About
   { tab: 'about', labelKey: 'about', keywords: ['about', 'version', 'tech stack'] },

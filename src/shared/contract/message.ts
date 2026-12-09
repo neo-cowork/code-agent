@@ -2,6 +2,7 @@
 // Message Types
 // ============================================================================
 
+import type { MailboxForwardReference } from './mailboxForward';
 import type { MailboxFollowUpReceipt } from './mailboxFollowUp';
 import type { EnvAssistNotice } from './envAssist';
 import type { ToolCall, ToolResult } from './tool';
@@ -11,11 +12,12 @@ import type { ModelDecisionEventData } from './modelDecision';
 import type { TurnQualitySummary } from './turnQuality';
 import type { SessionAutomationMessageMetadata } from './sessionAutomation';
 import type { ArtifactLocatorV1 } from './artifactLocator';
-import type { NormalizedToolArtifactMeta } from './artifactBlob';
+import type { NormalizedToolArtifactMeta, ToolArtifact } from './artifactBlob';
 import type { VoiceCallFailureCode, VoiceCallFailurePhase, VoiceCallSummary, VoiceToolCallOrigin } from './voice';
 import type { TurnDiffEventData } from './turnDiff';
 import type { EvidenceRef } from './evidence';
 import type { ProjectSourceTrustFailureKind } from './project';
+import type { TaskOutcome } from './backgroundTask';
 
 export type MessageRole = 'user' | 'assistant' | 'system' | 'tool';
 export type MessageVisibility = 'active' | 'rewound';
@@ -215,9 +217,9 @@ export interface CompactionBlock {
 // Generative UI Artifact（可视化产物）
 export interface Artifact {
   id: string;           // 唯一标识，如 'artifact_1'
-  type: 'chart' | 'spreadsheet' | 'document' | 'generative_ui' | 'neo_ui' | 'mermaid' | 'question_form';
+  type: 'chart' | 'spreadsheet' | 'document' | 'generative_ui' | 'neo_ui' | 'mermaid';
   title?: string;       // 可视化标题
-  content: string;      // chart JSON spec / HTML 源码 / question-form JSON 主体
+  content: string;      // chart JSON spec / HTML 源码
   version: number;      // 版本号，用于追踪修改
   parentId?: string;    // 如果是更新，指向原始 artifact
 }
@@ -329,6 +331,8 @@ export interface InputRedirectReceiptMetadata {
 }
 
 export interface MessageMetadata {
+  /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
+  taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
   /** Host-verified provenance of a delivered cross-session delegation. */
   delegationSource?: { sessionId: string; title: string };
   /**
@@ -396,6 +400,12 @@ export interface MessageMetadata {
   sendFailureFolderName?: string;
   /** Structured verification evidence carried by message-level projections. */
   evidenceRefs?: EvidenceRef[];
+  /**
+   * 最终回复里链接到、宿主在盘上核对过的本轮新文件（存在、非空、不早于本轮起点），
+   * 且本轮工具结果没有报过的（例如派出去的后台任务在别的记录里写的）。
+   * 与工具结果 metadata.artifacts 同一形状，聊天流和概览按同一条产物链列出。
+   */
+  replyFileArtifacts?: ToolArtifact[];
   /** Stable join keys for reconstructing a persisted message's runtime turn. */
   correlation?: {
     turnId: string;
@@ -508,6 +518,9 @@ export interface MessageMetadata {
     outcome: 'completed' | 'failed';
     title?: string;
   };
+  /** A forwarded mail's result stays in this conversation because the expert cannot send mail. */
+  mailForwardReplyWithheld?: true;
+  mailForwardReference?: MailboxForwardReference;
   /** Persisted receipt after the user confirms an existing expert edit. */
   roleEditReceipt?: {
     roleId: string;

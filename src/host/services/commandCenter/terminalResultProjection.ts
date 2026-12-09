@@ -9,6 +9,7 @@
 import type { SessionCommandTask } from './sessionCommandCenter';
 import { buildSensitiveStepTaskReply } from './taskResultHandback';
 import { buildSessionTaskResultMessage } from './sessionCommandTaskRestartRecovery';
+import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { createSessionAccessRetry, isSessionNotAccessibleError, type SessionAccessRetryOutcome } from './sessionAccessRetry';
 import { recordBackgroundWakeFailureNoteWithOwnerRetry } from './backgroundWakeNoteRetry';
 import { recordBackgroundTaskStopNote } from './backgroundTaskStopNote';
@@ -89,17 +90,19 @@ export async function projectTerminalResult(
   status: TerminalResultStatus,
 ): Promise<void> {
   // 模型读 resultText，卡片读 backgroundTaskResult.summary；共用构造器负责净化。
+  const workingDirectory = task.workspaceScope?.primaryRoot;
   const resultDisplayText = task.resultDisplayText ?? (task.rawDetail ? task.detail ?? '' : undefined);
   const resultText = (task.rawDetail || task.sensitiveStepReport ? task.resultText : task.resultDisplayText) ?? task.resultText ?? task.summary;
   await getSessionManager().addMessageToSession(
     task.sessionId,
     buildSessionTaskResultMessage(
-      { id: task.id, shortName: task.shortName, resultDisplayText },
+      { id: task.id, shortName: task.shortName, resultDisplayText, workingDirectory },
       status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
     ),
   );
   if (task.sensitiveStepReport) {
-    const reply = buildSensitiveStepTaskReply(task.id, task.sensitiveStepReport, status, resolveLocale());
+    const cleanReport = normalizeBackgroundTaskReportText(task.sensitiveStepReport, workingDirectory) ?? task.sensitiveStepReport;
+    const reply = buildSensitiveStepTaskReply(task.id, cleanReport, status, resolveLocale());
     await getSessionManager().addMessageToSession(task.sessionId, reply);
     const { getTaskManager } = await import('../../task/TaskManager');
     getTaskManager().broadcastPersistedMessage(task.sessionId, reply);

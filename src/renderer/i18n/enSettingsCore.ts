@@ -2,12 +2,14 @@
 // Settings namespace translations (en/Core) — 纯平移拆分（债务门）
 // ============================================================================
 
+import { enAdminSettings } from './adminSettings';
 import { permissionVocabularyEn } from './permissionVocabulary';
 
 export const enSettingsCore = {
     pageLoadFailed: 'This settings page can’t load right now.',
     reloadPage: 'Reload',
     tabs: {
+      ...enAdminSettings.telemetry.tabs,
       adminUsers: 'Users',
       adminEntitlements: 'Entitlements',
       adminRelays: 'Shared relays',
@@ -70,6 +72,7 @@ export const enSettingsCore = {
       stay: 'Keep editing',
     },
     searchIndex: {
+      ...enAdminSettings.telemetry.tabs,
       adminUsage: 'Cloud evaluator usage',
       adminEntitlements: 'Entitlements',
       adminRelays: 'Shared relays',
@@ -750,22 +753,44 @@ export const enSettingsCore = {
       vocabularyCount: 'Valid terms: {count}/100',
       saving: 'Saving',
       effectiveNextRecording: 'Settings take effect on the next recording',
+      fillProviderKey: 'Fill in the {provider} key in Model services',
+      // 不写成「Groq Key」：模式卡文案门禁止这个词形（voiceInputSettings.test.tsx）
+      fillGroqKey: 'Fill in your Groq API key',
+      groqKey: {
+        title: 'Groq API key',
+        help: 'Create a key on the API Keys page at console.groq.com/keys. Opening that site requires access to overseas networks.',
+        placeholder: 'Paste your Groq API key',
+        save: 'Save',
+        saved: 'Saved',
+        replace: 'Replace',
+        remove: 'Remove',
+        savedToast: 'Groq API key saved',
+        removedToast: 'Groq API key removed',
+        saveFailed: 'Couldn’t save the Groq API key. Try again.',
+        removeFailed: 'Couldn’t remove the Groq API key. Try again.',
+        removeTitle: 'Remove the Groq API key?',
+        removeMessage: 'Transcription will stop using this key. You can enter a key again at any time.',
+      },
+      localReady: 'Local speech recognition is ready on this computer.',
+      localFirstNotReady: 'Local speech recognition isn’t ready yet. This mode will use “Transcribe after speaking” in the cloud.',
+      localOnlyNotReady: 'Local speech recognition isn’t ready yet. This mode can’t transcribe now. Switch to a cloud mode.',
+      localCheckUnavailable: 'Couldn’t check local speech recognition on this computer right now.',
       modes: {
         stream: {
           label: 'Live transcription',
-          description: 'Words appear in the composer as you speak. Uses your own DashScope key (billed by duration, about ¥0.009/min)',
+          description: 'Words appear in the message box as you speak. Uses the key you saved under {provider}. You pay for speaking time, about ¥0.009/min.',
         },
         'cloud-only': {
           label: 'Transcribe after speaking',
-          description: 'Transcribes once you stop recording. Uses your own Groq key — high accuracy, pay per use',
+          description: 'Get accurate text after you stop recording. Uses your own Groq API key and you pay per use. Groq is an overseas service and requires access to overseas networks.',
         },
         'local-first': {
           label: 'Local first',
-          description: 'Try local whisper-cpp first, fall back to Groq. Requires setup: brew install whisper-cpp and a model in ~/.cache/whisper/',
+          description: 'Tries to turn speech into text on this computer first. If it can’t, it switches to the cloud mode “Transcribe after speaking.”',
         },
         'local-only': {
           label: 'Local only',
-          description: 'Audio never leaves this device and costs nothing; accuracy is below cloud. Also requires whisper-cpp and a model',
+          description: 'Audio stays on this computer and transcription is free. It’s less accurate than cloud transcription.',
         },
       },
       // 语言选项用 autonym（各语言自己的文字），与 zh 侧一致——用户找自己的语言认原生文字

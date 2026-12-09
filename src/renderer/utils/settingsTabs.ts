@@ -46,6 +46,10 @@ const BUILT_IN_SETTINGS_TAB_IDS = [
   'adminUsers',
   'adminEntitlements',
   'adminRelays',
+  'adminSessions',
+  'adminQuality',
+  'adminErrors',
+  'adminFeedback',
 ] as const;
 
 export type SettingsTab = typeof BUILT_IN_SETTINGS_TAB_IDS[number];
@@ -62,7 +66,7 @@ export type CapabilityHubTab =
   | 'candidates';
 
 // 能力中心是专家 / 技能 / 连接器 / 插件的唯一入口；SettingsTab id 仍保留给搜索和深链入口。
-// capabilities（旧能力治理 tab，管理组迁 admin-console 后下线）同样重定向进能力中心默认 tab。
+// capabilities（旧能力治理 tab，管理面重构后下线）同样重定向进能力中心默认 tab。
 export const CAPABILITY_HUB_TAB_BY_SETTINGS_TAB: Partial<Record<SettingsTab, CapabilityHubTab>> = {
   roles: 'experts',
   skills: 'skills',
@@ -188,6 +192,10 @@ export const SETTINGS_TAB_GROUP_BY_TAB: Record<SettingsTab, SettingsTabGroupId> 
   adminUsers: 'admin',
   adminEntitlements: 'admin',
   adminRelays: 'admin',
+  adminSessions: 'admin',
+  adminQuality: 'admin',
+  adminErrors: 'admin',
+  adminFeedback: 'admin',
 };
 
 // 插件配置只对管理员开放；tab id 继续保留，供管理员深链与能力中心映射使用。
@@ -210,7 +218,11 @@ export function canOpenSettingsTab(tab: SettingsTab): boolean {
   return !isAdminSettingsTab(tab) || canAccessSettingsTab(tab, readSettingsAccessSubject());
 }
 
-export function isAdminSettingsTab(tab: SettingsTab): tab is 'adminUsers' | 'adminEntitlements' | 'adminRelays' {
+export type AdminSettingsTab =
+  | 'adminUsers' | 'adminEntitlements' | 'adminRelays'
+  | 'adminSessions' | 'adminQuality' | 'adminErrors' | 'adminFeedback';
+
+export function isAdminSettingsTab(tab: SettingsTab): tab is AdminSettingsTab {
   return SETTINGS_TAB_GROUP_BY_TAB[tab] === 'admin';
 }
 

@@ -63,7 +63,7 @@ import {
   humanizeToolFailureReason,
 } from '../../../src/renderer/utils/toolExecutionPresentation';
 import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
-import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
+import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 
 // 模块装载时的真实平台串：末尾的回归组用它证明平台钉没给同 worker 后续文件留残渣。
 const fileLoadPlatform = process.platform;
@@ -374,7 +374,7 @@ describe('denial recovery sentence in the real chat detail row', () => {
     const options = { sessionId: 'sticky-row-copy', sourceMessageId: 'same-user-message' };
     await executor.execute('Bash', { command: 'find . -name draft -delete' }, options);
     const result = await executor.execute('Bash', { command: 'find . -name draft -delete' }, options);
-    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedByUser });
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionSkippedAfterUserDenial });
     i18nState.lang = language;
     const markup = renderToStaticMarkup(React.createElement(ToolDetails, {
       toolCall: asToolCall('sticky-refusal', 'Bash', {}, result),
@@ -531,5 +531,93 @@ describe('denial copy regressions for completed read-only rejection and private 
     const summary = humanizeToolError(undefined, toolName, zh, metadata)?.summary ?? '';
     expect(summary).toContain('你拒绝了');
     expect(summary).not.toMatch(/你拒绝了[^，。]*了/);
+  });
+});
+
+describe('连接器操作设为「阻止」的结果卡（真实 executor 结果，N-CONNECTOR-PRESET-BLOCK-EXPLAIN）', () => {
+  // 卡片指回连接器页那个开关（能力中心 > 连接器 > 邮件、「发送邮件」、「阻止」），不再指「设置 → 权限与安全」。
+  // 连接器工具只在 darwin 注册；钉法与还原同上面的 bounce 组（还原传完整描述符本体）。
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  beforeAll(() => {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    resetProtocolRegistry();
+    getProtocolRegistry();
+  });
+  afterAll(() => {
+    Object.defineProperty(process, 'platform', realPlatform);
+  });
+  beforeEach(() => {
+    resetPolicyEngine();
+    resetPermissionModeManager();
+    getToolCache().clear();
+    // 连接器页 setConnectorPreset(Block) 存的就是 permissions.deny 里的裸工具名。
+    getPolicyEngine().loadUserRules({ deny: ['mail_send'] }, 'user-ui');
+  });
+  afterEach(() => {
+    resetPolicyEngine();
+    resetPermissionModeManager();
+  });
+
+  const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#x27;');
+  const banned = ['mail_send', 'Permissions &amp; security', 'Permissions & security', '权限与安全', 'Blocked by', 'User deny', '查看原始报错', 'View original error'];
+
+  it.each([
+    ['zh', zh, '「发送邮件」已设为「阻止」，没有执行',
+      '你在「能力中心 > 连接器 > 邮件」里把「发送邮件」设为了「阻止」。想继续的话，请把它改成「每次询问」，再让 Neo 重试。'],
+    ['en', en, '"Send an email" is set to "Block", so it did not run',
+      'You set "Send an email" to "Block" in Capability Hub > Connectors > Mail. To go ahead, change it to "Ask every time", then ask Neo to try again.'],
+  ] as const)('%s：header、折叠原因与展开卡都点名操作、阻止档与连接器入口', async (language, t, summary, detail) => {
+    const args = { to: ['me@example.test'], subject: 'Fwd', body: 'hi' };
+    const result = await executeRealDeny('mail_send', args);
+    expect(result.success).toBe(false);
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedUserRule, metadata: { toolName: 'mail_send' } });
+
+    const humanized = humanizeToolError(result.error, 'mail_send', t, result.metadata);
+    expect(humanized?.summary).toBe(summary);
+    expect(humanized?.detail).toBe(detail);
+    expect(humanizeToolFailureReason(asToolCall('mail-block', 'mail_send', args, result), t)).toBe(detail);
+
+    i18nState.lang = language;
+    const markup = renderToStaticMarkup(React.createElement(ToolDetails, {
+      toolCall: asToolCall('mail-block', 'mail_send', args, result),
+    }));
+    expect(markup).toContain(escapeHtml(detail));
+    for (const text of banned) expect(markup).not.toContain(text);
+    if (language === 'en') expect(markup).not.toMatch(/[一-鿿]/);
+    process.stdout.write(`connector-block-card-${language}: ${summary} | ${detail}\n`);
+  });
+
+  it.each([
+    ['zh', zh, '你在「能力中心 > 连接器 > 邮件」里把「发送邮件」设为了「阻止」，所以这一步没有执行；改成「每次询问」后，下次运行到这一步会停下来请你批准。'],
+    ['en', en, 'You set "Send an email" to "Block" in Capability Hub > Connectors > Mail, so this step did not run; after you change it to "Ask every time", the next run will pause at this step and wait for your approval.'],
+  ] as const)('%s：定时任务会话里被「阻止」，卡片说改完后下次运行会停下来请你批准，不叫用户再让 Neo 重试', async (language, t, detail) => {
+    // sessionManager 给 cron/heartbeat 会话打的同一个标记；executeRealDeny 用的会话就是它。
+    getPermissionModeManager().markUnattendedApprovalDegrade('perm-deny-copy');
+    const args = { to: ['me@example.test'], subject: 'Summary', body: 'hi' };
+    const result = await executeRealDeny('mail_send', args);
+    expect(result.metadata?.hostReason).toMatchObject({ metadata: { toolName: 'mail_send', connectorPresetBlock: 'unattended' } });
+    const humanized = humanizeToolError(result.error, 'mail_send', t, result.metadata);
+    expect(humanized?.detail).toBe(detail);
+    expect(humanizeToolFailureReason(asToolCall('mail-block-cron', 'mail_send', args, result), t)).toBe(detail);
+    i18nState.lang = language;
+    const markup = renderToStaticMarkup(React.createElement(ToolDetails, {
+      toolCall: asToolCall('mail-block-cron', 'mail_send', args, result),
+    }));
+    expect(markup).toContain(escapeHtml(detail));
+    expect(markup).not.toMatch(/再让 Neo 重试|ask Neo to try again/);
+    for (const text of banned) expect(markup).not.toContain(text);
+  });
+
+  it('其他用户规则命中发送邮件（一句话规则「永不」）：不是连接器页开关，卡片仍指「设置 → 权限与安全」', async () => {
+    resetPolicyEngine();
+    getPolicyEngine().loadUserRules({ nlRules: [{ behavior: 'deny', rule: 'mail_send' }] }, 'user-ui');
+    const result = await executeRealDeny('mail_send', { to: ['me@example.test'], subject: 'Fwd', body: 'hi' });
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedUserRule });
+    const zhCopy = humanizeToolError(result.error, 'mail_send', zh, result.metadata);
+    const enCopy = humanizeToolError(result.error, 'mail_send', en, result.metadata);
+    expect(zhCopy?.detail).toContain('权限与安全');
+    expect(enCopy?.detail).toContain('Permissions & security');
+    expect(`${zhCopy?.summary}${zhCopy?.detail}${enCopy?.summary}${enCopy?.detail}`).not.toMatch(/能力中心|Capability Hub|设为了「阻止」/);
   });
 });

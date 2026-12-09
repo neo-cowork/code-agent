@@ -58,7 +58,8 @@ describe('SettingsModal screen memory tab visibility', () => {
     });
 
     // Settings IA v2（2026-07-03 拍板）：默认 5 组 + 高级折叠组；
-    // 2026-07 方案 9C：admin 管理组迁 admin-console，设置页不再出现
+    // 2026-07 方案 9C：旧 users/invites/controlPlane/capabilities 管理 tab 不再出现；
+    // 当前管理功能在 verified admin 的 Settings > Admin 组。
     expect(groups.map((group) => group.label)).toEqual([
       '模型与能力',
       '基础偏好',
@@ -101,7 +102,7 @@ describe('SettingsModal screen memory tab visibility', () => {
     ]);
   });
 
-  it('管理组 tab 对 admin 也不再出现（2026-07 方案 9C 迁 admin-console）', () => {
+  it('旧管理 tab 对 admin 也不再出现（2026-07 方案 9C 管理面重构）', () => {
     const groups = buildSettingsTabGroups({
       t,
       showScreenMemoryTab: true,

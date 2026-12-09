@@ -111,7 +111,7 @@ type ToolCategory =
   | 'subagentSpawn' | 'subagentMessage' | 'agentConversation' | 'todo' | 'planUpdate' | 'planRead'
   | 'delegateSession' | 'listSessionCandidates' | 'delegateTask' | 'taskStatus' | 'steerTask' | 'cancelTask'
   | 'taskManager' | 'skill' | 'skillDraft' | 'screenshot' | 'computerUse' | 'browserAction'
-  | 'askUser' | 'memoryStore' | 'memorySearch' | 'toolSearch' | 'unknown';
+  | 'askUser' | 'memoryStore' | 'memoryDraft' | 'memorySearch' | 'toolSearch' | 'unknown';
 
 const READ_TOOLS = new Set(['Read', 'read_file', 'read_pdf', 'read_xlsx', 'ReadDocument']);
 const WRITE_TOOLS = new Set(['Write', 'write_file']);
@@ -218,6 +218,7 @@ export function classifyToolName(name: string): ToolCategory {
   if (COMPUTER_TOOLS.has(name)) return 'computerUse';
   if (BROWSER_TOOLS.has(name)) return 'browserAction';
   if (ASK_USER_TOOLS.has(name)) return 'askUser';
+  if (name === 'ProposeProjectMemory') return 'memoryDraft';
   if (MEMORY_STORE_TOOLS.has(name)) return 'memoryStore';
   if (MEMORY_SEARCH_TOOLS.has(name)) return 'memorySearch';
   if (TOOL_SEARCH_TOOLS.has(name)) return 'toolSearch';
@@ -564,7 +565,7 @@ function buildToolStep(
   shortDescription?: string,
   status: ToolStepStatus = 'completed',
   stepLabel?: ToolStepLabelKey,
-  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
+  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt>; resultMetadata?: Record<string, unknown> } = {},
 ): string {
   // Both an observed reply and a sent reply can complete this step.
   if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
@@ -785,6 +786,11 @@ function buildToolStep(
       return h.askUser;
     case 'memoryStore':
       return h.memoryStore;
+    case 'memoryDraft':
+      // 同项目同主题已有记忆时宿主不写入（meta.outcome = 'exists'），完成行不能说「保存了」。
+      return status === 'completed' && renderContext.resultMetadata?.outcome === 'exists'
+        ? t.toolStepHumanize.memoryDraftExisted
+        : h.memoryDraft;
     case 'memorySearch':
       return h.memorySearch;
     case 'toolSearch':
@@ -942,6 +948,7 @@ const TOOL_CATEGORY_TO_TARGET_KIND: Partial<Record<ToolCategory, ToolCallTargetC
   mcp: 'mcp_server',
   mcpChannel: 'mcp_server',
   memoryStore: 'memory',
+  memoryDraft: 'memory',
   memorySearch: 'memory',
 };
 

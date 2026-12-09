@@ -66,6 +66,8 @@ export interface CronAgentActionResult {
   memorySaved?: true;
   declinedMemorySave?: CronPermissionDeniedMarker;
   readFinding?: string;
+  /** Mac Mail could not be refreshed before a list this run read (cronMailSyncGate): summary warned, must_today capped. */
+  mailSyncFailed?: true;
 }
 
 /** 执行结果是否带「notifyWhen 未满足」的安静标记（通知门用，见 cronFailurePolicy）。 */
@@ -144,6 +146,7 @@ export function buildCronAgentActionResult(
   const memoryOutcome = artifactContext
     ? readCronMemoryOutcome(digest, artifactContext.messages, permissionDenied)
     : undefined;
+  const { notDone: _ignoredNotDone, ...completedDigest } = digest;
   const incompleteDenial = memoryOutcome?.declinedMemorySave ? undefined : permissionDenied;
   const userDeclined = isUserOnlyCronDenial(incompleteDenial);
   const alertReason = !notifyQuietRound && action.notifyWhen?.trim()
@@ -154,7 +157,7 @@ export function buildCronAgentActionResult(
     prompt: action.prompt,
     result,
     sessionId,
-    digest,
+    digest: memoryOutcome?.declinedMemorySave ? completedDigest : digest,
     urgency: userDeclined ? 'fyi' : urgency,
     ...(urgencyRaw ? { urgencyRaw } : {}),
     ...(quietWatchRound ? { skipped: true, reason: 'no_new_event' } : {}),

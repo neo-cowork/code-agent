@@ -17,6 +17,7 @@ import { buildSessionTitle, isPlaceholderSessionTitle } from '../../shared/sessi
 import { hasPendingSessionTitle, waitForPendingSessionTitle } from './pendingSessionTitle';
 import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
 import { holdBackgroundSessionOnMove } from './backgroundSettlementHold';
+import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
 
 const logger = createLogger('BackgroundTaskManager');
 const UNNAMED_SESSION_TITLE = '未命名会话';
@@ -32,6 +33,8 @@ const UNNAMED_SESSION_TITLE = '未命名会话';
 class BackgroundTaskManager extends EventEmitter {
   private backgroundSessions: Map<string, BackgroundSessionInfo> = new Map();
   private mainWindow: AppWindow | null = null;
+  /** Terminal notices still reading the title or session; they may yet send or be dropped. */
+  private noticesInFlight: Map<string, Set<Promise<void>>> = new Map();
 
   /**
    * 设置主窗口引用（用于发送事件）
@@ -159,7 +162,7 @@ class BackgroundTaskManager extends EventEmitter {
     // Only the OS banner waits for an in-flight auto-title job; detach so terminal
     // settlement callers (agent_complete, companion push, semaphore release) never block.
     if (hasPendingSessionTitle(sessionId)) {
-      void this.finishMarkCompletedNotification(sessionId, task, message, duration).catch((err: unknown) => {
+      void this.trackNotice(sessionId, this.finishMarkCompletedNotification(sessionId, task, message, duration)).catch((err: unknown) => {
         logger.warn('Deferred completion notification failed', {
           sessionId,
           error: err instanceof Error ? err.message : String(err),
@@ -168,7 +171,7 @@ class BackgroundTaskManager extends EventEmitter {
       return;
     }
 
-    await this.finishMarkCompletedNotification(sessionId, task, message, duration);
+    await this.trackNotice(sessionId, this.finishMarkCompletedNotification(sessionId, task, message, duration));
   }
 
   private async finishMarkCompletedNotification(
@@ -179,7 +182,8 @@ class BackgroundTaskManager extends EventEmitter {
   ): Promise<void> {
     // 终态与 running-guard 已同步落定；标题读取慢/卡住不拖面板收线。读完后条目被切前台/
     // 重新入后台（map 里已不是这个对象）就不再通知，免得盖掉新条目。
-    if (!(await this.refreshLiveTitle(sessionId, task))) return;
+    const source = await this.refreshLiveTitle(sessionId, task);
+    if (!source) return;
 
     // 发送系统通知。force：后台完成提醒绕过焦点门——用户可能正停在 app 里聊别的会话
     // （与 loop/定时任务同一档「默默长跑、完成才冒头」）。通知摘要不吃裸 code
@@ -194,7 +198,7 @@ class BackgroundTaskManager extends EventEmitter {
         : message || (readUiLanguage() === 'en' ? 'Task completed' : '任务已完成'),
       duration,
       toolsUsed: [],
-    }, { force: true });
+    }, { force: true, userInitiated: source.userInitiated });
   }
 
   /**
@@ -223,7 +227,7 @@ class BackgroundTaskManager extends EventEmitter {
     // Only the OS banner waits for an in-flight auto-title job; detach so terminal
     // settlement callers (agent_complete, companion push, semaphore release) never block.
     if (hasPendingSessionTitle(sessionId)) {
-      void this.finishMarkFailedNotification(sessionId, task, error, duration).catch((err: unknown) => {
+      void this.trackNotice(sessionId, this.finishMarkFailedNotification(sessionId, task, error, duration)).catch((err: unknown) => {
         logger.warn('Deferred failure notification failed', {
           sessionId,
           error: err instanceof Error ? err.message : String(err),
@@ -232,7 +236,23 @@ class BackgroundTaskManager extends EventEmitter {
       return;
     }
 
-    await this.finishMarkFailedNotification(sessionId, task, error, duration);
+    await this.trackNotice(sessionId, this.finishMarkFailedNotification(sessionId, task, error, duration));
+  }
+
+  private trackNotice(sessionId: string, notice: Promise<void>): Promise<void> {
+    const notices = this.noticesInFlight.get(sessionId) ?? new Set<Promise<void>>();
+    this.noticesInFlight.set(sessionId, notices);
+    notices.add(notice);
+    void notice.catch(() => undefined).finally(() => {
+      notices.delete(notice);
+      if (notices.size === 0 && this.noticesInFlight.get(sessionId) === notices) this.noticesInFlight.delete(sessionId);
+    });
+    return notice;
+  }
+
+  /** Resolves once every terminal notice already underway for the session has sent or been dropped. */
+  async whenNoticesSettled(sessionId: string): Promise<void> {
+    await Promise.allSettled([...this.noticesInFlight.get(sessionId) ?? []]);
   }
 
   private async finishMarkFailedNotification(
@@ -259,13 +279,14 @@ class BackgroundTaskManager extends EventEmitter {
 
   /**
    * 终态标题优先读持久化标题；早期会话可能只有首条消息或移入后台时的草稿。
-   * 返回 false = 读取期间条目已被移出/替换，调用方不应再通知。
+   * 同一次读取取得触发来源；条目已被移出或替换时不再通知。
    */
-  private async refreshLiveTitle(sessionId: string, task: BackgroundSessionInfo): Promise<boolean> {
+  private async refreshLiveTitle(sessionId: string, task: BackgroundSessionInfo): Promise<{ userInitiated: boolean } | undefined> {
+    let userInitiated = false;
     try {
       if (hasPendingSessionTitle(sessionId)) {
         const waitResult = await waitForPendingSessionTitle(sessionId, BACKGROUND_NOTIFICATION_TIMEOUTS.TITLE_WAIT_MS);
-        if (this.backgroundSessions.get(sessionId) !== task) return false;
+        if (this.backgroundSessions.get(sessionId) !== task) return;
         if (waitResult.status === 'timeout') {
           logger.warn('Pending session title wait timed out before notification', {
             reason: 'title_wait_timeout',
@@ -282,22 +303,23 @@ class BackgroundTaskManager extends EventEmitter {
       }
       const sessionManager = getSessionManager();
       const session = await sessionManager.getSession(sessionId);
-      if (this.backgroundSessions.get(sessionId) !== task) return false;
+      if (this.backgroundSessions.get(sessionId) !== task) return;
+      userInitiated = !!session && isUserInitiatedCompletion(session.origin);
       // Web 标题写入可能早于宿主会话缓存刷新，直接读取已持久化的标题。
       const live = (sessionManager.getSessionTitle(sessionId) ?? session?.title)?.trim();
       if (live && !isPlaceholderSessionTitle(live)) {
         task.title = live;
       } else if (task.title === UNNAMED_SESSION_TITLE || isPlaceholderSessionTitle(task.title)) {
         const messages = await sessionManager.getMessages(sessionId);
-        if (this.backgroundSessions.get(sessionId) !== task) return false;
+        if (this.backgroundSessions.get(sessionId) !== task) return;
         const firstUser = messages.find(message => message.role === 'user' && !message.isMeta);
         const draft = firstUser && buildSessionTitle(firstUser.content, firstUser.attachments?.[0]?.name);
         task.title = draft?.trim() ? draft : session?.title?.trim() || task.title;
       }
-      return true;
     } catch {
-      return this.backgroundSessions.get(sessionId) === task;
+      if (this.backgroundSessions.get(sessionId) !== task) return;
     }
+    return { userInitiated };
   }
 
   /**

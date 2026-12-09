@@ -1,22 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
-import type { RolePanelEntry } from '@shared/contract/roleAssets';
+import type { MailboxForwardCard, MailboxForwardSaveResult } from '@shared/contract/mailboxForward';
 import ipcService from '../../../../services/ipcService';
-import { listRoles } from '../../../../services/rolesClient';
 import { useI18n } from '../../../../hooks/useI18n';
-import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
+import { useMailboxForwardExpertOptions } from '../../../../hooks/useMailboxForwardExpertOptions';
 import { Button, IconButton, Input, Select, Toggle } from '../../../primitives';
-
-interface ForwardState {
-  connectedAddress: string | null;
-  enabled: boolean;
-  allowedSenders: string[];
-  defaultRoleId: string | null;
-  replyWithResult: boolean;
-}
-
-type SaveResult = { ok: true; state: ForwardState } | { ok: false; code: string };
 
 const ADDRESS_PATTERN = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
 
@@ -24,28 +13,20 @@ const ADDRESS_PATTERN = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
 export function MailboxForwardSection(props: { connected: boolean }) {
   const { t } = useI18n();
   const copy = t.settings.mailboxConnector.forward;
-  const localizeRole = useLocalizeRole();
-  const [state, setState] = useState<ForwardState | null>(null);
-  const [roles, setRoles] = useState<RolePanelEntry[]>([]);
+  const roleOptions = useMailboxForwardExpertOptions(props.connected);
+  const [state, setState] = useState<MailboxForwardCard | null>(null);
   const [draft, setDraft] = useState('');
   const [problem, setProblem] = useState<'invalidSender' | 'saveFailed' | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    void ipcService.invokeDomain<ForwardState>(IPC_DOMAINS.CONNECTOR, 'mailboxForwardGet')
+    void ipcService.invokeDomain<MailboxForwardCard>(IPC_DOMAINS.CONNECTOR, 'mailboxForwardGet')
       .then((loaded) => {
         if (!cancelled && Array.isArray(loaded?.allowedSenders)) setState(loaded);
       })
       .catch(() => {
         if (!cancelled) setProblem('saveFailed');
-      });
-    listRoles()
-      .then((entries) => {
-        if (!cancelled) setRoles(Array.isArray(entries) ? entries : []);
-      })
-      .catch(() => {
-        if (!cancelled) setRoles([]);
       });
     return () => {
       cancelled = true;
@@ -55,11 +36,11 @@ export function MailboxForwardSection(props: { connected: boolean }) {
   if (!state) return null;
   const current = state;
 
-  async function save(next: ForwardState) {
+  async function save(next: MailboxForwardCard) {
     setBusy(true);
     setProblem(null);
     try {
-      const result = await ipcService.invokeDomain<SaveResult>(IPC_DOMAINS.CONNECTOR, 'mailboxForwardSave', {
+      const result = await ipcService.invokeDomain<MailboxForwardSaveResult>(IPC_DOMAINS.CONNECTOR, 'mailboxForwardSave', {
         enabled: next.enabled,
         allowedSenders: next.allowedSenders,
         defaultRoleId: next.defaultRoleId ?? '',
@@ -85,15 +66,11 @@ export function MailboxForwardSection(props: { connected: boolean }) {
     void save({ ...current, allowedSenders: [...current.allowedSenders, address] });
   }
 
-  // Select value only; what the user sees is the localized expert name in roleOptions.
   const selectedExpert = current.defaultRoleId ?? '';
-  const roleOptions = [
-    { value: '', label: copy.defaultExpertNone },
-    ...roles.map((role) => ({
-      value: role.roleId,
-      label: localizeRole(role.roleId, { name: role.displayName ?? '' }).name || role.roleId,
-    })),
-  ];
+  const expert = roleOptions.find((option) => option.value === selectedExpert)?.label ?? copy.expertNameUnavailable;
+  const replyOptions = roleOptions.filter(({ value }) => !value || current.sendCapableRoleIds.includes(value));
+  const warnAboutReply = current.enabled && current.replyWithResult && Boolean(selectedExpert)
+    && !current.sendCapableRoleIds.includes(selectedExpert);
 
   return (
     <div className="mt-4 border-t border-zinc-800 pt-3" data-testid="mailbox-forward">
@@ -162,14 +139,38 @@ export function MailboxForwardSection(props: { connected: boolean }) {
               onChange={(event) => void save({ ...current, defaultRoleId: event.target.value || null })}
             />
           </label>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-zinc-300">{copy.replyWithResult}</span>
-            <Toggle
-              checked={current.replyWithResult}
-              disabled={busy}
-              aria-label={copy.replyWithResult}
-              onChange={(replyWithResult) => void save({ ...current, replyWithResult })}
-            />
+          <div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-zinc-300">{copy.replyWithResult}</span>
+              <Toggle
+                checked={current.replyWithResult}
+                disabled={busy}
+                aria-label={copy.replyWithResult}
+                onChange={(replyWithResult) => void save({ ...current, replyWithResult })}
+              />
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-zinc-400">{copy.replyWithResultHint}</p>
+            {warnAboutReply && (
+              <div className="mt-2 space-y-2">
+                <p role="status" className="text-xs text-badge-warning">{copy.replyExpertWarning.replace('{expert}', () => expert)}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    aria-label={copy.switchReplyExpert}
+                    selectSize="sm"
+                    fullWidth={false}
+                    value=""
+                    disabled={busy}
+                    options={[{ value: '', label: copy.switchReplyExpert, disabled: true },
+                      ...replyOptions.map((option) => ({ ...option, value: `role:${option.value}` }))]}
+                    onChange={(event) => void save({ ...current, defaultRoleId: event.target.value.slice('role:'.length) || null })}
+                  />
+                  <Button size="sm" variant="secondary" type="button" disabled={busy}
+                    onClick={() => void save({ ...current, replyWithResult: false })}>
+                    {copy.turnOffReplies}
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -146,7 +146,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
   const humanError = userMessage === undefined
-    ? result && !result.success ? humanizeToolError(displayError, name, t, result.metadata) : null
+    ? result && !result.success ? humanizeToolError(displayError, name, t, result.metadata, result.toolCallId) : null
     : { summary: stripAnsiCodes(userMessage), detail: structuredHostReason ? humanizeToolError(undefined, name, t, result?.metadata)?.detail : undefined };
   const remindersReadDenied = isRemindersReadAuthorizationFailure(name, result?.metadata);
   const errorDetail = humanError?.detail ?? (userMessage !== undefined || remindersReadDenied ? undefined : copy.genericErrorDetail);
@@ -386,6 +386,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                 <JsonHighlight code={JSON.stringify(result.output, null, 2)} error={!result.success} />
               ) : (
                 <CappedResultBody
+                  toolCallId={toolCall.id}
                   markdown={result.success && userMessage === undefined && !displayError && !safeBrowserComputerResult
                     && typeof result.output === 'string' && readSessionTask(result.metadata)?.outcome === 'status'}
                   text={

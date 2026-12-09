@@ -1,13 +1,21 @@
 import { COMPANION_LIMITS } from '../../../shared/constants/companion';
 
 /**
- * 引擎中断时写进助手正文的协议标记（conversationRuntime 的 [cancelled] / [未完成 — 切换会话中断] / [已被新消息打断]，
- * systemContextStack 的两个「部分回答已保留」）。桌面在渲染层消费它们，手机拿到的是原始正文 ⇒ 真机上出现一条
- * 只写着 [cancelled] 的助手消息（爸 2026-09-16 build 47）。出手机边界前剥掉；中断本身由执行结果行说明。
+ * 引擎中断时写进助手正文的协议标记（conversationRuntime 的 [cancelled] / [approval-withdrawn] /
+ * [未完成 — 切换会话中断] / [已被新消息打断]，systemContextStack 的两个「部分回答已保留」）。
+ * 桌面在渲染层消费它们，手机拿到的是原始正文 ⇒ 真机上出现一条只写着标记的助手消息
+ * （爸 2026-09-16 build 47）。出手机边界前剥掉；中断本身由执行结果行说明。
  */
-const INTERRUPTION_MARKER = /\s*\[(?:cancelled|未完成\s*[—-]\s*切换会话中断|已被新消息打断|(?:连接中断|生成中断)\s*[—-]\s*部分回答已保留)\]/giu;
+const INTERRUPTION_MARKER = /\s*\[(?:cancelled|approval-withdrawn|未完成\s*[—-]\s*切换会话中断|已被新消息打断|(?:连接中断|生成中断)\s*[—-]\s*部分回答已保留)\]/giu;
 export function stripInterruptionMarkers(content: string): string {
   return content.replace(INTERRUPTION_MARKER, '');
+}
+
+/** Marker-only assistant text is not a bubble. Partial prose and already-empty tool turns stay. */
+function visibleAssistantText(content: string): string | null {
+  const stripped = stripInterruptionMarkers(content);
+  if (!stripped.trim() && content.trim()) return null;
+  return clip(stripped);
 }
 
 function clip(text: string): string {
@@ -23,23 +31,30 @@ export function projectCompanionEvent(kind: string, value: unknown): Record<stri
     case 'message':
       if (!['user', 'assistant'].includes(String(event.role)) || typeof event.id !== 'string' || typeof event.content !== 'string' || event.isMeta === true) return null;
       {
-        const content = event.role === 'assistant' ? stripInterruptionMarkers(event.content) : event.content;
-        // 只剩标记的助手消息（工具流中断也会落标记）不发：手机上不该出现一条空白或只有标记的气泡
-        if (event.role === 'assistant' && !content.trim() && event.content.trim()) return null;
-        return { id: event.id, role: event.role, content: clip(content) };
+        const content = event.role === 'assistant' ? visibleAssistantText(event.content) : clip(event.content);
+        if (content === null) return null;
+        return { id: event.id, role: event.role, content };
       }
     case 'message_delta':
       if (event.path !== 'content' || event.role !== 'assistant' || typeof event.text !== 'string' || !['append', 'replace'].includes(String(event.op))) return null;
-      return { role: 'assistant', path: 'content', op: event.op, text: clip(event.text),
-        ...(typeof event.messageId === 'string' ? { messageId: event.messageId } : {}),
-        ...(typeof event.turnId === 'string' ? { turnId: event.turnId } : {}),
-      };
+      {
+        const text = visibleAssistantText(event.text);
+        if (text === null) return null;
+        return { role: 'assistant', path: 'content', op: event.op, text,
+          ...(typeof event.messageId === 'string' ? { messageId: event.messageId } : {}),
+          ...(typeof event.turnId === 'string' ? { turnId: event.turnId } : {}),
+        };
+      }
     case 'message_snapshot':
       if (typeof event.content !== 'string') return null;
-      return { role: 'assistant', content: clip(stripInterruptionMarkers(event.content)),
-        ...(typeof event.messageId === 'string' ? { messageId: event.messageId } : {}),
-        ...(typeof event.turnId === 'string' ? { turnId: event.turnId } : {}),
-      };
+      {
+        const content = visibleAssistantText(event.content);
+        if (content === null) return null;
+        return { role: 'assistant', content,
+          ...(typeof event.messageId === 'string' ? { messageId: event.messageId } : {}),
+          ...(typeof event.turnId === 'string' ? { turnId: event.turnId } : {}),
+        };
+      }
     case 'tool_call_start':
       return typeof event.id === 'string' && typeof event.name === 'string' ? { id: event.id, name: event.name } : null;
     case 'tool_call_end':

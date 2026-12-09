@@ -33,7 +33,7 @@ export const ActiveConversationRewindBanner: React.FC<ActiveConversationRewindBa
   disabled = false,
   onRestored,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const roleLabels = useRoleLabels();
   const currentSessionIdRef = useRef(sessionId);
   currentSessionIdRef.current = sessionId;
@@ -76,11 +76,12 @@ export const ActiveConversationRewindBanner: React.FC<ActiveConversationRewindBa
       stripLegacyTeamRecipeSeed(extractUserRequest(anchor?.message.content ?? '')),
       t.roleEditReceipt.userPrompt,
       roleLabels,
+      language,
     );
     const raw = projected.replace(/\s+/g, ' ').trim();
     const excerpt = raw.length > 24 ? `${raw.slice(0, 24)}…` : raw || null;
     return { rewindId, excerpt };
-  }, [t.roleEditReceipt.userPrompt, roleLabels]);
+  }, [t.roleEditReceipt.userPrompt, roleLabels, language]);
 
   const clearBanner = useCallback(() => {
     if (dismissTimerRef.current) {

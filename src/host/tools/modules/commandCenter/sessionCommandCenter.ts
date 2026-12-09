@@ -40,6 +40,7 @@ import { buildBackgroundTaskOverflowQuestion } from '../../../../shared/i18n/bac
 import { formatDelegateTaskReceipt, sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
 import type { SessionTaskResultStatusWordLocale } from '../../../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/sessionTaskResultLocale';
+import { stripInlineFileActionsForPlainText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 
 const WORKSPACE_REQUIRED_MESSAGE = '没有可写的项目根，请先选择项目或添加目录。';
 
@@ -128,7 +129,7 @@ function sessionTaskMeta(
     sessionTask: {
       outcome,
       tasks: tasks.map((task) => {
-        const detail = task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary;
+        const detail = stripInlineFileActionsForPlainText(task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
         return { ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
       }),
     },
@@ -241,6 +242,9 @@ export async function executeDelegateTask(
     parentRunId: ctx.runId,
     parentTurnId: ctx.turnId,
     toolCallId: ctx.currentToolCallId,
+    // 审批卡「用户原话」锚点在 spawn 这一刻捕获：排队任务可能等会话里又进了新话才开工，
+    // 开工时再查最新消息就会引用到别轮的话。
+    approvalQuoteMessageId: ctx.sourceMessageId,
   };
   const result = await getSessionCommandCenter().spawn(spawnInput);
   if (result.outcome === 'requires_choice') {
@@ -256,7 +260,7 @@ function extractOverflowAnswer(result: PromptUserResult, header: string): string
   if (result.status !== 'answered' || !result.response || result.response.declined === true) {
     return undefined;
   }
-  const raw = result.response.answers[header];
+  const raw = result.response.answers?.[header];
   const value = Array.isArray(raw) ? raw[0] : raw;
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }

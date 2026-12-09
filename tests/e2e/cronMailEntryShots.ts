@@ -29,12 +29,14 @@ const COPY = {
   zh: {
     cc: cronCenterZh.cronCenter,
     chrome: cronEditorChromeZh.editorChrome,
+    native: zhSettingsSystem.nativeConnectors,
     openSystemSettings: zhSettingsSystem.nativeConnectors.openAutomationSettings,
     newTask: '新任务',
   },
   en: {
     cc: cronCenterEn.cronCenter,
     chrome: cronEditorChromeEn.editorChrome,
+    native: enSettingsSystem.nativeConnectors,
     openSystemSettings: enSettingsSystem.nativeConnectors.openAutomationSettings,
     newTask: 'New task',
   },
@@ -284,14 +286,14 @@ for (const lang of ['zh', 'en'] as const) {
     // denied-after-ready（FB-541：缓存 ready 后 -1743）走 not-authorized 同款验收：
     // 专用「未授权」提示 +「打开系统设置」+「重试」，而不是只有重试的通用 read-error 提示。
     test.skip(!['not-authorized', 'denied-after-ready', 'unsupported', 'not-enabled'].includes(STATE), '仅不可用态跑');
-    const { cc, openSystemSettings } = COPY[lang];
+    const { cc, native, openSystemSettings } = COPY[lang];
     await useLanguage(page, lang);
     await waitForAppReady(page);
     await openEditorOnMailSchedule(page, lang);
 
     const notAuthorized = STATE === 'not-authorized' || STATE === 'denied-after-ready';
     const expected = notAuthorized
-      ? cc.eventMailUnavailableNotAuthorized
+      ? native.grid.detailCode.automation_not_authorized.replace('{name}', native.grid.labels.mail)
       : STATE === 'unsupported' ? cc.eventMailUnavailablePlatform : cc.eventMailUnavailableNotEnabled;
     // 没授权：系统设置（macOS 记住了拒绝，不会再弹窗）+ 重试；没启用：Neo 的连接器设置；平台不支持：无可修复动作。
     const buttons = notAuthorized

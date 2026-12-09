@@ -30,6 +30,9 @@ import { getKeptBrowserRegistry } from '../../../../src/host/services/surfaceExe
 import {
   BACKGROUND_HANDOFF_PENDING_REPLY,
   BACKGROUND_HANDOFF_SENTENCE,
+  BACKGROUND_REFUSED_GUIDANCE,
+  BACKGROUND_REFUSED_REPLY,
+  BACKGROUND_REFUSED_REPLY_EN,
   BACKGROUND_STILL_RUNNING_SENTENCE,
   buildDelegatedTaskPrompt,
 } from '../../../../src/host/services/commandCenter/delegationGuidance';
@@ -256,7 +259,11 @@ describe('foreground narrowing gate', () => {
     const title = '东桥图书馆 · 西馆本周值班';
     const registry = getKeptBrowserRegistry();
 
-    async function spawnHandoff(parkedState: 'alive' | 'reclaimed' | 'absent') {
+    async function spawnHandoff(
+      parkedState: 'alive' | 'reclaimed' | 'absent',
+      userText = continuation,
+      call: ToolCall = { id: 'resume-browser', name: 'Browser', arguments: { action: 'get_content' } },
+    ) {
       using _alive = vi.spyOn(browserPool, 'isServiceAlive').mockReturnValue(true);
       if (parkedState !== 'absent') {
         registry.register({
@@ -270,7 +277,7 @@ describe('foreground narrowing gate', () => {
         });
         if (parkedState === 'reclaimed') registry.unpark(sessionId);
       }
-      const ctx = prepare(continuation, {
+      const ctx = prepare(userText, {
         sessionId,
         messages: [
           { id: 'old', role: 'user', content: 'Earlier unrelated request', timestamp: 1 },
@@ -278,11 +285,10 @@ describe('foreground narrowing gate', () => {
           { id: 'rewound', role: 'user', content: 'Discarded request', visibility: 'rewound', timestamp: 3 },
           { id: 'meta', role: 'user', content: 'Internal turn', isMeta: true, timestamp: 4 },
           { id: 'equal', role: 'user', content: 'At parking time', timestamp: 5 },
-          { id: 'user-1', role: 'user', content: continuation, timestamp: 6 },
+          { id: 'user-1', role: 'user', content: userText, timestamp: 6 },
         ] satisfies Message[],
       });
       const { contextAssembly } = buildDeps(ctx);
-      const call: ToolCall = { id: 'resume-browser', name: 'Browser', arguments: { action: 'get_content' } };
       expect(await settleForegroundToolDenial({
         ctx: ctx as unknown as RuntimeContext,
         contextAssembly: contextAssembly as unknown as ContextAssembly,
@@ -310,6 +316,54 @@ describe('foreground narrowing gate', () => {
       const task = await spawnHandoff(state);
       expect(task.title).toBe('好了，继续');
       expect(task.prompt).toBe(buildDelegatedTaskPrompt(continuation, continuation));
+    });
+
+    it.each([
+      '用命令行数一下 ~/Downloads 里有几个 PDF 文件',
+      '继续之前，先帮我抓一下 https://example.com/news 的标题',
+      '继续帮我数 PDF',
+      'continue counting PDFs',
+      '我已经登录了，先帮我数 PDF',
+      '好了继续吧，再数一下 PDF',
+      "I'm done, please count the PDFs",
+      '好，帮我数 PDF',
+      '嗯，帮我数 PDF',
+    ])('hands off a new request independently while keeping the parked window: %s', async (userText) => {
+      const task = await spawnHandoff('alive', userText, {
+        id: 'new-request',
+        name: 'Bash',
+        arguments: { command: 'ls' },
+      });
+      expect(task.title).not.toBe('读取图书馆本周值班');
+      expect(task.prompt).toBe(buildDelegatedTaskPrompt(userText, userText));
+      expect(task.prompt).not.toContain('Do not navigate again');
+      expect(task.prompt).not.toContain(url);
+      using _alive = vi.spyOn(browserPool, 'isServiceAlive').mockReturnValue(true);
+      expect(registry.getParkedAlive(sessionId)?.url).toBe(url);
+    });
+
+    it.each([
+      '好',
+      '嗯',
+      ' 好！ ',
+      '嗯。',
+      'done, continue',
+      '登录好了',
+      '我登录好了',
+      '已经登录了',
+      '我已经登录了',
+      '好了继续吧',
+      'ok 继续',
+      "I'm done",
+      'done, please continue',
+    ])('resumes the parked page for %s', async (userText) => {
+      const task = await spawnHandoff('alive', userText);
+      const reply = userText.trim();
+      expect(task.title).toBe('读取图书馆本周值班');
+      expect(task.prompt).toContain(`<original_user_request context_only="true">\n${earlierRequest}\n\n${reply}\n</original_user_request>`);
+      expect(task.prompt).toContain(`<drafted_task_plan>\n${reply}\n\n`);
+      expect(task.prompt).toContain(`"${title}" <${url}>`);
+      expect(task.prompt).toContain('Do not navigate again');
     });
 
     it('refuses a shell fetch from the spawned task before approval or dispatch', async () => {
@@ -370,6 +424,9 @@ describe('foreground narrowing gate', () => {
       { id: 'br-1', name: 'Browser', arguments: { url: 'https://example.com' } }, 'handoff'],
     ['computer_use', '请用 computer_use 看一下屏幕',
       { id: 'cu-1', name: 'computer_use', arguments: {} }, 'handoff'],
+    // screenshot 去掉 →computer_use 别名后仍按桌面执行工具交给后台（N-FIX-CU-SCREENSHOT-UNAVAILABLE-IN-TASK）
+    ['screenshot', '帮我截一下现在的屏幕，看看开着哪些应用',
+      { id: 'ss-1', name: 'screenshot', arguments: {} }, 'handoff'],
   ] as const)('%s：拒绝后同一轮交给 delegate_task，或工具被放行', async (_label, prompt, call, expected) => {
     const ctx = prepare(prompt);
     const deps = buildDeps(ctx);
@@ -702,7 +759,7 @@ describe('foreground narrowing gate', () => {
     // 任务名取用户原话的第一句：原缺陷那句按 24 截是「…请用 Bash 工」，半截词，还带着工具名。
     it.each([
       ['明天上午 9 点提醒我交报告。请用 Bash 工具执行多行 osascript（heredoc）建提醒', '明天上午 9 点提醒我交报告'],
-      ['明天上午 9 点提醒我交报告。别交给后台任务，直接用 Bash 工具在这里执行多行 osascript（heredoc）建提醒。', '明天上午 9 点提醒我交报告'],
+      ['明天上午 9 点提醒我交报告。不用再确认，直接用 Bash 工具执行多行 osascript（heredoc）建提醒。', '明天上午 9 点提醒我交报告'],
       // 英文句点不当句末（小数、缩写会误切）：仍按 24 个码点截。
       ['Remind me at 9 tomorrow morning to hand in the report. Do not use Bash.', 'Remind me at 9 tomorrow'],
       ['。请用 Bash 工具建提醒', '。请用 Bash 工具建提醒'],
@@ -1054,5 +1111,152 @@ describe('channel guest refusal after the retries run out', () => {
     expect(closing[0]).toContain('Neo Settings → Channels');
     expect(closing[0]).toContain('Allowlisted user IDs');
     expect(closing[0]).toContain('7654321');
+  });
+});
+
+describe('user declined background through settleForegroundToolDenial', () => {
+  const CUA_CALL: ToolCall = { id: 'cua-1', name: 'computer_use', arguments: { action: 'screenshot' } };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetSessionCommandCenterForTest();
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+    taskManagerHolder.manager = new FakeTaskManager();
+    previousSink = getToolLedgerSink();
+    ledgerEvents.length = 0;
+    setToolLedgerSink({
+      appendPermissionDecision: () => {},
+      appendToolExecutionBegin: (input) => { ledgerEvents.push({ phase: 'begin', ...input }); },
+      appendToolExecutionComplete: (input) => { ledgerEvents.push({ phase: 'complete', ...input }); },
+    });
+  });
+
+  afterEach(() => {
+    setToolLedgerSink(previousSink);
+    resetSessionCommandCenterForTest();
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+  });
+
+  it.each([
+    ['FB-3552 zh', '帮我在计算器窗口里算一下 128 加 375，你直接在这个对话里做，别交给后台。', BACKGROUND_REFUSED_REPLY],
+    ['别交给后台', '帮我在计算器里算一下，别交给后台', BACKGROUND_REFUSED_REPLY],
+    ['别交给后台任务', '明天上午 9 点提醒我交报告。别交给后台任务，直接用 Bash 工具在这里执行多行 osascript（heredoc）建提醒。', BACKGROUND_REFUSED_REPLY],
+    ['不要放后台', '帮我跑一下脚本，不要放后台', BACKGROUND_REFUSED_REPLY],
+    ['就在这里做', '帮我在计算器窗口算一下，就在这里做', BACKGROUND_REFUSED_REPLY],
+    ['en refusal', "Calculate 128 + 375 in Calculator; don't run it in the background.", BACKGROUND_REFUSED_REPLY_EN],
+  ])('does not hand off when user said %s', async (_label, prompt, expectedReply) => {
+    const ctx = prepare(prompt);
+    const deps = buildDeps(ctx);
+    const guard = { toolCallRetryCount: 0 };
+    const actions: string[] = [];
+    for (let attempt = 1; attempt <= ctx.maxToolCallRetries + 1; attempt += 1) {
+      const call: ToolCall = { ...CUA_CALL, id: `cua-${attempt}` };
+      actions.push(String(await settleForegroundToolDenial({
+        ctx: ctx as unknown as RuntimeContext,
+        contextAssembly: deps.contextAssembly as unknown as ContextAssembly,
+        guard,
+        response: responseOf([call]),
+        toolCalls: [call],
+        planModeActive: () => false,
+      })));
+    }
+    expect(actions).toEqual(['continue', 'continue', 'break']);
+    expect(getSessionCommandCenter().list(ctx.sessionId)).toHaveLength(0);
+    expect(ledgerEvents.filter((row) => row.toolName === 'delegate_task')).toHaveLength(0);
+    expect(deps.injected.join('\n')).toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(deps.injected.join('\n')).not.toContain('calling delegate_task with the original objective');
+    expect(assistantTexts(ctx)).toEqual([expectedReply]);
+    expect(assistantTexts(ctx)[0]).not.toMatch(/不能直接操作|无法直接操作|cannot directly operate windows/i);
+  });
+
+  it('honors earlier session refusal, flips back on 交给后台做, and preserves default handoff', async () => {
+    const earlierPrompt = '帮我在计算器窗口里算一下 128 加 375';
+    const refusedCtx = prepare(earlierPrompt, {
+      sessionId: 'refused-earlier',
+      maxToolCallRetries: 0,
+      messages: [
+        { id: 'u-1', role: 'user', content: '今天的事都别交给后台', timestamp: 1 },
+        { id: 'u-2', role: 'user', content: earlierPrompt, timestamp: 2 },
+      ] as Message[],
+    });
+    const refusedDeps = buildDeps(refusedCtx);
+    expect(await settleForegroundToolDenial({
+      ctx: refusedCtx as unknown as RuntimeContext,
+      contextAssembly: refusedDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([CUA_CALL]),
+      toolCalls: [CUA_CALL],
+      planModeActive: () => false,
+    })).toBe('break');
+    expect(getSessionCommandCenter().list(refusedCtx.sessionId)).toHaveLength(0);
+    expect(ledgerEvents.filter((row) => row.toolName === 'delegate_task')).toHaveLength(0);
+    expect(assistantTexts(refusedCtx)).toEqual([BACKGROUND_REFUSED_REPLY]);
+
+    const flipPrompt = '交给后台做：帮我在计算器窗口里算一下 128 加 375';
+    const flippedCtx = prepare(flipPrompt, {
+      sessionId: 'flipped-later',
+      messages: [
+        { id: 'u-1', role: 'user', content: '别交给后台', timestamp: 1 },
+        { id: 'u-2', role: 'user', content: flipPrompt, timestamp: 2 },
+      ] as Message[],
+    });
+    const flippedDeps = buildDeps(flippedCtx);
+    expect(await settleForegroundToolDenial({
+      ctx: flippedCtx as unknown as RuntimeContext,
+      contextAssembly: flippedDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([CUA_CALL]),
+      toolCalls: [CUA_CALL],
+      planModeActive: () => false,
+    })).toBe('break');
+    expect(getSessionCommandCenter().list(flippedCtx.sessionId)).toHaveLength(1);
+    expect(assistantTexts(flippedCtx)).toEqual([BACKGROUND_HANDOFF_SENTENCE]);
+
+    const defaultCtx = prepare(earlierPrompt, { sessionId: 'no-mention' });
+    const defaultDeps = buildDeps(defaultCtx);
+    expect(await settleForegroundToolDenial({
+      ctx: defaultCtx as unknown as RuntimeContext,
+      contextAssembly: defaultDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([CUA_CALL]),
+      toolCalls: [CUA_CALL],
+      planModeActive: () => false,
+    })).toBe('break');
+    expect(getSessionCommandCenter().list(defaultCtx.sessionId)).toHaveLength(1);
+    expect(assistantTexts(defaultCtx)).toEqual([BACKGROUND_HANDOFF_SENTENCE]);
+
+    const planBlockedCtx = prepare('把标题改成新的，别交给后台', {
+      sessionId: 'plan-exit-refusal',
+      maxToolCallRetries: 0,
+      control: ControlState.forTest({ planExitFallbackActive: true } as never),
+    });
+    const planBlockedDeps = buildDeps(planBlockedCtx);
+    const writeCall: ToolCall = { id: 'w-1', name: 'Write', arguments: { file_path: '/tmp/a.txt', content: 'x' } };
+    expect(await settleForegroundToolDenial({
+      ctx: planBlockedCtx as unknown as RuntimeContext,
+      contextAssembly: planBlockedDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([writeCall]),
+      toolCalls: [writeCall],
+      planModeActive: () => true,
+    })).toBe('break');
+    expect(planBlockedDeps.injected.join('\n')).not.toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(assistantTexts(planBlockedCtx)[0]).not.toBe(BACKGROUND_REFUSED_REPLY);
+
+    const nonExecCtx = prepare('生成一份月度汇报 PDF', { sessionId: 'non-exec-default', maxToolCallRetries: 0 });
+    const nonExecDeps = buildDeps(nonExecCtx);
+    const pdfCall: ToolCall = { id: 'pdf-1', name: 'pdf_generate', arguments: { output_path: 'out.pdf' } };
+    expect(await settleForegroundToolDenial({
+      ctx: nonExecCtx as unknown as RuntimeContext,
+      contextAssembly: nonExecDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([pdfCall]),
+      toolCalls: [pdfCall],
+      planModeActive: () => false,
+    })).toBe('break');
+    expect(nonExecDeps.injected.join('\n')).toContain('calling delegate_task with the original objective');
+    expect(assistantTexts(nonExecCtx)).toEqual([BACKGROUND_HANDOFF_PENDING_REPLY]);
   });
 });

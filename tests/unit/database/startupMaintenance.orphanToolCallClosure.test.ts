@@ -333,6 +333,50 @@ describe('startup maintenance orphan tool-call closure', () => {
     });
   });
 
+  // 提问卡等回答时进程崩溃：续跑模型读到的清算文本不能让它以为提问卡本身坏了、从而改在正文里
+  // 用 (!send) 链接提问（N-FIX-RESUMED-RUN-CRASH-SETTLE-TEXT-MISLEADS-QUESTION-CARD）；
+  // 同一条 assistant 消息里的非提问工具仍逐字拿原占位句。
+  it('tells the resumed model to re-ask an interrupted question card and keeps the plain placeholder for other tools', () => {
+    createSession('question-crashed', 'running');
+    const questions = [{
+      header: 'Launch date',
+      question: 'monday.md says Dec 5 and tuesday.md says Dec 9. Which date should summary.md use?',
+      options: [{ label: 'Dec 5', description: 'From monday.md' }, { label: 'Dec 9', description: 'From tuesday.md' }],
+    }];
+    sessionRepo.addMessage('question-crashed', {
+      id: 'assistant-question',
+      role: 'assistant',
+      content: '',
+      timestamp: 10,
+      toolCalls: [
+        { id: 'call-ask', name: 'AskUserQuestion', arguments: { questions } },
+        { id: 'call-ask-alias', name: 'ask_user_question', arguments: { questions } },
+        { id: 'call-bash', name: 'Bash', arguments: { command: 'cat monday.md tuesday.md' } },
+      ],
+    });
+
+    runMaintenance();
+
+    const closure = sessionRepo.getMessages('question-crashed')[1];
+    expect(closure.id).toBe('assistant-question:interrupted-tool-results');
+    const settleText = (toolCallId: string): string =>
+      closure.toolResults?.find((result) => result.toolCallId === toolCallId)?.error ?? '';
+    for (const toolCallId of ['call-ask', 'call-ask-alias']) {
+      const text = settleText(toolCallId);
+      expect(text).toContain('previous app process that stopped, not this question card');
+      expect(text).toContain('the question was never answered');
+      expect(text).toContain('call this same tool again with the same question');
+      expect(text).toContain('that is not a rerun of a failed command');
+      expect(text).toContain('do not ask it in your reply text or as (!send) links');
+      // 前缀逐字不变：renderer 的 isToolInterruptionPlaceholder 靠它显示「已中断」
+      expect(text.slice(0, INTERRUPTED_PLACEHOLDER.length + 2)).toBe(`${INTERRUPTED_PLACEHOLDER}. `);
+      // 不得出现让模型放弃这个工具的说法
+      expect(text).not.toMatch(/\b(?:do not|don't|never|avoid)\s+(?:call|calling|retry|retrying|use|using|re-?run)\b/i);
+      expect(text).not.toMatch(/\b(?:question card|card|tool)\s+(?:crashed|failed|is broken|is unavailable)\b/i);
+    }
+    expect(settleText('call-bash')).toBe(INTERRUPTED_PLACEHOLDER);
+  });
+
   it('keeps the immutable crash-recovery append when the session already has a branch', () => {
     const sessionId = 'branched-crashed';
     createSession(sessionId, 'running');

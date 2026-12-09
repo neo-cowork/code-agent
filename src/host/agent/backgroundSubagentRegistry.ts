@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import type { SubagentResult } from './subagentExecutorTypes';
 import { AgentFailureCode, inferAgentFailureCode, type AgentFailureCode as AgentFailureCodeType } from '../../shared/contract/agentFailure';
 import { createLogger } from '../services/infra/logger';
+import { taskNoticeMark } from '../services/infra/taskNoticeMarks';
 import {
   getBackgroundSubagentDurableLedger,
   isBackgroundSubagentDurableArmed,
@@ -35,6 +36,8 @@ import {
   type SubagentCompletionKind,
   type SubagentCompletionRecord,
 } from './subagentCompletionNotification';
+
+import { abortBackgroundQuestionsForHelper, hasBackgroundQuestionAtShutdown } from '../tools/utils/backgroundQuestionLedger';
 
 const logger = createLogger('BackgroundSubagentRegistry');
 
@@ -69,6 +72,10 @@ interface BackgroundSubagentEntry extends BackgroundSubagentHandle {
   liveProgress?: BackgroundSubagentProgressSnapshot;
   /** 用户 Stop 时触发该 run 独立 controller 的 abort；不进 getStatus/list。 */
   abort?: () => void;
+  /** Set at registration when the parent's idle wake owns this helper's completion banner. */
+  parentWakeOwnsNotice?: boolean;
+  /** Session task-notice watermark captured when this helper completed or yielded its banner. */
+  parentWakeNoticeMark?: number;
 }
 
 export interface BackgroundSubagentScopeFilter {
@@ -158,6 +165,11 @@ export class BackgroundSubagentRegistry {
         ? { declaredOutputs: options.declaredOutputs }
         : {}),
       ...(options.abort ? { abort: options.abort } : {}),
+      // The parent's idle wake owns this helper's completion banner; capture the session notice
+      // watermark when the helper completes or yields its banner rather than at spawn time.
+      ...(options.sessionId && options.onComplete && !options.suppressIdleWake
+        ? { parentWakeOwnsNotice: true }
+        : {}),
     });
     return agentId;
   }
@@ -207,6 +219,7 @@ export class BackgroundSubagentRegistry {
   }
 
   private persistUserStop(entry: BackgroundSubagentEntry): Promise<void> {
+    if (hasBackgroundQuestionAtShutdown(entry.agentId)) return Promise.resolve();
     return entry.userStopPersisted ??= Promise.resolve(entry.durableSession)
       .then((ledger) => ledger?.noteUserStop(entry.agentId))
       .catch((error: unknown) => {
@@ -246,6 +259,9 @@ export class BackgroundSubagentRegistry {
       ...(options.completionKind ? { completionKind: options.completionKind } : {}),
       ...(options.declaredOutputs && options.declaredOutputs.length > 0
         ? { declaredOutputs: options.declaredOutputs }
+        : {}),
+      ...(options.sessionId && options.onComplete && !options.suppressIdleWake
+        ? { parentWakeOwnsNotice: true }
         : {}),
     });
     return options.agentId;
@@ -313,7 +329,7 @@ export class BackgroundSubagentRegistry {
   }
 
   private async finalizeDurable(entry: BackgroundSubagentEntry): Promise<void> {
-    if (!entry.durableSession) return;
+    if (!entry.durableSession || hasBackgroundQuestionAtShutdown(entry.agentId)) return;
     let ledger: BackgroundSubagentDurableLedger;
     try {
       ledger = await entry.durableSession;
@@ -400,6 +416,8 @@ export class BackgroundSubagentRegistry {
   }
 
   private async recordCompletion(entry: BackgroundSubagentEntry, options: BackgroundSubagentOptions): Promise<void> {
+    abortBackgroundQuestionsForHelper(entry.agentId);
+    if (hasBackgroundQuestionAtShutdown(entry.agentId)) return;
     this.liveProgressByAgent.delete(entry.agentId);
     const userApprovals = this.userApprovalsByAgent.get(entry.agentId);
     this.userApprovalsByAgent.delete(entry.agentId);
@@ -454,6 +472,9 @@ export class BackgroundSubagentRegistry {
         );
       } catch (error) { logger.warn('Failed to record background cancelled note', error); }
     }
+    if (entry.parentWakeOwnsNotice && entry.sessionId) {
+      entry.parentWakeNoticeMark ??= taskNoticeMark(entry.sessionId);
+    }
     if (!this.queuedNotificationKeys.has(record.dedupeKey)) {
       this.queuedNotificationKeys.add(record.dedupeKey);
       this.pendingNotifications.push(record);
@@ -490,7 +511,8 @@ export class BackgroundSubagentRegistry {
   private toHandle(entry: BackgroundSubagentEntry): BackgroundSubagentHandle {
     const {
       done: _done, liveProgress: _liveProgress, abort: _abort, cancelRequested: _cancelRequested,
-      durableSession: _durableSession, userStopPersisted: _userStopPersisted, ...handle
+      durableSession: _durableSession, userStopPersisted: _userStopPersisted,
+      parentWakeOwnsNotice: _parentWakeOwnsNotice, parentWakeNoticeMark: _parentWakeNoticeMark, ...handle
     } = entry;
     return handle;
   }
@@ -519,7 +541,7 @@ export class BackgroundSubagentRegistry {
   } & (
     | { status: 'cancelled'; failureCode: AgentFailureCode.CancelledByUser }
     | { status?: 'failed'; failureCode?: AgentFailureCode.ParentGone }
-  )): SubagentCompletionRecord {
+  ), options: { enqueue: boolean } = { enqueue: true }): SubagentCompletionRecord {
     const interrupted = 'Background subagent was interrupted by an application restart before it finished '
       + '(interrupted_by_restart). Its final result is unavailable; inspect the session and '
       + 'decide whether to spawn it again.';
@@ -546,7 +568,7 @@ export class BackgroundSubagentRegistry {
       runId: input.runId,
       treeId: input.treeId,
     });
-    if (!this.queuedNotificationKeys.has(record.dedupeKey)) {
+    if (options.enqueue && !this.queuedNotificationKeys.has(record.dedupeKey)) {
       this.queuedNotificationKeys.add(record.dedupeKey);
       this.pendingNotifications.push(record);
     }
@@ -609,6 +631,20 @@ export class BackgroundSubagentRegistry {
       this.pendingNotifications.push(record);
     }
     return record;
+  }
+
+  /** Records the session's notice watermark when a wake-owned helper yields its completion banner. */
+  withholdCompletionNotice(sessionId: string, agentId: string): boolean {
+    const entry = this.entries.get(agentId);
+    if (entry?.sessionId !== sessionId || !entry.parentWakeOwnsNotice) return false;
+    entry.parentWakeNoticeMark = taskNoticeMark(sessionId);
+    return true;
+  }
+
+  /** Session task-notice watermark captured when a wake-owned helper completed or yielded its banner. */
+  parentWakeNoticeMark(sessionId: string, agentId: string): number | undefined {
+    const entry = this.entries.get(agentId);
+    return entry?.sessionId === sessionId ? entry.parentWakeNoticeMark : undefined;
   }
 
   drainCompletionNotifications(scope?: BackgroundSubagentScopeFilter): SubagentCompletionRecord[] {

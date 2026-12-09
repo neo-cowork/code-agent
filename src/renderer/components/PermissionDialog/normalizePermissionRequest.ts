@@ -1,0 +1,101 @@
+// ============================================================================
+// normalizePermissionRequest - 将共享契约 PermissionRequest 映射为渲染层本地类型
+// ============================================================================
+
+import { isEditableTool, type PermissionRequest as ContractPermissionRequest } from '@shared/contract';
+import type { PermissionRequest, PermissionType } from './types';
+
+function stringField(source: object, key: string): string | undefined {
+  const value = (source as Record<string, unknown>)[key];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function unknownField(source: object, key: string): unknown {
+  return (source as Record<string, unknown>)[key];
+}
+
+// 将共享类型的 PermissionRequest 转换为本地类型
+export function normalizePermissionRequest(
+  request: ContractPermissionRequest
+): PermissionRequest {
+  return {
+    id: request.id,
+    sessionId: request.sessionId,
+    agentId: request.agentId,
+    backgroundTask: request.backgroundTask,
+    backgroundLane: request.backgroundLane,
+    forceConfirm: request.forceConfirm,
+    tool: request.tool,
+    type: request.type as PermissionType,
+    reason: request.reason,
+    reasonCode: request.reasonCode,
+    argsPreview: request.argsPreview,
+    dangerLevel: request.dangerLevel,
+    riskClass: request.riskClass,
+    handback: request.handback,
+    boundary: request.boundary,
+    details: {
+      pluginId: request.details.pluginId,
+      pluginName: request.details.pluginName,
+      outboundMasked: request.details.outboundMasked,
+      approvedBeforeRestart: request.details.approvedBeforeRestart,
+      filePath: request.details.path,
+      command: request.details.command,
+      url: request.details.url,
+      changes: request.details.changes,
+      server: request.details.server,
+      toolName: request.details.toolName,
+      connectorAccess: request.details.connectorAccess,
+      purpose: request.details.purpose,
+      userRequest: request.outsideAgentTurn ? undefined : request.details.userRequest,
+      startedByAutomation: request.details.startedByAutomation,
+      startedByFirstWake: request.details.startedByFirstWake,
+      scheduledTaskName: request.details.scheduledTaskName,
+      commandRiskLevel: request.details.commandRiskLevel,
+      commandSecurityFlags: request.details.commandSecurityFlags,
+      affectedPath: request.details.affectedPath,
+      affectedFileCount: request.details.affectedFileCount,
+      pathDisplay: request.details.pathDisplay,
+      targetKind: request.details.targetKind,
+      standingGrantTarget: request.details.standingGrantTarget,
+      browserSessionGrant: request.details.browserSessionGrant,
+      targetApp: request.details.targetApp,
+      triggeredByAgentMessage: request.details.triggeredByAgentMessage,
+      method: request.details.method,
+      body: request.details.body,
+      connectorTokenAttached: request.details.connectorTokenAttached,
+      path: request.details.path,
+      file: request.details.file,
+      requestedAccess: request.details.requestedAccess,
+      access: stringField(request.details, 'access'),
+      preview: request.details.preview,
+      roleId: stringField(request.details, 'roleId'),
+      before: unknownField(request.details, 'before'),
+      after: unknownField(request.details, 'after'),
+      sandbox: request.details.sandbox,
+      deniedPath: request.details.deniedPath,
+      action: request.details.action,
+      from_ms: unknownField(request.details, 'from_ms'),
+      to_ms: unknownField(request.details, 'to_ms'),
+      calendar: unknownField(request.details, 'calendar'),
+      until: unknownField(request.details, 'until'),
+      event: unknownField(request.details, 'event'),
+      reason: unknownField(request.details, 'reason'),
+      sensitiveStep: request.details.sensitiveStep,
+      title: stringField(request.details, 'title'),
+      subject: stringField(request.details, 'subject'),
+      to: unknownField(request.details, 'to'),
+      name: stringField(request.details, 'name'),
+      operation: stringField(request.details, 'operation'),
+      macro_name: stringField(request.details, 'macro_name'),
+      file_path: stringField(request.details, 'file_path'),
+      output_path: stringField(request.details, 'output_path'),
+    },
+    // 可编辑工具才带原参数（host 默认分支 details = {...params} + 透传字段）；其余不背这份
+    rawArgs: isEditableTool(request.tool) ? (request.details as Record<string, unknown>) : undefined,
+    timestamp: request.timestamp,
+    decisionTrace: request.decisionTrace,
+    resolved: request.resolved,
+    decision: request.decision,
+  };
+}

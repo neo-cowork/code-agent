@@ -136,6 +136,7 @@ describe('SessionCommandCenter', () => {
       { relayedInput: { source: 'delegated-task', taskId: spawned.task.id, title: '任务 1' } },
       PROJECT_SCOPE,
       '任务 1',
+      '任务1',
     );
     expect(getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' })).toEqual([
       expect.objectContaining({

@@ -46,6 +46,10 @@ import {
   Users,
   KeyRound,
   Network,
+  List,
+  CircleAlert,
+  ChartNoAxesColumnIncreasing,
+  MessagesSquare,
 } from 'lucide-react';
 import { useAppStore } from '../../../stores/appStore';
 import { useAuthStore } from '../../../stores/authStore';
@@ -95,6 +99,10 @@ export const WIDE_SETTINGS_TABS = new Set<SettingsTab>([
   'workspace',
   'adminUsers',
   'adminEntitlements',
+  'adminSessions',
+  'adminQuality',
+  'adminErrors',
+  'adminFeedback',
 ]);
 
 // Tab Components: the settings shell loads only the active tab. Keep the shell
@@ -178,7 +186,7 @@ function SettingsTabSkeleton() {
     </div>
   );
 }
-// 用户管理 / 邀请码 / 控制平面 / 能力治理四个 tab 已迁 admin-console（2026-07 方案 9C），
+// 用户管理 / 邀请码 / 控制平面 / 能力治理四个旧 tab 已随管理面重构下线（2026-07 方案 9C）；
 // 组件文件保留在 ./tabs 下待清死代码，但设置页不再 import、不提供任何入口。
 import ipcService from '../../../services/ipcService';
 import { useBundledCapabilityStore } from '../../../stores/bundledCapabilityStore';
@@ -223,6 +231,10 @@ export function buildSettingsTabGroups({
     { id: 'adminUsers', label: t.settings.tabs.adminUsers, icon: <Users className="w-4 h-4" /> },
     { id: 'adminEntitlements', label: t.settings.tabs.adminEntitlements, icon: <KeyRound className="w-4 h-4" /> },
     { id: 'adminRelays', label: t.settings.tabs.adminRelays, icon: <Network className="w-4 h-4" /> },
+    { id: 'adminSessions', label: t.settings.tabs.adminSessions, icon: <List className="w-4 h-4" /> },
+    { id: 'adminQuality', label: t.settings.tabs.adminQuality, icon: <ChartNoAxesColumnIncreasing className="w-4 h-4" /> },
+    { id: 'adminErrors', label: t.settings.tabs.adminErrors, icon: <CircleAlert className="w-4 h-4" /> },
+    { id: 'adminFeedback', label: t.settings.tabs.adminFeedback, icon: <MessagesSquare className="w-4 h-4" /> },
     // 模型与能力
     { id: 'model', label: t.settings.tabs.model, icon: <Brain className="w-4 h-4" /> },
     { id: 'visualModels', label: t.settings.tabs.visualModels, icon: <ImageIcon className="w-4 h-4" /> },

@@ -32,7 +32,6 @@ const NATIVE_EXTERNALS = [
   'chromium-bidi',
   'sharp',
   'node-pty',
-  '@ui-tars/sdk',
   'onnxruntime-node',
 ];
 
@@ -229,18 +228,27 @@ const inkCjsCompatPlugin: esbuild.Plugin = {
       contents: readFileSync(args.path, 'utf8').replaceAll("process.env['DEV'] === 'true'", 'false'),
       loader: 'js',
     }));
-    // marked-terminal 顶层静态 import cli-highlight（拖入 highlight.js + parse5，
-    // MB 级），P1 代码块不高亮：源码层剔除 import 并把调用点改成 markdown 样式
-    // 函数直出（与其 catch 分支行为一致）；后续要做高亮时移除此 onLoad 即可
-    buildApi.onLoad({ filter: /node_modules[\\/]marked-terminal[\\/]index\.js$/ }, (args) => ({
-      contents: readFileSync(args.path, 'utf8')
-        .replace("import { highlight as highlightCli } from 'cli-highlight';", '')
-        .replace(
-          'return highlightCli(code, Object.assign({}, { language }, hightlightOpts));',
-          'return style(code);',
-        ),
-      loader: 'js',
-    }));
+    // marked-terminal 顶层静态 import emphasize 的 all 语法包（拖入整套 highlight.js
+    // grammars，MB 级），P1 代码块不高亮：源码层剔除依赖并让 highlight 直走 markdown
+    // 样式 fallback。每个替换都必须命中：升级后源码漂移时直接 fail build，
+    // 不能让 grammar 包静默回到 CLI bundle。
+    buildApi.onLoad({ filter: /node_modules[\\/]marked-terminal[\\/]dist[\\/]index\.js$/ }, (args) => {
+      const replaceRequired = (source: string, marker: string, replacement: string): string => {
+        if (!source.includes(marker)) {
+          throw new Error(`marked-terminal highlight strip marker missing: ${marker}`);
+        }
+        return source.replace(marker, replacement);
+      };
+      let contents = readFileSync(args.path, 'utf8');
+      contents = replaceRequired(contents, 'import { all, createEmphasize } from "emphasize";', '');
+      contents = replaceRequired(contents, 'const emphasize = createEmphasize(all);', 'const emphasize = null;');
+      contents = replaceRequired(
+        contents,
+        'if (!shouldColorize()) return code;',
+        'if (!shouldColorize()) return code;\n\treturn fallback(code);',
+      );
+      return { contents, loader: 'js' };
+    });
   },
 };
 

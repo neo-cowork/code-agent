@@ -17,7 +17,14 @@
 // 必须显式 retry 或 cancel 才能放行后续流程。
 // ============================================================================
 
-export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft';
+export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft' | 'user_question' | 'cloud_cron_approval';
+
+export interface BackgroundUserQuestionPayload {
+  request: import('./question').UserQuestionRequest & { sessionId: string };
+  requesterName: string;
+  sessionId: string;
+  askedAt: number;
+}
 
 export interface OutboundDraftInboxItem {
   id: string;
@@ -125,7 +132,7 @@ export interface ToolApprovalPayload {
 /** 收件箱「等待批准的操作」分组的行数据（B2）。id=requestId，回传 permissionResponse 用。 */
 export interface ParkedApprovalInboxItem {
   id: string;
-  kind?: 'tool_approval' | 'directory_access' | 'channel_pairing' | 'launch';
+  kind?: 'tool_approval' | 'directory_access' | 'channel_pairing' | 'launch' | 'cloud_cron_approval';
   sessionId: string | null;
   /** kind='launch' only: how many team members the pending launch would start. */
   launchMemberCount?: number;
@@ -139,8 +146,8 @@ export interface ParkedApprovalInboxItem {
   displayAction?: string;
   /** epoch ms，UI 算等待时长 */
   requestedAt: number;
-  /** pending=可批准/拒绝；orphaned=应用重启后过期，灰态不可操作；voided=重启后被自动作废（留痕只读） */
-  status: 'pending' | 'orphaned' | 'voided';
+  /** Pending is actionable. Orphaned, voided and expired rows are read-only. */
+  status: 'pending' | 'orphaned' | 'voided' | 'expired';
   /** voided 专用：一句大白话作废原因（describeParkedApprovalClosure） */
   voidReason?: string;
   riskClass?: string | null;

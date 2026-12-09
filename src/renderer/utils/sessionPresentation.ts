@@ -1,4 +1,5 @@
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
+import { mailboxFollowUpReceiptCopy } from '@shared/i18n/mailboxFollowUp';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { localizeCronSessionTitle, parseCronSessionTitle } from '@shared/cronSessionTitle';
 import type { SessionStatus } from '@shared/contract/session';
@@ -7,12 +8,14 @@ import type { SessionRuntimeSummary } from '@shared/ipc';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
 import { stripPastedContentTitle } from '@shared/pastedContentTitle';
-import { localizeAppshotSessionTitle } from '@shared/sessionTitlePlaceholder';
+import { localizeAppshotSessionTitle, rewriteSessionTitlePaths } from '@shared/sessionTitlePlaceholder';
 import type { SessionWithMeta } from '../stores/sessionStore';
 import type { SessionStatusFilter } from '../stores/sessionUIStore';
 import type { SessionState as TaskSessionState } from '../stores/taskStore';
 import { languages, type Language } from '../i18n';
 import { getSessionTitlePlaceholder } from './sessionTitlePlaceholder';
+import { formatEditRoleUserPrompt } from './formatEditRoleUserPrompt';
+import { useRoleLabelsStore } from '../stores/roleLabelsStore';
 
 export type SessionStatusKind = 'background' | 'live' | 'approval' | 'paused' | 'error' | 'done' | 'incomplete' | 'idle';
 
@@ -78,10 +81,18 @@ export function matchesSessionStatusFilter(
 }
 
 export function getDisplaySessionTitle(title?: string | null, language: Language = 'zh'): string {
-  const cleanTitle = humanizeInternalText(stripPastedContentTitle(title ?? ''), language, { omitIds: true }).text;
+  // 种子标题 `/edit-role <roleId>` 先投影成人话，再走 humanize（后者会把 id 抹掉）。
+  // 旧版本自动标题会把种子截成 `/edit-role <id 前缀>...`：前缀在已加载专家里唯一命中时还原成完整 id。
+  const labels = useRoleLabelsStore.getState().labels[language];
+  const rawTitle = stripPastedContentTitle(title ?? '');
+  const truncated = /^\/edit-role\s+(\S+?)(?:\.{3}|…)$/.exec(rawTitle.trim());
+  const prefixMatches = truncated ? Object.keys(labels).filter((id) => id.startsWith(truncated[1])) : [];
+  const seedTitle = prefixMatches.length === 1 ? `/edit-role ${prefixMatches[0]}` : rawTitle;
+  const projectedTitle = formatEditRoleUserPrompt(seedTitle, languages[language].roleEditReceipt.userPrompt, labels, language);
+  const cleanTitle = humanizeInternalText(projectedTitle, language, { omitIds: true }).text;
   // Expert threads are titled with the roleId; show the localized nickname. Display only: never write this back.
   const roleTitle = cleanTitle.trim();
-  return localizeDisplaySessionTitle(localizeBuiltinRole(roleTitle, { name: roleTitle }, language).name, language);
+  return localizeDisplaySessionTitle(rewriteSessionTitlePaths(localizeBuiltinRole(roleTitle, { name: roleTitle }, language).name), language);
 }
 
 const channelTitleLabels = Object.fromEntries(
@@ -91,6 +102,9 @@ const opaqueChannelId = /^(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:oc|ou|c
 
 function localizeDisplaySessionTitle(title: string, language: Language): string {
   const rawTitle = title?.trim() ?? '';
+  if (rawTitle === mailboxFollowUpReceiptCopy.zh.thread || rawTitle === mailboxFollowUpReceiptCopy.en.thread) {
+    return mailboxFollowUpReceiptCopy[language].thread;
+  }
   const placeholder = getSessionTitlePlaceholder(rawTitle, language);
   if (placeholder !== null) return placeholder;
   const stripped = stripAppshotBlocks(rawTitle);

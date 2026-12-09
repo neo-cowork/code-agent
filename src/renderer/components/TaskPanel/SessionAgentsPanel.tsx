@@ -27,7 +27,8 @@ import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useVoiceLiveRuntime } from '../../hooks/useVoiceLiveRuntime';
 import { deriveAgentMergeState } from '../../utils/agentMergeState';
 import { useAgentRowStallLevels } from '../../hooks/useAgentRowStallLevels';
-import { stopSessionAgent } from '../../utils/stopSessionAgent';
+import { stopSessionAgent, type StopSessionAgentTarget } from '../../utils/stopSessionAgent';
+import { isStandaloneSpawnTrace } from '../../utils/agentNodeLifecycle';
 import type { AgentRow } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
@@ -102,13 +103,21 @@ export const SessionAgentsPanel: React.FC = () => {
     if (isViewingRemovedRow) setViewingMemberId(null);
   };
 
+  // A standalone background helper can also have a synthetic team row.
+  // Its live cancellation handle is the ordinary agent in the parent session.
+  const stopTarget = (row: AgentRow): StopSessionAgentTarget => (
+    row.node?.background && isStandaloneSpawnTrace(row.key, row.member?.record?.runId)
+      ? { kind: 'agent', key: row.key }
+      : row
+  );
+
   // 行级停：三类通道在 stopSessionAgent 里（成员视图顶栏「停掉这位成员」共用）
   const stopRow = async (row: AgentRow) => {
     if (stoppingKey) return;
     setStoppingKey(row.key);
     setStopHintKey(null);
     try {
-      const result = await stopSessionAgent(row, sessionId, activeRunId ?? undefined);
+      const result = await stopSessionAgent(stopTarget(row), sessionId, activeRunId ?? undefined);
       if (result !== 'stopped') setStopHintKey(row.key);
       if (row.kind === 'task') {
         await useBackgroundTaskStore.getState().refreshTasks().catch(() => undefined);
@@ -122,13 +131,12 @@ export const SessionAgentsPanel: React.FC = () => {
     if (stoppingAll || stoppableRows.length === 0) return;
     setStoppingAll(true);
     try {
-      const expertRows = stoppableRows.filter((row) => row.kind === 'expert');
+      const targets = stoppableRows.map(stopTarget);
+      const expertRows = targets.filter((target) => target.kind === 'expert');
       const swarmStop = sessionId && activeRunId && expertRows.length > 0
         ? cancelSwarmRunOrFallback({ sessionId, runId: activeRunId }, expertRows.map((row) => ({ id: row.key })))
         : Promise.resolve();
-      await Promise.all([swarmStop, ...stoppableRows.map((row) => (
-        row.kind === 'expert' ? Promise.resolve() : stopSessionAgent(row, sessionId)
-      ))]);
+      await Promise.all([swarmStop, ...targets.filter((target) => target.kind !== 'expert').map((target) => stopSessionAgent(target, sessionId))]);
     } finally {
       setStoppingAll(false);
     }
@@ -236,6 +244,7 @@ export const SessionAgentsPanel: React.FC = () => {
         {rows.map((row) => {
           const voiceActive = voiceCallLive && (row.key === voiceActiveAgentId || row.roleId === voiceActiveAgentId);
           const stallLevel = stallLevels.get(row.key) ?? 'none';
+          const toolSteps = row.task?.progress?.toolSteps;
           return (
             <div
               key={row.key}
@@ -295,6 +304,11 @@ export const SessionAgentsPanel: React.FC = () => {
                     >
                       {statusLabel(row)}
                     </span>
+                    {toolSteps !== undefined && (
+                      <span className="text-[10px] text-zinc-500" data-testid="agents-panel-tool-steps">
+                        {interpolatePlural(t.expert.workRecord.tools, toolSteps)}
+                      </span>
+                    )}
                     {stopHintKey === row.key && (
                       <span
                         data-testid={`agents-panel-stop-hint-${row.key}`}

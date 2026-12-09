@@ -6,6 +6,12 @@ const sendMock = vi.hoisted(() => vi.fn());
 const getAllWindowsMock = vi.hoisted(() => vi.fn());
 const hasInteractiveRendererMock = vi.hoisted(() => vi.fn());
 const notifyNeedsInputMock = vi.hoisted(() => vi.fn());
+const ui = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
+
+vi.mock('../../../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui }) }),
+}));
+
 // 持久捕获 response handler 回调：ipcHost.handle 是 module 级 once-guard，clearAllMocks 会
 // 抹掉 vi.fn 记录，故用一个不被清的 holder 捕获注册时的回调（跨 test 存活）。
 const captured = vi.hoisted(() => ({ responseCb: undefined as undefined | ((e: unknown, d: unknown) => unknown) }));
@@ -39,6 +45,7 @@ const validOps = [{ kind: 'addConnector', fromNodeId: 'a', toNodeId: 'b', label:
 
 beforeEach(() => {
   vi.clearAllMocks();
+  ui.language = 'zh';
   getAllWindowsMock.mockReturnValue([]);
   hasInteractiveRendererMock.mockReturnValue(false);
 });
@@ -54,6 +61,32 @@ describe('schema', () => {
     expect(opSchema.properties!.source!.enum).toContain('design_acceptance_contract');
     expect(opSchema.properties!.affectedNodes!.items).toEqual({ type: 'string' });
   });
+});
+
+it.each([
+  { language: 'zh', title: '画布修改待确认', body: '1 项画布修改待你确认', args: { ops: validOps } },
+  { language: 'en', title: 'Canvas edits need your approval', body: '1 canvas edit waiting for you', args: { ops: validOps } },
+  { language: 'en', title: 'Canvas edits need your approval', body: '2 canvas edits waiting for you',
+    args: { ops: [...validOps, { ...validOps[0], toNodeId: 'c' }] } },
+] as const)('localizes the $language approval notification with body "$body"', async ({ language, title, body, args }) => {
+  ui.language = language;
+  getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+  hasInteractiveRendererMock.mockReturnValue(true);
+  const controller = new AbortController();
+  const handler = await proposeCanvasOpsModule.createHandler();
+  const execute = handler.execute(args, makeCtx({ abortSignal: controller.signal }), allowAll);
+  try {
+    await vi.waitFor(() => expect(notifyNeedsInputMock).toHaveBeenCalledTimes(1));
+    const notification = notifyNeedsInputMock.mock.calls[0][0];
+    expect(notification).toMatchObject({ title, body });
+    if (language === 'en') {
+      expect(notification.title).toMatch(/^[^㐀-鿿]*$/);
+      expect(notification.body).toMatch(/^[^㐀-鿿]*$/);
+    }
+  } finally {
+    controller.abort();
+    await execute;
+  }
 });
 
 describe('IPC 协议契约', () => {

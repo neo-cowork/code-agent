@@ -55,6 +55,10 @@ describe('native menu language copy gate', () => {
     }
   });
 
+  it('setup_tray opens the tray menu on left click', () => {
+    expect(functionBody(main, 'setup_tray')).toContain('.show_menu_on_left_click(true)');
+  });
+
   it('ignores comments and braces inside string literals when extracting a function', () => {
     expectNoCjk(functionBody('fn menu() { // 中文\n /* 中文 */ let s = "}"; }', 'menu'));
   });

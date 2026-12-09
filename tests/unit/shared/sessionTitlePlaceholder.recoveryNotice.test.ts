@@ -205,3 +205,80 @@ describe('sessionTitlePlaceholder strips leading internal-tool directives (FB-17
     expect(deriveRuleSummaryTitle('Please use Python to clean the CSV', 'en')).toBe('use Python to clean');
   });
 });
+
+describe('sessionTitlePlaceholder rewrites absolute paths in fallback and draft titles', () => {
+  it('rewrites a single path to its basename across rule summary, fallback, and draft titles (zh & en)', () => {
+    const zhMsg = '帮我分析 /Users/example/work/q3/report.pdf 的数据';
+    const zhRule = deriveRuleSummaryTitle(zhMsg, 'zh', { avoidFragment: true });
+    expect(zhRule).toBe('分析 report.pdf 的数据');
+    expect(zhRule).toContain('report.pdf');
+    expect(zhRule).not.toContain('/');
+    expect(deriveFallbackSessionTitle(zhMsg, 'zh')).toBe('帮我分析 report.pdf 的数据');
+    expect(buildSessionTitle(zhMsg)).toBe('帮我分析 report.pdf 的数据');
+
+    expect(deriveRuleSummaryTitle('整理 /Users/example/work/q3/ 里的材料', 'zh', { avoidFragment: true }))
+      .toBe('整理 q3 里的材料');
+    expect(deriveFallbackSessionTitle('查看 ~/Desktop/summary.xlsx 的图表', 'zh'))
+      .toBe('查看 summary.xlsx 的图表');
+    expect(deriveFallbackSessionTitle('Read /home/example/docs/notes.md carefully', 'en'))
+      .toBe('Read notes.md carefully');
+    expect(buildSessionTitle('Inspect C:\\Users\\example\\finance\\budget.xlsx before Friday'))
+      .toBe('Inspect budget.xlsx before Fri...');
+    expect(deriveRuleSummaryTitle('Please analyze C:/Users/example/finance/budget.xlsx revenue', 'en', { avoidFragment: true }))
+      .toBe('analyze budget.xlsx');
+  });
+
+  it('collapses two or more paths into a localized count phrase and drops joiners between them', () => {
+    const zhTwo = '比较 /Users/example/a/x.pdf 和 ~/Desktop/y.xlsx';
+    expect(deriveRuleSummaryTitle(zhTwo, 'zh', { avoidFragment: true })).toBe('比较 2 个文件');
+    expect(deriveFallbackSessionTitle(zhTwo, 'zh')).toBe('比较 2 个文件');
+    expect(buildSessionTitle(zhTwo)).toBe('比较 2 个文件');
+    expect(buildSessionTitle('对比/Users/example/dir1和C:\\Users\\example\\dir2')).toBe('对比2 个文件');
+    expect(buildSessionTitle('对比/Users/example/dir1和/Users/example/dir2')).toBe('对比2 个文件');
+    expect(buildSessionTitle('对比/Users/example/dir1和~/Desktop/y.xlsx')).toBe('对比2 个文件');
+
+    const zhThree = '汇总 /Users/example/a/x.pdf、~/Desktop/y.xlsx 与 /home/example/c/z.docx 的结论';
+    expect(deriveRuleSummaryTitle(zhThree, 'zh', { avoidFragment: true })).toBe('汇总 3 个文件 的结论');
+    expect(deriveFallbackSessionTitle(zhThree, 'zh')).toBe('汇总 3 个文件 的结论');
+    expect(buildSessionTitle(zhThree)).toBe('汇总 3 个文件 的结论');
+
+    const enTwo = 'Compare /Users/example/a/x.pdf and C:\\Users\\example\\y.docx';
+    expect(deriveRuleSummaryTitle(enTwo, 'en', { avoidFragment: true })).toBe('Compare 2 files');
+    expect(deriveFallbackSessionTitle(enTwo, 'en')).toBe('Compare 2 files');
+    expect(deriveRuleSummaryTitle(enTwo, 'zh')).toBe('Compare 2 files');
+    expect(deriveFallbackSessionTitle(enTwo, 'zh')).toBe('Compare 2 files');
+    expect(buildSessionTitle(enTwo)).toBe('Compare 2 files');
+
+    const enThree = 'Merge /Users/example/a.csv, C:/Users/example/b.csv, and ~/Downloads/c.csv';
+    expect(deriveRuleSummaryTitle(enThree, 'en', { avoidFragment: true })).toBe('Merge 3 files');
+    expect(buildSessionTitle(enThree)).toBe('Merge 3 files');
+
+    for (const value of [
+      deriveRuleSummaryTitle(zhTwo, 'zh', { avoidFragment: true }),
+      deriveFallbackSessionTitle(zhTwo, 'zh'),
+      buildSessionTitle(zhTwo),
+      deriveRuleSummaryTitle(enTwo, 'en', { avoidFragment: true }),
+      deriveFallbackSessionTitle(enTwo, 'en'),
+      buildSessionTitle(enTwo),
+    ]) {
+      expect(value).not.toMatch(/\/Users\/|\/home\/|~\/|C:\\|C:\//i);
+    }
+  });
+
+  it('keeps path-rewritten temporary titles provisional so smart titles can still replace them', () => {
+    const cases = [
+      '帮我分析 /Users/example/work/q3/report.pdf 的数据',
+      '请帮我仔细核对季度营收明细表 /Users/example/work/q3/quarterly-revenue-report-2026.pdf 里的同比波动原因并给出总结',
+      '比较 /Users/example/a/x.pdf 和 ~/Desktop/y.xlsx',
+      'Compare /Users/example/a/x.pdf and C:\\Users\\example\\y.docx',
+    ];
+    for (const msg of cases) {
+      const draft = buildSessionTitle(msg);
+      expect(draft).not.toMatch(/\/Users\/|~\/|C:\\/);
+      expect(isProvisionalAutoTitle(draft, msg)).toBe(true);
+      expect(isProvisionalAutoTitle(draft, sessionTitleSource(msg, 'zh'))).toBe(true);
+      expect(isProvisionalAutoTitle(deriveFallbackSessionTitle(msg, 'zh'), msg)).toBe(true);
+      expect(isProvisionalAutoTitle('Q3 报告核心发现', msg)).toBe(false);
+    }
+  });
+});
