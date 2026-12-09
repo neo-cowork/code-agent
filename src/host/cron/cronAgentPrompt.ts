@@ -100,6 +100,15 @@ const CRON_SUMMARY_LANGUAGE_RULE: Record<SessionTitleLanguage, string> = {
   en: 'Write the summary, including any reason the task was not done, in English.',
 };
 
+function buildOptedInPersonalSourceInstruction(skillIds: string[], language: SessionTitleLanguage): string {
+  if (language === 'zh') {
+    return `本任务已允许使用这些个人技能：${skillIds.join('、')}。当其描述与任务所需来源相关时，先使用对应技能读取；它要执行的命令仍须请用户批准，未获批准不得声称已读取。`
+      + '对通过个人技能读取的个人聊天或即时消息，在回复正文、<cron_summary>、<cron_snapshot> 和 <cron_alert> 中，每个事项只用一句话概述：谁或哪个群需要什么行动或在讨论什么，以及为什么归到这一档。严禁引用、粘贴或逐字复述聊天消息正文、验证码、电话号码、账号或私人对话原句。';
+  }
+  return `This task is allowed to use these personal skills: ${skillIds.join(', ')}. When a skill's description matches a source the task needs, use that skill first to read the source. Its commands still require user approval. Do not claim to have read the source without approval.`
+    + ' For personal chat or IM items read through personal skills, write only a one-sentence matter gist per item in the reply, <cron_summary>, <cron_snapshot>, and <cron_alert>: who or which group needs what action or is discussing what topic, and why it fits that tier. Never quote, paste, or reproduce verbatim chat message text, verification codes, phone or account numbers, or private conversation lines.';
+}
+
 export function buildCronAgentPrompt(
   prompt: string,
   snapshot: unknown,
@@ -133,7 +142,7 @@ export function buildCronAgentPrompt(
   // 「执行动作」= cronEditorChrome en tabs.action —— 改词条时两处同步。
   const personalChatSourceRule = personalSkillIds?.length || !mentionsChatSource(prompt) ? '' : PERSONAL_CHAT_SOURCE_RULE[replyLanguage];
   const personalSourceInstruction = personalSkillIds?.length
-    ? `本任务已允许使用这些个人技能：${personalSkillIds.join('、')}。当其描述与任务所需来源相关时，先使用对应技能读取；它要执行的命令仍须请用户批准，未获批准不得声称已读取。`
+    ? buildOptedInPersonalSourceInstruction(personalSkillIds, replyLanguage)
     : personalChatSourceRule;
   // 用户自定义 must_today 判据（N-CRON-MORNING-TRIAGE-URGENCY-RULE）：给了就替换
   // 括号里 must_today 的内置定义，其余档位定义与 urgency 头格式不动；缺省/空白时
