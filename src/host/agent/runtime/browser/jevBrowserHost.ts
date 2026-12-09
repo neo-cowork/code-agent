@@ -99,6 +99,12 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
       // inner click must not be recorded as ok in recent_steps.
       await withHostTrace(service, 'click', { targetRef }, async () => {
         await raceWithTimeout(service.clickTargetRef(targetRef), INNER_ACTION_TIMEOUT_MS);
+        // Allow form-submit / link navigations to begin and parse before the post-step capture.
+        const tab = service.getActiveTab();
+        if (tab?.page) {
+          await service.waitForTimeout(120).catch(() => undefined);
+          await tab.page.waitForLoadState('domcontentloaded', { timeout: 500 }).catch(() => undefined);
+        }
       });
     },
     typeTargetRef: async (targetRef, text) => {
