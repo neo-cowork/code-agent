@@ -206,6 +206,7 @@ describe('environment park survives process kill', () => {
   it('④ mail draft, kill before the grant: the park survives restart, then grant + return saves exactly one draft', async () => {
     const { first, second } = await killThenRecover('park-mail', 'recover-mail');
     expect(first).toContain('"target\\":\\"mail');
+    expect(labeledLine(first, 'PARK_APPROVAL_CARDS')).toBe('PARK_APPROVAL_CARDS [{"tool":"mail_draft"}]');
     expect(second).toContain('STARTUP_AUTO_CONTINUES 0 RECOVERY_HANDLER_CALLS 0');
     expect(second).toContain('Environment auto-continue armed on session return');
     expect(second).toContain('"status":"completed"');
@@ -213,6 +214,7 @@ describe('environment park survives process kill', () => {
     expect(second).not.toContain('process crashed');
     expect(labeledLine(second, 'MAIL_DRAFT')).toContain('"attempts":1,"saved":1,"saves":1');
     expect(labeledLine(second, 'APPROVAL_CARDS')).toContain('["mail_draft"]');
+    expect(labeledLine(second, 'APPROVAL_CARD_DETAILS')).toBe('APPROVAL_CARD_DETAILS [{"tool":"mail_draft","approvedBeforeRestart":true}]');
     expect(countUserMessages(second)).toBe(1);
   }, PROCESS_CASE_TIMEOUT_MS);
 
@@ -223,7 +225,19 @@ describe('environment park survives process kill', () => {
     expect(second).toContain('not run: Mail automation permission was missing');
     expect(labeledLine(second, 'MAIL_DRAFT')).toContain('"attempts":1,"saved":1,"saves":1');
     expect(labeledLine(second, 'APPROVAL_CARDS')).toContain('["mail_draft"]');
+    expect(labeledLine(second, 'APPROVAL_CARD_DETAILS')).toBe('APPROVAL_CARD_DETAILS [{"tool":"mail_draft","approvedBeforeRestart":true}]');
     expect(countUserMessages(second)).toBe(1);
+  }, PROCESS_CASE_TIMEOUT_MS);
+
+  it.each(['recipient', 'subject', 'body', 'other-run'])('restart approval note is absent when the reissue varies %s', async (variant) => {
+    const { second } = await killThenRecover('park-mail', `recover-mail-${variant}`);
+    expect(labeledLine(second, 'APPROVAL_CARD_DETAILS')).toBe('APPROVAL_CARD_DETAILS [{"tool":"mail_draft"}]');
+  }, PROCESS_CASE_TIMEOUT_MS);
+
+  it('restart approval note is absent when the park was skill-preapproved', async () => {
+    const { first, second } = await killThenRecover('park-mail-preapproved', 'recover-mail-granted');
+    expect(labeledLine(first, 'PARK_APPROVAL_CARDS')).toBe('PARK_APPROVAL_CARDS []');
+    expect(labeledLine(second, 'APPROVAL_CARD_DETAILS')).toBe('APPROVAL_CARD_DETAILS [{"tool":"mail_draft"}]');
   }, PROCESS_CASE_TIMEOUT_MS);
 
   it('mail draft, kill inside the continuation: session return resumes the same run and saves one draft', async () => {
@@ -237,6 +251,7 @@ describe('environment park survives process kill', () => {
     expect(labeledLine(second, 'AFTER_RETURN')).toContain('"subjects":["Rollback plan 3"],"seenRuns":["env-run"]');
     expect(labeledLine(second, 'MAIL_DRAFT')).toContain('"attempts":1,"saved":1,"saves":1');
     expect(labeledLine(second, 'APPROVAL_CARDS')).toContain('["mail_draft"]');
+    expect(labeledLine(second, 'APPROVAL_CARD_DETAILS')).toBe('APPROVAL_CARD_DETAILS [{"tool":"mail_draft","approvedBeforeRestart":true}]');
     expect(countUserMessages(second)).toBe(1);
   }, PROCESS_CASE_TIMEOUT_MS);
 

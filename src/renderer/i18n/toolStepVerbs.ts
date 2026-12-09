@@ -118,6 +118,8 @@ interface ToolStepVerbBundle {
   failureCode: string;
   failureReasonMissing: string;
   notRunPrefix: string;
+  /** 等确认时被机器取消（Stop、整岛解除等）、又分不出是否整次运行被停的步骤：只说这一步 */
+  cancelledWhileAwaitingApproval: string;
   /** 同一轮已交给后台任务的步骤（HANDED_OFF_TO_BACKGROUND）：整句 */
   handedOffStep: string;
   /** 并行助手各自结局：done / notDone 带 {name}，notDone 的 {reason} 是人话原因 */
@@ -287,6 +289,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
   failureCode: '错误码 {code}',
   failureReasonMissing: '暂无失败原因摘要，可展开详情查看记录',
   notRunPrefix: '未执行',
+  cancelledWhileAwaitingApproval: '这一步在等你确认时已取消',
   handedOffStep: '这一步已交给后台任务去做',
   helperOutcome: { done: '{name}已完成', notDone: '{name}未完成 — {reason}', notDoneTitle: '{name}未完成', separator: '；' },
   skippedCommands: { one: '有一条命令没有执行', other: '有 {count} 条命令没有执行' },
@@ -350,7 +353,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
     not_delegatable: '那个对话现在不能接收交接，所以没有交接出去。请换一个对话再试。',
     self_route: '不能把任务交接给当前这个对话本身，所以没有交接出去。请指定另一个对话。',
     candidate_set_stale: '可选的对话列表已经变化，所以没有交接出去。请重新说一次要交给哪个对话。',
-    idempotency_conflict: '同一次交接的内容前后不一致，所以没有交接出去。请重新发起一次。',
+    idempotency_conflict: '这一条和刚才交给同一个对话的那条撞在一起了，所以这条没有交接出去；刚才那条不受影响。请再说一次这件事，Neo 会重新交给它。',
     workspace_boundary: '那个对话在另一个工作目录，超出了这次允许的范围，所以没有交接出去。',
     write_conflict: '那个对话正在改同一批文件，为避免冲突没有交接出去。请等它完成后再试。',
     unauthorized_workspace: '你还没有授权访问那个对话所在的目录，所以没有交接出去。',
@@ -448,6 +451,7 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
   failureCode: 'Error code {code}',
   failureReasonMissing: 'No failure summary is available; expand the details to inspect the record',
   notRunPrefix: 'Not run',
+  cancelledWhileAwaitingApproval: 'This step was cancelled while it waited for your approval',
   handedOffStep: 'Handed to a background task',
   helperOutcome: { done: '{name} done', notDone: '{name} not done — {reason}', notDoneTitle: '{name} not done', separator: '; ' },
   skippedCommands: { one: 'A command did not run', other: '{count} commands did not run' },
@@ -511,7 +515,7 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
     not_delegatable: 'That chat cannot take a hand-off right now, so nothing was handed over. Pick a different chat and try again.',
     self_route: 'A task cannot be handed to the chat it came from, so nothing was handed over. Name a different chat.',
     candidate_set_stale: 'The list of chats you could hand over to has changed, so nothing was handed over. Say which chat you mean again.',
-    idempotency_conflict: 'The same hand-off was sent twice with different content, so nothing was handed over. Start the hand-off again.',
+    idempotency_conflict: 'This hand-off collided with the one you just sent to the same chat, so this one was not handed over; the earlier one is unaffected. Say this item again and Neo will hand it over as a new one.',
     workspace_boundary: 'That chat works in a folder outside what is allowed here, so nothing was handed over.',
     write_conflict: 'That chat is already changing the same files, so nothing was handed over to avoid a clash. Try again once it finishes.',
     unauthorized_workspace: 'You have not allowed access to the folder that chat works in, so nothing was handed over.',

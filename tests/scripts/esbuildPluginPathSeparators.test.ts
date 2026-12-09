@@ -14,7 +14,7 @@ describe('esbuild.config.ts onLoad 文件路径过滤器', () => {
 
   it.each([
     'node_modules/ink/build/reconciler.js',
-    'node_modules/marked-terminal/index.js',
+    'node_modules/marked-terminal/dist/index.js',
   ])('%s 在 POSIX 和 Windows 路径下都能匹配', (rel) => {
     const posix = `/repo/${rel}`;
     const win = `C:\\repo\\${rel.replaceAll('/', '\\')}`;

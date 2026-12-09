@@ -1144,6 +1144,7 @@ describe('macOS release fail-closed gates', () => {
 
     expect(resourcePatch['../.tauri-resources.noindex/scripts/Agent Neo Computer Use.app']).toBeNull();
     expect(resourcePatch['../scripts/voice-aec-io']).toBeNull();
+    expect(resourcePatch['../scripts/microphone-capture']).toBeNull();
     expect(resourcePatch['../node_modules/@img/sharp-darwin-arm64/package.json']).toBeNull();
     expect(resourcePatch['../node_modules/@img/sharp-libvips-darwin-arm64/package.json']).toBeNull();
     expect(sources.some((resource) => resource.includes('Agent Neo Computer Use.app'))).toBe(false);
@@ -1208,6 +1209,18 @@ describe('macOS release fail-closed gates', () => {
     expect(buildAudio).toContain('build_swift_tool voice-aec-io');
     expect(nativeDesktop).toContain('const VOICE_AEC_BINARY_NAME: &str = "voice-aec-io"');
     expect(releaseBundle).toContain('-name "voice-aec-io"');
+  });
+
+  it('builds, bundles, resolves and signs the macOS microphone capture helper', () => {
+    const resources = readTauriResources();
+    const buildAudio = readRepoFile('scripts/build-audio-capture.sh');
+    const nativeDesktop = readRepoFile('src-tauri/src/native_desktop.rs');
+    const releaseBundle = readRepoFile('scripts/tauri-release-bundle.sh');
+
+    expect(resources.map['../scripts/microphone-capture']).toBe('scripts/microphone-capture');
+    expect(buildAudio).toContain('build_swift_tool microphone-capture');
+    expect(nativeDesktop).toContain('const MICROPHONE_CAPTURE_BINARY_NAME: &str = "microphone-capture"');
+    expect(releaseBundle).toContain('-name "microphone-capture"');
   });
 
   it('replaces arm64 native resources in the macOS x64 Tauri resource overlay', () => {

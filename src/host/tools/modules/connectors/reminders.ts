@@ -130,27 +130,55 @@ async function executeReminders(
     return { ok: false, error: formatConnectorUnavailableMessage('reminders', 'read'), code: 'NOT_INITIALIZED' };
   }
 
+  const startedAt = Date.now();
   let probingAccess = false;
+  let probeMs = 0;
+  let actionMs = 0;
+  const readinessBefore = connector.getCachedStatus?.().readiness;
   try {
-    if (connector.getCachedStatus?.().readiness === 'unchecked') {
+    if (readinessBefore === 'unchecked') {
       probingAccess = true;
-      let probe = pendingAccessProbes.get(connector);
-      if (!probe) {
-        ctx.logger.debug('reminders', { action: 'probe_access', requestedAction: action });
-        probe = connector.execute('probe_access', {}).finally(() => {
-          pendingAccessProbes.delete(connector);
-        });
-        pendingAccessProbes.set(connector, probe);
+      const probeStartedAt = Date.now();
+      try {
+        let probe = pendingAccessProbes.get(connector);
+        if (!probe) {
+          ctx.logger.debug('reminders', { action: 'probe_access', requestedAction: action });
+          probe = connector.execute('probe_access', {}).finally(() => {
+            pendingAccessProbes.delete(connector);
+          });
+          pendingAccessProbes.set(connector, probe);
+        }
+        await probe;
+      } finally {
+        probeMs = Date.now() - probeStartedAt;
       }
-      await probe;
       probingAccess = false;
       if (ctx.abortSignal.aborted) {
         return { ok: false, error: 'aborted', code: 'ABORTED' };
       }
     }
 
-    const result = await connector.execute(action, args);
+    const actionStartedAt = Date.now();
+    const result = await connector.execute(action, args).finally(() => {
+      actionMs = Date.now() - actionStartedAt;
+    });
     ctx.logger.debug('reminders', { action });
+
+    const finish = (output: string, meta: Record<string, unknown>, formatStartedAt: number): ToolResult<string> => {
+      const formatMs = Date.now() - formatStartedAt;
+      const after = connector.getCachedStatus?.();
+      ctx.logger.info('reminders completed', {
+        action,
+        readinessBefore,
+        probeMs,
+        actionMs,
+        formatMs,
+        totalMs: Date.now() - startedAt,
+        readinessAfter: after?.readiness,
+        detailCodeAfter: after?.detailCode,
+      });
+      return { ok: true, output, meta };
+    };
 
     if (action === 'get_status') {
       const status = result.data as ConnectorStatus;
@@ -162,47 +190,58 @@ async function executeReminders(
           meta: { accessProbeDenied: true },
         };
       }
+      const formatStartedAt = Date.now();
       const { output, guidance } = formatConnectorStatus('reminders', status);
-      return {
-        ok: true,
+      return finish(
         output,
-        meta: buildRemindersMeta(ctx, action, output, { status }, copy.read.status, guidance),
-      };
+        buildRemindersMeta(ctx, action, output, { status }, copy.read.status, guidance),
+        formatStartedAt,
+      );
     }
 
     if (action === 'list_lists') {
       const lists = result.data as string[];
+      const formatStartedAt = Date.now();
       const output = lists.length > 0
         ? `${copy.read.collections} (${lists.length})${separator.trimEnd()}\n- ${lists.join('\n- ')}`
         : copy.read.emptyCollections;
-      return {
-        ok: true,
+      return finish(
         output,
-        meta: buildRemindersMeta(ctx, action, output, { count: lists.length, lists }, copy.read.collections),
-      };
+        buildRemindersMeta(ctx, action, output, { count: lists.length, lists }, copy.read.collections),
+        formatStartedAt,
+      );
     }
 
     // list_reminders
     const reminders = result.data as ReminderItem[];
     const now = Date.now();
+    const formatStartedAt = Date.now();
     const output = reminders.length > 0
       ? `${formatConnectorNow(now, undefined, locale)}\n${copy.read.items} (${reminders.length})${separator.trimEnd()}\n${reminders.map((r) => formatReminder(r, now, catalog)).join('\n')}`
       : copy.read.emptyItems;
-    return {
-      ok: true,
+    return finish(
       output,
-      meta: buildRemindersMeta(ctx, action, output, { count: reminders.length, reminders }, copy.read.items),
-    };
+      buildRemindersMeta(ctx, action, output, { count: reminders.length, reminders }, copy.read.items),
+      formatStartedAt,
+    );
   } catch (error) {
     const isScriptFailure = isAppleScriptFailure(error);
     const failure = describeAppleScriptFailure(
       'Reminders', error,
       !probingAccess && action === 'list_reminders' ? { timeoutContext: 'list_reminders' } : undefined,
     );
+    const after = connector.getCachedStatus?.();
     ctx.logger.warn('reminders connector failed', {
       connector: 'reminders',
       code: isScriptFailure ? failure.code : 'connector_error',
       detail: appleScriptFailureLogDetail(error),
+      action,
+      probingAccess,
+      probeMs,
+      actionMs,
+      readinessBefore,
+      readinessAfter: after?.readiness,
+      detailCodeAfter: after?.detailCode,
     });
     const displayMessage = failure.code === 'timeout' ? failure.message : catalog.appleScriptFailure[failure.code];
     const result: ToolResult<string> = {

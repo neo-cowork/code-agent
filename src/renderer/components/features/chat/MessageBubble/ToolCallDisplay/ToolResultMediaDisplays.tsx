@@ -13,7 +13,9 @@ import { useI18n } from '../../../../../hooks/useI18n';
 import { formatPathForDisplay } from '../../../../../utils/formatPathForDisplay';
 import { resolveFileUrl } from '../../../../../utils/resolveFileUrl';
 import { AgentPointerOverlay } from '../../../../workbench/AgentPointerOverlay';
+import { toolScreenshotDisplayName } from '../../../../../utils/toolScreenshotLabel';
 import {
+  getMediaAssetDisplayName,
   getMediaAssetFileName,
   getMediaAssetSourceSummary,
   getRenderableMediaSrc,
@@ -29,7 +31,7 @@ interface ImageResultDisplayProps {
 }
 
 export function ImageResultDisplay({ imagePath, imageBase64, asset, pointerEvent }: ImageResultDisplayProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [imageError, setImageError] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [lightboxAsset, setLightboxAsset] = useState<SessionMediaAsset | null>(null);
@@ -47,6 +49,9 @@ export function ImageResultDisplay({ imagePath, imageBase64, asset, pointerEvent
       : '';
 
   const fileName = asset ? getMediaAssetFileName(asset) : imagePath?.split('/').pop() || 'generated-image.png';
+  // Neo 自动保存的操作截图只换显示名；打开 / 在访达中显示仍用真实路径。
+  const screenshotName = toolScreenshotDisplayName(fileName, t.deliveryExperience, language);
+  const displayName = screenshotName ?? fileName;
 
   const handleOpenFile = async () => {
     if (imagePath) {
@@ -84,7 +89,7 @@ export function ImageResultDisplay({ imagePath, imageBase64, asset, pointerEvent
             </div>
             <div className="flex-1 min-w-0">
               <div className="text-sm font-medium truncate text-badge-accent">
-                {fileName}
+                {displayName}
               </div>
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
@@ -125,7 +130,7 @@ export function ImageResultDisplay({ imagePath, imageBase64, asset, pointerEvent
       >
         <img
           src={imageSrc}
-          alt="Generated"
+          alt={screenshotName ?? 'Generated'}
           className={`w-full object-contain ${isExpanded ? '' : 'max-h-64'}`}
           onError={() => setImageError(true)}
         />
@@ -138,7 +143,7 @@ export function ImageResultDisplay({ imagePath, imageBase64, asset, pointerEvent
       </div>
       <div className="flex items-center gap-2 p-2 bg-gray-900/50 border-t border-badge-accent/20">
         <div className="flex-1 min-w-0">
-          <div className="text-xs text-badge-accent truncate">{fileName}</div>
+          <div className="text-xs text-badge-accent truncate">{displayName}</div>
         </div>
         {asset ? (
           <MediaAssetActionBar
@@ -182,10 +187,11 @@ export function GenericMediaResultDisplay({
   asset: SessionMediaAsset;
   pointerEvent?: AgentPointerEvent | null;
 }) {
+  const { t, language } = useI18n();
   const [lightboxAsset, setLightboxAsset] = useState<SessionMediaAsset | null>(null);
   const mediaSrc = getRenderableMediaSrc(asset);
-  const fileName = getMediaAssetFileName(asset);
-  const sourceText = getMediaAssetSourceSummary(asset);
+  const displayName = getMediaAssetDisplayName(asset, t.deliveryExperience, language);
+  const sourceText = getMediaAssetSourceSummary(asset, t.deliveryExperience);
   const placeholderText = asset.state === 'failed'
     ? '媒体生成失败'
     : asset.state === 'pending'
@@ -199,11 +205,11 @@ export function GenericMediaResultDisplay({
           type="button"
           className="relative block w-full cursor-zoom-in bg-black/20"
           onClick={() => setLightboxAsset(asset)}
-          title="放大查看"
+          title={t.chat.inlineImageZoom}
         >
           <img
             src={mediaSrc}
-            alt={fileName}
+            alt={displayName}
             className="max-h-64 w-full object-contain"
             loading="lazy"
           />
@@ -229,7 +235,7 @@ export function GenericMediaResultDisplay({
       )}
       <div className="flex items-center gap-2 border-t border-zinc-800 bg-zinc-950/50 p-2">
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-medium text-zinc-200">{fileName}</div>
+          <div className="truncate text-xs font-medium text-zinc-200">{displayName}</div>
           <div className="truncate text-[11px] text-zinc-500">{sourceText}</div>
           {asset.error && (
             <div className="mt-0.5 truncate text-[11px] text-badge-danger" title={asset.error}>

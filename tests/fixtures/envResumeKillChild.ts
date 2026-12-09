@@ -21,8 +21,10 @@
 //   recover-mail-model / recover-mail-model-domain — reclaim first, then REST or domain return
 //   recover-mail-tool — crash review after the draft is saved; return must not issue a second draft
 //   recover-mail-early / recover-mail-early-domain — entry before the production sweeper reclaims
+//   park-mail-preapproved — park without a human card; recover with the same arguments
+//   recover-mail-{recipient,subject,body,other-run} — restart and vary one part of the approval identity
 import http from 'node:http';
-import { harness } from '../unit/host/runtime/envResumeHarness';
+import { harness, MAIL_DRAFT_ARGS } from '../unit/host/runtime/envResumeHarness';
 import { registerEnvResumeContinuer } from '../../src/host/runtime/envResumeWaiter';
 import { DurableRecoveryDispatcher } from '../../src/host/runtime/durableRecoveryDispatcher';
 import { NativeRecoveryHost } from '../../src/host/runtime/nativeRecoveryHost';
@@ -242,6 +244,7 @@ if (mode.startsWith('park')) {
       ...(toolKill ? { killAfterToolSave: true } : {}),
     } : undefined,
   );
+  if (mode === 'park-mail-preapproved') fixture.reissue.preapproveInitial = true;
   if (resumedGrant) {
     let grant = false;
     registerEnvResumeContinuer(async () => fixture.continueRun(), () => async () => grant ? 'green' : 'red');
@@ -251,6 +254,7 @@ if (mode.startsWith('park')) {
     grant = true;
   } else {
     await fixture.park();
+    if (mail) console.log('PARK_APPROVAL_CARDS', JSON.stringify(fixture.approvalCardDetails()));
     process.stdout.write(`READY ${process.pid}\n`);
   }
   setInterval(() => {}, 1_000);
@@ -261,6 +265,13 @@ if (mode.startsWith('park')) {
   const toolRecover = mode === 'recover-mail-tool';
   if (mode === 'recover-timeout') warpLongTimeouts();
   const fixture = await harness(workspace, file, sideEffect, false, mail, undefined, undefined, modelRecover || toolRecover ? { modelFirstChunkMs: MODEL_FIRST_CHUNK_MS } : undefined);
+  const changedArgs: Record<string, Partial<typeof MAIL_DRAFT_ARGS>> = {
+    'recover-mail-recipient': { to: ['b@acme.com'] },
+    'recover-mail-subject': { subject: 'Updated rollback plan' },
+    'recover-mail-body': { content: 'Updated rollback steps.' },
+  };
+  if (changedArgs[mode]) fixture.reissue.args = { ...MAIL_DRAFT_ARGS, ...changedArgs[mode] };
+  if (mode === 'recover-mail-other-run') fixture.reissue.runId = 'other-run';
   if (mode === 'recover-mail-granted' || modelRecover || toolRecover) fixture.green();
   let probeCalls = 0;
   let probeState: 'red' | 'green' = mode === 'recover-noentry' || mode === 'recover-mail-granted' || modelRecover || toolRecover ? 'green' : 'red';
@@ -365,6 +376,7 @@ if (mode.startsWith('park')) {
         const saves = results.filter((result) => result.success && result.toolCallId === 'env-call-2').length;
         console.log('MAIL_DRAFT', JSON.stringify({ ...fixture.mailSaved(), saves, parkedResult: results.find((result) => result.toolCallId === 'env-call')?.error }));
         console.log('APPROVAL_CARDS', JSON.stringify(fixture.approvalCards()));
+        console.log('APPROVAL_CARD_DETAILS', JSON.stringify(fixture.approvalCardDetails()));
         if (continuingCrash) {
           console.log('AFTER_RETURN', JSON.stringify({
             sessionStatus: fixture.sessions.getSession('env-session')?.status, runStatus: envelope?.status,

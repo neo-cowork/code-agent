@@ -35,6 +35,7 @@ import {
 } from '../../../shared/i18n/notificationDigest';
 import { readHeldFile, writeHeldFile } from './notificationHeldStore';
 import { NotificationBudget, type NotificationBudgetDisposition, type NotificationBudgetItem } from './notificationBudget';
+import { recordTaskNotice } from './taskNoticeMarks';
 
 const logger = createLogger('NotificationService');
 
@@ -157,6 +158,8 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
   failure?: boolean;
   /** needs-input 去重键：随通知带给 renderer，裁决后按它撤回（retractNeedsInput）。 */
   dedupeKey?: string;
+  /** needs-input 请求审批的工具名：renderer 折叠横幅时列操作名。 */
+  tool?: string;
 }
 
 interface BudgetedNotification extends NotificationBudgetItem {
@@ -536,6 +539,7 @@ class NotificationService implements Disposable {
         urgent: true,
         markSessionUnread: true,
         ...(data.dedupeKey ? { dedupeKey: data.dedupeKey } : {}),
+        ...(data.tool ? { tool: data.tool } : {}),
       },
     }, id);
     // Fallback B: the shell declared background continuation; fold native banners per session.
@@ -575,6 +579,9 @@ class NotificationService implements Disposable {
    * @param options.force 后台任务（loop/定时任务）完成时传 true，绕过焦点门强制提醒
    */
   notifyTaskComplete(data: TaskNotificationData, options?: { force?: boolean; urgent?: boolean; userInitiated?: boolean }): void {
+    // Every hand-off counts, including ones the gates below hold back: a background wake
+    // only sends its fallback when nothing reached this point for the session.
+    recordTaskNotice(data.sessionId);
     const intent: NotificationIntent = data.succeeded === false ? 'task_failed' : 'task_complete';
     if (!this.isIntentAllowed(intent)) {
       logger.info('Notification not delivered', { reason: 'intent-blocked-by-policy', intent });

@@ -113,9 +113,11 @@ describe('calendar write round trip (EventKit)', () => {
       .toEqual({ title: '评审', location: '三楼', calendarApprovalSnapshotFields: ['title', 'location'] });
     // 11-16 real run: a handler asking with different args than the approved ones raised a second card.
     const toolSource = readFileSync('src/host/tools/toolExecutor.ts', 'utf8');
-    const merged = toolSource.indexOf('calendarApprovalDetails(executionToolName, params)');
-    expect(merged).toBeGreaterThan(0);
-    expect(merged).toBeLessThan(toolSource.indexOf('getDenialRegistry().observeApproval'));
+    const detailsSource = readFileSync('src/host/tools/approvalRequestDetails.ts', 'utf8');
+    expect(detailsSource.indexOf('await calendarApprovalDetails(executionToolName, params)')).toBeGreaterThan(0);
+    const decorated = toolSource.indexOf('await decorateApprovalRequest(permissionRequest,');
+    expect(decorated).toBeGreaterThan(0);
+    expect(decorated).toBeLessThan(toolSource.indexOf('getDenialRegistry().observeApproval'));
     const asked: Array<Record<string, unknown>> = [];
     const askSpy: CanUseToolFn = async (_t, args) => { asked.push(args as Record<string, unknown>); return { allow: true }; };
     await run(calendarCreateEventModule, { title: '新会', start_ms: HOUR }, askSpy);

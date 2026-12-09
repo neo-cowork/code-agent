@@ -30,12 +30,14 @@ vi.mock('../../../src/renderer/utils/osNotification', () => ({
   reportNotificationHandled: vi.fn(),
 }));
 
+import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../src/shared/constants';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
 import { postOsNotification } from '../../../src/renderer/utils/osNotification';
 
 const originalOpenCronCenterRuns = useAppStore.getState().openCronCenterRuns;
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   handlers.parked = [];
   handlers.click = null;
   useAppStore.setState({ showCronCenter: false, cronCenterRunsRequested: false, openCronCenterRuns: originalOpenCronCenterRuns });
@@ -43,6 +45,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   useToastStore.setState({ toasts: [] });
 });
@@ -75,6 +78,8 @@ describe('useCronOsNotification 回到前台补提醒', () => {
         expect(notice.action?.label).toBe('查看');
         notice.action!.onClick();
       } else {
+        // needs-input 横幅按会话攒一个折叠窗才发。
+        vi.advanceTimersByTime(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
         const options = vi.mocked(postOsNotification).mock.calls.at(-1)![1]!;
         options.onOpen!();
       }
