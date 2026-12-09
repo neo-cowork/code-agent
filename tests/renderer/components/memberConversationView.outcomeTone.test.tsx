@@ -249,19 +249,35 @@ describe.each(CASES)('成员页最近动作按结局换词形 ($locale)', ({ t, 
     for (const phrase of successPhrases) expect(rows.join(' | ')).toContain(phrase);
   });
 
-  it('expert member: the latest call of a tool decides its row, both directions', async () => {
+  it('expert member: an outcome change gets its own row, so a later success does not hide the failed call', async () => {
+    // 先没读到四季度台账、后来读到了三季度台账：读到的那段在上，没读到的那次仍占一行
     const recovered = await openExpertMember({
-      calls: [MISSING_LEDGER_READ('r1'), call('r2', 'Read', { file_path: 'q3-ledger.csv' })],
-      results: [ranAndFailed('r1'), succeeded('r2')],
+      calls: [MISSING_LEDGER_READ('r1'), MISSING_LEDGER_READ('r2'), call('r3', 'Read', { file_path: 'q3-ledger.csv' })],
+      results: [ranAndFailed('r1'), ranAndFailed('r2'), succeeded('r3')],
     });
-    expect(recovered).toEqual([humanize.readFallback]);
+    expect(recovered).toEqual([humanize.readFallback, readFailed]);
 
     cleanup();
     const brokeLate = await openExpertMember({
       calls: [call('r1', 'Read', { file_path: 'q3-ledger.csv' }), MISSING_LEDGER_READ('r2')],
       results: [succeeded('r1'), ranAndFailed('r2')],
     });
-    expect(brokeLate).toEqual([readFailed]);
+    expect(brokeLate).toEqual([readFailed, humanize.readFallback]);
+  });
+
+  it('expert member: same-outcome calls of one tool still share a single row (old list shape)', async () => {
+    const rows = await openExpertMember({
+      calls: [
+        call('g1', 'Glob', { pattern: '**/*.csv' }),
+        call('l1', 'ListDirectory', { path: '.' }),
+        call('g2', 'Glob', { pattern: '**/*.md' }),
+        call('r1', 'Read', { file_path: 'q3-ledger.csv' }),
+        call('r2', 'Read', { file_path: '周会纪要.md' }),
+      ],
+      results: [succeeded('g1'), succeeded('l1'), succeeded('g2'), succeeded('r1'), succeeded('r2')],
+    });
+    // 行序、行数与不带结局时一致：先用的工具排在后面，同一工具不重复
+    expect(rows).toEqual([humanize.readFallback, humanize.listDirWorking, humanize.searchFallback]);
   });
 
   it('expert member: a snapshot without per-call outcomes keeps the old completed wording', async () => {

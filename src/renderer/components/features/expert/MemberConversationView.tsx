@@ -69,14 +69,24 @@ function bashStepLabel(step: BashStep, t: Translations): string {
   return humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, status, undefined, renderContext);
 }
 
-/** 每个工具名最近一次有结局的调用（toolSteps 按调用序，倒着遇到的第一条就是）。 */
-function latestToolOutcomes(steps: SwarmAgentToolStep[] | undefined): Map<string, ToolStepOutcome> {
-  const latest = new Map<string, ToolStepOutcome>();
-  for (let index = (steps?.length ?? 0) - 1; index >= 0; index -= 1) {
-    const step = steps?.[index];
-    if (step?.status && !latest.has(step.tool)) latest.set(step.tool, step.status);
+/**
+ * 每个工具名分成的几段调用（新的在前），一段内结局相同：结局中途变了才另起一段。
+ * 只取「最近一次」会让之后读到的另一份文件把前面没读到的那次盖掉；逐次列又会把同一句重复很多遍。
+ */
+function outcomeRuns(steps: SwarmAgentToolStep[] | undefined): Map<string, Array<ToolStepOutcome | undefined>> {
+  const runs = new Map<string, Array<ToolStepOutcome | undefined>>();
+  for (const step of steps ?? []) {
+    const outcome = step.status === 'failed' || step.status === 'notRun' ? step.status : undefined;
+    const history = runs.get(step.tool) ?? [];
+    // undefined（完成 / 结果未到）也是一段结局，第一段要靠长度判断而不是比较 history[0]
+    if (history.length === 0 || history[0] !== outcome) history.unshift(outcome);
+    runs.set(step.tool, history);
   }
-  return latest;
+  return runs;
+}
+
+function isBashToolName(tool: string): boolean {
+  return tool === 'Bash' || tool === 'bash';
 }
 
 type MemberDurationCopy = {
@@ -282,8 +292,9 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // D2 最近动作：contextSnapshot.tools 是执行器每轮真实用过的工具名（去重后最近 6 个），
   // 经 task:progress → agentUpdated 一路活着送到 store。工具名对非程序员没意义，
   // 过一遍聊天流那套 humanizeToolStep；没有 args 时它落到各类目的人话兜底句。
-  // 结局（失败 / 未执行）随快照带来：Bash 看 bashSteps 自己的标记，其余工具在 toolSteps 里取该工具
-  // 最近一次调用——同一个工具调过多次时，这一行说的是最新那次。
+  // 结局（失败 / 未执行）随快照带来：Bash 看 bashSteps 自己的标记，其余工具按 toolSteps 里这个工具名
+  // 分成的几段各占一行（结局变了才另起一行，没读到的那次不会被之后读到的那次盖掉）；
+  // 来源没带结局（toolSteps 缺席、或这一段结果还没到）就是旧的完成词形。
   const recentActions = useMemo(() => {
     const snapshot = liveContextSnapshot ?? agent?.contextSnapshot;
     // 去重后的 tools 会把多条 Bash 折成一个名字；每次 Bash 的 description 随快照带来，
@@ -292,13 +303,15 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       key: `Bash-step-${index}`,
       label: bashStepLabel(step, t),
     }));
-    const outcomes = latestToolOutcomes(snapshot?.toolSteps);
-    const toolRow = (tool: string, index: number) => {
-      const [status, renderContext] = stepRender(outcomes.get(tool), tool === 'Bash' || tool === 'bash');
-      return { key: `${tool}-${index}`, label: humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext) };
+    const runs = outcomeRuns(snapshot?.toolSteps);
+    const toolRow = (tool: string, key: string, outcome: ToolStepOutcome | undefined) => {
+      const [status, renderContext] = stepRender(outcome, isBashToolName(tool));
+      return { key, label: humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext) };
     };
     return [...(snapshot?.tools ?? [])].reverse().flatMap((tool, index) => (
-      (tool === 'Bash' || tool === 'bash') && bashRows.length > 0 ? bashRows : [toolRow(tool, index)]
+      isBashToolName(tool) && bashRows.length > 0
+        ? bashRows
+        : (runs.get(tool) ?? [undefined]).map((outcome, run) => toolRow(tool, `${tool}-${index}-${run}`, outcome))
     ));
   }, [liveContextSnapshot, agent?.contextSnapshot, t]);
 
