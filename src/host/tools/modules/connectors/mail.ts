@@ -47,6 +47,7 @@ import {
 } from './mailboxRoute';
 
 type MailAction = 'get_status' | 'list_accounts' | 'list_mailboxes' | 'list_messages' | 'read_message';
+const pendingAccessProbes = new WeakMap<Connector, Promise<unknown>>();
 
 function formatMessage(item: {
   id: number;
@@ -430,7 +431,29 @@ async function executeMail(
     ctx.logger.debug('mail', { action });
 
     if (action === 'get_status') {
-      const status = result.data as { connected: boolean; detail?: string; detailCode?: NativeConnectorDetailCode; capabilities: string[] };
+      let status = result.data as {
+        connected: boolean;
+        readiness?: string;
+        detail?: string;
+        detailCode?: NativeConnectorDetailCode;
+        capabilities: string[];
+      };
+      if (status.connected === false && status.readiness === 'unchecked') {
+        let probe = pendingAccessProbes.get(connector);
+        if (!probe) {
+          ctx.logger.debug('mail', { action: 'probe_access', requestedAction: action });
+          probe = connector.execute('probe_access', {}).finally(() => {
+            pendingAccessProbes.delete(connector);
+          });
+          pendingAccessProbes.set(connector, probe);
+        }
+        await probe;
+        if (ctx.abortSignal.aborted) {
+          return { ok: false, error: 'aborted', code: 'ABORTED' };
+        }
+        const refreshed = await connector.execute('get_status', args);
+        status = refreshed.data as typeof status;
+      }
       const { output, guidance } = formatConnectorStatus('mail', status);
       return {
         ok: true,

@@ -129,8 +129,15 @@ async function syncMailPassiveAuthorization(): Promise<void> {
   }
   if (status === 'granted') {
     mailGrantUnconfirmed = false;
-    if (mailProbeDetailCode === 'automation_not_authorized') {
-      clearMailReadinessState();
+    if (
+      mailReadiness === 'unchecked'
+      || (mailReadiness === 'failed' && (mailProbeDetailCode === 'automation_not_authorized' || mailProbeDetailCode === 'timeout'))
+    ) {
+      mailReadiness = 'ready';
+      mailProbeCheckedAt = Date.now();
+      mailProbeDetailCode = undefined;
+      mailProbeErrorCode = undefined;
+      mailProbeListEmpty = false;
     }
   }
 }
