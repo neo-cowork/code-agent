@@ -29,6 +29,7 @@ const agentState = vi.hoisted(() => ({
   cancel: vi.fn(async () => undefined),
   setWorkingDirectory: vi.fn(),
   cleanup: vi.fn(),
+  releaseSettledSession: vi.fn(),
   createSession: vi.fn(),
 }));
 
@@ -106,6 +107,8 @@ vi.mock('../../../src/host/task', () => ({
       cancel: agentState.cancel,
     }),
     setWorkingDirectory: agentState.setWorkingDirectory,
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: agentState.releaseSettledSession,
     cleanup: agentState.cleanup,
   }),
 }));

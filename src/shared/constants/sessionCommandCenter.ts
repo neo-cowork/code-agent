@@ -1,5 +1,11 @@
 import { INTERACTION_TIMEOUTS } from './timeouts';
-import { SESSION_TASK_DELIVERY_FAILURE_MESSAGES } from '../i18n/sessionTaskDeliveryFailure';
+import {
+  MAIL_SEND_BLOCKED_RECEIPTS,
+  SESSION_TASK_DELIVERY_FAILURE_MESSAGES,
+  type MailSendBlockedBy,
+} from '../i18n/sessionTaskDeliveryFailure';
+
+export type { MailSendBlockedBy } from '../i18n/sessionTaskDeliveryFailure';
 import {
   SESSION_TASK_CANCELLED_CLOSING_MESSAGES,
   SESSION_TASK_COMMAND_FAILED_LEAD,
@@ -258,12 +264,28 @@ export function sessionTaskDeliveryFailureCode(reason: unknown): SessionTaskDeli
     : undefined;
 }
 
+/**
+ * The folded sentence for a host verdict. mail_send_blocked has one sentence per MailSendBlockedBy: pass the
+ * host-written detail (either locale, possibly behind a hint prefix) to keep its variant in `locale`.
+ */
 export function formatSessionTaskDeliveryFailure(
   reason: unknown,
   locale: SessionTaskResultStatusWordLocale,
+  hostDetail?: string,
 ): string | undefined {
   const code = sessionTaskDeliveryFailureCode(reason);
-  return code ? SESSION_TASK_DELIVERY_FAILURE_MESSAGES[locale][code] : undefined;
+  if (!code) return undefined;
+  if (code === 'mail_send_blocked' && hostDetail) {
+    const by = (Object.keys(MAIL_SEND_BLOCKED_RECEIPTS.zh) as MailSendBlockedBy[]).find((variant) => (
+      hostDetail.endsWith(MAIL_SEND_BLOCKED_RECEIPTS.zh[variant]) || hostDetail.endsWith(MAIL_SEND_BLOCKED_RECEIPTS.en[variant])));
+    if (by) return MAIL_SEND_BLOCKED_RECEIPTS[locale][by];
+  }
+  return SESSION_TASK_DELIVERY_FAILURE_MESSAGES[locale][code];
+}
+
+/** The mail_send_blocked sentence for who stopped the send (host side, from the gate's marker on the denial). */
+export function formatMailSendBlockedReceipt(locale: SessionTaskResultStatusWordLocale, by: MailSendBlockedBy): string {
+  return MAIL_SEND_BLOCKED_RECEIPTS[locale][by];
 }
 
 export function formatSessionTaskResultStatusWord(

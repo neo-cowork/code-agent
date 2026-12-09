@@ -2,6 +2,7 @@ export const backgroundQuestionCopy = {
   zh: {
     helper: '后台助手',
     notificationTitle: '等待回答',
+    notificationBodyFallback: '请回答问题',
     stopped: '应用重启后，这位助手已停止。你的回答会发到主聊天。',
     noThanks: '不用了',
     handoff: (name: string, answers: { question: string; answer: string }[]) =>
@@ -10,6 +11,7 @@ export const backgroundQuestionCopy = {
   en: {
     helper: 'Background helper',
     notificationTitle: 'Answer needed',
+    notificationBodyFallback: 'Please answer the question',
     stopped: 'This helper stopped because the app restarted. Your answer goes to the main chat.',
     noThanks: 'No thanks',
     handoff: (name: string, answers: { question: string; answer: string }[]) =>

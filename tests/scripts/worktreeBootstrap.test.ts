@@ -43,6 +43,7 @@ const COPY_ITEMS = [
   'dist/bundled-node',
   'scripts/system-audio-capture',
   'scripts/voice-aec-io',
+  'scripts/microphone-capture',
   'scripts/vision-ocr',
   'scripts/vision-tagger',
 ];
@@ -76,6 +77,7 @@ function makeSourceTree(dir: string): void {
   writeFake(dir, 'dist/bundled-node/bin/node');
   writeFake(dir, 'scripts/system-audio-capture');
   writeFake(dir, 'scripts/voice-aec-io');
+  writeFake(dir, 'scripts/microphone-capture');
   writeFake(dir, 'scripts/vision-ocr');
   writeFake(dir, 'scripts/vision-tagger');
 }

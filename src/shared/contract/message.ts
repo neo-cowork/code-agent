@@ -17,6 +17,7 @@ import type { VoiceCallFailureCode, VoiceCallFailurePhase, VoiceCallSummary, Voi
 import type { TurnDiffEventData } from './turnDiff';
 import type { EvidenceRef } from './evidence';
 import type { ProjectSourceTrustFailureKind } from './project';
+import type { TaskOutcome } from './backgroundTask';
 
 export type MessageRole = 'user' | 'assistant' | 'system' | 'tool';
 export type MessageVisibility = 'active' | 'rewound';
@@ -330,6 +331,8 @@ export interface InputRedirectReceiptMetadata {
 }
 
 export interface MessageMetadata {
+  /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
+  taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
   /** Host-verified provenance of a delivered cross-session delegation. */
   delegationSource?: { sessionId: string; title: string };
   /**

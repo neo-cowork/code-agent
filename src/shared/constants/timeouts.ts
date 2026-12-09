@@ -118,7 +118,7 @@ export const NOTIFICATION_BUDGET = {
   HELD_FILE_NAME: 'held-notifications.json',
 } as const;
 
-/** Shell-absent needs-input banners: fold a burst, then wait for resolution or quiet. */
+/** Needs-input banner fold window: drives the renderer per-session fold (production path) and the shell-absent native fallback (fold a burst, then wait for resolution or quiet). */
 export const NEEDS_INPUT_NATIVE_FALLBACK = {
   FOLD_WINDOW_MS: 3_000,
   QUIET_PERIOD_MS: 600_000,
@@ -710,6 +710,11 @@ export const CRON_GUARDRAILS = {
    * agent 分支把它与未设置同等对待（不限时），否则存量任务会在 60s 被误杀；shell 分支不受影响。
    */
   LEGACY_DEFAULT_TIMEOUT_MS: 60_000,
+  /**
+   * 通道就绪等待上限 (ms)：重启后定时任务补跑可能抢在通道账号加载或飞书 WS 握手完成前投递；
+   * 有界等待启用中的目标通道连上再发送，避免瞬时竞态误报 `Account not connected` 丢消息。
+   */
+  CHANNEL_READY_WAIT_MS: 45_000,
 } as const;
 
 /**

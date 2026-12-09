@@ -2,6 +2,8 @@
 // Agent IPC Handlers - agent:* 通道
 // ============================================================================
 
+import { CLOUD_CRON_APPROVAL_RETRY } from '../../shared/constants/cronErrors';
+import { respondToCloudCronApproval } from '../cron/cronApprovalBridge';
 import type { IpcMain } from '../platform';
 import {
   IPC_CHANNELS,
@@ -105,7 +107,12 @@ async function handleCancel(
 async function handlePermissionResponse(
   getAppService: () => AgentApplicationService | null,
   payload: AgentPermissionResponseRequest
-): Promise<{ outcome: PermissionDeliveryOutcome }> {
+): Promise<{ outcome: PermissionDeliveryOutcome | typeof CLOUD_CRON_APPROVAL_RETRY }> {
+  const cloudOutcome = await respondToCloudCronApproval(
+    payload.requestId, payload.sessionId, payload.response, 'local-ui', payload.updatedArgs,
+  );
+  if (cloudOutcome === 'retryable') return { outcome: CLOUD_CRON_APPROVAL_RETRY };
+  if (cloudOutcome) return { outcome: cloudOutcome === 'stale' ? 'unknown_request' : cloudOutcome };
   if (getInboundPairingService().resolve(payload.requestId, payload.response)) {
     return { outcome: 'delivered' };
   }

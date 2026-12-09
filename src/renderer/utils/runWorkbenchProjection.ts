@@ -67,10 +67,6 @@ function lastToolCall(turn: TraceTurn | null) {
   return null;
 }
 
-function isToolUnfinished(toolCall: ReturnType<typeof lastToolCall>): boolean {
-  return Boolean(toolCall && (toolCall._streaming || toolCall.result === undefined));
-}
-
 function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | null): RunUiStatus {
   if (args.pendingApprovalId) return 'waiting_approval';
   if (args.sessionStatus === 'cancelling') return 'cancelled';
@@ -82,12 +78,15 @@ function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | nu
 
   const timelines = getTimelineNodes(turn);
   if (timelines.some((timeline) => timeline.tone === 'error')) return 'blocked';
+  // 还在写的工具保持 using_tools，哪怕回合对象已经标成 completed。
+  // 前台「还没写完的成功」不能把更早的失败收成终态词（terminalWord.recovery）。
+  // 脱离后台拒绝后结果对不上、秒表不停，改由表头看 runtime 已 idle 来停，不改这里。
   if (args.taskProgress?.phase === 'tool_pending' || args.taskProgress?.phase === 'tool_running') {
     return 'using_tools';
   }
 
   const toolCall = lastToolCall(turn);
-  if (isToolUnfinished(toolCall)) return 'using_tools';
+  if (toolCall && (toolCall._streaming || toolCall.result === undefined)) return 'using_tools';
   if (turn?.status === 'streaming' || args.sessionStatus === 'running') return 'running';
   if (args.taskProgress?.phase === 'completed' || turn?.status === 'completed') return 'completed';
   // A missing turn also occurs between Send and the first stream event.

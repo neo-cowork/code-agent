@@ -220,8 +220,6 @@
     "src/host/tools/media/ppt/dataSourceAdapter.ts": 5,
     "src/host/tools/media/ppt/narrativeValidator.ts": 4,
     "src/host/tools/media/ppt/parser.ts": 1,
-    "src/host/tools/modules/design/proposeCanvasOps.ts": 1,
-    "src/host/tools/modules/design/requestDesignAutonomy.ts": 1,
     "src/host/tools/modules/file/requestDirectory.ts": 3,
     "src/host/tools/modules/mcp/mcpInvoke.ts": 2,
     "src/host/tools/modules/mcp/mcpUnified.ts": 3,
@@ -248,7 +246,6 @@
     "src/host/tools/modules/network/twitterFetch.ts": 3,
     "src/host/tools/modules/network/xlwingsExecute.ts": 4,
     "src/host/tools/modules/network/youtubeTranscript.ts": 5,
-    "src/host/tools/modules/planning/askUserQuestion.ts": 1,
     "src/host/tools/modules/planning/exitPlanMode.ts": 2,
     "src/host/tools/modules/planning/recommendCapability.ts": 1,
     "src/host/tools/modules/search/toolSearch.ts": 1,
@@ -273,7 +270,6 @@
     "src/host/tools/vision/browserRiskGate.ts": 1,
     "src/host/tools/vision/browserUploadApproval.ts": 1,
     "src/host/tools/vision/browserWorkbenchIntent.ts": 1,
-    "src/host/tools/vision/guiAgent.ts": 3,
     "src/host/tools/vision/screenshot.ts": 1,
     "src/host/tools/web/firecrawlClient.ts": 1
   }

@@ -1,0 +1,61 @@
+{
+  "defaultScenario": "ctrl-p-ctrl-f-session-search",
+  "allowedScenarios": [
+    "ctrl-p-ctrl-f-session-search"
+  ],
+  "seededConversation": {
+    "sessionId": "win-realrun-meeting-notes-01",
+    "title": "Weekly product sync meeting notes",
+    "knownPhrase": "MNOTE-4821",
+    "createdAt": 1764806400000,
+    "updatedAt": 1764806460000,
+    "messages": [
+      {
+        "id": "win-realrun-msg-user-01",
+        "role": "user",
+        "content": "Please review our meeting notes from Tuesday product sync and list the release action items.",
+        "timestamp": 1764806410000
+      },
+      {
+        "id": "win-realrun-msg-assistant-01",
+        "role": "assistant",
+        "content": "Meeting notes summary: Action item MNOTE-4821 confirms keyboard shortcut verification before Friday noon.",
+        "timestamp": 1764806450000
+      }
+    ]
+  },
+  "scenarios": {
+    "ctrl-p-ctrl-f-session-search": {
+      "description": "Verify Ctrl+P opens focused session search without a native print window (expanded and collapsed sidebar) and Ctrl+F opens in-session find on the seeded meeting-notes conversation.",
+      "steps": [
+        {
+          "id": "ctrl-p-expanded-sidebar",
+          "accelerator": "^p",
+          "assertedScreen": "session-search-modal-with-expanded-sidebar",
+          "screenshot": "screenshots/01-ctrl-p-expanded-sidebar.png",
+          "expectedSidebarCollapsed": false
+        },
+        {
+          "id": "ctrl-p-collapsed-sidebar",
+          "accelerator": "^p",
+          "assertedScreen": "session-search-modal-with-collapsed-sidebar",
+          "screenshot": "screenshots/02-ctrl-p-collapsed-sidebar.png",
+          "expectedSidebarCollapsed": true
+        },
+        {
+          "id": "ctrl-f-in-session-find",
+          "accelerator": "^f",
+          "assertedScreen": "in-session-find-bar-on-meeting-notes",
+          "screenshot": "screenshots/03-ctrl-f-in-session-find.png"
+        }
+      ],
+      "requiredArtifacts": {
+        "resultJson": "result.json",
+        "scenarioLog": "diagnostics/scenario.log",
+        "tasklist": "diagnostics/tasklist.txt",
+        "nativeWindows": "diagnostics/native-windows.json",
+        "appLogsDir": "diagnostics/app-logs"
+      }
+    }
+  }
+}

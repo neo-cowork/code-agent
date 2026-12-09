@@ -32,7 +32,7 @@ import {
   visibleCandidateEntryIds,
 } from './MemoryEntriesManager.helpers';
 import { journalRestoreRequest } from './memoryJournalSnapshot';
-import { MemoryEntryHistoryList } from './MemoryEntryHistoryList';
+import { MemoryEntryHistoryList, type MemoryEntryHistoryListProps } from './MemoryEntryHistoryList';
 import { MemoryEntryAddForm } from './MemoryEntryAddForm';
 import { MEMORY_ENTRY_ADD_COPY } from '../../../../i18n/memoryEntryAdd';
 import { getMemoryConfirmWords } from '../../../../i18n/memoryConfirm';
@@ -352,8 +352,8 @@ export const MemoryEntriesManager: React.FC<{
     return () => { cancelled = true; };
   }, [sourceSessionId]);
 
-  const openSourceSession = async () => {
-    if (!sourceSessionId || sourceSessionProbe !== 'exists' || openingSourceSession) return;
+  /** 打开指定会话：条目来源会话与历史行唤醒会话共用（N-MEM-JOURNAL-SOURCEJUMP-FU1-FU1-FIX） */
+  const openSession = async (sessionId: string, messageId: string | null) => {
     setOpeningSourceSession(true);
     try {
       // 设置是 overlay：secondaryPages 的排除清单明确不含 showSettings，switchSession
@@ -363,15 +363,35 @@ export const MemoryEntriesManager: React.FC<{
       useAppStore.getState().setShowSettings(false);
       // 有 messageId 就落点消息（沿用聊天搜索的 pendingSearchJump 机制），否则会话顶部
       useSessionUIStore.getState().setPendingSearchJump({
-        sessionId: sourceSessionId,
-        ...(sourceMessageId ? { messageId: sourceMessageId } : {}),
+        sessionId,
+        ...(messageId ? { messageId } : {}),
         query: '',
         createdAt: Date.now(),
       });
-      await useSessionStore.getState().switchSession(sourceSessionId);
+      await useSessionStore.getState().switchSession(sessionId);
     } finally {
       setOpeningSourceSession(false);
     }
+  };
+
+  const openSourceSession = async () => {
+    if (!sourceSessionId || sourceSessionProbe !== 'exists' || openingSourceSession) return;
+    await openSession(sourceSessionId, sourceMessageId);
+  };
+
+  // 历史行的唤醒会话：点击时才走只读 sessionExists 探测（同 r4，不碰 session.load），
+  // 会话没了 / 探测失败把原因交回历史行展示，不硬跳。
+  const openWakeSession: MemoryEntryHistoryListProps['onOpenWakeSession'] = async (sessionId) => {
+    if (openingSourceSession) return null;
+    let exists: boolean;
+    try {
+      exists = await ipcService.invokeDomain<boolean>(IPC_DOMAINS.SESSION, 'sessionExists', { sessionId }) === true;
+    } catch {
+      return 'probe-failed';
+    }
+    if (!exists) return 'missing';
+    await openSession(sessionId, null);
+    return null;
   };
 
   // 「恢复自动带上」按暂停原因分流（N-MEM-SOURCE-WRONG-FEEDBACK）：user_* 是用户负反馈，
@@ -901,6 +921,7 @@ export const MemoryEntriesManager: React.FC<{
                   busy={busy !== null}
                   restoreFailedRowIds={undoFailedRowIds}
                   onRestore={restoreFromJournal}
+                  onOpenWakeSession={openWakeSession}
                 />
               </div>
             ) : (

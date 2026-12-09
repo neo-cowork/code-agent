@@ -16,7 +16,7 @@ import type { createLogger } from '../../infra/logger';
 import { listSurvivingParkedToolCallIds } from '../../../agent/parkedApprovalSurvival';
 import {
   persistCancelledToolCallClosures,
-  INTERRUPTED_TOOL_CALL_PLACEHOLDER,
+  interruptedToolCallSettleText,
 } from '../../../agent/runtime/cancelledToolCallClosure';
 import { backfillTelemetrySessionTitles } from '../../../telemetry/telemetrySessionTitleBackfill';
 import { repairCorruptFtsOnStartup } from './ftsRepair';
@@ -139,7 +139,7 @@ export function runStartupMaintenance(deps: StartupMaintenanceDeps): RecoverySna
           messages,
           assistantMessage,
           toolCalls: toolCallsToInterrupt,
-          placeholder: INTERRUPTED_TOOL_CALL_PLACEHOLDER,
+          placeholderFor: (toolCall) => interruptedToolCallSettleText(toolCall.name),
           messageIdSuffix: 'interrupted-tool-results',
           persistMessage: (message) => {
             sessionRepo.addMessage(sessionId, message, { provenanceKind: 'crash-recovery' });

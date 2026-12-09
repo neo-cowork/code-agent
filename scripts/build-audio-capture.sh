@@ -3,7 +3,7 @@
 # 构建 macOS Swift 音频工具
 # ============================================================================
 # 依赖: macOS + swiftc（Xcode Command Line Tools）
-# 产物: scripts/system-audio-capture、scripts/voice-aec-io
+# 产物: scripts/system-audio-capture、scripts/voice-aec-io、scripts/microphone-capture
 # 触发时机: 首次 clone 后、scripts/system-audio-capture.swift 变更后
 #
 # 与 desktopAudioCapture.ts::findSystemAudioCaptureBinary() 的 runtime
@@ -40,6 +40,9 @@ build_swift_tool() {
   local name="$1"
   shift
   local source="$SCRIPT_DIR/$name.swift"
+  if [[ ! -f "$source" && -f "$SCRIPT_DIR/runtime-assets/$name.swift" ]]; then
+    source="$SCRIPT_DIR/runtime-assets/$name.swift"
+  fi
   local output="$SCRIPT_DIR/$name"
 
   if [[ ! -f "$source" ]]; then
@@ -76,6 +79,11 @@ build_swift_tool system-audio-capture \
   -framework CoreMedia
 
 build_swift_tool voice-aec-io \
+  -framework AVFoundation \
+  -framework AudioToolbox \
+  -framework CoreAudio
+
+build_swift_tool microphone-capture \
   -framework AVFoundation \
   -framework AudioToolbox \
   -framework CoreAudio

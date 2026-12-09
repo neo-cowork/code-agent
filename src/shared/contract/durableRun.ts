@@ -167,7 +167,7 @@ export interface RunEnvelope {
   /** Wall-clock time a quota_wait park may continue. Cleared with the cause. */
   quotaWaitDueAt?: number;
   envBlocked?:
-    | { class: Exclude<EnvBlockerClass, 'offline' | 'quota_exhausted' | 'model_capability'>; target: string; toolCallId: string }
+    | { class: Exclude<EnvBlockerClass, 'offline' | 'quota_exhausted' | 'model_capability'>; target: string; toolCallId: string; approvedCallKey?: string }
     | { class: 'quota_exhausted' | 'model_capability'; target: string; toolCallId?: never }
     | { class: 'offline'; target: 'network'; toolCallId?: never; endpoint: string; provider: string; deadlineAt: number };
   terminal?: RunTerminal;
