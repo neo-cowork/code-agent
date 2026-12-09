@@ -63,6 +63,7 @@ import { resolveAgentDisplayNames } from '../resolveAgentDisplayNames';
 import { aggregateTeamResults } from '../resultAggregator';
 import { isToolWriteReadonlyRole } from '../routingToolPolicy';
 import { getSpawnGuard } from '../spawnGuard';
+import { asksHelperToQuestionUser, helperCannotAskUser } from '../helperQuestionIntent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
 import type { SubagentExecutionContext } from '../subagentExecutorTypes';
 import { getSwarmEventEmitter } from '../swarmEventPublisher';
@@ -155,6 +156,10 @@ async function executeParallelAgents(
   context: SubagentExecutionContext,
   background = false,
 ): Promise<MultiagentExecutionResult> {
+  if (!background && agents.some(agent => asksHelperToQuestionUser(agent))) {
+    return helperCannotAskUser();
+  }
+
   if (!context.sessionId) {
     return {
       success: false,

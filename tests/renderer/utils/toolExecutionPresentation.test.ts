@@ -125,6 +125,18 @@ describe('toolExecutionPresentation', () => {
     })).toBe('failed-timeout');
   });
 
+  it.each([
+    [en, 'This helper cannot ask you directly'],
+    [zh, '这位助手不能直接向你提问'],
+  ])('localizes a pre-launch helper refusal', (t, summary) => {
+    expect(humanizeToolError(
+      undefined,
+      'spawn_agent',
+      t,
+      { code: 'HELPER_CANNOT_ASK_USER' },
+    )?.summary).toBe(summary);
+  });
+
   it('localizes managed-browser resume import failures from the host error code', () => {
     const humanized = humanizeToolError(
       'Browser login state could not be restored.',
