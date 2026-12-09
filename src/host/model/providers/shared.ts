@@ -26,7 +26,7 @@ import { parseGeminiStreamChunk } from './wrappers/geminiWrapper';
 import { narrateCuaToolCall } from '../../mcp/cuaNarration';
 import { extractToolCallMeta } from './toolCallMeta';
 import { modelVisibleToolOutput } from '../../tools/toolResultMessageContent';
-import { extractAssistantCompactionBlocks } from '../adapters/aiSdkVendorCompat';
+import { extractAssistantCompactionBlocks } from '../claudeApi20261021';
 
 export { logger, safeJsonParse } from './providerRuntime';
 

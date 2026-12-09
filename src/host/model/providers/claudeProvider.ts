@@ -27,7 +27,7 @@ import { resolveModelCapabilities } from '../modelCapabilityMatrix';
 import {
   buildClaudeApi20261021ContextManagement,
   isClaudeApi20261021Enabled,
-} from '../adapters/aiSdkVendorCompat';
+} from '../claudeApi20261021';
 import {
   MODEL_API_ENDPOINTS,
   API_VERSIONS,

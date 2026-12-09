@@ -1,10 +1,14 @@
 import type { ModelConfig } from '../../../shared/contract';
 import {
   API_VERSIONS,
-  CLAUDE_API_2026_10_21,
   DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS,
 } from '../../../shared/constants';
 import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
+import {
+  buildClaudeApi20261021ContextManagement,
+  extractAssistantCompactionBlocks,
+  isClaudeApi20261021Enabled,
+} from '../claudeApi20261021';
 import { resolveModelInfo } from '../modelInfo';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
 import { resolveAdapterProtocol } from './aiSdkProtocol';
@@ -198,44 +202,6 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
   };
 }
 
-export function isClaudeApi20261021Enabled(
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const raw = env[CLAUDE_API_2026_10_21.SWITCH_ENV];
-  return raw === '1' || raw === 'true';
-}
-
-function resolveClaudeApi20261021CompactTriggerTokens(
-  env: NodeJS.ProcessEnv = process.env,
-): number {
-  const raw = env[CLAUDE_API_2026_10_21.COMPACT_TOKENS_ENV]?.trim();
-  if (!raw) return CLAUDE_API_2026_10_21.DEFAULT_COMPACT_TRIGGER_TOKENS;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) {
-    return CLAUDE_API_2026_10_21.DEFAULT_COMPACT_TRIGGER_TOKENS;
-  }
-  return Math.max(
-    CLAUDE_API_2026_10_21.MIN_COMPACT_TRIGGER_TOKENS,
-    Math.trunc(parsed),
-  );
-}
-
-export function buildClaudeApi20261021ContextManagement(
-  env: NodeJS.ProcessEnv = process.env,
-) {
-  return {
-    edits: [
-      {
-        type: CLAUDE_API_2026_10_21.COMPACT_EDIT_TYPE,
-        trigger: {
-          type: CLAUDE_API_2026_10_21.COMPACT_TRIGGER_TYPE,
-          value: resolveClaudeApi20261021CompactTriggerTokens(env),
-        },
-      },
-    ],
-  };
-}
-
 function isAnthropicAdapterConfig(config: ModelConfig): boolean {
   return (
     config.provider === 'claude'
@@ -295,37 +261,6 @@ export function splitAiSdkGenerateCompaction(
     responseText: visibleTexts.join(''),
     compactionOutput: compactionBlocks,
   };
-}
-
-export function extractAssistantCompactionBlocks(message: {
-  content?: unknown;
-  responsesOutput?: unknown[];
-}): string[] {
-  const out: string[] = [];
-  if (Array.isArray(message.responsesOutput)) {
-    for (const item of message.responsesOutput) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
-      if (rec.type === 'compaction' && typeof rec.content === 'string' && rec.content.length > 0) {
-        out.push(rec.content);
-      }
-    }
-  }
-  if (Array.isArray(message.content)) {
-    for (const part of message.content) {
-      if (!part || typeof part !== 'object') continue;
-      const rec = part as Record<string, unknown>;
-      if (rec.type === 'compaction') {
-        const val = typeof rec.compaction === 'string'
-          ? rec.compaction
-          : typeof rec.content === 'string'
-            ? rec.content
-            : '';
-        if (val.length > 0) out.push(val);
-      }
-    }
-  }
-  return out;
 }
 
 export function buildAiSdkAssistantCompactionParts(
