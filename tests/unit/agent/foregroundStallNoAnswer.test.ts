@@ -5,6 +5,8 @@
 // startForegroundStallWatch → 真实 emitAssistantMessageDelta → noteStreamProgress / noteStreamThinking；
 // 卡住提示从生产广播口 onRendererPush 收（/api/events 订阅的就是这个 bus）。视图内审批走真实
 // OrchestratorPermissionIsland.requestPermission（outsideAgentTurn: true，与 mcpAppToolCall 同形）。
+// N-FIX-FOREGROUND-STALL-NOTICE-HOST-LOG：同一 emit 口还要同步落一条结构化宿主日志（sessionId / turnId /
+// level / phase / detail / idleMs），与广播逐条对得上；clear 和正常答完的轮不落。
 // ============================================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
@@ -12,6 +14,12 @@ import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeCont
 const runtimeProbe = vi.hoisted(() => ({
   ctx: undefined as RuntimeContext | undefined,
   release: undefined as (() => void) | undefined,
+}));
+
+// 同名 context 共用一份 logger：createLogger('AgentLoop') 的调用方有十几个，AgentLoop 模块那份按
+// context 取，不靠先后。
+const loggerProbe = vi.hoisted(() => ({
+  byContext: new Map<string, Record<'info' | 'debug' | 'warn' | 'error', ReturnType<typeof vi.fn>>>(),
 }));
 
 vi.mock('../../../src/host/agent/runtime/conversationRuntime', () => ({
@@ -55,10 +63,18 @@ vi.mock('../../../src/host/agent/capabilityGapTurnRecorder', () => ({
 vi.mock('../../../src/host/services/cloud/featureFlagService', () => ({
   getMaxIterations: vi.fn(() => 1),
 }));
-vi.mock('../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
-  logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock('../../../src/host/services/infra/logger', () => {
+  const make = () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() });
+  return {
+    createLogger: (context?: string) => {
+      const key = context ?? '';
+      let made = loggerProbe.byContext.get(key);
+      if (!made) loggerProbe.byContext.set(key, made = make());
+      return made;
+    },
+    logger: make(),
+  };
+});
 vi.mock('../../../src/host/services/skills/comboRecorder', () => ({
   getComboRecorder: () => ({ startRecording: vi.fn(), markTurn: vi.fn() }),
 }));
@@ -79,6 +95,7 @@ import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/context
 import { stallClockHeld } from '../../../src/host/agent/stallObserver';
 import { onRendererPush } from '../../../src/host/platform/windowBridge';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { FOREGROUND_STALL_TIMEOUTS, WORKFLOW_STALL_THRESHOLDS } from '../../../src/shared/constants';
 import type { AppSettings, PermissionRequest } from '../../../src/shared/contract';
 
 const QUESTION = 'What time is it on the server? Convert it to London and New York so I can pick a meeting slot for all three.';
@@ -92,12 +109,30 @@ interface StallFrame {
   clear?: boolean;
 }
 
+/** emit 口落的宿主日志载荷。 */
+interface StallLog {
+  sessionId: string;
+  turnId: string;
+  level: string;
+  phase: string;
+  detail: string;
+  idleMs: number;
+}
+
 let frames: StallFrame[] = [];
 let stopListening: (() => void) | undefined;
 
 const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
-async function startTurn(sessionId: string) {
+/** AgentLoop logger 里的卡住快照行：message 提 stall、或结构化载荷带 phase + detail 的 logger.info。 */
+function stallLogCalls(): [message: string, data: StallLog][] {
+  return (loggerProbe.byContext.get('AgentLoop')?.info.mock.calls ?? [])
+    .filter(([message, data]) => /stall/i.test(String(message))
+      || (data !== null && typeof data === 'object' && 'phase' in data && 'detail' in data))
+    .map(([message, data]) => [message, data as StallLog]);
+}
+
+async function startTurn(sessionId: string, turnId = `turn-${sessionId}`) {
   const loop = new AgentLoop({
     modelConfig: { provider: 'mock', model: 'test-model', apiKey: 'test' },
     toolExecutor: {} as never,
@@ -111,6 +146,8 @@ async function startTurn(sessionId: string) {
   for (let i = 0; i < 50 && !runtimeProbe.ctx; i += 1) await advance(0);
   const ctx = runtimeProbe.ctx;
   if (!ctx) throw new Error('conversation runtime was not entered');
+  // 真实 ConversationRuntime 在 streamHandler 里开轮（turnState 的 turn id 就是日志要带的那一个）。
+  ctx.turn.beginTurn(turnId, `span-${sessionId}`);
   // emitAssistantMessageDelta 只读 ctx.runtime：用这一轮真实的 RuntimeContext。
   const assembly = { runtime: ctx } as unknown as ContextAssemblyCtx;
   return {
@@ -126,8 +163,8 @@ async function startTurn(sessionId: string) {
   };
 }
 
-/** 第一次推理想了 3s → 调连接器工具 → 工具跑 4s 多 → 工具结果落地；返回工具结果时刻（故意不落在 5s 拍点上）。 */
-async function reachToolResult(turn: Awaited<ReturnType<typeof startTurn>>): Promise<number> {
+/** 第一次推理想了 3s → 调连接器工具；工具调用消息落地（结果还没回来）。 */
+async function reachToolCall(turn: Awaited<ReturnType<typeof startTurn>>): Promise<void> {
   for (let i = 0; i < 3; i += 1) {
     turn.reasoning('The user asks for the server time. ');
     await advance(1_000);
@@ -139,6 +176,11 @@ async function reachToolResult(turn: Awaited<ReturnType<typeof startTurn>>): Pro
     timestamp: Date.now(),
     toolCalls: [{ id: 'call_clock', name: 'mcp__clock__get-time', arguments: {} }],
   });
+}
+
+/** 工具跑 4s 多 → 工具结果落地；返回工具结果时刻（故意不落在 5s 拍点上）。 */
+async function reachToolResult(turn: Awaited<ReturnType<typeof startTurn>>): Promise<number> {
+  await reachToolCall(turn);
   await advance(4_345);
   turn.ctx.messages.push({
     id: 'tool-result',
@@ -194,6 +236,7 @@ describe('前台卡住提示：工具结果后只在思考、没开始回答（F
     runtimeProbe.ctx = undefined;
     runtimeProbe.release = undefined;
     frames = [];
+    loggerProbe.byContext.get('AgentLoop')?.info.mockClear();
     stopListening = onRendererPush((channel, data) => {
       if (channel !== IPC_CHANNELS.STALL_NOTICE) return;
       frames.push({ at: Date.now(), ...(data as Omit<StallFrame, 'at'>) });
@@ -207,7 +250,8 @@ describe('前台卡住提示：工具结果后只在思考、没开始回答（F
 
   it('② reasoning-only deltas after the tool result → hint model_thinking within 95s; a content delta clears it', async () => {
     const sessionId = 'session-stall-thinking';
-    const turn = await startTurn(sessionId);
+    const turnId = 'turn-stall-thinking';
+    const turn = await startTurn(sessionId, turnId);
     const toolResultAt = await reachToolResult(turn);
 
     await streamReasoningOnly(turn, toolResultAt, 89_000);
@@ -224,6 +268,18 @@ describe('前台卡住提示：工具结果后只在思考、没开始回答（F
     expect(hintAfterMs).toBeLessThanOrEqual(95_000);
     expect(frames.some((frame) => frame.detail === '等模型回响')).toBe(false);
 
+    // 宿主日志与广播同一拍、逐条对得上：idleMs 是观察器口径（工具结果落地后第一个 5s 拍记下进展，满 90s 提示）。
+    expect(stallLogCalls()).toEqual([['[AgentLoop] foreground stall notice', {
+      sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_thinking', idleMs: 90_000,
+    }]]);
+    expect(stallLogCalls()[0][1].idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS);
+    expect(stallLogCalls()[0][1].idleMs).toBeLessThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
+    expect(stallLogCalls().map(([, log]) => [log.level, log.phase, log.detail])).toEqual(
+      frames
+        .filter((frame) => frame.sessionId === sessionId && frame.level && frame.at >= toolResultAt)
+        .map((frame) => [frame.level, frame.phase, frame.detail]),
+    );
+
     const contentAt = Date.now();
     turn.content('The server time is 14:00 UTC, which is 14:00 in London and 09:00 in New York.');
     await advance(5_000);
@@ -233,17 +289,93 @@ describe('前台卡住提示：工具结果后只在思考、没开始回答（F
     expect(frames.filter((frame) => frame.level && frame.at >= contentAt)).toEqual([]);
 
     await turn.finish();
+    // clear 与收尾都不落卡住快照。
+    expect(stallLogCalls()).toHaveLength(1);
   });
 
   it('nothing streamed after the tool result → hint model_waiting within 95s', async () => {
     const sessionId = 'session-stall-waiting';
-    const turn = await startTurn(sessionId);
+    const turnId = 'turn-stall-waiting';
+    const turn = await startTurn(sessionId, turnId);
     const toolResultAt = await reachToolResult(turn);
     await advance(96_000);
     const hint = firstHintAfter(sessionId, toolResultAt);
     expect(hint).toMatchObject({ level: 'hint', phase: 'model', detail: 'model_waiting' });
     expect(hint!.at - toolResultAt).toBeLessThanOrEqual(95_000);
+
+    expect(stallLogCalls()).toEqual([['[AgentLoop] foreground stall notice', {
+      sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_waiting', idleMs: 90_000,
+    }]]);
+    expect(stallLogCalls()[0][1].idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS);
+    expect(stallLogCalls()[0][1].idleMs).toBeLessThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
     await turn.finish();
+    expect(stallLogCalls()).toHaveLength(1);
+  });
+
+  it('still no answer at ESCALATE_MS → the escalated notice is logged with its own idleMs', async () => {
+    const sessionId = 'session-stall-escalated';
+    const turnId = 'turn-stall-escalated';
+    const turn = await startTurn(sessionId, turnId);
+    const toolResultAt = await reachToolResult(turn);
+
+    await streamReasoningOnly(turn, toolResultAt, 310_000);
+    const levels = frames
+      .filter((frame) => frame.sessionId === sessionId && frame.level && frame.at >= toolResultAt)
+      .map((frame) => [frame.level, frame.phase, frame.detail]);
+    expect(levels).toEqual([
+      ['hint', 'model', 'model_thinking'],
+      ['escalated', 'model', 'model_thinking'],
+    ]);
+    const [[, hintLog], [, escalatedLog]] = stallLogCalls();
+    expect(stallLogCalls().map(([message]) => message)).toEqual([
+      '[AgentLoop] foreground stall notice',
+      '[AgentLoop] foreground stall notice',
+    ]);
+    expect(hintLog).toMatchObject({ sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_thinking' });
+    expect(escalatedLog).toMatchObject({ sessionId, turnId, level: 'escalated', phase: 'model', detail: 'model_thinking' });
+    expect(escalatedLog.idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.ESCALATE_MS);
+    expect(escalatedLog.idleMs).toBeLessThan(FOREGROUND_STALL_TIMEOUTS.ESCALATE_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
+    expect(escalatedLog.idleMs).toBeGreaterThan(hintLog.idleMs);
+
+    turn.content('The server time is 14:00 UTC, which is 14:00 in London and 09:00 in New York.');
+    await advance(5_000);
+    await turn.finish();
+    expect(stallLogCalls()).toHaveLength(2);
+  });
+
+  it('a tool quiet past N_SOFT_MS → the tool-phase hint is logged with the tool name as detail', async () => {
+    const sessionId = 'session-stall-tool';
+    const turnId = 'turn-stall-tool';
+    const turn = await startTurn(sessionId, turnId);
+    await reachToolCall(turn);
+    const toolCallAt = Date.now();
+
+    await advance(130_000);
+    expect(firstHintAfter(sessionId, toolCallAt)).toMatchObject({
+      sessionId, level: 'hint', phase: 'tool', detail: 'mcp__clock__get-time',
+    });
+    expect(stallLogCalls()).toEqual([['[AgentLoop] foreground stall notice', {
+      sessionId, turnId, level: 'hint', phase: 'tool', detail: 'mcp__clock__get-time', idleMs: 125_000,
+    }]]);
+    expect(stallLogCalls()[0][1].idleMs).toBeGreaterThan(WORKFLOW_STALL_THRESHOLDS.N_SOFT_MS);
+    await turn.finish();
+  });
+
+  it('a turn that answers normally before MODEL_HINT_MS → zero stall snapshot logs and no notice frame', async () => {
+    const sessionId = 'session-stall-normal';
+    const turnId = 'turn-stall-normal';
+    const turn = await startTurn(sessionId, turnId);
+    const toolResultAt = await reachToolResult(turn);
+
+    await streamReasoningOnly(turn, toolResultAt, 10_000);
+    turn.content('The server time is 14:00 UTC, which is 14:00 in London and 09:00 in New York.');
+    await advance(20_000);
+    await turn.finish();
+
+    expect(Date.now() - toolResultAt).toBeLessThan(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS);
+    expect(loggerProbe.byContext.get('AgentLoop')?.info).toBeDefined();
+    expect(stallLogCalls()).toEqual([]);
+    expect(frames.filter((frame) => frame.level)).toEqual([]);
   });
 
   it('⑥ an in-view approval card left pending does not postpone the hint', async () => {
