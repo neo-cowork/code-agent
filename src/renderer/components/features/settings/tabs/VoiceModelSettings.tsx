@@ -25,7 +25,7 @@ import ipcService from '../../../../services/ipcService';
 import { createLogger } from '../../../../utils/logger';
 import { useI18n } from '../../../../hooks/useI18n';
 import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from '../../voice/voiceSettingsDerivation';
-import { VoiceApiKeyConfig, type VoiceApiKeyCopyProfile } from './VoiceApiKeyConfig';
+import { VoiceApiKeyConfig, fillVoiceProviderName, type VoiceApiKeyCopyProfile } from './VoiceApiKeyConfig';
 import { Button } from '../../../primitives';
 import { toast } from '../../../../hooks/useToast';
 import { useBundledCapabilityStore } from '../../../../stores/bundledCapabilityStore';
@@ -83,7 +83,7 @@ function serviceForProvider(provider: ListedRealtimeVoiceProvider): string {
   return `custom-realtime:${provider.id}`;
 }
 
-/** Key 说明文案 profile：与 built-in / custom provider profile 对齐，禁止跨 profile 复用 DashScope 共用说明。 */
+/** Key 说明文案 profile：与 built-in / custom provider profile 对齐，禁止跨 profile 复用通义千问共用说明。 */
 function apiKeyCopyProfileForProvider(provider: ListedRealtimeVoiceProvider): VoiceApiKeyCopyProfile {
   if (!provider.builtIn) return 'custom';
   if (provider.id === 'openai-realtime') return 'openai';
@@ -225,6 +225,13 @@ export const VoiceModelSettings: React.FC = () => {
   };
 
   const providerService = currentProvider ? serviceForProvider(currentProvider) : 'dashscope';
+  // 内置通义千问 profile 的存储名（REALTIME_VOICE_PROVIDER_PROFILES displayName）只在显示边界换成
+  // 「通用模型」页同一个服务名；OpenAI Realtime 与自定义名字原样显示，存储 id 不动。
+  const qwenName = t.settings.model.providers.qwen.name;
+  const displayNameOf = (provider: ListedRealtimeVoiceProvider) => (
+    provider.builtIn && provider.id === 'dashscope-qwen-omni' ? qwenName : provider.displayName
+  );
+  const currentDisplayName = currentProvider ? displayNameOf(currentProvider) : qwenName;
 
   return (
     <div className="space-y-6" data-testid="voice-model-settings">
@@ -234,7 +241,7 @@ export const VoiceModelSettings: React.FC = () => {
           <div>
             <h3 className="mb-1 text-sm font-medium text-zinc-200">{text.providerTitle}</h3>
             <p className="text-xs text-zinc-500" data-testid="voice-provider-subtitle">
-              {currentProvider?.displayName ?? '-'}
+              {currentProvider ? currentDisplayName : '-'}
             </p>
           </div>
           <span
@@ -247,7 +254,7 @@ export const VoiceModelSettings: React.FC = () => {
           >
             {currentProvider?.configured
               ? text.providerConfigured
-              : text.providerMissing.replace('{name}', currentProvider?.displayName ?? 'DashScope')}
+              : fillVoiceProviderName(text.providerMissing, currentDisplayName)}
           </span>
         </div>
         <div className="mt-3 flex items-center gap-2">
@@ -258,7 +265,7 @@ export const VoiceModelSettings: React.FC = () => {
             className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-accent-accessible"
           >
             {providers.map((provider) => (
-              <option key={provider.id} value={provider.id}>{provider.displayName}</option>
+              <option key={provider.id} value={provider.id}>{displayNameOf(provider)}</option>
             ))}
           </select>
           <Button
@@ -288,7 +295,7 @@ export const VoiceModelSettings: React.FC = () => {
         )}
         {!currentProvider?.configured && (
           <p className="mt-2 text-xs text-badge-warning/80" data-testid="voice-provider-missing-hint">
-            {text.providerMissingHint.replace('{name}', currentProvider?.displayName ?? 'DashScope')}
+            {fillVoiceProviderName(text.providerMissingHint, currentDisplayName)}
           </p>
         )}
       </div>
@@ -299,7 +306,7 @@ export const VoiceModelSettings: React.FC = () => {
         <VoiceApiKeyConfig
           key={providerService}
           provider={{
-            displayName: currentProvider.displayName,
+            displayName: currentDisplayName,
             service: providerService,
             profile: apiKeyCopyProfileForProvider(currentProvider),
           }}

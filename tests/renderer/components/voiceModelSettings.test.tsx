@@ -10,6 +10,8 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { en } from '../../../src/renderer/i18n/en';
+import { findSettingsJargon } from '../../../scripts/ci/check-settings-jargon.mjs';
 import { WHISPER_DEFAULT_MODEL } from '../../../src/shared/constants/voice';
 import type { AppSettings } from '../../../src/shared/contract';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
@@ -19,6 +21,7 @@ import {
 } from '../../../src/renderer/utils/settingsTabs';
 
 const invokeDomainMock = vi.hoisted(() => vi.fn());
+const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 // 形状跟随真 hook：VoiceModelSettings 读 configured，VoiceLiveSettingsSection 读 usage
 const availability = vi.hoisted(() => ({
   enabled: true,
@@ -27,7 +30,7 @@ const availability = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
-  useI18n: () => ({ t: zh, language: 'zh' }),
+  useI18n: () => (i18nState.language === 'en' ? { t: en, language: 'en' } : { t: zh, language: 'zh' }),
 }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invokeDomain: (...args: unknown[]) => invokeDomainMock(...args) },
@@ -125,6 +128,7 @@ describe('VoiceModelSettings（新 tab 收拢三项）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     availability.configured = true;
+    i18nState.language = 'zh';
     useBundledCapabilityStore.setState({
       installed: { 'builtin.voice-live': true, 'builtin.voice-input': true },
     });
@@ -178,7 +182,7 @@ describe('VoiceModelSettings（新 tab 收拢三项）', () => {
     settingsGet(undefined, undefined, unconfiguredProviders);
     render(<VoiceModelSettings />);
     await waitFor(() => expect(screen.getByTestId('voice-provider-status').textContent).toBe(
-      zh.voice.settings.providerMissing.replace('{name}', 'DashScope Qwen Omni'),
+      '未配置通义千问密钥，实时语音不可用',
     ));
     expect(screen.getByTestId('voice-provider-missing-hint')).toBeTruthy();
   });
@@ -453,7 +457,7 @@ describe('回归测试：主审查四问题', () => {
     settingsGet(undefined, undefined, unconfiguredProviders);
     render(<VoiceModelSettings />);
     await waitFor(() => expect(screen.getByTestId('voice-provider-status').textContent).toBe(
-      zh.voice.settings.providerMissing.replace('{name}', 'DashScope Qwen Omni'),
+      '未配置通义千问密钥，实时语音不可用',
     ));
     expect(screen.getByTestId('voice-live-key-input')).toBeTruthy();
 
@@ -474,6 +478,103 @@ describe('回归测试：主审查四问题', () => {
     const select = screen.getByTestId('voice-provider-select');
     expect(panel.parentElement).not.toBe(select.parentElement);
     expect(panel.parentElement).toBe(select.parentElement?.parentElement);
+  });
+});
+
+function renderedText(root: HTMLElement) {
+  return [root.textContent ?? '', ...Array.from(root.querySelectorAll('[title], [placeholder], [aria-label]'))
+    .flatMap((el) => ['title', 'placeholder', 'aria-label'].map((attr) => el.getAttribute(attr) ?? ''))].join('\n');
+}
+
+describe('服务名与术语跟「通用模型」页一致（zh 模型服务 / 密钥 / 通义千问，en Provider / API Key / Qwen）', () => {
+  const unconfiguredQwen = () => BUILTIN_PROVIDERS.map((p, i) => (i === 0 ? { ...p, configured: false } : p));
+  const withCustom = () => [
+    ...unconfiguredQwen(),
+    {
+      id: 'custom-acme', displayName: 'Acme Realtime', builtIn: false, configured: false,
+      models: [{ id: 'acme-1', displayName: 'acme-1', voices: ['ada'] }],
+      defaultModel: 'acme-1', defaultVoice: 'ada', inputSampleRate: 24_000 as const,
+      endpoint: 'wss://voice.example.com/v1/realtime', authStyle: 'bearer' as const, sessionShape: 'openai-realtime' as const,
+    },
+  ];
+  beforeEach(() => {
+    vi.clearAllMocks();
+    availability.configured = true;
+    i18nState.language = 'zh';
+    useBundledCapabilityStore.setState({ installed: { 'builtin.voice-live': true, 'builtin.voice-input': true } });
+  });
+  afterEach(() => {
+    cleanup();
+    i18nState.language = 'zh';
+  });
+
+  it('zh 未配通义千问：标题、下拉、缺密钥提示、占位、说明与添加面板都没有 DashScope / Provider / API Key', async () => {
+    settingsGet(undefined, undefined, unconfiguredQwen());
+    const { container } = render(<VoiceModelSettings />);
+    await waitFor(() => expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('通义千问'));
+    expect(screen.getByText('实时语音模型 / 模型服务')).toBeTruthy();
+    const options = Array.from((screen.getByTestId('voice-provider-select') as HTMLSelectElement).options);
+    expect(options.map((o) => [o.value, o.textContent])).toEqual([
+      ['dashscope-qwen-omni', '通义千问'],
+      ['openai-realtime', 'OpenAI Realtime'],
+    ]);
+    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在上方输入通义千问密钥，或在「设置 → 通用模型」里配置对应密钥');
+    expect(screen.getByText('通义千问密钥')).toBeTruthy();
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入通义千问密钥');
+    expect(screen.getByTestId('voice-api-key-description').textContent).toBe(zh.voice.settings.apiKeyDescription);
+    fireEvent.click(screen.getByTestId('voice-add-provider'));
+    const panel = await screen.findByTestId('voice-add-provider-panel');
+    expect(panel.textContent).toContain('添加模型服务');
+    expect(panel.textContent).toContain('模型服务显示名');
+    expect(panel.textContent).toContain('Bearer 密钥（可直接配置）');
+    expect(panel.textContent).toContain('保存模型服务');
+    const text = renderedText(container);
+    expect(text).not.toMatch(/DashScope/i);
+    expect(findSettingsJargon(text).filter((hit) => hit.mode === 'enforce')).toEqual([]);
+  });
+
+  it('zh 切到 OpenAI Realtime / 自定义：名字原样保留，拉丁名与汉字之间留空格', async () => {
+    let liveProviderId: string | undefined;
+    invokeDomainMock.mockImplementation((domain: string, action: string, payload?: unknown) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') {
+        return Promise.resolve({ voice: liveProviderId ? { live: { providerId: liveProviderId } } : {} } as AppSettings);
+      }
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'set') {
+        liveProviderId = (payload as Partial<AppSettings>).voice?.live?.providerId;
+        return Promise.resolve(undefined);
+      }
+      if (domain === IPC_DOMAINS.PROVIDER && action === 'list_realtime_voice_providers') return Promise.resolve(withCustom());
+      return Promise.resolve(undefined);
+    });
+    render(<VoiceModelSettings />);
+    await screen.findByTestId('voice-api-key-config');
+    fireEvent.change(screen.getByTestId('voice-provider-select'), { target: { value: 'openai-realtime' } });
+    await waitFor(() => expect(screen.getByTestId('voice-provider-status').textContent).toBe('未配置 OpenAI Realtime 密钥，实时语音不可用'));
+    expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('OpenAI Realtime');
+    expect(screen.getByText('OpenAI Realtime 密钥')).toBeTruthy();
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入 OpenAI Realtime 密钥');
+    expect(screen.getByTestId('voice-api-key-description').textContent).not.toMatch(/通义千问|图片生成|免费额度/);
+
+    fireEvent.change(screen.getByTestId('voice-provider-select'), { target: { value: 'custom-acme' } });
+    await waitFor(() => expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('Acme Realtime'));
+    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在上方输入 Acme Realtime 密钥，或在「设置 → 通用模型」里配置对应密钥');
+    expect(screen.getByTestId('voice-api-key-description').textContent).toBe(zh.voice.settings.apiKeyDescriptionCustom);
+  });
+
+  it('en 未配 Qwen：保留 Provider / API Key 术语，服务名叫 Qwen，零 DashScope', async () => {
+    i18nState.language = 'en';
+    settingsGet(undefined, undefined, unconfiguredQwen());
+    const { container } = render(<VoiceModelSettings />);
+    await waitFor(() => expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('Qwen'));
+    expect(screen.getByText('Live Voice model / Provider')).toBeTruthy();
+    expect(screen.getByTestId('voice-provider-status').textContent).toBe('Qwen key not configured — Live Voice is unavailable');
+    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('Enter the Qwen API Key above, or set the corresponding key in Settings → General model');
+    expect(screen.getByText('Qwen API Key')).toBeTruthy();
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('Enter Qwen API Key');
+    expect(screen.getByTestId('voice-api-key-description').textContent).toBe(en.voice.settings.apiKeyDescription);
+    fireEvent.click(screen.getByTestId('voice-add-provider'));
+    expect((await screen.findByTestId('voice-add-provider-panel')).textContent).toContain('Add Provider');
+    expect(renderedText(container)).not.toMatch(/DashScope/i);
   });
 });
 

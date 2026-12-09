@@ -3,7 +3,7 @@ import React from 'react';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelProvider } from '../../../src/shared/contract';
 
@@ -12,10 +12,21 @@ const settings = vi.hoisted(() => ({ models: { routing: {}, providers: {
   custom: { enabled: true, apiKeyConfigured: true, apiKeySource: 'saved', displayName: 'Custom Provider', model: 'custom-model' },
   claude: { enabled: true, apiKeyConfigured: true, apiKeySource: 'saved', protocol: 'claude', model: 'claude-sonnet-4-6' },
 } } }));
+// Built-in realtime voice profiles as the host lists them (storage display names untouched);
+// the unconfigured Qwen row makes the voice-model census include the key block and missing hint.
+const realtimeVoiceProviders = vi.hoisted(() => [
+  { id: 'dashscope-qwen-omni', displayName: 'DashScope Qwen Omni', builtIn: true, configured: false,
+    models: [{ id: 'qwen3.5-omni-flash-realtime', displayName: 'Qwen3.5 Omni Flash Realtime', voices: ['Tina'] }],
+    defaultModel: 'qwen3.5-omni-flash-realtime', defaultVoice: 'Tina', inputSampleRate: 16_000 },
+  { id: 'openai-realtime', displayName: 'OpenAI Realtime', builtIn: true, configured: true,
+    models: [{ id: 'gpt-realtime-2.1', displayName: 'GPT Realtime 2.1', voices: ['marin'] }],
+    defaultModel: 'gpt-realtime-2.1', defaultVoice: 'marin', inputSampleRate: 24_000 },
+]);
 vi.mock('../../../src/renderer/services/ipcService', () => {
   const invokeDomain = vi.fn(async (domain: string, action: string) => {
     if (domain.endsWith('settings') && action === 'get') return settings;
     if (action === 'listSources') return [];
+    if (action === 'list_realtime_voice_providers') return realtimeVoiceProviders;
     if (action === 'listModels') return { catalog: { engines: [] }, diagnostics: [] };
     if (action === 'listProviders') return { providers: [] };
     if (action === 'getManagedBrowserSession') return { running: false };
@@ -45,6 +56,11 @@ import { compareSettingsJargon, findSettingsJargon, scanSettingsJargon } from '.
 import baseline from '../../../scripts/ci/settings-jargon-baseline.json';
 
 const rows: { surface: string; text: string }[] = [];
+/** Visible text plus the user-facing attributes; storage ids in option values are not user copy. */
+function renderedText(root: HTMLElement) {
+  return [root.textContent ?? '', ...Array.from(root.querySelectorAll('[title], [placeholder], [aria-label]'))
+    .flatMap((el) => ['title', 'placeholder', 'aria-label'].map((attr) => el.getAttribute(attr) ?? ''))].join('\n');
+}
 function census(surface: string, root: HTMLElement) {
   // JSDOM has no layout-backed innerText. Keep node boundaries so adjacent
   // labels cannot concatenate Provider with a neighboring word and evade the gate.
@@ -77,6 +93,31 @@ describe('zh settings rendered text census (real components)', () => {
     if (id === 'voiceModel') await screen.findByText(zh.voice.settings.providerTitle, {}, { timeout: 10000 });
     await new Promise((resolve) => setTimeout(resolve, 100));
     census(`settings/${id}`, container.querySelector('main')!);
+  });
+  it('voice model tab: unconfigured Qwen, add-service panel and Live Voice privacy use the settings vocabulary', async () => {
+    useAppStore.setState({ settingsInitialTab: 'voiceModel' });
+    const { container, unmount } = render(<SettingsModal />);
+    const main = () => container.querySelector('main')!;
+    await screen.findByTestId('voice-api-key-config', {}, { timeout: 10000 });
+    expect(screen.getByText('实时语音模型 / 模型服务')).toBeTruthy();
+    expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('通义千问');
+    expect(screen.getByTestId('voice-provider-status').textContent).toBe('未配置通义千问密钥，实时语音不可用');
+    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在上方输入通义千问密钥，或在「设置 → 通用模型」里配置对应密钥');
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入通义千问密钥');
+    expect(screen.getByTestId('voice-api-key-description').textContent).toMatch(/按实际用量.*免费额度/);
+    census('settings/voiceModel/unconfigured-qwen', main());
+    fireEvent.click(screen.getByTestId('voice-add-provider'));
+    expect(within(await screen.findByTestId('voice-add-provider-panel')).getByText('添加模型服务')).toBeTruthy();
+    census('settings/voiceModel/add-service-panel', main());
+    expect(renderedText(main())).not.toMatch(/DashScope/i);
+    unmount();
+
+    useAppStore.setState({ settingsInitialTab: 'voiceLive' });
+    const live = render(<SettingsModal />);
+    const privacy = await screen.findByText(zh.voice.settings.privacyBody, {}, { timeout: 10000 });
+    expect(privacy.textContent).toContain('所选模型服务');
+    census('settings/voiceLive/privacy', live.container.querySelector('main')!);
+    expect(renderedText(live.container.querySelector('main')!)).not.toMatch(/DashScope/i);
   });
   it.each(['deepseek', 'custom', 'claude'] as ModelProvider[])('models detail %s has no enforce jargon in text/title/placeholder/aria-label', async (provider) => {
     const { container } = render(<ModelSettings config={{ provider, model: settings.models.providers[provider as keyof typeof settings.models.providers].model }} onChange={vi.fn()} />);
@@ -134,6 +175,27 @@ describe('zh settings rendered text census (real components)', () => {
       expect(container.textContent).toContain(zh.onboarding.baseUrlHint);
       census(`wizard/${name}`, container);
     }
+  });
+});
+
+describe('en voice settings keep Provider / API Key and name the service Qwen', () => {
+  it('voice model and Live Voice tabs render Qwen without DashScope', async () => {
+    useAppStore.setState({ language: 'en', settingsInitialTab: 'voiceModel' });
+    const { container, unmount } = render(<SettingsModal />);
+    await screen.findByTestId('voice-api-key-config', {}, { timeout: 10000 });
+    expect(screen.getByText('Live Voice model / Provider')).toBeTruthy();
+    expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('Qwen');
+    expect(screen.getByText('Qwen API Key')).toBeTruthy();
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('Enter Qwen API Key');
+    expect(screen.getByTestId('voice-api-key-description').textContent).toMatch(/pay-per-use.*free quota/);
+    expect(renderedText(container.querySelector('main')!)).not.toMatch(/DashScope/i);
+    unmount();
+
+    useAppStore.setState({ settingsInitialTab: 'voiceLive' });
+    const live = render(<SettingsModal />);
+    const privacy = await screen.findByText(en.voice.settings.privacyBody, {}, { timeout: 10000 });
+    expect(privacy.textContent).toContain('the selected provider');
+    expect(renderedText(live.container.querySelector('main')!)).not.toMatch(/DashScope/i);
   });
 });
 

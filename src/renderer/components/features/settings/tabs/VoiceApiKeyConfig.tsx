@@ -3,7 +3,7 @@
 //
 // key 是语音模型的配置，家在「语音模型」tab **常驻展示**（配没配都在，形态不同）；
 // 缺 key 时入口按钮的引导态只是补救通道，不是配置的家。
-// 默认 fallback 到 DashScope，以保持旧调用点不变；VoiceModelSettings 会按当前
+// 默认 fallback 到通义千问（dashscope 槽），以保持旧调用点不变；VoiceModelSettings 会按当前
 // Provider 传入 service/displayName/configured，使同一块 UI 服务多 Provider。
 // ============================================================================
 
@@ -21,10 +21,25 @@ import { toast } from '../../../../hooks/useToast';
 /** 与 settings.ipc.ts handleGetAllServiceKeys 同一套打码规则：前 8 位 + `...`。 */
 const maskApiKey = (key: string) => (key.length > 8 ? `${key.substring(0, 8)}...` : key);
 
+const CJK_CHAR = /[\u3400-\u9fff]/u;
+const LATIN_CHAR = /[A-Za-z0-9]/;
+
+/**
+ * 把服务名填进 `{name}` 占位。中文词条紧贴占位书写（「输入{name}密钥」），
+ * 服务名是拉丁字母时在与汉字相接处补一个空格（「输入 OpenAI Realtime 密钥」）。
+ */
+export function fillVoiceProviderName(template: string, name: string): string {
+  return template.replace(/(.?)\{name\}(.?)/u, (_match, before: string, after: string) => {
+    const lead = CJK_CHAR.test(before) && LATIN_CHAR.test(name.charAt(0)) ? ' ' : '';
+    const trail = CJK_CHAR.test(after) && LATIN_CHAR.test(name.charAt(name.length - 1)) ? ' ' : '';
+    return `${before}${lead}${name}${trail}${after}`;
+  });
+}
+
 /**
  * API Key 说明文案 profile。与 realtime voice provider profile 对齐：
- * DashScope 共用槽说明 / OpenAI 复用 openai 槽 / 自定义按 providerId 隔离。
- * 禁止把 DashScope「图片/口述共用」文案字符串替换后套到其他 profile。
+ * 通义千问（dashscope 槽）共用说明 / OpenAI 复用 openai 槽 / 自定义按 providerId 隔离。
+ * 禁止把通义千问「图片/口述共用」文案字符串替换后套到其他 profile。
  */
 export type VoiceApiKeyCopyProfile = 'dashscope' | 'openai' | 'custom';
 
@@ -48,7 +63,7 @@ interface VoiceApiKeyConfigProvider {
 }
 
 export interface VoiceApiKeyConfigProps {
-  /** 未传则退化为旧 DashScope 行为，保持独立使用与旧测试不变。 */
+  /** 未传则退化为通义千问（dashscope 槽）行为，保持独立使用与旧测试不变。 */
   provider?: VoiceApiKeyConfigProvider;
   /**
    * 是否已配置 Key。传入时优先使用这个值（来自 provider 列表的当前 profile），
@@ -66,7 +81,7 @@ export const VoiceApiKeyConfig: React.FC<VoiceApiKeyConfigProps> = ({ provider, 
   const { configured: configuredFromHook } = useVoiceLiveAvailability();
   const configured = configuredProp ?? configuredFromHook;
 
-  const displayName = provider?.displayName ?? 'DashScope';
+  const displayName = provider?.displayName ?? t.settings.model.providers.qwen.name;
   const service = provider?.service ?? 'dashscope';
   const copyProfile = provider?.profile ?? resolveVoiceApiKeyCopyProfile(service);
 
@@ -124,16 +139,18 @@ export const VoiceApiKeyConfig: React.FC<VoiceApiKeyConfigProps> = ({ provider, 
     }
   };
 
-  const title = text.apiKeyTitle.replace('DashScope', displayName);
-  // 说明按 profile 选词条，禁止 .replace 把 DashScope 共用说明套到 OpenAI / 自定义
+  const title = fillVoiceProviderName(text.apiKeyTitle, displayName);
+  // 说明按 profile 选词条，禁止 .replace 把通义千问共用说明套到 OpenAI / 自定义
   const description = copyProfile === 'openai'
     ? text.apiKeyDescriptionOpenAI
     : copyProfile === 'custom'
       ? text.apiKeyDescriptionCustom
       : text.apiKeyDescription;
-  const placeholder = text.apiKeyPlaceholder.replace('DashScope', displayName);
-  const clearTitle = text.apiKeyClearTitle.replace('DashScope', displayName);
-  const clearMessage = text.apiKeyClearMessage.replace('DashScope', displayName);
+  const placeholder = fillVoiceProviderName(text.apiKeyPlaceholder, displayName);
+  const clearTitle = fillVoiceProviderName(text.apiKeyClearTitle, displayName);
+  const clearMessage = copyProfile === 'dashscope'
+    ? text.apiKeyClearMessage
+    : fillVoiceProviderName(text.apiKeyClearMessageLiveOnly, displayName);
 
   return (
     <div data-testid="voice-api-key-config">

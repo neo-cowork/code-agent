@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 //
-// DashScope API Key 配置块（批 X3）：常驻在「语音模型」tab，配没配都展示。
+// 通义千问（dashscope 槽）密钥配置块（批 X3）：常驻在「语音模型」tab，配没配都展示。
 // 三条行为断言从 voiceLiveSettingsSection.test.tsx 原样迁来（组件搬家，语义不变）。
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { en } from '../../../src/renderer/i18n/en';
+import { findSettingsJargon } from '../../../scripts/ci/check-settings-jargon.mjs';
 import { VOICE_LIVE_SETTINGS_UPDATED_EVENT } from '../../../src/shared/contract/voice';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const invokeDomainMock = vi.hoisted(() => vi.fn());
+const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 const availability = vi.hoisted(() => ({
   enabled: true,
   configured: true,
@@ -17,7 +20,7 @@ const availability = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
-  useI18n: () => ({ t: zh, language: 'zh' }),
+  useI18n: () => (i18nState.language === 'en' ? { t: en, language: 'en' } : { t: zh, language: 'zh' }),
 }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invokeDomain: (...args: unknown[]) => invokeDomainMock(...args) },
@@ -33,6 +36,7 @@ describe('VoiceApiKeyConfig', () => {
     vi.clearAllMocks();
     invokeDomainMock.mockResolvedValue(undefined);
     availability.configured = true;
+    i18nState.language = 'zh';
   });
   afterEach(() => cleanup());
 
@@ -89,7 +93,8 @@ describe('VoiceApiKeyConfig', () => {
     fireEvent.click(await screen.findByTestId('voice-live-key-change'));
     // 已配状态下空输入点保存 = 请求清除
     fireEvent.click(screen.getByTestId('voice-live-key-save'));
-    expect(await screen.findByText(zh.voice.settings.apiKeyClearTitle)).toBeTruthy();
+    expect(await screen.findByText('清除通义千问密钥？')).toBeTruthy();
+    expect(screen.getByText(zh.voice.settings.apiKeyClearMessage)).toBeTruthy();
     expect(invokeDomainMock).not.toHaveBeenCalledWith(
       IPC_DOMAINS.SETTINGS, 'setServiceApiKey', expect.anything(),
     );
@@ -107,7 +112,7 @@ describe('VoiceApiKeyConfig', () => {
   it('传入 provider 时：标题与 service 槽都跟随该 Provider', async () => {
     render(<VoiceApiKeyConfig provider={{ displayName: 'OpenAI Realtime', service: 'openai' }} />);
 
-    expect(await screen.findByText('OpenAI Realtime API Key')).toBeTruthy();
+    expect(await screen.findByText('OpenAI Realtime 密钥')).toBeTruthy();
     fireEvent.click(screen.getByTestId('voice-live-key-change'));
     const input = await screen.findByTestId('voice-live-key-input');
     fireEvent.change(input, { target: { value: 'sk-openai-123' } });
@@ -121,12 +126,15 @@ describe('VoiceApiKeyConfig', () => {
     });
   });
 
-  it('DashScope profile：说明保持「实时语音/图片/口述共用」', async () => {
+  it('通义千问 profile：说明保持「实时语音/图片/口述共用」，并讲清按量从通义千问账户扣费', async () => {
     render(<VoiceApiKeyConfig />);
-    expect((await screen.findByTestId('voice-api-key-description')).textContent).toBe(
-      zh.voice.settings.apiKeyDescription,
-    );
-    expect(screen.getByTestId('voice-api-key-description').textContent).toContain('图片生成');
+    const description = await screen.findByTestId('voice-api-key-description');
+    expect(description.textContent).toBe(zh.voice.settings.apiKeyDescription);
+    expect(description.textContent).toContain('图片生成');
+    expect(description.textContent).toContain('通义千问密钥');
+    expect(description.textContent).toContain('通用模型');
+    expect(description.textContent).toMatch(/按实际用量从你的通义千问（阿里云百炼）账户扣费/);
+    expect(description.textContent).toContain('免费额度');
   });
 
   it('OpenAI profile：说明只谈复用 openai secure-storage 槽，不复用 DashScope 共用文案', async () => {
@@ -141,6 +149,9 @@ describe('VoiceApiKeyConfig', () => {
     expect(description.textContent).not.toContain('口述转写');
     expect(description.textContent).toContain('OpenAI Realtime');
     expect(description.textContent).toMatch(/secure-storage/i);
+    expect(description.textContent).toContain('按实际用量从你的 OpenAI 账户扣费');
+    expect(description.textContent).not.toContain('通义千问');
+    expect(description.textContent).not.toContain('免费额度');
   });
 
   it('自定义 profile：说明 Key 按 providerId 隔离、原值不回传', async () => {
@@ -158,6 +169,8 @@ describe('VoiceApiKeyConfig', () => {
     expect(description.textContent).toContain('providerId');
     expect(description.textContent).toContain('原值不回传');
     expect(description.textContent).not.toContain('图片生成');
+    expect(description.textContent).toContain('按实际用量');
+    expect(description.textContent).not.toContain('通义千问');
   });
 
   it('未显式传 profile 时由 service 推导：openai 不落到 DashScope 共用说明', async () => {
@@ -197,4 +210,83 @@ describe('VoiceApiKeyConfig', () => {
     fireEvent.click(await screen.findByText(zh.voice.settings.apiKeyClearConfirm));
     await waitFor(() => expect(onKeyChanged).toHaveBeenCalledTimes(1));
   });
+
+  it('zh 未配 / 已配 / 清除确认：标题、占位、弹窗都叫通义千问密钥，没有 DashScope / Provider / API Key', async () => {
+    availability.configured = false;
+    const { container, unmount } = render(<VoiceApiKeyConfig />);
+    expect(await screen.findByText('通义千问密钥')).toBeTruthy();
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入通义千问密钥');
+    expectNoVoiceJargon(container);
+    unmount();
+
+    availability.configured = true;
+    const configured = render(<VoiceApiKeyConfig />);
+    fireEvent.click(await screen.findByTestId('voice-live-key-change'));
+    fireEvent.click(screen.getByTestId('voice-live-key-save'));
+    const dialog = (await screen.findByText('清除通义千问密钥？')).closest('[role="dialog"], [role="alertdialog"]') as HTMLElement;
+    expectNoVoiceJargon(configured.container);
+    expectNoVoiceJargon(dialog ?? document.body);
+  });
+
+  it('zh OpenAI Realtime / 自定义名：拉丁服务名与汉字之间留空格，清除弹窗不宣称图片/口述也会停', async () => {
+    const { unmount } = render(
+      <VoiceApiKeyConfig provider={{ displayName: 'OpenAI Realtime', service: 'openai', profile: 'openai' }} configured />,
+    );
+    fireEvent.click(await screen.findByTestId('voice-live-key-change'));
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入 OpenAI Realtime 密钥');
+    fireEvent.click(screen.getByTestId('voice-live-key-save'));
+    expect(await screen.findByText('清除 OpenAI Realtime 密钥？')).toBeTruthy();
+    expect(screen.getByText('清除后用 OpenAI Realtime 的实时语音会不可用，直到重新配置。')).toBeTruthy();
+    expect(screen.queryByText(zh.voice.settings.apiKeyClearMessage)).toBeNull();
+    unmount();
+
+    render(
+      <VoiceApiKeyConfig provider={{ displayName: '我的语音', service: 'custom-realtime:custom-mine', profile: 'custom' }} configured={false} />,
+    );
+    expect(await screen.findByText('我的语音密钥')).toBeTruthy();
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入我的语音密钥');
+  });
+
+  it('en：默认服务叫 Qwen，保留 API Key 术语，说明讲清按量计费', async () => {
+    i18nState.language = 'en';
+    availability.configured = true;
+    const { container } = render(<VoiceApiKeyConfig />);
+    expect(await screen.findByText('Qwen API Key')).toBeTruthy();
+    const description = screen.getByTestId('voice-api-key-description').textContent ?? '';
+    expect(description).toBe(en.voice.settings.apiKeyDescription);
+    expect(description).toMatch(/billed pay-per-use to your Qwen \(Alibaba Cloud Model Studio\) account; any free quota is used first/);
+    fireEvent.click(screen.getByTestId('voice-live-key-change'));
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('Enter Qwen API Key');
+    fireEvent.click(screen.getByTestId('voice-live-key-save'));
+    expect(await screen.findByText('Clear the Qwen API Key?')).toBeTruthy();
+    expect(container.textContent).not.toMatch(/DashScope/i);
+    expect(document.body.textContent).not.toMatch(/DashScope/i);
+  });
+
+  it('en OpenAI / custom：说明各讲各的计费，不带 Qwen 的共用说法', async () => {
+    i18nState.language = 'en';
+    const { unmount } = render(<VoiceApiKeyConfig provider={{ displayName: 'OpenAI Realtime', service: 'openai', profile: 'openai' }} />);
+    const openai = (await screen.findByTestId('voice-api-key-description')).textContent ?? '';
+    expect(openai).toContain('OpenAI Realtime');
+    expect(openai).toContain('secure-storage');
+    expect(openai).toContain('billed pay-per-use to your OpenAI account');
+    expect(openai).not.toMatch(/Qwen|image generation|dictation|free quota/);
+    expect(screen.getByText('OpenAI Realtime API Key')).toBeTruthy();
+    unmount();
+
+    render(<VoiceApiKeyConfig provider={{ displayName: 'Acme Realtime', service: 'custom-realtime:custom-acme', profile: 'custom' }} configured={false} />);
+    const custom = (await screen.findByTestId('voice-api-key-description')).textContent ?? '';
+    expect(custom).toContain('providerId');
+    expect(custom).toContain('never returns');
+    expect(custom).toContain('billed pay-per-use');
+    expect(custom).not.toMatch(/Qwen|image generation|dictation/);
+    expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('Enter Acme Realtime API Key');
+  });
 });
+
+function expectNoVoiceJargon(root: HTMLElement) {
+  const text = [root.textContent ?? '', ...Array.from(root.querySelectorAll('[title], [placeholder], [aria-label]'))
+    .flatMap((el) => ['title', 'placeholder', 'aria-label'].map((attr) => el.getAttribute(attr) ?? ''))].join('\n');
+  expect(text).not.toMatch(/DashScope/i);
+  expect(findSettingsJargon(text).filter((hit) => hit.mode === 'enforce')).toEqual([]);
+}
