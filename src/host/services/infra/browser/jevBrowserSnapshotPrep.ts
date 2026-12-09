@@ -30,6 +30,18 @@ const HIGH_VALUE_ROLES = new Set([
   'menuitem',
 ]);
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'submit',
+  'reset',
+  'image',
+  'checkbox',
+  'radio',
+  'hidden',
+  'file',
+  'password',
+]);
+
 type JevViewportZone = 'in_view' | 'above' | 'below';
 
 interface JevViewport {
@@ -53,6 +65,7 @@ export interface JevCandidate {
   ariaLabel: string | null;
   placeholder: string | null;
   inputKind: string;
+  hasValue: boolean;
   inView: boolean;
   zone: JevViewportZone;
   rect: { x: number; y: number; width: number; height: number };
@@ -142,9 +155,49 @@ function inputKindOf(extras: JevInteractiveExtras): string {
   return type || 'none';
 }
 
+function extractSelectorId(selectorHint: string): string | null {
+  const match = selectorHint.match(/^#(.+)$/);
+  return match ? match[1].replace(/\\(.)/g, '$1') : null;
+}
+
+function extractSelectorName(selectorHint: string): string | null {
+  const match = selectorHint.match(/\[name="((?:\\.|[^"\\])*)"\]/);
+  return match ? match[1].replace(/\\(.)/g, '$1') : null;
+}
+
+function isFormValueControl(tag: string, extras: JevInteractiveExtras): boolean {
+  const lowerTag = tag.toLowerCase();
+  if (lowerTag === 'textarea' || lowerTag === 'select') return true;
+  if (lowerTag !== 'input') return false;
+  const type = (extras.inputType || 'text').trim().toLowerCase();
+  return !NON_TEXT_INPUT_TYPES.has(type);
+}
+
+function hasLiveFormValue(
+  element: BrowserDomSnapshot['interactiveElements'][number],
+  extras: JevInteractiveExtras,
+  formValues?: Record<string, string>,
+): boolean {
+  if (!formValues || !isFormValueControl(element.tag, extras)) return false;
+  const keys = [
+    extras.inputName,
+    extras.elementId,
+    extractSelectorName(element.selectorHint),
+    extractSelectorId(element.selectorHint),
+    element.ariaLabel,
+  ];
+  for (const key of keys) {
+    if (!key) continue;
+    const value = formValues[key];
+    if (typeof value === 'string' && value.trim().length > 0) return true;
+  }
+  return false;
+}
+
 function collectCandidates(
   captured: JevCapturedSnapshot,
   task: string,
+  formValues?: Record<string, string>,
 ): { collected: JevCandidate[]; sensitiveFieldsPresent: boolean } {
   const collected: JevCandidate[] = [];
   let sensitiveFieldsPresent = false;
@@ -160,6 +213,7 @@ function collectCandidates(
       || element.text
       || element.placeholder
       || element.selectorHint;
+    const hasValue = Boolean(extras.hasValue) || hasLiveFormValue(element, extras, formValues);
     collected.push({
       refId: element.targetRef.refId,
       tag: element.tag,
@@ -169,6 +223,7 @@ function collectCandidates(
       ariaLabel: element.ariaLabel || null,
       placeholder: element.placeholder || null,
       inputKind: inputKindOf(extras),
+      hasValue,
       inView: zone === 'in_view',
       zone,
       rect: element.rect,
@@ -241,9 +296,12 @@ function countZones(candidates: JevCandidate[]): { in_view: number; above: numbe
 export function prepareJevBrowserSnapshot(
   captured: JevCapturedSnapshot,
   task: string,
-  options?: { mutateEmptyWindow?: boolean },
+  options?: {
+    mutateEmptyWindow?: boolean;
+    formValues?: Record<string, string>;
+  },
 ): PreparedJevSnapshot {
-  const { collected, sensitiveFieldsPresent } = collectCandidates(captured, task);
+  const { collected, sensitiveFieldsPresent } = collectCandidates(captured, task, options?.formValues);
   const selected = selectCandidateWindow(collected, options);
   const zones = countZones(collected);
   const selectedZones = countZones(selected);
@@ -274,9 +332,10 @@ export function prepareJevBrowserSnapshot(
 
 function candidateLabel(candidate: JevCandidate, maxChars = JEV_TARGET_TEXT_CHARS): string {
   const role = (candidate.role || candidate.tag || 'element').toUpperCase();
+  const populated = candidate.hasValue ? ' (populated)' : '';
   const view = candidate.inView ? 'in view' : candidate.zone === 'below' ? 'below' : 'above';
   const name = (candidate.name || candidate.text || candidate.refId).replace(/\s+/g, ' ').trim();
-  return `${role} ${name} (${view})`.slice(0, maxChars);
+  return `${role}${populated} ${name} (${view})`.slice(0, maxChars);
 }
 
 export function buildTargetLabels(

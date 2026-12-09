@@ -54,6 +54,7 @@ const NO_PROGRESS_LIMIT = 3;
 const UPLOAD_TASK = /upload|上传|file|文件|传上/i;
 const TASK_URL_RE = /https?:\/\/[^\s<>"'`)]+/i;
 const MANUAL_TAKEOVER_COPY = /manual takeover|user takeover|take over manually|requires manual|人工接管|用户接管/i;
+const COMPLETION_TRIGGER_RE = /(?:(?:^|[.。!！?？;；,，]\s*)(?:(?:keep\s+going|continue|proceed|repeat|loop|go\s+on|stay|wait)\s+|(?:继续|保持|重复))?(?:until\b|直到)|\s+until\b|直到)/gi;
 
 const BROWSER_JEV_MISSING_KEY_WARN =
   '无可用 Jev 路由（未登录/缺 TYPESAFE_API_KEY），Jev 步选不生效（走主模型逐步 Browser）';
@@ -100,8 +101,10 @@ interface JevBrowserStepRunInput {
 
 const logger = createLogger('JevBrowserStep', { lane: 'browser' });
 
+type JevStepLogger = Pick<Logger, 'warn'> & Partial<Pick<Logger, 'info'>>;
+
 interface JevBrowserStepDriver {
-  run(input: JevBrowserStepRunInput, context: ToolContext & { logger?: Pick<Logger, 'warn'> }): Promise<ToolExecutionResult>;
+  run(input: JevBrowserStepRunInput, context: ToolContext & { logger?: JevStepLogger }): Promise<ToolExecutionResult>;
 }
 
 interface JevBrowserStepLoopDeps {
@@ -342,7 +345,7 @@ function toToolResult(result: JevBrowserStepResult): ToolExecutionResult {
 
 async function runJevBrowserStepLoop(
   input: JevBrowserStepRunInput,
-  context: ToolContext,
+  context: ToolContext & { logger?: JevStepLogger },
   deps: JevBrowserStepLoopDeps,
 ): Promise<JevBrowserStepResult> {
   const key = turnKey(context);
@@ -419,12 +422,6 @@ async function runJevBrowserStepLoop(
 
     const captured = carriedSnapshot ?? await deps.host.capture();
     carriedSnapshot = undefined;
-    // 步后段已对同一 captured prepare 过一次（fingerprint 用），除 mutate 需重算外直接复用
-    const prepared = carriedPrepared
-      ?? prepareJevBrowserSnapshot(captured, task, {
-        mutateEmptyWindow: mutate === 'empty-window',
-      });
-    carriedPrepared = undefined;
     const dialog = deps.host.getDialogState();
     if (dialog.pending) {
       return finish(
@@ -462,6 +459,18 @@ async function runJevBrowserStepLoop(
       return finish('needs_review', 'login_required', { captchaClass: 'login_required' });
     }
 
+    const { formValuesError, ...evidence } = await evidenceFrom(deps.host, captured);
+    if (formValuesError) {
+      return finish('fallback', `form_values_unavailable: ${formValuesError}`);
+    }
+    // 步后段已对同一 captured prepare 过一次（fingerprint 用），除 mutate 需重算外直接复用
+    const prepared = carriedPrepared
+      ?? prepareJevBrowserSnapshot(captured, task, {
+        mutateEmptyWindow: mutate === 'empty-window',
+        formValues: evidence.formValues,
+      });
+    carriedPrepared = undefined;
+
     if (prepared.sensitiveFieldsPresent && UPLOAD_TASK.test(task)) {
       return finish(
         'needs_review',
@@ -473,10 +482,6 @@ async function runJevBrowserStepLoop(
       );
     }
 
-    const { formValuesError, ...evidence } = await evidenceFrom(deps.host, captured);
-    if (formValuesError) {
-      return finish('fallback', `form_values_unavailable: ${formValuesError}`);
-    }
     const evaluated = evaluateJevAssertions(assertions, evidence);
     // Override and self-extracted share this gate: steps=0 (navigate-before-loop
     // does not count) cannot done_verified. Models must not pass a trivial
@@ -538,10 +543,28 @@ async function runJevBrowserStepLoop(
       return finish('fallback', 'jev_error');
     }
 
+    const parsedOperation = choiceAnswer(answers.operation);
+    const parsedTarget = choiceAnswer(answers.target);
+    const parsedDone = noulAnswer(answers.done);
     const applied = applyJevAnswers({
       answers,
       windowIds: new Set(guarded.selected.map((candidate) => candidate.refId)),
       mutateDone1: mutate === 'done1',
+    });
+    const decisionTarget = parsedTarget
+      ? guarded.selected.find((candidate) => candidate.refId === parsedTarget.choice) ?? null
+      : null;
+    (context.logger?.info ? context.logger : logger).info('browser jev step decision', {
+      step: steps + 1,
+      jevCall: jevCalls,
+      operationChoice: parsedOperation?.choice ?? null,
+      operationConfidence: parsedOperation?.confidence ?? null,
+      targetChoice: parsedTarget?.choice ?? null,
+      targetName: decisionTarget?.name ?? null,
+      targetConfidence: parsedTarget?.confidence ?? null,
+      doneNoul: parsedDone?.noul ?? null,
+      ok: applied.ok,
+      reason: applied.ok ? null : applied.reason,
     });
     if (!applied.ok && applied.reason === 'incompatible_target' && applied.retryAsk && !incompatibleRetryUsed) {
       incompatibleRetryUsed = true;
@@ -602,7 +625,13 @@ async function runJevBrowserStepLoop(
       if (applied.operation === 'click' && target) {
         await deps.host.clickTargetRef(target.targetRef);
       } else if (applied.operation === 'type' && target) {
-        const value = await generateTypeValue(task, target, deps.quickType);
+        const value = await generateTypeValue(
+          task,
+          target,
+          assertions,
+          context.logger ?? logger,
+          deps.quickType,
+        );
         if (typeof value !== 'string') return finish('fallback', value.miss);
         await deps.host.typeTargetRef(target.targetRef, value);
       } else if (applied.operation === 'scroll_down') {
@@ -646,7 +675,9 @@ async function runJevBrowserStepLoop(
     if (afterEvaluated.allMet && steps > 0) {
       return finish('done_verified', undefined, { assertions: afterEvaluated.results });
     }
-    const afterPrepared = prepareJevBrowserSnapshot(after, task);
+    const afterPrepared = prepareJevBrowserSnapshot(after, task, {
+      formValues: afterEvidence.formValues,
+    });
     carriedPrepared = mutate === 'empty-window' ? undefined : afterPrepared;
     const inView = afterPrepared.collected
       .filter((candidate) => candidate.inView)
@@ -663,24 +694,71 @@ async function runJevBrowserStepLoop(
   return finish('step_limit', 'step_limit');
 }
 
+function nonFormValueNeedles(assertions: readonly JevPageAssertion[]): string[] {
+  const needles: string[] = [];
+  for (const assertion of assertions) {
+    if (assertion.kind === 'form_value_equals') continue;
+    const needle = assertion.needle.trim();
+    if (needle) needles.push(needle);
+  }
+  return needles;
+}
+
+function stripCompletionClauseForQuickType(
+  task: string,
+  forbiddenNeedles: readonly string[],
+): string {
+  if (forbiddenNeedles.length === 0) return task;
+  const lowerNeedles = forbiddenNeedles.map((needle) => needle.toLowerCase());
+  const matches: number[] = [];
+  COMPLETION_TRIGGER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = COMPLETION_TRIGGER_RE.exec(task);
+  while (match) {
+    matches.push(match.index);
+    match = COMPLETION_TRIGGER_RE.exec(task);
+  }
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    const tail = task.slice(matches[i]).toLowerCase();
+    if (lowerNeedles.some((needle) => tail.includes(needle))) {
+      const stripped = task.slice(0, matches[i]).trim();
+      return stripped || task;
+    }
+  }
+  return task;
+}
+
 async function generateTypeValue(
   task: string,
   target: JevCandidate,
+  assertions: readonly JevPageAssertion[],
+  stepLogger: Pick<Logger, 'warn'>,
   quickType?: (prompt: string) => Promise<string | JevTypeValueMiss>,
 ): Promise<string | JevTypeValueMiss> {
   if (!quickType) {
     const quoted = task.match(/`([^`]{1,80})`/);
     return quoted ? quoted[1] : task.slice(0, 80);
   }
+  const forbiddenNeedles = nonFormValueNeedles(assertions);
+  const taskExcerpt = stripCompletionClauseForQuickType(task, forbiddenNeedles).slice(0, 500);
   const field = guardJevPromptText(target.name);
   const placeholder = target.placeholder ? guardJevPromptText(target.placeholder) : '';
   const prompt = [
     'Generate only the literal value to type into the field. No quotes, no explanation.',
-    `Task: ${task.slice(0, 500)}`,
+    `Task: ${taskExcerpt}`,
     `Field: ${field}`,
     placeholder ? `Placeholder: ${placeholder}` : '',
   ].filter(Boolean).join('\n');
-  return quickType(prompt);
+  const generated = await quickType(prompt);
+  if (typeof generated !== 'string') return generated;
+  const normalized = generated.trim().toLowerCase();
+  if (forbiddenNeedles.some((needle) => needle.toLowerCase() === normalized)) {
+    stepLogger.warn('browser jev step quick type matched assertion needle', {
+      field,
+      reason: 'type_value_assertion_needle',
+    });
+    return { miss: 'type_value_assertion_needle' };
+  }
+  return generated;
 }
 
 function resolveJevBrowserHost(

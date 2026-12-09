@@ -9,6 +9,10 @@ interface RareStringData {
   value: number[];
 }
 
+interface RareBooleanData {
+  index: number[];
+}
+
 interface CdpNodeTreeSnapshot {
   parentIndex?: number[];
   shadowRootType?: RareStringData;
@@ -16,7 +20,9 @@ interface CdpNodeTreeSnapshot {
   nodeValue?: number[];
   backendNodeId?: number[];
   attributes?: number[][];
-  isClickable?: { index: number[] };
+  isClickable?: RareBooleanData;
+  inputValue?: RareStringData;
+  optionSelected?: RareBooleanData;
 }
 
 interface CdpDocumentSnapshot {
@@ -40,7 +46,24 @@ export interface JevInteractiveExtras {
   inputType: string | null;
   autocomplete: string | null;
   accept: string | null;
+  hasValue?: boolean;
+  inputName?: string | null;
+  elementId?: string | null;
 }
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'submit',
+  'reset',
+  'image',
+  'checkbox',
+  'radio',
+  'hidden',
+  'file',
+  'password',
+]);
+
+const LABEL_SKIP_TAGS = new Set(['input', 'textarea', 'select', 'button']);
 
 const DEFAULT_MAX_INTERACTIVE_ELEMENTS = 80;
 export const JEV_MAX_INTERACTIVE_ELEMENTS = 1024;
@@ -125,19 +148,136 @@ function nodeText(
   children: Map<number, number[]>,
   rootIndex: number,
   blockedShadowNodes: ReadonlySet<number>,
+  skipTags?: ReadonlySet<string>,
 ): string {
   const parts: string[] = [];
   const pending = [...(children.get(rootIndex) || [])];
   while (pending.length > 0 && parts.join(' ').length < 200) {
     const index = pending.shift() as number;
     if (blockedShadowNodes.has(index)) continue;
-    if (indexedString(strings, nodes.nodeName?.[index]) === '#text') {
+    const rawName = indexedString(strings, nodes.nodeName?.[index]);
+    if (rawName === '#text') {
       const value = indexedString(strings, nodes.nodeValue?.[index]).trim();
       if (value) parts.push(value);
+      continue;
     }
+    if (skipTags?.has(rawName.toLowerCase())) continue;
     pending.push(...(children.get(index) || []));
   }
   return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
+function buildLabelByForId(
+  nodes: CdpNodeTreeSnapshot,
+  strings: string[],
+  children: Map<number, number[]>,
+  blockedShadowNodes: ReadonlySet<number>,
+): Map<string, string> {
+  const labels = new Map<string, string>();
+  const nodeCount = nodes.nodeName?.length || 0;
+  for (let nodeIndex = 0; nodeIndex < nodeCount; nodeIndex += 1) {
+    if (blockedShadowNodes.has(nodeIndex)) continue;
+    if (indexedString(strings, nodes.nodeName?.[nodeIndex]).toLowerCase() !== 'label') continue;
+    const attrs = attributesForNode(nodes, strings, nodeIndex);
+    const forId = attrs.for?.trim();
+    if (!forId || labels.has(forId)) continue;
+    const labelText = nodeText(nodes, strings, children, nodeIndex, blockedShadowNodes, LABEL_SKIP_TAGS);
+    if (labelText) labels.set(forId, labelText);
+  }
+  return labels;
+}
+
+function wrappingLabelText(
+  nodes: CdpNodeTreeSnapshot,
+  strings: string[],
+  children: Map<number, number[]>,
+  nodeIndex: number,
+  controlId: string | undefined,
+  blockedShadowNodes: ReadonlySet<number>,
+): string | null {
+  let cursor = nodes.parentIndex?.[nodeIndex] ?? -1;
+  while (cursor >= 0 && !blockedShadowNodes.has(cursor)) {
+    const ancestorTag = indexedString(strings, nodes.nodeName?.[cursor]).toLowerCase();
+    if (ancestorTag === '#document' || ancestorTag === '#document-fragment') break;
+    if (ancestorTag === 'label') {
+      const labelAttrs = attributesForNode(nodes, strings, cursor);
+      const forId = labelAttrs.for?.trim();
+      if (!forId || (controlId && forId === controlId)) {
+        const text = nodeText(nodes, strings, children, cursor, blockedShadowNodes, LABEL_SKIP_TAGS);
+        if (text) return text;
+      }
+      break;
+    }
+    cursor = nodes.parentIndex?.[cursor] ?? -1;
+  }
+  return null;
+}
+
+function buildInputValueMap(nodes: CdpNodeTreeSnapshot, strings: string[]): Map<number, string> {
+  const map = new Map<number, string>();
+  nodes.inputValue?.index.forEach((nodeIndex, valueIndex) => {
+    if (!Number.isSafeInteger(nodeIndex) || nodeIndex < 0) return;
+    map.set(nodeIndex, indexedString(strings, nodes.inputValue?.value[valueIndex]));
+  });
+  return map;
+}
+
+function buildPopulatedSelectNodes(
+  nodes: CdpNodeTreeSnapshot,
+  strings: string[],
+  children: Map<number, number[]>,
+  blockedShadowNodes: ReadonlySet<number>,
+): Set<number> {
+  const populated = new Set<number>();
+  for (const optionIndex of nodes.optionSelected?.index || []) {
+    if (!Number.isSafeInteger(optionIndex) || optionIndex < 0 || blockedShadowNodes.has(optionIndex)) continue;
+    if (indexedString(strings, nodes.nodeName?.[optionIndex]).toLowerCase() !== 'option') continue;
+    const optionAttrs = attributesForNode(nodes, strings, optionIndex);
+    const optionVal = Object.hasOwn(optionAttrs, 'value')
+      ? optionAttrs.value
+      : nodeText(nodes, strings, children, optionIndex, blockedShadowNodes);
+    if (!optionVal.trim()) continue;
+    let cursor = nodes.parentIndex?.[optionIndex] ?? -1;
+    while (cursor >= 0 && !blockedShadowNodes.has(cursor)) {
+      const ancestorTag = indexedString(strings, nodes.nodeName?.[cursor]).toLowerCase();
+      if (ancestorTag === 'select') {
+        populated.add(cursor);
+        break;
+      }
+      if (ancestorTag === '#document' || ancestorTag === '#document-fragment') break;
+      cursor = nodes.parentIndex?.[cursor] ?? -1;
+    }
+  }
+  return populated;
+}
+
+function controlHasValue(args: {
+  tag: string;
+  attributes: Record<string, string>;
+  nodeIndex: number;
+  text: string;
+  inputValueByNode: ReadonlyMap<number, string>;
+  populatedSelectNodes: ReadonlySet<number>;
+}): boolean {
+  const { tag, attributes, nodeIndex, text, inputValueByNode, populatedSelectNodes } = args;
+  if (tag === 'input') {
+    const type = (attributes.type || 'text').trim().toLowerCase();
+    if (NON_TEXT_INPUT_TYPES.has(type)) return false;
+    if (inputValueByNode.has(nodeIndex)) {
+      return (inputValueByNode.get(nodeIndex) || '').trim().length > 0;
+    }
+    return (attributes.value || '').trim().length > 0;
+  }
+  if (tag === 'textarea') {
+    if (inputValueByNode.has(nodeIndex)) {
+      return (inputValueByNode.get(nodeIndex) || '').trim().length > 0;
+    }
+    return text.trim().length > 0;
+  }
+  if (tag === 'select') {
+    return populatedSelectNodes.has(nodeIndex);
+  }
+  return false;
 }
 
 function shadowDescendants(
@@ -250,6 +390,9 @@ export function parseBrowserDomSnapshot(args: {
     const bounds = layoutBounds(document);
     const clickable = new Set(nodes.isClickable?.index || []);
     const shadow = shadowDescendants(nodes, payload.strings);
+    const labelByForId = buildLabelByForId(nodes, payload.strings, children, shadow.blocked);
+    const inputValueByNode = buildInputValueMap(nodes, payload.strings);
+    const populatedSelectNodes = buildPopulatedSelectNodes(nodes, payload.strings, children, shadow.blocked);
     const nodeCount = nodes.nodeName?.length || 0;
 
     for (let nodeIndex = 0; nodeIndex < nodeCount; nodeIndex += 1) {
@@ -278,14 +421,28 @@ export function parseBrowserDomSnapshot(args: {
       const hint = selectorHint(tag, attributes);
       const backendNodeId = nodes.backendNodeId?.[nodeIndex];
       const ariaLabel = attributes['aria-label'] || null;
+      const isFormControl = tag === 'input' || tag === 'textarea' || tag === 'select';
+      const resolvedLabel = !ariaLabel && isFormControl
+        ? (attributes.id ? labelByForId.get(attributes.id) : undefined)
+          || wrappingLabelText(nodes, payload.strings, children, nodeIndex, attributes.id, shadow.blocked)
+          || null
+        : null;
       const placeholder = attributes.placeholder || null;
+      const hasValue = controlHasValue({
+        tag,
+        attributes,
+        nodeIndex,
+        text,
+        inputValueByNode,
+        populatedSelectNodes,
+      });
       const targetRef: BrowserTargetRef = {
         refId: `tref_${snapshotId}_${interactiveElements.length + 1}`,
         source: 'dom',
         selector: hint.selector,
         role: attributes.role || null,
-        name: ariaLabel || text || placeholder || hint.selector,
-        textHint: text || ariaLabel || placeholder,
+        name: ariaLabel || resolvedLabel || text || placeholder || hint.selector,
+        textHint: text || ariaLabel || resolvedLabel || placeholder,
         frameId,
         documentRevision: revision,
         tabId,
@@ -313,6 +470,9 @@ export function parseBrowserDomSnapshot(args: {
         inputType: attributes.type || null,
         autocomplete: attributes.autocomplete || null,
         accept: attributes.accept || null,
+        hasValue,
+        ...(attributes.name ? { inputName: attributes.name } : {}),
+        ...(attributes.id ? { elementId: attributes.id } : {}),
       });
     }
   }
