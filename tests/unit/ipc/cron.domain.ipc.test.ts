@@ -214,10 +214,13 @@ describe('scheduled preapproval review for existing tasks', () => {
       error: { code: 'CRON_PREAPPROVAL_CHANGED', message: 'CRON_PREAPPROVAL_CHANGED' },
     });
 
+    const readRuleId = getPolicyEngine().getRules().find((item) => item.userNlRule?.rule === rule.rule)?.id;
+    expect(readRuleId).toBeDefined();
+    let updatedMetadata: Record<string, unknown> | undefined;
     h.service.updateJob.mockImplementationOnce(async (_id, updates, confirmation) => {
       const proposed = updates as { action: AgentAction };
-      const metadata = cronPreapprovalMetadata(proposed.action, undefined, { action }, confirmation as string | null);
-      return { id: jobId, action: proposed.action, metadata };
+      updatedMetadata = cronPreapprovalMetadata(proposed.action, undefined, { action }, confirmation as string | null);
+      return { id: jobId, updated: true };
     });
     const partialRes = await call('updateJob', {
       jobId,
@@ -226,6 +229,10 @@ describe('scheduled preapproval review for existing tasks', () => {
     });
     expect(partialRes).toMatchObject({ success: true });
     expect(h.service.updateJob).toHaveBeenLastCalledWith(jobId, { action }, firstOnly);
+    expect(cronRunPreapproval(action, updatedMetadata)).toEqual({
+      cronPreapprovedRuleIds: [readRuleId],
+      initiatingUserText: action.prompt,
+    });
   });
 });
 

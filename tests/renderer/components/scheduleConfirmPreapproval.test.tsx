@@ -47,7 +47,7 @@ const WRITE_RULE = { behavior: 'preapprove' as const, rule: 'Write(reports/*.md)
 
 function makeDraft(overrides: Partial<PendingScheduleDraft> = {}): PendingScheduleDraft {
   return {
-    draftId: 'draft-preapproval-1',
+    draftId: 1,
     description: '每周一整理周报',
     input: {
       name: '每周一整理周报',
@@ -222,8 +222,8 @@ describe('PendingRoutineRestate preapproval pre-populated edit flow', () => {
           name: '每周一整理周报',
           description: '每周一整理周报',
           enabled: true,
-          scheduleType: 'every',
-          schedule: { type: 'every', interval: 1, unit: 'weeks' },
+          scheduleType: 'cron',
+          schedule: { type: 'cron', expression: '0 9 * * 1' },
           action: ACTION,
           runsOn: 'local',
         }}
