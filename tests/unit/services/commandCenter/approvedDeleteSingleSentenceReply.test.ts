@@ -57,6 +57,10 @@ class TestTaskManager extends EventEmitter {
   emitTaskEvent(event: Record<string, unknown>): void {
     this.emit(String(event.type), event);
   }
+
+  emitAgentEvent(sessionId: string, event: AgentEvent, taskId: string): void {
+    for (const observer of [...this.observers]) observer(sessionId, event, taskId);
+  }
 }
 
 function createWake(manager: TestTaskManager, userText: string) {
@@ -117,6 +121,7 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
     unlinkAll?: boolean;
     artifacts?: Array<{ path: string; label: string; kind: 'file' }>;
     userInputCount?: number;
+    toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>;
   }) {
     const manager = new TestTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
@@ -149,6 +154,12 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       return target;
     });
     recordApprovedRmSettlementTargets(SESSION_ID, spawned.task.id, fullPaths);
+    for (const call of input.toolCalls ?? []) {
+      manager.emitAgentEvent(SESSION_ID, {
+        type: 'tool_call_start',
+        data: call,
+      }, spawned.task.id);
+    }
     if (input.unlinkAll !== false) {
       for (const target of fullPaths) fs.unlinkSync(target);
     }
@@ -181,9 +192,15 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
   }
 
   it('delivers one plain-language zh sentence with basenames only and skips orchestrator.sendMessage', async () => {
+    const aPath = path.join(tempDir, 'alpha.tmp');
+    const bPath = path.join(tempDir, 'beta.tmp');
     const { manager, center, taskId } = await runTrackedDelete({
       userText: '帮我在后台把 alpha.tmp 和 beta.tmp 删掉',
       fileNames: ['alpha.tmp', 'beta.tmp'],
+      toolCalls: [
+        { id: 'c1', name: 'Bash', arguments: { command: `rm -v -- '${aPath}' '${bPath}'; echo "exit=$?"` } },
+        { id: 'c2', name: 'Bash', arguments: { command: `for p in ${aPath} ${bPath}; do if [ -e "$p" ]; then echo STILL; else echo GONE; fi; done` } },
+      ],
     });
     try {
       expect(manager.sendMessage).not.toHaveBeenCalled();
@@ -227,6 +244,7 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       expect(center.list(SESSION_ID)[0]).toMatchObject({
         status: 'completed',
         deletedTargetBasenames: ['alpha.tmp', 'beta.tmp'],
+        summary: 'Deleted alpha.tmp and beta.tmp.',
         resultDisplayText: 'Deleted alpha.tmp and beta.tmp.',
       });
     } finally {
@@ -261,6 +279,38 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       expect(steered.manager.sendMessage).toHaveBeenCalledTimes(1);
     } finally {
       steered.center.dispose();
+    }
+
+    const nonDeleteTool = await runTrackedDelete({
+      userText: '删掉 delta.tmp 并查一下 README 内容',
+      fileNames: ['delta.tmp'],
+      toolCalls: [
+        { id: 'c1', name: 'Bash', arguments: { command: 'rm -v /tmp/delta.tmp' } },
+        { id: 'c2', name: 'Read', arguments: { path: 'README.md' } },
+      ],
+    });
+    try {
+      expect(nonDeleteTool.manager.deliverForegroundReply).not.toHaveBeenCalled();
+      expect(nonDeleteTool.manager.sendMessage).toHaveBeenCalledTimes(1);
+      expect(nonDeleteTool.center.list(SESSION_ID)[0]?.deletedTargetBasenames).toBeUndefined();
+    } finally {
+      nonDeleteTool.center.dispose();
+    }
+
+    const nonDeleteShell = await runTrackedDelete({
+      userText: '删掉 epsilon.tmp 并查一下目录内容',
+      fileNames: ['epsilon.tmp'],
+      toolCalls: [
+        { id: 'c1', name: 'Bash', arguments: { command: `rm -v '${path.join(tempDir, 'epsilon.tmp')}'` } },
+        { id: 'c2', name: 'Bash', arguments: { command: `ls -la '${tempDir}'` } },
+      ],
+    });
+    try {
+      expect(nonDeleteShell.manager.deliverForegroundReply).not.toHaveBeenCalled();
+      expect(nonDeleteShell.manager.sendMessage).toHaveBeenCalledTimes(1);
+      expect(nonDeleteShell.center.list(SESSION_ID)[0]?.deletedTargetBasenames).toBeUndefined();
+    } finally {
+      nonDeleteShell.center.dispose();
     }
   });
 

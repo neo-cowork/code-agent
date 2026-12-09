@@ -599,10 +599,12 @@ describe('approved rm production approval boundary', () => {
         expect(isApprovedRmVerifyProbe(`ls "$HOME/*.tmp"`, cwd, SESSION)).toBe(false);
         expect(isApprovedRmVerifyProbe(`ls ~/${name} > /tmp/out`, cwd, SESSION)).toBe(false);
         expect(isApprovedRmVerifyProbe(`cat ~/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`test ~/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`[ ~/${name} ]`, cwd, SESSION)).toBe(false);
         expect(isApprovedRmVerifyProbe(`for HOME in ${files[0]}; do test -e "$HOME"; done`, cwd, SESSION)).toBe(false);
         expect(isApprovedRmVerifyProbe(`for PATH in ${files[0]}; do test -e "$PATH"; done`, cwd, SESSION)).toBe(false);
 
-        // Rejected: invalid HOME env (unset, relative, or contains disallowed control char)
+        // Rejected: invalid HOME env (unset, relative, disallowed control char, or glob metacharacters)
         delete process.env.HOME;
         expect(isApprovedRmVerifyProbe(`ls ~/${name}`, cwd, SESSION)).toBe(false);
         expect(isApprovedRmVerifyProbe(`ls "$HOME/${name}"`, cwd, SESSION)).toBe(false);
@@ -612,6 +614,19 @@ describe('approved rm production approval boundary', () => {
         process.env.HOME = `${originalHome ?? homedir()}\x07evil`;
         expect(isApprovedRmVerifyProbe(`ls "$HOME/${name}"`, cwd, SESSION)).toBe(false);
         expect(isApprovedRmVerifyProbe(`ls ~/${name}`, cwd, SESSION)).toBe(false);
+
+        // Rejected: HOME containing glob metacharacters (* ? [ ]) must not auto-approve ~/ or "$HOME/" probes
+        const globHome = join(cwd, 'b[ab]');
+        mkdirSync(globHome, { recursive: true });
+        const globHomeFile = join(globHome, 'target.tmp');
+        writeFileSync(globHomeFile, 'g');
+        process.env.HOME = globHome;
+        input.params.command = 'rm -- "$HOME/target.tmp"';
+        expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual(globHomeFile);
+        expect(isApprovedRmVerifyProbe('ls ~/target.tmp', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('stat ~/target.tmp', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('test -e ~/target.tmp', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('ls "$HOME/target.tmp"', cwd, SESSION)).toBe(false);
 
         // Rejected in `for` list when expanded HOME path contains whitespace (word-splitting risk),
         // while single-operand quoted/tilde probe still allows it.

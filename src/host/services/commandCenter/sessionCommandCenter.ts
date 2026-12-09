@@ -11,6 +11,10 @@ import { notificationService } from '../infra/notificationService';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import { extractDeletedTargetBasenames, formatDeleteCompleteReply, getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
+import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { isBashToolName } from '../../tools/toolNames';
+import { isApprovedRmTaskShellCommand } from '../../security/approvedRmCommandMatch';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../shared/constants';
 import { getMaxIterations } from '../cloud/featureFlagService';
 import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
@@ -206,6 +210,8 @@ export class SessionCommandCenter {
   private readonly lastUrlByTask = new Map<string, string>();
   /** 主循环报过「撞步数上限」的任务（agent error 事件 code）。 */
   private readonly stepCapHitTasks = new Set<string>();
+  private readonly nonDeleteActivityTasks = new Set<string>();
+  private readonly shellCommandsByTask = new Map<string, string[]>();
   /** 在途 shell 调用的命令文本（key 同 toolNamesByCallId），只供回收时判断是否可能卡在系统授权框。 */
   private readonly shellCommandsByCallId = new Map<string, string>();
   /** 子 run 起了后台 Bash 又没再调工具就结束：挂起收尾，等命令退出（见 backgroundShellHold.ts）。 */
@@ -489,6 +495,8 @@ export class SessionCommandCenter {
     this.startedToolCallsByTask.clear();
     this.toolNamesByCallId.clear();
     this.shellCommandsByCallId.clear();
+    this.nonDeleteActivityTasks.clear();
+    this.shellCommandsByTask.clear();
     this.waitHold.clear();
     clearAllBackgroundRunScreenshotDemotions();
   }
@@ -729,6 +737,13 @@ export class SessionCommandCenter {
         if (/bash|shell/i.test(call.name) && typeof command === 'string') {
           this.shellCommandsByCallId.set(`${taskId}:${call.id}`, command);
         }
+        if (isBashToolName(call.name) && typeof command === 'string') {
+          const list = this.shellCommandsByTask.get(taskId) ?? [];
+          list.push(command);
+          this.shellCommandsByTask.set(taskId, list);
+        } else {
+          this.nonDeleteActivityTasks.add(taskId);
+        }
       }
       return;
     }
@@ -883,16 +898,25 @@ export class SessionCommandCenter {
     this.waitHold.endApprovalWait(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);
+    const hadNonDeleteTool = this.nonDeleteActivityTasks.delete(task.id);
+    const taskShellCommands = this.shellCommandsByTask.get(task.id) ?? [];
+    this.shellCommandsByTask.delete(task.id);
+    const taskCwd = task.workspaceScope?.primaryRoot ?? process.cwd();
+    const hadNonDeleteActivity = hadNonDeleteTool
+      || (Boolean(deletedPaths?.length) && taskShellCommands.some((cmd) => !isApprovedRmTaskShellCommand(cmd, taskCwd, deletedPaths ?? [])));
     this.userRuleContexts.set(task, { roleId: this.userRuleContexts.get(task)?.roleId });
     releaseRunGrantScope(task.sessionId, task.id);
     const cleaned = prepareSettledBackgroundTaskReport(task, detail, modelNote, artifacts);
     ({ detail, modelNote } = cleaned);
     const deletedBasenames = status === 'completed' && trackedDelete && deletedPaths?.length
-      && !cleaned.artifacts.length && !task.deliverableArtifacts?.length && !task.userInputCount
+      && !hadNonDeleteActivity && !cleaned.artifacts.length && !task.deliverableArtifacts?.length && !task.userInputCount
       ? extractDeletedTargetBasenames(deletedPaths)
       : undefined;
     const singleSentenceDeleteReceipt = deletedBasenames?.length
-      ? formatDeleteCompleteReply(resolveSessionTaskResultLocale(), deletedBasenames)
+      ? formatDeleteCompleteReply(
+        detectMessageLanguage(extractUserRequest(task.prompt)) ?? resolveSessionTaskResultLocale(),
+        deletedBasenames,
+      )
       : undefined;
     if (deletedBasenames?.length) task.deletedTargetBasenames = deletedBasenames;
     task.status = status;
