@@ -41,6 +41,20 @@ const ThinkingBlockSchema = z
   })
   .passthrough();
 
+const RedactedThinkingBlockSchema = z
+  .object({
+    type: z.literal('redacted_thinking'),
+    data: z.string().optional(),
+  })
+  .passthrough();
+
+const CompactionBlockSchema = z
+  .object({
+    type: z.literal('compaction'),
+    content: z.string().nullable().optional(),
+  })
+  .passthrough();
+
 const ServerToolUseBlockSchema = z
   .object({
     type: z.literal('server_tool_use'),
@@ -54,6 +68,8 @@ const ClaudeContentBlockSchema = z.discriminatedUnion('type', [
   TextBlockSchema,
   ToolUseBlockSchema,
   ThinkingBlockSchema,
+  RedactedThinkingBlockSchema,
+  CompactionBlockSchema,
   ServerToolUseBlockSchema,
 ]);
 
@@ -113,11 +129,19 @@ const SignatureDeltaSchema = z
   })
   .passthrough();
 
+const CompactionDeltaSchema = z
+  .object({
+    type: z.literal('compaction_delta'),
+    content: z.string().nullable().optional(),
+  })
+  .passthrough();
+
 const ContentBlockDeltaInnerSchema = z.discriminatedUnion('type', [
   TextDeltaSchema,
   InputJsonDeltaSchema,
   ThinkingDeltaSchema,
   SignatureDeltaSchema,
+  CompactionDeltaSchema,
 ]);
 
 export type ClaudeContentBlockDelta = z.infer<typeof ContentBlockDeltaInnerSchema>;
@@ -228,6 +252,12 @@ export function parseClaudeResponse(raw: unknown): ModelResponse {
 
   // usage 带回（含 cache_read/cache_creation，归一化后进预算层）——旧实现就地丢弃
   const usage = parsed.data.usage ? normalizeClaudeUsage(parsed.data.usage) : undefined;
+  const compactionBlocks = content
+    .filter(
+      (b): b is z.infer<typeof CompactionBlockSchema> & { content: string } =>
+        b.type === 'compaction' && typeof b.content === 'string' && b.content.length > 0,
+    )
+    .map((b) => ({ type: 'compaction' as const, content: b.content }));
 
   const toolUseBlocks = content.filter(
     (b): b is z.infer<typeof ToolUseBlockSchema> => b.type === 'tool_use',
@@ -238,7 +268,12 @@ export function parseClaudeResponse(raw: unknown): ModelResponse {
       name: b.name,
       ...extractToolCallMeta(b.input ?? {}, b.name),
     }));
-    const response: ModelResponse = { type: 'tool_use', toolCalls, ...(usage ? { usage } : {}) };
+    const response: ModelResponse = {
+      type: 'tool_use',
+      toolCalls,
+      ...(usage ? { usage } : {}),
+      ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
+    };
     // content blocks 已是真实顺序：按序合成 contentParts，保留 text/tool 交错，并带回前导文本。
     // 旧实现只抽 tool_use、丢了文本与顺序，导致落库 content_parts NULL、前端 fallback 倒序。
     const contentParts: ResponseContentPart[] = [];
@@ -265,7 +300,12 @@ export function parseClaudeResponse(raw: unknown): ModelResponse {
   );
   const text = textBlocks.map((b) => b.text).join('\n');
 
-  return { type: 'text', content: text, ...(usage ? { usage } : {}) };
+  return {
+    type: 'text',
+    content: text,
+    ...(usage ? { usage } : {}),
+    ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
+  };
 }
 
 // ── parse: SSE event ──────────────────────────────────────────────────────

@@ -20,14 +20,53 @@ export interface NormalizedTokenUsage {
   cacheCreationTokens?: number;
 }
 
+interface ClaudeUsageIterationShape {
+  type?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+}
+
 interface ClaudeUsageShape {
   input_tokens?: number;
   output_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  iterations?: unknown;
 }
 
 export function normalizeClaudeUsage(usage: ClaudeUsageShape): NormalizedTokenUsage {
+  const iterations = Array.isArray(usage.iterations)
+    ? (usage.iterations as ClaudeUsageIterationShape[])
+    : undefined;
+  const servedByFallback = iterations?.some((iter) => iter?.type === 'fallback_message') ?? false;
+  const executorIterations =
+    iterations && iterations.length > 0 && !servedByFallback
+      ? iterations.filter((iter) => iter?.type === 'compaction' || iter?.type === 'message')
+      : [];
+
+  if (executorIterations.length > 0) {
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cacheRead = 0;
+    let cacheCreation = 0;
+    for (const iter of executorIterations) {
+      inputTokens += iter.input_tokens ?? 0;
+      outputTokens += iter.output_tokens ?? 0;
+      cacheRead += iter.cache_read_input_tokens ?? 0;
+      cacheCreation += iter.cache_creation_input_tokens ?? 0;
+    }
+    const totalCacheRead = cacheRead || (usage.cache_read_input_tokens ?? 0);
+    const totalCacheCreation = cacheCreation || (usage.cache_creation_input_tokens ?? 0);
+    return {
+      inputTokens,
+      outputTokens,
+      ...(totalCacheRead > 0 ? { cacheReadTokens: totalCacheRead } : {}),
+      ...(totalCacheCreation > 0 ? { cacheCreationTokens: totalCacheCreation } : {}),
+    };
+  }
+
   const normalized: NormalizedTokenUsage = {
     inputTokens: usage.input_tokens ?? 0,
     outputTokens: usage.output_tokens ?? 0,

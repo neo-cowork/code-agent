@@ -84,18 +84,28 @@ import {
   notifyStreamRetry,
   withRequestTimeout,
 } from './inferenceRetryNotify';
-import { buildVendorCompatSettings, resolveAiSdkAnthropicHeaderOption, resolveAiSdkProviderOptions, resolveAiSdkReasoning, resolveAiSdkRequestTemperature } from './aiSdkVendorCompat';
+import {
+  buildAiSdkAssistantCompactionParts,
+  buildVendorCompatSettings,
+  resolveAiSdkAnthropicHeaderOption,
+  resolveAiSdkProviderOptions,
+  resolveAiSdkReasoning,
+  resolveAiSdkRequestTemperature,
+  splitAiSdkGenerateCompaction,
+} from './aiSdkVendorCompat';
 import { buildAiSdkPrompt, type AiSdkPromptShape } from './aiSdkPromptBuilder';
 import { createB2DedupGate, withB2ContinuationHint, type B2DedupGate } from './aiSdkStreamResumeDedup';
 import { normalizeAnthropicBaseUrl, resolveAdapterProtocol } from './aiSdkProtocol';
 import {
   buildStreamResponse,
+  consumeCompactionTextDelta,
   createAccumulator,
   finalToolInput,
   mergeAttemptUsage,
   registerToolCall,
   safeParse,
   seedAccumulatorFromBreakpoint,
+  startStreamTextBlock,
   STREAM_RESUME_B1_PREFIX_SHAPE_LANDED,
   stringifyArgs,
   withEndpointPath,
@@ -229,6 +239,7 @@ function textOf(content: unknown): string {
   // "Cannot use 'in' operator"，曾崩子代理）。兼容 {text} / {type,text} / {content}。
   if (typeof content === 'object') {
     const o = content as Record<string, unknown>;
+    if (o.type === 'compaction') return '';
     if (typeof o.text === 'string') return o.text;
     if (o.content != null) return textOf(o.content);
     return '';
@@ -404,7 +415,7 @@ function repairToolMessagePairing(messages: ModelMessage[]): ModelMessage[] {
 // ── Neo ModelMessage[]（结构化 inferenceMessages）→ AI SDK ModelMessage[] ──
 // AI SDK 严格要求 assistant 的每个 tool-call 都配一个 tool-result，否则抛
 // "Tool result is missing"。先修复并归位配对，再转换为 SDK 消息。
-function toAiMessages(messages: ModelMessage[]): AiModelMessage[] {
+function toAiMessages(messages: ModelMessage[], config: ModelConfig): AiModelMessage[] {
   // 先重排：把夹在 assistant tool-call 与 tool-result 之间的 system/user 移到 tool-result 之后，
   // 否则 AI SDK 的配对校验会在遇到夹层 system 时报 MissingToolResultsError。
   const ordered = repairToolMessagePairing(messages);
@@ -438,10 +449,11 @@ function toAiMessages(messages: ModelMessage[]): AiModelMessage[] {
     } else if (m.role === 'assistant') {
       const txt = textOf(m.content);
       const calls = m.toolCalls ?? [];
-      if (calls.length === 0) {
+      const compactionParts = buildAiSdkAssistantCompactionParts(m, config);
+      if (calls.length === 0 && compactionParts.length === 0) {
         out.push({ role: 'assistant', content: txt || '' });
       } else {
-        const parts: unknown[] = [];
+        const parts: unknown[] = [...compactionParts];
         if (txt) parts.push({ type: 'text', text: txt });
         for (const tc of calls) {
           parts.push({ type: 'tool-call', toolCallId: tc.id, toolName: tc.name, input: asInput(tc.arguments) });
@@ -660,7 +672,7 @@ async function runInferenceViaAiSdk(
   try {
     // P1b：模型不支持 tool_call 时不传 tools（能力即数据，来自 providerRegistry）
     aiTools = tools.length > 0 && req.supportsTool ? buildTools(tools) : undefined;
-    const aiMessages = toAiMessages(replayMessages);
+    const aiMessages = toAiMessages(replayMessages, requestConfig);
     aiPrompt = buildAiSdkPrompt(
       options?.cacheRetention === 'none'
         ? aiMessages
@@ -749,7 +761,8 @@ async function generateViaAiSdk(params: {
     throw toBadSuccessBodyUserError(err);
   }
 
-  let responseText = result.text;
+  const splitCompaction = splitAiSdkGenerateCompaction(result.content, result.text);
+  let responseText = splitCompaction.responseText;
   let normalizedToolCalls = (result.toolCalls ?? []).map((tc) => ({
     id: tc.toolCallId,
     name: tc.toolName,
@@ -812,6 +825,7 @@ async function generateViaAiSdk(params: {
     content,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     contentParts: contentParts.length > 0 ? contentParts : undefined,
+    ...(splitCompaction.compactionOutput ? { responsesOutput: splitCompaction.compactionOutput } : {}),
     thinking: reasoning || undefined,
     usage: normalizeAiSdkUsage(result.usage ?? {}),
     finishReason: result.finishReason,
@@ -972,7 +986,15 @@ async function streamViaAiSdk(params: {
         armWatchdog(inactivityMs, 'stream inactivity');
         if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
+          case 'text-start': {
+            startStreamTextBlock(acc, part.id, part.providerMetadata);
+            break;
+          }
           case 'text-delta': {
+            if (consumeCompactionTextDelta(acc, part.id, part.text)) {
+              if (part.text) emittedOutput = true;
+              break;
+            }
             if (part.text) emittedOutput = true; // 暂扣中的文本也算已出字：断流仍走续接预算而非首字节前重试
             const delta = b2Dedup ? b2Dedup.push(part.text) : part.text;
             if (!delta) break;

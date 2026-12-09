@@ -69,8 +69,10 @@ function claudeSSEStream(options: {
       | { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number }
       | undefined;
     const contentParts: ResponseContentPart[] = [];
-    let currentBlockType: 'text' | 'tool_use' | 'thinking' | null = null;
+    const compactionBlocks: Array<{ type: 'compaction'; content: string }> = [];
+    let currentBlockType: 'text' | 'tool_use' | 'thinking' | 'compaction' | null = null;
     let currentTextBuffer = '';
+    let currentCompactionBuffer = '';
 
     const reqOptions: https.RequestOptions = {
       hostname: url.hostname,
@@ -170,10 +172,14 @@ function claudeSSEStream(options: {
                 const block = event.content_block;
                 // server_tool_use 等未识别 block 类型保持 null（与旧行为一致）
                 currentBlockType =
-                  block.type === 'text' || block.type === 'tool_use' || block.type === 'thinking'
+                  block.type === 'text'
+                  || block.type === 'tool_use'
+                  || block.type === 'thinking'
+                  || block.type === 'compaction'
                     ? block.type
                     : null;
                 currentTextBuffer = '';
+                currentCompactionBuffer = block.type === 'compaction' ? (block.content ?? '') : '';
                 if (block.type === 'text' && block.text) {
                   content += block.text;
                   currentTextBuffer = block.text;
@@ -237,6 +243,8 @@ function claudeSSEStream(options: {
                   if (onStream) {
                     onStream({ type: 'reasoning', content: delta.thinking });
                   }
+                } else if (delta.type === 'compaction_delta' && delta.content) {
+                  currentCompactionBuffer += delta.content;
                 }
                 break;
               }
@@ -249,9 +257,12 @@ function claudeSSEStream(options: {
                   if (tc) {
                     contentParts.push({ type: 'tool_call', toolCallId: tc.id });
                   }
+                } else if (currentBlockType === 'compaction' && currentCompactionBuffer) {
+                  compactionBlocks.push({ type: 'compaction', content: currentCompactionBuffer });
                 }
                 currentBlockType = null;
                 currentTextBuffer = '';
+                currentCompactionBuffer = '';
                 blockIndex++;
                 break;
               }
@@ -261,10 +272,16 @@ function claudeSSEStream(options: {
                   finishReason = event.delta.stop_reason;
                 }
                 if (event.usage) {
+                  const deltaUsage = normalizeClaudeUsage(event.usage);
+                  const hasIterations = Array.isArray(event.usage.iterations) && event.usage.iterations.length > 0;
                   usageData = {
                     ...usageData,
-                    inputTokens: usageData?.inputTokens ?? 0,
-                    outputTokens: event.usage.output_tokens ?? usageData?.outputTokens ?? 0,
+                    inputTokens: hasIterations ? deltaUsage.inputTokens : (usageData?.inputTokens ?? 0),
+                    outputTokens: hasIterations
+                      ? deltaUsage.outputTokens
+                      : (event.usage.output_tokens ?? usageData?.outputTokens ?? 0),
+                    ...(deltaUsage.cacheReadTokens !== undefined ? { cacheReadTokens: deltaUsage.cacheReadTokens } : {}),
+                    ...(deltaUsage.cacheCreationTokens !== undefined ? { cacheCreationTokens: deltaUsage.cacheCreationTokens } : {}),
                   };
                 }
                 break;
@@ -278,6 +295,7 @@ function claudeSSEStream(options: {
                   truncated,
                   finishReason,
                   thinking: thinking || undefined,
+                  ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
                   usage: usageData || { inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
                 };
 
@@ -328,12 +346,13 @@ function claudeSSEStream(options: {
       });
 
       res.on('end', () => {
-        if (content || toolCalls.size > 0) {
+        if (content || toolCalls.size > 0 || compactionBlocks.length > 0) {
           const result: ModelResponse = {
             type: toolCalls.size > 0 ? 'tool_use' : 'text',
             content: content || undefined,
             finishReason,
             thinking: thinking || undefined,
+            ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
             usage: usageData || { inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
           };
           if (toolCalls.size > 0) {

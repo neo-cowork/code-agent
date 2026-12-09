@@ -266,6 +266,80 @@ export function resolveAiSdkRequestTemperature(
   return resolveModelRequestTemperature(config.model, config.temperature);
 }
 
+export function isAnthropicCompactionMetadata(providerMetadata: unknown): boolean {
+  if (!providerMetadata || typeof providerMetadata !== 'object') return false;
+  const anthropic = (providerMetadata as Record<string, unknown>).anthropic;
+  if (!anthropic || typeof anthropic !== 'object') return false;
+  return (anthropic as Record<string, unknown>).type === 'compaction';
+}
+
+export function splitAiSdkGenerateCompaction(
+  resultContent: unknown,
+  fallbackText: string,
+): { responseText: string; compactionOutput?: Array<{ type: 'compaction'; content: string }> } {
+  if (!Array.isArray(resultContent)) return { responseText: fallbackText };
+  const compactionBlocks: Array<{ type: 'compaction'; content: string }> = [];
+  const visibleTexts: string[] = [];
+  for (const rawPart of resultContent) {
+    if (!rawPart || typeof rawPart !== 'object') continue;
+    const part = rawPart as Record<string, unknown>;
+    if (part.type !== 'text' || typeof part.text !== 'string') continue;
+    if (isAnthropicCompactionMetadata(part.providerMetadata)) {
+      compactionBlocks.push({ type: 'compaction', content: part.text });
+    } else {
+      visibleTexts.push(part.text);
+    }
+  }
+  if (compactionBlocks.length === 0) return { responseText: fallbackText };
+  return {
+    responseText: visibleTexts.join(''),
+    compactionOutput: compactionBlocks,
+  };
+}
+
+export function extractAssistantCompactionBlocks(message: {
+  content?: unknown;
+  responsesOutput?: unknown[];
+}): string[] {
+  const out: string[] = [];
+  if (Array.isArray(message.responsesOutput)) {
+    for (const item of message.responsesOutput) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      if (rec.type === 'compaction' && typeof rec.content === 'string' && rec.content.length > 0) {
+        out.push(rec.content);
+      }
+    }
+  }
+  if (Array.isArray(message.content)) {
+    for (const part of message.content) {
+      if (!part || typeof part !== 'object') continue;
+      const rec = part as Record<string, unknown>;
+      if (rec.type === 'compaction') {
+        const val = typeof rec.compaction === 'string'
+          ? rec.compaction
+          : typeof rec.content === 'string'
+            ? rec.content
+            : '';
+        if (val.length > 0) out.push(val);
+      }
+    }
+  }
+  return out;
+}
+
+export function buildAiSdkAssistantCompactionParts(
+  message: { content?: unknown; responsesOutput?: unknown[] },
+  config: ModelConfig,
+): unknown[] {
+  if (!isAnthropicAdapterConfig(config)) return [];
+  return extractAssistantCompactionBlocks(message).map((text) => ({
+    type: 'text',
+    text,
+    providerOptions: { anthropic: { type: 'compaction' } },
+  }));
+}
+
 // 返回类型交给推断：唯一的备选标注 SharedV4ProviderOptions 只存在于传递依赖
 // @ai-sdk/provider 里，为一个类型标注去 package.json 直接依赖上游内部包不划算
 // （knip-dependency-gate 也会红）。

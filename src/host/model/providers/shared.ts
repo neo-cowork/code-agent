@@ -26,6 +26,7 @@ import { parseGeminiStreamChunk } from './wrappers/geminiWrapper';
 import { narrateCuaToolCall } from '../../mcp/cuaNarration';
 import { extractToolCallMeta } from './toolCallMeta';
 import { modelVisibleToolOutput } from '../../tools/toolResultMessageContent';
+import { extractAssistantCompactionBlocks } from '../adapters/aiSdkVendorCompat';
 
 export { logger, safeJsonParse } from './providerRuntime';
 
@@ -81,7 +82,16 @@ interface ClaudeToolResultBlock {
   is_error?: boolean;
 }
 
-type ClaudeContentBlock = ClaudeTextBlock | ClaudeToolUseBlock | ClaudeToolResultBlock;
+interface ClaudeCompactionBlock {
+  type: 'compaction';
+  content: string;
+}
+
+type ClaudeContentBlock =
+  | ClaudeTextBlock
+  | ClaudeToolUseBlock
+  | ClaudeToolResultBlock
+  | ClaudeCompactionBlock;
 
 /** Claude message format */
 export interface ClaudeMessage {
@@ -561,9 +571,13 @@ export function convertToClaudeMessages(messages: ModelMessage[]): ClaudeMessage
   const result: ClaudeMessage[] = [];
 
   for (const m of messages) {
+    const assistantCompaction: ClaudeCompactionBlock[] =
+      m.role === 'assistant'
+        ? extractAssistantCompactionBlocks(m).map((c) => ({ type: 'compaction', content: c }))
+        : [];
     // assistant + toolCalls → content blocks with tool_use
     if (m.role === 'assistant' && m.toolCalls?.length) {
-      const blocks: ClaudeContentBlock[] = [];
+      const blocks: ClaudeContentBlock[] = [...assistantCompaction];
       if (m.content && typeof m.content === 'string' && m.content.trim()) {
         blocks.push({ type: 'text', text: m.content });
       }
@@ -575,6 +589,18 @@ export function convertToClaudeMessages(messages: ModelMessage[]): ClaudeMessage
           input = {};
         }
         blocks.push({ type: 'tool_use', id: normalizeToolCallId(tc.id), name: tc.name, input });
+      }
+      result.push({ role: 'assistant', content: blocks });
+      continue;
+    }
+    if (m.role === 'assistant' && assistantCompaction.length > 0) {
+      const blocks: ClaudeContentBlock[] = [...assistantCompaction];
+      if (typeof m.content === 'string') {
+        if (m.content) blocks.push({ type: 'text', text: m.content });
+      } else if (Array.isArray(m.content)) {
+        for (const part of m.content) {
+          if (part.type !== 'compaction') blocks.push(part as unknown as ClaudeContentBlock);
+        }
       }
       result.push({ role: 'assistant', content: blocks });
       continue;

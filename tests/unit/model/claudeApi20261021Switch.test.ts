@@ -69,6 +69,10 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
           return;
         }
 
+        const rawPrompt = JSON.stringify(jsonBody.messages ?? []);
+        const shouldEmitCompaction =
+          rawPrompt.includes('trigger-compaction') && !rawPrompt.includes('follow-up');
+
         if (jsonBody.stream === true) {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'close' });
           const send = (type: string, data: Record<string, unknown>) => {
@@ -86,6 +90,28 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
               usage: { input_tokens: 12, output_tokens: 0 },
             },
           });
+          if (shouldEmitCompaction) {
+            send('content_block_start', { index: 0, content_block: { type: 'compaction', content: null } });
+            send('content_block_delta', { index: 0, delta: { type: 'compaction_delta', content: 'SERVER_COMPACTION_' } });
+            send('content_block_delta', { index: 0, delta: { type: 'compaction_delta', content: 'SUMMARY_V1' } });
+            send('content_block_stop', { index: 0 });
+            send('content_block_start', { index: 1, content_block: { type: 'text', text: '' } });
+            send('content_block_delta', { index: 1, delta: { type: 'text_delta', text: 'VISIBLE_ANSWER_ONLY' } });
+            send('content_block_stop', { index: 1 });
+            send('message_delta', {
+              delta: { stop_reason: 'end_turn', stop_sequence: null },
+              usage: {
+                output_tokens: 18,
+                iterations: [
+                  { type: 'compaction', input_tokens: 60_000, output_tokens: 1_400 },
+                  { type: 'message', input_tokens: 1_520, output_tokens: 18 },
+                ],
+              },
+            });
+            send('message_stop', {});
+            res.end();
+            return;
+          }
           send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
           send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'ok' } });
           send('content_block_stop', { index: 0 });
@@ -99,6 +125,29 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
         }
 
         res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+        if (shouldEmitCompaction) {
+          res.end(JSON.stringify({
+            id: 'msg_compact_1',
+            type: 'message',
+            role: 'assistant',
+            model: String(jsonBody.model ?? 'claude-sonnet-4-6'),
+            content: [
+              { type: 'compaction', content: 'SERVER_COMPACTION_SUMMARY_V1' },
+              { type: 'text', text: 'VISIBLE_ANSWER_ONLY' },
+            ],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: {
+              input_tokens: 1_520,
+              output_tokens: 18,
+              iterations: [
+                { type: 'compaction', input_tokens: 60_000, output_tokens: 1_400 },
+                { type: 'message', input_tokens: 1_520, output_tokens: 18 },
+              ],
+            },
+          }));
+          return;
+        }
         res.end(JSON.stringify({
           id: 'msg_1',
           type: 'message',
@@ -329,6 +378,67 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
       expect(openAiReq.headers['anthropic-version']).toBeUndefined();
       expect(openAiReq.jsonBody.temperature).toBe(0.7);
       expect(openAiReq.jsonBody).not.toHaveProperty('context_management');
+    });
+
+    it.each([
+      ['AiSdkAdapter non-streaming', 'aisdk', false],
+      ['AiSdkAdapter streaming', 'aisdk', true],
+      ['ClaudeProvider non-streaming', 'legacy', false],
+      ['ClaudeProvider streaming', 'legacy', true],
+    ] as const)('%s separates server compaction blocks from visible content, sums usage.iterations, and replays type=compaction on next turn', async (_label, engine, streaming) => {
+      process.env[CLAUDE_API_2026_10_21.SWITCH_ENV] = '1';
+      const streamedText: string[] = [];
+      const onStream = streaming
+        ? (chunk: string | StreamChunk) => {
+            if (typeof chunk !== 'string' && chunk.type === 'text' && chunk.content) {
+              streamedText.push(chunk.content);
+            }
+          }
+        : undefined;
+      const cfg = claudeConfig();
+
+      const turn1 = engine === 'aisdk'
+        ? await inferenceViaAiSdk([{ role: 'user', content: 'trigger-compaction' }], [], cfg, onStream)
+        : await new ClaudeProvider().inference([{ role: 'user', content: 'trigger-compaction' }], [], cfg, onStream);
+
+      expect(turn1.content).toBe('VISIBLE_ANSWER_ONLY');
+      expect(turn1.content).not.toContain('SERVER_COMPACTION_SUMMARY_V1');
+      if (streaming) {
+        expect(streamedText.join('')).toBe('VISIBLE_ANSWER_ONLY');
+      }
+      expect(turn1.responsesOutput).toEqual([
+        { type: 'compaction', content: 'SERVER_COMPACTION_SUMMARY_V1' },
+      ]);
+      expect(turn1.usage).toMatchObject({
+        inputTokens: 61_520,
+        outputTokens: 1_418,
+      });
+
+      const replayHistory = [
+        { role: 'user', content: 'trigger-compaction' },
+        {
+          role: 'assistant',
+          content: turn1.content ?? '',
+          responsesOutput: turn1.responsesOutput,
+        },
+        { role: 'user', content: 'follow-up' },
+      ];
+      if (engine === 'aisdk') {
+        await inferenceViaAiSdk(replayHistory, [], cfg, streaming ? () => {} : undefined);
+      } else {
+        await new ClaudeProvider().inference(replayHistory, [], cfg, streaming ? () => {} : undefined);
+      }
+
+      const turn2Req = captured.at(-1);
+      if (!turn2Req) throw new Error('Expected Turn 2 wire request');
+      const wireMessages = turn2Req.jsonBody.messages as Array<{ role: string; content: unknown }>;
+      expect(wireMessages[1]).toEqual({
+        role: 'assistant',
+        content: [
+          { type: 'compaction', content: 'SERVER_COMPACTION_SUMMARY_V1' },
+          expect.objectContaining({ type: 'text', text: 'VISIBLE_ANSWER_ONLY' }),
+        ],
+      });
     });
   });
 });
