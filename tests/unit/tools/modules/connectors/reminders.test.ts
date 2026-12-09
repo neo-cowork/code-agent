@@ -492,7 +492,7 @@ type StageReadiness = 'unchecked' | 'ready' | 'failed' | 'unavailable';
 
 function installStageConnector(initial: { readiness: StageReadiness; detailCode?: string }) {
   const state = { readiness: initial.readiness, detailCode: initial.detailCode };
-  const execute = vi.fn(async (_action: string, _payload?: Record<string, unknown>) => ({ data: null }));
+  const execute = vi.fn(async (_action: string, _payload?: Record<string, unknown>): Promise<{ data: unknown }> => ({ data: null }));
   const connector = {
     getCachedStatus: () => ({
       connected: state.readiness === 'ready',
