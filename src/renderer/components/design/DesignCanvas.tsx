@@ -1000,7 +1000,7 @@ export const DesignCanvas: React.FC<{
       {showReferenceHint && (
         <div
           data-testid="design-canvas-reference-hint"
-          className="pointer-events-none absolute left-4 z-10 rounded-md bg-zinc-900/85 px-2.5 py-1 text-[11px] leading-relaxed text-zinc-300 shadow"
+          className="pointer-events-none absolute left-4 z-10 rounded-md bg-zinc-900/85 p-2 text-[11px] leading-relaxed text-zinc-300 shadow"
           style={hintSlotStyle}
         >
           {t.design.referenceHint}
