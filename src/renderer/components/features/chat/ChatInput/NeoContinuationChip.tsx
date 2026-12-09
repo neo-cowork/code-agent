@@ -14,7 +14,7 @@ export function NeoContinuationChip() {
   return (
     <div
       data-testid="neo-continuation-chip"
-      className="mt-3 inline-flex max-w-full items-center gap-1 rounded-full border border-badge-success/30 bg-emerald-500/10 py-0.5 pl-2 pr-0.5 text-xs text-badge-success"
+      className="mt-3 inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded-full border border-badge-success/30 bg-emerald-500/10 py-0.5 pl-2 pr-0.5 text-xs text-badge-success"
     >
       <Sparkles className="h-3 w-3 shrink-0" aria-hidden />
       <span className="max-w-[220px] truncate">{t.neoContinuation.continuePrefix}{target.title}</span>
