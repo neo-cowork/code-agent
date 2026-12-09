@@ -19,6 +19,14 @@ describe('task card child lifetime presentation', () => {
     expect(buildOverviewRunHeaderModel({ run: { ...run, status: 'running' }, now: 11, primaryFailed: true, backgroundChildren: 0 })?.tone).toBe('error');
     expect(buildOverviewRunHeaderModel({ run, now: 11 })?.tone).toBe('done');
   });
+  it('shows the waiting background row without rewriting the stored primary outcome', () => {
+    const blocked = { ...run, status: 'blocked' } as RunUiState;
+    expect(buildOverviewRunHeaderModel({ run: blocked, primaryFailed: true, backgroundBrowserTakeover: true, now: 10 }))
+      .toMatchObject({ tone: 'waiting', terminal: 'waiting-user-action', live: false });
+    expect(buildOverviewRunHeaderModel({ run: blocked, primaryFailed: true, now: 10 }))
+      .toMatchObject({ tone: 'error', terminal: 'failed-unknown' });
+  });
+
   it('retains the actual user-request failure across an invisible completion wake and clears it on a new user request', () => {
     const user = { id: 'user', role: 'user', content: 'Create sales slides', timestamp: 1 } as Message;
     const failure = { id: 'failed', role: 'assistant', content: '', timestamp: 2, metadata: { agentError: { category: 'generic' } } } as Message;

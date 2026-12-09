@@ -171,7 +171,8 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const failedCurrentRequest = useSessionStore((state) => state.currentSessionId === session.id && hasFailedCurrentRequest(state.messages));
   const liveBackgroundCount = useLiveBackgroundAgentCount(session.id, session.status === 'error' || session.status === 'running', session.status === 'running' && !failedCurrentRequest);
   const terminalFailure = liveBackgroundCount === 0 && (failedCurrentRequest || session.status === 'error');
-  const status = getSessionStatusPresentation(terminalFailure ? { sessionStatus: 'error' } : {
+  const parkedBackground = backgroundSession?.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER;
+  const status = getSessionStatusPresentation(terminalFailure && !parkedBackground ? { sessionStatus: 'error' } : {
     backgroundSession,
     runtime: sessionRuntime,
     taskState: sessionStates[session.id],

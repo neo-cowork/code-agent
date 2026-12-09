@@ -22,11 +22,12 @@ import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultStatusWord } fr
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
-import { INTERACTION_TIMEOUTS } from '../../../shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, INTERACTION_TIMEOUTS } from '../../../shared/constants';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
+import { cancelOrphanedBrowserTakeoverTasks } from './browserTakeoverTaskHandoff';
 import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
 const logger = createLogger('SessionCommandRestartRecovery');
@@ -357,13 +358,13 @@ async function recoverDeferredTerminalResult(
         sessionId: marker.sessionId,
         runId: marker.taskId,
         title: marker.title,
-        summary: terminal.summary ?? terminal.resultDisplayText ?? terminal.resultText ?? '',
-        status: terminal.status,
+        summary: terminal.browserTakeoverWaiting ? '' : terminal.summary ?? terminal.resultDisplayText ?? terminal.resultText ?? '',
+        status: terminal.browserTakeoverWaiting ? 'cancelled' : terminal.status,
         createdAt: marker.createdAt,
         updatedAt: terminal.settledAt,
         startedAt: marker.startedAt,
         completedAt: terminal.settledAt,
-        ...(terminal.status === 'failed' && terminal.detail
+        ...(!terminal.browserTakeoverWaiting && terminal.status === 'failed' && terminal.detail
           ? { failure: { message: terminal.detail, reason: 'session_command_task_failed' } }
           : {}),
         metadata: { shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId },
@@ -464,19 +465,29 @@ function deferInterruptedMessageUntilAccessible(input: {
  */
 export async function recoverInterruptedSessionCommandTasks(): Promise<number> {
   const markers = readMarkers();
-  if (markers.length === 0) return 0;
-  const locale = resolveLocale();
-  const text = interruptedText(locale);
   const ledger = getBackgroundTaskLedger();
   try {
     const db = getDatabase().getDb();
-    if (db) ledger.setStore(new SqliteBackgroundTaskStore(db));
+    if (db) {
+      ledger.setStore(new SqliteBackgroundTaskStore(db));
+      // Recovery also covers rows outside the UI's bounded recent-task list.
+      const waiting = db.prepare(`
+        SELECT id, session_id AS sessionId
+        FROM background_task_terminal_tasks
+        WHERE source = 'session_command_center' AND status = 'failed'
+          AND json_extract(task_json, '$.failure.reason') = ?
+      `).all(BACKGROUND_TASK_BROWSER_TAKEOVER) as Array<{ id: string; sessionId: string | null }>;
+      cancelOrphanedBrowserTakeoverTasks(waiting);
+    }
   } catch (error) {
     logger.warn('Background task store unavailable during restart recovery; ledger rows stay in memory', {
       message: error instanceof Error ? error.message : String(error),
     });
   }
 
+  if (markers.length === 0) return 0;
+  const locale = resolveLocale();
+  const text = interruptedText(locale);
   let recovered = 0;
   for (const { file, marker } of markers) {
     if (marker.terminal) {

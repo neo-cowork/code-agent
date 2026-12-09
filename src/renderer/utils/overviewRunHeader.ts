@@ -94,11 +94,13 @@ export function buildOverviewRunHeaderModel(args: {
   const delegated = !liveChildren && !args.primaryFailed && args.run.status === 'completed'
     ? args.run.delegatedTerminal : undefined;
   const takeover = delegated === 'waiting-user-action'
-    || (!delegated && args.backgroundBrowserTakeover && !liveChildren && !args.primaryFailed && args.run.status === 'completed');
-  const projected = liveChildren ? 'running'
-    : args.primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
-      : delegated && !takeover ? (delegated === 'cancelled-by-user' ? 'cancelled' : 'blocked')
-        : args.run.status;
+    || (!delegated && args.backgroundBrowserTakeover && !liveChildren
+      && (args.run.status === 'completed' || args.run.status === 'blocked'));
+  const projected = takeover ? 'completed'
+    : liveChildren ? 'running'
+      : args.primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
+        : delegated ? (delegated === 'cancelled-by-user' ? 'cancelled' : 'blocked')
+          : args.run.status;
   // 悬空工具不再让表头秒表继续走。活着的后台子节点除外。
   const status = settledIdle && !liveChildren && isLiveRunStatus(projected) && projected !== 'waiting_approval'
     ? 'completed'

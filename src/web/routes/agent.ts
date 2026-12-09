@@ -36,6 +36,7 @@ import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAt
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
+import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants/agent';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
 import { AUTO_DELEGATION_TOOL_NAMES } from '../../host/agent/routingToolPolicy';
@@ -1801,10 +1802,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const terminalConclusion = runEventCollector.runCancelled || runController.hadTerminalError
         ? { status: 'completed' as const }
         : await resolveStoredRunTerminalConclusion(sessionId, runContext.runId);
-      const browserTakeoverServiceKey = !runEventCollector.runCancelled && !runController.hadTerminalError
-        ? await readStoredBrowserTakeoverTaskHandoff(sessionId)
-        : undefined;
-      const finalStatus: SessionStatus = browserTakeoverServiceKey ? 'completed' : runEventCollector.runCancelled
+      const finalStatus: SessionStatus = runEventCollector.runCancelled
         ? 'interrupted'
         : runController.hadTerminalError && (turnTerminalFailure !== null || !getAgentErrorMessage(runController.lastTerminalErrorData))
           ? 'error'
@@ -1829,7 +1827,6 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const errorData = runController.lastTerminalErrorData;
       const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
-        browserTakeoverServiceKey,
         ...leftovers,
         errorMessage: typeof errorData?.message === 'string'
           ? errorData.message
@@ -1838,12 +1835,16 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
+      const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled && !runController.hadTerminalError
+        && settlementInput.errorCode !== RUN_ERROR_CODE_MAX_ITERATIONS && !settlementInput.leftoverPaths?.length
+        ? await readStoredBrowserTakeoverTaskHandoff(sessionId)
+        : undefined;
       const closeResult = await closeBackgroundRunAtTerminal(
         sessionId,
         finalStatus === 'interrupted' ? 'agent_cancelled' : 'agent_complete',
         new Map(),
         runContext.runId,
-        { settlementInput },
+        { settlementInput: browserTakeoverServiceKey ? { status: 'completed', browserTakeoverServiceKey } : settlementInput },
       );
       if (!closeResult.inBackground
         && !closeResult.hasUnfinishedDelegates

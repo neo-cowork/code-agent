@@ -189,16 +189,17 @@ export function getSessionStatusPresentation(args: {
   } = args;
 
   // P1: Actionable live signals
-  if (backgroundSession?.status === 'failed' || taskState?.status === 'error') {
-    return PRESENTATION.error;
-  }
+  const parkedBackground = backgroundSession?.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER;
   if (runtime?.status !== 'running' && sessionStatus !== 'running'
-    && (args.browserTakeoverWaiting || backgroundSession?.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER)) {
+    && (parkedBackground || (args.browserTakeoverWaiting && taskState?.status !== 'error'))) {
     return {
       ...PRESENTATION.approval,
       label: languages[args.language ?? 'zh'].outcomeWords['waiting-user-action'].badge.label,
       outcomeKey: 'waiting-user-action',
     };
+  }
+  if (backgroundSession?.status === 'failed' || taskState?.status === 'error') {
+    return PRESENTATION.error;
   }
   if (hasNeedsInput || hasPendingApproval) {
     return PRESENTATION.approval;

@@ -78,19 +78,27 @@ export function notifyBrowserTakeoverTaskHandoff(
   return true;
 }
 
-export function settleBrowserTakeoverLedgerTask(taskId: string, claimed: boolean): void {
+export function settleBrowserTakeoverLedgerTask(taskId: string, claimed: boolean, settledAt = Date.now()): void {
   const ledger = getBackgroundTaskLedger();
   const task = ledger.getTask(taskId);
   if (task?.failure?.reason !== BACKGROUND_TASK_BROWSER_TAKEOVER) return;
-  const now = Date.now();
   ledger.upsertTask({
     id: taskId,
     status: claimed ? 'completed' : 'cancelled',
-    updatedAt: now,
-    completedAt: now,
+    updatedAt: settledAt,
+    completedAt: settledAt,
     summary: '',
     metadata: { ...task.metadata, resultMarkdown: undefined },
     // The existing upsert preserves an omitted failure. Clear its reason and message.
     failure: { message: '' },
   });
+}
+
+/** Browser parks are process-local; recovered ledger rows can outlive their windows. */
+export function cancelOrphanedBrowserTakeoverTasks(rows: ReadonlyArray<{ id: string; sessionId: string | null }>): void {
+  const registry = getConfiguredKeptBrowserRegistry();
+  for (const { id, sessionId } of rows) {
+    if (sessionId && registry?.getTakeoverParkAlive(sessionId)) continue;
+    settleBrowserTakeoverLedgerTask(id, false);
+  }
 }

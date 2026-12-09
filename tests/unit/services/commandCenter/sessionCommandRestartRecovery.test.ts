@@ -23,6 +23,7 @@ import { SqliteBackgroundTaskStore } from '../../../../src/host/task/backgroundT
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { runStartupSweeps } from '../../../../src/web/startupSweeps';
 import type { TaskManager } from '../../../../src/host/task/TaskManager';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../../src/shared/constants';
 import type { AgentEvent, Message } from '../../../../src/shared/contract';
 
 const coreDatabase = vi.hoisted(() => ({ current: null as unknown }));
@@ -162,6 +163,23 @@ describe('指挥台任务：宿主重启后的收口', () => {
     if (previousDataDir === undefined) delete process.env.CODE_AGENT_DATA_DIR;
     else process.env.CODE_AGENT_DATA_DIR = previousDataDir;
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('cancels a persisted takeover when startup finds no surviving park or running marker', async () => {
+    getBackgroundTaskLedger().upsertTask({
+      id: 'orphaned-takeover',
+      source: 'session_command_center',
+      sessionId: SESSION_ID,
+      status: 'failed',
+      summary: 'Waiting for you',
+      failure: { reason: BACKGROUND_TASK_BROWSER_TAKEOVER, message: 'Waiting for you' },
+    });
+    await restartHost();
+    expect(getBackgroundTaskLedger().getTask('orphaned-takeover')).toMatchObject({
+      status: 'cancelled', summary: '',
+    });
+    expect(getBackgroundTaskLedger().getTask('orphaned-takeover')?.failure?.reason).toBeUndefined();
+    expect(await transcript()).toHaveLength(0);
   });
 
   it('运行中被重启打断：下次启动在原会话补且只补一条失败消息，第二次启动不再写', async () => {

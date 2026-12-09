@@ -87,7 +87,8 @@ export const OverviewRunHeader: React.FC = () => {
   }, [cronJobId, sessionId, looksCompleted, cronStatus]);
   const sessionStatus = session?.status;
   const backgroundBrowserTakeover = useSessionStore((state) => state.backgroundSessions?.some(
-    (item) => item.sessionId === sessionId && item.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER,
+    (item) => item.sessionId === sessionId && item.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER
+      && (runWorkbench.run.startedAt === undefined || runWorkbench.run.startedAt <= item.backgroundedAt),
   ) ?? false);
   const primaryFailed = useSessionStore((state) => hasFailedCurrentRequest(state.messages)) || cronStatus === 'failed';
   // 宿主每次前台结束都把 runtime 标 idle，activeAgentCount 不计代理树上的后台子节点。

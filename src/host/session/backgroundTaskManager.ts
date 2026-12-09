@@ -145,16 +145,13 @@ class BackgroundTaskManager extends EventEmitter {
   markBrowserTakeover(sessionId: string, serviceKey: string): void {
     const task = this.backgroundSessions.get(sessionId);
     if (task?.status !== 'running') return;
-    if (!notifyBrowserTakeoverTaskHandoff(sessionId, serviceKey, (claimed) => {
+    const waiting = notifyBrowserTakeoverTaskHandoff(sessionId, serviceKey, (claimed) => {
       if (this.backgroundSessions.get(sessionId) !== task) return;
       task.completionMessage = claimed ? undefined : BACKGROUND_TASK_CANCELLED;
       this.emitUpdate({ type: 'completed', task });
-    })) {
-      void this.markCompleted(sessionId, BACKGROUND_TASK_CANCELLED);
-      return;
-    }
+    });
     task.status = 'completed';
-    task.completionMessage = BACKGROUND_TASK_BROWSER_TAKEOVER;
+    task.completionMessage = waiting ? BACKGROUND_TASK_BROWSER_TAKEOVER : BACKGROUND_TASK_CANCELLED;
     this.emitUpdate({ type: 'completed', task });
   }
 

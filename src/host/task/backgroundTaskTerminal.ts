@@ -64,7 +64,7 @@ export async function settleBackgroundOnTaskComplete(
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
     if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
-    const browserTakeoverServiceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
+    const browserTakeoverServiceKey = error ? undefined : await readStoredBrowserTakeoverTaskHandoff(sessionId);
     const outcome: BackgroundRunSettlementInput = wakeFailed ? { status: 'error' } : { status: 'completed', browserTakeoverServiceKey };
     await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, outcome, { summary: data.summary, duration });
     return;
@@ -197,8 +197,7 @@ export async function closeBackgroundRunAtTerminal(
     : runError
       ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
       : conclusionError ?? { status: 'completed' as const, ...leftovers });
-  if (eventType === 'agent_complete' && !runError && !settlementInput.leftoverPaths?.length
-    && (settlementInput.status === 'completed' || conclusion.status === 'error')) {
+  if (!options.settlementInput && isBackground && eventType === 'agent_complete' && !runError && !settlementInput.leftoverPaths?.length) {
     const serviceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
     if (serviceKey) settlementInput = { status: 'completed', browserTakeoverServiceKey: serviceKey };
   }
@@ -243,8 +242,7 @@ export async function settlePrimaryRunSessionStatus(
   const conclusion = eventType === 'agent_complete' && !runError
     ? await resolveStoredRunTerminalConclusion(sessionId, runId)
     : { status: 'completed' as const };
-  const takeover = eventType === 'agent_complete' && !runError && await readStoredBrowserTakeoverTaskHandoff(sessionId);
-  const status: SessionStatus = takeover ? 'completed' : eventType === 'agent_cancelled'
+  const status: SessionStatus = eventType === 'agent_cancelled'
     ? 'interrupted'
     : (runError && !runError.goalAbortOnly) || conclusion.status === 'error' ? 'error' : 'completed';
   const updatedAt = Date.now();
