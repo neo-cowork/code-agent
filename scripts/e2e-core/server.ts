@@ -1,5 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { DbSnapshot, ServerInfo } from './types';
 
@@ -37,9 +38,9 @@ function sampleHungServer(pid: number, serverDir: string): string | null {
 }
 
 /** 独立进程组里跑 neo-realrun（kill9/restart 前后 runner 曾被整组 SIGKILL，退出码 137；隔开进程组以免连累 runner）。 */
-function runRealrunDetached(bin: string, args: string[], timeoutMs: number): Promise<string> {
+function runRealrunDetached(bin: string, args: string[], timeoutMs: number, env = process.env): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [bin, ...args], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [bin, ...args], { detached: true, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (d) => { out += String(d); });
     child.stderr.on('data', (d) => { out += String(d); });
@@ -52,8 +53,12 @@ function runRealrunDetached(bin: string, args: string[], timeoutMs: number): Pro
   });
 }
 
-function runRealrun(bin: string, args: string[], timeoutMs = 120_000): string {
-  return execFileSync(process.execPath, [bin, ...args], { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'] });
+function runRealrun(bin: string, args: string[], timeoutMs = 120_000, env = process.env): string {
+  return execFileSync(process.execPath, [bin, ...args], { encoding: 'utf8', env, timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+function realrunEnv(evalRealRoot?: string): NodeJS.ProcessEnv {
+  return evalRealRoot ? { ...process.env, CODE_AGENT_EVAL_REAL_ROOT: evalRealRoot } : process.env;
 }
 
 export function assertRealrunBin(bin: string): void {
@@ -67,15 +72,28 @@ export function assertRealrunBin(bin: string): void {
  * neo-realrun 的服务从 <输出目录>/../renderer 读前端；我们把 dist/renderer 软链到 <out>/renderer，
  * 服务目录放在 <out>/server-<时间戳>，这样页面才有得 serve。
  */
-export function startServer(bin: string, repoRoot: string, out: string): ServerInfo {
-  fs.mkdirSync(out, { recursive: true });
-  const link = path.join(out, 'renderer');
+export function startServer(bin: string, repoRoot: string, out: string, neutralPaths = false): ServerInfo {
+  // Both workspace and HOME are derived from --out. Use a shared parent outside
+  // the account home and the temp-write allowlist to exercise the real grant.
+  const neutralParent = process.platform === 'darwin' ? '/Users/Shared'
+    : process.platform === 'win32' ? path.join(path.parse(os.homedir()).root, 'Users', 'Public')
+      : '/var/tmp';
+  const runtimeRoot = neutralPaths
+    ? fs.mkdtempSync(path.join(neutralParent, 'neo-e2e-core-'))
+    : undefined;
+  const root = runtimeRoot ?? out;
+  fs.mkdirSync(root, { recursive: true });
+  const link = path.join(root, 'renderer');
   fs.rmSync(link, { force: true, recursive: true });
   fs.symlinkSync(path.join(repoRoot, 'dist/renderer'), link);
-  const dir = path.join(out, `server-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  const name = `server-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  const dir = path.join(out, name);
+  const runtimeDir = path.join(root, name);
+  if (runtimeRoot) fs.symlinkSync(runtimeDir, dir, 'dir');
+  const evalRealRoot = runtimeRoot ? repoRoot : undefined;
   let output: string;
   try {
-    output = runRealrun(bin, ['start', '--wt', repoRoot, '--out', dir], START_TIMEOUT_MS);
+    output = runRealrun(bin, ['start', '--wt', repoRoot, '--out', runtimeDir], START_TIMEOUT_MS, realrunEnv(evalRealRoot));
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string; message: string };
     throw new Error(`neo-realrun start 失败：${err.message}\n${err.stdout ?? ''}${err.stderr ?? ''}`, { cause: e });
@@ -84,7 +102,7 @@ export function startServer(bin: string, repoRoot: string, out: string): ServerI
   const state = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')) as Record<string, string | number>;
   return {
     port: Number(state.port), token: String(state.token), home: String(state.home), dataDir: String(state.dataDir),
-    workspace: String(state.workspace), dir, model: String(state.model),
+    workspace: String(state.workspace), dir, runtimeRoot, evalRealRoot, model: String(state.model),
   };
 }
 
@@ -101,6 +119,21 @@ export function stopServer(bin: string, server: ServerInfo): void {
     try { process.kill(state.pid, 0); } catch { alive = false; }
   }
   if (alive) throw new Error(`neo-realrun stop/kill9 之后 pid ${state.pid} 仍然存活`);
+  if (server.runtimeRoot) {
+    // Keep DB and log paths under --out after the temporary runtime is gone.
+    const archive = `${server.dir}.archive`;
+    try {
+      fs.renameSync(fs.realpathSync(server.dir), archive);
+    } catch (error) {
+      // An output directory on another volume can still access the raw files via the link.
+      if ((error as NodeJS.ErrnoException).code === 'EXDEV') return;
+      throw error;
+    }
+    fs.unlinkSync(server.dir);
+    fs.renameSync(archive, server.dir);
+    fs.rmSync(server.runtimeRoot, { recursive: true });
+    return;
+  }
   // 服务派生的语言服务器等子进程：命令行里带着本次服务目录，按它清残留
   try { execFileSync('pkill', ['-f', server.dir]); } catch { /* 没有残留 */ }
 }
@@ -160,7 +193,7 @@ export async function ensureServerAlive(bin: string, server: ServerInfo): Promis
     try {
       const killOut = (await runRealrunDetached(bin, ['kill9', '--out', server.dir], 60_000)).trim();
       if (killOut) console.log(killOut);
-      const restartOut = (await runRealrunDetached(bin, ['restart', '--out', server.dir], START_TIMEOUT_MS)).trim();
+      const restartOut = (await runRealrunDetached(bin, ['restart', '--out', server.dir], START_TIMEOUT_MS, realrunEnv(server.evalRealRoot))).trim();
       if (restartOut) console.log(restartOut);
     } catch (e) {
       throw new Error(`服务卡死（pid ${pid} 存活但 /api/health 无响应）且 kill9 + restart 失败：${(e as Error).message}`, { cause: e });
@@ -168,7 +201,7 @@ export async function ensureServerAlive(bin: string, server: ServerInfo): Promis
     return `服务在上一轮后卡死（pid ${pid} 存活但 /api/health 无响应），已 kill9 + restart 拉起（日志见 ${path.join(server.dir, 'server-1.log')}；${sampleFile ? `卡死时的原生栈采样见 ${sampleFile}` : '原生栈采样未取到，原因见控制台 sample: 行'}）`;
   }
   try {
-    const restartOut = (await runRealrunDetached(bin, ['restart', '--out', server.dir], START_TIMEOUT_MS)).trim();
+    const restartOut = (await runRealrunDetached(bin, ['restart', '--out', server.dir], START_TIMEOUT_MS, realrunEnv(server.evalRealRoot))).trim();
     if (restartOut) console.log(restartOut);
   } catch (e) {
     throw new Error(`服务已退出且 neo-realrun restart 失败：${(e as Error).message}`, { cause: e });
@@ -258,6 +291,6 @@ export async function quiesceServer(bin: string, server: ServerInfo): Promise<st
   if (!busy.length) return null;
   console.log('quiesce: still busy, kill9 + restart');
   await runRealrunDetached(bin, ['kill9', '--out', server.dir], 60_000);
-  await runRealrunDetached(bin, ['restart', '--out', server.dir], START_TIMEOUT_MS);
+  await runRealrunDetached(bin, ['restart', '--out', server.dir], START_TIMEOUT_MS, realrunEnv(server.evalRealRoot));
   return `上一次尝试留下 ${busy.length} 个停不下来的会话，${IDLE_CAP_MS / 1000}s 内没回到空闲，已 kill9 + restart 服务`;
 }
