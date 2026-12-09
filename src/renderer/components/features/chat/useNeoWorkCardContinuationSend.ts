@@ -20,16 +20,17 @@ type SendEnvelopeFn = (envelope: ConversationEnvelope) => Promise<boolean>;
 
 /**
  * 会话里已经绑着的专家会被 buildEnvelope 写成 preferredAgentId + selectedAgent.via=agent_chip，
- * 那不是这一轮新选的。这一轮才挡：slash /agent 或命令面板留下的 via、正文里的 @提及，
- * 以及和当前会话 activeAgentId 对不上的专家。
+ * 那不是这一轮新选的。需要拦下的是工作卡续接无法透传的专家/路由指定：
+ * direct 路由目标（持久直连目标或正文 @提及）、本轮显式改选（如 `/agent 名字 正文` 写入的
+ * `selectedAgentOverride`），以及和当前会话 `activeAgentId` 对不上的专家。
  */
 function hasPerTurnExpertChoice(
   context: ConversationEnvelope['context'],
   activeAgentId: string | null,
 ): boolean {
   if (!context) return false;
-  const mentioned = context.routing?.mode === 'direct' ? context.routing.targetAgentIds : undefined;
-  if (mentioned && mentioned.length > 0) return true;
+  const directTargetAgentIds = context.routing?.mode === 'direct' ? context.routing.targetAgentIds : undefined;
+  if (directTargetAgentIds && directTargetAgentIds.length > 0) return true;
   const selected = context.selectedAgent;
   if (selected?.via === 'slash_picker' || selected?.via === 'agent_command') return true;
   if (selected?.id && !(selected.via === 'agent_chip' && selected.id === activeAgentId)) return true;

@@ -3,7 +3,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ConversationEnvelope } from '../../../src/shared/contract/conversationEnvelope';
+import type { ComposerAgentSelection, ConversationEnvelope } from '../../../src/shared/contract/conversationEnvelope';
 import type { ContinueNeoWorkCardResult } from '../../../src/shared/contract/tag';
 import type { Message } from '../../../src/shared/contract';
 
@@ -52,6 +52,8 @@ vi.mock('../../../src/renderer/components/features/surfaceExecution/SurfaceExecu
 
 import { ChatView } from '../../../src/renderer/components/ChatView';
 import { NeoContinuationChip } from '../../../src/renderer/components/features/chat/ChatInput/NeoContinuationChip';
+import { useChatInputEnvelope } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputEnvelope';
+import { useChatInputSubmit } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSubmit';
 import { useNeoWorkCardContinuationSend } from '../../../src/renderer/components/features/chat/useNeoWorkCardContinuationSend';
 import { toast } from '../../../src/renderer/hooks/useToast';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -421,6 +423,160 @@ describe('useNeoWorkCardContinuationSend', () => {
     });
 
     expect(useNeoWorkCardStore.getState().continuationTarget).toBeNull();
+  });
+
+  it.each([
+    { label: 'slash 面板绑定专家', via: 'slash_picker' as const },
+    { label: '/agent 面板或 @专家行绑定专家', via: 'agent_command' as const },
+  ])('$label 后发送普通续接文字，走 buildEnvelope → agent_chip 并完成同卡续接', async ({ via }) => {
+    const agentEntries = [{ id: 'expert-bound', name: '竞品分析', displayName: '竞品分析', description: '' }];
+    useAppStore.setState({ activeAgentId: 'expert-bound' });
+    const send = vi.fn(async () => true);
+    const continueAndRun = vi.fn(async () => continuationResult());
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'toast-1');
+    const setValue = vi.fn();
+    const setPendingAgentSelection = vi.fn();
+    const pendingAgentSelection: ComposerAgentSelection = {
+      id: 'expert-bound',
+      name: '竞品分析',
+      token: '竞品分析',
+      via,
+    };
+    useNeoWorkCardStore.setState({
+      continuationTarget: { workCardId: 'card-1', title: '竞品摘要', conversationId: 'sess-1' },
+      continueAndRun,
+    });
+
+    const { result } = renderHook(() => {
+      const wrappedSend = useNeoWorkCardContinuationSend(send);
+      const buildEnvelope = useChatInputEnvelope({
+        swarmAgents: [],
+        agentEntries,
+        activeAgentId: 'expert-bound',
+        browserSession: { sessionActive: false } as never,
+        voiceInputContext: null,
+        buildContext: () => undefined,
+        pendingPromptCommand: null,
+        pendingAgentSelection,
+      });
+      const { handleSubmit } = useChatInputSubmit({
+        value: '再加一页结论',
+        attachments: [],
+        voiceInputContext: null,
+        pendingAppshot: null,
+        pendingPromptCommand: null,
+        pendingAgentSelection,
+        currentSessionId: 'sess-1',
+        isProcessing: false,
+        disabled: false,
+        isUploading: false,
+        onSend: wrappedSend,
+        agentEntries,
+        buildEnvelope,
+        openAgentCommand: vi.fn(),
+        addToInputHistory: vi.fn(),
+        clearAppshot: vi.fn(),
+        inputAreaRef: { current: null },
+        setValue,
+        setAttachments: vi.fn(),
+        setVoiceInputContext: vi.fn(),
+        setPendingPromptCommand: vi.fn(),
+        setPendingAgentSelection,
+        setScheduleComposerOpen: vi.fn(),
+        openGoalConfirm: vi.fn(),
+        closeGoalConfirm: vi.fn(),
+        openSeedComposer: vi.fn(),
+        setActiveAgentId: (id) => useAppStore.getState().setActiveAgentId(id),
+      });
+      return { buildEnvelope, handleSubmit };
+    });
+
+    expect(result.current.buildEnvelope('再加一页结论').context?.selectedAgent?.via).toBe('agent_chip');
+
+    await act(async () => {
+      await result.current.handleSubmit();
+    });
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(continueAndRun).toHaveBeenCalledWith(expect.objectContaining({
+      workCardId: 'card-1',
+      conversationId: 'sess-1',
+      userText: '再加一页结论',
+    }));
+    expect(useNeoWorkCardStore.getState().continuationTarget).toBeNull();
+    toastError.mockRestore();
+  });
+
+  it.each([
+    { label: '未绑定专家时同条 /agent 名字 正文', initialActiveAgentId: null, input: '/agent 竞品分析 再加一页结论' },
+    { label: '已绑定同名专家时同条 /agent 名字 正文', initialActiveAgentId: 'expert-bound', input: '/agent 竞品分析 再加一页结论' },
+    { label: '已绑定专家时同条 /agent default 正文', initialActiveAgentId: 'expert-bound', input: '/agent default 再加一页结论' },
+  ])('$label 通过 selectedAgentOverride 仍被拒发并回滚输入与专家绑定', async ({ initialActiveAgentId, input }) => {
+    const agentEntries = [{ id: 'expert-bound', name: '竞品分析', displayName: '竞品分析', description: '' }];
+    useAppStore.setState({ activeAgentId: initialActiveAgentId });
+    const send = vi.fn(async () => true);
+    const continueAndRun = vi.fn(async () => continuationResult());
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'toast-1');
+    const setValue = vi.fn();
+    const setPendingAgentSelection = vi.fn();
+    const target = { workCardId: 'card-1', title: '竞品摘要', conversationId: 'sess-1' };
+    useNeoWorkCardStore.setState({ continuationTarget: target, continueAndRun });
+
+    const { result } = renderHook(() => {
+      const wrappedSend = useNeoWorkCardContinuationSend(send);
+      const buildEnvelope = useChatInputEnvelope({
+        swarmAgents: [],
+        agentEntries,
+        activeAgentId: initialActiveAgentId,
+        browserSession: { sessionActive: false } as never,
+        voiceInputContext: null,
+        buildContext: () => undefined,
+        pendingPromptCommand: null,
+        pendingAgentSelection: null,
+      });
+      return useChatInputSubmit({
+        value: input,
+        attachments: [],
+        voiceInputContext: null,
+        pendingAppshot: null,
+        pendingPromptCommand: null,
+        pendingAgentSelection: null,
+        currentSessionId: 'sess-1',
+        isProcessing: false,
+        disabled: false,
+        isUploading: false,
+        onSend: wrappedSend,
+        agentEntries,
+        buildEnvelope,
+        openAgentCommand: vi.fn(),
+        addToInputHistory: vi.fn(),
+        clearAppshot: vi.fn(),
+        inputAreaRef: { current: null },
+        setValue,
+        setAttachments: vi.fn(),
+        setVoiceInputContext: vi.fn(),
+        setPendingPromptCommand: vi.fn(),
+        setPendingAgentSelection,
+        setScheduleComposerOpen: vi.fn(),
+        openGoalConfirm: vi.fn(),
+        closeGoalConfirm: vi.fn(),
+        openSeedComposer: vi.fn(),
+        setActiveAgentId: (id) => useAppStore.getState().setActiveAgentId(id),
+      });
+    });
+
+    await act(async () => {
+      await result.current.handleSubmit();
+    });
+
+    expect(continueAndRun).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining('续接消息暂时无法指定'));
+    expect(useNeoWorkCardStore.getState().continuationTarget).toBe(target);
+    expect(setValue).toHaveBeenLastCalledWith(input);
+    expect(useAppStore.getState().activeAgentId).toBe(initialActiveAgentId);
+    toastError.mockRestore();
   });
 });
 

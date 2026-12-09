@@ -665,8 +665,11 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       inputAreaRef.current?.focus();
       return;
     }
+    const previousActiveAgentId = useAppStore.getState().activeAgentId;
+    let mutatedActiveAgent = false;
     if (agentCommand.kind === 'clear') {
       setActiveAgentId(null);
+      mutatedActiveAgent = true;
       setPendingAgentSelection({ id: null, name: 'Default', token: 'default', via: 'agent_command' });
       preferredAgentIdOverride = null;
       selectedAgentOverride = { id: null, name: 'Default', token: 'default', via: 'agent_command' };
@@ -682,6 +685,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     if (agentCommand.kind === 'select') {
       const agentToken = getAgentCommandToken(agentCommand.agent);
       setActiveAgentId(agentCommand.agent.id);
+      mutatedActiveAgent = true;
       setPendingAgentSelection({
         id: agentCommand.agent.id,
         name: agentCommand.agent.name,
@@ -747,6 +751,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           setAttachments(draftSnapshot.attachments);
           setPendingPromptCommand(draftSnapshot.pendingPromptCommand);
           setPendingAgentSelection(draftSnapshot.pendingAgentSelection);
+          if (mutatedActiveAgent) setActiveAgentId(previousActiveAgentId);
           if (typeof setSessionReferences === 'function') setSessionReferences(draftSnapshot.sessionReferences);
           if (typeof setArtifactReferences === 'function') setArtifactReferences(draftSnapshot.artifactReferences);
           setVoiceInputContext(draftSnapshot.voiceInputContext);
