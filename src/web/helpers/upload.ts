@@ -10,7 +10,7 @@ import type { Request, Response } from 'express';
 import type BetterSqlite3 from 'better-sqlite3';
 import { createLogger } from '../../host/services/infra/logger';
 import { getUserDataPath } from '../../host/platform/appPaths';
-import { getDefaultWorkDirectory, getLegacyDefaultWorkDirectory } from '../../host/config/configPaths';
+import { getDefaultWorkDirectory, getHomeDir, getLegacyDefaultWorkDirectory } from '../../host/config/configPaths';
 import { MANAGED_BROWSER_ARTIFACT_DIR } from '../../host/services/infra/browser/managedBrowserHelpers';
 import { resolveNativeDesktopCandidateRoots } from '../../host/services/desktop/nativeDesktopService';
 import { PRESENTATION_PREVIEW_CACHE_DIRNAME } from '../../host/tools/media/ppt/constants';
@@ -22,6 +22,7 @@ import {
   MAX_FOLDER_BATCH_BODY_SIZE,
 } from '../../shared/constants/chatUploads';
 
+import { TOOL_SCREENSHOTS } from '../../shared/constants/storage';
 import { MAX_UPLOAD_DISCARD_PATHS } from '../../shared/constants/uploadDiscard';
 
 const logger = createLogger('UploadReaper');
@@ -396,6 +397,17 @@ function isBoundSessionArtifactPath(
   return false;
 }
 
+function resolveManagedToolScreenshot(target: string, userData: string): string | undefined {
+  try {
+    const realRoot = path.join(fs.realpathSync(userData), TOOL_SCREENSHOTS.DIR_NAME);
+    const realTarget = fs.realpathSync(target);
+    if (isPathWithinBase(realTarget, realRoot) && fs.statSync(realTarget).isFile()) return realTarget;
+  } catch {
+    // Missing or unreadable paths are denied.
+  }
+  return undefined;
+}
+
 export function handleScreenshot(
   req: Request,
   res: Response,
@@ -408,7 +420,7 @@ export function handleScreenshot(
     return;
   }
 
-  const resolved = path.resolve(filePath);
+  const resolved = path.resolve(filePath.startsWith('~/') ? path.join(getHomeDir(), filePath.slice(2)) : filePath);
 
   // Security: only serve image files from known screenshot directories.
   // 托管浏览器截图、appshots 用运行时真实目录做精确前缀判断（跨平台、零硬编码、防目录穿越），
@@ -424,7 +436,10 @@ export function handleScreenshot(
   // buildPresentationPagePreview 的同源目录），不放行会让资料库 pptx 预览整页裂图。
   // <userData>/work/ 是 agent 工作目录（生成图片等产物落这里），不放行则产物缩略图
   // 渲染为灰底问号裂图（2026-08-04 C.12：真实存在的 png 被 403）。
-  const isScreenshotDir = isPathWithinBase(resolved, path.join(userData, MANAGED_BROWSER_ARTIFACT_DIR))
+  const toolScreenshotRoot = path.join(userData, TOOL_SCREENSHOTS.DIR_NAME);
+  const isToolScreenshotPath = isPathWithinBase(resolved, toolScreenshotRoot);
+  const servedPath = isToolScreenshotPath ? resolveManagedToolScreenshot(resolved, userData) : resolved;
+  const isScreenshotDir = isToolScreenshotPath ? Boolean(servedPath) : isPathWithinBase(resolved, path.join(userData, MANAGED_BROWSER_ARTIFACT_DIR))
     || isPathWithinBase(resolved, path.join(userData, 'appshots'))
     || isPathWithinBase(resolved, UPLOAD_ROOT_DIR)
     || isPathWithinBase(resolved, path.join(userData, 'cache', PRESENTATION_PREVIEW_CACHE_DIRNAME))
@@ -433,26 +448,27 @@ export function handleScreenshot(
     || isPathWithinBase(resolved, getLegacyDefaultWorkDirectory(userData))
     || isBoundSessionArtifactPath(resolved, accessScope.sessionWorkingDirectories ?? [])
     || nativeDesktopPrefixes.some((prefix) => normalized.startsWith(prefix));
-  const isImageExt = /\.(jpg|jpeg|png|webp|gif)$/i.test(resolved);
+  const imageExt = /\.(jpg|jpeg|png|webp|gif)$/i;
+  const isImageExt = imageExt.test(resolved) && Boolean(servedPath && imageExt.test(servedPath));
 
-  if (!isScreenshotDir || !isImageExt) {
+  if (!isScreenshotDir || !isImageExt || !servedPath) {
     res.status(403).json({ error: 'Access denied: not a screenshot path' });
     return;
   }
 
-  if (!fs.existsSync(resolved)) {
+  if (!fs.existsSync(servedPath)) {
     res.status(404).json({ error: 'File not found' });
     return;
   }
 
-  const ext = path.extname(resolved).toLowerCase().replace('.', '');
+  const ext = path.extname(servedPath).toLowerCase().replace('.', '');
   const mimeMap: Record<string, string> = {
     jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
     webp: 'image/webp', gif: 'image/gif',
   };
   res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
   res.setHeader('Cache-Control', 'public, max-age=86400');
-  fs.createReadStream(resolved).pipe(res);
+  fs.createReadStream(servedPath).pipe(res);
 }
 
 // ── Workspace file retrieval helpers ──────────────────────────────────────

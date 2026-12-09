@@ -83,6 +83,21 @@ describe('resolveFileUrl', () => {
     expect(params.get('token')).toBe('test-token');
   });
 
+  it.each([
+    '~/.code-agent-dev2/tool-screenshots/session/screenshot_123.png',
+    '/custom-data/tool-screenshots/session/screenshot_123.png',
+  ])('routes managed tool captures to the authenticated screenshot endpoint (%s)', (filePath) => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token');
+
+    const resolved = resolveFileUrl(filePath);
+    const params = new URLSearchParams(resolved.split('?')[1]);
+
+    expect(resolved).toMatch(/^\/api\/screenshot\?/);
+    expect(params.get('path')).toBe(filePath);
+    expect(params.get('token')).toBe('test-token');
+  });
+
   it('builds authed screenshot URLs via resolveScreenshotUrl', () => {
     stubWindow('http:', 'test-token');
 
