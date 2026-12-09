@@ -326,13 +326,12 @@ describe('前台卡住提示：工具结果后只在思考、没开始回答（F
       ['hint', 'model', 'model_thinking'],
       ['escalated', 'model', 'model_thinking'],
     ]);
-    const [[, hintLog], [, escalatedLog]] = stallLogCalls();
-    expect(stallLogCalls().map(([message]) => message)).toEqual([
-      '[AgentLoop] foreground stall notice',
-      '[AgentLoop] foreground stall notice',
+    const hintLog = { sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_thinking', idleMs: 90_000 };
+    const escalatedLog = { sessionId, turnId, level: 'escalated', phase: 'model', detail: 'model_thinking', idleMs: 300_000 };
+    expect(stallLogCalls()).toEqual([
+      ['[AgentLoop] foreground stall notice', hintLog],
+      ['[AgentLoop] foreground stall notice', escalatedLog],
     ]);
-    expect(hintLog).toMatchObject({ sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_thinking' });
-    expect(escalatedLog).toMatchObject({ sessionId, turnId, level: 'escalated', phase: 'model', detail: 'model_thinking' });
     expect(escalatedLog.idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.ESCALATE_MS);
     expect(escalatedLog.idleMs).toBeLessThan(FOREGROUND_STALL_TIMEOUTS.ESCALATE_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
     expect(escalatedLog.idleMs).toBeGreaterThan(hintLog.idleMs);
