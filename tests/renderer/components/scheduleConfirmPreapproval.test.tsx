@@ -49,6 +49,7 @@ function makeDraft(overrides: Partial<PendingScheduleDraft> = {}): PendingSchedu
   return {
     draftId: 1,
     description: '每周一整理周报',
+    sourceSessionId: null,
     input: {
       name: '每周一整理周报',
       description: '每周一整理周报',
