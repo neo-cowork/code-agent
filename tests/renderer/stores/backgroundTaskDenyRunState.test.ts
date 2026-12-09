@@ -92,6 +92,13 @@ function emitAgent(event: Record<string, unknown>): void {
   });
 }
 
+/** EventBridge 的生产载荷原样进 ipcService 分发器，不补 streamEpoch/seq。 */
+function emitBridgePayload(payload: unknown): void {
+  act(() => {
+    emit('agent:event', payload);
+  });
+}
+
 function emitRuntime(status: 'running' | 'idle', activeAgentCount: number): void {
   act(() => {
     emit(IPC_CHANNELS.SESSION_STATUS_UPDATE, {
@@ -426,7 +433,10 @@ describe('detached background run leaves the composer when the host says it ende
     expect(composerPrimary()).toBe('send');
   });
 
-  async function settleFromHostLedger(status: 'completed' | 'failed'): Promise<void> {
+  async function settleFromHostLedger(
+    status: 'completed' | 'failed',
+    afterSettled?: () => Promise<void>,
+  ): Promise<void> {
     handOffToBackground();
     emitAgent({ type: 'agent_complete', data: null });
     expectTurnInactive();
@@ -445,11 +455,11 @@ describe('detached background run leaves the composer when the host says it ende
       if (action === 'listTasks') return listTasks();
       return { success: true, data: [] };
     });
-    // 生产转发：EventBridge 把台账总线事件送进 agent:event。不手造 backgroundTaskResult 消息。
+    // 生产转发：EventBridge 的载荷没有 streamEpoch/seq，原样进 ipcService 的有序分发器。
+    // 不手造 backgroundTaskResult 消息，也不在测试里补序号。
     const bridge = new EventBridge(() => null, (channel, payload) => {
       if (channel !== 'agent:event') return;
-      const event = payload as { type?: string; data?: unknown };
-      emitAgent({ type: event.type, data: event.data });
+      emitBridgePayload(payload);
     });
     bridge.start();
     vi.useFakeTimers();
@@ -488,6 +498,10 @@ describe('detached background run leaves the composer when the host says it ende
       expect(useBackgroundTaskStore.getState().readFailure?.message).toContain('ledger unavailable');
       expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe(status);
       expect(composerPrimary()).toBe('send');
+      if (afterSettled) await afterSettled();
+      // 缺序号的台账事件不得占掉序列账，否则下一条真回合起不来。
+      emitAgent({ type: 'turn_start', data: { turnId: 'turn-after-ledger' } });
+      expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
     } finally {
       view.unmount();
       bridge.stop();
@@ -497,7 +511,31 @@ describe('detached background run leaves the composer when the host says it ende
   }
 
   it('completed: the host ledger push clears Stop even while listTasks keeps failing', async () => {
-    await settleFromHostLedger('completed');
+    await settleFromHostLedger('completed', async () => {
+      // 后来又启动：updatedAt 比终态事实新，行回到 running，停止键回来。
+      const restarted = commandCenterTask('running', 8_000);
+      mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+        if (action === 'listTasks') return { success: true, data: [restarted] };
+        return { success: true, data: [] };
+      });
+      await act(async () => {
+        await useBackgroundTaskStore.getState().refreshTasks();
+      });
+      expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('running');
+      expect(composerPrimary()).toBe('stop');
+
+      // 更旧的 running 快照不能把已经收口的行再点亮。
+      const stale = commandCenterTask('running', 1_000);
+      mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+        if (action === 'listTasks') return { success: true, data: [stale] };
+        return { success: true, data: [] };
+      });
+      await act(async () => {
+        await useBackgroundTaskStore.getState().refreshTasks();
+      });
+      expect(useBackgroundTaskStore.getState().tasks[0]?.status).toBe('completed');
+      expect(composerPrimary()).toBe('send');
+    });
   });
 
   it('failed: the host ledger push clears Stop even while listTasks keeps failing', async () => {
