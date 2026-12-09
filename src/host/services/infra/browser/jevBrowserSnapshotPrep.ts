@@ -209,6 +209,7 @@ function collectCandidates(
     const livePopulated = Boolean(
       formValues
       && formKey
+      && !extras.ambiguousFormKey
       && formKeyCounts.get(formKey) === 1
       && typeof formValues[formKey] === 'string'
       && formValues[formKey].trim().length > 0,
@@ -334,8 +335,11 @@ function candidateLabel(candidate: JevCandidate, maxChars = JEV_TARGET_TEXT_CHAR
   const role = (candidate.role || candidate.tag || 'element').toUpperCase();
   const populated = candidate.hasValue ? ' (populated)' : '';
   const view = candidate.inView ? 'in view' : candidate.zone === 'below' ? 'below' : 'above';
-  const name = (candidate.name || candidate.text || candidate.refId).replace(/\s+/g, ' ').trim();
-  return `${role}${populated} ${name} (${view})`.slice(0, maxChars);
+  const prefix = `${role}${populated} `;
+  const suffix = ` (${view})`;
+  const budget = Math.max(0, maxChars - prefix.length - suffix.length);
+  const name = (candidate.name || candidate.text || candidate.refId).replace(/\s+/g, ' ').trim().slice(0, budget);
+  return `${prefix}${name}${suffix}`.slice(0, maxChars);
 }
 
 export function buildTargetLabels(

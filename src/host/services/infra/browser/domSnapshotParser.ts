@@ -22,6 +22,7 @@ interface CdpNodeTreeSnapshot {
   attributes?: number[][];
   isClickable?: RareBooleanData;
   inputValue?: RareStringData;
+  textValue?: RareStringData;
   optionSelected?: RareBooleanData;
 }
 
@@ -49,6 +50,8 @@ export interface JevInteractiveExtras {
   hasValue?: boolean;
   inputName?: string | null;
   elementId?: string | null;
+  /** True when multiple DOM form controls (including hidden/invisible ones) share this element's flat formValues key. */
+  ambiguousFormKey?: boolean;
 }
 
 export const NON_TEXT_INPUT_TYPES: ReadonlySet<string> = new Set([
@@ -216,13 +219,34 @@ function wrappingLabelText(
   return null;
 }
 
-function buildInputValueMap(nodes: CdpNodeTreeSnapshot, strings: string[]): Map<number, string> {
+function buildRareStringMap(
+  data: RareStringData | undefined,
+  strings: string[],
+): Map<number, string> {
   const map = new Map<number, string>();
-  nodes.inputValue?.index.forEach((nodeIndex, valueIndex) => {
+  data?.index.forEach((nodeIndex, valueIndex) => {
     if (!Number.isSafeInteger(nodeIndex) || nodeIndex < 0) return;
-    map.set(nodeIndex, indexedString(strings, nodes.inputValue?.value[valueIndex]));
+    map.set(nodeIndex, indexedString(strings, data.value[valueIndex]));
   });
   return map;
+}
+
+function buildDomFormKeyCounts(
+  nodes: CdpNodeTreeSnapshot,
+  strings: string[],
+  blockedShadowNodes: ReadonlySet<number>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const nodeCount = nodes.nodeName?.length || 0;
+  for (let nodeIndex = 0; nodeIndex < nodeCount; nodeIndex += 1) {
+    if (blockedShadowNodes.has(nodeIndex)) continue;
+    const tag = indexedString(strings, nodes.nodeName?.[nodeIndex]).toLowerCase();
+    if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
+    const attrs = attributesForNode(nodes, strings, nodeIndex);
+    const key = attrs.name || attrs.id || attrs['aria-label'] || '';
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return counts;
 }
 
 function buildPopulatedSelectNodes(
@@ -231,6 +255,27 @@ function buildPopulatedSelectNodes(
   children: Map<number, number[]>,
   blockedShadowNodes: ReadonlySet<number>,
 ): Set<number> {
+  // Collect <option> descendants per <select> in document order so we can ignore
+  // an untouched browser-default first option on multi-option <select> controls.
+  const optionsBySelect = new Map<number, number[]>();
+  const nodeCount = nodes.nodeName?.length || 0;
+  for (let nodeIndex = 0; nodeIndex < nodeCount; nodeIndex += 1) {
+    if (blockedShadowNodes.has(nodeIndex)) continue;
+    if (indexedString(strings, nodes.nodeName?.[nodeIndex]).toLowerCase() !== 'option') continue;
+    let cursor = nodes.parentIndex?.[nodeIndex] ?? -1;
+    while (cursor >= 0 && !blockedShadowNodes.has(cursor)) {
+      const ancestorTag = indexedString(strings, nodes.nodeName?.[cursor]).toLowerCase();
+      if (ancestorTag === 'select') {
+        const list = optionsBySelect.get(cursor) || [];
+        list.push(nodeIndex);
+        optionsBySelect.set(cursor, list);
+        break;
+      }
+      if (ancestorTag === '#document' || ancestorTag === '#document-fragment') break;
+      cursor = nodes.parentIndex?.[cursor] ?? -1;
+    }
+  }
+
   const populated = new Set<number>();
   for (const optionIndex of nodes.optionSelected?.index || []) {
     if (!Number.isSafeInteger(optionIndex) || optionIndex < 0 || blockedShadowNodes.has(optionIndex)) continue;
@@ -248,7 +293,13 @@ function buildPopulatedSelectNodes(
     while (cursor >= 0 && !blockedShadowNodes.has(cursor)) {
       const ancestorTag = indexedString(strings, nodes.nodeName?.[cursor]).toLowerCase();
       if (ancestorTag === 'select') {
-        populated.add(cursor);
+        const options = optionsBySelect.get(cursor) || [];
+        const optionPos = options.indexOf(optionIndex);
+        // Browser auto-selects option[0] on untouched multi-option selects; treat only non-default
+        // selections (position > 0) or single-option non-empty selects as populated.
+        if (optionPos > 0 || options.length <= 1) {
+          populated.add(cursor);
+        }
         break;
       }
       if (ancestorTag === '#document' || ancestorTag === '#document-fragment') break;
@@ -264,9 +315,10 @@ function controlHasValue(args: {
   nodeIndex: number;
   text: string;
   inputValueByNode: ReadonlyMap<number, string>;
+  textValueByNode: ReadonlyMap<number, string>;
   populatedSelectNodes: ReadonlySet<number>;
 }): boolean {
-  const { tag, attributes, nodeIndex, text, inputValueByNode, populatedSelectNodes } = args;
+  const { tag, attributes, nodeIndex, text, inputValueByNode, textValueByNode, populatedSelectNodes } = args;
   if (tag === 'input') {
     const type = (attributes.type || 'text').trim().toLowerCase();
     if (NON_TEXT_INPUT_TYPES.has(type)) return false;
@@ -276,6 +328,9 @@ function controlHasValue(args: {
     return (attributes.value || '').trim().length > 0;
   }
   if (tag === 'textarea') {
+    if (textValueByNode.has(nodeIndex)) {
+      return (textValueByNode.get(nodeIndex) || '').trim().length > 0;
+    }
     if (inputValueByNode.has(nodeIndex)) {
       return (inputValueByNode.get(nodeIndex) || '').trim().length > 0;
     }
@@ -398,7 +453,9 @@ export function parseBrowserDomSnapshot(args: {
     const clickable = new Set(nodes.isClickable?.index || []);
     const shadow = shadowDescendants(nodes, payload.strings);
     const labelByForId = buildLabelByForId(nodes, payload.strings, children, shadow.blocked);
-    const inputValueByNode = buildInputValueMap(nodes, payload.strings);
+    const inputValueByNode = buildRareStringMap(nodes.inputValue, payload.strings);
+    const textValueByNode = buildRareStringMap(nodes.textValue, payload.strings);
+    const domFormKeyCounts = buildDomFormKeyCounts(nodes, payload.strings, shadow.blocked);
     const populatedSelectNodes = buildPopulatedSelectNodes(nodes, payload.strings, children, shadow.blocked);
     const nodeCount = nodes.nodeName?.length || 0;
 
@@ -446,8 +503,11 @@ export function parseBrowserDomSnapshot(args: {
         nodeIndex,
         text,
         inputValueByNode,
+        textValueByNode,
         populatedSelectNodes,
       });
+      const formKey = isFormControl ? (attributes.name || attributes.id || attributes['aria-label'] || '') : '';
+      const ambiguousFormKey = Boolean(formKey && (domFormKeyCounts.get(formKey) || 0) > 1);
       const targetRef: BrowserTargetRef = {
         refId: `tref_${snapshotId}_${interactiveElements.length + 1}`,
         source: 'dom',
@@ -485,6 +545,7 @@ export function parseBrowserDomSnapshot(args: {
         hasValue,
         ...(attributes.name ? { inputName: attributes.name } : {}),
         ...(attributes.id ? { elementId: attributes.id } : {}),
+        ...(ambiguousFormKey ? { ambiguousFormKey: true } : {}),
       });
     }
   }

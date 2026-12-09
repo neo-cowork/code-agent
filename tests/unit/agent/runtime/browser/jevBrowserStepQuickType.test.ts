@@ -174,6 +174,27 @@ describe('browser Jev step production quick type', () => {
     expect(res2.metadata).toMatchObject({ status: 'fallback', reason: 'type_value_assertion_needle' });
   });
 
+  it('does not falsely done_verified when a fill task quotes the field label resolved via <label for>', async () => {
+    const emailField = {
+      ...button('tref_email', 'Email', 10),
+      tag: 'input',
+      role: null,
+      text: '',
+      ariaLabel: null,
+      selectorHint: '#email',
+    };
+    const host = new FakeHost([snapshot('Form', [emailField])]);
+    const systemOne = stubSystemOne(() => answers({ operation: 'stop', target: 'no_target', done: 0.95 }));
+    const driver = resolveBrowserJevStep({ systemOne, host });
+    if (!driver) throw new Error('driver unarmed');
+
+    const result = await driver.run(
+      { task: 'Fill in the "Email" field' },
+      { ...context(), logger: { warn: vi.fn() } },
+    );
+    expect(result.metadata?.status).not.toBe('done_verified');
+  });
+
   it('projects has_value=true and (populated) after typing without leaking raw typed values and logs structured decisions', async () => {
     const nameField = {
       ...button('tref_name', 'Attendee name', 10),

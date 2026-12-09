@@ -74,7 +74,7 @@ function hasElementExistsLocator(candidate: {
 }
 
 function quotedActionPrecondition(prefix: string): boolean {
-  return /点|点击|click|按|提交|submit/i.test(prefix);
+  return /点|点击|click|按|提交|submit|填|填写|填入|填成|输入|fill|type|enter|input/i.test(prefix);
 }
 
 function normalize(value: unknown): string {
@@ -205,7 +205,7 @@ export function extractJevAssertions(
   let quoted: RegExpExecArray | null = QUOTE_RE.exec(task);
   while (quoted) {
     const fragment = quoted[1] || quoted[2] || quoted[3] || quoted[4] || '';
-    const prefix = task.slice(Math.max(0, quoted.index - 12), quoted.index);
+    const prefix = task.slice(Math.max(0, quoted.index - 20), quoted.index);
     if (/title|标题/i.test(prefix)) add('title_includes', fragment);
     else add('element_text_includes', fragment, quotedActionPrecondition(prefix));
     quoted = QUOTE_RE.exec(task);

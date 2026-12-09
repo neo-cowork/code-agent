@@ -406,4 +406,96 @@ describe('jevBrowserSnapshotPrep', () => {
     expect(byId.tref_dup2).toBe(true);
     expect(byId.tref_cross).toBe(false);
   });
+
+  it('handles CDP textarea textValue, untouched default-first select, and hidden-input ambiguousFormKey', () => {
+    const strings = [
+      'https://form.test/step', 'Step', 'FRAME',
+      '#document', 'HTML', 'BODY', 'TEXTAREA', 'SELECT', 'OPTION', 'INPUT', '#text',
+      'type', 'name', 'value', 'hidden', 'text',
+      'Alpha', 'Beta', 'a', 'b', 'dup_field', 'secret note', '0',
+    ];
+    const idx = (s: string) => {
+      const i = strings.indexOf(s);
+      if (i < 0) throw new Error(`missing: ${s}`);
+      return i;
+    };
+    // 3: anonymous <textarea> populated via CDP nodes.textValue
+    // 4: <select><option value="a">Alpha</option><option value="b">Beta</option></select> (default option 0 selected)
+    //    opt0=5 (text=6), opt1=7 (text=8)
+    // 9: visible empty <input type="text" name="dup_field">
+    // 10: invisible <input type="hidden" name="dup_field" value="0"> (no layout bounds)
+    const nodeName = [
+      '#document', 'HTML', 'BODY',
+      'TEXTAREA',
+      'SELECT', 'OPTION', '#text', 'OPTION', '#text',
+      'INPUT',
+      'INPUT',
+    ].map(idx);
+    const parentIndex = [-1, 0, 1, 2, 2, 4, 5, 4, 7, 2, 2];
+    const nodeValue = new Array(nodeName.length).fill(0);
+    nodeValue[6] = idx('Alpha');
+    nodeValue[8] = idx('Beta');
+    const backendNodeId = nodeName.map((_, i) => i + 1);
+    const attributes: number[][] = nodeName.map(() => []);
+    attributes[5] = [idx('value'), idx('a')];
+    attributes[7] = [idx('value'), idx('b')];
+    attributes[9] = [idx('type'), idx('text'), idx('name'), idx('dup_field')];
+    attributes[10] = [idx('type'), idx('hidden'), idx('name'), idx('dup_field'), idx('value'), idx('0')];
+
+    const parsed = parseBrowserDomSnapshot({
+      payload: {
+        strings,
+        documents: [{
+          documentURL: idx('https://form.test/step'),
+          title: idx('Step'),
+          frameId: idx('FRAME'),
+          nodes: {
+            parentIndex,
+            nodeName,
+            nodeValue,
+            backendNodeId,
+            attributes,
+            textValue: { index: [3], value: [idx('secret note')] },
+            optionSelected: { index: [5] },
+          },
+          layout: {
+            nodeIndex: [3, 4, 9],
+            bounds: [[10, 10, 200, 60], [10, 80, 200, 30], [10, 120, 200, 30]],
+          },
+        }],
+      },
+      snapshotId: 'snap2',
+      tabId: 'tab1',
+      pageUrl: 'https://form.test/step',
+      capturedAtMs: 1,
+      targetRefTtlMs: 60_000,
+    });
+
+    expect(parsed.elementExtras[0]?.hasValue).toBe(true);
+    expect(parsed.elementExtras[1]?.hasValue).toBe(false);
+    expect(parsed.elementExtras[2]?.hasValue).toBe(false);
+    expect(parsed.elementExtras[2]?.ambiguousFormKey).toBe(true);
+    expect(JSON.stringify(parsed)).not.toContain('secret note');
+
+    const prepared = prepareJevBrowserSnapshot(
+      {
+        snapshot: {
+          snapshotId: 'snap2',
+          tabId: 'tab1',
+          capturedAtMs: 1,
+          url: 'https://form.test/step',
+          title: 'Step',
+          headings: [],
+          interactiveElements: parsed.interactiveElements,
+        },
+        extras: parsed.elementExtras,
+        viewport: { width: 800, height: 600 },
+        scrollY: 0,
+      },
+      'fill form',
+      { formValues: { dup_field: '0' } },
+    );
+    const dupCandidate = prepared.selected.find((c) => c.extras.inputName === 'dup_field');
+    expect(dupCandidate?.hasValue).toBe(false);
+  });
 });
