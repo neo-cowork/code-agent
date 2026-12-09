@@ -13,7 +13,16 @@ import * as contextStore from '../../../src/host/context/subagentContextStore';
 import { SubagentContextStore } from '../../../src/host/context/subagentContextStore';
 import { BackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import { withPersistedSubagentLifecycle } from '../../../src/host/agent/subagentContextLifecycle';
+import {
+  markSubagentToolOutcome,
+  noteSubagentToolCall,
+  toolStepOutcome,
+  type SubagentToolSteps,
+} from '../../../src/host/agent/bashStepOutcome';
+import { buildContextSnapshot } from '../../../src/host/agent/subagentExecutorProjection';
 import type { EvidenceRef } from '../../../src/shared/contract/evidence';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
+import type { Message, ToolCall, ToolResult } from '../../../src/shared/contract';
 import type { SubagentResult } from '../../../src/host/agent/subagentExecutorTypes';
 
 const sessionRecords = vi.hoisted(() => new Map<string, { workingDirectory?: string }>());
@@ -194,6 +203,103 @@ describe('agentTreeService', () => {
       failed: true,
     });
     expect(snapshot.nodes.find((node) => node.id === 'mismatched-read')?.lastToolStep?.failed).toBeUndefined();
+  });
+
+  // ── N-FIX-EXPERT-RECENT-ACTIONS-FAILED-TONE：树投影把执行器记下的步骤结局带给成员页「最近动作」 ──
+  describe('Bash step outcomes carried into the tree', () => {
+    const call = (id: string, name: string, args: Record<string, unknown>): ToolCall => ({ id, name, arguments: args });
+    const ledger = (calls: ToolCall[], results: Array<ToolResult | undefined>) => {
+      let steps: SubagentToolSteps = { bashSteps: [], toolSteps: [] };
+      const toolsUsed: string[] = [];
+      calls.forEach((toolCall, index) => {
+        toolsUsed.push(toolCall.name);
+        steps = noteSubagentToolCall(steps, toolCall);
+        const result = results[index];
+        if (result) steps = markSubagentToolOutcome(steps, toolCall.id, toolStepOutcome(result));
+      });
+      return buildContextSnapshot([], 'test-model', 'test', toolsUsed, undefined, steps.bashSteps, steps.toolSteps);
+    };
+    /** 与 toolExecutor 的两条真实出口同形：catch 出口（跑了没成）与 policy-deny 出口（用户拒绝）。 */
+    const ranAndFailed = (toolCallId: string): ToolResult => ({
+      toolCallId, success: false, error: 'cat: missing-q4-ledger.csv: No such file or directory', metadata: { executionStarted: true },
+    });
+    const denied = (toolCallId: string): ToolResult => ({
+      toolCallId, success: false, error: 'Permission denied by user.',
+      metadata: {
+        code: HostReasonCode.PermissionDeniedByUser,
+        failureCode: AgentFailureCode.PermissionDenied,
+        hostReason: { code: HostReasonCode.PermissionDeniedByUser, modelText: 'Permission denied by user.' },
+      },
+    });
+    const bashCalls = [
+      call('b-ok', 'Bash', { command: 'ls', description: 'List the folder' }),
+      call('b-denied', 'Bash', { command: 'rm -rf build', description: 'Remove the build output' }),
+      call('b-failed', 'Bash', { command: 'cat missing-q4-ledger.csv', description: 'Check the quarterly ledger' }),
+    ];
+    const node = (record: { messages: Message[]; snapshot?: ReturnType<typeof ledger> }) => buildAgentTreeSnapshot({
+      sessionId: 'session-1',
+      contextRecords: [{ sessionId: 'session-1', agentId: 'member', updatedAt: 20, ...record }],
+    }).nodes[0];
+
+    it('executor snapshot flags reach node.bashSteps: denied → notRun, ran and failed → failed, succeeded → no flag', () => {
+      const snapshot = ledger(bashCalls, [{ toolCallId: 'b-ok', success: true, output: 'ok' }, denied('b-denied'), ranAndFailed('b-failed')]);
+      expect(snapshot.toolSteps).toEqual([
+        { tool: 'Bash', callId: 'b-ok', status: 'completed' },
+        { tool: 'Bash', callId: 'b-denied', status: 'notRun' },
+        { tool: 'Bash', callId: 'b-failed', status: 'failed' },
+      ]);
+      const tree = node({
+        messages: [{ id: 'm-call', role: 'assistant', content: '', timestamp: 10, toolCalls: bashCalls }],
+        snapshot,
+      });
+      expect(tree?.bashSteps).toEqual([
+        { description: 'List the folder', command: 'ls', callId: 'b-ok' },
+        { description: 'Remove the build output', command: 'rm -rf build', callId: 'b-denied', notRun: true },
+        { description: 'Check the quarterly ledger', command: 'cat missing-q4-ledger.csv', callId: 'b-failed', failed: true },
+      ]);
+    });
+
+    it('structured tool results in messages mark the same flags without snapshot marks', () => {
+      const tree = node({
+        messages: [
+          { id: 'm-call', role: 'assistant', content: '', timestamp: 10, toolCalls: bashCalls },
+          { id: 'm-result', role: 'tool', content: '', timestamp: 11, toolResults: [ranAndFailed('b-ok'), denied('b-denied'), { toolCallId: 'b-failed', success: true }] },
+        ],
+      });
+      expect(tree?.bashSteps?.map((step) => [step.callId, step.notRun ?? false, step.failed ?? false]))
+        .toEqual([['b-ok', false, true], ['b-denied', true, false], ['b-failed', false, false]]);
+    });
+
+    it('a call that never ran stays notRun even when a failed mark names the same callId', () => {
+      // 快照一侧把它记成 failed，结构化结果说的是用户拒绝：没跑过就不算失败
+      const tree = node({
+        messages: [
+          { id: 'm-call', role: 'assistant', content: '', timestamp: 10, toolCalls: bashCalls.slice(1, 2) },
+          { id: 'm-result', role: 'tool', content: '', timestamp: 11, toolResults: [denied('b-denied')] },
+        ],
+        snapshot: ledger(bashCalls.slice(1, 2), [ranAndFailed('b-denied')]),
+      });
+      expect(tree?.bashSteps).toEqual([
+        { description: 'Remove the build output', command: 'rm -rf build', callId: 'b-denied', notRun: true },
+      ]);
+    });
+
+    it.each(['Read', 'Write', 'Edit'] as const)('%s that ran and failed or was denied leaves lastToolStep failed, never success', (tool) => {
+      const missing = call('x1', tool, { file_path: '/repo/missing-q4-ledger.csv' });
+      for (const [result, status] of [[ranAndFailed('x1'), 'failed'], [denied('x1'), 'notRun']] as const) {
+        // 执行器快照的逐次调用表记下这次调用的结局（成员页据它换词形）
+        const snapshot = ledger([missing], [result]);
+        expect(snapshot.toolSteps).toEqual([{ tool, callId: 'x1', status }]);
+        const tree = node({
+          messages: [
+            { id: 'm-call', role: 'assistant', content: '', timestamp: 10, toolCalls: [missing] },
+            { id: 'm-result', role: 'tool', content: '', timestamp: 11, toolResults: [result] },
+          ],
+          snapshot,
+        });
+        expect(tree?.lastToolStep).toMatchObject({ tool, failed: true });
+      }
+    });
   });
 
   it('keeps the stable background id when merging its execution context after restart', () => {

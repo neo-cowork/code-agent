@@ -35,7 +35,7 @@ import {
 import type { SubagentResult } from './subagentExecutorTypes';
 import { listAgentWorktreeArtifacts } from './agentWorktree';
 import { bashStepDescription, extractToolStepAction, extractToolStepTarget } from './toolStepTarget';
-import { toolNotRunCallIds } from './bashStepOutcome';
+import { toolNotRunCallIds, toolRanFailedCallIds } from './bashStepOutcome';
 import { getFileOwnershipRegistry } from '../services/infra/fileOwnershipRegistry';
 import { stripWorkdirPrefix } from './workdirPrefix';
 import { cleanDisplayText, resolveSessionWorkspaceRoot, shortenDisplayPaths } from './workspacePathDisplay';
@@ -310,6 +310,7 @@ function lastToolStepFromContext(record: SubagentContextRecord) {
 function bashStepsFromContext(record: SubagentContextRecord): BashStep[] | undefined {
   const steps: BashStep[] = [];
   const notRun = toolNotRunCallIds(record.messages, record.snapshot?.bashSteps);
+  const failed = toolRanFailedCallIds(record.messages, record.snapshot?.bashSteps);
   for (const message of record.messages) {
     for (const call of message.toolCalls ?? []) {
       if (call.name !== 'Bash' && call.name !== 'bash') continue;
@@ -318,7 +319,8 @@ function bashStepsFromContext(record: SubagentContextRecord): BashStep[] | undef
         ...(description ? { description } : {}),
         command: extractToolStepTarget(call.arguments) ?? '',
         callId: call.id,
-        ...(notRun.has(call.id) ? { notRun: true } : {}),
+        // 未执行优先于失败：被拒的那次调用不算「执行了但失败」
+        ...(notRun.has(call.id) ? { notRun: true } : failed.has(call.id) ? { failed: true } : {}),
       });
     }
   }

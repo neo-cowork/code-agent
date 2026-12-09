@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { withToolCallOutcome } from '../../../src/host/agent/bashStepOutcome';
-import type { TaskProgress } from '../../../src/shared/contract/backgroundTask';
+import {
+  markSubagentToolOutcome,
+  noteSubagentToolCall,
+  toolRanFailedCallIds,
+  toolStepOutcome,
+  withToolCallOutcome,
+  type SubagentToolSteps,
+} from '../../../src/host/agent/bashStepOutcome';
+import type { BashStep, TaskProgress } from '../../../src/shared/contract/backgroundTask';
+import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
 import type { ToolResult } from '../../../src/shared/contract/tool';
+import { TaskProgressSchema } from '../../../src/shared/ipc/schemas/backgroundTask';
 
 function progressFor(tool: string, callId = 'call-1'): TaskProgress {
   return {
@@ -20,6 +30,28 @@ function resultFor(overrides: Partial<ToolResult> = {}): ToolResult {
     success: false,
     ...overrides,
   };
+}
+
+/** toolExecutor 用户拒绝那条路的真实形状（toolExecutor.ts policy-deny 出口）：success=false + 权限层结构化字段。 */
+function deniedResult(overrides: Partial<ToolResult> = {}): ToolResult {
+  return resultFor({
+    error: 'Permission denied by user.',
+    metadata: {
+      code: HostReasonCode.PermissionDeniedByUser,
+      failureCode: AgentFailureCode.PermissionDenied,
+      hostReason: { code: HostReasonCode.PermissionDeniedByUser, modelText: 'Permission denied by user.' },
+    },
+    ...overrides,
+  });
+}
+
+/** 工具真的跑了但没成（toolExecutor 的 catch 出口：success=false + executionStarted）。 */
+function ranAndFailedResult(overrides: Partial<ToolResult> = {}): ToolResult {
+  return resultFor({
+    error: 'File does not exist: /workspace/missing-q4-ledger.csv',
+    metadata: { executionStarted: true },
+    ...overrides,
+  });
 }
 
 describe('withToolCallOutcome lastToolStep failure outcome', () => {
@@ -46,5 +78,132 @@ describe('withToolCallOutcome lastToolStep failure outcome', () => {
   it('leaves the step unchanged when the result callId does not match', () => {
     const progress = progressFor('Read', 'call-current');
     expect(withToolCallOutcome(progress, resultFor({ toolCallId: 'call-other' }))).toBe(progress);
+  });
+});
+
+describe('toolStepOutcome classification', () => {
+  it.each(['Read', 'Write', 'Edit', 'Bash'] as const)('%s: success → completed, ran and failed → failed', () => {
+    expect(toolStepOutcome({ toolCallId: 'c', success: true })).toBe('completed');
+    expect(toolStepOutcome(ranAndFailedResult())).toBe('failed');
+  });
+
+  it.each(['Read', 'Write', 'Edit', 'Bash'] as const)('%s denied by the user → notRun, never failed', () => {
+    expect(toolStepOutcome(deniedResult())).toBe('notRun');
+  });
+
+  it('host-sealed and skip-after-denial shapes are notRun; a handed-off call did start', () => {
+    expect(toolStepOutcome(resultFor({ metadata: { skipped: true, executed: false } }))).toBe('notRun');
+    expect(toolStepOutcome(resultFor({
+      metadata: { hostReason: { code: HostReasonCode.PermissionSkippedAfterUserDenial } },
+    }))).toBe('notRun');
+    // 交给后台任务的那次调用已经启动，不算「从未执行」
+    expect(toolStepOutcome(resultFor({ metadata: { skipped: true, code: 'HANDED_OFF_TO_BACKGROUND' } }))).toBe('failed');
+  });
+});
+
+function bashProgress(...steps: Array<{ callId: string; command: string }>): TaskProgress {
+  const last = steps[steps.length - 1];
+  return {
+    ...(last ? { lastToolStep: { tool: 'Bash', target: last.command, callId: last.callId, at: 2 } } : {}),
+    bashSteps: steps.map((step): BashStep => ({ command: step.command, description: 'Check the quarterly ledger', callId: step.callId })),
+  };
+}
+
+describe('withToolCallOutcome bashSteps outcome', () => {
+  const failedC1 = () => ranAndFailedResult({ toolCallId: 'c1' });
+  const deniedC1 = () => deniedResult({ toolCallId: 'c1' });
+
+  it('marks the Bash step of a call that ran and failed as failed', () => {
+    const outcome = withToolCallOutcome(bashProgress({ callId: 'c1', command: 'wc -l ledger.csv' }), failedC1());
+    expect(outcome?.bashSteps).toEqual([
+      { command: 'wc -l ledger.csv', description: 'Check the quarterly ledger', callId: 'c1', failed: true },
+    ]);
+    expect(outcome?.lastToolStep).toMatchObject({ callId: 'c1', failed: true });
+  });
+
+  it('keeps a denied Bash step as notRun without failed', () => {
+    const outcome = withToolCallOutcome(bashProgress({ callId: 'c1', command: 'rm -rf build' }), deniedC1());
+    expect(outcome?.bashSteps).toEqual([
+      { command: 'rm -rf build', description: 'Check the quarterly ledger', callId: 'c1', notRun: true },
+    ]);
+  });
+
+  it('only marks the step with the same callId (identical command text is not identity)', () => {
+    const progress = bashProgress({ callId: 'c1', command: 'ls' }, { callId: 'c2', command: 'ls' });
+    const outcome = withToolCallOutcome(progress, deniedResult({ toolCallId: 'c2' }));
+    expect(outcome?.bashSteps?.map((step) => [step.callId, step.notRun ?? false, step.failed ?? false]))
+      .toEqual([['c1', false, false], ['c2', true, false]]);
+  });
+
+  it('returns the same progress object when no Bash step matches or the call succeeded', () => {
+    const progress = bashProgress({ callId: 'c1', command: 'ls' });
+    expect(withToolCallOutcome(progress, ranAndFailedResult({ toolCallId: 'other' }))).toBe(progress);
+    expect(withToolCallOutcome(progress, { toolCallId: 'c1', success: true, output: 'ok' })).toBe(progress);
+  });
+
+  it('failed survives the IPC schema the renderer reads tasks through', () => {
+    const outcome = withToolCallOutcome(bashProgress({ callId: 'c1', command: 'wc -l ledger.csv' }), failedC1());
+    expect(TaskProgressSchema.parse(outcome).bashSteps).toEqual([
+      { command: 'wc -l ledger.csv', description: 'Check the quarterly ledger', callId: 'c1', failed: true },
+    ]);
+  });
+});
+
+describe('subagent executor step ledger', () => {
+  const empty = (): SubagentToolSteps => ({ bashSteps: [], toolSteps: [] });
+
+  it('registers every call with its callId and a Bash step for Bash calls only', () => {
+    let steps = empty();
+    steps = noteSubagentToolCall(steps, { id: 'r1', name: 'Read', arguments: { file_path: '/w/missing-q4-ledger.csv' } });
+    steps = noteSubagentToolCall(steps, { id: 'b1', name: 'Bash', arguments: { command: 'wc -l missing-q4-ledger.csv', description: 'Count the ledger rows' } });
+    expect(steps.toolSteps).toEqual([{ tool: 'Read', callId: 'r1' }, { tool: 'Bash', callId: 'b1' }]);
+    expect(steps.bashSteps).toEqual([{ command: 'wc -l missing-q4-ledger.csv', description: 'Count the ledger rows', callId: 'b1' }]);
+  });
+
+  it.each([
+    ['Read', 'ran-and-failed', 'failed'],
+    ['Write', 'ran-and-failed', 'failed'],
+    ['Edit', 'ran-and-failed', 'failed'],
+    ['Read', 'denied', 'notRun'],
+    ['Write', 'denied', 'notRun'],
+    ['Edit', 'denied', 'notRun'],
+    ['Bash', 'denied', 'notRun'],
+    ['Bash', 'ran-and-failed', 'failed'],
+    ['Bash', 'threw', 'failed'],
+    ['Read', 'succeeded', 'completed'],
+    ['Bash', 'succeeded', 'completed'],
+  ] as const)('%s %s → toolSteps status %s', (tool, shape, expected) => {
+    const id = 'call-1';
+    const started = noteSubagentToolCall(empty(), { id, name: tool, arguments: { command: 'ls', description: 'List the folder' } });
+    const outcome = shape === 'threw' ? 'failed' : toolStepOutcome(
+      shape === 'denied' ? deniedResult() : shape === 'succeeded' ? { toolCallId: id, success: true } : ranAndFailedResult(),
+    );
+    const marked = markSubagentToolOutcome(started, id, outcome);
+    expect(marked.toolSteps).toEqual([{ tool, callId: id, status: expected }]);
+    // 只有 Bash 调用有步骤；未执行优先于失败
+    const bashFlag = expected === 'notRun' ? [true, false] : expected === 'failed' ? [false, true] : [false, false];
+    expect(marked.bashSteps.map((step) => [step.notRun ?? false, step.failed ?? false]))
+      .toEqual(tool === 'Bash' ? [bashFlag] : []);
+  });
+
+  it('leaves the ledger untouched when the callId was never registered', () => {
+    const started = noteSubagentToolCall(empty(), { id: 'c1', name: 'Bash', arguments: { command: 'ls' } });
+    expect(markSubagentToolOutcome(started, 'unknown', 'failed')).toBe(started);
+  });
+});
+
+describe('toolRanFailedCallIds', () => {
+  it('collects snapshot steps marked failed and structured results that ran, excluding never-ran and successful calls', () => {
+    const snapshotSteps: BashStep[] = [
+      { command: 'a', callId: 's-failed', failed: true },
+      { command: 'b', callId: 's-never-ran', notRun: true },
+      { command: 'c', callId: 's-plain' },
+    ];
+    const messages = [
+      { toolResults: [{ toolCallId: 'r-failed', success: false, error: 'boom' }] },
+      { toolResults: [deniedResult({ toolCallId: 'r-denied' })] },
+      { toolResults: [{ toolCallId: 'r-ok', success: true }] },
+    ];
+    expect([...toolRanFailedCallIds(messages, snapshotSteps)].sort()).toEqual(['r-failed', 's-failed']);
   });
 });

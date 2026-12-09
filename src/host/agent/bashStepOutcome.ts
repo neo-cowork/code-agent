@@ -1,13 +1,16 @@
-// 委派任务工具步骤的结局落标：Bash 步骤记「未执行」，最近一步记「执行但失败」；
+// 委派任务工具步骤的结局落标：Bash 步骤记「未执行 / 执行了但失败」，最近一步记「执行但失败」；
 // 身份在源头（toolCallId），结果到达时按同一个 id 精确标记。
 // 没有该 callId 的步骤 → 什么都不做；绝不回退到命令文本/位置匹配（命令文本相同的两次调用只有一次被拒时会标错）。
 import type { BashStep, LastToolStep, TaskProgress } from '../../shared/contract/backgroundTask';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { HostReasonCode } from '../../shared/contract/permission';
 import type { Message } from '../../shared/contract/message';
-import type { ToolResult } from '../../shared/contract/tool';
+import type { ToolResult, ToolStepOutcome } from '../../shared/contract/tool';
+import type { SwarmAgentToolStep } from '../../shared/contract/swarm';
 
 const MAX_BASH_STEPS = 20;
+/** 成员逐次调用记录的条数上限（随快照发布并落盘）。比 bashSteps 留得远：渲染端按工具名取最近一次结局，要回看得够远。 */
+export const MAX_TOOL_STEPS = 60;
 const isBashTool = (name: string): boolean => name === 'Bash' || name === 'bash';
 const HANDED_OFF_CODE = 'HANDED_OFF_TO_BACKGROUND';
 
@@ -25,17 +28,27 @@ function toolResultNeverRan(result: Pick<ToolResult, 'metadata'>): boolean {
   return code === HostReasonCode.PermissionDeniedByUser || code === HostReasonCode.PermissionSkippedAfterUserDenial;
 }
 
+/** result → 这次调用的结局。从未执行优先于失败：没跑过的调用不算「执行了但失败」。 */
+export function toolStepOutcome(result: Pick<ToolResult, 'metadata' | 'success'>): ToolStepOutcome {
+  if (toolResultNeverRan(result)) return 'notRun';
+  return result.success === false ? 'failed' : 'completed';
+}
+
 export function appendBashStep(steps: readonly BashStep[] | undefined, step: BashStep): BashStep[] {
   return [...(steps ?? []), step].slice(-MAX_BASH_STEPS);
 }
 
-export function markBashStepNotRun(
+/** 同 callId 的 Bash 步骤按结局落标（未执行 → notRun；执行了但失败 → failed）；没有该 callId、或调用成功 → 原样返回。 */
+export function markBashStepOutcome(
   steps: readonly BashStep[] | undefined,
   callId: string,
-  result: Pick<ToolResult, 'metadata'>,
+  outcome: ToolStepOutcome,
 ): BashStep[] | undefined {
-  if (!steps || !toolResultNeverRan(result)) return steps as BashStep[] | undefined;
-  return steps.map((step) => (step.callId === callId ? { ...step, notRun: true } : step));
+  if (!steps || outcome === 'completed') return steps as BashStep[] | undefined;
+  const mark = outcome === 'notRun' ? { notRun: true } : { failed: true };
+  return steps.some((step) => step.callId === callId)
+    ? steps.map((step) => (step.callId === callId ? { ...step, ...mark } : step))
+    : steps as BashStep[];
 }
 
 function markLastToolStepOutcome(
@@ -63,7 +76,7 @@ export function bashStepFromProgress(data: { description?: string; target?: stri
 /** tool_call_end 到达：把同 callId 的 Bash 步骤与最近一步按 result 落标；无匹配 callId → 原样返回。 */
 export function withToolCallOutcome(progress: TaskProgress | undefined, result: ToolResult): TaskProgress | undefined {
   if (!progress) return progress;
-  const bashSteps = markBashStepNotRun(progress.bashSteps, result.toolCallId, result);
+  const bashSteps = markBashStepOutcome(progress.bashSteps, result.toolCallId, toolStepOutcome(result));
   const lastToolStep = markLastToolStepOutcome(progress.lastToolStep, result.toolCallId, result);
   if (bashSteps === progress.bashSteps && lastToolStep === progress.lastToolStep) return progress;
   return { ...progress, ...(bashSteps ? { bashSteps } : {}), ...(lastToolStep ? { lastToolStep } : {}) };
@@ -79,6 +92,30 @@ export function bashStepFromToolCall(call: { id: string; arguments?: unknown }):
   };
 }
 
+/** 子代理执行器的两份步骤记录：Bash 步骤（带命令与描述）+ 每次调用的工具名与结局。 */
+export interface SubagentToolSteps {
+  bashSteps: BashStep[];
+  toolSteps: SwarmAgentToolStep[];
+}
+
+/** 子代理执行器：一次工具调用开始 → 记进逐次调用表，Bash 另记一条步骤；结局等结果到达再落。 */
+export function noteSubagentToolCall(steps: SubagentToolSteps, call: { id: string; name: string; arguments?: unknown }): SubagentToolSteps {
+  return {
+    bashSteps: isBashTool(call.name) ? appendBashStep(steps.bashSteps, bashStepFromToolCall(call)) : steps.bashSteps,
+    toolSteps: [...steps.toolSteps, { tool: call.name, callId: call.id }].slice(-MAX_TOOL_STEPS),
+  };
+}
+
+/** 子代理执行器：结果到达（或执行抛错）→ 按 callId 给两份记录落同一个结局；没有该 callId → 原样返回。 */
+export function markSubagentToolOutcome(steps: SubagentToolSteps, callId: string, outcome: ToolStepOutcome): SubagentToolSteps {
+  const index = steps.toolSteps.findIndex((step) => step.callId === callId);
+  const bashSteps = markBashStepOutcome(steps.bashSteps, callId, outcome) ?? steps.bashSteps;
+  if (index < 0 && bashSteps === steps.bashSteps) return steps;
+  const toolSteps = [...steps.toolSteps];
+  if (index >= 0) toolSteps[index] = { ...toolSteps[index], status: outcome };
+  return { bashSteps, toolSteps };
+}
+
 /**
  * 重建节点时的「未执行」callId 集：执行器快照里已落标的步骤（执行器是结果的第一手见证，
  * 持久化消息里只有 "Tool results:" 文本、没有结构化结果）+ 消息里若带结构化 toolResults 的那批。
@@ -92,6 +129,24 @@ export function toolNotRunCallIds(
   for (const step of snapshotSteps ?? []) if (step.notRun && step.callId) ids.add(step.callId);
   for (const message of messages) {
     for (const result of message.toolResults ?? []) if (toolResultNeverRan(result)) ids.add(result.toolCallId);
+  }
+  return ids;
+}
+
+/**
+ * 重建节点时的「执行了但失败」callId 集（与 toolNotRunCallIds 对称、互斥）：执行器快照里已落 failed 的步骤
+ * + 消息里结构化结果 success=false 且确实跑过的那批。一律按 callId，不按命令文本。
+ */
+export function toolRanFailedCallIds(
+  messages: readonly Pick<Message, 'toolResults'>[],
+  snapshotSteps?: readonly BashStep[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const step of snapshotSteps ?? []) if (step.failed && step.callId) ids.add(step.callId);
+  for (const message of messages) {
+    for (const result of message.toolResults ?? []) {
+      if (result.success === false && !toolResultNeverRan(result)) ids.add(result.toolCallId);
+    }
   }
   return ids;
 }
