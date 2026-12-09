@@ -498,4 +498,70 @@ describe('jevBrowserSnapshotPrep', () => {
     const dupCandidate = prepared.selected.find((c) => c.extras.inputName === 'dup_field');
     expect(dupCandidate?.hasValue).toBe(false);
   });
+
+  it('does not let getFormValues mark an untouched select populated', () => {
+    const pref = {
+      ...element('tref_pref', 'Workshop preference', { x: 0, y: 10, width: 200, height: 30 }, { tag: 'select', role: '' }),
+      role: null,
+      ariaLabel: null,
+      text: '请选择 Design Systems',
+      targetRef: {
+        ...element('tref_pref', 'Workshop preference', { x: 0, y: 10, width: 200, height: 30 }).targetRef,
+        role: null,
+        name: 'Workshop preference',
+      },
+    };
+    const chosen = {
+      ...element('tref_chosen', 'Track', { x: 0, y: 50, width: 200, height: 30 }, { tag: 'select', role: '' }),
+      role: null,
+      ariaLabel: null,
+      text: 'Alpha Beta',
+      targetRef: {
+        ...element('tref_chosen', 'Track', { x: 0, y: 50, width: 200, height: 30 }).targetRef,
+        role: null,
+        name: 'Track',
+      },
+    };
+    const nameInput = {
+      ...element('tref_name', 'Attendee name', { x: 0, y: 90, width: 200, height: 30 }, { tag: 'input', role: '' }),
+      role: null,
+      ariaLabel: null,
+      text: '',
+      targetRef: {
+        ...element('tref_name', 'Attendee name', { x: 0, y: 90, width: 200, height: 30 }).targetRef,
+        role: null,
+        name: 'Attendee name',
+      },
+    };
+    const page = captured(
+      [pref, chosen, nameInput],
+      [
+        { inputType: null, autocomplete: null, accept: null, hasValue: false, inputName: 'workshop_preference' },
+        { inputType: null, autocomplete: null, accept: null, hasValue: true, inputName: 'track' },
+        { inputType: 'text', autocomplete: null, accept: null, hasValue: false, inputName: 'attendee_name' },
+      ],
+    );
+    const prepared = prepareJevBrowserSnapshot(page, 'pick a workshop', {
+      formValues: {
+        workshop_preference: '请选择',
+        track: 'Beta',
+        attendee_name: 'Alex Chen',
+      },
+    });
+    const byId = Object.fromEntries(prepared.selected.map((candidate) => [candidate.refId, candidate.hasValue]));
+    expect(byId.tref_pref).toBe(false);
+    expect(byId.tref_chosen).toBe(true);
+    expect(byId.tref_name).toBe(true);
+    const labels = buildTargetLabels(prepared.selected);
+    expect(labels.tref_pref).toBe('SELECT Workshop preference (in view)');
+    expect(labels.tref_chosen).toBe('SELECT (populated) Track (in view)');
+    expect(labels.tref_name).toBe('INPUT (populated) Attendee name (in view)');
+
+    const explicitValue = prepareJevBrowserSnapshot(page, 'pick a workshop', {
+      formValues: { workshop_preference: 'Design Systems' },
+    });
+    const explicit = explicitValue.selected.find((candidate) => candidate.refId === 'tref_pref');
+    expect(explicit?.hasValue).toBe(false);
+    expect(buildTargetLabels(explicitValue.selected).tref_pref).not.toContain('(populated)');
+  });
 });

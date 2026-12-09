@@ -37,6 +37,7 @@ import {
   evaluateJevAssertions,
   extractJevAssertions,
   pageFingerprint,
+  quotedFillNeedles,
   type JevPageAssertion,
 } from './jevBrowserAssertions';
 import {
@@ -726,15 +727,16 @@ function nonFormValueNeedles(
   hasExplicitAssertions: boolean,
 ): string[] {
   const completionTail = hasExplicitAssertions ? '' : completionClauseTail(task);
+  const fillNeedles = hasExplicitAssertions ? null : quotedFillNeedles(task);
   const needles: string[] = [];
   for (const assertion of assertions) {
     if (assertion.kind === 'form_value_equals') continue;
     const needle = assertion.needle.trim();
     if (!needle) continue;
-    // Without explicit caller assertions, extractJevAssertions captures every quoted string
-    // (including values to type like "把备注填成「明天开会」") as element_text_includes.
-    // Only forbid self-extracted element_text_includes needles when they live in a completion clause.
+    // Self-extracted quotes include values to type. A fill verb closer than 直到
+    // («直到出现姓名框，然后把名字填成「张三」») is the value, not a completion needle.
     if (!hasExplicitAssertions && assertion.kind === 'element_text_includes') {
+      if (fillNeedles?.has(needle.toLowerCase())) continue;
       if (!completionTail.includes(needle.toLowerCase())) continue;
     }
     needles.push(needle);

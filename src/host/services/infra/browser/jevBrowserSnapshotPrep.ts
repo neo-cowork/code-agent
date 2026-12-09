@@ -206,7 +206,10 @@ function collectCandidates(
       || element.placeholder
       || element.selectorHint;
     const formKey = elementFormKeys[index];
-    const livePopulated = Boolean(
+    // Select.value is the browser-chosen option even when nobody touched it
+    // (first option's value, or its text when value is omitted, e.g. 请选择).
+    // CDP hasValue already ignores that default; live formValues must not override it.
+    const livePopulated = element.tag.toLowerCase() !== 'select' && Boolean(
       formValues
       && formKey
       && !extras.ambiguousFormKey

@@ -174,6 +174,29 @@ describe('browser Jev step production quick type', () => {
     expect(res2.metadata).toMatchObject({ status: 'fallback', reason: 'type_value_assertion_needle' });
   });
 
+  it('keeps a fill literal that comes after 直到 in the quickType prompt and types it', async () => {
+    const host = new FakeHost([snapshot('Form', [{ ...button('tref_name', '姓名'), tag: 'input' }])]);
+    const systemOne = stubSystemOne(() => host.types.length === 0
+      ? answers({ operation: 'type', target: 'tref_name' })
+      : answers({ operation: 'stop', target: 'no_target', done: 0.95 }));
+    const warn = vi.fn();
+    const driver = resolveBrowserJevStep({ systemOne, host });
+    if (!driver) throw new Error('driver unarmed');
+
+    vi.mocked(quickTask).mockResolvedValueOnce({ success: true, content: '张三' });
+    const result = await driver.run(
+      { task: '请登记。直到出现姓名框，然后把名字填成「张三」' },
+      { ...context(), logger: { warn } },
+    );
+
+    const promptSent = vi.mocked(quickTask).mock.calls[0]?.[0] ?? '';
+    expect(promptSent).toContain('把名字填成「张三」');
+    expect(promptSent).toContain('张三');
+    expect(host.types).toEqual([{ id: 'tref_name', text: '张三' }]);
+    expect(result.metadata?.reason).not.toBe('type_value_assertion_needle');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('does not falsely done_verified when a fill task quotes the field label resolved via <label for>', async () => {
     const emailField = {
       ...button('tref_email', 'Email', 10),
