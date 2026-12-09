@@ -248,6 +248,42 @@ describe('mail get_status after Automation grant through real protocol dispatch'
     expect(seam.observedExec).toEqual([]);
   });
 
+  it.each(paths)('%s does not promote an already-granted Mail hang timeout to ready on passive granted refresh', async (path) => {
+    vi.useFakeTimers();
+    seam.automationCode = 0;
+    seam.script = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000 };
+
+    const probeErr = mailConnector.execute('probe_access', {}).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS);
+    expect(await probeErr).toMatchObject({ killed: true, signal: 'SIGTERM' });
+
+    seam.observedExec = [];
+    const stillTimedOut = await dispatchMail(path, { action: 'get_status' });
+    expect(stillTimedOut.success).toBe(true);
+    expect(stillTimedOut.metadata?.status).toMatchObject({
+      connected: false,
+      readiness: 'failed',
+      detailCode: 'timeout',
+    });
+    expect(stillTimedOut.output).toContain('没有及时响应');
+    expect(String(stillTimedOut.metadata?.modelGuidance ?? '')).toContain('Do not suggest reconnecting it.');
+    expect(seam.observedExec).toEqual([]);
+
+    vi.useRealTimers();
+    seam.script = { stdout: 'Work\nPersonal' };
+    await mailConnector.execute('probe_access', {});
+    const recovered = await dispatchMail(path, { action: 'get_status' });
+    expect(recovered.success).toBe(true);
+    expect(recovered.metadata?.status).toMatchObject({
+      connected: true,
+      readiness: 'ready',
+      detailCode: 'ready',
+    });
+  });
+
   it.each(paths)('%s deduplicates a single probe_access when mail get_status stays unchecked (e.g. Mail closed -600)', async (path) => {
     seam.automationCode = -600;
     const gate = Promise.withResolvers<void>();

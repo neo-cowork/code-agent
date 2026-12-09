@@ -88,6 +88,9 @@ let mailProbeListEmpty = false;
 // so a revoke or reset while it was closed looks exactly like a grant that still stands. The ready record is kept
 // but withheld until the system confirms the grant again or a Check answers for real.
 let mailGrantUnconfirmed = false;
+// Distinguish a timeout while Automation was already granted (Mail hung / modal dialog) from a pre-grant
+// timeout (unanswered Automation prompt) so passive `granted` only promotes the latter.
+let mailTimeoutWhileGranted = false;
 
 function clearMailReadinessState(): void {
   mailReadiness = initialMailReadiness();
@@ -96,6 +99,7 @@ function clearMailReadinessState(): void {
   mailProbeCheckedAt = undefined;
   mailProbeListEmpty = false;
   mailGrantUnconfirmed = false;
+  mailTimeoutWhileGranted = false;
 }
 
 export function resetMailConnectorReadiness(): void {
@@ -114,9 +118,11 @@ async function syncMailPassiveAuthorization(): Promise<void> {
     mailProbeErrorCode = 'not_authorized';
     mailProbeListEmpty = false;
     mailGrantUnconfirmed = false;
+    mailTimeoutWhileGranted = false;
     return;
   }
   if (status === 'undecided') {
+    mailTimeoutWhileGranted = false;
     if (mailReadiness === 'ready' || mailProbeDetailCode === 'automation_not_authorized') {
       clearMailReadinessState();
     }
@@ -131,13 +137,17 @@ async function syncMailPassiveAuthorization(): Promise<void> {
     mailGrantUnconfirmed = false;
     if (
       mailReadiness === 'unchecked'
-      || (mailReadiness === 'failed' && (mailProbeDetailCode === 'automation_not_authorized' || mailProbeDetailCode === 'timeout'))
+      || (
+        mailReadiness === 'failed'
+        && (mailProbeDetailCode === 'automation_not_authorized' || (mailProbeDetailCode === 'timeout' && !mailTimeoutWhileGranted))
+      )
     ) {
       mailReadiness = 'ready';
       mailProbeCheckedAt = Date.now();
       mailProbeDetailCode = undefined;
       mailProbeErrorCode = undefined;
       mailProbeListEmpty = false;
+      mailTimeoutWhileGranted = false;
     }
   }
 }
@@ -452,10 +462,12 @@ async function probeMailAccess(): Promise<MailAccountItem[]> {
     throw new Error('Mail connector is only available on macOS.');
   }
 
+  const passiveBeforeProbe = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.mail);
   try {
     const accounts = await listAccounts();
     mailReadiness = 'ready';
     mailGrantUnconfirmed = false;
+    mailTimeoutWhileGranted = false;
     mailProbeCheckedAt = Date.now();
     mailProbeDetailCode = undefined;
     mailProbeErrorCode = undefined;
@@ -465,6 +477,7 @@ async function probeMailAccess(): Promise<MailAccountItem[]> {
     mailReadiness = 'failed';
     mailProbeCheckedAt = Date.now();
     mailProbeDetailCode = probeFailureDetailCode(error, 'Mail');
+    mailTimeoutWhileGranted = mailProbeDetailCode === 'timeout' && passiveBeforeProbe === 'granted';
     logger.warn('Mail access probe failed', { detail: appleScriptFailureLogDetail(error) });
     mailProbeErrorCode = mailProbeDetailCode === 'automation_not_authorized' ? 'not_authorized' : undefined;
     throw error;
