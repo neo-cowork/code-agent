@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { describe, expect, it, vi } from 'vitest';
+import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import {
+  createDevRouter,
   devExecToolRequiresAllowWrite,
   isDevApiEnabled,
   isDevExecToolAllowed,
@@ -92,5 +99,61 @@ describe('dev route guard', () => {
       sessionId: 'session-3',
       compactedMessageIds: 'bad',
     })).toThrow(/compactedMessageIds must be an array/);
+  });
+});
+
+describe('workspace file previews', () => {
+  it('applies screenshot restrictions only under the configured managed root', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-preview-'));
+    const dataDir = path.join(home, 'custom-data');
+    const screenshotDir = path.join(dataDir, 'tool-screenshots', 'session');
+    const upload = path.join(dataDir, 'uploads', 'upload-id', 'tool-screenshots', 'clip.mp4');
+    const diagram = path.join(home, 'project', 'tool-screenshots', 'diagram.png');
+    const capture = path.join(screenshotDir, 'screenshot_123.png');
+    const note = path.join(screenshotDir, 'notes.txt');
+    const escape = path.join(screenshotDir, 'escape.png');
+    const appPaths = await import('../../../src/host/platform/appPaths');
+    const dataPath = vi.spyOn(appPaths, 'getUserDataPath').mockReturnValue(dataDir);
+    vi.stubEnv('CODE_AGENT_HOME', home);
+    const app = express().use('/api', createDevRouter({
+      pendingDevPermissions: new Map(),
+      runRegistry: new RunRegistry(),
+      logger: { info() {}, warn() {}, error() {} },
+    }));
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('listening', resolve);
+        server.once('error', reject);
+      });
+      for (const file of [upload, diagram, capture, note]) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, path.basename(file));
+      }
+      fs.symlinkSync(diagram, escape);
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/workspace/file`;
+      const read = (file: string) => fetch(`${base}?${new URLSearchParams({ path: file })}`);
+
+      for (const file of [upload, diagram]) {
+        const response = await read(file);
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe(path.basename(file));
+      }
+      const response = await read(`~/${path.relative(home, capture)}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('image/png');
+      expect(await response.text()).toBe(path.basename(capture));
+
+      for (const file of [note, escape]) {
+        const denied = await read(file);
+        expect(denied.status).toBe(403);
+        expect(await denied.json()).toEqual({ error: 'Access denied: not a screenshot path' });
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      dataPath.mockRestore();
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

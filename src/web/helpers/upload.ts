@@ -397,6 +397,14 @@ function isBoundSessionArtifactPath(
   return false;
 }
 
+function resolveScreenshotPath(filePath: string): string {
+  return path.resolve(filePath.startsWith('~/') ? path.join(getHomeDir(), filePath.slice(2)) : filePath);
+}
+
+export function isManagedToolScreenshotPath(filePath: string): boolean {
+  return isPathWithinBase(resolveScreenshotPath(filePath), path.join(getUserDataPath(), TOOL_SCREENSHOTS.DIR_NAME));
+}
+
 function resolveManagedToolScreenshot(target: string, userData: string): string | undefined {
   try {
     const realRoot = path.join(fs.realpathSync(userData), TOOL_SCREENSHOTS.DIR_NAME);
@@ -420,7 +428,7 @@ export function handleScreenshot(
     return;
   }
 
-  const resolved = path.resolve(filePath.startsWith('~/') ? path.join(getHomeDir(), filePath.slice(2)) : filePath);
+  const resolved = resolveScreenshotPath(filePath);
 
   // Security: only serve image files from known screenshot directories.
   // 托管浏览器截图、appshots 用运行时真实目录做精确前缀判断（跨平台、零硬编码、防目录穿越），
@@ -436,8 +444,7 @@ export function handleScreenshot(
   // buildPresentationPagePreview 的同源目录），不放行会让资料库 pptx 预览整页裂图。
   // <userData>/work/ 是 agent 工作目录（生成图片等产物落这里），不放行则产物缩略图
   // 渲染为灰底问号裂图（2026-08-04 C.12：真实存在的 png 被 403）。
-  const toolScreenshotRoot = path.join(userData, TOOL_SCREENSHOTS.DIR_NAME);
-  const isToolScreenshotPath = isPathWithinBase(resolved, toolScreenshotRoot);
+  const isToolScreenshotPath = isManagedToolScreenshotPath(resolved);
   const servedPath = isToolScreenshotPath ? resolveManagedToolScreenshot(resolved, userData) : resolved;
   const isScreenshotDir = isToolScreenshotPath ? Boolean(servedPath) : isPathWithinBase(resolved, path.join(userData, MANAGED_BROWSER_ARTIFACT_DIR))
     || isPathWithinBase(resolved, path.join(userData, 'appshots'))

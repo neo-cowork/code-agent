@@ -1,6 +1,5 @@
 import { hasNativeBridge } from '../api/transport';
 import { CONFIG_DIR_NEW, CONFIG_DIR_DEV } from '../../shared/constants/configDir';
-import { TOOL_SCREENSHOTS } from '../../shared/constants/storage';
 import { CHAT_UPLOAD_SUBDIR_NAME } from '../../shared/constants/chatUploads';
 
 function getBrowserAuthToken(): string | null {
@@ -41,8 +40,7 @@ export function resolveFileUrl(filePath: string): string {
     // 聊天上传副本（<数据目录>/uploads）含视频/音频等非图片，必须走通用 workspace 文件路由，截图路由只认图片。
     const isChatUploadCopy = normalized.includes(`/${CONFIG_DIR_NEW}`) && normalized.includes(`/${CHAT_UPLOAD_SUBDIR_NAME}/`);
     if (!isChatUploadCopy && (
-      normalized.includes(`/${TOOL_SCREENSHOTS.DIR_NAME}/`)
-      || normalized.includes(`/${CONFIG_DIR_NEW}/`)
+      normalized.includes(`/${CONFIG_DIR_NEW}/`)
       || normalized.includes(`/${CONFIG_DIR_DEV}/`)
     )) {
       return resolveScreenshotUrl(filePath);
