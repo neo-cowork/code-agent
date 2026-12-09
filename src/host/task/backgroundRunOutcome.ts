@@ -18,7 +18,8 @@ import {
   type SessionTaskResultStatusWordLocale,
 } from '../../shared/constants/sessionCommandCenter';
 import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
-import { BROWSER_TAKEOVER_TASK_COPY, resolveBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
+import { BROWSER_TAKEOVER_TASK_COPY } from '../../shared/i18n/browserTakeoverTask';
+import { resolveBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { processSchema } from '../tools/modules/shell/process.schema';
 import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';

@@ -27,7 +27,8 @@ import { QueuedInputRepository } from '../core/repositories/QueuedInputRepositor
 import { getAuthService } from '../auth/authService';
 import { getSessionManager, type SessionWithMessages } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
-import { BROWSER_TAKEOVER_TASK_COPY, isBrowserTakeoverParkCurrent } from './browserTakeoverTaskHandoff';
+import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
+import { isBrowserTakeoverParkCurrent } from './browserTakeoverTaskHandoff';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
 import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
@@ -549,7 +550,6 @@ export function createForegroundWake(
     const settleWithheldNotice = (reason: string): Promise<void> => settleWakeCompletionNotice({
       sessionId,
       taskId: task.id,
-      failed: status === 'failed',
       marks: takeWithheldCompletionNoticeMarks(sessionId, task.id),
       reason,
       logger: dependencies.logger,

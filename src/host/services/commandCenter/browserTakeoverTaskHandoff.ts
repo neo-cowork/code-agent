@@ -1,22 +1,16 @@
 import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../shared/constants';
-import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
+import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
 import type { Message } from '../../../shared/contract';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { getTaskDeliveryFailure } from '../../task/taskDeliveryVerdict';
 import { createLogger } from '../infra/logger';
-import { getSessionManager } from '../infra/sessionManager';
-import { notificationService } from '../infra/notificationService';
+import { notificationService } from '..';
 import { getConfiguredKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistryBinding';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 
 const logger = createLogger('BrowserTakeoverTaskHandoff');
-
-export const BROWSER_TAKEOVER_TASK_COPY = {
-  zh: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
-  en: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
-} satisfies Record<SessionTaskResultStatusWordLocale, { label: string; reason: string }>;
 
 function withOrderedToolResults(messages: readonly Message[]): Message[] {
   const standaloneIds = new Set(messages.flatMap((message) => (message.toolResults ?? []).map((result) => result.toolCallId)));
@@ -49,6 +43,7 @@ export function resolveBrowserTakeoverTaskHandoff(
 export async function readStoredBrowserTakeoverTaskHandoff(sessionId: string): Promise<string | undefined> {
   if (!getConfiguredKeptBrowserRegistry()?.getTakeoverParkAlive(sessionId)) return undefined;
   try {
+    const { getSessionManager } = await import('../infra/sessionManager');
     const messages = await getSessionManager().getMessages(sessionId);
     const lastUser = messages.findLastIndex((message) => message.role === 'user');
     const turn = withOrderedToolResults(messages.slice(Math.max(lastUser, 0)));

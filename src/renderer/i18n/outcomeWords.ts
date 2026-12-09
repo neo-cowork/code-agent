@@ -1,3 +1,4 @@
+import { BROWSER_TAKEOVER_TASK_COPY } from '@shared/i18n/browserTakeoverTask';
 /**
  * User-facing terminal outcomes, shared by every renderer surface.
  *
@@ -133,11 +134,11 @@ export const outcomeWordsZh: OutcomeWordsBundle = {
       assistant: { label: '{name} · 正在等你回应', reason: '助手需要你的回应才能继续' },
     },
     'waiting-user-action': {
-      timeline: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
-      badge: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
-      detail: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
-      notification: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
-      assistant: { label: '{name} · 等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
+      timeline: BROWSER_TAKEOVER_TASK_COPY.zh,
+      badge: BROWSER_TAKEOVER_TASK_COPY.zh,
+      detail: BROWSER_TAKEOVER_TASK_COPY.zh,
+      notification: BROWSER_TAKEOVER_TASK_COPY.zh,
+      assistant: { ...BROWSER_TAKEOVER_TASK_COPY.zh, label: `{name} · ${BROWSER_TAKEOVER_TASK_COPY.zh.label}` },
     },
     'cancelled-by-user': {
       timeline: { label: '已取消', reason: '你停止了这次执行' },
@@ -314,11 +315,11 @@ export const outcomeWordsEn: OutcomeWordsBundle = {
       assistant: { label: '{name} · is waiting for you', reason: 'The assistant needs your response to continue' },
     },
     'waiting-user-action': {
-      timeline: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
-      badge: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
-      detail: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
-      notification: { label: 'Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
-      assistant: { label: '{name} · Waiting for you', reason: 'The browser is yours — finish there, then press Continue' },
+      timeline: BROWSER_TAKEOVER_TASK_COPY.en,
+      badge: BROWSER_TAKEOVER_TASK_COPY.en,
+      detail: BROWSER_TAKEOVER_TASK_COPY.en,
+      notification: BROWSER_TAKEOVER_TASK_COPY.en,
+      assistant: { ...BROWSER_TAKEOVER_TASK_COPY.en, label: `{name} · ${BROWSER_TAKEOVER_TASK_COPY.en.label}` },
     },
     'cancelled-by-user': {
       timeline: { label: 'Cancelled', reason: 'You stopped this run' },

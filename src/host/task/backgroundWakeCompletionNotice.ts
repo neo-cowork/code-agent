@@ -41,7 +41,6 @@ export async function settleWakeCompletionNotice(input: {
   reason: string;
   logger: NoticeLogger;
   taskId?: string;
-  failed?: boolean;
   whenAgentEventsSettled?: () => Promise<void>;
 }): Promise<void> {
   const { sessionId, marks, reason, logger, taskId } = input;
@@ -56,7 +55,7 @@ export async function settleWakeCompletionNotice(input: {
       return;
     }
     const { notifyForegroundTaskComplete } = await import('./backgroundTaskTerminal');
-    await notifyForegroundTaskComplete(sessionId, input.failed ? { succeeded: false } : {});
+    await notifyForegroundTaskComplete(sessionId, {});
     logger.info('Background wake completion fallback banner', details);
   } catch (error) {
     logger.warn('Background wake completion fallback banner failed', { ...details, error: String(error) });
