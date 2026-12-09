@@ -56,12 +56,17 @@ describe('approved rm production approval boundary', () => {
     expect(logs.warn).not.toHaveBeenCalled();
   });
 
-  it.each([
+  const PRINTF_EXIT_STATUS_SUFFIX_COMMANDS = [
     `rm -v -- F0 F1; printf 'exit=%s\\n' "$?"`,
     `rm -v -- F0 F1; printf 'exit=%s\\\\n' "$?"`,
     `rm -v -- F0 F1; printf 'rm_exit=%s' "$?"`,
-  ])('mints both files with the printf exit-status suffix %#', (command) => {
-    input.params.command = command.replace('F0', `'${files[0]}'`).replace('F1', `'${files[1]}'`);
+  ] as const;
+
+  const substituteOperandPlaceholders = (command: string, targets: readonly string[] = files): string =>
+    command.replace(/\bF([01])\b/g, (_match, index: string) => `'${targets[Number(index)]}'`);
+
+  it.each(PRINTF_EXIT_STATUS_SUFFIX_COMMANDS)('mints both files with the printf exit-status suffix %#', (command) => {
+    input.params.command = substituteOperandPlaceholders(command);
     expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual(files.slice(0, 2));
     expect(logs.info).toHaveBeenCalledWith(expect.stringContaining('APPROVED_RM_GRANT_MINTED'));
     expect(logs.info).toHaveBeenCalledWith(expect.stringContaining('"conditions":[]'));
@@ -78,8 +83,35 @@ describe('approved rm production approval boundary', () => {
     [`rm -v -- F0 F1; printf '%5n'`, 'command_shape'],
     [`rm -v -- F0 F1; printf '%ln'`, 'command_shape'],
   ])('refuses the unsafe printf suffix %#', (command, reason) => {
-    input.params.command = command.replace('F0', `'${files[0]}'`).replace('F1', `'${files[1]}'`);
+    input.params.command = substituteOperandPlaceholders(command);
     refused(reason);
+  });
+
+  it('mints and refuses printf-suffix commands when operand directory contains F0/F1 tokens', () => {
+    const collisionDir = join(cwd, 'code-agent-vitest-run-tF1CUi-F0');
+    mkdirSync(collisionDir);
+    const file0 = join(collisionDir, 'cache-0.tmp');
+    const file1 = join(collisionDir, 'cache-1.tmp');
+    writeFileSync(file0, 'keep unless approved');
+    writeFileSync(file1, 'keep unless approved');
+
+    for (const template of PRINTF_EXIT_STATUS_SUFFIX_COMMANDS) {
+      vi.clearAllMocks();
+      input.params.command = substituteOperandPlaceholders(template, [file0, file1]);
+      expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual([file0, file1]);
+      expect(logs.info).toHaveBeenCalledWith(expect.stringContaining('APPROVED_RM_GRANT_MINTED'));
+      expect(logs.info).toHaveBeenCalledWith(expect.stringContaining('"conditions":[]'));
+      expect(logs.warn).not.toHaveBeenCalled();
+    }
+
+    vi.clearAllMocks();
+    input.params.command = substituteOperandPlaceholders(`rm -v -- F0 F1; printf 'exit=%s\\n' "$?" stale`, [file0, file1]);
+    expect(approvedSingleFileRmGrantForToolApproval(input)).toBeUndefined();
+    expect(logs.warn).toHaveBeenCalledTimes(1);
+    const refusalLog = String(logs.warn.mock.calls[0]?.[0] ?? '');
+    expect(refusalLog).toContain('APPROVED_RM_GRANT_REFUSED');
+    expect(refusalLog).toContain('command_shape');
+    expect(refusalLog).not.toContain('operand_not_regular_file');
   });
 
   it.each([
@@ -148,7 +180,7 @@ describe('approved rm production approval boundary', () => {
       ['rm -f -- "ABS"; rm -f -- "$HOME/cache-1.tmp"', 'operand_not_absolute_literal'],
       ['rm -f -- "$HOME/cache-0.tmp" 2>&1', 'operand_not_absolute_literal'],
     ])('still refuses %s', (command, reason) => {
-      input.params.command = command.replaceAll('ABS', files[0]);
+      input.params.command = command.replaceAll('ABS', () => files[0]);
       refused(reason);
     });
 
@@ -164,7 +196,7 @@ describe('approved rm production approval boundary', () => {
       ['a value the child shell would not receive verbatim', 'CWD\u0007'],
     ])('refuses when HOME is %s: the host must expand to exactly what the child shell reads', (_label, home) => {
       if (home === undefined) delete process.env.HOME;
-      else process.env.HOME = home.replace('CWD', cwd);
+      else process.env.HOME = home.replace('CWD', () => cwd);
       input.params.command = 'rm -f -- "$HOME/cache-0.tmp"';
       refused('home_env');
     });
@@ -281,7 +313,7 @@ describe('approved rm production approval boundary', () => {
     ['rm -f -- "ABS"; rm -f -- ~/x', 'operand_not_absolute_literal'],
     ['F1="ABS"; rm -f -- "ABS"; rm -f -- "$F1"', 'operand_not_absolute_literal'],
   ])('refuses unsafe multi-rm %s', (command, reason) => {
-    input.params.command = command.replaceAll('ABS', files[0]);
+    input.params.command = command.replaceAll('ABS', () => files[0]);
     refused(reason);
   });
 
@@ -360,7 +392,10 @@ describe('approved rm production approval boundary', () => {
   );
   describe('literal-path for loop around rm', () => {
     const loop = (body: string, items = `${'${F0}'} ${'${F1}'}`) => {
-      input.params.command = `for f in ${items.replace('${F0}', `'${files[0]}'`).replace('${F1}', `"${files[1]}"`)}; do\n${body}\ndone`;
+      const expandedItems = items.replace(/\$\{F([01])\}/g, (_match, index: string) =>
+        index === '0' ? `'${files[0]}'` : `"${files[1]}"`,
+      );
+      input.params.command = `for f in ${expandedItems}; do\n${body}\ndone`;
     };
 
     it.each([

@@ -299,6 +299,7 @@ async function postOsNotificationInner(
         mode: 'tauri',
         backend: 'unc',
         error: reason,
+        ...(isUncAuthorizationDenied(reason) ? { granted: false, dispatched: false } : {}),
         ...(fallbackToast ? { fallbackToast: true } : {}),
         ...toastFlag,
       });
