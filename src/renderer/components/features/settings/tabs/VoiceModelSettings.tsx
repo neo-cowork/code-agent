@@ -295,7 +295,12 @@ export const VoiceModelSettings: React.FC = () => {
         )}
         {!currentProvider?.configured && (
           <p className="mt-2 text-xs text-badge-warning/80" data-testid="voice-provider-missing-hint">
-            {fillVoiceProviderName(text.providerMissingHint, currentDisplayName)}
+            {fillVoiceProviderName(
+              currentProvider && apiKeyCopyProfileForProvider(currentProvider) === 'custom'
+                ? text.providerMissingHintCustom
+                : text.providerMissingHint,
+              currentDisplayName,
+            )}
           </p>
         )}
       </div>

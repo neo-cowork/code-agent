@@ -132,7 +132,7 @@ describe('VoiceApiKeyConfig', () => {
     expect(description.textContent).toBe(zh.voice.settings.apiKeyDescription);
     expect(description.textContent).toContain('图片生成');
     expect(description.textContent).toContain('通义千问密钥');
-    expect(description.textContent).toContain('通用模型');
+    expect(description.textContent).toContain('这里没填时会沿用「通用模型」里通义千问的密钥');
     expect(description.textContent).toMatch(/按实际用量从你的通义千问（阿里云百炼）账户扣费/);
     expect(description.textContent).toContain('免费额度');
   });
@@ -150,6 +150,7 @@ describe('VoiceApiKeyConfig', () => {
     expect(description.textContent).toContain('OpenAI Realtime');
     expect(description.textContent).toMatch(/secure-storage/i);
     expect(description.textContent).toContain('按实际用量从你的 OpenAI 账户扣费');
+    expect(description.textContent).toContain('和「通用模型」里的 OpenAI 是同一把密钥');
     expect(description.textContent).not.toContain('通义千问');
     expect(description.textContent).not.toContain('免费额度');
   });
@@ -228,7 +229,7 @@ describe('VoiceApiKeyConfig', () => {
     expectNoVoiceJargon(dialog ?? document.body);
   });
 
-  it('zh OpenAI Realtime / 自定义名：拉丁服务名与汉字之间留空格，清除弹窗不宣称图片/口述也会停', async () => {
+  it('zh OpenAI Realtime / 自定义名：拉丁服务名与汉字之间留空格，清除弹窗按 profile 讲清影响范围', async () => {
     const { unmount } = render(
       <VoiceApiKeyConfig provider={{ displayName: 'OpenAI Realtime', service: 'openai', profile: 'openai' }} configured />,
     );
@@ -236,7 +237,8 @@ describe('VoiceApiKeyConfig', () => {
     expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入 OpenAI Realtime 密钥');
     fireEvent.click(screen.getByTestId('voice-live-key-save'));
     expect(await screen.findByText('清除 OpenAI Realtime 密钥？')).toBeTruthy();
-    expect(screen.getByText('清除后用 OpenAI Realtime 的实时语音会不可用，直到重新配置。')).toBeTruthy();
+    // openai 槽与「通用模型」里的 OpenAI 共用：清除会一起影响，但不宣称图片/口述也会停
+    expect(screen.getByText('清除后 OpenAI Realtime 实时语音和「通用模型」里的 OpenAI 都会不可用，直到重新配置。')).toBeTruthy();
     expect(screen.queryByText(zh.voice.settings.apiKeyClearMessage)).toBeNull();
     unmount();
 
@@ -245,6 +247,15 @@ describe('VoiceApiKeyConfig', () => {
     );
     expect(await screen.findByText('我的语音密钥')).toBeTruthy();
     expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入我的语音密钥');
+    cleanup();
+
+    render(
+      <VoiceApiKeyConfig provider={{ displayName: 'Acme Realtime', service: 'custom-realtime:custom-acme', profile: 'custom' }} configured />,
+    );
+    fireEvent.click(await screen.findByTestId('voice-live-key-change'));
+    fireEvent.click(screen.getByTestId('voice-live-key-save'));
+    expect(await screen.findByText('清除后用 Acme Realtime 的实时语音会不可用，直到重新配置。')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/图片生成|通用模型/);
   });
 
   it('en：默认服务叫 Qwen，保留 API Key 术语，说明讲清按量计费', async () => {
@@ -270,6 +281,7 @@ describe('VoiceApiKeyConfig', () => {
     expect(openai).toContain('OpenAI Realtime');
     expect(openai).toContain('secure-storage');
     expect(openai).toContain('billed pay-per-use to your OpenAI account');
+    expect(openai).toContain('the same key as OpenAI under General model');
     expect(openai).not.toMatch(/Qwen|image generation|dictation|free quota/);
     expect(screen.getByText('OpenAI Realtime API Key')).toBeTruthy();
     unmount();

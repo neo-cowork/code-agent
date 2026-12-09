@@ -156,9 +156,9 @@ export const voiceZh: VoiceTranslations = {
       enableDescription: '在输入框显示实时语音入口，与当前专家全双工通话、字幕进消息流',
       apiKeyTitle: `{name}${vZh.keyLabel}`,
       /** 通义千问（dashscope 槽）profile：实时语音 / 图片 / 口述共用既有 dashscope 槽。计费说明不写具体价格。 */
-      apiKeyDescription: `实时语音、图片生成、口述转写共用这一个通义千问${vZh.keyLabel}（与「通用模型」里通义千问用的是同一个）。调用按实际用量从你的通义千问（阿里云百炼）账户扣费，有免费额度时先抵扣免费额度。保存在系统安全存储，不明文落盘。`,
+      apiKeyDescription: `实时语音、图片生成、口述转写共用这一个通义千问${vZh.keyLabel}；这里没填时会沿用「通用模型」里通义千问的${vZh.keyLabel}。调用按实际用量从你的通义千问（阿里云百炼）账户扣费，有免费额度时先抵扣免费额度。保存在系统安全存储，不明文落盘。`,
       /** OpenAI Realtime profile：复用既有 openai secure-storage 槽，不宣称与图片/口述共用。 */
-      apiKeyDescriptionOpenAI: `复用现有 OpenAI secure-storage ${vZh.keyLabel}槽，只用于 OpenAI Realtime 实时语音。通话按实际用量从你的 OpenAI 账户扣费。保存在系统安全存储，不明文落盘。`,
+      apiKeyDescriptionOpenAI: `复用现有 OpenAI secure-storage ${vZh.keyLabel}槽，和「通用模型」里的 OpenAI 是同一把${vZh.keyLabel}，这里用于 OpenAI Realtime 实时语音。通话按实际用量从你的 OpenAI 账户扣费。保存在系统安全存储，不明文落盘。`,
       /** 自定义模型服务 profile：按 providerId 隔离，原值不回传。 */
       apiKeyDescriptionCustom: `${vZh.keyLabel}按 providerId 隔离保存在系统安全存储，只用于这个${vZh.provider}的实时语音；通话按实际用量由该${vZh.provider}向你的账户计费。界面只显示配置状态，原值不回传。`,
       apiKeyPlaceholder: `输入{name}${vZh.keyLabel}`,
@@ -170,13 +170,17 @@ export const voiceZh: VoiceTranslations = {
       apiKeySaveFailedPrefix: `${vZh.keyLabel}保存失败：`,
       apiKeyClearTitle: `清除{name}${vZh.keyLabel}？`,
       apiKeyClearMessage: '清除后实时语音、图片生成、口述转写都会不可用，直到重新配置。',
-      /** OpenAI Realtime / 自定义 profile：这把密钥只供实时语音，不宣称图片/口述也会停。 */
-      apiKeyClearMessageLiveOnly: '清除后用{name}的实时语音会不可用，直到重新配置。',
+      /** OpenAI Realtime profile：openai 槽与通用模型的 OpenAI 共用，清除会一起影响，不宣称图片/口述也会停。 */
+      apiKeyClearMessageOpenAI: '清除后{name}实时语音和「通用模型」里的 OpenAI 都会不可用，直到重新配置。',
+      /** 自定义 profile：按 providerId 隔离，只影响这个服务的实时语音。 */
+      apiKeyClearMessageCustom: '清除后用{name}的实时语音会不可用，直到重新配置。',
       apiKeyClearConfirm: '清除',
       providerTitle: `实时语音模型 / ${vZh.provider}`,
       providerConfigured: '已配置',
       providerMissing: `未配置{name}${vZh.keyLabel}，实时语音不可用`,
       providerMissingHint: `请在上方输入{name}${vZh.keyLabel}，或在「设置 → 通用模型」里配置对应${vZh.keyLabel}`,
+      /** 自定义服务的密钥只在这里配置（custom-realtime 槽），通用模型页没有对应项。 */
+      providerMissingHintCustom: `请在上方输入{name}${vZh.keyLabel}`,
       conversationModelLabel: '通话模型',
       callModelLabel: '实时语音模型',
       callModelDistinction: '输入框显示的是文字对话模型；这通电话使用上面的实时语音模型，模型切换请到设置。',
@@ -498,9 +502,9 @@ export const voiceEn = {
       enableDescription: 'Show the live voice entry in the composer: full-duplex calls with the active expert, transcripts in the message flow',
       apiKeyTitle: `{name} ${vEn.keyLabel}`,
       /** Qwen (dashscope slot) profile: live voice / image / dictation share the existing dashscope slot. Billing copy never names a price. */
-      apiKeyDescription: 'One Qwen key shared by live voice, image generation, and dictation (the same key used for Qwen under General model). Calls are billed pay-per-use to your Qwen (Alibaba Cloud Model Studio) account; any free quota is used first. Stored in the system secure storage, never in plaintext.',
+      apiKeyDescription: 'One Qwen key shared by live voice, image generation, and dictation; if you leave it empty here, the Qwen key under General model is used. Calls are billed pay-per-use to your Qwen (Alibaba Cloud Model Studio) account; any free quota is used first. Stored in the system secure storage, never in plaintext.',
       /** OpenAI Realtime profile: reuses the existing openai secure-storage slot; do not claim sharing with image/dictation. */
-      apiKeyDescriptionOpenAI: 'Reuses the existing OpenAI secure-storage key slot, for OpenAI Realtime live voice only. Calls are billed pay-per-use to your OpenAI account. Stored in the system secure storage, never in plaintext.',
+      apiKeyDescriptionOpenAI: 'Reuses the existing OpenAI secure-storage key slot — the same key as OpenAI under General model — here for OpenAI Realtime live voice. Calls are billed pay-per-use to your OpenAI account. Stored in the system secure storage, never in plaintext.',
       /** Custom provider profile: isolated by providerId; original value is never returned. */
       apiKeyDescriptionCustom: `Keys are isolated by providerId in the system secure storage and only used for this ${vEn.provider.toLowerCase()}'s live voice; calls are billed pay-per-use by that ${vEn.provider.toLowerCase()} to your account. The UI only shows configuration status and never returns the original value.`,
       apiKeyPlaceholder: `Enter {name} ${vEn.keyLabel}`,
@@ -512,13 +516,17 @@ export const voiceEn = {
       apiKeySaveFailedPrefix: 'Failed to save the API key: ',
       apiKeyClearTitle: `Clear the {name} ${vEn.keyLabel}?`,
       apiKeyClearMessage: 'Live voice, image generation, and dictation will all stop working until you configure a key again.',
-      /** OpenAI Realtime / custom profiles: the key only powers live voice. */
-      apiKeyClearMessageLiveOnly: 'Live voice with {name} will stop working until you configure a key again.',
+      /** OpenAI Realtime profile: the openai slot is shared with OpenAI under General model. */
+      apiKeyClearMessageOpenAI: '{name} live voice and OpenAI under General model will both stop working until you configure a key again.',
+      /** Custom profile: isolated by providerId; only this service\'s live voice is affected. */
+      apiKeyClearMessageCustom: 'Live voice with {name} will stop working until you configure a key again.',
       apiKeyClearConfirm: 'Clear',
       providerTitle: `Live Voice model / ${vEn.provider}`,
       providerConfigured: 'Configured',
       providerMissing: '{name} key not configured — Live Voice is unavailable',
       providerMissingHint: `Enter the {name} ${vEn.keyLabel} above, or set the corresponding key in Settings → General model`,
+      /** Custom provider keys live only here (custom-realtime slot); General model has no matching entry. */
+      providerMissingHintCustom: `Enter the {name} ${vEn.keyLabel} above`,
       conversationModelLabel: 'Conversation model',
       callModelLabel: 'Live Voice model',
       callModelDistinction: 'The composer shows the text conversation model. This call uses the Live Voice model above; switch it in Settings.',

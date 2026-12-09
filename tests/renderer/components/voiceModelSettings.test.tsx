@@ -557,7 +557,8 @@ describe('服务名与术语跟「通用模型」页一致（zh 模型服务 / �
 
     fireEvent.change(screen.getByTestId('voice-provider-select'), { target: { value: 'custom-acme' } });
     await waitFor(() => expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('Acme Realtime'));
-    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在上方输入 Acme Realtime 密钥，或在「设置 → 通用模型」里配置对应密钥');
+    // 自定义服务的密钥只在这里配置，提示不指向「通用模型」
+    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在上方输入 Acme Realtime 密钥');
     expect(screen.getByTestId('voice-api-key-description').textContent).toBe(zh.voice.settings.apiKeyDescriptionCustom);
   });
 

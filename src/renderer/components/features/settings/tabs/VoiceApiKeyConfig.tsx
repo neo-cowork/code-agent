@@ -148,9 +148,11 @@ export const VoiceApiKeyConfig: React.FC<VoiceApiKeyConfigProps> = ({ provider, 
       : text.apiKeyDescription;
   const placeholder = fillVoiceProviderName(text.apiKeyPlaceholder, displayName);
   const clearTitle = fillVoiceProviderName(text.apiKeyClearTitle, displayName);
-  const clearMessage = copyProfile === 'dashscope'
-    ? text.apiKeyClearMessage
-    : fillVoiceProviderName(text.apiKeyClearMessageLiveOnly, displayName);
+  const clearMessage = copyProfile === 'openai'
+    ? fillVoiceProviderName(text.apiKeyClearMessageOpenAI, displayName)
+    : copyProfile === 'custom'
+      ? fillVoiceProviderName(text.apiKeyClearMessageCustom, displayName)
+      : text.apiKeyClearMessage;
 
   return (
     <div data-testid="voice-api-key-config">
