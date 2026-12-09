@@ -1,9 +1,15 @@
 import { NOTIFICATION_BUDGET } from '../../../shared/constants';
+import type { SessionOrigin } from '../../../shared/contract/session';
 import type { NotificationIntent } from './notificationPolicy';
+
+export function isUserInitiatedCompletion(origin: SessionOrigin | undefined): boolean {
+  return !origin || origin.kind === 'manual' || origin.kind === 'retry';
+}
 
 export interface NotificationBudgetItem {
   intent: NotificationIntent;
   urgent?: boolean;
+  budgetExempt?: boolean;
   title: string;
   sessionId: string;
 }
@@ -14,7 +20,7 @@ export interface NotificationBudgetTimer {
 
 interface NotificationBudgetOptions<T extends NotificationBudgetItem> {
   deliver: (item: T, via: 'immediate' | 'window-end') => void;
-  deliverDigest: (items: readonly T[]) => void;
+  deliverDigest: (items: readonly T[]) => boolean;
   now?: () => number;
   setTimer?: (callback: () => void, delayMs: number) => NotificationBudgetTimer;
   clearTimer?: (timer: NotificationBudgetTimer) => void;
@@ -27,7 +33,7 @@ export type NotificationBudgetDisposition = 'delivered' | 'held';
 
 export class NotificationBudget<T extends NotificationBudgetItem> {
   private readonly deliver: (item: T, via: 'immediate' | 'window-end') => void;
-  private readonly deliverDigest: (items: readonly T[]) => void;
+  private readonly deliverDigest: (items: readonly T[]) => boolean;
   private readonly now: () => number;
   private readonly setTimer: (callback: () => void, delayMs: number) => NotificationBudgetTimer;
   private readonly clearTimer: (timer: NotificationBudgetTimer) => void;
@@ -48,7 +54,7 @@ export class NotificationBudget<T extends NotificationBudgetItem> {
   }
 
   enqueue(item: T): NotificationBudgetDisposition {
-    if (item.intent === 'needs_input' || item.intent === 'task_failed' || item.urgent === true) {
+    if (item.intent === 'needs_input' || item.intent === 'task_failed' || item.urgent === true || item.budgetExempt === true) {
       this.deliver(item, 'immediate');
       return 'delivered';
     }
@@ -114,7 +120,6 @@ export class NotificationBudget<T extends NotificationBudgetItem> {
       this.deliver(held[0], 'window-end');
       return;
     }
-    this.deliverDigest(held);
-    this.openWindow();
+    if (this.deliverDigest(held)) this.openWindow();
   }
 }

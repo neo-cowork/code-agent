@@ -1,5 +1,5 @@
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
-import { classifyToolSteps, type DelegationLedgerTask } from './terminalWord';
+import { classifyToolSteps, resolveDelegatedTerminalKey, type DelegationLedgerTask } from './terminalWord';
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
 import { getLastConversationTurnIndex, latestUserTurnItems } from './conversationTurns';
@@ -36,7 +36,7 @@ export interface BuildRunWorkbenchModelInput {
   pendingApprovalId?: string | null;
   /** 只影响等待审批标签（取共享文案源）；缺省 zh。 */
   language?: 'zh' | 'en';
-  /** Ledger tasks: a completed delegate_task naming a failed file recovers that failure. */
+  /** Ledger tasks: a completed delegate_task naming a failed file recovers that failure; this turn's ended ones give `delegatedTerminal`. */
   backgroundTasks?: readonly DelegationLedgerTask[];
 }
 
@@ -66,10 +66,6 @@ function lastToolCall(turn: TraceTurn | null) {
   return null;
 }
 
-function isToolUnfinished(toolCall: ReturnType<typeof lastToolCall>): boolean {
-  return Boolean(toolCall && (toolCall._streaming || toolCall.result === undefined));
-}
-
 function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | null): RunUiStatus {
   if (args.pendingApprovalId) return 'waiting_approval';
   if (args.sessionStatus === 'cancelling') return 'cancelled';
@@ -81,12 +77,15 @@ function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | nu
 
   const timelines = getTimelineNodes(turn);
   if (timelines.some((timeline) => timeline.tone === 'error')) return 'blocked';
+  // 还在写的工具保持 using_tools，哪怕回合对象已经标成 completed。
+  // 前台「还没写完的成功」不能把更早的失败收成终态词（terminalWord.recovery）。
+  // 脱离后台拒绝后结果对不上、秒表不停，改由表头看 runtime 已 idle 来停，不改这里。
   if (args.taskProgress?.phase === 'tool_pending' || args.taskProgress?.phase === 'tool_running') {
     return 'using_tools';
   }
 
   const toolCall = lastToolCall(turn);
-  if (isToolUnfinished(toolCall)) return 'using_tools';
+  if (toolCall && (toolCall._streaming || toolCall.result === undefined)) return 'using_tools';
   if (turn?.status === 'streaming' || args.sessionStatus === 'running') return 'running';
   if (args.taskProgress?.phase === 'completed' || turn?.status === 'completed') return 'completed';
   // A missing turn also occurs between Send and the first stream event.
@@ -164,14 +163,24 @@ function completionSignal(turn: TraceTurn | null): string | undefined {
   return undefined;
 }
 
-function toolStepOutcome(turn: TraceTurn | null, tasks?: readonly DelegationLedgerTask[]): { failed: number; total: number } | undefined {
-  if (!turn) return undefined;
-  const steps = latestUserTurnItems(turn.nodes, (item) => item.type === 'user').flatMap((node) => {
+/** 本轮（最近一条用户消息之后）已收尾的工具步骤，按调用顺序。 */
+function finishedToolSteps(turn: TraceTurn | null) {
+  if (!turn) return [];
+  return latestUserTurnItems(turn.nodes, (item) => item.type === 'user').flatMap((node) => {
     const call = node.toolCall;
     if (!call || call._streaming || call.result === undefined) return [];
-    return [{ id: call.id, name: call.name, arguments: call.args, success: call.success }];
+    const metadata = call.metadata;
+    return [{
+      id: call.id,
+      name: call.name,
+      arguments: call.args,
+      success: call.success,
+      ...(metadata?.skipped === true ? { skipped: true } : {}),
+      ...(metadata?.executed === true ? { executed: true } : {}),
+      ...(metadata?.code === 'HANDED_OFF_TO_BACKGROUND' && typeof metadata.handoffTaskToolCallId === 'string'
+        ? { handoffTaskToolCallId: metadata.handoffTaskToolCallId } : {}),
+    }];
   });
-  return classifyToolSteps(steps, tasks);
 }
 
 export function buildRunUiState(args: BuildRunWorkbenchModelInput): RunUiState {
@@ -179,6 +188,11 @@ export function buildRunUiState(args: BuildRunWorkbenchModelInput): RunUiState {
   const toolCall = lastToolCall(turn);
   const status = statusFromInput(args, turn);
   const runId = turn?.turnId ?? args.sessionId ?? null;
+  const steps = finishedToolSteps(turn);
+  // 账本是全部会话的任务；toolCallId 只在会话内去重，跨会话对上的不算本轮的。
+  const delegatedTerminal = resolveDelegatedTerminalKey(steps, args.backgroundTasks?.filter((task) => (
+    task.sessionId === undefined || task.sessionId === args.sessionId
+  )));
 
   return {
     identity: {
@@ -196,7 +210,8 @@ export function buildRunUiState(args: BuildRunWorkbenchModelInput): RunUiState {
     ...describeBlocked(firstBlockedReason(turn)),
     completionSignal: completionSignal(turn),
     ...(status === 'cancelled' && turn ? { terminalReason: turn.nodes.some((node) => node.metadata?.workbench?.runCancellation?.reason === 'client_disconnect') ? 'client_disconnect' as const : isIdleReapedRun(turn) ? 'idle_reaped' as const : undefined } : {}),
-    toolStepOutcome: toolStepOutcome(turn, args.backgroundTasks),
+    toolStepOutcome: classifyToolSteps(steps, args.backgroundTasks),
+    ...(delegatedTerminal ? { delegatedTerminal } : {}),
     startedAt: turn?.startTime,
     endedAt: turn?.endTime,
   };
@@ -557,6 +572,7 @@ function todoStatus(status: TodoItem['status']): TaskRecord['steps'][number]['st
 function sessionTaskPersistentStatus(status: SessionTask['status']): TaskRecord['steps'][number]['status'] {
   if (status === 'completed') return 'completed';
   if (status === 'cancelled') return 'cancelled';
+  if (status === 'failed') return 'blocked';
   if (status === 'in_progress') return 'in_progress';
   if (status === 'blocked') return 'blocked';
   if (status === 'needs_decision') return 'needs_decision';

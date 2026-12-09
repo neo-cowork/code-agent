@@ -8,14 +8,30 @@
 //
 // 规则复用 shared/security/secretPatternRegistry 的 high confidence 条目；值提取复用
 // 条目自己的 redact(match, SENTINEL)——前缀/后缀（如 `API_KEY=`、`sk-`）留在明文，
-// 只掩值本身。thinking / responsesOutput / image 部件两个方向都不动。
+// 只掩值本身。
+//
+// thinking 字符串字段两个方向都过掩码（N-FIX-OUTBOUND-MASK-THINKING-PLACEHOLDER-SHOWN）：
+// 回包方向 ModelResponse.thinking 与流式 reasoning 分片里的占位符换回原值——用户在「思考」
+// 折叠区看到的是自己的原值，不是 {{SECRET_…}}。
+//
+// 出云方向在规则之后多一步反查：回包还原过的文本会落库，并随历史、后续建议 / 归档判断这类
+// 带着对话原文的提示词再次出云，而模型写下的占位符还原后未必还在规则形态里（`令牌 {{SECRET_…}}`
+// 没有 `Bearer ` 前缀）。反查把本进程已知的原值换回各自的占位符，厂商拿到的仍是它当初收到
+// 的那一串（见 maskOutboundText）。
+// 回放的 thinking 只认「本进程还原过的」：还原后的原值落库，反查表只活在内存，重启后为空，
+// 模型裸写的值（没有规则形态的上下文）谁也认不出；来历不明的 thinking（重启前落库的、开关中途
+// 打开的）出云时置空——reasoning_content 字段仍在（协议要求在场，空串合法），内容不外发。
+// thinking 类型的 content 部件 / responsesOutput / image 部件两个方向都不动（responsesOutput
+// 原样回放给 /responses，里面本就是厂商自己给的形态）。
 //
 // 失败语义 fail-closed：掩码或还原抛错时以带稳定 code 的用户可读错误上抛，请求中
-// 止，绝不静默明文外发。接线点两处同语义：ModelRouter._callProvider（legacy 引擎）
-// 与 adapters/aiSdkAdapter.inferenceViaAiSdk（默认引擎的主 loop / provider fallback /
-// 子代理公共入口）。占位符文本二次掩码是 no-op，两路叠加不会双重替换。
+// 止，绝不静默明文外发。接线点同语义：ModelRouter._callProvider（legacy 引擎）、
+// adapters/aiSdkAdapter.inferenceViaAiSdk（默认引擎的主 loop / provider fallback /
+// 子代理公共入口）与 quickModel（后续建议 / 归档判断这类快模型旁路）。
+// 每份出云消息只过一次掩码。规则只吃明文：占位符文本再过一遍 env-secret 规则会被掩成
+// 嵌套占位符，所以 maskOutboundText 里反查排在规则之后（见该函数注释）。
 
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
   secretPatternRegistry,
   type SecretPatternEntry,
@@ -29,11 +45,14 @@ import type {
   StreamChunk,
 } from '../model/types';
 import { getConfigService } from '../services/core/configService';
+import { createLogger } from '../services/infra/logger';
 import {
   recordOutboundMaskedRequest,
   type OutboundMaskReplacementRecord,
   type OutboundMaskRequestMeta,
 } from './outboundSecretMaskRecorder';
+
+const logger = createLogger('OutboundSecretMask');
 
 /** redact 回调里标记「值在这里」的哨兵——真实文本里不会出现（NUL 包裹）。 */
 const MASK_SENTINEL = '\u0000__NEO_OUTBOUND_SECRET__\u0000';
@@ -55,6 +74,29 @@ const UNFINISHED_PLACEHOLDER_TAIL = /\{\{?[A-Z0-9a-f_]*\}?\}?$/;
 const processMaskKey = randomBytes(32);
 /** 占位符→原值映射。只在内存；进程重启即失效（重启后旧占位符本来就不再产生）。 */
 const placeholderToValue = new Map<string, string>();
+
+/**
+ * 本进程还原过的 thinking（sha256，先进先出封顶）。回放的 thinking 只有在这里的才可信：它里面的
+ * 占位符都是本进程还原的，原值都在 placeholderToValue 里，反查能整串换回。不在这里的（进程重启前
+ * 落库的、掩码开关中途才打开的）没人能证明里面没有裸写的密钥，出云时置空。只存摘要，不存原文。
+ */
+const TRUSTED_THINKING_MAX = 4096;
+const trustedThinking = new Set<string>();
+
+function thinkingDigest(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function trustThinking(text: string): void {
+  if (text === '') return;
+  const digest = thinkingDigest(text);
+  if (trustedThinking.has(digest)) return;
+  trustedThinking.add(digest);
+  if (trustedThinking.size > TRUSTED_THINKING_MAX) {
+    const oldest = trustedThinking.values().next().value;
+    if (oldest !== undefined) trustedThinking.delete(oldest);
+  }
+}
 
 /**
  * 本次 applyOutboundSecretMask 的替换回执收集槽（N-PROMPT-SECRET-MASK-FU2）：非 null
@@ -176,8 +218,38 @@ function isEmailCandidate(text: string, offset: number, matched: string, domain:
   return !URL_USERINFO_PREFIX.test(text.slice(0, offset));
 }
 
+/**
+ * 被截断的私钥块（N-PROMPT-SECRET-MASK-FU3）：会话原文先截断再进掩码（会话标题截 500 字、
+ * 建议/归档判断截助手回复……）时，截断点可能落在 PEM 块中间、END 行没了，共享
+ * pem-private-key 规则要求 BEGIN…END 成对，于是头部和半截正文原样外发。
+ * maskSharedRules 先跑，成对的完整块已换成占位符，剩下的 BEGIN 头后面一定没有 END。
+ * 头部后（隔空白或 JSON 转义换行）紧跟密钥正文——≥16 位 base64 或 RFC 1421 的
+ * Proc-Type 头——或者头部之后到文本末尾只剩一小截 base64（截断点落在正文开头），就从
+ * 头部一直掩到文本末尾；PEM 正文不含双引号，遇到双引号（含 JSON 的 `\"`）先收住，免得
+ * 吞掉 toolCalls.arguments 这类 JSON 文本的收尾引号。只提到头部、后面不跟正文的散文和
+ * 代码字面量不命中。
+ */
+const UNTERMINATED_PRIVATE_KEY_PATTERN =
+  /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----(?=(?:\s|\\[nrt])*(?:[A-Za-z0-9+/=]{16}|Proc-Type:|[A-Za-z0-9+/=]*(?:\.{3}|…)?$))(?:[^"\\]|\\[^"])*/g;
+
+/** Case-sensitive Bearer followed by 1–19 token characters at a cut boundary. Plain lowercase words are prose. */
+const BEARER_REMNANT_PATTERN = /\bBearer ([A-Za-z0-9._~+/=-]{1,19}?)(?=\.{3}|…|\r?\n|$)/g;
+
+/** 12–18 digits with single space/dash separators at a cut boundary, with a known issuer prefix and failing full-card validation. */
+const CARD_REMNANT_PATTERN = /(?<![\dA-Za-z.]|[\dA-Za-z]-)(\d(?:[ -]?\d){11,17})([ -]?)(?=\.{3}|…|\r?\n|$)/g;
+
+/** At least two local characters except git, then @ and an optional letter-led domain with no complete TLD at a cut boundary. */
+const EMAIL_REMNANT_PATTERN = /(?<![A-Za-z0-9._%+-])([A-Za-z0-9_%+-][A-Za-z0-9._%+-]+)@([A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.??)?(?=\.{3}|…|\r?\n|$)/g;
+
+function hasKnownCardIssuerPrefix(digits: string): boolean {
+  // These three lengths cover every issuer range in the full-card check.
+  return [13, 15, 16].some((length) => hasKnownCardIssuer(digits.slice(0, length).padEnd(length, '0')));
+}
+
 function maskPrivateRules(text: string): string {
-  let output = text.replace(BEARER_PATTERN, (_matched, token: string) =>
+  let output = text.replace(UNTERMINATED_PRIVATE_KEY_PATTERN, (matched) =>
+    placeholderFor({ type: 'private_key' }, matched));
+  output = output.replace(BEARER_PATTERN, (_matched, token: string) =>
     `Bearer ${placeholderFor({ type: 'bearer_token' }, token)}`);
   output = output.replace(CARD_PATTERN, (matched) => {
     const digits = matched.replace(/[ -]/g, '');
@@ -190,6 +262,20 @@ function maskPrivateRules(text: string): string {
     const email = matched.slice(lead);
     if (email.startsWith('@') || !isEmailCandidate(whole, offset + lead, email, domain)) return matched;
     return matched.slice(0, lead) + placeholderFor({ type: 'email' }, email);
+  });
+  output = output.replace(BEARER_REMNANT_PATTERN, (matched, token: string) =>
+    /^[a-z]+$/.test(token) ? matched : 'Bearer ' + placeholderFor({ type: 'bearer_token' }, token));
+  output = output.replace(CARD_REMNANT_PATTERN, (matched, value: string, separator: string) => {
+    const digits = value.replace(/[ -]/g, '');
+    if (!hasKnownCardIssuerPrefix(digits) || (passesLuhn(digits) && hasKnownCardIssuer(digits))) return matched;
+    return placeholderFor({ type: 'card_number' }, value) + separator;
+  });
+  output = output.replace(EMAIL_REMNANT_PATTERN, (matched, local: string, domain: string | undefined, offset: number, whole: string) => {
+    const lead = offset > 0 && whole[offset - 1] === '\\' && /[ntrbf]/.test(local[0]) ? 1 : 0;
+    const addressLocal = local.slice(lead);
+    if (addressLocal.length < 2 || addressLocal.toLowerCase() === 'git'
+      || /\.[A-Za-z]{2,}\.?$/.test(domain ?? '') || URL_USERINFO_PREFIX.test(whole.slice(0, offset + lead))) return matched;
+    return matched.slice(0, lead) + placeholderFor({ type: 'email' }, matched.slice(lead));
   });
   return output;
 }
@@ -230,13 +316,16 @@ function restoreJsonText(text: string): string {
   });
 }
 
-function maskContent(content: string | MessageContent[]): string | MessageContent[] {
-  if (typeof content === 'string') return maskText(content);
+/** 占位符 → 原值映射里可反查的条目，按值长降序。 */
+type KnownValues = Array<[placeholder: string, value: string]>;
+
+function maskContent(content: string | MessageContent[], knownValues: KnownValues): string | MessageContent[] {
+  if (typeof content === 'string') return maskOutboundText(content, knownValues);
   let changed = false;
   const parts = content.map((part) => {
     // 只掩 text 部件；thinking / compaction / image 部件一律不动。
     if (part.type === 'text' && typeof part.text === 'string') {
-      const masked = maskText(part.text);
+      const masked = maskOutboundText(part.text, knownValues);
       if (masked !== part.text) {
         changed = true;
         return { ...part, text: masked };
@@ -247,12 +336,72 @@ function maskContent(content: string | MessageContent[]): string | MessageConten
   return changed ? parts : content;
 }
 
-/** 出云掩码：任何角色（含 system）的 content / toolCalls[].arguments / toolCallText。不改动入参。 */
+/**
+ * 反查的原值门槛：本进程被规则认出过一次的原值，至少 8 位、且形如令牌——含字母，并含数字或
+ * 标识符字符（字母 / 数字 / 下划线）之外的符号。纯单词 / 纯标识符 / 纯数字不反查：
+ * `MY_PASSWORD=password` 这类弱值若按子串替换，之后每一轮出云文本里的「password」都会变成
+ * 占位符；url-query-token / session-cookie-assignment 的值还可以只有一两个字符（`?token=1`）。
+ * 8 与 registry 里 env-secret-assignment / openai-key 的值下限一致。
+ */
+const REVERSE_LOOKUP_MIN_VALUE_LENGTH = 8;
+
+function isReverseLookupValue(value: string): boolean {
+  return value.length >= REVERSE_LOOKUP_MIN_VALUE_LENGTH
+    && /[A-Za-z]/.test(value)
+    && (/\d/.test(value) || /[^A-Za-z0-9_]/.test(value));
+}
+
+/** 占位符里嵌的种类：`{{SECRET_<KIND>_<8hex>}}` → `<KIND>`（回执用）。 */
+function placeholderKind(placeholder: string): string {
+  return placeholder.slice('{{SECRET_'.length, placeholder.length - '_'.length - 8 - '}}'.length);
+}
+
+/**
+ * 出云文本掩码：先规则，后反查。
+ * 反查 = 把本进程已知的原值换回各自的占位符。回包还原过的文本会落库，并随历史、后续建议 /
+ * 归档判断这类带着对话原文的提示词再次出云；模型把占位符写在规则形态之外（`令牌 {{SECRET_…}}`），
+ * 还原后规则认不出裸值，下一轮就原样出云了。反查补上这一段：占位符与厂商当初收到的是同一串
+ * （同值同占位符），模型看到的是它自己写过的那串。knownValues 按值长降序：短值是长值的一部分时，
+ * 长的先替，免得短值把长值截胡成半截。进程重启后映射为空，反查与规则都管不到模型裸写的值——所以 thinking 只回放本进程还原过的（见 trustedThinking），正文 / 工具参数不在此列。
+ *
+ * 顺序不能反：规则只该吃明文。env-secret 的值字符集含 `{` 不含 `}`，`KEY={{SECRET_…}}`
+ * 再过一遍规则会被掩成嵌套占位符（`KEY={{SECRET_ENV_SECRET_…}}}}`）并把半截占位符记成原值。
+ * json：文本是 JSON 串（toolCalls.arguments）时原值以 JSON 转义形态出现，按转义形态找。
+ */
+function maskOutboundText(text: string, knownValues: KnownValues, json = false): string {
+  let output = maskText(text);
+  for (const [placeholder, value] of knownValues) {
+    const escaped = json ? JSON.stringify(value).slice(1, -1) : value;
+    const forms = escaped === value ? [value] : [escaped, value];
+    for (const form of forms) {
+      if (!output.includes(form)) continue;
+      output = output.replaceAll(form, placeholder);
+      replacementReceipt?.push({ kind: placeholderKind(placeholder), placeholder });
+    }
+  }
+  return output;
+}
+
+/**
+ * 出云掩码：任何角色（含 system）的 content / toolCalls[].arguments / toolCallText /
+ * thinking（字符串字段；来历不明的置空）。不改动入参。
+ */
 function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
   let changed = false;
+  // 反查表：映射一变就重排——本请求里排在前面的消息刚掩出来的原值，排在后面的消息就要用得上
+  // （重启后的首个请求、中途打开开关时，密钥的原话和模型对它的裸写都在这一份历史里）。
+  let knownValues: KnownValues = [];
+  let knownSize = -1;
+  let untrustedThinking = 0;
   const masked = messages.map((message) => {
+    if (knownSize !== placeholderToValue.size) {
+      knownSize = placeholderToValue.size;
+      knownValues = [...placeholderToValue]
+        .filter(([, value]) => isReverseLookupValue(value))
+        .sort(([, a], [, b]) => b.length - a.length);
+    }
     let next = message;
-    const content = maskContent(message.content);
+    const content = maskContent(message.content, knownValues);
     if (content !== message.content) {
       next = { ...next, content };
       changed = true;
@@ -260,7 +409,7 @@ function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
     if (message.toolCalls) {
       const sourceToolCalls = message.toolCalls;
       const toolCalls = sourceToolCalls.map((toolCall) => {
-        const args = maskText(toolCall.arguments);
+        const args = maskOutboundText(toolCall.arguments, knownValues, true);
         return args === toolCall.arguments ? toolCall : { ...toolCall, arguments: args };
       });
       if (toolCalls.some((toolCall, index) => toolCall !== sourceToolCalls[index])) {
@@ -269,14 +418,27 @@ function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
       }
     }
     if (typeof message.toolCallText === 'string') {
-      const toolCallText = maskText(message.toolCallText);
+      const toolCallText = maskOutboundText(message.toolCallText, knownValues);
       if (toolCallText !== message.toolCallText) {
         next = { ...next, toolCallText };
         changed = true;
       }
     }
+    if (typeof message.thinking === 'string' && message.thinking !== '') {
+      // 来历不明的 thinking 置空而不是尽力掩：见 trustedThinking 注释（fail-closed）。
+      const trusted = trustedThinking.has(thinkingDigest(message.thinking));
+      if (!trusted) untrustedThinking += 1;
+      const thinking = trusted ? maskOutboundText(message.thinking, knownValues) : '';
+      if (thinking !== message.thinking) {
+        next = { ...next, thinking };
+        changed = true;
+      }
+    }
     return next;
   });
+  if (untrustedThinking > 0) {
+    logger.warn('Outbound mask: replayed thinking not restored by this process was blanked', { count: untrustedThinking });
+  }
   return changed ? masked : messages;
 }
 
@@ -307,12 +469,21 @@ function restoreStringLeaves(value: unknown): unknown {
   return value;
 }
 
-/** 回包还原：content / contentParts 文本件 / toolCalls 参数。thinking 与 responsesOutput 不动。 */
+/**
+ * 回包还原：content / contentParts 文本件 / toolCalls 参数 / thinking（落库与展示用的原值）。
+ * responsesOutput 不动：它原样回放给 /responses，保持厂商给的形态。
+ */
 function restoreModelResponse(response: ModelResponse): ModelResponse {
   let next = response;
   if (typeof response.content === 'string') {
     const restored = restoreText(response.content);
     if (restored !== response.content) next = { ...next, content: restored };
+  }
+  if (typeof response.thinking === 'string') {
+    const restored = restoreText(response.thinking);
+    if (restored !== response.thinking) next = { ...next, thinking: restored };
+    // 落库的就是这一串（response.thinking 原样入库），回放时凭它认出「本进程还原过」。
+    trustThinking(restored);
   }
   if (response.contentParts) {
     let changed = false;
@@ -357,13 +528,16 @@ function splitUnfinishedTail(text: string): SplitTail {
 }
 
 /**
- * 流回调包装：text 与 tool_call_delta.argumentsDelta 里的占位符还原后下发；疑似被
- * 分片劈开的占位符尾巴扣到下一个 chunk 或 complete/error 再冲刷。reasoning 不还原。
+ * 流回调包装：text / reasoning / tool_call_delta.argumentsDelta 里的占位符还原后下发；疑似被
+ * 分片劈开的占位符尾巴扣到下一个同类 chunk 或 complete/error/stream_break 再冲刷。reasoning
+ * 与 text 各有各的缓冲（两条通道不会互相续完占位符）：reasoning 尾巴只等下一条 reasoning，
+ * 其余携带可还原文本的 chunk（text / tool_call_*）到来前先冲刷，保持「思考在前」的顺序。
  */
 function createStreamRestorer(onStream: StreamCallback): StreamCallback {
   let pendingText = '';
   let pendingArguments = '';
   let pendingArgumentsIndex: number | undefined;
+  let pendingReasoning = '';
 
   const emit = (chunk: string | StreamChunk): void | Promise<void> => onStream(chunk);
 
@@ -373,6 +547,13 @@ function createStreamRestorer(onStream: StreamCallback): StreamCallback {
     pendingText = '';
     // 走 text 通道形状（与正常下发一致），别发裸字符串让只认 typed chunk 的消费方丢字。
     await emit({ type: 'text', content: tail });
+  };
+
+  const flushReasoning = async (): Promise<void> => {
+    if (pendingReasoning === '') return;
+    const tail = pendingReasoning;
+    pendingReasoning = '';
+    await emit({ type: 'reasoning', content: tail });
   };
 
   const flushArguments = async (): Promise<void> => {
@@ -385,13 +566,23 @@ function createStreamRestorer(onStream: StreamCallback): StreamCallback {
 
   return async (chunk: string | StreamChunk): Promise<void> => {
     if (typeof chunk === 'string') {
+      await flushReasoning();
       const { emit: toEmit, hold } = splitUnfinishedTail(restoreText(pendingText + chunk));
       pendingText = hold;
       if (toEmit !== '') await emit(toEmit);
       return;
     }
     switch (chunk.type) {
+      case 'reasoning': {
+        const { emit: toEmit, hold } = splitUnfinishedTail(
+          restoreText(pendingReasoning + (chunk.content ?? '')),
+        );
+        pendingReasoning = hold;
+        if (toEmit !== '') await emit({ ...chunk, content: toEmit });
+        return;
+      }
       case 'text': {
+        await flushReasoning();
         const { emit: toEmit, hold } = splitUnfinishedTail(restoreText(pendingText + (chunk.content ?? '')));
         pendingText = hold;
         if (toEmit !== '') await emit({ ...chunk, content: toEmit });
@@ -399,11 +590,13 @@ function createStreamRestorer(onStream: StreamCallback): StreamCallback {
       }
       case 'tool_call_start': {
         // 工具参数不可能续完文本占位符，先冲文本尾巴。
+        await flushReasoning();
         await flushText();
         await emit(chunk);
         return;
       }
       case 'tool_call_delta': {
+        await flushReasoning();
         await flushText();
         const toolCall = chunk.toolCall ?? { index: 0 };
         if (pendingArgumentsIndex !== undefined && toolCall.index !== pendingArgumentsIndex) {
@@ -422,13 +615,15 @@ function createStreamRestorer(onStream: StreamCallback): StreamCallback {
       case 'complete':
       case 'error':
       case 'stream_break': {
+        await flushReasoning();
         await flushText();
         await flushArguments();
         await emit(chunk);
         return;
       }
       default:
-        // reasoning / usage / token_estimate / reconnecting：不携带可还原文本，直通。
+        // usage / token_estimate / reconnecting：不携带可还原文本，直通（也不冲刷尾巴——
+        // 断流续接后同一条通道还会接着来）。
         await emit(chunk);
         return;
     }

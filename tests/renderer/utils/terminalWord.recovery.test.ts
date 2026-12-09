@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TraceProjection } from '../../../src/shared/contract/trace';
 import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProjection';
 import {
+  classifyToolSteps,
   countToolSteps,
   resolveBackgroundTerminalKey,
   resolveRunTerminalKey,
@@ -82,6 +83,57 @@ for (const source of ['foreground projection', 'background stored results', 'bac
   });
 }
 
+it('a sealed bash that never ran does not mark the finished deliverable incomplete', () => {
+  const projection: TraceProjection = {
+    sessionId: 'deck', activeTurnIndex: 0,
+    turns: [{
+      turnId: 'deck-turn', turnNumber: 1, startTime: 100, status: 'completed',
+      nodes: [
+        { id: 'user', type: 'user', content: '把表做成汇报', timestamp: 100 },
+        {
+          id: 'bash', type: 'tool_call', content: '', timestamp: 101,
+          toolCall: {
+            id: 'bash-1', name: 'Bash',
+            args: { command: 'ls 门店销售汇报-2026Q3.pptx' },
+            success: false, result: '未执行',
+            metadata: { skipped: true, bounced: true, code: 'TOOL_DISABLED_FOR_RUN' },
+          },
+        },
+        {
+          id: 'glob', type: 'tool_call', content: '', timestamp: 102,
+          toolCall: {
+            id: 'glob-1', name: 'Glob', args: { pattern: '**/*.pptx' },
+            success: true, result: '门店销售汇报-2026Q3.pptx',
+          },
+        },
+      ],
+    }],
+  };
+  const run = buildRunUiState({ projection, sessionId: 'deck', sessionStatus: 'idle' });
+  expect(run.toolStepOutcome).toEqual({ failed: 0, total: 2 });
+  expect(resolveRunTerminalKey(run)).toBe('completed');
+});
+
+it('a bash that actually ran and failed still warns even if the seal flag is also set', () => {
+  const projection: TraceProjection = {
+    sessionId: 'deck', activeTurnIndex: 0,
+    turns: [{
+      turnId: 'deck-turn', turnNumber: 1, startTime: 100, status: 'completed',
+      nodes: [{
+        id: 'bash', type: 'tool_call', content: '', timestamp: 101,
+        toolCall: {
+          id: 'bash-1', name: 'Bash', args: { command: 'python3 build.py' },
+          success: false, result: 'exit 1',
+          metadata: { skipped: true, executed: true },
+        },
+      }],
+    }],
+  };
+  const run = buildRunUiState({ projection, sessionId: 'deck', sessionStatus: 'idle' });
+  expect(run.toolStepOutcome).toEqual({ failed: 1, total: 1 });
+  expect(resolveRunTerminalKey(run)).toBe('failed-tool');
+});
+
 it('background result arrival order cannot turn an earlier success into a later retry', () => {
   const result = countToolSteps([
     { toolCalls: [
@@ -153,5 +205,121 @@ describe('failed foreground read recovered by a background delegate_task', () =>
 
   it('a delegation that came before the failure recovers nothing', () => {
     expect(run([delegate('Read a.pdf'), failedRead], [task()])).toBe('completed-with-warnings');
+  });
+});
+
+describe('delegate prompt with a read verb glued to the file name', () => {
+  const delegate = (prompt: string) => ({ id: 'deleg-1', name: 'delegate_task', arguments: { prompt }, success: true });
+  const tasks = [{ toolCallId: 'deleg-1', status: 'completed' }];
+  const outcome = (steps: Array<{ id?: string; name: string; arguments: Record<string, unknown>; success: boolean }>) =>
+    resolveRunTerminalKey({ status: 'completed', toolStepOutcome: classifyToolSteps(steps, tasks) });
+
+  it('glued 读取 names and recovers the failed 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('读取合同.pdf')])).toBe('completed');
+  });
+
+  it('glued 打开 names and recovers the failed 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('打开合同.pdf')])).toBe('completed');
+  });
+
+  it('glued noun prefix 备份合同.pdf still does not name 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('备份合同.pdf')])).toBe('completed-with-warnings');
+  });
+
+  it('a verb glued to a longer name 读取备份合同.pdf does not name 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('读取备份合同.pdf')])).toBe('completed-with-warnings');
+  });
+
+  it('a longer name ending in verb characters 未读合同.pdf does not name 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('未读合同.pdf')])).toBe('completed-with-warnings');
+  });
+
+  it('a 读-compound does not name the file starting with its second character', () => {
+    expect(outcome([read('取数据.csv', false), delegate('读取数据.csv')])).toBe('completed-with-warnings');
+    expect(outcome([read('完数据.csv', false), delegate('读完数据.csv')])).toBe('completed-with-warnings');
+    expect(outcome([read('者来信.csv', false), delegate('读者来信.csv')])).toBe('completed-with-warnings');
+  });
+
+  it('a verb phrase with an aspect or agent suffix does not name the glued file', () => {
+    expect(outcome([read('完合同.pdf', false), delegate('打开完合同.pdf')])).toBe('completed-with-warnings');
+    expect(outcome([read('者合同.pdf', false), delegate('审阅者合同.pdf')])).toBe('completed-with-warnings');
+  });
+});
+
+describe('extensionless file targets recovered by a delegate_task prompt', () => {
+  type LedgerTask = NonNullable<Parameters<typeof buildRunUiState>[0]['backgroundTasks']>[number];
+  const delegate = (prompt: string, id = 'deleg-1') => ({ id, name: 'delegate_task', arguments: { title: 'read', prompt }, success: true });
+  const task = (over: Partial<LedgerTask> = {}): LedgerTask => ({ toolCallId: 'deleg-1', status: 'completed', ...over });
+  const run = (calls: Array<{ id?: string; name: string; arguments: Record<string, unknown>; success: boolean }>, tasks: LedgerTask[]) => {
+    const projection: TraceProjection = {
+      sessionId: 's', activeTurnIndex: 0,
+      turns: [{
+        turnId: 't', turnNumber: 1, startTime: 1, status: 'completed',
+        nodes: calls.map((call, index) => ({
+          id: `n-${index}`, type: 'tool_call', content: '', timestamp: 1 + index,
+          toolCall: { id: call.id ?? `c-${index}`, name: call.name, args: call.arguments, success: call.success, result: 'done' },
+        })),
+      }],
+    };
+    return resolveRunTerminalKey(buildRunUiState({ projection, sessionId: 's', sessionStatus: 'idle', backgroundTasks: tasks }));
+  };
+  const failedRead = (args: Record<string, unknown>) => ({ name: 'Read', arguments: args, success: false });
+
+  it('completed delegation naming Makefile recovers a failed file_path read', () => {
+    expect(run([failedRead({ file_path: 'Makefile' }), delegate('Read Makefile and summarize it')], [task()])).toBe('completed');
+  });
+
+  it('completed delegation naming LICENSE recovers a failed path read', () => {
+    expect(run([failedRead({ path: 'LICENSE' }), delegate('Read LICENSE and summarize it')], [task()])).toBe('completed');
+  });
+
+  it.each(['running', 'failed', 'cancelled'])('%s delegation keeps the warning', (status) => {
+    expect(run([failedRead({ file_path: 'Makefile' }), delegate('Read Makefile')], [task({ status: status as LedgerTask['status'] })])).toBe('completed-with-warnings');
+  });
+
+  it('failed WebFetch URLs are never file targets, even when the prompt names a URL segment', () => {
+    const statusFetch = { name: 'WebFetch', arguments: { url: 'https://example.com/status' }, success: false };
+    expect(run([statusFetch, delegate('Check the status of the build')], [task()])).toBe('completed-with-warnings');
+    const makeFetch = { name: 'WebFetch', arguments: { url: 'https://example.com/Makefile' }, success: false };
+    expect(run([makeFetch, delegate('Read Makefile and summarize it')], [task()])).toBe('completed-with-warnings');
+  });
+
+  it('look-alike file names in the prompt do not recover Makefile', () => {
+    expect(run([failedRead({ file_path: 'Makefile' }), delegate('Read Makefile.bak')], [task()])).toBe('completed-with-warnings');
+    expect(run([failedRead({ file_path: 'Makefile' }), delegate('Read MyMakefile')], [task()])).toBe('completed-with-warnings');
+  });
+
+  it('a Search pattern naming Makefile is not a file target', () => {
+    const search = { name: 'Search', arguments: { pattern: 'Makefile' }, success: false };
+    expect(run([search, delegate('Read Makefile')], [task()])).toBe('completed-with-warnings');
+  });
+
+  it('the same extensionless name in a different directory is not recovered', () => {
+    expect(run([failedRead({ file_path: 'src/a/Makefile' }), delegate('Read src/b/Makefile')], [task()])).toBe('completed-with-warnings');
+  });
+
+  it('a directory path arg is not recovered by a prompt naming a file inside it', () => {
+    const listDirectory = { name: 'ListDirectory', arguments: { path: 'docs' }, success: false };
+    expect(run([listDirectory, delegate('Read docs/README.md')], [task()])).toBe('completed-with-warnings');
+    const grep = { name: 'Grep', arguments: { pattern: 'foo', path: 'src' }, success: false };
+    expect(run([grep, delegate('Read src/main.ts')], [task()])).toBe('completed-with-warnings');
+  });
+
+  it('a directory path arg is not recovered by a bare mention of its name', () => {
+    const listDirectory = { name: 'ListDirectory', arguments: { path: '/ws/my-app' }, success: false };
+    expect(run([listDirectory, delegate('Summarize my-app')], [task()])).toBe('completed-with-warnings');
+    const grep = { name: 'Grep', arguments: { pattern: 'foo(', path: 'src' }, success: false };
+    expect(run([grep, delegate('Search src for foo')], [task()])).toBe('completed-with-warnings');
+  });
+
+  it('a file path arg on a file-path tool is still recovered', () => {
+    const analyze = { name: 'image_analyze', arguments: { path: '封面' }, success: false };
+    expect(run([analyze, delegate('分析 封面')], [task()])).toBe('completed');
+  });
+
+  it('two failed files need both names in the prompt', () => {
+    const calls = [failedRead({ file_path: 'Makefile' }), failedRead({ file_path: 'a.pdf' })];
+    expect(run([...calls, delegate('Read Makefile')], [task()])).toBe('completed-with-warnings');
+    expect(run([...calls, delegate('Read Makefile and a.pdf')], [task()])).toBe('completed');
   });
 });

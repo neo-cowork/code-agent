@@ -1,0 +1,147 @@
+// ============================================================================
+// 本轮命令输出与最终回复里报告的、盘上核对过的本轮新文件
+// （N-FIX-DELIVERABLE-CHECK-FALSE-NOT-GENERATED-CSV）
+//
+// 交付物收尾核对以前只认三处「本轮写过」的账：outputPath / changedFiles / nudge 修改账。
+// Bash/脚本写出的文件三处都没有（修改账只记工作目录内），于是明明写出了 Excel，还被追加
+// 「文件本轮没有生成」。这里补第四处来源，判据是盘上事实而不是模型声明：
+//   · 命令输出（Bash / Process / task_output）里报告的文件；
+//   · 最终回复里链接到的文件。
+// 两者都经 commandProducedFiles 核对文件存在、非空及本轮时间。
+// 收尾核对和 Bash 沿用成品发现规则，最终回复挂卡还可纳入工作区内的过程材料。
+// ============================================================================
+
+import type { Message, ToolResult } from '../../../shared/contract';
+import { resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
+import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
+import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
+import { createFileArtifact } from '../../tools/artifacts/artifactMeta';
+import {
+  collectReportedFilesOnDisk,
+  isCommandOutputTool,
+} from '../../tools/artifacts/commandProducedFiles';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { currentMessages } from './documentEvidenceBoundary';
+
+interface ProducedFileInput {
+  messages: readonly Message[];
+  workingDirectory: string;
+}
+
+function toolNamesById(messages: readonly Message[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) names.set(call.id, call.name);
+  }
+  return names;
+}
+
+/** 库里还原出来的旧行可能没有配对的调用：退回结果自带 artifact 的 sourceTool。 */
+function artifactSourceTool(metadata: Record<string, unknown> | undefined): string | undefined {
+  const artifact = metadata?.artifact;
+  if (!artifact || typeof artifact !== 'object') return undefined;
+  const sourceTool = (artifact as { sourceTool?: unknown }).sourceTool;
+  return typeof sourceTool === 'string' ? sourceTool : undefined;
+}
+
+/** 命令的工作目录取结果里记的 process.cwd；没有就按会话工作目录解析相对路径。 */
+function commandWorkingDirectory(result: ToolResult, fallback: string): string {
+  const process = result.metadata?.process;
+  const cwd = process && typeof process === 'object' ? (process as { cwd?: unknown }).cwd : undefined;
+  return typeof cwd === 'string' && cwd.trim() ? cwd : fallback;
+}
+
+function commandOutputText(result: ToolResult): string {
+  const metaOutput = result.metadata?.output;
+  return [
+    result.output,
+    result.error,
+    typeof metaOutput === 'string' ? metaOutput : undefined,
+  ].filter((part): part is string => typeof part === 'string' && part.trim().length > 0).join('\n');
+}
+
+/**
+ * 本轮命令/脚本输出里报告的、盘上核对过的新文件（绝对路径）。
+ * 失败的命令也看：脚本先存盘、后在别的行报错是常事，文件在不在由盘决定。
+ */
+function collectCommandProducedPaths(input: ProducedFileInput): string[] {
+  const names = toolNamesById(input.messages);
+  const window = currentMessages(input.messages);
+  const sinceMs = window.find((message) => message.role === 'user')?.timestamp ?? 0;
+  const paths: string[] = [];
+  for (const message of window) {
+    for (const result of message.toolResults ?? []) {
+      if (!isCommandOutputTool(names.get(result.toolCallId) ?? artifactSourceTool(result.metadata))) continue;
+      const text = commandOutputText(result);
+      if (!text) continue;
+      for (const file of collectReportedFilesOnDisk(text, {
+        cwd: commandWorkingDirectory(result, input.workingDirectory),
+        sinceMs,
+      })) {
+        if (!paths.includes(file.path)) paths.push(file.path);
+      }
+    }
+  }
+  return paths;
+}
+
+/**
+ * 回复里的链接以哪一刻为「本轮起点」：最后一条不是后台唤醒消息的 user 消息。
+ * 后台唤醒轮的唤醒消息是宿主脚手架；被唤醒汇报的文件是用户那条请求派出去的后台任务写的，
+ * 早于唤醒、晚于请求——按唤醒消息算就成了「旧文件」。
+ */
+function replyFreshnessAnchor(messages: readonly Message[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'user' && !isBackgroundWakeMessage(message)) return message.timestamp;
+  }
+  return 0;
+}
+
+/** 最终回复里链接到的、盘上核对过的本轮新文件（绝对路径）。 */
+function collectReplyProducedPaths(input: ProducedFileInput & { finalText: string }, forReplyArtifacts = false): string[] {
+  return collectReportedFilesOnDisk(input.finalText, {
+    cwd: input.workingDirectory,
+    sinceMs: replyFreshnessAnchor(input.messages),
+    forReplyArtifacts,
+  }).map((file) => file.path);
+}
+
+/** 本轮写出的文件里「命令输出 / 最终回复报告的」那一部分：两处来源合并去重后的绝对路径。 */
+export function collectProducedPathsThisRun(input: ProducedFileInput & { finalText?: string }): string[] {
+  const paths = collectCommandProducedPaths(input);
+  if (!input.finalText) return paths;
+  for (const filePath of collectReplyProducedPaths({ messages: input.messages, workingDirectory: input.workingDirectory, finalText: input.finalText })) {
+    if (!paths.includes(filePath)) paths.push(filePath);
+  }
+  return paths;
+}
+
+/** 本会话工具结果已经挂过的文件路径（NFC 归一化）：回复再链接到它们时不重复挂。 */
+function toolCarriedFilePaths(messages: readonly Message[]): Set<string> {
+  const carried = new Set<string>();
+  for (const message of messages) {
+    for (const result of message.toolResults ?? []) {
+      for (const artifact of collectToolArtifactsFromMetadata(result.metadata)) {
+        if (artifact.path) carried.add(artifact.path.normalize('NFC'));
+      }
+    }
+  }
+  return carried;
+}
+
+/**
+ * 最终回复链接到、本轮工具结果却没报过的新文件 → 挂到最终消息上的文件 artifact
+ * （与工具结果里的 artifact 同一形状，聊天流和概览按同一条产物链列出）。
+ * 典型来源：派出去的后台任务在别的记录里跑，文件路径只随结果摘要回到这条回复里。
+ * 没有这样的文件时返回 undefined。
+ */
+export async function collectReplyFileArtifacts(input: ProducedFileInput & { finalText: string }): Promise<ToolArtifact[] | undefined> {
+  const carried = toolCarriedFilePaths(input.messages);
+  const paths = collectReplyProducedPaths(input, true).filter((filePath) => !carried.has(filePath.normalize('NFC')));
+  if (paths.length === 0) return undefined;
+  const artifacts = await Promise.all(paths.map((filePath) => createFileArtifact(
+    filePath, 'assistant', undefined, { role: resolveWrittenFileArtifactRole(filePath) },
+  ).catch(() => undefined)));
+  return artifacts.filter((artifact): artifact is ToolArtifact => artifact !== undefined);
+}

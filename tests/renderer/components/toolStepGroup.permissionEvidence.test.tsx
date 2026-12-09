@@ -5,8 +5,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import type { TraceNode } from '../../../src/shared/contract/trace';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { en } from '../../../src/renderer/i18n/en';
 
 const state = vi.hoisted(() => ({
+  language: 'zh' as 'zh' | 'en',
   resolved: [] as PermissionRequest[],
   pending: null as PermissionRequest | null,
   sendPrompt: vi.fn(async () => undefined),
@@ -14,7 +16,13 @@ const state = vi.hoisted(() => ({
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
+  const { en } = await import('../../../src/renderer/i18n/en');
+  return {
+    useI18n: () => ({
+      t: state.language === 'en' ? en : zh,
+      language: state.language,
+    }),
+  };
 });
 vi.mock('../../../src/renderer/stores/appStore', () => ({
   useAppStore: (selector: (value: Record<string, unknown>) => unknown) => selector({
@@ -35,6 +43,7 @@ vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
 }));
 
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
+import { mailDraftRecipientError } from '../../../src/host/tools/modules/connectors/mailRecipientCheck';
 
 const toolNode: TraceNode = {
   id: 'node-tmeet',
@@ -67,6 +76,7 @@ function resolved(decision: PermissionRequest['decision'], linked = true): Permi
 
 afterEach(() => {
   cleanup();
+  state.language = 'zh';
   state.resolved = [];
   state.pending = null;
   state.sendPrompt.mockClear();
@@ -168,6 +178,187 @@ describe('ToolStepGroup resolved permission evidence', () => {
       expect(rows[1]).not.toContain('共');
       expect(rows[1]).not.toContain('你已允许');
       expect(rows[2]).toContain('共 2 次');
+    });
+  });
+
+  describe('用户拒绝后的下一步指引（N-FIX-FIX-PERM-DENY-ENGLISH-COPY-FU2）', () => {
+    const deniedWriteNode: TraceNode = {
+      id: 'node-write-denied',
+      type: 'tool_call',
+      content: '',
+      timestamp: 1,
+      toolCall: {
+        id: 'call-write-denied',
+        name: 'Write',
+        args: { file_path: '/outside/summary.md', content: 'notes' },
+        result: 'Permission denied by user.',
+        success: false,
+      },
+    };
+    const deniedWriteReq = (decision: PermissionRequest['decision']): PermissionRequest => ({
+      id: `perm-write-${decision}`,
+      sessionId: 'session-1',
+      parentToolUseId: 'call-write-denied',
+      tool: 'Write',
+      type: 'file_write',
+      details: { path: '/outside/summary.md' } as PermissionRequest['details'],
+      timestamp: 1,
+      resolved: true,
+      decision,
+    });
+
+    it('zh 拒绝态：组头原因行和权限决策详情均包含下一步指引，且拒绝短语只出现一次', () => {
+      state.language = 'zh';
+      state.resolved = [deniedWriteReq('deny')];
+      render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const header = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(header).toContain(zh.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(header.match(/审批被拒绝/g)).toHaveLength(1);
+      expect(header).toContain(zh.decisionCard.permission.deniedNextStep);
+
+      const details = screen.getByTestId('permission-decision-details').textContent ?? '';
+      expect(details).toContain('未获批准 · 审批被拒绝');
+      expect(details).toContain(zh.decisionCard.permission.deniedNextStep);
+    });
+
+    it('en 拒绝态：组头原因行和权限决策详情均为纯英文且包含下一步指引', () => {
+      state.language = 'en';
+      state.resolved = [deniedWriteReq('deny')];
+      render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const header = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(header).toContain(en.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(header.match(/The approval was denied/g)).toHaveLength(1);
+      expect(header).toContain(en.decisionCard.permission.deniedNextStep);
+      expect(header).not.toMatch(/[\u4e00-\u9fff]/);
+
+      const details = screen.getByTestId('permission-decision-details').textContent ?? '';
+      expect(details).toContain('Not approved · The approval was denied');
+      expect(details).toContain(en.decisionCard.permission.deniedNextStep);
+      expect(details).not.toMatch(/[\u4e00-\u9fff]/);
+    });
+
+    it('超时态不附带拒绝下一步指引，并保留重试按钮与原超时文案（zh / en）', () => {
+      state.language = 'zh';
+      state.resolved = [deniedWriteReq('timeout')];
+      const { unmount } = render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const zhHeader = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(zhHeader).toContain(zh.outcomeWords['failed-timeout'].timeline.reason);
+      expect(zhHeader).not.toContain(zh.decisionCard.permission.deniedNextStep);
+      const zhEvidence = screen.getByTestId('permission-decision-evidence').textContent ?? '';
+      expect(zhEvidence).toContain('已中断 · 等待回答或权限确认超时');
+      expect(zhEvidence).not.toContain(zh.decisionCard.permission.deniedNextStep);
+      fireEvent.click(screen.getByRole('button', { name: zh.decisionCard.permission.retry }));
+      expect(state.sendPrompt).toHaveBeenCalledWith(zh.decisionCard.permission.retryPrompt);
+      unmount();
+
+      state.language = 'en';
+      state.sendPrompt.mockClear();
+      render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const enHeader = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(enHeader).toContain(en.outcomeWords['failed-timeout'].timeline.reason);
+      expect(enHeader).not.toContain(en.decisionCard.permission.deniedNextStep);
+      const enEvidence = screen.getByTestId('permission-decision-evidence').textContent ?? '';
+      expect(enEvidence).toContain('Interrupted · Waiting for an answer or permission timed out');
+      expect(enEvidence).not.toContain(en.decisionCard.permission.deniedNextStep);
+      fireEvent.click(screen.getByRole('button', { name: en.decisionCard.permission.retry }));
+      expect(state.sendPrompt).toHaveBeenCalledWith(en.decisionCard.permission.retryPrompt);
+    });
+
+    it('永久拒绝（decision=never）不承诺审批卡会重新出现（zh / en）', () => {
+      state.language = 'zh';
+      state.resolved = [deniedWriteReq('never')];
+      const { unmount } = render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const zhHeader = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(zhHeader).toContain(zh.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(zhHeader).not.toContain(zh.decisionCard.permission.deniedNextStep);
+      const zhDetails = screen.getByTestId('permission-decision-details').textContent ?? '';
+      expect(zhDetails).toContain('未获批准 · 审批被拒绝');
+      expect(zhDetails).not.toContain(zh.decisionCard.permission.deniedNextStep);
+      expect(screen.queryByTestId('permission-decision-denied-next-step')).toBeNull();
+      unmount();
+
+      state.language = 'en';
+      render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const enHeader = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(enHeader).toContain(en.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(enHeader).not.toContain(en.decisionCard.permission.deniedNextStep);
+      const enDetails = screen.getByTestId('permission-decision-details').textContent ?? '';
+      expect(enDetails).toContain('Not approved · The approval was denied');
+      expect(enDetails).not.toContain(en.decisionCard.permission.deniedNextStep);
+      expect(screen.queryByTestId('permission-decision-denied-next-step')).toBeNull();
+    });
+  });
+
+  // N-FIX-MAIL-DRAFT-INVALID-ARGS-AFTER-APPROVAL-CONTRADICT（realrun137）：批准后没成功的邮件草稿，同一行组里
+  // 曾同时写「你已允许 · 邮件 · 保存了邮件草稿」和「保存邮件草稿未成功」。回执只说批准了什么，结论只在失败行给一次；
+  // 展开详情不露写给模型的英文原文与旧的 `to must be …`。
+  describe('邮件草稿批准后没成功：一个结论', () => {
+    const args = { subject: '本周进度', to: ['请填写同事邮箱'], content: '- 完成登录页' };
+    const hostMessage = mailDraftRecipientError(args)!;
+    const allowedDraft: PermissionRequest = {
+      id: 'perm-mail', sessionId: 'session-1', parentToolUseId: 'call-mail', tool: 'mail_draft', type: 'file_write',
+      details: args as PermissionRequest['details'], timestamp: 1, resolved: true, decision: 'once',
+    };
+    const draftNode = (result: string, success: boolean, metadata?: Record<string, unknown>): TraceNode => ({
+      id: 'node-mail', type: 'tool_call', content: '', timestamp: 1,
+      toolCall: { id: 'call-mail', name: 'mail_draft', args, result, success, metadata },
+    });
+    function renderExpanded(node: TraceNode): string {
+      const { container } = render(<ToolStepGroup nodes={[node]} sessionId="session-1" defaultExpanded />);
+      fireEvent.click(screen.getByTestId('tool-call-row-mail_draft'));
+      return container.textContent ?? '';
+    }
+
+    it.each([
+      ['MAIL_RECIPIENT_REQUIRED', hostMessage],
+      ['INVALID_ARGS', 'to must be a non-empty array of strings'],
+    ])('zh：%s 失败时回执不写完成时，整组不同时出现「保存了邮件草稿」与「未成功」', (code, error) => {
+      state.resolved = [allowedDraft];
+      const text = renderExpanded(draftNode(error, false, { code }));
+
+      expect(screen.getByTestId('permission-decision-evidence').textContent).toContain('你已允许 · 邮件 · 保存邮件草稿');
+      expect(text).toContain('邮件 · 保存邮件草稿未成功');
+      expect(text.includes('保存了邮件草稿') && text.includes('未成功')).toBe(false);
+      expect(text).not.toContain('to must be');
+      expect(text).not.toContain(hostMessage);
+    });
+
+    it('zh：缺收件人只给一句人话（折叠行与展开详情同一句），不提供查看英文原文', () => {
+      state.resolved = [allowedDraft];
+      const text = renderExpanded(draftNode(hostMessage, false, { code: 'MAIL_RECIPIENT_REQUIRED' }));
+      const sentence = zh.toolStepHumanize.rawFailureCodes.MAIL_RECIPIENT_REQUIRED;
+
+      expect(screen.getAllByRole('button', { expanded: true })[0].textContent).toContain(sentence);
+      expect(text.split(sentence).length - 1).toBeGreaterThanOrEqual(2);
+      expect(text).not.toContain(zh.rendererHumanPipe.toolDetails.viewRawError);
+      expect(text).not.toContain('MAIL_RECIPIENT_REQUIRED');
+      expect(text).not.toMatch(/Ask the user|mail_draft/);
+    });
+
+    it('en：回执是请求的动作原形，失败句是英文人话', () => {
+      state.language = 'en';
+      state.resolved = [allowedDraft];
+      const text = renderExpanded(draftNode(hostMessage, false, { code: 'MAIL_RECIPIENT_REQUIRED' }));
+      const evidence = screen.getByTestId('permission-decision-evidence').querySelector('summary')?.textContent ?? '';
+
+      expect(evidence).toBe('You allowed · Mail · Save an email draft');
+      expect(text).toContain('Mail · Could not save an email draft');
+      expect(text).toContain(en.toolStepHumanize.rawFailureCodes.MAIL_RECIPIENT_REQUIRED);
+      expect(text).not.toContain('Saved an email draft');
+      expect(text).not.toContain(hostMessage);
+      expect(text).not.toContain(en.rendererHumanPipe.toolDetails.viewRawError);
+    });
+
+    it('成功的调用保持原来的完成时回执', () => {
+      state.resolved = [allowedDraft];
+      render(<ToolStepGroup nodes={[draftNode('已创建邮件草稿：本周进度', true)]} sessionId="session-1" />);
+      expect(screen.getByTestId('permission-decision-evidence').textContent).toContain('你已允许 · 邮件 · 保存了邮件草稿');
     });
   });
 });

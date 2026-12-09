@@ -3,9 +3,11 @@
 use std::{fs, path::Path};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_dialog::MessageDialogResult;
 
 use crate::quit_dialog_i18n::{background_hint, QuitDialogLanguage};
 use crate::quit_guard::{self, QuitAnswerAction, QuitCoordinator};
+use crate::resident_host::QuitDialogButtonSet;
 use crate::QuitFlowOrigin;
 
 const HINT_MARKER: &str = "background-hint-shown";
@@ -73,6 +75,17 @@ pub(crate) fn hide_to_background<R: Runtime>(
     }
     #[cfg(not(target_os = "macos"))]
     let _ = origin;
+}
+
+pub(crate) fn quit_dialog_result_action(
+    button_set: &QuitDialogButtonSet,
+    result: MessageDialogResult,
+) -> QuitAnswerAction {
+    let custom_label = match &result {
+        MessageDialogResult::Custom(label) => Some(label.as_str()),
+        _ => None,
+    };
+    button_set.dialog_answer_action(custom_label)
 }
 
 /// Quit-dialog answer handling (extracted from the dialog callback so tests can drive it).

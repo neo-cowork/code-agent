@@ -374,7 +374,7 @@ describe('CapabilityCenterService', () => {
     }]);
     mcpStates = [{ ...githubMcpState, config: { ...githubMcpState.config } }];
     configUpdateSettings.mockResolvedValue(undefined);
-    mcpSetEnabled.mockResolvedValue(undefined);
+    mcpSetEnabled.mockResolvedValue({ status: 'disabled' });
     mcpAddServer.mockImplementation((config) => {
       mcpStates.push({
         config,
@@ -1041,7 +1041,7 @@ describe('CapabilityCenterService', () => {
     expect(skillDisable).toHaveBeenCalledWith('research');
 
     await service.setEnabled({ id: 'mcp:github', kind: 'mcp_template', enabled: false }, toggleOptions);
-    expect(mcpSetEnabled).toHaveBeenCalledWith('github', false);
+    expect(mcpSetEnabled).toHaveBeenCalledWith('github', false, undefined);
 
     await service.setEnabled({ id: 'connector:mail', kind: 'connector', enabled: true }, toggleOptions);
     expect(configUpdateSettings).toHaveBeenCalledWith({

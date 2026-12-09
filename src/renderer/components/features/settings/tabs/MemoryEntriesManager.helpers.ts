@@ -1,6 +1,6 @@
 // MemoryEntriesManager 的纯函数逻辑，独立成模块以便单测直接消费
 // （组件内 export 的纯函数对 production knip 扫描是 dead export）。
-import type { MemoryEntry, MemoryEntryBatchReviewResult } from '@shared/contract/memory';
+import type { MemoryChangeJournalRow, MemoryEntry, MemoryEntryBatchReviewResult } from '@shared/contract/memory';
 import type { zh } from '../../../../i18n/zh';
 
 type BatchReviewLabels = typeof zh.settings.memory.entries.batchReview;
@@ -48,6 +48,14 @@ export function findSourceSessionRef(entry: MemoryEntry | null | undefined): Mem
   return { sessionId, messageId: null };
 }
 
+/**
+ * 变更历史行的唤醒会话（N-MEM-JOURNAL-SOURCEJUMP-FU1-FU1-FIX）：只有 actor=role_wake 且
+ * journal 带可用 session_id 的行能跳。归因跟着这一次变更走，条目级来源（findSourceSessionRef）不动。
+ */
+export function wakeSessionIdForJournalRow(row: Pick<MemoryChangeJournalRow, 'actor' | 'sessionId'>): string | null {
+  return row.actor === 'role_wake' ? usableSessionId(row.sessionId) : null;
+}
+
 /** 批量转正的可勾选集合：仅「可见 + candidate + 非 directive」；directive 必须逐条人工审。 */
 export function visibleCandidateEntryIds(entries: MemoryEntry[], rows: Array<{ id: string }>): string[] {
   const visible = new Set(rows.map((row) => row.id));
@@ -70,4 +78,28 @@ export function formatBatchReviewSkippedDetail(
       return labels.skippedItem.replace('{title}', title).replace('{reason}', reason);
     })
     .join(labels.skippedItemSeparator);
+}
+
+/** 暂停徽标按原因分档（N-MEM-SOURCE-WRONG-FEEDBACK）：user_* 用「你标记为不对/过时了」，
+ *  用量原因沿用通用「已暂停自动带上」。 */
+export function injectionPausedBadgeLabel(
+  pause: MemoryEntry['injectionPaused'],
+  labels: typeof zh.settings.memory.entries.injectionPaused,
+): string {
+  if (pause?.reason === 'user_wrong') return labels.badgeUserWrong;
+  if (pause?.reason === 'user_outdated') return labels.badgeUserOutdated;
+  return labels.badge;
+}
+
+/** 暂停详情句按原因分档：user_* 是用户自己标记的口径，{date} 仍由调用方替换。 */
+export function injectionPausedReasonLabel(
+  pause: NonNullable<MemoryEntry['injectionPaused']>,
+  labels: typeof zh.settings.memory.entries.injectionPaused,
+): string {
+  switch (pause.reason) {
+    case 'user_wrong': return labels.userWrong;
+    case 'user_outdated': return labels.userOutdated;
+    case 'never_used': return labels.neverUsed;
+    default: return labels.staleUsed;
+  }
 }

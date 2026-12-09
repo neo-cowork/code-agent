@@ -11,7 +11,7 @@ import type {
 } from '../contract/queuedInput';
 import type { SkillDraftOrigin } from '../contract/agent';
 import type { ParsedSkill } from '../contract/agentSkill';
-import type { Message, PermissionResponse, Session, FileInfo, AppSettings, AgentEventEnvelope, TaskPlan, Finding, ErrorRecord, PlanningState, UserQuestionRequest, UserQuestionResponse, CanvasOpProposal, CanvasProposalDecision, CanvasVideoRequest, CanvasVideoDecision, AutonomyEnvelopeRequest, AutonomyEnvelopeDecision, MCPElicitationRequest, MCPElicitationResponse, MCPOAuthConsentRequest, MCPOAuthConsentResponse, AuthUser, AuthStatus, AuthSessionTrustState, SyncStatus, DeviceInfo, UpdateInfo, DownloadProgress } from '../contract';
+import type { Message, PermissionRequest, PermissionResponse, Session, FileInfo, AppSettings, AgentEventEnvelope, TaskPlan, Finding, ErrorRecord, PlanningState, UserQuestionRequest, UserQuestionResponse, CanvasOpProposal, CanvasProposalDecision, CanvasVideoRequest, CanvasVideoDecision, AutonomyEnvelopeRequest, AutonomyEnvelopeDecision, MCPElicitationRequest, MCPElicitationResponse, MCPOAuthConsentRequest, MCPOAuthConsentResponse, AuthUser, AuthStatus, AuthSessionTrustState, SyncStatus, DeviceInfo, UpdateInfo, DownloadProgress } from '../contract';
 import type { MemberFollowUpFailure } from '../contract/memberInput';
 import type { ServiceApiKey } from '../contract/configService';
 import type { DownloadResult, LocalSkillLibrary, SessionSkillMount, SkillCatalogPayload, SkillRecommendation, SkillRepository, StageRepositoryResult, UpdateResult } from '../contract/skillRepository';
@@ -86,6 +86,7 @@ export interface IpcInvokeHandlers {
   [IPC_CHANNELS.AGENT_SEND_MESSAGE]: (message: string | AgentMessageRequest) => Promise<void>;
   [IPC_CHANNELS.AGENT_CANCEL]: (payload?: AgentCancelRequest) => Promise<void>;
   [IPC_CHANNELS.AGENT_PERMISSION_RESPONSE]: (requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>) => Promise<void>;
+  [IPC_CHANNELS.AGENT_LIST_PENDING_PERMISSIONS]: () => Promise<PermissionRequest[]>;
   [IPC_CHANNELS.AGENT_DOOM_LOOP_HANDBACK]: (sessionId: string, choice: 'retry' | 'stop') => Promise<boolean>;
 
   // Session
@@ -235,7 +236,7 @@ export interface IpcInvokeHandlers {
 
   // Memory (Phase 2/3)
 
-  [IPC_CHANNELS.MEMORY]: (payload: { action: 'list' | 'update' | 'delete' | 'deleteByCategory' | 'export' | 'import' | 'getStats' | 'add' | 'getLearningInsights' | 'lightList' | 'lightRead' | 'lightDelete' | 'lightStats' | 'lightHealth' | 'lightRebuildIndex' | 'memoryAudit' | 'memoryInboxResolve' | 'memoryEntries' | 'memoryRebuildMirror' | 'memoryEntryCreate' | 'memoryEntryUpdate' | 'memoryEntryDelete' | 'memoryEntryJournal' | 'memoryEntryResumeInjection' | 'memoryEntryBatchReview' | 'memoryPack' | 'memoryExportV2' | 'memoryImportV2DryRun' | 'memoryImportV2Apply' | 'memoryHarnessImportDryRun' | 'memoryHarnessImportApply' | 'memoryHarnessImportConfirmDirective'; category?: MemoryCategory; id?: string; content?: string; data?: MemoryExport; bundle?: MemoryExportV2Bundle; allowConflicts?: boolean; query?: string; request?: MemoryPackRequest; item?: Partial<MemoryItem>; filename?: string; candidateId?: string; candidateIds?: string[]; instructionId?: string; decision?: 'approve' | 'reject'; title?: string; source?: string; reason?: string; kind?: string; projectPath?: string | null; sessionId?: string | null; limit?: number; entryId?: string; entryIds?: string[]; adapterIds?: Array<'codex-local-custom' | 'claude-code' | 'grok-build' | 'qwen-code' | 'gemini-cli'>; modelProvider?: 'zai' | 'deepseek' | null }) => Promise<{
+  [IPC_CHANNELS.MEMORY]: (payload: { action: 'list' | 'update' | 'delete' | 'deleteByCategory' | 'export' | 'import' | 'getStats' | 'add' | 'getLearningInsights' | 'lightList' | 'lightRead' | 'lightDelete' | 'lightStats' | 'lightHealth' | 'lightRebuildIndex' | 'memoryAudit' | 'memoryInboxResolve' | 'memoryEntries' | 'memoryRebuildMirror' | 'memoryEntryCreate' | 'memoryEntryUpdate' | 'memoryEntryDelete' | 'memoryEntryJournal' | 'memoryEntryResumeInjection' | 'memoryEntryFlagInjection' | 'memoryEntryClearInjectionFlag' | 'memoryEntryBatchReview' | 'memoryPack' | 'memoryExportV2' | 'memoryImportV2DryRun' | 'memoryImportV2Apply' | 'memoryHarnessImportDryRun' | 'memoryHarnessImportApply' | 'memoryHarnessImportConfirmDirective'; category?: MemoryCategory; id?: string; content?: string; data?: MemoryExport; bundle?: MemoryExportV2Bundle; allowConflicts?: boolean; query?: string; request?: MemoryPackRequest; item?: Partial<MemoryItem>; filename?: string; candidateId?: string; candidateIds?: string[]; instructionId?: string; decision?: 'approve' | 'reject'; title?: string; source?: string; reason?: string; kind?: string; projectPath?: string | null; sessionId?: string | null; limit?: number; entryId?: string; entryIds?: string[]; flag?: 'wrong' | 'outdated'; adapterIds?: Array<'codex-local-custom' | 'claude-code' | 'grok-build' | 'qwen-code' | 'gemini-cli'>; modelProvider?: 'zai' | 'deepseek' | null }) => Promise<{
 
     success: boolean;
     data?: MemoryItem[] | MemoryStatsNew | MemoryExport | MemoryExportV2Bundle | MemoryEntryListResult | MemoryMirrorRebuildResult | MemoryEntryUpdateResult | MemoryEntryDeleteResult | MemoryEntryBatchReviewResult | MemoryImportDryRunResult | MemoryImportApplyResult | MemoryImportDirectiveConfirmResult | MemoryImportV2DryRunResult | MemoryImportV2ApplyResult | MemoryPackResult | { deleted: number } | { imported: number; skipped: number } | MemoryItem | unknown;
@@ -362,6 +363,7 @@ export interface IpcInvokeHandlers {
     createdAt: number;
     status: 'pending';
   }>>;
+  [SKILL_CHANNELS.DRAFT_READ]: (draftId: string) => Promise<string | null>;
   [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string) => Promise<{
     success: boolean;
     skillPath?: string;
@@ -424,6 +426,7 @@ export interface IpcInvokeHandlers {
 
   // Channel (多通道接入)
   [IPC_CHANNELS.CHANNEL_LIST_ACCOUNTS]: () => Promise<ChannelAccount[]>;
+  [IPC_CHANNELS.CHANNEL_GET_HTTP_API_KEY]: (accountId: string) => Promise<string | null>;
   [IPC_CHANNELS.CHANNEL_LIST_CONVERSATIONS]: (accountId: string) => Promise<ChannelConversationListResponse>;
   [IPC_CHANNELS.CHANNEL_GET_TYPES]: () => Promise<Array<{ type: ChannelType; name: string; description?: string }>>;
   [IPC_CHANNELS.CHANNEL_ADD_ACCOUNT]: (request: AddChannelAccountRequest) => Promise<ChannelAccount>;
@@ -616,8 +619,12 @@ export interface NotificationShowEvent {
   title: string;
   body: string;
   sessionId: string;
+  /** Distinct chat targets carried by a folded notification. */
+  sessionIds?: string[];
   /** Source cron job for explicit login-wall consent from the notification. */
   jobId?: string;
+  /** Signed-out connector card to focus when the notification is opened. */
+  connectorId?: string;
   /**
    * 这条通知同时代表目标会话出现了用户尚未查看的新结果。
    * Renderer 只把它接到既有 session unread 状态，不另建通知账本。
@@ -640,6 +647,8 @@ export interface NotificationShowEvent {
   failure?: boolean;
   /** needs-input 通知的去重键（审批请求 id）。审批裁决后 host 按它广播 retract 撤回。 */
   dedupeKey?: string;
+  /** needs-input 通知请求审批的工具名；renderer 折叠同会话一阵审批横幅时据此列出操作名。 */
+  tool?: string;
   /** 撤回事件：按 dedupeKey 撤掉 renderer 侧「离开期间的提醒」队列里那条 needs-input；不弹任何 OS 通知。 */
   retract?: boolean;
 }
@@ -712,6 +721,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.PLANNING_EVENT]: (event: PlanningEvent) => void;
   [IPC_CHANNELS.SECURITY_TOOL_CREATE_REQUEST]: (request: ToolCreateRequestEvent) => void;
   [IPC_CHANNELS.USER_QUESTION_ASK]: (request: UserQuestionRequest) => void;
+  [IPC_CHANNELS.USER_QUESTION_CLOSED]: (request: Pick<UserQuestionRequest, 'id' | 'sessionId'>) => void;
   [IPC_CHANNELS.CANVAS_PROPOSAL_ASK]: (request: CanvasOpProposal) => void;
   [IPC_CHANNELS.CANVAS_PROPOSAL_CANCEL]: (payload: { requestId: string }) => void;
   [IPC_CHANNELS.CANVAS_VIDEO_ASK]: (request: CanvasVideoRequest) => void;
@@ -759,6 +769,8 @@ export interface IpcEventHandlers {
   ) => void;
   // In-App validation request (main → renderer broadcast)
   [IPC_CHANNELS.IN_APP_VALIDATION_REQUEST]: (request: InAppValidationRequest) => void;
+  /** 审批请求/裁决的跨窗口同步（resolved 且无 decision = 只收卡）。 */
+  [IPC_CHANNELS.PERMISSION_SYNC]: (payload: { sessionId: string; request: PermissionRequest }) => void;
   [IPC_CHANNELS.STALL_NOTICE]: (notice: { sessionId?: string; level?: 'hint' | 'escalated'; phase?: 'tool' | 'model'; detail?: string; clear?: boolean }) => void;
   // DAG Visualization events
   [DAG_CHANNELS.EVENT]: (event: DAGVisualizationEvent) => void;

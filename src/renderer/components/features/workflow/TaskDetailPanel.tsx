@@ -14,6 +14,7 @@ import {
 } from '../../../../shared/contract/dagVisualization';
 import { useAppStore } from '../../../stores/appStore';
 import { formatDateTime } from '../../../utils/formatDateTime';
+import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 
 interface TaskDetailPanelProps {
   task: TaskNodeData | null;
@@ -153,7 +154,7 @@ export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) =>
                     className="flex items-center gap-2 px-2 py-1 bg-gray-800 rounded text-xs"
                   >
                     <span>{file.type === 'image' ? '🖼' : file.type === 'data' ? '📊' : '📄'}</span>
-                    <span className="text-gray-300 truncate" /* ds-allow:color: Generated files 行位于 Section 的固定 bg-gray-800 与外层 bg-gray-900 内 */>{file.path}</span>
+                    <span className="text-gray-300 truncate" /* ds-allow:color: Generated files 行位于 Section 的固定 bg-gray-800 与外层 bg-gray-900 内 */>{formatPathForDisplay(file.path)}</span>
                   </div>
                 ))}
               </div>

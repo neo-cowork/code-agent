@@ -68,10 +68,37 @@ function mentionsChatSource(prompt: string): boolean {
  * 要吐标记，第一次必然拿不到快照，就只能退而求其次拿整段回答顶替，
  * 于是把一坨叙述性文字当成状态注回下一轮。
  */
-/** 运行会话没有工作文件夹时追加的系统提示：别在主目录/数据目录里翻找，也别说「文件夹是空的」。 */
+/** 定时运行的回复语言：按任务提示词判（含「用英文回复」这类明说），判不出跟界面语言。 */
+export function resolveCronReplyLanguage(prompt: string): SessionTitleLanguage {
+  return detectMessageLanguage(prompt) ?? readUiLanguage();
+}
+
+/**
+ * 运行会话没有工作文件夹时追加的系统提示：别在主目录/数据目录里翻找，也别说「文件夹是空的」。
+ * 按 resolveCronReplyLanguage 选中文或英文版，并写明回复语言：只说「用写任务的语言」时，
+ * 模型常用中文回英文任务，原因会以中文出现在英文通知、运行记录和待过目里。
+ */
 export const CRON_NO_WORKING_FOLDER_NOTICE =
   '本任务没有选定工作文件夹，当前运行目录不是用户的文件夹：不要到主目录、应用数据目录或其他位置翻找文件，也不要说「文件夹是空的」。'
-  + '如果任务需要读取用户的文件或文件夹，请直接告诉用户「这个任务还没有选择工作文件夹」，请他先编辑任务选一个文件夹再运行，然后停止；不需要文件的任务照常完成。';
+  + '如果任务需要读取或写入文件，不要调用工具检查当前目录或寻找文件。请用中文回复：说明这个任务还没有选择工作文件夹，请用户先编辑任务选一个文件夹再运行。在 <cron_summary> 中用中文写明原因并另起一行写 outcome: not_done，然后停止。不需要文件的任务照常完成。';
+
+export const CRON_NO_WORKING_FOLDER_NOTICE_EN =
+  'No working folder is selected for this task, and the current run directory is not the user\'s folder: do not look for files in the home folder, the app data folder, or anywhere else, and do not say the folder is empty. '
+  + 'If the task needs to read or write files, do not call tools to inspect the current directory or search for files. Reply in English: say that no working folder has been chosen for this task yet, and ask the user to edit the task, pick a folder, and run it again. In <cron_summary>, write that reason in English and add a separate line outcome: not_done, then stop. Tasks that need no files run as usual.';
+
+/**
+ * 运行读了「邮件」App 但读信前的同步没成功（cronMailSyncGate）：宿主把这句放在摘要和推送正文最前面。
+ * 按 resolveCronReplyLanguage 选语言；运行详情里的同一句在 renderer i18n/cronMailSync。
+ */
+export const CRON_MAIL_SYNC_FAILED_NOTICE = '邮箱这次没能同步，下面的邮件来自这台电脑上的旧副本，可能已经不在收件箱里了。';
+
+export const CRON_MAIL_SYNC_FAILED_NOTICE_EN = 'Your mailbox couldn\'t sync this time, so the emails below come from an older copy on this Mac and may no longer be in your inbox.';
+
+/** 摘要语言：没做成的原因会进通知、运行记录和待过目，必须和任务语言一致。 */
+const CRON_SUMMARY_LANGUAGE_RULE: Record<SessionTitleLanguage, string> = {
+  zh: '摘要和没有完成的原因都用中文写。',
+  en: 'Write the summary, including any reason the task was not done, in English.',
+};
 
 export function buildCronAgentPrompt(
   prompt: string,
@@ -99,13 +126,12 @@ export function buildCronAgentPrompt(
     + `今天本地 00:00 = ${todayEpoch}（Unix 秒），次日本地 00:00 = ${tomorrowEpoch}（Unix 秒）。`
     + '其他相对时间以【当前时间】为基准，不要用你训练时的日期。';
   const personalSkillIds = normalizePersonalSkillIds(allowedPersonalSkillIds);
+  const replyLanguage = resolveCronReplyLanguage(prompt);
   // 个人聊天来源规则（FU1 rework r2）：语言跟任务提示词（en 模板任务出英文整行），
   // 判不出语言才跟 UI。en 行里的选项/页面名必须与 en i18n 真实词条一致：
   // 「允许本任务使用这些个人技能」= cronPersonalSkills.en.label、
   // 「执行动作」= cronEditorChrome en tabs.action —— 改词条时两处同步。
-  const personalChatSourceRule = personalSkillIds?.length || !mentionsChatSource(prompt) ? '' : PERSONAL_CHAT_SOURCE_RULE[
-    detectMessageLanguage(prompt) ?? readUiLanguage()
-  ];
+  const personalChatSourceRule = personalSkillIds?.length || !mentionsChatSource(prompt) ? '' : PERSONAL_CHAT_SOURCE_RULE[replyLanguage];
   const personalSourceInstruction = personalSkillIds?.length
     ? `本任务已允许使用这些个人技能：${personalSkillIds.join('、')}。当其描述与任务所需来源相关时，先使用对应技能读取；它要执行的命令仍须请用户批准，未获批准不得声称已读取。`
     : personalChatSourceRule;
@@ -117,7 +143,9 @@ export function buildCronAgentPrompt(
   const deliveryDigestInstruction =
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + `摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（${mustTodayDefinition}，can_wait = 可以稍后处理，fyi = 仅供参考）。`
-    + '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。';
+    + '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。'
+    + '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。'
+    + CRON_SUMMARY_LANGUAGE_RULE[replyLanguage];
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
   // notifyWhen 打扰判据（N-CRON-RESTATE-HUMAN-WHEN）：设置后让模型自判本次是否
   // 值得打扰——满足判据才输出 <cron_alert>，host 侧按该标记门通知与推送。

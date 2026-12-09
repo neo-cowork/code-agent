@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildToolErrorActions } from '../../../src/renderer/utils/toolExecutionPresentation';
 import type { ToolCall } from '../../../src/shared/contract';
+import { zh } from '../../../src/renderer/i18n/zh';
 
 function toolCall(over: Partial<ToolCall>): ToolCall {
   return { id: 't1', name: 'Bash', arguments: {}, ...over };
@@ -11,6 +12,7 @@ describe('buildToolErrorActions', () => {
     const state = buildToolErrorActions(
       toolCall({ result: { toolCallId: 't1', success: true, output: 'ok' } }),
       'msg-1',
+      zh,
     );
     expect(state.show).toBe(false);
     expect(state.canRetry).toBe(false);
@@ -20,6 +22,7 @@ describe('buildToolErrorActions', () => {
     const state = buildToolErrorActions(
       toolCall({ result: { toolCallId: 't1', success: false, error: 'boom: ENOENT' } }),
       'msg-1',
+      zh,
     );
     expect(state.show).toBe(true);
     expect(state.errorText).toBe('boom: ENOENT');
@@ -30,6 +33,7 @@ describe('buildToolErrorActions', () => {
     const state = buildToolErrorActions(
       toolCall({ result: { toolCallId: 't1', success: false, error: 'boom' } }),
       undefined,
+      zh,
     );
     expect(state.show).toBe(true);
     expect(state.canRetry).toBe(false);
@@ -39,12 +43,13 @@ describe('buildToolErrorActions', () => {
     const state = buildToolErrorActions(
       toolCall({ result: { toolCallId: 't1', success: false, output: 'stderr dump' } }),
       'msg-1',
+      zh,
     );
     expect(state.errorText).toBe('stderr dump');
   });
 
   it('treats a result with no result object as non-failing', () => {
-    const state = buildToolErrorActions(toolCall({}), 'msg-1');
+    const state = buildToolErrorActions(toolCall({}), 'msg-1', zh);
     expect(state.show).toBe(false);
   });
 });

@@ -513,6 +513,17 @@ export const VOICEPRINT_PROFILE_FILE = 'owner-profile.json';
  */
 export const VOICEPRINT_ONNX_ASSET_ID = 'onnxruntime-vad';
 
+/** Default multilingual Whisper model and verified download metadata. */
+export const WHISPER_DEFAULT_MODEL = {
+  fileName: 'ggml-small-q5_1.bin',
+  url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
+  sha256: 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb',
+  byteSize: 190_085_487,
+} as const;
+
+/** Previous default. Used when the current file is missing or the wrong size. */
+export const WHISPER_LEGACY_DEFAULT_MODEL_FILE = 'ggml-large-v3-turbo.bin';
+
 /** 模型缓存目录（按需下载落这里；与声纹数据目录分开——模型是组件，不是身份数据）。 */
 export const VOICEPRINT_MODEL_DIR = 'voiceprint-model';
 export const VOICEPRINT_MODEL_FILE = 'campplus-zh-cn-16k-common.onnx';
@@ -565,4 +576,8 @@ export const VOICE_USER_PROFILE = {
   MAX_ENTRIES: 8,
   MAX_PROJECTS: 2,
   MAX_PROJECT_TITLE_CHARS: 80,
+  /** Call instructions carry the section header and project row; Settings hides and restores them. */
+  HEADER: '[Context — User profile]',
+  PROJECTS_LABEL: '最近在做：',
+  PROJECTS_SEPARATOR: '、',
 } as const;

@@ -14,7 +14,8 @@ import { memoryTask } from '../model/quickModel';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
 import { SESSION_JUDGE } from '../../shared/constants';
-import { stripTelemetryRecoveryNotice } from '../../shared/telemetryRecovery';
+import { stripTelemetryRecoveryNoticeOrResidue } from '../../shared/telemetryRecovery';
+import { hasMatchingClosingBrace } from './jsonObjectBraces';
 import { listMemoryFiles } from './lightMemoryIpc';
 import { guardSensitiveText } from '../security/sensitiveDataGuard';
 
@@ -95,27 +96,89 @@ function truncate(text: string, max: number): string {
   return trimmed.length > max ? trimmed.slice(0, max).trim() + '...' : trimmed;
 }
 
-/**
- * Heuristic judgment — mirrors the previous extractAndSaveConversationSummary
- * behavior so behavior never regresses when the quick model is unavailable.
- */
-function heuristicJudgment(rawUserMessages: string[]): ConversationJudgment {
-  // 先脱敏再截断：卡号被截成半截就认不出来了，半截数字也会进 recent-conversations
-  const userMessages = rawUserMessages.map((msg) => guardSensitiveText(msg, { surface: 'memory', mode: 'local-persist' }));
-  const latest = userMessages[userMessages.length - 1] ?? '';
-  const title = truncate(latest, MAX_TITLE_CHARS);
+const FILLER_PUNCTUATION_AND_SPACE = /[\s，。！？、,.!?~…'"]+/g;
+const FILLER_WHOLE_MESSAGE =
+  /^(?:继续(?:吧|做)?|接着(?:做)?|好(?:的|吧|滴)?|行|可以|嗯+|哦+|噢+|对(?:的)?|是(?:的)?|收到|谢谢|多谢|ok|okay|yes|yep|sure|goon|continue|keepgoing|next|thanks|thankyou)+$/;
+const RECENT_HIGHLIGHT_CANDIDATES = 5;
 
-  const worthKnowledge = userMessages
-    .slice(-5)
+function isFillerUserMessage(message: string): boolean {
+  const normalized = message.trim().toLowerCase().replace(FILLER_PUNCTUATION_AND_SPACE, '');
+  if (Array.from(normalized).length <= 1) return true;
+  return FILLER_WHOLE_MESSAGE.test(normalized);
+}
+
+function firstNonEmptyLineCollapsed(message: string): string {
+  for (const rawLine of message.split(/\r?\n/)) {
+    const collapsed = rawLine.replace(/\s+/g, ' ').trim();
+    if (collapsed.length > 0) return collapsed;
+  }
+  return '';
+}
+
+function stripTrailingEllipsis(text: string): string {
+  return text.trim().replace(/\.\.\.$/, '').trim();
+}
+
+function highlightMatchesTitle(highlight: string, title: string): boolean {
+  const highlightCore = stripTrailingEllipsis(highlight);
+  const titleCore = stripTrailingEllipsis(title);
+  if (!highlightCore || !titleCore) return false;
+  return (
+    highlightCore === titleCore
+    || titleCore.startsWith(highlightCore)
+    || highlightCore.startsWith(titleCore)
+  );
+}
+
+function guardMemoryMessages(rawUserMessages: string[]): string[] {
+  // 先脱敏再截断：卡号被截成半截就认不出来了，半截数字也会进 recent-conversations
+  return rawUserMessages.map((msg) => guardSensitiveText(msg, { surface: 'memory', mode: 'local-persist' }));
+}
+
+function buildHeuristicHighlights(guardedUserMessages: string[], title: string): string[] {
+  return guardedUserMessages
+    .filter((msg) => !isFillerUserMessage(msg))
+    .slice(-RECENT_HIGHLIGHT_CANDIDATES)
     .map((msg) => {
-      const firstLine = msg.split('\n')[0].trim();
+      const firstLine = firstNonEmptyLineCollapsed(msg);
       return firstLine.length > MAX_HIGHLIGHT_CHARS
-        ? firstLine.slice(0, MAX_HIGHLIGHT_CHARS) + '...'
+        ? firstLine.slice(0, MAX_HIGHLIGHT_CHARS).trim() + '...'
         : firstLine;
     })
     .filter((v, i, a) => v.length > 0 && a.indexOf(v) === i)
     .reverse()
+    .filter((highlight) => !highlightMatchesTitle(highlight, title))
     .slice(0, MAX_HIGHLIGHTS);
+}
+
+/**
+ * Heuristic judgment — mirrors the previous extractAndSaveConversationSummary
+ * behavior without repeating the title in highlights or promoting filler turns.
+ */
+function heuristicJudgment(rawUserMessages: string[]): ConversationJudgment {
+  const userMessages = guardMemoryMessages(rawUserMessages);
+  const substantiveMessages = userMessages.filter((msg) => !isFillerUserMessage(msg));
+  const latestSubstantive = substantiveMessages[substantiveMessages.length - 1];
+  const title = latestSubstantive
+    ? truncate(firstNonEmptyLineCollapsed(latestSubstantive), MAX_TITLE_CHARS)
+    : '';
+
+  if (!title) {
+    logger.info('Heuristic summary skipped: no substantive user message', {
+      reason: 'heuristic_no_substantive_message',
+      userMessageCount: rawUserMessages.length,
+    });
+    return {
+      worth: false,
+      isMeeting: false,
+      title: '',
+      worthKnowledge: [],
+      durableFacts: [],
+      source: 'heuristic',
+    };
+  }
+
+  const worthKnowledge = buildHeuristicHighlights(userMessages, title);
 
   return { worth: true, isMeeting: false, title, worthKnowledge, durableFacts: [], source: 'heuristic' };
 }
@@ -205,26 +268,28 @@ function parseDurableFacts(value: unknown): DurableFact[] {
     .slice(0, SESSION_JUDGE.MAX_DURABLE_FACTS);
 }
 
-/**
- * Extract and parse the JSON object from a quick-model response.
- * Returns null if no valid object can be parsed.
- */
-function parseJudgment(raw: string): ConversationJudgment | null {
+type JudgmentParseFailure = 'empty_response' | 'no_json' | 'truncated_json' | 'invalid_json' | 'missing_title';
+
+function parseJudgment(raw: string): ConversationJudgment | JudgmentParseFailure {
+  if (!raw.trim()) return 'empty_response';
+
+  const firstBrace = raw.indexOf('{');
+  if (firstBrace === -1) return 'no_json';
+
   const match = raw.match(/\{[\s\S]*\}/);
-  if (!match) return null;
+  if (!match || !hasMatchingClosingBrace(raw, firstBrace)) return 'truncated_json';
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(match[0]);
   } catch {
-    return null;
+    return 'invalid_json';
   }
-  if (typeof parsed !== 'object' || parsed === null) return null;
+  if (typeof parsed !== 'object' || parsed === null) return 'invalid_json';
 
   const obj = parsed as Record<string, unknown>;
-
   const title = typeof obj.title === 'string' ? truncate(obj.title, MAX_TITLE_CHARS) : '';
-  if (!title) return null; // a judgment without a usable title is not trustworthy
+  if (!title && obj.worth !== false) return 'missing_title';
 
   const worthKnowledge = Array.isArray(obj.worthKnowledge)
     ? obj.worthKnowledge
@@ -312,7 +377,7 @@ export async function judgeConversation(input: {
   lastAssistant?: string;
 }): Promise<ConversationJudgment> {
   const kept = input.userMessages
-    .map((m, i) => ({ text: m ? stripTelemetryRecoveryNotice(m) : m, at: input.userMessageTimestamps?.[i] }))
+    .map((m, i) => ({ text: m ? stripTelemetryRecoveryNoticeOrResidue(m) : m, at: input.userMessageTimestamps?.[i] }))
     .filter((m) => m.text && m.text.trim().length > 0);
   const userMessages = kept.map((m) => m.text);
   const timestamps = kept.every((m) => Number.isFinite(m.at)) ? kept.map((m) => m.at as number) : [];
@@ -327,42 +392,73 @@ export async function judgeConversation(input: {
     };
   }
 
+  const deadline = performance.now() + SESSION_JUDGE.TIMEOUT_MS;
+  const timeoutMessage = 'Conversation judgment timed out';
+  let attempt = 1;
+
+  function checkDeadline(): void {
+    if (performance.now() >= deadline) throw new Error(timeoutMessage);
+  }
+
   try {
-    // 清单读取与模型调用共用同一个超时预算：清单在 withTimeout 之外时，
-    // 记忆目录变大后会先把会话收尾拖长，超时门却测不到它。
-    const result = await withTimeout(
+    // Include the memory file scan and both model attempts in one timeout budget.
+    const judgment = await withTimeout(
       (async () => {
         const existingFilenames = await listExistingMemoryFilenames();
         const prompt = `${JUDGE_PROMPT}${buildSupersedesFileListPrompt(existingFilenames)}\n\n会话内容：\n${buildConversationSnippet(userMessages, input.lastAssistant, timestamps)}`;
-        return memoryTask(prompt, SESSION_JUDGE.MAX_TOKENS);
+        const budgets = [SESSION_JUDGE.MAX_TOKENS, SESSION_JUDGE.RETRY_MAX_TOKENS];
+        for (const [index, maxTokens] of budgets.entries()) {
+          checkDeadline();
+          attempt = index + 1;
+          const result = await memoryTask(prompt, maxTokens);
+          checkDeadline();
+
+          if (!result.success && result.failureReason !== 'empty_response' && result.failureReason !== 'truncated_response') {
+            logger.warn('Quick model unavailable for judgment, using heuristic', {
+              reason: 'model_unavailable',
+              attempt,
+              error: result.error,
+            });
+            break;
+          }
+
+          const parsed = result.success
+            ? parseJudgment(result.content ?? '')
+            : result.failureReason === 'truncated_response' ? 'truncated_json' : 'empty_response';
+          if (typeof parsed !== 'string') return parsed;
+
+          const retry = index + 1 < budgets.length && (parsed === 'truncated_json' || parsed === 'empty_response');
+          if (retry) {
+            logger.warn('Conversation judgment incomplete, retrying', { reason: parsed, attempt });
+          } else {
+            logger.warn('Conversation judgment unparsable, using heuristic', { reason: parsed, attempt });
+            break;
+          }
+        }
+        return undefined;
       })(),
       SESSION_JUDGE.TIMEOUT_MS,
-      'Conversation judgment timed out',
+      timeoutMessage,
     );
 
-    if (result.success && result.content) {
-      const judgment = parseJudgment(result.content);
-      if (judgment) {
-        logger.info('Conversation judged via LLM', {
-          worth: judgment.worth,
-          isMeeting: judgment.isMeeting,
-          title: judgment.title.slice(0, 30),
-        });
-        // If the LLM judges it worth keeping but extracted no knowledge points,
-        // backfill from the heuristic so the summary still carries highlights.
-        if (judgment.worth && judgment.worthKnowledge.length === 0) {
-          judgment.worthKnowledge = heuristicJudgment(userMessages).worthKnowledge;
-        }
-        return judgment;
-      }
-      logger.warn('Conversation judgment unparsable, using heuristic', {
-        sample: result.content.slice(0, 120),
+    if (judgment) {
+      logger.info('Conversation judged via LLM', {
+        worth: judgment.worth,
+        isMeeting: judgment.isMeeting,
+        title: judgment.title.slice(0, 30),
       });
-    } else {
-      logger.warn('Quick model unavailable for judgment, using heuristic', { error: result.error });
+      // Backfill highlights from substantive user messages under the LLM title.
+      if (judgment.worth && judgment.worthKnowledge.length === 0) {
+        judgment.worthKnowledge = buildHeuristicHighlights(guardMemoryMessages(userMessages), judgment.title);
+      }
+      return judgment;
     }
   } catch (error) {
-    logger.warn('Conversation judgment failed, using heuristic', { error: String(error) });
+    logger.warn('Conversation judgment failed, using heuristic', {
+      reason: error instanceof Error && error.message === timeoutMessage ? 'timeout' : 'model_unavailable',
+      attempt,
+      error: String(error),
+    });
   }
 
   return heuristicJudgment(userMessages);

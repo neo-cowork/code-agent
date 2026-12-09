@@ -29,7 +29,8 @@ vi.mock('../../../../src/host/services/desktop/nativeDesktopService', () => ({
   getNativeDesktopService: () => ({ getStatus: () => ({ sqliteDbPath: null, running: false }) }),
 }));
 
-vi.mock('../../../../src/host/config/configPaths', () => ({
+vi.mock('../../../../src/host/config/configPaths', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/host/config/configPaths')>()),
   getUserConfigDir: () => mocks.userConfigDir,
 }));
 
@@ -68,6 +69,17 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
     whisperModels = ['ggml-base.bin'];
     vi.spyOn(fs, 'readdirSync').mockImplementation(((p: fs.PathLike) =>
       String(p).endsWith(path.join('.cache', 'whisper')) ? whisperModels : []) as unknown as typeof fs.readdirSync);
+    const realStatSync = fs.statSync.bind(fs);
+    vi.spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+      const text = String(p);
+      if (text.includes(`${path.sep}.cache${path.sep}whisper${path.sep}`)) {
+        const name = path.basename(text);
+        if (whisperModels.includes(name)) return { isFile: () => true, size: 8 } as fs.Stats;
+        const missing = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        throw missing;
+      }
+      return realStatSync(p, opts);
+    }) as typeof fs.statSync);
     vi.spyOn(childProcess, 'execFileSync').mockImplementation((cmd) => {
       throw new Error(`which ${cmd} not found`);
     });

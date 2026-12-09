@@ -210,6 +210,18 @@ describe('terminal-sticky run state（终局后不得重淋运行态）', () => 
     expectRunning();
   });
 
+  it('leaves a reloaded idle session idle when the connector view raises and settles an approval', () => {
+    const data = { id: 'view-approval', tool: 'mcp__clock__get-time', outsideAgentTurn: true };
+    expect(useTerminalRunGuardStore.getState().hasTerminal(SESSION_ID)).toBe(false);
+    emitAgentEvent({ type: 'permission_request', data });
+    expectIdle();
+    emitAgentEvent({ type: 'permission_request', data: { ...data, resolved: true } });
+    expectIdle();
+
+    emitAgentEvent({ type: 'permission_request', data: { id: 'turn-approval', tool: data.tool } });
+    expectRunning();
+  });
+
   it('无终局时中段事件照常点亮（C3 刷新重附着钉子）', () => {
     useAppStore.getState().setSessionProcessing(SESSION_ID, false);
     emitAgentEvent({ type: 'model_response', data: { text: '刷新后接回中段' } });

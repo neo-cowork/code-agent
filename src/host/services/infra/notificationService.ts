@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { NeedsInputNativeFallback } from './needsInputNativeFallback';
+import { roleWakeFallbackBody } from '../../../shared/i18n/roleWakeNotificationCopy';
 import { localizeCronSessionTitle } from '../../../shared/cronSessionTitle';
 // ============================================================================
 // Notification Service
@@ -8,11 +9,12 @@ import { localizeCronSessionTitle } from '../../../shared/cronSessionTitle';
 
 import { Notification, broadcastToRenderer } from '../../platform';
 import { hasInteractiveUi } from '../../platform/windowBridge';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
+import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE, NOTIFICATION_BUDGET } from '../../../shared/constants';
 import { CRON_CONNECTOR_LOST } from '../../../shared/constants/cronErrors';
 import { getCronConnectorLostNotificationText } from '../../../shared/i18n/cronConnectorLostNotification';
+import type { DeletePrivacyFolder } from '../../../shared/contract/backgroundTask';
 import { getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
-import { IPC_CHANNELS } from '../../../shared/ipc';
+import { IPC_CHANNELS, type NotificationShowEvent } from '../../../shared/ipc';
 import type { CronFailurePresentationKind } from '../../../shared/utils/cronFailureClassification';
 import { createLogger } from './logger';
 import type { Disposable } from '../serviceRegistry';
@@ -33,8 +35,13 @@ import {
 } from '../../../shared/i18n/notificationDigest';
 import { readHeldFile, writeHeldFile } from './notificationHeldStore';
 import { NotificationBudget, type NotificationBudgetDisposition, type NotificationBudgetItem } from './notificationBudget';
+import { recordTaskNotice } from './taskNoticeMarks';
 
 const logger = createLogger('NotificationService');
+
+function notificationKey({ sessionId, title }: NotificationBudgetItem): string {
+  return JSON.stringify([sessionId, title]);
+}
 
 type NativeNotificationPayload = { title: string; body: string; id: string; sessionId: string };
 
@@ -100,7 +107,9 @@ export interface TaskNotificationData {
   toolsUsed: string[];
   /** false 表示任务失败——通知标题用「任务失败」而非「任务完成」。缺省视为成功。 */
   succeeded?: boolean;
+  incomplete?: boolean;
   code?: string;
+  deletePrivacyFolder?: DeletePrivacyFolder;
   siteOrigin?: string;
   failureKind?: CronFailurePresentationKind;
   resetAt?: string;
@@ -120,7 +129,7 @@ interface VoiceWorkSettledNotificationData {
   detail?: string;
 }
 
-export interface RecordedNotification {
+export interface RecordedNotification extends Pick<NotificationShowEvent, 'sessionIds'> {
   id: string;
   type: 'needs_input' | 'task_complete' | 'task_failed' | 'task_resuming' | 'plugin' | 'digest' | 'cron_connector_lost';
   sessionId: string;
@@ -131,12 +140,13 @@ export interface RecordedNotification {
   delivery: 'sent' | 'dry_run';
 }
 
-interface NotificationDeliveryPayload {
+interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessionIds'> {
   id: string;
   title: string;
   body: string;
   sessionId: string;
   jobId?: string;
+  connectorId?: string;
   markSessionUnread?: boolean;
   code?: string;
   siteOrigin?: string;
@@ -148,6 +158,8 @@ interface NotificationDeliveryPayload {
   failure?: boolean;
   /** needs-input 去重键：随通知带给 renderer，裁决后按它撤回（retractNeedsInput）。 */
   dedupeKey?: string;
+  /** needs-input 请求审批的工具名：renderer 折叠横幅时列操作名。 */
+  tool?: string;
 }
 
 interface BudgetedNotification extends NotificationBudgetItem {
@@ -165,6 +177,7 @@ class NotificationService implements Disposable {
   private recentNotifications: RecordedNotification[] = [];
   /** 已按 dedupeKey 投递过的 needs-input 键（有界，见 NEEDS_INPUT_DEDUPE_KEY_LIMIT）。 */
   private deliveredNeedsInputKeys: Set<string> = new Set();
+  private readonly completionDedupeExpiry = new Map<string, number>();
   private readonly budget = new NotificationBudget<BudgetedNotification>({
     deliver: (item, via) => this.deliverNow(item, via),
     deliverDigest: (items) => this.deliverDigest(items),
@@ -264,6 +277,7 @@ class NotificationService implements Disposable {
 
   clearRecentNotifications(): void {
     this.recentNotifications = [];
+    this.completionDedupeExpiry.clear();
     this.deliveredNeedsInputKeys.clear();
     this.nativeNeedsInput.clear();
     this.carriedOver = [];
@@ -314,12 +328,15 @@ class NotificationService implements Disposable {
     via: 'immediate' | 'window-end' | 'digest',
     nativeSessionId?: string,
   ): void {
+    if (this.isDuplicateCompletion(item)) return;
+    this.rememberCompletion(item);
     const entry = this.record({
       id: item.id,
       type: item.type,
       sessionId: item.sessionId,
       title: item.title,
       body: item.body,
+      ...(item.delivery.sessionIds ? { sessionIds: item.delivery.sessionIds } : {}),
       ...(item.delivery.code ? { code: item.delivery.code } : {}),
     });
     this.deliver({
@@ -335,22 +352,41 @@ class NotificationService implements Disposable {
     for (const item of items) logger.info('Notification dropped', { notificationId: item.id, reason });
   }
 
-  private deliverDigest(items: readonly BudgetedNotification[]): void {
+  private deliverDigest(held: readonly BudgetedNotification[]): boolean {
+    const seen = new Set<string>();
+    const items = held.filter((item) => {
+      const key = notificationKey(item);
+      if (seen.has(key)) {
+        logger.info('Notification dropped', { notificationId: item.id, reason: 'budget-digest-duplicate' });
+        return false;
+      }
+      seen.add(key);
+      return !this.isDuplicateCompletion(item);
+    });
+    if (items.length === 0) return false;
+    if (items.length === 1) {
+      this.deliverNow(items[0], 'window-end');
+      return false;
+    }
     const text = getNotificationDigestText(readNotificationLocale());
+    const sessionIds = [...new Set(items.map((item) => item.sessionId).filter(Boolean))];
+    const titles = [...new Set(items.map((item) => item.title))];
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
       reason: 'budget-digest', count: items.length,
       digestNotificationId, heldNotificationIds: items.map((item) => item.id),
     });
+    for (const item of items) this.rememberCompletion(item);
     this.deliverNow({
       id: digestNotificationId,
       intent: 'task_complete',
       type: 'digest',
       sessionId: '',
       title: text.title(items.length),
-      body: text.body(items.map((item) => item.title), items.length),
-      delivery: {},
-    }, 'digest', items.findLast((item) => item.sessionId !== '')?.sessionId);
+      body: text.body(titles, items.length),
+      delivery: { sessionIds },
+    }, 'digest', sessionIds.at(-1));
+    return true;
   }
 
   private deliver(
@@ -404,11 +440,30 @@ class NotificationService implements Disposable {
     });
   }
 
-  private enqueueBudgeted(notification: Omit<BudgetedNotification, 'id'>, id = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`): NotificationBudgetDisposition {
+  private isDuplicateCompletion(item: BudgetedNotification): boolean {
+    if (item.type !== 'task_complete') return false;
+    const key = notificationKey(item);
+    const expiry = this.completionDedupeExpiry.get(key);
+    if (expiry === undefined || expiry <= Date.now()) return false;
+    logger.info('Notification dropped', { notificationId: item.id, reason: 'completion-duplicate', sessionId: item.sessionId });
+    return true;
+  }
+
+  private rememberCompletion(item: BudgetedNotification): void {
+    if (item.type !== 'task_complete') return;
+    const now = Date.now();
+    for (const [key, expiry] of this.completionDedupeExpiry) {
+      if (expiry <= now) this.completionDedupeExpiry.delete(key);
+    }
+    this.completionDedupeExpiry.set(notificationKey(item), now + NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS);
+  }
+
+  private enqueueBudgeted(notification: Omit<BudgetedNotification, 'id'>, id = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`): NotificationBudgetDisposition | 'duplicate' {
     const item: BudgetedNotification = {
       ...notification,
       id,
     };
+    if (this.isDuplicateCompletion(item)) return 'duplicate';
     const disposition = this.budget.enqueue(item);
     if (disposition !== 'held') return disposition;
     logger.info('Notification held by budget', {
@@ -484,6 +539,7 @@ class NotificationService implements Disposable {
         urgent: true,
         markSessionUnread: true,
         ...(data.dedupeKey ? { dedupeKey: data.dedupeKey } : {}),
+        ...(data.tool ? { tool: data.tool } : {}),
       },
     }, id);
     // Fallback B: the shell declared background continuation; fold native banners per session.
@@ -522,7 +578,10 @@ class NotificationService implements Disposable {
    * 发送任务完成通知
    * @param options.force 后台任务（loop/定时任务）完成时传 true，绕过焦点门强制提醒
    */
-  notifyTaskComplete(data: TaskNotificationData, options?: { force?: boolean; urgent?: boolean }): void {
+  notifyTaskComplete(data: TaskNotificationData, options?: { force?: boolean; urgent?: boolean; userInitiated?: boolean }): void {
+    // Every hand-off counts, including ones the gates below hold back: a background wake
+    // only sends its fallback when nothing reached this point for the session.
+    recordTaskNotice(data.sessionId);
     const intent: NotificationIntent = data.succeeded === false ? 'task_failed' : 'task_complete';
     if (!this.isIntentAllowed(intent)) {
       logger.info('Notification not delivered', { reason: 'intent-blocked-by-policy', intent });
@@ -536,7 +595,7 @@ class NotificationService implements Disposable {
     // 构建通知内容
     const locale = readNotificationLocale();
     const en = locale === 'en';
-    const incomplete = data.code === BACKGROUND_TASK_DELETE_INCOMPLETE ? getDeleteIncompleteText(locale) : undefined;
+    const incomplete = data.code === BACKGROUND_TASK_DELETE_INCOMPLETE ? getDeleteIncompleteText(locale, data.deletePrivacyFolder) : undefined;
     let body = '';
     if (incomplete) {
       body = incomplete.reason;
@@ -554,11 +613,17 @@ class NotificationService implements Disposable {
     }
 
     const failed = data.succeeded === false;
-    const shell = en ? (failed ? 'Task failed' : 'Task completed') : (failed ? '任务失败' : '任务完成');
+    let shell = en ? (failed ? 'Task failed' : 'Task completed') : (failed ? '任务失败' : '任务完成');
+    if (data.code === BACKGROUND_TASK_CANCELLED) {
+      shell = en ? 'Task stopped' : '任务已停止';
+    } else if (data.incomplete) {
+      shell = getDeleteIncompleteText(locale).title;
+    }
     const title = incomplete?.title ?? `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}`;
     this.enqueueBudgeted({
       intent,
       urgent: options?.urgent,
+      budgetExempt: intent === 'task_complete' && options?.userInitiated === true,
       type: intent,
       sessionId: data.sessionId,
       title,
@@ -594,7 +659,7 @@ class NotificationService implements Disposable {
   }
 
   /** Realtime role output keeps its wake session as the notification click target. */
-  notifyRoleWakeOutput(data: { sessionId: string; title: string; body: string }): void {
+  notifyRoleWakeOutput(data: { sessionId: string; title: string; body: string; roleId: string }): void {
     if (!this.isIntentAllowed('task_complete')) return;
     if (!this.shouldNotify()) return;
 
@@ -605,12 +670,12 @@ class NotificationService implements Disposable {
       ? (en ? 'The check did not finish. Open the conversation to review progress.' : '本次巡检未完成，打开会话查看已有进展。')
       : goalStatus === 'met'
         ? (en ? 'The check is complete. Open the conversation to see the results.' : '巡检已完成，打开会话查看结果。')
-        : data.body;
+        : data.body || roleWakeFallbackBody(en ? 'en' : 'zh', data.roleId);
     const disposition = this.enqueueBudgeted({
       intent: 'task_complete',
       type: 'task_complete',
       sessionId: data.sessionId,
-      title: sanitizeNotificationText(data.title, 120, { omitIds: true }),
+      title: sanitizeNotificationText(localizeCronSessionTitle(data.title, en ? 'en' : 'zh'), 120, { omitIds: true }),
       body: sanitizeNotificationText(body, 320),
       delivery: {},
     });
@@ -638,6 +703,20 @@ class NotificationService implements Disposable {
     });
   }
 
+  notifyMailboxFollowUpDue(data: { sessionId: string; title: string; body: string }): boolean {
+    if (!this.isIntentAllowed('needs_input') || !this.shouldNotify(true)) return false;
+    const disposition = this.enqueueBudgeted({
+      intent: 'needs_input',
+      type: 'plugin',
+      sessionId: data.sessionId,
+      title: data.title,
+      body: sanitizeNotificationText(data.body, 320, { omitIds: true }),
+      delivery: { urgent: true },
+    });
+    logger.info('Mailbox follow-up due notification', { sessionId: data.sessionId, disposition });
+    return disposition === 'delivered';
+  }
+
   notifyCronConnectorLost(data: { connectorId: string }): void {
     if (!this.isIntentAllowed('needs_input')) return;
     if (!this.shouldNotify(true)) return;
@@ -648,7 +727,7 @@ class NotificationService implements Disposable {
       type: 'cron_connector_lost',
       sessionId: '',
       ...text,
-      delivery: { urgent: true, code: CRON_CONNECTOR_LOST },
+      delivery: { urgent: true, code: CRON_CONNECTOR_LOST, connectorId: data.connectorId },
     });
   }
 

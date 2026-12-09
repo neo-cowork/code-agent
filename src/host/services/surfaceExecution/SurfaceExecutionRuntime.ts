@@ -722,7 +722,7 @@ export class SurfaceExecutionRuntime {
     return this.conversationControl.control(subject, action, options);
   }
 
-  async endRun(identity: SurfaceRuntimeIdentityV1): Promise<void> {
+  async endRun(identity: SurfaceRuntimeIdentityV1, reason?: 'surface-shell-exit'): Promise<void> {
     this.assertActiveRun(identity, 'computer', 'surface-runtime', 'cleanup');
     const subjects = Array.from(this.knownSubjects.values()).filter((subject) => {
       const session = this.sessions.get(subject.sessionId);
@@ -745,7 +745,7 @@ export class SurfaceExecutionRuntime {
           this.interrupts.prepareRunEnd(subject);
           this.grants.revokeForSession(subject);
           await this.conversationControl.cancelPendingTakeover(subject);
-          await this.interrupts.endSession(subject);
+          await this.interrupts.endSession(subject, reason);
           if (session.surface === 'computer' && session.provider === 'cua-driver') {
             await releaseCuaLock(
               subject.sessionId,

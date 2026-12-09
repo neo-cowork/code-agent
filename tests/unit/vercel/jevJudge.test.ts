@@ -12,8 +12,13 @@ import {
   DEFAULT_JEV_JUDGE_MODEL,
   estimateJevJudgeCallUsd,
   handleJevJudgeRequest,
+  resolveJevJudgeUsageStore,
 } from '../../../vercel-api/lib/jevJudge';
-import { createInMemoryJevJudgeUsageStore, type JevJudgeUsageStore } from '../../../vercel-api/lib/jevJudgeUsageStore';
+import {
+  createInMemoryJevJudgeUsageStore,
+  createSupabaseRpcJevJudgeUsageStore,
+  type JevJudgeUsageStore,
+} from '../../../vercel-api/lib/jevJudgeUsageStore';
 import { resolveControlPlaneSubject } from '../../../vercel-api/lib/controlPlaneEntitlements';
 import type { ControlPlaneRequestLike, ControlPlaneResponseLike } from '../../../vercel-api/lib/controlPlaneEnvelope';
 import { JEV_MODEL } from '../../../src/shared/constants/jevQuestions';
@@ -260,6 +265,60 @@ describe('jev-judge handler：配额', () => {
     expect(result.statusCode).toBe(413);
     expect(result.body).toMatchObject({ error: 'jev_body_too_large' });
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('Supabase RPC 计数 store', () => {
+  const INPUT = { userId: 'user-a', day: '2026-12-05', estCostUsd: 0.00001, userCallLimit: 20, globalCostLimitUsd: 0.2 };
+  const rpcFetch = (status: number, payload: unknown, seen: Array<{ url: string; init: RequestInit }> = []) =>
+    (async (url: unknown, init?: RequestInit) => {
+      seen.push({ url: String(url), init: init ?? {} });
+      return new Response(JSON.stringify(payload), { status });
+    }) as typeof fetch;
+
+  it('用 service role 调 rpc/consume_jev_judge_usage，参数名与 SQL 函数一致', async () => {
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    const store = createSupabaseRpcJevJudgeUsageStore('https://proj.supabase.co/', 'service-key', rpcFetch(200, [{ allowed: true, reason: null }], seen));
+    await expect(store.consume(INPUT)).resolves.toEqual({ allowed: true });
+    expect(seen[0].url).toBe('https://proj.supabase.co/rest/v1/rpc/consume_jev_judge_usage');
+    expect((seen[0].init.headers as Record<string, string>).Authorization).toBe('Bearer service-key');
+    expect(JSON.parse(String(seen[0].init.body))).toEqual({
+      p_user_id: 'user-a',
+      p_day: '2026-12-05',
+      p_est_cost_usd: 0.00001,
+      p_user_call_limit: 20,
+      p_global_cost_limit_usd: 0.2,
+    });
+  });
+
+  it('拒绝原因原样映射；非 2xx 或空结果抛错（handler 据此 fail-closed）', async () => {
+    const make = (status: number, payload: unknown) =>
+      createSupabaseRpcJevJudgeUsageStore('https://proj.supabase.co', 'k', rpcFetch(status, payload));
+    await expect(make(200, [{ allowed: false, reason: 'global_fuse' }]).consume(INPUT)).resolves.toEqual({ allowed: false, reason: 'global_fuse' });
+    await expect(make(200, [{ allowed: false, reason: 'user_daily_limit' }]).consume(INPUT)).resolves.toEqual({ allowed: false, reason: 'user_daily_limit' });
+    await expect(make(401, { message: 'no' }).consume(INPUT)).rejects.toThrow();
+    await expect(make(200, []).consume(INPUT)).rejects.toThrow();
+  });
+
+  it('env 同时有 Supabase service role 和 DATABASE_URL 时走 Supabase（表建在那里）；只有 anon key 时不走', async () => {
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal('fetch', rpcFetch(200, [{ allowed: true, reason: null }], seen));
+    try {
+      const store = await resolveJevJudgeUsageStore({
+        CONTROL_PLANE_SUPABASE_URL: 'https://proj.supabase.co',
+        CONTROL_PLANE_SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+        DATABASE_URL: 'postgres://other-db/neondb',
+      });
+      await expect(store?.consume(INPUT)).resolves.toEqual({ allowed: true });
+      expect(seen).toHaveLength(1);
+      const anonOnly = await resolveJevJudgeUsageStore({
+        CONTROL_PLANE_SUPABASE_URL: 'https://proj.supabase.co',
+        CONTROL_PLANE_SUPABASE_ANON_KEY: 'anon',
+      });
+      expect(anonOnly).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

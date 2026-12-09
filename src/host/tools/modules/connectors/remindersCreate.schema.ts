@@ -51,4 +51,5 @@ The success receipt reports the actual read-back reminder time. In your final re
   readOnly: false,
   touchesWorkDirectory: false,
   allowInPlanMode: false,
+  accesses: [{ kind: 'write', expression: 'resource(reminders)' }],
 };

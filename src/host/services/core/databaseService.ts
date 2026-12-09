@@ -3347,7 +3347,7 @@ export class DatabaseService extends DurableRunDatabaseSupport {
     limit: number,
     projectScope?: import('../../../shared/ipc/types').CrossSessionSearchProjectScope,
     includeArchived?: boolean,
-  ): SessionSearchMetaRow[] {
+  ): ReturnType<typeof searchSessionTitleRows> {
     this.ensureDb();
     if (!this.db) throw new Error('Database not opened');
     return searchSessionTitleRows(this.db, query, userId, limit, projectScope, includeArchived);
@@ -3429,6 +3429,18 @@ export class DatabaseService extends DurableRunDatabaseSupport {
   ): import('./repositories').MemoryRecord[] {
     this.ensureDb();
     return this.memoryRepo.searchMemories(query, options);
+  }
+  findMemoryByEntryId(entryId: string): import('./repositories').MemoryRecord | null {
+    this.ensureDb();
+    return this.memoryRepo.findMemoryByEntryId(entryId);
+  }
+  listMemoriesWithInjectionFeedback(): import('./repositories').MemoryRecord[] {
+    this.ensureDb();
+    return this.memoryRepo.listMemoriesWithInjectionFeedback();
+  }
+  listLightFileMirrors(): import('./repositories').MemoryRecord[] {
+    this.ensureDb();
+    return this.memoryRepo.listLightFileMirrors();
   }
   getMemoryStats(): {
     total: number;

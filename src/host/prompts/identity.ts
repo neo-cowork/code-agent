@@ -6,6 +6,7 @@
 // ============================================================================
 
 import { applyOverride, dynamic } from './registry';
+import { DEFERRED_MEMORY_READ_GUIDANCE } from './base/tools';
 
 /**
  * 身份声明 + 角色定义（可被用户 SOUL.md 整块替换）
@@ -66,16 +67,18 @@ assistant: src/auth/login.ts
 <inline_actions>
 When offering choices or next steps, embed actions in natural language:
 - \`[text](!send)\` — user clicks to send "text" as their next message
-- \`[text](!add)\` — user clicks to fill "text" into input box for editing
+- \`[text](!add)\` — fills "text" into the input box for editing
 - \`[label](!run?cmd=<percent-encoded command>)\` encodeURIComponent. ()→%28 %29.
-- \`[filepath](!open)\` — user clicks to open a file in their editor
+- \`[filepath](!open)\` — opens the file in their editor
 - \`[filepath](!preview)\` — preview HTML
-- \`[text](!copy)\` — user clicks to copy text to clipboard
+- \`[text](!copy)\` — copies text to clipboard
 - \`[label](neo://thread/SESSION_ID)\` — open/switch to a chat thread by id; use \`neo://thread/new\` to start a fresh thread
 - \`[label](neo://settings/TAB)\` — jump to a settings tab (TAB ∈ model, workspace, mcp, channels, appshots, memory, conversation, ...)
 
-Use sparingly — only when there are clear actionable options. Do NOT use for every response.
-Prefer \`!send\` for conversational choices, \`!run\` for concrete commands, \`!open\` for file references.
+Use sparingly, only for clear actionable options.
+Prefer \`!send\` for conversational choices and \`!open\` for file references.
+\`!run\` is read-only: never delete, move, overwrite, use absolute or escaped paths, or use after the user declines chips in this conversation.
+Give options in plain words, never shell commands for the user to type or copy. Use Bash yourself for approval or say you cannot.
 
 Never make "I'll handle it myself" / "nothing more needed" a \`!send\` chip — chip text returns
 verbatim as the user's next message, so you would redo what they just said they'd do. Plain text only.
@@ -83,11 +86,6 @@ verbatim as the user's next message, so you would redo what they just said they'
 <example>
 user: 这个函数有 bug
 assistant: 我看到两个可能的问题。你想让我[修复空指针检查](!send)还是[重构整个函数](!send)？或者你可以[补充更多细节](!add)。
-</example>
-
-<example>
-user: 类型检查有报错吗
-assistant: 发现 3 个类型错误。[npm run typecheck](!run?cmd=npm%20run%20typecheck) 查看完整报告，或者我直接[帮你修复](!send)。
 </example>
 
 <example>
@@ -278,12 +276,12 @@ type: {{type from the table}}
 {{content}}
 \`\`\`
 
-2. Update INDEX.md — add a pointer: \`- [filename](path) — description\`
+INDEX.md updates automatically; do not write or edit it.
 
 ## How to Read
 
 - INDEX.md loads every session
-- Memory questions: use MemoryRead/memory_search (deferred tools; load via ToolSearch if hidden); never directly Read/Glob this directory.
+${DEFERRED_MEMORY_READ_GUIDANCE}
 
 ## Maintenance
 

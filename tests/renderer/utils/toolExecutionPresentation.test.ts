@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ToolCall } from '../../../src/shared/contract/tool';
+import type { PermissionRequest } from '../../../src/shared/contract';
+import { AgentFailureCode, HostReasonCode } from '../../../src/shared/contract';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import {
   formatToolDuration,
   getToolCapabilitySource,
@@ -73,6 +77,23 @@ describe('toolExecutionPresentation', () => {
     expect(humanizeToolError(crashed, 'Read', en)).toEqual({
       summary: en.outcomeWords['interrupted-restart'].badge.label,
       detail: en.outcomeWords['interrupted-restart'].badge.reason,
+    });
+  });
+
+  it('still shows the interrupted-by-restart word when a question card settle text carries the re-ask sentence', () => {
+    // host 给崩溃中断的提问卡在原占位句后追加了一句给模型的话；renderer 仍要认出「已中断」，且不把原文上屏
+    const crashedQuestion = 'interrupted: process crashed before a result was recorded; do not assume it ran or succeeded. '
+      + 'It was the previous app process that stopped, not this question card, so the question was never answered; '
+      + 'if you still need the answer, call this same tool again with the same question (that is not a rerun of a failed command), '
+      + 'and do not ask it in your reply text or as (!send) links instead.';
+
+    expect(isToolInterruptionPlaceholder(crashedQuestion)).toBe(true);
+    expect(resolveToolTerminalOutcomeKey({
+      result: { toolCallId: 'call-ask', success: false, error: crashedQuestion },
+    })).toBe('interrupted-restart');
+    expect(humanizeToolError(crashedQuestion, 'AskUserQuestion', zh)).toEqual({
+      summary: zh.outcomeWords['interrupted-restart'].badge.label,
+      detail: zh.outcomeWords['interrupted-restart'].badge.reason,
     });
   });
 
@@ -238,13 +259,26 @@ describe('humanizeToolError — code 优先（metadata.code 命中登记表）',
   it('P1 迁移的 6 个 code 全部命中各自文案', () => {
     const cases: Array<[string, string]> = [
       ['AMEND_PUSHED', 'amend'],
-      ['NO_PROJECT', 'Project'],
+      ['NO_PROJECT', '项目文件夹'],
       ['UPDATE_FAILED', '授权写入失败'],
       ['PR_UNCOMMITTED_CHANGES', '未提交'],
     ];
     for (const [code, snippet] of cases) {
       const h = humanizeToolError('host 原文', 'Bash', zh, { code });
       expect(h?.summary).toContain(snippet);
+    }
+  });
+
+  // 没有项目文件夹的对话加不了别的文件夹，工具卡不得再把用户指到「建立 Project 再重试」：
+  // 这个对话不会因此变得能批，重试一样失败。zh / en 同一口径。
+  it('NO_PROJECT 文案说清原因，不指路设置、不许诺重试', () => {
+    for (const t of [zh, en]) {
+      const h = humanizeToolError('host 原文', 'request_directory', t, { code: 'NO_PROJECT' });
+      const copy = `${h?.summary ?? ''} ${h?.detail ?? ''}`;
+      expect(h?.summary).toBe(t.toolErrors.codes.NO_PROJECT.summary);
+      expect(copy).toMatch(/项目文件夹|project folder/);
+      expect(copy).not.toMatch(/设置|[Ss]ettings/);
+      expect(copy).not.toMatch(/重试|[Rr]etry/);
     }
   });
 });
@@ -654,5 +688,239 @@ describe('foreground wait validation copy', () => {
     const exhausted = { ...call, result: { ...call.result!, error: 'budget exhausted', metadata: { failureCode: 'budget-exhausted' } } };
     expect(humanizeToolFailureReason(exhausted, t)).toBe(budgetCopy);
     expect(resolveToolTerminalOutcomeKey(exhausted)).toBe('failed-budget');
+  });
+});
+
+describe('connector failure codes folded reason (mail / calendar / reminders)', () => {
+  it('surfaces authorization reason + next step for mail not_authorized in zh and en without leaking scripts or wrong language', () => {
+    const mailDeniedCall = makeToolCall({
+      name: 'mail',
+      result: {
+        toolCallId: 'mail-auth-1',
+        success: false,
+        error: 'Mail 未获授权：请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制 Mail，然后重试。',
+        metadata: { code: 'not_authorized' },
+      },
+    });
+    const zhReason = humanizeToolFailureReason(mailDeniedCall, zh);
+    expect(zhReason).toBe(zh.toolStepHumanize.connectorFailureCodes.not_authorized.mail.folded);
+    expect(zhReason).toContain('未获授权');
+    expect(zhReason).toContain('自动化');
+    expect(zhReason).not.toBe(zh.toolStepHumanize.rawFailureCodeFallback);
+    expect(zhReason).not.toBe(zh.toolStepHumanize.failureReasonMissing);
+    expect(zhReason).not.toMatch(/osascript|-1743|not_authorized/i);
+    expect(resolveCollapsedFailureSummary(mailDeniedCall, zh)).toBeNull();
+
+    const enReason = humanizeToolFailureReason(mailDeniedCall, en);
+    expect(enReason).toBe(en.toolStepHumanize.connectorFailureCodes.not_authorized.mail.folded);
+    expect(enReason).toContain('not authorized');
+    expect(enReason).toContain('Automation');
+    expect(enReason).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(enReason).not.toBe(en.toolStepHumanize.rawFailureCodeFallback);
+    expect(enReason).not.toBe(en.toolStepHumanize.failureReasonMissing);
+    expect(resolveCollapsedFailureSummary(mailDeniedCall, en)).toBeNull();
+  });
+
+  it('surfaces not_found reason + next step for mail, calendar, and reminders in zh and en', () => {
+    for (const [toolName, domain] of [
+      ['mail', 'mail'],
+      ['calendar', 'calendar'],
+      ['reminders_create', 'reminders'],
+    ] as const) {
+      const call = makeToolCall({
+        name: toolName,
+        result: {
+          toolCallId: `${toolName}-not-found`,
+          success: false,
+          error: `${toolName} not found`,
+          metadata: { code: 'not_found' },
+        },
+      });
+      expect(humanizeToolFailureReason(call, zh), toolName)
+        .toBe(zh.toolStepHumanize.connectorFailureCodes.not_found[domain].folded);
+      expect(humanizeToolFailureReason(call, en), toolName)
+        .toBe(en.toolStepHumanize.connectorFailureCodes.not_found[domain].folded);
+      expect(humanizeToolFailureReason(call, en), toolName).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(humanizeToolError(call.result?.error, toolName, zh, call.result?.metadata)).toEqual({
+        summary: zh.toolStepHumanize.connectorFailureCodes.not_found[domain].summary,
+        detail: zh.toolStepHumanize.connectorFailureCodes.not_found[domain].detail,
+      });
+    }
+  });
+
+  it('surfaces concrete reason for reminders_create unknown list (both structured code and legacy rows without code)', () => {
+    const legacyUnknownList = makeToolCall({
+      name: 'reminders_create',
+      result: {
+        toolCallId: 'rem-unknown-legacy',
+        success: false,
+        error: 'Reminders create failed: No reminder list named "不存在的清单". Available lists: Reminders. Omit list to use the default list.',
+        metadata: { action: 'create_reminder', connector: 'reminders', list: '不存在的清单' },
+      },
+    });
+    expect(humanizeToolFailureReason(legacyUnknownList, zh))
+      .toBe(zh.toolStepHumanize.connectorFailureCodes.not_found.reminders.folded);
+    expect(humanizeToolFailureReason(legacyUnknownList, en))
+      .toBe(en.toolStepHumanize.connectorFailureCodes.not_found.reminders.folded);
+    expect(humanizeToolFailureReason(legacyUnknownList, en)).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('surfaces concrete reason for calendar/reminders not_authorized without disturbing reminders accessProbeDenied', () => {
+    const calendarDenied = makeToolCall({
+      name: 'calendar',
+      result: {
+        toolCallId: 'cal-denied',
+        success: false,
+        error: 'Calendar access has not been allowed yet.',
+        metadata: { code: 'not_authorized' },
+      },
+    });
+    expect(humanizeToolFailureReason(calendarDenied, zh))
+      .toBe(zh.toolStepHumanize.connectorFailureCodes.not_authorized.calendar.folded);
+    expect(humanizeToolFailureReason(calendarDenied, en))
+      .toBe(en.toolStepHumanize.connectorFailureCodes.not_authorized.calendar.folded);
+
+    const remindersCreateDenied = makeToolCall({
+      name: 'reminders_create',
+      result: {
+        toolCallId: 'rem-create-denied',
+        success: false,
+        error: 'Reminders 未获授权 Do not work around this by running osascript',
+        metadata: { code: 'not_authorized', connector: 'reminders' },
+      },
+    });
+    expect(humanizeToolFailureReason(remindersCreateDenied, zh))
+      .toBe(zh.toolStepHumanize.connectorFailureCodes.not_authorized.reminders.folded);
+    expect(humanizeToolFailureReason(remindersCreateDenied, zh)).not.toContain('osascript');
+  });
+});
+
+// 机器解除的审批不是拒绝（N-FIX-STEER-SUPERSEDED-STEP-SAYS-REJECTED）。夹具是 toolExecutor 拒绝出口
+// 的真实形状（executionStarted/failureCode/denialSource/hostReason），落库的取代步骤另带 staleIntent。
+describe('humanizeToolFailureReason — 机器取消的审批说取代 / 取消，不说审批被拒绝', () => {
+  const cancelledModelText = 'Bash 被自动拒绝：本次运行已被取消（或有新消息到达），挂起的审批被统一解除。';
+  function deniedBash(
+    id: string,
+    denialSource: 'cancelled' | 'user' | 'timeout',
+    hostCode: HostReasonCode,
+    extra: Record<string, unknown> = {},
+  ): ToolCall {
+    return makeToolCall({
+      id,
+      name: 'Bash',
+      arguments: { command: 'rm old-draft-2.txt' },
+      result: {
+        toolCallId: id,
+        success: false,
+        error: cancelledModelText,
+        duration: 1406,
+        metadata: {
+          executionStarted: false,
+          failureCode: AgentFailureCode.PermissionDenied,
+          denialSource,
+          hostReason: { code: hostCode, metadata: { toolName: 'Bash' }, modelText: cancelledModelText },
+          ...extra,
+        },
+      },
+    });
+  }
+  function recordDecision(toolCallId: string, decision: NonNullable<PermissionRequest['decision']>, sessionId = 'session-steer'): void {
+    const request: PermissionRequest = {
+      id: `perm-${sessionId}-${toolCallId}`,
+      type: 'command',
+      tool: 'Bash',
+      details: { command: 'rm old-draft-2.txt' },
+      timestamp: 1,
+      sessionId,
+      parentToolUseId: toolCallId,
+    };
+    useAppStore.getState().recordPermissionDecision(request, decision, sessionId);
+  }
+  beforeEach(() => {
+    useSessionStore.setState({ currentSessionId: 'session-steer' });
+  });
+  afterEach(() => {
+    useAppStore.setState({ resolvedPermissionRequests: {} });
+    useSessionStore.setState({ currentSessionId: null });
+  });
+
+  it.each([['zh', zh], ['en', en]] as const)('落库的取代步骤（staleIntent）原因行说被新消息取代（%s）', (_language, translations) => {
+    const call = deniedBash('call-persisted', 'cancelled', HostReasonCode.PermissionDeniedCancelled, { staleIntent: true });
+    const reason = humanizeToolFailureReason(call, translations);
+    expect(reason).toBe(translations.decisionCard.permission.settledSuperseded);
+    expect(reason).not.toBe(translations.outcomeWords['failed-approval-denied'].timeline.reason);
+    // 展开卡：标题是「未执行」，原因放 detail（缺 detail 时卡片会补「可以重试一次」）。
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata)).toEqual({
+      summary: translations.toolStepHumanize.notRunPrefix,
+      detail: translations.decisionCard.permission.settledSuperseded,
+    });
+    expect(resolveCollapsedFailureSummary(call, translations)).toBeNull();
+  });
+
+  it.each([['zh', zh], ['en', en]] as const)('直播的取代步骤（结果不带 staleIntent，已决存证 decision superseded）也说被新消息取代（%s）', (_language, translations) => {
+    const call = deniedBash('call-live', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
+    expect(humanizeToolFailureReason(call, translations)).toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
+    recordDecision('call-live', 'superseded');
+    const reason = humanizeToolFailureReason(call, translations);
+    expect(reason).toBe(translations.decisionCard.permission.settledSuperseded);
+    expect(reason).not.toBe(translations.outcomeWords['failed-approval-denied'].timeline.reason);
+    // 展开卡带上调用 id 也认得直播取代；不带 id 时只能说这一步取消了。
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata, 'call-live')?.detail)
+      .toBe(translations.decisionCard.permission.settledSuperseded);
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata)?.detail)
+      .toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
+  });
+
+  it('别的会话里同名调用被取代，不会把正在看的会话里被取消的这一步说成取代', () => {
+    // 宿主只在会话内保证 toolCallId 唯一；弱模型每轮都叫 call_1 时，跨会话会重名。
+    const call = deniedBash('call_1', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
+    recordDecision('call_1', 'superseded', 'session-other');
+    expect(humanizeToolFailureReason(call, zh)).toBe(zh.toolStepHumanize.cancelledWhileAwaitingApproval);
+    expect(humanizeToolError(call.result?.error, 'Bash', en, call.result?.metadata, 'call_1')?.detail)
+      .toBe(en.toolStepHumanize.cancelledWhileAwaitingApproval);
+    useSessionStore.setState({ currentSessionId: 'session-other' });
+    expect(humanizeToolFailureReason(call, zh)).toBe(zh.decisionCard.permission.settledSuperseded);
+  });
+
+  it('取代文案中英各自成句：已被你的新消息取代 / Superseded by your new message', () => {
+    const call = deniedBash('call-copy', 'cancelled', HostReasonCode.PermissionDeniedCancelled, { staleIntent: true });
+    expect(humanizeToolFailureReason(call, zh)).toBe('已被你的新消息取代');
+    expect(humanizeToolFailureReason(call, en)).toBe('Superseded by your new message');
+  });
+
+  it.each([['zh', zh], ['en', en]] as const)('分不出子类的机器取消（Stop / 整岛解除 / 连接器放弃）说这一步取消了，不说拒绝也不说整次运行取消（%s）', (_language, translations) => {
+    const call = deniedBash('call-drained', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
+    const reason = humanizeToolFailureReason(call, translations);
+    expect(reason).toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
+    expect(reason).not.toBe(translations.outcomeWords['failed-approval-denied'].timeline.reason);
+    expect(reason).not.toContain(translations.agentError.hostReasons[HostReasonCode.PermissionDeniedCancelled].summary.split('{toolName}')[0]);
+    expect(humanizeToolError(call.result?.error, 'Bash', translations, call.result?.metadata, 'call-drained'))
+      .toEqual({ summary: translations.toolStepHumanize.notRunPrefix, detail: reason });
+    expect(resolveCollapsedFailureSummary(call, translations)).toBeNull();
+    // 只读探索档被取消也是机器取消：hostReason 是确认档位，denialSource 才是取消来源。
+    const readOnly = deniedBash('call-read-only', 'cancelled', HostReasonCode.PermissionReadOnlyConfirmationRequired);
+    expect(humanizeToolFailureReason(readOnly, translations)).toBe(translations.toolStepHumanize.cancelledWhileAwaitingApproval);
+  });
+
+  it('取消文案中英对齐：这一步在等你确认时已取消 / This step was cancelled while it waited for your approval', () => {
+    const call = deniedBash('call-drained-copy', 'cancelled', HostReasonCode.PermissionDeniedCancelled);
+    expect(humanizeToolFailureReason(call, zh)).toBe('这一步在等你确认时已取消');
+    expect(humanizeToolFailureReason(call, en)).toBe('This step was cancelled while it waited for your approval');
+  });
+
+  it('真人点拒绝仍是原来那句具体文案（取代存证不会把拒绝改写）', () => {
+    const call = deniedBash('call-user-denied', 'user', HostReasonCode.PermissionDeniedByUser);
+    recordDecision('call-user-denied', 'deny');
+    expect(humanizeToolFailureReason(call, zh))
+      .toBe('审批被拒绝，没有执行。你刚才拒绝了这类操作。请在新消息里再告诉 Neo 要做什么，确认卡片就会重新出现。');
+    expect(humanizeToolFailureReason(call, en))
+      .toBe('The approval was denied, so nothing ran. You declined this kind of action. Tell Neo what you want in a new message to bring the approval card back.');
+  });
+
+  it('审批超时仍是超时文案', () => {
+    const call = deniedBash('call-timeout', 'timeout', HostReasonCode.PermissionDeniedTimeout);
+    expect(humanizeToolFailureReason(call, zh)).toBe('等待回答或权限确认超时');
+    expect(humanizeToolFailureReason(call, en)).toBe('Waiting for an answer or permission timed out');
+    expect(humanizeToolFailureReason(call, zh)).toBe(zh.outcomeWords['failed-timeout'].timeline.reason);
   });
 });

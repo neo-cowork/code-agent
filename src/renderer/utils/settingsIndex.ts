@@ -8,13 +8,15 @@ import { zh } from '../i18n/zh';
 import {
   canAccessFeature,
   type AccessControlledFeature,
-  type AccessSubject,
 } from './accessControl';
 import {
   CAPABILITY_HUB_TAB_BY_SETTINGS_TAB,
   canAccessSettingsTab,
   isSettingsTabCapabilityAvailable,
+  isAdminSettingsTab,
+  resolveSettingsDeepLink,
   type SettingsTab,
+  type SettingsAccessSubject,
 } from './settingsTabs';
 import type { BundledHostCapabilityId } from '@shared/contract/bundledHostCapability';
 export type { SettingsTab } from './settingsTabs';
@@ -29,9 +31,11 @@ export interface SettingsEntry {
   requiresExternalImport?: boolean;
 }
 
-export interface SearchSettingsOptions extends AccessSubject {
+export interface SearchSettingsOptions extends SettingsAccessSubject {
   installedCapabilities?: ReadonlySet<BundledHostCapabilityId>;
   externalImportAvailable?: boolean;
+  /** 设置页当前真实展示的 tab id（buildSettingsTabs 的输出）；给了就只列其中的 tab。 */
+  visibleTabs?: ReadonlySet<SettingsTab>;
 }
 
 /**
@@ -41,6 +45,7 @@ export interface SearchSettingsOptions extends AccessSubject {
 export const SETTINGS_INDEX: SettingsEntry[] = [
   // General
   { tab: 'general', labelKey: 'permissionMode', keywords: ['permission', 'permissions', 'safety', 'safe mode', 'yolo', 'auto edit', 'auto-edit', 'bypassPermissions'] },
+  { tab: 'general', labelKey: 'osSandbox', keywords: ['sandbox', 'os sandbox', 'seatbelt', 'bubblewrap', 'bwrap'] },
 
   // Conversation
   { tab: 'conversation', labelKey: 'modelRoutingStrategy', keywords: ['routing', 'route', 'model routing', 'auto', 'direct', 'parallel'] },
@@ -194,6 +199,14 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { tab: 'update', labelKey: 'versionUpdate', keywords: ['update', 'version', 'upgrade', 'download'] },
   { tab: 'update', labelKey: 'checkForUpdates', keywords: ['check', 'update'] },
 
+  { tab: 'adminUsers', labelKey: 'adminUsage', keywords: ['admin', 'administration', 'user usage'] },
+  { tab: 'adminEntitlements', labelKey: 'adminEntitlements', keywords: ['admin', 'administration', 'relay access'] },
+  { tab: 'adminRelays', labelKey: 'adminRelays', keywords: ['admin', 'administration', 'shared relays'] },
+  { tab: 'adminSessions', labelKey: 'adminSessions', keywords: ['admin', 'session details'] },
+  { tab: 'adminQuality', labelKey: 'adminQuality', keywords: ['admin', 'quality', 'weekly pass rates'] },
+  { tab: 'adminErrors', labelKey: 'adminErrors', keywords: ['admin', 'error rate', 'failed sessions'] },
+  { tab: 'adminFeedback', labelKey: 'adminFeedback', keywords: ['admin', 'negative feedback'] },
+
   // About
   { tab: 'about', labelKey: 'about', keywords: ['about', 'version', 'tech stack'] },
 ];
@@ -209,6 +222,7 @@ const enTabLabels = en.settings.tabs as TabLabelMap;
 const SETTINGS_SEARCH_TEXT = SETTINGS_INDEX.map((entry) => (
   [
     ...entry.keywords,
+    ...(isAdminSettingsTab(entry.tab) ? [zh.settings.tabGroups.admin, en.settings.tabGroups.admin] : []),
     zhSearchIndex[entry.labelKey],
     enSearchIndex[entry.labelKey],
     zhTabLabels[entry.tab],
@@ -227,9 +241,17 @@ export function searchSettings(query: string, options?: SearchSettingsOptions): 
   const q = query.toLowerCase().trim();
   if (!q) return [];
 
+  const visibleTabs = options?.visibleTabs;
   return SETTINGS_INDEX.filter((entry, index) => {
     const opensCapabilityHub = CAPABILITY_HUB_TAB_BY_SETTINGS_TAB[entry.tab] !== undefined;
     if (!opensCapabilityHub && !canAccessSettingsTab(entry.tab, options)) return false;
+    // 搜索可见性与侧栏同一条规则：落点在设置页内的条目，其 tab 必须在当前真实展示的
+    // tab 集合里；落点在页外（能力中心 / 自动化面板）的条目保持原行为，不走这个集合。
+    if (
+      visibleTabs
+      && !visibleTabs.has(entry.tab)
+      && resolveSettingsDeepLink(entry.tab, options?.installedCapabilities).kind === 'settings'
+    ) return false;
     if (entry.requiresExternalImport && options?.externalImportAvailable !== true) return false;
     if (entry.requiresFeature && !canAccessFeature(entry.requiresFeature, options)) return false;
     if (!isSettingsTabCapabilityAvailable(entry.tab, options?.installedCapabilities)) return false;

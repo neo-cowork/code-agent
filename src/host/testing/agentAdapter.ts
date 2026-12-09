@@ -16,7 +16,7 @@ import type { ConversationExecutionIntent } from '../../shared/contract/conversa
 import { HandoffProposalService } from '../handoff/handoffProposalService';
 import { createLogger } from '../services/infra/logger';
 import { MODEL_MAX_TOKENS } from '../../shared/constants';
-import { ARTIFACT_REPAIR_PROGRESS_MARKER } from '../../shared/constants/repair';
+import { isArtifactRepairProgress } from '../../shared/constants/repair';
 import { getProviderEndpointHost } from '../../shared/constants/providers';
 import { app } from '../platform';
 import { runWithCompressionPipelineOverride } from '../context/compressionPipeline';
@@ -957,7 +957,7 @@ export class StandaloneAgentAdapter implements AgentInterface {
             }
             switch (event.type) {
               case 'task_progress':
-                if (event.data.phase === 'tool_running' && event.data.step?.includes(ARTIFACT_REPAIR_PROGRESS_MARKER)) this.repairRoundsUsed += 1;
+                if (event.data.phase === 'tool_running' && isArtifactRepairProgress(event.data.step)) this.repairRoundsUsed += 1;
                 break;
               case 'message':
                 if (event.data?.role === 'assistant' && event.data?.content) {

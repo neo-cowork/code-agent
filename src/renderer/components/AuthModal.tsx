@@ -2,14 +2,16 @@
 // Auth Modal - Login/Register dialog
 // ============================================================================
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuthStore } from '../stores/authStore';
 import { ensureModelConfigured } from '../utils/ensureModelConfigured';
+import { isTauriMode } from '../utils/platform';
 import { useI18n } from '../hooks/useI18n';
 import { UserPlus, LogIn, KeyRound, ArrowLeft, CheckCircle } from 'lucide-react';
 import { FormField, Input } from './composites/FormField';
 import { Modal } from './primitives/Modal';
 import { Button } from './primitives/Button';
+import type { SavedCredentialsSummary } from '../../shared/ipc/schemas/auth';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
 
@@ -26,48 +28,77 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 }) => {
   const {
     signInWithEmail,
+    signInWithSavedCredentials,
     signUpWithEmail,
     resetPassword,
     isLoading,
     error,
     showAuthModal,
     setShowAuthModal,
+    setSignInSkipped,
     setError,
   } = useAuthStore();
 
   const { t, language } = useI18n();
 
+  // Instance-side "remember password" belongs to the desktop shell only: a browser holding the
+  // same page token reaches the auth domain too (FB-3585). Web mode never reads, saves or clears
+  // the instance's saved credentials and leaves remembering to the browser's password manager.
+  const desktopShell = isTauriMode();
   const [mode, setMode] = useState<AuthMode>('signin');
+  // The saved-credentials read is async: when it returns, prefill only if still on sign-in.
+  const modeRef = useRef<AuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [inviteCode, setInviteCode] = useState('');
-  const [rememberPassword, setRememberPassword] = useState(true);
+  const [rememberPassword, setRememberPassword] = useState(desktopShell);
+  // Desktop: the email that has a saved password on this machine (the password stays on the host).
+  const [savedEmail, setSavedEmail] = useState<string | null>(null);
   const [credentialsLoaded, setCredentialsLoaded] = useState(false);
   const [resetEmailSent, setResetEmailSent] = useState(false);
 
+  // Sign-up never shows saved data nor inherits the sign-in tick; back on sign-in the defaults return.
+  const applyMode = (newMode: AuthMode) => {
+    const previous = modeRef.current;
+    if (newMode === 'signup' && previous !== 'signup') {
+      setEmail('');
+      setPassword('');
+      setRememberPassword(false);
+    } else if (newMode === 'signin' && previous === 'signup') {
+      setRememberPassword(desktopShell);
+      if (savedEmail) {
+        setEmail(savedEmail);
+        setPassword('');
+      }
+    }
+    modeRef.current = newMode;
+    setMode(newMode);
+  };
+
   useEffect(() => {
     if (showAuthModal) {
-      setMode(initialMode);
+      applyMode(initialMode);
     }
   }, [initialMode, showAuthModal]);
 
-  // Load saved credentials when modal opens
+  // Desktop shell: load the saved email when the sign-in form opens
   useEffect(() => {
-    if (showAuthModal && mode === 'signin' && !credentialsLoaded) {
+    if (desktopShell && showAuthModal && mode === 'signin' && !credentialsLoaded) {
       loadSavedCredentials();
     }
-  }, [showAuthModal, mode, credentialsLoaded]);
+  }, [desktopShell, showAuthModal, mode, credentialsLoaded]);
 
   const loadSavedCredentials = async () => {
     try {
       if (!window.domainAPI) return;
-      const response = await window.domainAPI.invoke<{ email: string; password: string } | null>(
+      const response = await window.domainAPI.invoke<SavedCredentialsSummary | null>(
         'auth',
         'getSavedCredentials'
       );
-      if (response.success && response.data) {
-        setEmail(response.data.email);
-        setPassword(response.data.password);
+      const saved = response.success && response.data?.hasSavedPassword === true ? response.data.email : null;
+      setSavedEmail(saved);
+      if (saved && modeRef.current === 'signin') {
+        setEmail((current) => current || saved);
         setRememberPassword(true);
       }
       setCredentialsLoaded(true);
@@ -107,23 +138,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     onCloseComplete?.();
   };
 
+  // Desktop sign-in with the saved email: the password may stay empty and the host signs in with the saved one
+  const canUseSavedPassword = desktopShell && mode === 'signin' && savedEmail !== null && email === savedEmail;
+
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     let success: boolean;
 
     if (mode === 'signin') {
-      success = await signInWithEmail(email, password);
-      // Save credentials on successful login if remember is checked
-      if (success && rememberPassword) {
-        await saveCredentials(email, password);
-      } else if (success && !rememberPassword) {
-        await clearCredentials();
+      const useSavedPassword = canUseSavedPassword && password === '';
+      success = useSavedPassword
+        ? await signInWithSavedCredentials(email)
+        : await signInWithEmail(email, password);
+      // Desktop only: ticked saves a typed password (a saved one is already on the host), unticked clears
+      if (success && desktopShell) {
+        if (!rememberPassword) {
+          await clearCredentials();
+        } else if (!useSavedPassword) {
+          await saveCredentials(email, password);
+        }
       }
     } else if (mode === 'signup') {
       const normalizedInviteCode = inviteCode.trim().toUpperCase();
       success = await signUpWithEmail(email, password, normalizedInviteCode || undefined);
-      // Also save credentials after successful registration
-      if (success && rememberPassword) {
+      // Also save credentials after successful registration (desktop only)
+      if (success && desktopShell && rememberPassword) {
         await saveCredentials(email, password);
       }
     } else {
@@ -146,7 +185,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   const handleModeChange = (newMode: AuthMode) => {
-    setMode(newMode);
+    applyMode(newMode);
     setError(null);
     setResetEmailSent(false);
   };
@@ -210,6 +249,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder={t.authModal.emailPlaceholder}
+                  autoComplete="email"
                   required
                 />
               </FormField>
@@ -256,6 +296,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder={t.authModal.emailPlaceholder}
+                autoComplete="email"
                 required
               />
             </FormField>
@@ -264,8 +305,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={t.authModal.passwordPlaceholder}
-                required
+                placeholder={canUseSavedPassword ? t.authModal.savedPasswordPlaceholder : t.authModal.passwordPlaceholder}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                required={!canUseSavedPassword}
                 minLength={6}
               />
             </FormField>
@@ -288,16 +330,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </FormField>
             )}
 
-            {/* Remember password checkbox */}
-            <label className="flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={rememberPassword}
-                onChange={(e) => setRememberPassword(e.target.checked)}
-                className="w-4 h-4 rounded border-zinc-600 bg-zinc-700 text-blue-500 focus:ring-blue-500 focus:ring-offset-deep"
-              />
-              <span className="text-sm text-zinc-400">{t.authModal.rememberPassword}</span>
-            </label>
+            {/* Remember password checkbox (desktop shell only; browsers use their own password manager) */}
+            {desktopShell && (
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberPassword}
+                  onChange={(e) => setRememberPassword(e.target.checked)}
+                  className="w-4 h-4 rounded border-zinc-600 bg-zinc-700 text-blue-500 focus:ring-blue-500 focus:ring-offset-deep"
+                />
+                <span className="text-sm text-zinc-400">{t.authModal.rememberPassword}</span>
+              </label>
+            )}
 
             <Button type="submit" fullWidth loading={isLoading} className="min-h-[42px]">
               {mode === 'signin' ? t.authModal.signIn : t.authModal.signUp}
@@ -318,6 +362,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             )}
           </form>
           <Button variant="secondary" fullWidth className="mt-4" onClick={() => {
+            setSignInSkipped(true);
             onClose();
             void ensureModelConfigured(t, language, { openSettingsWhenReady: true });
           }}>

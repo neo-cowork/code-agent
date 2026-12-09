@@ -5,12 +5,13 @@
 | 目录 | 用途 |
 |------|------|
 | `nightly/` | 按私档 cases 执行夜跑、采证、生成离线验收包与回写缺陷 |
-| `acceptance/` | 真实 App、浏览器、外部服务和产物闭环验收 |
+| `acceptance/` | 真实 App、浏览器、外部服务和产物闭环验收（含 `acceptance/windows-realrun/` Windows 已安装包 GUI 取证入口，用法见 `docs/testing/windows-gui-realrun.md`） |
 | `ci/` | GitHub Actions 和本地都可运行的轻量治理门 |
 | `perf/` | 性能基线、浏览器 harness 和长会话烟测 |
 | `security/`、`pii/` | 安全扫描、敏感信息和 PII 工具链 |
 | `observability/` | 监控、dashboard 和 telemetry 运维脚本 |
 | `lib/` | 多个脚本复用的无副作用模块 |
+| `runtime-assets/` | 按需下载组件的构建输入（如编译、签名 whisper-cli），产物交给根层 `build-runtime-assets.mjs` 打包 |
 | `claude-e2e/` | Claude Code 专属兼容验收 |
 | `neo-drive/` | 按元素操作、按状态等待地驱动 Neo（无头/真机）的验收工具与基准场景，用法见 `docs/testing/neo-drive.md` |
 

@@ -14,6 +14,8 @@ interface ToolStepVerbSet {
   readFallback: string;
   write: string;
   writeFallback: string;
+  append: string;
+  appendFallback: string;
   edit: string;
   editFallback: string;
   bash: string;
@@ -60,6 +62,7 @@ interface ToolStepVerbSet {
   screenshot: string;
   askUser: string;
   memoryStore: string;
+  memoryDraft: string;
   memorySearch: string;
   toolSearch: string;
   fallbackNeutral: string;
@@ -97,8 +100,11 @@ interface DomainActionSet {
 }
 
 interface ToolStepVerbBundle {
+  append: string;
+  appendFallback: string;
   listSeparator: string;
   eventReply: Record<ToolStepStatus, string>;
+  skillDraft: Record<ToolStepStatus, string>;
   groupSingular: Record<ToolStepStatus, Partial<ToolStepVerbSet['group']>>;
   statusForms: Record<NonCompletedToolStepStatus, ToolStepVerbSet>;
   domainActions: Record<ToolStepStatus, {
@@ -112,6 +118,8 @@ interface ToolStepVerbBundle {
   failureCode: string;
   failureReasonMissing: string;
   notRunPrefix: string;
+  /** 等确认时被机器取消（Stop、整岛解除等）、又分不出是否整次运行被停的步骤：只说这一步 */
+  cancelledWhileAwaitingApproval: string;
   /** 同一轮已交给后台任务的步骤（HANDED_OFF_TO_BACKGROUND）：整句 */
   handedOffStep: string;
   /** 并行助手各自结局：done / notDone 带 {name}，notDone 的 {reason} 是人话原因 */
@@ -125,9 +133,16 @@ interface ToolStepVerbBundle {
     INVALID_ARGS: string;
     FS_ERROR: string;
     COMMAND_FAILED: string;
+    /** mail_draft 没有真实收件人：审批卡前就拦下，Neo 会先问用户要地址 */
+    MAIL_RECIPIENT_REQUIRED: string;
   };
   /** 登记表外仍未翻译的全大写码（^[A-Z][A-Z0-9_]*$）的兜底句；数字退出码 / HTTP nnn 不走这里 */
   rawFailureCodeFallback: string;
+  /** 连接器失败码（metadata.code: not_authorized / not_found）→ 折叠行单句 + 展开卡摘要/下一步 */
+  connectorFailureCodes: Record<
+    'not_authorized' | 'not_found',
+    Record<'mail' | 'calendar' | 'reminders' | 'default', { summary: string; detail: string; folded: string }>
+  >;
   /** delegate_session 被拒的小写码（metadata.code）→ 一句人话；不含码名，说明没有交接出去 */
   delegationRejectionCodes: {
     target_unavailable: string;
@@ -171,6 +186,14 @@ interface ToolStepVerbBundle {
 }
 
 export const toolStepVerbsZh: ToolStepVerbBundle = {
+  skillDraft: {
+    'pending-approval': '请求起草技能',
+    'running': '正在起草技能',
+    'completed': '已起草技能',
+    'failed': '未能起草技能',
+  },
+  append: '已追加到 {target}',
+  appendFallback: '已追加到文件',
   listSeparator: '、',
   eventReply: {
     'pending-approval': '请求回复消息',
@@ -184,6 +207,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
       delegateSession: { target: '「{target}」', targetFallback: '另一个对话', delegate_existing: '请求把任务交给{target}', create_new: '请求新建对话并交给它', correct: '请求调整对{target}的委托', stop: '请求停止对{target}的委托', resume: '请求恢复对{target}的委托', unknown: '请求处理一项跨对话委托', reused: '已送达过，未重复发送' },
       listSessionCandidates: '请求查找可委托的对话',
       declared: { tmeetMeetingListUpcoming: '请求查询待开始/进行中的会议', tmeetMeetingListEnded: '请求查询近 30 天已结束的会议', tmeetMeetingCreate: '请求创建会议', tmeetMeetingSearch: '请求搜索会议', tmeetRecordList: '请求查腾讯会议录制', tmeetRecordRead: '请求读腾讯会议转写和纪要', feishuMinutesSearch: '请求搜飞书妙记', feishuMinutesRead: '请求读一条飞书妙记', meetingRecords: '请求查会议记录' },
+      append: '请求追加到 {target}', appendFallback: '请求追加到文件',
       read: '请求读取 {target}', readFallback: '请求读取一个文件', write: '请求写入 {target}', writeFallback: '请求写入一个文件',
       edit: '请求编辑 {target}', editFallback: '请求编辑一个文件', bash: '请求运行命令 {command}', bashFallback: '请求运行命令',
       search: '请求搜索 {query}', searchFallback: '请求搜索内容', listDir: '请求查看 {target} 目录', listDirFallback: '请求查看目录',
@@ -193,7 +217,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
       mcpTool: '请求调用 {server}', channelMessage: '请求在{channel}发消息', subagentSpawn: '请求启动代理 — {description}', subagentSpawnFallback: '请求启动代理', subagentSpawnParallel: '请求启动 {count} 个代理 — {names}',
       subagentMessage: '请求给代理发消息', agentConversation: '请求联系 {name}', agentConversationFallback: '请求联系代理', delegateTask: '请求派出后台任务：{description}', delegateTaskFallback: '请求派出后台任务',
       taskStatus: '请求查看后台任务进度', steerTask: '请求调整后台任务', cancelTask: '请求取消后台任务', todo: '请求更新待办清单', planUpdate: '请求更新计划', planRead: '请求查看计划', taskManager: '请求更新任务',
-      skill: '请求使用技能 {skill}', skillFallback: '请求使用技能', screenshot: '请求截图', askUser: '请求向你提问', memoryStore: '请求保存一条记忆', memorySearch: '请求搜索记忆', toolSearch: '请求查找可用工具', fallbackNeutral: '请求执行工具操作',
+      skill: '请求使用技能 {skill}', skillFallback: '请求使用技能', screenshot: '请求截图', askUser: '请求向你提问', memoryStore: '请求保存一条记忆', memoryDraft: '请求保存项目记忆草稿', memorySearch: '请求搜索记忆', toolSearch: '请求查找可用工具', fallbackNeutral: '请求执行工具操作',
       connectorFallbackAction: { queryStatus: '请求查询连接状态', queryCollections: '请求查询可用列表', queryItems: '请求查询日程', query: '请求查询信息', create: '请求创建内容', update: '请求更新内容', delete: '请求删除内容' },
       group: { explored: '请求查看 {count} 次内容', ran: '请求运行 {count} 条命令', searchedWeb: '请求联网查询 {count} 次', mcp: '请求调用 {count} 次工具', subagent: '请求派发 {count} 次代理任务', planned: '请求更新 {count} 次任务', skill: '请求使用 {count} 次技能', used: '请求执行 {count} 个步骤' },
     },
@@ -201,6 +225,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
       delegateSession: { target: '「{target}」', targetFallback: '另一个对话', delegate_existing: '正在把任务交给{target}', create_new: '正在新建对话并交给它', correct: '正在调整对{target}的委托', stop: '正在停止对{target}的委托', resume: '正在恢复对{target}的委托', unknown: '正在处理一项跨对话委托', reused: '已送达过，未重复发送' },
       listSessionCandidates: '正在查找可委托的对话',
       declared: { tmeetMeetingListUpcoming: '正在查询待开始/进行中的会议', tmeetMeetingListEnded: '正在查询近 30 天已结束的会议', tmeetMeetingCreate: '正在创建会议', tmeetMeetingSearch: '正在搜索会议', tmeetRecordList: '正在查腾讯会议录制', tmeetRecordRead: '正在读腾讯会议转写和纪要', feishuMinutesSearch: '正在搜飞书妙记', feishuMinutesRead: '正在读一条飞书妙记', meetingRecords: '正在查会议记录' },
+      append: '正在追加到 {target}', appendFallback: '正在追加到文件',
       read: '正在读取 {target}', readFallback: '正在读取文件', write: '正在写入 {target}', writeFallback: '正在写入文件',
       edit: '正在编辑 {target}', editFallback: '正在编辑文件', bash: '正在运行命令 {command}', bashFallback: '正在运行命令',
       search: '正在搜索 {query}', searchFallback: '正在搜索内容', listDir: '正在查看 {target} 目录', listDirFallback: '正在查看目录',
@@ -210,7 +235,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
       mcpTool: '正在调用 {server}', channelMessage: '正在{channel}发消息', subagentSpawn: '正在启动代理 — {description}', subagentSpawnFallback: '正在启动代理', subagentSpawnParallel: '正在启动 {count} 个代理 — {names}',
       subagentMessage: '正在给代理发消息', agentConversation: '正在跟 {name} 说话', agentConversationFallback: '正在跟代理说话', delegateTask: '正在派出后台任务：{description}', delegateTaskFallback: '正在派出后台任务',
       taskStatus: '正在查看后台任务进度', steerTask: '正在调整后台任务', cancelTask: '正在取消后台任务', todo: '正在更新待办清单', planUpdate: '正在更新计划', planRead: '正在查看计划', taskManager: '正在更新任务',
-      skill: '正在使用技能 {skill}', skillFallback: '正在使用技能', screenshot: '正在截图', askUser: '正在等待你的回答', memoryStore: '正在保存一条记忆', memorySearch: '正在搜索记忆', toolSearch: '正在查找可用工具', fallbackNeutral: '正在执行工具操作',
+      skill: '正在使用技能 {skill}', skillFallback: '正在使用技能', screenshot: '正在截图', askUser: '正在等待你的回答', memoryStore: '正在保存一条记忆', memoryDraft: '正在保存项目记忆草稿', memorySearch: '正在搜索记忆', toolSearch: '正在查找可用工具', fallbackNeutral: '正在执行工具操作',
       connectorFallbackAction: { queryStatus: '正在查询连接状态', queryCollections: '正在查询可用列表', queryItems: '正在查询日程', query: '正在查询信息', create: '正在创建内容', update: '正在更新内容', delete: '正在删除内容' },
       group: { explored: '正在查看 {count} 次内容', ran: '正在运行 {count} 条命令', searchedWeb: '正在联网查询 {count} 次', mcp: '正在调用 {count} 次工具', subagent: '正在派发 {count} 次代理任务', planned: '正在更新 {count} 次任务', skill: '正在使用 {count} 次技能', used: '正在执行 {count} 个步骤' },
     },
@@ -218,6 +243,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
       delegateSession: { target: '「{target}」', targetFallback: '另一个对话', delegate_existing: '把任务交给{target}未成功', create_new: '新建对话并委托未成功', correct: '调整对{target}的委托未成功', stop: '停止对{target}的委托未成功', resume: '恢复对{target}的委托未成功', unknown: '处理跨对话委托未成功', reused: '已送达过，未重复发送' },
       listSessionCandidates: '查找可委托的对话未成功',
       declared: { tmeetMeetingListUpcoming: '查询待开始/进行中的会议未成功', tmeetMeetingListEnded: '查询近 30 天已结束的会议未成功', tmeetMeetingCreate: '创建会议未成功', tmeetMeetingSearch: '搜索会议未成功', tmeetRecordList: '查腾讯会议录制未成功', tmeetRecordRead: '读腾讯会议转写和纪要未成功', feishuMinutesSearch: '搜飞书妙记未成功', feishuMinutesRead: '读一条飞书妙记未成功', meetingRecords: '查会议记录未成功' },
+      append: '追加到 {target} 未成功', appendFallback: '追加到文件未成功',
       read: '读取 {target} 未成功', readFallback: '读取文件未成功', write: '写入 {target} 未成功', writeFallback: '写入文件未成功',
       edit: '编辑 {target} 未成功', editFallback: '编辑文件未成功', bash: '运行命令 {command} 未成功', bashFallback: '运行命令未成功',
       search: '搜索 {query} 未成功', searchFallback: '搜索内容未成功', listDir: '查看 {target} 目录未成功', listDirFallback: '查看目录未成功',
@@ -227,7 +253,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
       mcpTool: '调用 {server} 未成功', channelMessage: '在{channel}发消息未成功', subagentSpawn: '启动代理未成功 — {description}', subagentSpawnFallback: '启动代理未成功', subagentSpawnParallel: '启动 {count} 个代理未成功 — {names}',
       subagentMessage: '给代理发消息未成功', agentConversation: '联系 {name} 未成功', agentConversationFallback: '联系代理未成功', delegateTask: '派出后台任务未成功：{description}', delegateTaskFallback: '派出后台任务未成功',
       taskStatus: '查看后台任务进度未成功', steerTask: '调整后台任务未成功', cancelTask: '取消后台任务未成功', todo: '更新待办清单未成功', planUpdate: '更新计划未成功', planRead: '查看计划未成功', taskManager: '更新任务未成功',
-      skill: '使用技能 {skill} 未成功', skillFallback: '使用技能未成功', screenshot: '截图未成功', askUser: '向你提问未成功', memoryStore: '保存记忆未成功', memorySearch: '搜索记忆未成功', toolSearch: '查找可用工具未成功', fallbackNeutral: '执行工具操作未成功',
+      skill: '使用技能 {skill} 未成功', skillFallback: '使用技能未成功', screenshot: '截图未成功', askUser: '向你提问未成功', memoryStore: '保存记忆未成功', memoryDraft: '保存项目记忆草稿未成功', memorySearch: '搜索记忆未成功', toolSearch: '查找可用工具未成功', fallbackNeutral: '执行工具操作未成功',
       connectorFallbackAction: { queryStatus: '查询连接状态未成功', queryCollections: '查询可用列表未成功', queryItems: '查询日程未成功', query: '查询信息未成功', create: '创建内容未成功', update: '更新内容未成功', delete: '删除内容未成功' },
       group: { explored: '查看 {count} 次内容未成功', ran: '运行 {count} 条命令未成功', searchedWeb: '联网查询 {count} 次未成功', mcp: '调用 {count} 次工具未成功', subagent: '派发 {count} 次代理任务未成功', planned: '更新 {count} 次任务未成功', skill: '使用 {count} 次技能未成功', used: '执行 {count} 个步骤未成功' },
     },
@@ -263,6 +289,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
   failureCode: '错误码 {code}',
   failureReasonMissing: '暂无失败原因摘要，可展开详情查看记录',
   notRunPrefix: '未执行',
+  cancelledWhileAwaitingApproval: '这一步在等你确认时已取消',
   handedOffStep: '这一步已交给后台任务去做',
   helperOutcome: { done: '{name}已完成', notDone: '{name}未完成 — {reason}', notDoneTitle: '{name}未完成', separator: '；' },
   skippedCommands: { one: '有一条命令没有执行', other: '有 {count} 条命令没有执行' },
@@ -272,14 +299,61 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
     INVALID_ARGS: '这一步准备的内容不完整，Neo 会调整后再试',
     FS_ERROR: '文件读写失败，请确认文件没被占用且有权限',
     COMMAND_FAILED: '命令运行失败，可展开查看输出',
+    MAIL_RECIPIENT_REQUIRED: '还缺收件人的邮箱地址，Neo 会先问你',
   },
   rawFailureCodeFallback: '这一步没有成功，展开可查看详情',
+  connectorFailureCodes: {
+    not_authorized: {
+      mail: {
+        summary: '邮件未获授权',
+        detail: '请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制邮件，然后重试。',
+        folded: '邮件未获授权：请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制邮件，然后重试。',
+      },
+      calendar: {
+        summary: '日历未获授权',
+        detail: '请在「系统设置 > 隐私与安全性 > 日历」中允许 Neo 访问日历，然后重试。',
+        folded: '日历未获授权：请在「系统设置 > 隐私与安全性 > 日历」中允许 Neo 访问日历，然后重试。',
+      },
+      reminders: {
+        summary: '提醒事项未获授权',
+        detail: '请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制提醒事项，然后重试。',
+        folded: '提醒事项未获授权：请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制提醒事项，然后重试。',
+      },
+      default: {
+        summary: '该应用未获授权',
+        detail: '请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 访问该应用，然后重试。',
+        folded: '该应用未获授权：请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 访问该应用，然后重试。',
+      },
+    },
+    not_found: {
+      mail: {
+        summary: '找不到指定的邮箱或账户',
+        detail: '请在邮件应用中检查对应账户和邮箱是否存在后重试。',
+        folded: '找不到指定的邮箱或账户：请在邮件应用中检查对应账户和邮箱是否存在后重试。',
+      },
+      calendar: {
+        summary: '找不到指定的日历或日程',
+        detail: '请在日历应用中检查对应日历和日程是否存在后重试。',
+        folded: '找不到指定的日历或日程：请在日历应用中检查对应日历和日程是否存在后重试。',
+      },
+      reminders: {
+        summary: '找不到指定的提醒列表或提醒',
+        detail: '请在提醒事项应用中检查对应列表是否存在后重试。',
+        folded: '找不到指定的提醒列表或提醒：请在提醒事项应用中检查对应列表是否存在后重试。',
+      },
+      default: {
+        summary: '找不到指定的账户或列表',
+        detail: '请在对应应用中检查项目是否存在后重试。',
+        folded: '找不到指定的账户或列表：请在对应应用中检查项目是否存在后重试。',
+      },
+    },
+  },
   delegationRejectionCodes: {
     target_unavailable: 'Neo 找不到要交接的那个对话，所以没有交接出去。请确认对话还在后重试。',
     not_delegatable: '那个对话现在不能接收交接，所以没有交接出去。请换一个对话再试。',
     self_route: '不能把任务交接给当前这个对话本身，所以没有交接出去。请指定另一个对话。',
     candidate_set_stale: '可选的对话列表已经变化，所以没有交接出去。请重新说一次要交给哪个对话。',
-    idempotency_conflict: '同一次交接的内容前后不一致，所以没有交接出去。请重新发起一次。',
+    idempotency_conflict: '这一条和刚才交给同一个对话的那条撞在一起了，所以这条没有交接出去；刚才那条不受影响。请再说一次这件事，Neo 会重新交给它。',
     workspace_boundary: '那个对话在另一个工作目录，超出了这次允许的范围，所以没有交接出去。',
     write_conflict: '那个对话正在改同一批文件，为避免冲突没有交接出去。请等它完成后再试。',
     unauthorized_workspace: '你还没有授权访问那个对话所在的目录，所以没有交接出去。',
@@ -316,6 +390,14 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
 };
 
 export const toolStepVerbsEn: ToolStepVerbBundle = {
+  skillDraft: {
+    'pending-approval': 'Request to draft a skill',
+    'running': 'Drafting a skill',
+    'completed': 'Drafted a skill',
+    'failed': 'Could not draft a skill',
+  },
+  append: 'Appended to {target}',
+  appendFallback: 'Appended to a file',
   listSeparator: ', ',
   eventReply: {
     'pending-approval': 'Request to reply to a message',
@@ -336,7 +418,8 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
       office: { excel: 'Request to export spreadsheet', docx: 'Request to create a document', ppt: 'Request to create a presentation', pdf: 'Request to create a PDF', chart: 'Request to create a chart', docEdit: 'Request to edit a document' },
       listDirWorking: 'Request to view the working folder', listDirHome: 'Request to view the home folder', fileStat: 'Request to check file info for {target}', fileStatFallback: 'Request to check file info',
       declared: { tmeetMeetingListUpcoming: 'Request to check upcoming/in-progress meetings', tmeetMeetingListEnded: 'Request to check meetings ended in the last 30 days', tmeetMeetingCreate: 'Request to create a meeting', tmeetMeetingSearch: 'Request to search meetings', tmeetRecordList: 'Request to check Tencent Meeting recordings', tmeetRecordRead: 'Request to read a Tencent Meeting transcript', feishuMinutesSearch: 'Request to search Feishu Minutes', feishuMinutesRead: 'Request to read a Feishu Minutes record', meetingRecords: 'Request to check meeting records' },
-      read: 'Request to read {target}', readFallback: 'Request to read a file', write: 'Request to write {target}', writeFallback: 'Request to write a file', edit: 'Request to edit {target}', editFallback: 'Request to edit a file', bash: 'Request to run command {command}', bashFallback: 'Request to run a command', search: 'Request to search for {query}', searchFallback: 'Request to search content', listDir: 'Request to view the {target} directory', listDirFallback: 'Request to view a directory', webSearch: 'Request to search the web for {query}', webSearchFallback: 'Request to search the web', webFetch: 'Request to open {target}', webFetchFallback: 'Request to open a web page', mcpTool: 'Request to call {server}', channelMessage: 'Request to send a message in {channel}', subagentSpawn: 'Request to start an agent — {description}', subagentSpawnFallback: 'Request to start an agent', subagentSpawnParallel: 'Request to start {count} agent tasks — {names}', subagentMessage: 'Request to message an agent', agentConversation: 'Request to contact {name}', agentConversationFallback: 'Request to contact an agent', delegateTask: 'Request to start background task: {description}', delegateTaskFallback: 'Request to start a background task', taskStatus: 'Request to check background task progress', steerTask: 'Request to adjust a background task', cancelTask: 'Request to cancel a background task', todo: 'Request to update the to-do list', planUpdate: 'Request to update the plan', planRead: 'Request to view the plan', taskManager: 'Request to update tasks', skill: 'Request to use the {skill} skill', skillFallback: 'Request to use a skill', screenshot: 'Request to take a screenshot', askUser: 'Request to ask you a question', memoryStore: 'Request to save a memory', memorySearch: 'Request to search memory', toolSearch: 'Request to look up available tools', fallbackNeutral: 'Request to run a tool operation', connectorFallbackAction: { queryStatus: 'Request to check connection status', queryCollections: 'Request to list available collections', queryItems: 'Request to query items', query: 'Request to query information', create: 'Request to create content', update: 'Request to update content', delete: 'Request to delete content' }, group: { explored: 'Request to inspect content {count} times', ran: 'Request to run {count} commands', searchedWeb: 'Request to search the web {count} times', mcp: 'Request to call tools {count} times', subagent: 'Request to dispatch {count} agent tasks', planned: 'Request to update tasks {count} times', skill: 'Request to use skills {count} times', used: 'Request to run {count} steps' },
+      append: 'Request to append to {target}', appendFallback: 'Request to append to a file',
+      read: 'Request to read {target}', readFallback: 'Request to read a file', write: 'Request to write {target}', writeFallback: 'Request to write a file', edit: 'Request to edit {target}', editFallback: 'Request to edit a file', bash: 'Request to run command {command}', bashFallback: 'Request to run a command', search: 'Request to search for {query}', searchFallback: 'Request to search content', listDir: 'Request to view the {target} directory', listDirFallback: 'Request to view a directory', webSearch: 'Request to search the web for {query}', webSearchFallback: 'Request to search the web', webFetch: 'Request to open {target}', webFetchFallback: 'Request to open a web page', mcpTool: 'Request to call {server}', channelMessage: 'Request to send a message in {channel}', subagentSpawn: 'Request to start an agent — {description}', subagentSpawnFallback: 'Request to start an agent', subagentSpawnParallel: 'Request to start {count} agent tasks — {names}', subagentMessage: 'Request to message an agent', agentConversation: 'Request to contact {name}', agentConversationFallback: 'Request to contact an agent', delegateTask: 'Request to start background task: {description}', delegateTaskFallback: 'Request to start a background task', taskStatus: 'Request to check background task progress', steerTask: 'Request to adjust a background task', cancelTask: 'Request to cancel a background task', todo: 'Request to update the to-do list', planUpdate: 'Request to update the plan', planRead: 'Request to view the plan', taskManager: 'Request to update tasks', skill: 'Request to use the {skill} skill', skillFallback: 'Request to use a skill', screenshot: 'Request to take a screenshot', askUser: 'Request to ask you a question', memoryStore: 'Request to save a memory', memoryDraft: 'Request to save a project-memory draft', memorySearch: 'Request to search memory', toolSearch: 'Request to look up available tools', fallbackNeutral: 'Request to run a tool operation', connectorFallbackAction: { queryStatus: 'Request to check connection status', queryCollections: 'Request to list available collections', queryItems: 'Request to query items', query: 'Request to query information', create: 'Request to create content', update: 'Request to update content', delete: 'Request to delete content' }, group: { explored: 'Request to inspect content {count} times', ran: 'Request to run {count} commands', searchedWeb: 'Request to search the web {count} times', mcp: 'Request to call tools {count} times', subagent: 'Request to dispatch {count} agent tasks', planned: 'Request to update tasks {count} times', skill: 'Request to use skills {count} times', used: 'Request to run {count} steps' },
     },
     running: {
       delegateSession: { target: '“{target}”', targetFallback: 'another conversation', delegate_existing: 'Sending the task to {target}', create_new: 'Creating a conversation and sending it the task', correct: 'Adjusting the delegation to {target}', stop: 'Stopping the delegation to {target}', resume: 'Resuming the delegation to {target}', unknown: 'Handling a cross-conversation delegation', reused: 'Already delivered; not sent again' },
@@ -344,7 +427,8 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
       office: { excel: 'Exporting spreadsheet', docx: 'Creating a document', ppt: 'Creating a presentation', pdf: 'Creating a PDF', chart: 'Creating a chart', docEdit: 'Editing a document' },
       listDirWorking: 'Viewing the working folder', listDirHome: 'Viewing the home folder', fileStat: 'Checking file info for {target}', fileStatFallback: 'Checking file info',
       declared: { tmeetMeetingListUpcoming: 'Checking upcoming/in-progress meetings', tmeetMeetingListEnded: 'Checking meetings ended in the last 30 days', tmeetMeetingCreate: 'Creating a meeting', tmeetMeetingSearch: 'Searching meetings', tmeetRecordList: 'Checking Tencent Meeting recordings', tmeetRecordRead: 'Reading a Tencent Meeting transcript', feishuMinutesSearch: 'Searching Feishu Minutes', feishuMinutesRead: 'Reading a Feishu Minutes record', meetingRecords: 'Checking meeting records' },
-      read: 'Reading {target}', readFallback: 'Reading a file', write: 'Writing {target}', writeFallback: 'Writing a file', edit: 'Editing {target}', editFallback: 'Editing a file', bash: 'Running command {command}', bashFallback: 'Running a command', search: 'Searching for {query}', searchFallback: 'Searching content', listDir: 'Viewing the {target} directory', listDirFallback: 'Viewing a directory', webSearch: 'Searching the web for {query}', webSearchFallback: 'Searching the web', webFetch: 'Opening {target}', webFetchFallback: 'Opening a web page', mcpTool: 'Calling {server}', channelMessage: 'Sending a message in {channel}', subagentSpawn: 'Starting an agent — {description}', subagentSpawnFallback: 'Starting an agent', subagentSpawnParallel: 'Starting {count} agent tasks — {names}', subagentMessage: 'Messaging an agent', agentConversation: 'Talking to {name}', agentConversationFallback: 'Talking to an agent', delegateTask: 'Starting background task: {description}', delegateTaskFallback: 'Starting a background task', taskStatus: 'Checking background task progress', steerTask: 'Adjusting a background task', cancelTask: 'Cancelling a background task', todo: 'Updating the to-do list', planUpdate: 'Updating the plan', planRead: 'Viewing the plan', taskManager: 'Updating tasks', skill: 'Using the {skill} skill', skillFallback: 'Using a skill', screenshot: 'Taking a screenshot', askUser: 'Waiting for your answer', memoryStore: 'Saving a memory', memorySearch: 'Searching memory', toolSearch: 'Looking up available tools', fallbackNeutral: 'Running a tool operation', connectorFallbackAction: { queryStatus: 'Checking connection status', queryCollections: 'Listing available collections', queryItems: 'Querying items', query: 'Querying information', create: 'Creating content', update: 'Updating content', delete: 'Deleting content' }, group: { explored: 'Inspecting content {count} times', ran: 'Running {count} commands', searchedWeb: 'Searching the web {count} times', mcp: 'Calling tools {count} times', subagent: 'Dispatching {count} agent tasks', planned: 'Updating tasks {count} times', skill: 'Using skills {count} times', used: 'Running {count} steps' },
+      append: 'Appending to {target}', appendFallback: 'Appending to a file',
+      read: 'Reading {target}', readFallback: 'Reading a file', write: 'Writing {target}', writeFallback: 'Writing a file', edit: 'Editing {target}', editFallback: 'Editing a file', bash: 'Running command {command}', bashFallback: 'Running a command', search: 'Searching for {query}', searchFallback: 'Searching content', listDir: 'Viewing the {target} directory', listDirFallback: 'Viewing a directory', webSearch: 'Searching the web for {query}', webSearchFallback: 'Searching the web', webFetch: 'Opening {target}', webFetchFallback: 'Opening a web page', mcpTool: 'Calling {server}', channelMessage: 'Sending a message in {channel}', subagentSpawn: 'Starting an agent — {description}', subagentSpawnFallback: 'Starting an agent', subagentSpawnParallel: 'Starting {count} agent tasks — {names}', subagentMessage: 'Messaging an agent', agentConversation: 'Talking to {name}', agentConversationFallback: 'Talking to an agent', delegateTask: 'Starting background task: {description}', delegateTaskFallback: 'Starting a background task', taskStatus: 'Checking background task progress', steerTask: 'Adjusting a background task', cancelTask: 'Cancelling a background task', todo: 'Updating the to-do list', planUpdate: 'Updating the plan', planRead: 'Viewing the plan', taskManager: 'Updating tasks', skill: 'Using the {skill} skill', skillFallback: 'Using a skill', screenshot: 'Taking a screenshot', askUser: 'Waiting for your answer', memoryStore: 'Saving a memory', memoryDraft: 'Saving a project-memory draft', memorySearch: 'Searching memory', toolSearch: 'Looking up available tools', fallbackNeutral: 'Running a tool operation', connectorFallbackAction: { queryStatus: 'Checking connection status', queryCollections: 'Listing available collections', queryItems: 'Querying items', query: 'Querying information', create: 'Creating content', update: 'Updating content', delete: 'Deleting content' }, group: { explored: 'Inspecting content {count} times', ran: 'Running {count} commands', searchedWeb: 'Searching the web {count} times', mcp: 'Calling tools {count} times', subagent: 'Dispatching {count} agent tasks', planned: 'Updating tasks {count} times', skill: 'Using skills {count} times', used: 'Running {count} steps' },
     },
     failed: {
       delegateSession: { target: '“{target}”', targetFallback: 'another conversation', delegate_existing: 'Could not send the task to {target}', create_new: 'Could not create a conversation and delegate the task', correct: 'Could not adjust the delegation to {target}', stop: 'Could not stop the delegation to {target}', resume: 'Could not resume the delegation to {target}', unknown: 'Could not handle the cross-conversation delegation', reused: 'Already delivered; not sent again' },
@@ -352,7 +436,8 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
       office: { excel: 'Could not export spreadsheet', docx: 'Could not create a document', ppt: 'Could not create a presentation', pdf: 'Could not create a PDF', chart: 'Could not create a chart', docEdit: 'Could not edit a document' },
       listDirWorking: 'Could not view the working folder', listDirHome: 'Could not view the home folder', fileStat: 'Could not check file info for {target}', fileStatFallback: 'Could not check file info',
       declared: { tmeetMeetingListUpcoming: 'Could not check upcoming/in-progress meetings', tmeetMeetingListEnded: 'Could not check meetings ended in the last 30 days', tmeetMeetingCreate: 'Could not create a meeting', tmeetMeetingSearch: 'Could not search meetings', tmeetRecordList: 'Could not check Tencent Meeting recordings', tmeetRecordRead: 'Could not read a Tencent Meeting transcript', feishuMinutesSearch: 'Could not search Feishu Minutes', feishuMinutesRead: 'Could not read a Feishu Minutes record', meetingRecords: 'Could not check meeting records' },
-      read: 'Could not read {target}', readFallback: 'Could not read a file', write: 'Could not write {target}', writeFallback: 'Could not write a file', edit: 'Could not edit {target}', editFallback: 'Could not edit a file', bash: 'Could not run command {command}', bashFallback: 'Could not run a command', search: 'Could not search for {query}', searchFallback: 'Could not search content', listDir: 'Could not view the {target} directory', listDirFallback: 'Could not view a directory', webSearch: 'Could not search the web for {query}', webSearchFallback: 'Could not search the web', webFetch: 'Could not open {target}', webFetchFallback: 'Could not open a web page', mcpTool: 'Could not call {server}', channelMessage: 'Could not send a message in {channel}', subagentSpawn: 'Could not start an agent — {description}', subagentSpawnFallback: 'Could not start an agent', subagentSpawnParallel: 'Could not start {count} agent tasks — {names}', subagentMessage: 'Could not message an agent', agentConversation: 'Could not contact {name}', agentConversationFallback: 'Could not contact an agent', delegateTask: 'Could not start background task: {description}', delegateTaskFallback: 'Could not start a background task', taskStatus: 'Could not check background task progress', steerTask: 'Could not adjust a background task', cancelTask: 'Could not cancel a background task', todo: 'Could not update the to-do list', planUpdate: 'Could not update the plan', planRead: 'Could not view the plan', taskManager: 'Could not update tasks', skill: 'Could not use the {skill} skill', skillFallback: 'Could not use a skill', screenshot: 'Could not take a screenshot', askUser: 'Could not ask you a question', memoryStore: 'Could not save a memory', memorySearch: 'Could not search memory', toolSearch: 'Could not look up available tools', fallbackNeutral: 'Could not run the tool operation', connectorFallbackAction: { queryStatus: 'Could not check connection status', queryCollections: 'Could not list available collections', queryItems: 'Could not query items', query: 'Could not query information', create: 'Could not create content', update: 'Could not update content', delete: 'Could not delete content' }, group: { explored: 'Could not inspect content {count} times', ran: 'Could not run {count} commands', searchedWeb: 'Could not search the web {count} times', mcp: 'Could not call tools {count} times', subagent: 'Could not dispatch {count} agent tasks', planned: 'Could not update tasks {count} times', skill: 'Could not use skills {count} times', used: 'Could not run {count} steps' },
+      append: 'Could not append to {target}', appendFallback: 'Could not append to a file',
+      read: 'Could not read {target}', readFallback: 'Could not read a file', write: 'Could not write {target}', writeFallback: 'Could not write a file', edit: 'Could not edit {target}', editFallback: 'Could not edit a file', bash: 'Could not run command {command}', bashFallback: 'Could not run a command', search: 'Could not search for {query}', searchFallback: 'Could not search content', listDir: 'Could not view the {target} directory', listDirFallback: 'Could not view a directory', webSearch: 'Could not search the web for {query}', webSearchFallback: 'Could not search the web', webFetch: 'Could not open {target}', webFetchFallback: 'Could not open a web page', mcpTool: 'Could not call {server}', channelMessage: 'Could not send a message in {channel}', subagentSpawn: 'Could not start an agent — {description}', subagentSpawnFallback: 'Could not start an agent', subagentSpawnParallel: 'Could not start {count} agent tasks — {names}', subagentMessage: 'Could not message an agent', agentConversation: 'Could not contact {name}', agentConversationFallback: 'Could not contact an agent', delegateTask: 'Could not start background task: {description}', delegateTaskFallback: 'Could not start a background task', taskStatus: 'Could not check background task progress', steerTask: 'Could not adjust a background task', cancelTask: 'Could not cancel a background task', todo: 'Could not update the to-do list', planUpdate: 'Could not update the plan', planRead: 'Could not view the plan', taskManager: 'Could not update tasks', skill: 'Could not use the {skill} skill', skillFallback: 'Could not use a skill', screenshot: 'Could not take a screenshot', askUser: 'Could not ask you a question', memoryStore: 'Could not save a memory', memoryDraft: 'Could not save a project-memory draft', memorySearch: 'Could not search memory', toolSearch: 'Could not look up available tools', fallbackNeutral: 'Could not run the tool operation', connectorFallbackAction: { queryStatus: 'Could not check connection status', queryCollections: 'Could not list available collections', queryItems: 'Could not query items', query: 'Could not query information', create: 'Could not create content', update: 'Could not update content', delete: 'Could not delete content' }, group: { explored: 'Could not inspect content {count} times', ran: 'Could not run {count} commands', searchedWeb: 'Could not search the web {count} times', mcp: 'Could not call tools {count} times', subagent: 'Could not dispatch {count} agent tasks', planned: 'Could not update tasks {count} times', skill: 'Could not use skills {count} times', used: 'Could not run {count} steps' },
     },
   },
   domainActions: {
@@ -366,6 +451,7 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
   failureCode: 'Error code {code}',
   failureReasonMissing: 'No failure summary is available; expand the details to inspect the record',
   notRunPrefix: 'Not run',
+  cancelledWhileAwaitingApproval: 'This step was cancelled while it waited for your approval',
   handedOffStep: 'Handed to a background task',
   helperOutcome: { done: '{name} done', notDone: '{name} not done — {reason}', notDoneTitle: '{name} not done', separator: '; ' },
   skippedCommands: { one: 'A command did not run', other: '{count} commands did not run' },
@@ -375,14 +461,61 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
     INVALID_ARGS: 'This step was set up incompletely; Neo will adjust and try again',
     FS_ERROR: 'Reading or writing the file failed; make sure it is not in use and you have access',
     COMMAND_FAILED: 'The command failed to run; expand to see its output',
+    MAIL_RECIPIENT_REQUIRED: 'The recipient’s email address is missing; Neo will ask you for it',
   },
   rawFailureCodeFallback: 'This step did not succeed; expand for details',
+  connectorFailureCodes: {
+    not_authorized: {
+      mail: {
+        summary: 'Mail is not authorized',
+        detail: 'Allow Neo to control Mail in System Settings > Privacy & Security > Automation, then try again.',
+        folded: 'Mail is not authorized: allow Neo to control Mail in System Settings > Privacy & Security > Automation, then try again.',
+      },
+      calendar: {
+        summary: 'Calendar is not authorized',
+        detail: 'Allow Neo to access Calendar in System Settings > Privacy & Security > Calendars, then try again.',
+        folded: 'Calendar is not authorized: allow Neo to access Calendar in System Settings > Privacy & Security > Calendars, then try again.',
+      },
+      reminders: {
+        summary: 'Reminders is not authorized',
+        detail: 'Allow Neo to control Reminders in System Settings > Privacy & Security > Automation, then try again.',
+        folded: 'Reminders is not authorized: allow Neo to control Reminders in System Settings > Privacy & Security > Automation, then try again.',
+      },
+      default: {
+        summary: 'App access is not authorized',
+        detail: 'Allow Neo to access the app in System Settings > Privacy & Security > Automation, then try again.',
+        folded: 'App access is not authorized: allow Neo to access the app in System Settings > Privacy & Security > Automation, then try again.',
+      },
+    },
+    not_found: {
+      mail: {
+        summary: 'Mailbox or account not found',
+        detail: 'Check that the account and mailbox exist in Mail, then try again.',
+        folded: 'Mailbox or account not found: check that the account and mailbox exist in Mail, then try again.',
+      },
+      calendar: {
+        summary: 'Calendar or event not found',
+        detail: 'Check that the calendar and event exist in Calendar, then try again.',
+        folded: 'Calendar or event not found: check that the calendar and event exist in Calendar, then try again.',
+      },
+      reminders: {
+        summary: 'Reminder list or reminder not found',
+        detail: 'Check that the list exists in Reminders, then try again.',
+        folded: 'Reminder list or reminder not found: check that the list exists in Reminders, then try again.',
+      },
+      default: {
+        summary: 'Account or list not found',
+        detail: 'Check that it exists in the app, then try again.',
+        folded: 'Account or list not found: check that it exists in the app, then try again.',
+      },
+    },
+  },
   delegationRejectionCodes: {
     target_unavailable: 'Neo could not find the chat to hand this to, so nothing was handed over. Check that it still exists and try again.',
     not_delegatable: 'That chat cannot take a hand-off right now, so nothing was handed over. Pick a different chat and try again.',
     self_route: 'A task cannot be handed to the chat it came from, so nothing was handed over. Name a different chat.',
     candidate_set_stale: 'The list of chats you could hand over to has changed, so nothing was handed over. Say which chat you mean again.',
-    idempotency_conflict: 'The same hand-off was sent twice with different content, so nothing was handed over. Start the hand-off again.',
+    idempotency_conflict: 'This hand-off collided with the one you just sent to the same chat, so this one was not handed over; the earlier one is unaffected. Say this item again and Neo will hand it over as a new one.',
     workspace_boundary: 'That chat works in a folder outside what is allowed here, so nothing was handed over.',
     write_conflict: 'That chat is already changing the same files, so nothing was handed over to avoid a clash. Try again once it finishes.',
     unauthorized_workspace: 'You have not allowed access to the folder that chat works in, so nothing was handed over.',

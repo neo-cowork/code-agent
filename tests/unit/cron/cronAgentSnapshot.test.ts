@@ -23,6 +23,7 @@ const agentState = vi.hoisted(() => ({
   setExecutionTopology: vi.fn(),
   setWorkingDirectory: vi.fn(),
   cleanup: vi.fn(),
+  releaseSettledSession: vi.fn(),
   createSession: vi.fn(),
 }));
 
@@ -69,6 +70,8 @@ vi.mock('../../../src/host/task', () => ({
       setExecutionTopology: agentState.setExecutionTopology,
     }),
     setWorkingDirectory: agentState.setWorkingDirectory,
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: agentState.releaseSettledSession,
     cleanup: agentState.cleanup,
   }),
 }));
@@ -77,7 +80,7 @@ import { CronService } from '../../../src/host/cron/cronService';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { permissionDenialError } from '../../../src/host/tools/toolPermissionClassification';
 import { AgentFailureCode } from '../../../src/shared/contract';
-import { buildCronAgentPrompt, CRON_NO_WORKING_FOLDER_NOTICE } from '../../../src/host/cron/cronAgentPrompt';
+import { buildCronAgentPrompt, CRON_NO_WORKING_FOLDER_NOTICE, CRON_NO_WORKING_FOLDER_NOTICE_EN } from '../../../src/host/cron/cronAgentPrompt';
 import { stripCronPromptDecoration } from '../../../src/shared/cronRunMessage';
 
 interface CronServiceHarness {
@@ -160,7 +163,7 @@ describe('CronService agent run snapshot wiring', () => {
     await expect(
       harness.executeAction(definition, definition.action, undefined, 'execution-budget'),
     ).rejects.toThrow('Cron job run exceeded its $0.01 budget limit (spent $0.0200).');
-    expect(agentState.cleanup).toHaveBeenCalledWith('cron-session-1');
+    expect(agentState.releaseSettledSession).toHaveBeenCalledWith('cron-session-1');
   });
 
   it('passes task personal opt-ins into runtime scope and removes the default personal-source denial', async () => {
@@ -187,6 +190,20 @@ describe('CronService agent run snapshot wiring', () => {
     agentState.createSession.mockResolvedValue({ id: 'cron-session-2', workingDirectory: '/Users/me/notes' });
     await harness.executeAction(definition, definition.action);
     expect(agentState.sendMessage.mock.calls[0][2].systemInstructions).toEqual([UNATTENDED_TRUST_NOTICE]);
+  });
+
+  it('an English task without a working folder gets the English notice that names the reply language', async () => {
+    const service = new CronService();
+    const harness = service as unknown as CronServiceHarness;
+    const definition = makeDefinition();
+    if (definition.action.type !== 'agent') throw new Error('Expected agent');
+    definition.action.prompt = 'Every Friday evening, turn the to-dos I noted this week into a weekly report and save it as out/weekly-report.md.';
+    await harness.executeAction(definition, definition.action);
+    const [sentPrompt, , options] = agentState.sendMessage.mock.calls[0];
+    expect(options.systemInstructions).toEqual([UNATTENDED_TRUST_NOTICE, CRON_NO_WORKING_FOLDER_NOTICE_EN]);
+    expect(CRON_NO_WORKING_FOLDER_NOTICE_EN).toContain('Reply in English');
+    expect(CRON_NO_WORKING_FOLDER_NOTICE_EN).not.toMatch(/[一-鿿]/);
+    expect(sentPrompt).toContain('Write the summary, including any reason the task was not done, in English.');
   });
 
   it('subscribes unattended cron and heartbeat runs without streaming deltas', async () => {
@@ -290,7 +307,7 @@ describe('CronService agent run snapshot wiring', () => {
     expect(sentPrompt).toContain('回复末尾请用 <cron_snapshot>...</cron_snapshot> 包住本次需要记住的简短快照，供下次对比。');
   });
 
-  it('从最后一条 assistant 消息提取快照，经 updateJob 写回并在 cleanup 前完成', async () => {
+  it('从最后一条 assistant 消息提取快照，经 updateJob 写回并在 releaseSettledSession 前完成', async () => {
     const { service, definition, updateJob } = await runAgentAction(
       { [CRON_AGENT_SNAPSHOT.ENABLED_KEY]: true },
       '标题从 A 改成 B。\n<cron_snapshot>\n标题 B\n状态：开放\n</cron_snapshot>',
@@ -317,7 +334,7 @@ describe('CronService agent run snapshot wiring', () => {
       [CRON_AGENT_SNAPSHOT.CONTEXT_KEY]: '标题 B\n状态：开放',
     });
     expect(updateJob.mock.invocationCallOrder[0]).toBeLessThan(
-      agentState.cleanup.mock.invocationCallOrder[0],
+      agentState.releaseSettledSession.mock.invocationCallOrder[0],
     );
   });
 
@@ -483,6 +500,6 @@ describe('executeCronAgentAction — declined scheduled step', () => {
       expect(result.permissionDenied).toBeUndefined();
       expect(result.urgency).toBe('must_today');
     }
-    expect(agentState.cleanup).toHaveBeenCalledWith('cron-session-1');
+    expect(agentState.releaseSettledSession).toHaveBeenCalledWith('cron-session-1');
   });
 });

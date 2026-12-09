@@ -1,4 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const wakeState = vi.hoisted(() => ({
+  configDir: '',
+  session: { id: 'cadence-wake-session', messages: [] as Array<{ role: string; content: string }> },
+  goalIterations: [] as Array<{ eventData: { goalStatus: string; pauseReason: string } }>,
+  cancel: vi.fn<() => Promise<void>>(),
+}));
 
 const dbState = vi.hoisted(() => ({
   cronRows: [] as unknown[],
@@ -68,7 +78,38 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 }));
 
 vi.mock('../../../src/host/services/core/configService', () => ({
-  getConfigService: () => ({ onSettingsUpdated: vi.fn(), getSettings: () => ({ ui: { language: configState.language } }) }),
+  getConfigService: () => ({
+    onSettingsUpdated: vi.fn(),
+    getSettings: () => ({
+      ui: { language: configState.language },
+      ...(wakeState.configDir ? { roleAssets: { proactivity: { defaultLevel: 'daily' } } } : {}),
+    }),
+  }),
+}));
+
+vi.mock('../../../src/host/config/configPaths', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/host/config/configPaths')>();
+  return { ...actual, getUserConfigDir: () => wakeState.configDir || actual.getUserConfigDir() };
+});
+
+vi.mock('../../../src/host/services/core/sessionDefaults', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/services/core/sessionDefaults')>(),
+  resolveSessionDefaultModelConfig: () => ({ provider: 'xiaomi', model: 'test-model' }),
+}));
+
+vi.mock('../../../src/host/session/sessionEventService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/host/session/sessionEventService')>();
+  return {
+    ...actual,
+    getSessionEventService: () => wakeState.configDir
+      ? { getEventsByType: (sessionId: string, type: string) =>
+        sessionId === wakeState.session.id && type === 'goal_iteration' ? wakeState.goalIterations : [] }
+      : actual.getSessionEventService(),
+  };
+});
+
+vi.mock('../../../src/host/services/roleAssets/roleWriteBack', () => ({
+  runRoleWriteBack: vi.fn(async () => ({ written: [], skipped: [], historyAppended: true })),
 }));
 
 vi.mock('../../../src/host/channels/channelManager', () => ({
@@ -83,6 +124,9 @@ vi.mock('../../../src/host/channels/channelManager', () => ({
 
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({
+    getCurrentSessionId: () => null,
+    createSession: async () => wakeState.session,
+    getSession: async (id: string) => id === wakeState.session.id ? wakeState.session : null,
     addMessageToSession: async (sessionId: string, message: import('../../../src/shared/contract').Message) => {
       const messages = sessionState.messages.get(sessionId) ?? [];
       messages.push(message);
@@ -99,7 +143,7 @@ vi.mock('../../../src/host/platform', () => ({
 const agentRunState = vi.hoisted(() => ({
   // 真实形状：AgentOrchestrator.sendMessage 是 Promise<void>，返回值恒 undefined；
   // 推送正文只能来自 getMessages() 里最后一条 assistant 消息（PR#2060 ai-review Important）。
-  sendMessage: vi.fn(async () => undefined),
+  sendMessage: vi.fn<() => Promise<void>>(async () => undefined),
   messages: [] as Array<{ role: string; content: string }>,
 }));
 
@@ -109,9 +153,12 @@ vi.mock('../../../src/host/task', () => ({
     getOrCreateCurrentOrchestrator: () => ({
       setExecutionTopology: () => undefined,
       sendMessage: agentRunState.sendMessage,
+      cancel: wakeState.cancel,
       getMessages: () => agentRunState.messages,
     }),
     setWorkingDirectory: () => undefined,
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: () => undefined,
     cleanup: () => undefined,
   }),
 }));
@@ -162,6 +209,8 @@ import { getEventBus, shutdownEventBus } from '../../../src/host/services/eventi
 import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
+import * as roleProactivity from '../../../src/host/services/roleAssets/roleProactivity';
+import { appendRoleHistory } from '../../../src/host/services/roleAssets/roleAssetService';
 
 const NOW = Date.UTC(2026, 5, 12, 9, 0, 0);
 
@@ -199,6 +248,82 @@ afterEach(() => {
   cronSessionState.sourceSession = null;
   cronSessionState.createSession.mockClear();
   shutdownEventBus();
+});
+
+describe('CronService role-wake failure history', () => {
+  const roleId = 'cadence-reviewer';
+  let service: CronService;
+
+  async function runCadence() {
+    const job = await service.createJob({
+      name: `[Cadence] ${roleId}`,
+      scheduleType: 'cron',
+      schedule: { type: 'cron', expression: '0 9 * * *' },
+      action: { type: 'role-wake', roleId },
+      enabled: false,
+    });
+    const execution = await service.triggerJob(job.id);
+    expect(service.getJobExecutions(job.id)).toEqual([execution]);
+    return execution;
+  }
+
+  beforeEach(async () => {
+    service = new CronService();
+    wakeState.configDir = await mkdtemp(path.join(tmpdir(), 'cron-role-wake-'));
+    await appendRoleHistory(roleId, {
+      date: new Date().toISOString().slice(0, 10),
+      artifactLabel: 'Weekly digest',
+      artifactRef: 'digest.md',
+      summary: 'Drafted the weekly digest',
+    });
+  });
+
+  afterEach(async () => {
+    await service.shutdown();
+    await rm(wakeState.configDir, { recursive: true, force: true });
+    wakeState.configDir = '';
+    wakeState.session.messages = [];
+    wakeState.goalIterations = [];
+    wakeState.cancel.mockReset();
+  });
+
+  it('persists an anti-spin pause as failed and keeps the wake session link', async () => {
+    wakeState.session.messages = [{
+      role: 'assistant',
+      content: '<goal>Verify the weekly digest</goal><verify>test -f digest.md</verify><decision>advance</decision>',
+    }];
+    agentRunState.sendMessage.mockResolvedValueOnce(undefined).mockImplementationOnce(() => new Promise<void>((resolve) => {
+      wakeState.cancel.mockImplementationOnce(async () => resolve());
+      wakeState.goalIterations.push({ eventData: { goalStatus: 'paused', pauseReason: 'anti_spin' } });
+    }));
+
+    const execution = await runCadence();
+    expect(execution).toMatchObject({
+      status: 'failed', error: 'ROLE_WAKE_GOAL_PAUSED:anti_spin', sessionId: wakeState.session.id,
+    });
+    expect(dbState.savedRows).toContainEqual(expect.arrayContaining([
+      execution?.id, wakeState.session.id, 'failed', 'ROLE_WAKE_GOAL_PAUSED:anti_spin',
+    ]));
+    expect(wakeState.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('persists a role wake timeout as failed', async () => {
+    const wakeRole = roleProactivity.wakeRole;
+    const spy = vi.spyOn(roleProactivity, 'wakeRole').mockImplementation((id, trigger) =>
+      wakeRole(id, trigger, { wakeTimeoutMs: 30 }));
+    agentRunState.sendMessage.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      wakeState.cancel.mockImplementationOnce(async () => resolve());
+    }));
+    try {
+      const execution = await runCadence();
+      const error = expect.stringContaining('Role wake timed out after 30ms (wake-run');
+      expect(execution).toMatchObject({ status: 'failed', error });
+      expect(dbState.savedRows).toContainEqual(expect.arrayContaining([execution?.id, 'failed', error]));
+      expect(wakeState.cancel).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 function installCloudClient(

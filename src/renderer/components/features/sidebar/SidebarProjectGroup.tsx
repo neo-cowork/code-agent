@@ -12,7 +12,6 @@ import {
   Settings2,
   SquarePen,
 } from 'lucide-react';
-import { formatDisplayPath } from '../../../utils/displayPath';
 import { isWebMode } from '../../../utils/platform';
 import { pickWorkingDirectory } from '../../../services/workingDirectoryPicker';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
@@ -36,6 +35,30 @@ import { ProjectSettingsDialog } from '../../ProjectSettingsDialog';
 
 /** 单个分组默认最多平铺多少条会话，超出折叠成「展开全部」。同工作空间历史过多时避免长列表淹没侧栏。 */
 const SESSION_ROW_CAP = 5;
+
+function formatGroupHoverTitle(displayName: string, paths: readonly string[]): string {
+  const seen = new Set<string>();
+  const extraFolders: string[] = [];
+  for (const rawPath of paths) {
+    const folderName = rawPath
+      .trim()
+      .split(/[\\/]+/)
+      .filter(Boolean)
+      .pop();
+    if (
+      !folderName ||
+      folderName === '~' ||
+      /^[A-Za-z]:$/.test(folderName) ||
+      folderName === displayName ||
+      seen.has(folderName)
+    ) {
+      continue;
+    }
+    seen.add(folderName);
+    extraFolders.push(folderName);
+  }
+  return [displayName, ...extraFolders].join(' · ');
+}
 
 export interface SidebarProjectGroupProps {
   group: SidebarDerivedSessions['workspaceGroupedSessions'][number];
@@ -180,7 +203,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
   });
   const title = group.isUncategorized
     ? p.plainChatTitle
-    : `${summary.displayName}${group.paths.length > 0 ? ` · ${group.paths.map((path) => formatDisplayPath(path)).join(' · ')}` : ''}`;
+    : formatGroupHoverTitle(summary.displayName, group.paths);
   const detailsExpanded = Boolean(expandedProjectDetails[group.key]);
   const drawerOpen = projectDrawerKey === group.key;
   const drawerSessions = drawerOpen ? buildProjectDrawerSessions(group.sessions as SessionWithMeta[]) : [];

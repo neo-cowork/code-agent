@@ -63,7 +63,7 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
   // 「不要说 X」和 X 写在同一句是经典失效形态——这道门钉住「只讲能做什么」，
   // 防止有人再把负向枚举加回来。
   it('does not hand the model the refusal vocabulary it echoed back', () => {
-    for (const name of ['WebSearch', 'ToolSearch']) {
+    for (const name of ['WebSearch', 'WebFetch', 'ToolSearch']) {
       expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).not.toContain(name);
     }
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT.match(/\bBash\b/g)).toHaveLength(1);
@@ -97,6 +97,12 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
     }
   });
 
+  it('routes opening a URL or using the browser directly to delegate_task', () => {
+    const [context] = getSessionCommandCenterBrainContextForPrompt('用浏览器打开 https://example.com');
+    expect(context).toContain('用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。');
+    expect(context).toContain('只调用本轮工具表中的工具。');
+  });
+
   it('routes an explicitly named command method to a background task with positive wording', () => {
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('用户明确点名 Bash、终端、命令行或脚本执行形式时');
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('这条点名路由优先于 3a');
@@ -112,9 +118,19 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
   });
 
   it('tells the model not to ask a second time when slots are full and to pass queue_when_full: true only after user replies queue', () => {
-    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('并发槽已满时由 delegate_task 展示选择卡，不要再次询问');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('后台任务已满时由 delegate_task 展示选择卡，不要再次询问');
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('queue_when_full: true');
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).not.toContain('目标任务不唯一、并发槽已满或取消代价较高时，调用 AskUserQuestion');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).not.toContain('目标任务不唯一、后台任务已满或取消代价较高时，调用 AskUserQuestion');
+  });
+
+  // FB-740：模型把这块里的「accepted/已接单/终态回流/并发槽/后台任务槽」原样转述给了用户。
+  // 契约（派发成功 ≠ 完成、结果回来前只说已开始/已排队）保留，只换成日常说法。
+  it('keeps the dispatched-is-not-done contract in plain words without slot or terminal-state jargon', () => {
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('delegate_task 派发成功只表示后台已收下');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('你可以告诉用户已经开始或排队，但不得声称完成');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('完成、失败和取消只以后台结果回来为准');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).not.toMatch(/accepted|已接单|终态|并发槽|后台任务槽/);
   });
 });
 
@@ -135,6 +151,41 @@ describe('isSessionCommandCenterTurn', () => {
 });
 
 describe('ADR-059 声明式文字前台边界', () => {
+  it.each([
+    'Rename the 6 photos in this folder by date and write a changelog.md, plan it step by step first, then do it',
+    '把这个文件夹里的六张照片按日期重命名，并写一份 changelog.md，先分步计划再执行',
+  ])('keeps task_create and task_update after foreground preload and run-policy narrowing: %s', async (prompt) => {
+    const { getCoreToolDefinitions, getLoadedDeferredToolDefinitions } = await import('../../../src/host/tools/dispatch/toolDefinitions');
+    const { resetToolSearchService } = await import('../../../src/host/services/toolSearch');
+    const { preloadDeferredToolsForTurn } = await import('../../../src/host/agent/runtime/contextAssembly/deferredToolPreload');
+    const { filterToolsByRunPolicy } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    const { TurnState } = await import('../../../src/host/agent/runtime/turnState');
+    type RuntimeContext = import('../../../src/host/agent/runtime/runtimeContext').RuntimeContext;
+
+    resetToolSearchService();
+    const allowedToolNames = getTextForegroundToolNamesForPrompt(prompt);
+    const runtime = {
+      allowedToolNames,
+      foregroundToolFace: true,
+      enableToolDeferredLoading: true,
+      messages: [{ id: 'planning', role: 'user', content: prompt, timestamp: 1 }],
+      turn: TurnState.forTest(),
+    } as RuntimeContext;
+    const loaded = preloadDeferredToolsForTurn(runtime);
+    expect(loaded).toEqual(expect.arrayContaining(['task_create', 'task_update']));
+    const surface = filterToolsByRunPolicy(
+      [...getCoreToolDefinitions({}), ...getLoadedDeferredToolDefinitions()], runtime,
+    ).map((tool) => tool.name);
+
+    expect(allowedToolNames).toEqual(expect.arrayContaining(['task_create', 'task_update']));
+    expect(surface).toEqual(expect.arrayContaining([
+      'task_create', 'task_update', 'Read', 'Write', 'Edit', 'AskUserQuestion', 'delegate_task',
+    ]));
+    for (const name of ['task_list', 'TaskManager', 'ToolSearch', 'Bash', 'Append', 'WebSearch']) {
+      expect(surface).not.toContain(name);
+    }
+  });
+
   it('带上只读工具（用户问文件内容不该被逼着派活）', () => {
     const names = getTextForegroundToolNames();
     for (const name of ['Read', 'Grep', 'Glob', 'ListDirectory']) {
@@ -385,6 +436,20 @@ describe('getTextForegroundToolNamesForPrompt — 文件交付扩展', () => {
     expect(getTextForegroundToolNamesForPrompt(sheetEn)).not.toContain('ExcelAutomate');
     expect(getTextForegroundToolNamesForPrompt('你好，帮我看看今天有什么安排'))
       .toEqual(getTextForegroundToolNames());
+  });
+
+  it('跑宏轮（.xlsm / 宏 / macro）把 ExcelAutomate 放进前台面，交接才带得上前台点名的那次调用', () => {
+    for (const prompt of [
+      'Please run the RefreshTotals macro in budget.xlsm so the totals are recalculated.',
+      '帮我运行 budget.xlsm 里的 RefreshTotals 宏，把合计重新算一遍。',
+      'Run the VBA macro in the Excel workbook so the totals update.',
+    ]) {
+      const face = getTextForegroundToolNamesForPrompt(prompt);
+      expect(face, prompt).toContain('ExcelAutomate');
+      expect(face, prompt).not.toContain('Bash');
+    }
+    // 只提 .xlsm 文件名、没有读/改/跑宏的意图：基础面不变。
+    expect(getTextForegroundToolNamesForPrompt('budget.xlsm 在哪个文件夹？')).toEqual(getTextForegroundToolNames());
   });
 
   it('非交付轮的前台面保持基础面不变', () => {

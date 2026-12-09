@@ -16,6 +16,7 @@
 
 import { createHash } from 'crypto';
 import type { Message } from '../../../shared/contract';
+import { isRelayedInputMessage } from '../../../shared/contract/message';
 import { DISTILL } from '../../../shared/constants';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import {
@@ -279,7 +280,7 @@ export async function extractDistillSignalsFromRecentMessages(
   for (const session of input.sessions) {
     const messages = input.messagesBySession.get(session.id) || [];
     for (const msg of messages) {
-      if (msg.role !== 'user') continue;
+      if (msg.role !== 'user' || isRelayedInputMessage(msg)) continue;
       // 复盘共用入口：先剥旧恢复提示；只剩提示的消息清洗后为空，按普通短消息跳过。
       const text = compact(
         stripTelemetryRecoveryNoticeOrResidue(typeof msg.content === 'string' ? msg.content : ''),
@@ -564,6 +565,15 @@ export async function runDistill(options: DistillRunOptions): Promise<DistillRun
 // 运行报告格式化（注入 skill 上下文块 / cron 执行结果）
 // ----------------------------------------------------------------------------
 
+const NO_CANDIDATES_GUIDANCE = [
+  '',
+  '## What to tell the user',
+  'There was nothing to package this time, so no draft was created.',
+  `/distill only packages workflows that appeared at least ${DISTILL.MIN_OCCURRENCES} times in sessions from the last ${DISTILL.WINDOW_DAYS} days. It does not use the workflow description in your current message to draft a skill directly.`,
+  '- Have Neo do this workflow a few times, then run /distill again.',
+  '- Without /distill, say “save this workflow as a skill” and include the steps. Neo can help you draft it.',
+].join('\n');
+
 export function formatDistillRunReport(report: DistillRunReport): string {
   const lines: string[] = [];
   lines.push(`# Distill 运行报告（${report.mode === 'auto' ? '自动' : '手动'}）`);
@@ -577,6 +587,7 @@ export function formatDistillRunReport(report: DistillRunReport): string {
   lines.push(`## 阶段 3 频率验证（硬门 ≥${DISTILL.MIN_OCCURRENCES} 次）`);
   if (report.phase === 'nothing-to-distill') {
     lines.push('窗口内无可蒸馏内容（Nothing to distill）——这是合法的成功结果。');
+    lines.push(NO_CANDIDATES_GUIDANCE);
     return lines.join('\n');
   }
   const rejected = report.skippedSignals
@@ -609,6 +620,9 @@ export function formatDistillRunReport(report: DistillRunReport): string {
     for (const recommendation of report.recommendations) {
       lines.push(`- ${recommendation}`);
     }
+  }
+  if (report.verified.length === 0) {
+    lines.push(NO_CANDIDATES_GUIDANCE);
   }
   return lines.join('\n');
 }

@@ -5,6 +5,7 @@
 import React, { useCallback, useRef, useState, useEffect } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { useAppStore } from '../stores/appStore';
+import { useAuthStore } from '../stores/authStore';
 import { useProjectChatSeedConsumption } from './features/chat/useProjectChatSeed';
 import { useComposerStore } from '../stores/composerStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -25,6 +26,7 @@ import { useRequireAuth } from '../hooks/useRequireAuth';
 import { useTurnProjection } from '../hooks/useTurnProjection';
 import { useSessionTurnActive } from '../hooks/useSessionTurnActive';
 import { useTurnExecutionClarity } from '../hooks/useTurnExecutionClarity';
+import { McpAppConversationProvider } from './features/chat/McpAppConversation';
 import { TurnBasedTraceView } from './features/chat/TurnBasedTraceView';
 import { AssistantFeedbackIndicator } from './features/chat/AssistantFeedbackIndicator';
 import { NewSessionWelcome } from './features/chat/NewSessionWelcome';
@@ -42,8 +44,6 @@ import { RoleFirstWakeThreadBanner } from './features/chat/RoleFirstWakeCard';
 import { ForkSourceHint } from './features/chat/ForkSourceHint';
 import { CronRunSessionIntro } from './features/chat/CronRunSessionIntro';
 import { CronRunSessionStatusBar } from './features/chat/CronRunSessionStatusBar';
-import { ChatTraceFallback } from './features/chat/ChatTraceFallback';
-import { ErrorBoundary } from './ErrorBoundary';
 import { ActiveConversationRewindBanner } from './features/chat/ActiveConversationRewindBanner';
 import { ChatInput } from './features/chat/ChatInput';
 import { applyVoicePartialsToProjection } from '../utils/voicePartialOverlay';
@@ -71,9 +71,18 @@ import { useModeStore } from '../stores/modeStore';
 import { isWebMode } from '../utils/platform';
 import { toast } from '../hooks/useToast';
 import {
-  ensureModelConfigured as checkModelConfigured,
-  hasConfiguredSessionRuntimeModel,
+  ensureModelConfiguredForSend,
+  readSessionRuntimeModelState,
+  validateOfflineRetry,
 } from '../utils/ensureModelConfigured';
+import {
+  finishOfflineAutoReplayAttempt,
+  getOfflineAutoReplaySurface,
+  isOfflineSendFailureCode,
+  markLastSendOfflineFailure,
+  offlinePreflightError,
+} from '../utils/offlineSend';
+import { useOfflineOutboxReplay } from '../hooks/agent/useOfflineOutboxReplay';
 import { buildGoalSeedTodos } from '@shared/utils/goalTodos';
 
 import { SemanticResearchIndicator } from './features/chat/SemanticResearchIndicator';
@@ -122,6 +131,7 @@ import { useAssistantFeedbackEvents } from './features/chat/useAssistantFeedback
 import { DurableParkedNotice, DurableResumeNotice, isParkedForUser, shouldShowParkedNotice, useParkedNoticeYields, suppressLegacyInterruptionDecision, useAbandonParkedRun, useDurableContinueVisible, useDurableResumeContinuation, useGuardedDurableContinue } from './features/chat/durableResume';
 import { QuotaWaitNotice } from './features/chat/quotaWaitNotice';
 import { ConnectorRequiredCards } from './features/chat/connectorRequiredCard';
+import { interpolatePlural } from '../i18n/interpolate';
 // Zustand selectors must return a referentially stable fallback. A fresh [] here makes
 // useSyncExternalStore treat every snapshot as changed and can loop before ChatView mounts.
 const EMPTY_PENDING_USER_QUESTIONS: UserQuestionRequest[] = [];
@@ -243,14 +253,27 @@ export const ChatView: React.FC = () => {
         attachments?: MessageAttachment[];
         clientMessageId?: string;
       }) => {
-        const envelope = buildEnvelope(content, context?.attachments, context?.clientMessageId);
+        const retryId = context?.clientMessageId;
+        const isOfflineRetry = retryId && (
+          getOfflineAutoReplaySurface(retryId) === 'outbox' || messagesRef.current.some((message) =>
+            message.metadata?.retryClientMessageId === retryId
+            && isOfflineSendFailureCode(message.metadata?.sendFailureCode ?? ''),
+          )
+        );
+        const envelope = buildEnvelope(content, context?.attachments, retryId);
+        if (isOfflineRetry) envelope.sessionId = useSessionStore.getState().currentSessionId ?? undefined;
         // ADR-040：定点反馈的结构化锚点并进 composer context，host 侧补 revision 后
         // 落 user message metadata，供写前 guard 对账。不带锚点时 envelope 一字不变。
-        void sendMessage(
+        void Promise.resolve(sendMessage(
           context?.localityAnchor
             ? { ...envelope, context: { ...envelope.context, localityAnchor: context.localityAnchor } }
             : envelope,
-        );
+          isOfflineRetry ? { validateRetry: validateOfflineRetry } : undefined,
+        )).finally(() => {
+          if (context?.clientMessageId && getOfflineAutoReplaySurface(context.clientMessageId) === 'outbox') {
+            finishOfflineAutoReplayAttempt(context.clientMessageId);
+          }
+        });
       },
       () => messagesRef.current,
       (draft) => {
@@ -602,11 +625,13 @@ export const ChatView: React.FC = () => {
     onDropStart: clearGlobalDragState,
     onAttachments: (attachments) => chatInputRef.current?.addAttachments(attachments),
   });
-  const ensureModelConfigured = useCallback((sessionId: string | null) => checkModelConfigured(t, language, { currentSessionId: sessionId }), [t, language]);
+  const checkModelForSend = useCallback((sessionId: string | null) => ensureModelConfiguredForSend(t, language, sessionId), [t, language]);
+  useOfflineOutboxReplay({ currentSessionId, effectiveIsProcessing });
   const handleSendEnvelope = useCallback(async (envelope: ConversationEnvelope): Promise<boolean> => {
     const clientMessageId = envelope.clientMessageId ?? generateMessageId();
     const feedbackSessionId = envelope.sessionId ?? currentSessionId;
     const outboundEnvelope = { ...envelope, clientMessageId };
+    const isBlankOrNewSession = !feedbackSessionId || messagesRef.current.length === 0;
     const sent = await sendWithImmediateAssistantFeedback({
       showFeedback: () => {
         if (!feedbackSessionId) return;
@@ -623,10 +648,11 @@ export const ChatView: React.FC = () => {
         sessionId: feedbackSessionId ?? undefined,
       })),
       send: async () => {
-        const sendConfiguredMessage = async () => {
-          const modelReady = await ensureModelConfigured(feedbackSessionId);
-          if (!modelReady) return false;
-          const delivery = await sendMessage(outboundEnvelope);
+        const dispatchToAgent = async (preflightError?: Error) => {
+          if (preflightError && useSessionStore.getState().currentSessionId !== feedbackSessionId) return false;
+          const delivery = preflightError
+            ? await sendMessage({ ...outboundEnvelope, sessionId: feedbackSessionId ?? undefined }, { preflightError })
+            : await sendMessage(outboundEnvelope);
           if (delivery?.outcome === 'queued' && feedbackSessionId) {
             setPendingAssistantFeedback((current) => transitionAssistantFeedback(current, {
               type: 'enqueue_succeeded',
@@ -641,22 +667,39 @@ export const ChatView: React.FC = () => {
               clientMessageId,
               sessionId: feedbackSessionId ?? undefined,
             }));
+            if (envelope.context?.mcpAppSource || getOfflineAutoReplaySurface(clientMessageId) === 'composer') {
+              return false;
+            }
           }
-          // 🔴 这里**照改前一样返回 true**（只要真的调到了 sendMessage）。
-          // 这个返回值同时被 composer 当作「要不要回滚草稿」的信号。把它改成真实投递
-          // 结果，等于把一条改前根本走不到的回滚路径接通了 —— 于是「回滚会覆盖用户在
-          // 这期间新做的任何操作」变成实际问题，而"用户可能动过的项"是**没有边界的
-          // 枚举**：文本、附件、appshot、会话引用、产物引用、命令 chip、团队预选……
-          // ai-review 连着九轮各点出一项，每轮补一个判据都只是把边界往外挪一格。
-          // 收口方式：投递失败不回滚草稿。失败用户气泡留在时间线上，恢复靠气泡上的
-          // 「编辑重发」（原文+附件填回 composer，复用原 clientMessageId）和错误卡
-          // 重试锚点（retryPrompt / retryAttachments / retryClientMessageId /
-          // retrySessionId）。真正没发出去的情况（未登录且模型没配、模型不可用）仍然返回 false、
-          // 照旧回滚，那条路改前就在，行为不变。
           return true;
         };
-        const localModelReady = !isAuthenticated && await hasConfiguredSessionRuntimeModel(feedbackSessionId, { allowCloudManaged: false });
-        return (await (localModelReady ? sendConfiguredMessage() : requireAuthAsync(sendConfiguredMessage))) === true;
+        const sendConfiguredMessage = async () => {
+          const modelState = await checkModelForSend(feedbackSessionId);
+          if (modelState === 'unconfigured') return false;
+          if (modelState === 'offline') {
+            if (isBlankOrNewSession) {
+              markLastSendOfflineFailure(clientMessageId);
+              return false;
+            }
+            return dispatchToAgent(offlinePreflightError());
+          }
+          return dispatchToAgent();
+        };
+        if (!isAuthenticated) {
+          const localModelState = await readSessionRuntimeModelState(feedbackSessionId, { allowCloudManaged: false });
+          if (localModelState === 'offline') {
+            // 离线不误判为「未登录 / 未配模型」：新会话走 Surface A 回滚挂起，已有会话进 sendMessage 走 Surface B。
+            if (isBlankOrNewSession) {
+              markLastSendOfflineFailure(clientMessageId);
+              return false;
+            }
+            return dispatchToAgent(offlinePreflightError());
+          }
+          if (localModelState === 'ready') return (await sendConfiguredMessage()) === true;
+          if (useAuthStore.getState().signInSkipped && await checkModelForSend(feedbackSessionId) === 'unconfigured') return false;
+          return (await requireAuthAsync(sendConfiguredMessage)) === true;
+        }
+        return (await requireAuthAsync(sendConfiguredMessage)) === true;
       },
     });
     // 跳过提问后的 placeholder 出口（R5 帧 8）：下一条普通消息真的发出去了才恢复常规文案。
@@ -666,7 +709,7 @@ export const ChatView: React.FC = () => {
     return sent;
   }, [
     currentSessionId,
-    ensureModelConfigured, isAuthenticated,
+    checkModelForSend, isAuthenticated,
     requireAuthAsync,
     sendMessage,
     skippedQuestionSessionId,
@@ -810,9 +853,7 @@ export const ChatView: React.FC = () => {
       setMessages(result.activeMessages);
       setPendingPromptRewind(null);
       setRewindRefreshToken((token) => token + 1);
-      const summary = result.state === 'success'
-        ? t.chat.turnCheckoutSuccess
-        : t.chat.turnCheckoutPartial;
+      const summary = result.state === 'success' ? t.chat.turnCheckoutSuccess : t.chat.turnCheckoutPartial;
       const message = `${summary} ${t.chat.turnCheckoutExternalEffects}`;
       if (result.state === 'success') toast.success(message);
       else toast.warning(message);
@@ -826,6 +867,8 @@ export const ChatView: React.FC = () => {
   return (
     <div
         ref={globalDropZoneRef}
+        data-current-session-id={currentSessionId ?? undefined}
+        data-composer-popover-boundary
         className="flex-1 min-h-0 flex overflow-hidden relative"
         onDragEnter={handleGlobalDragEnter}
         onDragOver={handleGlobalDragOver}
@@ -896,10 +939,7 @@ export const ChatView: React.FC = () => {
               && result.done.length === 0
               && result.restoredMessageCount === 0
             ) return;
-            const restored = t.chat.rewindRestored.replace(
-              '{count}',
-              String(result.restoredMessageCount),
-            );
+            const restored = interpolatePlural(t.chat.rewindRestored, result.restoredMessageCount);
             const message = `${restored} ${t.chat.turnCheckoutExternalEffects}`;
             if (result.state === 'success') toast.success(message);
             else toast.warning(`${t.chat.turnCheckoutNoteRedoPartial} ${message}`);
@@ -953,10 +993,7 @@ export const ChatView: React.FC = () => {
             // 会话级错误边界：消息区一旦渲染失败（如虚拟列表反馈环打满 React 嵌套
             // 更新上限），只塌陷这一块并允许重试，不再让 App 级边界罩死整个应用。
             // key 绑会话 —— 切走再切回自动复位，不用用户手动点重试。
-            <ErrorBoundary
-              key={currentSessionId ?? 'no-session'}
-              fallback={<ChatTraceFallback />}
-            >
+            <McpAppConversationProvider sessionId={currentSessionId} buildEnvelope={buildEnvelope} send={handleSendEnvelopeWithCronFollowUp}>
               <TurnBasedTraceView
                 projection={projection}
                 hasOlderMessages={hasOlderMessages}
@@ -971,7 +1008,7 @@ export const ChatView: React.FC = () => {
                 suppressActiveBusySignal={pendingAssistantFeedback !== null}
                 userSendAt={pendingAssistantFeedback?.startedAt ?? null}
               />
-            </ErrorBoundary>
+            </McpAppConversationProvider>
           )}
         </div>
 
@@ -1075,7 +1112,7 @@ export const ChatView: React.FC = () => {
             disabled={effectiveIsProcessing || isCreatingSession} isProcessing={effectiveIsProcessing}
             hasStoppableBackgroundWork={hasStoppableBackgroundWork} isInterrupting={isInterrupting} isStopping={isStopping}
             onStop={handleStop} hasContinuation={showDurableContinue}
-            onContinue={durableContinue.onContinue} onAbandonContinuation={durableAbandon.onAbandon} canAbandonParked={isParkedForUser(durableResume, effectiveIsProcessing)} hasPlan={false} placeholder={currentSessionId !== null && currentSessionId === skippedQuestionSessionId ? t.userQuestion.skippedPlaceholder : undefined} />
+            onContinue={durableContinue.onContinue} onAbandonContinuation={durableAbandon.onAbandon} canAbandonParked={durableResume?.envBlocked?.class !== 'offline' && isParkedForUser(durableResume, effectiveIsProcessing)} hasPlan={false} placeholder={currentSessionId !== null && currentSessionId === skippedQuestionSessionId ? t.userQuestion.skippedPlaceholder : undefined} />
         </div>
       </div>
 

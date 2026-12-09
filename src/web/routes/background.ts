@@ -1,11 +1,42 @@
 import { Router } from 'express';
-import type { Request, Response } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
+import { z } from 'zod';
+import type { RunRegistry } from '../../host/runtime/runRegistry';
+import { forgetBackgroundRunInvocation, withBackgroundRunInvocation } from '../../host/session/backgroundSettlementHold';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
 import { formatError } from '../helpers/utils';
 import type { WebRouteLogger } from './routeTypes';
 
 interface BackgroundRouterDeps {
   logger: WebRouteLogger;
+}
+
+const invocationIdSchema = z.string().uuid();
+
+function readInvocationId(body: { backgroundInvocationId?: unknown }): string | undefined {
+  const parsed = invocationIdSchema.safeParse(body.backgroundInvocationId);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Keep the transport's per-attempt ID out of the agent's run body. */
+export function trackBackgroundRunInvocation(registry: RunRegistry): RequestHandler {
+  return function rememberBackgroundRunInvocation(req, res, next) {
+    if (req.method !== 'POST' || req.path !== '/') return next();
+    const sessionId = readSessionId(req.body);
+    if (!sessionId) return next();
+    const { backgroundInvocationId, ...body } = req.body as Record<string, unknown>;
+    if (backgroundInvocationId === undefined) return next();
+    req.body = body;
+    const invocationId = readInvocationId({ backgroundInvocationId });
+    if (!invocationId) return next();
+    withBackgroundRunInvocation(sessionId, invocationId, (finish) => {
+      res.once('finish', () => {
+        finish();
+        forgetBackgroundRunInvocation(registry, sessionId, invocationId);
+      });
+      next();
+    });
+  };
 }
 
 function readSessionId(body: unknown): string | null {
@@ -36,7 +67,9 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): Router {
     }
 
     try {
-      const moved = await getBackgroundTaskManager().moveToBackground(sessionId);
+      const move = () => getBackgroundTaskManager().moveToBackground(sessionId);
+      const invocationId = readInvocationId(req.body);
+      const moved = await (invocationId ? withBackgroundRunInvocation(sessionId, invocationId, move) : move());
       if (!moved) {
         res.status(404).json({
           success: false,

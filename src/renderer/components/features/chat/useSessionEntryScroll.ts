@@ -347,6 +347,8 @@ interface SessionEntryScrollOptions {
   sessionEntrySettlingRef: RefObject<boolean>;
   userScrollLastInteractionAtRef: RefObject<number>;
   setIsAtBottom: Dispatch<SetStateAction<boolean>>;
+  /** 有激活的搜索命中（侧栏/跨会话命中跳转进会话）：入场不落底，落点归命中 settlement。 */
+  searchLandingActive: boolean;
 }
 
 export function useSessionEntryScroll({
@@ -361,11 +363,17 @@ export function useSessionEntryScroll({
   sessionEntrySettlingRef,
   userScrollLastInteractionAtRef,
   setIsAtBottom,
+  searchLandingActive,
 }: SessionEntryScrollOptions): SessionEntryScroll {
+  // 命中 settlement 落定后入场的 range 回报才到（真跑：命中已居中，6ms 后落底把它推出视口），
+  // 所以按回报时刻的实况判，不按启动顺序。
+  const searchLandingRef = useRef(searchLandingActive);
+  searchLandingRef.current = searchLandingActive;
   // 长会话首帧由 Virtuoso 按预估高度（defaultItemHeight）定位，真实行高测出后才收敛到底部，
   // 期间用户会看到中段内容再滑到底。入场结算收敛前把列表隐藏（仍参与布局与测量），收敛/取消后揭示。
+  // 单轮会话（例如新会话刚发出第一条消息或刚点停止）只有 1 项，不存在多轮高度估算跳动，不得隐藏。
   const [revealedSessionId, setRevealedSessionId] = useState<string | null>(null);
-  const entryHidden = turns.length > 0 && revealedSessionId !== sessionId;
+  const entryHidden = turns.length > 1 && revealedSessionId !== sessionId;
   const reveal = useCallback(() => setRevealedSessionId(sessionId), [sessionId]);
   useEffect(() => {
     if (!entryHidden) return;
@@ -453,7 +461,7 @@ export function useSessionEntryScroll({
       return;
     }
     entry.resetBottom = false;
-    if (outputFollowStreamingRef.current || userScrollLastInteractionAtRef.current !== entry.interactionAt) {
+    if (outputFollowStreamingRef.current || searchLandingRef.current || userScrollLastInteractionAtRef.current !== entry.interactionAt) {
       reveal();
       return;
     }
@@ -470,7 +478,7 @@ export function useSessionEntryScroll({
     scheduleAfterLayout(() => {
       // 会话已切换：settling 归新会话的渲染入口管，过期的帧不许碰它。
       if (entryRef.current !== entry) return;
-      if (outputFollowStreamingRef.current || userScrollLastInteractionAtRef.current !== entry.interactionAt) {
+      if (outputFollowStreamingRef.current || searchLandingRef.current || userScrollLastInteractionAtRef.current !== entry.interactionAt) {
         sessionEntrySettlingRef.current = false;
         setIsAtBottomFromScroller();
         reveal();

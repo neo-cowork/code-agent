@@ -6,6 +6,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { getMemoryDir, getMemoryIndexPath } from './indexLoader';
+import { listRecentConversationLines } from './recentConversations';
 import type {
   MemoryEntryScope,
   MemoryEntryStatus,
@@ -409,7 +410,19 @@ export async function archiveMemoryFile(filename: string, deprecatedBy?: string 
  * Apply pointer-only changes to INDEX.md. Non-pointer prose, headings, comments,
  * and ordering stay untouched; consolidation must never regenerate INDEX body.
  */
-export async function updateLightMemoryIndexPointers(input: {
+export function updateLightMemoryIndexPointers(input: {
+  remove: string[];
+  add: Array<{ filename: string; description: string }>;
+}): Promise<{ removed: string[]; added: string[] }> {
+  // INDEX.md 是读改写：同进程内串行，否则并行更新后完成者覆盖先完成者的指针。
+  const run = indexPointerQueue.then(() => applyLightMemoryIndexPointers(input));
+  indexPointerQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+let indexPointerQueue: Promise<void> = Promise.resolve();
+
+async function applyLightMemoryIndexPointers(input: {
   remove: string[];
   add: Array<{ filename: string; description: string }>;
 }): Promise<{ removed: string[]; added: string[] }> {
@@ -471,15 +484,8 @@ export async function getLightMemoryStats(): Promise<LightMemoryStats> {
     // No stats yet
   }
 
-  // Load recent conversations
-  const recentConversations: string[] = [];
-  try {
-    const content = await fs.readFile(path.join(getMemoryDir(), 'recent-conversations.md'), 'utf-8');
-    const lines = content.split('\n').filter(l => l.startsWith('- **'));
-    recentConversations.push(...lines);
-  } catch {
-    // No conversations yet
-  }
+  // Load recent conversations through the writer's cleaning pipeline
+  const recentConversations = await listRecentConversationLines();
 
   return {
     totalFiles: files.length,

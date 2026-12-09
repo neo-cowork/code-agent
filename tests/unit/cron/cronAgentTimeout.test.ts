@@ -20,6 +20,7 @@ const agentState = vi.hoisted(() => ({
   cancel: vi.fn(async () => undefined),
   setWorkingDirectory: vi.fn(),
   cleanup: vi.fn(),
+  releaseSettledSession: vi.fn(),
   createSession: vi.fn(),
 }));
 
@@ -67,6 +68,8 @@ vi.mock('../../../src/host/task', () => ({
       cancel: agentState.cancel,
     }),
     setWorkingDirectory: agentState.setWorkingDirectory,
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: agentState.releaseSettledSession,
     cleanup: agentState.cleanup,
   }),
 }));
@@ -159,7 +162,7 @@ describe('CronService agent action timeout', () => {
     expect((settled as { error: Error }).error.message).toBe('Cron job run exceeded its 1s time limit.');
     expect((settled as { error: { cronSessionId?: string } }).error.cronSessionId).toBe('cron-session-1');
     expect(agentState.cancel).toHaveBeenCalledTimes(1);
-    expect(agentState.cleanup).toHaveBeenCalledWith('cron-session-1');
+    expect(agentState.releaseSettledSession).toHaveBeenCalledWith('cron-session-1');
     // 取消后 5s 的假 run 即使自行 resolve，也不会触发第二次模型调用或把任务算成功。
     await vi.advanceTimersByTimeAsync(5000);
     expect(agentState.sendMessage).toHaveBeenCalledTimes(1);

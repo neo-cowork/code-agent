@@ -4,7 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SettingsCapabilityFocus } from '../../../src/renderer/stores/appStore';
-import { useConnectorCardFocus } from '../../../src/renderer/hooks/useConnectorCardFocus';
+import { languages } from '../../../src/renderer/i18n';
+import { getConnectorFocusBannerText, useConnectorCardFocus } from '../../../src/renderer/hooks/useConnectorCardFocus';
 
 function createScrollSpy() {
   // jsdom 未实现 scrollIntoView；真实浏览器里由 hook 直接调用
@@ -28,10 +29,12 @@ afterEach(() => {
 function FocusHarness({
   focus,
   deferredCardTestid,
+  language = 'en',
 }: {
   focus: SettingsCapabilityFocus | null;
   /** 传则先不渲染该卡，~150ms 后才出现——模拟 SaaS skeleton 先行 */
   deferredCardTestid?: string;
+  language?: 'zh' | 'en';
 }) {
   useConnectorCardFocus(focus);
   const [deferredVisible, setDeferredVisible] = useState(false);
@@ -42,6 +45,7 @@ function FocusHarness({
   }, [deferredCardTestid]);
   return (
     <div>
+      {focus?.kind === 'connector' && <p>{getConnectorFocusBannerText(focus, languages[language])}</p>}
       <div data-testid="native-connector-card-mail">Mail card</div>
       <div data-testid="saas-connector-skeleton-feishu">skeleton</div>
       {deferredVisible || !deferredCardTestid ? (
@@ -77,6 +81,21 @@ describe('useConnectorCardFocus', () => {
     }, { timeout: 3_000 });
     const card = document.querySelector('[data-testid="saas-connector-feishu"]') as HTMLElement;
     expect(card.classList.contains('connector-focus-ring')).toBe(true);
+  });
+
+  it.each([
+    ['en', 'feishu', "Feishu signed out, so today's scheduled task didn't run. Reconnect on the Feishu card below and it will resume on schedule."],
+    ['zh', 'tmeet', '腾讯会议 已退出登录，今天的定时任务没有运行。在下面的 腾讯会议 卡片上重新连接后，任务会按计划继续。'],
+  ] as const)('renders the signed-out banner with the connector display name (%s, %s)', (language, id, banner) => {
+    const view = render(<FocusHarness focus={{ kind: 'connector', id, nonce: 3, source: 'cron-connector-lost' }} language={language} />);
+    expect(view.getByText(banner)).toBeTruthy();
+    expect(view.queryByText(/From the session page/)).toBeNull();
+  });
+
+  it('scrolls the cron target only as far as needed to keep the banner in view', () => {
+    render(<FocusHarness focus={{ kind: 'connector', id: 'feishu', nonce: 4, source: 'cron-connector-lost' }} />);
+
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ behavior: 'smooth', block: 'nearest' });
   });
 
   it('focus 清空后撤高亮环', async () => {

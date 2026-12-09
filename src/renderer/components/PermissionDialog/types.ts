@@ -43,6 +43,7 @@ export interface PermissionRequestDetails {
   pluginName?: string;
   /** Host-resolved outbound masking result. */
   outboundMasked?: boolean;
+  approvedBeforeRestart?: boolean;
   filePath?: string;
   command?: string;
   url?: string;
@@ -115,10 +116,20 @@ export interface PermissionRequestDetails {
     elementLabel?: string;
     appName?: string;
   };
+  /** 审批卡一句话摘要所需的对象字段（非可编辑工具不背整份 rawArgs，只透传安全对象名） */
+  title?: string;
+  subject?: string;
+  to?: unknown;
+  name?: string;
+  /** ExcelAutomate 卡：automate 的具体操作、宏名与工作簿路径（问句按它们说人话，原名不上卡）。 */
+  operation?: string;
+  macro_name?: string;
+  file_path?: string;
+  output_path?: string;
 }
 
 // 权限请求
-export interface PermissionRequest {
+export interface PermissionRequest extends Pick<ContractPermissionRequest, 'backgroundTask' | 'backgroundLane'> {
   id: string;
   sessionId?: string;
   agentId?: string;
@@ -137,6 +148,8 @@ export interface PermissionRequest {
   dangerLevel?: DangerLevel;
   /** B1：EXTERNAL 风险类（离开本机、发出去收不回）；有值时审批卡出作用域提示。 */
   riskClass?: 'external';
+  /** N-PERM-NL-RULES-K2：handback（交回我亲手做）审批——卡面换两键（我做完了 / 让 Neo 做这一次）。 */
+  handback?: boolean;
   timestamp?: number;
   /** Decision trace: why this permission was requested */
   decisionTrace?: import('@shared/contract').DecisionTrace;

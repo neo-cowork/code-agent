@@ -157,7 +157,7 @@ const messageSchema = typed<Message>(z.object({
   modelDecision: unknownRecordSchema.optional(),
   artifacts: z.array(z.object({
     id: z.string(),
-    type: z.enum(['chart', 'spreadsheet', 'document', 'generative_ui', 'neo_ui', 'mermaid', 'question_form']),
+    type: z.enum(['chart', 'spreadsheet', 'document', 'generative_ui', 'neo_ui', 'mermaid']),
     title: z.string().optional(),
     content: z.string(),
     version: z.number(),
@@ -173,6 +173,10 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   agentId: z.string().optional(),
   runId: z.string().optional(),
   parentToolUseId: z.string().optional(),
+  backgroundLane: z.literal(true).optional(),
+  backgroundTask: z.object({ id: z.string(), title: z.string().optional() }).optional(),
+  outsideAgentTurn: z.literal(true).optional(),
+  sourceMessageId: z.string().optional(),
   forceConfirm: z.boolean().optional(),
   type: z.enum(['file_read', 'file_write', 'file_edit', 'file_delete', 'command', 'dangerous_command', 'network', 'mcp', 'directory_access']),
   tool: z.string(),
@@ -209,6 +213,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     method: z.string().optional(),
     body: z.string().optional(),
     connectorTokenAttached: z.boolean().optional(),
+    approvedBeforeRestart: z.boolean().optional(),
     preview: z.object({
       type: z.enum(['diff', 'command', 'network', 'generic']),
       before: z.string().optional(),
@@ -235,6 +240,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   resolvedBy: z.enum(['companion']).optional(),
   dangerLevel: z.enum(['normal', 'warning', 'danger']).optional(),
   riskClass: z.literal('external').optional(),
+  handback: z.boolean().optional(),
   decisionTrace: unknownRecordSchema.optional(),
 }));
 
@@ -262,7 +268,7 @@ const sessionTaskSchema = typed<SessionTask>(z.object({
   subject: z.string(),
   description: z.string(),
   activeForm: z.string(),
-  status: z.enum(['pending', 'in_progress', 'completed', 'blocked', 'cancelled', 'needs_decision', 'user_action']),
+  status: z.enum(['pending', 'in_progress', 'completed', 'failed', 'blocked', 'cancelled', 'needs_decision', 'user_action']),
   priority: z.enum(['low', 'normal', 'high']),
   blocks: stringArraySchema,
   blockedBy: stringArraySchema,
@@ -637,7 +643,7 @@ const EnvAssistNoticeEventSchema = event('env_assist_notice', typed<EnvAssistNot
 const ConnectorRequiredEventSchema = event('connector_required', typed<ConnectorRequiredEventData>(z.object({ connectors: z.array(z.object({ id: z.string(), source: z.enum(['selected', 'expert']), reason: z.string(), lostCode: z.enum(['cli_not_logged_in', 'cli_missing_configuration', 'mcp_oauth_authorization_required']).optional(), requiredScope: z.string().optional(), helpUrl: z.string().optional() })) })));
 const ArtifactLocatorEventSchema = event('artifact_locator', typed<ArtifactLocatorTelemetryEventData>(z.object({ state: z.enum(['resolved', 'stale', 'blocked']), kind: z.enum(['spreadsheet', 'presentation', 'document']), reason: z.string() })));
 const AgentCompleteEventSchema = event('agent_complete', z.null());
-const AgentCancelledEventSchema = event('agent_cancelled', z.object({ reason: z.enum(['idle_reaped', 'client_disconnect']) }).nullable());
+const AgentCancelledEventSchema = event('agent_cancelled', z.object({ reason: z.enum(['idle_reaped', 'client_disconnect', 'offline']) }).nullable());
 const GoalIterationEventSchema = event('goal_iteration', z.object({ turn: z.number(), maxTurns: z.number(), goalStatus: z.enum(['pending', 'paused', 'met', 'aborted']), pauseReason: z.enum(['anti_spin']).optional(), tokensUsed: z.number(), tokenBudget: z.number(), wallClockBudgetMs: z.number().optional(), parentToolUseId: z.string().optional() }));
 const GoalGateEventSchema = event('goal_gate', z.object({
   gate: z.number(), pass: z.boolean(), exitCode: z.number().nullable().optional(), timedOut: z.boolean().optional(), reason: z.string().optional(), parentToolUseId: z.string().optional(),
@@ -699,7 +705,7 @@ const TaskProgressEventSchema = event('task_progress', typed<TaskProgressData & 
 const TaskCompleteEventSchema = event('task_complete', typed<TaskCompleteData & { parentToolUseId?: string }>(z.object({ turnId: z.string(), summary: z.string().optional(), duration: z.number(), toolsUsed: stringArraySchema, parentToolUseId: z.string().optional() })));
 const BackgroundTaskLedgerChangedEventSchema = event('background_task_ledger_changed', typed<BackgroundTaskLedgerChangedData>(z.object({ taskId: z.string(), sessionId: z.string().optional() })));
 const MemoryLearnedEventSchema = event('memory_learned', typed<MemoryLearnedData>(z.object({ sessionId: z.string(), knowledgeExtracted: z.number(), codeStylesLearned: z.number(), toolPreferencesUpdated: z.number() })));
-const SkillDraftPendingEventSchema = event('skill_draft_pending', typed<SkillDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), toolSequence: stringArraySchema, occurrences: z.number(), origin: z.enum(['telemetry-distilled', 'llm-review']) })) })));
+const SkillDraftPendingEventSchema = event('skill_draft_pending', typed<SkillDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), toolSequence: stringArraySchema, occurrences: z.number(), origin: z.enum(['telemetry-distilled', 'llm-review', 'user-described']) })) })));
 const ScheduleDraftRequestedEventSchema = event('schedule_draft_requested', z.object({ sessionId: z.string(), requestId: z.string(), description: z.string() }));
 const RoleDraftPendingEventSchema = event('role_draft_pending', typed<RoleDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), roleId: z.string(), description: z.string(), category: z.string().optional(), tools: stringArraySchema, editingRoleId: z.string().optional() })) })));
 const RoleCreatedDirectEventSchema = event('role_created_direct', typed<RoleCreatedDirectData>(z.object({ sessionId: z.string(), roleId: z.string(), displayName: z.string(), canDo: z.string(), willNotDo: z.string() })));

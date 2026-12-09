@@ -464,11 +464,6 @@ fn run_osascript(script: &str) -> Result<String, String> {
     run_command("osascript", &["-e", script])
 }
 
-#[cfg(not(target_os = "macos"))]
-fn run_osascript(_script: &str) -> Result<String, String> {
-    Err("AppleScript is only available on macOS".to_string())
-}
-
 // FFI: call macOS permission APIs directly from the Tauri process (not via subprocess)
 // so TCC checks apply to the correct app bundle.
 #[cfg(target_os = "macos")]
@@ -800,13 +795,37 @@ fn probe_notifications_permission() -> NativePermissionStatus {
     )
 }
 
-/// Get the window title of the frontmost app via AppleScript.
-/// Falls back to None silently on error (e.g. if the app doesn't support it).
 #[cfg(target_os = "macos")]
-fn frontmost_window_title(_app_name: &str) -> Option<String> {
-    // System Events approach works for most apps without per-app Automation permission
+const SYSTEM_EVENTS_BUNDLE_ID: &str = "com.apple.systemevents";
+
+#[cfg(target_os = "macos")]
+fn check_system_events_automation(bundle_id: &str) -> Result<i32, String> {
+    use crate::env_assist_passive::check_automation;
+
+    let status = check_automation(bundle_id)?;
+    if status == -600 {
+        run_command_with_timeout("open", &["-g", "-b", bundle_id], Duration::from_secs(2))?;
+        return check_automation(bundle_id);
+    }
+    Ok(status)
+}
+
+#[cfg(target_os = "macos")]
+fn frontmost_window_title() -> Option<String> {
+    frontmost_window_title_with(check_system_events_automation, run_osascript)
+}
+
+#[cfg(target_os = "macos")]
+fn frontmost_window_title_with(
+    check: impl FnOnce(&str) -> Result<i32, String>,
+    run: impl FnOnce(&str) -> Result<String, String>,
+) -> Option<String> {
+    if !matches!(check(SYSTEM_EVENTS_BUNDLE_ID), Ok(0)) {
+        return None;
+    }
+
     let script = format!(
-        r#"tell application "System Events"
+        r#"tell application id "{SYSTEM_EVENTS_BUNDLE_ID}"
             set frontApp to first process whose frontmost is true
             if (count of windows of frontApp) > 0 then
                 return name of front window of frontApp
@@ -815,116 +834,115 @@ fn frontmost_window_title(_app_name: &str) -> Option<String> {
             end if
         end tell"#
     );
-    match run_osascript(&script) {
-        Ok(title) => {
-            let t = title.trim().to_string();
-            if t.is_empty() { None } else { Some(t) }
-        }
-        Err(_) => None,
-    }
+    trim_or_none(&run(&script).ok()?)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn frontmost_window_title(_app_name: &str) -> Option<String> {
-    None
+#[cfg(target_os = "macos")]
+fn lsappinfo_string(info: &str, key: &str) -> Option<String> {
+    let (_, value) = info.split_once(&format!(r#""{key}"=""#))?;
+    let (value, _) = value.split_once('"')?;
+    trim_or_none(value)
 }
 
 #[cfg(target_os = "macos")]
 fn frontmost_app_triplet() -> Result<(String, Option<String>, Option<String>), String> {
-    // Use lsappinfo (no permission prompt) for app name + bundle ID
-    let front_output = run_command_with_timeout(
+    let front = run_command_with_timeout("lsappinfo", &["front"], Duration::from_secs(3))?;
+    // -all selects the dictionary output, so -only returns named fields.
+    let info = run_command_with_timeout(
         "lsappinfo",
-        &["info", "-only", "name", "-only", "bundleid", "-app", &{
-            let f = Command::new("lsappinfo").arg("front").output()
-                .map_err(|e| format!("lsappinfo front failed: {e}"))?;
-            String::from_utf8_lossy(&f.stdout).trim().to_string()
-        }],
+        &["-all", "info", "-only", "name", "-only", "bundleid", front.trim()],
         Duration::from_secs(3),
     )?;
 
-    let mut app_name = String::new();
-    let mut bundle_id: Option<String> = None;
-    for line in front_output.lines() {
-        let line = line.trim().trim_matches('"');
-        if let Some(val) = line.strip_prefix("LSDisplayName\"=\"") {
-            app_name = val.trim_matches('"').to_string();
-        } else if let Some(val) = line.strip_prefix("CFBundleIdentifier\"=\"") {
-            bundle_id = trim_or_none(val.trim_matches('"'));
-        } else if line.contains("LSDisplayName") {
-            if let Some(v) = line.split('=').nth(1) {
-                app_name = v.trim().trim_matches('"').to_string();
-            }
-        } else if line.contains("CFBundleIdentifier") {
-            if let Some(v) = line.split('=').nth(1) {
-                bundle_id = trim_or_none(v.trim().trim_matches('"'));
-            }
-        }
-    }
-
-    if app_name.is_empty() {
-        return Err("Could not resolve frontmost application from lsappinfo.".to_string());
-    }
-
-    // Get window title via CGWindowListCopyWindowInfo (requires Screen Recording permission,
-    // which is now stable thanks to "Code Agent Dev" signing certificate)
-    let window_title = frontmost_window_title(&app_name);
-
-    Ok((app_name, bundle_id, window_title))
+    let app_name = lsappinfo_string(&info, "LSDisplayName")
+        .ok_or("Could not resolve frontmost application from lsappinfo.")?;
+    let bundle_id = lsappinfo_string(&info, "CFBundleIdentifier");
+    Ok((app_name, bundle_id, frontmost_window_title()))
 }
 
 #[cfg(target_os = "macos")]
-fn browser_context(app_name: &str) -> Result<(Option<String>, Option<String>), String> {
-    // Browser URL/title extraction via AppleScript requires per-app automation permission
-    // which triggers macOS popups on ad-hoc signed apps. Silently skip if unavailable.
-    let script = match app_name {
-        "Safari" => Some(
-            r#"
-                tell application "Safari"
-                  if (count of windows) is 0 then return ""
-                  set pageUrl to URL of current tab of front window
-                  set pageTitle to name of front document
-                  return pageUrl & linefeed & pageTitle
-                end tell
-            "#,
-        )
-        .map(str::to_string),
-        "Google Chrome" | "Chrome" | "Arc" | "Microsoft Edge" | "Chromium" | "Brave Browser" => Some(format!(
-            r#"
-                tell application "{}"
-                  if (count of windows) is 0 then return ""
-                  set pageUrl to URL of active tab of front window
-                  set pageTitle to title of active tab of front window
-                  return pageUrl & linefeed & pageTitle
-                end tell
-            "#,
-            app_name
-        )),
-        _ => None,
-    };
-
-    let Some(script) = script else {
-        return Ok((None, None));
-    };
-
-    // Use unwrap_or to silently skip on permission errors (no popup retry)
-    let output = match run_osascript(&script) {
-        Ok(output) => output,
-        Err(_) => return Ok((None, None)),
-    };
-    if output.trim().is_empty() {
-        return Ok((None, None));
-    }
-
-    let mut lines = output.lines();
-    let url = trim_or_none(lines.next().unwrap_or(""));
-    let remaining = lines.collect::<Vec<_>>().join("\n");
-    let title = trim_or_none(&remaining);
-    Ok((url, title))
+fn browser_context(app_name: &str, bundle_id: Option<&str>) -> Option<(Option<String>, Option<String>)> {
+    browser_context_with(
+        app_name,
+        bundle_id?,
+        crate::env_assist_passive::check_automation,
+        run_osascript,
+    )
 }
 
-#[cfg(not(target_os = "macos"))]
-fn browser_context(_app_name: &str) -> Result<(Option<String>, Option<String>), String> {
-    Ok((None, None))
+#[cfg(target_os = "macos")]
+fn browser_context_with(
+    app_name: &str,
+    bundle_id: &str,
+    check: impl FnOnce(&str) -> Result<i32, String>,
+    run: impl FnOnce(&str) -> Result<String, String>,
+) -> Option<(Option<String>, Option<String>)> {
+    let (tab, title) = match app_name {
+        "Safari" => ("current tab", "name of front document"),
+        "Google Chrome" | "Chrome" | "Arc" | "Microsoft Edge" | "Chromium" | "Brave Browser" => {
+            ("active tab", "title of active tab of front window")
+        }
+        _ => return None,
+    };
+    // Probe the same bundle ID that the script targets.
+    if bundle_id.is_empty()
+        || !bundle_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        || !matches!(check(bundle_id), Ok(0))
+    {
+        return None;
+    }
+
+    let script = format!(
+        r#"tell application id "{bundle_id}"
+            if (count of windows) is 0 then return ""
+            set pageUrl to URL of {tab} of front window
+            set pageTitle to {title}
+            return pageUrl & linefeed & pageTitle
+        end tell"#
+    );
+    let output = run(&script).ok()?;
+    let mut lines = output.lines();
+    let url = trim_or_none(lines.next().unwrap_or(""));
+    let title = trim_or_none(&lines.collect::<Vec<_>>().join("\n"));
+    Some((url, title))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod automation_read_tests {
+    use super::*;
+
+    #[test]
+    fn frontmost_app_info_reads_display_name_and_bundle_id() {
+        let info = r#"{ "CFBundleIdentifier"="com.apple.Safari", "LSASN"=ASN:0x0-0x1:, "LSDisplayName"="Safari" }"#;
+        assert_eq!(lsappinfo_string(info, "LSDisplayName").as_deref(), Some("Safari"));
+        assert_eq!(lsappinfo_string(info, "CFBundleIdentifier").as_deref(), Some("com.apple.Safari"));
+    }
+
+    #[test]
+    fn frontmost_window_title_skips_runner_when_permission_is_undecided() {
+        let title = frontmost_window_title_with(
+            |bundle_id| {
+                assert_eq!(bundle_id, "com.apple.systemevents");
+                Ok(-1744)
+            },
+            |_| panic!("window title runner must not be called"),
+        );
+        assert_eq!(title, None);
+    }
+
+    #[test]
+    fn browser_context_skips_runner_when_permission_is_undecided() {
+        let context = browser_context_with(
+            "Safari",
+            "com.apple.Safari",
+            |bundle_id| {
+                assert_eq!(bundle_id, "com.apple.Safari");
+                Ok(-1744)
+            },
+            |_| panic!("browser context runner must not be called"),
+        );
+        assert_eq!(context, None);
+    }
 }
 
 #[derive(Default)]
@@ -1457,7 +1475,7 @@ fn capture_frontmost_context_snapshot(
     // Now that we have a stable signing certificate, per-app Automation permissions persist.
     // The panel only needs browser/window context; AXDocument is reserved for the collector,
     // where its filename feeds local activity derivation and evidence.
-    let (browser_url, browser_title) = browser_context(&app_name).unwrap_or((None, None));
+    let (browser_url, browser_title) = browser_context(&app_name, bundle_id.as_deref()).unwrap_or_default();
     let document_path = if include_document_path {
         frontmost_document_path().unwrap_or(None)
     } else {
@@ -2266,6 +2284,50 @@ pub fn desktop_open_system_settings(request: OpenSystemSettingsRequest) -> Resul
 static AUDIO_REC_PID: Mutex<Option<u32>> = Mutex::new(None);
 static AUDIO_FIFO_PATH: Mutex<Option<String>> = Mutex::new(None);
 
+const MICROPHONE_CAPTURE_BINARY_NAME: &str = "microphone-capture";
+
+fn microphone_capture_binary_candidates(
+    resource_dir: Option<&Path>,
+    current_exe: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(resources) = resource_dir {
+        candidates.push(resources.join("scripts").join(MICROPHONE_CAPTURE_BINARY_NAME));
+        candidates.push(
+            resources
+                .join("_up_")
+                .join("scripts")
+                .join(MICROPHONE_CAPTURE_BINARY_NAME),
+        );
+        candidates.push(resources.join(MICROPHONE_CAPTURE_BINARY_NAME));
+    }
+    if let Some(executable) = current_exe {
+        let mut parent = executable.parent();
+        while let Some(directory) = parent {
+            candidates.push(directory.join("scripts").join(MICROPHONE_CAPTURE_BINARY_NAME));
+            parent = directory.parent();
+        }
+    }
+    if let Some(directory) = cwd {
+        candidates.push(directory.join("scripts").join(MICROPHONE_CAPTURE_BINARY_NAME));
+    }
+    candidates
+}
+
+fn resolve_microphone_capture_binary(app: &AppHandle) -> Option<PathBuf> {
+    let resource_dir = app.path().resource_dir().ok();
+    let current_exe = env::current_exe().ok();
+    let cwd = env::current_dir().ok();
+    microphone_capture_binary_candidates(
+        resource_dir.as_deref(),
+        current_exe.as_deref(),
+        cwd.as_deref(),
+    )
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+}
+
 fn find_ffmpeg_binary() -> Option<String> {
     let candidates = [
         "/opt/homebrew/bin/ffmpeg",
@@ -2348,8 +2410,13 @@ pub struct AudioRecStartResult {
     pid: u32,
 }
 
+enum AudioRecorderCommand {
+    Bundled(PathBuf),
+    Ffmpeg(String),
+}
+
 #[tauri::command]
-pub fn desktop_start_audio_rec() -> Result<AudioRecStartResult, String> {
+pub fn desktop_start_audio_rec(app: AppHandle) -> Result<AudioRecStartResult, String> {
     // Check if already running
     {
         let guard = AUDIO_REC_PID.lock().unwrap();
@@ -2362,8 +2429,13 @@ pub fn desktop_start_audio_rec() -> Result<AudioRecStartResult, String> {
         }
     }
 
-    let ffmpeg_bin = find_ffmpeg_binary()
-        .ok_or_else(|| "ffmpeg not found. Install: brew install ffmpeg".to_string())?;
+    let recorder = if let Some(bundled) = resolve_microphone_capture_binary(&app) {
+        AudioRecorderCommand::Bundled(bundled)
+    } else if let Some(ffmpeg_bin) = find_ffmpeg_binary() {
+        AudioRecorderCommand::Ffmpeg(ffmpeg_bin)
+    } else {
+        return Err("recorder_missing".to_string());
+    };
 
     // fifo 落在数据目录下，随通道隔离：测试包用 ~/.code-agent-dev/audio-capture.fifo，
     // 不与生产包的 ~/.code-agent/audio-capture.fifo 撞同一管道。
@@ -2393,21 +2465,37 @@ pub fn desktop_start_audio_rec() -> Result<AudioRecStartResult, String> {
         ));
     }
 
-    // Auto-detect best audio input device
-    let audio_device = detect_audio_device_index(&ffmpeg_bin);
-    eprintln!("[AudioRec] Using audio device: {audio_device}");
+    let (child, recorder_label) = match recorder {
+        AudioRecorderCommand::Bundled(binary) => {
+            eprintln!("[AudioRec] Using bundled microphone-capture: {}", binary.display());
+            let child = Command::new(&binary)
+                .args(["--output", &fifo_path])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Failed to spawn microphone-capture: {e}"))?;
+            (child, "microphone-capture")
+        }
+        AudioRecorderCommand::Ffmpeg(ffmpeg_bin) => {
+            // Auto-detect best audio input device
+            let audio_device = detect_audio_device_index(&ffmpeg_bin);
+            eprintln!("[AudioRec] Using audio device: {audio_device}");
 
-    // Spawn ffmpeg with AVFoundation input, writing raw PCM to FIFO
-    let child = Command::new(&ffmpeg_bin)
-        .args([
-            "-f", "avfoundation", "-i", &audio_device,
-            "-ar", "16000", "-ac", "1", "-f", "s16le", "-y", &fifo_path,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
+            // Spawn ffmpeg with AVFoundation input, writing raw PCM to FIFO
+            let child = Command::new(&ffmpeg_bin)
+                .args([
+                    "-f", "avfoundation", "-i", &audio_device,
+                    "-ar", "16000", "-ac", "1", "-f", "s16le", "-y", &fifo_path,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
+            (child, "ffmpeg")
+        }
+    };
 
     let pid = child.id();
 
@@ -2425,7 +2513,7 @@ pub fn desktop_start_audio_rec() -> Result<AudioRecStartResult, String> {
     thread::spawn(move || {
         let mut child = child;
         let status = child.wait();
-        eprintln!("[AudioRec] ffmpeg process exited: {:?}", status);
+        eprintln!("[AudioRec] {recorder_label} process exited: {:?}", status);
         let mut guard = AUDIO_REC_PID.lock().unwrap();
         *guard = None;
     });
@@ -3132,6 +3220,44 @@ mod privacy_tests {
                 .to_path_buf()
         ));
         assert!(candidates.contains(&Path::new("/repo/scripts/voice-aec-io").to_path_buf()));
+    }
+
+    #[test]
+    fn microphone_capture_binary_candidates_cover_packaged_and_development_shapes() {
+        let candidates = microphone_capture_binary_candidates(
+            Some(Path::new("/Applications/Agent Neo.app/Contents/Resources")),
+            Some(Path::new("/repo/src-tauri/target/debug/code-agent-tauri")),
+            Some(Path::new("/repo")),
+        );
+
+        assert_eq!(
+            candidates[0],
+            Path::new("/Applications/Agent Neo.app/Contents/Resources/scripts/microphone-capture")
+        );
+        assert_eq!(
+            candidates[1],
+            Path::new(
+                "/Applications/Agent Neo.app/Contents/Resources/_up_/scripts/microphone-capture"
+            )
+        );
+        assert_eq!(
+            candidates[2],
+            Path::new("/Applications/Agent Neo.app/Contents/Resources/microphone-capture")
+        );
+        assert!(candidates.contains(&Path::new("/repo/scripts/microphone-capture").to_path_buf()));
+        let resource_pos = candidates
+            .iter()
+            .position(|p| {
+                p == Path::new(
+                    "/Applications/Agent Neo.app/Contents/Resources/scripts/microphone-capture",
+                )
+            })
+            .unwrap();
+        let cwd_pos = candidates
+            .iter()
+            .rposition(|p| p == Path::new("/repo/scripts/microphone-capture"))
+            .unwrap();
+        assert!(resource_pos < cwd_pos);
     }
 
     #[test]

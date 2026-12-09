@@ -44,15 +44,38 @@ afterEach(() => {
 
 describe('SidebarSessionItem import source label', () => {
   it.each([
-    ['zh', 'claude_code', 'Claude Code 历史'],
-    ['zh', 'codex_cli', 'Codex 历史'],
-    ['en', 'claude_code', 'Claude Code history'],
-    ['en', 'codex_cli', 'Codex history'],
+    ['zh', 'claude_code', '从 Claude Code 导入'],
+    ['zh', 'codex_cli', '从 Codex 导入'],
+    ['en', 'claude_code', 'Imported from Claude Code'],
+    ['en', 'codex_cli', 'Imported from Codex'],
   ] as const)('%s %s shows mapped label, never raw origin.name', (language, kind, text) => {
     useAppStore.setState({ language });
     const { container } = render(<SidebarSessionItem {...rowProps(imported(kind))} />);
     expect(screen.getByTestId('sidebar-session-import-source').textContent).toBe(text);
     expect(container.textContent).not.toContain(`${kind} history`);
+    expect(container.textContent).not.toContain('Claude Code 历史');
+    expect(container.textContent).not.toContain('Codex 历史');
+    expect(container.textContent).not.toContain('Claude Code history');
+    expect(container.textContent).not.toContain('Codex history');
+  });
+
+  it('heals stored pasted_content title on imported rows in SidebarSessionItem', () => {
+    useAppStore.setState({ language: 'zh' });
+    const { container } = render(
+      <SidebarSessionItem
+        {...rowProps({
+          ...imported('claude_code'),
+          title: '<pasted_content id="ab4a"> 季度复盘纪要 - 转化率提升 7%',
+        })}
+      />,
+    );
+    expect(container.textContent).toContain('季度复盘纪要 - 转化率提升 7%');
+    expect(screen.getByTestId('sidebar-session-import-source').textContent).toBe('从 Claude Code 导入');
+    expect(container.textContent).not.toContain('<pasted_content');
+    for (const el of Array.from(container.querySelectorAll('[title], [aria-label]'))) {
+      expect(el.getAttribute('title') ?? '').not.toContain('<pasted_content');
+      expect(el.getAttribute('aria-label') ?? '').not.toContain('<pasted_content');
+    }
   });
 
   it('shows no label for native, unknown-engine, and non-import rows', () => {

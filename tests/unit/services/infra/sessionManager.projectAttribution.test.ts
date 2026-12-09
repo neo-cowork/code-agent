@@ -7,6 +7,7 @@ import {
 } from '../../../../src/shared/contract/project';
 
 const sendMock = vi.fn();
+const getSettings = vi.fn(() => ({ ui: { language: 'zh' } }));
 
 const dbState = {
   sessions: [] as Array<Record<string, any>>,
@@ -32,6 +33,7 @@ const dbMock = {
     const session = dbState.sessions.find((item) => item.id === id);
     if (session) Object.assign(session, updates);
   }),
+  getDb: () => null,
   getProjectRepo: vi.fn(() => ({ assignSessionProject })),
   logAuditEvent: vi.fn(),
 };
@@ -51,6 +53,11 @@ vi.mock('../../../../src/host/platform', () => ({
   AppWindow: {
     getAllWindows: () => [{ webContents: { send: sendMock } }],
   },
+}));
+
+vi.mock('../../../../src/host/services/core/configService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/host/services/core/configService')>(),
+  getConfigService: () => ({ getSettings }),
 }));
 
 vi.mock('../../../../src/host/services/core', () => ({
@@ -81,20 +88,30 @@ vi.mock('../../../../src/host/services/infra/supabaseService', () => ({
   getSupabase: () => null,
 }));
 
-async function makeManager() {
-  const { SessionManager } = await import('../../../../src/host/services/infra/sessionManager');
-  return new SessionManager();
-}
+const { SessionManager } = await import('../../../../src/host/services/infra/sessionManager');
 
 describe('SessionManager project attribution', () => {
   beforeEach(() => {
     dbState.sessions = [];
     projectsById.clear();
     vi.clearAllMocks();
+    getSettings.mockReturnValue({ ui: { language: 'zh' } });
+  });
+
+  it('builds an English workspace snapshot when ui.language is en', async () => {
+    getSettings.mockReturnValue({ ui: { language: 'en' } });
+    const manager = new SessionManager();
+    const session = await manager.createSession({
+      title: 'Workspace session',
+      modelConfig: { provider: 'openai', model: 'gpt-5' },
+      workingDirectory: process.cwd(),
+    });
+
+    expect((await manager.getSession(session.id))?.workbenchSnapshot?.summary).toBe('Workspace');
   });
 
   it('reassigns only unsorted sessions when a working directory is selected later', async () => {
-    const manager = await makeManager();
+    const manager = new SessionManager();
     const unsortedSession = await manager.createSession({
       title: 'Unsorted session',
       modelConfig: { provider: 'openai', model: 'gpt-5' },
@@ -130,7 +147,7 @@ describe('SessionManager project attribution', () => {
    * 命令回执/事件/历史全被网关拒，手机卡在「还没收到电脑确认」。钉住的会话不重算，整列 metadata 替换也不抹钉子。
    */
   it('keeps a pinned unsorted session in unsorted when the runtime fills in a working directory', async () => {
-    const manager = await makeManager();
+    const manager = new SessionManager();
     const pinned = await manager.createSession({
       title: '新会话',
       modelConfig: { provider: 'openai', model: 'gpt-5' },
@@ -148,7 +165,7 @@ describe('SessionManager project attribution', () => {
 
   it('pins an explicit project and keeps it when a working directory arrives later', async () => {
     projectsById.set('proj_space', { id: 'proj_space', status: 'idle' });
-    const manager = await makeManager();
+    const manager = new SessionManager();
     const session = await manager.createSession({
       title: 'Folderless space',
       modelConfig: { provider: 'openai', model: 'gpt-5' },
@@ -166,7 +183,7 @@ describe('SessionManager project attribution', () => {
   });
 
   it('rejects an unknown, archived, or deleted explicit project before writing a session', async () => {
-    const manager = await makeManager();
+    const manager = new SessionManager();
     const modelConfig = { provider: 'openai', model: 'gpt-5' };
 
     await expect(manager.createSession({

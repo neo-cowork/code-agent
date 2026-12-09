@@ -78,6 +78,7 @@ import { ParkedApprovalCards } from '../../../src/renderer/components/features/c
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 
 const userWords = '明天上午10点在飞书日历加一个叫周会的日程';
+const userMessageId = 'user-1';
 const taskName = '工作日飞书晨会';
 const tool = 'mcp__lark__calendar_v4_calendarEvent_create';
 let db: Database.Database;
@@ -97,7 +98,7 @@ function start(cron: boolean | 'first_wake', parked = false, sameTitle = true) {
       VALUES ('a1','cron','active',?,'cron-1',1,1)`).run(taskName);
   }
   (state.repo as SessionRepository).addMessage('s1', {
-    id: 'user-1', role: 'user', content: cron ? '每个工作日上午在飞书日历添加晨会' : userWords, timestamp: 1000,
+    id: userMessageId, role: 'user', content: cron ? '每个工作日上午在飞书日历添加晨会' : userWords, timestamp: 1000,
   } as Message);
   if (parked) getPermissionModeManager().markUnattendedSession('s1');
   island = new OrchestratorPermissionIsland({
@@ -113,7 +114,11 @@ function start(cron: boolean | 'first_wake', parked = false, sameTitle = true) {
     return island.handlePermissionResponse(id, response);
   });
   // A positive result is the only route to the connected write executor.
-  const completion = island.requestPermission({ type: 'mcp', tool, sessionId: 's1', details: { server: 'lark', toolName: 'calendar_v4_calendarEvent_create' } })
+  const completion = island.requestPermission({
+    type: 'mcp', tool, sessionId: 's1', parentToolUseId: 'calendar-call-1',
+    sourceMessageId: userMessageId,
+    details: { server: 'lark', toolName: 'calendar_v4_calendarEvent_create' },
+  })
     .then((result) => { if (result.approved) executor(); return result; });
   const event = events.find((item) => item.type === 'permission_request');
   expect(event).toBeDefined();
@@ -158,9 +163,13 @@ describe('Feishu connector approval host -> renderer chain', () => {
     const { payload, completion } = start(false);
     expect(payload.details.userRequest?.text).toBe(userWords);
     render(<PermissionCard requestOverride={payload} sessionIdOverride="s1" />);
-    expect(screen.getByTestId('user-request-quote').textContent).toBe(`来自你的消息：「${userWords}」`);
+    const quote = screen.getByTestId('user-request-quote').textContent;
+    expect(quote).toBe(`来自你的消息：「${userWords}」`);
     expect(screen.queryAllByTestId('scheduled-task-origin')).toHaveLength(0);
     await deny(completion);
+    const row = db.prepare('SELECT status FROM pending_approvals WHERE id = ?').get(payload.id);
+    expect(row).toEqual({ status: 'rejected' });
+    console.info('Manual approval card text:', quote);
   });
 
   it.each([true, false])('② cron event: same title=%s, one origin and 0/1 purpose rows, deny never executes', async (sameTitle) => {

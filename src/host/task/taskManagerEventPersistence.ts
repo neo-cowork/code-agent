@@ -4,6 +4,8 @@
 
 import type { AgentEvent, Message, MessageSnapshotData, ToolCall } from '../../shared/contract';
 import { MessageDeltaAccumulator } from '../protocol/messageDeltaAccumulator';
+import type { RunContext } from '../runtime/runContext';
+import { recordUnfinishedRmSettlementTargets } from '../tools/modules/shell/unfinishedRmSettlementTargets';
 import { createLogger } from '../services/infra/logger';
 import { buildApprovalNotification } from '../services/infra/approvalNotification';
 import {
@@ -11,8 +13,10 @@ import {
   settleBackgroundOnTaskComplete,
   settlePrimaryRunSessionStatus,
   trackBackgroundRunTerminalError,
+  trackBackgroundRunGoalAbort,
   type BackgroundRunErrorRecord,
 } from './backgroundTaskTerminal';
+import { resolveStoredRunTerminalConclusion } from './runTerminalConclusion';
 
 const logger = createLogger('TaskManager');
 const CONTEXT_ASSEMBLY_PERSISTED_MESSAGE = Symbol.for('code-agent.contextAssembly.persistedMessage');
@@ -37,6 +41,8 @@ export interface TaskManagerEventPersistenceDeps {
   messageDeltaAccumulator: MessageDeltaAccumulator;
   isPrimaryRunActive?: () => boolean;
   primaryRunId?: string;
+  /** Live run lookup: a delete record is keyed by the run id its settlement reads (primary run or task id). */
+  getRunContext?: (runId: string) => RunContext | undefined;
 }
 
 /**
@@ -101,7 +107,8 @@ export async function persistTaskManagerEvent(
         turnState.toolCalls.push(...message.toolCalls);
       }
 
-      turnState.content = message.content || snapshot?.content || turnState.content;
+      // An empty snapshot can be authoritative when model text was entirely reasoning.
+      turnState.content = message.content || (snapshot?.content ?? turnState.content);
       turnState.reasoning = message.reasoning || snapshot?.reasoning || turnState.reasoning;
 
       if (!turnState.messageId) {
@@ -133,6 +140,9 @@ export async function persistTaskManagerEvent(
         if (idx !== -1) {
           turnState.toolCalls[idx] = { ...turnState.toolCalls[idx], result: event.data };
         }
+        const runId = eventKey === sessionId ? deps.primaryRunId : eventKey;
+        const run = runId ? deps.getRunContext?.(runId) : undefined;
+        if (run) recordUnfinishedRmSettlementTargets(sessionId, run.runId, [turnState], event.data, run.cwd);
         await sessionManager.updateMessage(turnState.messageId, {
           toolCalls: [...turnState.toolCalls],
         });
@@ -168,16 +178,24 @@ export async function persistTaskManagerEvent(
     // task_complete 收口 + 后台条目终态收线（逻辑在 backgroundTaskTerminal：本文件贴
     // effective-line 硬限；task_complete 与 agent 终态两收口点共用 running-guard 幂等）。
     if (event.type === 'task_complete' && event.data) {
-      await settleBackgroundOnTaskComplete(sessionId, eventKey, event.data, deps.isPrimaryRunActive, deps.primaryRunId);
+      const terminalConclusion = eventKey === sessionId
+        ? await resolveStoredRunTerminalConclusion(sessionId, deps.primaryRunId)
+        : { status: 'completed' as const };
+      if (terminalConclusion.status !== 'error') {
+        await settleBackgroundOnTaskComplete(sessionId, eventKey, event.data, deps.isPrimaryRunActive, deps.primaryRunId, deps.backgroundRunTerminalErrors.get(sessionId));
+      }
     }
     // run 级终态 error 记账（可恢复 error 不记）；agent 终态到点仍 running → 收线（r4 决策表见 backgroundTaskTerminal）。
+    if (event.type === 'goal_complete' && eventKey === sessionId) {
+      trackBackgroundRunGoalAbort(deps.backgroundRunTerminalErrors, sessionId, event.data);
+    }
     if (event.type === 'error' && eventKey === sessionId) {
       trackBackgroundRunTerminalError(deps.backgroundRunTerminalErrors, sessionId, event.data);
     }
     if ((event.type === 'agent_complete' || event.type === 'agent_cancelled') && eventKey === sessionId) {
       // 主跑终态先落 session 状态并广播（settlePrimaryRunSessionStatus 只读 error 账，
       // 必须排在会消费账目的 closeBackgroundRunAtTerminal 之前——顺序见该函数头注释）。
-      await settlePrimaryRunSessionStatus(sessionId, event.type, deps.backgroundRunTerminalErrors);
+      await settlePrimaryRunSessionStatus(sessionId, event.type, deps.backgroundRunTerminalErrors, deps.primaryRunId);
       await closeBackgroundRunAtTerminal(sessionId, event.type, deps.backgroundRunTerminalErrors, deps.primaryRunId);
     }
   } catch (error) {

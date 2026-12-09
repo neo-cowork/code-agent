@@ -15,11 +15,13 @@ import type {
 } from '@shared/contract';
 import { validateEventScheduleConstraints } from '@shared/cronEventValidation';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
 import { CRON_AGENT_TYPES, CRON_EVENT_TRIGGER } from '@shared/constants';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
 import { redactCommandKeywordSecrets, redactCredentialText } from '@shared/security/secretPatterns';
 import { cronEditorChromeZh } from '../../../i18n/cronEditorChrome';
 import { formatDateTime } from '../../../utils/formatDateTime';
+import { mailboxDisplayName } from '../../../utils/mailboxDisplayName';
 import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import { getBuiltinJobDisplay, roleWakeActionLabel } from './builtinJobDisplay';
 
@@ -481,9 +483,12 @@ export function buildCronJobInput(
       throw new Error(validation.agentTypeRequired);
     }
     if (!(CRON_AGENT_TYPES as readonly string[]).includes(draft.agentType.trim())) {
+      const allowedTypes = CRON_AGENT_TYPES
+        .map((type) => validation.agentTypeNames[type])
+        .join(validation.agentTypeSeparator);
       throw new Error(validation.agentTypeUnknown
         .replace('{type}', draft.agentType.trim())
-        .replace('{types}', CRON_AGENT_TYPES.join(validation.agentTypeSeparator)));
+        .replace('{types}', allowedTypes));
     }
     if (!draft.agentPrompt.trim()) {
       throw new Error(validation.promptRequired);
@@ -618,7 +623,7 @@ export function formatScheduleSummary(
       // connector 源（mail）：账号是 Mail 账号名、绑定粒度是邮箱，不查通道目录。
       if (job.schedule.source === 'connector') {
         const mailLabel = lang === 'en' ? 'Mail message' : '邮件消息';
-        const mailbox = job.schedule.mailbox ?? CRON_EVENT_TRIGGER.DEFAULT_MAILBOX;
+        const mailbox = mailboxDisplayName(job.schedule.mailbox ?? CRON_EVENT_TRIGGER.DEFAULT_MAILBOX, lang);
         return `${mailLabel} · ${job.schedule.accountId} · ${mailbox}`;
       }
       // 显示名优先（通道目录里的账号名/群名），目录没有或还没加载完才回落 id；
@@ -713,17 +718,24 @@ export function prettyJson(value: unknown): string {
 /** Shared localized verdict for run rows, run details and latest-run summaries. */
 export function getLatestExecutionStatus(
   execution: CronJobExecution | null | undefined,
-  copy: { status: Record<CronJobStatus | 'none', string>; permissionDeniedBadge: string },
+  copy: { status: Record<CronJobStatus | 'none', string>; permissionDeniedBadge: string; incompleteBadge: string; partialReportBadge?: string },
   wakeCopy?: { skippedBadge: string },
 ): { label: string; className: string } {
   if (!execution) {
     return { label: copy.status.none, className: 'text-zinc-300 bg-zinc-500/10' };
   }
   if (isPermissionDeniedExecution(execution)) {
-    return { label: copy.permissionDeniedBadge, className: 'text-badge-warning bg-amber-500/10' };
+    const partial = (execution.result as { permissionDenied?: { partialReport?: boolean } }).permissionDenied?.partialReport === true;
+    return {
+      label: partial ? (copy.partialReportBadge ?? copy.incompleteBadge) : copy.permissionDeniedBadge,
+      className: 'text-badge-warning bg-amber-500/10',
+    };
   }
   if (wakeCopy && readWakeSkipFromResult(execution.result)) {
     return { label: wakeCopy.skippedBadge, className: 'text-zinc-300 bg-zinc-500/10' };
+  }
+  if (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)) {
+    return { label: copy.incompleteBadge, className: 'text-badge-warning bg-amber-500/10' };
   }
   return { label: copy.status[execution.status], className: getExecutionStatusMeta(execution.status).className };
 }

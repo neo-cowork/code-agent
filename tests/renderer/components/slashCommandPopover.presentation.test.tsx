@@ -14,6 +14,7 @@ const appState = vi.hoisted(() => ({
   sidebarCollapsed: false,
   contextHealth: null,
   modelConfig: { provider: 'test', model: 'test' },
+  providerDisplayNames: {} as Record<string, string>,
 }));
 const sessionState = vi.hoisted(() => ({
   createSession: vi.fn(),
@@ -229,5 +230,66 @@ describe('SlashCommandPopover 候选行呈现', () => {
     // 对照：普通 Enter 选择当前高亮项
     fireEvent.keyDown(window, { key: 'Enter', keyCode: 13 });
     expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 诊断命令把当前模型写进聊天：自定义服务写成「名字 (id)」，未命名的用本地化兜底名。
+describe('SlashCommandPopover 诊断输出里的自定义服务名', () => {
+  afterEach(() => {
+    appState.modelConfig = { provider: 'test', model: 'test' };
+    appState.providerDisplayNames = {};
+  });
+
+  it.each([
+    ['zh', {}, '自定义模型服务 (custom-provider)'],
+    ['en', {}, 'Custom provider (custom-provider)'],
+    ['zh', { 'custom-provider': '公司内网' }, '公司内网 (custom-provider)'],
+    ['en', { 'custom-provider': '公司内网' }, '公司内网 (custom-provider)'],
+  ] as const)('/status /cost /model /config in %s with names %o show %s', async (language, names, expected) => {
+    locale.language = language;
+    appState.modelConfig = { provider: 'custom-provider', model: 'relay-model' };
+    appState.providerDisplayNames = { ...names };
+    for (const id of ['status', 'cost', 'model', 'config']) {
+      sessionState.addMessage.mockClear();
+      const view = render(
+        <SlashCommandPopover
+          isOpen
+          filter={id}
+          agents={[]}
+          skillRecommendations={[]}
+          capabilityItems={[]}
+          capabilitySuggestions={[]}
+          onClose={vi.fn()}
+          onSelect={(command: SlashCommand) => command.action()}
+        />,
+      );
+      const option = document.querySelector(`[data-slash-command-id="${id}"]`);
+      expect(option, id).not.toBeNull();
+      fireEvent.click(option!);
+      await waitFor(() => expect(sessionState.addMessage).toHaveBeenCalledTimes(1));
+      const text: string = sessionState.addMessage.mock.calls[0][0].content;
+      expect(text, id).toContain(expected);
+      view.unmount();
+    }
+  });
+
+  it('/model keeps placeholder-like text in a provider name and a model id', async () => {
+    appState.modelConfig = { provider: 'custom-provider', model: 'relay-{provider}-model' };
+    appState.providerDisplayNames = { 'custom-provider': '公司{model}内网' };
+    render(
+      <SlashCommandPopover
+        isOpen
+        filter="model"
+        agents={[]}
+        skillRecommendations={[]}
+        capabilityItems={[]}
+        capabilitySuggestions={[]}
+        onClose={vi.fn()}
+        onSelect={(command: SlashCommand) => command.action()}
+      />,
+    );
+    fireEvent.click(document.querySelector('[data-slash-command-id="model"]')!);
+    await waitFor(() => expect(sessionState.addMessage).toHaveBeenCalledTimes(1));
+    expect(sessionState.addMessage.mock.calls[0][0].content).toContain('当前模型: 公司{model}内网 (custom-provider)/relay-{provider}-model');
   });
 });

@@ -24,7 +24,10 @@ import {
 } from '../tools/modules/shell/backgroundTaskSources';
 import { type BackgroundTaskLedger, getBackgroundTaskLedger } from './backgroundTaskLedger';
 import { buildBackgroundTaskRecoveryPlan } from './backgroundTaskRecoveryPlan';
-import { isLikelyUnansweredMacOsAutomationPrompt } from './macosAutomationPrompt';
+import {
+  commandMayAwaitSystemPrompt,
+  isLikelyUnansweredMacOsAutomationPrompt,
+} from './macosAutomationPrompt';
 import { getConfigService } from '../services/core/configService';
 import { createLogger } from '../services/infra/logger';
 
@@ -122,6 +125,7 @@ function queueTerminalNotification(args: {
   sessionId?: string;
   source: 'shell' | 'pty';
   title: string;
+  command: string;
   status: TaskStatus;
   durationMs?: number;
   exitCode?: number;
@@ -208,6 +212,7 @@ export function syncShellTaskSnapshotToLedger(
   );
   const previous = ledger.getTask(taskId);
   const recoveryStatus = status === 'running' ? 'running-live' : status;
+  const mayAwaitSystemPrompt = commandMayAwaitSystemPrompt(task.displayCommand ?? task.command);
   const automationPromptLikely = isLikelyUnansweredMacOsAutomationPrompt({
     command: task.command,
     status,
@@ -235,6 +240,8 @@ export function syncShellTaskSnapshotToLedger(
     metadata: {
       createdBy: 'neo',
       originalTaskId: task.taskId,
+      ...(task.ownerAgentId ? { ownerAgentId: task.ownerAgentId } : {}),
+      ...(mayAwaitSystemPrompt ? { mayAwaitSystemPrompt: true } : {}),
       exitCode: task.exitCode,
       recoveryStatus,
       ...(automationPromptLikely ? { automationPromptLikely: true } : {}),
@@ -256,6 +263,7 @@ export function syncShellTaskSnapshotToLedger(
     sessionId: task.sessionId,
     source: 'shell',
     title: label,
+    command: task.displayCommand || task.command,
     status,
     durationMs: task.duration,
     exitCode: task.exitCode,
@@ -343,6 +351,7 @@ export function syncPtySessionSnapshotToLedger(
     sessionId: session.ownerSessionId,
     source: 'pty',
     title: label,
+    command,
     status,
     durationMs: session.duration,
     exitCode: session.exitCode,

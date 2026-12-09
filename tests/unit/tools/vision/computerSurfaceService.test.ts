@@ -8,6 +8,17 @@ vi.mock('child_process', () => ({
   execFile: childProcessMocks.execFile,
 }));
 
+// These surface tests exercise reads after Automation has been granted.
+vi.mock('../../../../src/host/permissions/envAssist/shellBridge/client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/host/permissions/envAssist/shellBridge/client')>(),
+  resolveShellBridgeClientFromEnv: () => ({
+    post: async (route: string) => {
+      if (route !== '/v1/passive/automation') throw new Error(`Unexpected native bridge route: ${route}`);
+      return { code: 0 };
+    },
+  }),
+}));
+
 const originalPlatform = process.platform;
 
 function setProcessPlatform(value: NodeJS.Platform): void {

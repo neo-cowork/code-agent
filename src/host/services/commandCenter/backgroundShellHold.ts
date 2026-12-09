@@ -1,9 +1,11 @@
 import type { ToolResult } from '../../../shared/contract/tool';
 import { MCP_TIMEOUTS, SUBAGENT_COMPLETION_NOTIFICATIONS } from '../../../shared/constants/timeouts';
+import { getHeldBackgroundShellCopy } from '../../../shared/i18n/heldBackgroundShell';
 import {
   getBackgroundTask,
   onBackgroundTaskLifecycleEvent,
 } from '../../tools/modules/shell/backgroundTaskSources';
+import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 
 /**
  * 委派任务的子 run 用 `Bash run_in_background` 起了后台命令、随后没再调任何工具就结束本轮时，
@@ -17,6 +19,8 @@ export interface BackgroundShellHoldRelease {
   note: string;
   /** true = 命令已退出（note 即最终结果）；false = 到上限仍在运行。 */
   exited: boolean;
+  /** Extra launch facts and reporting guidance for the parent model. */
+  modelNote?: string;
 }
 
 interface Pending {
@@ -39,17 +43,32 @@ function tailOutput(output: string): string {
   return chars.length > limit ? `…${chars.slice(-limit).join('')}` : chars.join('');
 }
 
-function describeExit(shellId: string, fallbackExitCode: number | undefined): string {
-  const state = getBackgroundTask(shellId);
-  const exitCode = state?.exitCode ?? fallbackExitCode;
-  const output = tailOutput((state?.output ?? []).join(''));
+function describeExit(exitCode: number | undefined, completed: boolean, output: string): string {
   // 成功句保持原样。失败不写数字退出码。
   // 同一条笔记会进任务 detail，成员页和账本直接显示 summary / resultMarkdown，
   // 所以这里不能写给模型的指令。原文仍留下，标法和成功分支一样；
   // 别把英文原文写进回复的规则在唤醒提示和 shell 收尾指令里。
-  const succeeded = exitCode === 0 || (exitCode === undefined && state?.status === 'completed');
+  const succeeded = exitCode === 0 || (exitCode === undefined && completed);
   const head = succeeded ? '后台命令已正常结束。' : '后台命令已结束，但没有成功完成。';
   return output ? `${head}输出：${output}` : `${head}没有输出内容。`;
+}
+
+function describeTerminalShell(
+  shellId: string,
+  terminal: { stoppedByUser?: boolean; exitCode?: number } | undefined,
+): BackgroundShellHoldRelease {
+  const state = getBackgroundTask(shellId);
+  const output = tailOutput((state?.output ?? []).join(''));
+  if (terminal?.stoppedByUser) {
+    const copy = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale());
+    const outputNote = output ? `\n${copy.output}\n${output}` : '';
+    return {
+      note: `${copy.stopped}${outputNote}`,
+      exited: true,
+      modelNote: `${copy.stoppedFact}\nShell task ID: ${shellId}${outputNote}\n${copy.stoppedGuidance}`,
+    };
+  }
+  return { note: describeExit(state?.exitCode ?? terminal?.exitCode, state?.status === 'completed', output), exited: true };
 }
 
 export class BackgroundShellHold {
@@ -67,29 +86,43 @@ export class BackgroundShellHold {
     return this.pendingByTask.has(taskId);
   }
 
+  runningModelNote(taskId: string): string | undefined {
+    const shellId = this.pendingByTask.get(taskId)?.shellId;
+    if (!shellId || getBackgroundTask(shellId)?.status !== 'running') return undefined;
+    const copy = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale());
+    return `${copy.running}\nShell task ID: ${shellId}`;
+  }
+
   /** 返回 true = 已挂起，onRelease 会在命令退出或到上限时调用一次；false = 应立即收尾。 */
   hold(taskId: string, onRelease: (release: BackgroundShellHoldRelease) => void): boolean {
     const shellId = this.trailingLaunchByTask.get(taskId);
     this.trailingLaunchByTask.delete(taskId);
-    if (!shellId || getBackgroundTask(shellId)?.status !== 'running') return false;
+    if (!shellId) return false;
+    const state = getBackgroundTask(shellId);
+    if (state?.status !== 'running') {
+      if (!state?.stoppedByUser) return false;
+      onRelease(describeTerminalShell(shellId, state));
+      return true;
+    }
 
     const pending: Pending = { shellId };
-    const release = (note: string, exited: boolean): void => {
+    const release = (result: BackgroundShellHoldRelease): void => {
       if (this.pendingByTask.get(taskId) !== pending) return;
       this.drop(taskId);
-      onRelease({ note, exited });
+      onRelease(result);
     };
     pending.unsubscribe = onBackgroundTaskLifecycleEvent((event) => {
       if (event.task.taskId !== shellId || event.type === 'started') return;
-      release(describeExit(shellId, event.task.exitCode), true);
+      release(describeTerminalShell(shellId, event.task));
     });
     pending.timer = setTimeout(
-      () => release('后台命令仍在运行，结果出来后不会再自动汇报；需要时请再查看它的输出。', false),
+      () => release({ note: '后台命令仍在运行，结果出来后不会再自动汇报；需要时请再查看它的输出。', exited: false }),
       MCP_TIMEOUTS.IDLE_REAP_TTL,
     );
     this.pendingByTask.set(taskId, pending);
     // 订阅前命令恰好已退出：补一次检查，避免永远等不到事件
-    if (getBackgroundTask(shellId)?.status !== 'running') release(describeExit(shellId, undefined), true);
+    const latest = getBackgroundTask(shellId);
+    if (latest?.status !== 'running') release(describeTerminalShell(shellId, latest));
     return true;
   }
 

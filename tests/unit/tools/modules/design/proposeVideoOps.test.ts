@@ -96,10 +96,15 @@ describe('ProposeVideoOps validation', () => {
 
 describe('ProposeVideoOps 成本确认 fail-closed', () => {
   it('用户未确认成本 → 不发出图请求、不花钱', async () => {
-    confirmMock.mockResolvedValue(false);
+    const answer = { header: '成本确认', question: '本次生成视频将消耗 ¥0.15，是否继续？', answer: '取消' };
+    confirmMock.mockImplementationOnce(async ({ onAnswer }) => {
+      onAnswer(answer);
+      return false;
+    });
     const r = await run({ mode: 't2v', prompt: 'a cat' });
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.output).toContain('未确认');
+    expect(r.meta).toEqual({ generationCostAnswer: answer });
     // 关键：没有发起 CANVAS_VIDEO_ASK（不进 renderer 出图路径）
     expect(sendMock).not.toHaveBeenCalledWith('canvas-video:ask', expect.anything());
   });

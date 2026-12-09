@@ -7,6 +7,7 @@ import { Folder, FolderOpen, ChevronRight, ChevronDown, Loader2, RefreshCw } fro
 import { useLocalBridgeStore } from '../../../../../stores/localBridgeStore';
 import { Button } from '../../../../primitives';
 import { useI18n } from '../../../../../hooks/useI18n';
+import { formatPathForDisplay } from '../../../../../utils/formatPathForDisplay';
 import {
   invokeLocalBridgeTool,
   readBridgeDirectoryEntries,
@@ -165,7 +166,7 @@ export const WorkingDirectoryPicker: React.FC = () => {
         <div>
           <span className="text-xs text-zinc-400">{pickerText.title}</span>
           <div className="text-sm text-zinc-200 font-mono mt-0.5">
-            {workingDirectory || pickerText.notSet}
+            {workingDirectory ? formatPathForDisplay(workingDirectory) : pickerText.notSet}
           </div>
         </div>
         <Button size="sm" variant="secondary" onClick={handleOpenPicker}>

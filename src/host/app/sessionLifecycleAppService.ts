@@ -15,6 +15,8 @@ import { isExternalAgentEngine } from '../services/agentEngine';
 import { getUserBrowserLinkService } from '../services/surfaceExecution/UserBrowserLinkService';
 import { getManagedBrowserProviderAdapter } from '../services/surfaceExecution/ManagedBrowserProviderAdapter';
 import { createLogger } from '../services/infra/logger';
+import { withSettingsPermissionDefault } from '../permissions/modes';
+import type { SessionCreateOptions } from '../services/infra/sessionManager';
 
 const logger = createLogger('SessionLifecycleAppService');
 
@@ -46,7 +48,7 @@ export class SessionLifecycleAppService {
     getManagedBrowserProviderAdapter().activateConversationResumeState(nextSessionId);
   }
 
-  async createSession(config?: CreateSessionConfig): Promise<Session> {
+  async createSession(config?: CreateSessionConfig, permissionModeSource?: 'settings-default'): Promise<Session> {
     if (!this.deps.getConfigService()) throw new Error('Services not initialized');
 
     const sessionManager = getSessionManager();
@@ -63,7 +65,7 @@ export class SessionLifecycleAppService {
       throw new Error('External Agent Engine selection must be done after creating a manual chat session.');
     }
 
-    const session = await sessionManager.createSession({
+    const createOptions: SessionCreateOptions = {
       title: config?.title || 'New Session',
       modelConfig: resolveSessionDefaultModelConfig(),
       workingDirectory,
@@ -71,7 +73,10 @@ export class SessionLifecycleAppService {
       engine: config?.engine ? requestedEngine : undefined,
       metadata: config?.metadata,
       memoryMode: config?.memoryMode,
-    });
+    };
+    const session = await sessionManager.createSession(
+      permissionModeSource === 'settings-default' ? withSettingsPermissionDefault(createOptions) : createOptions,
+    );
 
     const expertRoleId = config?.expertRoleId?.trim();
     if (expertRoleId) {
@@ -128,8 +133,12 @@ export class SessionLifecycleAppService {
 
     const taskManager = this.deps.getTaskManager();
     taskManager.setCurrentSessionId(sessionId);
-    if (session.messages && session.messages.length > 0) {
-      taskManager.setSessionContext(sessionId, session.messages);
+    if (session.messages && session.messages.length > 0
+      && !taskManager.setSessionContextIfIdle(sessionId, session.messages, { treatQueuedAsIdle: true })) {
+      // 打开一个正在跑的 cron/automation 会话：不能把活跑的历史数组换掉，
+      // 否则 run 收尾从 orchestrator.getMessages() 读到旧快照，digest 丢成空 artifacts。
+      // queued 也照旧灌（treatQueuedAsIdle）：排队任务还没开跑，没有活历史可毁。
+      logger.info('Session context hydration skipped: live run', { sessionId });
     }
 
     const orchestrator = taskManager.getOrCreateCurrentOrchestrator(sessionId);

@@ -12,6 +12,7 @@ import {
   type SwarmRunRef,
   type SwarmRunScope,
 } from '../../shared/contract/swarm';
+import { ASK_USER_QUESTION_TOOL_NAMES } from '../../shared/constants/tools';
 import { formatManagedAgentNotification, matchesNotificationScope, persistManagedAgentTerminal } from './spawnGuardNotification';
 import {
   createAgentMessage,
@@ -448,13 +449,13 @@ class SpawnGuard {
   /**
    * Cancel a running agent via its AbortController.
    */
-  cancel(id: string, scope?: SpawnGuardScopeFilter): boolean {
+  cancel(id: string, scope?: SpawnGuardScopeFilter, reason = 'cancelled'): boolean {
     const agent = this.get(id, scope);
     if (!agent || !isLiveRunningStatus(agent.status)) return false;
 
-    this.cancelAgent(agent, 'cancelled');
+    this.cancelAgent(agent, reason);
     this.cancelDescendants(id, 'parent-cancel', scope);
-    logger.info(`[${id}] Cancelled with descendants`);
+    logger.info(`[${id}] Cancelled with descendants (${reason})`);
     return true;
   }
 
@@ -833,12 +834,12 @@ class SpawnGuard {
   }
 
 
-  getDisabledTools(): string[] {
-    return SUBAGENT_DISABLED_TOOLS;
+  getDisabledTools(background = false): string[] {
+    return background ? SUBAGENT_DISABLED_TOOLS : [...SUBAGENT_DISABLED_TOOLS, ...ASK_USER_QUESTION_TOOL_NAMES];
   }
 
-  getReadonlyDisabledTools(): string[] {
-    return [...SUBAGENT_DISABLED_TOOLS, ...READONLY_DISABLED_TOOLS];
+  getReadonlyDisabledTools(background = false): string[] {
+    return [...this.getDisabledTools(background), ...READONLY_DISABLED_TOOLS];
   }
 
   // 状态持久化 + 恢复

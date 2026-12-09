@@ -1,0 +1,574 @@
+// @vitest-environment jsdom
+// ============================================================================
+// 回归门（Rework r2）：后台助手把结局标记写进结局 reason（或异常文案里带着标记）时，
+// 终态投影的每一个面都不带 __NEO_TASK_OUTCOME__，结局 status 与其余干净文字照常保留。
+// reason 在读出结局的地方抠（extractTaskOutcome）；异常文案在 TaskManager 取出错文案的地方抠，
+// 所以 task_error 事件本身、会话状态里的出错文案就是干净的，订阅方（指挥台、语音卡片）不必各自再抠。
+// 链路全走生产代码：SessionCommandCenter.spawn → TaskManager.startBackgroundTask →
+// resolveBackgroundRunTerminal → task_error 事件 → SessionCommandCenter.settle → 账本（真 SQLite 行）、
+// [任务结果] 与停止说明两条落库行、前台唤醒参数 → renderer：父会话（projectTurns + TraceNodeRenderer
+// 里的委托卡片与红色失败块）和成员页展开详情（MemberConversationView）。只有模型回复是脚本化的。
+// ============================================================================
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+vi.unmock('better-sqlite3');
+import Database from 'better-sqlite3';
+import React from 'react';
+import { cleanup, render, screen } from '@testing-library/react';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
+import type { Message, ToolCall } from '../../../src/shared/contract';
+import type { Task } from '../../../src/shared/contract/backgroundTask';
+import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
+import type { RunRegistry } from '../../../src/host/runtime/runRegistry';
+
+const host = vi.hoisted(() => ({
+  replies: [] as Array<string | Error>,
+  toolMessages: [] as Message[],
+  addMessage: vi.fn(),
+  wake: vi.fn(),
+  language: 'zh' as 'zh' | 'en',
+}));
+
+const ui = vi.hoisted(() => ({
+  translations: null as unknown,
+  language: 'zh' as 'zh' | 'en',
+  invoke: vi.fn(),
+  invokeDomain: vi.fn(),
+}));
+
+vi.mock('../../../src/host/services/infra/logger', () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+
+// 脚本化的助手：排到的那一条是字符串就当它最后一条回复；是 Error 就让运行直接抛出去。
+vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
+  AgentOrchestrator: class {
+    private readonly reply = host.replies.shift();
+    private readonly messages: Message[] = typeof this.reply === 'string'
+      ? [...host.toolMessages, { id: 'assistant-final', role: 'assistant', content: this.reply, timestamp: 3 }]
+      : [];
+    sendMessage = vi.fn(async () => {
+      if (this.reply instanceof Error) throw this.reply;
+    });
+    resumeExistingDurableRun = vi.fn(async () => {
+      if (this.reply instanceof Error) throw this.reply;
+    });
+    setSessionId = vi.fn();
+    setMessages = vi.fn();
+    setWorkingDirectory = vi.fn();
+    setWorkspaceScopeAuthority = vi.fn();
+    getMessages = () => this.messages;
+  },
+}));
+
+vi.mock('../../../src/host/platform', () => ({
+  app: { getPath: () => '/tmp' },
+  AppWindow: { getAllWindows: () => [] },
+  hasInteractiveUi: () => false,
+}));
+
+vi.mock('../../../src/host/task/backgroundTaskSessionContext', () => ({
+  getBackgroundTaskSessionContext: () => undefined,
+}));
+
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({ isReady: false }),
+}));
+
+vi.mock('../../../src/host/services/infra/sessionManager', () => ({
+  getSessionManager: () => ({ addMessageToSession: host.addMessage }),
+}));
+
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({
+    getSettings: () => ({ ui: { language: host.language } }),
+  }),
+}));
+
+vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
+  getToolResolver: () => ({
+    getDefinition: (name: string) => {
+      if (name === 'Write' || name === 'Edit') return { permissionLevel: 'write' };
+      if (name === 'Read' || name === 'read_xlsx') return { permissionLevel: 'read' };
+      return undefined;
+    },
+  }),
+}));
+
+// 这两条宿主单例在 jsdom 环境下一加载就往 /tmp/logs 写日志、往 stderr 打行；本用例用不到，挡掉。
+vi.mock('../../../src/host/mcp/logCollector', () => ({
+  logCollector: new Proxy({}, { get: () => () => undefined }),
+}));
+vi.mock('../../../src/host/services/infra/browserService', () => ({
+  browserService: new Proxy({}, { get: () => () => undefined }),
+}));
+
+vi.mock('../../../src/renderer/hooks/useI18n', () => ({
+  useI18n: () => ({ t: ui.translations, language: ui.language }),
+}));
+vi.mock('../../../src/renderer/stores/swarmStore', () => ({
+  useSwarmStore: (selector: (state: unknown) => unknown) => selector({ agents: [], activeSessionId: 'session-1', messages: [] }),
+}));
+vi.mock('../../../src/renderer/services/ipcService', () => ({
+  default: {
+    invoke: (...args: unknown[]) => ui.invoke(...args),
+    invokeDomain: (...args: unknown[]) => ui.invokeDomain(...args),
+  },
+}));
+
+import { TaskManager } from '../../../src/host/task/TaskManager';
+import { SqliteBackgroundTaskStore } from '../../../src/host/task/backgroundTaskStore';
+import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
+import { SessionCommandCenter, type SessionCommandTask } from '../../../src/host/services/commandCenter/sessionCommandCenter';
+import { projectTerminalResult } from '../../../src/host/services/commandCenter/terminalResultProjection';
+import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
+import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
+import { TraceNodeRenderer } from '../../../src/renderer/components/features/chat/TraceNodeRenderer';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { projectBackgroundReceipts } from '../../../src/renderer/utils/backgroundReceiptProjection';
+import { MemberConversationView } from '../../../src/renderer/components/features/expert/MemberConversationView';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
+import { useMemberViewStore } from '../../../src/renderer/stores/memberViewStore';
+import { useComposerStore } from '../../../src/renderer/stores/composerStore';
+import { useTeamRecipeStore } from '../../../src/renderer/stores/teamRecipeStore';
+import { useAgentRegistryStore } from '../../../src/renderer/stores/agentRegistryStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+
+const MARKER = '__NEO_TASK_OUTCOME__';
+/** 页面上的文字经过 Markdown 渲染后，标记两端的下划线可能被当成加粗符号吃掉，所以按去掉下划线的核心串查。 */
+const MARKER_CORE = 'NEO_TASK_OUTCOME';
+const SESSION_ID = 'session-1';
+const TOOL_CALL_ID = 'delegate-call-1';
+const SHORT_NAME = '周报';
+const TITLE = '把三份笔记汇总成周报';
+const REASON_WITH_MARKER = `源文件是乱码，读不出访谈内容，没法整理 ${MARKER} 要求的周报`;
+const CLEAN_REASON = '源文件是乱码，读不出访谈内容，没法整理 要求的周报';
+const NOTE = '周四客户访谈记录.txt 打不开，周报没有生成。';
+const THROWN_WITH_MARKER = `后台运行中断：模型把 ${MARKER}${JSON.stringify({ status: 'failed' })} 当成了工具名`;
+const THROWN_CLEAN = '后台运行中断：模型把 当成了工具名';
+
+/** 后台助手最后一条回复：第一行是结局标记，下一行起是写给用户的说明。 */
+function reply(status: string, reason: string, note: string): string {
+  return `${MARKER}${JSON.stringify({ status, reason })}\n${note}`;
+}
+
+interface Projection {
+  event: TaskManagerEvent;
+  task: SessionCommandTask;
+  /** 账本落库的那一行（background_task_terminal_tasks），按库里读出来的原文断言。 */
+  row: { status: string; taskJson: string };
+  stored: Task;
+  /** [任务结果] 落库行。 */
+  result: Message;
+  /** 红色失败块那条落库行（backgroundTaskStopped）。 */
+  stopNote: Message | undefined;
+  wake: unknown[];
+  parentChat: string;
+  card: string;
+  headline: string;
+  stopNoteBlock: string | undefined;
+  expandedDetail: string;
+}
+
+function persistedRows(): Message[] {
+  return host.addMessage.mock.calls.map((call) => call[1] as Message);
+}
+
+function resultCard(rows: Message[]): Message {
+  const card = rows.find((message) => message.metadata?.backgroundTaskResult);
+  if (!card) throw new Error('expected the [任务结果] row to be persisted');
+  return card;
+}
+
+/** 父会话的落库消息 → 时间线 → DOM：委托卡片、红色失败块都由这里渲染出来。 */
+function renderParentChat(task: Task, rows: Message[], showHandoff: boolean): { text: string; card: string; headline: string; stopNoteBlock: string | undefined } {
+  const delegateCall: ToolCall = {
+    id: TOOL_CALL_ID,
+    name: 'delegate_task',
+    arguments: { description: TITLE },
+    result: {
+      toolCallId: TOOL_CALL_ID, success: true, output: 'accepted',
+      metadata: { sessionTask: { tasks: [{ taskId: task.id }] } },
+    },
+  };
+  const transcript: Message[] = [
+    { id: 'user-1', role: 'user', content: TITLE, timestamp: 1 },
+    { id: 'assistant-1', role: 'assistant', content: '我派一个后台助手去汇总。', timestamp: 2, toolCalls: [delegateCall] },
+    ...(showHandoff ? [{ id: 'assistant-2', role: 'assistant' as const, content: '后台任务还在进行中。', timestamp: 3 }] : []),
+    ...rows.map((message, index) => ({ ...message, timestamp: 4 + index })),
+  ];
+  const turns = projectTurns(transcript, SESSION_ID, false);
+  const projection = showHandoff ? projectBackgroundReceipts(turns, [task], [], ui.language === 'en' ? en : zh) : turns;
+  const view = render(<>{projection.turns.flatMap((turn) => turn.nodes.map((node) => (
+    <TraceNodeRenderer key={node.id} node={node} />
+  )))}</>);
+  const text = {
+    text: view.container.textContent ?? '',
+    card: view.queryByTestId('delegation-failure')?.textContent ?? '',
+    headline: view.queryByTestId('delegation-headline')?.textContent ?? '',
+    stopNoteBlock: view.queryByTestId('background-task-stopped-note')?.textContent,
+  };
+  view.unmount();
+  return text;
+}
+
+async function project(modelReply: string | Error, expectedStatus: 'completed' | 'failed', expectWake = true): Promise<Projection> {
+  host.replies = [modelReply];
+  host.wake.mockReset();
+  const manager = new TaskManager({ maxConcurrentTasks: 1 });
+  manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+  const terminal: TaskManagerEvent[] = [];
+  manager.on('event', (event: TaskManagerEvent) => {
+    if (event.type === 'task_error' || event.type === 'task_completed' || event.type === 'task_cancelled') terminal.push(event);
+  });
+  const center = new SessionCommandCenter(manager, {
+    projectTerminalResult,
+    persistMemberInput: vi.fn(),
+    wakeForegroundBrain: host.wake,
+  });
+  const spawned = await center.spawn({
+    sessionId: SESSION_ID,
+    title: TITLE,
+    shortName: SHORT_NAME,
+    laneKey: 'weekly',
+    submissionKey: 'weekly-1',
+    prompt: TITLE,
+    workspaceScope: createWorkspaceScope('project-1', [{
+      sourceId: 'primary', path: '/work', role: 'primary', access: 'read_write',
+    }]),
+    toolCallId: TOOL_CALL_ID,
+  });
+  if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+  const taskId = spawned.task.id;
+  // 这条链路本身只要几十毫秒；放宽上限只为共享机高负载时不假红。
+  const settled = { timeout: 5000, interval: 25 };
+  await vi.waitFor(() => expect(center.list(SESSION_ID)[0]?.status).toBe(expectedStatus), settled);
+  await vi.waitFor(() => expect(resultCard(persistedRows())).toBeTruthy(), settled);
+  if (expectWake) {
+    await vi.waitFor(() => expect(host.wake).toHaveBeenCalledTimes(1), settled);
+  } else {
+    await vi.waitFor(() => expect(persistedRows().some((message) => message.metadata?.backgroundTaskStopped)).toBe(true), settled);
+  }
+  await vi.waitFor(() => expect(terminal).toHaveLength(1), settled);
+
+  const event = terminal[0];
+  const task = center.list(SESSION_ID)[0];
+  const rows = persistedRows();
+  center.dispose();
+
+  const row = db.prepare('SELECT status, task_json FROM background_task_terminal_tasks WHERE id = ?').get(taskId) as
+    { status: string; task_json: string } | undefined;
+  if (!row) throw new Error('expected the terminal task row to be stored');
+  const stored = JSON.parse(row.task_json) as Task;
+
+  // renderer 读的就是账本这一行：按库里读出来的原文喂进去，不另造对象。
+  useBackgroundTaskStore.setState({ tasks: [stored] });
+  const chat = renderParentChat(stored, rows, !expectWake);
+  useMemberViewStore.setState({ viewingMemberId: taskId });
+  const detailView = render(<MemberConversationView sessionId={SESSION_ID} />);
+  // 只取「完整产出」的正文，不带小标题。
+  const expandedDetail = (await screen.findByTestId('member-final-output', undefined, { timeout: 5000 }))
+    .querySelector('h3 ~ div')?.textContent ?? '';
+  detailView.unmount();
+
+  return {
+    event, task, row: { status: row.status, taskJson: row.task_json }, stored,
+    result: resultCard(rows),
+    stopNote: rows.find((message) => message.metadata?.backgroundTaskStopped),
+    wake: host.wake.mock.calls[0],
+    parentChat: chat.text, card: chat.card, headline: chat.headline, stopNoteBlock: chat.stopNoteBlock,
+    expandedDetail,
+  };
+}
+
+/** 每一个面各自断言：哪个面漏了就报哪个面。终态事件本身也算一面。 */
+function expectNoMarkerOnAnySurface(projection: Projection): void {
+  const surfaces: Record<string, string> = {
+    terminalEvent: JSON.stringify(projection.event),
+    taskRecord: JSON.stringify(projection.task),
+    storedRow: projection.row.taskJson,
+    resultRow: JSON.stringify(projection.result),
+    stopNoteRow: projection.stopNote ? JSON.stringify(projection.stopNote) : 'no stop note row',
+    wakeArguments: JSON.stringify(projection.wake),
+    parentChat: projection.parentChat,
+    expandedDetail: projection.expandedDetail,
+  };
+  for (const [surface, text] of Object.entries(surfaces)) {
+    expect.soft(text, `${surface} must not carry the outcome marker`).not.toContain(MARKER_CORE);
+  }
+}
+
+let db: Database.Database;
+
+beforeEach(() => {
+  host.replies = [];
+  host.addMessage.mockReset();
+  host.toolMessages = [];
+  host.language = 'zh';
+  ui.translations = zh;
+  ui.language = 'zh';
+  ui.invoke.mockReset();
+  ui.invoke.mockResolvedValue(null);
+  ui.invokeDomain.mockReset();
+  ui.invokeDomain.mockResolvedValue(null);
+  db = new Database(':memory:');
+  resetSessionTaskConcurrencyPoolForTest();
+  resetBackgroundTaskLedgerForTest();
+  getBackgroundTaskLedger().setStore(new SqliteBackgroundTaskStore(db));
+  useBackgroundTaskStore.setState({ tasks: [] });
+  useMemberViewStore.setState({ viewingMemberId: null });
+  useComposerStore.setState({ selectedTeamRecipeId: null, standbyExcludedMemberKeys: [] });
+  useTeamRecipeStore.setState({ recipes: [], isLoaded: true });
+  useAgentRegistryStore.setState({ entries: [], isLoaded: true });
+  useSessionStore.setState({ currentSessionId: SESSION_ID });
+  useAppStore.setState({ pendingPermissionRequest: null, pendingPermissionSessionId: null, queuedPermissionRequests: {} });
+});
+
+afterEach(() => {
+  cleanup();
+  getBackgroundTaskLedger().setStore(null);
+  db.close();
+});
+
+/** The worker's blocked send, with the hostReason the gate writes (guardFabricGate.evaluateUserDeny); extra steps follow it. */
+function blockedSend(hostReasonMetadata: Record<string, unknown>, ...after: Message[]): Message[] {
+  return [
+    {
+      id: 'send-call', role: 'assistant', content: '', timestamp: 1,
+      toolCalls: [{ id: 'send-call-id', name: 'mail_send', arguments: {} }],
+    },
+    {
+      id: 'send-result', role: 'tool', content: '', timestamp: 2,
+      toolResults: [{
+        toolCallId: 'send-call-id', success: false,
+        metadata: { hostReason: { code: HostReasonCode.PermissionDeniedUserRule, metadata: { toolName: 'mail_send', ...hostReasonMetadata } } },
+      }],
+    },
+    ...after,
+  ];
+}
+
+it('reports a saved mail Block in the original chat without a model wake or worker advice', async () => {
+  // The gate's marker for the Connectors page's own Block row in a chat session (this task's session is a chat).
+  host.toolMessages = blockedSend({ connectorPresetBlock: 'chat', locale: 'zh' });
+  const projection = await project(reply('done', '错误建议：设为允许', 'mail_send: message id'), 'failed', false);
+  const copy = '你在「能力中心 > 连接器 > 邮件」里把「发送邮件」设为了「阻止」，所以这一步没有执行；要继续的话，请把它改成「每次询问」，再让我重试。';
+  expect(projection.event.data).toMatchObject({ verdict: 'mail_send_blocked', error: copy });
+  expect(projection.result.metadata?.backgroundTaskResult?.summary).toBe(copy);
+  expect(projection.stopNoteBlock).toContain(copy);
+  expect(projection.card).toContain(copy);
+  expect(projection.parentChat.lastIndexOf(copy)).toBeGreaterThan(projection.parentChat.indexOf('后台任务还在进行中。'));
+  expect(projection.expandedDetail).toContain(copy);
+  expect(projection.wake).toBeUndefined();
+  // A chat has no "next run": the receipt must not tell the user to wait for one.
+  expect(projection.parentChat).not.toMatch(/mail_send|message id|设为允许|下次运行/);
+  expect(projection.expandedDetail).not.toMatch(/mail_send|message id|设为允许|下次运行/);
+});
+
+it('another user rule that blocks the send still fails the task after a later write succeeds, and points to the permission settings', async () => {
+  // A one-sentence "never" rule: the gate writes no connector marker.
+  host.toolMessages = blockedSend({}, {
+    id: 'write-call', role: 'assistant', content: '', timestamp: 3,
+    toolCalls: [{ id: 'write-call-id', name: 'Write', arguments: { file_path: 'summary.md' } }],
+  }, {
+    id: 'write-result', role: 'tool', content: '', timestamp: 4,
+    toolResults: [{ toolCallId: 'write-call-id', success: true, output: 'Saved summary.md' }],
+  });
+  const projection = await project(reply('done', '已完成', '摘要已写好并发出。'), 'failed', false);
+  const copy = '邮件没有发出：你设置的一条权限规则禁止发送邮件。要发送的话，请先到「设置 → 权限与安全」里修改或删除这条规则。';
+  expect(projection.event.data).toMatchObject({ verdict: 'mail_send_blocked', error: copy });
+  expect(projection.row.status).toBe('failed');
+  expect(projection.result.metadata?.backgroundTaskResult?.summary).toBe(copy);
+  expect(projection.stopNoteBlock).toContain(copy);
+  expect(projection.card).toContain(copy);
+  expect(projection.expandedDetail).toContain(copy);
+  expect(projection.wake).toBeUndefined();
+  expect(projection.parentChat).not.toMatch(/能力中心|设为了「阻止」|摘要已写好并发出/);
+});
+
+describe('terminal projection of a background reply whose outcome reason repeats the marker', () => {
+  it('zh failed: status stays failed and the card, the red block and the expanded detail keep only the clean reason', async () => {
+    const projection = await project(reply('failed', REASON_WITH_MARKER, NOTE), 'failed');
+    const sentence = zh.backgroundPanel.helperNotDoneWithReason.failed.replace('{reason}', CLEAN_REASON);
+
+    expect(projection.event.type).toBe('task_error');
+    expect(projection.event.data).toMatchObject({ outcome: { status: 'failed' } });
+    expect(projection.task.status).toBe('failed');
+    expect(projection.row.status).toBe('failed');
+    expect(projection.stored.failure?.outcome?.status).toBe('failed');
+    expect(projection.result.metadata?.backgroundTaskResult?.status).toBe('failed');
+    expect(projection.wake).toEqual([expect.objectContaining({ id: projection.task.id, status: 'failed' }), 'failed']);
+
+    expect.soft(projection.event.data, 'terminal event keeps the parsed status and the clean reason')
+      .toMatchObject({ outcome: { status: 'failed', reason: CLEAN_REASON } });
+    expect.soft(projection.event.data, 'terminal event folds only the clean reason into its sentence').toMatchObject({ error: sentence });
+    expect.soft(projection.stored.failure, 'stored row keeps the clean reason').toMatchObject({ message: sentence, outcome: { status: 'failed', reason: CLEAN_REASON } });
+    expect.soft(projection.result.content, '[任务结果] row keeps the sentence and the note').toContain(sentence);
+    expect.soft(projection.result.content, '[任务结果] row keeps the note').toContain(NOTE);
+    expect.soft(projection.result.metadata?.backgroundTaskResult?.outcome, '[任务结果] metadata keeps the parsed outcome')
+      .toEqual({ status: 'failed', reason: CLEAN_REASON });
+    expect.soft(projection.stopNote?.content, 'red block row keeps the sentence').toBe(`「${TITLE}」：${sentence}`);
+    expect.soft(projection.card, 'parent chat card shows the clean reason').toBe(sentence);
+    expect.soft(projection.stopNoteBlock, 'parent chat red block shows the clean reason').toContain(sentence);
+    expect.soft(projection.headline).toBe(`${TITLE} · 没有完成`);
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the sentence').toContain(sentence);
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the clean reason').toContain(CLEAN_REASON);
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the note').toContain(NOTE);
+    expectNoMarkerOnAnySurface(projection);
+  });
+
+  it('en failed: status stays failed and the English card, red block and expanded detail keep only the clean reason', async () => {
+    host.language = 'en';
+    ui.translations = en;
+    ui.language = 'en';
+    const cleanReason = 'The interview notes are garbled, so the report could not be written';
+    const note = 'Thursday-interview-notes.txt could not be opened; the report was not generated.';
+    const projection = await project(
+      reply('failed', `The interview notes are garbled, ${MARKER}${JSON.stringify({ status: 'failed' })} so the report could not be written`, note),
+      'failed',
+    );
+    const sentence = en.backgroundPanel.helperNotDoneWithReason.failed.replace('{reason}', cleanReason);
+
+    expect(projection.event.type).toBe('task_error');
+    expect(projection.event.data).toMatchObject({ outcome: { status: 'failed' } });
+    expect(projection.task.status).toBe('failed');
+    expect(projection.row.status).toBe('failed');
+    expect(projection.result.metadata?.backgroundTaskResult?.status).toBe('failed');
+
+    expect.soft(projection.event.data, 'terminal event keeps the parsed status and the clean reason')
+      .toMatchObject({ outcome: { status: 'failed', reason: cleanReason } });
+    expect.soft(projection.event.data, 'terminal event folds only the clean reason into its sentence').toMatchObject({ error: sentence });
+    expect.soft(projection.stored.failure?.outcome, 'stored row keeps the clean reason').toEqual({ status: 'failed', reason: cleanReason });
+    expect.soft(projection.card, 'parent chat card shows the clean reason').toBe(sentence);
+    expect.soft(projection.stopNoteBlock, 'parent chat red block shows the clean reason').toContain(sentence);
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the sentence').toContain(sentence);
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the clean reason').toContain(cleanReason);
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the note').toContain(note);
+    expectNoMarkerOnAnySurface(projection);
+  });
+
+  it('zh partial: status stays failed with outcome partial and both reasons stay readable', async () => {
+    const projection = await project(reply('partial', `三份笔记里的两份已汇总，第三份读不出来，见 ${MARKER}${JSON.stringify({ status: 'partial' })} 的说明`, '周报先写了两份的部分。'), 'failed');
+    const cleanReason = '三份笔记里的两份已汇总，第三份读不出来，见 的说明';
+    const sentence = zh.backgroundPanel.helperNotDoneWithReason.partial.replace('{reason}', cleanReason);
+
+    expect(projection.event.type).toBe('task_error');
+    expect(projection.event.data).toMatchObject({ outcome: { status: 'partial' } });
+    expect(projection.task.status).toBe('failed');
+    expect(projection.row.status).toBe('failed');
+    expect(projection.stored.failure?.outcome?.status).toBe('partial');
+    expect(projection.result.metadata?.backgroundTaskResult?.status).toBe('failed');
+
+    expect.soft(projection.event.data, 'terminal event keeps the parsed status and the clean reason')
+      .toMatchObject({ outcome: { status: 'partial', reason: cleanReason } });
+    expect.soft(projection.event.data, 'terminal event folds only the clean reason into its sentence').toMatchObject({ error: sentence });
+    expect.soft(projection.stored.failure?.outcome, 'stored row keeps the clean reason').toEqual({ status: 'partial', reason: cleanReason });
+    expect.soft(projection.card, 'parent chat card shows the clean reason').toBe(sentence);
+    expect.soft(projection.stopNoteBlock, 'parent chat red block shows the clean reason').toContain(sentence);
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the reason and the note')
+      .toContain('周报先写了两份的部分。');
+    expectNoMarkerOnAnySurface(projection);
+  });
+
+  it('zh failed with a reason that is nothing but another marker line: the generic sentence is used and nothing else changes', async () => {
+    const projection = await project(reply('failed', `${MARKER}${JSON.stringify({ status: 'failed', reason: '没做成' })}`, '文件不存在，没有生成周报。'), 'failed');
+    const sentence = zh.backgroundPanel.helperNotDone.failed;
+
+    expect(projection.event.type).toBe('task_error');
+    expect(projection.event.data).toMatchObject({ outcome: { status: 'failed' } });
+    expect(projection.task.status).toBe('failed');
+    expect(projection.row.status).toBe('failed');
+    expect(projection.stored.failure?.outcome?.status).toBe('failed');
+
+    expect.soft(projection.event.data, 'an emptied reason is dropped, the status is kept').toMatchObject({ outcome: { status: 'failed' } });
+    expect.soft(projection.event.data, 'terminal event falls back to the generic sentence').toMatchObject({ error: sentence });
+    expect.soft(projection.stored.failure?.outcome, 'stored row has the status without a reason').toEqual({ status: 'failed' });
+    expect.soft(projection.card, 'parent chat card shows the generic sentence').toBe(sentence);
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the note').toContain('文件不存在，没有生成周报。');
+    expectNoMarkerOnAnySurface(projection);
+  });
+
+  it('zh done with the marker inside the reason: status stays completed and the persisted result keeps the clean reason', async () => {
+    const projection = await project(reply('done', `周报已生成，格式符合${MARKER}要求`, '周报已写到 周报.md。'), 'completed');
+    const cleanReason = '周报已生成，格式符合要求';
+
+    expect(projection.event.type).toBe('task_completed');
+    expect(projection.task.status).toBe('completed');
+    expect(projection.row.status).toBe('completed');
+    expect(projection.result.metadata?.backgroundTaskResult?.status).toBe('completed');
+    expect(projection.wake).toEqual([expect.objectContaining({ id: projection.task.id, status: 'completed' }), 'completed']);
+
+    expect(projection.event.data).toMatchObject({ outcome: { status: 'done' } });
+    expect.soft(projection.event.data, 'terminal event keeps the parsed status and the clean reason')
+      .toMatchObject({ outcome: { status: 'done', reason: cleanReason } });
+    expect.soft(projection.result.metadata?.backgroundTaskResult?.outcome, '[任务结果] metadata keeps the parsed outcome')
+      .toEqual({ status: 'done', reason: cleanReason });
+    expect.soft(projection.result.content, '[任务结果] row keeps the note').toBe(`[任务结果] ${SHORT_NAME}｜已完成｜周报已写到 周报.md。`);
+    expect.soft(projection.stopNote, 'a completed task writes no red block row').toBeUndefined();
+    expect.soft(projection.headline).toBe(`${TITLE} · 已完成`);
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the note').toContain('周报已写到 周报.md。');
+    expectNoMarkerOnAnySurface(projection);
+  });
+
+  it('a failed run whose thrown error text carries the marker: the event is clean at the source and so is every row, card and detail', async () => {
+    // 这条路径没有结局标记行可读，标记在异常原文里：TaskManager 取出错文案的那一处抠掉。
+    const projection = await project(new Error(THROWN_WITH_MARKER), 'failed');
+
+    expect(projection.event.type).toBe('task_error');
+    expect(projection.task.status).toBe('failed');
+    expect(projection.row.status).toBe('failed');
+    expect(projection.result.metadata?.backgroundTaskResult?.status).toBe('failed');
+
+    expect.soft(projection.event.data, 'task_error event already carries the clean error').toMatchObject({ error: THROWN_CLEAN });
+    expect.soft(projection.task.detail, 'task record keeps the clean error').toBe(THROWN_CLEAN);
+    expect.soft(projection.stored.failure?.message, 'stored row keeps the clean error').toBe(THROWN_CLEAN);
+    expect.soft(projection.result.content, '[任务结果] row keeps the clean error').toContain(THROWN_CLEAN);
+    expect.soft(projection.card, 'parent chat card shows the clean error').toBe(THROWN_CLEAN);
+    expect.soft(projection.stopNoteBlock, 'parent chat red block is written').toBeDefined();
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the clean error').toContain(THROWN_CLEAN);
+    expectNoMarkerOnAnySurface(projection);
+  });
+});
+
+// 异常文案是直接给用户看的（语音卡片、会话出错状态都取这一份）：前台运行和续做运行在 TaskManager 里
+// 各有一处取出错文案的地方，和后台运行那一处同样先抠掉结局标记。
+describe('a thrown error text that carries the marker, on the foreground and the resumed run', () => {
+  function managerThatThrows() {
+    host.replies = [new Error(THROWN_WITH_MARKER)];
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    const runRegistry = {
+      hasDurableOwner: () => true,
+      hasSession: () => false,
+      get: () => undefined,
+      getDurableCheckpointState: () => undefined,
+    } as unknown as RunRegistry;
+    manager.initialize({ configService: {} as never, onAgentEvent: vi.fn(), runRegistry });
+    const errors: TaskManagerEvent[] = [];
+    manager.on('event', (event: TaskManagerEvent) => {
+      if (event.type === 'task_error') errors.push(event);
+    });
+    return { manager, errors };
+  }
+
+  it.each([
+    ['foreground', (manager: TaskManager) => manager.startTask(SESSION_ID, TITLE)],
+    ['resumed durable', (manager: TaskManager) => manager.resumeExistingDurableRun(
+      SESSION_ID, 'run-1', [{ id: 'user-1', role: 'user', content: TITLE, timestamp: 1 }], undefined, undefined, 'user-1',
+    )],
+  ])('%s run: the session error and the task_error event keep the clean text', async (_entry, run) => {
+    const { manager, errors } = managerThatThrows();
+    await run(manager);
+
+    const state = manager.getSessionState(SESSION_ID);
+    expect(errors).toHaveLength(1);
+    // 前台运行停在「出错」，续做运行收尾时回到「空闲」并留住出错文案：两条路取的都是同一份干净文案。
+    expect.soft(state, 'session state keeps the clean error').toMatchObject({ error: THROWN_CLEAN });
+    expect.soft(errors[0]?.data, 'task_error event carries the clean error to every subscriber').toMatchObject({ error: THROWN_CLEAN });
+    expect.soft(`${JSON.stringify(state)}${JSON.stringify(errors[0])}`, 'session state and task_error event must not carry the outcome marker')
+      .not.toContain(MARKER_CORE);
+  });
+});

@@ -283,6 +283,7 @@ export function updateTask(
     else if (updates.status === 'blocked') events.push({ kind: 'blocked', summary });
     else if (updates.status === 'needs_decision') events.push({ kind: 'needs_decision', summary });
     else if (updates.status === 'user_action') events.push({ kind: 'user_action', summary });
+    else if (updates.status === 'failed') events.push({ kind: 'abandoned', summary });
     else if (updates.status === 'cancelled') events.push({ kind: 'abandoned', summary });
   }
   if (updates.subject && updates.subject !== task.subject) {

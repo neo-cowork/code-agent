@@ -13,6 +13,7 @@ import {
   File,
   FileCode,
   FileText,
+  Folder,
   FolderSearch,
   Globe,
   Image as ImageIcon,
@@ -59,6 +60,7 @@ import {
   MediaAssetActionBar,
   MediaAssetLightbox,
 } from './MediaAssetControls';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 
 // 附件卡用户可见文案的 i18n 小节（t.attachmentPreview）
 type AttachmentPreviewStrings = Translations['attachmentPreview'];
@@ -87,6 +89,8 @@ function getAttachmentIconConfig(
       return { icon: <Database className={iconClass} />, color: 'text-badge-warning', label: t.typeData };
     case 'html':
       return { icon: <Globe className={iconClass} />, color: 'text-badge-warning', label: 'HTML' };
+    case 'folder':
+      return { icon: <Folder className={iconClass} />, color: 'text-badge-warning', label: t.typeFolder };
     case 'text':
       return { icon: <FileText className={iconClass} />, color: 'text-zinc-400', label: t.typeText };
     default:
@@ -137,7 +141,7 @@ function getAttachmentMediaState(attachment: MessageAttachment): {
 }
 
 // 生命周期状态 → t.attachmentPreview 文案键
-const MEDIA_STATE_LABEL_KEYS: Record<AttachmentMediaStateKey, keyof AttachmentPreviewStrings> = {
+const MEDIA_STATE_LABEL_KEYS: Record<AttachmentMediaStateKey, 'stateWaiting' | 'stateDownloading' | 'stateEmbedded' | 'stateTranscribing' | 'stateReady' | 'stateFailed'> = {
   pending: 'stateWaiting',
   downloading: 'stateDownloading',
   embedded: 'stateEmbedded',
@@ -540,20 +544,17 @@ const AttachmentItem: React.FC<{
           </div>
           <div className="text-xs text-zinc-500">
             {archiveManifest
-              ? `${archiveManifest.format} · ${t.attachmentPreview.archiveFilesCount.replace('{count}', String(archiveManifest.totalFiles))}`
+              ? `${archiveManifest.format} · ${interpolatePlural(t.attachmentPreview.archiveFilesCount, archiveManifest.totalFiles)}`
               : formatFileSize(displayAttachment.size)}
           </div>
           {stateBadge}
           {archiveManifest && (
             <div className={`mt-1 truncate text-xs ${dangerCount > 0 ? 'text-badge-warning' : 'text-zinc-400'}`}>
               {archiveManifest.supported
-                ? t.attachmentPreview.archiveEntriesCount.replace(
-                  '{count}',
-                  `${archiveManifest.entries.length}${archiveManifest.truncated ? '+' : ''}`,
-                )
+                ? interpolatePlural(t.attachmentPreview.archiveEntriesCount, archiveManifest.entries.length, { count: `${archiveManifest.entries.length}${archiveManifest.truncated ? '+' : ''}` })
                 : archiveManifest.note}
               {dangerCount > 0
-                ? ` · ${t.attachmentPreview.dangerousPathsCount.replace('{count}', String(dangerCount))}`
+                ? ` · ${interpolatePlural(t.attachmentPreview.dangerousPathsCount, dangerCount)}`
                 : ''}
             </div>
           )}
@@ -562,7 +563,11 @@ const AttachmentItem: React.FC<{
     );
   }
 
-  const { icon, color, label } = getAttachmentIconConfig(category, t.attachmentPreview);
+  const isFolderReference = category === 'folder' && !displayAttachment.folderStats;
+  const { icon, color, label } = getAttachmentIconConfig(
+    category === 'folder' && !isFolderReference ? undefined : category,
+    t.attachmentPreview,
+  );
   const displayName = displayAttachment.name.includes('/')
     ? displayAttachment.name.split('/').pop() || displayAttachment.name
     : getAttachmentDisplayName(displayAttachment.name);
@@ -576,17 +581,21 @@ const AttachmentItem: React.FC<{
         </div>
         <div className="flex items-center gap-1 text-xs text-zinc-500">
           <span className={`${color} text-2xs`}>{label}</span>
-          <span>·</span>
-          {category === 'pdf' && displayAttachment.pageCount
-            ? <span>{t.attachmentPreview.pageCount.replace('{count}', String(displayAttachment.pageCount))}</span>
-            : category === 'excel' && displayAttachment.sheetCount
-              ? <span>{t.attachmentPreview.sheetsRowsCount
-                .replace('{sheets}', String(displayAttachment.sheetCount))
-                .replace('{rows}', String(displayAttachment.rowCount))}</span>
-              : displayAttachment.language
-                ? <span>{displayAttachment.language}</span>
-                : <span>{formatFileSize(displayAttachment.size)}</span>
-          }
+          {!isFolderReference && (
+            <>
+              <span>·</span>
+              {category === 'pdf' && displayAttachment.pageCount
+                ? <span>{interpolatePlural(t.attachmentPreview.pageCount, displayAttachment.pageCount)}</span>
+                : category === 'excel' && displayAttachment.sheetCount
+                  ? <span>{t.attachmentPreview.sheetsRowsCount
+                    .replace('{sheets}', String(displayAttachment.sheetCount))
+                    .replace('{rows}', String(displayAttachment.rowCount))}</span>
+                  : displayAttachment.language
+                    ? <span>{displayAttachment.language}</span>
+                    : <span>{formatFileSize(displayAttachment.size)}</span>
+              }
+            </>
+          )}
         </div>
         {stateBadge}
       </div>
@@ -655,7 +664,7 @@ export const AttachmentDisplay: React.FC<AttachmentDisplayProps> = ({ attachment
             <div className="text-sm font-medium text-zinc-200">
               {stats.folderName
                 ? `📁 ${stats.folderName}`
-                : t.attachmentPreview.folderFilesCount.replace('{count}', String(attachments.length))}
+                : interpolatePlural(t.attachmentPreview.folderFilesCount, attachments.length)}
             </div>
             <div className="text-xs text-zinc-500">
               {summaryParts} · {formatFileSize(stats.totalSize)}
@@ -676,7 +685,7 @@ export const AttachmentDisplay: React.FC<AttachmentDisplayProps> = ({ attachment
             className="flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-400"
           >
             <ChevronDown className="h-3 w-3" />
-            {t.attachmentPreview.collapseFilesCount.replace('{count}', String(attachments.length))}
+            {interpolatePlural(t.attachmentPreview.collapseFilesCount, attachments.length)}
           </button>
         </div>
       )}

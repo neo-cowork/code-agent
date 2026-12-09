@@ -11,12 +11,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { GitBranch } from 'lucide-react';
 import { IPC_CHANNELS } from '@shared/ipc';
+import { defaultLaunchSummary } from '@shared/constants/pendingApproval';
 import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import ipcService from '../../../services/ipcService';
 import { useSwarmStore } from '../../../stores/swarmStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { DecisionCard, DecisionCollapsedBar, type DecisionOption } from '../../DecisionCard';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
+import { agentRoleLabel } from '../../../utils/agentRoleLabel';
+
+function formatTaskPreview(task: string): string {
+  return task
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/(^|[\s:：])#{1,6}\s+/g, '$1');
+}
 
 export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ request }) => {
   const { t } = useI18n();
@@ -32,6 +42,7 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
   }, [request.id]);
 
   const s = t.decisionCard.swarm;
+  const summary = request.summary === defaultLaunchSummary(request.agentCount) ? null : request.summary;
 
   const handleApprove = async () => {
     if (submitting !== null) return;
@@ -90,6 +101,19 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
 
   // approved / rejected = 消息流里的紧凑历史记录（C4：resolved 后节点不消失）
   if (request.status !== 'pending') {
+    let reason = request.feedback;
+    if (request.voidReason === 'run_ended') {
+      reason = s.voidRunEnded;
+    } else if (request.voidReason === 'timeout') {
+      reason = request.waitedMinutes === undefined
+        ? s.voidTimeoutUnknown
+        : interpolate(s.voidTimeout, { count: request.waitedMinutes });
+    }
+    const badge = request.voidReason ? s.badgeVoided
+      : request.status === 'approved' ? s.badgeApproved : s.badgeRejected;
+    const historySummary = summary ?? (request.status === 'rejected'
+      ? interpolatePlural(s.planMemberCount, request.agentCount)
+      : null);
     const badgeClass =
       request.status === 'approved'
         ? 'bg-emerald-500/15 text-badge-success'
@@ -103,19 +127,19 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
           <GitBranch className="w-4 h-4 text-badge-accent" />
           <div className="text-sm text-zinc-100 font-medium">
             {request.status === 'approved'
-              ? s.historyApproved.replace('{count}', String(request.agentCount))
+              ? interpolatePlural(s.historyApproved, request.agentCount)
               : s.historyRejected}
           </div>
           <span className={`ml-auto rounded-full px-1.5 py-0.5 text-[10px] ${badgeClass}`}>
-            {request.status === 'approved' ? s.badgeApproved : s.badgeRejected}
+            {badge}
           </span>
         </div>
 
-        <div className="mt-2 text-xs leading-5 text-zinc-400">{request.summary}</div>
+        {historySummary && <div className="mt-2 text-xs leading-5 text-zinc-400">{historySummary}</div>}
 
-        {request.feedback && (
+        {reason && (
           <div className="mt-2 rounded bg-zinc-900/80 px-2 py-1.5 text-xs text-zinc-400">
-            {request.feedback}
+            {reason}
           </div>
         )}
 
@@ -128,14 +152,16 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
             <ul className="mt-2 space-y-1">
               {request.tasks.map((task) => (
                 <li key={task.id} className="rounded bg-zinc-900/60 px-2 py-1.5 text-[11px] text-zinc-400">
-                  <span className="font-medium text-zinc-300">{task.role}</span>
+                  <span className="font-medium text-zinc-300">
+                    {Object.hasOwn(t.agentRoleLabels.roles, task.role) ? agentRoleLabel(task.role, t.agentRoleLabels) : task.role}
+                  </span>
                   <span className={`ml-2 rounded-full px-1.5 py-0.5 text-[10px] ${
                     task.writeAccess ? 'bg-amber-500/15 text-badge-warning' : 'bg-emerald-500/15 text-badge-success'
                   }`}
                   >
                     {task.writeAccess ? s.taskWritable : s.taskReadOnly}
                   </span>
-                  <p className="mt-0.5 line-clamp-2 text-zinc-500">{task.task}</p>
+                  <p className="mt-0.5 line-clamp-2 text-zinc-500">{formatTaskPreview(task.task)}</p>
                 </li>
               ))}
             </ul>
@@ -170,12 +196,12 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
       viewMode="expanded"
       icon={<GitBranch className="w-4 h-4" />}
       title={s.title}
-      question={s.question.replace('{count}', String(request.agentCount))}
-      details={
+      question={interpolatePlural(s.question, request.agentCount)}
+      details={summary && (
         <div className="text-xs leading-5 text-zinc-400 line-clamp-2">
-          {request.summary}
+          {summary}
         </div>
-      }
+      )}
       options={options}
       selectedId={selected}
       onSelect={setSelected}

@@ -7,7 +7,7 @@ import { getTaskManager } from '../task';
 import type { ConfigService } from '../services/core/configService';
 import { getSessionManager } from '../services';
 import { getChannelManager } from './channelManager';
-import type { ChannelMessage, ChannelAttachment, ChannelContext, ChannelSender } from '../../shared/contract/channel';
+import type { ChannelMessage, ChannelAttachment, ChannelContext, ChannelGuestTurn, ChannelSender } from '../../shared/contract/channel';
 import type { AttachmentCategory, MessageAttachment, AgentEvent, ModelConfig, MessageMetadata } from '../../shared/contract';
 import { createLogger } from '../services/infra/logger';
 import { logCollector } from '../mcp/logCollector';
@@ -20,9 +20,10 @@ import { summarizeChannelError } from './channelErrorSummary';
 import { CHANNEL_INGRESS } from '../../shared/constants';
 import { transcribeAudioFile } from '../services/media/audioTranscriptionService';
 import { sanitizeChannelText } from './privacy/channelPrivacyFirewall';
+import { stripInterruptionMarkers } from '../services/companion/projectCompanionEvent';
 import { BACKGROUND_AGENT_EVENT_FILTER } from '../protocol/events/eventFilter';
 import { getAllToolDefinitions } from '../tools/dispatch/toolDefinitions';
-import { selectGuestChannelAllowedToolNames } from './channelGuestToolPolicy';
+import { buildGuestChannelAccessNote, selectGuestChannelAllowedToolNames } from './channelGuestToolPolicy';
 import {
   ChannelSessionBindingStore,
   type ChannelSessionBindingKey,
@@ -31,6 +32,8 @@ import {
 import { clearStoppedChannelRuns, consumeStoppedChannelRun, deliverChannelCommandText, parseChannelCommand } from './channelCommandRuntime';
 import { channelCommandText } from './channelCommandI18n';
 import { buildChannelAckText, resolveChannelReplyLimit, softLimitChannelReply } from './channelReplyBrevity';
+import { feishuForwardAckPreview, isFeishuForwardDiscussion } from './feishu/feishuInboundContext';
+import { formatFeishuForwardReply } from './feishu/feishuForwardReply';
 import { getChannelCloudRunPort } from './channelCloudRunPort';
 import { admitChannelIngressThroughCloud, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
 
@@ -265,6 +268,7 @@ export class ChannelAgentBridge {
         messageId: message.id,
         ingressKey,
         attachments: message.attachments,
+        forwardSpeakerLabels: message.forwardSpeakerLabels,
         sender: message.sender,
         context: message.context,
         raw: message.raw,
@@ -332,10 +336,13 @@ export class ChannelAgentBridge {
     }
 
     // 使用合并后的内容（可能是多条消息 debounce 合并的）
+    const forwardSpeakerLabels = parts.flatMap(part =>
+      (part.metadata?.forwardSpeakerLabels as readonly string[] | undefined) ?? []);
     const processMessage: ChannelMessage = {
       ...message,
       content: msg.content,
       attachments: this.collectPartAttachments(parts) ?? message.attachments,
+      forwardSpeakerLabels: forwardSpeakerLabels.length > 0 ? forwardSpeakerLabels : undefined,
       timestamp: msg.timestamp,
     };
 
@@ -422,14 +429,19 @@ export class ChannelAgentBridge {
     // 收集响应
     let fullResponse = '';
     // 出站文本统一在这一处加发起人前缀，覆盖成功/兜底/失败三条 sendText 路径
-    const replyLimit = resolveChannelReplyLimit(this.channelManager.getAccount(accountId)?.config?.replyCharLimit);
-    const send = (text: string) => responseCallback.sendText(withSenderAttribution(message, softLimitChannelReply(text, replyLimit)));
+    const account = this.channelManager.getAccount(accountId);
+    const replyLimit = resolveChannelReplyLimit(account?.config?.replyCharLimit);
+    const send = (text: string, format = softLimitChannelReply) =>
+      responseCallback.sendText(withSenderAttribution(message, format(text, replyLimit)));
     const busyHinted = this.busyHintedSessions.delete(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '');
     try {
       // ③ 开跑回执：整轮只此一条（指令与访客不回执；刚发过「正在处理上一条」的轮次
       // 也不回执，连发两句是噪音）。回执失败不挡运行。
       if (message.ingressAuth !== 'guest' && !busyHinted && message.content.trim()) {
-        const ack = buildChannelAckText(this.resolveChannelLocale(), message.content);
+        const preview = account?.type === 'feishu' || account?.type === 'lark'
+          ? feishuForwardAckPreview(message.content)
+          : message.content;
+        const ack = buildChannelAckText(this.resolveChannelLocale(), preview);
         if (ack) {
           try {
             await send(ack);
@@ -444,15 +456,18 @@ export class ChannelAgentBridge {
       const messageCountBefore = messagesBefore.length;
       logCollector.log('agent', 'INFO', `[Channel] Processing message, count before: ${messageCountBefore}`);
 
+      // 访客轮：工具面收成只读白名单，模型按同一份名单知道自己是在跟访客说话、能做什么；
+      // 运行时拿访客标记给出拒绝原因和下一步。禁自动扇出：深度研究/自动代理不走这份白名单。
+      const guestTools = message.ingressAuth === 'guest' ? selectGuestChannelAllowedToolNames(getAllToolDefinitions()) : undefined;
+      const guest: ChannelGuestTurn = { senderId: message.sender.id, trustVia: this.channelManager.getAccount(accountId)?.config?.type === 'telegram' ? 'allowlist' : 'pairing' };
       await orchestrator.sendMessage(
         message.content,
         attachments,
         {
           mode: 'normal',
           eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
-          allowedToolNames: message.ingressAuth === 'guest'
-            ? selectGuestChannelAllowedToolNames(getAllToolDefinitions())
-            : undefined,
+          allowedToolNames: guestTools,
+          ...(guestTools ? { turnSystemContext: [buildGuestChannelAccessNote(guestTools, guest, message.content, this.resolveChannelLocale())], channelGuest: guest, disableAutoAgent: true } : {}),
         },
         this.buildChannelMessageMetadata(accountId, message),
       );
@@ -478,11 +493,15 @@ export class ChannelAgentBridge {
       // 发送响应
       logCollector.log('agent', 'INFO', `[Channel] Sending response (length: ${fullResponse.length})`);
       await this.stopTyping(responseCallback);
-      const channelRunStopped = consumeStoppedChannelRun(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '');
+      if (consumeStoppedChannelRun(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '')) return true;
       if (fullResponse) {
-        const result = await send(fullResponse);
+        const body = stripInterruptionMarkers(fullResponse);
+        if (!body.trim()) return true;
+        const result = await send(body, isFeishuForwardDiscussion(account?.type, message.content)
+          ? (text, limit) => formatFeishuForwardReply(text, limit, message.forwardSpeakerLabels)
+          : softLimitChannelReply);
         logCollector.log('agent', 'INFO', `[Channel] Response sent: success=${result.success}, error=${result.error || 'none'}`);
-      } else if (!channelRunStopped) {
+      } else {
         const result = await send('处理完成，但没有生成响应。');
         logCollector.log('agent', 'INFO', `[Channel] Default response sent: success=${result.success}`);
       }
@@ -820,6 +839,7 @@ export class ChannelAgentBridge {
 
     const existing = taskManager.getOrchestrator(sessionId);
     if (existing) {
+      await this.rememberChannelWorkingDirectory(sessionId, existing, (await getSessionManager().getSession(sessionId, 1))?.workingDirectory);
       return existing;
     }
 
@@ -839,11 +859,39 @@ export class ChannelAgentBridge {
       return null;
     }
 
-    if (session.workingDirectory?.trim()) {
-      orchestrator.setWorkingDirectory(session.workingDirectory);
+    const recorded = session.workingDirectory?.trim();
+    // 记下的就是编排器本来的目录时不重设：重设会在主目录上重启 LSP / 技能监听。
+    if (recorded && recorded !== orchestrator.getWorkingDirectory()) {
+      orchestrator.setWorkingDirectory(recorded);
     }
+    await this.rememberChannelWorkingDirectory(sessionId, orchestrator, recorded);
 
     return orchestrator;
+  }
+
+  /**
+   * 渠道会话记下编排器实际在用的工作目录（只补空）：重启后停车审批要按同一目录从台账重放，
+   * 没记的会话 hydrate 时按 args_unavailable 作废。记的就是本来的目录（缺省是主目录），不换成
+   * 默认工作目录 ~/Neo——run 的 cwd 会兜底成写边界，IM 发来的写操作就免批准直接执行了
+   * （主目录这类兜底永远不当无人值守写边界，见 resolveBackgroundWorkspaceAuthority）。
+   */
+  private async rememberChannelWorkingDirectory(
+    sessionId: string,
+    orchestrator: AgentOrchestrator,
+    recorded: string | undefined,
+  ): Promise<void> {
+    if (recorded?.trim()) return;
+    try {
+      await getSessionManager().updateSession(sessionId, {
+        workingDirectory: orchestrator.getWorkingDirectory(),
+        updatedAt: Date.now(),
+      });
+    } catch (error) {
+      logger.warn('Channel session working directory not recorded; parked approvals will not survive a restart', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private buildChannelSessionTitle(accountId: string, message: ChannelMessage): string {

@@ -20,6 +20,7 @@ export const SECONDARY_PAGES_CLOSED = {
   showLibraryPanel: false,
   showCapabilityHub: false,
   showCronCenter: false,
+  cronCenterJobDetailRequested: null,
   showLocalOpsPanel: false,
   showInAppValidation: false,
   activeInternalFeatureId: null,

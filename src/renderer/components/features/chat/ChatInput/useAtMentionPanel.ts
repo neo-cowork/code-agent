@@ -13,16 +13,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { LibraryItem } from '@shared/contract/library';
+import type { Message } from '@shared/contract/message';
 import type { ProjectArtifact } from '@shared/contract/project';
 import type { Session } from '@shared/contract/session';
 import { getSessionPin, listLibraryItems, setSessionPin } from '../../../../services/libraryClient';
+import {
+  enqueueSessionPinTask,
+  showLibraryPinError,
+  trackPendingCreatePin,
+} from '../../../../services/sessionPinQueue';
 import { getProjectArtifacts, listProjects } from '../../../../services/projectClient';
 import { useAppStore } from '../../../../stores/appStore';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { notifyLibraryPinChanged } from '../../knowledge/libraryPinEvents';
 import { useI18n } from '../../../../hooks/useI18n';
-import { toast } from '../../../../hooks/useToast';
 import { getProjectDisplayName } from '../../../../utils/projectDisplayName';
 import { isImeKeyEvent, useImeCompositionRef } from './imeCompositionGuard';
 import {
@@ -32,6 +37,7 @@ import {
   buildSessionRows,
   flattenAtMentionRows,
   groupLimitForTab,
+  mergeSessionAttachmentRows,
   shiftAtMentionTab,
   wrapIndex,
   type AtMentionArtifactRow,
@@ -44,6 +50,7 @@ import {
 } from './atMentionPanelModel';
 
 const AT_TRIGGER_RE = /@([^\s@]*)$/;
+const NO_MESSAGES: readonly Message[] = [];
 
 // FB-1531：@ 面板的「工作区文件」必须来自会话/项目的工作目录，而不是 host 进程 cwd。
 // host 的 handleListFiles 直接 fs.readdir(payload.dirPath)，传裸 '.' 会列到 host 进程自己的
@@ -104,6 +111,13 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
   const { t } = useI18n();
   const isComposingRef = useImeCompositionRef();
   const pendingPinItemIds = useComposerStore((s) => s.pendingPinItemIds);
+  const requestFilePicker = useComposerStore((s) => s.requestFilePicker);
+  // FB-3095：会话附件候选只对「面板所在会话 = 当前会话」生效——sessionStore.messages
+  // 是 currentSessionId 的消息列表，别的会话不能拿它凑候选。响应式订阅 messages：
+  // 切走再切回、或新消息附件落库后行即时更新。
+  const currentSessionId = useSessionStore((s) => s.currentSessionId);
+  const sessionMessages = useSessionStore((s) => s.messages);
+  const sessionAttachmentMessages = sessionId && sessionId === currentSessionId ? sessionMessages : NO_MESSAGES;
 
   const [files, setFiles] = useState<AtMentionFileMatch[]>([]);
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
@@ -249,33 +263,72 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
 
   // 选中只保证钉上，绝不取消。取消只走 chip ×（removePin）。已钉住时不再写一遍。
   const ensurePinned = useCallback((itemId: string) => {
+    const persistPinOnSession = (targetSessionId: string): Promise<string[]> =>
+      enqueueSessionPinTask(targetSessionId, async () => {
+        const fresh = await getSessionPin(targetSessionId);
+        if (fresh.itemIds.includes(itemId)) return fresh.itemIds;
+        const next = [...fresh.itemIds, itemId];
+        await setSessionPin(targetSessionId, next);
+        return next;
+      });
+
+    const pendingCreate = useSessionStore.getState().getPendingSessionCreate?.() ?? null;
     if (!sessionId) {
       const store = useComposerStore.getState();
-      if (store.pendingPinItemIds.includes(itemId)) return;
-      store.setPendingPinItemIds([...store.pendingPinItemIds, itemId]);
+      if (!store.pendingPinItemIds.includes(itemId)) {
+        store.setPendingPinItemIds([...store.pendingPinItemIds, itemId]);
+      }
+      if (pendingCreate) {
+        trackPendingCreatePin(
+          pendingCreate.then(async (created) => {
+            if (!created?.id) return;
+            const liveStore = useComposerStore.getState();
+            if (liveStore.pendingPinItemIds.includes(itemId)) {
+              liveStore.setPendingPinItemIds(liveStore.pendingPinItemIds.filter((id) => id !== itemId));
+            }
+            try {
+              await persistPinOnSession(created.id);
+              notifyLibraryPinChanged(created.id);
+            } catch (error) {
+              showLibraryPinError(error, t.library, requestFilePicker);
+            }
+          }),
+        );
+      }
       return;
     }
+
+    if (pendingCreate) {
+      trackPendingCreatePin(
+        pendingCreate.then(async (created) => {
+          const targetId = created?.id ?? sessionId;
+          try {
+            await persistPinOnSession(targetId);
+            notifyLibraryPinChanged(targetId);
+          } catch (error) {
+            showLibraryPinError(error, t.library, requestFilePicker);
+          }
+        }),
+      );
+      return;
+    }
+
     // 面板内的 pin 集合可能过期（chip × 在面板开着时取消过），以 host 现状为准再决定写不写。
     const prev = sessionPinnedIds;
     if (!prev.has(itemId)) {
-      setSessionPinnedIds(new Set(prev).add(itemId));
-      notifyLibraryPinChanged(sessionId);
+      setSessionPinnedIds((cur) => (cur.has(itemId) ? cur : new Set(cur).add(itemId)));
     }
-    void (async () => {
-      try {
-        const fresh = await getSessionPin(sessionId);
-        if (fresh.itemIds.includes(itemId)) return;
-        const next = [...fresh.itemIds, itemId];
-        await setSessionPin(sessionId, next);
+    void persistPinOnSession(sessionId)
+      .then((next) => {
         setSessionPinnedIds(new Set(next));
         notifyLibraryPinChanged(sessionId);
-      } catch {
+      })
+      .catch((error) => {
         setSessionPinnedIds(prev);
         notifyLibraryPinChanged(sessionId);
-        toast.error(t.library.pinFailed);
-      }
-    })();
-  }, [sessionPinnedIds, sessionId, t]);
+        showLibraryPinError(error, t.library, requestFilePicker);
+      });
+  }, [sessionPinnedIds, sessionId, t, requestFilePicker]);
 
   const groupLimit = groupLimitForTab(activeTab);
   const libraryRows = useMemo(
@@ -287,9 +340,18 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
   // 文件名过滤只取最后一个 '/' 之后的部分：@src/fo 应列 <base>/src 再按 'fo' 过滤；
   // 整个 query 当子串会把 'src/' 也算进文件名，@src/ 会一行都不剩（浏览子目录就废了）。
   const fileNameFilter = query.slice(query.lastIndexOf('/') + 1);
+  // FB-3095：文件组 = 本会话附件（query 无 '/' 时、与工作区文件同一文件名过滤口径、新上传在前）
+  // + 工作区文件。附件候选在工作目录之外也成立（无 baseDir 时 files 恒空、附件仍进列表）。
   const fileRows = useMemo(
-    () => activeTab === 'all' || activeTab === 'files' ? buildFileRows(files, fileNameFilter, groupLimit, resolveAtMentionBaseDir(sessionId)) : [],
-    [activeTab, fileNameFilter, files, groupLimit, sessionId],
+    () => activeTab === 'all' || activeTab === 'files'
+      ? mergeSessionAttachmentRows(
+          sessionAttachmentMessages,
+          buildFileRows(files, fileNameFilter, groupLimit, resolveAtMentionBaseDir(sessionId)),
+          query,
+          groupLimit,
+        )
+      : [],
+    [activeTab, fileNameFilter, files, groupLimit, query, sessionAttachmentMessages, sessionId],
   );
   const sessionRows = useMemo(
     () => activeTab === 'all' || activeTab === 'sessions'

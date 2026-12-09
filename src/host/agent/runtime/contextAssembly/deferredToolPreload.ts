@@ -7,10 +7,18 @@ import { createLogger } from '../../../services/infra/logger';
 import { CONNECTOR_TOOL_NAMES } from '../../../../shared/contract/workbenchTools';
 import { needsArtifactTaskBrief } from '../../../prompts/builder';
 import { getNativeConnectorToolNamesForIntent } from '../../../connectors/nativeConnectorIntent';
+import { isSkillDraftChatIntent } from '../../../app/skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
+import { hasProtocolTool } from '../../../tools/protocolToolRegistration';
 
 const logger = createLogger('ContextAssembly');
+
+// 默认安装的 Computer Use 只注册 screenshot / ocr_search，computer_use 要 CUA state V2 才注册：
+// 桌面/截屏意图预载真正注册了的那个，否则意图命中了模型也拿不到能截屏的工具。
+function desktopIntentToolName(): string {
+  return !hasProtocolTool('computer_use') && hasProtocolTool('screenshot') ? 'screenshot' : 'computer_use';
+}
 
 type RuntimeForDeferredToolPreload = Pick<
   RuntimeContext,
@@ -91,7 +99,7 @@ export function getDeferredToolsToPreloadForTurn(
     COMPUTER_INTENT_RE.test(userText) ||
     MEETING_DESKTOP_CONTEXT_RE.test(userText)
   ) {
-    tools.add('computer_use');
+    tools.add(desktopIntentToolName());
   }
 
   if (intent?.browserSessionMode === 'managed' && intent.allowBrowserAutomation !== false) {
@@ -126,6 +134,7 @@ export function getDeferredToolsToPreloadForTurn(
   }
 
   if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
+  if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
 
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {
     for (const toolName of CONNECTOR_TOOL_NAMES[connectorId] ?? []) {

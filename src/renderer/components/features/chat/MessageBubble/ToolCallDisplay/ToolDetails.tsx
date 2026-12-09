@@ -5,11 +5,13 @@
 import React, { useState, lazy, Suspense } from 'react';
 import { Play, Copy, Check, RotateCcw } from 'lucide-react';
 import { isHostReasonPayload, type ToolCall } from '@shared/contract';
+import { SYSTEM_EVENTS_NOT_GRANTED } from '@shared/contract/desktop';
 import {
   buildToolResultMediaAssets,
   type SessionMediaContext,
 } from '@shared/utils/sessionMediaAssets';
 import { IPC_DOMAINS } from '@shared/ipc';
+import { Button } from '../../../../primitives';
 import { DiffView } from '../../../../DiffView';
 import { useAppStore } from '../../../../../stores/appStore';
 import { useSessionStore } from '../../../../../stores/sessionStore';
@@ -32,7 +34,7 @@ import { projectLibraryEvidence } from '../../../../../services/libraryClient';
 import {
   humanizeToolError, localizeToolUserMessage,
   isRemindersReadAuthorizationFailure,
-  buildToolErrorActions,
+  buildToolErrorActions, resolveModelFacingErrorCopy,
   isToolInterruptionPlaceholder,
 } from '../../../../../utils/toolExecutionPresentation';
 import { hasCompletenessIssues, replaceCompletenessWarningInOutput } from '../../../../../utils/toolOutputCompletenessWarning';
@@ -42,13 +44,14 @@ import { useI18n } from '../../../../../hooks/useI18n';
 import type { Translations } from '../../../../../i18n';
 import { useMessageActionStore } from '../../../../../stores/messageActionStore';
 import { copyPathToClipboard } from '../../../../../utils/platform';
-import { formatSessionTaskOutput } from '../../../../../utils/sessionTaskPresentation';
+import { formatSessionTaskOutput, readSessionTask } from '../../../../../utils/sessionTaskPresentation';
 import {
   ImageResultDisplay,
   GenericMediaResultDisplay,
   FileResultDisplay,
   VideoResultDisplay,
 } from './ToolResultMediaDisplays';
+import { CappedResultBody } from './CappedResultBody';
 // Shiki 高亮内核按需动态加载,只在真的渲染 JSON 高亮时才下载。
 const LazyShikiCodeBlock = lazy(() => import('../ShikiCodeBlock'));
 
@@ -122,40 +125,6 @@ function isShellTool(name: string): boolean {
   return name === 'Bash' || name === 'bash';
 }
 
-function CappedResultBody({
-  text,
-  lineCap,
-  className,
-  copy,
-}: {
-  text: string;
-  lineCap: number;
-  className: string;
-  copy: ToolDetailsCopy;
-}) {
-  const [showAll, setShowAll] = useState(false);
-  const allLines = text.split('\n');
-  const overflow = allLines.length - lineCap;
-  const display = overflow > 0 && !showAll ? allLines.slice(0, lineCap).join('\n') : text;
-
-  return (
-    <>
-      <pre className={className}>{display}</pre>
-      {overflow > 0 && (
-        <button
-          type="button"
-          onClick={() => setShowAll((v) => !v)}
-          className="mt-1 block text-[11px] text-zinc-500 transition-colors hover:text-zinc-300"
-        >
-          {showAll
-            ? copy.collapse
-            : copy.expandRemaining.replace('{count}', String(overflow))}
-        </button>
-      )}
-    </>
-  );
-}
-
 interface Props {
   toolCall: ToolCall;
   compact?: boolean;
@@ -173,11 +142,11 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const { t, language } = useI18n();
   const copy = t.rendererHumanPipe.toolDetails;
 
-  const userMessage = result?.userMessage === undefined ? undefined : localizeToolUserMessage(result.userMessage, t);
+  const userMessage = result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
   const humanError = userMessage === undefined
-    ? result && !result.success ? humanizeToolError(displayError, name, t, result.metadata) : null
+    ? result && !result.success ? humanizeToolError(displayError, name, t, result.metadata, result.toolCallId) : null
     : { summary: stripAnsiCodes(userMessage), detail: structuredHostReason ? humanizeToolError(undefined, name, t, result?.metadata)?.detail : undefined };
   const remindersReadDenied = isRemindersReadAuthorizationFailure(name, result?.metadata);
   const errorDetail = humanError?.detail ?? (userMessage !== undefined || remindersReadDenied ? undefined : copy.genericErrorDetail);
@@ -213,7 +182,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const browserComputerNextSteps = getBrowserComputerNextSteps(toolCall, copy);
   // 通用失败工具的可点 action（复制错误 + 从此重试）。浏览器/Computer 类有自己的
   // 只读 recovery actions，这里只兜底其余工具，避免两套 action 行重复。
-  const toolErrorActions = buildToolErrorActions(toolCall, mediaContext?.messageId);
+  const toolErrorActions = buildToolErrorActions(toolCall, mediaContext?.messageId, t);
   const interruptionPlaceholder = isToolInterruptionPlaceholder(result?.error);
   const showGenericErrorActions = browserComputerNextSteps.length === 0
     && toolErrorActions.show
@@ -296,8 +265,9 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
         </>
       )}
 
-      {/* Result section */}
-      {result && (
+      {/* Result section。已交给后台任务的步骤没有自己的结果：行上显示的是那个任务的真实结局，
+          这里不再摆「未完成 / 不需要处理」之类的占位结果和重试。 */}
+      {result && result.metadata?.code !== 'HANDED_OFF_TO_BACKGROUND' && (
         <div className="animate-fadeIn">
           {!imageResult && !videoResult && !genericMediaAsset && !generatedFileResult && !createdFilePath && (
             <div className="flex items-center gap-2 text-xs font-medium text-gray-500 mb-2">
@@ -366,13 +336,15 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                   copy={copy}
                 />
               )}
+              {/* The reason and its next step use the full-strength warning ink: the 90% / 60% tints measured
+                  3.97:1 and about 2.4:1 on the light amber panel, below the 4.5:1 readable-text minimum. */}
               {!result.success && !safeBrowserComputerResult ? (
                 <div className="rounded-lg border border-badge-warning/20 bg-amber-500/[0.04] p-3 text-xs">
-                  <div className="font-medium text-badge-warning/90">
+                  <div className="font-medium text-badge-warning">
                     {humanError?.summary ?? copy.genericErrorSummary}
                   </div>
                   {errorDetail && (
-                    <div className="mt-1 text-badge-warning/60">
+                    <div className="mt-1 text-badge-warning">
                       {errorDetail}
                     </div>
                   )}
@@ -387,15 +359,22 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                   )}
                   {userMessage === undefined && !interruptionPlaceholder && !structuredHostReason && !remindersReadDenied && (
                     <>
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-expanded={showRawError}
+                        data-testid="tool-raw-error-toggle"
                         onClick={() => setShowRawError((v) => !v)}
-                        className="mt-2 block text-[11px] text-zinc-500 transition-colors hover:text-zinc-300"
+                        className="mt-2 h-auto px-1.5 py-0.5 text-[11px] font-normal text-zinc-300 hover:text-zinc-100"
                       >
                         {showRawError ? copy.hideRawError : copy.viewRawError}
-                      </button>
+                      </Button>
                       {showRawError && (
-                        <pre className="mt-1.5 max-h-48 overflow-auto scrollbar-hidden whitespace-pre-wrap break-words rounded-md border border-zinc-800/50 bg-gray-900/50 p-2 text-[11px] text-zinc-500">
+                        <pre
+                          data-testid="tool-raw-error-content"
+                          className="mt-1.5 max-h-48 overflow-auto scrollbar-hidden whitespace-pre-wrap break-words rounded-md border border-zinc-700/60 bg-surface p-2 text-[11px] text-zinc-200"
+                        >
                           {stripAnsiCodes(displayError || '')}
                         </pre>
                       )}
@@ -407,6 +386,9 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                 <JsonHighlight code={JSON.stringify(result.output, null, 2)} error={!result.success} />
               ) : (
                 <CappedResultBody
+                  toolCallId={toolCall.id}
+                  markdown={result.success && userMessage === undefined && !displayError && !safeBrowserComputerResult
+                    && typeof result.output === 'string' && readSessionTask(result.metadata)?.outcome === 'status'}
                   text={
                     userMessage !== undefined || (!safeBrowserComputerResult && displayError)
                       ? stripAnsiCodes(displayError ?? '')
@@ -602,6 +584,10 @@ export function getBrowserComputerNextSteps(
           includeScreenshot: false,
         });
         if (response?.success) {
+          const snapshot = isRecord(response.data) ? response.data.snapshot : null;
+          const appName = isRecord(snapshot) && typeof snapshot.appName === 'string' ? snapshot.appName : '';
+          const skipped = windowReadSkippedOutcome(snapshot, appName && `${recovery.frontmostApp}: ${appName}`, recovery);
+          if (skipped) return skipped;
           return {
             status: 'success',
             text: [
@@ -632,6 +618,9 @@ export function getBrowserComputerNextSteps(
             limit: 12,
           });
           if (response?.success) {
+            const metadata = isRecord(response.data) ? response.data.metadata : null;
+            const skipped = windowReadSkippedOutcome(metadata, `${recovery.targetApp}: ${targetApp}`, recovery);
+            if (skipped) return skipped;
             return {
               status: 'success',
               text: [
@@ -851,6 +840,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function formatRecoveryFailure(title: string): string {
   return title;
+}
+
+// 未授权时被动读取不读窗口内容，只带 windowReadCode；不能当成「已观察 / 已准备」交付。
+function windowReadSkippedOutcome(
+  read: unknown,
+  appLine: string,
+  copy: RecoveryCopy,
+): BrowserComputerRecoveryOutcome | null {
+  if (!isRecord(read) || read.windowReadCode !== SYSTEM_EVENTS_NOT_GRANTED) return null;
+  return {
+    status: 'failed',
+    text: [copy.windowReadNotGranted, appLine].filter(Boolean).join('\n'),
+  };
 }
 
 function summarizeComputerSurfaceState(data: unknown, copy: RecoveryCopy): string[] {

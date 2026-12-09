@@ -25,10 +25,12 @@ import { CronCloudCreateNotice } from '../../cron/CronCloudCreateNotice';
 import { useScheduleEstimateHistory } from '../../cron/useScheduleEstimateHistory';
 import { buildScheduleConfirmRows } from './scheduleConfirm';
 
+import { CronPreapprovalReview, useCronPreapprovalReview } from '../../cron/CronPreapprovalReview';
+
 interface ScheduleConfirmCardProps {
   draft: PendingScheduleDraft;
   confirming: boolean;
-  onConfirm: () => void | Promise<unknown>;
+  onConfirm: (preapprovalConfirmation?: string) => void | Promise<unknown>;
   onDismiss: () => void;
   /** 卡内编辑（时间/通知判据）写回待确认草案；缺省时卡片只读（与旧行为一致）。 */
   onDraftChange?: (next: PendingScheduleDraft) => void;
@@ -119,6 +121,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
 }) => {
   const { t, language } = useI18n();
   const labels = t.scheduleConfirm;
+  const preapproval = useCronPreapprovalReview(draft.input.action, undefined, draft.draftId);
   const cc = t.cronCenter;
   const estimateHistory = useScheduleEstimateHistory(draft.input);
   const rows = useMemo(
@@ -388,7 +391,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
         />
       </div>
 
-      <div className="mt-2.5 space-y-1.5">
+      <div data-schedule-confirm-body className="mt-2.5 min-h-0 max-h-[30dvh] space-y-1.5 overflow-y-auto">
         {rows.map((row) => (
           <div
             key={row.key}
@@ -410,6 +413,11 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
             onChange={(event) => onDraftChange({ ...draft, creationErrorCode: undefined, input: { ...draft.input, runsOn: event.target.value === 'cloud' ? 'cloud' : 'local' } })}
           />
         </label>}
+        {draft.input.schedule.type !== 'event' && draft.input.runsOn === 'cloud' && (
+          <p data-testid="schedule-confirm-cloud-guard-hint" className="text-[11px] text-badge-accent/60 leading-relaxed">
+            {cc.cloudPointAutonomous}
+          </p>
+        )}
         {draft.creationErrorCode === CRON_CLOUD_NOT_CONFIGURED && <CronCloudCreateNotice
           onSettings={() => {
             useScheduleSettingsDraftStore.getState().stashDraft({ ...draft, creationErrorCode: undefined });
@@ -542,8 +550,10 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
             </div>
           </div>
         )}
+        <div className="pt-1 empty:hidden">
+          <CronPreapprovalReview review={preapproval} disabled={confirming} />
+        </div>
       </div>
-
       <div className="flex items-center justify-end gap-2 pt-2.5">
         <Button
           type="button"
@@ -559,9 +569,14 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
           type="button"
           data-schedule-confirm-submit
           size="sm"
-          onClick={() => void onConfirm()}
+          onClick={() => {
+            if (preapproval.blocked) return;
+            void Promise.resolve(onConfirm(preapproval.confirmation)).then((saved) => {
+              if (saved === false) preapproval.refresh();
+            });
+          }}
           loading={confirming}
-          disabled={Boolean(eventViolation) || groupNamedUnresolved}
+          disabled={Boolean(eventViolation) || groupNamedUnresolved || preapproval.blocked}
           leftIcon={<Check className="h-3 w-3" />}
         >
           {labels.confirm}

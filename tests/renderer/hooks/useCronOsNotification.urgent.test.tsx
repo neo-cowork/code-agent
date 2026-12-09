@@ -2,6 +2,7 @@
 import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../src/shared/constants';
 import { CRON_FAILURE_CODE } from '../../../src/shared/utils/cronFailureClassification';
 import { cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
@@ -34,12 +35,21 @@ afterEach(() => {
 
 describe('useCronOsNotification urgent 转发', () => {
   it('把事件的 urgent 传给 postOsNotification，缺省为 false', () => {
-    renderHook(() => useCronOsNotification({} as never, () => {}));
-    expect(handlers.show).toBeTruthy();
-    handlers.show!({ id: '1', title: '任务失败 - A', body: 'b', sessionId: 's', urgent: true });
-    handlers.show!({ id: '2', title: '任务完成 - A', body: 'b', sessionId: 's' });
-    expect(postOsNotification.mock.calls[0][1]).toMatchObject({ urgent: true });
-    expect(postOsNotification.mock.calls[1][1]).toMatchObject({ urgent: false });
+    vi.useFakeTimers();
+    try {
+      renderHook(() => useCronOsNotification({} as never, () => {}));
+      expect(handlers.show).toBeTruthy();
+      handlers.show!({ id: '1', title: '任务失败 - A', body: 'b', sessionId: 's', urgent: true });
+      handlers.show!({ id: '2', title: '任务完成 - A', body: 'b', sessionId: 's' });
+      // urgent 且非失败 = needs-input，按会话攒满折叠窗才发，所以按 id 取各自那次调用。
+      vi.advanceTimersByTime(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+      const flagsFor = (id: string) => postOsNotification.mock.calls.find(([, flags]) => flags.id === id)?.[1];
+      expect(postOsNotification).toHaveBeenCalledTimes(2);
+      expect(flagsFor('1')).toMatchObject({ urgent: true });
+      expect(flagsFor('2')).toMatchObject({ urgent: false });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

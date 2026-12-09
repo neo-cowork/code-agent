@@ -1,6 +1,6 @@
 import * as fs from 'fs/promises';
-import * as os from 'os';
 import * as path from 'path';
+import { resolveWrittenFileArtifactRole } from '../../../../shared/contract/artifactRoleRegistry';
 import type {
   ToolHandler,
   ToolModule,
@@ -16,22 +16,10 @@ import { appendSchema as schema } from './append.schema';
 import { getFileMutationActorId } from './fileMutationIdentity';
 import { guardSkillOfficialSections } from '../../../security/skillOfficialSectionGuard';
 import { existingPathWriteRefusal } from '../../utils/textEncodingGuard';
+import { resolveInputPath } from '../../utils/resolveInputPath';
 
 const LOCK_HOLD_TIMEOUT_MS = 60_000;
 const LOCK_WAIT_TIMEOUT_MS = 10_000;
-
-function expandTilde(filePath: string): string {
-  if (!filePath) return filePath;
-  if (filePath === '~') return os.homedir();
-  if (filePath.startsWith('~/')) return path.join(os.homedir(), filePath.slice(2));
-  return filePath;
-}
-
-function resolveInputPath(inputPath: string, workingDir: string): string {
-  const expanded = expandTilde(inputPath);
-  if (path.isAbsolute(expanded)) return expanded;
-  return path.join(workingDir, expanded);
-}
 
 class AppendHandler implements ToolHandler<Record<string, unknown>, string> {
   readonly schema = schema;
@@ -147,7 +135,7 @@ class AppendHandler implements ToolHandler<Record<string, unknown>, string> {
           `${final ? ', final chunk' : ''})`,
         meta: {
           artifact: await createFileArtifact(resolvedPath, schema.name, ctx, {
-            role: 'deliverable',
+            role: resolveWrittenFileArtifactRole(resolvedPath),
             metadata: {
               final,
               appendedChars: content.length,

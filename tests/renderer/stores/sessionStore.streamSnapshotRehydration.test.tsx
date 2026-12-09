@@ -4,6 +4,9 @@
 // 真实 applyConversationStreamEvent，不 mock 投影/model 层）：
 //   重水化（DB 消息 + 非 final streamSnapshot）→ partial 上屏 → 后续流式事件按 turnId
 //   寻址接上 → 'message' 提交事件落账不重复。
+import React from 'react';
+import { render } from '@testing-library/react';
+import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, Session, StreamRecoverySnapshot } from '../../../src/shared/contract';
 import type { TraceTurn } from '../../../src/shared/contract/trace';
@@ -140,6 +143,44 @@ describe('F4 切回重水化：streamSnapshot partial 合入与流式续接', ()
     });
   });
 
+  it.each([undefined, 'app-restart'] as const)(
+    'renders a background session-work snapshot on reload (reason: %s)',
+    async (interruptionReason) => {
+      const session = makeSession(makeSnapshot({
+        runId: 'session-work-test',
+        content: '',
+        reasoning: '',
+        toolCalls: [{ id: 'write-1', name: 'Write', arguments: '{' }],
+        interruptionReason,
+      }), { activeRun: false, status: 'running' });
+      mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => ({
+        success: true,
+        data: action === 'load' ? session : [],
+      }));
+
+      await useSessionStore.getState().switchSession(session.id);
+      const { messages } = useSessionStore.getState();
+      const turn = projectTurns(messages, session.id, false).turns.at(-1);
+      expect(turn).toBeDefined();
+      if (!turn) throw new Error('Expected the recovered turn');
+      const node = turn.nodes.find((candidate) => candidate.toolCall?.id === 'write-1');
+      expect(node?.metadata?.streamRecovery).toBeDefined();
+      expect(node?.toolCall?.success).toBeUndefined();
+      const view = render(<TurnCard turn={turn} sessionId={session.id} isLastTurn />);
+      try {
+        if (interruptionReason) {
+          expect(view.getByTestId('interrupt-timeline-step').textContent).toContain('应用重启时中断');
+        } else {
+          expect(view.queryByTestId('interrupt-timeline-step')).toBeNull();
+          expect(view.container.textContent).toContain('写入中…');
+          expect(useAppStore.getState().processingSessionIds.has(session.id)).toBe(true);
+        }
+      } finally {
+        view.unmount();
+      }
+    },
+  );
+
   it('重水化把非 final snapshot 合入为 streaming assistant 消息，partial 经真实投影上屏，后续流式事件无缝接上', async () => {
     await useSessionStore.getState().switchSession('session-1');
 
@@ -177,8 +218,7 @@ describe('F4 切回重水化：streamSnapshot partial 合入与流式续接', ()
     const overlaidTurn = overlaid.turns[overlaid.turns.length - 1];
     expect(turnText(overlaidTurn)).toBe('已经生成的部分，切走期间的后续');
 
-    // 5) 模型 iteration 提交（'message' 事件，host 落库同款内容）：按 turnId 找到同一条
-    //    消息落账，不新增重复消息；accumulator 被消费后投影内容不翻倍。
+    // 5) 提交按 turnId 找到草稿，用落库 id 替换它；accumulator 被消费后投影内容不翻倍。
     useStreamingMessageAccumulatorStore.getState().consumeDelta(SNAPSHOT_TURN_ID);
     applyConversationStreamEvent(
       {
@@ -195,8 +235,8 @@ describe('F4 切回重水化：streamSnapshot partial 合入与流式续接', ()
       makeRealActions(),
     );
     const committed = useSessionStore.getState().messages;
-    expect(committed.filter((message) => message.role === 'assistant' && message.id === SNAPSHOT_TURN_ID)).toHaveLength(1);
-    expect(committed.find((message) => message.id === SNAPSHOT_TURN_ID)?.content)
+    expect(committed.map((message) => message.id)).toEqual(['u-1', 'a-1', 'u-2', 'host-msg-1']);
+    expect(committed.find((message) => message.id === 'host-msg-1')?.content)
       .toBe('已经生成的部分，切走期间的后续');
 
     const finalProjection = projectTurns(committed, 'session-1', false);

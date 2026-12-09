@@ -67,6 +67,26 @@ describe('validateUserPermissionRule', () => {
       expect(validateUserPermissionRule(rule, 'allow'), rule).toEqual({ ok: true });
     }
   });
+
+  it.each(ALLOW_ALL_BASH)('rejects preapprove for %s', (rule) => {
+    expect(validateUserPermissionRule(rule, 'preapprove')).toEqual({ ok: false, reason: 'allow_all_bash' });
+  });
+});
+
+describe('protected connector rules', () => {
+  it.each(['mail_send', 'calendar_delete_event', 'mcp__billing__payment.create'])(
+    'rejects new Allow for %s, including through the settings validator',
+    (tool) => {
+      expect(validateUserPermissionRule(tool, 'allow')).toEqual({ ok: false, reason: 'protected_action' });
+      expect(validateUserPermissionRule(tool, 'preapprove')).toEqual({ ok: false, reason: 'protected_action' });
+      expect(validateUserPermissionRule(tool, 'ask')).toEqual({ ok: true });
+      expect(validateUserPermissionRule(tool, 'deny')).toEqual({ ok: true });
+      expect(() => assertValidUserPermissionRules({ allow: [tool] }, { allow: [] })).toThrow('Invalid permission rule');
+      const engine = freshEngine();
+      engine.loadUserRules({ allow: [tool] }, 'external');
+      expect(engine.getRules().some((rule) => rule.id === `user-allow-${tool}`)).toBe(false);
+    },
+  );
 });
 
 describe('assertValidUserPermissionRules skips lists echoed from storage', () => {
@@ -120,6 +140,7 @@ describe('editor-accepted rules are the rules the engine loads', () => {
     malformed: 'malformed',
     specifierNotSupported: 'specifier',
     allowAllBash: 'allow all',
+    protectedAction: 'protected action',
   };
   const accepted = [...ACCEPTED_ALLOW, ...NARROW_BASH, 'Write(/etc/*)', 'Glob(src/**)', 'ListDirectory'];
   const rejected = ['', '   ', 'Bash(', '(x)', 'Bash()', 'Network(*)', 'WebFetch(example.com)', ...ALLOW_ALL_BASH];

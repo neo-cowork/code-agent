@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import type { JevAnswers, JevSystemOneCall } from '../../../../../src/shared/constants/jevQuestions';
+import type { JevAnswers, JevSystemOneCall, JevTypeValueMiss } from '../../../../../src/shared/constants/jevQuestions';
 import type { JevCapturedSnapshot } from '../../../../../src/host/services/infra/browser/jevBrowserSnapshotPrep';
 import type { BrowserDomSnapshot, BrowserTargetRef } from '../../../../../src/host/services/infra/browser/types';
 import { resolveBrowserJevStep } from '../../../../../src/host/agent/runtime/browser/jevBrowserStep';
@@ -167,7 +167,7 @@ export async function runLoop(
     jevBudgetUsd?: number;
   },
   ctx: ToolContext = context(),
-  extra?: { quickType?: ((prompt: string) => Promise<string | null>) | null },
+  extra?: { quickType?: ((prompt: string) => Promise<string | JevTypeValueMiss>) | null },
 ) {
   vi.stubEnv('CODE_AGENT_BROWSER_JEV_STEP', '1');
   const driver = resolveBrowserJevStep({

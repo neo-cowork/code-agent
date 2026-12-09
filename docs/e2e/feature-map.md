@@ -23,8 +23,8 @@
 | F08 | 「放后台去做，做完告诉我」 | web | tests/e2e/task-panel-session-tasks.spec.ts | real-runtime（本单真跑） |
 | F09 | 跑到一半点停止 | web | tests/e2e/run-lifecycle-stability.spec.ts | hermetic-protocol |
 | F10 | 丢一个 xlsx / PDF / 图片让它分析 | web | none | real-runtime（本单真跑） |
-| F11 | 「打开这个网页告诉我讲了什么」 | shell | none | 真机批 |
-| F12 | 网站要登录，我接手登录后让它继续 | shell | none | 真机批 |
+| F11 | 「打开这个网页告诉我讲了什么」 | web | scripts/e2e-core/browserFlow.ts | real-runtime（核心路径跑批真跑） |
+| F12 | 网站要登录，我接手登录后让它继续 | web | scripts/e2e-core/browserFlow.ts | real-runtime（核心路径跑批真跑） |
 | F13 | 开会时录音，会后看纪要 | shell | none | 真机批 |
 | F14 | 「记住我的周报格式」→ 新会话里用上 | web | none | real-runtime（本单真跑，确认由脚本代答） |
 | F15 | 「每周一早上 9 点帮我整理周报」 | web | tests/e2e/cronEditorFooterVisible.spec.ts（只验编辑器布局） | hermetic-protocol |
@@ -35,7 +35,7 @@
 ## 流程卡
 
 ### F01 — 新建日程（自然语言 + 写入审批）
-- **Preconditions**: surface shell；已授权系统日历；已配置模型；新会话。
+- **Preconditions**: surface shell；已授权系统日历；挂靠脚本模式（`--slot`）另需专属日历（环境变量 `NEO_E2E_CALENDAR`）且完全访问授权，事件标题带本次运行标记（`E2E-<6 hex>`）；已配置模型；新会话。
 - **Steps**: 1. 在输入框说「明天下午三点帮我约个评审会」并发送。2. 出现审批卡，核对时间 / 标题。3. 点「创建」。
 - **Selectors**: `testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`；`testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「创建」「取消」见 `src/renderer/i18n/decisionCard.ts`（`optionCreateItem` / `optionDenyCreate`）。
 - **Expected UI**: 审批卡标题是日程语义（不是「执行工具」），点「创建」后卡片收起，回复里说明已创建及时间。
@@ -44,7 +44,7 @@
 - **Proof**: 原生 EventKit 只在壳里，Web 构建跑不了；靠 hermetic 审批卡形状测试 + 真机批。
 
 ### F02 — 修改日程
-- **Preconditions**: surface shell；日历里已有 F01 创建的事件。
+- **Preconditions**: surface shell；专属日历（`NEO_E2E_CALENDAR`）已完全访问授权，事件标题带本次运行标记（`E2E-<6 hex>`）；日历里已有带本次标记的评审会事件（挂靠脚本经同一聊天 + 审批路径先创建）。
 - **Steps**: 1. 说「把评审会改到四点」。2. 审批卡点「更新」。
 - **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案见 `src/renderer/i18n/decisionCard.ts`（`optionUpdate`）。
 - **Expected UI**: 卡片展示改前 / 改后时间；确认后回复写明新时间。
@@ -53,7 +53,7 @@
 - **Proof**: 真机批（EventKit）。
 
 ### F03 — 删除日程并撤销
-- **Preconditions**: surface shell；日历里有一个事件。
+- **Preconditions**: surface shell；专属日历（`NEO_E2E_CALENDAR`）已完全访问授权；日历里有一个带本次运行标记（`E2E-<6 hex>`）的事件（挂靠脚本经同一聊天 + 审批路径先创建）。
 - **Steps**: 1. 说「把明天的评审会删了」。2. 审批卡点「删除」。3. 回复里出现「撤销」按钮，点它。
 - **Selectors**: `testid:calendar-delete-undo` @ `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/CalendarDeleteUndo.tsx`；`testid:calendar-delete-undone` @ `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/CalendarDeleteUndo.tsx`；`testid:calendar-delete-undo-failed` @ `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/CalendarDeleteUndo.tsx`。
 - **Expected UI**: 删除后出现撤销入口；点后变为已撤销状态；日历里事件回来。
@@ -62,7 +62,7 @@
 - **Proof**: 撤销组件单测（hermetic）+ 真机批。
 
 ### F04 — 查看日程
-- **Preconditions**: surface shell；已授权日历；本周有若干事件。
+- **Preconditions**: surface shell；专属日历（`NEO_E2E_CALENDAR`）已完全访问授权；已配置模型；本周有若干事件。
 - **Steps**: 1. 说「我这周日程怎么样」。
 - **Selectors**: `testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`；`testid:turn-run-header` @ `src/renderer/components/features/chat/TurnCard.tsx`。
 - **Expected UI**: 不弹审批（只读）；回复按天列出事件，数量与系统日历一致。
@@ -125,22 +125,22 @@
 - **Proof**: 本单真跑：`realrun2/db-4.json` 最终回复含「华东区 3 月卖得最好，150,000 元」，合计 405,000 / 663,000 与表一致。
 
 ### F11 — 浏览器读网页
-- **Preconditions**: surface shell；托管浏览器可用。
-- **Steps**: 1. 说「打开 https://example.com 告诉我讲了什么」。2. 看工作台里的浏览器窗口。
-- **Selectors**: `testid:browser-agent-window-stage` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-address-input` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-surface-content` @ `src/renderer/components/features/browser/BrowserSurfaceContent.tsx`。
-- **Expected UI**: 浏览器窗口显示该页，地址栏地址一致；回复概括页面内容。
-- **Observable**: `tool_execution_events.tool_name` 为 `browser_navigate` 或 `browser_action`，complete success。
-- **Failure looks like**: 用户说「打开网页」被当成 shell `open` 命令；窗口空白；回复编造内容。
-- **Proof**: 真机批（托管浏览器是壳能力）。
+- **Preconditions**: surface web；托管浏览器可用；`prepare` 在 `127.0.0.1` 空闲端口起本机测试网页（关键事实由页面脚本在加载后渲染，纯文本抓取看不到）。
+- **Steps**: 1. 让 Neo 用浏览器打开本机测试网页并说明页面内容。2. 工作台里的浏览器窗口显示该页面，回复给出脚本渲染出的关键信息。
+- **Selectors**: `testid:browser-agent-window-stage` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-frame` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-terminal-frame` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-address-input` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-surface-content` @ `src/renderer/components/features/browser/BrowserSurfaceContent.tsx`。
+- **Expected UI**: 浏览器窗口显示该测试页，地址栏指向该本机地址；回复给出脚本渲染的开放地点与入场核验码。
+- **Observable**: `tool_execution_events.tool_name` 为 `Browser`、`browser_navigate` 或 `browser_action`，`phase='complete'` 且 `status='success'`；无 `Bash` / `web_fetch` 等非浏览器读页工具。
+- **Failure looks like**: 用户说「打开网页」被当成 shell 命令或普通 HTTP 抓取；窗口空白；回复编造或漏掉脚本渲染内容。
+- **Proof**: 核心路径跑批（`npm run test:e2e:core -- --only F11`，`scripts/e2e-core/browserFlow.ts`）。
 
 ### F12 — 浏览器人工接管（登录）
-- **Preconditions**: surface shell；目标站点需要登录。
-- **Steps**: 1. 让 Neo 访问需登录站点。2. 出现接管提示条，用户在窗口里登录。3. 点「继续」。
-- **Selectors**: `testid:browser-human-takeover-bar` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`；`testid:browser-human-takeover-continue` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`；`testid:browser-takeover-park-continue` @ `src/renderer/components/features/surfaceExecution/BrowserTakeoverParkCard.tsx`。
-- **Expected UI**: 提示条出现并说明要用户做什么；点继续后任务接着往下跑，不重新登录。
-- **Observable**: 接管前后 `tool_execution_events` 属同一回合；继续后出现新的 `browser_action` success。
-- **Failure looks like**: 提示条不出现，任务卡死；点继续后丢失登录态；把密码让用户贴进聊天。
-- **Proof**: 真机批。
+- **Preconditions**: surface web；托管浏览器可用；`prepare` 在 `127.0.0.1` 空闲端口起需登录测试站点（受保护页未登录时跳转到登录页，点测试账号登录控件写 Cookie 后跳回受保护页并显示专属口令）。
+- **Steps**: 1. 让 Neo 打开需登录的本机测试页，说明由自己登录，登好后再读页面口令。2. 出现接管提示条，用户在浏览器画面里点测试账号登录控件。3. 点「好了」，等待回复给出受保护页上的专属口令。
+- **Selectors**: `testid:browser-agent-window-stage` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-frame` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-human-takeover-bar` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`；`testid:browser-human-takeover-continue` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`（Neo 请求人工接管时按钮文案为「好了」，见 `src/renderer/i18n/workbenchTabs.ts` 的 `takeoverDone`）；`testid:browser-takeover-park-continue` @ `src/renderer/components/features/surfaceExecution/BrowserTakeoverParkCard.tsx`。
+- **Expected UI**: 提示条出现并说明需用户操作，按钮显示「好了」；用户在浏览器画面里点登录控件完成登录后点「好了」，任务接着往下跑并读出受保护页专属口令，聊天里不输入密码。
+- **Observable**: 同一会话 `tool_execution_events` 先有 `Browser` / `browser_action`（`wait_for_user`）成功，点「好了」后继续出现新的 `Browser` / `browser_action` complete success。
+- **Failure looks like**: 提示条不出现，任务卡死；画面点击未透传导致未登录；点「好了」后丢失登录态；把密码让用户贴进聊天。
+- **Proof**: 核心路径跑批（`npm run test:e2e:core -- --only F12`，`scripts/e2e-core/browserFlow.ts`）。
 
 ### F13 — 会议记录
 - **Preconditions**: surface shell；麦克风 / 系统音频授权。
@@ -153,12 +153,12 @@
 
 ### F14 — 记忆写入并在新会话召回
 - **Preconditions**: surface web；记忆开启（默认自动）。
-- **Steps**: 1. 说「记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万」。2. 先出现第一个弹窗「确认用户规则」（不是审批卡），点「确认保存规则」；2 分钟内不点会自动关闭、本次不写入。3. 紧接着出现第二个确认：普通审批卡（`permission-card`，同 F05），因为记忆文件写在项目目录外；点「允许」。两个都点了才会写入。4. 新开一个会话说「帮我起草这周周报」。
+- **Steps**: 1. 说「记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万」。2. 先出现第一个弹窗「确认用户规则」（不是审批卡），点「确认保存规则」；2 分钟内不点会自动关闭、本次不写入。3. 确认之后不再出现第二个确认，也不再出现「写入项目目录外」审批卡；助手回复已记住。4. 新开一个会话说「帮我起草这周周报」。
 - **Selectors**: 确认弹窗是 `src/renderer/components/features/memory/MemoryConfirmModal.tsx`，**没有 data-testid**，用可见文字定位：标题「确认用户规则」、按钮「确认保存规则」（文案在 `src/renderer/i18n/zh.ts` 的 `memory.confirmDirectiveTitle` / `confirmDirectiveSave`）；超时常量 `MEMORY_TIMEOUTS.DIRECTIVE_CONFIRM` = 120000 毫秒（`src/shared/constants/timeouts.ts`）；`testid:sidebar-new-task` @ `src/renderer/components/features/sidebar/SidebarNewTaskRow.tsx`；`testid:memory-settings-tab` @ `src/renderer/components/features/settings/tabs/MemoryTab.tsx`；`testid:memory-entry-row` @ `src/renderer/components/features/settings/tabs/MemoryEntriesManager.tsx`。
 - **Expected UI**: 第一轮明确说「已记住」；设置里记忆列表多一条；第二个会话的草稿直接用三段式。
-- **Observable**: 成功：`<home>/.code-agent/memory/` 下出现新的 .md 文件，`Write` 的 `tool_execution_events` 为 complete success；`permission_decisions` 有一行 `tool_name='Write'`、`final_outcome='allow'`、`history_outcome='ask-approved'`，`trace_json` 里规则为 `W3: outside_project`（「写入项目目录外」，由第二个审批卡产生）；第二个会话的工具事件里有对该文件的 `Read`。「确认用户规则」弹窗本身不写 `permission_decisions`，那一行只来自第二个审批卡。失败（第一个弹窗没点或超时）：`Write` 工具结果带错误码 `DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED`，文案含「确认窗口等了 2 分钟没有等到响应，已自动关闭，这次没有写入」，目录里没有新文件，也没有 `Write` 的 `permission_decisions` 行。
-- **Failure looks like**: 说「记住了」但没落盘；每次新会话都忘；写入被拦了却不告诉用户；第一个弹窗点了但第二个审批卡没人答，`Write` 被拒或超时（`permission_decisions` 为 `deny`），文件不存在；用户只知道点了一次确认却不知道还有第二个。
-- **Proof**: 本单真跑闭环成功（`realrun3`）：脚本在 `/api/events` 收到 `memory:confirm-request` 后向 `/api/memory/confirm-response` 回 `confirmed:true`（`confirm-responses.jsonl` t=1794931748146，等价于点「确认保存规则」）；随后同一次 `Write` 又走普通权限分类，`realrun3/db-3.json:522` `"history_outcome": "ask-approved"`、`:525` `"wait_ms": 301590`、`:528` trace 含 `W3: outside_project`；`realrun3/approvals.jsonl:1` `"tool":"Write","response":"allow"`、`"source":"foreground-permission-island"`（由 `--auto-approve` 客户端代答第二个卡）。之后新会话先 `Read` 该文件再按三段式起草。两个点击都不是浏览器真点，标 partial。不回应第一个弹窗的失败形态见 `realrun2/db-4.json:875`。
+- **Observable**: 成功：`<home>/.code-agent/memory/` 下出现新的 .md 文件，`INDEX.md` 里有它的指针行（由宿主自动补，模型不再自己写索引），`Write` 的 `tool_execution_events` 为 complete success；整个过程 `memory:confirm-request` 只有 1 次，`permission_decisions` 没有 `W3: outside_project` 行；第二个会话的工具事件里有对该文件的 `Read`。「确认用户规则」弹窗本身不写 `permission_decisions`。失败（第一个弹窗没点或超时）：`Write` 工具结果带错误码 `DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED`，文案含「确认窗口等了 2 分钟没有等到响应，已自动关闭，这次没有写入」，目录里没有新文件，也没有 `Write` 的 `permission_decisions` 行。
+- **Failure looks like**: 说「记住了」但没落盘；每次新会话都忘；写入被拦了却不告诉用户；点了确认后又冒出第二个确认或「写入项目目录外」审批卡；INDEX.md 没有新文件的指针。
+- **Proof**: （改前历史：当时需要两次确认；现已取消第二个确认）本单真跑闭环成功（`realrun3`）：脚本在 `/api/events` 收到 `memory:confirm-request` 后向 `/api/memory/confirm-response` 回 `confirmed:true`（`confirm-responses.jsonl` t=1794931748146，等价于点「确认保存规则」）；随后同一次 `Write` 又走普通权限分类，`realrun3/db-3.json:522` `"history_outcome": "ask-approved"`、`:525` `"wait_ms": 301590`、`:528` trace 含 `W3: outside_project`；`realrun3/approvals.jsonl:1` `"tool":"Write","response":"allow"`、`"source":"foreground-permission-island"`（由 `--auto-approve` 客户端代答第二个卡）。之后新会话先 `Read` 该文件再按三段式起草。两个点击都不是浏览器真点，标 partial。不回应第一个弹窗的失败形态见 `realrun2/db-4.json:875`。
 
 ### F15 — 定时任务创建并运行
 - **Preconditions**: surface web；已配置模型。

@@ -481,7 +481,7 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
   { name: 'feishuMinutesRead', shortDescription: '读一条飞书妙记的转写、AI 摘要和待办', tags: ['planning', 'search'], aliases: ['Feishu Minutes transcript', 'read lark minutes', '妙记转写', '妙记逐字稿', '妙记链接'], source: 'builtin' },
   {
     name: 'mail',
-    shortDescription: '读取 macOS Mail 中的本地邮件账户、邮箱和邮件内容',
+    shortDescription: '读取邮件账户和邮件，包括直接连接的邮箱',
     tags: ['planning', 'search'],
     aliases: ['mail', 'email', 'mailbox', 'read email'],
     source: 'builtin',
@@ -495,7 +495,7 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
   },
   {
     name: 'mail_send',
-    shortDescription: '通过 macOS Mail 发送真实邮件',
+    shortDescription: '发送真实邮件，也可从直接连接的邮箱发出',
     tags: ['planning'],
     aliases: ['send email', 'mail send', 'send mail'],
     source: 'builtin',
@@ -872,6 +872,8 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     aliases: ['ocr', 'image text', '识别图片文字', '截图找字'],
     source: 'builtin',
   },
+  // Computer Use 插件注册才可加载；不进默认摘要（固定开销不变），靠截屏意图预载 / ToolSearch / 未加载自愈拿到
+  { name: 'screenshot', shortDescription: '截取当前屏幕或指定窗口（Computer Use 插件）', tags: ['vision'], aliases: ['screen capture', 'capture screen', '截屏', '截图', '屏幕截图'], omitFromPromptSummary: true, source: 'builtin' },
   {
     name: 'photo_archive',
     shortDescription: '照片归档：人脸聚类 + 主题分类并入库',
@@ -1128,6 +1130,14 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     source: 'builtin',
   },
   {
+    name: 'propose_skill',
+    shortDescription: '用户描述工作流程并要求先预览、确认后再保存为技能时，起草待确认的技能草稿',
+    tags: ['planning', 'file'],
+    aliases: ['技能草稿', '先预览技能', '预览草稿', '存成技能', 'draft skill', 'preview skill', 'propose skill'],
+    omitFromPromptSummary: true,
+    source: 'builtin',
+  },
+  {
     name: 'SkillCreate',
     shortDescription: '把可复用的工作流固化成 skill（写 SKILL.md，创建前用户确认）',
     tags: ['evolution'],
@@ -1153,7 +1163,7 @@ export const TOOL_ALIASES: Record<string, string> = {
   web_fetch: 'WebFetch',
   browser_action: 'Browser',
   Computer: 'computer_use',
-  screenshot: 'computer_use',
+  // screenshot 不设别名：Computer Use 插件常驻注册它，computer_use 只在 CUA V2 下注册，改名会指向不存在的工具
   ask_user_question: 'AskUserQuestion',
   session_manager: 'SessionManager',
   create_session: 'SessionManager',

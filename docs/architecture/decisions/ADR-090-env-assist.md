@@ -226,6 +226,15 @@ export interface EnvAssistNotice {
 | 额度：无任何可用模型 | 「现有的模型都用不了了，添加一个我就能继续。」 | 「添加模型」→ App 内设置 | 无；诚实停在这里，不假装 |
 | 断网超过 10 分钟 | 「还是没连上网。联网后点一下，我从刚才的地方继续。」 | 「现在继续」（`recheck`） | 保持停车，不丢任务 |
 
+### 8.1 附注（12-02，N-FIX-ENV-ASSIST-S7-RELOGIN-FU1）：登录过期卡「重新登录」点一下就开浏览器
+
+真机上点登录过期卡的「重新登录」，先弹的是 Neo 自己的「授权 MCP 服务器」框（拒绝 / 授权），再点一次才开浏览器。规则改为：**聊天卡发起的 MCP 重新登录**在下面几条同时成立时跳过这个框，直接用默认浏览器打开授权页，用户点卡片这一下就算同意：
+1. 没有 scope 升级（`requiredScope` 为空）；
+2. 作废 token 之前读到的已存 issuer 与这次授权流的 `authorizationServerIssuer` 一致；
+3. 服务器 URL 没变：`serverIdentity` 由名字 + 类型 + URL 哈希而来，URL 一变就没有已存 issuer，第 2 条不成立。
+
+只有 `reauthorizeLoginTarget`（登录过期卡和它的「再试一次」）带这个标记；设置页的重新授权（`mcp.ipc` 的 `reauthorizeServer`）、首次连接、scope 升级、issuer 或 URL 变了，照旧先弹框。实现：`reauthorizeMcpServer(…, { fromChatCard })` 在 MCP OAuth 协调器上放一个按 serverIdentity 的一次性标记，`openAuthorizationWithConsent` 消费它；直开与仍弹框两种结果都记 `info`（`serverName` + `reason`：`card_relogin_same_issuer` / `scope_upgrade` / `issuer_unknown` / `issuer_changed`）；重新授权结束时在 `finally` 清掉标记。依据：VS Code 按 server id + URL 记住 MCP 登录同意（URL 变了要重新同意），竞品连接器「凭据过期，点一下重新授权」。被拒方案：完全去掉这个框（首次连接陌生授权服务器时就少了一道确认）。测试：`tests/unit/mcp/mcpReauthorize.cardConsent.test.ts`。
+
 ## 9. 子工单拆分（已立单）
 
 每张的验收**必须含一次真实用户任务在 web 构建或 Dev 包上的运行 + 截图**，并证明「提示只出现一次 + 授权/安装后任务自己完成」。截图走 `WEB-SHOT-RECIPE`，真跑 Neo 走 `neo-realrun.mjs`（`REALRUN-RECIPE`），引用原始文件里能证明走到了该分支的那一行。

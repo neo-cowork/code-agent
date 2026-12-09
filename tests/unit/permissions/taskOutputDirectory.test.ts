@@ -31,8 +31,10 @@ let dataDir: string;
 const originalDataDir = process.env.CODE_AGENT_DATA_DIR;
 const authorized = (target = path.join(directory, 'minutes.md'), mode: PermissionMode = 'bypassPermissions', sessionId = SESSION) =>
   isTaskOutputPathAuthorized({ sessionId, mode, target, cwd: directory });
+const taskFor = (sessionId: string, userText: string, run: () => Promise<void>, metadata?: MessageMetadata, internal = false) =>
+  withTaskOutputDirectory({ sessionId, userText, metadata, internal }, run);
 const task = (userText: string, run: () => Promise<void>, metadata?: MessageMetadata, internal = false) =>
-  withTaskOutputDirectory({ sessionId: SESSION, userText, metadata, internal }, run);
+  taskFor(SESSION, userText, run, metadata, internal);
 
 beforeEach(() => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-output-data-'));
@@ -141,6 +143,89 @@ describe('explicit task output directory authorization', () => {
     await task('继续', async () => { expect(authorized(path.join(dirA, 'x.md'))).toBe(true); });
     expect(logSpy.warns).toHaveLength(0);
     expect(logSpy.infos.some((e) => e.message === 'Task output directory restored for session')).toBe(true);
+  });
+
+  it('carries a refused directive into derived internal runs of the same session', async () => {
+    const sessionId = `${SESSION}-derived-refusal`;
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+    const dirA = path.join(directory, 'derived-a');
+    const dirB = path.join(directory, 'derived-b');
+    fs.mkdirSync(dirA); fs.mkdirSync(dirB);
+    await taskFor(sessionId, `输出目录：${dirA}`, async () => {
+      expect(authorized(path.join(dirA, 'x.md'), 'bypassPermissions', sessionId)).toBe(true);
+    });
+    await taskFor(sessionId, `输出目录：${dirB}\n不要覆盖旧文件`, async () => {
+      expect(authorized(path.join(dirA, 'x.md'), 'bypassPermissions', sessionId)).toBe(false);
+      expect(authorized(path.join(dirB, 'x.md'), 'bypassPermissions', sessionId)).toBe(false);
+    });
+    expect(logSpy.warns).toEqual([
+      expect.objectContaining({
+        message: expect.stringContaining('directive refused'),
+        meta: { sessionId, reason: 'negation_or_fence' },
+      }),
+    ]);
+
+    logSpy.warns.length = 0; logSpy.infos.length = 0;
+    await taskFor(sessionId, '<drafted_task_plan>再写一份英文版</drafted_task_plan>', async () => {
+      expect(authorized(path.join(dirA, 'x.md'), 'bypassPermissions', sessionId)).toBe(false);
+      expect(authorized(path.join(dirB, 'x.md'), 'bypassPermissions', sessionId)).toBe(false);
+    }, undefined, true);
+    expect(logSpy.warns).toEqual([
+      expect.objectContaining({
+        message: 'Task output directory restore skipped for derived run after refused directive',
+        meta: { sessionId, reason: 'negation_or_fence' },
+      }),
+    ]);
+    expect(logSpy.infos.some((e) => e.message === 'Task output directory restored for session')).toBe(false);
+  });
+
+  it('clears the remembered refusal on a plain visible continue, so later internal runs restore again', async () => {
+    const sessionId = `${SESSION}-derived-cleared`;
+    getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
+    const dirA = path.join(directory, 'cleared-a');
+    const dirB = path.join(directory, 'cleared-b');
+    fs.mkdirSync(dirA); fs.mkdirSync(dirB);
+    await taskFor(sessionId, `输出目录：${dirA}`, async () => undefined);
+    await taskFor(sessionId, `输出目录：${dirB}\n不要覆盖旧文件`, async () => undefined);
+
+    logSpy.warns.length = 0; logSpy.infos.length = 0;
+    await taskFor(sessionId, '继续', async () => {
+      expect(authorized(path.join(dirA, 'x.md'), 'bypassPermissions', sessionId)).toBe(true);
+    });
+    expect(logSpy.warns).toHaveLength(0);
+    expect(logSpy.infos.some((e) => e.message === 'Task output directory restored for session')).toBe(true);
+
+    logSpy.warns.length = 0; logSpy.infos.length = 0;
+    await taskFor(sessionId, '<background_task_hidden_wake>继续</background_task_hidden_wake>', async () => {
+      expect(authorized(path.join(dirA, 'x.md'), 'bypassPermissions', sessionId)).toBe(true);
+    }, undefined, true);
+    expect(logSpy.warns).toHaveLength(0);
+    expect(logSpy.infos.some((e) => e.message === 'Task output directory restored for session'
+      && (e.meta as { sessionId?: string }).sessionId === sessionId)).toBe(true);
+  });
+
+  it('does not let a refusal in one session affect internal runs of another session', async () => {
+    const sessionX = `${SESSION}-refusal-x`;
+    const sessionY = `${SESSION}-refusal-y`;
+    getPermissionModeManager().setSessionMode(sessionX, 'bypassPermissions', true);
+    getPermissionModeManager().setSessionMode(sessionY, 'bypassPermissions', true);
+    const dirX = path.join(directory, 'session-x');
+    const dirY = path.join(directory, 'session-y');
+    const refusedDir = path.join(directory, 'session-x-refused');
+    fs.mkdirSync(dirX); fs.mkdirSync(dirY); fs.mkdirSync(refusedDir);
+    await taskFor(sessionX, `输出目录：${dirX}`, async () => undefined);
+    await taskFor(sessionY, `输出目录：${dirY}`, async () => undefined);
+    await taskFor(sessionX, `输出目录：${refusedDir}\n不要覆盖旧文件`, async () => undefined);
+    expect(logSpy.warns.some((e) => e.message === 'Task output directory directive refused; session grant restore skipped'
+      && (e.meta as { sessionId?: string }).sessionId === sessionX)).toBe(true);
+
+    logSpy.warns.length = 0; logSpy.infos.length = 0;
+    await taskFor(sessionY, '<drafted_task_plan>继续另一会话</drafted_task_plan>', async () => {
+      expect(authorized(path.join(dirY, 'x.md'), 'bypassPermissions', sessionY)).toBe(true);
+    }, undefined, true);
+    expect(logSpy.warns).toHaveLength(0);
+    expect(logSpy.infos.some((e) => e.message === 'Task output directory restored for session'
+      && (e.meta as { sessionId?: string }).sessionId === sessionY)).toBe(true);
   });
 
   it('any refused directive revives neither folder; the refusal reason is logged', async () => {

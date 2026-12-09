@@ -7,6 +7,7 @@ import {
 } from '../../../src/renderer/utils/agentActivity';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
+import { humanizeToolStep } from '../../../src/renderer/utils/humanizeToolStep';
 import type { PermissionRequest } from '../../../src/shared/contract/permission';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import type { LastToolStep } from '../../../src/shared/contract/backgroundTask';
@@ -17,7 +18,7 @@ describe('describeLastToolStep', () => {
       tool: 'Read',
       target: '/repo/spec.md',
       at: 1,
-    }, zh)).toBe('读取了 /repo/spec.md');
+    }, zh)).toBe('读取了 spec.md');
   });
 
   it('Bash step shows its usable description, never the command', () => {
@@ -31,6 +32,44 @@ describe('describeLastToolStep', () => {
 
   it('does not invent activity when no tool step exists', () => {
     expect(describeLastToolStep(undefined, zh)).toBeUndefined();
+  });
+
+  it.each(['Read', 'Write', 'Edit'] as const)('failed %s activity uses the chat-stream failed wording in zh and en, never the success tone', (tool) => {
+    const target = '/workspace/weekly-figures-missing.txt';
+    const step: LastToolStep = { tool, target, callId: 'call-1', failed: true, at: 1 };
+    const args = {
+      file_path: target,
+      output_path: target,
+      path: target,
+      notebook_path: target,
+      command: target,
+      agentId: target,
+      target,
+    };
+    for (const t of [zh, en]) {
+      const status = resolveAgentActivityStepStatus({ step, working: false, activityIds: ['task-1'] });
+      expect(status).toBe('failed');
+      const label = describeLastToolStep(step, t, status);
+      expect(label).toBe(humanizeToolStep(tool, args, t, undefined, 'failed'));
+      for (const successTone of ['读取了', '写入了', '编辑了', 'Read ', 'Wrote ', 'Edited ']) {
+        expect(label).not.toContain(successTone);
+      }
+    }
+  });
+
+  it('keeps pending-approval ahead of a failed outcome flag', () => {
+    const step: LastToolStep = { tool: 'Read', target: '/repo/spec.md', failed: true, at: 1 };
+    expect(resolveAgentActivityStepStatus({
+      step,
+      working: true,
+      activityIds: ['task-1'],
+      sessionId: 'session-1',
+      permission: {
+        pendingPermissionRequest: mailRequest({ tool: 'Read' }),
+        pendingPermissionSessionId: 'session-1',
+        queuedPermissionRequests: {},
+      },
+    })).toBe('pending-approval');
   });
 
   it('humanizes agent conversation through the same vocabulary', () => {

@@ -12,6 +12,7 @@ type TaskEvent = { type: string; sessionId: string; data?: unknown };
 
 const runtime = vi.hoisted(() => ({
   perSessionLimit: 2,
+  uiLanguage: 'zh' as 'zh' | 'en',
   listeners: new Set<(event: TaskEvent) => void>(),
   observers: new Set<(sessionId: string, event: AgentEvent, taskId?: string) => void>(),
   startBackgroundTask: vi.fn<(
@@ -76,7 +77,10 @@ vi.mock('../../src/host/services/roleAssets/roleAssetService', () => ({
   buildRoleContextBlock: vi.fn(async () => null),
 }));
 vi.mock('../../src/host/services/core/configService', () => ({
-  getConfigService: () => ({ onSettingsUpdated: vi.fn(), getSettings: () => ({ ui: { language: 'zh' }, voice: { live: {} } }) }),
+  getConfigService: () => ({
+    onSettingsUpdated: vi.fn(),
+    getSettings: () => ({ ui: { language: runtime.uiLanguage }, voice: { live: {} } }),
+  }),
 }));
 vi.mock('../../src/host/services/planning/taskStore', () => ({ getIncompleteTasks: () => [] }));
 vi.mock('../../src/host/services/infra/sessionManager', () => ({
@@ -118,10 +122,22 @@ function latest(id: string): VoiceWorkItem | undefined {
   return [...workItems].reverse().find((item) => item.id === id);
 }
 
+const ENGINEERING_JARGON = /槽位|终态|占位|lane|slot/i;
+
+function assertPlainOverflowCard(question: {
+  header: string;
+  question: string;
+  options: Array<{ label: string; description: string }>;
+}): void {
+  const text = [question.header, question.question, ...question.options.flatMap((option) => [option.label, option.description])].join('\n');
+  expect(text).not.toMatch(ENGINEERING_JARGON);
+}
+
 beforeEach(() => {
   endVoiceDispatch();
   resetVoiceTaskConcurrencyPoolForTest();
   runtime.perSessionLimit = 2;
+  runtime.uiLanguage = 'zh';
   runtime.listeners.clear();
   runtime.observers.clear();
   runtime.startBackgroundTask.mockClear();
@@ -176,10 +192,16 @@ describe('voice multi-slot coordinator', () => {
     expect(runtime.promptUserInChat).toHaveBeenCalledOnce();
     const [questions, options] = runtime.promptUserInChat.mock.calls[0];
     expect(questions[0].options.map((option) => option.label)).toEqual(['排队', '暂不创建']);
-    expect(questions[0].question).toBe('当前后台任务槽位已满，「短名9」要排队等待空闲槽位，还是暂不创建？');
+    expect(questions[0].question).toBe('后台同时能做的任务已经满了，「短名9」要排队等前面的做完，还是先不做？');
+    expect(questions[0].options[0].description).toBe('前面的任务做完后，这个会自动开始。');
+    assertPlainOverflowCard(questions[0]);
     expect(options).toEqual({ sessionId: 'session-1' });
+    expect(reply).toContain('短名9');
+    expect(reply).toContain('已通过 AskUserQuestion 请用户选择');
     expect(reply).toContain('等待回答');
+    expect(reply).toContain('不要替用户选');
     expect(reply).not.toContain('已经开始');
+    expect(reply).not.toMatch(/并发槽|槽|占满/);
     expect(workItems).toEqual([]);
     expect(runtime.startBackgroundTask).not.toHaveBeenCalled();
   });
@@ -206,7 +228,8 @@ describe('voice multi-slot coordinator', () => {
     expect(question.options.map((option) => option.label)).toEqual(count === 1
       ? ['排队', '替换短名1', '暂不创建']
       : ['排队', '替换短名1', '替换短名2', '暂不创建']);
-    expect(question.question).toBe('当前后台任务槽位已满，「短名9」要排队等待，还是替换一件本会话的任务？');
+    expect(question.question).toBe('后台同时能做的任务已经满了，「短名9」要排队等前面的做完，还是换掉一件正在做的？');
+    assertPlainOverflowCard(question);
   });
 
   it.each([['暂不创建', 0], ['暂不创建', 1], ['timeout', 0]] as const)(
@@ -254,6 +277,46 @@ describe('voice multi-slot coordinator', () => {
     await vi.waitFor(() => expect(runtime.startBackgroundTask).toHaveBeenCalledTimes(2));
     expect(runtime.startBackgroundTask.mock.calls[1].slice(0, 3)).toEqual([queued?.id, 'session-1', '执行任务9']);
     expect(latest(runtime.startBackgroundTask.mock.calls[1][0])).toMatchObject({ status: 'running' });
+  });
+
+  it('queues after the English Queue answer when the UI language is English', async () => {
+    runtime.uiLanguage = 'en';
+    await dispatchVoiceIntent({
+      kind: 'delegate_task',
+      title: 'Weekly report',
+      shortName: 'Weekly report',
+      laneKey: 'lane-weekly',
+      submissionKey: 'turn-weekly',
+      prompt: 'Write the weekly report',
+    });
+    const firstId = runtime.startBackgroundTask.mock.calls[0][0];
+    fillOtherSessions();
+    runtime.promptUserInChat.mockResolvedValueOnce({
+      status: 'answered',
+      response: { requestId: 'overflow-en', answers: { 'Background tasks full': 'Queue' } },
+    });
+
+    await dispatchVoiceIntent({
+      kind: 'delegate_task',
+      title: 'Sales summary',
+      shortName: 'Sales summary',
+      laneKey: 'lane-sales',
+      submissionKey: 'turn-sales',
+      prompt: 'Summarize the sales table',
+    });
+
+    expect(runtime.promptUserInChat).toHaveBeenCalledOnce();
+    const question = runtime.promptUserInChat.mock.calls[0][0][0];
+    expect(question.header).toBe('Background tasks full');
+    expect(question.question).toBe('Only so many background tasks can run at once. Should "Sales summary" wait until an earlier one finishes, or replace one that is running?');
+    expect(question.options.map((option) => option.label)).toEqual(['Queue', 'Replace Weekly report', 'Not now']);
+    assertPlainOverflowCard(question);
+    expect([question.header, question.question, ...question.options.map((option) => option.description)].join('\n')).not.toMatch(/\p{Script=Han}/u);
+    await vi.waitFor(() => expect(workItems).toContainEqual(expect.objectContaining({ shortName: 'Sales summary', status: 'queued' })));
+    expect(runtime.cancelBackgroundTask).not.toHaveBeenCalled();
+    runtime.emit('task_completed', firstId);
+    await vi.waitFor(() => expect(runtime.startBackgroundTask).toHaveBeenCalledTimes(2));
+    expect(latest(runtime.startBackgroundTask.mock.calls[1][0])).toMatchObject({ shortName: 'Sales summary', status: 'running' });
   });
 
   it('waits for the selected replacement to stop before starting the new task', async () => {
@@ -313,7 +376,7 @@ describe('voice multi-slot coordinator', () => {
 
     expect(latest(firstId)).toMatchObject({
       status: 'failed',
-      detail: '「短名1」已经 2 小时没有进展，可能中途异常退出，我已把它标记为失败。',
+      detail: '「短名1」已经 2 小时没有进展，可能中途异常退出，我已把它标记为失败。可以重试。',
       failure: {
         code: 'TASK_SLOT_TIMEOUT',
         laneKey: 'report',

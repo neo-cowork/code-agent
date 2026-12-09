@@ -194,6 +194,8 @@ export function WritebackFieldsView({ tool, args }: { tool: string; args: Record
   const w = t.decisionCard.permission.writeback;
   const labels = useFieldLabels();
   const fields = EDITABLE_TOOL_FIELDS[tool] ?? [];
+  const snapshotFields = isPartialUpdate(tool) && Array.isArray(args.calendarApprovalSnapshotFields)
+    ? args.calendarApprovalSnapshotFields : [];
   const attachments = Array.isArray(args.attachments)
     ? args.attachments.filter((v): v is string => typeof v === 'string')
     : [];
@@ -211,6 +213,7 @@ export function WritebackFieldsView({ tool, args }: { tool: string; args: Record
     <div className="space-y-1.5 rounded bg-zinc-800/60 p-2.5" data-testid="writeback-fields-view">
       {fields.map((field) => {
         if (field.internal) return null;
+        if (!field.readonly && field.key !== 'title' && snapshotFields.includes(field.key)) return null;
         const raw = args[field.key];
         const text = field.kind === 'string_list'
           ? (Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string').join(', ') : '')

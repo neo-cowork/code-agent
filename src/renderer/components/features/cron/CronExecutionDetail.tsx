@@ -1,9 +1,20 @@
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedReason } from '@shared/contract';
+import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '@shared/constants/cronErrors';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
-import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
+import { CRON_MEMORY_SAVE_DECLINED, CRON_MEMORY_CHANGE_ACTION, CRON_MEMORY_SAVED } from '@shared/i18n/cronMemoryOutcome';
+import {
+  cronPermissionDeniedRunSentence,
+  isCronPermissionDeniedMarker,
+} from '@shared/cronPermissionDenied';
+import { readableCronRunText } from '@shared/cronRunMessage';
+import {
+  isReplayableUnattendedDenial,
+  readDeniedApprovalReplays,
+  readUnattendedApprovalDenials,
+} from '@shared/cronDeniedApprovalReplay';
 import { classifyCronFailure, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
 import { ExternalLink, MessageSquareText } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
@@ -11,6 +22,7 @@ import { interpolatePlural } from '../../../i18n/interpolate';
 import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { CronRunWorkingFolderStatus } from './CronWorkingFolderStatus';
+import { CronMailSyncWarning } from './CronMailSyncWarning';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
 import { Button } from '../../primitives/Button';
@@ -30,6 +42,7 @@ import { wakeSkipSentence } from './wakeSkipSentence';
 import { wakeDecisionOf } from './wakeDecision';
 import { awaitingApprovalLabel } from './awaitingApprovalLabel';
 import { cronRunResultView } from './cronRunResultView';
+import { DeniedApprovalReplaySection } from './DeniedApprovalReplaySection';
 import { localizeParkedApprovalClosureText } from '../../../utils/toolExecutionPresentation';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
 
@@ -56,6 +69,7 @@ function permissionDeniedReasonText(
 }
 
 function failureAction(kind: CronFailurePresentationKind): 'model' | 'account' | 'rerun' | null {
+  if (kind === 'goal_paused') return null;
   if (kind === 'quota') return 'model';
   if (kind === 'auth') return 'account';
   if (kind === 'rate_limit' || kind === 'timeout' || kind === 'network' || kind === 'cloud_unavailable' || kind === 'runtime_starting') return 'rerun';
@@ -73,6 +87,8 @@ interface CronExecutionDetailProps {
   /** 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：状态 chip 换 amber 徽章 + 一句提示 + 去处理。 */
   awaitingRun?: Pick<AwaitingApprovalRun, 'executionId' | 'tool' | 'commandPreview'> | null;
   onReviewAwaiting?: () => void;
+  onDeniedReplayed?: () => void;
+  revealProjectTrustFailure?: boolean;
 }
 
 export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
@@ -83,6 +99,8 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   hasRunBudget = false,
   awaitingRun = null,
   onReviewAwaiting,
+  onDeniedReplayed,
+  revealProjectTrustFailure = false,
 }) => {
   const { t, language } = useI18n();
   const cc = t.cronCenter;
@@ -96,6 +114,10 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const [isOpeningSession, setIsOpeningSession] = useState(false);
   const [isRerunning, setIsRerunning] = useState(false);
   const [stopReason, setStopReason] = useState<{ sessionId: string; text: string } | null>(null);
+  const projectTrustFailure = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (revealProjectTrustFailure) projectTrustFailure.current?.scrollIntoView({ block: 'center' });
+  }, [revealProjectTrustFailure, execution?.id, execution?.error]);
   const reasonSessionId = execution && (execution.status === 'interrupted' || execution.status === 'failed')
     ? execution.sessionId
     : undefined;
@@ -122,6 +144,11 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   }
 
   const resultView = cronRunResultView(execution.result);
+  const cloudSummaryText = !resultView.summaryText
+    && typeof execution.result === 'object' && execution.result !== null
+    && typeof (execution.result as { summary?: unknown }).summary === 'string'
+    ? readableCronRunText((execution.result as { summary: string }).summary) || undefined
+    : undefined;
   const fallbackResultText = resultView.isAgentResult
     ? execution.sessionId ? cc.resultNoSummary : cc.resultNoSummaryNoSession
     : cc.resultNoText;
@@ -136,6 +163,11 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     ? (execution.result as { permissionDenied?: unknown }).permissionDenied
     : undefined;
   const permissionDenied = isCronPermissionDeniedMarker(deniedCandidate) ? deniedCandidate : undefined;
+  const unattendedDenials = readUnattendedApprovalDenials(execution.result);
+  const showPermissionDeniedSection = permissionDenied != null
+    && !(permissionDenied.partialReport && unattendedDenials.some(isReplayableUnattendedDenial));
+  const memoryOutcome = execution.status === 'completed' && runsOn !== 'cloud'
+    ? resultView.memoryOutcome : undefined;
   const wakeSkip = wakeSkipSentence(execution, {
     silentLevel: cc.wakeSkipSilentLevel,
     dailyBudget: cc.wakeSkipDailyBudget,
@@ -157,13 +189,16 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const loginWall = cronLoginWallCopy(execution.error, { error: cc.loginWallError });
   const timeLimitSeconds = execution.error?.match(TIME_LIMIT)?.[1];
   const budgetMatch = execution.error?.match(BUDGET_LIMIT);
+  const isOperatorCancelled = execution.status === 'cancelled'
+    && execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR;
   const preservedError = loginWall?.message
     ?? (execution.error === 'unsupported_action' ? cc.unsupportedAction
       : execution.error === CLOUD_NOT_WIRED ? cc.cloudExecutionNotWired
-        : budgetMatch?.[2]
-          ? cc.runBudgetStopped.replace('{spent}', budgetMatch[2]).replace('{cap}', budgetMatch[1])
-          : budgetMatch?.[1] ? cc.runBudgetExceeded.replace('{amount}', budgetMatch[1])
-            : timeLimitSeconds ? cc.runTimeExceeded.replace('{seconds}', timeLimitSeconds) : undefined);
+        : execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR ? cc.cloudRunCancelledByOperator
+          : budgetMatch?.[2]
+            ? cc.runBudgetStopped.replace('{spent}', budgetMatch[2]).replace('{cap}', budgetMatch[1])
+            : budgetMatch?.[1] ? cc.runBudgetExceeded.replace('{amount}', budgetMatch[1])
+              : timeLimitSeconds ? cc.runTimeExceeded.replace('{seconds}', timeLimitSeconds) : undefined);
   const classified = preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
   const failureSentence = classified
     ? cronFailureSentence(classified.kind, classified, cc, language)
@@ -233,6 +268,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
         </div>
       </div>
 
+      <CronMailSyncWarning result={execution.result} rerunning={isRerunning} onSyncAgain={() => { void handleRerun(); }} />
       <CronRunWorkingFolderStatus sessionId={execution.sessionId} runsOn={runsOn} />
 
       {execution.status === 'running' && awaitingRun != null && (
@@ -240,7 +276,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           className="mx-1 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-badge-warning/30 bg-amber-500/5 px-3 py-2"
           data-testid="cron-exec-detail-awaiting-approval-hint"
         >
-          <span className="text-xs text-zinc-400">{awaitingApprovalLabel(cc, awaitingRun) ?? cc.awaitingApprovalHint}</span>
+          <span className="text-xs text-zinc-400">{awaitingApprovalLabel(cc, awaitingRun, t) ?? cc.awaitingApprovalHint}</span>
           <Button
             type="button"
             variant="primary"
@@ -320,12 +356,24 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           <p className="text-sm text-zinc-100" data-testid="cron-push-note-sentence">{pushNoteText}</p>
         </section>
       )}
-      {permissionDenied && (
+      {memoryOutcome === 'declined' && (
+        <section className="mt-4" data-testid="cron-memory-not-saved">
+          <p className="text-sm text-zinc-100">
+            {CRON_MEMORY_SAVE_DECLINED[language]}
+          </p>
+        </section>
+      )}
+      {showPermissionDeniedSection && permissionDenied && (
         <section className="mt-4" data-testid="cron-permission-denied-detail">
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-warning">{cc.permissionDeniedTitle}</h5>
-          {permissionDenied.steps.map((step, index) => {
+          {permissionDenied.partialReport ? (
+            <p className="text-sm text-zinc-100" data-testid="cron-permission-denied-sentence">
+              {cronPermissionDeniedRunSentence(permissionDenied, language === 'en' ? 'en' : 'zh')}
+            </p>
+          ) : permissionDenied.steps.map((step, index) => {
             const labels = t.receiptPresentation.humanToolLabels;
-            const label = step.summary === step.tool
+            const label = step.tool === 'MemoryWrite' ? CRON_MEMORY_CHANGE_ACTION[language]
+              : step.summary === step.tool
               ? findConnectorToolMetadata(step.tool)?.action?.[language] ?? getHumanToolLabel({ toolName: step.tool, labels })
               : step.summary;
             return (
@@ -354,7 +402,9 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
       {preservedError && (
         <section className="mt-4">
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h5 className="text-xs font-medium uppercase tracking-wide text-badge-danger">{cc.execError}</h5>
+            <h5 className={`text-xs font-medium uppercase tracking-wide ${isOperatorCancelled ? 'text-zinc-400' : 'text-badge-danger'}`}>
+              {isOperatorCancelled ? cc.cloudRunCancelledHeading : cc.execError}
+            </h5>
             {loginWall && (
               <div className="flex items-center gap-2">
                 <button /* ds-allow:button: 错误区标题旁紧凑警示色链接按钮（px-2 py-1 text-xs），primitive 无警示色 variant 且最小 sm 内边距更大 */
@@ -379,14 +429,18 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
               </div>
             )}
           </div>
-          <pre className="max-h-40 overflow-auto rounded-lg border border-red-500/20 bg-red-500/10 p-3 text-xs text-badge-danger whitespace-pre-wrap">
+          <pre className={`max-h-40 overflow-auto rounded-lg border p-3 text-xs whitespace-pre-wrap ${isOperatorCancelled ? 'border-zinc-800 bg-zinc-900/70 text-zinc-200' : 'border-red-500/20 bg-red-500/10 text-badge-danger'}`}>
             {preservedError}
           </pre>
         </section>
       )}
 
       {failureSentence && (
-        <section className="mt-4" data-testid="cron-failure-plain">
+        <section
+          ref={classified?.kind === 'project_trust' ? projectTrustFailure : undefined}
+          className="mt-4"
+          data-testid="cron-failure-plain"
+        >
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-danger">{cc.execError}</h5>
           <p className="text-sm text-zinc-100" data-testid="cron-failure-sentence">{failureSentence}</p>
           {action === 'model' && (
@@ -443,9 +497,9 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           </span>
         )}
         <p className="whitespace-pre-wrap break-words text-sm text-zinc-100" data-testid="cron-result-summary">
-          {resultView.summaryText ?? fallbackResultText}
+          {memoryOutcome === 'saved' ? CRON_MEMORY_SAVED[language] : resultView.summaryText ?? cloudSummaryText ?? fallbackResultText}
         </p>
-        {resultView.artifacts.length > 0 && (
+        {memoryOutcome !== 'saved' && resultView.artifacts.length > 0 && (
           <div className="mt-3" data-testid="cron-result-artifacts">
             <h6 className="text-xs text-zinc-400">{cc.resultFiles}</h6>
             <ul className="mt-1 list-inside list-disc text-sm text-zinc-200">
@@ -455,11 +509,21 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             </ul>
           </div>
         )}
-        {resultView.alertReason && (
+        {memoryOutcome !== 'saved' && resultView.alertReason && (
           <p className="mt-3 whitespace-pre-wrap break-words text-sm text-zinc-300" data-testid="cron-result-alert-reason">
             {cc.resultAlertReason.replace('{reason}', resultView.alertReason)}
           </p>
         )}
+        <DeniedApprovalReplaySection
+          executionId={execution.id}
+          denials={unattendedDenials}
+          replays={readDeniedApprovalReplays(execution.result)}
+          onReplayed={() => {
+            void useCronStore.getState().loadRecentExecutions();
+            void useCronStore.getState().loadExecutions(execution.jobId);
+            onDeniedReplayed?.();
+          }}
+        />
         <details className="mt-3" data-testid="cron-result-technical">
           <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
           <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">

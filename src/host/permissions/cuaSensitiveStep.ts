@@ -4,11 +4,12 @@
 //
 // 窗口级规则：目标窗口最新快照含 AXSecureTextField（结构性信号，索引行与未索引行都算，
 // 信号在 cuaNarration 的快照缓存里维护）→ type_text / set_value / type_text_chars，
-// 以及可产出字符的 press_key（单字符，仅可选 shift）和粘贴 hotkey（cmd/ctrl + v）
-// 不执行、不吃任何已记住的应用授权（resolvePreAskGrant blocked），改弹 forceConfirm
-// 交回卡；导航/控制键与非粘贴组合键保留原按应用审批链。该窗口无任何快照 = 无信号 →
-// 不升格交回，照旧走按应用审批链并打 debug 留痕（规格 §8/§9）。
-// 二期 FU3（支付/验证码词表）只会往 SENSITIVE_INPUT_CUA_TOOLS/词表侧加信号源，接同一道门。
+// 以及可产出字符的 press_key（单字符，仅可选 shift）和粘贴组合（hotkey 或 press_key 的
+// cmd/ctrl + v）不执行、不吃任何已记住的应用授权（resolvePreAskGrant blocked），改弹
+// forceConfirm 交回卡；导航/控制键与非粘贴组合键保留原按应用审批链。该窗口无任何快照 =
+// 无信号 → 不升格交回，照旧走按应用审批链并打 debug 留痕（规格 §8/§9）。
+// 二期 FU3（支付/验证码/密码词表）：点击类按目标 label，上述输入类带 element_index 时也先
+// join 目标 label，命中词表即交回，未命中再落窗口级规则，接同一道门。
 // ============================================================================
 
 import type { ComputerTargetApp } from './computerAppTarget';
@@ -71,9 +72,9 @@ function isShiftOnlyModifiers(modifiers: unknown): boolean {
 }
 
 /**
- * press_key 仅交回会打出字符的按键（单个可打印字符，只允许无修饰键或单独 shift）。
- * Return/Tab/Escape/方向键/Delete 及带 cmd/ctrl/alt 的快捷键保留原按应用审批链，
- * 避免用户输完密码后模型按 Return 提交时二次弹交回卡。
+ * press_key 交回会打出字符的按键（单个可打印字符，只允许无修饰键或单独 shift）；粘贴组合
+ * 另见 isPastePressKey。Return/Tab/Escape/方向键/Delete 及其余带 cmd/ctrl/alt 的快捷键保留
+ * 原按应用审批链，避免用户输完密码后模型按 Return 提交时二次弹交回卡。
  */
 function isCharacterProducingPressKey(params: Record<string, unknown> | null | undefined): boolean {
   const key = params?.key;
@@ -82,6 +83,18 @@ function isCharacterProducingPressKey(params: Record<string, unknown> | null | u
   if (isSinglePrintableChar(key)) return true;
   const shiftChord = /^shift\+(.+)$/is.exec(key);
   return shiftChord !== null && isSinglePrintableChar(shiftChord[1]);
+}
+
+/**
+ * press_key 的粘贴组合（key=v 配 cmd/ctrl 修饰，或 key 直接写成 "cmd+v"）与粘贴 hotkey 同口径：
+ * 至少一个粘贴主修饰键、其余只许已知修饰键。realrun146 模型粘贴密码发的就是
+ * press_key {key:"v",modifiers:["cmd"]}，不是 hotkey。
+ */
+function isPastePressKey(params: Record<string, unknown> | null | undefined): boolean {
+  const key = params?.key;
+  const modifiers = params?.modifiers ?? [];
+  if (typeof key !== 'string' || !Array.isArray(modifiers)) return false;
+  return isPasteHotkey({ keys: [...(modifiers as unknown[]), key] });
 }
 
 /** hotkey 仅交回粘贴组合键（cmd/ctrl + v，含 cmd+shift+v 等无样式粘贴变体，大小写不敏感）。 */
@@ -120,7 +133,7 @@ function isSensitiveCandidateCuaCall(
   params: Record<string, unknown> | null | undefined,
 ): boolean {
   if (SENSITIVE_INPUT_CUA_TOOLS.has(bareTool)) return true;
-  if (bareTool === 'press_key') return isCharacterProducingPressKey(params);
+  if (bareTool === 'press_key') return isCharacterProducingPressKey(params) || isPastePressKey(params);
   if (bareTool === 'hotkey') return isPasteHotkey(params);
   return false;
 }
@@ -142,6 +155,8 @@ export function classifyCuaSensitiveStep(
   const tool = parseCuaToolName(executionToolName);
   if (tool !== null && SENSITIVE_CLICK_CUA_TOOLS.has(tool)) return classifyClick(executionToolName, params ?? {});
   if (tool === null || !isSensitiveCandidateCuaCall(tool, params)) return null;
+  const labelled = classifyInputTarget(params ?? {});
+  if (labelled) return labelled;
   const signal = readCuaWindowSecureField(params ?? {});
   if (signal === null) {
     // 无信号不升格是有意取舍（规格 §9：无差别交回全部输入 = 卡片通胀）；但缺口要留痕可查。
@@ -154,6 +169,19 @@ export function classifyCuaSensitiveStep(
   }
   if (!signal.secure) return null;
   return { kind: 'password', ...(signal.label ? { elementLabel: signal.label } : {}) };
+}
+
+/**
+ * 二期输入类（规格 §2 二期表）：带 element_index 的输入 / 字符按键 / 粘贴先 join 目标元素
+ * label，命中词表即按词表归属交回。驱动 0.14.2 把原生密码框报成无 subrole 的 AXTextField，
+ * 窗口级 AXSecureTextField 信号接不住，只能靠 label（realrun146「密码」框）。
+ */
+function classifyInputTarget(params: Record<string, unknown>): CuaSensitiveStep | null {
+  if (typeof params.element_index !== 'number') return null;
+  const label = readCuaClickTargets(params)?.target?.label;
+  if (!label) return null; // 无快照 / 索引未命中 / 无 label：落回窗口级规则
+  const kind = matchSensitiveButtonKind(label);
+  return kind ? { kind, elementLabel: label } : null;
 }
 
 /** 点击类：element_index 先 join 目标 label；像素点击退到窗口里是否有命中词表的可点击元素。 */
@@ -226,12 +254,12 @@ export function sensitiveStepHandbackResolution(
   step: CuaSensitiveStep,
   outcome: 'done_by_user' | 'skipped',
   options?: { expiredUnanswered?: boolean },
-): { result: string; metadata: { code: 'SENSITIVE_STEP_HANDBACK'; outcome: 'done_by_user' | 'skipped' } } {
+): { result: string; metadata: { code: 'SENSITIVE_STEP_HANDBACK'; outcome: 'done_by_user' | 'skipped'; sensitiveStepKind: CuaSensitiveStep['kind'] } } {
   const label = step.elementLabel ?? 'sensitive field';
   if (outcome === 'done_by_user') {
     return {
-      result: `SENSITIVE_STEP_DONE_BY_USER — I did NOT perform this step. The user completed "${label}" (${step.kind}) by hand and pressed continue. Re-read the window with get_window_state before acting again, then continue the task. Do not attempt this step yourself.`,
-      metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome },
+      result: `SENSITIVE_STEP_DONE_BY_USER — I did NOT perform this step. The user completed "${label}" (${step.kind}) by hand and pressed continue. Re-read the window with get_window_state before acting again, then continue the task. Treat this step as complete. In your report say explicitly that the user performed it by hand and you did not issue the action. Never retry it or offer to repeat it.`,
+      metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome, sensitiveStepKind: step.kind },
     };
   }
   const expiryLine = options?.expiredUnanswered
@@ -239,6 +267,6 @@ export function sensitiveStepHandbackResolution(
     : '';
   return {
     result: `SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose to skip "${label}" (${step.kind}). Continue the rest of the task without this step if that is possible; if the task cannot continue without it, state plainly in the final reply which step is missing. Do not ask a question or call a question tool. Do not retry this step.${expiryLine}`,
-    metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome },
+    metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome, sensitiveStepKind: step.kind },
   };
 }

@@ -17,27 +17,29 @@ import {
   Plus,
   Unplug,
 } from 'lucide-react';
-import { useMcpStatus } from '../../../../hooks/useMcpStatus';
+import { requestMcpStatusReload, useMcpStatus } from '../../../../hooks/useMcpStatus';
 import { useStaleGuardedLoadingSet } from '../../../../hooks/useStaleGuardedLoadingSet';
 import { useWorkbenchInsights } from '../../../../hooks/useWorkbenchInsights';
 import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCapabilityRegistry';
-import { useWorkbenchCapabilityQuickActionRunner } from '../../../../hooks/useWorkbenchCapabilityQuickActionRunner';
+import { useConnectorSettingsQuickAction } from '../../../../hooks/useConnectorSettingsQuickAction';
 import { useAuthStore } from '../../../../stores/authStore';
 import { useAppStore } from '../../../../stores/appStore';
-import { Button, Toggle } from '../../../primitives';
+import { Button, CloseButton, Toggle } from '../../../primitives';
 import { SettingsDetails, SettingsSection } from '../SettingsLayout';
 import { HubTabHeader } from '../../capabilityHub/HubTabHeader';
 import { createLogger } from '../../../../utils/logger';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { WebModeBanner } from '../WebModeBanner';
 import { LocalBridgeSection } from '../sections/localBridge';
-import { NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
+import { MailboxConnectorCard, NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
 import {
   McpServerEditor,
   type McpServerConfig,
   type McpServerSaveOutcome,
   type McpServerSaveSecrets,
 } from '../McpServerEditor';
+import { isMcpEnablePending, McpEnableFeedback, useMcpEnable } from './McpEnableFeedback';
+import { McpOAuthRestoreHint } from './McpOAuthRestoreHint';
 import { McpDiscoverTab } from './McpDiscoverTab';
 import type { McpCatalogPayload, RecommendedMcpServerEntry } from '@shared/contract/mcpCatalog';
 import type { CapabilityRiskTier } from '@shared/contract/capability';
@@ -56,6 +58,7 @@ import {
   countConnectedMcpServers,
   isConnectorCardConnected,
   getConnectorCardPresentation,
+  localizeMcpServerError,
 } from '../../../../utils/connectorCardPresentation';
 import type { WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import {
@@ -111,24 +114,20 @@ export const MCPSettings: React.FC = () => {
   } = useMcpStatus();
   const { mcpServers } = useWorkbenchCapabilityRegistry();
   const { history } = useWorkbenchInsights();
-  const {
-    runningActionKey,
-    actionErrors,
-    completedActions,
-    runQuickAction,
-  } = useWorkbenchCapabilityQuickActionRunner();
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editorInitialConfig, setEditorInitialConfig] = useState<Partial<McpServerConfig> | undefined>(undefined);
-  const [serverInstallStates, setServerInstallStates] = useState<Record<string, 'installing' | 'cancelling'>>({});
+  const { states: serverInstallStates, toggle: handleToggleServer, cancel: handleCancelServerInstall } =
+    useMcpEnable(requestMcpStatusReload);
   // 每个 entry 独立 loading + 代际防陈旧覆盖（A5 stale-promise 修复，见 hook 注释）
   const {
     loading: discoverActionLoading,
     begin: beginDiscoverAction,
     end: endDiscoverAction,
   } = useStaleGuardedLoadingSet();
-  const [activeSheetTarget, setActiveSheetTarget] = useState<WorkbenchCapabilityTarget | null>(null);
+  const [activeSheetTarget, setActiveSheetTarget] = useState<(WorkbenchCapabilityTarget & { cardDisplayName?: string }) | null>(null);
+  const { runningActionKey, actionErrors, completedActions, runQuickAction, message, setMessage } =
+    useConnectorSettingsQuickAction(setActiveSheetTarget, mcpText.toast.returnToConnector, activeSheetTarget?.cardDisplayName);
   const [pendingDisconnectServerId, setPendingDisconnectServerId] = useState<string | null>(null);
   // 推荐目录：内置数据为初始值，云端下发到达后覆盖
   const [mcpCatalog, setMcpCatalog] = useState<McpCatalogPayload>(getBuiltinMcpCatalogPayload);
@@ -163,7 +162,7 @@ export const MCPSettings: React.FC = () => {
     [activeSheetTarget, history],
   );
   const installingServerIds = useMemo(() => new Set(
-    Object.keys(serverInstallStates).filter((serverId) => serverInstallStates[serverId] === 'installing'),
+    Object.keys(serverInstallStates).filter((serverId) => isMcpEnablePending(serverInstallStates[serverId])),
   ), [serverInstallStates]);
   const serverSummary = useMemo(() => {
     const toolCount = mcpStatus?.toolCount
@@ -234,41 +233,6 @@ export const MCPSettings: React.FC = () => {
     }
   };
 
-  const handleToggleServer = async (serverName: string, enabled: boolean) => {
-    if (!canManageMcp) return;
-    if (enabled) {
-      setServerInstallStates((current) => ({ ...current, [serverName]: 'installing' }));
-    }
-    try {
-      const result = await window.domainAPI?.invoke(IPC_DOMAINS.MCP, 'setServerEnabled', {
-        serverName,
-        enabled,
-      });
-      if (result?.success) {
-        await reloadMcpStatus();
-      } else if (result?.error?.code !== 'CANCELLED') {
-        logger.error('Failed to toggle server', result?.error);
-      }
-    } catch (error) {
-      logger.error('Failed to toggle server', error);
-    } finally {
-      if (enabled) {
-        setServerInstallStates((current) => {
-          const next = { ...current };
-          delete next[serverName];
-          return next;
-        });
-      }
-    }
-  };
-
-  const handleCancelServerInstall = useCallback(async (serverName: string) => {
-    setServerInstallStates((current) => (
-      current[serverName] ? { ...current, [serverName]: 'cancelling' } : current
-    ));
-    await window.domainAPI?.invoke(IPC_DOMAINS.MCP, 'cancelServerInstall', { serverName });
-  }, []);
-
   const handleAddServer = useCallback(async (
     config: McpServerConfig,
     secrets?: McpServerSaveSecrets,
@@ -333,12 +297,17 @@ export const MCPSettings: React.FC = () => {
     }
   }, [handleToggleServer, beginDiscoverAction, endDiscoverAction]);
 
+  const computerUseTitle = mcpText.grid.sections.local.computerUseTitle;
+  const getCardDisplayName = useCallback((server: WorkbenchMcpRegistryItem) => (
+    COMPUTER_USE_SERVER_IDS.has(server.id) ? computerUseTitle : server.label
+  ), [computerUseTitle]);
   const openCapabilitySheet = useCallback((server: WorkbenchMcpRegistryItem) => {
     setActiveSheetTarget({
       kind: server.kind,
       id: server.id,
+      cardDisplayName: getCardDisplayName(server),
     });
-  }, []);
+  }, [getCardDisplayName]);
 
   const getStatusIcon = (status: 'connected' | 'connecting' | 'disconnected' | 'error' | 'lazy' | 'not_applicable') => {
     switch (status) {
@@ -372,7 +341,8 @@ export const MCPSettings: React.FC = () => {
 
   const renderMcpServerCard = (server: WorkbenchMcpRegistryItem) => {
     const catalogEntry = mcpCatalog.servers.find((entry) => entry.id === server.id);
-    const installing = serverInstallStates[server.id] === 'installing';
+    const enableState = serverInstallStates[server.id];
+    const installing = isMcpEnablePending(enableState);
     const connectionState = installing ? 'connecting' : server.lifecycle.connectionState;
     const connected = isConnectorCardConnected(server, connectionState);
     const statusClass = getStatusBadgeClass(connected || connectionState !== 'connected' ? connectionState : 'disconnected');
@@ -385,7 +355,7 @@ export const MCPSettings: React.FC = () => {
           : 'bg-zinc-600';
     const isComputerUse = COMPUTER_USE_SERVER_IDS.has(server.id);
     const riskTier = getMcpRiskTier(server.id);
-    const displayName = isComputerUse ? mcpText.grid.sections.local.computerUseTitle : server.label;
+    const displayName = getCardDisplayName(server);
     const cardPresentation = getConnectorCardPresentation(server, mcpText.grid.cardStatus, { connectionState, displayName });
 
     return (
@@ -398,7 +368,7 @@ export const MCPSettings: React.FC = () => {
           openCapabilitySheet(server);
         }}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') openCapabilitySheet(server);
+          if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) openCapabilitySheet(server);
         }}
         className="min-h-36 cursor-pointer rounded-xl border border-zinc-700 bg-zinc-900/60 p-4 transition-colors hover:border-zinc-600"
         title={cardPresentation.title}
@@ -454,7 +424,7 @@ export const MCPSettings: React.FC = () => {
               >
                 <Unplug className="h-3.5 w-3.5" />
               </button>
-            ) : canManageMcp && !serverInstallStates[server.id] && (
+            ) : canManageMcp && !isMcpEnablePending(serverInstallStates[server.id]) && (
               <Toggle
                 checked={server.enabled}
                 onChange={(enabled) => handleToggleServer(server.id, enabled)}
@@ -468,6 +438,17 @@ export const MCPSettings: React.FC = () => {
             />
           </div>
         </div>
+        <McpEnableFeedback state={connected ? undefined : enableState} oauth={server.authMode === 'oauth'}
+          onCancel={() => void handleCancelServerInstall(server.id)}
+          onRetry={() => void handleToggleServer(server.id, true)} />
+        {canManageMcp && !installing && server.authMode === 'oauth' && !server.enabled && server.hasOAuthTokens && (
+          <McpOAuthRestoreHint serverId={server.id} onRestore={() => void handleToggleServer(server.id, true)} />
+        )}
+        {connected && server.authMode === 'oauth' && (
+          <p className="mt-2 text-xs text-zinc-400">{server.toolCount === 1
+            ? mcpText.management.enabledToolCountOne
+            : mcpText.management.enabledToolCount.replace('{count}', String(server.toolCount))}</p>
+        )}
         {cardPresentation.description && (
           <p className="mt-3 line-clamp-3 text-xs leading-relaxed text-zinc-400">{cardPresentation.description}</p>
         )}
@@ -486,12 +467,39 @@ export const MCPSettings: React.FC = () => {
     );
   };
 
+  const messageBanner = message && (
+    <div
+      role="status"
+      className={`flex items-center gap-2 rounded-md px-3 py-2 ${message.inHeader ? 'w-full' : 'mb-3'} ${
+        message.type === 'success'
+          ? 'bg-green-500/10 text-badge-success'
+          : message.type === 'info'
+            ? 'bg-sky-500/10 text-badge-info'
+            : 'bg-red-500/10 text-badge-danger'
+      }`}
+    >
+      {message.type === 'success' ? (
+        <CheckCircle className="h-4 w-4" />
+      ) : message.type === 'info' ? (
+        <KeyRound className="h-4 w-4" />
+      ) : (
+        <AlertCircle className="h-4 w-4" />
+      )}
+      <span className="text-sm">{message.text}</span>
+      {message.inHeader && (
+        <CloseButton size="sm" type="button" aria-label={t.common.close} className="ml-auto" onClick={() => setMessage(null)} />
+      )}
+    </div>
+  );
+
   // 页头走四 tab 共用的 HubTabHeader；连接器内部不再按连接状态切 tab。
   const hubHeader = (
     <HubTabHeader
       testId="mcp-hub-header"
       title={t.capabilityHub.tabConnectors}
-    />
+    >
+      {message?.inHeader ? messageBanner : null}
+    </HubTabHeader>
   );
 
   if (isLoading) {
@@ -567,27 +575,7 @@ export const MCPSettings: React.FC = () => {
           {mcpText.grid.connectedSummaryMiddle}{visibleServerSummary.total}{mcpText.grid.connectedSummarySuffix}
         </div>
 
-        {message && (
-          <div
-            role="status"
-            className={`mb-3 flex items-center gap-2 rounded-md px-3 py-2 ${
-              message.type === 'success'
-                ? 'bg-green-500/10 text-badge-success'
-                : message.type === 'info'
-                  ? 'bg-sky-500/10 text-badge-info'
-                  : 'bg-red-500/10 text-badge-danger'
-            }`}
-          >
-            {message.type === 'success' ? (
-              <CheckCircle className="h-4 w-4" />
-            ) : message.type === 'info' ? (
-              <KeyRound className="h-4 w-4" />
-            ) : (
-              <AlertCircle className="h-4 w-4" />
-            )}
-            <span className="text-sm">{message.text}</span>
-          </div>
-        )}
+        {!message?.inHeader && messageBanner}
       </SettingsSection>
 
       <div className="space-y-6" data-testid="connector-grid">
@@ -632,6 +620,7 @@ export const MCPSettings: React.FC = () => {
             className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
           >
             <NativeConnectorsSection presentation="grid" />
+            <MailboxConnectorCard />
             {localMcpServers.map(renderMcpServerCard)}
           </div>
         </SettingsSection>
@@ -774,17 +763,21 @@ export const MCPSettings: React.FC = () => {
                 ) : (
                   mcpServers.map((server) => {
                     const serverStatus = getWorkbenchCapabilityStatusPresentation(server, { locale: language });
-                    const statusClass = getStatusBadgeClass(server.lifecycle.connectionState);
+                    const connectionState = server.lifecycle.connectionState;
+                    const connected = isConnectorCardConnected(server, connectionState);
+                    const statusState = connected || connectionState !== 'connected' ? connectionState : 'disconnected';
+                    const statusClass = getStatusBadgeClass(statusState);
                     const requiresReauthorization = isMcpAuthenticationFailure(server);
                     const isOAuthServer = server.authMode === 'oauth';
                     // 计数只在真正加载过（connected）后展示；未连接/懒加载未触发时没有计数这回事
-                    const hasLoadedCounts = server.lifecycle.connectionState === 'connected'
+                    const hasLoadedCounts = connected
                       && Number.isFinite(server.toolCount)
                       && Number.isFinite(server.resourceCount);
 
                     return (
                       <tr
                         key={server.id}
+                        data-testid={`mcp-diagnostic-row-${server.id}`}
                         className="bg-zinc-900/40 hover:bg-zinc-800/60"
                         title={getWorkbenchCapabilityTitle(server, { locale: language })}
                       >
@@ -794,9 +787,9 @@ export const MCPSettings: React.FC = () => {
                             <span
                               data-testid={`mcp-diagnostic-status-dot-${server.id}`}
                               aria-hidden="true"
-                              className={`h-2 w-2 flex-shrink-0 rounded-full ${server.lifecycle.connectionState === 'connected' ? 'bg-mark-success' : 'bg-zinc-600'}`}
+                              className={`h-2 w-2 flex-shrink-0 rounded-full ${connected ? 'bg-mark-success' : 'bg-zinc-600'}`}
                             />
-                            {getStatusIcon(server.lifecycle.connectionState)}
+                            {getStatusIcon(statusState)}
                             <div className="min-w-0">
                               <div className="truncate text-sm font-medium text-zinc-200">{server.label}</div>
                               <div className="mt-0.5 truncate text-[11px] text-zinc-500">{server.id}</div>
@@ -841,8 +834,8 @@ export const MCPSettings: React.FC = () => {
                         <td className="max-w-[220px] px-3 py-3 align-middle">
                           {server.error ? (
                             <div>
-                              <span className="block truncate text-badge-danger" title={server.error}>
-                                {server.error}
+                              <span className="block truncate text-badge-danger" title={localizeMcpServerError(server.error, mcpText.grid.cardStatus)}>
+                                {localizeMcpServerError(server.error, mcpText.grid.cardStatus)}
                               </span>
                               {requiresReauthorization && (
                                 <span className="mt-1 block text-[11px] text-badge-warning">
@@ -869,7 +862,7 @@ export const MCPSettings: React.FC = () => {
                           {/* 行尾操作全列表统一：启用/禁用开关 + 详情入口；
                               重连/重新授权/退出授权收进详情弹层的 quick actions */}
                           <div className="flex items-center justify-end gap-2">
-                            {canManageMcp && !serverInstallStates[server.id] && (
+                            {canManageMcp && !isMcpEnablePending(serverInstallStates[server.id]) && (
                               <Toggle
                                 checked={server.enabled}
                                 onChange={(enabled) => handleToggleServer(server.id, enabled)}
@@ -877,23 +870,9 @@ export const MCPSettings: React.FC = () => {
                                 title={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${server.label}`}
                               />
                             )}
-                            {serverInstallStates[server.id] === 'installing' && (
-                              <div className="flex flex-col gap-1 sm:flex-row">
-                                <Button size="sm" variant="ghost" onClick={() => {
-                                  void handleCancelServerInstall(server.id);
-                                }}>
-                                  {mcpText.management.cancelInstall}
-                                </Button>
-                                <Button size="sm" variant="secondary" disabled loading>
-                                  {mcpText.management.installing}
-                                </Button>
-                              </div>
-                            )}
-                            {serverInstallStates[server.id] === 'cancelling' && (
-                              <Button size="sm" variant="secondary" disabled loading>
-                                {mcpText.management.cancelling}
-                              </Button>
-                            )}
+                            <McpEnableFeedback state={connected ? undefined : serverInstallStates[server.id]} oauth={isOAuthServer}
+                              onCancel={() => void handleCancelServerInstall(server.id)}
+                              onRetry={() => void handleToggleServer(server.id, true)} />
                             <WorkbenchCapabilityDetailButton
                               label={server.label}
                               onClick={() => openCapabilitySheet(server)}
@@ -975,6 +954,7 @@ export const MCPSettings: React.FC = () => {
         runningActionKey={runningActionKey}
         actionError={activeSheetCapability ? actionErrors[activeSheetCapability.key] : null}
         completedAction={activeSheetCapability ? completedActions[activeSheetCapability.key] : null}
+        quickActionOrigin="connectorsPage"
         onQuickAction={runQuickAction}
         onClose={() => setActiveSheetTarget(null)}
       />

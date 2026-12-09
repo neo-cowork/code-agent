@@ -1,5 +1,7 @@
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
+import type { Translations } from '../../../i18n';
 import { approvalPreviewBasename } from '../../../utils/approvalPreviewBasename';
+import { usableBashDescription } from '../../../utils/humanizeToolStep';
 
 const PREVIEW_MAX_CHARS = 28;
 
@@ -11,11 +13,14 @@ type ApprovalCopy = {
 /** Summary only: raw arguments remain in the approval card's deliberate disclosure. */
 export function awaitingApprovalLabel(
   copy: ApprovalCopy,
-  run?: Pick<AwaitingApprovalRun, 'tool' | 'commandPreview'>,
+  run: Pick<AwaitingApprovalRun, 'tool' | 'commandPreview' | 'displayAction'> | undefined,
+  t: Translations,
 ): string | null {
   const tool = run?.tool?.toLowerCase();
   if (tool === 'bash') {
-    return copy.awaitingApprovalWithPreview.replace('{preview}', copy.parkedVoided.tools.bash);
+    const desc = usableBashDescription('Bash', { description: run?.displayAction, command: run?.commandPreview }, t);
+    const clippedDesc = desc && desc.length > PREVIEW_MAX_CHARS ? `${desc.slice(0, PREVIEW_MAX_CHARS - 1)}…` : desc;
+    return copy.awaitingApprovalWithPreview.replace('{preview}', clippedDesc ?? copy.parkedVoided.tools.bash);
   }
   if (tool !== 'write' && tool !== 'edit' && tool !== 'append') return null;
   const name = approvalPreviewBasename(run?.commandPreview)?.replace(/\s+/g, ' ').trim();

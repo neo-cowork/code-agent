@@ -3,8 +3,7 @@ import { resolveRunCancellationOutcomeKey } from '../../../i18n/outcomeWords';
 // SessionInspector 层1 轮行（N-LEDGER-UX1：A 汇总句可展开 / B 异常黄条 / C 活行）
 // ----------------------------------------------------------------------------
 // 层1 面向非程序员协作者：
-//   A · ≥2 次工具调用的轮，汇总句下可点开逐条明细（明细与账本 tool_dispatch 逐条对应）；
-//       单工具轮不聚合、不出明细入口（保持原样）。
+//   A · 多工具轮或包含未执行步骤的轮，汇总句下可点开逐条明细。
 //   B · 层1 不显示任何 token/缓存数字；仅当本轮消耗触发甲口径异常
 //       （> 其余轮均值 ×3 且 > 20k，model.ts 判定）时出黄点+一句人话，点开进层2 看数字。
 //   C · 未 settle 的当前轮渲染活行（呼吸点 + 「正在做…（第 M 步）」），settle 后
@@ -31,20 +30,20 @@ import type { Translations } from '../../../i18n';
 import { AgentFailureCode, inferAgentFailureCode } from '@shared/contract';
 import { stampSurfaceVerdict } from '@shared/contract/planning';
 
-function humanizeDispatchTool(
-  toolName: string,
-  toolAction: string | null | undefined,
-  success: boolean,
-  t: Translations,
-): string {
+function humanizeDispatchTool(row: TurnSegment['toolDispatches'][number], t: Translations): string {
+  const { toolName, toolAction, success, notRun } = row;
   const label = humanizeToolStep(
     toolName,
     toolAction ? { action: toolAction } : undefined,
     t,
     undefined,
     success ? 'completed' : 'failed',
+    undefined,
+    notRun ? { notRun: true } : undefined,
   );
-  return label.includes(toolName) ? t.rendererHumanPipe.sessionInspector.genericTool : label;
+  if (!label.includes(toolName)) return label;
+  const fallback = t.rendererHumanPipe.sessionInspector.genericTool;
+  return notRun ? `${t.toolStepHumanize.notRunPrefix} · ${fallback}` : fallback;
 }
 
 // ── 印章 chip：终态由 outcomeWords 统一承担，印章只补证据维度 ─────────────
@@ -73,7 +72,7 @@ function resolveTerminalOutcome(segment: TurnSegment, t: Translations) {
               ? t.outcomeWords['failed-model'].badge
               : failedCode === AgentFailureCode.ToolUnavailable
                 ? t.outcomeWords['failed-unavailable'].badge
-                : segment.failedToolCount > 0
+                : segment.failedToolCount + segment.notRunToolCount > 0
                   ? t.outcomeWords['failed-tool'].badge
                   : t.outcomeWords['failed-unknown'].badge;
   return terminal === 'completed'
@@ -194,15 +193,18 @@ function TurnActivitySummary({ segment }: { segment: TurnSegment }) {
   if (segment.toolCounts.command > 0) parts.push(interpolatePlural(activity.command, segment.toolCounts.command));
   if (segment.toolCounts.browser > 0) parts.push(interpolatePlural(activity.browser, segment.toolCounts.browser));
   if (segment.toolCounts.other > 0) parts.push(interpolatePlural(activity.otherTool, segment.toolCounts.other));
-  // A：≥2 次工具调用才给明细入口；单工具轮不聚合、保持原样
-  const hasDetail = segment.toolDispatches.length >= 2;
+  const hasNotRun = segment.notRunToolCount > 0;
+  const hasDetail = segment.toolDispatches.length >= 2 || hasNotRun;
   return (
     <div className="mt-0.5 text-[11px] text-zinc-500">
       <div className="flex flex-wrap items-baseline gap-x-2">
         <span data-testid="inspector-turn-activity">
-          {parts.length > 0 ? parts.join(' · ') : activity.none}
+          {parts.length > 0 ? parts.join(' · ') : hasNotRun ? null : activity.none}
           {segment.failedToolCount > 0 && (
             <span className="text-badge-warning">{fill(activity.failed, { count: String(segment.failedToolCount) })}</span>
+          )}
+          {hasNotRun && (
+            <span>{parts.length > 0 ? ' · ' : ''}{t.toolStepHumanize.notRunPrefix} · {segment.notRunToolCount}</span>
           )}
         </span>
         {hasDetail && (
@@ -238,7 +240,7 @@ function TurnActivitySummary({ segment }: { segment: TurnSegment }) {
               <div key={index} className="flex items-baseline gap-2 whitespace-nowrap" data-testid="inspector-activity-detail-row">
                 <span className={`h-1.5 w-1.5 shrink-0 translate-y-[-1px] rounded-full ${row.success ? 'bg-badge-success' : 'bg-badge-danger'}`} />
                 <span className="shrink-0 text-zinc-500">{detail.bucketLabel[row.bucket]}</span>
-                <span className="shrink-0 text-[10px] text-zinc-400">{humanizeDispatchTool(row.toolName, row.toolAction, row.success, t)}</span>
+                <span className="shrink-0 text-[10px] text-zinc-400">{humanizeDispatchTool(row, t)}</span>
                 {!row.success && (
                   <span className="shrink-0 text-badge-danger">
                     {row.userMessage !== undefined ? localizeToolUserMessage(row.userMessage, t) : (approvalOutcome

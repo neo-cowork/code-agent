@@ -9,15 +9,18 @@ import {
 } from '@shared/utils/agentErrorClassification';
 import { createLogger } from '../../../utils/logger';
 import { useAppStore } from '../../../stores/appStore';
+import { usePendingStopStore } from '../../../stores/pendingStopStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { useTaskStore, type SessionStatus } from '../../../stores/taskStore';
+import { closeFinishedRunState } from '../../../stores/closeFinishedRunState';
 import { useTerminalRunGuardStore } from '../../../stores/terminalRunGuardStore';
 import ipcService from '../../../services/ipcService';
 import type { AgentEffectsProps } from '../useAgentEffects';
 import { getAgentEventSessionId, isAgentEventForCurrentSession } from '../agentEventSession';
 // 草稿清理规则只有一份：这里原来复制了一个同名函数，改了流式那份也修不到停止这条路。
 import { removeUncommittedAssistantDraft } from './useConversationStreamEffects';
+import { isTurnNeutralMessage } from './streamEventNormalizers';
 
 const logger = createLogger('useAgent');
 
@@ -73,6 +76,7 @@ export function endsTheTurn(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
   const message = data as { role?: string; toolCalls?: unknown[] };
   if (message.role === 'user') return false;
+  if (isTurnNeutralMessage(data)) return false;
   return !message.toolCalls || message.toolCalls.length === 0;
 }
 
@@ -211,19 +215,44 @@ export const useSessionLifecycleEffects = ({
             useTerminalRunGuardStore.getState().markTerminal(eventSessionId);
             // 终态 error 也是收口：run 流把终局送到了，未收口记录合上（对账据此不再兜底重灌）
             useTerminalRunGuardStore.getState().markRunEndObserved(eventSessionId);
+            // 失败/撞顶的后台回合常常没有 task_complete，终态 error 就是收口信号。
+            closeFinishedRunState(eventSessionId);
           }
           clearSessionProcessing();
           refreshContextHealth();
           break;
 
+        case 'task_complete':
+          // 脱离回合的终局（拒绝审批、正常做完）。主回合的第一次 agent_complete
+          // 不能收：那时后台代理还在跑。task_complete 才是这段活结束。
+          if (eventSessionId) closeFinishedRunState(eventSessionId);
+          break;
+
         case 'agent_complete':
-        case 'agent_cancelled':
+        case 'agent_cancelled': {
+          const waitingForNetwork = event.type === 'agent_cancelled' && event.data?.reason === 'offline';
           lastEventAtRef.current = Date.now();
           logHandledEvent();
           // 终态粘滞：终局一旦应用，这个 run 的尾巴事件/旧响应不得再点亮运行态
           //（守卫与判据见 terminalRunGuardStore）。终局事件到达即收口未收口记录——
           // stream_end 不在此列（httpTransport 会在 reader 正常结束时合成它，不是
           // 答案到过的证明）。
+          // 第一次终局（交给后台）还不能清 runningSessionIds：后台代理仍在跑。
+          // hasTerminal 分不清「流已经收过口」和「只有终态 session:updated 先到」：
+          // 终态广播会 markTerminal，但不动 unendedRuns。广播先到时，runtime 仍在
+          // running 就不能收；普通前台回合（runtime 已经不是 running）仍要收。
+          // 流已经收过口再来一次 agent_complete，才是脱离回合自己的收口。
+          let detachedTerminal = false;
+          if (eventSessionId) {
+            const guard = useTerminalRunGuardStore.getState();
+            const hasTerminal = guard.hasTerminal(eventSessionId);
+            const streamAlreadyEnded = hasTerminal && !guard.hasUnendedRun(eventSessionId);
+            const runtime = useSessionStore.getState().sessionRuntimes.get(eventSessionId);
+            const backgroundStillLive = Boolean(
+              runtime && (runtime.status === 'running' || (runtime.activeAgentCount ?? 0) > 0),
+            );
+            detachedTerminal = streamAlreadyEnded || (hasTerminal && !backgroundStillLive);
+          }
           if (eventSessionId) {
             useTerminalRunGuardStore.getState().markTerminal(eventSessionId);
             useTerminalRunGuardStore.getState().markRunEndObserved(eventSessionId);
@@ -234,7 +263,7 @@ export const useSessionLifecycleEffects = ({
             flushRef.current();
             setActiveToolProgress(null);
             setToolTimeoutWarning(null);
-            if (event.type === 'agent_cancelled') {
+            if (event.type === 'agent_cancelled' && !waitingForNetwork) {
               markLatestUserTurnCancelled(
                 currentTurnMessageIdRef.current,
                 Date.now(),
@@ -245,10 +274,15 @@ export const useSessionLifecycleEffects = ({
           }
           clearSessionProcessing();
           if (eventSessionId) {
-            if (event.type === 'agent_cancelled') {
+            if (event.type === 'agent_cancelled' && !waitingForNetwork) {
+              usePendingStopStore.getState().clear(eventSessionId);
               markRuntimeSessionCancelled(eventSessionId);
+              closeFinishedRunState(eventSessionId);
             } else {
               clearRuntimeSessionState(eventSessionId);
+              if (event.type === 'agent_complete' && detachedTerminal) {
+                closeFinishedRunState(eventSessionId);
+              }
             }
           }
           if (eventSessionId) {
@@ -256,6 +290,7 @@ export const useSessionLifecycleEffects = ({
           }
           refreshContextHealth();
           break;
+        }
 
         case 'research_detected':
           lastEventAtRef.current = Date.now();

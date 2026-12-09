@@ -2,11 +2,13 @@
 // Native Reminders Connector - macOS Reminders via AppleScript
 // ============================================================================
 
+import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
 import { appleScriptFailureLogDetail, isAppleScriptFailure, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
+import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
 import {
   buildAppleScriptDateVar,
   escapeAppleScriptString,
@@ -39,17 +41,60 @@ let remindersProbeCheckedAt: number | undefined;
 // 最近一次探测拿到的提醒列表是否为空（授权通过但无列表）——getStatus 的
 // ready 分支作为 noAccessibleItems 结构化信号下发，渲染层不做文案匹配
 let remindersProbeListEmpty = false;
+// A real check passed, but the latest passive reading could not confirm the grant: -600 means Reminders is not
+// running, so a revoke or reset while it was closed looks exactly like a grant that still stands. The ready record
+// is kept but withheld until the system confirms the grant again or a Check answers for real.
+let remindersGrantUnconfirmed = false;
 
-export function resetRemindersConnectorReadiness(): void {
+function clearRemindersReadinessState(): void {
   remindersReadiness = initialRemindersReadiness();
   remindersProbeDetailCode = undefined;
   remindersProbeErrorCode = undefined;
   remindersProbeCheckedAt = undefined;
   remindersProbeListEmpty = false;
+  remindersGrantUnconfirmed = false;
+}
+
+export function resetRemindersConnectorReadiness(): void {
+  clearRemindersReadinessState();
+  resetPassiveAutomationBridge();
+}
+
+async function syncRemindersPassiveAuthorization(): Promise<void> {
+  const status = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.reminders);
+  if (status === 'denied') {
+    if (remindersReadiness !== 'failed' || remindersProbeDetailCode !== 'automation_not_authorized') {
+      remindersProbeCheckedAt = Date.now();
+    }
+    remindersReadiness = 'failed';
+    remindersProbeDetailCode = 'automation_not_authorized';
+    remindersProbeErrorCode = 'not_authorized';
+    remindersProbeListEmpty = false;
+    remindersGrantUnconfirmed = false;
+    return;
+  }
+  if (status === 'undecided') {
+    if (remindersReadiness === 'ready' || remindersProbeDetailCode === 'automation_not_authorized') {
+      clearRemindersReadinessState();
+    }
+    return;
+  }
+  if (status === 'not_running') {
+    // No evidence either way: only a cached grant is withheld. Explicit denial and genuine failures keep their own.
+    remindersGrantUnconfirmed = remindersReadiness === 'ready';
+    return;
+  }
+  if (status === 'granted') {
+    remindersGrantUnconfirmed = false;
+    if (remindersProbeDetailCode === 'automation_not_authorized') {
+      clearRemindersReadinessState();
+    }
+  }
 }
 
 function markRemindersReadReady(noAccessibleLists = false): void {
   remindersReadiness = 'ready';
+  remindersGrantUnconfirmed = false;
   remindersProbeCheckedAt = Date.now();
   remindersProbeDetailCode = undefined;
   remindersProbeErrorCode = undefined;
@@ -90,7 +135,7 @@ function buildRemindersStatus(capabilities: string[]): ConnectorStatus {
     };
   }
 
-  if (remindersReadiness === 'ready') {
+  if (remindersReadiness === 'ready' && !remindersGrantUnconfirmed) {
     return {
       connected: true,
       readiness: 'ready',
@@ -133,7 +178,7 @@ async function listReminderLists(): Promise<string[]> {
     'end repeat',
     'return my joinLines(outputLines)',
     'end tell',
-  ]);
+  ], { permissionTarget: AUTOMATION_BUNDLE_IDS.reminders });
 
   return output
     .split('\n')
@@ -151,8 +196,11 @@ function resolveReminderListName(requestedName: string, availableLists: string[]
   if (caseInsensitiveMatches.length === 1) return caseInsensitiveMatches[0];
 
   const availableText = availableLists.length > 0 ? availableLists.join(', ') : '(none)';
-  throw new Error(
-    `No reminder list named "${requestedName}". Available lists: ${availableText}. Omit list to use the default list.`,
+  throw Object.assign(
+    new Error(
+      `No reminder list named "${requestedName}". Available lists: ${availableText}. Omit list to use the default list.`,
+    ),
+    { code: 'not_found' as const },
   );
 }
 
@@ -452,6 +500,7 @@ export const remindersConnector: Connector = {
     return buildRemindersStatus(this.capabilities);
   },
   async getStatus(): Promise<ConnectorStatus> {
+    if (process.platform === 'darwin') await syncRemindersPassiveAuthorization();
     return buildRemindersStatus(this.capabilities);
   },
   async execute(action: string, payload: Record<string, unknown>): Promise<ConnectorExecutionResult> {

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { executeLoadSessions } from '../../../src/renderer/stores/sessionListPagination';
@@ -45,6 +46,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
 
 const projectId = 'reading-club';
 const workingDirectory = '/projects/reading-club';
+const pendingDeletesKey = 'neo.sessionPendingDeletes.v1';
 
 function session(id: string, updatedAt: number, project = projectId): SessionWithMeta {
   return {
@@ -78,6 +80,7 @@ describe('sessionUIStore.softDelete project landing', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    localStorage.clear();
   });
 
   afterEach(() => {
@@ -180,8 +183,155 @@ describe('sessionUIStore.softDelete project landing', () => {
     expect(app.syncActiveAgentForSession).toHaveBeenLastCalledWith(current.id, { metadata: current.metadata });
     expect(app.syncWorkbenchForSession).toHaveBeenLastCalledWith(current.id);
     expect(useSessionUIStore.getState().pendingDelete).toBeNull();
+    expect(localStorage.getItem(pendingDeletesKey)).toBeNull();
     expect(invoke).not.toHaveBeenCalled();
     expectLanding(current.id);
     getAppState.mockRestore();
+  });
+});
+
+describe('sidebar session deletion across page loads', () => {
+  const first = session('weekly-report', 3);
+  const second = session('meeting-notes', 2);
+  const third = session('customer-summary', 1);
+  let hostSessions: SessionWithMeta[];
+  let page: Awaited<ReturnType<typeof startPage>>;
+  let invoke: ReturnType<typeof mockHost>;
+
+  function mockHost() {
+    return vi.fn(async (_domain: string, action: string, payload?: { sessionId?: string }) => {
+      if (action === 'delete') {
+        hostSessions = hostSessions.filter(({ id }) => id !== payload?.sessionId);
+      }
+      return { success: true, data: action === 'list' ? hostSessions : null };
+    });
+  }
+
+  async function startPage() {
+    vi.resetModules();
+    const { useSessionStore: store } = await import('../../../src/renderer/stores/sessionStore');
+    const { useSessionUIStore: ui } = await import('../../../src/renderer/stores/sessionUIStore');
+    const { executeLoadSessions: load } = await import('../../../src/renderer/stores/sessionListPagination');
+    const loadSessions = () => load({ get: store.getState, set: store.setState });
+    store.setState({ sessions: [], currentSessionId: null, loadSessions });
+    await loadSessions();
+    return { ui, store, loadSessions };
+  }
+
+  async function reloadPage() {
+    window.dispatchEvent(new Event('pagehide'));
+    vi.clearAllTimers();
+    // The old page's actions and timers are discarded. The browser keeps localStorage.
+    page = await startPage();
+  }
+
+  function deletedIds() {
+    return invoke.mock.calls.filter(([, action]) => action === 'delete').map(([, , payload]) => payload?.sessionId);
+  }
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    localStorage.clear();
+    hostSessions = [first, second, third];
+    invoke = mockHost();
+    vi.stubGlobal('domainAPI', { invoke });
+    page = await startPage();
+  });
+
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('replays an un-undone delete before loading the first list', async () => {
+    page.ui.getState().softDelete([first.id]);
+    expect(deletedIds()).toEqual([]);
+
+    invoke.mockClear();
+    await reloadPage();
+
+    expect(invoke.mock.calls.map(([, action]) => action)).toEqual(['delete', 'list']);
+    expect(deletedIds()).toEqual([first.id]);
+    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([second.id, third.id]);
+    expect(localStorage.getItem(pendingDeletesKey)).toBeNull();
+  });
+
+  it('keeps an undone delete after a same-page refresh and a page reload', async () => {
+    page.ui.getState().softDelete([first.id]);
+    await page.loadSessions();
+    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([second.id, third.id]);
+    expect(deletedIds()).toEqual([]);
+    page.ui.getState().undoDelete();
+    await page.loadSessions();
+    expect(page.store.getState().sessions.map(({ id }) => id)).toContain(first.id);
+
+    await reloadPage();
+
+    expect(deletedIds()).toEqual([]);
+    expect(page.store.getState().sessions.map(({ id }) => id)).toContain(first.id);
+  });
+
+  it('loads the existing replacement after reloading a deleted open project session', async () => {
+    hostSessions = [first];
+    await page.loadSessions();
+    page.store.setState({ currentSessionId: first.id });
+    page.ui.getState().softDelete([first.id]);
+    await page.ui.getState().pendingDelete?.replacement;
+    const replacement = page.store.getState().sessions[0];
+    expect(replacement).toMatchObject({ id: 'draft', projectId, title: 'New conversation' });
+    expect(page.store.getState().createSession).toHaveBeenCalledTimes(1);
+    hostSessions.push(replacement);
+
+    await reloadPage();
+
+    expect(deletedIds()).toEqual([first.id]);
+    expect(page.store.getState().createSession).toHaveBeenCalledTimes(1);
+    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([replacement.id]);
+  });
+
+  it('replays all three deletes if the two earlier batches were interrupted by reload', async () => {
+    const interrupted = new Promise<{ success: boolean; data: null }>(() => {});
+    page.ui.getState().softDelete([first.id]);
+    invoke.mockReturnValueOnce(interrupted);
+    page.ui.getState().softDelete([second.id]);
+    invoke.mockReturnValueOnce(interrupted);
+    page.ui.getState().softDelete([third.id]);
+    expect(deletedIds()).toEqual([first.id, second.id]);
+
+    invoke.mockClear();
+    await reloadPage();
+
+    expect(deletedIds()).toEqual([first.id, second.id, third.id]);
+    expect(page.store.getState().sessions).toEqual([]);
+    expect(localStorage.getItem(pendingDeletesKey)).toBeNull();
+  });
+
+  it('keeps failed deletes visible and retries them once per page', async () => {
+    page.ui.getState().softDelete([first.id, second.id]);
+    invoke.mockResolvedValueOnce({ success: false, data: null });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(deletedIds()).toEqual([first.id, second.id]);
+    expect(localStorage.getItem(pendingDeletesKey)).toBe(JSON.stringify([first.id]));
+
+    await page.loadSessions();
+    expect(deletedIds()).toEqual([first.id, second.id]);
+    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([first.id, third.id]);
+
+    invoke.mockClear();
+    invoke.mockResolvedValueOnce({ success: false, data: null });
+    await reloadPage();
+    expect(deletedIds()).toEqual([first.id]);
+    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([first.id, third.id]);
+    expect(localStorage.getItem(pendingDeletesKey)).toBe(JSON.stringify([first.id]));
+    await page.loadSessions();
+    expect(deletedIds()).toEqual([first.id]);
+
+    invoke.mockClear();
+    await reloadPage();
+    expect(deletedIds()).toEqual([first.id]);
+    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([third.id]);
+    expect(localStorage.getItem(pendingDeletesKey)).toBeNull();
   });
 });

@@ -140,6 +140,7 @@ export function recordCuaResult(
   toolName: string,
   args: Record<string, unknown>,
   output: string,
+  structured?: unknown,
 ): void {
   if (!output) return;
   try {
@@ -178,9 +179,11 @@ export function recordCuaResult(
         return;
       }
       case 'list_windows': {
-        const obj = tryParseObject(output);
-        const wins = obj && Array.isArray(obj.windows) ? obj.windows : null;
-        if (!wins) return;
+        const structuredWindows = structured && typeof structured === 'object' && 'windows' in structured
+          ? structured.windows
+          : undefined;
+        const wins = Array.isArray(structuredWindows) ? structuredWindows : tryParseObject(output)?.windows;
+        if (!Array.isArray(wins)) return;
         for (const w of wins as Array<Record<string, unknown>>) {
           rememberApp(w.pid, w.app_name);
         }

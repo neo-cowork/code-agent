@@ -8,7 +8,9 @@
 //   3. dismissTerminal 只清终态；终态残留条目再次 moveToBackground 重置回 running。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BACKGROUND_TASK_CANCELLED, ROLE_PROACTIVITY } from '../../../src/shared/constants';
+import { BACKGROUND_TASK_CANCELLED, ROLE_PROACTIVITY, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../src/shared/constants';
+import { backgroundTaskFailureSummary } from '../../../src/shared/i18n/backgroundTaskFailureCopy';
+import { notificationService } from '../../../src/host/services/infra/notificationService';
 import { withWakeRunTimeout } from '../../../src/host/services/roleAssets/wakeRunGuard';
 import type { BackgroundTaskUpdateEvent } from '../../../src/shared/contract/sessionState';
 
@@ -19,6 +21,14 @@ const sessionManagerState = vi.hoisted(() => ({
 
 const locale = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 vi.mock('../../../src/host/session/sessionTitleHostPrompt', () => ({ readUiLanguage: () => locale.language }));
+
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: locale.language } }) }),
+}));
+vi.mock('../../../src/host/services/infra/notificationHeldStore', () => ({
+  readHeldFile: () => [],
+  writeHeldFile: () => undefined,
+}));
 
 const notifyState = vi.hoisted(() => ({
   notifyTaskComplete: vi.fn(),
@@ -31,6 +41,7 @@ vi.mock('../../../src/host/services', () => ({
 }));
 
 vi.mock('../../../src/host/services/infra/logger', () => ({
+  logger: {},
   createLogger: () => ({
     info: vi.fn(),
     warn: vi.fn(),
@@ -245,11 +256,38 @@ describe('终态残留条目再次转后台（重置回 running）', () => {
 
 
 describe('background notification locale', () => {
+  it.each([
+    ['en', 'Weekly report', 'Task failed', 'Reached the maximum number of steps'],
+    ['zh', '周报', '任务失败', '已达最大执行轮次'],
+  ] as const)('delivers the %s max-steps failure title and reason', async (language, title, shell, reason) => {
+    vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+    notificationService.clearRecentNotifications();
+    try {
+      locale.language = language;
+      sessionManagerState.getSession.mockResolvedValue({ id: 'session-1', title });
+      notifyState.notifyTaskComplete.mockImplementationOnce((data, options) => notificationService.notifyTaskComplete(data, options));
+      await backgroundSession('session-1');
+      await getBackgroundTaskManager().markFailed('session-1', RUN_ERROR_CODE_MAX_ITERATIONS);
+
+      const summary = backgroundTaskFailureSummary(language, 'maxIterations');
+      expect(notifyState.notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ succeeded: false, summary }),
+        { force: true },
+      );
+      const notice = notificationService.getRecentNotifications().at(-1);
+      expect(notice?.title).toBe(`${shell} - ${title}`);
+      expect(notice?.body.startsWith(reason)).toBe(true);
+    } finally {
+      notificationService.clearRecentNotifications();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('uses English for default completion and failure messages', async () => {
     locale.language = 'en';
     await backgroundSession('english-complete');
     await getBackgroundTaskManager().markCompleted('english-complete');
-    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({ summary: 'Task completed' }), { force: true });
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({ summary: 'Task completed' }), { force: true, userInitiated: true });
     await backgroundSession('english-failure');
     await getBackgroundTaskManager().markFailed('english-failure');
     expect(getBackgroundTaskManager().getAllTasks().find((task) => task.sessionId === 'english-failure')?.completionMessage).toBe('Task failed');

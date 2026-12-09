@@ -3,9 +3,12 @@ import { RunSessionConflictError } from '../../runtime/runRegistry';
 // SessionAutomationService — 会话级自动化状态与回流消息
 // ============================================================================
 
+import { isAttendedApprovalLive } from '../../agent/attendedLiveApprovals';
 import { UNATTENDED_APPROVAL_TIMEOUT } from '../../agent/unattendedApprovalTerminal';
 import { randomUUID } from 'node:crypto';
+import { listCloudCronApprovalInbox } from '../../cron/cronApprovalBridge';
 import { approvalTaskTitle } from './parkedApprovalTaskTitle';
+import { listPendingLaunchInboxItems } from './parkedLaunchInboxItems';
 import type BetterSqlite3 from 'better-sqlite3';
 import type {
   Message,
@@ -40,6 +43,8 @@ import { pickApprovalOrigin } from '../../permissions/approvalOriginFields';
 import { broadcastToRenderer } from '../../platform';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
+import { sessionAutomationNoticeCopy } from '../../../shared/i18n/sessionAutomationNotice';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 
 const logger = createLogger('SessionAutomationService');
 
@@ -69,6 +74,7 @@ export interface RecordAutomationEventInput {
   /** Status persisted on the automation record after this event. Defaults to status. */
   recordStatus?: SessionAutomationStatus;
   title?: string;
+  heading?: string;
   summary?: string;
   resultSessionId?: string;
   error?: string;
@@ -161,25 +167,21 @@ function getDb(): BetterSqlite3.Database | null {
   return getDatabase().getDb();
 }
 
-function statusLabel(status: SessionAutomationStatus): string {
-  switch (status) {
-    case 'active': return '已启用';
-    case 'running': return '运行中';
-    case 'completed': return '已完成';
-    case 'pending_review': return '待过目';
-    case 'failed': return '失败';
-    case 'paused': return '已暂停';
-    case 'cancelled': return '已停止';
-    case 'skipped': return '已跳过';
-    case 'archived': return '已归档';
-    default: return status;
-  }
+type NoticeCopy = (typeof sessionAutomationNoticeCopy)['zh'];
+
+/** 写入那一刻的界面语言；已落库的通告保持写入时的语言。 */
+function noticeCopy(): NoticeCopy {
+  return sessionAutomationNoticeCopy[getHostUiLocale()];
 }
 
-function formatTimestamp(ts?: number): string | undefined {
+function statusLabel(copy: NoticeCopy, status: SessionAutomationStatus): string {
+  return copy.status[status] ?? status;
+}
+
+function formatTimestamp(copy: NoticeCopy, ts?: number): string | undefined {
   if (!ts) return undefined;
   try {
-    return new Date(ts).toLocaleString('zh-CN', {
+    return new Date(ts).toLocaleString(copy.dateLocale, {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -190,45 +192,44 @@ function formatTimestamp(ts?: number): string | undefined {
   }
 }
 
-function formatShortRemaining(ts?: number): string | undefined {
+function formatShortRemaining(copy: NoticeCopy, ts?: number): string | undefined {
   if (!ts) return undefined;
   const delta = ts - Date.now();
-  if (delta <= 0) return '现在';
+  if (delta <= 0) return copy.remainingNow;
   const minutes = Math.ceil(delta / 60_000);
-  if (minutes < 60) return `${minutes} 分`;
+  if (minutes < 60) return copy.remainingMinutes(minutes);
   const hours = Math.ceil(minutes / 60);
-  if (hours < 24) return `${hours} 小时`;
-  const days = Math.ceil(hours / 24);
-  return `${days} 天`;
+  if (hours < 24) return copy.remainingHours(hours);
+  return copy.remainingDays(Math.ceil(hours / 24));
 }
 
 function buildCreationMessage(record: SessionAutomationRecord): string {
-  const lines = [`自动化已创建：${record.title}`];
+  const copy = noticeCopy();
+  const lines = [copy.created(record.title)];
   if (record.cadenceLabel && record.config?.scheduleType !== 'at') {
-    lines.push(`频率：${record.cadenceLabel}`);
+    lines.push(copy.frequency(record.cadenceLabel));
   }
-  const nextRun = formatTimestamp(record.nextRunAt);
-  if (nextRun) lines.push(`下次运行：${nextRun}`);
-  lines.push(`状态：${statusLabel(record.status)}`);
+  const nextRun = formatTimestamp(copy, record.nextRunAt);
+  if (nextRun) lines.push(copy.nextRun(nextRun));
+  lines.push(copy.statusLine(statusLabel(copy, record.status)));
   return lines.join('\n');
 }
 
 function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomationEventInput): string {
+  const copy = noticeCopy();
   const handoffPrompt = shouldTriggerNextStep(record, input) ? getHandoffPrompt(record) : undefined;
   const nextStage = getNextStage(record);
-  const heading = input.event === 'stage_ready'
-    ? `阶段已就绪：${input.title || record.title}`
-    : `自动化${statusLabel(input.status ?? record.status)}：${input.title || record.title}`;
+  const heading = input.heading ?? (input.event === 'stage_ready'
+    ? copy.stageReady(input.title || record.title)
+    : copy.eventHeading(statusLabel(copy, input.status ?? record.status), input.title || record.title));
   const lines = [heading];
   if (input.summary?.trim()) lines.push(input.summary.trim());
-  if (input.error?.trim()) lines.push(`错误：${input.error.trim()}`);
-  if (input.resultSessionId) lines.push('结果在单独的会话里。');
-  if (handoffPrompt) {
-    lines.push(`下一步：已发送交接提示词${nextStage?.title ? `「${nextStage.title}」` : ''}`);
-  }
-  const nextRun = formatTimestamp(input.nextRunAt ?? record.nextRunAt);
-  if (nextRun && ACTIVE_STATUSES.has(input.status ?? record.status)) {
-    lines.push(`下次运行：${nextRun}`);
+  if (input.error?.trim()) lines.push(copy.error(input.error.trim()));
+  if (input.resultSessionId) lines.push(copy.separateConversation);
+  if (handoffPrompt) lines.push(copy.handoffSent(nextStage?.title));
+  const nextRun = formatTimestamp(copy, input.nextRunAt ?? record.nextRunAt);
+  if (nextRun && (input.recordStatus === 'active' || ACTIVE_STATUSES.has(input.status ?? record.status))) {
+    lines.push(copy.nextRun(nextRun));
   }
   return lines.join('\n');
 }
@@ -464,6 +465,7 @@ export class SessionAutomationService {
       bySession.set(record.sourceSessionId, list);
     }
 
+    const copy = noticeCopy();
     const result: Record<string, SessionAutomationSessionSummary> = {};
     for (const sessionId of sessionIds) {
       const list = bySession.get(sessionId) ?? [];
@@ -474,15 +476,15 @@ export class SessionAutomationService {
         .filter((value): value is number => typeof value === 'number')
         .sort((a, b) => a - b)[0];
       const label = running.length > 0
-        ? '运行中'
+        ? copy.status.running
         : active.length > 1
-          ? `${active.length} 个`
-          : formatShortRemaining(nextRunAt) ?? active[0]?.cadenceLabel;
+          ? copy.activeCount(active.length)
+          : formatShortRemaining(copy, nextRunAt) ?? active[0]?.cadenceLabel;
       const tooltip = list.length === 0
         ? ''
         : list.slice(0, 6).map((record) => {
-            const schedule = record.nextRunAt ? ` · ${formatTimestamp(record.nextRunAt)}` : record.cadenceLabel ? ` · ${record.cadenceLabel}` : '';
-            return `${record.title} · ${statusLabel(record.status)}${schedule}`;
+            const schedule = record.nextRunAt ? ` · ${formatTimestamp(copy, record.nextRunAt)}` : record.cadenceLabel ? ` · ${record.cadenceLabel}` : '';
+            return `${record.title} · ${statusLabel(copy, record.status)}${schedule}`;
           }).join('\n');
       result[sessionId] = {
         sessionId,
@@ -541,10 +543,10 @@ export class SessionAutomationService {
       return [];
     }
     const rows = [
-      ...repo.listByKindAndStatus('tool_approval', 'pending'),
+      ...repo.listByKindAndStatus('tool_approval', 'pending').filter((row) => !isAttendedApprovalLive(row.id)),
       ...repo.listByKindAndStatus('tool_approval', 'orphaned'),
       // directory_access（request_directory 工具）复用同一套 ToolApprovalPayload 形状与收件箱 UI。
-      ...repo.listByKindAndStatus('directory_access', 'pending'),
+      ...repo.listByKindAndStatus('directory_access', 'pending').filter((row) => !isAttendedApprovalLive(row.id)),
       ...repo.listByKindAndStatus('directory_access', 'orphaned'),
       ...repo.listByKindAndStatus('channel_pairing', 'pending'),
       ...repo.listByKindAndStatus('channel_pairing', 'orphaned'),
@@ -592,8 +594,11 @@ export class SessionAutomationService {
         ...((payload.toolCallId ?? payload.argsRef?.toolCallId) ? { toolCallId: payload.toolCallId ?? payload.argsRef?.toolCallId } : {}),
         tool: payload.tool ?? '',
         displayTool: payload.displayTool,
+        ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
         // N-PARKED-APPROVAL-SURVIVE-RESTART-PERSIST：老行没有该字段，undefined 照常透传（①）。
         argsPreview: payload.argsPreview,
+        // N-PERM-NL-RULES-K2：handback 行出「我做完了 / 让 Neo 做这一次」两键。
+        handback: payload.handback,
         commandPreview: payload.tool?.toLowerCase() === 'bash' ? payload.argsSummary : undefined,
         requestedAt: payload.requestedAt ?? row.submittedAt,
         status: row.status === 'orphaned' ? 'orphaned' : 'pending',
@@ -603,7 +608,7 @@ export class SessionAutomationService {
         ...(row.status !== 'orphaned' && payload.writeGrantFolder ? { writeGrantFolder: payload.writeGrantFolder } : {}),
         sensitiveStep: payload.sensitiveStep,
       };
-    }), ...voided];
+    }), ...listPendingLaunchInboxItems(repo, resolveApprovalSessionPresentation), ...listCloudCronApprovalInbox(repo), ...voided];
   }
 
   getRoleWakeRun(sessionId: string): RoleWakeRunStatus | null {
@@ -855,7 +860,7 @@ export class SessionAutomationService {
         id: clientMessageId,
         role: 'assistant',
         source: 'automation',
-        content: `下一步已就绪，但当前会话正忙，未自动执行。可在空闲后手动发送：\n${prompt}`,
+        content: noticeCopy().busyHandoff(prompt),
         timestamp: Date.now(),
         isMeta: true,
         metadata: messageMetadata,
@@ -943,6 +948,7 @@ function toVoidedInboxItem(
     argsPreview: toUserFacingArgsPreview(payload.argsPreview),
     tool: payload.tool ?? '',
     displayTool: payload.displayTool,
+    ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
     requestedAt: payload.requestedAt ?? row.submittedAt,
     status: 'voided',
     voidReason: describeVoided(voided),

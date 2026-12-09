@@ -41,6 +41,11 @@ interface CronJobRowProps {
 const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApproval }) => {
   const { t, language } = useI18n();
   const cc = t.cronCenter;
+  const mailAccessLost = job.enabled && job.mailSourceIssue === 'not-authorized';
+  const enabledState = mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled;
+  const enabledStateClass = mailAccessLost
+    ? 'border border-badge-warning/40 bg-amber-500/15 text-badge-warning'
+    : job.enabled ? 'bg-emerald-500/10 text-badge-success' : 'bg-zinc-500/10 text-zinc-300';
   const selectJob = useCronStore((state) => state.selectJob);
   const latest = useCronStore((state) => state.latestExecutions[job.id]);
   // event 行的账号/群显示名（通道目录）；目录没有的回落 id（formatScheduleSummary 兜底）。
@@ -82,12 +87,8 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
             </div>
           )}
         </div>
-        <span
-          className={`shrink-0 rounded-full px-2 py-1 text-[11px] ${
-            job.enabled ? 'bg-emerald-500/10 text-badge-success' : 'bg-zinc-500/10 text-zinc-300'
-          }`}
-        >
-          {job.enabled ? cc.enabled : cc.disabled}
+        <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] ${enabledStateClass}`}>
+          {enabledState}
         </span>
       </div>
 

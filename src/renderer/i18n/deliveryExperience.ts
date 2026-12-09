@@ -1,7 +1,7 @@
 export const deliveryExperienceZh = {
   deliveryExperience: {
     product: '成品', changes: '本次修改', currentFile: '当前文件', backToChat: '返回对话（Esc）',
-    generatedLines: '已生成 · {count} 行', addedLines: '+{count} 行', removedLines: '-{count} 行',
+    generatedLines: { one: '已生成 · {count} 行', other: '已生成 · {count} 行' }, addedLines: { one: '+{count} 行', other: '+{count} 行' }, removedLines: { one: '-{count} 行', other: '-{count} 行' },
     runCommand: '运行命令', runScript: '运行生成脚本', runHint: '运行前仍按当前权限规则检查',
     runStateRunning: '运行中…', runApprovalPending: '如需确认，会先弹出审批卡片',
     runStateCompleted: '已运行', runExitCode: '退出码 {code}',
@@ -13,7 +13,7 @@ export const deliveryExperienceZh = {
     runHandoffCommandLabel: '命令：',
     runHandoffReasonLine: '原因：{reason}',
     runHandoffOutputLabel: '输出：',
-    runHandoffTruncationNote: '（输出太长，中间省略 {count} 个字符）',
+    runHandoffTruncationNote: { one: '（输出太长，中间省略 {count} 个字符）', other: '（输出太长，中间省略 {count} 个字符）' },
     blocked: '未执行', notWritten: '未写入', notEdited: '未修改', notRead: '未读取',
     questionUnavailable: '未能向你提问',
     questionReason: '当时的运行环境不支持交互，问题没有送达你。',
@@ -24,15 +24,22 @@ export const deliveryExperienceZh = {
     approvalRequired: '这一步需要人工确认，当时未能自动批准。',
     readRequired: '需要先读取文档，才能修改。',
     errorDetails: '已有错误记录，展开详情查看具体原因。',
-    blockedCommands: '{count} 条命令未执行', blockedSteps: '{count} 个步骤未执行',
+    blockedCommands: { one: '{count} 条命令未执行', other: '{count} 条命令未执行' }, blockedSteps: { one: '{count} 个步骤未执行', other: '{count} 个步骤未执行' },
     recovered: '后续修改已成功', checkCharacters: '检查文档中的异常字符',
     labelSeparator: '；',
+    // Neo 操作电脑 / 浏览器时自动保存的截图（文件名是「工具名-时间戳」）在卡片上的显示名；文件本身不改名。
+    toolScreenshot: '屏幕截图', toolScreenshotAt: '屏幕截图 · {time}',
+    // 媒体结果卡 / 放大查看的来源行（工具结果 / 输出文件 · N 个输入素材 · 失败）
+    mediaSource: { attachment: '附件', markdown: '正文图片', tool_result: '工具结果', artifact: '输出文件' },
+    mediaInputCount: { one: '{count} 个输入素材', other: '{count} 个输入素材' },
+    mediaStateFailed: '失败', mediaStatePending: '生成中',
+    previewOnRight: '在右侧预览中查看',
   },
 };
 export const deliveryExperienceEn: typeof deliveryExperienceZh = {
   deliveryExperience: {
     product: 'Deliverable', changes: 'Changes', currentFile: 'Current file', backToChat: 'Back to chat (Esc)',
-    generatedLines: 'Created · {count} lines', addedLines: '+{count} lines', removedLines: '-{count} lines',
+    generatedLines: { one: 'Created · {count} line', other: 'Created · {count} lines' }, addedLines: { one: '+{count} line', other: '+{count} lines' }, removedLines: { one: '-{count} line', other: '-{count} lines' },
     runCommand: 'Run command', runScript: 'Run generation script', runHint: 'Current permission checks still apply',
     runStateRunning: 'Running…', runApprovalPending: 'An approval card may appear first',
     runStateCompleted: 'Ran', runExitCode: 'exit code {code}',
@@ -44,7 +51,7 @@ export const deliveryExperienceEn: typeof deliveryExperienceZh = {
     runHandoffCommandLabel: 'Command:',
     runHandoffReasonLine: 'Reason: {reason}',
     runHandoffOutputLabel: 'Output:',
-    runHandoffTruncationNote: '({count} characters omitted from the middle of the output)',
+    runHandoffTruncationNote: { one: '({count} character omitted from the middle of the output)', other: '({count} characters omitted from the middle of the output)' },
     blocked: 'Not executed', notWritten: 'Not written', notEdited: 'Not modified', notRead: 'Not read',
     questionUnavailable: 'Question could not be delivered',
     questionReason: 'The runtime used at the time did not support interaction; this question never reached you.',
@@ -55,8 +62,13 @@ export const deliveryExperienceEn: typeof deliveryExperienceZh = {
     approvalRequired: 'This step requires human confirmation and could not be approved automatically.',
     readRequired: 'Read the document before modifying it.',
     errorDetails: 'An error was recorded. Expand the details for the original reason.',
-    blockedCommands: '{count} commands not executed', blockedSteps: '{count} steps not executed',
+    blockedCommands: { one: '{count} command not executed', other: '{count} commands not executed' }, blockedSteps: { one: '{count} step not executed', other: '{count} steps not executed' },
     recovered: 'A later edit succeeded', checkCharacters: 'Check the document for invalid characters',
     labelSeparator: '; ',
+    toolScreenshot: 'Screenshot', toolScreenshotAt: 'Screenshot · {time}',
+    mediaSource: { attachment: 'Attachment', markdown: 'Image in reply', tool_result: 'Tool result', artifact: 'Output file' },
+    mediaInputCount: { one: '{count} input image', other: '{count} input images' },
+    mediaStateFailed: 'Failed', mediaStatePending: 'Generating',
+    previewOnRight: 'Open in the preview on the right',
   },
 };

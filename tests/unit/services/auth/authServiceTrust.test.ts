@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   ensureSupabaseInitialized: vi.fn(),
   isSupabaseInitialized: vi.fn(),
+  isAuthBackendReachable: vi.fn(),
   getSupabase: vi.fn(),
   supabase: {
     auth: {
@@ -42,6 +43,7 @@ vi.mock('../../../../src/host/platform', () => ({
 vi.mock('../../../../src/host/services/infra/supabaseService', () => ({
   ensureSupabaseInitialized: (settings?: unknown) => mocks.ensureSupabaseInitialized(settings),
   getSupabase: () => mocks.getSupabase(),
+  isAuthBackendReachable: () => mocks.isAuthBackendReachable(),
   isSupabaseInitialized: () => mocks.isSupabaseInitialized(),
 }));
 
@@ -377,6 +379,66 @@ describe('authService session trust', () => {
     // Keychain 清除不在这条过期标记路径上。失效 refresh 由 storage adapter 的
     // removeItem 清掉 Keychain；AuthService.signOut() 仍是这里唯一的清除点。
     expect(mocks.storage.clearSessionFromKeychain).not.toHaveBeenCalled();
+  });
+
+  it('revalidateSession keeps waiting past the session budget while the auth backend is reachable', async () => {
+    // 网络刚恢复：auth-js 还在会话锁里的退避等待，下一次刷新 8 s 后才成功
+    vi.useFakeTimers();
+    mocks.isSupabaseInitialized.mockReturnValue(true);
+    mocks.supabase.auth.getSession.mockReturnValueOnce(new Promise(() => {}));
+    const { getAuthService } = await import('../../../../src/host/services/auth/authService');
+    const authService = getAuthService();
+    await authService.initialize();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(authService.getSessionTrustState()).toBe('cached');
+
+    mocks.isAuthBackendReachable.mockResolvedValue(true);
+    mocks.supabase.auth.getSession.mockReturnValueOnce(new Promise((resolve) => {
+      setTimeout(() => resolve({ data: { session: { user: { id: 'admin-1', email: 'admin@example.com' } } } }), 8000);
+    }));
+    const outcome = authService.revalidateSession();
+    await vi.advanceTimersByTimeAsync(8000);
+
+    await expect(outcome).resolves.toBe('verified');
+    expect(authService.getSessionTrustState()).toBe('verified');
+    expect(mocks.logger.info).toHaveBeenCalledWith(
+      ' Session fetch over budget but auth backend is reachable; waiting for the auth refresh',
+    );
+  });
+
+  it('revalidateSession keeps the session budget when the auth backend is unreachable', async () => {
+    vi.useFakeTimers();
+    mocks.isSupabaseInitialized.mockReturnValue(true);
+    mocks.supabase.auth.getSession.mockReturnValueOnce(new Promise(() => {}));
+    const { getAuthService } = await import('../../../../src/host/services/auth/authService');
+    const authService = getAuthService();
+    await authService.initialize();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    mocks.isAuthBackendReachable.mockResolvedValue(false);
+    mocks.supabase.auth.getSession.mockReturnValueOnce(new Promise((resolve) => {
+      setTimeout(() => resolve({ data: { session: { user: { id: 'admin-1', email: 'admin@example.com' } } } }), 8000);
+    }));
+    const outcome = authService.revalidateSession();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    await expect(outcome).resolves.toBe('deferred');
+    expect(authService.getSessionTrustState()).toBe('cached');
+  });
+
+  it('revalidateSession does not wait for the reachability probe when the session fetch fails outright', async () => {
+    vi.useFakeTimers();
+    mocks.isSupabaseInitialized.mockReturnValue(true);
+    mocks.supabase.auth.getSession.mockReturnValueOnce(new Promise(() => {}));
+    const { getAuthService } = await import('../../../../src/host/services/auth/authService');
+    const authService = getAuthService();
+    await authService.initialize();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    mocks.isAuthBackendReachable.mockReturnValue(new Promise(() => {}));
+    mocks.supabase.auth.getSession.mockRejectedValueOnce(new Error('socket hang up'));
+
+    await expect(authService.revalidateSession()).resolves.toBe('deferred');
   });
 
   it('expired outcome also reachable through revalidateSession after a deferred startup', async () => {

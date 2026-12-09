@@ -13,7 +13,6 @@ import { browserActionSchema } from '../../../../../src/host/plugins/builtin/bro
 import { browserNavigateSchema } from '../../../../../src/host/plugins/builtin/browserControl/browserNavigate.schema';
 import { computerUseSchema } from '../../../../../src/host/plugins/builtin/computerUse/computerUse.schema';
 import { screenshotSchema } from '../../../../../src/host/plugins/builtin/computerUse/screenshot.schema';
-import { guiAgentSchema } from '../../../../../src/host/plugins/builtin/computerUse/guiAgent.schema';
 
 import { BrowserTool } from '../../../../../src/host/tools/vision/BrowserTool';
 import { ComputerTool } from '../../../../../src/host/tools/vision/ComputerTool';
@@ -21,7 +20,6 @@ import { browserActionTool } from '../../../../../src/host/tools/vision/browserA
 import { browserNavigateTool } from '../../../../../src/host/tools/vision/browserNavigate';
 import { computerUseTool } from '../../../../../src/host/tools/vision/computerUse';
 import { screenshotTool } from '../../../../../src/host/tools/vision/screenshot';
-import { guiAgentTool } from '../../../../../src/host/tools/vision/guiAgent';
 
 const pairs = [
   ['Browser', browserSchema, BrowserTool] as const,
@@ -30,7 +28,6 @@ const pairs = [
   ['browser_navigate', browserNavigateSchema, browserNavigateTool] as const,
   ['computer_use', computerUseSchema, computerUseTool] as const,
   ['screenshot', screenshotSchema, screenshotTool] as const,
-  ['gui_agent', guiAgentSchema, guiAgentTool] as const,
 ];
 
 describe('vision Level 1 schemas literally aligned with legacy', () => {

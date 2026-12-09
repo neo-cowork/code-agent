@@ -2,6 +2,8 @@ import { hooksLoadStateEn } from './hooksLoadState';
 // Settings namespace translations (en/Work) — 纯平移拆分（债务门）
 import { enAppshotsSettingsBase } from './appshotsSettingsBase';
 import { permissionGrantsEn } from './permissionGrants';
+import { memoryInjectionPauseEn } from './memoryInjectionPause';
+import { enSettingsScreenMemory } from './enSettingsScreenMemory';
 export const enSettingsWork = {
     workspace: {
       description: 'Manage the current working directory, recent directories, local bridge status, and default browser-tool behavior.',
@@ -270,7 +272,11 @@ export const enSettingsWork = {
         lark: 'Lark',
         telegram: 'Telegram',
       },
+      apiKeySet: 'API key set',
       modal: {
+        credentialSet: 'Set. Leave blank to keep it.',
+        appSecretLabel: 'App Secret',
+        botTokenLabel: 'Bot Token',
         addTitle: 'Add channel',
         editTitle: 'Edit channel',
         nameLabel: 'Name',
@@ -344,6 +350,7 @@ export const enSettingsWork = {
         deleteConfirm: 'Delete this channel?',
         deleted: 'Channel deleted',
         deleteFailed: 'Delete failed',
+        apiKeyCopyFailed: 'Could not copy the API key',
         apiKeyCopied: 'API Key copied to clipboard',
       },
       status: {
@@ -445,7 +452,7 @@ export const enSettingsWork = {
           },
           realtime: {
             label: 'Real-time involvement',
-            hint: 'Custom schedule (up to 4 times per day) plus desktop notifications when there is output',
+            hint: 'Wakes on the same schedule as Daily brief, and also sends a desktop notification when there is something new (at most 4 wakes per day)',
           },
         },
       },
@@ -585,7 +592,7 @@ export const enSettingsWork = {
         deleteSuccessPrefix: 'Archived ',
         deleteFailed: 'Archive failed',
         managementTitle: 'Memory file management',
-        managementDescription: 'View local Light Memory files, types, update times, and content length.',
+        managementDescription: 'View saved memories, types, update times, and content length.',
         stats: {
           memoryFiles: 'Memory files',
           matchSuffix: ' match the current filter',
@@ -623,7 +630,7 @@ export const enSettingsWork = {
         emptyContent: '(empty)',
         summaryTitle: 'File summary',
         diagnosticsTitle: 'Diagnostics',
-        diagnosticsDescription: 'Injection traces, Light Memory health, and session stats are diagnostic information and are collapsed by default.',
+        diagnosticsDescription: 'Injection traces, memory file health, and session stats are diagnostic information and are collapsed by default.',
         modelUsage: 'Model usage',
         recentConversations: 'Recent sessions',
         noStats: 'No session stats yet.',
@@ -634,14 +641,7 @@ export const enSettingsWork = {
         loadFailed: 'Failed to load unified memory',
         updateSuccess: 'Memory updated',
         updateFailed: 'Update failed',
-        injectionPaused: {
-          badge: 'Auto-include paused',
-          neverUsed: 'This memory was never used, so since {date} it is no longer added to conversations automatically. It is still saved and can be searched and read.',
-          staleUsed: 'This memory has not been used for a long time, so since {date} it is no longer added to conversations automatically. It is still saved and can be searched and read.',
-          resume: 'Resume auto-include',
-          resumeSuccess: 'Resumed. Future conversations will include this memory again.',
-          resumeFailed: 'Resume failed',
-        },
+        injectionPaused: memoryInjectionPauseEn,
         deleteSuccess: 'Memory deleted',
         deleteFailed: 'Delete failed',
         statusLabels: {
@@ -696,7 +696,7 @@ export const enSettingsWork = {
         confirmDelete: 'Confirm delete',
         delete: 'Delete',
         evidence: 'Evidence',
-        noEvidence: 'No evidence records', evidenceCount: '{count} source record(s)',
+        noEvidence: 'No evidence records', evidenceCount: { one: '{count} source record', other: '{count} source records' },
         sourceSession: {
           open: 'Open source session',
           missing: 'Source session no longer exists',
@@ -711,6 +711,11 @@ export const enSettingsWork = {
           actorLabels: {
             user_manual: 'Manual', auto_review: 'Auto review', role_wake: 'Role wake',
             dream: 'Background tidy', eviction: 'Auto cleanup', import: 'Import', unknown: 'Unknown source',
+          },
+          wakeSession: {
+            open: "Open this wake's conversation",
+            missing: 'This conversation was deleted',
+            probeFailed: "Couldn't confirm this conversation still exists",
           },
           undo: {
             button: 'Undo', confirmTitle: 'Undo this rewrite?',
@@ -742,107 +747,7 @@ export const enSettingsWork = {
         },
       },
     },
-    openchronicle: {
-      operationFailed: 'Operation failed',
-      webUnavailable: 'Screen memory is only available in the macOS desktop app because it needs a local background daemon to monitor system activity.',
-      refresh: 'Refresh',
-      stateLabels: {
-        running: 'Running',
-        starting: 'Starting...',
-        stopping: 'Stopping...',
-        stopped: 'Stopped',
-        error: 'Error',
-      },
-      header: {
-        introPrefix: 'Use the external ',
-        introMiddle: ' daemon to ',
-        introSuffix: 'capture cross-app work activity (macOS AX Tree), so Agent Neo knows what you were just doing when a new chat starts.',
-        warning: 'Once enabled, OpenChronicle runs in the background 24/7, even after Agent Neo closes, until you turn it off here.',
-      },
-      control: {
-        enableScreenMemory: 'Enable screen memory',
-        description: 'ON: start the OC daemon + register the MCP server · OFF: fully quit the daemon',
-      },
-      status: {
-        daemon: 'Daemon status',
-        mcpEndpoint: 'MCP endpoint',
-        connected: '✓ Connected',
-        disconnected: '— Not connected',
-        dataDirPrefix: 'Data directory: ',
-      },
-      autoInject: {
-        title: 'Automatically inject context into chats',
-        description: 'On the first turn of a new session, inject "which app you were just using and what you were viewing" as a system message (limited to 500 tokens).',
-      },
-      blacklist: {
-        title: 'Privacy blacklist',
-        description: 'Blacklisted apps or URLs are not injected into chat context. The OC daemon may still capture them, but Agent Neo filters them out.',
-        appsLabel: 'Blacklisted apps (one per line)',
-        appsPlaceholder: '1Password\nBitwarden\nWeChat',
-        urlPatternsLabel: 'Blacklisted URL patterns (glob, one per line)',
-      },
-      screenMemory: {
-        refresh: 'Refresh',
-        webDescription: 'Web mode cannot directly control local screen memory. Configure it in the desktop app.',
-        webBody: 'The unified entry remains available, but the OpenChronicle daemon and Native Desktop provider both require desktop shell capabilities.',
-        pageDescription: 'Configure screen memory capture, injection, and privacy boundaries. Preview and desktop activity controls stay in the diagnostics area by default.',
-        providerStateLabels: {
-          running: 'Running',
-          starting: 'Starting',
-          stopping: 'Stopping',
-          stopped: 'Stopped',
-          available: 'Available',
-          unavailable: 'Unavailable',
-          error: 'Error',
-        },
-        status: {
-          currentRuntime: 'Current runtime',
-          webFallback: 'Web fallback',
-          automaticScreenMemory: 'Automatic screen memory',
-          openchronicleConfigurable: 'OpenChronicle configurable',
-          desktopAvailable: 'Desktop app available',
-          manualDesktopActivity: 'Manual desktop activity',
-          nativeDesktopAvailable: 'Native Desktop available',
-          tauriOnly: 'Tauri only',
-        },
-        activityContext: {
-          empty: {
-            recentContextSummary: 'Reading recent screen context.',
-            agentInjectionPreview: 'Reading the content that will be injected into the agent.',
-          },
-          error: {
-            recentContextUnavailable: 'ActivityContext is temporarily unavailable.',
-            agentInjectionUnavailable: 'This turn will not inject extra context from screen memory.',
-          },
-          capturedAt: {
-            none: 'No time yet',
-          },
-          title: 'ActivityContext preview',
-          degraded: 'Degraded',
-          noSources: 'No sources yet',
-          recentContextPreview: 'Recent context preview',
-          agentInjectionPreview: 'Agent injection preview',
-          evidenceFallback: 'Evidence preview only shows summaries. Local screenshot paths and file paths are not expanded here.',
-        },
-        nativeUnavailable: {
-          title: 'This desktop shell has no Tauri Native Desktop provider',
-          description: 'The entry point and capability notes remain visible; manual desktop activity capture, screenshots, and recording controls only run in the Tauri desktop app.',
-        },
-        captureSection: {
-          title: 'Capture and injection settings',
-          openchronicleTitle: 'Automatic screen memory / external OpenChronicle provider',
-          openchronicleDescription: 'Configure the OpenChronicle daemon through the Agent Neo bridge without changing the capture core or background lifecycle.',
-        },
-        diagnostics: {
-          title: 'Diagnostics and preview',
-          description: 'ActivityContext preview and manual desktop activity controls help troubleshoot the capture path and are collapsed by default.',
-          activityTitle: 'Unified ActivityContext preview',
-          activityDescription: 'Preview recent screen context and the summary that will be injected into the agent, without showing local screenshot paths.',
-          nativeDesktopTitle: 'Manual desktop activity / Tauri Native Desktop provider',
-          nativeDesktopDescription: 'The Tauri desktop app can directly view and control local desktop activity capture; other desktop shells only show capability boundaries.',
-        },
-      },
-    },
+    openchronicle: enSettingsScreenMemory,
     privacy: {
       webDescription: 'The local PII guard redacts named entities such as names, addresses, and medical IDs before collaboration content goes to a cloud LLM.',
       pageDescription: 'Overview of permissions and data boundaries. Local-first by default; cloud paths, channel credentials, and diagnostic packages are shown separately.',
@@ -924,13 +829,17 @@ export const enSettingsWork = {
         body: 'When you paste a .env, key, login token, card number or email address into chat, the vendor request body only contains placeholders, and your device restores them in the reply. If masking fails, that request is not sent.',
       },
       evaluation: {
-        title: 'Evaluation feedback-pool hook',
-        description: 'Command run by the "Send to feedback pool" button in the evaluation drawer. Empty means the button falls back to copying an fb add command.',
-        label: 'Hook command',
-        body: 'The host writes the evidence as JSON under the app data directory first, then runs this command in the system shell with the evidence directory passed through the NEO_EVAL_FEEDBACK_DIR environment variable (the case id is never concatenated into the command). The command is killed after 30 seconds; the evidence is kept either way.',
-        placeholder: 'e.g. ~/Downloads/ai/fleet-console/cli/fb add --from-dir "$NEO_EVAL_FEEDBACK_DIR"',
+        // The six default-visible keys stay plain (N-FIX-PRIVACY-EVAL-FEEDBACK-HOOK-JARGON):
+        // technical details (env var, evidence format, runtime, example command) live only in advancedBody, collapsed by default.
+        title: 'Evaluation feedback',
+        description: 'When you send an evaluation issue to the feedback pool, Neo hands it to the command filled in below.',
+        label: 'Feedback command',
+        body: 'Leave it empty and the button only copies a ready-made command to your clipboard; no command is run.',
+        placeholder: 'Leave empty, or paste the command your administrator gave you',
         savedHint: 'Saved',
-        adminHint: 'The host runs this command in a system shell; only an administrator can change it.',
+        adminHint: 'This command runs on the computer where Neo is running; only an administrator can change it.',
+        advancedToggle: 'Advanced',
+        advancedBody: 'For administrators: when you click "Send to feedback pool", the evidence for this issue is first saved as a JSON file under the app data directory, and then this command runs in the system shell. The folder holding the evidence is passed to the command through the NEO_EVAL_FEEDBACK_DIR environment variable; the case id is never added into the command itself. A command that runs longer than 30 seconds is stopped, and the saved evidence is kept either way. Example: fb add --from-dir "$NEO_EVAL_FEEDBACK_DIR"',
       },
       status: {
         title: 'Status',

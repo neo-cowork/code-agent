@@ -116,7 +116,7 @@ beforeAll(async () => {
   for (const file of ['.last-db-backup', '.last-integrity-check', '.last-vacuum']) writeFileSync(path.join(data, file), String(Date.now()));
   const bundle = path.join(output, 'webServer.cjs');
   await build({ entryPoints: [path.join(root, 'src/web/webServer.ts')], bundle: true, platform: 'node', format: 'cjs', target: 'node24', outfile: bundle, logLevel: 'silent',
-    external: ['better-sqlite3', 'keytar', 'playwright', 'playwright-core', 'chromium-bidi', 'sharp', 'node-pty', '@ui-tars/sdk', 'onnxruntime-node'],
+    external: ['better-sqlite3', 'keytar', 'playwright', 'playwright-core', 'chromium-bidi', 'sharp', 'node-pty', 'onnxruntime-node'],
     alias: { electron: path.join(root, 'src/web/electronMock.ts'), pdfkit: 'pdfkit/js/pdfkit.standalone.js' },
   });
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CODE_AGENT_HOME: home, CODE_AGENT_DATA_DIR: data, CODE_AGENT_WORKING_DIR: workspace,
@@ -185,7 +185,8 @@ describe('idle background report through the production host', () => {
       return wakeRequests > beforeRequests;
     }, { timeout: 30000, interval: 50 }).toBe(true);
     await runTextPromise;
-    await expect.poll(() => events(capture.slice(from)).filter((event) => event.type === 'agent_complete').length, { timeout: 30000 }).toBeGreaterThan(0);
+    // Both the foreground /api/run (mirrored to /api/events) and the subsequent background wake run emit agent_complete.
+    await expect.poll(() => events(capture.slice(from)).filter((event) => event.type === 'agent_complete').length, { timeout: 30000 }).toBeGreaterThanOrEqual(2);
     await new Promise((resolve) => setTimeout(resolve, 300));
     const received = events(capture.slice(from));
     expect(log).toContain('Executing task for session');

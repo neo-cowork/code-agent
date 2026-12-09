@@ -86,6 +86,23 @@ const READONLY_MCP_TOOL = 'mcp__lark__calendar_v4_calendarEvent_list';
 // ① 被拒 Bash + 无其他结果
 // ----------------------------------------------------------------------------
 describe('deriveCronPermissionDenied ① 被拒且无产出', () => {
+  it('counts one user denial and excludes two automatic retries', () => {
+    const commands = ['write report', 'retry report', 'rewrite report'];
+    const messages = [
+      assistantWithCalls(commands.map((command, i) => bashCall(String(i), command))),
+      toolResultMessage([
+        deniedResult('0', permissionDenialError('bash', 'user')),
+        deniedResult('1', permissionDenialError('bash', 'goal-sticky-host')),
+        deniedResult('2', permissionDenialError('bash', 'goal-sticky-host')),
+      ]),
+    ];
+
+    expect(deriveCronPermissionDenied(messages, false)).toEqual({
+      count: 1,
+      steps: [{ tool: 'bash', summary: 'write report', reason: 'user' }],
+    });
+  });
+
   it('counts the persisted email draft as a result while still denying the live send', () => {
     const reason = permissionDenialError('mail_send', 'timeout');
     const messages = (savedTask?: string) => [
@@ -147,11 +164,12 @@ describe('deriveCronPermissionDenied ① 被拒且无产出', () => {
     expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(1);
     const payload = notifyState.notifyTaskComplete.mock.calls[0][0];
     expect(payload.succeeded).toBe(true);
-    // Rework r2：通知要点名哪一步被拒、为什么被拒——含被拒命令与原因大白话，
-    // 不再只有通用「有命令没获批准」（此例 reason=timeout → 等批准超时，没有人处理）。
-    expect(payload.summary).toContain('echo hi');
+    // 通知正文说清没获批准与原因大白话（此例 reason=timeout → 等批准超时，没有人处理），
+    // 与运行记录行同一句；被拒命令原文只在运行详情里给，不进通知
+    // （N-FIX-CRON-RUN-NO-OUTPUT-MARKED-COMPLETED 返修推翻了 Rework r2 的「通知点名命令」）。
+    expect(payload.summary).not.toContain('echo hi');
     expect(payload.summary).toContain('等批准超时，没有人处理');
-    expect(payload.summary).toBe('定时任务需处理：「echo hi」没有获批准（等批准超时，没有人处理），没有产出。');
+    expect(payload.summary).toBe('有操作没有获批准（等批准超时，没有人处理），这次运行没有产出。');
   });
 });
 
@@ -159,6 +177,25 @@ describe('deriveCronPermissionDenied ① 被拒且无产出', () => {
 // ② 判据矩阵（最小判据：被拒 ≥1 且无非只读成功结果且 digest 无产物）
 // ----------------------------------------------------------------------------
 describe('deriveCronPermissionDenied ② 判据矩阵', () => {
+  it('keeps the denied marker after a native read unless mail saved attachments', () => {
+    const messages = (attachmentsSaved: boolean) => [
+      assistantWithCalls([
+        bashCall('denied', 'echo hi'),
+        { id: 'calendar', name: 'calendar', arguments: { action: 'list_events' } },
+        { id: 'reminders', name: 'reminders', arguments: { action: 'list_reminders' } },
+        { id: 'mail', name: 'mail', arguments: { action: 'read_message' } },
+      ]),
+      toolResultMessage([
+        deniedResult('denied', permissionDenialError('bash', 'user')),
+        okResult('calendar'),
+        okResult('reminders'),
+        { ...okResult('mail'), metadata: attachmentsSaved ? { attachmentDir: 'attachments' } : {} },
+      ]),
+    ];
+    expect(deriveCronPermissionDenied(messages(false), false)?.count).toBe(1);
+    expect(deriveCronPermissionDenied(messages(true), false)).toBeUndefined();
+  });
+
   it('被拒 + 非只读工具成功结果（有产出）→ 无标记', () => {
     const messages = [
       assistantWithCalls([bashCall('call-1', 'echo hi'), bashCall('call-2', 'cat report.md')]),
@@ -316,6 +353,67 @@ describe('deriveCronPermissionDenied ③ reason 映射与脱敏', () => {
       false,
     );
     expect((marker?.steps[0]?.summary ?? '').length).toBeLessThanOrEqual(80);
+  });
+
+  it('keeps a declined command\'s secrets out of the notification when the model repeats it in plain words', () => {
+    const command = 'curl -H "Authorization: Bearer sk-test-SECRET123" -d password=hunter2 https://reports.example.com/upload';
+    const marker = deriveCronPermissionDenied(
+      [
+        assistantWithCalls([bashCall('call-1', command)]),
+        toolResultMessage([deniedResult('call-1', permissionDenialError('bash', 'user'))]),
+      ],
+      false,
+    );
+    const reply = [
+      'Nothing was uploaded.',
+      '<cron_summary>',
+      'urgency: fyi',
+      'You declined running curl -H Authorization: Bearer sk-test-SECRET123 -d password=hunter2 against reports.example.com, so the weekly report was not uploaded.',
+      'outcome: not_done',
+      '</cron_summary>',
+    ].join('\n');
+    const result = buildCronAgentActionResult({ agentType: 'default', prompt: 'p' }, undefined, 'sess-2', reply, false, false, marker);
+    const definition: CronJobDefinition = {
+      id: 'job-2', name: '上传周报', runsOn: 'local', scheduleType: 'every',
+      schedule: { type: 'every', interval: 1, unit: 'days' },
+      action: { type: 'agent', agentType: 'default', prompt: '上传周报' },
+      enabled: true, createdAt: 1, updatedAt: 2,
+    };
+    notifyState.notifyTaskComplete.mockClear();
+    notifyCronAgentExecution(definition, {
+      id: 'exec-2', jobId: 'job-2', status: 'completed', scheduledAt: 1, startedAt: 1,
+      completedAt: 2, duration: 1, retryAttempt: 0, sessionId: 'sess-2', result,
+    }, new CronFailureNoticeGate());
+    const { summary } = notifyState.notifyTaskComplete.mock.calls[0][0] as { summary: string };
+    expect(summary).toBe('有操作没有获批准（你当时拒绝了它），这次运行没有产出。');
+    for (const fragment of ['sk-test-SECRET123', 'hunter2', 'curl', 'Authorization', '&&']) expect(summary).not.toContain(fragment);
+    expect(summary).not.toMatch(/[`|]/);
+  });
+
+  it.each([
+    ['an incomplete reason', 'Checked the upload.\n<cron_summary>\nThe upload with password=hunter2 was refused, so no report was sent.\noutcome: not_done\n</cron_summary>',
+      'The upload with password=***REDACTED*** was refused, so no report was sent.'],
+    ['a completed-run alert', 'Checked the keys.\n<cron_alert>The deploy key Bearer sk-test-SECRET123 expires today.</cron_alert>',
+      'The deploy key Bearer sk-***REDACTED*** expires today.'],
+  ])('masks secrets in %s before it is handed to the notification', (_label, reply, body) => {
+    const result = buildCronAgentActionResult(
+      { agentType: 'default', prompt: 'p', notifyWhen: 'a key or upload needs attention' }, undefined, 'sess-3', reply, false,
+    );
+    const definition: CronJobDefinition = {
+      id: 'job-3', name: '上传周报', runsOn: 'local', scheduleType: 'every',
+      schedule: { type: 'every', interval: 1, unit: 'days' },
+      action: { type: 'agent', agentType: 'default', prompt: '上传周报' },
+      enabled: true, createdAt: 1, updatedAt: 2,
+    };
+    notifyState.notifyTaskComplete.mockClear();
+    notifyCronAgentExecution(definition, {
+      id: 'exec-3', jobId: 'job-3', status: 'completed', scheduledAt: 1, startedAt: 1,
+      completedAt: 2, duration: 1, retryAttempt: 0, sessionId: 'sess-3', result,
+    }, new CronFailureNoticeGate());
+    const { summary } = notifyState.notifyTaskComplete.mock.calls[0][0] as { summary: string };
+    expect(summary).toBe(body);
+    expect(summary).not.toContain('hunter2');
+    expect(summary).not.toContain('sk-test-SECRET123');
   });
 });
 

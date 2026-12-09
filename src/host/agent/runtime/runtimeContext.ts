@@ -129,9 +129,17 @@ export interface RuntimeContext {
   readonly unattendedTurn?: boolean;
   /** Delegated/background run (runRegistration auxiliary): skill alias hits do not narrow its tools. */
   readonly auxiliaryRun?: boolean;
+  /**
+   * 审批卡「用户原话」锚点覆盖：发起这个 run 的那一轮的用户消息 id（后台 lane 自己的
+   * 用户行是任务书 meta，不能当引用）。工具执行挂在审批请求上，缺省回落 sourceMessageId。
+   */
+  readonly approvalQuoteMessageId?: string;
   readonly deniedToolNames?: string[];
   readonly allowedToolNames?: string[];
   readonly foregroundToolFace?: boolean;
+  readonly foregroundAutoMcpServerIds?: readonly string[];
+  /** 通道访客轮标记（见 AgentRunOptions.channelGuest）。 */
+  readonly channelGuest?: import('../../../shared/contract/channel').ChannelGuestTurn;
 
   // --- Turn 级状态切片（ADR-038 批3a，写操作走 TurnState 方法）---
   readonly turn: TurnState;

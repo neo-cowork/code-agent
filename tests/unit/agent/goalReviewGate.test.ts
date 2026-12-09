@@ -423,4 +423,35 @@ describe('REVIEW_SYSTEM_PROMPT 防欺骗三件套 (roadmap 1.4)', () => {
     expect(REVIEW_SYSTEM_PROMPT).toContain('证据不足');
     expect(REVIEW_SYSTEM_PROMPT).toContain('VERDICT: IMPOSSIBLE');
   });
+
+  it('传入 candidateAnswer 与 verifiedBrowserRecords 时拼入评审任务提示；未传时保持原提示', async () => {
+    executorState.execute.mockReset();
+    providerResolutionState.resolveProviderApiKey.mockReturnValue('sk-xiaomi-valid');
+    executorState.execute.mockResolvedValue({
+      success: true,
+      output: '宿主浏览器记录明确包含 ALPHA-17 与 Hello, Neo。\nVERDICT: PASS',
+      iterations: 1,
+      toolsUsed: [],
+    });
+
+    const withBrowser = await runReviewGate('最终回答包含 Secret code A 和问候语', '只用浏览器读取页面', {
+      ...deps,
+      candidateAnswer: 'Secret code A = ALPHA-17；问候语 = Hello, Neo',
+      verifiedBrowserRecords: [
+        { action: 'navigate', target: 'http://127.0.0.1:60000/', outputSnippet: 'Navigated to http://127.0.0.1:60000/' },
+        { action: 'get_content', outputSnippet: 'Welcome. Secret code A: ALPHA-17.' },
+      ],
+    });
+    expect(withBrowser.pass).toBe(true);
+    const firstPrompt = String(executorState.execute.mock.calls[0]?.[0] ?? '');
+    expect(firstPrompt).toContain('待评审的完成摘要 / 最终回答');
+    expect(firstPrompt).toContain('ALPHA-17');
+    expect(firstPrompt).toContain('宿主核实的浏览器成功执行记录');
+    expect(firstPrompt).toContain('[#1] Browser navigate (http://127.0.0.1:60000/)');
+
+    executorState.execute.mockClear();
+    await runReviewGate('代码无重复逻辑', '重构 utils', deps);
+    const plainPrompt = String(executorState.execute.mock.calls[0]?.[0] ?? '');
+    expect(plainPrompt).not.toContain('宿主核实的浏览器成功执行记录');
+  });
 });

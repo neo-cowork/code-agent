@@ -1,0 +1,4 @@
+"NSMicrophoneUsageDescription" = "Agent Neo needs microphone access to record meeting audio and generate meeting notes.";
+"NSAppleEventsUsageDescription" = "Agent Neo needs automation access to work with the desktop apps you specify to complete your tasks.";
+"NSCalendarsFullAccessUsageDescription" = "Agent Neo reads and adds calendar events when you ask it to check or plan your schedule (for example, whether you are free tomorrow). If you turn on meeting reminders, it also reminds you before meetings. It never records automatically.";
+"NSCalendarsUsageDescription" = "Agent Neo reads and adds calendar events when you ask it to check or plan your schedule (for example, whether you are free tomorrow). If you turn on meeting reminders, it also reminds you before meetings. It never records automatically.";

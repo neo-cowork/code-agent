@@ -242,7 +242,7 @@ function readableModelIdFallback(modelId: string): string {
 }
 
 export function getModelDisplayLabel(modelId: string): string {
-  return MODEL_LABELS[modelId] ?? readableModelIdFallback(modelId);
+  return Object.hasOwn(MODEL_LABELS, modelId) ? MODEL_LABELS[modelId] : readableModelIdFallback(modelId);
 }
 
 /** 模型 id → 能力档（catalog 标注的唯一消费入口，未标注 = standard） */
@@ -406,6 +406,9 @@ export const QUICK_LANE_LOW_REASONING_EFFORT_MODELS: readonly string[] = ['glm-5
  * 正文为空且耗时 16s+；关掉后同一提示词约 4.5s、441 token、JSON 完整。
  */
 export const QUICK_LANE_THINKING_OFF_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
+
+/** Xiaomi quick models verified to honor reasoning_effort:'none' for literal text. */
+export const QUICK_LANE_NO_REASONING_EFFORT_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
 
 /**
  * 默认引擎（buildVendorCompatSettings）对「不能关思考」的模型发 reasoning_effort:'low'。

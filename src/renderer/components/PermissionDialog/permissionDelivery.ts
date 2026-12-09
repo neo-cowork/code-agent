@@ -1,3 +1,5 @@
+import { CLOUD_CRON_APPROVAL_RETRY } from '@shared/constants/cronErrors';
+
 /**
  * 审批应答有没有真的送达宿主。AGENT_PERMISSION_RESPONSE 的注册类型写的是 Promise<void>
  * （src/shared/ipc/handlers.ts），与实现不符，所以按 unknown 收窄。真实写点只有三种形状：
@@ -9,6 +11,7 @@
  *     'closed'（重启后超 24 小时、参数取不回、运行已结束：审批被收口拒绝、命令没跑）
  *     与 'lost_race' 算失效；
  *     宿主消失且收口拒绝时 → {outcome, closed:true}，算失效；
+ *     旧形状 {orphaned:true}（宿主已死、行转灰）同样算失效；
  *     未送达时原样透传 {success:false, error:{code}}（webPermissionResponseHandler.ts）；
  *   host 同步入口会直接回报裸 outcome 字符串（agentAppService.handlePermissionResponse）。
  * 传输层故障（审批应答发送失败）直接 throw，走 handleApproval 的 catch。
@@ -24,14 +27,15 @@ export function classifyPermissionDelivery(result: unknown): 'stale' | 'retryabl
     return result === 'storage_unavailable' ? 'retryable' : 'stale';
   }
   if (typeof result !== 'object' || result === null) return 'ok';
-  const record = result as { success?: unknown; outcome?: unknown; error?: unknown; resumed?: unknown };
+  const record = result as { success?: unknown; outcome?: unknown; error?: unknown; resumed?: unknown; orphaned?: unknown };
   if (record.success === false) {
     const code = (record.error as { code?: unknown } | undefined)?.code;
-    return code === 'PENDING_APPROVAL_STORAGE_UNAVAILABLE' ? 'retryable' : 'stale';
+    return (code === 'PENDING_APPROVAL_STORAGE_UNAVAILABLE' || code === CLOUD_CRON_APPROVAL_RETRY) ? 'retryable' : 'stale';
   }
+  if (record.orphaned === true) return 'stale';
   if (typeof record.resumed === 'string' && RESUMED_SETTLED.has(record.resumed)) return 'ok';
   if (typeof record.outcome === 'string' && record.outcome !== 'delivered') {
-    return record.outcome === 'storage_unavailable' ? 'retryable' : 'stale';
+    return (record.outcome === 'storage_unavailable' || record.outcome === CLOUD_CRON_APPROVAL_RETRY) ? 'retryable' : 'stale';
   }
   return 'ok';
 }

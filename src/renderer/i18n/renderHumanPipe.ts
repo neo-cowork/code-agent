@@ -9,7 +9,7 @@ export const renderHumanPipeZh = {
     },
     toolDetails: {
       collapse: '收起',
-      expandRemaining: '展开剩余 {count} 行',
+      expandRemaining: { one: '展开剩余 {count} 行', other: '展开剩余 {count} 行' },
       noChange: '没有变化',
       viewDiff: '查看改动',
       fileLabel: '文件',
@@ -54,6 +54,7 @@ export const renderHumanPipeZh = {
         listCandidatesSuccess: '可操作项已准备',
         listCandidatesFailed: '可操作项准备失败',
         listCandidatesSafety: '只读候选项已准备，没有执行点击、输入或自动重试。',
+        windowReadNotGranted: 'Neo 还没有读取窗口内容的权限。操作电脑前，Neo 会先征求你的同意。',
         refreshEvidenceTitle: '刷新页面证据',
         refreshEvidenceDetail: '只重新读取页面结构和可操作项，便于下次安全重试。',
         refreshEvidenceSuccess: '页面证据已刷新',
@@ -118,7 +119,7 @@ export const renderHumanPipeZh = {
       genericTool: '完成了一个步骤',
     },
     workflowPreview: {
-      agents: '{count} 个子任务',
+      agents: { one: '{count} 个子任务', other: '{count} 个子任务' },
       completed: '{completed}/{total} 已完成',
       failed: '{count} 未完成',
       step: '第 {count} 步',
@@ -143,7 +144,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
     },
     toolDetails: {
       collapse: 'Collapse',
-      expandRemaining: 'Show {count} more lines',
+      expandRemaining: { one: 'Show {count} more line', other: 'Show {count} more lines' },
       noChange: 'No changes',
       viewDiff: 'View changes',
       fileLabel: 'File',
@@ -188,6 +189,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
         listCandidatesSuccess: 'Available controls are ready',
         listCandidatesFailed: 'Could not prepare available controls',
         listCandidatesSafety: 'Read-only controls are ready; no click, typing, or automatic retry was performed.',
+        windowReadNotGranted: "Neo isn't allowed to read window contents yet. Neo will ask you before it operates your computer.",
         refreshEvidenceTitle: 'Refresh page evidence',
         refreshEvidenceDetail: 'Reads the page structure and controls again for a safer retry.',
         refreshEvidenceSuccess: 'Page evidence refreshed',
@@ -252,7 +254,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
       genericTool: 'Completed a step',
     },
     workflowPreview: {
-      agents: '{count} subtasks',
+      agents: { one: '{count} subtask', other: '{count} subtasks' },
       completed: '{completed}/{total} completed',
       failed: '{count} not completed',
       step: 'Step {count}',

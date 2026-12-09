@@ -1,5 +1,8 @@
 import type { Response } from 'express';
 import type { AgentEvent, SessionStatus } from '../../shared/contract';
+import { HostReasonCode } from '../../shared/contract';
+import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
+import type { BackgroundRunSettlementInput } from '../../host/session/backgroundRunSettlement';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { notificationService } from '../../host/services/infra/notificationService';
 import { buildApprovalNotification } from '../../host/services/infra/approvalNotification';
@@ -29,6 +32,7 @@ interface AgentRunControllerDeps {
    * 直连轮不能开：客户端已经从自己的响应流拿到了，再广播就是重复投递。
    */
   mirrorToBroadcast?: boolean;
+  originClientInstanceId?: string;
   eventFilter?: AgentEventFilter;
 }
 
@@ -51,6 +55,7 @@ export class AgentRunController {
   /** SSE 断开后 run 继续，事件改走全局广播，供重连客户端接收。 */
   private detachedForBackground = false;
   private runHadTerminalError = false;
+  private goalAbortCode?: string;
   private terminalFailure: unknown = null;
   private terminalErrorData: Record<string, unknown> | null = null;
   private terminalCompletionEmitted = false;
@@ -98,6 +103,13 @@ export class AgentRunController {
     return this.terminalErrorData;
   }
 
+  backgroundSettlementInput<T extends BackgroundRunSettlementInput>(input: T): T | BackgroundRunSettlementInput {
+    if (input.status !== 'interrupted' && this.goalAbortCode === HostReasonCode.GoalAbortTurnLimit) {
+      return { status: 'error', errorCode: RUN_ERROR_CODE_MAX_ITERATIONS };
+    }
+    return input;
+  }
+
   canWriteSSE(): boolean {
     return !this.deps.res.writableEnded && !this.deps.res.destroyed;
   }
@@ -119,35 +131,47 @@ export class AgentRunController {
     if (this.canWriteSSE() || this.deps.mirrorToBroadcast) return false;
     // suggestions_update 在 run() 收线之后才由快模型返回。直连响应已经 end，
     // 不补广播的话打开着的页面永远等不到回复后的建议芯片。
-    return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update';
+    // subagent_run_end（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台 lane 在前台收线后才结束，
+    // renderer 靠它收线该 lane 的成员行与残卡；不补播就只能等刷新。
+    return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update'
+      || event === 'subagent_run_end';
   }
 
   emitSSE(event: string, data: unknown): void {
-    if (this.deps.mirrorToBroadcast || this.detachedForBackground || this.shouldBroadcastAfterStreamClosed(event)) {
-      // 必须包成 agent:event 信封再广播，不能把原始事件名当 channel 直接发。
-      //
-      // 直连轮走的是 /api/agent/run 的响应流：httpTransport 的 processStream 把流上每条
-      // `event: <type>` 一律转发进 `agent:event` 监听器（{type,data,sessionId,seq}）。
-      // 而全局 /api/events 是**按 channel 名严格分发**的（httpTransport dispatchSSEPayload
-      // → listeners.get(payload.channel)），renderer 只注册了 agent:event / agent:event:batch，
-      // 没有任何地方注册 turn_start / message_delta 这些原始名。
-      // 所以 broadcastSSE('turn_start', …) 这种发法，事件在分发入口就被静默丢弃。
-      //
-      // 后果（2026-08-01 C3 真机 + wire 实测）：刷新页面后宿主自己起的那一轮（队列抽干）
-      // 全程在写库，wire 上 116 条 stream_tool_call_delta 都发了，新页面一条也收不到——
-      // 屏幕永远空闲、排队卡一直邀请你「立即发送」，一点就跟正在跑的那轮撞车。
-      //
-      // 只包镜像这一路：直连轮继续用原格式写 res，两边在 renderer 侧得到同一个信封。
-      const payload = isRecord(data) ? data : undefined;
-      const sessionId = typeof payload?.sessionId === 'string'
-        ? payload.sessionId
-        : this.deps.sessionId;
-      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelopeWebAgentEvent(sessionId, {
-        type: event as AgentEvent['type'],
-        data: data as AgentEvent['data'],
-        // 这几个调用方（task_start / tool_warning / tool_call_local）不过 batcher，
-        // data 里没有 sessionId；缺了它 renderer 会把事件误算到当前会话头上。
-      } as AgentEvent, typeof payload?.seq === 'number' ? payload.seq : undefined));
+    const broadcastsEverything = this.deps.mirrorToBroadcast || this.detachedForBackground
+      || this.shouldBroadcastAfterStreamClosed(event);
+    // 审批请求是唯一要让「同会话的其他窗口」也看到的直连轮事件：直连轮的事件只写发起窗口的
+    // 响应流，别的窗口（先打开、或在审批卡出现前就连上的）永远收不到，行上就不会标「需要授权」，
+    // 静默 2 分钟后被误报「暂无进展」（N-WF-STALL-SPAWN-AGENT-RW1201）。
+    // 走独立通道 PERMISSION_SYNC、不带 seq：agent:event 共用一本会话序号账，发起窗口的派发器见到
+    // 更大的 seq 就会把还没读到的更小 seq 流事件当重复丢掉，并触发整会话重灌。发起窗口会收到两份
+    // （流上一份、同步通道一份），renderer 按请求 id 去重，decision 等内容两份一致。
+    if (!broadcastsEverything && event === 'permission_request' && isRecord(data) && typeof data.id === 'string') {
+      broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, {
+        sessionId: typeof data.sessionId === 'string' ? data.sessionId : this.deps.sessionId,
+        request: data,
+      });
+    }
+    // 必须包成 agent:event 信封再广播，不能把原始事件名当 channel 直接发。
+    // 直连轮也把事件镜像到其他 `/api/events` 连接（排除发起窗口的 clientInstanceId），
+    // 这样先打开的窗口不用刷新就能实时看到本轮对话和审批卡，同时发起窗口不会收到重复帧；
+    // 无 clientInstanceId（外部 /api/run 调用方）或 broadcastsEverything 时推给全部连接。
+    const payload = isRecord(data) ? data : undefined;
+    const sessionId = typeof payload?.sessionId === 'string'
+      ? payload.sessionId
+      : this.deps.sessionId;
+    const envelope = envelopeWebAgentEvent(sessionId, {
+      type: event as AgentEvent['type'],
+      data: data as AgentEvent['data'],
+      // 这几个调用方（task_start / tool_warning / tool_call_local）不过 batcher，
+      // data 里没有 sessionId；缺了它 renderer 会把事件误算到当前会话头上。
+    } as AgentEvent, typeof payload?.seq === 'number' ? payload.seq : undefined);
+    if (!broadcastsEverything && this.deps.originClientInstanceId) {
+      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope, {
+        excludeClientInstanceId: this.deps.originClientInstanceId,
+      });
+    } else {
+      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope);
     }
     if (!this.canWriteSSE()) return;
     try {
@@ -192,6 +216,9 @@ export class AgentRunController {
 
   emitAgentEvent(event: AgentEvent): boolean {
     this.maybeNotifyNeedsInput(event);
+    if (event.type === 'goal_complete' && event.data.status === 'aborted') {
+      this.goalAbortCode = typeof event.data.reason === 'object' ? event.data.reason.code : undefined;
+    }
     if (isTerminalErrorEvent(event)) {
       this.runHadTerminalError = true;
       const payload = event.data && typeof event.data === 'object'
@@ -231,7 +258,7 @@ export class AgentRunController {
       // 而后台 lane 的审批（含沙箱升级确认）可以在那之后才抛——批处理器 destroy 后
       // emit 是静默丢弃。收线后的 permission_request 绕过批处理器直发：流已关时走
       // shouldBroadcastAfterStreamClosed 的补播通道进全局广播，卡必须到得了 renderer。
-      if ((event.type === 'permission_request' || event.type === 'suggestions_update') && this.runSettled) {
+      if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end') && this.runSettled) {
         this.emitSSE(event.type, event.data);
       } else {
         this.agentSSEBatcher.emit(event);

@@ -6,6 +6,7 @@ import { ipcHost } from '../platform';
 import { SessionAutomationSchemas, type SessionAutomationDomainRequest } from '../../shared/ipc/schemas/sessionAutomation';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import { getSessionAutomationService } from '../services/sessionAutomation';
+import { listLaunchApprovalsBySession } from '../services/sessionAutomation/launchApprovalsBySession';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('SessionAutomationIPC');
@@ -39,6 +40,11 @@ const sessionAutomationRoutes = defineDomainRoutes<SessionAutomationDomainReques
     const sessionId = getString(payload, 'sessionId');
     if (!sessionId) throw new Error('缺少 sessionId');
     return service.listBySessionIds([sessionId]);
+  },
+  listLaunchApprovalsBySession: (_ctx, payload) => {
+    const sessionId = getString(payload, 'sessionId');
+    if (!sessionId) throw new Error('SESSION_ID_REQUIRED');
+    return listLaunchApprovalsBySession(sessionId);
   },
   summarizeSessions: (_ctx, payload) => {
     const service = getSessionAutomationService();

@@ -13,7 +13,11 @@
 // first-responder-wins，重复点击/多口抢答天然幂等）。
 // ============================================================================
 
-import { PARKED_APPROVAL_ENTRY_PATH } from '../../../shared/parkedApprovalLocation';
+import { FEISHU_APPROVAL_CARD_TEXT } from '../../../shared/i18n/feishuApprovalCard';
+import { CLOUD_CRON_APPROVAL_COPY } from '../../../shared/i18n/cloudCronApproval';
+import { isCloudCronApproval, listCloudCronApprovalRequests, readCloudCronApprovalSettlement, respondToCloudCronApproval } from '../../cron/cronApprovalBridge';
+import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { approvalParkEvents } from '../../agent/approvalParkEvents';
 import { getChannelManager } from '../channelManager';
 import { getSessionManager } from '../../services';
@@ -98,13 +102,15 @@ export function decodeApprovalValue(value: string | undefined | null): DecodedAp
   return { resolution: r, approvalId: a, sessionId: s };
 }
 
-/** 卡片人话正文：工具名 + external 徽标 + 真实页面入口提示。 */
+/** 卡片人话正文：用户语义动作名（与网页审批卡同源）+ external 徽标 + 真实页面入口提示，不露内部工具名。 */
 function buildParkedCardText(tool: string, riskClass: string | null | undefined): string {
-  const lines = ['**有操作等你确认**', `无人值守任务想执行 \`${tool}\`。`];
+  const locale = getHostUiLocale();
+  const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
+  const lines = [copy.heading, copy.action.replace('{label}', () => toolUserLabel(tool, locale))];
   if (riskClass === 'external') {
-    lines.push('⚠️ 离开本机：该操作会发送到外部，发出后收不回。');
+    lines.push(copy.external);
   }
-  lines.push(`在${PARKED_APPROVAL_ENTRY_PATH}也能处理；点下方按钮可直接批准或拒绝。`);
+  lines.push(copy.entry);
   return lines.join('\n');
 }
 
@@ -158,13 +164,19 @@ export class ApprovalFeishuRelay {
       const channel = getChannelManager().getActiveChannel(target.accountId);
       if (!hasFeishuCardApi(channel)) return;
 
+      const copy = FEISHU_APPROVAL_CARD_TEXT[getHostUiLocale()];
       const buttons = [
-        { text: '✅ 批准', value: encodeApprovalValue('allow', event.id, event.sessionId) },
-        { text: '⛔ 拒绝', value: encodeApprovalValue('deny', event.id, event.sessionId) },
+        { text: copy.approve, value: encodeApprovalValue('allow', event.id, event.sessionId) },
+        { text: copy.reject, value: encodeApprovalValue('deny', event.id, event.sessionId) },
       ];
+      const cloud = isCloudCronApproval(event.id);
+      const request = cloud ? listCloudCronApprovalRequests().find((item) => item.id === event.id) : undefined;
+      if (cloud && !request) return;
+      const actionText = buildParkedCardText(event.tool, event.riskClass);
+      const taskName = request?.details.scheduledTaskName;
       const result = await channel.sendCard(
         target.chatId,
-        buildParkedCardText(event.tool, event.riskClass),
+        taskName ? `${taskName}\n${actionText}` : actionText,
         buttons,
       );
       if (result.success && result.messageId) {
@@ -174,6 +186,10 @@ export class ApprovalFeishuRelay {
           messageId: result.messageId,
           tool: event.tool,
         });
+        if (cloud) {
+          const status = readCloudCronApprovalSettlement(event.id);
+          if (status) await this.onResolved({ id: event.id, sessionId: event.sessionId, status });
+        }
       }
     } catch (err) {
       logger.warn('Failed to mirror parked approval to Feishu', err);
@@ -183,7 +199,7 @@ export class ApprovalFeishuRelay {
   private async onResolved(event: {
     id: string;
     sessionId: string | null;
-    status: 'approved' | 'rejected';
+    status: 'approved' | 'rejected' | 'expired';
   }): Promise<void> {
     const record = this.cards.get(event.id);
     if (!record) return;
@@ -191,8 +207,11 @@ export class ApprovalFeishuRelay {
     try {
       const channel = getChannelManager().getActiveChannel(record.accountId);
       if (!hasFeishuCardApi(channel)) return;
-      const label = event.status === 'approved' ? '✅ 已批准' : '⛔ 已拒绝';
-      await channel.updateCard(record.messageId, `${label}：\`${record.tool}\``);
+      const locale = getHostUiLocale();
+      const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
+      const verdict = event.status === 'expired' ? CLOUD_CRON_APPROVAL_COPY[locale].expired
+        : event.status === 'approved' ? copy.approved : copy.rejected;
+      await channel.updateCard(record.messageId, verdict.replace('{label}', () => toolUserLabel(record.tool, locale)));
     } catch (err) {
       logger.warn('Failed to update resolved approval card', err);
     }
@@ -204,7 +223,8 @@ export class ApprovalFeishuRelay {
 
     // Channel callback handlers are the first credential gate. Keep the relay fail-closed
     // when a test adapter or another ingress path explicitly marks credentials as absent.
-    if (payload.verificationConfigured === false) {
+    if (payload.verificationConfigured === false
+      || (isCloudCronApproval(decoded.approvalId) && payload.verificationConfigured !== true)) {
       this.recordRejectedClick(accountId, decoded, payload.operatorOpenId, undefined, 'verification credential missing');
       return;
     }
@@ -240,6 +260,21 @@ export class ApprovalFeishuRelay {
       return;
     }
 
+    if (isCloudCronApproval(decoded.approvalId)) {
+      const card = this.cards.get(decoded.approvalId);
+      if (card?.accountId !== accountId || card.chatId !== target.chatId || payload.chatId !== target.chatId) return;
+      const outcome = await respondToCloudCronApproval(decoded.approvalId, decoded.sessionId, decoded.resolution, 'feishu');
+      if (outcome === 'retryable') {
+        const channel = getChannelManager().getActiveChannel(accountId);
+        try {
+          await channel?.sendMessage({ chatId: target.chatId, content: CLOUD_CRON_APPROVAL_COPY[getHostUiLocale()].retry });
+        } catch {
+          logger.warn('Failed to send cloud schedule approval retry notice');
+        }
+      }
+      return;
+    }
+
     // 停车的 run 仍活着（24h 兜底），orchestrator 应在 registry 里。找不到 = 已收尾/孤儿，
     // 静默 no-op；即便找到，resolveParkedApproval 也是 repo 裁决幂等的。
     const orchestrator = getTaskManager().getOrchestrator(decoded.sessionId);
@@ -257,7 +292,7 @@ export class ApprovalFeishuRelay {
     const channel = getChannelManager().getActiveChannel(accountId);
     if (!channel || typeof channel.sendMessage !== 'function') return;
     try {
-      await channel.sendMessage({ chatId, content: '无权批准' });
+      await channel.sendMessage({ chatId, content: FEISHU_APPROVAL_CARD_TEXT[getHostUiLocale()].unauthorized });
     } catch (err) {
       logger.warn('Failed to reply to unauthorised Feishu approval click', err);
     }

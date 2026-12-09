@@ -114,3 +114,13 @@ describe('explicit reply-language directive', () => {
     expect(detectMessageLanguage(message)).toBe(expected);
   });
 });
+
+describe('buildSessionTitlePrompt internal-token guard', () => {
+  it('instructs the model not to include shell commands, tool/function identifiers, or file paths and to name the goal', () => {
+    const zhPrompt = buildSessionTitlePrompt('请跑 ls -la 看看 Downloads 文件夹里有哪些表格文件', 'zh');
+    const enPrompt = buildSessionTitlePrompt('Use spawn_agent to inspect ~/Downloads/sales.csv', 'en', true);
+    const expectedRule = 'do not put shell commands, tool or function identifiers, or file paths in the title; name the goal';
+    expect(zhPrompt.toLowerCase()).toContain(expectedRule);
+    expect(enPrompt.toLowerCase()).toContain(expectedRule);
+  });
+});

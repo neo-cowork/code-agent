@@ -12,10 +12,13 @@
 // 静默降级，绝不阻塞会话、绝不污染主对话。
 // ============================================================================
 
-import { memoryTask } from '../model/quickModel';
+import { hasMatchingClosingBrace } from './jsonObjectBraces';
+import { memoryTask, type QuickModelResult } from '../model/quickModel';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
+import { readUiLanguage } from '../session/sessionTitleHostPrompt';
 import { SKILL_REVIEW } from '../../shared/constants';
+import { detectMessageLanguage, type SessionTitleLanguage } from '../../shared/sessionTitlePrompt';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../shared/telemetryRecovery';
 
 const logger = createLogger('ConversationReview');
@@ -173,7 +176,6 @@ function refineArtifactSkillCandidate(skill: ReviewedSkill): ReviewedSkill | nul
   // A subject-heavy artifact candidate with only generic "structure/style/delivery" advice is a one-off output.
   if (topicTokens >= 2 && methodEvidence < 2) {
     logger.debug('Skill review rejected: artifact candidate is topic-specific without reusable method evidence', {
-      name: skill.name,
       topicTokens,
       methodEvidence,
     });
@@ -248,16 +250,33 @@ body 用 Markdown，针对这一类任务写【可复用指南】，按以下结
 
 若没有任何可沉淀的学习，返回 {"shouldCreate": false, "signal": "none", "name": "", "description": "", "applicability": {"semantic": "", "requires_tools": [], "platforms": [], "required_env": [], "requires_paths": []}, "body": ""}。`;
 
+const REVIEW_RETRY_BREVITY_LINE =
+  '补充要求：上一轮复盘输出被截断或为空。本次请大幅精简 body 篇幅（只写核心步骤与关键坑点，省略背景铺垫），确保返回完整闭合的 JSON 对象。';
+
+const ENGLISH_REVIEW_RULE = `For a skill candidate, write "description" and "applicability.semantic" in English.
+Start "description" with a short noun phrase (at most 6 words) naming the task type, followed by a period and one concise sentence explaining when to use the skill.
+Keep the complete description within ${SKILL_REVIEW.MAX_DESCRIPTION_CHARS} characters, including spaces and punctuation.
+Keep "name" in kebab-case.`;
+
+function cleanReviewUserMessages(userMessages: string[]): string[] {
+  return userMessages
+    .map((message) => stripTelemetryRecoveryNoticeOrResidue(message))
+    .filter((message) => message.trim().length > 0);
+}
+
+function recentReviewUserMessages(userMessages: string[]): string[] {
+  return cleanReviewUserMessages(userMessages)
+    .slice(-SKILL_REVIEW.RECENT_USER_TURNS)
+    .map((message) => message.trim());
+}
+
 /** 构造投喂给复盘器的会话片段（最近 N 轮用户消息 + 最后助手回复）；用户消息先过恢复提示清洗入口。 */
 export function buildReviewSnippet(input: {
   userMessages: string[];
   lastAssistant?: string;
 }): string {
-  const recent = input.userMessages
-    .map((m) => stripTelemetryRecoveryNoticeOrResidue(m))
-    .filter((m) => m && m.trim().length > 0)
-    .slice(-SKILL_REVIEW.RECENT_USER_TURNS);
-  const lines = recent.map((msg, i) => `用户消息${i + 1}：${msg.trim()}`);
+  const recent = recentReviewUserMessages(input.userMessages);
+  const lines = recent.map((msg, i) => `用户消息${i + 1}：${msg}`);
   if (input.lastAssistant?.trim()) {
     lines.push(`助手最后回复：${truncate(input.lastAssistant, SKILL_REVIEW.ASSISTANT_SNIPPET_CHARS)}`);
   }
@@ -265,8 +284,13 @@ export function buildReviewSnippet(input: {
 }
 
 /** 组装完整复盘 prompt */
-export function buildReviewPrompt(input: { userMessages: string[]; lastAssistant?: string }): string {
-  return `${REVIEW_PROMPT}\n\n会话内容：\n${buildReviewSnippet(input)}`;
+export function buildReviewPrompt(input: {
+  userMessages: string[];
+  lastAssistant?: string;
+  language?: SessionTitleLanguage;
+}): string {
+  const languageRule = input.language === 'en' ? `\n\n${ENGLISH_REVIEW_RULE}` : '';
+  return `${REVIEW_PROMPT}${languageRule}\n\n会话内容：\n${buildReviewSnippet(input)}`;
 }
 
 function parseStringArray(value: unknown, accept: (item: string) => boolean = () => true): string[] {
@@ -301,24 +325,68 @@ function parseApplicability(value: unknown): ReviewedSkillApplicability | null {
   };
 }
 
-/**
- * 解析复盘器返回的 JSON。任何不合格（无 JSON / 缺字段 / 名字或正文为空）都返回 null。
- * 注意：shouldCreate=false 时也返回 null —— 上层无需关心"不沉淀"的细节。
- */
-export function parseReviewedSkill(raw: string): ReviewedSkill | null {
+type SkillReviewDropReason =
+  | 'empty_response'
+  | 'model_unavailable'
+  | 'no_json'
+  | 'truncated_json'
+  | 'invalid_json'
+  | 'missing_fields'
+  | 'low_value_name'
+  | 'timeout';
+
+type SkillReviewClassifyReason = SkillReviewDropReason | 'declined';
+
+interface SkillReviewClassifyDetail {
+  rawLength: number;
+  truncated: boolean;
+  failureReason?: string;
+  missingFields?: string[];
+}
+
+type SkillReviewClassification =
+  | ReviewedSkill
+  | {
+      reason: SkillReviewClassifyReason;
+      detail: SkillReviewClassifyDetail;
+    };
+
+function classifyReviewedSkill(raw: string): SkillReviewClassification {
+  const rawLength = raw.length;
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { reason: 'empty_response', detail: { rawLength, truncated: false } };
+  }
+
+  const firstBrace = raw.indexOf('{');
+  if (firstBrace === -1) {
+    return { reason: 'no_json', detail: { rawLength, truncated: false } };
+  }
+
   const match = raw.match(/\{[\s\S]*\}/);
-  if (!match) return null;
+  if (!match || !hasMatchingClosingBrace(raw, firstBrace)) {
+    return { reason: 'truncated_json', detail: { rawLength, truncated: true } };
+  }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(match[0]);
   } catch {
-    return null;
+    const truncated = !trimmed.endsWith('}');
+    return {
+      reason: truncated ? 'truncated_json' : 'invalid_json',
+      detail: { rawLength, truncated },
+    };
   }
-  if (typeof parsed !== 'object' || parsed === null) return null;
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { reason: 'invalid_json', detail: { rawLength, truncated: false } };
+  }
   const obj = parsed as Record<string, unknown>;
 
-  if (obj.shouldCreate !== true) return null;
+  if (obj.shouldCreate !== true) {
+    return { reason: 'declined', detail: { rawLength, truncated: false } };
+  }
 
   const name = typeof obj.name === 'string' ? toSkillName(obj.name) : '';
   const description = typeof obj.description === 'string'
@@ -327,13 +395,21 @@ export function parseReviewedSkill(raw: string): ReviewedSkill | null {
   const body = typeof obj.body === 'string' ? truncate(obj.body, SKILL_REVIEW.MAX_BODY_CHARS) : '';
   const applicability = parseApplicability(obj.applicability);
 
-  // class-level skill 必须有可用的名字 + 描述 + 正文，缺一不可信
-  if (!name || !description || !body || !applicability) return null;
+  const missingFields: string[] = [];
+  if (!name) missingFields.push('name');
+  if (!description) missingFields.push('description');
+  if (!body) missingFields.push('body');
+  if (!applicability) missingFields.push('applicability');
+  if (missingFields.length > 0 || !applicability) {
+    return {
+      reason: 'missing_fields',
+      detail: { rawLength, truncated: false, missingFields },
+    };
+  }
 
   // 命名低价值（泛词 / 纯工具名拼接）→ 取不出真实意图，不该沉淀
   if (isLowValueSkillName(name)) {
-    logger.debug('Skill review rejected: low-value name', { name });
-    return null;
+    return { reason: 'low_value_name', detail: { rawLength, truncated: false } };
   }
 
   const signal: SkillReviewSignal =
@@ -343,7 +419,7 @@ export function parseReviewedSkill(raw: string): ReviewedSkill | null {
       ? obj.signal
       : 'reusable_workflow';
 
-  return refineArtifactSkillCandidate({
+  const refined = refineArtifactSkillCandidate({
     shouldCreate: true,
     signal,
     name,
@@ -351,6 +427,70 @@ export function parseReviewedSkill(raw: string): ReviewedSkill | null {
     applicability,
     body: `[IF ${applicability.semantic}] 适用。\n\n${body}`,
   });
+  if (!refined) {
+    return { reason: 'low_value_name', detail: { rawLength, truncated: false } };
+  }
+  return refined;
+}
+
+function classifyReviewResult(result: QuickModelResult): SkillReviewClassification {
+  if (!result.success) {
+    if (result.failureReason === 'empty_response') {
+      return {
+        reason: 'empty_response',
+        detail: {
+          rawLength: 0,
+          truncated: false,
+          failureReason: result.failureReason,
+        },
+      };
+    }
+    return {
+      reason: 'model_unavailable',
+      detail: {
+        rawLength: 0,
+        truncated: false,
+        failureReason: result.failureReason ?? 'unknown',
+      },
+    };
+  }
+  if (!result.content) {
+    return {
+      reason: 'empty_response',
+      detail: {
+        rawLength: 0,
+        truncated: false,
+        ...(result.failureReason ? { failureReason: result.failureReason } : {}),
+      },
+    };
+  }
+  return classifyReviewedSkill(result.content);
+}
+
+function logDroppedReview(
+  reason: SkillReviewDropReason,
+  attempt: number,
+  maxTokens: number,
+  detail: SkillReviewClassifyDetail,
+): void {
+  logger.warn('skill review dropped', {
+    reason,
+    attempt,
+    maxTokens,
+    rawLength: detail.rawLength,
+    truncated: detail.truncated,
+    ...(detail.failureReason ? { failureReason: detail.failureReason } : {}),
+    ...(detail.missingFields ? { missingFields: detail.missingFields } : {}),
+  });
+}
+
+/**
+ * 解析复盘器返回的 JSON。任何不合格（无 JSON / 缺字段 / 名字或正文为空）都返回 null。
+ * 注意：shouldCreate=false 时也返回 null —— 上层无需关心"不沉淀"的细节。
+ */
+export function parseReviewedSkill(raw: string): ReviewedSkill | null {
+  const classified = classifyReviewedSkill(raw);
+  return 'shouldCreate' in classified ? classified : null;
 }
 
 /**
@@ -362,34 +502,63 @@ export async function reviewConversationForSkill(input: {
   lastAssistant?: string;
 }): Promise<ReviewedSkill | null> {
   // 复盘共用入口：剥旧恢复提示、丢弃只剩提示的消息；清洗后不足门槛即视为没有可复盘的用户轮次。
-  const userMessages = input.userMessages
-    .map((m) => stripTelemetryRecoveryNoticeOrResidue(m))
-    .filter((m) => m && m.trim().length > 0);
+  const userMessages = cleanReviewUserMessages(input.userMessages);
   if (userMessages.length < SKILL_REVIEW.MIN_USER_TURNS) return null;
 
-  try {
-    const prompt = buildReviewPrompt({ userMessages, lastAssistant: input.lastAssistant });
-    const result = await withTimeout(
-      memoryTask(prompt, SKILL_REVIEW.MAX_TOKENS),
-      SKILL_REVIEW.TIMEOUT_MS,
-      'Skill review timed out',
-    );
+  const recentUserMessages = recentReviewUserMessages(userMessages);
+  const language = detectMessageLanguage(recentUserMessages.join('\n')) ?? readUiLanguage();
+  const basePrompt = buildReviewPrompt({ userMessages, lastAssistant: input.lastAssistant, language });
+  const plans = [
+    { prompt: basePrompt, maxTokens: SKILL_REVIEW.MAX_TOKENS },
+    { prompt: `${basePrompt}\n\n${REVIEW_RETRY_BREVITY_LINE}`, maxTokens: SKILL_REVIEW.RETRY_MAX_TOKENS },
+  ];
 
-    if (!result.success || !result.content) {
-      logger.warn('Quick model unavailable for skill review', { error: result.error });
+  for (const [index, plan] of plans.entries()) {
+    const attempt = index + 1;
+    let classified: SkillReviewClassification;
+    try {
+      const result = await withTimeout(
+        memoryTask(plan.prompt, plan.maxTokens),
+        SKILL_REVIEW.TIMEOUT_MS,
+        'Skill review timed out',
+      );
+      classified = classifyReviewResult(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      classified = /timed?\s*out/i.test(message)
+        ? { reason: 'timeout', detail: { rawLength: 0, truncated: false } }
+        : {
+            reason: 'model_unavailable',
+            detail: { rawLength: 0, truncated: false, failureReason: 'transport_error' },
+          };
+    }
+
+    if ('shouldCreate' in classified) {
+      logger.info('Conversation review distilled a skill candidate', {
+        name: classified.name,
+        signal: classified.signal,
+      });
+      return classified;
+    }
+
+    if (classified.reason === 'declined') {
+      logger.info('skill review declined', {
+        reason: 'declined',
+        attempt,
+        maxTokens: plan.maxTokens,
+        rawLength: classified.detail.rawLength,
+      });
       return null;
     }
 
-    const reviewed = parseReviewedSkill(result.content);
-    if (reviewed) {
-      logger.info('Conversation review distilled a skill candidate', {
-        name: reviewed.name,
-        signal: reviewed.signal,
-      });
+    logDroppedReview(classified.reason, attempt, plan.maxTokens, classified.detail);
+    const shouldRetry =
+      index === 0 &&
+      (classified.reason === 'empty_response' || classified.reason === 'truncated_json');
+    if (!shouldRetry) {
+      return null;
     }
-    return reviewed;
-  } catch (error) {
-    logger.warn('Skill review failed, skipping', { error: String(error) });
-    return null;
   }
+
+  return null;
 }

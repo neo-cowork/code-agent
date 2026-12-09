@@ -4,6 +4,8 @@ import { CRON_AGENT_SNAPSHOT } from '../../../src/shared/constants';
 import { truncateUtf8Snapshot } from '../../../src/host/cron/cronAgentPrompt';
 import { extractCronAlertText } from '../../../src/shared/cronRunDigest';
 
+import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
+
 const sendMessage = vi.fn();
 const getAllAccounts = vi.fn();
 
@@ -201,6 +203,12 @@ describe('deliverCronResultToChannel push body sanitization (PR#2060 round 2)', 
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it('unwraps a square-bracket summary and removes its metadata from the push', async () => {
+    const result = await deliver(job('feishu:oc_group1'), chineseIncompleteCronReply).outcome;
+    expect(result.pushedBody).toBe(chineseIncompleteCronReply.split('\n')[2]);
+    expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', result.pushedBody);
+  });
+
   it('removes the urgency line from a summary-only push while keeping the artifact line', async () => {
     const result = await deliver(
       job('feishu:oc_group1'),
@@ -219,6 +227,15 @@ describe('deliverCronResultToChannel push body sanitization (PR#2060 round 2)', 
     const { outcome } = deliver(job('feishu:oc_group1'), '<cron_summary>\n  URGENCY : fyi\n</cron_summary>');
     await expect(outcome).resolves.toEqual({ delivered: false, note: 'empty-body' });
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('removes the incomplete outcome from a summary-only push', async () => {
+    const { outcome } = deliver(
+      job('feishu:oc_group1'),
+      '<cron_summary>OUTCOME: NOT_DONE\nChoose a working folder first.</cron_summary>',
+    );
+    await expect(outcome).resolves.toMatchObject({ pushedBody: 'Choose a working folder first.' });
+    expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', 'Choose a working folder first.');
   });
 
   it('strips a snapshot when the only remaining text is a summary', async () => {

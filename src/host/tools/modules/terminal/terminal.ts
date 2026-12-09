@@ -165,9 +165,15 @@ const SECRET_TAKEOVER_MESSAGE =
 // 共用
 // ----------------------------------------------------------------------------
 
-function resolveSessionId(args: Record<string, unknown>, ctx: ToolContext): string {
+function resolveTerminalSessionId(args: Record<string, unknown>, fallbackSessionId: string | undefined): string {
   const explicit = args.session_id;
-  return typeof explicit === 'string' && explicit.length > 0 ? explicit : ctx.sessionId;
+  return typeof explicit === 'string' && explicit.length > 0
+    ? explicit
+    : (fallbackSessionId ?? 'protocol-unknown');
+}
+
+function resolveSessionId(args: Record<string, unknown>, ctx: ToolContext): string {
+  return resolveTerminalSessionId(args, ctx.sessionId);
 }
 
 function clamp(value: unknown, fallback: number, max: number): number {
@@ -177,8 +183,24 @@ function clamp(value: unknown, fallback: number, max: number): number {
 }
 
 const NO_SESSION_HINT =
-  'No terminal is open for this conversation. Ask the user to open the Terminal view in the right rail first '
+  'No terminal is open for that session (omit session_id to target this conversation\'s terminal). '
+  + 'If this conversation has no terminal open yet, ask the user to open the Terminal view in the right rail first '
   + '(they may also need to log in to the CLI you want to drive).';
+
+export function checkTerminalWriteTarget(
+  args: Record<string, unknown>,
+  sessionId: string | undefined,
+):
+  | { ok: true; sessionId: string; data: string }
+  | { ok: false; error: string; code: 'NOT_FOUND' | 'TERMINAL_EXITED' } {
+  const resolvedSessionId = resolveTerminalSessionId(args, sessionId);
+  const snapshot = getTerminalSnapshot(resolvedSessionId);
+  if (!snapshot) return { ok: false, error: NO_SESSION_HINT, code: 'NOT_FOUND' };
+  if (!snapshot.alive) {
+    return { ok: false, error: `The terminal for ${resolvedSessionId} has exited.`, code: 'TERMINAL_EXITED' };
+  }
+  return { ok: true, sessionId: resolvedSessionId, data: snapshot.data };
+}
 
 // ----------------------------------------------------------------------------
 // terminal_open
@@ -269,15 +291,12 @@ class TerminalWriteHandler implements ToolHandler<Record<string, unknown>, strin
       return { ok: false, error: 'input is required', code: 'INVALID_ARGS' };
     }
 
-    const sessionId = resolveSessionId(args, ctx);
-    const snapshot = getTerminalSnapshot(sessionId);
-    if (!snapshot) return { ok: false, error: NO_SESSION_HINT, code: 'NOT_FOUND' };
-    if (!snapshot.alive) {
-      return { ok: false, error: `The terminal for ${sessionId} has exited.`, code: 'TERMINAL_EXITED' };
-    }
+    const target = checkTerminalWriteTarget(args, ctx.sessionId);
+    if (!target.ok) return target;
+    const { sessionId } = target;
 
     // 1) 秘密 prompt 拒填——在任何审批之前，因为这条不是「要不要批准」，是根本不该问。
-    if (isAwaitingSecretInput(snapshot.data)) {
+    if (isAwaitingSecretInput(target.data)) {
       ctx.logger.warn('terminal_write refused: secret prompt', { sessionId });
       return { ok: false, error: SECRET_TAKEOVER_MESSAGE, code: 'NEEDS_USER_TAKEOVER' };
     }
@@ -293,11 +312,13 @@ class TerminalWriteHandler implements ToolHandler<Record<string, unknown>, strin
       };
     }
 
-    // 3) 普通写入可复用同一调用的外层审批。高危命令仍走二次确认。
+    // 3) 普通写入可复用外层审批。Bash 卡降档的单文件删除仍需确认后才能写入真实终端。
+    const requiresConfirmation = validation.riskLevel === 'high'
+      || validation.securityFlags.includes('single_file_delete');
     const permit = await canUseTool(
       terminalWriteSchema.name,
       args,
-      validation.riskLevel === 'high'
+      requiresConfirmation
         ? `dangerous:typing into the user's live terminal: ${input.slice(0, 200)}`
         : undefined,
     );

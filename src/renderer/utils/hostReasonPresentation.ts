@@ -1,6 +1,7 @@
-import { isHostReasonPayload, type HostReasonPayload, type HostReasonValue } from '@shared/contract';
+import { HostReasonCode, isHostReasonPayload, type HostReasonPayload, type HostReasonValue } from '@shared/contract';
+import { formatConnectorPresetBlockSentence, getConnectorPresetBlockParts } from '@shared/i18n/connectorPresetBlock';
 import type { Translations } from '../i18n';
-import { humanizeToolStep } from './humanizeToolStep';
+import { humanizeApprovedToolAction, humanizeToolStep } from './humanizeToolStep';
 
 export interface HostReasonCopy {
   summary: string;
@@ -13,12 +14,21 @@ function basename(value: string): string {
   return normalized.slice(normalized.lastIndexOf('/') + 1) || normalized;
 }
 
-function sanitizeMetadataValue(key: string, value: unknown, t: Translations): string | null {
+function sanitizeMetadataValue(key: string, value: unknown, t: Translations, reasonCode: HostReasonCode): string | null {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return null;
   // eslint-disable-next-line no-control-regex -- Host metadata must not inject control characters into UI copy.
   const cleaned = String(value).split('\n')[0].replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!cleaned) return null;
-  if (key === 'toolName') return humanizeToolStep(cleaned, undefined, t);
+  if (key === 'toolName') {
+    if (reasonCode === HostReasonCode.PermissionDeniedByUser || reasonCode === HostReasonCode.PermissionSkippedAfterUserDenial) {
+      const action = humanizeApprovedToolAction(cleaned, undefined, t);
+      const prefix = t.agentError.deniedActionPrefix;
+      return prefix ? `${prefix}${action.charAt(0).toLowerCase()}${action.slice(1)}` : action;
+    }
+    const denied = reasonCode === HostReasonCode.PermissionDeniedUserRule
+      || reasonCode === HostReasonCode.PermissionDeniedSafetyRule;
+    return humanizeToolStep(cleaned, undefined, t, undefined, denied ? 'pending-approval' : 'completed');
+  }
   if (key.toLowerCase().includes('path')) return basename(cleaned);
   return cleaned.length > 80 ? `${cleaned.slice(0, 77)}...` : cleaned;
 }
@@ -26,8 +36,23 @@ function sanitizeMetadataValue(key: string, value: unknown, t: Translations): st
 function interpolate(template: string, payload: HostReasonPayload, t: Translations): string {
   return template.replace(/\{([a-zA-Z]+)\}/g, (placeholder, key: string) => {
     const value = payload.metadata?.[key];
-    return sanitizeMetadataValue(key, value, t) ?? placeholder;
+    return sanitizeMetadataValue(key, value, t, payload.code) ?? placeholder;
   });
+}
+
+/** A native connector action set to Block points back to its switch on the Connectors page. */
+function connectorPresetBlockedCopy(reason: HostReasonPayload, t: Translations): HostReasonCopy | null {
+  const toolName = reason.metadata?.toolName;
+  const context = reason.metadata?.connectorPresetBlock;
+  // The host marks only denials by the Connectors page's own Block row (in a chat or a scheduled run); other user rules keep the generic copy.
+  if (reason.code !== HostReasonCode.PermissionDeniedUserRule || typeof toolName !== 'string' || (context !== 'chat' && context !== 'unattended')) return null;
+  const copy = t.agentError.connectorPresetBlocked;
+  const parts = getConnectorPresetBlockParts(toolName, copy.locale);
+  if (!parts) return null;
+  const fill = (template: string) => template.replace(/\{(location|action|block|switchTo)\}/g, (_match, key: keyof typeof parts) => parts[key]);
+  // A scheduled run comes back by itself: say what its next run does after the switch, the sentence its reply and receipt use.
+  const detail = context === 'unattended' ? formatConnectorPresetBlockSentence(toolName, copy.locale, 'unattended') : undefined;
+  return { summary: fill(copy.summary), detail: detail ?? fill(copy.detail), structured: true };
 }
 
 /**
@@ -43,6 +68,8 @@ export function resolveHostReasonCopy(
     return legacy ? { summary: legacy, structured: false } : null;
   }
   if (!isHostReasonPayload(reason)) return null;
+  const connectorPreset = connectorPresetBlockedCopy(reason, t);
+  if (connectorPreset) return connectorPreset;
   const copy: { summary: string; detail?: string } = t.agentError.hostReasons[reason.code];
   return {
     summary: interpolate(copy.summary, reason, t),

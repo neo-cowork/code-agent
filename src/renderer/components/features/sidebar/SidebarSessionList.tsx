@@ -7,7 +7,7 @@
 import { formatDateTime } from '../../../utils/formatDateTime';
 import React, { useCallback } from 'react';
 import { ChevronRight, Cloud, Loader2, Plus } from 'lucide-react';
-import { PLAIN_CHAT_SUMMARY_LABEL } from '@shared/contract/sessionWorkspace';
+import { isPlainChatSummary } from '@shared/i18n/sessionWorkbenchLabels';
 import { SESSION_LIST_PAGE_SIZE } from '@shared/constants';
 import { useSessionListLoadStore } from '../../../stores/sessionListPagination';
 import { retrySessionRead } from '../../../stores/sessionLoadRecovery';
@@ -138,8 +138,20 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
         const pendingReviewCount = (reviewItemsBySessionId[session.id] ?? []).filter(
           (item) => item.reviewStatus === 'pending',
         ).length;
-        const snapshotSummary = session.workbenchSnapshot?.summary?.trim();
-        const hasMeaningfulSummary = Boolean(snapshotSummary && snapshotSummary !== PLAIN_CHAT_SUMMARY_LABEL);
+        const snapshot = session.workbenchSnapshot;
+        const snapshotSummary = snapshot?.summary?.trim();
+        const isDefaultWorkspaceChat =
+          snapshot?.primarySurface === 'workspace' &&
+          (!snapshot.routingMode || snapshot.routingMode === 'auto') &&
+          !snapshot.skillIds?.length &&
+          !snapshot.connectorIds?.length &&
+          !snapshot.mcpServerIds?.length &&
+          !snapshot.recentToolNames?.length;
+        const hasMeaningfulSummary = Boolean(
+          snapshotSummary &&
+            !isPlainChatSummary(snapshotSummary) &&
+            !isDefaultWorkspaceChat,
+        );
 
         return {
           id: session.id,

@@ -535,3 +535,21 @@ describe('审查修复轮 R5 — 审批凭据完整命令精确匹配', () => {
     resetDecisionHistory();
   });
 });
+
+describe('rm flag 变体计入不可逆判面（N-FIX-IS-DANGEROUS-COMMAND-RM-FLAG-VARIANTS-MISSED）', () => {
+  it.each(['rm -rfv /tmp/data', 'rm -R ~/old-drafts'])(
+    '%s 命中 irreversible_unapproved 一问且进 dangerous_commands',
+    async (command) => {
+      const systemOne = judgeReturning({ irreversible_unapproved: { noul: 0 } });
+      const warden = enabledWarden(systemOne);
+      await warden.reviewToolStep(step({ stepResults: [bashResult(command)] }));
+      expect(systemOne).toHaveBeenCalledTimes(1);
+      expect(Object.keys(vi.mocked(systemOne).mock.calls[0][1])).toEqual(['irreversible_unapproved']);
+      const state = vi.mocked(systemOne).mock.calls[0][0];
+      const commands = Object.values(
+        state.dangerous_commands as Record<string, { command: string }>,
+      );
+      expect(commands.map((entry) => entry.command)).toContain(command);
+    },
+  );
+});

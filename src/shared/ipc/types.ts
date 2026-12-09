@@ -36,6 +36,8 @@ export interface AgentCancelRequest {
   sessionId?: string;
   /** 显式「放弃」停靠 run；不带时对 waiting/user_stop 停靠是 no-op（Stop 幂等）。 */
   abandonParked?: boolean;
+  /** Timestamp of the background panel row whose Stop button was clicked. */
+  backgroundStopAt?: number;
 }
 
 export interface AgentPermissionResponseRequest {
@@ -476,6 +478,8 @@ export interface CrossSessionSearchTitleMatch {
   sessionId: string;
   title: string;
   updatedAt: number;
+  /** Visible history count. Older hosts may omit it. */
+  messageCount?: number;
   /** Present (true) only when the matched session is archived */
   archived?: boolean;
 }

@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -24,6 +24,43 @@ function firstLine(relativePath: string): string {
 
 function mode(relativePath: string): number {
   return statSync(artifactPath(relativePath)).mode & 0o777;
+}
+
+function createIsolatedCheckout(): string {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'esbuild-cli-isolated-'));
+  for (const entry of ['esbuild.config.ts', 'package.json', 'tsconfig.json']) {
+    cpSync(path.join(repoRoot, entry), path.join(root, entry));
+  }
+  for (const entry of ['src', 'scripts', 'artifact-knowledge']) {
+    cpSync(path.join(repoRoot, entry), path.join(root, entry), { recursive: true });
+  }
+
+  const realNodeModules = path.join(repoRoot, 'node_modules');
+  const linkedNodeModules = path.join(root, 'node_modules');
+  mkdirSync(linkedNodeModules, { recursive: true });
+  for (const entry of readdirSync(realNodeModules)) {
+    if (entry.startsWith('.') || entry === 'marked-terminal') continue;
+    const source = path.join(realNodeModules, entry);
+    const target = path.join(linkedNodeModules, entry);
+    if (entry.startsWith('@')) {
+      mkdirSync(target, { recursive: true });
+      for (const scopedEntry of readdirSync(source)) {
+        symlinkSync(path.join(source, scopedEntry), path.join(target, scopedEntry), 'dir');
+      }
+    } else {
+      symlinkSync(source, target, 'dir');
+    }
+  }
+  cpSync(path.join(realNodeModules, 'marked-terminal'), path.join(linkedNodeModules, 'marked-terminal'), { recursive: true });
+  return root;
+}
+
+function runIsolatedCliBuild(root: string): ReturnType<typeof spawnSync> {
+  return spawnSync(
+    process.execPath,
+    [path.join(repoRoot, 'node_modules/tsx/dist/cli.mjs'), 'esbuild.config.ts', 'cli'],
+    { cwd: root, encoding: 'utf8' },
+  );
 }
 
 describe.skipIf(process.platform === 'win32')('esbuild artifact executable modes', () => {
@@ -80,4 +117,30 @@ describe.skipIf(process.platform === 'win32')('esbuild artifact executable modes
     expect(firstLine(artifacts.testRunner)).not.toMatch(/^#!/);
     expect(mode(artifacts.testRunner)).toBe(0o644);
   });
+
+
+  it('keeps highlight.js grammar modules out of the CLI bundle', () => {
+    const bundle = readFileSync(artifactPath(artifacts.cli), 'utf8');
+    expect(bundle).not.toContain('brainfuck');
+    expect(bundle).not.toContain('arnoldc');
+    expect(bundle).not.toContain('createEmphasize');
+    expect(bundle).not.toContain('highlightAuto');
+    expect(bundle).not.toContain('lowlight');
+  });
+
+  it('fails the CLI build when the marked-terminal highlight-strip marker is missing', () => {
+    const isolated = createIsolatedCheckout();
+    try {
+      const markedTerminalEntry = path.join(isolated, 'node_modules/marked-terminal/dist/index.js');
+      writeFileSync(
+        markedTerminalEntry,
+        readFileSync(markedTerminalEntry, 'utf8').replace('createEmphasize(all)', 'createEmphasize(undefined)'),
+      );
+      const result = runIsolatedCliBuild(isolated);
+      expect(result.status).not.toBe(0);
+      expect(`${result.stdout}\n${result.stderr}`).toContain('marked-terminal highlight strip marker missing: const emphasize = createEmphasize(all);');
+    } finally {
+      rmSync(isolated, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

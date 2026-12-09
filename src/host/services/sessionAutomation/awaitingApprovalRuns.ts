@@ -20,6 +20,8 @@ export class AwaitingApprovalRunListing {
     const rows = [
       ...repo.listByKindAndStatus('tool_approval', 'pending'),
       ...repo.listByKindAndStatus('directory_access', 'pending'),
+      // 团队启动审批的 payload 是 SwarmLaunchRequest：同样带 sessionId / requestedAt，没有 tool。
+      ...repo.listByKindAndStatus('launch', 'pending'),
     ];
     const out: AwaitingApprovalRun[] = [];
     const seen = new Set<string>();
@@ -65,6 +67,7 @@ export class AwaitingApprovalRunListing {
         requestedAt: payload.requestedAt ?? row.submittedAt,
         ...(payload.tool ? { tool: payload.tool } : {}),
         ...((payload.argsPreview ?? payload.argsSummary) ? { commandPreview: payload.argsPreview ?? payload.argsSummary } : {}),
+        ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
       });
     }
     for (const sessionId of this.warned) if (!invalidSessions.has(sessionId)) this.warned.delete(sessionId);

@@ -24,7 +24,6 @@ import {
 } from 'lucide-react';
 import { EmptyState } from '../primitives';
 import { Button } from '../primitives/Button';
-import { WorkbenchPill } from '../workbench/WorkbenchPrimitives';
 import type {
   MemoryActivityEvent,
   RunWorkbenchModel,
@@ -45,6 +44,7 @@ import type { Translations } from '../../i18n';
 import { typedInvokeDomain } from '../../services/typedInvoke';
 import { useAppStore } from '../../stores/appStore';
 import { useRightPanelTabsStore } from '../../stores/rightPanelTabsStore';
+import { interpolatePlural } from '../../i18n/interpolate';
 
 function runStatusClass(status: RunUiStatus): string {
   switch (status) {
@@ -197,12 +197,12 @@ function getTaskStatusClass(status: TaskRecord['status']): string {
   }
 }
 
-function getTaskStatusLabel(status: TaskRecord['status'], t: Translations, failed?: boolean): string {
+function getTaskStatusLabel(status: TaskRecord['status'], t: Translations, failed?: boolean, outcomeKey?: TaskRecord['outcomeKey'], waitingApproval?: boolean): string {
   const rw = t.taskStatusPanels.runWorkbench;
-  if (failed && status === 'blocked') return t.outcomeWords['failed-unknown'].badge.label;
+  if (failed && status === 'blocked') return t.outcomeWords[outcomeKey ?? 'failed-unknown'].badge.label;
   switch (status) {
     case 'in_progress':
-      return rw.statusRunning;
+      return waitingApproval ? rw.statusWaitingApproval : rw.statusRunning;
     case 'completed':
       return t.outcomeWords.completed.badge.label;
     case 'blocked':
@@ -249,9 +249,7 @@ function dependencySummaryLabel(
     }));
   }
   if (summary.unlockingCount > 0) {
-    parts.push(formatTemplate(t.taskPanel.taskDependencySummaryUnlocking, {
-      count: summary.unlockingCount,
-    }));
+    parts.push(interpolatePlural(t.taskPanel.taskDependencySummaryUnlocking, summary.unlockingCount));
   }
 
   return parts.length > 0 ? parts.join(t.taskPanel.taskDependencySummarySeparator) : null;
@@ -403,6 +401,7 @@ const TaskRecordRow = ({
 }) => {
   const { t, language } = useI18n();
   const rail = deriveTaskRailView(task, run, language === 'en' ? 'en' : 'zh');
+  const waitingApproval = rail.status === 'in_progress' && task.waitingApproval;
   const dependencySummary = dependencySummaryLabel(rail.dependencySummary, t);
   const rw = t.taskStatusPanels.runWorkbench;
   const detailLabel = task.status === 'blocked'
@@ -416,7 +415,10 @@ const TaskRecordRow = ({
   // 退回 taskBlockedReason[category] 类别文案，行上永不出现报错原文。
   const currentActionCopy = rail.currentAction
     ?? (rail.currentActionCategory ? t.taskPanel.taskBlockedReason[rail.currentActionCategory] : null);
-  const detailCopy = currentActionCopy ? `${detailLabel}：${currentActionCopy}` : null;
+  const detailCopy = currentActionCopy
+    ? rw.detailLine.replace('{label}', detailLabel).replace('{value}', () => currentActionCopy)
+    : null;
+  const [rawErrorOpen, setRawErrorOpen] = useState(false);
 
   return (
     <div
@@ -430,11 +432,12 @@ const TaskRecordRow = ({
         <div className="flex items-center gap-2">
           <span className="text-[10px] uppercase tracking-wide text-zinc-500">{getTaskScopeLabel(task.scope, t)}</span>
           <span
-            className={`text-[10px] ${getTaskStatusClass(rail.status)}`}
+            className={`inline-flex items-center gap-1 text-[10px] ${waitingApproval ? 'text-badge-warning' : getTaskStatusClass(rail.status)}`}
             data-testid="task-record-status"
             data-task-status={rail.status}
           >
-            {getTaskStatusLabel(rail.status, t, rail.failed)}
+            {waitingApproval && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />}
+            {getTaskStatusLabel(rail.status, t, rail.failed, task.outcomeKey, waitingApproval)}
           </span>
           <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{getDisplaySessionTitle(rail.title, language)}</span>
         </div>
@@ -461,7 +464,40 @@ const TaskRecordRow = ({
       {/* 结果/原因/当前动作行只挂在非 checklist 行（后台任务等）——checklist 会话任务的
           当前动作与「任务」模块进度线的 phase 是同一份内容，不重复（四模块禁止内容重复） */}
       {rail.mode !== 'checklist' && detailCopy && (
-        <div className="mt-1 line-clamp-3 text-[11px] text-zinc-500" title={humanizeInternalText(detailCopy, language).text}><HumanizedText text={detailCopy} /></div>
+        <div className="mt-1 break-words text-[11px] text-zinc-500" title={humanizeInternalText(detailCopy, language).text}><HumanizedText text={detailCopy} /></div>
+      )}
+
+      {/* 后台任务失败：原因下面给一句下一步；原始报错默认不渲染，点开才出现 */}
+      {rail.mode !== 'checklist' && (task.failureNextStep || task.failureCategory) && (
+        <div className="mt-1 text-[11px] text-zinc-400" data-testid="task-record-next-step">
+          {t.backgroundPanel.failureNextStepLine.replace(
+            '{step}',
+            () => task.failureNextStep ?? t.backgroundPanel.failureNextStep[task.failureCategory ?? 'unknown'],
+          )}
+        </div>
+      )}
+      {rail.mode !== 'checklist' && task.failureDetail && (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="-ml-1 mt-0.5 !rounded !px-1 !py-0.5 text-[11px]"
+            aria-expanded={rawErrorOpen}
+            data-testid="task-record-raw-error-toggle"
+            onClick={() => setRawErrorOpen((open) => !open)}
+          >
+            {rawErrorOpen ? t.rendererHumanPipe.toolDetails.hideRawError : t.rendererHumanPipe.toolDetails.viewRawError}
+          </Button>
+          {rawErrorOpen && (
+            <pre
+              className="mt-1 max-h-48 select-text overflow-auto whitespace-pre-wrap break-words rounded-md border border-zinc-600 bg-zinc-800 p-2 text-[11px] text-zinc-200"
+              data-testid="task-record-raw-error"
+            >
+              {task.failureDetail}
+            </pre>
+          )}
+        </>
       )}
 
       {showOutputRefs && task.outputRefs && task.outputRefs.length > 0 && (

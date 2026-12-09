@@ -1,18 +1,23 @@
 // @vitest-environment jsdom
 // MCPSettings 连接器深链落点横幅：来源措辞 + 显示名（禁裸 id）+ 滚动高亮
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import { IPC_DOMAINS } from '@shared/ipc';
+import {
+  buildWorkbenchMcpRegistryItem,
+  type WorkbenchMcpRegistryItem,
+} from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import { __resetWorkbenchCapabilityQuickActionStateForTests } from '../../../src/renderer/hooks/useWorkbenchCapabilityQuickActionRunner';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
-const { mockInvokeDomain, mockRunQuickAction, mockUseInChat, mockLanguage } = vi.hoisted(() => ({
+const { mockInvokeDomain, mockUseInChat, mockLanguage, mockAdmin } = vi.hoisted(() => ({
   mockInvokeDomain: vi.fn(),
-  mockRunQuickAction: vi.fn(),
   mockUseInChat: vi.fn(),
   mockLanguage: { value: 'zh' as 'zh' | 'en' },
+  mockAdmin: { value: false },
 }));
 
 const mcpServers: WorkbenchMcpRegistryItem[] = [];
@@ -29,6 +34,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 });
 
 vi.mock('../../../src/renderer/hooks/useMcpStatus', () => ({
+  requestMcpStatusReload: vi.fn(),
   useMcpStatus: () => ({
     status: { connectedServers: [], toolCount: 0, resourceCount: 0 },
     serverStates: [],
@@ -58,22 +64,13 @@ vi.mock('../../../src/renderer/hooks/useWorkbenchInsights', () => ({
   }),
 }));
 
-vi.mock('../../../src/renderer/hooks/useWorkbenchCapabilityQuickActionRunner', () => ({
-  useWorkbenchCapabilityQuickActionRunner: () => ({
-    runningActionKey: null,
-    actionErrors: {},
-    completedActions: {},
-    runQuickAction: mockRunQuickAction,
-  }),
-}));
-
 vi.mock('../../../src/renderer/hooks/useConnectorInChat', () => ({
   useConnectorInChat: () => mockUseInChat,
 }));
 
 vi.mock('../../../src/renderer/stores/authStore', () => ({
   useAuthStore: (selector: (state: { user: { isAdmin: boolean } }) => unknown) => selector({
-    user: { isAdmin: false },
+    user: { isAdmin: mockAdmin.value },
   }),
 }));
 
@@ -107,6 +104,11 @@ vi.mock('../../../src/renderer/components/features/settings/sections', () => ({
     { 'data-testid': 'saas-connector-feishu' },
     'FeishuCard',
   ),
+  MailboxConnectorCard: () => React.createElement(
+    'div',
+    { 'data-testid': 'mailbox-connector-card' },
+    'MailboxCard',
+  ),
 }));
 
 vi.mock('../../../src/renderer/components/features/settings/McpServerEditor', () => ({
@@ -130,6 +132,7 @@ let scrollIntoView: ReturnType<typeof createScrollSpy>;
 describe('MCPSettings connector focus landing', () => {
   beforeEach(() => {
     mockLanguage.value = 'zh';
+    mockAdmin.value = false;
     mockInvokeDomain.mockReset();
     scrollIntoView = createScrollSpy();
     window.HTMLElement.prototype.scrollIntoView = scrollIntoView;
@@ -137,7 +140,9 @@ describe('MCPSettings connector focus landing', () => {
 
   afterEach(() => {
     cleanup();
-    useAppStore.setState({ settingsCapabilityFocus: null });
+    __resetWorkbenchCapabilityQuickActionStateForTests();
+    mcpServers.length = 0;
+    useAppStore.setState({ settingsCapabilityFocus: null, showCapabilityHub: false, capabilityHubTab: 'experts' });
     delete (window.HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
   });
 
@@ -216,6 +221,113 @@ describe('MCPSettings connector focus landing', () => {
     expect(card.classList.contains('connector-focus-ring')).toBe(false);
   });
 
+  it.each([
+    { id: 'github', label: 'GitHub', displayName: 'GitHub' },
+    { id: 'cua-driver', label: 'cua-driver', displayName: zh.settings.mcp.grid.sections.local.computerUseTitle },
+  ])('lands on the failing $id card and closes its detail without resend feedback', async ({ id, label, displayName }) => {
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id,
+      label,
+      selected: false,
+      enabled: true,
+      status: 'error',
+      error: 'Connection closed',
+      transport: 'stdio',
+      toolCount: 0,
+      resourceCount: 0,
+    }));
+    useAppStore.getState().openCapabilityHub('connectors');
+    const openCapabilityHub = vi.spyOn(useAppStore.getState(), 'openCapabilityHub');
+    try {
+      render(<MCPSettings />);
+      const card = screen.getByTestId(`mcp-connector-card-${id}`);
+      fireEvent.click(card);
+      expect(screen.getByRole('dialog', { name: label })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '打开设置' }));
+
+      const bannerText = `已回到连接器页，${displayName} 的卡片在这里。`;
+      const banner = await screen.findByText(bannerText);
+      expect(openCapabilityHub).toHaveBeenCalledWith('connectors');
+      expect(useAppStore.getState()).toMatchObject({ showCapabilityHub: true, capabilityHubTab: 'connectors' });
+      expect(screen.queryByRole('dialog', { name: label })).toBeNull();
+      expect(scrollIntoView.mock.instances[0]).toBe(card);
+      expect(banner.closest('[role="status"]')).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/重发|resend/i);
+      process.stdout.write(`hub tab: ${useAppStore.getState().capabilityHubTab} | sheet unmounted: ${screen.queryByRole('dialog', { name: label }) === null} | card scrolled: ${scrollIntoView.mock.instances[0] === card} | banner: ${banner.textContent}\n`);
+      fireEvent.click(within(screen.getByTestId('mcp-hub-header')).getByRole('button', { name: '关闭' }));
+      expect(screen.queryByText(bannerText)).toBeNull();
+    } finally {
+      openCapabilityHub.mockRestore();
+    }
+  });
+
+  it.each([
+    { id: 'github', hasCard: true },
+    { id: 'lark', hasCard: false },
+  ])('closes the $id diagnostics detail and lands without resend feedback', async ({ id, hasCard }) => {
+    mockAdmin.value = true;
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id,
+      label: id,
+      selected: false,
+      enabled: true,
+      status: 'error',
+      error: 'Connection closed',
+      transport: 'stdio',
+      toolCount: 0,
+      resourceCount: 0,
+    }));
+    useAppStore.getState().openCapabilityHub('connectors');
+    render(<MCPSettings />);
+    const card = screen.queryByTestId(`mcp-connector-card-${id}`);
+    expect(Boolean(card)).toBe(hasCard);
+    fireEvent.click(screen.getByText(zh.settings.mcp.diagnostics.title));
+    const rowButton = within(screen.getByRole('table')).getByRole('button', { name: `查看 ${id} 详情` });
+    const landing = card ?? rowButton.closest('tr');
+    expect(landing).toBeTruthy();
+    fireEvent.click(rowButton);
+    const dialog = screen.getByRole('dialog', { name: id });
+    fireEvent.click(within(dialog).getByRole('button', { name: '打开设置' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: id })).toBeNull());
+    expect(useAppStore.getState().capabilityHubTab).toBe('connectors');
+    expect(scrollIntoView.mock.instances[0]).toBe(landing);
+    expect(document.body.textContent).not.toMatch(/重发|resend/i);
+    if (hasCard) {
+      expect(screen.getByText('已回到连接器页，github 的卡片在这里。')).toBeTruthy();
+    } else {
+      expect(screen.queryByText(/已回到连接器页/)).toBeNull();
+    }
+    process.stdout.write(`diagnostics ${id}: hub tab connectors | sheet unmounted | ${hasCard ? 'card' : 'row'} scrolled | no resend feedback\n`);
+  });
+
+  it('keeps the detail and recovery guidance open for an authorization failure', async () => {
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id: 'github',
+      label: 'GitHub',
+      selected: false,
+      enabled: true,
+      status: 'error',
+      error: 'Authentication failed',
+      transport: 'http-streamable',
+      toolCount: 0,
+      resourceCount: 0,
+    }));
+    useAppStore.getState().openCapabilityHub('connectors');
+    render(<MCPSettings />);
+    fireEvent.click(screen.getByTestId('mcp-connector-card-github'));
+    const dialog = screen.getByRole('dialog', { name: 'GitHub' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新授权' }));
+
+    const feedback = await within(dialog).findByText('GitHub 的 MCP 授权已失效。请重新授权这个 MCP，或先禁用它；禁用后它不会进入本轮工具范围。');
+    expect(screen.getByRole('dialog', { name: 'GitHub' })).toBe(dialog);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    process.stdout.write(`reauthorization sheet stays open | feedback: ${feedback.textContent}\n`);
+  });
+
   it('en：引导横幅 "From setup: connect <name>"，不含内部 id', () => {
     mockLanguage.value = 'en';
     useAppStore.setState({
@@ -227,5 +339,74 @@ describe('MCPSettings connector focus landing', () => {
     expect(banner.textContent).toContain('From setup: connect Feishu');
     expect(banner.textContent).not.toContain('feishu');
     expect(en.onboarding.focusFromOnboarding).toBe('From setup: connect {name}');
+  });
+});
+
+describe('MCPSettings OAuth restore', () => {
+  const id = 'signed-in-connector';
+  const copy = zh.settings.mcpOAuthRestore;
+
+  function renderCard({
+    enabled,
+    authMode,
+    hasOAuthTokens,
+  }: Pick<WorkbenchMcpRegistryItem, 'enabled' | 'authMode' | 'hasOAuthTokens'>) {
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id,
+      label: 'Test Connector',
+      selected: false,
+      enabled,
+      authMode,
+      hasOAuthTokens,
+      status: enabled ? 'connected' : 'disconnected',
+      transport: 'http-streamable',
+      toolCount: enabled ? 1 : 0,
+      resourceCount: 0,
+    }));
+    render(<MCPSettings />);
+    return within(screen.getByTestId(`mcp-connector-card-${id}`));
+  }
+
+  beforeEach(() => {
+    mockLanguage.value = 'zh';
+    mockInvokeDomain.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    mcpServers.length = 0;
+  });
+
+  it('shows the hint and enables the disabled OAuth connector when Restore is clicked', async () => {
+    const card = renderCard({ enabled: false, authMode: 'oauth', hasOAuthTokens: true });
+    expect(card.getByText(copy.hint)).toBeTruthy();
+    expect(card.getByText(zh.settings.mcp.grid.cardStatus.disabled)).toBeTruthy();
+    expect(card.getByRole('switch')).toBeTruthy();
+    expect(mockInvokeDomain).not.toHaveBeenCalled();
+
+    let completeEnable!: () => void;
+    mockInvokeDomain.mockImplementationOnce(() => new Promise((resolve) => {
+      completeEnable = () => resolve({ status: 'connected' });
+    }));
+    fireEvent.click(card.getByRole('button', { name: copy.restore }));
+    expect(mockInvokeDomain).toHaveBeenCalledExactlyOnceWith(IPC_DOMAINS.MCP, 'setServerEnabled', {
+      serverName: id,
+      enabled: true,
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(card.queryByText(copy.hint)).toBeNull();
+    expect(card.queryByRole('button', { name: copy.restore })).toBeNull();
+    await act(() => completeEnable());
+  });
+
+  it.each([
+    { state: 'disabled OAuth without tokens', enabled: false, authMode: 'oauth', hasOAuthTokens: false },
+    { state: 'disabled non-OAuth', enabled: false, authMode: undefined, hasOAuthTokens: true },
+    { state: 'connected OAuth', enabled: true, authMode: 'oauth', hasOAuthTokens: true },
+  ] as const)('omits the hint for $state', ({ enabled, authMode, hasOAuthTokens }) => {
+    const card = renderCard({ enabled, authMode, hasOAuthTokens });
+    expect(card.queryByText(copy.hint)).toBeNull();
+    expect(card.queryByRole('button', { name: copy.restore })).toBeNull();
   });
 });
