@@ -163,7 +163,7 @@ describe('scheduled preapproval consent', () => {
     expect(() => cronPreapprovalMetadata(action, undefined, undefined, null)).toThrow('CRON_PREAPPROVAL_CHANGED');
   });
 
-  it('asks if a rule with the same phrase is added after the run is sent', async () => {
+  it('asks for a rule added after the run is sent while keeping confirmed rules preapproved', async () => {
     const { preview } = getCronPreapprovalReview(action);
     const metadata = cronPreapprovalMetadata(action, undefined, undefined, preview.confirmation);
     await executeCronAgentAction(host, { ...definition, metadata }, action);
@@ -173,6 +173,9 @@ describe('scheduled preapproval consent', () => {
         { behavior: 'preapprove', rule: 'Read(reports/*.md)', phrases: [phrase] },
       ],
     }, 'user-ui');
-    expect(outcome().kind).toBe('ask');
+    expect(outcome()).toEqual({ kind: 'preapproved', rule: rule.rule, phrase });
+    expect(
+      resolveUserRuleOutcomeForTool('cron-init-text-session', 'Read', { file_path: 'reports/weekly.md' }, 'cron-run'),
+    ).toEqual({ kind: 'ask', rule: 'Read(reports/*.md)' });
   });
 });
