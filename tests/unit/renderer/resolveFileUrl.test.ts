@@ -63,7 +63,7 @@ describe('resolveFileUrl', () => {
     mocks.hasNativeBridge.mockReturnValue(false);
     stubWindow('http:', 'test-token');
     for (const dir of ['.code-agent', '.code-agent-dev', '.code-agent-dev2']) {
-      const target = `/Users/linchen/${dir}/uploads/11111111-1111-1111-1111-111111111111/clip.mp4`;
+      const target = `/Users/linchen/${dir}/uploads/11111111-1111-1111-1111-111111111111/tool-screenshots/clip.mp4`;
       const resolved = resolveFileUrl(target);
       expect(resolved.startsWith('/api/workspace/file?')).toBe(true);
       expect(new URLSearchParams(resolved.split('?')[1]).get('path')).toBe(target);
