@@ -275,8 +275,11 @@ async function listReminders(payload: Record<string, unknown>): Promise<Reminder
     'end tell'
   );
 
+  const scriptStartedAt = Date.now();
   const output = await runAppleScript(lines);
-  return output
+  const scriptMs = Date.now() - scriptStartedAt;
+  const parseStartedAt = Date.now();
+  const reminders = output
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
@@ -291,6 +294,16 @@ async function listReminders(payload: Record<string, unknown>): Promise<Reminder
         remindAtMs: parseAppleScriptDate(remindAtRaw),
       } satisfies ReminderItem;
     });
+  const parseMs = Date.now() - parseStartedAt;
+  logger.info('Reminders list_reminders completed', {
+    hasListFilter: Boolean(listName),
+    includeCompleted,
+    limit,
+    scriptMs,
+    parseMs,
+    count: reminders.length,
+  });
+  return reminders;
 }
 
 async function getReminder(payload: Record<string, unknown>): Promise<ReminderItem> {
