@@ -5,10 +5,13 @@ import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artif
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { getTaskDeliveryFailure } from '../../task/taskDeliveryVerdict';
+import { createLogger } from '../infra/logger';
 import { getSessionManager } from '../infra/sessionManager';
 import { notificationService } from '../infra/notificationService';
 import { getConfiguredKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistryBinding';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
+
+const logger = createLogger('BrowserTakeoverTaskHandoff');
 
 export const BROWSER_TAKEOVER_TASK_COPY = {
   zh: { label: '等待你操作', reason: '浏览器已交给你，完成后点「继续」' },
@@ -33,7 +36,11 @@ export function resolveBrowserTakeoverTaskHandoff(
 ): string | undefined {
   if (!sessionId || deliveryFailure !== undefined) return undefined;
   const results = withOrderedToolResults(messages).flatMap((message) => message.toolResults ?? []);
-  const lastError = results.findLast((result) => !result.success && result.metadata?.code !== 'SURFACE_SESSION_BUSY');
+  const lastError = results.findLast((result) => {
+    const metadata = result.metadata;
+    const surfaceError = metadata?.surfaceExecutionErrorV1 as { code?: unknown } | undefined;
+    return !result.success && (metadata?.code ?? surfaceError?.code) !== 'SURFACE_SESSION_BUSY';
+  });
   if (lastError?.metadata?.code !== 'SECRET_REF_ORIGIN_MISMATCH'
     || lastError.metadata.surfaceSessionState !== 'waiting_human') return undefined;
   return getConfiguredKeptBrowserRegistry()?.getTakeoverParkAlive(sessionId)?.serviceKey;
@@ -48,7 +55,11 @@ export async function readStoredBrowserTakeoverTaskHandoff(sessionId: string): P
     const artifactCount = turn.flatMap((message) => message.toolResults ?? [])
       .flatMap((result) => collectToolArtifactsFromMetadata(result.metadata)).filter(isDeliverableArtifact).length;
     return resolveBrowserTakeoverTaskHandoff(sessionId, turn, getTaskDeliveryFailure(turn, artifactCount));
-  } catch {
+  } catch (error) {
+    logger.warn('Could not verify browser takeover against stored messages', {
+      sessionId,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
     return undefined;
   }
 }

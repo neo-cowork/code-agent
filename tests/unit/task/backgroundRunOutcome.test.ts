@@ -35,6 +35,7 @@ describe('background run marker parsing (via the terminal resolver)', () => {
       { id: 'results', role: 'tool', content: '', timestamp: 2, toolResults: [
         { toolCallId: 'fill', success: false, metadata: { code: 'SECRET_REF_ORIGIN_MISMATCH', surfaceSessionState: 'waiting_human' } },
         { toolCallId: 'retry', success: false, metadata: { code: 'SURFACE_SESSION_BUSY' } },
+        { toolCallId: 'retry-surface', success: false, metadata: { surfaceExecutionErrorV1: { code: 'SURFACE_SESSION_BUSY' } } },
       ] },
     ];
     const resolve = () => resolveBackgroundRunTerminal({
@@ -52,7 +53,7 @@ describe('background run marker parsing (via the terminal resolver)', () => {
       // A later copy of the takeover result cannot hide a separately failed delivery.
       messages[1].toolResults!.push({ toolCallId: 'fill-again', success: false, metadata: { code: 'SECRET_REF_ORIGIN_MISMATCH', surfaceSessionState: 'waiting_human' } });
       expect(resolve().type).toBe('task_error');
-      messages[1].toolResults!.splice(2);
+      messages[1].toolResults!.splice(3);
       messages[1].toolResults!.push({ toolCallId: 'navigation', success: false, metadata: { code: 'NAVIGATION_FAILED' } });
       expect(resolve().type).toBe('task_error');
     } finally {
