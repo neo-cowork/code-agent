@@ -11,6 +11,8 @@ import type {
 
 const execMock = vi.fn();
 const getMock = vi.fn();
+const scriptMock = vi.hoisted(() => vi.fn());
+const nativeInfo = vi.hoisted(() => vi.fn());
 const configState = vi.hoisted(() => ({ language: 'zh' }));
 
 vi.mock('../../../../../src/host/services/core/configService', () => ({
@@ -23,8 +25,37 @@ vi.mock('../../../../../src/host/connectors', () => ({
   }),
 }));
 
+vi.mock('../../../../../src/host/connectors/native/osascript', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../../src/host/connectors/native/osascript')>(),
+  runAppleScript: scriptMock,
+}));
+
+vi.mock('../../../../../src/host/connectors/native/passiveAutomation', () => ({
+  readPassiveAutomationStatus: async () => 'unavailable',
+  resetPassiveAutomationBridge: () => undefined,
+}));
+
+vi.mock('../../../../../src/host/services/infra/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../../src/host/services/infra/logger')>();
+  return {
+    ...actual,
+    createLogger(context: string, options?: Parameters<typeof actual.createLogger>[1]) {
+      const created = actual.createLogger(context, options);
+      if (context === 'NativeReminders') {
+        const originalInfo = created.info.bind(created);
+        created.info = (message: string, ...args: unknown[]) => {
+          nativeInfo(message, ...args);
+          originalInfo(message, ...args);
+        };
+      }
+      return created;
+    },
+  };
+});
+
 import { remindersModule } from '../../../../../src/host/tools/modules/connectors/reminders';
 import { formatConnectorNow, formatConnectorTime } from '../../../../../src/host/tools/modules/connectors/connectorTime';
+import { remindersConnector, resetRemindersConnectorReadiness } from '../../../../../src/host/connectors/native/reminders';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -453,6 +484,195 @@ describe('remindersModule (native)', () => {
       await run({ action: 'list_lists' }, makeCtx(), allowAll, onProgress);
       const stages = onProgress.mock.calls.map((c) => c[0].stage);
       expect(stages).toContain('starting');
+    });
+  });
+});
+
+type StageReadiness = 'unchecked' | 'ready' | 'failed' | 'unavailable';
+
+function installStageConnector(initial: { readiness: StageReadiness; detailCode?: string }) {
+  const state = { readiness: initial.readiness, detailCode: initial.detailCode };
+  const execute = vi.fn(async (_action: string, _payload?: Record<string, unknown>) => ({ data: null }));
+  const connector = {
+    getCachedStatus: () => ({
+      connected: state.readiness === 'ready',
+      readiness: state.readiness,
+      detailCode: state.detailCode,
+      capabilities: [] as string[],
+    }),
+    execute,
+  };
+  getMock.mockReturnValue(connector);
+  return { execute, state };
+}
+
+function logMeta(spy: ReturnType<typeof vi.fn>, message: string): Record<string, unknown> {
+  const call = spy.mock.calls.find((entry) => entry[0] === message);
+  expect(call, message).toBeTruthy();
+  return call?.[1] as Record<string, unknown>;
+}
+
+function expectNonNegativeMs(meta: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    expect(typeof meta[key], key).toBe('number');
+    expect(meta[key] as number).toBeGreaterThanOrEqual(0);
+  }
+}
+
+describe('reminders stage timing through remindersModule', () => {
+  it('logs readiness and stage ms for unchecked -> probe_access -> get_status', async () => {
+    const { execute, state } = installStageConnector({ readiness: 'unchecked', detailCode: 'unchecked' });
+    execute.mockImplementation(async (action: string) => {
+      if (action === 'probe_access') {
+        state.readiness = 'ready';
+        state.detailCode = 'ready';
+        return { data: { connected: true, readiness: 'ready', detailCode: 'ready', capabilities: [] } };
+      }
+      if (action === 'get_status') {
+        state.readiness = 'ready';
+        state.detailCode = 'ready';
+        return {
+          data: {
+            connected: true,
+            readiness: 'ready',
+            detailCode: 'ready',
+            detail: 'EventKit OK',
+            capabilities: ['get_status', 'list_reminders'],
+          },
+        };
+      }
+      throw new Error(`unexpected ${action}`);
+    });
+    const ctx = makeCtx();
+    const result = await run({ action: 'get_status' }, ctx);
+    expect(result.ok).toBe(true);
+    expect(execute.mock.calls.map((call) => call[0])).toEqual(['probe_access', 'get_status']);
+    const meta = logMeta(vi.mocked(ctx.logger.info), 'reminders completed');
+    expect(meta).toMatchObject({
+      action: 'get_status',
+      readinessBefore: 'unchecked',
+      readinessAfter: 'ready',
+      detailCodeAfter: 'ready',
+    });
+    expectNonNegativeMs(meta, ['probeMs', 'actionMs', 'formatMs', 'totalMs']);
+    expect(meta.totalMs as number).toBeGreaterThanOrEqual(meta.probeMs as number);
+    expect(vi.mocked(ctx.logger.warn)).not.toHaveBeenCalled();
+  });
+
+  it('logs stage ms when list_reminders times out after a successful probe', async () => {
+    const { execute, state } = installStageConnector({ readiness: 'unchecked', detailCode: 'unchecked' });
+    execute.mockImplementation(async (action: string) => {
+      if (action === 'probe_access') {
+        state.readiness = 'ready';
+        state.detailCode = 'ready';
+        return { data: { connected: true, readiness: 'ready', detailCode: 'ready', capabilities: [] } };
+      }
+      if (action === 'list_reminders') {
+        throw Object.assign(new Error('Reminders timed out'), { killed: true });
+      }
+      throw new Error(`unexpected ${action}`);
+    });
+    const ctx = makeCtx();
+    const result = await run({ action: 'list_reminders' }, ctx);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('timeout');
+    expect(execute.mock.calls.map((call) => call[0])).toEqual(['probe_access', 'list_reminders']);
+    const meta = logMeta(vi.mocked(ctx.logger.warn), 'reminders connector failed');
+    expect(meta).toMatchObject({
+      connector: 'reminders',
+      code: 'timeout',
+      action: 'list_reminders',
+      probingAccess: false,
+      readinessBefore: 'unchecked',
+      readinessAfter: 'ready',
+      detailCodeAfter: 'ready',
+    });
+    expectNonNegativeMs(meta, ['probeMs', 'actionMs']);
+    expect(vi.mocked(ctx.logger.info).mock.calls.some((call) => call[0] === 'reminders completed')).toBe(false);
+  });
+
+  it('logs stage ms when probe_access fails not_authorized before the read', async () => {
+    const { execute, state } = installStageConnector({ readiness: 'unchecked', detailCode: 'unchecked' });
+    execute.mockImplementation(async (action: string) => {
+      if (action === 'probe_access') {
+        state.readiness = 'failed';
+        state.detailCode = 'automation_not_authorized';
+        throw Object.assign(
+          new Error('Not authorized to send Apple events to Reminders. (-1743)'),
+          { stderr: 'Not authorized (-1743)' },
+        );
+      }
+      throw new Error(`unexpected ${action}`);
+    });
+    const ctx = makeCtx();
+    const result = await run({ action: 'get_status' }, ctx);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('not_authorized');
+      expect(result.meta).toMatchObject({ accessProbeDenied: true });
+    }
+    expect(execute.mock.calls.map((call) => call[0])).toEqual(['probe_access']);
+    const meta = logMeta(vi.mocked(ctx.logger.warn), 'reminders connector failed');
+    expect(meta).toMatchObject({
+      connector: 'reminders',
+      code: 'not_authorized',
+      action: 'get_status',
+      probingAccess: true,
+      actionMs: 0,
+      readinessBefore: 'unchecked',
+      readinessAfter: 'failed',
+      detailCodeAfter: 'automation_not_authorized',
+    });
+    expectNonNegativeMs(meta, ['probeMs', 'actionMs']);
+  });
+
+  describe('remindersConnector list_reminders', () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+      resetRemindersConnectorReadiness();
+      scriptMock.mockReset();
+      nativeInfo.mockClear();
+      getMock.mockReturnValue(remindersConnector);
+    });
+
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', platformDescriptor);
+      resetRemindersConnectorReadiness();
+    });
+
+    it.each([
+      [{}, false],
+      [{ list: 'Home' }, true],
+    ])('logs scriptMs and parseMs for unchecked list_reminders %j', async (args, hasListFilter) => {
+      scriptMock.mockImplementation(async (lines: string[]) => {
+        const source = lines.join('\n');
+        if (!source.includes('reminderIds')) return 'Home';
+        return 'x-apple-reminder://R1|Home|Buy milk|false|Two bottles|2026-11-09T09:30:00';
+      });
+      const ctx = makeCtx();
+      const result = await run({ action: 'list_reminders', ...args }, ctx);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.meta).toMatchObject({ action: 'list_reminders', count: 1 });
+      expect(scriptMock).toHaveBeenCalledTimes(2);
+      const completed = logMeta(vi.mocked(ctx.logger.info), 'reminders completed');
+      expect(completed).toMatchObject({
+        action: 'list_reminders',
+        readinessBefore: 'unchecked',
+        readinessAfter: 'ready',
+        detailCodeAfter: 'ready',
+      });
+      expectNonNegativeMs(completed, ['probeMs', 'actionMs', 'formatMs', 'totalMs']);
+      const native = logMeta(nativeInfo, 'Reminders list_reminders completed');
+      expect(native).toMatchObject({
+        hasListFilter,
+        includeCompleted: false,
+        limit: 20,
+        count: 1,
+      });
+      expectNonNegativeMs(native, ['scriptMs', 'parseMs']);
+      expect(await remindersConnector.getStatus()).toMatchObject({ connected: true, readiness: 'ready' });
     });
   });
 });
