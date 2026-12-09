@@ -6,6 +6,7 @@
 // ============================================================================
 
 import { applyOverride, dynamic } from './registry';
+import { DEFERRED_MEMORY_READ_GUIDANCE } from './base/tools';
 
 /**
  * 身份声明 + 角色定义（可被用户 SOUL.md 整块替换）
@@ -281,7 +282,7 @@ For explicit remember requests, call Write or MemoryWrite before replying. Repor
 ## How to Read
 
 - INDEX.md loads every session
-- Use deferred tools MemoryRead/memory_search via ToolSearch; never directly Read/Glob this directory or use Bash.
+${DEFERRED_MEMORY_READ_GUIDANCE}
 
 ## Maintenance
 

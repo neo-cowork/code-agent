@@ -59,6 +59,8 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 
 ## 重录确认
 
+- 2026-12-06 / N-FIX-E2E-NIGHTLY-F11-20261206 / 文字前台明确委派 URL 和浏览器请求，前台装配仅保留可用的工具指引。语料使用 StandaloneAgentAdapter，未走文字前台。重录 8 会话 17 轮并自验通过，规范请求的差异均来自日期锚点和工具描述日期，保留已提交语料。
+
 - 2026-12-03 / N-FIX-FIX-FG-HANDOFF-TITLE-TRUNCATED-GENERIC-SHORTNAME-REALR-REQDIR-NO-PROJECT 返修 r1（分支 mq/fix-fix-fg-handoff-title-truncated-generic-shortname-realr-reqdir-no-project，未开 PR）/ 敏感变更：src/host/tools/modules/file/requestDirectory.schema.ts 的 description 加了三句（没有项目文件夹的对话加不了别的文件夹，调用返回 NO_PROJECT、不问用户、不出审批卡；文件仍可直接读写），PROMPT_VERSION sys-v172 → sys-v173；同轮 src/host/tools/modules/commandCenter/sessionCommandCenter.ts 给 delegate_task 回执加了只进模型侧的 meta.modelGuidance。`request_directory` 是延迟工具，语料不加载它的 schema（语料里出现这个名字只在 Bash 的说明和 ToolSearch 的延迟工具名单里），语料里也没有 delegate_task 调用。最终代码上本机 `npm run acceptance:snapshot-replay:record` 重录 7 会话 16 轮并逐条自验通过，快照目录 `git status` 零 diff。以本行作为同 PR 快照目录更新。
 
 - 2026-12-03 / N-FIX-FIX-FG-HANDOFF-TITLE-TRUNCATED-GENERIC-SHORTNAME-REALR-REQDIR-NO-PROJECT（分支 mq/fix-fix-fg-handoff-title-truncated-generic-shortname-realr-reqdir-no-project，未开 PR）/ 敏感变更：src/host/tools/modules/file/requestDirectory.schema.ts（仅加 `requiresPermission: false`，使外层 ToolExecutor 不再在 handler 预检前先弹通用 `file_write` 审批卡，description 与 inputSchema 逐字未动，该字段不进 wire 工具表，且 `request_directory` 为延迟工具、语料未加载）。本机 `npm run acceptance:snapshot-replay:record` 重录 7 会话 16 轮并自验通过，快照目录 `git status` 零 diff。以本行作为同 PR 快照目录更新。
