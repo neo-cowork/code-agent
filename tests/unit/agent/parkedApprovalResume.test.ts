@@ -15,7 +15,10 @@ import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
-import { resumeSurvivingParkedApproval } from '../../../src/host/agent/parkedApprovalResume';
+import {
+  resumeSurvivingParkedApproval,
+  type ParkedApprovalResumePorts,
+} from '../../../src/host/agent/parkedApprovalResume';
 import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
 import type { Message } from '../../../src/shared/contract';
 import type { PermissionResponse } from '../../../src/shared/contract/permission';
@@ -56,7 +59,20 @@ describe('parked approval resume from message ledger', () => {
     };
   }
 
-  const resume = (response: PermissionResponse, ports = buildPorts()) =>
+  /** 执行端口原样回报给定结果的端口组（计数照加，便于断言「执行过一次」）。 */
+  function resultPorts(result: {
+    success: boolean; error?: string; output?: string; metadata?: Record<string, unknown>;
+  }): ParkedApprovalResumePorts {
+    return {
+      ...buildPorts(),
+      async executeTool() {
+        executions += 1;
+        return result;
+      },
+    };
+  }
+
+  const resume = (response: PermissionResponse, ports: ParkedApprovalResumePorts = buildPorts()) =>
     resumeSurvivingParkedApproval({ requestId: 'resume-1', response, now, ports });
 
   beforeEach(() => {
@@ -270,6 +286,65 @@ describe('parked approval resume from message ledger', () => {
     await expect(outcome).resolves.toEqual({ handled: false });
     expect(executions).toBe(0);
     expect(repo.getById('resume-1')?.status).toBe('pending'); // 收口归调用方，resume 不越权
+  });
+
+  // N-FIX-PARKED-APPROVAL-RESUME-INACTIVE-RUN：执行结果带 executionStarted === false 的失败 =
+  // 工具压根没派发出去（重启后 run 没有活 handle 时的 durable 检查点抛错就是这个形状）。
+  // 修复前一律报 executed，调用方把它当「已执行」回报送达。
+  it('工具未派发即失败（executionStarted: false）→ 台账落失败结果，如实回报 not_executed', async () => {
+    seedSurvivorRow();
+
+    const outcome = await resume('allow', resultPorts({
+      success: false,
+      error: 'Native Durable Run run-gone is not active',
+      metadata: { executionStarted: false },
+    }));
+
+    expect(outcome).toEqual({
+      handled: true,
+      status: 'not_executed',
+      resultRef: `message-ledger:resume-assistant:approved-tool-result:${toolCallId}`,
+    });
+    expect(executions).toBe(1);
+    expect(sideEffectLog).toEqual([]);
+    // 行照常收口 approved（认领先于执行，不二次执行）；台账落失败结果收口这条 toolCall。
+    expect(repo.getById('resume-1')).toMatchObject({ status: 'approved', resolvedAt: now });
+    expect(persistedMessages).toHaveLength(1);
+    expect(persistedMessages[0].toolResults?.[0]).toMatchObject({
+      toolCallId,
+      success: false,
+      error: 'Native Durable Run run-gone is not active',
+      metadata: { executionStarted: false },
+    });
+  });
+
+  it.each([
+    ['缺省（注入端口不带该字段）', undefined],
+    ['true（派发后才失败）', true],
+  ])('executionStarted %s 的失败 → 仍算执行过，回报 executed', async (_label, executionStarted) => {
+    seedSurvivorRow();
+
+    const outcome = await resume('allow', resultPorts({
+      success: false,
+      error: 'command exited 1',
+      ...(executionStarted === undefined ? {} : { metadata: { executionStarted } }),
+    }));
+
+    expect(outcome).toMatchObject({ handled: true, status: 'executed' });
+    expect(persistedMessages[0].toolResults?.[0]).toMatchObject({ toolCallId, success: false });
+  });
+
+  it('成功形的未派发结果（只读探测计划等真拿到了结果）→ 仍算 executed，不误报没执行', async () => {
+    seedSurvivorRow();
+
+    const outcome = await resume('allow', resultPorts({
+      success: true,
+      output: 'probe output',
+      metadata: { readonlyProbePlan: true, executionStarted: false },
+    }));
+
+    expect(outcome).toMatchObject({ handled: true, status: 'executed' });
+    expect(persistedMessages[0].toolResults?.[0]).toMatchObject({ toolCallId, success: true, output: 'probe output' });
   });
 
   it('非候选行（无指纹的老行）→ 不接手，交回旧的 fail-closed 路径', async () => {

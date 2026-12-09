@@ -8,7 +8,7 @@
 //         会话工作目录可恢复（解析不出 → args_unavailable 收口，绝不回退家目录）→
 //         原子认领（pending→approved，UPDATE changes==1 者赢）→ 经与
 //         nativeRecoveryHost.approval.dispatchPrepared 共享的执行器真执行一次 →
-//         结果消息落回原会话。
+//         结果消息落回原会话（工具未派发即失败 → 失败结果照落，但如实回报 not_executed）。
 //   拒绝：认领成 rejected + 台账落 denied 结果消息，什么都不执行。
 // 认领必须先于执行：并发/重复点击只有认领赢家走到执行器，at-most-once。
 // 认领后、结果落盘前崩溃：行已是 approved，后续点击按非候选直接返回，永不二次执行。
@@ -59,6 +59,8 @@ export interface ParkedApprovalResumePorts extends LedgerToolExecutionPorts {
 export type ParkedApprovalResumeOutcome =
   | { handled: false }
   | { handled: true; status: 'executed'; resultRef: string }
+  /** 批准的动作没执行（工具未派发即失败，台账已落失败结果）：别让调用方当「已执行」回报。 */
+  | { handled: true; status: 'not_executed'; resultRef: string }
   | { handled: true; status: 'denied'; resultRef: string | null }
   | { handled: true; status: 'already_present'; resultRef: string }
   | { handled: true; status: 'lost_race' }
@@ -376,6 +378,15 @@ async function resumeWithPorts(
   }
   if (outcome.status === 'already_present') {
     return { handled: true, status: 'already_present', resultRef: outcome.resultRef };
+  }
+  if (outcome.status === 'not_executed') {
+    logger.warn('Parked approval did not execute after restart', {
+      requestId: input.requestId,
+      sessionId,
+      toolCallId,
+      resultRef: outcome.resultRef,
+    });
+    return { handled: true, status: 'not_executed', resultRef: outcome.resultRef };
   }
   logger.info('Parked approval executed once from message ledger', {
     requestId: input.requestId,
