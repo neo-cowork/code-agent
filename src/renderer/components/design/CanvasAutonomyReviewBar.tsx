@@ -42,11 +42,16 @@ export const CanvasAutonomyReviewBar: React.FC<{
     return () => { alive = false; };
   }, []);
 
-  // 单张预估 ¥（与实际出图同源计价，预估==落地）。
-  const perImage = useMemo(
-    () => resolveAutonomyImageCostCny(resolveProposedImageModel(undefined, formImageModel, refCount), customModels),
-    [formImageModel, refCount, customModels],
-  );
+  // 单张预估 ¥（fail-closed：取表单/自定义模型价与参考图路由价的较大者——
+  // 既在多参考图时覆盖 qwen 单价，也守住自定义模型高价地板，防止批准后取消选中击穿预算闸）。
+  const perImage = useMemo(() => {
+    const baseCost = resolveAutonomyImageCostCny(resolveProposedImageModel(undefined, formImageModel), customModels);
+    const refCost = resolveAutonomyImageCostCny(
+      resolveProposedImageModel(undefined, formImageModel, refCount),
+      customModels,
+    );
+    return Math.max(baseCost, refCost);
+  }, [formImageModel, refCount, customModels]);
   const derived = useMemo(() => defaultAutonomyGrant(), []);
 
   // 生成数量：agent 提议值或默认，夹紧 [1, MAX]。
