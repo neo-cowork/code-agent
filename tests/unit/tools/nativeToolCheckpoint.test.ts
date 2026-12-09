@@ -180,4 +180,30 @@ describe('prepareNativeToolCheckpoint', () => {
 
     await expect(checkpoint.complete(true)).rejects.toThrow('database is locked');
   });
+
+  it('handle unregistered between the liveness check and the completion write: skipped, not rethrown', async () => {
+    mocks.registry.get.mockReturnValue({});
+    const checkpoint = await prepareNativeToolCheckpoint({
+      runId: 'run-1',
+      sourceMessageId: 'message-1',
+      toolName: 'Read',
+      toolDefinition: {
+        name: 'Read',
+        description: 'Read',
+        inputSchema: { type: 'object', properties: {} },
+        outputSchema: { type: 'object', properties: {} },
+        requiresPermission: false,
+        permissionLevel: 'read',
+      },
+      toolCallId: 'call-1',
+      executionId: 'execution-1',
+      startedAt: 100,
+    });
+    // 收尾写入抛的正是「run 已不 active」；此刻复查 handle 也没了 → 跳过，不顶替工具结果。
+    mocks.registry.checkpointNativeToolOperation.mockRejectedValueOnce(new Error('Native Durable Run run-1 is not active'));
+    mocks.registry.get.mockReturnValue(undefined);
+
+    await expect(checkpoint.complete(true)).resolves.toBeUndefined();
+    expect(mocks.registry.hasDurableOwner).toHaveBeenLastCalledWith('run-1');
+  });
 });
