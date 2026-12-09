@@ -382,7 +382,14 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     expect(osCapture.commands).toHaveLength(1);
     expect(readdirSync(workspace).filter((file) => file.endsWith('.png'))).toEqual(keep ? ['saved-screen.png'] : []);
     expect(sessionShots()).toHaveLength(keep ? 0 : 1);
-    if (!keep) expect(osCapture.commands[0]).toContain(path.join(dataDir, 'tool-screenshots', SESSION_ID, sessionShots()[0]));
+    const capturePath = keep ? outputPath : path.join(dataDir, 'tool-screenshots', SESSION_ID, sessionShots()[0]);
+    expect(osCapture.commands[0]).toContain(capturePath);
+
+    const [task] = getSessionCommandCenter().list(SESSION_ID);
+    const result = repo().getMessageById(SESSION_ID, `session-task-result-${task.id}`);
+    expect(result?.metadata?.backgroundTaskResult?.artifacts).toContainEqual(expect.objectContaining({
+      path: capturePath, kind: 'image', role: 'deliverable',
+    }));
 
     const { SessionManager } = await vi.importActual<typeof import('../../../src/host/services/infra/sessionManager')>(
       '../../../src/host/services/infra/sessionManager',

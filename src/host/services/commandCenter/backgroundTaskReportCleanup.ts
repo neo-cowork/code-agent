@@ -9,8 +9,8 @@ import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from './delegatio
 const FILE_ACTION_HREF_RE = /^!(open|preview)(?:([:?])(.*))?$/;
 const HTTP_URL_RE = /^https?:\/\/\S+$/i;
 const USER_STEER_SUFFIX_RE = /\n\n(?:改道要求|补充要求)：([\s\S]*)$/;
-const NEGATED_SCREENSHOT_RE = /(?:不要|不用|无需|不必|别)\s*(?:截图|截屏|截(?:一?[张个份幅]|下)|留证)|\b(?:no|without|do\s+not\s+(?:take|keep|save|include)|don't\s+(?:take|keep|save|include))(?:\s+(?:any|a))?\s+(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|evidence)\b/giu;
-const SCREENSHOT_OR_EVIDENCE_REQUEST_RE = /截图|截屏|截(?:一?[张个份幅]|下)|留证|留存[^\n，。,.；;]{0,8}(?:图|证)|\b(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|evidence)\b/iu;
+const NEGATED_SCREENSHOT_RE = /(?:不要|不用|无需|不必|别)\s*(?:截图|截屏|截一?[张个份幅下]|留证)|\b(?:no|without|do\s+not\s+(?:take|keep|save|include)|don't\s+(?:take|keep|save|include))(?:\s+(?:any|a))?\s+(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|evidence)\b/giu;
+const SCREENSHOT_OR_EVIDENCE_REQUEST_RE = /截图|截屏|截一?[张个份幅下]|留证|留存[^\n，。,.；;]{0,8}(?:图|证)|\b(?:screenshots?|screen\s*shots?|screen\s*captures?|screencaps?|evidence)\b/iu;
 
 const SCREENSHOT_SOURCE_TOOLS = new Set([
   'browser',
