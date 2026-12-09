@@ -9,12 +9,12 @@
 // ============================================================================
 
 import type { AgentTreeOwnershipConflict } from '@shared/contract/agentTree';
-import type { AgentRow } from './agentRows';
+import type { AgentRow, AgentRowStatus } from './agentRows';
 
 export type AgentMergeState = 'merged' | 'reported' | 'conflict' | 'waiting';
 
 interface MergeStateRow {
-  status: AgentRow['status'];
+  status: AgentRowStatus;
   outcomeKey?: AgentRow['outcomeKey'];
   roleId?: string;
   filesChanged?: readonly string[];
