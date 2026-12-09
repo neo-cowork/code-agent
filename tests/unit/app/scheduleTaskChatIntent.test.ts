@@ -83,6 +83,10 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
     'remind me tomorrow 3pm to call Mr Wang',
     '帮我明天下午3点提醒联系王先生',
     '定时提醒我明天下午3点给客户打电话',
+    '定时提醒我下周三下午3点给客户打电话',
+    '定时提醒我这周五上午开会',
+    '定时提醒我3月5号下午交材料',
+    '定时提醒我2小时后吃药',
     '请把段落每隔一行空开',
     'fix the backup error',
     'hello',
@@ -186,8 +190,9 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
 
   it.each([
     '每晚9点提醒我完成周报',
+    '每天提前10分钟提醒我开会',
     'every Fri at 5pm remind me to send the weekly update',
-  ])('withholds delegate_task even when recurring creation text mentions 完成/update: %s', (text) => {
+  ])('withholds delegate_task even when recurring creation text mentions 完成/提前/update: %s', (text) => {
     const foreground = getTextForegroundToolNamesForPrompt(text);
     expect(foreground).toContain('schedule_task');
     expect(foreground).not.toContain('delegate_task');
@@ -204,7 +209,14 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
     ['one-shot reminder en', 'remind me tomorrow 3pm to call Mr Wang', true],
     ['one-shot reminder zh', '帮我明天下午3点提醒联系王先生', true],
     ['one-shot timed reminder zh', '定时提醒我明天下午3点给客户打电话', true],
+    ['one-shot next-week timed reminder zh', '定时提醒我下周三下午3点给客户打电话', true],
+    ['one-shot date timed reminder zh', '定时提醒我3月5号下午交材料', true],
     ['daily news lookup zh', '帮我查一下每天的行业新闻，写一份今天的简报', false],
+    ['hourly price summary zh', '总结一下每小时的价格变化', false],
+    ['one-off auto generate zh', '帮我自动生成一份今天会议的纪要', false],
+    ['one-off send weekly update en', 'send the weekly update', false],
+    ['disable daily schedule zh', '关闭每天的周报定时任务', false],
+    ['reschedule earlier zh', '把每周例会的提醒提前到周四', true],
     ['non-time interval spacing zh', '请把段落每隔一行空开', false],
     ['role proactivity', '每天最多提醒我一次', false],
     ['skill draft', '起草一个每天汇总日报的技能草稿', false],
