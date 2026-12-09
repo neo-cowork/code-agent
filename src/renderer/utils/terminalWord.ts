@@ -186,15 +186,16 @@ export function classifyToolSteps(
   tasks: readonly DelegationLedgerTask[] = [],
 ): ToolStepOutcome | undefined {
   const workSteps = steps.filter((step) => !isPlanningBookkeepingToolName(step.name));
-  if (!workSteps.length) return undefined;
+  const classifiedSteps = workSteps.length > 0 ? workSteps : steps;
+  if (!classifiedSteps.length) return undefined;
   const successfulTargets = new Set<string>();
   // Untargeted steps (npm test, List): only an identical later call (same tool + same arguments) is a retry.
   const successfulUntargetedCalls = new Set<string>();
   const delegatedPrompts: string[] = [];
   const callKey = (step: FinishedToolStep) => `${step.name}\u0000${JSON.stringify(step.arguments ?? null)}`;
   let failed = 0;
-  for (let index = workSteps.length - 1; index >= 0; index--) {
-    const step = workSteps[index];
+  for (let index = classifiedSteps.length - 1; index >= 0; index--) {
+    const step = classifiedSteps[index];
     const { targets, pathTargets } = targetTokens(step.arguments, step.name);
     if (step.success !== false) {
       const delegated = completedDelegationPrompt(step, tasks);
@@ -218,7 +219,8 @@ export function classifyToolSteps(
       if (!recovered && !delegatedRecovery) failed += 1;
     }
   }
-  return { failed, total: workSteps.length };
+  if (!workSteps.length && failed === 0) return undefined;
+  return { failed, total: classifiedSteps.length };
 }
 
 /**

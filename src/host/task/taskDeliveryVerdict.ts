@@ -50,29 +50,32 @@ function executeSuccessClearsFailure(toolName: string, command: unknown): boolea
   return !isBashToolName(toolName) || bashExecuteSuccessCounts(command);
 }
 
-function isDeliverableWriteSuccess(
+function isDeliverableProgressSuccess(
   toolName: string,
+  command: unknown,
   result: ToolResult,
   permissionLevel: string | undefined,
 ): boolean {
-  if (!result.success || permissionLevel !== 'write' || isPlanningBookkeepingToolName(toolName)) return false;
-  return !(result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false);
+  if (!result.success || isPlanningBookkeepingToolName(toolName)) return false;
+  if (result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false) return false;
+  if (permissionLevel === 'write') return true;
+  return permissionLevel === 'execute' && executeSuccessClearsFailure(toolName, command);
 }
 
-export function hasDeliverableWriteSuccess(messages: readonly Message[]): boolean {
-  const toolCallsById = new Map<string, string>();
+export function hasDeliverableProgress(messages: readonly Message[]): boolean {
+  const toolCallsById = new Map<string, { name: string; command: unknown }>();
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
     for (const call of message.toolCalls ?? []) {
-      toolCallsById.set(call.id, call.name);
+      toolCallsById.set(call.id, { name: call.name, command: call.arguments?.command });
     }
   }
   const resolver = getToolResolver();
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
-      const toolName = toolCallsById.get(result.toolCallId);
-      if (!toolName) continue;
-      if (isDeliverableWriteSuccess(toolName, result, resolver.getDefinition(toolName)?.permissionLevel)) {
+      const call = toolCallsById.get(result.toolCallId);
+      if (!call) continue;
+      if (isDeliverableProgressSuccess(call.name, call.command, result, resolver.getDefinition(call.name)?.permissionLevel)) {
         return true;
       }
     }
@@ -100,6 +103,8 @@ export function getTaskDeliveryFailure(
   let writeSucceeded = false;
   let executeSucceeded = false;
   let writeFailed = false;
+  let planningWriteFailed = false;
+  let nonPlanningToolRan = false;
   let writeDeniedByUser = false;
   let executeDeniedByUser = false;
   let commandFailed = false;
@@ -110,6 +115,8 @@ export function getTaskDeliveryFailure(
       const call = toolCallsById.get(result.toolCallId);
       if (!call) continue;
       const toolName = call.name;
+      const isPlanning = isPlanningBookkeepingToolName(toolName);
+      if (!isPlanning) nonPlanningToolRan = true;
       const hostReason = result.metadata?.hostReason as { code?: unknown } | undefined;
       if (toolName === 'mail_send') {
         mailSent ||= result.success;
@@ -122,12 +129,12 @@ export function getTaskDeliveryFailure(
       }
       const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
       const isWrite = permissionLevel === 'write';
-      const isPlanning = isPlanningBookkeepingToolName(toolName);
       if (!isWrite && permissionLevel !== 'execute') continue;
       if (result.success) {
         if (result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false) continue;
         if (isWrite) {
-          if (!isPlanning) writeSucceeded = true;
+          if (isPlanning) planningWriteFailed = false;
+          else writeSucceeded = true;
         } else if (executeSuccessClearsFailure(toolName, call.arguments?.command)) {
           executeSucceeded = true;
           commandFailed = false;
@@ -140,6 +147,8 @@ export function getTaskDeliveryFailure(
         if (!isPlanning || deniedByUser) {
           writeFailed = true;
           if (deniedByUser) writeDeniedByUser = true;
+        } else {
+          planningWriteFailed = true;
         }
       } else if (deniedByUser) executeDeniedByUser = true;
       else if (isBashToolName(toolName) && result.metadata?.code === 'COMMAND_FAILED') commandFailed = true;
@@ -150,6 +159,8 @@ export function getTaskDeliveryFailure(
   if (deliverableArtifactCount > 0 || writeSucceeded) return undefined;
   // 写失败语义与原来一致：只有成功的写（或交付产物）能救；执行类成功不救。
   if (writeFailed) return writeDeniedByUser ? 'user_denied' : 'write_failed';
+  // 纯规划/清单编辑轮（没有其他工作工具参与）且规划写工具未恢复地失败，仍保留写失败结论。
+  if (!nonPlanningToolRan && planningWriteFailed) return 'write_failed';
   // 仅被拒的执行类工具：之后认不出只读的成功执行才算有进展。证明只读的 Bash 不救。
   if (executeDeniedByUser && !executeSucceeded) return 'user_denied';
   // 最后一条会算进展的执行是失败的 Bash（COMMAND_FAILED），之后没有成功的执行也没有交付物。

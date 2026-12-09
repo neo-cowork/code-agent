@@ -550,4 +550,32 @@ describe('OverviewRunHeader 细进度线', () => {
 
     expect(state.toolStepOutcome).toEqual({ failed: 1, total: 1 });
   });
+
+  it('failed checklist-only edit turn still resolves to failed-tool with error tone (not completed)', () => {
+    const failedChecklistOnly = buildRunUiState({
+      projection: {
+        sessionId: 'session-a',
+        activeTurnIndex: -1,
+        turns: [{
+          turnId: 'turn-plan-fail',
+          turnNumber: 1,
+          status: 'completed',
+          startTime: START,
+          endTime: START + 1_000,
+          nodes: [
+            { id: 'u-1', type: 'user', content: '把任务 #999 改成已完成', timestamp: START },
+            { id: 'n-1', type: 'tool_call', content: '', timestamp: START + 300, toolCall: { id: 'c1', name: 'task_update', args: { taskId: '999', status: 'completed' }, success: false, result: 'Task #999 not found' } },
+          ],
+        }],
+      },
+      sessionId: 'session-a',
+      sessionStatus: 'idle',
+      language: 'zh',
+    });
+
+    expect(failedChecklistOnly.toolStepOutcome).toEqual({ failed: 1, total: 1 });
+    const model = buildOverviewRunHeaderModel({ run: failedChecklistOnly, now: START + 1_000 });
+    expect(model?.terminal).toBe('failed-tool');
+    expect(model?.tone).toBe('error');
+  });
 });

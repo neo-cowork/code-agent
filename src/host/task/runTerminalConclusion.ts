@@ -16,7 +16,7 @@ import { getSessionManager } from '../services';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getBrowserComputerActionCatalogEntry } from '../../shared/utils/browserComputerActionCatalog';
-import { getTaskDeliveryFailure, hasDeliverableWriteSuccess } from './taskDeliveryVerdict';
+import { getTaskDeliveryFailure, hasDeliverableProgress } from './taskDeliveryVerdict';
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 
 const logger = createLogger('RunTerminalConclusion');
@@ -70,13 +70,29 @@ const EXPLICIT_TASK_TOOL_NAMES: ReadonlySet<string> = new Set([
   'TaskManager',
 ]);
 
-function allBlockedExplicitTaskDetail(messages: readonly Message[]): string | undefined {
-  const calls = toolCallsById(messages);
-  const tasksById = new Map<string, { status: string; blockedReason?: string }>();
+function isMutatingExplicitTaskCall(call: ToolCall | undefined): boolean {
+  if (!call) return true;
+  if (call.name === 'task_create' || call.name === 'task_update') return true;
+  if (call.name === 'TaskManager') {
+    const action = typeof call.arguments?.action === 'string' ? call.arguments.action : undefined;
+    return action !== 'get' && action !== 'list';
+  }
+  return false;
+}
 
-  const applyTaskResult = (result: ToolResult, toolName: string | undefined) => {
+function allBlockedExplicitTaskDetail(
+  allMessages: readonly Message[],
+  runMessages: readonly Message[],
+): string | undefined {
+  const calls = toolCallsById(allMessages);
+  const tasksById = new Map<string, { status: string; blockedReason?: string }>();
+  const runStartIndex = allMessages.length - runMessages.length;
+  let sawBlockedMutation = false;
+
+  const applyTaskResult = (result: ToolResult, call: ToolCall | undefined, inCurrentRun: boolean) => {
     if (!result.success || !result.metadata) return;
-    if (toolName && !EXPLICIT_TASK_TOOL_NAMES.has(toolName)) return;
+    if (call && !EXPLICIT_TASK_TOOL_NAMES.has(call.name)) return;
+    const mutatingInCurrentRun = inCurrentRun && isMutatingExplicitTaskCall(call);
     const meta = result.metadata;
     if (meta.deleted === true && typeof meta.taskId === 'string') {
       tasksById.delete(meta.taskId);
@@ -93,6 +109,7 @@ function allBlockedExplicitTaskDetail(messages: readonly Message[]): string | un
           ? record.blockedReason.trim()
           : record.status === 'blocked' ? previous.get(record.id)?.blockedReason : undefined;
         tasksById.set(record.id, { status: record.status, blockedReason: reason });
+        if (mutatingInCurrentRun && record.status === 'blocked') sawBlockedMutation = true;
       }
       return;
     }
@@ -103,18 +120,22 @@ function allBlockedExplicitTaskDetail(messages: readonly Message[]): string | un
         ? record.blockedReason.trim()
         : record.status === 'blocked' ? tasksById.get(record.id)?.blockedReason : undefined;
       tasksById.set(record.id, { status: record.status, blockedReason: reason });
+      if (mutatingInCurrentRun && record.status === 'blocked') sawBlockedMutation = true;
     }
   };
 
-  for (const message of messages) {
+  for (let index = 0; index < allMessages.length; index++) {
+    const message = allMessages[index];
+    const inCurrentRun = index >= runStartIndex;
     for (const call of message.toolCalls ?? []) {
-      if (call.result) applyTaskResult(call.result, call.name);
+      if (call.result) applyTaskResult(call.result, call, inCurrentRun);
     }
     for (const result of message.toolResults ?? []) {
-      applyTaskResult(result, calls.get(result.toolCallId)?.name);
+      applyTaskResult(result, calls.get(result.toolCallId), inCurrentRun);
     }
   }
 
+  if (!sawBlockedMutation) return undefined;
   const actionable = [...tasksById.values()].filter((task) => task.status !== 'cancelled' && task.status !== 'deleted');
   if (actionable.length === 0 || !actionable.every((task) => task.status === 'blocked')) {
     return undefined;
@@ -199,8 +220,8 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'cron_not_done', detail: 'outcome: not_done' };
   }
 
-  if (options.includeOutcome !== false && artifactCount === 0 && !hasDeliverableWriteSuccess(runMessages)) {
-    const blockedDetail = allBlockedExplicitTaskDetail(runMessages);
+  if (options.includeOutcome !== false && artifactCount === 0 && !hasDeliverableProgress(runMessages)) {
+    const blockedDetail = allBlockedExplicitTaskDetail(messages, runMessages);
     if (blockedDetail) {
       return { status: 'error', code: 'outcome_not_done', detail: blockedDetail };
     }

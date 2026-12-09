@@ -14,6 +14,7 @@ const PLANNING_BOOKKEEPING_TOOL_NAMES: ReadonlySet<string> = new Set([
   'TaskManager',
   'enter_plan_mode',
   'exit_plan_mode',
+  // Legacy / synthetic plan-approval tool-call aliases kept in persisted transcripts.
   'EnterPlanMode',
   'ExitPlanMode',
   'plan_update',

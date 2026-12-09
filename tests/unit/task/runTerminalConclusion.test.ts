@@ -485,10 +485,13 @@ describe('run terminal conclusion through the production event entry', () => {
     expect(background.getAllTasks().find((item) => item.sessionId === sessionId)?.status).toBe('completed');
   });
 
-  it('non-user-denied planning tool error does not fail a clean turn, while user-denied planning tool still fails', async () => {
+  it('incidental planning error during real work stays completed; failed checklist-only edit and user-denied planning still fail', async () => {
+    const readCall: ToolCall = { id: 'rd-ok', name: 'Read', arguments: { file_path: 'notes.txt' } };
     const badUpdate: ToolCall = { id: 'tu-bad', name: 'task_update', arguments: { taskId: '999', status: 'completed' } };
     messages = [
-      userMessage('帮我回答一个问题'),
+      userMessage('帮我读一下 notes.txt 并回答问题'),
+      assistantMessage('', [readCall]),
+      toolMessage([{ toolCallId: readCall.id, success: true, output: 'Q4 notes' }]),
       assistantMessage('', [badUpdate]),
       toolMessage([{ toolCallId: badUpdate.id, success: false, error: 'Task #999 not found' }]),
       assistantMessage('这是你的答案。'),
@@ -496,6 +499,18 @@ describe('run terminal conclusion through the production event entry', () => {
 
     await persistTerminal();
     expect(terminalUpdateStatus()).toBe('completed');
+
+    updateSession.mockClear();
+    const editOnlyFail: ToolCall = { id: 'tu-only-fail', name: 'task_update', arguments: { taskId: '999', status: 'completed' } };
+    messages = [
+      userMessage('把任务 #999 改成已完成'),
+      assistantMessage('', [editOnlyFail]),
+      toolMessage([{ toolCallId: editOnlyFail.id, success: false, error: 'Task #999 not found' }]),
+      assistantMessage('找不到任务 #999，未修改清单。'),
+    ];
+
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('error');
 
     updateSession.mockClear();
     const deniedUpdate: ToolCall = { id: 'tu-deny', name: 'task_update', arguments: { taskId: '1', status: 'completed' } };
@@ -513,5 +528,56 @@ describe('run terminal conclusion through the production event entry', () => {
 
     await persistTerminal();
     expect(terminalUpdateStatus()).toBe('error');
+  });
+
+  it('read-only task_get on an old blocked task, partial multi-turn block, and mutating Bash success do not fail the turn', async () => {
+    // (1) Read-only task_get on an existing blocked task
+    const getCall: ToolCall = { id: 'tg-1', name: 'task_get', arguments: { taskId: '1' } };
+    messages = [
+      userMessage('看一下任务 #1 的状态'),
+      assistantMessage('', [getCall]),
+      toolMessage([{ toolCallId: getCall.id, success: true, metadata: { task: { id: '1', subject: 'Old task', status: 'blocked', blockedReason: 'Old error' } } }]),
+      assistantMessage('任务 #1 目前是阻塞状态。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+
+    // (2) Multi-turn task list: task #1 completed in earlier turn, task #2 blocked in current turn
+    updateSession.mockClear();
+    const create1: ToolCall = { id: 'c-t1', name: 'task_create', arguments: { subject: 'Step 1' } };
+    const done1: ToolCall = { id: 'u-t1', name: 'task_update', arguments: { taskId: '1', status: 'completed' } };
+    const create2: ToolCall = { id: 'c-t2', name: 'task_create', arguments: { subject: 'Step 2' } };
+    const block2: ToolCall = { id: 'u-t2', name: 'task_update', arguments: { taskId: '2', status: 'blocked' } };
+    messages = [
+      userMessage('做两步任务'),
+      assistantMessage('', [create1]),
+      toolMessage([{ toolCallId: create1.id, success: true, metadata: { task: { id: '1', subject: 'Step 1', status: 'pending' } } }]),
+      assistantMessage('', [done1]),
+      toolMessage([{ toolCallId: done1.id, success: true, metadata: { task: { id: '1', subject: 'Step 1', status: 'completed' } } }]),
+      assistantMessage('', [create2]),
+      toolMessage([{ toolCallId: create2.id, success: true, metadata: { task: { id: '2', subject: 'Step 2', status: 'pending' } } }]),
+      assistantMessage('第一步完成了。'),
+      userMessage('继续做第二步'),
+      assistantMessage('', [block2]),
+      toolMessage([{ toolCallId: block2.id, success: true, metadata: { task: { id: '2', subject: 'Step 2', status: 'blocked', blockedReason: 'Blocked on external input' } } }]),
+      assistantMessage('第二步阻塞，但第一步已完成。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+
+    // (3) Mutating Bash succeeded in this run -> deliverable progress prevents all-blocked override
+    updateSession.mockClear();
+    const bashCopy: ToolCall = { id: 'b-cp', name: 'Bash', arguments: { command: 'cp report.docx archive/report.docx' } };
+    const blockAfterBash: ToolCall = { id: 'u-b1', name: 'task_update', arguments: { taskId: '1', status: 'blocked' } };
+    messages = [
+      userMessage('复制文件'),
+      assistantMessage('', [bashCopy]),
+      toolMessage([{ toolCallId: bashCopy.id, success: true, output: '' }]),
+      assistantMessage('', [blockAfterBash]),
+      toolMessage([{ toolCallId: blockAfterBash.id, success: true, metadata: { task: { id: '1', subject: 'Archive', status: 'blocked', blockedReason: 'Follow-up step pending' } } }]),
+      assistantMessage('文件已复制。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
   });
 });
