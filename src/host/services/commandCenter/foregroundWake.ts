@@ -549,6 +549,7 @@ export function createForegroundWake(
     const settleWithheldNotice = (reason: string): Promise<void> => settleWakeCompletionNotice({
       sessionId,
       taskId: task.id,
+      failed: status === 'failed',
       marks: takeWithheldCompletionNoticeMarks(sessionId, task.id),
       reason,
       logger: dependencies.logger,
@@ -751,7 +752,7 @@ export function createForegroundWake(
       });
       try {
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)));
+          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)), status === 'failed');
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;

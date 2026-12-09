@@ -31,7 +31,7 @@ import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
 import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
-import { isBackgroundCompletionWake } from './backgroundCompletionWakeScope';
+import { didBackgroundCompletionWakeFail, isBackgroundCompletionWake } from './backgroundCompletionWakeScope';
 import { withholdHelperCompletionNotice } from './backgroundWakeCompletionNotice';
 
 const logger = createLogger('BackgroundTaskTerminal');
@@ -60,11 +60,13 @@ export async function settleBackgroundOnTaskComplete(
   const isSubTask = eventKey !== sessionId;
   // The wake measures only the report turn. The completed job also includes the helper's work.
   const duration = !isSubTask && !isBackgroundCompletionWake(sessionId) ? data.duration : undefined;
+  const wakeFailed = !isSubTask && didBackgroundCompletionWakeFail(sessionId);
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
     if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
     const browserTakeoverServiceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
-    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'completed', browserTakeoverServiceKey }, { summary: data.summary, duration });
+    const outcome: BackgroundRunSettlementInput = wakeFailed ? { status: 'error' } : { status: 'completed', browserTakeoverServiceKey };
+    await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, outcome, { summary: data.summary, duration });
     return;
   }
   if (isSubTask && (hasApprovedRmSettlementTargets(sessionId, eventKey) || backgroundParentOwnsChildNotice(sessionId, eventKey))) return;
@@ -84,12 +86,13 @@ export async function settleBackgroundOnTaskComplete(
     summary: data.summary,
     duration,
     toolsUsed: data.toolsUsed,
+    ...(wakeFailed ? { succeeded: false } : {}),
   });
 }
 
 export async function notifyForegroundTaskComplete(
   sessionId: string,
-  data: { summary?: string; duration?: number; toolsUsed?: string[] },
+  data: { summary?: string; duration?: number; toolsUsed?: string[]; succeeded?: boolean },
 ): Promise<void> {
   // A running role wake publishes its own summary; do not spend its notice budget here.
   if (isRoleWakeRunActive(sessionId)) {
@@ -108,6 +111,7 @@ export async function notifyForegroundTaskComplete(
     summary: data.summary,
     ...(data.duration !== undefined ? { duration: data.duration } : {}),
     toolsUsed: data.toolsUsed || [],
+    ...(data.succeeded !== undefined ? { succeeded: data.succeeded } : {}),
   }, { userInitiated });
   logger.info('Foreground completion notice processed', { sessionId, userInitiated });
 }

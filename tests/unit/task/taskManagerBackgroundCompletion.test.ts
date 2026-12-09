@@ -8,6 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_CANCELLED, ROLE_PROACTIVITY, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../src/shared/constants';
 import { createHostReason, HostReasonCode } from '../../../src/shared/contract';
+import { withBackgroundCompletionWake } from '../../../src/host/task/backgroundCompletionWakeScope';
 import { handleImagePayloadExceededError } from '../../../src/host/agent/runtime/contextAssembly/inferenceImagePayloadError';
 
 const sessionManagerState = vi.hoisted(() => ({
@@ -153,6 +154,14 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
   const persistTaskComplete = () => (newManager() as unknown as {
     persistEventToSession: (sessionId: string, event: unknown, snapshot?: unknown, eventKey?: string) => Promise<void>;
   }).persistEventToSession('session-1', TASK_COMPLETE_EVENT, undefined, 'session-1');
+
+  it('keeps the failure notification when the wake successfully reports a failed helper', async () => {
+    await withBackgroundCompletionWake('session-1', persistTaskComplete, true);
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: 'session-1', succeeded: false }),
+      { userInitiated: true },
+    );
+  });
 
   it.each(['cadence', 'event', 'first_wake'])('role wake %s task_complete leaves the summary notification budget untouched', async (trigger) => {
     sessionManagerState.getSession.mockResolvedValue(wakeSession(trigger));
