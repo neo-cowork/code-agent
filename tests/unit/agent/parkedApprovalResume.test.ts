@@ -289,8 +289,9 @@ describe('parked approval resume from message ledger', () => {
   });
 
   // N-FIX-PARKED-APPROVAL-RESUME-INACTIVE-RUN：执行结果带 executionStarted === false 的失败 =
-  // 工具压根没派发出去（重启后 run 没有活 handle 时的 durable 检查点抛错就是这个形状）。
-  // 修复前一律报 executed，调用方把它当「已执行」回报送达。
+  // 工具压根没派发出去。这里钉的是回报口径本身：这类失败不再被报成 executed（调用方曾把它
+  // 当「已执行」回报送达）。「重启后 run 没有活 handle 时 durable 检查点抛错」修复前就是这个
+  // 形状；那条路径现在已是空操作、工具真执行，见 parkedApprovalResume.recoveredRun.realSqlite.test.ts。
   it('工具未派发即失败（executionStarted: false）→ 台账落失败结果，如实回报 not_executed', async () => {
     seedSurvivorRow();
 
