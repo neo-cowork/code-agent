@@ -3,6 +3,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentListEntry } from '../../../src/shared/contract/agentRegistry';
 import type { ComposerAgentSelection, ConversationEnvelope } from '../../../src/shared/contract/conversationEnvelope';
 import type { ContinueNeoWorkCardResult } from '../../../src/shared/contract/tag';
 import type { Message } from '../../../src/shared/contract';
@@ -425,11 +426,22 @@ describe('useNeoWorkCardContinuationSend', () => {
     expect(useNeoWorkCardStore.getState().continuationTarget).toBeNull();
   });
 
+  const boundExpertEntry: AgentListEntry = {
+    id: 'expert-bound',
+    name: '竞品分析',
+    displayName: '竞品分析',
+    description: '',
+    source: 'user',
+    modelTier: 'balanced',
+    readonly: false,
+    tools: [],
+  };
+
   it.each([
     { label: 'slash 面板绑定专家', via: 'slash_picker' as const },
     { label: '/agent 面板或 @专家行绑定专家', via: 'agent_command' as const },
   ])('$label 后发送普通续接文字，走 buildEnvelope → agent_chip 并完成同卡续接', async ({ via }) => {
-    const agentEntries = [{ id: 'expert-bound', name: '竞品分析', displayName: '竞品分析', description: '' }];
+    const agentEntries: AgentListEntry[] = [boundExpertEntry];
     useAppStore.setState({ activeAgentId: 'expert-bound' });
     const send = vi.fn(async () => true);
     const continueAndRun = vi.fn(async () => continuationResult());
@@ -513,7 +525,7 @@ describe('useNeoWorkCardContinuationSend', () => {
     { label: '已绑定同名专家时同条 /agent 名字 正文', initialActiveAgentId: 'expert-bound', input: '/agent 竞品分析 再加一页结论' },
     { label: '已绑定专家时同条 /agent default 正文', initialActiveAgentId: 'expert-bound', input: '/agent default 再加一页结论' },
   ])('$label 通过 selectedAgentOverride 仍被拒发并回滚输入与专家绑定', async ({ initialActiveAgentId, input }) => {
-    const agentEntries = [{ id: 'expert-bound', name: '竞品分析', displayName: '竞品分析', description: '' }];
+    const agentEntries: AgentListEntry[] = [boundExpertEntry];
     useAppStore.setState({ activeAgentId: initialActiveAgentId });
     const send = vi.fn(async () => true);
     const continueAndRun = vi.fn(async () => continuationResult());
