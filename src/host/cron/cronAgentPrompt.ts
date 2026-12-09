@@ -103,10 +103,10 @@ const CRON_SUMMARY_LANGUAGE_RULE: Record<SessionTitleLanguage, string> = {
 function buildOptedInPersonalSourceInstruction(skillIds: string[], language: SessionTitleLanguage): string {
   if (language === 'zh') {
     return `本任务已允许使用这些个人技能：${skillIds.join('、')}。当其描述与任务所需来源相关时，先使用对应技能读取；它要执行的命令仍须请用户批准，未获批准不得声称已读取。`
-      + '对通过个人技能读取的个人聊天或即时消息，在回复正文、<cron_summary>、<cron_snapshot> 和 <cron_alert> 中，每个事项只用一句话概述：谁或哪个群需要什么行动或在讨论什么，以及为什么归到这一档。严禁引用、粘贴或逐字复述聊天消息正文、验证码、电话号码、账号或私人对话原句。';
+      + '对通过个人技能读取的个人聊天或即时消息，在回复正文、<cron_summary>、<cron_snapshot> 和 <cron_alert> 中，每个事项只用一句话概述：谁或哪个群需要什么行动或在讨论什么，以及为什么归到这一档。各事项分开写，保留相关的人或群，不另行说明省去了哪些内容。严禁引用、粘贴或逐字复述聊天消息正文、验证码、电话号码、账号或私人对话原句。';
   }
   return `This task is allowed to use these personal skills: ${skillIds.join(', ')}. When a skill's description matches a source the task needs, use that skill first to read the source. Its commands still require user approval. Do not claim to have read the source without approval.`
-    + ' For personal chat or IM items read through personal skills, write only a one-sentence matter gist per item in the reply, <cron_summary>, <cron_snapshot>, and <cron_alert>: who or which group needs what action or is discussing what topic, and why it fits that tier. Never quote, paste, or reproduce verbatim chat message text, verification codes, phone or account numbers, or private conversation lines.';
+    + ' For personal chat or IM items read through personal skills, write only a one-sentence matter gist per item in the reply, <cron_summary>, <cron_snapshot>, and <cron_alert>: who or which group needs what action or is discussing what topic, and why it fits that tier. Keep the items separate and name the person or group in each gist. Omit any commentary about what you left out. Never quote, paste, or reproduce verbatim chat message text, verification codes, phone or account numbers, or private conversation lines.';
 }
 
 export function buildCronAgentPrompt(
