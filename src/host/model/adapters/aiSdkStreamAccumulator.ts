@@ -30,8 +30,8 @@ export interface StreamAccumulator {
   // 按 toolCallId 索引；index 保留模型发出的先后顺序，对齐 SSE delta.tool_calls[].index 语义。
   toolCalls: Map<string, { id: string; name: string; argsText: string; input?: Record<string, unknown>; index: number }>;
   contentParts: ResponseContentPart[];
-  compactionPartIds: Map<string, number>;
-  compactionBlocks: string[];
+  compactionPartIds?: Map<string, number>;
+  compactionBlocks?: string[];
   lastPartType: 'text' | 'tool_call' | null;
   charCount: number;
   nextToolIndex: number;
@@ -40,8 +40,7 @@ export interface StreamAccumulator {
 export function createAccumulator(): StreamAccumulator {
   return {
     content: '', reasoning: '', finishReason: undefined, usage: undefined,
-    toolCalls: new Map(), contentParts: [], compactionPartIds: new Map(), compactionBlocks: [],
-    lastPartType: null, charCount: 0, nextToolIndex: 0,
+    toolCalls: new Map(), contentParts: [], lastPartType: null, charCount: 0, nextToolIndex: 0,
   };
 }
 
@@ -51,8 +50,10 @@ export function startStreamTextBlock(
   providerMetadata: unknown,
 ): void {
   if (!isAnthropicCompactionMetadata(providerMetadata)) return;
-  acc.compactionPartIds.set(id, acc.compactionBlocks.length);
-  acc.compactionBlocks.push('');
+  const partIds = acc.compactionPartIds ?? (acc.compactionPartIds = new Map());
+  const blocks = acc.compactionBlocks ?? (acc.compactionBlocks = []);
+  partIds.set(id, blocks.length);
+  blocks.push('');
 }
 
 export function consumeCompactionTextDelta(
@@ -60,8 +61,8 @@ export function consumeCompactionTextDelta(
   id: string,
   text: string,
 ): boolean {
-  const index = acc.compactionPartIds.get(id);
-  if (index === undefined) return false;
+  const index = acc.compactionPartIds?.get(id);
+  if (index === undefined || !acc.compactionBlocks) return false;
   acc.compactionBlocks[index] = (acc.compactionBlocks[index] ?? '') + text;
   return true;
 }
@@ -122,8 +123,7 @@ export function seedAccumulatorFromBreakpoint(acc: StreamAccumulator): StreamAcc
     usage: undefined,
     toolCalls,
     contentParts,
-    compactionPartIds: new Map(),
-    compactionBlocks: [...acc.compactionBlocks],
+    ...(acc.compactionBlocks?.length ? { compactionBlocks: [...acc.compactionBlocks] } : {}),
     lastPartType,
     charCount: acc.charCount,
     // tool_call index 映射跨 attempt 保持稳定（ADR D2）：nextToolIndex 不回卷，
@@ -248,7 +248,7 @@ export function buildStreamResponse(acc: StreamAccumulator, config: ModelConfig)
     content: content || undefined,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     contentParts: contentParts.length > 0 ? contentParts : undefined,
-    ...(acc.compactionBlocks.length > 0
+    ...(acc.compactionBlocks?.length
       ? { responsesOutput: acc.compactionBlocks.map((c) => ({ type: 'compaction', content: c })) }
       : {}),
     thinking: reasoning || undefined,
