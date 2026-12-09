@@ -54,7 +54,7 @@ const NO_PROGRESS_LIMIT = 3;
 const UPLOAD_TASK = /upload|上传|file|文件|传上/i;
 const TASK_URL_RE = /https?:\/\/[^\s<>"'`)]+/i;
 const MANUAL_TAKEOVER_COPY = /manual takeover|user takeover|take over manually|requires manual|人工接管|用户接管/i;
-const COMPLETION_TRIGGER_RE = /(?:(?:^|[.。!！?？;；,，]\s*)(?:(?:keep\s+going|continue|proceed|repeat|loop|go\s+on|stay|wait)\s+|(?:继续|保持|重复))?(?:until\b|直到)|\s+until\b|直到)/gi;
+const COMPLETION_TRIGGER_RE = /(?:(?:^|[.。!！?？;；,，]\s*)(?:(?:keep\s+going|continue|proceed|repeat|loop|go\s+on|stay|wait)\s+|(?:继续|保持|重复)\s*)?(?:until\b|直到)|\s+(?:until\b|直到))/gi;
 
 const BROWSER_JEV_MISSING_KEY_WARN =
   '无可用 Jev 路由（未登录/缺 TYPESAFE_API_KEY），Jev 步选不生效（走主模型逐步 Browser）';
@@ -392,6 +392,7 @@ async function runJevBrowserStepLoop(
 
   if (typeof input.task !== 'string' || !input.task.trim()) return finish('fallback', 'empty_task');
   const task = input.task;
+  const hasExplicitAssertions = Boolean(input.assertions && input.assertions.length > 0);
   const assertions = extractJevAssertions(task, input.assertions);
 
   if (turn.mode === 'sticky_visual') {
@@ -459,6 +460,22 @@ async function runJevBrowserStepLoop(
       return finish('needs_review', 'login_required', { captchaClass: 'login_required' });
     }
 
+    // Preserve upload + sensitive-field approval handback even if getFormValues() fails mid-navigation.
+    const preliminaryPrepared = carriedPrepared
+      ?? prepareJevBrowserSnapshot(captured, task, {
+        mutateEmptyWindow: mutate === 'empty-window',
+      });
+    if (preliminaryPrepared.sensitiveFieldsPresent && UPLOAD_TASK.test(task)) {
+      return finish(
+        'needs_review',
+        '任务含上传/文件语义且页面含敏感字段（密码/文件），交回主模型走现行审批门',
+        {
+          code: 'SURFACE_APPROVAL_REQUIRED',
+          userActionRequired: true,
+        },
+      );
+    }
+
     const { formValuesError, ...evidence } = await evidenceFrom(deps.host, captured);
     if (formValuesError) {
       return finish('fallback', `form_values_unavailable: ${formValuesError}`);
@@ -470,17 +487,6 @@ async function runJevBrowserStepLoop(
         formValues: evidence.formValues,
       });
     carriedPrepared = undefined;
-
-    if (prepared.sensitiveFieldsPresent && UPLOAD_TASK.test(task)) {
-      return finish(
-        'needs_review',
-        '任务含上传/文件语义且页面含敏感字段（密码/文件），交回主模型走现行审批门',
-        {
-          code: 'SURFACE_APPROVAL_REQUIRED',
-          userActionRequired: true,
-        },
-      );
-    }
 
     const evaluated = evaluateJevAssertions(assertions, evidence);
     // Override and self-extracted share this gate: steps=0 (navigate-before-loop
@@ -632,6 +638,7 @@ async function runJevBrowserStepLoop(
           task,
           target,
           assertions,
+          hasExplicitAssertions,
           context.logger ?? logger,
           deps.quickType,
         );
@@ -665,7 +672,12 @@ async function runJevBrowserStepLoop(
     steps += 1;
 
     // ponytail: click 弹 confirm 时步后 capture 会卡到 dialog 门，基线同场景一样卡，已知天花板
-    const after = await deps.host.capture();
+    let after: JevCapturedSnapshot;
+    try {
+      after = await deps.host.capture();
+    } catch (error) {
+      return finish('fallback', actionUncertainReason(applied.operation, error));
+    }
     carriedSnapshot = after;
     const { formValuesError: afterFormValuesError, ...afterEvidence } = await evidenceFrom(deps.host, after);
     if (afterFormValuesError) {
@@ -697,12 +709,35 @@ async function runJevBrowserStepLoop(
   return finish('step_limit', 'step_limit');
 }
 
-function nonFormValueNeedles(assertions: readonly JevPageAssertion[]): string[] {
+function completionClauseTail(task: string): string {
+  const matches: number[] = [];
+  COMPLETION_TRIGGER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = COMPLETION_TRIGGER_RE.exec(task);
+  while (match) {
+    matches.push(match.index);
+    match = COMPLETION_TRIGGER_RE.exec(task);
+  }
+  return matches.length > 0 ? task.slice(matches[matches.length - 1]).toLowerCase() : '';
+}
+
+function nonFormValueNeedles(
+  task: string,
+  assertions: readonly JevPageAssertion[],
+  hasExplicitAssertions: boolean,
+): string[] {
+  const completionTail = hasExplicitAssertions ? '' : completionClauseTail(task);
   const needles: string[] = [];
   for (const assertion of assertions) {
     if (assertion.kind === 'form_value_equals') continue;
     const needle = assertion.needle.trim();
-    if (needle) needles.push(needle);
+    if (!needle) continue;
+    // Without explicit caller assertions, extractJevAssertions captures every quoted string
+    // (including values to type like "把备注填成「明天开会」") as element_text_includes.
+    // Only forbid self-extracted element_text_includes needles when they live in a completion clause.
+    if (!hasExplicitAssertions && assertion.kind === 'element_text_includes') {
+      if (!completionTail || !completionTail.includes(needle.toLowerCase())) continue;
+    }
+    needles.push(needle);
   }
   return needles;
 }
@@ -734,6 +769,7 @@ async function generateTypeValue(
   task: string,
   target: JevCandidate,
   assertions: readonly JevPageAssertion[],
+  hasExplicitAssertions: boolean,
   stepLogger: Pick<Logger, 'warn'>,
   quickType?: (prompt: string) => Promise<string | JevTypeValueMiss>,
 ): Promise<string | JevTypeValueMiss> {
@@ -741,7 +777,7 @@ async function generateTypeValue(
     const quoted = task.match(/`([^`]{1,80})`/);
     return quoted ? quoted[1] : task.slice(0, 80);
   }
-  const forbiddenNeedles = nonFormValueNeedles(assertions);
+  const forbiddenNeedles = nonFormValueNeedles(task, assertions, hasExplicitAssertions);
   const taskExcerpt = stripCompletionClauseForQuickType(task, forbiddenNeedles).slice(0, 500);
   const field = guardJevPromptText(target.name);
   const placeholder = target.placeholder ? guardJevPromptText(target.placeholder) : '';

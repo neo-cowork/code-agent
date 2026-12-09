@@ -98,12 +98,50 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
       // Hang-protect: 2.5s then reject `timeout`. Baseline awaits Playwright; a timed-out
       // inner click must not be recorded as ok in recent_steps.
       await withHostTrace(service, 'click', { targetRef }, async () => {
-        await raceWithTimeout(service.clickTargetRef(targetRef), INNER_ACTION_TIMEOUT_MS);
-        // Allow form-submit / link navigations to begin and parse before the post-step capture.
-        const tab = service.getActiveTab();
-        if (tab?.page) {
-          await service.waitForTimeout(120).catch(() => undefined);
-          await tab.page.waitForLoadState('domcontentloaded', { timeout: 500 }).catch(() => undefined);
+        const page = service.getActiveTab()?.page;
+        const canTrackNav = Boolean(
+          page
+          && typeof page.on === 'function'
+          && typeof page.off === 'function'
+          && typeof page.mainFrame === 'function',
+        );
+        let navigated = false;
+        let resolveNav: (() => void) | null = null;
+        const navPromise = new Promise<void>((resolve) => {
+          resolveNav = resolve;
+        });
+        const onFrameNavigated = (frame: unknown) => {
+          if (page && frame === page.mainFrame()) {
+            navigated = true;
+            resolveNav?.();
+          }
+        };
+        const urlBefore = canTrackNav && page ? page.url() : null;
+        if (canTrackNav && page) page.on('framenavigated', onFrameNavigated);
+        try {
+          await raceWithTimeout(service.clickTargetRef(targetRef), INNER_ACTION_TIMEOUT_MS);
+          if (canTrackNav && page) {
+            if (!navigated && page.url() === urlBefore) {
+              // Brief grace window for form-submit / redirect navigation to commit; resolves immediately once navigated.
+              let graceTimer: ReturnType<typeof setTimeout> | undefined;
+              try {
+                await Promise.race([
+                  navPromise,
+                  new Promise<void>((resolve) => {
+                    graceTimer = setTimeout(resolve, 150);
+                  }),
+                ]);
+              } finally {
+                if (graceTimer !== undefined) clearTimeout(graceTimer);
+              }
+            }
+            if (navigated || page.url() !== urlBefore) {
+              // Wait for the committed navigation's DOM to parse before post-step capture; let timeouts fail closed.
+              await page.waitForLoadState('domcontentloaded', { timeout: 2_000 });
+            }
+          }
+        } finally {
+          if (canTrackNav && page) page.off('framenavigated', onFrameNavigated);
         }
       });
     },

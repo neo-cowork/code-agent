@@ -9,6 +9,7 @@ import { BROWSER_TARGET_REF_TTL_MS } from './managedBrowserHelpers';
 import { buildBrowserDomSnapshot } from './domSnapshotBuilder';
 import {
   JEV_MAX_INTERACTIVE_ELEMENTS,
+  NON_TEXT_INPUT_TYPES,
   type JevInteractiveExtras,
 } from './domSnapshotParser';
 import type { BrowserTargetRefRegistry } from './targetRefRegistry';
@@ -28,18 +29,6 @@ const HIGH_VALUE_ROLES = new Set([
   'searchbox',
   'combobox',
   'menuitem',
-]);
-
-const NON_TEXT_INPUT_TYPES = new Set([
-  'button',
-  'submit',
-  'reset',
-  'image',
-  'checkbox',
-  'radio',
-  'hidden',
-  'file',
-  'password',
 ]);
 
 type JevViewportZone = 'in_view' | 'above' | 'below';
@@ -173,25 +162,19 @@ function isFormValueControl(tag: string, extras: JevInteractiveExtras): boolean 
   return !NON_TEXT_INPUT_TYPES.has(type);
 }
 
-function hasLiveFormValue(
+function canonicalFormValueKey(
   element: BrowserDomSnapshot['interactiveElements'][number],
   extras: JevInteractiveExtras,
-  formValues?: Record<string, string>,
-): boolean {
-  if (!formValues || !isFormValueControl(element.tag, extras)) return false;
-  const keys = [
-    extras.inputName,
-    extras.elementId,
-    extractSelectorName(element.selectorHint),
-    extractSelectorId(element.selectorHint),
-    element.ariaLabel,
-  ];
-  for (const key of keys) {
-    if (!key) continue;
-    const value = formValues[key];
-    if (typeof value === 'string' && value.trim().length > 0) return true;
-  }
-  return false;
+): string | null {
+  if (!isFormValueControl(element.tag, extras)) return null;
+  // Mirror jevBrowserHost.getFormValues(): input.name || input.id || aria-label.
+  // Using a single canonical key prevents cross-field collisions when one field's id equals another's name.
+  return extras.inputName
+    || extractSelectorName(element.selectorHint)
+    || extras.elementId
+    || extractSelectorId(element.selectorHint)
+    || element.ariaLabel
+    || null;
 }
 
 function collectCandidates(
@@ -201,6 +184,15 @@ function collectCandidates(
 ): { collected: JevCandidate[]; sensitiveFieldsPresent: boolean } {
   const collected: JevCandidate[] = [];
   let sensitiveFieldsPresent = false;
+  // Count canonical keys across form controls so duplicate names (which collapse in flat formValues)
+  // never falsely mark an empty sibling populated; ambiguous keys rely solely on per-node extras.hasValue.
+  const formKeyCounts = new Map<string, number>();
+  const elementFormKeys: Array<string | null> = captured.snapshot.interactiveElements.map((element, index) => {
+    const extras = captured.extras[index] || { inputType: null, autocomplete: null, accept: null };
+    const key = canonicalFormValueKey(element, extras);
+    if (key) formKeyCounts.set(key, (formKeyCounts.get(key) || 0) + 1);
+    return key;
+  });
   captured.snapshot.interactiveElements.forEach((element, index) => {
     const extras = captured.extras[index] || { inputType: null, autocomplete: null, accept: null };
     if (isSensitiveField({ tag: element.tag, role: element.role, extras })) {
@@ -213,7 +205,15 @@ function collectCandidates(
       || element.text
       || element.placeholder
       || element.selectorHint;
-    const hasValue = Boolean(extras.hasValue) || hasLiveFormValue(element, extras, formValues);
+    const formKey = elementFormKeys[index];
+    const livePopulated = Boolean(
+      formValues
+      && formKey
+      && formKeyCounts.get(formKey) === 1
+      && typeof formValues[formKey] === 'string'
+      && formValues[formKey].trim().length > 0,
+    );
+    const hasValue = Boolean(extras.hasValue) || livePopulated;
     collected.push({
       refId: element.targetRef.refId,
       tag: element.tag,

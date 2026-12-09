@@ -294,13 +294,13 @@ describe('jevBrowserSnapshotPrep', () => {
       targetRefTtlMs: 60_000,
     });
 
-    // Accessible naming order: aria-label > <label for> / wrapping <label> > placeholder > selector
+    // Accessible naming order: aria-label > button value / <label for> / wrapping <label> > placeholder > selector
     expect(parsed.interactiveElements.map((el) => el.targetRef.name)).toEqual([
       'Attendee name',
       'Email address',
       'Workshop preference',
       'Aria Override',
-      '#submit-btn',
+      'Next',
       'Choose...',
     ]);
     // hasValue: CDP inputValue=true, non-empty text-input attributes.value=true,
@@ -372,5 +372,38 @@ describe('jevBrowserSnapshotPrep', () => {
     expect(guarded.labels.tref_name).toBe('INPUT (populated) Attendee name (in view)');
     expect(JSON.stringify(guarded.state)).not.toContain('Alex Chen');
     expect(JSON.stringify(guarded.labels)).not.toContain('Alex Chen');
+  });
+
+  it('does not cross-match flat formValues across duplicate names or id/name collisions', () => {
+    const mkInput = (id: string, name: string, selector: string, y: number) => ({
+      ...element(id, '', { x: 0, y, width: 200, height: 30 }, { tag: 'input', role: '' }),
+      role: null,
+      ariaLabel: null,
+      selectorHint: selector,
+      targetRef: {
+        ...element(id, name, { x: 0, y, width: 200, height: 30 }).targetRef,
+        role: null,
+        name,
+      },
+    });
+    const page = captured(
+      [
+        mkInput('tref_dup1', 'Primary email', '#email1', 10),
+        mkInput('tref_dup2', 'Backup email', '#email2', 50),
+        mkInput('tref_cross', 'Field A', '#email', 90),
+      ],
+      [
+        { inputType: 'email', autocomplete: null, accept: null, hasValue: false, inputName: 'email', elementId: 'email1' },
+        { inputType: 'email', autocomplete: null, accept: null, hasValue: true, inputName: 'email', elementId: 'email2' },
+        { inputType: 'text', autocomplete: null, accept: null, hasValue: false, inputName: 'field_a', elementId: 'email' },
+      ],
+    );
+    const prepared = prepareJevBrowserSnapshot(page, 'fill email', {
+      formValues: { email: 'backup@example.test', field_a: '' },
+    });
+    const byId = Object.fromEntries(prepared.selected.map((c) => [c.refId, c.hasValue]));
+    expect(byId.tref_dup1).toBe(false);
+    expect(byId.tref_dup2).toBe(true);
+    expect(byId.tref_cross).toBe(false);
   });
 });

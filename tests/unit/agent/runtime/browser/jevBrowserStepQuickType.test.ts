@@ -142,6 +142,38 @@ describe('browser Jev step production quick type', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('does not reject self-extracted quoted values to type when assertions are omitted, but still rejects completion-clause needles', async () => {
+    const host1 = new FakeHost([snapshot('Form', [{ ...button('tref_note', '备注'), tag: 'input' }])]);
+    const systemOne1 = stubSystemOne(() => host1.types.length === 0
+      ? answers({ operation: 'type', target: 'tref_note' })
+      : answers({ operation: 'stop', target: 'no_target', done: 0.95 }));
+    const warn1 = vi.fn();
+    const driver1 = resolveBrowserJevStep({ systemOne: systemOne1, host: host1 });
+    if (!driver1) throw new Error('driver unarmed');
+
+    vi.mocked(quickTask).mockResolvedValueOnce({ success: true, content: '明天开会' });
+    await driver1.run(
+      { task: '把备注填成「明天开会」，直到页面显示「已保存」' },
+      { ...context(), logger: { warn: warn1 } },
+    );
+    expect(host1.types).toEqual([{ id: 'tref_note', text: '明天开会' }]);
+    expect(warn1).not.toHaveBeenCalled();
+
+    const host2 = new FakeHost([snapshot('Form', [{ ...button('tref_note', '备注'), tag: 'input' }])]);
+    const systemOne2 = stubSystemOne(() => answers({ operation: 'type', target: 'tref_note' }));
+    const warn2 = vi.fn();
+    const driver2 = resolveBrowserJevStep({ systemOne: systemOne2, host: host2 });
+    if (!driver2) throw new Error('driver unarmed');
+
+    vi.mocked(quickTask).mockResolvedValueOnce({ success: true, content: '已保存' });
+    const res2 = await driver2.run(
+      { task: '把备注填成「明天开会」，直到页面显示「已保存」' },
+      { ...context(), logger: { warn: warn2 } },
+    );
+    expect(host2.types).toEqual([]);
+    expect(res2.metadata).toMatchObject({ status: 'fallback', reason: 'type_value_assertion_needle' });
+  });
+
   it('projects has_value=true and (populated) after typing without leaking raw typed values and logs structured decisions', async () => {
     const nameField = {
       ...button('tref_name', 'Attendee name', 10),

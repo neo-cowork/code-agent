@@ -51,7 +51,7 @@ export interface JevInteractiveExtras {
   elementId?: string | null;
 }
 
-const NON_TEXT_INPUT_TYPES = new Set([
+export const NON_TEXT_INPUT_TYPES: ReadonlySet<string> = new Set([
   'button',
   'submit',
   'reset',
@@ -62,6 +62,9 @@ const NON_TEXT_INPUT_TYPES = new Set([
   'file',
   'password',
 ]);
+
+const BUTTON_VALUE_INPUT_TYPES: ReadonlySet<string> = new Set(['button', 'submit', 'reset']);
+const PLACEHOLDER_OPTION_RE = /^(?:--|choose\b|select\b|please\s+select|请选择)/i;
 
 const LABEL_SKIP_TAGS = new Set(['input', 'textarea', 'select', 'button']);
 
@@ -233,10 +236,14 @@ function buildPopulatedSelectNodes(
     if (!Number.isSafeInteger(optionIndex) || optionIndex < 0 || blockedShadowNodes.has(optionIndex)) continue;
     if (indexedString(strings, nodes.nodeName?.[optionIndex]).toLowerCase() !== 'option') continue;
     const optionAttrs = attributesForNode(nodes, strings, optionIndex);
-    const optionVal = Object.hasOwn(optionAttrs, 'value')
+    if (Object.hasOwn(optionAttrs, 'disabled') || Object.hasOwn(optionAttrs, 'hidden')) continue;
+    const hasExplicitValue = Object.hasOwn(optionAttrs, 'value');
+    const optionVal = hasExplicitValue
       ? optionAttrs.value
       : nodeText(nodes, strings, children, optionIndex, blockedShadowNodes);
-    if (!optionVal.trim()) continue;
+    const trimmedVal = optionVal.trim();
+    if (!trimmedVal) continue;
+    if (!hasExplicitValue && PLACEHOLDER_OPTION_RE.test(trimmedVal)) continue;
     let cursor = nodes.parentIndex?.[optionIndex] ?? -1;
     while (cursor >= 0 && !blockedShadowNodes.has(cursor)) {
       const ancestorTag = indexedString(strings, nodes.nodeName?.[cursor]).toLowerCase();
@@ -421,9 +428,14 @@ export function parseBrowserDomSnapshot(args: {
       const hint = selectorHint(tag, attributes);
       const backendNodeId = nodes.backendNodeId?.[nodeIndex];
       const ariaLabel = attributes['aria-label'] || null;
+      const inputTypeLower = tag === 'input' ? (attributes.type || 'text').trim().toLowerCase() : '';
+      const buttonValueLabel = tag === 'input' && BUTTON_VALUE_INPUT_TYPES.has(inputTypeLower)
+        ? (attributes.value?.trim() || null)
+        : null;
       const isFormControl = tag === 'input' || tag === 'textarea' || tag === 'select';
       const resolvedLabel = !ariaLabel && isFormControl
-        ? (attributes.id ? labelByForId.get(attributes.id) : undefined)
+        ? buttonValueLabel
+          || (attributes.id ? labelByForId.get(attributes.id) : undefined)
           || wrappingLabelText(nodes, payload.strings, children, nodeIndex, attributes.id, shadow.blocked)
           || null
         : null;
