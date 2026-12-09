@@ -54,7 +54,7 @@ export async function prepareNativeToolCheckpoint(input: {
 
   const sideEffect = hasNativeToolSideEffect(input.toolDefinition);
   const operation = {
-    runId: input.runId,
+    runId,
     sourceMessageId,
     toolName: input.toolName,
     logicalOperationId: input.toolCallId ?? input.executionId,

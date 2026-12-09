@@ -199,11 +199,7 @@ describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 
 
     const outcome = await resume('allow');
 
-    expect(outcome).toEqual({
-      handled: true,
-      status: 'executed',
-      resultRef: `message-ledger:${assistantMessageId}:approved-tool-result:${toolCallId}`,
-    });
+    // 先钉台账里落的结果（修复前这里落的是「Native Durable Run … is not active」失败结果），再比回报状态。
     expect(persisted).toHaveLength(1);
     expect(persisted[0]).toMatchObject({
       id: `${assistantMessageId}:approved-tool-result:${toolCallId}`,
@@ -215,6 +211,11 @@ describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 
       metadata: { executionStarted: true },
     });
     expect(JSON.stringify(persisted[0])).not.toContain('is not active');
+    expect(outcome).toEqual({
+      handled: true,
+      status: 'executed',
+      resultRef: `message-ledger:${assistantMessageId}:approved-tool-result:${toolCallId}`,
+    });
     // 判据锚真实副作用：批准的那次写入落在了盘上。
     expect(existsSync(reportPath)).toBe(true);
     expect(readFileSync(reportPath, 'utf8')).toBe(args.content);

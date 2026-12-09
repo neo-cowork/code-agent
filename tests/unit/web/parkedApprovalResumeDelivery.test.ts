@@ -39,6 +39,7 @@ import type { Message } from '../../../src/shared/contract';
 import type { PendingDevPermissionRequest } from '../../../src/web/routes/dev';
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown | Promise<unknown>;
+type LogFn = ReturnType<typeof vi.fn<(message: string, ...args: unknown[]) => void>>;
 type IpcResult = {
   success: boolean;
   data?: { requestId?: string; resumed?: string };
@@ -62,7 +63,7 @@ describe('重启后批准停车审批经 web 投递链的应答', () => {
   let db: BetterSqlite3.Database;
   let repo: PendingApprovalRepository;
   let handlers: Map<string, Handler>;
-  let logger: { info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn> };
+  let logger: { info: LogFn; warn: LogFn };
   let taskManager: TaskManager;
   let messages: Message[];
   let persisted: Message[];
@@ -141,7 +142,10 @@ describe('重启后批准停车审批经 web 投递链的应答', () => {
     persisted = [];
     seedSurvivorRow();
     handlers = new Map();
-    logger = { info: vi.fn(), warn: vi.fn() };
+    logger = {
+      info: vi.fn<(message: string, ...args: unknown[]) => void>(),
+      warn: vi.fn<(message: string, ...args: unknown[]) => void>(),
+    };
     taskManager = initTaskManager();
     taskManager.initialize({
       configService: configServiceStub as never,
