@@ -21,6 +21,7 @@ import type { KeptResultPageReason, KeptResultPageSnapshot } from '../../../shar
 import { createLogger } from '../infra/logger';
 import { browserPool } from '../infra/browserPool';
 import { keptResultReopenMode } from './keptResultSnapshot';
+import { configureKeptBrowserRegistry, getConfiguredKeptBrowserRegistry } from './keptBrowserRegistryBinding';
 
 const logger = createLogger('KeptBrowserRegistry');
 
@@ -312,9 +313,6 @@ export class KeptBrowserRegistry {
   }
 }
 
-let keptBrowserRegistry: KeptBrowserRegistry | null = null;
-
 export function getKeptBrowserRegistry(): KeptBrowserRegistry {
-  keptBrowserRegistry ??= new KeptBrowserRegistry();
-  return keptBrowserRegistry;
+  return getConfiguredKeptBrowserRegistry() ?? configureKeptBrowserRegistry(new KeptBrowserRegistry());
 }

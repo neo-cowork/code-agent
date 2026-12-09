@@ -7,7 +7,7 @@ import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { getTaskDeliveryFailure } from '../../task/taskDeliveryVerdict';
 import { getSessionManager } from '../infra/sessionManager';
 import { notificationService } from '../infra/notificationService';
-import { getKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistry';
+import { getConfiguredKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistryBinding';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 
 export const BROWSER_TAKEOVER_TASK_COPY = {
@@ -36,11 +36,11 @@ export function resolveBrowserTakeoverTaskHandoff(
   const lastError = results.findLast((result) => !result.success && result.metadata?.code !== 'SURFACE_SESSION_BUSY');
   if (lastError?.metadata?.code !== 'SECRET_REF_ORIGIN_MISMATCH'
     || lastError.metadata.surfaceSessionState !== 'waiting_human') return undefined;
-  return getKeptBrowserRegistry().getTakeoverParkAlive(sessionId)?.serviceKey;
+  return getConfiguredKeptBrowserRegistry()?.getTakeoverParkAlive(sessionId)?.serviceKey;
 }
 
 export async function readStoredBrowserTakeoverTaskHandoff(sessionId: string): Promise<string | undefined> {
-  if (!getKeptBrowserRegistry().getTakeoverParkAlive(sessionId)) return undefined;
+  if (!getConfiguredKeptBrowserRegistry()?.getTakeoverParkAlive(sessionId)) return undefined;
   try {
     const messages = await getSessionManager().getMessages(sessionId);
     const lastUser = messages.findLastIndex((message) => message.role === 'user');
@@ -54,7 +54,7 @@ export async function readStoredBrowserTakeoverTaskHandoff(sessionId: string): P
 }
 
 export function isBrowserTakeoverParkCurrent(sessionId: string, serviceKey: string): boolean {
-  return getKeptBrowserRegistry().getTakeoverParkAlive(sessionId)?.serviceKey === serviceKey;
+  return getConfiguredKeptBrowserRegistry()?.getTakeoverParkAlive(sessionId)?.serviceKey === serviceKey;
 }
 
 export function notifyBrowserTakeoverTaskHandoff(
@@ -63,7 +63,7 @@ export function notifyBrowserTakeoverTaskHandoff(
   onResolved: (claimed: boolean) => void,
 ): boolean {
   const dedupeKey = `browser-takeover:${sessionId}`;
-  if (!getKeptBrowserRegistry().onTakeoverParkResolved(sessionId, serviceKey, (claimed) => {
+  if (!getConfiguredKeptBrowserRegistry()?.onTakeoverParkResolved(sessionId, serviceKey, (claimed) => {
     notificationService.retractNeedsInput(dedupeKey, { reusable: true });
     onResolved(claimed);
   })) return false;
