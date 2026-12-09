@@ -154,7 +154,7 @@ function markSafeHomePrefixes(command: string, marker: string): { source: string
 
 export function matchesApprovedPathsCommand(
   command: string,
-  workingDirectory: string,
+  workingDirectory: string | undefined,
   allowedPaths: ReadonlySet<string>,
   options: { allowRm: boolean },
 ): { matched: boolean; pathOperands: number; segments: number } {
@@ -181,10 +181,14 @@ export function matchesApprovedPathsCommand(
       if (!subpath || /^\/+$/.test(subpath) || subpath.split('/').includes('..')) return undefined;
       const joined = path.join(childHome, subpath);
       if (joined.split('/').includes('..')) return undefined;
-      return allowedPaths.has(path.resolve(workingDirectory, joined)) ? joined : undefined;
+      return allowedPaths.has(path.resolve(joined)) ? joined : undefined;
     }
     if (word.includes(homeMarker) || word.startsWith('~') || word.split('/').includes('..')) return undefined;
-    return allowedPaths.has(path.resolve(workingDirectory, word)) ? word : undefined;
+    if (!path.isAbsolute(word)) {
+      if (!workingDirectory || !path.isAbsolute(workingDirectory)) return undefined;
+      return allowedPaths.has(path.resolve(workingDirectory, word)) ? word : undefined;
+    }
+    return allowedPaths.has(path.resolve(word)) ? word : undefined;
   };
   const approved = (word: string) => resolveApprovedPath(word) !== undefined;
   // `for f in <approved files>; do if [ -e "$f" ]; ...; fi; done`: the list is only approved files, so "$f" is too.
@@ -252,10 +256,19 @@ export function matchesApprovedPathsCommand(
  */
 export function isApprovedRmTaskShellCommand(
   command: string,
-  workingDirectory: string,
+  workingDirectory: string | undefined,
   deletedPaths: readonly string[],
 ): boolean {
   if (deletedPaths.length === 0) return false;
-  const allowed = new Set(deletedPaths.map((target) => path.resolve(workingDirectory, target)));
+  const resolvedAllowed: string[] = [];
+  for (const target of deletedPaths) {
+    if (!path.isAbsolute(target)) {
+      if (!workingDirectory || !path.isAbsolute(workingDirectory)) return false;
+      resolvedAllowed.push(path.resolve(workingDirectory, target));
+    } else {
+      resolvedAllowed.push(path.resolve(target));
+    }
+  }
+  const allowed = new Set(resolvedAllowed);
   return matchesApprovedPathsCommand(command, workingDirectory, allowed, { allowRm: true }).matched;
 }

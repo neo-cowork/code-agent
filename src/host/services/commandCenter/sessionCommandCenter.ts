@@ -211,7 +211,12 @@ export class SessionCommandCenter {
   /** 主循环报过「撞步数上限」的任务（agent error 事件 code）。 */
   private readonly stepCapHitTasks = new Set<string>();
   private readonly nonDeleteActivityTasks = new Set<string>();
-  private readonly shellCommandsByTask = new Map<string, string[]>();
+  private readonly shellCommandsByTask = new Map<string, Array<{
+    callId: string;
+    command: string;
+    workingDirectory?: string;
+    observedCwd?: string;
+  }>>();
   /** 在途 shell 调用的命令文本（key 同 toolNamesByCallId），只供回收时判断是否可能卡在系统授权框。 */
   private readonly shellCommandsByCallId = new Map<string, string>();
   /** 子 run 起了后台 Bash 又没再调工具就结束：挂起收尾，等命令退出（见 backgroundShellHold.ts）。 */
@@ -738,8 +743,11 @@ export class SessionCommandCenter {
           this.shellCommandsByCallId.set(`${taskId}:${call.id}`, command);
         }
         if (isBashToolName(call.name) && typeof command === 'string') {
+          const workingDirectory = typeof call.arguments?.working_directory === 'string' && call.arguments.working_directory.trim()
+            ? call.arguments.working_directory.trim()
+            : undefined;
           const list = this.shellCommandsByTask.get(taskId) ?? [];
-          list.push(command);
+          list.push({ callId: call.id, command, workingDirectory });
           this.shellCommandsByTask.set(taskId, list);
         } else {
           this.nonDeleteActivityTasks.add(taskId);
@@ -750,6 +758,11 @@ export class SessionCommandCenter {
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
+      const processCwd = (result.metadata as { process?: { cwd?: unknown } } | undefined)?.process?.cwd;
+      if (typeof processCwd === 'string' && processCwd) {
+        const entry = this.shellCommandsByTask.get(taskId)?.find((item) => item.callId === result.toolCallId);
+        if (entry) entry.observedCwd = processCwd;
+      }
       if ((tool === 'Browser' || tool === 'browser_action' || tool === 'browser_navigate') && typeof result.output === 'string') {
         const page = browserPageFromOutput(result.output);
         if (page) this.lastUrlByTask.set(taskId, page);
@@ -901,9 +914,10 @@ export class SessionCommandCenter {
     const hadNonDeleteTool = this.nonDeleteActivityTasks.delete(task.id);
     const taskShellCommands = this.shellCommandsByTask.get(task.id) ?? [];
     this.shellCommandsByTask.delete(task.id);
-    const taskCwd = task.workspaceScope?.primaryRoot ?? process.cwd();
     const hadNonDeleteActivity = hadNonDeleteTool
-      || (Boolean(deletedPaths?.length) && taskShellCommands.some((cmd) => !isApprovedRmTaskShellCommand(cmd, taskCwd, deletedPaths ?? [])));
+      || (Boolean(deletedPaths?.length) && taskShellCommands.some((entry) => (
+        !isApprovedRmTaskShellCommand(entry.command, entry.observedCwd ?? entry.workingDirectory, deletedPaths ?? [])
+      )));
     this.userRuleContexts.set(task, { roleId: this.userRuleContexts.get(task)?.roleId });
     releaseRunGrantScope(task.sessionId, task.id);
     const cleaned = prepareSettledBackgroundTaskReport(task, detail, modelNote, artifacts);

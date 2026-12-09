@@ -121,7 +121,7 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
     unlinkAll?: boolean;
     artifacts?: Array<{ path: string; label: string; kind: 'file' }>;
     userInputCount?: number;
-    toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>;
+    toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown>; observedCwd?: string }>;
   }) {
     const manager = new TestTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
@@ -157,8 +157,19 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
     for (const call of input.toolCalls ?? []) {
       manager.emitAgentEvent(SESSION_ID, {
         type: 'tool_call_start',
-        data: call,
+        data: { id: call.id, name: call.name, arguments: call.arguments },
       }, spawned.task.id);
+      if (call.observedCwd) {
+        manager.emitAgentEvent(SESSION_ID, {
+          type: 'tool_call_end',
+          data: {
+            toolCallId: call.id,
+            success: true,
+            output: '',
+            metadata: { process: { cwd: call.observedCwd } },
+          },
+        }, spawned.task.id);
+      }
     }
     if (input.unlinkAll !== false) {
       for (const target of fullPaths) fs.unlinkSync(target);
@@ -311,6 +322,63 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       expect(nonDeleteShell.center.list(SESSION_ID)[0]?.deletedTargetBasenames).toBeUndefined();
     } finally {
       nonDeleteShell.center.dispose();
+    }
+
+    // Relative-path Bash command in a different working_directory (or without observed cwd) must NOT be treated as pure delete.
+    const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-delete-other-cwd-'));
+    try {
+      const differentCwd = await runTrackedDelete({
+        userText: '删掉 zeta.tmp 并检查另一个目录的同名文件',
+        fileNames: ['zeta.tmp'],
+        toolCalls: [
+          { id: 'c1', name: 'Bash', arguments: { command: `rm -v '${path.join(tempDir, 'zeta.tmp')}'` }, observedCwd: tempDir },
+          { id: 'c2', name: 'Bash', arguments: { command: 'ls -la zeta.tmp', working_directory: otherDir }, observedCwd: otherDir },
+        ],
+      });
+      try {
+        expect(differentCwd.manager.deliverForegroundReply).not.toHaveBeenCalled();
+        expect(differentCwd.manager.sendMessage).toHaveBeenCalledTimes(1);
+        expect(differentCwd.center.list(SESSION_ID)[0]?.deletedTargetBasenames).toBeUndefined();
+      } finally {
+        differentCwd.center.dispose();
+      }
+
+      const unobservedRelativeCwd = await runTrackedDelete({
+        userText: '删掉 eta.tmp 并跑一条相对路径检查',
+        fileNames: ['eta.tmp'],
+        toolCalls: [
+          { id: 'c1', name: 'Bash', arguments: { command: `rm -v '${path.join(tempDir, 'eta.tmp')}'` } },
+          { id: 'c2', name: 'Bash', arguments: { command: 'ls -la eta.tmp' } },
+        ],
+      });
+      try {
+        expect(unobservedRelativeCwd.manager.deliverForegroundReply).not.toHaveBeenCalled();
+        expect(unobservedRelativeCwd.manager.sendMessage).toHaveBeenCalledTimes(1);
+        expect(unobservedRelativeCwd.center.list(SESSION_ID)[0]?.deletedTargetBasenames).toBeUndefined();
+      } finally {
+        unobservedRelativeCwd.center.dispose();
+      }
+
+      // When tool_call_end reports the ground-truth cwd matching the deleted file's directory, relative-path verify still converges to one sentence.
+      const observedMatchingCwd = await runTrackedDelete({
+        userText: '帮我在后台删掉 theta.tmp',
+        fileNames: ['theta.tmp'],
+        toolCalls: [
+          { id: 'c1', name: 'Bash', arguments: { command: 'rm -v theta.tmp' }, observedCwd: tempDir },
+          { id: 'c2', name: 'Bash', arguments: { command: 'test -e theta.tmp && echo STILL || echo GONE' }, observedCwd: tempDir },
+        ],
+      });
+      try {
+        expect(observedMatchingCwd.manager.sendMessage).not.toHaveBeenCalled();
+        expect(observedMatchingCwd.manager.deliverForegroundReply).toHaveBeenCalledTimes(1);
+        expect(observedMatchingCwd.manager.deliverForegroundReply).toHaveBeenCalledWith(SESSION_ID, expect.objectContaining({
+          content: '已删除 theta.tmp。',
+        }));
+      } finally {
+        observedMatchingCwd.center.dispose();
+      }
+    } finally {
+      fs.rmSync(otherDir, { recursive: true, force: true });
     }
   });
 
