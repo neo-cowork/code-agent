@@ -6,6 +6,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const scriptPath = resolve('scripts/ci/renderer-zh-default-ratchet.mjs');
 
+it('rejects Chinese defaults in the live renderer tree', () => {
+  const result = spawnSync(process.execPath, [scriptPath], { encoding: 'utf8' });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain('targets=0 baseline=0');
+});
+
 describe('renderer-zh-default-ratchet', () => {
   let repoRoot: string;
   let baselinePath: string;
