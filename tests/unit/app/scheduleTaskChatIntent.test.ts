@@ -40,6 +40,7 @@ const positives = [
   '定时汇总本周客户反馈',
   '定时备份桌面文档',
   '定时提醒我周一到周五早上9点交日报',
+  '定时提醒我周一 到 周五早上9点交日报',
   'every night at 9pm Beijing time remind me to organize my weekly report',
   'every morning at 8am New York time summarize overnight updates',
   'every evening at 7pm remind me to review my notes',
@@ -98,6 +99,7 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
     '定时提醒我等下喝水',
     '定时提醒我稍后回复邮件',
     '定时提醒我周三下午3点给客户打电话',
+    '定时提醒我周末交报告',
     '请把段落每隔一行空开',
     'fix the backup error',
     'hello',
@@ -187,6 +189,7 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
     '每半小时检查一次服务器状态',
     '定时提醒我提交周报',
     '定时提醒我周一到周五早上9点交日报',
+    '定时提醒我周一 到 周五早上9点交日报',
   ])('withholds delegate_task and suppresses reminders on direct schedule creation: %s', (text) => {
     enableReadyReminders();
     const foreground = getTextForegroundToolNamesForPrompt(text);
@@ -233,6 +236,7 @@ describe('scheduled-task exposure (never intercepts submission)', () => {
     ['one-shot in-a-bit timed reminder zh', '定时提醒我等下喝水', true],
     ['one-shot later timed reminder zh', '定时提醒我稍后回复邮件', true],
     ['one-shot bare-weekday timed reminder zh', '定时提醒我周三下午3点给客户打电话', true],
+    ['one-shot bare-weekend timed reminder zh', '定时提醒我周末交报告', true],
     ['daily news lookup zh', '帮我查一下每天的行业新闻，写一份今天的简报', false],
     ['hourly price summary zh', '总结一下每小时的价格变化', false],
     ['one-off auto generate zh', '帮我自动生成一份今天会议的纪要', false],
