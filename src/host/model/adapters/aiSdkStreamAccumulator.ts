@@ -25,13 +25,24 @@ export interface StreamAccumulator {
   reasoning: string;
   finishReason: string | undefined;
   usage:
-    | { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number }
+    | {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens?: number;
+        cacheCreationTokens?: number;
+        contextUsage?: {
+          inputTokens: number;
+          cacheReadTokens?: number;
+          cacheCreationTokens?: number;
+        };
+      }
     | undefined;
   // 按 toolCallId 索引；index 保留模型发出的先后顺序，对齐 SSE delta.tool_calls[].index 语义。
   toolCalls: Map<string, { id: string; name: string; argsText: string; input?: Record<string, unknown>; index: number }>;
   contentParts: ResponseContentPart[];
   activeCompactionParts?: Map<string, string>;
   compactionBlocks?: string[];
+  seededCompaction?: boolean;
   lastPartType: 'text' | 'tool_call' | null;
   charCount: number;
   nextToolIndex: number;
@@ -73,6 +84,11 @@ export function finishStreamTextBlock(
   if (completed === undefined || !acc.activeCompactionParts) return;
   acc.activeCompactionParts.delete(id);
   if (completed.length > 0) {
+    if (acc.seededCompaction) {
+      acc.compactionBlocks = [completed];
+      acc.seededCompaction = false;
+      return;
+    }
     const blocks = acc.compactionBlocks ?? (acc.compactionBlocks = []);
     blocks.push(completed);
   }
@@ -134,7 +150,9 @@ export function seedAccumulatorFromBreakpoint(acc: StreamAccumulator): StreamAcc
     usage: undefined,
     toolCalls,
     contentParts,
-    ...(acc.compactionBlocks?.length ? { compactionBlocks: [...acc.compactionBlocks] } : {}),
+    ...(acc.compactionBlocks?.length
+      ? { compactionBlocks: [...acc.compactionBlocks], seededCompaction: true }
+      : {}),
     lastPartType,
     charCount: acc.charCount,
     // tool_call index 映射跨 attempt 保持稳定（ADR D2）：nextToolIndex 不回卷，
@@ -157,6 +175,7 @@ export function mergeAttemptUsage(a: StreamUsageTotal | undefined, b: StreamUsag
     outputTokens: a.outputTokens + b.outputTokens,
     cacheReadTokens: sumOptional(a.cacheReadTokens, b.cacheReadTokens),
     cacheCreationTokens: sumOptional(a.cacheCreationTokens, b.cacheCreationTokens),
+    ...(a.contextUsage ? { contextUsage: a.contextUsage } : {}),
   };
 }
 

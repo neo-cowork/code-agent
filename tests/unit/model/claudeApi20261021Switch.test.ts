@@ -5,6 +5,11 @@ import { ClaudeProvider } from '../../../src/host/model/providers/claudeProvider
 import { API_VERSIONS, CLAUDE_API_2026_10_21, MODEL } from '../../../src/shared/constants';
 import type { ModelConfig } from '../../../src/shared/contract';
 import type { StreamChunk } from '../../../src/host/model/types';
+import { CompressionState } from '../../../src/host/context/compressionState';
+import { ContextHealthService } from '../../../src/host/context/contextHealthService';
+import { assessContextPressure } from '../../../src/host/context/contextPressureController';
+import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
+import { decideNextAction } from '../../../src/host/agent/loopDecision';
 
 vi.mock('../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
@@ -32,6 +37,7 @@ const ENV_KEYS = [
 describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capture', () => {
   const captured: CapturedWireRequest[] = [];
   const savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
+  let midCompactionDropAttempts = 0;
   let server: http.Server;
   let baseUrl = '';
 
@@ -70,6 +76,10 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
         }
 
         const rawPrompt = JSON.stringify(jsonBody.messages ?? []);
+        const shouldDropMidCompaction = rawPrompt.includes('trigger-mid-compaction-drop');
+        const shouldEmitFallbackIterations = rawPrompt.includes('trigger-fallback-iterations');
+        const shouldEmitAdvisorIterations = rawPrompt.includes('trigger-advisor-iterations');
+        const shouldEmit150kCompaction = rawPrompt.includes('trigger-150k-compaction-200k-window');
         const shouldEmitCompaction =
           rawPrompt.includes('trigger-compaction') && !rawPrompt.includes('follow-up');
 
@@ -78,6 +88,124 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
           const send = (type: string, data: Record<string, unknown>) => {
             res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
           };
+          if (shouldDropMidCompaction) {
+            midCompactionDropAttempts += 1;
+            send('message_start', {
+              message: {
+                id: `msg_drop_${midCompactionDropAttempts}`,
+                type: 'message',
+                role: 'assistant',
+                model: String(jsonBody.model ?? 'claude-haiku-4-5-20251001'),
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 1_400, output_tokens: 0 },
+              },
+            });
+            if (midCompactionDropAttempts === 1) {
+              send('content_block_start', { index: 0, content_block: { type: 'compaction', content: null } });
+              send('content_block_delta', { index: 0, delta: { type: 'compaction_delta', content: 'UNFINISHED_SUMMARY_CHUNK' } });
+              setTimeout(() => {
+                res.socket?.destroy();
+              }, 25);
+              return;
+            }
+            send('content_block_start', { index: 0, content_block: { type: 'compaction', content: null } });
+            send('content_block_delta', { index: 0, delta: { type: 'compaction_delta', content: 'RECOVERED_SERVER_SUMMARY' } });
+            send('content_block_stop', { index: 0 });
+            send('content_block_start', { index: 1, content_block: { type: 'text', text: '' } });
+            send('content_block_delta', { index: 1, delta: { type: 'text_delta', text: 'RECOVERED_VISIBLE_REPLY' } });
+            send('content_block_stop', { index: 1 });
+            send('message_delta', {
+              delta: { stop_reason: 'end_turn', stop_sequence: null },
+              usage: {
+                output_tokens: 24,
+                iterations: [
+                  { type: 'compaction', input_tokens: 55_000, output_tokens: 1_100 },
+                  { type: 'message', input_tokens: 1_400, output_tokens: 24 },
+                ],
+              },
+            });
+            send('message_stop', {});
+            res.end();
+            return;
+          }
+          if (shouldEmitFallbackIterations || shouldEmitAdvisorIterations) {
+            send('message_start', {
+              message: {
+                id: 'msg_iter_unsummed',
+                type: 'message',
+                role: 'assistant',
+                model: String(jsonBody.model ?? 'claude-sonnet-4-6'),
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: shouldEmitFallbackIterations
+                  ? {
+                      input_tokens: 4_321,
+                      output_tokens: 1,
+                      cache_read_input_tokens: 1_200,
+                      cache_creation_input_tokens: 300,
+                    }
+                  : {
+                      input_tokens: 2_468,
+                      output_tokens: 1,
+                      cache_read_input_tokens: 500,
+                    },
+              },
+            });
+            send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+            send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'iter-ok' } });
+            send('content_block_stop', { index: 0 });
+            send('message_delta', {
+              delta: { stop_reason: 'end_turn', stop_sequence: null },
+              usage: shouldEmitFallbackIterations
+                ? {
+                    output_tokens: 65,
+                    iterations: [{ type: 'fallback_message', input_tokens: 900, output_tokens: 65 }],
+                  }
+                : {
+                    output_tokens: 42,
+                    iterations: [{ type: 'advisor_message', input_tokens: 700, output_tokens: 20 }],
+                  },
+            });
+            send('message_stop', {});
+            res.end();
+            return;
+          }
+          if (shouldEmit150kCompaction) {
+            send('message_start', {
+              message: {
+                id: 'msg_150k_stream',
+                type: 'message',
+                role: 'assistant',
+                model: String(jsonBody.model ?? 'claude-haiku-4-5-20251001'),
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 18_000, output_tokens: 0, cache_read_input_tokens: 2_000 },
+              },
+            });
+            send('content_block_start', { index: 0, content_block: { type: 'compaction', content: null } });
+            send('content_block_delta', { index: 0, delta: { type: 'compaction_delta', content: 'COMPACTED_AT_150K' } });
+            send('content_block_stop', { index: 0 });
+            send('content_block_start', { index: 1, content_block: { type: 'text', text: '' } });
+            send('content_block_delta', { index: 1, delta: { type: 'text_delta', text: 'POST_COMPACT_REPLY' } });
+            send('content_block_stop', { index: 1 });
+            send('message_delta', {
+              delta: { stop_reason: 'end_turn', stop_sequence: null },
+              usage: {
+                output_tokens: 600,
+                iterations: [
+                  { type: 'compaction', input_tokens: 155_000, output_tokens: 1_500, cache_read_input_tokens: 10_000 },
+                  { type: 'message', input_tokens: 18_000, output_tokens: 600, cache_read_input_tokens: 2_000 },
+                ],
+              },
+            });
+            send('message_stop', {});
+            res.end();
+            return;
+          }
           send('message_start', {
             message: {
               id: 'msg_1',
@@ -125,6 +253,30 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
         }
 
         res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+        if (shouldEmit150kCompaction) {
+          res.end(JSON.stringify({
+            id: 'msg_150k_json',
+            type: 'message',
+            role: 'assistant',
+            model: String(jsonBody.model ?? 'claude-haiku-4-5-20251001'),
+            content: [
+              { type: 'compaction', content: 'COMPACTED_AT_150K' },
+              { type: 'text', text: 'POST_COMPACT_REPLY' },
+            ],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: {
+              input_tokens: 18_000,
+              output_tokens: 600,
+              cache_read_input_tokens: 2_000,
+              iterations: [
+                { type: 'compaction', input_tokens: 155_000, output_tokens: 1_500, cache_read_input_tokens: 10_000 },
+                { type: 'message', input_tokens: 18_000, output_tokens: 600, cache_read_input_tokens: 2_000 },
+              ],
+            },
+          }));
+          return;
+        }
         if (shouldEmitCompaction) {
           res.end(JSON.stringify({
             id: 'msg_compact_1',
@@ -175,6 +327,7 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
 
   beforeEach(() => {
     captured.length = 0;
+    midCompactionDropAttempts = 0;
     for (const key of ENV_KEYS) {
       savedEnv[key] = process.env[key];
       delete process.env[key];
@@ -452,6 +605,185 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
       expect(offReplayReq.headers['anthropic-version']).toBe('2023-06-01');
       expect(JSON.stringify(offReplayReq.jsonBody.messages)).not.toContain('SERVER_COMPACTION_SUMMARY_V1');
       expect(JSON.stringify(offReplayReq.jsonBody.messages)).not.toContain('"type":"compaction"');
+    });
+
+    it('I1 regression: mid-compaction stream disconnect before visible output takes full pre-first-byte retry (not stream-resume) and recovers summary', async () => {
+      process.env[CLAUDE_API_2026_10_21.SWITCH_ENV] = '1';
+      const chunks: StreamChunk[] = [];
+      const cfg = claudeConfig({ model: 'claude-haiku-4-5-20251001' });
+
+      const result = await inferenceViaAiSdk(
+        [{ role: 'user', content: 'trigger-mid-compaction-drop' }],
+        [],
+        cfg,
+        (chunk) => {
+          if (typeof chunk !== 'string') chunks.push(chunk);
+        },
+        undefined,
+        { streamReconnectMax: 0 },
+      );
+
+      expect(captured).toHaveLength(2);
+      expect(chunks.filter((c) => c.type === 'reconnecting' || c.type === 'stream_break')).toEqual([]);
+      expect(result.content).toBe('RECOVERED_VISIBLE_REPLY');
+      expect(result.responsesOutput).toEqual([
+        { type: 'compaction', content: 'RECOVERED_SERVER_SUMMARY' },
+      ]);
+    });
+
+    it('I2 regression: streaming message_delta.usage.iterations with fallback_message or non-compaction/message types preserves message_start inputTokens', async () => {
+      const provider = new ClaudeProvider();
+      const cfg = claudeConfig();
+
+      const fallbackChunks: StreamChunk[] = [];
+      const fallbackRes = await provider.inference(
+        [{ role: 'user', content: 'trigger-fallback-iterations' }],
+        [],
+        cfg,
+        (chunk) => {
+          if (typeof chunk !== 'string') fallbackChunks.push(chunk);
+        },
+      );
+      expect(fallbackRes.usage).toEqual({
+        inputTokens: 4_321,
+        outputTokens: 65,
+        cacheReadTokens: 1_200,
+        cacheCreationTokens: 300,
+      });
+      expect(fallbackChunks.find((c) => c.type === 'usage')).toMatchObject({
+        type: 'usage',
+        inputTokens: 4_321,
+        outputTokens: 65,
+        cacheReadTokens: 1_200,
+        cacheCreationTokens: 300,
+      });
+
+      const advisorRes = await provider.inference(
+        [{ role: 'user', content: 'trigger-advisor-iterations' }],
+        [],
+        cfg,
+        () => {},
+      );
+      expect(advisorRes.usage).toEqual({
+        inputTokens: 2_468,
+        outputTokens: 42,
+        cacheReadTokens: 500,
+      });
+
+      const aiSdkFallbackRes = await inferenceViaAiSdk(
+        [{ role: 'user', content: 'trigger-fallback-iterations' }],
+        [],
+        cfg,
+        () => {},
+      );
+      expect(aiSdkFallbackRes.usage).toEqual({
+        inputTokens: 4_321,
+        outputTokens: 65,
+        cacheReadTokens: 1_200,
+        cacheCreationTokens: 300,
+      });
+    });
+
+    it.each([
+      ['AiSdkAdapter non-streaming', 'aisdk', false],
+      ['AiSdkAdapter streaming', 'aisdk', true],
+      ['ClaudeProvider non-streaming', 'legacy', false],
+      ['ClaudeProvider streaming', 'legacy', true],
+    ] as const)('I3 regression (%s): 150k server compaction on 200k window keeps billed sum in usage.inputTokens while reporting post-compaction occupancy to context health & pressure checks', async (_label, engine, streaming) => {
+      process.env[CLAUDE_API_2026_10_21.SWITCH_ENV] = '1';
+      const cfg = claudeConfig({ model: 'claude-haiku-4-5-20251001' });
+
+      const res = engine === 'aisdk'
+        ? await inferenceViaAiSdk(
+            [{ role: 'user', content: 'trigger-150k-compaction-200k-window' }],
+            [],
+            cfg,
+            streaming ? () => {} : undefined,
+          )
+        : await new ClaudeProvider().inference(
+            [{ role: 'user', content: 'trigger-150k-compaction-200k-window' }],
+            [],
+            cfg,
+            streaming ? () => {} : undefined,
+          );
+
+      expect(res.usage).toEqual({
+        inputTokens: 173_000,
+        outputTokens: 2_100,
+        cacheReadTokens: 12_000,
+        contextUsage: {
+          inputTokens: 18_000,
+          cacheReadTokens: 2_000,
+        },
+      });
+
+      const healthState = new ContextHealthState({
+        compressionState: new CompressionState(),
+        persistentSystemContext: [],
+      });
+      healthState.setPipelineAutocompactNeeded(true);
+      healthState.setLastTurnProviderUsage({ ...res.usage!, provider: 'claude' });
+
+      expect(healthState.pipelineAutocompactNeeded).toBe(false);
+      expect(healthState.lastTurnProviderUsage).toEqual({
+        inputTokens: 18_000,
+        cacheReadTokens: 2_000,
+        provider: 'claude',
+      });
+
+      const healthService = new ContextHealthService();
+      const health = healthService.update(
+        `sess-i3-${engine}-${streaming}`,
+        [{ role: 'user', content: 'trigger-150k-compaction-200k-window' }],
+        'system prompt',
+        'claude-haiku-4-5-20251001',
+        undefined,
+        undefined,
+        undefined,
+        healthState.lastTurnProviderUsage,
+      );
+      expect(health.currentTokens).toBe(20_000);
+      expect(health.usagePercent).toBe(10);
+
+      const directHealth = healthService.update(
+        `sess-i3-direct-${engine}-${streaming}`,
+        [{ role: 'user', content: 'trigger-150k-compaction-200k-window' }],
+        'system prompt',
+        'claude-haiku-4-5-20251001',
+        undefined,
+        undefined,
+        undefined,
+        { ...res.usage!, provider: 'claude' },
+      );
+      expect(directHealth.currentTokens).toBe(20_000);
+      expect(directHealth.usagePercent).toBe(10);
+
+      const pressure = assessContextPressure({
+        currentTokens: health.currentTokens,
+        tokenThresholdHit: false,
+        usageRatio: health.usagePercent / 100,
+        warningThreshold: 0.75,
+        pipelineAutocompactNeeded: healthState.pipelineAutocompactNeeded,
+        compressionEnabled: true,
+      });
+      expect(pressure.action).toBe('none');
+
+      const contextInputTokens = res.usage?.contextUsage
+        ? res.usage.contextUsage.inputTokens
+          + (res.usage.contextUsage.cacheReadTokens ?? 0)
+          + (res.usage.contextUsage.cacheCreationTokens ?? 0)
+        : (res.usage?.inputTokens ?? 0);
+      const loopDecision = decideNextAction({
+        stopReason: 'end_turn',
+        tokenUsage: { input: contextInputTokens, output: res.usage?.outputTokens ?? 0 },
+        maxTokens: 200_000,
+        errorType: null,
+        consecutiveErrors: 0,
+        budgetRemaining: 1,
+        iterationCount: 1,
+        maxIterations: 10,
+      });
+      expect(loopDecision.action).toBe('continue');
     });
   });
 });

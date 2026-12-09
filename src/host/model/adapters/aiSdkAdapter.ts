@@ -828,7 +828,7 @@ async function generateViaAiSdk(params: {
     contentParts: contentParts.length > 0 ? contentParts : undefined,
     ...(splitCompaction.compactionOutput ? { responsesOutput: splitCompaction.compactionOutput } : {}),
     thinking: reasoning || undefined,
-    usage: normalizeAiSdkUsage(result.usage ?? {}),
+    usage: normalizeAiSdkUsage(result.usage ?? {}, result.providerMetadata),
     finishReason: result.finishReason,
   };
 }
@@ -900,6 +900,7 @@ async function streamViaAiSdk(params: {
       });
     }
     let emittedOutput = false;
+    let finishStepProviderMetadata: unknown;
     let lastEstimateAt = 0;
     let lastSnapshotAt = 0;
 
@@ -997,7 +998,6 @@ async function streamViaAiSdk(params: {
           }
           case 'text-delta': {
             if (consumeCompactionTextDelta(acc, part.id, part.text)) {
-              if (part.text) emittedOutput = true;
               break;
             }
             if (part.text) emittedOutput = true; // 暂扣中的文本也算已出字：断流仍走续接预算而非首字节前重试
@@ -1041,9 +1041,13 @@ async function streamViaAiSdk(params: {
             if (input) entry.input = input;
             break;
           }
+          case 'finish-step': {
+            finishStepProviderMetadata = part.providerMetadata;
+            break;
+          }
           case 'finish': {
             acc.finishReason = part.finishReason;
-            acc.usage = normalizeAiSdkUsage(part.totalUsage ?? {});
+            acc.usage = normalizeAiSdkUsage(part.totalUsage ?? {}, finishStepProviderMetadata);
             break;
           }
           case 'error': {
@@ -1115,7 +1119,7 @@ async function streamViaAiSdk(params: {
         if (isRetryableBadSuccessBody(err)) badBodyRetriesUsed += 1;
         // B1 续接 attempt 的首字节前瞬态失败：断点态不能随「全新累积器」重置丢掉
         // （resumeSeed 已在循环顶消费）——挂回后再 continue，重试仍是 prefix 形状。
-        if (accResumedFromBreakpoint) resumeSeed = acc;
+        if (accResumedFromBreakpoint) { acc.activeCompactionParts?.clear(); resumeSeed = acc; }
         const retryAfterMs = extractRetryAfterMs(err);
         const delay = computeRetryBackoffMs(attempt, STREAM_RETRY_BASE_DELAY_MS, retryAfterMs);
         logger.warn(`[AiSdkAdapter] 流式瞬态错误 "${msg}" (code=${code})，${delay}ms 后首字节前重试 (${attempt + 1}/${maxRetries})${retryAfterMs != null ? ' [retry-after]' : ''}${watchdogTimedOut ? ` [timeout-retry ${timeoutRetriesUsed}/${INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX}]` : ''}`);

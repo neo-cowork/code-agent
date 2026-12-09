@@ -64,6 +64,12 @@ const ServerToolUseBlockSchema = z
   })
   .passthrough();
 
+const FallbackBlockSchema = z
+  .object({
+    type: z.literal('fallback'),
+  })
+  .passthrough();
+
 const ClaudeContentBlockSchema = z.discriminatedUnion('type', [
   TextBlockSchema,
   ToolUseBlockSchema,
@@ -71,6 +77,7 @@ const ClaudeContentBlockSchema = z.discriminatedUnion('type', [
   RedactedThinkingBlockSchema,
   CompactionBlockSchema,
   ServerToolUseBlockSchema,
+  FallbackBlockSchema,
 ]);
 
 export type ClaudeContentBlock = z.infer<typeof ClaudeContentBlockSchema>;
@@ -80,8 +87,8 @@ const ClaudeUsageSchema = z
   .object({
     input_tokens: z.number().optional(),
     output_tokens: z.number().optional(),
-    cache_creation_input_tokens: z.number().optional(),
-    cache_read_input_tokens: z.number().optional(),
+    cache_creation_input_tokens: z.number().nullable().optional(),
+    cache_read_input_tokens: z.number().nullable().optional(),
   })
   .passthrough();
 
