@@ -643,6 +643,7 @@ describe('approved rm production approval boundary', () => {
         name: 'Bash',
         description: 'Run shell command',
         inputSchema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+        outputSchema: { type: 'object', properties: { output: { type: 'string' } } },
         requiresPermission: true,
         permissionLevel: 'execute',
       });
