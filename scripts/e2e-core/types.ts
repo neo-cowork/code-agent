@@ -8,6 +8,10 @@ export interface ServerInfo {
   workspace: string;
   /** neo-realrun 的输出目录（state.json / server-N.log / db-N.json 都在这里）。 */
   dir: string;
+  /** 需要中性路径时，运行中的服务位于此临时根目录。 */
+  runtimeRoot?: string;
+  /** 真源仓路径，在评测中阻止提示词把模型引回宿主工作树。 */
+  evalRealRoot?: string;
   model: string;
 }
 
@@ -59,5 +63,7 @@ export interface FlowDef {
   cleanup?: (server: ServerInfo, env: AttemptEnv) => Promise<void>;
   /** 首启流程（F18）要用首启弹层：true 时 run.ts 不点掉首启弹层（默认照旧点掉）。 */
   requiresFirstRun?: boolean;
+  /** 服务进程和数据库也必须按尝试隔离，避免模型看到上一轮任务。 */
+  freshServerPerAttempt?: boolean;
   steps: FlowStep[];
 }
