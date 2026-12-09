@@ -384,13 +384,30 @@ export const zhSettingsSystem = {
         details: '详细信息',
       },
       audioReadiness: {
-        recorderMissing: '暂时无法录音：缺少录音组件。安装后请点「重新检查」。',
+        recorderMissing: '暂时无法录音：缺少录音组件。请点「一键准备」自动完成准备，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
+        recorderMissingManual: '暂时无法录音：缺少录音组件。安装后请点「重新检查」。',
         systemAudioHelperMissing: '系统音频组件暂未就绪，录音时将改用麦克风。准备完成后请点「重新检查」。',
-        transcriptionEngineMissing: '可以录音，但暂时无法把语音转成文字：未检测到转写引擎。配置后请点「重新检查」。',
-        transcriptionModelMissing: '可以录音，但暂时无法把语音转成文字：转写程序已装好，还缺语音模型。下载后请点「重新检查」。',
+        transcriptionEngineMissing: '可以录音，但暂时无法把语音转成文字：未检测到转写程序。请点「一键准备」自动准备，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
+        transcriptionEngineMissingManual: '可以录音，但暂时无法把语音转成文字：未检测到转写引擎。配置后请点「重新检查」。',
+        transcriptionModelMissing: '可以录音，但暂时无法把语音转成文字：转写程序已装好，还缺语音模型。请点「一键准备」自动下载，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
+        transcriptionModelMissingManual: '可以录音，但暂时无法把语音转成文字：转写程序已装好，还缺语音模型。下载后请点「重新检查」。',
         voiceDetectionMissing: '暂时无法录音：语音检测运行组件尚未就绪。点击「录音」会自动准备，或点「重新检查」刷新状态。',
         voiceDetectionUnsupported: '这台 Mac 暂不支持后台录音的语音检测。',
         recheck: '重新检查',
+        prepare: '一键准备', // copy-allow: ticket-specified button label 一键准备
+        preparing: '准备中…',
+        retry: '重试',
+        prepareFailedTemplate: '准备未完成（{step}）：{reason}',
+        prepareStepRecorder: '录音组件',
+        prepareStepTranscriptionEngine: '语音转写程序',
+        prepareStepTranscriptionModel: '语音模型',
+        prepareReasonMissingBundled: '当前安装包里缺少内置录音组件，请重新安装桌面版后再试。',
+        prepareReasonOsTooOld: '当前系统版本过低，请更新系统后再试。',
+        prepareReasonAssetUnavailable: '暂时无法获取该组件，请稍后重试。',
+        prepareReasonChecksumMismatch: '下载文件校验未通过，未替换现有文件，请点击重试重新下载。',
+        prepareReasonDiskFull: '磁盘空间不足，请清理空间后再试。',
+        prepareReasonPermissionDenied: '没有目录写入权限，请检查权限设置后再试。',
+        prepareReasonDownloadFailed: '下载失败，请检查网络连接后重试。',
         searchAudio: '音频',
         searchTranscription: '转写',
       },
