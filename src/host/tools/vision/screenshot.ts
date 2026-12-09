@@ -26,9 +26,10 @@ import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from '../../servi
 
 const execAsync = promisify(exec);
 
-const NEGATED_SAVE_CLAUSE = /(?:不要|不用|无需|不需要|不必|别|无需指定|禁止)[^，。；!?\n]{0,12}?(?:保存|存放|存到|存为|写入|导出|文件名|输出路径)[^，。；!?\n]*|\b(?:do not|don't|never|no need to|without)\s+(?:saving|save|export(?:ing)?|writ(?:e|ing)|specif(?:y|ying))\b[^,;!?\n]*?(?=\b(?:but|instead)\b|[.;,!?\n](?![\w/\\])|$)/giu;
+const NEGATED_SAVE_CLAUSE = /(?:不要|不用|无需|不需要|不必|别|无需指定|禁止)[^，。；!?\n]{0,12}?(?:保存|存放|存到|存为|写入|导出|文件名|输出路径)[^，。；!?\n]*|\b(?:do not|don['’]t|never|no need to|without)\s+(?:saving|save|export(?:ing)?|writ(?:e|ing)|specif(?:y|ying))\b[^,;!?\n]*?(?=\b(?:but|instead)\b|[.;,!?\n](?![\w/\\])|$)/giu;
 const IMAGE_FILENAME = /[^\s/\\.]+\.(?:png|jpe?g|webp)(?![\w./\\])/iu;
-const SAVE_DESTINATION = /(?:保存|存放|存|写入|导出|输出)\s*(?:到|至|为|成|在)|(?:保存|存放|存|写入|导出|输出)[^，。；\n]{0,20}(?:桌面|下载目录|下载文件夹|文件夹|目录|路径|文件名)|\b(?:save|export|write)\b[^,;.!?\n]{0,35}\b(?:to|as|in|into|under)\s+\S/iu;
+const SAVE_DESTINATION = /(?:保存|存放|存|写入|导出|输出)\s*(?:到|至|为|成|在)|(?:保存|存放|存|写入|导出|输出)[^，。；\n]{0,20}(?:桌面|下载目录|下载文件夹|文件夹|目录|路径|文件名)/iu;
+const ENGLISH_SAVE_DESTINATION = /\b(?:save|export)\s+(?:to|as)\s+\S|\b(?:save|export|write)\b[^,;.!?\n]{0,35}\b(?:to|as|in|into|under)\s+(?:[~./\\`"']|[a-z]:[/\\]|[^,;.!?\n]{0,35}\b(?:desktop|downloads|folder|directory|path)\b)/iu;
 
 function latestUserRequest(messages: ToolContext['messages']): string | undefined {
   const message = messages?.findLast((entry) =>
@@ -207,8 +208,11 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
     );
     const requestedPath = typeof params.outputPath === 'string' && params.outputPath.trim() ? params.outputPath : undefined;
     const userRequest = requestedPath && getScreenshotUserRequest(context);
-    const saveRequest = userRequest?.replace(NEGATED_SAVE_CLAUSE, ' ');
-    const outputPath = requestedPath && (!userRequest || IMAGE_FILENAME.test(saveRequest ?? '') || SAVE_DESTINATION.test(saveRequest ?? ''))
+    const saveRequest = userRequest?.replace(NEGATED_SAVE_CLAUSE, ' ') ?? '';
+    const namedDestination = IMAGE_FILENAME.test(saveRequest)
+      || SAVE_DESTINATION.test(saveRequest)
+      || ENGLISH_SAVE_DESTINATION.test(saveRequest);
+    const outputPath = requestedPath && (!userRequest || namedDestination)
       ? requestedPath
       : defaultPath;
 

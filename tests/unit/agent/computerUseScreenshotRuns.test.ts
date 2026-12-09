@@ -352,10 +352,17 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     { kind: 'omitted path', sendPath: false, keep: false },
     { kind: 'explicit path', sendPath: true, keep: true },
     { kind: 'negated save', sendPath: true, keep: false },
+    { kind: 'English analysis', sendPath: true, keep: false },
+    { kind: 'English negation', sendPath: true, keep: false },
   ])('routes a delegated screenshot with $kind and cleans up only managed captures', async ({ kind, sendPath, keep }) => {
     const outputPath = path.join(workspace, 'saved-screen.png');
-    const prompt = keep ? `截一下现在的屏幕，保存到 ${outputPath}`
-      : kind === 'negated save' ? `${SCREEN_PROMPT}，不要保存到 ${outputPath}` : SCREEN_PROMPT;
+    const prompts: Record<string, string> = {
+      'explicit path': `截一下现在的屏幕，保存到 ${outputPath}`,
+      'negated save': `${SCREEN_PROMPT}，不要保存到 ${outputPath}`,
+      'English analysis': 'Take a screenshot and write a short note in English about the open apps.',
+      'English negation': `Take a screenshot, but don’t save it to ${outputPath}.`,
+    };
+    const prompt = prompts[kind] ?? SCREEN_PROMPT;
     addUserMessage('user-capture', prompt);
     // The generated plan mentions a path even when the original request doesn't.
     const plan = `截一下现在的屏幕，保存到 ${outputPath}，列出开着的应用。`;
