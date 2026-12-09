@@ -1,3 +1,5 @@
+import { CLOUD_CRON_APPROVAL_RETRY } from '@shared/constants/cronErrors';
+
 /**
  * 审批应答有没有真的送达宿主。AGENT_PERMISSION_RESPONSE 的注册类型写的是 Promise<void>
  * （src/shared/ipc/handlers.ts），与实现不符，所以按 unknown 收窄。真实写点只有三种形状：
@@ -28,12 +30,12 @@ export function classifyPermissionDelivery(result: unknown): 'stale' | 'retryabl
   const record = result as { success?: unknown; outcome?: unknown; error?: unknown; resumed?: unknown; orphaned?: unknown };
   if (record.success === false) {
     const code = (record.error as { code?: unknown } | undefined)?.code;
-    return code === 'PENDING_APPROVAL_STORAGE_UNAVAILABLE' ? 'retryable' : 'stale';
+    return (code === 'PENDING_APPROVAL_STORAGE_UNAVAILABLE' || code === CLOUD_CRON_APPROVAL_RETRY) ? 'retryable' : 'stale';
   }
   if (record.orphaned === true) return 'stale';
   if (typeof record.resumed === 'string' && RESUMED_SETTLED.has(record.resumed)) return 'ok';
   if (typeof record.outcome === 'string' && record.outcome !== 'delivered') {
-    return record.outcome === 'storage_unavailable' ? 'retryable' : 'stale';
+    return (record.outcome === 'storage_unavailable' || record.outcome === CLOUD_CRON_APPROVAL_RETRY) ? 'retryable' : 'stale';
   }
   return 'ok';
 }

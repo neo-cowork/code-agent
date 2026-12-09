@@ -211,6 +211,8 @@ export interface PermissionRequest {
     calendarApprovalSnapshotFields?: string[];
     /** Host-resolved only; true when outbound sensitive data was masked. */
     outboundMasked?: boolean;
+    /** Host-resolved card annotation for the same draft after a restart. */
+    approvedBeforeRestart?: boolean;
     path?: string;
     filePath?: string;
     /** Browser upload approval: host-built ".../<file name>" display string; never an absolute path. */

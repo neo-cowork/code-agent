@@ -424,6 +424,9 @@ describe('foreground narrowing gate', () => {
       { id: 'br-1', name: 'Browser', arguments: { url: 'https://example.com' } }, 'handoff'],
     ['computer_use', '请用 computer_use 看一下屏幕',
       { id: 'cu-1', name: 'computer_use', arguments: {} }, 'handoff'],
+    // screenshot 去掉 →computer_use 别名后仍按桌面执行工具交给后台（N-FIX-CU-SCREENSHOT-UNAVAILABLE-IN-TASK）
+    ['screenshot', '帮我截一下现在的屏幕，看看开着哪些应用',
+      { id: 'ss-1', name: 'screenshot', arguments: {} }, 'handoff'],
   ] as const)('%s：拒绝后同一轮交给 delegate_task，或工具被放行', async (_label, prompt, call, expected) => {
     const ctx = prepare(prompt);
     const deps = buildDeps(ctx);

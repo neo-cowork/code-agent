@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
+import { AgentEventSchema } from '../../../src/shared/contract/agentEventSchemas';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 
@@ -109,5 +110,26 @@ describe('PermissionCard outbound mask notice', () => {
     enterEdit(messages);
     expect(screen.getByTestId('writeback-edit-form')).toBeTruthy();
     expect(screen.queryByTestId('outbound-mask-notice')).toBeNull();
+  });
+
+  it.each([
+    ['zh', '你重启前已批准过这份草稿'],
+    ['en', 'You approved this draft before the restart.'],
+  ] as const)('%s draft card shows the restart note on its face only with the flag', (language, sentence) => {
+    state.language = language;
+    const request = { ...mailRequest(), tool: 'mail_draft' };
+    state.request = request;
+    const { rerender } = render(<PermissionCard />);
+    expect(screen.queryByText(sentence, { exact: true })).toBeNull();
+
+    const event = AgentEventSchema.parse({
+      type: 'permission_request',
+      data: { ...request, details: { ...request.details, approvedBeforeRestart: true } },
+    });
+    if (event.type !== 'permission_request') throw new Error('Expected a permission request');
+    state.request = event.data;
+    rerender(<PermissionCard />);
+    const face = within(screen.getByTestId('permission-card-face'));
+    expect(face.getByRole('note').textContent).toBe(sentence);
   });
 });

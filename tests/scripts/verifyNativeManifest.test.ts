@@ -53,7 +53,7 @@ function manifestJson(platform: Platform): string {
   };
   if (platform.startsWith('darwin')) {
     modules.poppler = { kind: 'helper-dir', path: 'scripts/poppler' };
-    for (const helper of ['system-audio-capture', 'voice-aec-io', 'vision-ocr', 'vision-tagger']) {
+    for (const helper of ['system-audio-capture', 'voice-aec-io', 'microphone-capture', 'vision-ocr', 'vision-tagger']) {
       modules[helper] = { kind: 'helper-binary', path: `scripts/${helper}`, executable: true };
     }
     modules['computer-use-app'] = { kind: 'app-bundle', path: 'scripts/Agent Neo Computer Use.app' };
@@ -78,7 +78,7 @@ function createFixture(platform: Platform = 'darwin-arm64'): string {
     writeFixtureFile(root, 'scripts/uv', '', true);
     writeFixtureFile(root, 'scripts/poppler/bin/pdfinfo', '', true);
     writeFixtureFile(root, 'scripts/poppler/lib/libpoppler.42.dylib');
-    for (const helper of ['system-audio-capture', 'voice-aec-io', 'vision-ocr', 'vision-tagger']) {
+    for (const helper of ['system-audio-capture', 'voice-aec-io', 'microphone-capture', 'vision-ocr', 'vision-tagger']) {
       writeFixtureFile(root, `scripts/${helper}`, '', true);
     }
     writeFixtureFile(root, 'scripts/Agent Neo Computer Use.app/Contents/MacOS/code-agent-cua', '', true);

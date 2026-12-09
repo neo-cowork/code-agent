@@ -20,6 +20,15 @@ describe('ApprovalCard', () => {
     expect(screen.getByText(text.deny)).toBeTruthy();
   });
 
+  it('shows the scheduled task and action category with both decisions enabled', () => {
+    const scheduledPreview = JSON.stringify({ type: 'command', details: { scheduledTaskName: '每日交接摘要' } });
+    render(<ApprovalCard card={{ preview: scheduledPreview, status: 'pending' }} text={text} disabled={false} respond={async () => {}} />);
+    expect(screen.getByText('每日交接摘要')).toBeTruthy();
+    expect(screen.getByText(text.commandOperation)).toBeTruthy();
+    expect((screen.getByRole('button', { name: text.approveOnce }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: text.deny }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('answered cards replace buttons with the final result line', () => {
     const { rerender } = render(<ApprovalCard
       card={{ preview, status: 'approved', outcome: 'answered', answer: { decision: 'approved' } }}

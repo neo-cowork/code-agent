@@ -2284,6 +2284,50 @@ pub fn desktop_open_system_settings(request: OpenSystemSettingsRequest) -> Resul
 static AUDIO_REC_PID: Mutex<Option<u32>> = Mutex::new(None);
 static AUDIO_FIFO_PATH: Mutex<Option<String>> = Mutex::new(None);
 
+const MICROPHONE_CAPTURE_BINARY_NAME: &str = "microphone-capture";
+
+fn microphone_capture_binary_candidates(
+    resource_dir: Option<&Path>,
+    current_exe: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(resources) = resource_dir {
+        candidates.push(resources.join("scripts").join(MICROPHONE_CAPTURE_BINARY_NAME));
+        candidates.push(
+            resources
+                .join("_up_")
+                .join("scripts")
+                .join(MICROPHONE_CAPTURE_BINARY_NAME),
+        );
+        candidates.push(resources.join(MICROPHONE_CAPTURE_BINARY_NAME));
+    }
+    if let Some(executable) = current_exe {
+        let mut parent = executable.parent();
+        while let Some(directory) = parent {
+            candidates.push(directory.join("scripts").join(MICROPHONE_CAPTURE_BINARY_NAME));
+            parent = directory.parent();
+        }
+    }
+    if let Some(directory) = cwd {
+        candidates.push(directory.join("scripts").join(MICROPHONE_CAPTURE_BINARY_NAME));
+    }
+    candidates
+}
+
+fn resolve_microphone_capture_binary(app: &AppHandle) -> Option<PathBuf> {
+    let resource_dir = app.path().resource_dir().ok();
+    let current_exe = env::current_exe().ok();
+    let cwd = env::current_dir().ok();
+    microphone_capture_binary_candidates(
+        resource_dir.as_deref(),
+        current_exe.as_deref(),
+        cwd.as_deref(),
+    )
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+}
+
 fn find_ffmpeg_binary() -> Option<String> {
     let candidates = [
         "/opt/homebrew/bin/ffmpeg",
@@ -2366,8 +2410,13 @@ pub struct AudioRecStartResult {
     pid: u32,
 }
 
+enum AudioRecorderCommand {
+    Bundled(PathBuf),
+    Ffmpeg(String),
+}
+
 #[tauri::command]
-pub fn desktop_start_audio_rec() -> Result<AudioRecStartResult, String> {
+pub fn desktop_start_audio_rec(app: AppHandle) -> Result<AudioRecStartResult, String> {
     // Check if already running
     {
         let guard = AUDIO_REC_PID.lock().unwrap();
@@ -2380,7 +2429,13 @@ pub fn desktop_start_audio_rec() -> Result<AudioRecStartResult, String> {
         }
     }
 
-    let ffmpeg_bin = find_ffmpeg_binary().ok_or("recorder_missing")?;
+    let recorder = if let Some(bundled) = resolve_microphone_capture_binary(&app) {
+        AudioRecorderCommand::Bundled(bundled)
+    } else if let Some(ffmpeg_bin) = find_ffmpeg_binary() {
+        AudioRecorderCommand::Ffmpeg(ffmpeg_bin)
+    } else {
+        return Err("recorder_missing".to_string());
+    };
 
     // fifo 落在数据目录下，随通道隔离：测试包用 ~/.code-agent-dev/audio-capture.fifo，
     // 不与生产包的 ~/.code-agent/audio-capture.fifo 撞同一管道。
@@ -2410,21 +2465,37 @@ pub fn desktop_start_audio_rec() -> Result<AudioRecStartResult, String> {
         ));
     }
 
-    // Auto-detect best audio input device
-    let audio_device = detect_audio_device_index(&ffmpeg_bin);
-    eprintln!("[AudioRec] Using audio device: {audio_device}");
+    let (child, recorder_label) = match recorder {
+        AudioRecorderCommand::Bundled(binary) => {
+            eprintln!("[AudioRec] Using bundled microphone-capture: {}", binary.display());
+            let child = Command::new(&binary)
+                .args(["--output", &fifo_path])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Failed to spawn microphone-capture: {e}"))?;
+            (child, "microphone-capture")
+        }
+        AudioRecorderCommand::Ffmpeg(ffmpeg_bin) => {
+            // Auto-detect best audio input device
+            let audio_device = detect_audio_device_index(&ffmpeg_bin);
+            eprintln!("[AudioRec] Using audio device: {audio_device}");
 
-    // Spawn ffmpeg with AVFoundation input, writing raw PCM to FIFO
-    let child = Command::new(&ffmpeg_bin)
-        .args([
-            "-f", "avfoundation", "-i", &audio_device,
-            "-ar", "16000", "-ac", "1", "-f", "s16le", "-y", &fifo_path,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
+            // Spawn ffmpeg with AVFoundation input, writing raw PCM to FIFO
+            let child = Command::new(&ffmpeg_bin)
+                .args([
+                    "-f", "avfoundation", "-i", &audio_device,
+                    "-ar", "16000", "-ac", "1", "-f", "s16le", "-y", &fifo_path,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
+            (child, "ffmpeg")
+        }
+    };
 
     let pid = child.id();
 
@@ -2442,7 +2513,7 @@ pub fn desktop_start_audio_rec() -> Result<AudioRecStartResult, String> {
     thread::spawn(move || {
         let mut child = child;
         let status = child.wait();
-        eprintln!("[AudioRec] ffmpeg process exited: {:?}", status);
+        eprintln!("[AudioRec] {recorder_label} process exited: {:?}", status);
         let mut guard = AUDIO_REC_PID.lock().unwrap();
         *guard = None;
     });
@@ -3149,6 +3220,44 @@ mod privacy_tests {
                 .to_path_buf()
         ));
         assert!(candidates.contains(&Path::new("/repo/scripts/voice-aec-io").to_path_buf()));
+    }
+
+    #[test]
+    fn microphone_capture_binary_candidates_cover_packaged_and_development_shapes() {
+        let candidates = microphone_capture_binary_candidates(
+            Some(Path::new("/Applications/Agent Neo.app/Contents/Resources")),
+            Some(Path::new("/repo/src-tauri/target/debug/code-agent-tauri")),
+            Some(Path::new("/repo")),
+        );
+
+        assert_eq!(
+            candidates[0],
+            Path::new("/Applications/Agent Neo.app/Contents/Resources/scripts/microphone-capture")
+        );
+        assert_eq!(
+            candidates[1],
+            Path::new(
+                "/Applications/Agent Neo.app/Contents/Resources/_up_/scripts/microphone-capture"
+            )
+        );
+        assert_eq!(
+            candidates[2],
+            Path::new("/Applications/Agent Neo.app/Contents/Resources/microphone-capture")
+        );
+        assert!(candidates.contains(&Path::new("/repo/scripts/microphone-capture").to_path_buf()));
+        let resource_pos = candidates
+            .iter()
+            .position(|p| {
+                p == Path::new(
+                    "/Applications/Agent Neo.app/Contents/Resources/scripts/microphone-capture",
+                )
+            })
+            .unwrap();
+        let cwd_pos = candidates
+            .iter()
+            .rposition(|p| p == Path::new("/repo/scripts/microphone-capture"))
+            .unwrap();
+        assert!(resource_pos < cwd_pos);
     }
 
     #[test]

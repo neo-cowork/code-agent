@@ -1,6 +1,8 @@
 /** Stable failure code shared by cron creation and webhook setup. */
 export const CRON_CLOUD_NOT_CONFIGURED = 'CRON_CLOUD_NOT_CONFIGURED';
 
+export const CLOUD_CRON_APPROVAL_RETRY = 'CLOUD_CRON_APPROVAL_RETRY';
+
 export const CRON_CONNECTOR_LOST = 'CRON_CONNECTOR_LOST';
 
 /** Cloud scheduled run was cancelled because the job was disabled or removed mid-run. */

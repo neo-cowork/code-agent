@@ -4,13 +4,14 @@ import { Badge } from '../primitives';
 
 interface OutboundMaskNoticeProps {
   message: string;
+  testId?: string;
 }
 
-export function OutboundMaskNotice({ message }: OutboundMaskNoticeProps) {
+export function OutboundMaskNotice({ message, testId = 'outbound-mask-notice' }: OutboundMaskNoticeProps) {
   return (
     <Badge
       role="note"
-      data-testid="outbound-mask-notice"
+      data-testid={testId}
       className="w-full items-start gap-2 rounded-lg border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-xs font-normal leading-5 text-badge-warning"
     >
       <ShieldAlert aria-hidden="true" className="mt-0.5 shrink-0" size={14} />
