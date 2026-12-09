@@ -242,6 +242,21 @@ export const DESIGN_IMAGE_MODELS = {
 
 export const API_VERSIONS = {
   ANTHROPIC: '2023-06-01',
+  ANTHROPIC_2026_10_21: '2026-10-21',
+} as const;
+
+/**
+ * Default-off Anthropic `2026-10-21` evaluation switch and server-side compaction
+ * (`compact_20260112`) parameters shared across AI SDK and legacy Claude engines.
+ */
+export const CLAUDE_API_2026_10_21 = {
+  SWITCH_ENV: 'CODE_AGENT_CLAUDE_API_20261021',
+  COMPACT_TOKENS_ENV: 'CODE_AGENT_CLAUDE_API_20261021_COMPACT_TOKENS',
+  COMPACT_EDIT_TYPE: 'compact_20260112',
+  COMPACT_TRIGGER_TYPE: 'input_tokens',
+  DEFAULT_COMPACT_TRIGGER_TOKENS: 150_000,
+  MIN_COMPACT_TRIGGER_TOKENS: 50_000,
+  BETA_HEADERS: ['context-management-2025-06-27', 'compact-2026-01-12'],
 } as const;
 
 /**

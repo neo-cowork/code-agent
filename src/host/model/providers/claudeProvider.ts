@@ -24,7 +24,17 @@ import { parseClaudeSSEEvent } from './wrappers/anthropicWrapper';
 import { extractToolCallMeta } from './toolCallMeta';
 import { normalizeClaudeUsage } from './wrappers/usageNormalization';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
-import { MODEL_API_ENDPOINTS, API_VERSIONS, getModelMaxOutputTokens, PROVIDER_TIMEOUT } from '../../../shared/constants';
+import {
+  buildClaudeApi20261021ContextManagement,
+  isClaudeApi20261021Enabled,
+} from '../adapters/aiSdkVendorCompat';
+import {
+  MODEL_API_ENDPOINTS,
+  API_VERSIONS,
+  CLAUDE_API_2026_10_21,
+  getModelMaxOutputTokens,
+  PROVIDER_TIMEOUT,
+} from '../../../shared/constants';
 
 /**
  * Claude SSE 流式请求处理
@@ -502,6 +512,14 @@ export class ClaudeProvider implements Provider {
       }
     }
 
+    const useClaudeApi20261021 = isClaudeApi20261021Enabled();
+    if (useClaudeApi20261021) {
+      delete requestBody.temperature;
+      delete requestBody.top_p;
+      delete requestBody.top_k;
+      requestBody.context_management = buildClaudeApi20261021ContextManagement();
+    }
+
     // Beta headers
     const betaFeatures: string[] = [];
     if (config.computerUse) {
@@ -514,11 +532,16 @@ export class ClaudeProvider implements Provider {
     if (thinkingBudget && resolveModelCapabilities(config.provider, config.model).thinking?.interleaved) {
       betaFeatures.push('interleaved-thinking-2025-05-14');
     }
+    if (useClaudeApi20261021) {
+      betaFeatures.push(...CLAUDE_API_2026_10_21.BETA_HEADERS);
+    }
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-api-key': config.apiKey || '',
-      'anthropic-version': API_VERSIONS.ANTHROPIC,
+      'anthropic-version': useClaudeApi20261021
+        ? API_VERSIONS.ANTHROPIC_2026_10_21
+        : API_VERSIONS.ANTHROPIC,
     };
 
     if (betaFeatures.length > 0) {

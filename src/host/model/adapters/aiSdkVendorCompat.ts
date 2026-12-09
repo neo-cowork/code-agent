@@ -1,7 +1,13 @@
 import type { ModelConfig } from '../../../shared/contract';
-import { DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS } from '../../../shared/constants';
+import {
+  API_VERSIONS,
+  CLAUDE_API_2026_10_21,
+  DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS,
+} from '../../../shared/constants';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { resolveModelInfo } from '../modelInfo';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
+import { resolveAdapterProtocol } from './aiSdkProtocol';
 
 export function resolveAiSdkReasoning(config: ModelConfig) {
   if (!config.reasoningEffort || config.reasoningEffort === 'max'
@@ -192,20 +198,91 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
   };
 }
 
+export function isClaudeApi20261021Enabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = env[CLAUDE_API_2026_10_21.SWITCH_ENV];
+  return raw === '1' || raw === 'true';
+}
+
+function resolveClaudeApi20261021CompactTriggerTokens(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const raw = env[CLAUDE_API_2026_10_21.COMPACT_TOKENS_ENV]?.trim();
+  if (!raw) return CLAUDE_API_2026_10_21.DEFAULT_COMPACT_TRIGGER_TOKENS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    return CLAUDE_API_2026_10_21.DEFAULT_COMPACT_TRIGGER_TOKENS;
+  }
+  return Math.max(
+    CLAUDE_API_2026_10_21.MIN_COMPACT_TRIGGER_TOKENS,
+    Math.trunc(parsed),
+  );
+}
+
+export function buildClaudeApi20261021ContextManagement(
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  return {
+    edits: [
+      {
+        type: CLAUDE_API_2026_10_21.COMPACT_EDIT_TYPE,
+        trigger: {
+          type: CLAUDE_API_2026_10_21.COMPACT_TRIGGER_TYPE,
+          value: resolveClaudeApi20261021CompactTriggerTokens(env),
+        },
+      },
+    ],
+  };
+}
+
+function isAnthropicAdapterConfig(config: ModelConfig): boolean {
+  return (
+    config.provider === 'claude'
+    || config.provider === 'anthropic'
+    || resolveAdapterProtocol(config) === 'claude'
+  );
+}
+
+export function resolveAiSdkAnthropicHeaderOption(
+  config: ModelConfig,
+): { headers?: Record<string, string> } {
+  if (!isClaudeApi20261021Enabled() || !isAnthropicAdapterConfig(config)) {
+    return {};
+  }
+  return {
+    headers: {
+      'anthropic-version': API_VERSIONS.ANTHROPIC_2026_10_21,
+    },
+  };
+}
+
+export function resolveAiSdkRequestTemperature(
+  config: ModelConfig,
+): number | undefined {
+  if (isClaudeApi20261021Enabled() && isAnthropicAdapterConfig(config)) {
+    return undefined;
+  }
+  return resolveModelRequestTemperature(config.model, config.temperature);
+}
+
 // 返回类型交给推断：唯一的备选标注 SharedV4ProviderOptions 只存在于传递依赖
 // @ai-sdk/provider 里，为一个类型标注去 package.json 直接依赖上游内部包不划算
 // （knip-dependency-gate 也会红）。
 export function resolveAiSdkProviderOptions(config: ModelConfig) {
   // 交给 @ai-sdk/anthropic 合并 beta header，避免手写 header 覆盖 SDK 的内置 beta。
-  if (
+  const interleavedThinking = Boolean(
     config.thinkingBudget
-    && resolveModelCapabilities(config.provider, config.model).thinking?.interleaved
-  ) {
-    return {
-      anthropic: {
-        anthropicBeta: ['interleaved-thinking-2025-05-14'],
-      },
-    };
+    && resolveModelCapabilities(config.provider, config.model).thinking?.interleaved,
+  );
+  const claude20261021 = isClaudeApi20261021Enabled() && isAnthropicAdapterConfig(config);
+  if (!interleavedThinking && !claude20261021) {
+    return undefined;
   }
-  return undefined;
+  return {
+    anthropic: {
+      ...(interleavedThinking ? { anthropicBeta: ['interleaved-thinking-2025-05-14'] } : {}),
+      ...(claude20261021 ? { contextManagement: buildClaudeApi20261021ContextManagement() } : {}),
+    },
+  };
 }

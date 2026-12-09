@@ -73,7 +73,6 @@ import {
   ORPHANED_TOOL_CALL_PLACEHOLDER,
   wrapTransientSystemReminder,
 } from '../providers/shared';
-import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
 import { getHostUiLocale, getHostUiSurface } from '../../config/hostUiLocale';
 import { logger, makeAiSdkFetch } from './aiSdkFetch';
@@ -85,7 +84,7 @@ import {
   notifyStreamRetry,
   withRequestTimeout,
 } from './inferenceRetryNotify';
-import { buildVendorCompatSettings, resolveAiSdkProviderOptions, resolveAiSdkReasoning } from './aiSdkVendorCompat';
+import { buildVendorCompatSettings, resolveAiSdkAnthropicHeaderOption, resolveAiSdkProviderOptions, resolveAiSdkReasoning, resolveAiSdkRequestTemperature } from './aiSdkVendorCompat';
 import { buildAiSdkPrompt, type AiSdkPromptShape } from './aiSdkPromptBuilder';
 import { createB2DedupGate, withB2ContinuationHint, type B2DedupGate } from './aiSdkStreamResumeDedup';
 import { normalizeAnthropicBaseUrl, resolveAdapterProtocol } from './aiSdkProtocol';
@@ -177,7 +176,7 @@ function resolveModel(
       })(config.model);
     case 'anthropic':
     case 'claude':
-      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeAiSdkFetch(config.provider) })(config.model);
+      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
     case 'gemini':
       // 原生 Generative Language API（generateContent/streamGenerateContent + x-goog-api-key）由
       // @ai-sdk/google 接管，替掉手搓 convertToGeminiMessages/handleGeminiStream。默认端点已含
@@ -201,7 +200,7 @@ function resolveModel(
       }
       // 自定义 provider 的 claude 协议走 Anthropic Messages。缺省 / responses / openai 仍走下面的兼容路径。
       if (resolveAdapterProtocol(config) === 'claude') {
-        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeAiSdkFetch(config.provider) })(config.model);
+        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
       }
       // openai-compatible provider 默认请求流式 usage；zhipu/moonshot/xiaomi 再叠加 vendor
       // quirks。明确拒绝 stream_options 的端点由能力矩阵 requestCompat.noStreamOptions 关闭。
@@ -692,7 +691,7 @@ async function generateViaAiSdk(params: {
 }): Promise<ModelResponse> {
   const { model, aiPrompt, aiTools, config, signal, options, messages } = params;
   const requestTimeoutMs = options?.requestTimeoutMs ?? PROVIDER_TIMEOUT;
-  const requestTemperature = resolveModelRequestTemperature(config.model, config.temperature);
+  const requestTemperature = resolveAiSdkRequestTemperature(config);
   const providerOptions = resolveAiSdkProviderOptions(config);
   let result;
   try {
@@ -932,7 +931,7 @@ async function streamViaAiSdk(params: {
     // 命中后 catch 据 timedOutKind 改成 retryStrategy 认得的瞬态文案（首字节前才重试，emittedOutput 兜底）。
     const firstByteMs = options?.firstByteTimeoutMs ?? SSE_FIRST_BYTE_TIMEOUT;
     const inactivityMs = options?.inactivityTimeoutMs ?? SSE_INACTIVITY_TIMEOUT;
-    const requestTemperature = resolveModelRequestTemperature(config.model, config.temperature);
+    const requestTemperature = resolveAiSdkRequestTemperature(config);
     const providerOptions = resolveAiSdkProviderOptions(config);
     const watchdog = new AbortController();
     let timedOutKind: 'first-byte' | 'stream inactivity' | null = null;
