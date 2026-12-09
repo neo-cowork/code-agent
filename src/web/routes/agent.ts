@@ -77,10 +77,12 @@ import { composeDesignCanvasSystemPrompt } from '../../shared/design/canvasSessi
 import { AgentRunController } from './agentRunController';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
 import { getTaskManager } from '../../host/task/TaskManager';
+import { beginSteerSupersede, clearSteerSupersede } from '../../host/agent/steerSupersedeRegistry';
 import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
-import { recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
-import { notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
+import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
+import { resolveStoredRunTerminalConclusion } from '../../host/task/runTerminalConclusion';
+import { closeBackgroundRunAtTerminal, formatRunTerminalConclusionFailure, notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
 import { AgentRunEventCollector } from './agentRunEventCollector';
@@ -946,6 +948,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // user turn; leave background work that is not awaiting approval running.
     if (!('delegationOrigin' in transport && transport.delegationOrigin)) {
       getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
+      clearSteerSupersede(sessionId, clientMessageId);
     }
 
     if (transport.connectedClient) {
@@ -1794,11 +1797,16 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 原来排在云同步之后——未登录时每次访问云端都要先失败一轮恢复登录，回复早已显示，
       // 手机上的执行条却要多挂 3 秒左右（爸 2026-09-16 真机「回复都出了，正在处理没及时消失」）。
       // 云同步自带 try/catch，失败不改变这一轮的结果。
+      const terminalConclusion = runEventCollector.runCancelled || runController.hadTerminalError
+        ? { status: 'completed' as const }
+        : await resolveStoredRunTerminalConclusion(sessionId, runContext.runId);
       const finalStatus: SessionStatus = runEventCollector.runCancelled
         ? 'interrupted'
         : runController.hadTerminalError && (turnTerminalFailure !== null || !getAgentErrorMessage(runController.lastTerminalErrorData))
           ? 'error'
-          : 'completed';
+          : terminalConclusion.status === 'error'
+            ? 'error'
+            : 'completed';
       cloudRunTerminalState = finalStatus === 'completed'
         ? 'succeeded'
         : finalStatus === 'interrupted' ? 'cancelled' : 'failed';
@@ -1810,26 +1818,37 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 挂在 running 永不收线（2026-10-11 验收实测 12/22 分钟不落，reload 后依旧）。
       const backgroundManager = getBackgroundTaskManager();
       const isBackground = backgroundManager.isTaskRunning(sessionId);
+      // 判决翻成失败的轮同样要核对已批准的删除目标：还在磁盘上的路径随失败行一起落
+      // （与 closeBackgroundRunAtTerminal 的桌面口径一致），只有取消/运行时终态 error 不核对。
       const leftovers = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
-        isBackground && finalStatus === 'completed');
+        isBackground && (finalStatus === 'completed' || terminalConclusion.status === 'error'));
       const errorData = runController.lastTerminalErrorData;
       const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
         ...leftovers,
-        errorMessage: typeof errorData?.message === 'string' ? errorData.message : undefined,
-        errorCode: typeof errorData?.code === 'string' ? errorData.code : undefined,
+        errorMessage: typeof errorData?.message === 'string'
+          ? errorData.message
+          : terminalConclusion.status === 'error'
+            ? formatRunTerminalConclusionFailure(terminalConclusion)
+            : undefined,
+        errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
-      if (isBackground) {
-        await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext.runId, settlementInput);
-      } else {
-        const hasUnfinishedDelegates = recordForegroundPrimaryRunTerminal(sessionId, runContext.runId, settlementInput);
-        if (!hasUnfinishedDelegates && finalStatus === 'completed' && settlementInput.status === 'completed') {
-          if (isWebServiceMode()) {
-            logger.info('Foreground completion notice skipped', { sessionId, reason: 'web-service-mode' });
-          } else {
-            await notifyForegroundTaskComplete(sessionId, { duration: Date.now() - runContext.createdAt })
-              .catch((error: unknown) => logger.warn('Foreground completion notice failed', { sessionId, error }));
-          }
+      const closeResult = await closeBackgroundRunAtTerminal(
+        sessionId,
+        finalStatus === 'interrupted' ? 'agent_cancelled' : 'agent_complete',
+        new Map(),
+        runContext.runId,
+        { settlementInput },
+      );
+      if (!closeResult.inBackground
+        && !closeResult.hasUnfinishedDelegates
+        && finalStatus === 'completed'
+        && closeResult.settlementInput.status === 'completed') {
+        if (isWebServiceMode()) {
+          logger.info('Foreground completion notice skipped', { sessionId, reason: 'web-service-mode' });
+        } else {
+          await notifyForegroundTaskComplete(sessionId, { duration: Date.now() - runContext.createdAt })
+            .catch((error: unknown) => logger.warn('Foreground completion notice failed', { sessionId, error }));
         }
       }
 
@@ -2091,6 +2110,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         attachments,
         context,
       };
+      beginSteerSupersede(sessionId, clientMessageId);
       // 等新一轮真登记起跑再回执：先答 steered 再只写日志，起跑失败（会话被旧 run 占着等）时
       // 界面永远停在「正在发送消息…」（N-FIX-SEND-HANGS-WHEN-PARKED-RUN-SUPERSEDE-FAILS）。
       const started = await new Promise<{ ok: true } | { ok: false; status: number; code: string }>((resolve) => {
@@ -2144,7 +2164,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     });
 
     try {
+      beginSteerSupersede(targetSessionId, clientMessageId);
       supersedeForegroundInteractiveApprovals(targetSessionId);
+      getTaskManager().supersedeBackgroundApprovalsForSteer(targetSessionId);
       logger.info('[AgentRouter] /interrupt checked foreground approvals before steer', { runId: targetRunId });
       const outcome = await steerOrQueue(activeLoop, {
         sessionId: targetSessionId,

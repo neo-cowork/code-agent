@@ -6,6 +6,7 @@ import { localizedSurfaceEventSummary, safeSurfaceText } from './surfaceExecutio
 interface SurfaceSemanticTimelineProps {
   events: readonly SurfaceExecutionEventV1[];
   copy: SurfaceExecutionTranslationsV1;
+  language?: 'zh' | 'en';
 }
 
 function eventTone(event: SurfaceExecutionEventV1): string {
@@ -24,11 +25,12 @@ function TimelineFinding({ finding }: {
   return <li className="leading-4 text-zinc-500">{safe}</li>;
 }
 
-function TimelineEvent({ event, copy }: {
+function TimelineEvent({ event, copy, language }: {
   event: SurfaceExecutionEventV1;
   copy: SurfaceExecutionTranslationsV1;
+  language?: 'zh' | 'en';
 }) {
-  const summary = localizedSurfaceEventSummary(event, copy, 220);
+  const summary = localizedSurfaceEventSummary(event, copy, 220, language);
   const findings = (event.observation?.findings ?? []).slice(0, 3);
 
   return (
@@ -65,7 +67,7 @@ function TimelineEvent({ event, copy }: {
   );
 }
 
-export function SurfaceSemanticTimeline({ events, copy }: SurfaceSemanticTimelineProps) {
+export function SurfaceSemanticTimeline({ events, copy, language }: SurfaceSemanticTimelineProps) {
   return (
     <section data-testid="surface-semantic-timeline" className="px-4 py-3">
       <h4 className="text-[11px] font-medium text-zinc-300">{copy.timeline.title}</h4>
@@ -76,7 +78,9 @@ export function SurfaceSemanticTimeline({ events, copy }: SurfaceSemanticTimelin
           aria-label={copy.timeline.title}
           className="relative mt-2 space-y-2 border-l border-white/[0.08] pl-3"
         >
-          {events.map((event) => <TimelineEvent key={event.eventId} event={event} copy={copy} />)}
+          {events.map((event) => (
+            <TimelineEvent key={event.eventId} event={event} copy={copy} language={language} />
+          ))}
         </ol>
       )}
     </section>

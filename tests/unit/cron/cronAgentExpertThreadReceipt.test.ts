@@ -61,6 +61,8 @@ const taskManager = vi.hoisted(() => ({
   waitUntilReady: vi.fn(async () => true),
   getOrCreateCurrentOrchestrator: vi.fn(() => orchestrator),
   setWorkingDirectory: vi.fn(),
+  whenAgentEventsSettled: async () => undefined,
+  releaseSettledSession: vi.fn(),
   cleanup: vi.fn(),
   setCurrentSessionId: vi.fn(),
 }));

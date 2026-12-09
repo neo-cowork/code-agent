@@ -12,6 +12,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
+import { resolveWrittenFileArtifactRole } from '../../../../shared/contract/artifactRoleRegistry';
 import type {
   ToolHandler,
   ToolModule,
@@ -306,7 +307,7 @@ class NotebookEditHandler implements ToolHandler<Record<string, unknown>, string
 
     const artifact = await createFileArtifact(resolvedPath, schema.name, ctx, {
       kind: 'text',
-      role: 'deliverable',
+      role: resolveWrittenFileArtifactRole(resolvedPath),
       mimeType: 'application/x-ipynb+json',
       metadata: {
         action: actualEditMode,

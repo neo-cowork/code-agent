@@ -132,11 +132,11 @@ describe('scheduled runs in TaskManager', () => {
     const db = getDatabase();
     vi.spyOn(db, 'isReady', 'get').mockReturnValue(true);
     const updateSession = vi.spyOn(db, 'updateSession').mockImplementation(() => undefined);
-    const cleanup = tm.cleanup.bind(tm);
+    const release = tm.releaseSettledSession.bind(tm);
     const beforeCleanup = vi.fn();
-    vi.spyOn(tm, 'cleanup').mockImplementation((sessionId) => {
+    vi.spyOn(tm, 'releaseSettledSession').mockImplementation((sessionId) => {
       beforeCleanup(tm.getAllStates(), updateSession.mock.calls.length);
-      cleanup(sessionId);
+      release(sessionId);
     });
     const send = Promise.withResolvers<void>();
     state.sendMessage.mockReturnValue(send.promise);
@@ -161,15 +161,15 @@ describe('scheduled runs in TaskManager', () => {
     }
 
     expect(tm.getStats()).toEqual(previousStats);
-    // Existing cron cleanup records idle after the tracker has released its state.
+    // 槽位在清理前释放。清理不再把 idle 写进 sessions，也不再发第三次 state_change。
     expect(beforeCleanup).toHaveBeenCalledExactlyOnceWith(previousStates, 0);
-    expect(tm.getAllStates()).toEqual(new Map([...previousStates, ['cron-session-1', { status: 'idle' }]]));
+    expect(tm.getAllStates()).toEqual(previousStates);
     expect(tm.getSessionState('cron-session-1')).toEqual({ status: 'idle' });
     expect(changes).toHaveBeenNthCalledWith(2, {
       type: 'state_change', sessionId: 'cron-session-1', data: { status: 'idle' },
     });
-    expect(changes).toHaveBeenCalledTimes(3);
-    expect(updateSession).toHaveBeenCalledTimes(1);
+    expect(changes).toHaveBeenCalledTimes(2);
+    expect(updateSession).not.toHaveBeenCalled();
   });
 
   it('keeps chat Stop routed to the scheduled run orchestrator', async () => {

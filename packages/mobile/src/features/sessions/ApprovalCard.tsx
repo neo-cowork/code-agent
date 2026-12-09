@@ -18,9 +18,10 @@ export function ApprovalCard({ card, text, disabled, respond }: {
   const value = (input: unknown) => typeof input === 'string' ? input : JSON.stringify(input, null, 2);
   const readable = preview?.details && typeof preview.details === 'object' && !Array.isArray(preview.details);
   const details = readable ? preview!.details! : {};
-  const target = details.path ?? details.filePath ?? details.affectedPath ?? details.url ?? details.server;
+  const scheduledTask = typeof details.scheduledTaskName === 'string' ? details.scheduledTaskName : undefined;
+  const target = details.path ?? details.filePath ?? details.affectedPath ?? details.url ?? details.server ?? scheduledTask;
   const operation = preview?.type === 'file_write' ? text.writeOperation : preview?.type === 'file_read' ? text.readOperation
-    : details.command ? text.commandOperation : text.requestedOperation;
+    : details.command || (scheduledTask && preview?.type === 'command') ? text.commandOperation : text.requestedOperation;
   const pending = card.status === 'pending';
   const outcome = cardOutcome(card);
   const decision = approvalDecision(card);
@@ -43,7 +44,7 @@ export function ApprovalCard({ card, text, disabled, respond }: {
     </dl>
     {!readable && <p role="status">{text.unreadableApproval}</p>}
     <details className="approval-technical"><summary>{text.technicalDetails}</summary>
-      {Object.entries(details).map(([key, detail]) => <div key={key}><p>{labels[key] ?? text.otherDetails}</p><pre>{value(detail)}</pre></div>)}
+      {Object.entries(details).filter(([key]) => key !== 'scheduledTaskName' || target !== scheduledTask).map(([key, detail]) => <div key={key}><p>{labels[key] ?? text.otherDetails}</p><pre>{value(detail)}</pre></div>)}
       {preview?.tool && <p>{preview.tool}</p>}
       {preview?.boundary !== undefined && <div><p>{text.dataBoundary}</p><pre>{value(preview.boundary)}</pre></div>}
     </details>

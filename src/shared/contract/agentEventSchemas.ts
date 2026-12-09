@@ -213,6 +213,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     method: z.string().optional(),
     body: z.string().optional(),
     connectorTokenAttached: z.boolean().optional(),
+    approvedBeforeRestart: z.boolean().optional(),
     preview: z.object({
       type: z.enum(['diff', 'command', 'network', 'generic']),
       before: z.string().optional(),
