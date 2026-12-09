@@ -554,7 +554,10 @@ async function runJevBrowserStepLoop(
     const decisionTarget = parsedTarget
       ? guarded.selected.find((candidate) => candidate.refId === parsedTarget.choice) ?? null
       : null;
-    (context.logger?.info ? context.logger : logger).info('browser jev step decision', {
+    const logDecision = context.logger?.info
+      ? context.logger.info.bind(context.logger)
+      : logger.info.bind(logger);
+    logDecision('browser jev step decision', {
       step: steps + 1,
       jevCall: jevCalls,
       operationChoice: parsedOperation?.choice ?? null,
