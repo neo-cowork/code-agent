@@ -645,10 +645,11 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
     expect(third).toEqual({ delivered: true, pushedBody: '恢复后内容', note: 'pushed' });
   });
 
-  it('caps readiness wait before the next tick of a short-interval local job', async () => {
+  it('caps readiness wait before the wall-clock next tick of a short-interval local job', async () => {
     vi.useFakeTimers();
-    const now = new Date('2026-12-09T12:00:20Z').getTime();
-    vi.setSystemTime(now);
+    // 钟面 :50 重启补跑 1 分钟周期任务：intervalToCron 下一跳在 :00（10s 后），留 5s 余量 → 最多等 5s，
+    // 绝不跨过 :00 导致下一趟被 inFlightJobIds/protect 跳过。
+    vi.setSystemTime(new Date('2026-12-09T12:00:50Z'));
     const account: MockAccount = {
       id: 'acc-cadence',
       name: '飞书测试',
@@ -660,20 +661,45 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
     const shortIntervalJob: CronJobDefinition = {
       ...job('feishu:oc_group1'),
       scheduleType: 'every',
-      schedule: { type: 'every', interval: 60, unit: 'seconds' },
+      schedule: { type: 'every', interval: 1, unit: 'minutes' },
     };
 
-    // 本趟已跑 20s，距下次 60s tick 剩 40s，留 5s 余量 → 最多等 35s，不会占满 45s 导致下趟被跳过。
-    const { outcome } = runWithRecord(shortIntervalJob, '高频任务正文', now - 20_000);
-    await vi.advanceTimersByTimeAsync(35_000);
+    const { outcome } = runWithRecord(shortIntervalJob, '高频任务正文');
+    await vi.advanceTimersByTimeAsync(5_000);
     const result = await outcome;
 
     expect(result.delivered).toBe(false);
-    expect(result.reason).toContain('35000ms');
+    expect(result.reason).toContain('5000ms');
     expect(harness.listenerCount()).toBe(0);
   });
 
-  it('fails fast without waiting when an account is already parked in reconnect backoff', async () => {
+  it('still delivers immediately when an inbound error left status=error on an active channel', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    const account: MockAccount = {
+      id: 'acc-active-err',
+      name: '飞书测试',
+      type: 'feishu',
+      status: 'connected',
+      enabled: true,
+    };
+    const harness = createEventedChannelManager([account]);
+    harness.setStatus('acc-active-err', 'connected', { attachActiveChannel: true });
+    // 模拟 ChannelManager.ts:393 入站处理抛错：只把 status 写成 error，不摘 activeChannels。
+    account.status = 'error';
+    account.errorMessage = 'inbound handler failed';
+
+    const { execution, outcome } = runWithRecord(job('feishu:oc_group1'), '仍可投递的正文');
+    const result = await outcome;
+
+    expect(result).toEqual({ delivered: true, pushedBody: '仍可投递的正文', note: 'pushed' });
+    expect(sendMessage).toHaveBeenCalledWith('acc-active-err', 'oc_group1', '仍可投递的正文');
+    expect(execution.pushNote).toBe('pushed');
+    expect(execution.error).toBeUndefined();
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('fails fast without waiting when an account is already parked in reconnect backoff beyond wait budget', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
     const account: MockAccount = {
@@ -682,7 +708,7 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
       type: 'feishu',
       status: 'connecting',
       enabled: true,
-      errorMessage: '重连中（第 1 次）：连不上飞书服务器，正在自动重试',
+      errorMessage: '重连中（第 2 次）：连不上飞书服务器，正在自动重试',
     };
     const harness = createEventedChannelManager([account]);
 

@@ -3,11 +3,13 @@ import type { ChannelAccount, ChannelAccountStatus } from '../../shared/contract
 import type { CronJobAction, CronJobDefinition, CronJobExecution, CronPushNote } from '../../shared/contract/cron';
 import {
   CHANNEL_CONNECT_RETRY,
+  CHANNEL_CONNECT_RETRY_INITIAL_MS_ENV,
   CRON_AGENT_SNAPSHOT,
   CRON_GUARDRAILS,
   CRON_RESULT_PUSH,
 } from '../../shared/constants';
 import { isChannelConnectFailureRetryable } from '../channels/channelReconnectScheduler';
+import { intervalToCron } from './cronExecutionPolicy';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('CronResultDelivery');
@@ -132,12 +134,14 @@ function isChannelAccountReady(
   account: ChannelAccountLike,
   statusOverride?: ChannelAccountStatus,
 ): boolean {
-  const status = statusOverride ?? account.status;
-  if (status !== 'connected') return false;
+  // ChannelManager.sendMessage only checks activeChannels; an inbound handler error can set
+  // account.status = 'error' without tearing down the live channel, so an active channel must
+  // still deliver immediately just like before this change.
   if (typeof channelManager.getActiveChannel === 'function') {
     return Boolean(channelManager.getActiveChannel(account.id));
   }
-  return true;
+  const status = statusOverride ?? account.status;
+  return status === 'connected';
 }
 
 function findTargetAccount(
@@ -163,44 +167,39 @@ function parseReconnectBackoffAttempt(error?: string): number | undefined {
 }
 
 function scheduledBackoffDelayMs(attempt: number): number {
-  return Math.min(
-    CHANNEL_CONNECT_RETRY.INITIAL_DELAY_MS * 2 ** (attempt - 1),
-    CHANNEL_CONNECT_RETRY.MAX_DELAY_MS,
-  );
+  const envRaw = process.env[CHANNEL_CONNECT_RETRY_INITIAL_MS_ENV];
+  const envParsed = envRaw ? Number.parseInt(envRaw, 10) : Number.NaN;
+  const initialDelayMs = Number.isFinite(envParsed) && envParsed > 0
+    ? envParsed
+    : CHANNEL_CONNECT_RETRY.INITIAL_DELAY_MS;
+  return Math.min(initialDelayMs * 2 ** (attempt - 1), CHANNEL_CONNECT_RETRY.MAX_DELAY_MS);
 }
 
-function intervalToMs(interval: number, unit: string): number | undefined {
-  if (!Number.isFinite(interval) || interval <= 0) return undefined;
-  switch (unit) {
-    case 'seconds': return interval * 1_000;
-    case 'minutes': return interval * 60_000;
-    case 'hours': return interval * 3_600_000;
-    case 'days': return interval * 86_400_000;
-    case 'weeks': return interval * 604_800_000;
-    default: return undefined;
-  }
+function backoffExceedsWait(error: string | undefined, waitMs: number): boolean {
+  const attempt = parseReconnectBackoffAttempt(error);
+  return attempt !== undefined && scheduledBackoffDelayMs(attempt) >= waitMs;
 }
 
 /**
- * Bound channel readiness wait so a recurring short-interval local job never holds
- * `inFlightJobIds` past its next scheduled tick.
+ * Bound channel readiness wait against the real wall-clock next tick computed the same way as
+ * CronService.registerJob (`intervalToCron` + `Cron`), so a recurring local job never holds
+ * `inFlightJobIds` across its next scheduled tick.
  */
-function computeChannelReadyWaitMs(
-  definition: CronJobDefinition,
-  execution: CronJobExecution | undefined,
-): number {
+function computeChannelReadyWaitMs(definition: CronJobDefinition): number {
   const maxWait = CRON_GUARDRAILS.CHANNEL_READY_WAIT_MS;
   const now = Date.now();
   let nextTickAt: number | undefined;
 
   if (definition.schedule.type === 'every') {
-    const intervalMs = intervalToMs(definition.schedule.interval, definition.schedule.unit);
-    if (intervalMs !== undefined) {
-      const startedAt = execution?.startedAt;
-      const anchor = startedAt !== undefined && startedAt <= now && now - startedAt < intervalMs
-        ? startedAt
-        : now;
-      nextTickAt = anchor + intervalMs;
+    try {
+      const cronExpr = intervalToCron(definition.schedule.interval, definition.schedule.unit, definition.id);
+      const next = new Cron(cronExpr, {
+        ...(definition.schedule.startAt != null ? { startAt: new Date(definition.schedule.startAt) } : {}),
+        ...(definition.schedule.endAt != null ? { stopAt: new Date(definition.schedule.endAt) } : {}),
+      }).nextRun(new Date(now));
+      if (next) nextTickAt = next.getTime();
+    } catch {
+      // Invalid schedule falls back to the default bounded wait.
     }
   } else if (definition.schedule.type === 'cron') {
     try {
@@ -315,8 +314,7 @@ function waitForChannelAccountReady(
           reason: `channel account "${accountRef}" failed to connect: ${effectiveError || 'error'}`,
         };
       }
-      const backoffAttempt = parseReconnectBackoffAttempt(effectiveError);
-      if (backoffAttempt !== undefined && scheduledBackoffDelayMs(backoffAttempt) >= waitMs) {
+      if (backoffExceedsWait(effectiveError, waitMs)) {
         return {
           ok: false,
           reason: `channel account "${accountRef}" is waiting in reconnect backoff: ${effectiveError}`,
@@ -437,7 +435,7 @@ async function resolveReadyChannelAccount(
       reason: `channel account "${accountRef}" failed to connect: ${initialAccount.errorMessage || 'error'}`,
     };
   }
-  if (parseReconnectBackoffAttempt(initialAccount.errorMessage) !== undefined) {
+  if (backoffExceedsWait(initialAccount.errorMessage, waitMs)) {
     return {
       ok: false,
       reason: `channel account "${accountRef}" is waiting in reconnect backoff: ${initialAccount.errorMessage}`,
@@ -459,7 +457,6 @@ async function pushCronResult(
   definition: CronJobDefinition,
   result: unknown,
   executionId: string | undefined,
-  execution?: CronJobExecution,
 ): Promise<CronResultDeliveryOutcome> {
   const targetChannel = resolveTargetChannel(definition);
   if (!targetChannel) return { delivered: false };
@@ -503,7 +500,7 @@ async function pushCronResult(
     const ready = await resolveReadyChannelAccount(
       channelManager,
       accountRef,
-      computeChannelReadyWaitMs(definition, execution),
+      computeChannelReadyWaitMs(definition),
     );
     if (!ready.ok) return fail(ready.reason);
     const targetAccount = ready.account;
@@ -548,7 +545,7 @@ export async function deliverCronResultToChannel(
     : undefined;
   const outcome: CronResultDeliveryOutcome = gate
     ? { delivered: false, ...(resolveTargetChannel(definition) ? { note: gate.skip } : {}) }
-    : await pushCronResult(definition, result, executionId, execution);
+    : await pushCronResult(definition, result, executionId);
   if (outcome.delivered) {
     await rememberPushedBody(definition, outcome.pushedBody, persistence);
   }
