@@ -19,7 +19,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { resolveHostReasonCopy } from '../../utils/hostReasonPresentation';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { isDangerousRequestShape, isSafeDefaultDeny } from './permissionPresentation';
-import { describeApproval, formatBrowserFormSubmitReason } from './describeApproval';
+import { describeApproval } from './describeApproval';
 import { excelApprovalFilePath } from './excelApprovalPresentation';
 import { formatFilePath, resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { describeRoleSettingChange } from './roleSettingRows';
@@ -104,6 +104,37 @@ function sandboxStatusCopy(
   return labels.sandboxDegraded;
 }
 
+const FORM_SUBMIT_KNOWN_RE = /Browser click submits a form \(([A-Z]+) to ([^,)]+?)(, cross-origin)?\) and requires confirmation/;
+const FORM_SUBMIT_UNKNOWN_RE = /Browser click may submit a form \(target host unknown; live-target probe unavailable\) and requires confirmation/;
+
+function formatBrowserFormSubmitReason(
+  request: PermissionRequest,
+  copy: typeof browserSessionGrantZh,
+): string | null {
+  const candidates: string[] = [];
+  if (typeof request.reason === 'string') candidates.push(request.reason);
+  for (const step of request.decisionTrace?.steps ?? []) {
+    if (step.rule !== 'browser_computer_consequence') continue;
+    if (typeof step.reason === 'string') {
+      candidates.push(step.reason);
+    } else if (step.reason && typeof step.reason === 'object' && typeof step.reason.modelText === 'string') {
+      candidates.push(step.reason.modelText);
+    }
+  }
+  for (const text of candidates) {
+    const known = FORM_SUBMIT_KNOWN_RE.exec(text);
+    if (known) {
+      const [, method, site, crossOrigin] = known;
+      const template = crossOrigin ? copy.formSubmitCrossOrigin : copy.formSubmit;
+      return template.replace('{method}', method).replace('{site}', site);
+    }
+    if (FORM_SUBMIT_UNKNOWN_RE.test(text)) {
+      return copy.formSubmitUnknownSite;
+    }
+  }
+  return null;
+}
+
 export function RequestDetails({ request, hideConsequence = false, pathContext }: RequestDetailsProps) {
   const { language, t } = useI18n();
   const appStore = useAppStore();
@@ -125,13 +156,13 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { kind, consequence, dedicatedBrowserCard } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
+  const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
+  const browserSite = browser?.target ? browser.target.slice(browser.target.indexOf('@') + 1) : undefined;
+  const formSubmitReason = browser && !browserSite ? formatBrowserFormSubmitReason(request, browserCopy) : null;
   if (browser && dedicatedBrowserCard) {
-    const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
-    const site = browser.target?.slice(browser.target.indexOf('@') + 1);
-    const formSubmitReason = !site ? formatBrowserFormSubmitReason(request, copy) : null;
     return <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
-      {!site ? (formSubmitReason ?? copy.unresolved) : browser.previousOrigins.length > 0
-        ? copy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', site)
+      {!browserSite ? (formSubmitReason ?? browserCopy.unresolved) : browser.previousOrigins.length > 0
+        ? browserCopy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', browserSite)
         : null}
     </p>;
   }
@@ -203,6 +234,11 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       {peerOriginNotice}
       {pluginOriginNotice}
       {externalScopeNotice}
+      {formSubmitReason && (
+        <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
+          {formSubmitReason}
+        </p>
+      )}
       {!hideConsequence && consequence && (
         <p className={`text-xs leading-5 ${type === 'dangerous_command' || request.dangerLevel === 'danger' ? 'text-badge-danger' : 'text-zinc-400'}`} data-testid="permission-consequence">
           {consequence}

@@ -69,47 +69,6 @@ const WEB_OPEN_ACTIONS = new Set(['open', 'navigate', 'new_tab', 'newTab']);
 // 宿主能为其解析站点的动作（browserSessionGrant.ts 的 ACTIONS）；其余页面动作（click/type…）站点永远解析不出。
 const SITE_RESOLVABLE_ACTIONS = new Set(['open', 'handle_dialog', 'read_clipboard', 'write_clipboard', 'wait_for_download']);
 
-const FORM_SUBMIT_KNOWN_RE = /Browser click submits a form \(([A-Z]+) to ([^,)]+?)(, cross-origin)?\) and requires confirmation/;
-const FORM_SUBMIT_UNKNOWN_RE = /Browser click may submit a form \(target host unknown; live-target probe unavailable\) and requires confirmation/;
-
-type BrowserFormSubmitInfo =
-  | { kind: 'known'; method: string; site: string; crossOrigin: boolean }
-  | { kind: 'unknown' };
-
-function parseBrowserFormSubmitReason(request: PermissionRequest): BrowserFormSubmitInfo | null {
-  const candidates: string[] = [];
-  if (typeof request.reason === 'string') candidates.push(request.reason);
-  for (const step of request.decisionTrace?.steps ?? []) {
-    if (step.rule !== 'browser_computer_consequence') continue;
-    if (typeof step.reason === 'string') {
-      candidates.push(step.reason);
-    } else if (step.reason && typeof step.reason === 'object' && typeof step.reason.modelText === 'string') {
-      candidates.push(step.reason.modelText);
-    }
-  }
-  for (const text of candidates) {
-    const known = FORM_SUBMIT_KNOWN_RE.exec(text);
-    if (known) {
-      return { kind: 'known', method: known[1], site: known[2], crossOrigin: Boolean(known[3]) };
-    }
-    if (FORM_SUBMIT_UNKNOWN_RE.test(text)) {
-      return { kind: 'unknown' };
-    }
-  }
-  return null;
-}
-
-export function formatBrowserFormSubmitReason(
-  request: PermissionRequest,
-  copy: { formSubmit: string; formSubmitCrossOrigin: string; formSubmitUnknownSite: string },
-): string | null {
-  const parsed = parseBrowserFormSubmitReason(request);
-  if (!parsed) return null;
-  if (parsed.kind === 'unknown') return copy.formSubmitUnknownSite;
-  const template = parsed.crossOrigin ? copy.formSubmitCrossOrigin : copy.formSubmit;
-  return template.replace('{method}', parsed.method).replace('{site}', parsed.site);
-}
-
 function isShellRequest(request: PermissionRequest): boolean {
   if (request.type === 'dangerous_command') return true;
   if (request.type !== 'command') return false;
@@ -271,11 +230,9 @@ export function describeApproval(
   // 站点已解析的授权卡（按站点问句）保持专属文案；站点未解析的网页导航只说「访问这个网址」，
   // 不再借专属卡的「无法确认当前网站」。
   // 站点永远解析不出的页面动作（点击/输入等）同理：专属卡只会说「无法确认当前网站」，要改走通用网页操作卡，
-  // 把要输入的文字和目标元素摆给用户；但若宿主分类器已检出表单提交去向（formSubmitReason），专属卡能给出
-  // 具体的提交方式与目标站点而非「无法确认当前网站」，保留专属卡（PR#4389）。
+  // 把要输入的文字和目标元素摆给用户。
   const unresolvablePageAction = described.kind === 'web_action' && !grant?.target
-    && !SITE_RESOLVABLE_ACTIONS.has(String(request.details.action ?? ''))
-    && !parseBrowserFormSubmitReason(request);
+    && !SITE_RESOLVABLE_ACTIONS.has(String(request.details.action ?? ''));
   const dedicatedBrowserCard = Boolean(grant) && !(described.kind === 'web_open' && !grant?.target) && !unresolvablePageAction;
   return dedicatedBrowserCard
     ? { ...described, question: permissionSummary(request, t, language), dedicatedBrowserCard }
