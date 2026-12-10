@@ -38,9 +38,9 @@ export async function prepareNativeToolCheckpoint(input: {
   // A one-shot tool call approved after a restart (parkedApprovalResume / approval.dispatchPrepared)
   // runs under the recovered run id with no live run to book progress against: treat it like a
   // non-durable run instead of rejecting the approved call before the tool gets to execute.
-  // Its at-most-once fence is not a tool operation (there is no handle to book one under): every
-  // dispatch path takes a durable fence before the side effect by moving the run's approval
-  // operation out of `waiting` — NativeRecoveryHost.recover and parkedApprovalResume each do it.
+  // Its at-most-once fence is not a tool operation (there is no handle to book one under): whoever
+  // dispatches it (NativeRecoveryHost.recover, parkedApprovalResume) moves the run's approval
+  // operation out of `waiting` before the side effect, when the run carries one.
   const active = Boolean(registry && runId && hasLiveDurableRun(registry, runId));
   if (!runId || !registry || !active) {
     return { complete: async () => {} };

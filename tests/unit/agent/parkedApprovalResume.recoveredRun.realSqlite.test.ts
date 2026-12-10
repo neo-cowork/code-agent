@@ -546,5 +546,36 @@ describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 
       expect(engineResult(secondBoot)).toMatchObject({ handler: 'dispatcher', status: 'observing' });
       expect(await runs.get(runId)).toMatchObject({ status: 'waiting', interruptCause: 'guard_halt' });
     });
+
+    it('run 还没被这个进程认领（旧租约未过期）：写不了栅栏，批准照常执行一次，并留痕说明这一笔没有栅栏', async () => {
+      await seedRunningApprovalRun(true);
+      const { reportPath, appendedReport } = seedWeeklyReport();
+      await boot({ now: 2_010 });
+
+      // 新进程已起、清扫器还没认领这条 run（旧租约未过期）的时候，用户点了批准。
+      second.clear();
+      resetApplicationRunRegistryForTests();
+      second = getApplicationRunRegistry();
+      second.configureDurableKernel(kernelFor('third-host'));
+      expect(second.hasDurableOwner(runId)).toBe(false);
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      try {
+        const outcome = await resume('allow');
+
+        expect(readFileSync(reportPath, 'utf8')).toBe(appendedReport);
+        expect(outcome).toMatchObject({ handled: true, status: 'executed' });
+        // 这一笔没有栅栏：approval 操作仍是 waiting（已知窗口，靠日志留痕）。
+        expect((await runs.get(runId))?.pendingOperations?.[0]).toMatchObject({
+          operationId: `approval:${approvalId}`,
+          status: 'waiting',
+        });
+        expect(stderr.mock.calls.some(([line]) => (
+          String(line).includes('Parked approval dispatch fence skipped: run not owned by this process')
+        ))).toBe(true);
+      } finally {
+        stderr.mockRestore();
+      }
+    });
   });
 });

@@ -208,8 +208,9 @@ async function closeRunAfterOutcome(
  * 再执行一次。进程在副作用落盘后、结果消息写入前被杀，下次启动正好是这个形状：追加写、发信、
  * 删除都会做两遍。这里落的栅栏与恢复宿主自己派发前的那道同一形状（unknown + 待人工确认）：
  * 之后崩溃，下次启动只查结果，查不到就停下等人确认（approval_dispatch_outcome_unknown），
- * 不再重跑。run 上没有这条审批的操作（现网原生 run 不写 approval 操作）时什么都不写。
- * 栅栏写失败会抛给调用方：没落盘就不执行。
+ * 不再重跑。两种情况什么都不写、各留一条日志：这个进程还没认领这条 run（旧租约未过期）或
+ * run 已收尾——写不了，也不拦这次批准；run 上没有这条审批的操作（现网原生 run 不写 approval
+ * 操作）。栅栏写失败会抛给调用方：没落盘就不执行。
  */
 async function fenceApprovedOperationBeforeDispatch(input: {
   runId: string;
@@ -217,9 +218,15 @@ async function fenceApprovedOperationBeforeDispatch(input: {
   now: number;
 }): Promise<void> {
   const registry = getConfiguredApplicationRunRegistry();
-  if (!registry?.hasDurableOwner(input.runId)) return;
-  const envelope = registry.getDurableEnvelope(input.runId);
-  if (!envelope) return;
+  const envelope = registry?.hasDurableOwner(input.runId) ? registry.getDurableEnvelope(input.runId) : null;
+  if (!envelope || !registry) {
+    // 写不了栅栏，也不拦这次批准：留痕说明这一笔没有栅栏（别让这条窗口无声）。
+    logger.info('Parked approval dispatch fence skipped: run not owned by this process', {
+      runId: input.runId,
+      approvalId: input.approvalId,
+    });
+    return;
+  }
   const pendingOperations = envelope.pendingOperations ?? [];
   const operationId = pendingOperations.find((candidate) => (
     candidate.kind === 'approval'
@@ -227,7 +234,14 @@ async function fenceApprovedOperationBeforeDispatch(input: {
     && (candidate.operationId === `approval:${input.approvalId}`
       || candidate.providerOperationId?.replace(/^approval:/, '') === input.approvalId)
   ))?.operationId;
-  if (!operationId) return;
+  if (!operationId) {
+    logger.debug('Parked approval dispatch fence skipped: no waiting approval operation on the run', {
+      runId: input.runId,
+      approvalId: input.approvalId,
+      pendingOperations: pendingOperations.map((candidate) => `${candidate.kind}:${candidate.status}`),
+    });
+    return;
+  }
   await registry.checkpointDurable(input.runId, {
     now: input.now,
     status: envelope.status === 'waiting' || envelope.status === 'paused' || envelope.status === 'recovering'
