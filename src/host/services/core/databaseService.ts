@@ -1529,6 +1529,10 @@ export class DatabaseService extends DurableRunDatabaseSupport {
     this.ensureDb();
     return this.sessionRepo.getRecentMessages(sessionId, count, options);
   }
+  getRecentConversationalMessages(sessionId: string, limit: number): Message[] {
+    this.ensureDb();
+    return this.sessionRepo.getRecentConversationalMessages(sessionId, limit);
+  }
   getMessagesBefore(sessionId: string, beforeTimestamp: number, limit: number = 30, options?: { includeRewound?: boolean }): Message[] {
     this.ensureDb();
     return this.sessionRepo.getMessagesBefore(sessionId, beforeTimestamp, limit, options);

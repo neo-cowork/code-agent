@@ -1,4 +1,4 @@
-import { CRON_SOURCE_CHAT_CONTEXT } from '../../shared/constants';
+import { CRON_SOURCE_CHAT_CONTEXT, MAILBOX_FORWARD } from '../../shared/constants';
 import type { CronJobAction, CronJobDefinition, CronMailForwardRoute } from '../../shared/contract/cron';
 import type { Message } from '../../shared/contract/message';
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
@@ -108,7 +108,7 @@ export function loadCronSourceChatContext(
 
   let messages: Message[];
   try {
-    messages = getDatabase().getMessages(sourceSessionId);
+    messages = getDatabase().getRecentConversationalMessages(sourceSessionId, CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES);
   } catch (error) {
     logger.warn('Could not read messages from source session for cron context', {
       jobId: definition.id,
@@ -120,6 +120,24 @@ export function loadCronSourceChatContext(
 
   const excerpt = formatBoundedExcerpt(messages);
   return excerpt ? { kind: 'live', excerpt } : undefined;
+}
+
+/**
+ * Whether a scheduled routine uses read-only source-chat context and therefore
+ * must not persist execution receipts back into the source conversation.
+ */
+export function isReadOnlySourceChatCronRoutine(
+  definition: Pick<CronJobDefinition, 'runsOn' | 'metadata' | 'action'>,
+  resultRecord?: Record<string, unknown>,
+): boolean {
+  if (definition.runsOn === 'cloud') return false;
+  if (definition.action.type !== 'agent') return false;
+  if (definition.metadata?.[MAILBOX_FORWARD.JOB_METADATA_KEY]) return false;
+  if (!cronSourceSessionIdFromDefinition(definition)) return false;
+  if (definition.metadata?.createdVia === 'slash_schedule') return true;
+  const ctxSource = definition.action.context?.sourceSessionId;
+  if (typeof ctxSource === 'string' && ctxSource.trim().length > 0) return true;
+  return resultRecord?.sourceChatContextReadOnly === true;
 }
 
 export function sourceChatUnavailableNoticeFor(prompt: string): string {

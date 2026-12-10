@@ -41,25 +41,30 @@ export async function createCronAgentSession(
   const sessionManager = getSessionManager();
   const currentSessionId = sessionManager.getCurrentSessionId();
   const sourceSessionId = readCronSourceSessionId(definition, action);
-  let sourceArchivedInDb = false;
-  if (sourceSessionId) {
+  const readSessionMetadata = async (sessionId: string) => {
     try {
       const [{ getDatabase }, { getAuthService }] = await Promise.all([
         import('../services/core/databaseService'),
         import('../services/auth/authService'),
       ]);
+      const db = getDatabase();
       const userId = getAuthService().getCurrentUser()?.id ?? null;
-      sourceArchivedInDb = getDatabase().getSession(sourceSessionId, { userId })?.status === 'archived';
+      const owned = db.getSession(sessionId, { userId });
+      if (owned) {
+        if (owned.status === 'archived' || owned.modelConfig) return owned;
+      } else if (db.getSession(sessionId, { includeDeleted: true })) {
+        // Soft-deleted or owned by another user in SQLite: treat as unavailable without loading messages.
+        return null;
+      }
     } catch {
       // Isolated unit tests that mock only SessionManager without SQLite fall through below.
     }
-  }
-  const rawSourceSession = sourceSessionId && !sourceArchivedInDb
-    ? await sessionManager.getSession(sourceSessionId).catch(() => null)
-    : null;
+    return sessionManager.getSession(sessionId).catch(() => null);
+  };
+  const rawSourceSession = sourceSessionId ? await readSessionMetadata(sourceSessionId) : null;
   const sourceSession = rawSourceSession?.status === 'archived' ? null : rawSourceSession;
-  const currentSession = currentSessionId
-    ? await sessionManager.getSession(currentSessionId)
+  const currentSession = !sourceSession && currentSessionId && currentSessionId !== sourceSessionId
+    ? await readSessionMetadata(currentSessionId)
     : null;
   const baseSession = sourceSession ?? currentSession;
   const sessionType = getCronAgentSessionType(action);

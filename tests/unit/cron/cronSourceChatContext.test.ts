@@ -6,8 +6,9 @@ import Database from 'better-sqlite3';
 import { applySessionsMigrations } from '../../../src/host/services/core/database/migrations';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { applyConversationBranchSchema } from '../../../src/host/services/core/database/schemaConversationBranch';
+import { applySessionAutomationsNullableSourceMigration } from '../../../src/host/services/core/database/migrations/sessionAutomations';
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
-import type { AgentAction, CronJobDefinition } from '../../../src/shared/contract/cron';
+import type { AgentAction, CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
 import type { Message, Session } from '../../../src/shared/contract';
 import { CRON_SOURCE_CHAT_CONTEXT } from '../../../src/shared/constants';
 import { stripCronPromptDecoration } from '../../../src/shared/cronRunMessage';
@@ -26,6 +27,13 @@ const state = vi.hoisted(() => ({
   orchestratorMessages: [] as Message[],
   policyRules: [] as Array<Record<string, unknown>>,
   getMessagesSpy: null as MockInstance<SessionRepository['getMessages']> | null,
+  getRecentMessagesSpy: null as MockInstance<SessionRepository['getRecentMessages']> | null,
+  getRecentConversationalMessagesSpy: null as MockInstance<SessionRepository['getRecentConversationalMessages']> | null,
+}));
+
+vi.mock('../../../src/host/platform', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/platform')>()),
+  broadcastToRenderer: vi.fn(),
 }));
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
@@ -35,6 +43,10 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
       state.sessionRepo!.getSession(sessionId, options),
     getMessages: (sessionId: string, limit?: number, offset?: number) =>
       state.sessionRepo!.getMessages(sessionId, limit, offset),
+    getRecentMessages: (sessionId: string, count: number) =>
+      state.sessionRepo!.getRecentMessages(sessionId, count),
+    getRecentConversationalMessages: (sessionId: string, limit: number) =>
+      state.sessionRepo!.getRecentConversationalMessages(sessionId, limit),
     addMessage: (sessionId: string, message: Message) =>
       state.sessionRepo!.addMessage(sessionId, message),
   }),
@@ -71,14 +83,14 @@ vi.mock('../../../src/host/cron/cronAgentRoleContext', () => ({
 
 const sessionManagerStub = {
   getCurrentSessionId: () => state.currentSessionId,
-  getSession: async (sessionId: string) => {
+  getSession: vi.fn(async (sessionId: string) => {
     const stored = state.sessionRepo!.getSession(sessionId, { userId: state.currentUserId });
     if (!stored) return null;
     return {
       ...stored,
       messages: state.sessionRepo!.getMessages(sessionId),
     };
-  },
+  }),
   createSession: async (input: Record<string, unknown>) => {
     const id = `cron-run-${state.createdSessions.length + 1}`;
     const now = Date.now();
@@ -161,6 +173,12 @@ vi.mock('../../../src/host/task', () => ({
 
 import { executeCronAgentAction, type CronAgentActionHost } from '../../../src/host/cron/cronAgentAction';
 import type { CronAgentActionResult } from '../../../src/host/cron/cronNormalizers';
+import { CronService } from '../../../src/host/cron/cronService';
+import {
+  recordCronAutomationCreated,
+  recordCronAutomationExecution,
+} from '../../../src/host/cron/cronAutomationBridge';
+import { getSessionAutomationService } from '../../../src/host/services/sessionAutomation';
 
 function makeDefinition(overrides: Partial<CronJobDefinition> = {}, prompt = '每天 9 点把我们刚才聊的选题再查一遍新进展'): CronJobDefinition {
   const action: AgentAction = {
@@ -207,6 +225,7 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     } as unknown as ReturnType<typeof createLogger>;
     applySchema(db, logger);
     applySessionsMigrations(db, logger);
+    applySessionAutomationsNullableSourceMigration(db, logger);
     applyConversationBranchSchema(db, { backfillLegacy: false });
     const repo = new SessionRepository(db);
     state.db = db;
@@ -220,11 +239,16 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     state.orchestratorMessages = [];
     state.policyRules = [];
     state.assistantReply = '已完成检查。\n<cron_summary>\nurgency: fyi\n已检查两个选题的新进展。\n</cron_summary>';
+    sessionManagerStub.getSession.mockClear();
     state.getMessagesSpy = vi.spyOn(repo, 'getMessages');
+    state.getRecentMessagesSpy = vi.spyOn(repo, 'getRecentMessages');
+    state.getRecentConversationalMessagesSpy = vi.spyOn(repo, 'getRecentConversationalMessages');
   });
 
   afterEach(() => {
     state.getMessagesSpy?.mockRestore();
+    state.getRecentMessagesSpy?.mockRestore();
+    state.getRecentConversationalMessagesSpy?.mockRestore();
     state.db?.close();
   });
 
@@ -291,6 +315,13 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     const beforeSession = state.sessionRepo!.getSession('source-chat-1');
     expect(beforeSession?.updatedAt).toBe(initialUpdatedAt);
 
+    // Realistic focus: user is still viewing the source conversation when the cron job runs.
+    state.currentSessionId = 'source-chat-1';
+    state.getMessagesSpy!.mockClear();
+    state.getRecentMessagesSpy!.mockClear();
+    state.getRecentConversationalMessagesSpy!.mockClear();
+    sessionManagerStub.getSession.mockClear();
+
     // Preapproval rule whose phrase appears ONLY inside <source_conversation>, NOT in action.prompt.
     state.policyRules = [{
       id: 'user-rule-1',
@@ -306,6 +337,19 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     const host = makeHost(delivered);
 
     const runResult = await executeCronAgentAction(host, definition, definition.action as AgentAction, 'exec-live-1') as CronAgentActionResult;
+
+    // Bounded query at repository boundary: zero unbounded getMessages / sessionManager.getSession reads on sourceSessionId.
+    expect(state.getMessagesSpy!.mock.calls.filter(([id]) => id === 'source-chat-1')).toHaveLength(0);
+    expect(state.getRecentMessagesSpy!.mock.calls.filter(([id]) => id === 'source-chat-1')).toHaveLength(0);
+    expect(sessionManagerStub.getSession.mock.calls.filter(([id]) => id === 'source-chat-1')).toHaveLength(0);
+    expect(state.getRecentConversationalMessagesSpy!.mock.calls).toEqual([
+      ['source-chat-1', CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES],
+    ]);
+    const returnedBoundedRows = state.getRecentConversationalMessagesSpy!.mock.results[0]?.value as Message[];
+    expect(returnedBoundedRows).toHaveLength(CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES);
+    expect(returnedBoundedRows.map((m) => m.id)).toEqual(
+      Array.from({ length: CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES }, (_, idx) => `m-${idx + 5}`),
+    );
 
     // ①(a) Fresh readOnly run session created; sourceSession untouched in message count & updated_at.
     expect(runResult.sessionId).not.toBe('source-chat-1');
@@ -409,6 +453,8 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     // Zero reads of sourceSessionId messages (even during createCronAgentSession when archived).
     const sourceMessageReads = state.getMessagesSpy!.mock.calls.filter(([id]) => id === 'source-chat-1');
     expect(sourceMessageReads).toHaveLength(0);
+    expect(state.getRecentConversationalMessagesSpy!.mock.calls.filter(([id]) => id === 'source-chat-1')).toHaveLength(0);
+    expect(sessionManagerStub.getSession.mock.calls.filter(([id]) => id === 'source-chat-1')).toHaveLength(0);
 
     // Archived/deleted source session does not donate its workingDirectory or modelConfig, and disables memory to prevent indirect recall leaks.
     const createdCronSession = state.sessionRepo!.getSession(runResult.sessionId);
@@ -463,7 +509,260 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
 
     const sourceReads = state.getMessagesSpy!.mock.calls.filter(([id]) => id === 'source-chat-1');
     expect(sourceReads).toHaveLength(0);
+    expect(state.getRecentConversationalMessagesSpy!.mock.calls.filter(([id]) => id === 'source-chat-1')).toHaveLength(0);
     expect(state.sentPrompts[0]).not.toContain('OTHER_USER_PRIVATE_DISCUSSION');
     expect(runResult.digest?.summary).toContain('来源对话已不可用');
+  });
+
+  it('④ repository getRecentConversationalMessages applies SQL LIMIT after eligibility filtering and returns chronological order', () => {
+    seedSourceSession('source-long');
+    for (let i = 1; i <= 40; i += 1) {
+      addSourceMessage('source-long', {
+        id: `turn-${i}`,
+        role: i % 2 === 1 ? 'user' : 'assistant',
+        content: `Eligible turn ${i}`,
+        timestamp: 1000 + i,
+      });
+    }
+    // Add 15 trailing non-eligible rows so a naive LIMIT without SQL eligibility predicates would drop eligible turns.
+    for (let i = 1; i <= 5; i += 1) {
+      addSourceMessage('source-long', { id: `trail-tool-${i}`, role: 'tool', content: `tool-${i}`, timestamp: 5000 + i });
+      addSourceMessage('source-long', { id: `trail-meta-${i}`, role: 'assistant', isMeta: true, content: `meta-${i}`, timestamp: 6000 + i });
+      addSourceMessage('source-long', {
+        id: `trail-auto-${i}`,
+        role: 'assistant',
+        content: `auto-${i}`,
+        timestamp: 7000 + i,
+        metadata: { source: 'automation' } as unknown as Message['metadata'],
+      });
+    }
+    addSourceMessage('source-long', { id: 'trail-rewound', role: 'user', visibility: 'rewound', content: 'rewound', timestamp: 8000 });
+    addSourceMessage('source-long', { id: 'trail-blank', role: 'user', content: '   \r\n\t ', timestamp: 8001 });
+    addSourceMessage('source-long', { id: 'trail-compacted', role: 'assistant', content: 'compacted', timestamp: 8002, metadata: { compacted: true } as unknown as Message['metadata'] });
+
+    const bounded = state.sessionRepo!.getRecentConversationalMessages('source-long', CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES);
+    expect(bounded).toHaveLength(CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES);
+    expect(bounded.map((m) => m.id)).toEqual(
+      Array.from({ length: CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES }, (_, idx) => `turn-${40 - CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES + 1 + idx}`),
+    );
+    // Chronological order preserved.
+    for (let i = 1; i < bounded.length; i += 1) {
+      expect(bounded[i].timestamp).toBeGreaterThan(bounded[i - 1].timestamp);
+    }
+  });
+
+  it('② zero execution-receipt rows (including is_meta=1) are written into live, archived, or deleted source conversations through the automation bridge', async () => {
+    const queryAllRawRows = (sessionId: string) => state.db!.prepare(
+      'SELECT id, role, is_meta, visibility, content FROM messages WHERE session_id = ? ORDER BY rowid ASC',
+    ).all(sessionId) as Array<{ id: string; role: string; is_meta: number; visibility: string; content: string }>;
+
+    const queryUpdatedAt = (sessionId: string) => (state.db!.prepare(
+      'SELECT updated_at FROM sessions WHERE id = ?',
+    ).get(sessionId) as { updated_at: number }).updated_at;
+
+    // 1) Live source conversation + chat-created routine
+    seedSourceSession('source-live');
+    addSourceMessage('source-live', { id: 'live-u1', role: 'user', content: '聊聊本地优先 AI 笔记和小团队周报摘要', timestamp: 1001 });
+    addSourceMessage('source-live', { id: 'live-a1', role: 'assistant', content: '好的，已记下这两个选题。', timestamp: 1002 });
+
+    const liveDef = makeDefinition({
+      id: 'job-live-readonly',
+      action: { type: 'agent', agentType: 'default', prompt: '每天 9 点查新进展', context: { sourceSessionId: 'source-live' } },
+      metadata: { sourceSessionId: 'source-live', createdVia: 'slash_schedule' },
+    });
+    await recordCronAutomationCreated(liveDef, (d) => d);
+
+    // Snapshot ALL rows (including any is_meta=1 creation receipt) and updated_at BEFORE running the job.
+    const liveRowsBefore = queryAllRawRows('source-live');
+    const liveUpdatedBefore = queryUpdatedAt('source-live');
+
+    const liveDelivered: Array<{ result: unknown; executionId?: string }> = [];
+    const liveResult = await executeCronAgentAction(makeHost(liveDelivered), liveDef, liveDef.action as AgentAction, 'exec-live-zero-write') as CronAgentActionResult;
+    const liveExecution: CronJobExecution = {
+      id: 'exec-live-zero-write',
+      jobId: liveDef.id,
+      status: 'completed',
+      scheduledAt: Date.now(),
+      startedAt: Date.now(),
+      completedAt: Date.now(),
+      retryAttempt: 0,
+      sessionId: liveResult.sessionId,
+      result: liveResult,
+    };
+    await recordCronAutomationExecution(liveDef, liveExecution, (d) => d);
+
+    // All source rows (including is_meta=1) and updated_at are completely untouched.
+    expect(queryAllRawRows('source-live')).toEqual(liveRowsBefore);
+    expect(queryUpdatedAt('source-live')).toBe(liveUpdatedBefore);
+    expect(queryAllRawRows('source-live').some((row) => row.id.startsWith('automation:execution:'))).toBe(false);
+    // Separate read-only run session & automation review record are still persisted.
+    expect(liveResult.sessionId).not.toBe('source-live');
+    expect(state.sessionRepo!.getSession(liveResult.sessionId)?.readOnly).toBe(true);
+    const liveAutomation = getSessionAutomationService().getBySourceRef('cron', liveDef.id);
+    expect(liveAutomation?.resultSessionId).toBe(liveResult.sessionId);
+    expect(liveAutomation?.config?.pendingReview?.resultSessionId).toBe(liveResult.sessionId);
+
+    // 2) Archived source conversation — unavailable completion writes zero rows to source
+    state.sessionRepo!.archiveSession('source-live');
+    const archivedRowsBefore = queryAllRawRows('source-live');
+    const archivedUpdatedBefore = queryUpdatedAt('source-live');
+
+    const archivedDelivered: Array<{ result: unknown; executionId?: string }> = [];
+    const archivedResult = await executeCronAgentAction(makeHost(archivedDelivered), liveDef, liveDef.action as AgentAction, 'exec-archived-zero-write') as CronAgentActionResult;
+    await recordCronAutomationExecution(liveDef, {
+      id: 'exec-archived-zero-write',
+      jobId: liveDef.id,
+      status: 'completed',
+      scheduledAt: Date.now(),
+      startedAt: Date.now(),
+      completedAt: Date.now(),
+      retryAttempt: 0,
+      sessionId: archivedResult.sessionId,
+      result: archivedResult,
+    }, (d) => d);
+
+    expect(queryAllRawRows('source-live')).toEqual(archivedRowsBefore);
+    expect(queryUpdatedAt('source-live')).toBe(archivedUpdatedBefore);
+    expect(archivedResult.digest?.summary).toContain('来源对话已不可用');
+    expect(getSessionAutomationService().getBySourceRef('cron', liveDef.id)?.resultSessionId).toBe(archivedResult.sessionId);
+
+    // 3) Deleted source conversation — unavailable completion writes zero rows to source
+    seedSourceSession('source-deleted');
+    addSourceMessage('source-deleted', { id: 'del-u1', role: 'user', content: 'PRIVATE_DELETED_TOPIC', timestamp: 2001 });
+    const deletedDef = makeDefinition({
+      id: 'job-deleted-readonly',
+      action: { type: 'agent', agentType: 'default', prompt: '每天 9 点查新进展', context: { sourceSessionId: 'source-deleted' } },
+      metadata: { sourceSessionId: 'source-deleted', createdVia: 'slash_schedule' },
+    });
+    await recordCronAutomationCreated(deletedDef, (d) => d);
+    state.sessionRepo!.deleteSession('source-deleted');
+    const deletedRowsBefore = queryAllRawRows('source-deleted');
+    const deletedUpdatedBefore = queryUpdatedAt('source-deleted');
+
+    const deletedDelivered: Array<{ result: unknown; executionId?: string }> = [];
+    const deletedResult = await executeCronAgentAction(makeHost(deletedDelivered), deletedDef, deletedDef.action as AgentAction, 'exec-deleted-zero-write') as CronAgentActionResult;
+    await recordCronAutomationExecution(deletedDef, {
+      id: 'exec-deleted-zero-write',
+      jobId: deletedDef.id,
+      status: 'completed',
+      scheduledAt: Date.now(),
+      startedAt: Date.now(),
+      completedAt: Date.now(),
+      retryAttempt: 0,
+      sessionId: deletedResult.sessionId,
+      result: deletedResult,
+    }, (d) => d);
+
+    expect(queryAllRawRows('source-deleted')).toEqual(deletedRowsBefore);
+    expect(queryUpdatedAt('source-deleted')).toBe(deletedUpdatedBefore);
+    expect(deletedResult.digest?.summary).toContain('来源对话已不可用');
+    expect(getSessionAutomationService().getBySourceRef('cron', deletedDef.id)?.resultSessionId).toBe(deletedResult.sessionId);
+  });
+
+  it('② CronService.triggerJob exercises normal and unavailable completions with zero source-session message writes (including is_meta=1) while persisting run session and run history', async () => {
+    const queryAllRawRows = (sessionId: string) => state.db!.prepare(
+      'SELECT id, role, is_meta, visibility, content FROM messages WHERE session_id = ? ORDER BY rowid ASC',
+    ).all(sessionId) as Array<{ id: string; role: string; is_meta: number; visibility: string; content: string }>;
+    const queryUpdatedAt = (sessionId: string) => (state.db!.prepare(
+      'SELECT updated_at FROM sessions WHERE id = ?',
+    ).get(sessionId) as { updated_at: number }).updated_at;
+
+    const cronService = new CronService();
+    try {
+      seedSourceSession('svc-source-1');
+      addSourceMessage('svc-source-1', { id: 'svc-u1', role: 'user', content: '讨论本地优先 AI 笔记和小团队周报摘要', timestamp: 1001 });
+      addSourceMessage('svc-source-1', { id: 'svc-a1', role: 'assistant', content: '已记录这两个选题。', timestamp: 1002 });
+
+      const job = await cronService.createJob({
+        name: '选题每日追踪',
+        scheduleType: 'cron',
+        schedule: { type: 'cron', expression: '0 9 * * *' },
+        runsOn: 'local',
+        action: {
+          type: 'agent',
+          agentType: 'default',
+          prompt: '每天 9 点把我们刚才聊的选题再查一遍新进展',
+          context: { sourceSessionId: 'svc-source-1' },
+        },
+        enabled: true,
+        metadata: { sourceSessionId: 'svc-source-1', createdVia: 'slash_schedule' },
+      });
+
+      // Normal completion (live source chat)
+      const liveRowsBefore = queryAllRawRows('svc-source-1');
+      const liveUpdatedBefore = queryUpdatedAt('svc-source-1');
+      state.getMessagesSpy!.mockClear();
+      state.getRecentConversationalMessagesSpy!.mockClear();
+      sessionManagerStub.getSession.mockClear();
+
+      const liveExec = await cronService.triggerJob(job.id);
+      expect(liveExec.status).toBe('completed');
+      expect(liveExec.sessionId).toBeTruthy();
+      expect(liveExec.sessionId).not.toBe('svc-source-1');
+      expect(queryAllRawRows('svc-source-1')).toEqual(liveRowsBefore);
+      expect(queryUpdatedAt('svc-source-1')).toBe(liveUpdatedBefore);
+      expect(state.getMessagesSpy!.mock.calls.filter(([id]) => id === 'svc-source-1')).toHaveLength(0);
+      expect(sessionManagerStub.getSession.mock.calls.filter(([id]) => id === 'svc-source-1')).toHaveLength(0);
+      expect(state.getRecentConversationalMessagesSpy!.mock.calls).toEqual([
+        ['svc-source-1', CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES],
+      ]);
+      expect(state.sessionRepo!.getSession(liveExec.sessionId!)?.readOnly).toBe(true);
+      expect(getSessionAutomationService().getBySourceRef('cron', job.id)?.resultSessionId).toBe(liveExec.sessionId);
+
+      // Unavailable completion (archived source chat)
+      state.sessionRepo!.archiveSession('svc-source-1');
+      const archivedRowsBefore = queryAllRawRows('svc-source-1');
+      const archivedUpdatedBefore = queryUpdatedAt('svc-source-1');
+      state.getMessagesSpy!.mockClear();
+      state.getRecentConversationalMessagesSpy!.mockClear();
+
+      const archivedExec = await cronService.triggerJob(job.id);
+      expect(archivedExec.status).toBe('completed');
+      expect(archivedExec.sessionId).toBeTruthy();
+      expect(archivedExec.sessionId).not.toBe('svc-source-1');
+      expect(queryAllRawRows('svc-source-1')).toEqual(archivedRowsBefore);
+      expect(queryUpdatedAt('svc-source-1')).toBe(archivedUpdatedBefore);
+      expect(state.getMessagesSpy!.mock.calls.filter(([id]) => id === 'svc-source-1')).toHaveLength(0);
+      expect(state.getRecentConversationalMessagesSpy!.mock.calls.filter(([id]) => id === 'svc-source-1')).toHaveLength(0);
+      expect((archivedExec.result as CronAgentActionResult | undefined)?.digest?.summary).toContain('来源对话已不可用');
+
+      // Run history persisted in cron_executions
+      const execRows = state.db!.prepare(
+        'SELECT id, status, session_id FROM cron_executions WHERE job_id = ? ORDER BY rowid ASC',
+      ).all(job.id) as Array<{ id: string; status: string; session_id: string }>;
+      expect(execRows).toHaveLength(2);
+      expect(execRows.map((row) => row.status)).toEqual(['completed', 'completed']);
+      expect(execRows.every((row) => row.session_id && row.session_id !== 'svc-source-1')).toBe(true);
+
+      // Unavailable completion (deleted source chat)
+      seedSourceSession('svc-source-deleted');
+      addSourceMessage('svc-source-deleted', { id: 'svc-del-u1', role: 'user', content: 'DELETED_ONLY_SECRET_TOPIC', timestamp: 2001 });
+      const deletedJob = await cronService.createJob({
+        name: '已删对话追踪',
+        scheduleType: 'cron',
+        schedule: { type: 'cron', expression: '0 9 * * *' },
+        runsOn: 'local',
+        action: {
+          type: 'agent',
+          agentType: 'default',
+          prompt: '每天 9 点把我们刚才聊的选题再查一遍新进展',
+          context: { sourceSessionId: 'svc-source-deleted' },
+        },
+        enabled: true,
+        metadata: { sourceSessionId: 'svc-source-deleted', createdVia: 'slash_schedule' },
+      });
+      state.sessionRepo!.deleteSession('svc-source-deleted');
+      const deletedRowsBefore = queryAllRawRows('svc-source-deleted');
+      const deletedUpdatedBefore = queryUpdatedAt('svc-source-deleted');
+
+      const deletedExec = await cronService.triggerJob(deletedJob.id);
+      expect(deletedExec.status).toBe('completed');
+      expect(queryAllRawRows('svc-source-deleted')).toEqual(deletedRowsBefore);
+      expect(queryUpdatedAt('svc-source-deleted')).toBe(deletedUpdatedBefore);
+      expect((deletedExec.result as CronAgentActionResult | undefined)?.digest?.summary).toContain('来源对话已不可用');
+      expect(getSessionAutomationService().getBySourceRef('cron', deletedJob.id)?.resultSessionId).toBe(deletedExec.sessionId);
+    } finally {
+      await cronService.shutdown();
+    }
   });
 });

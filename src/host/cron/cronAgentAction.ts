@@ -52,6 +52,7 @@ import {
   sourceChatUnavailableNoticeFor,
   withCronSourceChatUnavailablePushNotice,
 } from './cronSourceChatContext';
+import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
@@ -237,6 +238,7 @@ export async function executeCronAgentAction(
   const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
   const mailReplyScope = mailForward?.replyTo ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
   const toolScope = { optInPersonalSkillIds, ...mailReplyScope };
+  const sourceChatContextReadOnly = !mailForward && Boolean(cronSourceSessionIdFromDefinition(definition, action));
   const sourceChatContext = loadCronSourceChatContext(definition, action, mailForward);
   const sourceChatUnavailable = sourceChatContext?.kind === 'unavailable';
   orchestrator.setExecutionTopology('async_agent');
@@ -489,6 +491,7 @@ export async function executeCronAgentAction(
   const costUsd = costMeter.getCostUsd();
   return {
     ...actionResult,
+    ...(sourceChatContextReadOnly ? { sourceChatContextReadOnly: true } : {}),
     ...(resolvedPermissionDenied ? { permissionDenied: resolvedPermissionDenied } : {}),
     ...(unattendedApprovalDenials.length > 0 ? { unattendedApprovalDenials } : {}),
     ...(eventDecisions.length > 0 ? { eventDecisions } : {}),

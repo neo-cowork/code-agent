@@ -23,7 +23,7 @@ import {
 } from './sessionRepositoryParsers';
 import { sanitizeConversationMessageSnapshot } from '../conversationMessageSnapshot';
 import * as sidecarState from './sessionRepositorySidecarState';
-import { getLatestUserAuthorId as readLatestUserAuthorId, serializeMessageMetadata } from './sessionRepositoryParsers';
+import { getLatestUserAuthorId as readLatestUserAuthorId, readRecentConversationalMessages, serializeMessageMetadata } from './sessionRepositoryParsers';
 import { ConversationBranchRepository } from './ConversationBranchRepository';
 import { SessionFtsRepository } from './SessionFtsRepository';
 import {
@@ -803,6 +803,10 @@ export class SessionRepository {
     const rows = stmt.all(sessionId, count) as SQLiteRow[];
 
     return rows.reverse().map((row) => rowToMessage(row));
+  }
+
+  getRecentConversationalMessages(sessionId: string, limit: number): Message[] {
+    return readRecentConversationalMessages(this.db, sessionId, limit);
   }
 
   getMessagesBefore(
