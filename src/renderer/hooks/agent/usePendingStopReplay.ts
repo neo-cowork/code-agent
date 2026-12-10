@@ -21,7 +21,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useTerminalRunGuardStore } from '../../stores/terminalRunGuardStore';
 import { createLogger } from '../../utils/logger';
-import { useSessionTurnActive } from '../useSessionTurnActive';
+import { isSessionTurnActiveNow, useSessionTurnActive } from '../useSessionTurnActive';
 import {
   getLatestNonMetaUserMessageId,
   hasActiveInFlightSendStop,
@@ -135,7 +135,13 @@ export async function deliverAgentCancel(input: {
       ? input.userMessageId
       : (latchedSend?.clientMessageId ?? getLatestNonMetaUserMessageId(sessionStore.messages));
     const resume = sessionStore.sessions.find((session) => session.id === sessionId)?.durableResume;
-    let knownRunId = resolveKnownRunId(sessionId, input.runId) ?? (resume?.quotaWait ? resume.runId : undefined);
+    const turnActive = Boolean(latchedSend) || isSessionTurnActiveNow(sessionId);
+    const resolvedRunId = resolveKnownRunId(sessionId, input.runId);
+    let knownRunId = !input.runId && turnActive && resume?.quotaWait && resolvedRunId === resume.runId
+      ? undefined
+      : resolvedRunId;
+    const quotaWaitRunId = knownRunId ?? (resume?.quotaWait ? resume.runId : undefined);
+    let settledRunId: string | undefined;
 
     const currentState = useTaskStore.getState().sessionStates[sessionId];
     useTaskStore.getState().updateSessionState(sessionId, {
@@ -152,6 +158,9 @@ export async function deliverAgentCancel(input: {
         },
         requestCancel: async (selector) => {
           const response = await invokeAgentCancel(selector);
+          if (response?.runId) {
+            settledRunId = response.runId;
+          }
           if (isNoActiveRunCancelResponse(response) && hasActiveInFlightSendStop(sessionId)) {
             logger.debug('Holding latched stop while send-message registers active run', {
               sessionId,
@@ -175,7 +184,8 @@ export async function deliverAgentCancel(input: {
         markLatestUserMessageRunCancelled(settledAt, sessionId, userMessageId);
         useTaskStore.getState().updateSessionState(sessionId, { status: 'cancelled' });
         setSessionProcessing(sessionId, false);
-        clearCancelledQuotaWait(sessionId, knownRunId);
+        clearCancelledQuotaWait(sessionId, settledRunId ?? knownRunId);
+        clearCancelledQuotaWait(sessionId, quotaWaitRunId);
         if (typeof window !== 'undefined' && window.domainAPI) {
           void useSessionStore.getState().loadSessions({ silent: true });
         }
