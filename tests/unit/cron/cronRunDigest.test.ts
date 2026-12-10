@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { buildCronAgentPrompt } from '../../../src/host/cron/cronAgentPrompt';
-import { countPendingReviewByTask, extractCronAlertText, groupRunsByTask, parseCronRunDigest } from '../../../src/shared/cronRunDigest';
+import { countPendingReviewByTask, extractCronAlertText, groupRunsByTask, parseCronRunDigest, readCronDigestReason } from '../../../src/shared/cronRunDigest';
 import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
 import { readableCronRunText, splitCronRunMessage } from '../../../src/shared/cronRunMessage';
 
@@ -129,6 +129,82 @@ describe('parseCronRunDigest', () => {
     )).toEqual({ summary: 'first', artifacts: ['/a'] });
     expect(parseCronRunDigest(null)).toEqual({ artifacts: [] });
     expect(parseCronRunDigest(undefined)).toEqual({ artifacts: [] });
+  });
+});
+
+// N-FIX-CRON-DIGEST-STRIP-OUTCOME-DONE：模型顺手多写的 outcome: done 是机器行，和 outcome: not_done
+// 一样不进落库摘要；修复前已落库的摘要由 readCronDigestReason 在读取时剥掉。
+describe('bare outcome: done machine line', () => {
+  const reason = '本周五借还登记已核对，无逾期设备。';
+  const longReason = '本周借还登记已逐条核对，'.repeat(90) + '最后一条也有登记。';
+
+  it.each([
+    ['angle block', `<cron_summary>urgency: fyi\n${reason}\noutcome: done</cron_summary>`, { summary: `urgency: fyi\n${reason}` }],
+    ['bracket block', `[cron_summary]urgency: fyi\n${reason}\noutcome: done[/cron_summary]`, { summary: reason, fullSummary: `urgency: fyi\n${reason}` }],
+    ['angle block, CRLF, padded with spaces and a tab', `<cron_summary>urgency: fyi\r\n${reason}\r\n  outcome: done \t\r\n</cron_summary>`, { summary: `urgency: fyi\n${reason}` }],
+    ['bracket block, CRLF, inner spaces, mixed case', `[cron_summary]urgency: fyi\r\n${reason}\r\n OuTcOmE : DoNe \r\n[/cron_summary]`, { summary: reason, fullSummary: `urgency: fyi\n${reason}` }],
+    ['angle block, tabs, upper case, first line', `<cron_summary>\n\tOUTCOME:\tDONE\t\n${reason}</cron_summary>`, { summary: reason }],
+    ['bracket block, title case, between two sentences', `[cron_summary]${reason}\nOutcome: Done\n登记表已更新。[/cron_summary]`, { summary: `${reason}\n登记表已更新。` }],
+  ])('keeps the bare line out of the stored digest (%s)', (_name, reply, expected) => {
+    expect(parseCronRunDigest(reply)).toEqual({ artifacts: [], ...expected });
+  });
+
+  it.each([
+    ['<cron_summary>', '</cron_summary>', 'urgency: fyi\n'],
+    ['[cron_summary]', '[/cron_summary]', ''],
+  ])('keeps the bare line out of the preview and the full summary of a long %s block', (open, close, head) => {
+    const full = head + longReason;
+    const leading = parseCronRunDigest(`${open}${head}OUTCOME: DONE\n${longReason}${close}`);
+    const trailing = parseCronRunDigest(`${open}${head}${longReason}\n  outcome: done  ${close}`);
+    for (const digest of [leading, trailing]) {
+      expect(digest.fullSummary).toBe(full);
+      expect(digest.summary.length).toBeLessThanOrEqual(1000);
+      expect(digest.summary.endsWith('…')).toBe(true);
+      expect(full.startsWith(digest.summary.slice(0, -1))).toBe(true);
+      expect(digest.notDone).toBeUndefined();
+      expect(JSON.stringify(digest)).not.toMatch(/outcome/i);
+    }
+  });
+
+  it.each([
+    [`<cron_summary>urgency: can_wait\n${reason}\noutcome: not_done</cron_summary>`, { notDone: true, artifacts: [], summary: `urgency: can_wait\n${reason}` }],
+    [`[cron_summary]urgency: can_wait\r\n${reason}\r\n  OuTcOmE: NoT_DoNe \r\n[/cron_summary]`, { notDone: true, artifacts: [], summary: reason, fullSummary: `urgency: can_wait\n${reason}` }],
+  ])('still marks the run not done and drops its line (%s)', (reply, expected) => {
+    expect(parseCronRunDigest(reply)).toEqual(expected);
+  });
+
+  it('lets outcome: not_done decide when the model writes both lines', () => {
+    expect(parseCronRunDigest(`<cron_summary>urgency: fyi\n${reason}\noutcome: done\noutcome: not_done</cron_summary>`))
+      .toEqual({ notDone: true, artifacts: [], summary: `urgency: fyi\n${reason}` });
+    expect(parseCronRunDigest(`<cron_summary>urgency: fyi\n${reason}\noutcome: not_done\noutcome: done</cron_summary>`))
+      .toEqual({ notDone: true, artifacts: [], summary: `urgency: fyi\n${reason}` });
+  });
+});
+
+describe('readCronDigestReason with a digest persisted by an earlier build', () => {
+  const reason = '本周五借还登记已核对，无逾期设备。';
+
+  it('drops the bare outcome: done line stored in the summary', () => {
+    expect(readCronDigestReason({ summary: `${reason}\noutcome: done`, artifacts: [] })).toBe(reason);
+    expect(readCronDigestReason({ summary: `${reason}\n  OuTcOmE : DoNe \r\n`, artifacts: [] })).toBe(reason);
+    expect(readCronDigestReason({ summary: '预览', fullSummary: `urgency: fyi\n${reason}\noutcome: done` })).toBe(reason);
+    expect(readCronDigestReason({ summary: `登记表尚未更新。\noutcome: done\n${reason}` })).toBe(`登记表尚未更新。\n${reason}`);
+  });
+
+  it('returns undefined when the machine line is all that remains', () => {
+    expect(readCronDigestReason({ summary: 'outcome: done' })).toBeUndefined();
+    expect(readCronDigestReason({ summary: 'urgency: fyi\n\tOUTCOME:\tDONE\t' })).toBeUndefined();
+  });
+
+  it('keeps outcome wording that belongs to a sentence', () => {
+    expect(readCronDigestReason({ summary: '核对结果 outcome: done 已记入登记表。' })).toBe('核对结果 outcome: done 已记入登记表。');
+    expect(readCronDigestReason({ summary: `${reason}\noutcome: done 已写入台账。` })).toBe(`${reason}\noutcome: done 已写入台账。`);
+  });
+
+  it('leaves digests without a machine line untouched', () => {
+    expect(readCronDigestReason(undefined)).toBeUndefined();
+    expect(readCronDigestReason({ artifacts: [] })).toBeUndefined();
+    expect(readCronDigestReason({ summary: reason, artifacts: [] })).toBe(reason);
   });
 });
 
