@@ -192,7 +192,7 @@ function toolNode(toolCallId: string, result: ToolResult, args: ToolCall['argume
   };
 }
 
-/** 渲染真实 ToolStepGroup，取这一步的组头和原因行（组头 data-testid 的兄弟节点）。 */
+/** 渲染真实 ToolStepGroup，取这一步的组头和原因行（组头 data-testid 的兄弟节点），并展开取 ToolDetails 详情面板自身节点。 */
 function renderStep(
   toolCallId: string,
   result: ToolResult,
@@ -200,7 +200,7 @@ function renderStep(
   args = { command: `rm ${toolCallId}.txt`, description: `Delete ${toolCallId}.txt` },
 ) {
   i18nState.lang = lang;
-  const { container, getByTestId, queryByTestId, unmount } = render(
+  const { container, getByTestId, unmount } = render(
     <ToolStepGroup nodes={[toolNode(toolCallId, result, args)]} sessionId={SESSION} />,
   );
   const head = getByTestId('tool-group-head-label');
@@ -213,10 +213,14 @@ function renderStep(
   const row = getByTestId('tool-call-row-Bash');
   fireEvent.click(row);
   expect(row.getAttribute('aria-expanded')).toBe('true');
+  const panel = row.parentElement?.lastElementChild;
+  const copyBtn = getByTestId('tool-error-copy');
+  expect(panel).not.toBe(row);
+  expect(panel?.contains(copyBtn)).toBe(true);
   const details = {
-    text: container.textContent ?? '',
-    copy: Boolean(queryByTestId('tool-error-copy')),
-    retry: Boolean(queryByTestId('tool-error-retry')),
+    text: panel!.textContent ?? '',
+    copy: Boolean(panel!.querySelector('[data-testid="tool-error-copy"]')),
+    retry: Boolean(panel!.querySelector('[data-testid="tool-error-retry"]')),
   };
   unmount();
   return { ...step, details };
@@ -303,6 +307,7 @@ describe('改向作废第二张删除卡（/interrupt → supersedeForegroundInt
       const cardText = details.text;
       expect(cardText).toContain(table.toolStepHumanize.notRunPrefix);
       expect(cardText).toContain(table.decisionCard.permission.settledSuperseded);
+      expect(cardText).not.toContain(table.toolStepHumanize.cancelledWhileAwaitingApproval);
       expect(cardText).not.toContain(table.rendererHumanPipe.toolDetails.genericErrorDetail);
       expect(cardText).not.toContain(table.outcomeWords['failed-approval-denied'].timeline.reason);
       expect(details.copy).toBe(true);
@@ -326,6 +331,7 @@ describe('改向作废第二张删除卡（/interrupt → supersedeForegroundInt
     for (const [{ details }, table] of [[zhStored, zh], [enStored, en]] as const) {
       expect(details.text).toContain(table.toolStepHumanize.notRunPrefix);
       expect(details.text).toContain(table.decisionCard.permission.settledSuperseded);
+      expect(details.text).not.toContain(table.toolStepHumanize.cancelledWhileAwaitingApproval);
       expect(details.copy).toBe(true);
       expect(details.retry).toBe(false);
     }
@@ -392,6 +398,7 @@ describe('改向作废第二张删除卡（/interrupt → supersedeForegroundInt
       const supersededDetails = renderStep(superseded.toolCallId, storedSupersession!, lang).details;
       expect(supersededDetails.text).toContain(table.toolStepHumanize.notRunPrefix);
       expect(supersededDetails.text).toContain(table.decisionCard.permission.settledSuperseded);
+      expect(supersededDetails.text).not.toContain(table.toolStepHumanize.cancelledWhileAwaitingApproval);
       expect(supersededDetails.retry).toBe(false);
     }
   });
