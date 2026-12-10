@@ -847,7 +847,7 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
     const openedPaths: string[] = [];
     const strip = render(
       <ArtifactThumbStrip
-        items={[{ kind: 'file', label: SCREENSHOT_NAME, path: SCREENSHOT_PATH, ownerKind: 'tool', ownerLabel: 'computer_use' }]}
+        items={[{ kind: 'file', label: SCREENSHOT_NAME, path: SCREENSHOT_PATH, ownerKind: 'tool', ownerLabel: 'computer_use', role: 'deliverable' }]}
         previewItems={[]}
         unnamedLabel={lang === 'en' ? 'Unnamed' : '未命名'}
         onOpenFile={(filePath) => openedPaths.push(filePath)}
