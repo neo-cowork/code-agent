@@ -89,9 +89,24 @@ function isBoldOnlyLine(line: string): boolean {
 }
 
 /**
+ * 首段是标题时跟在它后面的正文开头：正文段切到 remaining 宽度；被截断时退到切口前最后
+ * 一个句末标点（保留标点）或换行（去掉换行），不停在半句话、半个列表项上；两样都没有
+ * 才按上限切。
+ */
+function bodyLeadWithin(body: string, remaining: number): string {
+  const head = sliceToWidth(body, remaining);
+  if (head.length >= body.length) return body;
+  const sentenceEnd = Math.max(head.lastIndexOf('。'), head.lastIndexOf('. '), head.lastIndexOf('！'), head.lastIndexOf('？'), head.lastIndexOf('! '), head.lastIndexOf('? '));
+  const lineEnd = head.lastIndexOf('\n');
+  const lead = lineEnd > sentenceEnd ? head.slice(0, lineEnd) : sentenceEnd > 0 ? head.slice(0, sentenceEnd + 1) : '';
+  return lead.trim() ? lead.trimEnd() : head.trimEnd();
+}
+
+/**
  * 回复不超限原样返回；超限则按段落累积不超限的前几段，首段本身超限时在该段内
  * 取最近的句末标点（找不到才按上限切），最后附固定提示。正文被截断时，甩在截
- * 断点前的尾部标题段（下面已没有内容）一并丢弃，避免群里出现孤标题。
+ * 断点前的尾部标题段（下面已没有内容）一并丢弃，避免群里出现孤标题；首段是标题
+ * 而正文进不来时，标题后面带上正文开头，不只剩一个标题。
  */
 export function softLimitChannelReply(text: string, limit: number): string {
   if (replyWidth(text) <= limit) return text;
@@ -109,6 +124,13 @@ export function softLimitChannelReply(text: string, limit: number): string {
     while (kept.length > 0 && isHeadingOnlyParagraph(kept[kept.length - 1])) kept.pop();
   }
   if (kept.length === 0) {
+    const body = isHeadingOnlyParagraph(paragraphs[0])
+      ? paragraphs.slice(1).find((paragraph) => !isHeadingOnlyParagraph(paragraph))
+      : undefined;
+    if (body) {
+      const remaining = limit - replyWidth(paragraphs[0]) - 1;   // 1 = `\n\n` 分隔符的显示宽度
+      if (remaining > 0) return `${paragraphs[0]}\n\n${bodyLeadWithin(body, remaining)}\n\n${note}`;
+    }
     const head = sliceToWidth(paragraphs[0], limit);
     const cut = Math.max(head.lastIndexOf('。'), head.lastIndexOf('. '), head.lastIndexOf('！'), head.lastIndexOf('？'));
     return `${cut > 0 ? head.slice(0, cut + 1) : head}\n\n${note}`;

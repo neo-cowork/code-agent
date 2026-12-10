@@ -187,9 +187,9 @@ describe('N-CHANNEL-REPLY-BREVITY-FU2-FU2 dangling heading drop', () => {
     expect(out).toBe(`${summary}\n\n${note}`);
   });
 
-  it('① heading-only first paragraph still goes through the old first-paragraph fallback', () => {
-    const out = softLimitChannelReply(`## 结论速览\n\n${'数据'.repeat(300)}`, 150);
-    expect(out).toBe(`## 结论速览\n\n${note}`);
+  it('① heading-only first paragraph takes a summary of the body after it instead of standing alone', () => {
+    const out = softLimitChannelReply(`## 结论速览\n\n第一步先对齐口径。${'数据'.repeat(300)}`, 150);
+    expect(out).toBe(`## 结论速览\n\n第一步先对齐口径。\n\n${note}`);
   });
 });
 
@@ -246,5 +246,103 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN bold heading is a head
     const long = `${'超长'.repeat(200)}`;
     expect(softLimitChannelReply(`结论先行。\n\n**详细对比**\n\n${long}`, 150)).toBe(`结论先行。\n\n${ZH_NOTE}`);
     expect(softLimitChannelReply(`总结。\n\n**小节一**\n\n## 小节二\n\n${long}`, 150)).toBe(`总结。\n\n${ZH_NOTE}`);
+  });
+});
+
+// 首段是标题（`#` 或单行纯加粗）而正文进不来时，标题后面带上正文开头，不再只剩孤标题加提示。
+describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN leading heading carries a body summary', () => {
+  const ZH_NOTE = CHANNEL_REPLY_FULL_TEXT_NOTE;
+  const EN_NOTE = '(Full reply in the Neo conversation)';
+  const bullets = [
+    '- Shipped the billing retry fix to 100% of accounts; invoice failures dropped from 3.1% to 0.2%.',
+    '- Cut p95 API latency from 820ms to 310ms by moving the hot read path onto the edge cache.',
+    '- Migrated 42 of 60 services to the new queue; the remaining 18 move next sprint.',
+    '- Hired two senior engineers; both signed and start on the 15th of next month.',
+    '- Closed 37 support tickets this week, 4 remain open and all have owners assigned.',
+    '- Open risk: the payments vendor contract renews on the 30th and legal has not signed.',
+  ];
+  // 标题宽 8、分隔宽 1，剩 141：前三条合起来 134.5 进得来，第四条进不来 → 不在半条列表项上断
+  const fittingBullets = bullets.slice(0, 3).join('\n');
+
+  it('① English bold heading + long bullet list: the bullets that fit go out before the English note', () => {
+    const out = softLimitChannelReply(`**Weekly Update**\n\n${bullets.join('\n')}`, 150);
+    expect(out).toBe(`**Weekly Update**\n\n${fittingBullets}\n\n${EN_NOTE}`);
+    expect(out).not.toContain(ZH_NOTE);
+    expect(out).not.toContain(bullets[3]);
+  });
+
+  it('① every single-line pure bold form counts as a heading: colon inside or after the markers, underscores', () => {
+    for (const heading of ['**Weekly Update:**', '**Weekly Update**:', '__Weekly Update__', '**Weekly Update**：']) {
+      expect(softLimitChannelReply(`${heading}\n\n${bullets.join('\n')}`, 150)).toBe(`${heading}\n\n${fittingBullets}\n\n${EN_NOTE}`);
+    }
+  });
+
+  it('① Chinese bold heading and "# Heading" both carry body text, with the note in the reply\'s language', () => {
+    const zhBody = `第一步先对齐口径。${'数据'.repeat(300)}`;
+    expect(softLimitChannelReply(`**本周进展**\n\n${zhBody}`, 150)).toBe(`**本周进展**\n\n第一步先对齐口径。\n\n${ZH_NOTE}`);
+    expect(softLimitChannelReply(`**本周总结**：\n\n${zhBody}`, 150)).toBe(`**本周总结**：\n\n第一步先对齐口径。\n\n${ZH_NOTE}`);
+    const enBody = `First sentence is here. ${'word '.repeat(200)}`;
+    expect(softLimitChannelReply(`# Heading\n\n${enBody}`, 150)).toBe(`# Heading\n\nFirst sentence is here.\n\n${EN_NOTE}`);
+  });
+
+  it('① the body lead stops after the last sentence-end punctuation, or at a later line break', () => {
+    for (const [heading, sentence, filler, note] of [
+      ['**进展**', '第一步已对齐口径。', '后续', ZH_NOTE],
+      ['**进展**', '第一步已对齐口径！', '后续', ZH_NOTE],
+      ['**进展**', '第一步已对齐口径？', '后续', ZH_NOTE],
+      ['**Update**', 'First point is done. ', 'next ', EN_NOTE],
+      ['**Update**', 'Ship it now! ', 'next ', EN_NOTE],
+      ['**Update**', 'Is it live? ', 'next ', EN_NOTE],
+    ] as const) {
+      const out = softLimitChannelReply(`${heading}\n\n${sentence}${filler.repeat(80)}`, 150);
+      expect(out).toBe(`${heading}\n\n${sentence.trimEnd()}\n\n${note}`);
+    }
+    // 句末标点之后还有一整行进得来：退到更靠后的换行，不停在第一句
+    const lines = `Intro. word word word word\n- ${'next '.repeat(60).trim()}`;
+    expect(softLimitChannelReply(`**Update**\n\n${lines}`, 150)).toBe(`**Update**\n\nIntro. word word word word\n\n${EN_NOTE}`);
+  });
+
+  it('① no punctuation inside reach: the body lead is cut at the width limit and right-trimmed', () => {
+    // `**标题**` 宽 4、分隔宽 1 → 正文 145 个汉字；`## 结论速览` 宽 5.5 → 143 个
+    expect(softLimitChannelReply(`**标题**\n\n${'数据'.repeat(300)}`, 150)).toBe(`**标题**\n\n${'数据'.repeat(72)}数\n\n${ZH_NOTE}`);
+    expect(softLimitChannelReply(`## 结论速览\n\n${'数据'.repeat(300)}`, 150)).toBe(`## 结论速览\n\n${'数据'.repeat(71)}数\n\n${ZH_NOTE}`);
+    // 141.5 − 8 − 1 = 132.5 → 265 个半角字符，正好停在空格上
+    expect(softLimitChannelReply(`**Weekly Update**\n\n${'word '.repeat(100)}`, 141.5))
+      .toBe(`**Weekly Update**\n\n${'word '.repeat(52)}word\n\n${EN_NOTE}`);
+  });
+
+  it('① consecutive leading headings: the first one is kept and the lead comes from the first body paragraph', () => {
+    const out = softLimitChannelReply(`**周报**\n\n## 本周重点\n\n${'数据'.repeat(300)}`, 150);
+    expect(out).toBe(`**周报**\n\n${'数据'.repeat(72)}数\n\n${ZH_NOTE}`);
+  });
+
+  it('① falls back to slicing the first paragraph alone when the heading leaves no room for body', () => {
+    // 标题自己就超限：没有后文可带
+    expect(softLimitChannelReply(`**${'标题'.repeat(100)}**`, 150)).toBe(`**${'标题'.repeat(74)}标\n\n${ZH_NOTE}`);
+    // 标题正好占满上限：正文开头一个字也放不下，照旧只发标题
+    const fullWidthHeading = `**${'标'.repeat(148)}**`;
+    expect(softLimitChannelReply(`${fullWidthHeading}\n\n${'数据'.repeat(300)}`, 150)).toBe(`${fullWidthHeading}\n\n${ZH_NOTE}`);
+  });
+
+  it('② a heading whose body fits is kept, and an under-limit reply passes untouched', () => {
+    expect(softLimitChannelReply(`**Weekly Update**\n\n- a\n- b\n\n${'超长'.repeat(200)}`, 150)).toBe(`**Weekly Update**\n\n- a\n- b\n\n${ZH_NOTE}`);
+    const short = '**Weekly Update**\n\n- bullet 1\n- bullet 2';
+    expect(softLimitChannelReply(short, 150)).toBe(short);
+    expect(softLimitChannelReply(`**本周进展**\n\n- 要点一\n- 要点二`, 150)).toBe(`**本周进展**\n\n- 要点一\n- 要点二`);
+  });
+
+  it('② bridge (handleSyncMessage): English bold heading + long bullets → heading, bullets, English note', async () => {
+    const { sendText } = await runSync(`**Weekly Update**\n\n${bullets.join('\n')}`);
+    expect((sendText.mock.calls.at(-1) as unknown[])[0]).toBe(`**Weekly Update**\n\n${fittingBullets}\n\n${EN_NOTE}`);
+  });
+
+  it('② bridge: Chinese bold heading + long body → heading, first sentence, Chinese note', async () => {
+    const { sendText } = await runSync(`**本周进展**\n\n第一步先对齐口径。${'数据'.repeat(300)}`);
+    expect((sendText.mock.calls.at(-1) as unknown[])[0]).toBe(`**本周进展**\n\n第一步先对齐口径。\n\n${ZH_NOTE}`);
+  });
+
+  it('② bridge: "# Heading" + long English body → heading, first sentence, English note', async () => {
+    const { sendText } = await runSync(`# Heading\n\nFirst sentence is here. ${'word '.repeat(200)}`);
+    expect((sendText.mock.calls.at(-1) as unknown[])[0]).toBe(`# Heading\n\nFirst sentence is here.\n\n${EN_NOTE}`);
   });
 });
