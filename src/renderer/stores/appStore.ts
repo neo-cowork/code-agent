@@ -361,6 +361,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
       set({ activeAgentId: null });
     }
   },
+  setActiveAgentForSession: (sessionKey, agentId) => {
+    if (sessionKey) {
+      const map = readActiveAgentSessionMap();
+      if (agentId) map[sessionKey] = agentId;
+      else delete map[sessionKey];
+      writeActiveAgentSessionMap(map);
+    }
+    if (get().activeAgentSessionKey === sessionKey) {
+      set({ activeAgentId: agentId });
+    }
+  },
   setShowCapturePanel: (show) => set({ showCapturePanel: show }),
   setShowDesktopPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showDesktopPanel: show }),
   setShowLocalOpsPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showLocalOpsPanel: show }),
