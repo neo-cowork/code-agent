@@ -77,6 +77,22 @@ export async function invokeAgentCancel(
   return result;
 }
 
+function clearCancelledQuotaWait(sessionId: string, runId: string | undefined): void {
+  if (!runId) return;
+  useSessionStore.setState((state) => {
+    const resume = state.sessions.find((session) => session.id === sessionId)?.durableResume;
+    if (!resume?.quotaWait || resume.runId !== runId) return state;
+    return {
+      sessions: state.sessions.map((session) => (
+        session.id === sessionId ? { ...session, durableResume: undefined } : session
+      )),
+      streamSnapshot: state.streamSnapshot?.sessionId === sessionId && state.streamSnapshot.runId === runId
+        ? null
+        : state.streamSnapshot,
+    };
+  });
+}
+
 function resolveKnownRunId(sessionId: string, explicitRunId?: string): string | undefined {
   if (explicitRunId) return explicitRunId;
   const pendingRunId = usePendingStopStore.getState().entries[sessionId]?.runId;
@@ -99,7 +115,8 @@ export async function deliverAgentCancel(input: {
   const userMessageId = input.userMessageId !== undefined
     ? input.userMessageId
     : getLatestNonMetaUserMessageId(sessionStore.messages);
-  let knownRunId = resolveKnownRunId(sessionId, input.runId);
+  const resume = sessionStore.sessions.find((session) => session.id === sessionId)?.durableResume;
+  let knownRunId = resolveKnownRunId(sessionId, input.runId) ?? (resume?.quotaWait ? resume.runId : undefined);
 
   const currentState = useTaskStore.getState().sessionStates[sessionId];
   useTaskStore.getState().updateSessionState(sessionId, {
@@ -126,6 +143,8 @@ export async function deliverAgentCancel(input: {
       markLatestUserMessageRunCancelled(Date.now(), sessionId, userMessageId);
       useTaskStore.getState().updateSessionState(sessionId, { status: 'cancelled' });
       setSessionProcessing(sessionId, false);
+      // A same-timestamp list refresh can otherwise preserve the cancelled wait.
+      clearCancelledQuotaWait(sessionId, knownRunId);
       if (typeof window !== 'undefined' && window.domainAPI) {
         void useSessionStore.getState().loadSessions({ silent: true });
       }
