@@ -102,11 +102,14 @@ export function foldConversationReplayEvents(
   initialState: ConversationReplayFoldState = { activeOrdinals: [], openRewinds: [] },
 ): ConversationReplayFoldState {
   let activeOrdinals = [...initialState.activeOrdinals];
-  const openRewinds = initialState.openRewinds.map((rewind) => ({
-    rewindId: rewind.rewindId,
-    hiddenOrdinals: [...rewind.hiddenOrdinals],
-    ...(Number.isInteger(rewind.resumeAt) ? { resumeAt: rewind.resumeAt } : {}),
-  }));
+  const openRewinds = initialState.openRewinds.map((rewind) => {
+    const resumeAt = rewind.resumeAt;
+    return {
+      rewindId: rewind.rewindId,
+      hiddenOrdinals: [...rewind.hiddenOrdinals],
+      ...(typeof resumeAt === 'number' ? { resumeAt } : {}),
+    };
+  });
 
   for (const event of events) {
     const payload = parseConversationRecord(event.payload_json);
@@ -172,8 +175,9 @@ export function foldConversationReplayEvents(
           const open = openRewinds[openRewinds.length - 1];
           if (open?.rewindId === rewindId) {
             const restored = open.hiddenOrdinals.filter((ordinal) => !activeOrdinals.includes(ordinal));
-            if (Number.isInteger(open.resumeAt)) {
-              const resumeAt = Math.min(Math.max(open.resumeAt, 0), activeOrdinals.length);
+            const recordedCut = open.resumeAt;
+            if (typeof recordedCut === 'number') {
+              const resumeAt = Math.min(Math.max(recordedCut, 0), activeOrdinals.length);
               activeOrdinals.splice(resumeAt, 0, ...restored);
             } else {
               // Snapshots written before resumeAt stored only the hidden
