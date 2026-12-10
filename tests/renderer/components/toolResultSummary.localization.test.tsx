@@ -175,7 +175,7 @@ describe('Grep 内容搜索摘要', () => {
   ].join('\n') + '\n\nnextOffset: null';
 
   it.each([
-    ['一条匹配', ONE, { totalMatches: 1, shown: 1, nextOffset: null }, '找到 1 处匹配：交接/周一交接.md:12', 'Found 1 match in 交接/周一交接.md:12'],
+    ['一条匹配', ONE, { totalMatches: 1, shown: 1, nextOffset: null }, '找到 1 处匹配：交接/周一交接.md:12', '1 match in 交接/周一交接.md:12'],
     ['多条匹配', THREE, { totalMatches: 3, shown: 3, nextOffset: null }, '找到 3 处匹配', 'Found 3 matches'],
   ] as const)('%s：摘要随界面语言，保留路径与行号', (_label, output, metadata, expectedZh, expectedEn) => {
     const toolCall = grep(output, metadata);
@@ -243,7 +243,7 @@ describe('Grep 内容搜索摘要', () => {
 
   it('没有计数的旧文本结果：分页游标不算匹配，位置保留路径与行号', () => {
     expect(summarizeTool(grep(ONE), zh)).toBe('找到 1 处匹配：交接/周一交接.md:12');
-    expect(summarizeTool(grep(ONE), en)).toBe('Found 1 match in 交接/周一交接.md:12');
+    expect(summarizeTool(grep(ONE), en)).toBe('1 match in 交接/周一交接.md:12');
     expect(summarizeTool(grep(THREE), zh)).toBe('找到 3 处匹配');
     expect(summarizeTool(grep(THREE), en)).toBe('Found 3 matches');
   });

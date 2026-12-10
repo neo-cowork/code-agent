@@ -32,7 +32,8 @@ export const toolResultSummaryEn: typeof toolResultSummaryZh = {
     updated: 'Updated',
     workflowDurationMs: '{ms}ms',
     workflowDurationSec: '{s}s',
+    // 折叠行的摘要栏上限 220px：带 Found 的前缀会把行号挤出这一栏
     singleFile: 'Found 1 file: {file}',
-    singleMatchAt: 'Found 1 match in {location}',
+    singleMatchAt: '1 match in {location}',
   },
 };
