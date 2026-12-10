@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// N-FIX-ROLE-WAKE-CADENCE-NO-RECORD r1：专家定时醒来任务页不露内部名（真实 CronJobDetail）。
+// N-FIX-ROLE-WAKE-CADENCE-NO-RECORD r1 & N-FIX-EN-UI-CADENCE-AND-TASK-FOLDER-BUILTIN-ROLE-ZH：
+// 专家定时醒来任务页与列表不露内部名，并随 UI 语言双向本地化内置专家名称与出厂描述。
 import React from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 
@@ -15,7 +16,9 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
 }));
 
 import { CronJobDetail } from '../../../src/renderer/components/features/cron/CronJobDetail';
+import { CronJobList } from '../../../src/renderer/components/features/cron/CronJobList';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useCronStore } from '../../../src/renderer/stores/cronStore';
 
 function setLanguage(language: 'zh' | 'en') { useAppStore.setState({ language }); }
 function makeJob(overrides: Partial<CronJobDefinition>): CronJobDefinition {
@@ -26,12 +29,32 @@ function makeJob(overrides: Partial<CronJobDefinition>): CronJobDefinition {
     enabled: true, maxRetries: 3, createdAt: 1, updatedAt: 1, ...overrides,
   };
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useCronStore.setState({ jobs: [], selectedJobId: null, searchQuery: '', locationFilter: 'all' });
+  setLanguage('zh');
+});
 
 const roleWakeJob = () => makeJob({
   name: '[Cadence] 周报小助手',
   description: '角色主动性：周报小助手 定时醒来巡检（内部文档）',
   action: { type: 'role-wake', roleId: '周报小助手' } as CronJobDefinition['action'],
+  tags: ['role-cadence'],
+});
+
+const builtinMuzhiZhStored = () => makeJob({
+  id: 'job-muzhi-zh',
+  name: '[Cadence] 牧之',
+  description: '牧之 定时醒来巡检，有值得你知道的事再告诉你',
+  action: { type: 'role-wake', roleId: '牧之' } as CronJobDefinition['action'],
+  tags: ['role-cadence'],
+});
+
+const builtinMuzhiEnStored = () => makeJob({
+  id: 'job-muzhi-en',
+  name: '[Cadence] Muzhi',
+  description: 'Muzhi checks in on schedule and tells you when something is worth knowing',
+  action: { type: 'role-wake', roleId: '牧之' } as CronJobDefinition['action'],
   tags: ['role-cadence'],
 });
 
@@ -51,6 +74,74 @@ describe('专家定时醒来任务页（旧任务存的描述也不露内部名�
     setLanguage('zh');
     render(<CronJobDetail job={{ ...roleWakeJob(), description: '每天早上看一眼周报' }} />);
     expect(document.body.textContent).toContain('每天早上看一眼周报');
+  });
+
+  it.each([
+    ['stored zh', builtinMuzhiZhStored],
+    ['stored en', builtinMuzhiEnStored],
+  ] as const)(
+    'CronJobList and CronJobDetail project built-in cadence job (%s) across live en <-> zh switches',
+    (_label, makeMuzhiJob) => {
+      const job = makeMuzhiJob();
+      setLanguage('en');
+      useCronStore.setState({ jobs: [job], selectedJobId: job.id });
+
+      render(
+        <div>
+          <div data-testid="list-wrap"><CronJobList /></div>
+          <div data-testid="detail-wrap"><CronJobDetail job={job} /></div>
+        </div>,
+      );
+
+      for (const containerId of ['list-wrap', 'detail-wrap'] as const) {
+        const text = screen.getByTestId(containerId).textContent ?? '';
+        expect(text).toContain('Scheduled wake-up · Muzhi');
+        expect(text).toContain('Muzhi checks in on schedule and tells you when something is worth knowing');
+        expect(text).not.toContain('牧之');
+        expect(text).not.toContain('定时醒来巡检');
+        expect(text).not.toContain('[Cadence]');
+      }
+
+      act(() => { setLanguage('zh'); });
+
+      for (const containerId of ['list-wrap', 'detail-wrap'] as const) {
+        const text = screen.getByTestId(containerId).textContent ?? '';
+        expect(text).toContain('定时唤醒 · 牧之');
+        expect(text).toContain('牧之 定时醒来巡检，有值得你知道的事再告诉你');
+        expect(text).not.toContain('Muzhi');
+        expect(text).not.toContain('checks in on schedule');
+      }
+    },
+  );
+
+  it('preserves custom user-edited description on built-in cadence job in both en and zh across CronJobList and CronJobDetail', () => {
+    const customDesc = 'Only report launch blockers before 10am';
+    const job = { ...builtinMuzhiZhStored(), description: customDesc };
+    setLanguage('en');
+    useCronStore.setState({ jobs: [job], selectedJobId: job.id });
+
+    render(
+      <div>
+        <div data-testid="list-wrap"><CronJobList /></div>
+        <div data-testid="detail-wrap"><CronJobDetail job={job} /></div>
+      </div>,
+    );
+
+    for (const containerId of ['list-wrap', 'detail-wrap'] as const) {
+      const text = screen.getByTestId(containerId).textContent ?? '';
+      expect(text).toContain('Scheduled wake-up · Muzhi');
+      expect(text).toContain(customDesc);
+      expect(text).not.toContain('checks in on schedule');
+    }
+
+    act(() => { setLanguage('zh'); });
+
+    for (const containerId of ['list-wrap', 'detail-wrap'] as const) {
+      const text = screen.getByTestId(containerId).textContent ?? '';
+      expect(text).toContain('定时唤醒 · 牧之');
+      expect(text).toContain(customDesc);
+      expect(text).not.toContain('定时醒来巡检');
+    }
   });
 });
 
