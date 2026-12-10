@@ -199,6 +199,25 @@ describe('useChatInputAgentCommand · chip-opened picker draft preservation', ()
     expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(true);
   });
 
+  it('slash picker handoff after existing text removes only the trailing trigger when an expert is selected', () => {
+    const { hook, spies } = setupHarness('整理周五复盘 /选择');
+
+    act(() => {
+      hook.result.current.agentCommand.openAgentCommand();
+    });
+    expect(hook.result.current.value).toBe('整理周五复盘 /选择');
+    expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(true);
+
+    const qingheIndex = hook.result.current.agentCommand.agentCommandOptions.findIndex((option) => option.id === 'qinghe');
+    act(() => {
+      hook.result.current.agentCommand.handleAgentCommandOptionSelect(qingheIndex);
+    });
+
+    expect(spies.setActiveAgentId).toHaveBeenCalledWith('qinghe');
+    expect(hook.result.current.value).toBe('整理周五复盘');
+    expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(false);
+  });
+
   it('direct picker closes when the composer value changes or the user mousedowns outside', () => {
     const draft = 'Close the picker when this draft changes';
     const { hook } = setupHarness(draft);

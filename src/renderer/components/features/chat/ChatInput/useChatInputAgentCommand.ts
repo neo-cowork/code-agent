@@ -12,6 +12,7 @@ import {
   getAgentSlashCommandQuery,
   removeLeadingAgentCommandTrigger,
 } from './agentCommand';
+import { removeTrailingSlashToken } from './slashPickerModel';
 import { isImeKeyEvent, useImeCompositionRef } from './imeCompositionGuard';
 
 export interface UseChatInputAgentCommandParams {
@@ -157,12 +158,12 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
   const openAgentCommand = useCallback(() => {
     setShowSlashPopover(false);
     setSlashFilter('');
-    setDismissedAgentAutocompleteValue(null);
     // 从 slash 面板接力 `/`/`/a`/`/agent` 这类裸触发词时仍按原链路补全成 `/agent `；
     // 其余入口（底栏专家 chip，包括空输入框与已有草稿）直接开同一个专家面板，
     // 不碰输入框文本，也就不会把 `/agent ` 写进 composer draft。
     if (/^\s*\/(?:a(?:g(?:e(?:n(?:t)?)?)?)?)?\s*$/i.test(value)) {
       setDirectAgentPickerValue(null);
+      setDismissedAgentAutocompleteValue(null);
       setValue('/agent ');
     } else {
       setDirectAgentPickerValue(value);
@@ -186,6 +187,7 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
     });
     if (agentSlashCommandQuery === null) {
       setDirectAgentPickerValue(null);
+      setValue((prev) => removeTrailingSlashToken(prev));
     } else {
       setValue((prev) => removeLeadingAgentCommandTrigger(prev));
     }
