@@ -223,7 +223,7 @@ export interface SwarmAgentContextSnapshot {
   lastUpdated: number;
   /** 去重后的工具名（最近 6 个），既有消费方照旧读它。 */
   tools: string[];
-  /** 逐次调用的工具名与结局（最近若干条，按调用序）；tools 就由它去重得出。 */
+  /** 逐次调用的工具名与结局（最近若干条，按调用序）；tools 是同一串调用去重后的工具名，两边各记各的。 */
   toolSteps?: SwarmAgentToolStep[];
   /** 成员每次 Bash 调用的 arguments.description 与命令（最近 20 条，按调用序）；渲染端过滤后才可上屏。 */
   bashSteps?: Array<{ description?: string; command: string; callId?: string; notRun?: boolean; failed?: boolean }>;

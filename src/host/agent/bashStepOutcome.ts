@@ -9,7 +9,7 @@ import type { ToolResult, ToolStepOutcome } from '../../shared/contract/tool';
 import type { SwarmAgentToolStep } from '../../shared/contract/swarm';
 
 const MAX_BASH_STEPS = 20;
-/** 成员逐次调用记录的条数上限（随快照发布并落盘）。比 bashSteps 留得远：渲染端按工具名取最近一次结局，要回看得够远。 */
+/** 成员逐次调用记录的条数上限（随快照发布并落盘）。比 bashSteps 留得远：渲染端按工具名把中途变过的结局分行显示，要回看得够远才不漏掉失败的那段。 */
 export const MAX_TOOL_STEPS = 60;
 const isBashTool = (name: string): boolean => name === 'Bash' || name === 'bash';
 const HANDED_OFF_CODE = 'HANDED_OFF_TO_BACKGROUND';
