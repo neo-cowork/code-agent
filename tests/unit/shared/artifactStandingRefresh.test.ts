@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseCronRunDigest } from '../../../src/shared/cronRunDigest';
 import {
   buildStandingRefreshJobInput,
@@ -170,6 +170,45 @@ describe('describeStandingRefreshSchedule（真实调度 → chip 展示判定�
       .toEqual({ kind: 'custom', label: 'Every 5 minutes' });
     expect(describeStandingRefreshSchedule({ type: 'cron', expression: '0 8,18 * * *', timezone: 'Asia/Shanghai' }, 'en'))
       .toEqual({ kind: 'custom', label: 'Custom schedule · 0 8,18 * * * · Asia/Shanghai' });
+  });
+
+  describe('自定义 cron 时区后缀（异地补后缀、本地不冗余、复杂兜底不重复拼）', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    function mockMachineTimeZone(timeZone: string) {
+      const original = Intl.DateTimeFormat.prototype.resolvedOptions;
+      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...original.call(this), timeZone };
+      });
+    }
+
+    it('异地时区（Pacific/Auckland 看 Asia/Shanghai）：zh/en 均补本地化时区后缀', () => {
+      mockMachineTimeZone('Pacific/Auckland');
+      expect(describeStandingRefreshSchedule({ type: 'cron', expression: '0 21 * * *', timezone: 'Asia/Shanghai' }, 'zh'))
+        .toEqual({ kind: 'custom', label: '每天 21:00（中国标准时间）' });
+      expect(describeStandingRefreshSchedule({ type: 'cron', expression: '0 21 * * *', timezone: 'Asia/Shanghai' }, 'en'))
+        .toEqual({ kind: 'custom', label: 'Daily at 21:00 (China Standard Time)' });
+    });
+
+    it('同本地时区（Asia/Shanghai 看 Asia/Shanghai）或未设时区：不拼多余时区后缀', () => {
+      mockMachineTimeZone('Asia/Shanghai');
+      expect(describeStandingRefreshSchedule({ type: 'cron', expression: '0 21 * * *', timezone: 'Asia/Shanghai' }, 'zh'))
+        .toEqual({ kind: 'custom', label: '每天 21:00' });
+      expect(describeStandingRefreshSchedule({ type: 'cron', expression: '0 21 * * *', timezone: 'Asia/Shanghai' }, 'en'))
+        .toEqual({ kind: 'custom', label: 'Daily at 21:00' });
+      expect(describeStandingRefreshSchedule({ type: 'cron', expression: '0 21 * * *' }, 'zh'))
+        .toEqual({ kind: 'custom', label: '每天 21:00' });
+      expect(describeStandingRefreshSchedule({ type: 'cron', expression: '0 21 * * *' }, 'en'))
+        .toEqual({ kind: 'custom', label: 'Daily at 21:00' });
+    });
+
+    it('异地时区下的复杂表达式兜底已带 · timezone：不二次追加括号时区', () => {
+      mockMachineTimeZone('Pacific/Auckland');
+      expect(describeStandingRefreshSchedule({ type: 'cron', expression: '0 8,18 * * *', timezone: 'Asia/Shanghai' }, 'zh'))
+        .toEqual({ kind: 'custom', label: '自定义时间 · 0 8,18 * * * · Asia/Shanghai' });
+      expect(describeStandingRefreshSchedule({ type: 'cron', expression: '0 8,18 * * *', timezone: 'Asia/Shanghai' }, 'en'))
+        .toEqual({ kind: 'custom', label: 'Custom schedule · 0 8,18 * * * · Asia/Shanghai' });
+    });
   });
 
   it('schedule 缺席或 at/event 型返回 undefined（调用方回退 metadata cadence 词）', () => {

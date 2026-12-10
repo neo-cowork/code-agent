@@ -124,6 +124,8 @@ export function formatWorkbenchSkillSecondaryText(
   return locale === 'zh' ? `来源: ${skill.source}` : `source: ${skill.source}`;
 }
 
+const MCP_DISABLED_LABEL = { zh: '已停用', en: 'disabled' } as const;
+
 export function getWorkbenchCapabilityStatusPresentation(
   capability: WorkbenchCapabilityRegistryItem,
   options?: { locale?: Locale },
@@ -171,7 +173,7 @@ export function getWorkbenchCapabilityStatusPresentation(
 
   if (capability.kind === 'mcp' && capability.enabled === false) {
     return {
-      label: locale === 'zh' ? '已停用' : 'disabled',
+      label: MCP_DISABLED_LABEL[locale],
       colorClass: 'text-zinc-400',
     };
   }
@@ -203,7 +205,7 @@ export function getWorkbenchCapabilityTitle(
       parts.push(`transport: ${capability.transport}`);
     }
     if (!capability.enabled) {
-      parts.push(locale === 'zh' ? '已停用' : 'disabled');
+      parts.push(MCP_DISABLED_LABEL[locale]);
     }
     if (capability.error) {
       parts.push(capability.error);
