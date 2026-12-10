@@ -172,6 +172,41 @@ import type { TelemetryCollector } from '../telemetry/telemetryCollector';
 
 const logger = createLogger('ToolExecutor');
 
+async function probeApprovalBrowser(context: ToolContext) {
+  const { getManagedBrowserProviderAdapter, surfaceIdentityFromToolContext } =
+    await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
+  const identity = surfaceIdentityFromToolContext(context);
+  if (identity) return getManagedBrowserProviderAdapter().probeBrowserService(identity);
+  const { browserPool } = await import('../services/infra/browserPool');
+  return browserPool.peek(context.agentId);
+}
+
+async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext) {
+  if ((tool !== 'Browser' && tool !== 'browser_action')
+    || (params.action !== 'click' && params.action !== 'type') || !params.targetRef) return params;
+
+  // Reference actions take precedence over selectors. Use the snapshot record
+  // from the action's browser, since an object supplied by the model can lie.
+  const { action, text, targetRef } = params;
+  let label: string | undefined;
+  if (params.engine !== 'relay'
+    && (params.engine === 'managed' || context.executionIntent?.browserSessionMode !== 'desktop')) {
+    try {
+      const browser = await probeApprovalBrowser(context);
+      const tabId = typeof params.tabId === 'string' ? params.tabId : undefined;
+      const resolved = await browser?.resolveTargetRef(targetRef, tabId);
+      const target = resolved?.targetRef;
+      label = [target?.name, target?.textHint, target?.selector]
+        .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
+        .find((value) => value && !/\btref_[\w-]+/iu.test(value));
+    } catch {
+      logger.debug('Browser approval preview target reference could not be resolved');
+    }
+  }
+  // These arguments are only for the redacted, length-limited display preview.
+  return { action, text, targetRef: label };
+}
+
 // 规则 matcher.tool 是精确比较：Bash(...) 命令规则只认 'Bash'，用户手写的小写裸
 // 'bash' 规则认 'bash'。两种拼写各评一次，deny 任一命中即拒。
 const BASH_RULE_TOOL_SPELLINGS = ['Bash', 'bash'] as const;
@@ -2130,18 +2165,7 @@ export class ToolExecutor {
             peerOriginForcesConfirmation,
             launderRetryForcesAsk,
             directiveMemoryWrite: classifierDirectiveAuthorization,
-            browserSubmitProbe: async () => {
-              const {
-                getManagedBrowserProviderAdapter,
-                surfaceIdentityFromToolContext,
-              } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
-              const surfaceIdentity = surfaceIdentityFromToolContext(context);
-              if (surfaceIdentity) {
-                return getManagedBrowserProviderAdapter().probeBrowserService(surfaceIdentity);
-              }
-              const { browserPool } = await import('../services/infra/browserPool');
-              return browserPool.peek(context.agentId);
-            },
+            browserSubmitProbe: () => probeApprovalBrowser(context),
           }), readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
           // B2 无人值守停车 / B4 target 授权与审计消费）。此处入 traceBuilder 覆盖 deny/ask 路径；
@@ -2296,7 +2320,10 @@ export class ToolExecutor {
       let shouldForceConfirm = false;
       try {
         const gate = getConfirmationGate();
-        confirmationPreview = gate.buildPreview(executionToolName, params, {
+        const previewArgs = needsUserApproval
+          ? await browserReferencePreviewArgs(executionToolName, params, context)
+          : params;
+        confirmationPreview = gate.buildPreview(executionToolName, previewArgs, {
           workspaceRoot: this.runtimeWorkspace,
           delegationTargetTitle: executionToolName === 'delegate_session'
             ? resolveDelegationApprovalTarget(params, effectiveSessionId) : undefined,

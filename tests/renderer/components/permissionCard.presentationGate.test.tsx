@@ -98,6 +98,8 @@ import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { browserPool } from '../../../src/host/services/infra/browserPool';
+import type { BrowserTargetRef } from '../../../src/host/services/infra/browser/types';
 import { requestDirectoryModule } from '../../../src/host/tools/modules/file/requestDirectory';
 import { executeSetRoleProactivity } from '../../../src/host/tools/modules/roleAuthoring/setRoleProactivity';
 import { maybeExecuteBrowserSurfaceInteraction } from '../../../src/host/tools/vision/browserActionSurfaceInteractions';
@@ -552,6 +554,68 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       }
     }
     process.stdout.write(`rendered marker-kept Browser click/type cards:\n${lines.join('\n')}\n`);
+  });
+
+  it.each([
+    ['click', 'string', 'Preview weekly report', '#preview-report', undefined],
+    ['click', 'object', 'Preview weekly report', '#preview-report', undefined],
+    ['type', 'string', 'Report title', '#report-title', 'Weekly report for December 10'],
+    ['type', 'object', 'Report title', '#report-title', 'Weekly report for December 10'],
+  ] as const)('renders the snapshot label for a grant-marked %s with a %s reference', async (action, shape, name, selector, value) => {
+    const targetRef: BrowserTargetRef = {
+      refId: 'tref_weekly_report_snapshot_1', snapshotId: 'weekly_report_snapshot',
+      source: 'dom', tabId: 'weekly-report', name, selector,
+      capturedAtMs: 1, ttlMs: 60_000, confidence: 1,
+    };
+    const input = shape === 'string' ? targetRef.refId : { ...targetRef, name: 'Unverified name', selector: '#unverified' };
+    const browser = browserPool.acquire('primary');
+    const resolve = vi.spyOn(browser, 'resolveTargetRef').mockResolvedValue({ targetRef });
+    const origin = `executor:Browser ${action} targetRef ${shape}`;
+    try {
+      await askThroughExecutor('Browser', {
+        action, targetRef: input, tabId: targetRef.tabId, engine: 'managed', ...(value ? { text: value } : {}),
+      }, origin);
+      expect(resolve).toHaveBeenCalledWith(input, targetRef.tabId);
+    } finally {
+      resolve.mockRestore();
+    }
+
+    const { request } = captured.find((entry) => entry.origin === origin)!;
+    expect(request.details.browserSessionGrant).toMatchObject({ target: null });
+    expect(request.details.preview?.diff).toContain(`targetRef: ${name}`);
+    expect(request.details.preview?.diff).not.toContain('tref_');
+    process.stdout.write(`${origin} details.browserSessionGrant=${JSON.stringify(request.details.browserSessionGrant)}\n`);
+    for (const language of LANGUAGES) {
+      const { text } = renderCard(request, language);
+      const targetLabel = language === 'zh' ? '目标元素' : 'Target';
+      expect(text).toContain(language === 'zh' ? '操作网页' : 'Operate on a web page');
+      expect(text).toContain(`${targetLabel}${name}`);
+      if (value) expect(text).toContain(`${language === 'zh' ? '内容' : 'Text'}${value}`);
+      expect(text).not.toMatch(/\b[a-z]+(?:_[a-z]+)+\b|tref_|targetRef|tabId|engine|selector:|Unverified|无法确认当前网站|could not be confirmed|本次对话允许|for this session/iu);
+      process.stdout.write(`${origin} ${language}: ${text}\n`);
+    }
+  });
+
+  it('does not show an unresolved reference ID or a model-supplied name as a verified target', async () => {
+    const origin = 'executor:Browser type stale targetRef';
+    const resolve = vi.spyOn(browserPool.acquire('primary'), 'resolveTargetRef').mockRejectedValue(new Error('Stale fixture'));
+    try {
+      await askThroughExecutor('Browser', {
+        action: 'type', text: 'Weekly report\ntargetRef: Unverified name', selector: '#ignored',
+        targetRef: { refId: 'tref_stale', name: 'Unverified name' },
+      }, origin);
+    } finally {
+      resolve.mockRestore();
+    }
+    const { request } = captured.find((entry) => entry.origin === origin)!;
+    expect(request.details.browserSessionGrant).toMatchObject({ target: null });
+    expect(renderCard(request, 'en').text).toContain('TextWeekly report');
+    expect(renderCard(request, 'en').text).not.toMatch(/Target|Unverified name|tref_|#ignored/u);
+    // A request recorded before the projection was added should also hide the ID.
+    const legacy = { ...request, details: { ...request.details, preview: {
+      type: 'generic' as const, summary: 'Browser', diff: 'action: type\ntext: Weekly report\ntargetRef: tref_stale',
+    } } };
+    expect(renderCard(legacy, 'en').text).not.toMatch(/Target|tref_/u);
   });
 
   it('marker-kept form-submit click shows both the POST destination reason and the Text row on the generic web-action card', () => {

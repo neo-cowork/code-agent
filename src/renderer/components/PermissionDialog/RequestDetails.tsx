@@ -52,7 +52,7 @@ const WEB_ACTION_FIELDS: Record<string, WebActionField> = {
   dialogPromptText: 'dialogText', dialogAction: 'dialogAction',
   task: 'task', key: 'key', url: 'url', destinationTargetRef: 'destination',
 };
-function webActionRows(diff: string | undefined): Array<{ field: WebActionField | null; key: string; value: string }> {
+function webActionRows(diff: string | undefined, action: unknown): Array<{ field: WebActionField | null; key: string; value: string }> {
   const rows: Array<{ field: WebActionField | null; key: string; value: string }> = [];
   const seen = new Set<string>();
   for (const line of (diff ?? '').split('\n')) {
@@ -62,6 +62,10 @@ function webActionRows(diff: string | undefined): Array<{ field: WebActionField 
     const value = line.slice(at + 1).trim();
     if (!value || key === 'action') continue;
     const field = WEB_ACTION_FIELDS[key] ?? null;
+    // Continuation lines belong to the previous value. Older previews may
+    // still carry the opaque snapshot ID in place of a label.
+    if ((action === 'click' || action === 'type') && field === 'target'
+      && (/^\s/u.test(line) || /\btref_[\w-]+/iu.test(value))) continue;
     const dedupe = `${field ?? key}\u0000${value}`;
     if (seen.has(dedupe)) continue;   // ref 与 targetRef 同值时只上一行
     seen.add(dedupe);
@@ -325,7 +329,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
             </div>
           )}
-          {kind === 'web_action' && webActionRows(details.preview.diff).map((row, index) => (
+          {kind === 'web_action' && webActionRows(details.preview.diff, details.action).map((row, index) => (
             <DetailItem
               key={`${index}-${row.key}`}
               label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
