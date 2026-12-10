@@ -12,6 +12,9 @@ export const toolResultSummaryZh = {
     updated: '已更新',
     workflowDurationMs: '{ms} 毫秒',
     workflowDurationSec: '{s} 秒',
+    // 文件搜索只有一条结果时带上位置；多条时的计数用 toolStatus.globFiles / grepMatches
+    singleFile: '找到 1 个文件：{file}',
+    singleMatchAt: '找到 1 处匹配：{location}',
   },
 };
 
@@ -29,5 +32,7 @@ export const toolResultSummaryEn: typeof toolResultSummaryZh = {
     updated: 'Updated',
     workflowDurationMs: '{ms}ms',
     workflowDurationSec: '{s}s',
+    singleFile: 'Found 1 file: {file}',
+    singleMatchAt: 'Found 1 match in {location}',
   },
 };

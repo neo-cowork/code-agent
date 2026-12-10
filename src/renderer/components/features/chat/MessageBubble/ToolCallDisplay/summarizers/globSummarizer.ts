@@ -3,32 +3,43 @@
 // ============================================================================
 
 import type { ToolCall } from '@shared/contract';
+import type { Translations } from '../../../../../../i18n';
+import { interpolatePlural } from '../../../../../../i18n/interpolate';
+import { searchResultLines } from './searchResultLines';
 
-export function summarizeGlob(toolCall: ToolCall): string | null {
-  const output = toolCall.result?.output;
-  if (!output) return 'No matches';
+/** The tool's own wording for a search that found nothing (rows stored without a count). */
+const NO_MATCH_SENTINEL = /^(?:No files matched the pattern|No matches|0 matches)\b/i;
 
-  // Handle array output
+/** How many files a Glob result holds, and the first one as the tool printed it. */
+function globFiles(toolCall: ToolCall): { count: number; first: string | null } {
+  const result = toolCall.result;
+  const output = result?.output;
+  // Older rows stored the matches as an array instead of newline-separated text.
   if (Array.isArray(output)) {
-    if (output.length === 0) return 'No matches';
-    if (output.length === 1) {
-      return `Found 1 file: ${shortenPath(String(output[0]))}`;
-    }
-    return `Found ${output.length} files`;
+    return { count: output.length, first: output.length > 0 ? String(output[0]) : null };
   }
 
-  // Handle string output (newline separated)
-  const outputStr = String(output).trim();
-  if (!outputStr) return 'No matches';
-  if (/^(?:No files matched the pattern|No matches)\b/i.test(outputStr)) return 'No matches';
-
-  const lines = outputStr.split('\n').filter(Boolean);
-  if (lines.length === 0) return 'No matches';
-
-  if (lines.length === 1) {
-    return `Found 1 file: ${shortenPath(lines[0])}`;
+  const lines = searchResultLines(typeof output === 'string' ? output : '');
+  const totalMatches = result?.metadata?.totalMatches;
+  // The count in metadata is the source of truth. The text also carries pagination
+  // and archive trailers, and lists only one page when the result is long.
+  if (typeof totalMatches === 'number') {
+    const first = lines[0] ?? null;
+    return { count: totalMatches, first: first && !NO_MATCH_SENTINEL.test(first) ? first : null };
   }
-  return `Found ${lines.length} files`;
+
+  const first = lines[0] ?? null;
+  if (!first || NO_MATCH_SENTINEL.test(first)) return { count: 0, first: null };
+  return { count: lines.length, first };
+}
+
+export function summarizeGlob(toolCall: ToolCall, t: Translations): string | null {
+  const { count, first } = globFiles(toolCall);
+  if (count === 0) return t.toolStatus.grepNoMatches;
+  if (count === 1 && first) {
+    return t.toolResultSummary.singleFile.replace('{file}', () => shortenPath(first));
+  }
+  return interpolatePlural(t.toolStatus.globFiles, count);
 }
 
 function shortenPath(path: string): string {
