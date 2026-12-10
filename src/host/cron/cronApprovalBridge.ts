@@ -36,15 +36,21 @@ export function isCloudCronApproval(id: string): boolean {
   return typeof id === 'string' && id.startsWith(PREFIX);
 }
 
+function cloudApprovalDisplayTool(tool: string): string {
+  // Existing expired rows can already contain the local display category.
+  return tool === 'exec' || tool === 'Bash' ? 'Bash' : '';
+}
+
 export function listCloudCronApprovalRequests(): PermissionRequest[] {
   return [...pending.values()].flatMap(({ item, expiresAt, confirmed }) => {
     if (!item.sessionId || confirmed || Date.now() >= expiresAt) return [];
+    const tool = cloudApprovalDisplayTool(item.tool);
     return [{
       id: item.id,
       timestamp: item.requestedAt,
       sessionId: item.sessionId,
-      type: item.tool === 'Bash' ? 'command' : 'mcp',
-      tool: item.tool,
+      type: tool === 'Bash' ? 'command' : 'mcp',
+      tool,
       forceConfirm: true,
       details: { startedByAutomation: true, scheduledTaskName: item.taskTitle },
     }];
@@ -53,16 +59,17 @@ export function listCloudCronApprovalRequests(): PermissionRequest[] {
 
 export function listCloudCronApprovalInbox(repo: PendingApprovalRepository): ParkedApprovalInboxItem[] {
   const now = Date.now();
-  const live = [...pending.values()].flatMap((approval): ParkedApprovalInboxItem[] => {
-    const { item, expiresAt } = approval;
-    return [now >= expiresAt ? { ...item, status: 'expired' } : item];
-  });
+  const live = [...pending.values()].map(({ item, expiresAt }): ParkedApprovalInboxItem => ({
+    ...item,
+    tool: cloudApprovalDisplayTool(item.tool),
+    status: now >= expiresAt ? 'expired' : item.status,
+  }));
   const closed = repo.listByKindAndStatus(KIND, 'rejected')
     .filter((row) => row.feedback === EXPIRED && row.resolvedAt !== null
       && now - row.resolvedAt <= PARKED_APPROVAL_VOIDED_RETENTION_MS);
   return [...live, ...closed.flatMap((row): ParkedApprovalInboxItem[] => {
     const saved = readParkedApproval(row.payloadJson);
-    return saved ? [{ ...saved.item, status: 'expired' }] : [];
+    return saved ? [{ ...saved.item, tool: cloudApprovalDisplayTool(saved.item.tool), status: 'expired' }] : [];
   })];
 }
 
@@ -106,8 +113,8 @@ export class CronApprovalBridge {
       kind: KIND,
       sessionId,
       taskTitle: definition.name,
-      tool: frame.tool === 'exec' ? 'Bash' : '',
-      riskClass: frame.riskClass === 'external' ? 'external' : null,
+      tool: frame.tool,
+      riskClass: frame.riskClass,
       requestedAt: frame.parkedAt,
       status: 'pending',
       forceConfirm: true,
