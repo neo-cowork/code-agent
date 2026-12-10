@@ -119,7 +119,7 @@ export function cronFailureCloudDownJobId(
 }
 
 export function translateCronOsNotification(
-  event: Pick<NotificationShowEvent, 'code' | 'title' | 'body' | 'siteOrigin' | 'failureKind' | 'resetAt'>,
+  event: Pick<NotificationShowEvent, 'code' | 'title' | 'body' | 'siteOrigin' | 'failureKind' | 'resetAt' | 'trustKind' | 'folderName'>,
   copy: CronFailureCopy,
   language: 'zh' | 'en',
   now = new Date(),
@@ -136,7 +136,7 @@ export function translateCronOsNotification(
       title: name ? copy.failureNotificationTitle.replace('{name}', name) : event.title,
       body: cronFailureSentence(
         event.failureKind,
-        { resetAt: event.resetAt },
+        { resetAt: event.resetAt, trustKind: event.trustKind, folderName: event.folderName },
         copy,
         language,
         now,
