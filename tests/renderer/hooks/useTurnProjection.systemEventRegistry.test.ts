@@ -22,6 +22,7 @@ import {
   type UserVisibleSystemEventSpec,
 } from '../../../src/shared/contract/systemEventRegistry';
 import { buildTurnRailItems } from '../../../src/renderer/utils/turnRailItems';
+import { languages } from '../../../src/renderer/i18n';
 import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProjection';
 import { applyStreamingMessageDeltasToProjection } from '../../../src/renderer/utils/streamingProjectionOverlay';
 import { applyVoicePartialsToProjection } from '../../../src/renderer/utils/voicePartialOverlay';
@@ -112,6 +113,10 @@ function plainTurn(): Message[] {
     { id: 'u1', role: 'user', content: '在忙', timestamp: 1_000 },
     { id: 'a1', role: 'assistant', content: '嗯', timestamp: 2_000 },
   ];
+}
+
+function railItems(turns: Parameters<typeof buildTurnRailItems>[0]) {
+  return buildTurnRailItems(turns, languages.zh.roleEditReceipt.userPrompt, undefined, 'zh');
 }
 
 function project(messages: Message[]) {
@@ -206,7 +211,7 @@ describe('用户可见 system 事件登记制（P0-2）', () => {
     expect(turns).toHaveLength(2);
     expect(turns[0]).toEqual(before[0]);
     expect(turns[1]).toMatchObject({ standalone: true, nodes: [{ id: 'sys-roleEditReceipt' }] });
-    expect(buildTurnRailItems(turns)).toEqual(buildTurnRailItems(before));
+    expect(railItems(turns)).toEqual(railItems(before));
   });
 
   it('starts the next user turn after the receipt and keeps it active', () => {
@@ -215,7 +220,7 @@ describe('用户可见 system 事件登记制（P0-2）', () => {
     const projection = projectTurns(messages, SESSION_ID, true);
     expect(projection.turns.map((turn) => turn.nodes[0].id)).toEqual(['u1', 'sys-roleEditReceipt', 'u2']);
     expect(projection.activeTurnIndex).toBe(2);
-    expect(buildTurnRailItems(projection.turns).map((turn) => turn.turnId)).toEqual(['turn-1', 'turn-3']);
+    expect(railItems(projection.turns).map((turn) => turn.turnId)).toEqual(['turn-1', 'turn-3']);
   });
 
   it('projects a receipt with no earlier turn as an inactive standalone entry', () => {
@@ -223,7 +228,7 @@ describe('用户可见 system 事件登记制（P0-2）', () => {
     expect(projection.turns).toHaveLength(1);
     expect(projection.turns[0]).toMatchObject({ standalone: true, status: 'completed' });
     expect(projection.activeTurnIndex).toBe(-1);
-    expect(buildTurnRailItems(projection.turns)).toEqual([]);
+    expect(railItems(projection.turns)).toEqual([]);
   });
 
   it('keeps later assistant messages and current-turn events on the conversational turn', () => {

@@ -15,7 +15,7 @@ import { useWorkbenchFocusStore } from '../../../src/renderer/stores/workbenchFo
 // reason 用 Rust 壳的真实形状（native_notification.rs:482 把 UNErrorDomain 详情拼在前缀后面）。
 const denialReason = 'UNUserNotificationCenter authorization request failed: UNErrorDomain 1 Notifications are not allowed';
 const denial = { backend: 'unc', ok: false, reason: denialReason };
-const denialReport = { mode: 'tauri', backend: 'unc', error: denialReason };
+const denialReport = { mode: 'tauri', backend: 'unc', granted: false, dispatched: false, error: denialReason };
 const successReport = { mode: 'tauri', backend: 'unc', dispatched: true };
 const viewAction = { label: '查看', onClick: expect.any(Function) };
 const deniedNoticeToast = {

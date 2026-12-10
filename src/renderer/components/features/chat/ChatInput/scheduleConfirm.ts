@@ -265,7 +265,7 @@ function buildSourceChatRow(
 export function buildScheduleConfirmRows(
   draft: Pick<PendingScheduleDraft, 'input' | 'restatement' | 'eventGroupName' | 'eventBindingNames'> & { sourceSessionId?: string | null },
   labels: ScheduleConfirmLabels,
-  lang: CronHumanLang = 'zh',
+  lang: CronHumanLang,
   eventLabels?: ScheduleEventConfirmLabels,
   estimateHistory?: readonly CronJobExecution[],
   sourceChatTitle?: string | null,

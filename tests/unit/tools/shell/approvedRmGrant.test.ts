@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const logs = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
-vi.mock('../../../../src/host/services/infra/logger', () => ({ createLogger: () => logs }));
+vi.mock('../../../../src/host/services/infra/logger', () => ({ logger: logs, createLogger: () => logs }));
 
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../../src/host/permissions/modes';
 import { getPolicyEngine, resetPolicyEngine } from '../../../../src/host/permissions/policyEngine';
@@ -14,6 +14,9 @@ import { resolveCanonicalRunPath } from '../../../../src/host/runtime/runContext
 import { approvedSingleFileRmGrantForToolApproval } from '../../../../src/host/tools/shell/approvedRmGrant';
 import { isApprovedRmVerifyProbe } from '../../../../src/host/tools/shell/approvedRmVerifyProbe';
 import { createSanitizedEnv } from '../../../../src/host/utils/sanitizeEnv';
+import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
+import { getToolResolver } from '../../../../src/host/tools/dispatch/toolResolver';
+import { getDecisionHistory, resetDecisionHistory } from '../../../../src/host/security/decisionHistory';
 
 type Input = Parameters<typeof approvedSingleFileRmGrantForToolApproval>[0];
 
@@ -56,12 +59,17 @@ describe('approved rm production approval boundary', () => {
     expect(logs.warn).not.toHaveBeenCalled();
   });
 
-  it.each([
+  const PRINTF_EXIT_STATUS_SUFFIX_COMMANDS = [
     `rm -v -- F0 F1; printf 'exit=%s\\n' "$?"`,
     `rm -v -- F0 F1; printf 'exit=%s\\\\n' "$?"`,
     `rm -v -- F0 F1; printf 'rm_exit=%s' "$?"`,
-  ])('mints both files with the printf exit-status suffix %#', (command) => {
-    input.params.command = command.replace('F0', `'${files[0]}'`).replace('F1', `'${files[1]}'`);
+  ] as const;
+
+  const substituteOperandPlaceholders = (command: string, targets: readonly string[] = files): string =>
+    command.replace(/\bF([01])\b/g, (_match, index: string) => `'${targets[Number(index)]}'`);
+
+  it.each(PRINTF_EXIT_STATUS_SUFFIX_COMMANDS)('mints both files with the printf exit-status suffix %#', (command) => {
+    input.params.command = substituteOperandPlaceholders(command);
     expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual(files.slice(0, 2));
     expect(logs.info).toHaveBeenCalledWith(expect.stringContaining('APPROVED_RM_GRANT_MINTED'));
     expect(logs.info).toHaveBeenCalledWith(expect.stringContaining('"conditions":[]'));
@@ -78,8 +86,35 @@ describe('approved rm production approval boundary', () => {
     [`rm -v -- F0 F1; printf '%5n'`, 'command_shape'],
     [`rm -v -- F0 F1; printf '%ln'`, 'command_shape'],
   ])('refuses the unsafe printf suffix %#', (command, reason) => {
-    input.params.command = command.replace('F0', `'${files[0]}'`).replace('F1', `'${files[1]}'`);
+    input.params.command = substituteOperandPlaceholders(command);
     refused(reason);
+  });
+
+  it('mints and refuses printf-suffix commands when operand directory contains F0/F1 tokens', () => {
+    const collisionDir = join(cwd, 'code-agent-vitest-run-tF1CUi-F0');
+    mkdirSync(collisionDir);
+    const file0 = join(collisionDir, 'cache-0.tmp');
+    const file1 = join(collisionDir, 'cache-1.tmp');
+    writeFileSync(file0, 'keep unless approved');
+    writeFileSync(file1, 'keep unless approved');
+
+    for (const template of PRINTF_EXIT_STATUS_SUFFIX_COMMANDS) {
+      vi.clearAllMocks();
+      input.params.command = substituteOperandPlaceholders(template, [file0, file1]);
+      expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual([file0, file1]);
+      expect(logs.info).toHaveBeenCalledWith(expect.stringContaining('APPROVED_RM_GRANT_MINTED'));
+      expect(logs.info).toHaveBeenCalledWith(expect.stringContaining('"conditions":[]'));
+      expect(logs.warn).not.toHaveBeenCalled();
+    }
+
+    vi.clearAllMocks();
+    input.params.command = substituteOperandPlaceholders(`rm -v -- F0 F1; printf 'exit=%s\\n' "$?" stale`, [file0, file1]);
+    expect(approvedSingleFileRmGrantForToolApproval(input)).toBeUndefined();
+    expect(logs.warn).toHaveBeenCalledTimes(1);
+    const refusalLog = String(logs.warn.mock.calls[0]?.[0] ?? '');
+    expect(refusalLog).toContain('APPROVED_RM_GRANT_REFUSED');
+    expect(refusalLog).toContain('command_shape');
+    expect(refusalLog).not.toContain('operand_not_regular_file');
   });
 
   it.each([
@@ -148,7 +183,7 @@ describe('approved rm production approval boundary', () => {
       ['rm -f -- "ABS"; rm -f -- "$HOME/cache-1.tmp"', 'operand_not_absolute_literal'],
       ['rm -f -- "$HOME/cache-0.tmp" 2>&1', 'operand_not_absolute_literal'],
     ])('still refuses %s', (command, reason) => {
-      input.params.command = command.replaceAll('ABS', files[0]);
+      input.params.command = command.replaceAll('ABS', () => files[0]);
       refused(reason);
     });
 
@@ -164,7 +199,7 @@ describe('approved rm production approval boundary', () => {
       ['a value the child shell would not receive verbatim', 'CWD\u0007'],
     ])('refuses when HOME is %s: the host must expand to exactly what the child shell reads', (_label, home) => {
       if (home === undefined) delete process.env.HOME;
-      else process.env.HOME = home.replace('CWD', cwd);
+      else process.env.HOME = home.replace('CWD', () => cwd);
       input.params.command = 'rm -f -- "$HOME/cache-0.tmp"';
       refused('home_env');
     });
@@ -281,7 +316,7 @@ describe('approved rm production approval boundary', () => {
     ['rm -f -- "ABS"; rm -f -- ~/x', 'operand_not_absolute_literal'],
     ['F1="ABS"; rm -f -- "ABS"; rm -f -- "$F1"', 'operand_not_absolute_literal'],
   ])('refuses unsafe multi-rm %s', (command, reason) => {
-    input.params.command = command.replaceAll('ABS', files[0]);
+    input.params.command = command.replaceAll('ABS', () => files[0]);
     refused(reason);
   });
 
@@ -360,7 +395,10 @@ describe('approved rm production approval boundary', () => {
   );
   describe('literal-path for loop around rm', () => {
     const loop = (body: string, items = `${'${F0}'} ${'${F1}'}`) => {
-      input.params.command = `for f in ${items.replace('${F0}', `'${files[0]}'`).replace('${F1}', `"${files[1]}"`)}; do\n${body}\ndone`;
+      const expandedItems = items.replace(/\$\{F([01])\}/g, (_match, index: string) =>
+        index === '0' ? `'${files[0]}'` : `"${files[1]}"`,
+      );
+      input.params.command = `for f in ${expandedItems}; do\n${body}\ndone`;
     };
 
     it.each([
@@ -485,19 +523,177 @@ describe('approved rm production approval boundary', () => {
       expect(isApprovedRmVerifyProbe(`ls -la "${spaced}"`, cwd, SESSION)).toBe(true);
     });
 
-    it('does not treat ~ or .. spellings as the approved file (bash reads a different path)', () => {
+    it('allows unquoted ~/ and double-quoted $HOME/ probes for approved files while rejecting quoted ~, unquoted/single-quoted $HOME, invalid HOME, shadowing, other $, and ..', () => {
       const homeFile = join(homedir(), `approved-rm-tilde-${process.pid}.tmp`);
+      const otherHomeFile = join(homedir(), `approved-rm-other-${process.pid}.tmp`);
       writeFileSync(homeFile, 'x');
+      writeFileSync(otherHomeFile, 'y');
+      const originalHome = process.env.HOME;
       try {
-        input.params.command = `rm -- '${homeFile}'`;
-        expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual(homeFile);
+        input.params.command = `rm -- '${files[0]}' '${homeFile}'`;
+        expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual([files[0], homeFile]);
         const name = homeFile.slice(homedir().length + 1);
+        const otherName = otherHomeFile.slice(homedir().length + 1);
+
+        // Allowed: plain path, unquoted ~/, double-quoted "$HOME/", "${HOME}/", "$HOME"/, "${HOME}"/
         expect(isApprovedRmVerifyProbe(`test -e ${homeFile}`, cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe(`ls ~/${name}`, cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe(`test -e ~/${name} && echo STILL || echo GONE`, cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe(`if [ -e ~/${name} ]; then echo STILL; else echo GONE; fi`, cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe(`stat "$HOME/${name}"`, cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe(`ls -la "${'$'}{HOME}/${name}"`, cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe(`test -e "$HOME"/${name}`, cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe(`[ ! -e "${'$'}{HOME}"/${name} ] && echo GONE`, cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe(
+          `for p in ${files[0]} ~/${name}; do if [ -e "$p" ]; then echo STILL; else echo GONE; fi; done`,
+          cwd,
+          SESSION,
+        )).toBe(true);
+        expect(isApprovedRmVerifyProbe(
+          `for p in ${files[0]} "$HOME/${name}"; do test -e "$p" && echo STILL || echo GONE; done`,
+          cwd,
+          SESSION,
+        )).toBe(true);
+        expect(isApprovedRmVerifyProbe(
+          `for p in ${files[0]} "${'$'}{HOME}/${name}"; do ls -la "$p"; done`,
+          cwd,
+          SESSION,
+        )).toBe(true);
+        expect(isApprovedRmVerifyProbe(
+          `for p in ${files[0]} "$HOME"/${name}; do stat "$p"; done`,
+          cwd,
+          SESSION,
+        )).toBe(true);
+
+        // Preserved false assertions: quoted "~/${name}" and `..`
         expect(isApprovedRmVerifyProbe(`if [ -e "~/${name}" ]; then echo STILL; else echo GONE; fi`, cwd, SESSION)).toBe(false);
         expect(isApprovedRmVerifyProbe(`for p in "~/${name}"; do ls -l "$p"; done`, cwd, SESSION)).toBe(false);
-        expect(isApprovedRmVerifyProbe(`ls ~/${name}`, cwd, SESSION)).toBe(false);
         expect(isApprovedRmVerifyProbe(`[ -e /tmp/../${homeFile.slice(1)} ]`, cwd, SESSION)).toBe(false);
-      } finally { rmSync(homeFile, { force: true }); }
+
+        // Rejected: single-quoted/escaped/non-leading ~, unquoted/single-quoted $HOME, bare home, unapproved home path,
+        // other $ vars, command substitution, globs, redirects, non-read-only, .. segments, and HOME/env loop shadowing
+        expect(isApprovedRmVerifyProbe(`ls '~/${name}'`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls \\~/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls ""~/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls $HOME/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls ${'$'}{HOME}/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls '$HOME/${name}'`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls '${'$'}{HOME}/${name}'`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "\\$HOME/${name}"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('ls ~', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('ls ~/', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('ls "$HOME"', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('ls "$HOME/"', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('ls "${HOME}/"', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('ls "$HOME"/', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls ~/${otherName}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "$HOME/${otherName}"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`test -e ~/${name} && echo "$HOME/${otherName}"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "$USER/${name}"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "$HOME/$USER"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "$HOME/$(id)"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls ~/../${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "$HOME/../${name}"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "$HOME/sub/../${name}"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls ~/*.tmp`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "$HOME/*.tmp"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls ~/${name} > /tmp/out`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`cat ~/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`test ~/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`[ ~/${name} ]`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`for HOME in ${files[0]}; do test -e "$HOME"; done`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`for PATH in ${files[0]}; do test -e "$PATH"; done`, cwd, SESSION)).toBe(false);
+
+        // Rejected: invalid HOME env (unset, relative, disallowed control char, or glob metacharacters)
+        delete process.env.HOME;
+        expect(isApprovedRmVerifyProbe(`ls ~/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "$HOME/${name}"`, cwd, SESSION)).toBe(false);
+        process.env.HOME = 'relative/home';
+        expect(isApprovedRmVerifyProbe(`ls ~/${name}`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls "$HOME/${name}"`, cwd, SESSION)).toBe(false);
+        process.env.HOME = `${originalHome ?? homedir()}\x07evil`;
+        expect(isApprovedRmVerifyProbe(`ls "$HOME/${name}"`, cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls ~/${name}`, cwd, SESSION)).toBe(false);
+
+        // Rejected: HOME containing glob metacharacters (* ? [ ]) must not auto-approve ~/ or "$HOME/" probes
+        const globHome = join(cwd, 'b[ab]');
+        mkdirSync(globHome, { recursive: true });
+        const globHomeFile = join(globHome, 'target.tmp');
+        writeFileSync(globHomeFile, 'g');
+        process.env.HOME = globHome;
+        input.params.command = 'rm -- "$HOME/target.tmp"';
+        expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual(globHomeFile);
+        expect(isApprovedRmVerifyProbe('ls ~/target.tmp', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('stat ~/target.tmp', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('test -e ~/target.tmp', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('ls "$HOME/target.tmp"', cwd, SESSION)).toBe(false);
+
+        // Rejected in `for` list when expanded HOME path contains whitespace (word-splitting risk),
+        // while single-operand quoted/tilde probe still allows it.
+        const spacedHome = join(cwd, 'home with space');
+        mkdirSync(spacedHome, { recursive: true });
+        const spacedHomeFile = join(spacedHome, 'target.tmp');
+        writeFileSync(spacedHomeFile, 'z');
+        process.env.HOME = spacedHome;
+        input.params.command = `rm -- '${spacedHomeFile}'`;
+        expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual(spacedHomeFile);
+        expect(isApprovedRmVerifyProbe('ls ~/target.tmp', cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe('ls "$HOME/target.tmp"', cwd, SESSION)).toBe(true);
+        expect(isApprovedRmVerifyProbe('for p in ~/target.tmp; do ls $p; done', cwd, SESSION)).toBe(false);
+        expect(isApprovedRmVerifyProbe('for p in "$HOME/target.tmp"; do ls $p; done', cwd, SESSION)).toBe(false);
+      } finally {
+        if (originalHome === undefined) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+        rmSync(homeFile, { force: true });
+        rmSync(otherHomeFile, { force: true });
+      }
+    });
+
+    it('ToolExecutor.execute auto-approves ~/ and "$HOME/" post-delete probes via approved-rm-verify-probe without a second approval card', async () => {
+      const homeFile = join(homedir(), `approved-rm-exec-probe-${process.pid}.tmp`);
+      writeFileSync(homeFile, 'x');
+      const requestPermission = vi.fn(async () => true);
+      const resolver = getToolResolver();
+      const getDefSpy = vi.spyOn(resolver, 'getDefinition').mockReturnValue({
+        name: 'Bash',
+        description: 'Run shell command',
+        inputSchema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+        outputSchema: { type: 'object', properties: { output: { type: 'string' } } },
+        requiresPermission: true,
+        permissionLevel: 'execute',
+      });
+      const execSpy = vi.spyOn(resolver, 'execute').mockResolvedValue({ success: true, output: 'GONE' });
+      try {
+        resetDecisionHistory();
+        input.params.command = `rm -- '${files[0]}' '${homeFile}'`;
+        expect(approvedSingleFileRmGrantForToolApproval(input)).toEqual([files[0], homeFile]);
+        const name = homeFile.slice(homedir().length + 1);
+        const executor = new ToolExecutor({
+          workingDirectory: cwd,
+          requestPermission,
+        });
+
+        const probeCmd = `for p in ${files[0]} "$HOME/${name}"; do if [ -e "$p" ]; then echo STILL; else echo GONE; fi; done`;
+        const res1 = await executor.execute('Bash', { command: probeCmd }, { sessionId: SESSION });
+        expect(res1.success).toBe(true);
+
+        const tildeCmd = `if [ -e ~/${name} ]; then echo STILL; else echo GONE; fi`;
+        const res2 = await executor.execute('Bash', { command: tildeCmd }, { sessionId: SESSION });
+        expect(res2.success).toBe(true);
+
+        const bracedCmd = `if [ -e "${'$'}{HOME}/${name}" ]; then echo STILL; else echo GONE; fi`;
+        const res3 = await executor.execute('Bash', { command: bracedCmd }, { sessionId: SESSION });
+        expect(res3.success).toBe(true);
+
+        expect(requestPermission).not.toHaveBeenCalled();
+        const reasons = getDecisionHistory().getAll().map((entry) => entry.reason);
+        expect(reasons.filter((r) => r === 'approved-rm-verify-probe')).toHaveLength(3);
+      } finally {
+        getDefSpy.mockRestore();
+        execSpy.mockRestore();
+        resetDecisionHistory();
+        rmSync(homeFile, { force: true });
+      }
     });
 
     it('does not remember files when the approval is refused', () => {
