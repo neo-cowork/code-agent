@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
 import { assembleTsxChildArgv } from '../tsxChildArgv.ts';
 import {
@@ -216,9 +218,21 @@ async function startLoopbackStubChild(dataDir, outDir) {
         child.once('exit', () => resolve());
       });
       try {
-        await fetch(`${startupInfo.baseUrl}/__stub/shutdown`, {
-          method: 'POST',
-          signal: AbortSignal.timeout(2_000),
+        await new Promise((resolve) => {
+          const req = httpRequest(
+            `${startupInfo.baseUrl}/__stub/shutdown`,
+            { method: 'POST', timeout: 2_000 },
+            (res) => {
+              res.resume();
+              res.once('end', () => resolve());
+            },
+          );
+          req.once('error', () => resolve());
+          req.once('timeout', () => {
+            req.destroy();
+            resolve();
+          });
+          req.end();
         });
       } catch {
         // Best-effort HTTP shutdown before SIGTERM fallback.

@@ -1,9 +1,9 @@
+import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const SHA256_RE = /^[0-9a-f]{64}$/i;
-const NON_ASCII_RE = /[^\x00-\x7F]/;
 // Mirrors src/host/services/daemon/daemonLock.ts:100 WINDOWS_IDENTITY_PATTERN
 const TS_WINDOWS_IDENTITY_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z)\s+(\S.*)$/;
 
@@ -38,6 +38,10 @@ function isPositiveInteger(value) {
 
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function hasNonAsciiChars(value) {
+  return typeof value === 'string' && [...value].some((ch) => ch.charCodeAt(0) > 0x7f);
 }
 
 function expectedWindowsIdentityProbeScript(pid) {
@@ -260,12 +264,12 @@ function validateCimProbeContract(cimProbe, expectedPid, evidenceDir, requiredAr
   if (typeof cimProbe.rawStdout !== 'string' || cimProbe.rawStdout.trim() !== diskStdout.trim()) {
     errors.push('cimProbe.rawStdout must match diagnostics/cim-probe-stdout.txt');
   }
-  if (!isNonEmptyString(cimProbe.nonAsciiPath) || !NON_ASCII_RE.test(cimProbe.nonAsciiPath)) {
+  if (!isNonEmptyString(cimProbe.nonAsciiPath) || !hasNonAsciiChars(cimProbe.nonAsciiPath)) {
     errors.push('cimProbe.nonAsciiPath must record a non-ASCII test path');
   } else if (!diskStdout.includes(cimProbe.nonAsciiPath)) {
     errors.push(`CIM probe stdout must preserve non-ASCII path "${cimProbe.nonAsciiPath}"`);
   }
-  if (!NON_ASCII_RE.test(diskStdout) || diskStdout.includes('\uFFFD')) {
+  if (!hasNonAsciiChars(diskStdout) || diskStdout.includes('\uFFFD')) {
     errors.push('CIM probe stdout must contain uncorrupted non-ASCII characters without U+FFFD');
   }
 

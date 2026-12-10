@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
+import { setImmediate } from 'node:timers';
+import { fileURLToPath, URL } from 'node:url';
 
 const HOST = '127.0.0.1';
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
