@@ -25,6 +25,7 @@ import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
 import { ArtifactThumbStrip } from '../../../src/renderer/components/TaskPanel/OutputArtifactRows';
 import { buildArtifactOwnershipItems } from '../../../src/renderer/utils/artifactOwnership';
 import { buildSurfaceExecutionProjectionV1 } from '../../../src/renderer/utils/surfaceExecutionProjection';
+import { formatPathForDisplay } from '../../../src/renderer/utils/formatPathForDisplay';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
@@ -714,8 +715,10 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
     expectNoInternalNames(dialog.textContent);
   });
 
-  it('opening a computer_use- screenshot in the right-side preview uses the readable label in tab, header and img alt while keeping the real path', async () => {
+  it('shows a localized copy-path tooltip for generated screenshots and copies the exact original path', async () => {
     const readBinaryPaths: string[] = [];
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }));
     (window as unknown as { domainAPI?: unknown }).domainAPI = {
       invoke: vi.fn(async (_domain: string, action: string, payload?: { filePath?: string }) => {
         if (action === 'readBinary') {
@@ -767,11 +770,11 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
       expect(container.textContent).toContain(headerLabel);
 
       const copyPathLabel = lang === 'en' ? 'Copy file path' : '复制文件路径';
-      const headerButton = container.querySelector(`button[aria-label="${copyPathLabel}"]`);
-      expect(headerButton).toBeTruthy();
-      expect(headerButton?.textContent).toBe(headerLabel);
-      // Copy-path tooltip still points to the real on-disk path (file identity preserved).
-      expect(headerButton?.getAttribute('title')).toContain(SCREENSHOT_NAME);
+      const headerButton = getByRole('button', { name: copyPathLabel });
+      expect(headerButton.textContent).toBe(headerLabel);
+      expect(headerButton.getAttribute('title')).toBe(copyPathLabel);
+      fireEvent.click(headerButton);
+      expect(writeText).toHaveBeenLastCalledWith(SCREENSHOT_PATH);
 
       await waitFor(() => {
         const previewImg = container.querySelector(`img[alt="${label()}"]`);
@@ -804,35 +807,13 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
       );
       expect(ordinary.getByRole('tab', { name: 'trip-photo.png' }).textContent).toContain('trip-photo.png');
       expect(ordinary.container.textContent).toContain(`trip-photo.png · ${currentFileSuffix}`);
-
-      // Load-failure error state on a computer_use- screenshot also uses the readable label.
-      cleanup();
-      (window as unknown as { domainAPI?: unknown }).domainAPI = {
-        invoke: vi.fn(async (_domain: string, action: string) => {
-          if (action === 'readBinary') {
-            return { success: false, error: { message: `ENOENT: ${SCREENSHOT_PATH}` } };
-          }
-          if (action === 'getPublishInfo') {
-            return { success: true, data: { publishState: { kind: 'draft' }, publishedVersions: [] } };
-          }
-          return { success: false, error: { message: 'not mocked in unit test' } };
-        }),
-      };
-      useAppStore.setState({
-        previewTabs: [],
-        workbenchTabs: [],
-        activeWorkbenchTab: null,
-        activePreviewTabId: null,
-        language: lang,
-      } as never);
-      useAppStore.getState().openPreview(SCREENSHOT_PATH);
-      const failed = render(<PreviewPanel />);
-      await waitFor(() => {
-        expect(failed.container.textContent).toContain(label());
-        expect(failed.container.textContent).toMatch(lang === 'en' ? /has not been created yet|Could not load/ : /还没有生成|无法加载/);
-      });
-      expectNoInternalNames(failed.container.textContent);
+      const ordinaryHeader = ordinary.getByRole('button', { name: copyPathLabel });
+      expect(ordinaryHeader.getAttribute('title')).toBe(formatPathForDisplay(ordinaryPath));
+      fireEvent.click(ordinaryHeader);
+      expect(writeText).toHaveBeenLastCalledWith(ordinaryPath);
+      await ordinary.findByRole('img', { name: ordinaryPath });
     } finally {
+      vi.unstubAllGlobals();
       delete (window as unknown as { domainAPI?: unknown }).domainAPI;
       useAppStore.setState({
         previewTabs: [],
@@ -842,6 +823,40 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
       } as never);
     }
   });
+
+  it.each([SCREENSHOT_PATH, SCREENSHOT_NAME])(
+    'uses the localized load-error tooltip when raw detail contains %s',
+    async (fileRef) => {
+      (window as unknown as { domainAPI?: unknown }).domainAPI = {
+        invoke: vi.fn(async (_domain: string, action: string) => {
+          if (action === 'readBinary') {
+            return { success: false, error: { message: `ENOENT: ${fileRef}` } };
+          }
+          if (action === 'getPublishInfo') {
+            return { success: true, data: { publishState: { kind: 'draft' }, publishedVersions: [] } };
+          }
+          return { success: false, error: { message: 'not mocked in unit test' } };
+        }),
+      };
+      try {
+        useAppStore.getState().openPreview(SCREENSHOT_PATH);
+        const failed = render(<PreviewPanel />);
+        const copy = lang === 'en' ? en : zh;
+        const message = copy.previewWorkspace.preview.fileNotFoundNamed.replace('{name}', label());
+        const error = await failed.findByText(message);
+        expect(error.getAttribute('title')).toBe(message);
+        expectNoInternalNames(failed.container.textContent);
+      } finally {
+        delete (window as unknown as { domainAPI?: unknown }).domainAPI;
+        useAppStore.setState({
+          previewTabs: [],
+          workbenchTabs: [],
+          activeWorkbenchTab: null,
+          activePreviewTabId: null,
+        } as never);
+      }
+    },
+  );
 
   it('sibling overview artifact strip and file result card use the same readable screenshot label', () => {
     const openedPaths: string[] = [];

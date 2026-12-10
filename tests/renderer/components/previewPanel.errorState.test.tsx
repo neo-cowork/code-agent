@@ -143,7 +143,8 @@ describe('PreviewPanel 接线钉子 — catch 块真的走 toPreviewErrorState',
   it('loadContent/handleSave 的 catch 调用 toPreviewErrorState，不退回把 err.message 直接当主文案的旧形状', () => {
     const source = readSource('src/renderer/components/PreviewPanel.tsx');
 
-    expect(source).toContain("toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', basename(filePath)), pv.fileNotFoundNamed.replace('{name}', basename(filePath)))");
+    expect(source).toContain('const displayName = errorScreenshotName ?? basename(filePath);');
+    expect(source).toContain("toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', displayName), pv.fileNotFoundNamed.replace('{name}', displayName))");
     expect(source).toContain('toPreviewErrorState(err, pv.saveFailed)');
     expect(source).not.toContain('err instanceof Error ? err.message : pv.loadFileFailed');
     expect(source).not.toContain('err instanceof Error ? err.message : pv.saveFailed');
@@ -159,7 +160,8 @@ describe('PreviewPanel 文件头收敛', () => {
     );
 
     expect(header).toContain('aria-label={pv.copyPath}');
-    expect(header).toContain('title={previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title)}');
+    expect(source).toContain('const copyPathTitle = previewFilePath ? formatPathForDisplay(previewFilePath) : activeTab.title;');
+    expect(header).toContain('title={screenshotLabel ? pv.copyPath : copyPathTitle}');
     expect(header.match(/<ExternalLink/g)).toHaveLength(1);
     expect(header.match(/<MoreHorizontal/g)).toHaveLength(1);
     expect(source).not.toContain('Footer - File path');
