@@ -55,12 +55,33 @@ function notifySnapshotRequired(event: Parameters<SnapshotRequiredHandler>[0]): 
   });
 }
 
+const LIFECYCLE_AGENT_EVENTS: ReadonlySet<string> = new Set([
+  'agent_complete',
+  'agent_cancelled',
+  'error',
+  'turn_end',
+  'task_complete',
+  'subagent_run_end',
+]);
+
 function createSequencedAgentEventDispatcher(
   callback: IpcEventHandlers[typeof IPC_CHANNELS.AGENT_EVENT],
 ): IpcEventHandlers[typeof IPC_CHANNELS.AGENT_EVENT] {
   let activeStreamEpoch: string | undefined;
   const lastSeqBySession = new Map<string, number>();
   const lastPermissionSeqByRequest = new Map<string, number>();
+  const lastTurnStartSeqBySession = new Map<string, number>();
+  const deliveredLifecycleSeqs = new Set<string>();
+
+  const rememberLifecycleSeq = (lifecycleKey: string): void => {
+    deliveredLifecycleSeqs.add(lifecycleKey);
+    if (deliveredLifecycleSeqs.size > 512) {
+      const oldest = deliveredLifecycleSeqs.values().next().value;
+      if (oldest !== undefined) {
+        deliveredLifecycleSeqs.delete(oldest);
+      }
+    }
+  };
 
   return (event) => {
     // stream_end 是渲染层本地哨兵：httpTransport 在 per-run 流结束时会合成它
@@ -73,16 +94,30 @@ function createSequencedAgentEventDispatcher(
       callback(event);
       return;
     }
-    // task_start 是 run 流里宿主直发的首帧，不带 streamEpoch/seq，却携带本次发送的
-    // clientMessageId——发送占位靠它确认「这一条已被受理」。只放行带身份的 task_start，
-    // 且不碰序列账（activeStreamEpoch/lastSeqBySession）、不触发快照补拉；其余缺
-    // epoch/seq 的事件照旧丢弃，已带 epoch/seq 的 task_start 走下面的正常序列路径。
-    if ((event.type as string) === 'task_start' && !event.streamEpoch && event.seq === undefined) {
+    // task_start 是 run 流里宿主直发的首帧，background_task_ledger_changed 由后台任务台账
+    // 经宿主 EventBus 直接桥接，均不经过 AgentEventBatcher 打 streamEpoch/seq。只放行携带
+    // 合法负载身份的事件，且不碰序列账、不触发快照补拉；已带 epoch/seq 的同类事件走下面的
+    // 正常序列路径。
+    if (!event.streamEpoch && event.seq === undefined) {
+      const eventType = event.type as string;
       const data: unknown = event.data;
       const record = data && typeof data === 'object' ? data as Record<string, unknown> : undefined;
-      const taskSessionId = event.sessionId || record?.sessionId;
-      if (typeof taskSessionId === 'string' && taskSessionId.length > 0
-        && typeof record?.clientMessageId === 'string' && record.clientMessageId.length > 0) {
+      const eventSessionId = event.sessionId || record?.sessionId;
+      if (
+        eventType === 'task_start'
+        && typeof eventSessionId === 'string'
+        && eventSessionId.length > 0
+        && typeof record?.clientMessageId === 'string'
+        && record.clientMessageId.length > 0
+      ) {
+        callback(event);
+        return;
+      }
+      if (
+        eventType === 'background_task_ledger_changed'
+        && typeof record?.taskId === 'string'
+        && record.taskId.length > 0
+      ) {
         callback(event);
         return;
       }
@@ -101,6 +136,8 @@ function createSequencedAgentEventDispatcher(
     if (activeStreamEpoch !== undefined && streamEpoch !== activeStreamEpoch) {
       lastSeqBySession.clear();
       lastPermissionSeqByRequest.clear();
+      lastTurnStartSeqBySession.clear();
+      deliveredLifecycleSeqs.clear();
       notifySnapshotRequired({
         transport: streamEpoch.startsWith('http:') ? 'http-sse' : 'native-ipc',
         streamEpoch,
@@ -112,11 +149,11 @@ function createSequencedAgentEventDispatcher(
     activeStreamEpoch = streamEpoch;
 
     // /api/run and /api/events share a host cursor but arrive independently.
-    // A later global event can overtake a live approval on the run stream.
-    // Track each approval's lifecycle separately so resolved events still defeat
-    // older pending copies, without moving the session watermark backwards.
+    // A later global event (e.g. detached background task output on /api/events)
+    // can overtake a live approval or the foreground turn's agent_complete on /api/run.
     const requestId = event.type === 'permission_request' ? event.data?.id : undefined;
     const permissionKey = typeof requestId === 'string' ? `${sessionId}:${requestId}` : undefined;
+    const lifecycleKey = LIFECYCLE_AGENT_EVENTS.has(event.type) ? `${sessionId}:${seq}` : undefined;
     const lastSeq = lastSeqBySession.get(sessionId);
     const dedupeSeq = permissionKey ? lastPermissionSeqByRequest.get(permissionKey) : lastSeq;
     if (dedupeSeq !== undefined && seq <= dedupeSeq) {
@@ -124,6 +161,14 @@ function createSequencedAgentEventDispatcher(
       if (event.type === 'schedule_draft_requested') {
         callback(event);
         return;
+      }
+      if (lifecycleKey) {
+        const lastTurnStartSeq = lastTurnStartSeqBySession.get(sessionId) ?? 0;
+        if (!deliveredLifecycleSeqs.has(lifecycleKey) && seq >= lastTurnStartSeq) {
+          rememberLifecycleSeq(lifecycleKey);
+          callback(event);
+          return;
+        }
       }
       if (permissionKey) console.debug('[ipcService] Permission event dropped', {
         reason: 'permission_request_sequence_duplicate', requestId, seq, lastSeq: dedupeSeq,
@@ -149,6 +194,12 @@ function createSequencedAgentEventDispatcher(
           console.debug('[ipcService] Permission history evicted', { reason: 'permission_history_capacity' });
         }
       }
+    }
+    if (event.type === 'turn_start') {
+      lastTurnStartSeqBySession.set(sessionId, seq);
+    }
+    if (lifecycleKey) {
+      rememberLifecycleSeq(lifecycleKey);
     }
     lastSeqBySession.set(sessionId, Math.max(lastSeq ?? 0, seq));
 

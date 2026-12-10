@@ -7,6 +7,7 @@ import { typedInvokeDomain } from '../services/typedInvoke';
 import { createLogger } from '../utils/logger';
 
 const logger = createLogger('BackgroundTaskStore');
+let latestRefreshId = 0;
 
 interface BackgroundTaskStoreState {
   tasks: Task[];
@@ -44,6 +45,7 @@ export const useBackgroundTaskStore = create<BackgroundTaskStore>()((set) => ({
 
   refreshTasks: async () => {
     if (!ipcService.isAvailable()) return;
+    const refreshId = ++latestRefreshId;
     set({ isLoading: true, error: null });
     try {
       const response = await typedInvokeDomain(BackgroundTaskSchemas.LIST_TASKS, {
@@ -52,6 +54,7 @@ export const useBackgroundTaskStore = create<BackgroundTaskStore>()((set) => ({
       if (!response.success) {
         throw new Error(response.error.message);
       }
+      if (refreshId !== latestRefreshId) return;
       const tasks = response.data;
       set({
         tasks,
@@ -63,6 +66,7 @@ export const useBackgroundTaskStore = create<BackgroundTaskStore>()((set) => ({
         consecutiveReadFailures: 0,
       });
     } catch (error) {
+      if (refreshId !== latestRefreshId) throw error;
       const message = error instanceof Error ? error.message : String(error);
       // Preserve the last known task status. A ledger read failure does not mean
       // the task failed, and callers must stop automatic waiting until an

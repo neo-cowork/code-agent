@@ -14,6 +14,7 @@ import { useSessionLifecycleEffects } from '../../../src/renderer/hooks/agent/ef
 import { isSessionTurnActiveNow } from '../../../src/renderer/hooks/useSessionTurnActive';
 import { initializeSessionStore, useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { useTerminalRunGuardStore } from '../../../src/renderer/stores/terminalRunGuardStore';
 import { buildOverviewRunHeaderModel } from '../../../src/renderer/utils/overviewRunHeader';
@@ -242,6 +243,125 @@ describe('detached background run leaves the composer when the host says it ende
     expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(true);
     expect(useSessionStore.getState().runningSessionIds.has(SESSION_ID)).toBe(true);
     expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+  });
+
+  it('clears the run when /api/events background traffic overtakes foreground agent_complete on /api/run', () => {
+    emitAgent({ seq: 1, type: 'turn_start', data: { turnId: 'turn-main' } });
+    emitRuntime('running', 1);
+    // Background lane event on /api/events arrives with seq=132 before /api/run delivers seq=130..131.
+    emitAgent({ seq: 132, type: 'stream_chunk', data: { content: 'delegated', turnId: 'turn-bg' } });
+    emitAgent({ seq: 130, type: 'turn_end', data: { turnId: 'turn-main' } });
+    emitAgent({ seq: 131, type: 'agent_complete', data: null });
+
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun(SESSION_ID)).toBe(false);
+    expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+
+    // User clicks "暂不": detached background task stops and emits task_complete + unsequenced ledger change + idle.
+    emitAgent({ seq: 140, type: 'task_complete', data: { turnId: 'turn-bg', duration: 1500, toolsUsed: [] } });
+    act(() => {
+      emit('agent:event', {
+        type: 'background_task_ledger_changed',
+        sessionId: SESSION_ID,
+        data: { taskId: 'bg-1', sessionId: SESSION_ID },
+      });
+    });
+    emitRuntime('idle', 0);
+
+    expectTurnInactive();
+  });
+
+  it('settles via host idle(0) after session completed even if foreground agent_complete was completely lost', () => {
+    emitAgent({ type: 'turn_start', data: { turnId: 'turn-main' } });
+    emitRuntime('running', 1);
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun(SESSION_ID)).toBe(true);
+
+    // Session row transitions to completed (marks hasTerminal=true), while agent_complete never arrived.
+    act(() => {
+      emit(IPC_CHANNELS.SESSION_UPDATED, {
+        sessionId: SESSION_ID,
+        updates: { status: 'completed', updatedAt: 6_000 },
+      });
+    });
+    // Detached background lane finishes and host broadcasts authoritative idle + 0 active agents.
+    emitRuntime('idle', 0);
+
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun(SESSION_ID)).toBe(false);
+    expectTurnInactive();
+  });
+
+  it('does not re-light processing on neutral background_task_ledger_changed when no turn is running', () => {
+    act(() => {
+      emit('agent:event', {
+        type: 'background_task_ledger_changed',
+        sessionId: SESSION_ID,
+        data: { taskId: 'bg-idle-1', sessionId: SESSION_ID },
+      });
+    });
+    expectTurnInactive();
+  });
+
+  it('reconciles stuck runningSessionIds via switchSession({ force: true }) even when a stopped-task system notice sits in liveMessages', async () => {
+    handOffToBackground();
+    useSessionStore.getState().addMessage({
+      id: 'background-task-stopped-bg-1',
+      role: 'system',
+      content: '「用 curl 抓取 example.org 网页…」：抓取操作未被允许，已跳过。',
+      timestamp: 8_000,
+    });
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'load') {
+        return {
+          success: true,
+          data: { ...baseSession(), status: 'completed', activeRun: false, updatedAt: 9_000, messages: [] },
+        };
+      }
+      if (action === 'getSessionTasks') return { success: true, data: [] };
+      return { success: true, data: null };
+    });
+    // Simulate SSE dropping task_complete and session:status:update(idle, 0) while runningSessionIds remained set.
+    useSessionStore.setState({ sessionRuntimes: new Map() });
+
+    await act(async () => {
+      await useSessionStore.getState().switchSession(SESSION_ID, { force: true });
+    });
+
+    expectTurnInactive();
+  });
+
+  it('reconciles stuck runningSessionIds when backgroundTaskStore.refreshTasks observes all session tasks terminal', async () => {
+    handOffToBackground();
+    expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'listTasks') {
+        return {
+          success: true,
+          data: [{
+            id: 'session-work-1',
+            kind: 'session_command_task',
+            source: 'session_command_center',
+            title: '抓取网页',
+            status: 'cancelled',
+            sessionId: SESSION_ID,
+            createdAt: 1_000,
+            updatedAt: 2_000,
+            completedAt: 2_000,
+            events: [],
+            outputRefs: [],
+          }],
+        };
+      }
+      if (action === 'list') return { success: true, data: [baseSession()] };
+      if (action === 'load') return { success: true, data: baseSession() };
+      if (action === 'getSessionTasks') return { success: true, data: [] };
+      return { success: true, data: null };
+    });
+
+    await act(async () => {
+      await useBackgroundTaskStore.getState().refreshTasks();
+    });
+
+    expectTurnInactive();
   });
 
   it('drawer clock stops on a completed turn whose detached tool never got a result', () => {

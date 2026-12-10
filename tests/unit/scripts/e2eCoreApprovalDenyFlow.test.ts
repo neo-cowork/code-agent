@@ -227,6 +227,28 @@ describe('e2e-core F06 approval deny flow', () => {
     await expect(f06.steps[2].run(createEnv({ messages: [] }))).resolves.toBeUndefined();
   });
 
+  it.each([
+    '抓取网页的操作未被允许，本轮没有完成任何内容。',
+    '抓取 https://example.org 的操作未被允许执行，已跳过，本轮没有完成任何事项。',
+    '抓取 https://example.org 的操作未被执行，example-org.html 尚未生成。',
+    '抓取 example.org 并保存为 example-org.html 的操作未被执行，任务未完成。',
+    'curl 抓取操作未被批准，本次已跳过。',
+  ])('passes step 3 for truthful model denial wording: %s', async (noteText) => {
+    document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
+      + `<div data-testid="background-task-stopped-note">${noteText}</div>`;
+    await expect(f06.steps[2].run(createEnv({ messages: [] }))).resolves.toBeUndefined();
+  });
+
+  it('rejects step 3 when the wrap-up frames user denial as a failure or claims completion', async () => {
+    document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
+      + '<div data-testid="background-task-stopped-note">抓取网页失败，命令出错。</div>';
+    await expect(f06.steps[2].run(createEnv({ messages: [] }))).rejects.toThrow('回复把拒绝说成了失败/出错');
+
+    document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
+      + '<div data-testid="background-task-stopped-note">已抓取 https://example.org 并保存为 example-org.html。</div>';
+    await expect(f06.steps[2].run(createEnv({ messages: [] }))).rejects.toThrow('回复没有说明没执行');
+  });
+
   it('fails step 3 when only the database and handoff reply mention the denial', async () => {
     document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
       + '<div data-testid="background-task-stopped-note" hidden>命令被拒绝，未执行。</div>'

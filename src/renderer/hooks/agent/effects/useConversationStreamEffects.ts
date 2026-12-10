@@ -30,11 +30,9 @@ import {
  * 在这里抢先点亮会让刚结束的轮次又闪一下运行中。
  */
 const LIVE_STATE_NEUTRAL_AGENT_EVENTS: ReadonlySet<string> = new Set([
-  'agent_complete',
-  'agent_cancelled',
-  'subagent_run_end',
-  'error',
-  'input_redirected',
+  'agent_complete', 'agent_cancelled', 'subagent_run_end', 'error', 'input_redirected',
+  'task_complete', 'turn_end', 'stream_end', 'background_task_ledger_changed',
+  'combo_skill_suggestion', 'suggestions_update', 'schedule_draft_requested',
 ]);
 import { buildGoalNoticeMessage } from '../../../components/features/chat/goalNotice';
 import { useDoomLoopHandbackStore } from '../../../components/features/chat/DoomLoopHandbackBar';

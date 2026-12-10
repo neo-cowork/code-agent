@@ -1,16 +1,19 @@
 // initializeSessionStore 的 IPC 订阅。从 sessionStore 拆出，只留接线（max-lines）。
 
 import type { Session, SessionStatus } from '@shared/contract';
+import { isTerminalTaskStatus, type Task } from '@shared/contract/backgroundTask';
 import type { BackgroundTaskUpdateEvent } from '@shared/contract/sessionState';
 import { IPC_CHANNELS, type SessionStatusUpdateEvent, type SessionUpdatedEvent } from '@shared/ipc';
 import ipcService from '../services/ipcService';
 import { isStreamRecoveryMessage, isTerminalRecoverySessionStatus } from '../utils/streamRecoveryMessage';
 import { useAppStore } from './appStore';
+import { useBackgroundTaskStore } from './backgroundTaskStore';
 import { usePendingStopStore } from './pendingStopStore';
 import { rememberLastViewedSession } from './sessionBootDraft';
 import { runningBroadcastLightsTurn } from './parkedContinueTurn';
 import { useSessionStore, type SessionWithMeta } from './sessionStore';
 import { useStatusStore } from './statusStore';
+import { selectHasStoppableSwarmWork, useSwarmStore } from './swarmStore';
 import { useTaskStore } from './taskStore';
 import { closeFinishedRunState } from './closeFinishedRunState';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
@@ -105,7 +108,33 @@ export async function bindInitializedSessionBroadcasts(
     useSessionStore.getState().updateSessionRuntime(event);
     // idle + 没有活跃代理：脱离回合的 task_complete 若没送到，这是宿主说会话已空闲的另一条出口。
     if (event.status === 'idle' && event.activeAgentCount === 0) {
-      closeFinishedRunState(event.sessionId);
+      closeFinishedRunState(event.sessionId, { hostSettledIdle: true });
+    }
+  });
+
+  useBackgroundTaskStore.subscribe((state) => {
+    const runningIds = new Set<string>([
+      ...useSessionStore.getState().runningSessionIds,
+      ...useAppStore.getState().processingSessionIds,
+    ]);
+    if (runningIds.size === 0) return;
+    const guard = useTerminalRunGuardStore.getState();
+    const swarmState = useSwarmStore.getState();
+    for (const sessionId of runningIds) {
+      if (!guard.hasTerminal(sessionId)) continue;
+      let sawTerminalTask = false;
+      let hasLiveTask = false;
+      for (const task of state.tasks as readonly Task[]) {
+        if (task.sessionId !== sessionId) continue;
+        if (isTerminalTaskStatus(task.status)) sawTerminalTask = true;
+        else {
+          hasLiveTask = true;
+          break;
+        }
+      }
+      if (sawTerminalTask && !hasLiveTask && !selectHasStoppableSwarmWork(swarmState, sessionId)) {
+        closeFinishedRunState(sessionId, { hostSettledIdle: true });
+      }
     }
   });
 

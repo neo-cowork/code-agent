@@ -13,9 +13,22 @@ import { useTerminalRunGuardStore } from './terminalRunGuardStore';
 
 const LIVE_TASK_STATUSES = new Set(['running', 'paused', 'queued', 'cancelling']);
 
-export function closeFinishedRunState(sessionId: string): void {
+interface CloseFinishedRunStateOptions {
+  hostSettledIdle?: boolean;
+}
+
+export function closeFinishedRunState(
+  sessionId: string,
+  options?: CloseFinishedRunStateOptions,
+): void {
   if (!sessionId) return;
-  if (useTerminalRunGuardStore.getState().hasUnendedRun(sessionId)) return;
+  const guard = useTerminalRunGuardStore.getState();
+  if (guard.hasUnendedRun(sessionId)) {
+    if (!(options?.hostSettledIdle && guard.hasTerminal(sessionId))) {
+      return;
+    }
+    guard.markRunEndObserved(sessionId);
+  }
 
   if (useAppStore.getState().isSessionProcessing(sessionId)) {
     useAppStore.getState().setSessionProcessing(sessionId, false);
