@@ -412,7 +412,7 @@ export const zhSettingsSystem = {
     },
     connectorPresets: connectorPresetsZh,
     nativeConnectors: {
-      title: '原生连接器',
+      title: 'Mac 应用',
       description: '按需启用 macOS 原生应用的连接器；启用后可在这里检查授权、修复权限、断开或移除。',
       grid: {
         labels: {
@@ -530,11 +530,11 @@ export const zhSettingsSystem = {
       },
     },
     saasConnectors: {
-      title: 'SaaS 连接器',
+      title: '在线服务',
       description: '连接飞书、Google Calendar 等 SaaS 账号，管理授权状态和本机保存的应用凭证。',
       kind: 'SaaS',
       loading: '加载中…',
-      empty: '当前包没有可用的 SaaS 连接器。',
+      empty: '暂无可用的在线服务。',
       providers: {
         feishu: '飞书',
         googleCalendar: 'Google Calendar',
@@ -556,7 +556,7 @@ export const zhSettingsSystem = {
         feishu: '以你的身份给飞书群发消息：会议纪要、周报和进展提醒，说完就发，不用切出 Neo。',
         googleCalendar: '授权 Neo 访问 Google Calendar 日历事件；当前切片只建立连接，不包含会话工具或 Gmail。',
         tmeet: '查看待开始和进行中的腾讯会议，或在 Neo 中创建一场新会议。',
-        customOAuth: '用你填写的 OAuth 应用连接 SaaS；连接后，http_request 只会向匹配的 API host 注入授权。',
+        customOAuth: '使用你自己的应用建立连接。你授予的权限仅用于这项服务。',
       },
       idPrefix: 'id: ',
       metaSeparator: ' · ',
@@ -575,7 +575,7 @@ export const zhSettingsSystem = {
         adminRequired: '需联系企业应用管理员安装',
         connectedIdentity: '已连接 · {user}@{tenant}',
         statusUnavailable: '连接状态不完整或当前回跳能力不可用，已停用操作。',
-        cliInstallFailed: '连接器没装好，可以重装。',
+        cliInstallFailed: '安装失败。重装后即可使用这项服务。',
       },
       secret: {
         label: 'App Secret',
@@ -630,8 +630,8 @@ export const zhSettingsSystem = {
           '创建明天 10:00 到 10:30 的产品同步会。',
         ],
         customOAuth: [
-          '先让 http_request 读取目标 API host 的 connector guide。',
-          '再用完整 URL、method、headers 和 body 调用已授权 API。',
+          '问问 Neo 能用这项服务做什么。',
+          '再请 Neo 完成一项服务允许的操作。',
         ],
       },
       advanced: {
@@ -653,10 +653,10 @@ export const zhSettingsSystem = {
         tokenUrl: '凭证地址',
         clientId: 'Client ID',
         requiresClientSecret: '连接时需要 Client Secret',
-        loopbackSupport: 'Loopback Redirect URI 支持',
-        loopbackConfirmed: '已确认支持',
-        loopbackPending: '待验证（暂不可连接）',
-        loopbackUnsupported: '不支持（保存会拒绝）',
+        loopbackSupport: '登录后，这项服务能带你回到 Neo 吗？',
+        loopbackConfirmed: '能，我已确认',
+        loopbackPending: '还没确认（暂时无法连接）',
+        loopbackUnsupported: '不能（无法保存）',
         save: '创建连接',
         saved: '自定义 OAuth 连接已保存',
       },
@@ -680,7 +680,7 @@ export const zhSettingsSystem = {
         noticeWithoutSecret: '断开连接会清除本机保存的授权；之后若想使用，需要重新授权。',
         larkCliNotice: '断开只会登出当前授权，不会删除本机 lark-cli 配置。',
         tmeetCliNotice: '断开只会登出当前腾讯会议授权，不会删除本机 tmeet CLI。',
-        confirmTitle: '断开 SaaS 连接器？',
+        confirmTitle: '断开这项在线服务？',
         confirmMessage: '断开后会同时清除本机保存的授权和 App Secret。之后重连时需要重新填写 App Secret。',
         larkCliConfirmMessage: '断开只会登出当前授权，不会删除本机 lark-cli 配置；之后可以重新授权。',
         tmeetCliConfirmMessage: '断开会清除本机腾讯会议授权；之后可以重新授权。',

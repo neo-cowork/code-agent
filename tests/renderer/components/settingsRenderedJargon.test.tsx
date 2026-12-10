@@ -141,7 +141,8 @@ describe('settings vocabulary', () => {
   it('uses the single term table in the zh model and wizard copy; preserves English labels', () => {
     const words = getSettingsVocabulary('zh');
     for (const term of table.terms.filter((entry) => entry.mode === 'enforce')) {
-      expect(Object.values(words)).toContain(term.human);
+      if (['provider', 'baseUrl', 'keyLabel'].includes(term.id)) expect(Object.values(words)).toContain(term.human);
+      expect(localizeSettingsTerms(`请填写 ${term.term}`, 'zh')).toContain(term.human);
     }
     expect(zh.settings.model.providerSection.title).toBe(words.provider);
     expect(zh.settings.model.connection.apiKey).toBe(words.keyLabel);

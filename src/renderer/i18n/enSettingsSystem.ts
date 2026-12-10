@@ -410,7 +410,7 @@ export const enSettingsSystem = {
     },
     connectorPresets: connectorPresetsEn,
     nativeConnectors: {
-      title: 'Native connectors',
+      title: 'Mac apps',
       description: 'Enable macOS native app connectors as needed. After enabling, you can check authorization, repair permissions, disconnect, or remove them here.',
       grid: {
         labels: {
@@ -528,11 +528,11 @@ export const enSettingsSystem = {
       },
     },
     saasConnectors: {
-      title: 'SaaS connectors',
+      title: 'Online services',
       description: 'Connect SaaS accounts such as Feishu and Google Calendar, and manage authorization plus app credentials saved on this device.',
       kind: 'SaaS',
       loading: 'Loading…',
-      empty: 'This build has no available SaaS connectors.',
+      empty: 'No online services are available.',
       providers: {
         feishu: 'Feishu',
         googleCalendar: 'Google Calendar',
@@ -554,7 +554,7 @@ export const enSettingsSystem = {
         feishu: 'Send meeting notes, weekly updates, and progress reminders to Feishu groups as yourself without leaving Neo.',
         googleCalendar: 'Authorize Neo for Google Calendar events. This slice establishes the connection only; chat tools and Gmail are excluded.',
         tmeet: 'List upcoming and in-progress Tencent Meetings or create a new meeting from Neo.',
-        customOAuth: 'Connect a SaaS app with your OAuth client. Once connected, http_request injects authorization only for the matching API host.',
+        customOAuth: 'Connect your own app so Neo can use the access you grant for that service only.',
       },
       idPrefix: 'id: ',
       metaSeparator: ' · ',
@@ -572,8 +572,8 @@ export const enSettingsSystem = {
         tmeetAuthorizing: 'Please complete authorization in your browser',
         adminRequired: 'Contact your organization’s app admin to install it',
         connectedIdentity: 'Connected · {user}@{tenant}',
-        statusUnavailable: 'The connection status is incomplete or loopback is unavailable, so actions are disabled.',
-        cliInstallFailed: 'The connector is not installed correctly. Reinstall it to repair the connection.',
+        statusUnavailable: 'Neo couldn’t verify the connection status. Connection options are unavailable.',
+        cliInstallFailed: 'Installation failed. Reinstall to use this service.',
       },
       secret: {
         label: 'App Secret',
@@ -628,8 +628,8 @@ export const enSettingsSystem = {
           'Create a product sync tomorrow from 10:00 to 10:30.',
         ],
         customOAuth: [
-          'Have http_request read the connector guide for the target API host first.',
-          'Then call the authorized API with the full URL, method, headers, and body.',
+          'Ask Neo what it can do with this service.',
+          'Then ask Neo to do something the service allows.',
         ],
       },
       advanced: {
@@ -651,10 +651,10 @@ export const enSettingsSystem = {
         tokenUrl: 'Credential address',
         clientId: 'Client ID',
         requiresClientSecret: 'Client Secret is required to connect',
-        loopbackSupport: 'Loopback Redirect URI support',
-        loopbackConfirmed: 'Confirmed supported',
-        loopbackPending: 'Pending verification (connection disabled)',
-        loopbackUnsupported: 'Unsupported (save is rejected)',
+        loopbackSupport: 'Can the service return you to Neo after sign-in?',
+        loopbackConfirmed: 'Yes, I’ve confirmed it',
+        loopbackPending: 'I haven’t checked yet (can’t connect)',
+        loopbackUnsupported: 'No (can’t save)',
         save: 'Create connection',
         saved: 'Custom OAuth connection saved',
       },
@@ -678,7 +678,7 @@ export const enSettingsSystem = {
         noticeWithoutSecret: 'Disconnecting removes the authorization saved on this device; you will need to authorize again to use it.',
         larkCliNotice: 'Disconnecting signs out the current authorization without deleting the local lark-cli configuration.',
         tmeetCliNotice: 'Disconnecting signs out of Tencent Meeting without deleting the local tmeet CLI.',
-        confirmTitle: 'Disconnect SaaS connector?',
+        confirmTitle: 'Disconnect this online service?',
         confirmMessage: 'Disconnecting also removes the authorization and App Secret saved on this device. You will need to enter the App Secret again to reconnect.',
         larkCliConfirmMessage: 'Disconnecting signs out the current authorization without deleting the local lark-cli configuration. You can authorize again later.',
         tmeetCliConfirmMessage: 'Disconnecting clears the Tencent Meeting authorization on this device. You can authorize again later.',

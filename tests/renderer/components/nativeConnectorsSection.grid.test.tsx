@@ -53,6 +53,13 @@ describe('NativeConnectorsSection grid presentation', () => {
     testLocale.value = 'zh';
   });
 
+  it.each(['zh', 'en'] as const)('uses the Mac apps heading in the %s section', (language) => {
+    testLocale.value = language;
+    mockInvokeDomain.mockResolvedValue([]);
+    render(<NativeConnectorsSection />);
+    expect(screen.getByRole('heading', { name: language === 'zh' ? 'Mac 应用' : 'Mac apps' })).toBeTruthy();
+  });
+
   it('shows all four native connectors as ordinary-user cards without runtime diagnostics', async () => {
     mockInvokeDomain.mockImplementation((_domain: string, action: string) => {
       if (action === 'listNativeInventory') return Promise.resolve(inventory);

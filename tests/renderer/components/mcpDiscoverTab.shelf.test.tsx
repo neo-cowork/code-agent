@@ -2,6 +2,8 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CATALOG_TEXT_EN } from '../../../src/renderer/i18n/catalogTextEn';
+import { localizeMcpCatalog } from '../../../src/renderer/utils/catalogText';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { findRecommendedMcpServer, getBuiltinMcpCatalogPayload } from '../../../src/shared/constants/mcpCatalog';
@@ -56,6 +58,30 @@ describe('McpDiscoverTab unified grid cards', () => {
     expect(screen.getByTestId('mcp-discover-runtime-fetch').textContent).toBe('UVX');
     expect(screen.getByTestId('mcp-discover-tools-fetch').textContent).toContain('fetch');
     expect(screen.getByText(discoverText.grid.tryIt)).toBeTruthy();
+  });
+
+  it.each(['zh', 'en'] as const)('renders the Fetch card in %s without MCP jargon', (language) => {
+    environment.language = language;
+    const { catalog } = renderDiscover({ catalog: localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language) });
+    const card = screen.getByTestId('mcp-discover-card-fetch');
+    expect(card.textContent).toContain(language === 'zh' ? '读取网页并提取内容' : 'Read web pages and extract their content');
+    expect(card.textContent).not.toMatch(/\bMCP\b/i);
+    expect(catalog.servers.find(({ id }) => id === 'fetch')?.badge)
+      .toBe(language === 'zh' ? 'Alma 官方精选·免配置' : 'Alma official pick · no setup');
+    if (language === 'en') expect(card.textContent).not.toMatch(/\p{Script=Han}/u);
+  });
+
+  it('has an English translation for every Chinese catalog description and badge', () => {
+    const { categories, servers } = getBuiltinMcpCatalogPayload();
+    for (const entry of [...categories, ...servers]) {
+      const badge = 'badge' in entry ? entry.badge : undefined;
+      for (const text of [entry.description, badge]) {
+        if (text && /\p{Script=Han}/u.test(text)) {
+          expect(CATALOG_TEXT_EN.get(text), `${entry.id}: ${text}`).toEqual(expect.any(String));
+          expect(CATALOG_TEXT_EN.get(text)).not.toMatch(/\p{Script=Han}/u);
+        }
+      }
+    }
   });
 
   it('renders declared brand logos and keeps the Lucide fallback for entries without one', () => {

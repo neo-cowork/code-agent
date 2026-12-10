@@ -821,8 +821,10 @@ describe('SaaSConnectorsSection says each status once per card', () => {
   });
 });
 
+const engineeringWords = /\b(connectors?|hosts?|tokens?|mcp|saas|native|loopback|http_request)\b|连接器/i;
+
 describe('SaaSConnectorsSection custom OAuth card copy', () => {
-  it.each(LANGS)('%s: no connector / host / token / MCP wording', async (lang) => {
+  it.each(LANGS)('%s: renders the sign-in return question and three plain options', async (lang) => {
     uiLang.value = lang;
     renderStatus();
     await screen.findByTestId('saas-connector-feishu');
@@ -831,7 +833,41 @@ describe('SaaSConnectorsSection custom OAuth card copy', () => {
     const block = form.parentElement as HTMLElement;
     const text = block.textContent ?? '';
     console.log(`[custom-oauth:${lang}] ${text}`);
-    expect(text).not.toMatch(/\b(connectors?|hosts?|tokens?|mcp)\b/i);
+    expect(text).not.toMatch(engineeringWords);
+    const question = lang === 'zh'
+      ? '登录后，这项服务能带你回到 Neo 吗？'
+      : 'Can the service return you to Neo after sign-in?';
+    const select = within(form).getByRole('combobox', { name: question });
+    expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual(lang === 'zh'
+      ? ['能，我已确认', '还没确认（暂时无法连接）', '不能（无法保存）']
+      : ['Yes, I’ve confirmed it', 'I haven’t checked yet (can’t connect)', 'No (can’t save)']);
+  });
+
+  it.each(LANGS)('%s: explains using and disconnecting a custom online service', async (lang, locale) => {
+    uiLang.value = lang;
+    const text = locale.settings.saasConnectors;
+    renderStatus({ id: 'custom-oauth', displayName: 'Acme', connected: true, clientSecretConfigured: true });
+    const card = await screen.findByTestId('saas-connector-custom-oauth');
+    expect(card.textContent).toContain(text.capabilities.customOAuth);
+    expect(text.capabilities.customOAuth).not.toMatch(engineeringWords);
+
+    fireEvent.click(card);
+    const detail = screen.getByRole('dialog', { name: 'Acme' });
+    for (const example of text.tryIt.customOAuth) {
+      expect(within(detail).getByText(example).textContent).not.toMatch(engineeringWords);
+    }
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('saas-card-action-custom-oauth'));
+    const title = lang === 'zh' ? '断开这项在线服务？' : 'Disconnect this online service?';
+    expect(screen.getByRole('dialog', { name: title }).textContent).not.toMatch(engineeringWords);
+  });
+
+  it.each(LANGS)('%s: shows installation failure and recovery in plain words', async (lang, locale) => {
+    uiLang.value = lang;
+    renderTmeetCliStatus({ installState: 'failed' });
+    const card = await screen.findByTestId('saas-connector-tmeet');
+    const detail = within(card).getByText(locale.settings.saasConnectors.details.cliInstallFailed);
+    expect(detail.textContent).not.toMatch(engineeringWords);
   });
 
   it.each(LANGS)('%s: saved toast and save button have no engineering words', (lang) => {
