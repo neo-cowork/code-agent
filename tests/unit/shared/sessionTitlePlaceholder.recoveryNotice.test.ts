@@ -322,6 +322,17 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
     }
   });
 
+  it('does not treat a bare path root followed by prose as a path span', () => {
+    expect(rewriteSessionTitlePaths('Open /Users/ backup')).toBe('Open /Users/ backup');
+    expect(rewriteSessionTitlePaths('Open /Volumes/ backup')).toBe('Open /Volumes/ backup');
+    expect(rewriteSessionTitlePaths('Read /Users/example/a.pdf and /home/ notes')).toBe('Read a.pdf and /home/ notes');
+  });
+
+  it('treats extension-like directory segments followed by a slash as directories', () => {
+    expect(rewriteSessionTitlePaths('Open /Volumes/Budget v2.0/Q3.pdf')).toBe('Open Q3.pdf');
+    expect(rewriteSessionTitlePaths('Compare /Volumes/Budget v2.0/Q3.pdf /Users/example/a.pdf')).toBe('Compare 2 files');
+  });
+
   it('rewrites quoted /Volumes paths with spaces to their basename', () => {
     const input = 'Open "/Volumes/Team Drive/Private Plans/meeting-agenda.txt" carefully';
     expect(rewriteSessionTitlePaths(input)).toBe('Open meeting-agenda.txt carefully');

@@ -77,7 +77,7 @@ const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const QUOTED_TITLE_PATH_SPAN_RE =
   /(["'`])((?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])[^"'`\r\n]+)\1/g;
 const BARE_TITLE_PATH_START_RE =
-  /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])(?:\\ | (?=\S)|[^\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~])+/g;
+  /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])(?:\\ |[^\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~])+/g;
 const TITLE_PATH_PREFIX_START_RE = /^(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/;
 const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/;
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
@@ -127,10 +127,10 @@ function lookaheadSpacedPathContinuation(input: string, spaceIndex: number): Spa
     const token = input.slice(tokenStart, pos);
     const afterToken = input.slice(pos);
     if (SPACED_PROSE_TOKEN_START_RE.test(token) || isAndJoinerBeforePath(token, afterToken)) return null;
-    if (FILE_EXTENSION_END_RE.test(token)) return { kind: 'file', end: pos };
 
     const next = input[pos];
     if (next === '/' || next === '\\') return { kind: 'directory', end: pos };
+    if (FILE_EXTENSION_END_RE.test(token)) return { kind: 'file', end: pos };
     if (next !== ' ' || input[pos + 1] === ' ') return null;
     pos += 1;
     if (pos >= input.length || isTitlePathPrefixAt(input.slice(pos))) return null;
