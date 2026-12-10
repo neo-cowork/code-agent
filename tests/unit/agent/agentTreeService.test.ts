@@ -300,6 +300,25 @@ describe('agentTreeService', () => {
         expect(tree?.lastToolStep).toMatchObject({ tool, failed: true });
       }
     });
+
+    it('the top step reads a ran-and-failed command as failed from the executor snapshot alone, like the step rows', () => {
+      // 执行器落盘的消息里只有文本结果：没有结构化 toolResults 时，快照里的 failed 标记是唯一来源
+      const tree = node({
+        messages: [{ id: 'm-call', role: 'assistant', content: '', timestamp: 10, toolCalls: bashCalls }],
+        snapshot: ledger(bashCalls, [{ toolCallId: 'b-ok', success: true, output: 'ok' }, undefined, ranAndFailed('b-failed')]),
+      });
+      expect(tree?.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'b-failed', failed: true });
+      expect(tree?.lastToolStep?.notRun).toBeUndefined();
+    });
+
+    it('the top step of a denied command is notRun, never failed, when the messages carry no structured result', () => {
+      const tree = node({
+        messages: [{ id: 'm-call', role: 'assistant', content: '', timestamp: 10, toolCalls: bashCalls.slice(1, 2) }],
+        snapshot: ledger(bashCalls.slice(1, 2), [denied('b-denied')]),
+      });
+      expect(tree?.lastToolStep).toMatchObject({ callId: 'b-denied', notRun: true });
+      expect(tree?.lastToolStep?.failed).toBeUndefined();
+    });
   });
 
   it('keeps the stable background id when merging its execution context after restart', () => {

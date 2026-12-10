@@ -277,7 +277,12 @@ function lastToolStepFromContext(record: SubagentContextRecord) {
   const tool = activeToolFromContext(record);
   if (!tool) return undefined;
 
+  const notRun = toolNotRunCallIds(record.messages, record.snapshot?.bashSteps);
   const failedCallIds = toolFailedCallIds(record.messages);
+  // 置顶句和下面的步骤行同口径：执行器快照里落了 failed 的调用也算失败（执行器落盘的消息里只有文本结果，快照是唯一的来源）
+  for (const step of record.snapshot?.bashSteps ?? []) {
+    if (step.failed && step.callId) failedCallIds.add(step.callId);
+  }
   for (let messageIndex = record.messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = record.messages[messageIndex];
     const calls = message.toolCalls ?? [];
@@ -294,7 +299,7 @@ function lastToolStepFromContext(record: SubagentContextRecord) {
         ...(action ? { action } : {}),
         ...(description ? { description } : {}),
         ...(isBash ? { callId: call.id } : {}),
-        ...(isBash && toolNotRunCallIds(record.messages, record.snapshot?.bashSteps).has(call.id) ? { notRun: true } : {}),
+        ...(isBash && notRun.has(call.id) ? { notRun: true } : {}),
         ...(failedCallIds.has(call.id) ? { failed: true } : {}),
         at: message.timestamp || record.snapshot?.lastUpdated || record.updatedAt,
       };

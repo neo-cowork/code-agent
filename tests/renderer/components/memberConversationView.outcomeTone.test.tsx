@@ -307,6 +307,8 @@ describe.each(CASES)('成员页最近动作按结局换词形 ($locale)', ({ t, 
     const rows = await openPlainMember(treeSnapshot(tree.nodes[0] as AgentTreeNode));
     expect(rows).toEqual([words.bashOk, bashDeniedCopy, bashFailedCopy]);
     for (const phrase of [humanize.bashFallback]) expect(rows.join(' | ')).not.toContain(phrase);
+    // 置顶的「当前动作」和最后一行是同一句：最后那条命令失败了，置顶句不能还是成功语气
+    expect(screen.getByTestId('member-current-action').textContent).toBe(bashFailedCopy);
   });
 
   it('delegate task (progress through the IPC schema): a failed command does not read as a command that ran', async () => {
