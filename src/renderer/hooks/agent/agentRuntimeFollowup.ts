@@ -1,9 +1,11 @@
 // sendMessage 运行态辅助：busy/cancelling 判定、发送失败文案、durable-run 冷启动等待、
 // 会话绑定与 cancel 收敛（从 useAgentIPC 抽出，纯函数搬移，无逻辑改动）。
+import { CANCELLATION_TIMEOUTS } from '@shared/constants';
 import type { ConversationEnvelopeContext, RuntimeInputMode } from '@shared/contract/conversationEnvelope';
 import { useAppStore } from '../../stores/appStore';
 import type { SessionStatus as TaskSessionStatus } from '../../stores/taskStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useTerminalRunGuardStore } from '../../stores/terminalRunGuardStore';
 import { environmentProtocolUnsupportedMessage } from '../../i18n/executionEnvironment';
 import { rejectedRequestMessage } from '../../i18n/agentRunErrors';
 import { httpFailureMessage, isSessionConflictFailure } from '../../utils/httpFailureMessage';
@@ -228,13 +230,287 @@ export async function resolveEffectiveSessionIdForSend(input: {
 
 export interface CancelSettlementResponse {
   message?: string;
+  code?: string;
   runId?: string;
   sessionId?: string;
 }
 
+export function isNoActiveRunCancelResponse(
+  result: CancelSettlementResponse | undefined,
+): boolean {
+  if (!result) return false;
+  if (result.message === 'Cancelled' || result.message === 'cancel_requested') {
+    return false;
+  }
+  return result.code === 'NO_ACTIVE_RUN'
+    || result.message === 'No active agent to cancel'
+    || result.message === 'No active run';
+}
+
+export interface InFlightAgentSendRecord {
+  readonly sessionId: string;
+  readonly generation: number;
+  readonly clientMessageId: string;
+  stopRequested: boolean;
+  resolvedAt: number | null;
+  stopSettledAt: number | null;
+}
+
+const IN_FLIGHT_SEND_POST_RESOLVE_SETTLE_MS = CANCELLATION_TIMEOUTS.ROUTE_SETTLE_POLL * 10;
+const IN_FLIGHT_SEND_POST_CANCEL_GUARD_MS = CANCELLATION_TIMEOUTS.ROUTE_SETTLE_POLL * 5;
+
+let nextInFlightSendGeneration = 0;
+const inFlightSendsBySession = new Map<string, InFlightAgentSendRecord>();
+const inFlightSendWakeupsBySession = new Map<string, Set<() => void>>();
+let teardownSendStopGuards: (() => void) | null = null;
+let suppressingSendStopSync = false;
+
+function notifyInFlightSendWakeups(sessionId: string): void {
+  const listeners = inFlightSendWakeupsBySession.get(sessionId);
+  if (!listeners || listeners.size === 0) return;
+  inFlightSendWakeupsBySession.delete(sessionId);
+  for (const wake of listeners) {
+    wake();
+  }
+}
+
+function hasAssistantContentAfterClientMessage(sessionId: string, clientMessageId: string): boolean {
+  const sessionState = useSessionStore.getState();
+  if (sessionState.currentSessionId !== sessionId) return false;
+  const anchorIndex = sessionState.messages.findIndex((msg) => msg.id === clientMessageId);
+  if (anchorIndex < 0) return false;
+  for (let index = anchorIndex + 1; index < sessionState.messages.length; index += 1) {
+    const candidate = sessionState.messages[index];
+    if (candidate.role === 'assistant' && !candidate.metadata?.sendFailureCode && candidate.content) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function maybeTeardownSendStopGuards(): void {
+  if (!teardownSendStopGuards) return;
+  for (const record of inFlightSendsBySession.values()) {
+    if (record.stopRequested) return;
+  }
+  const teardown = teardownSendStopGuards;
+  teardownSendStopGuards = null;
+  teardown();
+}
+
+function stripAbortedSendAssistantDrafts(sessionId: string, clientMessageId: string): void {
+  const sessionState = useSessionStore.getState();
+  if (sessionState.currentSessionId !== sessionId) return;
+  const { messages } = sessionState;
+  if (messages.length === 0) return;
+  const latestUserId = getLatestNonMetaUserMessageId(messages);
+  if (latestUserId !== null && latestUserId !== clientMessageId) {
+    inFlightSendsBySession.delete(sessionId);
+    maybeTeardownSendStopGuards();
+    return;
+  }
+  const anchorIndex = messages.findIndex((msg) => msg.id === clientMessageId);
+  if (anchorIndex < 0) return;
+  let hasAbortedDraft = false;
+  for (let index = anchorIndex + 1; index < messages.length; index += 1) {
+    const candidate = messages[index];
+    if (candidate.role === 'assistant' && !candidate.metadata?.sendFailureCode) {
+      hasAbortedDraft = true;
+      break;
+    }
+  }
+  if (!hasAbortedDraft) return;
+  sessionState.setMessages(
+    messages.filter(
+      (candidate, index) => index <= anchorIndex
+        || candidate.role !== 'assistant'
+        || Boolean(candidate.metadata?.sendFailureCode),
+    ),
+  );
+}
+
+function ensureSendStopGuards(): void {
+  if (teardownSendStopGuards) return;
+  const unsubSession = useSessionStore.subscribe(() => {
+    if (suppressingSendStopSync) return;
+    suppressingSendStopSync = true;
+    try {
+      const now = Date.now();
+      for (const [sessionId, record] of [...inFlightSendsBySession.entries()]) {
+        if (!record.stopRequested) continue;
+        if (record.stopSettledAt !== null && now - record.stopSettledAt >= IN_FLIGHT_SEND_POST_CANCEL_GUARD_MS) {
+          inFlightSendsBySession.delete(sessionId);
+          continue;
+        }
+        stripAbortedSendAssistantDrafts(sessionId, record.clientMessageId);
+      }
+      maybeTeardownSendStopGuards();
+    } finally {
+      suppressingSendStopSync = false;
+    }
+  });
+
+  const unsubTerminal = useTerminalRunGuardStore.subscribe(() => {
+    if (suppressingSendStopSync) return;
+    suppressingSendStopSync = true;
+    try {
+      const now = Date.now();
+      for (const [sessionId, record] of [...inFlightSendsBySession.entries()]) {
+        if (!record.stopRequested || record.stopSettledAt === null) continue;
+        if (now - record.stopSettledAt >= IN_FLIGHT_SEND_POST_CANCEL_GUARD_MS) {
+          inFlightSendsBySession.delete(sessionId);
+          continue;
+        }
+        const sessionState = useSessionStore.getState();
+        if (sessionState.currentSessionId === sessionId && sessionState.messages.length > 0) {
+          const latestUserId = getLatestNonMetaUserMessageId(sessionState.messages);
+          if (latestUserId !== null && latestUserId !== record.clientMessageId) {
+            inFlightSendsBySession.delete(sessionId);
+            continue;
+          }
+        }
+        const guard = useTerminalRunGuardStore.getState();
+        if (!guard.hasTerminal(sessionId)) {
+          guard.markTerminal(sessionId, record.stopSettledAt);
+          guard.markRunEndObserved(sessionId);
+        }
+      }
+      maybeTeardownSendStopGuards();
+    } finally {
+      suppressingSendStopSync = false;
+    }
+  });
+
+  teardownSendStopGuards = () => {
+    unsubSession();
+    unsubTerminal();
+  };
+}
+
+export function beginInFlightAgentSend(
+  sessionId: string,
+  clientMessageId: string,
+  inheritStopRequested = false,
+): InFlightAgentSendRecord {
+  nextInFlightSendGeneration += 1;
+  const record: InFlightAgentSendRecord = {
+    sessionId,
+    generation: nextInFlightSendGeneration,
+    clientMessageId,
+    stopRequested: inheritStopRequested,
+    resolvedAt: null,
+    stopSettledAt: null,
+  };
+  inFlightSendsBySession.set(sessionId, record);
+  if (inheritStopRequested) {
+    ensureSendStopGuards();
+  } else {
+    maybeTeardownSendStopGuards();
+  }
+  return record;
+}
+
+export function latchInFlightAgentSendStop(sessionId: string): InFlightAgentSendRecord | null {
+  const record = inFlightSendsBySession.get(sessionId);
+  if (!record) return null;
+  if (record.stopRequested) {
+    return record;
+  }
+  const withinPostResolveSettle = record.resolvedAt !== null
+    && record.stopSettledAt === null
+    && Date.now() - record.resolvedAt < IN_FLIGHT_SEND_POST_RESOLVE_SETTLE_MS
+    && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
+    && !hasAssistantContentAfterClientMessage(sessionId, record.clientMessageId);
+  if (record.resolvedAt === null || withinPostResolveSettle) {
+    record.stopRequested = true;
+    ensureSendStopGuards();
+    stripAbortedSendAssistantDrafts(sessionId, record.clientMessageId);
+    return record;
+  }
+  return null;
+}
+
+export function hasActiveInFlightSendStop(sessionId: string, now = Date.now()): boolean {
+  const record = inFlightSendsBySession.get(sessionId);
+  if (!record || !record.stopRequested || record.stopSettledAt !== null) {
+    return false;
+  }
+  if (record.resolvedAt === null) {
+    return true;
+  }
+  return now - record.resolvedAt < IN_FLIGHT_SEND_POST_RESOLVE_SETTLE_MS;
+}
+
+export function completeInFlightAgentSend(sessionId: string, generation: number): boolean {
+  const record = inFlightSendsBySession.get(sessionId);
+  if (!record || record.generation !== generation) {
+    return false;
+  }
+  record.resolvedAt = Date.now();
+  notifyInFlightSendWakeups(sessionId);
+  return record.stopRequested && record.stopSettledAt === null;
+}
+
+export function clearInFlightAgentSend(sessionId: string, generation?: number): void {
+  const record = inFlightSendsBySession.get(sessionId);
+  if (!record) return;
+  if (generation !== undefined && record.generation !== generation) return;
+  inFlightSendsBySession.delete(sessionId);
+  notifyInFlightSendWakeups(sessionId);
+  maybeTeardownSendStopGuards();
+}
+
+export function markInFlightAgentSendStopSettled(
+  sessionId: string,
+  generation?: number,
+  settledAt = Date.now(),
+): void {
+  const record = inFlightSendsBySession.get(sessionId);
+  if (!record || !record.stopRequested) return;
+  if (generation !== undefined && record.generation !== generation) return;
+  record.stopSettledAt = settledAt;
+  ensureSendStopGuards();
+  stripAbortedSendAssistantDrafts(sessionId, record.clientMessageId);
+  const cleanupTimer = setTimeout(() => {
+    const current = inFlightSendsBySession.get(sessionId);
+    if (current && current.generation === record.generation && current.stopSettledAt !== null) {
+      inFlightSendsBySession.delete(sessionId);
+      maybeTeardownSendStopGuards();
+    }
+  }, IN_FLIGHT_SEND_POST_CANCEL_GUARD_MS);
+  if (typeof cleanupTimer === 'object' && cleanupTimer !== null && 'unref' in cleanupTimer && typeof cleanupTimer.unref === 'function') {
+    cleanupTimer.unref();
+  }
+}
+
+export function waitForCancelRetryPoll(sessionId: string, fallbackMs = 250): Promise<void> {
+  const delayMs = hasActiveInFlightSendStop(sessionId)
+    ? CANCELLATION_TIMEOUTS.ROUTE_SETTLE_POLL
+    : fallbackMs;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const bucket = inFlightSendWakeupsBySession.get(sessionId);
+      bucket?.delete(finish);
+      if (bucket && bucket.size === 0) {
+        inFlightSendWakeupsBySession.delete(sessionId);
+      }
+      resolve();
+    };
+    const timer = setTimeout(finish, delayMs);
+    const bucket = inFlightSendWakeupsBySession.get(sessionId) ?? new Set<() => void>();
+    bucket.add(finish);
+    inFlightSendWakeupsBySession.set(sessionId, bucket);
+  });
+}
+
 /**
- * Keep re-delivering a 202 cancel request until either the route confirms the
- * same run settled or the terminal SSE event has already converged renderer state.
+ * Keep re-delivering a 202 cancel request (or retrying a no-active-run response
+ * while an in-flight send generation has a latched stop intent) until either the
+ * route confirms the run settled or a terminal SSE event converged renderer state.
  */
 export async function requestCancelUntilSettled(input: {
   sessionId: string;
@@ -244,6 +520,7 @@ export async function requestCancelUntilSettled(input: {
   isCancellationActive: () => boolean;
   wait: () => Promise<void>;
 }): Promise<boolean> {
+  const initialLatched = latchInFlightAgentSendStop(input.sessionId);
   let selector: { runId?: string; sessionId?: string } = {
     sessionId: input.sessionId,
     ...(input.runId ? { runId: input.runId } : {}),
@@ -251,6 +528,27 @@ export async function requestCancelUntilSettled(input: {
 
   while (true) {
     const result = await input.requestCancel(selector);
+    if (isNoActiveRunCancelResponse(result)) {
+      if (!input.isCancellationActive()) {
+        return false;
+      }
+      if (initialLatched && inFlightSendsBySession.get(input.sessionId)?.generation !== initialLatched.generation) {
+        return false;
+      }
+      if (!hasActiveInFlightSendStop(input.sessionId)) {
+        return true;
+      }
+      const heldGeneration = initialLatched?.generation ?? inFlightSendsBySession.get(input.sessionId)?.generation;
+      await input.wait();
+      if (!input.isCancellationActive()) {
+        return false;
+      }
+      if (heldGeneration !== undefined && inFlightSendsBySession.get(input.sessionId)?.generation !== heldGeneration) {
+        return false;
+      }
+      continue;
+    }
+
     if (result?.message !== 'cancel_requested') {
       return true;
     }
