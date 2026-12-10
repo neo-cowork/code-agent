@@ -4,7 +4,7 @@
 // ============================================================================
 // 颜色语义：「拦下」「改写输入」是 hook 的正常决策 → amber；只有 hook 自身执行
 // 出错才用红。reason 是 block/modify 的单行决策摘要（host 侧已截断+脱敏），
-// 折叠行单条拦截直接带原因，展开里每条触发一行原因。
+// 折叠行和提示框展示计数，展开里每条触发一行原因。
 // ============================================================================
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -78,7 +78,7 @@ const blockedItem: TurnHookActivity['items'][number] = {
 afterEach(cleanup);
 
 describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
-  it('单条拦截：折叠行带原因摘要，徽章是 amber 不是红', () => {
+  it('单条拦截：折叠行和提示框仅展示状态和计数，徽章是 amber 不是红', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
         summary: '拦下 1 次 · 工具前 · 1 个 hook',
@@ -87,12 +87,16 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
     }));
 
     const collapsed = screen.getByRole('button', { name: /Hooks/, expanded: false });
-    // 折叠行摘要：拦下次数 + 单条原因（host 侧已首行截断）
     expect(collapsed.textContent).toContain('拦下 1 次');
-    expect(collapsed.textContent).toContain('原因：危险命令：rm -rf');
+    expect(collapsed.title).toBe('拦下 1 次');
+    expect(collapsed.textContent).not.toContain(blockedItem.reason);
     // 决策色 amber；红色只留给 hook 自身执行出错
     expect(collapsed.innerHTML).toContain('bg-amber-500/10');
     expect(collapsed.innerHTML).not.toContain('bg-red-500/10');
+
+    fireEvent.click(collapsed);
+
+    expect(screen.getByText('原因：' + blockedItem.reason, { exact: true })).toBeTruthy();
   });
 
   it('多条拦截：折叠行只计数不带原因', () => {

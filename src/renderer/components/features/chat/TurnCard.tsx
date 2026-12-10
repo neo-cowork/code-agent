@@ -660,12 +660,8 @@ function getHookActivityTone(activity: TurnHookActivity): 'success' | 'warning' 
   return 'success';
 }
 function getHookStatusText(activity: TurnHookActivity, t: Translations): string {
-  const blockedItems = activity.items.filter((item) => item.action === 'block');
-  if (blockedItems.length > 0) {
-    const base = t.turnHooks.blockedCount.replace('{count}', String(blockedItems.length));
-    const reason = blockedItems.length === 1 ? blockedItems[0]?.reason : undefined;
-    return reason ? `${base} · ${t.turnHooks.reason.replace('{reason}', reason)}` : base;
-  }
+  const blockedCount = activity.items.filter((item) => item.action === 'block').length;
+  if (blockedCount > 0) return t.turnHooks.blockedCount.replace('{count}', String(blockedCount));
   const errors = activity.items.reduce((sum, item) => sum + (item.errorCount || 0), 0);
   if (errors > 0) return t.turnHooks.errored.replace('{count}', String(errors));
   const modified = activity.items.filter((item) => item.modified).length;
