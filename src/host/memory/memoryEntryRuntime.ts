@@ -45,7 +45,7 @@ import { guardSensitiveText } from '../security/sensitiveDataGuard';
 import { MEMORY } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 import { formatMemoryAgeLine, withPackedWrittenLine } from './memoryAge';
-import { withMemoryBackgroundGuidance } from './memoryContextGuidance';
+import { formatPackedMemoryStatus, isUserConfirmedActiveEntry, withMemoryBackgroundGuidance } from './memoryContextGuidance';
 import {
   memoryEntryMetadata,
   metadataForImportedEntry,
@@ -191,14 +191,14 @@ function antiLostInMiddleOrder(items: PackedMemoryItem[]): PackedMemoryItem[] {
   return [first, ...rest, second];
 }
 
-function renderPackedMemoryBlock(items: PackedMemoryItem[], writtenByEntryId: ReadonlyMap<string, string>, withGuidance = true): string {
+function renderPackedMemoryBlock(items: PackedMemoryItem[], writtenByEntryId: ReadonlyMap<string, string>, userConfirmedIds: ReadonlySet<string>, withGuidance = true): string {
   if (items.length === 0) return '';
   const block = [
     '<memory-pack>',
     ...items.map((item, index) => withPackedWrittenLine([
       `- [${index + 1}] ${item.title}${item.source.memoryId ? ` [#${item.source.memoryId}]` : ''}`,
       `  id: ${item.entryId}`,
-      `  kind: ${item.kind}; scope: ${item.scope}; status: ${item.status === 'active' ? 'active (confirmed)' : item.status}; score: ${Math.round(item.score)}`,
+      `  kind: ${item.kind}; scope: ${item.scope}; status: ${formatPackedMemoryStatus(item.status, userConfirmedIds.has(item.entryId))}; score: ${Math.round(item.score)}`,
       `  source: ${item.source.label || item.source.filePath || item.source.memoryId || item.source.kind}`,
       `  content: ${item.content.replace(/\n/g, '\n    ')}`,
     ], writtenByEntryId.get(item.entryId)).join('\n')),
@@ -621,12 +621,17 @@ export async function packMemoryEntries(
     try {
       const known = new Set(entries.map((entry) => entry.id));
       const recalled = db.searchMemories(query, { limit: MEMORY.PACK_BM25_RECALL_LIMIT });
+      const appended: MemoryEntry[] = [];
       for (const record of recalled) {
         const entry = storedMemoryToEntry(record);
         if (!known.has(entry.id)) {
           known.add(entry.id);
-          entries.push(entry);
+          appended.push(entry);
         }
+      }
+      if (appended.length > 0) {
+        annotateLastChange(appended, db);
+        entries.push(...appended);
       }
     } catch {
       // 召回失败不阻塞 packing，最近窗口候选仍然可用
@@ -671,6 +676,7 @@ export async function packMemoryEntries(
 
   const selected: PackedMemoryItem[] = [];
   const writtenByEntryId = new Map<string, string>();
+  const userConfirmedEntryIds = new Set<string>();
   const packedAtMs = Date.now();
   let usedChars = 0;
   let usedProjectChars = 0;
@@ -703,6 +709,7 @@ export async function packMemoryEntries(
     if (candidate.entry.kind !== 'directive') {
       writtenByEntryId.set(candidate.entry.id, formatMemoryAgeLine(candidate.entry.updatedAt, packedAtMs));
     }
+    if (isUserConfirmedActiveEntry(candidate.entry)) userConfirmedEntryIds.add(candidate.entry.id);
     selected.push(item);
     if (useProjectBudget) usedProjectChars += item.packedChars;
     else usedChars += item.packedChars;
@@ -716,7 +723,7 @@ export async function packMemoryEntries(
     totalChars: ordered.reduce((sum, item) => sum + item.packedChars, 0),
     budget: totalCharBudget + (usedProjectChars > 0 ? (projectTotalCharBudget ?? 0) : 0),
     items: ordered,
-    block: renderPackedMemoryBlock(ordered, writtenByEntryId, request.backgroundGuidance !== false),
+    block: renderPackedMemoryBlock(ordered, writtenByEntryId, userConfirmedEntryIds, request.backgroundGuidance !== false),
   };
 }
 

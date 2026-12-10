@@ -48,7 +48,9 @@ import { applySchema } from '../../../src/host/services/core/database/schema';
 import { MemoryRepository } from '../../../src/host/services/core/repositories/MemoryRepository';
 import { batchReviewMemoryEntries } from '../../../src/host/memory/memoryEntryReview';
 import { consolidateLightMemory } from '../../../src/host/lightMemory/consolidation';
-import { listUnifiedMemoryEntries } from '../../../src/host/memory/memoryEntryRuntime';
+import { writeDurableFacts } from '../../../src/host/lightMemory/durableFactWriter';
+import { writeLightMemoryFile } from '../../../src/host/lightMemory/lightMemoryIpc';
+import { listUnifiedMemoryEntries, rebuildMemoryMirrorFromLightFiles } from '../../../src/host/memory/memoryEntryRuntime';
 import { proposeProjectMemoryModule } from '../../../src/host/tools/modules/lightMemory/proposeProjectMemory';
 import { buildPackedSeedMemory, buildSeedMemoryBlock } from '../../../src/host/utils/seedMemoryInjector';
 import type { CanUseToolFn, Logger, ToolContext } from '../../../src/host/protocol/tools';
@@ -264,12 +266,93 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     expect(afterPacked).not.toBeNull();
     expect(afterPacked!.packed.items).toHaveLength(3);
     expect(afterPacked!.packed.items.every((item) => !item.truncated)).toBe(true);
-    expect(afterPacked!.block).toContain('status: active (confirmed)');
+    expect(afterPacked!.block).toContain('status: active (user-confirmed)');
     expect(afterPacked!.block).not.toContain('init-memory 草稿');
     expect(afterPacked!.block).toContain('Lin Wei');
     expect(afterPacked!.block).toContain('48,000 RMB');
     expect(afterPacked!.block).toContain('Nimbus Quill Ltd');
     expect(afterPacked!.block).toContain('Cedar Pocket Co');
     expect(afterPacked!.block).toContain('Vellum Kite Studio');
+  });
+
+  it('attributes user-confirmed status only to user-approved/manual active entries, not background auto-extracted or auto-consolidated active entries', async () => {
+    await fs.writeFile(path.join(projectDir, 'budget.md'), 'Q1 budget approved by Lin Wei, cap 48,000 RMB.\n', 'utf8');
+    const handler = await proposeProjectMemoryModule.createHandler();
+    const proposed = await handler.execute({
+      topic: 'purpose',
+      summary: 'Budget approval reference note.',
+      content: 'Q1 budget is approved by Lin Wei up to 48,000 RMB.',
+      sources: ['budget.md'],
+    }, toolContext(projectDir), allow);
+    expect(proposed.ok).toBe(true);
+    const confirmedId = String(proposed.meta?.id);
+    await batchReviewMemoryEntries(repo, { entryIds: [confirmedId], decision: 'approve' });
+
+    await writeLightMemoryFile({
+      filename: 'consolidated-budget-digest.md',
+      name: 'Consolidated budget digest',
+      description: 'Background dream merge',
+      type: 'reference',
+      content: 'Consolidated background summary of earlier budget chat notes.',
+      entryId: 'mem_entry_dream_budget',
+      status: 'active',
+      source: 'consolidation',
+      schemaVersion: 2,
+    });
+    await rebuildMemoryMirrorFromLightFiles(repo, { journal: { actor: 'dream' } });
+
+    await writeDurableFacts([{
+      filename: 'auto-inferred-budget-note.md',
+      name: 'Auto-inferred budget hint',
+      description: 'Inferred from chat without user review',
+      type: 'reference',
+      content: 'Auto-extracted background guess: Q1 budget reserve might include 5,000 RMB travel buffer.',
+      confidence: 0.9,
+    }]);
+
+    const autoDb = repo.createMemory({
+      type: 'project_knowledge',
+      category: 'context',
+      content: 'Background DB auto-review budget inference without user review.',
+      summary: 'Auto-reviewed DB budget inference',
+      source: 'ai_inferred',
+      projectPath: projectDir,
+      confidence: 0.85,
+      status: 'active',
+      metadata: {},
+    }, { actor: 'auto_review' });
+
+    const packed = await buildPackedSeedMemory({
+      projectPath: projectDir,
+      query: 'Who approves the Q1 budget and what budget notes do you remember?',
+    });
+    expect(packed).not.toBeNull();
+    const block = packed!.block;
+
+    expect(block).not.toContain('status: active 为用户已确认');
+    expect(block).toContain('user-confirmed');
+    expect(block).toContain('自动提炼');
+
+    const sectionFor = (entryId: string): string => {
+      const lines = block.split('\n');
+      const idx = lines.findIndex((line) => line === `  id: ${entryId}`);
+      expect(idx).toBeGreaterThan(0);
+      let start = idx;
+      while (start > 0 && !lines[start].startsWith('- [')) start -= 1;
+      let end = idx + 1;
+      while (end < lines.length && !lines[end].startsWith('- [') && lines[end] !== '</memory-pack>') end += 1;
+      return lines.slice(start, end).join('\n');
+    };
+
+    expect(sectionFor(confirmedId)).toContain('status: active (user-confirmed)');
+    const autoExtractedSection = sectionFor('light:auto-inferred-budget-note.md');
+    expect(autoExtractedSection).toContain('status: active;');
+    expect(autoExtractedSection).not.toContain('confirmed');
+    const consolidatedSection = sectionFor('mem_entry_dream_budget');
+    expect(consolidatedSection).toContain('status: active;');
+    expect(consolidatedSection).not.toContain('confirmed');
+    const autoDbSection = sectionFor(`db:${autoDb.id}`);
+    expect(autoDbSection).toContain('status: active;');
+    expect(autoDbSection).not.toContain('confirmed');
   });
 });
