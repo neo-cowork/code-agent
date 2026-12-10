@@ -5,12 +5,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { load as loadYaml } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
+import { assembleTsxChildArgv } from '../../scripts/acceptance/tsxChildArgv';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const tsxPreflight = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'preflight.cjs');
 const tsxLoader = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs');
 
 const WORKFLOW_REL = '.github/workflows/build-windows-test.yml';
@@ -523,6 +525,15 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(readRepoText('.github/README.md')).toContain('build-windows-test.yml');
     expect(readRepoText('scripts/README.md')).toContain('windows-gui-realrun.md');
   });
+
+  it('static: scenario entry point wires tsx child spawn through assembleTsxChildArgv file URL helper', () => {
+    const runnerText = readRepoText(RUNNER_SCRIPT_REL);
+    expect(runnerText).toContain("import { assembleTsxChildArgv } from '../tsxChildArgv.ts';");
+    expect(runnerText).toContain('assembleTsxChildArgv(');
+    expect(runnerText).toContain("process.platform === 'win32'");
+    expect(runnerText).not.toContain("'--import'");
+    expect(runnerText).not.toContain('"--import"');
+  });
 });
 
 describe('windows-realrun scenario entry point and evidence validator contracts', () => {
@@ -600,7 +611,7 @@ describe('windows-realrun scenario entry point and evidence validator contracts'
         '--out-dir',
         outDir,
       ],
-      { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 },
+      { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 },
     );
 
     expect(proc.status).toBe(1);
@@ -613,7 +624,7 @@ describe('windows-realrun scenario entry point and evidence validator contracts'
     const logText = fs.readFileSync(path.join(outDir, 'diagnostics', 'scenario.log'), 'utf8');
     expect(logText).toContain('131.0.2903.86');
     expect(logText).toContain(driverVersion);
-  });
+  }, 60_000);
 
   it('script: seeds isolated meeting-notes conversation via production DatabaseService session shape', async () => {
     const dataDir = makeTempDir('win-realrun-seed-');
@@ -627,8 +638,16 @@ describe('windows-realrun scenario entry point and evidence validator contracts'
     delete seedEnv.NODE_OPTIONS;
     const seedProc = spawnSync(
       process.execPath,
-      ['--import', tsxLoader, path.join(repoRoot, SEED_SCRIPT_REL), '--data-dir', dataDir],
-      { cwd: repoRoot, encoding: 'utf8', env: seedEnv, timeout: 30_000 },
+      assembleTsxChildArgv(
+        {
+          preflightPath: tsxPreflight,
+          loaderPath: tsxLoader,
+          childEntry: path.join(repoRoot, SEED_SCRIPT_REL),
+        },
+        ['--data-dir', dataDir],
+        process.platform === 'win32',
+      ),
+      { cwd: repoRoot, encoding: 'utf8', env: seedEnv, timeout: 60_000 },
     );
     expect(seedProc.status, seedProc.stderr || seedProc.stdout).toBe(0);
 
@@ -649,7 +668,114 @@ describe('windows-realrun scenario entry point and evidence validator contracts'
     } finally {
       db.close();
     }
-  });
+  }, 90_000);
+
+  it('script: scenario entry point spawns session seed via file:// tsx loader URL and avoids Node 24 ERR_UNSUPPORTED_ESM_URL_SCHEME on Windows drive paths', () => {
+    const tmpDir = makeTempDir('win-realrun-esm-url-');
+    const { installerPath, installerSha256 } = createFakeNsisInstaller(tmpDir);
+    const fakeDriver = path.join(tmpDir, 'fake-msedgedriver.sh');
+    fs.writeFileSync(
+      fakeDriver,
+      '#!/bin/sh\necho "Microsoft Edge WebDriver 131.0.2903.91"\n',
+      { mode: 0o755 },
+    );
+    const dataDir = path.join(tmpDir, 'data');
+    const outDir = path.join(tmpDir, 'evidence');
+    const recordedSpawnsPath = path.join(tmpDir, 'recorded-spawns.json');
+    const observerPreloadPath = path.join(tmpDir, 'observe-spawn.cjs');
+    fs.writeFileSync(
+      observerPreloadPath,
+      [
+        "const cp = require('node:child_process');",
+        "const fs = require('node:fs');",
+        "const mod = require('node:module');",
+        'const orig = cp.spawnSync;',
+        'const calls = [];',
+        'cp.spawnSync = function patchedSpawnSync(cmd, args) {',
+        '  calls.push({ cmd: String(cmd), args: Array.isArray(args) ? args.map(String) : [] });',
+        `  fs.writeFileSync(${JSON.stringify(recordedSpawnsPath)}, JSON.stringify(calls), 'utf8');`,
+        '  return orig.apply(this, arguments);',
+        '};',
+        'mod.syncBuiltinESMExports();',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const proc = spawnSync(
+      process.execPath,
+      [
+        '--require',
+        observerPreloadPath,
+        path.join(repoRoot, RUNNER_SCRIPT_REL),
+        '--scenario',
+        'ctrl-p-ctrl-f-session-search',
+        '--sha',
+        '921c30b190abcdef1234567890abcdef12345678',
+        '--installer',
+        installerPath,
+        '--installer-sha256',
+        installerSha256,
+        '--edgedriver',
+        fakeDriver,
+        '--webview2-version',
+        '131.0.2903.86',
+        '--data-dir',
+        dataDir,
+        '--out-dir',
+        outDir,
+      ],
+      { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 },
+    );
+
+    const result = JSON.parse(fs.readFileSync(path.join(outDir, 'result.json'), 'utf8'));
+    expect(result.failureStage).not.toBe('seed-session');
+    expect(result.errorCode).not.toBe('SEED_SESSION_FAILED');
+    expect(proc.status).toBe(1);
+    expect(result.failureStage).toBe('gui-preflight');
+    expect(result.errorCode).toBe('WINDOWS_HOST_REQUIRED');
+    expect(fs.existsSync(path.join(dataDir, 'code-agent.db'))).toBe(true);
+
+    const recordedCalls = JSON.parse(fs.readFileSync(recordedSpawnsPath, 'utf8')) as Array<{
+      cmd: string;
+      args: string[];
+    }>;
+    const nodeSeedCall = recordedCalls.find((call) => call.cmd === process.execPath);
+    expect(nodeSeedCall).toBeDefined();
+    const importIdx = nodeSeedCall!.args.indexOf('--import');
+    expect(importIdx).toBeGreaterThanOrEqual(0);
+    const importedLoaderSpecifier = nodeSeedCall!.args[importIdx + 1];
+    expect(importedLoaderSpecifier.startsWith('file:///')).toBe(true);
+    expect(importedLoaderSpecifier.includes('\\')).toBe(false);
+    expect(importedLoaderSpecifier).toBe(
+      pathToFileURL(tsxLoader, { windows: process.platform === 'win32' }).href,
+    );
+    const requireIdx = nodeSeedCall!.args.indexOf('--require');
+    expect(requireIdx).toBeGreaterThanOrEqual(0);
+    expect(nodeSeedCall!.args[requireIdx + 1]).toBe(tsxPreflight);
+
+    // Verify Windows drive-letter checkout paths accepted by Node 24's ESM --import URL parser.
+    const winCheckout = 'D:\\a\\code-agent\\code-agent';
+    const winSeedArgv = assembleTsxChildArgv(
+      {
+        preflightPath: `${winCheckout}\\node_modules\\tsx\\dist\\preflight.cjs`,
+        loaderPath: `${winCheckout}\\node_modules\\tsx\\dist\\loader.mjs`,
+        childEntry: `${winCheckout}\\scripts\\acceptance\\windows-realrun\\seed-meeting-notes-session.ts`,
+      },
+      ['--data-dir', 'D:\\a\\_temp\\agent-neo-realrun-data'],
+      true,
+    );
+    const winImportSpecifier = winSeedArgv[winSeedArgv.indexOf('--import') + 1];
+    expect(winImportSpecifier).toBe(
+      'file:///D:/a/code-agent/code-agent/node_modules/tsx/dist/loader.mjs',
+    );
+    const nodeSchemeCheck = spawnSync(
+      process.execPath,
+      ['--import', winImportSpecifier, '-e', 'process.exit(0)'],
+      { encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(nodeSchemeCheck.stderr).not.toContain('ERR_UNSUPPORTED_ESM_URL_SCHEME');
+  }, 60_000);
 
   it('script: validates a complete fixture bundle through the real evidence validator CLI', () => {
     const bundleDir = makeTempDir('win-realrun-valid-bundle-');

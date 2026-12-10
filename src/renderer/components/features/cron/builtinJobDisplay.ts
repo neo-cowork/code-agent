@@ -89,7 +89,7 @@ export function getVisibleJobTags(job: Pick<CronJobDefinition, 'tags'>): string[
 
 export function getBuiltinJobDisplay(
   job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'> & Partial<Pick<CronJobDefinition, 'metadata'>>,
-  language: Language = 'zh',
+  language: Language,
 ): BuiltinJobDisplay | null {
   // The host-managed mail-forward automation: its stored name/prompt were written in whatever
   // language the UI had when it was switched on; what the user reads follows the current one.
@@ -110,7 +110,7 @@ export function getBuiltinJobDisplay(
 /** Names are display projections; keep the original identity in storage and edit forms. */
 export function getJobDisplayName(
   job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'> & Partial<Pick<CronJobDefinition, 'metadata' | 'action'>>,
-  language: Language = 'zh',
+  language: Language,
 ): string {
   const roleId = job.action?.type === 'role-wake' ? job.action.roleId : undefined;
   const roleWake = getRoleWakeJobLabel(job.name, language, true, roleId);
