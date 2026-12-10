@@ -242,7 +242,7 @@ describe('SessionAutomationService', () => {
     expect(state.messages[0].message.content).toBe(
       `自动化已创建：整理周报\n频率：${label}\n下次运行：${new Date(definition.nextRunAt!).toLocaleString('zh-CN', {
         month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-      })}\n状态：已启用`,
+      })}\n创建时状态：已启用`,
     );
   });
 
@@ -606,7 +606,7 @@ describe('SessionAutomationService', () => {
       const content = state.messages.at(-1)?.message.content ?? '';
       expect(content).not.toContain('频率：');
       expect(content.match(/下次运行：/g)).toHaveLength(1);
-      expect(content).toBe('自动化已创建：给张经理回电话\n下次运行：11/04 00:44\n状态：已启用');
+      expect(content).toBe('自动化已创建：给张经理回电话\n下次运行：11/04 00:44\n创建时状态：已启用');
     });
 
     it('omits both "频率：" and "下次运行：" when a one-shot task has no nextRunAt', async () => {
@@ -627,7 +627,7 @@ describe('SessionAutomationService', () => {
       const content = state.messages.at(-1)?.message.content ?? '';
       expect(content).not.toContain('频率：');
       expect(content).not.toContain('下次运行：');
-      expect(content).toBe('自动化已创建：时间无法解析的一次性任务\n状态：已启用');
+      expect(content).toBe('自动化已创建：时间无法解析的一次性任务\n创建时状态：已启用');
     });
 
     it('keeps byte-identical "频率：" and "下次运行：" lines for "every" and "cron" tasks', async () => {
@@ -646,7 +646,7 @@ describe('SessionAutomationService', () => {
         config: { scheduleType: 'every' },
       });
       expect(state.messages.at(-1)?.message.content).toBe(
-        '自动化已创建：每隔三小时巡检\n频率：每 3 小时\n下次运行：11/04 08:17\n状态：已启用',
+        '自动化已创建：每隔三小时巡检\n频率：每 3 小时\n下次运行：11/04 08:17\n创建时状态：已启用',
       );
 
       await service.recordCreated({
@@ -661,7 +661,7 @@ describe('SessionAutomationService', () => {
         config: { scheduleType: 'cron' },
       });
       expect(state.messages.at(-1)?.message.content).toBe(
-        '自动化已创建：晨会简报\n频率：每天 08:17\n下次运行：11/04 08:17\n状态：已启用',
+        '自动化已创建：晨会简报\n频率：每天 08:17\n下次运行：11/04 08:17\n创建时状态：已启用',
       );
     });
   });
