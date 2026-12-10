@@ -82,9 +82,31 @@ export interface MutableFixtureBundle {
   steps: Array<{
     id: string;
     foreground?: { appProcessId: number; appWindowHandle: number; foregroundWindowHandle: number };
-    dialog?: { buttons: string[]; action: string; title: string };
-    dialogDismiss?: { foregroundBeforeKey?: number; taskStillActive: boolean; activeRunId: string };
-    enterAttempt?: { foregroundBeforeKey: number; resolvedAction: string; appExited: boolean };
+    dialog?: {
+      detected: boolean;
+      className: string;
+      processId: number;
+      title: string;
+      buttons: string[];
+      action: string;
+    };
+    dialogDismiss?: {
+      gesture: string;
+      dialogHandle: number;
+      foregroundBeforeKey?: number;
+      dialogClosed: boolean;
+      taskStillActive: boolean;
+      activeRunId: string;
+    };
+    enterAttempt?: {
+      gesture: string;
+      dialogHandle: number;
+      foregroundBeforeKey: number;
+      activeRunId: string;
+      resolvedAction: string;
+      appExited: boolean;
+      hostExited: boolean;
+    };
     reopen?: Record<string, unknown>;
     dom?: Record<string, unknown>;
     completion?: Record<string, unknown>;
