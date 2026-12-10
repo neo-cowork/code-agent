@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from 'react';
+import { useAppStore } from '../stores/appStore';
 import { useComposerStore } from '../stores/composerStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useSkillStore } from '../stores/skillStore';
@@ -23,6 +24,8 @@ export function useWorkbenchCapabilityRegistry(): WorkbenchCapabilityRegistry {
   const selectedMcpServerIds = useComposerStore((state) => state.selectedMcpServerIds);
   const connectorStatuses = useConnectorStatuses();
   const mcpServerStates = useMcpServerStates();
+  // Blocked-reason text is resolved from the UI language while the registry is built.
+  const language = useAppStore((state) => state.language);
 
   useEffect(() => {
     if (currentSessionId) {
@@ -47,6 +50,7 @@ export function useWorkbenchCapabilityRegistry(): WorkbenchCapabilityRegistry {
   }), [
     availableSkills,
     connectorStatuses,
+    language,
     mcpServerStates,
     mountedSkills,
     selectedConnectorIds,
