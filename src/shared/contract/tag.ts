@@ -129,7 +129,7 @@ export interface NeoReadScope {
   notes: string[];
 }
 
-export interface NeoWorkCardFileGrant {
+interface NeoWorkCardFileGrant {
   requesterUserId: string;
   projectRoot: string;
   absolutePath: string;

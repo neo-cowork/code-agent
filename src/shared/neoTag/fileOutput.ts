@@ -1,6 +1,6 @@
 import type { NeoWorkCardRevision } from '../contract/tag';
 
-export const WORK_CARD_FILE_REASONS = [
+const WORK_CARD_FILE_REASONS = [
   'WORK_CARD_FILE_NOT_AUTHORIZED',
   'WORK_CARD_FILE_SCOPE_UNAVAILABLE',
   'WORK_CARD_FILE_WRITE_DENIED',
