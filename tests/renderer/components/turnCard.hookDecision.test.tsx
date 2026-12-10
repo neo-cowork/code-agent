@@ -81,7 +81,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
   it('单条拦截：折叠行带原因摘要，徽章是 amber 不是红', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '拦下 1 次 · 工具前 · 命令门禁',
+        summary: '拦下 1 次 · 工具前 · 1 个 hook',
         items: [blockedItem],
       }),
     }));
@@ -98,7 +98,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
   it('多条拦截：折叠行只计数不带原因', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '拦下 2 次 · 2 个时机 · 命令门禁',
+        summary: '拦下 2 次 · 2 个时机 · 2 个 hook',
         items: [
           blockedItem,
           { ...blockedItem, timestamp: 150, event: 'Stop' },
@@ -114,7 +114,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
   it('展开后每条拦截带一行原因；Stop 拦下措辞是「要求继续」', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '拦下 1 次 · 停止 · 完成度检查',
+        summary: '拦下 1 次 · 停止 · 1 个 hook',
         items: [
           {
             ...blockedItem,
@@ -138,7 +138,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
   it('hook 自身执行出错才用红徽章', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '1 个出错 · 工具后 · 审计',
+        summary: '1 个出错 · 工具后 · 1 个 hook',
         items: [
           {
             timestamp: 110,
@@ -181,7 +181,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
   it('running 批次落账后（running 消失、items 到位）回到常驻 banner', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '工具前 · 命令门禁',
+        summary: '工具前 · 1 个 hook',
         items: [{ ...blockedItem, action: 'allow', reason: undefined }],
       }),
     }));

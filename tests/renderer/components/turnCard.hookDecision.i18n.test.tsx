@@ -66,7 +66,7 @@ describe('TurnCard Hooks banner — en 态', () => {
   it('单条拦截：折叠行徽章为 Blocked 1× · Reason: …', () => {
     const html = renderToStaticMarkup(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: 'PreToolUse · gate',
+        summary: 'Blocked 1× · Before tool use · 1 hook',
         items: [
           {
             timestamp: 110,
@@ -97,7 +97,8 @@ describe('TurnCard Hooks banner — en 态', () => {
       }),
     }));
 
-    expect(html).toContain('Running');
+    expect(html).toContain('Running Before tool use…');
+    expect(html).not.toContain('PreToolUse');
     expect(html).not.toContain('正在运行');
   });
 });
