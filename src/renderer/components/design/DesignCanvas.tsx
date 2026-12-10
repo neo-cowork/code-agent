@@ -713,9 +713,8 @@ export const DesignCanvas: React.FC<{
 
   // —— 顶条下方的垂直分区（2026-08-01 窄栏遮挡工单：三处不再抢同一块空间）——
   // 右列：边栏归一面板（浮出时）顶缘钉在顶条实测底缘下。
-  // 左槽：连线/绘制模式提示专用，顶缘同右列、左对齐；
-  // 可用宽 = 栏宽 − 左右边距 −（面板浮出时）面板宽 384 + 右缘偏移 48。不足 12rem 整条不显示——
-  // 要么完整可读，要么干脆不显示，不许露一半被面板压住。
+  // 左槽可用宽 = 栏宽 − 左右边距 −（面板浮出时）面板宽 384 与右缘偏移 48。
+  // 不足 12rem 时隐藏图解提示，参考提示则独占一行，图层面板随文字高度下移。
   const hintMaxWidth = size.w - 32 - (sidePanelOpen ? 432 : 0);
   const hintSlotFits = hintMaxWidth >= 192;
   const hintSlotStyle: React.CSSProperties = {
@@ -726,12 +725,10 @@ export const DesignCanvas: React.FC<{
     const node = visibleNodes.find((n) => n.id === id);
     return node !== undefined && isImageNode(node);
   }).length;
-  const diagramHintActive = diagramTool === 'connect' || (isShapeTool && diagramTool !== 'text');
   const showReferenceHint =
     ((selectedNode !== null && isReferenceNode(selectedNode)) || selectedImageCount >= 2) &&
-    !diagramHintActive &&
-    (size.w === 0 || hintSlotFits);
-  const sidePanelTop = topBarBottom + 8;
+    diagramTool === 'select';
+  const stackReferenceHint = sidePanelOpen && !hintSlotFits;
 
   return (
     <div
@@ -997,16 +994,6 @@ export const DesignCanvas: React.FC<{
           {t.design.diagramDrawHint}
         </div>
       )}
-      {showReferenceHint && (
-        <div
-          data-testid="design-canvas-reference-hint"
-          className="pointer-events-none absolute left-4 z-10 rounded-md bg-zinc-900/85 p-2 text-[11px] leading-relaxed text-zinc-300 shadow"
-          style={hintSlotStyle}
-        >
-          {t.design.referenceHint}
-        </div>
-      )}
-
       {/* 图解文字内联编辑（新建 text / 改形状文字 / 改连线 label）。 */}
       {diagramText && (
         <DiagramTextInput
@@ -1063,23 +1050,36 @@ export const DesignCanvas: React.FC<{
           exportPptx 槽）——那条工具条作用对象是整块画布，导出整块画布所有节点属于这里；
           选中图节点时的图级动词条维持「更多 · 整个画布」组入口。两种状态都可达。 */}
 
-      {/* 边栏归一面板（2026-08-01 工单①：图层/历史同面板双 tab）默认收起：由右缘细边栏
-          图标浮出、压在画布上；rightOffset 让开细边栏，保证「再点图标收回」全程可达。 */}
-      {sidePanelOpen && (
-        <DesignCanvasSidePanel
-          tab={sidePanelTab}
-          onTabChange={(tab) => onSidePanelTabChange?.(tab)}
-          nodes={nodes}
-          selectedIds={selectedIds}
-          onSelect={(id, additive) => selectNode(id, additive)}
-          onRename={renameCanvasNode}
-          onSetChosen={setCanvasChosen}
-          onDiscard={discardCanvasNode}
-          onDelete={(id) => deleteCanvasNodes([id])}
-          onFocus={focusNode}
-          topOffset={sidePanelTop}
-          rightOffset={48}
-        />
+      {/* 提示和图层面板共用工具条下方的空间；窄栏中按文字实际高度纵向排列。 */}
+      {(showReferenceHint || sidePanelOpen) && (
+        <div
+          className={`pointer-events-none absolute inset-x-4 bottom-0 z-10 flex items-start gap-2 ${stackReferenceHint ? 'flex-col' : ''}`}
+          style={{ top: hintSlotStyle.top }}
+        >
+          {showReferenceHint && (
+            <div
+              data-testid="design-canvas-reference-hint"
+              className="max-w-full shrink-0 rounded-md bg-zinc-900/85 p-2 text-[11px] leading-relaxed text-zinc-300 shadow"
+              style={{ maxWidth: sidePanelOpen && !stackReferenceHint ? hintMaxWidth : undefined }}
+            >
+              {t.design.referenceHint}
+            </div>
+          )}
+          {sidePanelOpen && (
+            <DesignCanvasSidePanel
+              tab={sidePanelTab}
+              onTabChange={(tab) => onSidePanelTabChange?.(tab)}
+              nodes={nodes}
+              selectedIds={selectedIds}
+              onSelect={selectNode}
+              onRename={renameCanvasNode}
+              onSetChosen={setCanvasChosen}
+              onDiscard={discardCanvasNode}
+              onDelete={(id) => deleteCanvasNodes([id])}
+              onFocus={focusNode}
+            />
+          )}
+        </div>
       )}
 
       {/* 双选 → A/B 对比入口 */}

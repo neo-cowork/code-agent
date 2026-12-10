@@ -86,10 +86,6 @@ vi.mock('../../../src/renderer/components/design/DesignImageToolbar', () => ({
   DesignImageToolbar: () => <div data-testid="design-image-toolbar-mock" />,
 }));
 
-vi.mock('../../../src/renderer/components/design/DesignCanvasSidePanel', () => ({
-  DesignCanvasSidePanel: () => null,
-}));
-
 vi.mock('../../../src/renderer/components/design/AnnotationLayer', () => ({
   AnnotationLayer: () => null,
   reduceAnnot: () => [],
@@ -145,6 +141,7 @@ const makeImage = (id: string, role?: 'reference' | 'output'): CanvasImageNode =
   createdAt: 1,
   createdBy: 'user',
   ...(role ? { role } : {}),
+  label: `Layer ${id}`,
 });
 
 function seed(nodes: CanvasImageNode[]): void {
@@ -212,13 +209,28 @@ describe('DesignCanvas 参考图提示与 3 图加选', () => {
     expect(screen.getByTestId('design-canvas-reference-hint').textContent).toBe(zh.design.referenceHint);
   });
 
-  it('连线/形状提示激活时让出左槽，不与图解提示叠压', () => {
+  it('窄栏从打开的图层面板单选和 Shift 加选时显示完整参考图提示', () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(383);
+    render(<DesignCanvasTab />);
+    const toggle = screen.getByTestId('design-canvas-sidepanel-toggle');
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByText('Layer ref-1'));
+    expect(screen.getByTestId('design-canvas-reference-hint').textContent).toBe(zh.design.referenceHint);
+
+    fireEvent.click(screen.getByText('Layer out-2'), { shiftKey: true });
+    fireEvent.click(screen.getByText('Layer out-1'), { shiftKey: true });
+    expect(useDesignCanvasStore.getState().selectedIds).toEqual(['ref-1', 'out-2', 'out-1']);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('design-canvas-reference-hint').textContent).toBe(zh.design.referenceHint);
+  });
+
+  it.each(['connect', 'rect', 'text'])('图解工具 %s 激活时隐藏参考图提示', (tool) => {
     render(<DesignCanvasTab />);
     fireEvent.click(screen.getByTestId('canvas-node-ref-1'));
     expect(screen.getByTestId('design-canvas-reference-hint')).toBeTruthy();
 
-    act(() => captured.setTool?.('connect'));
-    expect(screen.getByTestId('design-canvas-diagram-hint')).toBeTruthy();
+    act(() => captured.setTool?.(tool));
+    if (tool !== 'text') expect(screen.getByTestId('design-canvas-diagram-hint')).toBeTruthy();
     expect(screen.queryByTestId('design-canvas-reference-hint')).toBeNull();
   });
 });
