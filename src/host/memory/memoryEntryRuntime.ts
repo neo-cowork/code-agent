@@ -198,7 +198,7 @@ function renderPackedMemoryBlock(items: PackedMemoryItem[], writtenByEntryId: Re
     ...items.map((item, index) => withPackedWrittenLine([
       `- [${index + 1}] ${item.title}${item.source.memoryId ? ` [#${item.source.memoryId}]` : ''}`,
       `  id: ${item.entryId}`,
-      `  kind: ${item.kind}; scope: ${item.scope}; score: ${Math.round(item.score)}`,
+      `  kind: ${item.kind}; scope: ${item.scope}; status: ${item.status === 'active' ? 'active (confirmed)' : item.status}; score: ${Math.round(item.score)}`,
       `  source: ${item.source.label || item.source.filePath || item.source.memoryId || item.source.kind}`,
       `  content: ${item.content.replace(/\n/g, '\n    ')}`,
     ], writtenByEntryId.get(item.entryId)).join('\n')),
@@ -603,6 +603,8 @@ export async function packMemoryEntries(
   const maxItems = clampNumber(request.maxItems, 8, 1, 30);
   const perItemCharLimit = clampNumber(request.perItemCharLimit, 900, 120, 5_000);
   const totalCharBudget = clampNumber(request.totalCharBudget, 4_000, 500, 30_000);
+  const projectPerItemCharLimit = request.projectPerItemCharLimit !== undefined ? clampNumber(request.projectPerItemCharLimit, perItemCharLimit, 120, 5_000) : undefined;
+  const projectTotalCharBudget = request.projectTotalCharBudget !== undefined ? clampNumber(request.projectTotalCharBudget, totalCharBudget, 500, 30_000) : undefined;
   const statuses = new Set<MemoryEntryStatus>(request.statuses?.length ? request.statuses : ['active']);
   const kinds = request.kinds?.length ? new Set<MemoryEntryKind>(request.kinds) : null;
   const sourceKinds = request.sourceKinds?.length ? new Set(request.sourceKinds) : null;
@@ -671,11 +673,16 @@ export async function packMemoryEntries(
   const writtenByEntryId = new Map<string, string>();
   const packedAtMs = Date.now();
   let usedChars = 0;
+  let usedProjectChars = 0;
   for (const candidate of candidates) {
     if (selected.length >= maxItems) break;
-    const remainingBudget = totalCharBudget - usedChars;
-    if (remainingBudget <= 0) break;
-    const cap = Math.min(perItemCharLimit, remainingBudget);
+    const useProjectBudget = projectTotalCharBudget !== undefined && candidate.entry.scope === 'project';
+    const remainingBudget = useProjectBudget ? projectTotalCharBudget - usedProjectChars : totalCharBudget - usedChars;
+    if (remainingBudget <= 0) {
+      if (projectTotalCharBudget === undefined) break;
+      continue;
+    }
+    const cap = Math.min(useProjectBudget ? (projectPerItemCharLimit ?? perItemCharLimit) : perItemCharLimit, remainingBudget);
     const safeContent = sanitizePackedMemoryText(candidate.entry.content);
     const packed = truncateForBudget(safeContent, cap);
     const item: PackedMemoryItem = {
@@ -697,7 +704,8 @@ export async function packMemoryEntries(
       writtenByEntryId.set(candidate.entry.id, formatMemoryAgeLine(candidate.entry.updatedAt, packedAtMs));
     }
     selected.push(item);
-    usedChars += item.packedChars;
+    if (useProjectBudget) usedProjectChars += item.packedChars;
+    else usedChars += item.packedChars;
   }
 
   const ordered = antiLostInMiddleOrder(selected);
@@ -706,7 +714,7 @@ export async function packMemoryEntries(
     totalCandidates: candidates.length,
     selectedCount: ordered.length,
     totalChars: ordered.reduce((sum, item) => sum + item.packedChars, 0),
-    budget: totalCharBudget,
+    budget: totalCharBudget + (usedProjectChars > 0 ? (projectTotalCharBudget ?? 0) : 0),
     items: ordered,
     block: renderPackedMemoryBlock(ordered, writtenByEntryId, request.backgroundGuidance !== false),
   };
@@ -866,28 +874,25 @@ function findMemoryRecordForEntry(db: MemoryEntryDatabase, entry: MemoryEntry): 
     || null;
 }
 
+function stripConfirmedDraftTitleSuffix(title: string): string {
+  return title.replace(/\s*（init-memory\s*草稿）\s*$/i, '').replace(/\s*\(init-memory\s+draft\)\s*$/i, '').trim() || title;
+}
+
 function buildUpdatedMemoryEntry(current: MemoryEntry, request: MemoryEntryUpdateRequest): MemoryEntry {
+  const status = normalizeEntryStatus(request.status, current.status);
   const title = request.title !== undefined
     ? compactText(request.title, 120) || current.title
-    : current.title;
-  const content = request.content !== undefined
-    ? request.content.trim() || current.content
-    : current.content;
-  const summary = request.summary !== undefined
-    ? compactText(request.summary, 180) || compactText(content, 180)
-    : current.summary;
+    : status === 'active' ? stripConfirmedDraftTitleSuffix(current.title) : current.title;
+  const content = request.content !== undefined ? request.content.trim() || current.content : current.content;
+  const summary = request.summary !== undefined ? compactText(request.summary, 180) || compactText(content, 180) : current.summary;
   const kind = normalizeEntryKind(request.kind, current.kind);
   return {
     ...current,
-    status: normalizeEntryStatus(request.status, current.status),
-    deprecatedBy: request.status === 'active'
-      ? null
-      : request.deprecatedBy !== undefined ? request.deprecatedBy : current.deprecatedBy,
+    status,
+    deprecatedBy: request.status === 'active' ? null : request.deprecatedBy !== undefined ? request.deprecatedBy : current.deprecatedBy,
     kind,
     scope: normalizeEntryScope(request.scope, current.scope),
-    projectPath: request.projectPath !== undefined
-      ? request.projectPath?.trim() || null
-      : current.projectPath,
+    projectPath: request.projectPath !== undefined ? request.projectPath?.trim() || null : current.projectPath,
     title,
     summary,
     content,

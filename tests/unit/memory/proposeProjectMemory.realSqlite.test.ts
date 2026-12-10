@@ -30,6 +30,13 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
   },
 }));
 
+vi.mock('../../../src/host/services', () => ({
+  getDatabase: () => {
+    if (!mockDb.current) throw new Error('Database not initialized');
+    return mockDb.current;
+  },
+}));
+
 vi.mock('../../../src/host/model/quickModel', () => ({
   memoryTask: vi.fn(async () => ({
     success: true,
@@ -43,6 +50,7 @@ import { batchReviewMemoryEntries } from '../../../src/host/memory/memoryEntryRe
 import { consolidateLightMemory } from '../../../src/host/lightMemory/consolidation';
 import { listUnifiedMemoryEntries } from '../../../src/host/memory/memoryEntryRuntime';
 import { proposeProjectMemoryModule } from '../../../src/host/tools/modules/lightMemory/proposeProjectMemory';
+import { buildPackedSeedMemory, buildSeedMemoryBlock } from '../../../src/host/utils/seedMemoryInjector';
 import type { CanUseToolFn, Logger, ToolContext } from '../../../src/host/protocol/tools';
 
 const schemaLogger = {
@@ -116,7 +124,7 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     mockConfigDir.dir = configDir;
     await fs.writeFile(path.join(projectDir, 'notes.md'), 'Ordinary household notes.\n', 'utf8');
     db = createDb();
-    repo = new MemoryRepository(db);
+    repo = Object.assign(new MemoryRepository(db), { isReady: true });
     mockDb.current = repo;
   });
 
@@ -202,5 +210,66 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     expect(afterConfirm.output).toContain('「约定」草稿已存在，未覆盖。');
     expect(afterConfirm.output).toContain('已生效');
     expect(afterConfirm.output).not.toContain('待确认');
+  });
+
+  it('does not inject candidate drafts before confirmation, and injects full confirmed project facts without draft labels after confirmation', async () => {
+    await fs.writeFile(path.join(projectDir, 'budget.md'), 'Q1 budget approved by Lin Wei, cap 48,000 RMB.\n', 'utf8');
+    await fs.writeFile(path.join(projectDir, 'clients.md'), 'Nimbus Quill Ltd, Cedar Pocket Co, Vellum Kite Studio.\n', 'utf8');
+    await fs.writeFile(path.join(projectDir, 'process.md'), 'Deliver every Thursday before 16:00 into Glass-Orchard with WO- prefix.\n', 'utf8');
+
+    const handler = await proposeProjectMemoryModule.createHandler();
+    const p1 = await handler.execute({
+      topic: 'purpose',
+      summary: 'Business reference notes for a client delivery operation.',
+      content: 'This folder is not a software project. It is a lightweight notes workspace recording operating facts for a small client-delivery business: budget approved by Lin Wei up to 48,000 RMB, clients Nimbus Quill Ltd, Cedar Pocket Co, and Vellum Kite Studio, and the weekly Thursday Glass-Orchard WO- delivery rule.',
+      sources: ['budget.md', 'clients.md', 'process.md'],
+    }, toolContext(projectDir), allow);
+    const p2 = await handler.execute({
+      topic: 'key-files',
+      summary: 'Three Markdown notes: budget.md, clients.md, process.md.',
+      content: [
+        '- budget.md — states that the Q1 budget was approved by Lin Wei with a cap of 48,000 RMB, plus the approval code that goes with it.',
+        '- clients.md — names the three current clients: Nimbus Quill Ltd, Cedar Pocket Co, and Vellum Kite Studio.',
+        '- process.md — every Thursday before 16:00, put the weekly pack into Glass-Orchard with filenames starting with WO-.',
+      ].join('\n'),
+      sources: ['budget.md', 'clients.md', 'process.md'],
+    }, toolContext(projectDir), allow);
+    const p3 = await handler.execute({
+      topic: 'conventions',
+      summary: 'One topic per short Markdown file; named facts written out in full.',
+      content: 'Observed habits: one subject per file, people and organisations written in full (Lin Wei, Nimbus Quill Ltd, Cedar Pocket Co, Vellum Kite Studio), amounts carry currency (48,000 RMB), and deliverables use prefix WO- into Glass-Orchard.',
+      sources: ['budget.md', 'clients.md', 'process.md'],
+    }, toolContext(projectDir), allow);
+
+    expect(p1.ok && p2.ok && p3.ok).toBe(true);
+    const ids = [String(p1.meta?.id), String(p2.meta?.id), String(p3.meta?.id)];
+
+    const query = 'From what you remember about this project: who approves the budget and who are our clients?';
+    const beforePacked = await buildPackedSeedMemory({ projectPath: projectDir, query });
+    expect(beforePacked?.packed.items ?? []).toHaveLength(0);
+    expect(beforePacked?.block ?? '').toBe('');
+    expect(buildSeedMemoryBlock(projectDir)).toBeNull();
+
+    const review = await batchReviewMemoryEntries(repo, { entryIds: ids, decision: 'approve' });
+    expect(review.skipped).toEqual([]);
+    expect(review.updated).toHaveLength(3);
+    for (const entry of review.updated) {
+      expect(entry.status).toBe('active');
+      expect(entry.title).not.toContain('init-memory');
+      expect(entry.title).not.toContain('草稿');
+      expect(entry.title).not.toMatch(/draft/i);
+    }
+
+    const afterPacked = await buildPackedSeedMemory({ projectPath: projectDir, query });
+    expect(afterPacked).not.toBeNull();
+    expect(afterPacked!.packed.items).toHaveLength(3);
+    expect(afterPacked!.packed.items.every((item) => !item.truncated)).toBe(true);
+    expect(afterPacked!.block).toContain('status: active (confirmed)');
+    expect(afterPacked!.block).not.toContain('init-memory 草稿');
+    expect(afterPacked!.block).toContain('Lin Wei');
+    expect(afterPacked!.block).toContain('48,000 RMB');
+    expect(afterPacked!.block).toContain('Nimbus Quill Ltd');
+    expect(afterPacked!.block).toContain('Cedar Pocket Co');
+    expect(afterPacked!.block).toContain('Vellum Kite Studio');
   });
 });
