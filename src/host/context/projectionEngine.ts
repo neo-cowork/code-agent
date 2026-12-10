@@ -70,12 +70,12 @@ export class ProjectionEngine {
         continue;
       }
 
-      if (collapsedFirstIds.has(projectionId)) {
-        const span = collapsedFirstIds.get(projectionId)!;
+      const collapsedSpan = collapsedFirstIds.get(projectionId);
+      if (collapsedSpan) {
         const summaryMsg: ProjectableMessage = {
           ...stripToolProtocolFields(msg),
           role: 'system',
-          content: `[collapsed: ${span.messageIds.length} turns] ${span.summary}`,
+          content: `[collapsed: ${collapsedSpan.messageIds.length} turns] ${collapsedSpan.summary}`,
         };
         result.push(summaryMsg);
         continue;
