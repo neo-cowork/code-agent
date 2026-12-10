@@ -15,7 +15,7 @@ const GREP_TOOL_NAMES = new Set(['grep']);
 const CONNECTOR_READ_TOOL_NAMES = new Set(['calendar', 'mail', 'reminders']);
 const REMINDER_TOOL_NAMES = new Set(['reminders', 'remindersupdate', 'remindersdelete']);
 const CALENDAR_WRITE_TOOL_NAMES = new Set(['calendarcreateevent', 'calendarupdateevent', 'calendardeleteevent']);
-const HELPER_RESULT_TOOL_NAMES = new Set(['spawnagent', 'agentspawn', 'task', 'waitagent', 'collectagent', 'agentmessage']);
+const HELPER_RESULT_TOOL_NAMES = new Set(['spawnagent', 'agentspawn', 'task', 'explore', 'waitagent', 'collectagent', 'agentmessage']);
 
 const READ_DIGEST_LINE = /^Read version digest: [a-f0-9]+\r?\n/i;
 const DOCUMENT_EVIDENCE_TAIL =

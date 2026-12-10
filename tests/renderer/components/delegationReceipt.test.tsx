@@ -276,6 +276,7 @@ Stats:
     ['spawn_agent', findings],
     ['AgentSpawn', findings],
     ['Task', findings],
+    ['Explore', `✅ Explore agent completed\nIterations: 2\nTools used: Read\n\nResult:\n${findings}`],
     ['wait_agent', `Wait results (all done):\n\n   Result: ${findings}`],
     ['collect_agent', `✅ [helper-fixture] completed\nResult: ${completedCall}\n${findings}`],
     ['agent_message', `Agent [helper-fixture] Result:\n\nTask: Summarize README.md.\n\nOutput:\n${findings}`],
