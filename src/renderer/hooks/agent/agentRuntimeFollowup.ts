@@ -3,7 +3,7 @@
 import { CANCELLATION_TIMEOUTS } from '@shared/constants';
 import type { ConversationEnvelopeContext, RuntimeInputMode } from '@shared/contract/conversationEnvelope';
 import { useAppStore } from '../../stores/appStore';
-import type { SessionStatus as TaskSessionStatus } from '../../stores/taskStore';
+import { useTaskStore, type SessionStatus as TaskSessionStatus } from '../../stores/taskStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useTerminalRunGuardStore } from '../../stores/terminalRunGuardStore';
 import { environmentProtocolUnsupportedMessage } from '../../i18n/executionEnvironment';
@@ -251,6 +251,7 @@ export interface InFlightAgentSendRecord {
   readonly sessionId: string;
   readonly generation: number;
   readonly clientMessageId: string;
+  readonly startedAt: number;
   stopRequested: boolean;
   resolvedAt: number | null;
   stopSettledAt: number | null;
@@ -381,9 +382,28 @@ function ensureSendStopGuards(): void {
     }
   });
 
+  const unsubTask = useTaskStore.subscribe(() => {
+    if (suppressingSendStopSync) return;
+    suppressingSendStopSync = true;
+    try {
+      const now = Date.now();
+      for (const [sessionId] of [...inFlightSendsBySession.entries()]) {
+        if (!hasActiveInFlightSendStop(sessionId, now)) continue;
+        if (!useAppStore.getState().isSessionProcessing(sessionId)) continue;
+        const currentStatus = useTaskStore.getState().sessionStates[sessionId]?.status;
+        if (currentStatus !== 'cancelling' && currentStatus !== 'cancelled' && currentStatus !== 'error') {
+          useTaskStore.getState().updateSessionState(sessionId, { status: 'cancelling' });
+        }
+      }
+    } finally {
+      suppressingSendStopSync = false;
+    }
+  });
+
   teardownSendStopGuards = () => {
     unsubSession();
     unsubTerminal();
+    unsubTask();
   };
 }
 
@@ -397,6 +417,7 @@ export function beginInFlightAgentSend(
     sessionId,
     generation: nextInFlightSendGeneration,
     clientMessageId,
+    startedAt: Date.now(),
     stopRequested: inheritStopRequested,
     resolvedAt: null,
     stopSettledAt: null,
@@ -419,7 +440,7 @@ export function latchInFlightAgentSendStop(sessionId: string): InFlightAgentSend
   const withinPostResolveSettle = record.resolvedAt !== null
     && record.stopSettledAt === null
     && Date.now() - record.resolvedAt < IN_FLIGHT_SEND_POST_RESOLVE_SETTLE_MS
-    && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
+    && useAppStore.getState().isSessionProcessing(sessionId)
     && !hasAssistantContentAfterClientMessage(sessionId, record.clientMessageId);
   if (record.resolvedAt === null || withinPostResolveSettle) {
     record.stopRequested = true;
@@ -428,6 +449,24 @@ export function latchInFlightAgentSendStop(sessionId: string): InFlightAgentSend
     return record;
   }
   return null;
+}
+
+export function isInFlightSendStopCancellationActive(sessionId: string, now = Date.now()): boolean {
+  const record = inFlightSendsBySession.get(sessionId);
+  if (!record || !hasActiveInFlightSendStop(sessionId, now)) {
+    return false;
+  }
+  const currentStatus = useTaskStore.getState().sessionStates[sessionId]?.status;
+  if (currentStatus === 'cancelled' || currentStatus === 'error') {
+    return false;
+  }
+  if (record.resolvedAt !== null && !useAppStore.getState().isSessionProcessing(sessionId)) {
+    return false;
+  }
+  if (currentStatus !== 'cancelling') {
+    useTaskStore.getState().updateSessionState(sessionId, { status: 'cancelling' });
+  }
+  return true;
 }
 
 export function hasActiveInFlightSendStop(sessionId: string, now = Date.now()): boolean {
@@ -443,7 +482,7 @@ export function hasActiveInFlightSendStop(sessionId: string, now = Date.now()): 
 
 export function completeInFlightAgentSend(sessionId: string, generation: number): boolean {
   const record = inFlightSendsBySession.get(sessionId);
-  if (!record || record.generation !== generation) {
+  if (record?.generation !== generation) {
     return false;
   }
   record.resolvedAt = Date.now();
@@ -466,14 +505,14 @@ export function markInFlightAgentSendStopSettled(
   settledAt = Date.now(),
 ): void {
   const record = inFlightSendsBySession.get(sessionId);
-  if (!record || !record.stopRequested) return;
+  if (!record?.stopRequested) return;
   if (generation !== undefined && record.generation !== generation) return;
   record.stopSettledAt = settledAt;
   ensureSendStopGuards();
   stripAbortedSendAssistantDrafts(sessionId, record.clientMessageId);
   const cleanupTimer = setTimeout(() => {
     const current = inFlightSendsBySession.get(sessionId);
-    if (current && current.generation === record.generation && current.stopSettledAt !== null) {
+    if (current?.generation === record.generation && current.stopSettledAt !== null) {
       inFlightSendsBySession.delete(sessionId);
       maybeTeardownSendStopGuards();
     }
@@ -495,7 +534,7 @@ export function waitForCancelRetryPoll(sessionId: string, fallbackMs = 250): Pro
       clearTimeout(timer);
       const bucket = inFlightSendWakeupsBySession.get(sessionId);
       bucket?.delete(finish);
-      if (bucket && bucket.size === 0) {
+      if (bucket?.size === 0) {
         inFlightSendWakeupsBySession.delete(sessionId);
       }
       resolve();

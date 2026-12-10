@@ -25,6 +25,7 @@ import { useSessionTurnActive } from '../useSessionTurnActive';
 import {
   getLatestNonMetaUserMessageId,
   hasActiveInFlightSendStop,
+  isInFlightSendStopCancellationActive,
   isNoActiveRunCancelResponse,
   latchInFlightAgentSendStop,
   markInFlightAgentSendStopSettled,
@@ -143,6 +144,7 @@ export async function deliverAgentCancel(input: {
         },
         isCancellationActive: () => (
           useTaskStore.getState().sessionStates[sessionId]?.status === 'cancelling'
+          || isInFlightSendStopCancellationActive(sessionId)
         ),
         wait: () => waitForCancelRetryPoll(sessionId),
       });

@@ -53,6 +53,7 @@ import {
   completeInFlightAgentSend,
   getAgentSendFailureMessage,
   getRuntimeInputMode,
+  hasActiveInFlightSendStop,
   isDurableRunRolloutUnavailable,
   isRuntimeBusyStatus,
   isRuntimeCancellingStatus,
@@ -708,11 +709,18 @@ export function useAgentIPC({
       const replayLatchedStopIfNeeded = async () => {
         if (!shouldReplayLatchedStop || !effectiveSessionId) return;
         try {
-          await deliverAgentCancel({
+          const outcome = await deliverAgentCancel({
             sessionId: effectiveSessionId,
             userMessageId: userMessage.id,
             setSessionProcessing,
           });
+          if (outcome === 'already_settled' && hasActiveInFlightSendStop(effectiveSessionId)) {
+            await deliverAgentCancel({
+              sessionId: effectiveSessionId,
+              userMessageId: userMessage.id,
+              setSessionProcessing,
+            });
+          }
         } catch (cancelError) {
           logger.error('Failed to replay latched stop after send-message resolved', cancelError);
         }

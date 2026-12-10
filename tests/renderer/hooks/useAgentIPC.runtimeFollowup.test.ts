@@ -2,7 +2,7 @@
 
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Message, Session } from '../../../src/shared/contract';
+import type { Message } from '../../../src/shared/contract';
 import {
   getAgentSendFailureMessage,
   isSessionBusyRunConflict,
@@ -235,7 +235,7 @@ describe('in-flight send-message stop latch and automatic cancel replay', () => 
         timestamp: 2_000,
       },
     ];
-    const baseSession: Session = {
+    const baseSession: ReturnType<typeof useSessionStore.getState>['sessions'][number] = {
       id: SESSION_ID,
       title: '会议纪要整理',
       modelConfig: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
@@ -244,7 +244,7 @@ describe('in-flight send-message stop latch and automatic cancel replay', () => 
       status: 'idle',
       messageCount: 2,
       turnCount: 1,
-    } as Session;
+    };
 
     useTerminalRunGuardStore.setState({
       terminalBySession: new Map(),
@@ -352,6 +352,13 @@ describe('in-flight send-message stop latch and automatic cancel replay', () => 
       await firstCancelDone;
       await act(async () => {
         await Promise.resolve();
+      });
+
+      // Simulate real web-mode taskStore refresh / session:updated(running) broadcasts
+      // arriving while POST /api/run is still registering on the server.
+      act(() => {
+        useTaskStore.setState({ sessionStates: {} });
+        useTaskStore.getState().updateSessionState(SESSION_ID, { status: 'running' });
       });
 
       const midSendCancelCount = invokeMock.mock.calls.filter((call) => call[0] === 'agent:cancel').length;
