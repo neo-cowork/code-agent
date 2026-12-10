@@ -49,7 +49,9 @@ function waitForChannelRunSettled(ledger: CloudRunLedger, runId: string): Promis
  * agent.ts 的 CloudRunRouteRuntime deps 增量：服务模式注入 channel 执行体，
  * 桌面态（channelCloud 未装配）为空对象——通道行为不变。注入点唯一，测试咬这里。
  */
-export function channelCloudRuntimeDeps(channelCloud: ReturnType<typeof wireChannelCloudRun> | undefined) {
+export function channelCloudRuntimeDeps(
+  channelCloud: ReturnType<typeof wireChannelCloudRun> | undefined,
+): Partial<ReturnType<typeof wireChannelCloudRun>> {
   return channelCloud ?? {};
 }
 

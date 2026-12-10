@@ -93,7 +93,9 @@ const taskManager = vi.hoisted(() => {
   };
 });
 
-const sendText = vi.hoisted(() => vi.fn(async () => ({ success: true })));
+const sendText = vi.hoisted(() =>
+  vi.fn<(content: string) => Promise<{ success: boolean }>>().mockResolvedValue({ success: true }),
+);
 
 const channelEvents = new EventEmitter();
 const channelManager = {
