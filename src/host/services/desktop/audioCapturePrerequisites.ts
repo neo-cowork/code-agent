@@ -79,9 +79,10 @@ export function getAudioCapturePrerequisites(
   const oneClickPrepareSupported = !(process.platform === 'darwin' && process.arch === 'x64');
   // 有 whisper 程序还得有模型才转得了字；两者缺哪个提示不同（程序 vs 模型）
   const whisperBinary = findWhisperBinary() !== null;
-  const transcriptionReady = (whisperBinary && (oneClickPrepareSupported
-    ? hasDefaultWhisperModel(homeDir)
-    : hasWhisperModel(homeDir))) || hasQwenEngine(homeDir);
+  const whisperReady = whisperBinary && hasWhisperModel(homeDir);
+  const transcriptionReady = whisperReady || hasQwenEngine(homeDir);
+  const canPrepareDefaultTranscriptionModel = oneClickPrepareSupported
+    && whisperReady && !hasDefaultWhisperModel(homeDir);
   const voiceDetection = detectVoiceDetectionState();
 
   const missing: AudioCaptureMissingPrerequisiteCode[] = [];
@@ -115,5 +116,6 @@ export function getAudioCapturePrerequisites(
     voiceDetection,
     missing,
     oneClickPrepareSupported,
+    ...(canPrepareDefaultTranscriptionModel ? { canPrepareDefaultTranscriptionModel } : {}),
   };
 }

@@ -116,6 +116,32 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
       beforeEach(() => { i18nState.language = language; });
       const text = (language === 'zh' ? zh : en).settings.nativeDesktop.audioReadiness;
 
+      it('offers the default model alongside working transcription and updates the hint on retry', async () => {
+        const fallbackStatus = makeStatus({ canPrepareDefaultTranscriptionModel: true });
+        services.getAudioCaptureStatus.mockResolvedValue(fallbackStatus);
+        services.prepareAudioCapture
+          .mockResolvedValueOnce({
+            ok: false,
+            step: 'transcription_model',
+            reason: 'download_failed',
+            status: fallbackStatus,
+          })
+          .mockResolvedValueOnce({ ok: true, status: makeStatus() });
+
+        render(React.createElement(NativeDesktopSection));
+        const readiness = await screen.findByTestId('audio-capture-readiness');
+        expect(readiness.textContent).toContain(text.defaultTranscriptionModelAvailable.replace('{action}', text.prepare));
+        expect(readiness.contains(screen.getByRole('button', { name: text.recheck }))).toBe(true);
+
+        fireEvent.click(screen.getByRole('button', { name: text.prepare }));
+        const failure = await screen.findByTestId('audio-capture-prepare-failure');
+        expect(failure.textContent).toContain(text.prepareReasonDownloadFailed);
+        expect(readiness.textContent).toContain(text.defaultTranscriptionModelAvailable.replace('{action}', text.retry));
+
+        fireEvent.click(screen.getByRole('button', { name: text.retry }));
+        await waitFor(() => expect(screen.queryByTestId('audio-capture-readiness')).toBeNull());
+      });
+
       it('shows Prepare beside Re-check, surfaces step+reason + Retry on model failure after engine succeeds, and clears on Retry success', async () => {
         services.getAudioCaptureStatus.mockResolvedValue(makeStatus({
           transcriptionEngine: 'missing',

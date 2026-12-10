@@ -67,7 +67,7 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
       return existingPaths.has(String(p));
     });
     // whisper 模型目录默认有一个模型；要测「缺模型」的用例把 whisperModels 清空
-    whisperModels = [WHISPER_DEFAULT_MODEL.fileName];
+    whisperModels = ['ggml-base.bin'];
     vi.spyOn(fs, 'readdirSync').mockImplementation(((p: fs.PathLike) =>
       String(p).endsWith(path.join('.cache', 'whisper')) ? whisperModels : []) as unknown as typeof fs.readdirSync);
     const realStatSync = fs.statSync.bind(fs);
@@ -109,6 +109,7 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
   });
 
   it('all ready: returns empty missingPrerequisites when recorder, transcription engine, and voice detection are present', () => {
+    whisperModels = [WHISPER_DEFAULT_MODEL.fileName];
     existingPaths.add('/opt/homebrew/bin/ffmpeg');
     existingPaths.add(path.join(mocks.userConfigDir, 'bin', 'system-audio-capture'));
     existingPaths.add('/opt/homebrew/bin/whisper-cpp');
@@ -199,11 +200,10 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
     expect(arm64Status.missingPrerequisites).toEqual(['voice_detection_missing']);
 
     setRuntimeTarget('darwin', 'x64');
-    // Manual setup on Intel can still use a legacy model.
-    whisperModels = ['ggml-base.bin'];
     const x64Status = getAudioCaptureStatus();
     expect(x64Status.prerequisites.voiceDetection).toBe('unsupported');
     expect(x64Status.prerequisites.oneClickPrepareSupported).toBe(false);
+    expect(x64Status.prerequisites.canPrepareDefaultTranscriptionModel).toBeUndefined();
     expect(x64Status.missingPrerequisites).toEqual(['voice_detection_unsupported']);
   });
   it('voice-detection runtime load throws (broken native binding): status resolves and reports voice detection missing', () => {

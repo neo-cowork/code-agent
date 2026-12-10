@@ -229,7 +229,11 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
     stageManagedWhisperCli(tempDataDir);
     fs.writeFileSync(path.join(modelDir, 'ggml-base.bin'), Buffer.alloc(64, 1));
 
-    expect(getAudioCaptureStatus().prerequisites?.missing).toEqual(['transcription_model_missing']);
+    expect(getAudioCaptureStatus().prerequisites).toMatchObject({
+      transcriptionEngine: 'ready',
+      missing: [],
+      canPrepareDefaultTranscriptionModel: true,
+    });
   });
 
   it('replaces a wrong-hash default of the expected length, then reuses the verified model', async () => {
