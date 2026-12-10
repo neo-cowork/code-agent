@@ -13,7 +13,7 @@ import {
   SquarePen,
 } from 'lucide-react';
 import { isWebMode } from '../../../utils/platform';
-import { pickWorkingDirectory } from '../../../services/workingDirectoryPicker';
+import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
 import {
   buildSidebarProjectSummary,
@@ -213,6 +213,10 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
   // 以工作区分组出现在侧栏，取代已退役的侧栏左上角「选择目录」行（批C2）。
   const handlePickWorkspaceDirectory = async () => {
     setMenuOpen(false);
+    if (isWebMode()) {
+      showWebDirectoryPickerHint(t.settings.workspace.actions.reselectWebHint);
+      return;
+    }
     try {
       const next = await pickWorkingDirectory(t.sidebar.selectDirectoryTitle);
       if (next) {
@@ -362,17 +366,16 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
                   <ScrollText className="h-3.5 w-3.5 shrink-0" />
                   <span>{p.openAssets}</span>
                 </button>
-                {!isWebMode() && (
-                  <button /* ds-allow:button: 下拉菜单行（图标+文字左对齐列表项），Button primitive 居中动作钮形状不适配菜单项 */
-                    type="button"
-                    role="menuitem"
-                    onClick={() => { void handlePickWorkspaceDirectory(); }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-400 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                    <span>{t.sidebar.selectDirectoryTitle}</span>
-                  </button>
-                )}
+                <button /* ds-allow:button: 下拉菜单行（图标+文字左对齐列表项），Button primitive 居中动作钮形状不适配菜单项 */
+                  type="button"
+                  role="menuitem"
+                  title={isWebMode() ? t.settings.workspace.actions.reselectWebHint : undefined}
+                  onClick={() => { void handlePickWorkspaceDirectory(); }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-400 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t.sidebar.selectDirectoryTitle}</span>
+                </button>
               </div>
             )}
           </div>
