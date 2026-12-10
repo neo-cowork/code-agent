@@ -231,6 +231,8 @@ describe('DesignCanvas 参考图提示与 3 图加选', () => {
 
     act(() => captured.setTool?.(tool));
     if (tool !== 'text') expect(screen.getByTestId('design-canvas-diagram-hint')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('canvas-node-ref-1'));
+    expect(useDesignCanvasStore.getState().selectedIds).toEqual(['ref-1']);
     expect(screen.queryByTestId('design-canvas-reference-hint')).toBeNull();
   });
 });
