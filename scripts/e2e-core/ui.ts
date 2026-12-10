@@ -73,7 +73,7 @@ export function setStallRecovery(fn: (() => Promise<void>) | null): void { stall
 export async function driveTurn(page: Page, handlers: TurnHandlers, timeoutMs: number): Promise<void> {
   const stop = page.getByTestId('composer-stop-button');
   const card = page.getByTestId('permission-card');
-  const memoryTitle = page.getByText('确认用户规则');
+  const memorySave = page.getByRole('button', { name: '确认保存规则', exact: true });
   const deadline = Date.now() + timeoutMs;
   const startDeadline = Date.now() + TURN_START_TIMEOUT_MS;
   let sawRunning = false;
@@ -89,7 +89,7 @@ export async function driveTurn(page: Page, handlers: TurnHandlers, timeoutMs: n
       await stallRecovery();
       lastChange = Date.now();
     }
-    const memoryUp = await memoryTitle.first().isVisible().catch(() => false);
+    const memoryUp = await memorySave.first().isVisible().catch(() => false);
     const cardUp = await card.first().isVisible().catch(() => false);
     if (memoryUp && handlers.onMemoryModal) { await handlers.onMemoryModal(page); idle = 0; continue; }
     if (cardUp && handlers.onPermissionCard) { await handlers.onPermissionCard(page); idle = 0; continue; }
