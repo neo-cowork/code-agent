@@ -100,17 +100,136 @@ describe('buildWorkspacePreviewSections lists files written by commands', () => 
     expect(fileItems([...batch141Messages(), reply]).filter((item) => item.file?.path === XLSX)).toHaveLength(1);
   });
 
-  it('does not list a reply-linked entry that is not a deliverable', () => {
+  it('routes a reply-linked material entry to Materials rather than Deliverables, and skips receipts', () => {
     const reply: Message = {
       id: 'final-2',
       role: 'assistant',
       content: '来源表格',
       timestamp: 20,
-      metadata: { replyFileArtifacts: [{ ...XLSX_ARTIFACT, role: 'material' }] },
+      metadata: {
+        replyFileArtifacts: [
+          { ...XLSX_ARTIFACT, role: 'material' },
+          { ...XLSX_ARTIFACT, artifactId: 'artifact_receipt', path: `${WORKSPACE}/sent.txt`, name: 'sent.txt', role: 'receipt' },
+        ],
+      },
     };
     const sections = buildWorkspacePreviewSections({ messages: [reply], workingDirectory: WORKSPACE });
     expect(sections.items.filter((item) => item.file)).toEqual([]);
-    expect(sections.materialItems.filter((item) => item.file?.path === XLSX)).toEqual([]);
+    expect(sections.materialItems.map((item) => item.file?.path)).toEqual([XLSX]);
+  });
+
+  it('places reply-registered intermediate JSON once in Materials while Deliverables lists only the PPTX', () => {
+    const pptxPath = `${WORKSPACE}/门店销售分析.pptx`;
+    const jsonPath = `${WORKSPACE}/sales_agg.json`;
+    const scriptPath = `${WORKSPACE}/build_ppt.py`;
+    const pptxArtifact: ToolArtifact = {
+      artifactId: 'artifact_pptx',
+      kind: 'document',
+      role: 'deliverable',
+      sourceTool: 'assistant',
+      name: '门店销售分析.pptx',
+      path: pptxPath,
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      sizeBytes: 542526,
+      createdAt: '2026-12-10T10:17:00.000Z',
+    };
+    const jsonArtifact: ToolArtifact = {
+      artifactId: 'artifact_json',
+      kind: 'text',
+      role: 'material',
+      sourceTool: 'assistant',
+      name: 'sales_agg.json',
+      path: jsonPath,
+      mimeType: 'application/json',
+      sizeBytes: 18650,
+      createdAt: '2026-12-10T10:17:00.000Z',
+    };
+    const scriptArtifact: ToolArtifact = {
+      artifactId: 'artifact_py',
+      kind: 'text',
+      role: 'material',
+      sourceTool: 'Write',
+      name: 'build_ppt.py',
+      path: scriptPath,
+      mimeType: 'text/x-python',
+      sizeBytes: 34581,
+      createdAt: '2026-12-10T10:16:00.000Z',
+    };
+    const messages: Message[] = [
+      toolMessage('write-py', 'Write', {
+        outputPath: scriptPath,
+        metadata: { artifact: scriptArtifact },
+      }, 10),
+      {
+        id: 'bg-result-1',
+        role: 'system',
+        content: '[任务结果] 门店销售PPT｜已完成',
+        timestamp: 20,
+        metadata: {
+          backgroundTaskResult: {
+            source: 'agent-result',
+            taskId: 'task-ppt',
+            shortName: '门店销售PPT',
+            status: 'completed',
+            summary: '已完成 10 页 PPT',
+            artifacts: [
+              { ...pptxArtifact, label: '门店销售分析.pptx' },
+              { ...jsonArtifact, label: 'sales_agg.json' },
+            ],
+          },
+        },
+      },
+      {
+        id: 'final-ppt',
+        role: 'assistant',
+        content: 'PPT 已生成，附中间汇总 sales_agg.json 与脚本 build_ppt.py',
+        timestamp: 30,
+        metadata: {
+          replyFileArtifacts: [pptxArtifact, jsonArtifact, { ...scriptArtifact, sourceTool: 'assistant' }],
+        },
+      },
+    ];
+
+    const sections = buildWorkspacePreviewSections({ messages, workingDirectory: WORKSPACE });
+    expect(sections.items.map((item) => item.file?.path)).toEqual([pptxPath]);
+    expect(sections.materialItems.filter((item) => item.file?.path === jsonPath)).toHaveLength(1);
+    expect(sections.materialItems.filter((item) => item.file?.path === scriptPath)).toHaveLength(1);
+    expect(sections.materialItems.find((item) => item.file?.path === scriptPath)?.source).toMatchObject({ kind: 'tool', toolName: 'Write' });
+    expect(sections.materialItems.map((item) => item.file?.path)).toEqual([scriptPath, jsonPath]);
+  });
+
+  it('routes a reply-only intermediate JSON alongside a PPTX to Materials once and keeps Deliverables PPTX-only', () => {
+    const pptxPath = `${WORKSPACE}/门店销售分析.pptx`;
+    const jsonPath = `${WORKSPACE}/sales_agg.json`;
+    const reply: Message = {
+      id: 'final-reply-only',
+      role: 'assistant',
+      content: '已完成 门店销售分析.pptx，过程数据见 sales_agg.json',
+      timestamp: 40,
+      metadata: {
+        replyFileArtifacts: [
+          {
+            artifactId: 'artifact_pptx_reply',
+            kind: 'document',
+            role: 'deliverable',
+            sourceTool: 'assistant',
+            name: '门店销售分析.pptx',
+            path: pptxPath,
+          },
+          {
+            artifactId: 'artifact_json_reply',
+            kind: 'text',
+            role: 'material',
+            sourceTool: 'assistant',
+            name: 'sales_agg.json',
+            path: jsonPath,
+          },
+        ],
+      },
+    };
+    const sections = buildWorkspacePreviewSections({ messages: [reply], workingDirectory: WORKSPACE });
+    expect(sections.items.map((item) => item.file?.path)).toEqual([pptxPath]);
+    expect(sections.materialItems.map((item) => item.file?.path)).toEqual([jsonPath]);
   });
 
   it('resolves a relative reply-linked path against the working directory', () => {
