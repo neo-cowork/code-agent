@@ -1,9 +1,11 @@
+import { requestedWorkCardFile } from '../../../shared/neoTag/fileOutput';
 import { randomUUID } from 'crypto';
 import type BetterSqlite3 from 'better-sqlite3';
 import { getDatabase } from '../core/databaseService';
 import { NeoWorkCardRepository } from '../core/repositories/NeoWorkCardRepository';
 import { getCollabCardSyncService } from './collabCardSyncService';
 import type {
+  NeoTagRunContext,
   AppendNeoWorkCardDeltaInput,
   CloseNeoWorkCardInput,
   CreateNeoWorkCardDraftInput,
@@ -177,10 +179,20 @@ function buildRevision(args: {
   createdByUserId: string;
   createdAt: number;
   input: NeoWorkCardRevisionDraftInput;
+  fileOutput?: NeoTagRunContext['fileOutput'];
 }): NeoWorkCardRevision {
   const taskSummary = cleanString(args.input.taskSummary);
   if (!taskSummary) {
     throw new NeoWorkCardServiceError('INVALID_ARGS', 'revision.taskSummary is required');
+  }
+  const output = args.fileOutput;
+  const writeScope = buildWriteScope(args.projectId, output ? { ...args.input, writeScope: undefined } : args.input);
+  if (output?.grant) {
+    writeScope.mode = 'current_project';
+    writeScope.allowedPaths = [output.path];
+    writeScope.canCreateFiles = true;
+    writeScope.canModifyFiles = true;
+    writeScope.fileGrant = output.grant;
   }
   return {
     id: args.id,
@@ -189,10 +201,12 @@ function buildRevision(args: {
     intent: args.input.intent,
     taskSummary,
     readScope: buildReadScope(args),
-    writeScope: buildWriteScope(args.projectId, args.input),
+    writeScope,
     modelIntent: normalizeModelIntent(args.input.modelIntent),
     memoryPlan: buildMemoryPlan(args.input),
-    expectedOutputs: buildExpectedOutputs(args.input),
+    expectedOutputs: output
+      ? [{ kind: 'artifact', title: output.path, projectRelativePath: output.path }]
+      : buildExpectedOutputs(args.input),
     risks: cleanStringArray(args.input.risks),
     assumptions: cleanStringArray(args.input.assumptions),
     createdByUserId: args.createdByUserId,
@@ -230,7 +244,11 @@ export class NeoWorkCardService {
       : null,
   ) {}
 
-  createDraft(input: CreateNeoWorkCardDraftInput, now = Date.now()): NeoWorkCardWithCurrentRevision {
+  createDraft(
+    input: CreateNeoWorkCardDraftInput,
+    now = Date.now(),
+    fileOutput?: NeoTagRunContext['fileOutput'],
+  ): NeoWorkCardWithCurrentRevision {
     const projectId = cleanString(input.projectId);
     const sourceConversationId = cleanString(input.sourceConversationId);
     const sourceTurnId = cleanString(input.sourceTurnId);
@@ -259,6 +277,7 @@ export class NeoWorkCardService {
       createdByUserId: requesterUserId,
       createdAt: now,
       input: input.revision,
+      fileOutput,
     });
     const workCard: NeoWorkCard = {
       id: workCardId,
@@ -363,6 +382,7 @@ export class NeoWorkCardService {
   updateDraftRevision(
     input: UpdateNeoWorkCardDraftRevisionInput,
     now = Date.now(),
+    fileOutput?: NeoTagRunContext['fileOutput'],
   ): NeoWorkCardWithCurrentRevision {
     const repo = this.repoProvider();
     const workCard = repo.getWorkCard(cleanString(input.workCardId));
@@ -373,6 +393,10 @@ export class NeoWorkCardService {
     if (!input.revision) {
       throw new NeoWorkCardServiceError('INVALID_ARGS', 'revision is required');
     }
+    const originalOutput = requestedWorkCardFile(repo.getRevision(workCard.currentRevisionId));
+    if (originalOutput !== fileOutput?.path) {
+      throw new NeoWorkCardServiceError('INVALID_ARGS', 'WORK_CARD_FILE_SCOPE_UNAVAILABLE');
+    }
     const nextRevision = buildRevision({
       id: shortId('nwcr'),
       workCardId: workCard.id,
@@ -382,6 +406,7 @@ export class NeoWorkCardService {
       createdByUserId: updatedByUserId,
       createdAt: now,
       input: input.revision,
+      fileOutput,
     });
     repo.appendRevisionAndUpdateCard(nextRevision, {
       title: cleanString(input.title) || undefined,
@@ -522,7 +547,8 @@ export class NeoWorkCardService {
     };
     repo.appendDelta(delta);
     repo.insertMemoryCandidates(this.buildResultReviewMemoryCandidates(workCard, delta, now));
-    if (shouldMoveToResultReview(workCard, input)) {
+    const approved = workCard.approvedRevisionId ? repo.getRevision(workCard.approvedRevisionId) : null;
+    if (shouldMoveToResultReview(workCard, input) && !requestedWorkCardFile(approved)) {
       repo.setWorkCardStatus(workCard.id, 'in_result_review', now);
     }
     const updated = repo.getWorkCard(workCard.id);

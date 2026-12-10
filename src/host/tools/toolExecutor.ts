@@ -74,7 +74,7 @@ import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
 import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk } from './toolExecutorDecisionTrace';
 import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
-import { checkNeoTagToolGuard } from './neoTagToolGuard';
+import { checkNeoTagFileTools, checkNeoTagToolGuard, recordNeoTagFileToolResult } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
   browserComputerConsequenceForcesClassification,
@@ -611,6 +611,7 @@ export class ToolExecutor {
   ): Promise<ToolExecutionResult> {
     const invoke = async (): Promise<ToolExecutionResult> => {
       const result = await this.executeInCorrelationContext(toolName, rawParams, options);
+      recordNeoTagFileToolResult(options.neoTag, toolName, rawParams, this.executionCwd, result);
       recordBrowserShellNavigation(this.runContext?.browserShellDetour, toolName, rawParams, result);
       return { ...result, metadata: { ...result.metadata,
         executionStarted: result.fromCache ? false : result.metadata?.executionStarted === true } };
@@ -1514,7 +1515,10 @@ export class ToolExecutor {
     };
 
     if (options.neoTag) {
-      const neoTagGuard = checkNeoTagToolGuard(executionToolName, params);
+      const baseGuard = checkNeoTagToolGuard(executionToolName, params);
+      const neoTagGuard = baseGuard.allowed
+        ? checkNeoTagFileTools(options.neoTag, toolDef, params, this.executionCwd)
+        : baseGuard;
       if (!neoTagGuard.allowed) {
         logger.warn('Blocked by Neo Tag safety guard', {
           toolName: executionToolName,

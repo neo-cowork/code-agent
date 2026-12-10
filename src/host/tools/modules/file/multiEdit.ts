@@ -328,6 +328,12 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
         };
       }
 
+      if (ctx.neoTag?.fileOutput) {
+        const currentTarget = resolveToolWriteTarget(filePath, ctx);
+        if (!currentTarget.allowed) {
+          return { ok: false, error: currentTarget.reason, code: 'SANDBOX_WRITE_DENIED' };
+        }
+      }
       await atomicWriteFile(filePath, content, 'utf-8');
 
       const stats = await fs.stat(filePath);
