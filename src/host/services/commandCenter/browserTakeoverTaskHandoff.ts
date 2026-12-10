@@ -67,12 +67,12 @@ export function isBrowserTakeoverParkCurrent(sessionId: string, serviceKey: stri
 export function notifyBrowserTakeoverTaskHandoff(
   sessionId: string,
   serviceKey: string,
-  onResolved: (claimed: boolean) => void,
+  onResolved?: (claimed: boolean) => void,
 ): boolean {
   const dedupeKey = `browser-takeover:${sessionId}`;
   if (!getConfiguredKeptBrowserRegistry()?.onTakeoverParkResolved(sessionId, serviceKey, (claimed) => {
     notificationService.retractNeedsInput(dedupeKey, { reusable: true });
-    onResolved(claimed);
+    onResolved?.(claimed);
   })) return false;
   const { label, reason } = BROWSER_TAKEOVER_TASK_COPY[resolveSessionTaskResultLocale()];
   notificationService.notifyNeedsInput({ sessionId, title: label, body: reason, dedupeKey, tool: 'Browser' });
