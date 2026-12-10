@@ -99,7 +99,10 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
 
   it('routes opening a URL or using the browser directly to delegate_task', () => {
     const [context] = getSessionCommandCenterBrainContextForPrompt('用浏览器打开 https://example.com');
-    expect(context).toContain('用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。');
+    expect(context).toContain(
+      '用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。'
+      + '派活说明写清网址、要读取的页面内容和用户限制；读到所需内容后就回报，除非用户要求，不主动关闭页面。',
+    );
     expect(context).toContain('只调用本轮工具表中的工具。');
   });
 
