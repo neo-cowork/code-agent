@@ -10,7 +10,6 @@ import { useDesignStore } from '../../../src/renderer/components/design/designSt
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import type { CanvasOpProposal } from '../../../src/shared/contract/canvasProposal';
 import { DESIGN_IMAGE_MODELS } from '../../../src/shared/constants/pricing';
-import { GENERATION_TOOL_DEFAULT_MODELS } from '../../../src/shared/media/generationToolDefaults';
 import { IMAGE_MULTI_REF } from '../../../src/shared/constants/visualModels';
 import { estimateImageCostCny, formatCny } from '../../../src/shared/media/imageCost';
 import { en } from '../../../src/renderer/i18n/en';
@@ -80,8 +79,8 @@ describe('CanvasProposalReviewBar', () => {
     expect(en.design.proposalSourceQaFinding).toBe('QA finding');
   });
 
-  it('prices generateImage proposals by selected canvas references (1 ref = Wanx edit, 2-3 refs = qwen multi-ref)', () => {
-    useDesignStore.setState({ imageModel: GENERATION_TOOL_DEFAULT_MODELS.image });
+  it('prices generateImage proposals by selected canvas references for built-in models, and keeps custom/bridged models untouched', () => {
+    useDesignStore.setState({ imageModel: 'gpt-image-2' });
     const genProposal: CanvasOpProposal = {
       requestId: 'cp-gen-ref-price',
       ops: [{ kind: 'generateImage', prompt: '生成延续主视觉的海报' }],
@@ -94,7 +93,7 @@ describe('CanvasProposalReviewBar', () => {
         onReject={() => undefined}
       />,
     );
-    expect(container.textContent).toContain(formatCny(estimateImageCostCny(GENERATION_TOOL_DEFAULT_MODELS.image)));
+    expect(container.textContent).toContain(formatCny(estimateImageCostCny('gpt-image-2')));
 
     act(() => {
       useDesignCanvasStore.getState().loadDoc('/tmp/design-test/run-1', {
@@ -113,5 +112,15 @@ describe('CanvasProposalReviewBar', () => {
       useDesignCanvasStore.getState().setSelected(['ref-1', 'out-1', 'out-2']);
     });
     expect(container.textContent).toContain(formatCny(estimateImageCostCny(IMAGE_MULTI_REF.MODEL)));
+
+    act(() => {
+      useDesignStore.setState({ imageModel: 'custom-hq' });
+    });
+    expect(container.textContent).not.toContain(formatCny(estimateImageCostCny(IMAGE_MULTI_REF.MODEL)));
+
+    act(() => {
+      useDesignStore.setState({ imageModel: 'openai:gpt-image-1' });
+    });
+    expect(container.textContent).not.toContain(formatCny(estimateImageCostCny(IMAGE_MULTI_REF.MODEL)));
   });
 });

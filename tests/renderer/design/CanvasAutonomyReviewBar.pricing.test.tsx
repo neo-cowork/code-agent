@@ -8,14 +8,16 @@ import { emptyCanvasDoc } from '../../../src/renderer/components/design/designCa
 import { useDesignStore } from '../../../src/renderer/components/design/designStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { zh } from '../../../src/renderer/i18n/zh';
-import { GENERATION_TOOL_DEFAULT_MODELS } from '../../../src/shared/media/generationToolDefaults';
 import { DESIGN_IMAGE_MODELS } from '../../../src/shared/constants/pricing';
 import { IMAGE_MULTI_REF } from '../../../src/shared/constants/visualModels';
 import { estimateImageCostCny } from '../../../src/shared/media/imageCost';
 import type { AutonomyEnvelopeRequest } from '../../../src/shared/contract';
 
 vi.mock('../../../src/renderer/components/design/designFiles', () => ({
-  listCustomImageModels: vi.fn(async () => [{ id: 'custom-hq', costCnyPerImage: 3.0 }]),
+  listCustomImageModels: vi.fn(async () => [
+    { id: 'custom-hq', modelName: 'flux-pro', costCnyPerImage: 3.0 },
+    { id: 'custom-lite', modelName: 'sdxl-lite', costCnyPerImage: 0.05 },
+  ]),
 }));
 
 const req: AutonomyEnvelopeRequest = {
@@ -59,8 +61,8 @@ describe('CanvasAutonomyReviewBar 单价快照与自定义模型地板', () => {
     expect(onGrant).toHaveBeenCalledWith({ maxVariants: 3, maxCny: 10 }, 3.0);
   });
 
-  it('低价内置模型在选中 1 张与 3 张参考图时上浮至万相编辑与 qwen 多图单价', async () => {
-    useDesignStore.setState({ imageModel: GENERATION_TOOL_DEFAULT_MODELS.image });
+  it('内置模型在选中 1 张与 3 张参考图时按万相编辑与 qwen 多图单价估算', async () => {
+    useDesignStore.setState({ imageModel: 'wanx-t2i' });
     useDesignCanvasStore.getState().setSelected(['ref-1']);
     const onGrant = vi.fn();
 
@@ -83,5 +85,22 @@ describe('CanvasAutonomyReviewBar 单价快照与自定义模型地板', () => {
       { maxVariants: 3, maxCny: 10 },
       estimateImageCostCny(IMAGE_MULTI_REF.MODEL),
     );
+  });
+
+  it('低价自定义模型在画布有参考图时保持自定义单价，不误按万相/qwen 上浮', async () => {
+    useDesignStore.setState({ imageModel: 'custom-lite' });
+    useDesignCanvasStore.getState().setSelected(['ref-1', 'out-1', 'out-2']);
+    const onGrant = vi.fn();
+
+    render(<CanvasAutonomyReviewBar request={req} onGrant={onGrant} onDecline={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/¥0\.15/)).toBeTruthy();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: zh.design.autonomyGrant }));
+    });
+    expect(onGrant).toHaveBeenCalledWith({ maxVariants: 3, maxCny: 10 }, 0.05);
   });
 });

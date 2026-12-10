@@ -4,7 +4,6 @@ import { useDesignCanvasStore } from '../../../src/renderer/components/design/de
 import { emptyCanvasDoc, type CanvasImageNode } from '../../../src/renderer/components/design/designCanvasTypes';
 import { useDesignStore } from '../../../src/renderer/components/design/designStore';
 import { DESIGN_IMAGE_MODELS } from '../../../src/shared/constants/pricing';
-import { GENERATION_TOOL_DEFAULT_MODELS } from '../../../src/shared/media/generationToolDefaults';
 import { IMAGE_MULTI_REF } from '../../../src/shared/constants/visualModels';
 
 vi.mock('../../../src/renderer/components/design/designFiles', () => ({
@@ -43,7 +42,7 @@ describe('generateProposedImage 画布参考图附带与多图顺序路由', () 
     (globalThis as unknown as { window?: { domainAPI?: { invoke: typeof invokeMock } } }).window = {
       domainAPI: { invoke: invokeMock },
     };
-    useDesignStore.setState({ imageModel: GENERATION_TOOL_DEFAULT_MODELS.image, aspectRatio: '1:1', outputType: 'mockup' });
+    useDesignStore.setState({ imageModel: 'cogview-4', aspectRatio: '1:1', outputType: 'mockup' });
     useDesignCanvasStore.getState().loadDoc('/tmp/design-test/run-1', {
       ...emptyCanvasDoc(),
       nodes: [
@@ -111,5 +110,38 @@ describe('generateProposedImage 画布参考图附带与多图顺序路由', () 
     const res = await generateProposedImage({ kind: 'generateImage', prompt: '延续主视觉海报' });
     expect(res.ok).toBe(false);
     expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('自定义图像模型在画布解析到参考图（含未选中回退与多选）时保留原 model 交给 host 裁决', async () => {
+    useDesignStore.setState({ imageModel: 'custom-hq', aspectRatio: '1:1', outputType: 'mockup' });
+    useDesignCanvasStore.getState().setSelected([]);
+    vi.mocked(readWorkspaceImageAsDataUrl).mockImplementation(async (p) => `data:image/png;base64,${p}`);
+    invokeMock.mockResolvedValue({ success: false, error: { message: '自定义模型 Custom HQ 不支持参考图垫图（仅文生图）' } });
+
+    const fallbackRes = await generateProposedImage({ kind: 'generateImage', prompt: '沿用自定义模型出图' });
+    expect(fallbackRes.ok).toBe(false);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock.mock.calls[0][2].model).toBe('custom-hq');
+    expect(invokeMock.mock.calls[0][2].referenceImageDataUrl).toBe('data:image/png;base64,/tmp/design-test/run-1/assets/ref-1.png');
+
+    useDesignCanvasStore.getState().setSelected(['ref-1', 'out-1', 'out-2']);
+    const multiRes = await generateProposedImage({ kind: 'generateImage', prompt: '多图参考自定义模型' });
+    expect(multiRes.ok).toBe(false);
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(invokeMock.mock.calls[1][2].model).toBe('custom-hq');
+    expect(invokeMock.mock.calls[1][2].referenceImageDataUrls).toHaveLength(3);
+  });
+
+  it('桥接图像模型在画布解析到参考图时保留 provider:model 交给 host 裁决，不改打万相/qwen', async () => {
+    useDesignStore.setState({ imageModel: 'openai:gpt-image-1', aspectRatio: '1:1', outputType: 'mockup' });
+    useDesignCanvasStore.getState().setSelected(['ref-1', 'out-1']);
+    vi.mocked(readWorkspaceImageAsDataUrl).mockImplementation(async (p) => `data:image/png;base64,${p}`);
+    invokeMock.mockResolvedValue({ success: false, error: { message: '桥接图像模型暂不支持参考图垫图（仅文生图）' } });
+
+    const res = await generateProposedImage({ kind: 'generateImage', prompt: '桥接模型参考图测试' });
+    expect(res.ok).toBe(false);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock.mock.calls[0][2].model).toBe('openai:gpt-image-1');
+    expect(invokeMock.mock.calls[0][2].referenceImageDataUrls).toHaveLength(2);
   });
 });

@@ -15,23 +15,31 @@ import { emptyCanvasDoc, nextNodePlacement, type CanvasImageNode } from './desig
 import { resolveDesignDir, readWorkspaceImageAsDataUrl } from './designFiles';
 import { loadImageDims, nextVariantNodeId } from './useDesignCanvasGeneration';
 
+function isBuiltInImageModel(model: string): boolean {
+  return !model || Boolean(imageModelById(model));
+}
+
 /**
- * 解析提议生成实际用的图像模型（红线②）：带参考图时与 host generateDesignImage 路由对齐
- * （1 张走万相编辑、2-3 张走 qwen 多图编辑）；0 张参考图时 agent 指定的 model 仅当它是注册表里
- * 声明 t2i 能力的内置模型才采纳，否则回退表单当前选择，**绝不让 agent 引入新模型/端点**。
+ * 解析提议生成实际用的图像模型（红线②）：agent 指定的 model 仅当它是注册表里声明 t2i 能力的
+ * 内置模型才采纳，否则回退表单当前选择，**绝不让 agent 引入新模型/端点**。
+ * 带参考图时仅内置图像模型与 host generateDesignImage 路由对齐（1 张走万相编辑、2-3 张走
+ * qwen 多图编辑）；自定义与桥接模型（provider:model）保留原 id 交给 host 裁决（走自定义端点
+ * 或按「不支持参考图垫图」拒绝），绝不在 renderer 偷换成万相/qwen。
  */
 export function resolveProposedImageModel(
   opModel: string | undefined,
   formModel: string,
   refCount = 0,
 ): string {
-  if (refCount >= 2) return IMAGE_MULTI_REF.MODEL;
-  if (refCount === 1) return DESIGN_IMAGE_MODELS.edit;
+  let baseModel = formModel;
   if (opModel) {
     const m = imageModelById(opModel);
-    if (m?.caps.includes('t2i')) return opModel;
+    if (m?.caps.includes('t2i')) baseModel = opModel;
   }
-  return formModel;
+  if (refCount > 0 && isBuiltInImageModel(baseModel)) {
+    return refCount >= 2 ? IMAGE_MULTI_REF.MODEL : DESIGN_IMAGE_MODELS.edit;
+  }
+  return baseModel;
 }
 
 /** 预估单个生成 op 的成本（¥）——UI 审批面板与实际出图用同一解析口径，预估与落地的 model 一致。 */
