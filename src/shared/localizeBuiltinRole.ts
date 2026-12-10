@@ -50,3 +50,43 @@ export function localizeStoredMemberName(stored: string, lang: string): string {
   }
   return localizeBuiltinRole(stored, { name: stored }, lang).name;
 }
+
+const BUILTIN_EN_NAME_TO_ZH: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(BUILTIN_ROLE_EN).map(([zhId, entry]) => [entry.name, zhId]),
+);
+
+const LEGACY_ROLE_CADENCE_DESCRIPTION = /^角色主动性：/;
+const ROLE_CADENCE_DESCRIPTION_ZH = /^[^\r\n]+ 定时醒来巡检，有值得你知道的事再告诉你$/;
+const ROLE_CADENCE_DESCRIPTION_EN = /^[^\r\n]+ checks in on schedule and tells you when something is worth knowing$/;
+
+/** Bidirectional display mapping for stored built-in role names (e.g. `[Cadence] <name>`). */
+export function localizeStoredBuiltinRoleName(stored: string, lang: string): string {
+  if (lang === 'en') {
+    return localizeBuiltinRole(stored, { name: stored }, 'en').name;
+  }
+  return Object.hasOwn(BUILTIN_EN_NAME_TO_ZH, stored) ? BUILTIN_EN_NAME_TO_ZH[stored] : stored;
+}
+
+/** Canonical host/renderer copy for built-in and custom role cadence jobs. */
+export function formatRoleCadenceJobCopy(roleId: string, lang: string): { name: string; description: string } {
+  if (lang === 'en') {
+    const roleName = localizeBuiltinRole(roleId, { name: roleId }, 'en').name;
+    return {
+      name: `[Cadence] ${roleName}`,
+      description: `${roleName} checks in on schedule and tells you when something is worth knowing`,
+    };
+  }
+  return {
+    name: `[Cadence] ${roleId}`,
+    description: `${roleId} 定时醒来巡检，有值得你知道的事再告诉你`,
+  };
+}
+
+/** Matches empty, legacy, or factory zh/en cadence descriptions while rejecting custom user edits. */
+export function isFactoryRoleCadenceDescription(description: string | undefined): boolean {
+  const trimmed = description?.trim();
+  if (!trimmed) return true;
+  return LEGACY_ROLE_CADENCE_DESCRIPTION.test(trimmed)
+    || ROLE_CADENCE_DESCRIPTION_ZH.test(trimmed)
+    || ROLE_CADENCE_DESCRIPTION_EN.test(trimmed);
+}

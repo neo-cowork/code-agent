@@ -1,5 +1,6 @@
 import { resolveExplicitAgentOverride } from '../../agent/explicitAgentOverride';
 import { UNATTENDED_TRUST_NOTICE } from '../../../shared/unattendedTrust';
+import { formatRoleCadenceJobCopy, isFactoryRoleCadenceDescription } from '../../../shared/localizeBuiltinRole';
 // Role proactivity: cadence/event → budget → wake → decision → history.
 import { createLogger } from '../infra/logger';
 import { ROLE_ASSETS, ROLE_PROACTIVITY, SWARM_GOAL } from '../../../shared/constants';
@@ -631,6 +632,14 @@ export async function syncCadenceJobs(): Promise<{ registered: string[]; removed
   const { getCronService } = await import('../../cron/cronService');
   const cron = getCronService();
 
+  let uiLanguage: 'zh' | 'en' = 'zh';
+  try {
+    const { getConfigService } = await import('../core/configService');
+    uiLanguage = getConfigService().getSettings()?.ui?.language === 'en' ? 'en' : 'zh';
+  } catch {
+    // ConfigService 未初始化（测试场景）→ 默认 zh
+  }
+
   const registered: string[] = [];
   const removed: string[] = [];
 
@@ -659,21 +668,28 @@ export async function syncCadenceJobs(): Promise<{ registered: string[]; removed
       continue;
     }
 
+    const copy = formatRoleCadenceJobCopy(roleId, uiLanguage);
+
     if (existing) {
-      // cadence 变了则更新，没变跳过
       const existingExpression = existing.schedule.type === 'cron' ? existing.schedule.expression : null;
-      if (existingExpression !== cadence) {
+      const scheduleChanged = existingExpression !== cadence;
+      const nameChanged = existing.name !== copy.name;
+      const descriptionChanged = isFactoryRoleCadenceDescription(existing.description)
+        && existing.description !== copy.description;
+      if (scheduleChanged || nameChanged || descriptionChanged) {
         await cron.updateJob(existing.id, {
-          schedule: { type: 'cron', expression: cadence },
+          ...(scheduleChanged ? { schedule: { type: 'cron', expression: cadence } } : {}),
+          ...(nameChanged ? { name: copy.name } : {}),
+          ...(descriptionChanged ? { description: copy.description } : {}),
         });
-        registered.push(roleId);
+        if (scheduleChanged) registered.push(roleId);
       }
       continue;
     }
 
     await cron.createJob({
-      name: `[Cadence] ${roleId}`,
-      description: `${roleId} 定时醒来巡检，有值得你知道的事再告诉你`,
+      name: copy.name,
+      description: copy.description,
       scheduleType: 'cron',
       schedule: { type: 'cron', expression: cadence },
       action: { type: 'role-wake', roleId },
