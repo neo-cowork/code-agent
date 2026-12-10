@@ -176,11 +176,11 @@ describe('parallel helper stopped at its step limit: the card says what to ask f
   });
 
   it.each([
-    ['zh', [MINUTES_TIMEOUT, DECK_STEP_CAP], 'minutesTimeout', 'deckBare'],
-    ['en', [MINUTES_TIMEOUT, DECK_STEP_CAP], 'minutesTimeout', 'deckBare'],
-    ['zh', [MINUTES_STEP_CAP, DECK_STEP_CAP], 'minutesBare', 'deckBare'],
-    ['en', [MINUTES_STEP_CAP, DECK_STEP_CAP], 'minutesBare', 'deckBare'],
-  ] as const)('%s: several helpers did not finish (%s + %s) — each is named with its own reason, the next step comes once', (language, outcomes, first, second) => {
+    ['zh', 'minutes timed out + deck hit the step limit', [MINUTES_TIMEOUT, DECK_STEP_CAP], 'minutesTimeout', 'deckBare'],
+    ['en', 'minutes timed out + deck hit the step limit', [MINUTES_TIMEOUT, DECK_STEP_CAP], 'minutesTimeout', 'deckBare'],
+    ['zh', 'both hit the step limit', [MINUTES_STEP_CAP, DECK_STEP_CAP], 'minutesBare', 'deckBare'],
+    ['en', 'both hit the step limit', [MINUTES_STEP_CAP, DECK_STEP_CAP], 'minutesBare', 'deckBare'],
+  ] as const)('%s: several helpers did not finish (%s) — each is named with its own reason, the next step comes once', (language, _label, outcomes, first, second) => {
     ui.language = language;
     const copy = COPY[language];
     const reasons = `${copy[first]}${language === 'zh' ? '；' : '; '}${copy[second]}`;
