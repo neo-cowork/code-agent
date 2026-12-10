@@ -76,7 +76,7 @@ export interface AppendConversationEventResult {
 
 export interface ConversationReplayFoldState {
   activeOrdinals: number[];
-  openRewinds: Array<{ rewindId: string; hiddenOrdinals: number[] }>;
+  openRewinds: Array<{ rewindId: string; hiddenOrdinals: number[]; resumeAt?: number }>;
 }
 
 export function parseConversationRecord(value: string): Record<string, unknown> {
@@ -105,6 +105,7 @@ export function foldConversationReplayEvents(
   const openRewinds = initialState.openRewinds.map((rewind) => ({
     rewindId: rewind.rewindId,
     hiddenOrdinals: [...rewind.hiddenOrdinals],
+    ...(Number.isInteger(rewind.resumeAt) ? { resumeAt: rewind.resumeAt } : {}),
   }));
 
   for (const event of events) {
@@ -156,6 +157,11 @@ export function foldConversationReplayEvents(
           openRewinds.push({
             rewindId: String(payload.rewindId ?? ''),
             hiddenOrdinals,
+            // Hidden rows are the contiguous suffix after the anchor. Later
+            // notes append after this cut, so restore splices the suffix back
+            // here. A message_revision in the prefix keeps its slot even when
+            // its ordinal number is greater than the restored rows.
+            resumeAt: activeOrdinals.length,
           });
         }
         break;
@@ -165,16 +171,22 @@ export function foldConversationReplayEvents(
           const rewindId = String(payload.rewindId ?? '');
           const open = openRewinds[openRewinds.length - 1];
           if (open?.rewindId === rewindId) {
-            // Put each restored ordinal back before later notes. Do not sort:
-            // a pre-anchor message_revision keeps its slot even when its
-            // ordinal number is greater than the restored suffix.
-            for (const restoredOrdinal of open.hiddenOrdinals) {
-              if (activeOrdinals.includes(restoredOrdinal)) continue;
-              let insertAt = activeOrdinals.length;
-              while (insertAt > 0 && activeOrdinals[insertAt - 1] > restoredOrdinal) {
-                insertAt -= 1;
+            const restored = open.hiddenOrdinals.filter((ordinal) => !activeOrdinals.includes(ordinal));
+            if (Number.isInteger(open.resumeAt)) {
+              const resumeAt = Math.min(Math.max(open.resumeAt, 0), activeOrdinals.length);
+              activeOrdinals.splice(resumeAt, 0, ...restored);
+            } else {
+              // Snapshots written before resumeAt stored only the hidden
+              // ordinals. Put each one before the trailing run of greater
+              // ordinals, and stop at a smaller slot so an older prefix is
+              // not reordered.
+              for (const restoredOrdinal of restored) {
+                let insertAt = activeOrdinals.length;
+                while (insertAt > 0 && activeOrdinals[insertAt - 1] > restoredOrdinal) {
+                  insertAt -= 1;
+                }
+                activeOrdinals.splice(insertAt, 0, restoredOrdinal);
               }
-              activeOrdinals.splice(insertAt, 0, restoredOrdinal);
             }
             openRewinds.pop();
           }
