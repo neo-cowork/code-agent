@@ -12,6 +12,7 @@
 // - r1-C 排队等待者等到的终态是 interrupted：同样就地补跑，不标已处理。
 // ============================================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -50,7 +51,7 @@ import { setChannelCloudRunPort } from '../../../src/host/channels/channelCloudR
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createCloudRunLedger, type CloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
 import { CloudRunRouteRuntime } from '../../../src/web/routes/cloudRunRoutes';
-import { wireChannelCloudRun } from '../../../src/web/routes/cloudChannelRun';
+import { channelCloudRuntimeDeps, wireChannelCloudRun } from '../../../src/web/routes/cloudChannelRun';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import type { IngressMessage } from '../../../src/host/channels/ingressPipeline';
 
@@ -94,11 +95,19 @@ const taskManager = vi.hoisted(() => {
 
 const sendText = vi.hoisted(() => vi.fn(async () => ({ success: true })));
 
-const channelManager = vi.hoisted(() => ({
+const channelEvents = new EventEmitter();
+const channelManager = {
   getAccount: () => ({ id: 'account-1', name: 'Feishu', type: 'feishu' }),
-  getResponseCallback: () => ({ sendText }),
+  getActiveChannel: vi.fn<(accountId: string) => { status: 'connected' } | undefined>(),
+  getResponseCallback: vi.fn<(accountId: string, message: ChannelMessage) => { sendText: typeof sendText } | null>(),
   sendErrorResponse: vi.fn(async () => ({ success: true })),
-}));
+  on: channelEvents.on.bind(channelEvents),
+  loadAccounts: vi.fn(async () => {}),
+  getAccounts: () => [{ type: 'telegram' }],
+  setMessageHandler: vi.fn<(handler: (accountId: string, message: ChannelMessage) => Promise<void>) => void>(),
+  connectAllEnabled: vi.fn(async () => {}),
+  disconnectAll: vi.fn(async () => {}),
+};
 
 interface BindingKey {
   accountId: string;
@@ -175,6 +184,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
   let ledger: CloudRunLedger;
   let accountId: string | null;
   let runtime: CloudRunRouteRuntime;
+  const initializedBridges: ChannelAgentBridge[] = [];
   // 提升轮经 executeChannelRun 找单例桥；各测试的入站桥与单例桥共享同一份绑定。
   const sharedBindingStore = createBindingStore();
 
@@ -190,12 +200,15 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
       getLedger: () => ledger,
       runRegistry,
       execute: async () => {},
-      executeChannelRun: wired.executeChannelRun,
+      ...channelCloudRuntimeDeps(wired),
       logger: logger as never,
     });
     // 挂 transition listener（生产由启动 sweep 首调 runtime.ledger() 挂上）。
     runtime.ledger();
     initChannelAgentBridge({ configService, bindingStore: sharedBindingStore } as never);
+    channelManager.getActiveChannel.mockReset().mockReturnValue({ status: 'connected' });
+    channelManager.getResponseCallback.mockReset().mockReturnValue({ sendText });
+    channelManager.setMessageHandler.mockClear();
     sendText.mockClear();
     channelManager.sendErrorResponse.mockClear();
     taskManager.setSessionContext.mockClear();
@@ -207,9 +220,175 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     transcribeAudioFileMock.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const bridge of initializedBridges.splice(0)) await bridge.shutdown();
+    vi.useRealTimers();
+    channelEvents.removeAllListeners();
     setChannelCloudRunPort(null);
     db.close();
+  });
+
+  function seedQueuedDelivery(message: ChannelMessage) {
+    for (const sessionId of ['busy-one', 'busy-two']) {
+      ledger.admit({ sessionId, trigger: 'manual', requestJson: JSON.stringify({ prompt: 'other work' }) });
+    }
+    sharedBindingStore.set({
+      accountId: 'account-1', chatId: message.context.chatId, threadId: '', ingressAuth: 'paired',
+    }, 'existing-channel-session');
+    const record = ledger.admit({
+      sessionId: 'existing-channel-session',
+      trigger: 'channel',
+      channelDeliveryId: `account-1:${message.id}`,
+      requestJson: JSON.stringify({ accountId: 'account-1', message, partIds: [message.id] }),
+    }).record;
+    expect(record.state).toBe('queued');
+    expect(record.accountId).toBe('acct_a');
+    return record;
+  }
+
+  function transitionsFor(runId: string) {
+    return ledger.listTransitions().filter((transition) => transition.runId === runId).map((transition) => transition.toState);
+  }
+
+  function reconnect() {
+    channelManager.getActiveChannel.mockReturnValue({ status: 'connected' });
+    channelEvents.emit('account_status_change', 'account-1', 'connected');
+  }
+
+  async function throughRealIngress(message: ChannelMessage) {
+    const bridge = new ChannelAgentBridge({ configService, bindingStore: sharedBindingStore } as never);
+    initializedBridges.push(bridge);
+    await bridge.initialize();
+    const handleMessage = channelManager.setMessageHandler.mock.lastCall![0];
+    await handleMessage('account-1', message);
+    await vi.runOnlyPendingTimersAsync();
+  }
+
+  it('recovers once when the channel reconnects before the startup sweep', async () => {
+    const message = createMessage('early', 'om_early');
+    const { runId } = seedQueuedDelivery(message);
+    reconnect();
+    await runtime.runStartupSweep();
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    expect(transitionsFor(runId)).toEqual(['running', 'succeeded']);
+    expect(allTurns()).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content === 'reply:hello from early')).toHaveLength(1);
+  });
+
+  it('reconciles a readiness signal during subscription before claiming any queued rows', async () => {
+    const message = createMessage('registering', 'om_registering');
+    const { runId } = seedQueuedDelivery(message);
+    channelManager.getActiveChannel.mockReturnValue(undefined);
+    ledger.transition(ledger.listInFlightRuns()[0].runId, 'succeeded');
+    const subscription = vi.spyOn(channelManager, 'on').mockImplementationOnce((event, listener) => {
+      channelEvents.on(event, listener);
+      reconnect();
+      return channelEvents;
+    });
+    try {
+      await runtime.runStartupSweep();
+      await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+      expect(transitionsFor(runId)).toEqual(['running', 'succeeded']);
+      expect(allTurns()).toHaveLength(1);
+    } finally {
+      subscription.mockRestore();
+    }
+  });
+
+  it('recovers a late reconnect and returns the claim if the callback vanishes before the turn', async () => {
+    const message = createMessage('late', 'om_late');
+    const { runId, sessionId } = seedQueuedDelivery(message);
+    const successor = ledger.admit({
+      sessionId, trigger: 'manual', requestJson: JSON.stringify({ prompt: 'later in the same session' }),
+    }).record;
+    const other = ledger.admit({
+      sessionId: 'other-session', trigger: 'manual', requestJson: JSON.stringify({ prompt: 'continue other work' }),
+    }).record;
+    channelManager.getActiveChannel.mockReturnValue(undefined);
+    await runtime.runStartupSweep();
+    expect(ledger.getRun(runId)?.state).toBe('queued');
+    expect(transitionsFor(runId)).toEqual([]);
+    expect(ledger.getRun(other.runId)?.state).toBe('running');
+    expect(ledger.getRun(successor.runId)?.state).toBe('queued');
+    expect(allTurns()).toHaveLength(0);
+
+    // A connected status before registration cannot claim the row.
+    channelEvents.emit('account_status_change', 'account-1', 'connected');
+    expect(transitionsFor(runId)).toEqual([]);
+    // A callback was available for the transactional claim, then vanished at execution.
+    channelManager.getResponseCallback.mockReturnValueOnce({ sendText }).mockReturnValue(null);
+    reconnect();
+    await vi.waitFor(() => expect(transitionsFor(runId)).toEqual(['running', 'queued']));
+    expect(ledger.getRun(runId)?.state).toBe('queued');
+    expect(ledger.getRun(successor.runId)?.state).toBe('queued');
+    expect(allTurns()).toHaveLength(0);
+    expect(sendText).not.toHaveBeenCalled();
+
+    channelManager.getResponseCallback.mockReturnValue({ sendText });
+    channelEvents.emit('account_status_change', 'unrelated-channel', 'connected');
+    expect(ledger.getRun(runId)?.state).toBe('queued');
+    reconnect();
+    reconnect();
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    expect(transitionsFor(runId)).toEqual(['running', 'queued', 'running', 'succeeded']);
+    expect(ledger.getRun(successor.runId)?.state).toBe('running');
+    expect(allTurns()).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content === 'reply:hello from late')).toHaveLength(1);
+  });
+
+  it('deduplicates real ingress during recovery and again after the same row completes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const message = createMessage('replay', 'om_replay');
+    const { runId } = seedQueuedDelivery(message);
+    const admit = vi.spyOn(ledger, 'admit');
+    channelManager.getActiveChannel.mockReturnValue(undefined);
+    await runtime.runStartupSweep();
+    let finishReply!: (result: { success: boolean }) => void;
+    const reply = new Promise<{ success: boolean }>((resolve) => { finishReply = resolve; });
+    sendText.mockImplementationOnce(async () => ({ success: true })).mockImplementationOnce(() => reply);
+    reconnect();
+    await throughRealIngress(message);
+    expect(admit).toHaveBeenCalledOnce();
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ channelDeliveryId: 'account-1:om_replay' }));
+    expect(ledger.getRun(runId)?.state).toBe('running');
+    expect(allTurns()).toHaveLength(1);
+
+    finishReply({ success: true });
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    const completed = ledger.getRun(runId);
+    await throughRealIngress(message);
+    expect(admit).toHaveBeenCalledTimes(2);
+    expect(ledger.getRun(runId)).toEqual(completed);
+    expect(cloudRunRows(db).filter((row) => row.channel_delivery_id === 'account-1:om_replay')).toEqual([
+      { run_id: runId, trigger: 'channel', state: 'succeeded', channel_delivery_id: 'account-1:om_replay' },
+    ]);
+    expect(transitionsFor(runId)).toEqual(['running', 'succeeded']);
+    expect(allTurns()).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content === 'reply:hello from replay')).toHaveLength(1);
+  });
+
+  it('keeps inline ingress waiting for its original claim to recover without marking the delivery completed', async () => {
+    await runtime.runStartupSweep();
+    channelManager.getResponseCallback.mockReturnValue(null);
+    const message = createMessage('inline-offline', 'om_inline_offline');
+    const bridge = new ChannelAgentBridge({ configService, bindingStore: sharedBindingStore } as never);
+    const completion = vi.fn();
+    const pendingIngress = ingress(bridge, 'account-1', message).then(completion);
+    await vi.waitFor(() => expect(cloudRunRows(db)).toEqual([
+      expect.objectContaining({ channel_delivery_id: 'account-1:om_inline_offline', state: 'queued' }),
+    ]));
+    const runId = cloudRunRows(db)[0].run_id as string;
+    expect(allTurns()).toHaveLength(0);
+    expect(completion).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+    expect(channelManager.sendErrorResponse).not.toHaveBeenCalled();
+
+    channelManager.getResponseCallback.mockReturnValue({ sendText });
+    reconnect();
+    await pendingIngress;
+    expect(transitionsFor(runId)).toEqual(['queued', 'running', 'succeeded']);
+    expect(allTurns()).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content === 'reply:hello from inline-offline')).toHaveLength(1);
   });
 
   it('① admits a channel message and replays the same delivery without a second row or turn', async () => {
