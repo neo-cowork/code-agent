@@ -1763,6 +1763,98 @@ describe('AgentOrchestrator', () => {
         await nodeFs.rm(workspace, { recursive: true, force: true });
       }
     });
+
+    it('前台已结束时 interruptAndContinue 取消等审批的后台任务并记下指纹，同轮兄弟后台任务再要同一操作被拦下', async () => {
+      const sessionId = 'session-idle-steer-sibling-bg';
+      const workspace = await nodeFs.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'neo-idle-steer-'));
+      for (const n of [2]) await nodeFs.writeFile(nodePath.join(workspace, `old-draft-${n}.txt`), `draft ${n}\n`);
+      const events: AgentEvent[] = [];
+      const awaitingToolExec = Promise.withResolvers<ToolExecutor>();
+      const siblingToolExec = Promise.withResolvers<ToolExecutor>();
+      const finishAwaiting = Promise.withResolvers<void>();
+      const finishSibling = Promise.withResolvers<void>();
+      const dispatch = vi.spyOn(getToolResolver(), 'execute').mockResolvedValue({ success: true, output: 'deleted' });
+
+      resetTaskManager();
+      const manager = getTaskManager();
+      manager.initialize({
+        configService: mockConfigService,
+        onAgentEvent: (_session, event) => { events.push(event); },
+      });
+      voiceBackgroundChain.session = { id: sessionId, messages: [], workingDirectory: workspace };
+      orchestrator.setSessionId(sessionId);
+      clearSteerSupersede(sessionId);
+      getDenialRegistry().clearAll();
+      let entered = 0;
+      agentLoopProbe.onRun = async ({ toolExecutor }) => {
+        entered += 1;
+        if (entered === 1) {
+          awaitingToolExec.resolve(toolExecutor as ToolExecutor);
+          await finishAwaiting.promise;
+          return;
+        }
+        if (entered === 2) {
+          siblingToolExec.resolve(toolExecutor as ToolExecutor);
+          await finishSibling.promise;
+        }
+      };
+
+      const awaitingRun = manager.startBackgroundTask('task-awaiting', sessionId, 'Delete drafts one by one', undefined, { mode: 'normal' });
+      const siblingRun = manager.startBackgroundTask('task-sibling', sessionId, 'Sibling background worker', undefined, { mode: 'normal' });
+      const requestsFor = (toolCallId: string) => events
+        .filter((event): event is Extract<AgentEvent, { type: 'permission_request' }> =>
+          event.type === 'permission_request' && event.data.parentToolUseId === toolCallId)
+        .map((event) => event.data);
+      const siblingOrchestrator = () => (manager as unknown as { backgroundRuns: Map<string, { orchestrator: AgentOrchestrator }> })
+        .backgroundRuns.get('task-sibling')!.orchestrator;
+      try {
+        const [awaitingExec, siblingExec] = await Promise.all([awaitingToolExec.promise, siblingToolExec.promise]);
+        const rmFrom = (exec: ToolExecutor, n: number, toolCallId: string, description = `删除第 ${n} 个旧草稿`) => exec.execute(
+          'Bash',
+          { command: `rm old-draft-${n}.txt`, description },
+          { sessionId, currentToolCallId: toolCallId },
+        );
+
+        const pendingCard = rmFrom(awaitingExec, 2, 'call-idle-rm-2');
+        await vi.waitFor(() => expect(requestsFor('call-idle-rm-2')).toHaveLength(1), { timeout: 10_000 });
+        const [card] = requestsFor('call-idle-rm-2');
+
+        // 前台已结束（无 agentLoop），不传 clientMessageId 直接 interruptAndContinue。
+        await expect(orchestrator.interruptAndContinue('别删了')).resolves.toEqual({ outcome: 'steered' });
+        finishAwaiting.resolve();
+        await awaitingRun;
+
+        expect(requestsFor('call-idle-rm-2')).toContainEqual(expect.objectContaining({ id: card.id, resolved: true, decision: 'superseded' }));
+        await expect(pendingCard).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        expect(manager.getBackgroundTaskState('task-sibling')?.status).toBe('running');
+
+        // 同轮兄弟后台任务再要同一删除（原样或只换 description）：都不出卡。
+        await expect(rmFrom(siblingExec, 2, 'call-sibling-rm-2')).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        expect(requestsFor('call-sibling-rm-2')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+        await expect(rmFrom(siblingExec, 2, 'call-sibling-rm-2-retry', '重试删除第二个旧草稿')).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        expect(requestsFor('call-sibling-rm-2-retry')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+        expect(manager.listPendingPermissionRequests()).toEqual([]);
+
+        // 下一条用户消息后恢复出卡。
+        await orchestrator.sendMessage('还是删吧');
+        const afterNewMsg = rmFrom(siblingExec, 2, 'call-sibling-rm-2-after-new');
+        await vi.waitFor(() => expect(requestsFor('call-sibling-rm-2-after-new')).toHaveLength(1), { timeout: 10_000 });
+        const [againCard] = requestsFor('call-sibling-rm-2-after-new');
+        expect(againCard.resolved).toBeUndefined();
+        expect(siblingOrchestrator().handlePermissionResponse(againCard.id, 'allow')).toBe('delivered');
+        await expect(afterNewMsg).resolves.toMatchObject({ success: true });
+      } finally {
+        finishAwaiting.resolve();
+        finishSibling.resolve();
+        await Promise.allSettled([awaitingRun, siblingRun]);
+        agentLoopProbe.onRun = undefined;
+        voiceBackgroundChain.session = undefined;
+        clearSteerSupersede(sessionId);
+        resetTaskManager();
+        dispatch.mockRestore();
+        await nodeFs.rm(workspace, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('权限响应处理', () => {

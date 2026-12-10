@@ -28,6 +28,7 @@ import {
   deliverForegroundPermissionResponse,
   drainForegroundPermissionIsland,
   listForegroundPermissionRequests,
+  registerForegroundPermissionIsland,
 } from '../../../src/web/foregroundPermissionRegistry';
 import { getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 import { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
@@ -3980,6 +3981,150 @@ describe('createAgentRouter', () => {
       holdBackgroundRun.resolve();
       await run;
       sendMessage.mockRestore();
+      clearSteerSupersede(sessionId);
+      resetTaskManager();
+      restoreUi();
+    }
+  });
+
+  // FB-3497 复核缺口：前台已收尾（无活跃 run）时 /api/interrupt 走「起新一轮」分支；
+  // 等审批的后台任务（及残留前台岛上的 spawn_agent 后台 lane）被作废并取消的同时，必须把
+  // 操作指纹记进改向登记表，否则同轮另一个还在跑的兄弟后台任务仍能原样再出一张卡。
+  it('steer through /api/interrupt after the foreground finished records cancelled background approval fingerprints and blocks sibling re-requests', async () => {
+    const sessionId = 'steer-idle-foreground-sibling-bg';
+    const awaitingTaskId = 'task-awaiting-delete';
+    const siblingTaskId = 'task-sibling-worker';
+    const restoreUi = overrideBrowserWindowInteractionProbe(() => true);
+    const events: Array<{ type: string; data?: unknown }> = [];
+    const holdAwaiting = Promise.withResolvers<void>();
+    const holdSibling = Promise.withResolvers<void>();
+    const cancelledTasks: Array<{ taskId: string; cancellationReason?: string }> = [];
+    const sendMessage = vi.spyOn(AgentOrchestrator.prototype, 'sendMessage').mockImplementation(function (this: AgentOrchestrator) {
+      const taskId = (this as unknown as { backgroundTaskId?: string }).backgroundTaskId;
+      return taskId === awaitingTaskId ? holdAwaiting.promise : holdSibling.promise;
+    });
+    const cancelSpy = vi.spyOn(AgentOrchestrator.prototype, 'cancel').mockImplementation(async function (this: AgentOrchestrator, reason) {
+      const taskId = (this as unknown as { backgroundTaskId?: string }).backgroundTaskId;
+      if (taskId === awaitingTaskId) holdAwaiting.resolve();
+      if (taskId) cancelledTasks.push({ taskId, cancellationReason: reason });
+    });
+    mockCreateAgentLoop.mockImplementation(() => ({
+      run: vi.fn(async () => undefined),
+      cancel: mockCancel,
+      steer: mockSteer,
+    }));
+    resetTaskManager();
+    const manager = getTaskManager();
+    manager.initialize({
+      configService: { getSettings: () => baseSettings, isDevModeAutoApproveEnabled: () => false, getApiKey: () => '' } as never,
+      onAgentEvent: (_session, event) => { events.push(event); },
+    });
+    // 模拟前台已收尾但旧前台岛仍留着 spawn_agent 后台 lane 的待批卡。
+    const retainedForegroundIsland = new OrchestratorPermissionIsland({
+      getSettings: () => baseSettings as never,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      backgroundTaskLane: true,
+      onEvent: (event) => { events.push(event); },
+    });
+    registerForegroundPermissionIsland(sessionId, retainedForegroundIsland);
+
+    const awaitingRun = manager.startBackgroundTask(awaitingTaskId, sessionId, 'Delete drafts one by one');
+    const siblingRun = manager.startBackgroundTask(siblingTaskId, sessionId, 'Move report and clean up');
+    const permissionEvents = () => events.filter(event => event.type === 'permission_request')
+      .map(event => event.data as { id: string; parentToolUseId?: string; resolved?: boolean; decision?: string });
+    try {
+      await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+      const bgRuns = (manager as unknown as { backgroundRuns: Map<string, { orchestrator: AgentOrchestrator }> }).backgroundRuns;
+      const awaitingBg = bgRuns.get(awaitingTaskId)!.orchestrator;
+      const siblingBg = bgRuns.get(siblingTaskId)!.orchestrator;
+      const command = 'rm old-draft-2.txt';
+      const laneCommand = 'rm old-draft-4.txt';
+      const askFrom = (orchestrator: AgentOrchestrator, cmd: string, toolCallId: string, description?: string) =>
+        orchestrator.requestInteractiveToolPermission({
+          type: 'command',
+          tool: 'Bash',
+          sessionId,
+          parentToolUseId: toolCallId,
+          forceConfirm: true,
+          details: { command: cmd, ...(description ? { description } : {}) },
+          argsFingerprint: computeLedgerArgsSurvival('Bash', { command: cmd, ...(description ? { description } : {}) }).argsFingerprint,
+        });
+
+      const pendingCard = askFrom(awaitingBg, command, 'call-awaiting-rm-2', '删除旧草稿2');
+      const retainedLaneCard = retainedForegroundIsland.requestPermission({
+        type: 'command',
+        tool: 'Bash',
+        sessionId,
+        parentToolUseId: 'call-lane-rm-4',
+        forceConfirm: true,
+        backgroundLane: true,
+        details: { command: laneCommand },
+        argsFingerprint: computeLedgerArgsSurvival('Bash', { command: laneCommand }).argsFingerprint,
+      });
+      const [bgPending] = manager.listPendingPermissionRequests();
+      expect(bgPending).toMatchObject({ sessionId, parentToolUseId: 'call-awaiting-rm-2', backgroundLane: true });
+      const [lanePending] = listForegroundPermissionRequests().filter(req => req.sessionId === sessionId);
+      expect(lanePending).toMatchObject({ sessionId, parentToolUseId: 'call-lane-rm-4', backgroundLane: true });
+
+      // 前台已结束（runRegistry 中无活跃 run），发 /api/interrupt 且不传 clientMessageId。
+      const interrupted = await fetch(`${baseUrl}/api/interrupt`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, content: '别删了' }),
+      });
+      expect(await interrupted.json()).toEqual({ success: true, data: { outcome: 'steered' } });
+      await awaitingRun;
+
+      // ① 等审批的后台任务和残留前台后台 lane 的卡均已作废，前者被取消，兄弟后台任务仍运行。
+      expect(permissionEvents()).toContainEqual(expect.objectContaining({ id: bgPending.id, resolved: true, decision: 'superseded' }));
+      expect(permissionEvents()).toContainEqual(expect.objectContaining({ id: lanePending.id, resolved: true, decision: 'superseded' }));
+      await expect(pendingCard).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      await expect(retainedLaneCard).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(cancelledTasks).toContainEqual({ taskId: awaitingTaskId, cancellationReason: 'approval-withdrawn' });
+      expect(manager.getBackgroundTaskState(siblingTaskId)?.status).toBe('running');
+
+      // ② 兄弟后台任务原样重问、只换 description 重问、或重问被作废的 foreground-lane 命令，全都不出卡。
+      await expect(askFrom(siblingBg, command, 'call-sibling-rm-2-exact', '删除旧草稿2'))
+        .resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      await expect(askFrom(siblingBg, command, 'call-sibling-rm-2-reworded', '重试删除旧草稿2'))
+        .resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      await expect(askFrom(siblingBg, laneCommand, 'call-sibling-rm-4'))
+        .resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      for (const id of ['call-sibling-rm-2-exact', 'call-sibling-rm-2-reworded', 'call-sibling-rm-4']) {
+        expect(permissionEvents().filter(event => event.parentToolUseId === id))
+          .toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+      }
+      expect(manager.listPendingPermissionRequests()).toEqual([]);
+
+      // ② 换参数（不同操作）照常出卡。
+      const differentOp = askFrom(siblingBg, 'rm old-draft-3.txt', 'call-sibling-rm-3');
+      const [diffPending] = manager.listPendingPermissionRequests();
+      expect(diffPending).toMatchObject({ parentToolUseId: 'call-sibling-rm-3' });
+      expect(siblingBg.handlePermissionResponse(diffPending.id, 'allow')).toBe('delivered');
+      await expect(differentOp).resolves.toMatchObject({ approved: true });
+
+      // ② 下一条普通用户消息（/api/run）到达后清空改向记录，同参数重新出卡。
+      const nextTurn = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, prompt: '还是删吧' }),
+      });
+      expect(nextTurn.ok).toBe(true);
+      await nextTurn.text();
+      const afterNewTurn = askFrom(siblingBg, command, 'call-sibling-rm-2-after-new-turn');
+      const [againPending] = manager.listPendingPermissionRequests();
+      expect(againPending).toMatchObject({ parentToolUseId: 'call-sibling-rm-2-after-new-turn' });
+      expect(siblingBg.handlePermissionResponse(againPending.id, 'allow')).toBe('delivered');
+      await expect(afterNewTurn).resolves.toMatchObject({ approved: true });
+    } finally {
+      drainForegroundPermissionIsland(sessionId);
+      holdAwaiting.resolve();
+      holdSibling.resolve();
+      await Promise.allSettled([awaitingRun, siblingRun]);
+      sendMessage.mockRestore();
+      cancelSpy.mockRestore();
       clearSteerSupersede(sessionId);
       resetTaskManager();
       restoreUi();

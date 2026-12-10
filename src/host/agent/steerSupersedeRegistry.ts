@@ -27,6 +27,8 @@ interface SteerEntry {
   steeredAt: number;
   /** 无活跃 run 时改向会以这条消息起新一轮；新一轮的「下一条用户消息」清理认得它，不把自己清掉。 */
   steerMessageId?: string;
+  /** 改向自己起的新一轮还未走到清理点（无 clientMessageId 时也能免清一次）。 */
+  skipNextClear?: boolean;
   fingerprints: Set<string>;
 }
 
@@ -48,10 +50,24 @@ function fingerprintsOf(request: Pick<PermissionRequest, 'tool' | 'argsFingerpri
 }
 
 /** 一次改向开始：这个会话上一次改向的记录作废，从此刻重新记。 */
-export function beginSteerSupersede(sessionId: string | null | undefined, steerMessageId?: string): void {
+export function beginSteerSupersede(
+  sessionId: string | null | undefined,
+  steerMessageId?: string,
+  options?: { startsNewTurn?: boolean },
+): void {
   if (!sessionId) return;
-  steers.set(sessionId, { steeredAt: Date.now(), ...(steerMessageId ? { steerMessageId } : {}), fingerprints: new Set() });
+  steers.set(sessionId, {
+    steeredAt: Date.now(),
+    ...(steerMessageId ? { steerMessageId } : {}),
+    ...(options?.startsNewTurn ? { skipNextClear: true } : {}),
+    fingerprints: new Set(),
+  });
   logger.info('Steer recorded: approvals it voids are remembered until the next user message', { sessionId, steerMessageId: steerMessageId ?? null });
+}
+
+/** 当前会话是否正处在改向作废窗口内（用于无活跃前台轮次时同步作废并登记被撤回后台审批的指纹）。 */
+export function hasActiveSteerSupersede(sessionId: string | null | undefined): boolean {
+  return Boolean(sessionId && steers.has(sessionId));
 }
 
 /**
@@ -61,14 +77,35 @@ export function beginSteerSupersede(sessionId: string | null | undefined, steerM
 export function noteSteerSuperseded(request: PermissionRequest): void {
   const entry = request.sessionId ? steers.get(request.sessionId) : undefined;
   if (!entry) return;
-  for (const fingerprint of fingerprintsOf(request)) entry.fingerprints.add(fingerprint);
+  const fingerprints = fingerprintsOf(request);
+  for (const fingerprint of fingerprints) entry.fingerprints.add(fingerprint);
+  if (fingerprints.length > 0) {
+    logger.info('Steer superseded approval fingerprint recorded', {
+      requestId: request.id,
+      sessionId: request.sessionId,
+      tool: request.tool,
+      fingerprintCount: fingerprints.length,
+    });
+  }
 }
 
 /** 这个会话来了下一条用户消息：改向记录作废。改向本身起的那一轮（同一条消息）不算。 */
-export function clearSteerSupersede(sessionId: string | null | undefined, userMessageId?: string): void {
+export function clearSteerSupersede(
+  sessionId: string | null | undefined,
+  userMessageId?: string,
+  options?: { fromNewUserTurn?: boolean },
+): void {
   if (!sessionId) return;
   const entry = steers.get(sessionId);
-  if (!entry || (entry.steerMessageId !== undefined && entry.steerMessageId === userMessageId)) return;
+  if (!entry) return;
+  if (entry.steerMessageId !== undefined && entry.steerMessageId === userMessageId) {
+    entry.skipNextClear = false;
+    return;
+  }
+  if (options?.fromNewUserTurn && entry.skipNextClear && userMessageId === undefined) {
+    entry.skipNextClear = false;
+    return;
+  }
   steers.delete(sessionId);
 }
 

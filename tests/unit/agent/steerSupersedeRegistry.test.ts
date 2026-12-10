@@ -14,6 +14,7 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 import {
   beginSteerSupersede,
   clearSteerSupersede,
+  hasActiveSteerSupersede,
   noteSteerSuperseded,
   quoteAnchorAfterSteer,
   refuseSupersededReRequest,
@@ -93,6 +94,17 @@ describe('改向作废登记', () => {
     clearSteerSupersede('s1');
     noteSteerSuperseded(request());
     expect(refuseSupersededReRequest(request({ id: 'perm-5' }), () => {})).toBeUndefined();
+
+    // 无 clientMessageId 的空闲改向起新一轮：本轮清点保留记录，下一条用户消息才清。
+    beginSteerSupersede('s1', undefined, { startsNewTurn: true });
+    noteSteerSuperseded(request());
+    expect(hasActiveSteerSupersede('s1')).toBe(true);
+    clearSteerSupersede('s1', undefined, { fromNewUserTurn: true });
+    expect(hasActiveSteerSupersede('s1')).toBe(true);
+    expect(refuseSupersededReRequest(request({ id: 'perm-6' }), () => {})).toBeDefined();
+    clearSteerSupersede('s1', undefined, { fromNewUserTurn: true });
+    expect(hasActiveSteerSupersede('s1')).toBe(false);
+    expect(refuseSupersededReRequest(request({ id: 'perm-7' }), () => {})).toBeUndefined();
   });
 
   it('卡片引用锚点：锚在改向之前的那句话不再引用，改向消息自己和之后的话照常引用', () => {

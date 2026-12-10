@@ -230,7 +230,7 @@ export class AgentOrchestrator {
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
     const sessionId = await this.resolveSessionId();
-    if (persistUserMessage && !this.backgroundTaskId) clearSteerSupersede(sessionId, clientMessageId);
+    if (persistUserMessage && !this.backgroundTaskId) clearSteerSupersede(sessionId, clientMessageId, { fromNewUserTurn: true });
     const priorMessages = [...this.messageHistory.getMessages()];
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
@@ -476,6 +476,7 @@ export class AgentOrchestrator {
 
     this.isInterrupting = false;
 
+    if (sessionId && !this.backgroundTaskId) { beginSteerSupersede(sessionId, clientMessageId, { startsNewTurn: true }); this.permissions.supersedeInteractivePendingApprovals(); (await import('../task/TaskManager')).getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId); }
     const pending = this.pendingSteerMessages.splice(0);
     await this.sendMessage(newMessage, attachments, options?.displayContent ? { ...options, displayContent: newMessage } : options, messageMetadata, clientMessageId);
     this.queuePendingSteer(pending, sessionId, 'after interrupt');
