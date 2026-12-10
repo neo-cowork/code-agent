@@ -1,20 +1,24 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
+import axios from 'axios';
 import * as ort from 'onnxruntime-node';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { loadVadRuntime } from '../../../../src/host/services/desktop/audioVadRuntime';
 import type { PrepareAudioCaptureResult } from '../../../../src/shared/contract/audioCapture';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../../src/shared/ipc';
+import { WHISPER_DEFAULT_MODEL } from '../../../../src/shared/constants/voice';
 
 const mocks = vi.hoisted(() => ({
   loadVadRuntime: vi.fn<typeof loadVadRuntime>(),
   findMicrophoneRecorder: vi.fn<() => { kind: 'bundled' | 'ffmpeg' | 'rec'; path: string } | null>(),
   prepareRuntimeAssetOnDemand: vi.fn<(assetId: string) => Promise<unknown>>(),
-  downloadDefaultWhisperModel: vi.fn<() => Promise<void>>(),
   loggerWarn: vi.fn(),
   loggerInfo: vi.fn(),
   userConfigDir: '/tmp/prepare-audio-config',
+  verifiedModel: Buffer.from('default model fixture'),
 }));
 
 vi.mock('../../../../src/host/services/infra/logger', async (importOriginal) => {
@@ -56,10 +60,17 @@ vi.mock('../../../../src/host/services/cloud/updateService', () => ({
   prepareRuntimeAssetOnDemand: (assetId: string) => mocks.prepareRuntimeAssetOnDemand(assetId),
 }));
 
-vi.mock('../../../../src/host/services/media/whisperModelDownload', () => ({
-  WHISPER_MODEL_HASH_MISMATCH: 'WHISPER_MODEL_HASH_MISMATCH',
-  downloadDefaultWhisperModel: () => mocks.downloadDefaultWhisperModel(),
-}));
+vi.mock('../../../../src/shared/constants/voice', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../../../src/shared/constants/voice')>();
+  return {
+    ...original,
+    WHISPER_DEFAULT_MODEL: {
+      ...original.WHISPER_DEFAULT_MODEL,
+      byteSize: mocks.verifiedModel.length,
+      sha256: createHash('sha256').update(mocks.verifiedModel).digest('hex'),
+    },
+  };
+});
 
 vi.mock('../../../../src/host/config/configPaths', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/host/config/configPaths')>()),
@@ -68,7 +79,7 @@ vi.mock('../../../../src/host/config/configPaths', async (importOriginal) => ({
 
 import { registerDesktopHandlers } from '../../../../src/host/ipc/desktop.ipc';
 import { prepareAudioCapture } from '../../../../src/host/services/desktop/prepareAudioCapture';
-import { WHISPER_MODEL_HASH_MISMATCH } from '../../../../src/host/services/media/whisperModelDownload';
+import { getAudioCaptureStatus } from '../../../../src/host/services/desktop/desktopAudioCapture';
 
 const originalPlatform = process.platform;
 const originalArch = process.arch;
@@ -105,18 +116,14 @@ function stageManagedWhisperCli(dataDir: string): { activeJsonPath: string; bina
   return { activeJsonPath, binaryPath };
 }
 
-function stageVerifiedModel(homeDir: string): string {
-  const modelDir = path.join(homeDir, '.cache', 'whisper');
-  fs.mkdirSync(modelDir, { recursive: true });
-  const modelPath = path.join(modelDir, 'ggml-base.bin');
-  fs.writeFileSync(modelPath, Buffer.alloc(64, 1));
-  return modelPath;
-}
+const { verifiedModel } = mocks;
 
 describe('prepareAudioCapture sequential preparation and IPC route', () => {
   let tempRoot: string;
   let tempHome: string;
   let tempDataDir: string;
+  let modelDir: string;
+  let modelPath: string;
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -127,8 +134,11 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-audio-test-'));
     tempHome = path.join(tempRoot, 'home');
     tempDataDir = path.join(tempRoot, 'data');
-    fs.mkdirSync(tempHome, { recursive: true });
+    modelDir = path.join(tempHome, '.cache', 'whisper');
+    modelPath = path.join(modelDir, WHISPER_DEFAULT_MODEL.fileName);
+    fs.mkdirSync(modelDir, { recursive: true });
     fs.mkdirSync(tempDataDir, { recursive: true });
+    vi.spyOn(axios, 'get').mockImplementation(async () => ({ data: Readable.from([verifiedModel]) }));
     process.env.CODE_AGENT_HOME = tempHome;
     process.env.CODE_AGENT_DATA_DIR = tempDataDir;
     process.env.AGENT_NEO_RUNTIME_ACTIVE_MANIFEST = path.join(tempDataDir, 'runtime', 'active.json');
@@ -175,15 +185,11 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
 
   it('succeeds through all three steps and is dispatched via registerDesktopHandlers.routes', async () => {
     let stagedBinaryPath = '';
-    let stagedModelPath = '';
 
     mocks.prepareRuntimeAssetOnDemand.mockImplementation(async (assetId: string) => {
       expect(assetId).toBe('whisper-cli');
       stagedBinaryPath = stageManagedWhisperCli(tempDataDir).binaryPath;
       return { installed: [{ assetId, root: path.dirname(path.dirname(stagedBinaryPath)), reusedExistingInstall: false }], skipped: [] };
-    });
-    mocks.downloadDefaultWhisperModel.mockImplementation(async () => {
-      stagedModelPath = stageVerifiedModel(tempHome);
     });
 
     const handlers = new Map<string, (event: unknown, req: IPCRequest) => Promise<IPCResponse>>();
@@ -198,9 +204,45 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
     expect(result.ok).toBe(true);
     expect(result.status.prerequisites?.missing).toEqual([]);
     expect(mocks.prepareRuntimeAssetOnDemand).toHaveBeenCalledExactlyOnceWith('whisper-cli');
-    expect(mocks.downloadDefaultWhisperModel).toHaveBeenCalledTimes(1);
+    expect(axios.get).toHaveBeenCalledTimes(1);
     expect(fs.existsSync(stagedBinaryPath)).toBe(true);
-    expect(fs.existsSync(stagedModelPath)).toBe(true);
+    expect(fs.readFileSync(modelPath)).toEqual(verifiedModel);
+  });
+
+  it('downloads the default model when only a 64-byte legacy model is cached', async () => {
+    const legacyPath = path.join(modelDir, 'ggml-base.bin');
+    const legacy = Buffer.alloc(64, 1);
+    fs.writeFileSync(legacyPath, legacy);
+    stageManagedWhisperCli(tempDataDir);
+
+    const result = await prepareAudioCapture();
+
+    expect(axios.get).toHaveBeenCalledExactlyOnceWith(WHISPER_DEFAULT_MODEL.url, expect.anything());
+    expect(result.ok).toBe(true);
+    expect(result.status.prerequisites?.missing).toEqual([]);
+    expect(mocks.prepareRuntimeAssetOnDemand).not.toHaveBeenCalled();
+    expect(fs.readFileSync(modelPath)).toEqual(verifiedModel);
+    expect(fs.readFileSync(legacyPath)).toEqual(legacy);
+  });
+
+  it('offers preparation when only a legacy model is cached', () => {
+    stageManagedWhisperCli(tempDataDir);
+    fs.writeFileSync(path.join(modelDir, 'ggml-base.bin'), Buffer.alloc(64, 1));
+
+    expect(getAudioCaptureStatus().prerequisites?.missing).toEqual(['transcription_model_missing']);
+  });
+
+  it('replaces a wrong-hash default of the expected length, then reuses the verified model', async () => {
+    stageManagedWhisperCli(tempDataDir);
+    fs.writeFileSync(modelPath, Buffer.alloc(verifiedModel.length, 1));
+
+    expect((await prepareAudioCapture()).ok).toBe(true);
+    expect(fs.readFileSync(modelPath)).toEqual(verifiedModel);
+    expect(axios.get).toHaveBeenCalledTimes(1);
+
+    expect((await prepareAudioCapture()).ok).toBe(true);
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(mocks.prepareRuntimeAssetOnDemand).not.toHaveBeenCalled();
   });
 
   it('stops at step 1 (recorder) with missing_bundled and never calls engine or model download', async () => {
@@ -214,7 +256,7 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
     }
     expect(result.status.prerequisites?.missing).toContain('recorder_missing');
     expect(mocks.prepareRuntimeAssetOnDemand).not.toHaveBeenCalled();
-    expect(mocks.downloadDefaultWhisperModel).not.toHaveBeenCalled();
+    expect(axios.get).not.toHaveBeenCalled();
     expect(mocks.loggerWarn).toHaveBeenCalledWith(
       expect.stringContaining('[AudioCapturePrepare]'),
       expect.objectContaining({ step: 'recorder', reason: 'missing_bundled' }),
@@ -231,7 +273,7 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
       expect(result.reason).toBe('os_too_old');
     }
     expect(mocks.prepareRuntimeAssetOnDemand).not.toHaveBeenCalled();
-    expect(mocks.downloadDefaultWhisperModel).not.toHaveBeenCalled();
+    expect(axios.get).not.toHaveBeenCalled();
     expect(mocks.loggerWarn).toHaveBeenCalledWith(
       expect.stringContaining('[AudioCapturePrepare]'),
       expect.objectContaining({ step: 'transcription_engine', reason: 'os_too_old' }),
@@ -252,13 +294,12 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
       expect(result.step).toBe('transcription_engine');
       expect(result.reason).toBe(reason);
     }
-    expect(mocks.downloadDefaultWhisperModel).not.toHaveBeenCalled();
+    expect(axios.get).not.toHaveBeenCalled();
   });
 
   it('preserves active.json and whisper-cli when step 3 (transcription_model) fails, then Retry skips step 2 and finishes', async () => {
     let activeJsonPath = '';
     let binaryPath = '';
-    let modelPath = '';
 
     mocks.prepareRuntimeAssetOnDemand.mockImplementation(async (assetId: string) => {
       const staged = stageManagedWhisperCli(tempDataDir);
@@ -266,11 +307,9 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
       binaryPath = staged.binaryPath;
       return { installed: [{ assetId, root: path.dirname(path.dirname(binaryPath)), reusedExistingInstall: false }], skipped: [] };
     });
-    mocks.downloadDefaultWhisperModel
-      .mockRejectedValueOnce(new Error(WHISPER_MODEL_HASH_MISMATCH))
-      .mockImplementationOnce(async () => {
-        modelPath = stageVerifiedModel(tempHome);
-      });
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: Readable.from([Buffer.alloc(verifiedModel.length, 1)]),
+    });
 
     // First attempt: engine installs, model fails checksum
     const first = await prepareAudioCapture();
@@ -284,14 +323,15 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
     expect(fs.existsSync(binaryPath)).toBe(true);
     expect(first.status.prerequisites?.missing).toEqual(['transcription_model_missing']);
     expect(mocks.prepareRuntimeAssetOnDemand).toHaveBeenCalledTimes(1);
-    expect(mocks.downloadDefaultWhisperModel).toHaveBeenCalledTimes(1);
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(modelPath)).toBe(false);
 
     // Retry: skips step 2 (whisper-cli already present), completes step 3
     const retry = await prepareAudioCapture();
     expect(retry.ok).toBe(true);
     expect(retry.status.prerequisites?.missing).toEqual([]);
     expect(mocks.prepareRuntimeAssetOnDemand).toHaveBeenCalledTimes(1);
-    expect(mocks.downloadDefaultWhisperModel).toHaveBeenCalledTimes(2);
+    expect(axios.get).toHaveBeenCalledTimes(2);
     expect(fs.existsSync(activeJsonPath)).toBe(true);
     expect(fs.existsSync(binaryPath)).toBe(true);
     expect(fs.existsSync(modelPath)).toBe(true);

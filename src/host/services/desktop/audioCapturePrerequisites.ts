@@ -9,7 +9,7 @@ import type {
 import { getHomeDir, getUserConfigDir } from '../../config/configPaths';
 import { createLogger } from '../infra/logger';
 import { loadVadRuntime, type VadRuntimeLoadResult } from './audioVadRuntime';
-import { findWhisperBinary, hasWhisperModel } from '../media/whisperBinary';
+import { findWhisperBinary, hasDefaultWhisperModel, hasWhisperModel } from '../media/whisperBinary';
 import { findMicrophoneRecorder } from './microphoneRecorder';
 
 const logger = createLogger('AudioCapturePrerequisites');
@@ -76,9 +76,12 @@ export function getAudioCapturePrerequisites(
   const homeDir = getHomeDir();
   const microphoneReady = findMicrophoneRecorder() !== null;
   const systemAudioReady = hasSystemAudioRecorder();
+  const oneClickPrepareSupported = !(process.platform === 'darwin' && process.arch === 'x64');
   // 有 whisper 程序还得有模型才转得了字；两者缺哪个提示不同（程序 vs 模型）
   const whisperBinary = findWhisperBinary() !== null;
-  const transcriptionReady = (whisperBinary && hasWhisperModel()) || hasQwenEngine(homeDir);
+  const transcriptionReady = (whisperBinary && (oneClickPrepareSupported
+    ? hasDefaultWhisperModel(homeDir)
+    : hasWhisperModel(homeDir))) || hasQwenEngine(homeDir);
   const voiceDetection = detectVoiceDetectionState();
 
   const missing: AudioCaptureMissingPrerequisiteCode[] = [];
@@ -111,6 +114,6 @@ export function getAudioCapturePrerequisites(
     transcriptionEngine: transcriptionReady ? 'ready' : 'missing',
     voiceDetection,
     missing,
-    oneClickPrepareSupported: !(process.platform === 'darwin' && process.arch === 'x64'),
+    oneClickPrepareSupported,
   };
 }

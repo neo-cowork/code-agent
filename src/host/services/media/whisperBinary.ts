@@ -166,6 +166,12 @@ export function hasWhisperModel(homeDir: string = getHomeDir()): boolean {
   return findWhisperModel(undefined, homeDir) !== null;
 }
 
+/** Checks the pinned file and size without falling back to another installed model. */
+export function hasDefaultWhisperModel(homeDir: string = getHomeDir()): boolean {
+  const { fileName } = WHISPER_DEFAULT_MODEL;
+  return usableModelBytes(path.join(getWhisperModelDir(homeDir), fileName), fileName) !== null;
+}
+
 /**
  * whisper 的语言参数。指定中文时它会随机输出繁体（11-14 真机：同一句话系统音频一路简体、
  * 麦克风一路繁体），给一句简体提示让输出稳定在简体——国内用户要的是简体，两路去重也才对得上字。

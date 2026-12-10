@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import * as ort from 'onnxruntime-node';
 import type { loadVadRuntime } from '../../../../src/host/services/desktop/audioVadRuntime';
+import { WHISPER_DEFAULT_MODEL } from '../../../../src/shared/constants/voice';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -66,7 +67,7 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
       return existingPaths.has(String(p));
     });
     // whisper 模型目录默认有一个模型；要测「缺模型」的用例把 whisperModels 清空
-    whisperModels = ['ggml-base.bin'];
+    whisperModels = [WHISPER_DEFAULT_MODEL.fileName];
     vi.spyOn(fs, 'readdirSync').mockImplementation(((p: fs.PathLike) =>
       String(p).endsWith(path.join('.cache', 'whisper')) ? whisperModels : []) as unknown as typeof fs.readdirSync);
     const realStatSync = fs.statSync.bind(fs);
@@ -74,7 +75,10 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
       const text = String(p);
       if (text.includes(`${path.sep}.cache${path.sep}whisper${path.sep}`)) {
         const name = path.basename(text);
-        if (whisperModels.includes(name)) return { isFile: () => true, size: 8 } as fs.Stats;
+        if (whisperModels.includes(name)) {
+          const size = name === WHISPER_DEFAULT_MODEL.fileName ? WHISPER_DEFAULT_MODEL.byteSize : 8;
+          return { isFile: () => true, size } as fs.Stats;
+        }
         const missing = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         throw missing;
       }
@@ -195,6 +199,8 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
     expect(arm64Status.missingPrerequisites).toEqual(['voice_detection_missing']);
 
     setRuntimeTarget('darwin', 'x64');
+    // Manual setup on Intel can still use a legacy model.
+    whisperModels = ['ggml-base.bin'];
     const x64Status = getAudioCaptureStatus();
     expect(x64Status.prerequisites.voiceDetection).toBe('unsupported');
     expect(x64Status.prerequisites.oneClickPrepareSupported).toBe(false);
