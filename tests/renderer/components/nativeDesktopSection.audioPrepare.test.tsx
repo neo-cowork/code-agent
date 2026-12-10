@@ -228,6 +228,33 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
         expect(container.textContent).not.toMatch(JARGON_RE);
       });
 
+      for (const [label, missingCode, expectedCopy] of [
+        ['transcription_engine_missing', 'transcription_engine_missing', text.transcriptionEngineMissing],
+        ['transcription_model_missing', 'transcription_model_missing', text.transcriptionModelMissing],
+      ] as const) {
+        it(`does not claim recording works when recorder_missing and ${label} appear together initially`, async () => {
+          services.getAudioCaptureStatus.mockResolvedValue(makeStatus({
+            recorder: { microphone: 'missing', systemAudio: 'missing' },
+            transcriptionEngine: 'missing',
+            missing: ['recorder_missing', missingCode],
+          }));
+
+          const { container } = render(React.createElement(NativeDesktopSection));
+          const readiness = await screen.findByTestId('audio-capture-readiness');
+
+          const recorderHint = readiness.querySelector('[data-prerequisite-code="recorder_missing"]')?.textContent ?? '';
+          const transcriptionHint = readiness.querySelector(`[data-prerequisite-code="${missingCode}"]`)?.textContent ?? '';
+          expect(recorderHint).toBe(text.recorderMissing);
+          expect(transcriptionHint).toBe(expectedCopy);
+          expect(recorderHint).toContain(text.prepare);
+          expect(transcriptionHint).toContain(text.prepare);
+          expect(readiness.textContent).not.toMatch(/可以录音|Recording works/i);
+          expect(screen.getByRole('button', { name: text.prepare })).toBeTruthy();
+          expect(screen.getByRole('button', { name: text.recheck })).toBeTruthy();
+          expect(container.textContent).not.toMatch(JARGON_RE);
+        });
+      }
+
       it('hides Prepare/Retry on Intel Mac (darwin x64) and shows voiceDetectionUnsupported + preserved manual hints', async () => {
         services.getAudioCaptureStatus.mockResolvedValue(makeStatus({
           recorder: { microphone: 'missing', systemAudio: 'missing' },
