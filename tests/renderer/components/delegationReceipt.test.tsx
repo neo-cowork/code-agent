@@ -264,7 +264,7 @@ Stats:
     expect(headline.textContent).toMatch(expectedStatus);
     if (hasFile) {
       expect(view.getByText(findings, { exact: true })).toBeTruthy();
-      fireEvent.click(view.getByRole('button', { name: 'summary.md', exact: true }));
+      fireEvent.click(view.getByRole('button', { name: /^summary\.md$/ }));
       expect(mocks.openPreview).toHaveBeenCalledWith('/repo/docs/summary.md');
     } else {
       expect(view.queryByRole('button', { name: /summary\.md/ })).toBeNull();
