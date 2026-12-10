@@ -62,6 +62,9 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
   const [selectedAgentMentionIndex, setSelectedAgentMentionIndex] = useState(0);
   const [selectedAgentCommandIndex, setSelectedAgentCommandIndex] = useState(0);
   const [dismissedAgentAutocompleteValue, setDismissedAgentAutocompleteValue] = useState<string | null>(null);
+  // 底栏专家 chip 直接打开 picker 时不把 `/agent ` 写进草稿；用打开那一刻的文本
+  // 绑定这次直接打开，输入框一变（用户继续打字）就自动关闭。
+  const [directAgentPickerValue, setDirectAgentPickerValue] = useState<string | null>(null);
 
   // @neo 已从 composer 入口移除（2026-07-29 拍板）：不再加载 topic 目录做续接候选，
   // mention 面板只列 swarm agents（工作卡/续接改从 Neo 协同页发起）。
@@ -79,13 +82,42 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
     if (isAgentMentionAutocompleteOpen) dismissAtMention();
   }, [isAgentMentionAutocompleteOpen, dismissAtMention]);
   const agentSlashCommandQuery = useMemo(() => getAgentSlashCommandQuery(value), [value]);
+  const isDirectAgentPickerOpen = directAgentPickerValue !== null && directAgentPickerValue === value;
   const agentCommandOptions = useMemo(
     () => agentSlashCommandQuery === null
-      ? []
+      ? (isDirectAgentPickerOpen ? getAgentCommandOptions(agentEntries, '') : [])
       : getAgentCommandOptions(agentEntries, agentSlashCommandQuery),
-    [agentEntries, agentSlashCommandQuery],
+    [agentEntries, agentSlashCommandQuery, isDirectAgentPickerOpen],
   );
-  const isAgentCommandAutocompleteOpen = agentSlashCommandQuery !== null && agentCommandOptions.length > 0;
+  const isAgentCommandAutocompleteOpen = (
+    agentSlashCommandQuery !== null || isDirectAgentPickerOpen
+  ) && agentCommandOptions.length > 0;
+
+  useEffect(() => {
+    if (directAgentPickerValue !== null && directAgentPickerValue !== value) {
+      setDirectAgentPickerValue(null);
+    }
+  }, [directAgentPickerValue, value]);
+
+  useEffect(() => {
+    if (!isDirectAgentPickerOpen) return;
+    const closeWhenOutside = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) {
+        setDirectAgentPickerValue(null);
+        return;
+      }
+      if (
+        target.closest('[data-agent-command-autocomplete]')
+        || target.closest('[data-testid="chat-input-agent-chip-group"]')
+      ) {
+        return;
+      }
+      setDirectAgentPickerValue(null);
+    };
+    document.addEventListener('mousedown', closeWhenOutside);
+    return () => document.removeEventListener('mousedown', closeWhenOutside);
+  }, [isDirectAgentPickerOpen]);
 
   useEffect(() => {
     setSelectedAgentMentionIndex(0);
@@ -123,12 +155,20 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
   }, [agentMentionAutocomplete, inputAreaRef, setActiveAgentId, setPendingAgentSelection, setValue, swarmAgents]);
 
   const openAgentCommand = useCallback(() => {
-    setValue('/agent ');
     setShowSlashPopover(false);
     setSlashFilter('');
     setDismissedAgentAutocompleteValue(null);
+    // 从 slash 面板接力 `/`/`/a`/`/agent` 这类裸触发词时仍按原链路补全成 `/agent `；
+    // 其余入口（底栏专家 chip，包括空输入框与已有草稿）直接开同一个专家面板，
+    // 不碰输入框文本，也就不会把 `/agent ` 写进 composer draft。
+    if (/^\s*\/(?:a(?:g(?:e(?:n(?:t)?)?)?)?)?\s*$/i.test(value)) {
+      setDirectAgentPickerValue(null);
+      setValue('/agent ');
+    } else {
+      setDirectAgentPickerValue(value);
+    }
     focusComposer();
-  }, [focusComposer, setSlashFilter, setShowSlashPopover, setValue]);
+  }, [focusComposer, setSlashFilter, setShowSlashPopover, setValue, value]);
 
   const handleAgentCommandOptionSelect = useCallback((index: number) => {
     const option = agentCommandOptions[index];
@@ -144,10 +184,14 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
       token: option.token,
       via: 'agent_command',
     });
-    setValue((prev) => removeLeadingAgentCommandTrigger(prev));
+    if (agentSlashCommandQuery === null) {
+      setDirectAgentPickerValue(null);
+    } else {
+      setValue((prev) => removeLeadingAgentCommandTrigger(prev));
+    }
     setSelectedAgentCommandIndex(index);
     requestAnimationFrame(() => inputAreaRef.current?.focus());
-  }, [agentCommandOptions, agentEntries, inputAreaRef, setActiveAgentId, setPendingAgentSelection, setValue]);
+  }, [agentCommandOptions, agentEntries, agentSlashCommandQuery, inputAreaRef, setActiveAgentId, setPendingAgentSelection, setValue]);
 
   const handleAutocompleteKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     if (isAgentCommandAutocompleteOpen) {
@@ -174,8 +218,12 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        setValue('');
-        onComposerDraftDiscarded?.();
+        if (agentSlashCommandQuery === null) {
+          setDirectAgentPickerValue(null);
+        } else {
+          setValue('');
+          onComposerDraftDiscarded?.();
+        }
         return true;
       }
     }
@@ -217,6 +265,7 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
   }, [
     agentMentionAutocomplete,
     agentCommandOptions.length,
+    agentSlashCommandQuery,
     handleAgentCommandOptionSelect,
     handleAgentMentionSelect,
     isAgentCommandAutocompleteOpen,
