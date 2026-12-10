@@ -5,10 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StreamRecoverySnapshot } from '../../../src/shared/contract';
 
-const ipcInvoke = vi.hoisted(() => vi.fn(async (
-  _channel: string,
-  _payload?: { sessionId?: string; runId?: string; abandonParked?: boolean },
-) => ({ message: 'Cancelled' })));
+const ipcInvoke = vi.hoisted(() => vi.fn(async () => ({ message: 'Cancelled' })));
 vi.mock('../../../src/renderer/services/ipcService', () => {
   const ipcService = { invoke: ipcInvoke, invokeDomain: vi.fn(async () => undefined), on: () => () => undefined };
   return { default: ipcService, ipcService, invoke: ipcInvoke };
