@@ -302,6 +302,20 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN leading heading carrie
       .toBe(`${heading}\n\n${fittingBullets}\n\n${EN_NOTE}`);
   });
 
+  it('summarizes bullets after consecutive bold titles with colons at the default limit', () => {
+    const heading = '**Weekly Update: Payments**';
+    const subheading = '**Rollout: Production**';
+    expect(softLimitChannelReply(`${heading}\n\n${subheading}\n\n${bullets.join('\n')}`, 150))
+      .toBe(`${heading}\n\n${fittingBullets}\n\n${EN_NOTE}`);
+  });
+
+  it('skips a colon-bearing subheading outside the width limit when looking for body text', () => {
+    const heading = '# Update';
+    const subheading = `**Rollout: ${'Production '.repeat(30).trim()}**`;
+    expect(softLimitChannelReply(`${heading}\n\n${subheading}\n\n${bullets.join('\n')}`, 150))
+      .toBe(`${heading}\n\n${fittingBullets}\n\n${EN_NOTE}`);
+  });
+
   it('summarizes a fully bold body after a Markdown heading with balanced markers', () => {
     const body = `**支付迁移已完成。${'后续细节'.repeat(100)}**`;
     expect(softLimitChannelReply(`# 标题\n\n${body}`, 150))

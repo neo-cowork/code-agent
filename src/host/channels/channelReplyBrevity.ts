@@ -181,13 +181,21 @@ export function softLimitChannelReply(text: string, limit: number): string {
     kept.push(paragraph);
     keptWidth = nextWidth;
   }
+  // 首个正文段前的标题可以有冒号。正文之后仍保留带冒号的加粗说明。
+  const firstBodyIndex = paragraphs.findIndex((paragraph) => !isDroppableHeading(paragraph, true));
   if (kept.length < paragraphs.length) {
-    while (kept.length > 0 && isDroppableHeading(kept[kept.length - 1], kept.length === 1)) kept.pop();
+    while (kept.length > 0) {
+      const last = kept.length - 1;
+      if (!isDroppableHeading(kept[last], firstBodyIndex === -1 || last < firstBodyIndex)) break;
+      kept.pop();
+    }
   }
   if (kept.length === 0) {
-    const body = isHeadingOnlyParagraph(paragraphs[0])
-      ? paragraphs.slice(1).find((paragraph) => !isDroppableHeading(paragraph))
-      : undefined;
+    const body = firstBodyIndex > 0
+      ? paragraphs[firstBodyIndex]
+      : firstBodyIndex === 0 && isHeadingOnlyParagraph(paragraphs[0])
+        ? paragraphs.slice(1).find((paragraph) => !isDroppableHeading(paragraph))
+        : undefined;
     if (body) {
       const remaining = limit - replyWidth(paragraphs[0]) - 1;   // 1 = `\n\n` 分隔符的显示宽度
       const lead = remaining > 0 ? bodyLeadWithin(body, remaining) : '';
