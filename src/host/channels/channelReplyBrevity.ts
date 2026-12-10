@@ -67,10 +67,25 @@ export function resolveChannelReplyLimit(configured: unknown): number {
     : CHANNEL_REPLY_CHAR_LIMIT_DEFAULT;
 }
 
-/** 单行 Markdown 标题段：trimmed 后只有一行且以 1–6 个 # 加空白起头 */
+/**
+ * 单行标题段：trimmed 后只有一行，是 1–6 个 # 加空白起头的 Markdown 标题，或整行是
+ * 一对 `**…**` / `__…__` 包住的加粗标题（行尾可再带冒号）。
+ */
 function isHeadingOnlyParagraph(paragraph: string): boolean {
   const trimmed = paragraph.trim();
-  return !trimmed.includes('\n') && /^#{1,6}\s/.test(trimmed);
+  if (trimmed.includes('\n')) return false;
+  return /^#{1,6}\s/.test(trimmed) || isBoldOnlyLine(trimmed.replace(/[：:]\s*$/, ''));
+}
+
+/**
+ * 整行是一对 `**…**` / `__…__` 的加粗标题：内部有可见文字，且不再含同一种定界符——
+ * `**A** and **B**`、`**Update** — three items` 这类夹着正文的行不算。
+ */
+function isBoldOnlyLine(line: string): boolean {
+  const marker = line.startsWith('**') ? '**' : line.startsWith('__') ? '__' : '';
+  if (!marker || !line.endsWith(marker)) return false;
+  const inner = line.slice(marker.length, line.length - marker.length);
+  return /[^\s*_]/.test(inner) && !inner.includes(marker);
 }
 
 /**

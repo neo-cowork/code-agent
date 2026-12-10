@@ -228,3 +228,23 @@ describe('channel soft limit measures display width, not characters', () => {
     expect(cut).toBe(`${'结论'.repeat(40)}\n\n${CHANNEL_REPLY_FULL_TEXT_NOTE}`);
   });
 });
+
+// N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN：单行纯加粗标题（`**Weekly Update**`）也算标题段——
+// 正文被截断时它不再作为孤标题留在群消息里；夹着正文的粗体行（`**A** and **B**`）不算。
+describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN bold heading is a heading', () => {
+  const ZH_NOTE = CHANNEL_REPLY_FULL_TEXT_NOTE;
+
+  it('① mixed bold body lines are not headings: they stay when trailing and are not replaced when leading', () => {
+    const long = `${'超长'.repeat(200)}`;
+    for (const mixed of ['**Update** — three items', '**A** and **B**']) {
+      expect(softLimitChannelReply(`结论先行。\n\n${mixed}\n\n${long}`, 150)).toBe(`结论先行。\n\n${mixed}\n\n${ZH_NOTE}`);
+      expect(softLimitChannelReply(`${mixed}\n\n${long}`, 150)).toBe(`${mixed}\n\n${ZH_NOTE}`);
+    }
+  });
+
+  it('② trailing bold orphan heading is dropped when its body was truncated away', () => {
+    const long = `${'超长'.repeat(200)}`;
+    expect(softLimitChannelReply(`结论先行。\n\n**详细对比**\n\n${long}`, 150)).toBe(`结论先行。\n\n${ZH_NOTE}`);
+    expect(softLimitChannelReply(`总结。\n\n**小节一**\n\n## 小节二\n\n${long}`, 150)).toBe(`总结。\n\n${ZH_NOTE}`);
+  });
+});
