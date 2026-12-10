@@ -614,9 +614,9 @@ export const PreviewPanel: React.FC = () => {
       void refreshFileMetadata(filePath);
     } catch (err) {
       logger.error('Failed to load file', err);
-      const errorFileName = toolScreenshotDisplayName(filePath, t.deliveryExperience, language) ?? basename(filePath);
-      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', errorFileName), pv.fileNotFoundNamed.replace('{name}', errorFileName));
-      setErrorState(message, detail);
+      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', basename(filePath)), pv.fileNotFoundNamed.replace('{name}', basename(filePath)));
+      const errorScreenshotName = toolScreenshotDisplayName(filePath, t.deliveryExperience, language);
+      setErrorState(errorScreenshotName ? message.replace(basename(filePath), errorScreenshotName) : message, detail);
     } finally {
       setIsLoading(false);
     }
@@ -724,7 +724,7 @@ export const PreviewPanel: React.FC = () => {
           type="button"
           onClick={() => void handleCopyPath()}
           className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-xs text-zinc-400 hover:bg-zinc-700/60 hover:text-zinc-200"
-          title={screenshotLabel ?? (previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title))}
+          title={previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title)}
           aria-label={pv.copyPath}
         >
           {isVirtual || !previewFilePath

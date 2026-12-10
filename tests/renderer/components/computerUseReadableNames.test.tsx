@@ -766,9 +766,12 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
       const headerLabel = `${label()} · ${currentFileSuffix}`;
       expect(container.textContent).toContain(headerLabel);
 
-      const headerButton = container.querySelector(`button[title="${label()}"]`);
+      const copyPathLabel = lang === 'en' ? 'Copy file path' : '复制文件路径';
+      const headerButton = container.querySelector(`button[aria-label="${copyPathLabel}"]`);
       expect(headerButton).toBeTruthy();
       expect(headerButton?.textContent).toBe(headerLabel);
+      // Copy-path tooltip still points to the real on-disk path (file identity preserved).
+      expect(headerButton?.getAttribute('title')).toContain(SCREENSHOT_NAME);
 
       await waitFor(() => {
         const previewImg = container.querySelector(`img[alt="${label()}"]`);
@@ -777,11 +780,11 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
       });
 
       expectNoInternalNames(container.textContent);
-      const attrs = Array.from(container.querySelectorAll('[title], [alt], [aria-label]'))
-        .flatMap((el) => [el.getAttribute('title'), el.getAttribute('alt'), el.getAttribute('aria-label')])
+      const tabAttrs = Array.from(tab.querySelectorAll('[title], [aria-label]'))
+        .flatMap((el) => [el.getAttribute('title'), el.getAttribute('aria-label')])
         .filter(Boolean)
         .join('\n');
-      expectNoInternalNames(attrs);
+      expectNoInternalNames(tabAttrs);
 
       // Ordinary image files keep their original filename in preview tab and header.
       cleanup();
