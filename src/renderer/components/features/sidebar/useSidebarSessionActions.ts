@@ -21,7 +21,8 @@ import type {
   SidebarProjectMeta,
 } from '../../../utils/sidebarProjectSummary';
 import { holdComposerDraftForNextSession, releaseComposerDraftHold } from '../chat/ChatInput/composerDraftStore';
-import { pickWorkingDirectory } from '../../../services/workingDirectoryPicker';
+import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
+import { isWebMode } from '../../../utils/platform';
 
 const SIDEBAR_GROUP_COLLAPSE_DELAY_MS = 160;
 
@@ -203,6 +204,10 @@ export function useSidebarSessionActions(
 
   const handleNewIndependentSpace = useCallback(async () => {
     if (isCreatingSession || creatingWorkspaceKey) {
+      return;
+    }
+    if (isWebMode()) {
+      showWebDirectoryPickerHint(t.settings.workspace.actions.reselectWebHint);
       return;
     }
     try {
