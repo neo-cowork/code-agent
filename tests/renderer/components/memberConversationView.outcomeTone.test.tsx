@@ -280,6 +280,24 @@ describe.each(CASES)('成员页最近动作按结局换词形 ($locale)', ({ t, 
     expect(rows).toEqual([humanize.readFallback, humanize.listDirWorking, humanize.searchFallback]);
   });
 
+  it('expert member: an evicted failed Read never becomes a successful action', async () => {
+    const searches = Array.from({ length: 60 }, (_, index) => call(`g${index}`, 'Glob', { pattern: '*.csv' }));
+    const rows = await openExpertMember({
+      calls: [MISSING_LEDGER_READ('r-missing'), ...searches],
+      results: [ranAndFailed('r-missing'), ...searches.map(({ id }) => succeeded(id))],
+    });
+    expect(rows).toEqual([humanize.searchFallback]);
+  });
+
+  it('expert member: an attempted Write failure uses failure wording', async () => {
+    const rows = await openExpertMember({
+      calls: [call('w-failed', 'Write', { file_path: 'summary.md', content: 'Summary' })],
+      results: [ranAndFailed('w-failed')],
+    });
+    expect(rows).toEqual([t === zh ? '写入文件未成功' : 'Could not write a file']);
+    expect(rows.join(' ')).not.toContain(humanize.writeFallback);
+  });
+
   it('expert member: a snapshot without per-call outcomes keeps the old completed wording', async () => {
     const rows = await openExpertMember(expertFailedAndDenied(words), {
       currentTokens: 1, maxTokens: 10, usagePercent: 1, messageCount: 1, warningLevel: 'normal', lastUpdated: 1,

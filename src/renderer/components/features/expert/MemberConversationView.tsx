@@ -294,7 +294,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // 过一遍聊天流那套 humanizeToolStep；没有 args 时它落到各类目的人话兜底句。
   // 结局（失败 / 未执行）随快照带来：Bash 看 bashSteps 自己的标记，其余工具按 toolSteps 里这个工具名
   // 分成的几段各占一行（结局变了才另起一行，没读到的那次不会被之后读到的那次盖掉）；
-  // 来源没带结局（toolSteps 缺席、或这一段结果还没到）就是旧的完成词形。
+  // 只有旧快照没有 toolSteps 时才按工具名回退。已淘汰的结局不从 tools 补回。
   const recentActions = useMemo(() => {
     const snapshot = liveContextSnapshot ?? agent?.contextSnapshot;
     // 去重后的 tools 会把多条 Bash 折成一个名字；每次 Bash 的 description 随快照带来，
@@ -308,7 +308,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       const [status, renderContext] = stepRender(outcome, isBashToolName(tool));
       return { key, label: humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext) };
     };
-    return [...(snapshot?.tools ?? [])].reverse().flatMap((tool, index) => (
+    const tools = snapshot?.toolSteps ? [...runs.keys()].slice(-6) : snapshot?.tools ?? [];
+    return [...tools].reverse().flatMap((tool, index) => (
       isBashToolName(tool) && bashRows.length > 0
         ? bashRows
         : (runs.get(tool) ?? [undefined]).map((outcome, run) => toolRow(tool, `${tool}-${index}-${run}`, outcome))
