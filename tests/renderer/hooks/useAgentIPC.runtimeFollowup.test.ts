@@ -1,10 +1,21 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Message, Session } from '../../../src/shared/contract';
 import {
   getAgentSendFailureMessage,
   isSessionBusyRunConflict,
   isRuntimeBusyStatus,
 } from '../../../src/renderer/hooks/agent/agentRuntimeFollowup';
+import { useAgent } from '../../../src/renderer/hooks/useAgent';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { usePendingStopStore } from '../../../src/renderer/stores/pendingStopStore';
+import { useServerConnectionStore } from '../../../src/renderer/stores/serverConnectionStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useStreamingMessageAccumulatorStore } from '../../../src/renderer/stores/streamingMessageAccumulatorStore';
+import { useTaskStore } from '../../../src/renderer/stores/taskStore';
+import { useTerminalRunGuardStore } from '../../../src/renderer/stores/terminalRunGuardStore';
 import { httpFailureMessage } from '../../../src/renderer/utils/httpFailureMessage';
 import { getRuntimeFollowupFailureMessage } from '../../../src/renderer/hooks/agent/useAgentIPC';
 
@@ -148,5 +159,424 @@ describe('runtime follow-up helpers', () => {
     expect(getAgentSendFailureMessage(Object.assign(new Error(copy), { code: 'HTTP_409' }))).toBe(copy);
     expect(httpFailureMessage({ status: 409, code: 'RUN_SESSION_CONFLICT', language: 'zh' })).toBe(copy);
     expect(httpFailureMessage({ status: 409, language: 'zh' })).toBe('上一轮还没结束，请稍候再发送。');
+  });
+});
+
+describe('in-flight send-message stop latch and automatic cancel replay', () => {
+  const SESSION_ID = 'session-stop-while-sending';
+  const ipcListeners = new Map<string, Set<(payload: unknown) => void>>();
+  const invokeMock = vi.fn();
+  const domainInvokeMock = vi.fn(async () => ({ success: true, data: [] }));
+  let eventSeq = 0;
+
+  function installBridge(): void {
+    const on = (channel: string, callback: (payload: unknown) => void) => {
+      const bucket = ipcListeners.get(channel) ?? new Set<(payload: unknown) => void>();
+      bucket.add(callback);
+      ipcListeners.set(channel, bucket);
+      return () => bucket.delete(callback);
+    };
+    const bridge = {
+      invoke: invokeMock,
+      on,
+      off: () => undefined,
+    };
+    Object.assign(window, {
+      codeAgentAPI: bridge,
+      electronAPI: bridge,
+      domainAPI: { invoke: domainInvokeMock },
+    });
+  }
+
+  function emitAgentEvent(
+    type: string,
+    data: Record<string, unknown>,
+    sessionId = SESSION_ID,
+  ): void {
+    const bucket = ipcListeners.get('agent:event');
+    if (!bucket || bucket.size === 0) {
+      throw new Error('Expected active agent:event listener');
+    }
+    const payload = type === 'stream_end'
+      ? { type, sessionId, data: { sessionId, ...data } }
+      : {
+          type,
+          sessionId,
+          streamEpoch: 'http:stop-while-sending',
+          seq: ++eventSeq,
+          data: { sessionId, ...data },
+        };
+    act(() => {
+      for (const listener of bucket) {
+        listener(payload);
+      }
+    });
+  }
+
+  function resetStores(): void {
+    eventSeq = 0;
+    ipcListeners.clear();
+    invokeMock.mockReset();
+    domainInvokeMock.mockReset();
+    domainInvokeMock.mockResolvedValue({ success: true, data: [] });
+    window.sessionStorage.clear();
+
+    const priorMessages: Message[] = [
+      {
+        id: 'user-prior-1',
+        role: 'user',
+        content: '整理上周项目例会纪要',
+        timestamp: 1_000,
+      },
+      {
+        id: 'assistant-prior-1',
+        role: 'assistant',
+        content: '已完成上周项目例会纪要整理。',
+        timestamp: 2_000,
+      },
+    ];
+    const baseSession: Session = {
+      id: SESSION_ID,
+      title: '会议纪要整理',
+      modelConfig: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      status: 'idle',
+      messageCount: 2,
+      turnCount: 1,
+    } as Session;
+
+    useTerminalRunGuardStore.setState({
+      terminalBySession: new Map(),
+      unendedRuns: new Set(),
+    });
+    useStreamingMessageAccumulatorStore.setState({ entries: {} });
+    usePendingStopStore.setState({ entries: {} });
+    useServerConnectionStore.setState({
+      status: 'ok',
+      eventStreamRevision: 1,
+      retryState: 'idle',
+    });
+    useAppStore.setState({
+      language: 'zh',
+      isProcessing: false,
+      processingSessionIds: new Set(),
+    });
+    useTaskStore.setState({ sessionStates: {} });
+    useSessionStore.setState({
+      currentSessionId: SESSION_ID,
+      sessions: [baseSession],
+      messages: priorMessages,
+      todos: [],
+      sessionTasks: [],
+      streamSnapshot: null,
+      isLoading: false,
+      isHydratingSession: false,
+      runningSessionIds: new Set(),
+      error: null,
+    });
+    installBridge();
+  }
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it.each([
+    {
+      caseId: 'no-active-run',
+      label: 'No active run',
+      firstCancelResponse: { message: 'No active run' },
+    },
+    {
+      caseId: 'live-no-active-agent',
+      label: 'live route NO_ACTIVE_RUN',
+      firstCancelResponse: { message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' },
+    },
+  ])('latches Stop during pending agent:send-message ($label), replays agent:cancel once send resolves, and prevents relapsing to running or streaming reply text', async ({ caseId, firstCancelResponse }) => {
+    resetStores();
+    const clientMessageId = `user-inflight-${caseId}`;
+
+    let resolveSendMessage: (() => void) | undefined;
+    let firstCancelResolved!: () => void;
+    const firstCancelDone = new Promise<void>((resolve) => {
+      firstCancelResolved = resolve;
+    });
+    let cancelCallCount = 0;
+
+    invokeMock.mockImplementation((channel: string) => {
+      if (channel === 'agent:send-message') {
+        return new Promise<undefined>((resolve) => {
+          resolveSendMessage = () => resolve(undefined);
+        });
+      }
+      if (channel === 'agent:cancel') {
+        cancelCallCount += 1;
+        if (cancelCallCount === 1) {
+          queueMicrotask(firstCancelResolved);
+          return Promise.resolve(firstCancelResponse);
+        }
+        return Promise.resolve({
+          message: 'Cancelled',
+          runId: `run-latched-${caseId}`,
+          sessionId: SESSION_ID,
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const hook = renderHook(() => useAgent());
+
+    let sendPromise!: Promise<unknown>;
+    try {
+      act(() => {
+        sendPromise = hook.result.current.sendMessage({
+          sessionId: SESSION_ID,
+          clientMessageId,
+          content: 'Write 25 concise meeting-facilitation checklist tips in plain text without using tools',
+        });
+      });
+
+      await vi.waitFor(() => {
+        expect(
+          invokeMock.mock.calls.filter((call) => call[0] === 'agent:send-message'),
+        ).toHaveLength(1);
+      });
+      expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(true);
+      expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('running');
+
+      let cancelPromise!: Promise<void>;
+      act(() => {
+        cancelPromise = hook.result.current.cancel();
+      });
+      await firstCancelDone;
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const midSendCancelCount = invokeMock.mock.calls.filter((call) => call[0] === 'agent:cancel').length;
+      const midSendStatus = useTaskStore.getState().sessionStates[SESSION_ID]?.status;
+      const midSendProcessing = useAppStore.getState().isSessionProcessing(SESSION_ID);
+
+      // Resolve send-message and push live run kickoff / chunk events.
+      await act(async () => {
+        resolveSendMessage?.();
+        await Promise.all([sendPromise, cancelPromise]);
+      });
+
+      emitAgentEvent('turn_start', { turnId: `turn-aborted-${caseId}` });
+      emitAgentEvent('stream_chunk', {
+        turnId: `turn-aborted-${caseId}`,
+        content: '1. Define the meeting objective before sending invites.',
+      });
+
+      const statusAfterStreamChunk = useTaskStore.getState().sessionStates[SESSION_ID]?.status;
+      const processingAfterStreamChunk = useAppStore.getState().isSessionProcessing(SESSION_ID);
+
+      emitAgentEvent('stream_end', {});
+
+      expect(midSendCancelCount).toBe(1);
+      expect(midSendStatus).toBe('cancelling');
+      expect(midSendProcessing).toBe(true);
+
+      const cancelCalls = invokeMock.mock.calls.filter((call) => call[0] === 'agent:cancel');
+      expect(cancelCalls.length).toBeGreaterThanOrEqual(2);
+      expect(cancelCalls[0]).toEqual(['agent:cancel', { sessionId: SESSION_ID }]);
+      expect(cancelCalls[1]).toEqual(['agent:cancel', { sessionId: SESSION_ID }]);
+
+      expect(statusAfterStreamChunk).toBe('cancelled');
+      expect(processingAfterStreamChunk).toBe(false);
+      expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('cancelled');
+      expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
+      expect(useTerminalRunGuardStore.getState().hasTerminal(SESSION_ID)).toBe(true);
+
+      const messages = useSessionStore.getState().messages;
+      const sentUser = messages.find((msg) => msg.id === clientMessageId);
+      expect(sentUser?.metadata?.workbench?.runCancellation?.status).toBe('cancelled');
+      const assistantAfterSent = messages.slice(messages.findIndex((msg) => msg.id === clientMessageId) + 1)
+        .filter((msg) => msg.role === 'assistant');
+      expect(assistantAfterSent).toHaveLength(0);
+      expect(messages.some((msg) => msg.content.includes('Define the meeting objective'))).toBe(false);
+      expect(messages.find((msg) => msg.id === 'assistant-prior-1')?.content).toBe('已完成上周项目例会纪要整理。');
+    } finally {
+      resolveSendMessage?.();
+    }
+  });
+
+  it('converges to cancelled when turn_start arrives before replayed cancel settles, then allows the next normal send to stream', async () => {
+    resetStores();
+
+    let resolveSendMessage!: () => void;
+    let resolveSecondCancel!: (value: { message: string; runId: string; sessionId: string }) => void;
+    let cancelCallCount = 0;
+
+    invokeMock.mockImplementation((channel: string) => {
+      if (channel === 'agent:send-message') {
+        const sendCalls = invokeMock.mock.calls.filter((call) => call[0] === 'agent:send-message').length;
+        if (sendCalls === 1) {
+          return new Promise<undefined>((resolve) => {
+            resolveSendMessage = () => resolve(undefined);
+          });
+        }
+        return Promise.resolve(undefined);
+      }
+      if (channel === 'agent:cancel') {
+        cancelCallCount += 1;
+        if (cancelCallCount === 1) {
+          return Promise.resolve({ message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' });
+        }
+        if (cancelCallCount === 2) {
+          return new Promise((resolve) => {
+            resolveSecondCancel = resolve;
+          });
+        }
+        return Promise.resolve({
+          message: 'Cancelled',
+          runId: 'run-fenced-2',
+          sessionId: SESSION_ID,
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const hook = renderHook(() => useAgent());
+
+    let firstSendPromise!: Promise<unknown>;
+    act(() => {
+      firstSendPromise = hook.result.current.sendMessage({
+        sessionId: SESSION_ID,
+        clientMessageId: 'user-inflight-race',
+        content: 'Draft 20 onboarding checklist items',
+      });
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        invokeMock.mock.calls.filter((call) => call[0] === 'agent:send-message'),
+      ).toHaveLength(1);
+    });
+
+    let cancelPromise!: Promise<void>;
+    act(() => {
+      cancelPromise = hook.result.current.cancel();
+    });
+
+    await vi.waitFor(() => {
+      expect(cancelCallCount).toBe(1);
+    });
+
+    act(() => {
+      resolveSendMessage();
+    });
+
+    await vi.waitFor(() => {
+      expect(cancelCallCount).toBe(2);
+    });
+
+    // Server starts emitting turn_start while cancel #2 is in-flight, and cancel #2 returns 202 cancel_requested.
+    emitAgentEvent('turn_start', { turnId: 'turn-mid-cancel' });
+    expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('cancelling');
+
+    await act(async () => {
+      resolveSecondCancel({
+        message: 'cancel_requested',
+        runId: 'run-fenced-2',
+        sessionId: SESSION_ID,
+      });
+      await Promise.all([firstSendPromise, cancelPromise]);
+    });
+
+    // Trailing stream_chunk after settlement must not flip back to running or accumulate text.
+    emitAgentEvent('stream_chunk', {
+      turnId: 'turn-mid-cancel',
+      content: 'Should not appear after stop',
+    });
+
+    const cancelCalls = invokeMock.mock.calls.filter((call) => call[0] === 'agent:cancel');
+    expect(cancelCalls).toHaveLength(3);
+    expect(cancelCalls[2]).toEqual([
+      'agent:cancel',
+      { runId: 'run-fenced-2', sessionId: SESSION_ID },
+    ]);
+    expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('cancelled');
+    expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
+    expect(
+      useSessionStore.getState().messages.some((msg) => msg.content.includes('Should not appear')),
+    ).toBe(false);
+
+    // Follow-up normal send on the same session must still stream normally.
+    await act(async () => {
+      await hook.result.current.sendMessage({
+        sessionId: SESSION_ID,
+        clientMessageId: 'user-followup-normal',
+        content: 'Give a one-line greeting',
+      });
+    });
+
+    emitAgentEvent('turn_start', { turnId: 'turn-normal-2' });
+    emitAgentEvent('stream_chunk', { turnId: 'turn-normal-2', content: 'Hello team!' });
+    emitAgentEvent('agent_complete', {});
+
+    expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
+    expect(
+      useSessionStore.getState().messages.find((msg) => msg.id === 'turn-normal-2')?.content,
+    ).toBe('Hello team!');
+  });
+
+  it('clears the in-flight send generation cleanly without replaying cancel if agent:send-message rejects', async () => {
+    resetStores();
+
+    let rejectSendMessage!: (reason: unknown) => void;
+    let firstCancelResolved!: () => void;
+    const firstCancelDone = new Promise<void>((resolve) => {
+      firstCancelResolved = resolve;
+    });
+
+    invokeMock.mockImplementation((channel: string) => {
+      if (channel === 'agent:send-message') {
+        return new Promise<undefined>((_, reject) => {
+          rejectSendMessage = reject;
+        });
+      }
+      if (channel === 'agent:cancel') {
+        queueMicrotask(firstCancelResolved);
+        return Promise.resolve({ message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const hook = renderHook(() => useAgent());
+
+    let sendPromise!: Promise<unknown>;
+    act(() => {
+      sendPromise = hook.result.current.sendMessage({
+        sessionId: SESSION_ID,
+        clientMessageId: 'user-inflight-fail',
+        content: 'Draft sprint review notes',
+      });
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        invokeMock.mock.calls.filter((call) => call[0] === 'agent:send-message'),
+      ).toHaveLength(1);
+    });
+
+    let cancelPromise!: Promise<void>;
+    act(() => {
+      cancelPromise = hook.result.current.cancel();
+    });
+    await firstCancelDone;
+
+    await act(async () => {
+      rejectSendMessage(Object.assign(new Error('Internal Server Error'), { status: 500 }));
+      await Promise.all([sendPromise, cancelPromise]);
+    });
+
+    expect(
+      invokeMock.mock.calls.filter((call) => call[0] === 'agent:cancel'),
+    ).toHaveLength(1);
+    expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
+    expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('error');
   });
 });
