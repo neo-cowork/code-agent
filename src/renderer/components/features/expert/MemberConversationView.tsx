@@ -337,11 +337,11 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           <div className="mx-auto max-w-3xl space-y-4 py-4 text-sm">
             <section data-testid="member-dispatched-task">
               <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
-              <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">{text.noTask}</div>
+              <div className="truncate rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">{text.noTask}</div>
             </section>
             <section data-testid="member-final-output">
               <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.output}</h3>
-              <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">{text.noOutput}</div>
+              <div className="truncate rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">{text.noOutput}</div>
             </section>
           </div>
         </div>
