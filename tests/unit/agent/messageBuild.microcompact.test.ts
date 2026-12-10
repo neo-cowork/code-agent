@@ -48,6 +48,15 @@ function makeRuntime(agentId: string | undefined, auxiliaryRun = false): Runtime
   } as unknown as RuntimeContext;
 }
 
+function contentOf(
+  messages: Awaited<ReturnType<ContextAssembly['buildModelMessages']>>,
+  originMessageId: string,
+): unknown {
+  const index = messages.modelMessageSourceIds.indexOf(originMessageId);
+  expect(index, originMessageId).toBeGreaterThanOrEqual(0);
+  return messages[index].content;
+}
+
 afterEach(() => {
   setCompressionPipelineOverride(undefined);
 });
@@ -97,6 +106,50 @@ describe('buildModelMessages microcompact main-thread boundary', () => {
     expect(runtime.contextHealth.compressionState.getCommitsByLayer('microcompact')).toHaveLength(1);
     expect(messages.find((message) => message.role === 'tool')?.content)
       .toBe('Report entry\n\n'.repeat(280));
+  });
+
+  it('keeps hot-cache microcompact compressed after the 30 second compression cache expires', async () => {
+    const runtime = makeRuntime('default');
+    const timestamp = runtime.messages[0].timestamp;
+    const output = '    Report    entry\n\n\n'.repeat(280);
+    const compactedOutput = 'Report entry\n\n'.repeat(280);
+    runtime.messages[0].content = 'Summarize the report. ' + 'context '.repeat(1450);
+    runtime.messages.push(
+      {
+        id: 'call', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'report', name: 'Bash', arguments: { command: 'cat report.txt' } }],
+      },
+      {
+        id: 'result', role: 'tool', content: output, timestamp,
+        toolResults: [{ toolCallId: 'report', success: true, output }],
+      },
+    );
+    setCompressionPipelineOverride(true);
+    const assembly = new ContextAssembly(runtime);
+    const evaluate = vi.spyOn(runtime.compressionPipeline, 'evaluate');
+
+    const first = await assembly.buildModelMessages();
+
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(contentOf(first, 'result')).toBe(compactedOutput);
+    expect(runtime.contextHealth.compressionState.getCommitsByLayer('microcompact')).toHaveLength(1);
+
+    const afterCacheExpiry = vi.spyOn(Date, 'now').mockImplementation(() => timestamp + 40_000);
+    let second: Awaited<ReturnType<ContextAssembly['buildModelMessages']>>;
+    try {
+      second = await assembly.buildModelMessages();
+    } finally {
+      afterCacheExpiry.mockRestore();
+    }
+
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    const secondTranscript = evaluate.mock.calls[1][0] as Array<{ id: string; content: string }>;
+    expect(secondTranscript.find((entry) => entry.id === 'result::tool-result::report')?.content)
+      .toBe(output);
+    expect(contentOf(second, 'result')).toBe(compactedOutput);
+    expect(runtime.contextHealth.compressionState.getCommitsByLayer('microcompact')).toHaveLength(1);
+    expect(runtime.messages.find((message) => message.id === 'result')?.toolResults?.[0].output)
+      .toBe(output);
   });
 
   it('commits cold-cache microcompact for a default main session after five idle minutes', async () => {
@@ -165,12 +218,7 @@ describe('buildModelMessages microcompact main-thread boundary', () => {
     ]);
     // L0/L1/L2 record a commit of their own whenever they rewrite a message.
     expect(compressionState.getCommitLog()).toHaveLength(1);
-    const contentOf = (originMessageId: string): unknown => {
-      const index = messages.modelMessageSourceIds.indexOf(originMessageId);
-      expect(index, originMessageId).toBeGreaterThanOrEqual(0);
-      return messages[index].content;
-    };
-    expect(contentOf('result-report')).toBe('Report entry\n\n'.repeat(80));
+    expect(contentOf(messages, 'result-report')).toBe('Report entry\n\n'.repeat(80));
     for (const [originMessageId, content] of [
       ['result-kept', keptOutput],
       ['user-paste', recentPaste],
@@ -180,7 +228,7 @@ describe('buildModelMessages microcompact main-thread boundary', () => {
       ['result-appendix', recentOutput],
       ['reply-appendix', 'Appendix summarized.'],
     ] as const) {
-      expect(contentOf(originMessageId), originMessageId).toBe(content);
+      expect(contentOf(messages, originMessageId), originMessageId).toBe(content);
     }
   });
 });

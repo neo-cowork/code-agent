@@ -7,10 +7,11 @@
 // 保存后出 SavedRoutineRestate）。
 // ============================================================================
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chatInputZh } from '../../../src/renderer/i18n/chatInput';
 import type { CronJobDefinition } from '../../../src/shared/contract';
+import { UNSORTED_PROJECT_ID, UNSORTED_PROJECT_NAME } from '../../../src/shared/contract/project';
 
 const mocks = vi.hoisted(() => ({
   listJobs: vi.fn(),
@@ -59,6 +60,7 @@ vi.mock('../../../src/renderer/components/features/cron/useChannelCatalog', () =
 
 import { CronSimpleCreate } from '../../../src/renderer/components/features/cron/CronSimpleCreate';
 import { CronJobEditor } from '../../../src/renderer/components/features/cron/CronJobEditor';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 
 /** 无角色任务（createJob 的返回）：简易创建/手动表单的缺省产物。 */
@@ -109,10 +111,38 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState({ language: 'zh' });
   vi.clearAllMocks();
 });
 
 describe('CronSimpleCreate · 无角色任务先复述后保存', () => {
+  it.each([
+    { projectId: UNSORTED_PROJECT_ID, label: 'Unsorted' },
+    { projectId: 'custom-project', label: UNSORTED_PROJECT_NAME },
+  ])('English pending archive shows $label for $projectId', async ({ projectId, label }) => {
+    useAppStore.setState({ language: 'en' });
+    mocks.listProjects.mockResolvedValue([
+      { id: UNSORTED_PROJECT_ID, name: UNSORTED_PROJECT_NAME },
+      { id: 'custom-project', name: UNSORTED_PROJECT_NAME },
+    ]);
+    render(<CronSimpleCreate onDone={vi.fn()} />);
+
+    const option = await screen.findByRole('option', { name: label });
+    fireEvent.change(option.closest('select')!, { target: { value: projectId } });
+    fireEvent.change(screen.getByPlaceholderText(/Read competitor updates/), {
+      target: { value: 'Tidy my downloads folder every night' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create automation' }));
+
+    await waitFor(() => expect(pendingRowValue('archive')).toBe(label));
+    expect(mocks.createJob).not.toHaveBeenCalled();
+    expect(mocks.listProjects).toHaveBeenCalledTimes(2);
+
+    act(() => useAppStore.setState({ language: 'zh' }));
+    expect(pendingRowValue('archive')).toBe('未分类');
+    expect(mocks.listProjects).toHaveBeenCalledTimes(2);
+  });
+
   it('提交后出四行复述卡（含兜底通知句），createJob 不被调用', async () => {
     const onDone = vi.fn();
     render(<CronSimpleCreate onDone={onDone} />);
