@@ -89,7 +89,13 @@ export function useChatInputEnvelope(params: UseChatInputEnvelopeParams): BuildE
     if (selectedAgentOverride !== undefined) {
       selectedAgent = selectedAgentOverride ?? undefined;
     } else if (hasExplicitAgentSelection && pendingAgentSelection?.id === preferredAgentId) {
-      selectedAgent = pendingAgentSelection;
+      // 面板（slash / @专家行 / /agent 面板）选中专家时已立即 setActiveAgentId 写入会话芯片；
+      // 后续普通发送未传 override 时按会话已绑定芯片（agent_chip）上报，避免被当成本轮命令改选。
+      selectedAgent = preferredAgentIdOverride === undefined
+        && activeAgentId !== null
+        && pendingAgentSelection.id === activeAgentId
+        ? { ...pendingAgentSelection, via: 'agent_chip' }
+        : pendingAgentSelection;
     } else if (hasExplicitAgentSelection && preferredAgent) {
       selectedAgent = {
         id: preferredAgent.id,
