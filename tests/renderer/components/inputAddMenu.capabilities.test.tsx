@@ -210,16 +210,18 @@ describe('InputAddMenu 能力入口', () => {
     const trigger = screen.getByRole('button', { name: '更多输入选项' });
     fireEvent.click(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(trigger);
 
     // IME composing Escape must not close menu
     const composingEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true });
-    document.dispatchEvent(composingEvent);
+    fireEvent(trigger, composingEvent);
+    expect(composingEvent.defaultPrevented).toBe(false);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.keyDown(document, { key: 'Escape', keyCode: 229 });
+    fireEvent.keyDown(trigger, { key: 'Escape', keyCode: 229 });
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
     // Plain Escape closes main menu and falls back to trigger button when no composer exists
-    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.keyDown(trigger, { key: 'Escape' });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', { name: /技能/ })).toBeNull();
     expect(document.activeElement).toBe(trigger);
