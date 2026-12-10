@@ -19,12 +19,20 @@ import { usePendingStopStore } from '../../stores/pendingStopStore';
 import { useServerConnectionStore } from '../../stores/serverConnectionStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useTaskStore } from '../../stores/taskStore';
+import { useTerminalRunGuardStore } from '../../stores/terminalRunGuardStore';
 import { createLogger } from '../../utils/logger';
 import { useSessionTurnActive } from '../useSessionTurnActive';
 import {
   getLatestNonMetaUserMessageId,
+  hasActiveInFlightSendStop,
+  isInFlightSendStopCancellationActive,
+  isNoActiveRunCancelResponse,
+  latchInFlightAgentSendStop,
+  markInFlightAgentSendStopSettled,
   markLatestUserMessageRunCancelled,
+  releaseInFlightAgentSendCancellingHold,
   requestCancelUntilSettled,
+  waitForCancelRetryPoll,
   type CancelSettlementResponse,
 } from './agentRuntimeFollowup';
 
@@ -104,85 +112,125 @@ function resolveKnownRunId(sessionId: string, explicitRunId?: string): string | 
   return undefined;
 }
 
+type DeliverAgentCancelOutcome = 'settled' | 'already_settled' | 'offline' | 'http_error';
+
+const activeCancelDeliveries = new Map<string, Promise<DeliverAgentCancelOutcome>>();
+
 export async function deliverAgentCancel(input: {
   sessionId: string;
   runId?: string;
   userMessageId?: string | null;
   setSessionProcessing: (sessionId: string, processing: boolean) => void;
-}): Promise<'settled' | 'already_settled' | 'offline' | 'http_error'> {
+}): Promise<DeliverAgentCancelOutcome> {
   const { sessionId, setSessionProcessing } = input;
-  const sessionStore = useSessionStore.getState();
-  const userMessageId = input.userMessageId !== undefined
-    ? input.userMessageId
-    : getLatestNonMetaUserMessageId(sessionStore.messages);
-  const resume = sessionStore.sessions.find((session) => session.id === sessionId)?.durableResume;
-  let knownRunId = resolveKnownRunId(sessionId, input.runId) ?? (resume?.quotaWait ? resume.runId : undefined);
+  const latchedSend = latchInFlightAgentSendStop(sessionId);
+  const existingDelivery = activeCancelDeliveries.get(sessionId);
+  if (existingDelivery) {
+    return existingDelivery;
+  }
 
-  const currentState = useTaskStore.getState().sessionStates[sessionId];
-  useTaskStore.getState().updateSessionState(sessionId, {
-    ...currentState,
-    status: 'cancelling',
-  });
+  const runDelivery = async (): Promise<DeliverAgentCancelOutcome> => {
+    const sessionStore = useSessionStore.getState();
+    const userMessageId = input.userMessageId !== undefined
+      ? input.userMessageId
+      : (latchedSend?.clientMessageId ?? getLatestNonMetaUserMessageId(sessionStore.messages));
+    const resume = sessionStore.sessions.find((session) => session.id === sessionId)?.durableResume;
+    let knownRunId = resolveKnownRunId(sessionId, input.runId) ?? (resume?.quotaWait ? resume.runId : undefined);
 
-  try {
-    const confirmed = await requestCancelUntilSettled({
-      sessionId,
-      runId: knownRunId,
-      onRunId: (runId) => {
-        knownRunId = runId;
-      },
-      requestCancel: invokeAgentCancel,
-      isCancellationActive: () => (
-        useTaskStore.getState().sessionStates[sessionId]?.status === 'cancelling'
-      ),
-      wait: () => new Promise((resolve) => setTimeout(resolve, 250)),
+    const currentState = useTaskStore.getState().sessionStates[sessionId];
+    useTaskStore.getState().updateSessionState(sessionId, {
+      ...currentState,
+      status: 'cancelling',
     });
 
-    usePendingStopStore.getState().clear(sessionId);
-    if (confirmed) {
-      markLatestUserMessageRunCancelled(Date.now(), sessionId, userMessageId);
-      useTaskStore.getState().updateSessionState(sessionId, { status: 'cancelled' });
-      setSessionProcessing(sessionId, false);
-      // A same-timestamp list refresh can otherwise preserve the cancelled wait.
-      clearCancelledQuotaWait(sessionId, knownRunId);
-      if (typeof window !== 'undefined' && window.domainAPI) {
-        void useSessionStore.getState().loadSessions({ silent: true });
-      }
-      return 'settled';
-    }
-    return 'already_settled';
-  } catch (error) {
-    if (error instanceof CancelTransportError) {
-      const intent = {
+    try {
+      const confirmed = await requestCancelUntilSettled({
         sessionId,
-        userMessageId,
-        ...(knownRunId ? { runId: knownRunId } : {}),
-        at: Date.now(),
-      };
-      if (error.status === null) {
-        // 离线/网络层拒收：保持 cancelling 态与 pending 意图，连上后自动补发。
-        const currentRevision = useServerConnectionStore.getState().eventStreamRevision;
-        usePendingStopStore.getState().recordPending(intent, currentRevision);
-        logger.info('Queued stop while offline', {
-          sessionId,
-          runId: knownRunId ?? null,
-          userMessageId,
-        });
-        return 'offline';
-      }
-      // HTTP 非 2xx：明确展示失败行 + 「重试停止」，不得谎报已取消。
-      usePendingStopStore.getState().markFailed(intent);
-      if (useAppStore.getState().isSessionProcessing(sessionId)) {
-        useTaskStore.getState().updateSessionState(sessionId, { status: 'running' });
-      }
-      logger.warn('Cancel request failed with HTTP status', {
-        sessionId,
-        status: error.status,
+        runId: knownRunId,
+        onRunId: (runId) => {
+          knownRunId = runId;
+        },
+        requestCancel: async (selector) => {
+          const response = await invokeAgentCancel(selector);
+          if (isNoActiveRunCancelResponse(response) && hasActiveInFlightSendStop(sessionId)) {
+            logger.debug('Holding latched stop while send-message registers active run', {
+              sessionId,
+              generation: latchedSend?.generation ?? null,
+            });
+          }
+          return response;
+        },
+        isCancellationActive: () => (
+          useTaskStore.getState().sessionStates[sessionId]?.status === 'cancelling'
+          || isInFlightSendStopCancellationActive(sessionId)
+        ),
+        wait: () => waitForCancelRetryPoll(sessionId),
       });
-      return 'http_error';
+
+      usePendingStopStore.getState().clear(sessionId);
+      if (confirmed) {
+        const settledAt = Date.now();
+        markInFlightAgentSendStopSettled(sessionId, latchedSend?.generation, settledAt);
+        useTerminalRunGuardStore.getState().markTerminal(sessionId, settledAt);
+        markLatestUserMessageRunCancelled(settledAt, sessionId, userMessageId);
+        useTaskStore.getState().updateSessionState(sessionId, { status: 'cancelled' });
+        setSessionProcessing(sessionId, false);
+        clearCancelledQuotaWait(sessionId, knownRunId);
+        if (typeof window !== 'undefined' && window.domainAPI) {
+          void useSessionStore.getState().loadSessions({ silent: true });
+        }
+        return 'settled';
+      }
+      if (useTaskStore.getState().sessionStates[sessionId]?.status === 'cancelled') {
+        markInFlightAgentSendStopSettled(sessionId, latchedSend?.generation);
+      }
+      return 'already_settled';
+    } catch (error) {
+      if (error instanceof CancelTransportError) {
+        const intent = {
+          sessionId,
+          userMessageId,
+          ...(knownRunId ? { runId: knownRunId } : {}),
+          at: Date.now(),
+        };
+        if (error.status === null) {
+          // 离线/网络层拒收：保持 cancelling 态与 pending 意图，连上后自动补发。
+          const currentRevision = useServerConnectionStore.getState().eventStreamRevision;
+          usePendingStopStore.getState().recordPending(intent, currentRevision);
+          logger.info('Queued stop while offline', {
+            sessionId,
+            runId: knownRunId ?? null,
+            userMessageId,
+          });
+          return 'offline';
+        }
+        // HTTP 非 2xx：明确展示失败行 + 「重试停止」，不得谎报已取消。
+        releaseInFlightAgentSendCancellingHold(sessionId, latchedSend?.generation);
+        usePendingStopStore.getState().markFailed(intent);
+        if (useAppStore.getState().isSessionProcessing(sessionId)) {
+          const latestState = useTaskStore.getState().sessionStates[sessionId];
+          useTaskStore.getState().updateSessionState(sessionId, {
+            ...latestState,
+            status: 'running',
+          });
+        }
+        logger.warn('Cancel request failed with HTTP status', {
+          sessionId,
+          status: error.status,
+        });
+        return 'http_error';
+      }
+      throw error;
     }
-    throw error;
-  }
+  };
+
+  const deliveryPromise = runDelivery().finally(() => {
+    if (activeCancelDeliveries.get(sessionId) === deliveryPromise) {
+      activeCancelDeliveries.delete(sessionId);
+    }
+  });
+  activeCancelDeliveries.set(sessionId, deliveryPromise);
+  return deliveryPromise;
 }
 
 export function usePendingStopReplay(input: {

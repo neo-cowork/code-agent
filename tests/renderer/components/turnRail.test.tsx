@@ -15,6 +15,7 @@ import { TurnRail } from '../../../src/renderer/components/features/chat/TurnRai
 /** 容器查询断点（与 TurnRail 内部常量一致；这里写死是为了让测试钉住用户可感知的 640px） */
 const TURN_RAIL_NARROW_BELOW_PX = 640;
 import { buildTurnRailItems } from '../../../src/renderer/utils/turnRailItems';
+import { languages } from '../../../src/renderer/i18n';
 import type { TurnRailItem } from '../../../src/renderer/utils/turnRailItems';
 
 function items(count: number): TurnRailItem[] {
@@ -33,14 +34,14 @@ function items(count: number): TurnRailItem[] {
 afterEach(() => { cleanup(); locale.language = 'zh'; });
 
 describe('TurnRail', () => {
-  it.each(['zh', 'en'])('shows added message rows, totals and preview in %s and jumps to the exact node', (language) => {
+  it.each(['zh', 'en'] as const)('shows added message rows, totals and preview in %s and jumps to the exact node', (language) => {
     locale.language = language;
     const railItems = buildTurnRailItems(Array.from({ length: 8 }, (_, index) => ({
       turnId: `turn-${index + 1}`, turnNumber: index + 1, status: 'completed' as const, startTime: 1,
       nodes: Array.from({ length: index === 0 ? 4 : 1 }, (_, n) => ({
         id: `user-${index}-${n}`, type: 'user' as const, content: `Message ${index}-${n}`, timestamp: n,
       })),
-    })));
+    })), languages[language].roleEditReceipt.userPrompt, undefined, language);
     const onJumpToNode = vi.fn();
     render(<TurnRail items={railItems} activeTurnId="turn-8" onJump={vi.fn()} onJumpToNode={onJumpToNode} />);
     fireEvent.mouseEnter(screen.getByRole('button', { name: language === 'en' ? 'Back to turn 1' : '回到第 1 轮' }));
