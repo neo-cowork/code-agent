@@ -83,7 +83,7 @@ describe('withToolCallOutcome lastToolStep failure outcome', () => {
 
 describe('toolStepOutcome classification', () => {
   it.each(['Read', 'Write', 'Edit', 'Bash'] as const)('%s: success → completed, ran and failed → failed', () => {
-    expect(toolStepOutcome({ toolCallId: 'c', success: true })).toBe('completed');
+    expect(toolStepOutcome(resultFor({ success: true }))).toBe('completed');
     expect(toolStepOutcome(ranAndFailedResult())).toBe('failed');
   });
 

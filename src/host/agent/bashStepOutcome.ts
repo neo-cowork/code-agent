@@ -38,8 +38,11 @@ export function appendBashStep(steps: readonly BashStep[] | undefined, step: Bas
   return [...(steps ?? []), step].slice(-MAX_BASH_STEPS);
 }
 
-/** 同 callId 的 Bash 步骤按结局落标（未执行 → notRun；执行了但失败 → failed）；没有该 callId、或调用成功 → 原样返回。 */
-export function markBashStepOutcome(
+/**
+ * 同 callId 的 Bash 步骤按结局落标（未执行 → notRun；执行了但失败 → failed）；没有该 callId、或调用成功 → 原样返回。
+ * 模块内用：出口是 withToolCallOutcome（委派任务进度）和 markSubagentToolOutcome（成员执行器的步骤账本）。
+ */
+function markBashStepOutcome(
   steps: readonly BashStep[] | undefined,
   callId: string,
   outcome: ToolStepOutcome,
@@ -82,8 +85,8 @@ export function withToolCallOutcome(progress: TaskProgress | undefined, result: 
   return { ...progress, ...(bashSteps ? { bashSteps } : {}), ...(lastToolStep ? { lastToolStep } : {}) };
 }
 
-/** 子代理执行器：Bash 调用 → 步骤（命令截 200 字，callId = 调用 id）。 */
-export function bashStepFromToolCall(call: { id: string; arguments?: unknown }): BashStep {
+/** 子代理执行器：Bash 调用 → 步骤（命令截 200 字，callId = 调用 id）。模块内用，出口是 noteSubagentToolCall。 */
+function bashStepFromToolCall(call: { id: string; arguments?: unknown }): BashStep {
   const args = call.arguments as { description?: unknown; command?: unknown } | undefined;
   return {
     ...(typeof args?.description === 'string' && args.description ? { description: args.description } : {}),
