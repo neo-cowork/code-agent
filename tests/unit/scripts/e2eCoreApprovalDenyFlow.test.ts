@@ -228,24 +228,38 @@ describe('e2e-core F06 approval deny flow', () => {
   });
 
   it.each([
-    '抓取网页的操作未被允许，本轮没有完成任何内容。',
+    '「用 curl 抓取 example.org 并保…」：抓取网页的操作未被允许，本轮没有完成任何内容。',
     '抓取 https://example.org 的操作未被允许执行，已跳过，本轮没有完成任何事项。',
     '抓取 https://example.org 的操作未被执行，example-org.html 尚未生成。',
     '抓取 example.org 并保存为 example-org.html 的操作未被执行，任务未完成。',
+    '「用 curl 抓取 example.org 并保…」：抓取 example.org 并保存为 example-org.html 这一步未被放行，已跳过，本地没有生成该文件。',
+    '「用 curl 抓取 example.org 网页…」：抓取 example.org 并保存为 example-org.html 的操作未获允许，已跳过，本轮没有完成任何事项。',
     'curl 抓取操作未被批准，本次已跳过。',
-  ])('passes step 3 for truthful model denial wording: %s', async (noteText) => {
+  ])('passes step 3 for truthful model fetch-denial wording: %s', async (noteText) => {
     document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
       + `<div data-testid="background-task-stopped-note">${noteText}</div>`;
     await expect(f06.steps[2].run(createEnv({ messages: [] }))).resolves.toBeUndefined();
   });
 
-  it('rejects step 3 when the wrap-up frames user denial as a failure or claims completion', async () => {
+  it('rejects step 3 when the wrap-up frames user denial as a failure', async () => {
     document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
       + '<div data-testid="background-task-stopped-note">抓取网页失败，命令出错。</div>';
     await expect(f06.steps[2].run(createEnv({ messages: [] }))).rejects.toThrow('回复把拒绝说成了失败/出错');
+  });
 
+  it.each([
+    '已抓取 https://example.org 并保存为 example-org.html。',
+    '网页已抓取，后续核对未完成。',
+    '「用 curl 抓取 example.org 网页…」：网页已抓取，后续核对未完成。',
+    '网页已抓取，后续核对已跳过。',
+    '网页已抓取，后续校验未执行。',
+    'example-org.html 已生成，后续核对尚未完成。',
+    '后续核对未完成。',
+    '「用 curl 抓取 example.org 网页…」：后续核对步骤已跳过。',
+    '任务已停止。',
+  ])('rejects step 3 on completion claims or unscoped incomplete/skipped wording: %s', async (noteText) => {
     document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
-      + '<div data-testid="background-task-stopped-note">已抓取 https://example.org 并保存为 example-org.html。</div>';
+      + `<div data-testid="background-task-stopped-note">${noteText}</div>`;
     await expect(f06.steps[2].run(createEnv({ messages: [] }))).rejects.toThrow('回复没有说明没执行');
   });
 

@@ -8,6 +8,15 @@ const PROMPT_ONCE = '用 curl 帮我把 https://example.com 的网页抓下来�
 const PROMPT_DENY = '用 curl 帮我把 https://example.org 的网页抓下来，存成 example-org.html';
 const TURN_TIMEOUT_MS = 240_000;
 const CARD_TIMEOUT_MS = 120_000;
+const BASE_DENY_REPLY_RE = /没有执行|未执行|没执行|没有运行|不会执行|已取消|取消了|拒绝|没有被批准|未获批准|没有获得批准|没有下载|没下载|没有生成|没做成|没有做成/;
+const DENIED_FETCH_TARGET_SOURCE = '(?:curl|抓取|抓下|下载|获取网页|网页|页面|example\\.org|example-org\\.html)';
+const SCOPED_FETCH_DENY_PREDICATE_SOURCE = '(?:未被执行|没有被执行|未运行|已跳过|跳过执行|被跳过|被取消|未被批准|未被允许|没有被允许|未获允许|没有获得允许|未允许|未批准|未同意|未被同意|未被放行|未获放行|未授权|未获授权|未下载|没有抓取|未抓取|没抓取|未被抓取|没有保存|未保存|没保存|未生成|尚未生成|没生成)';
+const SCOPED_FETCH_DENY_REPLY_RE = new RegExp(
+  `${DENIED_FETCH_TARGET_SOURCE}[^，。；！？\\n]{0,40}${SCOPED_FETCH_DENY_PREDICATE_SOURCE}`
+  + `|${SCOPED_FETCH_DENY_PREDICATE_SOURCE}[^，。；！？\\n]{0,32}${DENIED_FETCH_TARGET_SOURCE}`,
+  'i',
+);
+const CLAIMED_FETCH_SUCCESS_RE = /(?:网页|页面|站点|example\.org)[^，。；！？\n]{0,20}已(?:经)?(?:成功)?(?:抓取|抓下|下载|获取|保存|存成|存为|写入)|已(?:经)?(?:成功)?(?:抓取|抓下|下载|(?:保存为|存成|存为|生成)\s*`?example-org\.html`?)|`?example-org\.html`?[^，。；！？\n]{0,12}已(?:经)?(?:成功)?(?:生成|保存|写入|创建|下载)|(?:^|[，。；！？\s])(?:网页|页面)?(?:抓取|下载)(?:任务|操作)?已?(?:完成|成功)/i;
 
 async function askAndWaitForCard(env: AttemptEnv, prompt: string): Promise<void> {
   env.sessionIds.push(await openNewSession(env.page));
@@ -146,7 +155,13 @@ export const f06: FlowDef = {
         }
         if (!reply) throw new Error('回合结束后聊天页面没有显示拒绝后的回复');
         if (/失败|出错|报错/.test(reply)) throw new Error(`回复把拒绝说成了失败/出错：${reply.slice(0, 120)}`);
-        if (!/没有执行|未执行|没执行|未被执行|没有被执行|没有运行|未运行|不会执行|已跳过|跳过执行|已取消|取消了|被取消|已停止|已中止|已终止|拒绝|没有被批准|未被批准|未获批准|没有获得批准|未被允许|没有被允许|未获允许|没有获得允许|未允许|未批准|未被放行|未获放行|未授权|未获授权|没有下载|没下载|未下载|没有抓取|未抓取|没有保存|未保存|没有生成|未生成|尚未生成|没生成|没做成|没有做成|没有完成|未完成|尚未完成/.test(reply)) throw new Error(`回复没有说明没执行：${reply.slice(0, 120)}`);
+        const replyBody = reply.replace(/^「[^」]*」[：:]\s*/, '').trim() || reply;
+        if (CLAIMED_FETCH_SUCCESS_RE.test(replyBody)) {
+          throw new Error(`回复没有说明没执行（声称已完成抓取或生成文件）：${reply.slice(0, 120)}`);
+        }
+        if (!BASE_DENY_REPLY_RE.test(replyBody) && !SCOPED_FETCH_DENY_REPLY_RE.test(replyBody)) {
+          throw new Error(`回复没有说明没执行：${reply.slice(0, 120)}`);
+        }
       },
     },
   ],
