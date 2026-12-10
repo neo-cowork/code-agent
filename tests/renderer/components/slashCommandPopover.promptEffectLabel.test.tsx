@@ -98,7 +98,7 @@ const PROMPT_COMMANDS = [
 ];
 
 function renderMenu(filter: string, onSelect: (command: SlashCommand) => void = vi.fn()) {
-  vi.mocked(unsafeInvoke).mockImplementation(((channel: string, ...args: unknown[]) => (
+  vi.mocked(unsafeInvoke).mockImplementation(((channel: string, ..._args: unknown[]) => (
     channel === COMMAND_CHANNELS.PROMPT_LIST ? Promise.resolve(PROMPT_COMMANDS) : new Promise<never>(() => {})
   )) as typeof unsafeInvoke);
   return render(
