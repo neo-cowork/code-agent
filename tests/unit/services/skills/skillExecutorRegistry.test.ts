@@ -37,7 +37,29 @@ describe('skillExecutorRegistry', () => {
     expect(executor).toHaveBeenCalledWith(expect.objectContaining({ args: '--auto', matchKind: 'slash' }));
   });
 
-  it('守护 1：alias 模糊匹配不触发执行（仅显式 slash/inline-slash）', async () => {
+  it('显式 inline-slash 触发 → 执行并返回 completed 报告', async () => {
+    const executor = vi.fn(async () => 'inline report text');
+    registerSkillExecutor(NAME, executor);
+
+    const outcome = await runRegisteredSkillExecutor(request({ matchKind: 'inline-slash', args: 'run /test' }));
+    expect(outcome).toMatchObject({ status: 'completed', report: 'inline report text' });
+    expect(executor).toHaveBeenCalledWith(expect.objectContaining({ args: 'run /test', matchKind: 'inline-slash' }));
+  });
+
+  it('显式 chip 触发 → 执行并返回 completed 报告', async () => {
+    const executor = vi.fn(async () => 'chip report text');
+    registerSkillExecutor(NAME, executor);
+
+    const outcome = await runRegisteredSkillExecutor(
+      request({ matchKind: 'chip', args: 'reconcile weekly supplier CSVs' }),
+    );
+    expect(outcome).toMatchObject({ status: 'completed', report: 'chip report text' });
+    expect(executor).toHaveBeenCalledWith(
+      expect.objectContaining({ args: 'reconcile weekly supplier CSVs', matchKind: 'chip' }),
+    );
+  });
+
+  it('守护 1：alias 模糊匹配不触发执行（仅显式 slash/inline-slash/chip）', async () => {
     const executor = vi.fn(async () => 'should not run');
     registerSkillExecutor(NAME, executor);
 

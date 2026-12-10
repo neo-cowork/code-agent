@@ -48,14 +48,19 @@ import {
   withHandoffContext,
 } from './agentDesignContext';
 import {
+  beginInFlightAgentSend,
+  clearInFlightAgentSend,
+  completeInFlightAgentSend,
   getAgentSendFailureMessage,
   getRuntimeInputMode,
+  hasActiveInFlightSendStop,
   isDurableRunRolloutUnavailable,
   isRuntimeBusyStatus,
   isRuntimeCancellingStatus,
   isSessionBusyRunConflict,
   resolveEffectiveSessionIdForSend,
   waitForDurableRunReady,
+  type InFlightAgentSendRecord,
 } from './agentRuntimeFollowup';
 import {
   deliverAgentCancel,
@@ -699,6 +704,27 @@ export function useAgentIPC({
       };
 
       const replaySurface = getOfflineAutoReplaySurface(userMessage.id);
+      let sendGeneration: InFlightAgentSendRecord | null = null;
+      let shouldReplayLatchedStop = false;
+      const replayLatchedStopIfNeeded = async () => {
+        if (!shouldReplayLatchedStop || !effectiveSessionId) return;
+        try {
+          const outcome = await deliverAgentCancel({
+            sessionId: effectiveSessionId,
+            userMessageId: userMessage.id,
+            setSessionProcessing,
+          });
+          if (outcome === 'already_settled' && hasActiveInFlightSendStop(effectiveSessionId)) {
+            await deliverAgentCancel({
+              sessionId: effectiveSessionId,
+              userMessageId: userMessage.id,
+              setSessionProcessing,
+            });
+          }
+        } catch (cancelError) {
+          logger.error('Failed to replay latched stop after send-message resolved', cancelError);
+        }
+      };
       try {
         if (preflightError) throw preflightError;
         // Send to main process
@@ -708,7 +734,13 @@ export function useAgentIPC({
         if (typeof messagePayload === 'object') {
           logger.debug('Attachments being sent', { attachments: attachments?.map(a => ({ name: a.name, category: a.category, hasData: !!a.data, dataLen: a.data?.length, path: a.path, hasPath: !!a.path })) });
         }
+        if (effectiveSessionId) {
+          sendGeneration = beginInFlightAgentSend(effectiveSessionId, userMessage.id);
+        }
         await ipcService.invoke('agent:send-message', messagePayload);
+        if (effectiveSessionId && sendGeneration) {
+          shouldReplayLatchedStop = completeInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
+        }
         if (effectiveSessionId) clearFailedSend(effectiveSessionId, userMessage.id);
         if (useSessionStore.getState().currentSessionId === effectiveSessionId) {
           const live = useSessionStore.getState().messages;
@@ -725,6 +757,7 @@ export function useAgentIPC({
           }
           setSessionProcessing(effectiveSessionId, false);
           useTaskStore.getState().updateSessionState(effectiveSessionId, previousTaskState ?? { status: 'idle' });
+          if (sendGeneration) clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
           return { outcome: 'failed' as const };
         }
         // 撞上上一轮的收尾窗口（agent_complete 已发、流还没关，run 仍占着 session）：
@@ -737,6 +770,7 @@ export function useAgentIPC({
               effectiveSessionId,
               previousTaskState ?? { status: 'idle' },
             );
+            if (sendGeneration) clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
           }
           return deliverToForegroundBrain(userMessage.id);
         }
@@ -746,8 +780,19 @@ export function useAgentIPC({
         let sendFailure: unknown = error;
         if (isDurableRunRolloutUnavailable(sendFailure) && await waitForDurableRunReady()) {
           try {
+            if (effectiveSessionId) {
+              sendGeneration = beginInFlightAgentSend(
+                effectiveSessionId,
+                userMessage.id,
+                sendGeneration?.stopRequested ?? false,
+              );
+            }
             await ipcService.invoke('agent:send-message', messagePayload);
+            if (effectiveSessionId && sendGeneration) {
+              shouldReplayLatchedStop = completeInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
+            }
             if (effectiveSessionId) clearFailedSend(effectiveSessionId, userMessage.id);
+            await replayLatchedStopIfNeeded();
             return { outcome: 'sent' as const };
           } catch (retryError) {
             logger.error('Agent retry after durable run rollout completed failed', retryError);
@@ -762,6 +807,7 @@ export function useAgentIPC({
               effectiveSessionId,
               previousTaskState ?? { status: 'idle' },
             );
+            if (sendGeneration) clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
           }
           throw sendFailure;
         }
@@ -773,6 +819,7 @@ export function useAgentIPC({
           if (effectiveSessionId) {
             setSessionProcessing(effectiveSessionId, false);
             useTaskStore.getState().updateSessionState(effectiveSessionId, previousTaskState ?? { status: 'idle' });
+            if (sendGeneration) clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
           }
           return { outcome: 'failed' as const };
         }
@@ -831,12 +878,16 @@ export function useAgentIPC({
             ? (previousTaskState ?? { status: 'idle' })
             : { status: 'error', error: String(sendFailure) },
         );
+        if (effectiveSessionId && sendGeneration) {
+          clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
+        }
         return { outcome: 'failed' as const };
       } finally {
         if (replaySurface === 'outbox') {
           finishOfflineAutoReplayAttempt(userMessage.id);
         }
       }
+      await replayLatchedStopIfNeeded();
       return { outcome: 'sent' as const };
         });
     },

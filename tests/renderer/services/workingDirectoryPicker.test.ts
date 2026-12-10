@@ -21,10 +21,12 @@ describe('pickWorkingDirectory', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     delete (window as any).__TAURI_INTERNALS__;
+    delete (window as any).__CODE_AGENT_TOKEN__;
   });
 
   afterEach(() => {
     delete (window as any).__TAURI_INTERNALS__;
+    delete (window as any).__CODE_AGENT_TOKEN__;
   });
 
   it('calls @tauri-apps/plugin-dialog open with directory: true in Tauri mode, then invokes WORKSPACE.setCurrent and returns the picked path', async () => {
@@ -55,6 +57,16 @@ describe('pickWorkingDirectory', () => {
 
     expect(result).toBeNull();
     expect(dialogMocks.open).toHaveBeenCalledTimes(1);
+    expect(invokeDomain).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits to null without invoking WORKSPACE.selectDirectory in Web mode', async () => {
+    (window as any).__CODE_AGENT_TOKEN__ = 'test-token';
+
+    const result = await pickWorkingDirectory('选择工作目录');
+
+    expect(result).toBeNull();
+    expect(dialogMocks.open).not.toHaveBeenCalled();
     expect(invokeDomain).not.toHaveBeenCalled();
   });
 

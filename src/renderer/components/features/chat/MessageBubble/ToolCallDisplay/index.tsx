@@ -54,7 +54,8 @@ import {
 import { classifyToolName, humanizeToolStep } from '../../../../../utils/humanizeToolStep';
 import { getHumanToolLabel } from '../../../../../utils/toolHumanLabel';
 import { useEnvParkedTarget } from '../../../../../hooks/useEnvParkedTarget';
-import { interpolatePlural } from '../../../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../../../i18n/interpolate';
+import { summarizeTool } from './summarizers';
 import { finalizeSessionTaskStatus } from '../../../../../utils/sessionTaskStatusFinalize';
 
 // ============================================================================
@@ -612,14 +613,14 @@ function buildWorkflowStagePreview(toolCall: ToolCall): WorkflowStagePreviewData
   };
 }
 
-function formatWorkflowDuration(duration: number | undefined): string | null {
+function formatWorkflowDuration(duration: number | undefined, t: Translations): string | null {
   if (duration === undefined) {
     return null;
   }
   if (duration < 1000) {
-    return `${duration}ms`;
+    return interpolate(t.toolResultSummary.workflowDurationMs, { ms: duration });
   }
-  return `${(duration / 1000).toFixed(1)}s`;
+  return interpolate(t.toolResultSummary.workflowDurationSec, { s: (duration / 1000).toFixed(1) });
 }
 
 function formatWorkflowPolicy(
@@ -701,7 +702,7 @@ const WorkflowStagePreview: React.FC<{ preview: WorkflowStagePreviewData }> = ({
       <div className="space-y-0.5">
         {preview.stages.map((stage, index) => {
           const policy = formatWorkflowPolicy(stage.toolPolicyMode, copy);
-          const duration = formatWorkflowDuration(stage.duration);
+          const duration = formatWorkflowDuration(stage.duration, t);
           const tools = stage.toolsUsed.length > 0
             ? [...new Set(stage.toolsUsed.map((toolName) => humanizeWorkflowTool(toolName, t, copy)))].join(t.toolStepHumanize.listSeparator)
             : null;
@@ -829,6 +830,7 @@ function stripAnsi(str: string): string {
 }
 
 function BashOutputPreview({ toolCall, status, quietError }: { toolCall: ToolCall; status: ToolStatus; quietError?: boolean }) {
+  const { t, language } = useI18n();
   const output = toolCall.result?.output;
   if (!output || typeof output !== 'string') return null;
 
@@ -838,9 +840,15 @@ function BashOutputPreview({ toolCall, status, quietError }: { toolCall: ToolCal
   const isPending = status === 'pending';
   const { displayLines } = computeBashPreviewLines(cleaned, isPending);
   const isError = toolCall.result && !toolCall.result.success && !quietError;
+  // 折叠的命令行原先只画输出预览，ls 超过 5 项时的计数摘要到不了屏幕上。
+  const command = String(toolCall.arguments?.command || '');
+  const summary = /^ls(\s|$)/.test(command) ? summarizeTool(toolCall, t, language) : null;
+  const echoed = cleaned.split('\n').filter((line) => line.trim().length > 0).join(', ');
+  const countLabel = summary && summary !== echoed ? summary : null;
 
   return (
     <div className="ml-6 mt-0.5 mb-0.5">
+      {countLabel && <div className="text-xs text-zinc-500">{countLabel}</div>}
       <pre
         className={`text-xs font-mono leading-relaxed overflow-x-auto scrollbar-hidden whitespace-pre-wrap break-words ${
           isError ? 'text-badge-danger/80' : 'text-zinc-500'

@@ -10,7 +10,7 @@
 // 既有 prompt 驱动维护流后续可迁移接入（audit 遗留清单）。
 //
 // 四条守护（全部在注册表层统一执行，executor 不必各自实现）：
-// 1. 仅显式触发：matchKind 必须是 slash/inline-slash，alias 模糊匹配不执行
+// 1. 仅显式触发：matchKind 必须是 slash/inline-slash/chip，alias 模糊匹配不执行
 // 2. 失败降级：executor 抛错 → failed 降级报告，绝不向上抛、不打断聊天 turn
 // 3. 并发互斥：同名 executor 运行中再次触发 → busy，不重复执行
 // 4. 执行超时：超过 timeoutMs → timeout 降级报告，不拖死消息链路
@@ -76,7 +76,11 @@ export async function runRegisteredSkillExecutor(request: SkillExecutionRequest)
   const registered = registry.get(request.skillName);
   if (!registered) return null;
 
-  if (request.matchKind !== 'slash' && request.matchKind !== 'inline-slash') {
+  if (
+    request.matchKind !== 'slash'
+    && request.matchKind !== 'inline-slash'
+    && request.matchKind !== 'chip'
+  ) {
     return {
       status: 'skipped-not-explicit',
       report: `executor 仅在显式 /${request.skillName} 触发时执行（本次匹配方式: ${request.matchKind}）`,
