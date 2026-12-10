@@ -180,8 +180,8 @@ describe('SessionAgentsPanel → MemberConversationView: standby member detail',
     const baseRecord: SwarmRunAgentRecord = {
       runId: 'run-1', agentId: 'muzhi-run', name: '牧之', role: '牧之', status: 'running',
       startTime: 1, endTime: null, durationMs: null, tokensIn: 1, tokensOut: 2, toolCalls: 3, costUsd: 0.001,
-      error: null, failureCategory: null, filesChanged: [], dispatchedTask: '统筹规格', finalOutput: null,
-    } as SwarmRunAgentRecord;
+      error: null, failureCategory: null, filesChanged: [], dispatchedTask: '统筹规格',
+    };
     const records: SwarmRunAgentRecord[] = [
       baseRecord,
       { ...baseRecord, agentId: 'qinghe-run', name: '青禾', role: '青禾', status: 'completed', endTime: 4_001, durationMs: 4_000, dispatchedTask: '起草表达', finalOutput: '初稿已完成' },
@@ -189,12 +189,12 @@ describe('SessionAgentsPanel → MemberConversationView: standby member detail',
     const run: SwarmRunListItem = {
       id: 'run-1', sessionId: SESSION_ID, status: 'running', coordinator: 'parallel', startedAt: 1, endedAt: null, durationMs: null,
       totalAgents: 2, completedCount: 1, failedCount: 0, totalCostUsd: 0.002, totalTokensIn: 2, totalTokensOut: 4, trigger: 'llm-spawn',
-    } as SwarmRunListItem;
+    };
     const detail: SwarmRunDetail = {
       run: { ...run, totalToolCalls: 6, parallelPeak: 2, errorSummary: null, aggregation: null, tags: [] },
       agents: records,
       events: [],
-    } as SwarmRunDetail;
+    };
 
     beforeEach(() => {
       invokeMock.mockImplementation((channel: unknown) => {
