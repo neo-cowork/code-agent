@@ -409,7 +409,10 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
         />
       </div>
 
-      <div data-schedule-confirm-body className="mt-2.5 min-h-0 max-h-[30dvh] space-y-1.5 overflow-y-auto">
+      {/* 滚动区上限 40dvh：对话里建立的本地任务带「参考对话」一行时，默认内容约 292px，末尾是「在哪跑」
+          下拉框。原上限 30dvh 在 900 高的窗口里只有 270px，会把下拉框切在裁切边上。40dvh 在桌面默认窗口
+          1200×800 给 320px、900 高给 360px，默认内容不用滚动就整张露出；更矮的窗口里露出的也不比加这一行之前少。 */}
+      <div data-schedule-confirm-body className="mt-2.5 min-h-0 max-h-[40dvh] space-y-1.5 overflow-y-auto">
         {rows.map((row) => (
           <div
             key={row.key}
