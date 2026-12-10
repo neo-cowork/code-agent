@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { approvalParkEvents } from '../../../src/host/agent/approvalParkEvents';
 import { ApprovalFeishuRelay } from '../../../src/host/channels/feishu/approvalFeishuRelay';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 import { CronCloudRuntime } from '../../../src/host/cron/cronCloudRuntime';
 import type { CronApiHookEvent, CronApprovalFrame } from '../../../src/host/cron/cronApiClient';
 import { registerAgentHandlers } from '../../../src/host/ipc/agent.ipc';
@@ -20,6 +21,7 @@ import { CLOUD_CRON_APPROVAL_RETRY } from '../../../src/shared/constants/cronErr
 import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
 import type { IPCResponse } from '../../../src/shared/ipc';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 import { installPermissionResponseHandler } from '../../../src/web/webPermissionResponseHandler';
 
 vi.unmock('better-sqlite3');
@@ -352,5 +354,39 @@ describe('cloud cron approval over HTTP SSE', () => {
     console.info('FEISHU AND PHONE POSTS %s\nCOUNTS %s\nRESOLVED %s\nROWS %s', JSON.stringify(fixture.posts),
       JSON.stringify(counts(fixture.requests)), JSON.stringify(resolved.mock.calls),
       JSON.stringify([feishu, phone].map(({ id }) => repo.getById(id))));
+  });
+
+  it('maps only wire exec to command display across inbox, Feishu, and phone surfaces', async () => {
+    new ApprovalFeishuRelay().start();
+    const contractExec = frame('wire-exec', { jobId: 'scoped', tool: 'exec', riskClass: 'high' });
+    const outOfContractBash = frame('wire-bash', { jobId: 'scoped', tool: 'Bash', riskClass: 'high' });
+    await fixture.send([contractExec, outOfContractBash].map(approvalWire).join(''), contractExec, outOfContractBash);
+    const [execRow, bashRow] = await Promise.all([contractExec, outOfContractBash].map(pendingFor));
+
+    expect(inbox.listParkedApprovals()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: execRow.id, tool: 'Bash' }),
+      expect.objectContaining({ id: bashRow.id, tool: '' }),
+    ]));
+
+    const gateway = new CompanionGateway(db, { decide: () => ({ kind: 'rejected', reason: 'invalid_command' }) });
+    gateway.issueDeviceCredential(['source']);
+    const published = vi.spyOn(gateway, 'publish');
+    new CompanionApprovalService(gateway, () => [], vi.fn(() => ({ success: false }))).refresh();
+    const previewFor = (requestId: string) => {
+      const call = published.mock.calls.find(([, kind, payload]) => kind === 'approval' && payload.requestId === requestId);
+      return JSON.parse(String(call?.[2]?.preview ?? '{}')) as { type?: string };
+    };
+    expect(previewFor(execRow.id).type).toBe('command');
+    expect(previewFor(bashRow.id).type).toBe('mcp');
+
+    await vi.waitFor(() => expect(mocks.sendCard).toHaveBeenCalledTimes(2));
+    const cardTextFor = (id: string) =>
+      mocks.sendCard.mock.calls.find(([, , buttons]) => buttons[0]?.value.includes(id))?.[1];
+    const locale = getHostUiLocale();
+    const commandLabel = toolUserLabel('Bash', locale);
+    const genericLabel = toolUserLabel('', locale);
+    expect(cardTextFor(execRow.id)).toContain(commandLabel);
+    expect(cardTextFor(bashRow.id)).toContain(genericLabel);
+    expect(cardTextFor(bashRow.id)).not.toContain(commandLabel);
   });
 });

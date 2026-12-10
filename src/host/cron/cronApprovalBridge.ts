@@ -37,8 +37,7 @@ export function isCloudCronApproval(id: string): boolean {
 }
 
 function cloudApprovalDisplayTool(tool: string): string {
-  // Existing expired rows can already contain the local display category.
-  return tool === 'exec' || tool === 'Bash' ? 'Bash' : '';
+  return tool === 'exec' ? 'Bash' : '';
 }
 
 export function listCloudCronApprovalRequests(): PermissionRequest[] {
