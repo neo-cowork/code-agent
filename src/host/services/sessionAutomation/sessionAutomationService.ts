@@ -6,6 +6,7 @@ import { RunSessionConflictError } from '../../runtime/runRegistry';
 import { isAttendedApprovalLive } from '../../agent/attendedLiveApprovals';
 import { UNATTENDED_APPROVAL_TIMEOUT } from '../../agent/unattendedApprovalTerminal';
 import { randomUUID } from 'node:crypto';
+import { listCloudCronApprovalInbox } from '../../cron/cronApprovalBridge';
 import { approvalTaskTitle } from './parkedApprovalTaskTitle';
 import { listPendingLaunchInboxItems } from './parkedLaunchInboxItems';
 import type BetterSqlite3 from 'better-sqlite3';
@@ -607,7 +608,7 @@ export class SessionAutomationService {
         ...(row.status !== 'orphaned' && payload.writeGrantFolder ? { writeGrantFolder: payload.writeGrantFolder } : {}),
         sensitiveStep: payload.sensitiveStep,
       };
-    }), ...listPendingLaunchInboxItems(repo, resolveApprovalSessionPresentation), ...voided];
+    }), ...listPendingLaunchInboxItems(repo, resolveApprovalSessionPresentation), ...listCloudCronApprovalInbox(repo), ...voided];
   }
 
   getRoleWakeRun(sessionId: string): RoleWakeRunStatus | null {
