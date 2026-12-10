@@ -373,7 +373,7 @@ describe('browser/computer action preview rendering', () => {
     expect(html).not.toContain('reviewer');
     expect(html).not.toContain('readonly');
     expect(html).not.toContain('Grep, Glob, Read');
-    expect(html).toContain('27.5s');
+    expect(html).toContain('27.5 秒');
   });
 
   it('humanizes workflow stage errors and keeps the raw upstream string folded', () => {
