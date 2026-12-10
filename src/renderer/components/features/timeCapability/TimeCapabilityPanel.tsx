@@ -17,7 +17,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { CronJobDefinition } from '@shared/contract';
-import { stripCronModelHttpStatus } from '@shared/utils/cronFailureClassification';
+import { cronProjectTrustFailureReason } from '@shared/i18n/cronProjectTrustFailure';
+import { classifyCronFailure, stripCronModelHttpStatus } from '@shared/utils/cronFailureClassification';
 import {
   IPC_DOMAINS,
   type ConnectorStatusSummary,
@@ -390,9 +391,13 @@ const TimeCapabilityPanel: React.FC = () => {
         <div className="min-w-0">
           <div className="truncate text-sm font-medium text-zinc-100">{displayName}</div>
           <div className="mt-1 truncate text-xs text-zinc-500">{scheduleSummary} · {formatActionSummary(job, language)}</div>
-          {options?.showError && latest?.error && (
-            <div className="mt-1 line-clamp-2 text-xs text-badge-danger">{stripCronModelHttpStatus(latest.error)}</div>
-          )}
+          {options?.showError && latest?.error && (() => {
+            const classified = classifyCronFailure(latest.error);
+            const message = classified.kind === 'project_trust'
+              ? cronProjectTrustFailureReason(language, classified.trustKind, classified.folderName)
+              : stripCronModelHttpStatus(latest.error);
+            return <div className="mt-1 line-clamp-2 text-xs text-badge-danger">{message}</div>;
+          })()}
         </div>
         <div className="text-xs text-zinc-400">
           <span className="text-zinc-500">下次</span>
