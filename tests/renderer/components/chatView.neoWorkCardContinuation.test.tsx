@@ -649,7 +649,7 @@ describe('useNeoWorkCardContinuationSend', () => {
       });
     });
 
-    let submitPromise!: Promise<void>;
+    let submitPromise!: Promise<void | boolean>;
     await act(async () => {
       submitPromise = result.current.handleSubmit();
       await Promise.resolve();
