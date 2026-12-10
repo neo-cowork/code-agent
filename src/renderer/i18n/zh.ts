@@ -992,7 +992,7 @@ export const zh = {
       mcpPromptFallback: 'MCP prompt 命令',
       filePromptFallback: '自定义命令',
       prefillPromptWithArgs: '预填后补参数',
-      prefillPrompt: '预填 prompt',
+      prefillPrompt: '填入输入框',
       setAgentForTurn: '设为本轮 agent',
       mountedSkillPrefix: '已挂载 Skill',
       selectForTurn: '选入本轮',
