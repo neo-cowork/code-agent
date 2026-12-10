@@ -199,6 +199,34 @@ describe('useChatInputAgentCommand · chip-opened picker draft preservation', ()
     expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(true);
   });
 
+  it('chip-click from a leading /agent draft opens the full picker and consuming the command keeps trailing content', () => {
+    const { hook, spies } = setupHarness('/agent xyzzy please keep this note');
+
+    act(() => {
+      hook.result.current.agentCommand.openAgentCommand();
+    });
+    expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(true);
+    expect(hook.result.current.agentCommand.agentCommandOptions.map((option) => option.id)).toEqual(['muzhi', 'qinghe']);
+
+    act(() => {
+      hook.result.current.agentCommand.handleAgentCommandOptionSelect(1);
+    });
+
+    expect(spies.setActiveAgentId).toHaveBeenCalledWith('qinghe');
+    expect(hook.result.current.value).toBe('please keep this note');
+  });
+
+  it('chip-click from a single-token /agent query still opens the full picker', () => {
+    const { hook } = setupHarness('/agent 周报');
+
+    act(() => {
+      hook.result.current.agentCommand.openAgentCommand();
+    });
+
+    expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(true);
+    expect(hook.result.current.agentCommand.agentCommandOptions.map((option) => option.id)).toEqual(['muzhi', 'qinghe']);
+  });
+
   it('slash picker handoff after existing text removes only the trailing trigger when an expert is selected', () => {
     const { hook, spies } = setupHarness('整理周五复盘 /选择');
 

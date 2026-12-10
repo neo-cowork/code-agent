@@ -85,9 +85,11 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
   const agentSlashCommandQuery = useMemo(() => getAgentSlashCommandQuery(value), [value]);
   const isDirectAgentPickerOpen = directAgentPickerValue !== null && directAgentPickerValue === value;
   const agentCommandOptions = useMemo(
-    () => agentSlashCommandQuery === null
-      ? (isDirectAgentPickerOpen ? getAgentCommandOptions(agentEntries, '') : [])
-      : getAgentCommandOptions(agentEntries, agentSlashCommandQuery),
+    () => isDirectAgentPickerOpen
+      ? getAgentCommandOptions(agentEntries, '')
+      : agentSlashCommandQuery === null
+        ? []
+        : getAgentCommandOptions(agentEntries, agentSlashCommandQuery),
     [agentEntries, agentSlashCommandQuery, isDirectAgentPickerOpen],
   );
   const isAgentCommandAutocompleteOpen = (
@@ -185,15 +187,16 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
       token: option.token,
       via: 'agent_command',
     });
-    if (agentSlashCommandQuery === null) {
-      setDirectAgentPickerValue(null);
-      setValue((prev) => removeTrailingSlashToken(prev));
-    } else {
-      setValue((prev) => removeLeadingAgentCommandTrigger(prev));
-    }
+    const wasDirectPickerOpen = isDirectAgentPickerOpen;
+    if (wasDirectPickerOpen) setDirectAgentPickerValue(null);
+    setValue((prev) => {
+      const withoutLeadingAgentCommand = removeLeadingAgentCommandTrigger(prev);
+      if (withoutLeadingAgentCommand !== prev) return withoutLeadingAgentCommand;
+      return wasDirectPickerOpen ? removeTrailingSlashToken(prev) : prev;
+    });
     setSelectedAgentCommandIndex(index);
     requestAnimationFrame(() => inputAreaRef.current?.focus());
-  }, [agentCommandOptions, agentEntries, agentSlashCommandQuery, inputAreaRef, setActiveAgentId, setPendingAgentSelection, setValue]);
+  }, [agentCommandOptions, agentEntries, inputAreaRef, isDirectAgentPickerOpen, setActiveAgentId, setPendingAgentSelection, setValue]);
 
   const handleAutocompleteKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     if (isAgentCommandAutocompleteOpen) {
@@ -220,7 +223,7 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (agentSlashCommandQuery === null) {
+        if (isDirectAgentPickerOpen) {
           setDirectAgentPickerValue(null);
         } else {
           setValue('');
@@ -272,6 +275,7 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
     handleAgentMentionSelect,
     isAgentCommandAutocompleteOpen,
     isAgentMentionAutocompleteOpen,
+    isDirectAgentPickerOpen,
     selectedAgentCommandIndex,
     selectedAgentMentionIndex,
     setValue,
