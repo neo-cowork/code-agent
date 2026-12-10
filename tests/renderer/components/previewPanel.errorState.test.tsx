@@ -449,4 +449,106 @@ describe('ArtifactStandingRefresh 真实调度展示', () => {
     expect(updates.schedule).toEqual({ type: 'cron', expression: '0 9 * * 1' });
     expect((updates.metadata as { artifactRefresh: { cadence: string } }).artifactRefresh.cadence).toBe('weekly');
   });
+
+  function mockMachineTimeZone(timeZone: string) {
+    const original = Intl.DateTimeFormat.prototype.resolvedOptions;
+    return vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...original.call(this), timeZone };
+    });
+  }
+
+  it('异地时区自定义 cron（Pacific/Auckland 看 Asia/Shanghai）：zh chip、title 与弹窗当前节奏均带时区后缀', async () => {
+    const tzSpy = mockMachineTimeZone('Pacific/Auckland');
+    try {
+      mockPublishInfo({
+        jobId: 'job-tz-zh',
+        enabled: true,
+        cadence: 'daily',
+        instruction: '每周五汇总进展',
+        schedule: { type: 'cron', expression: '0 21 * * *', timezone: 'Asia/Shanghai' },
+      });
+      render(<ArtifactStandingRefresh filePath="/tmp/wt/weekly-notes.md" />);
+      const chip = await waitFor(() => {
+        const el = screen.getByTestId('artifact-standing-refresh-chip');
+        expect(el.textContent).toBe('自动更新·每天 21:00（中国标准时间）');
+        return el;
+      });
+      expect(chip.getAttribute('title')).toBe('自动更新·每天 21:00（中国标准时间）');
+
+      fireEvent.click(chip);
+      expect(await screen.findByTestId('standing-refresh-current-schedule')).toBeTruthy();
+      expect(screen.getByTestId('standing-refresh-current-schedule').textContent)
+        .toBe('当前节奏：每天 21:00（中国标准时间）（不另选则保持）');
+    } finally {
+      tzSpy.mockRestore();
+    }
+  });
+
+  it('异地时区自定义 cron（Pacific/Auckland 看 Asia/Shanghai）：en chip、title 与弹窗当前节奏均带时区后缀', async () => {
+    const tzSpy = mockMachineTimeZone('Pacific/Auckland');
+    useAppStore.getState().setLanguage('en');
+    try {
+      mockPublishInfo({
+        jobId: 'job-tz-en',
+        enabled: true,
+        cadence: 'daily',
+        instruction: 'Summarize weekly updates',
+        schedule: { type: 'cron', expression: '0 21 * * *', timezone: 'Asia/Shanghai' },
+      });
+      render(<ArtifactStandingRefresh filePath="/tmp/wt/weekly-notes.md" />);
+      const chip = await waitFor(() => {
+        const el = screen.getByTestId('artifact-standing-refresh-chip');
+        expect(el.textContent).toBe('Auto refresh · Daily at 21:00 (China Standard Time)');
+        return el;
+      });
+      expect(chip.getAttribute('title')).toBe('Auto refresh · Daily at 21:00 (China Standard Time)');
+
+      fireEvent.click(chip);
+      expect(await screen.findByTestId('standing-refresh-current-schedule')).toBeTruthy();
+      expect(screen.getByTestId('standing-refresh-current-schedule').textContent)
+        .toBe('Current schedule: Daily at 21:00 (China Standard Time) (kept unless you choose one)');
+    } finally {
+      useAppStore.getState().setLanguage('zh');
+      tzSpy.mockRestore();
+    }
+  });
+
+  it('同本地时区自定义 cron（Asia/Shanghai 看 Asia/Shanghai）：zh/en chip 与弹窗均不带多余时区后缀', async () => {
+    const tzSpy = mockMachineTimeZone('Asia/Shanghai');
+    try {
+      mockPublishInfo({
+        jobId: 'job-tz-same',
+        enabled: true,
+        cadence: 'daily',
+        instruction: '汇总本周进展',
+        schedule: { type: 'cron', expression: '0 21 * * *', timezone: 'Asia/Shanghai' },
+      });
+      const { unmount } = render(<ArtifactStandingRefresh filePath="/tmp/wt/weekly-notes.md" />);
+      const zhChip = await waitFor(() => {
+        const el = screen.getByTestId('artifact-standing-refresh-chip');
+        expect(el.textContent).toBe('自动更新·每天 21:00');
+        return el;
+      });
+      expect(zhChip.getAttribute('title')).toBe('自动更新·每天 21:00');
+      fireEvent.click(zhChip);
+      expect((await screen.findByTestId('standing-refresh-current-schedule')).textContent)
+        .toBe('当前节奏：每天 21:00（不另选则保持）');
+      unmount();
+
+      useAppStore.getState().setLanguage('en');
+      render(<ArtifactStandingRefresh filePath="/tmp/wt/weekly-notes.md" />);
+      const enChip = await waitFor(() => {
+        const el = screen.getByTestId('artifact-standing-refresh-chip');
+        expect(el.textContent).toBe('Auto refresh · Daily at 21:00');
+        return el;
+      });
+      expect(enChip.getAttribute('title')).toBe('Auto refresh · Daily at 21:00');
+      fireEvent.click(enChip);
+      expect((await screen.findByTestId('standing-refresh-current-schedule')).textContent)
+        .toBe('Current schedule: Daily at 21:00 (kept unless you choose one)');
+    } finally {
+      useAppStore.getState().setLanguage('zh');
+      tzSpy.mockRestore();
+    }
+  });
 });
