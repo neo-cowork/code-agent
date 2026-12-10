@@ -13,7 +13,16 @@ vi.mock('../../../scripts/e2e-core/ui', () => ({
 }));
 
 it('F12 requests takeover from the login redirect before a page read, including when delegated', async () => {
-  const env = { page: {}, server: {}, sessionIds: [] } as AttemptEnv;
+  const env: AttemptEnv = {
+    page: {} as AttemptEnv['page'],
+    server: {} as AttemptEnv['server'],
+    sessionIds: [],
+    startedAtMs: 0,
+    sseFile: '',
+    scratch: {},
+    note: vi.fn(),
+    readDb: vi.fn(),
+  };
   await f12.prepare?.(env.server);
   try {
     await f12.steps[0].run(env);
