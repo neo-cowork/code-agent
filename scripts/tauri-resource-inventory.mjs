@@ -165,6 +165,7 @@ function classifyGroup(groupKey, bytes) {
     || groupKey === 'scripts/vision-tagger'
     || groupKey === 'scripts/system-audio-capture'
     || groupKey === 'scripts/voice-aec-io'
+    || groupKey === 'scripts/microphone-capture'
   ) {
     return {
       placement: 'optional-candidate',

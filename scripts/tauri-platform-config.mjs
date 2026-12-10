@@ -43,6 +43,7 @@ const MACOS_ONLY_PREFIXES = [
   'infoplist/',
   '../scripts/system-audio-capture',
   '../scripts/voice-aec-io',
+  '../scripts/microphone-capture',
   '../scripts/vision-ocr',
   '../scripts/vision-tagger',
   '../.tauri-resources.noindex/scripts/Agent Neo Computer Use.app',
