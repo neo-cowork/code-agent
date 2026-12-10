@@ -17,9 +17,11 @@ interface AudioReadinessText {
   transcriptionEngineMissing: string;
   transcriptionEngineMissingRetry: string;
   transcriptionEngineMissingManual: string;
+  transcriptionEngineMissingManualRecordingBlocked: string;
   transcriptionModelMissing: string;
   transcriptionModelMissingRetry: string;
   transcriptionModelMissingManual: string;
+  transcriptionModelMissingManualRecordingBlocked: string;
   voiceDetectionMissing: string;
   voiceDetectionUnsupported: string;
   recheck: string;
@@ -124,6 +126,7 @@ function messageForCode(
   text: AudioReadinessText,
   useManualCopy: boolean,
   useRetryCopy: boolean,
+  recordingBlocked: boolean,
 ): string {
   switch (code) {
     case 'recorder_missing':
@@ -132,10 +135,14 @@ function messageForCode(
     case 'system_audio_helper_missing':
       return text.systemAudioHelperMissing;
     case 'transcription_engine_missing':
-      if (useManualCopy) return text.transcriptionEngineMissingManual;
+      if (useManualCopy) {
+        return recordingBlocked ? text.transcriptionEngineMissingManualRecordingBlocked : text.transcriptionEngineMissingManual;
+      }
       return useRetryCopy ? text.transcriptionEngineMissingRetry : text.transcriptionEngineMissing;
     case 'transcription_model_missing':
-      if (useManualCopy) return text.transcriptionModelMissingManual;
+      if (useManualCopy) {
+        return recordingBlocked ? text.transcriptionModelMissingManualRecordingBlocked : text.transcriptionModelMissingManual;
+      }
       return useRetryCopy ? text.transcriptionModelMissingRetry : text.transcriptionModelMissing;
     case 'voice_detection_missing':
       return text.voiceDetectionMissing;
@@ -209,6 +216,7 @@ export const AudioCaptureReadinessLine: React.FC<{
     ? [...missing, 'voice_detection_unsupported' as const]
     : missing;
 
+  const recordingBlocked = missing.includes('recorder_missing');
   const activeFailure = intelUnsupported ? null : (prepareFailure ?? null);
   if (displayMissing.length === 0 && !activeFailure) return null;
 
@@ -224,7 +232,7 @@ export const AudioCaptureReadinessLine: React.FC<{
       <div className="flex flex-col gap-0.5">
         {displayMissing.map((code) => (
           <span key={code} data-prerequisite-code={code}>
-            {messageForCode(code, text, intelUnsupported, Boolean(activeFailure))}
+            {messageForCode(code, text, intelUnsupported, Boolean(activeFailure), recordingBlocked)}
           </span>
         ))}
         {activeFailure ? (
