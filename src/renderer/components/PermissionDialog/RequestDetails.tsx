@@ -13,6 +13,7 @@ import { redactCredentialText } from '@shared/security/secretPatterns';
 import { Badge } from '../primitives/Badge';
 import { Button } from '../primitives/Button';
 import { Eye, EyeOff } from 'lucide-react';
+import { fullAccessReasonText } from '../../i18n/decisionCard';
 import { useI18n } from '../../hooks/useI18n';
 import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -367,7 +368,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       )}
       {developerMode && request.reasonCode && !request.decisionTrace && (
         <p className="text-[10px] text-zinc-500" data-testid="developer-permission-reason">
-          {permissionReasonText(request.reasonCode)}
+          {fullAccessReasonText(request.reasonCode, t.decisionCard.permission.fullAccessReasons)
+            ?? permissionReasonText(request.reasonCode)}
         </p>
       )}
     </div>
