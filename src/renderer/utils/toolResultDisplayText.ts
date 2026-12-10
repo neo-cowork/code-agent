@@ -23,15 +23,10 @@ const DOCUMENT_EVIDENCE_TAIL =
 const NEXT_READ_HINT_LINE = /(?:\r?\n)?\[next-read\][^\r\n]*(?=\r?\n|$)/g;
 const NEXT_OFFSET_TAIL =
   /(\r?\n(?:\r?\n)?)nextOffset: (null|\d+)(?=(?:\r?\n\[Full output saved to:[^\r\n]*)?(?:\r?\n\r?\n\[partial\][\s\S]*)?$)/;
-const INTERNAL_PATH_PREFIX = /(?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])/;
-const QUOTED_INTERNAL_PATH = new RegExp(
-  String.raw`(["'\x60])(${INTERNAL_PATH_PREFIX.source}[^\r\n]*?)\1`,
-  'g',
-);
-const BARE_INTERNAL_PATH = new RegExp(
-  String.raw`(^|[\s(<（：，「【、])(${INTERNAL_PATH_PREFIX.source}[^\s"'\x60<>()[\]（）：，。「」【】、]+)`,
-  'g',
-);
+const QUOTED_INTERNAL_PATH =
+  /(["'`])((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\r\n]*?)\1/g;
+const BARE_INTERNAL_PATH =
+  /(^|[\s(<（：，「【、])((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\s"'`<>()[\]（）：，。「」【】、]+)/g;
 
 function normalizedToolName(toolName: string): string {
   return toolName.trim().toLowerCase().replace(/[_-]/g, '');
