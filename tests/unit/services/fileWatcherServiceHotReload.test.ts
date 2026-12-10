@@ -15,10 +15,25 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import os from 'os';
 
+const ignoredMatcherProbe = vi.hoisted(() => ({ paths: [] as string[] }));
+
 vi.mock('chokidar', async (importOriginal) => {
   const actual = await importOriginal<typeof import('chokidar')>();
-  const watchWithPolling: typeof actual.watch = (paths, options) =>
-    actual.watch(paths, { ...options, backend: 'polling', pollingInterval: 100 });
+  const watchWithPolling: typeof actual.watch = (paths, options) => {
+    const ignored = options?.ignored;
+    const instrumentedIgnored: import('chokidar').ChokidarOptions['ignored'] = typeof ignored === 'function'
+      ? (filePath: string, stats?: import('node:fs').Stats) => {
+        ignoredMatcherProbe.paths.push(filePath);
+        return ignored(filePath, stats);
+      }
+      : ignored;
+    return actual.watch(paths, {
+      ...options,
+      backend: 'polling',
+      pollingInterval: 100,
+      ignored: instrumentedIgnored,
+    });
+  };
   return { ...actual, watch: watchWithPolling, default: { watch: watchWithPolling, FSWatcher: actual.FSWatcher } };
 });
 
@@ -50,6 +65,11 @@ function canonical(file: string): string {
 }
 
 const sameFile = (left: string, right: string) => canonical(left) === canonical(right);
+
+const isStrictlyInside = (parent: string, file: string) => {
+  const relativePath = path.relative(canonical(parent), canonical(file));
+  return relativePath !== '' && !relativePath.startsWith('..') && !path.isAbsolute(relativePath);
+};
 
 const typesReportedFor = (file: string) => events
   .filter((event) => sameFile(event.path, file))
@@ -124,6 +144,7 @@ describe('FileWatcherService 热重载', () => {
   beforeEach(async () => {
     tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'file-watcher-hot-reload-'));
     events.length = 0;
+    ignoredMatcherProbe.paths.length = 0;
     service.addListener(collect);
   });
 
@@ -209,8 +230,16 @@ describe('FileWatcherService 热重载', () => {
       }
     }
 
+    ignoredMatcherProbe.paths.length = 0;
     await service.watch(workspace);
     await waitUntilWatcherIsLive(workspace);
+
+    // ignored 目录本身会被 matcher 判定；如果 Chokidar 仍进入目录，预置子路径会作为
+    // candidate 出现在 matcher 探针里。公开事件之外，这里直接观察扫描边界证明没有遍历。
+    const visitedPreexistingIgnoredChildren = ignoredMatcherProbe.paths.filter((candidate) =>
+      ignoredDirectories.some((ignoredDirectory) => isStrictlyInside(ignoredDirectory, candidate)),
+    );
+    expect(visitedPreexistingIgnoredChildren).toEqual([]);
 
     for (const ignoredDirectory of ignoredDirectories) {
       await fs.writeFile(path.join(ignoredDirectory, 'change-target.txt'), '监听后改写');
@@ -219,6 +248,11 @@ describe('FileWatcherService 热重载', () => {
     }
 
     await expectOnlyControlEvents(workspace, 'control-source.ts');
+
+    const visitedIgnoredChildrenAfterMutations = ignoredMatcherProbe.paths.filter((candidate) =>
+      ignoredDirectories.some((ignoredDirectory) => isStrictlyInside(ignoredDirectory, candidate)),
+    );
+    expect(visitedIgnoredChildrenAfterMutations).toEqual([]);
   });
 
   it('根层和嵌套的 lockfile、swap 文件、.DS_Store 新增 / 改写 / 删除都不报', async () => {
