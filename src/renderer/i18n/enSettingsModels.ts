@@ -362,7 +362,7 @@ export const enSettingsModels = {
         },
       },
       externalKeysSectionTitle: 'External search credentials',
-      externalKeysSectionDescription: 'Dedicated search credentials for the ExternalSearch tool — not the same as your model keys. Save an empty field to clear; environment variables are used as fallback.',
+      externalKeysSectionDescription: 'Dedicated search credentials for external search sources — not the same as your model keys. Save an empty field to clear; environment variables are used as fallback.',
       externalSources: {
         'zhipu-search': {
           label: 'Zhipu Search',
