@@ -39,7 +39,6 @@ import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDel
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
-import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
 import { openCronLoginWallSite } from './cronLoginWallNotice';
 import { CronReviewDigest } from './CronReviewDigest';
@@ -440,7 +439,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                               className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-badge-warning"
                               data-testid="parked-handback-badge"
                             >
-                              {NL_RULE_K2_TEXT.inbox.badge}
+                              {cc.parkedHandback.badge}
                             </span>
                           )}
                         </div>
@@ -478,7 +477,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             className="shrink-0 text-badge-success"
                             data-testid="parked-handback-done"
                           >
-                            {NL_RULE_K2_TEXT.inbox.userDidIt}
+                            {cc.parkedHandback.userDidIt}
                           </Button>
                           <Button
                             variant="ghost"
@@ -488,7 +487,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             className="shrink-0"
                             data-testid="parked-handback-let-neo"
                           >
-                            {NL_RULE_K2_TEXT.inbox.letNeoOnce}
+                            {cc.parkedHandback.letNeoOnce}
                           </Button>
                         </>
                       ) : !isInactive && (

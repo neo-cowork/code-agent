@@ -78,7 +78,8 @@ const APPLIED = 'Task output directory applied to shell sandbox';
 
 suite('named output directory survives resume / restart (real AgentLoop.run + real seatbelt)', () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-resume-data-'));
-  const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'neo-resume-ws-')));
+  // N-FIX-FULL-ACCESS-STILL-PROMPTS-RELEASE: the visible in-workspace write is inside home.
+  const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.neo-resume-ws-')));
   // Outside cwd and outside the temp roots the sandbox always allows.
   const outDir = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.neo-resume-成品-')));
   const originalSandbox = process.env.OS_SANDBOX_ENABLED;

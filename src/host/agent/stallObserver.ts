@@ -80,8 +80,13 @@ class StallObserver {
     return clear;
   }
 
+  /** 距上次可见进展的毫秒数：与 tick 判定同一个起点（审批暂停的时间不算）。 */
+  idleMs(now: number): number {
+    return now - this.lastProgressAt;
+  }
+
   tick(now: number, phase: StallPhase, detail: string): StallNotice | null {
-    const idle = now - this.lastProgressAt;
+    const idle = this.idleMs(now);
     if (idle >= FOREGROUND_STALL_TIMEOUTS.ESCALATE_MS && this.level !== 'escalated') {
       return this.show('escalated', phase, detail);
     }
@@ -102,13 +107,20 @@ class StallObserver {
   }
 }
 
+/** startForegroundStallWatch 的返回值：调用即停止观察；idleMs() 读观察器口径的空闲时长。 */
+export interface ForegroundStallWatch {
+  (): void;
+  /** emit 回调里同步读（宿主日志用）：日志里的空闲时长与提示判定同源，emit 的参数形状不变。 */
+  idleMs(): number;
+}
+
 export function startForegroundStallWatch(input: {
   snapshot: () => { progressKey: string; phase: StallPhase; detail: string; held: boolean };
   emit: (notice: StallNotice) => void;
   clear: () => void;
   now?: () => number;
   intervalMs?: number;
-}): () => void {
+}): ForegroundStallWatch {
   const now = () => input.now?.() ?? Date.now();
   const observer = new StallObserver(now());
   const timer = setInterval(() => {
@@ -122,5 +134,7 @@ export function startForegroundStallWatch(input: {
     const notice = observer.tick(at, snap.phase, snap.detail);
     if (notice) input.emit(notice);
   }, input.intervalMs ?? FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
-  return () => clearInterval(timer);
+  return Object.assign((): void => clearInterval(timer), {
+    idleMs: () => observer.idleMs(now()),
+  });
 }
