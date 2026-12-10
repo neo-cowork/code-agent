@@ -315,7 +315,7 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
       category: 'context',
       content: 'Background DB auto-review budget inference without user review.',
       summary: 'Auto-reviewed DB budget inference',
-      source: 'ai_inferred',
+      source: 'auto_learned',
       projectPath: projectDir,
       confidence: 0.85,
       status: 'active',
