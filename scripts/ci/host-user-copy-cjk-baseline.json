@@ -84,7 +84,6 @@
     "src/host/mcp/mcpElicitation.ts": 1,
     "src/host/mcp/mcpOAuthConsent.ts": 1,
     "src/host/model/modelDecision.ts": 1,
-    "src/host/model/providerConnectionTest.ts": 8,
     "src/host/model/providers/retryStrategy.ts": 1,
     "src/host/permissions/scriptedRunPermissionPolicy.ts": 2,
     "src/host/planning/executionMonitor.ts": 6,
