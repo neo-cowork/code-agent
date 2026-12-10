@@ -91,7 +91,7 @@ export function getToolStatusLabel(
  * 挡不住根目录下正好叫 `No files matched.md` 的文件——那是回落档能做到的极限，
  * 代价只是一句状态标签说错，没有安全后果。有计数时永远以计数为准。
  */
-export function isEmptyMatchForStatusLine(toolCall: ToolCall): boolean {
+function isEmptyMatchForStatusLine(toolCall: ToolCall): boolean {
   const total = (toolCall.result?.metadata as { totalMatches?: unknown } | undefined)?.totalMatches;
   if (typeof total === 'number') return total === 0;
   const first = (toolCall.result?.output ?? '').split('\n', 1)[0]?.trim() ?? '';
