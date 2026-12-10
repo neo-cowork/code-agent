@@ -26,6 +26,8 @@ import { useI18n } from '../../../hooks/useI18n';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { toast } from '../../../hooks/useToast';
 import { Badge, Button } from '../../primitives';
+import type { Components } from 'react-markdown';
+import { useMarkdownCore } from '../chat/MessageBubble/markdownCoreLoader';
 
 // ============================================================================
 // Topic 详情（Neo Tag 轻量化重设计）
@@ -63,16 +65,23 @@ function toDateInputValue(dueAt: number | null | undefined): string {
 
 const REPLY_CLAMP_CHARS = 600;
 
+const CARD_REPLY_MARKDOWN: Components = {
+  a: ({ children }) => <span>{children}</span>,
+  img: ({ alt }) => <span>{alt}</span>,
+};
+
 const RoundItem: React.FC<{
   round: NeoTopicRound;
   index: number;
+  renderMarkdown: boolean;
   onOpenConversation?: (sessionId: string) => void;
-}> = ({ round, index, onOpenConversation }) => {
+}> = ({ round, index, renderMarkdown, onOpenConversation }) => {
   const { t, language } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const reply = round.reply ?? '';
   const needsClamp = reply.length > REPLY_CLAMP_CHARS;
   const shownReply = expanded || !needsClamp ? reply : `${reply.slice(0, REPLY_CLAMP_CHARS)}…`;
+  const MarkdownCore = useMarkdownCore(renderMarkdown ? shownReply : '');
   return (
     <div className="rounded-md border border-zinc-800 bg-zinc-950/40 px-3 py-2.5" data-testid={`neo-topic-round-${index}`}>
       <div className="flex items-start justify-between gap-2">
@@ -101,14 +110,17 @@ const RoundItem: React.FC<{
         </span>
         {round.reply ? (
           <div className="min-w-0 flex-1 text-[12px] leading-5 text-zinc-400">
-            <span className="whitespace-pre-wrap break-words">{shownReply}</span>
+            {renderMarkdown && MarkdownCore
+              ? <div className="space-y-2 break-words"><MarkdownCore content={shownReply} components={CARD_REPLY_MARKDOWN} /></div>
+              : <span className="whitespace-pre-wrap break-words">{shownReply}</span>}
             {needsClamp && (
               <button
                 type="button"
                 onClick={() => setExpanded(!expanded)}
                 className="ml-1 inline-flex items-center gap-0.5 text-[11px] text-badge-success/80 hover:text-badge-success"
               >
-                {expanded ? <>收起<ChevronDown className="h-3 w-3" /></> : <>展开<ChevronRight className="h-3 w-3" /></>}
+                {expanded ? <>{t.neoTopics.collapseReply}<ChevronDown className="h-3 w-3" /></>
+                  : <>{t.neoTopics.expandReply}<ChevronRight className="h-3 w-3" /></>}
               </button>
             )}
           </div>
@@ -364,6 +376,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
                 key={`${round.at}-${index}`}
                 round={round}
                 index={index}
+                renderMarkdown={Boolean(requestedFile)}
                 onOpenConversation={onOpenConversation}
               />
             ))}
