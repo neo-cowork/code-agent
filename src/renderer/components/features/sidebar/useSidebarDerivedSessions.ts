@@ -359,6 +359,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
         messageCount: session.messageCount,
         turnCount: session.turnCount,
         sessionStatus: session.status,
+        sessionType: session.type,
+        originKind: session.origin?.kind,
         hasNeedsInput: hasNeedsInputForSession(session.id),
       });
       const hasPendingReview = (reviewItemsBySessionId[session.id] ?? []).some(
@@ -454,6 +456,9 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
           messageCount: session.messageCount,
           turnCount: session.turnCount,
           sessionStatus: session.status,
+          sessionType: session.type,
+          originKind: session.origin?.kind,
+          language,
           hasNeedsInput: hasNeedsInputForSession(session.id),
         });
         return buildSessionSearchText({
@@ -564,6 +569,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
               messageCount: session.messageCount,
               turnCount: session.turnCount,
               sessionStatus: session.status,
+              sessionType: session.type,
+              originKind: session.origin?.kind,
               hasNeedsInput: hasNeedsInputForSession(session.id),
             }).kind,
           (session) =>

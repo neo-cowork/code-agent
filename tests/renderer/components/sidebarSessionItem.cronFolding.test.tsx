@@ -641,3 +641,67 @@ describe('hover titles never expose absolute local paths', () => {
     expect(row?.getAttribute('title')).not.toMatch(/\/(Users|home)\//);
   });
 });
+
+describe('SidebarSessionItem scheduled run terminal badge', () => {
+  it.each([
+    ['zh', '完成'],
+    ['en', 'Done'],
+  ] as const)('renders the inline completion badge in %s only for persisted completed scheduled runs', (language, expectedLabel) => {
+    i18nState.language = language;
+    const completedCron = {
+      ...session('cron-done', '[Schedule] 周会行动项', 10),
+      type: 'schedule',
+      status: 'completed',
+    };
+    const overwrittenIdleCron = {
+      ...session('cron-idle', '[Schedule] 被覆盖运行', 9),
+      type: 'schedule',
+      status: 'idle',
+      origin: { kind: 'cron', id: 'job-2' },
+    };
+    const failedCron = {
+      ...session('cron-error', '[Schedule] 失败运行', 8),
+      type: 'schedule',
+      status: 'error',
+      origin: { kind: 'cron', id: 'job-3' },
+    };
+    const interruptedCron = {
+      ...session('cron-interrupted', '[Schedule] 取消运行', 7),
+      type: 'schedule',
+      status: 'interrupted',
+      origin: { kind: 'cron', id: 'job-4' },
+    };
+    const manualCompleted = {
+      ...session('manual-done', '普通对话', 6),
+      type: 'chat',
+      status: 'completed',
+      origin: { kind: 'manual' },
+    };
+
+    renderGroup({
+      group: {
+        key: 'project:p1',
+        name: 'code-agent',
+        path: '/repo/code-agent',
+        paths: ['/repo/code-agent'],
+        projectId: 'p1',
+        isUncategorized: false,
+        sessions: [completedCron, overwrittenIdleCron, failedCron, interruptedCron, manualCompleted],
+        latestActivityAt: 10,
+      },
+      sessionItemProps: sharedSessionProps({ cronRunAggregatesByTaskId: {} }),
+    });
+
+    const completedRow = screen.getByTestId('sidebar-session-cron-done');
+    const badge = completedRow.querySelector('[data-testid="sidebar-cron-run-completed"]');
+    expect(badge?.textContent).toBe(expectedLabel);
+    expect(completedRow.querySelector('[data-testid="session-active-dot"]')).toBeNull();
+
+    for (const otherId of ['cron-idle', 'cron-error', 'cron-interrupted', 'manual-done']) {
+      const row = screen.getByTestId(`sidebar-session-${otherId}`);
+      expect(row.querySelector('[data-testid="sidebar-cron-run-completed"]')).toBeNull();
+    }
+    expect(screen.getByTestId('sidebar-session-cron-error').querySelector('.bg-mark-danger')).toBeTruthy();
+    expect(screen.getByTestId('sidebar-session-cron-interrupted').querySelector('.bg-mark-warning\\/60')).toBeTruthy();
+  });
+});

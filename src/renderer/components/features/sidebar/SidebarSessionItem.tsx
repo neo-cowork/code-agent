@@ -142,12 +142,17 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const s = t.sidebarSession;
   const projectCopy = t.sidebarProject;
   const cronTaskId = getSidebarCronTaskId(session);
+  const cronJobId = cronTaskId ?? (
+    (session.origin?.kind === 'cron' || session.origin?.kind === 'heartbeat')
+      ? session.origin.id?.trim() || undefined
+      : undefined
+  );
   const cronExecution = useCronStore((state) => {
-    if (!cronTaskId) return undefined;
-    const latest = state.latestExecutions[cronTaskId];
+    if (!cronJobId) return undefined;
+    const latest = state.latestExecutions[cronJobId];
     return latest?.sessionId === session.id ? latest
       : state.recentExecutions.find((execution) => execution.sessionId === session.id)
-        ?? state.executionsByJobId[cronTaskId]?.find((execution) => execution.sessionId === session.id);
+        ?? state.executionsByJobId[cronJobId]?.find((execution) => execution.sessionId === session.id);
   });
   const deniedStatus = cronExecution && isPermissionDeniedExecution(cronExecution)
     ? getLatestExecutionStatus(cronExecution, t.cronCenter, t.cronWakeCadence)
@@ -166,18 +171,26 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const failedCurrentRequest = useSessionStore((state) => state.currentSessionId === session.id && hasFailedCurrentRequest(state.messages));
   const liveBackgroundCount = useLiveBackgroundAgentCount(session.id, session.status === 'error' || session.status === 'running', session.status === 'running' && !failedCurrentRequest);
   const terminalFailure = liveBackgroundCount === 0 && (failedCurrentRequest || session.status === 'error');
-  const status = getSessionStatusPresentation(terminalFailure ? { sessionStatus: 'error' } : {
+  const status = getSessionStatusPresentation(terminalFailure ? { sessionStatus: 'error', language } : {
     backgroundSession,
     runtime: sessionRuntime,
     taskState: sessionStates[session.id],
     messageCount: session.messageCount,
     turnCount: session.turnCount,
     sessionStatus: session.status,
+    sessionType: session.type,
+    originKind: session.origin?.kind,
+    language,
     hasNeedsInput: hasNeedsInputForSession(session.id),
   });
   const localizedStatusLabel =
     status.kind === 'error' ? t.common.error : status.kind === 'incomplete' ? t.common.incomplete : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
+  const completedBadge = !isRenaming && !isRunning && !deniedStatus && status.kind === 'done' && status.showBadge
+    ? cronExecution?.status === 'completed'
+      ? getLatestExecutionStatus(cronExecution, t.cronCenter, t.cronWakeCadence)
+      : { label: t.outcomeWords.completed.badge.label, className: 'text-badge-success bg-emerald-500/10' }
+    : undefined;
   const attentionDotClass = getAttentionDotClassName(status.kind);
   const waitingDetail = status.kind === 'approval' ? getWaitingDetailForSession?.(session.id) : undefined;
   const waitingAppName = waitingDetail?.kind === 'permission' ? waitingDetail.appName : undefined;
@@ -305,6 +318,14 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
             className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${deniedStatus.className}`}
           >
             {deniedStatus.label}
+          </span>
+        )}
+        {completedBadge && (
+          <span
+            data-testid="sidebar-cron-run-completed"
+            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${completedBadge.className}`}
+          >
+            {completedBadge.label}
           </span>
         )}
         {!isRenaming && cronRunAggregate && cronRunAggregate.runCount > 1 && cronRunAggregate.latestSessionId === session.id && (

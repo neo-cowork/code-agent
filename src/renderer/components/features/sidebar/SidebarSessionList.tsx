@@ -127,6 +127,9 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
           messageCount: session.messageCount,
           turnCount: session.turnCount,
           sessionStatus: session.status,
+          sessionType: session.type,
+          originKind: session.origin?.kind,
+          language,
           hasNeedsInput: hasNeedsInputForSession(session.id),
         });
         const latestActivityAt = Math.max(

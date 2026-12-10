@@ -262,3 +262,50 @@ describe('cron title display language', () => {
     expect(getDisplaySessionTitle('[Other] 周报', 'zh')).toBe('[Other] 周报');
   });
 });
+
+describe('scheduled run completed badge presentation', () => {
+  it.each([
+    { originKind: 'cron' as const, sessionType: 'schedule' as const },
+    { originKind: 'heartbeat' as const, sessionType: 'heartbeat' as const },
+  ])('enables showBadge for persisted completed automated run (%j) in zh and en', (identity) => {
+    const zhStatus = getSessionStatusPresentation({
+      ...identity,
+      sessionStatus: 'completed',
+      messageCount: 4,
+      language: 'zh',
+    });
+    expect(zhStatus.kind).toBe('done');
+    expect(zhStatus.showBadge).toBe(true);
+    expect(zhStatus.label).toBe('已完成');
+
+    const enStatus = getSessionStatusPresentation({
+      ...identity,
+      sessionStatus: 'completed',
+      messageCount: 4,
+      language: 'en',
+    });
+    expect(enStatus.kind).toBe('done');
+    expect(enStatus.showBadge).toBe(true);
+    expect(enStatus.label).toBe('Completed');
+  });
+
+  it('hides the completed badge when a scheduled run fell back to idle or is an ordinary chat', () => {
+    const overwrittenIdle = getSessionStatusPresentation({
+      originKind: 'cron',
+      sessionType: 'schedule',
+      sessionStatus: 'idle',
+      messageCount: 4,
+    });
+    expect(overwrittenIdle.kind).toBe('done');
+    expect(overwrittenIdle.showBadge).toBe(false);
+
+    const manualCompleted = getSessionStatusPresentation({
+      originKind: 'manual',
+      sessionType: 'chat',
+      sessionStatus: 'completed',
+      messageCount: 4,
+    });
+    expect(manualCompleted.kind).toBe('done');
+    expect(manualCompleted.showBadge).toBe(false);
+  });
+});
