@@ -1,5 +1,6 @@
 import { requestedWorkCardFile, workCardFileReason } from '@shared/neoTag/fileOutput';
 import { useAppStore } from '../../../stores/appStore';
+import { useWorkbenchFocusStore } from '../../../stores/workbenchFocusStore';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Archive, Brain, Check, ChevronDown, ChevronRight, HelpCircle, Loader2, MessageSquare, Send, Sparkles, X } from 'lucide-react';
 import type { NeoWorkCardDetail, NeoWorkCardPriority } from '@shared/contract/tag';
@@ -252,6 +253,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
       conversationId: primaryConversationId,
     });
     onOpenConversation?.(primaryConversationId);
+    if (requestedFile) useWorkbenchFocusStore.getState().setWorkbenchFocused(false);
   };
 
   return (
