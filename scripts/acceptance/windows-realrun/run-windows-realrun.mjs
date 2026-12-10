@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assembleTsxChildArgv } from '../tsxChildArgv.ts';
 import {
   buildEvidenceKey,
   checkDriverRuntimeCompatibility,
@@ -16,6 +17,7 @@ import {
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..', '..', '..');
+const tsxPreflight = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'preflight.cjs');
 const tsxLoader = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs');
 const seedScript = path.join(scriptDir, 'seed-meeting-notes-session.ts');
 const psScenarioScript = path.join(scriptDir, 'invoke-windows-gui-scenario.ps1');
@@ -275,14 +277,23 @@ async function main() {
   };
   delete seedEnv.CODE_AGENT_CLI_MODE;
   delete seedEnv.NODE_OPTIONS;
+  const seedArgs = assembleTsxChildArgv(
+    {
+      preflightPath: tsxPreflight,
+      loaderPath: tsxLoader,
+      childEntry: seedScript,
+    },
+    ['--data-dir', dataDir],
+    process.platform === 'win32',
+  );
   const seedProc = spawnSync(
     process.execPath,
-    ['--import', tsxLoader, seedScript, '--data-dir', dataDir],
+    seedArgs,
     {
       cwd: repoRoot,
       encoding: 'utf8',
       env: seedEnv,
-      timeout: 30_000,
+      timeout: 90_000,
     },
   );
   if (seedProc.status !== 0) {
