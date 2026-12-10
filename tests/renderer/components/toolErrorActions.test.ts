@@ -40,10 +40,11 @@ describe('buildToolErrorActions', () => {
   });
 
   it.each([
-    ['superseded before execution', { staleIntent: true, executionStarted: false }, false],
+    ['superseded before execution', { staleIntent: true, denialSource: 'cancelled', executionStarted: false }, false],
     ['superseded after execution started', { staleIntent: true, executionStarted: true }, true],
     ['superseded with no execution marker', { staleIntent: true }, true],
     ['denied by the user', { denialSource: 'user', executionStarted: false }, true],
+    ['denied by the user in a steered batch', { staleIntent: true, denialSource: 'user', executionStarted: false }, true],
     ['cancelled by Stop', { denialSource: 'cancelled', executionStarted: false }, true],
   ] as const)('keeps copy and applies the retry rule for a step %s', (_label, metadata, canRetry) => {
     const state = buildToolErrorActions(

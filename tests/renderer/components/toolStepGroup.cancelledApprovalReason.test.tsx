@@ -346,6 +346,55 @@ describe('改向作废第二张删除卡（/interrupt → supersedeForegroundInt
     expect(stored).toMatchObject({ success: false, metadata: { executionStarted: true, staleIntent: true } });
     expect(renderStep(id, stored!, 'en', args).details.retry).toBe(true);
   });
+
+  it('keeps retry for the denied step when a later step in the same steered batch is superseded', async () => {
+    const denied = await startPendingDelete('call-batch-denied');
+    expect(denied.island.handlePermissionResponse(denied.request.id, 'deny')).toBe('delivered');
+    useAppStore.getState().recordPermissionDecision(denied.request, 'deny', SESSION);
+    const deniedResult = await denied.result;
+
+    const superseded = await startPendingDelete('call-batch-superseded', denied.island, denied.events, denied.ledger);
+    supersedeForegroundInteractiveApprovals(SESSION);
+    const supersededResult = await superseded.result;
+    expect(useAppStore.getState().resolvedPermissionRequests[SESSION]).toEqual([
+      expect.objectContaining({ parentToolUseId: denied.toolCallId, decision: 'deny' }),
+      expect.objectContaining({ parentToolUseId: superseded.toolCallId, decision: 'superseded' }),
+    ]);
+
+    const calls = [denied, superseded].map(({ toolCallId, target }) => ({
+      id: toolCallId,
+      name: 'Bash',
+      arguments: { command: `rm ${path.basename(target)}` },
+    }));
+    const [storedDenial, storedSupersession] = await persistSteeredResults(calls, [
+      { ...deniedResult, toolCallId: denied.toolCallId },
+      { ...supersededResult, toolCallId: superseded.toolCallId },
+    ]);
+    expect(storedDenial).toMatchObject({
+      success: false,
+      metadata: { staleIntent: true, denialSource: 'user', executionStarted: false },
+    });
+    expect(storedSupersession).toMatchObject({
+      success: false,
+      metadata: { staleIntent: true, denialSource: 'cancelled', executionStarted: false },
+    });
+    for (const { target } of [denied, superseded]) {
+      expect(fs.readFileSync(target, 'utf8')).toBe('old draft');
+    }
+
+    useAppStore.setState({ resolvedPermissionRequests: {} });
+    for (const [lang, table] of [['zh', zh], ['en', en]] as const) {
+      const deniedDetails = renderStep(denied.toolCallId, storedDenial!, lang).details;
+      expect(deniedDetails.text).toContain(table.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(deniedDetails.text).not.toContain(table.decisionCard.permission.settledSuperseded);
+      expect(deniedDetails.retry).toBe(true);
+
+      const supersededDetails = renderStep(superseded.toolCallId, storedSupersession!, lang).details;
+      expect(supersededDetails.text).toContain(table.toolStepHumanize.notRunPrefix);
+      expect(supersededDetails.text).toContain(table.decisionCard.permission.settledSuperseded);
+      expect(supersededDetails.retry).toBe(false);
+    }
+  });
 });
 
 describe('整岛解除（drainPendingPermissions）：Stop 与新 run 注册时的新消息收口', () => {
