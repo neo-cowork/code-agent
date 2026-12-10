@@ -75,25 +75,113 @@ type TitleLanguage = keyof typeof APPSHOT_SESSION_TITLE;
 
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const QUOTED_TITLE_PATH_SPAN_RE =
-  /(["'`])((?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])[^"'`\r\n]+)\1/g;
+  /(["'`])((?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])[^"'`\r\n]+)\1/g;
 const BARE_TITLE_PATH_START_RE =
-  /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])(?:\\ |[^\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~])+/g;
+  /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])(?:\\ | (?=\S)|[^\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~])+/g;
+const TITLE_PATH_PREFIX_START_RE = /^(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/;
+const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/;
+const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
+const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
+const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
 const PURE_PATH_JOINER_RE = /^(?:[\s,、]+|和|与|\band\b)+$/iu;
 
 function detectTitleLanguage(text: string): TitleLanguage {
   return CJK_CHAR_RE.test(text) ? 'zh' : 'en';
 }
 
+function isTitlePathPrefixAt(text: string): boolean {
+  return TITLE_PATH_PREFIX_START_RE.test(text);
+}
+
+function isBarePathTokenChar(char: string): boolean {
+  return !BARE_PATH_STOP_RE.test(char);
+}
+
+function isAndJoinerBeforePath(token: string, afterToken: string): boolean {
+  return token.toLowerCase() === 'and' && TITLE_PATH_PREFIX_START_RE.test(afterToken.trimStart());
+}
+
+type SpacedPathContinuation =
+  | { kind: 'directory' | 'file'; end: number }
+  | null;
+
+/**
+ * Look ahead after one unescaped space. A separator means the spaced words are still
+ * a directory segment; otherwise they may only complete a final basename when the
+ * spaced run terminates in a file extension.
+ */
+function lookaheadSpacedPathContinuation(input: string, spaceIndex: number): SpacedPathContinuation {
+  if (input[spaceIndex] !== ' ' || input[spaceIndex + 1] === ' ') return null;
+  let pos = spaceIndex + 1;
+  if (pos >= input.length || isTitlePathPrefixAt(input.slice(pos))) return null;
+
+  while (pos < input.length) {
+    const tokenStart = pos;
+    while (pos < input.length) {
+      const char = input[pos];
+      if (!char || char === ' ' || char === '/' || char === '\\' || !isBarePathTokenChar(char)) break;
+      pos += 1;
+    }
+    if (pos === tokenStart) return null;
+
+    const token = input.slice(tokenStart, pos);
+    const afterToken = input.slice(pos);
+    if (SPACED_PROSE_TOKEN_START_RE.test(token) || isAndJoinerBeforePath(token, afterToken)) return null;
+    if (FILE_EXTENSION_END_RE.test(token)) return { kind: 'file', end: pos };
+
+    const next = input[pos];
+    if (next === '/' || next === '\\') return { kind: 'directory', end: pos };
+    if (next !== ' ' || input[pos + 1] === ' ') return null;
+    pos += 1;
+    if (pos >= input.length || isTitlePathPrefixAt(input.slice(pos))) return null;
+  }
+  return null;
+}
+
+/** Consume a bare path body, including conservative single-space continuations. */
+function consumeBarePathBody(input: string): string {
+  let end = 0;
+  let segmentStart = 0;
+  while (end < input.length) {
+    const char = input[end];
+    if (!char) break;
+
+    if (char === ' ') {
+      if (input[end - 1] === '\\') {
+        end += 1;
+        continue;
+      }
+      const currentSegment = input.slice(segmentStart, end);
+      if (FILE_EXTENSION_END_RE.test(currentSegment)) break;
+      const continuation = lookaheadSpacedPathContinuation(input, end);
+      if (!continuation) break;
+      end = continuation.end;
+      if (continuation.kind === 'file') return input.slice(0, end);
+      continue;
+    }
+
+    if (!isBarePathTokenChar(char)) break;
+    if ((char === '和' || char === '与') && isTitlePathPrefixAt(input.slice(end + 1))) break;
+    if ((char === '/' || char === '\\') && input[end + 1] !== ' ') {
+      segmentStart = end + 1;
+    }
+    end += 1;
+  }
+  return input.slice(0, end);
+}
+
 function trimBarePathMatch(raw: string, afterMatch = ''): string {
-  const prefixMatch = /^(?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])/.exec(raw);
+  const prefixMatch = TITLE_PATH_PREFIX_START_RE.exec(raw);
   if (!prefixMatch) return raw;
   const prefixLen = prefixMatch[0].length;
-  let body = raw.slice(prefixLen);
+  const rawBody = raw.slice(prefixLen);
   // Stop before a second path glued via Chinese joiner without whitespace (e.g. `x.pdf和/Users/...`).
-  const gluedNextPath = /(?:和|与)(?=\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])/.exec(`${body}${afterMatch.slice(0, 3)}`);
-  if (gluedNextPath && gluedNextPath.index > 0 && gluedNextPath.index < body.length) {
-    body = body.slice(0, gluedNextPath.index);
-  }
+  const gluedNextPath = /(?:和|与)(?=\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/.exec(`${rawBody}${afterMatch.slice(0, 12)}`);
+  const scanSource = `${rawBody}${afterMatch}`;
+  const scanLimit = gluedNextPath && gluedNextPath.index > 0 && gluedNextPath.index < rawBody.length
+    ? gluedNextPath.index
+    : scanSource.length;
+  let body = consumeBarePathBody(scanSource.slice(0, scanLimit));
   // Keep sentence-ending periods outside the path unless the whole remainder is dots (`...`).
   const withoutDots = body.replace(/\.+$/, '');
   if (withoutDots.length > 0) {
@@ -118,22 +206,22 @@ function extractTitlePathBasename(rawPath: string): string {
   const segments = trimmed.split(/[\\/]+/).filter(Boolean);
   const last = segments[segments.length - 1];
   if (!last || last === '~' || /^[A-Za-z]:$/.test(last)) return rawPath;
-  if ((last === 'Users' || last === 'home') && segments.length === 1) return '';
+  if ((last === 'Users' || last === 'home' || last === 'Volumes') && segments.length === 1) return '';
   return last;
 }
 
 /**
- * 把标题里的绝对路径（`/Users/...`、`/home/...`、`~/...`、Windows 盘符路径）改写为文件名；
+ * 把标题里的绝对路径（`/Users/...`、`/home/...`、`/Volumes/...`、`~/...`、Windows 盘符路径）改写为文件名；
  * 出现 2 个及以上路径时合并为首路径位置处的计数短语（`N 个文件` / `N files`）并去掉中间连接词。
  */
 export function rewriteSessionTitlePaths(text: string): string {
-  if (!text || !/\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/]/.test(text)) return text;
+  if (!text || !TITLE_PATH_PREFIX_ANY_RE.test(text)) return text;
 
   const spans: Array<{ start: number; end: number; rawPath: string }> = [];
   for (const match of text.matchAll(QUOTED_TITLE_PATH_SPAN_RE)) {
     const inner = match[2] ?? '';
-    const afterPrefix = inner.replace(/^(?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])/, '');
-    if (!afterPrefix || /\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/]/.test(afterPrefix)) continue;
+    const afterPrefix = inner.replace(TITLE_PATH_PREFIX_START_RE, '');
+    if (!afterPrefix || TITLE_PATH_PREFIX_ANY_RE.test(afterPrefix)) continue;
     const start = match.index ?? 0;
     spans.push({ start, end: start + match[0].length, rawPath: inner });
   }
@@ -143,7 +231,7 @@ export function rewriteSessionTitlePaths(text: string): string {
     const start = match.index;
     const trimmedRaw = trimBarePathMatch(match[0], text.slice(start + match[0].length));
     const end = start + trimmedRaw.length;
-    if (trimmedRaw.length < match[0].length && end > start) {
+    if (trimmedRaw.length !== match[0].length && end > start) {
       bareRe.lastIndex = end;
     }
     if (spans.some((s) => start < s.end && end > s.start)) continue;
