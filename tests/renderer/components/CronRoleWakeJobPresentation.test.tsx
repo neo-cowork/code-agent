@@ -168,5 +168,22 @@ describe('专家定时醒来任务页（旧任务存的描述也不露内部名�
       expect(text).not.toContain('定时唤醒 · 研究员');
     }
   });
+
+  it('stacks location and enabled badges in the right column so the cadence title line is not crowded by CronRunsOnPill', () => {
+    const job = builtinMuzhiEnStored();
+    setLanguage('en');
+    useCronStore.setState({ jobs: [job], selectedJobId: job.id });
+
+    render(<CronJobList />);
+
+    const titleEl = screen.getByTestId('cron-job-row-title');
+    const runsOnPill = screen.getByTestId('cron-runs-on-pill-local');
+    const enabledBadge = screen.getByText('Enabled');
+
+    expect(titleEl.textContent).toBe('Scheduled wake-up · Muzhi');
+    // Location pill shares the right-hand badge stack with the enabled pill rather than the title's flex column.
+    expect(runsOnPill.parentElement).toBe(enabledBadge.parentElement);
+    expect(titleEl.parentElement).not.toBe(runsOnPill.parentElement);
+  });
 });
 
