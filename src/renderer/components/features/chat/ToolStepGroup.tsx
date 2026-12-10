@@ -48,7 +48,7 @@ import { useSessionStore } from '../../../stores/sessionStore';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { Button } from '../../primitives/Button';
 import { redactCredentialText } from '@shared/security/secretPatterns';
-import { foldSessionTaskStatus } from '../../../utils/foldSessionTaskStatus';
+import { foldSessionTaskStatus, foldTurnSessionTaskStatus } from '../../../utils/foldSessionTaskStatus';
 import { useToolCallTerminalResolver } from '../../../hooks/useToolCallTerminalResolver';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import { useEnvParkedStep } from '../../../hooks/useEnvParkedTarget';
@@ -258,20 +258,28 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       })
       .filter((x): x is ToolCall => !!x);
   }, [nodes, terminalById]);
+  const turnStatusFold = useMemo(() => foldTurnSessionTaskStatus(turnNodes), [turnNodes]);
   const toolCallGroups = useMemo(() => {
     const groups: ReturnType<typeof foldSessionTaskStatus> = [];
     let visible: ToolCall[] = [];
     for (const { toolCall } of terminalCalls) {
       if (terminalById.get(toolCall.id)?.state === 'hidden') {
-        groups.push(...foldSessionTaskStatus(visible));
-        visible = [];
+        if (toolCall.name === 'task_status') {
+          groups.push(...foldSessionTaskStatus(visible));
+          visible = [];
+        }
       } else {
         visible.push(toolCall);
       }
     }
     groups.push(...foldSessionTaskStatus(visible));
-    return groups;
-  }, [terminalCalls, terminalById]);
+    return groups.map((group) => {
+      const turnCount = turnStatusFold.countsByCallId.get(group.toolCall.id);
+      return turnCount !== undefined && turnCount > group.count
+        ? { ...group, count: turnCount }
+        : group;
+    });
+  }, [terminalCalls, terminalById, turnStatusFold]);
   const receiptCacheRef = useRef(new Map<string, ToolReceiptPresentation>());
   const receiptByToolCallId = (() => {
     const liveToolCallIds = new Set(toolCalls.map((toolCall) => toolCall.id));

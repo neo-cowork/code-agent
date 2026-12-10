@@ -571,8 +571,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const viewingMemberId = useMemberViewStore((state) => state.viewingMemberId);
   const setActiveAgentId = useAppStore((state) => state.setActiveAgentId);
   const hasMessages = useSessionStore((state) => (
-    state.messages.length > 0
-    || (state.sessions.find((session) => session.id === currentSessionId)?.messageCount ?? 0) > 0
+    sessionless
+      ? false
+      : (
+        state.messages.length > 0
+        || (state.sessions.find((session) => session.id === currentSessionId)?.messageCount ?? 0) > 0
+      )
   ));
   const swarmAgents = useSwarmStore((state) => state.agents);
   const selectedDirectAgents = useMemo(
