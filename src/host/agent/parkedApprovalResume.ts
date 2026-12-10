@@ -6,8 +6,9 @@
 // A′（owner 10-17 拍板）：不投 durable approval op、不续跑 run——
 //   允许：重读台账调用 → 重算指纹（不符 → args_unavailable 收口）→ 结果已存在则跳过 →
 //         会话工作目录可恢复（解析不出 → args_unavailable 收口，绝不回退家目录）→
-//         原子认领（pending→approved，UPDATE changes==1 者赢）→ 经与
-//         nativeRecoveryHost.approval.dispatchPrepared 共享的执行器真执行一次 →
+//         原子认领（pending→approved，UPDATE changes==1 者赢）→ 把这条审批在 durable run 上的
+//         approval 操作挪出 waiting（副作用之前的崩溃栅栏，见 fenceApprovedOperationBeforeDispatch）
+//         → 经与 nativeRecoveryHost.approval.dispatchPrepared 共享的执行器真执行一次 →
 //         结果消息落回原会话（工具未派发即失败 → 失败结果照落，但如实回报 not_executed）。
 //   拒绝：认领成 rejected + 台账落 denied 结果消息，什么都不执行。
 // 认领必须先于执行：并发/重复点击只有认领赢家走到执行器，at-most-once。
@@ -38,6 +39,7 @@ import { sanitizeToolCallsForHistory } from './messageHandling/converter';
 import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { closeSessionParkedRun, sessionHasPendingToolApproval } from './parkedApprovalRunClosure';
 import { applyGrantAfterRestartClaim } from './parkedApprovalResumeGrant';
+import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
 import type { DurableRunRepository } from '../services/core/repositories/DurableRunRepository';
 
 const logger = createLogger('ParkedApprovalResume');
@@ -197,6 +199,61 @@ async function closeRunAfterOutcome(
   }
 }
 
+/**
+ * 认领之后、副作用之前，把这条审批在 durable run 上的 approval 操作挪出 waiting（崩溃窗口的
+ * at-most-once，PR #4579 审查 I1）。
+ *
+ * 认领挡得住的是点击路径的重复派发；恢复宿主另有自己的派发入口——NativeRecoveryHost.recover
+ * 看到「审批已 approved、approval 操作仍 waiting、台账无结果」会经 approval.dispatchPrepared
+ * 再执行一次。进程在副作用落盘后、结果消息写入前被杀，下次启动正好是这个形状：追加写、发信、
+ * 删除都会做两遍。这里落的栅栏与恢复宿主自己派发前的那道同一形状（unknown + 待人工确认）：
+ * 之后崩溃，下次启动只查结果，查不到就停下等人确认（approval_dispatch_outcome_unknown），
+ * 不再重跑。run 上没有这条审批的操作（现网原生 run 不写 approval 操作）时什么都不写。
+ * 栅栏写失败会抛给调用方：没落盘就不执行。
+ */
+async function fenceApprovedOperationBeforeDispatch(input: {
+  runId: string;
+  approvalId: string;
+  now: number;
+}): Promise<void> {
+  const registry = getConfiguredApplicationRunRegistry();
+  if (!registry?.hasDurableOwner(input.runId)) return;
+  const envelope = registry.getDurableEnvelope(input.runId);
+  if (!envelope) return;
+  const pendingOperations = envelope.pendingOperations ?? [];
+  const operationId = pendingOperations.find((candidate) => (
+    candidate.kind === 'approval'
+    && candidate.status === 'waiting'
+    && (candidate.operationId === `approval:${input.approvalId}`
+      || candidate.providerOperationId?.replace(/^approval:/, '') === input.approvalId)
+  ))?.operationId;
+  if (!operationId) return;
+  await registry.checkpointDurable(input.runId, {
+    now: input.now,
+    status: envelope.status === 'waiting' || envelope.status === 'paused' || envelope.status === 'recovering'
+      ? envelope.status
+      : 'running',
+    state: registry.getDurableCheckpointState(input.runId),
+    engineCursor: envelope.cursor.engineCursor,
+    pendingOperations: pendingOperations.map((candidate) => (
+      candidate.operationId === operationId
+        ? { ...candidate, status: 'unknown' as const, requiresHumanConfirmation: true, updatedAt: input.now }
+        : candidate
+    )),
+    childRuns: envelope.childRuns,
+    events: [{
+      type: 'parked_approval_dispatch_fenced',
+      payload: { operationId, approvalId: input.approvalId },
+      recordedAt: input.now,
+    }],
+  });
+  logger.info('Parked approval dispatch fenced on its durable run', {
+    runId: input.runId,
+    approvalId: input.approvalId,
+    operationId,
+  });
+}
+
 async function resumeWithPorts(
   input: { requestId: string; response: PermissionResponse },
   now: number,
@@ -332,6 +389,7 @@ async function resumeWithPorts(
   // 原子认领（pending→approved，UPDATE changes==1 者赢）：认领必须先于执行——
   // 并发/重复点击里只有赢家走到 dispatchLedgerToolApproval，at-most-once 由此保证。
   // 认领后、结果落盘前崩溃：行已是 approved，后续点击按非候选直接返回，永不重执行。
+  // 恢复宿主那头的二次派发入口，由认领之后、派发之前的 durable 栅栏关掉。
   const claimed = repo.resolve({
     id: input.requestId,
     status: 'approved',
@@ -352,17 +410,19 @@ async function resumeWithPorts(
     now,
   });
 
+  const runId = typeof payload.nativeRunId === 'string' ? payload.nativeRunId : undefined;
   let outcome;
   try {
+    if (runId) await fenceApprovedOperationBeforeDispatch({ runId, approvalId: input.requestId, now });
     outcome = await dispatchLedgerToolApproval(ports, {
       messages,
       toolCallId,
       sessionId,
-      runId: typeof payload.nativeRunId === 'string' ? payload.nativeRunId : undefined,
+      runId,
       workingDirectory,
     });
   } catch (error) {
-    // 执行层抛错（非工具级失败）：行已认领，给台账补一条失败结果，别让 toolCall 悬空。
+    // 执行层抛错（非工具级失败；含派发前栅栏没写进去）：行已认领，给台账补一条失败结果，别让 toolCall 悬空。
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Parked approval execution threw after claim', { requestId: input.requestId, message });
     await rejectLedgerToolApproval(ports, {
