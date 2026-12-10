@@ -412,6 +412,29 @@ describe('the parent turn woken by the finished background task', () => {
 });
 
 describe('collectReplyFileArtifacts', () => {
+  it('keeps a background deck and omits the source workbook written just before the request', async () => {
+    const source = path.join(workRoot, '门店销售表.xlsx');
+    const deck = path.join(workRoot, '门店销售分析.pptx');
+    writeFileSync(source, 'source workbook');
+    writeFileSync(deck, 'generated deck');
+    const beforeRequest = new Date(turnStart - 190);
+    const afterRequest = new Date(turnStart + 5_000);
+    utimesSync(source, beforeRequest, beforeRequest);
+    utimesSync(deck, afterRequest, afterRequest);
+    const wake: Message = {
+      id: 'wake', role: 'user', isMeta: true, timestamp: turnStart + 10_000,
+      content: '后台任务 门店销售分析 已完成，结果摘要：分析演示文稿已生成。',
+    };
+
+    const artifacts = await collectReplyFileArtifacts({
+      finalText: '已根据 `门店销售表.xlsx` 制作 [门店销售分析.pptx](门店销售分析.pptx)。',
+      messages: [userMessage('把这份门店销售表做成 10 页 PPT，后台做，做完告诉我', false), wake],
+      workingDirectory: workRoot,
+    });
+
+    expect(artifacts).toEqual([expect.objectContaining({ path: deck, role: 'deliverable', sourceTool: 'assistant' })]);
+  });
+
   it.each([
     ['build_ppt.py', 'material'],
     ['sales_agg.json', 'material'],

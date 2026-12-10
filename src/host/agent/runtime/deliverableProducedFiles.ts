@@ -100,11 +100,16 @@ function replyFreshnessAnchor(messages: readonly Message[]): number {
 
 /** 最终回复里链接到的、盘上核对过的本轮新文件（绝对路径）。 */
 function collectReplyProducedPaths(input: ProducedFileInput & { finalText: string }, forReplyArtifacts = false): string[] {
+  const sinceMs = replyFreshnessAnchor(input.messages);
   return collectReportedFilesOnDisk(input.finalText, {
     cwd: input.workingDirectory,
-    sinceMs: replyFreshnessAnchor(input.messages),
+    sinceMs,
     forReplyArtifacts,
-  }).map((file) => file.path);
+  })
+    // A reply can mention input files. The command collector's clock tolerance
+    // is too broad to decide which of those paths should get an artifact card.
+    .filter((file) => !forReplyArtifacts || file.mtimeMs >= sinceMs)
+    .map((file) => file.path);
 }
 
 /** 本轮写出的文件里「命令输出 / 最终回复报告的」那一部分：两处来源合并去重后的绝对路径。 */
