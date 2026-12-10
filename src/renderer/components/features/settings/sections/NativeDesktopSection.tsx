@@ -31,6 +31,7 @@ import {
   startAudioCapture,
   stopAudioCapture,
   getAudioCaptureStatus,
+  prepareAudioCapture,
   clearAudioRecordings,
   type AudioSegment,
   type AudioCaptureStatus,
@@ -561,6 +562,8 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
   const [selectedHour, setSelectedHour] = useState<number>(new Date().getHours());
   const [audioStatus, setAudioStatus] = useState<AudioCaptureStatus | null>(null);
   const [failedAudioCode, setFailedAudioCode] = useState<Parameters<typeof AudioCaptureReadinessLine>[0]['failedCode']>(null);
+  const [prepareBusy, setPrepareBusy] = useState(false);
+  const [prepareFailure, setPrepareFailure] = useState<Parameters<typeof AudioCaptureReadinessLine>[0]['prepareFailure']>(null);
   const [audioBusy, setAudioBusy] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -664,8 +667,30 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
   const handleRecheckAudio = async () => {
     setError(null);
     setFailedAudioCode(null);
+    setPrepareFailure(null);
     const latest = await getAudioCaptureStatus();
     if (latest) setAudioStatus(latest);
+  };
+
+  const handlePrepareAudio = async () => {
+    if (prepareBusy) return;
+    setPrepareBusy(true);
+    setError(null);
+    setFailedAudioCode(null);
+    setPrepareFailure(null);
+    try {
+      const result = await prepareAudioCapture();
+      setAudioStatus(result.status);
+      if (!result.ok) {
+        setPrepareFailure({ step: result.step, reason: result.reason });
+      }
+    } catch (err) {
+      const latest = await getAudioCaptureStatus();
+      if (latest) setAudioStatus(latest);
+      setError(getAudioCaptureErrorText(err, nativeDesktopText.audioErrors));
+    } finally {
+      setPrepareBusy(false);
+    }
   };
 
   const navigateDate = (delta: number) => {
@@ -815,8 +840,11 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
         status={audioStatus}
         mode={audioCaptureMode}
         failedCode={failedAudioCode}
+        prepareFailure={prepareFailure}
+        preparing={prepareBusy}
         text={nativeDesktopText.audioReadiness}
         onRecheck={() => { void handleRecheckAudio(); }}
+        onPrepare={() => { void handlePrepareAudio(); }}
       />
       <MeetingAutoMinutesToggle />
       <div className="flex flex-wrap items-center gap-3 border-b border-zinc-800/50 px-5 py-2 shrink-0">
