@@ -77,22 +77,6 @@ export async function invokeAgentCancel(
   return result;
 }
 
-function dropLocalQuotaWaitProjection(sessionId: string): void {
-  useSessionStore.setState((state) => {
-    const current = state.sessions.find((session) => session.id === sessionId);
-    const resume = current?.durableResume;
-    if (!resume?.quotaWait) return {};
-    return {
-      sessions: state.sessions.map((session) => (
-        session.id === sessionId ? { ...session, durableResume: undefined } : session
-      )),
-      streamSnapshot: state.streamSnapshot?.sessionId === sessionId && state.streamSnapshot.runId === resume.runId
-        ? null
-        : state.streamSnapshot,
-    };
-  });
-}
-
 function resolveKnownRunId(sessionId: string, explicitRunId?: string): string | undefined {
   if (explicitRunId) return explicitRunId;
   const pendingRunId = usePendingStopStore.getState().entries[sessionId]?.runId;
@@ -142,14 +126,6 @@ export async function deliverAgentCancel(input: {
       markLatestUserMessageRunCancelled(Date.now(), sessionId, userMessageId);
       useTaskStore.getState().updateSessionState(sessionId, { status: 'cancelled' });
       setSessionProcessing(sessionId, false);
-      // QuotaWaitNotice 的取消走这里，不走「放弃」。run 已终态、到点定时器已拆，
-      // 但会话 updatedAt 不动；不先清投影的话，loadSessions 的防陈旧守卫会把
-      // quotaWait 原样刷回，通知仍说将继续，再点重试已经没有停靠 run。
-      dropLocalQuotaWaitProjection(sessionId);
-      const sessionState = useSessionStore.getState();
-      if (sessionState.currentSessionId === sessionId && sessionState.isHydratingSession) {
-        void sessionState.switchSession(sessionId, { force: true });
-      }
       if (typeof window !== 'undefined' && window.domainAPI) {
         void useSessionStore.getState().loadSessions({ silent: true });
       }
