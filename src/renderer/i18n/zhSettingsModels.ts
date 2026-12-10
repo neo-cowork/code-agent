@@ -362,7 +362,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         },
       },
       externalKeysSectionTitle: '外部搜索源凭据',
-      externalKeysSectionDescription: 'ExternalSearch 工具使用的独立搜索凭据，与模型密钥不是同一把。留空保存可清除；未配置时回落到环境变量。',
+      externalKeysSectionDescription: '外部搜索源使用的独立搜索凭据，与模型密钥不是同一把。留空保存可清除；未配置时回落到环境变量。',
       externalSources: {
         'zhipu-search': {
           label: '智谱搜索',

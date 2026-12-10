@@ -9,6 +9,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobDefinition } from '../../../src/shared/contract';
+import { UNSORTED_PROJECT_ID, UNSORTED_PROJECT_NAME } from '../../../src/shared/contract/project';
 
 const mocks = vi.hoisted(() => ({
   listJobs: vi.fn(),
@@ -17,9 +18,6 @@ const mocks = vi.hoisted(() => ({
   listRoles: vi.fn(),
   listProjects: vi.fn(),
 }));
-
-// 语言档可切（默认 zh）：停用状态行的文案要按 zh/en 双档验证（N-ROLE-ROUTINE-RESTATE-FU1-FU1）。
-const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 
 // 传输层 mock、store 动作走真实现：createJob/updateJob 成功后是否误关编辑器
 // （isEditorOpen）是本单踩过的真集成坑，必须在入口测试里被钉住。
@@ -59,19 +57,11 @@ vi.mock('../../../src/renderer/components/features/cron/useChannelCatalog', () =
   }),
   useEventScheduleNames: () => () => ({}),
 }));
-vi.mock('../../../src/renderer/hooks/useI18n', async () => {
-  const { zh } = await import('../../../src/renderer/i18n/zh');
-  const { en } = await import('../../../src/renderer/i18n/en');
-  return {
-    useI18n: () => (
-      i18nState.language === 'en' ? { t: en, language: 'en' } : { t: zh, language: 'zh' }
-    ),
-  };
-});
 
 import { CronSimpleCreate } from '../../../src/renderer/components/features/cron/CronSimpleCreate';
 import { CronJobEditor } from '../../../src/renderer/components/features/cron/CronJobEditor';
 import { SavedRoutineRestate } from '../../../src/renderer/components/features/cron/SavedRoutineRestate';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 
 /** 保存返回的角色绑定记录：字段刻意与表单会产生的值不同（行跟记录不跟表单）。 */
@@ -136,10 +126,40 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  i18nState.language = 'zh';
+  useAppStore.setState({ language: 'zh' });
 });
 
 describe('CronSimpleCreate 保存后复述', () => {
+  it.each([
+    { language: 'en', projectId: UNSORTED_PROJECT_ID, label: 'Unsorted' },
+    { language: 'zh', projectId: UNSORTED_PROJECT_ID, label: '未分类' },
+    { language: 'en', projectId: 'custom-project', label: UNSORTED_PROJECT_NAME },
+  ] as const)('$language saved archive shows $label for $projectId', async ({ language, projectId, label }) => {
+    useAppStore.setState({ language });
+    mocks.listProjects.mockResolvedValue([{ id: projectId, name: UNSORTED_PROJECT_NAME }]);
+    mocks.createJob.mockImplementation(async (input: Pick<CronJobDefinition, 'action'>) => (
+      savedRoleJob({ action: input.action })
+    ));
+    const onDone = vi.fn();
+    render(<CronSimpleCreate onDone={onDone} />);
+
+    const option = await screen.findByRole('option', { name: label });
+    fireEvent.change(option.closest('select')!, { target: { value: projectId } });
+    const expert = await screen.findByRole('option', { name: '小星' });
+    fireEvent.change(expert.closest('select')!, { target: { value: 'role-x' } });
+    fireEvent.change(screen.getByPlaceholderText(/Read competitor updates|竞品动态/), {
+      target: { value: 'Tidy my downloads folder every night' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^(Create automation|创建自动化)$/ }));
+
+    await waitFor(() => expect(rowValue('archive')).toBe(label));
+    expect(mocks.createJob).toHaveBeenCalledWith(expect.objectContaining({
+      action: expect.objectContaining({ roleId: 'role-x', libraryProjectId: projectId }),
+    }));
+    expect(screen.queryByTestId('cron-pending-routine-restate')).toBeNull();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   it('角色绑定任务保存后：三行跟保存返回的记录（不是表单值），Done 才关闭', async () => {
     mocks.createJob.mockResolvedValue(savedRoleJob());
     const onDone = vi.fn();
@@ -356,7 +376,7 @@ describe('SavedRoutineRestate · 既有停用云端副本的第四行「状态�
   });
 
   it('en 语言档：停用副本的 status 行是英文停用提示', async () => {
-    i18nState.language = 'en';
+    useAppStore.setState({ language: 'en' });
     const onClose = vi.fn();
     render(<SavedRoutineRestate job={savedRoleJob({ runsOn: 'cloud', enabled: false })} onDone={onClose} />);
 
@@ -456,7 +476,7 @@ describe('SavedRoutineRestate · 归档项目行', () => {
   });
 
   it('en：标签与兜底都是英文；项目已删时落兜底而非 id', async () => {
-    i18nState.language = 'en';
+    useAppStore.setState({ language: 'en' });
     mocks.listProjects.mockResolvedValue([]);
     render(<SavedRoutineRestate job={archived('proj-gone')} onDone={vi.fn()} />);
     await waitFor(() => expect(rowValue('archive')).toBe('The project you picked (name unavailable)'));
