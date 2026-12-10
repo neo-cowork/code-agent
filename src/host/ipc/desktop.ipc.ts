@@ -24,6 +24,7 @@ import { getNativeDesktopService } from '../services/desktop/nativeDesktopServic
 import { getComputerSurface } from '../services/desktop/computerSurface';
 import { startDesktopVisionAnalyzer } from '../services/desktop/desktopVisionAnalyzer';
 import { startDesktopAudioCapture, stopDesktopAudioCapture, getAudioCaptureStatus, clearAudioRecordings } from '../services/desktop/desktopAudioCapture';
+import { prepareAudioCapture } from '../services/desktop/prepareAudioCapture';
 import { downloadDefaultWhisperModel, WHISPER_MODEL_HASH_MISMATCH } from '../services/media/whisperModelDownload';
 import { createMeetingIpc } from './desktopMeeting';
 import type { AudioCaptureMissingPrerequisiteCode, AudioCaptureMode, AudioCapturePrerequisites } from '@shared/contract/audioCapture';
@@ -494,6 +495,9 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
   downloadDefaultWhisperModel: async () => {
     await downloadDefaultWhisperModel();
     return { success: true } satisfies IPCResponse<unknown>;
+  },
+  prepareAudioCapture: async () => {
+    return { success: true, data: await prepareAudioCapture() } satisfies IPCResponse<unknown>;
   },
   startAudioCapture: async (_service, raw) => {
     if (manualAudioActive) {
