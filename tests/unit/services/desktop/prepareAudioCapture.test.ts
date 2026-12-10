@@ -238,14 +238,19 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
     );
   });
 
-  it('stops at step 2 (transcription_engine) on asset_unavailable and never downloads model', async () => {
-    mocks.prepareRuntimeAssetOnDemand.mockRejectedValueOnce(new Error('runtime assets metadata unavailable'));
+  it.each([
+    ['runtime assets metadata unavailable', 'asset_unavailable'],
+    ['Runtime asset whisper-cli is missing archiveSha256', 'asset_unavailable'],
+    ['Runtime asset whisper-cli is missing a valid sha256', 'asset_unavailable'],
+    ['Runtime asset whisper-cli sha256 mismatch (checksum_mismatch)', 'checksum_mismatch'],
+  ] as const)('stops at step 2 for %s and reports %s', async (error, reason) => {
+    mocks.prepareRuntimeAssetOnDemand.mockRejectedValueOnce(new Error(error));
 
     const result = await prepareAudioCapture();
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.step).toBe('transcription_engine');
-      expect(result.reason).toBe('asset_unavailable');
+      expect(result.reason).toBe(reason);
     }
     expect(mocks.downloadDefaultWhisperModel).not.toHaveBeenCalled();
   });

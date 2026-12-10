@@ -35,6 +35,12 @@ function classifyPrepareError(
   const message = error instanceof Error ? error.message : String(error);
 
   if (
+    step === 'transcription_engine'
+    && /unavailable|not distributed|missing archiveSha256|missing a valid sha256|not initialized/i.test(message)
+  ) {
+    return 'asset_unavailable';
+  }
+  if (
     message === WHISPER_MODEL_HASH_MISMATCH
     || /hash.?mismatch|sha256|checksum|digest mismatch/i.test(message)
   ) {
@@ -49,12 +55,6 @@ function classifyPrepareError(
     || /EACCES|EPERM|permission denied/i.test(message)
   ) {
     return 'permission_denied';
-  }
-  if (
-    step === 'transcription_engine'
-    && /unavailable|not distributed|missing archiveSha256|not initialized/i.test(message)
-  ) {
-    return 'asset_unavailable';
   }
   return 'download_failed';
 }
