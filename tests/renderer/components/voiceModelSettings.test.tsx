@@ -518,7 +518,7 @@ describe('服务名与术语跟「通用模型」页一致（zh 模型服务 / �
       ['dashscope-qwen-omni', '通义千问'],
       ['openai-realtime', 'OpenAI Realtime'],
     ]);
-    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在上方输入通义千问密钥，或在「设置 → 通用模型」里配置对应密钥');
+    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在密钥输入框中输入通义千问密钥，或在「设置 → 通用模型」里配置对应密钥');
     expect(screen.getByText('通义千问密钥')).toBeTruthy();
     expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入通义千问密钥');
     expect(screen.getByTestId('voice-api-key-description').textContent).toBe(zh.voice.settings.apiKeyDescription);
@@ -558,7 +558,7 @@ describe('服务名与术语跟「通用模型」页一致（zh 模型服务 / �
     fireEvent.change(screen.getByTestId('voice-provider-select'), { target: { value: 'custom-acme' } });
     await waitFor(() => expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('Acme Realtime'));
     // 自定义服务的密钥只在这里配置，提示不指向「通用模型」
-    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在上方输入 Acme Realtime 密钥');
+    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在密钥输入框中输入 Acme Realtime 密钥');
     expect(screen.getByTestId('voice-api-key-description').textContent).toBe(zh.voice.settings.apiKeyDescriptionCustom);
   });
 
@@ -569,7 +569,7 @@ describe('服务名与术语跟「通用模型」页一致（zh 模型服务 / �
     await waitFor(() => expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('Qwen'));
     expect(screen.getByText('Live Voice model / Provider')).toBeTruthy();
     expect(screen.getByTestId('voice-provider-status').textContent).toBe('Qwen key not configured — Live Voice is unavailable');
-    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('Enter the Qwen API Key above, or set the corresponding key in Settings → General model');
+    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('Enter the Qwen API Key in the key field, or set the corresponding key in Settings → General model');
     expect(screen.getByText('Qwen API Key')).toBeTruthy();
     expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('Enter Qwen API Key');
     expect(screen.getByTestId('voice-api-key-description').textContent).toBe(en.voice.settings.apiKeyDescription);

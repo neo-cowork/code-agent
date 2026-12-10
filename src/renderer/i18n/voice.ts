@@ -178,9 +178,9 @@ export const voiceZh: VoiceTranslations = {
       providerTitle: `实时语音模型 / ${vZh.provider}`,
       providerConfigured: '已配置',
       providerMissing: `未配置{name}${vZh.keyLabel}，实时语音不可用`,
-      providerMissingHint: `请在上方输入{name}${vZh.keyLabel}，或在「设置 → 通用模型」里配置对应${vZh.keyLabel}`,
+      providerMissingHint: `请在密钥输入框中输入{name}${vZh.keyLabel}，或在「设置 → 通用模型」里配置对应${vZh.keyLabel}`,
       /** 自定义服务的密钥只在这里配置（custom-realtime 槽），通用模型页没有对应项。 */
-      providerMissingHintCustom: `请在上方输入{name}${vZh.keyLabel}`,
+      providerMissingHintCustom: `请在密钥输入框中输入{name}${vZh.keyLabel}`,
       conversationModelLabel: '通话模型',
       callModelLabel: '实时语音模型',
       callModelDistinction: '输入框显示的是文字对话模型；这通电话使用上面的实时语音模型，模型切换请到设置。',
@@ -524,9 +524,9 @@ export const voiceEn = {
       providerTitle: `Live Voice model / ${vEn.provider}`,
       providerConfigured: 'Configured',
       providerMissing: '{name} key not configured — Live Voice is unavailable',
-      providerMissingHint: `Enter the {name} ${vEn.keyLabel} above, or set the corresponding key in Settings → General model`,
+      providerMissingHint: `Enter the {name} ${vEn.keyLabel} in the key field, or set the corresponding key in Settings → General model`,
       /** Custom provider keys live only here (custom-realtime slot); General model has no matching entry. */
-      providerMissingHintCustom: `Enter the {name} ${vEn.keyLabel} above`,
+      providerMissingHintCustom: `Enter the {name} ${vEn.keyLabel} in the key field`,
       conversationModelLabel: 'Conversation model',
       callModelLabel: 'Live Voice model',
       callModelDistinction: 'The composer shows the text conversation model. This call uses the Live Voice model above; switch it in Settings.',

@@ -102,7 +102,7 @@ describe('zh settings rendered text census (real components)', () => {
     expect(screen.getByText('实时语音模型 / 模型服务')).toBeTruthy();
     expect(screen.getByTestId('voice-provider-subtitle').textContent).toBe('通义千问');
     expect(screen.getByTestId('voice-provider-status').textContent).toBe('未配置通义千问密钥，实时语音不可用');
-    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在上方输入通义千问密钥，或在「设置 → 通用模型」里配置对应密钥');
+    expect(screen.getByTestId('voice-provider-missing-hint').textContent).toBe('请在密钥输入框中输入通义千问密钥，或在「设置 → 通用模型」里配置对应密钥');
     expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('输入通义千问密钥');
     expect(screen.getByTestId('voice-api-key-description').textContent).toMatch(/按实际用量.*免费额度/);
     census('settings/voiceModel/unconfigured-qwen', main());
