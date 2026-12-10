@@ -385,11 +385,14 @@ export const zhSettingsSystem = {
       },
       audioReadiness: {
         recorderMissing: '暂时无法录音：缺少录音组件。请点「一键准备」自动完成准备，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
+        recorderMissingRetry: '暂时无法录音：缺少录音组件。请按下方提示处理，再点「重试」。',
         recorderMissingManual: '暂时无法录音：缺少录音组件。安装后请点「重新检查」。',
         systemAudioHelperMissing: '系统音频组件暂未就绪，录音时将改用麦克风。准备完成后请点「重新检查」。',
         transcriptionEngineMissing: '可以录音，但暂时无法把语音转成文字：未检测到转写程序。请点「一键准备」自动准备，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
+        transcriptionEngineMissingRetry: '未检测到转写程序，暂时无法把语音转成文字。请点「重试」继续准备。',
         transcriptionEngineMissingManual: '可以录音，但暂时无法把语音转成文字：未检测到转写引擎。配置后请点「重新检查」。',
         transcriptionModelMissing: '可以录音，但暂时无法把语音转成文字：转写程序已装好，还缺语音模型。请点「一键准备」自动下载，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
+        transcriptionModelMissingRetry: '还缺语音模型，暂时无法把语音转成文字。请点「重试」继续准备。',
         transcriptionModelMissingManual: '可以录音，但暂时无法把语音转成文字：转写程序已装好，还缺语音模型。下载后请点「重新检查」。',
         voiceDetectionMissing: '暂时无法录音：语音检测运行组件尚未就绪。点击「录音」会自动准备，或点「重新检查」刷新状态。',
         voiceDetectionUnsupported: '这台 Mac 暂不支持后台录音的语音检测。',

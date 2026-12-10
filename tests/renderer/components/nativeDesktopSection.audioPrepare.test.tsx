@@ -162,7 +162,9 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
         expect(failureEl.getAttribute('data-prepare-reason')).toBe('checksum_mismatch');
         expect(failureEl.textContent).toContain(text.prepareStepTranscriptionModel);
         expect(failureEl.textContent).toContain(text.prepareReasonChecksumMismatch);
-        expect(screen.getByTestId('audio-capture-readiness').textContent).toContain(text.transcriptionModelMissing);
+        expect(readiness.querySelector('[data-prerequisite-code="transcription_model_missing"]')?.textContent)
+          .toContain(text.retry);
+        expect(readiness.textContent).not.toContain(text.transcriptionModelMissing);
         expect(section.textContent).not.toMatch(JARGON_RE);
 
         const retryBtn = screen.getByRole('button', { name: text.retry });
@@ -199,12 +201,19 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
           });
 
         const { container } = render(React.createElement(NativeDesktopSection));
-        await screen.findByTestId('audio-capture-readiness');
+        const readiness = await screen.findByTestId('audio-capture-readiness');
+        expect(readiness.textContent).toContain(text.recorderMissing);
+        expect(readiness.textContent).toContain(text.transcriptionEngineMissing);
 
         fireEvent.click(screen.getByRole('button', { name: text.prepare }));
         const recorderFail = await screen.findByTestId('audio-capture-prepare-failure');
         expect(recorderFail.textContent).toContain(text.prepareStepRecorder);
         expect(recorderFail.textContent).toContain(text.prepareReasonMissingBundled);
+        for (const code of ['recorder_missing', 'transcription_engine_missing']) {
+          const hint = readiness.querySelector(`[data-prerequisite-code="${code}"]`);
+          expect(hint?.textContent).toContain(text.retry);
+          expect(hint?.textContent).not.toContain(text.prepare);
+        }
         expect(container.textContent).not.toMatch(JARGON_RE);
 
         fireEvent.click(screen.getByRole('button', { name: text.retry }));
@@ -213,6 +222,9 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
         });
         expect(screen.getByTestId('audio-capture-prepare-failure').textContent).toContain(text.prepareStepTranscriptionEngine);
         expect(screen.getByTestId('audio-capture-prepare-failure').textContent).toContain(text.prepareReasonOsTooOld);
+        expect(readiness.querySelector('[data-prerequisite-code="transcription_engine_missing"]')?.textContent)
+          .toContain(text.retry);
+        expect(readiness.textContent).not.toContain(text.transcriptionEngineMissing);
         expect(container.textContent).not.toMatch(JARGON_RE);
       });
 

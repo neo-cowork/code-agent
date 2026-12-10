@@ -11,11 +11,14 @@ import type { AudioCaptureStatus } from '../../../../services/nativeDesktop';
 
 interface AudioReadinessText {
   recorderMissing: string;
+  recorderMissingRetry: string;
   recorderMissingManual: string;
   systemAudioHelperMissing: string;
   transcriptionEngineMissing: string;
+  transcriptionEngineMissingRetry: string;
   transcriptionEngineMissingManual: string;
   transcriptionModelMissing: string;
+  transcriptionModelMissingRetry: string;
   transcriptionModelMissingManual: string;
   voiceDetectionMissing: string;
   voiceDetectionUnsupported: string;
@@ -120,16 +123,20 @@ function messageForCode(
   code: AudioCaptureMissingPrerequisiteCode,
   text: AudioReadinessText,
   useManualCopy: boolean,
+  useRetryCopy: boolean,
 ): string {
   switch (code) {
     case 'recorder_missing':
-      return useManualCopy ? text.recorderMissingManual : text.recorderMissing;
+      if (useManualCopy) return text.recorderMissingManual;
+      return useRetryCopy ? text.recorderMissingRetry : text.recorderMissing;
     case 'system_audio_helper_missing':
       return text.systemAudioHelperMissing;
     case 'transcription_engine_missing':
-      return useManualCopy ? text.transcriptionEngineMissingManual : text.transcriptionEngineMissing;
+      if (useManualCopy) return text.transcriptionEngineMissingManual;
+      return useRetryCopy ? text.transcriptionEngineMissingRetry : text.transcriptionEngineMissing;
     case 'transcription_model_missing':
-      return useManualCopy ? text.transcriptionModelMissingManual : text.transcriptionModelMissing;
+      if (useManualCopy) return text.transcriptionModelMissingManual;
+      return useRetryCopy ? text.transcriptionModelMissingRetry : text.transcriptionModelMissing;
     case 'voice_detection_missing':
       return text.voiceDetectionMissing;
     case 'voice_detection_unsupported':
@@ -217,7 +224,7 @@ export const AudioCaptureReadinessLine: React.FC<{
       <div className="flex flex-col gap-0.5">
         {displayMissing.map((code) => (
           <span key={code} data-prerequisite-code={code}>
-            {messageForCode(code, text, intelUnsupported)}
+            {messageForCode(code, text, intelUnsupported, Boolean(activeFailure))}
           </span>
         ))}
         {activeFailure ? (
