@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { load as loadYaml } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
+import { isChildGone } from '../../scripts/acceptance/childProcessState';
 import {
   ATTACH_SCENARIO,
   BASELINE_SCENARIO,
@@ -282,7 +283,7 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       }
       expect(abortRecorded).toBe(true);
     } finally {
-      if (child.exitCode === null) {
+      if (!isChildGone(child)) {
         const exited = new Promise<void>((resolve) => {
           child.once('exit', () => resolve());
         });

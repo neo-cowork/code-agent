@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
+import { isChildGone } from '../childProcessState.ts';
 import { assembleTsxChildArgv } from '../tsxChildArgv.ts';
 import {
   buildEvidenceKey,
@@ -213,7 +214,7 @@ async function startLoopbackStubChild(dataDir, outDir) {
     baseUrl: String(startupInfo.baseUrl),
     port: Number(startupInfo.port),
     async stop() {
-      if (child.exitCode !== null) return;
+      if (isChildGone(child)) return;
       const exited = new Promise((resolve) => {
         child.once('exit', () => resolve());
       });
@@ -237,7 +238,7 @@ async function startLoopbackStubChild(dataDir, outDir) {
       } catch {
         // Best-effort HTTP shutdown before SIGTERM fallback.
       }
-      if (child.exitCode === null && !child.killed) {
+      if (!isChildGone(child) && !child.killed) {
         try {
           child.kill();
         } catch {
