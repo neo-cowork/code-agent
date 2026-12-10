@@ -211,7 +211,10 @@ async function startLoopbackStubChild(dataDir, outDir) {
     baseUrl: String(startupInfo.baseUrl),
     port: Number(startupInfo.port),
     async stop() {
-      if (child.exitCode !== null || child.killed) return;
+      if (child.exitCode !== null) return;
+      const exited = new Promise((resolve) => {
+        child.once('exit', () => resolve());
+      });
       try {
         await fetch(`${startupInfo.baseUrl}/__stub/shutdown`, {
           method: 'POST',
@@ -227,6 +230,7 @@ async function startLoopbackStubChild(dataDir, outDir) {
           // Process already exited.
         }
       }
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 3_000))]);
     },
   };
 }
@@ -514,9 +518,9 @@ async function main() {
     if (loopbackStub) {
       await loopbackStub.stop();
     }
-  }
-  if (exitCode !== 0) {
-    process.exit(exitCode);
+    if (exitCode !== 0) {
+      process.exitCode = exitCode;
+    }
   }
 }
 

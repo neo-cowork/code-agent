@@ -1,0 +1,559 @@
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { load as loadYaml } from 'js-yaml';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  ATTACH_SCENARIO,
+  BASELINE_SCENARIO,
+  createFakeNsisInstaller,
+  type MutableFixtureBundle,
+  SHORTCUT_SCENARIO,
+  tasklistCsv,
+  writeAttachFixtureEvidenceBundle,
+  writeBaselineFixtureEvidenceBundle,
+} from './windowsGuiRealrunFixtureBuilders';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const WORKFLOW_REL = '.github/workflows/build-windows-test.yml';
+const SPEC_REL = 'scripts/acceptance/windows-realrun/scenario-spec.json';
+const RUNNER_REL = 'scripts/acceptance/windows-realrun/run-windows-realrun.mjs';
+const VALIDATOR_REL = 'scripts/acceptance/windows-realrun/validate-windows-realrun-evidence.mjs';
+const STUB_REL = 'scripts/acceptance/windows-realrun/loopback-model-stub.mjs';
+const PS_MAIN_REL = 'scripts/acceptance/windows-realrun/invoke-windows-gui-scenario.ps1';
+const PS_HELPERS_REL = 'scripts/acceptance/windows-realrun/invoke-windows-resident-host-helpers.ps1';
+const PS_SCENARIOS_REL = 'scripts/acceptance/windows-realrun/invoke-windows-resident-host-scenarios.ps1';
+const DOC_REL = 'docs/testing/windows-gui-realrun.md';
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function readRepoText(relPath: string): string {
+  return fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+}
+
+function runValidatorCli(bundleDir: string, extraArgs: string[] = []) {
+  return spawnSync(
+    process.execPath,
+    [path.join(repoRoot, VALIDATOR_REL), '--dir', bundleDir, ...extraArgs],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+}
+
+describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () => {
+  it('static: pins workflow-to-runner scenario wiring, unchanged build-only/shortcut routes, CIM probe parity, and 1,000-line file budgets', () => {
+    const workflow = loadYaml(readRepoText(WORKFLOW_REL)) as {
+      on?: { workflow_dispatch?: { inputs?: { scenario?: { default?: string; options?: string[] } } } };
+      jobs?: { 'build-windows-test'?: { steps?: Array<{ name?: string; if?: string; run?: string }> } };
+    };
+    const spec = JSON.parse(readRepoText(SPEC_REL));
+
+    expect(spec.defaultScenario).toBe(SHORTCUT_SCENARIO);
+    expect(spec.allowedScenarios).toEqual([
+      SHORTCUT_SCENARIO,
+      BASELINE_SCENARIO,
+      ATTACH_SCENARIO,
+    ]);
+    expect(workflow.on?.workflow_dispatch?.inputs?.scenario?.default).toBe('build-only');
+    expect(workflow.on?.workflow_dispatch?.inputs?.scenario?.options).toEqual([
+      'build-only',
+      SHORTCUT_SCENARIO,
+      BASELINE_SCENARIO,
+      ATTACH_SCENARIO,
+    ]);
+
+    const expectedGuiCondition =
+      "(inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')";
+    const steps = workflow.jobs?.['build-windows-test']?.steps ?? [];
+    for (const stepName of [
+      'Resolve checkout SHA',
+      'Prepare unsigned test-only Windows overlay',
+      'Build unsigned x64 NSIS installer',
+      'Verify unsigned NSIS artifact (post)',
+      'silent install (/S)',
+      'Run Windows GUI scenario and validate complete evidence',
+    ]) {
+      const matched = steps.find((s) => s.name?.includes(stepName));
+      expect(matched?.if, stepName).toBe(expectedGuiCondition);
+    }
+
+    const psMain = readRepoText(PS_MAIN_REL);
+    const psHelpers = readRepoText(PS_HELPERS_REL);
+    const psScenarios = readRepoText(PS_SCENARIOS_REL);
+    expect(psMain.match(/SendWait\(/g)).toHaveLength(1);
+    expect(psHelpers).not.toContain('SendWait(');
+    expect(psScenarios).not.toContain('SendWait(');
+    expect(psHelpers).toContain("window.__TAURI_INTERNALS__.invoke('plugin:process|exit', { code: 0 })");
+    expect(psHelpers).toContain('Get-CimInstance Win32_Process -Filter "ProcessId=');
+
+    const doc = readRepoText(DOC_REL);
+    expect(doc).toContain(BASELINE_SCENARIO);
+    expect(doc).toContain(ATTACH_SCENARIO);
+    expect(doc).toContain('cim-probe-stdout.txt');
+    expect(doc).toContain('daemon-pid-before-reopen.json');
+
+    for (const rel of [
+      WORKFLOW_REL,
+      SPEC_REL,
+      RUNNER_REL,
+      VALIDATOR_REL,
+      STUB_REL,
+      'scripts/acceptance/windows-realrun/contract.mjs',
+      'scripts/acceptance/windows-realrun/resident-host-contract.mjs',
+      'scripts/acceptance/windows-realrun/seed-meeting-notes-session.ts',
+      PS_MAIN_REL,
+      PS_HELPERS_REL,
+      PS_SCENARIOS_REL,
+      'tests/scripts/windowsGuiRealrunHarness.test.ts',
+      'tests/scripts/windowsGuiRealrunFixtureBuilders.ts',
+      'tests/scripts/windowsGuiRealrunQuitAttach.test.ts',
+    ]) {
+      const lines = readRepoText(rel).split('\n').length;
+      expect(lines, `${rel} must stay under 1,000 physical lines`).toBeLessThan(1000);
+    }
+  });
+
+  it.each([BASELINE_SCENARIO, ATTACH_SCENARIO])(
+    'script: runner CLI wires isolated loopback model config and dummy credentials for %s without leaking secrets',
+    (scenarioId) => {
+      const tmpDir = makeTempDir('win-realrun-runner-phase-');
+      const { installerPath, installerSha256 } = createFakeNsisInstaller(tmpDir, scenarioId);
+      const fakeDriver = path.join(tmpDir, 'fake-msedgedriver.sh');
+      fs.writeFileSync(fakeDriver, '#!/bin/sh\necho "Microsoft Edge WebDriver 131.0.2903.91"\n', { mode: 0o755 });
+      const dataDir = path.join(tmpDir, 'phase-data');
+      const outDir = path.join(tmpDir, 'evidence');
+
+      const proc = spawnSync(
+        process.execPath,
+        [
+          path.join(repoRoot, RUNNER_REL),
+          '--scenario',
+          scenarioId,
+          '--sha',
+          '4a0b7938be111111111122222222223333333333',
+          '--installer',
+          installerPath,
+          '--installer-sha256',
+          installerSha256,
+          '--edgedriver',
+          fakeDriver,
+          '--webview2-version',
+          '131.0.2903.86',
+          '--data-dir',
+          dataDir,
+          '--out-dir',
+          outDir,
+        ],
+        { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 },
+      );
+
+      expect(proc.status).toBe(1);
+      const result = JSON.parse(fs.readFileSync(path.join(outDir, 'result.json'), 'utf8'));
+      expect(result.scenario).toBe(scenarioId);
+      expect(result.failureStage).toBe('gui-preflight');
+      expect(result.errorCode).toBe('WINDOWS_HOST_REQUIRED');
+
+      const seededConfig = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
+      expect(seededConfig.models.defaultProvider).toBe('zhipu');
+      expect(seededConfig.models.providers.zhipu.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(seededConfig.models.providers.zhipu.apiKey).toBe('local-windows-realrun-dummy');
+      const seededEnv = fs.readFileSync(path.join(dataDir, '.env'), 'utf8');
+      expect(seededEnv.trim()).toBe('ZHIPU_API_KEY=local-windows-realrun-dummy');
+    },
+    90_000,
+  );
+
+  it('script: loopback-model-stub CLI holds active SSE task, snapshots SQLite durable_runs, releases completion, and records client abort', async () => {
+    const tmpDir = makeTempDir('win-realrun-stub-cli-');
+    const dataDir = path.join(tmpDir, 'data');
+    const outDir = path.join(tmpDir, 'out');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const db = new DatabaseSync(path.join(dataDir, 'code-agent.db'));
+    db.exec(`
+      CREATE TABLE durable_runs (
+        run_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        terminal_at INTEGER
+      );
+      INSERT INTO durable_runs VALUES ('run-live-01', 'win-realrun-meeting-notes-01', 'running', 1, 1000, 1000, NULL);
+    `);
+    db.close();
+
+    const child = spawn(
+      process.execPath,
+      [path.join(repoRoot, STUB_REL), '--data-dir', dataDir, '--out-dir', outDir],
+      { cwd: repoRoot, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    try {
+      const startupLine = await new Promise<string>((resolve, reject) => {
+        let buf = '';
+        child.once('error', reject);
+        child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+          buf += chunk;
+          const idx = buf.indexOf('\n');
+          if (idx !== -1) resolve(buf.slice(0, idx).trim());
+        });
+      });
+      const { baseUrl } = JSON.parse(startupLine) as { baseUrl: string };
+
+      const dbSnap = (await (
+        await fetch(`${baseUrl}/__stub/db-snapshot?sessionId=win-realrun-meeting-notes-01`)
+      ).json()) as { ok: boolean; runs: Array<{ runId: string; status: string }> };
+      expect(dbSnap.ok).toBe(true);
+      expect(dbSnap.runs).toEqual([expect.objectContaining({ runId: 'run-live-01', status: 'running' })]);
+
+      const streamPromise = fetch(`${baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stream: true,
+          messages: [{ role: 'user', content: '请总结本周周会纪要（TASK-BASELINE-01）' }],
+        }),
+      }).then((r) => r.text());
+
+      let activeSeen = false;
+      for (let i = 0; i < 30; i += 1) {
+        const st = (await (await fetch(`${baseUrl}/__stub/status`)).json()) as { activeCount: number };
+        if (st.activeCount === 1) {
+          activeSeen = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(activeSeen).toBe(true);
+
+      await fetch(`${baseUrl}/__stub/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'release-all' }),
+      });
+      const sseBody = await streamPromise;
+      expect(sseBody).toContain('MNOTE-SUMMARY-DONE');
+      expect(sseBody).toContain('data: [DONE]');
+
+      const abortCtrl = new AbortController();
+      const abortedFetch = fetch(`${baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stream: true,
+          messages: [{ role: 'user', content: '请整理风险项（TASK-ATTACH-STOP-02）' }],
+        }),
+        signal: abortCtrl.signal,
+      })
+        .then((r) => r.text())
+        .catch(() => 'aborted');
+
+      for (let i = 0; i < 30; i += 1) {
+        const st = (await (await fetch(`${baseUrl}/__stub/status`)).json()) as { activeCount: number };
+        if (st.activeCount === 1) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      abortCtrl.abort();
+      await abortedFetch;
+
+      let abortRecorded = false;
+      for (let i = 0; i < 30; i += 1) {
+        const st = (await (await fetch(`${baseUrl}/__stub/status`)).json()) as {
+          completedRequests: Array<{ outcome: string }>;
+        };
+        if (st.completedRequests.some((r) => r.outcome === 'client-aborted')) {
+          abortRecorded = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(abortRecorded).toBe(true);
+    } finally {
+      if (child.exitCode === null) {
+        const exited = new Promise<void>((resolve) => {
+          child.once('exit', () => resolve());
+        });
+        child.kill();
+        await exited;
+      }
+    }
+  });
+
+  it('script: validates distinct Baseline and Attach fixture bundles through the production validator CLI', () => {
+    const baselineDir = makeTempDir('win-realrun-baseline-fixture-');
+    const attachDir = makeTempDir('win-realrun-attach-fixture-');
+    const attachGracefulDir = makeTempDir('win-realrun-attach-graceful-');
+
+    const baseMeta = writeBaselineFixtureEvidenceBundle(baselineDir);
+    const attachMeta = writeAttachFixtureEvidenceBundle(attachDir, 'forced-taskkill-graceful-send-failed');
+    writeAttachFixtureEvidenceBundle(attachGracefulDir, 'graceful-taskkill');
+
+    expect(baseMeta.testedSha).not.toBe(attachMeta.testedSha);
+    expect(baseMeta.installerSha256).not.toBe(attachMeta.installerSha256);
+    expect(baseMeta.result.dataDir).not.toBe(attachMeta.result.dataDir);
+    expect(baseMeta.result.baseline?.ownedHostPid).not.toBe(
+      attachMeta.result.attach?.reopenIdentity.preReopen.daemonPid,
+    );
+    expect(baseMeta.result.baseline?.tasks.continuityTask.runId).not.toBe(
+      attachMeta.result.attach?.tasks.continuingTask.completedRunId,
+    );
+    expect(baseMeta.result.steps[0].foreground?.appWindowHandle).not.toBe(
+      attachMeta.result.steps[0].foreground?.appWindowHandle,
+    );
+
+    const baseCheck = runValidatorCli(baselineDir, [
+      '--expected-sha',
+      baseMeta.testedSha,
+      '--expected-installer-sha256',
+      baseMeta.installerSha256,
+      '--expected-scenario',
+      BASELINE_SCENARIO,
+    ]);
+    expect(baseCheck.status, baseCheck.stderr).toBe(0);
+    expect(baseCheck.stdout).toContain('[windows-realrun-evidence] PASS');
+
+    const attachCheck = runValidatorCli(attachDir, [
+      '--expected-sha',
+      attachMeta.testedSha,
+      '--expected-installer-sha256',
+      attachMeta.installerSha256,
+      '--expected-scenario',
+      ATTACH_SCENARIO,
+    ]);
+    expect(attachCheck.status, attachCheck.stderr).toBe(0);
+    expect(attachCheck.stdout).toContain('[windows-realrun-evidence] PASS');
+
+    const attachGracefulCheck = runValidatorCli(attachGracefulDir, ['--expected-scenario', ATTACH_SCENARIO]);
+    expect(attachGracefulCheck.status, attachGracefulCheck.stderr).toBe(0);
+  });
+
+  type RejectMutator = (dir: string, res: MutableFixtureBundle) => string[];
+  const rejectionCases: Array<[string, 'baseline' | 'attach', RejectMutator, string]> = [
+    [
+      'cross-phase expected scenario mismatch',
+      'baseline',
+      () => ['--expected-scenario', ATTACH_SCENARIO],
+      'does not match expected "resident-host-attach-lifecycle"',
+    ],
+    [
+      'cross-phase attach payload inside baseline bundle',
+      'baseline',
+      (_dir, res) => {
+        res.attach = {} as MutableFixtureBundle['attach'];
+        return [];
+      },
+      'baseline bundle must not contain attach phase records',
+    ],
+    [
+      'phase dataDir drift across shell reopens',
+      'baseline',
+      (_dir, res) => {
+        res.shellInvocations[1].dataDir = 'D:\\a\\_temp\\different-data-dir';
+        return [];
+      },
+      'shellInvocations must record at least 2 launches reusing the exact phase dataDir',
+    ],
+    [
+      'baseline three-button dialog instead of two-button',
+      'baseline',
+      (_dir, res) => {
+        res.steps[0].dialog!.buttons = ['后台继续', '停止并退出', '取消'];
+        return [];
+      },
+      'step[baseline-two-button-dialog-cancel]: must photograph and observe the native two-button #32770 quit dialog',
+    ],
+    [
+      'baseline Escape foreground ownership mismatch',
+      'baseline',
+      (_dir, res) => {
+        res.steps[1].dialogDismiss!.foregroundBeforeKey = 99999;
+        return [];
+      },
+      'step[baseline-dialog-escape-keeps-task]: Escape must verify dialog foreground',
+    ],
+    [
+      'baseline title-bar X losing active task continuity',
+      'baseline',
+      (_dir, res) => {
+        res.steps[2].dialogDismiss!.taskStillActive = false;
+        return [];
+      },
+      'step[baseline-dialog-titlebar-x-keeps-task]: title-bar X must dismiss dialog and keep continuityTask active',
+    ],
+    [
+      'baseline stale daemon cleanup observed on reopen',
+      'baseline',
+      (_dir, res) => {
+        res.baseline!.noStaleDaemonCleanup = false;
+        return [];
+      },
+      'baseline must prove daemonLockObserved === false and noStaleDaemonCleanup === true',
+    ],
+    [
+      'baseline CIM probe PID mismatch with ownedHostPid',
+      'baseline',
+      (_dir, res) => {
+        res.baseline!.cimProbe.targetPid = 77777;
+        return [];
+      },
+      'cimProbe.targetPid (77777) must match target host/daemon PID (6101)',
+    ],
+    [
+      'baseline CIM probe corrupted non-ASCII path',
+      'baseline',
+      (dir, res) => {
+        const mangled = '2026-12-10T09:15:42.1234567Z "D:\\a\\_temp\\AgentNeo-????-baseline\\node.exe" webServer.cjs\r\n';
+        fs.writeFileSync(path.join(dir, 'diagnostics', 'cim-probe-stdout.txt'), mangled, 'utf8');
+        res.baseline!.cimProbe.rawStdout = mangled;
+        return [];
+      },
+      'CIM probe stdout must preserve non-ASCII path',
+    ],
+    [
+      'baseline CIM probe timestamp exceeding 7 fractional digits parser contract',
+      'baseline',
+      (dir, res) => {
+        const badTs = `2026-12-10T09:15:42.12345678Z ${res.baseline!.cimProbe.parsedCommand}\r\n`;
+        fs.writeFileSync(path.join(dir, 'diagnostics', 'cim-probe-stdout.txt'), badTs, 'utf8');
+        res.baseline!.cimProbe.rawStdout = badTs;
+        return [];
+      },
+      'CIM probe stdout failed Rust/TS windows identity parser parity contract',
+    ],
+    [
+      'attach two-button dialog instead of three-button',
+      'attach',
+      (_dir, res) => {
+        res.steps[0].dialog!.buttons = ['停止并退出', '取消'];
+        return [];
+      },
+      'step[attach-three-button-dialog]: must photograph and observe the native three-button #32770 quit dialog',
+    ],
+    [
+      'attach pre/post reopen daemon identity mismatch',
+      'attach',
+      (dir, res) => {
+        fs.writeFileSync(
+          path.join(dir, 'diagnostics', 'daemon-pid-after-reopen.json'),
+          `${JSON.stringify({ pid: 9999, startTime: '2026-12-10T11:30:59.0000000Z' })}\n`,
+          'utf8',
+        );
+        res.attach!.reopenIdentity.postReopen.daemonPid = 9999;
+        return [];
+      },
+      'daemon.pid before and after Continue-in-Background reopen must reference the exact same daemon pid and startTime',
+    ],
+    [
+      'attach continuing task runId changed across reopen',
+      'attach',
+      (_dir, res) => {
+        res.attach!.tasks.continuingTask.completedRunId = 'run-different-after-reopen';
+        return [];
+      },
+      'attach.tasks.continuingTask must prove pre/post reopen runId identity and same-run completed outcome',
+    ],
+    [
+      'attach missing terminate_attached_daemon_windows / resident-daemon cleanup in shell log',
+      'attach',
+      (dir) => {
+        fs.writeFileSync(
+          path.join(dir, 'diagnostics', 'app-logs', 'shell-local', 'desktop-shell-events.ndjson'),
+          `${JSON.stringify({
+            schemaVersion: 1,
+            source: 'tauri-shell',
+            generatedAt: '1765366330000',
+            level: 'info',
+            event: 'desktop-shell-attached-daemon',
+            pid: 8303,
+            details: { daemonPid: 9202 },
+          })}\n`,
+          'utf8',
+        );
+        return [];
+      },
+      'desktop-shell-events.ndjson must record desktop-shell-attached-daemon and resident-daemon desktop-shell-process-cleanup',
+    ],
+    [
+      'attach daemon still alive in post-stop tasklist',
+      'attach',
+      (dir) => {
+        fs.writeFileSync(
+          path.join(dir, 'diagnostics', 'tasklist-after-stop.txt'),
+          tasklistCsv([['node.exe', 9202, 'N/A']]),
+          'utf8',
+        );
+        return [];
+      },
+      'diagnostics/tasklist-after-stop.txt must confirm attachedDaemonPid and attachedShellPid exited before harness teardown',
+    ],
+    [
+      'attach uncleaned daemon.pid after product cleanup',
+      'attach',
+      (_dir, res) => {
+        res.attach!.daemonPidCleanup.existsAfterProductCleanup = true;
+        return [];
+      },
+      'attach.daemonPidCleanup must prove daemon.pid was cleaned by product before harness teardown',
+    ],
+    [
+      'attach harness cleanup masquerading as product cleanup',
+      'attach',
+      (_dir, res) => {
+        res.harnessCleanup.killedDaemonProcess = true;
+        return [];
+      },
+      'harnessCleanup must prove product cleanup completed before harness teardown (all flags false)',
+    ],
+    [
+      'user-screen internal text leak recorded in screenHygiene',
+      'attach',
+      (_dir, res) => {
+        res.screenHygiene.clean = false;
+        res.screenHygiene.findings = [
+          {
+            stepId: 'attach-three-button-dialog',
+            surface: 'renderer-dom',
+            category: 'internal-state',
+            excerpt: 'WINDOWS_ATTACH_ENABLED',
+          },
+        ];
+        return [];
+      },
+      'screenHygiene must audit all scenario steps and report clean === true with zero user-screen leaks',
+    ],
+  ];
+
+  it.each(rejectionCases)(
+    'script: validator CLI fail-closes on %s',
+    (_caseName, phase, mutate, expectedError) => {
+      const dir = makeTempDir(`win-realrun-reject-${phase}-`);
+      if (phase === 'baseline') {
+        writeBaselineFixtureEvidenceBundle(dir);
+      } else {
+        writeAttachFixtureEvidenceBundle(dir);
+      }
+      const resultPath = path.join(dir, 'result.json');
+      const result = JSON.parse(fs.readFileSync(resultPath, 'utf8')) as MutableFixtureBundle;
+      const extraCliArgs = mutate(dir, result);
+      fs.writeFileSync(resultPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+
+      const check = runValidatorCli(dir, extraCliArgs);
+      expect(check.status).toBe(1);
+      expect(check.stderr).toContain('[windows-realrun-evidence] FAILED');
+      expect(check.stderr).toContain(expectedError);
+    },
+  );
+});
