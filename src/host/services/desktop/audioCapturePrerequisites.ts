@@ -111,5 +111,6 @@ export function getAudioCapturePrerequisites(
     transcriptionEngine: transcriptionReady ? 'ready' : 'missing',
     voiceDetection,
     missing,
+    oneClickPrepareSupported: !(process.platform === 'darwin' && process.arch === 'x64'),
   };
 }

@@ -17,13 +17,13 @@ import type {
 } from '@shared/contract';
 import type { ComputerSurfaceSnapshot } from '@shared/contract/desktop';
 import type {
-  AudioCaptureMissingPrerequisiteCode,
   AudioCaptureMode,
-  AudioCapturePrerequisites,
+  AudioCaptureStatus,
   MeetingDetail,
   MeetingImportCandidate,
   MeetingSessionStatus,
   MeetingSummaryRecord,
+  PrepareAudioCaptureResult,
 } from '@shared/contract/audioCapture';
 import { invalidateComputerUseSnapshotForSystemSettings } from '../stores/computerUseStore';
 
@@ -392,31 +392,7 @@ export async function stopNativeVoiceAec(): Promise<boolean> {
   return invokeNativeDesktopAction('stopVoiceAec');
 }
 
-export interface AudioCaptureStatus {
-  capturing: boolean;
-  captureMode: AudioCaptureMode;
-  /** 用户选的模式；和 captureMode 不同 = 降级了（会议模式缺系统音频组件时只录麦克风） */
-  requestedMode?: AudioCaptureMode;
-  vadReady: boolean;
-  soxAvailable: boolean;
-  systemAudioAvailable: boolean;
-  asrEngine: string;
-  powerMode: string;
-  totalSegments: number;
-  audioDir: string;
-  queueLength: number;
-  retention?: {
-    lastSweepAt: number | null;
-    deletedTotal: number;
-    failedTotal: number;
-    failedCurrent: number;
-    lastError?: string;
-    fileCount?: number;
-    bytes?: number;
-  };
-  prerequisites?: AudioCapturePrerequisites;
-  missingPrerequisites?: AudioCaptureMissingPrerequisiteCode[];
-}
+export type { AudioCaptureStatus };
 
 export interface AudioSegment {
   id: string;
@@ -555,6 +531,10 @@ export async function getAudioCaptureStatus(): Promise<AudioCaptureStatus | null
   } catch {
     return null;
   }
+}
+
+export async function prepareAudioCapture(): Promise<PrepareAudioCaptureResult> {
+  return postDesktopAction<PrepareAudioCaptureResult>('prepareAudioCapture');
 }
 
 export async function clearAudioRecordings(): Promise<{ deleted: number; freedBytes: number; failed: number }> {
