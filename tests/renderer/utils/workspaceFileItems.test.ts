@@ -215,6 +215,7 @@ describe('buildWorkspacePreviewSections lists files written by commands', () => 
             sourceTool: 'assistant',
             name: '门店销售分析.pptx',
             path: pptxPath,
+            createdAt: '2026-12-10T10:17:00.000Z',
           },
           {
             artifactId: 'artifact_json_reply',
@@ -223,6 +224,7 @@ describe('buildWorkspacePreviewSections lists files written by commands', () => 
             sourceTool: 'assistant',
             name: 'sales_agg.json',
             path: jsonPath,
+            createdAt: '2026-12-10T10:17:00.000Z',
           },
         ],
       },
