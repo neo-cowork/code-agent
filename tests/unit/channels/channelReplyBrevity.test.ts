@@ -296,6 +296,18 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN leading heading carrie
     }
   });
 
+  it('keeps body bullets after a leading bold title with an internal colon', () => {
+    const heading = '**Weekly Update: Payments**';
+    expect(softLimitChannelReply(`${heading}\n\n${bullets.join('\n')}`, 150))
+      .toBe(`${heading}\n\n${fittingBullets}\n\n${EN_NOTE}`);
+  });
+
+  it('summarizes a fully bold body after a Markdown heading with balanced markers', () => {
+    const body = `**支付迁移已完成。${'后续细节'.repeat(100)}**`;
+    expect(softLimitChannelReply(`# 标题\n\n${body}`, 150))
+      .toBe(`# 标题\n\n**支付迁移已完成。**\n\n${ZH_NOTE}`);
+  });
+
   it('① Chinese bold heading and "# Heading" both carry body text, with the note in the reply\'s language', () => {
     const zhBody = `第一步先对齐口径。${'数据'.repeat(300)}`;
     expect(softLimitChannelReply(`**本周进展**\n\n${zhBody}`, 150)).toBe(`**本周进展**\n\n第一步先对齐口径。\n\n${ZH_NOTE}`);

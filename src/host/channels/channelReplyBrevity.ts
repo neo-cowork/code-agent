@@ -96,7 +96,8 @@ function boldOnlyInner(line: string): string | undefined {
 }
 
 /** 读起来是正文而不是标题：带句末标点，或冒号后面跟着内容（版本号里的点不算） */
-const BODY_PUNCTUATION = /[。！？：:]|[.!?](?:\s|$)/;
+const SENTENCE_PUNCTUATION = /[。！？]|[.!?](?:\s|$)/;
+const BODY_PUNCTUATION = /[：:]/;
 
 /** 编号标题开头的「1. 」「2) 」：编号里的点不是句末标点 */
 const LEADING_ITEM_NUMBER = /^\s*\d{1,3}[.)]\s+/;
@@ -105,12 +106,13 @@ const LEADING_ITEM_NUMBER = /^\s*\d{1,3}[.)]\s+/;
  * 尾部清理时可当孤标题丢掉的段落：Markdown 标题，或读起来是标题的加粗行。整行加粗的
  * 正文（`**请今天内确认是否续签合同。**`、`**重点：请在周五前确认**`）是内容，不丢。
  */
-function isDroppableHeading(paragraph: string): boolean {
+function isDroppableHeading(paragraph: string, leading = false): boolean {
   const trimmed = paragraph.trim();
   if (trimmed.includes('\n')) return false;
   if (isMarkdownHeading(trimmed)) return true;
   const inner = boldOnlyInner(trimmed)?.replace(LEADING_ITEM_NUMBER, '');
-  return inner !== undefined && !BODY_PUNCTUATION.test(inner);
+  return inner !== undefined && !SENTENCE_PUNCTUATION.test(inner)
+    && (leading || !BODY_PUNCTUATION.test(inner));
 }
 
 /** 有序列表标记「12. 」：行首的，或列表里夹在括号、空格后面的内联编号 */
@@ -146,12 +148,19 @@ function lastSentenceEnd(head: string): number {
  * 列表项上；两样都没有才按上限切。
  */
 function bodyLeadWithin(body: string, remaining: number): string {
-  const head = sliceToWidth(body, remaining);
-  if (head.length >= body.length) return body;
+  if (replyWidth(body) <= remaining) return body;
+  const trimmed = body.trim();
+  const marker = !trimmed.includes('\n') && boldOnlyInner(trimmed) !== undefined
+    ? trimmed.slice(0, 2)
+    : '';
+  const markerWidth = 2 * replyWidth(marker);
+  const content = marker ? trimmed.replace(/[：:]\s*$/, '').slice(2, -2) : body;
+  const head = sliceToWidth(content, remaining - markerWidth);
   const sentenceEnd = lastSentenceEnd(head);
   const lineEnd = head.lastIndexOf('\n');
   const lead = lineEnd > sentenceEnd ? head.slice(0, lineEnd) : sentenceEnd >= 0 ? head.slice(0, sentenceEnd + 1) : '';
-  return lead.trim() ? lead.trimEnd() : head.trimEnd();
+  const summary = lead.trim() ? lead.trimEnd() : head.trimEnd();
+  return summary ? `${marker}${summary}${marker}` : '';
 }
 
 /**
@@ -173,11 +182,11 @@ export function softLimitChannelReply(text: string, limit: number): string {
     keptWidth = nextWidth;
   }
   if (kept.length < paragraphs.length) {
-    while (kept.length > 0 && isDroppableHeading(kept[kept.length - 1])) kept.pop();
+    while (kept.length > 0 && isDroppableHeading(kept[kept.length - 1], kept.length === 1)) kept.pop();
   }
   if (kept.length === 0) {
     const body = isHeadingOnlyParagraph(paragraphs[0])
-      ? paragraphs.slice(1).find((paragraph) => !isHeadingOnlyParagraph(paragraph))
+      ? paragraphs.slice(1).find((paragraph) => !isDroppableHeading(paragraph))
       : undefined;
     if (body) {
       const remaining = limit - replyWidth(paragraphs[0]) - 1;   // 1 = `\n\n` 分隔符的显示宽度
