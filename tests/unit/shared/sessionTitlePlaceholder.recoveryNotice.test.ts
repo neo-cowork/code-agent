@@ -371,6 +371,17 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
   });
 
   it.each([
+    ['Open /Users/example/project and edit src/main.ts', 'Open project and edit src/main.ts', 'Open project and'],
+    ['Compare /Users/example/notes please see report.pdf and /Users/other/b.pdf', 'Compare 2 files please see report.pdf', 'Compare 2 files'],
+    ['Open /Volumes/Team Drive/project and edit src/main.ts', 'Open project and edit src/main.ts', 'Open project and'],
+  ])('preserves a new English clause after the bare directory in %s', (input, expected, summary) => {
+    expect.soft(rewriteSessionTitlePaths(input)).toBe(expected);
+    expect.soft(buildSessionTitle(input)).toBe(expected.length > 30 ? expected.slice(0, 30) + '...' : expected);
+    expect.soft(deriveFallbackSessionTitle(input, 'en')).toBe(expected);
+    expect.soft(deriveRuleSummaryTitle(input, 'en')).toBe(summary);
+  });
+
+  it.each([
     ['Compare /Volumes/Team Drive/Private Plans/a.pdf /Users/Demo Person/Documents/b.pdf', 'Compare 2 files'],
     ['Compare /Volumes/Team Drive/Private Plans/a.pdf and /Users/Demo Person/Documents/b.pdf', 'Compare 2 files'],
     ['比较 /Volumes/Team Drive/Private Plans/a.pdf和/Users/Demo Person/Documents/b.pdf', '比较 2 个文件'],

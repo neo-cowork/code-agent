@@ -83,6 +83,7 @@ const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
 const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
 const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
+const ENGLISH_CLAUSE_TOKEN_RE = /^(?:and|please)$/i;
 const PURE_PATH_JOINER_RE = /^(?:[\s,、]+|和|与|\band\b)+$/iu;
 
 function detectTitleLanguage(text: string): TitleLanguage {
@@ -95,10 +96,6 @@ function isTitlePathPrefixAt(text: string): boolean {
 
 function isBarePathTokenChar(char: string): boolean {
   return !BARE_PATH_STOP_RE.test(char);
-}
-
-function isAndJoinerBeforePath(token: string, afterToken: string): boolean {
-  return token.toLowerCase() === 'and' && TITLE_PATH_PREFIX_START_RE.test(afterToken.trimStart());
 }
 
 type SpacedPathContinuation =
@@ -125,10 +122,10 @@ function lookaheadSpacedPathContinuation(input: string, spaceIndex: number): Spa
     if (pos === tokenStart) return null;
 
     const token = input.slice(tokenStart, pos);
-    const afterToken = input.slice(pos);
-    if (SPACED_PROSE_TOKEN_START_RE.test(token) || isAndJoinerBeforePath(token, afterToken)) return null;
-
     const next = input[pos];
+    if (SPACED_PROSE_TOKEN_START_RE.test(token)) return null;
+    // A later relative path or filename is insufficient evidence past a clause boundary.
+    if (next === ' ' && ENGLISH_CLAUSE_TOKEN_RE.test(token)) return null;
     if (next === '/' || next === '\\') return { kind: 'directory', end: pos };
     if (FILE_EXTENSION_END_RE.test(token)) return { kind: 'file', end: pos };
     if (next !== ' ' || input[pos + 1] === ' ') return null;
