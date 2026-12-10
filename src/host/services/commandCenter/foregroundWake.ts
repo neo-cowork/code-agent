@@ -218,7 +218,9 @@ const defaultDependencies: ForegroundWakeDependencies = {
     // Cached sessions can be sliced by a default 30-row read when background meta rows
     // outnumber visible messageCount; load full DB history so wake keeps the user request.
     const messages = getDatabase().getRecentMessages(sessionId, Number.MAX_SAFE_INTEGER);
-    return messages.length > session.messages.length ? { ...session, messages } : session;
+    return Array.isArray(messages) && messages.length > session.messages.length
+      ? { ...session, messages }
+      : session;
   },
   hasQueuedUserInput,
   isVoiceSession: (sessionId) => getPermissionModeManager().isLiveVoiceSession(sessionId),
