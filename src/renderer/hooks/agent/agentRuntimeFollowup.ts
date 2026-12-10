@@ -268,12 +268,21 @@ export interface InFlightAgentSendRecord {
 const IN_FLIGHT_SEND_PENDING_HOLD_MAX_MS = CANCELLATION_TIMEOUTS.ROUTE_SETTLE_WAIT;
 const IN_FLIGHT_SEND_POST_RESOLVE_SETTLE_MS = CANCELLATION_TIMEOUTS.ROUTE_SETTLE_POLL * 10;
 const IN_FLIGHT_SEND_POST_CANCEL_GUARD_MS = CANCELLATION_TIMEOUTS.ROUTE_SETTLE_POLL * 5;
+const MAX_TRACKED_IN_FLIGHT_GENERATIONS = 64;
 
 let nextInFlightSendGeneration = 0;
 const inFlightSendsBySession = new Map<string, InFlightAgentSendRecord>();
+const inFlightSendsByGeneration = new Map<number, InFlightAgentSendRecord>();
 const inFlightSendWakeupsBySession = new Map<string, Set<() => void>>();
 let teardownSendStopGuards: (() => void) | null = null;
 let suppressingSendStopSync = false;
+
+function deleteTrackedSendRecord(record: InFlightAgentSendRecord): void {
+  inFlightSendsByGeneration.delete(record.generation);
+  if (inFlightSendsBySession.get(record.sessionId)?.generation === record.generation) {
+    inFlightSendsBySession.delete(record.sessionId);
+  }
+}
 
 function notifyInFlightSendWakeups(sessionId: string): void {
   const listeners = inFlightSendWakeupsBySession.get(sessionId);
@@ -300,22 +309,28 @@ function hasAssistantContentAfterClientMessage(sessionId: string, clientMessageI
 
 function maybeTeardownSendStopGuards(): void {
   if (!teardownSendStopGuards) return;
+  const now = Date.now();
   for (const record of inFlightSendsBySession.values()) {
-    if (record.stopRequested) return;
+    if (!record.stopRequested) continue;
+    if (record.stopSettledAt === null) return;
+    if (now - record.stopSettledAt < IN_FLIGHT_SEND_POST_CANCEL_GUARD_MS) return;
   }
   const teardown = teardownSendStopGuards;
   teardownSendStopGuards = null;
   teardown();
 }
 
-function stripAbortedSendAssistantDrafts(sessionId: string, clientMessageId: string): void {
+function stripAbortedSendAssistantDrafts(record: InFlightAgentSendRecord): void {
+  const { sessionId, clientMessageId } = record;
   const sessionState = useSessionStore.getState();
   if (sessionState.currentSessionId !== sessionId) return;
   const { messages } = sessionState;
   if (messages.length === 0) return;
   const latestUserId = getLatestNonMetaUserMessageId(messages);
   if (latestUserId !== null && latestUserId !== clientMessageId) {
-    inFlightSendsBySession.delete(sessionId);
+    if (record.resolvedAt !== null) {
+      deleteTrackedSendRecord(record);
+    }
     maybeTeardownSendStopGuards();
     return;
   }
@@ -346,13 +361,15 @@ function ensureSendStopGuards(): void {
     suppressingSendStopSync = true;
     try {
       const now = Date.now();
-      for (const [sessionId, record] of [...inFlightSendsBySession.entries()]) {
+      for (const [, record] of [...inFlightSendsBySession.entries()]) {
         if (!record.stopRequested) continue;
         if (record.stopSettledAt !== null && now - record.stopSettledAt >= IN_FLIGHT_SEND_POST_CANCEL_GUARD_MS) {
-          inFlightSendsBySession.delete(sessionId);
+          if (record.resolvedAt !== null && !record.settledBeforeSendResolved) {
+            deleteTrackedSendRecord(record);
+          }
           continue;
         }
-        stripAbortedSendAssistantDrafts(sessionId, record.clientMessageId);
+        stripAbortedSendAssistantDrafts(record);
       }
       maybeTeardownSendStopGuards();
     } finally {
@@ -368,14 +385,18 @@ function ensureSendStopGuards(): void {
       for (const [sessionId, record] of [...inFlightSendsBySession.entries()]) {
         if (!record.stopRequested || record.stopSettledAt === null) continue;
         if (now - record.stopSettledAt >= IN_FLIGHT_SEND_POST_CANCEL_GUARD_MS) {
-          inFlightSendsBySession.delete(sessionId);
+          if (record.resolvedAt !== null && !record.settledBeforeSendResolved) {
+            deleteTrackedSendRecord(record);
+          }
           continue;
         }
         const sessionState = useSessionStore.getState();
         if (sessionState.currentSessionId === sessionId && sessionState.messages.length > 0) {
           const latestUserId = getLatestNonMetaUserMessageId(sessionState.messages);
           if (latestUserId !== null && latestUserId !== record.clientMessageId) {
-            inFlightSendsBySession.delete(sessionId);
+            if (record.resolvedAt !== null) {
+              deleteTrackedSendRecord(record);
+            }
             continue;
           }
         }
@@ -427,6 +448,10 @@ export function beginInFlightAgentSend(
 ): InFlightAgentSendRecord {
   nextInFlightSendGeneration += 1;
   const now = Date.now();
+  const previous = inFlightSendsBySession.get(sessionId);
+  if (previous && previous.resolvedAt !== null) {
+    inFlightSendsByGeneration.delete(previous.generation);
+  }
   const record: InFlightAgentSendRecord = {
     sessionId,
     generation: nextInFlightSendGeneration,
@@ -439,6 +464,12 @@ export function beginInFlightAgentSend(
     stopSettledAt: null,
   };
   inFlightSendsBySession.set(sessionId, record);
+  inFlightSendsByGeneration.set(record.generation, record);
+  while (inFlightSendsByGeneration.size > MAX_TRACKED_IN_FLIGHT_GENERATIONS) {
+    const oldestKey = inFlightSendsByGeneration.keys().next().value;
+    if (oldestKey === undefined) break;
+    inFlightSendsByGeneration.delete(oldestKey);
+  }
   if (inheritStopRequested) {
     ensureSendStopGuards();
   } else {
@@ -467,16 +498,17 @@ export function latchInFlightAgentSendStop(sessionId: string): InFlightAgentSend
     record.stopRequestedAt = now;
     record.cancellingHold = true;
     ensureSendStopGuards();
-    stripAbortedSendAssistantDrafts(sessionId, record.clientMessageId);
+    stripAbortedSendAssistantDrafts(record);
     return record;
   }
   return null;
 }
 
 export function releaseInFlightAgentSendCancellingHold(sessionId: string, generation?: number): void {
-  const record = inFlightSendsBySession.get(sessionId);
-  if (!record) return;
-  if (generation !== undefined && record.generation !== generation) return;
+  const record = generation !== undefined
+    ? inFlightSendsByGeneration.get(generation)
+    : inFlightSendsBySession.get(sessionId);
+  if (record?.sessionId !== sessionId) return;
   record.cancellingHold = false;
 }
 
@@ -485,19 +517,12 @@ export function isInFlightSendStopCancellationActive(sessionId: string, now = Da
   if (!record?.cancellingHold || !hasActiveInFlightSendStop(sessionId, now)) {
     return false;
   }
-  const currentState = useTaskStore.getState().sessionStates[sessionId];
-  const currentStatus = currentState?.status;
+  const currentStatus = useTaskStore.getState().sessionStates[sessionId]?.status;
   if (currentStatus === 'cancelled' || currentStatus === 'error') {
     return false;
   }
   if (record.resolvedAt !== null && !useAppStore.getState().isSessionProcessing(sessionId)) {
     return false;
-  }
-  if (currentStatus !== 'cancelling') {
-    useTaskStore.getState().updateSessionState(sessionId, {
-      ...currentState,
-      status: 'cancelling',
-    });
   }
   return true;
 }
@@ -515,26 +540,35 @@ export function hasActiveInFlightSendStop(sessionId: string, now = Date.now()): 
 }
 
 export function completeInFlightAgentSend(sessionId: string, generation: number): boolean {
-  const record = inFlightSendsBySession.get(sessionId);
-  if (record?.generation !== generation) {
+  const record = inFlightSendsByGeneration.get(generation) ?? inFlightSendsBySession.get(sessionId);
+  if (record?.generation !== generation || record.sessionId !== sessionId) {
     return false;
   }
   record.resolvedAt = Date.now();
-  if (record.stopRequested && record.settledBeforeSendResolved) {
+  if (!record.stopRequested) {
+    if (inFlightSendsBySession.get(sessionId)?.generation !== generation) {
+      inFlightSendsByGeneration.delete(generation);
+    }
+    notifyInFlightSendWakeups(sessionId);
+    return false;
+  }
+  if (record.settledBeforeSendResolved) {
     record.settledBeforeSendResolved = false;
     record.stopSettledAt = null;
     record.cancellingHold = true;
+    inFlightSendsBySession.set(sessionId, record);
     ensureSendStopGuards();
   }
   notifyInFlightSendWakeups(sessionId);
-  return record.stopRequested && record.stopSettledAt === null;
+  return record.stopSettledAt === null;
 }
 
 export function clearInFlightAgentSend(sessionId: string, generation?: number): void {
-  const record = inFlightSendsBySession.get(sessionId);
-  if (!record) return;
-  if (generation !== undefined && record.generation !== generation) return;
-  inFlightSendsBySession.delete(sessionId);
+  const record = generation !== undefined
+    ? inFlightSendsByGeneration.get(generation)
+    : inFlightSendsBySession.get(sessionId);
+  if (record?.sessionId !== sessionId) return;
+  deleteTrackedSendRecord(record);
   notifyInFlightSendWakeups(sessionId);
   maybeTeardownSendStopGuards();
 }
@@ -544,22 +578,26 @@ export function markInFlightAgentSendStopSettled(
   generation?: number,
   settledAt = Date.now(),
 ): void {
-  const record = inFlightSendsBySession.get(sessionId);
-  if (!record?.stopRequested) return;
-  if (generation !== undefined && record.generation !== generation) return;
+  const record = generation !== undefined
+    ? inFlightSendsByGeneration.get(generation)
+    : inFlightSendsBySession.get(sessionId);
+  if (!record?.stopRequested || record.sessionId !== sessionId) return;
   record.cancellingHold = false;
   record.settledBeforeSendResolved = record.resolvedAt === null;
   record.stopSettledAt = settledAt;
   ensureSendStopGuards();
-  stripAbortedSendAssistantDrafts(sessionId, record.clientMessageId);
+  stripAbortedSendAssistantDrafts(record);
+  if (record.settledBeforeSendResolved) {
+    return;
+  }
   const cleanupTimer = setTimeout(() => {
-    const current = inFlightSendsBySession.get(sessionId);
+    const current = inFlightSendsByGeneration.get(record.generation);
     if (
-      current?.generation === record.generation
-      && current.stopSettledAt !== null
+      current?.stopSettledAt != null
+      && current.resolvedAt !== null
       && !current.settledBeforeSendResolved
     ) {
-      inFlightSendsBySession.delete(sessionId);
+      deleteTrackedSendRecord(current);
       maybeTeardownSendStopGuards();
     }
   }, IN_FLIGHT_SEND_POST_CANCEL_GUARD_MS);

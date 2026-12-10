@@ -590,18 +590,36 @@ describe('in-flight send-message stop latch and automatic cancel replay', () => 
     expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('error');
   });
 
-  it('bounds latched cancel waiting when agent:send-message never resolves so the session does not stay stuck in cancelling', async () => {
+  it('bounds latched cancel waiting when agent:send-message hangs, and still replays cancel if that hung send resolves after session store updates or another send attempt', async () => {
     resetStores();
     vi.useFakeTimers();
     try {
       let releaseHungSend: (() => void) | undefined;
+      let runRegisteredOnServer = false;
+      let cancelledRegisteredRun = false;
+
       invokeMock.mockImplementation((channel: string) => {
         if (channel === 'agent:send-message') {
-          return new Promise<undefined>((resolve) => {
-            releaseHungSend = () => resolve(undefined);
-          });
+          const sendCount = invokeMock.mock.calls.filter((call) => call[0] === 'agent:send-message').length;
+          if (sendCount === 1) {
+            return new Promise<undefined>((resolve) => {
+              releaseHungSend = () => {
+                runRegisteredOnServer = true;
+                resolve(undefined);
+              };
+            });
+          }
+          return Promise.reject(Object.assign(new Error('Session already has active run'), { status: 409 }));
         }
         if (channel === 'agent:cancel') {
+          if (runRegisteredOnServer) {
+            cancelledRegisteredRun = true;
+            return Promise.resolve({
+              message: 'Cancelled',
+              runId: 'run-late-registered',
+              sessionId: SESSION_ID,
+            });
+          }
           return Promise.resolve({ message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' });
         }
         return Promise.resolve(undefined);
@@ -609,8 +627,9 @@ describe('in-flight send-message stop latch and automatic cancel replay', () => 
 
       const hook = renderHook(() => useAgent());
 
+      let hungSendPromise!: Promise<unknown>;
       act(() => {
-        void hook.result.current.sendMessage({
+        hungSendPromise = hook.result.current.sendMessage({
           sessionId: SESSION_ID,
           clientMessageId: 'user-hung-send-1',
           content: 'Draft quarterly roadmap risks',
@@ -645,7 +664,31 @@ describe('in-flight send-message stop latch and automatic cancel replay', () => 
       expect(cancelSettled).toBe(true);
       expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('cancelled');
       expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
-      releaseHungSend?.();
+
+      // Advance > 250ms and trigger sessionStore updates (e.g. loadSessions) + a follow-up send attempt:
+      // neither must erase the unresolved first generation's latched stop!
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        useSessionStore.setState({
+          sessions: [...useSessionStore.getState().sessions],
+        });
+        await hook.result.current.sendMessage({
+          sessionId: SESSION_ID,
+          clientMessageId: 'user-followup-after-timeout',
+          content: 'Follow-up after stop timeout',
+        });
+      });
+
+      // Now the original hung send-message finally returns from server preflight:
+      // it must still immediately replay agent:cancel and kill that late-registered run.
+      await act(async () => {
+        releaseHungSend?.();
+        await hungSendPromise;
+      });
+
+      expect(cancelledRegisteredRun).toBe(true);
+      expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('cancelled');
+      expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
     } finally {
       vi.useRealTimers();
     }
