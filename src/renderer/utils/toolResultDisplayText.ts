@@ -15,6 +15,7 @@ const GREP_TOOL_NAMES = new Set(['grep']);
 const CONNECTOR_READ_TOOL_NAMES = new Set(['calendar', 'mail', 'reminders']);
 const REMINDER_TOOL_NAMES = new Set(['reminders', 'remindersupdate', 'remindersdelete']);
 const CALENDAR_WRITE_TOOL_NAMES = new Set(['calendarcreateevent', 'calendarupdateevent', 'calendardeleteevent']);
+const HELPER_RESULT_TOOL_NAMES = new Set(['spawnagent', 'agentspawn', 'task', 'waitagent', 'collectagent', 'agentmessage']);
 
 const READ_DIGEST_LINE = /^Read version digest: [a-f0-9]+\r?\n/i;
 const DOCUMENT_EVIDENCE_TAIL =
@@ -42,6 +43,27 @@ function cleanPaginationText(
   ));
 }
 
+function isHelperCallObservation(line: string): boolean {
+  const prefix = /^[ \t]*Calling [\w.-]+\((?=\{(?:"|}|$))/.exec(line);
+  if (!prefix) return false;
+
+  // The executor serializes arguments onto one physical line. Skip quoted strings
+  // when looking for the closing parenthesis, including a string cut off by truncation.
+  const payload = line.slice(prefix[0].length);
+  for (const token of payload.matchAll(/"(?:[^"\\]|\\.)*(?:"|\\?$)|(\))/g)) {
+    if (token[1]) return payload.slice(token.index + 1).trim() === '';
+  }
+  return true;
+}
+
+function cleanHelperResult(text: string, toolName: string): string {
+  const lines = text.split(/\r?\n/);
+  const report = lines.filter((line) => !isHelperCallObservation(
+    toolName === 'collectagent' ? line.replace(/^Result: /, '') : line,
+  ));
+  return report.length === lines.length ? text : report.join('\n').trim();
+}
+
 /** Keeps model-facing tool output intact while hiding its internal protocol markers in the expanded card. */
 export function cleanToolResultDisplayText(
   toolName: string,
@@ -49,6 +71,7 @@ export function cleanToolResultDisplayText(
   copy: ToolResultDisplayCopy,
 ): string {
   const normalizedName = normalizedToolName(toolName);
+  if (HELPER_RESULT_TOOL_NAMES.has(normalizedName)) return cleanHelperResult(text, normalizedName);
   let cleaned = text;
 
   if (CONNECTOR_READ_TOOL_NAMES.has(normalizedName) && text.startsWith(CONNECTOR_EXIT_PREFIX)) {

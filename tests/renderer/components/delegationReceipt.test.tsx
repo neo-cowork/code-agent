@@ -182,6 +182,7 @@ function completedWaitAgentCall(): ToolCall {
 }
 
 beforeEach(() => {
+  mocks.language = 'zh';
   mocks.tasks = [];
   mocks.snapshot = null;
   mocks.openPreview.mockReset();
@@ -193,6 +194,111 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe('expanded helper result observations', () => {
+  const trace = 'Calling Write({"file_path":"/home/fixture/summary.md","content":"README describes the weekly project update.\\nTwo import failures were fixed.';
+  const completedCall = 'Calling Write({"file_path":"docs/summary.md","content":"Escaped quote: \\"done\\"; text: })"})';
+  const findings = 'Findings are in docs/summary.md.';
+  const prose = 'Calling the release team is the next step.\nCalling Write(draft) is an example.';
+
+  it.each([
+    ['zh', false],
+    ['en', false],
+    ['zh', true],
+  ] as const)('keeps the %s completion status and genuine file action (file: %s)', (language, hasFile) => {
+    mocks.language = language;
+    const call = completedSpawnCall();
+    const output = `Agent [README summary] completed task:
+
+Task: Summarize README.md.
+
+Result:
+
+
+${hasFile ? `${findings}\n${trace}` : trace}
+
+Stats:
+- Iterations: 4
+- Tools used: Read, Write, Bash
+- Agent ID: helper-fixture
+- Pipeline ID: helper-fixture
+- Cost: $0.0000`;
+    call.arguments = { task: 'Summarize README.md.', run_in_background: false };
+    call.result = {
+      toolCallId: call.id,
+      success: true,
+      output,
+      metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
+    };
+    const node: AgentTreeNode = {
+      id: 'helper-fixture',
+      role: 'coder',
+      task: 'Summarize README.md.',
+      status: 'completed',
+      statusLabel: 'completed',
+      children: [],
+      worktreeState: { status: 'none' },
+      budgetSummary: {},
+      evidenceRefs: hasFile ? [{
+        id: 'summary',
+        kind: 'file',
+        ref: '/repo/docs/summary.md',
+        source: 'helper-fixture',
+        freshness: { capturedAtMs: 4, state: 'fresh' },
+        redactionStatus: 'clean',
+      }] : [],
+      sources: ['spawnGuard'],
+    };
+    mocks.snapshot = {
+      generatedAt: 5, roots: [node], nodes: [node],
+      summary: { total: 1, running: 0, completed: 1, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
+    };
+    const view = renderCall(call);
+    const row = view.getByTestId('tool-call-row-spawn_agent');
+    const headline = view.getByTestId('delegation-headline');
+    const expectedStatus = language === 'zh' ? /已完成/ : /finished/i;
+    expect(headline.textContent).toMatch(expectedStatus);
+    fireEvent.click(row);
+    expect(view.getByText(language === 'zh' ? '结果' : 'Result', { exact: true })).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/Calling Write|file_path|Two import failures/);
+    expect(headline.textContent).toMatch(expectedStatus);
+    if (hasFile) {
+      expect(view.getByText(findings, { exact: true })).toBeTruthy();
+      fireEvent.click(view.getByRole('button', { name: 'summary.md', exact: true }));
+      expect(mocks.openPreview).toHaveBeenCalledWith('/repo/docs/summary.md');
+    } else {
+      expect(view.queryByRole('button', { name: /summary\.md/ })).toBeNull();
+    }
+    expect(call.result.output).toBe(output);
+  });
+
+  it.each([
+    ['spawn_agent', findings],
+    ['AgentSpawn', findings],
+    ['Task', findings],
+    ['wait_agent', `Wait results (all done):\n\n   Result: ${findings}`],
+    ['collect_agent', `✅ [helper-fixture] completed\nResult: ${completedCall}\n${findings}`],
+    ['agent_message', `Agent [helper-fixture] Result:\n\nTask: Summarize README.md.\n\nOutput:\n${findings}`],
+    ['Read', findings],
+  ])('filters only helper observation lines in expanded %s details', (name, prefix) => {
+    const output = `${prefix}\n${completedCall}\nCalling Read({"file_path":"README.md"})\n${prose}\n${trace}`;
+    const call: ToolCall = { id: 'mixed', name, arguments: {}, result: { toolCallId: 'mixed', success: true, output } };
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId(`tool-call-row-${name}`));
+    const section = view.getByText('结果', { exact: true }).closest('.animate-fadeIn');
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = section?.querySelector('pre');
+    expect(result?.textContent).toContain(findings);
+    expect(result?.textContent).toContain(prose);
+    if (name === 'Read') {
+      expect(result?.textContent).toBe(output);
+    } else {
+      expect(result?.textContent).not.toMatch(/Calling (?:Write|Read)\(\{|file_path|Two import failures/);
+    }
+    expect(call.result?.output).toBe(output);
+  });
+});
 
 describe('delegation receipt', () => {
   it.each([
