@@ -594,6 +594,14 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
             description: '这里都是尚未连接的服务，点开卡片后再确认连接方式。',
           },
         },
+        registeredServiceNames: {
+          'memory-kv': '记忆存储',
+          'code-index': '代码索引',
+          filesystem: '本机文件',
+          git: 'Git',
+          sqlite: 'SQLite',
+          docker: 'Docker',
+        },
         riskLabels: {
           low: '低风险',
           medium: '中风险',
@@ -689,7 +697,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       },
       protocol: {
         title: '协议说明',
-        description: 'MCP 的概念说明和自动连接行为。',
+        description: '了解外部工具服务何时会自动连接。',
         body: 'MCP (Model Context Protocol) 是一个开放协议，允许 AI 模型安全地访问外部工具和数据源。已配置的服务器会在应用启动时自动连接。云端配置支持热更新，无需重启应用。',
       },
       oauthConsent: {

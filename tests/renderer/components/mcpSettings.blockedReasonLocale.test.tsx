@@ -2,7 +2,7 @@
 // Connectors page, diagnostics table: the status cell text, its title and the row hover text of a server
 // that cannot be used for this message follow the UI language. Real MCPSettings + real registry builder.
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MCPServerStateSummary } from '../../../src/renderer/hooks/useMcpServerStates';
 import { en } from '../../../src/renderer/i18n/en';
@@ -111,5 +111,45 @@ describe('MCPSettings diagnostics table: blocked reason follows the UI language'
     expect(disabled.row.getAttribute('title')).toContain('release-notes 已停用，本轮不会调用。\n在连接器页重新启用后再试。');
     expect(onDemand.cell.textContent).toBe('design-files 需要时自动连接，目前还没连上。');
     expect(onDemand.row.getAttribute('title')).toContain('design-files 需要时自动连接，目前还没连上。\n去 MCP Settings 检查服务状态后再试。');
+  });
+});
+
+describe('MCPSettings registered connector card names', () => {
+  const names = [
+    ['deepwiki', 'DeepWiki', 'DeepWiki'],
+    ['filesystem', '本机文件', 'Local files'],
+    ['git', 'Git', 'Git'],
+    ['github', 'GitHub', 'GitHub'],
+    ['sqlite', 'SQLite', 'SQLite'],
+    ['brave-search', 'Brave 搜索', 'Brave Search'],
+    ['memory', '知识图谱记忆', 'Knowledge graph memory'],
+    ['sequential-thinking', '分步推理', 'Sequential thinking'],
+    ['puppeteer', 'Puppeteer', 'Puppeteer'],
+    ['docker', 'Docker', 'Docker'],
+    ['argus', '桌面操作', 'Desktop control'],
+    ['memory-kv', '记忆存储', 'Memory store'],
+    ['code-index', '代码索引', 'Code index'],
+    ['My weekly reports', 'My weekly reports', 'My weekly reports'],
+  ];
+
+  it.each(['zh', 'en'] as const)('renders registered service names and section headings in %s', (language) => {
+    registryState.servers = names.map(([name]) => ({
+      config: { name, type: 'stdio', enabled: true },
+      status: 'lazy',
+      toolCount: 0,
+      resourceCount: 0,
+    }));
+    useAuthStore.setState({ user: null });
+    useAppStore.setState({ language });
+    render(<MCPSettings />);
+
+    expect(screen.getByRole('heading', { name: language === 'zh' ? 'Mac 应用' : 'Mac apps' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: language === 'zh' ? '在线服务' : 'Online services' })).toBeTruthy();
+    for (const [id, zhName, enName] of names) {
+      const expected = language === 'zh' ? zhName : enName;
+      const card = within(screen.getByTestId(`mcp-connector-card-${id}`));
+      expect(card.queryByText(expected, { exact: true }), id).toBeTruthy();
+      if (expected !== id) expect(card.queryByText(id, { exact: true }), id).toBeNull();
+    }
   });
 });

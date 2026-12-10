@@ -72,6 +72,7 @@ import {
 } from '../../../../utils/mcpRecovery';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localizeMcpCatalog, translateCatalogText } from '../../../../utils/catalogText';
+import { getRegisteredServiceName } from '../../../../utils/getRegisteredServiceName';
 import { useConnectorCardFocus, getConnectorFocusBannerText } from '../../../../hooks/useConnectorCardFocus';
 import { useConnectorInChat } from '../../../../hooks/useConnectorInChat';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
@@ -302,8 +303,10 @@ export const MCPSettings: React.FC = () => {
 
   const computerUseTitle = mcpText.grid.sections.local.computerUseTitle;
   const getCardDisplayName = useCallback((server: WorkbenchMcpRegistryItem) => (
-    COMPUTER_USE_SERVER_IDS.has(server.id) ? computerUseTitle : server.label
-  ), [computerUseTitle]);
+    COMPUTER_USE_SERVER_IDS.has(server.id)
+      ? computerUseTitle
+      : getRegisteredServiceName(server.id, mcpCatalog.servers, mcpText.grid.registeredServiceNames)
+  ), [computerUseTitle, mcpCatalog.servers, mcpText.grid.registeredServiceNames]);
   const openCapabilitySheet = useCallback((server: WorkbenchMcpRegistryItem) => {
     setActiveSheetTarget({
       kind: server.kind,
@@ -587,7 +590,7 @@ export const MCPSettings: React.FC = () => {
 
       <div className="space-y-6" data-testid="connector-grid">
         <SettingsSection
-          title={mcpText.grid.sections.saas.title}
+          title={t.settings.saasConnectors.title}
           description={mcpText.grid.sections.saas.description}
         >
           <div
@@ -619,7 +622,7 @@ export const MCPSettings: React.FC = () => {
         </SettingsSection>
 
         <SettingsSection
-          title={mcpText.grid.sections.local.title}
+          title={t.settings.nativeConnectors.title}
           description={mcpText.grid.sections.local.description}
         >
           <div

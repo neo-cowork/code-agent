@@ -592,6 +592,14 @@ export const enSettingsModels = {
             description: 'These services are not connected yet. Open a card to review the connection method.',
           },
         },
+        registeredServiceNames: {
+          'memory-kv': 'Memory store',
+          'code-index': 'Code index',
+          filesystem: 'Local files',
+          git: 'Git',
+          sqlite: 'SQLite',
+          docker: 'Docker',
+        },
         riskLabels: {
           low: 'Low risk',
           medium: 'Medium risk',
@@ -687,7 +695,7 @@ export const enSettingsModels = {
       },
       protocol: {
         title: 'Protocol notes',
-        description: 'MCP concept notes and automatic connection behavior.',
+        description: 'How external services connect automatically.',
         body: 'MCP (Model Context Protocol) is an open protocol that lets AI models securely access external tools and data sources. Configured servers connect automatically when the app starts. Cloud config supports hot updates without restarting the app.',
       },
       oauthConsent: {
