@@ -83,7 +83,8 @@ const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
 const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
 const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
-const ENGLISH_CLAUSE_TOKEN_RE = /^(?:and|please)$/i;
+const ENGLISH_PATH_CLAUSE_START_RE =
+  /^(?:and|then|please) (?:add|check|compare|copy|edit|find|move|open|read|review|run|see|update|use) /i;
 const PURE_PATH_JOINER_RE = /^(?:[\s,、]+|和|与|\band\b)+$/iu;
 
 function detectTitleLanguage(text: string): TitleLanguage {
@@ -113,6 +114,9 @@ function lookaheadSpacedPathContinuation(input: string, spaceIndex: number): Spa
   if (pos >= input.length || isTitlePathPrefixAt(input.slice(pos))) return null;
 
   while (pos < input.length) {
+    // A request can point to a relative path. Require an action after the joiner
+    // so directory names such as "Research and Development" still match.
+    if (ENGLISH_PATH_CLAUSE_START_RE.test(input.slice(pos))) return null;
     const tokenStart = pos;
     while (pos < input.length) {
       const char = input[pos];
@@ -124,8 +128,6 @@ function lookaheadSpacedPathContinuation(input: string, spaceIndex: number): Spa
     const token = input.slice(tokenStart, pos);
     const next = input[pos];
     if (SPACED_PROSE_TOKEN_START_RE.test(token)) return null;
-    // A later relative path or filename is insufficient evidence past a clause boundary.
-    if (next === ' ' && ENGLISH_CLAUSE_TOKEN_RE.test(token)) return null;
     if (next === '/' || next === '\\') return { kind: 'directory', end: pos };
     if (FILE_EXTENSION_END_RE.test(token)) return { kind: 'file', end: pos };
     if (next !== ' ' || input[pos + 1] === ' ') return null;

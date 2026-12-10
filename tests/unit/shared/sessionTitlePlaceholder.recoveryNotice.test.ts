@@ -285,7 +285,7 @@ describe('sessionTitlePlaceholder rewrites absolute paths in fallback and draft 
 });
 
 describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () => {
-  const PATH_LEAK_RE = /\/Volumes\/|\/Users\/|TeamDrive|Team Drive|Demo Person|dogfood|PrivatePlans|Private Plans|Quarterly Plans|Documents/;
+  const PATH_LEAK_RE = /\/Volumes\/|\/Users\/|TeamDrive|Team Drive|Demo Person|dogfood|PrivatePlans|Private Plans|Quarterly Plans|Documents|Research and Development/;
 
   function expectNoPathLeak(title: string): void {
     expect(title).not.toMatch(PATH_LEAK_RE);
@@ -296,6 +296,8 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
     '/Users/Demo Person/Documents/meeting-agenda.txt',
     '/Users/dogfood/Quarterly Plans/meeting-agenda.txt',
     '/Volumes/Team Drive/Private Plans/meeting-agenda.txt',
+    '/Volumes/Research and Development/Private Plans/meeting-agenda.txt',
+    '/Volumes/Finance please Archive/Review then Publish/meeting-agenda.txt',
   ])('rewrites the whole bare path in %s to only its basename across title entries', (input) => {
     const titles = [
       rewriteSessionTitlePaths(input),
@@ -372,6 +374,7 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
 
   it.each([
     ['Open /Users/example/project and edit src/main.ts', 'Open project and edit src/main.ts', 'Open project and'],
+    ['Open /Users/example/project then edit src/main.ts', 'Open project then edit src/main.ts', 'Open project then'],
     ['Compare /Users/example/notes please see report.pdf and /Users/other/b.pdf', 'Compare 2 files please see report.pdf', 'Compare 2 files'],
     ['Open /Volumes/Team Drive/project and edit src/main.ts', 'Open project and edit src/main.ts', 'Open project and'],
   ])('preserves a new English clause after the bare directory in %s', (input, expected, summary) => {
