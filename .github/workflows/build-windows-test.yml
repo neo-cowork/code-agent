@@ -23,6 +23,8 @@ on:
         options:
           - build-only
           - ctrl-p-ctrl-f-session-search
+          - resident-host-quit-cim-baseline
+          - resident-host-attach-lifecycle
 
 permissions:
   contents: read
@@ -41,7 +43,7 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Resolve checkout SHA and isolated runner-temp directories
-        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        if: (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')
         env:
           REALRUN_SCENARIO: ${{ inputs.scenario }}
         run: |
@@ -122,7 +124,7 @@ jobs:
           node scripts/gen-native-dep-manifest.mjs win32-x64
 
       - name: Prepare unsigned test-only Windows overlay and native manifest
-        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        if: (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')
         run: |
           node scripts/tauri-platform-config.mjs win32-x64 --out "${RUNNER_TEMP}/tauri.win32.base.json"
           node scripts/acceptance/windows-realrun/build-unsigned-tauri-overlay.mjs \
@@ -161,12 +163,12 @@ jobs:
         run: node scripts/verify-windows-release.mjs --stage post
 
       - name: Build unsigned x64 NSIS installer (updater artifact signing disabled)
-        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        if: (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')
         timeout-minutes: 45
         run: cargo tauri build --config "${RUNNER_TEMP}/tauri.win32.realrun-unsigned.json"
 
       - name: Verify unsigned NSIS artifact (post)
-        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        if: (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')
         run: |
           TAURI_UPDATER_PUBKEY="$(tr -d '\r\n' < "${RUNNER_TEMP}/tauri.win32.realrun.pubkey")" \
             node scripts/verify-windows-release.mjs --stage post
@@ -229,7 +231,7 @@ jobs:
           echo "\`${URL}\`" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Hash verified x64 NSIS installer and run silent install (/S)
-        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        if: (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -251,7 +253,7 @@ jobs:
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "INSTALLER_PATH=$installer`nINSTALLER_SHA256=$sha256`n", $utf8NoBom)
 
       - name: Run Windows GUI scenario and validate complete evidence
-        if: inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        if: (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')
         env:
           REALRUN_SCENARIO: ${{ inputs.scenario }}
         run: |
@@ -269,7 +271,7 @@ jobs:
             --expected-scenario "${REALRUN_SCENARIO}"
 
       - name: Collect fallback diagnostics on setup or scenario failure
-        if: always() && inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        if: always() && (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
@@ -298,7 +300,7 @@ jobs:
           }
 
       - name: Upload Windows GUI realrun evidence and diagnostics
-        if: always() && inputs.scenario == 'ctrl-p-ctrl-f-session-search'
+        if: always() && (inputs.scenario == 'ctrl-p-ctrl-f-session-search' || inputs.scenario == 'resident-host-quit-cim-baseline' || inputs.scenario == 'resident-host-attach-lifecycle')
         uses: actions/upload-artifact@v4
         with:
           name: windows-gui-realrun-evidence

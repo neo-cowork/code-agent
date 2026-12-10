@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +20,7 @@ const repoRoot = path.resolve(scriptDir, '..', '..', '..');
 const tsxPreflight = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'preflight.cjs');
 const tsxLoader = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs');
 const seedScript = path.join(scriptDir, 'seed-meeting-notes-session.ts');
+const loopbackStubScript = path.join(scriptDir, 'loopback-model-stub.mjs');
 const psScenarioScript = path.join(scriptDir, 'invoke-windows-gui-scenario.ps1');
 
 function requireArgValue(flag, value) {
@@ -156,6 +157,80 @@ function probeEdgeDriverVersion(edgeDriverPath) {
   return { ok: true, version: parsed.full, raw };
 }
 
+async function startLoopbackStubChild(dataDir, outDir) {
+  const child = spawn(
+    process.execPath,
+    [loopbackStubScript, '--data-dir', dataDir, '--out-dir', outDir],
+    {
+      cwd: repoRoot,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH },
+    },
+  );
+  let stdoutBuf = '';
+  let stderrBuf = '';
+  const startupInfo = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out starting loopback-model-stub (${stderrBuf.trim() || 'no output'})`));
+    }, 15_000);
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      reject(
+        new Error(
+          `loopback-model-stub exited before ready (code=${String(code)}, signal=${String(signal)}): ${stderrBuf.trim()}`,
+        ),
+      );
+    });
+    child.stderr?.setEncoding('utf8').on('data', (chunk) => {
+      stderrBuf += chunk;
+    });
+    child.stdout?.setEncoding('utf8').on('data', (chunk) => {
+      stdoutBuf += chunk;
+      const newlineIndex = stdoutBuf.indexOf('\n');
+      if (newlineIndex === -1) return;
+      const firstLine = stdoutBuf.slice(0, newlineIndex).trim();
+      clearTimeout(timer);
+      try {
+        const parsed = JSON.parse(firstLine);
+        if (!parsed?.baseUrl) {
+          reject(new Error(`Invalid startup payload from loopback-model-stub: ${firstLine}`));
+          return;
+        }
+        resolve(parsed);
+      } catch (err) {
+        reject(new Error(`Failed parsing loopback-model-stub startup JSON: ${err.message}`));
+      }
+    });
+  });
+
+  return {
+    baseUrl: String(startupInfo.baseUrl),
+    port: Number(startupInfo.port),
+    async stop() {
+      if (child.exitCode !== null || child.killed) return;
+      try {
+        await fetch(`${startupInfo.baseUrl}/__stub/shutdown`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(2_000),
+        });
+      } catch {
+        // Best-effort HTTP shutdown before SIGTERM fallback.
+      }
+      if (child.exitCode === null && !child.killed) {
+        try {
+          child.kill();
+        } catch {
+          // Process already exited.
+        }
+      }
+    },
+  };
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const outDir = path.resolve(opts.outDir);
@@ -269,137 +344,180 @@ async function main() {
 
   const dataDir = path.resolve(opts.dataDir);
   fs.mkdirSync(dataDir, { recursive: true });
-  const seedEnv = {
-    ...process.env,
-    CODE_AGENT_DATA_DIR: dataDir,
-    CODE_AGENT_WEB_MODE: 'true',
-    TSX_TSCONFIG_PATH: path.join(repoRoot, 'tsconfig.json'),
-  };
-  delete seedEnv.CODE_AGENT_CLI_MODE;
-  delete seedEnv.NODE_OPTIONS;
-  const seedArgs = assembleTsxChildArgv(
-    {
-      preflightPath: tsxPreflight,
-      loaderPath: tsxLoader,
-      childEntry: seedScript,
-    },
-    ['--data-dir', dataDir],
-    process.platform === 'win32',
-  );
-  const seedProc = spawnSync(
-    process.execPath,
-    seedArgs,
-    {
+  const scenarioConfig = SCENARIO_SPEC.scenarios[opts.scenario];
+  let loopbackStub = null;
+  let exitCode = 0;
+
+  try {
+    if (scenarioConfig?.usesLoopbackModelStub === true) {
+      try {
+        loopbackStub = await startLoopbackStubChild(dataDir, outDir);
+        appendScenarioLog(outDir, `started isolated loopback model stub at ${loopbackStub.baseUrl}`);
+      } catch (err) {
+        const msg = `Failed starting isolated loopback model stub: ${err instanceof Error ? err.message : String(err)}`;
+        appendScenarioLog(outDir, `ERROR LOOPBACK_STUB_FAILED: ${msg}`);
+        writeDiagnosticResult(outDir, {
+          ...opts,
+          failureStage: 'seed-session',
+          errorCode: 'LOOPBACK_STUB_FAILED',
+          errorMessage: msg,
+          webview2Runtime: opts.webview2Version || null,
+          edgeDriver: probedDriverVersion,
+        });
+        exitCode = 1;
+        return;
+      }
+    }
+
+    const seedEnv = {
+      ...process.env,
+      CODE_AGENT_DATA_DIR: dataDir,
+      CODE_AGENT_WEB_MODE: 'true',
+      TSX_TSCONFIG_PATH: path.join(repoRoot, 'tsconfig.json'),
+    };
+    delete seedEnv.CODE_AGENT_CLI_MODE;
+    delete seedEnv.NODE_OPTIONS;
+    const seedCliArgs = ['--data-dir', dataDir];
+    if (loopbackStub) {
+      seedCliArgs.push('--loopback-base-url', loopbackStub.baseUrl);
+    }
+    const seedArgs = assembleTsxChildArgv(
+      {
+        preflightPath: tsxPreflight,
+        loaderPath: tsxLoader,
+        childEntry: seedScript,
+      },
+      seedCliArgs,
+      process.platform === 'win32',
+    );
+    const seedProc = spawnSync(
+      process.execPath,
+      seedArgs,
+      {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        env: seedEnv,
+        timeout: 90_000,
+      },
+    );
+    if (seedProc.status !== 0) {
+      const msg = `Failed seeding isolated meeting-notes conversation: ${(seedProc.stderr || seedProc.stdout || '').trim()}`;
+      appendScenarioLog(outDir, `ERROR SEED_SESSION_FAILED: ${msg}`);
+      writeDiagnosticResult(outDir, {
+        ...opts,
+        failureStage: 'seed-session',
+        errorCode: 'SEED_SESSION_FAILED',
+        errorMessage: msg,
+      });
+      exitCode = 1;
+      return;
+    }
+    appendScenarioLog(outDir, `seeded isolated session: ${(seedProc.stdout ?? '').trim()}`);
+
+    if (process.platform !== 'win32') {
+      const msg = `Windows GUI execution requires win32 host (current platform: ${process.platform})`;
+      appendScenarioLog(outDir, `ERROR WINDOWS_HOST_REQUIRED: ${msg}`);
+      writeDiagnosticResult(outDir, {
+        ...opts,
+        failureStage: 'gui-preflight',
+        errorCode: 'WINDOWS_HOST_REQUIRED',
+        errorMessage: msg,
+        webview2Runtime: opts.webview2Version || null,
+        edgeDriver: probedDriverVersion,
+      });
+      exitCode = 1;
+      return;
+    }
+
+    const psArgs = [
+      '-NoProfile',
+      '-Sta',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      psScenarioScript,
+      '-Scenario',
+      opts.scenario,
+      '-TestedSha',
+      opts.testedSha,
+      '-InstallerPath',
+      path.resolve(opts.installerPath),
+      '-InstallerSha256',
+      opts.installerSha256,
+      '-DataDir',
+      dataDir,
+      '-OutDir',
+      outDir,
+    ];
+    if (opts.installedExePath) {
+      psArgs.push('-InstalledExePath', path.resolve(opts.installedExePath));
+    }
+    if (opts.edgeDriverPath) {
+      psArgs.push('-EdgeDriverPath', path.resolve(opts.edgeDriverPath));
+    }
+    if (opts.webview2Version) {
+      psArgs.push('-WebView2VersionOverride', opts.webview2Version);
+    }
+    if (loopbackStub) {
+      psArgs.push('-LoopbackStubUrl', loopbackStub.baseUrl);
+    }
+
+    const psProc = spawnSync('powershell.exe', psArgs, {
       cwd: repoRoot,
       encoding: 'utf8',
-      env: seedEnv,
-      timeout: 90_000,
-    },
-  );
-  if (seedProc.status !== 0) {
-    const msg = `Failed seeding isolated meeting-notes conversation: ${(seedProc.stderr || seedProc.stdout || '').trim()}`;
-    appendScenarioLog(outDir, `ERROR SEED_SESSION_FAILED: ${msg}`);
-    writeDiagnosticResult(outDir, {
-      ...opts,
-      failureStage: 'seed-session',
-      errorCode: 'SEED_SESSION_FAILED',
-      errorMessage: msg,
+      stdio: 'inherit',
+      timeout: 15 * 60 * 1000,
     });
-    process.exit(1);
-  }
-  appendScenarioLog(outDir, `seeded isolated session: ${(seedProc.stdout ?? '').trim()}`);
 
-  if (process.platform !== 'win32') {
-    const msg = `Windows GUI execution requires win32 host (current platform: ${process.platform})`;
-    appendScenarioLog(outDir, `ERROR WINDOWS_HOST_REQUIRED: ${msg}`);
-    writeDiagnosticResult(outDir, {
-      ...opts,
-      failureStage: 'gui-preflight',
-      errorCode: 'WINDOWS_HOST_REQUIRED',
-      errorMessage: msg,
-      webview2Runtime: opts.webview2Version || null,
-      edgeDriver: probedDriverVersion,
+    const validation = await validateEvidenceBundle(outDir, {
+      expectedSha: opts.testedSha,
+      expectedInstallerSha256: opts.installerSha256,
+      expectedScenario: opts.scenario,
     });
-    process.exit(1);
-  }
-
-  const psArgs = [
-    '-NoProfile',
-    '-Sta',
-    '-NonInteractive',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    psScenarioScript,
-    '-Scenario',
-    opts.scenario,
-    '-TestedSha',
-    opts.testedSha,
-    '-InstallerPath',
-    path.resolve(opts.installerPath),
-    '-InstallerSha256',
-    opts.installerSha256,
-    '-DataDir',
-    dataDir,
-    '-OutDir',
-    outDir,
-  ];
-  if (opts.installedExePath) {
-    psArgs.push('-InstalledExePath', path.resolve(opts.installedExePath));
-  }
-  if (opts.edgeDriverPath) {
-    psArgs.push('-EdgeDriverPath', path.resolve(opts.edgeDriverPath));
-  }
-  if (opts.webview2Version) {
-    psArgs.push('-WebView2VersionOverride', opts.webview2Version);
-  }
-
-  const psProc = spawnSync('powershell.exe', psArgs, {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    stdio: 'inherit',
-    timeout: 10 * 60 * 1000,
-  });
-
-  const validation = await validateEvidenceBundle(outDir, {
-    expectedSha: opts.testedSha,
-    expectedInstallerSha256: opts.installerSha256,
-    expectedScenario: opts.scenario,
-  });
-  if (psProc.status !== 0 || !validation.ok) {
-    const reason = validation.errors.join('; ') || `PowerShell scenario exited with status ${String(psProc.status)}`;
-    appendScenarioLog(outDir, `ERROR EVIDENCE_CONTRACT_FAILED: ${reason}`);
-    const resultPath = path.join(outDir, 'result.json');
-    if (fs.existsSync(resultPath)) {
-      try {
-        const current = JSON.parse(readUtf8StripBom(resultPath));
-        if (current.status === 'passed') {
-          current.status = 'failed';
-          current.failureStage = 'evidence-validation';
-          current.errorCode = 'INCOMPLETE_EVIDENCE_BUNDLE';
-          current.errorMessage = reason;
-          fs.writeFileSync(resultPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+    if (psProc.status !== 0 || !validation.ok) {
+      const reason = validation.errors.join('; ') || `PowerShell scenario exited with status ${String(psProc.status)}`;
+      appendScenarioLog(outDir, `ERROR EVIDENCE_CONTRACT_FAILED: ${reason}`);
+      const resultPath = path.join(outDir, 'result.json');
+      if (fs.existsSync(resultPath)) {
+        try {
+          const current = JSON.parse(readUtf8StripBom(resultPath));
+          if (current.status === 'passed') {
+            current.status = 'failed';
+            current.failureStage = 'evidence-validation';
+            current.errorCode = 'INCOMPLETE_EVIDENCE_BUNDLE';
+            current.errorMessage = reason;
+            fs.writeFileSync(resultPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+          }
+        } catch {
+          writeDiagnosticResult(outDir, {
+            ...opts,
+            failureStage: 'evidence-validation',
+            errorCode: 'INVALID_RESULT_JSON',
+            errorMessage: reason,
+          });
         }
-      } catch {
+      } else {
         writeDiagnosticResult(outDir, {
           ...opts,
           failureStage: 'evidence-validation',
-          errorCode: 'INVALID_RESULT_JSON',
+          errorCode: 'MISSING_RESULT_JSON',
           errorMessage: reason,
         });
       }
-    } else {
-      writeDiagnosticResult(outDir, {
-        ...opts,
-        failureStage: 'evidence-validation',
-        errorCode: 'MISSING_RESULT_JSON',
-        errorMessage: reason,
-      });
+      exitCode = 1;
+      return;
     }
-    process.exit(1);
-  }
 
-  appendScenarioLog(outDir, `PASS complete Windows GUI evidence validated at ${outDir}`);
+    appendScenarioLog(outDir, `PASS complete Windows GUI evidence validated at ${outDir}`);
+  } finally {
+    if (loopbackStub) {
+      await loopbackStub.stop();
+    }
+  }
+  if (exitCode !== 0) {
+    process.exit(exitCode);
+  }
 }
 
 await main();
