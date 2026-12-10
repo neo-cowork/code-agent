@@ -64,28 +64,57 @@ describe('ToolStepGroup repeated task_status presentation', () => {
     expect(html).toContain('已完成');
   });
 
-  it('does not merge across a different tool', () => {
-    const other = statusNode();
-    other.toolCall!.name = 'Read';
-    const html = render([statusNode(), other, statusNode()]);
-    expect(cardCount(html)).toBe(2);
+  it('merges identical polls across intervening other tools (Read, ListDirectory, Bash) while keeping them in order', () => {
+    const read = statusNode();
+    read.toolCall!.name = 'Read';
+    const listDir = statusNode();
+    listDir.toolCall!.name = 'ListDirectory';
+    const bash = statusNode();
+    bash.toolCall!.name = 'Bash';
+    const html = render([statusNode(), read, statusNode(), listDir, bash, statusNode()]);
+    expect(cardCount(html)).toBe(1);
+    expect(html).toContain('已查看 3 次');
     expect(html).toContain('data-testid="tool-call-row-Read"');
-    expect(html).not.toContain('task-status-check-count');
+    expect(html).toContain('data-testid="tool-call-row-ListDirectory"');
+    expect(html).toContain('data-testid="tool-call-row-Bash"');
+    expect(html.indexOf('tool-call-row-task_status')).toBeLessThan(html.indexOf('tool-call-row-Read'));
+    expect(html.indexOf('tool-call-row-Read')).toBeLessThan(html.indexOf('tool-call-row-ListDirectory'));
+    expect(html.indexOf('tool-call-row-ListDirectory')).toBeLessThan(html.indexOf('tool-call-row-Bash'));
   });
 
-  it('does not merge across an internal tool hidden from the group heading', () => {
+  it('merges identical polls across an internal tool hidden from the group heading', () => {
     const other = statusNode();
     other.toolCall!.name = 'ToolSearch';
-    expect(cardCount(render([statusNode(), other, statusNode()]))).toBe(2);
+    const html = render([statusNode(), other, statusNode()]);
+    expect(cardCount(html)).toBe(1);
+    expect(html).toContain('已查看 2 次');
   });
 
-  it('does not merge across a tool hidden by terminal-state resolution', () => {
-    const hidden = statusNode();
-    hidden.toolCall = { id: 'hidden-call', name: 'Read', args: {}, _streaming: true };
-    const html = render([statusNode(), hidden, statusNode()]);
-    expect(cardCount(html)).toBe(2);
+  it('merges across a non-status tool hidden by terminal-state resolution, but resets on a hidden unfinished task_status', () => {
+    const hiddenRead = statusNode();
+    hiddenRead.toolCall = { id: 'hidden-call', name: 'Read', args: {}, _streaming: true };
+    const html = render([statusNode(), hiddenRead, statusNode()]);
+    expect(cardCount(html)).toBe(1);
     expect(html).not.toContain('data-testid="tool-call-row-Read"');
-    expect(html).not.toContain('task-status-check-count');
+    expect(html).toContain('已查看 2 次');
+
+    const hiddenStatus = statusNode();
+    hiddenStatus.toolCall = { id: 'hidden-status-call', name: 'task_status', args: {}, _streaming: true };
+    const splitHtml = render([statusNode(), hiddenStatus, statusNode()]);
+    expect(cardCount(splitHtml)).toBe(2);
+    expect(splitHtml).not.toContain('task-status-check-count');
+  });
+
+  it('uses turnNodes check count when later unchanged polls were absorbed across prose in the same turn', () => {
+    const first = statusNode();
+    const prose: TraceNode = { id: 'prose-1', type: 'assistant_text', content: '后台还在跑，我再确认一次。', timestamp: 999 };
+    const second = statusNode();
+    const third = statusNode();
+    const html = renderToStaticMarkup(
+      <ToolStepGroup nodes={[first]} turnNodes={[first, prose, second, third]} defaultExpanded={false} />,
+    );
+    expect(cardCount(html)).toBe(1);
+    expect(html).toContain('已查看 3 次');
   });
 
   it('keeps the group shell when terminal-state resolution hides another node', () => {
