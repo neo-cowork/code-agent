@@ -727,6 +727,11 @@ export class SubagentExecutor {
           doomLoopGuard.recordStep(response.toolCalls);
 
           const toolResults: string[] = [];
+          const preflightResults: NonNullable<RuntimeMessage['preflightResults']> = [];
+          const recordPreflightSkip = (call: ToolCall, error: string): void => {
+            preflightResults.push({ toolCallId: call.id, success: false, error, metadata: { skipped: true } });
+            steps = markSubagentToolOutcome(noteSubagentToolCall(steps, call), call.id, 'notRun');
+          };
           const assistantToolCalls: ToolCall[] = response.toolCalls.map(
             ({ guiTakeoverDisclosure: _disclosure, ...toolCall }) => toolCall,
           );
@@ -753,6 +758,7 @@ export class SubagentExecutor {
               : undefined;
             if (!toolDef) {
               const error = `Tool ${toolCall.name} not available`;
+              recordPreflightSkip(toolCall, error);
               toolResults.push(`Error: ${error}`);
               // 与隔壁 budget 拦截那条同口径：这也是一次**终态工具事件**，要计进
               // getToolCallCount()。漏掉它，本刀刚修好的「工具调用计数不撒谎」在
@@ -796,6 +802,7 @@ export class SubagentExecutor {
             const permCheck = pipeline.checkBudget(pipelineContext);
             if (!permCheck.allowed) {
               const error = `Budget exceeded for ${toolCall.name}: ${permCheck.reason}`;
+              recordPreflightSkip(toolCall, error);
               toolResults.push(`Error: ${error}`);
               logger.warn(`[${config.name}] Tool ${toolCall.name} blocked: ${permCheck.reason}`);
               turnObservability.recordToolError(toolCall, error, 0);
@@ -850,6 +857,7 @@ export class SubagentExecutor {
                 }
                 if (!approval.approved) {
                   const error = `Blocked by plan approval: ${approval.feedback || 'rejected'}`;
+                  recordPreflightSkip(toolCall, error);
                   toolResults.push(`Tool ${toolCall.name}: ${error}`);
                   logger.info(`[${config.name}] Tool ${toolCall.name} blocked by plan approval`);
                   turnObservability.recordToolError(toolCall, error, 0);
@@ -1033,6 +1041,7 @@ export class SubagentExecutor {
           messages.push(createRuntimeMessage({
             role: 'user',
             content: `Tool results:\n${toolResults.join('\n\n')}`,
+            preflightResults,
             observation: buildObservation(
               'tool_result',
               response.toolCalls.map((toolCall) => toolCall.name).join(', '),

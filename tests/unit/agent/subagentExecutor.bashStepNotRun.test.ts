@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall, ToolResult } from '../../../src/shared/contract';
 import type { SubagentExecutionContext } from '../../../src/host/agent/subagentExecutorTypes';
 
-const contextStoreHolder = vi.hoisted(() => ({ instance: undefined as unknown }));
+const contextStoreHolder = vi.hoisted(() => ({ instance: undefined as unknown, path: '' }));
 
 vi.mock('../../../src/host/context/subagentContextStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/host/context/subagentContextStore')>();
@@ -11,7 +11,8 @@ vi.mock('../../../src/host/context/subagentContextStore', async (importOriginal)
   const os = await import('node:os');
   const nodePath = await import('node:path');
   const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'bashstep-notrun-'));
-  contextStoreHolder.instance = new actual.SubagentContextStore(nodePath.join(dir, 'store.json'));
+  contextStoreHolder.path = nodePath.join(dir, 'store.json');
+  contextStoreHolder.instance = new actual.SubagentContextStore(contextStoreHolder.path);
   return {
     getSubagentContextStore: () => contextStoreHolder.instance,
     SubagentContextStore: actual.SubagentContextStore,
@@ -31,7 +32,7 @@ const mocks = vi.hoisted(() => {
   };
   const pipeline = {
     createContext: vi.fn(() => pipelineContext),
-    checkBudget: vi.fn(() => ({ allowed: true, warnings: [] as string[] })),
+    checkBudget: vi.fn(() => ({ allowed: true, warnings: [] as string[], reason: undefined as string | undefined })),
     checkToolExecution: vi.fn(() => ({ allowed: true })),
     completeContext: vi.fn(),
     getBudgetStatus: vi.fn(() => ({ subagentCost: 0 })),
@@ -62,6 +63,13 @@ vi.mock('../../../src/host/model/adapters/aiSdkAdapter', () => ({
 
 vi.mock('../../../src/host/agent/subagentPipeline', () => ({
   getSubagentPipeline: () => mocks.pipeline,
+}));
+
+vi.mock('../../../src/host/agent/planApproval', () => ({
+  getPlanApprovalGate: () => ({
+    assessRisk: () => ({ level: 'high', reasons: ['Command requires approval'] }),
+    submitForApproval: async () => ({ approved: false, feedback: 'Rejected in the test' }),
+  }),
 }));
 
 vi.mock('../../../src/host/agent/subagentToolRuntime', () => ({
@@ -228,7 +236,7 @@ vi.mock('../../../src/host/mcp/mcpClient', async (importOriginal) => ({
 import { EventEmitter } from 'node:events';
 import { SubagentExecutor } from '../../../src/host/agent/subagentExecutor';
 import { buildAgentTreeSnapshot } from '../../../src/host/agent/agentTreeService';
-import { getSubagentContextStore } from '../../../src/host/context/subagentContextStore';
+import { getSubagentContextStore, SubagentContextStore } from '../../../src/host/context/subagentContextStore';
 import { logCollector } from '../../../src/host/mcp/logCollector.js';
 import type { AgentEvent } from '../../../src/shared/contract';
 import type { SwarmAgentContextSnapshot } from '../../../src/shared/contract/swarm';
@@ -375,6 +383,49 @@ describe('subagent tool call outcomes reach the snapshot and the agentTree rebui
     const node = tree.nodes.find((candidate) => candidate.id === 'outcome-auditor');
     expect(bashMarks(node?.bashSteps)).toEqual(expectedBash);
   });
+
+  it.each(['budget', 'plan approval'])('persists Bash blocked by %s as unexecuted even without its snapshot', async (gate) => {
+    const sessionId = `preflight-bash-${gate}`;
+    if (gate === 'budget') {
+      mocks.pipeline.checkBudget
+        .mockReturnValueOnce({ allowed: true, warnings: [], reason: undefined })
+        .mockReturnValueOnce({ allowed: true, warnings: [], reason: undefined })
+        .mockReturnValueOnce({ allowed: false, warnings: [], reason: 'test budget exhausted' });
+    }
+    mocks.responses.push(
+      { type: 'tool_use', content: '', toolCalls: [bashCall('b-blocked', 'wc -l ledger.csv', 'Count ledger rows')], usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: 'text', content: 'The command did not run.', usage: { inputTokens: 1, outputTokens: 1 } },
+    );
+    const result = await new SubagentExecutor().execute({
+      prompt: 'Count ledger rows',
+      config: { name: 'auditor', systemPrompt: 'Check the ledger', availableTools: ['Bash'], maxIterations: 6, requirePlanApproval: gate === 'plan approval' },
+      context: {
+        sessionId,
+        cwd: '/tmp/work',
+        modelConfig: { provider: 'test', model: 'test-model' },
+        resolver: { getDefinition: (name: string) => ({ name, description: name, inputSchema: { type: 'object' as const }, outputSchema: { type: 'object' as const }, requiresPermission: false, permissionLevel: 'read' as const }) },
+        permission: { request: async () => true },
+        events: { emit() { /* not under test */ } },
+        abortSignal: new AbortController().signal,
+      },
+    } as never);
+    expect(result.success).toBe(true);
+    expect(mocks.requestApproval).not.toHaveBeenCalled();
+    const records = new SubagentContextStore(contextStoreHolder.path).list(sessionId);
+    expect(records).toHaveLength(1);
+    expect(records[0].messages.flatMap((message) => message.toolResults ?? [])).toEqual([
+      expect.objectContaining({ toolCallId: 'b-blocked', success: false, metadata: { skipped: true } }),
+    ]);
+    const tree = buildAgentTreeSnapshot({
+      now: Date.now(), sessionId,
+      contextRecords: records.map((record) => ({ ...record, snapshot: undefined })),
+    });
+    expect(tree.nodes[0]?.bashSteps).toEqual([
+      { callId: 'b-blocked', command: 'wc -l ledger.csv', description: 'Count ledger rows', notRun: true },
+    ]);
+    expect(result.contextSnapshot?.toolSteps).toEqual([{ tool: 'Bash', callId: 'b-blocked', status: 'notRun' }]);
+  });
+
 });
 
 

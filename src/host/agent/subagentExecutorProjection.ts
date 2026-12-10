@@ -2,7 +2,7 @@
 // Subagent Executor Projection Helpers
 // ============================================================================
 
-import type { Message, MessageAttachment, ToolCall } from '../../shared/contract';
+import type { Message, MessageAttachment, ToolCall, ToolResult } from '../../shared/contract';
 import type { SwarmAgentContextSnapshot, SwarmAgentToolStep } from '../../shared/contract/swarm';
 import type { BashStep } from '../../shared/contract/backgroundTask';
 import { MAX_TOOL_STEPS } from './bashStepOutcome';
@@ -47,6 +47,8 @@ export type RuntimeMessage = {
   timestamp: number;
   attachments?: MessageAttachment[];
   toolCalls?: ToolCall[];
+  // Structured preflight results for the context store; the model reads the text summary.
+  preflightResults?: ToolResult[];
   observation?: {
     category?: ContextProvenanceCategory;
     sourceDetail?: string;
@@ -238,6 +240,7 @@ export function createRuntimeMessage(
     content: message.content,
     attachments: message.attachments,
     toolCalls: message.toolCalls,
+    preflightResults: message.preflightResults,
     observation: message.observation,
   };
 }
@@ -249,6 +252,7 @@ export function materializeObservedMessages(messages: RuntimeMessage[]): Message
     content: flattenMessageContent(message.content),
     attachments: message.attachments,
     toolCalls: message.toolCalls,
+    ...(message.preflightResults?.length ? { toolResults: message.preflightResults } : {}),
     timestamp: message.timestamp,
   }));
 }
