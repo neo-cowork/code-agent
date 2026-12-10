@@ -65,6 +65,32 @@ describe('summarizeTool Bash ls item count', () => {
     expect(summarizeTool(toolCall, en)).toBe('6 items');
     expect(summarizeTool(toolCall, en)).not.toContain('1 items');
   });
+
+  it('does not count host cwd, stderr, guidance, or clamp lines as files', () => {
+    const five = ['周一纪要.md', '客户名单.xlsx', '待办清单.txt', '会议录音.txt', '报销单.pdf'];
+    const fiveCall = namedCall('Bash', { command: 'ls', description: '列出本周交接文件' }, {
+      toolCallId: 'tc-Bash-cwd',
+      success: true,
+      output: ['[cwd: /tmp/handover]', ...five].join('\n'),
+    });
+    expect(summarizeTool(fiveCall, zh)).toBe(five.join(', '));
+    expect(summarizeTool(fiveCall, zh)).not.toBe('6 项');
+
+    const six = [...five, '交接说明.md'];
+    const sixCall = namedCall('Bash', { command: 'ls' }, {
+      toolCallId: 'tc-Bash-chrome',
+      success: true,
+      output: [
+        '[cwd: /tmp/handover]',
+        ...six,
+        '[stderr]: ls: cannot access extra: No such file or directory',
+        '[Guidance: Output was 9000 chars, truncated to 8000.]',
+        '[note] output clamped',
+      ].join('\n'),
+    });
+    expect(summarizeTool(sixCall, zh)).toBe('6 项');
+    expect(summarizeTool(sixCall, en)).toBe('6 items');
+  });
 });
 
 describe('summarizeTool default count', () => {
@@ -78,7 +104,7 @@ describe('summarizeTool default count', () => {
     });
     expect(summarizeTool(toolCall, zh)).toBe(expectedZh);
     expect(summarizeTool(toolCall, en)).toBe(expectedEn);
-    if (count === 1) expect(expectedEn).not.toBe('1 items');
+    if (count === 1) expect(summarizeTool(toolCall, en)).not.toBe('1 items');
   });
 });
 

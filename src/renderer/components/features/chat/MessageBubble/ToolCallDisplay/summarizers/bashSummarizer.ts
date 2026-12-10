@@ -6,6 +6,15 @@ import type { ToolCall } from '@shared/contract';
 import type { Translations } from '../../../../../../i18n';
 import { interpolatePlural } from '../../../../../../i18n/interpolate';
 
+/** Host prefixes and trailers on bash output. They are not directory entries. */
+function isHostBashChromeLine(line: string): boolean {
+  const trimmed = line.trim();
+  return /^\[cwd:[^\]]*\]$/.test(trimmed)
+    || trimmed.startsWith('[stderr]:')
+    || trimmed.startsWith('[Guidance:')
+    || trimmed.startsWith('[note] ');
+}
+
 export function summarizeBash(toolCall: ToolCall, t: Translations): string | null {
   const output = toolCall.result?.output;
   if (!output) return 'Done';
@@ -90,9 +99,9 @@ export function summarizeBash(toolCall: ToolCall, t: Translations): string | nul
     }
   }
 
-  // ls output - count files
+  // ls output - count files, not the host cwd / stderr / guidance / clamp lines
   if (command.match(/^ls(\s|$)/)) {
-    const items = lines.filter(l => l.trim().length > 0);
+    const items = lines.filter((line) => line.trim().length > 0 && !isHostBashChromeLine(line));
     if (items.length <= 5) {
       return items.join(', ');
     }
