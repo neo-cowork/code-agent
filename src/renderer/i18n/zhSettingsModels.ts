@@ -559,7 +559,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       focusPromptKindConnector: '连接器',
       closeFocusPrompt: '关闭提示',
       grid: {
-        title: '所有连接器',
+        title: '服务概览',
         description: '按服务来源和使用位置分区查看，已连接服务与待发现服务不再混在一起。',
         connectedSummaryPrefix: '已连接 ',
         connectedSummaryMiddle: ' / 共 ',
@@ -689,7 +689,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       },
       diagnostics: {
         title: '运行状态与本地桥接',
-        description: '这里用于排查连接、桥接和本机连接器状态，默认收起。',
+        description: '在这里检查连接、本地桥接和 Mac 应用的状态。',
         overview: '总览',
         connectedServers: '已连接服务器',
         availableTools: '可用工具',

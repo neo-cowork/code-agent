@@ -661,7 +661,7 @@ export const zhSettingsSystem = {
         saved: '自定义 OAuth 连接已保存',
       },
       oauthConsent: {
-        title: '确认打开 SaaS 授权页',
+        title: '确认在浏览器登录',
         description: 'Neo 将打开系统浏览器，请确认要连接的服务和授权范围。',
         fields: {
           serverName: '服务',
@@ -669,7 +669,7 @@ export const zhSettingsSystem = {
           configSource: '发起动作',
           scope: '授权权限',
           authorizationServer: '授权服务',
-          redirectHost: '回跳地址',
+          redirectHost: '登录后返回的地址',
         },
         emptyValue: '服务商默认范围',
         decline: '取消',

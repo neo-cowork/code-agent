@@ -659,7 +659,7 @@ export const enSettingsSystem = {
         saved: 'Custom OAuth connection saved',
       },
       oauthConsent: {
-        title: 'Confirm SaaS authorization',
+        title: 'Confirm sign-in',
         description: 'Neo will open the system browser. Confirm the service and requested permissions first.',
         fields: {
           serverName: 'Service',
@@ -667,7 +667,7 @@ export const enSettingsSystem = {
           configSource: 'Requested action',
           scope: 'Permissions',
           authorizationServer: 'Authorization server',
-          redirectHost: 'Redirect host',
+          redirectHost: 'Address to return to after sign-in',
         },
         emptyValue: 'Provider default scope',
         decline: 'Cancel',

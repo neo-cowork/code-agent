@@ -59,7 +59,7 @@ export const CustomOAuthConnectorForm: React.FC<Props> = ({
             <Input
               value={draft.tokenUrl}
               onChange={(event) => onChange({ ...draft, tokenUrl: event.target.value })}
-              placeholder="https://api.example.com/oauth/token"
+              placeholder="https://accounts.example.com/credentials"
               data-testid="saas-custom-token-url"
             />
           </label>
@@ -68,7 +68,7 @@ export const CustomOAuthConnectorForm: React.FC<Props> = ({
             <Input
               value={draft.clientId}
               onChange={(event) => onChange({ ...draft, clientId: event.target.value })}
-              placeholder="client_id"
+              placeholder="example-app"
               data-testid="saas-custom-client-id"
             />
           </label>

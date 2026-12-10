@@ -153,3 +153,23 @@ describe('MCPSettings registered connector card names', () => {
     }
   });
 });
+
+
+describe('MCPSettings opening page copy', () => {
+  it.each([
+    ['zh', '服务概览', '在这里检查连接、本地桥接和 Mac 应用的状态。'],
+    ['en', 'Service overview', 'Check connection, local bridge, and Mac app status.'],
+  ] as const)('uses everyday terms in the %s page body, including the collapsed diagnostics summary', (language, overview, diagnostics) => {
+    registryState.servers = [];
+    useAuthStore.setState({ user: { id: 'u1', email: 'a@example.test', isAdmin: true } } as never);
+    useAppStore.setState({ language });
+    render(<MCPSettings />);
+
+    const headings = screen.getAllByRole('heading').map((heading) => heading.textContent);
+    expect(headings).toContain(overview);
+    const summary = screen.getByText((language === 'en' ? en : zh).settings.mcp.diagnostics.title).closest('summary');
+    expect(summary?.textContent).toContain(diagnostics);
+    expect(summary?.parentElement?.hasAttribute('open')).toBe(false);
+    expect(headings).toContain(language === 'en' ? 'Connectors' : '连接器');
+  });
+});

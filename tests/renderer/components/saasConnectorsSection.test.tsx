@@ -843,6 +843,22 @@ describe('SaaSConnectorsSection custom OAuth card copy', () => {
       : ['Yes, I’ve confirmed it', 'I haven’t checked yet (can’t connect)', 'No (can’t save)']);
   });
 
+  it.each(LANGS)('%s: shows readable examples in the custom form placeholders', async (lang) => {
+    uiLang.value = lang;
+    renderStatus();
+    await screen.findByTestId('saas-connector-feishu');
+    fireEvent.click(screen.getByTestId('saas-custom-oauth-toggle'));
+    const form = screen.getByTestId('saas-custom-oauth-form');
+
+    const examples = Array.from(form.querySelectorAll('input[placeholder]'), (input) => input.getAttribute('placeholder'));
+    expect(examples).toEqual([
+      'https://accounts.example.com/oauth/authorize',
+      'https://accounts.example.com/credentials',
+      'example-app',
+    ]);
+    expect(examples.join('\n')).not.toMatch(engineeringWords);
+  });
+
   it.each(LANGS)('%s: explains using and disconnecting a custom online service', async (lang, locale) => {
     uiLang.value = lang;
     const text = locale.settings.saasConnectors;

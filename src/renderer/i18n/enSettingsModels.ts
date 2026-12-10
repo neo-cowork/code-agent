@@ -557,7 +557,7 @@ export const enSettingsModels = {
       focusPromptKindConnector: 'Connector',
       closeFocusPrompt: 'Dismiss',
       grid: {
-        title: 'All connectors',
+        title: 'Service overview',
         description: 'Browse by service source and where it runs. Connected services stay separate from services you can discover.',
         connectedSummaryPrefix: 'Connected ',
         connectedSummaryMiddle: ' of ',
@@ -687,7 +687,7 @@ export const enSettingsModels = {
       },
       diagnostics: {
         title: 'Runtime status and local bridge',
-        description: 'Use this to troubleshoot connection, bridge, and local connector status. Collapsed by default.',
+        description: 'Check connection, local bridge, and Mac app status.',
         overview: 'Overview',
         connectedServers: 'Connected servers',
         availableTools: 'Available tools',
