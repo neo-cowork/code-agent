@@ -698,7 +698,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       protocol: {
         title: '协议说明',
         description: '了解外部工具服务何时会自动连接。',
-        body: 'MCP (Model Context Protocol) 是一个开放协议，允许 AI 模型安全地访问外部工具和数据源。已配置的服务器会在应用启动时自动连接。云端配置支持热更新，无需重启应用。',
+        body: 'Neo 启动时会连接部分已启用的外部工具服务，其他服务会在首次需要使用时连接。',
       },
       oauthConsent: {
         title: '授权 MCP 服务器',

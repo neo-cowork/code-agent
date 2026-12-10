@@ -173,3 +173,25 @@ describe('MCPSettings opening page copy', () => {
     expect(headings).toContain(language === 'en' ? 'Connectors' : '连接器');
   });
 });
+
+describe('MCPSettings protocol notes', () => {
+  it.each([
+    ['zh', '协议说明', '了解外部工具服务何时会自动连接。', 'Neo 启动时会连接部分已启用的外部工具服务，其他服务会在首次需要使用时连接。'],
+    ['en', 'Protocol notes', 'How external services connect automatically.', 'Neo connects to some enabled external services at startup. It connects to others when it first needs them.'],
+  ] as const)('explains when external services connect in %s', (language, title, description, explanation) => {
+    registryState.servers = [];
+    useAuthStore.setState({ user: null });
+    useAppStore.setState({ language });
+    render(<MCPSettings />);
+
+    const summary = screen.getByText(title).closest('summary')!;
+    const details = summary.closest('details')!;
+    expect(within(summary).getByText(description)).toBeTruthy();
+    expect(details.open).toBe(false);
+
+    fireEvent.click(summary);
+    details.open = true;
+    const body = within(details).getByText(explanation, { exact: true });
+    expect(body.textContent).not.toMatch(/\bMCP\b/i);
+  });
+});

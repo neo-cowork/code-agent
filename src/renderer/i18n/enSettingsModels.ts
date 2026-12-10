@@ -696,7 +696,7 @@ export const enSettingsModels = {
       protocol: {
         title: 'Protocol notes',
         description: 'How external services connect automatically.',
-        body: 'MCP (Model Context Protocol) is an open protocol that lets AI models securely access external tools and data sources. Configured servers connect automatically when the app starts. Cloud config supports hot updates without restarting the app.',
+        body: 'Neo connects to some enabled external services at startup. It connects to others when it first needs them.',
       },
       oauthConsent: {
         title: 'Authorize MCP server',
