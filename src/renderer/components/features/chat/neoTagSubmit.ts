@@ -1,10 +1,12 @@
 import type { ConversationEnvelope } from '@shared/contract/conversationEnvelope';
+import { isWorkCardFilePath } from '@shared/neoTag/fileOutput';
 import type { Message } from '@shared/contract/message';
 import type {
   ContinueNeoWorkCardRequest,
   ContinueNeoWorkCardResult,
   CreateNeoWorkCardDraftRequest,
   CreateNeoWorkCardDraftResult,
+  NeoWorkCardFileRequest,
 } from '@shared/contract/tag';
 import type { NeoWorkCardContinuationTarget } from '../../../stores/neoWorkCardStore';
 import { parseLeadingNeoTagInvocation } from './ChatInput/neoMentionRouting';
@@ -16,6 +18,7 @@ export interface BuildNeoWorkCardDraftRequestParams {
   workspacePath?: string | null;
   requesterUserId: string;
   entry?: 'composer' | 'collaboration_page';
+  fileOutput?: NeoWorkCardFileRequest | null;
 }
 
 export interface SubmitNeoTagDraftParams extends BuildNeoWorkCardDraftRequestParams {
@@ -27,6 +30,18 @@ function compactTitle(text: string): string {
   const firstLine = text.replace(/\s+/g, ' ').trim();
   if (!firstLine) return 'Neo work card';
   return firstLine.length > 72 ? `${firstLine.slice(0, 69)}...` : firstLine;
+}
+
+export function inferNeoWorkCardFile(text: string): string {
+  const targets = new Set<string>();
+  const filename = /^(?:[`"“]([^`"”]+)[`"”]|((?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[a-zA-Z][a-zA-Z0-9]*))/u;
+  const outputMarkers = /\b(?:sav(?:e|ed|ing)|writ(?:e|ten|ing)|export(?:ed|ing)?|generat(?:e|ed|ing)|creat(?:e|ed|ing)|updat(?:e|ed|ing))\b(?:[^.!?;\r\n]*?\b(?:to|as|into|in|named|called)\s+|\s+)|(?:保存|存|写入|写到|写成|输出|导出|生成|更新)(?:为|到|至|成)?\s*/giu;
+  for (const marker of text.matchAll(outputMarkers)) {
+    const match = text.slice(marker.index + marker[0].length).match(filename);
+    const target = match?.[1] ?? match?.[2];
+    if (target && /\.[a-zA-Z][a-zA-Z0-9]*$/.test(target) && isWorkCardFilePath(target)) targets.add(target);
+  }
+  return targets.size === 1 ? [...targets][0] : '';
 }
 
 export function buildNeoWorkCardDraftRequest(
@@ -44,7 +59,12 @@ export function buildNeoWorkCardDraftRequest(
   const projectScope = params.projectId || workspacePath || 'current-project';
   const attachmentIds = params.envelope.attachments?.map((attachment) => attachment.id) ?? [];
 
+  const inferredPath = inferNeoWorkCardFile(parsed.userText);
+  const fileOutput = params.fileOutput === undefined
+    ? inferredPath ? { path: inferredPath, allowWrite: false } : undefined
+    : params.fileOutput;
   return {
+    ...(fileOutput ? { fileOutput } : {}),
     projectId: projectScope,
     workspacePath,
     sourceConversationId: params.sourceConversationId,

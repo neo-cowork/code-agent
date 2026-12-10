@@ -1,3 +1,5 @@
+import { requestedWorkCardFile, workCardFileReason } from '@shared/neoTag/fileOutput';
+import { useAppStore } from '../../../stores/appStore';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Archive, Brain, Check, ChevronDown, ChevronRight, HelpCircle, Loader2, MessageSquare, Send, Sparkles, X } from 'lucide-react';
 import type { NeoWorkCardDetail, NeoWorkCardPriority } from '@shared/contract/tag';
@@ -22,7 +24,7 @@ import { useNeoWorkCardStore } from '../../../stores/neoWorkCardStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { toast } from '../../../hooks/useToast';
-import { Badge } from '../../primitives';
+import { Badge, Button } from '../../primitives';
 
 // ============================================================================
 // Topic 详情（Neo Tag 轻量化重设计）
@@ -65,7 +67,7 @@ const RoundItem: React.FC<{
   index: number;
   onOpenConversation?: (sessionId: string) => void;
 }> = ({ round, index, onOpenConversation }) => {
-  const { language } = useI18n();
+  const { t, language } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const reply = round.reply ?? '';
   const needsClamp = reply.length > REPLY_CLAMP_CHARS;
@@ -74,7 +76,7 @@ const RoundItem: React.FC<{
     <div className="rounded-md border border-zinc-800 bg-zinc-950/40 px-3 py-2.5" data-testid={`neo-topic-round-${index}`}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1 text-[12px] leading-5 text-zinc-300">
-          <span className="mr-1.5 rounded border border-zinc-800 bg-zinc-900 px-1 text-[10px] text-zinc-500">你</span>
+          <span className="mr-1.5 rounded border border-zinc-800 bg-zinc-900 px-1 text-[10px] text-zinc-500">{t.neoTopics.you}</span>
           <span className="whitespace-pre-wrap break-words">{round.request}</span>
         </div>
         <span className="flex shrink-0 items-center gap-1.5">
@@ -87,7 +89,7 @@ const RoundItem: React.FC<{
               className="inline-flex items-center gap-0.5 rounded border border-zinc-800 bg-zinc-900 px-1 py-0.5 text-[10px] text-zinc-500 hover:border-badge-success/30 hover:text-badge-success"
               data-testid={`neo-topic-round-open-${index}`}
             >
-              <MessageSquare className="h-2.5 w-2.5" />打开会话
+              <MessageSquare className="h-2.5 w-2.5" />{t.neoTopics.openConversation}
             </button>
           )}
         </span>
@@ -111,7 +113,7 @@ const RoundItem: React.FC<{
           </div>
         ) : (
           <div className="flex items-center gap-1.5 text-[12px] text-zinc-600">
-            <Loader2 className="h-3 w-3 animate-spin" />还没有回复
+            <Loader2 className="h-3 w-3 animate-spin" />{t.neoTopics.noReply}
           </div>
         )}
       </div>
@@ -170,12 +172,19 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
   const { workCard, deltas } = detail;
   const phase = statusPhase(workCard.status);
   const latestDelta = deltas.at(-1);
+  const revision = detail.approvedRevision ?? detail.currentRevision;
+  const requestedFile = requestedWorkCardFile(revision);
+  const fileReason = phase === 'failed' ? workCardFileReason(workCard.blockedReason) : undefined;
+  const deliveredFile = requestedFile && phase === 'done' && latestDelta?.changedFiles.includes(requestedFile)
+    ? revision?.writeScope.fileGrant?.absolutePath
+    : undefined;
   // ② topic 主会话规则：主入口 = 最近一轮落点会话，源会话降级为次入口
   const primaryConversationId = topicPrimaryConversationId(detail);
   // blockedReason（host 侧真实阻塞原因）优先于从 delta.risks 猜的文案；为空保持旧回退。
   // runtime 生命周期记账串（如 waiting 态的 "Runtime paused..."）不是给用户看的，过既有过滤器。
   const rawBlockedReason = workCard.blockedReason?.trim() || null;
-  const blockedReason = rawBlockedReason && !isInternalRuntimeText(rawBlockedReason) ? rawBlockedReason : null;
+  const blockedReason = fileReason ? t.neoTopics[fileReason]
+    : rawBlockedReason && !isInternalRuntimeText(rawBlockedReason) ? rawBlockedReason : null;
   const messageSource = messagesByConversation ?? loadedByConversation;
   const rounds = mergeTopicRounds(conversationIds.map((conversationId) =>
     extractNeoTopicRounds(messageSource[conversationId] ?? [], workCard.id, conversationId)));
@@ -197,7 +206,9 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
       });
       setFollowUpText('');
     } catch (error) {
-      setFollowUpError(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      const reason = workCardFileReason(message);
+      setFollowUpError(reason ? t.neoTopics[reason] : message);
     } finally {
       setFollowUpSending(false);
     }
@@ -253,10 +264,12 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
           <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
             <Badge className={`font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[phase]}`}>
               {phase === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
-              {NEO_WORK_CARD_PHASE_LABEL[phase]}
+              {fileReason ? t.neoTopics.fileUndelivered
+                : requestedFile && phase === 'done' ? t.neoTopics.fileCompleted : NEO_WORK_CARD_PHASE_LABEL[phase]}
             </Badge>
-            <span>发起人 {formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>
-            <span>更新于 {formatTime(workCard.updatedAt, language)}</span>
+            <span>{t.neoTopics.requester} {requestedFile && workCard.requesterUserId === 'local-user'
+              ? t.neoTopics.you : formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>
+            <span>{t.neoTopics.updated} {formatTime(workCard.updatedAt, language)}</span>
             <select
               value={workCard.priority ?? 'medium'}
               onChange={(event) => handlePriorityChange(event.target.value)}
@@ -288,7 +301,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
               className="inline-flex h-7 items-center gap-1 rounded-md border border-badge-success/25 bg-emerald-500/10 px-2 text-xs text-badge-success hover:bg-emerald-500/15"
               data-testid="neo-topic-detail-open-conversation"
             >
-              <MessageSquare className="h-3 w-3" />打开会话
+              <MessageSquare className="h-3 w-3" />{t.neoTopics.openConversation}
             </button>
             {primaryConversationId !== workCard.sourceConversationId && (
               <button /* ds-allow:button: 次级「源会话」跳转是面板既有小按钮写法的延续（紧凑 border chip），Button primitive 变体不适配 */
@@ -308,19 +321,19 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
       {phase === 'running' && (
         <div className="mt-3 flex items-start gap-1.5 text-[13px] leading-5 text-badge-success/90">
           <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-badge-success" />
-          <span>Neo 正在处理…</span>
+          <span>{t.neoTopics.working}</span>
         </div>
       )}
 
       {/* 待你确认 */}
       {phase === 'needs_input' && (
         <div className="mt-3 rounded-md border border-badge-warning/20 bg-amber-400/[0.06] px-3 py-2 text-[13px] leading-5 text-badge-warning/90">
-          <div className="mb-1 flex items-center gap-1 text-badge-warning/80"><HelpCircle className="h-3.5 w-3.5" />待你确认</div>
+          <div className="mb-1 flex items-center gap-1 text-badge-warning/80"><HelpCircle className="h-3.5 w-3.5" />{t.neoTopics.waiting}</div>
           {blockedReason
             ? <div data-testid="neo-topic-detail-blocked-reason">{blockedReason}</div>
             : openQuestions.length > 0
               ? openQuestions.map((question, index) => <div key={index}>· {question}</div>)
-              : <div>Neo 在会话里等你补充信息，打开会话回它一句。</div>}
+              : <div>{t.neoTopics.waitingHint}</div>}
         </div>
       )}
 
@@ -330,6 +343,9 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
           className="mt-3 rounded-md border border-badge-danger/20 bg-rose-400/[0.06] px-3 py-2 text-[13px] leading-5 text-badge-danger/90"
           data-testid="neo-topic-detail-failed"
         >
+          {fileReason && requestedFile && (
+            <div className="break-all font-medium">{t.neoTopics.requestedFile} · {requestedFile}</div>
+          )}
           {errors.map((error, index) => <div key={index}>{error}</div>)}
         </div>
       )}
@@ -338,7 +354,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
       {rounds.length > 0 && (
         <div className="mt-4" data-testid="neo-topic-detail-rounds">
           <div className="mb-1.5 text-[11px] font-medium text-zinc-500">
-            执行结果{rounds.length > 1 ? ` · ${rounds.length} 轮` : ''}
+            {t.neoTopics.results}{rounds.length > 1 ? ` · ${t.neoTopics.roundCount.replace('{count}', String(rounds.length))}` : ''}
           </div>
           <div className="grid gap-2">
             {rounds.map((round, index) => (
@@ -366,7 +382,23 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
       )}
 
       {/* 产物：改动的文件 */}
-      {changedFiles.length > 0 && (
+      {deliveredFile && onOpenConversation && (
+        <div className="mt-4">
+          <div className="mb-1.5 text-[11px] font-medium text-zinc-500">{t.neoTopics.fileDelivered}</div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              onOpenConversation(primaryConversationId);
+              useAppStore.getState().openPreview(deliveredFile);
+            }}
+          >
+            {requestedFile}
+          </Button>
+        </div>
+      )}
+      {!requestedFile && changedFiles.length > 0 && (
         <div className="mt-4">
           <div className="mb-1.5 text-[11px] font-medium text-zinc-500">产物</div>
           <div className="grid gap-1" data-testid="neo-topic-detail-files">
@@ -411,7 +443,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
               className="mb-2 inline-flex h-7 items-center gap-1 rounded-md border border-badge-success/25 bg-emerald-500/10 px-2 text-xs text-badge-success hover:bg-emerald-500/15"
               data-testid="neo-topic-detail-followup-chat"
             >
-              <MessageSquare className="h-3 w-3" />{t.neoTopics.followUp}
+              <MessageSquare className="h-3 w-3" />{requestedFile ? t.neoTopics.fileContinue : t.neoTopics.followUp}
             </button>
           )}
           <div className="flex items-center gap-2">
@@ -420,7 +452,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
               value={followUpText}
               onChange={(event) => setFollowUpText(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') void sendFollowUp(); }}
-              placeholder="接着交代 Neo…"
+              placeholder={t.neoTopics.followUpPlaceholder}
               className="h-8 min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950/60 px-2.5 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:border-badge-success/40 focus:outline-none"
               data-testid="neo-topic-detail-followup-input"
             />
@@ -431,7 +463,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
               className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-badge-success/25 bg-emerald-500/10 px-2.5 text-xs text-badge-success hover:bg-emerald-500/15 disabled:opacity-40"
               data-testid="neo-topic-detail-followup-send"
             >
-              {followUpSending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}续一轮
+              {followUpSending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}{t.neoTopics.sendFollowUp}
             </button>
           </div>
           {followUpError && (
@@ -449,7 +481,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
             className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-700/70 bg-zinc-800/60 px-2 text-xs text-zinc-400 hover:border-zinc-600 hover:text-zinc-200"
             data-testid="neo-topic-detail-cancel"
           >
-            <X className="h-3 w-3" />取消
+            <X className="h-3 w-3" />{t.common.cancel}
           </button>
         ) : workCard.status !== 'archived' ? (
           <button
@@ -458,7 +490,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
             className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-700/70 bg-zinc-800/60 px-2 text-xs text-zinc-400 hover:border-zinc-600 hover:text-zinc-200"
             data-testid="neo-topic-detail-archive"
           >
-            <Archive className="h-3 w-3" />归档
+            <Archive className="h-3 w-3" />{t.neoTopics.archiveCard}
           </button>
         ) : null}
       </div>
