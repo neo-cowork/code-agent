@@ -7,6 +7,7 @@ import { SoulSchemas, type SoulDomainRequest } from '../../shared/ipc/schemas/so
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import { loadSoul, getSoul } from '../prompts/soulLoader';
 import { IDENTITY } from '../prompts/identity';
+import { DEFAULT_ZH_SOUL_IDENTITY } from '../../shared/i18n/soulDefaultCopy';
 import { getUserConfigDir, getProjectConfigDir } from '../config/configPaths';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -69,10 +70,12 @@ const soulRoutes = defineDomainRoutes<SoulDomainRequest, void>(SoulSchemas.REQUE
     loadSoul(wd);
     return { filePath };
   },
-  getDefault: (_ctx, _payload) => {
+  getDefault: (_ctx, payload) => {
     // 返回内置身份核心块（不含安全红线/工程层，那些始终保留不可编辑）
     // 供设置页在用户尚未自定义时预填编辑器，作为安全的起改基线。
-    return { content: String(IDENTITY) };
+    // 中文界面显式传 locale='zh' 时返回中文默认起改基线；英文界面或未传时返回原始 IDENTITY。
+    const locale = getStringField(payload, 'locale');
+    return { content: locale === 'zh' ? DEFAULT_ZH_SOUL_IDENTITY : String(IDENTITY) };
   },
   resetProfile: (_ctx, payload) => {
     // 删除自定义人格文件，干净恢复内置默认（比写空内容更彻底，避免 getStatus 仍报 user）
