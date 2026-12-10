@@ -20,9 +20,11 @@ import { useAppStore } from '../stores/appStore';
 
 const FOREGROUND_FAILURE_TOAST_MS = 10_000;
 let lastFallbackToastId: string | undefined;
-/** 「系统通知已关闭」提示的 toast id。非 undefined = 自上次 UNC 成功发送起已提示过
- *  （含用户手动关掉后），再被拒不重复唠叨；只有 UNC 成功发送才复位。 */
+/** 「系统通知已关闭」提示的 toast id。非 undefined = 自上次 UNC 成功发送或确认授权恢复起已提示过
+ *  （含用户手动关掉后），再被拒不重复唠叨；UNC 成功发送或系统权限读回 granted 时复位。 */
 let deniedNoticeToastId: string | undefined;
+let detachDeniedNoticeRecoveryListeners: (() => void) | undefined;
+let deniedNoticeRecheckInFlight: Promise<void> | null = null;
 /** In-flight postOsNotification promises keyed by notification id so retract waits for send completion. */
 const inflightPostsById = new Map<string, Promise<void>>();
 
@@ -43,6 +45,60 @@ type OsNotificationPermissionSnapshot = {
   permissionReadTimedOut?: true;
 };
 
+function dismissDeniedNotificationToast(): void {
+  detachDeniedNoticeRecoveryListeners?.();
+  detachDeniedNoticeRecoveryListeners = undefined;
+  if (deniedNoticeToastId !== undefined) {
+    useToastStore.getState().removeToast(deniedNoticeToastId);
+    deniedNoticeToastId = undefined;
+  }
+}
+
+function recheckDeniedNotificationPermission(): void {
+  if (deniedNoticeToastId === undefined || deniedNoticeRecheckInFlight !== null) return;
+  const check = getOsNotificationPermissionSnapshot().then(
+    () => {
+      if (deniedNoticeRecheckInFlight === check) deniedNoticeRecheckInFlight = null;
+    },
+    () => {
+      if (deniedNoticeRecheckInFlight === check) deniedNoticeRecheckInFlight = null;
+    },
+  );
+  deniedNoticeRecheckInFlight = check;
+}
+
+function registerDeniedNotificationRecoveryListeners(): void {
+  if (detachDeniedNoticeRecoveryListeners) return;
+  const hasWindowListener = typeof window !== 'undefined' && typeof window?.addEventListener === 'function';
+  const hasDocumentListener = typeof document !== 'undefined' && typeof document?.addEventListener === 'function';
+  if (!hasWindowListener && !hasDocumentListener) return;
+
+  const onFocus = (): void => {
+    recheckDeniedNotificationPermission();
+  };
+  const onVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && !document.hidden) {
+      recheckDeniedNotificationPermission();
+    }
+  };
+
+  if (hasWindowListener) {
+    window.addEventListener('focus', onFocus);
+  }
+  if (hasDocumentListener) {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
+  detachDeniedNoticeRecoveryListeners = () => {
+    if (typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+      window.removeEventListener('focus', onFocus);
+    }
+    if (typeof document !== 'undefined' && typeof document?.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+  };
+}
+
 export async function getOsNotificationPermissionSnapshot(): Promise<OsNotificationPermissionSnapshot> {
   if (!isNativeDesktopAvailable()) return { permission: 'unknown', platform: null };
   try {
@@ -56,9 +112,13 @@ export async function getOsNotificationPermissionSnapshot(): Promise<OsNotificat
       return { permission: 'unknown', platform: null, permissionReadTimedOut: true };
     }
     const snapshot = raced;
-    const status = snapshot.permissions.find((permission) => permission.kind === 'notifications')?.status;
+    const status = snapshot.permissions.find((item) => item.kind === 'notifications')?.status;
+    const permission: OsNotificationPermission = status === 'granted' || status === 'denied' ? status : 'unknown';
+    if (permission === 'granted' && deniedNoticeToastId !== undefined) {
+      dismissDeniedNotificationToast();
+    }
     return {
-      permission: status === 'granted' || status === 'denied' ? status : 'unknown',
+      permission,
       platform: snapshot.platform,
     };
   } catch {
@@ -255,10 +315,7 @@ async function postOsNotificationInner(
     if (result.ok) {
       // 授权恢复了（如用户去系统设置打开后成功发出）：撤下还开着的「系统通知已关闭」提示，
       // 并允许下次被拒时再提示。
-      if (deniedNoticeToastId !== undefined) {
-        useToastStore.getState().removeToast(deniedNoticeToastId);
-        deniedNoticeToastId = undefined;
-      }
+      dismissDeniedNotificationToast();
       reportDelivery({
         mode: 'tauri',
         backend: 'unc',
@@ -294,6 +351,7 @@ async function postOsNotificationInner(
           },
         });
         deniedNoticeToastId = noticeId;
+        registerDeniedNotificationRecoveryListeners();
       }
       reportDelivery({
         mode: 'tauri',
