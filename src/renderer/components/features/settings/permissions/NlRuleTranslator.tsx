@@ -15,32 +15,25 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ShieldAlert, ShieldQuestion } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { AppSettings, NlPermissionRuleEntry } from '@shared/contract';
-import {
-  NL_RULE_TEXT,
-  type NlRuleBehavior,
-  type PermissionTranslateResult,
-} from '@shared/permissionRuleTranslate';
-import { NL_RULE_K2_TEXT, describeNlRule } from '@shared/nlRuleRestate';
+import type { NlRuleBehavior, PermissionTranslateResult } from '@shared/permissionRuleTranslate';
 import { Badge, Button, Input, Select, type SelectOption } from '../../../primitives';
 import { useAgentRegistryStore } from '../../../../stores/agentRegistryStore';
 import ipcService from '../../../../services/ipcService';
 import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
+import { describeNlRuleForLanguage, formatNlRulePhrases, nlRuleBehaviorLabel } from '../../../../i18n/nlRuleRestate';
 
 type SavedRules = { deny: string[]; ask: string[]; allow: string[]; nlRules: NlPermissionRuleEntry[] };
 
 const EMPTY_SAVED: SavedRules = { deny: [], ask: [], allow: [], nlRules: [] };
 
-const BEHAVIOR_OPTIONS: SelectOption[] = (['allow', 'ask', 'deny', 'preapprove', 'handback'] as const).map((behavior) => ({
-  value: behavior,
-  label: NL_RULE_TEXT.behavior[behavior],
-}));
+const BEHAVIORS: readonly NlRuleBehavior[] = ['allow', 'ask', 'deny', 'preapprove', 'handback'];
 
 /** 受保护探针不能放行：allow 与 preapprove（放行语义一致）都拒，其余档可选。 */
 const PROTECTED_ALLOWED: readonly NlRuleBehavior[] = ['ask', 'deny', 'handback'];
 
 export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const text = t.permissionRuleNl;
   const [sentence, setSentence] = useState('');
   const [translating, setTranslating] = useState(false);
@@ -152,9 +145,8 @@ export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }
     }
   };
 
-  const behaviorOptions = result?.status === 'protected'
-    ? BEHAVIOR_OPTIONS.filter((option) => PROTECTED_ALLOWED.includes(option.value as NlRuleBehavior))
-    : BEHAVIOR_OPTIONS;
+  const behaviorOptions: SelectOption[] = (result?.status === 'protected' ? PROTECTED_ALLOWED : BEHAVIORS)
+    .map((behavior) => ({ value: behavior, label: nlRuleBehaviorLabel(behavior, language) }));
   const roleOptions: SelectOption[] = [
     { value: '', label: text.appliesToEveryone },
     ...roles.map((role) => ({ value: role.id, label: role.name })),
@@ -162,9 +154,10 @@ export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }
   const cardRule = result?.rule;
   // 复述随卡上的行为档/角色选择实时重算（与已保存规则的白话对照同一函数）。
   const cardRestatement = cardRule
-    ? describeNlRule(
+    ? describeNlRuleForLanguage(
       { behavior: selectedBehavior, rule: cardRule, ...(selectedRoleId ? { roleId: selectedRoleId } : {}), phrases },
       roleNameFor,
+      language,
     )
     : null;
   const savedEntries: Array<{ list: NlRuleBehavior; rules: string[] }> = [
@@ -259,7 +252,7 @@ export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }
               {phrases ? (
                 <div className="mt-2 rounded border border-zinc-800 bg-zinc-950/40 px-2 py-1.5" data-testid="nl-rule-phrases">
                   <div className="text-[11px] text-zinc-500">{text.phrasesCardLabel}</div>
-                  <p className="mt-1 text-xs text-zinc-300">{NL_RULE_K2_TEXT.phrasesList(phrases)}</p>
+                  <p className="mt-1 text-xs text-zinc-300">{formatNlRulePhrases(phrases, language)}</p>
                 </div>
               ) : null}
 
@@ -325,10 +318,10 @@ export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }
                     ? 'border-badge-warning/30 bg-amber-500/10 text-badge-warning'
                     : 'border-badge-success/30 bg-emerald-500/10 text-badge-success'}
                 >
-                  {NL_RULE_TEXT.behavior[list]}
+                  {nlRuleBehaviorLabel(list, language)}
                 </Badge>
                 <code className="rounded bg-zinc-800 px-1 py-0.5 font-mono text-[11px] text-zinc-300">{rule}</code>
-                <span className="text-zinc-500">{describeNlRule({ behavior: list, rule }, roleNameFor)}</span>
+                <span className="text-zinc-500">{describeNlRuleForLanguage({ behavior: list, rule }, roleNameFor, language)}</span>
               </li>
             )))}
             {savedRules.nlRules.map((entry) => (
@@ -343,11 +336,11 @@ export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }
                     ? 'border-badge-warning/30 bg-amber-500/10 text-badge-warning'
                     : 'border-badge-info/30 bg-sky-500/10 text-badge-info'}
                 >
-                  {NL_RULE_TEXT.behavior[entry.behavior]}
+                  {nlRuleBehaviorLabel(entry.behavior, language)}
                 </Badge>
                 <code className="whitespace-nowrap rounded bg-zinc-800 px-1 py-0.5 font-mono text-[11px] text-zinc-300">{entry.rule}</code>
                 <span className="text-zinc-500">
-                  {describeNlRule({ behavior: entry.behavior, rule: entry.rule, roleId: entry.roleId, phrases: entry.phrases }, roleNameFor)}
+                  {describeNlRuleForLanguage({ behavior: entry.behavior, rule: entry.rule, roleId: entry.roleId, phrases: entry.phrases }, roleNameFor, language)}
                 </span>
               </li>
             ))}

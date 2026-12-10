@@ -118,19 +118,19 @@ const PATH_STOP = /[\s"'`<>()（）「」《》，。、：；,;]/;
 // A read verb glued to the file name is a boundary, not a prefix: `读取合同.pdf` names `合同.pdf`.
 // Bare `读` is deliberately absent: it heads countless compounds (`读取`/`读完`/`读者`/`读书`…), so a
 // glued `读X` cannot be told apart from a `<读-compound>X` name without a dictionary.
-const DELEGATE_READ_VERBS = ['读取', '打开', '查看', '阅读', '分析', '总结', '解析', '提取', '审阅'];
+const DELEGATE_READ_VERB_SUFFIX = /(?:读取|打开|查看|阅读|分析|总结|解析|提取|审阅)$/;
 
 // Aspect/agent continuations: `打开完X`, `分析了X`, `审阅者X` are verb phrases, not a verb glued
 // to a name starting with that character.
-const VERB_CONTINUATIONS = new Set(['完', '了', '过', '着', '者']);
+const VERB_CONTINUATION = /[完了过着者]/;
 
 // The glued verb must itself start at a boundary (`读取` names the file), otherwise a longer name
 // that merely ends in verb characters (`未读合同.pdf`) would vouch for a file it never named.
 function endsWithBoundaryVerb(text: string, at: number): boolean {
-  return DELEGATE_READ_VERBS.some((verb) =>
-    text.slice(0, at).endsWith(verb)
-    && !/[\p{L}\p{N}_.-]/u.test(text[at - verb.length - 1] ?? '')
-    && !VERB_CONTINUATIONS.has(text[at] ?? ''));
+  const verb = DELEGATE_READ_VERB_SUFFIX.exec(text.slice(0, at));
+  return verb !== null
+    && !/[\p{L}\p{N}_.-]/u.test(text[verb.index - 1] ?? '')
+    && !VERB_CONTINUATION.test(text[at] ?? '');
 }
 
 /** Does the delegation prompt name this failed target (file name or path, same-file rules as `sameTarget`)? */

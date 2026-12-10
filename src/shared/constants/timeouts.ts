@@ -710,6 +710,11 @@ export const CRON_GUARDRAILS = {
    * agent 分支把它与未设置同等对待（不限时），否则存量任务会在 60s 被误杀；shell 分支不受影响。
    */
   LEGACY_DEFAULT_TIMEOUT_MS: 60_000,
+  /**
+   * 通道就绪等待上限 (ms)：重启后定时任务补跑可能抢在通道账号加载或飞书 WS 握手完成前投递；
+   * 有界等待启用中的目标通道连上再发送，避免瞬时竞态误报 `Account not connected` 丢消息。
+   */
+  CHANNEL_READY_WAIT_MS: 45_000,
 } as const;
 
 /**
@@ -727,6 +732,19 @@ export const TELEMETRY_UPLOAD_RESILIENCE = {
   MAX_INTERVAL_MS: 2 * 60 * 60 * 1000,
   /** 连续同因失败达到此次数即视为熔断：仅记一条摘要日志，后续同因失败不再逐条打印 */
   CIRCUIT_BREAKER_THRESHOLD: 3,
+  /**
+   * 诊断包单次 upsert 的 JSON 字节上限。未同步行可达数 MB，按固定行数一批会把
+   * 单条语句打到几十 MB，触发 Postgres 57014 statement timeout。
+   * 单行超过上限时单独成批，避免被字节预算永远跳过。
+   */
+  DIAGNOSTIC_BUNDLE_MAX_BATCH_BYTES: 1_500_000,
+  /** 诊断包单次 upsert 的行数上限，与字节上限同时生效。 */
+  DIAGNOSTIC_BUNDLE_MAX_BATCH_ROWS: 10,
+  /**
+   * 单行诊断包遇到 57014 / statement timeout 后的额外重试次数。
+   * 多行批次不整批重试，先拆成单行再套这个上限。
+   */
+  DIAGNOSTIC_BUNDLE_TIMEOUT_RETRIES: 1,
 } as const;
 
 /**

@@ -20,6 +20,7 @@ vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
 }));
 
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
+import { languages } from '../../../src/renderer/i18n';
 
 function completedTurn(status: TraceTurn['status'] = 'completed'): TraceTurn {
   return {
@@ -123,6 +124,7 @@ describe('TurnCard Fork reply action', () => {
           projection: useTurnProjection(messages, sessionId, false),
           capabilities: { skills: [], connectors: [], mcpServers: [] },
           launchRequests: [], swarmEvents: [], routingEvents: [], hookEvents,
+          hookCopy: languages.zh.turnHooks,
         });
         const turn = projection.turns.at(-1)!;
         if (hookEvents.length) {
