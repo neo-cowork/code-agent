@@ -158,9 +158,11 @@ describe('bare outcome: done machine line', () => {
     const trailing = parseCronRunDigest(`${open}${head}${longReason}\n  outcome: done  ${close}`);
     for (const digest of [leading, trailing]) {
       expect(digest.fullSummary).toBe(full);
-      expect(digest.summary.length).toBeLessThanOrEqual(1000);
-      expect(digest.summary.endsWith('…')).toBe(true);
-      expect(full.startsWith(digest.summary.slice(0, -1))).toBe(true);
+      // summary 是可选字段；真缺了预览，会在「以省略号结尾」那条上红。
+      const preview = digest.summary ?? '';
+      expect(preview.length).toBeLessThanOrEqual(1000);
+      expect(preview.endsWith('…')).toBe(true);
+      expect(full.startsWith(preview.slice(0, -1))).toBe(true);
       expect(digest.notDone).toBeUndefined();
       expect(JSON.stringify(digest)).not.toMatch(/outcome/i);
     }
