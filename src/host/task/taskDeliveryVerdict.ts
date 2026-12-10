@@ -104,7 +104,7 @@ export function getTaskDeliveryFailure(
   let executeSucceeded = false;
   let writeFailed = false;
   let planningWriteFailed = false;
-  let nonPlanningToolRan = false;
+  let nonPlanningToolSucceeded = false;
   let writeDeniedByUser = false;
   let executeDeniedByUser = false;
   let commandFailed = false;
@@ -116,7 +116,11 @@ export function getTaskDeliveryFailure(
       if (!call) continue;
       const toolName = call.name;
       const isPlanning = isPlanningBookkeepingToolName(toolName);
-      if (!isPlanning) nonPlanningToolRan = true;
+      const handbackWithoutExecution = result.metadata?.code === 'SENSITIVE_STEP_HANDBACK'
+        && result.metadata.executionStarted === false;
+      if (!isPlanning && result.success && result.metadata?.skipped !== true && !handbackWithoutExecution) {
+        nonPlanningToolSucceeded = true;
+      }
       const hostReason = result.metadata?.hostReason as { code?: unknown } | undefined;
       if (toolName === 'mail_send') {
         mailSent ||= result.success;
@@ -131,7 +135,7 @@ export function getTaskDeliveryFailure(
       const isWrite = permissionLevel === 'write';
       if (!isWrite && permissionLevel !== 'execute') continue;
       if (result.success) {
-        if (result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false) continue;
+        if (handbackWithoutExecution) continue;
         if (isWrite) {
           if (isPlanning) planningWriteFailed = false;
           else writeSucceeded = true;
@@ -159,13 +163,13 @@ export function getTaskDeliveryFailure(
   if (deliverableArtifactCount > 0 || writeSucceeded) return undefined;
   // 写失败语义与原来一致：只有成功的写（或交付产物）能救；执行类成功不救。
   if (writeFailed) return writeDeniedByUser ? 'user_denied' : 'write_failed';
-  // 纯规划/清单编辑轮（没有其他工作工具参与）且规划写工具未恢复地失败，仍保留写失败结论。
-  if (!nonPlanningToolRan && planningWriteFailed) return 'write_failed';
   // 仅被拒的执行类工具：之后认不出只读的成功执行才算有进展。证明只读的 Bash 不救。
   if (executeDeniedByUser && !executeSucceeded) return 'user_denied';
   // 最后一条会算进展的执行是失败的 Bash（COMMAND_FAILED），之后没有成功的执行也没有交付物。
   if (commandFailed) return 'command_failed';
   if (directoryNoProject) return 'directory_no_project';
+  // 没有非规划工具成功（纯清单编辑，或非规划读/查工具均失败）且规划写工具未恢复地失败，仍保留写失败结论。
+  if (!nonPlanningToolSucceeded && planningWriteFailed) return 'write_failed';
   return undefined;
 }
 

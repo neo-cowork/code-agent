@@ -629,4 +629,44 @@ describe('run terminal conclusion through the production event entry', () => {
     await persistTerminal();
     expect(terminalUpdateStatus()).toBe('completed');
   });
+
+  it('failed Read alongside failed task_update settles as error/failed and sends task_failed notification', async () => {
+    const failedRead: ToolCall = { id: 'rd-fail-1', name: 'Read', arguments: { file_path: 'missing.docx' } };
+    const failedUpdate: ToolCall = { id: 'tu-fail-1', name: 'task_update', arguments: { taskId: '999', status: 'blocked' } };
+    messages = [
+      userMessage('读取 missing.docx 并更新任务状态'),
+      assistantMessage('', [failedRead]),
+      toolMessage([{ toolCallId: failedRead.id, success: false, error: 'ENOENT: no such file or directory' }]),
+      assistantMessage('', [failedUpdate]),
+      toolMessage([{ toolCallId: failedUpdate.id, success: false, error: 'Task #999 not found' }]),
+      assistantMessage('文件不存在，任务状态更新也失败了。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('error');
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    expect(row?.status).toBe('failed');
+    expect(await terminalNotificationType()).toBe('task_failed');
+  });
+
+  it('failed Glob alongside failed task_update settles as error/failed and sends task_failed notification', async () => {
+    const failedGlob: ToolCall = { id: 'gb-fail-1', name: 'Glob', arguments: { pattern: '**/*.docx', path: '/nonexistent' } };
+    const failedUpdate: ToolCall = { id: 'tu-fail-2', name: 'task_update', arguments: { taskId: '999', status: 'blocked' } };
+    messages = [
+      userMessage('搜索文档并更新任务状态'),
+      assistantMessage('', [failedGlob]),
+      toolMessage([{ toolCallId: failedGlob.id, success: false, error: 'ENOENT: directory does not exist' }]),
+      assistantMessage('', [failedUpdate]),
+      toolMessage([{ toolCallId: failedUpdate.id, success: false, error: 'Task #999 not found' }]),
+      assistantMessage('目录不存在，任务状态更新也失败了。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('error');
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    expect(row?.status).toBe('failed');
+    expect(await terminalNotificationType()).toBe('task_failed');
+  });
 });
