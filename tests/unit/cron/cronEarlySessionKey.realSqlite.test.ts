@@ -256,6 +256,8 @@ describe.each([
     rowCount: 'Bill review complete: the file has 5 rows, including 1 header row and 4 charges.',
     separateFinding: 'Only Printing Services exceeded 1000, at 1280.',
     separateFindingRest: '',
+    countedThenFinding: 'I checked the bill and found 5 rows in total — one header row plus 4 charges.',
+    countedThenFindingResult: 'Only one charge is over 1000: Printing services, at exactly 1280.',
     billFinding: 'Checked all 4 charges: only Printing Services is over 1000, at 1280',
     billRest: '; the other three (Office Supplies 240, Courier 85, Software Renewal 790) are under the limit.\n\n'
       + 'You declined saving the rule for charges over 1000 to project memory, so the rule was not recorded.',
@@ -279,6 +281,8 @@ describe.each([
     separateFindingRest: '；其余三笔分别是办公用品 240 元、快递费 85 元、软件续费 790 元，都在 1000 元以内。账单文件没有被改动。\n\n'
       + '另外，你拒绝了把「单笔超过 1000 元需列明项目和金额」这条规则保存进项目记忆的申请，'
       + '因此该规则未被保存，本次仅跳过了这一步，账单核对结果不受影响。',
+    countedThenFinding: '账单已核对完成：共 5 行，表头 1 行、数据 4 行；',
+    countedThenFindingResult: '单笔超过 1000 元的只有印刷服务 1280 元。',
     // Verbatim cron_summary body of realrun184/02.
     billFinding: '账单已逐笔核对完成：共 4 笔支出，其中单笔超过 1000 元的只有「印刷服务」一项，金额 1280 元',
     billRest: '；其余三笔分别为办公用品 240 元、快递费 85 元、软件续费 790 元，均未超额。账单文件未做任何修改。\n\n'
@@ -291,7 +295,8 @@ describe.each([
   },
 ])('scheduled memory outcomes ($locale)', ({
   locale, name, finding, saved, refusal, sameSentence, preparation, noChanges, notSaved,
-  rowCount, separateFinding, separateFindingRest, billFinding, billRest, doneTitle, incompleteTitle, exportFailed, exportSkipped,
+  rowCount, separateFinding, separateFindingRest, countedThenFinding, countedThenFindingResult,
+  billFinding, billRest, doneTitle, incompleteTitle, exportFailed, exportSkipped,
 }) => {
   beforeEach(() => { state.locale = locale; });
 
@@ -384,6 +389,11 @@ outcome: not_done
       scenario: 'row count before finding',
       summary: `${rowCount}${locale === 'en' ? ' ' : ''}${separateFinding}${separateFindingRest}\n${notSaved}`,
       expectedFinding: separateFinding,
+    },
+    {
+      scenario: 'header and data counts before finding',
+      summary: `${countedThenFinding}${locale === 'en' ? ' ' : ''}${countedThenFindingResult}\n${notSaved}`,
+      expectedFinding: countedThenFindingResult,
     },
     { scenario: 'row count only', summary: `${rowCount}\n${notSaved}`, expectedFinding: rowCount },
   ])('keeps the result and completed banner after an approved command and declined optional save ($scenario)', async ({
