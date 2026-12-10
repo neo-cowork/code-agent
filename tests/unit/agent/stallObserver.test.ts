@@ -86,6 +86,83 @@ describe('StallObserver', () => {
     watch.stop();
   });
 
+  it('starts the idle clock when the progress happened, not when the check saw it', () => {
+    vi.useFakeTimers();
+    const emit = vi.fn();
+    const clear = vi.fn();
+    let now = 0;
+    let progressKey = 'boot';
+    let progressAt: number | undefined;
+    const watch = startForegroundStallWatch({
+      snapshot: () => ({ progressKey, phase: 'model', detail: 'model_waiting', held: false, progressAt }),
+      emit,
+      clear,
+      now: () => now,
+      intervalMs: 1_000,
+    });
+    const at = (next: number, key?: string, happenedAt?: number) => {
+      now = next;
+      if (key) progressKey = key;
+      progressAt = happenedAt;
+      vi.advanceTimersByTime(1_000);
+    };
+
+    at(1_000);
+    // Progress landed at 1.5s, between two checks: the 2s check clears and starts the clock at 1.5s.
+    at(2_000, 'tool:1', 1_500);
+    expect(clear).toHaveBeenCalledTimes(2);
+    // 89.5s since the progress is not due yet (a clock started at the 2s check would only say 88s).
+    at(91_000);
+    expect(emit).not.toHaveBeenCalled();
+    at(91_500);
+    expect(emit).toHaveBeenCalledWith({ level: 'hint', phase: 'model', detail: 'model_waiting' });
+    expect(watch.idleMs()).toBe(90_000);
+    watch();
+  });
+
+  it('the first snapshot only clears; the clock keeps counting from the start', () => {
+    vi.useFakeTimers();
+    const watch = quietWatch('Read');
+    watch.at(5_000, { phase: 'model', detail: 'model_waiting' });
+    expect(watch.clear).toHaveBeenCalledTimes(1);
+    // 90s since the start; counted from the first check (5s) this would still be 85s.
+    watch.at(90_000);
+    expect(watch.emit).toHaveBeenCalledWith({ level: 'hint', phase: 'model', detail: 'model_waiting' });
+    watch.stop();
+  });
+
+  it('a snapshot time that is older than the known progress is not trusted: the clock restarts at the check', () => {
+    vi.useFakeTimers();
+    const emit = vi.fn();
+    const clear = vi.fn();
+    let now = 0;
+    let progressKey = 'boot';
+    let progressAt: number | undefined;
+    const stop = startForegroundStallWatch({
+      snapshot: () => ({ progressKey, phase: 'model', detail: 'model_waiting', held: false, progressAt }),
+      emit,
+      clear,
+      now: () => now,
+      intervalMs: 1_000,
+    });
+    const at = (next: number, key: string, happenedAt?: number) => {
+      now = next;
+      progressKey = key;
+      progressAt = happenedAt;
+      vi.advanceTimersByTime(1_000);
+    };
+
+    at(1_000, 'boot');
+    at(2_000, 'tool:1', 1_500);
+    // A stale time (before the known 1.5s) would wrongly count the just-made progress as already idle.
+    at(3_000, 'tool:2', 1_200);
+    at(92_000, 'tool:2');
+    expect(emit).not.toHaveBeenCalled();
+    at(93_000, 'tool:2');
+    expect(emit).toHaveBeenCalledWith({ level: 'hint', phase: 'model', detail: 'model_waiting' });
+    stop();
+  });
+
   it('a decision wait does not keep the idle clock running', () => {
     vi.useFakeTimers();
     const watch = quietWatch('Bash');
