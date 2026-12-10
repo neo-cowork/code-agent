@@ -96,7 +96,7 @@ export function summarizeBash(toolCall: ToolCall, t: Translations): string | nul
     if (items.length <= 5) {
       return items.join(', ');
     }
-    return `${items.length} items`;
+    return interpolatePlural(t.toolResultSummary.itemCount, items.length);
   }
 
   // pwd output
