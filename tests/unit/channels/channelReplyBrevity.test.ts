@@ -247,6 +247,25 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN bold heading is a head
     expect(softLimitChannelReply(`结论先行。\n\n**详细对比**\n\n${long}`, 150)).toBe(`结论先行。\n\n${ZH_NOTE}`);
     expect(softLimitChannelReply(`总结。\n\n**小节一**\n\n## 小节二\n\n${long}`, 150)).toBe(`总结。\n\n${ZH_NOTE}`);
   });
+
+  it('② a whole-line bold sentence is content, so trailing cleanup keeps it; titles still go', () => {
+    const long = `${'超长'.repeat(200)}`;
+    for (const bold of [
+      '**请今天内确认是否续签合同。**',
+      '**重点：请在周五前确认**',
+      '__请今天内确认是否续签合同。__',
+      '**Please confirm the renewal today.**',
+    ]) {
+      expect(softLimitChannelReply(`结论先行。\n\n${bold}\n\n${long}`, 150)).toBe(`结论先行。\n\n${bold}\n\n${ZH_NOTE}`);
+    }
+    // 版本号里的点不是句末标点：这样的加粗行还是标题，照旧丢
+    expect(softLimitChannelReply(`结论先行。\n\n**v4.2 发布说明**\n\n${long}`, 150)).toBe(`结论先行。\n\n${ZH_NOTE}`);
+    // 带编号的标题（「1. 」「2) 」开头）同理；编号后面仍是一句话的，照旧留下
+    expect(softLimitChannelReply(`结论先行。\n\n**1. v4.2 发布说明**\n\n${long}`, 150)).toBe(`结论先行。\n\n${ZH_NOTE}`);
+    expect(softLimitChannelReply(`结论先行。\n\n**2) 风险提示**\n\n${long}`, 150)).toBe(`结论先行。\n\n${ZH_NOTE}`);
+    expect(softLimitChannelReply(`结论先行。\n\n**1. 请今天内确认是否续签合同。**\n\n${long}`, 150))
+      .toBe(`结论先行。\n\n**1. 请今天内确认是否续签合同。**\n\n${ZH_NOTE}`);
+  });
 });
 
 // 首段是标题（`#` 或单行纯加粗）而正文进不来时，标题后面带上正文开头，不再只剩孤标题加提示。
@@ -302,6 +321,41 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN leading heading carrie
     expect(softLimitChannelReply(`**Update**\n\n${lines}`, 150)).toBe(`**Update**\n\nIntro. word word word word\n\n${EN_NOTE}`);
   });
 
+  it('① an ordered-list marker is not a sentence end: the lead keeps the item text, not a lone "1."', () => {
+    // `**周报**` 宽 4、分隔宽 1 → 正文剩 145：`1. ` 加 143 个汉字
+    expect(softLimitChannelReply(`**周报**\n\n1. ${'测'.repeat(300)}`, 150)).toBe(`**周报**\n\n1. ${'测'.repeat(143)}\n\n${ZH_NOTE}`);
+    // 英文同形：上限 148.5 时标题宽 8.5、分隔宽 1 → 正文剩 139 = `1. ` 加 55 个单词，正好停在空格上
+    expect(softLimitChannelReply(`**Weekly Update**\n\n1. ${'word '.repeat(100)}`, 148.5))
+      .toBe(`**Weekly Update**\n\n1. ${'word '.repeat(54)}word\n\n${EN_NOTE}`);
+  });
+
+  it('① an ordered list that stops between items ends after the last whole item, without an orphan "3."', () => {
+    const items = [`1. ${'甲'.repeat(60)}`, `2. ${'乙'.repeat(60)}`, `3. ${'丙'.repeat(60)}`, `4. ${'丁'.repeat(60)}`];
+    // 每行宽 61.5：前两行连换行共 123.5，第三行只进得来 19 个字 → 退到第三行之前的换行
+    expect(softLimitChannelReply(`**周报**\n\n${items.join('\n')}`, 150)).toBe(`**周报**\n\n${items[0]}\n${items[1]}\n\n${ZH_NOTE}`);
+  });
+
+  it('① numbering inside brackets is not a sentence end either: the first-paragraph fallback keeps the text', () => {
+    expect(softLimitChannelReply(`本周改了三处（1. 登录流程 2. 搜索速度 3. ${'细节'.repeat(200)}`, 150))
+      .toBe(`本周改了三处（1. 登录流程 2. 搜索速度 3. ${'细节'.repeat(64)}细\n\n${ZH_NOTE}`);
+  });
+
+  it('① a closing quote or bracket right after the sentence end stays with the sentence', () => {
+    const body = `用户说「新版本快多了。」，还提到${'细节'.repeat(300)}`;
+    expect(softLimitChannelReply(`**周报**\n\n${body}`, 150)).toBe(`**周报**\n\n用户说「新版本快多了。」\n\n${ZH_NOTE}`);
+    // 首段兜底（整段是一块超限正文）同样不把收尾引号切掉
+    expect(softLimitChannelReply(body, 150)).toBe(`用户说「新版本快多了。」\n\n${ZH_NOTE}`);
+  });
+
+  it('① the closing bold marker after the sentence end stays with the sentence when it closes an earlier one', () => {
+    // 本行句号前面有一个没配对的 `**`：句号后面的 `**` 在给它收尾，跟着句子走
+    expect(softLimitChannelReply(`**周报**\n\n本周**支付迁移已完成 80%。** 剩余 20% 预计${'下周完成'.repeat(100)}`, 150))
+      .toBe(`**周报**\n\n本周**支付迁移已完成 80%。**\n\n${ZH_NOTE}`);
+    // 句号前面的 `**` 已经配对：句号后面的 `**` 是下一段加粗的开头，不带走
+    expect(softLimitChannelReply(`**周报**\n\n第一句。**第二句**后面是很长的说明${'细节'.repeat(300)}`, 150))
+      .toBe(`**周报**\n\n第一句。\n\n${ZH_NOTE}`);
+  });
+
   it('① no punctuation inside reach: the body lead is cut at the width limit and right-trimmed', () => {
     // `**标题**` 宽 4、分隔宽 1 → 正文 145 个汉字；`## 结论速览` 宽 5.5 → 143 个
     expect(softLimitChannelReply(`**标题**\n\n${'数据'.repeat(300)}`, 150)).toBe(`**标题**\n\n${'数据'.repeat(72)}数\n\n${ZH_NOTE}`);
@@ -322,6 +376,9 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN leading heading carrie
     // 标题正好占满上限：正文开头一个字也放不下，照旧只发标题
     const fullWidthHeading = `**${'标'.repeat(148)}**`;
     expect(softLimitChannelReply(`${fullWidthHeading}\n\n${'数据'.repeat(300)}`, 150)).toBe(`${fullWidthHeading}\n\n${ZH_NOTE}`);
+    // 标题宽 148.5，扣掉分隔只剩 0.5：放不下正文第一个汉字时也只发标题，不留一行空气
+    const nearlyFullHeading = `**${'标'.repeat(146)}a**`;
+    expect(softLimitChannelReply(`${nearlyFullHeading}\n\n${'数据'.repeat(300)}`, 150)).toBe(`${nearlyFullHeading}\n\n${ZH_NOTE}`);
   });
 
   it('② a heading whose body fits is kept, and an under-limit reply passes untouched', () => {
@@ -344,5 +401,12 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN leading heading carrie
   it('② bridge: "# Heading" + long English body → heading, first sentence, English note', async () => {
     const { sendText } = await runSync(`# Heading\n\nFirst sentence is here. ${'word '.repeat(200)}`);
     expect((sendText.mock.calls.at(-1) as unknown[])[0]).toBe(`# Heading\n\nFirst sentence is here.\n\n${EN_NOTE}`);
+  });
+
+  it('② bridge: ordered-list body under a bold heading → heading, whole numbered items, English note', async () => {
+    // 标题宽 8.5 → 剩 140.5：前两行连换行共 117.5，第三行只进得来 8 个单词多一点 → 退到第三行之前的换行
+    const items = [`1. ${'word '.repeat(23).trim()}`, `2. ${'next '.repeat(23).trim()}`, `3. ${'last '.repeat(60).trim()}`];
+    const { sendText } = await runSync(`**Weekly Update**\n\n${items.join('\n')}`);
+    expect((sendText.mock.calls.at(-1) as unknown[])[0]).toBe(`**Weekly Update**\n\n${items[0]}\n${items[1]}\n\n${EN_NOTE}`);
   });
 });
