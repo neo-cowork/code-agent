@@ -484,4 +484,47 @@ describe('collectReplyFileArtifacts', () => {
     }
   });
 
+  it('still registers a reply-linked intermediate JSON after a read-only Read tool inspected it, while deduplicating Write files', async () => {
+    const jsonPath = path.join(workRoot, 'sales_agg.json');
+    const scriptPath = path.join(workRoot, 'build_ppt.py');
+    writeFileSync(jsonPath, '{"total": 520}');
+    writeFileSync(scriptPath, 'print("ok")');
+    const afterRequest = new Date(turnStart + 5_000);
+    utimesSync(jsonPath, afterRequest, afterRequest);
+    utimesSync(scriptPath, afterRequest, afterRequest);
+
+    const readToolMsg: Message = {
+      id: 'read-json-msg',
+      role: 'assistant',
+      content: '',
+      timestamp: turnStart + 6_000,
+      toolCalls: [
+        { id: 'call-read', name: 'Read', arguments: { file_path: jsonPath } },
+        { id: 'call-write', name: 'Write', arguments: { file_path: scriptPath } },
+      ],
+      toolResults: [
+        {
+          toolCallId: 'call-read',
+          success: true,
+          output: '{"total": 520}',
+          metadata: { artifact: { artifactId: 'a-read', kind: 'text', sourceTool: 'Read', name: 'sales_agg.json', path: jsonPath } },
+        },
+        {
+          toolCallId: 'call-write',
+          success: true,
+          output: 'written',
+          metadata: { artifact: { artifactId: 'a-write', kind: 'text', role: 'material', sourceTool: 'Write', name: 'build_ppt.py', path: scriptPath } },
+        },
+      ],
+    };
+
+    const artifacts = await collectReplyFileArtifacts({
+      finalText: '汇总数据见 `sales_agg.json`，脚本见 `build_ppt.py`。',
+      messages: [userMessage('把这份门店销售表做成 10 页 PPT', false), readToolMsg],
+      workingDirectory: workRoot,
+    });
+
+    expect(artifacts).toEqual([expect.objectContaining({ path: jsonPath, role: 'material', sourceTool: 'assistant' })]);
+  });
+
 });

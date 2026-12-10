@@ -12,7 +12,7 @@
 // ============================================================================
 
 import type { Message, ToolResult } from '../../../shared/contract';
-import { resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
+import { isReadOnlyArtifactTool, resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
 import { createFileArtifact } from '../../tools/artifacts/artifactMeta';
@@ -122,12 +122,15 @@ export function collectProducedPathsThisRun(input: ProducedFileInput & { finalTe
   return paths;
 }
 
-/** 本会话工具结果已经挂过的文件路径（NFC 归一化）：回复再链接到它们时不重复挂。 */
+/** 本会话非只读工具结果已经挂过的文件路径（NFC 归一化）：回复再链接到它们时不重复挂；Read 等只读工具不上屏，不拦回复挂卡。 */
 function toolCarriedFilePaths(messages: readonly Message[]): Set<string> {
+  const names = toolNamesById(messages);
   const carried = new Set<string>();
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
+      if (isReadOnlyArtifactTool(names.get(result.toolCallId))) continue;
       for (const artifact of collectToolArtifactsFromMetadata(result.metadata)) {
+        if (isReadOnlyArtifactTool(artifact.sourceTool)) continue;
         if (artifact.path) carried.add(artifact.path.normalize('NFC'));
       }
     }
