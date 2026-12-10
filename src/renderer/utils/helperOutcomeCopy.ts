@@ -45,7 +45,7 @@ function reasonsForSeveral(failed: HelperOutcome[], t: Translations): string {
 }
 
 /** A helper that stopped at its step limit: which helper stopped, and what to ask for next in the same chat. */
-export interface HelperStepCapCopy {
+interface HelperStepCapCopy {
   /** States the step limit; names every helper that did not finish. */
   reason: string;
   /** The next step, to send as a normal new message in this chat. */
