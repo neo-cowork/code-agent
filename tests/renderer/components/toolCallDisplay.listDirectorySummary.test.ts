@@ -18,7 +18,12 @@ function call(output: string, metadata?: Record<string, unknown>): ToolCall {
   } as ToolCall;
 }
 
-function namedCall(name: string, arguments_: Record<string, unknown>, result: ToolCall['result']): ToolCall {
+function namedCall(
+  name: string,
+  arguments_: Record<string, unknown>,
+  result: { toolCallId: string; success: boolean; output?: unknown; metadata?: Record<string, unknown> },
+): ToolCall {
+  // summarizeDefault reads object output (count). The contract types output as string.
   return { id: `tc-${name}`, name, arguments: arguments_, result } as ToolCall;
 }
 
