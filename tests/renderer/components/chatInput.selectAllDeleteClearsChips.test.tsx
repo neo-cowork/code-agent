@@ -764,13 +764,15 @@ describe('FB-3308 r5：撤销快照跟随草稿文字（PR#4238 I4）', () => {
     await waitFor(() => expect(allChipMounts()).toHaveLength(0));
   }
 
-  it('全选删除后点底栏专家 chip，再 ⌘Z：保留新 /agent 文字，不恢复附件', async () => {
+  it('全选删除后输入 / 再点底栏专家 chip，再 ⌘Z：保留新 /agent 文字，不恢复附件', async () => {
     await withDraft({ file: true });
     const mount = chipMounts(FILE_KEY)[0];
     selectAll();
     nativeDelete('deleteContentBackward');
     expect(chipMounts(FILE_KEY)).toHaveLength(0);
 
+    // 裸 `/` 是 slash 面板接力路径：chip 仍把它补成 `/agent `，这一笔新草稿使撤销快照不再回写附件。
+    typeText('/');
     fireEvent.click(screen.getByTestId('chat-input-agent-chip'));
     await expectStaleAttachmentIgnored(mount, '/agent ');
   });
