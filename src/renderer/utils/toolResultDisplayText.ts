@@ -23,8 +23,8 @@ const DOCUMENT_EVIDENCE_TAIL =
 const NEXT_READ_HINT_LINE = /(?:\r?\n)?\[next-read\][^\r\n]*(?=\r?\n|$)/g;
 const NEXT_OFFSET_TAIL =
   /(\r?\n(?:\r?\n)?)nextOffset: (null|\d+)(?=(?:\r?\n\[Full output saved to:[^\r\n]*)?(?:\r?\n\r?\n\[partial\][\s\S]*)?$)/;
-const QUOTED_INTERNAL_PATH =
-  /(["'`])((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\r\n]*?)\1/g;
+const DELIMITED_INTERNAL_PATH =
+  /(["'`]|(?<![^\s(<（：，「【、])(?:\*{1,2}|_{1,2}))((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\r\n]*?)\1(?:(?<=["'`])|(?![\w*/\\-]))/g;
 const BARE_INTERNAL_PATH =
   /(^|[\s(<（：，「【、])((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\s"'`<>()[\]（）：，。「」【】、]+)/g;
 
@@ -48,12 +48,16 @@ function cleanPaginationText(
 }
 
 function isHelperCallObservation(line: string, waitPreview: boolean): boolean {
-  const prefix = /^[ \t]*Calling [\w.-]+\((?=\{(?:"|}|$))/.exec(line);
+  const prefix = /^[ \t]*Calling [\w.-]+\(/.exec(line);
   if (!prefix) return false;
+
+  const payload = line.slice(prefix[0].length);
+  // The wait preview can end immediately after the opening brace.
+  if (waitPreview && payload === '{...') return true;
+  if (!/^\{(?:"|}|$)/.test(payload)) return false;
 
   // The executor serializes arguments onto one physical line. Skip quoted strings
   // when looking for the closing parenthesis, including a string cut off by truncation.
-  const payload = line.slice(prefix[0].length);
   for (const token of payload.matchAll(/"(?:[^"\\]|\\.)*(?:"|\\?$)|(\))/g)) {
     if (!token[1]) continue;
     const suffix = payload.slice(token.index + 1).trim();
@@ -66,7 +70,11 @@ function isHelperCallObservation(line: string, waitPreview: boolean): boolean {
 function displayExplorePaths(text: string): string {
   const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
   return text
-    .replace(QUOTED_INTERNAL_PATH, (_match, quote: string, path: string) => `${quote}${basename(path)}${quote}`)
+    .replace(DELIMITED_INTERNAL_PATH, (_match, delimiter: string, path: string) => {
+      // The expanded helper report is plain text, so emphasis would display as raw markers.
+      const quote = /^[*_]/.test(delimiter) ? '' : delimiter;
+      return `${quote}${basename(path)}${quote}`;
+    })
     .replace(BARE_INTERNAL_PATH, (_match, prefix: string, path: string) => `${prefix}${basename(path)}`);
 }
 

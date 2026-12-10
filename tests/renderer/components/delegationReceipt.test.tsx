@@ -201,12 +201,18 @@ describe('expanded helper result observations', () => {
   const findings = 'Findings are in docs/summary.md.';
   const prose = 'Calling the release team is the next step.\nCalling Write(draft) is an example.';
 
-  it('hides a complete wait_agent observation at the 1,200-character preview cutoff', () => {
+  it.each([
+    ['opening brace', 'Calling Write({'],
+    ['closing parenthesis', 'Calling Write({"file_path":"docs/summary.md","content":"Done"})'],
+  ])('hides a wait_agent observation at the 1,200-character cutoff after the %s', (_boundary, observation) => {
     const previewLimit = 1200;
-    const traceStart = `${findings}\nCalling Write({"file_path":"docs/summary.md","content":"`;
-    const traceEnd = '"})';
-    const preview = traceStart + 'x'.repeat(previewLimit - traceStart.length - traceEnd.length) + traceEnd;
-    const fullReport = `${preview}\nThis line is beyond the preview.`;
+    const finding = 'The release notes cover the corrected import workflow. ';
+    const paddingLength = previewLimit - findings.length - observation.length - 2;
+    const readableReport = `${findings}\n${finding.repeat(Math.ceil(paddingLength / finding.length)).slice(0, paddingLength)}`;
+    const preview = `${readableReport}\n${observation}`;
+    const fullReport = observation.endsWith('({')
+      ? `${preview}"file_path":"docs/summary.md","content":"Done"})`
+      : `${preview}\nThis line is beyond the preview.`;
     const output = `Wait results (all done):
 
 ✅ [first-helper] coder — completed (100ms)
@@ -215,7 +221,7 @@ describe('expanded helper result observations', () => {
 ✅ [second-helper] explore — completed (200ms)
    Result: Calling Write(draft)... Follow-up notes are in docs/notes.md.
    Stats: 1 iterations, 1 tools`;
-    expect(output).toContain('xx"})...');
+    expect(output).toContain(`\n${observation}...\n`);
     const call: ToolCall = {
       id: 'wait-preview-cutoff',
       name: 'wait_agent',
@@ -225,13 +231,13 @@ describe('expanded helper result observations', () => {
     const view = renderCall(call);
     fireEvent.click(view.getByTestId('tool-call-row-wait_agent'));
     const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
-    expect(result?.textContent).not.toMatch(/Calling Write\(\{|file_path|x{20}/);
-    expect(result?.textContent).toBe(`${findings}\nCalling Write(draft)... Follow-up notes are in docs/notes.md.`);
+    expect(result?.textContent).not.toMatch(/Calling Write\(\{|file_path/);
+    expect(result?.textContent).toBe(`${readableReport}\nCalling Write(draft)... Follow-up notes are in docs/notes.md.`);
     expect(call.result?.output).toBe(output);
   });
 
   it('shortens internal paths in an expanded Explore result and preserves relative paths and URLs', () => {
-    const report = 'See /workspace/docs/summary.md and docs/notes.md. Also see `/workspace/docs/Release Plan.md` and https://example.test/workspace/docs/public.md.';
+    const report = 'See **/workspace/docs/summary.md** and docs/notes.md. Also see _/workspace/docs/review_plan.md_, /workspace/docs/index.md, `/workspace/docs/Release Plan.md`, **docs/draft.md** and https://example.test/workspace/docs/public.md.';
     const output = `✅ Explore agent completed\nIterations: 2\nTools used: Read\n\nResult:\n${report}`;
     const call: ToolCall = {
       id: 'explore-report-paths',
@@ -244,8 +250,8 @@ describe('expanded helper result observations', () => {
     const more = view.queryByRole('button', { name: /展开剩余/ });
     if (more) fireEvent.click(more);
     const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
-    expect(result?.textContent).not.toMatch(/(?:\s|`)\/workspace\//);
-    expect(result?.textContent).toContain('See summary.md and docs/notes.md. Also see `Release Plan.md` and https://example.test/workspace/docs/public.md.');
+    expect(result?.textContent).not.toMatch(/(?:\s|`|\*|_)\/workspace\//);
+    expect(result?.textContent).toContain('See summary.md and docs/notes.md. Also see review_plan.md, index.md, `Release Plan.md`, **docs/draft.md** and https://example.test/workspace/docs/public.md.');
     expect(call.result?.output).toBe(output);
     expect(view.queryByRole('button', { name: /^summary\.md$/ })).toBeNull();
   });
