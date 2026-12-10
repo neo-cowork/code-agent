@@ -169,7 +169,7 @@ export const voiceZh: VoiceTranslations = {
       apiKeyCleared: `${vZh.keyLabel}已清除`,
       apiKeySaveFailedPrefix: `${vZh.keyLabel}保存失败：`,
       apiKeyClearTitle: `清除{name}${vZh.keyLabel}？`,
-      apiKeyClearMessage: '清除后实时语音、图片生成、口述转写都会不可用，直到重新配置。',
+      apiKeyClearMessage: '这会清除在语音模型页面保存的通义千问密钥。如果「通用模型」里已配置通义千问密钥，实时语音、图片生成和口述转写会继续使用那把密钥。否则，这些功能需要重新配置密钥才能使用。',
       /** OpenAI Realtime profile：openai 槽与通用模型的 OpenAI 共用，清除会一起影响，不宣称图片/口述也会停。 */
       apiKeyClearMessageOpenAI: '清除后{name}实时语音和「通用模型」里的 OpenAI 都会不可用，直到重新配置。',
       /** 自定义 profile：按 providerId 隔离，只影响这个服务的实时语音。 */
@@ -515,7 +515,7 @@ export const voiceEn = {
       apiKeyCleared: 'API key cleared',
       apiKeySaveFailedPrefix: 'Failed to save the API key: ',
       apiKeyClearTitle: `Clear the {name} ${vEn.keyLabel}?`,
-      apiKeyClearMessage: 'Live voice, image generation, and dictation will all stop working until you configure a key again.',
+      apiKeyClearMessage: 'This clears the Qwen API Key saved on the Voice models page. If Qwen has an API Key under General model, live voice, image generation, and dictation will use that key. Otherwise, configure a key again to use these features.',
       /** OpenAI Realtime profile: the openai slot is shared with OpenAI under General model. */
       apiKeyClearMessageOpenAI: '{name} live voice and OpenAI under General model will both stop working until you configure a key again.',
       /** Custom profile: isolated by providerId; only this service\'s live voice is affected. */

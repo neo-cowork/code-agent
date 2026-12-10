@@ -94,7 +94,7 @@ describe('VoiceApiKeyConfig', () => {
     // 已配状态下空输入点保存 = 请求清除
     fireEvent.click(screen.getByTestId('voice-live-key-save'));
     expect(await screen.findByText('清除通义千问密钥？')).toBeTruthy();
-    expect(screen.getByText(zh.voice.settings.apiKeyClearMessage)).toBeTruthy();
+    expect(screen.getByText(/清除在语音模型页面保存的通义千问密钥.*「通用模型」里已配置通义千问密钥.*继续使用那把密钥/)).toBeTruthy();
     expect(invokeDomainMock).not.toHaveBeenCalledWith(
       IPC_DOMAINS.SETTINGS, 'setServiceApiKey', expect.anything(),
     );
@@ -270,6 +270,7 @@ describe('VoiceApiKeyConfig', () => {
     expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('Enter Qwen API Key');
     fireEvent.click(screen.getByTestId('voice-live-key-save'));
     expect(await screen.findByText('Clear the Qwen API Key?')).toBeTruthy();
+    expect(screen.getByText(/clears the Qwen API Key saved on the Voice models page.*If Qwen has an API Key under General model.*will use that key/)).toBeTruthy();
     expect(container.textContent).not.toMatch(/DashScope/i);
     expect(document.body.textContent).not.toMatch(/DashScope/i);
   });
