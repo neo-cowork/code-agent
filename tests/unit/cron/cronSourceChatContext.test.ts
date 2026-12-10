@@ -225,7 +225,7 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     } as unknown as ReturnType<typeof createLogger>;
     applySchema(db, logger);
     applySessionsMigrations(db, logger);
-    applySessionAutomationsNullableSourceMigration(db, logger);
+    applySessionAutomationsNullableSourceMigration(db);
     applyConversationBranchSchema(db, { backfillLegacy: false });
     const repo = new SessionRepository(db);
     state.db = db;
@@ -696,8 +696,9 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
       sessionManagerStub.getSession.mockClear();
 
       const liveExec = await cronService.triggerJob(job.id);
+      expect(liveExec).not.toBeNull();
+      if (!liveExec || !liveExec.sessionId) throw new Error('expected completed live execution with sessionId');
       expect(liveExec.status).toBe('completed');
-      expect(liveExec.sessionId).toBeTruthy();
       expect(liveExec.sessionId).not.toBe('svc-source-1');
       expect(queryAllRawRows('svc-source-1')).toEqual(liveRowsBefore);
       expect(queryUpdatedAt('svc-source-1')).toBe(liveUpdatedBefore);
@@ -706,7 +707,7 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
       expect(state.getRecentConversationalMessagesSpy!.mock.calls).toEqual([
         ['svc-source-1', CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES],
       ]);
-      expect(state.sessionRepo!.getSession(liveExec.sessionId!)?.readOnly).toBe(true);
+      expect(state.sessionRepo!.getSession(liveExec.sessionId)?.readOnly).toBe(true);
       expect(getSessionAutomationService().getBySourceRef('cron', job.id)?.resultSessionId).toBe(liveExec.sessionId);
 
       // Unavailable completion (archived source chat)
@@ -717,8 +718,9 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
       state.getRecentConversationalMessagesSpy!.mockClear();
 
       const archivedExec = await cronService.triggerJob(job.id);
+      expect(archivedExec).not.toBeNull();
+      if (!archivedExec || !archivedExec.sessionId) throw new Error('expected completed archived execution with sessionId');
       expect(archivedExec.status).toBe('completed');
-      expect(archivedExec.sessionId).toBeTruthy();
       expect(archivedExec.sessionId).not.toBe('svc-source-1');
       expect(queryAllRawRows('svc-source-1')).toEqual(archivedRowsBefore);
       expect(queryUpdatedAt('svc-source-1')).toBe(archivedUpdatedBefore);
@@ -756,6 +758,8 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
       const deletedUpdatedBefore = queryUpdatedAt('svc-source-deleted');
 
       const deletedExec = await cronService.triggerJob(deletedJob.id);
+      expect(deletedExec).not.toBeNull();
+      if (!deletedExec || !deletedExec.sessionId) throw new Error('expected completed deleted execution with sessionId');
       expect(deletedExec.status).toBe('completed');
       expect(queryAllRawRows('svc-source-deleted')).toEqual(deletedRowsBefore);
       expect(queryUpdatedAt('svc-source-deleted')).toBe(deletedUpdatedBefore);
