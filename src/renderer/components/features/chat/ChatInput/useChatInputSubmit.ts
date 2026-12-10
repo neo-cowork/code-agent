@@ -665,7 +665,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       inputAreaRef.current?.focus();
       return;
     }
-    const previousActiveAgentId = useAppStore.getState().activeAgentId;
+    const { activeAgentId: previousActiveAgentId, activeAgentSessionKey: previousActiveAgentSessionKey } = useAppStore.getState();
     let mutatedActiveAgent = false;
     if (agentCommand.kind === 'clear') {
       setActiveAgentId(null);
@@ -751,7 +751,9 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           setAttachments(draftSnapshot.attachments);
           setPendingPromptCommand(draftSnapshot.pendingPromptCommand);
           setPendingAgentSelection(draftSnapshot.pendingAgentSelection);
-          if (mutatedActiveAgent) setActiveAgentId(previousActiveAgentId);
+          if (mutatedActiveAgent) {
+            useAppStore.getState().setActiveAgentForSession(previousActiveAgentSessionKey, previousActiveAgentId);
+          }
           if (typeof setSessionReferences === 'function') setSessionReferences(draftSnapshot.sessionReferences);
           if (typeof setArtifactReferences === 'function') setArtifactReferences(draftSnapshot.artifactReferences);
           setVoiceInputContext(draftSnapshot.voiceInputContext);

@@ -85,6 +85,7 @@ function continuationResult(roundTurnId = 'turn-round-2'): ContinueNeoWorkCardRe
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   captured.onSend = null;
   useAppStore.setState({ language: 'zh' });
   useAuthStore.setState({ user: { id: 'user-7', email: 'u@example.com' }, isAuthenticated: true });
@@ -589,6 +590,150 @@ describe('useNeoWorkCardContinuationSend', () => {
     expect(setValue).toHaveBeenLastCalledWith(input);
     expect(useAppStore.getState().activeAgentId).toBe(initialActiveAgentId);
     toastError.mockRestore();
+  });
+
+  it.each([
+    { label: '原会话已有专家时 /agent 切换失败', previousAgentId: 'expert-prev', input: '/agent 竞品分析 再加一页结论' },
+    { label: '原会话无专家时 /agent 切换失败', previousAgentId: null, input: '/agent 竞品分析 再加一页结论' },
+    { label: '原会话已有专家时 /agent default 失败', previousAgentId: 'expert-prev', input: '/agent default 再加一页结论' },
+  ])('$label：发送途中切到会话 B，失败回滚不污染 B 且恢复 A 的持久化条目', async ({ previousAgentId, input }) => {
+    const SESSION_MAP_KEY = 'app:activeAgentIdBySession';
+    const agentEntries: AgentListEntry[] = [boundExpertEntry];
+    useAppStore.getState().syncActiveAgentForSession('sess-b');
+    useAppStore.getState().setActiveAgentId('expert-b');
+    useAppStore.getState().syncActiveAgentForSession('sess-a');
+    if (previousAgentId) useAppStore.getState().setActiveAgentId(previousAgentId);
+
+    let resolveSend!: (ok: boolean) => void;
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => { resolveSend = resolve; }));
+
+    const { result } = renderHook(() => {
+      const buildEnvelope = useChatInputEnvelope({
+        swarmAgents: [],
+        agentEntries,
+        activeAgentId: previousAgentId,
+        browserSession: { sessionActive: false } as never,
+        voiceInputContext: null,
+        buildContext: () => undefined,
+        pendingPromptCommand: null,
+        pendingAgentSelection: null,
+      });
+      return useChatInputSubmit({
+        value: input,
+        attachments: [],
+        voiceInputContext: null,
+        pendingAppshot: null,
+        pendingPromptCommand: null,
+        pendingAgentSelection: null,
+        currentSessionId: 'sess-a',
+        isProcessing: false,
+        disabled: false,
+        isUploading: false,
+        onSend,
+        agentEntries,
+        buildEnvelope,
+        openAgentCommand: vi.fn(),
+        addToInputHistory: vi.fn(),
+        clearAppshot: vi.fn(),
+        inputAreaRef: { current: null },
+        setValue: vi.fn(),
+        setAttachments: vi.fn(),
+        setVoiceInputContext: vi.fn(),
+        setPendingPromptCommand: vi.fn(),
+        setPendingAgentSelection: vi.fn(),
+        setScheduleComposerOpen: vi.fn(),
+        openGoalConfirm: vi.fn(),
+        closeGoalConfirm: vi.fn(),
+        openSeedComposer: vi.fn(),
+        setActiveAgentId: (id) => useAppStore.getState().setActiveAgentId(id),
+      });
+    });
+
+    let submitPromise!: Promise<void>;
+    await act(async () => {
+      submitPromise = result.current.handleSubmit();
+      await Promise.resolve();
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // onSend 尚未返回时用户切到会话 B
+    useAppStore.getState().syncActiveAgentForSession('sess-b');
+    expect(useAppStore.getState().activeAgentSessionKey).toBe('sess-b');
+    expect(useAppStore.getState().activeAgentId).toBe('expert-b');
+
+    await act(async () => {
+      resolveSend(false);
+      await submitPromise;
+    });
+
+    expect(useAppStore.getState().activeAgentSessionKey).toBe('sess-b');
+    expect(useAppStore.getState().activeAgentId).toBe('expert-b');
+    const stored = JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}') as Record<string, string>;
+    expect(stored['sess-b']).toBe('expert-b');
+    expect(stored['sess-a']).toBe(previousAgentId ?? undefined);
+  });
+
+  it.each([
+    { label: '停留在会话 A 且原有专家', previousAgentId: 'expert-prev', input: '/agent 竞品分析 再加一页结论' },
+    { label: '停留在会话 A 且原无专家', previousAgentId: null, input: '/agent 竞品分析 再加一页结论' },
+    { label: '停留在会话 A 且 /agent default', previousAgentId: 'expert-prev', input: '/agent default 再加一页结论' },
+  ])('$label：发送失败仍同时恢复 activeAgentId 与会话 A 的持久化条目', async ({ previousAgentId, input }) => {
+    const SESSION_MAP_KEY = 'app:activeAgentIdBySession';
+    const agentEntries: AgentListEntry[] = [boundExpertEntry];
+    useAppStore.getState().syncActiveAgentForSession('sess-a');
+    if (previousAgentId) useAppStore.getState().setActiveAgentId(previousAgentId);
+
+    const onSend = vi.fn(async () => false);
+    const { result } = renderHook(() => {
+      const buildEnvelope = useChatInputEnvelope({
+        swarmAgents: [],
+        agentEntries,
+        activeAgentId: previousAgentId,
+        browserSession: { sessionActive: false } as never,
+        voiceInputContext: null,
+        buildContext: () => undefined,
+        pendingPromptCommand: null,
+        pendingAgentSelection: null,
+      });
+      return useChatInputSubmit({
+        value: input,
+        attachments: [],
+        voiceInputContext: null,
+        pendingAppshot: null,
+        pendingPromptCommand: null,
+        pendingAgentSelection: null,
+        currentSessionId: 'sess-a',
+        isProcessing: false,
+        disabled: false,
+        isUploading: false,
+        onSend,
+        agentEntries,
+        buildEnvelope,
+        openAgentCommand: vi.fn(),
+        addToInputHistory: vi.fn(),
+        clearAppshot: vi.fn(),
+        inputAreaRef: { current: null },
+        setValue: vi.fn(),
+        setAttachments: vi.fn(),
+        setVoiceInputContext: vi.fn(),
+        setPendingPromptCommand: vi.fn(),
+        setPendingAgentSelection: vi.fn(),
+        setScheduleComposerOpen: vi.fn(),
+        openGoalConfirm: vi.fn(),
+        closeGoalConfirm: vi.fn(),
+        openSeedComposer: vi.fn(),
+        setActiveAgentId: (id) => useAppStore.getState().setActiveAgentId(id),
+      });
+    });
+
+    await act(async () => {
+      await result.current.handleSubmit();
+    });
+
+    expect(useAppStore.getState().activeAgentSessionKey).toBe('sess-a');
+    expect(useAppStore.getState().activeAgentId).toBe(previousAgentId);
+    const stored = JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}') as Record<string, string>;
+    expect(stored['sess-a']).toBe(previousAgentId ?? undefined);
   });
 });
 
