@@ -160,6 +160,10 @@ export const InputAddMenu: React.FC<Props> = ({
     clearSubmenuCloseTimer();
     setSubmenu(null);
   };
+  const dismissSubmenu = (kind: SubmenuKind) => {
+    closeSubmenuNow();
+    submenuRowRefs.current[kind]?.querySelector('button')?.focus({ preventScroll: true });
+  };
   const scheduleSubmenuClose = () => {
     clearSubmenuCloseTimer();
     submenuCloseTimerRef.current = window.setTimeout(() => {
@@ -304,6 +308,26 @@ export const InputAddMenu: React.FC<Props> = ({
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handler = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (submenu !== null) {
+        dismissSubmenu(submenu);
+        return;
+      }
+      closeMenu();
+      const target = document.querySelector<HTMLElement>('[data-testid="chat-composer-textarea"]') ?? triggerRef.current;
+      target?.focus({ preventScroll: true });
+    };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [open, submenu]);
 
   useEffect(() => () => clearSubmenuCloseTimer(), []);
 
@@ -458,6 +482,7 @@ export const InputAddMenu: React.FC<Props> = ({
                           : kind === 'teams'
                             ? teamItems
                             : capabilityItems(kind === 'skills' ? skills : connectorEntries)}
+                      onDismiss={() => dismissSubmenu(kind)}
                       onSelect={(item) => {
                         if (kind === 'experts') {
                           setActiveAgentId(item.id);
