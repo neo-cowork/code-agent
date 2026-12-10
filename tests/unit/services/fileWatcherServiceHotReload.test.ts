@@ -68,7 +68,12 @@ const sameFile = (left: string, right: string) => canonical(left) === canonical(
 
 const isStrictlyInside = (parent: string, file: string) => {
   const relativePath = path.relative(canonical(parent), canonical(file));
-  return relativePath !== '' && !relativePath.startsWith('..') && !path.isAbsolute(relativePath);
+  return (
+    relativePath !== ''
+    && relativePath !== '..'
+    && !relativePath.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relativePath)
+  );
 };
 
 const typesReportedFor = (file: string) => events
@@ -229,6 +234,12 @@ describe('FileWatcherService 热重载', () => {
         ignoredDirectories.push(ignoredDirectory);
       }
     }
+
+    const dotDotPrefixedIgnoredDirectory = path.join(workspace, '..foo', 'node_modules');
+    await fs.mkdir(dotDotPrefixedIgnoredDirectory, { recursive: true });
+    await fs.writeFile(path.join(dotDotPrefixedIgnoredDirectory, 'change-target.txt'), '监听前就在');
+    await fs.writeFile(path.join(dotDotPrefixedIgnoredDirectory, 'unlink-target.txt'), '监听前就在');
+    ignoredDirectories.push(dotDotPrefixedIgnoredDirectory);
 
     ignoredMatcherProbe.paths.length = 0;
     await service.watch(workspace);

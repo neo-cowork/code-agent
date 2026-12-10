@@ -50,7 +50,7 @@ function createIgnoredPathPredicate(directory: string): (filePath: string) => bo
     for (const watchedDirectory of directoryVariants) {
       const relativePath = path.relative(watchedDirectory, resolvedFilePath);
       if (relativePath === '') return false;
-      if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) continue;
+      if (relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) continue;
 
       const segments = relativePath.split(path.sep).filter(Boolean);
       if (segments.some((segment) => IGNORED_DIRECTORY_NAMES.has(segment))) return true;
