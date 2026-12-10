@@ -129,7 +129,7 @@ export const enSettingsModels = {
         priceCoefTitle: '1.0x = {baseline} list price · estimate, not your bill',
         priceUnknownTitle: 'No authoritative list price for this model — cost is not estimated',
         unverifiedShort: 'Unverified',
-        unverifiedGroup: 'Advanced: unverified models',
+        unverifiedGroup: 'Advanced: unverified models ({count})',
         unverifiedHint: 'Tool calling is unverified for these models. Picking one means Neo may stall or do nothing mid-task — at your own risk.',
         contextLabel: 'Context',
         maxOutputLabel: 'Max output',
