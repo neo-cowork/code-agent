@@ -11,6 +11,7 @@ import type { ConfigScopeSummary } from '../../../src/shared/contract/configScop
 import type { BrowserSessionMode } from '../../../src/shared/contract/conversationEnvelope';
 
 const invokeDomain = vi.hoisted(() => vi.fn());
+const browserState = vi.hoisted(() => ({ blockedDetail: null as string | null }));
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invokeDomain },
@@ -21,8 +22,8 @@ vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({
 }));
 vi.mock('../../../src/renderer/hooks/useWorkbenchBrowserSession', () => ({
   useWorkbenchBrowserSession: () => ({
-    blocked: false,
-    blockedDetail: null,
+    blocked: browserState.blockedDetail !== null,
+    blockedDetail: browserState.blockedDetail,
     repairActions: [],
     busyActionKind: null,
     runRepairAction: vi.fn(),
@@ -383,6 +384,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  browserState.blockedDetail = null;
   setWindowKey('__TAURI_INTERNALS__', undefined);
   setWindowKey('__CODE_AGENT_TOKEN__', undefined);
   useAppStore.setState({ language: 'zh', workingDirectory: null });
@@ -416,6 +418,20 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
       }
     },
   );
+
+  it.each([
+    ['zh', '当前桌面浏览器上下文未就绪：未能获取桌面功能状态、辅助功能未授权。'],
+    ['en', '当前桌面浏览器上下文未就绪：desktop capabilities 未返回、辅助功能未授权。'],
+  ] as const)('renders a missing desktop capabilities diagnostic in %s', async (language, expectedDetail) => {
+    browserState.blockedDetail = '当前桌面浏览器上下文未就绪：desktop capabilities 未返回、辅助功能未授权。';
+    useAppStore.setState({ language });
+    useComposerStore.setState({ browserSessionMode: 'desktop' });
+
+    const { findByText } = render(<WorkspaceSettings />);
+    await findByText(language === 'zh' ? '受阻' : 'Blocked');
+    const detail = await findByText(/^当前桌面浏览器上下文未就绪：/);
+    expect(detail.textContent).toBe(expectedDetail);
+  });
 
   it('preserves file paths, URLs, and hyphenated lease owners while translating production browser enums', async () => {
     useAppStore.setState({ language: 'zh' });

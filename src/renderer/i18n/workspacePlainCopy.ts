@@ -230,6 +230,7 @@ const PROTECTED_PATH_OR_URL_RE =
 // so hyphenated identifiers (e.g. managed-browser) are never split or partially translated.
 const ZH_PROSE_REPLACEMENTS: Array<[RegExp, string]> = [
   [/managed-browser-profile/gi, '托管浏览器默认环境'],
+  [/(?<![A-Za-z0-9_-])desktop capabilities 未返回/g, '未能获取桌面功能状态'],
   [/桌面\s*runtime(?![A-Za-z0-9_-])/gi, '桌面运行环境'],
   [/(?<![A-Za-z0-9_-])Computer Surface(?![A-Za-z0-9_-])/gi, '本机桌面操作通道'],
   [/(?<![A-Za-z0-9_-])in-app managed browser(?![A-Za-z0-9_-])/gi, '应用内托管浏览器'],
@@ -248,7 +249,6 @@ const ZH_PROSE_REPLACEMENTS: Array<[RegExp, string]> = [
   [/(?<![A-Za-z0-9_-])Local(?![A-Za-z0-9_-])/g, '本机私有'],
   [/(?<![A-Za-z0-9_-])runtime(?![A-Za-z0-9_-])/gi, '运行态'],
   [/(?<![A-Za-z0-9_-])Managed(?![A-Za-z0-9_-])/gi, '托管浏览器'],
-  [/(?<![A-Za-z0-9_-])Desktop(?![A-Za-z0-9_-])/gi, '本机桌面与浏览器'],
   [/(?<![A-Za-z0-9_-])profile(?![A-Za-z0-9_-])/gi, '独立环境'],
   [/(?<![A-Za-z0-9_-])agents?(?![A-Za-z0-9_-])/gi, '助手'],
   [/(?<![A-Za-z0-9_-])Tauri(?![A-Za-z0-9_-])/gi, '桌面版'],
