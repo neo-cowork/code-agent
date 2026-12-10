@@ -29,6 +29,7 @@ import { useAppStore } from '../../../../../stores/appStore';
 import { formatDisplayPath } from '../../../../../utils/displayPath';
 import { formatPathForDisplay } from '../../../../../utils/formatPathForDisplay';
 import { isToolInterruptionPlaceholder } from '../../../../../utils/toolExecutionPresentation';
+import { computerStepApp } from '../../../../../utils/computerStepApp';
 import { buildToolStatusLineCopy } from '../../../../../utils/toolStatusLinePresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../../../i18n/outcomeWords';
 
@@ -128,10 +129,7 @@ export function ToolHeader({
     : null;
   const preflight = toolPreflightCopy(toolCall, t);
   const rawArgs = toolCall.arguments as Record<string, unknown> | undefined;
-  const leasedApp = toolCall.name === 'computer_use' || toolCall.name === 'Computer'
-    ? (toolCall.targetContext?.kind === 'app' ? toolCall.targetContext.label : undefined)
-    : undefined;
-  const labelArgs = computerLabelArgs(rawArgs, leasedApp);
+  const labelArgs = computerLabelArgs(rawArgs, computerStepApp(toolCall));
   const terminal = resolveToolCallTerminalState({ toolCall });
   const displayName = preflight?.action ?? (assembled
     ? assembled.action

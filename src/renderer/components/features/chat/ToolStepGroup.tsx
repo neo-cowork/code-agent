@@ -21,6 +21,7 @@ import {
 import { computeBashPreviewLines } from './MessageBubble/ToolCallDisplay/bashOutputPreview';
 import {
   classifyToolName,
+  computerLabelArgs,
   humanizeToolGroupLabel,
   humanizeToolStep,
   humanizeApprovedToolAction,
@@ -40,6 +41,7 @@ import { findPendingPlanApproval, getPlanApprovalRecord } from '../../../utils/p
 import { PlanApprovalEvidence } from '../../PlanApprovalCard';
 import { isDelegationTool } from '../../../utils/agentActivity';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
+import { computerStepApp } from '../../../utils/computerStepApp';
 import { useSearchToolReveal } from './searchToolReveal';
 import { buildToolStatusLineCopy, envWaitingStepText } from '../../../utils/toolStatusLinePresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords';
@@ -144,7 +146,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         } }, t);
         const step = preflight?.action ?? humanizeToolStep(
           tc.name,
-          tc.args as Record<string, unknown> | undefined,
+          computerLabelArgs(tc.args as Record<string, unknown> | undefined, computerStepApp(tc)),
           t,
           tc.shortDescription,
           stepStatus,
