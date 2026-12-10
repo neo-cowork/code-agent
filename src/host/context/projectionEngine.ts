@@ -33,6 +33,7 @@ export class ProjectionEngine {
   projectMessages(
     transcript: ProjectableMessage[],
     state: CompressionState,
+    protectedMessageIds?: ReadonlySet<string>,
   ): ProjectableMessage[] {
     if (transcript.length === 0) return [];
 
@@ -94,6 +95,8 @@ export class ProjectionEngine {
       if (
         snapshot.microcompactedIds.has(projectionId)
         && !autocompactTargetIds.has(projectionId)
+        && !protectedMessageIds?.has(msg.id)
+        && !protectedMessageIds?.has(projectionId)
       ) {
         result.push({
           ...msg,

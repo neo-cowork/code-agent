@@ -62,7 +62,7 @@ export function compactText(text: string): string {
  * Mutates message.content directly and writes a commit.
  */
 export function applyMicrocompact(
-  messages: Array<{ id: string; role: string; content: string }>,
+  messages: Array<{ id: string; sourceMessageId?: string; role: string; content: string }>,
   state: CompressionState,
   config: MicrocompactConfig,
 ): void {
@@ -73,19 +73,20 @@ export function applyMicrocompact(
   const alreadyCompacted = snapshot.microcompactedIds;
   const alreadySnipped = snapshot.snippedIds;
 
-  const compactedIds: string[] = [];
+  const compactedIds = new Set<string>();
 
   if (config.cacheHot) {
     // Cached path: compress tool/assistant messages >500 tokens
     for (const msg of messages) {
       if (msg.role !== 'tool' && msg.role !== 'assistant') continue;
-      if (alreadyCompacted.has(msg.id)) continue;
+      const projectionId = msg.sourceMessageId ?? msg.id;
+      if (alreadyCompacted.has(msg.id) || alreadyCompacted.has(projectionId) || compactedIds.has(projectionId)) continue;
       if (alreadySnipped.has(msg.id)) continue;
-      if (config.protectedMessageIds?.has(msg.id)) continue;
+      if (config.protectedMessageIds?.has(msg.id) || config.protectedMessageIds?.has(projectionId)) continue;
       if (estimateTokens(msg.content) <= CACHED_TOKEN_THRESHOLD) continue;
 
       msg.content = compactText(msg.content);
-      compactedIds.push(msg.id);
+      compactedIds.add(projectionId);
     }
   } else if (config.idleMinutes >= IDLE_MINUTES_THRESHOLD) {
     // Time-based path: more aggressive — all messages >300 tokens except recent 6
@@ -94,23 +95,24 @@ export function applyMicrocompact(
     for (let i = 0; i < recentCutoff; i++) {
       const msg = messages[i];
       if (msg.role === 'system') continue;
-      if (alreadyCompacted.has(msg.id)) continue;
+      const projectionId = msg.sourceMessageId ?? msg.id;
+      if (alreadyCompacted.has(msg.id) || alreadyCompacted.has(projectionId) || compactedIds.has(projectionId)) continue;
       if (alreadySnipped.has(msg.id)) continue;
-      if (config.protectedMessageIds?.has(msg.id)) continue;
+      if (config.protectedMessageIds?.has(msg.id) || config.protectedMessageIds?.has(projectionId)) continue;
       if (estimateTokens(msg.content) <= IDLE_TOKEN_THRESHOLD) continue;
 
       msg.content = compactText(msg.content);
-      compactedIds.push(msg.id);
+      compactedIds.add(projectionId);
     }
   }
 
-  if (compactedIds.length === 0) return;
+  if (compactedIds.size === 0) return;
 
   state.applyCommit({
     layer: 'microcompact',
     operation: 'compact',
-    targetMessageIds: compactedIds,
+    targetMessageIds: [...compactedIds],
     timestamp: Date.now(),
-    metadata: { count: compactedIds.length },
+    metadata: { count: compactedIds.size },
   });
 }

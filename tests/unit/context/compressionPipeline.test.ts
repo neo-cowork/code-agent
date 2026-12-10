@@ -338,6 +338,44 @@ describe('CompressionPipeline', () => {
       expect(state.getCommitsByLayer('microcompact')).toHaveLength(1);
     });
 
+    it('does not commit an already compacted source again when a copied entry triggers L3', async () => {
+      const config = microcompactConfig(850);
+      const original = makeMsg('tool-large', 'tool', MICROCOMPACT_RAW, 19);
+      const first = await pipeline.evaluate([{ ...original }], state, config);
+      expect(first.apiView[0].content).toBe(MICROCOMPACT_COMPACTED);
+
+      const second = await pipeline.evaluate(
+        [{ ...original, id: 'tool-large-copy', sourceMessageId: original.id }],
+        state,
+        config,
+      );
+
+      expect(second.totalTokens / config.maxTokens).toBeGreaterThanOrEqual(0.60);
+      expect(second.layersTriggered).toContain('microcompact');
+      expect(second.apiView[0].content).toBe(MICROCOMPACT_COMPACTED);
+      expect(state.getCommitsByLayer('microcompact')).toEqual([
+        expect.objectContaining({ targetMessageIds: ['tool-large'] }),
+      ]);
+    });
+
+    it.each(['pinned', 'retained'] as const)('keeps raw content when a previously compacted message becomes %s', async (protection) => {
+      const config = microcompactConfig(850);
+      const original = makeMsg('tool-large', 'tool', MICROCOMPACT_RAW, 19);
+      const first = await pipeline.evaluate([{ ...original }], state, config);
+      expect(first.apiView[0].content).toBe(MICROCOMPACT_COMPACTED);
+
+      const second = await pipeline.evaluate([{ ...original }], state, {
+        ...config,
+        interventions: { pinned: [], excluded: [], retained: [], [protection]: [original.id] },
+      });
+
+      expect(second.layersTriggered).toContain('microcompact');
+      expect(second.apiView[0].content).toBe(MICROCOMPACT_RAW);
+      expect(state.getCommitsByLayer('microcompact')).toEqual([
+        expect.objectContaining({ targetMessageIds: ['tool-large'] }),
+      ]);
+    });
+
     it('does not compact or commit protected messages', async () => {
       const result = await pipeline.evaluate(
         [makeMsg('tool-large', 'tool', MICROCOMPACT_RAW, 19)],
