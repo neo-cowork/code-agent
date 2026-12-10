@@ -4,8 +4,8 @@
 // 数据两种来源都测：① 线上同形（用生产投影函数现场生成的事件 / 工具参数）；
 // ② 存量（N-JEV-CU-STEP-FOCUS A4/A5/A6 落库的事件与工具结果原样摘录，路径换成中性目录）。
 import React from 'react';
-import { cleanup, render, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolCall } from '../../../src/shared/contract';
 import type {
   SurfaceEvidenceCardV1,
@@ -17,7 +17,12 @@ import { SurfaceExecutionConversationPanel } from '../../../src/renderer/compone
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
 import { ToolDetails } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/ToolDetails';
 import { FileArtifactCard } from '../../../src/renderer/components/features/chat/MessageBubble/FileArtifactCard';
+import { AttachmentDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/AttachmentPreview';
 import { MediaAssetLightbox } from '../../../src/renderer/components/features/chat/MessageBubble/MediaAssetControls';
+import { FileResultDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/ToolResultMediaDisplays';
+import { PreviewPanel } from '../../../src/renderer/components/PreviewPanel';
+import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
+import { ArtifactThumbStrip } from '../../../src/renderer/components/TaskPanel/OutputArtifactRows';
 import { buildArtifactOwnershipItems } from '../../../src/renderer/utils/artifactOwnership';
 import { buildSurfaceExecutionProjectionV1 } from '../../../src/renderer/utils/surfaceExecutionProjection';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -707,5 +712,173 @@ describe.each(['zh', 'en'] as const)('auto-saved computer screenshots read "Scre
     expect(decodeURIComponent(within(dialog).getByRole('img', { name: label() }).getAttribute('src') ?? ''))
       .toContain(SCREENSHOT_PATH);
     expectNoInternalNames(dialog.textContent);
+  });
+
+  it('opening a computer_use- screenshot in the right-side preview uses the readable label in tab, header and img alt while keeping the real path', async () => {
+    const readBinaryPaths: string[] = [];
+    (window as unknown as { domainAPI?: unknown }).domainAPI = {
+      invoke: vi.fn(async (_domain: string, action: string, payload?: { filePath?: string }) => {
+        if (action === 'readBinary') {
+          if (payload?.filePath) readBinaryPaths.push(payload.filePath);
+          return { success: true, data: { mimeType: 'image/png', base64: 'iVBORw0KGgo=' } };
+        }
+        if (action === 'getPublishInfo') {
+          return { success: true, data: { publishState: { kind: 'draft' }, publishedVersions: [] } };
+        }
+        return { success: false, error: { message: 'not mocked in unit test' } };
+      }),
+    };
+    try {
+      useAppStore.setState({
+        previewTabs: [],
+        workbenchTabs: [],
+        activeWorkbenchTab: null,
+        activePreviewTabId: null,
+        language: lang,
+      } as never);
+
+      // Click through from the real FileArtifactCard thumbnail to exercise the production openPreview path.
+      const items = buildArtifactOwnershipItems(screenshotTurn(SCREENSHOT_NAME, SCREENSHOT_PATH));
+      const card = render(<FileArtifactCard items={items} />);
+      const thumbButton = card.getByRole('img', { name: label() }).closest('button');
+      expect(thumbButton).toBeTruthy();
+      fireEvent.click(thumbButton!);
+      card.unmount();
+
+      // Real on-disk path is preserved in store state and used for loading.
+      expect(useAppStore.getState().previewTabs[0]?.path).toBe(SCREENSHOT_PATH);
+
+      const { container, getByRole } = render(
+        <WorkbenchTabs>
+          <PreviewPanel />
+        </WorkbenchTabs>,
+      );
+
+      await waitFor(() => {
+        expect(readBinaryPaths).toContain(SCREENSHOT_PATH);
+      });
+
+      const tab = getByRole('tab', { name: label() });
+      expect(tab.textContent).toContain(label());
+      expectNoInternalNames(tab.textContent);
+
+      const currentFileSuffix = lang === 'en' ? 'Current file' : '当前文件';
+      const headerLabel = `${label()} · ${currentFileSuffix}`;
+      expect(container.textContent).toContain(headerLabel);
+
+      const headerButton = container.querySelector(`button[title="${label()}"]`);
+      expect(headerButton).toBeTruthy();
+      expect(headerButton?.textContent).toBe(headerLabel);
+
+      await waitFor(() => {
+        const previewImg = container.querySelector(`img[alt="${label()}"]`);
+        expect(previewImg).toBeTruthy();
+        expect(previewImg?.getAttribute('src')).toContain('data:image/png;base64,');
+      });
+
+      expectNoInternalNames(container.textContent);
+      const attrs = Array.from(container.querySelectorAll('[title], [alt], [aria-label]'))
+        .flatMap((el) => [el.getAttribute('title'), el.getAttribute('alt'), el.getAttribute('aria-label')])
+        .filter(Boolean)
+        .join('\n');
+      expectNoInternalNames(attrs);
+
+      // Ordinary image files keep their original filename in preview tab and header.
+      cleanup();
+      const ordinaryPath = '/neo-dev/photos/trip-photo.png';
+      useAppStore.setState({
+        previewTabs: [],
+        workbenchTabs: [],
+        activeWorkbenchTab: null,
+        activePreviewTabId: null,
+        language: lang,
+      } as never);
+      useAppStore.getState().openPreview(ordinaryPath);
+      const ordinary = render(
+        <WorkbenchTabs>
+          <PreviewPanel />
+        </WorkbenchTabs>,
+      );
+      expect(ordinary.getByRole('tab', { name: 'trip-photo.png' }).textContent).toContain('trip-photo.png');
+      expect(ordinary.container.textContent).toContain(`trip-photo.png · ${currentFileSuffix}`);
+
+      // Load-failure error state on a computer_use- screenshot also uses the readable label.
+      cleanup();
+      (window as unknown as { domainAPI?: unknown }).domainAPI = {
+        invoke: vi.fn(async (_domain: string, action: string) => {
+          if (action === 'readBinary') {
+            return { success: false, error: { message: `ENOENT: ${SCREENSHOT_PATH}` } };
+          }
+          if (action === 'getPublishInfo') {
+            return { success: true, data: { publishState: { kind: 'draft' }, publishedVersions: [] } };
+          }
+          return { success: false, error: { message: 'not mocked in unit test' } };
+        }),
+      };
+      useAppStore.setState({
+        previewTabs: [],
+        workbenchTabs: [],
+        activeWorkbenchTab: null,
+        activePreviewTabId: null,
+        language: lang,
+      } as never);
+      useAppStore.getState().openPreview(SCREENSHOT_PATH);
+      const failed = render(<PreviewPanel />);
+      await waitFor(() => {
+        expect(failed.container.textContent).toContain(label());
+        expect(failed.container.textContent).toMatch(lang === 'en' ? /has not been created yet|Could not load/ : /还没有生成|无法加载/);
+      });
+      expectNoInternalNames(failed.container.textContent);
+    } finally {
+      delete (window as unknown as { domainAPI?: unknown }).domainAPI;
+      useAppStore.setState({
+        previewTabs: [],
+        workbenchTabs: [],
+        activeWorkbenchTab: null,
+        activePreviewTabId: null,
+      } as never);
+    }
+  });
+
+  it('sibling overview artifact strip and file result card use the same readable screenshot label', () => {
+    const openedPaths: string[] = [];
+    const strip = render(
+      <ArtifactThumbStrip
+        items={[{ kind: 'file', label: SCREENSHOT_NAME, path: SCREENSHOT_PATH, ownerKind: 'tool', ownerLabel: 'computer_use' }]}
+        previewItems={[]}
+        unnamedLabel={lang === 'en' ? 'Unnamed' : '未命名'}
+        onOpenFile={(filePath) => openedPaths.push(filePath)}
+      />,
+    );
+    expect(strip.getByText(label())).toBeTruthy();
+    expectNoInternalNames(strip.container.textContent);
+    const thumbBtn = strip.getByTestId('overview-artifact-thumb');
+    expect(thumbBtn.getAttribute('title')).toBe(label());
+    fireEvent.click(thumbBtn);
+    expect(openedPaths).toEqual([SCREENSHOT_PATH]);
+    strip.unmount();
+
+    const fileCard = render(
+      <FileResultDisplay filePath={SCREENSHOT_PATH} canPreview onPreview={() => {}} />,
+    );
+    expect(fileCard.getByText(label())).toBeTruthy();
+    expectNoInternalNames(fileCard.container.textContent);
+    fileCard.unmount();
+
+    const attachment = render(
+      <AttachmentDisplay
+        attachments={[{
+          id: 'att-cu-1',
+          type: 'image',
+          category: 'image',
+          name: SCREENSHOT_NAME,
+          path: SCREENSHOT_PATH,
+          size: 1234,
+          mimeType: 'image/png',
+        }]}
+      />,
+    );
+    expect(attachment.getByRole('img', { name: label() })).toBeTruthy();
+    expectNoInternalNames(attachment.container.textContent);
   });
 });

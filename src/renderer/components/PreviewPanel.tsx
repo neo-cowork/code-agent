@@ -12,6 +12,7 @@ import { formatDateTime } from '../utils/formatDateTime';
 import { createLogger } from '../utils/logger';
 import { isWebMode, copyPathToClipboard } from '../utils/platform';
 import { formatPathForDisplay } from '../utils/formatPathForDisplay';
+import { toolScreenshotDisplayName } from '../utils/toolScreenshotLabel';
 import { inlineHtmlAssets } from '../utils/inlineHtmlAssets';
 import { resolveFileUrl } from '../utils/resolveFileUrl';
 import { revealNativePath } from '../services/tauriPluginFacade';
@@ -492,6 +493,9 @@ export const PreviewPanel: React.FC = () => {
   const hasSourceModes = isMarkdown || isHtml;
   const isDirty = !isBinary && !isArchive && !isOffice && !isText && !isHeic && !isLegacyOffice && content !== savedContent;
   const isVirtual = activeTab?.kind === 'virtual';
+  const screenshotLabel = !isVirtual
+    ? toolScreenshotDisplayName(previewFilePath ?? undefined, t.deliveryExperience, language)
+    : null;
   const directPublishedVersion = previewFilePath?.match(/\.published-v(\d+)(?:\.[^./]+)?$/)?.[1];
   const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined;
 
@@ -610,7 +614,8 @@ export const PreviewPanel: React.FC = () => {
       void refreshFileMetadata(filePath);
     } catch (err) {
       logger.error('Failed to load file', err);
-      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', basename(filePath)), pv.fileNotFoundNamed.replace('{name}', basename(filePath)));
+      const errorFileName = toolScreenshotDisplayName(filePath, t.deliveryExperience, language) ?? basename(filePath);
+      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', errorFileName), pv.fileNotFoundNamed.replace('{name}', errorFileName));
       setErrorState(message, detail);
     } finally {
       setIsLoading(false);
@@ -719,12 +724,12 @@ export const PreviewPanel: React.FC = () => {
           type="button"
           onClick={() => void handleCopyPath()}
           className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-xs text-zinc-400 hover:bg-zinc-700/60 hover:text-zinc-200"
-          title={previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title)}
+          title={screenshotLabel ?? (previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title))}
           aria-label={pv.copyPath}
         >
           {isVirtual || !previewFilePath
             ? activeTab.title
-            : `${previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title} · ${t.deliveryExperience.currentFile}`}
+            : `${screenshotLabel ?? (previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title)} · ${t.deliveryExperience.currentFile}`}
         </button>
         {activeTab.deliverableStatus && <DeliverableStatusBadge status={activeTab.deliverableStatus} />}
         {directPublishedVersion && (
@@ -845,7 +850,7 @@ export const PreviewPanel: React.FC = () => {
           <div className="flex items-center justify-center h-full overflow-auto bg-zinc-950 p-4">
             <img
               src={content}
-              alt={previewFilePath ?? 'image preview'}
+              alt={screenshotLabel ?? previewFilePath ?? 'image preview'}
               className="max-w-full max-h-full object-contain"
             />
           </div>
