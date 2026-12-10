@@ -1,6 +1,12 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('better-sqlite3');
+vi.mock('../../../src/host/services/roleAssets/roleAssetService', () => ({
+  linkProjectIdToMeta: vi.fn().mockResolvedValue(undefined),
+}));
 import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 
@@ -192,5 +198,36 @@ describe('ProjectService.deleteProject', () => {
 
     db.exec('DROP TABLE conversation_branches');
     expect(repo.hasImmutableSessionHistory(project.id)).toBe(false);
+  });
+
+  it('does not route new sessions or workspace lookups back to a project archived by deleteProject', async () => {
+    const workspaceDir = realpathSync(mkdtempSync(join(tmpdir(), 'neo-archive-reopen-')));
+    try {
+      const archived = seedProject(repo, 'proj_weekly_archived', workspaceDir);
+      seedSession(db, 'sess_old_immutable', archived.id, { workingDir: workspaceDir });
+      db.prepare('INSERT INTO conversation_branches (id, session_id, project_id) VALUES (?, ?, ?)')
+        .run('br_old', 'sess_old_immutable', archived.id);
+
+      expect(service.deleteProject(archived.id, NOW + 500)).toBe(true);
+      expect(repo.getProject(archived.id)?.status).toBe('archived');
+
+      // Workspace lookups must ignore the archived project so webSessionStore / new sessions never bind to it.
+      expect(service.getProjectForWorkspace(workspaceDir)).toBeUndefined();
+      expect(service.findProjectForWorkspace(workspaceDir)).toBeUndefined();
+
+      // A new session selecting the same folder must mint a fresh active project instead of attaching to the archived one.
+      const fresh = await service.ensureProjectForWorkspace(workspaceDir, NOW + 1000);
+      expect(fresh.id).not.toBe(archived.id);
+      expect(fresh.status).toBe('active');
+      expect(service.getProjectForWorkspace(workspaceDir)?.id).toBe(fresh.id);
+      expect(service.findProjectForWorkspace(workspaceDir)?.id).toBe(fresh.id);
+
+      // The archived project keeps its original session and primary source untouched so it remains restorable.
+      expect(repo.getProject(archived.id)?.status).toBe('archived');
+      expect(repo.listSessionIds(archived.id)).toEqual(['sess_old_immutable']);
+      expect(repo.listSources(archived.id)).toHaveLength(1);
+    } finally {
+      rmSync(workspaceDir, { recursive: true, force: true });
+    }
   });
 });

@@ -289,7 +289,9 @@ export class ProjectRepository {
 
   getProjectByWorkspaceKey(key: string): Project | undefined {
     const row = this.db
-      .prepare('SELECT * FROM projects WHERE workspace_key = ? AND is_deleted = 0')
+      .prepare(
+        "SELECT * FROM projects WHERE workspace_key = ? AND is_deleted = 0 AND status != 'archived' ORDER BY updated_at DESC LIMIT 1",
+      )
       .get(key) as SQLiteRow | undefined;
     return row ? rowToProject(row) : undefined;
   }
@@ -303,6 +305,7 @@ export class ProjectRepository {
       LEFT JOIN project_sources s
         ON s.project_id = p.id AND s.role = 'primary'
       WHERE p.is_deleted = 0
+        AND p.status != 'archived'
         AND (s.canonical_path = @canonicalPath OR p.workspace_key = @workspaceKey)
       ORDER BY p.updated_at DESC
       LIMIT 1
