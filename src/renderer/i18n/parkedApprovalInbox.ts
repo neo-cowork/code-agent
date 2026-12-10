@@ -1,6 +1,11 @@
 import { CLOUD_CRON_APPROVAL_COPY } from '../../shared/i18n/cloudCronApproval';
+import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
+
+// 交回行的徽标与两个按钮：中文沿用 shared/nlRuleRestate 的原文（宿主通知里点名的就是这两个按钮名）。
+const parkedHandbackZh: Record<keyof typeof NL_RULE_K2_TEXT.inbox, string> = NL_RULE_K2_TEXT.inbox;
 
 export const parkedApprovalInboxZh = {
+  parkedHandback: parkedHandbackZh,
   parkedExpired: CLOUD_CRON_APPROVAL_COPY.zh.expired,
   parkedCloudUnavailable: CLOUD_CRON_APPROVAL_COPY.zh.unavailable,
   parkedPendingAction: '一项待确认的操作',
@@ -33,6 +38,11 @@ export const parkedApprovalInboxZh = {
 };
 
 export const parkedApprovalInboxEn = {
+  parkedHandback: {
+    badge: 'Yours to do',
+    userDidIt: 'I did it',
+    letNeoOnce: 'Let Neo do it this once',
+  },
   parkedExpired: CLOUD_CRON_APPROVAL_COPY.en.expired,
   parkedCloudUnavailable: CLOUD_CRON_APPROVAL_COPY.en.unavailable,
   parkedPendingAction: 'A pending action',

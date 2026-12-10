@@ -666,6 +666,33 @@ describe('AutomationReviewInbox', () => {
     });
   });
 
+  it('hand-back row in English: badge and both buttons are English, no Chinese anywhere in the row', async () => {
+    i18nState.language = 'en';
+    listParkedApprovals.mockResolvedValue([makeParked({ id: 'perm_hb_en', handback: true, riskClass: undefined })]);
+    render(<AutomationReviewInbox />);
+    const badge = await screen.findByTestId('parked-handback-badge');
+    expect(badge.textContent).toBe('Yours to do');
+    expect(screen.getByTestId('parked-handback-done').textContent).toBe('I did it');
+    expect(screen.getByTestId('parked-handback-let-neo').textContent).toBe('Let Neo do it this once');
+    const row = screen.getByTestId('parked-approval-item');
+    expect(row.textContent).not.toMatch(/[\p{Script=Han}「」『』（）：，。、；！？“”‘’]/u);
+    // The handlers are untouched: the two buttons still answer user_did_it / allow.
+    fireEvent.click(screen.getByTestId('parked-handback-done'));
+    await waitFor(() => {
+      expect(ipcInvoke).toHaveBeenCalledWith('agent:permission-response', 'perm_hb_en', 'user_did_it', 'session-1');
+    });
+  });
+
+  it('hand-back row in Chinese keeps the current labels', async () => {
+    i18nState.language = 'zh';
+    listParkedApprovals.mockResolvedValue([makeParked({ id: 'perm_hb_zh', handback: true })]);
+    render(<AutomationReviewInbox />);
+    const badge = await screen.findByTestId('parked-handback-badge');
+    expect(badge.textContent).toBe('要你亲手做');
+    expect(screen.getByTestId('parked-handback-done').textContent).toBe('我做完了');
+    expect(screen.getByTestId('parked-handback-let-neo').textContent).toBe('让 Neo 做这一次');
+  });
+
   it('拒绝回传 deny', async () => {
     listParkedApprovals.mockResolvedValueOnce([makeParked({ id: 'perm_req_2' })]).mockResolvedValue([]);
     render(<AutomationReviewInbox />);

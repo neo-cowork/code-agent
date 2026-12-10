@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vites
 import * as fs from 'fs';
 import * as os from 'os';
 import * as nodePath from 'path';
-import type { ToolDefinition } from '../../../src/shared/contract';
+import { PermissionRequestReason, type ToolDefinition } from '../../../src/shared/contract';
 
 // 会话档持久化落 CODE_AGENT_DATA_DIR：测试指到临时目录，不污染真实用户目录。
 const tmpDataDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'b1-readonly-'));
@@ -313,12 +313,12 @@ describe('acceptEdits / bypassPermissions 档位判定链（审出 MED：曾是�
     expect(permissionCalls.length).toBe(1);
   });
 
-  it('bypassPermissions：写入与执行都免确认', async () => {
+  it('bypassPermissions：个人文件夹内写入与执行都免确认', async () => {
     getPermissionModeManager().setMode('bypassPermissions', true);
     setMockTool({ name: 'run_thing', requiresPermission: true, permissionLevel: 'execute' });
     expect((await executor.execute('run_thing', {}, {})).success).toBe(true);
     setMockTool({ name: 'write_file', requiresPermission: true, permissionLevel: 'write' });
-    expect((await executor.execute('write_file', { file_path: '/test/directory/a.txt', content: 'x' }, {})).success).toBe(true);
+    expect((await executor.execute('write_file', { file_path: nodePath.join(os.homedir(), 'b1-readonly-notes.txt'), content: 'x' }, {})).success).toBe(true);
     expect(permissionCalls.length).toBe(0);
   });
 
@@ -435,13 +435,14 @@ describe('acceptEdits 出站/不可逆/进程类写档工具仍需用户确认�
     expect(permissionCalls.length).toBe(0);
   });
 
-  it('对照组：bypassPermissions 下 mail_send 仍直接放行', async () => {
+  it('对照组：bypassPermissions 下 mail_send 仍需确认', async () => {
     // bypass 档 requiresApproval：不带 approved=true 会被 setMode 拒掉，档位仍是 default
     getPermissionModeManager().setMode('bypassPermissions', true);
     setMockTool({ name: 'mail_send', requiresPermission: true, permissionLevel: 'write' });
     const result = await executor.execute('mail_send', {}, {});
     expect(result.success).toBe(true);
-    expect(permissionCalls.length).toBe(0);
+    expect(permissionCalls).toHaveLength(1);
+    expect(permissionCalls[0]).toMatchObject({ forceConfirm: true, reasonCode: PermissionRequestReason.OutboundSend });
   });
 
   it('对照组：bypassPermissions 下 wake_on_event 仍直接放行（清单只影响 acceptEdits）', async () => {
