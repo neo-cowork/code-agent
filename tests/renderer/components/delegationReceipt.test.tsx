@@ -201,6 +201,55 @@ describe('expanded helper result observations', () => {
   const findings = 'Findings are in docs/summary.md.';
   const prose = 'Calling the release team is the next step.\nCalling Write(draft) is an example.';
 
+  it('hides a complete wait_agent observation at the 1,200-character preview cutoff', () => {
+    const previewLimit = 1200;
+    const traceStart = `${findings}\nCalling Write({"file_path":"docs/summary.md","content":"`;
+    const traceEnd = '"})';
+    const preview = traceStart + 'x'.repeat(previewLimit - traceStart.length - traceEnd.length) + traceEnd;
+    const fullReport = `${preview}\nThis line is beyond the preview.`;
+    const output = `Wait results (all done):
+
+✅ [first-helper] coder — completed (100ms)
+   Result: ${fullReport.slice(0, previewLimit)}...
+   Stats: 2 iterations, 1 tools
+✅ [second-helper] explore — completed (200ms)
+   Result: Calling Write(draft)... Follow-up notes are in docs/notes.md.
+   Stats: 1 iterations, 1 tools`;
+    expect(output).toContain('xx"})...');
+    const call: ToolCall = {
+      id: 'wait-preview-cutoff',
+      name: 'wait_agent',
+      arguments: { agentIds: ['first-helper', 'second-helper'] },
+      result: { toolCallId: 'wait-preview-cutoff', success: true, output },
+    };
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-wait_agent'));
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result?.textContent).not.toMatch(/Calling Write\(\{|file_path|x{20}/);
+    expect(result?.textContent).toBe(`${findings}\nCalling Write(draft)... Follow-up notes are in docs/notes.md.`);
+    expect(call.result?.output).toBe(output);
+  });
+
+  it('shortens internal paths in an expanded Explore result and preserves relative paths and URLs', () => {
+    const report = 'See /workspace/docs/summary.md and docs/notes.md. Also see `/workspace/docs/Release Plan.md` and https://example.test/workspace/docs/public.md.';
+    const output = `✅ Explore agent completed\nIterations: 2\nTools used: Read\n\nResult:\n${report}`;
+    const call: ToolCall = {
+      id: 'explore-report-paths',
+      name: 'Explore',
+      arguments: { prompt: 'Summarize the release documents.' },
+      result: { toolCallId: 'explore-report-paths', success: true, output },
+    };
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-Explore'));
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result?.textContent).not.toMatch(/(?:\s|`)\/workspace\//);
+    expect(result?.textContent).toContain('See summary.md and docs/notes.md. Also see `Release Plan.md` and https://example.test/workspace/docs/public.md.');
+    expect(call.result?.output).toBe(output);
+    expect(view.queryByRole('button', { name: /^summary\.md$/ })).toBeNull();
+  });
+
   it.each([
     ['zh', false],
     ['en', false],

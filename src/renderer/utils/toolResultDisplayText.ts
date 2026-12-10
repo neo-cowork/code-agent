@@ -23,6 +23,15 @@ const DOCUMENT_EVIDENCE_TAIL =
 const NEXT_READ_HINT_LINE = /(?:\r?\n)?\[next-read\][^\r\n]*(?=\r?\n|$)/g;
 const NEXT_OFFSET_TAIL =
   /(\r?\n(?:\r?\n)?)nextOffset: (null|\d+)(?=(?:\r?\n\[Full output saved to:[^\r\n]*)?(?:\r?\n\r?\n\[partial\][\s\S]*)?$)/;
+const INTERNAL_PATH_PREFIX = /(?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])/;
+const QUOTED_INTERNAL_PATH = new RegExp(
+  String.raw`(["'\x60])(${INTERNAL_PATH_PREFIX.source}[^\r\n]*?)\1`,
+  'g',
+);
+const BARE_INTERNAL_PATH = new RegExp(
+  String.raw`(^|[\s(<（：，「【、])(${INTERNAL_PATH_PREFIX.source}[^\s"'\x60<>()[\]（）：，。「」【】、]+)`,
+  'g',
+);
 
 function normalizedToolName(toolName: string): string {
   return toolName.trim().toLowerCase().replace(/[_-]/g, '');
@@ -43,7 +52,7 @@ function cleanPaginationText(
   ));
 }
 
-function isHelperCallObservation(line: string): boolean {
+function isHelperCallObservation(line: string, waitPreview: boolean): boolean {
   const prefix = /^[ \t]*Calling [\w.-]+\((?=\{(?:"|}|$))/.exec(line);
   if (!prefix) return false;
 
@@ -51,17 +60,29 @@ function isHelperCallObservation(line: string): boolean {
   // when looking for the closing parenthesis, including a string cut off by truncation.
   const payload = line.slice(prefix[0].length);
   for (const token of payload.matchAll(/"(?:[^"\\]|\\.)*(?:"|\\?$)|(\))/g)) {
-    if (token[1]) return payload.slice(token.index + 1).trim() === '';
+    if (!token[1]) continue;
+    const suffix = payload.slice(token.index + 1).trim();
+    // wait_agent appends an ellipsis even when its cutoff lands right after a complete call.
+    return suffix === '' || (waitPreview && suffix === '...');
   }
   return true;
+}
+
+function displayExplorePaths(text: string): string {
+  const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
+  return text
+    .replace(QUOTED_INTERNAL_PATH, (_match, quote: string, path: string) => `${quote}${basename(path)}${quote}`)
+    .replace(BARE_INTERNAL_PATH, (_match, prefix: string, path: string) => `${prefix}${basename(path)}`);
 }
 
 function cleanHelperResult(text: string, toolName: string): string {
   const lines = text.split(/\r?\n/);
   const report = lines.filter((line) => !isHelperCallObservation(
     toolName === 'collectagent' ? line.replace(/^Result: /, '') : line,
+    toolName === 'waitagent',
   ));
-  return report.length === lines.length ? text : report.join('\n').trim();
+  const cleaned = report.length === lines.length ? text : report.join('\n').trim();
+  return toolName === 'explore' ? displayExplorePaths(cleaned) : cleaned;
 }
 
 /** Keeps model-facing tool output intact while hiding its internal protocol markers in the expanded card. */
