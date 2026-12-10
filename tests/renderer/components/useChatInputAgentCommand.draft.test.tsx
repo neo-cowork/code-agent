@@ -108,7 +108,7 @@ describe('useChatInputAgentCommand · chip-opened picker draft preservation', ()
   });
 
   it('chip-click expert switch preserves the unsent draft and never persists /agent', async () => {
-    const draft = "Draft a one-page Friday team retrospective agenda from this week's notes";
+    const draft = "Send the design review action items to /design";
     const { hook, spies } = setupHarness(draft);
     await flushDraftDebounce();
     expect(readComposerDraft(DRAFT_KEY)).toBe(draft);
@@ -144,31 +144,32 @@ describe('useChatInputAgentCommand · chip-opened picker draft preservation', ()
     expect(readComposerDraft(DRAFT_KEY)).toBe(draft);
   });
 
-  it('chip-click followed by Escape closes the picker without clearing or discarding the draft', async () => {
-    const draft = 'Keep this unsent planning note intact';
-    const { hook, spies } = setupHarness(draft);
-    await flushDraftDebounce();
+  it.each(['Send the design review notes to /design', '/', '/agent 青禾'])(
+    'Escape closes the chip picker without clearing or discarding %j',
+    async (draft) => {
+      const { hook, spies } = setupHarness(draft);
+      await flushDraftDebounce();
 
-    act(() => {
-      hook.result.current.agentCommand.openAgentCommand();
-    });
-    expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(true);
+      act(() => {
+        hook.result.current.agentCommand.openAgentCommand();
+      });
+      expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(true);
 
-    const event = keyEvent({ key: 'Escape', keyCode: 27 });
-    let handled: boolean | undefined;
-    act(() => {
-      handled = hook.result.current.agentCommand.handleAutocompleteKeyDown(event);
-    });
+      const event = keyEvent({ key: 'Escape', keyCode: 27 });
+      let handled: boolean | undefined;
+      act(() => {
+        handled = hook.result.current.agentCommand.handleAutocompleteKeyDown(event);
+      });
 
-    expect(handled).toBe(true);
-    expect(event.preventDefault).toHaveBeenCalled();
-    expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(false);
-    expect(hook.result.current.value).toBe(draft);
-    expect(spies.onComposerDraftDiscarded).not.toHaveBeenCalled();
-    await flushDraftDebounce();
-    expect(localStorage.getItem(DRAFT_KEY) ?? '').not.toContain('/agent');
-    expect(readComposerDraft(DRAFT_KEY)).toBe(draft);
-  });
+      expect(handled).toBe(true);
+      expect(event.preventDefault).toHaveBeenCalled();
+      expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(false);
+      expect(hook.result.current.value).toBe(draft);
+      expect(spies.onComposerDraftDiscarded).not.toHaveBeenCalled();
+      await flushDraftDebounce();
+      expect(readComposerDraft(DRAFT_KEY)).toBe(draft);
+    },
+  );
 
   it('typed /agent plus a Chinese expert query still selects on Enter and strips the prefix', () => {
     const { hook, spies } = setupHarness('/agent 青禾');
@@ -192,14 +193,14 @@ describe('useChatInputAgentCommand · chip-opened picker draft preservation', ()
     const { hook } = setupHarness('/');
 
     act(() => {
-      hook.result.current.agentCommand.openAgentCommand();
+      hook.result.current.agentCommand.openAgentCommandFromSlash();
     });
 
     expect(hook.result.current.value).toBe('/agent ');
     expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(true);
   });
 
-  it('chip-click from a leading /agent draft opens the full picker and consuming the command keeps trailing content', () => {
+  it('chip-click from a leading /agent draft opens the full picker and preserves the entire draft', () => {
     const { hook, spies } = setupHarness('/agent xyzzy please keep this note');
 
     act(() => {
@@ -213,7 +214,8 @@ describe('useChatInputAgentCommand · chip-opened picker draft preservation', ()
     });
 
     expect(spies.setActiveAgentId).toHaveBeenCalledWith('qinghe');
-    expect(hook.result.current.value).toBe('please keep this note');
+    expect(hook.result.current.value).toBe('/agent xyzzy please keep this note');
+    expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(false);
   });
 
   it('chip-click from a single-token /agent query still opens the full picker', () => {
@@ -231,7 +233,7 @@ describe('useChatInputAgentCommand · chip-opened picker draft preservation', ()
     const { hook, spies } = setupHarness('整理周五复盘 /选择');
 
     act(() => {
-      hook.result.current.agentCommand.openAgentCommand();
+      hook.result.current.agentCommand.openAgentCommandFromSlash();
     });
     expect(hook.result.current.value).toBe('整理周五复盘 /选择');
     expect(hook.result.current.agentCommand.isAgentCommandAutocompleteOpen).toBe(true);
