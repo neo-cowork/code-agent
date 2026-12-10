@@ -4,6 +4,7 @@
 // 新增文案集中在这里——独立文件避免 zh.ts/en.ts 撞 max-lines(1000) 门。
 // ============================================================================
 
+import { PermissionRequestReason, permissionReasonText } from '@shared/contract/permission';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 
 export const decisionCardZh = {
@@ -51,6 +52,11 @@ export const decisionCardZh = {
       consequenceFolderReadWrite: '将查看和修改文件夹 {target} 中的文件。',
       consequenceFolderUnknown: '将访问文件夹 {target} 中的文件。',
       reasonLine: '原因：{reason}',
+      fullAccessReasons: {
+        [PermissionRequestReason.FileWriteOutsideHome]: '这会写入你的个人文件夹以外的位置。完全访问权限仍会在写入前询问你。',
+        [PermissionRequestReason.ProtectedSettingsWrite]: '这会更改关系到 Neo 设置和权限安全的文件。完全访问权限仍会在更改前询问你。',
+        [PermissionRequestReason.OutboundSend]: '这会向他人或外部服务发送信息。完全访问权限仍会在发送前询问你。',
+      },
       consequenceReadOutside: '只读取 {target}，不会修改。',
       detailWebText: '内容',
       detailWebTarget: '目标元素',
@@ -458,6 +464,11 @@ export const decisionCardEn: typeof decisionCardZh = {
       consequenceFolderReadWrite: 'Will view and change files in {target}.',
       consequenceFolderUnknown: 'Will access files in {target}.',
       reasonLine: 'Reason: {reason}',
+      fullAccessReasons: {
+        [PermissionRequestReason.FileWriteOutsideHome]: permissionReasonText(PermissionRequestReason.FileWriteOutsideHome),
+        [PermissionRequestReason.ProtectedSettingsWrite]: permissionReasonText(PermissionRequestReason.ProtectedSettingsWrite),
+        [PermissionRequestReason.OutboundSend]: permissionReasonText(PermissionRequestReason.OutboundSend),
+      },
       consequenceReadOutside: 'Only reads {target}, will not modify.',
       detailWebText: 'Text',
       detailWebTarget: 'Target',
@@ -816,3 +827,10 @@ export const decisionCardEn: typeof decisionCardZh = {
     },
   },
 };
+
+export function fullAccessReasonText(
+  reasonCode: PermissionRequestReason | undefined,
+  copy: Partial<Record<PermissionRequestReason, string>>,
+): string | undefined {
+  return reasonCode ? copy[reasonCode] : undefined;
+}
