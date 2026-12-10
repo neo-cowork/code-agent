@@ -23,7 +23,6 @@ import type { PermissionRequest, ApprovalLevel } from './types';
 import type { PermissionRequest as ContractPermissionRequest, PermissionResponse } from '@shared/contract';
 import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
-import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { describeApproval } from './describeApproval';
 import { fullAccessReasonText } from '../../i18n/decisionCard';
 import { useI18n } from '../../hooks/useI18n';
@@ -477,7 +476,7 @@ export function PermissionCard({
   const deleteName = singleFileDeleteName(request);
   const shellTitle = deleteName ? p.titleDeleteFile.replace('{name}', () => deleteName) : p.titleCommand;
   const title = handback
-    ? NL_RULE_K2_TEXT.card.title
+    ? p.handback.title
     : connector ? p.titleExternal : (sandboxEscalation
     ? p.sandboxEscalationTitle
     : described.dedicatedBrowserCard
@@ -507,9 +506,9 @@ export function PermissionCard({
       ? <ListTodo size={20} />
       : editable ? <Mail size={20} /> : described.icon;
   const question = handback
-    ? NL_RULE_K2_TEXT.card.question
+    ? p.handback.question
     : connectorQuestion ?? (sandboxEscalation
-    ? sandboxEscalationQuestion(request.reason, permissionSummary(request, t))
+    ? sandboxEscalationQuestion(request.reason, permissionSummary(request, t, language))
     : appGrantCard && !isDangerous
     ? p.computerApp.question.replace('{app}', request.details.targetApp?.name ?? '')
     : isMeetingCreate
@@ -552,8 +551,8 @@ export function PermissionCard({
   ) : undefined;
   const visibleOptions: DecisionOption[] = handback
     ? [
-        { id: 'user_did_it', label: NL_RULE_K2_TEXT.card.userDidIt, description: NL_RULE_K2_TEXT.card.userDidItDesc, shortcut: 'y' },
-        { id: 'once', label: NL_RULE_K2_TEXT.card.letNeoOnce, description: NL_RULE_K2_TEXT.card.letNeoOnceDesc },
+        { id: 'user_did_it', label: p.handback.userDidIt, description: p.handback.userDidItDesc, shortcut: 'y' },
+        { id: 'once', label: p.handback.letNeoOnce, description: p.handback.letNeoOnceDesc },
       ]
     : sandboxEscalation
     ? [
@@ -663,7 +662,7 @@ export function PermissionCard({
           {/* N-PERM-NL-RULES-K2 handback：两种选择都不算失败，任务会继续往下走 */}
           {handback && (
             <p className="text-xs leading-relaxed text-zinc-400" data-testid="handback-note">
-              {NL_RULE_K2_TEXT.card.note}
+              {p.handback.note}
             </p>
           )}
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}
