@@ -4,10 +4,12 @@
 //   3. terminal_read 禁止把原始 ANSI 全量塞进上下文（strip + 尾部 N 行）。
 // 外加：密码 prompt 拒填。
 
+import { homedir } from 'node:os';
+import { join, parse } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanUseToolFn, ToolContext, ToolModule, ToolResult } from '../../../src/host/protocol/tools';
 import type { PermissionRequestData } from '../../../src/host/tools/types';
-import type { RequestPermissionResult } from '../../../src/shared/contract/permission';
+import { PermissionRequestReason, type RequestPermissionResult } from '../../../src/shared/contract/permission';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 
 interface FakeSession {
@@ -342,6 +344,60 @@ describe('terminal_write through ToolExecutor and the protocol registry', () => 
       type: 'dangerous_command',
       details: { grantEligible: false },
     });
+    expect(result.success).toBe(false);
+    expect(written).toEqual([]);
+  });
+});
+
+describe('terminal_write in Full access through ToolExecutor', () => {
+  const source = join(homedir(), 'terminal-test-source.txt');
+  const inHome = join(homedir(), 'terminal-test-destination.txt');
+  const outsideHome = join(parse(homedir()).root, 'neo-terminal-test', 'destination.txt');
+  const copy = (destination: string) => `cp ${JSON.stringify(source)} ${JSON.stringify(destination)}`;
+
+  async function execute(input: string, mode: 'bypassPermissions' | 'default') {
+    const requestPermission = vi.fn<(request: PermissionRequestData) => Promise<RequestPermissionResult>>()
+      .mockResolvedValue({ approved: false, denialSource: 'user' });
+    const executor = new ToolExecutor({
+      workingDirectory: '/tmp',
+      permissionModeOverride: mode,
+      requestPermission,
+    });
+    executor.setAuditEnabled(false);
+    const result = await executor.execute('terminal_write', { input }, { sessionId: 'chat-1' });
+    return { result, requestPermission };
+  }
+
+  it('reuses the classifier approval for a copy inside home', async () => {
+    const input = copy(inHome);
+    const { result, requestPermission } = await execute(input, 'bypassPermissions');
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(result.success).toBe(true);
+    expect(written).toEqual([{ sessionId: 'chat-1', data: `${input}\r` }]);
+  });
+
+  it('still asks for a dangerous terminal operation', async () => {
+    const { result, requestPermission } = await execute(`rm ${JSON.stringify(inHome)}`, 'bypassPermissions');
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(requestPermission.mock.calls[0][0]).toMatchObject({ type: 'dangerous_command' });
+    expect(result.success).toBe(false);
+    expect(written).toEqual([]);
+  });
+
+  it('still asks before a terminal write outside home', async () => {
+    const { result, requestPermission } = await execute(copy(outsideHome), 'bypassPermissions');
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(requestPermission.mock.calls[0][0]).toMatchObject({
+      reasonCode: PermissionRequestReason.FileWriteOutsideHome,
+      forceConfirm: true,
+    });
+    expect(result.success).toBe(false);
+    expect(written).toEqual([]);
+  });
+
+  it('still asks for the copy in default mode', async () => {
+    const { result, requestPermission } = await execute(copy(inHome), 'default');
+    expect(requestPermission).toHaveBeenCalledTimes(1);
     expect(result.success).toBe(false);
     expect(written).toEqual([]);
   });
