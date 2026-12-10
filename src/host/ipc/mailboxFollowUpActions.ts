@@ -3,9 +3,11 @@ import { isMailboxFollowUpDate, type MailboxFollowUpView } from '../../shared/co
 import { normalizeReferences } from '../connectors/mailbox/messageHeaders';
 import { readSendCapableRoleIds } from '../cron/cronMailboxForwardJob';
 import {
+  claimMailboxFollowUpNudgeSend,
   markMailboxFollowUpNudgeSent,
   readMailboxFollowUp,
   readMailboxFollowUpSendSource,
+  releaseMailboxFollowUpNudgeSend,
   updateMailboxFollowUp,
 } from '../cron/mailboxFollowUpStore';
 import { createLogger } from '../services/infra/logger';
@@ -72,24 +74,38 @@ export async function mailboxFollowUpSend(payload: unknown): Promise<MailboxFoll
     ...(references[0] ? { inReplyTo: references[0] } : {}),
     ...(references.length > 0 ? { references } : {}),
   };
+  let claim: string | null = null;
+  let sent = false;
   const executor = new ToolExecutor({
     workingDirectory: orchestrator.getWorkingDirectory(),
     ledgerOrigin: 'desktop',
     forcePermissionHandler: true,
-    requestPermission: (request) => orchestrator.requestInteractiveToolPermission({
-      ...request,
-      forceConfirm: true,
-      outsideAgentTurn: true,
-    }),
+    requestPermission: async (request) => {
+      const decision = await orchestrator.requestInteractiveToolPermission({
+        ...request,
+        forceConfirm: true,
+        outsideAgentTurn: true,
+      });
+      if (!decision.approved || decision.userDidIt) return decision;
+      claim = claimMailboxFollowUpNudgeSend(sessionId, id);
+      return claim ? decision : { approved: false, denialSource: 'fail-closed' };
+    },
   });
   try {
     const result = await executor.execute('mail_send', args, { sessionId });
-    if (!result.success) return null;
+    if (!claim || !result.success || result.metadata?.sent !== true) return null;
+    sent = true;
     const messageId = typeof result.metadata?.messageId === 'string' ? result.metadata.messageId : null;
-    markMailboxFollowUpNudgeSent(sessionId, id, messageId);
+    if (!markMailboxFollowUpNudgeSent(sessionId, id, claim, messageId)) {
+      logger.warn('mailbox follow-up send receipt could not be saved');
+      return null;
+    }
     return readMailboxFollowUp(sessionId, id, capable);
   } catch (error) {
     logger.warn(`mailbox follow-up send failed code=${error instanceof Error ? error.name : typeof error}`);
     return null;
+  } finally {
+    // If SMTP succeeded but the receipt could not be saved, retain the claim to prevent another send.
+    if (claim && !sent) releaseMailboxFollowUpNudgeSend(sessionId, id, claim);
   }
 }

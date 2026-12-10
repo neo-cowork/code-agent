@@ -80,6 +80,8 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
   let messages: string[] = [];
   let recipients: string[][] = [];
   let sendMailCalls = 0;
+  let beforeSmtpAcknowledgment: (() => Promise<void>) | undefined;
+  let rejectSmtpSender = false;
   let transportSpy: ReturnType<typeof vi.spyOn> | null = null;
   let orchestrator: AgentOrchestrator;
   let dataDir = '';
@@ -103,6 +105,8 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
     messages = [];
     recipients = [];
     sendMailCalls = 0;
+    beforeSmtpAcknowledgment = undefined;
+    rejectSmtpSender = false;
     state.db = new Database(':memory:');
     state.db.pragma('foreign_keys = ON');
     applySchema(state.db, createLogger('MailboxFollowUpSendTest'));
@@ -164,13 +168,21 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
         if (auth.username === ADDRESS && auth.password === CODE) callback(null, { user: auth.username });
         else callback(new Error('invalid'));
       },
+      onMailFrom(_address, _session, callback) {
+        if (rejectSmtpSender) callback(new Error('sender rejected'));
+        else callback();
+      },
       onData(stream, session, callback) {
         const chunks: Buffer[] = [];
         stream.on('data', (chunk: Buffer) => chunks.push(chunk));
         stream.on('end', () => {
           messages.push(Buffer.concat(chunks).toString('utf8'));
           recipients.push(session.envelope.rcptTo.map((rcpt) => rcpt.address));
-          callback();
+          if (beforeSmtpAcknowledgment) {
+            void beforeSmtpAcknowledgment().then(() => callback(), callback);
+          } else {
+            callback();
+          }
         });
       },
     });
@@ -305,6 +317,78 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
     expect(saved.status).toBe('open');
     expect(saved.nudge_sent_at).not.toBeNull();
     expect(JSON.parse(saved.message_ids)).toEqual(['m1@example.com', 'm0@example.com', bare]);
+  }, 30000);
+
+  it('sends only once when two approvals for the same follow-up are granted', async () => {
+    const id = seed();
+    const payload = { sessionId: SESSION_ID, id };
+    const { pending: first, request } = await raise(payload);
+    const second = action('mailboxFollowUpSend', payload);
+    await vi.waitFor(() => {
+      expect(orchestrator.getPendingPermissionRequests()).toHaveLength(2);
+    }, { timeout: 15000 });
+    const other = orchestrator.getPendingPermissionRequests().find((item) => item.id !== request.id)!;
+    expect(sendMailCalls).toBe(0);
+    orchestrator.handlePermissionResponse(request.id, 'allow');
+    orchestrator.handlePermissionResponse(other.id, 'allow');
+    const responses = await Promise.all([first, second]);
+    expect(sendMailCalls).toBe(1);
+    expect(messages).toHaveLength(1);
+    expect(responses.filter((response) => response.data != null)).toHaveLength(1);
+    expect(row(id).nudge_sent_at).not.toBeNull();
+  }, 30000);
+
+  it('does not send if the follow-up closes while awaiting approval', async () => {
+    const id = seed();
+    const payload = { sessionId: SESSION_ID, id };
+    const { pending, request } = await raise(payload);
+    await expect(action('mailboxFollowUpReceived', payload)).resolves.toMatchObject({
+      success: true, data: { status: 'closed' },
+    });
+    orchestrator.handlePermissionResponse(request.id, 'allow');
+    await pending;
+    expect(sendMailCalls).toBe(0);
+    expect(row(id)).toMatchObject({ status: 'closed', nudge_sent_at: null });
+  }, 30000);
+
+  it('records the successful send if the follow-up closes during SMTP', async () => {
+    const id = seed();
+    const payload = { sessionId: SESSION_ID, id };
+    beforeSmtpAcknowledgment = async () => {
+      await expect(action('mailboxFollowUpReceived', payload)).resolves.toMatchObject({
+        success: true, data: { status: 'closed' },
+      });
+      expect(row(id).nudge_sent_at).toBeNull();
+    };
+    const { pending, request } = await raise(payload);
+    orchestrator.handlePermissionResponse(request.id, 'allow');
+    await pending;
+    expect(sendMailCalls).toBe(1);
+    expect(messages).toHaveLength(1);
+    const sentId = messages[0].match(/^Message-ID:\s*(<[^>\r\n]+>)/im)?.[1] ?? '';
+    const saved = row(id);
+    expect(saved.status).toBe('closed');
+    expect(saved.nudge_sent_at).not.toBeNull();
+    expect(JSON.parse(saved.message_ids)).toEqual(['m1@example.com', 'm0@example.com', messageIds(sentId)[0]]);
+  }, 30000);
+
+  it('releases the send claim on SMTP rejection so a new approval can retry', async () => {
+    const id = seed();
+    const payload = { sessionId: SESSION_ID, id };
+    rejectSmtpSender = true;
+    const first = await raise(payload);
+    orchestrator.handlePermissionResponse(first.request.id, 'allow');
+    await expect(first.pending).resolves.toMatchObject({ success: true, data: null });
+    expect(sendMailCalls).toBe(1);
+    expect(messages).toHaveLength(0);
+    expect(row(id).nudge_sent_at).toBeNull();
+
+    rejectSmtpSender = false;
+    const retry = await raise(payload);
+    orchestrator.handlePermissionResponse(retry.request.id, 'allow');
+    await expect(retry.pending).resolves.toMatchObject({ success: true, data: { nudgeSent: true } });
+    expect(sendMailCalls).toBe(2);
+    expect(messages).toHaveLength(1);
   }, 30000);
 
   it('rejects a direct send for an expert excluded by readSendCapableRoleIds without calling ToolExecutor', async () => {

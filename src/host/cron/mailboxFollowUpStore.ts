@@ -206,25 +206,45 @@ export function readMailboxFollowUpSendSource(sessionId: string, id: string): Ma
   };
 }
 
+export function claimMailboxFollowUpNudgeSend(sessionId: string, id: string): string | null {
+  const claim = randomUUID();
+  const result = db().prepare(`
+    UPDATE mailbox_follow_ups SET nudge_send_claim = ?
+    WHERE id = ? AND session_id = ? AND status = 'open' AND nudged_at IS NOT NULL
+      AND nudge_sent_at IS NULL AND nudge_send_claim IS NULL
+  `).run(claim, id, sessionId);
+  return result.changes === 1 ? claim : null;
+}
+
+export function releaseMailboxFollowUpNudgeSend(sessionId: string, id: string, claim: string): void {
+  db().prepare(`
+    UPDATE mailbox_follow_ups SET nudge_send_claim = NULL
+    WHERE id = ? AND session_id = ? AND nudge_send_claim = ?
+  `).run(id, sessionId, claim);
+}
+
 export function markMailboxFollowUpNudgeSent(
   sessionId: string,
   id: string,
+  claim: string,
   sentMessageId: string | null,
   updatedAt?: number,
 ): boolean {
-  const row = db().prepare(`
+  const connection = db();
+  // A reply can close tracking while SMTP is in flight. The claim still owns the send receipt.
+  const row = connection.prepare(`
     SELECT message_ids FROM mailbox_follow_ups
-    WHERE id = ? AND session_id = ? AND status = 'open' AND nudged_at IS NOT NULL AND nudge_sent_at IS NULL
-  `).get(id, sessionId) as { message_ids: string } | undefined;
+    WHERE id = ? AND session_id = ? AND nudge_send_claim = ?
+  `).get(id, sessionId, claim) as { message_ids: string } | undefined;
   if (!row) return false;
   const ids = jsonStringList(row.message_ids);
   const bare = sentMessageId ? messageIds(sentMessageId)[0] : undefined;
   if (bare && !ids.includes(bare)) ids.push(bare);
   const at = updatedAt ?? Date.now();
-  return db().prepare(`
-    UPDATE mailbox_follow_ups SET nudge_sent_at = ?, message_ids = ?, updated_at = ?
-    WHERE id = ? AND session_id = ? AND status = 'open' AND nudged_at IS NOT NULL AND nudge_sent_at IS NULL
-  `).run(at, JSON.stringify(ids), at, id, sessionId).changes === 1;
+  return connection.prepare(`
+    UPDATE mailbox_follow_ups SET nudge_sent_at = ?, message_ids = ?, updated_at = ?, nudge_send_claim = NULL
+    WHERE id = ? AND session_id = ? AND nudge_send_claim = ?
+  `).run(at, JSON.stringify(ids), at, id, sessionId, claim).changes === 1;
 }
 
 export function updateMailboxFollowUp(

@@ -18,6 +18,7 @@ export function applyMailboxFollowUpsSchema(db: BetterSqlite3.Database): void {
       nudged_at INTEGER,
       nudge_draft TEXT,
       nudge_sent_at INTEGER,
+      nudge_send_claim TEXT,
       status TEXT NOT NULL CHECK (status IN ('open', 'closed', 'deleted')),
       closed_reason TEXT CHECK (closed_reason IN ('reply', 'stopped')),
       created_at INTEGER NOT NULL,
