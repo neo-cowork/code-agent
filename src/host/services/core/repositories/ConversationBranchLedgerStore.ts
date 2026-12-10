@@ -165,7 +165,17 @@ export function foldConversationReplayEvents(
           const rewindId = String(payload.rewindId ?? '');
           const open = openRewinds[openRewinds.length - 1];
           if (open?.rewindId === rewindId) {
-            activeOrdinals.push(...open.hiddenOrdinals);
+            // Put each restored ordinal back before later notes. Do not sort:
+            // a pre-anchor message_revision keeps its slot even when its
+            // ordinal number is greater than the restored suffix.
+            for (const restoredOrdinal of open.hiddenOrdinals) {
+              if (activeOrdinals.includes(restoredOrdinal)) continue;
+              let insertAt = activeOrdinals.length;
+              while (insertAt > 0 && activeOrdinals[insertAt - 1] > restoredOrdinal) {
+                insertAt -= 1;
+              }
+              activeOrdinals.splice(insertAt, 0, restoredOrdinal);
+            }
             openRewinds.pop();
           }
         }

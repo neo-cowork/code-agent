@@ -282,6 +282,80 @@ describe('ConversationBranchRepository', () => {
     expect(totalChanges(db)).toBe(before);
   });
 
+  it('restores a rewound reply before later notes so the same anchor can rewind again', () => {
+    for (const [id, role, content, timestamp] of [
+      ['u1', 'user', 'propose a community book-club title', 10],
+      ['a1', 'assistant', 'Saturday Readers', 20],
+      ['u2', 'user', 'shorten that title to four characters', 30],
+      ['a2', 'assistant', 'Read', 40],
+    ] as const) {
+      repository.appendMessage({
+        sessionId: 'source',
+        boundary,
+        message: { id, role, content, timestamp },
+        idempotencyKey: `append-${id}`,
+      });
+    }
+    repository.recordMessageRevision({
+      sessionId: 'source',
+      boundary,
+      targetMessageId: 'a1',
+      revisedMessage: { id: 'a1', role: 'assistant', content: 'Saturday Readers revised', timestamp: 21 },
+      idempotencyKey: 'revise-a1',
+      reason: 'keep the pre-anchor revision slot',
+    });
+
+    repository.recordRewind({
+      sessionId: 'source',
+      boundary,
+      anchorMessageId: 'u2',
+      hiddenMessageIds: ['a2'],
+      rewindId: 'rewind-1',
+      idempotencyKey: 'rewind-1',
+      createdAt: 50,
+    });
+    repository.appendMessage({
+      sessionId: 'source',
+      boundary,
+      message: { id: 'note-checkout', role: 'system', content: 'Turn checkout success', timestamp: 60 },
+      idempotencyKey: 'append-note-checkout',
+      createdAt: 60,
+    });
+    repository.recordRewindRestore({
+      sessionId: 'source',
+      boundary,
+      rewindId: 'rewind-1',
+      idempotencyKey: 'restore-rewind-1',
+      createdAt: 70,
+    });
+    repository.appendMessage({
+      sessionId: 'source',
+      boundary,
+      message: { id: 'note-redo', role: 'system', content: 'Turn Redo success', timestamp: 80 },
+      idempotencyKey: 'append-note-redo',
+      createdAt: 80,
+    });
+
+    expect(repository.replay('source', boundary).messages.map((message) => message.projectedMessageId))
+      .toEqual(['u1', 'a1', 'u2', 'a2', 'note-checkout', 'note-redo']);
+
+    const second = repository.recordRewind({
+      sessionId: 'source',
+      boundary,
+      anchorMessageId: 'u2',
+      hiddenMessageIds: ['a2', 'note-checkout', 'note-redo'],
+      rewindId: 'rewind-2',
+      idempotencyKey: 'rewind-2',
+      createdAt: 90,
+    });
+
+    expect(second.hiddenMessageIds).toEqual(['a2', 'note-checkout', 'note-redo']);
+    expect(repository.replay('source', boundary).messages.map((message) => message.projectedMessageId))
+      .toEqual(['u1', 'a1', 'u2']);
+    expect(repository.replay('source', boundary).messages.map((message) => message.message.content))
+      .toEqual(['propose a community book-club title', 'Saturday Readers revised', 'shorten that title to four characters']);
+  });
+
   it('compares branches, traces shared provenance, and stores evaluation attribution as events', () => {
     repository.appendMessage({
       sessionId: 'source',
