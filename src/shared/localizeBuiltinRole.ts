@@ -56,15 +56,23 @@ const BUILTIN_EN_NAME_TO_ZH: Readonly<Record<string, string>> = Object.fromEntri
 );
 
 const LEGACY_ROLE_CADENCE_DESCRIPTION = /^角色主动性：/;
-const ROLE_CADENCE_DESCRIPTION_ZH = /^[^\r\n]+ 定时醒来巡检，有值得你知道的事再告诉你$/;
-const ROLE_CADENCE_DESCRIPTION_EN = /^[^\r\n]+ checks in on schedule and tells you when something is worth knowing$/;
+const ROLE_CADENCE_DESCRIPTION_ZH = /^[^\r\n。！？.!?]+ 定时醒来巡检，有值得你知道的事再告诉你$/;
+const ROLE_CADENCE_DESCRIPTION_EN = /^[^\r\n。！？.!?]+ checks in on schedule and tells you when something is worth knowing$/;
 
 /** Bidirectional display mapping for stored built-in role names (e.g. `[Cadence] <name>`). */
-export function localizeStoredBuiltinRoleName(stored: string, lang: string): string {
+export function localizeStoredBuiltinRoleName(stored: string, lang: string, roleId?: string): string {
   if (lang === 'en') {
+    if (roleId !== undefined) {
+      const enName = localizeBuiltinRole(roleId, { name: roleId }, 'en').name;
+      if (enName === roleId) return stored;
+      return stored === roleId || stored === enName ? enName : stored;
+    }
     return localizeBuiltinRole(stored, { name: stored }, 'en').name;
   }
-  return Object.hasOwn(BUILTIN_EN_NAME_TO_ZH, stored) ? BUILTIN_EN_NAME_TO_ZH[stored] : stored;
+  if (!Object.hasOwn(BUILTIN_EN_NAME_TO_ZH, stored)) return stored;
+  const zhId = BUILTIN_EN_NAME_TO_ZH[stored];
+  if (roleId !== undefined && roleId !== zhId) return stored;
+  return zhId;
 }
 
 /** Canonical host/renderer copy for built-in and custom role cadence jobs. */
@@ -82,10 +90,23 @@ export function formatRoleCadenceJobCopy(roleId: string, lang: string): { name: 
   };
 }
 
+/** Matches factory zh/en cadence job names for `roleId` while rejecting user-renamed jobs. */
+export function isFactoryRoleCadenceName(name: string | undefined, roleId: string): boolean {
+  const trimmed = name?.trim();
+  if (!trimmed) return true;
+  return trimmed === formatRoleCadenceJobCopy(roleId, 'zh').name
+    || trimmed === formatRoleCadenceJobCopy(roleId, 'en').name;
+}
+
 /** Matches empty, legacy, or factory zh/en cadence descriptions while rejecting custom user edits. */
-export function isFactoryRoleCadenceDescription(description: string | undefined): boolean {
+export function isFactoryRoleCadenceDescription(description: string | undefined, roleId?: string): boolean {
   const trimmed = description?.trim();
   if (!trimmed) return true;
+  if (roleId !== undefined) {
+    return trimmed === `角色主动性：${roleId} 定时醒来巡检（内部文档）`
+      || trimmed === formatRoleCadenceJobCopy(roleId, 'zh').description
+      || trimmed === formatRoleCadenceJobCopy(roleId, 'en').description;
+  }
   return LEGACY_ROLE_CADENCE_DESCRIPTION.test(trimmed)
     || ROLE_CADENCE_DESCRIPTION_ZH.test(trimmed)
     || ROLE_CADENCE_DESCRIPTION_EN.test(trimmed);

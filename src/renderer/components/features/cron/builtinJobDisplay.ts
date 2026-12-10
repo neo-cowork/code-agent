@@ -109,10 +109,11 @@ export function getBuiltinJobDisplay(
 
 /** Names are display projections; keep the original identity in storage and edit forms. */
 export function getJobDisplayName(
-  job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'> & Partial<Pick<CronJobDefinition, 'metadata'>>,
+  job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'> & Partial<Pick<CronJobDefinition, 'metadata' | 'action'>>,
   language: Language = 'zh',
 ): string {
-  const roleWake = getRoleWakeJobLabel(job.name, language);
+  const roleId = job.action?.type === 'role-wake' ? job.action.roleId : undefined;
+  const roleWake = getRoleWakeJobLabel(job.name, language, true, roleId);
   if (roleWake) return roleWake;
   return humanizeInternalText(getBuiltinJobDisplay(job, language)?.name ?? job.name, language, { omitIds: true }).text;
 }
@@ -123,11 +124,16 @@ const ROLE_WAKE_NAME = /^\[Cadence\]\s+(.+)$/;
  * 角色定时唤醒任务的存储名是 `[Cadence] <roleName>`（host 按当前语言写，展示层再投影到当前 UI 语言）。
  * 展示成「定时唤醒 · <角色>」；withRole=false 给角色自己的页面用（上下文里已经是这个角色）。
  */
-export function getRoleWakeJobLabel(name: string, language: Language, withRole = true): string | null {
+export function getRoleWakeJobLabel(
+  name: string,
+  language: Language,
+  withRole = true,
+  roleId?: string,
+): string | null {
   const match = ROLE_WAKE_NAME.exec(name);
   if (!match) return null;
   const label = language === 'en' ? 'Scheduled wake-up' : '定时唤醒';
-  const roleName = localizeStoredBuiltinRoleName(match[1], language);
+  const roleName = localizeStoredBuiltinRoleName(match[1], language, roleId);
   return withRole ? `${label} · ${roleName}` : label;
 }
 
@@ -145,6 +151,6 @@ export function getRoleWakeJobDescription(
   language: Language,
 ): string | null {
   if (job.action.type !== 'role-wake') return null;
-  if (job.description && !isFactoryRoleCadenceDescription(job.description)) return job.description;
+  if (job.description && !isFactoryRoleCadenceDescription(job.description, job.action.roleId)) return job.description;
   return formatRoleCadenceJobCopy(job.action.roleId, language).description;
 }

@@ -240,5 +240,40 @@ describe('built-in expert localization across firstWake, task folder planning, a
     expect(yingchuanJob.description).toBe('Yingchuan checks in on schedule and tells you when something is worth knowing');
     expect(lanxiJob.name).toBe('[Cadence] Lanxi');
     expect(lanxiJob.description).toBe('My custom growth check-in note');
+
+    // User-renamed job name and prefix-prefixed custom description are preserved across language switches
+    const zhiweiJob = mockCronState.jobs.find((entry) => entry.action.type === 'role-wake' && entry.action.roleId === '数据分析师')!;
+    zhiweiJob.name = '[Cadence] 牧之周报';
+    zhiweiJob.description = '只在工作日。数据分析师 定时醒来巡检，有值得你知道的事再告诉你';
+
+    mockCronState.updateJob.mockClear();
+    mockSettings.value = {
+      ui: { language: 'zh' },
+      roleAssets: {
+        proactivity: {
+          defaultLevel: 'daily',
+          roles: { 牧之: { level: 'daily', cadence: '15 9 * * *' } },
+        },
+      },
+    };
+    await syncCadenceJobs();
+    expect(zhiweiJob.name).toBe('[Cadence] 牧之周报');
+    expect(zhiweiJob.description).toBe('只在工作日。数据分析师 定时醒来巡检，有值得你知道的事再告诉你');
+
+    // Unconfigured ui.language does not overwrite existing localized cadence copy
+    mockCronState.updateJob.mockClear();
+    muzhiZh.name = '[Cadence] Muzhi';
+    muzhiZh.description = 'Muzhi checks in on schedule and tells you when something is worth knowing';
+    mockSettings.value = {
+      roleAssets: {
+        proactivity: {
+          defaultLevel: 'daily',
+          roles: { 牧之: { level: 'daily', cadence: '15 9 * * *' } },
+        },
+      },
+    };
+    await syncCadenceJobs();
+    expect(mockCronState.updateJob).not.toHaveBeenCalled();
+    expect(muzhiZh.name).toBe('[Cadence] Muzhi');
   });
 });

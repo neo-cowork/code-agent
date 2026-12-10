@@ -143,5 +143,30 @@ describe('专家定时醒来任务页（旧任务存的描述也不露内部名�
       expect(text).not.toContain('定时醒来巡检');
     }
   });
+
+  it('does not alias a custom role named Researcher to the built-in 研究员 in zh UI', () => {
+    const customResearcherJob = makeJob({
+      id: 'job-custom-researcher',
+      name: '[Cadence] Researcher',
+      description: 'Researcher 定时醒来巡检，有值得你知道的事再告诉你',
+      action: { type: 'role-wake', roleId: 'Researcher' } as CronJobDefinition['action'],
+      tags: ['role-cadence'],
+    });
+    setLanguage('zh');
+    useCronStore.setState({ jobs: [customResearcherJob], selectedJobId: customResearcherJob.id });
+
+    render(
+      <div>
+        <div data-testid="list-wrap"><CronJobList /></div>
+        <div data-testid="detail-wrap"><CronJobDetail job={customResearcherJob} /></div>
+      </div>,
+    );
+
+    for (const containerId of ['list-wrap', 'detail-wrap'] as const) {
+      const text = screen.getByTestId(containerId).textContent ?? '';
+      expect(text).toContain('定时唤醒 · Researcher');
+      expect(text).not.toContain('定时唤醒 · 研究员');
+    }
+  });
 });
 

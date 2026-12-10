@@ -1,6 +1,10 @@
 import { resolveExplicitAgentOverride } from '../../agent/explicitAgentOverride';
 import { UNATTENDED_TRUST_NOTICE } from '../../../shared/unattendedTrust';
-import { formatRoleCadenceJobCopy, isFactoryRoleCadenceDescription } from '../../../shared/localizeBuiltinRole';
+import {
+  formatRoleCadenceJobCopy,
+  isFactoryRoleCadenceDescription,
+  isFactoryRoleCadenceName,
+} from '../../../shared/localizeBuiltinRole';
 // Role proactivity: cadence/event → budget → wake → decision → history.
 import { createLogger } from '../infra/logger';
 import { ROLE_ASSETS, ROLE_PROACTIVITY, SWARM_GOAL } from '../../../shared/constants';
@@ -632,13 +636,15 @@ export async function syncCadenceJobs(): Promise<{ registered: string[]; removed
   const { getCronService } = await import('../../cron/cronService');
   const cron = getCronService();
 
-  let uiLanguage: 'zh' | 'en' = 'zh';
+  let uiLanguage: 'zh' | 'en' | null = null;
   try {
     const { getConfigService } = await import('../core/configService');
-    uiLanguage = getConfigService().getSettings()?.ui?.language === 'en' ? 'en' : 'zh';
+    const configured = getConfigService().getSettings()?.ui?.language;
+    if (configured === 'en' || configured === 'zh') uiLanguage = configured;
   } catch {
-    // ConfigService 未初始化（测试场景）→ 默认 zh
+    uiLanguage = null;
   }
+  const createLanguage: 'zh' | 'en' = uiLanguage ?? 'zh';
 
   const registered: string[] = [];
   const removed: string[] = [];
@@ -668,28 +674,31 @@ export async function syncCadenceJobs(): Promise<{ registered: string[]; removed
       continue;
     }
 
-    const copy = formatRoleCadenceJobCopy(roleId, uiLanguage);
-
     if (existing) {
       const existingExpression = existing.schedule.type === 'cron' ? existing.schedule.expression : null;
       const scheduleChanged = existingExpression !== cadence;
-      const nameChanged = existing.name !== copy.name;
-      const descriptionChanged = isFactoryRoleCadenceDescription(existing.description)
+      const copy = uiLanguage ? formatRoleCadenceJobCopy(roleId, uiLanguage) : null;
+      const nameChanged = copy !== null
+        && isFactoryRoleCadenceName(existing.name, roleId)
+        && existing.name !== copy.name;
+      const descriptionChanged = copy !== null
+        && isFactoryRoleCadenceDescription(existing.description, roleId)
         && existing.description !== copy.description;
       if (scheduleChanged || nameChanged || descriptionChanged) {
         await cron.updateJob(existing.id, {
           ...(scheduleChanged ? { schedule: { type: 'cron', expression: cadence } } : {}),
-          ...(nameChanged ? { name: copy.name } : {}),
-          ...(descriptionChanged ? { description: copy.description } : {}),
+          ...(nameChanged && copy ? { name: copy.name } : {}),
+          ...(descriptionChanged && copy ? { description: copy.description } : {}),
         });
         if (scheduleChanged) registered.push(roleId);
       }
       continue;
     }
 
+    const createCopy = formatRoleCadenceJobCopy(roleId, createLanguage);
     await cron.createJob({
-      name: copy.name,
-      description: copy.description,
+      name: createCopy.name,
+      description: createCopy.description,
       scheduleType: 'cron',
       schedule: { type: 'cron', expression: cadence },
       action: { type: 'role-wake', roleId },
