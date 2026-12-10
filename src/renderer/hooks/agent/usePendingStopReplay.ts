@@ -30,6 +30,7 @@ import {
   latchInFlightAgentSendStop,
   markInFlightAgentSendStopSettled,
   markLatestUserMessageRunCancelled,
+  releaseInFlightAgentSendCancellingHold,
   requestCancelUntilSettled,
   waitForCancelRetryPoll,
   type CancelSettlementResponse,
@@ -186,9 +187,14 @@ export async function deliverAgentCancel(input: {
           return 'offline';
         }
         // HTTP 非 2xx：明确展示失败行 + 「重试停止」，不得谎报已取消。
+        releaseInFlightAgentSendCancellingHold(sessionId, latchedSend?.generation);
         usePendingStopStore.getState().markFailed(intent);
         if (useAppStore.getState().isSessionProcessing(sessionId)) {
-          useTaskStore.getState().updateSessionState(sessionId, { status: 'running' });
+          const latestState = useTaskStore.getState().sessionStates[sessionId];
+          useTaskStore.getState().updateSessionState(sessionId, {
+            ...latestState,
+            status: 'running',
+          });
         }
         logger.warn('Cancel request failed with HTTP status', {
           sessionId,

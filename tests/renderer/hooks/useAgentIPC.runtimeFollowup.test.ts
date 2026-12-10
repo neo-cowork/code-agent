@@ -3,8 +3,11 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
+import { CANCELLATION_TIMEOUTS } from '../../../src/shared/constants';
+import { recordTransportFailure, takeTransportFailure } from '../../../src/renderer/api/transportFailures';
 import {
   getAgentSendFailureMessage,
+  isNoActiveRunCancelResponse,
   isSessionBusyRunConflict,
   isRuntimeBusyStatus,
 } from '../../../src/renderer/hooks/agent/agentRuntimeFollowup';
@@ -585,5 +588,126 @@ describe('in-flight send-message stop latch and automatic cancel replay', () => 
     ).toHaveLength(1);
     expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
     expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('error');
+  });
+
+  it('bounds latched cancel waiting when agent:send-message never resolves so the session does not stay stuck in cancelling', async () => {
+    resetStores();
+    vi.useFakeTimers();
+    try {
+      let releaseHungSend: (() => void) | undefined;
+      invokeMock.mockImplementation((channel: string) => {
+        if (channel === 'agent:send-message') {
+          return new Promise<undefined>((resolve) => {
+            releaseHungSend = () => resolve(undefined);
+          });
+        }
+        if (channel === 'agent:cancel') {
+          return Promise.resolve({ message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' });
+        }
+        return Promise.resolve(undefined);
+      });
+
+      const hook = renderHook(() => useAgent());
+
+      act(() => {
+        void hook.result.current.sendMessage({
+          sessionId: SESSION_ID,
+          clientMessageId: 'user-hung-send-1',
+          content: 'Draft quarterly roadmap risks',
+        });
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        invokeMock.mock.calls.filter((call) => call[0] === 'agent:send-message'),
+      ).toHaveLength(1);
+
+      let cancelSettled = false;
+      let cancelPromise!: Promise<void>;
+      act(() => {
+        cancelPromise = hook.result.current.cancel().then(() => {
+          cancelSettled = true;
+        });
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(cancelSettled).toBe(false);
+      expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('cancelling');
+
+      // Advance past CANCELLATION_TIMEOUTS.ROUTE_SETTLE_WAIT so bounded exit triggers.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CANCELLATION_TIMEOUTS.ROUTE_SETTLE_WAIT + CANCELLATION_TIMEOUTS.ROUTE_SETTLE_POLL * 2);
+        await cancelPromise;
+      });
+
+      expect(cancelSettled).toBe(true);
+      expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('cancelled');
+      expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
+      releaseHungSend?.();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves running status and startTime on HTTP 500 cancel failure during in-flight send, and excludes non-NO_ACTIVE_RUN codes', async () => {
+    expect(isNoActiveRunCancelResponse({ message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' })).toBe(true);
+    expect(isNoActiveRunCancelResponse({ message: 'No active agent to cancel' })).toBe(true);
+    expect(isNoActiveRunCancelResponse({ message: 'No active run' })).toBe(true);
+    expect(isNoActiveRunCancelResponse({ message: 'No active agent to cancel', code: 'RUN_STILL_ACTIVE' })).toBe(false);
+    expect(isNoActiveRunCancelResponse({ message: 'Cancelled' })).toBe(false);
+
+    resetStores();
+    takeTransportFailure('agent:cancel');
+
+    let releaseSend: (() => void) | undefined;
+    invokeMock.mockImplementation((channel: string) => {
+      if (channel === 'agent:send-message') {
+        return new Promise<undefined>((resolve) => {
+          releaseSend = () => resolve(undefined);
+        });
+      }
+      if (channel === 'agent:cancel') {
+        recordTransportFailure('agent:cancel', 500, 'Internal Server Error');
+        return Promise.resolve(undefined);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const hook = renderHook(() => useAgent());
+
+    let sendPromise!: Promise<unknown>;
+    try {
+      act(() => {
+        sendPromise = hook.result.current.sendMessage({
+          sessionId: SESSION_ID,
+          clientMessageId: 'user-http-500-cancel',
+          content: 'Draft product launch checklist',
+        });
+      });
+      await vi.waitFor(() => {
+        expect(
+          invokeMock.mock.calls.filter((call) => call[0] === 'agent:send-message'),
+        ).toHaveLength(1);
+      });
+      const initialStartTime = useTaskStore.getState().sessionStates[SESSION_ID]?.startTime;
+      expect(typeof initialStartTime).toBe('number');
+
+      await act(async () => {
+        await hook.result.current.cancel();
+      });
+
+      const afterFailedCancel = useTaskStore.getState().sessionStates[SESSION_ID];
+      expect(afterFailedCancel?.status).toBe('running');
+      expect(afterFailedCancel?.startTime).toBe(initialStartTime);
+      expect(usePendingStopStore.getState().entries[SESSION_ID]?.phase).toBe('failed');
+    } finally {
+      takeTransportFailure('agent:cancel');
+      releaseSend?.();
+      await act(async () => {
+        await sendPromise.catch(() => {});
+      });
+    }
   });
 });
