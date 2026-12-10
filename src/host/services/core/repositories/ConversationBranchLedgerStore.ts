@@ -176,22 +176,10 @@ export function foldConversationReplayEvents(
           if (open?.rewindId === rewindId) {
             const restored = open.hiddenOrdinals.filter((ordinal) => !activeOrdinals.includes(ordinal));
             const recordedCut = open.resumeAt;
-            if (typeof recordedCut === 'number') {
-              const resumeAt = Math.min(Math.max(recordedCut, 0), activeOrdinals.length);
-              activeOrdinals.splice(resumeAt, 0, ...restored);
-            } else {
-              // Snapshots written before resumeAt stored only the hidden
-              // ordinals. Put each one before the trailing run of greater
-              // ordinals, and stop at a smaller slot so an older prefix is
-              // not reordered.
-              for (const restoredOrdinal of restored) {
-                let insertAt = activeOrdinals.length;
-                while (insertAt > 0 && activeOrdinals[insertAt - 1] > restoredOrdinal) {
-                  insertAt -= 1;
-                }
-                activeOrdinals.splice(insertAt, 0, restoredOrdinal);
-              }
-            }
+            const resumeAt = typeof recordedCut === 'number'
+              ? Math.min(Math.max(recordedCut, 0), activeOrdinals.length)
+              : activeOrdinals.length;
+            activeOrdinals.splice(resumeAt, 0, ...restored);
             openRewinds.pop();
           }
         }
