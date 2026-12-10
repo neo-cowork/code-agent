@@ -353,6 +353,18 @@ describe('agentAppService missing-attachment turn context', () => {
     },
   );
 
+  it('retains full-width punctuation inside an existing filename', async () => {
+    fs.writeFileSync(path.join(tmpDir, '报告（终稿）.pdf'), 'fixture');
+    await createService().sendMessage({
+      sessionId: 'session-miss-1',
+      content: '分析附件：报告（终稿）.pdf',
+      attachments: [],
+    });
+
+    const options = taskManager.startTask.mock.calls[0]?.[3] as { turnSystemContext?: string[] } | undefined;
+    expect(baselineTurnContextCount(options)).toBe(0);
+  });
+
   it('recognizes a path immediately after a full-width colon without checking file existence', async () => {
     await createService().sendMessage({
       sessionId: 'session-miss-1',
