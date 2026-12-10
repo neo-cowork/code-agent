@@ -31,7 +31,7 @@ const IDLE_PRESERVE_RECENT = 6;
  * - Strip leading indentation from non-code-block lines
  * - Preserve fenced code blocks verbatim
  */
-function compactText(text: string): string {
+export function compactText(text: string): string {
   // Split on code blocks to preserve them
   const segments = text.split(/(```[\s\S]*?```)/);
 
@@ -39,17 +39,17 @@ function compactText(text: string): string {
     // Odd indices are code blocks — leave verbatim
     if (i % 2 === 1) return segment;
 
-    // 1. Collapse 3+ consecutive newlines to 2
-    let result = segment.replace(/\n{3,}/g, '\n\n');
+    // 1. Collapse horizontal whitespace runs (2+ spaces/tabs) to single space
+    let result = segment.replace(/[ \t]{2,}/g, ' ');
 
-    // 2. Collapse horizontal whitespace runs (2+ spaces/tabs) to single space
-    result = result.replace(/[ \t]{2,}/g, ' ');
-
-    // 3. Strip leading whitespace on each line
+    // 2. Strip leading whitespace on each line
     result = result
       .split('\n')
       .map((line) => line.replace(/^[ \t]+/, ''))
       .join('\n');
+
+    // 3. Collapse 3+ consecutive newlines to 2
+    result = result.replace(/\n{3,}/g, '\n\n');
 
     return result;
   });

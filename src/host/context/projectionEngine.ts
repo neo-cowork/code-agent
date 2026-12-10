@@ -4,10 +4,11 @@
 // Design principle: "projection over mutation"
 // - Takes an immutable transcript and a CompressionState
 // - Returns a new array representing the API view — original is NEVER mutated
-// - Projection order: collapses → snips → budgets (pass-through)
+// - Projection order: collapses → snips → microcompacts → budgets (pass-through)
 // ============================================================================
 
 import { CompressionState, type CollapsedSpan } from './compressionState';
+import { compactText } from './layers/microcompact';
 
 export interface ProjectableMessage {
   id: string;
@@ -51,6 +52,13 @@ export class ProjectionEngine {
       }
     }
 
+    const autocompactTargetIds = new Set<string>();
+    for (const commit of state.getCommitsByLayer('autocompact')) {
+      for (const id of commit.targetMessageIds) {
+        autocompactTargetIds.add(id);
+      }
+    }
+
     const result: ProjectableMessage[] = [];
 
     for (const msg of transcript) {
@@ -78,6 +86,18 @@ export class ProjectionEngine {
         result.push({
           ...msg,
           content: '[snipped: message compressed]',
+        });
+        continue;
+      }
+
+      // --- Re-apply microcompacts ---
+      if (
+        snapshot.microcompactedIds.has(projectionId)
+        && !autocompactTargetIds.has(projectionId)
+      ) {
+        result.push({
+          ...msg,
+          content: compactText(msg.content),
         });
         continue;
       }
