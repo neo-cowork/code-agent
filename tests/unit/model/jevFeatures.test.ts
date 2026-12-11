@@ -53,6 +53,7 @@ const FEATURE_ENV_FLAGS: Record<JevFeature, string> = {
   injectionScan: 'CODE_AGENT_JEV_INJECTION_SCAN',
   compaction: 'CODE_AGENT_JEV_COMPACTION',
   router: 'CODE_AGENT_JEV_ROUTER',
+  voiceInterrupt: 'CODE_AGENT_JEV_VOICE_INTERRUPT',
 };
 
 /** 规则层判 null（fallback ask 桶）的探针命令，与 permissionClassifier.jev.test.ts 同源。 */
@@ -310,7 +311,7 @@ describe('getJevStatus', () => {
     expect(status.keyConfigured).toBe(false);
     expect(status.route).toBe(null);
     expect(status.keySource).toBe('none');
-    expect(Object.keys(status.features).sort()).toEqual(['compaction', 'injectionScan', 'permissionClassifier', 'router']);
+    expect(Object.keys(status.features).sort()).toEqual(['compaction', 'injectionScan', 'permissionClassifier', 'router', 'voiceInterrupt']);
     for (const feature of Object.keys(status.features) as JevFeature[]) {
       expect(status.features[feature].flagOn, feature).toBe(true);
       expect(status.features[feature].effective, feature).toBe(false);
