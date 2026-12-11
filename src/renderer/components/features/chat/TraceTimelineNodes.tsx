@@ -17,6 +17,7 @@ import { kindForTurnArtifact } from '../../../utils/deliverables';
 import { iconForKind } from './MessageBubble/DeliverableCardList';
 import { ReceiptRows } from '../../ReceiptRows';
 import { useI18n } from '../../../hooks/useI18n';
+import { getHookEventLabel } from '../../../i18n/hookEventLabels';
 import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
 import { AlertTriangle, ChevronDown, ChevronRight, FileText, Link, Send, Wrench } from 'lucide-react';
@@ -177,20 +178,6 @@ const RoutingEvidenceNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ time
   );
 };
 
-const HOOK_EVENT_LABELS: Record<string, string> = {
-  PreToolUse: 'PreToolUse',
-  PostToolUse: 'PostToolUse',
-  PostToolUseFailure: 'PostToolUseFailure',
-  UserPromptSubmit: 'UserPromptSubmit',
-  SessionStart: 'SessionStart',
-  SessionEnd: 'SessionEnd',
-  PermissionRequest: 'PermissionRequest',
-  PreCompact: 'PreCompact',
-  PostCompact: 'PostCompact',
-  Stop: 'Stop',
-  StopFailure: 'StopFailure',
-};
-
 const HookActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timeline }) => {
   const { t, language } = useI18n();
   const labels = t.turnHooks;
@@ -200,7 +187,7 @@ const HookActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timelin
 
   const sourceLabel = (sources: Array<'global' | 'project'>): string => sources
     .map((source) => (source === 'global' ? labels.sourceGlobal : labels.sourceProject))
-    .join(t.punctuation.listSeparator);
+    .join(labels.nameSeparator);
 
   return (
     <div className={`rounded-lg border px-3 py-2 ${getTimelineContainerClass(timeline.tone)}`}>
@@ -230,8 +217,8 @@ const HookActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timelin
               }`} />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-zinc-200">{(item.names || []).join(t.punctuation.listSeparator) || labels.unnamed}</span>
-                  <WorkbenchPill tone="neutral">{HOOK_EVENT_LABELS[item.event] || item.event}</WorkbenchPill>
+                  <span className="text-zinc-200">{(item.names || []).join(labels.nameSeparator) || labels.unnamed}</span>
+                  <WorkbenchPill tone="neutral">{getHookEventLabel(labels.eventLabels, item.event)}</WorkbenchPill>
                   {item.toolName && <WorkbenchPill tone="neutral">{humanizeInternalText(item.toolName, language).text}</WorkbenchPill>}
                   <WorkbenchPill tone={item.action === 'block' ? 'info' : 'mcp'}>
                     {item.action === 'block' ? labels.blocked : labels.allowed}
