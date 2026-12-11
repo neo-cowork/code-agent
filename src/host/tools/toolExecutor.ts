@@ -183,30 +183,30 @@ async function probeApprovalBrowser(context: ToolContext) {
   return browserPool.peek(context.agentId);
 }
 
-async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext) {
-  if ((tool !== 'Browser' && tool !== 'browser_action')
-    || (params.action !== 'click' && params.action !== 'type') || !params.targetRef) return params;
-
-  // Reference actions take precedence over selectors. Use the snapshot record
-  // from the action's browser, since an object supplied by the model can lie.
+async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext,
+  formSubmit?: { controlLabel?: string }) {
+  if (tool !== 'Browser' && tool !== 'browser_action') return params;
   const { action, text, targetRef } = params;
-  let label: string | undefined;
-  if (params.engine !== 'relay'
+  const referenceAction = (action === 'click' || action === 'type') && targetRef;
+  if (!referenceAction && !formSubmit) return params;
+  const candidates: Array<string | null | undefined> = [formSubmit?.controlLabel];
+  // Read the name from the action's browser because the model can mislabel a reference.
+  if (referenceAction && params.engine !== 'relay'
     && (params.engine === 'managed' || context.executionIntent?.browserSessionMode !== 'desktop')) {
     try {
       const browser = await probeApprovalBrowser(context);
       const tabId = typeof params.tabId === 'string' ? params.tabId : undefined;
-      const resolved = await browser?.resolveTargetRef(targetRef, tabId);
-      const target = resolved?.targetRef;
-      label = [target?.name, target?.textHint, target?.selector]
-        .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
-        .find((value) => value && !/\btref_[\w-]+/iu.test(value));
+      const target = (await browser?.resolveTargetRef(targetRef, tabId))?.targetRef;
+      const snapshotName = formSubmit && target?.name === target?.selector ? undefined : target?.name;
+      candidates.unshift(snapshotName, target?.textHint, formSubmit ? undefined : target?.selector);
     } catch {
       logger.debug('Browser approval preview target reference could not be resolved');
     }
   }
-  // These arguments are only for the redacted, length-limited display preview.
-  return { action, text, targetRef: label };
+  const label = candidates
+    .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
+    .find((value) => value && !/\btref_[\w-]+/iu.test(value));
+  return formSubmit ? { action, formSubmitTarget: label } : { action, text, targetRef: label };
 }
 
 // 规则 matcher.tool 是精确比较：Bash(...) 命令规则只认 'Bash'，用户手写的小写裸
@@ -2125,6 +2125,7 @@ export class ToolExecutor {
       // 的 ask 提升为 medium，避免审批卡同时出现 ask + safe 的冲突标签。
       let commandRiskUnknown = false;
       let deterministicAskReason: string | undefined;
+      let formSubmitPreview: ClassificationResult['formSubmitPreview'];
       let knownAskCommandRisk: 'medium' | undefined;
       if (guardFabricTraceStep) {
         traceBuilder.addStep(
@@ -2270,6 +2271,7 @@ export class ToolExecutor {
                 'Run-scoped permission handler must decide this tool call',
               );
             }
+            formSubmitPreview = classification.formSubmitPreview;
             // 'ask' — collect trace step for permission request
             if (classification.decision === 'ask' && isBashToolName(policyToolName)) {
               const safeRisk = commandValidation?.riskLevel === 'safe';
@@ -2334,7 +2336,7 @@ export class ToolExecutor {
       try {
         const gate = getConfirmationGate();
         const previewArgs = needsUserApproval
-          ? await browserReferencePreviewArgs(executionToolName, params, context)
+          ? await browserReferencePreviewArgs(executionToolName, params, context, formSubmitPreview)
           : params;
         confirmationPreview = gate.buildPreview(executionToolName, previewArgs, {
           workspaceRoot: this.runtimeWorkspace,

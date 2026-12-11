@@ -264,7 +264,7 @@ async function classifyBrowserComputerConsequence(
       if (method !== 'GET' || probe.actionCrossOrigin) {
         const crossOrigin = probe.actionCrossOrigin ? ', cross-origin' : '';
         const reason = `Browser click submits a form (${method} to ${targetHost}${crossOrigin}) and requires confirmation: ${entry.tool}.${entry.action}`;
-        return browserConsequenceDecision(entry, 'ask', reason, startedAt);
+        return { ...browserConsequenceDecision(entry, 'ask', reason, startedAt), formSubmitPreview: { controlLabel: probe.controlLabel } };
       }
       const reason = `Browser click submits a same-origin GET form to ${targetHost}; no confirmation required: ${entry.tool}.${entry.action}`;
       return browserConsequenceDecision(entry, 'approve', reason, startedAt);
@@ -278,7 +278,7 @@ async function classifyBrowserComputerConsequence(
       });
       if (heuristicMatched) {
         const reason = `Browser click may submit a form (target host unknown; live-target probe unavailable) and requires confirmation: ${entry.tool}.${entry.action}`;
-        return browserConsequenceDecision(entry, 'ask', reason, startedAt);
+        return { ...browserConsequenceDecision(entry, 'ask', reason, startedAt), formSubmitPreview: {} };
       }
     }
   }
