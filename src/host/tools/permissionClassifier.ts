@@ -71,8 +71,6 @@ export interface ClassificationResult {
   errorCode?: string;
   /** Trace step for decision transparency (only populated on deny/ask) */
   traceStep?: DecisionStep;
-  /** Display evidence for browser form approvals. */
-  formSubmitPreview?: { controlLabel?: string };
   /**
    * EXTERNAL 风险类标记（B1）：工具是否产生对外可见副作用（发出去收不回，如发邮件/IM 消息）。
    * 与 decision 正交、不改变审批结果——由 resolveToolPermissionClassification 统一打标，

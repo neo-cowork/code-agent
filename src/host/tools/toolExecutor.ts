@@ -2125,7 +2125,7 @@ export class ToolExecutor {
       // 的 ask 提升为 medium，避免审批卡同时出现 ask + safe 的冲突标签。
       let commandRiskUnknown = false;
       let deterministicAskReason: string | undefined;
-      let formSubmitPreview: ClassificationResult['formSubmitPreview'];
+      let formSubmitPreview: { controlLabel?: string } | undefined;
       let knownAskCommandRisk: 'medium' | undefined;
       if (guardFabricTraceStep) {
         traceBuilder.addStep(
@@ -2178,6 +2178,7 @@ export class ToolExecutor {
             launderRetryForcesAsk: escalations.launderRetryForcesAsk,
             directiveMemoryWrite: classifierDirectiveAuthorization,
             browserSubmitProbe: () => probeApprovalBrowser(context),
+            onFormSubmitAsk: (controlLabel) => { formSubmitPreview = { controlLabel }; },
           }), escalations.readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
           // B2 无人值守停车 / B4 target 授权与审计消费）。此处入 traceBuilder 覆盖 deny/ask 路径；
@@ -2271,7 +2272,6 @@ export class ToolExecutor {
                 'Run-scoped permission handler must decide this tool call',
               );
             }
-            formSubmitPreview = classification.formSubmitPreview;
             // 'ask' — collect trace step for permission request
             if (classification.decision === 'ask' && isBashToolName(policyToolName)) {
               const safeRisk = commandValidation?.riskLevel === 'safe';
