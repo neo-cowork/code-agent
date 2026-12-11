@@ -18,6 +18,8 @@ import { isSessionNotAccessibleError } from './sessionAccessRetry';
 import type { AgentRunOptions } from '../../research/types';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
+import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
+import { moveWithheldCompletionNotice, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
 import { withSessionCommandCenterBrain } from '../../app/sessionCommandCenterBrain';
 import { getDatabase } from '../core/databaseService';
@@ -31,6 +33,7 @@ import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMess
 import { relayedInputMetadata } from './relayedInput';
 import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
 import { getReapedSystemPromptReply } from '../../../shared/i18n/sessionTaskSlot';
+import { formatDeleteCompleteReply } from '../../../shared/i18n/deleteIncomplete';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
@@ -48,6 +51,7 @@ const FOREGROUND_WAKE_CONTRACT = [
   '要确认交付物在不在，直接用 ListDirectory 列出它所在的文件夹；要核对内容，用 Read 打开文件。',
   '本轮没有审批次数统计，后台任务自身也看不到是否弹过确认卡（结果摘要里若有审批相关说法切勿采信）；除结果已明确写出的停止原因外，严禁声称或猜测是否请求过审批、是否获批或由谁批准，即使原消息问及审批也只汇报实际完成的动作与产出。',
   '默认只汇报结果；后续步骤需要用户决定时，用一句普通话说明并询问，等待用户下一条消息。即使原请求包含后续步骤，也不要从这一轮开始新的工作或派发任务。',
+  '已完成的删除任务用一句自然的话说明结果，只报文件名，不列多行目录路径。',
   `没有值得告知用户的内容时，只调用 ${WAKE_NOOP_TOOL_NAME}，不要输出任何文字。`,
   '</background_task_hidden_wake>',
 ].join('\n');
@@ -94,6 +98,8 @@ interface WakeTaskManager {
   observeAgentEvents(
     observer: (sessionId: string, event: AgentEvent, taskId?: string) => void,
   ): () => void;
+  /** The wake turn's own completion notice is handled after sendMessage resolves. */
+  whenAgentEventsSettled?(sessionId: string): Promise<void>;
 }
 
 interface WakeLogger {
@@ -368,9 +374,13 @@ export function createForegroundWake(
       // flush 等待 loadSession 时可能已来了更新的结果；保留「最新一次」的既有语义。
       clearPendingTimer(resumedPending);
       resumedPending.flushing = false;
+      moveWithheldCompletionNotice(task.id, existing.task.id);
       pending = existing;
     } else {
-      if (existing) dropPending(existing);
+      if (existing) {
+        dropPending(existing);
+        moveWithheldCompletionNotice(existing.task.id, task.id);
+      }
       pending = resumedPending ?? {
         task,
         status,
@@ -535,12 +545,22 @@ export function createForegroundWake(
     pending?: PendingWake,
   ): Promise<void> => {
     const sessionId = task.sessionId;
+    const manager = dependencies.getTaskManager();
+    // A withheld helper banner stays with this task until an attempt ends without handing it on.
+    const settleWithheldNotice = (reason: string): Promise<void> => settleWakeCompletionNotice({
+      sessionId,
+      taskId: task.id,
+      marks: takeWithheldCompletionNoticeMarks(sessionId, task.id),
+      reason,
+      logger: dependencies.logger,
+      whenAgentEventsSettled: () => manager.whenAgentEventsSettled?.(sessionId) ?? Promise.resolve(),
+    });
     if (status === 'cancelled') {
       if (pending) dropPending(pending);
       dependencies.logger.info('Foreground wake skipped: task cancelled', { sessionId, taskId: task.id });
+      await settleWithheldNotice('wake_skipped_cancelled');
       return;
     }
-    const manager = dependencies.getTaskManager();
     if (inFlightSessions.has(sessionId)) {
       // 在途唤醒结束后补投，别丢第二个任务的结果
       defer(manager, task, status, 'wake already in flight', undefined, pending);
@@ -549,6 +569,8 @@ export function createForegroundWake(
 
     inFlightSessions.add(sessionId);
     let turnRan = false;
+    // Labels the settlement log line only; the banner decision reads the notice marks.
+    let noticeReason = 'wake_owner_missing';
     try {
       const session = await dependencies.loadSession(sessionId);
       if (!session) {
@@ -562,6 +584,7 @@ export function createForegroundWake(
           taskId: task.id,
           sessionType: session.type,
         });
+        noticeReason = 'wake_skipped_non_text';
         return;
       }
       if (pending) {
@@ -571,6 +594,7 @@ export function createForegroundWake(
       }
       if (dependencies.isVoiceSession(sessionId)) {
         dependencies.logger.info('Foreground wake skipped: voice session', { sessionId, taskId: task.id });
+        noticeReason = 'wake_skipped_voice';
         return;
       }
 
@@ -604,6 +628,7 @@ export function createForegroundWake(
           consecutive,
           limit: MAX_CONSECUTIVE_WAKES,
         });
+        noticeReason = 'wake_skipped_consecutive_cap';
         return;
       }
 
@@ -613,6 +638,7 @@ export function createForegroundWake(
           sessionId,
           taskId: task.id,
         });
+        noticeReason = 'wake_skipped_no_orchestrator';
         return;
       }
       if (orchestrator.isProcessing()) {
@@ -628,12 +654,15 @@ export function createForegroundWake(
 
       // 回收时在途命令可能卡在系统授权框（FB-4070）：模型轮曾回「允许或不允许都行」「去系统设置里打开」，
       // 与任务卡相反，提示词约束也压不住。和浏览器满载一样由宿主投固定回复，不起模型轮。
-      if (status === 'failed' && (task.verdict === 'browser_capacity' || task.reapedAtSystemPrompt)) {
+      const resolveFixedReplyLocale = () => {
         const userRequest = session.messages.findLast((message) => (
           message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp <= task.createdAt
         ));
-        const locale = detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
+        return detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
+      };
+      if (status === 'failed' && (task.verdict === 'browser_capacity' || task.reapedAtSystemPrompt)) {
+        const locale = resolveFixedReplyLocale();
         const capacity = task.verdict === 'browser_capacity';
         await manager.deliverForegroundReply(sessionId, {
           id: capacity ? `session-browser-capacity-${task.id}` : `session-reaped-system-prompt-${task.id}`,
@@ -643,6 +672,27 @@ export function createForegroundWake(
           ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
         });
         turnRan = true;
+        noticeReason = 'wake_fixed_reply';
+        return;
+      }
+      if (
+        status === 'completed'
+        && task.deletedTargetBasenames?.length
+        && !task.deliverableArtifacts?.length
+        && !task.userInputCount
+      ) {
+        const locale = resolveFixedReplyLocale();
+        const content = formatDeleteCompleteReply(locale, task.deletedTargetBasenames);
+        task.resultDisplayText = content;
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-delete-complete-${task.id}`,
+          role: 'assistant',
+          content,
+          timestamp: Date.now(),
+          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+        });
+        turnRan = true;
+        noticeReason = 'wake_fixed_reply';
         return;
       }
 
@@ -712,7 +762,8 @@ export function createForegroundWake(
           && !message.toolCalls?.length) reportedToUser = true;
       });
       try {
-        await orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task));
+        await withBackgroundCompletionWake(sessionId, () =>
+          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)));
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
@@ -721,6 +772,7 @@ export function createForegroundWake(
       }
       const failureMessage = capturedError === 'Max iterations reached' && thrownError
         ? thrownError : capturedError ?? thrownError;
+      noticeReason = reportedToUser ? 'wake_reported' : failureMessage !== null ? 'wake_failed' : 'wake_no_report';
       if (reportedToUser && failureMessage === 'Max iterations reached') {
         dependencies.logger.info('Foreground wake reported to user; ignoring max-iterations marker', {
           sessionId, taskId: task.id,
@@ -753,6 +805,8 @@ export function createForegroundWake(
       }
     } finally {
       if (pending) dropPending(pending);
+      // A pending wake for this same task still owns the banner; every other exit ends it here.
+      if (pendingBySession.get(sessionId)?.task.id !== task.id) await settleWithheldNotice(noticeReason);
       inFlightSessions.delete(sessionId);
       // 只有真跑过唤醒轮才补投在途期间攒下的那次；推迟/跳过的路径补投会自旋
       if (turnRan) flushPending(sessionId);

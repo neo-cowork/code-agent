@@ -16,6 +16,7 @@ import type { DeletePrivacyFolder } from '../../../shared/contract/backgroundTas
 import { getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
 import { IPC_CHANNELS, type NotificationShowEvent } from '../../../shared/ipc';
 import type { CronFailurePresentationKind } from '../../../shared/utils/cronFailureClassification';
+import type { ProjectSourceTrustFailureKind } from '../../../shared/contract/project';
 import { createLogger } from './logger';
 import type { Disposable } from '../serviceRegistry';
 import { getServiceRegistry } from '../serviceRegistry';
@@ -35,6 +36,7 @@ import {
 } from '../../../shared/i18n/notificationDigest';
 import { readHeldFile, writeHeldFile } from './notificationHeldStore';
 import { NotificationBudget, type NotificationBudgetDisposition, type NotificationBudgetItem } from './notificationBudget';
+import { recordTaskNotice } from './taskNoticeMarks';
 
 const logger = createLogger('NotificationService');
 
@@ -112,6 +114,8 @@ export interface TaskNotificationData {
   siteOrigin?: string;
   failureKind?: CronFailurePresentationKind;
   resetAt?: string;
+  trustKind?: ProjectSourceTrustFailureKind;
+  folderName?: string;
 }
 
 interface TaskResumingNotificationData {
@@ -151,6 +155,8 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
   siteOrigin?: string;
   failureKind?: CronFailurePresentationKind;
   resetAt?: string;
+  trustKind?: ProjectSourceTrustFailureKind;
+  folderName?: string;
   /** 失败类 / 需要输入类通知：renderer 端即使窗口聚焦也要弹。 */
   urgent?: boolean;
   /** 仅任务失败；renderer 聚焦时据此补应用内错误 toast（needs-input 不带）。 */
@@ -578,6 +584,9 @@ class NotificationService implements Disposable {
    * @param options.force 后台任务（loop/定时任务）完成时传 true，绕过焦点门强制提醒
    */
   notifyTaskComplete(data: TaskNotificationData, options?: { force?: boolean; urgent?: boolean; userInitiated?: boolean }): void {
+    // Every hand-off counts, including ones the gates below hold back: a background wake
+    // only sends its fallback when nothing reached this point for the session.
+    recordTaskNotice(data.sessionId);
     const intent: NotificationIntent = data.succeeded === false ? 'task_failed' : 'task_complete';
     if (!this.isIntentAllowed(intent)) {
       logger.info('Notification not delivered', { reason: 'intent-blocked-by-policy', intent });
@@ -630,6 +639,8 @@ class NotificationService implements Disposable {
         ...(data.siteOrigin ? { siteOrigin: data.siteOrigin } : {}),
         ...(data.failureKind ? { failureKind: data.failureKind } : {}),
         ...(data.resetAt ? { resetAt: data.resetAt } : {}),
+        ...(data.trustKind ? { trustKind: data.trustKind } : {}),
+        ...(data.folderName ? { folderName: data.folderName } : {}),
         ...(intent === 'task_failed' ? { urgent: true, failure: true, markSessionUnread: true } : {}),
       },
     });

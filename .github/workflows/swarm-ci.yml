@@ -835,6 +835,7 @@ jobs:
             tests/agent/agentOrchestrator.test.ts \
             tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts \
             tests/scripts/axTree.test.ts \
+            tests/scripts/swiftHelperRebuild.test.ts \
             tests/scripts/tauriInstallSignAnchor.test.ts \
             tests/unit/connectors/nativeConnectorStatus.test.ts \
             tests/unit/connectors/appleScriptFailure.test.ts \

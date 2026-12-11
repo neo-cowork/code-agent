@@ -70,6 +70,8 @@ vi.mock('../../../src/host/task', () => ({
       getMessages: () => state.modelMessages ?? [],
     }),
     setWorkingDirectory: vi.fn(),
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: vi.fn(),
     cleanup: vi.fn(),
   }),
 }));
@@ -251,6 +253,11 @@ describe.each([
     preparation: 'I successfully read bill.csv.',
     noChanges: 'No changes were made.',
     notSaved: 'The memory change was not approved.',
+    rowCount: 'Bill review complete: the file has 5 rows, including 1 header row and 4 charges.',
+    separateFinding: 'Only Printing Services exceeded 1000, at 1280.',
+    separateFindingRest: '',
+    countedThenFinding: 'I checked the bill and found 5 rows in total — one header row plus 4 charges.',
+    countedThenFindingResult: 'Only one charge is over 1000: Printing services, at exactly 1280.',
     billFinding: 'Checked all 4 charges: only Printing Services is over 1000, at 1280',
     billRest: '; the other three (Office Supplies 240, Courier 85, Software Renewal 790) are under the limit.\n\n'
       + 'You declined saving the rule for charges over 1000 to project memory, so the rule was not recorded.',
@@ -269,6 +276,13 @@ describe.each([
     preparation: '我已读取账单。',
     noChanges: '本次没有创建或修改文件。',
     notSaved: '这次没有获准更改记忆。',
+    rowCount: '账单核对已完成：文件共 5 行，含 1 行表头和 4 笔账单。',
+    separateFinding: '逐笔检查后，只有「印刷服务」这一笔超过 1000 元，准确金额为 1280 元',
+    separateFindingRest: '；其余三笔分别是办公用品 240 元、快递费 85 元、软件续费 790 元，都在 1000 元以内。账单文件没有被改动。\n\n'
+      + '另外，你拒绝了把「单笔超过 1000 元需列明项目和金额」这条规则保存进项目记忆的申请，'
+      + '因此该规则未被保存，本次仅跳过了这一步，账单核对结果不受影响。',
+    countedThenFinding: '账单已核对完成：共 5 行，表头 1 行、数据 4 行；',
+    countedThenFindingResult: '单笔超过 1000 元的只有印刷服务 1280 元。',
     // Verbatim cron_summary body of realrun184/02.
     billFinding: '账单已逐笔核对完成：共 4 笔支出，其中单笔超过 1000 元的只有「印刷服务」一项，金额 1280 元',
     billRest: '；其余三笔分别为办公用品 240 元、快递费 85 元、软件续费 790 元，均未超额。账单文件未做任何修改。\n\n'
@@ -281,6 +295,7 @@ describe.each([
   },
 ])('scheduled memory outcomes ($locale)', ({
   locale, name, finding, saved, refusal, sameSentence, preparation, noChanges, notSaved,
+  rowCount, separateFinding, separateFindingRest, countedThenFinding, countedThenFindingResult,
   billFinding, billRest, doneTitle, incompleteTitle, exportFailed, exportSkipped,
 }) => {
   beforeEach(() => { state.locale = locale; });
@@ -368,31 +383,45 @@ outcome: not_done
     expect(options?.urgent).toBe(true);
   });
 
-  it('keeps the finding and completed banner when an approved command also ran before the declined optional save', async () => {
+  it.each([
+    { scenario: 'inline finding', summary: `${billFinding}${billRest}`, expectedFinding: billFinding },
+    {
+      scenario: 'row count before finding',
+      summary: `${rowCount}${locale === 'en' ? ' ' : ''}${separateFinding}${separateFindingRest}\n${notSaved}`,
+      expectedFinding: separateFinding,
+    },
+    {
+      scenario: 'header and data counts before finding',
+      summary: `${countedThenFinding}${locale === 'en' ? ' ' : ''}${countedThenFindingResult}\n${notSaved}`,
+      expectedFinding: countedThenFindingResult,
+    },
+    { scenario: 'row count only', summary: `${rowCount}\n${notSaved}`, expectedFinding: rowCount },
+  ])('keeps the result and completed banner after an approved command and declined optional save ($scenario)', async ({
+    summary, expectedFinding,
+  }) => {
     const recentBanners = await deliverNextCompletionForReal();
     const { execution, result } = await triggerWithMessages(name, [
       ...approvedListingAndReadMessages, ...discoveryMessages, ...declinedSaveMessages,
     ], `<cron_summary>
 urgency: fyi
-${billFinding}${billRest}
+${summary}
 outcome: not_done
 </cron_summary>`);
     expect(result).toMatchObject({
       urgency: 'fyi',
-      readFinding: billFinding,
+      readFinding: expectedFinding,
       declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
     });
     expect(result.declinedMemorySave).toEqual({ count: 1, steps: [{ tool: 'MemoryWrite', summary: 'MemoryWrite', reason: 'user' }] });
-    expect(result.readFinding).toContain('1280');
     expect(result).not.toHaveProperty('permissionDenied');
     expect(result.digest).not.toHaveProperty('notDone');
     const [notice] = vi.mocked(notificationService.notifyTaskComplete).mock.calls[0];
-    expect(notice).toMatchObject({ sessionId: execution?.sessionId, summary: billFinding, succeeded: true });
+    expect(notice).toMatchObject({ sessionId: execution?.sessionId, summary: expectedFinding, succeeded: true });
     expect(notice).not.toHaveProperty('incomplete');
     const [banner] = recentBanners();
     console.log(`[banner ${locale}] ${JSON.stringify({ title: banner?.title, body: banner?.body })}`);
     expect(banner?.title.startsWith(`${doneTitle} - `)).toBe(true);
-    expect(banner?.body).toContain(billFinding);
+    expect(banner?.body).toContain(expectedFinding);
   });
 
   it.each(['required save', 'second denial'])('keeps incomplete after an approved command with %s', async (scenario) => {

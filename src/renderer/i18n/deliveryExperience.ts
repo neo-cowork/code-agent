@@ -27,6 +27,13 @@ export const deliveryExperienceZh = {
     blockedCommands: { one: '{count} 条命令未执行', other: '{count} 条命令未执行' }, blockedSteps: { one: '{count} 个步骤未执行', other: '{count} 个步骤未执行' },
     recovered: '后续修改已成功', checkCharacters: '检查文档中的异常字符',
     labelSeparator: '；',
+    // Neo 操作电脑 / 浏览器时自动保存的截图（文件名是「工具名-时间戳」）在卡片上的显示名；文件本身不改名。
+    toolScreenshot: '屏幕截图', toolScreenshotAt: '屏幕截图 · {time}',
+    // 媒体结果卡 / 放大查看的来源行（工具结果 / 输出文件 · N 个输入素材 · 失败）
+    mediaSource: { attachment: '附件', markdown: '正文图片', tool_result: '工具结果', artifact: '输出文件' },
+    mediaInputCount: { one: '{count} 个输入素材', other: '{count} 个输入素材' },
+    mediaStateFailed: '失败', mediaStatePending: '生成中',
+    previewOnRight: '在右侧预览中查看',
   },
 };
 export const deliveryExperienceEn: typeof deliveryExperienceZh = {
@@ -58,5 +65,10 @@ export const deliveryExperienceEn: typeof deliveryExperienceZh = {
     blockedCommands: { one: '{count} command not executed', other: '{count} commands not executed' }, blockedSteps: { one: '{count} step not executed', other: '{count} steps not executed' },
     recovered: 'A later edit succeeded', checkCharacters: 'Check the document for invalid characters',
     labelSeparator: '; ',
+    toolScreenshot: 'Screenshot', toolScreenshotAt: 'Screenshot · {time}',
+    mediaSource: { attachment: 'Attachment', markdown: 'Image in reply', tool_result: 'Tool result', artifact: 'Output file' },
+    mediaInputCount: { one: '{count} input image', other: '{count} input images' },
+    mediaStateFailed: 'Failed', mediaStatePending: 'Generating',
+    previewOnRight: 'Open in the preview on the right',
   },
 };

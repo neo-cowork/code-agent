@@ -28,7 +28,7 @@ import { isPlannedSessionWorkDirectory } from '../config/sessionWorkDirectory';
 import { materializeRunWorkDirectoryOnce } from '../agent/runtime/workDirectoryMaterializer';
 import type { TurnCostEstimateInput } from '../../shared/contract/turnCost';
 import type { GoalRecoverySnapshot } from '../agent/goalModeController';
-import { INTERRUPTED_TOOL_CALL_PLACEHOLDER } from '../agent/runtime/cancelledToolCallClosure';
+import { interruptedToolCallSettleText } from '../agent/runtime/cancelledToolCallClosure';
 import { parseCuaToolName } from '../permissions/cuaAppTarget';
 import { isHelperEnvBlocker, type HelperEnvBlockerTarget } from '../permissions/envAssist/EnvBlockedError';
 import {
@@ -609,7 +609,7 @@ export function createApplicationNativeRecoveryPorts(
           : runtimeReady ? RUNTIME_READY_NOT_RUN
           : loginSkipped ? LOGIN_SKIPPED_NOT_RUN(parkedHere.target)
           : loginBlocked ? LOGIN_RECOVERED_NOT_RUN(parkedHere.target)
-          : INTERRUPTED_TOOL_CALL_PLACEHOLDER;
+          : interruptedToolCallSettleText(persisted.toolCall.name);
         const toolResult: ToolResult = {
           toolCallId: persisted.toolCall.id,
           success: false,

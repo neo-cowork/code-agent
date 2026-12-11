@@ -5,6 +5,12 @@ export interface MailboxFollowUpView {
   nudgeDraft: string | null;
   reminded: boolean;
   status: 'open' | 'closed' | 'deleted';
+  /** Open, reminded, with a draft and recipients, and this expert may send. */
+  canSend: boolean;
+  /** A named expert whose tools cannot send mail. */
+  expertCannotSend: boolean;
+  /** The nudge was sent and is waiting in the original exchange. */
+  nudgeSent: boolean;
 }
 
 export interface MailboxFollowUpReceipt {

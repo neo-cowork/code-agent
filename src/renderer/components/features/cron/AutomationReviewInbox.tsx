@@ -39,7 +39,6 @@ import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDel
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
-import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
 import { openCronLoginWallSite } from './cronLoginWallNotice';
 import { CronReviewDigest } from './CronReviewDigest';
@@ -257,7 +256,9 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
       const delivery = classifyPermissionDelivery(await ipcService.invoke(
         IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, item.id, response, item.sessionId ?? undefined,
       ));
-      if (delivery === 'stale') toast.info(cc.parkedResolveStale);
+      if (delivery === 'stale') {
+        toast.info(item.kind === 'cloud_cron_approval' ? cc.parkedCloudUnavailable : cc.parkedResolveStale);
+      }
       if (delivery === 'retryable') toast.error(cc.parkedResolveFailed);
     } catch {
       toast.error(cc.parkedResolveFailed);
@@ -360,7 +361,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
         <div className={`rounded-xl border border-badge-warning/25 bg-amber-500/5 px-4 py-3 ${drafts.length === 0 ? 'max-h-[32vh] overflow-y-auto' : ''}`}>
           {(parked.length > 0 || drafts.length > 0) && (
             <div className="mb-3" data-testid="parked-approval-group">
-              {(drafts.length > 0 || parked.some((item) => item.status !== 'voided')) && (
+              {(drafts.length > 0 || parked.some((item) => item.status !== 'voided' && item.status !== 'expired')) && (
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-badge-warning">
                   <span className="flex items-center gap-2">
                     <ShieldAlert className="h-3.5 w-3.5" />
@@ -380,7 +381,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
               )}
               <div className="space-y-1.5">
                 {groupParkedWrites(parked).filter((item) => item.status !== 'voided').map((item) => {
-                  const isOrphaned = item.status === 'orphaned';
+                  const isInactive = item.status === 'orphaned' || item.status === 'expired';
                   const isPairing = item.kind === 'channel_pairing';
                   // 团队启动审批：复用会话卡的问句，只有批准 / 拒绝（没有「本次运行都允许」之类的铸权入口）。
                   const isLaunch = item.kind === 'launch';
@@ -391,7 +392,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                     return (
                       <div
                         key={item.id}
-                        className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 ${isOrphaned ? 'opacity-50' : ''}`}
+                        className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 ${isInactive ? 'opacity-50' : ''}`}
                         data-testid="parked-approval-item"
                       >
                         <div className="min-w-0 flex-1">
@@ -400,7 +401,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                           <SensitiveStepParkedRow
                             step={item.sensitiveStep}
                             onRespond={(response) => { void handleResolveParked(item, response); }}
-                            disabled={busyId === item.id || isOrphaned}
+                            disabled={busyId === item.id || isInactive}
                           />
                         </div>
                       </div>
@@ -408,7 +409,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                   }
                   // A4 作用域提示：external 动作离开本机（暖色边框强调）；有 target 时点名去向。
                   // 非 external 审批卡不变（不加 scopeNote、不换边框）。
-                  const scopeNote = isExternal
+                  const scopeNote = isExternal && item.kind !== 'cloud_cron_approval'
                     ? cc.parkedScopeExternal.replace('{target}', item.standingGrantTarget ?? (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh', t)))
                     : null;
                   // B4 铸权入口：仅 external + 能确定性提取 target 时出现（模型侧无入口）。
@@ -416,7 +417,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                   return (
                     <div
                       key={item.id}
-                      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border ${isExternal ? 'border-badge-warning/40 bg-orange-500/[0.03]' : 'border-zinc-800 bg-zinc-950/50'} px-3 py-2 ${isOrphaned ? 'opacity-50' : ''}`}
+                      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border ${isExternal ? 'border-badge-warning/40 bg-orange-500/[0.03]' : 'border-zinc-800 bg-zinc-950/50'} px-3 py-2 ${isInactive ? 'opacity-50' : ''}`}
                       data-testid="parked-approval-item"
                     >
                       <div className="min-w-0 flex-1">
@@ -438,7 +439,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                               className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-badge-warning"
                               data-testid="parked-handback-badge"
                             >
-                              {NL_RULE_K2_TEXT.inbox.badge}
+                              {cc.parkedHandback.badge}
                             </span>
                           )}
                         </div>
@@ -462,10 +463,10 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         {/* 参数预览（host 已脱敏 + 截断）：命令与完整路径折在披露里；老行没有该字段不渲染 */}
                         {!isPairing && parkedArgs(item)}
                         <div className="text-[11px] text-zinc-500">
-                          {isOrphaned ? cc.parkedOrphaned : cc.parkedWaiting.replace('{duration}', formatWaiting(item.requestedAt, cc))}
+                          {item.status === 'expired' ? cc.parkedExpired : isInactive ? cc.parkedOrphaned : cc.parkedWaiting.replace('{duration}', formatWaiting(item.requestedAt, cc))}
                         </div>
                       </div>
-                      {!isOrphaned && item.handback ? (
+                      {!isInactive && item.handback ? (
                         <>
                           {/* N-PERM-NL-RULES-K2 handback 行：出「我做完了 / 让 Neo 做这一次」两键，语义见 shared/nlRuleRestate */}
                           <Button
@@ -476,7 +477,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             className="shrink-0 text-badge-success"
                             data-testid="parked-handback-done"
                           >
-                            {NL_RULE_K2_TEXT.inbox.userDidIt}
+                            {cc.parkedHandback.userDidIt}
                           </Button>
                           <Button
                             variant="ghost"
@@ -486,10 +487,10 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             className="shrink-0"
                             data-testid="parked-handback-let-neo"
                           >
-                            {NL_RULE_K2_TEXT.inbox.letNeoOnce}
+                            {cc.parkedHandback.letNeoOnce}
                           </Button>
                         </>
-                      ) : !isOrphaned && (
+                      ) : !isInactive && (
                         <>
                           <button /* ds-allow:button: 收件箱行内超小文本按钮（py-1 text-xs） */
                             onClick={() => handleResolveParked(item, 'allow')}

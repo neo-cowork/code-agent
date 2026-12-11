@@ -14,11 +14,13 @@ const domainInvoke = vi.hoisted(() => vi.fn());
 const tauriInvoke = vi.hoisted(() => vi.fn());
 const getNativeDesktopPermissionStatus = vi.hoisted(() => vi.fn());
 const isNativeDesktopAvailable = vi.hoisted(() => vi.fn());
+const openNativeDesktopSystemSettings = vi.hoisted(() => vi.fn());
 
 vi.mock('@tauri-apps/plugin-notification', () => notificationPlugin);
 vi.mock('../../../src/renderer/services/nativeDesktop', () => ({
   getNativeDesktopPermissionStatus,
   isNativeDesktopAvailable,
+  openNativeDesktopSystemSettings,
 }));
 
 function installTauriWindow(): void {
@@ -44,6 +46,7 @@ describe('osNotification', () => {
     getNativeDesktopPermissionStatus.mockResolvedValue({
       permissions: [{ kind: 'notifications', status: 'granted' }],
     });
+    openNativeDesktopSystemSettings.mockResolvedValue(true);
     notificationPlugin.isPermissionGranted.mockResolvedValue(true);
     notificationPlugin.requestPermission.mockResolvedValue('granted');
   });
@@ -204,6 +207,58 @@ describe('osNotification', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  describe('UNC authorization-denial delivery reports', () => {
+    it.each([
+      'UNUserNotificationCenter authorization request failed: UNErrorDomain 1 Notifications are not allowed for this application',
+      'UNUserNotificationCenter authorization denied',
+    ])('reports granted:false and dispatched:false for native denial: %s', async (reason) => {
+      tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        await postOsNotification({ title: '任务完成 - 循环', body: '已完成 1 轮' });
+
+        const reports = domainInvoke.mock.calls.filter((call) => call[1] === 'reportClientDelivery');
+        expect(reports).toHaveLength(1);
+        expect(reports[0][2]).toEqual({
+          mode: 'tauri',
+          backend: 'unc',
+          granted: false,
+          dispatched: false,
+          error: reason,
+          fallbackToast: true,
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it.each([
+      'authorization denied',
+      'UNUserNotificationCenter authorization timed out',
+    ])('omits granted and dispatched for ordinary UNC failure: %s', async (reason) => {
+      tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        await postOsNotification({ title: '任务完成 - 循环', body: '已完成 1 轮' });
+
+        const reports = domainInvoke.mock.calls.filter((call) => call[1] === 'reportClientDelivery');
+        expect(reports).toHaveLength(1);
+        expect(reports[0][2]).toEqual({
+          mode: 'tauri',
+          backend: 'unc',
+          error: reason,
+          fallbackToast: true,
+        });
+        expect(reports[0][2]).not.toHaveProperty('granted');
+        expect(reports[0][2]).not.toHaveProperty('dispatched');
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   it('away from the window an urgent UNC failure adds no fallback toast (the missed-alert merge on return owns it)', async () => {
@@ -458,5 +513,254 @@ describe('osNotification', () => {
     const sendCalls = [...notificationSource.matchAll(/sendNotification\s*\(/g)];
     expect(legacyBranch).toContain('sendNotification');
     expect(sendCalls).toHaveLength(1);
+  });
+
+  describe('sticky deniedNotice recovery on permission grant', () => {
+    const uncDenialReason =
+      'UNUserNotificationCenter authorization request failed: UNErrorDomain 1 Notifications are not allowed for this application';
+
+    function installInteractiveDom(initialHidden = false) {
+      const windowListeners = new Map<string, Set<() => void>>();
+      const documentListeners = new Map<string, Set<() => void>>();
+      const winAdd = vi.fn((event: string, cb: () => void) => {
+        if (!windowListeners.has(event)) windowListeners.set(event, new Set());
+        windowListeners.get(event)!.add(cb);
+      });
+      const winRemove = vi.fn((event: string, cb: () => void) => {
+        windowListeners.get(event)?.delete(cb);
+      });
+      const docAdd = vi.fn((event: string, cb: () => void) => {
+        if (!documentListeners.has(event)) documentListeners.set(event, new Set());
+        documentListeners.get(event)!.add(cb);
+      });
+      const docRemove = vi.fn((event: string, cb: () => void) => {
+        documentListeners.get(event)?.delete(cb);
+      });
+      const doc = {
+        hidden: initialHidden,
+        hasFocus: () => false,
+        addEventListener: docAdd,
+        removeEventListener: docRemove,
+      };
+      (globalThis as Record<string, unknown>).window = {
+        __TAURI_INTERNALS__: { invoke: tauriInvoke },
+        domainAPI: { invoke: domainInvoke },
+        addEventListener: winAdd,
+        removeEventListener: winRemove,
+      };
+      (globalThis as Record<string, unknown>).document = doc;
+      return {
+        doc,
+        windowListenerCount: (event: string) => windowListeners.get(event)?.size ?? 0,
+        documentListenerCount: (event: string) => documentListeners.get(event)?.size ?? 0,
+        fireWindowFocus: () => {
+          for (const cb of [...(windowListeners.get('focus') ?? [])]) cb();
+        },
+        fireVisibilityChange: (hidden: boolean) => {
+          doc.hidden = hidden;
+          for (const cb of [...(documentListeners.get('visibilitychange') ?? [])]) cb();
+        },
+      };
+    }
+
+    it('dismisses the sticky deniedNotice toast on window focus once permission becomes granted, coalesces simultaneous events, unbinds listeners, and allows re-raising on a subsequent denial', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const dom = installInteractiveDom(false);
+        tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason: uncDenialReason });
+        getNativeDesktopPermissionStatus.mockResolvedValue({
+          platform: 'macos',
+          permissions: [{ kind: 'notifications', status: 'denied' }],
+        });
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+
+        await postOsNotification({ title: '任务完成', body: '周报已生成' });
+
+        const firstDenied = useToastStore.getState().toasts.find((t) => t.type === 'error');
+        expect(firstDenied).toMatchObject({ type: 'error', duration: 0 });
+        expect(dom.windowListenerCount('focus')).toBe(1);
+        expect(dom.documentListenerCount('visibilitychange')).toBe(1);
+
+        getNativeDesktopPermissionStatus.mockClear();
+        getNativeDesktopPermissionStatus.mockResolvedValue({
+          platform: 'macos',
+          permissions: [{ kind: 'notifications', status: 'granted' }],
+        });
+
+        // Simultaneous focus + visibilitychange on return should coalesce into a single native permission check.
+        dom.fireWindowFocus();
+        dom.fireVisibilityChange(false);
+
+        await vi.waitFor(() => {
+          expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        });
+        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(1);
+        expect(useToastStore.getState().toasts).toEqual([
+          expect.objectContaining({ type: 'info', message: '任务完成: 周报已生成' }),
+        ]);
+        expect(dom.windowListenerCount('focus')).toBe(0);
+        expect(dom.documentListenerCount('visibilitychange')).toBe(0);
+
+        // Listeners are unbound: subsequent focus/visibilitychange events do not poll native permissions.
+        dom.fireWindowFocus();
+        dom.fireVisibilityChange(false);
+        await Promise.resolve();
+        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(1);
+
+        // Subsequent UNC denial raises the sticky deniedNotice toast again.
+        await postOsNotification({ title: '任务完成', body: '第二份周报' });
+        const secondDenied = useToastStore.getState().toasts.find((t) => t.type === 'error');
+        expect(secondDenied).toMatchObject({ type: 'error', duration: 0 });
+        expect(secondDenied?.id).not.toBe(firstDenied?.id);
+        expect(dom.windowListenerCount('focus')).toBe(1);
+        expect(dom.documentListenerCount('visibilitychange')).toBe(1);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('dismisses the sticky deniedNotice toast on document visibilitychange to visible (ignoring hidden), unbinds listeners, and allows a subsequent denial to raise it again', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const dom = installInteractiveDom(true);
+        tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason: uncDenialReason });
+        getNativeDesktopPermissionStatus.mockResolvedValue({
+          platform: 'macos',
+          permissions: [{ kind: 'notifications', status: 'granted' }],
+        });
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+
+        await postOsNotification({ title: '任务完成', body: '周报已生成' });
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+
+        getNativeDesktopPermissionStatus.mockClear();
+        // Transition remaining hidden must not query permissions or clear the toast.
+        dom.fireVisibilityChange(true);
+        await Promise.resolve();
+        expect(getNativeDesktopPermissionStatus).not.toHaveBeenCalled();
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+
+        // Becoming visible rechecks permission and dismisses the sticky toast.
+        dom.fireVisibilityChange(false);
+        await vi.waitFor(() => {
+          expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        });
+        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(1);
+        expect(dom.windowListenerCount('focus')).toBe(0);
+        expect(dom.documentListenerCount('visibilitychange')).toBe(0);
+
+        await postOsNotification({ title: '任务完成', body: '新一轮周报' });
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('dismisses the sticky deniedNotice toast and unbinds listeners when getOsNotificationPermissionSnapshot reads granted directly', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const dom = installInteractiveDom(false);
+        tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason: uncDenialReason });
+        getNativeDesktopPermissionStatus.mockResolvedValue({
+          platform: 'macos',
+          permissions: [{ kind: 'notifications', status: 'granted' }],
+        });
+        const { getOsNotificationPermissionSnapshot, postOsNotification } = await import(
+          '../../../src/renderer/utils/osNotification'
+        );
+        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+
+        await postOsNotification({ title: '任务完成', body: '周报已生成' });
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+        expect(dom.windowListenerCount('focus')).toBe(1);
+
+        const snapshot = await getOsNotificationPermissionSnapshot();
+        expect(snapshot).toEqual({ permission: 'granted', platform: 'macos' });
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        expect(dom.windowListenerCount('focus')).toBe(0);
+        expect(dom.documentListenerCount('visibilitychange')).toBe(0);
+
+        await postOsNotification({ title: '任务完成', body: '再次被拒' });
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('keeps the sticky toast while permission stays denied or unknown and preserves anti-nag after manual close or Turn on click', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+      try {
+        const dom = installInteractiveDom(false);
+        tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason: uncDenialReason });
+        getNativeDesktopPermissionStatus.mockResolvedValue({
+          platform: 'macos',
+          permissions: [{ kind: 'notifications', status: 'denied' }],
+        });
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+
+        await postOsNotification({ title: '任务完成', body: '第一轮' });
+        const initialDenied = useToastStore.getState().toasts.find((t) => t.type === 'error')!;
+        expect(initialDenied).toBeTruthy();
+
+        // Still denied on focus -> toast remains, listeners stay active.
+        getNativeDesktopPermissionStatus.mockClear();
+        dom.fireWindowFocus();
+        await flushAsync();
+        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(1);
+        expect(useToastStore.getState().toasts.some((t) => t.id === initialDenied.id)).toBe(true);
+        expect(dom.windowListenerCount('focus')).toBe(1);
+
+        // Unknown on visibilitychange -> toast remains, listeners stay active.
+        getNativeDesktopPermissionStatus.mockResolvedValueOnce({
+          platform: 'macos',
+          permissions: [{ kind: 'notifications', status: 'unknown' }],
+        });
+        dom.fireVisibilityChange(false);
+        await flushAsync();
+        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(2);
+        expect(useToastStore.getState().toasts.some((t) => t.id === initialDenied.id)).toBe(true);
+        expect(dom.documentListenerCount('visibilitychange')).toBe(1);
+
+        // Manual close while still denied suppresses duplicate nagging across focus + subsequent denials.
+        useToastStore.getState().removeToast(initialDenied.id);
+        dom.fireWindowFocus();
+        await flushAsync();
+        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(3);
+        await postOsNotification({ title: '任务完成', body: '第二轮' });
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+
+        // Once granted on return, anti-nag state resets and listeners detach; a later denial shows the toast again.
+        getNativeDesktopPermissionStatus.mockResolvedValueOnce({
+          platform: 'macos',
+          permissions: [{ kind: 'notifications', status: 'granted' }],
+        });
+        dom.fireWindowFocus();
+        await vi.waitFor(() => expect(dom.windowListenerCount('focus')).toBe(0));
+
+        getNativeDesktopPermissionStatus.mockResolvedValue({
+          platform: 'macos',
+          permissions: [{ kind: 'notifications', status: 'denied' }],
+        });
+        await postOsNotification({ title: '任务完成', body: '第三轮' });
+        const reRaised = useToastStore.getState().toasts.find((t) => t.type === 'error')!;
+        expect(reRaised).toBeTruthy();
+
+        // Clicking "Turn on / 去开启" opens system settings, removes the toast, and still suppresses nagging while denied.
+        reRaised.action!.onClick();
+        expect(openNativeDesktopSystemSettings).toHaveBeenCalledWith('notifications');
+        expect(useToastStore.getState().toasts.some((t) => t.id === reRaised.id)).toBe(false);
+        dom.fireVisibilityChange(false);
+        await flushAsync();
+        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(5);
+        await postOsNotification({ title: '任务完成', body: '第四轮' });
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 });

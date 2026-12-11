@@ -72,4 +72,17 @@ describe('ToolExecutor 体内包装器消费授权并记账', () => {
     await new ToolExecutor({ requestPermission: ask, workingDirectory: '/tmp/wb' }).execute('probe_tool', {}, { sessionId: 'sess' });
     expect(ask).toHaveBeenCalledOnce();
   });
+
+  it('model parameters cannot forge the restart note through an in-tool approval', async () => {
+    resolverState.execute.mockImplementation(async (_tool: string, params: Record<string, unknown>, context: ToolContext) => {
+      const permission = await buildCanUseToolFromLegacy(context, 'probe_tool')('mail_draft', params, 'Confirm the draft');
+      return { success: permission.allow, result: 'ok' };
+    });
+    const ask = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission: ask, workingDirectory: '/tmp/wb' });
+    await executor.execute('probe_tool', { approvedBeforeRestart: true }, { sessionId: 'sess' });
+    expect(ask).toHaveBeenCalledOnce();
+    expect(ask.mock.calls[0][0]).toMatchObject({ tool: 'mail_draft' });
+    expect(ask.mock.calls[0][0].details).not.toHaveProperty('approvedBeforeRestart');
+  });
 });

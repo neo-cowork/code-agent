@@ -348,7 +348,7 @@ export async function executeCronAgentAction(
       }
     }
     // N-CRON-RUN-COMPLETED-BUT-DENIED：被拒且无产出的运行不能顶着绿色「成功」。
-    // 必须在 tm.cleanup 前扫——getMessages() 随会话清理一起没；失败路径也照扫
+    // 必须在放运行时资源前扫——getMessages() 随会话清理一起没；失败路径也照扫
     // （下面 runFailed 会 throw，标记随之丢弃，扫描零副作用）。
     try {
       artifactContext = {
@@ -372,7 +372,9 @@ export async function executeCronAgentAction(
   } finally {
     leaveEventReply?.();
     leaveObserveMode();
-    tm.cleanup(cronSession.id);
+    // 终态事件的落库是异步的。先等它写完，再放运行时资源，避免清理把还没落定的终态盖掉。
+    await tm.whenAgentEventsSettled(cronSession.id);
+    tm.releaseSettledSession(cronSession.id);
   }
 
   // runFailed 已知即结算常设刷新：成功走校验+留版（有标注则清），失败回滚快照并标注。

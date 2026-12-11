@@ -213,6 +213,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     method: z.string().optional(),
     body: z.string().optional(),
     connectorTokenAttached: z.boolean().optional(),
+    approvedBeforeRestart: z.boolean().optional(),
     preview: z.object({
       type: z.enum(['diff', 'command', 'network', 'generic']),
       before: z.string().optional(),
@@ -702,7 +703,15 @@ const ModelFallbackEventSchema = event('model_fallback', z.object({
 const ApiKeyRequiredEventSchema = event('api_key_required', z.object({ provider: z.string(), capability: z.string(), message: z.string() }));
 const TaskProgressEventSchema = event('task_progress', typed<TaskProgressData & { parentToolUseId?: string }>(z.object({ turnId: z.string(), phase: z.enum(['thinking', 'tool_pending', 'tool_running', 'generating', 'completed', 'failed']), step: z.string().optional(), progress: z.number().optional(), tool: z.string().optional(), toolIndex: z.number().optional(), toolTotal: z.number().optional(), parentToolUseId: z.string().optional() })));
 const TaskCompleteEventSchema = event('task_complete', typed<TaskCompleteData & { parentToolUseId?: string }>(z.object({ turnId: z.string(), summary: z.string().optional(), duration: z.number(), toolsUsed: stringArraySchema, parentToolUseId: z.string().optional() })));
-const BackgroundTaskLedgerChangedEventSchema = event('background_task_ledger_changed', typed<BackgroundTaskLedgerChangedData>(z.object({ taskId: z.string(), sessionId: z.string().optional() })));
+const backgroundTaskStatusSchema = z.enum([
+  'queued', 'running', 'waiting_input', 'stalled', 'completed', 'failed', 'cancelled', 'paused', 'expired', 'orphaned',
+]);
+const BackgroundTaskLedgerChangedEventSchema = event('background_task_ledger_changed', typed<BackgroundTaskLedgerChangedData>(z.object({
+  taskId: z.string(),
+  sessionId: z.string().optional(),
+  status: backgroundTaskStatusSchema.optional(),
+  updatedAt: z.number().optional(),
+})));
 const MemoryLearnedEventSchema = event('memory_learned', typed<MemoryLearnedData>(z.object({ sessionId: z.string(), knowledgeExtracted: z.number(), codeStylesLearned: z.number(), toolPreferencesUpdated: z.number() })));
 const SkillDraftPendingEventSchema = event('skill_draft_pending', typed<SkillDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), toolSequence: stringArraySchema, occurrences: z.number(), origin: z.enum(['telemetry-distilled', 'llm-review', 'user-described']) })) })));
 const ScheduleDraftRequestedEventSchema = event('schedule_draft_requested', z.object({ sessionId: z.string(), requestId: z.string(), description: z.string() }));

@@ -58,6 +58,7 @@ import {
 } from '../../../utils/streamingStatePresentation';
 import { isReadOnlyArtifactOwnershipItem } from '../../../utils/artifactOwnership';
 import { useI18n } from '../../../hooks/useI18n';
+import { getHookEventLabel } from '../../../i18n/hookEventLabels';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
 import type { Translations } from '../../../i18n';
@@ -639,31 +640,6 @@ const TurnCopyAction: React.FC<{ content: string }> = ({ content }) => {
     </button>
   );
 };
-const HOOK_EVENT_LABELS: Record<string, string> = {
-  UserPromptSubmit: '用户提示提交',
-  SessionStart: '会话开始',
-  SessionEnd: '会话结束',
-  PreToolUse: '工具前',
-  PostToolUse: '工具后',
-  PostToolUseFailure: '工具失败',
-  PermissionRequest: '权限请求',
-  PermissionDenied: '权限拒绝',
-  PreCompact: '压缩前',
-  PostCompact: '压缩后',
-  Stop: '停止',
-  StopFailure: '停止失败',
-  SubagentStart: '子代理开始',
-  SubagentStop: '子代理停止',
-  PostExecution: '执行后',
-  Setup: '初始化',
-  Notification: '通知',
-  TaskCreated: '任务创建',
-  TaskCompleted: '任务完成',
-  RoleWake: '角色唤醒',
-  VoiceCallStarted: '通话开始',
-  VoiceCallPaused: '通话暂停',
-  VoiceCallEnded: '通话结束',
-};
 function getTurnHookActivity(turn: TraceTurn): TurnHookActivity | null {
   const node = turn.nodes.find((candidate) => (
     candidate.turnTimeline?.kind === 'hook_activity'
@@ -684,12 +660,8 @@ function getHookActivityTone(activity: TurnHookActivity): 'success' | 'warning' 
   return 'success';
 }
 function getHookStatusText(activity: TurnHookActivity, t: Translations): string {
-  const blockedItems = activity.items.filter((item) => item.action === 'block');
-  if (blockedItems.length > 0) {
-    const base = t.turnHooks.blockedCount.replace('{count}', String(blockedItems.length));
-    const reason = blockedItems.length === 1 ? blockedItems[0]?.reason : undefined;
-    return reason ? `${base} · ${t.turnHooks.reason.replace('{reason}', reason)}` : base;
-  }
+  const blockedCount = activity.items.filter((item) => item.action === 'block').length;
+  if (blockedCount > 0) return t.turnHooks.blockedCount.replace('{count}', String(blockedCount));
   const errors = activity.items.reduce((sum, item) => sum + (item.errorCount || 0), 0);
   if (errors > 0) return t.turnHooks.errored.replace('{count}', String(errors));
   const modified = activity.items.filter((item) => item.modified).length;
@@ -714,7 +686,6 @@ const HookExecutionBanner: React.FC<{ activity: TurnHookActivity }> = ({ activit
         >
           <Anchor className="h-4 w-4 shrink-0" />
           <span className="shrink-0 font-medium">{t.turnHooks.title}</span>
-          {/* 折叠态就说清「哪个时机、是哪几个 hook」——不展开也知道刚才动了什么 */}
           <span className="min-w-0 truncate text-zinc-600">{activity.summary}</span>
           {showStatus && (
             <span className={`max-w-[360px] shrink-0 truncate rounded px-1 py-px text-[11px] ${getHookIssueClass(tone)}`}>
@@ -734,15 +705,15 @@ const HookExecutionBanner: React.FC<{ activity: TurnHookActivity }> = ({ activit
         <div className="hook-running-enter flex items-center gap-2 py-0.5" data-testid="hook-running-indicator">
           <Anchor className="h-4 w-4 shrink-0 animate-pulse" />
           <span className="streaming-thinking-shimmer font-medium">
-            {t.turnHooks.title} · {t.turnHooks.running.replace('{event}', HOOK_EVENT_LABELS[activity.running.event] || activity.running.event)}
+            {t.turnHooks.title} · {t.turnHooks.running.replace('{event}', getHookEventLabel(t.turnHooks.eventLabels, activity.running.event))}
           </span>
         </div>
       )}
       {expanded && activity.items.length > 0 && (
         <div className="ml-7 mt-1 space-y-1 text-[13px] leading-5 text-zinc-500">
           {activity.items.map((item, index) => {
-            const label = HOOK_EVENT_LABELS[item.event] || item.event;
-            const injectedContentLabel = (item.names || []).join('、') || item.toolName || item.matcher || undefined;
+            const label = getHookEventLabel(t.turnHooks.eventLabels, item.event);
+            const injectedContentLabel = (item.names || []).join(t.turnHooks.nameSeparator) || item.toolName || item.matcher || undefined;
             const title = injectedContentLabel;
             const itemStatus = getHookItemStatusText(item, t);
             return (

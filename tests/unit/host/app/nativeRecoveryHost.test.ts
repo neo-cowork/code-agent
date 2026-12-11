@@ -575,6 +575,43 @@ describe('application Native tool continuation ports', () => {
       }],
     });
   });
+
+  it('settles an interrupted question card with the re-ask sentence and other tools with the plain placeholder', async () => {
+    const plain = 'interrupted: process crashed before a result was recorded; do not assume it ran or succeeded';
+    const settle = async (toolName: string): Promise<string | undefined> => {
+      const input = toolInput();
+      const persisted: Message[] = [];
+      const messages: Message[] = [sourceMessage(), {
+        id: 'assistant-tool-call',
+        role: 'assistant',
+        content: '',
+        timestamp: 2,
+        toolCalls: [{ id: 'call-read', name: toolName, arguments: {} }],
+      }];
+      const ports = createApplicationNativeRecoveryPorts(undefined, {
+        sessions: {
+          getMessages: vi.fn(async () => [...messages, ...persisted]),
+          updateMessage: vi.fn(async () => undefined),
+        },
+        tasks: { resumeExistingDurableRun: vi.fn(async () => undefined) },
+        resolveToolDefinition: vi.fn(() => undefined),
+        storedToolReplaySafety: vi.fn(() => 'unknown' as const),
+        executeTool: vi.fn(async () => ({ success: true, output: 'must not run' })),
+        persistToolMessage: vi.fn(async (_sessionId, message) => { persisted.push(message); }),
+        acknowledgeToolRecovery: vi.fn(),
+        now: () => 20,
+      });
+      await ports.tool.interrupt(input);
+      return persisted[0]?.toolResults?.[0]?.error;
+    };
+
+    const question = await settle('AskUserQuestion');
+    expect(question).toContain('not this question card');
+    expect(question).toContain('call this same tool again with the same question');
+    expect(question).toContain('do not ask it in your reply text or as (!send) links');
+    expect(question?.slice(0, plain.length + 2)).toBe(`${plain}. `);
+    await expect(settle('Bash')).resolves.toBe(plain);
+  });
 });
 
 describe('application Native approval recovery ports', () => {
@@ -617,6 +654,46 @@ describe('application Native approval recovery ports', () => {
       role: 'tool',
       toolResults: [{ toolCallId: 'call-write', success: true, output: 'written' }],
     });
+  });
+
+  // N-FIX-PARKED-APPROVAL-RESUME-INACTIVE-RUN：工具未派发即失败（executionStarted === false）时
+  // dispatchPrepared 不抛 payload-unavailable——失败结果照落台账收口这条调用，resultRef 照常返回。
+  it('materializes a not-started failure as the tool result instead of throwing payload-unavailable', async () => {
+    const input = approvalInput();
+    const persisted: Message[] = [];
+    const executeTool = vi.fn(async () => ({
+      success: false,
+      error: 'Native Durable Run run-recovery is not active',
+      metadata: { executionStarted: false },
+    }));
+    const ports = createApplicationNativeRecoveryPorts(undefined, {
+      sessions: {
+        getMessages: vi.fn(async () => [...approvalMessages(), ...persisted]),
+        updateMessage: vi.fn(async () => undefined),
+      },
+      tasks: { resumeExistingDurableRun: vi.fn(async () => undefined) },
+      executeTool,
+      persistToolMessage: vi.fn(async (_sessionId, message) => { persisted.push(message); }),
+      now: () => 20,
+    });
+
+    await expect(ports.approval.dispatchPrepared!(input)).resolves.toEqual({
+      resultRef: 'message-ledger:assistant-approval-call:approved-tool-result:call-write',
+    });
+    expect(persisted[0]).toMatchObject({
+      role: 'tool',
+      toolResults: [{
+        toolCallId: 'call-write',
+        success: false,
+        error: 'Native Durable Run run-recovery is not active',
+        metadata: { executionStarted: false },
+      }],
+    });
+    // 结果已在台账：再次派发不执行第二次。
+    await expect(ports.approval.dispatchPrepared!(input)).resolves.toEqual({
+      resultRef: 'message-ledger:assistant-approval-call:approved-tool-result:call-write',
+    });
+    expect(executeTool).toHaveBeenCalledOnce();
   });
 
   it('materializes rejection feedback as a failed tool result', async () => {

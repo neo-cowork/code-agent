@@ -219,6 +219,8 @@ vi.mock('../../../src/host/task', () => ({
     },
     setWorkingDirectory: () => undefined,
     emitAgentEventForSession: () => undefined,
+    whenAgentEventsSettled: async () => undefined,
+    releaseSettledSession: () => undefined,
     cleanup: () => undefined,
   }),
 }));

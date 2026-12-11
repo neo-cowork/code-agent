@@ -268,8 +268,8 @@ export const enSettingsCore = {
           },
           bypassPermissions: {
             title: permissionVocabularyEn.fullAccess,
-            description: 'Skip all permission checks. Use only in fully trusted isolated environments.',
-            operationScope: 'Skip permission checks',
+            description: 'Neo still asks before changing protected settings files, writing outside your home folder, or sending emails or messages. Editing or deleting ordinary files may proceed without confirmation. The system can still block some commands. Use only for tasks you trust and back up your files.',
+            operationScope: 'Asks for protected settings files, writes outside your home folder, and sending emails or messages',
             riskLabel: 'High risk',
           },
         },
@@ -332,7 +332,7 @@ export const enSettingsCore = {
         },
         bypassWarning: {
           title: `${permissionVocabularyEn.fullAccess} is on`,
-          description: 'Permission checks are skipped. The Agent can write files and run commands directly, so use this only in trusted isolated environments.',
+          description: 'Neo still asks before changing protected settings files, writing outside your home folder, or sending emails or messages. Editing or deleting ordinary files may proceed without confirmation. The system can still block some commands. Use only for tasks you trust and back up your files.',
           confirmTitle: `Turn on ${permissionVocabularyEn.fullAccess}?`,
           confirmAction: `Turn on ${permissionVocabularyEn.fullAccess}`,
         },

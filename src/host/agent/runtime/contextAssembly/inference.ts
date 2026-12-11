@@ -62,10 +62,10 @@ import { applyEffortControls } from './effortControls';
 import { buildCompactArtifactRepairWriteRetryMessages } from './artifactRepairRetryMessages';
 import {
   contentHasImageParts,
+  resolveVisionNoticeLocale,
   runVisionPreflightCandidates,
 } from './visionPreflight';
 import { formatVisionToolUnsupportedNotice } from '../../../../shared/i18n/visionPreflight';
-import { readPreviewHealthLocale } from '../browser/previewHealthLocale';
 import {
   writeAgentRecoveryNotice,
   persistStreamedPartialBeforeResend,
@@ -105,7 +105,7 @@ import { completeRequestManifest, recordRequestManifest, recordInferenceRetryTra
 import { fingerprintToolTable } from '../toolTableFingerprint';
 import type { TraceEventDataMap } from '../turnTrace';
 import {
-  applyCommandCenterPreannounce,
+  finishCommandCenterPreannounce,
   emitCommandCenterToolStart,
 } from './sessionCommandCenterPreannounce';
 // provider fallback 机制已抽到 inferenceProviderFallback.ts；以下两个为历史公开导出，
@@ -654,7 +654,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         await writeAgentRecoveryNotice(
           ctx,
           'vision_tool_unsupported',
-          formatVisionToolUnsupportedNotice(readPreviewHealthLocale()),
+          formatVisionToolUnsupportedNotice(resolveVisionNoticeLocale(userRequestText, ctx.runtime.messages)),
         );
       }
     }
@@ -695,7 +695,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
     // Reset partial content accumulator for this inference call
     ctx.runtime.turn.resetStreamedContent();
-    let commandCenterPreannounce = '';
+    let commandCenterPreannounce = ctx.runtime.turn.submissionCommandCenterPreannounce;
     // 按句流出：证据检查改成记录式后不再改写正文，可见文本与原始 chunk 逐字一致，
     // 所以 turn 由 pushContent 边收边存（取消/转向走 abort，inference Promise 立刻 reject，
     // finish 根本执行不到，preserveStreamedPartial 只能靠 turn 里那份留底——正是
@@ -724,11 +724,10 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           locale: getConfigService().getSettings().ui.language,
           commandCenterEnabled: ctx.runtime.allowedToolNames?.includes('delegate_task') === true,
           streamedContent: ctx.runtime.turn.lastStreamedContent,
-          existingPreannounce: commandCenterPreannounce,
+          existingPreannounce: commandCenterPreannounce, messages: ctx.runtime.messages,
           userMessage: extractUserRequestText(latestUserMessage),
           emitPreview: (preview) => {
-            ctx.runtime.turn.appendCommandCenterPreannounce(preview);
-            emitAssistantMessageDelta(ctx, 'content', preview);
+            if (ctx.runtime.turn.noteSubmissionCommandCenterPreannounce(preview)) emitAssistantMessageDelta(ctx, 'content', preview);
           },
           emitToolStart: () => ctx.runtime.onEvent({
             type: 'stream_tool_call_start',
@@ -851,7 +850,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;
     }
     if (!ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
-    response = applyCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')));
+    response = await finishCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')), ctx.runtime.turn, ctx.runtime.messages, ctx.runtime.persistMessage);
     if (pendingCapabilityFallback && !response.fallback) {
       response.actualProvider = pendingCapabilityFallback.to.provider;
       response.actualModel = pendingCapabilityFallback.to.model;

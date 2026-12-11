@@ -43,6 +43,7 @@ export interface PermissionRequestDetails {
   pluginName?: string;
   /** Host-resolved outbound masking result. */
   outboundMasked?: boolean;
+  approvedBeforeRestart?: boolean;
   filePath?: string;
   command?: string;
   url?: string;

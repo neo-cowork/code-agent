@@ -4,12 +4,18 @@ import type { SurfaceExecutionTranslationsV1 } from '../../../i18n/surfaceExecut
 import { selectBrowserWaitForUserV1 } from '../../../utils/surfaceExecutionProjection';
 import { Button } from '../../primitives';
 import type { SurfaceExecutionControlHandlerV1 } from './types';
-import { latestSurfaceEvent, safeSurfaceText, surfaceControlActions } from './surfaceExecutionPresentation';
+import {
+  latestSurfaceEvent,
+  localizedSurfaceEventSummary,
+  safeSurfaceText,
+  surfaceControlActions,
+} from './surfaceExecutionPresentation';
 
 interface SurfaceInterventionCardProps {
   session: RendererSurfaceSessionProjectionV1;
   copy: SurfaceExecutionTranslationsV1;
   onControl?: SurfaceExecutionControlHandlerV1;
+  language?: 'zh' | 'en';
 }
 
 export function SurfaceHumanTakeoverCard({ session, copy, onControl }: SurfaceInterventionCardProps) {
@@ -66,10 +72,11 @@ export function SurfaceHumanTakeoverCard({ session, copy, onControl }: SurfaceIn
   );
 }
 
-export function SurfaceRecoveryCard({ session, copy }: SurfaceInterventionCardProps) {
+export function SurfaceRecoveryCard({ session, copy, language }: SurfaceInterventionCardProps) {
   const event = latestSurfaceEvent(session);
-  const detail = event?.phase === 'recover'
-    ? safeSurfaceText(event.userSummary, copy.recovery.description, 180)
+  // 恢复事件的 host 系统句（如旧版投影的「不支持的动作」）与时间线同一套本地化；空/JSON 仍回落恢复说明。
+  const detail = event?.phase === 'recover' && safeSurfaceText(event.userSummary, '', 180)
+    ? localizedSurfaceEventSummary(event, copy, 180, language)
     : copy.recovery.description;
 
   return (
