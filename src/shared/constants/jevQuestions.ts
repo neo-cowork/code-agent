@@ -833,21 +833,3 @@ export const JEV_WARDEN_LIMITS = {
 export function isJevWardenEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.CODE_AGENT_JEV_WARDEN === '1';
 }
-
-/**
- * 通话插话判官的单问（N-VOICE-INTERRUPT-JEV）。只在规则层拿不准时问：显式叫停、附和、补充、
- * 声纹判非本人都不进来。2026-12-11 离线对照 137 条 × 3 遍：带「助手正在说的话」时总体 0.89，
- * 规则层 0.45；判不了「是谁在说」（旁人对用户说话 0.50），那一块靠声纹门。
- * 问法与对照实验一字不差，改问法要重跑对照（阈值和问法绑在 jev 版本上）。
- */
-export const VOICE_INTERRUPT_JEV_QUESTIONS: Record<string, JevQuestionSpec> = {
-  speech_kind: {
-    type: 'choice',
-    instructions: '实时语音通话中，AI 助手正在说话时，麦克风又听到了一段人声（new_speech_heard，是语音转写，可能有错字）。判断这段人声属于哪一类。',
-    criteria: {
-      to_assistant: '用户在对 AI 助手说话，需要助手停下来处理或回应：叫停、纠正、改要求、提新要求、追问刚才的内容、补充要求。',
-      backchannel: '用户在附和、表示在听、催助手接着说，或者在自言自语、思考，不需要助手停下。',
-      not_to_assistant: '这段话不是对 AI 助手说的：电视、视频、广播里的声音；用户在跟身边的人说话；或者身边的人在跟用户说话。',
-    },
-  },
-};
