@@ -265,8 +265,8 @@ describe('CronEventDecisionsPanel (via CronJobDetail)', () => {
         en: "Cannot find project folder “{name}”. It may have been moved or deleted. Open the project's settings, re-confirm the folder, then run again.",
       },
       not_trusted: {
-        zh: '此项目文件夹尚未获得信任，请在项目设置中确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
-        en: "This project folder is not trusted. Confirm it in project settings. Open the project's settings, re-confirm the folder, then run again.",
+        zh: '项目文件夹“{name}”尚未获得信任，请在项目设置中确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
+        en: "Project folder “{name}” is not trusted. Confirm it in project settings. Open the project's settings, re-confirm the folder, then run again.",
       },
     } satisfies Record<ProjectSourceTrustFailureKind, Record<'zh' | 'en', string>>;
 

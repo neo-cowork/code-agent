@@ -615,7 +615,7 @@ export class ConversationRuntime {
           const loopState: LoopState = {
             stopReason: response.finishReason ?? (response.truncated ? 'max_tokens' : 'end_turn'),
             tokenUsage: {
-              input: response.usage?.inputTokens ?? 0,
+              input: response.usage?.contextUsage ? response.usage.contextUsage.inputTokens + (response.usage.contextUsage.cacheReadTokens ?? 0) + (response.usage.contextUsage.cacheCreationTokens ?? 0) : (response.usage?.inputTokens ?? 0),
               output: response.usage?.outputTokens ?? 0,
             },
             maxTokens: getContextWindow(this.ctx.modelConfig.model),
