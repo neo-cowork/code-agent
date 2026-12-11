@@ -68,13 +68,13 @@ export function resolveChannelReplyLimit(configured: unknown): number {
 }
 
 /**
- * 单行标题段：trimmed 后只有一行，是 1–6 个 # 加空白起头的 Markdown 标题，或整行是
- * 一对 `**…**` / `__…__` 包住的加粗行（行尾可再带冒号）。
+ * 单行标题段：trimmed 后只有一行，是 1–6 个 # 加空白起头的 Markdown 标题，或短小且不含
+ * 子句/句末标点的单行纯加粗标题（行尾可带可选冒号）。超长加粗行或含逗号、分号的加粗行算正文。
  */
 function isHeadingOnlyParagraph(paragraph: string): boolean {
   const trimmed = paragraph.trim();
   if (trimmed.includes('\n')) return false;
-  return isMarkdownHeading(trimmed) || boldOnlyInner(trimmed) !== undefined;
+  return isMarkdownHeading(trimmed) || boldHeadingInner(trimmed) !== undefined;
 }
 
 /** 1–6 个 # 加空白起头的 Markdown 标题行 */
@@ -95,24 +95,39 @@ function boldOnlyInner(line: string): string | undefined {
   return /[^\s*_]/.test(inner) && !inner.includes(marker) ? inner : undefined;
 }
 
-/** 读起来是正文而不是标题：带句末标点，或冒号后面跟着内容（版本号里的点不算） */
-const SENTENCE_PUNCTUATION = /[。！？]|[.!?](?:\s|$)/;
-const BODY_PUNCTUATION = /[：:]/;
+/** 加粗标题内部文字上限：20 显示宽度（= 20 个全角字符 / 40 个半角显示列），远小于 150 软上限 */
+const BOLD_HEADING_MAX_WIDTH = 20;
+
+/** 子句或句末标点（版本号里的点不算）：带逗号、分号或句末标点的加粗行是正文，不是标题 */
+const CLAUSE_OR_SENTENCE_PUNCTUATION = /[，,；;。！？!?]|\.(?:\s|$)/;
+const INTERNAL_COLON = /[：:]/;
 
 /** 编号标题开头的「1. 」「2) 」：编号里的点不是句末标点 */
 const LEADING_ITEM_NUMBER = /^\s*\d{1,3}[.)]\s+/;
 
 /**
- * 尾部清理时可当孤标题丢掉的段落：Markdown 标题，或读起来是标题的加粗行。整行加粗的
- * 正文（`**请今天内确认是否续签合同。**`、`**重点：请在周五前确认**`）是内容，不丢。
+ * 读起来是标题的单行纯加粗段：整行由一对 `**…**` / `__…__` 包住（行尾可带可选冒号），
+ * 去掉标记与行尾冒号后不超过 40 显示列且不含子句/句末标点，返回去掉编号前缀后的内部文字。
+ */
+function boldHeadingInner(line: string): string | undefined {
+  const rawInner = boldOnlyInner(line);
+  if (rawInner === undefined || replyWidth(rawInner.trim()) > BOLD_HEADING_MAX_WIDTH) return undefined;
+  const inner = rawInner.replace(LEADING_ITEM_NUMBER, '');
+  return CLAUSE_OR_SENTENCE_PUNCTUATION.test(inner) ? undefined : inner;
+}
+
+/**
+ * 尾部清理时可当孤标题丢掉的段落：首个正文段之前按 `isHeadingOnlyParagraph` 判标题（允许短标题
+ * 含内部冒号，如 `**Weekly Update: Payments**`）；首个正文段之后仍保留带内部冒号的加粗说明
+ * （如 `**重点：请在周五前确认**`）。
  */
 function isDroppableHeading(paragraph: string, leading = false): boolean {
+  if (leading) return isHeadingOnlyParagraph(paragraph);
   const trimmed = paragraph.trim();
   if (trimmed.includes('\n')) return false;
   if (isMarkdownHeading(trimmed)) return true;
-  const inner = boldOnlyInner(trimmed)?.replace(LEADING_ITEM_NUMBER, '');
-  return inner !== undefined && !SENTENCE_PUNCTUATION.test(inner)
-    && (leading || !BODY_PUNCTUATION.test(inner));
+  const inner = boldHeadingInner(trimmed);
+  return inner !== undefined && !INTERNAL_COLON.test(inner);
 }
 
 /** 有序列表标记「12. 」：行首的，或列表里夹在括号、空格后面的内联编号 */
@@ -181,8 +196,8 @@ export function softLimitChannelReply(text: string, limit: number): string {
     kept.push(paragraph);
     keptWidth = nextWidth;
   }
-  // 首个正文段前的标题可以有冒号。正文之后仍保留带冒号的加粗说明。
-  const firstBodyIndex = paragraphs.findIndex((paragraph) => !isDroppableHeading(paragraph, true));
+  // 首个正文段前的短标题可以有内部冒号。正文之后仍保留带冒号的加粗说明。
+  const firstBodyIndex = paragraphs.findIndex((paragraph) => !isHeadingOnlyParagraph(paragraph));
   if (kept.length < paragraphs.length) {
     while (kept.length > 0) {
       const last = kept.length - 1;
@@ -191,10 +206,12 @@ export function softLimitChannelReply(text: string, limit: number): string {
     }
   }
   if (kept.length === 0) {
+    // 安全网：即便全部段落都被判成标题（firstBodyIndex === -1），只要首标题后还有段落，
+    // 就取后续首个段落做摘要正文；仅当整条回复确实只有唯一一段时才只输出标题。
     const body = firstBodyIndex > 0
       ? paragraphs[firstBodyIndex]
-      : firstBodyIndex === 0 && isHeadingOnlyParagraph(paragraphs[0])
-        ? paragraphs.slice(1).find((paragraph) => !isDroppableHeading(paragraph))
+      : firstBodyIndex === -1
+        ? (paragraphs.slice(1).find((paragraph) => !isMarkdownHeading(paragraph.trim())) ?? paragraphs[1])
         : undefined;
     if (body) {
       const remaining = limit - replyWidth(paragraphs[0]) - 1;   // 1 = `\n\n` 分隔符的显示宽度

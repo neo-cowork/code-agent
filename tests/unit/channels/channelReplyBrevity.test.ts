@@ -309,11 +309,47 @@ describe('N-FIX-CHANNEL-REPLY-BREVITY-BOLD-HEADING-ORPHAN leading heading carrie
       .toBe(`${heading}\n\n${fittingBullets}\n\n${EN_NOTE}`);
   });
 
-  it('skips a colon-bearing subheading outside the width limit when looking for body text', () => {
+  it('skips colon-bearing subheadings outside the width limit when looking for body text', () => {
     const heading = '# Update';
-    const subheading = `**Rollout: ${'Production '.repeat(30).trim()}**`;
-    expect(softLimitChannelReply(`${heading}\n\n${subheading}\n\n${bullets.join('\n')}`, 150))
+    const subheadings = Array.from({ length: 13 }, (_, i) => `**Section ${i + 1}: Production**`);
+    expect(softLimitChannelReply([heading, ...subheadings, bullets.join('\n')].join('\n\n'), 150))
       .toBe(`${heading}\n\n${fittingBullets}\n\n${EN_NOTE}`);
+  });
+
+  it('summarizes a long fully bold body line with a colon and commas after a Markdown heading', () => {
+    const body = `**结论：14 个旧接口已全部切到新账本，旧写入路径已关闭，${'其余细节供交接使用，'.repeat(30)}**`;
+    expect(softLimitChannelReply(`# 支付迁移\n\n${body}`, 150))
+      .toBe(`# 支付迁移\n\n**结论：14 个旧接口已全部切到新账本，旧写入路径已关闭，${'其余细节供交接使用，'.repeat(11)}其余细节供**\n\n${ZH_NOTE}`);
+  });
+
+  it('summarizes a long fully bold body line with an internal colon and commas after "**Weekly Update**"', async () => {
+    const prefix = 'Summary: 14 legacy endpoints moved to the new ledger, legacy writes are off, ';
+    const chunk = 'extra handoff notes now, ';
+    const body = `**${prefix}${chunk.repeat(14)}all checks green**`;
+    const expected = `**Weekly Update**\n\n**${prefix}${chunk.repeat(7)}extra handoff notes now,**\n\n${EN_NOTE}`;
+    expect(softLimitChannelReply(`**Weekly Update**\n\n${body}`, 150)).toBe(expected);
+    const { sendText } = await runSync(`**Weekly Update**\n\n${body}`);
+    expect((sendText.mock.calls.at(-1) as unknown[])[0]).toBe(expected);
+  });
+
+  it('treats long bold lines without commas and short bold lines with clause punctuation as body text', () => {
+    // 超过 40 显示列且无任何逗号/句号：仍算正文而非标题
+    const noCommaLongBold = `**结论：${'旧接口已全部切到新账本且旧写入路径已关闭'.repeat(10)}**`;
+    expect(softLimitChannelReply(`# 支付迁移\n\n${noCommaLongBold}`, 150))
+      .toBe(`# 支付迁移\n\n**结论：${'旧接口已全部切到新账本且旧写入路径已关闭'.repeat(6)}旧接口已全部切到新账本且旧写入路径已关**\n\n${ZH_NOTE}`);
+    // 短加粗行但含逗号/分号：算正文保留，不当孤标题弹出
+    expect(softLimitChannelReply(`# 支付迁移\n\n**结论：已切账本，旧路径已关**\n\n${'细节'.repeat(200)}`, 150))
+      .toBe(`# 支付迁移\n\n**结论：已切账本，旧路径已关**\n\n${ZH_NOTE}`);
+    expect(softLimitChannelReply(`# Update\n\n**Status: cutover live; legacy off**\n\n${'detail '.repeat(120)}`, 150))
+      .toBe(`# Update\n\n**Status: cutover live; legacy off**\n\n${EN_NOTE}`);
+  });
+
+  it('uses the first paragraph after leading headings as a safety net when every paragraph looks like a heading', () => {
+    const headingsOnly = Array.from({ length: 15 }, (_, i) => `**Section ${i + 1}: Ready**`).join('\n\n');
+    expect(softLimitChannelReply(headingsOnly, 150))
+      .toBe(`**Section 1: Ready**\n\n**Section 2: Ready**\n\n${EN_NOTE}`);
+    expect(softLimitChannelReply(`# Heading\n\n## Subheading\n\n**Status: Ready**\n\n## ${'More '.repeat(80).trim()}`, 150))
+      .toBe(`# Heading\n\n**Status: Ready**\n\n${EN_NOTE}`);
   });
 
   it('summarizes a fully bold body after a Markdown heading with balanced markers', () => {
