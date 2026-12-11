@@ -260,12 +260,25 @@ export async function runAiSdkInferenceWithProviderFallback(
   if (!swap) return runWithErrorFallback(messages, tools, config, onStream, signal, options);
   const capacityFallback = buildCapacityFallbackInfo(config, swap);
   logger.warn(`[AgentLoop] capacity preflight: ${capacityFallback.reason}`);
-  const result = await runWithErrorFallback(messages, tools, { ...config, model: swap.model }, onStream, signal, options);
+  // 输出上限按换到的模型重算（和出错降级同口径），别沿用原模型的值把新模型打成 400。
+  const swappedConfig: ModelConfig = { ...config, model: swap.model, maxTokens: swap.maxTokens ?? getModelMaxOutputTokens(swap.model) };
+  let result: RouterModelResponse;
+  try {
+    result = await runWithErrorFallback(messages, tools, swappedConfig, onStream, signal, options);
+  } catch (swapErr) {
+    // 原模型只是忙不是坏：换过去失败（上下文/参数不合等）就退回原模型照常调用。
+    if (signal?.aborted || isQuotaWaitSuspendError(swapErr)) throw swapErr;
+    logger.warn(`[AgentLoop] capacity swap ${config.provider}/${swap.model} failed, back to ${config.model}: ${getErrorMessage(swapErr).split('\n')[0]}`);
+    return runWithErrorFallback(messages, tools, config, onStream, signal, options);
+  }
   if (!result.fallback) {
     result.actualProvider = config.provider;
     result.actualModel = swap.model;
     result.fallback = capacityFallback;
     void broadcastAiSdkProviderFallback(capacityFallback);
+  } else {
+    // 换过去又走了出错降级：起点记回用户选的原模型，trace 补上满载这一跳。
+    result.fallback = { ...result.fallback, from: capacityFallback.from, tried: [capacityFallback.tried![0], ...(result.fallback.tried ?? [])] };
   }
   return result;
 }
