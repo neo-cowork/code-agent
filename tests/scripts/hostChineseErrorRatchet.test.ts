@@ -1,7 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 // @ts-expect-error -- 纯 JS 静态门脚本，无类型声明
 import { BASELINE_MAX, assertHostChineseErrorBaseline, scanHostChineseErrorLiterals } from '../../scripts/host-chinese-error-ratchet.mjs';
 
@@ -11,24 +12,54 @@ type ScanReport = {
   findings: Array<{ file: string; line: number; column: number; preview: string }>;
 };
 
+const cliScript = resolve('scripts/host-chinese-error-ratchet.mjs');
+const typescriptPackage = resolve('node_modules/typescript');
+
 describe('host 中文 error 字面量棘轮', () => {
   let repoRoot: string;
   let scanRoot: string;
+  let cliRoots: string[];
+  const cap = BASELINE_MAX as number;
 
   beforeEach(() => {
     repoRoot = mkdtempSync(join(tmpdir(), 'host-chinese-error-ratchet-'));
     scanRoot = join(repoRoot, 'src/host/tools');
+    cliRoots = [];
     mkdirSync(scanRoot, { recursive: true });
   });
 
   afterEach(() => {
     rmSync(repoRoot, { recursive: true, force: true });
+    for (const root of cliRoots) rmSync(root, { recursive: true, force: true });
   });
 
   const scan = () => scanHostChineseErrorLiterals({
     repoRoot,
     roots: ['src/host/tools'],
   }) as ScanReport;
+
+  // CLI 不接参数、按脚本自身位置推仓根：把生产脚本原样拷进临时仓，用可控的命中数驱动它的 stdout。
+  // 夹具仓必须走 realpath：macOS 临时目录在 /var → /private/var 软链后面，而 import.meta.url 是真实路径，
+  // 脚本的「我是入口」判断对软链路径不成立，CLI 会不输出直接退出 0。
+  const makeCliRepo = (targetCount: number): string => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'host-chinese-error-ratchet-cli-')));
+    cliRoots.push(root);
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    copyFileSync(cliScript, join(root, 'scripts/host-chinese-error-ratchet.mjs'));
+    mkdirSync(join(root, 'node_modules'), { recursive: true });
+    symlinkSync(typescriptPackage, join(root, 'node_modules/typescript'), 'dir');
+    // CLI 固定扫 SCAN_ROOTS 两个根：memory 留空目录，命中数只由 tools 决定
+    mkdirSync(join(root, 'src/host/memory'), { recursive: true });
+    mkdirSync(join(root, 'src/host/tools'), { recursive: true });
+    writeFileSync(
+      join(root, 'src/host/tools/targets.ts'),
+      Array.from({ length: targetCount }, (_, index) => `export const t${index} = { error: '失败 ${index}' };\n`).join(''),
+    );
+    return root;
+  };
+
+  const runCli = (root: string) =>
+    spawnSync(process.execPath, [join(root, 'scripts/host-chinese-error-ratchet.mjs')], { encoding: 'utf8' });
 
   it('识别 error 属性里的字符串、模板串、兜底表达式；每个属性只计一次', () => {
     writeFileSync(join(scanRoot, 'targets.ts'), [
@@ -81,6 +112,22 @@ describe('host 中文 error 字面量棘轮', () => {
   it('任一 TypeScript 文件解析失败时 fail loud', () => {
     writeFileSync(join(scanRoot, 'broken.ts'), `export const broken = { error: '解析失败'\n`);
     expect(() => scan()).toThrow(/TypeScript 解析失败/);
+  });
+
+  it('CLI：低于基线时退出 0，并提示由队列基线单处理而不是让本卡下调', () => {
+    const below = runCli(makeCliRepo(cap - 1));
+    expect(below.status, below.stderr).toBe(0);
+    expect(below.stdout).toContain(`current=${cap - 1} baseline=${cap}`);
+    expect(below.stdout).toContain(`低于基线 1 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线`);
+    expect(below.stdout).not.toContain('下调');
+  });
+
+  it('CLI：等于基线时退出 0，对下调只字不提', () => {
+    const equal = runCli(makeCliRepo(cap));
+    expect(equal.status, equal.stderr).toBe(0);
+    expect(equal.stdout).toContain(`current=${cap} baseline=${cap}`);
+    expect(equal.stdout).toContain('✓ 等于基线，通过（未新增）');
+    expect(equal.stdout).not.toMatch(/低于基线|下调|基线单/);
   });
 
   it('最新 origin/main 实测值不超棘轮基线', () => {
