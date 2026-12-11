@@ -61,6 +61,7 @@ import { messageContextMenuId } from './useMessageContextInterventions';
 import { BackgroundWakeFailureNote } from './BackgroundWakeFailureNote';
 import { mailboxForwardCopy } from '@shared/i18n/mailboxForward';
 import { MailboxForwardRedo } from './MailboxForwardRedo';
+import { MailboxWaitReceipt } from './MailboxWaitReceipt';
 import { MailboxFollowUpCard } from './MailboxFollowUpCard';
 import { StepLimitContinue } from './StepLimitContinue';
 
@@ -107,6 +108,10 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
 }) => {
   const { t } = useI18n();
   let content: React.ReactNode;
+
+  if (node.metadata?.mailboxWait) {
+    return <MailboxWaitReceipt receipt={node.metadata.mailboxWait} />;
+  }
 
   switch (node.type) {
     case 'user':

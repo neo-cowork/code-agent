@@ -10,6 +10,7 @@ import { buildSecurityWarningMessage } from '../../security/untrustedContentBoun
 import { getCitationService } from '../../services/citation/citationService';
 import { BROWSER_CAPACITY_GUARD } from '../../../shared/constants/circuitBreaker';
 import { browserCapacityWaitReply } from './toolRunPolicy';
+import { registerApprovedMailboxWait } from '../../services/mailboxWaitReply/registerWait';
 import { createLogger } from '../../services/infra/logger';
 import type { ContextAssembly } from './contextAssembly';
 import type { RuntimeContext } from './runtimeContext';
@@ -193,6 +194,19 @@ export async function handleToolResultBookkeeping({
   }
 
   const canonicalName = canonicalToolName(toolCall.name);
+  if (canonicalName === 'mail_send' && toolResult.metadata?.mailboxWaitRequested === true) {
+    await registerApprovedMailboxWait({
+      sessionId: ctx.sessionId,
+      runId: ctx.runId,
+      turnId: ctx.turn.currentTurnId,
+      sourceMessageId: ctx.messages.findLast((message) => message.role === 'user')?.id,
+      result: toolResult,
+    });
+  }
+  if (canonicalName === 'mail_send' && toolResult.metadata?.mailboxWaitOutcomeUncertain === true) {
+    ctx.control.forceFinalResponse('mailbox-send-unconfirmed',
+      'The mail server did not confirm delivery. Report the uncertainty in the user’s language. Do not retry the send.');
+  }
   const untrustedContentPolicy = getUntrustedContentPolicy(toolCall.name);
   const isExternalData = untrustedContentPolicy !== undefined;
   const isSubagentResult = !isExternalData && isSubagentResultTool(toolCall.name);

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import nodemailer from 'nodemailer';
+import addressparser from 'nodemailer/lib/addressparser';
 import { createLogger } from '../../services/infra/logger';
 import {
   MAILBOX_SMTP_TLS_PORT,
@@ -33,6 +34,7 @@ interface MailboxSendResult {
   attachments: string[];
   sent: boolean;
   messageId: string;
+  acceptedPrimaryRecipients: string[];
 }
 
 export async function sendMailboxMessage(request: MailboxSendRequest): Promise<MailboxSendResult> {
@@ -60,6 +62,11 @@ export async function sendMailboxMessage(request: MailboxSendRequest): Promise<M
       ...(inReplyTo ? { inReplyTo } : {}),
       ...(references.length > 0 ? { references } : {}),
     });
+    const accepted = new Set(info.accepted.map((address) => String(address).toLowerCase()));
+    const acceptedPrimaryRecipients = [...new Set(request.to
+      .flatMap((address) => addressparser(address, { flatten: true }))
+      .map(({ address }) => address.toLowerCase())
+      .filter((address) => accepted.has(address)))];
     const messageId = info.messageId || '';
     logger.info(`mailbox smtp sent messageId=${messageId}`);
     return {
@@ -70,6 +77,7 @@ export async function sendMailboxMessage(request: MailboxSendRequest): Promise<M
       attachments,
       sent: true,
       messageId,
+      acceptedPrimaryRecipients,
     };
   } catch (error) {
     throw classifyMailboxError(error, request.authCode);

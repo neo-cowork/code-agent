@@ -145,7 +145,7 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v184: require the first write before acknowledging a saved preference.
 // sys-v186: compact memory guidance after main integration.
 // sys-v187: mail_send accepts inReplyTo and references so a follow-up nudge stays in the original exchange.
-export const PROMPT_VERSION = 'sys-v187' as const;
+export const PROMPT_VERSION = 'sys-v188' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

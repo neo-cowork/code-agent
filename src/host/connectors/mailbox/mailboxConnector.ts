@@ -2,7 +2,7 @@ import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../ba
 import { createLogger } from '../../services/infra/logger';
 import { MAILBOX_CONNECTOR_ID } from '../../../shared/constants';
 import { MailboxOperationError } from './errors';
-import { listInbox, probeInbox, readInboxMessage, type InboxMessageIdentity, type MailboxEndpoint } from './imap';
+import { listInbox, listReplyCandidates, probeInbox, readInboxMessage, type InboxMessageIdentity, type MailboxEndpoint } from './imap';
 import { normalizeInReplyTo, normalizeReferences } from './messageHeaders';
 import { rememberSentMessageId } from './sentMessageIds';
 import { sendMailboxMessage } from './smtp';
@@ -129,6 +129,20 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
           });
           return { data: listed };
         }
+        if (action === 'list_reply_candidates') {
+          const account = typeof payload.account === 'string' ? payload.account : '';
+          const outboundId = normalizeInReplyTo(payload.outboundId);
+          if (!account || !outboundId) {
+            throw new MailboxOperationError('invalid_request', 'mailbox reply lookup is incomplete');
+          }
+          return { data: await listReplyCandidates(await storedEndpoint(store), {
+            account,
+            outboundId,
+            recipients: stringList(payload.recipients),
+            afterUid: optionalNumber(payload.afterUid) ?? 0,
+            uidValidity: optionalNumber(payload.uidValidity),
+          }) };
+        }
         if (action === 'read_message') {
           const uid = optionalNumber(payload.uid);
           const dir = typeof payload.attachmentDir === 'string' ? payload.attachmentDir : '';
@@ -147,6 +161,9 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
           const authCode = store.loadAuthCode();
           if (!account || !authCode) {
             throw new MailboxOperationError('auth_failed', 'mailbox authorization code is missing');
+          }
+          if (payload.waitForReply === true && payload.from !== account.address) {
+            throw new MailboxOperationError('invalid_request', 'mailbox account changed');
           }
           const subject = typeof payload.subject === 'string' ? payload.subject : '';
           const to = addressList(payload.to);
@@ -171,7 +188,7 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
           });
           // Its copy can come back to this inbox; the mail-forward poller must not read it as a new task.
           rememberSentMessageId(sent.messageId);
-          return { data: sent };
+          return { data: { ...sent, sendingAccount: account.address } };
         }
         throw new MailboxOperationError('invalid_request', `unsupported mailbox action: ${action}`);
       } catch (error) {

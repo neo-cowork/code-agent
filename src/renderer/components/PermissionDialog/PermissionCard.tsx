@@ -1,3 +1,4 @@
+import { mailboxWaitReplyCopy } from '@shared/i18n/mailboxWaitReply';
 // ============================================================================
 // PermissionCard - DecisionSlot 当前待决权限的卡片
 // 固定在 ChatInput 上方；裁决后由对应工具步骤展示一行结果，不生成时间线历史卡
@@ -645,6 +646,11 @@ export function PermissionCard({
       faceContent={<>
         <UserRequestQuote details={editable ? { ...request.details, userRequest: undefined } : request.details} labels={p} />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
+        {request.tool === 'mail_send' && request.rawArgs?.waitForReply === true && (
+          <p className="text-xs leading-5 text-muted-foreground" data-testid="mailbox-wait-approval">
+            {mailboxWaitReplyCopy[language === 'en' ? 'en' : 'zh'].approval}
+          </p>
+        )}
         {faceConsequence && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}

@@ -1,3 +1,4 @@
+import { mailboxWaitReplyCopy } from '@shared/i18n/mailboxWaitReply';
 // ============================================================================
 // WritebackFields —— 写回类工具审批卡的字段区
 //
@@ -189,6 +190,12 @@ function useFieldLabels(): Record<string, string> {
 // 查看态
 // ----------------------------------------------------------------------------
 
+function MailboxWaitApprovalNote({ tool, args }: { tool: string; args: Record<string, unknown> }) {
+  const { language } = useI18n();
+  if (tool !== 'mail_send' || args.waitForReply !== true) return null;
+  return <p className="text-xs text-muted-foreground">{mailboxWaitReplyCopy[language === 'en' ? 'en' : 'zh'].approval}</p>;
+}
+
 export function WritebackFieldsView({ tool, args }: { tool: string; args: Record<string, unknown> }) {
   const { t, language } = useI18n();
   const w = t.decisionCard.permission.writeback;
@@ -378,6 +385,7 @@ export function WritebackEditForm({
           ? w.editingCreateHint
           : w.editingUpdateHint}
       </p>
+      <MailboxWaitApprovalNote tool={tool} args={original} />
       {fields.map(renderField)}
       {attachments.length > 0 && (
         <div className="pl-2.5">

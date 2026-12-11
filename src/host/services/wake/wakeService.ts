@@ -21,6 +21,7 @@ import {
 } from '../../../shared/contract/agentWake';
 import type { AgentWakeRepository } from '../core/repositories/AgentWakeRepository';
 import { getDatabase } from '../core/databaseService';
+import { MailboxReplyPoll } from '../mailboxWaitReply/replyPoll';
 import { createLogger } from '../infra/logger';
 
 const logger = createLogger('WakeService');
@@ -56,12 +57,14 @@ async function defaultDeliver(record: AgentWakeRecord): Promise<void> {
 export class WakeService {
   private timer: NodeJS.Timeout | null = null;
   private readonly deliver: WakeDeliverFn;
+  private readonly replyPoll: MailboxReplyPoll | undefined;
   private readonly now: () => number;
 
   constructor(
     private readonly repo: AgentWakeRepository,
-    options: { deliver?: WakeDeliverFn; now?: () => number } = {},
+    options: { deliver?: WakeDeliverFn; now?: () => number; replyPoll?: MailboxReplyPoll } = {},
   ) {
+    this.replyPoll = options.replyPoll;
     this.deliver = options.deliver ?? defaultDeliver;
     this.now = options.now ?? (() => Date.now());
   }
@@ -90,7 +93,9 @@ export class WakeService {
   /** 启动周期检查。重启后第一次 tick 就会把过期未投递的时间型醒来补送出去。 */
   start(): void {
     if (this.timer) return;
+    void this.replyPoll?.tick();
     this.timer = setInterval(() => {
+      void this.replyPoll?.tick();
       void this.tick();
     }, AGENT_WAKE.TICK_INTERVAL_MS);
     this.timer.unref?.();
@@ -173,7 +178,7 @@ let singleton: WakeService | null = null;
 
 export function getWakeService(): WakeService {
   if (!singleton) {
-    singleton = new WakeService(getDatabase().getAgentWakeRepo());
+    singleton = new WakeService(getDatabase().getAgentWakeRepo(), { replyPoll: new MailboxReplyPoll() });
   }
   return singleton;
 }

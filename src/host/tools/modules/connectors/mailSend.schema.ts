@@ -17,8 +17,9 @@ Optional parameters:
 - attachments
 - inReplyTo
 - references
+- waitForReply
 
-Use this only when the user explicitly wants to send an email now.`,
+Use this only when the user explicitly wants to send an email now. If the user also explicitly asks to wait for or bring back a reply, set waitForReply to true and use the connected mailbox. Never retry a send whose delivery was not confirmed.`,
   outputSchema: { type: 'string' },
   inputSchema: {
     type: 'object',
@@ -54,6 +55,10 @@ Use this only when the user explicitly wants to send an email now.`,
       from: {
         type: 'string',
         description: 'Optional sender address. Use the directly connected mailbox address to send from it.',
+      },
+      waitForReply: {
+        type: 'boolean',
+        description: 'Send from the connected mailbox and bring the first matching reply back to this task, only when explicitly requested by the user.',
       },
       inReplyTo: {
         type: 'string',

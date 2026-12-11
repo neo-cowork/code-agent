@@ -237,6 +237,7 @@ import { resolveUserRuleOutcomeForTool } from '../../../src/host/permissions/use
 import type { ToolContext, ToolResult } from '../../../src/host/protocol/tools';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { createLogger } from '../../../src/host/services/infra/logger';
+import { getMailboxWaitStore } from '../../../src/host/services/mailboxWaitReply/waitStore';
 import { mailSendModule } from '../../../src/host/tools/modules/connectors/mailSend';
 
 const TAG = CRON_EVENT_TRIGGER.UNTRUSTED_BLOCK_TAG;
@@ -483,6 +484,35 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
     expect(forwardLogs()).toContain('INFO mail-forward skipped uid=4 reason=sent-by-neo');
     expect(executions(jobId)).toEqual([]);
+  });
+
+  it('routes unrelated mail normally while a claimed reply stays with the original inquiry', async () => {
+    const venue = 'venue@example.com';
+    const jobId = await enable({ allowedSenders: [venue] });
+    await seed();
+    state.db!.prepare(`
+      INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+      VALUES ('original-inquiry', 'Workshop inquiry', 'fixture', 'fixture', 0, 0)
+    `).run();
+    const store = getMailboxWaitStore();
+    const wait = store?.register({
+      id: 'wait-venue', session_id: 'original-inquiry', run_id: 'original-run', turn_id: 'original-turn',
+      source_message_id: null, send_execution_id: 'original-send', account: ADDRESS,
+      outbound_id: '<original@mail.example.com>', recipients_json: JSON.stringify([venue]), created_at: 0,
+    });
+    if (!wait) throw new Error('Could not register test inquiry');
+    store?.claim(wait, { uid: 4, uidValidity: UID_VALIDITY, sender: venue, messageId: '<m4@example.com>', text: 'The quote is $480.' });
+
+    state.inbox.push(
+      mail(4, 'Re: Workshop inquiry', { from: venue, to: [ADDRESS], inReplyTo: '<original@mail.example.com>' }),
+      mail(5, 'A separate question', { from: venue, to: [ADDRESS], inReplyTo: '<different@mail.example.com>' }),
+    );
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId)[0]?.status).toBe('completed'));
+    expect(forwardLogs()).toContain('INFO mail-forward skipped uid=4 reason=owned-by-reply-wait');
+    expect(executions(jobId)).toHaveLength(1);
+    expect(state.sessions[0].mailForward?.title).toBe('A separate question');
   });
 
   it('rejects mail send preapproval and keeps automation text from triggering draft preapproval', async () => {
