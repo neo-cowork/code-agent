@@ -6,15 +6,19 @@ const settings: { models: { providers: Record<string, unknown> } } = { models: {
 vi.mock('../../../src/host/model/adapters/aiSdkFetch', () => ({ makeAiSdkFetch: () => fetchMock }));
 vi.mock('../../../src/host/services', () => ({ getConfigService: () => ({ getSettings: () => settings }) }));
 
-import { __resetModelCapacityCacheForTests, pickCapacitySwap } from '../../../src/host/model/modelCapacity';
+import { pickCapacitySwap } from '../../../src/host/model/modelCapacity';
 
 const entry = (vision = false) => ({ enabled: true, label: 'x', capabilities: ['chat', 'tool'], maxTokens: 16384, supportsTool: true, supportsVision: vision, supportsStreaming: true });
 const json = (body: unknown) => ({ ok: true, json: async () => body });
 
+let clock = Date.now();
+
 describe('pickCapacitySwap', () => {
   beforeEach(() => {
     fetchMock.mockReset();
-    __resetModelCapacityCacheForTests();
+    // 探测缓存 30 秒：每条用例把时钟往后拨，让上一条的缓存过期。
+    clock += 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(clock);
   });
 
   it('AMD Token Factory: full model swaps to the least-loaded enabled model of the same provider', async () => {
@@ -70,7 +74,6 @@ describe('pickCapacitySwap', () => {
     expect(fetchMock.mock.calls.map((c: unknown[]) => String(c[0])).some((u: string) => u.includes('gemini-paid'))).toBe(false);
 
     fetchMock.mockClear();
-    __resetModelCapacityCacheForTests();
     expect(await pickCapacitySwap({ provider: 'openrouter' as never, adaptive: true, model: 'google/gemini-paid' })).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });

@@ -137,7 +137,3 @@ export async function pickCapacitySwap(config: Pick<ModelConfig, 'provider' | 'm
     return null;
   }
 }
-
-export function __resetModelCapacityCacheForTests(): void {
-  jsonCache.clear();
-}
