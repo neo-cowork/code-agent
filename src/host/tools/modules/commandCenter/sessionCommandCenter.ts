@@ -241,10 +241,11 @@ export async function executeDelegateTask(
   // 宿主交接自带授权（handoffQueueWhenFull），不经这道核对。
   let queueWhenFull = options.handoffQueueWhenFull === true;
   if (args.queue_when_full === true && !queueWhenFull) {
+    const isDirectForegroundTurn = !ctx.agentId && !ctx.spawnParentRunId && !ctx.questionTask && (ctx.spawnDepth ?? 0) === 0;
     const reply = takeOverflowReceiptForQueueReply({
       sessionId: session,
       runId: ctx.runId,
-      initiatingText: resolveRunUserRuleContext(session, ctx.runId).initiatingText,
+      initiatingText: isDirectForegroundTurn ? resolveRunUserRuleContext(session, ctx.runId).initiatingText : undefined,
       laneKey,
       submissionKey,
     });
@@ -359,8 +360,8 @@ async function resolveOverflowChoiceInHost(
     });
     return { ok: true, output: content };
   }
-  // 这件任务的选择卡已被回答：它的未答回执不能再当授权。
-  closeOverflowReceipts(sessionId, spawnInput);
+  // 本会话有选择卡被回答：早先未答的回执一并作废，不能再当授权。
+  closeOverflowReceipts(sessionId);
   if (answer === card.declineLabel) {
     return { ok: true, output: card.declinedReceipt };
   }

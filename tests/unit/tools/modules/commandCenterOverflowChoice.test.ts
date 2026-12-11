@@ -639,10 +639,17 @@ describe('delegate_task overflow choice in host', () => {
       expect(queued.meta).toMatchObject({ sessionTask: { outcome: 'queued', tasks: [{ shortName: '任务3', status: 'queued' }] } });
       expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
 
-      // 同一轮里模型原样重试：还是同一件任务，不排第二件。
+      // 同一轮里模型原样重试：还是同一件任务，不排第二件，也不误报 ignored 告警。
       const again = await handler.execute(taskArgs(3, { queue_when_full: true }), replyTurn, allow);
       expect(again.meta).toMatchObject({ sessionTask: { outcome: 'reused', tasks: [{ shortName: '任务3', status: 'queued' }] } });
       expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+      expect(warnOf(replyTurn)).not.toHaveBeenCalled();
+
+      // 同一轮里换一个 submission_key 再试同一件任务：那句「排队」已被消费，不会排进第二件任务。
+      const changedKey = await handler.execute(taskArgs(3, { queue_when_full: true, submission_key: 'sub-3-second' }), replyTurn, allow);
+      expect(changedKey.meta).toMatchObject({ sessionTask: { outcome: 'reused', tasks: [{ shortName: '任务3', status: 'queued' }] } });
+      expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+      expectIgnored(replyTurn, 'no-open-overflow-receipt');
 
       // 这句「排队」只认一次：换一件任务再带 true，回到选择卡。
       promptMock.mockResolvedValueOnce(UNANSWERED);
@@ -655,9 +662,11 @@ describe('delegate_task overflow choice in host', () => {
 
     it.each([
       ['排队', 'zh-bare'],
+      ['“排队”', 'zh-quoted'],
       ['好的，帮我排队吧', 'zh-polite'],
       ['排队，谢谢', 'zh-thanks'],
       ['Queue', 'en-bare'],
+      ['"Queue"', 'en-quoted'],
       ['ok, queue it please', 'en-polite'],
     ])('the typed reply "%s" answers the matching receipt', async (typed, id) => {
       const session = `session-queue-reply-form-${id}`;
@@ -705,12 +714,13 @@ describe('delegate_task overflow choice in host', () => {
     });
 
     it.each([
-      ['a request that is not a Queue reply', '在后台把会议纪要整理成周报', 'turn-not-queue-reply'],
-      ['a run with no user-typed initiating text', undefined, 'no-user-typed-turn'],
-    ])('(c) true with %s and no card ever shown does not queue', async (_label, typed, reason) => {
-      const session = `session-queue-no-choice-${reason}`;
+      ['a request that is not a Queue reply', '在后台把会议纪要整理成周报', 'turn-not-queue-reply', {}],
+      ['a run with no user-typed initiating text', undefined, 'no-user-typed-turn', {}],
+      ['a child subagent call inside a Queue-reply run', '排队', 'no-user-typed-turn', { agentId: 'subagent-1', spawnDepth: 1 }],
+    ])('(c) true with %s and no card ever shown does not queue', async (_label, typed, reason, overrides) => {
+      const session = `session-queue-no-choice-${reason}-${Object.keys(overrides).length}`;
       const handler = await fullSession(session);
-      const turn = userTurn(session, 'run-first', typed);
+      const turn = userTurn(session, 'run-first', typed, overrides);
       promptMock.mockResolvedValueOnce(UNANSWERED);
 
       const result = await handler.execute(taskArgs(3, { queue_when_full: true }), turn, allow);
@@ -784,7 +794,7 @@ describe('delegate_task overflow choice in host', () => {
       promptMock.mockResolvedValueOnce(UNANSWERED);
       await handler.execute(taskArgs(3), userTurn(session, 'run-request', '在后台把会议纪要整理成周报'), allow);
       promptMock.mockResolvedValueOnce({ status: 'answered', response: { requestId: 'not-now', answers: { 任务已满: '暂不创建' } } });
-      await handler.execute(taskArgs(3), userTurn(session, 'run-again', '再试一次周报'), allow);
+      await handler.execute(taskArgs(4), userTurn(session, 'run-again', '在后台做另一份汇总'), allow);
       const replyTurn = userTurn(session, 'run-reply', '排队');
       promptMock.mockResolvedValueOnce(UNANSWERED);
 

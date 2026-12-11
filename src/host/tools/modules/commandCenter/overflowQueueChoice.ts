@@ -47,6 +47,8 @@ interface OverflowReceipt {
   submissionKey: string;
   /** 落下这张回执的 run。本轮发起话早于本轮自己落的回执，那句「排队」不是在答它。 */
   openedByRunId: string | undefined;
+  /** 已认账的 (runId, submissionKey)：同轮原样幂等重调不告警，换键或换任务不再认第二次。 */
+  consumedBy?: { runId: string; submissionKey: string };
 }
 
 type TaskIdentity = Pick<OverflowReceipt, 'laneKey' | 'submissionKey'>;
@@ -60,11 +62,11 @@ const queueLabels = (['zh', 'en'] as const).map((locale) => escapeRegExp(
   buildBackgroundTaskOverflowQuestion({ locale, shortName: '', replaceableNames: [] }).queueLabel,
 ));
 
-// 整句只能是客气话 + 「排队」+ 语气词 / 客套结尾。前后都钉死：引用回执原话（请回复“排队”）、
-// 夹着别的请求、否定（不排队 / 先不排队）、疑问（排队吗）都对不上。
+// 整句只能是客气话 + 「排队」（含用户照回执原样带上的引号）+ 语气词 / 客套结尾。前后都钉死：
+// 引用回执原话（请回复“排队”）、夹着别的请求、否定（不排队 / 先不排队）、疑问（排队吗）都对不上。
 const QUEUE_REPLY_RE = new RegExp(
-  String.raw`^(?:(?:好的?|行|可以|嗯+|请|那就?|麻烦|帮我|加入?|要|去|ok(?:ay)?|sure|yes|yeah|please|go ahead)[，,、\s]*)*`
-  + `(?:${queueLabels.join('|')})`
+  String.raw`^(?:(?:好的?|行|可以|嗯+|请|那就?|麻烦|帮我|加入?|要|去|ok(?:ay)?|sure|yes|yeah|please|go ahead(?:\s+and)?)[，,、\s]*)*`
+  + String.raw`["'“”‘’「」『』]?(?:${queueLabels.join('|')})["'“”‘’「」『』]?`
   + String.raw`(?:[吧呀啊啦呗]|\s+(?:it|this|that|please|up))*(?:[，,。\s]*(?:谢谢|多谢|谢了|thanks?|thank you))?[。.!！～~\s]*$`,
   'iu',
 );
@@ -85,9 +87,9 @@ export function openOverflowReceipt(sessionId: string, receipt: OverflowReceipt)
   save(sessionId, [...kept, receipt].slice(-OVERFLOW_RECEIPTS_PER_SESSION));
 }
 
-/** 这件任务的选择卡被回答了（排队 / 替换 / 暂不创建）：它的未答回执不能再当授权。 */
-export function closeOverflowReceipts(sessionId: string, task: TaskIdentity): void {
-  save(sessionId, (receiptsBySession.get(sessionId) ?? []).filter((open) => !sameTask(open, task)));
+/** 本会话有选择卡被回答（排队 / 替换 / 暂不创建）：早先未答的回执一律作废，不能隔轮再认。 */
+export function closeOverflowReceipts(sessionId: string): void {
+  save(sessionId, (receiptsBySession.get(sessionId) ?? []).filter((open) => open.consumedBy !== undefined));
 }
 
 function sameTask(left: TaskIdentity, right: TaskIdentity): boolean {
@@ -95,8 +97,8 @@ function sameTask(left: TaskIdentity, right: TaskIdentity): boolean {
 }
 
 /**
- * 模型带 queue_when_full 重调时的核对；认了就把那张回执作废（一条回执只排一次）。
- * initiatingText 传本 run 的 K2 发起话，不传模型参数或工具结果里的任何文字。
+ * 模型带 queue_when_full 重调时的核对；认了就把那张回执标为已消费（一条回执只排一次，同轮同 submission_key 幂等）。
+ * initiatingText 传本 run 顶层前台轮的 K2 发起话，不传子代理、模型参数或工具结果里的任何文字。
  */
 export function takeOverflowReceiptForQueueReply(input: TaskIdentity & {
   sessionId: string;
@@ -107,9 +109,19 @@ export function takeOverflowReceiptForQueueReply(input: TaskIdentity & {
   if (!text) return { authorized: false, reason: 'no-user-typed-turn' };
   if (!QUEUE_REPLY_RE.test(text)) return { authorized: false, reason: 'turn-not-queue-reply' };
   const receipts = receiptsBySession.get(input.sessionId) ?? [];
-  const receipt = receipts.findLast((open) => open.openedByRunId !== input.runId);
+  if (input.runId !== undefined) {
+    const idempotent = receipts.findLast(
+      (open) => open.consumedBy?.runId === input.runId && open.consumedBy.submissionKey === input.submissionKey,
+    );
+    if (idempotent) return { authorized: true, receiptId: idempotent.id };
+  }
+  const receipt = receipts.findLast((open) => !open.consumedBy && open.openedByRunId !== input.runId);
   if (!receipt) return { authorized: false, reason: 'no-open-overflow-receipt' };
   if (!sameTask(receipt, input)) return { authorized: false, reason: 'overflow-receipt-task-mismatch' };
-  save(input.sessionId, receipts.filter((open) => open !== receipt));
+  if (input.runId !== undefined) {
+    receipt.consumedBy = { runId: input.runId, submissionKey: input.submissionKey };
+  } else {
+    save(input.sessionId, receipts.filter((open) => open !== receipt));
+  }
   return { authorized: true, receiptId: receipt.id };
 }
