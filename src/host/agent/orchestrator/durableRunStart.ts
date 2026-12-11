@@ -40,7 +40,7 @@ export async function startRunPreferringDurable(
     }
     return registry.startAuxiliaryDurableChild(input, parentRunId);
   }
-  if (input.runId.startsWith(MAILBOX_WAIT_ID_PREFIX)) {
+  if (input.runId?.startsWith(MAILBOX_WAIT_ID_PREFIX)) {
     const handle = await registry.startDurable(input);
     logger.info('Mailbox reply admitted by AgentOrchestrator.sendMessage', {
       sessionId: input.sessionId, continuationId: input.runId,
