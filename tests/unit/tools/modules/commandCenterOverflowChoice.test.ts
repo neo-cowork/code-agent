@@ -8,7 +8,10 @@ import {
   getSessionCommandCenter,
   resetSessionCommandCenterForTest,
 } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
-import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
+import {
+  getSessionTaskConcurrencyPool,
+  resetSessionTaskConcurrencyPoolForTest,
+} from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
 import {
   resetBackgroundTaskLedgerForTest,
 } from '../../../../src/host/task/backgroundTaskLedger';
@@ -21,6 +24,9 @@ import {
 } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter.schema';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
+import { resolveRunInitiatingText } from '../../../../src/host/permissions/runInitiatingText';
+import { beginRunUserRuleContext, endRunPolicy } from '../../../../src/host/permissions/runPolicySnapshot';
+import type { AgentRunOptions } from '../../../../src/host/research/types';
 
 const persistMessage = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const uiLanguage = vi.hoisted(() => ({ current: 'zh' as 'zh' | 'en' }));
@@ -100,9 +106,28 @@ function taskArgs(index: number, overrides: Record<string, unknown> = {}): Recor
   };
 }
 
+const NORMAL_TURN: AgentRunOptions = { mode: 'normal' };
+const stampedRuns: string[] = [];
+
+/**
+ * 用户发一句话开始的一轮：发起话按生产入口（web 路由 / orchestrator）的盖法记进本 run
+ * （beginRunUserRuleContext + resolveRunInitiatingText），typed 为 undefined 即没有用户原话的轮。
+ */
+function userTurn(session: string, runId: string, typed: string | undefined, overrides: Partial<ToolContext> = {}): ToolContext {
+  stampedRuns.push(runId);
+  beginRunUserRuleContext(runId, session, { initiatingText: typed === undefined ? undefined : resolveRunInitiatingText(typed, NORMAL_TURN) });
+  return toolContext(session, { runId, turnId: `turn-of-${runId}`, currentToolCallId: `call-in-${runId}`, ...overrides });
+}
+
 const allow: CanUseToolFn = vi.fn().mockResolvedValue({ allow: true });
 const ENGINEERING_JARGON = /槽位|终态|占位|lane|slot/i;
 const ZH_UNANSWERED = '后台同时能做的任务已经满了，任务「任务3」尚未创建，也没有加入排队。要排队等前面的做完，请回复“排队”。';
+const UNANSWERED = { status: 'timeout' as const, reason: '等待超时' };
+
+/** 用户在选择卡上点了「排队」：卡片回答直接回给宿主，不经模型参数。 */
+function queueCardAnswer(requestId: string) {
+  return { status: 'answered' as const, response: { requestId, answers: { 任务已满: '排队' } } };
+}
 
 function assertPlain(text: string): void {
   expect(text).not.toMatch(ENGINEERING_JARGON);
@@ -122,6 +147,7 @@ describe('delegate_task overflow choice in host', () => {
   });
 
   afterEach(() => {
+    for (const runId of stampedRuns.splice(0)) endRunPolicy(runId);
     resetSessionCommandCenterForTest();
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
@@ -299,7 +325,8 @@ describe('delegate_task overflow choice in host', () => {
     const session = 'session-replace-with-queue';
     await executeDelegateTask(taskArgs(1), toolContext(session), allow);
     await executeDelegateTask(taskArgs(2), toolContext(session), allow);
-    await executeDelegateTask(taskArgs(3, { queue_when_full: true }), toolContext(session), allow);
+    promptMock.mockResolvedValueOnce(queueCardAnswer('queue-3'));
+    await executeDelegateTask(taskArgs(3), toolContext(session), allow);
     promptMock.mockResolvedValueOnce({
       status: 'answered', response: { requestId: 'replace-with-queue', answers: { 任务已满: '替换任务1' } },
     });
@@ -316,7 +343,8 @@ describe('delegate_task overflow choice in host', () => {
     const session = 'session-delayed-replace-with-queue';
     await executeDelegateTask(taskArgs(1), toolContext(session), allow);
     await executeDelegateTask(taskArgs(2), toolContext(session), allow);
-    await executeDelegateTask(taskArgs(3, { queue_when_full: true }), toolContext(session), allow);
+    promptMock.mockResolvedValueOnce(queueCardAnswer('queue-3'));
+    await executeDelegateTask(taskArgs(3), toolContext(session), allow);
     const original = getSessionCommandCenter().list(session).find((task) => task.shortName === '任务1');
     assert(original);
     fakeManager.cancelBackgroundTask.mockResolvedValueOnce(true);
@@ -338,7 +366,8 @@ describe('delegate_task overflow choice in host', () => {
     const session = 'session-confirm-replacement';
     await executeDelegateTask(taskArgs(1), toolContext(session), allow);
     await executeDelegateTask(taskArgs(2), toolContext(session), allow);
-    await executeDelegateTask(taskArgs(3, { queue_when_full: true }), toolContext(session), allow);
+    promptMock.mockResolvedValueOnce(queueCardAnswer('queue-3'));
+    await executeDelegateTask(taskArgs(3), toolContext(session), allow);
     const original = getSessionCommandCenter().list(session).find((task) => task.shortName === '任务1');
     assert(original);
     fakeManager.cancelBackgroundTask.mockImplementationOnce(async () => {
@@ -531,5 +560,303 @@ describe('delegate_task overflow choice in host', () => {
     const ambiguous = await cancelHandler.execute({ target: 'notes' }, toolContext(session), allow);
     expect(ambiguous.ok ? ambiguous.output : '').toContain('目标不唯一');
     expect(ambiguous.ok ? ambiguous.output : '').toContain('第1个「GitHub Issues」、第2个「Pricing Notes」');
+  });
+
+  // queue_when_full 只是模型的说法（N-FIX-BGTASK-QUEUE-WHEN-FULL-ACCEPTED-WITHOUT-USER-CHOICE）。
+  // 每组都是同一个容量上限（本会话两件在跑），全部走生产 handler → 真 executeDelegateTask
+  // → 真 SessionCommandCenter.spawn → resolveOverflowChoiceInHost。
+  describe('queue_when_full is honored only for the user own Queue choice', () => {
+    const IGNORED = 'delegate_task queue_when_full ignored';
+    const CARD_OPTIONS = ['排队', '替换任务1', '替换任务2', '暂不创建'];
+    type WarnMock = { warn: ReturnType<typeof vi.fn> };
+    const warnOf = (turn: ToolContext) => (turn.logger as unknown as WarnMock).warn;
+    const ledger = (session: string) => getSessionCommandCenter().list(session).map((task) => [task.shortName, task.status]);
+    const RUNNING_TWO = [['任务1', 'running'], ['任务2', 'running']];
+
+    function lastCard(): { header: string; question: string; options: Array<{ label: string }> } {
+      const [questions] = promptMock.mock.calls.at(-1) as [[{ header: string; question: string; options: Array<{ label: string }> }]];
+      return questions[0];
+    }
+
+    /** 日志只有稳定原因和关联 id：toEqual 连多一个字段都不许，正文里不得出现用户原话、任务书或路径。 */
+    function expectIgnored(turn: ToolContext, reason: string): void {
+      const warn = warnOf(turn);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(IGNORED, {
+        reason,
+        sessionId: turn.sessionId,
+        runId: turn.runId,
+        turnId: turn.turnId,
+        toolCallId: turn.currentToolCallId,
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/会议纪要|执行第|overflow-project/);
+    }
+
+    async function fullSession(session: string) {
+      const handler = await delegateTaskModule.createHandler();
+      await handler.execute(taskArgs(1), toolContext(session), allow);
+      await handler.execute(taskArgs(2), toolContext(session), allow);
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      return handler;
+    }
+
+    it('the Queue answer on the card still queues directly: no model flag, and no task before the answer', async () => {
+      const session = 'session-queue-card-answer';
+      const handler = await fullSession(session);
+      const turn = userTurn(session, 'run-card', '在后台把会议纪要整理成周报');
+      let tasksWhileCardPending = -1;
+      promptMock.mockImplementationOnce(async () => {
+        tasksWhileCardPending = getSessionCommandCenter().list(session).length;
+        return queueCardAnswer('card-3');
+      });
+
+      const result = await handler.execute(taskArgs(3), turn, allow);
+
+      expect(tasksWhileCardPending).toBe(2);
+      expect(promptMock).toHaveBeenCalledOnce();
+      expect(lastCard().options.map((option) => option.label)).toEqual(CARD_OPTIONS);
+      expect(result.meta).toMatchObject({ sessionTask: { outcome: 'queued', tasks: [{ shortName: '任务3', status: 'queued' }] } });
+      expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+      expect(warnOf(turn)).not.toHaveBeenCalled();
+    });
+
+    it('(a) true with the user typed Queue reply to the matching unanswered receipt queues exactly one task', async () => {
+      const session = 'session-queue-typed-reply';
+      const handler = await fullSession(session);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+      const unanswered = await handler.execute(taskArgs(3), userTurn(session, 'run-request', '在后台把会议纪要整理成周报'), allow);
+      assert(unanswered.ok);
+      expect(unanswered.output).toBe(ZH_UNANSWERED);
+      expect(persistMessage).toHaveBeenCalledWith(session, expect.objectContaining({ role: 'assistant', content: ZH_UNANSWERED }));
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+
+      // 下一轮用户照回执回「排队」：不再出卡，直接排队。
+      const replyTurn = userTurn(session, 'run-reply', '排队');
+      const queued = await handler.execute(taskArgs(3, { queue_when_full: true }), replyTurn, allow);
+      expect(promptMock).toHaveBeenCalledOnce();
+      expect(queued.meta).toMatchObject({ sessionTask: { outcome: 'queued', tasks: [{ shortName: '任务3', status: 'queued' }] } });
+      expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+
+      // 同一轮里模型原样重试：还是同一件任务，不排第二件。
+      const again = await handler.execute(taskArgs(3, { queue_when_full: true }), replyTurn, allow);
+      expect(again.meta).toMatchObject({ sessionTask: { outcome: 'reused', tasks: [{ shortName: '任务3', status: 'queued' }] } });
+      expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+
+      // 这句「排队」只认一次：换一件任务再带 true，回到选择卡。
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+      const other = await handler.execute(taskArgs(4, { queue_when_full: true }), replyTurn, allow);
+      assert(other.ok);
+      expect(other.output).toContain('任务「任务4」尚未创建');
+      expect(promptMock).toHaveBeenCalledTimes(2);
+      expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+    });
+
+    it.each([
+      ['排队', 'zh-bare'],
+      ['好的，帮我排队吧', 'zh-polite'],
+      ['排队，谢谢', 'zh-thanks'],
+      ['Queue', 'en-bare'],
+      ['ok, queue it please', 'en-polite'],
+    ])('the typed reply "%s" answers the matching receipt', async (typed, id) => {
+      const session = `session-queue-reply-form-${id}`;
+      const handler = await fullSession(session);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+      await handler.execute(taskArgs(3), userTurn(session, 'run-request', '在后台把会议纪要整理成周报'), allow);
+
+      const queued = await handler.execute(taskArgs(3, { queue_when_full: true }), userTurn(session, 'run-reply', typed), allow);
+
+      expect(promptMock).toHaveBeenCalledOnce();
+      expect(queued.meta).toMatchObject({ sessionTask: { outcome: 'queued', tasks: [{ shortName: '任务3', status: 'queued' }] } });
+      expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+    });
+
+    it('the reply matches its receipt by lane_key or submission_key', async () => {
+      const session = 'session-queue-reply-key-match';
+      const handler = await fullSession(session);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+      await handler.execute(taskArgs(3), userTurn(session, 'run-request', '在后台把会议纪要整理成周报'), allow);
+      const replyTurn = userTurn(session, 'run-reply', '排队');
+
+      const newSubmissionKey = await handler.execute(taskArgs(3, { queue_when_full: true, submission_key: 'sub-3-retry' }), replyTurn, allow);
+      expect(newSubmissionKey.meta).toMatchObject({ sessionTask: { outcome: 'queued', tasks: [{ shortName: '任务3', status: 'queued' }] } });
+      expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+    });
+
+    it('(b) true after an unanswered timeout in the same turn does not queue and shows the card again', async () => {
+      const session = 'session-queue-same-turn-retry';
+      const handler = await fullSession(session);
+      const turn = userTurn(session, 'run-request', '在后台把会议纪要整理成周报');
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+      await handler.execute(taskArgs(3), turn, allow);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+
+      const retry = await handler.execute(taskArgs(3, { queue_when_full: true }), turn, allow);
+
+      assert(retry.ok);
+      expect(retry.output).toBe(ZH_UNANSWERED);
+      expect(promptMock).toHaveBeenCalledTimes(2);
+      expect(lastCard().header).toBe('任务已满');
+      expect(lastCard().options.map((option) => option.label)).toEqual(CARD_OPTIONS);
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      expect(getSessionTaskConcurrencyPool().runningCount()).toBe(2);
+      expectIgnored(turn, 'turn-not-queue-reply');
+    });
+
+    it.each([
+      ['a request that is not a Queue reply', '在后台把会议纪要整理成周报', 'turn-not-queue-reply'],
+      ['a run with no user-typed initiating text', undefined, 'no-user-typed-turn'],
+    ])('(c) true with %s and no card ever shown does not queue', async (_label, typed, reason) => {
+      const session = `session-queue-no-choice-${reason}`;
+      const handler = await fullSession(session);
+      const turn = userTurn(session, 'run-first', typed);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+
+      const result = await handler.execute(taskArgs(3, { queue_when_full: true }), turn, allow);
+
+      assert(result.ok);
+      expect(result.output).toBe(ZH_UNANSWERED);
+      expect(promptMock).toHaveBeenCalledOnce();
+      expect(lastCard().options.map((option) => option.label)).toEqual(CARD_OPTIONS);
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      expectIgnored(turn, reason);
+    });
+
+    it('an aborted call ends with no card and no task; a later eligible retry at capacity shows the card again', async () => {
+      const session = 'session-queue-aborted-call';
+      const handler = await fullSession(session);
+      const aborted = new AbortController();
+      aborted.abort();
+
+      const ended = await handler.execute(taskArgs(3), toolContext(session, { abortSignal: aborted.signal }), allow);
+
+      expect(ended).toEqual({ ok: false, error: 'aborted', code: 'ABORTED' });
+      expect(promptMock).not.toHaveBeenCalled();
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+
+      promptMock.mockResolvedValueOnce(queueCardAnswer('card-after-abort'));
+      const retry = await handler.execute(taskArgs(3), toolContext(session), allow);
+      expect(promptMock).toHaveBeenCalledOnce();
+      expect(lastCard().options.map((option) => option.label)).toEqual(CARD_OPTIONS);
+      expect(retry.meta).toMatchObject({ sessionTask: { outcome: 'queued', tasks: [{ shortName: '任务3', status: 'queued' }] } });
+      expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+    });
+
+    it('a card cancelled while waiting is no authorization: the same-turn retry with true gets the card again', async () => {
+      const session = 'session-queue-cancelled-card';
+      const handler = await fullSession(session);
+      const turn = userTurn(session, 'run-request', '在后台把会议纪要整理成周报');
+      promptMock.mockResolvedValueOnce({ status: 'aborted' });
+      await handler.execute(taskArgs(3), turn, allow);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+
+      const retry = await handler.execute(taskArgs(3, { queue_when_full: true }), turn, allow);
+
+      assert(retry.ok);
+      expect(retry.output).toBe(ZH_UNANSWERED);
+      expect(promptMock).toHaveBeenCalledTimes(2);
+      expect(lastCard().options.map((option) => option.label)).toEqual(CARD_OPTIONS);
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      expectIgnored(turn, 'turn-not-queue-reply');
+    });
+
+    it('is stale when the Queue reply came before this run opened the receipt', async () => {
+      const session = 'session-queue-stale-early-reply';
+      const handler = await fullSession(session);
+      const turn = userTurn(session, 'run-early-reply', '排队');
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+      await handler.execute(taskArgs(3), turn, allow);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+
+      const retry = await handler.execute(taskArgs(3, { queue_when_full: true }), turn, allow);
+
+      assert(retry.ok);
+      expect(retry.output).toBe(ZH_UNANSWERED);
+      expect(promptMock).toHaveBeenCalledTimes(2);
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      expectIgnored(turn, 'no-open-overflow-receipt');
+    });
+
+    it('is stale once a later card for the session was answered Not now', async () => {
+      const session = 'session-queue-receipt-superseded';
+      const handler = await fullSession(session);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+      await handler.execute(taskArgs(3), userTurn(session, 'run-request', '在后台把会议纪要整理成周报'), allow);
+      promptMock.mockResolvedValueOnce({ status: 'answered', response: { requestId: 'not-now', answers: { 任务已满: '暂不创建' } } });
+      await handler.execute(taskArgs(3), userTurn(session, 'run-again', '再试一次周报'), allow);
+      const replyTurn = userTurn(session, 'run-reply', '排队');
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+
+      const retry = await handler.execute(taskArgs(3, { queue_when_full: true }), replyTurn, allow);
+
+      assert(retry.ok);
+      expect(promptMock).toHaveBeenCalledTimes(3);
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      expectIgnored(replyTurn, 'no-open-overflow-receipt');
+    });
+
+    it('is for another session: its Queue reply and receipt cannot authorize this session', async () => {
+      const other = 'session-queue-other-session';
+      const otherHandler = await delegateTaskModule.createHandler();
+      await otherHandler.execute(taskArgs(1), toolContext(other), allow);
+      await otherHandler.execute(taskArgs(2), toolContext(other), allow);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+      await otherHandler.execute(taskArgs(3), userTurn(other, 'run-other-request', '在后台整理会议纪要'), allow);
+
+      const session = 'session-queue-own-session';
+      const handler = await fullSession(session);
+      const replyTurn = userTurn(session, 'run-reply', '排队');
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+
+      const result = await handler.execute(taskArgs(3, { queue_when_full: true }), replyTurn, allow);
+
+      assert(result.ok);
+      expect(result.output).toBe(ZH_UNANSWERED);
+      expect(promptMock).toHaveBeenCalledTimes(2);
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      expect(ledger(other)).toEqual(RUNNING_TWO);
+      expectIgnored(replyTurn, 'no-open-overflow-receipt');
+    });
+
+    it('is for another task: the mismatched call gets the card and leaves the reply for the matching task', async () => {
+      const session = 'session-queue-mismatched-task';
+      const handler = await fullSession(session);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+      await handler.execute(taskArgs(3), userTurn(session, 'run-request', '在后台把会议纪要整理成周报'), allow);
+      const replyTurn = userTurn(session, 'run-reply', '排队');
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+
+      const other = await handler.execute(taskArgs(4, { queue_when_full: true }), replyTurn, allow);
+
+      assert(other.ok);
+      expect(other.output).toContain('任务「任务4」尚未创建');
+      expect(promptMock).toHaveBeenCalledTimes(2);
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      expectIgnored(replyTurn, 'overflow-receipt-task-mismatch');
+
+      const queued = await handler.execute(taskArgs(3, { queue_when_full: true }), replyTurn, allow);
+      expect(promptMock).toHaveBeenCalledTimes(2);
+      expect(queued.meta).toMatchObject({ sessionTask: { outcome: 'queued', tasks: [{ shortName: '任务3', status: 'queued' }] } });
+      expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
+    });
+
+    it.each([
+      ['你说的“请回复排队”是什么意思？', 'quoted'],
+      ['不要排队，直接替换任务1', 'negated'],
+      ['排队，顺便把标题改成日报', 'with-another-request'],
+      ['排队吗？', 'question'],
+    ])('a message that only mentions the instruction is not a Queue reply: %s', async (typed, id) => {
+      const session = `session-queue-mentioned-${id}`;
+      const handler = await fullSession(session);
+      const turn = userTurn(session, 'run-reply', typed);
+      promptMock.mockResolvedValueOnce(UNANSWERED);
+
+      const result = await handler.execute(taskArgs(3, { queue_when_full: true }), turn, allow);
+
+      assert(result.ok);
+      expect(result.output).toBe(ZH_UNANSWERED);
+      expect(promptMock).toHaveBeenCalledOnce();
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      expectIgnored(turn, 'turn-not-queue-reply');
+    });
   });
 });

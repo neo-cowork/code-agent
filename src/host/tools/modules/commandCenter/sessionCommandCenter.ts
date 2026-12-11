@@ -20,6 +20,12 @@ import {
 } from '../../../services/commandCenter/sessionCommandCenter';
 import { resolveBackgroundWorkspaceAuthority } from '../../../runtime/workspaceAuthority';
 import { promptUserInChat, type PromptUserResult } from '../../utils/userQuestionPrompt';
+import { resolveRunUserRuleContext } from '../../../permissions/runPolicySnapshot';
+import {
+  closeOverflowReceipts,
+  openOverflowReceipt,
+  takeOverflowReceiptForQueueReply,
+} from './overflowQueueChoice';
 import { getAgentTreeSnapshot } from '../../../agent/agentTreeService';
 import { formatBackgroundSubagentRows } from './backgroundSubagentTaskRows';
 import {
@@ -231,6 +237,28 @@ export async function executeDelegateTask(
       ctx.logger.info('Delegated task told about the browser window kept for the user', { sessionId: session, laneKey });
     }
   }
+  // 模型说「用户要排队」不算数：本轮发起话得是用户照未答回执回的一句「排队」，且对得上同一件任务。
+  // 宿主交接自带授权（handoffQueueWhenFull），不经这道核对。
+  let queueWhenFull = options.handoffQueueWhenFull === true;
+  if (args.queue_when_full === true && !queueWhenFull) {
+    const reply = takeOverflowReceiptForQueueReply({
+      sessionId: session,
+      runId: ctx.runId,
+      initiatingText: resolveRunUserRuleContext(session, ctx.runId).initiatingText,
+      laneKey,
+      submissionKey,
+    });
+    queueWhenFull = reply.authorized;
+    if (!reply.authorized) {
+      ctx.logger?.warn('delegate_task queue_when_full ignored', {
+        reason: reply.reason,
+        sessionId: session,
+        runId: ctx.runId,
+        turnId: ctx.turnId,
+        toolCallId: ctx.currentToolCallId,
+      });
+    }
+  }
   onProgress?.({ stage: 'starting', detail: shortName });
   const spawnInput: SpawnSessionTaskInput = {
     sessionId: session,
@@ -240,7 +268,7 @@ export async function executeDelegateTask(
     submissionKey,
     prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
-    queueWhenFull: args.queue_when_full === true || options.handoffQueueWhenFull === true,
+    queueWhenFull,
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
@@ -322,8 +350,17 @@ async function resolveOverflowChoiceInHost(
     const message: Message = { id: crypto.randomUUID(), role: 'assistant', content, timestamp: Date.now() };
     await getSessionManager().addMessageToSession(sessionId, message);
     ctx.emit({ type: 'message', data: message });
+    // 卡超时、被取消或没处显示都不是用户的选择；只有用户之后照这张回执回「排队」才算。
+    openOverflowReceipt(sessionId, {
+      id: message.id,
+      laneKey: spawnInput.laneKey,
+      submissionKey: spawnInput.submissionKey,
+      openedByRunId: ctx.runId,
+    });
     return { ok: true, output: content };
   }
+  // 这件任务的选择卡已被回答：它的未答回执不能再当授权。
+  closeOverflowReceipts(sessionId, spawnInput);
   if (answer === card.declineLabel) {
     return { ok: true, output: card.declinedReceipt };
   }
