@@ -28,7 +28,7 @@ describe('BackgroundTaskLedger', () => {
     );
     const ledger = new BackgroundTaskLedger();
 
-    ledger.upsertTask({
+    const completed = ledger.upsertTask({
       id: 'task-push',
       sessionId: 'session-push',
       source: 'shell',
@@ -43,8 +43,8 @@ describe('BackgroundTaskLedger', () => {
     });
 
     expect(invalidations).toEqual([
-      { taskId: 'task-push', sessionId: 'session-push' },
-      { taskId: 'task-push', sessionId: 'session-push' },
+      { taskId: 'task-push', sessionId: 'session-push', status: 'completed', updatedAt: completed.updatedAt },
+      { taskId: 'task-push', sessionId: 'session-push', status: 'completed', updatedAt: completed.updatedAt },
     ]);
   });
 

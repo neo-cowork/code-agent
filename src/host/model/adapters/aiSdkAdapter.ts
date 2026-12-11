@@ -24,6 +24,7 @@ import { normalizeAiSdkUsage } from '../providers/wrappers/usageNormalization';
 import { extractToolCallMeta } from '../providers/toolCallMeta';
 import type {
   LanguageModel,
+  ModelMessage as AiModelMessage,
   ToolSet,
   TextStreamPart,
   ToolChoice,
@@ -35,6 +36,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import type {
   ModelMessage,
+  MessageContent,
   StreamCallback,
   InferenceOptions,
 } from '../types';
@@ -66,8 +68,11 @@ import {
 import { isQuotaWaitSuspendEligible } from '../providers/quotaWaitSuspend';
 import { getProviderHealthMonitor } from '../providerHealthMonitor';
 import { getProviderLimiter } from '../concurrencyLimiter';
-import { convertToolsToOpenAI } from '../providers/shared';
-import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
+import {
+  convertToolsToOpenAI,
+  ORPHANED_TOOL_CALL_PLACEHOLDER,
+  wrapTransientSystemReminder,
+} from '../providers/shared';
 import { summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
 import { getHostUiLocale, getHostUiSurface } from '../../config/hostUiLocale';
 import { logger, makeAiSdkFetch } from './aiSdkFetch';
@@ -79,24 +84,35 @@ import {
   notifyStreamRetry,
   withRequestTimeout,
 } from './inferenceRetryNotify';
-import { buildVendorCompatSettings, resolveAiSdkProviderOptions, resolveAiSdkReasoning } from './aiSdkVendorCompat';
-import { applyAnthropicCacheBreakpoints, buildAiSdkPrompt, toAiMessages, type AiSdkPromptShape } from './aiSdkPromptBuilder';
+import {
+  buildAiSdkAssistantCompactionParts,
+  buildVendorCompatSettings,
+  resolveAiSdkAnthropicHeaderOption,
+  resolveAiSdkProviderOptions,
+  resolveAiSdkReasoning,
+  resolveAiSdkRequestTemperature,
+  splitAiSdkGenerateCompaction,
+} from './aiSdkVendorCompat';
+import { buildAiSdkPrompt, type AiSdkPromptShape } from './aiSdkPromptBuilder';
 import { createB2DedupGate, withB2ContinuationHint, type B2DedupGate } from './aiSdkStreamResumeDedup';
 import { normalizeAnthropicBaseUrl, resolveAdapterProtocol } from './aiSdkProtocol';
 import {
   buildStreamResponse,
+  consumeCompactionTextDelta,
   createAccumulator,
   finalToolInput,
+  finishStreamTextBlock,
   mergeAttemptUsage,
   registerToolCall,
+  safeParse,
   seedAccumulatorFromBreakpoint,
+  startStreamTextBlock,
   STREAM_RESUME_B1_PREFIX_SHAPE_LANDED,
   stringifyArgs,
   withEndpointPath,
   withResumePrefixAssistant,
 } from './aiSdkStreamAccumulator';
 import type { StreamAccumulator, StreamUsageTotal } from './aiSdkStreamAccumulator';
-export { applyAnthropicCacheBreakpoints } from './aiSdkPromptBuilder';
 export { buildVendorCompatSettings } from './aiSdkVendorCompat';
 import {
   assertNativeRequestCapabilities,
@@ -171,7 +187,7 @@ function resolveModel(
       })(config.model);
     case 'anthropic':
     case 'claude':
-      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeAiSdkFetch(config.provider) })(config.model);
+      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
     case 'gemini':
       // 原生 Generative Language API（generateContent/streamGenerateContent + x-goog-api-key）由
       // @ai-sdk/google 接管，替掉手搓 convertToGeminiMessages/handleGeminiStream。默认端点已含
@@ -195,7 +211,7 @@ function resolveModel(
       }
       // 自定义 provider 的 claude 协议走 Anthropic Messages。缺省 / responses / openai 仍走下面的兼容路径。
       if (resolveAdapterProtocol(config) === 'claude') {
-        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeAiSdkFetch(config.provider) })(config.model);
+        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
       }
       // openai-compatible provider 默认请求流式 usage；zhipu/moonshot/xiaomi 再叠加 vendor
       // quirks。明确拒绝 stream_options 的端点由能力矩阵 requestCompat.noStreamOptions 关闭。
@@ -211,6 +227,41 @@ function resolveModel(
       })(config.model);
     }
   }
+}
+
+// content 运行时形状不保证（buildInferenceMessages 后可能是 string / 数组 / 对象），
+// 全部容错取文本，绝不对非数组调 .filter（曾导致 "r.filter is not a function" 崩子代理）。
+function textOf(content: unknown): string {
+  if (content == null) return '';
+  if (typeof content === 'string') return content;
+  // 递归处理数组（MessageContent[] / OpenAI content parts）
+  if (Array.isArray(content)) return content.map(textOf).join('');
+  // 对象：用属性访问而非 'in' 操作符（'in' 对意外的字符串原语会抛
+  // "Cannot use 'in' operator"，曾崩子代理）。兼容 {text} / {type,text} / {content}。
+  if (typeof content === 'object') {
+    const o = content as Record<string, unknown>;
+    if (o.type === 'compaction') return '';
+    if (typeof o.text === 'string') return o.text;
+    if (o.content != null) return textOf(o.content);
+    return '';
+  }
+  return '';
+}
+
+// 用户消息：保留文本 + base64 图片（多模态）。content 形状容错。
+function userContent(content: unknown): unknown {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return textOf(content);
+  const parts: unknown[] = [];
+  for (const raw of content) {
+    if (!raw || typeof raw !== 'object') continue;
+    const c = raw as MessageContent;
+    if (c.type === 'text' && c.text) parts.push({ type: 'text', text: c.text });
+    else if (c.type === 'image' && c.source?.data) {
+      parts.push({ type: 'image', image: `data:${c.source.media_type};base64,${c.source.data}` });
+    }
+  }
+  return parts.length ? parts : textOf(content);
 }
 
 const DSML_PREFIX = '｜｜DSML｜｜';
@@ -283,6 +334,192 @@ function recoverDeepSeekDsmlToolCalls(
     content: `${text.slice(0, start)}${text.slice(blockEnd)}`.trim(),
     calls,
   };
+}
+
+// tool 结果消息的 toolCallId：顶层 m.toolCallId 或结构化 m.toolResults[0].toolCallId
+function toolMsgCallId(m: ModelMessage): string {
+  if (m.toolCallId) return m.toolCallId;
+  const tr = (m as { toolResults?: Array<{ toolCallId?: string }> }).toolResults;
+  return tr?.[0]?.toolCallId ?? '';
+}
+
+// tool-call 参数运行时可能是 JSON 字符串或对象，统一成对象
+function asInput(args: unknown): Record<string, unknown> {
+  if (args && typeof args === 'object') return args as Record<string, unknown>;
+  if (typeof args === 'string') return safeParse(args);
+  return {};
+}
+
+// AI SDK 严格要求 assistant(tool-call) 后【紧跟】其 tool-result。主 loop 可能在两者之间
+// 注入 system/user/assistant，因此要按 toolCallId 跨历史归位。对于真正缺失结果的 call，保留调用事实并
+// 合成明确表达“无可用结果”的占位结果；对缺失 call 的 result 则丢弃。两个方向都逐 ID 留下结构化
+// warn，避免适配层自愈掩盖上游历史损坏。
+function repairToolMessagePairing(messages: ModelMessage[]): ModelMessage[] {
+  const resultIndexesByCallId = new Map<string, number[]>();
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role !== 'tool') continue;
+    const callId = toolMsgCallId(message);
+    if (!callId) continue;
+    const indexes = resultIndexesByCallId.get(callId) ?? [];
+    indexes.push(index);
+    resultIndexesByCallId.set(callId, indexes);
+  }
+
+  const consumedResultIndexes = new Set<number>();
+  const out: ModelMessage[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (consumedResultIndexes.has(i)) continue;
+    const msg = messages[i];
+    const calls = msg.role === 'assistant' ? (msg.toolCalls ?? []) : [];
+    if (calls.length > 0) {
+      out.push(msg);
+      calls.forEach((call, toolCallIndex) => {
+        const resultIndex = resultIndexesByCallId.get(call.id)?.find((index) => (
+          index > i && !consumedResultIndexes.has(index)
+        ));
+        if (resultIndex !== undefined) {
+          out.push(messages[resultIndex]);
+          consumedResultIndexes.add(resultIndex);
+          return;
+        }
+        logger.warn('[AiSdkAdapter] Synthesizing placeholder result for orphaned tool call', {
+          callId: call.id,
+          missingSide: 'tool_result',
+          messageIndex: i,
+          toolCallIndex,
+        });
+        out.push({
+          role: 'tool',
+          toolCallId: call.id,
+          content: ORPHANED_TOOL_CALL_PLACEHOLDER,
+        });
+      });
+      continue;
+    }
+
+    if (msg.role === 'tool') {
+      const callId = toolMsgCallId(msg);
+      logger.warn('[AiSdkAdapter] Dropping orphaned tool result without matching tool call', {
+        callId,
+        missingSide: 'tool_call',
+        messageIndex: i,
+      });
+      continue;
+    }
+
+    out.push(msg);
+  }
+  return out;
+}
+
+// ── Neo ModelMessage[]（结构化 inferenceMessages）→ AI SDK ModelMessage[] ──
+// AI SDK 严格要求 assistant 的每个 tool-call 都配一个 tool-result，否则抛
+// "Tool result is missing"。先修复并归位配对，再转换为 SDK 消息。
+function toAiMessages(messages: ModelMessage[], config: ModelConfig): AiModelMessage[] {
+  // 先重排：把夹在 assistant tool-call 与 tool-result 之间的 system/user 移到 tool-result 之后，
+  // 否则 AI SDK 的配对校验会在遇到夹层 system 时报 MissingToolResultsError。
+  const ordered = repairToolMessagePairing(messages);
+
+  const idToName = new Map<string, string>();
+  for (const m of ordered) {
+    for (const tc of m.toolCalls ?? []) idToName.set(tc.id, tc.name);
+  }
+
+  const out: AiModelMessage[] = [];
+  for (const m of ordered) {
+    if (m.role === 'system' && m.transient) {
+      // 动态尾巴（transient）：不能进 instructions 参数——buildAiSdkPrompt 会把全部 system
+      // 消息提升到最前，尾巴每请求变化会把整个历史的 prompt cache 前缀打掉。
+      // 转成位于原位（历史末尾）的 user 消息 + <system-reminder> 包裹（Claude Code 模式）。
+      out.push({ role: 'user', content: wrapTransientSystemReminder(textOf(m.content)) });
+    } else if (m.role === 'system') {
+      out.push({ role: 'system', content: textOf(m.content) });
+    } else if (m.role === 'tool') {
+      const id = toolMsgCallId(m);
+      if (!id || !idToName.has(id)) continue;
+      out.push({
+        role: 'tool',
+        content: [{
+          type: 'tool-result',
+          toolCallId: id,
+          toolName: idToName.get(id) ?? 'tool',
+          output: { type: 'text', value: textOf(m.content) },
+        }],
+      } as AiModelMessage);
+    } else if (m.role === 'assistant') {
+      const txt = textOf(m.content);
+      const calls = m.toolCalls ?? [];
+      const compactionParts = buildAiSdkAssistantCompactionParts(m, config);
+      if (calls.length === 0 && compactionParts.length === 0) {
+        out.push({ role: 'assistant', content: txt || '' });
+      } else {
+        const parts: unknown[] = [...compactionParts];
+        if (txt) parts.push({ type: 'text', text: txt });
+        for (const tc of calls) {
+          parts.push({ type: 'tool-call', toolCallId: tc.id, toolName: tc.name, input: asInput(tc.arguments) });
+        }
+        out.push({ role: 'assistant', content: parts } as AiModelMessage);
+      }
+    } else {
+      out.push({ role: 'user', content: userContent(m.content) } as AiModelMessage);
+    }
+  }
+  return out;
+}
+
+// ── GAP-003: Anthropic prompt caching 断点注入 ──
+// 旧 claudeProvider 路径默认开启 caching（system + tools 断点），AI SDK 迁移时丢了。
+// 这里补回并增强：
+//   断点 1：最后一条 system 消息 → 缓存 tools + system 前缀（Anthropic 缓存覆盖断点之前的全部内容）
+//   断点 2：倒数第二条非 system 消息 → 对话历史增量缓存（长会话省钱的大头，旧路径也没有）
+// 仅 anthropic/claude 需要显式断点（DeepSeek/Kimi 等服务端自动缓存）。
+// cache hit 价格是 0.1x，miss 写入是 1.25x——长会话/多轮 agent loop 场景净收益显著为正。
+const ANTHROPIC_CACHE_PROVIDERS = new Set(['anthropic', 'claude']);
+
+function withCacheControl(message: AiModelMessage): AiModelMessage {
+  return {
+    ...message,
+    providerOptions: {
+      ...(message as { providerOptions?: Record<string, Record<string, unknown>> }).providerOptions,
+      anthropic: {
+        ...(message as { providerOptions?: Record<string, Record<string, unknown>> }).providerOptions?.anthropic,
+        cacheControl: { type: 'ephemeral' },
+      },
+    },
+  } as AiModelMessage;
+}
+
+export function applyAnthropicCacheBreakpoints(
+  aiMessages: AiModelMessage[],
+  provider: string,
+): AiModelMessage[] {
+  if (!ANTHROPIC_CACHE_PROVIDERS.has(provider) || aiMessages.length === 0) {
+    return aiMessages;
+  }
+
+  const out = [...aiMessages];
+
+  // 断点 1：最后一条 system 消息（覆盖 tools + system 前缀）
+  let lastSystemIdx = -1;
+  for (let i = 0; i < out.length; i++) {
+    if (out[i].role === 'system') lastSystemIdx = i;
+  }
+  if (lastSystemIdx >= 0) {
+    out[lastSystemIdx] = withCacheControl(out[lastSystemIdx]);
+  }
+
+  // 断点 2：倒数第二条非 system 消息（最后一条是本轮新输入，缓存它没有意义）
+  const nonSystemIndices: number[] = [];
+  for (let i = 0; i < out.length; i++) {
+    if (out[i].role !== 'system') nonSystemIndices.push(i);
+  }
+  if (nonSystemIndices.length >= 2) {
+    const idx = nonSystemIndices[nonSystemIndices.length - 2];
+    out[idx] = withCacheControl(out[idx]);
+  }
+
+  return out;
 }
 
 // ── 工具映射：tool() 只取 schema，不传 execute（执行仍由 Neo toolExecutor 负责）──
@@ -436,7 +673,7 @@ async function runInferenceViaAiSdk(
   try {
     // P1b：模型不支持 tool_call 时不传 tools（能力即数据，来自 providerRegistry）
     aiTools = tools.length > 0 && req.supportsTool ? buildTools(tools) : undefined;
-    const aiMessages = toAiMessages(replayMessages);
+    const aiMessages = toAiMessages(replayMessages, requestConfig);
     aiPrompt = buildAiSdkPrompt(
       options?.cacheRetention === 'none'
         ? aiMessages
@@ -467,7 +704,7 @@ async function generateViaAiSdk(params: {
 }): Promise<ModelResponse> {
   const { model, aiPrompt, aiTools, config, signal, options, messages } = params;
   const requestTimeoutMs = options?.requestTimeoutMs ?? PROVIDER_TIMEOUT;
-  const requestTemperature = resolveModelRequestTemperature(config.model, config.temperature);
+  const requestTemperature = resolveAiSdkRequestTemperature(config);
   const providerOptions = resolveAiSdkProviderOptions(config);
   let result;
   try {
@@ -525,7 +762,8 @@ async function generateViaAiSdk(params: {
     throw toBadSuccessBodyUserError(err);
   }
 
-  let responseText = result.text;
+  const splitCompaction = splitAiSdkGenerateCompaction(result.content, result.text);
+  let responseText = splitCompaction.responseText;
   let normalizedToolCalls = (result.toolCalls ?? []).map((tc) => ({
     id: tc.toolCallId,
     name: tc.toolName,
@@ -588,8 +826,9 @@ async function generateViaAiSdk(params: {
     content,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     contentParts: contentParts.length > 0 ? contentParts : undefined,
+    ...(splitCompaction.compactionOutput ? { responsesOutput: splitCompaction.compactionOutput } : {}),
     thinking: reasoning || undefined,
-    usage: normalizeAiSdkUsage(result.usage ?? {}),
+    usage: normalizeAiSdkUsage(result.usage ?? {}, result.providerMetadata),
     finishReason: result.finishReason,
   };
 }
@@ -661,6 +900,7 @@ async function streamViaAiSdk(params: {
       });
     }
     let emittedOutput = false;
+    let finishStepProviderMetadata: unknown;
     let lastEstimateAt = 0;
     let lastSnapshotAt = 0;
 
@@ -707,7 +947,7 @@ async function streamViaAiSdk(params: {
     // 命中后 catch 据 timedOutKind 改成 retryStrategy 认得的瞬态文案（首字节前才重试，emittedOutput 兜底）。
     const firstByteMs = options?.firstByteTimeoutMs ?? SSE_FIRST_BYTE_TIMEOUT;
     const inactivityMs = options?.inactivityTimeoutMs ?? SSE_INACTIVITY_TIMEOUT;
-    const requestTemperature = resolveModelRequestTemperature(config.model, config.temperature);
+    const requestTemperature = resolveAiSdkRequestTemperature(config);
     const providerOptions = resolveAiSdkProviderOptions(config);
     const watchdog = new AbortController();
     let timedOutKind: 'first-byte' | 'stream inactivity' | null = null;
@@ -748,7 +988,18 @@ async function streamViaAiSdk(params: {
         if (part.type !== 'start') armWatchdog(inactivityMs, 'stream inactivity');
         if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
+          case 'text-start': {
+            startStreamTextBlock(acc, part.id, part.providerMetadata);
+            break;
+          }
+          case 'text-end': {
+            finishStreamTextBlock(acc, part.id);
+            break;
+          }
           case 'text-delta': {
+            if (consumeCompactionTextDelta(acc, part.id, part.text)) {
+              break;
+            }
             if (part.text) emittedOutput = true; // 暂扣中的文本也算已出字：断流仍走续接预算而非首字节前重试
             const delta = b2Dedup ? b2Dedup.push(part.text) : part.text;
             if (!delta) break;
@@ -790,9 +1041,13 @@ async function streamViaAiSdk(params: {
             if (input) entry.input = input;
             break;
           }
+          case 'finish-step': {
+            finishStepProviderMetadata = part.providerMetadata;
+            break;
+          }
           case 'finish': {
             acc.finishReason = part.finishReason;
-            acc.usage = normalizeAiSdkUsage(part.totalUsage ?? {});
+            acc.usage = normalizeAiSdkUsage(part.totalUsage ?? {}, finishStepProviderMetadata);
             break;
           }
           case 'error': {
@@ -864,7 +1119,7 @@ async function streamViaAiSdk(params: {
         if (isRetryableBadSuccessBody(err)) badBodyRetriesUsed += 1;
         // B1 续接 attempt 的首字节前瞬态失败：断点态不能随「全新累积器」重置丢掉
         // （resumeSeed 已在循环顶消费）——挂回后再 continue，重试仍是 prefix 形状。
-        if (accResumedFromBreakpoint) resumeSeed = acc;
+        if (accResumedFromBreakpoint) { acc.activeCompactionParts?.clear(); resumeSeed = acc; }
         const retryAfterMs = extractRetryAfterMs(err);
         const delay = computeRetryBackoffMs(attempt, STREAM_RETRY_BASE_DELAY_MS, retryAfterMs);
         logger.warn(`[AiSdkAdapter] 流式瞬态错误 "${msg}" (code=${code})，${delay}ms 后首字节前重试 (${attempt + 1}/${maxRetries})${retryAfterMs != null ? ' [retry-after]' : ''}${watchdogTimedOut ? ` [timeout-retry ${timeoutRetriesUsed}/${INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX}]` : ''}`);

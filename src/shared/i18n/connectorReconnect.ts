@@ -6,6 +6,7 @@ export const CONNECTOR_ENTRY_EN = 'Capability Hub > Connectors';
 export const CONNECTOR_RECONNECT_ZH = {
   reconnect: `这次还没读到所需数据，请在${CONNECTOR_ENTRY_ZH}重新连接后再试。`,
   remindersUnchecked: `还没检查提醒事项的访问权限，请在${CONNECTOR_ENTRY_ZH}点‘检查’并按提示授权。`,
+  mailUnchecked: `还没检查邮件的访问权限，请在${CONNECTOR_ENTRY_ZH}点‘检查’并按提示授权。`,
   remindersDenied: `还没有授权 Neo 访问提醒事项，请在${CONNECTOR_ENTRY_ZH}点‘检查’并按提示授权。`,
   calendar: `日历还没有连接，所以这次看不到你的日程，请在${CONNECTOR_ENTRY_ZH}打开后再试。`,
   mail: `邮件还没有连接，所以这次看不到你的邮件，请在${CONNECTOR_ENTRY_ZH}打开后再试。`,
@@ -17,6 +18,7 @@ export const CONNECTOR_EXIT_PREFIX = 'The complete user-facing answer is exactly
 const CONNECTOR_RECONNECT_EN: Record<keyof typeof CONNECTOR_RECONNECT_ZH, string> = {
   reconnect: 'I could not retrieve the data. Reconnect in Capability Hub > Connectors and try again.',
   remindersUnchecked: 'Neo has not checked access to Reminders. Select Check in Capability Hub > Connectors and follow the prompts.',
+  mailUnchecked: 'Neo has not checked access to Mail. Select Check in Capability Hub > Connectors and follow the prompts.',
   remindersDenied: 'Neo needs permission to access Reminders. Select Check in Capability Hub > Connectors and follow the prompts.',
   calendar: 'Calendar is disconnected, so I could not see your events. Connect it in Capability Hub > Connectors and try again.',
   mail: 'Mail is disconnected, so I could not see your emails. Connect it in Capability Hub > Connectors and try again.',
@@ -30,7 +32,7 @@ export function getConnectorReconnectCopy(locale: 'en' | 'zh'): Record<keyof typ
 interface SpecificConnectorStatusCopy {
   en: string;
   zh: string;
-  remedy: 'system-settings' | 'restricted' | 'platform';
+  remedy: 'system-settings' | 'restricted' | 'platform' | 'retry';
 }
 
 const SPECIFIC_STATUS_COPY: Partial<Record<NativeConnectorDetailCode, SpecificConnectorStatusCopy>> = {
@@ -68,6 +70,11 @@ const SPECIFIC_STATUS_COPY: Partial<Record<NativeConnectorDetailCode, SpecificCo
     en: 'This connector only works on a Mac.',
     zh: '此连接器只能在 Mac 上使用。',
     remedy: 'platform',
+  },
+  timeout: {
+    en: 'The app did not respond in time. Make sure it is open and not blocked by a dialog, then try again.',
+    zh: '应用没有及时响应。请确认应用已打开且没有被弹窗挡住，然后重试。',
+    remedy: 'retry',
   },
 };
 
