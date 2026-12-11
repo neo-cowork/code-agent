@@ -5,9 +5,11 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { SMTPServer } from 'smtp-server';
-import { afterEach, describe, expect, it } from 'vitest';
+import nodemailer from 'nodemailer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getConnectorRegistry } from '../../../../../src/host/connectors';
 import { createMailboxConnector } from '../../../../../src/host/connectors/mailbox/mailboxConnector';
+import { wasSentByNeo } from '../../../../../src/host/connectors/mailbox/sentMessageIds';
 import type { MailboxStore } from '../../../../../src/host/connectors/mailbox/store';
 import type { MailboxConnectionSettings } from '../../../../../src/shared/contract/settings';
 import { mailSendModule } from '../../../../../src/host/tools/modules/connectors/mailSend';
@@ -127,6 +129,57 @@ describe('mail_send through the direct mailbox', () => {
     expect(messages).toHaveLength(1);
     expect(messages[0]).toContain("This week's report");
     expect(JSON.stringify(allowed)).not.toContain(CODE);
+  });
+
+  it('threads the reply with dedicated In-Reply-To and References and remembers the sent Message-ID', async () => {
+    const port = await listen();
+    registerMailbox(port);
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'neo-sent-ids-'));
+    const previousHome = process.env.CODE_AGENT_HOME;
+    const previousData = process.env.CODE_AGENT_DATA_DIR;
+    process.env.CODE_AGENT_HOME = home;
+    process.env.CODE_AGENT_DATA_DIR = home;
+    const seen: Array<Record<string, unknown>> = [];
+    const createTransport = nodemailer.createTransport.bind(nodemailer);
+    const spy = vi.spyOn(nodemailer, 'createTransport').mockImplementation(((options: object) => {
+      const transport = createTransport(options as never);
+      const sendMail = transport.sendMail.bind(transport);
+      transport.sendMail = (async (mail: Record<string, unknown>) => {
+        seen.push(mail);
+        return sendMail(mail);
+      }) as typeof transport.sendMail;
+      return transport;
+    }) as typeof nodemailer.createTransport);
+    try {
+      const poisoned = '<good@example.com>\r\nBcc: evil@example.com';
+      const sent = await send({
+        subject: 'Quote reply',
+        to: [ADDRESS],
+        from: ADDRESS,
+        content: 'Please send the revised quote.',
+        inReplyTo: poisoned,
+        references: [poisoned, '<older@example.com>'],
+      }, async () => ({ allow: true }));
+      expect(sent.ok).toBe(true);
+      expect(seen).toHaveLength(1);
+      expect(seen[0].inReplyTo).toBe('<good@example.com>');
+      expect(seen[0].references).toEqual(['<good@example.com>', '<older@example.com>']);
+      expect(seen[0].headers).toBeUndefined();
+      expect(String(seen[0].inReplyTo)).not.toMatch(/[\r\n]/);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('In-Reply-To: <good@example.com>');
+      expect(messages[0]).toContain('<older@example.com>');
+      expect(messages[0]).not.toContain('evil@example.com');
+      const messageId = sent.ok ? String((sent.meta as { messageId?: string } | undefined)?.messageId ?? '') : '';
+      expect(messageId).toMatch(/@/);
+      expect(wasSentByNeo(messageId)).toBe(true);
+    } finally {
+      spy.mockRestore();
+      if (previousHome === undefined) delete process.env.CODE_AGENT_HOME;
+      else process.env.CODE_AGENT_HOME = previousHome;
+      if (previousData === undefined) delete process.env.CODE_AGENT_DATA_DIR;
+      else process.env.CODE_AGENT_DATA_DIR = previousData;
+    }
   });
 
   it('keeps the Mail app when it is usable and from is omitted', async () => {

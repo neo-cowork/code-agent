@@ -172,7 +172,8 @@ export class ApprovalFeishuRelay {
       const cloud = isCloudCronApproval(event.id);
       const request = cloud ? listCloudCronApprovalRequests().find((item) => item.id === event.id) : undefined;
       if (cloud && !request) return;
-      const actionText = buildParkedCardText(event.tool, event.riskClass);
+      const tool = request?.tool ?? event.tool;
+      const actionText = buildParkedCardText(tool, event.riskClass);
       const taskName = request?.details.scheduledTaskName;
       const result = await channel.sendCard(
         target.chatId,
@@ -184,7 +185,7 @@ export class ApprovalFeishuRelay {
           accountId: target.accountId,
           chatId: target.chatId,
           messageId: result.messageId,
-          tool: event.tool,
+          tool,
         });
         if (cloud) {
           const status = readCloudCronApprovalSettlement(event.id);

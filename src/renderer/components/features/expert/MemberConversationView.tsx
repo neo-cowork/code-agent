@@ -26,6 +26,9 @@ import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../ut
 import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
+import type { SwarmAgentToolStep, ToolStepOutcome, ToolStepStatus } from '@shared/contract';
+import type { BashStep } from '@shared/contract/backgroundTask';
+import type { Translations } from '../../../i18n';
 import {
   describeLastToolFailure,
   describeLastToolStep,
@@ -36,6 +39,7 @@ import {
   taskActivityIds,
 } from '../../../utils/agentActivity';
 import { GuiTakeoverDisclosureRows } from '../GuiTakeoverDisclosureRows';
+import { Badge } from '../../primitives/Badge';
 import { keepMarkdownImageLabels } from '../chat/MessageBubble/messageContentParts';
 import { MemberOutputMarkdown } from './MemberOutputMarkdown';
 import { RoleInitialAvatar } from './RoleInitialAvatar';
@@ -48,6 +52,43 @@ import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 const RUN_TRAIL_LIMIT = 12;
 const LIVE_NODE_STATUSES = new Set(['running', 'running-recovered']);
 const LIVE_TASK_STATUSES = new Set(['queued', 'running']);
+
+type StepRender = [ToolStepStatus, { notRun?: boolean; skipped?: boolean } | undefined];
+
+/**
+ * 步骤结局 → humanizeToolStep 的 status 与 renderContext：执行了但失败走 failed 词表；从未执行时 Bash 沿用
+ * 既有整句（skipped），其余工具走「未执行 · 请求…」；没带结局（结果未到）= 旧词形。
+ */
+function stepRender(outcome: ToolStepOutcome | undefined, isBash: boolean): StepRender {
+  if (outcome === 'notRun') return isBash ? ['completed', { skipped: true }] : ['failed', { notRun: true }];
+  if (outcome === 'failed') return ['failed', undefined];
+  return ['completed', undefined];
+}
+
+function bashStepLabel(step: BashStep, t: Translations): string {
+  const [status, renderContext] = stepRender(step.notRun ? 'notRun' : step.failed ? 'failed' : undefined, true);
+  return humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, status, undefined, renderContext);
+}
+
+/**
+ * 每个工具名分成的几段调用（新的在前），一段内结局相同：结局中途变了才另起一段。
+ * 只取「最近一次」会让之后读到的另一份文件把前面没读到的那次盖掉；逐次列又会把同一句重复很多遍。
+ */
+function outcomeRuns(steps: SwarmAgentToolStep[] | undefined): Map<string, Array<ToolStepOutcome | undefined>> {
+  const runs = new Map<string, Array<ToolStepOutcome | undefined>>();
+  for (const step of steps ?? []) {
+    const outcome = step.status === 'failed' || step.status === 'notRun' ? step.status : undefined;
+    const history = runs.get(step.tool) ?? [];
+    // undefined（完成 / 结果未到）也是一段结局，第一段要靠长度判断而不是比较 history[0]
+    if (history.length === 0 || history[0] !== outcome) history.unshift(outcome);
+    runs.set(step.tool, history);
+  }
+  return runs;
+}
+
+function isBashToolName(tool: string): boolean {
+  return tool === 'Bash' || tool === 'bash';
+}
 
 type MemberDurationCopy = {
   durationUnderOneSecond: string;
@@ -252,18 +293,27 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // D2 最近动作：contextSnapshot.tools 是执行器每轮真实用过的工具名（去重后最近 6 个），
   // 经 task:progress → agentUpdated 一路活着送到 store。工具名对非程序员没意义，
   // 过一遍聊天流那套 humanizeToolStep；没有 args 时它落到各类目的人话兜底句。
+  // 结局（失败 / 未执行）随快照带来：Bash 看 bashSteps 自己的标记，其余工具按 toolSteps 里这个工具名
+  // 分成的几段各占一行（结局变了才另起一行，没读到的那次不会被之后读到的那次盖掉）；
+  // 只有旧快照没有 toolSteps 时才按工具名回退。已淘汰的结局不从 tools 补回。
   const recentActions = useMemo(() => {
     const snapshot = liveContextSnapshot ?? agent?.contextSnapshot;
     // 去重后的 tools 会把多条 Bash 折成一个名字；每次 Bash 的 description 随快照带来，
     // 逐条过 humanizeToolStep 的描述过滤（命令样/错语种退通用文案），连续命令才分得清。
     const bashRows = [...(snapshot?.bashSteps ?? [])].reverse().map((step, index) => ({
       key: `Bash-step-${index}`,
-      label: humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, 'completed', undefined, step.notRun ? { skipped: true } : undefined),
+      label: bashStepLabel(step, t),
     }));
-    return [...(snapshot?.tools ?? [])].reverse().flatMap((tool, index) => (
-      (tool === 'Bash' || tool === 'bash') && bashRows.length > 0
+    const runs = outcomeRuns(snapshot?.toolSteps);
+    const toolRow = (tool: string, key: string, outcome: ToolStepOutcome | undefined) => {
+      const [status, renderContext] = stepRender(outcome, isBashToolName(tool));
+      return { key, label: humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext) };
+    };
+    const tools = snapshot?.toolSteps ? [...runs.keys()].slice(-6) : snapshot?.tools ?? [];
+    return [...tools].reverse().flatMap((tool, index) => (
+      isBashToolName(tool) && bashRows.length > 0
         ? bashRows
-        : [{ key: `${tool}-${index}`, label: humanizeToolStep(tool, undefined, t) }]
+        : (runs.get(tool) ?? [undefined]).map((outcome, run) => toolRow(tool, `${tool}-${index}-${run}`, outcome))
     ));
   }, [liveContextSnapshot, agent?.contextSnapshot, t]);
 
@@ -309,6 +359,45 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
 
   const now = Date.now();
 
+    // ── 待命成员（预选配方、还没发第一句话）：没有运行记录，不挂停止/输入条，不谎报「已收工」 ──
+    if (member && !agent && member.status === 'standby') {
+      // 与成员条 / 「专家」面板行同一口径：渲染时的本地化名（displayName ?? name）
+      const standbyName = member.displayName.trim() || member.name;
+      const standbyProfession = member.displayProfession?.trim();
+      return (
+        <div data-testid="member-conversation-view" className="flex min-h-0 flex-1 flex-col">
+        <div className="flex-1 overflow-y-auto px-4 py-4">
+          <div className="mx-auto max-w-3xl">
+            <BackToMainButton label={text.backToChat} />
+          </div>
+          <header className="mx-auto flex max-w-3xl items-center gap-3 border-b border-zinc-800 pb-3">
+            <RoleInitialAvatar roleId={member.roleId} name={standbyName} icon={member.icon} className="h-8 w-8 text-xs" />
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-sm font-semibold text-zinc-100">{standbyName}</h2>
+              {standbyProfession && standbyProfession !== standbyName && (
+                <p className="truncate text-xs text-zinc-400">{standbyProfession}</p>
+              )}
+            </div>
+            <Badge data-testid="member-standby-status" className="border-zinc-700 bg-zinc-800 text-[11px] text-zinc-400">
+              {memberText.panel.status.standby}
+            </Badge>
+          </header>
+
+          <div className="mx-auto max-w-3xl space-y-4 py-4 text-sm">
+            <section data-testid="member-dispatched-task">
+              <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
+              <div className="truncate rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">{text.noTask}</div>
+            </section>
+            <section data-testid="member-final-output">
+              <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.output}</h3>
+              <div className="truncate rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">{text.noOutput}</div>
+            </section>
+          </div>
+        </div>
+        </div>
+      );
+    }
+
     // ── 普通代理视图：只展示节点/Task 上已有的字段，不另起 live 子 transcript ──
     if (!member || !agent) {
       const name = plainNode ? agentNodeLabel(plainNode, t.agentRoleLabels)
@@ -333,10 +422,11 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       const currentAction = plainNode
         ? describeLastToolStep(plainNode.lastToolStep, t, activityStatus)
         : describeLastToolStep(plainTask?.progress?.lastToolStep, t, activityStatus);
-    // 委派任务的 Bash 步骤逐条一行（任务结束后仍在），描述过同一过滤，缺描述/命令样退通用文案。
+    // 委派任务的 Bash 步骤逐条一行（任务结束后仍在），描述过同一过滤，缺描述/命令样退通用文案；
+    // 执行失败 / 被拒未执行的步骤按步骤自带的结局换词形，不写成「运行了」。
     const stepRows = (plainNode?.bashSteps ?? plainTask?.progress?.bashSteps ?? []).map((step, index) => ({
       key: `step-${index}`,
-      label: humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, 'completed', undefined, step.notRun ? { skipped: true } : undefined),
+      label: bashStepLabel(step, t),
     }));
     const dispatchedTask = plainNode?.task ?? plainTask?.title ?? '';
     const dispatchedGoal = plainTask ? delegatedTaskGoal(sessionMessages, plainTask.toolCallId) : '';

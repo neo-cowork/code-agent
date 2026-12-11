@@ -6,6 +6,8 @@ Manual, paid regression gate for the realtime voice line. It reuses the validate
 npm run voice-eval
 npm run voice-eval -- --scenario reception_fragmentation
 npm run voice-eval -- --scenario interrupt_classification,approval_notice
+npm run voice-eval -- --scenario turn_taking   # free, no API key
+TYPESAFE_API_KEY=... NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7897 npm run voice-eval -- --scenario turn_taking   # + Jev judge arm, ~126 judge calls, < $0.01
 npm run voice-eval -- --dry-run
 npm run voice-eval -- --replay tests/eval/voice/reports/<run>.jsonl
 ```
@@ -22,4 +24,5 @@ Gates:
 - SAY_GAP: preserve the native upstream gap count, then require the production Host semantic-guard event chain to reduce final SAY_GAP to 0/10;
 - classifier fault injection: deterministically inject 429, 5xx, empty, and non-contract quick-model results; require one `host_routed` compensation for each and zero dispatch for four counterexamples;
 - interruption: production decision code keeps television speech and accepts addressed human barge-in;
+- turn_taking (free, local): 92 cases through the production interrupt decision — backchannels must not cut the assistant off, bystander/TV speech must not either, and real barge-ins sampled from AmphionLive's EmiliaDuplex-Compact (Apache-2.0) must be accepted. Each rate must stay at or above the `floors` in `fixtures/turnTaking.json` (raise them when the decision improves, never lower them). Metric names follow AmphionLive's backchannel-resume / interruption-success so the numbers are comparable. It also reports per-scene accuracy (`scene_<key>_rules`) over 77 hand-written cases in `scenes` (corrections, follow-ups, self-talk, talking to people in the room, TV, colleagues talking to the user …); scenes are reported only, no floors. With `TYPESAFE_API_KEY` set it adds the production rules + Jev judge path (`scene_<key>_jev`, `interrupt_accept_rate_jev`); floors still apply to the rules-only numbers because CI has no judge key.
 - approval: the real coordinator event-chain test proves a permission event produces one worth-hearing notice with an explicit allow/deny exit.
