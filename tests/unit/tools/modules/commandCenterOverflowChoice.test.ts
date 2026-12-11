@@ -144,6 +144,8 @@ describe('delegate_task overflow choice in host', () => {
     fakeManager = new FakeTaskManager();
     singletonTaskManagerHolder.manager = fakeManager;
     vi.clearAllMocks();
+    // clearAllMocks 不清 once 队列：上一条用例排了却没问出来的卡片回答，不带进下一条。
+    promptMock.mockReset();
   });
 
   afterEach(() => {
