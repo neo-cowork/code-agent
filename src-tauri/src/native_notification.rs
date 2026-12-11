@@ -661,6 +661,61 @@ fn retract_unc(_id: &str) -> Result<(), String> {
     Err("UNUserNotificationCenter is only available on macOS".to_string())
 }
 
+fn unc_authorization_status_to_permission_state(authorization_status: i64) -> &'static str {
+    match authorization_status {
+        1 => "denied",
+        2..=4 => "granted",
+        _ => "unknown",
+    }
+}
+
+/// Passive read-only authorization status check for macOS `.app` bundles using the UNC backend.
+/// Returns `None` outside macOS `.app` bundles so legacy `NSUserNotificationCenter` processes
+/// never touch `UNUserNotificationCenter`.
+pub fn probe_unc_notification_permission_sync() -> Option<&'static str> {
+    let in_app_bundle = std::env::current_exe()
+        .map(|exe| exe_is_in_app_bundle(&exe))
+        .unwrap_or(false);
+    if decide_backend(in_app_bundle, cfg!(target_os = "macos")) != NotificationBackend::Unc {
+        return None;
+    }
+    probe_unc_notification_permission_inner()
+}
+
+#[cfg(target_os = "macos")]
+fn probe_unc_notification_permission_inner() -> Option<&'static str> {
+    objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
+        use block2::RcBlock;
+        use objc2::rc::autoreleasepool;
+        use objc2_user_notifications::{UNNotificationSettings, UNUserNotificationCenter};
+        use std::ptr::NonNull;
+        use std::sync::mpsc;
+
+        autoreleasepool(|_| {
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let (sender, receiver) = mpsc::channel();
+            let completion: RcBlock<dyn Fn(NonNull<UNNotificationSettings>)> =
+                RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+                    // SAFETY: UNUserNotificationCenter supplies a valid UNNotificationSettings
+                    // pointer for the duration of this completion callback.
+                    let authorization_status = unsafe { settings.as_ref() }.authorizationStatus();
+                    let _ = sender.send(unc_authorization_status_to_permission_state(
+                        authorization_status.0 as i64,
+                    ));
+                });
+            center.getNotificationSettingsWithCompletionHandler(&completion);
+            receiver.recv_timeout(UNC_CALLBACK_TIMEOUT).ok()
+        })
+    }))
+    .ok()
+    .flatten()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn probe_unc_notification_permission_inner() -> Option<&'static str> {
+    None
+}
+
 #[tauri::command]
 pub async fn post_system_notification(
     title: String,
@@ -1058,6 +1113,21 @@ mod tests {
             super::retract_unc("notif-1"),
             Err("UNUserNotificationCenter is reserved for macOS app bundles".to_string())
         );
+    }
+
+    #[test]
+    fn maps_unc_authorization_status_values() {
+        assert_eq!(super::unc_authorization_status_to_permission_state(0), "unknown");
+        assert_eq!(super::unc_authorization_status_to_permission_state(1), "denied");
+        assert_eq!(super::unc_authorization_status_to_permission_state(2), "granted");
+        assert_eq!(super::unc_authorization_status_to_permission_state(3), "granted");
+        assert_eq!(super::unc_authorization_status_to_permission_state(4), "granted");
+        assert_eq!(super::unc_authorization_status_to_permission_state(99), "unknown");
+    }
+
+    #[test]
+    fn unbundled_probe_unc_notification_permission_returns_none() {
+        assert_eq!(super::probe_unc_notification_permission_sync(), None);
     }
 
     #[test]
