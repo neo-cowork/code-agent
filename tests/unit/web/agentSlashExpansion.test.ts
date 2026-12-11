@@ -93,4 +93,25 @@ describe('expandSlashPromptForModel /init-memory working directory guard', () =>
     expect(resolution).not.toBeNull();
     expect(await expandSlashPromptForModel('/init-memory', selectedDirectory)).toBe(resolution!.prompt);
   });
+
+  it('keeps the no-folder hint when a materialized planned session folder is empty or only contains OS metadata', async () => {
+    const emptyPlanned = path.join(getDefaultWorkDirectory(), '任务_1210_空目录');
+    await fs.mkdir(emptyPlanned, { recursive: true });
+    await fs.writeFile(path.join(emptyPlanned, '.DS_Store'), '', 'utf8');
+
+    expect(await expandSlashPromptForModel('/init-memory', emptyPlanned)).toBe(noFolderInstruction('zh'));
+  });
+
+  it.each([
+    ['zh planned task folder', '任务_1210_项目预算整理'],
+    ['en planned task folder', 'Task_1210_project_notes'],
+  ])('expands /init-memory normally when an auto-created %s contains task files', async (_label, folderName) => {
+    const populatedPlanned = path.join(getDefaultWorkDirectory(), folderName);
+    await fs.mkdir(populatedPlanned, { recursive: true });
+    await fs.writeFile(path.join(populatedPlanned, 'budget.md'), 'Q1 budget approved by Lin Wei, cap 48,000 RMB.\n', 'utf8');
+    const resolution = await getPromptCommandService().resolveInvocation('/init-memory', populatedPlanned);
+
+    expect(resolution).not.toBeNull();
+    expect(await expandSlashPromptForModel('/init-memory', populatedPlanned)).toBe(resolution!.prompt);
+  });
 });
