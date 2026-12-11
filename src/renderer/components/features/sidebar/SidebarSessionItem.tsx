@@ -176,7 +176,9 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
     hasNeedsInput: hasNeedsInputForSession(session.id),
   });
   const localizedStatusLabel =
-    status.kind === 'error' ? t.common.error : status.kind === 'incomplete' ? t.common.incomplete : status.label;
+    status.kind === 'approval' ? t.sidebarFilters.approval
+      : status.kind === 'error' ? t.common.error
+        : status.kind === 'incomplete' ? t.common.incomplete : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
   const attentionDotClass = getAttentionDotClassName(status.kind);
   const waitingDetail = status.kind === 'approval' ? getWaitingDetailForSession?.(session.id) : undefined;
