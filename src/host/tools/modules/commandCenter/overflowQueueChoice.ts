@@ -111,7 +111,7 @@ export function takeOverflowReceiptForQueueReply(input: TaskIdentity & {
   const receipts = receiptsBySession.get(input.sessionId) ?? [];
   if (input.runId !== undefined) {
     const idempotent = receipts.findLast(
-      (open) => open.consumedBy?.runId === input.runId && open.consumedBy.submissionKey === input.submissionKey,
+      (open) => open.consumedBy?.runId === input.runId && open.consumedBy?.submissionKey === input.submissionKey,
     );
     if (idempotent) return { authorized: true, receiptId: idempotent.id };
   }

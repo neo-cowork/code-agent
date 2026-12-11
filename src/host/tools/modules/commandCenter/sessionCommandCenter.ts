@@ -241,7 +241,7 @@ export async function executeDelegateTask(
   // 宿主交接自带授权（handoffQueueWhenFull），不经这道核对。
   let queueWhenFull = options.handoffQueueWhenFull === true;
   if (args.queue_when_full === true && !queueWhenFull) {
-    const isDirectForegroundTurn = !ctx.agentId && !ctx.spawnParentRunId && !ctx.questionTask && (ctx.spawnDepth ?? 0) === 0;
+    const isDirectForegroundTurn = !ctx.spawnParentRunId && !ctx.questionTask && (ctx.spawnDepth ?? 0) === 0;
     const reply = takeOverflowReceiptForQueueReply({
       sessionId: session,
       runId: ctx.runId,

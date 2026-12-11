@@ -80,6 +80,7 @@ const WORKSPACE_SCOPE = createWorkspaceScope('project-overflow', [{
 function toolContext(sessionId: string, overrides: Partial<ToolContext> = {}): ToolContext {
   return {
     sessionId,
+    agentId: 'primary',
     workingDir: WORKSPACE_SCOPE.primaryRoot,
     workspace: WORKSPACE_SCOPE.primaryRoot,
     workspaceScope: WORKSPACE_SCOPE,
@@ -717,8 +718,9 @@ describe('delegate_task overflow choice in host', () => {
       ['a request that is not a Queue reply', '在后台把会议纪要整理成周报', 'turn-not-queue-reply', {}],
       ['a run with no user-typed initiating text', undefined, 'no-user-typed-turn', {}],
       ['a child subagent call inside a Queue-reply run', '排队', 'no-user-typed-turn', { agentId: 'subagent-1', spawnDepth: 1 }],
+      ['a background task call inside a Queue-reply run', '排队', 'no-user-typed-turn', { questionTask: { id: 'bg-1', name: '周报' } }],
     ])('(c) true with %s and no card ever shown does not queue', async (_label, typed, reason, overrides) => {
-      const session = `session-queue-no-choice-${reason}-${Object.keys(overrides).length}`;
+      const session = `session-queue-no-choice-${reason}-${Object.keys(overrides).join('-') || 'root'}`;
       const handler = await fullSession(session);
       const turn = userTurn(session, 'run-first', typed, overrides);
       promptMock.mockResolvedValueOnce(UNANSWERED);
