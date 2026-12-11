@@ -411,4 +411,90 @@ describe('ProjectSettingsDialog', () => {
       expect(mocks.updateProject).not.toHaveBeenCalled();
     });
   });
+
+  describe('handleDelete', () => {
+    it.each(['zh', 'en'] as const)('closes dialog and calls onSaved(null) on { deleted: true } with updated confirmation copy (%s)', async (lang) => {
+      mocks.language.value = lang;
+      mocks.deleteProject.mockResolvedValue({ deleted: true });
+      const onClose = vi.fn();
+      const onSaved = vi.fn();
+      const t = lang === 'zh' ? zh : en;
+      const copy = t.sidebarProject.settings;
+      render(<><ProjectSettingsDialog projectId="project-1" open onClose={onClose} onSaved={onSaved} /><ConfirmPromptHost /></>);
+
+      await screen.findByRole('dialog', { name: copy.title });
+      fireEvent.click(screen.getByRole('button', { name: copy.deleteProject }));
+      const confirm = await screen.findByRole('dialog', { name: t.confirmPrompts.deleteProject });
+      expect(confirm.textContent).toContain(copy.deleteConfirm);
+      fireEvent.click(within(confirm).getByRole('button', { name: t.common.delete }));
+
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(onSaved).toHaveBeenCalledWith(null);
+    });
+
+    it.each(['zh', 'en'] as const)('keeps dialog open and shows localized NOT_FOUND when deleteProject returns { deleted: false } (%s)', async (lang) => {
+      mocks.language.value = lang;
+      mocks.deleteProject.mockResolvedValue({ deleted: false });
+      const onClose = vi.fn();
+      const onSaved = vi.fn();
+      const t = lang === 'zh' ? zh : en;
+      const copy = t.sidebarProject.settings;
+      render(<><ProjectSettingsDialog projectId="project-1" open onClose={onClose} onSaved={onSaved} /><ConfirmPromptHost /></>);
+
+      await screen.findByRole('dialog', { name: copy.title });
+      fireEvent.click(screen.getByRole('button', { name: copy.deleteProject }));
+      const confirm = await screen.findByRole('dialog', { name: t.confirmPrompts.deleteProject });
+      fireEvent.click(within(confirm).getByRole('button', { name: t.common.delete }));
+
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe(copy.deleteErrors.NOT_FOUND);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onSaved).not.toHaveBeenCalled();
+    });
+
+    it.each(['zh', 'en'] as const)('maps PROJECT_DELETE_RUNNING_TASK to localized guidance without raw code (%s)', async (lang) => {
+      mocks.language.value = lang;
+      mocks.deleteProject.mockRejectedValue(
+        Object.assign(new Error('Project has running sessions'), { code: 'PROJECT_DELETE_RUNNING_TASK' }),
+      );
+      const onClose = vi.fn();
+      const t = lang === 'zh' ? zh : en;
+      const copy = t.sidebarProject.settings;
+      render(<><ProjectSettingsDialog projectId="project-1" open onClose={onClose} /><ConfirmPromptHost /></>);
+
+      await screen.findByRole('dialog', { name: copy.title });
+      fireEvent.click(screen.getByRole('button', { name: copy.deleteProject }));
+      const confirm = await screen.findByRole('dialog', { name: t.confirmPrompts.deleteProject });
+      fireEvent.click(within(confirm).getByRole('button', { name: t.common.delete }));
+
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe(copy.deleteErrors.PROJECT_DELETE_RUNNING_TASK);
+      expect(alert.textContent).not.toContain('PROJECT_DELETE_RUNNING_TASK');
+      expect(alert.textContent).not.toContain('Project has running sessions');
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it.each(['zh', 'en'] as const)('never renders raw PROJECT_BOUNDARY_IMMUTABLE or session_ IDs on unexpected delete errors (%s)', async (lang) => {
+      mocks.language.value = lang;
+      mocks.deleteProject.mockRejectedValue(
+        new Error('PROJECT_BOUNDARY_IMMUTABLE: session session_123 already has immutable conversation history'),
+      );
+      const onClose = vi.fn();
+      const t = lang === 'zh' ? zh : en;
+      const copy = t.sidebarProject.settings;
+      render(<><ProjectSettingsDialog projectId="project-1" open onClose={onClose} /><ConfirmPromptHost /></>);
+
+      await screen.findByRole('dialog', { name: copy.title });
+      fireEvent.click(screen.getByRole('button', { name: copy.deleteProject }));
+      const confirm = await screen.findByRole('dialog', { name: t.confirmPrompts.deleteProject });
+      fireEvent.click(within(confirm).getByRole('button', { name: t.common.delete }));
+
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe(copy.deleteErrors.fallback);
+      expect(alert.textContent).not.toContain('PROJECT_BOUNDARY_IMMUTABLE');
+      expect(alert.textContent).not.toContain('session_123');
+      expect(alert.textContent).not.toContain('session_');
+      expect(onClose).not.toHaveBeenCalled();
+    });
+  });
 });
