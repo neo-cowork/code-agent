@@ -126,13 +126,14 @@ function mockBundlePlists(plists: Record<string, unknown>) {
 function makeRuntimeContext(
   toolExecutor: ToolExecutor,
   persistMessage: RuntimeContext['persistMessage'],
+  onEvent: RuntimeContext['onEvent'],
 ): RuntimeContext {
   return {
     systemPrompt: '',
     modelConfig: { provider: 'openai', model: 'gpt-test' } as never,
     toolExecutor,
     messages: [{ id: 'user-1', role: 'user', content: '核对我会议记录里的合计', timestamp: Date.now() }],
-    onEvent: vi.fn(),
+    onEvent,
     modelRouter: {} as never,
     maxIterations: 10,
     workingDirectory: ROOT,
@@ -232,9 +233,12 @@ async function run(
   const requestPermission = vi.fn().mockResolvedValue(true);
   const executor = new ToolExecutor({ requestPermission, workingDirectory: ROOT });
   const persisted: Message[] = [];
-  const ctx = makeRuntimeContext(executor, async (message) => { persisted.push(message); });
   const events: AgentEvent[] = [];
-  ctx.onEvent = vi.fn((event: AgentEvent) => { events.push(event); });
+  const ctx = makeRuntimeContext(
+    executor,
+    async (message) => { persisted.push(message); },
+    (event) => { events.push(event); },
+  );
   const assembly = new ContextAssembly(ctx);
   vi.spyOn(assembly, 'flushHookMessageBuffer').mockImplementation(() => {});
   vi.spyOn(assembly, 'updateContextHealth').mockImplementation(() => {});

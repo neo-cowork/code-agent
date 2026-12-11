@@ -193,7 +193,7 @@ describe('cua-driver 运行行回放 host 原始 tool_call_start', () => {
   ])('%s不成应用名：运行行保持通用', (_shape, toolCall) => {
     const node: TraceNode = {
       id: `node-${toolCall.id}`, type: 'tool_call', content: '', timestamp: NOW, toolCall: {
-        id: toolCall.id, name: toolCall.name, args: toolCall.arguments, targetContext: toolCall.targetContext,
+        id: toolCall.id, name: toolCall.name, args: toolCall.arguments, targetContext: 'targetContext' in toolCall ? toolCall.targetContext : undefined,
       },
     } as TraceNode;
     const { container } = render(<ToolStepGroup nodes={[node]} {...goLive('zh')} defaultExpanded />);
