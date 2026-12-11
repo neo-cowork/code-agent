@@ -4,8 +4,7 @@
 // host/channels 不得 import src/web；服务模式装配（src/web/routes/cloudChannelRun.ts）
 // 启动时把实现注册进来。桌面态不注册（getChannelCloudRunPort() === null），
 // 入站消息走原有本地路径。这是「通道要启动云端 run 只能经 admit」（ADR-087
-// 合同 3）在桥接层的落点：端口只有 admit/settle/waitForSettled 三个面，
-// 没有任何直达执行体的旁路。
+// 合同 3）在桥接层的落点，没有任何直达执行体的旁路。
 // ============================================================================
 
 export interface ChannelCloudRunAdmission {
@@ -27,6 +26,7 @@ export interface ChannelCloudRunPort {
   admit(input: ChannelCloudRunAdmitInput): ChannelCloudRunAdmission;
   /** 桥接层自己跑完一轮后收线；排队行的提升轮同样经这里收线。 */
   settle(runId: string, state: 'succeeded' | 'failed'): void;
+  deferUnstarted(runId: string): void;
   /**
    * 等一条排队行被提升执行并收线（终态），resolve 值为收线时的终态。调用方
    * 持有 IngressPipeline 的会话锁等在这里：该会话的真实回复发出前，同会话
