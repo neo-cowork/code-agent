@@ -1,21 +1,20 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+import { IPC_CHANNELS } from '@shared/ipc';
+import type { AuthUser } from '@shared/contract/auth';
+import type { StructuredReplay } from '@shared/contract/evaluation';
+import { buildSessionTraceIdentity } from '@shared/contract/reviewQueue';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useAuthStore } from '../../../src/renderer/stores/authStore';
 
 const invokeDomain = vi.hoisted(() => vi.fn());
+const invokeCommand = vi.fn();
 const showToast = vi.hoisted(() => vi.fn());
 const setWorkingDirectory = vi.hoisted(() => vi.fn());
 
-const appState = {
-  workingDirectory: '/repo/other',
-  setWorkingDirectory,
-  openDevServerLauncher: vi.fn(),
-  openWorkbenchTab: vi.fn(),
-  pendingPermissionRequest: null,
-  pendingPermissionSessionId: null,
-  queuedPermissionRequests: {},
-};
 const sessionState = {
   currentSessionId: 'session-1',
   sessions: [{
@@ -33,9 +32,6 @@ const sessionState = {
 };
 const taskState = { sessionStates: { 'session-1': { status: 'idle' } } };
 
-vi.mock('../../../src/renderer/stores/appStore', () => ({
-  useAppStore: (selector: (state: typeof appState) => unknown) => selector(appState),
-}));
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
   useSessionStore: (selector: (state: typeof sessionState) => unknown) => selector(sessionState),
 }));
@@ -48,14 +44,8 @@ vi.mock('../../../src/renderer/stores/workflowStore', () => ({
 vi.mock('../../../src/renderer/stores/backgroundTaskStore', () => ({
   useBackgroundTaskStore: (selector: (state: { tasks: unknown[] }) => unknown) => selector({ tasks: [] }),
 }));
-vi.mock('../../../src/renderer/stores/authStore', () => ({
-  useAuthStore: (selector: (state: { user: null }) => unknown) => selector({ user: null }),
-}));
 vi.mock('../../../src/renderer/hooks/useToast', () => ({
   toast: { show: (...args: unknown[]) => showToast(...args) },
-}));
-vi.mock('../../../src/renderer/services/ipcService', () => ({
-  default: { invoke: vi.fn() },
 }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
@@ -72,10 +62,8 @@ function openMenu() {
 describe('SessionActionsMenu async action feedback', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    Object.defineProperty(window, 'domainAPI', {
-      configurable: true,
-      value: { invoke: invokeDomain },
-    });
+    useAppStore.setState({ workingDirectory: '/repo/other', setWorkingDirectory });
+    vi.stubGlobal('domainAPI', { invoke: invokeDomain });
     Object.defineProperty(URL, 'createObjectURL', {
       configurable: true,
       value: vi.fn(() => 'blob:markdown'),
@@ -89,6 +77,8 @@ describe('SessionActionsMenu async action feedback', () => {
 
   afterEach(() => {
     cleanup();
+    useAppStore.setState(useAppStore.getInitialState(), true);
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -130,5 +120,106 @@ describe('SessionActionsMenu async action feedback', () => {
 
     await waitFor(() => expect(showToast).toHaveBeenCalledWith('error', '恢复工作区失败：目录不存在'));
     expect(setWorkingDirectory).not.toHaveBeenCalled();
+  });
+});
+
+const ordinaryUser: AuthUser = { id: 'user-1', email: 'user@example.test', isAdmin: false };
+const replay: StructuredReplay = {
+  sessionId: sessionState.currentSessionId,
+  traceIdentity: buildSessionTraceIdentity(sessionState.currentSessionId),
+  traceSource: 'session_replay',
+  dataSource: 'telemetry',
+  turns: [],
+  summary: {
+    totalTurns: 0,
+    toolDistribution: { Read: 0, Edit: 0, Write: 0, Bash: 0, Search: 0, Web: 0, Agent: 0, Skill: 0, Other: 0 },
+    thinkingRatio: 0,
+    selfRepairChains: 0,
+    totalDurationMs: 0,
+  },
+};
+
+describe('SessionActionsMenu replay access', () => {
+  const onReplay = vi.fn();
+  const replayEvent = 'app:openSessionReplay';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('codeAgentAPI', { invoke: invokeCommand });
+    window.addEventListener(replayEvent, onReplay);
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.removeEventListener(replayEvent, onReplay);
+    useAuthStore.setState({ user: null });
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { account: 'signed-out user', user: null },
+    { account: 'ordinary non-admin user', user: ordinaryUser },
+  ])('keeps the replay restriction inert for a $account', ({ user }) => {
+    useAuthStore.setState({ user });
+    const openWorkbenchTab = vi.spyOn(useAppStore.getState(), 'openWorkbenchTab');
+    openMenu();
+    const menu = within(screen.getByRole('menu', { name: '会话动作' }));
+    const hint = menu.getByRole('menuitem', { name: '回放过程（仅管理员可用）' });
+
+    expect(hint.hasAttribute('disabled')).toBe(true);
+    expect(menu.queryByRole('menuitem', { name: '查看执行记录' })).toBeNull();
+    expect(menu.queryByRole('menuitem', { name: '回放过程', exact: true })).toBeNull();
+
+    hint.click();
+    hint.focus();
+    expect(document.activeElement).not.toBe(hint);
+    const preview = menu.getByRole('menuitem', { name: '实时预览…' });
+    const markdown = menu.getByRole('menuitem', { name: '导出 Markdown' });
+    const diagnostics = menu.getByRole('menuitem', { name: '导出会话诊断' });
+    const resume = menu.getByRole('menuitem', { name: '恢复执行' });
+    expect(document.activeElement).toBe(resume);
+    fireEvent.keyDown(resume, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(preview);
+    fireEvent.keyDown(preview, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(markdown);
+    fireEvent.keyDown(markdown, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(diagnostics);
+    const reopen = menu.getByRole('menuitem', { name: '恢复工作区' });
+    fireEvent.keyDown(diagnostics, { key: 'End' });
+    expect(document.activeElement).toBe(reopen);
+    fireEvent.keyDown(reopen, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '会话动作' }));
+
+    expect(openWorkbenchTab).not.toHaveBeenCalled();
+    expect(onReplay).not.toHaveBeenCalled();
+    expect(invokeCommand).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { entry: '回放过程', deepLinks: 0 },
+    { entry: '查看执行记录', deepLinks: 1 },
+  ])('opens the current session replay via $entry for an admin', async ({ entry, deepLinks }) => {
+    useAuthStore.setState({ user: { ...ordinaryUser, isAdmin: true } });
+    invokeCommand.mockResolvedValueOnce(replay);
+    const openWorkbenchTab = vi.spyOn(useAppStore.getState(), 'openWorkbenchTab');
+    openMenu();
+    const menu = within(screen.getByRole('menu', { name: '会话动作' }));
+
+    expect(menu.getByRole('menuitem', { name: '回放过程', exact: true }).hasAttribute('disabled')).toBe(false);
+    expect(menu.getByRole('menuitem', { name: '查看执行记录' }).hasAttribute('disabled')).toBe(false);
+    expect(menu.queryByRole('menuitem', { name: '回放过程（仅管理员可用）' })).toBeNull();
+    fireEvent.click(menu.getByRole('menuitem', { name: entry, exact: true }));
+
+    const dialog = await screen.findByRole('dialog', { name: '当前会话' });
+    expect(within(dialog).getByText(replay.traceIdentity.replayKey)).toBeTruthy();
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(openWorkbenchTab.mock.calls).toEqual(deepLinks ? [['audit']] : []);
+    expect(onReplay).toHaveBeenCalledTimes(deepLinks);
+    expect(invokeCommand.mock.calls).toEqual([[IPC_CHANNELS.REPLAY_GET_STRUCTURED_DATA, sessionState.currentSessionId]]);
+    expect(showToast).not.toHaveBeenCalled();
   });
 });
