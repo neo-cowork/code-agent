@@ -442,6 +442,26 @@ describe('command and path fragments stay out of the quoted preannounce', () => 
       absent: ['dd'],
     },
     {
+      name: 'bare directory listing command in Chinese prose',
+      request: '请在后台执行 ls',
+      absent: ['ls'],
+    },
+    {
+      name: 'bare remove command in English prose',
+      request: 'Run rm in the background',
+      absent: ['rm'],
+    },
+    {
+      name: 'adjacent Chinese text and command',
+      request: '后台执行pwd后告诉我',
+      absent: ['pwd'],
+    },
+    {
+      name: 'explicit command with an unfamiliar executable',
+      request: 'Run the command mycli',
+      absent: ['mycli'],
+    },
+    {
       name: 'flag argument',
       request: '请用 --dry-run 预演一遍',
       absent: ['--dry-run', 'dry-run'],
@@ -453,5 +473,13 @@ describe('command and path fragments stay out of the quoted preannounce', () => 
       for (const piece of absent) expect(preview).not.toContain(piece);
     }
     expect(await metadataTitleFor(request)).toBeUndefined();
+  });
+
+  it.each([
+    ['zh', '整理周报'],
+    ['en', 'Review CRM notes'],
+  ] as const)('keeps a complete short %s title', async (locale, request) => {
+    expect(previewFor(request, locale)).toBe(BACKGROUND_TASK_PREANNOUNCE[locale].named.replace('{title}', request));
+    expect(await metadataTitleFor(request)).toBe(request);
   });
 });
