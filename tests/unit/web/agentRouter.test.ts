@@ -4039,9 +4039,18 @@ describe('createAgentRouter', () => {
       const bgRuns = (manager as unknown as { backgroundRuns: Map<string, { orchestrator: AgentOrchestrator }> }).backgroundRuns;
       const awaitingBg = bgRuns.get(awaitingTaskId)!.orchestrator;
       const siblingBg = bgRuns.get(siblingTaskId)!.orchestrator;
-      const command = 'rm old-draft-2.txt';
+      const workspaceDir = '/tmp/steer-base6-任务 文件夹';
+      const otherDir = '/tmp/steer-base6-other';
+      const command = `cd "${workspaceDir}" && rm -v 旧草稿2.md && test ! -e 旧草稿2.md && echo "旧草稿2.md 已确认删除"`;
+      const shortRetryCommand = 'rm -v 旧草稿2.md';
       const laneCommand = 'rm old-draft-4.txt';
-      const askFrom = (orchestrator: AgentOrchestrator, cmd: string, toolCallId: string, description?: string) =>
+      const askFrom = (
+        orchestrator: AgentOrchestrator,
+        cmd: string,
+        toolCallId: string,
+        description?: string,
+        workingDirectory = workspaceDir,
+      ) =>
         orchestrator.requestInteractiveToolPermission({
           type: 'command',
           tool: 'Bash',
@@ -4049,6 +4058,7 @@ describe('createAgentRouter', () => {
           parentToolUseId: toolCallId,
           forceConfirm: true,
           details: { command: cmd, ...(description ? { description } : {}) },
+          origin: { workingDirectory },
           argsFingerprint: computeLedgerArgsSurvival('Bash', { command: cmd, ...(description ? { description } : {}) }).argsFingerprint,
         });
 
@@ -4061,6 +4071,7 @@ describe('createAgentRouter', () => {
         forceConfirm: true,
         backgroundLane: true,
         details: { command: laneCommand },
+        origin: { workingDirectory: workspaceDir },
         argsFingerprint: computeLedgerArgsSurvival('Bash', { command: laneCommand }).argsFingerprint,
       });
       const [bgPending] = manager.listPendingPermissionRequests();
@@ -4085,27 +4096,41 @@ describe('createAgentRouter', () => {
       expect(cancelledTasks).toContainEqual({ taskId: awaitingTaskId, cancellationReason: 'approval-withdrawn' });
       expect(manager.getBackgroundTaskState(siblingTaskId)?.status).toBe('running');
 
-      // ② 兄弟后台任务原样重问、只换 description 重问、或重问被作废的 foreground-lane 命令，全都不出卡。
+      // ② base6 兄弟重试形态（去掉显式 cd 与 test/echo）、原样重问、只换 description、残留前台 lane 命令，全都不出卡。
+      await expect(askFrom(siblingBg, shortRetryCommand, 'call-sibling-rm-2-base6-short'))
+        .resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
       await expect(askFrom(siblingBg, command, 'call-sibling-rm-2-exact', '删除旧草稿2'))
         .resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
       await expect(askFrom(siblingBg, command, 'call-sibling-rm-2-reworded', '重试删除旧草稿2'))
         .resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
       await expect(askFrom(siblingBg, laneCommand, 'call-sibling-rm-4'))
         .resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
-      for (const id of ['call-sibling-rm-2-exact', 'call-sibling-rm-2-reworded', 'call-sibling-rm-4']) {
+      for (const id of ['call-sibling-rm-2-base6-short', 'call-sibling-rm-2-exact', 'call-sibling-rm-2-reworded', 'call-sibling-rm-4']) {
         expect(permissionEvents().filter(event => event.parentToolUseId === id))
           .toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
       }
       expect(manager.listPendingPermissionRequests()).toEqual([]);
 
-      // ② 换参数（不同操作）照常出卡。
-      const differentOp = askFrom(siblingBg, 'rm old-draft-3.txt', 'call-sibling-rm-3');
-      const [diffPending] = manager.listPendingPermissionRequests();
-      expect(diffPending).toMatchObject({ parentToolUseId: 'call-sibling-rm-3' });
-      expect(siblingBg.handlePermissionResponse(diffPending.id, 'allow')).toBe('delivered');
+      // ② 换目标、换目录、换操作照常出卡。
+      const differentTarget = askFrom(siblingBg, 'rm -v 旧草稿3.md', 'call-sibling-rm-3');
+      const [diffTargetPending] = manager.listPendingPermissionRequests();
+      expect(diffTargetPending).toMatchObject({ parentToolUseId: 'call-sibling-rm-3' });
+      expect(siblingBg.handlePermissionResponse(diffTargetPending.id, 'allow')).toBe('delivered');
+      await expect(differentTarget).resolves.toMatchObject({ approved: true });
+
+      const differentDir = askFrom(siblingBg, `cd "${otherDir}" && rm -v 旧草稿2.md`, 'call-sibling-other-dir');
+      const [diffDirPending] = manager.listPendingPermissionRequests();
+      expect(diffDirPending).toMatchObject({ parentToolUseId: 'call-sibling-other-dir' });
+      expect(siblingBg.handlePermissionResponse(diffDirPending.id, 'allow')).toBe('delivered');
+      await expect(differentDir).resolves.toMatchObject({ approved: true });
+
+      const differentOp = askFrom(siblingBg, 'rm -v 旧草稿2.md && mv 周报.md 归档.md', 'call-sibling-diff-op');
+      const [diffOpPending] = manager.listPendingPermissionRequests();
+      expect(diffOpPending).toMatchObject({ parentToolUseId: 'call-sibling-diff-op' });
+      expect(siblingBg.handlePermissionResponse(diffOpPending.id, 'allow')).toBe('delivered');
       await expect(differentOp).resolves.toMatchObject({ approved: true });
 
-      // ② 下一条普通用户消息（/api/run）到达后清空改向记录，同参数重新出卡。
+      // ② 下一条普通用户消息（/api/run）到达后清空改向记录，同参数/短命令重新出卡。
       const nextTurn = await fetch(`${baseUrl}/api/run`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -4113,7 +4138,7 @@ describe('createAgentRouter', () => {
       });
       expect(nextTurn.ok).toBe(true);
       await nextTurn.text();
-      const afterNewTurn = askFrom(siblingBg, command, 'call-sibling-rm-2-after-new-turn');
+      const afterNewTurn = askFrom(siblingBg, shortRetryCommand, 'call-sibling-rm-2-after-new-turn');
       const [againPending] = manager.listPendingPermissionRequests();
       expect(againPending).toMatchObject({ parentToolUseId: 'call-sibling-rm-2-after-new-turn' });
       expect(siblingBg.handlePermissionResponse(againPending.id, 'allow')).toBe('delivered');

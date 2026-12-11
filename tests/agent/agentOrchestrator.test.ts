@@ -1766,8 +1766,27 @@ describe('AgentOrchestrator', () => {
 
     it('前台已结束时 interruptAndContinue 取消等审批的后台任务并记下指纹，同轮兄弟后台任务再要同一操作被拦下', async () => {
       const sessionId = 'session-idle-steer-sibling-bg';
-      const workspace = await nodeFs.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'neo-idle-steer-'));
-      for (const n of [2]) await nodeFs.writeFile(nodePath.join(workspace, `old-draft-${n}.txt`), `draft ${n}\n`);
+      const workspace = await nodeFs.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'neo-idle-steer-任务 '));
+      const otherWorkspace = await nodeFs.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'neo-idle-steer-other-'));
+      for (const name of ['旧草稿2.md', '旧草稿3.md', '周报.md']) {
+        await nodeFs.writeFile(nodePath.join(workspace, name), `content ${name}\n`);
+      }
+      await nodeFs.writeFile(nodePath.join(otherWorkspace, '旧草稿2.md'), 'other draft 2\n');
+      const anchorAt = Date.now() - 60_000;
+      const anchor = {
+        id: 'user-idle-delete-drafts',
+        role: 'user' as const,
+        content: '帮我把这个文件夹里 5 个旧草稿一个个删掉，交给后台去做，每次只删一个文件。',
+        timestamp: anchorAt,
+      };
+      const database = vi.mocked(getDatabase);
+      const databaseImpl = database.getMockImplementation();
+      database.mockImplementation(() => ({
+        getDb: queuedInputMocks.getDb,
+        getSession: () => ({ id: sessionId, origin: { kind: 'manual' }, workingDirectory: workspace }),
+        getRecentMessages: () => [anchor],
+        getMessageById: (_session: string, id: string) => (id === anchor.id ? anchor : null),
+      }) as unknown as ReturnType<typeof getDatabase>);
       const events: AgentEvent[] = [];
       const awaitingToolExec = Promise.withResolvers<ToolExecutor>();
       const siblingToolExec = Promise.withResolvers<ToolExecutor>();
@@ -1809,15 +1828,18 @@ describe('AgentOrchestrator', () => {
         .backgroundRuns.get('task-sibling')!.orchestrator;
       try {
         const [awaitingExec, siblingExec] = await Promise.all([awaitingToolExec.promise, siblingToolExec.promise]);
-        const rmFrom = (exec: ToolExecutor, n: number, toolCallId: string, description = `删除第 ${n} 个旧草稿`) => exec.execute(
+        const bashFrom = (exec: ToolExecutor, command: string, toolCallId: string, description?: string) => exec.execute(
           'Bash',
-          { command: `rm old-draft-${n}.txt`, description },
-          { sessionId, currentToolCallId: toolCallId },
+          { command, ...(description ? { description } : {}) },
+          { sessionId, currentToolCallId: toolCallId, sourceMessageId: anchor.id },
         );
+        const base6WithdrawnCommand = `cd "${workspace}" && rm -v 旧草稿2.md && test ! -e 旧草稿2.md && echo "旧草稿2.md 已确认删除"`;
+        const base6SiblingRetryCommand = 'rm -v 旧草稿2.md';
 
-        const pendingCard = rmFrom(awaitingExec, 2, 'call-idle-rm-2');
+        const pendingCard = bashFrom(awaitingExec, base6WithdrawnCommand, 'call-idle-rm-2', '删除旧草稿2');
         await vi.waitFor(() => expect(requestsFor('call-idle-rm-2')).toHaveLength(1), { timeout: 10_000 });
         const [card] = requestsFor('call-idle-rm-2');
+        expect(card.details.userRequest?.text).toBe(anchor.content);
 
         // 前台已结束（无 agentLoop），不传 clientMessageId 直接 interruptAndContinue。
         await expect(orchestrator.interruptAndContinue('别删了')).resolves.toEqual({ outcome: 'steered' });
@@ -1828,16 +1850,44 @@ describe('AgentOrchestrator', () => {
         await expect(pendingCard).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
         expect(manager.getBackgroundTaskState('task-sibling')?.status).toBe('running');
 
-        // 同轮兄弟后台任务再要同一删除（原样或只换 description）：都不出卡。
-        await expect(rmFrom(siblingExec, 2, 'call-sibling-rm-2')).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
-        expect(requestsFor('call-sibling-rm-2')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
-        await expect(rmFrom(siblingExec, 2, 'call-sibling-rm-2-retry', '重试删除第二个旧草稿')).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        // base6 真实形态：兄弟后台任务去掉显式 cd 与事后校验后重试删除同一文件，同样不出卡、按 superseded 收口。
+        await expect(bashFrom(siblingExec, base6SiblingRetryCommand, 'call-sibling-base6-short'))
+          .resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        expect(requestsFor('call-sibling-base6-short')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+        // 原样或只换 description 也拦下。
+        await expect(bashFrom(siblingExec, base6WithdrawnCommand, 'call-sibling-rm-2-retry', '重试删除第二个旧草稿'))
+          .resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
         expect(requestsFor('call-sibling-rm-2-retry')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
         expect(manager.listPendingPermissionRequests()).toEqual([]);
 
+        // 真正不同的目标：照常出卡，且不带改向前那句「来自你的消息」。
+        const diffTarget = bashFrom(siblingExec, 'rm -v 旧草稿3.md', 'call-sibling-rm-3');
+        await vi.waitFor(() => expect(requestsFor('call-sibling-rm-3')).toHaveLength(1), { timeout: 10_000 });
+        const [diffTargetCard] = requestsFor('call-sibling-rm-3');
+        expect(diffTargetCard.resolved).toBeUndefined();
+        expect(diffTargetCard.details.userRequest).toBeUndefined();
+        expect(siblingOrchestrator().handlePermissionResponse(diffTargetCard.id, 'allow')).toBe('delivered');
+        await expect(diffTarget).resolves.toMatchObject({ success: true });
+
+        // 同名文件但在不同目录：照常出卡。
+        const otherDirOp = bashFrom(siblingExec, `cd "${otherWorkspace}" && rm -v 旧草稿2.md`, 'call-sibling-other-dir');
+        await vi.waitFor(() => expect(requestsFor('call-sibling-other-dir')).toHaveLength(1), { timeout: 10_000 });
+        const [otherDirCard] = requestsFor('call-sibling-other-dir');
+        expect(otherDirCard.resolved).toBeUndefined();
+        expect(siblingOrchestrator().handlePermissionResponse(otherDirCard.id, 'allow')).toBe('delivered');
+        await expect(otherDirOp).resolves.toMatchObject({ success: true });
+
+        // 真正不同的操作（混入 mv）：照常出卡。
+        const diffOp = bashFrom(siblingExec, 'rm -v 旧草稿2.md && mv 周报.md 归档.md', 'call-sibling-diff-op');
+        await vi.waitFor(() => expect(requestsFor('call-sibling-diff-op')).toHaveLength(1), { timeout: 10_000 });
+        const [diffOpCard] = requestsFor('call-sibling-diff-op');
+        expect(diffOpCard.resolved).toBeUndefined();
+        expect(siblingOrchestrator().handlePermissionResponse(diffOpCard.id, 'allow')).toBe('delivered');
+        await expect(diffOp).resolves.toMatchObject({ success: true });
+
         // 下一条用户消息后恢复出卡。
         await orchestrator.sendMessage('还是删吧');
-        const afterNewMsg = rmFrom(siblingExec, 2, 'call-sibling-rm-2-after-new');
+        const afterNewMsg = bashFrom(siblingExec, base6SiblingRetryCommand, 'call-sibling-rm-2-after-new');
         await vi.waitFor(() => expect(requestsFor('call-sibling-rm-2-after-new')).toHaveLength(1), { timeout: 10_000 });
         const [againCard] = requestsFor('call-sibling-rm-2-after-new');
         expect(againCard.resolved).toBeUndefined();
@@ -1852,7 +1902,9 @@ describe('AgentOrchestrator', () => {
         clearSteerSupersede(sessionId);
         resetTaskManager();
         dispatch.mockRestore();
+        if (databaseImpl) database.mockImplementation(databaseImpl);
         await nodeFs.rm(workspace, { recursive: true, force: true });
+        await nodeFs.rm(otherWorkspace, { recursive: true, force: true });
       }
     });
   });

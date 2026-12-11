@@ -2460,6 +2460,7 @@ export class ToolExecutor {
       // skillBoundary 仅在执行边界提供 source 时记录它。
       permissionRequest.origin = {
         ledgerOrigin: this.ledgerOrigin,
+        workingDirectory: isBashToolName(policyToolName) ? bashWorkingDirectory : this.executionCwd,
         ...(boundaryViolation ? {
           skillBoundary: {
             skillName: boundaryViolation.skillName,

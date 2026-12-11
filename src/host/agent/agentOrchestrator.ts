@@ -431,7 +431,7 @@ export class AgentOrchestrator {
 
     if (this.agentLoop) {
       try {
-        beginSteerSupersede(sessionId, clientMessageId);
+        beginSteerSupersede(sessionId, clientMessageId, this.backgroundTaskId ? { preserveExisting: true } : undefined);
         this.permissions.supersedeInteractivePendingApprovals();
         if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
         const outcome = await steerOrQueue(this.agentLoop, {
@@ -439,7 +439,7 @@ export class AgentOrchestrator {
         });
         while (this.pendingSteerMessages.length > 0) {
           const queued = this.pendingSteerMessages.shift()!;
-          beginSteerSupersede(sessionId, queued.clientMessageId);
+          beginSteerSupersede(sessionId, queued.clientMessageId, this.backgroundTaskId ? { preserveExisting: true } : undefined);
           this.permissions.supersedeInteractivePendingApprovals();
           if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
           await steerOrQueue(this.agentLoop, {
