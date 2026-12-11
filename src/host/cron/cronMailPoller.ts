@@ -23,6 +23,9 @@ import {
   type CronMailWatermarkStore,
 } from './cronMailWatermarkStore';
 import { pollMailboxJob, type CronMailboxPollDeps, type CronMailboxReader, type MailForwardFields } from './cronMailboxSource';
+import { pollMailboxDigestJob, type CronMailboxDigestPollDeps } from './cronMailboxDigestSource';
+import { sqliteCronMailboxDigestStore } from './cronMailboxDigestStore';
+import { mailboxDigestBindingKey, normalizeMailboxDigestSubscription } from '../../shared/mailboxDigest';
 
 /** mail 源单次轮询拿到的邮件摘要（mail connector list_messages 的 data 项形状）。 */
 interface CronMailPollMessage {
@@ -165,6 +168,16 @@ function scheduleMailPollIntervalMs(schedule: EventConnectorMailScheduleConfig):
   return seconds * 1000;
 }
 
+interface DigestPollState {
+  bindingKey: string;
+  nextPollAt: number;
+}
+
+function digestSubscriptionOf(definition: CronJobDefinition) {
+  if (definition.runsOn !== 'local' || definition.action.type !== 'agent') return undefined;
+  return normalizeMailboxDigestSubscription(definition.action.mailboxDigest);
+}
+
 /** mail 源轮询状态（per job；失败轮询不推进种子，也不把任何邮件记为已见）。 */
 interface MailPollState {
   subscriptionId: string;
@@ -210,7 +223,9 @@ export class CronMailPoller {
   private readonly setTimer: CronMailPollerOptions['setTimer'];
   private readonly watermarkStore: CronMailWatermarkStore;
   private readonly mailboxDeps: CronMailboxPollDeps;
+  private readonly digestDeps: CronMailboxDigestPollDeps;
   private readonly states = new Map<string, MailPollState>();
+  private readonly digestStates = new Map<string, DigestPollState>();
   private pollTimer?: { clear(): void };
   /** 终态：dispose 后在飞轮询的 finally 不得再排新 tick（实例不重启，cronService 弃后重建）。 */
   private disposed = false;
@@ -231,6 +246,11 @@ export class CronMailPoller {
       enqueue: this.enqueue,
       recordDropped: options.recordDropped,
     };
+    this.digestDeps = {
+      reader: options.mailboxReader,
+      store: sqliteCronMailboxDigestStore,
+      now: this.now,
+    };
   }
 
   start(): void {
@@ -242,6 +262,13 @@ export class CronMailPoller {
   }
 
   syncJob(jobId: string, definition?: CronJobDefinition): void {
+    const digestState = this.digestStates.get(jobId);
+    if (digestState) {
+      const digestSub = definition?.enabled ? digestSubscriptionOf(definition) : undefined;
+      if (!digestSub || mailboxDigestBindingKey(digestSub) !== digestState.bindingKey) {
+        this.digestStates.delete(jobId);
+      }
+    }
     const state = this.states.get(jobId);
     if (!state) return;
     const schedule = definition && mailScheduleOf(definition);
@@ -265,6 +292,7 @@ export class CronMailPoller {
     this.pollTimer?.clear();
     this.pollTimer = undefined;
     this.states.clear();
+    this.digestStates.clear();
   }
 
   private scheduleTick(): void {
@@ -281,6 +309,7 @@ export class CronMailPoller {
       const definitions = this.host.getJobDefinitions();
       const byId = new Map(definitions.map((definition) => [definition.id, definition]));
       for (const jobId of this.states.keys()) this.syncJob(jobId, byId.get(jobId));
+      for (const jobId of this.digestStates.keys()) this.syncJob(jobId, byId.get(jobId));
       const due = definitions.flatMap((definition) => {
         const schedule = mailScheduleOf(definition);
         if (!definition.enabled || !schedule || now < (this.states.get(definition.id)?.nextPollAt ?? 0)) return [];
@@ -290,6 +319,30 @@ export class CronMailPoller {
         // dispose 发生在某个任务轮询在飞时：同趟剩余任务不再发起新轮询。
         if (this.disposed) return;
         if (this.states.get(definition.id) === state) await this.pollJob(definition, state);
+      }
+      const dueDigests = definitions.flatMap((definition) => {
+        if (!definition.enabled) return [];
+        const subscription = digestSubscriptionOf(definition);
+        if (!subscription) return [];
+        const bindingKey = mailboxDigestBindingKey(subscription);
+        const existing = this.digestStates.get(definition.id);
+        if (existing?.bindingKey === bindingKey && now < existing.nextPollAt) return [];
+        const state: DigestPollState = existing?.bindingKey === bindingKey
+          ? existing
+          : { bindingKey, nextPollAt: 0 };
+        this.digestStates.set(definition.id, state);
+        return [{ definition, subscription, state }];
+      });
+      for (const { definition, subscription, state } of dueDigests) {
+        if (this.disposed) return;
+        if (this.digestStates.get(definition.id) !== state) continue;
+        state.nextPollAt = this.now() + CRON_EVENT_TRIGGER.DEFAULT_POLL_INTERVAL_SEC * 1000;
+        await pollMailboxDigestJob(
+          this.digestDeps,
+          definition,
+          subscription,
+          () => !this.disposed && this.digestStates.get(definition.id) === state,
+        );
       }
     } finally {
       // 无论本轮成败，链不断（失败任务的下一次轮询照常到点重试）；dispose 是例外。
