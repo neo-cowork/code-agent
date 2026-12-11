@@ -18,7 +18,7 @@ function getHookReason(item: HookItem, labels: Translations['turnHooks']): strin
     .sort((left, right) => right.length - left.length);
   const pattern = identifiers.map((identifier) => identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   if (!pattern) return reason;
-  const diagnosticPrefix = new RegExp(`^(?:${pattern})_[A-Za-z0-9_]+\\s*[:：]\\s*`);
+  const diagnosticPrefix = new RegExp(`^(?:${pattern})_[A-Za-z0-9_]+\\s*[:\\uFF1A]\\s*`);
   const repeatedIdentifier = new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`, 'g');
   return reason.replace(diagnosticPrefix, '').replace(repeatedIdentifier, '…');
 }

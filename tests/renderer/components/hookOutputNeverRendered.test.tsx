@@ -108,6 +108,7 @@ describe('hook 输出不上屏', () => {
 
   it.each([
     ['cc-status_BLOCKED: 请先补上会议日期。', '请先补上会议日期。'],
+    ['cc-status_BLOCKED：请先补上会议日期。', '请先补上会议日期。'],
     ['Blocked by hook script', '一条自动规则拦下了此操作。'],
   ])('时间线节点展开后展示易懂的拦截原因和提示', (rawReason, readableReason) => {
     const hookNode = enrich(rawReason).turns[0]?.nodes
