@@ -87,6 +87,15 @@ function createSequencedAgentEventDispatcher(
         return;
       }
     }
+    // EventBridge 原样转发 background_task_ledger_changed：只有 type/data/timestamp/sessionId，
+    // 没有 streamEpoch/seq。正常完成的终态只在这条推送上，listTasks 一直失败时它是停止键
+    // 能收回的唯一事实。给它补进共享序号会和 /api/run 的批次交错，后面的真事件会被当成
+    // 重复丢掉。不带序号的这一条直接交给消费方，不碰序列账、不触发快照。已带 epoch/seq
+    // 的仍走下面的正常路径。
+    if ((event.type as string) === 'background_task_ledger_changed' && !event.streamEpoch && event.seq === undefined) {
+      callback(event);
+      return;
+    }
     const { streamEpoch, sessionId, seq } = event;
     if (
       typeof streamEpoch !== 'string'

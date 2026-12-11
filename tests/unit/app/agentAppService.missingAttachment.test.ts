@@ -339,6 +339,43 @@ describe('agentAppService missing-attachment turn context', () => {
     );
   });
 
+  it.each(['销售数据RR50.xlsx', '会议逐字稿RR50.txt'])(
+    'recognizes %s in unspaced prose with adjacent Chinese filenames', async (filename) => {
+      fs.writeFileSync(path.join(tmpDir, filename), 'fixture');
+      await createService().sendMessage({
+        sessionId: 'session-miss-1',
+        content: '工作区里有本周的销售数据RR50.xlsx和周会的会议逐字稿RR50.txt，请帮我分析。',
+        attachments: [],
+      });
+
+      const options = taskManager.startTask.mock.calls[0]?.[3] as { turnSystemContext?: string[] } | undefined;
+      expect(baselineTurnContextCount(options)).toBe(0);
+    },
+  );
+
+  it('retains full-width punctuation inside an existing filename', async () => {
+    fs.writeFileSync(path.join(tmpDir, '报告（终稿）.pdf'), 'fixture');
+    await createService().sendMessage({
+      sessionId: 'session-miss-1',
+      content: '分析附件：报告（终稿）.pdf',
+      attachments: [],
+    });
+
+    const options = taskManager.startTask.mock.calls[0]?.[3] as { turnSystemContext?: string[] } | undefined;
+    expect(baselineTurnContextCount(options)).toBe(0);
+  });
+
+  it('recognizes a path immediately after a full-width colon without checking file existence', async () => {
+    await createService().sendMessage({
+      sessionId: 'session-miss-1',
+      content: '请分析这份附件：/tmp/sales.csv',
+      attachments: [],
+    });
+
+    const options = taskManager.startTask.mock.calls[0]?.[3] as { turnSystemContext?: string[] } | undefined;
+    expect(baselineTurnContextCount(options)).toBe(0);
+  });
+
   it('adds no missing-attachment line for creation request "帮我写一个 config.json 的示例"', async () => {
     await createService().sendMessage({
       sessionId: 'session-miss-1',

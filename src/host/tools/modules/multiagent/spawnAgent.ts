@@ -252,7 +252,18 @@ async function runSpawnAgent(
   // ADR-025 A1：后台执行——立即返回稳定 agent_id 不阻塞前台 turn。
   // 关键：后台子 agent 用**独立 AbortController**，否则父 turn 结束触发的
   // abort 会连带杀掉后台任务，"后台"语义就破了。进程内 only（不跨重启 resume）。
-  if (args.run_in_background === true) {
+  // 并行团队起团（parallel=true + 非空 agents 数组）必须同步阻塞到 executeParallelAgents
+  // 返回聚合结果给主理人，不允许被单发 run_in_background 分支劫持。
+  const isParallelTeamLaunch = args.parallel === true
+    && Array.isArray(args.agents)
+    && args.agents.length > 0;
+  if (args.run_in_background === true && isParallelTeamLaunch) {
+    ctx.logger.info(`${schemaName} parallel team launch stays synchronous (ignoring run_in_background)`, {
+      sessionId: ctx.sessionId,
+      agentCount: (args.agents as unknown[]).length,
+    });
+  }
+  if (args.run_in_background === true && !isParallelTeamLaunch) {
     const bgController = new AbortController();
     const backgroundRole = typeof normalizedArgs.role === 'string' ? normalizedArgs.role : undefined;
     const backgroundTitle = resolveSubagentUserLabel(normalizedArgs);
