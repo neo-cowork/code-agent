@@ -8,11 +8,13 @@
 //      （ADR-059 修订：连接器工具按轮进面，不做 schema 常驻声明，防前缀缓存打掉）。
 // ============================================================================
 
+import { MAILBOX_CONNECTOR_ID } from '../../shared/constants';
 import type { Message } from '../../shared/contract/message';
 import { isScheduleTaskChatIntent } from '../app/scheduleTaskChatIntent';
 import { CONNECTOR_TOOL_NAMES } from '../../shared/contract/workbenchTools';
 import { isCoreToolName } from '../services/toolSearch/deferredTools';
 import { createLogger } from '../services/infra/logger';
+import { getMailboxStore } from './mailbox/store';
 import { getConnectorRegistry } from './registry';
 import { getConfigService } from '../services/core/configService';
 
@@ -118,13 +120,29 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
     if (readTool && !isCoreToolName(readTool)) tools.push(readTool);
   };
   for (const connectorId of matched) {
+    if (scoped.length > 0 && !scoped.includes(connectorId)) continue;
+    if (connectorId === 'mail' && registry.get(MAILBOX_CONNECTOR_ID)?.id === MAILBOX_CONNECTOR_ID) {
+      try {
+        const store = getMailboxStore();
+        const account = store.loadAccount();
+        if (account && !account.needsReconnect && store.loadAuthCode()) {
+          const native = enabledNative.includes(connectorId) ? registry.get(connectorId)?.getCachedStatus?.() : undefined;
+          if (!enabledNative.includes(connectorId) || !registry.get(connectorId) || native?.readiness === 'failed'
+            || native?.readiness === 'unavailable') {
+            exposeReadToolOnly(connectorId);
+            tools.push('mail_send');
+            continue;
+          }
+        }
+      } catch {
+        logger.warn('[ContextAssembly] Direct mailbox status unavailable');
+      }
+    }
     if (!enabledNative.includes(connectorId)) {
       logger.warn(`[ContextAssembly] Native connector not enabled, exposing read tool only (reason: not-enabled): ${connectorId}`);
-      if (scoped.length === 0 || scoped.includes(connectorId)) exposeReadToolOnly(connectorId);
+      exposeReadToolOnly(connectorId);
       continue;
     }
-    // 用户本轮手选了别的连接器 = 显式收窄，不替他加。
-    if (scoped.length > 0 && !scoped.includes(connectorId)) continue;
     const connector = registry.get(connectorId);
     if (!connector) {
       logger.warn(`[ContextAssembly] Enabled native connector missing from registry, exposing read tool only (reason: not-registered): ${connectorId}`);

@@ -331,6 +331,7 @@ export interface InputRedirectReceiptMetadata {
 }
 
 export interface MessageMetadata {
+  mailboxWait?: { kind: 'waiting'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };
   /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
   /** Host-verified provenance of a delivered cross-session delegation. */
@@ -341,7 +342,7 @@ export interface MessageMetadata {
    * background-wake = 后台任务结束后唤醒前台汇报的回写通知。
    * 凡按 role==='user' 取「用户原话」的地方都用 isRelayedInputMessage 跳过它。
    */
-  relayedInput?: { source: 'delegated-task' | 'background-wake'; taskId: string; title?: string };
+  relayedInput?: { source: 'delegated-task' | 'background-wake' | 'mailbox-reply'; taskId: string; title?: string };
   /** Host-generated preamble only; never infer this marker from assistant prose. */
   backgroundTaskPreannounce?: { text: string; title?: string; toolCallId?: string };
   /** Derived by the renderer for the handoff reply; never persisted. */

@@ -1,3 +1,4 @@
+import { MAILBOX_WAIT_ID_PREFIX } from '../../../shared/constants';
 import type { CreateRunContextInput, RunHandle } from '../../runtime/runContext';
 import type { RunRegistry } from '../../runtime/runRegistry';
 import { createLogger } from '../../services/infra/logger';
@@ -38,6 +39,13 @@ export async function startRunPreferringDurable(
       return registry.startAuxiliary(input);
     }
     return registry.startAuxiliaryDurableChild(input, parentRunId);
+  }
+  if (input.runId?.startsWith(MAILBOX_WAIT_ID_PREFIX)) {
+    const handle = await registry.startDurable(input);
+    logger.info('Mailbox reply admitted by AgentOrchestrator.sendMessage', {
+      sessionId: input.sessionId, continuationId: input.runId,
+    });
+    return handle;
   }
   try {
     return await registry.startDurable(input);

@@ -1,3 +1,4 @@
+import { bindMailboxReplyContinuation, mailboxReplyTelemetryText, publishMailboxWaitMessage } from '../services/mailboxWaitReply/replyContinuation';
 import { takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import type { RunCancelReason } from '../runtime/runContext';
 import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
@@ -230,12 +231,16 @@ export class AgentOrchestrator {
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
     const sessionId = await this.resolveSessionId();
+    const mailboxReply = bindMailboxReplyContinuation(sessionId, options, messageMetadata);
+    if (mailboxReply === 'cancelled') return;
+    if (mailboxReply) ({ content, options, metadata: messageMetadata } = mailboxReply);
+
     if (persistUserMessage && !this.backgroundTaskId) clearSteerSupersede(sessionId, clientMessageId);
     const priorMessages = [...this.messageHistory.getMessages()];
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
     if (persistUserMessage) {
-      const userMessage: Message = { id: clientMessageId ?? this.generateId(), role: 'user', content: options?.displayContent ?? content, timestamp: Date.now(), attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata };
+      const userMessage: Message = { id: clientMessageId ?? this.generateId(), role: 'user', content: options?.displayContent ?? content, timestamp: Date.now(), attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata, ...(mailboxReply ? { source: 'automation' as const } : {}) };
       this.applyHistoryVisibility(userMessage, options?.inputHistoryVisibility ? { ...options, historyVisibility: options.inputHistoryVisibility } : options);
 
       this.addMessage(userMessage);
@@ -247,10 +252,12 @@ export class AgentOrchestrator {
       try {
         if (sessionId) {
           await sessionManager.addMessageToSession(sessionId, userMessage);
+          if (mailboxReply) publishMailboxWaitMessage(sessionId, userMessage);
         } else {
           await sessionManager.addMessage(userMessage);
         }
       } catch (error) {
+        if (mailboxReply) throw error;
         logger.error('Failed to save user message:', error);
       }
     }
@@ -1129,7 +1136,7 @@ export class AgentOrchestrator {
       logger.info('========== Starting agent loop ==========');
       // 第二个参数是用户原话：telemetry 的 user_prompt 只能存它，别存拼了
       // turnSystemContext 的 effectiveContent（backfill 会把那一列写回消息流）。
-      const runPromise = runLoop.run(effectiveContent, options?.historyVisibility === 'meta' ? options.displayContent ?? content : content);
+      const runPromise = runLoop.run(effectiveContent, mailboxReplyTelemetryText(content, options));
       this.activeRunPromise = runPromise;
       await runPromise;
       runCompletedNormally = true;

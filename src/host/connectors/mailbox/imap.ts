@@ -436,3 +436,52 @@ export async function readInboxMessage(
     };
   });
 }
+
+/** Reply polling can page oldest-first without changing the interactive inbox listing. */
+export async function listReplyCandidates(
+  endpoint: MailboxEndpoint,
+  options: { account: string; outboundId: string; recipients: string[]; afterUid: number; uidValidity?: number },
+) {
+  if (endpoint.address.toLowerCase() !== options.account) {
+    throw new MailboxOperationError('not_found', 'mailbox account changed');
+  }
+  return withInbox(endpoint, async (client, uidValidity) => {
+    if (options.uidValidity !== undefined && uidValidity !== options.uidValidity) {
+      throw new MailboxOperationError('not_found', 'mailbox UID validity changed');
+    }
+    const found = await client.search({
+      uid: `${options.afterUid + 1}:*`,
+      or: [
+        { header: { 'In-Reply-To': options.outboundId } },
+        { header: { References: options.outboundId } },
+        ...options.recipients.map((from) => ({ from })),
+      ],
+    }, { uid: true });
+    if (!Array.isArray(found)) {
+      throw new MailboxOperationError('server_error', 'the server refused to search the inbox');
+    }
+    const candidates = found.filter((uid) => uid > options.afterUid).sort((a, b) => a - b);
+    const uids = candidates.slice(0, MAILBOX_MAX_LIST_LIMIT);
+    const messages = [];
+    if (uids.length) {
+      for await (const msg of client.fetch(uids, {
+        uid: true, envelope: true, headers: ['In-Reply-To', 'References'],
+      }, { uid: true })) {
+        const from = msg.envelope?.from;
+        const thread = threadHeaders(msg.headers);
+        messages.push({
+          uid: Number(msg.uid),
+          sender: from?.length === 1 ? from[0]?.address?.trim().toLowerCase() ?? '' : '',
+          messageId: msg.envelope?.messageId ?? '',
+          inReplyTo: thread.inReplyTo ?? msg.envelope?.inReplyTo ?? '',
+          references: thread.references,
+        });
+      }
+    }
+    return {
+      uidValidity,
+      messages: messages.sort((a, b) => a.uid - b.uid),
+      nextUid: candidates.length > uids.length ? uids.at(-1) : undefined,
+    };
+  });
+}
