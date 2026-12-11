@@ -42,6 +42,7 @@ const ConnectorDomainRequestSchema = z.object({
     'mailboxFollowUpChangeDate',
     'mailboxFollowUpStop',
     'mailboxFollowUpReceived',
+    'mailboxFollowUpSend',
   ]),
   payload: z.unknown().optional(),
   requestId: z.string().optional(),

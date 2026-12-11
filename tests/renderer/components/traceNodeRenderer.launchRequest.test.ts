@@ -667,7 +667,7 @@ describe('TraceNodeRenderer launch request', () => {
       timestamp: 500,
       tone: 'success',
       hookActivity: {
-        summary: '命中 2 个 hook · 已放行 · 12ms',
+        summary: '2 个时机 · 2 个 hook',
         items: [
           {
             timestamp: 501,
@@ -677,6 +677,7 @@ describe('TraceNodeRenderer launch request', () => {
             durationMs: 4,
             sources: ['global'],
             hookType: 'observer',
+            names: ['cc-status'],
           },
           {
             timestamp: 502,
@@ -705,6 +706,8 @@ describe('TraceNodeRenderer launch request', () => {
     );
 
     expect(html).toContain('Hooks');
+    expect(html).toContain('2 个时机 · 2 个 hook');
+    expect(html).not.toContain('cc-status');
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('UserPromptSubmit');
     expect(html).not.toContain('PreToolUse');
