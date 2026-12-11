@@ -53,6 +53,7 @@ import type { Message } from '../../shared/contract/message';
 import type { SystemEventMessageMetadata } from '../../shared/contract/systemEventRegistry';
 import { mailboxForwardCopy } from '../../shared/i18n/mailboxForward';
 import { getHostUiLocale } from '../config/hostUiLocale';
+import { finalizeMailboxDigestRun, prepareMailboxDigestRun } from './cronMailboxDigestRun';
 
 const logger = createLogger('CronAgentAction');
 
@@ -248,10 +249,14 @@ export async function executeCronAgentAction(
   ];
 
   let result: unknown; let finalAssistantText = '';
+  let lastAssistantMessage: Message | undefined;
   let runError: unknown; let runFailed = false;
   let permissionDenied: CronPermissionDeniedMarker | undefined;
   let mailSyncFailed = false;
   let artifactContext: CronRunArtifactContext | undefined;
+  const mailboxDigestRun = !mailForward && action.mailboxDigest?.enabled
+    ? await prepareMailboxDigestRun(definition, action)
+    : null;
   // 常设刷新（metadata.artifactRefresh）：跑前建快照记基线；非刷新任务返回 undefined 零扰动
   // N-CRON-RUN-LEDGER-VISIBLE：单次运行成本计量（maxRunBudget 有值时计量器兼任预算闸，见 cronRunCostMeter 头注）。
   const costMeter = createCronRunCostMeterForExecution(definition.maxRunBudget, executionId);
@@ -267,10 +272,15 @@ export async function executeCronAgentAction(
     try {
       // 事件触发时通道载荷只以 untrusted 定界块追加在 prompt 尾部，并给该条
       // 用户消息标 memoryTainted（跳过自动记忆写）。调度触发的 run 字节不变。
+      const untrustedSuffix = [
+        ...(eventPayloadBlock === undefined ? [] : [eventPayloadBlock]),
+        ...(mailboxDigestRun?.promptSuffix ? [mailboxDigestRun.promptSuffix] : []),
+      ].join('\n\n');
+      const hasUntrustedData = eventPayloadBlock !== undefined || Boolean(mailboxDigestRun?.promptSuffix);
       const sendMessage = () => orchestrator.sendMessage(
         buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, undefined, action.urgencyCriteria, action.notifyWhen,
           timeZone, action.allowedPersonalSkillIds)
-          + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
+          + (untrustedSuffix ? `\n\n${untrustedSuffix}` : ''),
         undefined,
         {
           ...agentRunOptions,
@@ -279,7 +289,7 @@ export async function executeCronAgentAction(
           // The mailbox automation prompt is host-generated and cannot supply initiating text.
           ...(mailForward && { initiatingUserText: null }),
         },
-        eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
+        hasUntrustedData ? { memoryTainted: true } : undefined,
       );
       const run = () => runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
         effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel(), () => costMeter.run(sendMessage),
@@ -290,7 +300,8 @@ export async function executeCronAgentAction(
       const unattendedTimeout = (await import('../agent/unattendedApprovalTerminal')).takeUnattendedApprovalTimeout(cronSession.id);
       if (unattendedTimeout) throw new Error(unattendedTimeout);
 
-      finalAssistantText = [...orchestrator.getMessages()].reverse().find((message) => message.role === 'assistant')?.content.trim() ?? '';
+      lastAssistantMessage = [...orchestrator.getMessages()].reverse().find((message) => message.role === 'assistant');
+      finalAssistantText = lastAssistantMessage?.content.trim() ?? '';
       const snapshotToPersist = snapshotTrackingEnabled ? finalAssistantText.match(CRON_AGENT_SNAPSHOT.TAG_PATTERN)?.[1]?.trim() : undefined;
       // 只认标记：解析不到就保留上一次的值。拿整段回答顶替会把叙述性文字
       // 当成状态存下来，下一轮再原样注回提示词。
@@ -381,6 +392,17 @@ export async function executeCronAgentAction(
   // loadJob 重读当前定义：标注底稿用最新 metadata，不回退跑中保存的指令/节奏修改。
   if (artifactRefresh) await finishArtifactRefresh(artifactRefresh, { runFailed, error: runError, updateJob: (u) => host.updateJob(definition.id, u), loadJob: () => host.loadJob(definition.id) });
 
+  let mailboxDigestResult: Awaited<ReturnType<typeof finalizeMailboxDigestRun>>['runResult'] | undefined;
+  if (!runFailed && mailboxDigestRun) {
+    const finalizedDigest = await finalizeMailboxDigestRun(mailboxDigestRun, finalAssistantText, {
+      executionId,
+      sessionId: cronSession.id,
+      lastAssistantMessage,
+    });
+    finalAssistantText = finalizedDigest.finalAssistantText;
+    mailboxDigestResult = finalizedDigest.runResult;
+  }
+
   if (action.roleId) {
     try {
       const { expertThreadSessionId } = await appendCronAgentExpertThreadReceipt({
@@ -456,6 +478,7 @@ export async function executeCronAgentAction(
   const costUsd = costMeter.getCostUsd();
   return {
     ...actionResult,
+    ...(mailboxDigestResult ? { mailboxDigest: mailboxDigestResult } : {}),
     ...(resolvedPermissionDenied ? { permissionDenied: resolvedPermissionDenied } : {}),
     ...(unattendedApprovalDenials.length > 0 ? { unattendedApprovalDenials } : {}),
     ...(eventDecisions.length > 0 ? { eventDecisions } : {}),
