@@ -9,7 +9,7 @@ import { makeAiSdkFetch } from './adapters/aiSdkFetch';
 
 const logger = createLogger('ModelCapacity');
 
-export interface ModelLoad {
+interface ModelLoad {
   full: boolean;
   /** 0–100，越大越忙 */
   utilization: number;
