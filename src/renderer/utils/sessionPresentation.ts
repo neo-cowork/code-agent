@@ -2,13 +2,17 @@ import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { mailboxFollowUpReceiptCopy } from '@shared/i18n/mailboxFollowUp';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { localizeCronSessionTitle, parseCronSessionTitle } from '@shared/cronSessionTitle';
+import type { CronJobExecution } from '@shared/contract';
 import type { SessionOriginKind, SessionStatus, SessionType } from '@shared/contract/session';
 import type { SessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import type { SessionRuntimeSummary } from '@shared/ipc';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import { stripPastedContentTitle } from '@shared/pastedContentTitle';
 import { localizeAppshotSessionTitle, rewriteSessionTitlePaths } from '@shared/sessionTitlePlaceholder';
+import { getLatestExecutionStatus, isPermissionDeniedExecution } from '../components/features/cron/types';
 import type { SessionWithMeta } from '../stores/sessionStore';
 import type { SessionStatusFilter } from '../stores/sessionUIStore';
 import type { SessionState as TaskSessionState } from '../stores/taskStore';
@@ -54,6 +58,182 @@ function isAutomatedRunSession(args: {
     args.sessionType === 'schedule' ||
     args.sessionType === 'heartbeat'
   );
+}
+
+export interface CronExecutionLookupState {
+  latestExecutions?: Record<string, CronJobExecution | null | undefined>;
+  recentExecutions?: readonly CronJobExecution[];
+  executionsByJobId?: Record<string, readonly CronJobExecution[] | undefined>;
+}
+
+export function findCronExecutionForSidebarSession(
+  session: {
+    id: string;
+    type?: SessionType;
+    sourceRunId?: string;
+    origin?: {
+      kind?: SessionOriginKind;
+      id?: string;
+      metadata?: Record<string, unknown>;
+    };
+  },
+  cronState?: CronExecutionLookupState,
+): CronJobExecution | undefined {
+  if (!cronState || !isAutomatedRunSession({ sessionType: session.type, originKind: session.origin?.kind })) {
+    return undefined;
+  }
+  const cronJobId =
+    session.origin?.kind === 'cron' || session.origin?.kind === 'heartbeat'
+      ? session.origin.id?.trim() || undefined
+      : undefined;
+  const latest = cronJobId ? cronState.latestExecutions?.[cronJobId] : undefined;
+  const history = cronJobId ? cronState.executionsByJobId?.[cronJobId] : undefined;
+  const candidates: CronJobExecution[] = [];
+  if (latest) candidates.push(latest);
+  if (cronState.recentExecutions?.length) {
+    for (const item of cronState.recentExecutions) candidates.push(item);
+  }
+  if (history?.length) {
+    for (const item of history) candidates.push(item);
+  }
+  if (!cronJobId) {
+    for (const item of Object.values(cronState.latestExecutions ?? {})) {
+      if (item) candidates.push(item);
+    }
+    for (const items of Object.values(cronState.executionsByJobId ?? {})) {
+      if (items?.length) {
+        for (const item of items) candidates.push(item);
+      }
+    }
+  }
+  if (session.sourceRunId) {
+    const byRunId = candidates.find(
+      (execution) =>
+        execution.id === session.sourceRunId &&
+        execution.status !== 'running' &&
+        execution.status !== 'pending' &&
+        (!execution.sessionId || execution.sessionId === session.id),
+    );
+    if (byRunId) return byRunId;
+  }
+  return candidates.find((execution) => execution.sessionId === session.id);
+}
+
+function resolveAutomatedExecutionPresentation(
+  execution: CronJobExecution,
+  sessionStatus: SessionStatus | undefined,
+  language?: Language,
+): SessionStatusPresentation | null {
+  const pack = languages[language ?? 'zh'];
+  const verdict = getLatestExecutionStatus(execution, pack.cronCenter, pack.cronWakeCadence);
+  if (isPermissionDeniedExecution(execution)) {
+    return {
+      kind: 'incomplete',
+      label: verdict.label,
+      toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
+      showBadge: true,
+    };
+  }
+  if (readWakeSkipFromResult(execution.result)) {
+    return {
+      kind: 'idle',
+      label: verdict.label,
+      toneClassName: 'text-zinc-300 bg-zinc-500/10 border-zinc-500/20',
+      showBadge: sessionStatus === 'completed',
+    };
+  }
+  if (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)) {
+    return {
+      kind: 'incomplete',
+      label: verdict.label,
+      toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
+      showBadge: true,
+    };
+  }
+  switch (execution.status) {
+    case 'failed':
+      return localizeStatusPresentation(PRESENTATION.error, language);
+    case 'interrupted':
+      return localizeStatusPresentation(PRESENTATION.incomplete, language);
+    case 'cancelled':
+      return {
+        kind: 'idle',
+        label: verdict.label,
+        toneClassName: 'text-zinc-300 bg-zinc-500/10 border-zinc-500/20',
+        showBadge: false,
+      };
+    case 'paused':
+      return localizeStatusPresentation(PRESENTATION.paused, language);
+    case 'running':
+    case 'pending':
+      return localizeStatusPresentation(PRESENTATION.live, language);
+    case 'completed':
+      return null;
+  }
+}
+
+export function getSidebarCronRunStatusLabel(args: {
+  status: SessionStatusPresentation;
+  cronExecution?: CronJobExecution | null;
+  language?: Language;
+}):
+  | {
+      testId:
+        | 'sidebar-cron-permission-denied'
+        | 'sidebar-cron-run-incomplete'
+        | 'sidebar-cron-run-skipped'
+        | 'sidebar-cron-run-completed';
+      label: string;
+      className: string;
+    }
+  | undefined {
+  const { status, cronExecution, language } = args;
+  const pack = languages[language ?? 'zh'];
+  if (cronExecution) {
+    const verdict = getLatestExecutionStatus(cronExecution, pack.cronCenter, pack.cronWakeCadence);
+    if (isPermissionDeniedExecution(cronExecution)) {
+      return {
+        testId: 'sidebar-cron-permission-denied',
+        label: verdict.label,
+        className: verdict.className,
+      };
+    }
+    if (readWakeSkipFromResult(cronExecution.result)) {
+      return status.showBadge
+        ? {
+            testId: 'sidebar-cron-run-skipped',
+            label: verdict.label,
+            className: verdict.className,
+          }
+        : undefined;
+    }
+    if (cronExecution.status === 'completed' && cronExecution.runsOn !== 'cloud' && isIncompleteCronResult(cronExecution.result)) {
+      return {
+        testId: 'sidebar-cron-run-incomplete',
+        label: verdict.label,
+        className: verdict.className,
+      };
+    }
+    if (cronExecution.status !== 'completed') {
+      return undefined;
+    }
+    if (status.kind === 'done' && status.showBadge) {
+      return {
+        testId: 'sidebar-cron-run-completed',
+        label: verdict.label,
+        className: verdict.className,
+      };
+    }
+    return undefined;
+  }
+  if (status.kind === 'done' && status.showBadge) {
+    return {
+      testId: 'sidebar-cron-run-completed',
+      label: pack.outcomeWords.completed.badge.label,
+      className: 'text-badge-success bg-emerald-500/10',
+    };
+  }
+  return undefined;
 }
 
 function localizeStatusPresentation(
@@ -241,6 +421,7 @@ export function getSessionStatusPresentation(args: {
   sessionStatus?: SessionStatus;
   sessionType?: SessionType;
   originKind?: SessionOriginKind;
+  cronExecution?: CronJobExecution | null;
   language?: Language;
   hasPendingApproval?: boolean;
   hasNeedsInput?: boolean;
@@ -252,6 +433,7 @@ export function getSessionStatusPresentation(args: {
     messageCount,
     turnCount,
     sessionStatus,
+    cronExecution,
     language,
     hasPendingApproval,
     hasNeedsInput,
@@ -291,6 +473,12 @@ export function getSessionStatusPresentation(args: {
   }
   if (sessionStatus === 'running' || sessionStatus === 'queued' || sessionStatus === 'paused' || sessionStatus === 'cancelling') {
     return finish(PRESENTATION.live);
+  }
+  if (isAutomatedRunSession(args) && cronExecution) {
+    const executionPresentation = resolveAutomatedExecutionPresentation(cronExecution, sessionStatus, language);
+    if (executionPresentation) {
+      return executionPresentation;
+    }
   }
   if (sessionStatus === 'completed') {
     return finish(isAutomatedRunSession(args) ? SCHEDULED_DONE_PRESENTATION : PRESENTATION.done);

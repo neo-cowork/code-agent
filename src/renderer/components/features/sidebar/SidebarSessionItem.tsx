@@ -3,7 +3,6 @@ import { useSessionStore } from '../../../stores/sessionStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
 import { isSecondaryPageActive } from '../../../utils/secondaryPageActive';
-import { getLatestExecutionStatus, isPermissionDeniedExecution } from '../cron/types';
 import { hasFailedCurrentRequest } from '../../../utils/overviewRunHeader';
 import { useLiveBackgroundAgentCount } from '../../../hooks/useLiveBackgroundAgentCount';
 import React from 'react';
@@ -14,7 +13,14 @@ import { GhostButton, IconButton } from '../../primitives';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
 import type { CronTaskRunAggregate } from '../../../hooks/useCronRunGroups';
 import type { SessionState } from '../../../stores/taskStore';
-import { getDisplaySessionTitle, getLocalizedSessionTitle, getSessionStatusPresentation, splitCronSessionTitleParts } from '../../../utils/sessionPresentation';
+import {
+  findCronExecutionForSidebarSession,
+  getDisplaySessionTitle,
+  getLocalizedSessionTitle,
+  getSessionStatusPresentation,
+  getSidebarCronRunStatusLabel,
+  splitCronSessionTitleParts,
+} from '../../../utils/sessionPresentation';
 import { formatLocalDateTime } from '../../../utils/i18nTime';
 import { useI18n } from '../../../hooks/useI18n';
 import { SidebarMessageHitList } from './SidebarMessageHitList';
@@ -142,21 +148,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const s = t.sidebarSession;
   const projectCopy = t.sidebarProject;
   const cronTaskId = getSidebarCronTaskId(session);
-  const cronJobId = cronTaskId ?? (
-    (session.origin?.kind === 'cron' || session.origin?.kind === 'heartbeat')
-      ? session.origin.id?.trim() || undefined
-      : undefined
-  );
-  const cronExecution = useCronStore((state) => {
-    if (!cronJobId) return undefined;
-    const latest = state.latestExecutions[cronJobId];
-    return latest?.sessionId === session.id ? latest
-      : state.recentExecutions.find((execution) => execution.sessionId === session.id)
-        ?? state.executionsByJobId[cronJobId]?.find((execution) => execution.sessionId === session.id);
-  });
-  const deniedStatus = cronExecution && isPermissionDeniedExecution(cronExecution)
-    ? getLatestExecutionStatus(cronExecution, t.cronCenter, t.cronWakeCadence)
-    : undefined;
+  const cronExecution = useCronStore((state) => findCronExecutionForSidebarSession(session, state));
   const isUnread = unreadSessionIds.has(session.id);
   // 二级页（Spaces/能力中心/设置等）盖住会话区时，旧会话行不再高亮；选一个布尔避免无谓重渲染。
   const secondaryPageActive = useAppStore((state) => isSecondaryPageActive(state));
@@ -180,27 +172,21 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
     sessionStatus: session.status,
     sessionType: session.type,
     originKind: session.origin?.kind,
+    cronExecution,
     language,
     hasNeedsInput: hasNeedsInputForSession(session.id),
   });
   const localizedStatusLabel =
-    status.kind === 'error' ? t.common.error : status.kind === 'incomplete' ? t.common.incomplete : status.label;
+    status.kind === 'error' ? t.common.error : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
-  const completedBadge = !isRenaming && !isRunning && !deniedStatus && status.kind === 'done' && status.showBadge
-    ? cronExecution?.status === 'completed'
-      ? getLatestExecutionStatus(cronExecution, t.cronCenter, t.cronWakeCadence)
-      : { label: t.outcomeWords.completed.badge.label, className: 'text-badge-success bg-emerald-500/10' }
-    : undefined;
-  // 定时运行的终态标签（完成 / 需处理）挂在标题下方的状态行，不进行尾：
+  // 定时运行的终态标签（完成 / 需处理 / 未完成 / 未运行）挂在标题下方的状态行，不进行尾：
   // 侧栏定宽 240，前缀 + 任务名 + 标签 + 运行历史开关放不进同一行（英文界面任务名只剩首字片段）；
   // 行尾右侧 33px 又是 hover 归档操作层的位置，标签留在行尾会被它压住右缘。
   // 换行后标题行与普通会话行同宽，归档层与状态行各在一侧，互不遮挡。
-  const cronRunStatusLabel = !isRenaming && !isRunning && deniedStatus
-    ? { testId: 'sidebar-cron-permission-denied', label: deniedStatus.label, className: deniedStatus.className }
-    : completedBadge
-      ? { testId: 'sidebar-cron-run-completed', label: completedBadge.label, className: completedBadge.className }
-      : undefined;
-  const attentionDotClass = getAttentionDotClassName(status.kind);
+  const cronRunStatusLabel = !isRenaming && !isRunning
+    ? getSidebarCronRunStatusLabel({ status, cronExecution, language })
+    : undefined;
+  const attentionDotClass = cronRunStatusLabel ? null : getAttentionDotClassName(status.kind);
   const waitingDetail = status.kind === 'approval' ? getWaitingDetailForSession?.(session.id) : undefined;
   const waitingAppName = waitingDetail?.kind === 'permission' ? waitingDetail.appName : undefined;
   const waitingText = waitingDetail?.kind === 'permission'

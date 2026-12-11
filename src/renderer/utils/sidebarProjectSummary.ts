@@ -4,7 +4,11 @@ import type { ProjectArtifact, ProjectGoalStatus, ProjectStatus } from '@shared/
 import type { SessionRuntimeSummary } from '@shared/ipc';
 import type { SessionState as TaskSessionState } from '../stores/taskStore';
 import type { WorkspaceGroup } from './workspaceGrouping';
-import { getSessionStatusPresentation } from './sessionPresentation';
+import {
+  findCronExecutionForSidebarSession,
+  getSessionStatusPresentation,
+  type CronExecutionLookupState,
+} from './sessionPresentation';
 
 export interface SidebarProjectGoalMeta {
   id: string;
@@ -87,6 +91,7 @@ export interface BuildSidebarProjectSummaryArgs {
   hasPendingApprovalForSession?: (sessionId: string) => boolean;
   reviewItemsBySessionId?: Record<string, AdminReviewQueueItem[]>;
   projectMeta?: SidebarProjectMeta;
+  cronExecutionLookup?: CronExecutionLookupState;
 }
 
 export function buildSidebarProjectSummary({
@@ -98,6 +103,7 @@ export function buildSidebarProjectSummary({
   hasPendingApprovalForSession,
   reviewItemsBySessionId,
   projectMeta,
+  cronExecutionLookup,
 }: BuildSidebarProjectSummaryArgs): SidebarProjectSummary {
   const needsInputForSession = hasNeedsInputForSession ?? hasPendingApprovalForSession ?? (() => false);
   let needsInputCount = 0;
@@ -116,6 +122,9 @@ export function buildSidebarProjectSummary({
       messageCount: session.messageCount,
       turnCount: session.turnCount,
       sessionStatus: session.status,
+      sessionType: session.type,
+      originKind: session.origin?.kind,
+      cronExecution: findCronExecutionForSidebarSession(session, cronExecutionLookup),
       hasNeedsInput: needsInputForSession(session.id),
     });
 

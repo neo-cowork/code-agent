@@ -8,6 +8,7 @@ import { isBlankNewSession, useSessionStore, type SessionWithMeta } from '../../
 import { useSessionUIStore, type TrajectoryReviewFilter } from '../../../stores/sessionUIStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
+import { useCronStore } from '../../../stores/cronStore';
 import { useWorkflowStore } from '../../../stores/workflowStore';
 import { useTaskStore } from '../../../stores/taskStore';
 import ipcService from '../../../services/ipcService';
@@ -17,6 +18,7 @@ import { DEFAULT_MODEL, DEFAULT_PROVIDER, DESIGN_WORKSPACE } from '@shared/const
 import { primarySourceFolderMissing, type SidebarProjectMeta } from '../../../utils/sidebarProjectSummary';
 import {
   buildSessionSearchText,
+  findCronExecutionForSidebarSession,
   getSessionStatusPresentation,
   matchesSessionStatusFilter,
 } from '../../../utils/sessionPresentation';
@@ -135,6 +137,18 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   const pendingPermissionRequest = useAppStore((state) => state.pendingPermissionRequest);
   const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
   const queuedPermissionRequests = useAppStore((state) => state.queuedPermissionRequests);
+  const latestCronExecutions = useCronStore((state) => state.latestExecutions);
+  const recentCronExecutions = useCronStore((state) => state.recentExecutions);
+  const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
+
+  const cronExecutionLookup = useMemo(
+    () => ({
+      latestExecutions: latestCronExecutions,
+      recentExecutions: recentCronExecutions,
+      executionsByJobId: cronExecutionsByJobId,
+    }),
+    [cronExecutionsByJobId, latestCronExecutions, recentCronExecutions],
+  );
 
   const backgroundSessionMap = useMemo(
     () => new Map(backgroundSessions.map((session) => [session.sessionId, session])),
@@ -361,6 +375,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
         sessionStatus: session.status,
         sessionType: session.type,
         originKind: session.origin?.kind,
+        cronExecution: findCronExecutionForSidebarSession(session, cronExecutionLookup),
+        language,
         hasNeedsInput: hasNeedsInputForSession(session.id),
       });
       const hasPendingReview = (reviewItemsBySessionId[session.id] ?? []).some(
@@ -398,6 +414,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     });
   }, [
     backgroundSessionMap,
+    cronExecutionLookup,
     hasNeedsInputForSession,
     allowedSearchSessionIds,
     language,
@@ -458,6 +475,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
           sessionStatus: session.status,
           sessionType: session.type,
           originKind: session.origin?.kind,
+          cronExecution: findCronExecutionForSidebarSession(session, cronExecutionLookup),
           language,
           hasNeedsInput: hasNeedsInputForSession(session.id),
         });
@@ -471,6 +489,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));
   }, [
     allowedSearchSessionIds,
+    cronExecutionLookup,
     language,
     remoteSidebarSessions,
     backgroundSessionMap,
@@ -571,6 +590,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
               sessionStatus: session.status,
               sessionType: session.type,
               originKind: session.origin?.kind,
+              cronExecution: findCronExecutionForSidebarSession(session, cronExecutionLookup),
               hasNeedsInput: hasNeedsInputForSession(session.id),
             }).kind,
           (session) =>
@@ -581,7 +601,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
             ),
         ),
       })),
-    [backgroundSessionMap, filteredSessions, hasNeedsInputForSession, sessionRuntimes, sessionStates, spaceProjectIds, t],
+    [backgroundSessionMap, cronExecutionLookup, filteredSessions, hasNeedsInputForSession, sessionRuntimes, sessionStates, spaceProjectIds, t],
   );
   const groupedWithEmptySpaces = useMemo(
     () => mergeEmptyCollaborationSpaces(

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  findCronExecutionForSidebarSession,
   getDisplaySessionTitle,
+  getSidebarCronRunStatusLabel,
   splitCronSessionTitleParts,
   getSessionStatusPresentation,
   matchesSessionStatusFilter,
 } from '../../../src/renderer/utils/sessionPresentation';
+import type { CronJobExecution } from '../../../src/shared/contract/cron';
 
 describe('getSessionStatusPresentation', () => {
   describe('P1: live in-memory signals win first', () => {
@@ -307,5 +310,159 @@ describe('scheduled run completed badge presentation', () => {
     });
     expect(manualCompleted.kind).toBe('done');
     expect(manualCompleted.showBadge).toBe(false);
+  });
+
+  it('honors actual cronExecution verdict instead of marking denied, incomplete, skipped, or failed runs completed', () => {
+    const baseExec: CronJobExecution = {
+      id: 'exec-1',
+      jobId: 'job-1',
+      sessionId: 'sess-1',
+      status: 'completed',
+      scheduledAt: 1,
+      startedAt: 1,
+      completedAt: 2,
+      retryAttempt: 0,
+    };
+
+    const deniedZh = getSessionStatusPresentation({
+      originKind: 'cron',
+      sessionType: 'schedule',
+      sessionStatus: 'completed',
+      language: 'zh',
+      cronExecution: {
+        ...baseExec,
+        result: {
+          permissionDenied: {
+            count: 1,
+            steps: [{ tool: 'Bash', summary: 'Write report', reason: 'user' }],
+          },
+        },
+      },
+    });
+    expect(deniedZh).toMatchObject({ kind: 'incomplete', label: '需处理', showBadge: true });
+    expect(deniedZh.toneClassName).toContain('text-badge-warning');
+
+    const deniedEn = getSessionStatusPresentation({
+      originKind: 'cron',
+      sessionType: 'schedule',
+      sessionStatus: 'completed',
+      language: 'en',
+      cronExecution: {
+        ...baseExec,
+        result: {
+          permissionDenied: {
+            count: 1,
+            steps: [{ tool: 'Bash', summary: 'Write report', reason: 'user' }],
+          },
+        },
+      },
+    });
+    expect(deniedEn).toMatchObject({ kind: 'incomplete', label: 'Needs attention', showBadge: true });
+
+    const incompleteEn = getSessionStatusPresentation({
+      originKind: 'cron',
+      sessionType: 'schedule',
+      sessionStatus: 'completed',
+      language: 'en',
+      cronExecution: {
+        ...baseExec,
+        result: { digest: { notDone: true } },
+      },
+    });
+    expect(incompleteEn).toMatchObject({ kind: 'incomplete', label: 'Incomplete', showBadge: true });
+    expect(
+      getSidebarCronRunStatusLabel({
+        status: incompleteEn,
+        cronExecution: { ...baseExec, result: { digest: { notDone: true } } },
+        language: 'en',
+      }),
+    ).toEqual({
+      testId: 'sidebar-cron-run-incomplete',
+      label: 'Incomplete',
+      className: 'text-badge-warning bg-amber-500/10',
+    });
+
+    const skippedZh = getSessionStatusPresentation({
+      originKind: 'heartbeat',
+      sessionType: 'heartbeat',
+      sessionStatus: 'completed',
+      language: 'zh',
+      cronExecution: {
+        ...baseExec,
+        result: { status: 'skipped', skipReason: 'quiet_hours' },
+      },
+    });
+    expect(skippedZh).toMatchObject({ kind: 'idle', label: '未运行', showBadge: true });
+
+    const failedExec = { ...baseExec, status: 'failed' as const, error: 'boom' };
+    const failedStatus = getSessionStatusPresentation({
+      originKind: 'cron',
+      sessionType: 'schedule',
+      sessionStatus: 'completed',
+      language: 'en',
+      cronExecution: failedExec,
+    });
+    expect(failedStatus).toMatchObject({ kind: 'error', label: 'Error', showBadge: true });
+    expect(
+      getSidebarCronRunStatusLabel({ status: failedStatus, cronExecution: failedExec, language: 'en' }),
+    ).toBeUndefined();
+
+    const cancelledExec = { ...baseExec, status: 'cancelled' as const };
+    const cancelledStatus = getSessionStatusPresentation({
+      originKind: 'cron',
+      sessionType: 'schedule',
+      sessionStatus: 'completed',
+      language: 'zh',
+      cronExecution: cancelledExec,
+    });
+    expect(cancelledStatus).toMatchObject({ kind: 'idle', showBadge: false });
+    expect(
+      getSidebarCronRunStatusLabel({ status: cancelledStatus, cronExecution: cancelledExec, language: 'zh' }),
+    ).toBeUndefined();
+  });
+
+  it('matches cronExecution across latest/recent/history and ignores unlinked running placeholders', () => {
+    const settledBySourceRun: CronJobExecution = {
+      id: 'exec-early-fail',
+      jobId: 'job-1',
+      status: 'failed',
+      scheduledAt: 1,
+      startedAt: 1,
+      completedAt: 2,
+      retryAttempt: 0,
+      error: 'early failure',
+    };
+    const runningPlaceholder: CronJobExecution = {
+      id: 'exec-live',
+      jobId: 'job-1',
+      status: 'running',
+      scheduledAt: 1,
+      startedAt: 1,
+      retryAttempt: 0,
+    };
+
+    expect(
+      findCronExecutionForSidebarSession(
+        {
+          id: 'sess-early',
+          type: 'schedule',
+          sourceRunId: 'exec-early-fail',
+          origin: { kind: 'cron', id: 'job-1' },
+        },
+        { latestExecutions: { 'job-1': settledBySourceRun } },
+      ),
+    ).toBe(settledBySourceRun);
+
+    expect(
+      findCronExecutionForSidebarSession(
+        {
+          id: 'sess-live',
+          type: 'schedule',
+          sourceRunId: 'exec-live',
+          origin: { kind: 'cron', id: 'job-1' },
+        },
+        { latestExecutions: { 'job-1': runningPlaceholder } },
+      ),
+    ).toBeUndefined();
   });
 });
