@@ -163,12 +163,22 @@ function delegateTaskReceipt(
   };
 }
 
+interface DelegateTaskOptions {
+  /** 回执 meta 带任务 id（生产 handler 用）。 */
+  includeTaskIds?: boolean;
+  /**
+   * 宿主内部专用（前台拒绝交接）：交接后面没有模型轮次去转述选择卡，槽位已满时直接排队。
+   * 只有宿主代码能传——模型路径的 handler 拿不到这个参数，schema 和调用参数里也没有它。
+   */
+  handoffQueueWhenFull?: boolean;
+}
+
 export async function executeDelegateTask(
   args: Record<string, unknown>,
   ctx: ToolContext,
   canUseTool: CanUseToolFn,
   onProgress?: ToolProgressFn,
-  includeTaskIds = false,
+  options: DelegateTaskOptions = {},
 ): Promise<ToolResult<string>> {
   const denied = await permit(delegateTaskSchema.name, args, canUseTool);
   if (denied) return denied;
@@ -230,7 +240,7 @@ export async function executeDelegateTask(
     submissionKey,
     prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
-    queueWhenFull: args.queue_when_full === true,
+    queueWhenFull: args.queue_when_full === true || options.handoffQueueWhenFull === true,
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
@@ -246,6 +256,7 @@ export async function executeDelegateTask(
     // 开工时再查最新消息就会引用到别轮的话。
     approvalQuoteMessageId: ctx.sourceMessageId,
   };
+  const includeTaskIds = options.includeTaskIds === true;
   const result = await getSessionCommandCenter().spawn(spawnInput);
   if (result.outcome === 'requires_choice') {
     const choiceResult = await resolveOverflowChoiceInHost(spawnInput, result.active, ctx, includeTaskIds, onProgress);
@@ -475,7 +486,7 @@ function moduleFor(
 }
 
 export const delegateTaskModule = moduleFor(delegateTaskSchema, (args, ctx, canUseTool, onProgress) =>
-  executeDelegateTask(args, ctx, canUseTool, onProgress, true));
+  executeDelegateTask(args, ctx, canUseTool, onProgress, { includeTaskIds: true }));
 export const steerTaskModule = moduleFor(steerTaskSchema, executeSteerTask);
 export const cancelTaskModule = moduleFor(cancelTaskSchema, executeCancelTask);
 export const taskStatusModule = moduleFor(taskStatusSchema, executeTaskStatus);
