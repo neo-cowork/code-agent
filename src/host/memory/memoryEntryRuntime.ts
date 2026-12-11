@@ -73,7 +73,7 @@ export interface MemoryEntryDatabase {
   /** BM25/FTS 关键词召回（roadmap 2.5）；缺省实现时混合召回静默跳过 */
   searchMemories?(query: string, options?: { limit?: number; applyDecay?: boolean }): MemoryRecord[];
   /** 变更日志聚合（N-MEM-JOURNAL-SOURCEJUMP）；缺省实现时列表不带「后台写入」标记 */
-  latestMemoryChanges?(): Array<Pick<MemoryChangeJournalRow, 'memoryId' | 'entryId' | 'actor' | 'operation' | 'timestamp'>>;
+  latestMemoryChanges?(options?: { contentOnly?: boolean }): Array<Pick<MemoryChangeJournalRow, 'memoryId' | 'entryId' | 'actor' | 'operation' | 'timestamp'>>;
   /** 按 entryId 直查行，不依赖 updated_at 最新 N 行窗口（N-MEM-SOURCE-WRONG-FEEDBACK r2/r3）；必选，缺实现即编译错 */
   findMemoryByEntryId(entryId: string): MemoryRecord | null;
   /** 全量取带注入负反馈 metadata 的行（N-MEM-SOURCE-WRONG-FEEDBACK r2/r3）；必选 */
@@ -442,10 +442,14 @@ export function createMemoryMirrorRecord(
 }
 
 /** 列表附带「最近一次变更」标记（后台写入可见）。读失败只 warn，不连累列表本身。 */
-export function annotateLastChange(entries: MemoryEntry[], db: MemoryEntryDatabase | undefined): void {
+export function annotateLastChange(
+  entries: MemoryEntry[],
+  db: MemoryEntryDatabase | undefined,
+  options?: { contentOnly?: boolean },
+): void {
   if (!db || typeof db.latestMemoryChanges !== 'function') return;
   try {
-    const changes = db.latestMemoryChanges();
+    const changes = db.latestMemoryChanges(options);
     const byEntryId = new Map(changes.filter((change) => change.entryId).map((change) => [change.entryId as string, change]));
     const byMemoryId = new Map(changes.map((change) => [change.memoryId, change]));
     for (const entry of entries) {
@@ -463,13 +467,16 @@ export function annotateLastChange(entries: MemoryEntry[], db: MemoryEntryDataba
   }
 }
 
-export async function listUnifiedMemoryEntries(db?: MemoryEntryDatabase): Promise<MemoryEntryListResult> {
+async function loadUnifiedMemoryEntries(db?: MemoryEntryDatabase): Promise<MemoryEntry[]> {
   const lightEntries = (await listMemoryFiles()).map(lightMemoryFileToEntry);
   const dbEntries = db
     ? db.listMemories({ includeArchived: true, includeCandidates: true, limit: 500, orderBy: 'updated_at', orderDir: 'DESC' }).map(storedMemoryToEntry)
     : [];
-  const entries = mergeLightWithMirrorUsage(lightEntries, dbEntries).sort((a, b) => b.updatedAt - a.updatedAt);
+  return mergeLightWithMirrorUsage(lightEntries, dbEntries).sort((a, b) => b.updatedAt - a.updatedAt);
+}
 
+export async function listUnifiedMemoryEntries(db?: MemoryEntryDatabase): Promise<MemoryEntryListResult> {
+  const entries = await loadUnifiedMemoryEntries(db);
   annotateLastChange(entries, db);
   return {
     entries,
@@ -594,7 +601,7 @@ export async function packMemoryEntries(
   const baseTokens = tokenizeQuery(query);
   const requireMatch = Boolean(request.requireQueryMatch) && baseTokens.length > 0;
   const tokens = requireMatch ? expandTokensWithWordSegments(query, baseTokens) : baseTokens;
-  const entries = (await listUnifiedMemoryEntries(db)).entries;
+  const entries = await loadUnifiedMemoryEntries(db);
 
   // 混合召回（roadmap 2.5）：listUnifiedMemoryEntries 的 DB 侧只取最近窗口，
   // 有 query 时用 BM25 通道把窗口外的相关旧记忆补进候选（按 entry.id 去重）。
@@ -602,22 +609,18 @@ export async function packMemoryEntries(
     try {
       const known = new Set(entries.map((entry) => entry.id));
       const recalled = db.searchMemories(query, { limit: MEMORY.PACK_BM25_RECALL_LIMIT });
-      const appended: MemoryEntry[] = [];
       for (const record of recalled) {
         const entry = storedMemoryToEntry(record);
         if (!known.has(entry.id)) {
           known.add(entry.id);
-          appended.push(entry);
+          entries.push(entry);
         }
-      }
-      if (appended.length > 0) {
-        annotateLastChange(appended, db);
-        entries.push(...appended);
       }
     } catch {
       // 召回失败不阻塞 packing，最近窗口候选仍然可用
     }
   }
+  annotateLastChange(entries, db, { contentOnly: true });
 
   // N-MEM-PROJECTKEY：项目记忆按仓库身份键匹配（git-common-dir + 仓内相对路径），
   // 同仓 worktree 根共享分区、仓内子目录隔离；存储仍写原始 projectPath，永不抛错。
@@ -868,9 +871,10 @@ function stripConfirmedDraftTitleSuffix(title: string): string {
 
 function buildUpdatedMemoryEntry(current: MemoryEntry, request: MemoryEntryUpdateRequest): MemoryEntry {
   const status = normalizeEntryStatus(request.status, current.status);
+  const approvingCandidate = current.status === 'candidate' && status === 'active';
   const title = request.title !== undefined
     ? compactText(request.title, 120) || current.title
-    : status === 'active' ? stripConfirmedDraftTitleSuffix(current.title) : current.title;
+    : approvingCandidate ? stripConfirmedDraftTitleSuffix(current.title) : current.title;
   const content = request.content !== undefined ? request.content.trim() || current.content : current.content;
   const summary = request.summary !== undefined ? compactText(request.summary, 180) || compactText(content, 180) : current.summary;
   const kind = normalizeEntryKind(request.kind, current.kind);

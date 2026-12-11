@@ -47,6 +47,7 @@ vi.mock('../../../src/host/model/quickModel', () => ({
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { MemoryRepository } from '../../../src/host/services/core/repositories/MemoryRepository';
 import { batchReviewMemoryEntries } from '../../../src/host/memory/memoryEntryReview';
+import { clearMemoryInjectionFlag, flagMemoryInjection } from '../../../src/host/memory/memoryInjectionFeedback';
 import { consolidateLightMemory } from '../../../src/host/lightMemory/consolidation';
 import { writeDurableFacts } from '../../../src/host/lightMemory/durableFactWriter';
 import { writeLightMemoryFile } from '../../../src/host/lightMemory/lightMemoryIpc';
@@ -342,8 +343,8 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     expect(block).toContain('user-confirmed');
     expect(block).toContain('自动提炼');
 
-    const sectionFor = (entryId: string): string => {
-      const lines = block.split('\n');
+    const sectionFor = (entryId: string, packedBlock = block): string => {
+      const lines = packedBlock.split('\n');
       const idx = lines.findIndex((line) => line === `  id: ${entryId}`);
       expect(idx).toBeGreaterThan(0);
       let start = idx;
@@ -376,5 +377,21 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     const autoDbSection = sectionFor(`db:${autoDb.id}`);
     expect(autoDbSection).toContain('status: active;');
     expect(autoDbSection).not.toContain('confirmed');
+
+    for (const entryId of [autoExtractedId, confirmedId]) {
+      expect(await flagMemoryInjection(repo, entryId, 'outdated')).toBe(true);
+      expect(clearMemoryInjectionFlag(repo, entryId)).toBe(true);
+      expect(repo.listMemoryJournal({ entryId })[0]).toMatchObject({
+        operation: 'update',
+        actor: 'user_manual',
+      });
+    }
+    const afterFeedback = await buildPackedSeedMemory({
+      projectPath: projectDir,
+      query: 'Who approves the Q1 budget and what budget notes do you remember?',
+    });
+    expect(afterFeedback).not.toBeNull();
+    expect(sectionFor(autoExtractedId, afterFeedback!.block)).toContain('status: active;');
+    expect(sectionFor(confirmedId, afterFeedback!.block)).toContain('status: active (user-confirmed)');
   });
 });

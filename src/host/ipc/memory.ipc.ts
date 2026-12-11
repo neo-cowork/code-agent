@@ -608,6 +608,7 @@ async function handleListMemoryEntries(): Promise<Awaited<ReturnType<typeof list
 }
 
 async function handleRebuildMemoryMirror(): Promise<MemoryMirrorRebuildResult> {
+  // Reconcile all mirrors without attributing pending file changes to the person who requested the refresh.
   return rebuildMemoryMirrorFromLightFiles(getDatabase());
 }
 
