@@ -23,6 +23,7 @@ import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { CronRunWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { CronMailSyncWarning } from './CronMailSyncWarning';
+import { CronMailboxDigestResultSection } from './CronMailboxDigestResultSection';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
 import { Button } from '../../primitives/Button';
@@ -499,6 +500,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
         <p className="whitespace-pre-wrap break-words text-sm text-zinc-100" data-testid="cron-result-summary">
           {memoryOutcome === 'saved' ? CRON_MEMORY_SAVED[language] : resultView.summaryText ?? cloudSummaryText ?? fallbackResultText}
         </p>
+        <CronMailboxDigestResultSection result={execution.result} />
         {memoryOutcome !== 'saved' && resultView.artifacts.length > 0 && (
           <div className="mt-3" data-testid="cron-result-artifacts">
             <h6 className="text-xs text-zinc-400">{cc.resultFiles}</h6>
