@@ -20,6 +20,7 @@ import { MODEL, PROVIDER_MODELS, getProviderEndpointForProtocol, PROVIDER_CONCUR
 import {
   buildProviderInfoFromSettings,
   getCapacityProbeKind,
+  resolveCapacityBaseUrl,
   getProviderIconPresets,
   getProviderRuntimeModels,
   isDynamicCustomProviderId,
@@ -999,7 +1000,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
                   maxConcurrent={currentProviderConfig?.maxConcurrent}
                   defaultMaxConcurrent={defaultMaxConcurrent}
                   proxyMode={currentProviderConfig?.proxyMode}
-                  capacitySupported={getCapacityProbeKind(config.provider, currentProviderConfig?.baseUrl ?? config.baseUrl) !== null}
+                  capacitySupported={getCapacityProbeKind(config.provider, resolveCapacityBaseUrl(config.baseUrl, currentProviderConfig?.baseUrl)) !== null}
                   capacityAutoSwitch={currentProviderConfig?.capacityAutoSwitch === true}
                   onCapacityAutoSwitchChange={handleCapacityAutoSwitchChange}
                   temperature={temperatureControl.temperature ?? config.temperature ?? MODEL.DEFAULT_TEMPERATURE}
