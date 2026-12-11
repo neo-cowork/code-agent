@@ -41,8 +41,10 @@ const patchSessionMetadata = vi.fn(async (_sessionId: string, _patch: Record<str
 const getSession = vi.fn(async (_sessionId: string) => ({ workingDirectory: '/repo/voice-session' }));
 let lastOnEvent: ((event: VoiceEvent) => void) | null = null;
 let lastOnAudio: ((frame: Buffer) => void) | null = null;
+let lastOnToolCall: Parameters<VoiceTransport['connect']>[0]['onToolCall'] | null = null;
 const connect = vi.fn(async (input: Parameters<VoiceTransport['connect']>[0]) => {
   lastOnEvent = input.onEvent;
+  lastOnToolCall = input.onToolCall;
   lastOnAudio = input.onAudio;
   return {
     kind: 'relay',
@@ -714,6 +716,32 @@ describe('voiceSessionService 互斥与挂断', () => {
         expect.objectContaining({ type: 'interrupt.decision', candidateId: 'turn-fix', classification: 'true_interrupt', action: 'hold' }),
         expect.objectContaining({ type: 'user.transcript', itemId: 'item-fix', text: '不是周三，是周四', done: true }),
       ]));
+      expect(events.filter((event) => event.type === 'user.transcript' && event.itemId === 'item-fix')).toHaveLength(1);
+    } finally {
+      voiceJudge.ready = false;
+      voiceJudge.verdict = null;
+    }
+  });
+
+  it('插话判官放行的半截话：派活歧义闸读的是放行的这一句，不是上一句', async () => {
+    voiceJudge.ready = true;
+    voiceJudge.verdict = 'to_assistant';
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-jev-ambiguous');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-report';
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-report' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-half' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: 'turn-half', playing: true, playedMs: 4_000, queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-half', durationMs: 1_400 });
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-half', itemId: 'item-half', text: '你帮我写两份', done: true });
+      await vi.waitFor(() => expect(respondMock).toHaveBeenCalledTimes(1));
+
+      const output = await lastOnToolCall?.({ callId: 'call-half', name: 'delegate_task', arguments: '{"task":"写两份"}', origin: 'function_call' });
+      expect(output).toContain('尚未派发');
     } finally {
       voiceJudge.ready = false;
       voiceJudge.verdict = null;

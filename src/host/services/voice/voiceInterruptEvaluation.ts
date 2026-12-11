@@ -63,7 +63,12 @@ export function evaluateInterrupt(
   session: ActiveSession,
   text: string,
   stage: 'partial' | 'final',
-  identity: { candidateId?: string; itemId?: string; classificationSource?: 'empty-text-fallback' | 'transcript' } = {},
+  identity: {
+    candidateId?: string;
+    itemId?: string;
+    classificationSource?: 'empty-text-fallback' | 'transcript';
+    onUserFinalReleased?: (text: string) => void;
+  } = {},
 ): void {
   const resolved = resolveInterruptCandidate(session.interruption, identity);
   const candidateId = resolved?.candidateId;
@@ -98,17 +103,23 @@ export function evaluateInterrupt(
   if (stage === 'final' && decision.judgeable && !candidate.decided && !candidate.judging && text.trim()
     && voiceInterruptJudgeReady()) {
     candidate.judging = true;
-    // 与 voiceSessionService 的字幕抑制同一判据：空字兜底触发过的那句不压，也就不用补发。
-    const subtitleHeld = !candidate.emptyTextFallbackObserved;
+    // 与 voiceSessionService 的字幕抑制同一判据：没带 itemId、空字兜底触发过的那句不压，也就不用补发。
+    const subtitleHeld = Boolean(identity.itemId) && !candidate.emptyTextFallbackObserved;
     candidate.classification = 'unverified';
-    const assistantSaying = [...session.transcriptBuf.assistantByResponse.values()].pop() ?? '';
+    // 回复文字常比音频先到齐、response.done 时缓冲就删了，播放尾段插话时退到已落定的最后一条助手字幕。
+    const assistantSaying = [...session.transcriptBuf.assistantByResponse.values()].pop()
+      ?? session.lastAssistantText
+      ?? '';
     void judgeVoiceInterruptWithJev({ text, assistantSaying }).then((verdict) => {
       candidate.judging = false;
-      candidate.classification = undefined;
       if (!isSessionLive(session) || candidate.decided) return;
+      candidate.classification = undefined;
       const judged = verdict ? judgedDecision(verdict) : decision;
       logger.info('voice interrupt judged', { voiceSessionId: session.id, candidateId, verdict: verdict ?? 'fallback_rules', classification: judged.classification });
-      if (judged.shouldRespond && subtitleHeld) releaseUserFinal(session, text, identity.itemId);
+      if (judged.shouldRespond && subtitleHeld) {
+        releaseUserFinal(session, text, identity.itemId);
+        identity.onUserFinalReleased?.(text);
+      }
       applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision: judged, evidence: interruptEvidence });
     });
     return;
