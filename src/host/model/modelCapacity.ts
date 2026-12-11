@@ -1,8 +1,8 @@
-// 调用前看免费池占用：「自动」模式下当前模型满载时，换同一家里空闲的已启用模型。
+// 调用前看免费池占用：「自动」模式或打开了「满载自动换模型」时，当前模型满载就换同一家里空闲的已启用模型。
 // 只认能公开查占用的服务（AMD Token Factory 的 /load、OpenRouter :free 的 endpoints 在线率）；
 // 查不到、超时、解析失败一律当「不知道」，原样用当前模型，绝不因为探测挡住请求。
 import type { ModelConfig } from '../../shared/contract/model';
-import { MODEL_API_ENDPOINTS } from '../../shared/constants';
+import { getCapacityProbeKind } from '../../shared/modelRuntime';
 import { getConfigService } from '../services';
 import { createLogger } from '../services/infra/logger';
 import { makeAiSdkFetch } from './adapters/aiSdkFetch';
@@ -85,27 +85,22 @@ function openRouterFreeSource(baseUrl: string, provider: string): LoadSource {
 }
 
 function sourceFor(provider: string, baseUrl: string | undefined): LoadSource | null {
-  const base = (baseUrl || (provider === 'openrouter' ? MODEL_API_ENDPOINTS.openrouter : '')).replace(/\/+$/, '');
-  let url: URL;
-  try {
-    url = new URL(base);
-  } catch {
-    return null;
-  }
-  if (url.host === 'developer.amd.com.cn') return amdTokenFactorySource(url.origin, provider);
-  if (url.host === 'openrouter.ai') return openRouterFreeSource(base, provider);
+  const kind = getCapacityProbeKind(provider, baseUrl);
+  const base = (baseUrl || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
+  if (kind === 'amd-token-factory') return amdTokenFactorySource(new URL(base).origin, provider);
+  if (kind === 'openrouter') return openRouterFreeSource(base, provider);
   return null;
 }
 
 /**
  * 当前模型满载时返回同家里最空的已启用模型；其余情况（含查不到）返回 null。
- * 只在「自动」模式（adaptive=true）下换：用户明确指定的模型严格照用（契约 shared/contract/model.ts adaptive，
- * 12-11 林晨拍板）。
+ * 默认只在「自动」模式（adaptive=true）下换：用户明确指定的模型严格照用（契约 shared/contract/model.ts adaptive，
+ * 12-11 林晨拍板）；用户在该服务设置里打开「满载自动换模型」（capacityAutoSwitch）才对指定模型也换。
  */
 export async function pickCapacitySwap(config: Pick<ModelConfig, 'provider' | 'model' | 'baseUrl' | 'adaptive'>): Promise<CapacitySwap | null> {
-  if (config.adaptive !== true) return null;
   try {
     const providerConfig = getConfigService().getSettings().models?.providers?.[config.provider];
+    if (config.adaptive !== true && providerConfig?.capacityAutoSwitch !== true) return null;
     const source = sourceFor(config.provider, config.baseUrl || providerConfig?.baseUrl);
     if (!source || !source.eligible(config.model)) return null;
     const current = await source.read(config.model);
