@@ -11,7 +11,6 @@ import { buildSecurityWarningMessage } from '../../security/untrustedContentBoun
 import { getCitationService } from '../../services/citation/citationService';
 import { BROWSER_CAPACITY_GUARD } from '../../../shared/constants/circuitBreaker';
 import { browserCapacityWaitReply } from './toolRunPolicy';
-import { registerApprovedMailboxWait } from '../../services/mailboxWaitReply/registerWait';
 import { createLogger } from '../../services/infra/logger';
 import type { ContextAssembly } from './contextAssembly';
 import type { RuntimeContext } from './runtimeContext';
@@ -196,6 +195,7 @@ export async function handleToolResultBookkeeping({
 
   const canonicalName = canonicalToolName(toolCall.name);
   if (canonicalName === 'mail_send' && toolResult.metadata?.mailboxWaitRequested === true) {
+    const { registerApprovedMailboxWait } = await import('../../services/mailboxWaitReply/registerWait');
     await registerApprovedMailboxWait({
       sessionId: ctx.sessionId,
       runId: ctx.runId,
