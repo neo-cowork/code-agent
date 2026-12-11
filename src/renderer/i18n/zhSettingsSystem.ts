@@ -323,6 +323,7 @@ export const zhSettingsSystem = {
       title: '桌面活动',
       loading: '加载中…',
       emptyDay: '今天还没有录音记录。点击上方「录音」即可开始。',
+      emptyDayRecordingBlocked: '今天还没有录音记录。',
       emptyHour: '该时段无活动记录',
       meetingDetails: '会议详情',
       speaker: '说话人',

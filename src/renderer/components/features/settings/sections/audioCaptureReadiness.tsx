@@ -182,30 +182,24 @@ function formatPrepareFailure(
 }
 
 export const NativeDesktopEmptyView: React.FC<{
-  emptyDay: boolean;
+  message: string;
   icon: React.ReactNode;
-  text: { emptyDay: string; emptyHour: string };
-}> = ({ emptyDay, icon, text }) => {
+}> = ({ message, icon }) => {
   return (
     <div className="flex items-center justify-center h-full text-zinc-600">
       <div className="text-center">
         {icon}
-        <div className="text-sm">{emptyDay ? text.emptyDay : text.emptyHour}</div>
+        <div className="text-sm">{message}</div>
       </div>
     </div>
   );
 };
 
-export const AudioCaptureReadinessLine: React.FC<{
-  status: AudioCaptureStatus | null;
-  mode: AudioCaptureMode;
-  failedCode?: AudioCaptureMissingPrerequisiteCode | null;
-  prepareFailure?: { step: AudioCapturePrepareStep; reason: AudioCapturePrepareFailureReason } | null;
-  preparing?: boolean;
-  text: AudioReadinessText;
-  onRecheck: () => void;
-  onPrepare?: () => void;
-}> = ({ status, mode, failedCode, prepareFailure, preparing = false, text, onRecheck, onPrepare }) => {
+export function getAudioCaptureReadiness(
+  status: AudioCaptureStatus | null,
+  mode: AudioCaptureMode,
+  failedCode?: AudioCaptureMissingPrerequisiteCode | null,
+) {
   const missing = computeMissingAudioPrerequisites(status, mode, failedCode);
   const intelUnsupported =
     status?.prerequisites?.oneClickPrepareSupported === false
@@ -217,6 +211,18 @@ export const AudioCaptureReadinessLine: React.FC<{
     : missing;
 
   const recordingBlocked = missing.includes('recorder_missing');
+  return { displayMissing, intelUnsupported, recordingBlocked };
+}
+
+export const AudioCaptureReadinessLine: React.FC<{
+  readiness: ReturnType<typeof getAudioCaptureReadiness>;
+  prepareFailure?: { step: AudioCapturePrepareStep; reason: AudioCapturePrepareFailureReason } | null;
+  preparing?: boolean;
+  text: AudioReadinessText;
+  onRecheck: () => void;
+  onPrepare?: () => void;
+}> = ({ readiness, prepareFailure, preparing = false, text, onRecheck, onPrepare }) => {
+  const { displayMissing, intelUnsupported, recordingBlocked } = readiness;
   const activeFailure = intelUnsupported ? null : (prepareFailure ?? null);
   if (displayMissing.length === 0 && !activeFailure) return null;
 

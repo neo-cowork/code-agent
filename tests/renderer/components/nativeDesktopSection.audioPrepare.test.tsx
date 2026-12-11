@@ -114,7 +114,8 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
   for (const language of ['zh', 'en'] as const) {
     describe(language, () => {
       beforeEach(() => { i18nState.language = language; });
-      const text = (language === 'zh' ? zh : en).settings.nativeDesktop.audioReadiness;
+      const desktopText = (language === 'zh' ? zh : en).settings.nativeDesktop;
+      const text = desktopText.audioReadiness;
 
       it('shows Prepare beside Re-check, surfaces step+reason + Retry on model failure after engine succeeds, and clears on Retry success', async () => {
         services.getAudioCaptureStatus.mockResolvedValue(makeStatus({
@@ -285,7 +286,9 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
 
           expect(recorderRow()?.textContent).toBe(text.recorderMissingManual);
           expect(transcriptionRow()?.textContent).toBe(blockedCopy);
-          expect(readiness.textContent).not.toMatch(/可以录音|Recording works/i);
+          expect(container.textContent).not.toMatch(/可以录音|Recording works/i);
+          expect(screen.queryByText(desktopText.emptyDay, { exact: true })).toBeNull();
+          expect(screen.getByText(desktopText.emptyDayRecordingBlocked, { exact: true })).toBeTruthy();
           expect(readiness.textContent).not.toContain(text.recorderMissing);
           expectManualControls();
           expect(container.textContent).not.toMatch(JARGON_RE);
@@ -296,6 +299,8 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
           await waitFor(() => expect(transcriptionRow()?.textContent).toBe(availableCopy));
           expect(services.getAudioCaptureStatus).toHaveBeenCalledTimes(requestsBeforeClick + 1);
           expect(recorderRow()).toBeNull();
+          expect(screen.getByText(desktopText.emptyDay, { exact: true })).toBeTruthy();
+          expect(screen.queryByText(desktopText.emptyDayRecordingBlocked, { exact: true })).toBeNull();
           expect(readiness.textContent).not.toContain(text.transcriptionEngineMissing);
           expect(readiness.textContent).not.toContain(text.transcriptionModelMissing);
           expectManualControls();

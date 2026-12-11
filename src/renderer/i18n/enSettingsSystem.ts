@@ -321,6 +321,7 @@ export const enSettingsSystem = {
       title: 'Desktop activity',
       loading: 'Loading...',
       emptyDay: 'No recordings today. Press Record above to start.',
+      emptyDayRecordingBlocked: 'No recordings today.',
       emptyHour: 'No activity recorded in this time range',
       meetingDetails: 'Meeting details',
       speaker: 'Speaker',
