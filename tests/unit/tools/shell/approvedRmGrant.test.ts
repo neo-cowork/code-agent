@@ -696,6 +696,65 @@ describe('approved rm production approval boundary', () => {
       }
     });
 
+    it('does not mix files approved across two separate grants in the same session within the verify window', async () => {
+      const homeFile = join(homedir(), `approved-rm-batch2-${process.pid}.tmp`);
+      writeFileSync(homeFile, 'b2');
+      const requestPermission = vi.fn(async () => true);
+      const resolver = getToolResolver();
+      const getDefSpy = vi.spyOn(resolver, 'getDefinition').mockReturnValue({
+        name: 'Bash',
+        description: 'Run shell command',
+        inputSchema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+        outputSchema: { type: 'object', properties: { output: { type: 'string' } } },
+        requiresPermission: true,
+        permissionLevel: 'execute',
+      });
+      const execSpy = vi.spyOn(resolver, 'execute').mockResolvedValue({ success: true, output: 'GONE' });
+      try {
+        resetDecisionHistory();
+        const batchSession = `${SESSION}-separate-batches`;
+        getPermissionModeManager().setSessionMode(batchSession, 'default', true);
+        const batchInput = { ...input, sessionId: batchSession };
+
+        // Grant #1: files[0] only
+        batchInput.params = { command: `rm -- '${files[0]}'` };
+        expect(approvedSingleFileRmGrantForToolApproval(batchInput)).toEqual(files[0]);
+
+        // Grant #2 (same session, within 5-minute window): homeFile only
+        batchInput.params = { command: `rm -- '${homeFile}'` };
+        expect(approvedSingleFileRmGrantForToolApproval(batchInput)).toEqual(homeFile);
+
+        const name = homeFile.slice(homedir().length + 1);
+
+        // Single-grant probes still match their own grant
+        expect(isApprovedRmVerifyProbe(`test -e ${files[0]}`, cwd, batchSession)).toBe(true);
+        expect(isApprovedRmVerifyProbe(`ls ~/${name}`, cwd, batchSession)).toBe(true);
+        expect(isApprovedRmVerifyProbe(`stat "$HOME/${name}"`, cwd, batchSession)).toBe(true);
+
+        // Cross-grant probes combining Grant #1 + Grant #2 must be rejected
+        expect(isApprovedRmVerifyProbe(`ls -l ${files[0]} ${homeFile}`, cwd, batchSession)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`ls -l ${files[0]} ~/${name}`, cwd, batchSession)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`for p in ${files[0]} "$HOME/${name}"; do test -e "$p"; done`, cwd, batchSession)).toBe(false);
+        expect(isApprovedRmVerifyProbe(`test -e ${files[0]} && ls "${'$'}{HOME}/${name}"`, cwd, batchSession)).toBe(false);
+
+        // Production entry ToolExecutor.execute must still ask permission for the cross-grant probe
+        const executor = new ToolExecutor({
+          workingDirectory: cwd,
+          requestPermission,
+        });
+        const crossBatchCmd = `for p in ${files[0]} ~/${name}; do test -e "$p"; done`;
+        await executor.execute('Bash', { command: crossBatchCmd }, { sessionId: batchSession });
+        expect(requestPermission).toHaveBeenCalledTimes(1);
+        const reasons = getDecisionHistory().getAll().map((entry) => entry.reason);
+        expect(reasons).not.toContain('approved-rm-verify-probe');
+      } finally {
+        getDefSpy.mockRestore();
+        execSpy.mockRestore();
+        resetDecisionHistory();
+        rmSync(homeFile, { force: true });
+      }
+    });
+
     it('does not remember files when the approval is refused', () => {
       input.params.command = `rm -rf ${files[0]}`;
       expect(approvedSingleFileRmGrantForToolApproval(input)).toBeUndefined();
