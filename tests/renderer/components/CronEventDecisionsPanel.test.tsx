@@ -11,6 +11,7 @@ import type { CronEventDecision, CronJobDefinition } from '../../../src/shared/c
 const clientState = vi.hoisted(() => ({
   getEventDecisions: vi.fn(),
   getEventActionModeChange: vi.fn(),
+  getEventStats: vi.fn(),
   setEventActionMode: vi.fn(),
 }));
 
@@ -23,6 +24,7 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
     getExecutions: vi.fn().mockResolvedValue([]),
     getEventDecisions: clientState.getEventDecisions,
     getEventActionModeChange: clientState.getEventActionModeChange,
+    getEventStats: clientState.getEventStats,
     setEventActionMode: clientState.setEventActionMode,
   },
 }));
@@ -69,9 +71,11 @@ const decisions: CronEventDecision[] = [
 beforeEach(() => {
   clientState.getEventDecisions.mockReset();
   clientState.getEventActionModeChange.mockReset();
+  clientState.getEventStats.mockReset();
   clientState.setEventActionMode.mockReset();
   clientState.getEventDecisions.mockResolvedValue(decisions);
   clientState.getEventActionModeChange.mockResolvedValue(null);
+  clientState.getEventStats.mockResolvedValue(null);
   useAppStore.setState({ language: 'zh' });
 });
 
@@ -261,8 +265,8 @@ describe('CronEventDecisionsPanel (via CronJobDetail)', () => {
         en: "Cannot find project folder “{name}”. It may have been moved or deleted. Open the project's settings, re-confirm the folder, then run again.",
       },
       not_trusted: {
-        zh: '此项目文件夹尚未获得信任，请在项目设置中确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
-        en: "This project folder is not trusted. Confirm it in project settings. Open the project's settings, re-confirm the folder, then run again.",
+        zh: '项目文件夹“{name}”尚未获得信任，请在项目设置中确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
+        en: "Project folder “{name}” is not trusted. Confirm it in project settings. Open the project's settings, re-confirm the folder, then run again.",
       },
     } satisfies Record<ProjectSourceTrustFailureKind, Record<'zh' | 'en', string>>;
 
@@ -312,5 +316,60 @@ describe('CronEventDecisionsPanel (via CronJobDetail)', () => {
     await act(async () => { fireEvent.click(await screen.findByText('确认切换')); });
     expect((await screen.findByRole('alert')).textContent).toContain('record missing');
     expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  describe('cumulative prefilter stats line pluralization', () => {
+    it.each([
+      {
+        language: 'en' as const,
+        stats: { prefilterCalls: 1, prefilterSkipped: 0, heldByCap: 0 },
+        expected: 'Checked 1 time, skipped 0 messages, held back 0 because the hourly limit was used up',
+      },
+      {
+        language: 'en' as const,
+        stats: { prefilterCalls: 1, prefilterSkipped: 1, heldByCap: 1 },
+        expected: 'Checked 1 time, skipped 1 message, held back 1 because the hourly limit was used up',
+      },
+      {
+        language: 'en' as const,
+        stats: { prefilterCalls: 2, prefilterSkipped: 3, heldByCap: 0 },
+        expected: 'Checked 2 times, skipped 3 messages, held back 0 because the hourly limit was used up',
+      },
+      {
+        language: 'en' as const,
+        stats: { prefilterCalls: 0, prefilterSkipped: 1, heldByCap: 2 },
+        expected: 'Checked 0 times, skipped 1 message, held back 2 because the hourly limit was used up',
+      },
+      {
+        language: 'zh' as const,
+        stats: { prefilterCalls: 1, prefilterSkipped: 0, heldByCap: 0 },
+        expected: '已筛选 1 次，跳过 0 条，因每小时次数用满而推迟 0 条',
+      },
+      {
+        language: 'zh' as const,
+        stats: { prefilterCalls: 1, prefilterSkipped: 1, heldByCap: 1 },
+        expected: '已筛选 1 次，跳过 1 条，因每小时次数用满而推迟 1 条',
+      },
+      {
+        language: 'zh' as const,
+        stats: { prefilterCalls: 2, prefilterSkipped: 3, heldByCap: 0 },
+        expected: '已筛选 2 次，跳过 3 条，因每小时次数用满而推迟 0 条',
+      },
+    ])('renders $expected for $language ($stats)', async ({ language, stats, expected }) => {
+      useAppStore.setState({ language });
+      clientState.getEventStats.mockResolvedValue(stats);
+      render(<CronJobDetail job={eventJob()} />);
+      const statsLine = await screen.findByTestId('cron-event-stats-line');
+      expect(clientState.getEventStats).toHaveBeenCalledWith('job-listen');
+      expect(statsLine.textContent).toBe(expected);
+    });
+
+    it('hides stats line when both prefilterCalls and heldByCap are 0', async () => {
+      useAppStore.setState({ language: 'en' });
+      clientState.getEventStats.mockResolvedValue({ prefilterCalls: 0, prefilterSkipped: 0, heldByCap: 0 });
+      render(<CronJobDetail job={eventJob()} />);
+      await screen.findByTestId('cron-event-would-act-section');
+      expect(screen.queryByTestId('cron-event-stats-line')).toBeNull();
+    });
   });
 });

@@ -24,6 +24,9 @@ function makeText(targetTokens: number): string {
   return 'word '.repeat(targetTokens);
 }
 
+const MICROCOMPACT_RAW = '    word  word\n\n \n'.repeat(180);
+const MICROCOMPACT_COMPACTED = 'word word\n\n'.repeat(180);
+
 /** One user message whose projected count is at least `target` and as small as the estimator allows. */
 function userTranscriptReaching(target: number): {
   transcript: ProjectableMessage[];
@@ -270,6 +273,126 @@ describe('CompressionPipeline', () => {
       expect(result.compressionState.getSnapshot().snippedIds.has('a-protected')).toBe(false);
       expect(result.compressionState.getSnapshot().snippedIds.has('a-unprotected')).toBe(true);
       expect(result.apiView.some((message) => message.id === 'a-protected' && message.content.includes('[snipped'))).toBe(false);
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // L3: Microcompact projection persistence
+  // --------------------------------------------------------------------------
+  describe('microcompact projection persistence', () => {
+    const microcompactConfig = (maxTokens: number): PipelineConfig => ({
+      ...BASE_CONFIG,
+      maxTokens,
+      cacheHot: true,
+      enableSnip: false,
+      enableContextCollapse: false,
+    });
+
+    it('keeps a fresh uncompacted transcript compressed on the second pass without a duplicate commit', async () => {
+      const config = microcompactConfig(850);
+      const first = await pipeline.evaluate(
+        [makeMsg('tool-large', 'tool', MICROCOMPACT_RAW, 19)],
+        state,
+        config,
+      );
+
+      expect(first.apiView[0].content).toBe(MICROCOMPACT_COMPACTED);
+      expect(state.getCommitsByLayer('microcompact')).toEqual([
+        expect.objectContaining({ targetMessageIds: ['tool-large'] }),
+      ]);
+
+      const second = await pipeline.evaluate(
+        [makeMsg('tool-large', 'tool', MICROCOMPACT_RAW, 19)],
+        state,
+        config,
+      );
+
+      expect(second.totalTokens / config.maxTokens).toBeGreaterThanOrEqual(0.60);
+      expect(second.layersTriggered).toContain('microcompact');
+      expect(second.apiView[0].content).toBe(MICROCOMPACT_COMPACTED);
+      expect(state.getCommitsByLayer('microcompact')).toHaveLength(1);
+    });
+
+    it('keeps compression below the 60% relayering threshold and matches sourceMessageId', async () => {
+      const config = microcompactConfig(1000);
+      await pipeline.evaluate(
+        [makeMsg('tool-large', 'tool', MICROCOMPACT_RAW, 19)],
+        state,
+        config,
+      );
+      expect(state.getCommitsByLayer('microcompact')).toHaveLength(1);
+
+      const second = await pipeline.evaluate(
+        [{
+          ...makeMsg('tool-large-copy', 'tool', MICROCOMPACT_RAW, 19),
+          sourceMessageId: 'tool-large',
+        }],
+        state,
+        config,
+      );
+
+      expect(second.totalTokens / config.maxTokens).toBeLessThan(0.60);
+      expect(second.layersTriggered).not.toContain('microcompact');
+      expect(second.apiView[0].id).toBe('tool-large-copy');
+      expect(second.apiView[0].content).toBe(MICROCOMPACT_COMPACTED);
+      expect(state.getCommitsByLayer('microcompact')).toHaveLength(1);
+    });
+
+    it('does not commit an already compacted source again when a copied entry triggers L3', async () => {
+      const config = microcompactConfig(850);
+      const original = makeMsg('tool-large', 'tool', MICROCOMPACT_RAW, 19);
+      const first = await pipeline.evaluate([{ ...original }], state, config);
+      expect(first.apiView[0].content).toBe(MICROCOMPACT_COMPACTED);
+
+      const second = await pipeline.evaluate(
+        [{ ...original, id: 'tool-large-copy', sourceMessageId: original.id }],
+        state,
+        config,
+      );
+
+      expect(second.totalTokens / config.maxTokens).toBeGreaterThanOrEqual(0.60);
+      expect(second.layersTriggered).toContain('microcompact');
+      expect(second.apiView[0].content).toBe(MICROCOMPACT_COMPACTED);
+      expect(state.getCommitsByLayer('microcompact')).toEqual([
+        expect.objectContaining({ targetMessageIds: ['tool-large'] }),
+      ]);
+    });
+
+    it.each(['pinned', 'retained'] as const)('keeps raw content when a previously compacted message becomes %s', async (protection) => {
+      const config = microcompactConfig(850);
+      const original = makeMsg('tool-large', 'tool', MICROCOMPACT_RAW, 19);
+      const first = await pipeline.evaluate([{ ...original }], state, config);
+      expect(first.apiView[0].content).toBe(MICROCOMPACT_COMPACTED);
+
+      const second = await pipeline.evaluate([{ ...original }], state, {
+        ...config,
+        interventions: { pinned: [], excluded: [], retained: [], [protection]: [original.id] },
+      });
+
+      expect(second.layersTriggered).toContain('microcompact');
+      expect(second.apiView[0].content).toBe(MICROCOMPACT_RAW);
+      expect(state.getCommitsByLayer('microcompact')).toEqual([
+        expect.objectContaining({ targetMessageIds: ['tool-large'] }),
+      ]);
+    });
+
+    it('does not compact or commit protected messages', async () => {
+      const result = await pipeline.evaluate(
+        [makeMsg('tool-large', 'tool', MICROCOMPACT_RAW, 19)],
+        state,
+        {
+          ...microcompactConfig(1000),
+          interventions: {
+            pinned: ['tool-large'],
+            excluded: [],
+            retained: [],
+          },
+        },
+      );
+
+      expect(result.layersTriggered).toContain('microcompact');
+      expect(result.apiView[0].content).toBe(MICROCOMPACT_RAW);
+      expect(state.getCommitsByLayer('microcompact')).toHaveLength(0);
     });
   });
 

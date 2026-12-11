@@ -22,9 +22,17 @@ import type {
 import { getChannelCloudRunPort } from './channelCloudRunPort';
 import type { AgentOrchestrator } from '../agent/agentOrchestrator';
 import type { ChannelResponseCallback } from './channelInterface';
+import { getChannelManager } from './channelManager';
 import type { MessageAttachment } from '../../shared/contract';
 
 const logger = createLogger('ChannelCloudAdmission');
+
+export function getCloudChannelCallback(accountId: string, message: ChannelMessage): ChannelResponseCallback | null {
+  const manager = getChannelManager();
+  // The SDK can report connected before the manager has registered the instance.
+  if (manager.getActiveChannel(accountId)?.status !== 'connected') return null;
+  return manager.getResponseCallback(accountId, message);
+}
 
 /**
  * 桥接层注入的步骤面。私有成员不能跨文件引用，所以在 ChannelAgentBridge
@@ -155,7 +163,7 @@ function decideChannelCloudAdmission(admission: ChannelCloudRunAdmission): Chann
 /**
  * 「终态但从未执行」的行：interrupted 只由 startupSweep 对没有执行体绑定的
  * 在飞行写入（通道行从不 bind），abandoned 只能从 queued 迁来——两条都发生在
- * 任何回复发出之前。succeeded/failed 证明轮次真跑过（settle 只在轮次收尾写）。
+ * 任何回复发出之前。succeeded/failed 不再恢复执行。
  * 平台重推撞上这类行不是重复投递而是恢复路径：与桌面重启后内存去重清零同
  * 语义，就地补跑这轮；否则消息被永久吞掉（重推不添行、终态行不再执行）。
  */
@@ -218,15 +226,16 @@ export async function admitChannelIngressThroughCloud(
           runId: decision.runId,
           state: decision.state,
         });
-        markParts(await runChannelCloudTurn(surface, payload, decision.runId));
+        markParts((await runChannelCloudTurn(surface, payload, decision.runId)) === true);
         return;
       }
-      // 平台重推：这轮已交过账本且真跑过（在跑或已收线），不回帖、不起第二轮。
+      // The row's owner may still be waiting for a connection or running the turn.
       logger.info('[ChannelCloud] redelivery matched an existing ledger row; ignoring', {
         accountId,
         runId: decision.runId,
       });
-      markParts(true);
+      const state = await port.waitForSettled(decision.runId);
+      markParts(!isUnexecutedTerminalState(state));
       return;
     }
     if (decision.kind === 'queued') {
@@ -244,13 +253,14 @@ export async function admitChannelIngressThroughCloud(
           runId: decision.runId,
           state: settledState,
         });
-        markParts(await runChannelCloudTurn(surface, payload, decision.runId));
+        markParts((await runChannelCloudTurn(surface, payload, decision.runId)) === true);
         return;
       }
       markParts(true);
       return;
     }
-    markParts(await runChannelCloudTurn(surface, payload, decision.runId));
+    const result = await runChannelCloudTurn(surface, payload, decision.runId);
+    markParts(result ?? (await port.waitForSettled(decision.runId)) === 'succeeded');
   } catch (error) {
     if (error instanceof CloudRunAccountRequiredError) {
       // 云端账号没就绪：一条白话回复，绝不回落本地直跑（ADR-087 S4B fail-closed）。
@@ -276,15 +286,17 @@ export async function admitChannelIngressThroughCloud(
 /**
  * 账本行的通道轮执行体：running 准入的内联轮与排队行的提升轮共用
  * （web 装配的 executeChannelRun 也调到这里）。跑完收线账本行；
- * 抛错或轮次失败收 failed，错误原样向上抛。
+ * 抛错或轮次失败收 failed，错误原样向上抛。回帖回调未就绪时返回 null，
+ * 让原消息等待账本恢复执行。
  */
 export async function runChannelCloudTurn(
   surface: ChannelBridgeCloudSurface,
   payload: ChannelCloudRunPayload,
   runId: string,
-): Promise<boolean> {
+): Promise<boolean | null> {
   const { accountId, message } = payload;
   let ok = false;
+  let deferred = false;
   try {
     const sessionKey = surface.sessionKey(accountId, message);
     const orchestrator = await surface.orchestrator(sessionKey, accountId, message);
@@ -300,10 +312,16 @@ export async function runChannelCloudTurn(
       attachments: enrichment.attachments,
     };
     const responseCallback = surface.callback(accountId, message);
-    if (!responseCallback) throw new Error('Failed to get response callback for cloud run');
+    if (!responseCallback) {
+      logger.info('[ChannelCloud] Reply callback unavailable before turn; returning claim', { runId, accountId });
+      getChannelCloudRunPort()?.deferUnstarted(runId);
+      deferred = true;
+      return null;
+    }
+    logger.info('[ChannelCloud] Acquired reply callback; starting turn', { runId, accountId });
     ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback);
     return ok;
   } finally {
-    getChannelCloudRunPort()?.settle(runId, ok ? 'succeeded' : 'failed');
+    if (!deferred) getChannelCloudRunPort()?.settle(runId, ok ? 'succeeded' : 'failed');
   }
 }

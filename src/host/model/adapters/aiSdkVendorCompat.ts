@@ -1,7 +1,17 @@
 import type { ModelConfig } from '../../../shared/contract';
-import { DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS } from '../../../shared/constants';
+import {
+  API_VERSIONS,
+  DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS,
+} from '../../../shared/constants';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
+import {
+  buildClaudeApi20261021ContextManagement,
+  extractAssistantCompactionBlocks,
+  isClaudeApi20261021Enabled,
+} from '../claudeApi20261021';
 import { resolveModelInfo } from '../modelInfo';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
+import { resolveAdapterProtocol } from './aiSdkProtocol';
 
 export function resolveAiSdkReasoning(config: ModelConfig) {
   if (!config.reasoningEffort || config.reasoningEffort === 'max'
@@ -192,20 +202,96 @@ export function buildVendorCompatSettings(config: ModelConfig, options?: { searc
   };
 }
 
+function isAnthropicAdapterConfig(config: ModelConfig): boolean {
+  return (
+    config.provider === 'claude'
+    || config.provider === 'anthropic'
+    || resolveAdapterProtocol(config) === 'claude'
+  );
+}
+
+export function resolveAiSdkAnthropicHeaderOption(
+  config: ModelConfig,
+): { headers?: Record<string, string> } {
+  if (!isClaudeApi20261021Enabled() || !isAnthropicAdapterConfig(config)) {
+    return {};
+  }
+  return {
+    headers: {
+      'anthropic-version': API_VERSIONS.ANTHROPIC_2026_10_21,
+    },
+  };
+}
+
+export function resolveAiSdkRequestTemperature(
+  config: ModelConfig,
+): number | undefined {
+  if (isClaudeApi20261021Enabled() && isAnthropicAdapterConfig(config)) {
+    return undefined;
+  }
+  return resolveModelRequestTemperature(config.model, config.temperature);
+}
+
+export function isAnthropicCompactionMetadata(providerMetadata: unknown): boolean {
+  if (!providerMetadata || typeof providerMetadata !== 'object') return false;
+  const anthropic = (providerMetadata as Record<string, unknown>).anthropic;
+  if (!anthropic || typeof anthropic !== 'object') return false;
+  return (anthropic as Record<string, unknown>).type === 'compaction';
+}
+
+export function splitAiSdkGenerateCompaction(
+  resultContent: unknown,
+  fallbackText: string,
+): { responseText: string; compactionOutput?: Array<{ type: 'compaction'; content: string }> } {
+  if (!Array.isArray(resultContent)) return { responseText: fallbackText };
+  const compactionBlocks: Array<{ type: 'compaction'; content: string }> = [];
+  const visibleTexts: string[] = [];
+  for (const rawPart of resultContent) {
+    if (!rawPart || typeof rawPart !== 'object') continue;
+    const part = rawPart as Record<string, unknown>;
+    if (part.type !== 'text' || typeof part.text !== 'string') continue;
+    if (isAnthropicCompactionMetadata(part.providerMetadata)) {
+      compactionBlocks.push({ type: 'compaction', content: part.text });
+    } else {
+      visibleTexts.push(part.text);
+    }
+  }
+  if (compactionBlocks.length === 0) return { responseText: fallbackText };
+  return {
+    responseText: visibleTexts.join(''),
+    compactionOutput: compactionBlocks,
+  };
+}
+
+export function buildAiSdkAssistantCompactionParts(
+  message: { content?: unknown; responsesOutput?: unknown[] },
+  config: ModelConfig,
+): unknown[] {
+  if (!isAnthropicAdapterConfig(config)) return [];
+  return extractAssistantCompactionBlocks(message).map((text) => ({
+    type: 'text',
+    text,
+    providerOptions: { anthropic: { type: 'compaction' } },
+  }));
+}
+
 // 返回类型交给推断：唯一的备选标注 SharedV4ProviderOptions 只存在于传递依赖
 // @ai-sdk/provider 里，为一个类型标注去 package.json 直接依赖上游内部包不划算
 // （knip-dependency-gate 也会红）。
 export function resolveAiSdkProviderOptions(config: ModelConfig) {
   // 交给 @ai-sdk/anthropic 合并 beta header，避免手写 header 覆盖 SDK 的内置 beta。
-  if (
+  const interleavedThinking = Boolean(
     config.thinkingBudget
-    && resolveModelCapabilities(config.provider, config.model).thinking?.interleaved
-  ) {
-    return {
-      anthropic: {
-        anthropicBeta: ['interleaved-thinking-2025-05-14'],
-      },
-    };
+    && resolveModelCapabilities(config.provider, config.model).thinking?.interleaved,
+  );
+  const claude20261021 = isClaudeApi20261021Enabled() && isAnthropicAdapterConfig(config);
+  if (!interleavedThinking && !claude20261021) {
+    return undefined;
   }
-  return undefined;
+  return {
+    anthropic: {
+      ...(interleavedThinking ? { anthropicBeta: ['interleaved-thinking-2025-05-14'] } : {}),
+      ...(claude20261021 ? { contextManagement: buildClaudeApi20261021ContextManagement() } : {}),
+    },
+  };
 }

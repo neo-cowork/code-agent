@@ -182,7 +182,8 @@ describe('full access, walk away: session mode → sub-agent inheritance → zer
         name: 'outside-grant', task: 'write minutes', customPrompt: 'You write minutes.', customTools: ['Write'],
       }, options);
       expect(cards).toHaveLength(1);
-      expect(cards[0]).toMatchObject({ tool: 'Write', forceConfirm: true, reasonCode: 'file_write_outside_workspace' });
+      // N-FIX-FULL-ACCESS-STILL-PROMPTS-RELEASE: the kept card names the home-folder boundary.
+      expect(cards[0]).toMatchObject({ tool: 'Write', forceConfirm: true, reasonCode: 'file_write_outside_home' });
       expect(fs.existsSync(ungrantedFile)).toBe(false);
       cards.length = 0;
 
@@ -198,7 +199,8 @@ describe('full access, walk away: session mode → sub-agent inheritance → zer
       customTools: ['Write'],
     }, options);
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toMatchObject({ tool: 'Write', forceConfirm: true, reasonCode: 'file_write_outside_workspace' });
+    // N-FIX-FULL-ACCESS-STILL-PROMPTS-RELEASE: the kept card names the home-folder boundary.
+    expect(cards[0]).toMatchObject({ tool: 'Write', forceConfirm: true, reasonCode: 'file_write_outside_home' });
     expect(fs.readFileSync(outsideFile, 'utf8')).toBe('# minutes');
     expect(env.infos.filter((entry) => entry.message === 'Approval request raised'
       && (entry.meta as { forceConfirm?: boolean }).forceConfirm === false)).toEqual([]);
@@ -252,7 +254,8 @@ describe('full access, walk away: session mode → sub-agent inheritance → zer
     });
     await spawnWrite('# expired');
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toMatchObject({ tool: 'Write', forceConfirm: true, reasonCode: 'file_write_outside_workspace' });
+    // N-FIX-FULL-ACCESS-STILL-PROMPTS-RELEASE: the kept card names the home-folder boundary.
+    expect(cards[0]).toMatchObject({ tool: 'Write', forceConfirm: true, reasonCode: 'file_write_outside_home' });
     expect(fs.readFileSync(deckFile, 'utf8')).toBe('# deck');
   });
 
