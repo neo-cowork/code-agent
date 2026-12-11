@@ -18,7 +18,6 @@ import { interpolatePlural } from '../../../i18n/interpolate';
 
 type ReviewDigest = NonNullable<NonNullable<SessionAutomationConfig['pendingReview']>['digest']>;
 
-<<<<<<< HEAD
 type ReviewRun = { jobId: string; sessionId: string; executionId?: string };
 type Execution = Awaited<ReturnType<typeof cronClient.getExecutionForSession>>;
 
@@ -40,18 +39,6 @@ function useReviewExecution(run: ReviewRun | undefined) {
   return { execution: key && result?.key === key ? result.execution : null, loading: Boolean(key && result?.key !== key) };
 }
 
-function visibleSummary(summaryLine: string | undefined): string | undefined {
-  if (!summaryLine) return undefined;
-  const kept = summaryLine
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*urgency\s*:/i.test(line))
-    .join('\n')
-    .trim();
-  return kept || undefined;
-}
-
-=======
->>>>>>> origin/main
 function storedArtifacts(digest: ReviewDigest): CronStoredArtifact[] {
   if (!Array.isArray(digest.artifacts)) return [];
   const stored: CronStoredArtifact[] = [];
@@ -70,15 +57,11 @@ export const CronReviewDigest: React.FC<{
   const { t } = useI18n();
   const cc = t.cronCenter;
   const artifacts = storedArtifacts(digest);
-<<<<<<< HEAD
   const { execution, loading } = useReviewExecution(run);
   const recorded = useCronRecordedActions(execution ?? undefined, execution?.status);
-  const summary = recorded.disposition ?? (loading || recorded.loading
-    ? undefined : visibleSummary(digest.summaryText ?? digest.summaryLine));
-=======
   // Records persisted by earlier builds still carry machine lines (urgency header, outcome marker).
-  const summary = readCronDigestReason({ summary: digest.summaryText ?? digest.summaryLine });
->>>>>>> origin/main
+  const summary = recorded.disposition ?? (loading || recorded.loading
+    ? undefined : readCronDigestReason({ summary: digest.summaryText ?? digest.summaryLine }));
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const label = interpolatePlural(cc.inboxDigestArtifacts, digest.artifactCount);
