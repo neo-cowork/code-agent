@@ -21,6 +21,7 @@ import {
   hostReasonModelText,
   HostReasonCode,
   PermissionRequestReason,
+  permissionReasonText,
 } from '../../shared/contract/permission';
 import { getToolCache } from '../services/infra/toolCache';
 import { extractComputerTargetApp } from '../permissions/computerAppTarget';
@@ -38,7 +39,7 @@ import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
-import { classifyFileWrite } from './fileWriteClassification';
+import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
 import { createLogger } from '../services/infra/logger';
 import { getAuditLogger, maskSensitiveData, isKnownSafeCommand, validateCommand, getShellSafetyMode, getExecPolicyStore, getPolicyEnforcer, type PolicyEnforcer, type PolicyCheckResult, type ValidationResult } from '../security';
 import { evaluateToolSlotDataDirAccess, FOREIGN_SLOT_DATA_DIR_CODE, type SlotDataDirAccess } from '../security/slotDataDirGuard';
@@ -85,6 +86,7 @@ import {
   permissionDenialError,
   readOnlyDenialError,
   readOnlyForcesConfirmationFor,
+  fullAccessTerminalClassifierApproval,
   resolveSessionPermissionMode,
   resolveToolPermissionClassification,
   isStickyUserDenial,
@@ -171,6 +173,41 @@ import type { SkillDiscoveryService } from '../services/skills/skillDiscoverySer
 import type { TelemetryCollector } from '../telemetry/telemetryCollector';
 
 const logger = createLogger('ToolExecutor');
+
+async function probeApprovalBrowser(context: ToolContext) {
+  const { getManagedBrowserProviderAdapter, surfaceIdentityFromToolContext } =
+    await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
+  const identity = surfaceIdentityFromToolContext(context);
+  if (identity) return getManagedBrowserProviderAdapter().probeBrowserService(identity);
+  const { browserPool } = await import('../services/infra/browserPool');
+  return browserPool.peek(context.agentId);
+}
+
+async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext) {
+  if ((tool !== 'Browser' && tool !== 'browser_action')
+    || (params.action !== 'click' && params.action !== 'type') || !params.targetRef) return params;
+
+  // Reference actions take precedence over selectors. Use the snapshot record
+  // from the action's browser, since an object supplied by the model can lie.
+  const { action, text, targetRef } = params;
+  let label: string | undefined;
+  if (params.engine !== 'relay'
+    && (params.engine === 'managed' || context.executionIntent?.browserSessionMode !== 'desktop')) {
+    try {
+      const browser = await probeApprovalBrowser(context);
+      const tabId = typeof params.tabId === 'string' ? params.tabId : undefined;
+      const resolved = await browser?.resolveTargetRef(targetRef, tabId);
+      const target = resolved?.targetRef;
+      label = [target?.name, target?.textHint, target?.selector]
+        .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
+        .find((value) => value && !/\btref_[\w-]+/iu.test(value));
+    } catch {
+      logger.debug('Browser approval preview target reference could not be resolved');
+    }
+  }
+  // These arguments are only for the redacted, length-limited display preview.
+  return { action, text, targetRef: label };
+}
 
 // 规则 matcher.tool 是精确比较：Bash(...) 命令规则只认 'Bash'，用户手写的小写裸
 // 'bash' 规则认 'bash'。两种拼写各评一次，deny 任一命中即拒。
@@ -450,6 +487,15 @@ export interface ExecuteOptions {
 // ----------------------------------------------------------------------------
 // Tool Executor
 // ----------------------------------------------------------------------------
+
+type PermissionEscalations = Record<
+  | 'writeWithoutWorkspaceAuthority' | 'subagentForcesConfirmation' | 'guardFabricForcesApproval' | 'guardFabricAskRuleOnly'
+  | 'unresolvedWriteTargetForcesAsk' | 'policyForcesConfirmation' | 'actionForcesConfirmation' | 'readOnlyForcesConfirmation'
+  | 'peerOriginForcesConfirmation' | 'launderRetryForcesAsk' | 'consequenceForcesClassification'
+  | 'bashArgumentForcesClassification' | 'readArgumentForcesClassification' | 'readOnlyLookupAsk' | 'connectorTokenWriteForcesClassification'
+  | 'argumentForcesClassification' | 'cuaAppGrantForcesClassification' | 'nlForcesAsk' | 'scheduleWriteGrantRequired'
+  | 'boundaryAskForcesConfirmation' | 'shouldForceConfirm',
+  boolean>;
 
 /**
  * Tool Executor - 工具执行器
@@ -746,11 +792,15 @@ export class ToolExecutor {
     // N-TRIGGER-OBSERVE-MODE：观察档事件运行的对外副作用调用在审批/缓存/派发前拦下记 would_act（只加 deny）。
     const observeModeResult = interceptObserveModeToolCall(effectiveSessionId, executionToolName, params);
     if (observeModeResult) return observeModeResult;
-    const writeWithoutWorkspaceAuthority = Boolean(
-      this.runContext
-      && !this.runContext.workspaceScope
-      && toolDef.permissionLevel === 'write',
-    );
+    const escalations: PermissionEscalations = {
+      writeWithoutWorkspaceAuthority: Boolean(this.runContext && !this.runContext.workspaceScope && toolDef.permissionLevel === 'write'),
+      subagentForcesConfirmation: false, guardFabricForcesApproval: false, guardFabricAskRuleOnly: false,
+      unresolvedWriteTargetForcesAsk: false, policyForcesConfirmation: false, actionForcesConfirmation: false, readOnlyForcesConfirmation: false,
+      peerOriginForcesConfirmation: false, launderRetryForcesAsk: false, consequenceForcesClassification: false,
+      bashArgumentForcesClassification: false, readArgumentForcesClassification: false, readOnlyLookupAsk: false, connectorTokenWriteForcesClassification: false,
+      argumentForcesClassification: false, cuaAppGrantForcesClassification: false, nlForcesAsk: false, scheduleWriteGrantRequired: false,
+      boundaryAskForcesConfirmation: false, shouldForceConfirm: false,
+    };
 
     if (this.runContext?.workspaceScope && toolDef.permissionLevel === 'write' && !isBashToolName(policyToolName)) {
       const resolvedTargets = resolveToolWriteTargets({
@@ -872,14 +922,13 @@ export class ToolExecutor {
 
     // Subagent 收缩闸：subagent 调用必须先过工具白名单 + 收缩策略。
     // 策略只能收紧不能放宽——'deny' 直接拒，'ask' 继续走下面的常规管道。
-    let subagentForcesConfirmation = false;
     if (options.subagentPolicy) {
       if (!options.subagentPolicy.allowedTools.has(executionToolName)) {
         logger.warn('Tool not in subagent allowlist', { toolName: executionToolName });
         return { success: false, error: `Tool not allowed for subagent: ${executionToolName}` };
       }
       const { denial: subagentDenial, forceConfirm } = evaluateSubagentPolicyDenial(options.subagentPolicy, executionToolName, params);
-      subagentForcesConfirmation = forceConfirm;
+      escalations.subagentForcesConfirmation = forceConfirm;
       if (subagentDenial) {
         logger.warn(subagentDenial.error, { toolName: executionToolName, policy: subagentDenial.policyName, reason: subagentDenial.reason });
         recordDecision(executionToolName, params, 'policy-deny', subagentDenial.reason, Date.now(), undefined, effectiveSessionId, this.ledgerOrigin);
@@ -1321,8 +1370,6 @@ export class ToolExecutor {
       }
 
     const executionTopology = options.executionTopology ?? this.executionTopology;
-    let guardFabricForcesApproval = false;
-    let guardFabricAskRuleOnly = false;
     let guardFabricTraceStep: import('../../shared/contract/decisionTrace').DecisionStep | undefined;
     const guardFabricGate = evaluateGuardFabricGate({
       executionToolName,
@@ -1353,8 +1400,8 @@ export class ToolExecutor {
       };
     }
     if (guardFabricGate.forceApproval) {
-      guardFabricForcesApproval = true;
-      guardFabricAskRuleOnly = guardFabricGate.userAskRuleOnly === true;
+      escalations.guardFabricForcesApproval = true;
+      escalations.guardFabricAskRuleOnly = guardFabricGate.userAskRuleOnly === true;
       guardFabricTraceStep = guardFabricGate.traceStep;
     }
 
@@ -1596,8 +1643,9 @@ export class ToolExecutor {
         error: `Blocked by path policy: ${denied.reason}`,
       };
     }
-    const unresolvedWriteTargetForcesAsk = shellPathCheck.kind === 'ask';
-    if (unresolvedWriteTargetForcesAsk) {
+    const isUncertainWriteTarget = shellPathCheck.kind === 'ask';
+    escalations.unresolvedWriteTargetForcesAsk = isUncertainWriteTarget;
+    if (isUncertainWriteTarget) {
       logger.info('Uncertain shell write target requires approval because a path deny is configured', {
         toolName: executionToolName,
         uncertain: shellPathCheck.uncertain,
@@ -1650,7 +1698,7 @@ export class ToolExecutor {
     }
 
     // Policy tools.always_confirm: 强制走用户审批，无视预授权/安全白名单/classifier 放行
-    const policyForcesConfirmation = subagentForcesConfirmation || (policyEnforcer?.requiresConfirmation(executionToolName) ?? false);
+    escalations.policyForcesConfirmation = escalations.subagentForcesConfirmation || (policyEnforcer?.requiresConfirmation(executionToolName) ?? false);
 
     // GAP-001: Skill allowed-tools 限权边界 — 边界外的工具调用强制用户审批。
     // 对所有 skill 来源生效（user/project skill 不能扩权，但它声明的边界必须被尊重）；完全访问档下内置 skill 的越界调用由分类层落回正常分类（ADR-092）。
@@ -1667,17 +1715,25 @@ export class ToolExecutor {
       options.sessionId,
       this.permissionModeOverrideIsInheritedCeiling,
     );
-    // PROTECTED_WRITE_PATHS：policyEnforcer 之后、prefix_rule 之前。allow / hook 预批 /
-    // classifier W1 / acceptEdits 都不能放行；只有 bypassPermissions 档保持放行语义。
-    const protectedWriteForcesConfirmation = sessionPermissionMode !== 'bypassPermissions'
+    const fullAccessReason = fullAccessConfirmationReason(executionToolName, params, {
+      permissionMode: sessionPermissionMode,
+      permissionLevel: toolDef.permissionLevel,
+      sessionId: effectiveSessionId,
+      workingDirectory: bashWorkingDirectory,
+      workspaceRoot: this.writeWorkspaceRoot,
+      toolDefinition: toolDef,
+    }, bashWorkingDirectory === this.executionCwd ? writeTargets.targets : undefined);
+    escalations.actionForcesConfirmation = Boolean(fullAccessReason) || (
+      sessionPermissionMode !== 'bypassPermissions'
       && writeTargets.targets.some((target) => isProtectedWritePath(target, {
         projectRoot: this.writeWorkspaceRoot ?? this.executionCwd,
-      }));
-    const readOnlyForcesConfirmation = readOnlyForcesConfirmationFor(sessionPermissionMode, toolDef);
+      }))
+    );
+    escalations.readOnlyForcesConfirmation = readOnlyForcesConfirmationFor(sessionPermissionMode, toolDef);
     // ADR-067 D3：本轮最新输入含 peer-agent 消息时，写/执行类一律升人工确认。
     // origin 链取最不可信者；只读工具不升档；无 turnOrigin（旧调用方/无注入轮）不升档。
     const turnPeerOrigin = pickLeastTrustedOrigin(options.turnOrigin);
-    const peerOriginForcesConfirmation = turnPeerOrigin?.senderKind === 'peer-agent'
+    escalations.peerOriginForcesConfirmation = turnPeerOrigin?.senderKind === 'peer-agent'
       && toolDef.permissionLevel !== 'read';
     // ADR-067 D4：跨 agent 否认登记 + 洗白匹配。同一动作指纹在本会话刚被拒（ask-denied）
     // 且本轮输入含 peer-agent → 权限洗白，直接 BLOCK（不 exec；无人值守/bypass 同向，
@@ -1690,7 +1746,7 @@ export class ToolExecutor {
     const priorDenial = actionFingerprint && effectiveSessionId
       ? getDenialRegistry().find(effectiveSessionId, actionFingerprint)
       : undefined;
-    if (priorDenial && peerOriginForcesConfirmation) {
+    if (priorDenial && escalations.peerOriginForcesConfirmation) {
       const failure = peermsgLaunderDenialError(
         executionToolName,
         turnPeerOrigin?.senderAgentId,
@@ -1724,7 +1780,7 @@ export class ToolExecutor {
     // ADR-067 D4 sticky：真人刚拒绝过的同指纹动作、仍在同一条用户消息内 → 不再二次出卡，
     // 直接拒绝并告知模型等下一条用户消息（审批疲劳会把用户逼向 always-allow，竞品 v0.75.5 同款）。
     // 非真人拒绝 / 缺消息 id / 换了消息 → 落回下面的 launderRetryForcesAsk ask 一次。
-    if (priorDenial && isStickyUserDenial(priorDenial, { peerOriginForcesConfirmation, sourceMessageId: options.sourceMessageId })) {
+    if (priorDenial && isStickyUserDenial(priorDenial, { peerOriginForcesConfirmation: escalations.peerOriginForcesConfirmation, sourceMessageId: options.sourceMessageId })) {
       const failure = userDeniedStickyError(executionToolName, priorDenial.summary);
       logger.warn('User denial sticky: refusing same fingerprint until the user sends another message', {
         tool: executionToolName, fingerprint: actionFingerprint,
@@ -1738,13 +1794,13 @@ export class ToolExecutor {
         metadata: { code: failure.code, failureCode: AgentFailureCode.PermissionDenied, hostReason: failure },
       };
     }
-    const launderRetryForcesAsk = Boolean(priorDenial);
+    escalations.launderRetryForcesAsk = Boolean(priorDenial);
     // 无人值守不豁免（ADR-067 D3）：peer 转述的写/执行 fail-closed 拒绝，不进审批/
     // 停车挂起——放在所有自动放行捷径（preApproved/safeCommand/classifier/档位）之前。
     // validateCommand 硬毙与 policy enforcer deny 已在前面出过；exec-policy forbidden 与
     // 本闸同为拒绝，谁在前只影响归因文案，不影响拒绝结果。
     if (
-      peerOriginForcesConfirmation
+      escalations.peerOriginForcesConfirmation
       && getPermissionModeManager().isUnattendedSession(effectiveSessionId)
     ) {
       const failure = peerOriginUnattendedDenialError(executionToolName, turnPeerOrigin?.senderAgentId);
@@ -1775,30 +1831,21 @@ export class ToolExecutor {
     const shellDesktopAutomation = isBashToolName(policyToolName)
       ? classifyShellDesktopAutomation(params.command)
       : null;
-    const consequenceForcesClassification = browserComputerConsequenceForcesClassification(
-      executionToolName,
-      params,
-    );
+    escalations.consequenceForcesClassification = browserComputerConsequenceForcesClassification(executionToolName, params);
     let canonicalBashWorkingDirectory: string;
-    let bashArgumentForcesClassification: boolean;
-    let readArgumentForcesClassification: boolean;
-    const readOnlyLookupAsk = readOnlyLookupMustAsk(executionToolName);
+    escalations.readOnlyLookupAsk = readOnlyLookupMustAsk(executionToolName);
     try {
       canonicalBashWorkingDirectory = resolveCanonicalRunPath(bashWorkingDirectory);
-      bashArgumentForcesClassification = isBashToolName(policyToolName)
+      escalations.bashArgumentForcesClassification = isBashToolName(policyToolName)
         && typeof params.command === 'string'
         && bashCommandRequiresPermission(params.command, {
           workingDirectory: canonicalBashWorkingDirectory,
           workspaceRoot: this.writeWorkspaceRoot,
         });
-      readArgumentForcesClassification = readArgumentsRequirePermission(
-        executionToolName,
-        params,
-        {
-          workingDirectory: resolveCanonicalRunPath(this.executionCwd),
-          workspaceRoot: this.writeWorkspaceRoot,
-        },
-      );
+      escalations.readArgumentForcesClassification = readArgumentsRequirePermission(executionToolName, params, {
+        workingDirectory: resolveCanonicalRunPath(this.executionCwd),
+        workspaceRoot: this.writeWorkspaceRoot,
+      });
     } catch (pathAnalysisError) {
       const failure = permissionDenialError(executionToolName, 'fail-closed');
       logger.warn('Permission path analysis failed, denying tool call', {
@@ -1826,15 +1873,15 @@ export class ToolExecutor {
       };
     }
     // http_request 携带已连接连接器令牌的写调用必须进分类器强确认（skill 预授权不得跳过）。
-    const connectorTokenWriteForcesClassification = findConnectorTokenWrite(policyToolName, params) !== undefined;
-    readArgumentForcesClassification ||= readOnlyLookupAsk;
-    const argumentForcesClassification = bashArgumentForcesClassification
-      || readArgumentForcesClassification
-      || connectorTokenWriteForcesClassification;
+    escalations.connectorTokenWriteForcesClassification = findConnectorTokenWrite(policyToolName, params) !== undefined;
+    escalations.readArgumentForcesClassification ||= escalations.readOnlyLookupAsk;
+    escalations.argumentForcesClassification = escalations.bashArgumentForcesClassification
+      || escalations.readArgumentForcesClassification
+      || escalations.connectorTokenWriteForcesClassification;
     // cua-driver 需要「按应用授权」的工具（app-content read requiresPermission=false 要
     // force 进审批链；app action 要挡 skill 预授权绕过按应用卡），与
     // readArgumentForcesClassification 同位且同样从 isPreApproved 排除。
-    const cuaAppGrantForcesClassification = cuaToolNeedsAppGrant(executionToolName);
+    escalations.cuaAppGrantForcesClassification = cuaToolNeedsAppGrant(executionToolName);
 
     // N-PERMRULES-LOCAL-OWNER r1：用户级 deny 规则（settings permissions.deny）先于全部
     // 自动放行捷径（skill 预授权 / exec-policy allow / 已知安全命令 / lenient）与 ask
@@ -1874,8 +1921,8 @@ export class ToolExecutor {
     const nlRule = resolveUserRuleOutcomeForTool(effectiveSessionId, policyToolName, params, effectiveRunId);
     const nlExecPolicy = nlRule.kind === 'preapproved' ? nlPreapprovalExecPolicy(policyToolName, params.command, effectiveSessionId, effectiveRunId) : null;
     if (nlExecPolicy === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
-    const nlForcesAsk = nlRule.kind === 'ask' || nlRule.kind === 'handback' || nlExecPolicy === 'prompt';
-    const nlPreapproved = nlRule.kind === 'preapproved' && !nlForcesAsk && ![boundaryViolation, guardFabricForcesApproval, protectedWriteForcesConfirmation, peerOriginForcesConfirmation, launderRetryForcesAsk, commandAnalysisFailedReason, shellDesktopAutomation, consequenceForcesClassification, argumentForcesClassification, cuaAppGrantForcesClassification, this.forcePermissionHandler, unresolvedWriteTargetForcesAsk].some(Boolean) && !(await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }));
+    escalations.nlForcesAsk = nlRule.kind === 'ask' || nlRule.kind === 'handback' || nlExecPolicy === 'prompt';
+    const nlPreapproved = nlRule.kind === 'preapproved' && !escalations.nlForcesAsk && ![boundaryViolation, escalations.guardFabricForcesApproval, escalations.actionForcesConfirmation, escalations.peerOriginForcesConfirmation, escalations.launderRetryForcesAsk, commandAnalysisFailedReason, shellDesktopAutomation, escalations.consequenceForcesClassification, escalations.argumentForcesClassification, escalations.cuaAppGrantForcesClassification, this.forcePermissionHandler, escalations.unresolvedWriteTargetForcesAsk].some(Boolean) && !(await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }));
     if (nlRule.kind === 'denied') {
       recordDecision(executionToolName, params, 'policy-deny', 'user-permission-rule', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
       return { success: false, error: `Blocked by your permission rule. Denied by your own settings; do not retry or achieve the same effect another way. The user can adjust the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}` };
@@ -1887,20 +1934,20 @@ export class ToolExecutor {
       workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel,
       directiveMemoryWrite: classifierDirectiveAuthorization,
     }, permStartTime);
-    const scheduleWriteGrantRequired = Boolean(scheduledWrite?.scheduleWriteTargets);
+    escalations.scheduleWriteGrantRequired = Boolean(scheduledWrite?.scheduleWriteTargets);
     // Skill 系统：预授权工具跳过普通权限检查（但不能跳过边界违规或 consequence hard deny）
-    const isPreApproved = !scheduleWriteGrantRequired && !nlForcesAsk && ((!boundaryViolation
-      && !guardFabricForcesApproval
-      && !protectedWriteForcesConfirmation
-      && !peerOriginForcesConfirmation
-      && !launderRetryForcesAsk
+    const isPreApproved = !escalations.scheduleWriteGrantRequired && !escalations.nlForcesAsk && ((!boundaryViolation
+      && !escalations.guardFabricForcesApproval
+      && !escalations.actionForcesConfirmation
+      && !escalations.peerOriginForcesConfirmation
+      && !escalations.launderRetryForcesAsk
       && !commandAnalysisFailedReason
       && !shellDesktopAutomation
-      && !consequenceForcesClassification
-      && !argumentForcesClassification
-      && !cuaAppGrantForcesClassification
+      && !escalations.consequenceForcesClassification
+      && !escalations.argumentForcesClassification
+      && !escalations.cuaAppGrantForcesClassification
       && !this.forcePermissionHandler
-      && !unresolvedWriteTargetForcesAsk
+      && !escalations.unresolvedWriteTargetForcesAsk
       && options.preApprovedTools !== undefined
       && options.preApprovedTools.size > 0
       && toolMatchesPatternSet(executionToolName, params, options.preApprovedTools)) || nlPreapproved);
@@ -1911,15 +1958,15 @@ export class ToolExecutor {
 
     // 只读探测闸门（2b）：全部为假才跑 tryReadOnlyProbe；被挡时 readonly_probe_plan_miss 带上变量名。
     const readOnlyProbeGates = {
-      forcePermissionHandler: Boolean(this.forcePermissionHandler), nlExecPolicyPrompt: nlExecPolicy === 'prompt', readArgumentForcesClassification, protectedWriteForcesConfirmation,
-      policyForcesConfirmation, readOnlyForcesConfirmation, boundaryViolation: Boolean(boundaryViolation), unresolvedWriteTargetForcesAsk,
-      writeWithoutWorkspaceAuthority, scheduleWriteGrantRequired, consequenceForcesClassification,
-      peerOriginForcesConfirmation, launderRetryForcesAsk, shellDesktopAutomation: Boolean(shellDesktopAutomation), guardFabricAskRule: guardFabricForcesApproval && guardFabricAskRuleOnly,
+      forcePermissionHandler: Boolean(this.forcePermissionHandler), nlExecPolicyPrompt: nlExecPolicy === 'prompt', readArgumentForcesClassification: escalations.readArgumentForcesClassification, protectedWriteForcesConfirmation: escalations.actionForcesConfirmation,
+      policyForcesConfirmation: escalations.policyForcesConfirmation, readOnlyForcesConfirmation: escalations.readOnlyForcesConfirmation, boundaryViolation: Boolean(boundaryViolation), unresolvedWriteTargetForcesAsk: escalations.unresolvedWriteTargetForcesAsk,
+      writeWithoutWorkspaceAuthority: escalations.writeWithoutWorkspaceAuthority, scheduleWriteGrantRequired: escalations.scheduleWriteGrantRequired, consequenceForcesClassification: escalations.consequenceForcesClassification,
+      peerOriginForcesConfirmation: escalations.peerOriginForcesConfirmation, launderRetryForcesAsk: escalations.launderRetryForcesAsk, shellDesktopAutomation: Boolean(shellDesktopAutomation), guardFabricAskRule: escalations.guardFabricForcesApproval && escalations.guardFabricAskRuleOnly,
     };
     const readOnlyProbeDetail = boundaryViolation ? { skillName: boundaryViolation.skillName } : undefined;
     const readOnlyProbeInput = { command: String(params.command ?? ''), workingDirectory: bashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, sessionId: effectiveSessionId, runId: effectiveRunId, currentAttachments: options.currentAttachments };
     // 拓扑 ask（async_agent 后台 Bash）使下面的 P0 块整体跳过：只读探测在此单独放行，其余捷径仍被拓扑 ask 挡住。
-    if (isBashToolName(policyToolName) && params.command && !isPreApproved && guardFabricForcesApproval && !guardFabricAskRuleOnly) {
+    if (isBashToolName(policyToolName) && params.command && !isPreApproved && escalations.guardFabricForcesApproval && !escalations.guardFabricAskRuleOnly) {
       // 无人值守（cron）会话的只读授权只来自定时任务的文件夹授权，不认用户提示词里的路径：留给下游原有处理。
       const probe = await tryReadOnlyProbeBehindGates({ ...readOnlyProbeGates, unattendedSession: getPermissionModeManager().isUnattendedSession(effectiveSessionId) }, readOnlyProbeInput, readOnlyProbeDetail);
       if (probe) {
@@ -1933,7 +1980,7 @@ export class ToolExecutor {
     // exec-policy forbidden 留在放行守卫外：学来的 allow 不得放行受保护路径；用户显式
     // forbidden 无条件硬拒（forcePermissionHandler 只让路自动放行，禁止清单不得降成可批卡）。
     let isSafeCommand = false;
-    if (isBashToolName(policyToolName) && params.command && !shellDesktopAutomation && !isPreApproved && !guardFabricForcesApproval && !peerOriginForcesConfirmation && !launderRetryForcesAsk && nlExecPolicy !== 'prompt') {
+    if (isBashToolName(policyToolName) && params.command && !shellDesktopAutomation && !isPreApproved && !escalations.guardFabricForcesApproval && !escalations.peerOriginForcesConfirmation && !escalations.launderRetryForcesAsk && nlExecPolicy !== 'prompt') {
       const cmd = params.command as string;
 
       // 1. 检查 exec policy 持久化规则（forbidden 先于受保护路径熔断）
@@ -1941,7 +1988,7 @@ export class ToolExecutor {
       if (!commandAnalysisFailedReason) try {
         const policyDecision = matchEffectiveExecPolicy(cmd, effectiveSessionId);
         if (policyDecision === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
-        if (!this.forcePermissionHandler && policyDecision === 'allow' && !bashArgumentForcesClassification && !protectedWriteForcesConfirmation) {
+        if (!this.forcePermissionHandler && policyDecision === 'allow' && !escalations.bashArgumentForcesClassification && !escalations.actionForcesConfirmation) {
           isSafeCommand = true;
           logger.debug('Command allowed by exec policy', { command: cmd.substring(0, 80) });
           recordDecision(executionToolName, params, 'policy-allow', 'exec-policy', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
@@ -1951,14 +1998,14 @@ export class ToolExecutor {
       }
 
       // 2. 检查安全命令白名单
-      if (!commandAnalysisFailedReason && !this.forcePermissionHandler && !isSafeCommand && !bashArgumentForcesClassification && !protectedWriteForcesConfirmation && isKnownSafeCommand(cmd)) {
+      if (!commandAnalysisFailedReason && !this.forcePermissionHandler && !isSafeCommand && !escalations.bashArgumentForcesClassification && !escalations.actionForcesConfirmation && isKnownSafeCommand(cmd)) {
         isSafeCommand = true;
         logger.debug('Command is known safe, skipping approval', { command: cmd.substring(0, 80) });
         recordDecision(executionToolName, params, 'auto-approve', 'safe-command', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
       }
 
       // 2a. 用户刚批准删除的那几个文件，删完后的存在性检查（test/[/ls/stat 字面路径）不再出第二张卡。
-      if (!isSafeCommand && !this.forcePermissionHandler && !readArgumentForcesClassification && !protectedWriteForcesConfirmation && !policyForcesConfirmation && !readOnlyForcesConfirmation && !boundaryViolation && !unresolvedWriteTargetForcesAsk && !writeWithoutWorkspaceAuthority && !scheduleWriteGrantRequired && !consequenceForcesClassification
+      if (!isSafeCommand && !this.forcePermissionHandler && !escalations.readArgumentForcesClassification && !escalations.actionForcesConfirmation && !escalations.policyForcesConfirmation && !escalations.readOnlyForcesConfirmation && !boundaryViolation && !escalations.unresolvedWriteTargetForcesAsk && !escalations.writeWithoutWorkspaceAuthority && !escalations.scheduleWriteGrantRequired && !escalations.consequenceForcesClassification
         && isApprovedRmVerifyProbe(cmd, bashWorkingDirectory, effectiveSessionId)) {
         isSafeCommand = true;
         recordDecision(executionToolName, params, 'auto-approve', 'approved-rm-verify-probe', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
@@ -1982,8 +2029,8 @@ export class ToolExecutor {
       //    confirmationGate 的 HIGH_RISK_PATTERNS 仍独立生效，最高危命令保留确认。
       if (
         !commandAnalysisFailedReason && !this.forcePermissionHandler && !isSafeCommand
-        && !argumentForcesClassification
-        && !protectedWriteForcesConfirmation
+        && !escalations.argumentForcesClassification
+        && !escalations.actionForcesConfirmation
         && getShellSafetyMode() === 'lenient'
       ) {
         const lenientCheck = commandValidation ?? validateCommand(cmd);
@@ -1993,7 +2040,7 @@ export class ToolExecutor {
           recordDecision(executionToolName, params, 'auto-approve', 'lenient-mode', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
         }
       }
-    } else if (isBashToolName(policyToolName) && params.command && !(guardFabricForcesApproval && !guardFabricAskRuleOnly)) {
+    } else if (isBashToolName(policyToolName) && params.command && !(escalations.guardFabricForcesApproval && !escalations.guardFabricAskRuleOnly)) {
       noteReadOnlyProbeSkipped({ ...readOnlyProbeGates, isPreApproved }, readOnlyProbeInput, { ...readOnlyProbeDetail, shortCircuit: 'p0-block-skipped' });
     }
     if (deferredRepeatedAnalysisDenial) return deferredRepeatedAnalysisDenial();
@@ -2006,20 +2053,20 @@ export class ToolExecutor {
     // 与 isPreApproved 同口径：用户显式配的确认（ask 规则 / always_confirm / readOnly）
     // 和其余强制升档信号不能被绕过；只有 boundaryViolation / writeWithoutWorkspaceAuthority
     // 这两个默认 ask 是本单有意放行的。
-    const roleOwnMemoryUnattendedAllow = !scheduleWriteGrantRequired && !nlForcesAsk
-      && !guardFabricForcesApproval
-      && !protectedWriteForcesConfirmation
-      && !peerOriginForcesConfirmation
-      && !launderRetryForcesAsk
+    const roleOwnMemoryUnattendedAllow = !escalations.scheduleWriteGrantRequired && !escalations.nlForcesAsk
+      && !escalations.guardFabricForcesApproval
+      && !escalations.actionForcesConfirmation
+      && !escalations.peerOriginForcesConfirmation
+      && !escalations.launderRetryForcesAsk
       && !commandAnalysisFailedReason
       && !shellDesktopAutomation
-      && !consequenceForcesClassification
-      && !argumentForcesClassification
-      && !cuaAppGrantForcesClassification
+      && !escalations.consequenceForcesClassification
+      && !escalations.argumentForcesClassification
+      && !escalations.cuaAppGrantForcesClassification
       && !this.forcePermissionHandler
-      && !unresolvedWriteTargetForcesAsk
-      && !policyForcesConfirmation
-      && !readOnlyForcesConfirmation
+      && !escalations.unresolvedWriteTargetForcesAsk
+      && !escalations.policyForcesConfirmation
+      && !escalations.readOnlyForcesConfirmation
       && isUnattendedRoleOwnMemoryWrite({
       toolName: executionToolName,
       params,
@@ -2043,11 +2090,9 @@ export class ToolExecutor {
     // 文件」的占位符/Markdown 残留补轮——批准即拍板，不重写、不重弹同一张审批卡。
     let userApproved = false;
     let userEditedKeys: string[] = [];
-    if ((toolDef.requiresPermission || scheduleWriteGrantRequired || readArgumentForcesClassification || cuaAppGrantForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || (guardFabricForcesApproval && (guardFabricAskRuleOnly || guardFabricGate.protectedConnectorRead)) || nlForcesAsk) && (scheduleWriteGrantRequired || commandAnalysisFailedReason || this.forcePermissionHandler || writeWithoutWorkspaceAuthority || guardFabricForcesApproval || protectedWriteForcesConfirmation || policyForcesConfirmation || unresolvedWriteTargetForcesAsk || boundaryViolation || readOnlyForcesConfirmation || shellDesktopAutomation || consequenceForcesClassification || argumentForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || nlForcesAsk || (!isPreApproved && !isSafeCommand)) && !roleOwnMemoryUnattendedAllow) {
+    if ((toolDef.requiresPermission || fullAccessReason || escalations.scheduleWriteGrantRequired || escalations.readArgumentForcesClassification || escalations.cuaAppGrantForcesClassification || escalations.peerOriginForcesConfirmation || escalations.launderRetryForcesAsk || (escalations.guardFabricForcesApproval && (escalations.guardFabricAskRuleOnly || guardFabricGate.protectedConnectorRead)) || escalations.nlForcesAsk) && (escalations.scheduleWriteGrantRequired || commandAnalysisFailedReason || this.forcePermissionHandler || escalations.writeWithoutWorkspaceAuthority || escalations.guardFabricForcesApproval || escalations.actionForcesConfirmation || escalations.policyForcesConfirmation || escalations.unresolvedWriteTargetForcesAsk || boundaryViolation || escalations.readOnlyForcesConfirmation || shellDesktopAutomation || escalations.consequenceForcesClassification || escalations.argumentForcesClassification || escalations.peerOriginForcesConfirmation || escalations.launderRetryForcesAsk || escalations.nlForcesAsk || (!isPreApproved && !isSafeCommand)) && !roleOwnMemoryUnattendedAllow) {
       // P1: Auto-approve classifier — 规则+LLM 自动判断安全性
       let needsUserApproval = true;
-      // 信任边界 ask（W3 写边界）→ forceConfirm：终审层便利放行必须让路（同 directory_access）。
-      let boundaryAskForcesConfirmation = false;
       let localConnectorCreateAsk = false;
       const exactCommandTarget = commandGrantTarget(executionToolName, params);
       const browserSessionGrant = await resolveBrowserSessionGrant(executionToolName, params, context);
@@ -2089,12 +2134,12 @@ export class ToolExecutor {
           guardFabricTraceStep.reason,
         );
       }
-      if (protectedWriteForcesConfirmation) {
+      if (escalations.actionForcesConfirmation) {
         traceBuilder.addStep(
           'policy_enforcer',
-          'protected_write_path',
+          fullAccessReason ?? 'protected_write_path',
           'ask',
-          'Protected write path requires confirmation',
+          fullAccessReason ? permissionReasonText(fullAccessReason) : 'Protected write path requires confirmation',
         );
       }
       if (commandAnalysisFailedReason) {
@@ -2104,7 +2149,7 @@ export class ToolExecutor {
           sourceMessageId: options.sourceMessageId, runId: effectiveRunId,
           ledgerOrigin: this.ledgerOrigin, auditEnabled: this.auditEnabled, hookManager: options.hookManager,
         });
-      } else if (!guardFabricForcesApproval || guardFabricAskRuleOnly || isBashToolName(policyToolName)) {
+      } else if (!escalations.guardFabricForcesApproval || escalations.guardFabricAskRuleOnly || isBashToolName(policyToolName)) {
         try {
           // 三分支解析 + readOnly/档位改写规则见 toolPermissionClassification.ts
           // Protected write means "cannot auto-approve", not "skip the classifier".
@@ -2118,31 +2163,21 @@ export class ToolExecutor {
             toolDefinition: toolDef,
             policyToolName,
             params,
-            policyForcesConfirmation,
-            unresolvedWriteTargetForcesAsk,
+            policyForcesConfirmation: escalations.policyForcesConfirmation,
+            unresolvedWriteTargetForcesAsk: escalations.unresolvedWriteTargetForcesAsk,
             boundaryViolation,
             workingDirectory: canonicalBashWorkingDirectory,
             workspaceRoot,
             permissionLevel: toolDef.permissionLevel,
             permStartTime,
-            readOnlyForcesConfirmation,
+            readOnlyForcesConfirmation: escalations.readOnlyForcesConfirmation,
             sessionPermissionMode,
-            peerOriginForcesConfirmation,
-            launderRetryForcesAsk,
+            fullAccessReason: fullAccessReason ?? null,
+            peerOriginForcesConfirmation: escalations.peerOriginForcesConfirmation,
+            launderRetryForcesAsk: escalations.launderRetryForcesAsk,
             directiveMemoryWrite: classifierDirectiveAuthorization,
-            browserSubmitProbe: async () => {
-              const {
-                getManagedBrowserProviderAdapter,
-                surfaceIdentityFromToolContext,
-              } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
-              const surfaceIdentity = surfaceIdentityFromToolContext(context);
-              if (surfaceIdentity) {
-                return getManagedBrowserProviderAdapter().probeBrowserService(surfaceIdentity);
-              }
-              const { browserPool } = await import('../services/infra/browserPool');
-              return browserPool.peek(context.agentId);
-            },
-          }), readOnlyLookupAsk);
+            browserSubmitProbe: () => probeApprovalBrowser(context),
+          }), escalations.readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
           // B2 无人值守停车 / B4 target 授权与审计消费）。此处入 traceBuilder 覆盖 deny/ask 路径；
           // approve 路径另建 builder（见下），故其单独补一条。
@@ -2156,12 +2191,12 @@ export class ToolExecutor {
           }
           if (
             classification.decision === 'approve'
-            && !scheduleWriteGrantRequired
+            && !escalations.scheduleWriteGrantRequired
             && !this.forcePermissionHandler
-            && !protectedWriteForcesConfirmation
-            && !guardFabricForcesApproval
+            && !escalations.actionForcesConfirmation
+            && !escalations.guardFabricForcesApproval
             && !computerApp
-            && !nlForcesAsk
+            && !escalations.nlForcesAsk
           ) {
             logger.info('Auto-approved by classifier', {
               tool: executionToolName,
@@ -2170,6 +2205,8 @@ export class ToolExecutor {
               cached: classification.cached,
             });
             needsUserApproval = false;
+            context.approvedToolCall = fullAccessTerminalClassifierApproval(sessionPermissionMode, executionToolName, params)
+              ?? context.approvedToolCall;
             let trace: import('../../shared/contract/decisionTrace').DecisionTrace | undefined;
             if (classification.external || classification.traceStep) {
               const approveTrace = createTraceBuilder(executionToolName);
@@ -2245,8 +2282,9 @@ export class ToolExecutor {
                 deterministicAskReason = classification.reason;
               }
             }
+            // 信任边界 ask（W3 写边界）→ forceConfirm：终审层便利放行必须让路（同 directory_access）。
             if (classification.trustBoundary) {
-              boundaryAskForcesConfirmation = true;
+              escalations.boundaryAskForcesConfirmation = true;
               // Only an exact saved preset can satisfy the ordinary local-create ask.
               localConnectorCreateAsk = !pluginOrigin && isLocalConnectorCreate(executionToolName)
                 && classification.traceStep?.rule === CONNECTOR_EXTERNAL_WRITE_RULE;
@@ -2293,16 +2331,18 @@ export class ToolExecutor {
       // fail-open 语义，只记录 debug 并按“不强制确认”处理。
       let confirmationPreview: ConfirmationPreview | undefined;
       let confirmationRiskLevel: 'low' | 'medium' | 'high' = 'low';
-      let shouldForceConfirm = false;
       try {
         const gate = getConfirmationGate();
-        confirmationPreview = gate.buildPreview(executionToolName, params, {
+        const previewArgs = needsUserApproval
+          ? await browserReferencePreviewArgs(executionToolName, params, context)
+          : params;
+        confirmationPreview = gate.buildPreview(executionToolName, previewArgs, {
           workspaceRoot: this.runtimeWorkspace,
           delegationTargetTitle: executionToolName === 'delegate_session'
             ? resolveDelegationApprovalTarget(params, effectiveSessionId) : undefined,
         });
         confirmationRiskLevel = gate.assessRiskLevel(executionToolName, params);
-        shouldForceConfirm = gate.shouldConfirm(
+        escalations.shouldForceConfirm = gate.shouldConfirm(
           {
             toolName: executionToolName,
             params,
@@ -2314,19 +2354,19 @@ export class ToolExecutor {
       } catch (error) {
         confirmationPreview = undefined;
         confirmationRiskLevel = 'low';
-        shouldForceConfirm = false;
+        escalations.shouldForceConfirm = false;
         logger.debug('ConfirmationGate preview error:', error);
       }
       const blockedExceptBoundary = Boolean(commandAnalysisFailedReason) || classifierFailedReason !== undefined
-          || guardFabricForcesApproval || protectedWriteForcesConfirmation
-          || policyForcesConfirmation || unresolvedWriteTargetForcesAsk
-          || Boolean(boundaryViolation) || readOnlyForcesConfirmation
-          || peerOriginForcesConfirmation || launderRetryForcesAsk
-          || nlForcesAsk || Boolean(cuaSensitiveStep)
+          || escalations.guardFabricForcesApproval || escalations.actionForcesConfirmation
+          || escalations.policyForcesConfirmation || escalations.unresolvedWriteTargetForcesAsk
+          || Boolean(boundaryViolation) || escalations.readOnlyForcesConfirmation
+          || escalations.peerOriginForcesConfirmation || escalations.launderRetryForcesAsk
+          || escalations.nlForcesAsk || Boolean(cuaSensitiveStep)
           || Boolean(deterministicAskReason) || this.forcePermissionHandler
-          || scheduleWriteGrantRequired
-          || shouldForceConfirm;
-      const preAskBlocked = blockedExceptBoundary || boundaryAskForcesConfirmation;
+          || escalations.scheduleWriteGrantRequired
+          || escalations.shouldForceConfirm;
+      const preAskBlocked = blockedExceptBoundary || escalations.boundaryAskForcesConfirmation;
       // 停靠前已确认、从未执行的同一调用（一次性凭证）：确认与执行仍一对一，不算给信任边界开例外。
       const parkedApproval = needsUserApproval ? resolveParkedCallApproval({
         toolName: executionToolName, params, sessionId: effectiveSessionId, runId: effectiveRunId,
@@ -2339,7 +2379,7 @@ export class ToolExecutor {
         standingGrantTarget, commandGrantTarget: commandGrantKey(executionToolName, exactCommandTarget, effectiveSessionId, params),
         browserSessionTarget: browserSessionGrant?.target,
         computerApp,
-        blocked: blockedExceptBoundary || (boundaryAskForcesConfirmation && !localConnectorCreateAsk),
+        blocked: blockedExceptBoundary || (escalations.boundaryAskForcesConfirmation && !localConnectorCreateAsk),
         connectorPresetParams: pluginOrigin ? undefined : params, connectorPresetOnly: localConnectorCreateAsk,
       }) : null);
       if (preAsk) {
@@ -2360,6 +2400,10 @@ export class ToolExecutor {
         commandRiskUnknown ? 'unknown' : knownAskCommandRisk,
         effectiveSessionId,
       );
+      if (fullAccessReason) {
+        permissionRequest.reasonCode = fullAccessReason;
+        permissionRequest.reason = permissionReasonText(fullAccessReason);
+      }
       // 上传 / 临时路径的位置词只由 host 按真实根判定；details 含整份模型参数，先清掉同名键防伪造。
       const decorated = await decorateApprovalRequest(permissionRequest, {
         params,
@@ -2367,7 +2411,7 @@ export class ToolExecutor {
         policyToolName,
         requestedToolName,
         commandValidation,
-        scheduleWriteGrantRequired,
+        scheduleWriteGrantRequired: escalations.scheduleWriteGrantRequired,
         scheduledWrite,
         pluginOrigin,
         pluginId,
@@ -2395,38 +2439,38 @@ export class ToolExecutor {
       // 写入/执行必须逐次真人确认，且不写入/不消费权限记忆。
       // 信任边界 ask（W3 写边界）同样让路：2026-08-13 真机事故里 devModeAutoApprove
       // 把 $HOME 写边界 ask 自动批掉、文件真落盘。
-      if (readOnlyForcesConfirmation || guardFabricForcesApproval || boundaryAskForcesConfirmation || protectedWriteForcesConfirmation || unresolvedWriteTargetForcesAsk || subagentForcesConfirmation || nlForcesAsk) {
+      if (escalations.readOnlyForcesConfirmation || escalations.guardFabricForcesApproval || escalations.boundaryAskForcesConfirmation || escalations.actionForcesConfirmation || escalations.unresolvedWriteTargetForcesAsk || escalations.subagentForcesConfirmation || escalations.nlForcesAsk) {
         permissionRequest.forceConfirm = true;
         // 返修 r2：记录 forceConfirm 的成因形态。W3 写边界 ask 是唯一成因（且无 peer
         // 触发）时标 boundary-only——定时任务写授权只放行这一种 forceConfirm，其余成因
         // （只读档/guardFabric/保护路径/不确定目标/peer 触发/确认门）照旧人工。
         if (
-          boundaryAskForcesConfirmation
-          && !nlForcesAsk && !subagentForcesConfirmation
-          && !readOnlyForcesConfirmation
-          && !guardFabricForcesApproval
-          && !protectedWriteForcesConfirmation
-          && !unresolvedWriteTargetForcesAsk
-          && !peerOriginForcesConfirmation
+          escalations.boundaryAskForcesConfirmation
+          && !escalations.nlForcesAsk && !escalations.subagentForcesConfirmation
+          && !escalations.readOnlyForcesConfirmation
+          && !escalations.guardFabricForcesApproval
+          && !escalations.actionForcesConfirmation
+          && !escalations.unresolvedWriteTargetForcesAsk
+          && !escalations.peerOriginForcesConfirmation
         ) {
           permissionRequest.forceConfirmBoundaryOnly = true;
         }
       }
       // 查询前免确认关闭：autoApprove.read 等便利放行不得吞掉这张卡。
-      if (readOnlyLookupAsk) {
+      if (escalations.readOnlyLookupAsk) {
         permissionRequest.forceConfirm = true;
         permissionRequest.forceConfirmBoundaryOnly = false;
       }
       // N-PERM-NL-RULES-K2 handback：卡面/收件箱换「我做完了 / 让 Neo 做这一次」，裁决也走 user_did_it。
       if (nlRule.kind === 'handback') permissionRequest.handback = true;
-      if (unresolvedWriteTargetForcesAsk) {
+      if (escalations.unresolvedWriteTargetForcesAsk) {
         permissionRequest.reasonCode = PermissionRequestReason.UncertainWriteTargetWithPathDeny;
       }
 
       // ADR-067 D3：peer 消息触发的写/执行逐次真人确认（devModeAutoApprove /
       // autoApprove[level] / 权限记忆 / CLI auto 档全部对 forceConfirm 让路，与 B1 同机制），
       // 审批负载标明「此动作由 agent X 的消息触发」。
-      if (peerOriginForcesConfirmation) {
+      if (escalations.peerOriginForcesConfirmation) {
         permissionRequest.forceConfirm = true;
         permissionRequest.details.triggeredByAgentMessage = {
           senderAgentId: turnPeerOrigin?.senderAgentId,
@@ -2459,7 +2503,7 @@ export class ToolExecutor {
         permissionRequest.details.preview = confirmationPreview;
         if (executionToolName === 'delegate_session') permissionRequest.reason = confirmationPreview.summary;
       }
-      if (shouldForceConfirm) {
+      if (escalations.shouldForceConfirm) {
         permissionRequest.forceConfirm = true;
         // 确认门也是 forceConfirm 成因之一：boundary-only 标记必须摘掉（返修 r2）。
         permissionRequest.forceConfirmBoundaryOnly = false;
@@ -2642,7 +2686,7 @@ export class ToolExecutor {
         // forceConfirm 请求自动拒绝（fail-closed）。泛用的 "Permission denied by user"
         // 在该路径是误导——给模型可转述的真实原因与出路。
         // 通话态曾有一条专用文案分支，2026-07-29 通话不再钳档后它已死（见 readOnlyDenialError）。
-        const defaultDenialReason = readOnlyForcesConfirmation && denialSource !== 'goal-sticky-host'
+        const defaultDenialReason = escalations.readOnlyForcesConfirmation && denialSource !== 'goal-sticky-host'
           ? readOnlyDenialError(executionToolName)
           : permissionDenialError(executionToolName, denialSource, computerApp);
         const hostReason = ask.message
@@ -2795,7 +2839,7 @@ export class ToolExecutor {
           workspaceScope: this.runContext?.workspaceScope,
         };
       }, this.executionCwd);
-      // Terminal input may bypass its inner ask only with user approval or a matching 24h grant.
+      // Preserve terminal approvals already recorded; connector reads retain their own gate.
       if (executionToolName !== 'terminal_write' && (isPreApproved || !isNativeReadOnlyConnectorTool(executionToolName))) {
         context.approvedToolCall = {
           toolName: executionToolName,

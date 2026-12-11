@@ -13,6 +13,7 @@ import { redactCredentialText } from '@shared/security/secretPatterns';
 import { Badge } from '../primitives/Badge';
 import { Button } from '../primitives/Button';
 import { Eye, EyeOff } from 'lucide-react';
+import { fullAccessReasonText } from '../../i18n/decisionCard';
 import { useI18n } from '../../hooks/useI18n';
 import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -53,7 +54,7 @@ const WEB_ACTION_FIELDS: Record<string, WebActionField> = {
   dialogPromptText: 'dialogText', dialogAction: 'dialogAction',
   task: 'task', key: 'key', url: 'url', destinationTargetRef: 'destination',
 };
-function webActionRows(diff: string | undefined): Array<{ field: WebActionField | null; key: string; value: string }> {
+function webActionRows(diff: string | undefined, action: unknown): Array<{ field: WebActionField | null; key: string; value: string }> {
   const rows: Array<{ field: WebActionField | null; key: string; value: string }> = [];
   const seen = new Set<string>();
   for (const line of (diff ?? '').split('\n')) {
@@ -63,6 +64,10 @@ function webActionRows(diff: string | undefined): Array<{ field: WebActionField 
     const value = line.slice(at + 1).trim();
     if (!value || key === 'action') continue;
     const field = WEB_ACTION_FIELDS[key] ?? null;
+    // Continuation lines belong to the previous value. Older previews may
+    // still carry the opaque snapshot ID in place of a label.
+    if ((action === 'click' || action === 'type') && field === 'target'
+      && (/^\s/u.test(line) || /\btref_[\w-]+/iu.test(value))) continue;
     const dedupe = `${field ?? key}\u0000${value}`;
     if (seen.has(dedupe)) continue;   // ref 与 targetRef 同值时只上一行
     seen.add(dedupe);
@@ -157,13 +162,13 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { kind, consequence, dedicatedBrowserCard } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
+  const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
+  const browserSite = browser?.target ? browser.target.slice(browser.target.indexOf('@') + 1) : undefined;
+  const formSubmitReason = browser && !browserSite ? formatBrowserFormSubmitReason(request, browserCopy) : null;
   if (browser && dedicatedBrowserCard) {
-    const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
-    const site = browser.target?.slice(browser.target.indexOf('@') + 1);
-    const formSubmitReason = !site ? formatBrowserFormSubmitReason(request, copy) : null;
     return <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
-      {!site ? (formSubmitReason ?? copy.unresolved) : browser.previousOrigins.length > 0
-        ? copy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', site)
+      {!browserSite ? (formSubmitReason ?? browserCopy.unresolved) : browser.previousOrigins.length > 0
+        ? browserCopy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', browserSite)
         : null}
     </p>;
   }
@@ -235,6 +240,11 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       {peerOriginNotice}
       {pluginOriginNotice}
       {externalScopeNotice}
+      {formSubmitReason && (
+        <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
+          {formSubmitReason}
+        </p>
+      )}
       {!hideConsequence && consequence && (
         <p className={`text-xs leading-5 ${type === 'dangerous_command' || request.dangerLevel === 'danger' ? 'text-badge-danger' : 'text-zinc-400'}`} data-testid="permission-consequence">
           {consequence}
@@ -326,7 +336,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
             </div>
           )}
-          {kind === 'web_action' && webActionRows(details.preview.diff).map((row, index) => (
+          {kind === 'web_action' && webActionRows(details.preview.diff, details.action).map((row, index) => (
             <DetailItem
               key={`${index}-${row.key}`}
               label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
@@ -373,7 +383,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       )}
       {developerMode && request.reasonCode && !request.decisionTrace && (
         <p className="text-[10px] text-zinc-500" data-testid="developer-permission-reason">
-          {permissionReasonText(request.reasonCode)}
+          {fullAccessReasonText(request.reasonCode, t.decisionCard.permission.fullAccessReasons)
+            ?? permissionReasonText(request.reasonCode)}
         </p>
       )}
     </div>

@@ -23,8 +23,8 @@ import type { PermissionRequest, ApprovalLevel } from './types';
 import type { PermissionRequest as ContractPermissionRequest, PermissionResponse } from '@shared/contract';
 import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
-import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { describeApproval } from './describeApproval';
+import { fullAccessReasonText } from '../../i18n/decisionCard';
 import { useI18n } from '../../hooks/useI18n';
 import { useActivationClickGuard } from '../../hooks/useActivationClickGuard';
 import ipcService from '../../services/ipcService';
@@ -477,7 +477,7 @@ export function PermissionCard({
   const deleteName = singleFileDeleteName(request);
   const shellTitle = deleteName ? p.titleDeleteFile.replace('{name}', () => deleteName) : p.titleCommand;
   const title = handback
-    ? NL_RULE_K2_TEXT.card.title
+    ? p.handback.title
     : connector ? p.titleExternal : (sandboxEscalation
     ? p.sandboxEscalationTitle
     : described.dedicatedBrowserCard
@@ -507,9 +507,9 @@ export function PermissionCard({
       ? <ListTodo size={20} />
       : editable ? <Mail size={20} /> : described.icon;
   const question = handback
-    ? NL_RULE_K2_TEXT.card.question
+    ? p.handback.question
     : connectorQuestion ?? (sandboxEscalation
-    ? sandboxEscalationQuestion(request.reason, permissionSummary(request, t))
+    ? sandboxEscalationQuestion(request.reason, permissionSummary(request, t, language))
     : appGrantCard && !isDangerous
     ? p.computerApp.question.replace('{app}', request.details.targetApp?.name ?? '')
     : isMeetingCreate
@@ -537,6 +537,7 @@ export function PermissionCard({
   // 卡面只留一行真有后果的话，而且只用这类卡自己的那句（describeApproval 给的），不跨类套用：
   // 命令 / 文件 / 网络卡已收窄到删除、覆盖、工作区外写入、外发、高危或判不出风险的命令；
   // 网页上点击输入、交文件、读剪贴板和授权其他文件夹本身就是外发或越界。读取范围、通用提示留在详情里。
+  const fullAccessReason = fullAccessReasonText(request.reasonCode, t.decisionCard.permission.fullAccessReasons);
   const faceConsequence = quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
   const showDangerBadge = safeDefaultDeny && (!quietFace || (request !== null && isHighRiskCommandRequest(request)));
   const headerEnd = showDangerBadge || pendingHeaderEnd ? (
@@ -551,8 +552,8 @@ export function PermissionCard({
   ) : undefined;
   const visibleOptions: DecisionOption[] = handback
     ? [
-        { id: 'user_did_it', label: NL_RULE_K2_TEXT.card.userDidIt, description: NL_RULE_K2_TEXT.card.userDidItDesc, shortcut: 'y' },
-        { id: 'once', label: NL_RULE_K2_TEXT.card.letNeoOnce, description: NL_RULE_K2_TEXT.card.letNeoOnceDesc },
+        { id: 'user_did_it', label: p.handback.userDidIt, description: p.handback.userDidItDesc, shortcut: 'y' },
+        { id: 'once', label: p.handback.letNeoOnce, description: p.handback.letNeoOnceDesc },
       ]
     : sandboxEscalation
     ? [
@@ -644,6 +645,7 @@ export function PermissionCard({
       quietFace={quietFace}
       faceContent={<>
         <UserRequestQuote details={editable ? { ...request.details, userRequest: undefined } : request.details} labels={p} />
+        {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
         {faceConsequence && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
@@ -661,7 +663,7 @@ export function PermissionCard({
           {/* N-PERM-NL-RULES-K2 handback：两种选择都不算失败，任务会继续往下走 */}
           {handback && (
             <p className="text-xs leading-relaxed text-zinc-400" data-testid="handback-note">
-              {NL_RULE_K2_TEXT.card.note}
+              {p.handback.note}
             </p>
           )}
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}

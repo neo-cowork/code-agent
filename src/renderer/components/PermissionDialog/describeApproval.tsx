@@ -69,6 +69,13 @@ const FILE_TITLE_KEY = {
 const CALENDAR_READ_ACTIONS = new Set(['list_events', 'list_calendars']);
 
 const WEB_OPEN_ACTIONS = new Set(['open', 'navigate', 'new_tab', 'newTab']);
+// 宿主站点解析表（browserSessionGrant.ts ACTIONS）之外、真正在网页上点击/输入/交互的动作：
+// 站点永远解析不出，离开专属卡的「无法确认当前网站」，改走通用网页操作卡展示输入内容/目标元素。
+// 窗口与标签控制（close_window / nav_back / nav_forward / refresh / switchTab / 无 url 的 newTab）
+// 不是「在网页上点击或输入」，继续留在专属卡，避免把关窗/切标签误导成点击/输入。
+const PAGE_INTERACTION_ACTIONS = new Set([
+  'click', 'click_text', 'type', 'press_key', 'scroll', 'hover', 'drag', 'fill_form', 'execute_goal',
+]);
 
 function isShellRequest(request: PermissionRequest): boolean {
   if (request.type === 'dangerous_command') return true;
@@ -227,14 +234,18 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
 export function describeApproval(
   request: PermissionRequest,
   t: Translations,
-  language: Language = 'zh',
+  language: Language,
   pathContext?: ApprovalPathContext,
 ): ApprovalDescription {
   const described = describeKind(request, t, language, pathContext);
   const grant = request.details.browserSessionGrant;
   // 站点已解析的授权卡（按站点问句）保持专属文案；站点未解析的网页导航只说「访问这个网址」，
   // 不再借专属卡的「无法确认当前网站」。
-  const dedicatedBrowserCard = Boolean(grant) && !(described.kind === 'web_open' && !grant?.target);
+  // 站点永远解析不出的页面动作（点击/输入等）同理：专属卡只会说「无法确认当前网站」，要改走通用网页操作卡，
+  // 把要输入的文字和目标元素摆给用户。
+  const unresolvablePageAction = described.kind === 'web_action' && !grant?.target
+    && PAGE_INTERACTION_ACTIONS.has(String(request.details.action ?? ''));
+  const dedicatedBrowserCard = Boolean(grant) && !(described.kind === 'web_open' && !grant?.target) && !unresolvablePageAction;
   return dedicatedBrowserCard
     ? { ...described, question: permissionSummary(request, t, language), dedicatedBrowserCard }
     : { ...described, dedicatedBrowserCard };

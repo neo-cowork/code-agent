@@ -141,12 +141,16 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v178: honor user background refusal on foreground turns and denied-tool retries without auto-handoff or capability-boundary excuses.
 // sys-v179: same ticket, prereview r1: narrow stay-in-foreground detection to imperative non-negated clauses and scope refusal guidance to handoff-eligible foreground denials.
 // sys-v180: remove the unreachable gui_agent schema with its unused SDK.
-// sys-v182: sleep_until / wake_on / wake_on_event join the plain-chat foreground tool list (allowInTextForeground); the foreground brain block gains rule 3d on when to use them.
-// sys-v183: sleep_until takes a relative request as an ISO 8601 duration (PT2H) that the host converts, and its result gives the local wake time.
-// sys-v184: foreground rule 3d says only the timed wake (sleep_until) is cancelled by a new message, automation waits stay, and setting a wake needs no task list.
-// sys-v185: self-wake tool results state what to tell the user: sleep_until gives the local time "while Neo is running" and that a new message cancels it; wake_on / wake_on_event say a new message does not cancel the wait.
-// sys-v186: the sleep_until result drops the time-zone id and asks for everyday wording; the self-wake reason says the user sees it on the approval card (no paths, time-zone names or timestamps).
-export const PROMPT_VERSION = 'sys-v186' as const;
+// sys-v183: integrate main's tool removal with the memory path and save guidance.
+// sys-v184: require the first write before acknowledging a saved preference.
+// sys-v186: compact memory guidance after main integration.
+// sys-v187: mail_send accepts inReplyTo and references so a follow-up nudge stays in the original exchange.
+// sys-v188: sleep_until / wake_on / wake_on_event join the plain-chat foreground tool list (allowInTextForeground); the foreground brain block gains rule 3d on when to use them.
+// sys-v189: sleep_until takes a relative request as an ISO 8601 duration (PT2H) that the host converts, and its result gives the local wake time.
+// sys-v190: foreground rule 3d says only the timed wake (sleep_until) is cancelled by a new message, automation waits stay, and setting a wake needs no task list.
+// sys-v191: self-wake tool results state what to tell the user: sleep_until gives the local time "while Neo is running" and that a new message cancels it; wake_on / wake_on_event say a new message does not cancel the wait.
+// sys-v192: the sleep_until result drops the time-zone id and asks for everyday wording; the self-wake reason says the user sees it on the approval card (no paths, time-zone names or timestamps).
+export const PROMPT_VERSION = 'sys-v192' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

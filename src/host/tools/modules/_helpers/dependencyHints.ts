@@ -24,7 +24,7 @@ export const TOOL_DEPENDENCY_HINTS = {
     missing: '支持 PDF/文件输入的视觉模型配置',
     why: 'PDF 解析需要模型能直接读取 PDF 或文件输入；普通文本模型 key 不等于 PDF 解析能力。',
     acceptedConfig: [
-      '当前 read_pdf 实现暂只识别 OpenRouter 路径：模型设置里的 OpenRouter key，或环境变量 OPENROUTER_API_KEY。',
+      '当前 read_pdf 实现暂只识别 OpenRouter 路径：模型设置里的 OpenRouter key（或环境变量 OPENROUTER_API_KEY），并在 OpenRouter 下启用至少一个能看图的模型（免费模型优先使用）。',
       '如果已经配置了其他支持 PDF 的视觉模型，当前版本还不会自动复用，这是工具实现限制。',
     ],
   }),
