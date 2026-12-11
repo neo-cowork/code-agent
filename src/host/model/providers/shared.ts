@@ -650,9 +650,11 @@ export function convertToClaudeMessages(messages: ModelMessage[]): ClaudeMessage
       result.push({ role: m.role as ClaudeMessage['role'], content: m.content });
     } else {
       const filtered = m.content.filter((part) => part.type !== 'compaction');
+      // Preserve an originally empty block array so adjacent user text still merges as a block.
+      const removedAllBlocks = m.content.length > 0 && filtered.length === 0;
       result.push({
         role: m.role as ClaudeMessage['role'],
-        content: filtered.length > 0 ? (filtered as unknown as ClaudeContentBlock[]) : '',
+        content: removedAllBlocks ? '' : (filtered as unknown as ClaudeContentBlock[]),
       });
     }
   }
