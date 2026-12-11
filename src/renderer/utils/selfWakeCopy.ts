@@ -27,7 +27,7 @@ export function selfWakeWhen(until: unknown, t: Translations): { kind: 'at' | 'i
   }
   const ms = Date.parse(raw);
   // 合法时间的格式与界面语言无关（YYYY/MM/DD HH:mm），语言只影响非法值兜底，这里到不了。
-  return Number.isNaN(ms) ? undefined : { kind: 'at', text: formatDateTime(ms) };
+  return Number.isNaN(ms) ? undefined : { kind: 'at', text: formatDateTime(ms, 'zh') };
 }
 
 /** 步骤行：设唤醒的请求 / 进行 / 完成 / 失败句，带上何时回来或等哪个自动化。 */

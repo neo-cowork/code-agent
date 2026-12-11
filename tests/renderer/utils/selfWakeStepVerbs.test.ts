@@ -13,10 +13,10 @@ import { en } from '../../../src/renderer/i18n/en';
 const STATUSES: ToolStepStatus[] = ['pending-approval', 'running', 'completed', 'failed'];
 const AT = '2026-12-05T09:00:00-08:00';
 
-describe.each([['zh', zh], ['en', en]] as const)('自唤醒步骤句（%s）', (_language, t) => {
+describe.each([['zh', zh], ['en', en]] as const)('自唤醒步骤句（%s）', (language, t) => {
   const forms = t.toolStepHumanize.selfWake;
   const twoHours = t.toolStepHumanize.selfWakeDurationUnits.hour.other.replace('{n}', '2');
-  const at = formatDateTime(Date.parse(AT));
+  const at = formatDateTime(Date.parse(AT), language);
   const cases = [
     { label: 'sleep_until 绝对时间', name: 'sleep_until', args: { until: AT, reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].at.replace('{when}', at) },
     { label: 'sleep_until PT2H', name: 'sleep_until', args: { until: 'PT2H', reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].in.replace('{when}', twoHours) },
