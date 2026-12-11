@@ -261,11 +261,14 @@ describe.each([
         createdAt: 1, updatedAt: 1, modelConfig: { provider: 'openai', model: 'test' },
       }],
     });
-    render(<ChatView />);
     if (body) {
-      act(() => accumulator.appendDelta(draft.id, { content: body }));
-      expect(await screen.findByText(/Lantern Coffee/u)).toBeTruthy();
+      const entries = {
+        [draft.id]: { contentDelta: body, reasoningDelta: '', updatedAt: snapshot.timestamp },
+      };
+      useStreamingMessageAccumulatorStore.setState({ entries, visibleEntries: entries });
     }
+    render(<ChatView />);
+    if (body) expect(await screen.findByText(/Lantern Coffee/u)).toBeTruthy();
     expect(screen.queryByTestId('stream-interruption-decision')).toBeNull();
     fireEvent.click(screen.getByTestId('composer-stop-button'));
     expect(transport.invoke).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_CANCEL, { sessionId: snapshot.sessionId, runId: snapshot.runId });
