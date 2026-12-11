@@ -12,7 +12,8 @@ import { permissionModeAutoApproves, type PermissionMode } from '../permissions/
 import { resolveSessionPermissionMode } from '../tools/toolPermissionClassification';
 import { mustAskUnderAcceptEdits } from '../tools/externalSideEffect';
 import { isAgentWorktreePath } from './agentWorktreePath';
-import { isTaskOutputFileWriteAuthorized } from '../tools/fileWriteClassification';
+import { isFullAccessOrdinaryFileWrite, isTaskOutputFileWriteAuthorized } from '../tools/fileWriteClassification';
+import { resolveToolAlias } from '../services/toolSearch/deferredTools';
 import type { ToolExecutionRequest } from './subagentPipeline';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import type { SubagentEventIdentity } from './subagentLifecycleEvents';
@@ -109,8 +110,13 @@ export function createSubagentToolRuntime(input: {
       cwd: context.cwd,
     })
     : undefined;
+  const workingDirectory = nativeRunContext?.cwd ?? context.cwd;
+  // The write boundary the child's own executor classifies against (ToolExecutor.writeWorkspaceRoot).
+  const writeWorkspaceRoot = nativeRunContext
+    ? nativeRunContext.workspaceScope?.primaryRoot
+    : resolveBackgroundWorkspaceAuthority({ workspace: workingDirectory })?.primaryRoot;
   const executor = new ToolExecutor({
-    workingDirectory: nativeRunContext?.cwd ?? context.cwd,
+    workingDirectory,
     runContext: nativeRunContext,
     spawnParentRunId: context.parentNativeRunId,
     // N-EVAL-POLICY-WRITE-BOUNDARY-ENABLE：这里不走 forRun 派生，父执行器的写边界
@@ -128,7 +134,12 @@ export function createSubagentToolRuntime(input: {
     forcePermissionHandler: context.forcePermissionHandler,
     telemetryCollector: context.telemetryCollector,
     requestPermission: async (request) => {
-      const forceConfirm = request.forceConfirm === true;
+      const policyAlwaysConfirm = request.decisionTrace?.steps.some(
+        (step) => step.layer === 'policy_enforcer' && step.rule === 'tools.always_confirm' && step.result === 'ask',
+      ) === true;
+      const forceConfirm = request.forceConfirm === true || policyAlwaysConfirm;
+      const executorRetainedAsk = context.forcePermissionHandler === true
+        || request.decisionTrace?.finalOutcome === 'ask';
       // 限流在 spawn 之后才置位，不能用构造时的 effectiveMode 决定免确认。
       const mode = resolveSessionPermissionMode(
         input.effectiveMode as PermissionMode,
@@ -137,6 +148,7 @@ export function createSubagentToolRuntime(input: {
       );
       if (
         !forceConfirm
+        && !executorRetainedAsk
         && (
           mode === 'bypassPermissions'
           || permissionModeAutoApproves(mode, getPermissionLevel(request.type))
@@ -148,7 +160,12 @@ export function createSubagentToolRuntime(input: {
       // 已被停下的子代理（用户停止 / 审批被拒或收回后经 SpawnGuard abort）不再出新卡：同一条模型回复里排在后面的
       // 工具调用照样会走到这里，此时挂卡没人能应答、子代理也到不了收尾（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1 r1）。
       if (context.abortSignal?.aborted) return { approved: false, denialSource: 'cancelled' };
-      const result = await context.permission.request({ ...request, sessionId: input.sessionId, ...input.identity });
+      const result = await context.permission.request({
+        ...request,
+        ...(forceConfirm ? { forceConfirm: true } : {}),
+        sessionId: input.sessionId,
+        ...input.identity,
+      });
       // 只记真人的决定：批准看 approvalSource==='user'，拒绝只认显式的 denialSource==='user'（裸 false 来源不明，不记）。
       const agentId = input.identity.agentId;
       if (agentId && typeof result === 'object') {
@@ -181,15 +198,28 @@ export function createSubagentToolRuntime(input: {
       toolName: string,
       params: Record<string, unknown>,
     ): SubagentPolicyDecision => {
-      const definition = context.resolver.getDefinition(toolName);
+      const aliased = resolveToolAlias(toolName);
+      const definition = context.resolver.getDefinition(toolName)
+        ?? (aliased !== toolName ? context.resolver.getDefinition(aliased) : undefined);
+      // The child's live effective mode under its inherited ceiling, re-read per call, so a mode
+      // the user tightens mid-run applies to the next write.
+      const classification = {
+        sessionId: input.sessionId,
+        permissionMode: resolveSessionPermissionMode(input.effectiveMode as PermissionMode, input.sessionId, true),
+        workingDirectory,
+        permissionLevel: toolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(params.action ?? '')) ? 'read' : definition?.permissionLevel ?? 'read',
+        toolDefinition: definition,
+      };
       const request: ToolExecutionRequest = {
-        taskOutputAuthorized: isTaskOutputFileWriteAuthorized(toolName, params, {
-          sessionId: input.sessionId,
-          permissionMode: resolveSessionPermissionMode(input.effectiveMode as PermissionMode, input.sessionId, true),
-          workingDirectory: context.cwd,
+        taskOutputAuthorized: isTaskOutputFileWriteAuthorized(toolName, params, classification),
+        // N-FIX-FULL-ACCESS-SUBAGENT-HOME-WRITE-PROMPT: a local write the existing Full Access
+        // policy releases by itself must not pick up the child's outside-cwd forced ask — that
+        // ask reached the executor as tools.always_confirm and outranked the mode's own release.
+        fullAccessOrdinaryWrite: definition !== undefined && isFullAccessOrdinaryFileWrite(toolName, params, {
+          ...classification, workspaceRoot: writeWorkspaceRoot,
         }),
         toolName,
-        permissionLevel: toolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(params.action ?? '')) ? 'read' : definition?.permissionLevel ?? 'read',
+        permissionLevel: classification.permissionLevel,
         path: (params.path as string | undefined) ?? (params.file_path as string | undefined),
         command: params.command as string | undefined,
         url: params.url as string | undefined,
