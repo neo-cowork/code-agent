@@ -85,6 +85,7 @@ export function getBackgroundTaskToolLabel(args: { toolName: string; labels: Hum
   const key = normalizedLabelKey(args.toolName);
   if (key === 'write' || key === 'writefile') return args.labels.tools.writeFile;
   if (key === 'edit' || key === 'editfile') return args.labels.tools.editFile;
+  if (key === 'readxlsx') return args.labels.tools.readFile;
   return getHumanToolLabel(args);
 }
 
