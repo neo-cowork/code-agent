@@ -98,6 +98,7 @@ vi.mock('../../../src/host/connectors', async (importOriginal) => ({
 import { getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { getSubagentExecutor } from '../../../src/host/agent/subagentExecutor';
+import type { SubagentPermissionPort } from '../../../src/host/agent/subagentExecutorTypes';
 import { getSubagentPipeline, resetSubagentPipeline } from '../../../src/host/agent/subagentPipeline';
 import {
   getPermissionModeManager,
@@ -146,6 +147,10 @@ async function writeMinimalPptx(targetPath: string, initialTitle: string): Promi
   fs.writeFileSync(targetPath, buffer);
 }
 
+function isDecisionTrace(value: unknown): value is ApprovalCardRequest['decisionTrace'] {
+  return typeof value === 'object' && value !== null && 'steps' in value && Array.isArray(value.steps);
+}
+
 function createRecordingApprovalResponder(decision: 'allow' | 'deny' = 'deny') {
   const recorded: ApprovalCardRequest[] = [];
   const island: OrchestratorPermissionIsland = new OrchestratorPermissionIsland({
@@ -160,7 +165,35 @@ function createRecordingApprovalResponder(decision: 'allow' | 'deny' = 'deny') {
       island.handlePermissionResponse(card.id, decision);
     },
   });
-  return { island, recorded };
+  const subagentPermission: SubagentPermissionPort = {
+    request: (request) => {
+      const reasonCode = Object.values(PermissionRequestReason).find((code) => code === request.reasonCode);
+      const decisionTrace = isDecisionTrace(request.decisionTrace) ? request.decisionTrace : undefined;
+      return island.requestPermission({
+        sessionId: request.sessionId,
+        agentId: request.agentId,
+        runId: request.runId,
+        parentToolUseId: request.parentToolUseId,
+        forceConfirm: request.forceConfirm,
+        type: request.type,
+        tool: request.tool,
+        details: {
+          ...(typeof request.details.path === 'string' ? { path: request.details.path } : {}),
+          ...(typeof request.details.filePath === 'string' ? { filePath: request.details.filePath } : {}),
+          ...(typeof request.details.command === 'string' ? { command: request.details.command } : {}),
+          ...(typeof request.details.description === 'string' ? { description: request.details.description } : {}),
+          ...(typeof request.details.url === 'string' ? { url: request.details.url } : {}),
+          ...(typeof request.details.changes === 'string' ? { changes: request.details.changes } : {}),
+        },
+        reason: request.reason,
+        ...(reasonCode ? { reasonCode } : {}),
+        dangerLevel: request.dangerLevel,
+        ...(decisionTrace ? { decisionTrace } : {}),
+        ...(request.origin ? { origin: request.origin } : {}),
+      });
+    },
+  };
+  return { island, subagentPermission, recorded };
 }
 
 function createParentExecutor(
@@ -251,7 +284,7 @@ describe('Full Access delegated ordinary home-directory writes (N-FIX-FULL-ACCES
   it('writes ordinary home-directory minutes directly through SubagentExecutor.execute with zero asks', async () => {
     const sessionId = 'session-direct-subagent-executor';
     setSessionMode(sessionId, 'bypassPermissions');
-    const { island, recorded } = createRecordingApprovalResponder('deny');
+    const { subagentPermission, recorded } = createRecordingApprovalResponder('deny');
     const minutesPath = path.join(homeFixture, 'direct-minutes.md');
     const checkSpy = vi.spyOn(getSubagentPipeline(), 'checkToolExecution');
 
@@ -274,7 +307,7 @@ describe('Full Access delegated ordinary home-directory writes (N-FIX-FULL-ACCES
         workspace,
         modelConfig: MODEL_CONFIG,
         resolver: getToolResolver(),
-        permission: { request: (request) => island.requestPermission(request) },
+        permission: subagentPermission,
         events: { emit: () => undefined },
         abortSignal: new AbortController().signal,
       },
@@ -541,6 +574,8 @@ describe('Full Access delegated ordinary home-directory writes (N-FIX-FULL-ACCES
         modelConfig: MODEL_CONFIG,
         resolver: getToolResolver(),
         parentContext: {
+          rules: [],
+          memory: [],
           availableTools: ['Write'],
           permissionMode: 'default',
           deny: [],
@@ -550,7 +585,7 @@ describe('Full Access delegated ordinary home-directory writes (N-FIX-FULL-ACCES
           skills: [],
           mcpConnections: [],
         },
-        permission: { request: (request) => narrowedResponder.island.requestPermission(request) },
+        permission: narrowedResponder.subagentPermission,
         events: { emit: () => undefined },
         abortSignal: new AbortController().signal,
       },
