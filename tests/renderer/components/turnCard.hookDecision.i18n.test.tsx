@@ -102,6 +102,29 @@ describe('TurnCard Hooks banner in English', () => {
   });
 
   it.each([
+    ['cc-status_BLOCKED: Add a meeting date before continuing.', 'Add a meeting date before continuing.'],
+    ['Blocked by hook script', 'An automatic rule blocked this action.'],
+  ])('shows a readable reason and tooltip for a blocked decision', (rawReason, readableReason) => {
+    const { container } = renderTurn([{
+      timestamp: 120,
+      event: 'PreToolUse',
+      action: 'block',
+      durationMs: 4,
+      hookCount: 1,
+      modified: false,
+      sources: ['global'],
+      hookType: 'decision',
+      names: ['cc-status'],
+      reason: rawReason,
+    }]);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Automatic rules/, expanded: false }));
+    expect.soft(container.textContent).toContain('Reason: ' + readableReason);
+    expect.soft(screen.queryByTitle(readableReason)).not.toBeNull();
+    expect(container.innerHTML).not.toMatch(/cc-status|_BLOCKED|Blocked by hook script/);
+  });
+
+  it.each([
     ['PreToolUse', 'Before an action'],
     ['PrivatePhase', 'Other stage'],
   ])('localizes the running event %s', (event, stage) => {

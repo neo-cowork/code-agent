@@ -8,14 +8,19 @@ import { interpolatePlural } from '../../../i18n/interpolate';
 
 type HookItem = TurnHookActivity['items'][number];
 
-function getHookReason(item: HookItem): string | undefined {
-  if (!item.reason) return undefined;
+function getHookReason(item: HookItem, labels: Translations['turnHooks']): string | undefined {
+  const { reason } = item;
+  if (!reason) return undefined;
+  if (item.action === 'block' && reason === 'Blocked by hook script') return labels.blockedReason;
   // The host masks secrets in this reason. Also mask any diagnostic identifiers it repeats.
   const identifiers = [item.event, item.toolName, item.matcher, ...(item.matcher?.split(', ') ?? []), ...(item.names ?? [])]
     .filter((identifier): identifier is string => Boolean(identifier?.trim()) && identifier !== '*')
     .sort((left, right) => right.length - left.length);
   const pattern = identifiers.map((identifier) => identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  return pattern ? item.reason.replace(new RegExp(`(?<![A-Za-z0-9_])(?:${pattern})(?![A-Za-z0-9_])`, 'g'), '…') : item.reason;
+  if (!pattern) return reason;
+  const diagnosticPrefix = new RegExp(`^(?:${pattern})_[A-Za-z0-9_]+\\s*[:：]\\s*`);
+  const repeatedIdentifier = new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`, 'g');
+  return reason.replace(diagnosticPrefix, '').replace(repeatedIdentifier, '…');
 }
 
 function getHookActivityTone(activity: TurnHookActivity): 'success' | 'warning' | 'error' {
@@ -81,7 +86,7 @@ export const HookExecutionBanner: React.FC<{
             const label = getHookEventLabel(labels, item.event);
             const count = interpolatePlural(labels.hookCount, item.hookCount);
             const { label: outcome, tone: itemTone } = getHookItemStatusText(item, t);
-            const reason = (item.action === 'block' || item.modified) ? getHookReason(item) : undefined;
+            const reason = (item.action === 'block' || item.modified) ? getHookReason(item, labels) : undefined;
             return (
               <DetailContainer key={`${item.event}-${item.timestamp}-${index}`}>
                 <div className="min-w-0">
