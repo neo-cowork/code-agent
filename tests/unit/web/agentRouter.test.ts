@@ -33,7 +33,7 @@ import {
 import { getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 import { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
 import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
-import { clearSteerSupersede } from '../../../src/host/agent/steerSupersedeRegistry';
+import { clearSteerSupersede, rememberSteerWorkingDirectory } from '../../../src/host/agent/steerSupersedeRegistry';
 import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
@@ -4050,19 +4050,21 @@ describe('createAgentRouter', () => {
         toolCallId: string,
         description?: string,
         workingDirectory = workspaceDir,
-      ) =>
-        orchestrator.requestInteractiveToolPermission({
+      ) => {
+        rememberSteerWorkingDirectory(toolCallId, workingDirectory);
+        return orchestrator.requestInteractiveToolPermission({
           type: 'command',
           tool: 'Bash',
           sessionId,
           parentToolUseId: toolCallId,
           forceConfirm: true,
           details: { command: cmd, ...(description ? { description } : {}) },
-          origin: { workingDirectory },
           argsFingerprint: computeLedgerArgsSurvival('Bash', { command: cmd, ...(description ? { description } : {}) }).argsFingerprint,
         });
+      };
 
       const pendingCard = askFrom(awaitingBg, command, 'call-awaiting-rm-2', '删除旧草稿2');
+      rememberSteerWorkingDirectory('call-lane-rm-4', workspaceDir);
       const retainedLaneCard = retainedForegroundIsland.requestPermission({
         type: 'command',
         tool: 'Bash',
@@ -4071,7 +4073,6 @@ describe('createAgentRouter', () => {
         forceConfirm: true,
         backgroundLane: true,
         details: { command: laneCommand },
-        origin: { workingDirectory: workspaceDir },
         argsFingerprint: computeLedgerArgsSurvival('Bash', { command: laneCommand }).argsFingerprint,
       });
       const [bgPending] = manager.listPendingPermissionRequests();

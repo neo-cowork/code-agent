@@ -549,7 +549,7 @@ export class OrchestratorPermissionIsland {
     // 下面所有 emit（permission_request 事件）与落库（pending_approvals 载荷）就都带不走它。
     const origin = fullRequest.origin;
     delete fullRequest.origin;
-    const supersededReRequest = refuseSupersededReRequest(fullRequest, this.onEvent, origin?.workingDirectory); if (supersededReRequest) return supersededReRequest;
+    const supersededReRequest = refuseSupersededReRequest(fullRequest, this.onEvent); if (supersededReRequest) return supersededReRequest;
 
     // 目录访问是信任边界扩权（新增一整个 Project Source），不受 devMode/autoApprove-by-level
     // 影响（那些开关是为读/写/执行类日常操作设的，不该顺带放行扩权决定）；也不论 attended/

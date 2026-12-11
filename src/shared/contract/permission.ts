@@ -149,8 +149,6 @@ interface PermissionTurnOrigin {
 export interface PermissionRequestOrigin {
   /** 构造本次审批的执行器来源（ToolExecutorConfig.ledgerOrigin：desktop / subagent / ...）。 */
   ledgerOrigin?: import('../constants/toolLedger').ToolLedgerOrigin;
-  /** Host-internal 执行工作目录（供改向指纹解析相对路径；不进事件与持久化载荷）。 */
-  workingDirectory?: string;
   /**
    * GAP-001 skill allowed-tools 边界强制本次审批时随身携带的边界快照。
    * source 仅在执行边界提供来源时记录。

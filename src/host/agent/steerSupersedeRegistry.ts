@@ -46,8 +46,22 @@ interface SteerEntry {
 }
 
 const steers = new Map<string, SteerEntry>();
-/** 审批岛在剥离 origin 前把执行工作目录挂在 fullRequest 引用上，作废时取回以解析相对路径。 */
-const requestWorkingDirs = new WeakMap<PermissionRequest, string>();
+/** 记录每个 Bash 工具调用的实际工作目录（不污染 PermissionRequest.origin，也不进事件/DB），按上限 FIFO 淘汰。 */
+const MAX_TRACKED_TOOL_CALL_DIRS = 512;
+const toolCallWorkingDirs = new Map<string, string>();
+
+export function rememberSteerWorkingDirectory(
+  toolCallId: string | undefined,
+  workingDirectory: string | undefined,
+): void {
+  if (!toolCallId || !workingDirectory || !path.isAbsolute(workingDirectory)) return;
+  if (toolCallWorkingDirs.has(toolCallId)) toolCallWorkingDirs.delete(toolCallId);
+  toolCallWorkingDirs.set(toolCallId, workingDirectory);
+  if (toolCallWorkingDirs.size > MAX_TRACKED_TOOL_CALL_DIRS) {
+    const oldest = toolCallWorkingDirs.keys().next().value;
+    if (oldest !== undefined) toolCallWorkingDirs.delete(oldest);
+  }
+}
 
 function sessionWorkingDirectory(sessionId: string | undefined): string | undefined {
   if (!sessionId) return undefined;
@@ -61,12 +75,9 @@ function sessionWorkingDirectory(sessionId: string | undefined): string | undefi
 }
 
 function effectiveWorkingDirectory(
-  request: Pick<PermissionRequest, 'sessionId' | 'details' | 'origin'>,
-  explicitWorkingDirectory?: string,
+  request: Pick<PermissionRequest, 'sessionId' | 'parentToolUseId' | 'details'>,
 ): string | undefined {
-  const direct = explicitWorkingDirectory
-    ?? requestWorkingDirs.get(request as PermissionRequest)
-    ?? request.origin?.workingDirectory;
+  const direct = request.parentToolUseId ? toolCallWorkingDirs.get(request.parentToolUseId) : undefined;
   if (typeof direct === 'string' && path.isAbsolute(direct)) return direct;
   const details = request.details as Record<string, unknown> | undefined;
   const rel = details?.relativePathWithinSource;
@@ -243,13 +254,12 @@ function extractPureDeleteOperation(
  * 两样都没有的请求（工具体内直发、无 tool call id）不参与。
  */
 function fingerprintsOf(
-  request: Pick<PermissionRequest, 'tool' | 'argsFingerprint' | 'details' | 'sessionId' | 'origin'>,
-  explicitWorkingDirectory?: string,
+  request: Pick<PermissionRequest, 'tool' | 'argsFingerprint' | 'details' | 'sessionId' | 'parentToolUseId'>,
 ): string[] {
   const details = request.details as Record<string, unknown> | undefined;
   const command = typeof details?.command === 'string' ? details.command.trim() : '';
   const cwd = command && isBashToolName(request.tool)
-    ? effectiveWorkingDirectory(request, explicitWorkingDirectory)
+    ? effectiveWorkingDirectory(request)
     : undefined;
   const deleteOp = command && isBashToolName(request.tool)
     ? extractPureDeleteOperation(command, cwd)
@@ -337,12 +347,10 @@ export function clearSteerSupersede(
 export function refuseSupersededReRequest(
   request: PermissionRequest,
   emit: (event: AgentEvent) => void,
-  workingDirectory?: string,
 ): PermissionAskResult | undefined {
-  if (workingDirectory) requestWorkingDirs.set(request, workingDirectory);
   const entry = request.sessionId ? steers.get(request.sessionId) : undefined;
   const matched = entry
-    ? fingerprintsOf(request, workingDirectory).find((fingerprint) => entry.fingerprints.has(fingerprint))
+    ? fingerprintsOf(request).find((fingerprint) => entry.fingerprints.has(fingerprint))
     : undefined;
   if (!entry || !matched) return undefined;
   logger.info('Re-request after steer blocked as superseded', {

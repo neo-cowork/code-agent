@@ -18,6 +18,7 @@ import {
   noteSteerSuperseded,
   quoteAnchorAfterSteer,
   refuseSupersededReRequest,
+  rememberSteerWorkingDirectory,
 } from '../../../src/host/agent/steerSupersedeRegistry';
 
 const request = (overrides: Partial<PermissionRequest> = {}): PermissionRequest => ({
@@ -81,13 +82,16 @@ describe('改向作废登记', () => {
     const otherDir = '/tmp/steer-base6-other';
     const longCmd = `cd "${dir}" && rm -v 旧草稿2.md && test ! -e 旧草稿2.md && echo "旧草稿2.md 已确认删除"`;
     const shortCmd = 'rm -v 旧草稿2.md';
+    const withCwd = (callId: string, cwd: string, overrides: Partial<PermissionRequest>) => {
+      rememberSteerWorkingDirectory(callId, cwd);
+      return request({ parentToolUseId: callId, ...overrides });
+    };
 
     beginSteerSupersede('s1');
-    noteSteerSuperseded(request({
+    noteSteerSuperseded(withCwd('call-base6-long', dir, {
       id: 'perm-base6-long',
       argsFingerprint: 'fp-base6-long',
       details: { command: longCmd },
-      origin: { workingDirectory: dir },
     }));
 
     // 同一个已解析文件，去掉 cd 与 test/echo 后仍被拦下。
@@ -97,12 +101,11 @@ describe('改向作废登记', () => {
       `rm -f "${dir}/旧草稿2.md"`,
       'unlink 旧草稿2.md',
     ].entries()) {
-      expect(refuseSupersededReRequest(request({
+      expect(refuseSupersededReRequest(withCwd(`call-base6-retry-${idx}`, dir, {
         id: `perm-base6-retry-${idx}`,
         argsFingerprint: `fp-base6-retry-${idx}`,
         details: { command: retryCmd },
-        origin: { workingDirectory: dir },
-      }), () => {}, dir)).toMatchObject({ approved: false, denialSource: 'cancelled' });
+      }), () => {})).toMatchObject({ approved: false, denialSource: 'cancelled' });
     }
 
     // 不同目标、不同目录、额外目标、升级递归、混入其他操作、写重定向、通配符均照常出卡。
@@ -117,52 +120,46 @@ describe('改向作废登记', () => {
       ['rm -v 旧草稿2.md > log.txt', dir],
       ['rm -v *.md', dir],
     ] as const).entries()) {
-      expect(refuseSupersededReRequest(request({
+      expect(refuseSupersededReRequest(withCwd(`call-base6-allow-${idx}`, cwd, {
         id: `perm-base6-allow-${idx}`,
         argsFingerprint: `fp-base6-allow-${idx}`,
         details: { command: allowedCmd },
-        origin: { workingDirectory: cwd },
-      }), () => {}, cwd)).toBeUndefined();
+      }), () => {})).toBeUndefined();
     }
 
     // 反向对称：短命令被作废后，加回 cd 与事后校验的长命令同样被拦下。
     beginSteerSupersede('s1');
-    noteSteerSuperseded(request({
+    noteSteerSuperseded(withCwd('call-base6-short', dir, {
       id: 'perm-base6-short',
       argsFingerprint: 'fp-base6-short',
       details: { command: shortCmd },
-      origin: { workingDirectory: dir },
     }));
-    expect(refuseSupersededReRequest(request({
+    expect(refuseSupersededReRequest(withCwd('call-base6-long-retry', dir, {
       id: 'perm-base6-long-retry',
       argsFingerprint: 'fp-base6-long-retry',
       details: { command: longCmd },
-      origin: { workingDirectory: dir },
-    }), () => {}, dir)).toMatchObject({ approved: false, denialSource: 'cancelled' });
+    }), () => {})).toMatchObject({ approved: false, denialSource: 'cancelled' });
 
     clearSteerSupersede('s1');
-    expect(refuseSupersededReRequest(request({
+    expect(refuseSupersededReRequest(withCwd('call-base6-after-clear', dir, {
       id: 'perm-base6-after-clear',
       argsFingerprint: 'fp-base6-after-clear',
       details: { command: shortCmd },
-      origin: { workingDirectory: dir },
-    }), () => {}, dir)).toBeUndefined();
+    }), () => {})).toBeUndefined();
 
     // 后台任务内转发改向（preserveExisting: true）不得清空会话刚刚记下的改向指纹。
     beginSteerSupersede('s1', 'user-steer-1');
-    noteSteerSuperseded(request({
+    noteSteerSuperseded(withCwd('call-preserve-1', dir, {
       id: 'perm-preserve-1',
       argsFingerprint: 'fp-preserve-1',
       details: { command: longCmd },
-      origin: { workingDirectory: dir },
     }));
     beginSteerSupersede('s1', undefined, { preserveExisting: true });
-    expect(refuseSupersededReRequest(request({
+    expect(refuseSupersededReRequest(withCwd('call-preserve-retry', dir, {
       id: 'perm-preserve-retry',
       argsFingerprint: 'fp-preserve-retry',
       details: { command: shortCmd },
-      origin: { workingDirectory: dir },
-    }), () => {}, dir)).toMatchObject({ approved: false, denialSource: 'cancelled' });
+    }), () => {})).toMatchObject({ approved: false, denialSource: 'cancelled' });
   });
 
   it('下一条用户消息清掉记录；改向自己起的那一轮（同一条消息）不清；再次改向重新记', () => {
