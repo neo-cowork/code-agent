@@ -7,6 +7,7 @@ import { SoulSchemas, type SoulDomainRequest } from '../../shared/ipc/schemas/so
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import { loadSoul, getSoul } from '../prompts/soulLoader';
 import { IDENTITY } from '../prompts/identity';
+import { getPromptDetail } from '../prompts/registry';
 import { DEFAULT_ZH_SOUL_IDENTITY } from '../../shared/i18n/soulDefaultCopy';
 import { getUserConfigDir, getProjectConfigDir } from '../config/configPaths';
 import * as fs from 'fs';
@@ -74,8 +75,11 @@ const soulRoutes = defineDomainRoutes<SoulDomainRequest, void>(SoulSchemas.REQUE
     // 返回内置身份核心块（不含安全红线/工程层，那些始终保留不可编辑）
     // 供设置页在用户尚未自定义时预填编辑器，作为安全的起改基线。
     // 中文界面显式传 locale='zh' 时返回中文默认起改基线；英文界面或未传时返回原始 IDENTITY。
+    // 身份块已在提示词管理里改写时一律回实时 IDENTITY：中文基线只是内置默认的译文，
+    // 拿它起改保存出的 SOUL.md 会顶替改写后的身份，原有身份要求就不再下发。
     const locale = getStringField(payload, 'locale');
-    return { content: locale === 'zh' ? DEFAULT_ZH_SOUL_IDENTITY : String(IDENTITY) };
+    const identityOverridden = getPromptDetail('identity')?.overridden === true;
+    return { content: locale === 'zh' && !identityOverridden ? DEFAULT_ZH_SOUL_IDENTITY : String(IDENTITY) };
   },
   resetProfile: (_ctx, payload) => {
     // 删除自定义人格文件，干净恢复内置默认（比写空内容更彻底，避免 getStatus 仍报 user）
