@@ -245,6 +245,47 @@ export function makeAiSdkFetch(
       logger.warn(`[AiSdkAdapter] HTTP ${response.status} ${method} ${url}`);
     }
   }
+  // 有的端点（AMD Token Lab）不认 reasoning_effort 的某一档时回 200 + 首个 SSE 事件 `event: error`，
+  // 正文点名 reasoning effort；上面只看 400/422 接不住，AI SDK 只会抛出一个 [object Object]。
+  // 这里偷看首块：仅当首个事件就是 error 且正文提到 reasoning effort 时，按同一套规则丢字段重发一次。
+  if (
+    dropRejectedReasoningEffort
+    && sentReasoningEffort
+    && reasoningKey
+    && response.status >= 200 && response.status < 300
+    && typeof body === 'string' && /"stream"\s*:\s*true/.test(body)
+    && isNodeReadable(response.data)
+    && signal?.aborted !== true
+  ) {
+    const iterator = (response.data as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
+    let first: Buffer | null = null;
+    for (;;) {
+      const next = await iterator.next();
+      if (next.done) break;
+      const buf = Buffer.from(next.value);
+      if (buf.length === 0) continue;
+      first = buf;
+      break;
+    }
+    const head = first?.toString('utf8') ?? '';
+    if (/^\s*event:\s*error\b/.test(head) && /reasoning[\s_-]*effort/i.test(head)) {
+      logger.warn(`[AiSdkAdapter] reasoning_effort rejected in SSE error event; retrying once without it provider=${provider ?? ''} host=${requestHost(url)}`);
+      discardResponseStream(response.data);
+      const json = parseJsonObject(body);
+      response = await send(json ? withoutReasoningEffort(json) : body);
+      if (response.status < 400) rejectedReasoningEffortTargets.add(reasoningKey);
+    } else {
+      const peeked = first;
+      const source = response.data;
+      const replay = Readable.from((async function* () {
+        if (peeked) yield peeked;
+        for (;;) { const n = await iterator.next(); if (n.done) return; yield n.value; }
+      })());
+      // 消费方提前停读时连带销毁 axios 源流（N-EVAL-CI-NOEXIT 同一约束）。
+      replay.once('close', () => discardResponseStream(source));
+      response = { ...response, data: replay };
+    }
+  }
   // 流式请求收到的 2xx 却是 JSON/HTML/空体（非 SSE）：AI SDK 的 SSE 解析器会把它静默吞成「空回复」，
   // 调用方既没报错也没内容。这类体不是流，整体读出来：不能解析就抛 2xx APICallError（与非流式
   // generateText 同形态，交 classifyBadSuccessBody 分类），能解析的原样放行。

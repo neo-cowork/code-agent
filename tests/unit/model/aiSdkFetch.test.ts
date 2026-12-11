@@ -205,4 +205,46 @@ describe('makeAiSdkFetch reasoning_effort strip-retry', () => {
     expect(denied.status).toBe(400);
     expect(axiosFn).toHaveBeenCalledTimes(1);
   });
+
+  // AMD Token Lab：不认某档 reasoning_effort 时回 200，首个 SSE 事件是 `event: error`（正文点名 reasoning effort）。
+  it('200 whose first SSE event is a reasoning-effort error retries once without the field and remembers it', async () => {
+    const url = 'https://tokenlab.example/v1/chat/completions';
+    const seen: unknown[] = [];
+    const errStream = Readable.from([Buffer.from('event: error\ndata: {"error":{"message":"Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low."}}\n\n')]);
+    axiosFn.mockReset();
+    axiosFn.mockImplementation(async (config: { data?: unknown }) => {
+      seen.push(config.data);
+      const parsed = JSON.parse(String(config.data)) as Record<string, unknown>;
+      if (Object.prototype.hasOwnProperty.call(parsed, 'reasoning_effort')) {
+        return { status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' }, data: errStream };
+      }
+      return sseOk('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n');
+    });
+    const fetchFn = makeAiSdkFetch('custom', undefined, { dropRejectedReasoningEffort: true });
+    const init = { method: 'POST', body: relayBody('m-sse-err'), headers: { 'content-type': 'application/json' } };
+    const first = await fetchFn(url, init);
+    expect(await first.text()).toContain('"ok"');
+    expect(seen).toHaveLength(2);
+    expect(JSON.parse(String(seen[1])).reasoning_effort).toBeUndefined();
+    expect(errStream.destroyed).toBe(true);
+
+    await (await fetchFn(url, init)).text();
+    expect(seen).toHaveLength(3);
+    expect(Object.prototype.hasOwnProperty.call(JSON.parse(String(seen[2])), 'reasoning_effort')).toBe(false);
+  });
+
+  it('passes a normal 200 SSE stream through untouched and leaves unrelated SSE errors alone', async () => {
+    const fetchFn = makeAiSdkFetch('custom', undefined, { dropRejectedReasoningEffort: true });
+    axiosFn.mockReset();
+    axiosFn.mockResolvedValue(sseOk('data: {"choices":[{"delta":{"content":"a"}}]}\n\ndata: [DONE]\n\n'));
+    const ok = await fetchFn('https://sse-ok.example/v1/chat/completions', { method: 'POST', body: relayBody('m-ok') });
+    expect(await ok.text()).toBe('data: {"choices":[{"delta":{"content":"a"}}]}\n\ndata: [DONE]\n\n');
+    expect(axiosFn).toHaveBeenCalledTimes(1);
+
+    axiosFn.mockReset();
+    axiosFn.mockResolvedValue(sseOk('event: error\ndata: {"error":{"message":"rate limited"}}\n\n'));
+    const other = await fetchFn('https://sse-other.example/v1/chat/completions', { method: 'POST', body: relayBody('m-other') });
+    expect(await other.text()).toContain('rate limited');
+    expect(axiosFn).toHaveBeenCalledTimes(1);
+  });
 });
