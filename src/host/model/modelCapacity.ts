@@ -2,7 +2,7 @@
 // 只认能公开查占用的服务（AMD Token Factory 的 /load、OpenRouter :free 的 endpoints 在线率）；
 // 查不到、超时、解析失败一律当「不知道」，原样用当前模型，绝不因为探测挡住请求。
 import type { ModelConfig } from '../../shared/contract/model';
-import { getCapacityProbeKind } from '../../shared/modelRuntime';
+import { getCapacityProbeKind, resolveCapacityBaseUrl } from '../../shared/modelRuntime';
 import { getConfigService } from '../services';
 import { createLogger } from '../services/infra/logger';
 import { makeAiSdkFetch } from './adapters/aiSdkFetch';
@@ -101,7 +101,7 @@ export async function pickCapacitySwap(config: Pick<ModelConfig, 'provider' | 'm
   try {
     const providerConfig = getConfigService().getSettings().models?.providers?.[config.provider];
     if (config.adaptive !== true && providerConfig?.capacityAutoSwitch !== true) return null;
-    const source = sourceFor(config.provider, config.baseUrl || providerConfig?.baseUrl);
+    const source = sourceFor(config.provider, resolveCapacityBaseUrl(config.baseUrl, providerConfig?.baseUrl));
     if (!source || !source.eligible(config.model)) return null;
     const current = await source.read(config.model);
     if (!current?.full) return null;
