@@ -14,6 +14,21 @@ import { resolveConfiguredDefaultProvider } from './modelDefaults';
 
 export type RuntimeModelFeature = 'tool' | 'vision' | 'reasoning';
 
+type CapacityProbeKind = 'amd-token-factory' | 'openrouter';
+
+/** 能在调用前查到模型占用的服务：AMD Token Factory（中国站）、OpenRouter。其余返回 null。 */
+export function getCapacityProbeKind(provider: string, baseUrl?: string): CapacityProbeKind | null {
+  const base = baseUrl || (provider === 'openrouter' ? 'https://openrouter.ai/api/v1' : '');
+  try {
+    const host = new URL(base).host;
+    if (host === 'developer.amd.com.cn') return 'amd-token-factory';
+    if (host === 'openrouter.ai') return 'openrouter';
+  } catch {
+    // baseUrl 缺失或不合法：查不到占用
+  }
+  return null;
+}
+
 export interface RuntimeProviderModel extends ProviderModelEntry {
   enabled: boolean;
   capabilities: ModelCapability[];
