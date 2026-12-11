@@ -39,6 +39,7 @@ import {
   taskActivityIds,
 } from '../../../utils/agentActivity';
 import { GuiTakeoverDisclosureRows } from '../GuiTakeoverDisclosureRows';
+import { Badge } from '../../primitives/Badge';
 import { keepMarkdownImageLabels } from '../chat/MessageBubble/messageContentParts';
 import { MemberOutputMarkdown } from './MemberOutputMarkdown';
 import { RoleInitialAvatar } from './RoleInitialAvatar';
@@ -357,6 +358,45 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   if (!isVisible) return null;
 
   const now = Date.now();
+
+    // ── 待命成员（预选配方、还没发第一句话）：没有运行记录，不挂停止/输入条，不谎报「已收工」 ──
+    if (member && !agent && member.status === 'standby') {
+      // 与成员条 / 「专家」面板行同一口径：渲染时的本地化名（displayName ?? name）
+      const standbyName = member.displayName.trim() || member.name;
+      const standbyProfession = member.displayProfession?.trim();
+      return (
+        <div data-testid="member-conversation-view" className="flex min-h-0 flex-1 flex-col">
+        <div className="flex-1 overflow-y-auto px-4 py-4">
+          <div className="mx-auto max-w-3xl">
+            <BackToMainButton label={text.backToChat} />
+          </div>
+          <header className="mx-auto flex max-w-3xl items-center gap-3 border-b border-zinc-800 pb-3">
+            <RoleInitialAvatar roleId={member.roleId} name={standbyName} icon={member.icon} className="h-8 w-8 text-xs" />
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-sm font-semibold text-zinc-100">{standbyName}</h2>
+              {standbyProfession && standbyProfession !== standbyName && (
+                <p className="truncate text-xs text-zinc-400">{standbyProfession}</p>
+              )}
+            </div>
+            <Badge data-testid="member-standby-status" className="border-zinc-700 bg-zinc-800 text-[11px] text-zinc-400">
+              {memberText.panel.status.standby}
+            </Badge>
+          </header>
+
+          <div className="mx-auto max-w-3xl space-y-4 py-4 text-sm">
+            <section data-testid="member-dispatched-task">
+              <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
+              <div className="truncate rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">{text.noTask}</div>
+            </section>
+            <section data-testid="member-final-output">
+              <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.output}</h3>
+              <div className="truncate rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">{text.noOutput}</div>
+            </section>
+          </div>
+        </div>
+        </div>
+      );
+    }
 
     // ── 普通代理视图：只展示节点/Task 上已有的字段，不另起 live 子 transcript ──
     if (!member || !agent) {
