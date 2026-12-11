@@ -25,7 +25,7 @@ import { createVoiceCallRecorder, isVoiceCallRecordingEnabled } from './voiceCal
 import { runVoiceRecordingRetention } from './voiceRecordingRetention';
 import { getRealtimeVoiceProviderApiKey, resolveConfiguredRealtimeVoiceProfile } from './customRealtimeVoiceProviders';
 import { detectVoiceReceptionAmbiguity, resolveVoiceRouting } from './voiceRouting';
-import { beginVoiceDispatch, endVoiceDispatch, setVoiceDispatchFocus } from './voiceAgentCoordinator';
+import { beginVoiceDispatch, endVoiceDispatch, pushVoiceTranscript, setVoiceDispatchFocus } from './voiceAgentCoordinator';
 import {
   composeVoiceInstructions,
   focusChanged,
@@ -139,6 +139,9 @@ export async function injectVoiceUserText(
       // adapters that only expose fire-and-forget injection.
       session.upstream.injectItem(injected);
     }
+    // 注入成功才进近窗：fallback 时这句话会走前台 durable queue，再进近窗就会被执行两次。
+    // ack 在 response.created 就回来，早于这一轮任何 function_call，紧跟的 delegate_task 看得到它。
+    pushVoiceTranscript({ role: 'user', text: trimmed, typed: true });
     logger.info('typed voice input injected', { voiceSessionId: session.id });
     return { outcome: 'injected' };
   } catch (error) {
