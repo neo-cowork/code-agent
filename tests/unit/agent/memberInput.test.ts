@@ -2,9 +2,10 @@
 // sendMemberInput 三分路由（N-SUBAGENT-INPUT）：专家团 / spawn 子代理 / 委派后台任务
 // 各走一条现成通道，已收工拒收不排队，回执三态。
 // ============================================================================
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sendMemberInput, type MemberInputDeps } from '../../../src/host/agent/memberInput';
 import { rememberMemberEngine } from '../../../src/host/agent/memberRuntimeEngine';
+import { beginSteerSupersede, clearSteerSupersede, hasActiveSteerSupersede } from '../../../src/host/agent/steerSupersedeRegistry';
 import { RUNTIME_INPUT_REDIRECT_LINE } from '../../../src/shared/constants/runtimeInput';
 
 function deps(overrides: Partial<MemberInputDeps> = {}): MemberInputDeps {
@@ -223,5 +224,45 @@ describe('sendMemberInput', () => {
     await expect(sendMemberInput({ ...base, kind: 'expert', runId: 'run-a', memberId: 'r', mode: 'supplement', message: '   ' }, d))
       .rejects.toThrow(/message/);
     expect(d.sendSwarmUserMessage).not.toHaveBeenCalled();
+  });
+
+  describe('成员视图用户直发消息清除旧改向撤回记录（FB-3497 兄弟路径）', () => {
+    afterEach(() => {
+      clearSteerSupersede(base.sessionId);
+    });
+
+    it('排队中的后台任务收到用户直发消息：清除旧改向记录', async () => {
+      beginSteerSupersede(base.sessionId, 'steer-1');
+      const d = deps({
+        commandCenter: {
+          list: vi.fn().mockReturnValue([]),
+          steer: vi.fn().mockResolvedValue({ outcome: 'resolved', task: { id: 'task-q', status: 'queued' }, recorded: true }),
+        },
+      });
+      await expect(sendMemberInput({ ...base, kind: 'task', memberId: 'task-q', mode: 'supplement', message: '还是删吧', messageId: 'm-q' }, d))
+        .resolves.toEqual({ outcome: 'delivered', effect: 'queued', persisted: true });
+      expect(hasActiveSteerSupersede(base.sessionId)).toBe(false);
+    });
+
+    it('专家团成员与 spawn 子代理收到用户直发消息：清除旧改向记录；拒收时不清除', async () => {
+      beginSteerSupersede(base.sessionId, 'steer-2');
+      await expect(sendMemberInput({ ...base, kind: 'expert', runId: 'run-a', memberId: 'r', mode: 'supplement', message: '还是删吧', messageId: 'm-e' }, deps()))
+        .resolves.toEqual({ outcome: 'delivered', effect: 'next_step', persisted: true });
+      expect(hasActiveSteerSupersede(base.sessionId)).toBe(false);
+
+      beginSteerSupersede(base.sessionId, 'steer-3');
+      const spawnDeps = deps({
+        spawnGuard: { get: vi.fn().mockReturnValue({ status: 'running' }), sendMessage: vi.fn().mockReturnValue(true) },
+      });
+      await expect(sendMemberInput({ ...base, kind: 'agent', memberId: 'agent-9', mode: 'redirect', message: '还是删吧', messageId: 'm-a' }, spawnDeps))
+        .resolves.toEqual({ outcome: 'delivered', effect: 'next_step', persisted: false });
+      expect(hasActiveSteerSupersede(base.sessionId)).toBe(false);
+
+      // 拒收时不得清除旧改向记录
+      beginSteerSupersede(base.sessionId, 'steer-4');
+      await expect(sendMemberInput({ ...base, kind: 'agent', memberId: 'ghost', mode: 'supplement', message: '还是删吧' }, deps()))
+        .resolves.toEqual({ outcome: 'rejected', reason: 'not_found' });
+      expect(hasActiveSteerSupersede(base.sessionId)).toBe(true);
+    });
   });
 });
