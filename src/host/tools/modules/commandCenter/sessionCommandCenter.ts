@@ -251,7 +251,8 @@ export async function executeDelegateTask(
     });
     queueWhenFull = reply.authorized;
     if (!reply.authorized) {
-      ctx.logger.warn('delegate_task queue_when_full ignored', {
+      // 部分服务层单测构造最小 ToolContext 时未注入 logger，这里保留可选链。
+      ctx.logger?.warn('delegate_task queue_when_full ignored', {
         reason: reply.reason,
         sessionId: session,
         runId: ctx.runId,
