@@ -286,9 +286,8 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     }, toolContext(projectDir), allow);
     expect(proposed.ok).toBe(true);
     const confirmedId = String(proposed.meta?.id);
-    await batchReviewMemoryEntries(repo, { entryIds: [confirmedId], decision: 'approve' });
 
-    await writeLightMemoryFile({
+    const consolidatedEntry = {
       filename: 'consolidated-budget-digest.md',
       name: 'Consolidated budget digest',
       description: 'Background dream merge',
@@ -298,8 +297,13 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
       status: 'active',
       source: 'consolidation',
       schemaVersion: 2,
-    });
+    } as const;
+    await writeLightMemoryFile(consolidatedEntry);
     await rebuildMemoryMirrorFromLightFiles(repo, { journal: { actor: 'dream' } });
+    await writeLightMemoryFile({
+      ...consolidatedEntry,
+      content: 'Refreshed background summary of earlier budget chat notes.',
+    });
 
     await writeDurableFacts([{
       filename: 'auto-inferred-budget-note.md',
@@ -309,6 +313,11 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
       content: 'Auto-extracted background guess: Q1 budget reserve might include 5,000 RMB travel buffer.',
       confidence: 0.9,
     }]);
+
+    // The approval refreshes a stale background mirror and creates a missing one.
+    const autoExtractedId = 'light:auto-inferred-budget-note.md';
+    expect(repo.listMemoryJournal({ entryId: autoExtractedId })).toEqual([]);
+    await batchReviewMemoryEntries(repo, { entryIds: [confirmedId], decision: 'approve' });
 
     const autoDb = repo.createMemory({
       type: 'project_knowledge',
@@ -345,12 +354,25 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     };
 
     expect(sectionFor(confirmedId)).toContain('status: active (user-confirmed)');
-    const autoExtractedSection = sectionFor('light:auto-inferred-budget-note.md');
+    const autoExtractedSection = sectionFor(autoExtractedId);
     expect(autoExtractedSection).toContain('status: active;');
     expect(autoExtractedSection).not.toContain('confirmed');
-    const consolidatedSection = sectionFor('mem_entry_dream_budget');
+    expect(repo.listMemoryJournal({ entryId: autoExtractedId })[0]).toMatchObject({
+      operation: 'create',
+      actor: 'unknown',
+    });
+    expect(repo.listMemoryJournal({ entryId: confirmedId })[0]).toMatchObject({
+      operation: 'update',
+      actor: 'user_manual',
+    });
+    const consolidatedSection = sectionFor(consolidatedEntry.entryId);
+    expect(consolidatedSection).toContain('Refreshed background summary');
     expect(consolidatedSection).toContain('status: active;');
     expect(consolidatedSection).not.toContain('confirmed');
+    expect(repo.listMemoryJournal({ entryId: consolidatedEntry.entryId })[0]).toMatchObject({
+      operation: 'update',
+      actor: 'unknown',
+    });
     const autoDbSection = sectionFor(`db:${autoDb.id}`);
     expect(autoDbSection).toContain('status: active;');
     expect(autoDbSection).not.toContain('confirmed');

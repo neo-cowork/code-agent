@@ -48,7 +48,7 @@ import { formatMemoryAgeLine, withPackedWrittenLine } from './memoryAge';
 import { formatPackedMemoryStatus, isUserConfirmedActiveEntry, withMemoryBackgroundGuidance } from './memoryContextGuidance';
 import {
   memoryEntryMetadata,
-  metadataForImportedEntry,
+  metadataForMemoryEntry,
   sourceKindForLightFile,
 } from './memoryEntryMetadata';
 
@@ -436,19 +436,7 @@ export function createMemoryMirrorRecord(
     deprecatedBy: entry.deprecatedBy,
     metadata: {
       ...(options.metadata || {}),
-      memoryEntry: {
-        schemaVersion: entry.schemaVersion,
-        id: entry.id,
-        status: entry.status,
-        deprecatedBy: entry.deprecatedBy ?? null,
-        kind: entry.kind,
-        scope: entry.scope,
-        sourceKind: entry.source.kind,
-        sourceOfTruth: 'light_file',
-        filePath: entry.source.filePath,
-        evidence: entry.evidence,
-        importProvenance: entry.source.importProvenance ?? null,
-      },
+      ...metadataForMemoryEntry(entry, 'light_file'),
     },
   }, options.journal);
 }
@@ -494,7 +482,7 @@ export async function listUnifiedMemoryEntries(db?: MemoryEntryDatabase): Promis
 
 export async function rebuildMemoryMirrorFromLightFiles(
   db: MemoryEntryDatabase,
-  options: { journal?: MemoryChangeJournalContext } = {},
+  options: { journal?: MemoryChangeJournalContext; journalFilenames?: readonly string[] } = {},
 ): Promise<MemoryMirrorRebuildResult> {
   const files = await listMemoryFiles();
   const existingMirrors = (db.listLightFileMirrors?.() ?? db.listMemories({ includeArchived: true, includeCandidates: true, limit: 1000, orderBy: 'updated_at', orderDir: 'DESC' }))
@@ -512,25 +500,18 @@ export async function rebuildMemoryMirrorFromLightFiles(
   let updated = 0;
   let removed = 0;
   const skipped: MemoryMirrorRebuildResult['skipped'] = [];
+  const journalFilenames = new Set(options.journalFilenames);
 
   for (const file of files) {
     try {
       const entry = lightMemoryFileToEntry(file);
+      // A manual action only attributes the files it changed, even when it refreshes every mirror.
+      const journal = options.journal?.actor !== 'user_manual' || journalFilenames.has(file.filename)
+        ? options.journal
+        : undefined;
       const existing = existingByEntryId.get(entry.id) || existingByFilePath.get(file.filename);
       if (existing) {
-        const memoryEntry = {
-          schemaVersion: entry.schemaVersion,
-          id: entry.id,
-          status: entry.status,
-          deprecatedBy: entry.deprecatedBy ?? null,
-          kind: entry.kind,
-          scope: entry.scope,
-          sourceKind: entry.source.kind,
-          sourceOfTruth: 'light_file',
-          filePath: file.filename,
-          evidence: entry.evidence,
-          importProvenance: entry.source.importProvenance ?? null,
-        };
+        const { memoryEntry } = metadataForMemoryEntry(entry, 'light_file');
         // 无变化直接跳过（rework r2 ①）：镜像回写是高频路径，no-op 也走 UPDATE 会
         // 顶起 updated_at 并给每条镜像记一行日志，淹没真实变更。updateMemory 内的
         // 快照判重是最终兜底，这里先省掉写本身。
@@ -553,13 +534,13 @@ export async function rebuildMemoryMirrorFromLightFiles(
               ...existing.metadata,
               memoryEntry,
             },
-          }, options.journal);
+          }, journal);
           updated++;
         }
       } else {
         createMemoryMirrorRecord(db, entry, {
           category: categoryForMemoryEntryKind(entry.kind),
-          journal: options.journal,
+          journal,
         });
         created++;
       }
@@ -857,7 +838,7 @@ function memoryRecordInputForImportedEntry(entry: MemoryEntry): Omit<MemoryRecor
     confidence: entry.confidence,
     status: entry.status,
     deprecatedBy: entry.deprecatedBy,
-    metadata: metadataForImportedEntry(entry, entry.source.sourceOfTruth),
+    metadata: metadataForMemoryEntry(entry, entry.source.sourceOfTruth),
   };
 }
 
@@ -934,9 +915,14 @@ export async function updateMemoryEntry(
       sessionId: next.sessionId,
       importProvenance: next.source.importProvenance,
     });
-    if (current.status === 'candidate' && file.status === 'active') await archiveSupersededManualMemory(file);
+    const archived = current.status === 'candidate' && file.status === 'active'
+      ? await archiveSupersededManualMemory(file)
+      : null;
     await rebuildLightMemoryIndex();
-    const mirrorRebuild = await rebuildMemoryMirrorFromLightFiles(db, { journal: options.journal });
+    const mirrorRebuild = await rebuildMemoryMirrorFromLightFiles(db, {
+      journal: options.journal,
+      journalFilenames: archived ? [file.filename, archived.filename] : [file.filename],
+    });
     return {
       entry: {
         ...lightMemoryFileToEntry(file),
@@ -962,7 +948,7 @@ export async function updateMemoryEntry(
     deprecatedBy: next.deprecatedBy,
     metadata: {
       ...record.metadata,
-      ...metadataForImportedEntry({
+      ...metadataForMemoryEntry({
         ...next,
         source: {
           ...next.source,
@@ -1060,7 +1046,7 @@ export async function applyImportMemoryBundleV2(
           deprecatedBy: entry.deprecatedBy,
           metadata: {
             ...existing.metadata,
-            ...metadataForImportedEntry(entry, entry.source.sourceOfTruth),
+            ...metadataForMemoryEntry(entry, entry.source.sourceOfTruth),
           },
         }, { actor: 'import' });
       } else {
