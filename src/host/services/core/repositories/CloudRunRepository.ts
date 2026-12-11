@@ -233,7 +233,12 @@ export class CloudRunRepository {
     return updated;
   }
 
-  promoteNext(accountId: string, maxInFlight: number, now: number): {
+  promoteNext(
+    accountId: string,
+    maxInFlight: number,
+    now: number,
+    canPromote: (record: CloudRunRecord) => boolean,
+  ): {
     record: CloudRunRecord;
     transition: CloudRunTransitionRecord;
   } | null {
@@ -253,10 +258,11 @@ export class CloudRunRepository {
         const sessionConflict = this.db.prepare(
           `SELECT 1 FROM cloud_runs
            WHERE account_id = ? AND session_id = ? AND run_id != ?
-             AND state IN ('queued', 'running', 'waiting-approval', 'waiting-reconnect')
+             AND (state IN ('running', 'waiting-approval', 'waiting-reconnect')
+               OR (state = 'queued' AND enqueued_seq < ?))
            LIMIT 1`,
-        ).get(accountId, candidate.sessionId, candidate.runId);
-        if (sessionConflict) continue;
+        ).get(accountId, candidate.sessionId, candidate.runId, candidate.enqueuedSeq);
+        if (sessionConflict || !canPromote(candidate)) continue;
         const transition = this.applyTransitionInTransaction({
           runId: candidate.runId,
           fromState: 'queued',
