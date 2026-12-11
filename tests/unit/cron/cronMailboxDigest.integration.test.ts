@@ -458,10 +458,37 @@ describe('mailbox digest durable intake, polling, and executeCronAgentAction int
       consumed_session_id: result.sessionId,
     });
 
-    // UIDVALIDITY reset + same Message-ID must not duplicate or re-consume.
+    // UIDVALIDITY reset + same Message-ID arriving under a new UID must not duplicate or re-consume.
     state.uidValidity = 202;
     const reader = createDefaultMailboxReader();
     await pollMailboxDigestJob({ reader, store: sqliteCronMailboxDigestStore, now: () => 5000 }, job, subscription);
+    state.inbox.push({
+      uid: 4,
+      subject: '[Library bulletin] Spring lectures',
+      from: 'Library <self@163.com>',
+      messageId: '<new2@163.com>',
+      body: 'Re-delivered after UIDVALIDITY reset.',
+    });
+    const redelivered = await pollMailboxDigestJob({ reader, store: sqliteCronMailboxDigestStore, now: () => 5500 }, job, subscription);
+    expect(redelivered).toEqual({ ok: true, queuedCount: 0 });
+    expect(sqliteCronMailboxDigestStore.listQueuedItems(job.id, 10)).toHaveLength(0);
+
+    // Cursor rollback / overlapping poll on an already-consumed itemKey must NOT re-queue or re-consume it.
+    state.uidValidity = 101;
+    sqliteCronMailboxDigestStore.saveCursor({
+      jobId: job.id,
+      accountId: subscription.accountId,
+      mailbox: 'INBOX',
+      bindingKey: `${subscription.accountId}|INBOX|${subscription.senderAddress}|${subscription.subjectPrefix}`,
+      uidValidity: 101,
+      highWaterUid: 1,
+      lastPollStatus: 'ok',
+      lastPollError: null,
+      lastPolledAt: 5600,
+      updatedAt: 5600,
+    });
+    const overlap = await pollMailboxDigestJob({ reader, store: sqliteCronMailboxDigestStore, now: () => 5700 }, job, subscription);
+    expect(overlap).toEqual({ ok: true, queuedCount: 0 });
     expect(sqliteCronMailboxDigestStore.listQueuedItems(job.id, 10)).toHaveLength(0);
 
     // Next morning with no new items: distinct empty state.
