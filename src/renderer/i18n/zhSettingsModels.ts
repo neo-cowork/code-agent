@@ -180,6 +180,8 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         maxConcurrentHintPrefix: `限制该${v.provider}的同时请求数，防止高并发（如批量子代理 / workflow）触发 429 限流。留空或 0 = 使用内置默认`,
         unlimitedDefault: '（不限流）',
         maxConcurrentHintSuffix: '。命中限流自动降级，5 分钟无限流后回升。',
+        capacityAutoSwitchLabel: '满载自动换模型',
+        capacityAutoSwitchHint: `打开后，即使你指定了模型，调用前发现它满载也会换成该${v.provider}里最空闲的已启用模型，并在对话里提示已切换。关着时只有选「自动」才会换。`,
         proxyModeLabel: '代理模式',
         proxyAuto: '自动（按内置国内外判断）',
         proxyDirect: '强制直连',
