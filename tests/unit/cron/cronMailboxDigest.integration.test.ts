@@ -110,6 +110,7 @@ vi.mock('../../../src/host/task', () => ({
   }),
 }));
 
+import type { Logger } from '../../../src/host/services/core/database/schemaHelpers';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
 import { MailboxOperationError } from '../../../src/host/connectors/mailbox/errors';
@@ -234,7 +235,7 @@ function makeMorningReportJob(mailboxDigest?: AgentAction['mailboxDigest']): Cro
 describe('mailbox digest durable intake, polling, and executeCronAgentAction integration', () => {
   beforeEach(() => {
     state.db = new Database(':memory:');
-    applySchema(state.db, fakeLogger);
+    applySchema(state.db, fakeLogger as unknown as Logger);
     state.connected = true;
     state.address = 'self@163.com';
     state.uidValidity = 101;

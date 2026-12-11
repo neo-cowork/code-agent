@@ -14,7 +14,7 @@ export function normalizeMailboxDigestEmail(value: string): string {
 }
 
 /** Extract the normalized bare email address from a From header such as `Name <a@b.com>`. */
-export function extractMailboxDigestSenderAddress(fromHeader: string): string {
+function extractMailboxDigestSenderAddress(fromHeader: string): string {
   const angled = /<([^<>]+)>/.exec(fromHeader);
   return normalizeMailboxDigestEmail(angled ? angled[1] : fromHeader);
 }

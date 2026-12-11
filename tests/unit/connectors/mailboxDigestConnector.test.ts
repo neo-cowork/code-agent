@@ -8,10 +8,11 @@ import { createDefaultMailboxReader } from '../../../src/host/cron/cronMailboxSo
 import { pollMailboxDigestJob } from '../../../src/host/cron/cronMailboxDigestSource';
 import type {
   CronMailboxDigestStore,
-  InsertMailboxDigestItemInput,
-  MailboxDigestCursor,
   MailboxDigestStoredItem,
 } from '../../../src/host/cron/cronMailboxDigestStore';
+
+type TestDigestCursor = NonNullable<ReturnType<CronMailboxDigestStore['loadCursor']>>;
+type TestInsertDigestItem = Parameters<CronMailboxDigestStore['insertQueuedItem']>[0];
 
 const USER = 'self@example.com';
 const CODE = 'hermetic-auth-code';
@@ -162,25 +163,25 @@ function memoryMailboxStore(port: number): MailboxStore {
     imapPort: port,
     smtpHost: '127.0.0.1',
     smtpPort: 465,
+    authCodeRef: 'secure://mailbox/authCode',
     inboxCount: 0,
     needsReconnect: false,
   };
   return {
     loadAccount: () => account,
     loadAuthCode: () => CODE,
-    saveAccount: async () => undefined,
-    saveAuthCode: async () => undefined,
+    saveConnection: async () => undefined,
     clear: async () => undefined,
     markNeedsReconnect: async () => undefined,
   };
 }
 
-function createMemoryDigestStore(initialCursor?: MailboxDigestCursor): {
+function createMemoryDigestStore(initialCursor?: TestDigestCursor): {
   store: CronMailboxDigestStore;
-  cursors: Map<string, MailboxDigestCursor>;
+  cursors: Map<string, TestDigestCursor>;
   items: MailboxDigestStoredItem[];
 } {
-  const cursors = new Map<string, MailboxDigestCursor>();
+  const cursors = new Map<string, TestDigestCursor>();
   if (initialCursor) cursors.set(initialCursor.jobId, initialCursor);
   const items: MailboxDigestStoredItem[] = [];
   const store: CronMailboxDigestStore = {
@@ -218,7 +219,7 @@ function createMemoryDigestStore(initialCursor?: MailboxDigestCursor): {
           || (Boolean(messageIdHeader) && item.accountId === accountId.toLowerCase()
             && item.messageIdHeader === messageIdHeader?.trim().toLowerCase())),
     ),
-    insertQueuedItem: (input: InsertMailboxDigestItemInput) => {
+    insertQueuedItem: (input: TestInsertDigestItem) => {
       if (items.some((item) => item.jobId === input.jobId && item.itemKey === input.itemKey)) return false;
       const now = input.updatedAt ?? input.createdAt ?? Date.now();
       items.push({

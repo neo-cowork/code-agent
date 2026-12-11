@@ -231,6 +231,15 @@ export async function executeCronAgentAction(
   const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
   const mailReplyScope = mailForward?.replyTo ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
   const toolScope = { optInPersonalSkillIds, ...mailReplyScope };
+  const mailboxDigestRun = !mailForward && action.mailboxDigest?.enabled
+    ? await prepareMailboxDigestRun(definition, action)
+    : null;
+  const untrustedSuffix = [
+    ...(eventPayloadBlock === undefined ? [] : [eventPayloadBlock]),
+    ...(mailboxDigestRun?.promptSuffix ? [mailboxDigestRun.promptSuffix] : []),
+  ].join('\n\n');
+  const hasUntrustedData = eventPayloadBlock !== undefined || Boolean(mailboxDigestRun?.promptSuffix);
+  let lastAssistantMessage: Message | undefined;
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -249,14 +258,10 @@ export async function executeCronAgentAction(
   ];
 
   let result: unknown; let finalAssistantText = '';
-  let lastAssistantMessage: Message | undefined;
   let runError: unknown; let runFailed = false;
   let permissionDenied: CronPermissionDeniedMarker | undefined;
   let mailSyncFailed = false;
   let artifactContext: CronRunArtifactContext | undefined;
-  const mailboxDigestRun = !mailForward && action.mailboxDigest?.enabled
-    ? await prepareMailboxDigestRun(definition, action)
-    : null;
   // 常设刷新（metadata.artifactRefresh）：跑前建快照记基线；非刷新任务返回 undefined 零扰动
   // N-CRON-RUN-LEDGER-VISIBLE：单次运行成本计量（maxRunBudget 有值时计量器兼任预算闸，见 cronRunCostMeter 头注）。
   const costMeter = createCronRunCostMeterForExecution(definition.maxRunBudget, executionId);
@@ -272,11 +277,6 @@ export async function executeCronAgentAction(
     try {
       // 事件触发时通道载荷只以 untrusted 定界块追加在 prompt 尾部，并给该条
       // 用户消息标 memoryTainted（跳过自动记忆写）。调度触发的 run 字节不变。
-      const untrustedSuffix = [
-        ...(eventPayloadBlock === undefined ? [] : [eventPayloadBlock]),
-        ...(mailboxDigestRun?.promptSuffix ? [mailboxDigestRun.promptSuffix] : []),
-      ].join('\n\n');
-      const hasUntrustedData = eventPayloadBlock !== undefined || Boolean(mailboxDigestRun?.promptSuffix);
       const sendMessage = () => orchestrator.sendMessage(
         buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, undefined, action.urgencyCriteria, action.notifyWhen,
           timeZone, action.allowedPersonalSkillIds)

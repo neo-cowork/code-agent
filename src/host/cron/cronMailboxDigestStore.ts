@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { getDatabase } from '../services/core/databaseService';
 
-export interface MailboxDigestCursor {
+interface MailboxDigestCursor {
   jobId: string;
   accountId: string;
   mailbox: string;
@@ -37,7 +37,7 @@ export interface MailboxDigestStoredItem {
   updatedAt: number;
 }
 
-export interface InsertMailboxDigestItemInput {
+interface InsertMailboxDigestItemInput {
   jobId: string;
   itemKey: string;
   messageIdHeader: string | null;
