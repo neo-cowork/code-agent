@@ -7,7 +7,7 @@
 import type { Database } from 'better-sqlite3';
 import type { ToolLedgerSink } from '../host/tools/toolLedgerSink';
 import type { PermissionDecisionInput } from '../host/services/core/repositories/PermissionDecisionRepository';
-import type { ToolExecutionBeginInput, ToolExecutionCompleteInput } from '../host/services/core/repositories/ToolExecutionEventRepository';
+import { ToolExecutionEventRepository, type ToolExecutionBeginInput, type ToolExecutionCompleteInput } from '../host/services/core/repositories/ToolExecutionEventRepository';
 
 interface RawDbProvider {
   getDb(): Database | null;
@@ -35,12 +35,7 @@ export function createCliLedgerSink(provider: RawDbProvider): ToolLedgerSink {
       try {
         const db = provider.getDb();
         if (!db) return;
-        db.prepare(`
-          INSERT INTO tool_execution_events
-            (execution_id, session_id, tool_name, summary, params_json, phase, status, error, origin, recorded_at)
-          VALUES (?, ?, ?, ?, ?, 'begin', NULL, NULL, ?, ?)
-        `).run(input.executionId, input.sessionId ?? null, input.toolName, input.summary ?? null,
-          JSON.stringify(input.params ?? {}), input.origin ?? null, input.recordedAt);
+        new ToolExecutionEventRepository(db).appendBegin(input);
       } catch {
         // 账本失败不能影响 CLI 的工具执行。
       }
@@ -50,12 +45,7 @@ export function createCliLedgerSink(provider: RawDbProvider): ToolLedgerSink {
       try {
         const db = provider.getDb();
         if (!db) return;
-        db.prepare(`
-          INSERT INTO tool_execution_events
-            (execution_id, session_id, tool_name, summary, params_json, phase, status, error, origin, recorded_at)
-          VALUES (?, ?, ?, ?, NULL, 'complete', ?, ?, ?, ?)
-        `).run(input.executionId, input.sessionId ?? null, input.toolName, input.summary ?? null,
-          input.status, input.error ?? null, input.origin ?? null, input.recordedAt);
+        new ToolExecutionEventRepository(db).appendComplete(input);
       } catch {
         // 账本失败不能影响 CLI 的工具执行。
       }
