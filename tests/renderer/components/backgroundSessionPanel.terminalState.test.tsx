@@ -275,6 +275,112 @@ describe('后台行的失败判定（唯一一步失败不能写「已完成」�
     await waitFor(() => expect(invoke).toHaveBeenCalled());
     expect(itemLine()).toBe('已完成');
   });
+
+  // N-FIX-TASKLIST-BLOCKED-STEP-SHOWS-COMPLETED
+  it.each([
+    ['Write', { file_path: '/nonexistent/archive/report.docx' }],
+    ['Read', { file_path: 'missing-report.docx' }],
+  ] as const)('completed row with planning tools + failed %s renders red XCircle and failure copy (no green check)', async (failedTool, failedArgs) => {
+    const invoke = vi.fn().mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: 'm1',
+          role: 'assistant',
+          content: '',
+          timestamp: 1,
+          toolCalls: [
+            { id: 'c1', name: 'task_create', arguments: { subject: 'Archive report.docx' } },
+            { id: 'c2', name: failedTool, arguments: failedArgs },
+            { id: 'c3', name: 'task_update', arguments: { taskId: '1', status: 'blocked' } },
+          ],
+        },
+        {
+          id: 'm2',
+          role: 'tool',
+          content: '',
+          timestamp: 2,
+          toolResults: [
+            { toolCallId: 'c1', success: true },
+            { toolCallId: 'c2', success: false },
+            { toolCallId: 'c3', success: true },
+          ],
+        },
+      ],
+    });
+    (window as { domainAPI?: unknown }).domainAPI = { invoke };
+
+    renderPanelWith(backgroundTask({ status: 'completed' }));
+
+    await waitFor(() => expect(itemLine()).toBe('执行失败'));
+    const row = screen.getByTestId('background-session-item');
+    expect(row.querySelector('.text-badge-danger')).not.toBeNull();
+    expect(row.querySelector('.text-badge-success')).toBeNull();
+    expect(row.textContent).not.toContain('已完成');
+  });
+
+  it('completed row with only planning tools stays completed with green check; space_create + failed Write keeps warnings', async () => {
+    const invoke = vi.fn().mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: 'm1',
+          role: 'assistant',
+          content: '',
+          timestamp: 1,
+          toolCalls: [
+            { id: 'c1', name: 'task_create', arguments: { subject: 'Draft plan' } },
+            { id: 'c2', name: 'task_update', arguments: { taskId: '1', status: 'completed' } },
+          ],
+        },
+        {
+          id: 'm2',
+          role: 'tool',
+          content: '',
+          timestamp: 2,
+          toolResults: [
+            { toolCallId: 'c1', success: true },
+            { toolCallId: 'c2', success: true },
+          ],
+        },
+      ],
+    });
+    (window as { domainAPI?: unknown }).domainAPI = { invoke };
+
+    renderPanelWith(backgroundTask({ status: 'completed' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalled());
+    expect(itemLine()).toBe('已完成');
+    expect(screen.getByTestId('background-session-item').querySelector('.text-badge-success')).not.toBeNull();
+    cleanup();
+
+    invoke.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: 'm3',
+          role: 'assistant',
+          content: '',
+          timestamp: 3,
+          toolCalls: [
+            { id: 'c3', name: 'space_create', arguments: { name: 'Archive' } },
+            { id: 'c4', name: 'Write', arguments: { file_path: '/nonexistent/a.txt' } },
+          ],
+        },
+        {
+          id: 'm4',
+          role: 'tool',
+          content: '',
+          timestamp: 4,
+          toolResults: [
+            { toolCallId: 'c3', success: true },
+            { toolCallId: 'c4', success: false },
+          ],
+        },
+      ],
+    });
+    renderPanelWith(backgroundTask({ status: 'completed' }));
+    await waitFor(() => expect(itemLine()).toBe('已完成，有提醒'));
+  });
 });
 
 describe('面板行主名读实时会话标题', () => {

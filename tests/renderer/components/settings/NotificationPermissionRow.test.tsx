@@ -5,13 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getOsNotificationPermission = vi.hoisted(() => vi.fn());
 const getOsNotificationPermissionSnapshot = vi.hoisted(() => vi.fn());
+const getNativeDesktopPermissionStatus = vi.hoisted(() => vi.fn());
+const isNativeDesktopAvailable = vi.hoisted(() => vi.fn());
 const openNativeDesktopSystemSettings = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../../src/renderer/utils/osNotification', () => ({
   getOsNotificationPermission,
   getOsNotificationPermissionSnapshot,
 }));
-vi.mock('../../../../src/renderer/services/nativeDesktop', () => ({ openNativeDesktopSystemSettings }));
+vi.mock('../../../../src/renderer/services/nativeDesktop', () => ({
+  getNativeDesktopPermissionStatus,
+  isNativeDesktopAvailable,
+  openNativeDesktopSystemSettings,
+}));
 
 import { NotificationPermissionRow } from '../../../../src/renderer/components/features/settings/tabs/NotificationPermissionRow';
 import { useAppStore } from '../../../../src/renderer/stores/appStore';
@@ -94,6 +100,102 @@ describe('NotificationPermissionRow', () => {
 
     expect(await screen.findByText('Off in macOS')).toBeTruthy();
     expect(getOsNotificationPermissionSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-reads permission when document visibility changes to visible, ignores hidden, and cleans up on unmount', async () => {
+    const originalHiddenDescriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
+    try {
+      getOsNotificationPermissionSnapshot
+        .mockResolvedValueOnce(permissionSnapshot('denied'))
+        .mockResolvedValueOnce(permissionSnapshot('granted'));
+      const { unmount } = render(<NotificationPermissionRow />);
+      await screen.findByText('Off in macOS');
+      expect(getOsNotificationPermissionSnapshot).toHaveBeenCalledTimes(1);
+
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(getOsNotificationPermissionSnapshot).toHaveBeenCalledTimes(1);
+
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect(await screen.findByText('On')).toBeTruthy();
+      expect(getOsNotificationPermissionSnapshot).toHaveBeenCalledTimes(2);
+
+      unmount();
+      fireEvent.focus(window);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(getOsNotificationPermissionSnapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      if (originalHiddenDescriptor) {
+        Object.defineProperty(document, 'hidden', originalHiddenDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'hidden');
+      }
+    }
+  });
+
+  it('dismisses the sticky deniedNotice toast when NotificationPermissionRow refreshes permission to granted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const originalHiddenDescriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
+    const actualOsNotification = await vi.importActual<typeof import('../../../../src/renderer/utils/osNotification')>(
+      '../../../../src/renderer/utils/osNotification',
+    );
+    const { useToastStore } = await import('../../../../src/renderer/hooks/useToast');
+    try {
+      useToastStore.setState({ toasts: [] });
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      Object.assign(window, {
+        __TAURI_INTERNALS__: {
+          invoke: vi.fn().mockResolvedValue({
+            backend: 'unc',
+            ok: false,
+            reason: 'UNUserNotificationCenter authorization denied',
+          }),
+        },
+        domainAPI: { invoke: vi.fn().mockResolvedValue({ success: true, data: null }) },
+      });
+      isNativeDesktopAvailable.mockReturnValue(true);
+      getNativeDesktopPermissionStatus.mockResolvedValue({
+        platform: 'macos',
+        permissions: [{ kind: 'notifications', status: 'denied' }],
+      });
+      getOsNotificationPermissionSnapshot.mockImplementation(actualOsNotification.getOsNotificationPermissionSnapshot);
+
+      await actualOsNotification.postOsNotification({ title: 'Task finished', body: 'Weekly report ready' });
+      expect(
+        useToastStore.getState().toasts.some((t) => t.type === 'error' && t.message.includes('System notifications are turned off')),
+      ).toBe(true);
+
+      render(<NotificationPermissionRow />);
+      await screen.findByText('Off in macOS');
+      expect(
+        useToastStore.getState().toasts.some((t) => t.type === 'error' && t.message.includes('System notifications are turned off')),
+      ).toBe(true);
+
+      getNativeDesktopPermissionStatus.mockResolvedValue({
+        platform: 'macos',
+        permissions: [{ kind: 'notifications', status: 'granted' }],
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect(await screen.findByText('On')).toBeTruthy();
+      await waitFor(() => {
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+      });
+    } finally {
+      warn.mockRestore();
+      focusSpy.mockRestore();
+      useToastStore.setState({ toasts: [] });
+      Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+      Reflect.deleteProperty(window, 'domainAPI');
+      if (originalHiddenDescriptor) {
+        Object.defineProperty(document, 'hidden', originalHiddenDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'hidden');
+      }
+    }
   });
 
   it.each(['windows', null])('renders nothing when the native platform is %s', async (platform) => {
