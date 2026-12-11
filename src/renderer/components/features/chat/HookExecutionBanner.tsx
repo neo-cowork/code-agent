@@ -32,7 +32,11 @@ function getHookStatusText(activity: TurnHookActivity, t: Translations): string 
   if (modified > 0) return t.turnHooks.modifiedCount.replace('{count}', String(modified));
   return t.turnHooks.allowed;
 }
-export const HookExecutionBanner: React.FC<{ activity: TurnHookActivity }> = ({ activity }) => {
+export const HookExecutionBanner: React.FC<{
+  activity: TurnHookActivity;
+  DetailContainer?: React.ComponentType<React.PropsWithChildren>;
+}> = (props) => {
+  const { activity, DetailContainer = React.Fragment } = props;
   const { t } = useI18n();
   const labels = t.turnHooks;
   const [expanded, setExpanded] = useState(false);
@@ -79,20 +83,22 @@ export const HookExecutionBanner: React.FC<{ activity: TurnHookActivity }> = ({ 
             const { label: outcome, tone: itemTone } = getHookItemStatusText(item, t);
             const reason = (item.action === 'block' || item.modified) ? getHookReason(item) : undefined;
             return (
-              <div key={`${item.event}-${item.timestamp}-${index}`} className="min-w-0">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5" title={`${label} · ${count} · ${outcome}`}>
-                  <span>{label}</span>
-                  <span className="text-zinc-600">{count}</span>
-                  <span className={`rounded px-1 py-px text-[11px] ${getHookIssueClass(itemTone)}`}>
-                    {outcome}
-                  </span>
-                </div>
-                {reason && (
-                  <div className="mt-0.5 truncate text-badge-warning/70" title={reason}>
-                    {labels.reason.replace('{reason}', () => reason)}
+              <DetailContainer key={`${item.event}-${item.timestamp}-${index}`}>
+                <div className="min-w-0">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5" title={`${label} · ${count} · ${outcome}`}>
+                    <span>{label}</span>
+                    <span className="text-zinc-600">{count}</span>
+                    <span className={`shrink-0 whitespace-nowrap rounded px-1 py-px text-[11px] ${getHookIssueClass(itemTone)}`}>
+                      {outcome}
+                    </span>
                   </div>
-                )}
-              </div>
+                  {reason && (
+                    <div className="mt-0.5 truncate text-badge-warning/70" title={reason}>
+                      {labels.reason.replace('{reason}', () => reason)}
+                    </div>
+                  )}
+                </div>
+              </DetailContainer>
             );
           })}
         </div>

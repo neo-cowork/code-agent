@@ -46,8 +46,15 @@ export const TurnTimelineNodeRenderer: React.FC<{
       return node.turnTimeline.tone === 'warning' || node.turnTimeline.tone === 'error'
         ? <RoutingEvidenceNode timeline={node.turnTimeline} />
         : null;
-    case 'hook_activity':
-      return node.turnTimeline.hookActivity ? <HookExecutionBanner activity={node.turnTimeline.hookActivity} /> : null;
+    case 'hook_activity': {
+      const activity = node.turnTimeline.hookActivity;
+      if (!activity || (!activity.items.length && !activity.running)) return null;
+      return (
+        <div className={`rounded-lg border px-3 py-2 ${getTimelineContainerClass(node.turnTimeline.tone)}`}>
+          <HookExecutionBanner activity={activity} DetailContainer={HookTimelineDetail} />
+        </div>
+      );
+    }
     case 'skill_activity':
       return <SkillActivityNode timeline={node.turnTimeline} />;
     case 'artifact_ownership':
@@ -177,6 +184,10 @@ const RoutingEvidenceNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ time
   );
 };
 
+
+const HookTimelineDetail: React.FC<React.PropsWithChildren> = ({ children }) => (
+  <div className="rounded-md bg-black/10 px-2.5 py-2 text-[11px]">{children}</div>
+);
 
 const SkillActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timeline }) => {
   const { t, language } = useI18n();
