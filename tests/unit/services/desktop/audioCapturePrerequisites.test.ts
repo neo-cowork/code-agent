@@ -116,6 +116,7 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
       transcriptionEngine: 'ready',
       voiceDetection: 'ready',
       missing: [],
+      oneClickPrepareSupported: true,
     });
     expect(status.missingPrerequisites).toEqual([]);
     // Does not invoke swiftc
@@ -190,11 +191,13 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
 
     const arm64Status = getAudioCaptureStatus();
     expect(arm64Status.prerequisites.voiceDetection).toBe('downloadable');
+    expect(arm64Status.prerequisites.oneClickPrepareSupported).toBe(true);
     expect(arm64Status.missingPrerequisites).toEqual(['voice_detection_missing']);
 
     setRuntimeTarget('darwin', 'x64');
     const x64Status = getAudioCaptureStatus();
     expect(x64Status.prerequisites.voiceDetection).toBe('unsupported');
+    expect(x64Status.prerequisites.oneClickPrepareSupported).toBe(false);
     expect(x64Status.missingPrerequisites).toEqual(['voice_detection_unsupported']);
   });
   it('voice-detection runtime load throws (broken native binding): status resolves and reports voice detection missing', () => {
