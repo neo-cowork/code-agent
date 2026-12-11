@@ -102,6 +102,7 @@ const voiceDispatchProbe = vi.hoisted(() => ({
   fail: null as null | ((item: VoiceWorkItem) => void),
   work: null as null | ((item: VoiceWorkItem) => void),
   endCall: null as null | (() => void),
+  transcripts: [] as Array<{ role: string; text: string; typed?: boolean }>,
 }));
 vi.mock('../../src/host/services/voice/voiceAgentCoordinator', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/host/services/voice/voiceAgentCoordinator')>();
@@ -113,6 +114,10 @@ vi.mock('../../src/host/services/voice/voiceAgentCoordinator', async (importOrig
       voiceDispatchProbe.work = binding.onWorkItem;
       voiceDispatchProbe.endCall = binding.onEndCall;
       actual.beginVoiceDispatch(binding);
+    },
+    pushVoiceTranscript: (entry: Parameters<typeof actual.pushVoiceTranscript>[0]) => {
+      voiceDispatchProbe.transcripts.push(entry);
+      actual.pushVoiceTranscript(entry);
     },
   };
 });
@@ -950,6 +955,18 @@ describe('通话中打字注入（E）', () => {
     expect(result).toEqual({ outcome: 'injected' });
     expect(injectItemWithAck).toHaveBeenCalledWith('[USER] 别等了，改做 Y');
     expect(injectItem).not.toHaveBeenCalled();
+  });
+
+  it('注入成功的打字原文进派活近窗（带 typed 标记），被拒的不进', async () => {
+    const client = new FakeClient();
+    await attachVoiceClient(client as never, 'session-typed-window');
+    voiceDispatchProbe.transcripts.length = 0;
+
+    await injectVoiceUserText('session-typed-window', 'const a = 1;');
+    injectItemWithAck.mockRejectedValueOnce(new Error('active response'));
+    await injectVoiceUserText('session-typed-window', '被拒的这句');
+
+    expect(voiceDispatchProbe.transcripts).toEqual([{ role: 'user', text: 'const a = 1;', typed: true }]);
   });
 
   it('VOICE_TOOLS_DROPPED 时 fail-closed 回退，不把用户话静默吞掉', async () => {
