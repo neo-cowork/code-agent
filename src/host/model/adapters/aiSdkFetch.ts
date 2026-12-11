@@ -171,13 +171,16 @@ export function makeAiSdkFetch(
   const signal = init?.signal ?? request?.signal;
   const dropRejectedReasoningEffort = options?.dropRejectedReasoningEffort === true;
   let reasoningKey: string | null = null;
+  // SSE 报错只点名某一档（如 high 不收、low/medium 收），按「url+model+档位」记，别连累其他档位。
+  let reasoningEffortKey: string | null = null;
   let sentReasoningEffort = false;
   if (dropRejectedReasoningEffort) {
     const json = parseJsonObject(body);
     if (json) {
       reasoningKey = reasoningTargetKey(url, json);
+      reasoningEffortKey = `${reasoningKey}\u0000${String(json.reasoning_effort)}`;
       const hasField = Object.prototype.hasOwnProperty.call(json, 'reasoning_effort');
-      if (hasField && rejectedReasoningEffortTargets.has(reasoningKey)) {
+      if (hasField && (rejectedReasoningEffortTargets.has(reasoningKey) || rejectedReasoningEffortTargets.has(reasoningEffortKey))) {
         body = withoutReasoningEffort(json);
       } else {
         sentReasoningEffort = hasField;
@@ -243,6 +246,48 @@ export function makeAiSdkFetch(
     if (response.status < 400) {
       rejectedReasoningEffortTargets.add(reasoningKey);
       logger.warn(`[AiSdkAdapter] HTTP ${response.status} ${method} ${url}`);
+    }
+  }
+  // 有的端点（AMD Token Lab）不认 reasoning_effort 的某一档时回 200 + 首个 SSE 事件 `event: error`，
+  // 正文点名 reasoning effort；上面只看 400/422 接不住，AI SDK 只会抛出一个 [object Object]。
+  // 这里偷看首块：仅当首个事件就是 error 且正文提到 reasoning effort 时，按同一套规则丢字段重发一次。
+  if (
+    dropRejectedReasoningEffort
+    && sentReasoningEffort
+    && reasoningKey
+    && response.status >= 200 && response.status < 300
+    && typeof body === 'string' && /"stream"\s*:\s*true/.test(body)
+    && isNodeReadable(response.data)
+    && signal?.aborted !== true
+  ) {
+    const iterator = (response.data as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
+    // 首个事件可能被拆成多块（`event: error\n` 和 `data: …` 分两次到）：攒到第一个空行或 8KB 为止。
+    let first: Buffer | null = null;
+    for (;;) {
+      const next = await iterator.next();
+      if (next.done) break;
+      const buf = Buffer.from(next.value);
+      if (buf.length === 0) continue;
+      first = first ? Buffer.concat([first, buf]) : buf;
+      if (/\r?\n\r?\n/.test(first.toString('utf8')) || first.length > 8192) break;
+    }
+    const head = first?.toString('utf8') ?? '';
+    if (/^\s*event:\s*error\b/.test(head) && /reasoning[\s_-]*effort/i.test(head)) {
+      logger.warn(`[AiSdkAdapter] reasoning_effort rejected in SSE error event; retrying once without it provider=${provider ?? ''} host=${requestHost(url)}`);
+      discardResponseStream(response.data);
+      const json = parseJsonObject(body);
+      response = await send(json ? withoutReasoningEffort(json) : body);
+      if (response.status < 400 && reasoningEffortKey) rejectedReasoningEffortTargets.add(reasoningEffortKey);
+    } else {
+      const peeked = first;
+      const source = response.data;
+      const replay = Readable.from((async function* () {
+        if (peeked) yield peeked;
+        for (;;) { const n = await iterator.next(); if (n.done) return; yield n.value; }
+      })());
+      // 消费方提前停读时连带销毁 axios 源流（N-EVAL-CI-NOEXIT 同一约束）。
+      replay.once('close', () => discardResponseStream(source));
+      response = { ...response, data: replay };
     }
   }
   // 流式请求收到的 2xx 却是 JSON/HTML/空体（非 SSE）：AI SDK 的 SSE 解析器会把它静默吞成「空回复」，

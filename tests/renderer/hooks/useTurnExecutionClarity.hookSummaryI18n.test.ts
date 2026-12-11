@@ -12,7 +12,7 @@ function hook(event: string, extra: Partial<HookActivityEvent> = {}): HookActivi
   } as HookActivityEvent;
 }
 
-function summaryOf(language: 'zh' | 'en', hookEvents: HookActivityEvent[]): string | undefined {
+function activityOf(language: 'zh' | 'en', hookEvents: HookActivityEvent[]) {
   const enriched = buildTurnExecutionClarityProjection({
     hookCopy: languages[language].turnHooks,
     projection: {
@@ -32,27 +32,39 @@ function summaryOf(language: 'zh' | 'en', hookEvents: HookActivityEvent[]): stri
     routingEvents: [],
     hookEvents,
   });
-  return enriched.turns[0]?.nodes.find((node) => node.turnTimeline?.kind === 'hook_activity')?.turnTimeline?.hookActivity?.summary;
+  return enriched.turns[0]?.nodes.find((node) => node.turnTimeline?.kind === 'hook_activity')?.turnTimeline?.hookActivity;
 }
 
-describe('Hooks 折叠行摘要跟随界面语言（FB-1151）', () => {
+function summaryOf(language: 'zh' | 'en', hookEvents: HookActivityEvent[]): string | undefined {
+  return activityOf(language, hookEvents)?.summary;
+}
+
+describe('Localized Hooks summary', () => {
   const twoMoments = [hook('UserPromptSubmit'), hook('PreToolUse', { hookCount: 2 })];
   const named = [hook('UserPromptSubmit', { names: ['persona', 'memory-index'] }), hook('PreToolUse', { names: ['memory-index'] })];
   const blocked = [hook('PreToolUse', { action: 'block' }), hook('Stop', { action: 'block' })];
   const errored = [hook('PreToolUse', { errorCount: 2 })];
 
-  it('中文与改动前逐字相同', () => {
+  it('uses Chinese moment labels and counts', () => {
     expect(summaryOf('zh', twoMoments)).toBe('2 个时机 · 3 个 hook');
-    expect(summaryOf('zh', named)).toBe('2 个时机 · persona、memory-index');
+    expect(summaryOf('zh', named)).toBe('2 个时机 · 2 个 hook');
     expect(summaryOf('zh', blocked)).toBe('拦下 2 次 · 2 个时机 · 2 个 hook');
-    expect(summaryOf('zh', errored)).toBe('2 个出错 · PreToolUse · 1 个 hook');
+    expect(summaryOf('zh', errored)).toBe('2 个出错 · 工具前 · 1 个 hook');
   });
 
-  it('英文没有中文', () => {
+  it('uses English moment labels and counts', () => {
     expect(summaryOf('en', twoMoments)).toBe('2 hook events · 3 hooks');
-    expect(summaryOf('en', named)).toBe('2 hook events · persona, memory-index');
+    expect(summaryOf('en', named)).toBe('2 hook events · 2 hooks');
     expect(summaryOf('en', blocked)).toBe('Blocked 2× · 2 hook events · 2 hooks');
-    expect(summaryOf('en', errored)).toBe('2 failed · PreToolUse · 1 hook');
+    expect(summaryOf('en', errored)).toBe('2 failed · Before tool use · 1 hook');
     for (const events of [twoMoments, named, blocked, errored]) expect(summaryOf('en', events)).not.toMatch(HAN);
+  });
+
+  it('keeps names in detail items and falls back to the raw label for unknown events', () => {
+    expect(activityOf('en', named)?.items.map((item) => item.names)).toEqual([
+      ['persona', 'memory-index'],
+      ['memory-index'],
+    ]);
+    expect(summaryOf('en', [hook('FutureHookEvent', { names: ['cc-status'] })])).toBe('FutureHookEvent · 1 hook');
   });
 });

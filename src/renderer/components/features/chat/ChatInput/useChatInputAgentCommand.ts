@@ -12,6 +12,7 @@ import {
   getAgentSlashCommandQuery,
   removeLeadingAgentCommandTrigger,
 } from './agentCommand';
+import { removeTrailingSlashToken } from './slashPickerModel';
 import { isImeKeyEvent, useImeCompositionRef } from './imeCompositionGuard';
 
 export interface UseChatInputAgentCommandParams {
@@ -39,7 +40,6 @@ export interface UseChatInputAgentCommandParams {
 /**
  * ChatInput 的 agent 自动补全单元：@ mention 与 /agent 命令的
  * state（选中索引 / 已 dismiss 值）、派生数据、键盘导航与选择 handler。
- * 纯结构性抽取自 index.tsx，零行为改动。
  */
 export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams) {
   const {
@@ -62,6 +62,10 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
   const [selectedAgentMentionIndex, setSelectedAgentMentionIndex] = useState(0);
   const [selectedAgentCommandIndex, setSelectedAgentCommandIndex] = useState(0);
   const [dismissedAgentAutocompleteValue, setDismissedAgentAutocompleteValue] = useState<string | null>(null);
+  const [picker, setPicker] = useState<{
+    value: string;
+    source: 'chip' | 'slash' | 'dismissed';
+  } | null>(null);
 
   // @neo 已从 composer 入口移除（2026-07-29 拍板）：不再加载 topic 目录做续接候选，
   // mention 面板只列 swarm agents（工作卡/续接改从 Neo 协同页发起）。
@@ -79,13 +83,42 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
     if (isAgentMentionAutocompleteOpen) dismissAtMention();
   }, [isAgentMentionAutocompleteOpen, dismissAtMention]);
   const agentSlashCommandQuery = useMemo(() => getAgentSlashCommandQuery(value), [value]);
+  const pickerSource = picker?.value === value ? picker.source : undefined;
+  const isDirectPickerOpen = pickerSource === 'chip' || pickerSource === 'slash';
+  const agentCommandQuery = isDirectPickerOpen ? '' : agentSlashCommandQuery;
   const agentCommandOptions = useMemo(
-    () => agentSlashCommandQuery === null
+    () => agentCommandQuery === null || pickerSource === 'dismissed'
       ? []
-      : getAgentCommandOptions(agentEntries, agentSlashCommandQuery),
-    [agentEntries, agentSlashCommandQuery],
+      : getAgentCommandOptions(agentEntries, agentCommandQuery),
+    [agentEntries, agentCommandQuery, pickerSource],
   );
-  const isAgentCommandAutocompleteOpen = agentSlashCommandQuery !== null && agentCommandOptions.length > 0;
+  const isAgentCommandAutocompleteOpen = agentCommandOptions.length > 0;
+
+  useEffect(() => {
+    if (picker && picker.value !== value) setPicker(null);
+  }, [picker, value]);
+
+  const closeDirectPicker = useCallback(() => {
+    // A preserved /agent draft would otherwise reopen its typed picker immediately.
+    setPicker(pickerSource === 'chip' && agentSlashCommandQuery !== null
+      ? { value, source: 'dismissed' }
+      : null);
+  }, [agentSlashCommandQuery, pickerSource, value]);
+
+  useEffect(() => {
+    if (!isDirectPickerOpen) return;
+    const closeWhenOutside = (event: MouseEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest(
+        '[data-agent-command-autocomplete], [data-testid="chat-input-agent-chip-group"]',
+      )) {
+        return;
+      }
+      closeDirectPicker();
+    };
+    document.addEventListener('mousedown', closeWhenOutside);
+    return () => document.removeEventListener('mousedown', closeWhenOutside);
+  }, [closeDirectPicker, isDirectPickerOpen]);
 
   useEffect(() => {
     setSelectedAgentMentionIndex(0);
@@ -123,18 +156,30 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
   }, [agentMentionAutocomplete, inputAreaRef, setActiveAgentId, setPendingAgentSelection, setValue, swarmAgents]);
 
   const openAgentCommand = useCallback(() => {
-    setValue('/agent ');
     setShowSlashPopover(false);
     setSlashFilter('');
-    setDismissedAgentAutocompleteValue(null);
+    setSelectedAgentCommandIndex(0);
+    setPicker({ value, source: 'chip' });
     focusComposer();
-  }, [focusComposer, setSlashFilter, setShowSlashPopover, setValue]);
+  }, [focusComposer, setSlashFilter, setShowSlashPopover, value]);
+
+  const openAgentCommandFromSlash = useCallback(() => {
+    setShowSlashPopover(false);
+    setSlashFilter('');
+    setSelectedAgentCommandIndex(0);
+    if (/^\s*\/(?:a(?:g(?:e(?:n(?:t)?)?)?)?)?\s*$/i.test(value)) {
+      setPicker(null);
+      setDismissedAgentAutocompleteValue(null);
+      setValue('/agent ');
+    } else {
+      setPicker({ value, source: 'slash' });
+    }
+    focusComposer();
+  }, [focusComposer, setSlashFilter, setShowSlashPopover, setValue, value]);
 
   const handleAgentCommandOptionSelect = useCallback((index: number) => {
     const option = agentCommandOptions[index];
     if (!option) return;
-    // 与 slash 总面板 AGENTS 组一致：chip 立即生效，触发文本（含已输入 query）整体清掉，
-    // 不再把 `/agent <token>` 留在输入框当路由前缀（发送时 activeAgentId 优先，见 buildEnvelope）。
     // 面板已无 Default 项（2026-07-29 起）；恢复默认路由 = 删掉底栏专家 chip。
     if (!option.id) return;
     setActiveAgentId(option.id);
@@ -144,10 +189,17 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
       token: option.token,
       via: 'agent_command',
     });
-    setValue((prev) => removeLeadingAgentCommandTrigger(prev));
+    if (isDirectPickerOpen) closeDirectPicker();
+    if (pickerSource !== 'chip') {
+      setValue((prev) => {
+        const withoutLeadingAgentCommand = removeLeadingAgentCommandTrigger(prev);
+        if (withoutLeadingAgentCommand !== prev) return withoutLeadingAgentCommand;
+        return pickerSource === 'slash' ? removeTrailingSlashToken(prev) : prev;
+      });
+    }
     setSelectedAgentCommandIndex(index);
     requestAnimationFrame(() => inputAreaRef.current?.focus());
-  }, [agentCommandOptions, agentEntries, inputAreaRef, setActiveAgentId, setPendingAgentSelection, setValue]);
+  }, [agentCommandOptions, agentEntries, closeDirectPicker, inputAreaRef, isDirectPickerOpen, pickerSource, setActiveAgentId, setPendingAgentSelection, setValue]);
 
   const handleAutocompleteKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     if (isAgentCommandAutocompleteOpen) {
@@ -174,8 +226,12 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        setValue('');
-        onComposerDraftDiscarded?.();
+        if (isDirectPickerOpen) {
+          closeDirectPicker();
+        } else {
+          setValue('');
+          onComposerDraftDiscarded?.();
+        }
         return true;
       }
     }
@@ -217,12 +273,15 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
   }, [
     agentMentionAutocomplete,
     agentCommandOptions.length,
+    closeDirectPicker,
     handleAgentCommandOptionSelect,
     handleAgentMentionSelect,
     isAgentCommandAutocompleteOpen,
     isAgentMentionAutocompleteOpen,
+    isDirectPickerOpen,
     selectedAgentCommandIndex,
     selectedAgentMentionIndex,
+    onComposerDraftDiscarded,
     setValue,
     value,
   ]);
@@ -232,9 +291,11 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
     selectedAgentCommandIndex,
     agentMentionAutocomplete,
     agentCommandOptions,
+    agentCommandQuery,
     isAgentMentionAutocompleteOpen,
     isAgentCommandAutocompleteOpen,
     openAgentCommand,
+    openAgentCommandFromSlash,
     handleAgentMentionSelect,
     handleAgentCommandOptionSelect,
     handleAutocompleteKeyDown,
