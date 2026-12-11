@@ -99,6 +99,7 @@ interface BackgroundSessionItemProps {
   onClear: () => void;
   line: string;
   cancelled: boolean;
+  failedTool: boolean;
   failure?: BackgroundFailureDetails;
   foregroundAria: string;
   stopAria: string;
@@ -113,6 +114,7 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
   onClear,
   line,
   cancelled,
+  failedTool,
   failure,
   foregroundAria,
   stopAria,
@@ -120,11 +122,13 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
 }) => {
   const { t } = useI18n();
   const [rawErrorOpen, setRawErrorOpen] = React.useState(false);
-  const statusIcon = cancelled ? <CircleStop className="w-4 h-4 text-zinc-400" /> : {
-    running: <Loader2 className="w-4 h-4 animate-spin text-badge-info" />,
-    completed: <CheckCircle className="w-4 h-4 text-badge-success" />,
-    failed: <XCircle className="w-4 h-4 text-badge-danger" />,
-  }[session.status];
+  const statusIcon = cancelled ? <CircleStop className="w-4 h-4 text-zinc-400" />
+    : failedTool ? <XCircle className="w-4 h-4 text-badge-danger" />
+      : {
+        running: <Loader2 className="w-4 h-4 animate-spin text-badge-info" />,
+        completed: <CheckCircle className="w-4 h-4 text-badge-success" />,
+        failed: <XCircle className="w-4 h-4 text-badge-danger" />,
+      }[session.status];
   const isRunning = session.status === 'running';
 
   return (
@@ -331,6 +335,7 @@ export const BackgroundSessionPanel: React.FC = () => {
                   onClear={() => void dismissBackgroundSession(session.sessionId)}
                   line={isRunning ? formatBackgroundDuration(session.startedAt, now, durationLabels) : line}
                   cancelled={terminal === 'cancelled-by-user'}
+                  failedTool={terminal === 'failed-tool'}
                   failure={isRunning ? undefined : failure}
                   foregroundAria={t.backgroundPanel.foregroundAria.replace('{title}', titleOf(session))}
                   stopAria={t.backgroundPanel.stopAria.replace('{title}', titleOf(session))}

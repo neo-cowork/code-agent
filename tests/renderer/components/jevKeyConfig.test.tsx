@@ -36,6 +36,7 @@ function statusOf(keySource: JevStatus['keySource'], degradedCount = 0): JevStat
       injectionScan: { flagOn: true, effective: false, degradedCount: 0 },
       compaction: { flagOn: true, effective: false, degradedCount: 0 },
       router: { flagOn: true, effective: false, degradedCount: 0 },
+      voiceInterrupt: { flagOn: true, effective: false, degradedCount: 0 },
     },
   };
 }

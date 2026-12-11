@@ -7,22 +7,13 @@ import React, { useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { SessionAutomationConfig } from '@shared/contract';
 import type { CronStoredArtifact } from '@shared/cronArtifactPath';
+import { readCronDigestReason } from '@shared/cronRunDigest';
 import { useI18n } from '../../../hooks/useI18n';
 import { GhostButton } from '../../primitives';
 import { CronArtifactRows } from './CronArtifactRows';
 import { interpolatePlural } from '../../../i18n/interpolate';
 
 type ReviewDigest = NonNullable<NonNullable<SessionAutomationConfig['pendingReview']>['digest']>;
-
-function visibleSummary(summaryLine: string | undefined): string | undefined {
-  if (!summaryLine) return undefined;
-  const kept = summaryLine
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*urgency\s*:/i.test(line))
-    .join('\n')
-    .trim();
-  return kept || undefined;
-}
 
 function storedArtifacts(digest: ReviewDigest): CronStoredArtifact[] {
   if (!Array.isArray(digest.artifacts)) return [];
@@ -41,7 +32,8 @@ export const CronReviewDigest: React.FC<{
   const { t } = useI18n();
   const cc = t.cronCenter;
   const artifacts = storedArtifacts(digest);
-  const summary = visibleSummary(digest.summaryText ?? digest.summaryLine);
+  // Records persisted by earlier builds still carry machine lines (urgency header, outcome marker).
+  const summary = readCronDigestReason({ summary: digest.summaryText ?? digest.summaryLine });
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const label = interpolatePlural(cc.inboxDigestArtifacts, digest.artifactCount);
