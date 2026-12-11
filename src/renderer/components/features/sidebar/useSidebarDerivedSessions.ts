@@ -18,10 +18,10 @@ import { DEFAULT_MODEL, DEFAULT_PROVIDER, DESIGN_WORKSPACE } from '@shared/const
 import { primarySourceFolderMissing, type SidebarProjectMeta } from '../../../utils/sidebarProjectSummary';
 import {
   buildSessionSearchText,
-  findCronExecutionForSidebarSession,
   getSessionStatusPresentation,
   matchesSessionStatusFilter,
 } from '../../../utils/sessionPresentation';
+import { findCronExecutionForSidebarSession } from './sidebarCronRunFolding';
 import { getSessionWaitingDetail } from '../../../utils/sessionNeedsInput';
 import { sortSidebarSessionsForRecovery } from '../../../utils/sidebarSessionOrdering';
 import { hasSessionDeliverySignals } from '../../../utils/sessionRecoveryHints';

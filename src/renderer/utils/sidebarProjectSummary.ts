@@ -6,9 +6,9 @@ import type { SessionState as TaskSessionState } from '../stores/taskStore';
 import type { WorkspaceGroup } from './workspaceGrouping';
 import {
   findCronExecutionForSidebarSession,
-  getSessionStatusPresentation,
   type CronExecutionLookupState,
-} from './sessionPresentation';
+} from '../components/features/sidebar/sidebarCronRunFolding';
+import { getSessionStatusPresentation } from './sessionPresentation';
 
 export interface SidebarProjectGoalMeta {
   id: string;

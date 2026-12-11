@@ -19,11 +19,8 @@ import { useCronStore } from '../../../stores/cronStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSessionUIStore, type SessionStatusFilter } from '../../../stores/sessionUIStore';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
-import {
-  findCronExecutionForSidebarSession,
-  getLocalizedSessionTitle,
-  getSessionStatusPresentation,
-} from '../../../utils/sessionPresentation';
+import { getLocalizedSessionTitle, getSessionStatusPresentation } from '../../../utils/sessionPresentation';
+import { findCronExecutionForSidebarSession } from './sidebarCronRunFolding';
 import { hasSessionDeliverySignals } from '../../../utils/sessionRecoveryHints';
 import { PlanetSphere } from '../../brand/PlanetSphere';
 import {

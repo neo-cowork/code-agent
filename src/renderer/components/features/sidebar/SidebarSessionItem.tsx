@@ -14,17 +14,19 @@ import type { SessionWithMeta } from '../../../stores/sessionStore';
 import type { CronTaskRunAggregate } from '../../../hooks/useCronRunGroups';
 import type { SessionState } from '../../../stores/taskStore';
 import {
-  findCronExecutionForSidebarSession,
   getDisplaySessionTitle,
   getLocalizedSessionTitle,
   getSessionStatusPresentation,
-  getSidebarCronRunStatusLabel,
   splitCronSessionTitleParts,
 } from '../../../utils/sessionPresentation';
 import { formatLocalDateTime } from '../../../utils/i18nTime';
 import { useI18n } from '../../../hooks/useI18n';
 import { SidebarMessageHitList } from './SidebarMessageHitList';
-import { getSidebarCronTaskId } from './sidebarCronRunFolding';
+import {
+  findCronExecutionForSidebarSession,
+  getSidebarCronRunStatusLabel,
+  getSidebarCronTaskId,
+} from './sidebarCronRunFolding';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 import type { SidebarSessionActions } from './useSidebarSessionActions';
 import type { SidebarRowActions } from './useSidebarRowActions';

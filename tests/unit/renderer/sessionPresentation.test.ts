@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   findCronExecutionForSidebarSession,
-  getDisplaySessionTitle,
   getSidebarCronRunStatusLabel,
+} from '../../../src/renderer/components/features/sidebar/sidebarCronRunFolding';
+import {
+  getDisplaySessionTitle,
   splitCronSessionTitleParts,
   getSessionStatusPresentation,
   matchesSessionStatusFilter,

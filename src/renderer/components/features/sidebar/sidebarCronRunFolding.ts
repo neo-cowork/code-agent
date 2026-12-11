@@ -1,5 +1,12 @@
 import { MAILBOX_FORWARD } from '@shared/constants';
+import type { CronJobExecution } from '@shared/contract';
+import type { SessionOriginKind, SessionType } from '@shared/contract/session';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import type { CronTaskRunAggregate } from '../../../hooks/useCronRunGroups';
+import { languages, type Language } from '../../../i18n';
+import type { SessionStatusPresentation } from '../../../utils/sessionPresentation';
+import { getLatestExecutionStatus, isPermissionDeniedExecution } from '../cron/types';
 
 interface SidebarCronRunSession {
   id: string;
@@ -118,4 +125,132 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
     for (const run of older) rows.push({ session: run, indented: true });
   }
   return rows;
+}
+
+export interface CronExecutionLookupState {
+  latestExecutions?: Record<string, CronJobExecution | null | undefined>;
+  recentExecutions?: readonly CronJobExecution[];
+  executionsByJobId?: Record<string, readonly CronJobExecution[] | undefined>;
+}
+
+export function findCronExecutionForSidebarSession(
+  session: {
+    id: string;
+    type?: SessionType;
+    sourceRunId?: string;
+    origin?: {
+      kind?: SessionOriginKind;
+      id?: string;
+      metadata?: Record<string, unknown>;
+    };
+  },
+  cronState?: CronExecutionLookupState,
+): CronJobExecution | undefined {
+  const isAutomated =
+    session.origin?.kind === 'cron' ||
+    session.origin?.kind === 'heartbeat' ||
+    session.type === 'schedule' ||
+    session.type === 'heartbeat';
+  if (!cronState || !isAutomated) {
+    return undefined;
+  }
+  const cronJobId =
+    session.origin?.kind === 'cron' || session.origin?.kind === 'heartbeat'
+      ? session.origin.id?.trim() || undefined
+      : undefined;
+  const latest = cronJobId ? cronState.latestExecutions?.[cronJobId] : undefined;
+  const history = cronJobId ? cronState.executionsByJobId?.[cronJobId] : undefined;
+  const candidates: CronJobExecution[] = [];
+  if (latest) candidates.push(latest);
+  if (cronState.recentExecutions?.length) {
+    for (const item of cronState.recentExecutions) candidates.push(item);
+  }
+  if (history?.length) {
+    for (const item of history) candidates.push(item);
+  }
+  if (!cronJobId) {
+    for (const item of Object.values(cronState.latestExecutions ?? {})) {
+      if (item) candidates.push(item);
+    }
+    for (const items of Object.values(cronState.executionsByJobId ?? {})) {
+      if (items?.length) {
+        for (const item of items) candidates.push(item);
+      }
+    }
+  }
+  if (session.sourceRunId) {
+    const byRunId = candidates.find(
+      (execution) =>
+        execution.id === session.sourceRunId &&
+        execution.status !== 'running' &&
+        execution.status !== 'pending' &&
+        (!execution.sessionId || execution.sessionId === session.id),
+    );
+    if (byRunId) return byRunId;
+  }
+  return candidates.find((execution) => execution.sessionId === session.id);
+}
+
+export function getSidebarCronRunStatusLabel(args: {
+  status: SessionStatusPresentation;
+  cronExecution?: CronJobExecution | null;
+  language?: Language;
+}):
+  | {
+      testId:
+        | 'sidebar-cron-permission-denied'
+        | 'sidebar-cron-run-incomplete'
+        | 'sidebar-cron-run-skipped'
+        | 'sidebar-cron-run-completed';
+      label: string;
+      className: string;
+    }
+  | undefined {
+  const { status, cronExecution, language } = args;
+  const pack = languages[language ?? 'zh'];
+  if (cronExecution) {
+    const verdict = getLatestExecutionStatus(cronExecution, pack.cronCenter, pack.cronWakeCadence);
+    if (isPermissionDeniedExecution(cronExecution)) {
+      return {
+        testId: 'sidebar-cron-permission-denied',
+        label: verdict.label,
+        className: verdict.className,
+      };
+    }
+    if (readWakeSkipFromResult(cronExecution.result)) {
+      return status.showBadge
+        ? {
+            testId: 'sidebar-cron-run-skipped',
+            label: verdict.label,
+            className: verdict.className,
+          }
+        : undefined;
+    }
+    if (cronExecution.status === 'completed' && cronExecution.runsOn !== 'cloud' && isIncompleteCronResult(cronExecution.result)) {
+      return {
+        testId: 'sidebar-cron-run-incomplete',
+        label: verdict.label,
+        className: verdict.className,
+      };
+    }
+    if (cronExecution.status !== 'completed') {
+      return undefined;
+    }
+    if (status.kind === 'done' && status.showBadge) {
+      return {
+        testId: 'sidebar-cron-run-completed',
+        label: verdict.label,
+        className: verdict.className,
+      };
+    }
+    return undefined;
+  }
+  if (status.kind === 'done' && status.showBadge) {
+    return {
+      testId: 'sidebar-cron-run-completed',
+      label: pack.outcomeWords.completed.badge.label,
+      className: 'text-badge-success bg-emerald-500/10',
+    };
+  }
+  return undefined;
 }
