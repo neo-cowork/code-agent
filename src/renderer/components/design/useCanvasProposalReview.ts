@@ -15,6 +15,7 @@ import {
 import type { CanvasProposalOp } from '@shared/contract';
 import { planDiscards } from './applyCanvasProposal';
 import { generateProposedImage, resolveProposedImageModel } from './designProposedImageGen';
+import { pickCanvasReferenceNodes } from './designSelectionContext';
 import { decideProposalHandling, autonomousApply, makeGroupedGenerate } from './autonomyProposalRouting';
 import { isExhausted } from '@shared/contract/designAutonomy';
 import { estimateImageCostCny } from '@shared/media/imageCost';
@@ -134,7 +135,9 @@ export function useCanvasProposalReview(): CanvasProposalReview {
               // HIGH-1 + R2-MED-1：预算闸单价取「价表估值」与「grant 时快照真实单价」的较大者——
               // fail-closed，自定义模型不被运行时拉取失败拉低到 0.14 绕过 ¥ 闸；不在自主期依赖运行时拉取。
               estimateCost: (op) => {
-                const resolved = resolveProposedImageModel(op.model, useDesignStore.getState().imageModel);
+                const canvasNow = useDesignCanvasStore.getState();
+                const refCount = pickCanvasReferenceNodes(canvasNow.nodes, canvasNow.selectedIds).length;
+                const resolved = resolveProposedImageModel(op.model, useDesignStore.getState().imageModel, refCount);
                 const snapshot = useDesignAutonomyStore.getState().perImageCny ?? 0;
                 return Math.max(estimateImageCostCny(resolved), snapshot);
               },

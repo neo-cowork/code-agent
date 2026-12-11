@@ -7,6 +7,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { SessionAutomationConfig } from '@shared/contract';
 import type { CronStoredArtifact } from '@shared/cronArtifactPath';
+import { readCronDigestReason } from '@shared/cronRunDigest';
 import { useI18n } from '../../../hooks/useI18n';
 import { GhostButton } from '../../primitives';
 import { cronClient } from '../../../services/cronClient';
@@ -17,6 +18,7 @@ import { interpolatePlural } from '../../../i18n/interpolate';
 
 type ReviewDigest = NonNullable<NonNullable<SessionAutomationConfig['pendingReview']>['digest']>;
 
+<<<<<<< HEAD
 type ReviewRun = { jobId: string; sessionId: string; executionId?: string };
 type Execution = Awaited<ReturnType<typeof cronClient.getExecutionForSession>>;
 
@@ -48,6 +50,8 @@ function visibleSummary(summaryLine: string | undefined): string | undefined {
   return kept || undefined;
 }
 
+=======
+>>>>>>> origin/main
 function storedArtifacts(digest: ReviewDigest): CronStoredArtifact[] {
   if (!Array.isArray(digest.artifacts)) return [];
   const stored: CronStoredArtifact[] = [];
@@ -66,10 +70,15 @@ export const CronReviewDigest: React.FC<{
   const { t } = useI18n();
   const cc = t.cronCenter;
   const artifacts = storedArtifacts(digest);
+<<<<<<< HEAD
   const { execution, loading } = useReviewExecution(run);
   const recorded = useCronRecordedActions(execution ?? undefined, execution?.status);
   const summary = recorded.disposition ?? (loading || recorded.loading
     ? undefined : visibleSummary(digest.summaryText ?? digest.summaryLine));
+=======
+  // Records persisted by earlier builds still carry machine lines (urgency header, outcome marker).
+  const summary = readCronDigestReason({ summary: digest.summaryText ?? digest.summaryLine });
+>>>>>>> origin/main
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const label = interpolatePlural(cc.inboxDigestArtifacts, digest.artifactCount);
