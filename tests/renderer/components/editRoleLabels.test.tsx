@@ -117,11 +117,11 @@ describe('edit expert label lookup', () => {
     await load();
     const labels = useRoleLabelsStore.getState().labels.zh;
     const template = languages.zh.roleEditReceipt.userPrompt;
-    expect(formatEditRoleUserPrompt(raw, template, labels)).toBe(expected);
-    expect(formatEditRoleUserPrompt('/edit-role 自建专家', template, labels)).toBe('修改专家：自建专家');
-    expect(formatEditRoleUserPrompt('/edit-role toString', template)).toBe('修改专家：toString');
+    expect(formatEditRoleUserPrompt(raw, template, labels, 'zh')).toBe(expected);
+    expect(formatEditRoleUserPrompt('/edit-role 自建专家', template, labels, 'zh')).toBe('修改专家：自建专家');
+    expect(formatEditRoleUserPrompt('/edit-role toString', template, undefined, 'zh')).toBe('修改专家：toString');
     for (const input of ['/edit-role', '/create-role 数据分析师', `${raw}\n继续`, `请解释 ${raw}`]) {
-      expect(formatEditRoleUserPrompt(input, template, labels)).toBe(input);
+      expect(formatEditRoleUserPrompt(input, template, labels, 'zh')).toBe(input);
     }
   });
 });

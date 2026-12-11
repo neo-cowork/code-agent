@@ -923,6 +923,52 @@ describe('composer draft v2 attachments', () => {
     fireEvent.click(screen.getByTestId('unsent-draft-put-back'));
     expect(screen.getByTestId('attachment-chip-home-shot.png')).toBeTruthy();
   });
+
+  it('preserves unclaimed stored draft on stray input+delete until put-back+clear or discard', async () => {
+    const fullDraft = 'Community book club moved to Saturday 3pm due to rain; enter via South Gate and pick up seat numbers.';
+    const seed = () => localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: fullDraft }));
+
+    // (a) reload with stored draft -> type 'x' then delete to empty without put-back -> survives debounce, pagehide, remount
+    seed();
+    const first = render(<DraftHarness />);
+    expect(screen.getByTestId('unsent-draft-notice')).toBeTruthy();
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: 'x' } });
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: '' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    first.unmount();
+    expect(readComposerDraft(KEY_A)).toBe(fullDraft);
+
+    const second = render(<DraftHarness />);
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(fullDraft.slice(0, 30));
+    expect(readComposerDraft(KEY_A)).toBe(fullDraft);
+
+    // (b) click put-back then clear -> after debounce, stored draft is removed
+    fireEvent.click(screen.getByTestId('unsent-draft-put-back'));
+    expect((screen.getByTestId('composer-draft-box') as HTMLTextAreaElement).value).toBe(fullDraft);
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: '' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    expect(localStorage.getItem(KEY_A)).toBeNull();
+    expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+    second.unmount();
+
+    // (c) click discard -> stored draft is removed immediately
+    seed();
+    render(<DraftHarness />);
+    fireEvent.click(screen.getByTestId('unsent-draft-discard'));
+    expect(localStorage.getItem(KEY_A)).toBeNull();
+    expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+
+    // Writer preserveStoredOnEmpty guard skips empty-clear only when predicate returns true
+    const store = memoryStorage();
+    const writer = createComposerDraftWriter({ storage: store, delayMs: 50, pageTarget: null, visibilityTarget: null });
+    writer.flushNow(KEY_A, fullDraft, () => false);
+    writer.flushNow(KEY_A, '', () => false, [], () => true);
+    expect(store.getItem(KEY_A)).toContain(fullDraft);
+    writer.flushNow(KEY_A, '', () => false, [], () => false);
+    expect(store.getItem(KEY_A)).toBeNull();
+    writer.dispose();
+  });
 });
 
 // FB-2582: Settings -> back unmounts and remounts the real ChatInput. The unsent text must come back

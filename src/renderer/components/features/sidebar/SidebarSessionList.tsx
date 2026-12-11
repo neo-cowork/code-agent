@@ -13,6 +13,7 @@ import { useSessionListLoadStore } from '../../../stores/sessionListPagination';
 import { retrySessionRead } from '../../../stores/sessionLoadRecovery';
 import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
+import { isWebMode } from '../../../utils/platform';
 import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSessionUIStore, type SessionStatusFilter } from '../../../stores/sessionUIStore';
@@ -210,12 +211,15 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
           : builtTierSections.filter((section) => section.tier === tier),
       );
   const chooseFolderDisabled = isCreatingSession || creatingWorkspaceKey !== null;
+  const webMode = isWebMode();
+  const webChooseFolderHint = t.settings.workspace.actions.reselectWebHint;
   const chooseFolderRow = (
     <Button
       variant="ghost"
       size="sm"
       leftIcon={<Plus className="h-full w-full" />}
       data-testid="sidebar-choose-folder-entry"
+      title={webMode ? webChooseFolderHint : undefined}
       disabled={chooseFolderDisabled}
       onClick={() => void handleNewIndependentSpace()}
       className="mx-1 w-[calc(100%-0.5rem)] justify-start"
@@ -336,7 +340,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
                   <button /* ds-allow:button: 节头 20px 图标钮，Button primitive 无对应微尺寸方形变体（同分组头图标钮形态） */
                     type="button"
                     aria-label={p.tierNewProject}
-                    title={p.tierNewProject}
+                    title={webMode ? webChooseFolderHint : p.tierNewProject}
                     data-testid="sidebar-tier-new-project"
                     disabled={chooseFolderDisabled}
                     onClick={(e) => {
