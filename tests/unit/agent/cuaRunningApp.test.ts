@@ -3,8 +3,7 @@
 //
 // 经生产链路：MessageProcessor.handleToolResponse（派发前解析应用身份）→ 真
 // ToolExecutionEngine（executeSingleTool 发 tool_call_start）→ 公开 ToolExecutor.execute
-// （按应用授权）。只 stub 驱动传输边界（getMCPClient().callTool 只读反查、
-// getToolResolver().execute 真实派发）与 OS 边界（plutil 读应用包本地化名）。
+// （按应用授权）。应用反查与动作派发走至 MCP client，应用包本地化走至 OS plutil 边界。
 //
 // 现场缺陷：审批卡点名「备忘录」，直播行却是通用的「正在操作电脑」。
 // 反向变异锚点：把 guiTakeoverDisclosure 里写 targetContext 的那一行去掉，或让
@@ -23,7 +22,7 @@ import {
   RAW_TOOL_CALL_START,
 } from '../../fixtures/cuaRunningAppEvents';
 
-const driver = vi.hoisted(() => ({ execute: vi.fn(), callTool: vi.fn() }));
+const driver = vi.hoisted(() => ({ callTool: vi.fn(), getToolDefinitions: vi.fn() }));
 const execFileMock = vi.hoisted(() => vi.fn());
 
 vi.mock('node:child_process', async (importOriginal) => ({
@@ -59,26 +58,12 @@ vi.mock('../../../src/host/services/git/gitStatusService', () => ({
   getGitStatusService: () => ({ onPostToolUse: vi.fn() }),
 }));
 
-vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
-  getToolResolver: () => ({
-    // 与 mcpToolRegistry.mapCuaToolPermission 同口径：动作类要审批。
-    getDefinition: (name: string) => ({
-      name,
-      description: `cua ${name}`,
-      inputSchema: { type: 'object', properties: {}, required: [] },
-      requiresPermission: true,
-      permissionLevel: 'execute',
-      readOnly: false,
-    }),
-    execute: driver.execute,
-  }),
-}));
-
 vi.mock('../../../src/host/mcp/mcpClient', () => ({
   getMCPClient: () => ({
     callTool: driver.callTool,
     getToolAnnotationsMap: () => new Map(),
-    getToolDefinitions: () => [],
+    getToolDefinitions: driver.getToolDefinitions,
+    parseMCPToolName: registry.parseMCPToolName.bind(registry),
   }),
 }));
 
@@ -100,6 +85,9 @@ import { resetCuaNarrationCacheForTest } from '../../../src/host/mcp/cuaNarratio
 import { resetDecisionHistory } from '../../../src/host/security/decisionHistory';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
 
+import { MCPToolRegistry } from '../../../src/host/mcp/mcpToolRegistry';
+
+const registry = new MCPToolRegistry();
 const ROOT = '/tmp/cua-running-app-test';
 const SESSION_ID = 'cua-running-app-session';
 
@@ -227,9 +215,18 @@ async function run(
 ): Promise<Run> {
   setUiLanguage(language);
   mockBundlePlists(NOTES_PLISTS);
-  driver.callTool.mockImplementation(async (_id: string, _server: string, toolName: string) =>
-    lookups[toolName as keyof DriverLookups] ?? { success: false, output: '' });
-  driver.execute.mockResolvedValue({ success: true, result: 'ok' });
+  driver.getToolDefinitions.mockReturnValue(toolCalls.map(({ name }) => ({
+    name,
+    description: `cua ${name}`,
+    inputSchema: { type: 'object', properties: {}, required: [] },
+    requiresPermission: true,
+    permissionLevel: 'execute',
+    readOnly: false,
+  })));
+  driver.callTool.mockImplementation(async (id: string, _server: string, toolName: string) =>
+    id.startsWith('cua-app-target:')
+      ? lookups[toolName as keyof DriverLookups] ?? { success: false, output: '' }
+      : { success: true, output: 'ok' });
   const requestPermission = vi.fn().mockResolvedValue(true);
   const executor = new ToolExecutor({ requestPermission, workingDirectory: ROOT });
   const persisted: Message[] = [];
@@ -308,8 +305,9 @@ describe('cua-driver 步骤行应用名（生产链路）', () => {
       const appName = language === 'zh' ? '备忘录' : 'Notes';
       expect(requestPermission).toHaveBeenCalledTimes(1);
       expect(requestPermission.mock.calls[0][0].details.targetApp).toEqual({ name: appName, bundleId: 'com.apple.Notes' });
-      expect(driver.execute).toHaveBeenCalledTimes(1);
-      expect(driver.execute.mock.calls[0].slice(0, 2)).toEqual([NOTES_CLICK.name, { pid: NOTES_PID, window_id: 7, element_index: 5 }]);
+      const writes = driver.callTool.mock.calls.filter(([, , name]) => name === 'click');
+      expect(writes).toHaveLength(1);
+      expect(writes[0].slice(0, 4)).toEqual([NOTES_CLICK.id, 'cua-driver', 'click', { pid: NOTES_PID, window_id: 7, element_index: 5 }]);
     });
   });
 
