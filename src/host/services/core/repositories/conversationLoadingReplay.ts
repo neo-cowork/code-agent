@@ -131,6 +131,9 @@ function validateSnapshot(
   }
   const payload = parseSnapshotPayload(snapshot.replay_payload_json);
   if (!payload) return null;
+  if (payload.state.openRewinds.some((rewind) => typeof rewind.resumeAt !== 'number')) {
+    return null;
+  }
 
   // ADR-061 D2 step 2: both anchors are queried even when the suffix is empty.
   const anchorEvent = db.prepare(`

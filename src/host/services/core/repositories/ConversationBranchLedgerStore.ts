@@ -76,7 +76,7 @@ export interface AppendConversationEventResult {
 
 export interface ConversationReplayFoldState {
   activeOrdinals: number[];
-  openRewinds: Array<{ rewindId: string; hiddenOrdinals: number[] }>;
+  openRewinds: Array<{ rewindId: string; hiddenOrdinals: number[]; resumeAt?: number }>;
 }
 
 export function parseConversationRecord(value: string): Record<string, unknown> {
@@ -102,10 +102,14 @@ export function foldConversationReplayEvents(
   initialState: ConversationReplayFoldState = { activeOrdinals: [], openRewinds: [] },
 ): ConversationReplayFoldState {
   let activeOrdinals = [...initialState.activeOrdinals];
-  const openRewinds = initialState.openRewinds.map((rewind) => ({
-    rewindId: rewind.rewindId,
-    hiddenOrdinals: [...rewind.hiddenOrdinals],
-  }));
+  const openRewinds = initialState.openRewinds.map((rewind) => {
+    const resumeAt = rewind.resumeAt;
+    return {
+      rewindId: rewind.rewindId,
+      hiddenOrdinals: [...rewind.hiddenOrdinals],
+      ...(typeof resumeAt === 'number' ? { resumeAt } : {}),
+    };
+  });
 
   for (const event of events) {
     const payload = parseConversationRecord(event.payload_json);
@@ -156,6 +160,11 @@ export function foldConversationReplayEvents(
           openRewinds.push({
             rewindId: String(payload.rewindId ?? ''),
             hiddenOrdinals,
+            // Hidden rows are the contiguous suffix after the anchor. Later
+            // notes append after this cut, so restore splices the suffix back
+            // here. A message_revision in the prefix keeps its slot even when
+            // its ordinal number is greater than the restored rows.
+            resumeAt: activeOrdinals.length,
           });
         }
         break;
@@ -165,7 +174,12 @@ export function foldConversationReplayEvents(
           const rewindId = String(payload.rewindId ?? '');
           const open = openRewinds[openRewinds.length - 1];
           if (open?.rewindId === rewindId) {
-            activeOrdinals.push(...open.hiddenOrdinals);
+            const restored = open.hiddenOrdinals.filter((ordinal) => !activeOrdinals.includes(ordinal));
+            const recordedCut = open.resumeAt;
+            const resumeAt = typeof recordedCut === 'number'
+              ? Math.min(Math.max(recordedCut, 0), activeOrdinals.length)
+              : activeOrdinals.length;
+            activeOrdinals.splice(resumeAt, 0, ...restored);
             openRewinds.pop();
           }
         }

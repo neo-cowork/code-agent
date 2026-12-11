@@ -406,4 +406,91 @@ describe('atomic turn checkout integration', () => {
     expect(redo.done).toContain('conversation');
     expect(digestState(db)).toBe('stale');
   });
+
+  it('checks out the same turn again after Undo restores it and a checkout note was written', async () => {
+    const base = Number((db.prepare(`
+      SELECT MAX(timestamp) AS timestamp FROM messages WHERE session_id = 'session-turn'
+    `).get() as { timestamp: number }).timestamp);
+    repository.addMessage('session-turn', {
+      id: 'user-2',
+      role: 'user',
+      content: 'shorten that title to four characters',
+      timestamp: base + 1,
+    });
+    repository.addMessage('session-turn', {
+      id: 'assistant-2',
+      role: 'assistant',
+      content: 'Read',
+      timestamp: base + 2,
+    });
+    let noteClock = base + 100;
+    const noting = service({
+      writeNote: async (_sessionId, note) => {
+        noteClock += 1;
+        repository.addMessage('session-turn', {
+          id: `turn-note-${note.operation}-${noteClock}`,
+          role: 'system',
+          content: `${note.operation} ${note.state}`,
+          timestamp: noteClock,
+          metadata: { turnCheckoutNote: note },
+        });
+        return repository.getMessages('session-turn');
+      },
+    });
+
+    const first = await noting.checkout({
+      sessionId: 'session-turn',
+      userMessageId: 'user-2',
+      idempotencyKey: 'checkout-turn-2',
+    }, null);
+    expect(first.state).toBe('success');
+    const redo = await noting.redo({
+      sessionId: 'session-turn',
+      rewindId: first.rewindId!,
+    }, null);
+    expect(redo.state).toBe('success');
+
+    const second = await noting.checkout({
+      sessionId: 'session-turn',
+      userMessageId: 'user-2',
+      idempotencyKey: 'checkout-turn-2-again',
+    }, null);
+
+    expect(second.state).toBe('success');
+    expect(second.success).toBe(true);
+    const activeIds = repository.getMessages('session-turn').map((message) => message.id);
+    expect(activeIds).not.toContain('assistant-2');
+    expect(activeIds).toContain('user-2');
+    const replayIds = new ConversationBranchRepository(db)
+      .replay('session-turn', { ownerUserId: null, projectId: null })
+      .messages.map((message) => message.projectedMessageId);
+    expect(replayIds).toEqual(activeIds);
+    expect(db.prepare(`
+      SELECT visibility FROM messages WHERE id = 'assistant-2'
+    `).get()).toEqual({ visibility: 'rewound' });
+    expect(await fs.readFile(fileA, 'utf-8')).toBe('latest-a');
+  });
+
+  it('rejects a conversation failure when the workspace did not change and writes no note', async () => {
+    const notes: string[] = [];
+    const before = repository.getMessages('session-turn').map((message) => message.id);
+    await expect(service({
+      rewindConversation: vi.fn(async () => {
+        throw new Error('injected conversation failure');
+      }),
+      writeNote: vi.fn(async (_sessionId, note) => {
+        notes.push(note.operation);
+        return repository.getMessages('session-turn');
+      }),
+    }).checkout({
+      sessionId: 'session-turn',
+      userMessageId: 'user-target',
+      idempotencyKey: 'checkout-conversation-only-failure',
+    }, null)).rejects.toThrow('injected conversation failure');
+
+    expect(notes).toEqual([]);
+    expect(repository.getMessages('session-turn').map((message) => message.id)).toEqual(before);
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM session_rewinds`).get()).toEqual({ count: 0 });
+    expect(await fs.readFile(fileA, 'utf-8')).toBe('latest-a');
+  });
 });
