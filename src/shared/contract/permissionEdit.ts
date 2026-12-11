@@ -31,6 +31,9 @@ const NATIVE_EDITABLE_TOOL_FIELDS: Readonly<Record<string, readonly EditableFiel
     { key: 'bcc', kind: 'string_list' },
     { key: 'subject', kind: 'string', required: true },
     { key: 'content', kind: 'string', multiline: true },
+    { key: 'from', kind: 'string', readonly: true, internal: true },
+    { key: 'inReplyTo', kind: 'string', readonly: true, internal: true },
+    { key: 'references', kind: 'string_list', readonly: true, internal: true },
   ],
   calendar_create_event: [
     { key: 'calendar', kind: 'string', required: true, readonly: true },

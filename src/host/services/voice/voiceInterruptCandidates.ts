@@ -21,6 +21,8 @@ export interface VoiceInterruptCandidate {
   classificationSource?: 'empty-text-fallback' | 'transcript';
   emptyTextFallbackObserved?: boolean;
   decided: boolean;
+  /** final 已到、正在等插话判官（Jev）改判；期间不重复发起。 */
+  judging?: boolean;
   cancelledResponseId?: string;
   responseRequested: boolean;
   finalGraceTimer?: NodeJS.Timeout;
