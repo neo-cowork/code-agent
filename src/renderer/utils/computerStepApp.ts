@@ -8,24 +8,23 @@
 // ============================================================================
 
 import type { ToolCall } from '@shared/contract';
+import { computerLabelArgs } from './humanizeToolStep';
 import { isComputerUseMcpServer, parseMcpToolName } from './mcpServerLabel';
 
 const LEGACY_COMPUTER_TOOLS = new Set(['computer_use', 'Computer']);
 
-function isComputerStep(name: string): boolean {
-  if (LEGACY_COMPUTER_TOOLS.has(name)) return true;
-  const mcp = parseMcpToolName(name);
-  return Boolean(mcp && isComputerUseMcpServer(mcp.server));
-}
-
 /**
- * App the host observed for a computer step, for its step row. Only the host's
- * label on the call counts; a step that carries none stays generic.
+ * Adapt the arguments used for row wording. Native CUA has a host-observed
+ * app label; its model arguments are for dispatch and are not display names.
  */
-export function computerStepApp(
+export function computerStepLabelArgs(
   toolCall: Pick<ToolCall, 'name' | 'targetContext'>,
-): string | undefined {
-  if (!isComputerStep(toolCall.name)) return undefined;
-  if (toolCall.targetContext?.kind !== 'app') return undefined;
-  return toolCall.targetContext.label?.trim() || undefined;
+  args: Record<string, unknown> | undefined,
+  running: boolean,
+): Record<string, unknown> | undefined {
+  const label = toolCall.targetContext?.kind === 'app' ? toolCall.targetContext.label?.trim() : undefined;
+  if (LEGACY_COMPUTER_TOOLS.has(toolCall.name)) return computerLabelArgs(args, label);
+  const mcp = parseMcpToolName(toolCall.name);
+  if (!running || !mcp || !isComputerUseMcpServer(mcp.server)) return args;
+  return computerLabelArgs(undefined, label);
 }

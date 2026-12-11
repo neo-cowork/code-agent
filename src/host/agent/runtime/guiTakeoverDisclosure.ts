@@ -153,7 +153,7 @@ export async function attachGuiTakeoverDisclosures(scope: RuntimeContext | Set<s
     // cua-driver 步骤行只说 host 观察到的应用：流式期按入参猜的那份 targetContext
     // （模型给的启动名、过期的 pid 缓存）先清掉，解析出来再写回。
     const cuaAppStep = cuaToolNeedsAppGrant(toolCall.name);
-    if (cuaAppStep) delete toolCall.targetContext;
+    if (parseCuaToolName(toolCall.name) !== null) delete toolCall.targetContext;
     let decision: DisclosureAppResolution;
     try {
       decision = await resolveDisclosureApp(toolCall.name, toolCall.arguments);

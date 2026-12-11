@@ -14,7 +14,6 @@ import { isSemanticToolUIEnabled } from '../../../../../utils/featureFlags';
 import {
   deriveToolTargetContext,
   getToolFilePath,
-  computerLabelArgs,
   humanizeToolStep,
   parseDelegateSessionReceipt,
   isInternalStreamTool,
@@ -29,7 +28,7 @@ import { useAppStore } from '../../../../../stores/appStore';
 import { formatDisplayPath } from '../../../../../utils/displayPath';
 import { formatPathForDisplay } from '../../../../../utils/formatPathForDisplay';
 import { isToolInterruptionPlaceholder } from '../../../../../utils/toolExecutionPresentation';
-import { computerStepApp } from '../../../../../utils/computerStepApp';
+import { computerStepLabelArgs } from '../../../../../utils/computerStepApp';
 import { buildToolStatusLineCopy } from '../../../../../utils/toolStatusLinePresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../../../i18n/outcomeWords';
 
@@ -129,7 +128,7 @@ export function ToolHeader({
     : null;
   const preflight = toolPreflightCopy(toolCall, t);
   const rawArgs = toolCall.arguments as Record<string, unknown> | undefined;
-  const labelArgs = computerLabelArgs(rawArgs, computerStepApp(toolCall));
+  const labelArgs = computerStepLabelArgs(toolCall, rawArgs, status === 'pending' && !awaitingApproval);
   const terminal = resolveToolCallTerminalState({ toolCall });
   const displayName = preflight?.action ?? (assembled
     ? assembled.action

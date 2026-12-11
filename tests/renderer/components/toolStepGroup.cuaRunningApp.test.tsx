@@ -187,6 +187,7 @@ describe('cua-driver 运行行回放 host 原始 tool_call_start', () => {
 
   it.each([
     ['入参里的名字（模型给的启动名）', { id: 'launch', name: 'mcp__cua-driver__launch_app', arguments: { name: '备忘录' } }],
+    ['入参里的目标应用', { id: 'raw-target', name: 'mcp__cua-driver__click', arguments: { pid: 4321, targetApp: '备忘录' } }],
     ['只有 bundle id 的应用身份', { id: 'bundle', name: 'mcp__cua-driver__click', arguments: { pid: 4321, x: 1, y: 2 }, targetContext: { kind: 'app' as const, iconHint: 'com.apple.Notes' } }],
     ['非电脑操作工具的应用身份', { id: 'other-mcp', name: 'mcp__other-server__run', arguments: {}, targetContext: { kind: 'app' as const, label: '备忘录' } }],
   ])('%s不成应用名：运行行保持通用', (_shape, toolCall) => {
