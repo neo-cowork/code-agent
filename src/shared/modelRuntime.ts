@@ -14,7 +14,7 @@ import { resolveConfiguredDefaultProvider } from './modelDefaults';
 
 export type RuntimeModelFeature = 'tool' | 'vision' | 'reasoning';
 
-export type CapacityProbeKind = 'amd-token-factory' | 'openrouter';
+type CapacityProbeKind = 'amd-token-factory' | 'openrouter';
 
 /** 能在调用前查到模型占用的服务：AMD Token Factory（中国站）、OpenRouter。其余返回 null。 */
 export function getCapacityProbeKind(provider: string, baseUrl?: string): CapacityProbeKind | null {
