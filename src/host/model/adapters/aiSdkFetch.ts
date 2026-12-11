@@ -258,14 +258,15 @@ export function makeAiSdkFetch(
     && signal?.aborted !== true
   ) {
     const iterator = (response.data as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
+    // 首个事件可能被拆成多块（`event: error\n` 和 `data: …` 分两次到）：攒到第一个空行或 8KB 为止。
     let first: Buffer | null = null;
     for (;;) {
       const next = await iterator.next();
       if (next.done) break;
       const buf = Buffer.from(next.value);
       if (buf.length === 0) continue;
-      first = buf;
-      break;
+      first = first ? Buffer.concat([first, buf]) : buf;
+      if (/\r?\n\r?\n/.test(first.toString('utf8')) || first.length > 8192) break;
     }
     const head = first?.toString('utf8') ?? '';
     if (/^\s*event:\s*error\b/.test(head) && /reasoning[\s_-]*effort/i.test(head)) {

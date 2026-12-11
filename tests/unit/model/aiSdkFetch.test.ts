@@ -210,7 +210,8 @@ describe('makeAiSdkFetch reasoning_effort strip-retry', () => {
   it('200 whose first SSE event is a reasoning-effort error retries once without the field and remembers it', async () => {
     const url = 'https://tokenlab.example/v1/chat/completions';
     const seen: unknown[] = [];
-    const errStream = Readable.from([Buffer.from('event: error\ndata: {"error":{"message":"Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low."}}\n\n')]);
+    // 真机上首个事件被拆成两块到达：先 `event: error\n`，再 data 行。
+    const errStream = Readable.from([Buffer.from('event: error\n'), Buffer.from('data: {"error":{"message":"Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low."}}\n\n')]);
     axiosFn.mockReset();
     axiosFn.mockImplementation(async (config: { data?: unknown }) => {
       seen.push(config.data);
