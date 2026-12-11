@@ -56,6 +56,8 @@ const MINUTES_STEP_CAP = { name: MINUTES, success: false, failureCode: 'step-cap
 const COPY = {
   zh: {
     title: '纪要助手已完成；演示稿助手未完成',
+    badDispatchHeader: '派发 1 次代理任务未成功',
+    twoFailed: '2 失败',
     line: '演示稿助手做到步数上限，已停下。在当前对话里告诉我，先接着做剩下的哪一部分。',
     summary: '演示稿助手做到步数上限，已停下',
     nextStep: '在当前对话里告诉我，先接着做剩下的哪一部分。',
@@ -69,6 +71,8 @@ const COPY = {
   },
   en: {
     title: '纪要助手 done; 演示稿助手 not done',
+    badDispatchHeader: 'Could not dispatch 1 agent task',
+    twoFailed: '2 failed',
     line: '演示稿助手 reached its step limit and stopped. In this chat, tell me which remaining part to do first.',
     summary: '演示稿助手 reached its step limit and stopped',
     nextStep: 'In this chat, tell me which remaining part to do first.',
@@ -118,6 +122,38 @@ function readNode(): TraceNode {
   } as unknown as TraceNode;
 }
 
+function failedBashNode(): TraceNode {
+  return {
+    id: 'node-bash-fail',
+    type: 'tool_call',
+    content: '',
+    timestamp: 1,
+    toolCall: {
+      id: 'call-bash-fail',
+      name: 'Bash',
+      args: { command: 'ls /missing' },
+      success: false,
+      result: 'Command failed with exit code 1',
+    },
+  } as unknown as TraceNode;
+}
+
+function dispatchFailedSpawnNode(): TraceNode {
+  return {
+    id: 'node-spawn-dispatch-fail',
+    type: 'tool_call',
+    content: '',
+    timestamp: 2,
+    toolCall: {
+      id: 'call-spawn-dispatch-fail',
+      name: 'spawn_agent',
+      args: { parallel: true, agents: [{ name: MINUTES, role: 'coder', task: '整理会议纪要' }] },
+      success: false,
+      result: 'Failed to dispatch agent',
+    },
+  } as unknown as TraceNode;
+}
+
 function spawnRow(view: ReturnType<typeof render>): HTMLElement {
   const row = view.container.querySelector('[data-testid="tool-call-row-spawn_agent"]');
   if (!(row instanceof HTMLElement)) throw new Error('spawn_agent 行没有渲染');
@@ -159,13 +195,17 @@ describe('parallel helper stopped at its step limit: the card says what to ask f
     const copy = COPY[language];
     const view = render(<ToolStepGroup nodes={[readNode(), spawnNode([MINUTES_DONE, DECK_STEP_CAP])]} sessionId="session-1" />);
 
-    // 组头折叠态：步骤行自己还藏着，副行已经点名停下的助手
-    expect(view.getByTestId('tool-group-head-label').textContent).not.toContain(copy.title);
+    const groupButton = view.getByTestId('tool-group-head-label').closest('button')!;
+    // 组头折叠态：步骤行藏着，组头用结构化结局而不是「派发未成功」，副行点名停下的助手和下一步
+    expect(groupButton.getAttribute('aria-expanded')).toBe('false');
+    expect(view.queryByTestId('tool-call-row-spawn_agent')).toBeNull();
+    expect(view.getByTestId('tool-group-head-label').textContent).toContain(copy.title);
+    expect(view.getByTestId('tool-group-head-label').textContent).not.toContain(copy.badDispatchHeader);
     expect(view.getByText(copy.line)).toBeTruthy();
     expect(view.container.textContent).not.toContain(copy.minutesNotDone);
 
     // 组展开：助手行带标题（谁完成、谁没完成）和同一句原因
-    fireEvent.click(view.getByTestId('tool-group-head-label').closest('button')!);
+    fireEvent.click(groupButton);
     expect(view.getAllByText(copy.line)).toHaveLength(2);
     expect(view.container.textContent).toContain(copy.title);
 
@@ -173,6 +213,68 @@ describe('parallel helper stopped at its step limit: the card says what to ask f
     fireEvent.click(spawnRow(view));
     expect(detailBoxLines(view)).toEqual([copy.summary, copy.nextStep]);
     expect(view.queryByText(copy.genericDetail)).toBeNull();
+  });
+
+  it.each(['zh', 'en'] as const)('%s: collapsed group with another unhandled failure still surfaces helper outcomes, step limit, and next step', (language) => {
+    ui.language = language;
+    const copy = COPY[language];
+    const view = render(
+      <ToolStepGroup
+        nodes={[readNode(), failedBashNode(), spawnNode([MINUTES_DONE, DECK_STEP_CAP])]}
+        sessionId="session-1"
+      />,
+    );
+
+    const groupButton = view.getByTestId('tool-group-head-label').closest('button')!;
+    // 折叠态：不用展开就能看到结构化结局（不写派发未成功）+ 步数上限原因与下一步
+    expect(groupButton.getAttribute('aria-expanded')).toBe('false');
+    expect(view.queryByTestId('tool-call-row-spawn_agent')).toBeNull();
+    expect(view.getByTestId('tool-group-head-label').textContent).toContain(copy.title);
+    expect(view.getByTestId('tool-group-head-label').textContent).not.toContain(copy.badDispatchHeader);
+    expect(groupButton.textContent).toContain(copy.twoFailed);
+    expect(groupButton.textContent).toContain(copy.line);
+    expect(view.container.textContent).not.toContain(copy.minutesNotDone);
+
+    // 展开组：两条失败调用都在，助手行和详情都给出同一份上限与下一步
+    fireEvent.click(groupButton);
+    expect(groupButton.getAttribute('aria-expanded')).toBe('true');
+    expect(view.container.querySelector('[data-testid="tool-call-row-Bash"]')).toBeTruthy();
+    expect(spawnRow(view).textContent).toContain(copy.title);
+
+    fireEvent.click(spawnRow(view));
+    expect(detailBoxLines(view)).toEqual([copy.summary, copy.nextStep]);
+    expect(view.queryByText(copy.genericDetail)).toBeNull();
+    expect(view.getByTestId('tool-raw-error-toggle')).toBeTruthy();
+  });
+
+  it.each(['zh', 'en'] as const)('%s: grouped failures without a step-cap helper keep count-only subtitle and true dispatch failures keep dispatch copy', (language) => {
+    ui.language = language;
+    const copy = COPY[language];
+
+    // 另一条未恢复失败 + 助手因超时（非步数上限）未完成：组头仍用结构化结局，副行保持 N 失败，不带步数上限下一步
+    const timeoutView = render(
+      <ToolStepGroup
+        nodes={[failedBashNode(), spawnNode([MINUTES_DONE, { name: DECK, success: false, failureCode: 'timeout' }])]}
+        sessionId="session-1"
+      />,
+    );
+    const timeoutButton = timeoutView.getByTestId('tool-group-head-label').closest('button')!;
+    expect(timeoutButton.getAttribute('aria-expanded')).toBe('false');
+    expect(timeoutView.getByTestId('tool-group-head-label').textContent).toContain(copy.title);
+    expect(timeoutView.getByTestId('tool-group-head-label').textContent).not.toContain(copy.badDispatchHeader);
+    expect(timeoutView.getByText(copy.twoFailed)).toBeTruthy();
+    expect(timeoutView.container.textContent).not.toContain(copy.nextStep);
+    cleanup();
+
+    // 真正派发失败（没有 helperOutcomes）：组头保留「派发 1 次代理任务未成功 / Could not dispatch 1 agent task」
+    const dispatchView = render(
+      <ToolStepGroup
+        nodes={[readNode(), dispatchFailedSpawnNode()]}
+        sessionId="session-1"
+      />,
+    );
+    expect(dispatchView.getByTestId('tool-group-head-label').textContent).toContain(copy.badDispatchHeader);
+    expect(dispatchView.container.textContent).not.toContain(copy.nextStep);
   });
 
   it.each([
