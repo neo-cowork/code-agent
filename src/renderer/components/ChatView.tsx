@@ -454,8 +454,8 @@ export const ChatView: React.FC = () => {
     if (!isWebMode()) return;
 
     const handler = (e: Event) => {
-      const data = (e as CustomEvent).detail;
-      const toolName = data?.tool || t.chat.unknownTool;
+      const tool = (e as CustomEvent<{ tool?: unknown } | undefined>).detail?.tool;
+      const toolName = typeof tool === 'string' && tool ? tool : t.chat.unknownTool;
 
       // 1. Bridge 未连接
       if (bridgeStatus !== 'connected') {
