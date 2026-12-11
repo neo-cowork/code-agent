@@ -42,11 +42,10 @@ export function CronMailboxDigestFields({ draft, runsOn, setField }: Props) {
   const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
-    if (isCloud) return;
+    if (isCloud || typeof ipcService?.invokeDomain !== 'function') return;
     let cancelled = false;
     setLoadFailed(false);
-    void ipcService
-      .invokeDomain<MailboxCardState>(IPC_DOMAINS.CONNECTOR, 'mailboxGet')
+    Promise.resolve(ipcService.invokeDomain<MailboxCardState>(IPC_DOMAINS.CONNECTOR, 'mailboxGet'))
       .then((remote) => {
         if (cancelled || !remote) return;
         setStatus(remote);
