@@ -17,6 +17,12 @@ import { wakeSkipSentence } from './wakeSkipSentence';
 import { wakeDecisionOf } from './wakeDecision';
 import { CronRunsOnPill } from './CronRunsOnSelector';
 import { awaitingApprovalLabel } from './awaitingApprovalLabel';
+import { useCronRecordedActions } from './useCronRecordedActions';
+
+function EventRunReason({ execution, text }: { execution: CronJobExecution; text: string }) {
+  const { disposition, loading } = useCronRecordedActions(execution, execution.status);
+  return disposition ?? (loading ? null : text);
+}
 
 interface CronExecutionListProps {
   executions: CronJobExecution[];
@@ -177,7 +183,9 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                           : incompleteReason ? 'cron-execution-incomplete-reason'
                             : 'cron-execution-failure-reason'}
                     >
-                      {rowReason}
+                      {rowReason === incompleteReason && execution.trigger?.kind === 'event'
+                        ? <EventRunReason execution={execution} text={rowReason} />
+                        : rowReason}
                     </td>
                   </tr>
                 )}
