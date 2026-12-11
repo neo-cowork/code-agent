@@ -8,8 +8,10 @@ import { Button } from '../primitives/Button';
 import type { CanvasOpProposal, CanvasProposalOp, CanvasProposalOpSource } from '@shared/contract';
 import { isGenerateOp } from '@shared/contract';
 import { estimateImageCostCny, formatCny } from '@shared/media/imageCost';
-import { imageModelById } from '@shared/constants/visualModels';
 import { useDesignStore } from './designStore';
+import { useDesignCanvasStore } from './designCanvasStore';
+import { resolveProposedImageModel } from './designProposedImageGen';
+import { pickCanvasReferenceNodes } from './designSelectionContext';
 import type { CanvasApprovalReason } from './canvasProposalApproval';
 
 interface OpLabels {
@@ -25,13 +27,13 @@ interface OpRow {
   impact: string;
 }
 
-/** 估算单个生成 op 的成本（¥）——与实际出图共用 resolveProposedImageModel，预估与落地 model 一致。 */
-function genOpCostCny(op: Extract<CanvasProposalOp, { kind: 'generateImage' }>, formImageModel: string): number {
-  if (op.model) {
-    const model = imageModelById(op.model);
-    if (model?.caps.includes('t2i')) return estimateImageCostCny(op.model);
-  }
-  return estimateImageCostCny(formImageModel);
+/** 估算单个生成 op 的成本（¥）——与实际出图共用 resolveProposedImageModel（含画布参考图计价），预估与落地 model 一致。 */
+function genOpCostCny(
+  op: Extract<CanvasProposalOp, { kind: 'generateImage' }>,
+  formImageModel: string,
+  refCount: number,
+): number {
+  return estimateImageCostCny(resolveProposedImageModel(op.model, formImageModel, refCount));
 }
 
 function fallbackAffectedNodes(op: CanvasProposalOp): string[] {
@@ -69,6 +71,7 @@ function describeOp(
   op: CanvasProposalOp,
   labels: OpLabels,
   formImageModel: string,
+  refCount: number,
   paidBadge: string,
   s: ReturnType<typeof useI18n>['t']['design'],
 ): OpRow {
@@ -93,7 +96,7 @@ function describeOp(
       danger = true;
       break;
     case 'generateImage':
-      text = `${labels.generate} · "${op.prompt.slice(0, 40)}" · ${paidBadge} ${formatCny(genOpCostCny(op, formImageModel))}`;
+      text = `${labels.generate} · "${op.prompt.slice(0, 40)}" · ${paidBadge} ${formatCny(genOpCostCny(op, formImageModel, refCount))}`;
       paid = true;
       break;
   }
@@ -135,22 +138,31 @@ export const CanvasProposalReviewBar: React.FC<{
   }, [proposal.requestId, proposal.ops]);
 
   const formImageModel = useDesignStore((st) => st.imageModel);
+  const canvasNodes = useDesignCanvasStore((st) => st.nodes);
+  const canvasSelectedIds = useDesignCanvasStore((st) => st.selectedIds);
+  const refCount = useMemo(
+    () => pickCanvasReferenceNodes(canvasNodes, canvasSelectedIds).length,
+    [canvasNodes, canvasSelectedIds],
+  );
   // L 进 useMemo（审计 LOW）：否则每次渲染（如输入框每次按键）重建对象，rows 的 useMemo 依赖被打穿全量重算。
   const L: OpLabels = useMemo(() => ({
     move: s.proposalOpMove, connect: s.proposalOpConnect, shape: s.proposalOpShape,
     rename: s.proposalOpRename, discard: s.proposalOpDiscard, generate: s.proposalOpGenerate,
   }), [s.proposalOpMove, s.proposalOpConnect, s.proposalOpShape, s.proposalOpRename, s.proposalOpDiscard, s.proposalOpGenerate]);
-  const rows = useMemo(() => proposal.ops.map((op) => describeOp(op, L, formImageModel, s.proposalPaidBadge, s)), [proposal.ops, L, formImageModel, s]);
+  const rows = useMemo(
+    () => proposal.ops.map((op) => describeOp(op, L, formImageModel, refCount, s.proposalPaidBadge, s)),
+    [proposal.ops, L, formImageModel, refCount, s],
+  );
   const selectedOps = useMemo(() => proposal.ops.filter((_, i) => selected.has(i)), [proposal.ops, selected]);
   // 付费闸：仅统计「当前勾选」的生成 op 预估合计 ¥ + 张数（取消勾选实时减少，红线①付费前置审批的可见账）。
   const genCost = useMemo(() => {
     let amount = 0;
     let count = 0;
     proposal.ops.forEach((op, i) => {
-      if (selected.has(i) && isGenerateOp(op)) { amount += genOpCostCny(op, formImageModel); count += 1; }
+      if (selected.has(i) && isGenerateOp(op)) { amount += genOpCostCny(op, formImageModel, refCount); count += 1; }
     });
     return { amount, count };
-  }, [proposal.ops, selected, formImageModel]);
+  }, [proposal.ops, selected, formImageModel, refCount]);
 
   const toggle = (i: number): void => {
     setSelected((prev) => {

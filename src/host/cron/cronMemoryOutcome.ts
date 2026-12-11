@@ -26,12 +26,15 @@ const RUN_STATUS_ONLY = /^(?:(?:this|the) (?:run|task) (?:was |is )?(?:complete|
 const NO_FINDING = /^(?:you (?:declined|refused|said no)\b|(?:approval|permission) (?:was |is )?(?:denied|refused|not granted)\b|你(?:拒绝了|没有同意|没有批准)|i (?:could not|couldn['’]t|was unable to|cannot|can['’]t)|no (?:changes|files) (?:were|have been)|nothing (?:was|has been) (?:saved|written|changed)|(?:please |you can |to continue[, ]+)(?:approve|retry|run|allow)|(?:因此|所以)?(?:本次|这次)?(?:无法完成|没能完成|请批准|可以重试|可重新运行|没有(?:创建|修改|写入)|未(?:创建|修改|写入)))/i;
 const CLAUSE_END = /(?<=[。！？；;])|(?<=[.!?])(?=\s|$)|\r?\n/;
 const CONTRAST = /,?\s*\b(?:but|however)\b[:,]?\s*|[，、]?\s*(?:但是|但|不过|然而)\s*/i;
+const ENGLISH_ROW_TALLY = /(?:^|:|\b(?:has|contains|found)\b)\s*\d+\s+(?:rows?|lines?)(?:\s+in total)?(?:[,:—–(\s]+(?:including\s+|and\s+|with\s+|plus\s+)?(?:\d+|one)\s+(?:(?:header|data)\s+)?(?:rows?|lines?|records?|entries|charges?))*\)?[.!]?$/i;
+const CHINESE_ROW_TALLY = /(?:^|[:：])\s*(?:(?:账单)?文件)?(?:共|共有|有)?\s*\d+\s*行(?:[，、（(\s]*(?:其中|包含|含|和|及)?\s*(?:(?:表头|数据)\s*)?\d+\s*(?:行(?:表头|数据)?|笔(?:账单|支出)?|条记录))*[）)]?[。！]?$/;
 
 function isMemoryRefusal(clause: string): boolean {
   return MEMORY_STEP.test(clause) && REFUSAL.test(clause);
 }
 
 function findCompletedReadConclusion(reason: string): string | undefined {
+  let rowTally: string | undefined;
   for (const sentence of reason.split(CLAUSE_END)) {
     const text = sentence.trim();
     const contrast = CONTRAST.exec(text);
@@ -43,9 +46,14 @@ function findCompletedReadConclusion(reason: string): string | undefined {
       || (READ_ACKNOWLEDGEMENT.test(finding) && !READ_CONCLUSION.test(finding))
       || redactCommandSecrets(finding) !== finding
       || /[`|<>]|&&|\*\*|^#|\bMemoryWrite\b|(?:^|\s)(?:~\/|\/(?!\s)|[a-z]:\\)/i.test(finding)) continue;
+    // A tally of the input may introduce a separate finding, or be the entire result.
+    if (ENGLISH_ROW_TALLY.test(finding) || CHINESE_ROW_TALLY.test(finding)) {
+      rowTally ??= finding;
+      continue;
+    }
     return finding;
   }
-  return undefined;
+  return rowTally;
 }
 
 export function readCronMemoryOutcome(

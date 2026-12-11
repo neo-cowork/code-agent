@@ -170,11 +170,24 @@ export class CloudRunLedger {
     return this.repository.listQueuedAccountIds();
   }
 
-  promoteNext(accountId: string): CloudRunRecord | null {
-    const promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock());
+  promoteNext(accountId: string, canPromote: (record: CloudRunRecord) => boolean = () => true): CloudRunRecord | null {
+    const promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock(), canPromote);
     if (!promoted) return null;
     this.notify(promoted.transition);
     return promoted.record;
+  }
+
+  /** Return a channel claim before any turn starts. This edge is reserved for a missing reply callback. */
+  deferUnstartedChannelRun(runId: string): void {
+    const current = this.repository.getRun(runId);
+    if (current?.trigger !== 'channel' || current.state !== 'running' || current.executionRunId !== null) return;
+    const transition = this.repository.applyTransition({
+      runId,
+      fromState: 'running',
+      toState: current.cancelRequestedAt === null ? 'queued' : 'cancelled',
+      now: this.clock(),
+    });
+    this.notify(transition);
   }
 
   /** 合同迁移表是终态守卫的唯一事实源；这里只把拒绝原因说成可区分的两类。 */
