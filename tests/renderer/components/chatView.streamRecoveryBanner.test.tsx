@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Message, StreamRecoverySnapshot } from '../../../src/shared/contract';
 import type { TraceTurn } from '../../../src/shared/contract/trace';
@@ -268,7 +268,14 @@ describe.each([
       useStreamingMessageAccumulatorStore.setState({ entries, visibleEntries: entries });
     }
     render(<ChatView />);
-    if (body) expect(await screen.findByText(/Lantern Coffee/u)).toBeTruthy();
+    const expectVisibleReply = () => {
+      const replies = screen.getByRole('log').querySelectorAll('[data-trace-node-type="assistant_text"] .prose');
+      const reply = replies[replies.length - 1];
+      expect(reply?.textContent).toContain('Juniper Café');
+      expect(reply?.textContent).toContain('Lantern Coffee');
+      expect(isInaccessible(reply)).toBe(false);
+    };
+    if (body) await waitFor(expectVisibleReply);
     expect(screen.queryByTestId('stream-interruption-decision')).toBeNull();
     fireEvent.click(screen.getByTestId('composer-stop-button'));
     expect(transport.invoke).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_CANCEL, { sessionId: snapshot.sessionId, runId: snapshot.runId });
@@ -281,6 +288,7 @@ describe.each([
     const firstDecision = await screen.findByTestId('stream-interruption-decision');
     expect(firstDecision.textContent).toContain(body ? partial : zero);
     expect(firstDecision.textContent).not.toContain(body ? zero : partial);
+    if (body) expectVisibleReply();
     expect(useSessionStore.getState().streamSnapshot?.content).toBe('');
 
     const stoppedContent = body ? `${body}\n\n[cancelled]` : '[cancelled]';
@@ -300,7 +308,11 @@ describe.each([
     expect(useSessionStore.getState().messages.at(-1)).toMatchObject({
       id: snapshot.turnId, content: stoppedContent,
     });
-    await waitFor(() => expect(screen.getByTestId('stream-interruption-decision').textContent).toContain(body ? partial : zero));
-    if (body) expect(screen.getByText(/Lantern Coffee/u)).toBeTruthy();
+    await waitFor(() => {
+      const summary = screen.getByTestId('stream-interruption-decision').textContent;
+      expect(summary).toContain(body ? partial : zero);
+      expect(summary).not.toContain(body ? zero : partial);
+      if (body) expectVisibleReply();
+    });
   });
 });
