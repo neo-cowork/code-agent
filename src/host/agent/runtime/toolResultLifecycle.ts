@@ -1,3 +1,4 @@
+import { MAILBOX_SEND_UNCONFIRMED_CODE } from '../../../shared/constants';
 import type { ToolCall, ToolResult } from '../../../shared/contract';
 import { getUntrustedContentPolicy } from '../../memory/automaticMemoryPolicy';
 import type { ToolExecutionResult } from '../../tools/types';
@@ -204,8 +205,7 @@ export async function handleToolResultBookkeeping({
     });
   }
   if (canonicalName === 'mail_send' && toolResult.metadata?.mailboxWaitOutcomeUncertain === true) {
-    ctx.control.forceFinalResponse('mailbox-send-unconfirmed',
-      'The mail server did not confirm delivery. Report the uncertainty in the user’s language. Do not retry the send.');
+    ctx.control.forceFinalResponse(MAILBOX_SEND_UNCONFIRMED_CODE);
   }
   const untrustedContentPolicy = getUntrustedContentPolicy(toolCall.name);
   const isExternalData = untrustedContentPolicy !== undefined;

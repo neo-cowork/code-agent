@@ -32,6 +32,7 @@ export const MAILBOX_TRANSFER_MAX_EXPANSION: Readonly<Partial<Record<string, num
 };
 /** Bytes read from one text part of a message; a longer body is cut there. */
 export const MAILBOX_TEXT_MAX_BYTES = 1024 * 1024;
+export const MAILBOX_SEND_UNCONFIRMED_CODE = 'MAILBOX_SEND_UNCONFIRMED';
 export const MAILBOX_WAIT_ID_PREFIX = 'mail-wait-';
 export const MAILBOX_REPLY_TEXT_MAX_CHARS = 12_000;
 export const MAILBOX_DEFAULT_LIST_LIMIT = 10;
