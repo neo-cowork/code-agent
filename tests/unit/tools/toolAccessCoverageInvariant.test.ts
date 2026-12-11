@@ -178,8 +178,7 @@ describe('tool access coverage invariant (r3: a call may join a concurrent segme
 
   it('flags the review-named path-shaped parameters (bare probes carrying the real schema properties go serial)', () => {
     const byName = new Map(getProtocolRegistry().getSchemas().map((schema) => [schema.name, schema]));
-    // mail_send 只在 darwin 注册（registerMigratedTools 的 platform 分支）；探针只要它的真实 schema 属性，
-    // 直接取 schema 本体，Linux CI 上照样钉住。
+    // 探针只要 mail_send 的真实 schema 属性，直接取 schema 本体，不依赖当前平台的注册表。
     byName.set(mailSendSchema.name, mailSendSchema);
     const probe = (toolName: string, paramName: string): ToolSchema => {
       const source = byName.get(toolName);

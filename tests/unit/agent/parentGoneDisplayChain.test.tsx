@@ -1,6 +1,6 @@
 import type { Message } from '../../../src/shared/contract';
 // @vitest-environment jsdom
-import { emitCommandCenterToolStart, applyCommandCenterPreannounce } from '../../../src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce';
+import { emitCommandCenterToolStart, finishCommandCenterPreannounce } from '../../../src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce';
 // Real host producers -> registry completion -> agent tree -> both display surfaces.
 import React from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
@@ -647,7 +647,10 @@ it.each(['en', 'zh'] as const)('keeps generated preannounce metadata and localiz
   const preview = emitCommandCenterToolStart({ toolName: 'delegate_task', locale, commandCenterEnabled: true,
     streamedContent: '', existingPreannounce: '', userMessage, emitPreview: () => {}, emitToolStart: () => {},
   });
-  const response = applyCommandCenterPreannounce({ type: 'tool_use', content: 'Authored response', toolCalls: [] }, preview, userMessage);
+  const response = await finishCommandCenterPreannounce({ type: 'tool_use', content: 'Authored response', toolCalls: [] }, preview, userMessage, {
+    submissionCommandCenterPreannouncePublished: false,
+    markSubmissionCommandCenterPreannouncePublished() {},
+  }, []);
   expect(response.backgroundTaskPreannounce).toEqual({ text: preview, title: userMessage });
   if (locale === 'en') expect(preview).not.toMatch(cjk);
   const view = render(<TraceNodeRenderer node={{ id: 'preannounce', type: 'assistant_text', timestamp: 1,
