@@ -4,6 +4,7 @@
 // ============================================================================
 
 import * as nodePath from 'path';
+import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import type { ToolDefinition } from '../../shared/contract';
 import type { PermissionBoundaryId } from '../../shared/contract/permissionBoundary';
 import { PermissionRequestReason } from '../../shared/contract/permission';
@@ -34,6 +35,17 @@ export interface PermissionRequestBuilderContext {
   runContext?: RunContext;
   executionCwd: string;
   runtimeWorkspace: string;
+}
+
+function fileReadBoundary(
+  context: PermissionRequestBuilderContext,
+  filePath: unknown,
+  toolName: string,
+): NonNullable<PermissionRequestData['boundary']> {
+  return {
+    id: getFileBoundaryId(context, filePath, false, toolName),
+    reason: '读取文件内容用于完成当前任务。',
+  };
 }
 
 export function buildPermissionRequest(
@@ -90,10 +102,7 @@ export function buildPermissionRequest(
         type: 'file_read',
         tool: tool.name,
         details: { path: params.file_path, ...sourceAttribution(params.file_path) },
-        boundary: {
-          id: getFileBoundaryId(context, params.file_path, false, tool.name),
-          reason: '读取文件内容用于完成当前任务。',
-        },
+        boundary: fileReadBoundary(context, params.file_path, tool.name),
       };
 
     case 'write_file':
@@ -195,6 +204,18 @@ export function buildPermissionRequest(
       // 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：卡上点名宿主绑定的目的地与回复正文（构造见 eventReplySession.ts）。
       const eventReplyRequest = eventReplyPermissionRequest(tool, params, sessionId);
       if (eventReplyRequest) return eventReplyRequest;
+      // ExcelAutomate 读动作静态 permissionLevel 为 write，正常场景已在 classifyFileWrite 放行；
+      // 走到这里说明被 skill.allowed-tools-boundary 等硬门升档为审批卡：按读文件归类与披露，同时置
+      // forceConfirm 防止终审层 autoApprove.read 静默吞掉边界确认。
+      if (tool.name === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(params.action ?? '').trim())) {
+        return {
+          type: 'file_read',
+          tool: tool.name,
+          forceConfirm: true,
+          details: { ...params, ...sourceAttribution(params.file_path) },
+          boundary: fileReadBoundary(context, params.file_path, tool.name),
+        };
+      }
       // Map permission level to permission request type
       const requestType = permissionRequestTypeForLevel(tool.permissionLevel);
       return {

@@ -33,7 +33,7 @@ export interface CronRunDigest {
   notDone?: true;
 }
 
-/** Display only: the outcome marker in either form is a machine line (models also write `outcome: done`). */
+/** The outcome marker in either form is a machine line (models also write `outcome: done`): it is never stored in a digest nor shown. */
 const CRON_OUTCOME_LINE = /^[^\S\r\n]*outcome[^\S\r\n]*:[^\S\r\n]*(?:not_)?done[^\S\r\n]*$/i;
 
 export function stripCronOutcomeLine(text: string): string {
@@ -51,7 +51,8 @@ export function readCronDigestReason(digest: unknown): string | undefined {
   const { fullSummary, summary } = digest as Partial<CronRunDigest>;
   const text = typeof fullSummary === 'string' ? fullSummary : summary;
   if (typeof text !== 'string') return undefined;
-  return text.split(/\r?\n/).filter((line) => !/^\s*urgency\s*:/i.test(line)).join('\n').trim() || undefined;
+  const reason = text.split(/\r?\n/).filter((line) => !/^\s*urgency\s*:/i.test(line) && !CRON_OUTCOME_LINE.test(line)).join('\n').trim();
+  return reason || undefined;
 }
 
 interface CronRunGroup<T> {
@@ -89,6 +90,7 @@ export function parseCronRunDigest(text: unknown): CronRunDigest {
         notDone = true;
         continue;
       }
+      if (CRON_OUTCOME_LINE.test(line)) continue;
       const artifactMatch = line.match(/^\s*artifact:\s*(\S.*)?\s*$/i);
       if (artifactMatch) {
         const artifact = artifactMatch[1]?.trim();

@@ -1,4 +1,4 @@
-// ExcelAutomate 审批卡（非读操作）的标题 / 问句 / 后果行：按操作说清楚对哪个工作簿做什么。
+// ExcelAutomate 审批卡的标题 / 问句 / 后果行：按操作说清楚对哪个工作簿做什么。
 // 通用卡会把参数原样列出（「操作: automate」「详情: run_macro」），内部动作名不能上卡。
 import { EXCEL_READ_ACTIONS } from '@shared/constants/excelActions';
 import { redactCredentialText } from '@shared/security/secretPatterns';
@@ -18,7 +18,7 @@ function text(value: unknown): string {
 }
 
 export function isExcelWorkbookApproval(request: PermissionRequest): boolean {
-  return request.tool.trim() === 'ExcelAutomate' && !EXCEL_READ_ACTIONS.has(text(request.details.action));
+  return request.tool.trim() === 'ExcelAutomate';
 }
 
 /** The workbook the call touches: generate writes output_path, every other action works on file_path. */
@@ -38,6 +38,15 @@ export function describeExcelWorkbookApproval(request: PermissionRequest, t: Tra
   const fill = (template: string): string => (tight ? template.replace(/ ?\{file\} ?/u, '{file}') : template)
     .replace('{file}', () => file).replace('{macro}', () => macro);
   const action = text(details.action);
+  if (EXCEL_READ_ACTIONS.has(action)) {
+    const template = t.decisionCard.permission.questionReadObject;
+    const label = path && /[\u3400-\u9fff]\{label\}[\u3400-\u9fff]/u.test(template) ? ` ${file} ` : file;
+    return {
+      title: c.titleRead,
+      question: template.replace('{label}', () => label),
+      consequence: undefined,
+    };
+  }
   if (action === 'edit') return { title: c.titleEdit, question: fill(c.questionEdit), consequence: c.consequenceChange };
   if (action === 'generate') return { title: c.titleGenerate, question: fill(c.questionGenerate), consequence: c.consequenceChange };
   if (action !== 'automate') return { title: c.titleOther, question: fill(c.questionOther), consequence: c.consequenceAutomation };
