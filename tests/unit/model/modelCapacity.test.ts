@@ -53,6 +53,14 @@ describe('pickCapacitySwap', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('provider toggle capacityAutoSwitch lets an explicitly chosen model swap too', async () => {
+    settings.models.providers['custom-amd-tokenfactory'] = {
+      enabled: true, baseUrl: 'https://developer.amd.com.cn/radeon/api/v1', capacityAutoSwitch: true, models: { a: entry(), b: entry() },
+    };
+    fetchMock.mockResolvedValue(json({ models: { a: { state: 'full', utilization: 99 }, b: { state: 'idle', utilization: 1 } } }));
+    expect((await pickCapacitySwap({ provider: 'custom-amd-tokenfactory' as never, model: 'a' }))?.model).toBe('b');
+  });
+
   it('probe failure or unknown host never swaps', async () => {
     fetchMock.mockRejectedValue(new Error('timeout'));
     expect(await pickCapacitySwap({ provider: 'custom-amd-tokenfactory' as never, adaptive: true, model: 'DeepSeek-V4.1-Flash' })).toBeNull();

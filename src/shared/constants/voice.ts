@@ -199,6 +199,12 @@ export const VOICE_INTERRUPT_SUBSTANTIVE_SPEECH_MS = 700;
  */
 export const VOICE_FALSE_INTERRUPTION_TIMEOUT_MS = 2_000;
 
+/**
+ * 插话判官（Jev）等待上限。判官判的时候助手播放已在 renderer 暂停，等太久用户会以为卡了；
+ * 超时就按规则层结论走。实测单次 200–400ms，冷启动 1.2–1.5s。
+ */
+export const VOICE_INTERRUPT_JEV_TIMEOUT_MS = 1_500;
+
 /** 上行麦克风采样率（Hz），厂商要求 16k 单声道 PCM16。 */
 export const VOICE_UPSTREAM_SAMPLE_RATE = 16_000;
 
