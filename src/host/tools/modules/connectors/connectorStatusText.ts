@@ -128,7 +128,9 @@ export function formatConnectorStatus(
       ? `Tell the user in plain words, in their own language, that ${copy.userTarget} is blocked by a system restriction and there is nothing they can change themselves. Do not send them to the Connectors page or System Settings. Do not quote this line.`
       : specific.remedy === 'system-settings'
         ? `Tell the user in plain words, in their own language, that ${copy.userTarget} is not ready yet and what to change in System Settings as described in the status; once changed, it can be re-checked on ${connectorsPageHint()}. Do not quote this line.`
-        : 'Tell the user in plain words, in their own language, where this connector is available. Do not suggest reconnecting it. Do not quote this line.';
+        : specific.remedy === 'retry'
+          ? `Tell the user in plain words, in their own language, that ${copy.title} did not respond in time and ask them to make sure it is open and not blocked by a dialog before trying again. Do not suggest reconnecting it. Do not quote this line.`
+          : 'Tell the user in plain words, in their own language, where this connector is available. Do not suggest reconnecting it. Do not quote this line.';
     return { output: specific[getHostUiLocale()], guidance };
   }
   if (status.unavailable) {

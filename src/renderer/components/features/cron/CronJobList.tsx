@@ -25,6 +25,8 @@ import { CronJobWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { CronRunsOnPill } from './CronRunsOnSelector';
 import { useEventScheduleNames } from './useChannelCatalog';
 import type { CronJobDefinition } from '@shared/contract';
+import { cronProjectTrustFailureReason } from '@shared/i18n/cronProjectTrustFailure';
+import { classifyCronFailure } from '@shared/utils/cronFailureClassification';
 import { getJobDisplayName, getBuiltinJobDisplay, isBuiltinMaintenanceJob, getRoleWakeJobDescription } from './builtinJobDisplay';
 
 interface CronJobListProps {
@@ -52,6 +54,12 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
   const eventNamesFor = useEventScheduleNames();
   const latestMeta = getLatestExecutionStatus(latest, cc, t.cronWakeCadence);
   const latestLabel = latestMeta.label;
+  const latestTrustClassified = !awaitingApproval && latest?.status === 'failed' && latest.error
+    ? classifyCronFailure(latest.error)
+    : undefined;
+  const latestTrustReason = latestTrustClassified?.kind === 'project_trust'
+    ? cronProjectTrustFailureReason(language, latestTrustClassified.trustKind, latestTrustClassified.folderName)
+    : undefined;
   const triggerKind = getCronTriggerKind(job);
   const builtinDisplay = getBuiltinJobDisplay(job, language);
   const displayName = getJobDisplayName(job, language);
@@ -124,6 +132,15 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
           {cc.triggerKind[triggerKind]}
         </span>
       </div>
+
+      {latestTrustReason && (
+        <div
+          className="mt-2 break-words text-xs text-badge-danger"
+          data-testid="cron-job-failure-reason"
+        >
+          {latestTrustReason}
+        </div>
+      )}
     </button>
   );
 };

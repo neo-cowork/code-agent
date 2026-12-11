@@ -19,6 +19,8 @@ import type { AppSettings, ModelEntrySettings, ModelProvider, ModelProviderProto
 import { MODEL, PROVIDER_MODELS, getProviderEndpointForProtocol, PROVIDER_CONCURRENCY_LIMITS } from '@shared/constants';
 import {
   buildProviderInfoFromSettings,
+  getCapacityProbeKind,
+  resolveCapacityBaseUrl,
   getProviderIconPresets,
   getProviderRuntimeModels,
   isDynamicCustomProviderId,
@@ -315,6 +317,10 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   const handleProxyModeChange = useCallback((mode: ProxyMode) => {
     markDirty();
     patchCurrentProviderConfig({ proxyMode: mode });
+  }, [markDirty, patchCurrentProviderConfig]);
+  const handleCapacityAutoSwitchChange = useCallback((enabled: boolean) => {
+    markDirty();
+    patchCurrentProviderConfig({ capacityAutoSwitch: enabled });
   }, [markDirty, patchCurrentProviderConfig]);
   const defaultMaxConcurrent = PROVIDER_CONCURRENCY_LIMITS[config.provider]?.maxConcurrent;
 
@@ -994,6 +1000,9 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
                   maxConcurrent={currentProviderConfig?.maxConcurrent}
                   defaultMaxConcurrent={defaultMaxConcurrent}
                   proxyMode={currentProviderConfig?.proxyMode}
+                  capacitySupported={getCapacityProbeKind(config.provider, resolveCapacityBaseUrl(config.baseUrl, currentProviderConfig?.baseUrl)) !== null}
+                  capacityAutoSwitch={currentProviderConfig?.capacityAutoSwitch === true}
+                  onCapacityAutoSwitchChange={handleCapacityAutoSwitchChange}
                   temperature={temperatureControl.temperature ?? config.temperature ?? MODEL.DEFAULT_TEMPERATURE}
                   temperatureLocked={temperatureControl.locked}
                   onMaxConcurrentChange={handleMaxConcurrentChange}
