@@ -20,7 +20,11 @@ import { buildStreamRecoveryMessage } from '../../../src/renderer/utils/streamRe
 type AgentEventListener = IpcEventHandlers[typeof IPC_CHANNELS.AGENT_EVENT];
 const transport = vi.hoisted(() => ({
   invoke: vi.fn(),
-  invokeDomain: vi.fn(async (_domain: string, action: string) => action === 'getTree' ? null : []),
+  invokeDomain: vi.fn(async (_domain: string, action: string) => {
+    if (action === 'getTree') return null;
+    if (action === 'replayConversationBranch') return { openRewindIds: [] };
+    return [];
+  }),
   agentListeners: new Set<AgentEventListener>(),
 }));
 
@@ -282,6 +286,8 @@ describe.each([
       transport.agentListeners.forEach((listener) => listener({
         type: 'message',
         sessionId: snapshot.sessionId,
+        streamEpoch: 'web-stop-test',
+        seq: 1,
         data: makeAssistantMessage({
           content: stoppedContent,
           metadata: { correlation: { turnId: snapshot.turnId } },
