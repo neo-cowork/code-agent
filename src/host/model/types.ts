@@ -87,6 +87,11 @@ export interface ModelResponse {
     outputTokens: number;
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
+    contextUsage?: {
+      inputTokens: number;
+      cacheReadTokens?: number;
+      cacheCreationTokens?: number;
+    };
     providerReportedSavedTokens?: number;
     /** 响应实报的 service_tier（缺席 = standard 计价，见 SERVICE_TIER_COST_MULTIPLIER） */
     serviceTier?: string;

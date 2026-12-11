@@ -8,7 +8,7 @@ import { getTextForegroundToolNames } from '../tools/protocolRegistry';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
-import { isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
+import { isDirectScheduleTaskCreationIntent, isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
 import { createLogger } from '../services/infra/logger';
 import { resolveModelInfo } from '../model/modelInfo';
@@ -137,8 +137,8 @@ export function getSessionCommandCenterTurnRulesForPrompt(
   }
   if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',
-    '用户要求新建定时、周期、自动执行或一次性预约任务时，调用 schedule_task 一次，description 原样传入用户请求（包括时间和要做的事），不要翻译。它打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',
-    '不要用 reminders_* 代替自动执行任务，不要搜索文件或 cron_summary，不要委派后台去创建。调用后以用户原话的语言回复：英文请求只用英文，中文请求用中文；简短说明草案卡已准备好、确认后才会创建，不能声称任务已存在。',
+    '用户要求新建定时任务、周期提醒、自动执行、一次性预约任务，或带有指定时区（如北京时间、纽约时间）的定时需求时，直接调用 schedule_task 一次；description 原样传入用户请求（完整保留时间、时区和要做的事），不要翻译也不要自行换算时区。它会打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',
+    '周期提醒与自动执行任务直接走 schedule_task，不必先搜索文件、委派后台或使用提醒事项工具。调用后以用户原话的语言简短回复：英文请求只用英文，中文请求用中文；用日常时间说法说明草案卡已准备好、确认后才会创建，只用面向用户的日常措辞，不提及任何内部调度标识、环境变量或配置写法，也不能声称任务已存在。',
     '若只是询问如何创建、解释功能、讨论故障或开发工作，直接回答或处理原请求，不调用 schedule_task；启用、删除、列出已有任务也不调用。单次提醒联系某人等提醒事项仍走提醒事项路径。',
     '</schedule_task_draft>',
   ].join('\n'));
@@ -218,16 +218,27 @@ export function getTextForegroundToolNamesForPrompt(
   } else if (isSpreadsheetReadOrRevisePrompt(prompt)) {
     extras.push('ExcelAutomate');
   }
-  if (isMorningBriefSaveDraftReply(prompt)) extras.push('mail_draft');
+  const morningBriefSaveDraft = isMorningBriefSaveDraftReply(prompt);
+  if (morningBriefSaveDraft) extras.push('mail_draft');
   // 角色主动性写入必须留在用户亲自参与的前台轮次，并继续走工具内 force-confirm。
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
-  if (isRoleProactivityChatIntent(prompt)) extras.push('set_role_proactivity');
+  const roleProactivity = isRoleProactivityChatIntent(prompt);
+  if (roleProactivity) extras.push('set_role_proactivity');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
-  if (isSkillDraftChatIntent(prompt)) extras.push('propose_skill');
+  const skillDraft = isSkillDraftChatIntent(prompt);
+  if (skillDraft) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。
   extras.push(...getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds, priorMessages }));
   extras.push(...getImageAnalyzeToolNamesForTurn(imageTurn));
-  return resolveTurnToolFace({ baseToolNames: base, requiredToolNames: extras, prompt, foreground: true }) ?? base;
+  const withholdDelegateForSchedule = isDirectScheduleTaskCreationIntent(prompt)
+    && !hasUserDeclinedBackground(prompt, priorMessages)
+    && !roleProactivity
+    && !skillDraft
+    && !morningBriefSaveDraft;
+  const effectiveBase = withholdDelegateForSchedule
+    ? base.filter((name) => name !== 'delegate_task')
+    : base;
+  return resolveTurnToolFace({ baseToolNames: effectiveBase, requiredToolNames: extras, prompt, foreground: true }) ?? effectiveBase;
 }
 
 /** Shared logging and explicit-cap clamp for desktop and web assembly. */

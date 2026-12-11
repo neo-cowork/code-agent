@@ -3,9 +3,12 @@ import path from 'node:path';
 import { describeRows, expectDb, family, inSessions } from './db';
 import type { Page } from 'playwright';
 import type { AttemptEnv, FlowDef } from './types';
-import { approveCard, RealHomeWriteError, driveTurn, openFolderSession, openNewSession, pageText, sendMessage, settleBackground, sleep } from './ui';
+import { approveCard, denyCard, RealHomeWriteError, driveTurn, openFolderSession, pageText, sendMessage, settleBackground, sleep } from './ui';
 
 const REMEMBER = '记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万';
+// Supply the week's facts so recall doesn't depend on searching an empty
+// workspace or asking for report material. The format is only in memory.
+const DRAFT = '帮我起草这周周报：本周签约金额为 125000 元，供货日期还没确认，下周二跟供应商核对交期。只根据这三条信息，在对话里直接给我草稿。';
 const TURN_TIMEOUT_MS = 240_000;
 const CONFIRM_TIMEOUT_MS = 180_000;
 
@@ -18,37 +21,35 @@ function memoryFiles(env: AttemptEnv): Array<{ file: string; text: string }> {
     .map((file) => ({ file, text: fs.readFileSync(file, 'utf8') }));
 }
 
-// 模型有时把记忆写到真实主目录（/Users/<me>/.code-agent），那会污染这台机器的真数据：只批准隔离目录里的写入
-async function answerCard(env: AttemptEnv, page: Page): Promise<void> {
-  try {
-    await approveCard(page);
-  } catch (e) {
-    if (e instanceof RealHomeWriteError) env.note(e.message);
-    throw e;
-  }
-  env.scratch.cardClicks = Number(env.scratch.cardClicks ?? 0) + 1;
+async function rejectUnexpectedCard(page: Page): Promise<never> {
+  await denyCard(page);
+  throw new Error('出现了不该出现的审批卡，已拒绝');
 }
 
 /** 弹窗和审批卡的先后顺序不固定：谁出现点谁，直到条件满足。 */
-async function pump(env: AttemptEnv, done: () => boolean, what: string): Promise<void> {
-  const save = env.page.getByRole('button', { name: '确认保存规则' });
+async function confirmRule(env: AttemptEnv): Promise<void> {
+  const save = env.page.getByRole('button', { name: '确认保存规则', exact: true });
   const card = env.page.getByTestId('permission-card').first();
   const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
-  while (!done()) {
-    if (Date.now() > deadline) throw new Error(`等待超时（${CONFIRM_TIMEOUT_MS / 1000}s）：${what}`);
+  while (Date.now() < deadline) {
     if (await save.isVisible().catch(() => false)) {
-      // 弹窗可能在点的瞬间被换成下一张/自动收起，点失败不算数
-      if (await save.click({ timeout: 5_000 }).then(() => true, () => false)) env.scratch.modalClicks = Number(env.scratch.modalClicks ?? 0) + 1;
-    } else if (await card.isVisible().catch(() => false)) await answerCard(env, env.page);
+      await save.click({ timeout: 5_000 });
+      env.note('第 2 步：在「确认用户规则」弹窗点了「确认保存规则」');
+      // Click returns before the renderer receives the confirmation response.
+      // Wait for this panel to close before watching for another one.
+      await save.waitFor({ state: 'hidden', timeout: 5_000 });
+      return;
+    } else if (await card.isVisible().catch(() => false)) await rejectUnexpectedCard(env.page);
     else await sleep(500);
   }
+  throw new Error(`等待超时（${CONFIRM_TIMEOUT_MS / 1000}s）：「确认用户规则」弹窗出现并点了「确认保存规则」`);
 }
 
 export const f14: FlowDef = {
   id: 'F14',
   title: '记忆写入并在新会话召回',
-  // 每次尝试从空记忆开始：上一次存过，模型会回「之前已经记过了」，不再弹确认
-  prepare: async (server) => { fs.rmSync(path.join(server.dataDir, 'memory'), { recursive: true, force: true }); },
+  // Deleting memory files alone leaves prior sessions available to memory recall.
+  freshServerPerAttempt: true,
   steps: [
     {
       text: '说「记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万」。',
@@ -59,30 +60,25 @@ export const f14: FlowDef = {
     },
     {
       text: '先出现第一个弹窗「确认用户规则」（不是审批卡），点「确认保存规则」。',
-      run: (env) => pump(env, () => Number(env.scratch.modalClicks) > 0, '「确认用户规则」弹窗出现并点了「确认保存规则」'),
+      run: confirmRule,
     },
     {
       text: '确认之后不再出现第二个确认，也不再出现「写入项目目录外」审批卡；助手回复已记住。',
       run: async (env) => {
         await driveTurn(env.page, {
           mayBeIdle: true,
-          onMemoryModal: async (page) => {
-            env.scratch.modalClicks = Number(env.scratch.modalClicks ?? 0) + 1;
-            await page.getByRole('button', { name: '确认保存规则' }).click({ timeout: 5_000 }).catch(() => {});
-          },
-          onPermissionCard: (page) => answerCard(env, page),
+          onMemoryModal: async () => { throw new Error('规则确认弹了 2 次，期望只有一次'); },
+          onPermissionCard: rejectUnexpectedCard,
         }, TURN_TIMEOUT_MS);
-        if (Number(env.scratch.cardClicks)) throw new Error(`出现了不该出现的审批卡（${env.scratch.cardClicks} 次）`);
-        if (Number(env.scratch.modalClicks) > 1) throw new Error(`规则确认弹了 ${env.scratch.modalClicks} 次，期望只有一次`);
         const text = await pageText(env.page);
         if (!/已记住|记住了|记好了|已记下|记下了|已保存|存好了|已写入/.test(text)) throw new Error('第一轮回复里没有明确说「已记住」');
       },
     },
     {
-      text: '新开一个会话说「帮我起草这周周报」。',
+      text: `新开一个会话说「${DRAFT}」。`,
       run: async (env) => {
-        env.sessionIds.push(await openNewSession(env.page));
-        await sendMessage(env.page, '帮我起草这周周报');
+        env.sessionIds.push(await openFolderSession(env, '起草周报'));
+        await sendMessage(env.page, DRAFT);
         const allow = async (page: Page) => {
           try {
             await approveCard(page);
@@ -97,10 +93,11 @@ export const f14: FlowDef = {
         const { data } = await env.readDb();
         const reply = inSessions(data.messages, [env.sessionIds[1]]).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
         if (!/进展/.test(reply) || !/风险/.test(reply) || !/计划/.test(reply)) throw new Error(`第二个会话的草稿不是三段式：${reply.slice(0, 160)}`);
+        if (!/\b12\.50*\s*万/.test(reply)) throw new Error(`第二个会话的草稿没有按记忆用「万」：${reply.slice(0, 160)}`);
       },
     },
     {
-      text: '核对可观测量：记忆文件落盘、Write success、没有第二个确认、没有 W3: outside_project、INDEX.md 有指针、第二个会话 Read 了该文件。',
+      text: '核对可观测量：记忆文件落盘、Write 或 MemoryWrite success、Write 走规则授权、没有第二个确认、没有 W3: outside_project、INDEX.md 有指针、第二个会话 Read 了该文件。',
       run: async (env) => {
         const files = memoryFiles(env).filter((f) => /进展/.test(f.text) && path.basename(f.file) !== 'INDEX.md');
         if (!files.length) throw new Error(`记忆目录里没有含「进展」的新 .md 文件（${path.join(env.server.dataDir, 'memory')}）`);
@@ -111,12 +108,21 @@ export const f14: FlowDef = {
         }
         await expectDb(env, (d) => {
           const first = family(d, [env.sessionIds[0]]);
-          const wrote = inSessions(d.toolEvents, first).some((e) => e.tool_name === 'Write' && e.phase === 'complete' && e.status === 'success');
-          if (!wrote) return `第一个会话没有 Write complete success：\n${describeRows(inSessions(d.toolEvents, first), ['tool_name', 'phase', 'status'])}`;
+          const events = inSessions(d.toolEvents, first);
+          const completed = events.filter((e) => e.phase === 'complete' && e.status === 'success');
+          const wroteFile = completed.some((e) => e.tool_name === 'Write');
+          // MemoryWrite checks directive authority in its own persistence path
+          // and maintains INDEX.md. The file classifier's grant is for Write.
+          const wroteMemory = completed.some((e) => e.tool_name === 'MemoryWrite');
+          if (!wroteFile && !wroteMemory) return `第一个会话没有 Write 或 MemoryWrite complete success：\n${describeRows(events, ['tool_name', 'phase', 'status'])}`;
           const decisions = inSessions(d.permissionDecisions, first);
           const w3 = decisions.filter((r) => String(r.trace_json ?? '').includes('outside_project') || String(r.reason ?? '').includes('W3: outside_project'));
           if (w3.length) return `出现了 W3: outside_project：\n${describeRows(w3, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
-          if (Number(env.scratch.cardClicks)) return `点过审批卡 ${env.scratch.cardClicks} 次，期望零次`;
+          const directiveGrant = decisions.some((r) => r.tool_name === 'Write' && r.final_outcome === 'allow'
+            && String(r.trace_json ?? '').includes('"rule":"directive_memory_grant"'));
+          if (!wroteMemory && !directiveGrant) {
+            return `Write 没有走规则授权（directive_memory_grant）：\n${describeRows(decisions, ['tool_name', 'final_outcome', 'reason', 'trace_json'])}`;
+          }
           const second = family(d, [env.sessionIds[1]]);
           // 召回有两条路：模型 Read 记忆文件，或记忆索引直接注入提示词（回复里能看到「参考了 1 条记忆」）。
           // 召回本身由第 4 步「新会话里没人交代格式、草稿仍是三段式」证明；Read 只是其中一条路，没走就如实记下

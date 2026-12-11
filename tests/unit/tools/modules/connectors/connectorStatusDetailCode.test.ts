@@ -23,4 +23,11 @@ describe('get_status text keeps cause + fix hint from detailCode', () => {
     const { output: out } = formatConnectorStatus('mail', { connected: false, detailCode: 'automation_not_authorized', capabilities: [] });
     expect(out).toContain('Automation');
   });
+  it('timeout points at retry without suggesting reconnect', () => {
+    const { output, guidance } = formatConnectorStatus('mail', { connected: false, detailCode: 'timeout', capabilities: [] });
+    expect(output).toContain('did not respond in time');
+    expect(output).not.toMatch(/Reconnect|Connectors page/i);
+    expect(guidance).toContain('Do not suggest reconnecting it.');
+    expect(guidance).not.toMatch(/authorized on the Connectors page/);
+  });
 });

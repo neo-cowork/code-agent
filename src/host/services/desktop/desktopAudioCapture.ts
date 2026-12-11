@@ -708,7 +708,7 @@ function parseAudioDevices(output: string): string {
   return `:${devices[0].index}`;
 }
 
-/** 起一路采集进程：麦克风走 ffmpeg AVFoundation（fallback sox rec），系统音频走 ScreenCaptureKit 工具 */
+/** 起一路采集进程：麦克风优先内置 Swift 工具，回落 ffmpeg / sox rec；系统音频走 ScreenCaptureKit 工具 */
 function spawnSource(source: 'microphone' | 'system-audio'): ChildProcess | null {
   if (source === 'system-audio') {
     const sysAudioBin = findSystemAudioCaptureBinary();
@@ -716,8 +716,12 @@ function spawnSource(source: 'microphone' | 'system-audio'): ChildProcess | null
     logger.info('[音频采集] 使用 ScreenCaptureKit 系统音频模式');
     return spawn(sysAudioBin, [], { stdio: ['ignore', 'pipe', 'pipe'] });
   }
-  // 麦克风：优先使用 ffmpeg + AVFoundation（macOS TCC 兼容），fallback 到 sox rec
+  // 麦克风：优先内置 Swift AVFoundation 工具，回落 ffmpeg / sox rec
   const recorder = findMicrophoneRecorder();
+  if (recorder?.kind === 'bundled') {
+    logger.info('[音频采集] 使用内置 Swift AVFoundation 麦克风采集', { path: recorder.path });
+    return spawn(recorder.path, [], { stdio: ['ignore', 'pipe', 'pipe'] });
+  }
   if (recorder?.kind === 'ffmpeg') {
     const audioDevice = detectAudioDeviceIndex(recorder.path);
     logger.info('[音频采集] 使用 ffmpeg AVFoundation 模式', { device: audioDevice });
@@ -975,7 +979,7 @@ export async function startDesktopAudioCapture(fifoPath?: string, mode: CaptureM
   // Check audio capture tool availability
   // 传了 FIFO 就由 Tauri 端录麦克风，不查本机 ffmpeg/sox（与改造前一致）
   if (needsMicrophone && !fifoPath && !findMicrophoneRecorder()) {
-    logger.warn('[音频采集] ffmpeg/sox 均未安装，跳过音频采集。安装: brew install ffmpeg');
+    logger.warn('[音频采集] 内置麦克风采集工具与 ffmpeg/sox 均不可用，跳过音频采集（可重新构建/恢复内置 microphone-capture，或安装可选 ffmpeg/sox）');
     return;
   }
 

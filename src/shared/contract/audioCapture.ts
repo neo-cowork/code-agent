@@ -27,7 +27,61 @@ export interface AudioCapturePrerequisites {
   transcriptionEngine: AudioCapturePrerequisiteState;
   voiceDetection: AudioCaptureVoiceDetectionState;
   missing: AudioCaptureMissingPrerequisiteCode[];
+  /** Intel Mac（darwin x64）不支持后台语音检测，界面隐藏一键准备按钮 */
+  oneClickPrepareSupported?: boolean;
 }
+
+export interface AudioCaptureStatus {
+  capturing: boolean;
+  captureMode: AudioCaptureMode;
+  /** 用户选的模式；和 captureMode 不同 = 降级了（会议模式缺系统音频组件时只录麦克风） */
+  requestedMode?: AudioCaptureMode;
+  vadReady: boolean;
+  soxAvailable: boolean;
+  systemAudioAvailable: boolean;
+  asrEngine: string;
+  powerMode: string;
+  totalSegments: number;
+  audioDir: string;
+  queueLength: number;
+  retention?: {
+    lastSweepAt: number | null;
+    deletedTotal: number;
+    failedTotal: number;
+    failedCurrent: number;
+    lastError?: string;
+    fileCount?: number;
+    bytes?: number;
+  };
+  prerequisites?: AudioCapturePrerequisites;
+  missingPrerequisites?: AudioCaptureMissingPrerequisiteCode[];
+}
+
+export type AudioCapturePrepareStep =
+  | 'recorder'
+  | 'transcription_engine'
+  | 'transcription_model';
+
+export type AudioCapturePrepareFailureReason =
+  | 'missing_bundled'
+  | 'os_too_old'
+  | 'asset_unavailable'
+  | 'checksum_mismatch'
+  | 'disk_full'
+  | 'permission_denied'
+  | 'download_failed';
+
+export type PrepareAudioCaptureResult =
+  | {
+      ok: true;
+      status: AudioCaptureStatus;
+    }
+  | {
+      ok: false;
+      step: AudioCapturePrepareStep;
+      reason: AudioCapturePrepareFailureReason;
+      status: AudioCaptureStatus;
+    };
 
 /** 一场会的状态（N-MEETING-SESSION）。出纪要中/完成属于会议页（N-MEETING-PAGE），见 docs/architecture/meeting-session.md */
 type MeetingState = 'recording' | 'paused' | 'ended';

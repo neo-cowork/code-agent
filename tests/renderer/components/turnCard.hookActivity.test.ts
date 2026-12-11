@@ -71,7 +71,7 @@ describe('TurnCard hook activity', () => {
     expect(html).not.toContain('bg-amber-500/10');
   });
 
-  it('shows hook execution summary as an expanded turn banner by default', () => {
+  it('shows hook counts in the collapsed turn banner', () => {
     const turn: TraceTurn = {
       turnNumber: 1,
       turnId: 'turn-1',
@@ -96,7 +96,7 @@ describe('TurnCard hook activity', () => {
             timestamp: 120,
             tone: 'success',
             hookActivity: {
-              summary: '2 个时机 · 注入人格、记忆索引',
+              summary: '2 个时机 · 2 个 hook',
               items: [
                 {
                   timestamp: 110,
@@ -106,6 +106,7 @@ describe('TurnCard hook activity', () => {
                   durationMs: 4,
                   sources: ['global'],
                   hookType: 'observer',
+                  names: ['注入人格', '记忆索引'],
                 },
                 {
                   timestamp: 120,
@@ -132,10 +133,10 @@ describe('TurnCard hook activity', () => {
 
     const html = renderToStaticMarkup(React.createElement(TurnCard, { turn }));
 
-    // 折叠行直接把摘要（哪个时机 · 是哪几个 hook）铺出来，不再只报一个数量
     expect(html).toContain('Hooks');
-    expect(html).toContain('注入人格、记忆索引');
-    // 默认折叠：折叠行已说清「哪个时机、是哪几个 hook」，展开留给想细看的人
+    expect(html).toContain('2 个时机 · 2 个 hook');
+    expect(html).not.toContain('注入人格');
+    expect(html).not.toContain('记忆索引');
     expect(html).toContain('aria-expanded="false"');
     // 来源(全局/项目)与可干预/仅观察是机制黑话，对非程序员是纯噪音
     expect(html).not.toContain('全局+项目');

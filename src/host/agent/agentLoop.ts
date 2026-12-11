@@ -370,7 +370,7 @@ export class AgentLoop {
       unattended: this.ctx.unattendedTurn === true,
       // A new visible user message is the authority. Recovery, hidden and relayed
       // runs cannot regain a grant by replaying a prompt from conversation history.
-      internal: source?.role !== 'user' || source.content !== userText || source.isMeta === true
+      internal: source?.role !== 'user' || (source.content !== userText && source.content !== userMessage) || source.isMeta === true
         || this.ctx.historyVisibility === 'meta' || this.ctx.unattendedTurn === true
         || this.ctx.publishContextHealth === false
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)
@@ -394,7 +394,19 @@ export class AgentLoop {
     const trackedWorkDir = this.ctx.workingDirectory;
     const stopStallWatch = startForegroundStallWatch({
       snapshot: () => this.stallSnapshot(),
-      emit: (notice) => broadcastToRenderer(IPC_CHANNELS.STALL_NOTICE, { ...notice, sessionId }),
+      emit: (notice) => {
+        broadcastToRenderer(IPC_CHANNELS.STALL_NOTICE, { ...notice, sessionId });
+        // 与广播同一拍落宿主日志：留一份可检索的卡住快照。idleMs 问观察器要（「上次可见进展」
+        // 只有它知道）；emit 只在它的定时器里触发，那时句柄已经赋值。
+        logger.info('[AgentLoop] foreground stall notice', {
+          sessionId,
+          turnId: this.ctx.turn.currentTurnId,
+          level: notice.level,
+          phase: notice.phase,
+          detail: notice.detail,
+          idleMs: stopStallWatch.idleMs(),
+        });
+      },
       clear: () => broadcastToRenderer(IPC_CHANNELS.STALL_NOTICE, { sessionId, clear: true }),
     });
     try {
