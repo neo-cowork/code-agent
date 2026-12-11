@@ -183,7 +183,7 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                           : incompleteReason ? 'cron-execution-incomplete-reason'
                             : 'cron-execution-failure-reason'}
                     >
-                      {rowReason === incompleteReason && execution.trigger?.kind === 'event'
+                      {!deniedSentence && !wakeSkipText && incompleteReason && execution.trigger?.kind === 'event'
                         ? <EventRunReason execution={execution} text={rowReason} />
                         : rowReason}
                     </td>

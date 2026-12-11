@@ -146,3 +146,18 @@ it('retains ordinary results when the ledger is unavailable, and uses the blocke
   expect(container.textContent).toContain('Record details unavailable.');
   expect(container.textContent).not.toContain('Action recorded');
 });
+
+it('keeps verified action facts when the terminal refresh cannot read the ledger', async () => {
+  const running = { ...execution, status: 'running' as const };
+  io.decisions.mockResolvedValue([action]);
+  showSession(running);
+  const view = render(<CronExecutionDetail execution={running} />);
+  const summary = screen.getByTestId('cron-result-summary');
+  await within(summary).findByText(action.summary!);
+  io.decisions.mockRejectedValue(new Error('refresh unavailable'));
+  view.rerender(<CronExecutionDetail execution={execution} />);
+  await act(async () => {});
+  expect(io.decisions).toHaveBeenCalledTimes(2);
+  expect(summary.textContent).toContain(action.summary);
+  expect(summary.textContent).not.toMatch(misleading);
+});

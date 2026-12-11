@@ -80,15 +80,9 @@ export const CronRunMessageFrame: React.FC<{
   const executionsLoaded = useCronStore((state) => Boolean(session?.origin?.id && state.executionsByJobId[session.origin.id]));
   const jobId = session?.origin?.kind === 'cron' ? session.origin.id : undefined;
   const runId = session?.sourceRunId;
-  const blockedToolCount = useSessionStore((state) => {
-    if (state.currentSessionId !== session?.id) return 0;
-    return state.messages.reduce((count, message) => count + (message.toolResults?.filter((result) =>
-      result.metadata?.code === 'OBSERVE_MODE_RECORDED' && result.metadata.executionStarted === false).length ?? 0), 0);
-  });
   const recorded = useCronRecordedActions(
     jobId && runId && session ? { jobId, id: runId, sessionId: session.id, pushNote: execution?.pushNote } : undefined,
     execution?.status,
-    blockedToolCount,
   );
   const { disposition } = recorded;
   const result = execution?.result;
