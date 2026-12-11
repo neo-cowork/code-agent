@@ -755,7 +755,7 @@ export const ChatView: React.FC = () => {
     streamSnapshot,
     deriveRetryTurnMessage(streamSnapshot, messages),
     effectiveIsProcessing,
-    messages,
+    messages, streamingMessageEntries,
   );
   const [interruptionPointInViewport, setInterruptionPointInViewport] = useState(true);
   useEffect(() => {
@@ -763,7 +763,7 @@ export const ChatView: React.FC = () => {
     // 避免追赶条抢在列表测量前闪现。
     setInterruptionPointInViewport(Boolean(streamSnapshot));
   }, [currentSessionId, streamSnapshot?.turnId]);
-  const streamInterruptionDecision = suppressLegacyInterruptionDecision(interruptionDecision ? { snapshot: interruptionDecision.snapshot, retryMessage: interruptionDecision.retryMessage, onContinue: async (message: Message) => handleSendMessage(message.content, message.attachments) } : null, durableResume?.mode);
+  const streamInterruptionDecision = suppressLegacyInterruptionDecision(interruptionDecision ? { ...interruptionDecision, onContinue: async (message: Message) => handleSendMessage(message.content, message.attachments) } : null, durableResume?.mode);
 
   // 对话式建角色：入口（能力中心 · 专家 / AgentSwitcher）起新会话后写入种子消息，
   // 这里在新会话就绪后自动发出可见的种子消息，触发 create-role skill。

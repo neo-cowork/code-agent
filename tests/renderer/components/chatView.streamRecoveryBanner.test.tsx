@@ -1,11 +1,56 @@
 // @vitest-environment jsdom
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Message, StreamRecoverySnapshot } from '../../../src/shared/contract';
+import type { TraceTurn } from '../../../src/shared/contract/trace';
+import { IPC_CHANNELS, type IpcEventHandlers } from '../../../src/shared/ipc';
 
-import { deriveRetryTurnMessage } from '../../../src/renderer/components/ChatView';
+import { ChatView, deriveRetryTurnMessage } from '../../../src/renderer/components/ChatView';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useTaskStore } from '../../../src/renderer/stores/taskStore';
+import { useTerminalRunGuardStore } from '../../../src/renderer/stores/terminalRunGuardStore';
+import { useStreamingMessageAccumulatorStore } from '../../../src/renderer/stores/streamingMessageAccumulatorStore';
 import { deriveStreamInterruptionDecision } from '../../../src/renderer/utils/streamInterruptionDecision';
+import { buildStreamRecoveryMessage } from '../../../src/renderer/utils/streamRecoveryMessage';
+
+type AgentEventListener = IpcEventHandlers[typeof IPC_CHANNELS.AGENT_EVENT];
+const transport = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  invokeDomain: vi.fn(async (_domain: string, action: string) => action === 'getTree' ? null : []),
+  agentListeners: new Set<AgentEventListener>(),
+}));
+
+vi.mock('react-virtuoso', async () => {
+  const { forwardRef, useImperativeHandle } = await import('react');
+  return {
+    Virtuoso: forwardRef(function List({ data, firstItemIndex, itemContent }: {
+      data: TraceTurn[];
+      firstItemIndex: number;
+      itemContent: (index: number, turn: TraceTurn) => React.ReactNode;
+    }, ref) {
+      useImperativeHandle(ref, () => ({ scrollToIndex: vi.fn(), autoscrollToBottom: vi.fn() }));
+      return <div role="log">{data.map((turn, index) => (
+        <React.Fragment key={turn.turnId}>{itemContent(firstItemIndex + index, turn)}</React.Fragment>
+      ))}</div>;
+    }),
+  };
+});
+
+vi.mock('../../../src/renderer/services/ipcService', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../../src/renderer/services/ipcService')>();
+  const on = (channel: string, listener: AgentEventListener) => {
+    if (channel === IPC_CHANNELS.AGENT_EVENT) transport.agentListeners.add(listener);
+    return () => { transport.agentListeners.delete(listener); };
+  };
+  return {
+    ...original,
+    default: { ...original.default, invoke: transport.invoke, invokeDomain: transport.invokeDomain, on },
+  };
+});
 
 function makeSnapshot(overrides: Partial<StreamRecoverySnapshot> = {}): StreamRecoverySnapshot {
   return {
@@ -153,5 +198,100 @@ describe('ChatView — 中断入口收进 DecisionSlot', () => {
       'utf8',
     );
     expect(source).toContain('suppressLegacyInterruptionDecision');
+  });
+});
+
+describe.each([
+  {
+    language: 'en' as const,
+    partial: 'The last reply was cancelled partway; what it wrote is above. You can continue',
+    zero: 'The last reply was cancelled before it wrote anything; you can continue',
+  },
+  {
+    language: 'zh' as const,
+    partial: '上次回复已取消，已写出的部分保留在上方，可以继续',
+    zero: '上次回复已取消，还没写出内容，可以继续',
+  },
+])('ChatView Stop recovery ($language)', ({ language, partial, zero }) => {
+  const appState = useAppStore.getState();
+  const sessionState = useSessionStore.getState();
+  const taskState = useTaskStore.getState();
+  const terminalState = useTerminalRunGuardStore.getState();
+  const accumulator = useStreamingMessageAccumulatorStore.getState();
+  const text = '1. Juniper Café\n2. Lantern Coffee';
+
+  afterEach(() => {
+    cleanup();
+    transport.invoke.mockReset();
+    accumulator.consumeAll();
+    useSessionStore.setState(sessionState, true);
+    useAppStore.setState(appState, true);
+    useTaskStore.setState(taskState, true);
+    useTerminalRunGuardStore.setState(terminalState, true);
+    window.localStorage.clear();
+  });
+
+  it.each([
+    { name: 'empty stale snapshot after visible body, before stopped message', body: text },
+    { name: 'genuine zero body with reasoning, previous answer and later marker', body: '' },
+  ])('$name', async ({ body }) => {
+    const snapshot = makeSnapshot({ content: '', reasoning: 'Considering possible names', runId: 'run-1' });
+    const user = makeUserMessage({ content: 'Suggest café names', timestamp: snapshot.timestamp - 1 });
+    const priorUser = makeUserMessage({ id: 'prior-user', timestamp: user.timestamp - 2 });
+    const priorAnswer = makeAssistantMessage({ id: 'prior-answer', content: 'An earlier answer', timestamp: user.timestamp - 1 });
+    const draft = buildStreamRecoveryMessage(snapshot, null);
+    const settled = Promise.withResolvers<{ message: string; runId: string; sessionId: string }>();
+    transport.invoke.mockImplementation((channel: string) => (
+      channel === IPC_CHANNELS.AGENT_CANCEL ? settled.promise : Promise.resolve(undefined)
+    ));
+
+    useAppStore.setState({ language });
+    useAppStore.getState().setSessionProcessing(snapshot.sessionId, true);
+    useTaskStore.getState().updateSessionState(snapshot.sessionId, { status: 'running' });
+    useSessionStore.setState({
+      currentSessionId: snapshot.sessionId,
+      messages: [priorUser, priorAnswer, user, draft],
+      streamSnapshot: snapshot,
+      sessions: [{
+        id: snapshot.sessionId, title: 'Café names', messageCount: 4, turnCount: 2,
+        createdAt: 1, updatedAt: 1, modelConfig: { provider: 'openai', model: 'test' },
+      }],
+    });
+    render(<ChatView />);
+    if (body) {
+      act(() => accumulator.appendDelta(draft.id, { content: body }));
+      expect(await screen.findByText(/Lantern Coffee/u)).toBeTruthy();
+    }
+    expect(screen.queryByTestId('stream-interruption-decision')).toBeNull();
+    fireEvent.click(screen.getByTestId('composer-stop-button'));
+    expect(transport.invoke).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_CANCEL, { sessionId: snapshot.sessionId, runId: snapshot.runId });
+    expect(useTaskStore.getState().sessionStates[snapshot.sessionId]?.status).toBe('cancelling');
+
+    await act(async () => {
+      useSessionStore.setState({ streamSnapshot: { ...snapshot, interruptionReason: 'user' } });
+      settled.resolve({ message: 'Cancelled', runId: 'run-1', sessionId: snapshot.sessionId });
+    });
+    const firstDecision = await screen.findByTestId('stream-interruption-decision');
+    expect(firstDecision.textContent).toContain(body ? partial : zero);
+    expect(firstDecision.textContent).not.toContain(body ? zero : partial);
+    expect(useSessionStore.getState().streamSnapshot?.content).toBe('');
+
+    const stoppedContent = body ? `${body}\n\n[cancelled]` : '[cancelled]';
+    act(() => {
+      accumulator.clear(draft.id);
+      transport.agentListeners.forEach((listener) => listener({
+        type: 'message',
+        sessionId: snapshot.sessionId,
+        data: makeAssistantMessage({
+          content: stoppedContent,
+          metadata: { correlation: { turnId: snapshot.turnId } },
+        }),
+      }));
+    });
+    expect(useSessionStore.getState().messages.at(-1)).toMatchObject({
+      id: snapshot.turnId, content: stoppedContent,
+    });
+    await waitFor(() => expect(screen.getByTestId('stream-interruption-decision').textContent).toContain(body ? partial : zero));
+    if (body) expect(screen.getByText(/Lantern Coffee/u)).toBeTruthy();
   });
 });
