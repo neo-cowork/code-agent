@@ -111,10 +111,19 @@ export function createSubagentToolRuntime(input: {
     })
     : undefined;
   const workingDirectory = nativeRunContext?.cwd ?? context.cwd;
-  // The write boundary the child's own executor classifies against (ToolExecutor.writeWorkspaceRoot).
-  const writeWorkspaceRoot = nativeRunContext
-    ? nativeRunContext.workspaceScope?.primaryRoot
-    : resolveBackgroundWorkspaceAuthority({ workspace: workingDirectory })?.primaryRoot;
+  // Resolved lazily on Full Access write checks so non-Full-Access callers (and tests with
+  // partial configPaths mocks) match ToolExecutor.writeWorkspaceRoot's lazy getter behavior.
+  let writeWorkspaceRoot: string | undefined;
+  let writeWorkspaceRootResolved = false;
+  const resolveWriteWorkspaceRoot = (): string | undefined => {
+    if (!writeWorkspaceRootResolved) {
+      writeWorkspaceRootResolved = true;
+      writeWorkspaceRoot = nativeRunContext
+        ? nativeRunContext.workspaceScope?.primaryRoot
+        : resolveBackgroundWorkspaceAuthority({ workspace: workingDirectory })?.primaryRoot;
+    }
+    return writeWorkspaceRoot;
+  };
   const executor = new ToolExecutor({
     workingDirectory,
     runContext: nativeRunContext,
@@ -215,9 +224,14 @@ export function createSubagentToolRuntime(input: {
         // N-FIX-FULL-ACCESS-SUBAGENT-HOME-WRITE-PROMPT: a local write the existing Full Access
         // policy releases by itself must not pick up the child's outside-cwd forced ask — that
         // ask reached the executor as tools.always_confirm and outranked the mode's own release.
-        fullAccessOrdinaryWrite: definition !== undefined && isFullAccessOrdinaryFileWrite(toolName, params, {
-          ...classification, workspaceRoot: writeWorkspaceRoot,
-        }),
+        fullAccessOrdinaryWrite:
+          definition !== undefined
+          && classification.permissionMode === 'bypassPermissions'
+          && classification.permissionLevel === 'write'
+          && isFullAccessOrdinaryFileWrite(toolName, params, {
+            ...classification,
+            workspaceRoot: resolveWriteWorkspaceRoot(),
+          }),
         toolName,
         permissionLevel: classification.permissionLevel,
         path: (params.path as string | undefined) ?? (params.file_path as string | undefined),
