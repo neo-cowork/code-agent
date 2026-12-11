@@ -80,8 +80,7 @@ function hitsInFile(file: string, text: string, names: ReadonlySet<string>): Cut
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node) && isOutboundCall(node, names)) outboundCalls.push(node);
     if (ts.isTemplateSpan(node)) interpolations.push(node.expression);
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        ts.isIdentifier(node.left)) {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       assignments.push(node);
     }
     ts.forEachChild(node, visit);
@@ -96,7 +95,17 @@ function hitsInFile(file: string, text: string, names: ReadonlySet<string>): Cut
   const checker = ts.createProgram([file], options, host).getTypeChecker();
   const writes = new Map<ts.Symbol, ts.BinaryExpression[]>();
   for (const assignment of assignments) {
-    const symbol = checker.getSymbolAtLocation(assignment.left);
+    const target = assignment.left;
+    let receiver = target;
+    if (ts.isPropertyAccessExpression(target) && target.name.text === 'content') {
+      receiver = target.expression;
+    }
+    if (ts.isElementAccessExpression(target) && ts.isStringLiteral(target.argumentExpression) &&
+        target.argumentExpression.text === 'content') {
+      receiver = target.expression;
+    }
+    if (!ts.isIdentifier(receiver)) continue;
+    const symbol = checker.getSymbolAtLocation(receiver);
     if (!symbol) continue;
     const previous = writes.get(symbol) ?? [];
     previous.push(assignment);
@@ -111,32 +120,37 @@ function hitsInFile(file: string, text: string, names: ReadonlySet<string>): Cut
   };
   interpolations.forEach(collectInterpolation);
 
-  const visited = new Set<ts.Node>();
-  const traceArgument = (node: ts.Node) => {
-    if (visited.has(node) || ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
-    visited.add(node);
-    if (ts.isCallExpression(node) && isSliceFromZero(node) && !cuts.has(node)) {
-      cuts.set(node, 'outboundArguments');
-    }
-    if (ts.isPropertyAccessExpression(node)) {
-      traceArgument(node.expression);
-      return;
-    }
-    const symbol = ts.isShorthandPropertyAssignment(node)
-      ? checker.getShorthandAssignmentValueSymbol(node)
-      : ts.isIdentifier(node) ? checker.getSymbolAtLocation(node) : undefined;
-    if (symbol) {
-      const declaration = symbol.valueDeclaration;
-      if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
-        traceArgument(declaration.initializer);
+  for (const call of outboundCalls) {
+    const sendPosition = call.getStart(sourceFile);
+    const visited = new Set<ts.Node>();
+    const traceArgument = (node: ts.Node) => {
+      if (visited.has(node) || ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
+      visited.add(node);
+      if (ts.isCallExpression(node) && isSliceFromZero(node) && !cuts.has(node)) {
+        cuts.set(node, 'outboundArguments');
       }
-      for (const write of writes.get(symbol) ?? []) {
-        if (write.end <= node.pos) traceArgument(write.right);
+      if (ts.isPropertyAccessExpression(node)) {
+        traceArgument(node.expression);
+        return;
       }
-    }
-    ts.forEachChild(node, traceArgument);
-  };
-  for (const call of outboundCalls) call.arguments.forEach(traceArgument);
+      const symbol = ts.isShorthandPropertyAssignment(node)
+        ? checker.getShorthandAssignmentValueSymbol(node)
+        : ts.isIdentifier(node) ? checker.getSymbolAtLocation(node) : undefined;
+      if (symbol) {
+        const declaration = symbol.valueDeclaration;
+        if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
+          traceArgument(declaration.initializer);
+        }
+        for (const write of writes.get(symbol) ?? []) {
+          // A request built earlier can still hold the message object when its content changes.
+          const cutoff = ts.isIdentifier(write.left) ? node.pos : sendPosition;
+          if (write.end <= cutoff) traceArgument(write.right);
+        }
+      }
+      ts.forEachChild(node, traceArgument);
+    };
+    call.arguments.forEach(traceArgument);
+  }
 
   const relative = path.relative(repoRoot, file).split(path.sep).join('/');
   return [...cuts].map(([cut, kind]) => ({
@@ -195,6 +209,29 @@ describe('outbound cut-then-send gate', () => {
 
     expect(hitsInFile(file, source, new Set())).toEqual([
       { file: 'src/host/chatCutFixture.ts', line: 5, kind: 'outboundArguments' },
+    ]);
+  });
+
+  it('finds content writes through a message already in a chat request', () => {
+    const file = path.join(hostRoot, 'chatContentWriteFixture.ts');
+    const source = [
+      'const text = "A harmless sample for structural analysis.";',
+      'const message = { role: "user", content: text };',
+      'const request = { messages: [message] };',
+      'modelRouter.chat(request);',
+      'const preview = { content: text };',
+      'preview.content = text.slice(0, 20);',
+      'logger.info(preview.content);',
+      'message.content = text.slice(0, 300);',
+      'modelRouter.chat(request);',
+      'message["content"] = text.substring(0, 200);',
+      'modelRouter.chat(request);',
+      'message.content = text.slice(0, 10);',
+    ].join('\n');
+
+    expect(hitsInFile(file, source, new Set())).toEqual([
+      { file: 'src/host/chatContentWriteFixture.ts', line: 8, kind: 'outboundArguments' },
+      { file: 'src/host/chatContentWriteFixture.ts', line: 10, kind: 'outboundArguments' },
     ]);
   });
 
