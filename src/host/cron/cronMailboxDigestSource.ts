@@ -65,7 +65,7 @@ function isMessageExpungedOrSenderChanged(error: unknown): boolean {
 }
 
 function boundSanitizedBody(rawBody: string): { text: string; truncated: boolean } {
-  const sanitized = getInputSanitizer().sanitize(rawBody).sanitized.trim();
+  const sanitized = getInputSanitizer().sanitize(rawBody, 'mailbox-digest', { scope: 'lenient' }).sanitized.trim();
   const chars = Array.from(sanitized);
   if (chars.length <= MAILBOX_DIGEST.MAX_BODY_CHARS) {
     return { text: sanitized, truncated: false };

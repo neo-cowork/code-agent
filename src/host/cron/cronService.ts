@@ -299,7 +299,7 @@ export class CronService implements Disposable {
 
     const runsOn = definition.runsOn ?? 'local';
     const normalizedAction = normalizeAndAssertMailboxDigestOnSave(runsOn, definition.action);
-    assertExecutionLocationConstraints({ ...definition, runsOn, action: normalizedAction }); assertCloudRunnableAction({ ...definition, runsOn, action: normalizedAction });
+    assertExecutionLocationConstraints({ ...definition, runsOn }); assertCloudRunnableAction({ ...definition, runsOn, action: normalizedAction });
     assertEventScheduleConstraints({ ...definition, runsOn, action: normalizedAction });
     if (definition.schedule?.type === 'event' && definition.schedule.source === 'webhook') {
       // webhook 源（N-CRON-WEBHOOK-CLOUD-HOOK）：hook 活在云端中继后面，没配置就建不成。
