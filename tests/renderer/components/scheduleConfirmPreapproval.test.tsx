@@ -116,10 +116,21 @@ describe('ScheduleConfirmCard preapproval partial / zero-grant flow', () => {
     const confirmation = onConfirm.mock.calls[0]?.[0] as string | undefined;
     expect(confirmation).toBe(`${preview.confirmation}:`);
 
+    const reviewedRuleIds = getPolicyEngine().getRules()
+      .filter((item) => item.userNlRule?.behavior === 'preapprove')
+      .map((item) => item.id)
+      .sort();
     const savedMetadata = cronPreapprovalMetadata(ACTION, undefined, undefined, confirmation);
-    expect(savedMetadata).toBeUndefined();
+    expect(savedMetadata).toEqual({
+      preapprovedPrompt: {
+        fingerprint: expect.any(String),
+        rules: [],
+        reviewedRuleIds,
+      },
+    });
     expect(cronRunPreapproval(ACTION, savedMetadata)).toEqual({
       cronPreapprovedRuleIds: [],
+      cronReviewedRuleIds: reviewedRuleIds,
       initiatingUserText: null,
     });
   });

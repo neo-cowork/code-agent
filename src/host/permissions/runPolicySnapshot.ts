@@ -43,6 +43,7 @@ export interface RunUserRuleContext {
   roleId?: string;
   initiatingText?: string;
   cronPreapprovedRuleIds?: readonly string[];
+  cronReviewedRuleIds?: readonly string[];
 }
 
 interface RunPolicySnapshot {

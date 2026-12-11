@@ -241,6 +241,8 @@ export interface AgentRunOptions {
   initiatingUserText?: string | null;
   /** Rules confirmed by the user for this scheduled prompt. Host-provided. */
   cronPreapprovedRuleIds?: readonly string[];
+  /** All matching preapprove rules shown in the confirmation review for this scheduled prompt. Host-provided. */
+  cronReviewedRuleIds?: readonly string[];
   /** 唤醒等辅助轮截取终态 error 事件：命中时走此回调并抑制向会话前端广播通用失败卡。 */
   terminalErrorSink?: (data: unknown) => void;
 }

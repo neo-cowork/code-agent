@@ -103,18 +103,27 @@ afterEach(async () => {
 });
 
 describe('CronService.createJob and CronService.updateJob real preapproval wiring', () => {
-  it('creates a job with zero checked rules without recording consent and rejects stale, out-of-range, or raw null confirmations', async () => {
+  it('creates a job with zero checked rules preserving reviewedRuleIds and rejects stale, out-of-range, or raw null confirmations', async () => {
     getPolicyEngine().loadUserRules({ nlRules: [READ_RULE, WRITE_RULE] });
     const { preview } = getCronPreapprovalReview(ACTION);
     expect(preview.rules).toHaveLength(2);
+    const reviewedRuleIds = getPolicyEngine().getRules()
+      .filter((item) => item.userNlRule?.behavior === 'preapprove')
+      .map((item) => item.id)
+      .sort();
 
     const zeroJob = await service.createJob(
       makeJobInput(),
       encodeCronPreapprovalConfirmation(preview.confirmation, []),
     );
-    expect(zeroJob.metadata?.preapprovedPrompt).toBeUndefined();
+    expect(zeroJob.metadata?.preapprovedPrompt).toEqual({
+      fingerprint: expect.any(String),
+      rules: [],
+      reviewedRuleIds,
+    });
     expect(cronRunPreapproval(ACTION, zeroJob.metadata)).toEqual({
       cronPreapprovedRuleIds: [],
+      cronReviewedRuleIds: reviewedRuleIds,
       initiatingUserText: null,
     });
 
@@ -137,12 +146,15 @@ describe('CronService.createJob and CronService.updateJob real preapproval wirin
     expect(readRuleId).toBeDefined();
     expect(writeRuleId).toBeDefined();
 
+    const reviewedRuleIds = [readRuleId!, writeRuleId!].sort();
+
     const created = await service.createJob(
       makeJobInput(),
       encodeCronPreapprovalConfirmation(preview.confirmation, [readIndex]),
     );
     expect(cronRunPreapproval(ACTION, created.metadata)).toEqual({
       cronPreapprovedRuleIds: [readRuleId],
+      cronReviewedRuleIds: reviewedRuleIds,
       initiatingUserText: ACTION.prompt,
     });
 
@@ -160,7 +172,7 @@ describe('CronService.createJob and CronService.updateJob real preapproval wirin
     );
     expect(upgraded).not.toBeNull();
     expect(cronRunPreapproval(ACTION, upgraded?.metadata).cronPreapprovedRuleIds).toEqual(
-      [readRuleId, writeRuleId].sort(),
+      reviewedRuleIds,
     );
 
     const revoked = await service.updateJob(
@@ -168,9 +180,14 @@ describe('CronService.createJob and CronService.updateJob real preapproval wirin
       { action: ACTION },
       encodeCronPreapprovalConfirmation(editReview.preview.confirmation, []),
     );
-    expect(revoked?.metadata?.preapprovedPrompt).toBeUndefined();
+    expect(revoked?.metadata?.preapprovedPrompt).toEqual({
+      fingerprint: expect.any(String),
+      rules: [],
+      reviewedRuleIds,
+    });
     expect(cronRunPreapproval(ACTION, revoked?.metadata)).toEqual({
       cronPreapprovedRuleIds: [],
+      cronReviewedRuleIds: reviewedRuleIds,
       initiatingUserText: null,
     });
 
@@ -178,6 +195,8 @@ describe('CronService.createJob and CronService.updateJob real preapproval wirin
     await expect(
       service.updateJob(created.id, { action: editedAction }, editReview.preview.confirmation),
     ).rejects.toThrow(CRON_PREAPPROVAL_CHANGED);
+    const clearedOnPromptEdit = await service.updateJob(created.id, { action: editedAction });
+    expect(clearedOnPromptEdit?.metadata?.preapprovedPrompt).toBeUndefined();
     expect(getDatabase()).toBeDefined();
   });
 });
@@ -269,5 +288,46 @@ describe('AgentOrchestrator forwards cronPreapprovedRuleIds into resolveUserRule
     expect(zero.write).toEqual({ kind: 'ask', rule: WRITE_RULE.rule });
     expect(zero.mail).toEqual({ kind: 'ask', rule: 'mail' });
     expect(zero.calendar).toEqual({ kind: 'connector-allow', rule: 'calendar' });
+
+    // Adding a new matching rule after partial confirmation sends every rule back to ask
+    // both mid-run (through AgentOrchestrator -> beginRunPolicy -> resolveUserRuleOutcomeForTool)
+    // and on subsequent runs (through cronRunPreapproval).
+    const addedRule = { behavior: 'preapprove' as const, rule: 'Bash(npm publish *)', phrases: [PHRASE] };
+    const midRunOutcomes: Record<string, UserRuleOutcome> = {};
+    const midRunSpy = vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async () => {
+      if (!midRunOutcomes.read) {
+        getPolicyEngine().loadUserRules({
+          allow: ['mail', 'calendar'],
+          nlRules: [READ_RULE, WRITE_RULE, mailPreapprove, addedRule],
+        }, 'user-ui');
+        midRunOutcomes.read = resolveUserRuleOutcomeForTool(sessionId, 'Read', { file_path: 'reports/weekly.md' }, 'cron-run-partial-mid');
+        midRunOutcomes.write = resolveUserRuleOutcomeForTool(sessionId, 'Write', { file_path: 'reports/weekly.md' }, 'cron-run-partial-mid');
+        midRunOutcomes.bash = resolveUserRuleOutcomeForTool(sessionId, 'Bash', { command: 'npm publish --tag weekly' }, 'cron-run-partial-mid');
+      }
+      return { type: 'text', content: 'Done.', finishReason: 'stop' } as never;
+    });
+    const midOrchestrator = createOrchestrator();
+    midOrchestrator.setSessionId(sessionId);
+    midOrchestrator.setWorkingDirectory(tempRoot, { syncWorkspaceServices: false });
+    try {
+      await midOrchestrator.sendMessage(ACTION.prompt, undefined, {
+        mode: 'normal',
+        disableAutoAgent: true,
+        inputSource: 'automation',
+        runId: 'cron-run-partial-mid',
+        ...cronRunPreapproval(ACTION, partialJob.metadata),
+      });
+    } finally {
+      midRunSpy.mockRestore();
+    }
+    expect(midRunOutcomes.read).toEqual({ kind: 'ask', rule: READ_RULE.rule });
+    expect(midRunOutcomes.write).toEqual({ kind: 'ask', rule: WRITE_RULE.rule });
+    expect(midRunOutcomes.bash).toEqual({ kind: 'ask', rule: addedRule.rule });
+
+    const afterNewRule = await captureOutcomes('cron-run-partial-after-new', partialJob.metadata);
+    expect(afterNewRule.read).toEqual({ kind: 'ask', rule: READ_RULE.rule });
+    expect(afterNewRule.write).toEqual({ kind: 'ask', rule: WRITE_RULE.rule });
+    expect(afterNewRule.mail).toEqual({ kind: 'ask', rule: 'mail' });
+    expect(afterNewRule.calendar).toEqual({ kind: 'connector-allow', rule: 'calendar' });
   });
 });
