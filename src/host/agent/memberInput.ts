@@ -15,6 +15,7 @@ import type {
   MemberInputRequest,
 } from '../../shared/contract/memberInput';
 import { externalEngineFollowUpFailure, resolveMemberEngine } from './memberRuntimeEngine';
+import { clearSteerSupersede } from './steerSupersedeRegistry';
 import type { RuntimeInputMode } from '../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE } from '../../shared/constants/runtimeInput';
 import type { AgentMessage } from './spawnGuard';
@@ -74,6 +75,7 @@ export async function sendMemberInput(
       timestamp: request.timestamp,
     });
     if (result.outcome === 'resolved') {
+      if (result.task.status === 'queued') clearSteerSupersede(request.sessionId, request.messageId);
       // 排队：命令中心落记录（recorded=false 表示任务书改了但记录没写成）；运行中：运行时 injectSteerMessage 落记录
       return result.task.status === 'queued'
         ? { outcome: 'delivered', effect: 'queued', persisted: result.recorded !== false }
@@ -109,7 +111,10 @@ export async function sendMemberInput(
         memberInput,
       },
     });
-    if (result.delivered) return { outcome: 'delivered', effect: 'next_step', persisted: result.persisted };
+    if (result.delivered) {
+      clearSteerSupersede(request.sessionId, request.messageId);
+      return { outcome: 'delivered', effect: 'next_step', persisted: result.persisted };
+    }
     if (result.failure?.code === 'external_engine') {
       return { outcome: 'rejected', reason: 'external_engine', engineLabel: result.failure.engineLabel };
     }
@@ -139,6 +144,7 @@ export async function sendMemberInput(
     sessionId: request.sessionId,
     runId: request.runId,
   });
+  if (sent) clearSteerSupersede(request.sessionId, request.messageId);
   return sent
     ? { outcome: 'delivered', effect: 'next_step', persisted: false }
     : finished();

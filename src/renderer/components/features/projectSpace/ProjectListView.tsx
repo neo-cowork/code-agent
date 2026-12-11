@@ -95,11 +95,11 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
         setProjects([]);
         setLoadFailed(true);
       });
-    // 已归档的空间默认不在主列表里，单独取一次（includeArchived）供「已归档」视图用
-    listProjectsWithActivity(true, true)
+    // 已归档的项目/空间默认不在主列表里，单独取一次（includeArchived）供「已归档」视图用
+    listProjectsWithActivity(true, false)
       .then((list) => {
         if (request !== listRequest.current) return;
-        setArchivedProjects(list.filter((item) => item.status === 'archived'));
+        setArchivedProjects(list.filter((item) => item.status === 'archived' && item.id !== UNSORTED_PROJECT_ID));
       })
       .catch(() => {
         if (request !== listRequest.current) return;
