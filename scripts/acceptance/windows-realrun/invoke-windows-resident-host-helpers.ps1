@@ -1,6 +1,7 @@
 ﻿# Shared PowerShell helpers for Windows resident-host quit confirmation, CIM identity probe,
 # and resident daemon attach lifecycle scenarios.
 
+$script:activeStopRuns = @{}
 $script:QUIT_DIALOG_TITLES = @('确定要退出 Agent Neo 吗？', 'Quit Agent Neo?')
 $script:HYGIENE_LEAK_PATTERNS = @(
   @{ Category = 'raw-command'; Pattern = 'Get-CimInstance|Win32_Process|taskkill\.exe' },
@@ -119,21 +120,81 @@ function Get-HostQuitGuardSnapshot {
   } -UseBasicParsing -TimeoutSec 5
 }
 
+function Start-IsolatedNeoShell {
+  param([string]$LaunchExePath, [System.Collections.Generic.List[object]]$Invocations, [int]$DebugPort = 0)
+  $psi = [System.Diagnostics.ProcessStartInfo]::new($LaunchExePath)
+  $psi.UseShellExecute = $false
+  $psi.WorkingDirectory = Split-Path -Parent $LaunchExePath
+  $psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir
+  if ($DebugPort -gt 0) {
+    $psi.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$DebugPort"
+  }
+  $launched = [System.Diagnostics.Process]::Start($psi)
+  $Invocations.Add([ordered]@{
+    shellPid = [int]$launched.Id; dataDir = $psi.EnvironmentVariables['CODE_AGENT_DATA_DIR']
+    launchedAt = [DateTime]::UtcNow.ToString('o')
+  })
+  Write-ScenarioLog "Launched staged Agent Neo pid=$($launched.Id) exe=$LaunchExePath dataDir=$DataDir debugPort=$DebugPort"
+  return $launched
+}
+
+function Get-ShellWindowState {
+  param([IntPtr]$Handle)
+  return [ordered]@{
+    handle = $Handle.ToInt64()
+    exists = [NeoWin32Gui]::IsWindow($Handle)
+    visible = [NeoWin32Gui]::IsWindowVisible($Handle)
+    minimized = [NeoWin32Gui]::IsIconic($Handle)
+  }
+}
+
+function Wait-SingleInstanceWake {
+  param([IntPtr]$Handle, [string]$LaunchExePath, [System.Collections.Generic.List[object]]$Invocations)
+  $before = Get-ShellWindowState -Handle $Handle
+  $deadline = [DateTime]::UtcNow.AddSeconds(10)
+  while ($before.exists -and $before.visible -and (-not $before.minimized) -and [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 100
+    $before = Get-ShellWindowState -Handle $Handle
+  }
+  if (-not $before.exists -or ($before.visible -and (-not $before.minimized))) {
+    throw 'Continue in Background did not leave a hidden or minimized shell to wake'
+  }
+  $wake = Start-IsolatedNeoShell -LaunchExePath $LaunchExePath -Invocations $Invocations
+  if (-not $wake.WaitForExit(15000)) {
+    # A failed wake can leave a second owned process alive. Clean up that PID only.
+    if (-not $wake.HasExited) { $wake.Kill() }
+    throw 'Single-instance wake process did not exit'
+  }
+  if ($wake.ExitCode -ne 0) { throw "Single-instance wake process exited with code $($wake.ExitCode)" }
+  $deadline = [DateTime]::UtcNow.AddSeconds(10)
+  do {
+    $after = Get-ShellWindowState -Handle $Handle
+    if ($after.exists -and $after.visible -and (-not $after.minimized)) {
+      return [ordered]@{
+        mode = 'single-instance'; shellPid = [int]$script:appProcess.Id; launchPid = [int]$wake.Id
+        exitCode = [int]$wake.ExitCode; beforeWindow = $before; afterWindow = $after
+      }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ([DateTime]::UtcNow -lt $deadline)
+  throw 'Single-instance wake did not restore the existing shell window without harness focus'
+}
+
+function Wait-QuitDialogDestroyed {
+  param([IntPtr]$Handle)
+  $deadline = [DateTime]::UtcNow.AddSeconds(5)
+  while ([NeoWin32Gui]::IsWindow($Handle) -and [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 100
+  }
+  return (-not [NeoWin32Gui]::IsWindow($Handle))
+}
+
 function Start-AndAttachNeoShell {
   param([string]$LaunchExePath, [System.Collections.Generic.List[object]]$Invocations)
   Stop-ActiveEdgeDriver
   $debugPort = Get-FreeLoopbackPort
   $driverPort = Get-FreeLoopbackPort
-
-  $psi = [System.Diagnostics.ProcessStartInfo]::new($LaunchExePath)
-  $psi.UseShellExecute = $false
-  $psi.WorkingDirectory = Split-Path -Parent $LaunchExePath
-  $psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir
-  $psi.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$debugPort"
-  $launched = [System.Diagnostics.Process]::Start($psi)
-  $script:appProcess = $launched
-  $Invocations.Add([ordered]@{ shellPid = [int]$launched.Id; dataDir = $DataDir; launchedAt = [DateTime]::UtcNow.ToString('o') })
-  Write-ScenarioLog "Launched staged Agent Neo pid=$($launched.Id) exe=$LaunchExePath dataDir=$DataDir debugPort=$debugPort"
+  $script:appProcess = Start-IsolatedNeoShell -LaunchExePath $LaunchExePath -Invocations $Invocations -DebugPort $debugPort
 
   $windowDeadline = [DateTime]::UtcNow.AddSeconds(75)
   $webviewReady = $false
@@ -306,11 +367,12 @@ function Start-ControlledMeetingNotesTask {
     $dbSnap = Invoke-LoopbackStub -Method 'GET' -Path "/__stub/db-snapshot?sessionId=$sessionId"
     $runningRow = @($dbSnap.runs) | Where-Object { $_.status -eq 'running' -and (-not $KnownRunIds.Contains([string]$_.runId)) } | Select-Object -Last 1
 
-    if ($domActive.activeSessionId -eq $sessionId -and $domActive.stopVisible -eq $true -and [int]$stubStatus.activeCount -ge 1 -and [int]$quitGuard.activeRuns -ge 1 -and $runningRow) {
+    $heldRequests = @($stubStatus.activeRequests | Where-Object { $_.matchedControlledPrompt -eq $true })
+    if ($stubStatus.holdSubstring -eq $PromptText -and $heldRequests.Count -eq 1 -and $domActive.activeSessionId -eq $sessionId -and $domActive.stopVisible -eq $true -and [int]$stubStatus.activeCount -ge 1 -and [int]$quitGuard.activeRuns -ge 1 -and $runningRow) {
       $runId = [string]$runningRow.runId
       [void]$KnownRunIds.Add($runId)
       return [ordered]@{
-        sessionId = $sessionId; runId = $runId; prompt = $PromptText
+        sessionId = $sessionId; runId = $runId; prompt = $PromptText; requestId = [string]$heldRequests[0].requestId
         quitGuardActiveRuns = [int]$quitGuard.activeRuns; loopbackActiveRequests = [int]$stubStatus.activeCount
       }
     }
@@ -319,26 +381,84 @@ function Start-ControlledMeetingNotesTask {
   throw "Timed out waiting for controlled task '$PromptText' to become active"
 }
 
+function Record-ActiveTaskRequest {
+  param($Task, [string]$Action)
+  $dbResponse = Invoke-WebRequest -Uri "$LoopbackStubUrl/__stub/db-snapshot?sessionId=$($Task.sessionId)" -UseBasicParsing -TimeoutSec 5
+  $db = $dbResponse.Content | ConvertFrom-Json
+  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir "task-request-$Action-run-before.json") -Content $dbResponse.Content
+  $run = @($db.runs | Where-Object { $_.runId -eq $Task.runId -and $_.sessionId -eq $Task.sessionId }) | Select-Object -First 1
+  $response = Invoke-WebRequest -Uri "$LoopbackStubUrl/__stub/status" -UseBasicParsing -TimeoutSec 5
+  $status = $response.Content | ConvertFrom-Json
+  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir "task-request-$Action-before.json") -Content $response.Content
+  $request = @($status.activeRequests | Where-Object { $_.requestId -eq $Task.requestId -and $_.matchedControlledPrompt -eq $true }) | Select-Object -First 1
+  if (-not $run -or $run.status -ne 'running' -or -not $request -or $status.holdSubstring -ne $Task.prompt) {
+    throw "Task run $($Task.runId) and controlled request $($Task.requestId) must both be active before $Action"
+  }
+  $script:activeStopRuns[$Action] = $run
+  return [DateTime]::UtcNow.ToString('o')
+}
+
+function Wait-StoppedTaskRequest {
+  param($Task, [string]$Action, [string]$ActionAt, [long]$DialogHandle)
+  $deadline = [DateTime]::UtcNow.AddSeconds(10)
+  do {
+    $response = Invoke-WebRequest -Uri "$LoopbackStubUrl/__stub/status" -UseBasicParsing -TimeoutSec 5
+    $status = $response.Content | ConvertFrom-Json
+    $request = @($status.completedRequests | Where-Object { $_.requestId -eq $Task.requestId }) | Select-Object -First 1
+    if ($request) { break }
+    Start-Sleep -Milliseconds 200
+  } while ([DateTime]::UtcNow -lt $deadline)
+  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir "task-request-$Action.json") -Content $response.Content
+  if (-not $request -or $request.outcome -ne 'client-aborted' -or
+      ([DateTimeOffset]$request.endedAt -lt [DateTimeOffset]$ActionAt)) {
+    throw "No observed client abort after $Action for run $($Task.runId), request $($Task.requestId)"
+  }
+  return [ordered]@{
+    action = $Action; actionAt = $ActionAt; dialogHandle = $DialogHandle
+    runId = $Task.runId; activeRun = $script:activeStopRuns[$Action]
+    requestId = $Task.requestId; terminalOutcome = [string]$request.outcome
+  }
+}
+
 function Invoke-ProductionCimProbe {
-  param([int]$TargetPid, [string]$NonAsciiMarker)
+  param([int]$TargetPid, [string]$NonAsciiMarker, [string]$Capture = 'cim-probe')
   $probeScript = '$p = Get-CimInstance Win32_Process -Filter "ProcessId=' + $TargetPid + '"; if ($p) { $p.CreationDate.ToUniversalTime().ToString(''o'') + '' '' + $p.CommandLine }'
-  $psi = [System.Diagnostics.ProcessStartInfo]::new('powershell.exe')
+  # Windows PowerShell 5.1 runs on .NET Framework. EncodedCommand transports the
+  # exact production script as one argument, with the default stdout encoding.
+  $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($probeScript))
+  $psi = [System.Diagnostics.ProcessStartInfo]::new('powershell.exe', "-NoProfile -NonInteractive -EncodedCommand $encoded")
   $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
   $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-  foreach ($a in @('-NoProfile', '-NonInteractive', '-Command', $probeScript)) { [void]$psi.ArgumentList.Add($a) }
   $proc = [System.Diagnostics.Process]::Start($psi)
-  $rawStdout = $proc.StandardOutput.ReadToEnd()
-  $rawStderr = $proc.StandardError.ReadToEnd()
-  $proc.WaitForExit(15000) | Out-Null
-  $exitCode = [int]$proc.ExitCode
-
-  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir 'cim-probe-stdout.txt') -Content $rawStdout
-  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir 'cim-probe-stderr.txt') -Content $rawStderr
+  $stdout = [System.IO.MemoryStream]::new()
+  $stderr = [System.IO.MemoryStream]::new()
+  try {
+    $copyOut = $proc.StandardOutput.BaseStream.CopyToAsync($stdout)
+    $copyErr = $proc.StandardError.BaseStream.CopyToAsync($stderr)
+    if (-not $proc.WaitForExit(15000)) {
+      $proc.Kill()
+      throw "CIM probe timed out for pid=$TargetPid"
+    }
+    $exitCode = [int]$proc.ExitCode
+    [void]$copyOut.GetAwaiter().GetResult()
+    [void]$copyErr.GetAwaiter().GetResult()
+    $outBytes = $stdout.ToArray()
+    $errBytes = $stderr.ToArray()
+    [System.IO.File]::WriteAllBytes((Join-Path $diagnosticsDir "$Capture-stdout.txt"), $outBytes)
+    [System.IO.File]::WriteAllBytes((Join-Path $diagnosticsDir "$Capture-stderr.txt"), $errBytes)
+    Write-Utf8NoBom -Path (Join-Path $diagnosticsDir "$Capture-exit.txt") -Content ([string]$exitCode)
+    $rawStdout = [System.Text.Encoding]::UTF8.GetString($outBytes)
+    $rawStderr = [System.Text.Encoding]::UTF8.GetString($errBytes)
+  } finally {
+    $stdout.Dispose()
+    $stderr.Dispose()
+    $proc.Dispose()
+  }
 
   $trimmed = $rawStdout.Trim()
   $match = [regex]::Match($trimmed, '^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z)\s+(\S.*)$')
   $nonAsciiPreserved = $trimmed.Contains($NonAsciiMarker) -and (-not $trimmed.Contains([char]0xFFFD))
-  if ($exitCode -ne 0 -or (-not $match.Success) -or (-not $nonAsciiPreserved)) {
+  if ($exitCode -ne 0 -or $rawStderr.Length -ne 0 -or (-not $match.Success) -or (-not $nonAsciiPreserved)) {
     $script:failureStage = 'evidence-validation'
     $script:errorCode = 'CIM_PROBE_CONTRACT_MISMATCH'
     throw "Production CIM probe mismatch on pid=$TargetPid (exit=$exitCode, regexMatch=$($match.Success), nonAsciiPreserved=$nonAsciiPreserved): $trimmed"
@@ -445,13 +565,14 @@ function Focus-DialogWindow {
 }
 
 function Test-TaskRemainsActive {
-  param([string]$RunId)
+  param($Task)
   Start-Sleep -Milliseconds 400
-  $sessionId = [string]$spec.controlledTask.sessionId
   $qg = Get-HostQuitGuardSnapshot
-  $db = Invoke-LoopbackStub -Method 'GET' -Path "/__stub/db-snapshot?sessionId=$sessionId"
-  $row = @($db.runs) | Where-Object { [string]$_.runId -eq $RunId } | Select-Object -Last 1
-  return ($null -ne $row) -and ([string]$row.status -eq 'running') -and ([int]$qg.activeRuns -ge 1)
+  $db = Invoke-LoopbackStub -Method 'GET' -Path "/__stub/db-snapshot?sessionId=$($Task.sessionId)"
+  $row = @($db.runs) | Where-Object { $_.runId -eq $Task.runId -and $_.sessionId -eq $Task.sessionId } | Select-Object -Last 1
+  $stubStatus = Invoke-LoopbackStub -Method 'GET' -Path '/__stub/status'
+  $request = @($stubStatus.activeRequests | Where-Object { $_.requestId -eq $Task.requestId -and $_.matchedControlledPrompt -eq $true })
+  return ($null -ne $row) -and ($row.status -eq 'running') -and ([int]$qg.activeRuns -ge 1) -and ($request.Count -eq 1)
 }
 
 function Release-AndWaitTaskCompleted {
@@ -483,8 +604,10 @@ function Invoke-IdleQuitNow {
   if ($script:driverSessionId -and $script:appProcess -and (-not $script:appProcess.HasExited)) {
     try { [void](Invoke-DomScript -Script "void window.__TAURI_INTERNALS__.invoke('plugin:process|exit', { code: 0 }); return true;") } catch {}
   }
+  if ($script:appProcess -and (-not $script:appProcess.HasExited) -and (-not $script:appProcess.WaitForExit(20000))) {
+    throw 'Idle packaged shell did not exit'
+  }
   Stop-ActiveEdgeDriver
-  if ($script:appProcess -and (-not $script:appProcess.HasExited)) { [void]$script:appProcess.WaitForExit(20000) }
 }
 
 function Start-StandalonePackagedDaemon {
@@ -498,9 +621,9 @@ function Start-StandalonePackagedDaemon {
     if ((Test-Path -LiteralPath $c.Node) -and (Test-Path -LiteralPath $c.Script)) { $picked = $c; break }
   }
   if (-not $picked) { throw "Could not locate bundled node.exe and webServer.cjs under $StageDir" }
-  $psi = [System.Diagnostics.ProcessStartInfo]::new($picked.Node)
+  $scriptArgument = '"' + $picked.Script + '"'
+  $psi = [System.Diagnostics.ProcessStartInfo]::new($picked.Node, $scriptArgument)
   $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $picked.Root
-  [void]$psi.ArgumentList.Add($picked.Script)
   $psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir
   $psi.EnvironmentVariables['AGENT_NEO_BUNDLED_RUNTIME_ROOT'] = $picked.Root
   $psi.EnvironmentVariables['NODE_ENV'] = 'production'
@@ -514,7 +637,10 @@ function Start-StandalonePackagedDaemon {
     if ($proc.HasExited) { throw "Standalone packaged resident daemon exited prematurely with code $($proc.ExitCode)" }
     if (Test-Path -LiteralPath $lockPath) {
       try {
-        if (Invoke-RestMethod -Uri 'http://127.0.0.1:8180/health' -UseBasicParsing -TimeoutSec 2) { return $proc }
+        $lock = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ([int]$lock.pid -eq $proc.Id -and (Invoke-RestMethod -Uri 'http://127.0.0.1:8180/api/health' -UseBasicParsing -TimeoutSec 2)) {
+          return $proc
+        }
       } catch {}
     }
     Start-Sleep -Milliseconds 300

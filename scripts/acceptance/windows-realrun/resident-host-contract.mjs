@@ -1,3 +1,4 @@
+import { matchesDismissal, validateStoppedRequest, matchesReopenLaunch } from './resident-host-observations.mjs';
 import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
@@ -25,13 +26,6 @@ const ATTACHED_DAEMON_EXIT_REASONS = new Set([
   'forced-taskkill-timeout',
   'graceful-self-exit',
 ]);
-const STOPPED_TASK_OUTCOMES = new Set([
-  'cancelled',
-  'waiting',
-  'interrupted',
-  'client-aborted',
-]);
-
 function isPositiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
@@ -234,7 +228,7 @@ async function validateResidentHostStepCommon(
   return true;
 }
 
-function validateCimProbeContract(cimProbe, expectedPid, evidenceDir, requiredArtifacts, readUtf8StripBom, errors) {
+function validateCimProbeContract(cimProbe, expectedPid, evidenceDir, requiredArtifacts, artifactPrefix, errors) {
   if (!cimProbe || typeof cimProbe !== 'object') {
     errors.push('missing cimProbe observation payload');
     return null;
@@ -250,19 +244,23 @@ function validateCimProbeContract(cimProbe, expectedPid, evidenceDir, requiredAr
     errors.push(`cimProbe.exitCode must be 0 (got ${String(cimProbe.exitCode)})`);
   }
 
-  const stdoutPath = path.join(evidenceDir, requiredArtifacts.cimProbeStdout);
-  const stderrPath = path.join(evidenceDir, requiredArtifacts.cimProbeStderr);
-  if (!fs.existsSync(stdoutPath) || fs.statSync(stdoutPath).size === 0) {
-    errors.push(`missing or empty CIM stdout artifact: ${requiredArtifacts.cimProbeStdout}`);
+  const files = ['Stdout', 'Stderr', 'Exit'].map((suffix) => requiredArtifacts[artifactPrefix + suffix]);
+  const [stdoutPath, stderrPath, exitPath] = files.map((file) => path.join(evidenceDir, file));
+  const missing = files.filter((file) => !fs.existsSync(path.join(evidenceDir, file)));
+  if (missing.length) {
+    errors.push(`missing CIM capture artifact: ${missing.join(', ')}`);
     return null;
   }
-  if (!fs.existsSync(stderrPath)) {
-    errors.push(`missing CIM stderr artifact: ${requiredArtifacts.cimProbeStderr}`);
+  const diskStdout = fs.readFileSync(stdoutPath, 'utf8');
+  if (cimProbe.rawStdout !== diskStdout) {
+    errors.push(`cimProbe.rawStdout must match ${files[0]}`);
   }
-
-  const diskStdout = readUtf8StripBom(stdoutPath);
-  if (typeof cimProbe.rawStdout !== 'string' || cimProbe.rawStdout.trim() !== diskStdout.trim()) {
-    errors.push('cimProbe.rawStdout must match diagnostics/cim-probe-stdout.txt');
+  const diskStderr = fs.readFileSync(stderrPath, 'utf8');
+  if (diskStderr !== '' || cimProbe.rawStderr !== diskStderr) {
+    errors.push(`cimProbe.rawStderr must match empty ${files[1]}`);
+  }
+  if (fs.readFileSync(exitPath, 'utf8') !== String(cimProbe.exitCode)) {
+    errors.push(`cimProbe.exitCode must match ${files[2]}`);
   }
   if (!isNonEmptyString(cimProbe.nonAsciiPath) || !hasNonAsciiChars(cimProbe.nonAsciiPath)) {
     errors.push('cimProbe.nonAsciiPath must record a non-ASCII test path');
@@ -379,8 +377,11 @@ function validateCommonResidentHostEnvelope(
     try {
       const nativeObs = JSON.parse(readUtf8StripBom(nativeWindowsPath));
       if (Array.isArray(nativeObs?.snapshots)) snapshots = nativeObs.snapshots;
-      if (nativeObs?.printDialogDetected !== false || snapshots.length !== scenarioConfig.steps.length) {
-        errors.push('diagnostics/native-windows.json must record one snapshot per step with printDialogDetected === false');
+      const expectedLabels = [...scenarioConfig.steps.map((step) => step.id), ...(scenarioConfig.extraWindowSnapshots ?? [])];
+      if (nativeObs?.printDialogDetected !== false
+        || snapshots.length !== expectedLabels.length
+        || expectedLabels.some((label) => snapshots.filter((entry) => entry?.label === label && entry.printDialogDetected === false).length !== 1)) {
+        errors.push('diagnostics/native-windows.json must record each expected snapshot once with printDialogDetected === false');
       }
     } catch (err) {
       errors.push(`invalid JSON in ${requiredArtifacts.nativeWindows}: ${err.message}`);
@@ -458,7 +459,7 @@ function validateBaselinePhase(
     baseline.ownedHostPid,
     evidenceDir,
     scenarioConfig.requiredArtifacts,
-    readUtf8StripBom,
+    'cimProbe',
     errors,
   );
 
@@ -490,7 +491,7 @@ function validateBaselinePhase(
     || enterTask.defaultEnterAction !== 'stop-and-quit'
     || enterTask.appExitedOnEnter !== true
     || enterTask.hostExitedOnEnter !== true
-    || !STOPPED_TASK_OUTCOMES.has(enterTask.terminalOutcome)
+    || enterTask.terminalOutcome !== 'client-aborted'
   ) {
     errors.push('baseline.tasks.enterAttemptTask must record an isolated active run stopped by the default Enter action');
   }
@@ -506,7 +507,7 @@ function validateBaselinePhase(
     || !isPositiveInteger(stopTask.explicitStopHostPid)
     || stopTask.appExitedOnStop !== true
     || stopTask.hostExitedOnStop !== true
-    || !STOPPED_TASK_OUTCOMES.has(stopTask.terminalOutcome)
+    || stopTask.terminalOutcome !== 'client-aborted'
   ) {
     errors.push('baseline.tasks.explicitStopTask must record explicit Stop and Exit on a distinct active run');
   } else if (
@@ -535,6 +536,9 @@ function validateBaselinePhase(
       || !matchesButtonSet(dlg.buttons, TWO_BUTTON_SETS)
       || dlg.action !== 'cancel-button'
       || !hasOwnedDialogWin
+      || s1.dialogDismiss?.dialogHandle !== s1.foreground?.appWindowHandle
+      || !matchesDismissal(s1.dialogDismiss, continuity, 'cancel-button', s1.nativeWindow,
+        common.snapshots.find((obs) => obs?.label === `${s1.id}-after`))
     ) {
       errors.push('step[baseline-two-button-dialog-cancel]: must photograph and observe the native two-button #32770 quit dialog and invoke Cancel');
     }
@@ -542,31 +546,17 @@ function validateBaselinePhase(
 
   const s2 = stepMap.get('baseline-dialog-escape-keeps-task');
   if (s2) {
-    const dis = s2.dialogDismiss;
-    if (
-      !dis
-      || dis.gesture !== 'escape'
-      || !isPositiveInteger(dis.dialogHandle)
-      || dis.foregroundBeforeKey !== dis.dialogHandle
-      || dis.dialogClosed !== true
-      || dis.taskStillActive !== true
-      || dis.activeRunId !== continuity?.runId
-    ) {
+    const before = common.snapshots.find((obs) => obs?.label === `${s2.id}-before`);
+    if (s2.dialogDismiss?.foregroundBeforeKey !== s2.dialogDismiss?.dialogHandle
+      || !matchesDismissal(s2.dialogDismiss, continuity, 'escape', before, s2.nativeWindow)) {
       errors.push('step[baseline-dialog-escape-keeps-task]: Escape must verify dialog foreground, dismiss dialog, and keep continuityTask active');
     }
   }
 
   const s3 = stepMap.get('baseline-dialog-titlebar-x-keeps-task');
   if (s3) {
-    const dis = s3.dialogDismiss;
-    if (
-      !dis
-      || dis.gesture !== 'titlebar-close-x'
-      || !isPositiveInteger(dis.dialogHandle)
-      || dis.dialogClosed !== true
-      || dis.taskStillActive !== true
-      || dis.activeRunId !== continuity?.runId
-    ) {
+    const before = common.snapshots.find((obs) => obs?.label === `${s3.id}-before`);
+    if (!matchesDismissal(s3.dialogDismiss, continuity, 'titlebar-close-x', before, s3.nativeWindow)) {
       errors.push('step[baseline-dialog-titlebar-x-keeps-task]: title-bar X must dismiss dialog and keep continuityTask active');
     }
   }
@@ -574,11 +564,15 @@ function validateBaselinePhase(
   const s4 = stepMap.get('baseline-default-enter-isolated-attempt');
   if (s4) {
     const ent = s4.enterAttempt;
+    const before = common.snapshots.find((obs) => obs?.label === `${s4.id}-before`);
+    validateStoppedRequest(s4, enterTask, 'baseline-enter', before, evidenceDir, errors);
+
     if (
       !ent
       || ent.gesture !== 'default-enter'
       || !isPositiveInteger(ent.dialogHandle)
       || ent.foregroundBeforeKey !== ent.dialogHandle
+      || ent.dialogHandle !== s4.stoppedRequest?.dialogHandle
       || ent.activeRunId !== enterTask?.runId
       || ent.resolvedAction !== 'stop-and-quit'
       || ent.appExited !== true
@@ -590,6 +584,8 @@ function validateBaselinePhase(
 
   const s5 = stepMap.get('baseline-explicit-stop-and-clean-reopen');
   if (s5) {
+    const before = common.snapshots.find((obs) => obs?.label === `${s5.id}-before`);
+    validateStoppedRequest(s5, stopTask, 'baseline-stop', before, evidenceDir, errors, stopTask?.explicitStopAppPid);
     const reopen = s5.reopen;
     const hasAppInTasklist = common.mainTasklistRows.some((row) => row.pid === reopen?.reopenedAppPid);
     const hasHostInTasklist = common.mainTasklistRows.some(
@@ -691,23 +687,23 @@ function validateAttachPhase(
   }
 
   if (lockBefore) {
-    const parsedCim = validateCimProbeContract(
-      attach.cimProbe,
-      lockBefore.pid,
-      evidenceDir,
-      requiredArtifacts,
-      readUtf8StripBom,
-      errors,
-    );
-    if (parsedCim && parsedCim.startTime !== lockBefore.startTime) {
-      errors.push('attach CIM probe timestamp must match daemon.pid lock startTime');
-    }
     const hasDaemonInTasklist = common.mainTasklistRows.some(
       (row) => row.pid === lockBefore.pid && row.imageName.toLowerCase() === 'node.exe',
     );
     if (!hasDaemonInTasklist) {
       errors.push('diagnostics/tasklist.txt must include a node.exe row for the continuing resident daemon PID');
     }
+  }
+
+  const preProbe = validateCimProbeContract(
+    attach.cimBeforeReopen, lockBefore?.pid, evidenceDir, requiredArtifacts, 'cimBeforeReopen', errors,
+  );
+  const postProbe = validateCimProbeContract(
+    attach.cimAfterReopen, lockAfter?.pid, evidenceDir, requiredArtifacts, 'cimAfterReopen', errors,
+  );
+  if (!preProbe || !postProbe || preProbe.startTime !== lockBefore?.startTime
+    || postProbe.startTime !== lockAfter?.startTime || preProbe.command !== postProbe.command) {
+    errors.push('attach CIM captures must independently match their daemon.pid identity and preserve the same command');
   }
 
   const continuing = attach.tasks?.continuingTask;
@@ -735,7 +731,7 @@ function validateAttachPhase(
     || attachedStop.runId === continuing?.completedRunId
     || attachedStop.activeAtQuitDecision !== true
     || !isPositiveInteger(attachedStop.quitGuardActiveRuns)
-    || !STOPPED_TASK_OUTCOMES.has(attachedStop.terminalOutcome)
+    || attachedStop.terminalOutcome !== 'client-aborted'
   ) {
     errors.push('attach.tasks.attachedStopTask must record an active task stopped via Stop and Exit from the attached shell');
   }
@@ -769,7 +765,8 @@ function validateAttachPhase(
     && (s2.dom?.activeSessionId !== 'win-realrun-meeting-notes-01'
       || s2.dom?.taskStillRunning !== true
       || s2.reopen?.daemonPid !== lockBefore?.pid
-      || s2.reopen?.activeRunId !== continuing?.preReopenRunId)
+      || s2.reopen?.activeRunId !== continuing?.preReopenRunId
+      || !matchesReopenLaunch(result.shellInvocations, s1, s2))
   ) {
     errors.push('step[attach-reopen-same-daemon-and-task]: reopened shell must observe the same daemonPid and continuing activeRunId');
   }
@@ -799,6 +796,7 @@ function validateAttachPhase(
   } else {
     const s4 = stepMap.get('attach-stop-and-exit-dialog');
     if (s4) {
+      validateStoppedRequest(s4, attachedStop, 'attached-stop', s4.nativeWindow, evidenceDir, errors, cleanup.attachedShellPid);
       const dlg = s4.dialog;
       const hasOwnedDialogWin = Array.isArray(s4.nativeWindow?.observedWindows)
         && s4.nativeWindow.observedWindows.some(

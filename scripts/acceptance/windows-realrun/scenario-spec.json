@@ -104,6 +104,13 @@
           "screenshot": "screenshots/05-baseline-clean-reopen.png"
         }
       ],
+      "extraWindowSnapshots": [
+        "baseline-two-button-dialog-cancel-after",
+        "baseline-dialog-escape-keeps-task-before",
+        "baseline-dialog-titlebar-x-keeps-task-before",
+        "baseline-default-enter-isolated-attempt-before",
+        "baseline-explicit-stop-and-clean-reopen-before"
+      ],
       "requiredArtifacts": {
         "resultJson": "result.json",
         "scenarioLog": "diagnostics/scenario.log",
@@ -112,6 +119,7 @@
         "nativeWindows": "diagnostics/native-windows.json",
         "cimProbeStdout": "diagnostics/cim-probe-stdout.txt",
         "cimProbeStderr": "diagnostics/cim-probe-stderr.txt",
+        "cimProbeExit": "diagnostics/cim-probe-exit.txt",
         "appLogsDir": "diagnostics/app-logs"
       }
     },
@@ -152,8 +160,12 @@
         "tasklist": "diagnostics/tasklist.txt",
         "tasklistAfterStop": "diagnostics/tasklist-after-stop.txt",
         "nativeWindows": "diagnostics/native-windows.json",
-        "cimProbeStdout": "diagnostics/cim-probe-stdout.txt",
-        "cimProbeStderr": "diagnostics/cim-probe-stderr.txt",
+        "cimBeforeReopenStdout": "diagnostics/cim-probe-before-reopen-stdout.txt",
+        "cimBeforeReopenStderr": "diagnostics/cim-probe-before-reopen-stderr.txt",
+        "cimBeforeReopenExit": "diagnostics/cim-probe-before-reopen-exit.txt",
+        "cimAfterReopenStdout": "diagnostics/cim-probe-after-reopen-stdout.txt",
+        "cimAfterReopenStderr": "diagnostics/cim-probe-after-reopen-stderr.txt",
+        "cimAfterReopenExit": "diagnostics/cim-probe-after-reopen-exit.txt",
         "daemonLockBeforeReopen": "diagnostics/daemon-pid-before-reopen.json",
         "daemonLockAfterReopen": "diagnostics/daemon-pid-after-reopen.json",
         "appLogsDir": "diagnostics/app-logs"

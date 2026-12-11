@@ -100,6 +100,18 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
     expect(psHelpers).toContain("window.__TAURI_INTERNALS__.invoke('plugin:process|exit', { code: 0 })");
     expect(psHelpers).toContain('Get-CimInstance Win32_Process -Filter "ProcessId=');
 
+    expect(readRepoText(RUNNER_REL)).toContain("spawnSync('powershell.exe'");
+    expect(psHelpers).not.toContain('.ArgumentList');
+    expect(psHelpers).toContain('-NonInteractive -EncodedCommand');
+    expect(psHelpers).toContain('::new($picked.Node, $scriptArgument)');
+    expect(psHelpers.match(/Start-IsolatedNeoShell -LaunchExePath/g)).toHaveLength(2);
+    expect(psHelpers).toContain("$psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir");
+    expect(psHelpers).toContain('$wake.ExitCode -ne 0');
+    expect(psScenarios).toContain('Wait-SingleInstanceWake -Handle $shellHandle');
+    expect(psScenarios).not.toContain('Focus-AppWindow');
+    expect(psHelpers).toContain('[NeoWin32Gui]::IsWindow($Handle)');
+    expect(psScenarios).not.toContain("terminalOutcome = 'client-aborted'");
+
     const doc = readRepoText(DOC_REL);
     expect(doc).toContain(BASELINE_SCENARIO);
     expect(doc).toContain(ATTACH_SCENARIO);
@@ -456,6 +468,81 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
         return [];
       },
       'daemon.pid before and after Continue-in-Background reopen must reference the exact same daemon pid and startTime',
+    ],
+    [
+      'attach post-reopen CIM stdout inconsistent with its raw capture',
+      'attach',
+      (_dir, res) => {
+        res.attach!.cimAfterReopen.rawStdout += ' ';
+        return [];
+      },
+      'cimProbe.rawStdout must match diagnostics/cim-probe-after-reopen-stdout.txt',
+    ],
+    [
+      'attach missing post-reopen CIM stderr',
+      'attach',
+      (dir) => {
+        fs.rmSync(path.join(dir, 'diagnostics', 'cim-probe-after-reopen-stderr.txt'));
+        return [];
+      },
+      'missing CIM capture artifact: diagnostics/cim-probe-after-reopen-stderr.txt',
+    ],
+    [
+      'attach nonzero raw post-reopen CIM exit',
+      'attach',
+      (dir) => {
+        fs.writeFileSync(path.join(dir, 'diagnostics', 'cim-probe-after-reopen-exit.txt'), '1');
+        return [];
+      },
+      'cimProbe.exitCode must match diagnostics/cim-probe-after-reopen-exit.txt',
+    ],
+    [
+      'attach failed single-instance wake process',
+      'attach',
+      (_dir, res) => {
+        const wake = res.steps[1].reopen!.relaunch as { exitCode: number };
+        wake.exitCode = 1;
+        return [];
+      },
+      'step[attach-reopen-same-daemon-and-task]: reopened shell must observe',
+    ],
+    [
+      'baseline X still present in the after-action HWND snapshot',
+      'baseline',
+      (dir, res) => {
+        const file = path.join(dir, 'diagnostics', 'native-windows.json');
+        const native = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const label = res.steps[2].id;
+        const before = native.snapshots.find((s: { label: string }) => s.label === `${label}-before`);
+        const after = native.snapshots.find((s: { label: string }) => s.label === label);
+        after.observedWindows = before.observedWindows;
+        after.checkedWindowCount = before.checkedWindowCount;
+        res.steps[2].nativeWindow = after;
+        fs.writeFileSync(file, JSON.stringify(native));
+        return [];
+      },
+      'step[baseline-dialog-titlebar-x-keeps-task]: title-bar X must dismiss dialog',
+    ],
+    [
+      'baseline Enter reported aborted despite completed raw request',
+      'baseline',
+      (dir) => {
+        const file = path.join(dir, 'diagnostics', 'task-request-baseline-enter.json');
+        const status = JSON.parse(fs.readFileSync(file, 'utf8'));
+        status.completedRequests[0].outcome = 'completed';
+        fs.writeFileSync(file, JSON.stringify(status));
+        return [];
+      },
+      'step[baseline-default-enter-isolated-attempt]: raw task request captures must show',
+    ],
+    [
+      'attach stopped run missing raw active run snapshot',
+      'attach',
+      (dir) => {
+        fs.rmSync(path.join(dir, 'diagnostics', 'task-request-attached-stop-run-before.json'));
+        return [];
+      },
+      'step[attach-stop-and-exit-dialog]: missing or invalid raw task request captures',
     ],
     [
       'attach continuing task runId changed across reopen',

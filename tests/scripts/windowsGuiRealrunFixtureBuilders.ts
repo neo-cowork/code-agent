@@ -42,16 +42,8 @@ export interface MutableFixtureBundle {
     };
   };
   attach?: {
-    cimProbe: {
-      targetPid: number;
-      probeScript: string;
-      exitCode: number;
-      rawStdout: string;
-      rawStderr: string;
-      nonAsciiPath: string;
-      parsedTimestamp: string;
-      parsedCommand: string;
-    };
+    cimBeforeReopen: NonNullable<MutableFixtureBundle['baseline']>['cimProbe'];
+    cimAfterReopen: NonNullable<MutableFixtureBundle['baseline']>['cimProbe'];
     reopenIdentity: {
       preReopen: { daemonPid: number; lockStartTime: string; cimStartTime: string };
       postReopen: { daemonPid: number; lockStartTime: string; cimStartTime: string };
@@ -240,6 +232,42 @@ function makeStepPngAndNative(
   };
 }
 
+function beforeDialog(
+  after: ReturnType<typeof makeStepPngAndNative>['nativeWindow'],
+  template: Record<string, unknown>,
+  handle: number,
+  processId: number,
+) {
+  const observedWindows = [...after.observedWindows, { ...template, handle, processId }];
+  return { ...after, label: `${after.label}-before`, observedWindows, checkedWindowCount: observedWindows.length };
+}
+
+function writeStoppedRequest(
+  bundleDir: string,
+  action: string,
+  runId: string,
+  requestId: string,
+  prompt: string,
+  dialogHandle: number,
+) {
+  const sessionId = 'win-realrun-meeting-notes-01';
+  const activeRun = { runId, sessionId, status: 'running' };
+  const started = { requestId, startedAt: '2026-12-10T10:00:01Z', matchedControlledPrompt: true, promptPreview: prompt };
+  const terminalOutcome = 'client-aborted';
+  const actionAt = '2026-12-10T10:00:02Z';
+  const terminal = { ...started, endedAt: '2026-12-10T10:00:03Z', outcome: terminalOutcome };
+  fs.writeFileSync(path.join(bundleDir, 'diagnostics', `task-request-${action}-before.json`),
+    JSON.stringify({ holdSubstring: prompt, activeRequests: [started], completedRequests: [] }));
+  fs.writeFileSync(path.join(bundleDir, 'diagnostics', `task-request-${action}-run-before.json`),
+    JSON.stringify({ runs: [activeRun] }));
+  fs.writeFileSync(path.join(bundleDir, 'diagnostics', `task-request-${action}.json`),
+    JSON.stringify({ activeRequests: [], completedRequests: [terminal] }));
+  return {
+    observedAt: '2026-12-10T10:00:04Z',
+    stoppedRequest: { action, actionAt, dialogHandle, runId, activeRun, requestId, terminalOutcome },
+  };
+}
+
 export function writeBaselineFixtureEvidenceBundle(bundleDir: string): {
   testedSha: string;
   installerSha256: string;
@@ -272,9 +300,20 @@ export function writeBaselineFixtureEvidenceBundle(bundleDir: string): {
   const s4 = makeStepPngAndNative(bundleDir, 'baseline-default-enter-isolated-attempt', 'post-default-enter-isolated-attempt', 'screenshots/04-baseline-after-enter-attempt.png', 33, shellPid1, 7100);
   const s5 = makeStepPngAndNative(bundleDir, 'baseline-explicit-stop-and-clean-reopen', 'clean-reopen-after-explicit-stop-and-exit', 'screenshots/05-baseline-clean-reopen.png', 37, reopenedShellPid, 7303);
 
+  const cancelAfter = {
+    ...s1.nativeWindow, label: `${s1.baseStep.id}-after`,
+    observedWindows: s1.nativeWindow.observedWindows.slice(0, 1), checkedWindowCount: 1,
+  };
+  const dialog = s1.nativeWindow.observedWindows[1];
+  const enterPrompt = '请提取发布阻塞项（TASK-BASELINE-02）';
+  const stopPrompt = '请整理回归清单（TASK-BASELINE-03）';
+  const enterRequest = writeStoppedRequest(bundleDir, 'baseline-enter', 'run-baseline-enter-02', 'req-2', enterPrompt, 7104);
+  const stopRequest = writeStoppedRequest(bundleDir, 'baseline-stop', 'run-baseline-stop-03', 'req-3', stopPrompt, 7201);
+
   const steps: MutableFixtureBundle['steps'] = [
     {
       ...s1.baseStep,
+      dialogDismiss: { gesture: 'cancel-button', dialogHandle: 7101, dialogClosed: true, taskStillActive: true, activeRunId: 'run-baseline-continuity-01' },
       foreground: { appProcessId: shellPid1, appWindowHandle: 7101, foregroundWindowHandle: 7101 },
       dialog: { detected: true, className: '#32770', processId: shellPid1, title: '确定要退出 Agent Neo 吗？', buttons: ['停止并退出', '取消'], action: 'cancel-button' },
     },
@@ -288,10 +327,12 @@ export function writeBaselineFixtureEvidenceBundle(bundleDir: string): {
     },
     {
       ...s4.baseStep,
+      ...enterRequest,
       enterAttempt: { gesture: 'default-enter', dialogHandle: 7104, foregroundBeforeKey: 7104, activeRunId: 'run-baseline-enter-02', resolvedAction: 'stop-and-quit', appExited: true, hostExited: true },
     },
     {
       ...s5.baseStep,
+      ...stopRequest,
       reopen: { dataDir, reopenedAppPid: reopenedShellPid, reopenedHostPid, activeSessionId: 'win-realrun-meeting-notes-01', daemonLockObserved: false, noStaleDaemonCleanup: true },
     },
   ];
@@ -303,11 +344,17 @@ export function writeBaselineFixtureEvidenceBundle(bundleDir: string): {
   );
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'cim-probe-stdout.txt'), cimRaw, 'utf8');
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'cim-probe-stderr.txt'), '', 'utf8');
+  fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'cim-probe-exit.txt'), '0', 'utf8');
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'tasklist-after-stop.txt'), tasklistCsv([['explorer.exe', 1200, 'Desktop']]), 'utf8');
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'tasklist.txt'), tasklistCsv([['Agent Neo.exe', reopenedShellPid, 'Agent Neo'], ['node.exe', reopenedHostPid, 'N/A']]), 'utf8');
   fs.writeFileSync(
     path.join(bundleDir, 'diagnostics', 'native-windows.json'),
-    `${JSON.stringify({ capturedAt: '2026-12-10T09:18:00.000Z', printDialogDetected: false, snapshots: [s1.nativeWindow, s2.nativeWindow, s3.nativeWindow, s4.nativeWindow, s5.nativeWindow] }, null, 2)}\n`,
+    `${JSON.stringify({ capturedAt: '2026-12-10T09:18:00.000Z', printDialogDetected: false, snapshots: [
+      s1.nativeWindow, cancelAfter, beforeDialog(s2.nativeWindow, dialog, 7102, shellPid1), s2.nativeWindow,
+      beforeDialog(s3.nativeWindow, dialog, 7103, shellPid1), s3.nativeWindow,
+      beforeDialog(s4.nativeWindow, dialog, 7104, shellPid1), s4.nativeWindow,
+      beforeDialog(s5.nativeWindow, dialog, 7201, stopShellPid), s5.nativeWindow,
+    ] }, null, 2)}\n`,
     'utf8',
   );
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'app-logs', 'host', 'webserver.log'), '[webServer] listening on http://127.0.0.1:8180\n', 'utf8');
@@ -345,8 +392,8 @@ export function writeBaselineFixtureEvidenceBundle(bundleDir: string): {
       cimProbe: { targetPid: ownedHostPid1, probeScript: probeScriptFor(ownedHostPid1), exitCode: 0, rawStdout: cimRaw, rawStderr: '', nonAsciiPath: nonAsciiMarker, parsedTimestamp: cimTs, parsedCommand: cimCmd },
       tasks: {
         continuityTask: { sessionId: 'win-realrun-meeting-notes-01', runId: 'run-baseline-continuity-01', prompt: '请总结本周周会纪要（TASK-BASELINE-01）', activeAtQuitDecision: true, quitGuardActiveRuns: 1, loopbackActiveRequests: 1, activeAfterCancel: true, activeAfterEscape: true, activeAfterTitleBarX: true, terminalStatus: 'completed', completionMarkerObserved: true },
-        enterAttemptTask: { sessionId: 'win-realrun-meeting-notes-01', runId: 'run-baseline-enter-02', prompt: '请提取发布阻塞项（TASK-BASELINE-02）', activeAtQuitDecision: true, quitGuardActiveRuns: 1, defaultEnterAction: 'stop-and-quit', appExitedOnEnter: true, hostExitedOnEnter: true, terminalOutcome: 'client-aborted' },
-        explicitStopTask: { sessionId: 'win-realrun-meeting-notes-01', runId: 'run-baseline-stop-03', prompt: '请整理回归清单（TASK-BASELINE-03）', activeAtQuitDecision: true, quitGuardActiveRuns: 1, explicitStopAppPid: stopShellPid, explicitStopHostPid: stopHostPid, appExitedOnStop: true, hostExitedOnStop: true, terminalOutcome: 'client-aborted' },
+        enterAttemptTask: { sessionId: 'win-realrun-meeting-notes-01', runId: 'run-baseline-enter-02', prompt: enterPrompt, requestId: 'req-2', activeAtQuitDecision: true, quitGuardActiveRuns: 1, defaultEnterAction: 'stop-and-quit', appExitedOnEnter: true, hostExitedOnEnter: true, terminalOutcome: 'client-aborted' },
+        explicitStopTask: { sessionId: 'win-realrun-meeting-notes-01', runId: 'run-baseline-stop-03', prompt: stopPrompt, requestId: 'req-3', activeAtQuitDecision: true, quitGuardActiveRuns: 1, explicitStopAppPid: stopShellPid, explicitStopHostPid: stopHostPid, appExitedOnStop: true, hostExitedOnStop: true, terminalOutcome: 'client-aborted' },
       },
     },
     steps,
@@ -360,6 +407,7 @@ export function writeBaselineFixtureEvidenceBundle(bundleDir: string): {
       nativeWindows: 'diagnostics/native-windows.json',
       cimProbeStdout: 'diagnostics/cim-probe-stdout.txt',
       cimProbeStderr: 'diagnostics/cim-probe-stderr.txt',
+      cimProbeExit: 'diagnostics/cim-probe-exit.txt',
       appLogsDir: 'diagnostics/app-logs',
       appLogFiles: ['diagnostics/app-logs/host/webserver.log', 'diagnostics/app-logs/shell-local/desktop-shell-events.ndjson'],
     },
@@ -405,6 +453,10 @@ export function writeAttachFixtureEvidenceBundle(
   const s4 = makeStepPngAndNative(bundleDir, 'attach-stop-and-exit-dialog', 'attached-shell-three-button-stop-dialog', 'screenshots/04-attach-stop-and-exit-dialog.png', 53, attachedShellPid, 18300, 18301);
   const s5 = makeStepPngAndNative(bundleDir, 'attach-post-cleanup-desktop', 'desktop-after-attached-stop-and-cleanup', 'screenshots/05-attach-post-cleanup-desktop.png', 57, 1200, 19000);
 
+  const stopPrompt = '请整理会后跟进事项（TASK-ATTACH-02）';
+  const attachedStopRequest = writeStoppedRequest(bundleDir, 'attached-stop', 'run-attach-stop-202', 'req-2', stopPrompt, 18301);
+  const cim = { targetPid: continuingDaemonPid, probeScript: probeScriptFor(continuingDaemonPid), exitCode: 0, rawStdout: cimRaw, rawStderr: '', nonAsciiPath: nonAsciiMarker, parsedTimestamp: continuingDaemonStart, parsedCommand: cimCmd };
+
   const steps: MutableFixtureBundle['steps'] = [
     {
       ...s1.baseStep,
@@ -414,7 +466,14 @@ export function writeAttachFixtureEvidenceBundle(
     {
       ...s2.baseStep,
       dom: { activeSessionId: 'win-realrun-meeting-notes-01', taskStillRunning: true },
-      reopen: { daemonPid: continuingDaemonPid, activeRunId: 'run-attach-continue-101' },
+      reopen: {
+        daemonPid: continuingDaemonPid, activeRunId: 'run-attach-continue-101',
+        relaunch: {
+          mode: 'single-instance', shellPid: shellPid1, launchPid: reopenTriggerPid, exitCode: 0,
+          beforeWindow: { handle: 17100, exists: true, visible: true, minimized: true },
+          afterWindow: { handle: 17100, exists: true, visible: true, minimized: false },
+        },
+      },
     },
     {
       ...s3.baseStep,
@@ -423,6 +482,7 @@ export function writeAttachFixtureEvidenceBundle(
     },
     {
       ...s4.baseStep,
+      ...attachedStopRequest,
       foreground: { appProcessId: attachedShellPid, appWindowHandle: 18301, foregroundWindowHandle: 18301 },
       dialog: { detected: true, className: '#32770', processId: attachedShellPid, title: '确定要退出 Agent Neo 吗？', buttons: ['后台继续', '停止并退出', '取消'], action: 'stop-and-quit' },
     },
@@ -432,8 +492,11 @@ export function writeAttachFixtureEvidenceBundle(
   const lockJson = `${JSON.stringify({ pid: continuingDaemonPid, startTime: continuingDaemonStart })}\n`;
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'daemon-pid-before-reopen.json'), lockJson, 'utf8');
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'daemon-pid-after-reopen.json'), lockJson, 'utf8');
-  fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'cim-probe-stdout.txt'), cimRaw, 'utf8');
-  fs.writeFileSync(path.join(bundleDir, 'diagnostics', 'cim-probe-stderr.txt'), '', 'utf8');
+  for (const capture of ['before-reopen', 'after-reopen']) {
+    fs.writeFileSync(path.join(bundleDir, 'diagnostics', `cim-probe-${capture}-stdout.txt`), cimRaw, 'utf8');
+    fs.writeFileSync(path.join(bundleDir, 'diagnostics', `cim-probe-${capture}-stderr.txt`), '', 'utf8');
+    fs.writeFileSync(path.join(bundleDir, 'diagnostics', `cim-probe-${capture}-exit.txt`), '0', 'utf8');
+  }
   fs.writeFileSync(
     path.join(bundleDir, 'diagnostics', 'scenario.log'),
     `[2026-12-10T11:30:10.000Z] scenario=${ATTACH_SCENARIO} webview2Runtime=${runtimeVer} edgeDriver=${driverVer}\n[2026-12-10T11:30:19.000Z] liveWebview2Runtime=${runtimeVer} edgeDriver=${driverVer}\n`,
@@ -475,14 +538,15 @@ export function writeAttachFixtureEvidenceBundle(
     screenHygiene: { checkedStepIds: steps.map((s) => s.id), clean: true, findings: [] },
     harnessCleanup: { killedAppProcess: false, killedDaemonProcess: false, removedDaemonPid: false },
     attach: {
-      cimProbe: { targetPid: continuingDaemonPid, probeScript: probeScriptFor(continuingDaemonPid), exitCode: 0, rawStdout: cimRaw, rawStderr: '', nonAsciiPath: nonAsciiMarker, parsedTimestamp: continuingDaemonStart, parsedCommand: cimCmd },
+      cimBeforeReopen: { ...cim },
+      cimAfterReopen: { ...cim },
       reopenIdentity: {
         preReopen: { daemonPid: continuingDaemonPid, lockStartTime: continuingDaemonStart, cimStartTime: continuingDaemonStart },
         postReopen: { daemonPid: continuingDaemonPid, lockStartTime: continuingDaemonStart, cimStartTime: continuingDaemonStart },
       },
       tasks: {
         continuingTask: { sessionId: 'win-realrun-meeting-notes-01', preReopenRunId: 'run-attach-continue-101', postReopenRunId: 'run-attach-continue-101', completedRunId: 'run-attach-continue-101', activeAtQuitDecision: true, quitGuardActiveRunsBeforeQuit: 1, loopbackActiveRequestsBeforeQuit: 1, activeAfterReopen: true, quitGuardActiveRunsAfterReopen: 1, terminalStatus: 'completed', completionMarkerObserved: true },
-        attachedStopTask: { sessionId: 'win-realrun-meeting-notes-01', runId: 'run-attach-stop-202', activeAtQuitDecision: true, quitGuardActiveRuns: 1, terminalOutcome: 'client-aborted' },
+        attachedStopTask: { sessionId: 'win-realrun-meeting-notes-01', runId: 'run-attach-stop-202', prompt: stopPrompt, requestId: 'req-2', activeAtQuitDecision: true, quitGuardActiveRuns: 1, terminalOutcome: 'client-aborted' },
       },
       attachedCleanup: { attachedShellPid, attachedDaemonPid, attachedDaemonStartTime: attachedDaemonStart, exitReason, usedTaskkill: exitReason.includes('taskkill'), daemonExitedByProduct: true },
       daemonPidCleanup: { lockPath: `${dataDir}\\daemon.pid`, cleanupMechanism: 'product-reopen-takeover-and-release', cleanedByProduct: true, existsAfterProductCleanup: false },
@@ -496,8 +560,12 @@ export function writeAttachFixtureEvidenceBundle(
       tasklistAfterStop: 'diagnostics/tasklist-after-stop.txt',
       tasklistAfterStopExitCode: 0,
       nativeWindows: 'diagnostics/native-windows.json',
-      cimProbeStdout: 'diagnostics/cim-probe-stdout.txt',
-      cimProbeStderr: 'diagnostics/cim-probe-stderr.txt',
+      cimBeforeReopenStdout: 'diagnostics/cim-probe-before-reopen-stdout.txt',
+      cimBeforeReopenStderr: 'diagnostics/cim-probe-before-reopen-stderr.txt',
+      cimBeforeReopenExit: 'diagnostics/cim-probe-before-reopen-exit.txt',
+      cimAfterReopenStdout: 'diagnostics/cim-probe-after-reopen-stdout.txt',
+      cimAfterReopenStderr: 'diagnostics/cim-probe-after-reopen-stderr.txt',
+      cimAfterReopenExit: 'diagnostics/cim-probe-after-reopen-exit.txt',
       daemonLockBeforeReopen: 'diagnostics/daemon-pid-before-reopen.json',
       daemonLockAfterReopen: 'diagnostics/daemon-pid-after-reopen.json',
       appLogsDir: 'diagnostics/app-logs',

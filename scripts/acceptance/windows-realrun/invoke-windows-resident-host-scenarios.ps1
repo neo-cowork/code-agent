@@ -27,16 +27,19 @@ function Invoke-BaselineResidentHostScenario {
   Audit-StepUserScreenHygiene -StepId $s1Spec.id -DialogText "$($dlg1.Title)`n$($dlg1.BodyText)" -Findings $hygieneFindings
   $cancelBtn = @($dlg1.ButtonElements | Where-Object { $_.Label -in @('取消', 'Cancel') })[0]
   Invoke-UiaButton -ButtonElement $cancelBtn.Element
-  $activeAfterCancel = Test-TaskRemainsActive -RunId $task1.runId
+  $cancelClosed = Wait-QuitDialogDestroyed -Handle $dlg1.Handle
+  $activeAfterCancel = Test-TaskRemainsActive -Task $task1
+  [void](Get-NativeWindowObservation -Label "$($s1Spec.id)-after")
   $stepResults.Add([ordered]@{
     id                   = $s1Spec.id
     assertedScreen       = $s1Spec.assertedScreen
-    passed               = [bool]$activeAfterCancel
+    passed               = [bool]($cancelClosed -and $activeAfterCancel)
     screenshot           = $shot1.path
     screenshotSha256     = $shot1.sha256
     screenshotDimensions = [ordered]@{ width = $shot1.width; height = $shot1.height }
     foreground           = [ordered]@{ appProcessId = $firstShellPid; appWindowHandle = $dlg1.Handle.ToInt64(); foregroundWindowHandle = $dlg1.Handle.ToInt64() }
     dialog               = [ordered]@{ detected = $true; className = '#32770'; processId = $firstShellPid; title = $dlg1.Title; buttons = $dlg1.Buttons; action = 'cancel-button' }
+    dialogDismiss        = [ordered]@{ gesture = 'cancel-button'; dialogHandle = $dlg1.Handle.ToInt64(); dialogClosed = $cancelClosed; taskStillActive = [bool]$activeAfterCancel; activeRunId = $task1.runId }
     nativeWindow         = $native1
     observedAt           = [DateTime]::UtcNow.ToString('o')
   })
@@ -44,20 +47,22 @@ function Invoke-BaselineResidentHostScenario {
   # Step 2: Escape keeps task active
   $s2Spec = $scenarioSpec.steps[1]
   $dlg2 = Request-PackagedQuitAndWaitForDialog -ExpectedButtonCount 2
+  [void](Get-NativeWindowObservation -Label "$($s2Spec.id)-before")
   Focus-DialogWindow -DialogHandle $dlg2.Handle
   $fgEsc = Send-AppKeys -Keys '{ESC}' -ExpectedWindowHandle $dlg2.Handle
-  $activeAfterEsc = Test-TaskRemainsActive -RunId $task1.runId
+  $closedAfterEsc = Wait-QuitDialogDestroyed -Handle $dlg2.Handle
+  $activeAfterEsc = Test-TaskRemainsActive -Task $task1
   $native2 = Get-NativeWindowObservation -Label $s2Spec.id
   $shot2 = Save-FullScreenPng -RelativePath $s2Spec.screenshot
   Audit-StepUserScreenHygiene -StepId $s2Spec.id -DialogText '' -Findings $hygieneFindings
   $stepResults.Add([ordered]@{
     id                   = $s2Spec.id
     assertedScreen       = $s2Spec.assertedScreen
-    passed               = [bool]$activeAfterEsc
+    passed               = [bool]($closedAfterEsc -and $activeAfterEsc)
     screenshot           = $shot2.path
     screenshotSha256     = $shot2.sha256
     screenshotDimensions = [ordered]@{ width = $shot2.width; height = $shot2.height }
-    dialogDismiss        = [ordered]@{ gesture = 'escape'; dialogHandle = $dlg2.Handle.ToInt64(); foregroundBeforeKey = $fgEsc.foregroundWindowHandle; dialogClosed = $true; taskStillActive = [bool]$activeAfterEsc; activeRunId = $task1.runId }
+    dialogDismiss        = [ordered]@{ gesture = 'escape'; dialogHandle = $dlg2.Handle.ToInt64(); foregroundBeforeKey = $fgEsc.foregroundWindowHandle; dialogClosed = $closedAfterEsc; taskStillActive = [bool]$activeAfterEsc; activeRunId = $task1.runId }
     nativeWindow         = $native2
     observedAt           = [DateTime]::UtcNow.ToString('o')
   })
@@ -65,13 +70,15 @@ function Invoke-BaselineResidentHostScenario {
   # Step 3: Title-bar X keeps task active, then complete continuityTask
   $s3Spec = $scenarioSpec.steps[2]
   $dlg3 = Request-PackagedQuitAndWaitForDialog -ExpectedButtonCount 2
+  [void](Get-NativeWindowObservation -Label "$($s3Spec.id)-before")
   if ($dlg3.TitleCloseBtn) {
     Invoke-UiaButton -ButtonElement $dlg3.TitleCloseBtn
   } else {
     $winPat = $dlg3.Element.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     ([System.Windows.Automation.WindowPattern]$winPat).Close()
   }
-  $activeAfterX = Test-TaskRemainsActive -RunId $task1.runId
+  $closedAfterX = Wait-QuitDialogDestroyed -Handle $dlg3.Handle
+  $activeAfterX = Test-TaskRemainsActive -Task $task1
   $native3 = Get-NativeWindowObservation -Label $s3Spec.id
   $shot3 = Save-FullScreenPng -RelativePath $s3Spec.screenshot
   Audit-StepUserScreenHygiene -StepId $s3Spec.id -DialogText '' -Findings $hygieneFindings
@@ -79,11 +86,11 @@ function Invoke-BaselineResidentHostScenario {
   $stepResults.Add([ordered]@{
     id                   = $s3Spec.id
     assertedScreen       = $s3Spec.assertedScreen
-    passed               = [bool]$activeAfterX
+    passed               = [bool]($closedAfterX -and $activeAfterX)
     screenshot           = $shot3.path
     screenshotSha256     = $shot3.sha256
     screenshotDimensions = [ordered]@{ width = $shot3.width; height = $shot3.height }
-    dialogDismiss        = [ordered]@{ gesture = 'titlebar-close-x'; dialogHandle = $dlg3.Handle.ToInt64(); dialogClosed = $true; taskStillActive = [bool]$activeAfterX; activeRunId = $task1.runId }
+    dialogDismiss        = [ordered]@{ gesture = 'titlebar-close-x'; dialogHandle = $dlg3.Handle.ToInt64(); dialogClosed = $closedAfterX; taskStillActive = [bool]$activeAfterX; activeRunId = $task1.runId }
     nativeWindow         = $native3
     observedAt           = [DateTime]::UtcNow.ToString('o')
   })
@@ -93,11 +100,14 @@ function Invoke-BaselineResidentHostScenario {
   $task2 = Start-ControlledMeetingNotesTask -PromptText ([string]$spec.controlledTask.baselinePrompts.enterAttempt) -KnownRunIds $knownRunIds
   $dlg4 = Request-PackagedQuitAndWaitForDialog -ExpectedButtonCount 2
   Focus-DialogWindow -DialogHandle $dlg4.Handle
+  [void](Get-NativeWindowObservation -Label "$($s4Spec.id)-before")
+  $enterAt = Record-ActiveTaskRequest -Task $task2 -Action 'baseline-enter'
   $fgEnter = Send-AppKeys -Keys '{ENTER}' -ExpectedWindowHandle $dlg4.Handle
-  Stop-ActiveEdgeDriver
   $appExitedEnter = $script:appProcess.WaitForExit(75000)
+  Stop-ActiveEdgeDriver
   Start-Sleep -Milliseconds 800
   $hostExitedEnter = -not (Test-ProcessAliveInTasklist -TargetPid $ownedHostPid)
+  $enterRequest = Wait-StoppedTaskRequest -Task $task2 -Action 'baseline-enter' -ActionAt $enterAt -DialogHandle ($dlg4.Handle.ToInt64())
   $native4 = Get-NativeWindowObservation -Label $s4Spec.id
   $shot4 = Save-FullScreenPng -RelativePath $s4Spec.screenshot
   Audit-StepUserScreenHygiene -StepId $s4Spec.id -DialogText '' -Findings $hygieneFindings
@@ -108,6 +118,7 @@ function Invoke-BaselineResidentHostScenario {
     screenshot           = $shot4.path
     screenshotSha256     = $shot4.sha256
     screenshotDimensions = [ordered]@{ width = $shot4.width; height = $shot4.height }
+    stoppedRequest       = $enterRequest
     enterAttempt         = [ordered]@{ gesture = 'default-enter'; dialogHandle = $dlg4.Handle.ToInt64(); foregroundBeforeKey = $fgEnter.foregroundWindowHandle; activeRunId = $task2.runId; resolvedAction = 'stop-and-quit'; appExited = [bool]$appExitedEnter; hostExited = [bool]$hostExitedEnter }
     nativeWindow         = $native4
     observedAt           = [DateTime]::UtcNow.ToString('o')
@@ -121,11 +132,14 @@ function Invoke-BaselineResidentHostScenario {
   $task3 = Start-ControlledMeetingNotesTask -PromptText ([string]$spec.controlledTask.baselinePrompts.explicitStop) -KnownRunIds $knownRunIds
   $dlg5 = Request-PackagedQuitAndWaitForDialog -ExpectedButtonCount 2
   $quitBtn = @($dlg5.ButtonElements | Where-Object { $_.Label -in @('停止并退出', 'Stop and Quit') })[0]
+  [void](Get-NativeWindowObservation -Label "$($s5Spec.id)-before")
+  $stopAt = Record-ActiveTaskRequest -Task $task3 -Action 'baseline-stop'
   Invoke-UiaButton -ButtonElement $quitBtn.Element
-  Stop-ActiveEdgeDriver
   $appExitedStop = $script:appProcess.WaitForExit(75000)
+  Stop-ActiveEdgeDriver
   Start-Sleep -Milliseconds 800
   $hostExitedStop = -not (Test-ProcessAliveInTasklist -TargetPid $stopHostPid)
+  $stopRequest = Wait-StoppedTaskRequest -Task $task3 -Action 'baseline-stop' -ActionAt $stopAt -DialogHandle ($dlg5.Handle.ToInt64())
   Save-PostStopTasklistSnapshot
 
   [void](Start-AndAttachNeoShell -LaunchExePath $Staged.exePath -Invocations $shellInvocations)
@@ -151,6 +165,7 @@ function Invoke-BaselineResidentHostScenario {
     screenshot           = $shot5.path
     screenshotSha256     = $shot5.sha256
     screenshotDimensions = [ordered]@{ width = $shot5.width; height = $shot5.height }
+    stoppedRequest       = $stopRequest
     reopen               = [ordered]@{ dataDir = $DataDir; reopenedAppPid = $reopenedAppPid; reopenedHostPid = $reopenedHostPid; activeSessionId = [string]$spec.seededConversation.sessionId; daemonLockObserved = [bool]$lockObserved; noStaleDaemonCleanup = [bool]$noStaleCleanup }
     nativeWindow         = $native5
     observedAt           = [DateTime]::UtcNow.ToString('o')
@@ -180,13 +195,13 @@ function Invoke-BaselineResidentHostScenario {
         enterAttemptTask = [ordered]@{
           sessionId = $task2.sessionId; runId = $task2.runId; prompt = $task2.prompt
           activeAtQuitDecision = $true; quitGuardActiveRuns = $task2.quitGuardActiveRuns
-          defaultEnterAction = 'stop-and-quit'; appExitedOnEnter = [bool]$appExitedEnter; hostExitedOnEnter = [bool]$hostExitedEnter; terminalOutcome = 'client-aborted'
+          defaultEnterAction = 'stop-and-quit'; appExitedOnEnter = [bool]$appExitedEnter; hostExitedOnEnter = [bool]$hostExitedEnter; terminalOutcome = $enterRequest.terminalOutcome; requestId = $task2.requestId
         }
         explicitStopTask = [ordered]@{
           sessionId = $task3.sessionId; runId = $task3.runId; prompt = $task3.prompt
           activeAtQuitDecision = $true; quitGuardActiveRuns = $task3.quitGuardActiveRuns
           explicitStopAppPid = $stopShellPid; explicitStopHostPid = $stopHostPid
-          appExitedOnStop = [bool]$appExitedStop; hostExitedOnStop = [bool]$hostExitedStop; terminalOutcome = 'client-aborted'
+          appExitedOnStop = [bool]$appExitedStop; hostExitedOnStop = [bool]$hostExitedStop; terminalOutcome = $stopRequest.terminalOutcome; requestId = $task3.requestId
         }
       }
     }
@@ -194,6 +209,7 @@ function Invoke-BaselineResidentHostScenario {
       tasklistAfterStop = 'diagnostics/tasklist-after-stop.txt'
       cimProbeStdout    = 'diagnostics/cim-probe-stdout.txt'
       cimProbeStderr    = 'diagnostics/cim-probe-stderr.txt'
+      cimProbeExit      = 'diagnostics/cim-probe-exit.txt'
     }
   }
 }
@@ -216,13 +232,15 @@ function Invoke-AttachResidentHostScenario {
   Write-Utf8NoBom -Path (Join-Path $diagnosticsDir 'daemon-pid-before-reopen.json') -Content $lockBeforeRaw
   $lockBefore = $lockBeforeRaw | ConvertFrom-Json
   $daemonPid1 = [int]$lockBefore.pid
-  $cimBefore = Invoke-ProductionCimProbe -TargetPid $daemonPid1 -NonAsciiMarker $Staged.nonAsciiMarker
+  $cimBefore = Invoke-ProductionCimProbe -TargetPid $daemonPid1 -NonAsciiMarker $Staged.nonAsciiMarker -Capture cim-probe-before-reopen
 
   $script:failureStage = 'step-execution'
   $task1 = Start-ControlledMeetingNotesTask -PromptText ([string]$spec.controlledTask.attachPrompts.backgroundContinue) -KnownRunIds $knownRunIds
 
   # Step 1: Three-button dialog + Continue in Background
   $s1Spec = $scenarioSpec.steps[0]
+  $script:appProcess.Refresh()
+  $shellHandle = $script:appProcess.MainWindowHandle
   $dlg1 = Request-PackagedQuitAndWaitForDialog -ExpectedButtonCount 3
   $native1 = Get-NativeWindowObservation -Label $s1Spec.id
   $shot1 = Save-FullScreenPng -RelativePath $s1Spec.screenshot
@@ -247,27 +265,24 @@ function Invoke-AttachResidentHostScenario {
   $s2Spec = $scenarioSpec.steps[1]
   $script:appProcess.Refresh()
   if (-not $script:appProcess.HasExited) {
-    [void]$script:appProcess.CloseMainWindow()
-    Start-Sleep -Milliseconds 500
-    $reopenTrigger = [System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]::new($Staged.exePath))
-    $shellInvocations.Add([ordered]@{ shellPid = [int]$reopenTrigger.Id; dataDir = $DataDir; launchedAt = [DateTime]::UtcNow.ToString('o') })
-    [void]$reopenTrigger.WaitForExit(15000)
-    Focus-AppWindow
+    $relaunch = Wait-SingleInstanceWake -Handle $shellHandle -LaunchExePath $Staged.exePath -Invocations $shellInvocations
   } else {
     [void](Start-AndAttachNeoShell -LaunchExePath $Staged.exePath -Invocations $shellInvocations)
+    $relaunch = [ordered]@{ mode = 'new-shell'; shellPid = [int]$script:appProcess.Id; launchPid = [int]$script:appProcess.Id }
   }
 
   $lockAfterRaw = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8
   Write-Utf8NoBom -Path (Join-Path $diagnosticsDir 'daemon-pid-after-reopen.json') -Content $lockAfterRaw
   $lockAfter = $lockAfterRaw | ConvertFrom-Json
-  $cimAfter = Invoke-ProductionCimProbe -TargetPid ([int]$lockAfter.pid) -NonAsciiMarker $Staged.nonAsciiMarker
+  $cimAfter = Invoke-ProductionCimProbe -TargetPid ([int]$lockAfter.pid) -NonAsciiMarker $Staged.nonAsciiMarker -Capture cim-probe-after-reopen
   $qgAfterReopen = Get-HostQuitGuardSnapshot
-  $stillRunningAfterReopen = Test-TaskRemainsActive -RunId $task1.runId
+  $stillRunningAfterReopen = Test-TaskRemainsActive -Task $task1
   $tlContinuing = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
   $script:tasklistExitCode = $LASTEXITCODE
   Write-Utf8NoBom -Path $tasklistOutPath -Content $tlContinuing
 
-  $dom2 = [ordered]@{ activeSessionId = [string]$spec.seededConversation.sessionId; taskStillRunning = [bool]$stillRunningAfterReopen }
+  $visibleSessionId = Invoke-DomScript -Script 'return document.querySelector("[data-current-session-id]")?.getAttribute("data-current-session-id");'
+  $dom2 = [ordered]@{ activeSessionId = $visibleSessionId; taskStillRunning = [bool]$stillRunningAfterReopen }
   $native2 = Get-NativeWindowObservation -Label $s2Spec.id
   $shot2 = Save-FullScreenPng -RelativePath $s2Spec.screenshot
   Audit-StepUserScreenHygiene -StepId $s2Spec.id -DialogText '' -Findings $hygieneFindings
@@ -279,7 +294,7 @@ function Invoke-AttachResidentHostScenario {
     screenshotSha256     = $shot2.sha256
     screenshotDimensions = [ordered]@{ width = $shot2.width; height = $shot2.height }
     dom                  = $dom2
-    reopen               = [ordered]@{ daemonPid = [int]$lockAfter.pid; activeRunId = $task1.runId }
+    reopen               = [ordered]@{ daemonPid = [int]$lockAfter.pid; activeRunId = $task1.runId; relaunch = $relaunch }
     nativeWindow         = $native2
     observedAt           = [DateTime]::UtcNow.ToString('o')
   })
@@ -327,16 +342,18 @@ function Invoke-AttachResidentHostScenario {
   $shot4 = Save-FullScreenPng -RelativePath $s4Spec.screenshot
   Audit-StepUserScreenHygiene -StepId $s4Spec.id -DialogText "$($dlg4.Title)`n$($dlg4.BodyText)" -Findings $hygieneFindings
   $stopBtn = @($dlg4.ButtonElements | Where-Object { $_.Label -in @('停止并退出', 'Stop and Quit') })[0]
+  $attachedStopAt = Record-ActiveTaskRequest -Task $task2 -Action 'attached-stop'
   Invoke-UiaButton -ButtonElement $stopBtn.Element
-  Stop-ActiveEdgeDriver
 
   $shellExited = $script:appProcess.WaitForExit(85000)
+  Stop-ActiveEdgeDriver
   $daemonExitDeadline = [DateTime]::UtcNow.AddSeconds(10)
   while ((Test-ProcessAliveInTasklist -TargetPid $attachedDaemonPid) -and ([DateTime]::UtcNow -lt $daemonExitDeadline)) {
     Start-Sleep -Milliseconds 250
   }
   $daemonExitedByProduct = -not (Test-ProcessAliveInTasklist -TargetPid $attachedDaemonPid)
   if ($script:residentDaemonProcess) { $script:residentDaemonProcess.Refresh() }
+  $attachedStopRequest = Wait-StoppedTaskRequest -Task $task2 -Action 'attached-stop' -ActionAt $attachedStopAt -DialogHandle ($dlg4.Handle.ToInt64())
   Save-PostStopTasklistSnapshot
 
   $stepResults.Add([ordered]@{
@@ -347,6 +364,7 @@ function Invoke-AttachResidentHostScenario {
     screenshotSha256     = $shot4.sha256
     screenshotDimensions = [ordered]@{ width = $shot4.width; height = $shot4.height }
     foreground           = [ordered]@{ appProcessId = $attachedShellPid; appWindowHandle = $dlg4.Handle.ToInt64(); foregroundWindowHandle = $dlg4.Handle.ToInt64() }
+    stoppedRequest       = $attachedStopRequest
     dialog               = [ordered]@{ detected = $true; className = '#32770'; processId = $attachedShellPid; title = $dlg4.Title; buttons = $dlg4.Buttons; action = 'stop-and-quit' }
     nativeWindow         = $native4
     observedAt           = [DateTime]::UtcNow.ToString('o')
@@ -391,7 +409,8 @@ function Invoke-AttachResidentHostScenario {
       findings       = $hygieneFindings.ToArray()
     }
     attach           = [ordered]@{
-      cimProbe         = $cimBefore
+      cimBeforeReopen  = $cimBefore
+      cimAfterReopen   = $cimAfter
       reopenIdentity   = [ordered]@{
         preReopen  = [ordered]@{ daemonPid = $daemonPid1; lockStartTime = [string]$lockBefore.startTime; cimStartTime = $cimBefore.parsedTimestamp }
         postReopen = [ordered]@{ daemonPid = [int]$lockAfter.pid; lockStartTime = [string]$lockAfter.startTime; cimStartTime = $cimAfter.parsedTimestamp }
@@ -404,8 +423,8 @@ function Invoke-AttachResidentHostScenario {
           terminalStatus = 'completed'; completionMarkerObserved = $true
         }
         attachedStopTask = [ordered]@{
-          sessionId = $task2.sessionId; runId = $task2.runId; activeAtQuitDecision = $true
-          quitGuardActiveRuns = $task2.quitGuardActiveRuns; terminalOutcome = 'client-aborted'
+          sessionId = $task2.sessionId; runId = $task2.runId; prompt = $task2.prompt; activeAtQuitDecision = $true
+          quitGuardActiveRuns = $task2.quitGuardActiveRuns; terminalOutcome = $attachedStopRequest.terminalOutcome; requestId = $task2.requestId
         }
       }
       attachedCleanup  = [ordered]@{
@@ -419,8 +438,12 @@ function Invoke-AttachResidentHostScenario {
     }
     extraArtifacts   = [ordered]@{
       tasklistAfterStop      = 'diagnostics/tasklist-after-stop.txt'
-      cimProbeStdout         = 'diagnostics/cim-probe-stdout.txt'
-      cimProbeStderr         = 'diagnostics/cim-probe-stderr.txt'
+      cimBeforeReopenStdout  = 'diagnostics/cim-probe-before-reopen-stdout.txt'
+      cimBeforeReopenStderr  = 'diagnostics/cim-probe-before-reopen-stderr.txt'
+      cimBeforeReopenExit    = 'diagnostics/cim-probe-before-reopen-exit.txt'
+      cimAfterReopenStdout   = 'diagnostics/cim-probe-after-reopen-stdout.txt'
+      cimAfterReopenStderr   = 'diagnostics/cim-probe-after-reopen-stderr.txt'
+      cimAfterReopenExit     = 'diagnostics/cim-probe-after-reopen-exit.txt'
       daemonLockBeforeReopen = 'diagnostics/daemon-pid-before-reopen.json'
       daemonLockAfterReopen  = 'diagnostics/daemon-pid-after-reopen.json'
     }

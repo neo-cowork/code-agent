@@ -71,8 +71,10 @@ windows-gui-realrun-evidence/
     ├── tasklist.txt                            # Live phase tasklist /v /fo csv snapshot
     ├── tasklist-after-stop.txt                 # Post-Stop-and-Exit tasklist snapshot (baseline & attach)
     ├── native-windows.json                     # Per-step UIAutomation top-level + owned #32770 window snapshots
-    ├── cim-probe-stdout.txt                    # Raw stdout of production Get-CimInstance probe (baseline & attach)
-    ├── cim-probe-stderr.txt                    # Raw stderr of production Get-CimInstance probe (baseline & attach)
+    ├── cim-probe-{stdout,stderr,exit}.txt      # Baseline probe capture
+    ├── cim-probe-before-reopen-{stdout,stderr,exit}.txt  # Attach probe before shell reopen
+    ├── cim-probe-after-reopen-{stdout,stderr,exit}.txt   # Attach probe after shell reopen
+    ├── task-request-<action>{-before,-run-before,}.json  # Raw held request, running DB row and terminal request
     ├── daemon-pid-before-reopen.json           # <DATA_DIR>/daemon.pid before reopen (attach only)
     ├── daemon-pid-after-reopen.json            # <DATA_DIR>/daemon.pid after reopen (attach only)
     ├── loopback-model-stub.json                # Controlled loopback request & completion log (baseline & attach)
@@ -83,6 +85,12 @@ windows-gui-realrun-evidence/
 ```
 
 `result.json` is keyed by `key = "<testedSha>:<installerSha256>:<scenario>"` and links the tested commit, installer digest, scenario/phase, isolated `dataDir`, shell invocations, per-step full-screen PNG digests, native window observations, CIM probe output, task `sessionId`/`runId` records, `screenHygiene` user-screen leak audit, and `harnessCleanup` flags.
+
+The resident-host scripts run under Windows PowerShell 5.1. The CIM probe passes the production script as a UTF-16LE `-EncodedCommand` argument to avoid command-line quoting ambiguity without changing its console encoding. The harness preserves stdout and stderr bytes and the exit status. A native encoding or parser mismatch fails the replay and leaves those files for triage.
+
+The running Windows shell minimizes when the user chooses Continue in Background. The single-instance relaunch uses the same isolated data directory. The harness waits for the launcher to exit successfully and for the original window to restore before it proceeds. A fresh shell has its own launch PID and a new WebView2 attachment.
+
+For each Stop or Enter action, the bundle links the observed dialog HWND and action time to a running database row and a held loopback request ID. The stub's post-action response must show that request disconnecting. `client-aborted` describes the model request's terminal outcome. The process and lock observations cover product cleanup separately. Cancel, Escape and title-bar X require disappearance of the captured dialog HWND while the same task stays active.
 
 ## 3. Verifying Nominal vs. Failure Bundles
 
@@ -125,5 +133,5 @@ node scripts/acceptance/windows-realrun/validate-windows-realrun-evidence.mjs \
 Inspect in order:
 1. `result.json` -> `failureStage` (`scenario-validation` | `installer-verification` | `seed-session` | `driver-preflight` | `gui-preflight` | `step-execution` | `evidence-capture` | `evidence-validation`), `errorCode` (for example `WEBVIEW2_DRIVER_MISMATCH`, `CIM_PROBE_CONTRACT_MISMATCH`, `THREE_BUTTON_DIALOG_REQUIRED`, `INCOMPLETE_EVIDENCE_BUNDLE`), and `errorMessage`.
 2. `diagnostics/scenario.log` -> preflight versions (`webview2Runtime`, `edgeDriver`) logged prior to window interaction.
-3. `diagnostics/cim-probe-stdout.txt` and `diagnostics/cim-probe-stderr.txt` -> raw `Get-CimInstance` output when aligning Windows PowerShell output encoding or timestamp precision.
+3. The phase's `diagnostics/cim-probe-*-stdout.txt`, stderr and exit files (baseline uses `cim-probe-stdout.txt`, `cim-probe-stderr.txt` and `cim-probe-exit.txt`) capture the probe for diagnosing Windows PowerShell output encoding or timestamp precision.
 4. `diagnostics/native-windows.json`, `screenshots/99-failure-state.png`, `diagnostics/tasklist.txt`, `diagnostics/tasklist-after-stop.txt`, and `diagnostics/app-logs/` -> unexpected modal dialogs, `desktop-shell-events.ndjson` cleanup records, or early host/shell exits.
