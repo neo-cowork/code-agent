@@ -592,6 +592,23 @@ function buildToolStep(
       : t.toolStepHumanize.statusForms[status].declared[stepLabel];
   }
 
+  // Stored and live rows can carry an English host default with a Chinese query.
+  // The query's script must not make that English sentence eligible as a zh title.
+  if (status === 'completed' && !matchesUiScript('Search in files', t)) {
+    if (name === 'Glob' && /^(?:Find files(?: matching .+)?)$/s.test(shortDescription ?? '')) {
+      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(firstString(args ?? {}, ['pattern']) ?? '')?.[1];
+      return extension
+        ? t.automationPresentation.findExtension.replace('{extension}', extension)
+        : t.automationPresentation.browseFiles;
+    }
+    if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
+      const query = firstString(args ?? {}, ['pattern', 'query']);
+      return query
+        ? t.toolStepHumanize.search.replace('{query}', () => query)
+        : t.toolStepHumanize.searchFallback;
+    }
+  }
+
   if (toolKind === 'search') {
     const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
     // Recognize file selection syntax, not ordinary words or content regexes.

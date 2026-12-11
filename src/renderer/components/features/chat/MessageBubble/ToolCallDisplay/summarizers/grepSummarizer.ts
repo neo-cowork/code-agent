@@ -5,10 +5,7 @@
 import type { ToolCall } from '@shared/contract';
 import type { Translations } from '../../../../../../i18n';
 import { interpolatePlural } from '../../../../../../i18n/interpolate';
-import { searchResultLines } from './searchResultLines';
-
-/** The tool's own wording for a search that found nothing (rows stored without a count). */
-const NO_MATCH_SENTINEL = /^(?:No matches found|No matches|0 matches)\b/i;
+import { legacySearchCount, searchResultLines } from './searchResultLines';
 
 interface GrepHits {
   count: number;
@@ -26,25 +23,22 @@ function isContextLine(line: string): boolean {
 function grepHits(toolCall: ToolCall): GrepHits {
   const result = toolCall.result;
   const output = result?.output;
+  const total = result?.metadata?.totalMatches;
   // Older structured output listed the files that matched, not the matching lines.
   if (output && typeof output === 'object' && 'files' in output) {
     const files = (output as { files: unknown }).files;
     const list: string[] = Array.isArray(files) ? files.map(String) : [];
-    return { count: list.length, unit: 'files', first: list[0] ?? null };
+    return { count: typeof total === 'number' ? total : list.length, unit: 'files', first: list[0] ?? null };
   }
 
   const matches = searchResultLines(typeof output === 'string' ? output : '')
     .filter((line) => line !== '--' && !isContextLine(line));
-  const first = matches[0] ?? null;
-  // The count in metadata is the source of truth. The text also carries pagination
-  // trailers, and lists only one page when the result is long.
-  const totalMatches = result?.metadata?.totalMatches;
-  if (typeof totalMatches === 'number') {
-    return { count: totalMatches, unit: 'matches', first };
-  }
-
-  if (!first || NO_MATCH_SENTINEL.test(first)) return { count: 0, unit: 'matches', first: null };
-  return { count: matches.length, unit: 'matches', first };
+  const legacyCount = legacySearchCount('Grep', matches);
+  return {
+    count: typeof total === 'number' ? total : legacyCount ?? matches.length,
+    unit: 'matches',
+    first: legacyCount === undefined ? matches[0] ?? null : null,
+  };
 }
 
 /** path:line of a match line, with the path shortened the way the Glob summary does. */

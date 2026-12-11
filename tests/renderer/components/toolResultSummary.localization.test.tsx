@@ -16,6 +16,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 });
 
 import { ResultSummary } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/ResultSummary';
+import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
 import { getToolStatusLabel } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/statusLabels';
 
@@ -299,5 +300,40 @@ describe('完成行里的「无匹配」只说一次，也不会丢', () => {
     language = 'zh';
     render(<ResultSummary toolCall={toolCall} />);
     expect(document.body.textContent).toBe('无匹配');
+  });
+});
+
+
+describe('completed search rows with count-like result data', () => {
+  it.each([
+    ['Grep', 'docs/handoff.md:12:Found 4 matches yesterday', '找到 1 处匹配：docs/handoff.md:12', '1 match in docs/handoff.md:12'],
+    ['Glob', 'docs/4 files for handoff.md', '找到 1 个文件：docs/4 files for handoff.md', 'Found 1 file: docs/4 files for handoff.md'],
+  ] as const)('%s ignores count-like content with and without metadata in both locales', (name, output, expectedZh, expectedEn) => {
+    for (const locale of ['zh', 'en'] as const) {
+      language = locale;
+      for (const metadata of [{ totalMatches: 1 }, undefined]) {
+        const row = completedRowText(searchCall(name, { pattern: '交接' }, output, metadata));
+        expect(row).toContain(locale === 'zh' ? expectedZh : expectedEn);
+        expect(row).not.toMatch(/找到 4 (?:处匹配|个文件)|Found 4 (?:matches|files)/);
+        cleanup();
+      }
+    }
+  });
+
+  it.each([
+    ['Glob', '**/交接/**', 'Find files matching **/交接/**', '查看了文件夹里的文件'],
+    ['Grep', '合同盖章', 'Search for "合同盖章"', '搜索了 合同盖章'],
+  ] as const)('localizes the stored %s default description in the row and enclosing group', (name, pattern, shortDescription, label) => {
+    const output = name === 'Glob' ? 'docs/handoff.md' : 'docs/handoff.md:12:合同盖章';
+    const { container } = render(<ToolStepGroup defaultExpanded nodes={[{
+      id: 'search-node', type: 'tool_call', timestamp: 1, content: '', toolCall: {
+        id: 'search-call', name, args: { pattern }, shortDescription, result: output, success: true,
+        metadata: { totalMatches: 1 },
+      },
+    }]} />);
+    const row = container.querySelector(`[data-testid="tool-call-row-${name}"]`);
+    expect(row?.textContent).toContain(label);
+    expect(occurrences(container.textContent ?? '', label)).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).not.toContain(shortDescription);
   });
 });

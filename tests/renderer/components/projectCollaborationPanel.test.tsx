@@ -12,6 +12,7 @@ import type {
   NeoWorkCardStatus,
 } from '../../../src/shared/contract/tag';
 import { ProjectCollaborationPanel } from '../../../src/renderer/components/features/projectCollaboration/ProjectCollaborationPanel';
+import { ProjectCollaborationDetailPane } from '../../../src/renderer/components/features/projectCollaboration/ProjectCollaborationDetailPane';
 import { ProjectCollaborationPage } from '../../../src/renderer/components/features/projectCollaboration/ProjectCollaborationPage';
 import {
   compareNeoTopicsByDueAt,
@@ -815,6 +816,18 @@ describe('协作目录文案：搜索、加载、失败提示与详情无障碍�
   afterEach(() => {
     useAppStore.setState({ language: 'zh' });
     vi.useRealTimers();
+  });
+
+  it.each([
+    ['zh', 'Neo 协同', '所有工作卡', '选择一张工作卡，查看每轮执行结果和产物。'],
+    ['en', 'Neo collaboration', 'All work cards', 'Select a work card to see the results and deliverables from each turn.'],
+  ] as const)('localizes the standalone directory and empty detail in %s', (language, title, subtitle, empty) => {
+    useAppStore.setState({ language });
+    render(<ProjectCollaborationPage onClose={() => {}} />);
+    expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.getByText(subtitle)).toBeTruthy();
+    render(<ProjectCollaborationDetailPane detail={null} />);
+    expect(screen.getByTestId('neo-topic-detail-empty').textContent).toBe(empty);
   });
 
   it.each(languages)('%s：搜索框占位符、加载态、详情抽屉的无障碍名', (language) => {

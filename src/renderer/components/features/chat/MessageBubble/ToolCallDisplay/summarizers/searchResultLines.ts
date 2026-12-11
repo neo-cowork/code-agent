@@ -35,3 +35,13 @@ export function searchResultLines(output: string): string[] {
   }
   return lines;
 }
+
+/** Only a whole legacy result line can be a count banner. Match contents and filenames are data. */
+export function legacySearchCount(name: 'Glob' | 'Grep', lines: string[]): number | undefined {
+  if (lines.length !== 1) return undefined;
+  const line = lines[0];
+  if (/^(?:No matches(?: found)?|No files matched the pattern)$/i.test(line)) return 0;
+  const banner = name === 'Glob' ? /^(?:Found )?(\d+) files?$/i : /^(?:Found )?(\d+) match(?:es)?$/i;
+  const count = banner.exec(line);
+  return count ? Number(count[1]) : undefined;
+}

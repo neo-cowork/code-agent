@@ -5,32 +5,24 @@
 import type { ToolCall } from '@shared/contract';
 import type { Translations } from '../../../../../../i18n';
 import { interpolatePlural } from '../../../../../../i18n/interpolate';
-import { searchResultLines } from './searchResultLines';
-
-/** The tool's own wording for a search that found nothing (rows stored without a count). */
-const NO_MATCH_SENTINEL = /^(?:No files matched the pattern|No matches|0 matches)\b/i;
+import { legacySearchCount, searchResultLines } from './searchResultLines';
 
 /** How many files a Glob result holds, and the first one as the tool printed it. */
 function globFiles(toolCall: ToolCall): { count: number; first: string | null } {
   const result = toolCall.result;
   const output = result?.output;
+  const total = result?.metadata?.totalMatches;
   // Older rows stored the matches as an array instead of newline-separated text.
   if (Array.isArray(output)) {
-    return { count: output.length, first: output.length > 0 ? String(output[0]) : null };
+    return { count: typeof total === 'number' ? total : output.length, first: output[0] == null ? null : String(output[0]) };
   }
 
   const lines = searchResultLines(typeof output === 'string' ? output : '');
-  const totalMatches = result?.metadata?.totalMatches;
-  // The count in metadata is the source of truth. The text also carries pagination
-  // and archive trailers, and lists only one page when the result is long.
-  if (typeof totalMatches === 'number') {
-    const first = lines[0] ?? null;
-    return { count: totalMatches, first: first && !NO_MATCH_SENTINEL.test(first) ? first : null };
-  }
-
-  const first = lines[0] ?? null;
-  if (!first || NO_MATCH_SENTINEL.test(first)) return { count: 0, first: null };
-  return { count: lines.length, first };
+  const legacyCount = legacySearchCount('Glob', lines);
+  return {
+    count: typeof total === 'number' ? total : legacyCount ?? lines.length,
+    first: legacyCount === undefined || (typeof total === 'number' && total > 0) ? lines[0] ?? null : null,
+  };
 }
 
 export function summarizeGlob(toolCall: ToolCall, t: Translations): string | null {

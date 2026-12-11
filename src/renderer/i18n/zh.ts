@@ -987,6 +987,8 @@ export const zh = {
       prefillCommand: '预填命令',
       executeNow: '立即执行',
       builtinCommand: '内置命令',
+      projectCommand: '项目命令',
+      userCommand: '个人命令',
       paramsPrefix: '参数: ',
       noParams: '无参数',
       mcpPromptFallback: 'MCP prompt 命令',

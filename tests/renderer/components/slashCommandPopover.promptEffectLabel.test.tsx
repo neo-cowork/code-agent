@@ -94,6 +94,7 @@ import { COMMAND_CHANNELS } from '../../../src/shared/ipc/channels';
 /** 主机侧 command:prompt:list 的返回形状：无模板参数的 weekly-recap 与带 $ARGUMENTS 的 handoff-notes。 */
 const PROMPT_COMMANDS = [
   { name: 'weekly-recap', description: '根据本周交接笔记写一份回顾', source: 'file', scope: 'project', hints: [] },
+  { name: 'personal-recap', description: 'Prepare a recap', source: 'file', scope: 'user', hints: [] },
   { name: 'handoff-notes', description: '按主题整理交接笔记', source: 'file', scope: 'project', hints: ['$ARGUMENTS'] },
 ];
 
@@ -134,9 +135,9 @@ afterEach(cleanup);
 
 describe('SlashCommandPopover 文件式命令选中行的效果标签', () => {
   it.each([
-    ['zh', '填入输入框', '预填 prompt'],
-    ['en', 'Prefill prompt', '填入输入框'],
-  ] as const)('无模板参数的命令在 %s 界面显示 %s', async (language, label, otherLanguageLabel) => {
+    ['zh', '填入输入框', '预填 prompt', '项目命令 · 无参数', 'Project command'],
+    ['en', 'Prefill prompt', '填入输入框', 'Project command · No args', '项目命令'],
+  ] as const)('无模板参数的命令在 %s 界面显示 %s', async (language, label, otherLanguageLabel, source, otherSource) => {
     locale.language = language;
     renderMenu('weekly-recap');
 
@@ -144,6 +145,8 @@ describe('SlashCommandPopover 文件式命令选中行的效果标签', () => {
     const effectLabel = row.querySelector('.text-zinc-600')?.textContent ?? '';
     expect(effectLabel).toBe(label);
     expect(row.textContent).not.toContain(otherLanguageLabel);
+    expect(row.textContent).toContain(source);
+    expect(row.textContent).not.toContain(otherSource);
   });
 
   it.each([
@@ -155,6 +158,16 @@ describe('SlashCommandPopover 文件式命令选中行的效果标签', () => {
 
     const row = await selectedRow('prompt:handoff-notes');
     expect(row.querySelector('.text-zinc-600')?.textContent).toBe(label);
+  });
+
+  it.each([
+    ['zh', '个人命令 · 无参数'],
+    ['en', 'User command · No args'],
+  ] as const)('localizes the user command source in %s', async (language, source) => {
+    locale.language = language;
+    renderMenu('personal-recap');
+
+    expect((await selectedRow('prompt:personal-recap')).textContent).toContain(source);
   });
 
   it('选中无参数命令时交给输入框处理的是「填入」类候选', async () => {
