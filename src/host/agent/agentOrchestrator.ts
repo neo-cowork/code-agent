@@ -230,7 +230,7 @@ export class AgentOrchestrator {
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
     const sessionId = await this.resolveSessionId();
-    if (persistUserMessage && !this.backgroundTaskId) clearSteerSupersede(sessionId, clientMessageId, { fromNewUserTurn: true });
+    if (persistUserMessage && (!this.backgroundTaskId || messageMetadata?.memberInput) && !messageMetadata?.relayedInput) clearSteerSupersede(sessionId, clientMessageId, { fromNewUserTurn: true });
     const priorMessages = [...this.messageHistory.getMessages()];
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
@@ -431,7 +431,7 @@ export class AgentOrchestrator {
 
     if (this.agentLoop) {
       try {
-        beginSteerSupersede(sessionId, clientMessageId, this.backgroundTaskId ? { preserveExisting: true } : undefined);
+        beginSteerSupersede(sessionId, clientMessageId, this.backgroundTaskId && messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
         this.permissions.supersedeInteractivePendingApprovals();
         if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
         const outcome = await steerOrQueue(this.agentLoop, {
@@ -439,7 +439,7 @@ export class AgentOrchestrator {
         });
         while (this.pendingSteerMessages.length > 0) {
           const queued = this.pendingSteerMessages.shift()!;
-          beginSteerSupersede(sessionId, queued.clientMessageId, this.backgroundTaskId ? { preserveExisting: true } : undefined);
+          beginSteerSupersede(sessionId, queued.clientMessageId, this.backgroundTaskId && queued.messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
           this.permissions.supersedeInteractivePendingApprovals();
           if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
           await steerOrQueue(this.agentLoop, {

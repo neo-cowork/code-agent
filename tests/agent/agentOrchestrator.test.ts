@@ -369,7 +369,7 @@ import { createWorkspaceScope } from '../../src/host/runtime/workspaceScope';
 import { resolveToolPermissionClassification } from '../../src/host/tools/toolPermissionClassification';
 import { TaskManager, getTaskManager, resetTaskManager } from '../../src/host/task/TaskManager';
 import { getDatabase } from '../../src/host/services/core/databaseService';
-import { clearSteerSupersede } from '../../src/host/agent/steerSupersedeRegistry';
+import { clearSteerSupersede, hasActiveSteerSupersede } from '../../src/host/agent/steerSupersedeRegistry';
 import { SessionCommandCenter } from '../../src/host/services/commandCenter/sessionCommandCenter';
 import { OrchestratorPermissionIsland } from '../../src/host/agent/orchestratorPermissions';
 import { beginRunPolicy, endRunPolicy } from '../../src/host/permissions/runPolicySnapshot';
@@ -1905,6 +1905,236 @@ describe('AgentOrchestrator', () => {
         if (databaseImpl) database.mockImplementation(databaseImpl);
         await nodeFs.rm(workspace, { recursive: true, force: true });
         await nodeFs.rm(otherWorkspace, { recursive: true, force: true });
+      }
+    });
+
+    it('后台成员视图用户直发新指令清除旧撤回指纹并重新出卡，而模型 steer_task 与 background-wake 转发仍保留旧指纹', async () => {
+      const sessionId = 'session-member-view-reauthorize';
+      const workspace = await nodeFs.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'steer-member-reauth-'));
+      await nodeFs.writeFile(nodePath.join(workspace, 'old-draft-2.txt'), 'draft 2\n');
+      const workspaceScope = createWorkspaceScope('member-reauth', [
+        { sourceId: 'drafts', path: workspace, role: 'primary', access: 'read_write' },
+      ]);
+      const events: AgentEvent[] = [];
+      const dispatch = vi.spyOn(getToolResolver(), 'execute').mockResolvedValue({ success: true, output: 'removed' });
+      resetTaskManager();
+      const manager = getTaskManager();
+      manager.initialize({ configService: mockConfigService, onAgentEvent: (_session, event) => { events.push(event); } });
+      const center = new SessionCommandCenter(manager, {
+        projectTerminalResult: vi.fn(),
+        wakeForegroundBrain: vi.fn(),
+        persistMemberInput: vi.fn().mockResolvedValue(undefined),
+      });
+      voiceBackgroundChain.session = { id: sessionId, messages: [], workingDirectory: workspace };
+      orchestrator.setSessionId(sessionId);
+      clearSteerSupersede(sessionId);
+      getDenialRegistry().clearAll();
+
+      const executorReady = Promise.withResolvers<ToolExecutor>();
+      const finishBackground = Promise.withResolvers<void>();
+      const bgFinished = Promise.withResolvers<void>();
+      manager.on('task_completed', () => bgFinished.resolve());
+      manager.on('task_error', () => bgFinished.resolve());
+      let backgroundEntered = false;
+      agentLoopProbe.onRun = async ({ toolExecutor }) => {
+        if (backgroundEntered) return;
+        backgroundEntered = true;
+        executorReady.resolve(toolExecutor as ToolExecutor);
+        await finishBackground.promise;
+      };
+
+      const requestsFor = (toolCallId: string) => events
+        .filter((event): event is Extract<AgentEvent, { type: 'permission_request' }> =>
+          event.type === 'permission_request' && event.data.parentToolUseId === toolCallId)
+        .map((event) => event.data);
+
+      try {
+        const spawned = await center.spawn({
+          sessionId,
+          title: '清理旧草稿',
+          shortName: '清理草稿',
+          laneKey: 'cleanup',
+          submissionKey: 'cleanup',
+          prompt: '逐个删除旧草稿',
+          workspaceScope,
+          options: { mode: 'normal' },
+        });
+        expect(spawned.outcome).toBe('started');
+        if (spawned.outcome !== 'started') throw new Error('expected started');
+        const taskId = spawned.task.id;
+        const executor = await executorReady.promise;
+        const bgOrchestrator = (manager as unknown as {
+          backgroundRuns: Map<string, { orchestrator: AgentOrchestrator }>;
+        }).backgroundRuns.get(taskId)!.orchestrator;
+        const rmDraft2 = (toolCallId: string) => executor.execute(
+          'Bash',
+          { command: 'rm old-draft-2.txt' },
+          { sessionId, currentToolCallId: toolCallId },
+        );
+
+        const pending = rmDraft2('call-member-rm-2');
+        await vi.waitFor(() => expect(requestsFor('call-member-rm-2')).toHaveLength(1), { timeout: 10_000 });
+        const [card] = requestsFor('call-member-rm-2');
+
+        // 用户前台改向「别删了」：作废待批卡并记下指纹。
+        internals(orchestrator).agentLoop = { steer: vi.fn().mockResolvedValue(undefined) };
+        await expect(orchestrator.interruptAndContinue('别删了')).resolves.toEqual({ outcome: 'steered' });
+        expect(requestsFor('call-member-rm-2')).toContainEqual(expect.objectContaining({ id: card.id, resolved: true, decision: 'superseded' }));
+        await expect(pending).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+
+        // 模型通过 steer_task 转发给后台任务（带 relayedInput）：保留旧指纹，同操作重试仍被拦下。
+        internals(bgOrchestrator).agentLoop = { steer: vi.fn().mockResolvedValue(undefined) };
+        await expect(center.steer(sessionId, taskId, '停止删除旧草稿')).resolves.toMatchObject({ outcome: 'resolved' });
+        await expect(rmDraft2('call-after-model-relay')).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        expect(requestsFor('call-after-model-relay')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+
+        // 前台收到后台完成唤醒（relayedInput: background-wake）不是用户原话：不擦除旧指纹。
+        await orchestrator.sendMessage('后台任务已完成汇报', undefined, { mode: 'normal' }, {
+          relayedInput: { source: 'background-wake', taskId: 'other-bg-task' },
+        });
+        expect(hasActiveSteerSupersede(sessionId)).toBe(true);
+        await expect(rmDraft2('call-after-bg-wake')).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+        expect(requestsFor('call-after-bg-wake')).toEqual([expect.objectContaining({ resolved: true, decision: 'superseded' })]);
+
+        // 用户在后台成员视图亲手发「还是删吧」（origin:'user'，无 relayedInput）：清除旧指纹，重新出审批卡。
+        await expect(center.steer(sessionId, taskId, '还是删吧', {
+          origin: 'user',
+          mode: 'redirect',
+          memberName: '清理草稿',
+        })).resolves.toMatchObject({ outcome: 'resolved' });
+        const reauthorized = rmDraft2('call-after-member-user-steer');
+        await vi.waitFor(() => expect(requestsFor('call-after-member-user-steer')).toHaveLength(1), { timeout: 10_000 });
+        const [reauthCard] = requestsFor('call-after-member-user-steer');
+        expect(reauthCard.resolved).toBeUndefined();
+        expect(bgOrchestrator.handlePermissionResponse(reauthCard.id, 'allow')).toBe('delivered');
+        await expect(reauthorized).resolves.toMatchObject({ success: true });
+      } finally {
+        center.dispose();
+        finishBackground.resolve();
+        await Promise.race([bgFinished.promise, new Promise((resolve) => setTimeout(resolve, 200))]);
+        agentLoopProbe.onRun = undefined;
+        voiceBackgroundChain.session = undefined;
+        clearSteerSupersede(sessionId);
+        resetTaskManager();
+        dispatch.mockRestore();
+        await nodeFs.rm(workspace, { recursive: true, force: true });
+      }
+    });
+
+    it('后台改向排队中（pendingSteerMessages）落入的用户成员视图指令同样清除旧撤回指纹并重新出卡', async () => {
+      const sessionId = 'session-member-view-queued-reauthorize';
+      const workspace = await nodeFs.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'steer-member-queued-'));
+      await nodeFs.writeFile(nodePath.join(workspace, 'old-draft-2.txt'), 'draft 2\n');
+      const workspaceScope = createWorkspaceScope('member-queued-reauth', [
+        { sourceId: 'drafts', path: workspace, role: 'primary', access: 'read_write' },
+      ]);
+      const events: AgentEvent[] = [];
+      const dispatch = vi.spyOn(getToolResolver(), 'execute').mockResolvedValue({ success: true, output: 'removed' });
+      resetTaskManager();
+      const manager = getTaskManager();
+      manager.initialize({ configService: mockConfigService, onAgentEvent: (_session, event) => { events.push(event); } });
+      const center = new SessionCommandCenter(manager, {
+        projectTerminalResult: vi.fn(),
+        wakeForegroundBrain: vi.fn(),
+        persistMemberInput: vi.fn().mockResolvedValue(undefined),
+      });
+      voiceBackgroundChain.session = { id: sessionId, messages: [], workingDirectory: workspace };
+      orchestrator.setSessionId(sessionId);
+      clearSteerSupersede(sessionId);
+      getDenialRegistry().clearAll();
+
+      const executorReady = Promise.withResolvers<ToolExecutor>();
+      const finishBackground = Promise.withResolvers<void>();
+      const bgFinished = Promise.withResolvers<void>();
+      manager.on('task_completed', () => bgFinished.resolve());
+      manager.on('task_error', () => bgFinished.resolve());
+      let backgroundEntered = false;
+      agentLoopProbe.onRun = async ({ toolExecutor }) => {
+        if (backgroundEntered) return;
+        backgroundEntered = true;
+        executorReady.resolve(toolExecutor as ToolExecutor);
+        await finishBackground.promise;
+      };
+
+      const requestsFor = (toolCallId: string) => events
+        .filter((event): event is Extract<AgentEvent, { type: 'permission_request' }> =>
+          event.type === 'permission_request' && event.data.parentToolUseId === toolCallId)
+        .map((event) => event.data);
+
+      try {
+        const spawned = await center.spawn({
+          sessionId,
+          title: '清理旧草稿',
+          shortName: '清理草稿',
+          laneKey: 'cleanup-queued',
+          submissionKey: 'cleanup-queued',
+          prompt: '逐个删除旧草稿',
+          workspaceScope,
+          options: { mode: 'normal' },
+        });
+        expect(spawned.outcome).toBe('started');
+        if (spawned.outcome !== 'started') throw new Error('expected started');
+        const taskId = spawned.task.id;
+        const executor = await executorReady.promise;
+        const bgOrchestrator = (manager as unknown as {
+          backgroundRuns: Map<string, { orchestrator: AgentOrchestrator }>;
+        }).backgroundRuns.get(taskId)!.orchestrator;
+        const rmDraft2 = (toolCallId: string) => executor.execute(
+          'Bash',
+          { command: 'rm old-draft-2.txt' },
+          { sessionId, currentToolCallId: toolCallId },
+        );
+
+        const pending = rmDraft2('call-queued-rm-2');
+        await vi.waitFor(() => expect(requestsFor('call-queued-rm-2')).toHaveLength(1), { timeout: 10_000 });
+
+        internals(orchestrator).agentLoop = { steer: vi.fn().mockResolvedValue(undefined) };
+        await expect(orchestrator.interruptAndContinue('别删了')).resolves.toEqual({ outcome: 'steered' });
+        await expect(pending).resolves.toMatchObject({ success: false, metadata: { denialSource: 'cancelled' } });
+
+        // 第一条模型转发 steer_task 卡在 steer 上（isInterrupting=true），用户紧接着在成员视图发「还是删吧」落入 pendingSteerMessages。
+        const firstSteerEntered = Promise.withResolvers<void>();
+        const releaseFirstSteer = Promise.withResolvers<void>();
+        let steerCalls = 0;
+        internals(bgOrchestrator).agentLoop = {
+          steer: vi.fn().mockImplementation(async () => {
+            steerCalls += 1;
+            if (steerCalls === 1) {
+              firstSteerEntered.resolve();
+              await releaseFirstSteer.promise;
+            }
+          }),
+        };
+
+        const relayPromise = center.steer(sessionId, taskId, '停止删除旧草稿');
+        await firstSteerEntered.promise;
+        const userQueuedPromise = center.steer(sessionId, taskId, '还是删吧', {
+          origin: 'user',
+          mode: 'supplement',
+          memberName: '清理草稿',
+        });
+        await expect(userQueuedPromise).resolves.toMatchObject({ outcome: 'resolved' });
+        releaseFirstSteer.resolve();
+        await expect(relayPromise).resolves.toMatchObject({ outcome: 'resolved' });
+        expect(steerCalls).toBe(2);
+
+        // 排队的成员视图用户指令已在 pendingSteerMessages 循环（agentOrchestrator.ts:442）中处理：旧指纹已清除，同操作重新出卡。
+        const reauthorized = rmDraft2('call-after-queued-user-steer');
+        await vi.waitFor(() => expect(requestsFor('call-after-queued-user-steer')).toHaveLength(1), { timeout: 10_000 });
+        const [reauthCard] = requestsFor('call-after-queued-user-steer');
+        expect(reauthCard.resolved).toBeUndefined();
+        expect(bgOrchestrator.handlePermissionResponse(reauthCard.id, 'allow')).toBe('delivered');
+        await expect(reauthorized).resolves.toMatchObject({ success: true });
+      } finally {
+        center.dispose();
+        finishBackground.resolve();
+        await Promise.race([bgFinished.promise, new Promise((resolve) => setTimeout(resolve, 200))]);
+        agentLoopProbe.onRun = undefined;
+        voiceBackgroundChain.session = undefined;
+        clearSteerSupersede(sessionId);
+        resetTaskManager();
+        dispatch.mockRestore();
+        await nodeFs.rm(workspace, { recursive: true, force: true });
       }
     });
   });
