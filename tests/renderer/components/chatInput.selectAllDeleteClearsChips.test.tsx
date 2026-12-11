@@ -59,6 +59,7 @@ import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useAgentRegistryStore } from '../../../src/renderer/stores/agentRegistryStore';
+import { composerDraftStorageKey, readComposerDraft } from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const SESSION_ID = 'session-fb3308';
@@ -764,14 +765,37 @@ describe('FB-3308 r5：撤销快照跟随草稿文字（PR#4238 I4）', () => {
     await waitFor(() => expect(allChipMounts()).toHaveLength(0));
   }
 
-  it('全选删除后点底栏专家 chip，再 ⌘Z：保留新 /agent 文字，不恢复附件', async () => {
+  it.each(['Please send the design review action items to /design', '/'])(
+    'switches experts through the bottom-bar chip and preserves the stored draft %j',
+    async (draft) => {
+      const secondExpert = { ...expert, id: 'expert-beta', name: 'BetaExpert' };
+      useAgentRegistryStore.getState().setEntries([expert, secondExpert]);
+      renderComposer();
+      typeText(draft);
+      const draftKey = composerDraftStorageKey(SESSION_ID, false);
+      await waitFor(() => expect(readComposerDraft(draftKey)).toBe(draft));
+
+      fireEvent.click(screen.getByTestId('chat-input-agent-chip'));
+      expect(plainText()).toBe(draft);
+      const picker = document.querySelector<HTMLElement>('[data-agent-command-autocomplete]')!;
+      fireEvent.click(within(picker).getByRole('button', { name: /BetaExpert/ }));
+
+      expect(plainText()).toBe(draft);
+      expect(screen.getByTestId('chat-input-agent-chip').textContent).toContain('BetaExpert');
+      expect(readComposerDraft(draftKey)).toBe(draft);
+    },
+  );
+
+  it('全选删除后输入 /agent 并按 Enter，再 ⌘Z：保留新 /agent 文字，不恢复附件', async () => {
     await withDraft({ file: true });
     const mount = chipMounts(FILE_KEY)[0];
     selectAll();
     nativeDelete('deleteContentBackward');
     expect(chipMounts(FILE_KEY)).toHaveLength(0);
 
-    fireEvent.click(screen.getByTestId('chat-input-agent-chip'));
+    // Enter 提交裸命令后补全 `/agent `，撤销快照不再回写附件。
+    typeText('/agent');
+    fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
     await expectStaleAttachmentIgnored(mount, '/agent ');
   });
 
