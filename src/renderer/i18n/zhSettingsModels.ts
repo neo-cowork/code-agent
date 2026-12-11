@@ -285,6 +285,12 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         failSuffix: ' 失败',
         skipSuffix: ' 跳过',
       },
+      statusLabels: {
+        pass: '通过',
+        warn: '警告',
+        fail: '失败',
+        skip: '跳过',
+      },
       recheckCategory: '重新检查本类',
       fixFailedPrefix: '操作失败：',
       fixLabels: {

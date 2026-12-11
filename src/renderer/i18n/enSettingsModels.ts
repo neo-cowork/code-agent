@@ -285,6 +285,12 @@ export const enSettingsModels = {
         failSuffix: ' failed',
         skipSuffix: ' skipped',
       },
+      statusLabels: {
+        pass: 'PASS',
+        warn: 'WARN',
+        fail: 'FAIL',
+        skip: 'SKIP',
+      },
       recheckCategory: 'Re-check this category',
       fixFailedPrefix: 'Action failed: ',
       fixLabels: {
