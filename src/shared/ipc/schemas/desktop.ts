@@ -44,6 +44,7 @@ const DesktopDomainRequestSchema = z.object({
     'openFullDiskAccessSettings',
     'openManagedBrowserUrl',
     'pauseMeeting',
+    'prepareAudioCapture',
     'refreshManagedBrowserAccountState',
     'regenerateMeetingMinutes',
     'resumeMeeting',

@@ -370,7 +370,7 @@ export class AgentLoop {
       unattended: this.ctx.unattendedTurn === true,
       // A new visible user message is the authority. Recovery, hidden and relayed
       // runs cannot regain a grant by replaying a prompt from conversation history.
-      internal: source?.role !== 'user' || source.content !== userText || source.isMeta === true
+      internal: source?.role !== 'user' || (source.content !== userText && source.content !== userMessage) || source.isMeta === true
         || this.ctx.historyVisibility === 'meta' || this.ctx.unattendedTurn === true
         || this.ctx.publishContextHealth === false
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)

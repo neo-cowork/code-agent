@@ -101,7 +101,8 @@ export function buildOverviewRunHeaderModel(args: {
     ? 'completed'
     : projected;
   const live = isLiveRunStatus(status);
-  const tone = deriveRunOverviewTone(status);
+  const terminal = delegated ?? resolveRunTerminalKey({ ...args.run, status });
+  const tone: RunOverviewTone = terminal === 'failed-tool' ? 'error' : deriveRunOverviewTone(status);
   const language = args.language ?? 'zh';
   const sessionTitle = args.sessionTitle?.trim();
   const automaticTitle = sessionTitle && splitCronSessionTitleParts(sessionTitle)
@@ -127,7 +128,7 @@ export function buildOverviewRunHeaderModel(args: {
     steps: total > 0
       ? { current: tone === 'done' ? total : Math.min(completed + 1, total), total }
       : null,
-    terminal: delegated ?? resolveRunTerminalKey({ ...args.run, status }),
+    terminal,
     elapsedMs: elapsedMs(args.run, live, args.now),
     live,
   };
