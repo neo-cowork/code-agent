@@ -27,8 +27,14 @@ function reconnectExit(userMessage: string): ConnectorExit {
   };
 }
 
-function remindersAccessExit(reason: 'status-unchecked' | 'access-probe-denied', copy: ReconnectCopy): ConnectorExit {
-  const userMessage = reason === 'status-unchecked' ? copy.remindersUnchecked : copy.remindersDenied;
+function connectorAccessExit(
+  connectorId: string,
+  reason: 'status-unchecked' | 'access-probe-denied',
+  copy: ReconnectCopy,
+): ConnectorExit {
+  const userMessage = reason === 'status-unchecked'
+    ? (connectorId === 'mail' ? copy.mailUnchecked : copy.remindersUnchecked)
+    : copy.remindersDenied;
   return {
     userMessage,
     error: `${CONNECTOR_EXIT_PREFIX}${userMessage}” Translate only that sentence for another user language (navigation: ${ENTRY_EN}, action: Check and authorize when prompted). `
@@ -92,6 +98,7 @@ export function withConnectorReconnectGuidance<T>(toolName: string, result: Tool
     return result;
   }
   const remindersRead = toolName === 'reminders';
+  const mailRead = toolName === 'mail';
   const nonDarwin = process.platform !== 'darwin';
   const isPlatformUnsupported = (!result.ok && result.code === 'unavailable')
     || (status?.connected === false && isPlatformDetailCode(status.detailCode))
@@ -102,9 +109,9 @@ export function withConnectorReconnectGuidance<T>(toolName: string, result: Tool
   const reason = isPlatformUnsupported ? 'platform-unsupported'
     : !result.ok && result.code === 'NOT_INITIALIZED' ? 'not-enabled-or-registered'
     : remindersRead && !result.ok && result.code === 'not_authorized' && result.meta?.accessProbeDenied === true ? 'access-probe-denied'
-    : toolName === 'mail' && !result.ok && result.code === 'not_authorized' ? 'automation-denied'
+    : mailRead && !result.ok && result.code === 'not_authorized' ? 'automation-denied'
     : !result.ok && result.code === 'not_authorized' ? 'not-authorized'
-    : remindersRead && status?.connected === false && !status.unavailable && status.readiness === 'unchecked' ? 'status-unchecked'
+    : (remindersRead || mailRead) && status?.connected === false && !status.unavailable && status.readiness === 'unchecked' ? 'status-unchecked'
     : status?.connected === false ? 'status-not-connected' : undefined;
   if (!reason) return result;
   logger.warn(
@@ -117,7 +124,7 @@ export function withConnectorReconnectGuidance<T>(toolName: string, result: Tool
   const notConnected = reason === 'not-enabled-or-registered' || (reason === 'status-not-connected' && status?.unavailable === true);
   const copy = getConnectorReconnectCopy(locale);
   const exit = reason === 'platform-unsupported' ? platformUnsupportedExit(connectorId, locale)
-    : reason === 'status-unchecked' || reason === 'access-probe-denied' ? remindersAccessExit(reason, copy)
+    : reason === 'status-unchecked' || reason === 'access-probe-denied' ? connectorAccessExit(connectorId, reason, copy)
     : notConnected ? notConnectedExit(connectorId, copy) : reconnectExit(copy.reconnect);
   if (result.ok) {
     // 输出只留事实；给模型的指引放 meta.modelGuidance（经 serializeToolResultsForModel 仍进模型 JSON）。

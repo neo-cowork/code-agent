@@ -20,6 +20,7 @@ const ALL_SCENARIOS = [
   'say_gap',
   'classifier_fault_injection',
   'interrupt_classification',
+  'turn_taking',
   'approval_notice',
 ] as const;
 type ScenarioName = typeof ALL_SCENARIOS[number];
@@ -271,6 +272,60 @@ async function localInterruptReport(): Promise<ScenarioReport> {
       human_score: human.evidence.score, human_cancel: human.decision.cancel,
     },
     failures: [!tvPass ? 'television speech was not held' : '', !humanPass ? 'addressed human speech did not interrupt' : ''].filter(Boolean),
+  };
+}
+
+interface TurnTakingFixture {
+  floors: { backchannelResumeRate: number; bystanderHoldRate: number; interruptAcceptRate: number };
+  backchannelDurationMs: number;
+  backchannels: string[];
+  bystanders: Array<{ text: string; durationMs: number }>;
+  interrupts: Array<{ text: string; durationMs: number; playedMs: number; sessionId: string }>;
+}
+
+/**
+ * 插话判定用例集（口径对齐 AmphionLive：附和续讲率 / 打断接住率），只喂生产判定函数。
+ * 每条用例单独一个候选、不带此前候选，量的是「这一句本身」判得对不对，不混进连发证据。
+ */
+async function localTurnTakingReport(): Promise<ScenarioReport> {
+  const { evaluateVoiceInterruptDecision } = await import('../../../src/host/services/voice/voiceInterruptDecision');
+  const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures/turnTaking.json'), 'utf8')) as TurnTakingFixture;
+  const judge = (text: string, durationMs: number, playedMs: number) => {
+    const candidate = { id: 'eval', startedAt: 1_700_000_000_000, durationMs, playedMs, decided: false, responseRequested: false };
+    return evaluateVoiceInterruptDecision({
+      candidate, candidates: [candidate], assistantPlaying: true, text, stage: 'final', speakerMismatch: false,
+    }).decision;
+  };
+  const rate = (hits: number, total: number) => (total ? Math.round((hits / total) * 1000) / 1000 : 0);
+  const bcMissed = fixture.backchannels.filter((text) => judge(text, fixture.backchannelDurationMs, 5_000).cancel);
+  const bystanderMissed = fixture.bystanders.filter((item) => judge(item.text, item.durationMs, 5_000).cancel).map((item) => item.text);
+  const interruptMissed: string[] = [];
+  const missedBy: Record<string, number> = {};
+  for (const item of fixture.interrupts) {
+    const decision = judge(item.text, item.durationMs, item.playedMs);
+    if (decision.cancel) continue;
+    interruptMissed.push(item.text);
+    missedBy[decision.classification] = (missedBy[decision.classification] ?? 0) + 1;
+  }
+  const metrics = {
+    backchannel_resume_rate: rate(fixture.backchannels.length - bcMissed.length, fixture.backchannels.length),
+    bystander_hold_rate: rate(fixture.bystanders.length - bystanderMissed.length, fixture.bystanders.length),
+    interrupt_accept_rate: rate(fixture.interrupts.length - interruptMissed.length, fixture.interrupts.length),
+    cases: fixture.backchannels.length + fixture.bystanders.length + fixture.interrupts.length,
+    ...Object.fromEntries(Object.entries(missedBy).map(([key, count]) => [`interrupt_missed_as_${key}`, count])),
+  };
+  const failures = [
+    metrics.backchannel_resume_rate < fixture.floors.backchannelResumeRate ? `附和被当成打断：${bcMissed.join('、')}` : '',
+    metrics.bystander_hold_rate < fixture.floors.bystanderHoldRate ? `旁人声音打断了助手：${bystanderMissed.join('、')}` : '',
+    metrics.interrupt_accept_rate < fixture.floors.interruptAcceptRate
+      ? `打断接住率 ${metrics.interrupt_accept_rate} 低于下限 ${fixture.floors.interruptAcceptRate}；没接住的前 5 条：${interruptMissed.slice(0, 5).join(' | ')}` : '',
+  ].filter(Boolean);
+  return {
+    name: 'turn_taking', mode: 'production-local', calls: 0,
+    passed: failures.length === 0,
+    baseline: `三项比率不低于 fixtures/turnTaking.json 的 floors（附和 ${fixture.floors.backchannelResumeRate} / 旁人 ${fixture.floors.bystanderHoldRate} / 打断 ${fixture.floors.interruptAcceptRate}）；对照 AmphionLive-1.0-9B 附和续讲 0.929、打断接住 0.88`,
+    metrics,
+    failures,
   };
 }
 
@@ -545,6 +600,7 @@ async function main() {
   }
 
   if (options.selected.includes('interrupt_classification')) scenarioReports.push(await localInterruptReport());
+  if (options.selected.includes('turn_taking')) scenarioReports.push(await localTurnTakingReport());
   if (options.selected.includes('approval_notice')) scenarioReports.push(await localApprovalReport());
   if (options.selected.includes('classifier_fault_injection')) scenarioReports.push(localClassifierFaultReport());
 

@@ -403,21 +403,30 @@ function isMachineCancelledApproval(metadata: Record<string, unknown> | null | u
 }
 
 /**
- * 被新消息取代：落库结果带 staleIntent（staleIntentSteer 写入）；直播的 tool_call_end 不带它，
- * 取代只在 permission_request 的 decision 'superseded' 里，渲染层按会话记在 resolvedPermissionRequests。
+ * staleIntent 标记整批结果，落库后还要确认是机器取消的审批。
+ * 直播的 tool_call_end 不带 staleIntent，从 resolvedPermissionRequests 读取单步的 'superseded' 决定。
  * 只查正在看的会话：宿主只在会话内保证 toolCallId 唯一（toolCallIdUniqueness.ts），别的会话可能重名。
- * 其余取消从结果里看不出是不是整次运行停了，只说这一步取消了，不用「本次运行已取消」。
  */
+function isSupersededToolCall(
+  metadata: Record<string, unknown> | null | undefined,
+  toolCallId: string | undefined,
+): boolean {
+  if (metadata?.staleIntent === true && isMachineCancelledApproval(metadata)) return true;
+  if (toolCallId === undefined) return false;
+  const sessionId = useSessionStore.getState?.()?.currentSessionId;
+  return sessionId != null && (useAppStore.getState?.()?.resolvedPermissionRequests?.[sessionId] ?? []).some(
+    (request) => request.parentToolUseId === toolCallId && request.decision === 'superseded',
+  );
+}
+
 function machineCancelledApprovalReason(
   metadata: Record<string, unknown> | null | undefined,
   toolCallId: string | undefined,
   t: Translations,
 ): string {
-  const sessionId = toolCallId === undefined ? null : useSessionStore.getState().currentSessionId;
-  const superseded = metadata?.staleIntent === true || (sessionId !== null
-    && (useAppStore.getState().resolvedPermissionRequests[sessionId] ?? []).some((request) => (
-      request.parentToolUseId === toolCallId && request.decision === 'superseded')));
-  return superseded ? t.decisionCard.permission.settledSuperseded : t.toolStepHumanize.cancelledWhileAwaitingApproval;
+  return isSupersededToolCall(metadata, toolCallId)
+    ? t.decisionCard.permission.settledSuperseded
+    : t.toolStepHumanize.cancelledWhileAwaitingApproval;
 }
 
 /**
@@ -434,7 +443,7 @@ export function humanizeToolError(
   toolName: string | undefined,
   t: Translations,
   metadata?: Record<string, unknown> | null,
-  /** 直播结果不带 staleIntent，认取代要靠调用 id 对上已决存证；拿不到时只认落库标记。 */
+  /** 直播结果按调用 id 对上已决存证。刷新后只剩落库的结果。 */
   toolCallId?: string,
 ): HumanizedToolError | null {
   if (isRemindersReadAuthorizationFailure(toolName, metadata)) {
@@ -826,9 +835,11 @@ export function buildToolErrorActions(
   }
   const errorText = result.userMessage ?? resolveModelFacingErrorCopy(result, t) ?? (result.error
     || (typeof result.output === 'string' ? result.output : ''));
+  const supersededBeforeExecution = result.metadata?.executionStarted === false
+    && isSupersededToolCall(result.metadata, result.toolCallId || toolCall.id);
   return {
     show: true,
     errorText,
-    canRetry: typeof messageId === 'string' && messageId.length > 0,
+    canRetry: typeof messageId === 'string' && messageId.length > 0 && !supersededBeforeExecution,
   };
 }

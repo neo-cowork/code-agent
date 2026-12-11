@@ -15,7 +15,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import React from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../src/host/services/infra/logger', () => {
@@ -83,7 +83,6 @@ import {
 import { applyPermissionQueueEvent } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
-import { ToolDetails } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/ToolDetails';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
@@ -174,7 +173,7 @@ async function startPendingDelete(toolCallId: string, island?: OrchestratorPermi
 }
 
 /** useTurnProjection 的 pushToolCallNode 同一套字段映射。 */
-function toolNode(toolCallId: string, result: ToolResult): TraceNode {
+function toolNode(toolCallId: string, result: ToolResult, args: ToolCall['arguments']): TraceNode {
   return {
     id: `assistant-1-tc-${toolCallId}`,
     messageId: 'assistant-1',
@@ -184,7 +183,7 @@ function toolNode(toolCallId: string, result: ToolResult): TraceNode {
     toolCall: {
       id: toolCallId,
       name: 'Bash',
-      args: { command: `rm ${toolCallId}.txt`, description: `Delete ${toolCallId}.txt` },
+      args,
       result: result.output || result.error,
       success: result.success,
       duration: result.duration,
@@ -193,18 +192,54 @@ function toolNode(toolCallId: string, result: ToolResult): TraceNode {
   };
 }
 
-/** 渲染真实 ToolStepGroup，取这一步的组头和原因行（组头 data-testid 的兄弟节点）。 */
-function renderStep(toolCallId: string, result: ToolResult, lang: 'zh' | 'en'): { head: string; reason: string; text: string } {
+/** 渲染真实 ToolStepGroup，取这一步的组头和原因行（组头 data-testid 的兄弟节点），并展开取 ToolDetails 详情面板自身节点。 */
+function renderStep(
+  toolCallId: string,
+  result: ToolResult,
+  lang: 'zh' | 'en',
+  args = { command: `rm ${toolCallId}.txt`, description: `Delete ${toolCallId}.txt` },
+) {
   i18nState.lang = lang;
-  const { container, unmount } = render(<ToolStepGroup nodes={[toolNode(toolCallId, result)]} sessionId={SESSION} />);
-  const head = container.querySelector('[data-testid="tool-group-head-label"]');
+  const { container, getByTestId, unmount } = render(
+    <ToolStepGroup nodes={[toolNode(toolCallId, result, args)]} sessionId={SESSION} />,
+  );
+  const head = getByTestId('tool-group-head-label');
   const step = {
-    head: head?.textContent ?? '',
-    reason: head?.nextElementSibling?.textContent ?? '',
+    head: head.textContent ?? '',
+    reason: head.nextElementSibling?.textContent ?? '',
     text: container.textContent ?? '',
   };
+  if (head.closest('[aria-expanded]')?.getAttribute('aria-expanded') === 'false') fireEvent.click(head);
+  const row = getByTestId('tool-call-row-Bash');
+  fireEvent.click(row);
+  expect(row.getAttribute('aria-expanded')).toBe('true');
+  const panel = row.parentElement?.lastElementChild;
+  const copyBtn = getByTestId('tool-error-copy');
+  expect(panel).not.toBe(row);
+  expect(panel?.contains(copyBtn)).toBe(true);
+  const details = {
+    text: panel!.textContent ?? '',
+    copy: Boolean(panel!.querySelector('[data-testid="tool-error-copy"]')),
+    retry: Boolean(panel!.querySelector('[data-testid="tool-error-retry"]')),
+  };
   unmount();
-  return step;
+  return { ...step, details };
+}
+
+async function persistSteeredResults(toolCalls: ToolCall[], toolResults: ToolResult[]) {
+  const persisted: Message[] = [];
+  await settleSteerDuringToolExecution({
+    ctx: { onEvent: () => undefined } as unknown as RuntimeContext,
+    contextAssembly: {
+      generateId: () => 'tool-message-1',
+      addAndPersistMessage: async (message) => { persisted.push(message); },
+      pushPersistentSystemContext: () => undefined,
+    },
+    toolResults,
+    toolCalls,
+    applyDeferredSkillActivations: () => undefined,
+  });
+  return persisted[0]?.toolResults ?? [];
 }
 
 beforeAll(() => {
@@ -268,33 +303,20 @@ describe('改向作废第二张删除卡（/interrupt → supersedeForegroundInt
     expect(enLive.text).not.toContain('The approval was denied');
 
     // 展开这一步的详情卡：带调用 id（tool_call_end 的 toolCallId）也认得直播取代，不补「可以重试一次」。
-    const liveCall: ToolCall = { id: 'call-delete-2', name: 'Bash', arguments: { command: 'rm call-delete-2.txt' }, result: { ...live, toolCallId: 'call-delete-2' } };
-    for (const [lang, table] of [['zh', zh], ['en', en]] as const) {
-      i18nState.lang = lang;
-      const card = render(<ToolDetails toolCall={liveCall} />);
-      const cardText = card.container.textContent ?? '';
+    for (const [{ details }, table] of [[zhLive, zh], [enLive, en]] as const) {
+      const cardText = details.text;
       expect(cardText).toContain(table.toolStepHumanize.notRunPrefix);
       expect(cardText).toContain(table.decisionCard.permission.settledSuperseded);
+      expect(cardText).not.toContain(table.toolStepHumanize.cancelledWhileAwaitingApproval);
       expect(cardText).not.toContain(table.rendererHumanPipe.toolDetails.genericErrorDetail);
       expect(cardText).not.toContain(table.outcomeWords['failed-approval-denied'].timeline.reason);
-      card.unmount();
+      expect(details.copy).toBe(true);
+      expect(details.retry).toBe(false);
     }
 
     // 落库：同一轮里改向被检测到，staleIntentSteer 把这批结果加 staleIntent 再写进对话记录。
-    const persisted: Message[] = [];
     const call: ToolCall = { id: 'call-delete-2', name: 'Bash', arguments: { command: 'rm call-delete-2.txt' } };
-    await settleSteerDuringToolExecution({
-      ctx: { onEvent: () => undefined } as unknown as RuntimeContext,
-      contextAssembly: {
-        generateId: () => 'tool-message-1',
-        addAndPersistMessage: async (message) => { persisted.push(message); },
-        pushPersistentSystemContext: () => undefined,
-      },
-      toolResults: [{ ...live, toolCallId: 'call-delete-2' }],
-      toolCalls: [call],
-      applyDeferredSkillActivations: () => undefined,
-    });
-    const stored = persisted[0]?.toolResults?.[0];
+    const [stored] = await persistSteeredResults([call], [{ ...live, toolCallId: call.id }]);
     expect(stored?.metadata).toMatchObject({ staleIntent: true, denialSource: 'cancelled', executionStarted: false });
 
     // 刷新页面后已决存证没了，只剩落库结果。
@@ -306,6 +328,79 @@ describe('改向作废第二张删除卡（/interrupt → supersedeForegroundInt
     const enStored = renderStep('call-delete-2', stored!, 'en');
     expect(enStored.reason).toBe('Superseded by your new message');
     expect(enStored.text).not.toContain('The approval was denied');
+    for (const [{ details }, table] of [[zhStored, zh], [enStored, en]] as const) {
+      expect(details.text).toContain(table.toolStepHumanize.notRunPrefix);
+      expect(details.text).toContain(table.decisionCard.permission.settledSuperseded);
+      expect(details.text).not.toContain(table.toolStepHumanize.cancelledWhileAwaitingApproval);
+      expect(details.copy).toBe(true);
+      expect(details.retry).toBe(false);
+    }
+  });
+
+  it('keeps retry for a command that ran and failed in a steered batch', async () => {
+    const id = 'call-executed-failure';
+    const args = { command: 'cat missing-weekly-report.txt', description: 'Read the weekly report' };
+    const executor = new ToolExecutor({ workingDirectory: workspace, requestPermission: async () => true });
+    executor.setAuditEnabled(false);
+    const live = await executor.execute('Bash', args, { sessionId: SESSION, currentToolCallId: id });
+    expect(live).toMatchObject({ success: false, metadata: { executionStarted: true } });
+
+    const [stored] = await persistSteeredResults(
+      [{ id, name: 'Bash', arguments: args }],
+      [{ ...live, toolCallId: id }],
+    );
+    expect(stored).toMatchObject({ success: false, metadata: { executionStarted: true, staleIntent: true } });
+    expect(renderStep(id, stored!, 'en', args).details.retry).toBe(true);
+  });
+
+  it('keeps retry for the denied step when a later step in the same steered batch is superseded', async () => {
+    const denied = await startPendingDelete('call-batch-denied');
+    expect(denied.island.handlePermissionResponse(denied.request.id, 'deny')).toBe('delivered');
+    useAppStore.getState().recordPermissionDecision(denied.request, 'deny', SESSION);
+    const deniedResult = await denied.result;
+
+    const superseded = await startPendingDelete('call-batch-superseded', denied.island, denied.events, denied.ledger);
+    supersedeForegroundInteractiveApprovals(SESSION);
+    const supersededResult = await superseded.result;
+    expect(useAppStore.getState().resolvedPermissionRequests[SESSION]).toEqual([
+      expect.objectContaining({ parentToolUseId: denied.toolCallId, decision: 'deny' }),
+      expect.objectContaining({ parentToolUseId: superseded.toolCallId, decision: 'superseded' }),
+    ]);
+
+    const calls = [denied, superseded].map(({ toolCallId, target }) => ({
+      id: toolCallId,
+      name: 'Bash',
+      arguments: { command: `rm ${path.basename(target)}` },
+    }));
+    const [storedDenial, storedSupersession] = await persistSteeredResults(calls, [
+      { ...deniedResult, toolCallId: denied.toolCallId },
+      { ...supersededResult, toolCallId: superseded.toolCallId },
+    ]);
+    expect(storedDenial).toMatchObject({
+      success: false,
+      metadata: { staleIntent: true, denialSource: 'user', executionStarted: false },
+    });
+    expect(storedSupersession).toMatchObject({
+      success: false,
+      metadata: { staleIntent: true, denialSource: 'cancelled', executionStarted: false },
+    });
+    for (const { target } of [denied, superseded]) {
+      expect(fs.readFileSync(target, 'utf8')).toBe('old draft');
+    }
+
+    useAppStore.setState({ resolvedPermissionRequests: {} });
+    for (const [lang, table] of [['zh', zh], ['en', en]] as const) {
+      const deniedDetails = renderStep(denied.toolCallId, storedDenial!, lang).details;
+      expect(deniedDetails.text).toContain(table.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(deniedDetails.text).not.toContain(table.decisionCard.permission.settledSuperseded);
+      expect(deniedDetails.retry).toBe(true);
+
+      const supersededDetails = renderStep(superseded.toolCallId, storedSupersession!, lang).details;
+      expect(supersededDetails.text).toContain(table.toolStepHumanize.notRunPrefix);
+      expect(supersededDetails.text).toContain(table.decisionCard.permission.settledSuperseded);
+      expect(supersededDetails.text).not.toContain(table.toolStepHumanize.cancelledWhileAwaitingApproval);
+      expect(supersededDetails.retry).toBe(false);
+    }
   });
 });
 
@@ -335,6 +430,8 @@ describe('整岛解除（drainPendingPermissions）：Stop 与新 run 注册时�
     expect(enStep.reason).toBe(en.toolStepHumanize.cancelledWhileAwaitingApproval);
     expect(enStep.text).not.toContain('The approval was denied');
     expect(enStep.text).not.toContain('This run was cancelled');
+    expect(enStep.details.text).toContain(en.toolStepHumanize.cancelledWhileAwaitingApproval);
+    expect(enStep.details.retry).toBe(true);
   });
 
   it('同会话新 run 注册新岛（registerForegroundPermissionIsland）整岛解除上一座岛：同样说这一步取消了', async () => {
@@ -390,6 +487,8 @@ describe('单条解除（cancelPendingRequest）与真人拒绝', () => {
     expect(zhStep.text).not.toContain(zh.toolStepHumanize.cancelledWhileAwaitingApproval);
     const enStep = renderStep('call-user-denied', live, 'en');
     expect(enStep.reason).toBe(`The approval was denied. ${en.decisionCard.permission.deniedNextStep}`);
+    expect(enStep.details.text).toContain(en.outcomeWords['failed-approval-denied'].timeline.reason);
+    expect(enStep.details.retry).toBe(true);
     expect(fs.existsSync(pending.target)).toBe(true);
   });
 });

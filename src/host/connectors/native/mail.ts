@@ -88,6 +88,9 @@ let mailProbeListEmpty = false;
 // so a revoke or reset while it was closed looks exactly like a grant that still stands. The ready record is kept
 // but withheld until the system confirms the grant again or a Check answers for real.
 let mailGrantUnconfirmed = false;
+// Distinguish a timeout while Automation was already granted (Mail hung / modal dialog) from a pre-grant
+// timeout (unanswered Automation prompt) so passive `granted` only promotes the latter.
+let mailTimeoutWhileGranted = false;
 
 function clearMailReadinessState(): void {
   mailReadiness = initialMailReadiness();
@@ -96,6 +99,24 @@ function clearMailReadinessState(): void {
   mailProbeCheckedAt = undefined;
   mailProbeListEmpty = false;
   mailGrantUnconfirmed = false;
+  mailTimeoutWhileGranted = false;
+}
+
+function markMailReadReady(noAccessibleAccounts?: boolean): void {
+  mailReadiness = 'ready';
+  mailGrantUnconfirmed = false;
+  mailTimeoutWhileGranted = false;
+  mailProbeCheckedAt = Date.now();
+  mailProbeDetailCode = undefined;
+  mailProbeErrorCode = undefined;
+  if (noAccessibleAccounts !== undefined) {
+    mailProbeListEmpty = noAccessibleAccounts;
+  }
+}
+
+/** A passed check whose latest passive reading could not confirm the grant. Status looks unchecked. */
+export function isMailGrantWithheld(): boolean {
+  return mailReadiness === 'ready' && mailGrantUnconfirmed;
 }
 
 export function resetMailConnectorReadiness(): void {
@@ -114,9 +135,11 @@ async function syncMailPassiveAuthorization(): Promise<void> {
     mailProbeErrorCode = 'not_authorized';
     mailProbeListEmpty = false;
     mailGrantUnconfirmed = false;
+    mailTimeoutWhileGranted = false;
     return;
   }
   if (status === 'undecided') {
+    mailTimeoutWhileGranted = false;
     if (mailReadiness === 'ready' || mailProbeDetailCode === 'automation_not_authorized') {
       clearMailReadinessState();
     }
@@ -129,8 +152,19 @@ async function syncMailPassiveAuthorization(): Promise<void> {
   }
   if (status === 'granted') {
     mailGrantUnconfirmed = false;
-    if (mailProbeDetailCode === 'automation_not_authorized') {
-      clearMailReadinessState();
+    if (
+      mailReadiness === 'unchecked'
+      || (
+        mailReadiness === 'failed'
+        && (mailProbeDetailCode === 'automation_not_authorized' || (mailProbeDetailCode === 'timeout' && !mailTimeoutWhileGranted))
+      )
+    ) {
+      mailReadiness = 'ready';
+      mailProbeCheckedAt = Date.now();
+      mailProbeDetailCode = undefined;
+      mailProbeErrorCode = undefined;
+      mailProbeListEmpty = false;
+      mailTimeoutWhileGranted = false;
     }
   }
 }
@@ -445,19 +479,16 @@ async function probeMailAccess(): Promise<MailAccountItem[]> {
     throw new Error('Mail connector is only available on macOS.');
   }
 
+  const passiveBeforeProbe = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.mail);
   try {
     const accounts = await listAccounts();
-    mailReadiness = 'ready';
-    mailGrantUnconfirmed = false;
-    mailProbeCheckedAt = Date.now();
-    mailProbeDetailCode = undefined;
-    mailProbeErrorCode = undefined;
-    mailProbeListEmpty = accounts.length === 0;
+    markMailReadReady(accounts.length === 0);
     return accounts;
   } catch (error) {
     mailReadiness = 'failed';
     mailProbeCheckedAt = Date.now();
     mailProbeDetailCode = probeFailureDetailCode(error, 'Mail');
+    mailTimeoutWhileGranted = mailProbeDetailCode === 'timeout' && passiveBeforeProbe === 'granted';
     logger.warn('Mail access probe failed', { detail: appleScriptFailureLogDetail(error) });
     mailProbeErrorCode = mailProbeDetailCode === 'automation_not_authorized' ? 'not_authorized' : undefined;
     throw error;
@@ -777,6 +808,7 @@ export const mailConnector: Connector = {
         };
       case 'list_accounts': {
         const accounts = await listAccounts();
+        markMailReadReady(accounts.length === 0);
         return {
           data: accounts,
           summary: accounts.length > 0 ? `找到 ${accounts.length} 个邮件账户` : '没有找到可访问的邮件账户',
@@ -784,6 +816,7 @@ export const mailConnector: Connector = {
       }
       case 'list_mailboxes': {
         const mailboxes = await listMailboxes(payload);
+        markMailReadReady();
         return {
           data: mailboxes,
           summary: mailboxes.length > 0 ? `找到 ${mailboxes.length} 个邮箱` : '没有找到可访问的邮箱',
@@ -796,6 +829,7 @@ export const mailConnector: Connector = {
       }
       case 'list_messages': {
         const messages = await listMessages(payload);
+        markMailReadReady();
         return {
           data: messages,
           summary: messages.length > 0 ? `找到 ${messages.length} 封邮件` : '没有找到匹配的邮件',
@@ -803,6 +837,7 @@ export const mailConnector: Connector = {
       }
       case 'read_message': {
         const message = await readMessage(payload);
+        markMailReadReady();
         return {
           data: message,
           summary: `读取邮件：${message.subject}`,
