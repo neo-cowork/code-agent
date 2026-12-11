@@ -171,13 +171,16 @@ export function makeAiSdkFetch(
   const signal = init?.signal ?? request?.signal;
   const dropRejectedReasoningEffort = options?.dropRejectedReasoningEffort === true;
   let reasoningKey: string | null = null;
+  // SSE 报错只点名某一档（如 high 不收、low/medium 收），按「url+model+档位」记，别连累其他档位。
+  let reasoningEffortKey: string | null = null;
   let sentReasoningEffort = false;
   if (dropRejectedReasoningEffort) {
     const json = parseJsonObject(body);
     if (json) {
       reasoningKey = reasoningTargetKey(url, json);
+      reasoningEffortKey = `${reasoningKey}\u0000${String(json.reasoning_effort)}`;
       const hasField = Object.prototype.hasOwnProperty.call(json, 'reasoning_effort');
-      if (hasField && rejectedReasoningEffortTargets.has(reasoningKey)) {
+      if (hasField && (rejectedReasoningEffortTargets.has(reasoningKey) || rejectedReasoningEffortTargets.has(reasoningEffortKey))) {
         body = withoutReasoningEffort(json);
       } else {
         sentReasoningEffort = hasField;
@@ -274,7 +277,7 @@ export function makeAiSdkFetch(
       discardResponseStream(response.data);
       const json = parseJsonObject(body);
       response = await send(json ? withoutReasoningEffort(json) : body);
-      if (response.status < 400) rejectedReasoningEffortTargets.add(reasoningKey);
+      if (response.status < 400 && reasoningEffortKey) rejectedReasoningEffortTargets.add(reasoningEffortKey);
     } else {
       const peeked = first;
       const source = response.data;

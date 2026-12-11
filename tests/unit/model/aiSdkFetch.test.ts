@@ -232,6 +232,16 @@ describe('makeAiSdkFetch reasoning_effort strip-retry', () => {
     await (await fetchFn(url, init)).text();
     expect(seen).toHaveLength(3);
     expect(Object.prototype.hasOwnProperty.call(JSON.parse(String(seen[2])), 'reasoning_effort')).toBe(false);
+
+    // 报错只点名 high：同一模型发 low 仍要带上字段（端点支持 low，丢了会退回默认 xhigh）。
+    axiosFn.mockImplementation(async (config: { data?: unknown }) => {
+      seen.push(config.data);
+      return sseOk('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n');
+    });
+    const lowBody = JSON.stringify({ ...JSON.parse(relayBody('m-sse-err')), reasoning_effort: 'low' });
+    await (await fetchFn(url, { ...init, body: lowBody })).text();
+    expect(seen).toHaveLength(4);
+    expect(JSON.parse(String(seen[3])).reasoning_effort).toBe('low');
   });
 
   it('passes a normal 200 SSE stream through untouched and leaves unrelated SSE errors alone', async () => {
