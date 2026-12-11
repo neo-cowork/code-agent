@@ -251,7 +251,7 @@ export async function executeDelegateTask(
     });
     queueWhenFull = reply.authorized;
     if (!reply.authorized) {
-      ctx.logger?.warn('delegate_task queue_when_full ignored', {
+      ctx.logger.warn('delegate_task queue_when_full ignored', {
         reason: reply.reason,
         sessionId: session,
         runId: ctx.runId,
@@ -360,8 +360,8 @@ async function resolveOverflowChoiceInHost(
     });
     return { ok: true, output: content };
   }
-  // 本会话有选择卡被回答：早先未答的回执一并作废，不能再当授权。
-  closeOverflowReceipts(sessionId);
+  // 这件任务的选择卡已被回答：它的未答回执不能再当授权。
+  closeOverflowReceipts(sessionId, spawnInput);
   if (answer === card.declineLabel) {
     return { ok: true, output: card.declinedReceipt };
   }

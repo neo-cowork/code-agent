@@ -796,7 +796,7 @@ describe('delegate_task overflow choice in host', () => {
       promptMock.mockResolvedValueOnce(UNANSWERED);
       await handler.execute(taskArgs(3), userTurn(session, 'run-request', '在后台把会议纪要整理成周报'), allow);
       promptMock.mockResolvedValueOnce({ status: 'answered', response: { requestId: 'not-now', answers: { 任务已满: '暂不创建' } } });
-      await handler.execute(taskArgs(4), userTurn(session, 'run-again', '在后台做另一份汇总'), allow);
+      await handler.execute(taskArgs(3), userTurn(session, 'run-again', '再试一次周报'), allow);
       const replyTurn = userTurn(session, 'run-reply', '排队');
       promptMock.mockResolvedValueOnce(UNANSWERED);
 
@@ -858,6 +858,8 @@ describe('delegate_task overflow choice in host', () => {
       ['不要排队，直接替换任务1', 'negated'],
       ['排队，顺便把标题改成日报', 'with-another-request'],
       ['排队吗？', 'question'],
+      [`${'嗯'.repeat(40)}不排队`, 'repeated-prefix-within-cap'],
+      [`${'嗯'.repeat(200)}排队`, 'over-max-chars'],
     ])('a message that only mentions the instruction is not a Queue reply: %s', async (typed, id) => {
       const session = `session-queue-mentioned-${id}`;
       const handler = await fullSession(session);

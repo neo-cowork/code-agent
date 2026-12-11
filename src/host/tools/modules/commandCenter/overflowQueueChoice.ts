@@ -18,6 +18,7 @@
 // ============================================================================
 
 import {
+  OVERFLOW_QUEUE_REPLY_MAX_CHARS,
   OVERFLOW_RECEIPT_MAX_SESSIONS,
   OVERFLOW_RECEIPTS_PER_SESSION,
 } from '../../../../shared/constants/sessionCommandCenter';
@@ -62,12 +63,12 @@ const queueLabels = (['zh', 'en'] as const).map((locale) => escapeRegExp(
   buildBackgroundTaskOverflowQuestion({ locale, shortName: '', replaceableNames: [] }).queueLabel,
 ));
 
-// 整句只能是客气话 + 「排队」（含用户照回执原样带上的引号）+ 语气词 / 客套结尾。前后都钉死：
+// 整句只能是客气话 + 「排队」（含用户照回执原样带上的引号）+ 语气词 / 客套结尾。前后都钉死，且内部分支无嵌套量词：
 // 引用回执原话（请回复“排队”）、夹着别的请求、否定（不排队 / 先不排队）、疑问（排队吗）都对不上。
 const QUEUE_REPLY_RE = new RegExp(
-  String.raw`^(?:(?:好的?|行|可以|嗯+|请|那就?|麻烦|帮我|加入?|要|去|ok(?:ay)?|sure|yes|yeah|please|go ahead(?:\s+and)?)[，,、\s]*)*`
+  String.raw`^(?:(?:好的|好|行|可以|嗯|请|那就|那|麻烦|帮我|加入|加|要|去|okay|ok|sure|yes|yeah|please|go ahead and|go ahead)[，,、\s]*)*`
   + String.raw`["'“”‘’「」『』]?(?:${queueLabels.join('|')})["'“”‘’「」『』]?`
-  + String.raw`(?:[吧呀啊啦呗]|\s+(?:it|this|that|please|up))*(?:[，,。\s]*(?:谢谢|多谢|谢了|thanks?|thank you))?[。.!！～~\s]*$`,
+  + String.raw`(?:[吧呀啊啦呗]|\s+(?:it|this|that|please|up))*(?:[，,。\s]*(?:谢谢|多谢|谢了|thanks|thank you))?[。.!！～~\s]*$`,
   'iu',
 );
 
@@ -87,9 +88,9 @@ export function openOverflowReceipt(sessionId: string, receipt: OverflowReceipt)
   save(sessionId, [...kept, receipt].slice(-OVERFLOW_RECEIPTS_PER_SESSION));
 }
 
-/** 本会话有选择卡被回答（排队 / 替换 / 暂不创建）：早先未答的回执一律作废，不能隔轮再认。 */
-export function closeOverflowReceipts(sessionId: string): void {
-  save(sessionId, (receiptsBySession.get(sessionId) ?? []).filter((open) => open.consumedBy !== undefined));
+/** 这件任务的选择卡被回答了（排队 / 替换 / 暂不创建）：它的未答回执不能再当授权。 */
+export function closeOverflowReceipts(sessionId: string, task: TaskIdentity): void {
+  save(sessionId, (receiptsBySession.get(sessionId) ?? []).filter((open) => !sameTask(open, task)));
 }
 
 function sameTask(left: TaskIdentity, right: TaskIdentity): boolean {
@@ -107,7 +108,9 @@ export function takeOverflowReceiptForQueueReply(input: TaskIdentity & {
 }): QueueReplyDecision {
   const text = input.initiatingText?.trim();
   if (!text) return { authorized: false, reason: 'no-user-typed-turn' };
-  if (!QUEUE_REPLY_RE.test(text)) return { authorized: false, reason: 'turn-not-queue-reply' };
+  if (text.length > OVERFLOW_QUEUE_REPLY_MAX_CHARS || !QUEUE_REPLY_RE.test(text)) {
+    return { authorized: false, reason: 'turn-not-queue-reply' };
+  }
   const receipts = receiptsBySession.get(input.sessionId) ?? [];
   if (input.runId !== undefined) {
     const idempotent = receipts.findLast(

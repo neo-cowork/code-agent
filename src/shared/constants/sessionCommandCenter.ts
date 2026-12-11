@@ -315,6 +315,8 @@ export const TASK_STATUS_UNCHANGED_HINT = '任务状态与上次查询一致，�
  */
 export const OVERFLOW_RECEIPT_MAX_SESSIONS = 64;
 export const OVERFLOW_RECEIPTS_PER_SESSION = 8;
+/** 用户针对「任务已满」回执打字回「排队」时的整句字符上限；超长直接判非排队回复，不进正则。 */
+export const OVERFLOW_QUEUE_REPLY_MAX_CHARS = 80;
 
 /**
  * 去重提示里子代理行的标题宽度；与 backgroundSubagentTaskRows 全量行的截断宽度同值，
