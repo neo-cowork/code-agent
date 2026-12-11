@@ -84,13 +84,13 @@ function stripBlockquoteLines(text: string): string {
  * 剥完为空才回退成去掉标签的摘要正文。剥完仍为空 = 没东西要发，按安静处理不推。
  * alert 分支走 shared/cronRunDigest.extractCronAlertText（与完成系统通知共用同一提取，
  * N-CRON-RESTATE-HUMAN-WHEN-FU1）；快照正则复用 shared/constants 的 pattern source。
- * 个人技能任务只允许 alert 或摘要，剥掉引用行；没有可推的摘要时提示去应用内查看。
+ * 个人技能任务只允许 alert 或摘要，剥掉引用行。非空输入缺少可推正文时返回 null，
+ * 由通道出口生成打开应用的提示。
  */
-export function sanitizePushBody(rawWithDecisions: string, personalSkillPrompt?: string): string {
+export function sanitizePushBody(rawWithDecisions: string, personalSkillPush = false): string | null {
   // 逐事件决策标签（N-TRIGGER-OBSERVE-MODE）是台账数据，不进通道。
   const raw = stripCronOutcomeLine(rawWithDecisions.replace(CRON_EVENT_DECISION_BLOCK_PATTERN, ''));
   const alerts = extractCronAlertText(raw);
-  const personalSkillPush = personalSkillPrompt !== undefined;
   const alertBody = personalSkillPush ? stripBlockquoteLines(alerts) : alerts;
   if (alertBody) return alertBody;
   const snapshotBlocks = new RegExp(CRON_AGENT_SNAPSHOT.TAG_PATTERN.source, 'gi');
@@ -101,10 +101,7 @@ export function sanitizePushBody(rawWithDecisions: string, personalSkillPrompt?:
     .filter(Boolean);
   if (personalSkillPush) {
     const digest = stripBlockquoteLines(summaries.join('\n'));
-    if (digest || !withoutSnapshots.trim()) return digest;
-    return resolveCronReplyLanguage(personalSkillPrompt) === 'zh'
-      ? '任务已结束。请打开 Agent Neo 查看事项摘要。'
-      : 'The task has finished. Open Agent Neo to view the item summary.';
+    return digest || (withoutSnapshots.trim() ? null : '');
   }
   const plainBody = withoutSnapshots.replace(summaryBlocks, '').trim();
   return plainBody || summaries.join('\n');
@@ -478,10 +475,11 @@ async function pushCronResult(
   if (!result) return { delivered: false, note: 'empty-result' };
 
   const { action } = definition;
-  const personalSkillPrompt = action.type === 'agent' && normalizePersonalSkillIds(action.allowedPersonalSkillIds)?.length
-    ? action.prompt
-    : undefined;
-  const body = sanitizePushBody(extractPushText(result), personalSkillPrompt);
+  const personalSkillPush = action.type === 'agent' && Boolean(normalizePersonalSkillIds(action.allowedPersonalSkillIds)?.length);
+  const digest = sanitizePushBody(extractPushText(result), personalSkillPush);
+  const body = digest ?? (action.type === 'agent' && resolveCronReplyLanguage(action.prompt) === 'zh'
+    ? '任务已结束。请打开 Agent Neo 查看事项摘要。'
+    : 'The task has finished. Open Agent Neo to view the item summary.');
   if (!body) return { delivered: false, note: 'empty-body' };
   // 字面去重（免费路径，不受任何开关限制；借鉴 OWB scheduler.js:293「跟上次真推出去的比」）：
   // 正文与上次真推成功的一字不差就不推。判错最坏是少推一条重复内容，不是永远不知道。

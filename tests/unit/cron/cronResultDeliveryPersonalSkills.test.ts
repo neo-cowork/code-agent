@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CRON_MAIL_SYNC_FAILED_NOTICE_EN } from '../../../src/host/cron/cronAgentPrompt';
+import { withCronMailSyncPushNotice } from '../../../src/host/cron/cronMailSyncGate';
 import { deliverCronResultToChannel } from '../../../src/host/cron/cronResultDelivery';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 
@@ -58,6 +60,17 @@ describe('cron result delivery with personal skills', () => {
   ])('sends only the localized notice without a digest (%s)', async (prompt, notice) => {
     await expect(deliver(`${plainBody}\n${internalBlocks}`, prompt)).resolves.toMatchObject({ delivered: true, pushedBody: notice });
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith('account-1', 'oc_test', notice);
+  });
+
+  it.each([
+    ['summary', `${plainBody}\n${summary}`, `${CRON_MAIL_SYNC_FAILED_NOTICE_EN}\n\n${digest}`],
+    ['alert', `${plainBody}\n<cron_alert>\n> ${rawChat}\n${digest}\n</cron_alert>`, `${CRON_MAIL_SYNC_FAILED_NOTICE_EN}\n\n${digest}`],
+    ['no usable tag', `${plainBody}\n${internalBlocks}`, 'The task has finished. Open Agent Neo to view the item summary.'],
+  ])('handles a mail sync failure with %s', async (_case, result, expected) => {
+    const prompt = 'Summarize my WeChat messages.';
+    const pushText = withCronMailSyncPushNotice(result, { prompt, allowedPersonalSkillIds: ['wechat-local-query'] });
+    await expect(deliver(pushText, prompt)).resolves.toMatchObject({ delivered: true, pushedBody: expected });
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith('account-1', 'oc_test', expected);
   });
 
   it('sends the notice if both tags contain only blockquotes or metadata', async () => {
