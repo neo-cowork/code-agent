@@ -65,6 +65,9 @@ vi.mock('../../../src/host/tools/shell/dynamicDescription', () => ({
   generateBashDescription: () => Promise.resolve(null),
 }));
 
+import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
+import { createRunTraceContext } from '../../../src/host/telemetry/runTraceContext';
+import type { AgentLoopConfig } from '../../../src/host/agent/loopTypes';
 import { AgentLoop } from '../../../src/host/agent/agentLoop';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { getSandboxManager } from '../../../src/host/sandbox';
@@ -114,23 +117,62 @@ suite('named output directory survives resume / restart (real AgentLoop.run + re
     getPermissionModeManager().setSessionMode(sessionId, 'bypassPermissions', true);
   });
 
-  async function runTurn(text: string, command: string, extra: { isMeta?: boolean; sid?: string; delegationOrigin?: unknown } = {}) {
+  async function runTurn(text: string, command: string, extra: Pick<AgentLoopConfig, 'delegationOrigin' | 'historyVisibility' | 'unattendedTurn' | 'publishContextHealth' | 'runTraceContext'> & {
+    isMeta?: boolean; sid?: string; displayPrompt?: string;
+  } = {}) {
     probe.command = command;
-    const sid = extra.sid ?? sessionId;
+    const { sid = sessionId, isMeta, displayPrompt, ...config } = extra;
     const loop = new AgentLoop({
       modelConfig: { provider: 'mock', model: 'test-model', apiKey: 'test' },
       toolExecutor: {} as never,
-      messages: [{ id: `u-${++n}`, role: 'user', content: text, timestamp: 1, isMeta: extra.isMeta } as never],
+      messages: [{ id: `u-${++n}`, role: 'user', content: text, timestamp: 1, isMeta } as never],
       onEvent: vi.fn(),
       workingDirectory: workspace,
       sessionId: sid,
       enableHooks: false,
-      ...(extra.delegationOrigin ? { delegationOrigin: extra.delegationOrigin as never } : {}),
+      ...config,
     });
-    await loop.run(text);
+    await loop.run(text, displayPrompt);
     return probe.result;
   }
   const q = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+
+  it('authorizes a scaffolded visible turn using only the original directory directive', async () => {
+    const deck = path.join(outDir, `scaffold-${n}.pptx`);
+    const displayPrompt = `输出目录：${outDir}`;
+    const scaffolded = wrapWithTurnSystemContext([`输出目录：${workspace}`], displayPrompt);
+    const result = await runTurn(scaffolded, `printf 'deck' > ${q(deck)}`, { displayPrompt });
+
+    expect(probe.infos).toContainEqual({
+      message: 'Task output directory authorized',
+      meta: { sessionId, directory: outDir },
+    });
+    expect(result?.success, JSON.stringify(result)).toBe(true);
+    expect(fs.readFileSync(deck, 'utf8')).toBe('deck');
+  });
+
+  it.each(['recovered', 'meta source', 'hidden history', 'unattended', 'relayed', 'auxiliary'] as const)(
+    'does not mint a fresh grant for a scaffolded %s turn', async (kind) => {
+      const options = {
+        recovered: { runTraceContext: createRunTraceContext({
+          runId: 'recovered', sessionId, attempt: 2, ownerEpoch: 1, engine: 'test', processInstanceId: 'test',
+        }) },
+        'meta source': { isMeta: true },
+        'hidden history': { historyVisibility: 'meta' as const },
+        unattended: { unattendedTurn: true },
+        relayed: { delegationOrigin: { delegationId: 'relay', actionFingerprint: 'test' } },
+        auxiliary: { publishContextHealth: false },
+      }[kind];
+      const deck = path.join(outDir, `excluded-${n}.pptx`);
+      const displayPrompt = `输出目录：${outDir}`;
+      const scaffolded = wrapWithTurnSystemContext(['Host turn context'], displayPrompt);
+
+      await runTurn(scaffolded, `printf 'deck' > ${q(deck)}`, { displayPrompt, ...options });
+
+      expect(probe.infos.some((e) => e.message === 'Task output directory authorized')).toBe(false);
+      expect(fs.existsSync(deck)).toBe(false);
+    },
+  );
 
   it('path A: after a restart, a same-session follow-up overwrites the delivered file on the first Bash call', async () => {
     const deck = path.join(outDir, `deck-${n}.pptx`);
