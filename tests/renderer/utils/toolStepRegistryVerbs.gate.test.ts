@@ -75,8 +75,9 @@ const FALLBACK_ALLOWLIST = new Set<string>([
   'plan_recover_recent_work', 'plan_review', 'propose_role', 'propose_team_recipe',
   'qrcode_generate', 'recommend_capability', 'reminders', 'request_directory',
   'RequestDesignAutonomy', 'schedule_task', 'SessionManager', 'SkillCreate',
-  'sleep_until', 'task_output', 'terminal_open', 'terminal_wait', 'wake_noop',
-  'wake_on', 'wake_on_event', 'workflow', 'workflow_orchestrate',
+  'task_output', 'terminal_open', 'terminal_wait', 'wake_noop',
+  'workflow', 'workflow_orchestrate',
+  // sleep_until / wake_on / wake_on_event 已配「设好了唤醒…」步骤句（N-FIX-COMMAND-CENTER-SURFACE-NO-SELFWAKE-TOOLS），移出名单
 ]);
 
 function walkSchemaFiles(dir: string): string[] {

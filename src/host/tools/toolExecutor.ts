@@ -58,6 +58,7 @@ import type { NeoTagRunContext } from '../../shared/contract/tag';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import { createTraceBuilder } from '../security/decisionTraceBuilder';
 import { denyConcreteShellWritePath } from './shell/writePathPolicyDeny';
+import { rememberSteerWorkingDirectory } from '../agent/steerSupersedeRegistry';
 import { approvedSingleFileRmGrantForToolApproval } from './shell/approvedRmGrant';
 import { isApprovedRmVerifyProbe } from './shell/approvedRmVerifyProbe';
 import { getPluginIdForTool, getPluginOriginForTool } from '../plugins/pluginToolOrigin';
@@ -2485,6 +2486,9 @@ export class ToolExecutor {
       // 执行侧溯源随请求上抛（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：orchestratorPermissions
       // 记进「Approval request raised」日志后剥掉——不进 permission_request 事件/停车 payload。
       // skillBoundary 仅在执行边界提供 source 时记录它。
+      if (isBashToolName(policyToolName) && options.currentToolCallId) {
+        rememberSteerWorkingDirectory(options.currentToolCallId, bashWorkingDirectory);
+      }
       permissionRequest.origin = {
         ledgerOrigin: this.ledgerOrigin,
         ...(boundaryViolation ? {
