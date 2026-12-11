@@ -30,13 +30,13 @@ import { buildBackgroundTaskOverflowQuestion } from '../../../../shared/i18n/bac
  *   no-open-overflow-receipt       本轮之前没有可答的未答回执：从没出过卡、回执已被认过或作废。
  *   overflow-receipt-task-mismatch 有未答回执，但不是这件任务的（lane_key 与 submission_key 都不同）。
  */
-export type QueueWhenFullIgnoredReason =
+type QueueWhenFullIgnoredReason =
   | 'no-user-typed-turn'
   | 'turn-not-queue-reply'
   | 'no-open-overflow-receipt'
   | 'overflow-receipt-task-mismatch';
 
-export type QueueReplyDecision =
+type QueueReplyDecision =
   | { authorized: true; receiptId: string }
   | { authorized: false; reason: QueueWhenFullIgnoredReason };
 
