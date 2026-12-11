@@ -142,11 +142,12 @@ export function createSubagentToolRuntime(input: {
     // 也必须落到 context.permission.request，否则父级的 scripted 策略对它们是瞎的。
     forcePermissionHandler: context.forcePermissionHandler,
     telemetryCollector: context.telemetryCollector,
-    requestPermission: async (request) => {
-      const policyAlwaysConfirm = request.decisionTrace?.steps.some(
+    requestPermission: async (rawRequest) => {
+      const policyAlwaysConfirm = rawRequest.decisionTrace?.steps.some(
         (step) => step.layer === 'policy_enforcer' && step.rule === 'tools.always_confirm' && step.result === 'ask',
       ) === true;
-      const forceConfirm = request.forceConfirm === true || policyAlwaysConfirm;
+      const forceConfirm = rawRequest.forceConfirm === true || policyAlwaysConfirm;
+      const request = forceConfirm ? { ...rawRequest, forceConfirm: true } : rawRequest;
       const executorRetainedAsk = context.forcePermissionHandler === true
         || request.decisionTrace?.finalOutcome === 'ask';
       // 限流在 spawn 之后才置位，不能用构造时的 effectiveMode 决定免确认。
@@ -169,12 +170,7 @@ export function createSubagentToolRuntime(input: {
       // 已被停下的子代理（用户停止 / 审批被拒或收回后经 SpawnGuard abort）不再出新卡：同一条模型回复里排在后面的
       // 工具调用照样会走到这里，此时挂卡没人能应答、子代理也到不了收尾（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1 r1）。
       if (context.abortSignal?.aborted) return { approved: false, denialSource: 'cancelled' };
-      const result = await context.permission.request({
-        ...request,
-        ...(forceConfirm ? { forceConfirm: true } : {}),
-        sessionId: input.sessionId,
-        ...input.identity,
-      });
+      const result = await context.permission.request({ ...request, sessionId: input.sessionId, ...input.identity });
       // 只记真人的决定：批准看 approvalSource==='user'，拒绝只认显式的 denialSource==='user'（裸 false 来源不明，不记）。
       const agentId = input.identity.agentId;
       if (agentId && typeof result === 'object') {
