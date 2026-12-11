@@ -83,8 +83,8 @@ const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
 const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
 const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
-const ENGLISH_PATH_CLAUSE_START_RE =
-  /^(?:and|then|please) (?:add|check|compare|copy|edit|find|move|open|read|review|run|see|update|use) /i;
+const ENGLISH_PROSE_CLAUSE_START_RE =
+  /^(?:and|then|please|to|for|or|with) (?:(?:a|an|the) (?=[a-z])|(?!(?:a|an|the) )[a-z][a-z'-]* (?=\S))/;
 const PURE_PATH_JOINER_RE = /^(?:[\s,、]+|和|与|\band\b)+$/iu;
 
 function detectTitleLanguage(text: string): TitleLanguage {
@@ -114,9 +114,10 @@ function lookaheadSpacedPathContinuation(input: string, spaceIndex: number): Spa
   if (pos >= input.length || isTitlePathPrefixAt(input.slice(pos))) return null;
 
   while (pos < input.length) {
-    // A request can point to a relative path. Require an action after the joiner
-    // so directory names such as "Research and Development" still match.
-    if (ENGLISH_PATH_CLAUSE_START_RE.test(input.slice(pos))) return null;
+    // Stop before a lowercase English clause (e.g. `and summarize docs/notes.md`)
+    // while keeping Title-Case folder segments (`Research and Development`,
+    // `Plan then Review Notes`) intact.
+    if (ENGLISH_PROSE_CLAUSE_START_RE.test(input.slice(pos))) return null;
     const tokenStart = pos;
     while (pos < input.length) {
       const char = input[pos];
