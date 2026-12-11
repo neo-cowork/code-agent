@@ -139,4 +139,41 @@ describe('space catalog meta', () => {
     });
     expect(visible.map((group) => group.key)).toEqual(['__chats__']);
   });
+
+  it('hides archived unpromoted folder projects as well as archived spaces', () => {
+    const groups: WorkspaceGroup[] = [
+      {
+        key: 'project:proj_archived_folder',
+        name: '周报项目',
+        paths: ['/work/weekly'],
+        projectId: 'proj_archived_folder',
+        isUncategorized: false,
+        sessions: [],
+        latestActivityAt: 3,
+      },
+      {
+        key: 'project:proj_active_folder',
+        name: '活跃项目',
+        paths: ['/work/active'],
+        projectId: 'proj_active_folder',
+        isUncategorized: false,
+        sessions: [],
+        latestActivityAt: 2,
+      },
+      {
+        key: '__chats__',
+        name: '快速对话',
+        paths: [],
+        projectId: undefined,
+        isUncategorized: true,
+        sessions: [],
+        latestActivityAt: 1,
+      },
+    ];
+    const visible = hideArchivedCollaborationSpaces(groups, {
+      proj_archived_folder: { spacePromotedAt: null, status: 'archived' },
+      proj_active_folder: { spacePromotedAt: null, status: 'active' },
+    });
+    expect(visible.map((group) => group.key)).toEqual(['project:proj_active_folder', '__chats__']);
+  });
 });
