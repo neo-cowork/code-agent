@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { CronJobAction, CronJobDefinition } from '../../shared/contract/cron';
-import { CRON_PREAPPROVAL_CHANGED, type CronPreapprovalPreview } from '../../shared/cronPreapproval';
+import {
+  CRON_PREAPPROVAL_CHANGED,
+  parseCronPreapprovalConfirmation,
+  type CronPreapprovalPreview,
+} from '../../shared/cronPreapproval';
 import { getPolicyEngine, type PolicyRule } from '../permissions/policyEngine';
 import { matchingPreapprovalPhrases } from '../permissions/preapprovalPhrases';
 
@@ -11,6 +15,7 @@ type StoredCronAction = Pick<CronJobDefinition, 'action' | 'metadata'>;
 interface ConfirmedPrompt {
   fingerprint: string;
   rules: Array<{ id: string; phrases: string[] }>;
+  reviewedRuleIds?: string[];
 }
 
 function hash(value: unknown): string {
@@ -25,13 +30,25 @@ function hasSamePrompt(action: PromptAction, previous?: CronJobAction): boolean 
   return previous?.type === 'agent' && fingerprint(action) === fingerprint(previous);
 }
 
-function confirmedRuleIds(action: PromptAction, metadata: Record<string, unknown> | undefined): string[] {
+function storedPreapproval(action: PromptAction, metadata: Record<string, unknown> | undefined): {
+  confirmedIds: string[];
+  reviewedIds: string[];
+} {
   const confirmed = metadata?.[CONSENT_KEY] as Partial<ConfirmedPrompt> | undefined;
-  return confirmed?.fingerprint === fingerprint(action) && Array.isArray(confirmed.rules)
-    ? confirmed.rules.flatMap((rule) => typeof rule?.id === 'string' && Array.isArray(rule.phrases)
-      && rule.phrases.every((phrase) => typeof phrase === 'string' && action.prompt.includes(phrase))
-      ? [rule.id] : [])
-    : [];
+  if (confirmed?.fingerprint !== fingerprint(action) || !Array.isArray(confirmed.rules)) {
+    return { confirmedIds: [], reviewedIds: [] };
+  }
+  const rawConfirmedIds = confirmed.rules.flatMap((rule) => typeof rule?.id === 'string' && Array.isArray(rule.phrases)
+    && rule.phrases.every((phrase) => typeof phrase === 'string' && action.prompt.includes(phrase))
+    ? [rule.id] : []);
+  const reviewedIds = Array.isArray(confirmed.reviewedRuleIds)
+    ? [...new Set(confirmed.reviewedRuleIds.filter((id): id is string => typeof id === 'string'))]
+    : rawConfirmedIds;
+  const reviewedSet = new Set(reviewedIds);
+  return {
+    confirmedIds: rawConfirmedIds.filter((id) => reviewedSet.has(id)),
+    reviewedIds,
+  };
 }
 
 function matchingRules(action: PromptAction, rules: readonly PolicyRule[]) {
@@ -49,12 +66,17 @@ export function getCronPreapprovalReview(action: PromptAction, previous?: Stored
     fingerprint: fingerprint(action),
     rules: rules.map(({ id, phrases }) => ({ id, phrases })),
   };
+  const { confirmedIds: ruleIds } = storedPreapproval(action, previous?.metadata);
+  const samePrompt = hasSamePrompt(action, previous?.action);
+  const checked = samePrompt
+    ? rules.flatMap(({ id }, index) => (ruleIds.includes(id) ? [index] : []))
+    : [];
   const preview: CronPreapprovalPreview = {
     confirmation: hash(confirmed),
     rules: rules.map(({ rule, roleId, phrases }) => ({ rule, roleId, phrases })),
+    ...(checked.length ? { checked } : {}),
   };
-  const ruleIds = confirmedRuleIds(action, previous?.metadata);
-  const alreadyReviewed = hasSamePrompt(action, previous?.action) && rules.every(({ id }) => ruleIds.includes(id));
+  const alreadyReviewed = samePrompt && rules.every(({ id }) => ruleIds.includes(id));
   return { preview, confirmed, alreadyReviewed };
 }
 
@@ -70,10 +92,23 @@ export function cronPreapprovalMetadata(
     : undefined;
   if (action.type === 'agent' && confirmation !== undefined) {
     const review = getCronPreapprovalReview(action);
-    if (confirmation !== review.preview.confirmation && (confirmation !== null || review.confirmed.rules.length)) {
-      throw new Error(CRON_PREAPPROVAL_CHANGED);
+    if (confirmation === null) {
+      if (review.confirmed.rules.length) throw new Error(CRON_PREAPPROVAL_CHANGED);
+      confirmed = undefined;
+    } else {
+      const parsed = parseCronPreapprovalConfirmation(confirmation, review.confirmed.rules.length);
+      if (parsed?.hash !== review.preview.confirmation) {
+        throw new Error(CRON_PREAPPROVAL_CHANGED);
+      }
+      const selectedRules = parsed.selectedIndices.map((index) => review.confirmed.rules[index]);
+      confirmed = review.confirmed.rules.length
+        ? {
+          fingerprint: review.confirmed.fingerprint,
+          rules: selectedRules,
+          reviewedRuleIds: review.confirmed.rules.map(({ id }) => id),
+        }
+        : undefined;
     }
-    if (review.confirmed.rules.length) confirmed = review.confirmed;
   }
   if (confirmed) return { ...metadata, [CONSENT_KEY]: confirmed };
   if (!metadata || !Object.hasOwn(metadata, CONSENT_KEY)) return metadata;
@@ -82,10 +117,13 @@ export function cronPreapprovalMetadata(
 }
 
 export function cronRunPreapproval(action: PromptAction, metadata: Record<string, unknown> | undefined) {
-  const ruleIds = confirmedRuleIds(action, metadata);
+  const { confirmedIds, reviewedIds } = storedPreapproval(action, metadata);
+  const matched = matchingRules(action, getPolicyEngine().getRules());
+  const allMatchedReviewed = matched.every(({ id }) => reviewedIds.includes(id));
   return {
-    cronPreapprovedRuleIds: ruleIds,
-    initiatingUserText: matchingRules(action, getPolicyEngine().getRules()).every(({ id }) => ruleIds.includes(id))
+    cronPreapprovedRuleIds: confirmedIds,
+    cronReviewedRuleIds: reviewedIds,
+    initiatingUserText: allMatchedReviewed && (matched.length === 0 || matched.some(({ id }) => confirmedIds.includes(id)))
       ? action.prompt
       : null,
   };
