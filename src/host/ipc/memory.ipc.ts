@@ -608,7 +608,8 @@ async function handleListMemoryEntries(): Promise<Awaited<ReturnType<typeof list
 }
 
 async function handleRebuildMemoryMirror(): Promise<MemoryMirrorRebuildResult> {
-  return rebuildMemoryMirrorFromLightFiles(getDatabase(), { journal: PANEL_JOURNAL });
+  // Reconcile all mirrors without attributing pending file changes to the person who requested the refresh.
+  return rebuildMemoryMirrorFromLightFiles(getDatabase());
 }
 
 async function handleMemoryEntryUpdate(payload: MemoryEntryUpdateRequest): Promise<Awaited<ReturnType<typeof updateMemoryEntry>>> {
@@ -704,7 +705,10 @@ async function handleMemoryHarnessImportConfirmDirective(payload: MemoryImportDi
 async function handleLightMemoryArchive(filename: string): Promise<boolean> {
   const archived = await archiveMemoryFile(filename);
   if (!archived) return false;
-  await rebuildMemoryMirrorFromLightFiles(getDatabase(), { journal: PANEL_JOURNAL });
+  await rebuildMemoryMirrorFromLightFiles(getDatabase(), {
+    journal: PANEL_JOURNAL,
+    journalFilenames: [archived.filename],
+  });
   return true;
 }
 

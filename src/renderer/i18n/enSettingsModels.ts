@@ -180,6 +180,8 @@ export const enSettingsModels = {
         maxConcurrentHintPrefix: 'Limit concurrent requests for this Provider to avoid 429 rate limits under high concurrency, such as batch sub-agents or workflows. Blank or 0 = use the built-in default',
         unlimitedDefault: ' (no limit)',
         maxConcurrentHintSuffix: '. When rate-limited, concurrency is reduced automatically and recovers after 5 minutes without rate limits.',
+        capacityAutoSwitchLabel: 'Switch models when at capacity',
+        capacityAutoSwitchHint: 'When on, even a model you picked yourself is swapped for the least-busy enabled model of this Provider if it is at capacity before a call, with a switch notice in the chat. When off, only Auto mode switches.',
         proxyModeLabel: 'Proxy mode',
         proxyAuto: 'Auto (use built-in domestic/overseas routing)',
         proxyDirect: 'Force direct',
@@ -362,7 +364,7 @@ export const enSettingsModels = {
         },
       },
       externalKeysSectionTitle: 'External search credentials',
-      externalKeysSectionDescription: 'Dedicated search credentials for the ExternalSearch tool — not the same as your model keys. Save an empty field to clear; environment variables are used as fallback.',
+      externalKeysSectionDescription: 'Dedicated search credentials for external search sources — not the same as your model keys. Save an empty field to clear; environment variables are used as fallback.',
       externalSources: {
         'zhipu-search': {
           label: 'Zhipu Search',

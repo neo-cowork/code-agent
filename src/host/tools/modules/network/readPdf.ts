@@ -1,8 +1,9 @@
 // ============================================================================
 // read_pdf (P0-6.3 Batch 8 — network: native ToolModule rewrite)
 //
-// OpenRouter 已配置：视觉模型（Gemini 2.0）解析 PDF。
-// 未配置：本地 pdftotext 抽可选中文本；prompt 不生效。
+// 用户在模型设置里启用了 OpenRouter 的看图模型：用它解析 PDF（:free 优先，
+// 免费模型走 OpenRouter 免费的 cloudflare-ai 解析器，避开按页收费的 mistral-ocr）。
+// 没启用：本地 pdftotext 抽可选中文本；prompt 不生效。工具不自己挑付费模型。
 // ============================================================================
 
 import fs from 'fs/promises';
@@ -24,6 +25,8 @@ import { resolveInputPath } from '../../utils/resolveInputPath';
 import { readPdfSchema as schema } from './readPdf.schema';
 import { TOOL_DEPENDENCY_HINTS } from '../_helpers/dependencyHints';
 import { extractSelectablePdfText } from './pdfTextExtract';
+import { buildProviderInfoFromSettings, getEnabledProviderModels } from '../../../../shared/modelRuntime';
+import type { ModelProviderSettings } from '../../../../shared/contract';
 
 export { extractSelectablePdfText };
 
@@ -44,6 +47,23 @@ const VisionCompletionResponseSchema = z.object({
 }).passthrough();
 
 /**
+ * 从用户启用的 OpenRouter 模型里挑一个能看图的；:free 优先。没有就返回 null（走本地抽取）。
+ * 只认模型菜单里打开的模型，避免读 PDF 时悄悄调用户没选过的付费模型。
+ */
+export function pickPdfVisionModel(providerConfig?: Partial<ModelProviderSettings>): string | null {
+  if (!providerConfig?.enabled) return null;
+  const vision = getEnabledProviderModels(
+    buildProviderInfoFromSettings('openrouter', providerConfig),
+    providerConfig,
+  ).filter((model) => model.supportsVision);
+  return (vision.find((model) => model.id.endsWith(':free')) ?? vision[0])?.id ?? null;
+}
+
+function getPdfVisionModel(): string | null {
+  return pickPdfVisionModel(getConfigService().getSettings().models?.providers?.openrouter);
+}
+
+/**
  * 直接调用 OpenRouter API（需要本地 API Key）
  */
 async function callDirectOpenRouter(apiKey: string, body: unknown): Promise<Response> {
@@ -60,12 +80,12 @@ async function callDirectOpenRouter(apiKey: string, body: unknown): Promise<Resp
 }
 
 /**
- * 调用视觉模型处理 PDF（需要本地 OpenRouter API Key）
- * 注意：智谱 GLM-4.6V 不支持 PDF，只能用 Gemini
+ * 调用视觉模型处理 PDF（需要本地 OpenRouter API Key + 已启用的看图模型）
  */
 async function processWithVisionModel(
   filePath: string,
   prompt: string,
+  model: string,
   ctx: ToolContext,
 ): Promise<{ content: string }> {
   const configService = getConfigService();
@@ -79,7 +99,7 @@ async function processWithVisionModel(
   const base64Pdf = pdfData.toString('base64');
 
   const requestBody = {
-    model: 'google/gemini-2.0-flash-001',
+    model,
     messages: [
       {
         role: 'user',
@@ -96,9 +116,13 @@ async function processWithVisionModel(
       },
     ],
     max_tokens: 8192,
+    // 不指定时，不支持原生读文件的模型会落到按页收费的 mistral-ocr
+    ...(model.endsWith(':free')
+      ? { plugins: [{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }] }
+      : {}),
   };
 
-  ctx.logger.info('[PDF解析] 使用 OpenRouter Gemini');
+  ctx.logger.info('[PDF解析] 使用 OpenRouter 视觉模型', { model });
   const directResponse = await callDirectOpenRouter(apiKey, requestBody);
   if (directResponse.ok) {
     const payload: unknown = await directResponse.json();
@@ -151,18 +175,19 @@ export async function executeReadPdf(
     const fileSizeMB = (stats.size / (1024 * 1024)).toFixed(2);
 
     const apiKey = getConfigService().getApiKey('openrouter');
-    if (apiKey) {
+    const visionModel = apiKey ? getPdfVisionModel() : null;
+    if (apiKey && visionModel) {
       onProgress?.({
         stage: 'running',
         detail: `正在使用视觉模型处理 PDF (${fileSizeMB} MB)...`,
       });
-      const result = await processWithVisionModel(filePath, prompt, ctx);
-      return finishPdfResult(filePath, fileSizeMB, 'vision', result.content, ctx, onProgress);
+      const result = await processWithVisionModel(filePath, prompt, visionModel, ctx);
+      return finishPdfResult(filePath, fileSizeMB, 'vision', result.content, ctx, onProgress, visionModel);
     }
 
     onProgress?.({
       stage: 'running',
-      detail: `未配置 OpenRouter，改用本地文本抽取 (${fileSizeMB} MB)...`,
+      detail: `没有启用 OpenRouter 看图模型，改用本地文本抽取 (${fileSizeMB} MB)...`,
     });
     const text = await extractSelectablePdfText(filePath, ctx.abortSignal, ctx.logger);
     return finishPdfResult(filePath, fileSizeMB, 'text', text, ctx, onProgress);
@@ -191,8 +216,9 @@ async function finishPdfResult(
   content: string,
   ctx: ToolContext,
   onProgress?: ToolProgressFn,
+  visionModel?: string,
 ): Promise<ToolResult<string>> {
-  const methodLabel = method === 'vision' ? '视觉模型 (Gemini 2.0)' : '本地文本抽取';
+  const methodLabel = method === 'vision' ? `视觉模型 (${visionModel})` : '本地文本抽取';
   let output = `📄 PDF 分析结果\n`;
   output += `文件: ${path.basename(filePath)} (${fileSizeMB} MB)\n`;
   output += `处理方式: ${methodLabel}\n`;

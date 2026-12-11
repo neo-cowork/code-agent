@@ -1,3 +1,4 @@
+import { IMAGE_MULTI_REF } from '@shared/constants/visualModels';
 import {
   isImageNode,
   isReferenceNode,
@@ -105,4 +106,19 @@ export function selectedImageNodes(
     if (picked.length >= limit) break;
   }
   return picked;
+}
+
+/**
+ * 解析画布出图实际附带的参考图节点（选择顺序，最多 IMAGE_MULTI_REF.MAX_REFERENCE_IMAGES 张）：
+ * 优先取当前选中的未淘汰图片节点；若未选中任何图片，回退到画布上第一张未淘汰的参考图节点。
+ */
+export function pickCanvasReferenceNodes(
+  nodes: readonly CanvasNode[],
+  selectedIds: readonly string[],
+): CanvasNode[] {
+  const selectionContext = buildDesignSelectionContext(nodes, selectedIds);
+  const selectedRefs = selectedImageNodes(nodes, selectionContext, IMAGE_MULTI_REF.MAX_REFERENCE_IMAGES);
+  if (selectedRefs.length > 0) return selectedRefs;
+  const fallbackRef = nodes.find((n) => !n.discarded && isReferenceNode(n));
+  return fallbackRef ? [fallbackRef] : [];
 }
