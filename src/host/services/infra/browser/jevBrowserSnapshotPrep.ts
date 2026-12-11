@@ -9,6 +9,7 @@ import { BROWSER_TARGET_REF_TTL_MS } from './managedBrowserHelpers';
 import { buildBrowserDomSnapshot } from './domSnapshotBuilder';
 import {
   JEV_MAX_INTERACTIVE_ELEMENTS,
+  NON_TEXT_INPUT_TYPES,
   type JevInteractiveExtras,
 } from './domSnapshotParser';
 import type { BrowserTargetRefRegistry } from './targetRefRegistry';
@@ -53,6 +54,7 @@ export interface JevCandidate {
   ariaLabel: string | null;
   placeholder: string | null;
   inputKind: string;
+  hasValue: boolean;
   inView: boolean;
   zone: JevViewportZone;
   rect: { x: number; y: number; width: number; height: number };
@@ -142,12 +144,55 @@ function inputKindOf(extras: JevInteractiveExtras): string {
   return type || 'none';
 }
 
+function extractSelectorId(selectorHint: string): string | null {
+  const match = selectorHint.match(/^#(.+)$/);
+  return match ? match[1].replace(/\\(.)/g, '$1') : null;
+}
+
+function extractSelectorName(selectorHint: string): string | null {
+  const match = selectorHint.match(/\[name="((?:\\.|[^"\\])*)"\]/);
+  return match ? match[1].replace(/\\(.)/g, '$1') : null;
+}
+
+function isFormValueControl(tag: string, extras: JevInteractiveExtras): boolean {
+  const lowerTag = tag.toLowerCase();
+  if (lowerTag === 'textarea' || lowerTag === 'select') return true;
+  if (lowerTag !== 'input') return false;
+  const type = (extras.inputType || 'text').trim().toLowerCase();
+  return !NON_TEXT_INPUT_TYPES.has(type);
+}
+
+function canonicalFormValueKey(
+  element: BrowserDomSnapshot['interactiveElements'][number],
+  extras: JevInteractiveExtras,
+): string | null {
+  if (!isFormValueControl(element.tag, extras)) return null;
+  // Mirror jevBrowserHost.getFormValues(): input.name || input.id || aria-label.
+  // Using a single canonical key prevents cross-field collisions when one field's id equals another's name.
+  return extras.inputName
+    || extractSelectorName(element.selectorHint)
+    || extras.elementId
+    || extractSelectorId(element.selectorHint)
+    || element.ariaLabel
+    || null;
+}
+
 function collectCandidates(
   captured: JevCapturedSnapshot,
   task: string,
+  formValues?: Record<string, string>,
 ): { collected: JevCandidate[]; sensitiveFieldsPresent: boolean } {
   const collected: JevCandidate[] = [];
   let sensitiveFieldsPresent = false;
+  // Count canonical keys across form controls so duplicate names (which collapse in flat formValues)
+  // never falsely mark an empty sibling populated; ambiguous keys rely solely on per-node extras.hasValue.
+  const formKeyCounts = new Map<string, number>();
+  const elementFormKeys: Array<string | null> = captured.snapshot.interactiveElements.map((element, index) => {
+    const extras = captured.extras[index] || { inputType: null, autocomplete: null, accept: null };
+    const key = canonicalFormValueKey(element, extras);
+    if (key) formKeyCounts.set(key, (formKeyCounts.get(key) || 0) + 1);
+    return key;
+  });
   captured.snapshot.interactiveElements.forEach((element, index) => {
     const extras = captured.extras[index] || { inputType: null, autocomplete: null, accept: null };
     if (isSensitiveField({ tag: element.tag, role: element.role, extras })) {
@@ -160,6 +205,19 @@ function collectCandidates(
       || element.text
       || element.placeholder
       || element.selectorHint;
+    const formKey = elementFormKeys[index];
+    // Select.value is the browser-chosen option even when nobody touched it
+    // (first option's value, or its text when value is omitted, e.g. 请选择).
+    // CDP hasValue already ignores that default; live formValues must not override it.
+    const livePopulated = element.tag.toLowerCase() !== 'select' && Boolean(
+      formValues
+      && formKey
+      && !extras.ambiguousFormKey
+      && formKeyCounts.get(formKey) === 1
+      && typeof formValues[formKey] === 'string'
+      && formValues[formKey].trim().length > 0,
+    );
+    const hasValue = Boolean(extras.hasValue) || livePopulated;
     collected.push({
       refId: element.targetRef.refId,
       tag: element.tag,
@@ -169,6 +227,7 @@ function collectCandidates(
       ariaLabel: element.ariaLabel || null,
       placeholder: element.placeholder || null,
       inputKind: inputKindOf(extras),
+      hasValue,
       inView: zone === 'in_view',
       zone,
       rect: element.rect,
@@ -241,9 +300,12 @@ function countZones(candidates: JevCandidate[]): { in_view: number; above: numbe
 export function prepareJevBrowserSnapshot(
   captured: JevCapturedSnapshot,
   task: string,
-  options?: { mutateEmptyWindow?: boolean },
+  options?: {
+    mutateEmptyWindow?: boolean;
+    formValues?: Record<string, string>;
+  },
 ): PreparedJevSnapshot {
-  const { collected, sensitiveFieldsPresent } = collectCandidates(captured, task);
+  const { collected, sensitiveFieldsPresent } = collectCandidates(captured, task, options?.formValues);
   const selected = selectCandidateWindow(collected, options);
   const zones = countZones(collected);
   const selectedZones = countZones(selected);
@@ -274,9 +336,13 @@ export function prepareJevBrowserSnapshot(
 
 function candidateLabel(candidate: JevCandidate, maxChars = JEV_TARGET_TEXT_CHARS): string {
   const role = (candidate.role || candidate.tag || 'element').toUpperCase();
+  const populated = candidate.hasValue ? ' (populated)' : '';
   const view = candidate.inView ? 'in view' : candidate.zone === 'below' ? 'below' : 'above';
-  const name = (candidate.name || candidate.text || candidate.refId).replace(/\s+/g, ' ').trim();
-  return `${role} ${name} (${view})`.slice(0, maxChars);
+  const prefix = `${role}${populated} `;
+  const suffix = ` (${view})`;
+  const budget = Math.max(0, maxChars - prefix.length - suffix.length);
+  const name = (candidate.name || candidate.text || candidate.refId).replace(/\s+/g, ' ').trim().slice(0, budget);
+  return `${prefix}${name}${suffix}`.slice(0, maxChars);
 }
 
 export function buildTargetLabels(

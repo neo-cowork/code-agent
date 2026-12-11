@@ -1,7 +1,12 @@
 import { CalendarDeleteUndo, canUndoCalendarDelete } from './MessageBubble/ToolCallDisplay/CalendarDeleteUndo';
 import { McpAppFrame, readMcpAppLink } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
-import { readHelperOutcomes } from '../../../utils/helperOutcomeCopy';
+import {
+  describeHelperFailureReasons,
+  describeHelperOutcomes,
+  describeHelperStepCap,
+  readHelperOutcomes,
+} from '../../../utils/helperOutcomeCopy';
 import { getToolPreflightKind, toolPreflightCopy } from '../../../utils/toolPreflightPresentation';
 // ============================================================================
 // ToolStepGroup - 把相邻的工具调用折成一行 "Explored 2 files, 2 lists"
@@ -168,6 +173,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       return `${connector} · ${t.toolGroup.executedSteps.replace('{count}', String(names.length))}`;
     }
     const byStatus = new Map<ToolStepStatus, string[]>();
+    const helperOutcomeLabels: string[] = [];
     let blockedCommands = 0;
     let blockedSteps = 0;
     let skippedBash = 0;
@@ -206,8 +212,17 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       const stepStatus = benign
         ? 'completed'
         : terminalById.get(tc.id)?.stepStatus ?? 'completed';
+      const notRun = !benign && Boolean(terminalById.get(tc.id)?.notRun);
+      if (stepStatus === 'failed' && !notRun && tc.name === 'spawn_agent') {
+        const helperOutcomes = readHelperOutcomes(tc.metadata);
+        const helperLabel = helperOutcomes ? describeHelperOutcomes(helperOutcomes, t) : null;
+        if (helperLabel) {
+          helperOutcomeLabels.push(helperLabel);
+          continue;
+        }
+      }
       byStatus.set(stepStatus, [...(byStatus.get(stepStatus) ?? []), tc.name]);
-      if (!benign && terminalById.get(tc.id)?.notRun) notRunNames.push(tc.name);
+      if (notRun) notRunNames.push(tc.name);
     }
     if (skippedBash && !byStatus.has('completed')) byStatus.set('completed', []);
     return [
@@ -219,6 +234,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         return [humanizeToolGroupLabel(notRunNames, t, 'failed', true), humanizeToolGroupLabel(rest, t, 'failed')]
           .filter(Boolean).join(t.deliveryExperience.labelSeparator);
       }),
+      ...helperOutcomeLabels,
       staleUnfinished ? t.outcomeWords[resolveStreamInterruptionOutcomeKey(undefined)].timeline.label : '',
       envWaiting ? (envWaiting.isRuntime ? t.durableStopped.envPreparingStep.replace('{target}', envWaiting.target) : envWaitingStepText(t, envWaiting.target, envWaiting.login)) : '',
       blockedCommands ? interpolatePlural(t.deliveryExperience.blockedCommands, blockedCommands) : '',
@@ -445,7 +461,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return { ...runningToolCall, liveOutput: tailTruncateLiveOutput(runningToolCall.liveOutput) };
   }, [tier, runningToolCall]);
 
-  const failureReason = useMemo(() => {
+  const { failureReason, stepCapHelperReason } = useMemo(() => {
     // 与组头 label 同口径：已恢复/自动重试的失败不算数，否则会出现 label 说「1 条未成功」、
     // 原因行说「2 失败」这种自相矛盾。
     // 已交给后台任务的调用不是它自己的失败：任务失败时读任务的人话原因，其余情况不报失败。
@@ -456,10 +472,28 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       && !isAutoLoadedRetry(toolCall.result?.metadata) && toolCall.result?.metadata?.recovered !== true);
     // 从未执行的作废步不是失败：不进失败计数；全是作废步时只读第一条「未执行 · 原因」。
     const failedCalls = unsettled.filter((toolCall) => !terminalById.get(toolCall.id)?.notRun);
-    if (failedCalls.length === 0 && handedOffFailure?.handoffTask) return backgroundTaskFailureCopy(handedOffFailure.handoffTask, t);
-    if (failedCalls.length === 0) return unsettled.length > 0 ? humanizeToolFailureReason(unsettled[0], t) : null;
-    if (failedCalls.length === 1) return humanizeToolFailureReason(failedCalls[0], t);
-    return t.toolGroup.summaryFailed.replace('{count}', String(failedCalls.length));
+    const stepCapOutcomes = failedCalls.flatMap((toolCall) => {
+      if (toolCall.name !== 'spawn_agent') return [];
+      const outcomes = readHelperOutcomes(toolCall.result?.metadata);
+      return outcomes && describeHelperStepCap(outcomes, t) ? outcomes : [];
+    });
+    const stepCapReason = stepCapOutcomes.length > 0
+      ? describeHelperFailureReasons(stepCapOutcomes, t)
+      : null;
+    if (failedCalls.length === 0 && handedOffFailure?.handoffTask) {
+      return { failureReason: backgroundTaskFailureCopy(handedOffFailure.handoffTask, t), stepCapHelperReason: null };
+    }
+    if (failedCalls.length === 0) {
+      return { failureReason: unsettled.length > 0 ? humanizeToolFailureReason(unsettled[0], t) : null, stepCapHelperReason: null };
+    }
+    if (failedCalls.length === 1) {
+      return { failureReason: humanizeToolFailureReason(failedCalls[0], t), stepCapHelperReason: stepCapReason };
+    }
+    const countLabel = t.toolGroup.summaryFailed.replace('{count}', String(failedCalls.length));
+    return {
+      failureReason: stepCapReason ? `${countLabel} · ${stepCapReason}` : countLabel,
+      stepCapHelperReason: stepCapReason,
+    };
   }, [t, toolCalls, terminalById]);
   const outputCount = useMemo(() => {
     return toolCalls.filter((toolCall) => hasToolOutputArtifact(toolCall)).length;
@@ -583,7 +617,9 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           <span data-testid="tool-group-head-label" className="block break-words text-xs leading-5">{status === 'pending-approval' ? <span data-testid="tool-group-head-status">{`${t.toolStepHumanize.pendingApprovalStatus} · `}</span> : status === 'streaming' ? <span data-testid="tool-group-head-status">{`${t.toolGroup.statusRunning} · `}</span> : ''}{label}</span>
           {(status === 'partial' || status === 'error') && (
             <span className={`mt-0.5 block whitespace-normal break-words text-xs leading-5 ${hasEscalatedError ? 'text-badge-danger' : 'text-zinc-400'}`}>
-              {permissionRequestReason ?? failureReason ?? t.toolStepHumanize.failureReasonMissing}
+              {permissionRequestReason
+                ? (stepCapHelperReason ? `${permissionRequestReason} · ${stepCapHelperReason}` : permissionRequestReason)
+                : (failureReason ?? t.toolStepHumanize.failureReasonMissing)}
             </span>
           )}
         </span>

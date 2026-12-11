@@ -545,6 +545,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           connectedClient: false;
           /** ADR-072 K1C：投递层校验过的委托来源标记（带外，客户端永远给不了）。 */
           delegationOrigin?: import('../../shared/contract/queuedInput').DelegationOriginMarker;
+          /** `/interrupt` 在无活跃前台轮次时起新一轮：保留本次改向作废窗口并作废/登记等待审批的后台操作指纹。 */
+          fromSteer?: boolean;
           onDurableActivated?: (activation: { runId: string; activatedAt: number }) => void;
           /** 幂等重放命中：不建新 run，调用方按既有 runId 收口回执（不再发 run_started）。
            * 离线调用方传了它才允许重放收口；不传（drain / send-now idle 排队投递）时
@@ -948,8 +950,14 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // from the foreground registry. Withdraw their pending approvals on a new
     // user turn; leave background work that is not awaiting approval running.
     if (!('delegationOrigin' in transport && transport.delegationOrigin)) {
+      if ('fromSteer' in transport && transport.fromSteer) {
+        beginSteerSupersede(sessionId, clientMessageId);
+        supersedeForegroundInteractiveApprovals(sessionId);
+        logger.info('[AgentRouter] /interrupt superseded idle-foreground approvals before continuation', { sessionId, runId: runCorrelationId });
+      } else {
+        clearSteerSupersede(sessionId, clientMessageId);
+      }
       getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
-      clearSteerSupersede(sessionId, clientMessageId);
     }
 
     if (transport.connectedClient) {
@@ -2119,7 +2127,6 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         attachments,
         context,
       };
-      beginSteerSupersede(sessionId, clientMessageId);
       // 等新一轮真登记起跑再回执：先答 steered 再只写日志，起跑失败（会话被旧 run 占着等）时
       // 界面永远停在「正在发送消息…」（N-FIX-SEND-HANGS-WHEN-PARKED-RUN-SUPERSEDE-FAILS）。
       const started = await new Promise<{ ok: true } | { ok: false; status: number; code: string }>((resolve) => {
@@ -2134,7 +2141,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         runAgentTurn(
           buildQueuedAgentRunBody(envelope),
           createOfflineAgentRunResponseSink(),
-          { connectedClient: false, onDurableActivated: () => settle({ ok: true }) },
+          { connectedClient: false, fromSteer: true, onDurableActivated: () => settle({ ok: true }) },
         ).then(
           // 轮次结束都没走到起跑 = 预检就被拒了（离线 sink 吞掉了 4xx 回执）。
           () => settle({ ok: false, status: 500, code: 'RUN_NOT_STARTED' }),
