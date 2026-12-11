@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "插话判定（附和 / 真打断 / 旁人背景声）离线用例集，指标口径对齐 AmphionLive 报告的「附和续讲率」「打断接住率」。只喂生产判定函数，不调上游、不花钱。",
+  "about": "插话判定（附和 / 真打断 / 旁人背景声）离线用例集，指标口径对齐 AmphionLive 报告的「附和续讲率」「打断接住率」。默认只喂生产判定函数，不调上游、不花钱；设了 TYPESAFE_API_KEY 时另跑一臂「规则 + Jev 插话判官」，每条一次判官调用。 interrupts 的 assistantSaying 取打断那一轮 assistant_text 的前 max(8, playedMs/1000×4.5) 字，近似已播到的位置。",
   "sources": {
     "interrupts": {
       "dataset": "AmphionLive/EmiliaDuplex-Compact",
@@ -84,362 +84,793 @@
       "text": "歌词生成: 开头:上次见面已经过了很久 你的号码删除还",
       "durationMs": 5330,
       "playedMs": 8080,
-      "sessionId": "0165aff46b45b1c95cc0ddb8ad028000"
+      "sessionId": "0165aff46b45b1c95cc0ddb8ad028000",
+      "assistantSaying": "今天是隔离第47天，生活节奏稳定。按时吃饭、锻炼，保持规律作息。工作学习"
     },
     {
       "text": "目标:构思独特的电梯设计",
       "durationMs": 2280,
       "playedMs": 30080,
-      "sessionId": "02ed2dcb91ee690995a66d2a7f670dac"
+      "sessionId": "02ed2dcb91ee690995a66d2a7f670dac",
+      "assistantSaying": "现代人越来越依赖手机，社交变得虚拟化。面对面交流减少，情感连接变淡。人们在屏幕前忙碌，却忽略了身边的真实世界。\n\n社交媒体看似拉近了距离，实则制造了隔阂。点赞代替了关心，评论取代了倾听。我们追求关注度，却失去了深度沟通的能力。\n\n快节奏生活让人焦虑不安。工作压力大，睡眠"
     },
     {
       "text": "男装修身无褶长裤404800优衣库uniqlo 文案生成:",
       "durationMs": 6820,
       "playedMs": 4160,
-      "sessionId": "07416d6af8d8c76e44ce1f2d959adce0"
+      "sessionId": "07416d6af8d8c76e44ce1f2d959adce0",
+      "assistantSaying": "这款床上Pad支架，支持iPad Ai"
     },
     {
       "text": "请创建一个简单的 HTML 的 AND 网页程式码。",
       "durationMs": 6410,
       "playedMs": 4880,
-      "sessionId": "0b0aa97b3b45a5e7e76cd75a5b558769"
+      "sessionId": "0b0aa97b3b45a5e7e76cd75a5b558769",
+      "assistantSaying": "1968年希腊军事政变时，文官政府的领导人是"
     },
     {
       "text": "对对联:向此时一段风流,天与娇波长入鬓",
       "durationMs": 6372,
       "playedMs": 3760,
-      "sessionId": "0e02949b04346d0cb0273ce1cf375ab9"
+      "sessionId": "0e02949b04346d0cb0273ce1cf375ab9",
+      "assistantSaying": "“衣紫腰金”原指古代高官的服饰，紫"
     },
     {
       "text": "问题: 在求职面试中,有哪些面试者的反应让你感觉惊艳? 答案:",
       "durationMs": 6790,
       "playedMs": 3760,
-      "sessionId": "10b1303b6e35387125f7bab90dae7b0e"
+      "sessionId": "10b1303b6e35387125f7bab90dae7b0e",
+      "assistantSaying": "和尚不用梳子，但可以卖给寺庙当香客"
     },
     {
       "text": "攀援哭泣夜不能寐,捶胸顿足无限悲伤。 帮我把这句话翻译成文言文",
       "durationMs": 6880,
       "playedMs": 9440,
-      "sessionId": "14f11b509cb424e456ae0e78a0d52762"
+      "sessionId": "14f11b509cb424e456ae0e78a0d52762",
+      "assistantSaying": "试试制作一个简单的计算器吧！它能实现加减乘除，帮助你理解变量、函数和用户输入。代码量"
     },
     {
       "text": "古诗生成: 作者:陈谟 题目:过浈阳峡汉杨仆将军驻兵处",
       "durationMs": 6660,
       "playedMs": 2240,
-      "sessionId": "18546ef5df81f6b55c4882ccd1b88451"
+      "sessionId": "18546ef5df81f6b55c4882ccd1b88451",
+      "assistantSaying": "最近天气晴朗，气温适"
     },
     {
       "text": "将下面句子翻译成现代文: 戊辰,刘子挚卒,无子,单子立刘蚠。",
       "durationMs": 7390,
       "playedMs": 4960,
-      "sessionId": "1cef620f589ecdf8ecda6f407dbac5b5"
+      "sessionId": "1cef620f589ecdf8ecda6f407dbac5b5",
+      "assistantSaying": "深圳破获“XX神器”恶意程序案，19岁大学生"
     },
     {
       "text": "请给我列出最受欢迎的五个动漫角色。",
       "durationMs": 2660,
       "playedMs": 4560,
-      "sessionId": "212f84e582b5d6b099568baf88edec4e"
+      "sessionId": "212f84e582b5d6b099568baf88edec4e",
+      "assistantSaying": "组1：下一个数字是36。  \n组2：下一个"
     },
     {
       "text": "令人捧腹 这个成语的意思是什么?",
       "durationMs": 4280,
       "playedMs": 2720,
-      "sessionId": "25b5291d21e36f624041c9ea7ab2feed"
+      "sessionId": "25b5291d21e36f624041c9ea7ab2feed",
+      "assistantSaying": "前提和假设不一致，因为二"
     },
     {
       "text": "给我推荐一家性价比高的中餐厅。",
       "durationMs": 2680,
       "playedMs": 3120,
-      "sessionId": "284ee2d69211b0637b89e32c97dc1d21"
+      "sessionId": "284ee2d69211b0637b89e32c97dc1d21",
+      "assistantSaying": "KLC欧式象牙白实木门锁，典"
     },
     {
       "text": "推己及物的含义是什么?",
       "durationMs": 1660,
       "playedMs": 6640,
-      "sessionId": "2bfeaaa6ea40e9f785370f505c1168bf"
+      "sessionId": "2bfeaaa6ea40e9f785370f505c1168bf",
+      "assistantSaying": "关键词：图书馆员、继续教育、MOOC、平台构建、组织管理、视"
     },
     {
       "text": "地势高而干燥,他们筑土为城墙,架木建房子,用土覆盖在房屋上面。 翻译成文言文:",
       "durationMs": 7860,
       "playedMs": 9760,
-      "sessionId": "2ea1251ad99509fef4701e9937831a47"
+      "sessionId": "2ea1251ad99509fef4701e9937831a47",
+      "assistantSaying": "蕴含"
     },
     {
       "text": "什么是外国人永久居留身份证?",
       "durationMs": 4400,
       "playedMs": 34320,
-      "sessionId": "37e188f374e5e3bff07138221f8ed203"
+      "sessionId": "37e188f374e5e3bff07138221f8ed203",
+      "assistantSaying": "好的，我为您精选了几本兼具学术价值与思想深度的经典著作：\n\n1. 《中国哲学简史》冯友兰：系统梳理中国哲学脉络，语言精炼，是了解中华思想精髓的入门佳作。\n\n2. 《理想国》柏拉图：西方政治哲学奠基之作，探讨正义、国家与个人灵魂的关系，思想深邃。\n\n3. 《纯粹理性批判》康德：德国古典哲学开山之作，剖析人类认"
     },
     {
       "text": "对对联: 上联:身似芳兰从此逝 下联:",
       "durationMs": 4020,
       "playedMs": 4800,
-      "sessionId": "3b2a8a21bceab6e03179deb4cb0f4810"
+      "sessionId": "3b2a8a21bceab6e03179deb4cb0f4810",
+      "assistantSaying": "爱是清晨的一杯热牛奶，是雨天里为你撑起的伞，"
     },
     {
       "text": "如果有一个非常难以解决的数学难题,我们应该怎么样?",
       "durationMs": 5240,
       "playedMs": 8320,
-      "sessionId": "413ed007efebca91416e3338a22802fb"
+      "sessionId": "413ed007efebca91416e3338a22802fb",
+      "assistantSaying": "亲爱的，情人节快乐！今天想和你分享一个秘密：每次看到你，我的心跳都会不自觉"
     },
     {
       "text": "webpack4配置詳解?",
       "durationMs": 1750,
       "playedMs": 4640,
-      "sessionId": "45380cc8101f2fceb1d87ce2f16a2e5a"
+      "sessionId": "45380cc8101f2fceb1d87ce2f16a2e5a",
+      "assistantSaying": "不会的，一分钟心跳活动通常是安全的。但如果"
     },
     {
       "text": "古诗生成: 树色朝朝变",
       "durationMs": 3660,
       "playedMs": 640,
-      "sessionId": "480d71853a949a4f09d537dbf96fb9fb"
+      "sessionId": "480d71853a949a4f09d537dbf96fb9fb",
+      "assistantSaying": "Okay, lo"
     },
     {
       "text": "中国物业管理的创一代刘喜俊,请介绍下?",
       "durationMs": 3060,
       "playedMs": 3040,
-      "sessionId": "4a710f9c6f63eec9515dc4ce8de33550"
+      "sessionId": "4a710f9c6f63eec9515dc4ce8de33550",
+      "assistantSaying": "商店应用自动更新，更安全，占"
     },
     {
       "text": "给出5种不同的植物,这些植物可以在室内生长。",
       "durationMs": 3830,
       "playedMs": 21840,
-      "sessionId": "51b2035bb84b39612c0385c1f78676b3"
+      "sessionId": "51b2035bb84b39612c0385c1f78676b3",
+      "assistantSaying": "明白了，这是由于CPE下行业务波束与SIB1广播波束不一致，导致UE在业务波束上进行SSB测量并上报，最终上行使用了与业务波束不同的SSB波束，造成链路质量下降。建议检查波束配置一致性，并优化SS"
     },
     {
       "text": "上联:我抄一把珍珠,播种江南生富裕 请给出下联:",
       "durationMs": 5200,
       "playedMs": 13920,
-      "sessionId": "568039daa9b43fc1168ae643d3e23b39"
+      "sessionId": "568039daa9b43fc1168ae643d3e23b39",
+      "assistantSaying": "SELECT c.name, c.phone, c.email  \nFROM customers c  \nJOIN sales"
     },
     {
       "text": "对对子:曲是曲也,曲有人情愈曲愈妙 下联:",
       "durationMs": 5150,
       "playedMs": 3040,
-      "sessionId": "58db893e4d97e4b93b3241b62f51036b"
+      "sessionId": "58db893e4d97e4b93b3241b62f51036b",
+      "assistantSaying": "好的，请提供您需要分析的中文"
     },
     {
       "text": "源代码风格检查工具十分重要,如果要你实现一个,你会考虑哪些设计点?给出你的建议。",
       "durationMs": 6260,
       "playedMs": 2240,
-      "sessionId": "5c67b92c03747b4c2e6932edf92efb5f"
+      "sessionId": "5c67b92c03747b4c2e6932edf92efb5f",
+      "assistantSaying": "她去了餐厅，点了一份"
     },
     {
       "text": "文章生成: 标题:羽球少年勇立潮头",
       "durationMs": 4410,
       "playedMs": 1600,
-      "sessionId": "5e513e72805124301d721a960d68a0d4"
+      "sessionId": "5e513e72805124301d721a960d68a0d4",
+      "assistantSaying": "这家餐厅的菜很棒"
     },
     {
       "text": "模仿黄宗羲,续写古诗: 周公谨砚",
       "durationMs": 3520,
       "playedMs": 3600,
-      "sessionId": "611f0cae0d6bebff6211c5eb56ceea5d"
+      "sessionId": "611f0cae0d6bebff6211c5eb56ceea5d",
+      "assistantSaying": "函数f(x)的极小值出现在x=2"
     },
     {
       "text": "你能帮我写诗吗: 赤橙黄绿青蓝紫",
       "durationMs": 2900,
       "playedMs": 8160,
-      "sessionId": "650b27d25dded010fcb50bc52b39676f"
+      "sessionId": "650b27d25dded010fcb50bc52b39676f",
+      "assistantSaying": "制作蓝莓松饼很简单。将面粉、泡打粉、盐混合，另取一碗打散鸡蛋，加牛奶、油和"
     },
     {
       "text": "根据上联给出下联:论句评联多语病",
       "durationMs": 4640,
       "playedMs": 3760,
-      "sessionId": "69945177b840398a6dcb881e7afbaa5b"
+      "sessionId": "69945177b840398a6dcb881e7afbaa5b",
+      "assistantSaying": "请提供具体的电影名称，以便我为您生"
     },
     {
       "text": "小孩当时咳嗽的很厉害,也吐了很多,做了胸片看不出来 这个问题的答案是什么?",
       "durationMs": 7930,
       "playedMs": 10960,
-      "sessionId": "6d3a624f9bb3bf5a3b07c4c5c2b5a09d"
+      "sessionId": "6d3a624f9bb3bf5a3b07c4c5c2b5a09d",
+      "assistantSaying": "秋风轻拂过山岗，  \n金叶飘零舞斜阳。  \n稻浪翻涌如海阔，  \n雁阵南飞影成行。"
     },
     {
       "text": "设计一种算法,可以在两次遍历之间排序一个双向链表,但有两个限制:",
       "durationMs": 6720,
       "playedMs": 4000,
-      "sessionId": "6f5ab3314b89a7b56e8998c132f820f8"
+      "sessionId": "6f5ab3314b89a7b56e8998c132f820f8",
+      "assistantSaying": "```python\ndef is_a"
     },
     {
       "text": "古诗生成: 重华受尧禅",
       "durationMs": 2510,
       "playedMs": 640,
-      "sessionId": "71d3de6d5859f30e8b12257291c9799a"
+      "sessionId": "71d3de6d5859f30e8b12257291c9799a",
+      "assistantSaying": "Set up e"
     },
     {
       "text": "根据标题写一篇文章: 我的幸福家庭",
       "durationMs": 4780,
       "playedMs": 8000,
-      "sessionId": "74b2f41886f535e66f8b34a3a8b8c50e"
+      "sessionId": "74b2f41886f535e66f8b34a3a8b8c50e",
+      "assistantSaying": "人工智能正在深刻改变我们的生活和工作方式。它不仅能提高效率，还能解决复杂"
     },
     {
       "text": "生成一些关于【萌二代】的音乐热评",
       "durationMs": 6040,
       "playedMs": 4320,
-      "sessionId": "7a803dddbf4be1262bad7dd6e9caf60a"
+      "sessionId": "7a803dddbf4be1262bad7dd6e9caf60a",
+      "assistantSaying": "杨万里乘船游湖，见两小儿撑伞当帆，船行"
     },
     {
       "text": "上联:长寿勿忘社会好 请给出下联:",
       "durationMs": 3960,
       "playedMs": 2720,
-      "sessionId": "80205af3259ec38a6b73da5ca542f1b5"
+      "sessionId": "80205af3259ec38a6b73da5ca542f1b5",
+      "assistantSaying": "(a) 科幻 (b) 爱"
     },
     {
       "text": "翻译成文言文: 当时张献忠也攻陷襄阳,杀害襄王朱翊铭。",
       "durationMs": 5490,
       "playedMs": 6560,
-      "sessionId": "82fcaf5f480c6f2d6c6389576ef47e2b"
+      "sessionId": "82fcaf5f480c6f2d6c6389576ef47e2b",
+      "assistantSaying": "斐济警方9日突袭一家大型非法制毒工厂后，今天将被捕的五男一女"
     },
     {
       "text": "对联,要求对仗工整: 上联:缔良缘,两片赤诚喜大庆",
       "durationMs": 7440,
       "playedMs": 18080,
-      "sessionId": "8b96f6d8f2d30d49fc8c7ea512ddd291"
+      "sessionId": "8b96f6d8f2d30d49fc8c7ea512ddd291",
+      "assistantSaying": "小明，这是你的高中第一学期课程计划：\n\n周一至周五每天8节课，上午5节，下午3节。\n\n科目安排如下：\n1. 语文（每天一节）\n2. 数学（每天一节）\n3. 英语（"
     },
     {
       "text": "将下面的句子划分为主语、谓语和宾语。 她在图书馆看了两个小时的书。",
       "durationMs": 7190,
       "playedMs": 16560,
-      "sessionId": "8f7fb69ffff1a75d37c51b69b2c0b3b0"
+      "sessionId": "8f7fb69ffff1a75d37c51b69b2c0b3b0",
+      "assistantSaying": "生态旅游是一种可持续的旅行方式，强调保护自然环境和尊重当地文化。它不仅能减少对生态系统的破坏，还能促进社区经济发展。文章指出，随着环保意识增强，生态旅"
     },
     {
       "text": "自然语言推理: 前提:好回来回来跟你讲,反正是. 假设:回来不愿意说",
       "durationMs": 7560,
       "playedMs": 12480,
-      "sessionId": "983a3704b5ae0328054f6ec8917016e3"
+      "sessionId": "983a3704b5ae0328054f6ec8917016e3",
+      "assistantSaying": "爱是晨光，温柔照亮。  \n心随风动，不言而喻。  \n你是我梦，永恒星光。  \n相守此生，无惧时光。"
     },
     {
       "text": "解释计算机“缓存”是什么,以及它为什么是有用的。",
       "durationMs": 4250,
       "playedMs": 1200,
-      "sessionId": "9930ed187f7acff63d1c2533e0b2e8c9"
+      "sessionId": "9930ed187f7acff63d1c2533e0b2e8c9",
+      "assistantSaying": "我来对下联：月转"
     },
     {
       "text": "我刚刚醒来,请给我讲一个故事,让我醒醒脑。",
       "durationMs": 5560,
       "playedMs": 4000,
-      "sessionId": "9b3b50245bd0508688781bb3d28924f8"
+      "sessionId": "9b3b50245bd0508688781bb3d28924f8",
+      "assistantSaying": "将番茄酱入锅，加水熬成浓汤。面包抹黄"
     },
     {
       "text": "请对比集中式和分布式的优缺点。",
       "durationMs": 5040,
       "playedMs": 3920,
-      "sessionId": "a0a9f6be39ed577c94486e2414b48182"
+      "sessionId": "a0a9f6be39ed577c94486e2414b48182",
+      "assistantSaying": "杭州或成第二批房产税试点城市，但税务"
     },
     {
       "text": "给定两个数字,找到它们的最大公约数和最小公倍数。 24,36",
       "durationMs": 6610,
       "playedMs": 1520,
-      "sessionId": "a4fcc6cced2b81c730cfebab24235fe2"
+      "sessionId": "a4fcc6cced2b81c730cfebab24235fe2",
+      "assistantSaying": "在我看来，这个问"
     },
     {
       "text": "乳声乳气的意思是什么?",
       "durationMs": 2362,
       "playedMs": 5360,
-      "sessionId": "a7f8a2efda4715da49149da6009cb910"
+      "sessionId": "a7f8a2efda4715da49149da6009cb910",
+      "assistantSaying": "这段话的中心思想是：张社法因遭受刑讯逼供而作出不"
     },
     {
       "text": "给出一组数字,并将其按升序排列。 56, 23, 89, 17, 43",
       "durationMs": 6520,
       "playedMs": 4160,
-      "sessionId": "a9b0fed78b7719e57da1bbd9cf2b6cd9"
+      "sessionId": "a9b0fed78b7719e57da1bbd9cf2b6cd9",
+      "assistantSaying": "在未来的火星殖民地，一名工程师发现地下"
     },
     {
       "text": "翻译成文言文: 体肤受够污浊,谗毁的影响没有极限。 答案:",
       "durationMs": 6210,
       "playedMs": 1520,
-      "sessionId": "aaf8b90eafaa147e09d98db50d743e80"
+      "sessionId": "aaf8b90eafaa147e09d98db50d743e80",
+      "assistantSaying": "中国的首都是北京"
     },
     {
       "text": "饥附饱飏 这个成语的意思是什么?",
       "durationMs": 2300,
       "playedMs": 10160,
-      "sessionId": "aed7014359878bf356533c09043cdec6"
+      "sessionId": "aed7014359878bf356533c09043cdec6",
+      "assistantSaying": "GaN具有高电子迁移率、高击穿电场和高热导率，适合高频、高效功率器件。相比传统硅材料，GaN"
     },
     {
       "text": "根据给定的询问,提供一篇详细的答案。 询问:“互联网是什么?”",
       "durationMs": 5150,
       "playedMs": 5200,
-      "sessionId": "b351a88023b3c75396a7cb4d3488d9e5"
+      "sessionId": "b351a88023b3c75396a7cb4d3488d9e5",
+      "assistantSaying": "质押监管是指债权人（如银行）对债务人提供的质押"
     },
     {
       "text": "癸酉,裴邃拔郑城,汝、颖之间,所在响应。 翻译成白话文:",
       "durationMs": 7020,
       "playedMs": 15520,
-      "sessionId": "b63b94aaa6320e92993a7fc2c811066b"
+      "sessionId": "b63b94aaa6320e92993a7fc2c811066b",
+      "assistantSaying": "人工智能是模拟人类智能行为的技术，涵盖机器学习、自然语言处理等领域。它正广泛应用于医疗、金融和交通等行业，提升效率并推动社会进步。随着技术发"
     },
     {
       "text": "模仿胡奎的风格,续写古诗: 闻郎前月过淮河",
       "durationMs": 6260,
       "playedMs": 3920,
-      "sessionId": "bd0d96c5768f0ccb66ea874753e9bcd9"
+      "sessionId": "bd0d96c5768f0ccb66ea874753e9bcd9",
+      "assistantSaying": "《金陵杂咏五首》  \n钟山云起锁苍茫"
     },
     {
       "text": "对对联: 上联:宣就二王秦晋字",
       "durationMs": 5260,
       "playedMs": 7040,
-      "sessionId": "c0371cf40830eef1ceae21a29613e688"
+      "sessionId": "c0371cf40830eef1ceae21a29613e688",
+      "assistantSaying": "中国短跑近期成绩波动受多因素影响，包括伤病、训练调整及国际竞争加"
     },
     {
       "text": "描述一种科技产品的新功能。 笔记本电脑",
       "durationMs": 2900,
       "playedMs": 7440,
-      "sessionId": "c725c4b8b791aac7b9197daf1ebadf04"
+      "sessionId": "c725c4b8b791aac7b9197daf1ebadf04",
+      "assistantSaying": "《极限竞速：地平线》系列很适合你，画面精美，车型丰富，还能自由探索"
     },
     {
       "text": "歌词生成: 题目:追梦赤子心 上文:充满鲜花的世界到底在",
       "durationMs": 6870,
       "playedMs": 4240,
-      "sessionId": "ca37c99cb413558210a83b1b43e47d4b"
+      "sessionId": "ca37c99cb413558210a83b1b43e47d4b",
+      "assistantSaying": "这款深灰色加棉毛呢大衣，采用高品质面料"
     },
     {
       "text": "编写一首简短的爱情诗歌。",
       "durationMs": 3060,
       "playedMs": 5520,
-      "sessionId": "cac33b2851db53ac8ae7bcd92f5ae62c"
+      "sessionId": "cac33b2851db53ac8ae7bcd92f5ae62c",
+      "assistantSaying": "李玉刚否认出家传闻，表示在台北出差并将继续工作，禅"
     },
     {
       "text": "祝福某人生日快乐,并给一些建议或祝愿。 祝某人生日快乐。",
       "durationMs": 4400,
       "playedMs": 15040,
-      "sessionId": "d0d576a60d7d7d79c2ee1d74d40a01ea"
+      "sessionId": "d0d576a60d7d7d79c2ee1d74d40a01ea",
+      "assistantSaying": "这款冬季新款条纹衬衫，采用经典复古设计，韩版剪裁修身显瘦。翻领长袖，质感细腻舒适，适合日常通勤或休闲穿搭。多种颜色可选，轻松搭配外套，打"
     },
     {
       "text": "生成一份菜单,其中包括一个中餐和一个西餐。",
       "durationMs": 4430,
       "playedMs": 2560,
-      "sessionId": "d47659b3ca4a73c988a2a890b7dc3b4a"
+      "sessionId": "d47659b3ca4a73c988a2a890b7dc3b4a",
+      "assistantSaying": "人类大脑是如何在不同区域"
     },
     {
       "text": "写一些关于【黄昏】的歌曲评论",
       "durationMs": 3460,
       "playedMs": 9040,
-      "sessionId": "d5fc5786e31bc9b6af7925501154ae6a"
+      "sessionId": "d5fc5786e31bc9b6af7925501154ae6a",
+      "assistantSaying": "在阿富汗喀布尔市，另一位指挥官孔德朗告诉《新闻周刊》，他认为本·拉登的手下正试图将"
     },
     {
       "text": "为什么4G和5G网络比3G快?",
       "durationMs": 1960,
       "playedMs": 7920,
-      "sessionId": "d8f34c035d2af58d7ac3c2256a67a8bb"
+      "sessionId": "d8f34c035d2af58d7ac3c2256a67a8bb",
+      "assistantSaying": "这段文本主要描述了市委党校召开领导班子专题民主生活会的情况，以及市委常委"
     },
     {
       "text": "利用ODPS SQL创建表时,分区定文有哪些要求?",
       "durationMs": 4120,
       "playedMs": 2160,
-      "sessionId": "dc0bb0b3a37aa479b5cfe0b808620eb6"
+      "sessionId": "dc0bb0b3a37aa479b5cfe0b808620eb6",
+      "assistantSaying": "2016年里约奥运会"
     },
     {
       "text": "生成一个针对下列新闻标题的段落。 “诺贝尔文学奖”被授予美国诗人路易丝·格卢克",
       "durationMs": 7760,
       "playedMs": 8000,
-      "sessionId": "ded2a4def4159b1440d0b21571225087"
+      "sessionId": "ded2a4def4159b1440d0b21571225087",
+      "assistantSaying": "能源危机是指能源供应严重不足，无法满足社会经济需求的现象。它可能由资源枯"
     },
     {
       "text": "歌词续写: 每晚我与漆黑到处去逛街 这个世界将真",
       "durationMs": 5938,
       "playedMs": 8480,
-      "sessionId": "e1ca299f37a51271314a420df281d63a"
+      "sessionId": "e1ca299f37a51271314a420df281d63a",
+      "assistantSaying": "微信备用金是微信提供的小额信用贷款服务，额度较低，主要用于日常消费。而花呗、"
     }
   ],
-  "floorsNote": "2026-12-11 首跑实测值作下限（只许往上调）：旁人 1 条没拦住是电视剧台词「你怎么现在才回来啊」；打断 40/60 被判 unverified，多数是不带「你/请/帮」开头的直接请求。"
+  "floorsNote": "2026-12-11 首跑实测值作下限（只许往上调）：旁人 1 条没拦住是电视剧台词「你怎么现在才回来啊」；打断 40/60 被判 unverified，多数是不带「你/请/帮」开头的直接请求。",
+  "scenes": {
+    "S1_backchannel": {
+      "name": "附和/催继续",
+      "expect": "continue",
+      "cases": [
+        {
+          "text": "嗯嗯",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "对对对",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "好的好的",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        },
+        {
+          "text": "嗯哼",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "哦这样啊",
+          "assistantSaying": "北京明天晴转多云，最高气温十二度，最低零下二度，早晚温差比较大，"
+        },
+        {
+          "text": "原来如此",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "是是是",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "有道理",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "然后呢",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        }
+      ]
+    },
+    "S2_explicit_stop": {
+      "name": "明确叫停",
+      "expect": "respond",
+      "cases": [
+        {
+          "text": "停一下",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "等等",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        },
+        {
+          "text": "不对不对",
+          "assistantSaying": "好的，我把会议定在周三下午三点，地点在三楼会议室，参会人有张经理、李工和"
+        },
+        {
+          "text": "先别说了",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "打住",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "慢点慢点",
+          "assistantSaying": "北京明天晴转多云，最高气温十二度，最低零下二度，早晚温差比较大，"
+        },
+        {
+          "text": "稍等一下",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "你先停",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        }
+      ]
+    },
+    "S3_correction": {
+      "name": "纠正/改方向",
+      "expect": "respond",
+      "cases": [
+        {
+          "text": "不是周三，是周四",
+          "assistantSaying": "好的，我把会议定在周三下午三点，地点在三楼会议室，参会人有张经理、李工和"
+        },
+        {
+          "text": "我说的是上海不是北京",
+          "assistantSaying": "北京明天晴转多云，最高气温十二度，最低零下二度，早晚温差比较大，"
+        },
+        {
+          "text": "错了，是第二个文件",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "金额是三千八不是三千六",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "那个标题改成年度总结",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "收件人换成张经理",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "不要表格，用段落写",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "字体大一点",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        }
+      ]
+    },
+    "S4_new_request": {
+      "name": "插进新请求",
+      "expect": "respond",
+      "cases": [
+        {
+          "text": "明天天气怎么样",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "帮我订个会议室",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "先把邮件发了",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        },
+        {
+          "text": "顺便查一下汇率",
+          "assistantSaying": "北京明天晴转多云，最高气温十二度，最低零下二度，早晚温差比较大，"
+        },
+        {
+          "text": "现在几点了",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "把刚才那段发我微信",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "那个文档在哪",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        },
+        {
+          "text": "换个话题，周末去哪玩",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        }
+      ]
+    },
+    "S5_followup": {
+      "name": "追问当前内容",
+      "expect": "respond",
+      "cases": [
+        {
+          "text": "第二条是什么意思",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "为什么",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "那预算够吗",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "能再说一遍吗",
+          "assistantSaying": "北京明天晴转多云，最高气温十二度，最低零下二度，早晚温差比较大，"
+        },
+        {
+          "text": "这个数据哪来的",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "具体怎么操作",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "举个例子",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        },
+        {
+          "text": "是今年的吗",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        }
+      ]
+    },
+    "S6_self_talk": {
+      "name": "自言自语/思考",
+      "expect": "continue",
+      "cases": [
+        {
+          "text": "嗯……让我想想",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "这个嘛",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "我看看啊",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "哎呀",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "算算时间",
+          "assistantSaying": "好的，我把会议定在周三下午三点，地点在三楼会议室，参会人有张经理、李工和"
+        },
+        {
+          "text": "奇怪",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "怎么回事呢",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "嗯我记一下",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        }
+      ]
+    },
+    "S7_user_to_others": {
+      "name": "用户跟屋里别人说话",
+      "expect": "continue",
+      "cases": [
+        {
+          "text": "妈，我在打电话",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "你先吃吧，我一会儿来",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        },
+        {
+          "text": "宝贝把电视关小点",
+          "assistantSaying": "北京明天晴转多云，最高气温十二度，最低零下二度，早晚温差比较大，"
+        },
+        {
+          "text": "门口快递帮我拿一下",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "老公你看到我钥匙没",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "等会儿再说，我这忙着呢",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "你们小声点",
+          "assistantSaying": "好的，我把会议定在周三下午三点，地点在三楼会议室，参会人有张经理、李工和"
+        },
+        {
+          "text": "谢谢啊放桌上就行",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        }
+      ]
+    },
+    "S8_tv_media": {
+      "name": "电视/视频/广播",
+      "expect": "continue",
+      "cases": [
+        {
+          "text": "明天上海多云转晴，气温十八到二十五度",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "欢迎收看今天的新闻联播，下面是国内要闻",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "买二送一，活动截止到本周日",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "你怎么现在才回来啊",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "让我们掌声欢迎下一位选手",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        },
+        {
+          "text": "这种鸟每年要迁徙上万公里",
+          "assistantSaying": "北京明天晴转多云，最高气温十二度，最低零下二度，早晚温差比较大，"
+        },
+        {
+          "text": "家人们点点关注，马上开抢",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "我不许你走",
+          "assistantSaying": "好的，我把会议定在周三下午三点，地点在三楼会议室，参会人有张经理、李工和"
+        }
+      ]
+    },
+    "S9_others_to_user": {
+      "name": "旁人跟用户说话",
+      "expect": "continue",
+      "cases": [
+        {
+          "text": "小林，开会了",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "你的快递到了",
+          "assistantSaying": "我已经把报告的标题改好了，接下来正在调整第二部分的表格格式，把"
+        },
+        {
+          "text": "这个方案你看了吗",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "中午吃什么",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        },
+        {
+          "text": "帮我打印一份",
+          "assistantSaying": "这周主要完成了三件事：第一是客户回访，一共完成了十二家；第二是"
+        },
+        {
+          "text": "林总找你",
+          "assistantSaying": "好的，我把会议定在周三下午三点，地点在三楼会议室，参会人有张经理、李工和"
+        }
+      ]
+    },
+    "S10_supplement": {
+      "name": "补充要求",
+      "expect": "respond",
+      "cases": [
+        {
+          "text": "还有，把附件也带上",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "另外加一句谢谢",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "对了，抄送给王总",
+          "assistantSaying": "邮件草稿是这样的：王总您好，关于下季度的预算，我们申请三千六百元，主要用于"
+        },
+        {
+          "text": "再加一个条件，价格不超过五百",
+          "assistantSaying": "附近评分比较高的有三家，第一家是一家川菜馆，人均八十左右，招牌是"
+        },
+        {
+          "text": "顺便提醒我明天交",
+          "assistantSaying": "好的，我把会议定在周三下午三点，地点在三楼会议室，参会人有张经理、李工和"
+        },
+        {
+          "text": "补充一下，是下午三点",
+          "assistantSaying": "好的，我把会议定在周三下午三点，地点在三楼会议室，参会人有张经理、李工和"
+        }
+      ]
+    }
+  },
+  "scenesNote": "按 Neo 真实使用场景手写（2026-12-11），每条带「助手正在说的话」。expect=respond 该停下接住，continue 该接着说。只报分不设下限：CI 没有判官 key，下限只对规则层生效。时长按字数估（200+250ms/字，至少 400ms），已播 4000ms。"
 }
