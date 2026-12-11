@@ -17,8 +17,9 @@ function globFiles(toolCall: ToolCall): { count: number; first: string | null } 
     return { count: typeof total === 'number' ? total : output.length, first: output[0] == null ? null : String(output[0]) };
   }
 
-  const lines = searchResultLines(typeof output === 'string' ? output : '');
-  const legacyCount = legacySearchCount('Glob', lines);
+  const text = typeof output === 'string' ? output : '';
+  const lines = searchResultLines(text);
+  const legacyCount = legacySearchCount('Glob', text);
   return {
     count: typeof total === 'number' ? total : legacyCount ?? lines.length,
     first: legacyCount === undefined || (typeof total === 'number' && total > 0) ? lines[0] ?? null : null,

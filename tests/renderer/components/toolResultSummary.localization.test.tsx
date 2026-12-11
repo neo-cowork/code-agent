@@ -320,6 +320,29 @@ describe('completed search rows with count-like result data', () => {
     }
   });
 
+  // 旧会话里 Glob 唯一的文件就叫「4 files」，后面跟分页游标、没有 totalMatches（返工 r2 的原样输入）。
+  // 整行像计数也只有格式说了算：带宿主尾行的是结果页，Glob 从来不打计数行，Grep 的结果行都带行号。
+  it.each([
+    ['Glob', '4 files\n\nnextOffset: null', '找到 1 个文件：4 files', 'Found 1 file: 4 files'],
+    ['Glob', '4 files', '找到 1 个文件：4 files', 'Found 1 file: 4 files'],
+    ['Glob', 'No matches\n\nnextOffset: null', '找到 1 个文件：No matches', 'Found 1 file: No matches'],
+    ['Grep', 'Found 3 matches', '找到 3 处匹配', 'Found 3 matches'],
+  ] as const)('%s %j without metadata: one localized count on the completed row in both locales', (name, output, expectedZh, expectedEn) => {
+    const toolCall = searchCall(name, { pattern: '*' }, output);
+    for (const [locale, expected, countPhrase] of [
+      ['zh', expectedZh, /找到 \d+ (?:个文件|处匹配)/g],
+      ['en', expectedEn, /Found \d+ (?:files?|match(?:es)?)/g],
+    ] as const) {
+      language = locale;
+      const row = completedRowText(toolCall);
+      expect(row).toContain(expected);
+      expect(occurrences(row, expected)).toBe(1);
+      expect(row.match(countPhrase)).toEqual([expected.match(countPhrase)?.[0]]);
+      if (locale === 'zh') expect(row).not.toContain('无匹配');
+      cleanup();
+    }
+  });
+
   it.each([
     ['Glob', '**/交接/**', 'Find files matching **/交接/**', '查看了文件夹里的文件'],
     ['Grep', '合同盖章', 'Search for "合同盖章"', '搜索了 合同盖章'],

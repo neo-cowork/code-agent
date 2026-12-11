@@ -23,25 +23,43 @@ function isHostTrailerLine(line: string): boolean {
  * The result rows of a text result: blank lines and host trailers are dropped.
  * A trailing [partial] block lists the paths that could not be searched, so it and
  * everything after it are dropped too (the host always appends it last).
+ * `listPage` records whether a host trailer was present: the host appends them only
+ * to a page of results, never to its empty-result sentence.
  */
-export function searchResultLines(output: string): string[] {
-  const lines: string[] = [];
+function readSearchText(output: string): { rows: string[]; listPage: boolean } {
+  const rows: string[] = [];
+  let listPage = false;
   for (const rawLine of output.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
     if (/^\[partial\] \d+ paths? could not be searched:$/.test(line)) break;
-    if (isHostTrailerLine(line)) continue;
-    lines.push(line);
+    if (isHostTrailerLine(line)) {
+      listPage = true;
+      continue;
+    }
+    rows.push(line);
   }
-  return lines;
+  return { rows, listPage };
 }
 
-/** Only a whole legacy result line can be a count banner. Match contents and filenames are data. */
-export function legacySearchCount(name: 'Glob' | 'Grep', lines: string[]): number | undefined {
-  if (lines.length !== 1) return undefined;
-  const line = lines[0];
+export function searchResultLines(output: string): string[] {
+  return readSearchText(output).rows;
+}
+
+/**
+ * The count an old text result states in place of result rows, for results saved without
+ * metadata.totalMatches. Only a whole output can be such a line, and the format decides it:
+ * - a page that carries host trailers (the nextOffset cursor and the like) holds result rows only;
+ * - Glob prints one path per line and has never printed a count line, so a file named
+ *   "4 files" or "Found 4 files" is still one file;
+ * - Grep rows always carry a line number (`path:12:` or `12:`), so a bare "Found 3 matches" line is a count.
+ */
+export function legacySearchCount(name: 'Glob' | 'Grep', output: string): number | undefined {
+  const { rows, listPage } = readSearchText(output);
+  if (listPage || rows.length !== 1) return undefined;
+  const line = rows[0];
   if (/^(?:No matches(?: found)?|No files matched the pattern)$/i.test(line)) return 0;
-  const banner = name === 'Glob' ? /^(?:Found )?(\d+) files?$/i : /^(?:Found )?(\d+) match(?:es)?$/i;
-  const count = banner.exec(line);
+  if (name === 'Glob') return undefined;
+  const count = /^(?:Found )?(\d+) match(?:es)?$/i.exec(line);
   return count ? Number(count[1]) : undefined;
 }

@@ -11,7 +11,7 @@ import { humanizeToolFailureReason, resolveParkedApprovalClosureCopy, resolveToo
 import { resolveStreamInterruptionOutcomeKey } from '../../../../../i18n/outcomeWords';
 import type { StreamInterruptionReason } from '@shared/contract';
 import { interpolatePlural } from '../../../../../i18n/interpolate';
-import { legacySearchCount, searchResultLines } from './summarizers/searchResultLines';
+import { legacySearchCount } from './summarizers/searchResultLines';
 
 type StatusLabels = Pick<Translations['toolStatus']['default'], 'preparing' | 'running'>;
 
@@ -86,7 +86,7 @@ function enrichCompletedLabel(toolCall: ToolCall, t: Translations): string | nul
     // Positive structured counts belong to the summary, which can also show the location.
     if (typeof total === 'number') return total === 0 ? t.toolStatus.grepNoMatches : null;
     if (typeof output !== 'string') return null;
-    const count = legacySearchCount(name, searchResultLines(output));
+    const count = legacySearchCount(name, output);
     if (count === undefined) return null;
     if (count === 0) return t.toolStatus.grepNoMatches;
     return interpolatePlural(name === 'Grep' ? t.toolStatus.grepMatches : t.toolStatus.globFiles, count);

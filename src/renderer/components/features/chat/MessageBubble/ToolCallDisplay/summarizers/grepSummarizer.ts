@@ -31,9 +31,9 @@ function grepHits(toolCall: ToolCall): GrepHits {
     return { count: typeof total === 'number' ? total : list.length, unit: 'files', first: list[0] ?? null };
   }
 
-  const matches = searchResultLines(typeof output === 'string' ? output : '')
-    .filter((line) => line !== '--' && !isContextLine(line));
-  const legacyCount = legacySearchCount('Grep', matches);
+  const text = typeof output === 'string' ? output : '';
+  const matches = searchResultLines(text).filter((line) => line !== '--' && !isContextLine(line));
+  const legacyCount = legacySearchCount('Grep', text);
   return {
     count: typeof total === 'number' ? total : legacyCount ?? matches.length,
     unit: 'matches',
