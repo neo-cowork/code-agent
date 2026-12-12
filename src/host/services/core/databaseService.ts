@@ -1425,6 +1425,10 @@ export class DatabaseService extends DurableRunDatabaseSupport {
     this.ensureDb();
     return this.sessionRepo.getSession(sessionId, options);
   }
+  getOwnedSessionRow(sessionId: string, userId: string | null): import('./repositories/SessionRepository').OwnedSessionRow | null {
+    this.ensureDb();
+    return this.sessionRepo.getOwnedSessionRow(sessionId, userId);
+  }
   listSessions(limit: number = 50, offset: number = 0, includeArchived: boolean = false, userId?: string | null): import('./repositories').StoredSession[] {
     this.ensureDb();
     return this.sessionRepo.listSessions(limit, offset, includeArchived, userId);
@@ -1528,6 +1532,10 @@ export class DatabaseService extends DurableRunDatabaseSupport {
   getRecentMessages(sessionId: string, count: number, options?: { includeRewound?: boolean }): Message[] {
     this.ensureDb();
     return this.sessionRepo.getRecentMessages(sessionId, count, options);
+  }
+  getRecentConversationalMessages(sessionId: string, limit: number): Message[] {
+    this.ensureDb();
+    return this.sessionRepo.getRecentConversationalMessages(sessionId, limit);
   }
   getMessagesBefore(sessionId: string, beforeTimestamp: number, limit: number = 30, options?: { includeRewound?: boolean }): Message[] {
     this.ensureDb();
