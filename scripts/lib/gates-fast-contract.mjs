@@ -313,11 +313,11 @@ function trySlot(dir, limit, gate, holders, deadline) {
   try {
     try { guard.exec('BEGIN IMMEDIATE'); }
     catch (error) { if (error.errcode === 5) return null; throw error; }
-    holders.clear();
+    // Keep the last observation per slot if the deadline interrupts a scan.
     for (let i = 0; i < limit && performance.now() < deadline; i++) {
       const file = path.join(dir, `slot-${i}.json`);
       const pid = slotPid(file);
-      if (livePid(pid)) { holders.add(pid); continue; }
+      if (livePid(pid)) { holders.set(i, pid); continue; }
       fs.rmSync(file, { force: true });
       const owner = { pid: process.pid, gate, cwd: process.cwd(), startedAt: new Date().toISOString() };
       fs.writeFileSync(file, JSON.stringify(owner), { flag: 'wx' });
@@ -330,11 +330,11 @@ function trySlot(dir, limit, gate, holders, deadline) {
 export async function acquireHeavySlot(gate, limit, deadline) {
   const dir = process.env.GATES_FAST_SLOT_DIR || path.join(os.homedir(), '.cache', 'gates-fast-heavy-slots');
   fs.mkdirSync(dir, { recursive: true });
-  const holders = new Set();
+  const holders = new Map();
   while (performance.now() < deadline) {
     const release = trySlot(dir, limit, gate, holders, deadline);
     if (release) return { release };
     await sleep(Math.min(200, Math.max(0, deadline - performance.now())));
   }
-  return { holders: [...holders] };
+  return { holders: [...holders.values()] };
 }
