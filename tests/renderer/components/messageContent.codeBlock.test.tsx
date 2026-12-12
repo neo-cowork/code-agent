@@ -2,7 +2,7 @@
 import React from 'react';
 import { writeSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { CodeBlock } from '../../../src/renderer/components/features/chat/MessageBubble/MessageContent';
@@ -17,6 +17,15 @@ describe('CodeBlock', () => {
   afterEach(() => { cleanup(); useAppStore.setState({ language: 'zh' }); });
 
   for (const language of ['zh', 'en'] as const) {
+    it.each(['', ' Text ', 'PLAIN', 'plainText'])(`wraps a 300-character line without a label in ${language} for "%s"`, (tag) => {
+      useAppStore.setState({ language });
+      const code = 'x'.repeat(300);
+      const { container, getByText } = render(<CodeBlock language={tag} code={code} />);
+      expect(container.querySelector('[data-code-block-lines] > div > div:first-child')?.textContent)
+        .toBe(language === 'zh' ? '1 行' : '1 line');
+      expect(getByText(code).classList.contains('whitespace-pre-wrap')).toBe(true);
+    });
+
     for (const count of [1, 3, 30]) {
       it(`renders ${language} count and controls for ${count} lines`, () => {
         useAppStore.setState({ language });
@@ -45,6 +54,19 @@ describe('CodeBlock', () => {
       });
     }
   }
+
+  it('keeps long bash lines unwrapped and horizontally scrollable after highlighting', async () => {
+    const code = `curl https://example.com/${'x'.repeat(300)}`;
+    const { container, getByText } = render(<CodeBlock language="bash" code={code} />);
+    expect(getByText('Bash')).toBeTruthy();
+    const pre = await waitFor(() => {
+      const highlighted = container.querySelector('pre[data-code-preview="shiki"]');
+      expect(highlighted).toBeTruthy();
+      return highlighted;
+    }, { timeout: 5000 });
+    expect(pre?.classList.contains('overflow-x-auto')).toBe(true);
+    expect(pre?.querySelector('.whitespace-pre')?.textContent).toBe(code);
+  });
 
   it('updates the mounted header, wrap title and toggle when language changes', () => {
     const { container, getByTitle, getByText } = render(<CodeBlock language="ts" code={codeLines(30)} />);
