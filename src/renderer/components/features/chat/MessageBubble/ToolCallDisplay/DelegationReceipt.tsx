@@ -78,6 +78,15 @@ export function DelegationReceipt({ presentation, superseded = false }: { presen
     );
   }
 
+  if (presentation.outcomeKey === 'waiting-user-action') {
+    return (
+      <div className="ml-6 mt-0.5 text-xs text-badge-warning" data-testid="delegation-activity">
+        {guiDisclosures}
+        {t.outcomeWords['waiting-user-action'].detail.reason}
+      </div>
+    );
+  }
+
   if (presentation.state === 'working') {
     const status = resolveAgentActivityStepStatus({
       step: presentation.lastToolStep,

@@ -15,6 +15,7 @@ import { useLiveBackgroundAgentCount } from '../../hooks/useLiveBackgroundAgentC
 import { useRoleLabels } from '../../stores/roleLabelsStore';
 import React, { useEffect, useState } from 'react';
 import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
 import { Square } from 'lucide-react';
 import { useI18n } from '../../hooks/useI18n';
 import { useRunWorkbenchModel } from '../../hooks/useRunWorkbenchModel';
@@ -85,6 +86,10 @@ export const OverviewRunHeader: React.FC = () => {
     }
   }, [cronJobId, sessionId, looksCompleted, cronStatus]);
   const sessionStatus = session?.status;
+  const backgroundBrowserTakeover = useSessionStore((state) => state.backgroundSessions?.some(
+    (item) => item.sessionId === sessionId && item.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER
+      && (runWorkbench.run.startedAt === undefined || runWorkbench.run.startedAt <= item.backgroundedAt),
+  ) ?? false);
   const primaryFailed = useSessionStore((state) => hasFailedCurrentRequest(state.messages)) || cronStatus === 'failed';
   // 宿主每次前台结束都把 runtime 标 idle，activeAgentCount 不计代理树上的后台子节点。
   // 树计数继续轮询。秒表只在「已闲且树上没有活着的后台子节点」时停。
@@ -108,6 +113,7 @@ export const OverviewRunHeader: React.FC = () => {
     run: runWorkbench.run,
     primaryFailed: primaryFailed || sessionStatus === 'error',
     backgroundChildren,
+    backgroundBrowserTakeover,
     sessionTitle,
     language,
     roleLabels,
@@ -120,21 +126,21 @@ export const OverviewRunHeader: React.FC = () => {
 
   const wt = t.workbenchTabs;
   const terminalWord = model.terminal ? t.outcomeWords[model.terminal].timeline : null;
-  const toneLabel = model.tone === 'waiting'
+  const toneLabel = model.tone === 'waiting' && !terminalWord
     ? wt.overviewRunWaitingApproval
     : terminalWord
       ? terminalWord.label
       : wt.overviewProgressLabel;
 
   // 第二行小字：waiting → 「等你确认」；非干净终态 → 与徽章同一终态词 + 原因；live → 当前动作句
-  const phaseLine = model.tone === 'waiting'
+  const phaseLine = model.tone === 'waiting' && !terminalWord
     ? wt.overviewRunWaitingApproval
     : terminalWord && model.terminal !== 'completed'
       ? `${terminalWord.label} · ${terminalWord.reason}`
       : model.phase;
 
   return (
-    <div data-testid="overview-run-header" data-run-status={model.status} className="min-w-0">
+    <div data-testid="overview-run-header" data-run-status={model.status} data-tone={model.tone} className="min-w-0">
       <div className="flex min-w-0 items-center gap-2 px-0.5">
         <span
           data-testid="overview-run-header-dot"

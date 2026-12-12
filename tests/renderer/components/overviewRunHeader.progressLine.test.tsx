@@ -74,6 +74,20 @@ function sessionTask(steps: Array<{ title: string; status: string }>) {
 
 afterEach(() => cleanup());
 
+it('shows browser takeover copy, switches to running on Continue and still reports a failure', () => {
+  setRun(run({ status: 'completed', delegatedTerminal: 'waiting-user-action' }));
+  const component = render(<OverviewRunHeader />);
+  expect(screen.getByTestId('overview-run-header').getAttribute('data-tone')).toBe('waiting');
+  expect(screen.getByText('等待你操作 · 浏览器已交给你，完成后点「继续」')).toBeTruthy();
+  setRun(run({ status: 'running', phase: '进行中' }));
+  component.rerender(<OverviewRunHeader />);
+  expect(screen.getByTestId('overview-run-header').getAttribute('data-tone')).toBe('live');
+  expect(screen.queryByText('等待你操作 · 浏览器已交给你，完成后点「继续」')).toBeNull();
+  setRun(run({ status: 'completed', delegatedTerminal: 'failed-unknown' }));
+  component.rerender(<OverviewRunHeader />);
+  expect(screen.getByText('执行失败 · 执行过程中发生错误')).toBeTruthy();
+});
+
 describe('deriveRunOverviewTone', () => {
   it('进行中系 → live；waiting_approval 单列 waiting；completed → done；blocked/cancelled → error', () => {
     expect(deriveRunOverviewTone('planning')).toBe('live');

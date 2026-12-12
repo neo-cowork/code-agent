@@ -253,8 +253,8 @@ export const zhSettingsCore = {
         permissionModes: {
           default: {
             title: permissionVocabularyZh.ask,
-            description: '执行写入、命令、网络操作前需要确认，适合日常工作。',
-            operationScope: '写入 / 命令 / 网络前询问',
+            description: '在工作文件夹里新建或修改文件、运行只读命令不打扰你；写到别处、会改动东西的命令和网络操作前先确认，适合日常工作。',
+            operationScope: '工作文件夹内写入、只读命令直接做；其他写入 / 命令 / 网络前询问',
             riskLabel: '低风险',
           },
           readOnly: {
