@@ -177,7 +177,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
         className="hidden min-h-0 items-center justify-center px-6 text-center text-sm text-zinc-600 xl:flex"
         data-testid="neo-topic-detail-empty"
       >
-        选一个 topic 看每轮执行结果和产物。
+        {t.neoTopics.detailEmpty}
       </div>
     );
   }

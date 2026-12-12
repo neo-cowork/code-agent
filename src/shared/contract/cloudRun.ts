@@ -37,6 +37,8 @@ export const CLOUD_RUN_STATES = [...CLOUD_RUN_NON_TERMINAL_STATES, ...CLOUD_RUN_
  * 状态迁移表。终态出边为空（ADR-087 合同 4：终态一经写下不再回在飞）；
  * waiting-approval 可回 running（ADR-082：批准之后继续同一 run）；
  * parking/reconnect 不直达 succeeded——成功必须先回到 running 执行完。
+ * Returning a pre-turn channel claim is a dedicated ledger operation, guarded by trigger and execution binding.
+ * Channel admission can reclaim an interrupted or abandoned delivery with no execution binding or cancellation.
  */
 const CLOUD_RUN_STATE_TRANSITIONS: Readonly<Record<CloudRunState, readonly CloudRunState[]>> = Object.freeze({
   queued: ['running', 'failed', 'cancelled', 'abandoned'],

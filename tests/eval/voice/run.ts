@@ -280,7 +280,29 @@ interface TurnTakingFixture {
   backchannelDurationMs: number;
   backchannels: string[];
   bystanders: Array<{ text: string; durationMs: number }>;
-  interrupts: Array<{ text: string; durationMs: number; playedMs: number; sessionId: string }>;
+  interrupts: Array<{ text: string; durationMs: number; playedMs: number; sessionId: string; assistantSaying: string }>;
+  scenes: Record<string, { name: string; expect: 'respond' | 'continue'; cases: Array<{ text: string; assistantSaying: string }> }>;
+}
+
+/** 判官臂直连官方端点（只认环境变量里的 key，不读本机配置）；走代理要配 NODE_USE_ENV_PROXY=1。 */
+async function evalJevCall(): Promise<import('../../../src/shared/constants/jevQuestions').JevSystemOneCall | undefined> {
+  const apiKey = process.env.TYPESAFE_API_KEY?.trim();
+  if (!apiKey) return undefined;
+  const { buildJevDecisionRequestBody, postJevDecision } = await import('../../../src/host/model/providers/jevDecisionRequest');
+  const { JEV_MODEL } = await import('../../../src/shared/constants/jevQuestions');
+  const { MODEL_API_ENDPOINTS } = await import('../../../src/shared/constants');
+  const route = { kind: 'official' as const, endpoint: MODEL_API_ENDPOINTS.typesafeSystemOne, model: JEV_MODEL, apiKey };
+  return async (state, questions, options) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options?.timeoutMs ?? 5_000);
+    try {
+      const response = await postJevDecision(route, buildJevDecisionRequestBody(route, state, questions), controller.signal);
+      if (!response.ok) throw new Error(`systemOne HTTP ${response.status}`);
+      return ((await response.json()) as { answers: import('../../../src/shared/constants/jevQuestions').JevAnswers }).answers;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 }
 
 /**
@@ -289,6 +311,7 @@ interface TurnTakingFixture {
  */
 async function localTurnTakingReport(): Promise<ScenarioReport> {
   const { evaluateVoiceInterruptDecision } = await import('../../../src/host/services/voice/voiceInterruptDecision');
+  const { judgeVoiceInterruptWithJev } = await import('../../../src/host/services/voice/voiceInterruptJev');
   const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures/turnTaking.json'), 'utf8')) as TurnTakingFixture;
   const judge = (text: string, durationMs: number, playedMs: number) => {
     const candidate = { id: 'eval', startedAt: 1_700_000_000_000, durationMs, playedMs, decided: false, responseRequested: false };
@@ -297,6 +320,37 @@ async function localTurnTakingReport(): Promise<ScenarioReport> {
     }).decision;
   };
   const rate = (hits: number, total: number) => (total ? Math.round((hits / total) * 1000) / 1000 : 0);
+  // 判官臂：与生产同一条路——规则层 judgeable 的结论交 Jev 改判，判官失败按规则层原结论。
+  const jevCall = await evalJevCall();
+  let jevCalls = 0;
+  const judgeWithJev = async (text: string, durationMs: number, playedMs: number, assistantSaying: string): Promise<boolean> => {
+    const decision = judge(text, durationMs, playedMs);
+    if (!jevCall || !decision.judgeable) return decision.cancel || decision.shouldRespond;
+    jevCalls += 1;
+    const verdict = await judgeVoiceInterruptWithJev({ text, assistantSaying }, jevCall);
+    return verdict ? verdict === 'to_assistant' : decision.cancel || decision.shouldRespond;
+  };
+  const sceneDuration = (text: string) => Math.max(400, 200 + 250 * [...text].length);
+  const sceneMetrics: Record<string, number> = {};
+  for (const [key, scene] of Object.entries(fixture.scenes)) {
+    const want = scene.expect === 'respond';
+    let rulesHits = 0;
+    let jevHits = 0;
+    for (const item of scene.cases) {
+      const decision = judge(item.text, sceneDuration(item.text), 4_000);
+      if ((decision.cancel || decision.shouldRespond) === want) rulesHits += 1;
+      if (jevCall && (await judgeWithJev(item.text, sceneDuration(item.text), 4_000, item.assistantSaying)) === want) jevHits += 1;
+    }
+    sceneMetrics[`scene_${key}_rules`] = rate(rulesHits, scene.cases.length);
+    if (jevCall) sceneMetrics[`scene_${key}_jev`] = rate(jevHits, scene.cases.length);
+  }
+  if (jevCall) {
+    let hits = 0;
+    for (const item of fixture.interrupts) {
+      if (await judgeWithJev(item.text, item.durationMs, item.playedMs, item.assistantSaying)) hits += 1;
+    }
+    sceneMetrics.interrupt_accept_rate_jev = rate(hits, fixture.interrupts.length);
+  }
   const bcMissed = fixture.backchannels.filter((text) => judge(text, fixture.backchannelDurationMs, 5_000).cancel);
   const bystanderMissed = fixture.bystanders.filter((item) => judge(item.text, item.durationMs, 5_000).cancel).map((item) => item.text);
   const interruptMissed: string[] = [];
@@ -313,6 +367,7 @@ async function localTurnTakingReport(): Promise<ScenarioReport> {
     interrupt_accept_rate: rate(fixture.interrupts.length - interruptMissed.length, fixture.interrupts.length),
     cases: fixture.backchannels.length + fixture.bystanders.length + fixture.interrupts.length,
     ...Object.fromEntries(Object.entries(missedBy).map(([key, count]) => [`interrupt_missed_as_${key}`, count])),
+    ...sceneMetrics,
   };
   const failures = [
     metrics.backchannel_resume_rate < fixture.floors.backchannelResumeRate ? `附和被当成打断：${bcMissed.join('、')}` : '',
@@ -321,7 +376,7 @@ async function localTurnTakingReport(): Promise<ScenarioReport> {
       ? `打断接住率 ${metrics.interrupt_accept_rate} 低于下限 ${fixture.floors.interruptAcceptRate}；没接住的前 5 条：${interruptMissed.slice(0, 5).join(' | ')}` : '',
   ].filter(Boolean);
   return {
-    name: 'turn_taking', mode: 'production-local', calls: 0,
+    name: 'turn_taking', mode: 'production-local', calls: jevCalls,
     passed: failures.length === 0,
     baseline: `三项比率不低于 fixtures/turnTaking.json 的 floors（附和 ${fixture.floors.backchannelResumeRate} / 旁人 ${fixture.floors.bystanderHoldRate} / 打断 ${fixture.floors.interruptAcceptRate}）；对照 AmphionLive-1.0-9B 附和续讲 0.929、打断接住 0.88`,
     metrics,

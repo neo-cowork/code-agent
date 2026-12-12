@@ -57,9 +57,10 @@ interface MailboxReadout {
 /** Mailbox access seam: production goes through the registry's mailbox connector. */
 export interface CronMailboxReader {
   connectedAddress(): Promise<string | null>;
-  list(options: { uidValidity?: number; sinceUid?: number; limit: number }): Promise<{
+  list(options: { uidValidity?: number; sinceUid?: number; limit: number; oldestFirst?: boolean }): Promise<{
     uidValidity: number;
     messages: readonly MailboxListedMail[];
+    hasMore?: boolean;
   }>;
   read(uid: number, attachmentDir: string, saveAttachments?: boolean, identity?: InboxMessageIdentity): Promise<MailboxReadout>;
 }
@@ -98,8 +99,12 @@ export function createDefaultMailboxReader(): CronMailboxReader {
     },
     async list(options) {
       const result = await mailboxConnector().execute('list_messages', options);
-      const data = result.data as { uidValidity: number; messages: MailboxListedMail[] };
-      return { uidValidity: data.uidValidity, messages: Array.isArray(data.messages) ? data.messages : [] };
+      const data = result.data as { uidValidity: number; messages: MailboxListedMail[]; hasMore?: unknown };
+      return {
+        uidValidity: data.uidValidity,
+        messages: Array.isArray(data.messages) ? data.messages : [],
+        ...(data.hasMore === true ? { hasMore: true } : {}),
+      };
     },
     async read(uid, attachmentDir, saveAttachments, identity) {
       const result = await mailboxConnector().execute('read_message', { uid, attachmentDir, ...(saveAttachments === false ? { saveAttachments } : {}), ...(identity ? { identity } : {}) });

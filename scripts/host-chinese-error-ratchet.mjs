@@ -19,7 +19,8 @@
 // `error:` 字面量，不把它扩成 P3 长尾迁移或全 host 文案治理。
 //
 // Fail loud：扫描 0 文件、0 目标、任一文件解析失败、根路径配置失效或 TypeScript parser
-// 无法加载都会非零退出。清理低于基线时必须同步下调 BASELINE_MAX；只能降，不能升。
+// 无法加载都会非零退出。低于基线时只提示、不要求本卡下调：基线调整由队列基线单统一处理，
+// 单卡未删中文 error 文案时不要改动基线。BASELINE_MAX 只能降，不能升。
 // ============================================================================
 
 import fs from 'node:fs';
@@ -32,7 +33,7 @@ const scriptPath = fileURLToPath(import.meta.url);
 const repoRoot = path.resolve(path.dirname(scriptPath), '..');
 
 export const SCAN_ROOTS = ['src/host/tools', 'src/host/memory'];
-export const BASELINE_MAX = 148;
+export const BASELINE_MAX = 146;
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx']);
 const HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u;
@@ -199,7 +200,7 @@ function runCli() {
     console.log(`[host-chinese-error-ratchet] 中文 error 字面量 current=${report.targetCount} baseline=${BASELINE_MAX}`);
     assertHostChineseErrorBaseline(report);
     if (report.targetCount < BASELINE_MAX) {
-      console.log(`[host-chinese-error-ratchet] ✓ 低于基线 ${BASELINE_MAX - report.targetCount} 个；请把 BASELINE_MAX 下调到 ${report.targetCount}`);
+      console.log(`[host-chinese-error-ratchet] ✓ 低于基线 ${BASELINE_MAX - report.targetCount} 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线`);
     } else {
       console.log('[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）');
     }

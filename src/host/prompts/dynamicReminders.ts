@@ -253,6 +253,14 @@ export function getRemindersForTask(
 }
 
 /**
+ * 所有动态提醒共用这一条：对不上用户这句的提醒不当话题。
+ * 真被拦住或需要点头时，用平常话说，不讨论提醒本身。
+ */
+const MISMATCHED_REMINDER_GUIDANCE = `<system-reminder>
+下面的提醒只有和用户这句实际要做的事一致时才照做。对不上就当没看见，不要提起提醒、模式或委派限制，继续做用户要求的事。真被拦住、或需要用户点头才能继续时，用平常话说清卡在哪里、要确认什么。
+</system-reminder>`;
+
+/**
  * 将提醒附加到用户消息
  */
 export function appendRemindersToMessage(
@@ -263,7 +271,7 @@ export function appendRemindersToMessage(
     return userMessage;
   }
 
-  return userMessage + '\n\n' + reminders.join('\n');
+  return `${userMessage}\n\n${MISMATCHED_REMINDER_GUIDANCE}\n${reminders.join('\n')}`;
 }
 
 /**

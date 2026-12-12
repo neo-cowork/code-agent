@@ -45,7 +45,7 @@ import {
   findVoiceInterruptCandidateByItemId,
   resolveInterruptCandidate,
 } from './voiceInterruptCandidates';
-import { clearFalseInterruptionWindow, confirmHeldInterrupt } from './voiceFalseInterruption';
+import { clearFalseInterruptionWindow, confirmHeldInterrupt, startFalseInterruptionWindowOnSpeechStopped } from './voiceFalseInterruption';
 import { shouldDisarmHangup } from './voiceTurnTaking';
 import {
   createNarrationState,
@@ -547,6 +547,7 @@ async function connectAndBind(
           if (candidateId) void active.speaker.tracker?.onSpeechStopped(candidateId, event.durationMs);
           if (candidate) {
             candidate.durationMs = event.durationMs;
+            if (candidateId) startFalseInterruptionWindowOnSpeechStopped(active, candidateId, candidate, () => active?.id === id);
             if (candidate.finalGraceTimer) clearTimeout(candidate.finalGraceTimer);
             candidate.finalGraceTimer = setTimeout(() => {
               candidate.finalGraceTimer = undefined;
@@ -593,6 +594,8 @@ async function connectAndBind(
               evaluateInterrupt((session) => active?.id === session.id, active, event.text, event.done ? 'final' : 'partial', {
                 candidateId: event.candidateId,
                 itemId: event.itemId,
+                // 判官放行的那句在同步路径上被压住了，派活歧义闸要的「用户最新一句」在这里补上。
+                onUserFinalReleased: (text) => { latestUserFinal = text.trim(); },
               });
             }
             if (event.done && event.itemId) {
@@ -692,6 +695,7 @@ async function connectAndBind(
             const text = pending?.text ?? transcriptBuf.assistantByResponse.get(key) ?? '';
             transcriptBuf.assistantByResponse.delete(key);
             if (event.responseId) active?.pendingAssistantFinals.delete(event.responseId);
+            if (text.trim() && active?.id === id) active.lastAssistantText = text;
             if (text.trim()) {
               if (shouldPersistNarrationTranscript(narrationEvidence, {
                 responseId: event.responseId, voiceSessionId: id, neoSessionId,

@@ -9,12 +9,13 @@
 // ============================================================================
 
 import type { AgentTreeOwnershipConflict } from '@shared/contract/agentTree';
-import type { AgentRowStatus } from './agentRows';
+import type { AgentRow, AgentRowStatus } from './agentRows';
 
 export type AgentMergeState = 'merged' | 'reported' | 'conflict' | 'waiting';
 
 interface MergeStateRow {
   status: AgentRowStatus;
+  outcomeKey?: AgentRow['outcomeKey'];
   roleId?: string;
   filesChanged?: readonly string[];
   node?: {
@@ -36,7 +37,7 @@ export function deriveAgentMergeState(
   if (conflicts.length > 0) return 'conflict';
   // 待命（预选名单）还没开工，不参与「合没合」
   const active = rows.filter((row) => row.status !== 'standby');
-  if (active.some((row) => row.status === 'waiting')) return 'waiting';
+  if (active.some((row) => row.status === 'waiting' && row.outcomeKey !== 'waiting-user-action')) return 'waiting';
   if (active.length >= 2 && active.every((row) => row.status === 'done')) {
     if (active.some(rowHasFileChanges)) return 'merged';
     // 没有改动证据（filesChanged / worktree.changedFiles 都空）一律只报已汇报，

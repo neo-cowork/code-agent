@@ -42,6 +42,10 @@ export function recordDecision(
   outcome: HistoryDecisionOutcome, reason: string, startTime: number, trace?: DecisionTrace,
   sessionId?: string, origin: ToolLedgerOrigin = 'desktop', waitMs?: number,
 ): void {
+  if (outcome === 'auto-approve') {
+    const rule = trace?.steps.at(-1)?.rule ?? reason;
+    logger.info('Permission auto-approved', { tool: toolName, rule, sessionId });
+  }
   const now = Date.now();
   const summary = String(params.command || params.file_path || params.path || params.pattern || '').substring(0, 80);
   const decisionTrace = trace ?? buildHistoryDecisionTrace(toolName, outcome, reason, startTime);
@@ -78,6 +82,16 @@ export function recordDecision(
   } catch {
     // 静默：账本写入永不阻断主流程
   }
+}
+
+export function subagentDenialTrace(
+  toolName: string, { reason, policyName }: { reason: string; policyName: string }, start: number,
+): DecisionTrace {
+  const step = createTraceStep(
+    'policy_enforcer', 'subagent_policy', 'deny',
+    createHostReason(HostReasonCode.SubagentStepDenied, reason, { policyName }), start,
+  );
+  return { toolName, finalOutcome: 'deny', steps: [step], totalDurationMs: Date.now() - start };
 }
 
 function historyOutcomeToTraceOutcome(outcome: HistoryDecisionOutcome): TraceDecisionOutcome {

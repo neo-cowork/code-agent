@@ -23,12 +23,17 @@ const h = vi.hoisted(() => ({
 vi.mock('../../../src/host/services', () => ({
   getSessionManager: () => ({
     getCurrentSessionId: () => (h.focusedSession ? (h.focusedSession.id as string) : null),
-    getSession: async (sessionId: string) => {
-      if (h.sourceSession && h.sourceSession.id === sessionId) return h.sourceSession;
-      if (h.focusedSession && h.focusedSession.id === sessionId) return h.focusedSession;
-      return null;
-    },
     createSession: h.createSession,
+  }),
+}));
+
+// 来源/焦点会话的模型与文件夹只从 sessions 单行读（getOwnedSessionRow），不走 SessionManager.getSession。
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({
+    getOwnedSessionRow: (sessionId: string) => {
+      const session = [h.sourceSession, h.focusedSession].find((candidate) => candidate?.id === sessionId);
+      return session ? { isArchived: false, isDeleted: false, memoryMode: 'auto', ...session } : null;
+    },
   }),
 }));
 

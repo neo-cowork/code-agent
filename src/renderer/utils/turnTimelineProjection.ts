@@ -38,7 +38,7 @@ interface ProjectionArgs {
 
 type HookSummaryCopy = Pick<
   Translations['turnHooks'],
-  'blockedCount' | 'errored' | 'momentCount' | 'hookCount' | 'eventLabels'
+  'blockedCount' | 'errored' | 'momentCount' | 'hookCount' | 'eventLabels' | 'otherEvent'
 >;
 
 interface TurnWindow {
@@ -111,7 +111,7 @@ function buildHookActivity(
   const errorCount = relevantEvents.reduce((sum, event) => sum + (event.errorCount || 0), 0);
   const events = Array.from(new Set(relevantEvents.map((event) => event.event)));
   const head = events.length === 1
-    ? getHookEventLabel(copy.eventLabels, events[0])
+    ? getHookEventLabel(copy, events[0])
     : interpolatePlural(copy.momentCount, events.length);
   const tail = interpolatePlural(copy.hookCount, totalHooks);
   const alert = blockedCount > 0
