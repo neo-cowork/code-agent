@@ -227,6 +227,13 @@ export const VOICE_INTERJECTION_DECISION_TIMEOUT_MS = 3_500;
  */
 export const VOICE_INTERRUPT_JEV_TIMEOUT_MS = 1_500;
 
+/**
+ * 用户还在说时，转写攒够这么多字就先问一次判官（每段插话只问一次）；判出冲助手来就让 renderer 先暂停。
+ * 2026-12-12 mini 真机：4 个字时转写要约 1.2 秒才到、判官再 0.6 秒，短纠正句说完才停（小声重叠 1.8 秒）；
+ * 降到 2 个字重叠 1.0 秒，电视、跟家人说话两段判官仍判不冲助手、没停。判错只会多停一下或照旧小声讲完。
+ */
+export const VOICE_INTERRUPT_EARLY_JUDGE_MIN_CHARS = 2;
+
 /** 上行麦克风采样率（Hz），厂商要求 16k 单声道 PCM16。 */
 export const VOICE_UPSTREAM_SAMPLE_RATE = 16_000;
 
