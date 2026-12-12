@@ -28,6 +28,8 @@ export interface VoiceInterruptCandidate {
   finalGraceTimer?: NodeJS.Timeout;
   /** 方案 A：true_interrupt 后先 hold，确认才丢、超时则恢复。 */
   falseInterruptionState?: 'held' | 'confirmed' | 'revoked';
+  /** 已收到这一段的 speech.stopped；反悔窗从这一刻起算。 */
+  speechStopped?: boolean;
   falseInterruptionTimer?: NodeJS.Timeout;
 }
 
