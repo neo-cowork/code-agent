@@ -291,12 +291,14 @@ function buildRuntimeHarness(options: HarnessOptions) {
               ctx.onEvent({
                 type: 'message_delta',
                 data: {
-                  turnId: ctx.turn.currentTurnId,
-                  seq: ctx.turn.messageDeltaSeq,
+                  role: 'assistant',
                   path: 'content',
+                  op: 'append',
                   text: preview,
+                  turnId: ctx.turn.currentTurnId,
+                  deltaSeq: ctx.turn.messageDeltaSeq,
                 },
-              } as AgentEvent);
+              });
             }
           },
           emitToolStart: () => {
