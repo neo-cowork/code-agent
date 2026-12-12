@@ -400,5 +400,8 @@ export class VoiceAudioPipeline implements VoiceAudioPipelineLike {
     this.nextStart = this.playbackCtx?.currentTime ?? 0;
     this.playbackBaseTime = null;
     this.playbackLevel = 0;
+    // 插话时 pausePlayback 把上下文 suspend 了；清掉旧回答后必须恢复，
+    // 否则之后的回答全排进停着的上下文，用户一直听不到声音。
+    void this.playbackCtx?.resume().catch(() => undefined);
   }
 }
