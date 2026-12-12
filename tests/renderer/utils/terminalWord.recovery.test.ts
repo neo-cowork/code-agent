@@ -222,6 +222,29 @@ describe('delegate prompt with a read verb glued to the file name', () => {
     expect(outcome([read('合同.pdf', false), delegate('打开合同.pdf')])).toBe('completed');
   });
 
+  it.each(['请读取合同.pdf', '帮我打开合同.pdf', '帮我分析合同.pdf', '麻烦查看合同.pdf'])(
+    '%s recovers 合同.pdf after a polite prefix',
+    (prompt) => {
+      expect(outcome([read('合同.pdf', false), delegate(prompt)])).toBe('completed');
+    },
+  );
+
+  // Keep bare 读 out even at sentence start or after punctuation. Otherwise the filename
+  // 读书笔记.pdf alone would vouch for a failed read of 书笔记.pdf.
+  it.each([
+    ['打开完合同.pdf', '合同.pdf'],
+    ['分析了合同.pdf', '了合同.pdf'],
+    ['分析了合同.pdf', '合同.pdf'],
+    ['读者合同.pdf', '者合同.pdf'],
+    ['读者合同.pdf', '合同.pdf'],
+    ['读书笔记.pdf', '书笔记.pdf'],
+    ['读书笔记.pdf', '笔记.pdf'],
+    ['读合同.pdf', '合同.pdf'],
+    ['abc读取合同.pdf', '合同.pdf'],
+  ])('%s does not recover %s', (prompt, target) => {
+    expect(outcome([read(target, false), delegate(prompt)])).toBe('completed-with-warnings');
+  });
+
   it('glued noun prefix 备份合同.pdf still does not name 合同.pdf', () => {
     expect(outcome([read('合同.pdf', false), delegate('备份合同.pdf')])).toBe('completed-with-warnings');
   });
