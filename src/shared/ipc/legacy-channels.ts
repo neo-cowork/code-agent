@@ -139,6 +139,7 @@ export const IPC_CHANNELS = {
   SYNC_FORCE_FULL: 'sync:force-full',
   SYNC_RESOLVE_CONFLICT: 'sync:resolve-conflict',
   SYNC_EVENT: 'sync:event',
+  CLOUD_QUEUE_CHANGED: 'cloud-queue:changed',
   QUEUED_INPUT_SETTLED: 'queued-input:settled',
   QUEUED_INPUT_ACTIVATED: 'queued-input:activated',
 

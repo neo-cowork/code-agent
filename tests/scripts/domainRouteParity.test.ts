@@ -320,6 +320,7 @@ const DEFINE_RE = /\bdefineHandler\(\s*(\w+)Schemas\.REQUEST/g;
 /** schema 化注册的 channel 映射：新增 defineHandler 域必须同步登记（否则声明对账红） */
 const DEFINE_HANDLER_SCHEMA_CHANNEL: Record<string, string> = {
   Admin: IPC_DOMAINS.ADMIN,
+  CloudQueue: IPC_DOMAINS.CLOUD_QUEUE,
   QueuedInput: IPC_DOMAINS.QUEUED_INPUT,
   BackgroundTask: IPC_DOMAINS.BACKGROUND_TASKS,
 };
