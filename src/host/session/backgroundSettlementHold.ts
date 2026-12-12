@@ -1,3 +1,4 @@
+import { taskNoticeMark } from '../services/infra/taskNoticeMarks';
 import { backgroundWakeForSession } from '../task/backgroundCompletionWakeScope';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { CANCELLATION_TIMEOUTS } from '../../shared/constants';
@@ -30,7 +31,14 @@ const backgroundRunInvocation = new AsyncLocalStorage<{
 const activePrimaryRunBySession = new Map<string, string>();
 // Wake turns reuse the resident parent. Keep their aggregate until a new primary
 // replaces it, including after the background row has already released its hold.
-type ParallelChildren = { settled: Set<string>; failed: boolean; last?: string; released?: boolean };
+type ParallelChildren = {
+  settled: Set<string>;
+  failed: boolean;
+  last?: string;
+  released?: boolean;
+  noticeMark?: number;
+  pendingStatus?: (failed: boolean) => Promise<void>;
+};
 const latestRunBySession = new Map<string, { runId: string; invocationId?: string; parallel?: ParallelChildren }>();
 const holdsBySession = new Map<string, Map<string, Outcome>>();
 const completionsByRun = new Map<string, { manager: SettlementManager; completion: Completion }>();
@@ -138,7 +146,15 @@ function inFlightChildren(sessionId: string, runId?: string): number {
 export function parallelWakeOutcome(sessionId: string, taskId = backgroundWakeForSession(sessionId)?.taskId) {
   const group = latestRunBySession.get(sessionId)?.parallel;
   if (!taskId || !group?.settled.has(taskId)) return undefined;
-  return { failed: group.failed, pending: !group.last, deferNotice: group.last !== taskId || group.released };
+  return {
+    failed: group.failed,
+    pending: !group.last,
+    noticeMark: group.last === taskId && !group.released ? group.noticeMark : undefined,
+    deferNotice: group.last !== taskId || group.released,
+    setPendingStatus(write?: ParallelChildren['pendingStatus']) {
+      group.pendingStatus = write;
+    },
+  };
 }
 
 function isPrimaryRunActive(sessionId: string): boolean {
@@ -446,8 +462,11 @@ export function backgroundChildSettled(
     if (remaining || parent.parallel) {
       const group: ParallelChildren = parent.parallel ??= { settled: new Set<string>(), failed: false };
       group.settled.add(id);
-      group.failed ||= status === 'failed' && !leftoverPaths?.length;
+      group.failed ||= status === 'failed';
+      if (leftoverPaths?.length) group.released = true;
       group.last = remaining ? undefined : id;
+      // The final task can deliver a stop note without ever emitting task_complete.
+      if (!remaining && group.failed) group.noticeMark = taskNoticeMark(sessionId);
     }
   }
   if (status === 'failed' && !leftoverPaths?.length) {
@@ -486,6 +505,14 @@ function applyChildFailure(outcome: Outcome, detail?: string): void {
 
 /** The command center or foreground dispatcher declined the wake. Only its own hold may close. */
 export function releaseFailedChildWithoutWake(sessionId: string, taskId: string): void {
+  // A delivered stop note, fixed reply or failed wake launch has no agent_complete
+  // to clear the running status written by the earlier sibling's report.
+  const group = latestRunBySession.get(sessionId)?.parallel;
+  if (group?.last === taskId && group.pendingStatus) {
+    const write = group.pendingStatus;
+    group.pendingStatus = undefined;
+    void write(group.failed);
+  }
   for (const [runId, outcome] of holdsBySession.get(sessionId) ?? []) {
     const failure = failedChildByRun.get(runId);
     if (failure?.id !== taskId) continue;

@@ -251,6 +251,13 @@ export async function settlePrimaryRunSessionStatus(
     ? 'interrupted'
     : group?.pending ? 'running'
     : group?.failed || (runError && !runError.goalAbortOnly) || conclusion.status === 'error' ? 'error' : 'completed';
+  group?.setPendingStatus(status === 'running'
+    ? failed => writeSessionStatus(sessionId, failed ? 'error' : 'completed')
+    : undefined);
+  await writeSessionStatus(sessionId, status);
+}
+
+async function writeSessionStatus(sessionId: string, status: SessionStatus): Promise<void> {
   const updatedAt = Date.now();
   try {
     await getSessionManager().updateSession(sessionId, { status, updatedAt });

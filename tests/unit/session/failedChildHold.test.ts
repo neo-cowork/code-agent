@@ -229,3 +229,17 @@ it('(c) reports a single failure at the first wake', async () => {
   expect(notices()).toEqual(['task_failed']);
   expect(update).toHaveBeenLastCalledWith(sessionId, expect.objectContaining({ status: 'error' }));
 });
+
+it.each([false, true])('clears running when a stop note replaces the final wake (background=%s)', async background => {
+  const update = vi.spyOn(getSessionManager(), 'updateSession').mockResolvedValue(undefined);
+  const [a, b] = await finishParent(2);
+  await reportChild(a, true, 1);
+  expect(update).toHaveBeenLastCalledWith(sessionId, expect.objectContaining({ status: 'running' }));
+  expect(notices()).toEqual([]);
+  if (background) expect(await rows.moveToBackground(sessionId)).toBe(true);
+  finish(b, '');
+  await vi.waitFor(() => expect(update).toHaveBeenLastCalledWith(sessionId, expect.objectContaining({ status: 'error' })));
+  expect(wake).toHaveBeenCalledOnce();
+  await rows.whenNoticesSettled(sessionId);
+  expect(notices()).toEqual(['task_failed']);
+});
