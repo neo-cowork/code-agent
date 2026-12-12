@@ -806,6 +806,8 @@ describe('voiceSessionService 互斥与挂断', () => {
         text: '等一下',
         done: false,
       });
+      // 反悔窗从停口算起：这里用户说完「等一下」就不出声了。
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-false-interruption', durationMs: 600 });
 
       expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
       await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_TIMEOUT_MS - 1);
@@ -819,6 +821,47 @@ describe('voiceSessionService 互斥与挂断', () => {
         'voice interrupt delayed discard revoked',
         expect.objectContaining({ layer: 'false_interruption', reason: 'silence_timeout' }),
       );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('partial 先 hold 时用户还在说：反悔窗不计时，说完给出 final 就确认打断并回应（真机：追问没说完助手就接回原话）', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-still-speaking');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-still-speaking';
+
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-still-speaking' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-still-speaking' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback',
+        candidateId: 'turn-still-speaking',
+        playing: true,
+        playedMs: 1_800,
+        queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-still-speaking', text: '等一下', done: false });
+      expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
+
+      // 一句长追问说了 3 秒多，超过反悔窗，期间没有 speech.stopped。
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_TIMEOUT_MS + 1_500);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-still-speaking', durationMs: 3_500 });
+      lastOnEvent?.({
+        type: 'user.transcript',
+        candidateId: 'turn-still-speaking',
+        text: '等一下，你刚才说的那个指标是什么意思？',
+        done: true,
+      });
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_TIMEOUT_MS);
+
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+      expect(client.sent.some((raw) => raw.includes('interrupt.confirm'))).toBe(true);
+      expect(respondMock).toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
