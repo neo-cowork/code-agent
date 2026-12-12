@@ -296,8 +296,12 @@ describe.runIf(process.platform === 'darwin')('cua helper daemon reap', () => {
 
   const psRows = () =>
     execFileSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command=']).toString().split('\n');
-  const findPid = (needle: string): number | null => {
-    const row = psRows().find((r) => r.includes(needle));
+  const findPid = (command: string): number | null => {
+    // The launcher and its gated serve child can both contain the same prefix.
+    const row = psRows().find((r) => {
+      const match = /^\s*\d+\s+1\s+(.+)$/.exec(r);
+      return match?.[1] === `/bin/sh ${command}`;
+    });
     return row ? Number(row.trim().split(/\s+/)[0]) : null;
   };
   const alive = (pid: number) => {
@@ -309,19 +313,28 @@ describe.runIf(process.platform === 'darwin')('cua helper daemon reap', () => {
     }
   };
   const launchDetached = async (sub: 'serve' | 'mcp'): Promise<number> => {
-    const needle = `${fake} ${sub} --socket ${sock}`;
+    const args = [sub, '--socket', sock, '--host-bundle-id', 'com.example.fake'];
     spawn(
       'sh',
-      ['-c', 'nohup "$0" "$@" >/dev/null 2>&1 &', fake, sub, '--socket', sock, '--host-bundle-id', 'com.example.fake'],
+      ['-c', 'nohup "$0" "$@" >/dev/null 2>&1 &', fake, ...args],
       { stdio: 'ignore' },
     ).unref();
     for (let i = 0; i < 100; i++) {
-      const pid = findPid(needle);
+      const pid = findPid(`${fake} ${args.join(' ')}`);
       if (pid) return pid;
       await new Promise((r) => setTimeout(r, 30));
     }
     throw new Error(`fake ${sub} did not start`);
   };
+  const readServeChildPid = (daemonPid: number): Promise<number> =>
+    vi.waitFor(() => {
+      const pid = Number(readFile(join(dir, 'Fake Helper.app/Contents/MacOS/child.serve.pid'), 'utf-8'));
+      expect(psRows().some((row) => {
+        const [child, parent] = row.trim().split(/\s+/);
+        return Number(child) === pid && Number(parent) === daemonPid;
+      })).toBe(true);
+      return pid;
+    }, { interval: 30, timeout: 3_000 });
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'cua-reap-'));
@@ -359,8 +372,7 @@ describe.runIf(process.platform === 'darwin')('cua helper daemon reap', () => {
     const row = psRows().find((r) => r.trim().startsWith(`${pid} `))!;
     console.log('BEFORE', row.trim().slice(0, 60), '...');
     expect(row.trim().split(/\s+/)[1]).toBe('1');
-    await new Promise((r) => setTimeout(r, 150));
-    const child = Number(readFile(join(dir, 'Fake Helper.app/Contents/MacOS/child.serve.pid'), 'utf-8'));
+    const child = await readServeChildPid(pid);
     expect(alive(child)).toBe(true);
 
     const lines: string[] = [];
@@ -376,8 +388,7 @@ describe.runIf(process.platform === 'darwin')('cua helper daemon reap', () => {
 
   it('① 断连永不返回（cua-driver 不盯 stdin）时 reap 仍在 capMs 窗口内收掉 daemon 与子进程', async () => {
     const pid = await launchDetached('serve');
-    await new Promise((r) => setTimeout(r, 150));
-    const child = Number(readFile(join(dir, 'Fake Helper.app/Contents/MacOS/child.serve.pid'), 'utf-8'));
+    const child = await readServeChildPid(pid);
     disconnectAll.mockImplementation(() => new Promise<void>(() => {}));
 
     const lines: string[] = [];
@@ -395,8 +406,7 @@ describe.runIf(process.platform === 'darwin')('cua helper daemon reap', () => {
 
   it('① 关库前预算已耗尽（capMs=0，stop 意图取消等待吃光预算）时 reap 仍有保底窗口收掉 daemon', async () => {
     const pid = await launchDetached('serve');
-    await new Promise((r) => setTimeout(r, 150));
-    const child = Number(readFile(join(dir, 'Fake Helper.app/Contents/MacOS/child.serve.pid'), 'utf-8'));
+    const child = await readServeChildPid(pid);
 
     // 预热模块转换：生产里 reaper 在 bundle 内，动态 import 近乎零成本；这里测的是 reap 本身的耗时
     await import('../../../src/host/mcp/cuaHelperReaper');
