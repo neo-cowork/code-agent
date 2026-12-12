@@ -27,9 +27,10 @@ export function originalChannelSender(message: ChannelMessage, partCount: number
 export function channelOverflowOptions(message: ChannelMessage, senderId?: string) {
   if (!senderId || senderId !== message.sender.id || message.ingressAuth !== 'paired') return {};
   const turn: ChannelOverflowTurn = { senderId, messageId: message.id };
+  const text = message.ownText ?? message.content;
   if (!message.attachments?.length && !message.forwardSpeakerLabels?.length
-    && message.content.length <= OVERFLOW_QUEUE_REPLY_MAX_CHARS) {
-    turn.content = message.content;
+    && typeof text === 'string' && text.length <= OVERFLOW_QUEUE_REPLY_MAX_CHARS) {
+    turn.content = text;
   }
   return { [overflowTurn]: turn };
 }

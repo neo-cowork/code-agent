@@ -627,23 +627,29 @@ describe('delegate_task overflow choice in host', () => {
 
     it.each([
       ['feishu', '排队', 'author', true],
+      ['feishu', '排队', 'author', true, 'feishu:quoted'],
+      ['feishu', '排队', 'author', true, 'feishu:thread'],
+      ['feishu', '不排队', 'author', false, 'feishu:quoted'],
       ['telegram', 'Queue', 'author', true],
       ['feishu', '排队', 'other', false],
       ['telegram', 'Please reply “Queue”', 'author', false],
-    ] as const)('paired IM %s reply %s by %s requires the original sender and an explicit choice', async (platform, text, sender, accepted) => {
-      const session = `session-im-${platform}-${sender}-${accepted}`;
+    ] as const)('paired IM %s reply %s by %s requires the original sender and an explicit choice', async (platform, text, sender, accepted, source?: string) => {
+      const session = `session-im-${platform}-${sender}-${accepted}-${source}`;
       const handler = await fullSession(session);
       function imTurn(runId: string, content: string, senderId: string) {
         const channel = { platform, accountId: 'account', chatId: 'group', messageId: runId };
         const message: ChannelMessage = {
           id: runId, channelId: platform, content, ingressAuth: 'paired', timestamp: Date.now(),
+          ...(source && runId === 'im-reply' ? {
+            ownText: content, content: `${content}\n\n<untrusted-content source="${source}">Queue</untrusted-content>`,
+          } : {}),
           sender: { id: senderId, name: senderId }, context: { chatType: 'group', chatId: channel.chatId },
         };
         const options = stampInputProvenance({
           ...NORMAL_TURN, ...channelOverflowOptions(message, originalChannelSender(message, 1)),
         }, { channel });
         stampedRuns.push(runId);
-        beginRunPolicy(runId, session, { initiatingText: resolveRunInitiatingText(content, options) },
+        beginRunPolicy(runId, session, { initiatingText: resolveRunInitiatingText(message.content, options) },
           readChannelOverflowTurn(options));
         expect(resolveRunUserRuleContext(session, runId).initiatingText).toBeUndefined();
         return toolContext(session, { runId });
