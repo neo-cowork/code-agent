@@ -106,7 +106,7 @@ export function buildSeedMemoryBlock(projectPath?: string, excludeEntryIds: read
       orderBy: 'updated_at',
       orderDir: 'DESC',
     })
-      .filter((memory) => memory.status !== 'archived')
+      .filter((memory) => (memory.status ?? 'active') === 'active')
       .filter((memory) => memory.type !== 'desktop_activity')
       .filter((memory) => {
         const entry = memory.metadata?.memoryEntry;
@@ -206,6 +206,8 @@ export async function buildPackedSeedMemory(options: {
       maxItems: MAX_SEED_MEMORIES,
       perItemCharLimit: MAX_ENTRY_CHARS,
       totalCharBudget: MAX_SEED_CHARS,
+      projectPerItemCharLimit: SEED_INJECTION.PROJECT_PER_ITEM_CHARS,
+      projectTotalCharBudget: SEED_INJECTION.PROJECT_TOTAL_CHARS,
       requireQueryMatch: true,
     }, memoryDb);
 

@@ -99,8 +99,9 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
     names: {
       quickModelAuth: '快模型鉴权',
       quickModelHealth: '快模型健康',
-      hooksConfig: 'Hooks 配置',
-      hooksConfigOf: (source) => `${source} hooks 配置`,
+      hooksConfig: '钩子配置',
+      hooksConfigOf: (source) =>
+        `${source === 'global' ? '全局' : source === 'project' ? '项目' : source}钩子配置`,
       appVersion: '应用版本',
       providerHealthMonitor: 'Provider 健康监控',
     },
@@ -139,10 +140,10 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       notConfigured: '未配置（不存在）',
       jsonParseFailed: 'JSON 解析失败',
       jsonParseSuggestion: '检查 JSON 语法（引号、逗号、括号匹配）',
-      loaded: (count) => `${count} 个 hook 已加载`,
-      noHooks: '文件可解析但无 hook',
+      loaded: (count) => `${count} 个钩子已加载`,
+      noHooks: '文件可解析但无钩子',
       parseError: '解析出错',
-      parseErrorSuggestion: '查看上面 details 中的解析错误',
+      parseErrorSuggestion: '查看上方详情中的解析错误',
     },
     quickModel: {
       authFailed: (provider, model, status) =>
