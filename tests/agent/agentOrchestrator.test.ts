@@ -1676,7 +1676,8 @@ describe('AgentOrchestrator', () => {
     try {
       expect(getPermissionModeManager().getModeForSession(sessionId)).toBe('default');
       const receipt = await executeDelegateTask({
-        title: 'Show current directory', short_name: 'Current directory', prompt: 'Run pwd',
+        title: 'Show current directory', short_name: 'Current directory',
+        prompt: requested ? '好，按你刚说的，先弹出批准卡，再由后台执行上面那条只读命令 pwd。' : 'Run pwd',
         lane_key: sessionId, submission_key: sessionId, ...(requested ? { confirm_before_run: true } : {}),
       }, {
         sessionId, workspaceScope, workingDir: workspace, abortSignal: new AbortController().signal,
