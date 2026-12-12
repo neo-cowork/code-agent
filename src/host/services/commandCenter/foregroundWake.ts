@@ -215,7 +215,16 @@ export async function recordBackgroundWakeFailureNote(
 
 const defaultDependencies: ForegroundWakeDependencies = {
   getTaskManager,
-  loadSession: (sessionId) => getSessionManager().getSession(sessionId, Number.MAX_SAFE_INTEGER),
+  loadSession: async (sessionId) => {
+    const session = await getSessionManager().getSession(sessionId, Number.MAX_SAFE_INTEGER);
+    if (!session) return null;
+    // Cached sessions can be sliced by a default 30-row read when background meta rows
+    // outnumber visible messageCount; load full DB history so wake keeps the user request.
+    const messages = getDatabase().getRecentMessages(sessionId, Number.MAX_SAFE_INTEGER);
+    return Array.isArray(messages) && messages.length > session.messages.length
+      ? { ...session, messages }
+      : session;
+  },
   hasQueuedUserInput,
   isVoiceSession: (sessionId) => getPermissionModeManager().isLiveVoiceSession(sessionId),
   recordWakeFailureNote: recordBackgroundWakeFailureNote,

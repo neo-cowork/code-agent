@@ -638,7 +638,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
                   </span>
                   {item.subtitle && (
                     <span className="ml-auto max-w-[110px] shrink-0 truncate text-[10px] text-zinc-600">
-                      {getHumanToolLabel({
+                      {getBackgroundTaskToolLabel({
                         toolName: item.subtitle,
                         labels: t.receiptPresentation.humanToolLabels,
                       })}

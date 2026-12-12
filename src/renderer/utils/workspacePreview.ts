@@ -837,17 +837,19 @@ function collectCurrentTurnArtifacts(
 }
 
 /**
- * 消息自带的文件产物（最终回复链接到的新文件、后台任务写出的文件）：与工具结果里的文件
- * 同一条产物链、同一个去重键（file:<path>），同一文件只列一次。
+ * 消息自带的文件条目（最终回复链接到的新文件、后台任务写出的文件）：按角色轴分别归入
+ * 产物或过程材料，与工具结果里的文件共用同一个去重键（file:<path>），同一文件只列一次。
  */
 function collectMessageFileArtifactItems(
   items: WorkspacePreviewItem[],
+  materialItems: WorkspacePreviewItem[],
   seen: Set<string>,
   messages: Message[],
   workingDirectory?: string | null,
 ): void {
   for (const artifact of collectMessageFileArtifacts(messages, workingDirectory)) {
-    addItem(items, seen, {
+    const target = artifact.role === 'material' ? materialItems : items;
+    addItem(target, seen, {
       id: `file:${artifact.path}`,
       kind: fileKindForPath(artifact.path),
       title: artifact.title,
@@ -907,7 +909,7 @@ export function buildWorkspacePreviewSections(input: BuildWorkspacePreviewSectio
   collectCurrentTurnArtifacts(items, materialItems, receiptItems, seen, input.currentTurnArtifacts, input.workingDirectory);
   collectToolOutputs(items, materialItems, receiptItems, seen, messages, input.workingDirectory);
   collectMessageArtifacts(items, seen, messages);
-  collectMessageFileArtifactItems(items, seen, messages, input.workingDirectory);
+  collectMessageFileArtifactItems(items, materialItems, seen, messages, input.workingDirectory);
 
   const byPriorityThenRecency = (left: WorkspacePreviewItem, right: WorkspacePreviewItem) => {
     const byPriority = (right.priority ?? 0) - (left.priority ?? 0);
