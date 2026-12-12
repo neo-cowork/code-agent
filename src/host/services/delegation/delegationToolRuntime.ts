@@ -1,4 +1,3 @@
-import { waitForCloudAdmission } from './delegationCloudAdmission';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type BetterSqlite3 from 'better-sqlite3';
@@ -12,6 +11,7 @@ import { getProjectService } from '../project/projectService';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { evaluateFolderTrustForDelegation } from './delegationFolderTrust';
 import type { WorkspaceScope } from '../../../shared/contract/project';
+import { waitForCloudAdmission } from './delegationCloudAdmission';
 import { notifyDelegationEnqueued } from './delegationEnqueueSignal';
 
 interface DelegationRunSummary {

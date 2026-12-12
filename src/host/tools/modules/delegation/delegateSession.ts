@@ -1,8 +1,8 @@
-import { readPersistedExecutionEnvironment } from '../../../../shared/contract/executionEnvironmentMarker';
 import type { ToolHandler, ToolModule, ToolResult } from '../../../protocol/tools';
 import type { ConversationEnvelope } from '../../../../shared/contract/conversationEnvelope';
 import type { ModelConfig } from '../../../../shared/contract/model';
 import type { RunStatus } from '../../../../shared/contract/durableRun';
+import { readPersistedExecutionEnvironment } from '../../../../shared/contract/executionEnvironmentMarker';
 import { DurableRunRepository } from '../../../services/core/repositories/DurableRunRepository';
 import { QueuedInputRepository } from '../../../services/core/repositories/QueuedInputRepository';
 import { SessionDelegationRepository, type SessionDelegationRecord } from '../../../services/core/repositories/SessionDelegationRepository';
