@@ -55,6 +55,7 @@ export * from './toolLedger';
 export * from './capabilityCandidates';
 export * from './shareService';
 export * from './cronEventTrigger';
+export * from './cronSchedule';
 export * from './cronAgentTypes';
 export * from './serviceTier';
 export * from './pendingApproval';

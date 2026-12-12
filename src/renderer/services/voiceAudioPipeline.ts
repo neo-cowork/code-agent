@@ -11,7 +11,12 @@
 // speech_stopped（§13.3 第 4 条），停发会把一轮对话吊死在中途。
 // ============================================================================
 
-import { VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_UPSTREAM_SAMPLE_RATE } from '@shared/constants/voice';
+import {
+  VOICE_DOWNSTREAM_SAMPLE_RATE,
+  VOICE_INTERJECTION_DUCK_GAIN,
+  VOICE_INTERJECTION_DUCK_TIME_CONSTANT_S,
+  VOICE_UPSTREAM_SAMPLE_RATE,
+} from '@shared/constants/voice';
 import type { VoiceInputDeviceSettings } from '@shared/contract/settings';
 import type { VoiceMessageCode } from '@shared/contract/voice';
 import { normalizeVoiceInputDevice } from '@shared/voiceInputDevice';
@@ -173,6 +178,8 @@ export interface VoiceAudioPipelineLike {
   enqueuePlayback(pcm24k: Int16Array): void;
   pausePlayback?(): void;
   resumePlayback?(): void;
+  /** 插话期间压低播放音量（不停播）；false 恢复原音量。 */
+  duckPlayback?(ducked: boolean): void;
   clearPlayback(): void;
   getPlaybackState?(): { playing: boolean; playedMs: number; queuedMs: number };
 }
@@ -186,6 +193,7 @@ export class VoiceAudioPipeline implements VoiceAudioPipelineLike {
   private resampleState: ResampleState = { pos: 0 };
 
   private playbackCtx: AudioContext | null = null;
+  private playbackGain: GainNode | null = null;
   private nextStart = 0;
   private scheduled: AudioBufferSourceNode[] = [];
   private playbackBaseTime: number | null = null;
@@ -323,6 +331,7 @@ export class VoiceAudioPipeline implements VoiceAudioPipelineLike {
     this.captureCtx = null;
     void this.playbackCtx?.close().catch(() => undefined);
     this.playbackCtx = null;
+    this.playbackGain = null;
     this.scheduled = [];
     this.nextStart = 0;
     this.playbackBaseTime = null;
@@ -343,6 +352,10 @@ export class VoiceAudioPipeline implements VoiceAudioPipelineLike {
     if (pcm24k.length === 0) return;
     const ctx = this.playbackCtx ?? new AudioContext();
     this.playbackCtx = ctx;
+    if (!this.playbackGain) {
+      this.playbackGain = ctx.createGain();
+      this.playbackGain.connect(ctx.destination);
+    }
     if (this.playbackBaseTime === null) this.playbackBaseTime = ctx.currentTime;
 
     const buffer = ctx.createBuffer(1, pcm24k.length, VOICE_DOWNSTREAM_SAMPLE_RATE);
@@ -357,7 +370,7 @@ export class VoiceAudioPipeline implements VoiceAudioPipelineLike {
 
     const node = ctx.createBufferSource();
     node.buffer = buffer;
-    node.connect(ctx.destination);
+    node.connect(this.playbackGain);
     if (this.nextStart < ctx.currentTime) this.nextStart = ctx.currentTime;
     node.start(this.nextStart);
     this.callbacks.onPlaybackStarted?.();
@@ -375,6 +388,16 @@ export class VoiceAudioPipeline implements VoiceAudioPipelineLike {
 
   resumePlayback(): void {
     void this.playbackCtx?.resume().catch(() => undefined);
+  }
+
+  duckPlayback(ducked: boolean): void {
+    const ctx = this.playbackCtx;
+    if (!ctx || !this.playbackGain) return;
+    this.playbackGain.gain.setTargetAtTime(
+      ducked ? VOICE_INTERJECTION_DUCK_GAIN : 1,
+      ctx.currentTime,
+      VOICE_INTERJECTION_DUCK_TIME_CONSTANT_S,
+    );
   }
 
   getPlaybackState(): { playing: boolean; playedMs: number; queuedMs: number } {
@@ -403,5 +426,7 @@ export class VoiceAudioPipeline implements VoiceAudioPipelineLike {
     // 插话时 pausePlayback 把上下文 suspend 了；清掉旧回答后必须恢复，
     // 否则之后的回答全排进停着的上下文，用户一直听不到声音。
     void this.playbackCtx?.resume().catch(() => undefined);
+    // 插话时压低过音量；之后的新回答要原音量播。
+    this.duckPlayback(false);
   }
 }

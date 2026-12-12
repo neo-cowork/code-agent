@@ -27,6 +27,8 @@ import { QueuedInputRepository } from '../core/repositories/QueuedInputRepositor
 import { getAuthService } from '../auth/authService';
 import { getSessionManager, type SessionWithMessages } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
+import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
+import { isBrowserTakeoverParkCurrent } from './browserTakeoverTaskHandoff';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
 import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
@@ -555,6 +557,18 @@ export function createForegroundWake(
       logger: dependencies.logger,
       whenAgentEventsSettled: () => manager.whenAgentEventsSettled?.(sessionId) ?? Promise.resolve(),
     });
+    if (task.browserTakeoverWaiting) {
+      takeWithheldCompletionNoticeMarks(sessionId, task.id);
+      if (!task.browserTakeoverServiceKey || !isBrowserTakeoverParkCurrent(sessionId, task.browserTakeoverServiceKey)) return;
+      await manager.deliverForegroundReply(sessionId, {
+        id: `session-browser-takeover-${task.id}`,
+        role: 'assistant',
+        content: BROWSER_TAKEOVER_TASK_COPY[resolveSessionTaskResultLocale()].reason,
+        timestamp: Date.now(),
+        ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+      });
+      return;
+    }
     if (status === 'cancelled') {
       if (pending) dropPending(pending);
       dependencies.logger.info('Foreground wake skipped: task cancelled', { sessionId, taskId: task.id });
@@ -763,7 +777,7 @@ export function createForegroundWake(
       });
       try {
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)));
+          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)), status === 'failed');
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
