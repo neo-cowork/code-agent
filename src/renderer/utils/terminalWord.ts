@@ -3,6 +3,7 @@
 // i18n/outcomeWords 取词。各面板不再各自从 status 推一套「已完成/已停止/失败」。
 // ============================================================================
 
+import { isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { isUserDeniedStep } from './hostReasonPresentation';
 import { resolveRunCancellationOutcomeKey, type OutcomeKey } from '../i18n/outcomeWords';
 import type { RunUiState } from '../types/runWorkbench';
@@ -38,6 +39,7 @@ export type DelegationLedgerTask = {
   toolCallId?: string;
   sessionId?: string;
   status: string;
+  summary?: string;
   progress?: { lastToolFailure?: unknown; failedToolCalls?: number };
   failure?: { reason?: string };
 };
@@ -252,7 +254,10 @@ export function resolveDelegatedTerminalKey(
   const isTakeover = (task: DelegationLedgerTask) => task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
   if (delegated.some((task) => task.status !== 'completed' && task.status !== 'cancelled' && !isTakeover(task))) return 'failed-unknown';
   if (delegated.some(isTakeover)) return 'waiting-user-action';
-  return delegated.some((task) => task.status === 'cancelled') ? 'cancelled-by-user' : undefined;
+  const cancelled = delegated.filter((task) => task.status === 'cancelled');
+  if (!cancelled.length) return undefined;
+  if (cancelled.every((task) => isSessionTaskUserDeniedDetail(task.summary))) return 'failed-approval-denied';
+  return 'cancelled-by-user';
 }
 
 /** Join stored results to call arguments by id, preserving call order and deduplicating results. */
