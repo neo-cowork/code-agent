@@ -7,6 +7,7 @@ import { turnRailEn, turnRailZh } from './turnRail';
 import { projectTrustTurnCardEn, projectTrustTurnCardZh, projectTrustTurnRunEn, projectTrustTurnRunZh } from './projectTrust';
 import { failedSendAttachmentTurnCardEn, failedSendAttachmentTurnCardZh } from './failedSendAttachment';
 import { chatErrorCopyEn, chatErrorCopyZh } from './chatErrorCopy';
+import { hookEventLabelsEn, hookEventLabelsZh } from './hookEventLabels';
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 export const chatTranscriptZh = {
   ...turnRailZh,
@@ -86,6 +87,9 @@ chat: {
   rewindConfirmAction: '回到这一轮',
   rewindInProgress: '回退中…',
   streamInterruptedDecision: '上次回复{outcome}，{action} 未执行{extra}',
+  streamInterruptedDecisionToolPartial: '上次回复{outcome}，{action} 未执行{extra}，已写出的部分保留在上方',
+  streamInterruptedDecisionPartial: '上次回复{outcome}，已写出的部分保留在上方，可以继续',
+  streamInterruptedDecisionNothingWritten: '上次回复{outcome}，还没写出内容，可以继续',
   streamInterruptedDecisionExtra: { one: '，另有 {count} 个步骤', other: '，另有 {count} 个步骤' },
   streamInterruptedWrite: '写入 {file}',
   streamInterruptedWriteFallback: '写入一个文件',
@@ -431,10 +435,10 @@ turnHooks: {
   stopBlocked: '要求继续',
   running: '正在运行 {event}…',
   errored: '{count} 个出错',
-  // 折叠行摘要的三块拼件：几个时机 / 几个 hook / hook 名之间的分隔
   momentCount: { one: '{count} 个时机', other: '{count} 个时机' },
   hookCount: { one: '{count} 个 hook', other: '{count} 个 hook' },
   nameSeparator: '、',
+  eventLabels: hookEventLabelsZh,
   unnamed: '未命名的 hook',
   sourceGlobal: '你的全局设置',
   sourceProject: '这个项目',
@@ -598,6 +602,9 @@ chat: {
   rewindConfirmAction: 'Go back to this turn',
   rewindInProgress: 'Rewinding…',
   streamInterruptedDecision: 'The last reply was {outcome}; {action} was not executed{extra}',
+  streamInterruptedDecisionToolPartial: 'The last reply was {outcome}; {action} was not executed{extra}; what it wrote is above',
+  streamInterruptedDecisionPartial: 'The last reply was {outcome} partway; what it wrote is above. You can continue',
+  streamInterruptedDecisionNothingWritten: 'The last reply was {outcome} before it wrote anything; you can continue',
   streamInterruptedDecisionExtra: { one: ', plus {count} more step', other: ', plus {count} more steps' },
   streamInterruptedWrite: 'Write {file}',
   streamInterruptedWriteFallback: 'Write a file',
@@ -952,6 +959,7 @@ turnHooks: {
   momentCount: { one: '{count} hook event', other: '{count} hook events' },
   hookCount: { one: '{count} hook', other: '{count} hooks' },
   nameSeparator: ', ',
+  eventLabels: hookEventLabelsEn,
   unnamed: 'Unnamed hook',
   sourceGlobal: 'your global settings',
   sourceProject: 'this project',
