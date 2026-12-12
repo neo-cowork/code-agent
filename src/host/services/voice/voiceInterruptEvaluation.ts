@@ -16,7 +16,7 @@ import {
   logVoiceInterruptDecision,
   recordVoiceInterruptDecisionSample,
 } from './voiceInterruptDecision';
-import { beginFalseInterruptionWindow, confirmHeldInterrupt } from './voiceFalseInterruption';
+import { beginFalseInterruptionWindow, confirmHeldInterrupt, extendFalseInterruptionMaxHold } from './voiceFalseInterruption';
 import type { ActiveSession } from './voiceSessionTypes';
 
 const logger = createLogger('VoiceSession');
@@ -77,6 +77,7 @@ export function evaluateInterrupt(
     return;
   }
   const candidate = resolved.candidate;
+  if (stage === 'partial' && text.trim()) extendFalseInterruptionMaxHold(session, candidateId, candidate, () => isSessionLive(session));
   if (stage === 'final' && candidate.finalGraceTimer) {
     clearTimeout(candidate.finalGraceTimer);
     candidate.finalGraceTimer = undefined;
