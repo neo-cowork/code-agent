@@ -87,7 +87,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
       {
         id: 'user',
         label: 'User',
-        description: '跨项目、当前 OS 用户私有的配置和能力。',
+        description: '只对你自己生效，这台电脑上的所有项目都会用到，不会随项目发给别人。',
         pathLabel: '~/.code-agent',
         presentCount: 2,
         activeCount: 2,
@@ -96,7 +96,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
           {
             id: 'user-soul',
             label: 'SOUL.md',
-            description: '跨项目人格、称呼、沟通方式和长期偏好。',
+            description: '你希望 Neo 在所有项目里使用的称呼和沟通方式。',
             path: '~/.code-agent/SOUL.md',
             kind: 'file',
             exists: true,
@@ -106,8 +106,8 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
           },
           {
             id: 'user-agents',
-            label: '个人 agents',
-            description: '当前用户的自定义 agent 定义。',
+            label: '个人助手',
+            description: '你为自己创建的助手。',
             path: '~/.code-agent/agents',
             kind: 'directory',
             exists: true,
@@ -117,8 +117,8 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
           },
           {
             id: 'user-memory',
-            label: 'Light Memory',
-            description: '用户记忆、画像、纠偏和近期会话索引。',
+            label: '个人记忆',
+            description: 'Neo 记住的个人偏好、你做过的纠正和最近的对话记录。',
             path: '~/.code-agent/memory',
             kind: 'directory',
             exists: false,
@@ -131,8 +131,8 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
       {
         id: 'project',
         label: 'Project',
-        description: '跟随当前工作区，可审计后进入仓库的团队配置。',
-        pathLabel: workingDirectory ? `${workingDirectory}/.code-agent` : '未设置工作区',
+        description: '存在当前工作文件夹里，拿到这个文件夹的人都会用到；共享前先看下方检查结果。',
+        pathLabel: workingDirectory ? `${workingDirectory}/.code-agent` : '尚未选择工作文件夹',
         presentCount: workingDirectory ? 2 : 0,
         activeCount: workingDirectory ? 2 : 0,
         warningCount: 0,
@@ -141,7 +141,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
               {
                 id: 'project-profile',
                 label: 'PROFILE.md',
-                description: '项目定位、技术约束、测试命令和团队协作约定。',
+                description: '项目目标、工具使用限制、检查方法和团队约定。',
                 path: `${workingDirectory}/.code-agent/PROFILE.md`,
                 kind: 'file',
                 exists: true,
@@ -152,7 +152,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
               {
                 id: 'project-agents-md',
                 label: 'AGENTS.md',
-                description: '工作区 instruction discovery 文件。',
+                description: 'Neo 在这个工作文件夹里要遵循的说明。',
                 path: `${workingDirectory}/AGENTS.md`,
                 kind: 'file',
                 exists: true,
@@ -166,8 +166,8 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
       {
         id: 'local',
         label: 'Local',
-        description: '当前项目里的个人覆盖和私有端点，应该留在 gitignore。',
-        pathLabel: workingDirectory ? `${workingDirectory}/.code-agent` : '未设置工作区',
+        description: '只对你自己、只在这台电脑的这个项目里生效，不要发给别人。',
+        pathLabel: workingDirectory ? `${workingDirectory}/.code-agent` : '尚未选择工作文件夹',
         presentCount: workingDirectory ? 1 : 0,
         activeCount: 0,
         warningCount: 0,
@@ -175,8 +175,8 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
           ? [
               {
                 id: 'local-mcp',
-                label: 'MCP local override',
-                description: '同一项目里个人机器上的 token、端口和私有 endpoint。',
+                label: '本机连接器设置',
+                description: '仅供你在这个项目中使用的连接器密钥、端口和私人地址。',
                 path: `${workingDirectory}/.code-agent/mcp.local.json`,
                 kind: 'file',
                 exists: true,
@@ -186,15 +186,15 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
               },
               {
                 id: 'local-claude-settings',
-                label: 'Claude local settings',
-                description: 'Claude 兼容本地设置；Agent Neo 只继承部分 legacy 链路。',
+                label: 'Claude 本机设置',
+                description: 'Neo 只能使用其中一部分 Claude 设置。',
                 path: `${workingDirectory}/.claude/settings.local.json`,
                 kind: 'file',
                 exists: false,
                 active: false,
                 private: true,
                 status: 'missing',
-                detail: '兼容线索，不是通用 local 层',
+                detail: '仅用于兼容 Claude，其他本机设置请分开保存。',
               },
             ]
           : [],
@@ -202,7 +202,7 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
       {
         id: 'runtime',
         label: 'Runtime',
-        description: 'Settings UI、数据库、浏览器 profile 和内置 fallback。',
+        description: 'Neo 在这台电脑上自动保存的设置和数据，不用手动修改。',
         pathLabel: '~/.code-agent/runtime',
         presentCount: 2,
         activeCount: 2,
@@ -210,8 +210,8 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
         items: [
           {
             id: 'runtime-browser-profile',
-            label: '浏览器 profile',
-            description: 'Managed browser 登录态、cookies、历史和缓存。',
+            label: '浏览器资料',
+            description: '托管浏览器保存的登录信息、浏览记录和临时文件。',
             path: '~/.code-agent/managed-browser-profile',
             kind: 'directory',
             exists: true,
@@ -221,8 +221,8 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
           },
           {
             id: 'runtime-builtins',
-            label: '内置默认',
-            description: '无文件命中时使用的产品默认 prompt、hooks 事件和能力定义。',
+            label: '内置设置',
+            description: '没有相应设置文件时，Neo 使用的默认指令、自动化规则和功能。',
             path: 'app bundle',
             kind: 'runtime',
             exists: true,
@@ -236,30 +236,66 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
     writeRecommendations: [
       {
         id: 'identity-memory',
-        label: '身份、记忆、个人偏好',
-        description: '长期称呼、个人习惯、私人记忆和跨项目默认行为。',
+        label: '称呼、习惯和记忆',
+        description: '你希望 Neo 怎么称呼你、记住哪些事，以及在各个项目里都要遵循的习惯。',
         recommendedLayer: 'user',
         shareability: 'private',
         teamShareable: false,
-        guidance: '写到 User 层；不要放进项目模板或团队仓库。',
+        guidance: '存到「个人」，不要放进团队共享的文件或模板。',
       },
       {
-        id: 'skills-agents',
-        label: 'skills、agents、工作流模板',
-        description: '可复用技能、agent 定义、团队工作流和能力模板。',
+        id: 'project-profile-rules',
+        label: '项目说明和团队约定',
+        description: '项目要做什么、用哪些工具、怎样检查成果，以及团队如何协作。',
         recommendedLayer: 'project',
         shareability: 'team-shareable',
         teamShareable: true,
-        guidance: '团队共用模板放 Project；私人方法、账号和本机路径留在 User/Local。',
+        guidance: '存到「项目」，共享前删掉自己的文件路径、账号和密钥。',
+      },
+      {
+        id: 'mcp-shared-template',
+        label: '团队共用的连接器模板',
+        description: '团队都需要的连接器名称、启动方式、通用设置和暂未启用的草稿。',
+        recommendedLayer: 'project',
+        shareability: 'team-shareable',
+        teamShareable: true,
+        guidance: '模板存到「项目」，密钥、私人地址和端口留在「本机」或「个人」。',
+      },
+      {
+        id: 'mcp-private-overrides',
+        label: '连接器的私人设置',
+        description: '你的登录凭证、文件路径、这台电脑或内网的地址和端口。',
+        recommendedLayer: 'local',
+        shareability: 'local-only',
+        teamShareable: false,
+        guidance: '存到「本机」，多个项目共用的存到「个人」，都不要随文件夹发给别人。',
+      },
+      {
+        id: 'hooks-automation',
+        label: '自动化规则',
+        description: '自动检查文件、整理格式或在这台电脑上执行的其他操作。',
+        recommendedLayer: 'project',
+        shareability: 'team-shareable',
+        teamShareable: true,
+        guidance: '团队共用的规则存到「项目」，自己的规则存到「个人」，这台电脑的路径留在「本机」。',
+      },
+      {
+        id: 'skills-agents',
+        label: '技能、助手和工作流模板',
+        description: '可以重复使用的技能、自定义助手和团队工作流程。',
+        recommendedLayer: 'project',
+        shareability: 'team-shareable',
+        teamShareable: true,
+        guidance: '共用模板存到「项目」，自己的做法和账号留在「个人」，这台电脑的路径留在「本机」。',
       },
       {
         id: 'ui-preferences',
-        label: 'UI 偏好和最近目录',
-        description: '窗口偏好、最近工作区、浏览器 profile、cache 和本地数据库。',
+        label: '界面偏好和最近打开的文件夹',
+        description: '窗口设置、最近打开的工作文件夹、浏览器资料和应用保存的数据。',
         recommendedLayer: 'runtime',
         shareability: 'runtime-private',
         teamShareable: false,
-        guidance: '让 Settings UI 写 Runtime；不要复制到项目配置。',
+        guidance: 'Neo 会自动存到「运行时」，无需复制到项目文件夹。',
       },
     ],
     safetyScan: {
@@ -286,34 +322,34 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
           id: 'finding-abs',
           kind: 'absolute_path',
           severity: 'warning',
-          label: '本机绝对路径',
+          label: '这台电脑上的完整路径',
           target: '.code-agent/settings.json',
           targetLabel: 'Project settings',
           locations: ['settings.json:4'],
-          detail: '发现 1 处本机绝对路径引用。',
-          recommendation: '共享前改成相对路径、环境变量，或移到 Local/User 层。',
+          detail: '发现 1 处路径指向这台电脑上的文件或文件夹。',
+          recommendation: '共享前改成从项目文件夹开始的路径，或把完整路径移到「本机」或「个人」。',
         },
         {
           id: 'finding-secret',
           kind: 'secret',
           severity: 'critical',
-          label: '疑似 secret',
+          label: '可能含有密码或密钥',
           target: '.code-agent/mcp.json',
           targetLabel: 'Project MCP',
           locations: ['mcp.json:9'],
-          detail: '发现 1 处疑似凭证或敏感字段。',
-          recommendation: '不要共享原值；改用环境变量、secretRef，或放入本机私有配置。',
+          detail: '发现 1 处内容可能含有密码或密钥。',
+          recommendation: '共享前删掉密码或密钥，只在「本机」保存。',
         },
         {
           id: 'finding-hooks-loc',
           kind: 'hooks_location',
           severity: 'warning',
-          label: 'hooks 写在 settings.json',
+          label: '自动化规则写在了 settings.json 里',
           target: '.code-agent/settings.json',
           targetLabel: 'Project settings',
           locations: ['settings.json:1'],
-          detail: 'settings.json 内含 hooks 字段，但当前 hook parser 读取 hooks/hooks.json。',
-          recommendation: '把项目 hooks 移到 .code-agent/hooks/hooks.json，settings.json 只保留非 hooks 设置。',
+          detail: 'Neo 不会从 settings.json 读取自动化规则，只会从 hooks/hooks.json 读取。',
+          recommendation: '请把自动化规则移到 .code-agent/hooks/hooks.json，其他设置留在 settings.json。',
         },
       ],
     },
@@ -415,8 +451,27 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
         expect(getAllByText(label).length).toBeGreaterThan(0);
       }
 
-      for (const required of ['工作文件夹', '本地连接状态', '托管浏览器', '用户级', '项目级', '本机私有', '运行态', '桌面版']) {
+      for (const required of [
+        '工作文件夹',
+        '本地连接状态',
+        '托管浏览器',
+        '只对你自己生效，这台电脑上的所有项目都会用到，不会随项目发给别人。',
+        '存在当前工作文件夹里，拿到这个文件夹的人都会用到；共享前先看下方检查结果。',
+        '只对你自己、只在这台电脑的这个项目里生效，不要发给别人。',
+        'Neo 在这台电脑上自动保存的设置和数据，不用手动修改。',
+        '桌面版',
+      ]) {
         expect(prose, `Chinese WorkspaceSettings missing "${required}"`).toContain(required);
+      }
+
+      const recommendations = buildRealisticConfigScope().writeRecommendations;
+      for (const { label, guidance } of recommendations) {
+        const [title] = getAllByText(label, { selector: 'span' });
+        const badge = title.nextElementSibling?.textContent;
+        expect(badge).toMatch(/^(个人|项目|本机|运行时)$/);
+        const sentence = title.parentElement?.parentElement?.lastElementChild?.textContent;
+        expect(sentence).toBe(guidance);
+        expect(sentence).toContain(`「${badge}」`);
       }
 
       if (mode !== 'none') {
@@ -450,7 +505,7 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
     });
 
     const desktopText = container.textContent ?? '';
-    expect(desktopText).toContain('把项目自动化钩子移到 .code-agent/hooks/hooks.json，settings.json 只保留非自动化钩子设置。');
+    expect(desktopText).toContain('请把自动化规则移到 .code-agent/hooks/hooks.json，其他设置留在 settings.json。');
     expect(desktopText).not.toContain('.code-agent/自动化钩子');
     expect(desktopText).toContain('https://example.com/org/repo/tree/main/profile');
 

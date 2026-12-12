@@ -377,7 +377,7 @@ describe('buildConfigScopeSummary', () => {
     expect(summary.safetyScan.status).toBe('needs_review');
     expect(summary.safetyScan.findings.find((finding) => finding.kind === 'hooks_location')).toMatchObject({
       target: '.code-agent/settings.json',
-      label: 'hooks 写在 settings.json',
+      label: '自动化规则写在了 settings.json 里',
     });
     expect(JSON.stringify(summary.safetyScan)).not.toContain('PostToolUse');
   });
