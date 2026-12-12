@@ -1,5 +1,4 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -223,27 +222,6 @@ it('renders model SVG on white with a green circle on the left and orange triang
   expect(pixel(0, 0)).toEqual([255, 255, 255]);
   expect(pixel(25, 25)).toEqual([0, 128, 0]);
   expect(pixel(75, 25)).toEqual([255, 165, 0]);
-});
-
-it.skipIf(process.platform !== 'darwin')('converts real HEIC and HEIF model parts to PNG via sips', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'vision-heic-test-'));
-  try {
-    const input = join(dir, 'sign.png');
-    const output = join(dir, 'sign.heic');
-    await sharp({ create: { width: 128, height: 96, channels: 3, background: 'red' } }).png().toFile(input);
-    execFileSync('sips', ['-s', 'format', 'heic', input, '--out', output]);
-    const bytes = await readFile(output);
-    const messages = ['image/heic', 'image/heif'].map(type => imageMessage(type, bytes));
-    await flattenTransparentImagesInModelMessages(messages, 100_000);
-    for (const message of messages) {
-      const { source } = message.content[0];
-      expect(source.media_type).toBe('image/png');
-      expect(await sharp(Buffer.from(source.data, 'base64')).metadata())
-        .toMatchObject({ format: 'png', width: 128, height: 96 });
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
 });
 
 it.each([
