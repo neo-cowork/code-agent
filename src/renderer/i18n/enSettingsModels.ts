@@ -1,3 +1,4 @@
+import { mcpTrustSummaryEn } from './capabilitySheet';
 import { modelSwitcherCopyEn } from './modelSwitcherCopy';
 import { enSkillCaution } from './enSkillCaution';
 import { enSkillCautionRules } from './enSkillCautionRules';
@@ -632,13 +633,7 @@ export const enSettingsModels = {
         returnToConnector: "Back on Connectors — {name}'s card is right here.",
         addServerFailed: 'Failed to add server',
       },
-      trustSummary: {
-        authReauthorizeHint: 'Reconnect your account to continue',
-        authMaskedHint: 'Passwords and keys are never shown in plain text',
-        toolUnit: 'tools',
-        resourceUnit: 'resources',
-        approvalNotice: 'Actions that may change data or reach the outside network still ask you first',
-      },
+      trustSummary: mcpTrustSummaryEn,
       management: {
         title: 'MCP console',
         description: 'Review server availability, tool and resource counts, and primary actions in one place.',

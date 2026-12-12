@@ -1,3 +1,4 @@
+import { mcpTrustSummaryZh } from './capabilitySheet';
 import { modelSwitcherCopyZh } from './modelSwitcherCopy'; import { getSettingsVocabulary } from './settingsVocabulary';
 import { zhSkillCaution } from './zhSkillCaution';
 import { zhSkillCautionRules } from './zhSkillCautionRules';
@@ -634,13 +635,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         returnToConnector: "已回到连接器页，{name} 的卡片在这里。",
         addServerFailed: '添加服务器失败',
       },
-      trustSummary: {
-        authReauthorizeHint: '需要重新连接账号',
-        authMaskedHint: '密码和密钥不会以明文显示',
-        toolUnit: '工具',
-        resourceUnit: '资源',
-        approvalNotice: '可能更改数据或访问外部网络的操作仍会先征求你的同意',
-      },
+      trustSummary: mcpTrustSummaryZh,
       management: {
         title: 'MCP 管理台',
         description: '集中查看服务器可用性、工具资源数量和主操作入口。',
