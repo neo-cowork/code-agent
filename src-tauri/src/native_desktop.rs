@@ -3119,7 +3119,10 @@ pub fn desktop_control_voice_aec(command: String) -> Result<bool, String> {
 
     #[cfg(target_os = "macos")]
     {
-        if !matches!(command.as_str(), "clear" | "mute" | "unmute") {
+        if !matches!(
+            command.as_str(),
+            "clear" | "mute" | "unmute" | "duck" | "unduck" | "pause" | "resume"
+        ) {
             return Err(format!("unsupported voice AEC command: {command}"));
         }
         let mut guard = VOICE_AEC_RUNTIME

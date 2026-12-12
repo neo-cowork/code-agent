@@ -215,6 +215,13 @@ export const VOICE_INTERJECTION_DUCK_GAIN = 0.25;
 export const VOICE_INTERJECTION_DUCK_TIME_CONSTANT_S = 0.05;
 
 /**
+ * 压低音量的兜底：用户停口后这么久还没收到 Host 的判定，renderer 自己恢复原音量。
+ * 判定要等 final 转写（约 0.5 秒）+ 判官（上限 VOICE_INTERRUPT_JEV_TIMEOUT_MS 1.5 秒），留 1.5 秒余量。
+ * 没收到停口时按 VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS 从最后一次出字起算。
+ */
+export const VOICE_INTERJECTION_DECISION_TIMEOUT_MS = 3_500;
+
+/**
  * 插话判官（Jev）等待上限。判官判的时候助手播放在 renderer 被压低音量，等太久插话的人会一直听到它小声在说；
  * 超时就按规则层结论走。实测单次 200–400ms，冷启动 1.2–1.5s。
  */

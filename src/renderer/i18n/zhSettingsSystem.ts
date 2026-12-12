@@ -668,7 +668,7 @@ export const zhSettingsSystem = {
         title: '使用自己的飞书应用',
       },
       customOAuth: {
-        title: '自定义 OAuth 连接',
+        title: '自定义授权连接',
         description: '填写登录地址、凭证地址和应用 ID 等信息，即可连接这项服务。',
         open: '添加连接',
         close: '收起',
@@ -681,7 +681,7 @@ export const zhSettingsSystem = {
         loopbackPending: '待验证（暂不可连接）',
         loopbackUnsupported: '不支持（保存会拒绝）',
         save: '创建连接',
-        saved: '自定义 OAuth 连接已保存',
+        saved: '自定义授权连接已保存',
       },
       oauthConsent: {
         title: '确认打开 SaaS 授权页',
@@ -717,7 +717,7 @@ export const zhSettingsSystem = {
         tmeetAuthorizationOpenFailed: '打不开授权页：{reason}',
         disconnectFailed: '断开失败，请重试。',
         statusUnavailable: '状态刷新后仍不完整，已停止后续操作。',
-        customDescriptorSaveFailed: '自定义 OAuth connector 保存失败。',
+        customDescriptorSaveFailed: '自定义授权连接保存失败。',
       },
     },
     localBridge: {

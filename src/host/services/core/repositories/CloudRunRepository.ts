@@ -149,11 +149,8 @@ export class CloudRunRepository {
         }
       }
       if (!reclaim && input.clientMessageId) {
-        const existing = this.db.prepare(
-          `SELECT * FROM cloud_runs
-           WHERE account_id = ? AND session_id = ? AND client_message_id = ?`,
-        ).get(input.accountId, input.sessionId, input.clientMessageId) as SQLiteRow | undefined;
-        if (existing) return { record: rowToRecord(existing), duplicate: true };
+        const existing = this.findByClientMessage(input.accountId, input.sessionId, input.clientMessageId);
+        if (existing) return { record: existing, duplicate: true };
       }
       const inFlight = this.countInFlight(input.accountId);
       const sessionConflict = this.db.prepare(
@@ -202,6 +199,14 @@ export class CloudRunRepository {
       runId,
       accountId,
     ) as SQLiteRow | undefined;
+    return row ? rowToRecord(row) : null;
+  }
+
+  findByClientMessage(accountId: string, sessionId: string, clientMessageId: string): CloudRunRecord | null {
+    const row = this.db.prepare(
+      `SELECT * FROM cloud_runs
+       WHERE account_id = ? AND session_id = ? AND client_message_id = ?`,
+    ).get(accountId, sessionId, clientMessageId) as SQLiteRow | undefined;
     return row ? rowToRecord(row) : null;
   }
 
