@@ -166,10 +166,100 @@ describe('scheduled preapproval review for existing tasks', () => {
     getPolicyEngine().loadUserRules({ nlRules: [rule, addedRule] });
     h.service.getJob.mockReturnValueOnce({ action, metadata });
 
-    expect(cronRunPreapproval(action, metadata).initiatingUserText).toBeNull();
+    const addedRuleId = getPolicyEngine().getRules().find((item) => item.userNlRule?.rule === addedRule.rule)?.id;
+    expect(addedRuleId).toBeDefined();
+    const runPreapproval = cronRunPreapproval(action, metadata);
+    expect(runPreapproval.initiatingUserText).toBeNull();
+    expect(runPreapproval.cronPreapprovedRuleIds).not.toContain(addedRuleId);
+    expect(runPreapproval.cronReviewedRuleIds).not.toContain(addedRuleId);
     expect(await call('getSchedulePreapproval', lookup)).toMatchObject({
       success: true,
-      data: { rules: expect.arrayContaining([expect.objectContaining({ rule: addedRule.rule, phrases: addedRule.phrases })]) },
+      data: {
+        checked: [0],
+        rules: expect.arrayContaining([expect.objectContaining({ rule: addedRule.rule, phrases: addedRule.phrases })]),
+      },
+    });
+  });
+
+  it('forwards zero-checked, partial-checked, and raw null confirmations through createJob and updateJob', async () => {
+    const secondRule = { behavior: 'preapprove' as const, rule: 'Write(reports/*.md)', phrases: ['weekly brief'] };
+    getPolicyEngine().loadUserRules({ nlRules: [rule, secondRule] });
+    const { preview } = getCronPreapprovalReview(action);
+    const zeroChecked = `${preview.confirmation}:`;
+    const firstOnly = `${preview.confirmation}:0`;
+
+    const readRuleId = getPolicyEngine().getRules().find((item) => item.userNlRule?.rule === rule.rule)?.id;
+    const writeRuleId = getPolicyEngine().getRules().find((item) => item.userNlRule?.rule === secondRule.rule)?.id;
+    expect(readRuleId).toBeDefined();
+    expect(writeRuleId).toBeDefined();
+    const reviewedRuleIds = [readRuleId!, writeRuleId!].sort();
+
+    h.service.createJob.mockImplementationOnce(async (input, confirmation) => {
+      const created = input as { action: AgentAction };
+      const metadata = cronPreapprovalMetadata(created.action, undefined, undefined, confirmation as string | null);
+      return { id: 'zero-checked-job', action: created.action, metadata };
+    });
+    const zeroRes = await call('createJob', {
+      name: 'Zero grant job',
+      action,
+      preapprovalConfirmation: zeroChecked,
+    });
+    expect(zeroRes).toMatchObject({
+      success: true,
+      data: {
+        id: 'zero-checked-job',
+        metadata: {
+          preapprovedPrompt: {
+            fingerprint: expect.any(String),
+            rules: [],
+            reviewedRuleIds,
+          },
+        },
+      },
+    });
+    expect(h.service.createJob).toHaveBeenLastCalledWith({ name: 'Zero grant job', action }, zeroChecked);
+
+    h.service.createJob.mockImplementationOnce(async (input, confirmation) => {
+      const created = input as { action: AgentAction };
+      const metadata = cronPreapprovalMetadata(created.action, undefined, undefined, confirmation as string | null);
+      return { id: 'null-rejected-job', action: created.action, metadata };
+    });
+    expect(await call('createJob', {
+      name: 'Null rejected job',
+      action,
+      preapprovalConfirmation: null,
+    })).toEqual({
+      success: false,
+      error: { code: 'CRON_PREAPPROVAL_CHANGED', message: 'CRON_PREAPPROVAL_CHANGED' },
+    });
+
+    let updatedMetadata: Record<string, unknown> | undefined;
+    h.service.updateJob.mockImplementationOnce(async (_id, updates, confirmation) => {
+      const proposed = updates as { action: AgentAction };
+      updatedMetadata = cronPreapprovalMetadata(proposed.action, undefined, { action }, confirmation as string | null);
+      return { id: jobId, updated: true };
+    });
+    const partialRes = await call('updateJob', {
+      jobId,
+      updates: { action },
+      preapprovalConfirmation: firstOnly,
+    });
+    expect(partialRes).toMatchObject({ success: true });
+    expect(h.service.updateJob).toHaveBeenLastCalledWith(jobId, { action }, firstOnly);
+    expect(cronRunPreapproval(action, updatedMetadata)).toEqual({
+      cronPreapprovedRuleIds: [readRuleId],
+      cronReviewedRuleIds: reviewedRuleIds,
+      initiatingUserText: action.prompt,
+    });
+
+    // Adding a third matching rule invalidates initiatingUserText for the partial-checked job too.
+    const thirdRule = { behavior: 'preapprove' as const, rule: 'Bash(npm publish *)', phrases: ['weekly brief'] };
+    getPolicyEngine().loadUserRules({ nlRules: [rule, secondRule, thirdRule] });
+    expect(getPolicyEngine().getRules().some((item) => item.userNlRule?.rule === thirdRule.rule)).toBe(true);
+    expect(cronRunPreapproval(action, updatedMetadata)).toEqual({
+      cronPreapprovedRuleIds: [readRuleId],
+      cronReviewedRuleIds: reviewedRuleIds,
+      initiatingUserText: null,
     });
   });
 });

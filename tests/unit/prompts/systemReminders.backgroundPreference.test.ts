@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 import { backgroundPreferenceOf } from '../../../src/host/prompts/systemReminders';
 import {
   canHandOffToBackground,
@@ -11,6 +12,8 @@ import {
   BACKGROUND_REFUSED_REPLY,
   BACKGROUND_REFUSED_REPLY_EN,
 } from '../../../src/host/services/commandCenter/delegationGuidance';
+
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: vi.fn(() => 'zh') }));
 
 describe('backgroundPreferenceOf and foreground refusal policy', () => {
   it('classifies explicit background requests, bie compounds, refusals, stay-here directives, and neutral text', () => {
@@ -60,7 +63,11 @@ describe('backgroundPreferenceOf and foreground refusal policy', () => {
       turn: { runUserPrompt: "Click Calculator and compute 128 + 375, don't hand it to the background." },
     } as Parameters<typeof canHandOffToBackground>[0];
     expect(canHandOffToBackground(fgEn)).toBe(false);
+    expect(deniedToolFinalReply(fgEn)).toBe(BACKGROUND_REFUSED_REPLY);
+    vi.mocked(getHostUiLocale).mockReturnValueOnce('en').mockReturnValueOnce('en');
     expect(deniedToolFinalReply(fgEn)).toBe(BACKGROUND_REFUSED_REPLY_EN);
+    expect(deniedToolFinalReply(fgZh)).toBe(BACKGROUND_REFUSED_REPLY_EN);
+    expect(deniedToolRetryGuidance(fgEn)).toBe(BACKGROUND_REFUSED_GUIDANCE);
 
     const withMetaAndRewound = {
       foregroundToolFace: true,
