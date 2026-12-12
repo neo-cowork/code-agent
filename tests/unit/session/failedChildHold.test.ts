@@ -133,7 +133,7 @@ it.each([
     expect(report.settlementInput.status).toBe('error');
     expect(report.inBackground).toBe(false);
   }, true, failed);
-  expect(notices()).toEqual(sent ? ['task_failed'] : []);
+  expect(notices()).toEqual([]);
   expect(await rows.moveToBackground(sessionId)).toBe(true);
   expect(row()?.status).toBe('running');
   finish(sibling, 'Read the notes.');
@@ -176,4 +176,56 @@ it('still releases a successful parent', async () => {
   finish(taskId, 'Read budget.');
   await vi.waitFor(() => expect(notices()).toEqual(['task_complete']));
   expect(row()?.status).toBe('completed');
+});
+
+async function reportChild(taskId: string, failed: boolean, count: number) {
+  finish(taskId, failed ? undefined : 'Read the notes.');
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(count));
+  if (failed) appendFailedReport(taskId);
+  else messages.push(
+    { id: randomUUID(), role: 'user', isMeta: true, timestamp: Date.now(), content: 'Report', metadata: {
+      relayedInput: { source: 'background-wake', taskId },
+    } },
+    { id: randomUUID(), role: 'assistant', timestamp: Date.now(), content: 'Read the notes.' },
+  );
+  await withBackgroundCompletionWake(sessionId, async () => {
+    const deps = {
+      turnStateBySession: new Map(), backgroundPermissionOwners: new Map(),
+      backgroundRunTerminalErrors: new Map(), messageDeltaAccumulator: new MessageDeltaAccumulator(),
+    };
+    await persistTaskManagerEvent(deps, sessionId, {
+      type: 'task_complete', data: { summary: failed ? 'Budget unavailable.' : 'Read the notes.', duration: 1 },
+    } as AgentEvent);
+    await persistTaskManagerEvent(deps, sessionId, { type: 'agent_complete', data: null });
+  }, failed, taskId);
+  await rows.whenNoticesSettled(sessionId);
+}
+
+it.each([
+  { variant: '(a) foreground', moveAfterA: false, failed: true },
+  { variant: '(b) move after A', moveAfterA: true, failed: true },
+  { variant: '(d) both succeed', moveAfterA: false, failed: false },
+])('parallel $variant', async ({ moveAfterA, failed }) => {
+  const update = vi.spyOn(getSessionManager(), 'updateSession').mockResolvedValue(undefined);
+  const [a, b] = await finishParent(2);
+  await reportChild(a, failed, 1);
+  expect(notices()).toEqual([]);
+  expect(update).toHaveBeenLastCalledWith(sessionId, expect.objectContaining({ status: 'running' }));
+  if (moveAfterA) {
+    expect(await rows.moveToBackground(sessionId)).toBe(true);
+    expect(row()?.status).toBe('running');
+  }
+  expect(notices()).toEqual([]);
+  await reportChild(b, false, 2);
+  if (moveAfterA) expect(row()?.status).toBe('failed');
+  expect(notices()).toEqual([failed ? 'task_failed' : 'task_complete']);
+  expect(update).toHaveBeenLastCalledWith(sessionId, expect.objectContaining({ status: failed ? 'error' : 'completed' }));
+});
+
+it('(c) reports a single failure at the first wake', async () => {
+  const update = vi.spyOn(getSessionManager(), 'updateSession').mockResolvedValue(undefined);
+  const [a] = await finishParent(1);
+  await reportChild(a, true, 1);
+  expect(notices()).toEqual(['task_failed']);
+  expect(update).toHaveBeenLastCalledWith(sessionId, expect.objectContaining({ status: 'error' }));
 });
