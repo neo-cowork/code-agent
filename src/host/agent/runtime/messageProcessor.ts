@@ -80,6 +80,7 @@ import { noteStagnationFingerprint } from '../../model/cacheHitObservation';
 import { attachTurnQualityMetadata } from './turnQuality';
 import { wasMessagePersistedByContextAssembly } from './contextAssembly/systemContextStack';
 import { shouldEndRunForPlanApproval } from './planApprovalRunBoundary';
+import { shouldEndTurnAfterPreannouncedDelegate } from './preannouncedDelegateHandoff';
 import { settleForegroundToolDenial } from './foregroundDenialHandoff';
 import { persistCancelledToolCallClosures } from './cancelledToolCallClosure';
 import { settleSteerDuringToolExecution } from './staleIntentSteer';
@@ -911,7 +912,8 @@ export class MessageProcessor {
     // normal execution tools before the user approves. CLI/testing opts into
     // the established auto-approval path and continues unchanged.
     const waitsForPlanApproval = shouldEndRunForPlanApproval(toolResults, this.ctx.autoApprovePlan);
-    if (endsWithoutAssistant || waitsForPlanApproval) {
+    const endedAfterPreannouncedDelegate = shouldEndTurnAfterPreannouncedDelegate(this.ctx, toolCalls, toolResults);
+    if (endsWithoutAssistant || waitsForPlanApproval || endedAfterPreannouncedDelegate) {
       this.contextAssembly.flushHookMessageBuffer();
       langfuse.endSpan(this.ctx.turn.currentIterationSpanId, {
         type: 'tool_calls',
@@ -919,6 +921,7 @@ export class MessageProcessor {
         successCount: toolResults.filter((result: ToolResult) => result.success).length,
         endsWithoutAssistant,
         waitingForPlanApproval: waitsForPlanApproval,
+        endedAfterPreannouncedDelegate,
       });
       this.ctx.telemetryAdapter?.onTurnEnd(
         this.ctx.turn.currentTurnId,
@@ -931,9 +934,11 @@ export class MessageProcessor {
         data: { turnId: this.ctx.turn.currentTurnId },
       });
       this.contextAssembly.updateContextHealth();
-      logger.info(endsWithoutAssistant
-        ? '[AgentLoop] Tool owns the next visible UI; ending run without assistant follow-up'
-        : '[AgentLoop] Plan proposal is waiting for desktop approval; ending run');
+      if (!endedAfterPreannouncedDelegate) {
+        logger.info(endsWithoutAssistant
+          ? '[AgentLoop] Tool owns the next visible UI; ending run without assistant follow-up'
+          : '[AgentLoop] Plan proposal is waiting for desktop approval; ending run');
+      }
       return 'break';
     }
 
