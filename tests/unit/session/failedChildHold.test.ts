@@ -1,0 +1,122 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
+import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
+import { notificationService } from '../../../src/host/services/infra/notificationService';
+import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
+import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
+import { withBackgroundPrimaryRun } from '../../../src/host/session/backgroundSettlementHold';
+import { withBackgroundCompletionWake } from '../../../src/host/task/backgroundCompletionWakeScope';
+import { TaskManager } from '../../../src/host/task/TaskManager';
+import { closeBackgroundRunAtTerminal } from '../../../src/host/task/backgroundTaskTerminal';
+import type { Message } from '../../../src/shared/contract';
+
+const rows = getBackgroundTaskManager();
+const wake = vi.fn(async () => {});
+let sessionId: string;
+let workspace: string;
+let manager: TaskManager;
+let center: SessionCommandCenter;
+let messages: Message[];
+
+beforeEach(async () => {
+  workspace = await mkdtemp(join(tmpdir(), 'failed-child-'));
+  vi.stubEnv('CODE_AGENT_DATA_DIR', workspace);
+  vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+  sessionId = randomUUID();
+  messages = [{ id: randomUUID(), role: 'assistant', content: 'Started.', timestamp: Date.now() }];
+  const sessions = getSessionManager();
+  vi.spyOn(sessions, 'getSession').mockResolvedValue({
+    id: sessionId, title: 'Budget', workingDirectory: workspace, messages, todos: [], messageCount: 1,
+    modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash' }, createdAt: Date.now(), updatedAt: Date.now(),
+  });
+  vi.spyOn(sessions, 'getSessionTitle').mockReturnValue('Budget');
+  vi.spyOn(sessions, 'getMessages').mockImplementation(async () => messages);
+  manager = new TaskManager();
+  vi.spyOn(manager, 'startBackgroundTask').mockResolvedValue(undefined);
+  wake.mockClear();
+  center = new SessionCommandCenter(manager, { projectTerminalResult: async () => {}, wakeForegroundBrain: wake });
+});
+
+afterEach(async () => {
+  center.dispose();
+  rows.moveToForeground(sessionId);
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await rm(workspace, { recursive: true, force: true });
+});
+
+const notices = () => notificationService.getRecentNotifications().filter(n => n.sessionId === sessionId).map(n => n.type);
+const row = () => rows.getAllTasks().find(r => r.sessionId === sessionId);
+
+async function move(count = 1) {
+  const parentRunId = randomUUID();
+  const ids: string[] = [];
+  await withBackgroundPrimaryRun(sessionId, parentRunId, async () => {
+    for (let i = 0; i < count; i++) {
+      const result = await center.spawn({
+        sessionId, parentRunId, title: i ? 'Office notes' : 'Budget', shortName: i ? 'Meeting' : 'Budget', prompt: i ? 'Summarize meeting notes.' : 'Read budget.',
+        laneKey: randomUUID(), submissionKey: randomUUID(),
+        workspaceScope: createWorkspaceScope('budget', [{
+          sourceId: 'budget', path: workspace, role: 'primary', access: 'read_write',
+        }]),
+      });
+      if (result.outcome !== 'started') throw new Error(result.outcome);
+      ids.push(result.task.id);
+    }
+    const parent = await closeBackgroundRunAtTerminal(sessionId, 'agent_complete', new Map(), parentRunId);
+    expect(parent.settlementInput.status).toBe('completed');
+  });
+  // moveToBackground calls holdBackgroundSessionOnMove with the live row.
+  expect(await rows.moveToBackground(sessionId)).toBe(true);
+  return ids;
+}
+
+function finish(taskId: string, conclusion?: string) {
+  const type = conclusion === undefined ? 'task_error' : 'task_completed';
+  manager.emit(type, { type, sessionId, data: { taskId, conclusion, error: 'Missing budget' } });
+}
+
+it.each([1, 2])('holds failed work through the final child (%i) until the wake reply', async count => {
+  const completed = vi.spyOn(rows, 'markCompleted');
+  const [taskId, sibling] = await move(count);
+  finish(taskId);
+  if (sibling) finish(sibling, 'Read the notes.');
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(count));
+  expect(completed).not.toHaveBeenCalled();
+  expect(notices()).toEqual([]);
+  expect(row()?.status).toBe('running');
+  await withBackgroundCompletionWake(sessionId, async () => {
+    messages.push(
+      { id: randomUUID(), role: 'system', timestamp: Date.now(), content: '', metadata: {
+        backgroundTaskResult: { source: 'agent-result', taskId, shortName: 'Budget', status: 'failed', summary: 'Missing budget' },
+      } },
+      { id: randomUUID(), role: 'user', isMeta: true, timestamp: Date.now(), content: 'Report', metadata: {
+        relayedInput: { source: 'background-wake', taskId },
+      } },
+      { id: randomUUID(), role: 'assistant', timestamp: Date.now(), content: 'Budget unavailable.' },
+    );
+    await closeBackgroundRunAtTerminal(sessionId, 'agent_complete', new Map());
+  }, true, taskId);
+  expect(row()?.status).toBe('failed');
+  expect(notices()).toEqual(['task_failed']);
+});
+
+it('fails immediately when a delivered stop note replaces the wake', async () => {
+  const [taskId] = await move();
+  finish(taskId, '');
+  await vi.waitFor(() => expect(row()?.status).toBe('failed'));
+  expect(wake).not.toHaveBeenCalled();
+  expect(row()?.completionMessage).toBe(center.list(sessionId)[0].detail);
+  expect(notices()).toEqual(['task_failed']);
+});
+
+it('still releases a successful parent', async () => {
+  const [taskId] = await move();
+  finish(taskId, 'Read budget.');
+  await vi.waitFor(() => expect(notices()).toEqual(['task_complete']));
+  expect(row()?.status).toBe('completed');
+});

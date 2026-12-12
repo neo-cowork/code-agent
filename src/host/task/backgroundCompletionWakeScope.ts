@@ -1,10 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-const wakeSession = new AsyncLocalStorage<{ sessionId: string; failed: boolean }>();
+const wakeSession = new AsyncLocalStorage<{ sessionId: string; failed: boolean; taskId?: string }>();
 
 /** Keep banner context attached to the wake's async work, including event persistence. */
-export function withBackgroundCompletionWake<T>(sessionId: string, run: () => Promise<T>, failed = false): Promise<T> {
-  return wakeSession.run({ sessionId, failed }, run);
+export function withBackgroundCompletionWake<T>(sessionId: string, run: () => Promise<T>, failed = false, taskId?: string): Promise<T> {
+  return wakeSession.run({ sessionId, failed, taskId }, run);
+}
+
+export function backgroundWakeTaskId(sessionId: string): string | undefined {
+  const wake = wakeSession.getStore();
+  return wake?.sessionId === sessionId ? wake.taskId : undefined;
 }
 
 export function isBackgroundCompletionWake(sessionId: string): boolean {
