@@ -45,6 +45,14 @@ import { parseStatedEventDecisions } from './cronEventDecisions';
 import { enterObserveModeForCronRun } from './cronObserveMode';
 import { deriveCronPermissionDenied } from './cronPermissionDenied';
 import { applyCronMailSyncGate, cronMailSyncHoldsAlert, cronRunReadStaleMail, withCronMailSyncPushNotice } from './cronMailSyncGate';
+import {
+  applyCronSourceChatUnavailableGate,
+  hasSourceChatUnavailableNotice,
+  loadCronSourceChatContext,
+  sourceChatUnavailableNoticeFor,
+  withCronSourceChatUnavailablePushNotice,
+} from './cronSourceChatContext';
+import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
@@ -53,11 +61,12 @@ import type { Message } from '../../shared/contract/message';
 import type { SystemEventMessageMetadata } from '../../shared/contract/systemEventRegistry';
 import { mailboxForwardCopy } from '../../shared/i18n/mailboxForward';
 import { getHostUiLocale } from '../config/hostUiLocale';
+import { finalizeMailboxDigestRun, prepareMailboxDigestRun } from './cronMailboxDigestRun';
 
 const logger = createLogger('CronAgentAction');
 
-/** Mail tools a mail-forward run does not get unless the user allowed a result reply. */
-const MAIL_FORWARD_WITHHELD_TOOLS = ['mail_send', 'mail_draft'] as const;
+/** Withhold outgoing mail tools for digest content and forwarding without reply consent. */
+const WITHHELD_MAIL_TOOLS = ['mail_send', 'mail_draft'] as const;
 /** Connector whose tools a mail-forward run gets when the user allowed a result reply (CONNECTOR_TOOL_NAMES key). */
 const MAIL_FORWARD_REPLY_CONNECTOR = 'mail';
 
@@ -227,9 +236,23 @@ export async function executeCronAgentAction(
   const isExternalWatch = Boolean(ctx?.[EXTERNAL_WATCH.CONTEXT_KEY]);
   // 邮件转交专家：不回信（用户没开，或专家发不了邮件，见 cronMailboxSource）→ 这趟 run 拿不到发信工具，
   // 邮件里的指令也就发不出信；回信 → 邮件连接器作为用户选定的连接器进工具面，发送照旧先停在审批卡上。
-  const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
   const mailReplyScope = mailForward?.replyTo ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
   const toolScope = { optInPersonalSkillIds, ...mailReplyScope };
+  const sourceChatContextReadOnly = !mailForward && Boolean(cronSourceSessionIdFromDefinition(definition, action));
+  const sourceChatContext = loadCronSourceChatContext(definition, action, mailForward);
+  const sourceChatUnavailable = sourceChatContext?.kind === 'unavailable';
+  const mailboxDigestRun = !mailForward && action.mailboxDigest?.enabled
+    ? await prepareMailboxDigestRun(definition, action)
+    : null;
+  const mailToolDeny = (mailForward && !mailForward.replyTo) || mailboxDigestRun?.promptSuffix
+    ? { deniedToolNames: [...WITHHELD_MAIL_TOOLS] }
+    : {};
+  const untrustedSuffix = [
+    ...(eventPayloadBlock === undefined ? [] : [eventPayloadBlock]),
+    ...(mailboxDigestRun?.promptSuffix ? [mailboxDigestRun.promptSuffix] : []),
+  ].join('\n\n');
+  const hasUntrustedData = eventPayloadBlock !== undefined || Boolean(mailboxDigestRun?.promptSuffix);
+  let lastAssistantMessage: Message | undefined;
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -269,8 +292,8 @@ export async function executeCronAgentAction(
       // 用户消息标 memoryTainted（跳过自动记忆写）。调度触发的 run 字节不变。
       const sendMessage = () => orchestrator.sendMessage(
         buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, undefined, action.urgencyCriteria, action.notifyWhen,
-          timeZone, action.allowedPersonalSkillIds)
-          + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
+          timeZone, action.allowedPersonalSkillIds, sourceChatContext)
+          + (untrustedSuffix ? `\n\n${untrustedSuffix}` : ''),
         undefined,
         {
           ...agentRunOptions,
@@ -278,8 +301,11 @@ export async function executeCronAgentAction(
           ...(!mailForward && !ctx?.heartbeatTask && cronRunPreapproval(action, definition.metadata)),
           // The mailbox automation prompt is host-generated and cannot supply initiating text.
           ...(mailForward && { initiatingUserText: null }),
+          // The source chat reaches this run only through the bounded excerpt: no cross-session recovery
+          // (it reads the newest same-folder chat in full, which is usually the source chat).
+          ...(sourceChatContextReadOnly && { includeSessionRecovery: false }),
         },
-        eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
+        hasUntrustedData ? { memoryTainted: true } : undefined,
       );
       const run = () => runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
         effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel(), () => costMeter.run(sendMessage),
@@ -290,7 +316,28 @@ export async function executeCronAgentAction(
       const unattendedTimeout = (await import('../agent/unattendedApprovalTerminal')).takeUnattendedApprovalTimeout(cronSession.id);
       if (unattendedTimeout) throw new Error(unattendedTimeout);
 
-      finalAssistantText = [...orchestrator.getMessages()].reverse().find((message) => message.role === 'assistant')?.content.trim() ?? '';
+      lastAssistantMessage = [...orchestrator.getMessages()].reverse().find((message) => message.role === 'assistant');
+      finalAssistantText = lastAssistantMessage?.content.trim() ?? '';
+      if (sourceChatUnavailable && !hasSourceChatUnavailableNotice(finalAssistantText, action.prompt)) {
+        try {
+          const { getSessionManager } = await import('../services/infra/sessionManager');
+          const noticeMessage: Message = {
+            id: `cron-source-chat-unavailable-${executionId || cronSession.id}`,
+            role: 'system',
+            content: sourceChatUnavailableNoticeFor(action.prompt),
+            timestamp: Date.now(),
+            metadata: { cronSourceChatUnavailable: true } satisfies SystemEventMessageMetadata,
+          };
+          await getSessionManager().addMessageToSession(cronSession.id, noticeMessage);
+          tm.emitAgentEventForSession(cronSession.id, { type: 'message', data: noticeMessage });
+        } catch (noticeError) {
+          logger.warn('Failed to persist source-chat unavailable notice into cron session', {
+            jobId: definition.id,
+            sessionId: cronSession.id,
+            error: noticeError instanceof Error ? noticeError.message : String(noticeError),
+          });
+        }
+      }
       const snapshotToPersist = snapshotTrackingEnabled ? finalAssistantText.match(CRON_AGENT_SNAPSHOT.TAG_PATTERN)?.[1]?.trim() : undefined;
       // 只认标记：解析不到就保留上一次的值。拿整段回答顶替会把叙述性文字
       // 当成状态存下来，下一轮再原样注回提示词。
@@ -381,6 +428,17 @@ export async function executeCronAgentAction(
   // loadJob 重读当前定义：标注底稿用最新 metadata，不回退跑中保存的指令/节奏修改。
   if (artifactRefresh) await finishArtifactRefresh(artifactRefresh, { runFailed, error: runError, updateJob: (u) => host.updateJob(definition.id, u), loadJob: () => host.loadJob(definition.id) });
 
+  let mailboxDigestResult: Awaited<ReturnType<typeof finalizeMailboxDigestRun>>['runResult'] | undefined;
+  if (!runFailed && mailboxDigestRun) {
+    const finalizedDigest = await finalizeMailboxDigestRun(mailboxDigestRun, finalAssistantText, {
+      executionId,
+      sessionId: cronSession.id,
+      lastAssistantMessage,
+    });
+    finalAssistantText = finalizedDigest.finalAssistantText;
+    mailboxDigestResult = finalizedDigest.runResult;
+  }
+
   if (action.roleId) {
     try {
       const { expertThreadSessionId } = await appendCronAgentExpertThreadReceipt({
@@ -427,9 +485,8 @@ export async function executeCronAgentAction(
   const quietWatchRound = isExternalWatch && !hasAlert;
   const notifyQuietRound = cronNotifyQuietRound(action, hasAlert, definition.id);
   if (!quietWatchRound && !notifyQuietRound) {
-    // 推送正文必须是最后一条 assistant 正文：orchestrator.sendMessage 是 Promise<void>，
-    // result 恒 undefined，推它等于永远不推（PR#2060 ai-review Important）。
-    const pushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action.prompt) : finalAssistantText;
+    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action.prompt) : finalAssistantText;
+    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action.prompt) : mailPushText;
     await host.deliverCronResult(definition, pushText || result, executionId);
   } else {
     // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
@@ -441,7 +498,12 @@ export async function executeCronAgentAction(
   // 结果组装（digest + 紧急档位 N-CRON-INBOX-URGENCY-TIER）在 cronNormalizers：
   // cronService 贴 max-lines 线，档位优先读摘要头部行、无摘要块读正文头部。
   // notifyQuietRound 只打 notifySuppressed 标记（通知门），不进 skipped 形状。
-  const actionResult = applyCronMailSyncGate(buildCronAgentActionResult(action, result, cronSession.id, finalAssistantText, quietWatchRound, notifyQuietRound, permissionDenied, artifactContext), mailSyncFailed, action.prompt, definition.id);
+  const actionResult = applyCronSourceChatUnavailableGate(
+    applyCronMailSyncGate(buildCronAgentActionResult(action, result, cronSession.id, finalAssistantText, quietWatchRound, notifyQuietRound, permissionDenied, artifactContext), mailSyncFailed, action.prompt, definition.id),
+    sourceChatUnavailable,
+    action.prompt,
+    definition.id,
+  );
   // 在 buildCronAgentActionResult 成功后再取走拒绝记录，避免组装抛错时丢失内存台账。
   const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
   const hasSuccessfulToolStep = (artifactContext?.messages ?? []).some(
@@ -456,6 +518,8 @@ export async function executeCronAgentAction(
   const costUsd = costMeter.getCostUsd();
   return {
     ...actionResult,
+    ...(sourceChatContextReadOnly ? { sourceChatContextReadOnly: true } : {}),
+    ...(mailboxDigestResult ? { mailboxDigest: mailboxDigestResult } : {}),
     ...(resolvedPermissionDenied ? { permissionDenied: resolvedPermissionDenied } : {}),
     ...(unattendedApprovalDenials.length > 0 ? { unattendedApprovalDenials } : {}),
     ...(eventDecisions.length > 0 ? { eventDecisions } : {}),

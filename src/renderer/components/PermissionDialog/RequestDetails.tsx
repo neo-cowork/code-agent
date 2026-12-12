@@ -22,6 +22,7 @@ import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browser
 import { isDangerousRequestShape, isSafeDefaultDeny } from './permissionPresentation';
 import { describeApproval } from './describeApproval';
 import { excelApprovalFilePath } from './excelApprovalPresentation';
+import { selfWakeDetailRows } from './selfWakeApprovalPresentation';
 import { formatFilePath, resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { describeRoleSettingChange } from './roleSettingRows';
 import { ConnectorWriteDisclosure } from './ConnectorWriteDisclosure';
@@ -53,7 +54,7 @@ const WEB_ACTION_FIELDS: Record<string, WebActionField> = {
   dialogPromptText: 'dialogText', dialogAction: 'dialogAction',
   task: 'task', key: 'key', url: 'url', destinationTargetRef: 'destination',
 };
-function webActionRows(diff: string | undefined): Array<{ field: WebActionField | null; key: string; value: string }> {
+function webActionRows(diff: string | undefined, action: unknown): Array<{ field: WebActionField | null; key: string; value: string }> {
   const rows: Array<{ field: WebActionField | null; key: string; value: string }> = [];
   const seen = new Set<string>();
   for (const line of (diff ?? '').split('\n')) {
@@ -63,6 +64,10 @@ function webActionRows(diff: string | undefined): Array<{ field: WebActionField 
     const value = line.slice(at + 1).trim();
     if (!value || key === 'action') continue;
     const field = WEB_ACTION_FIELDS[key] ?? null;
+    // Continuation lines belong to the previous value. Older previews may
+    // still carry the opaque snapshot ID in place of a label.
+    if ((action === 'click' || action === 'type') && field === 'target'
+      && (/^\s/u.test(line) || /\btref_[\w-]+/iu.test(value))) continue;
     const dedupe = `${field ?? key}\u0000${value}`;
     if (seen.has(dedupe)) continue;   // ref 与 targetRef 同值时只上一行
     seen.add(dedupe);
@@ -105,37 +110,6 @@ function sandboxStatusCopy(
   return labels.sandboxDegraded;
 }
 
-const FORM_SUBMIT_KNOWN_RE = /Browser click submits a form \(([A-Z]+) to ([^,)]+?)(, cross-origin)?\) and requires confirmation/;
-const FORM_SUBMIT_UNKNOWN_RE = /Browser click may submit a form \(target host unknown; live-target probe unavailable\) and requires confirmation/;
-
-function formatBrowserFormSubmitReason(
-  request: PermissionRequest,
-  copy: typeof browserSessionGrantZh,
-): string | null {
-  const candidates: string[] = [];
-  if (typeof request.reason === 'string') candidates.push(request.reason);
-  for (const step of request.decisionTrace?.steps ?? []) {
-    if (step.rule !== 'browser_computer_consequence') continue;
-    if (typeof step.reason === 'string') {
-      candidates.push(step.reason);
-    } else if (step.reason && typeof step.reason === 'object' && typeof step.reason.modelText === 'string') {
-      candidates.push(step.reason.modelText);
-    }
-  }
-  for (const text of candidates) {
-    const known = FORM_SUBMIT_KNOWN_RE.exec(text);
-    if (known) {
-      const [, method, site, crossOrigin] = known;
-      const template = crossOrigin ? copy.formSubmitCrossOrigin : copy.formSubmit;
-      return template.replace('{method}', method).replace('{site}', site);
-    }
-    if (FORM_SUBMIT_UNKNOWN_RE.test(text)) {
-      return copy.formSubmitUnknownSite;
-    }
-  }
-  return null;
-}
-
 export function RequestDetails({ request, hideConsequence = false, pathContext }: RequestDetailsProps) {
   const { language, t } = useI18n();
   const appStore = useAppStore();
@@ -154,16 +128,22 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { type, details } = request;
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, consequence, dedicatedBrowserCard } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
+  const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
+  const browserSite = browser?.target ? browser.target.slice(browser.target.indexOf('@') + 1) : undefined;
+  const formSubmitReason = formSubmit?.site
+    ? (formSubmit.crossOrigin ? browserCopy.formSubmitCrossOrigin : browserCopy.formSubmit)
+      .replace('{method}', formSubmit.method).replace('{site}', formSubmit.site)
+    : formSubmit ? browserCopy.formSubmitUnknownSite : null;
+  const submitTarget = formSubmit
+    ? /^formSubmitTarget: ([^\r\n]+)/mu.exec(details.preview?.diff ?? '')?.[1]
+    : undefined;
   if (browser && dedicatedBrowserCard) {
-    const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
-    const site = browser.target?.slice(browser.target.indexOf('@') + 1);
-    const formSubmitReason = !site ? formatBrowserFormSubmitReason(request, copy) : null;
     return <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
-      {!site ? (formSubmitReason ?? copy.unresolved) : browser.previousOrigins.length > 0
-        ? copy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', site)
+      {!browserSite ? browserCopy.unresolved : browser.previousOrigins.length > 0
+        ? browserCopy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', browserSite)
         : null}
     </p>;
   }
@@ -235,6 +215,17 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       {peerOriginNotice}
       {pluginOriginNotice}
       {externalScopeNotice}
+      {formSubmitReason && (
+        <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
+          {formSubmitReason}
+        </p>
+      )}
+      {formSubmit && (
+        <DetailItem
+          label={labels.detailWebTarget}
+          value={submitTarget && !/\btref_[\w-]+/iu.test(submitTarget) ? submitTarget : browserCopy.formSubmitTargetFallback}
+        />
+      )}
       {!hideConsequence && consequence && (
         <p className={`text-xs leading-5 ${type === 'dangerous_command' || request.dangerLevel === 'danger' ? 'text-badge-danger' : 'text-zinc-400'}`} data-testid="permission-consequence">
           {consequence}
@@ -311,9 +302,14 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         />
       )}
 
+      {/* 自唤醒卡：问句已说何时回来；这里只列等的自动化与回来后要做的事，不出逐参数预览（ISO 时间 / PT2H / 两行「详情」） */}
+      {kind === 'self_wake' && selfWakeDetailRows(request, t).map((row) => (
+        <DetailItem key={row.label} label={row.label} value={row.value} />
+      ))}
+
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
       {/* Excel 卡的问句与「文件」行已说清楚，通用逐参数预览会把内部动作名（automate / run_macro）带上卡。 */}
-      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && !(details.preview.type === 'command' && details.command) && (
+      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'self_wake' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
             && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
@@ -321,15 +317,17 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
             </div>
           )}
-          {kind === 'web_action' && webActionRows(details.preview.diff).map((row, index) => (
-            <DetailItem
-              key={`${index}-${row.key}`}
-              label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
-              value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')
-                ? (row.value === 'accept' ? labels.detailWebDialogAccept : labels.detailWebDialogDismiss)
-                : row.value}
-            />
-          ))}
+          {kind === 'web_action' && webActionRows(details.preview.diff, details.action)
+            .filter((row) => !formSubmit || (details.action === 'click_text' && row.key === 'text'))
+            .map((row, index) => (
+              <DetailItem
+                key={`${index}-${row.key}`}
+                label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
+                value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')
+                  ? (row.value === 'accept' ? labels.detailWebDialogAccept : labels.detailWebDialogDismiss)
+                  : row.value}
+              />
+            ))}
           {details.connectorAccess && details.preview.type === 'generic' && catalogConnectorParamRows(details.preview.diff, language).map((row, index) => (
             <DetailItem key={`${index}-${row.label ?? ''}`} label={row.label ?? ''} value={row.value} />
           ))}

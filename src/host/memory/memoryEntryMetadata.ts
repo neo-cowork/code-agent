@@ -16,7 +16,7 @@ export function sourceKindForLightFile(file: LightMemoryFile): MemoryEntrySource
   return 'light_file';
 }
 
-export function metadataForImportedEntry(
+export function metadataForMemoryEntry(
   entry: MemoryEntry,
   sourceOfTruth: MemoryEntrySourceOfTruth = entry.source.sourceOfTruth,
 ): Record<string, unknown> {
@@ -28,8 +28,8 @@ export function metadataForImportedEntry(
       deprecatedBy: entry.deprecatedBy ?? null,
       kind: entry.kind,
       scope: entry.scope,
-      sourceOfTruth,
       sourceKind: entry.source.kind,
+      sourceOfTruth,
       filePath: entry.source.filePath ?? null,
       evidence: entry.evidence,
       importProvenance: entry.source.importProvenance ?? null,

@@ -276,6 +276,30 @@ describe('ProjectRepository', () => {
     expect(repo.listProjects(true).find((x) => x.id === p.id)).toBeDefined();
   });
 
+  it('归档项目不占 workspace_key / workspace_path 查询，也不接管新会话回填，恢复后恢复命中', () => {
+    const key = getProjectKey('/work/reusable');
+    const archived = { ...makeRow('/work/reusable', key, NOW), id: 'proj_archived_dir' };
+    repo.upsertProject(archived);
+    repo.backfillProjectSources(NOW);
+    repo.setProjectStatus(archived.id, 'archived', NOW + 1, NOW + 1);
+
+    expect(repo.getProjectByWorkspaceKey(key)).toBeUndefined();
+    expect(repo.getProjectByWorkspacePath('/work/reusable')).toBeUndefined();
+
+    // Stranded unsorted session with the same working directory must not be pulled into the archived project.
+    db.prepare(`
+      INSERT INTO sessions (id, title, model_provider, model_name, working_directory, project_id, status, is_deleted, created_at, updated_at)
+      VALUES ('s_new', 'New chat', 'p', 'm', '/work/reusable', ?, 'idle', 0, ?, ?)
+    `).run(UNSORTED_PROJECT_ID, NOW + 2, NOW + 2);
+    expect(repo.backfillSessions(NOW + 3, (wp, k) => makeRow(wp, k, NOW + 3))).toBe(0);
+    expect(repo.listSessionIds(archived.id)).toEqual([]);
+
+    // Once restored, the project is discoverable by workspace key and path again.
+    repo.setProjectStatus(archived.id, 'active', NOW + 4, null);
+    expect(repo.getProjectByWorkspaceKey(key)?.id).toBe(archived.id);
+    expect(repo.getProjectByWorkspacePath('/work/reusable')?.id).toBe(archived.id);
+  });
+
   it('更新项目描述：可写入也可清空', () => {
     const p = makeRow('/work/alpha', getProjectKey('/work/alpha'), NOW);
     repo.upsertProject(p);

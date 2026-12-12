@@ -17,10 +17,12 @@ interface AudioReadinessText {
   transcriptionEngineMissing: string;
   transcriptionEngineMissingRetry: string;
   transcriptionEngineMissingManual: string;
+  transcriptionEngineMissingManualRecordingBlocked: string;
   transcriptionModelMissing: string;
   transcriptionModelMissingRetry: string;
   transcriptionModelMissingManual: string;
   defaultTranscriptionModelAvailable: string;
+  transcriptionModelMissingManualRecordingBlocked: string;
   voiceDetectionMissing: string;
   voiceDetectionUnsupported: string;
   recheck: string;
@@ -125,6 +127,7 @@ function messageForCode(
   text: AudioReadinessText,
   useManualCopy: boolean,
   useRetryCopy: boolean,
+  recordingBlocked: boolean,
 ): string {
   switch (code) {
     case 'recorder_missing':
@@ -133,10 +136,14 @@ function messageForCode(
     case 'system_audio_helper_missing':
       return text.systemAudioHelperMissing;
     case 'transcription_engine_missing':
-      if (useManualCopy) return text.transcriptionEngineMissingManual;
+      if (useManualCopy) {
+        return recordingBlocked ? text.transcriptionEngineMissingManualRecordingBlocked : text.transcriptionEngineMissingManual;
+      }
       return useRetryCopy ? text.transcriptionEngineMissingRetry : text.transcriptionEngineMissing;
     case 'transcription_model_missing':
-      if (useManualCopy) return text.transcriptionModelMissingManual;
+      if (useManualCopy) {
+        return recordingBlocked ? text.transcriptionModelMissingManualRecordingBlocked : text.transcriptionModelMissingManual;
+      }
       return useRetryCopy ? text.transcriptionModelMissingRetry : text.transcriptionModelMissing;
     case 'voice_detection_missing':
       return text.voiceDetectionMissing;
@@ -176,30 +183,24 @@ function formatPrepareFailure(
 }
 
 export const NativeDesktopEmptyView: React.FC<{
-  emptyDay: boolean;
+  message: string;
   icon: React.ReactNode;
-  text: { emptyDay: string; emptyHour: string };
-}> = ({ emptyDay, icon, text }) => {
+}> = ({ message, icon }) => {
   return (
     <div className="flex items-center justify-center h-full text-zinc-600">
       <div className="text-center">
         {icon}
-        <div className="text-sm">{emptyDay ? text.emptyDay : text.emptyHour}</div>
+        <div className="text-sm">{message}</div>
       </div>
     </div>
   );
 };
 
-export const AudioCaptureReadinessLine: React.FC<{
-  status: AudioCaptureStatus | null;
-  mode: AudioCaptureMode;
-  failedCode?: AudioCaptureMissingPrerequisiteCode | null;
-  prepareFailure?: { step: AudioCapturePrepareStep; reason: AudioCapturePrepareFailureReason } | null;
-  preparing?: boolean;
-  text: AudioReadinessText;
-  onRecheck: () => void;
-  onPrepare?: () => void;
-}> = ({ status, mode, failedCode, prepareFailure, preparing = false, text, onRecheck, onPrepare }) => {
+export function getAudioCaptureReadiness(
+  status: AudioCaptureStatus | null,
+  mode: AudioCaptureMode,
+  failedCode?: AudioCaptureMissingPrerequisiteCode | null,
+) {
   const missing = computeMissingAudioPrerequisites(status, mode, failedCode);
   const intelUnsupported =
     status?.prerequisites?.oneClickPrepareSupported === false
@@ -210,10 +211,24 @@ export const AudioCaptureReadinessLine: React.FC<{
     ? [...missing, 'voice_detection_unsupported' as const]
     : missing;
 
-  const activeFailure = intelUnsupported ? null : (prepareFailure ?? null);
-  const offerDefaultModel = !intelUnsupported && !status?.capturing && Boolean(onPrepare)
+  const recordingBlocked = missing.includes('recorder_missing');
+  const canOfferDefaultModel = !intelUnsupported && !status?.capturing
     && status?.prerequisites?.transcriptionEngine === 'ready'
     && status.prerequisites.canPrepareDefaultTranscriptionModel === true;
+  return { displayMissing, intelUnsupported, recordingBlocked, canOfferDefaultModel };
+}
+
+export const AudioCaptureReadinessLine: React.FC<{
+  readiness: ReturnType<typeof getAudioCaptureReadiness>;
+  prepareFailure?: { step: AudioCapturePrepareStep; reason: AudioCapturePrepareFailureReason } | null;
+  preparing?: boolean;
+  text: AudioReadinessText;
+  onRecheck: () => void;
+  onPrepare?: () => void;
+}> = ({ readiness, prepareFailure, preparing = false, text, onRecheck, onPrepare }) => {
+  const { displayMissing, intelUnsupported, recordingBlocked } = readiness;
+  const activeFailure = intelUnsupported ? null : (prepareFailure ?? null);
+  const offerDefaultModel = readiness.canOfferDefaultModel && Boolean(onPrepare);
   if (displayMissing.length === 0 && !activeFailure && !offerDefaultModel) return null;
 
   const showPrepareButton = !intelUnsupported && Boolean(onPrepare) && (
@@ -228,7 +243,7 @@ export const AudioCaptureReadinessLine: React.FC<{
       <div className="flex flex-col gap-0.5">
         {displayMissing.map((code) => (
           <span key={code} data-prerequisite-code={code}>
-            {messageForCode(code, text, intelUnsupported, Boolean(activeFailure))}
+            {messageForCode(code, text, intelUnsupported, Boolean(activeFailure), recordingBlocked)}
           </span>
         ))}
         {offerDefaultModel ? (

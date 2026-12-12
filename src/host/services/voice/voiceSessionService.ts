@@ -25,7 +25,7 @@ import { createVoiceCallRecorder, isVoiceCallRecordingEnabled } from './voiceCal
 import { runVoiceRecordingRetention } from './voiceRecordingRetention';
 import { getRealtimeVoiceProviderApiKey, resolveConfiguredRealtimeVoiceProfile } from './customRealtimeVoiceProviders';
 import { detectVoiceReceptionAmbiguity, resolveVoiceRouting } from './voiceRouting';
-import { beginVoiceDispatch, endVoiceDispatch, setVoiceDispatchFocus } from './voiceAgentCoordinator';
+import { beginVoiceDispatch, endVoiceDispatch, pushVoiceTranscript, setVoiceDispatchFocus } from './voiceAgentCoordinator';
 import {
   composeVoiceInstructions,
   focusChanged,
@@ -45,7 +45,7 @@ import {
   findVoiceInterruptCandidateByItemId,
   resolveInterruptCandidate,
 } from './voiceInterruptCandidates';
-import { clearFalseInterruptionWindow, confirmHeldInterrupt } from './voiceFalseInterruption';
+import { clearFalseInterruptionWindow, confirmHeldInterrupt, startFalseInterruptionWindowOnSpeechStopped } from './voiceFalseInterruption';
 import { shouldDisarmHangup } from './voiceTurnTaking';
 import {
   createNarrationState,
@@ -139,6 +139,9 @@ export async function injectVoiceUserText(
       // adapters that only expose fire-and-forget injection.
       session.upstream.injectItem(injected);
     }
+    // 注入成功才进近窗：fallback 时这句话会走前台 durable queue，再进近窗就会被执行两次。
+    // ack 在 response.created 就回来，早于这一轮任何 function_call，紧跟的 delegate_task 看得到它。
+    pushVoiceTranscript({ role: 'user', text: trimmed, typed: true });
     logger.info('typed voice input injected', { voiceSessionId: session.id });
     return { outcome: 'injected' };
   } catch (error) {
@@ -544,6 +547,7 @@ async function connectAndBind(
           if (candidateId) void active.speaker.tracker?.onSpeechStopped(candidateId, event.durationMs);
           if (candidate) {
             candidate.durationMs = event.durationMs;
+            if (candidateId) startFalseInterruptionWindowOnSpeechStopped(active, candidateId, candidate, () => active?.id === id);
             if (candidate.finalGraceTimer) clearTimeout(candidate.finalGraceTimer);
             candidate.finalGraceTimer = setTimeout(() => {
               candidate.finalGraceTimer = undefined;
@@ -590,6 +594,8 @@ async function connectAndBind(
               evaluateInterrupt((session) => active?.id === session.id, active, event.text, event.done ? 'final' : 'partial', {
                 candidateId: event.candidateId,
                 itemId: event.itemId,
+                // 判官放行的那句在同步路径上被压住了，派活歧义闸要的「用户最新一句」在这里补上。
+                onUserFinalReleased: (text) => { latestUserFinal = text.trim(); },
               });
             }
             if (event.done && event.itemId) {
@@ -689,6 +695,7 @@ async function connectAndBind(
             const text = pending?.text ?? transcriptBuf.assistantByResponse.get(key) ?? '';
             transcriptBuf.assistantByResponse.delete(key);
             if (event.responseId) active?.pendingAssistantFinals.delete(event.responseId);
+            if (text.trim() && active?.id === id) active.lastAssistantText = text;
             if (text.trim()) {
               if (shouldPersistNarrationTranscript(narrationEvidence, {
                 responseId: event.responseId, voiceSessionId: id, neoSessionId,

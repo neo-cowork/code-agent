@@ -263,12 +263,14 @@ export class SessionForkPortabilityRepository {
   }
 
   /**
-   * 只读判重预检：该 (sourceExportId, owner, project, namespace) 是否已有完成导入。
+   * 只读判重预检：该 (sourceExportId, owner, namespace[, project]) 是否已有完成导入。
+   * 省略 projectId 时跨项目判重（含已归档项目），避免归档后外部聊天同步按新项目 ID 漏判重导；
    * 批量导入在进 importSessionFork 之前用——后者对同 exportId 不同 digest 抛
    * SYNC_ID_DIGEST_CONFLICT，不能当幂等闸。
    */
-  hasImportedExport(sourceExportId: string, ownerScopeId: string, projectId: string, namespace: string): boolean {
-    return this.readImportRecord(sourceExportId, ownerScopeId, projectId, namespace) !== null;
+  hasImportedExport(sourceExportId: string, ownerScopeId: string, projectId: string | undefined, namespace: string): boolean {
+    if (projectId !== undefined) return this.readImportRecord(sourceExportId, ownerScopeId, projectId, namespace) !== null;
+    return this.db.prepare('SELECT 1 FROM session_fork_portability_imports WHERE source_export_id = ? AND target_owner_scope_id = ? AND import_namespace = ? LIMIT 1').get(sourceExportId, ownerScopeId, namespace) !== undefined;
   }
 
   /**

@@ -7,6 +7,7 @@ import { turnRailEn, turnRailZh } from './turnRail';
 import { projectTrustTurnCardEn, projectTrustTurnCardZh, projectTrustTurnRunEn, projectTrustTurnRunZh } from './projectTrust';
 import { failedSendAttachmentTurnCardEn, failedSendAttachmentTurnCardZh } from './failedSendAttachment';
 import { chatErrorCopyEn, chatErrorCopyZh } from './chatErrorCopy';
+import { hookEventLabelsEn, hookEventLabelsZh } from './hookEventLabels';
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 export const chatTranscriptZh = {
   ...turnRailZh,
@@ -26,7 +27,7 @@ chat: {
   delegationSource: '来自「{title}」的委托',
   delegationReceipt: {
     failureDetail: '{status}：{reason}',
-    headlines: { working: '{name} · 正在处理', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.zh.approval}`, completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
+    headlines: { working: '{name} · 正在处理', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.zh.approval}`, queued: '{name} · 已排队（第 {n} 位），轮到会自动开始', awaitingStart: '{name} · 已送达，等待开始', completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
     working: '代理工作中',
     completed: outcomeWordsZh.outcomeWords.completed.timeline.label,
     failed: outcomeWordsZh.outcomeWords['failed-unknown'].timeline.label,
@@ -398,6 +399,8 @@ turnCard: {
   collapseTurn: '折叠本轮',
   expandTurn: '展开本轮',
   sendFailed: '没发出去',
+  rewindPrompt: '回到这条提示词',
+  rewindPromptUnavailable: '会话运行中，暂不能回退',
   ...projectTrustTurnCardZh,
   ...failedSendAttachmentTurnCardZh,
   recoveredFromRecord: '这条消息由运行记录还原，可能和你的原话略有出入',
@@ -419,28 +422,23 @@ turnFeedback: {
   problem: '这一轮回答有问题',
 },
 turnDiff: turnDiffZh,
-// 会话里那行 Hooks：只说「哪个时机、是哪几个 hook、放行还是拦下」。
-// hook 的输出内容不在这里显示（契约层已无该字段）——它是任意文本，曾把整份记忆索引原文漏给用户。
+// 会话里的自动规则只展示阶段、次数和结果。
 turnHooks: {
-  title: 'Hooks',
-  expand: '展开 Hooks',
-  collapse: '收起 Hooks',
-  allowed: '放行',
+  title: '自动规则',
+  allowed: '已通过',
   blocked: '拦下',
   blockedCount: '拦下 {count} 次',
-  modified: '改写输入',
-  modifiedCount: '改写输入 {count} 次',
+  modified: '调整输入',
+  modifiedCount: '调整输入 {count} 次',
   reason: '原因：{reason}',
+  blockedReason: '一条自动规则拦下了此操作。',
   stopBlocked: '要求继续',
-  running: '正在运行 {event}…',
+  running: '{event} · 正在检查…',
   errored: '{count} 个出错',
-  // 折叠行摘要的三块拼件：几个时机 / 几个 hook / hook 名之间的分隔
-  momentCount: { one: '{count} 个时机', other: '{count} 个时机' },
-  hookCount: { one: '{count} 个 hook', other: '{count} 个 hook' },
-  nameSeparator: '、',
-  unnamed: '未命名的 hook',
-  sourceGlobal: '你的全局设置',
-  sourceProject: '这个项目',
+  momentCount: { one: '{count} 个阶段', other: '{count} 个阶段' },
+  hookCount: { one: '{count} 次检查', other: '{count} 次检查' },
+  eventLabels: hookEventLabelsZh,
+  otherEvent: '其他阶段',
 },
 // 路由异常卡（TraceNodeRenderer 的 RoutingEvidenceNode）——只在路由 warning/error 时
 // 铺进主对话流；正常路由每轮内容一样，不渲染。
@@ -541,7 +539,7 @@ chat: {
   delegationSource: 'Delegated from “{title}”',
   delegationReceipt: {
     failureDetail: '{status}: {reason}',
-    headlines: { working: '{name} · is working', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.en.approval}`, completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
+    headlines: { working: '{name} · is working', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.en.approval}`, queued: '{name} · queued (position {n}), starts automatically when its turn comes', awaitingStart: '{name} · delivered, waiting for it to start', completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
     working: 'Agent working',
     completed: 'Completed',
     failed: 'Not completed',
@@ -919,6 +917,8 @@ turnCard: {
   collapseTurn: 'Collapse this turn',
   expandTurn: 'Expand this turn',
   sendFailed: 'Not sent',
+  rewindPrompt: 'Return to this prompt',
+  rewindPromptUnavailable: 'You can return to this prompt when the turn finishes',
   ...projectTrustTurnCardEn,
   ...failedSendAttachmentTurnCardEn,
   recoveredFromRecord: 'Restored from the run history; it may differ slightly from what you wrote',
@@ -943,24 +943,21 @@ turnDiff: turnDiffEn,
 
 // Turn run status (TurnCard header chip + streaming state banner) — shared key set
 turnHooks: {
-  title: 'Hooks',
-  expand: 'Show hooks',
-  collapse: 'Hide hooks',
-  allowed: 'Allowed',
+  title: 'Automatic rules',
+  allowed: 'Passed',
   blocked: 'Blocked',
   blockedCount: 'Blocked {count}×',
   modified: 'Input modified',
   modifiedCount: 'Input modified {count}×',
   reason: 'Reason: {reason}',
+  blockedReason: 'An automatic rule blocked this action.',
   stopBlocked: 'Asked to continue',
-  running: 'Running {event}…',
+  running: '{event} · Checking…',
   errored: '{count} failed',
-  momentCount: { one: '{count} hook event', other: '{count} hook events' },
-  hookCount: { one: '{count} hook', other: '{count} hooks' },
-  nameSeparator: ', ',
-  unnamed: 'Unnamed hook',
-  sourceGlobal: 'your global settings',
-  sourceProject: 'this project',
+  momentCount: { one: '{count} stage', other: '{count} stages' },
+  hookCount: { one: '{count} check', other: '{count} checks' },
+  eventLabels: hookEventLabelsEn,
+  otherEvent: 'Other stage',
 },
 
 // Routing issue card (TraceNodeRenderer's RoutingEvidenceNode) — only rendered into
