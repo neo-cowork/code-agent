@@ -17,7 +17,7 @@ export function registerCloudQueueHandlers(
   getLedger = () => getDatabase().getCloudRunLedger(),
 ): void {
   defineHandler(cloudQueueSchema, async () => ({
-    success: true,
+    success: true as const,
     data: getLedger().queuedSnapshot(),
   }), ipcMain);
 }
