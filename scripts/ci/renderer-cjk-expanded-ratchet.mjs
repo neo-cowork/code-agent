@@ -406,7 +406,7 @@ function runCli() {
     for (const [key, hit] of findings) {
       const allowed = entries.get(key)?.count ?? 0;
       if (hit.count > allowed) {
-        errors.push(`${hit.location} [${hit.symbol}] ${JSON.stringify(hit.literal)} current=${hit.count} > baseline=${allowed} 请移入 src/renderer/i18n/`);
+        errors.push(`${hit.location} [${hit.symbol}] ${hit.literal.replace(/\r?\n/g, '\\n')} current=${hit.count} > baseline=${allowed} 请移入 src/renderer/i18n/`);
       }
     }
     if (!updateBaseline) {
