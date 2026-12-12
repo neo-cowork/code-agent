@@ -126,15 +126,6 @@ export function PermissionCard({
   const role = agentId
     ? snapshot?.nodes.find((node) => node.id === agentId || node.backgroundAgentId === agentId)?.role
     : undefined;
-  const requesterCopy = t.decisionCard.permission;
-  const backgroundTitle = request?.backgroundTask?.title;
-  const requesterLine = role && role !== 'background'
-    ? requesterCopy.requestedBy.replace('{name}', agentNodeLabel({ role }, t.agentRoleLabels))
-    : backgroundTitle
-      ? requesterCopy.requestedByBackgroundTask.replace('{title}', () => backgroundTitle)
-      : request?.backgroundLane
-        ? requesterCopy.requestedByBackgroundTaskGeneric
-        : agentId ? requesterCopy.requestedBy.replace('{name}', t.agentRoleLabels.assistant) : undefined;
   const sandboxEscalation = request !== null && isSandboxEscalation(request);
   // ADR-088 敏感步骤交回卡：reasonCode 与 details.sensitiveStep 双判据（与 host 收口同口径）
   const sensitiveHandback = request !== null
@@ -408,6 +399,15 @@ export function PermissionCard({
   const described = describeApproval(request, t, language, pathContext);
 
   const p = t.decisionCard.permission;
+  // Generated shell task titles can contain the command and its arguments.
+  const backgroundTitle = request.backgroundTask?.title;
+  const requesterLine = role && role !== 'background'
+    ? p.requestedBy.replace('{name}', agentNodeLabel({ role }, t.agentRoleLabels))
+    : backgroundTitle && described.kind !== 'shell'
+      ? p.requestedByBackgroundTask.replace('{title}', () => backgroundTitle)
+      : backgroundTitle || request.backgroundLane
+        ? p.requestedByBackgroundTaskGeneric
+        : agentId ? p.requestedBy.replace('{name}', t.agentRoleLabels.assistant) : undefined;
   const w = p.writeback;
   const connector = request.details.connectorAccess;
   const connectorName = connector ? catalogConnectorDisplayName(connector.connectorId, language, connector.connectorName) : '';

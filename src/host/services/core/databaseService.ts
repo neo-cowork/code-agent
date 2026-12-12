@@ -2295,7 +2295,7 @@ export class DatabaseService extends DurableRunDatabaseSupport {
   hasSessionForkImport(input: {
     sourceExportId: string;
     ownerScopeId: string;
-    projectId: string;
+    projectId?: string;
     namespace: string;
   }): boolean {
     this.ensureDb();
