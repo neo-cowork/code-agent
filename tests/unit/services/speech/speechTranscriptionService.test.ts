@@ -597,6 +597,7 @@ describe('本机缺语音模型（真实 transcribeWithWhisperCpp）', () => {
   beforeEach(async () => {
     tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-speech-missing-model-home-'));
     vi.stubEnv('CODE_AGENT_HOME', tempHome);
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(tempHome, 'data'));
     findWhisperBinaryMock.mockReturnValue(path.join(tempHome, 'whisper-cli'));
     const actual = await vi.importActual<typeof import('../../../../src/host/services/media/whisperCppTranscriber')>(
       '../../../../src/host/services/media/whisperCppTranscriber',

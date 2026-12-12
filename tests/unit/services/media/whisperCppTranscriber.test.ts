@@ -56,6 +56,8 @@ beforeEach(() => {
   tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-whisper-missing-home-'));
   audioDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-whisper-missing-audio-'));
   vi.stubEnv('CODE_AGENT_HOME', tempHome);
+  // 数据目录也指进同一个临时目录：被测链路上任何读用户配置目录的地方都不碰真实数据
+  vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(tempHome, 'data'));
   findWhisperBinaryMock.mockReturnValue(path.join(audioDir, 'whisper-cli'));
   execFileMock.mockReset();
 });
