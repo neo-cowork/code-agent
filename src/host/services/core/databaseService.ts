@@ -2295,7 +2295,7 @@ export class DatabaseService extends DurableRunDatabaseSupport {
   hasSessionForkImport(input: {
     sourceExportId: string;
     ownerScopeId: string;
-    projectId: string;
+    projectId?: string;
     namespace: string;
   }): boolean {
     this.ensureDb();
@@ -3414,9 +3414,9 @@ export class DatabaseService extends DurableRunDatabaseSupport {
     this.ensureDb();
     return this.memoryRepo.listMemoryJournal(request);
   }
-  latestMemoryChanges(): Array<Pick<MemoryChangeJournalRow, 'memoryId' | 'entryId' | 'actor' | 'operation' | 'timestamp'>> {
+  latestMemoryChanges(options?: Parameters<MemoryRepository['latestMemoryChanges']>[0]): ReturnType<MemoryRepository['latestMemoryChanges']> {
     this.ensureDb();
-    return this.memoryRepo.latestMemoryChanges();
+    return this.memoryRepo.latestMemoryChanges(options);
   }
   searchMemories(
     query: string,
