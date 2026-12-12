@@ -1,5 +1,5 @@
 import type { WebSocket as WsSocket } from 'ws';
-import { VOICE_FALSE_INTERRUPTION_TIMEOUT_MS } from '../../../shared/constants/voice';
+import { VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS, VOICE_FALSE_INTERRUPTION_TIMEOUT_MS } from '../../../shared/constants/voice';
 import type { VoiceEvent } from '../../../shared/contract/voice';
 import { createLogger } from '../infra/logger';
 import type { VoiceInterruptCandidate } from './voiceInterruptCandidates';
@@ -55,20 +55,22 @@ export function beginFalseInterruptionWindow(
   candidate.falseInterruptionState = 'held';
   // 反悔窗从用户停口算起：partial 阶段就 hold 时人还在说，这时计时会在说话中途误判反悔、
   // 恢复旧回答（真机：「等一下，你刚才说的那个指标是什么意思？」没说完助手就接回原话）。
-  if (candidate.speechStopped) armFalseInterruptionRevoke(session, candidateId, candidate, isActive);
+  armFalseInterruptionRevoke(session, candidateId, candidate, isActive,
+    candidate.speechStopped ? VOICE_FALSE_INTERRUPTION_TIMEOUT_MS : VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
 }
 
-/** speech.stopped 时调用：已 hold 还没起计时的，从这一刻开始数。 */
+/** speech.stopped 时调用：已 hold 的把上限计时换成从这一刻起的反悔窗。 */
 export function startFalseInterruptionWindowOnSpeechStopped(
   session: FalseInterruptionSession,
   candidateId: string,
   candidate: VoiceInterruptCandidate,
   isActive: () => boolean,
 ): void {
-  candidate.speechStopped = true;
-  if (candidate.falseInterruptionState === 'held' && !candidate.falseInterruptionTimer) {
-    armFalseInterruptionRevoke(session, candidateId, candidate, isActive);
+  if (candidate.falseInterruptionState === 'held' && !candidate.speechStopped) {
+    clearFalseInterruptionWindow(candidate);
+    armFalseInterruptionRevoke(session, candidateId, candidate, isActive, VOICE_FALSE_INTERRUPTION_TIMEOUT_MS);
   }
+  candidate.speechStopped = true;
 }
 
 function armFalseInterruptionRevoke(
@@ -76,6 +78,7 @@ function armFalseInterruptionRevoke(
   candidateId: string,
   candidate: VoiceInterruptCandidate,
   isActive: () => boolean,
+  timeoutMs: number,
 ): void {
   candidate.falseInterruptionTimer = setTimeout(() => {
     if (!isActive() || candidate.falseInterruptionState !== 'held') return;
@@ -86,10 +89,10 @@ function armFalseInterruptionRevoke(
       voiceSessionId: session.id,
       candidateId,
       layer: 'false_interruption',
-      reason: 'silence_timeout',
-      timeoutMs: VOICE_FALSE_INTERRUPTION_TIMEOUT_MS,
+      reason: candidate.speechStopped ? 'silence_timeout' : 'max_hold_without_speech_stopped',
+      timeoutMs,
     });
-  }, VOICE_FALSE_INTERRUPTION_TIMEOUT_MS);
+  }, timeoutMs);
 }
 
 export function clearFalseInterruptionWindow(candidate: VoiceInterruptCandidate): void {
