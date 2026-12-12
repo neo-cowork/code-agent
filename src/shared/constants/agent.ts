@@ -154,7 +154,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v194: image_process input also accepts SVG and HEIC/HEIF (iPhone photos); its description and format field say these default to PNG output.
 // sys-v195: clarify when helpers can ask the user directly.
 // sys-v196: keep deck delegation and scope reader hints and tool refusals to the current turn.
-export const PROMPT_VERSION = 'sys-v199' as const;
+// sys-v197: screenshot outputPath only when the user named a save path; delegated screen captures use the screenshot tool.
+export const PROMPT_VERSION = 'sys-v197' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
