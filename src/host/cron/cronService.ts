@@ -42,6 +42,7 @@ import {
 } from './cronNormalizers';
 import { cronPreapprovalMetadata } from './cronPreapproval';
 import { executeCronAgentAction } from './cronAgentAction';
+import { deleteMailboxDigestJobState, normalizeAndAssertMailboxDigestOnSave, prepareMailboxDigestOnSave } from './cronMailboxDigestSource';
 import { applyCronRunOutcome, attachCronRunCost, createCronRunCostMeterForExecution, markWakeFlatFee } from './cronRunCostMeter';
 import { getEventBus } from '../services/eventing/bus';
 import { persistCronMissedTrace } from './cronMissedTrace';
@@ -297,8 +298,9 @@ export class CronService implements Disposable {
     assertSupportedEveryScheduleUnit(definition.schedule); assertAgentTypeOnSave(definition.action);
 
     const runsOn = definition.runsOn ?? 'local';
-    assertExecutionLocationConstraints({ ...definition, runsOn }); assertCloudRunnableAction({ ...definition, runsOn });
-    assertEventScheduleConstraints({ ...definition, runsOn });
+    const normalizedAction = normalizeAndAssertMailboxDigestOnSave(runsOn, definition.action);
+    assertExecutionLocationConstraints({ ...definition, runsOn }); assertCloudRunnableAction({ ...definition, runsOn, action: normalizedAction });
+    assertEventScheduleConstraints({ ...definition, runsOn, action: normalizedAction });
     if (definition.schedule?.type === 'event' && definition.schedule.source === 'webhook') {
       // webhook 源（N-CRON-WEBHOOK-CLOUD-HOOK）：hook 活在云端中继后面，没配置就建不成。
       assertWebhookScheduleCloudConfigured(this.cloudRuntime.isConfigured());
@@ -308,12 +310,15 @@ export class CronService implements Disposable {
       throw new CloudNotConfiguredError('Cloud scheduler is not configured');
     }
 
+    const digestEffect = await prepareMailboxDigestOnSave(undefined, { runsOn, action: normalizedAction });
+
     const job: CronJobDefinition = {
       ...definition,
+      action: normalizedAction,
       runsOn,
       // 写授权字段只能由专用授权 IPC 写入；创建载荷夹带的一律剥掉（no-self-grant）。
       metadata: cronPreapprovalMetadata(
-        definition.action, stripWriteGrantRoot(cronLoginWallMetadata({ action: definition.action }, definition.metadata)),
+        normalizedAction, stripWriteGrantRoot(cronLoginWallMetadata({ action: normalizedAction }, definition.metadata)),
         undefined, preapprovalConfirmation,
       ),
       // 新建 event 自动化一律仅观察（入参 actionMode 忽略）；切到自动执行只走 setEventActionMode。
@@ -323,6 +328,7 @@ export class CronService implements Disposable {
 
     // Save to database
     await this.persistJob(job);
+    digestEffect.commit(job.id);
 
     // Register and start if enabled
     if (job.enabled) {
@@ -358,7 +364,7 @@ export class CronService implements Disposable {
       throw new Error('runsOn is immutable after creation; create a new job to change execution location.');
     }
 
-    const action = updates.action ?? existingJob.definition.action;
+    const action = normalizeAndAssertMailboxDigestOnSave(existingJob.definition.runsOn, updates.action ?? existingJob.definition.action);
     const metadata = cronPreapprovalMetadata(
       action, this.sanitizeConsentMetadata(existingJob.definition.metadata, updates.metadata),
       existingJob.definition, preapprovalConfirmation,
@@ -366,6 +372,7 @@ export class CronService implements Disposable {
     const updatedJob: CronJobDefinition = {
       ...existingJob.definition,
       ...updates,
+      action,
       metadata: cronLoginWallMetadata({ action }, metadata), updatedAt: Date.now(),
       // 执行档不随普通更新改写（只收窄：改绑/改成 event 回落 observe），见 cronEventActionModeChange。
       actionMode: carryEventActionMode(existingJob.definition, { schedule: updates.schedule ?? existingJob.definition.schedule }),
@@ -376,6 +383,8 @@ export class CronService implements Disposable {
     assertExecutionLocationConstraints(updatedJob); if (updates.enabled === true || updates.action !== undefined) assertCloudRunnableAction(updatedJob);
     assertEventScheduleConstraints(updatedJob);
 
+    const digestEffect = await prepareMailboxDigestOnSave(existingJob.definition, updatedJob);
+
     // Stop existing cron instance
     if (existingJob.cronInstance) {
       existingJob.cronInstance.stop();
@@ -383,6 +392,7 @@ export class CronService implements Disposable {
 
     // Save to database
     await this.persistJob(updatedJob);
+    digestEffect.commit(jobId);
 
     // Re-register if enabled
     if (updatedJob.enabled) {
@@ -391,7 +401,7 @@ export class CronService implements Disposable {
       this.jobs.set(jobId, { definition: updatedJob, cloudJobId: existingJob.cloudJobId });
     }
 
-    if (updates.schedule !== undefined) this.cronEventTrigger?.syncMailSource(jobId, updatedJob);
+    if (updates.schedule !== undefined || updates.action !== undefined || updates.enabled !== undefined) this.cronEventTrigger?.syncMailSource(jobId, updatedJob);
     syncCronAutomationFromJob(updatedJob, this.resolveAutomationRuntime);
     if (updates.schedule !== undefined || updates.enabled !== undefined) this.cronEventTrigger?.groupListenChecks.forget(jobId);
     // 停用，或调度离开 webhook：用改写前的定义摘 hook。改写后的 schedule 往往已不是
@@ -514,6 +524,7 @@ export class CronService implements Disposable {
     this.executions.delete(jobId);
 
     // Remove from database
+    deleteMailboxDigestJobState(jobId);
     await deleteCronJob(jobId);
     await recordCronAutomationArchived(job.definition);
 

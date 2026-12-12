@@ -3,6 +3,7 @@ import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 // Cron IPC Handlers
 // ============================================================================
 
+import { loadCronExecutionForSession } from '../cron/cronPersistence';
 import { loadCronEventStats } from '../cron/cronEventStats';
 import { ipcHost } from '../platform';
 import type { IPCResponse } from '../../shared/ipc';
@@ -439,6 +440,20 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const limit = getNumberField(payload, 'limit');
     const executions = cronService.getJobExecutions(jobId, limit);
     return { success: true, data: executions } satisfies IPCResponse;
+  },
+  getExecutionForSession: async (_ctx, payload) => {
+    const jobId = getStringField(payload, 'jobId');
+    const sessionId = getStringField(payload, 'sessionId');
+    if (!jobId || !sessionId) throw new Error('Invalid cron job or session id');
+    const execution = loadCronExecutionForSession(jobId, sessionId);
+    const data = execution && {
+      id: execution.id,
+      jobId: execution.jobId,
+      sessionId: execution.sessionId,
+      status: execution.status,
+      pushNote: execution.pushNote,
+    };
+    return { success: true, data } satisfies IPCResponse;
   },
   getEventDecisions: async (_ctx, payload) => {
     const jobId = getStringField(payload, 'jobId');

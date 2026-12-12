@@ -136,6 +136,12 @@ export const cronClient = {
     return invokeCron<CronJobExecution[]>('getExecutions', { jobId, limit });
   },
 
+  getExecutionForSession(jobId: string, sessionId: string) {
+    return invokeCron<Pick<CronJobExecution, 'id' | 'jobId' | 'sessionId' | 'status' | 'pushNote'> | null>(
+      'getExecutionForSession', { jobId, sessionId },
+    );
+  },
+
   /** 事件自动化累计计数（预筛调用 / 跳过 / 被每小时上限推迟）。 */
   getEventStats(jobId: string) {
     return invokeCron<CronEventStats>('getEventStats', { jobId });

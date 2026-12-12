@@ -26,20 +26,7 @@ const logger = createLogger('MemoryInjectionFeedback');
 /** 面板动作的 journal actor：与 memory.ipc 的 PANEL_JOURNAL 同口径（用户手动触发） */
 const USER_MANUAL_JOURNAL: MemoryChangeJournalContext = { actor: 'user_manual' };
 
-/** 与 memoryInjectionPauses / listUnifiedMemoryEntries 的 DB 侧候选窗口同宽 */
-const SCAN_LIMIT = 500;
-
 type FeedbackRow = ReturnType<MemoryEntryDatabase['listMemories']>[number];
-
-function scanRows(db: MemoryEntryDatabase): FeedbackRow[] {
-  return db.listMemories({
-    includeArchived: true,
-    includeCandidates: true,
-    limit: SCAN_LIMIT,
-    orderBy: 'updated_at',
-    orderDir: 'DESC',
-  });
-}
 
 /** 安全读行上的负反馈标记；形状不对按无标记处理（fail-open，不拦注入）。 */
 export function readInjectionFeedback(
@@ -65,7 +52,7 @@ function findRow(db: MemoryEntryDatabase, entryId: string): FeedbackRow | null {
 /**
  * 记一次负反馈：置 kind/at 并给 count +1；经 updateMemory 落 metadata，journal actor user_manual。
  * Rework r1：MemoryWrite 只写光文件不写 DB，用户主路径常态是「有 light 文件、无镜像行」。
- * flag 遇到 light: 条目没有镜像行时先自补镜像（rebuild，journal actor user_manual）再落标记；
+ * flag 遇到 light: 条目没有镜像行时先自补镜像再落标记；
  * 仍失败时 warn 出可区分的原因（光文件不存在 vs 重建没覆盖 vs 扫描窗内找不到），不留静默分支。
  */
 export async function flagMemoryInjection(
@@ -77,7 +64,7 @@ export async function flagMemoryInjection(
   try {
     let row = findRow(db, entryId);
     if (!row && entryId.startsWith('light:')) {
-      const rebuilt = await rebuildMemoryMirrorFromLightFiles(db, { journal: USER_MANUAL_JOURNAL });
+      const rebuilt = await rebuildMemoryMirrorFromLightFiles(db);
       row = findRow(db, entryId);
       if (!row) {
         // 可区分原因：光文件本身不存在 vs 重建完成但没覆盖到该条

@@ -201,7 +201,7 @@ export function getWorkbenchCapabilityTitle(
   } else if (capability.kind === 'connector' && capability.detail) {
     parts.push(capability.detail);
   } else if (capability.kind === 'mcp') {
-    if (capability.transport) {
+    if (locale === 'en' && capability.transport) {
       parts.push(`transport: ${capability.transport}`);
     }
     if (!capability.enabled) {
@@ -263,7 +263,7 @@ export function getWorkbenchReferenceTitle(
     reference.kind === 'skill' && reference.source
       ? (locale === 'zh' ? `来源: ${reference.source}` : `source: ${reference.source}`)
       : undefined,
-    reference.kind === 'mcp' && reference.transport ? `transport: ${reference.transport}` : undefined,
+    reference.kind === 'mcp' && locale === 'en' && reference.transport ? `transport: ${reference.transport}` : undefined,
     reference.kind === 'skill' && !reference.mounted && reference.installState === 'available'
       ? (locale === 'zh' ? '当前已安装但未挂载' : 'installed but not mounted')
       : undefined,

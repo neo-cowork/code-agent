@@ -20,6 +20,12 @@ import {
 } from '../../../services/commandCenter/sessionCommandCenter';
 import { resolveBackgroundWorkspaceAuthority } from '../../../runtime/workspaceAuthority';
 import { promptUserInChat, type PromptUserResult } from '../../utils/userQuestionPrompt';
+import { resolveChannelOverflowTurn, resolveRunUserRuleContext } from '../../../permissions/runPolicySnapshot';
+import {
+  closeOverflowReceipts,
+  openOverflowReceipt,
+  takeOverflowReceiptForQueueReply,
+} from './overflowQueueChoice';
 import { getAgentTreeSnapshot } from '../../../agent/agentTreeService';
 import { formatBackgroundSubagentRows } from './backgroundSubagentTaskRows';
 import {
@@ -163,12 +169,22 @@ function delegateTaskReceipt(
   };
 }
 
+interface DelegateTaskOptions {
+  /** 回执 meta 带任务 id（生产 handler 用）。 */
+  includeTaskIds?: boolean;
+  /**
+   * 宿主内部专用（前台拒绝交接）：交接后面没有模型轮次去转述选择卡，槽位已满时直接排队。
+   * 只有宿主代码能传——模型路径的 handler 拿不到这个参数，schema 和调用参数里也没有它。
+   */
+  handoffQueueWhenFull?: boolean;
+}
+
 export async function executeDelegateTask(
   args: Record<string, unknown>,
   ctx: ToolContext,
   canUseTool: CanUseToolFn,
   onProgress?: ToolProgressFn,
-  includeTaskIds = false,
+  options: DelegateTaskOptions = {},
 ): Promise<ToolResult<string>> {
   const denied = await permit(delegateTaskSchema.name, args, canUseTool);
   if (denied) return denied;
@@ -221,6 +237,32 @@ export async function executeDelegateTask(
       ctx.logger.info('Delegated task told about the browser window kept for the user', { sessionId: session, laneKey });
     }
   }
+  // 模型说「用户要排队」不算数：本轮发起话得是用户照未答回执回的一句「排队」，且对得上同一件任务。
+  // 宿主交接自带授权（handoffQueueWhenFull），不经这道核对。
+  let queueWhenFull = options.handoffQueueWhenFull === true;
+  if (args.queue_when_full === true && !queueWhenFull) {
+    const isDirectForegroundTurn = !ctx.spawnParentRunId && !ctx.questionTask && (ctx.spawnDepth ?? 0) === 0;
+    const channel = isDirectForegroundTurn && !ctx.channelGuest ? resolveChannelOverflowTurn(session, ctx.runId) : undefined;
+    const reply = takeOverflowReceiptForQueueReply({
+      sessionId: session,
+      runId: ctx.runId,
+      channel,
+      initiatingText: isDirectForegroundTurn && !ctx.channelGuest ? resolveRunUserRuleContext(session, ctx.runId).initiatingText : undefined,
+      laneKey,
+      submissionKey,
+    });
+    queueWhenFull = reply.authorized;
+    if (!reply.authorized) {
+      // 部分服务层单测构造最小 ToolContext 时未注入 logger，这里保留可选链。
+      ctx.logger?.warn('delegate_task queue_when_full ignored', {
+        reason: reply.reason,
+        sessionId: session,
+        runId: ctx.runId,
+        turnId: ctx.turnId,
+        toolCallId: ctx.currentToolCallId,
+      });
+    }
+  }
   onProgress?.({ stage: 'starting', detail: shortName });
   const spawnInput: SpawnSessionTaskInput = {
     sessionId: session,
@@ -230,7 +272,7 @@ export async function executeDelegateTask(
     submissionKey,
     prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
-    queueWhenFull: args.queue_when_full === true,
+    queueWhenFull,
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
@@ -246,6 +288,7 @@ export async function executeDelegateTask(
     // 开工时再查最新消息就会引用到别轮的话。
     approvalQuoteMessageId: ctx.sourceMessageId,
   };
+  const includeTaskIds = options.includeTaskIds === true;
   const result = await getSessionCommandCenter().spawn(spawnInput);
   if (result.outcome === 'requires_choice') {
     const choiceResult = await resolveOverflowChoiceInHost(spawnInput, result.active, ctx, includeTaskIds, onProgress);
@@ -311,8 +354,20 @@ async function resolveOverflowChoiceInHost(
     const message: Message = { id: crypto.randomUUID(), role: 'assistant', content, timestamp: Date.now() };
     await getSessionManager().addMessageToSession(sessionId, message);
     ctx.emit({ type: 'message', data: message });
+    // 卡超时、被取消或没处显示都不是用户的选择；只有用户之后照这张回执回「排队」才算。
+    const channel = resolveChannelOverflowTurn(sessionId, ctx.runId);
+    openOverflowReceipt(sessionId, {
+      id: message.id,
+      laneKey: spawnInput.laneKey,
+      submissionKey: spawnInput.submissionKey,
+      openedByRunId: ctx.runId,
+      channelAuthor: channel?.senderId,
+      channelMessage: channel?.messageId,
+    });
     return { ok: true, output: content };
   }
+  // 这件任务的选择卡已被回答：它的未答回执不能再当授权。
+  closeOverflowReceipts(sessionId, spawnInput);
   if (answer === card.declineLabel) {
     return { ok: true, output: card.declinedReceipt };
   }
@@ -475,7 +530,7 @@ function moduleFor(
 }
 
 export const delegateTaskModule = moduleFor(delegateTaskSchema, (args, ctx, canUseTool, onProgress) =>
-  executeDelegateTask(args, ctx, canUseTool, onProgress, true));
+  executeDelegateTask(args, ctx, canUseTool, onProgress, { includeTaskIds: true }));
 export const steerTaskModule = moduleFor(steerTaskSchema, executeSteerTask);
 export const cancelTaskModule = moduleFor(cancelTaskSchema, executeCancelTask);
 export const taskStatusModule = moduleFor(taskStatusSchema, executeTaskStatus);

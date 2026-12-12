@@ -16,6 +16,8 @@ import {
   trackBackgroundRunGoalAbort,
   type BackgroundRunErrorRecord,
 } from './backgroundTaskTerminal';
+import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
+import { didBackgroundCompletionWakeFail } from './backgroundCompletionWakeScope';
 import { resolveStoredRunTerminalConclusion } from './runTerminalConclusion';
 
 const logger = createLogger('TaskManager');
@@ -181,7 +183,11 @@ export async function persistTaskManagerEvent(
       const terminalConclusion = eventKey === sessionId
         ? await resolveStoredRunTerminalConclusion(sessionId, deps.primaryRunId)
         : { status: 'completed' as const };
-      if (terminalConclusion.status !== 'error') {
+      // A foreground helper has no background row to emit the failure at agent_complete.
+      // Preserve its failed wake notice here, before the withheld-banner fallback runs.
+      const foregroundFailure = eventKey === sessionId && didBackgroundCompletionWakeFail(sessionId)
+        && !getBackgroundTaskManager().isInBackground(sessionId);
+      if (terminalConclusion.status !== 'error' || foregroundFailure) {
         await settleBackgroundOnTaskComplete(sessionId, eventKey, event.data, deps.isPrimaryRunActive, deps.primaryRunId, deps.backgroundRunTerminalErrors.get(sessionId));
       }
     }

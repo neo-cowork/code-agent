@@ -73,8 +73,52 @@ function hasElementExistsLocator(candidate: {
   return Boolean(name);
 }
 
+const FILL_VERB_RE = /填写|填入|填成|填|输入|fill|type|enter|input/gi;
+const ACTION_VERB_RE = /点击|click|submit|填写|填入|填成|填|输入|fill|type|enter|input|提交|按|点/gi;
+const COMPLETION_MARKER_RE = /直到|until\b/gi;
+
+function lastMatchIndex(pattern: RegExp, text: string): number {
+  pattern.lastIndex = 0;
+  let last = -1;
+  let match: RegExpExecArray | null = pattern.exec(text);
+  while (match) {
+    last = match.index;
+    if (match[0].length === 0) pattern.lastIndex += 1;
+    match = pattern.exec(text);
+  }
+  return last;
+}
+
+/** True when a completion marker sits between the nearest action verb and the quote. */
+function completionOwnsQuote(prefix: string, verbPattern: RegExp): boolean {
+  const verbAt = lastMatchIndex(verbPattern, prefix);
+  if (verbAt < 0) return false;
+  return lastMatchIndex(COMPLETION_MARKER_RE, prefix) > verbAt;
+}
+
 function quotedActionPrecondition(prefix: string): boolean {
-  return /点|点击|click|按|提交|submit/i.test(prefix);
+  const actionAt = lastMatchIndex(ACTION_VERB_RE, prefix);
+  if (actionAt < 0) return false;
+  // 「填写完成后直到页面显示「报名成功」」: 直到 is closer than 填, so the quote is the goal.
+  return lastMatchIndex(COMPLETION_MARKER_RE, prefix) < actionAt;
+}
+
+function quoteGovernedByFill(prefix: string): boolean {
+  return lastMatchIndex(FILL_VERB_RE, prefix) >= 0 && !completionOwnsQuote(prefix, FILL_VERB_RE);
+}
+
+/** Quoted strings the user asked to type, even when they also appear after 直到. */
+export function quotedFillNeedles(task: string): Set<string> {
+  const needles = new Set<string>();
+  QUOTE_RE.lastIndex = 0;
+  let quoted: RegExpExecArray | null = QUOTE_RE.exec(task);
+  while (quoted) {
+    const fragment = (quoted[1] || quoted[2] || quoted[3] || quoted[4] || '').trim();
+    const prefix = task.slice(Math.max(0, quoted.index - 20), quoted.index);
+    if (fragment && quoteGovernedByFill(prefix)) needles.add(normalize(fragment));
+    quoted = QUOTE_RE.exec(task);
+  }
+  return needles;
 }
 
 function normalize(value: unknown): string {
@@ -178,19 +222,25 @@ export function extractJevAssertions(
   }
 
   const found: JevPageAssertion[] = [];
-  const seen = new Set<string>();
+  const byKey = new Map<string, JevPageAssertion>();
   const add = (kind: JevAssertionKind, needle: string, precondition = false) => {
     const trimmed = needle.trim();
     if (!trimmed) return;
     const key = `${kind}:${normalize(trimmed)}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    found.push({
+    const existing = byKey.get(key);
+    if (existing) {
+      // 「填成「已保存」，直到页面显示「已保存」」: the later goal wins over the fill precondition.
+      if (!precondition && existing.precondition) delete existing.precondition;
+      return;
+    }
+    const assertion: JevPageAssertion = {
       id: `a${found.length + 1}`,
       kind,
       needle: trimmed,
       ...(precondition ? { precondition: true } : {}),
-    });
+    };
+    found.push(assertion);
+    byKey.set(key, assertion);
   };
 
   const taskUrls = task.match(URL_RE) || [];
@@ -205,7 +255,7 @@ export function extractJevAssertions(
   let quoted: RegExpExecArray | null = QUOTE_RE.exec(task);
   while (quoted) {
     const fragment = quoted[1] || quoted[2] || quoted[3] || quoted[4] || '';
-    const prefix = task.slice(Math.max(0, quoted.index - 12), quoted.index);
+    const prefix = task.slice(Math.max(0, quoted.index - 20), quoted.index);
     if (/title|标题/i.test(prefix)) add('title_includes', fragment);
     else add('element_text_includes', fragment, quotedActionPrecondition(prefix));
     quoted = QUOTE_RE.exec(task);
@@ -251,10 +301,11 @@ function matchAssertion(assertion: JevPageAssertion, evidence: JevAssertionEvide
     case 'heading_includes':
       return evidence.headings.some((heading) => includesInsensitive(heading.text, assertion.needle));
     case 'element_text_includes':
+      // name is the targeting accessible name (label-for text, submit value). It is
+      // not page copy: a field labeled 「姓名」 must not satisfy 「直到新页面出现「姓名」」.
       return evidence.elements.some((element) => (
         includesInsensitive(element.text || '', assertion.needle)
         || includesInsensitive(element.ariaLabel || '', assertion.needle)
-        || includesInsensitive(element.name || '', assertion.needle)
         || includesInsensitive(element.placeholder || '', assertion.needle)
       ));
     case 'form_value_equals':

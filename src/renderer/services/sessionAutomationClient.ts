@@ -2,6 +2,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import type {
   SessionAutomationRecord,
   RoleWakeRunStatus,
+  ResolvedParkedApprovalReceipt,
   SessionAutomationSessionSummary,
 } from '@shared/contract';
 import type { OutboundDraftActionCode, OutboundDraftInboxItem, ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
@@ -83,6 +84,14 @@ export const sessionAutomationClient = {
       IPC_DOMAINS.SESSION_AUTOMATION,
       'listParkedApprovals',
       {},
+    );
+  },
+
+  listResolvedParkedApprovals(sessionId: string) {
+    return ipcService.invokeDomain<ResolvedParkedApprovalReceipt[]>(
+      IPC_DOMAINS.SESSION_AUTOMATION,
+      'listResolvedParkedApprovals',
+      { sessionId },
     );
   },
 

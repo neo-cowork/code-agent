@@ -1,3 +1,4 @@
+import { notifyBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
 import { readUiLanguage } from './sessionTitleHostPrompt';
 // ============================================================================
 // Background Task Manager - 后台任务管理
@@ -10,7 +11,7 @@ import { getHostUiLocale } from '../config/hostUiLocale';
 import { createLogger } from '../services/infra/logger';
 import { getSessionManager, notificationService } from '../services';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
-import { BACKGROUND_NOTIFICATION_TIMEOUTS, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
+import { BACKGROUND_NOTIFICATION_TIMEOUTS, BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
 import type { DeletePrivacyFolder } from '../../shared/contract/backgroundTask';
 import type { BackgroundSessionInfo, BackgroundTaskUpdateEvent } from '../../shared/contract/sessionState';
 import { buildSessionTitle, isPlaceholderSessionTitle } from '../../shared/sessionTitlePlaceholder';
@@ -141,6 +142,19 @@ class BackgroundTaskManager extends EventEmitter {
    * 不允许。终态条目常驻列表直到用户清除（dismissTerminal）或切前台——不自动删除，
    * 否则用户没盯着面板的 3 秒窗口一过结果就没了（N-BGPANEL-STOP-TERMINAL）。
    */
+  markBrowserTakeover(sessionId: string, serviceKey: string): void {
+    const task = this.backgroundSessions.get(sessionId);
+    if (task?.status !== 'running') return;
+    const waiting = notifyBrowserTakeoverTaskHandoff(sessionId, serviceKey, (claimed) => {
+      if (this.backgroundSessions.get(sessionId) !== task) return;
+      task.completionMessage = claimed ? undefined : BACKGROUND_TASK_CANCELLED;
+      this.emitUpdate({ type: 'completed', task });
+    });
+    task.status = 'completed';
+    task.completionMessage = waiting ? BACKGROUND_TASK_BROWSER_TAKEOVER : BACKGROUND_TASK_CANCELLED;
+    this.emitUpdate({ type: 'completed', task });
+  }
+
   async markCompleted(sessionId: string, message?: string, duration?: number): Promise<void> {
     const task = this.backgroundSessions.get(sessionId);
     if (task?.status !== 'running') return;
@@ -208,7 +222,10 @@ class BackgroundTaskManager extends EventEmitter {
    * 失败与完成同一档「默默长跑、终态才冒头」——焦点门不该吞掉失败提醒
    * （2026-10-11 验收：撞 max-step 上限的失败轮无任何提示）。
    */
-  async markFailed(sessionId: string, error?: string, duration?: number, leftoverPaths?: string[], deletePrivacyFolder?: DeletePrivacyFolder): Promise<void> {
+  async markFailed(
+    sessionId: string, error?: string, duration?: number, leftoverPaths?: string[], deletePrivacyFolder?: DeletePrivacyFolder,
+    options?: { noticeAlreadySent: boolean },
+  ): Promise<void> {
     const task = this.backgroundSessions.get(sessionId);
     if (task?.status !== 'running') return;
 
@@ -223,6 +240,8 @@ class BackgroundTaskManager extends EventEmitter {
       type: 'failed',
       task,
     });
+
+    if (options?.noticeAlreadySent) return;
 
     // Only the OS banner waits for an in-flight auto-title job; detach so terminal
     // settlement callers (agent_complete, companion push, semaphore release) never block.

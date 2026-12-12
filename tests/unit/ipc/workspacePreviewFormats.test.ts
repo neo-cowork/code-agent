@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdtemp, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -11,6 +11,9 @@ import {
   previewLegacyOffice,
   readTextPreview,
 } from '../../../src/host/ipc/workspacePreviewFormats';
+import { imageProcessModule } from '../../../src/host/plugins/builtin/imageProcess/imageProcess';
+import type { ToolContext } from '../../../src/host/protocol/tools';
+import { requireSharp } from '../../../src/host/runtime/sharpRuntime';
 
 const TEXT_CAP = 512 * 1024;
 const ONE_PIXEL_PNG = Buffer.from(
@@ -153,6 +156,38 @@ describe('previewHeic', () => {
     expect(result.state).toBe('ready');
     const jpeg = await readFile(result.imagePath!);
     expect(jpeg.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))).toBe(true);
+  });
+});
+
+// image_process decodes HEIC with the same macOS decoder as previewHeic. Its real-sips case
+// lives here because the macOS merge-queue job already runs this file.
+describe('image_process HEIC input', () => {
+  it.skipIf(process.platform !== 'darwin')('converts a real HEIC to PNG with the macOS decoder', async () => {
+    const workingDir = await tempDir();
+    const sharp = requireSharp();
+    try {
+      await sharp({ create: { width: 16, height: 16, channels: 3, background: { r: 255, g: 0, b: 0 } } })
+        .png()
+        .toFile(path.join(workingDir, 'red.png'));
+      execFileSync('sips', ['-s', 'format', 'heic', path.join(workingDir, 'red.png'), '--out', path.join(workingDir, 'photo.HEIC')]);
+      const ctx = {
+        workingDir,
+        sessionId: 'test-session',
+        abortSignal: new AbortController().signal,
+        logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        emit: vi.fn(),
+      } as unknown as ToolContext;
+      const handler = await imageProcessModule.createHandler();
+
+      const result = await handler.execute({ input_path: 'photo.HEIC', action: 'resize', width: 8 }, ctx, async () => ({ allow: true }));
+
+      expect(result).toMatchObject({ ok: true, meta: { fileName: 'photo_resize.png', format: 'png' } });
+      expect(await sharp(path.join(workingDir, 'photo_resize.png')).metadata()).toMatchObject({
+        format: 'png', width: 8, height: 8,
+      });
+    } finally {
+      await rm(workingDir, { recursive: true, force: true });
+    }
   });
 });
 

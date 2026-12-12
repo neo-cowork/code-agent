@@ -21,11 +21,6 @@ export const DesignCanvasSidePanel: React.FC<{
   onDiscard: (id: string) => void;
   onDelete: (id: string) => void;
   onFocus: (id: string) => void;
-  /** 面板顶缘（px，相对画布容器）。默认 56（top-14）；DesignCanvas 按顶条实测底缘动态传入，
-      保证任意栏宽下面板不与顶条重叠（2026-08-01 窄栏遮挡工单）。 */
-  topOffset?: number;
-  /** 面板右缘（px，相对画布容器）。默认 16（right-4）；从右缘细边栏浮出时传 48 让开细边栏。 */
-  rightOffset?: number;
 }> = ({
   tab,
   onTabChange,
@@ -37,8 +32,6 @@ export const DesignCanvasSidePanel: React.FC<{
   onDiscard,
   onDelete,
   onFocus,
-  topOffset,
-  rightOffset,
 }) => {
   const { t } = useI18n();
   const tabs: { id: DesignCanvasSidePanelTab; label: string; icon: React.ReactNode }[] = [
@@ -49,10 +42,9 @@ export const DesignCanvasSidePanel: React.FC<{
     // 合并后面板比原图层面板（w-80）更宽——w-96，遮挡回归按「面板展开态」专项覆盖。
     <div
       data-testid="design-canvas-sidepanel"
-      className="absolute z-10 flex max-h-[70%] w-96 max-w-[calc(100%_-_5rem)] flex-col overflow-hidden rounded-lg border border-white/[0.10] bg-zinc-950/85 text-xs text-zinc-200 shadow-md dark:shadow-2xl backdrop-blur"
-      style={{ top: topOffset ?? 56, right: rightOffset ?? 16 }}
+      className="pointer-events-auto ml-auto mr-8 flex min-h-0 max-h-[70%] w-96 max-w-[calc(100%_-_3rem)] flex-col overflow-hidden rounded-lg border border-white/[0.10] bg-zinc-950/85 text-xs text-zinc-200 shadow-md dark:shadow-2xl backdrop-blur"
     >
-      <div role="tablist" className="flex items-center gap-1 border-b border-white/[0.08] px-2 py-1.5">
+      <div role="tablist" className="flex shrink-0 items-center gap-1 border-b border-white/[0.08] px-2 py-1.5">
         {/* ds-allow:start tab 按钮沿用画布工具条的紧凑裸 button 样式（与图解工具条/历史面板行内按钮一致；design-mode 整体 W3 收口时统一迁 primitive） */}
         {tabs.map((it) => (
           <button

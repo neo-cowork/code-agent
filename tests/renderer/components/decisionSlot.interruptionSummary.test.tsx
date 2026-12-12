@@ -34,6 +34,12 @@ const CASES: BarCase[] = [
     en: 'The last reply was interrupted before it wrote anything; you can continue',
   },
   {
+    name: 'no tool call + cancellation marker is not reply text',
+    snapshot: { turnId: 'tea-marker', content: '[cancelled]', reasoning: '', toolCalls: [], interruptionReason: 'user' },
+    zh: '上次回复已取消，还没写出内容，可以继续',
+    en: 'The last reply was cancelled before it wrote anything; you can continue',
+  },
+  {
     name: 'tool call + partial reply above',
     snapshot: { turnId: 'tea-tool-partial', content: PARTIAL_TEA_LIST, reasoning: '', toolCalls: [WRITE_REPORT, SECOND_STEP], interruptionReason: 'user' },
     zh: '上次回复已取消，写入 report.md 未执行，另有 1 个步骤，已写出的部分保留在上方',

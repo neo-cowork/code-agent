@@ -12,6 +12,9 @@
  */
 
 import { openNativePath, openNativeUrl } from '../services/tauriPluginFacade';
+import { enSettingsWork } from '../i18n/enSettingsWork';
+import { zhSettingsWork } from '../i18n/zhSettingsWork';
+import { useAppStore } from '../stores/appStore';
 
 export function isTauriMode(): boolean {
   return (
@@ -38,10 +41,16 @@ export function isDesktopShellMode(): boolean {
   return isLegacyElectronMode() || isTauriMode();
 }
 
-export function getDesktopShellLabel(): string {
-  if (isTauriMode()) return 'Tauri 桌面版';
-  if (isLegacyElectronMode()) return '桌面版';
-  return 'Web';
+export function getDesktopShellLabel(
+  labels?: { tauri: string; desktop: string; web: string },
+): string {
+  const resolved = labels
+    ?? (useAppStore.getState().language === 'en'
+      ? enSettingsWork.workspace.shellLabels
+      : zhSettingsWork.workspace.shellLabels);
+  if (isTauriMode()) return resolved.tauri;
+  if (isLegacyElectronMode()) return resolved.desktop;
+  return resolved.web;
 }
 
 /**
