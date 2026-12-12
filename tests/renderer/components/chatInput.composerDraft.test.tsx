@@ -959,11 +959,11 @@ describe('composer draft v2 attachments', () => {
     expect(localStorage.getItem(KEY_A)).toBeNull();
     expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
 
-    // The writer guard preserves stored content when the predicate returns true
+    // Only an empty write may be suppressed by the guard
     const store = memoryStorage();
     const writer = createComposerDraftWriter({ storage: store, delayMs: 50, pageTarget: null, visibilityTarget: null });
-    writer.flushNow(KEY_A, fullDraft, () => false);
-    writer.flushNow(KEY_A, 'x', () => false, [], () => true);
+    writer.flushNow(KEY_A, 'older draft', () => false);
+    writer.flushNow(KEY_A, fullDraft, () => false, [], () => true);
     expect(store.getItem(KEY_A)).toContain(fullDraft);
     writer.flushNow(KEY_A, '', () => false, [], () => true);
     expect(store.getItem(KEY_A)).toContain(fullDraft);
@@ -972,31 +972,46 @@ describe('composer draft v2 attachments', () => {
     writer.dispose();
   });
 
-  it.each(['debounce', 'pagehide'])('keeps the unclaimed draft through %s while stray input is still present', async (flush) => {
-    const fullDraft = 'Community book club moved to Saturday 3pm due to rain; enter via South Gate and pick up seat numbers.';
-    const original = JSON.stringify({ v: 2, text: fullDraft });
-    localStorage.setItem(KEY_A, original);
-    const first = render(<DraftHarness />);
-    expect(screen.getByTestId('unsent-draft-notice')).toBeTruthy();
+  it('keeps the replacement when a send fails before debounce without refilling the box', async () => {
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: 'Earlier invitation' }));
+    const { result, rerender } = renderHook((value: string) => useComposerDraftPersistence({
+      sessionId: SESSION_A, sessionless: false, value, setValue: () => undefined,
+    }), { initialProps: '' });
+    rerender('Meet at the South Gate on Saturday.');
+    let send!: Promise<boolean | 'timeout'>;
+    act(() => { send = result.current.trackSend(() => false); });
+    rerender('');
+    await act(async () => { await send; });
+    expect(readComposerDraft(KEY_A)).toBe('Meet at the South Gate on Saturday.');
+    expect(result.current.notice?.preview).toBe('Meet at the South Gate on Saturday.');
+  });
 
-    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: 'x' } });
-    if (flush === 'pagehide') {
+  it.each(['debounce', 'pagehide', 'switch'])('saves a replacement over an unclaimed draft on %s', async (flush) => {
+    const replacement = 'Please bring your library card and meet at the South Gate on Saturday afternoon.';
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: 'Earlier invitation' }));
+    const first = render(<DraftHarness clearOnSessionSwitch />);
+    expect(screen.getByTestId('unsent-draft-notice')).toBeTruthy();
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: replacement } });
+    if (flush === 'switch') {
+      first.rerender(<DraftHarness sessionId={SESSION_B} clearOnSessionSwitch />);
+      expect(localStorage.getItem(KEY_B)).toBeNull();
+    } else if (flush === 'pagehide') {
       act(() => { window.dispatchEvent(new Event('pagehide')); });
     } else {
       await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
     }
-    expect(localStorage.getItem(KEY_A)).toBe(original);
-
-    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: '' } });
-    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
-    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    expect(readComposerDraft(KEY_A)).toBe(replacement);
+    if (flush === 'debounce') {
+      fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: '' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+      expect(localStorage.getItem(KEY_A)).toBeNull();
+      return;
+    }
     first.unmount();
-
     render(<DraftHarness />);
-    expect(localStorage.getItem(KEY_A)).toBe(original);
-    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(fullDraft.slice(0, 40));
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(replacement.slice(0, 40));
     fireEvent.click(screen.getByTestId('unsent-draft-put-back'));
-    expect((screen.getByTestId('composer-draft-box') as HTMLTextAreaElement).value).toBe(fullDraft);
+    expect((screen.getByTestId('composer-draft-box') as HTMLTextAreaElement).value).toBe(replacement);
   });
 });
 
@@ -1080,16 +1095,16 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
     expect(screen.getByTestId('unsent-draft-notice')).toBeTruthy();
   });
 
-  it.each(['', 'x'])('④ opening Settings with input %j keeps an unclaimed draft for the bar', (input) => {
+  it.each(['', '周六下午三点在南门集合'])('④ opening Settings with input %j restores new input or keeps the old notice', (input) => {
     showSession('rt-cold');
     localStorage.setItem(KEY_COLD, JSON.stringify({ v: 2, text: '上次没发出去的话' }));
     const first = render(<ChatInput onSend={onSend} />);
     if (input) typeText(input);
     first.unmount();
-    expect(readComposerDraft(KEY_COLD)).toBe('上次没发出去的话');
+    expect(readComposerDraft(KEY_COLD)).toBe(input || '上次没发出去的话');
     render(<ChatInput onSend={onSend} />);
-    expect(editor().textContent).toBe('');
-    expect(screen.getByTestId('unsent-draft-notice')).toBeTruthy();
+    expect(editor().textContent).toBe(input);
+    expect(Boolean(screen.queryByTestId('unsent-draft-notice'))).toBe(!input);
   });
 
   it.each([false, true])('④ after a successful send the remount is empty (unclaimed draft: %s)', async (unclaimed) => {

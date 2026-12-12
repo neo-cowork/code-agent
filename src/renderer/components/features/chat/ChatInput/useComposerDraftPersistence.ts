@@ -119,13 +119,14 @@ export function useComposerDraftPersistence(args: {
     writerRef.current = writer;
     clearComposerDraftRoundtrip(keyRef.current);
     return () => {
+      // Unmount (e.g. the Settings page replaces the chat): write the draft now so
+      // the pending debounce is not lost, and remember the key for the return trip.
       const unmountKey = keyRef.current;
-      if (unclaimedStoredRef.current || wasSuspendedRef.current || !hasComposerDraftContent(valueRef.current, attachmentsRef.current)) {
-        // Keep an unclaimed draft in the banner on return, even if the box had new input.
+      if (wasSuspendedRef.current || !hasComposerDraftContent(valueRef.current, attachmentsRef.current)) {
+        // Empty box: an untouched stored draft must stay for the bar, so only run what was already scheduled.
         writer.flushPending();
         clearComposerDraftRoundtrip(unmountKey);
       } else {
-        // Flush the current draft for the in-app return trip.
         writer.flushNow(
           unmountKey,
           valueRef.current,
@@ -143,8 +144,7 @@ export function useComposerDraftPersistence(args: {
   useEffect(() => {
     const onAdopted = () => {
       const next = readComposerDraftEntry(keyRef.current);
-      unclaimedStoredRef.current = next !== null
-        && (unclaimedStoredRef.current || !hasComposerDraftContent(valueRef.current, attachmentsRef.current));
+      unclaimedStoredRef.current = next !== null && !hasComposerDraftContent(valueRef.current, attachmentsRef.current);
       setStored(next);
     };
     window.addEventListener(COMPOSER_DRAFT_ADOPTED_EVENT, onAdopted);
@@ -209,7 +209,8 @@ export function useComposerDraftPersistence(args: {
     }
     ignoreNextEmptyRef.current = false;
     if (isEmpty && unclaimedStoredRef.current) {
-      // The saved draft is still available from the notice when the box empties.
+      // Stored draft is still unclaimed in the notice bar: dropping stray input
+      // back to empty cancels any uncommitted write instead of wiping storage.
       writer.cancel();
       return;
     }

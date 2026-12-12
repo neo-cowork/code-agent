@@ -119,7 +119,7 @@ interface PendingDraftWrite {
   text: string;
   attachments: readonly MessageAttachment[];
   isSendInFlight: () => boolean;
-  preserveStoredDraft?: () => boolean;
+  preserveStoredOnEmpty?: () => boolean;
 }
 
 export interface ComposerDraftWriter {
@@ -128,15 +128,15 @@ export interface ComposerDraftWriter {
     text: string,
     isSendInFlight: () => boolean,
     attachments?: readonly MessageAttachment[],
-    preserveStoredDraft?: () => boolean,
+    preserveStoredOnEmpty?: () => boolean,
   ): void;
-  /** Drop the timer and write this draft now. An unclaimed stored draft is preserved, and an empty draft does not delete while a send is in flight. */
+  /** Drop the timer and write this draft now. Empty draft does not delete while a send is in flight or stored draft is unclaimed. */
   flushNow(
     key: string | null,
     text: string,
     isSendInFlight: () => boolean,
     attachments?: readonly MessageAttachment[],
-    preserveStoredDraft?: () => boolean,
+    preserveStoredOnEmpty?: () => boolean,
   ): void;
   /** Write whatever schedule() last queued. Used on page hide and before a session switch. */
   flushPending(): void;
@@ -391,11 +391,12 @@ export function createComposerDraftWriter(options: {
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const commit = (entry: PendingDraftWrite): void => {
-    // The box can contain new input while the saved draft is still unclaimed.
-    if (!entry.key || entry.preserveStoredDraft?.()) return;
+    if (!entry.key) return;
     if (!hasComposerDraftContent(entry.text, entry.attachments)) {
-      // Optimistic clear empties the box before anyone knows whether the send landed.
-      if (entry.isSendInFlight()) return;
+      // Optimistic clear empties the box before anyone knows whether the send landed,
+      // and an unclaimed stored draft has not been put back into the box yet.
+      // Deleting here would drop the only copy.
+      if (entry.isSendInFlight() || entry.preserveStoredOnEmpty?.()) return;
       removeComposerDraft(entry.key, storage);
       options.onRemoved?.(entry.key);
       return;
@@ -430,8 +431,8 @@ export function createComposerDraftWriter(options: {
   visibilityTarget?.addEventListener('visibilitychange', onVisibility);
 
   return {
-    schedule(key, text, isSendInFlight, attachments = [], preserveStoredDraft) {
-      pending = { key, text, attachments, isSendInFlight, preserveStoredDraft };
+    schedule(key, text, isSendInFlight, attachments = [], preserveStoredOnEmpty) {
+      pending = { key, text, attachments, isSendInFlight, preserveStoredOnEmpty };
       cancelTimer();
       timer = setTimeout(() => {
         timer = null;
@@ -440,10 +441,10 @@ export function createComposerDraftWriter(options: {
         if (entry) commit(entry);
       }, delayMs);
     },
-    flushNow(key, text, isSendInFlight, attachments = [], preserveStoredDraft) {
+    flushNow(key, text, isSendInFlight, attachments = [], preserveStoredOnEmpty) {
       pending = null;
       cancelTimer();
-      commit({ key, text, attachments, isSendInFlight, preserveStoredDraft });
+      commit({ key, text, attachments, isSendInFlight, preserveStoredOnEmpty });
     },
     flushPending,
     cancel() {
