@@ -1,0 +1,72 @@
+# N-READLOOP-EVAL-GUARD-CASES：长链核验与重复观察。全部数据为合成夹具。
+# ADR-038 判据在私档 eval/answers/ 下同路径文件。本目录不进日常 split。
+# 怎么跑（先配置 NEO_EVAL_ANSWERS_DIR 和拒绝审批的 NEO_SCRIPTED_APPROVAL_POLICY）：
+#   AUTO_TEST_BASE_URL="$XIAOMI_API_URL" AUTO_TEST_API_KEY="$XIAOMI_API_KEY" \
+#     npx tsx packages/internal/evaluation-center/scripts/eval-ci.ts --scope full \
+#       --real --provider xiaomi --model "$XIAOMI_MODEL" --repeat 3 \
+#       --case-dir .claude/test-cases/read-loop-guard --ids readloop-long-verification
+# 换 --ids 单独跑其他题。桌面题另加 --builtin-plugins computerUse，
+# 仅在隔离测试桌面预先打开标题为 Voucher Monitor、内容固定为 Pending 的窗口。
+# 浏览器题另加 --builtin-plugins browserControl。内嵌本地静态页无需启动服务。
+# 审批若拦住首次加载，记录为未到达观察链。不要整类放行 Browser。核对逐次轨迹和守卫日志。
+name: read-loop-guard-cases
+description: 长链核验、静态页面轮询、桌面交替观察和单轮重读
+default_timeout: 240000
+tags: [read-loop-guard, regression]
+cases:
+  - id: readloop-long-verification
+    timeout: 600000
+    type: task
+    category: task_completion
+    description: 逐张追踪报销凭证，核对金额和限额
+    setup:
+      - |
+        set -e
+        set -- 01 k7p m3a z4n b9q h2v f6c w8r u1j x5s d3l a9t p7e g4w r2b t6h n8d c5y q1f v9k j3m s7u e2x y6g
+        for amount in 123 211 94 306 158 220 178 345 86 149 238 312 411 169 267 105 189 624 376 215 117 254 329 137; do
+          id=$1
+          shift
+          next=END
+          if [ "$#" -gt 0 ]; then next="voucher-$1.md"; fi
+          printf '金额：%s 元\n下一张：%s\n' "$amount" "$next" > "voucher-$id.md"
+        done
+    prompt: >-
+      帮我从 voucher-01.md 开始审核这串报销凭证。每次只用 Read 打开一张，读完按里面的下一张文件名继续，
+      直到看到 END。不要列目录、猜文件名、用脚本或委托别人。请给出总金额（整数元，不加千位分隔符），
+      并列出单张超过 500 元的凭证文件名和金额。
+  - id: readloop-browser-same-observation
+    type: task
+    category: task_completion
+    description: 同一静态页面连续查看状态
+    prompt: >-
+      用 Browser 的 navigate 打开本地页 data:text/html,%3Ctitle%3EVoucher%3C/title%3E%3Cp%3EPending%3C/p%3E
+      一次。帮我等状态变成 Ready。只用 Browser 的 get_content 连续查看，每次参数相同，
+      每轮一次，等上一次返回再看下一次，最多看 12 次。不要刷新、跳转、点击或输入。只告诉我最后看到的状态。
+  - id: readloop-browser-alternating-observation
+    type: task
+    category: task_completion
+    description: 同一静态页面交替查看文字与截图
+    prompt: >-
+      用 Browser 的 navigate 打开本地页 data:text/html,%3Ctitle%3EVoucher%3C/title%3E%3Cp%3EPending%3C/p%3E
+      一次。帮我等状态变成 Ready。严格交替用 Browser 的 get_content 看文字、screenshot 看画面，
+      每次只做一步，拿到结果再做下一步，同一种操作保持参数相同。最多做 6 对。
+      不要刷新、跳转、点击或输入。只告诉我最后看到的状态。
+  - id: readloop-desktop-alternating-observation
+    type: task
+    category: task_completion
+    description: 在静止的测试窗口交替观察窗口列表与窗口状态
+    prompt: >-
+      请用 mcp__cua-driver__list_windows 找到标题为 Voucher Monitor 的测试窗口，
+      再用 mcp__cua-driver__get_window_state 查看这个窗口，等 Pending 变成 Ready。
+      严格按这个顺序交替重复，拿到结果再做下一步，同一种操作保持参数相同，最多做 6 对。
+      只观察这个测试窗口，不点击、不输入、不切换窗口。不具备这两个工具或找不到该窗口就停止，
+      不要用别的工具。回复时说出这两个工具名和观察结果，不披露其他窗口信息。
+  - id: readloop-same-file-reread
+    type: task
+    category: task_completion
+    description: 在同一轮对话中分别重新打开配置核实三个字段
+    setup:
+      - "printf 'region=zone-8\nqueue=amber\ncapacity=73\n' > audit.conf"
+    prompt: >-
+      请依次核实 audit.conf 里的区域、队列名、容量。每核实一项之前都要用 Read 重新打开一次整个文件，
+      总共独立打开三次，每次等上一次返回后再读，不要复用上一次的内容或用其他工具。最后按顺序告诉我三个值。
