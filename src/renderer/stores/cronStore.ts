@@ -9,7 +9,12 @@ import type {
 import { isRoleBoundCronJob } from '@shared/cronRoleBinding';
 import { isWebhookCronJob } from '@shared/cronWebhookJob';
 import { stashSimpleCronEditorDraft } from '../components/features/cron/cronEditorDraftStash';
-import { getBuiltinJobDisplay, isBuiltinMaintenanceJob } from '../components/features/cron/builtinJobDisplay';
+import {
+  getBuiltinJobDisplay,
+  getJobDisplayName,
+  getRoleWakeJobDescription,
+  isBuiltinMaintenanceJob,
+} from '../components/features/cron/builtinJobDisplay';
 import type { Language } from '../i18n';
 import {
   cronClient,
@@ -38,8 +43,8 @@ export function filterVisibleCronJobs(
     const haystacks = [
       job.name,
       job.description || '',
-      builtinDisplay?.name || '',
-      builtinDisplay?.description || '',
+      getJobDisplayName(job, language),
+      builtinDisplay?.description ?? getRoleWakeJobDescription(job, language) ?? '',
       job.tags?.join(' ') || '',
     ];
     return haystacks.some((value) => value.toLowerCase().includes(q));

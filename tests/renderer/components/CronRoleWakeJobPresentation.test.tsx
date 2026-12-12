@@ -2,7 +2,7 @@
 // N-FIX-ROLE-WAKE-CADENCE-NO-RECORD r1 & N-FIX-EN-UI-CADENCE-AND-TASK-FOLDER-BUILTIN-ROLE-ZH：
 // 专家定时醒来任务页与列表不露内部名，并随 UI 语言双向本地化内置专家名称与出厂描述。
 import React from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 
@@ -113,6 +113,24 @@ describe('专家定时醒来任务页（旧任务存的描述也不露内部名�
       }
     },
   );
+
+  it.each([
+    ['zh', builtinMuzhiEnStored, '牧之', '定时唤醒 · 牧之', '值得你知道的事'],
+    ['en', builtinMuzhiZhStored, 'muzhi', 'Scheduled wake-up · Muzhi', 'worth knowing'],
+  ] as const)('finds cadence jobs by visible name and description after switching to %s', (language, makeStoredJob, nickname, title, description) => {
+    const job = makeStoredJob();
+    setLanguage(language === 'zh' ? 'en' : 'zh');
+    useCronStore.setState({ jobs: [makeJob({ id: 'other' }), job] });
+    render(<CronJobList />);
+    act(() => { setLanguage(language); });
+
+    const search = screen.getByRole('textbox');
+    for (const query of [nickname, title, description]) {
+      fireEvent.change(search, { target: { value: query } });
+      expect(screen.queryByTestId('cron-job-row-title')?.textContent, query).toBe(title);
+      expect(useCronStore.getState().selectedJobId).toBe(job.id);
+    }
+  });
 
   it('preserves custom user-edited description on built-in cadence job in both en and zh across CronJobList and CronJobDetail', () => {
     const customDesc = 'Only report launch blockers before 10am';
