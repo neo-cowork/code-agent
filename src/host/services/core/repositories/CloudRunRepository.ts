@@ -125,18 +125,30 @@ export class CloudRunRepository {
     return created;
   }
 
-  admitRun(input: AdmitCloudRunInput): { record: CloudRunRecord; duplicate: boolean } {
-    const admit = this.db.transaction((): { record: CloudRunRecord; duplicate: boolean } => {
-      // ADR-087 S4B：通道幂等键先于 clientMessageId 查重——命中直接返回既有行，
-      // 不消耗 slot、不分配新 enqueued_seq。
+  admitRun(input: AdmitCloudRunInput): {
+    record: CloudRunRecord;
+    duplicate: boolean;
+    reclaimTransition?: CloudRunTransitionRecord;
+  } {
+    const admit = this.db.transaction(() => {
+      let reclaim: CloudRunRecord | undefined;
+      // Channel delivery identity takes precedence over the client message key.
       if (input.channelDeliveryId) {
         const channelExisting = this.db.prepare(
           `SELECT * FROM cloud_runs
            WHERE account_id = ? AND channel_delivery_id = ?`,
         ).get(input.accountId, input.channelDeliveryId) as SQLiteRow | undefined;
-        if (channelExisting) return { record: rowToRecord(channelExisting), duplicate: true };
+        if (channelExisting) {
+          const existing = rowToRecord(channelExisting);
+          if (input.trigger !== 'channel' || existing.trigger !== 'channel'
+            || existing.executionRunId !== null || existing.cancelRequestedAt !== null
+            || (existing.state !== 'interrupted' && existing.state !== 'abandoned')) {
+            return { record: existing, duplicate: true };
+          }
+          reclaim = existing;
+        }
       }
-      if (input.clientMessageId) {
+      if (!reclaim && input.clientMessageId) {
         const existing = this.db.prepare(
           `SELECT * FROM cloud_runs
            WHERE account_id = ? AND session_id = ? AND client_message_id = ?`,
@@ -149,11 +161,27 @@ export class CloudRunRepository {
          WHERE account_id = ? AND session_id = ?
            AND state IN ('queued', 'running', 'waiting-approval', 'waiting-reconnect')
          LIMIT 1`,
-      ).get(input.accountId, input.sessionId);
+      ).get(input.accountId, reclaim?.sessionId ?? input.sessionId);
       const state: CloudRunState = inFlight < input.maxInFlight && !sessionConflict ? 'running' : 'queued';
       const sequence = this.db.prepare(
         'SELECT COALESCE(MAX(enqueued_seq), 0) + 1 AS next_seq FROM cloud_runs WHERE account_id = ?',
       ).get(input.accountId) as SQLiteRow;
+      if (reclaim) {
+        const result = this.db.prepare(
+          `UPDATE cloud_runs SET state = ?, enqueued_seq = ?, updated_at = ?
+           WHERE run_id = ? AND state = ?`,
+        ).run(state, Number(sequence.next_seq), input.now, reclaim.runId, reclaim.state);
+        if (result.changes !== 1) throw new Error(`Cloud run ${reclaim.runId} reclaim did not apply`);
+        const reclaimTransition = this.insertTransition({
+          runId: reclaim.runId,
+          fromState: reclaim.state,
+          toState: state,
+          now: input.now,
+        });
+        const record = this.getRun(reclaim.runId);
+        if (!record) throw new Error(`Cloud run ${reclaim.runId} disappeared during reclaim`);
+        return { record, duplicate: false, reclaimTransition };
+      }
       const record = this.insertRun({
         ...input,
         state,
@@ -297,6 +325,10 @@ export class CloudRunRepository {
         `Cloud run ${input.runId} transition ${input.fromState} -> ${input.toState} did not apply; state moved concurrently`,
       );
     }
+    return this.insertTransition(input);
+  }
+
+  private insertTransition(input: ApplyCloudRunTransitionInput): CloudRunTransitionRecord {
     const inserted = this.db
       .prepare('INSERT INTO cloud_run_transitions (run_id, from_state, to_state, at) VALUES (?, ?, ?, ?)')
       .run(input.runId, input.fromState, input.toState, input.now);
