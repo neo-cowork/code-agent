@@ -7,7 +7,8 @@
 #       --case-dir .claude/test-cases/read-loop-guard --ids readloop-long-verification
 # 换 --ids 单独跑其他题。桌面题另加 --builtin-plugins computerUse，
 # 仅在隔离测试桌面预先打开标题为 Voucher Monitor、内容固定为 Pending 的窗口。
-# 浏览器题直接打开内嵌的本地静态页，无需启动服务。核对逐次轨迹和守卫日志。
+# 浏览器题另加 --builtin-plugins browserControl。内嵌本地静态页无需启动服务。
+# 审批若拦住首次加载，记录为未到达观察链。不要整类放行 Browser。核对逐次轨迹和守卫日志。
 name: read-loop-guard-cases
 description: 长链核验、静态页面轮询、桌面交替观察和单轮重读
 default_timeout: 240000
