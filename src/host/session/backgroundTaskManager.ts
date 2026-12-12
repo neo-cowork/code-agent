@@ -222,7 +222,10 @@ class BackgroundTaskManager extends EventEmitter {
    * 失败与完成同一档「默默长跑、终态才冒头」——焦点门不该吞掉失败提醒
    * （2026-10-11 验收：撞 max-step 上限的失败轮无任何提示）。
    */
-  async markFailed(sessionId: string, error?: string, duration?: number, leftoverPaths?: string[], deletePrivacyFolder?: DeletePrivacyFolder): Promise<void> {
+  async markFailed(
+    sessionId: string, error?: string, duration?: number, leftoverPaths?: string[], deletePrivacyFolder?: DeletePrivacyFolder,
+    options?: { noticeAlreadySent: boolean },
+  ): Promise<void> {
     const task = this.backgroundSessions.get(sessionId);
     if (task?.status !== 'running') return;
 
@@ -237,6 +240,8 @@ class BackgroundTaskManager extends EventEmitter {
       type: 'failed',
       task,
     });
+
+    if (options?.noticeAlreadySent) return;
 
     // Only the OS banner waits for an in-flight auto-title job; detach so terminal
     // settlement callers (agent_complete, companion push, semaphore release) never block.
