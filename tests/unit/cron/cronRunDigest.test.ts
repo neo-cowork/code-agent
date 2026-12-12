@@ -212,10 +212,18 @@ describe('readCronDigestReason with a digest persisted by an earlier build', () 
 
 const plainLanguageSummaryInstruction = '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。';
 const incompleteOutcomeInstruction = '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。';
+const availableSourcesInstruction = '如果任务本身允许「有什么用什么」且已成功读取至少一个来源，只需在摘要中逐一点名查明未连接的来源（如日历、提醒事项）和默认不读取的来源（如个人聊天），并说明去哪里连接或开启，不要因此写 outcome: not_done，但已连接的来源读取失败（包括邮箱同步失败）仍须写 outcome: not_done。';
 /** The fixed templates below use a Chinese task, so the summary language rule is the Chinese one. */
 const summaryLanguageInstruction = '摘要和没有完成的原因都用中文写。';
 
 describe('buildCronAgentPrompt delivery digest instruction', () => {
+  it.each(['晨间分诊，有什么用什么', 'Morning triage, use whatever is available'])(
+    'distinguishes optional sources from failed reads immediately after the incomplete rule for %s',
+    (task) => {
+      expect(buildCronAgentPrompt(task, null, false)).toContain(incompleteOutcomeInstruction + availableSourcesInstruction);
+    },
+  );
+
   it('includes the digest instruction in both modes and keeps snapshot guidance enabled', () => {
     const enabled = buildCronAgentPrompt('检查', null, true, new Date('2026-09-30T00:00:00.000Z'));
     const disabled = buildCronAgentPrompt('检查', null, false, new Date('2026-09-30T00:00:00.000Z'));
@@ -289,6 +297,7 @@ describe('buildCronAgentPrompt urgencyCriteria（N-CRON-MORNING-TRIAGE-URGENCY-R
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + '摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（must_today = 今天需要用户处理，can_wait = 可以稍后处理，fyi = 仅供参考）。'
     + incompleteOutcomeInstruction
+    + availableSourcesInstruction
     + plainLanguageSummaryInstruction
     + summaryLanguageInstruction;
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
@@ -372,6 +381,7 @@ describe('buildCronAgentPrompt notifyWhen（N-CRON-RESTATE-HUMAN-WHEN）', () =>
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + '摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（must_today = 今天需要用户处理，can_wait = 可以稍后处理，fyi = 仅供参考）。'
     + incompleteOutcomeInstruction
+    + availableSourcesInstruction
     + plainLanguageSummaryInstruction
     + summaryLanguageInstruction;
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
