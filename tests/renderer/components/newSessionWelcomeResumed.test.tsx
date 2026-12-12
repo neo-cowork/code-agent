@@ -9,6 +9,8 @@ import React from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NewSessionWelcome } from '../../../src/renderer/components/features/chat/NewSessionWelcome';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { languages } from '../../../src/renderer/i18n';
 import type { SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 
 function session(overrides: Partial<SessionWithMeta>): SessionWithMeta {
@@ -27,7 +29,10 @@ function session(overrides: Partial<SessionWithMeta>): SessionWithMeta {
 const WELCOME_TITLE = '这次想去哪颗星球？';
 
 describe('空态首屏：真新会话给欢迎页，恢复的历史会话写明身份', () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    useAppStore.setState({ language: 'zh' });
+  });
 
   it('没有会话信息时按真新会话渲染欢迎页', () => {
     render(<NewSessionWelcome onFillDraft={vi.fn()} onSend={vi.fn()} />);
@@ -48,6 +53,24 @@ describe('空态首屏：真新会话给欢迎页，恢复的历史会话写明�
     expect(title).not.toBe(WELCOME_TITLE);
     // 用户得知道「在这里发消息 = 接着旧会话」，以及怎么真开一条新的
     expect(screen.getByText(/新任务/)).toBeTruthy();
+  });
+
+  it.each(['zh', 'en'] as const)('有工作目录的历史会话仍使用 %s 恢复文案', (language) => {
+    useAppStore.setState({ language });
+    render(
+      <NewSessionWelcome
+        onFillDraft={vi.fn()}
+        onSend={vi.fn()}
+        workingDirectory="/repo/meeting"
+        session={session({ title: 'Meeting notes' })}
+      />,
+    );
+
+    const { chat } = languages[language];
+    const subtitle = screen.getByText((_text, node) =>
+      node?.tagName === 'P' && Boolean(node.textContent?.endsWith(chat.resumedEmptySubtitle.replace('{time}', ''))),
+    );
+    expect(subtitle).toBeTruthy();
   });
 
   it('有内容的会话（即便标题是默认的）同样不算新会话', () => {
