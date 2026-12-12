@@ -10,7 +10,9 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { isImageAttachmentMissingData } from '@shared/utils/messageAttachments';
 import { MAX_FILE_SIZE } from '../components/features/chat/ChatInput/utils';
 import ipcService from '../services/ipcService';
+import { clearFailedSend } from '../stores/failedSendOutbox';
 import { getServerConnectionStatus, useServerConnectionStore } from '../stores/serverConnectionStore';
+import { useSessionStore } from '../stores/sessionStore';
 import { captureOfflineSendRecovery } from './offlineSendOnline';
 import { getServerReconnectingMessage } from './serverConnectionMonitor';
 
@@ -134,15 +136,33 @@ export function clearOfflineOutboxFailureRevision(
   outboxFailureRevisions.delete(outboxKey(sessionId, clientMessageId));
 }
 
-/** 发送成功后移除同一条用户消息遗留的离线等待/重试卡片（保持时间线干净）。 */
+function hasSendFailureCode(message: Message): boolean {
+  return typeof message.metadata?.sendFailureCode === 'string' && message.metadata.sendFailureCode.length > 0;
+}
+
+/** 发送成功（或同一条用户消息再次产出新错误卡）后移除同一 clientMessageId 遗留的发送失败提示卡（含离线卡与 SEND_REJECTED 等通用失败卡）。 */
 export function stripStaleOfflineErrorMessages(messages: Message[], clientMessageId: string): Message[] {
   return messages.filter((message) => !(
     message.role === 'assistant'
     && message.metadata?.retryClientMessageId === clientMessageId
-    && (message.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
-      || message.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
-      || message.metadata?.sendFailureCode === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE)
+    && hasSendFailureCode(message)
   ));
+}
+
+/** 同一 clientMessageId 重发被接受后，同步清理 outbox、重放票据与时间线上遗留的发送失败提示卡。 */
+export function clearResolvedSendFailure(sessionId: string | undefined, clientMessageId: string): void {
+  if (sessionId) {
+    clearFailedSend(sessionId, clientMessageId);
+    clearOfflineOutboxFailureRevision(sessionId, clientMessageId);
+    clearOfflineOutboxAutoSendTicket(sessionId, clientMessageId);
+  }
+  const store = useSessionStore.getState();
+  if (!sessionId || store.currentSessionId === sessionId) {
+    const cleaned = stripStaleOfflineErrorMessages(store.messages, clientMessageId);
+    if (cleaned.length !== store.messages.length) {
+      store.setMessages(cleaned);
+    }
+  }
 }
 
 function exceedsAttachmentLimit(attachment: MessageAttachment, size: number): boolean {
@@ -156,20 +176,26 @@ export function isOfflineAttachmentUnusable(attachment: MessageAttachment): bool
   return isImageAttachmentMissingData(attachment) || exceedsAttachmentLimit(attachment, attachment.size);
 }
 
-export async function areOfflineAttachmentsUsable(attachments: MessageAttachment[]): Promise<boolean> {
-  const results = await Promise.all(attachments.map(async (attachment) => {
-    if (isOfflineAttachmentUnusable(attachment)) return false;
-    if (!attachment.path) return true;
+type OfflineAttachmentUsability = 'usable' | 'unusable' | 'offline';
+
+export async function areOfflineAttachmentsUsable(
+  attachments: MessageAttachment[],
+): Promise<OfflineAttachmentUsability> {
+  if (attachments.some(isOfflineAttachmentUnusable)) return 'unusable';
+  const results = await Promise.all(attachments.map(async (attachment): Promise<OfflineAttachmentUsability> => {
+    if (!attachment.path) return 'usable';
     try {
       const metadata = await ipcService.invokeDomain<{ size: number }>(
         IPC_DOMAINS.WORKSPACE, 'getFileMetadata', { filePath: attachment.path },
       );
-      return Boolean(metadata && !exceedsAttachmentLimit(attachment, metadata.size));
-    } catch {
-      return false;
+      return metadata && !exceedsAttachmentLimit(attachment, metadata.size) ? 'usable' : 'unusable';
+    } catch (error) {
+      return isOfflineTransportError(error) ? 'offline' : 'unusable';
     }
   }));
-  return results.every(Boolean);
+  if (results.includes('unusable')) return 'unusable';
+  if (results.includes('offline')) return 'offline';
+  return 'usable';
 }
 
 /** 判定 sendMessage 失败时是否归入离线等待卡或自动重放失败卡。 */
@@ -180,6 +206,9 @@ export function resolveOfflineSendFailureCode(params: {
   fallbackCode: string;
 }): string {
   const { error, attachments, replaySurface, fallbackCode } = params;
+  if (error instanceof Error && 'code' in error && error.code === OFFLINE_SEND_PENDING_CODE) {
+    return OFFLINE_SEND_PENDING_CODE;
+  }
   if (replaySurface === 'outbox') return OFFLINE_SEND_FAILED_CODE;
   if (error instanceof Error && 'code' in error && error.code === OFFLINE_SEND_FAILED_CODE) {
     return OFFLINE_SEND_FAILED_CODE;
@@ -258,12 +287,16 @@ export function recordOfflineOutboxPendingRevisionIfNeeded(
   sessionId: string | undefined,
   clientMessageId: string,
   sendFailureCode: string,
+  preserveExistingRecovery = false,
 ): void {
   if (sessionId && sendFailureCode === OFFLINE_SEND_PENDING_CODE) {
-    outboxFailureRevisions.set(
-      outboxKey(sessionId, clientMessageId),
-      captureOfflineSendRecovery(useServerConnectionStore.getState().eventStreamRevision),
-    );
+    const key = outboxKey(sessionId, clientMessageId);
+    if (!preserveExistingRecovery || !outboxFailureRevisions.has(key)) {
+      outboxFailureRevisions.set(
+        key,
+        captureOfflineSendRecovery(useServerConnectionStore.getState().eventStreamRevision),
+      );
+    }
     writeOfflineOutboxAutoSendTicket(sessionId, clientMessageId);
   }
 }
