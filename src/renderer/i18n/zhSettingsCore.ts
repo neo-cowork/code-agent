@@ -93,10 +93,10 @@ export const zhSettingsCore = {
       keybindingsConfig: '快捷键配置',
       conflictDetection: '冲突检测',
       globalHotkeys: '全局热键',
-      currentWorkingDirectory: '当前工作目录',
+      currentWorkingDirectory: '当前工作文件夹',
       configScope: '配置作用域',
       recentDirectories: '最近目录',
-      localBridge: '本地桥',
+      localBridge: '本地连接状态',
       browserToolMode: '浏览器工具模式',
       scheduledTasks: '定时任务',
       newTask: '新建任务',
@@ -130,8 +130,8 @@ export const zhSettingsCore = {
       pluginPermissions: '插件权限',
       marketplaceSource: '插件市场源',
       hookConfig: 'Hook 配置',
-      mcpServers: 'MCP 服务器',
-      mcpOAuth: 'MCP OAuth',
+      mcpServers: '连接器',
+      mcpOAuth: '连接器授权',
       mcpCredentialBoundary: 'MCP 凭证边界',
       mcpCodexCli: 'Codex CLI',
       mcpLocalBridge: '本地桥接',
@@ -253,8 +253,8 @@ export const zhSettingsCore = {
         permissionModes: {
           default: {
             title: permissionVocabularyZh.ask,
-            description: '执行写入、命令、网络操作前需要确认，适合日常工作。',
-            operationScope: '写入 / 命令 / 网络前询问',
+            description: '在工作文件夹里新建或修改文件、运行只读命令不打扰你；写到别处、会改动东西的命令和网络操作前先确认，适合日常工作。',
+            operationScope: '工作文件夹内写入、只读命令直接做；其他写入 / 命令 / 网络前询问',
             riskLabel: '低风险',
           },
           readOnly: {
@@ -271,7 +271,7 @@ export const zhSettingsCore = {
           },
           bypassPermissions: {
             title: permissionVocabularyZh.fullAccess,
-            description: 'Neo 仍会在修改受保护的设置文件、写入个人文件夹以外的位置或发送邮件和消息前询问你。修改或删除普通文件可能无需确认，系统仍可能拦下部分命令。只在你信任当前任务且文件有备份时使用。',
+            description: '开启后，Neo 修改或删除普通文件时可能不再询问。修改受保护的设置文件、写入个人文件夹以外的位置、发送邮件或消息前仍会询问。关闭后，普通文件操作恢复为所选模式的确认规则。系统仍可能拦下部分命令。只在你信任当前任务且文件有备份时使用。',
             operationScope: '受保护的设置文件、个人文件夹外写入、发送邮件和消息仍需确认',
             riskLabel: '高风险',
           },
@@ -294,7 +294,7 @@ export const zhSettingsCore = {
             description: '子 Agent 自己决定哪些操作不用问你，权限可能比主对话更宽；你写的「禁止」规则对它仍然有效。',
             statusLabel: '谨慎使用',
             exposureLabel: '可能扩张',
-            warning: '打开后子 Agent 可能不经你确认就修改文件或运行命令，只建议排查问题时短暂使用。',
+            warning: '选择后，子 Agent 可能不经你确认就修改文件或运行命令；改回「严格继承」后，它的权限不会超过主对话。只在排查问题时短暂使用。',
           },
         },
         migration: {
@@ -306,16 +306,16 @@ export const zhSettingsCore = {
         sandbox: {
           title: '操作系统沙箱',
           available: {
-            description: '已开启。在沙箱里运行的命令只能改动当前工作文件夹和临时文件夹里的文件。默认不允许联网，少数需要联网的命令可以例外。',
-            hint: '这是额外的一层保护，不需要你做任何设置。',
+            description: '已开启。Neo 运行命令时，只能修改当前工作文件夹和临时文件夹里的文件；默认不能联网，只有明确允许的命令可以联网。',
+            hint: '开启时，工作文件夹以外的文件会受到保护。',
           },
           disabled: {
-            description: '已关闭。Neo 运行的命令可能改动工作文件夹以外的文件。需要你确认的操作会在确认卡上注明「将在无隔离环境下执行」。',
-            hint: '沙箱是在 Neo 的启动配置里被关掉的，只适合临时排查问题。如果不是你有意关闭的，请联系帮你安装 Neo 的人恢复默认设置。',
+            description: '已关闭。Neo 运行命令时不受工作文件夹范围限制，可能修改其他位置的文件。需要你确认的操作会明确提示没有隔离保护。',
+            hint: '关闭只适合短暂排查问题。若不是有意关闭，请联系安装 Neo 的人恢复。',
           },
           unavailable: {
-            description: '这台电脑上的沙箱用不了。Neo 仍可能运行命令，并改动工作文件夹以外的文件。需要你确认时，确认卡上会注明「将在无隔离环境下执行」。',
-            hint: 'macOS 自带沙箱，出现这条通常是系统组件异常，重启电脑后再打开这一页看看；Linux 需要先安装 bubblewrap。',
+            description: '这台电脑暂时无法提供隔离保护。Neo 运行命令时可能修改工作文件夹以外的文件；需要你确认的操作会明确提示没有隔离保护。',
+            hint: '重启电脑后再检查；如果仍不可用，请联系安装 Neo 的人处理。',
           },
         },
         controlPlane: {
@@ -335,7 +335,7 @@ export const zhSettingsCore = {
         },
         bypassWarning: {
           title: `已开启${permissionVocabularyZh.fullAccess}`,
-          description: 'Neo 仍会在修改受保护的设置文件、写入个人文件夹以外的位置或发送邮件和消息前询问你。修改或删除普通文件可能无需确认，系统仍可能拦下部分命令。只在你信任当前任务且文件有备份时使用。',
+          description: '开启后，Neo 修改或删除普通文件时可能不再询问。修改受保护的设置文件、写入个人文件夹以外的位置、发送邮件或消息前仍会询问。关闭后，普通文件操作恢复为所选模式的确认规则。系统仍可能拦下部分命令。只在你信任当前任务且文件有备份时使用。',
           confirmTitle: `开启${permissionVocabularyZh.fullAccess}？`,
           confirmAction: `开启${permissionVocabularyZh.fullAccess}`,
         },

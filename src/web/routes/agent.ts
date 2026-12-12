@@ -36,6 +36,7 @@ import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAt
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
+import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants/agent';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
 import { cancelTimeWakesOnUserReturn } from '../../host/services/wake/userReturn';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
@@ -83,6 +84,7 @@ import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlement
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { resolveStoredRunTerminalConclusion } from '../../host/task/runTerminalConclusion';
+import { readStoredBrowserTakeoverTaskHandoff } from '../../host/services/commandCenter/browserTakeoverTaskHandoff';
 import { closeBackgroundRunAtTerminal, formatRunTerminalConclusionFailure, notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
@@ -1850,17 +1852,22 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
+      const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled && !runController.hadTerminalError
+        && settlementInput.errorCode !== RUN_ERROR_CODE_MAX_ITERATIONS && !settlementInput.leftoverPaths?.length
+        ? await readStoredBrowserTakeoverTaskHandoff(sessionId)
+        : undefined;
       const closeResult = await closeBackgroundRunAtTerminal(
         sessionId,
         finalStatus === 'interrupted' ? 'agent_cancelled' : 'agent_complete',
         new Map(),
         runContext.runId,
-        { settlementInput },
+        { settlementInput: browserTakeoverServiceKey ? { status: 'completed', browserTakeoverServiceKey } : settlementInput },
       );
       if (!closeResult.inBackground
         && !closeResult.hasUnfinishedDelegates
         && finalStatus === 'completed'
-        && closeResult.settlementInput.status === 'completed') {
+        && closeResult.settlementInput.status === 'completed'
+        && !closeResult.settlementInput.browserTakeoverServiceKey) {
         if (isWebServiceMode()) {
           logger.info('Foreground completion notice skipped', { sessionId, reason: 'web-service-mode' });
         } else {

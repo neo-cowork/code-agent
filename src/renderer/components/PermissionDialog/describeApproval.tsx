@@ -20,6 +20,7 @@ import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolL
 import { isSandboxEscalation } from './sandboxEscalationPresentation';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
+import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
 import { SELF_WAKE_TOOL_NAMES } from '../../utils/selfWakeCopy';
@@ -45,6 +46,8 @@ type ApprovalKind =
   | 'read_generic'
   | 'generic';
 
+type BrowserFormSubmit = { site: string; method: string; crossOrigin: boolean } | { site: null };
+
 interface ApprovalDescription {
   kind: ApprovalKind;
   title: string;
@@ -53,6 +56,7 @@ interface ApprovalDescription {
   icon: React.ReactElement;
   /** 浏览器会话授权专属卡（按站点命名）是否接管标题/问句/详情；站点未解析的导航走 web_open 文案。 */
   dedicatedBrowserCard: boolean;
+  formSubmit?: BrowserFormSubmit;
 }
 
 function assertNever(value: never): never {
@@ -251,6 +255,30 @@ export function describeApproval(
     : { ...described, dedicatedBrowserCard };
 }
 
+// Consequence traces record the effective submitter action, which can differ from the tab origin.
+function describeBrowserFormSubmit(request: PermissionRequest): BrowserFormSubmit | undefined {
+  const { action, browserSessionGrant } = request.details;
+  if ((action !== 'click' && action !== 'click_text') || browserSessionGrant?.target) return undefined;
+  const reasons = (request.decisionTrace?.steps ?? [])
+    .filter((step) => step.rule === 'browser_computer_consequence' && step.result === 'ask')
+    .map(({ reason }) => typeof reason === 'string' ? reason : reason?.modelText);
+  for (const reason of [...reasons, request.reason]) {
+    if (typeof reason !== 'string') continue;
+    const known = /^Browser click submits a form \(([A-Z]+) to ([^,)]+?)(, cross-origin)?\) and requires confirmation/u.exec(reason);
+    if (known) {
+      const [, method, site, crossOrigin] = known;
+      // Accept a bare hostname or bracketed IPv6 address, with an optional port.
+      if (site === 'unknown' || !/^(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?$/iu.test(site)
+        || !URL.canParse(`https://${site}`)) return { site: null };
+      return { site, method, crossOrigin: Boolean(crossOrigin) };
+    }
+    if (reason.startsWith('Browser click may submit a form (target host unknown; live-target probe unavailable) and requires confirmation')) {
+      return { site: null };
+    }
+  }
+  return undefined;
+}
+
 function describeKind(
   request: PermissionRequest,
   t: Translations,
@@ -307,8 +335,13 @@ function describeKind(
         consequence: url ? p.consequenceWebOpen.replace('{target}', url) : genericConsequence,
         icon,
       };
-    case 'web_action':
-      return { kind, title: p.titleWebAction, question: p.questionWebAction, consequence: p.consequenceWebAction, icon };
+    case 'web_action': {
+      const formSubmit = describeBrowserFormSubmit(request);
+      const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
+      const question = formSubmit?.site ? copy.formSubmitQuestion.replace('{site}', formSubmit.site)
+        : formSubmit ? copy.formSubmitUnknownQuestion : p.questionWebAction;
+      return { kind, title: p.titleWebAction, question, consequence: p.consequenceWebAction, icon, formSubmit };
+    }
     case 'web_upload': {
       const file = uploadFileName(request) ?? '';
       return { kind, title: p.titleWebUpload, question: p.questionWebUpload.replace('{file}', file), consequence: p.consequenceWebUpload, icon };

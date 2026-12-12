@@ -388,7 +388,7 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const completion = resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory);
+        const completion = resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
         this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
       }
     } catch (error) {

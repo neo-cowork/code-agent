@@ -151,7 +151,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v191: self-wake tool results state what to tell the user: sleep_until gives the local time "while Neo is running" and that a new message cancels it; wake_on / wake_on_event say a new message does not cancel the wait.
 // sys-v192: the sleep_until result drops the time-zone id and asks for everyday wording; the self-wake reason says the user sees it on the approval card (no paths, time-zone names or timestamps).
 // sys-v193: review intent ignores incidental location tokens and mismatched dynamic reminders stay silent.
-export const PROMPT_VERSION = 'sys-v193' as const;
+// sys-v194: image_process input also accepts SVG and HEIC/HEIF (iPhone photos); its description and format field say these default to PNG output.
+export const PROMPT_VERSION = 'sys-v194' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
@@ -472,6 +473,7 @@ export const RUN_ERROR_CODE_MAX_ITERATIONS = 'MAX_ITERATIONS_REACHED';
  * run 以 interrupted/cancelled 终态收线时作为 completionMessage 传入
  * BackgroundTaskManager.markCompleted；面板/通知侧不许直接展示这个裸串。
  */
+export const BACKGROUND_TASK_BROWSER_TAKEOVER = 'BROWSER_TAKEOVER_WAITING_USER';
 export const BACKGROUND_TASK_CANCELLED = 'USER_CANCELLED';
 export const BACKGROUND_TASK_DELETE_INCOMPLETE = 'DELETE_INCOMPLETE';
 export const BACKGROUND_TASK_MAX_LEFTOVER_PATHS = 8;
