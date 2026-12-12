@@ -15,7 +15,13 @@ import { mailboxForwardCopy } from '../../../src/shared/i18n/mailboxForward';
 vi.mock('../../../src/renderer/hooks/useI18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/renderer/hooks/useI18n')>();
   const { languages } = await import('../../../src/renderer/i18n');
-  return { ...actual, useI18n: () => ({ t: languages[useAppStore.getState().language] }) };
+  return {
+    ...actual,
+    useI18n: () => {
+      const { language } = useAppStore.getState();
+      return { t: languages[language], language };
+    },
+  };
 });
 
 const receipt: NonNullable<MessageMetadata['roleEditReceipt']> = {
@@ -79,7 +85,7 @@ describe('role edit receipt projection and rendering', () => {
     ];
     const projection = projectTurns(messages, 'session', false);
     const { container, rerender } = render(<TurnBasedTraceView projection={projection} />);
-    const receiptText = language === 'zh' ? /已更新专家「研究员」/ : /Updated expert “研究员”/;
+    const receiptText = language === 'zh' ? /已更新专家「研究员」/ : /Updated expert “Researcher”/;
     const answer = screen.getByText('The edited draft is ready. Please confirm.');
     const row = screen.getByText(receiptText);
     expect(answer.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -101,7 +107,7 @@ describe('role edit receipt projection and rendering', () => {
   it.each(['zh', 'en'] as const)('renders plain capability names in %s', (language) => {
     useAppStore.setState({ language });
     const html = renderRow();
-    expect(html).toContain(language === 'zh' ? '已更新专家「研究员」。' : 'Updated expert “研究员”.');
+    expect(html).toContain(language === 'zh' ? '已更新专家「研究员」。' : 'Updated expert “Researcher”.');
     expect(html).toContain(language === 'zh' ? '日历' : 'Calendar');
     expect(html).toContain(language === 'zh' ? '移除能力：写入和编辑文件。' : 'Removed capabilities: Write and edit files.');
     expect(html).toContain(language === 'zh' ? '简介未变。' : 'Description unchanged.');
