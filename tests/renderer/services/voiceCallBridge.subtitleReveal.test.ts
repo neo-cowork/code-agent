@@ -398,6 +398,15 @@ describe('voiceCallBridge 字幕揭示绑播放进度', () => {
     sendEvent(socket, { type: 'speech.stopped', candidateId: 'turn-c' });
     await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
     expect(resumePlayback).toHaveBeenCalledTimes(2);
+
+    // 兜底已到点后才来的 pause 不再停（没有计时器会去恢复它）
+    sendEvent(socket, { type: 'interrupt.confirm', candidateId: 'turn-c' });
+    sendAudio(socket, AUDIO_SECONDS);
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-d' });
+    sendEvent(socket, { type: 'speech.stopped', candidateId: 'turn-d' });
+    await vi.advanceTimersByTimeAsync(VOICE_INTERJECTION_DECISION_TIMEOUT_MS);
+    sendEvent(socket, { type: 'interrupt.pause', candidateId: 'turn-d' });
+    expect(pausePlayback).toHaveBeenCalledTimes(3);
   });
 
   it('cancel_discard 后同一 response 的晚到 final/done 不得复活字幕', async () => {

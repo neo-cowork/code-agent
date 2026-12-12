@@ -1040,7 +1040,8 @@ class VoiceCallBridge {
         break;
       case 'interrupt.pause':
         // 判官拿用户还没说完的字先判出冲助手来：先停，最终判定（resume / hold）照常收尾。
-        if (this.pausedCandidateId === event.candidateId && !this.playbackPausedAt) {
+        // 兜底计时已经到点（没在等判定）就不再停，免得停住后没人恢复。
+        if (this.pausedCandidateId === event.candidateId && !this.playbackPausedAt && this.duckTimer) {
           this.audio?.pausePlayback?.();
           this.playbackPausedAt = Date.now();
           this.softPaused = true;
