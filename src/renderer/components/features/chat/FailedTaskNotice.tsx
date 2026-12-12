@@ -1,11 +1,10 @@
 import React from 'react';
 import { useI18n } from '../../../hooks/useI18n';
-import { useAppStore } from '../../../stores/appStore';
+import type { TaskProgressData } from '@shared/contract';
 import { Badge } from '../../primitives/Badge';
 
-export const FailedTaskNotice: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
+export const FailedTaskNotice: React.FC<{ progress: TaskProgressData | null }> = ({ progress }) => {
   const { t } = useI18n();
-  const progress = useAppStore((state) => sessionId ? state.sessionTaskProgress[sessionId] : null);
   if (progress?.phase !== 'failed') return null;
 
   return (

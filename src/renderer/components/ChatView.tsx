@@ -181,6 +181,7 @@ export const ChatView: React.FC = () => {
     researchDetected,
     dismissResearchDetected,
     isInterrupting,
+    taskProgress,
   } = useAgent();
   const buildComposerContext = useComposerStore((state) => state.buildContext);
   const hydrateComposer = useComposerStore((state) => state.hydrateFromSession);
@@ -1100,7 +1101,7 @@ export const ChatView: React.FC = () => {
 
           {/* /goal 运行进度条（独立一行，仅 goal 运行中显示） */}
           <GoalStatusBar />
-          <FailedTaskNotice sessionId={currentSessionId} />
+          <FailedTaskNotice progress={taskProgress} />
           <DoomLoopHandbackBar sessionId={currentSessionId} />
           {durableContinue.confirmDialog}
           {durableAbandon.confirmDialog}
