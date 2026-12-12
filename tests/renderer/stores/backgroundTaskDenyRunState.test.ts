@@ -390,6 +390,47 @@ describe('detached background run leaves the composer when the host says it ende
     expectTurnInactive();
   });
 
+  it('keeps the run while the host still reports running and the ledger only holds an earlier round\'s ended task', async () => {
+    const ledgerRow = (id: string, at: number) => ({
+      id,
+      kind: 'session_command_task',
+      source: 'session_command_center',
+      title: '抓取网页',
+      status: 'cancelled',
+      sessionId: SESSION_ID,
+      createdAt: at,
+      updatedAt: at,
+      completedAt: at,
+      events: [],
+      outputRefs: [],
+    });
+    const listTasksReturns = (rows: unknown[]) => mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'listTasks') return { success: true, data: rows };
+      if (action === 'list') return { success: true, data: [baseSession()] };
+      if (action === 'load') return { success: true, data: baseSession() };
+      if (action === 'getSessionTasks') return { success: true, data: [] };
+      return { success: true, data: null };
+    });
+    const earlier = ledgerRow('session-work-earlier', 1_000);
+    useBackgroundTaskStore.setState({ tasks: [earlier] as unknown as Task[] });
+    handOffToBackground();
+    expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+
+    // 这一轮的后台线还没入账本：刷新只读到上一轮遗留的终态任务，宿主仍报 running(1)，停止键不能先没了。
+    listTasksReturns([earlier]);
+    await act(async () => {
+      await useBackgroundTaskStore.getState().refreshTasks();
+    });
+    expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+
+    // 这一轮的任务在账本里收口后，宿主的 idle 广播即使没到也照常收口。
+    listTasksReturns([earlier, ledgerRow('session-work-current', 3_000)]);
+    await act(async () => {
+      await useBackgroundTaskStore.getState().refreshTasks();
+    });
+    expectTurnInactive();
+  });
+
   it('drawer clock stops on a completed turn whose detached tool never got a result', () => {
     const startedAt = 1_000;
     const endedAt = 12_000;

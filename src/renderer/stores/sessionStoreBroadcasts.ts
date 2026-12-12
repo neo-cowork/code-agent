@@ -21,6 +21,13 @@ import { createTerminalStatusReconciler } from './terminalStatusReconcile';
 
 type NormalizableSession = Session & { messageCount?: number; turnCount?: number };
 
+/** 宿主最近一次报「在跑」时，该会话在账本里已是终态的任务 id。 */
+const terminalTasksWhileHostRunning = new Map<string, Set<string>>();
+
+function hostReportsRunning(runtime: { status?: SessionStatus; activeAgentCount?: number } | undefined): boolean {
+  return Boolean(runtime && (runtime.status === 'running' || (runtime.activeAgentCount ?? 0) > 0));
+}
+
 // 终态广播对账（语义与宽限期见 terminalStatusReconcile.ts）：模块级单例，
 // 与 streamSnapshotRehydrate 的 handler 同款接线。
 const handleTerminalStatusReconcile = createTerminalStatusReconciler({
@@ -106,8 +113,14 @@ export async function bindInitializedSessionBroadcasts(
 
   ipcService.on(IPC_CHANNELS.SESSION_STATUS_UPDATE, (event: SessionStatusUpdateEvent) => {
     useSessionStore.getState().updateSessionRuntime(event);
+    if (hostReportsRunning(event)) {
+      terminalTasksWhileHostRunning.set(event.sessionId, new Set(useBackgroundTaskStore.getState().tasks
+        .filter((task) => task.sessionId === event.sessionId && isTerminalTaskStatus(task.status))
+        .map((task) => task.id)));
+    }
     // idle + 没有活跃代理：脱离回合的 task_complete 若没送到，这是宿主说会话已空闲的另一条出口。
     if (event.status === 'idle' && event.activeAgentCount === 0) {
+      terminalTasksWhileHostRunning.delete(event.sessionId);
       closeFinishedRunState(event.sessionId, { hostSettledIdle: true });
     }
   });
@@ -120,13 +133,17 @@ export async function bindInitializedSessionBroadcasts(
     if (runningIds.size === 0) return;
     const guard = useTerminalRunGuardStore.getState();
     const swarmState = useSwarmStore.getState();
+    const runtimes = useSessionStore.getState().sessionRuntimes;
     for (const sessionId of runningIds) {
       if (!guard.hasTerminal(sessionId)) continue;
+      // 宿主还报在跑时，账本里早已是终态的任务（上一轮遗留）不能证明这一轮的后台线结束了——它可能还没入账本。
+      const settledBefore = hostReportsRunning(runtimes.get(sessionId)) ? terminalTasksWhileHostRunning.get(sessionId) : null;
+      if (settledBefore === undefined) continue;
       let sawTerminalTask = false;
       let hasLiveTask = false;
       for (const task of state.tasks as readonly Task[]) {
         if (task.sessionId !== sessionId) continue;
-        if (isTerminalTaskStatus(task.status)) sawTerminalTask = true;
+        if (isTerminalTaskStatus(task.status)) sawTerminalTask ||= !settledBefore?.has(task.id);
         else {
           hasLiveTask = true;
           break;
