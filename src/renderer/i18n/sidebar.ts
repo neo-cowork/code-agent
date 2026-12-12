@@ -124,6 +124,7 @@ export const sidebarZh = {
     newSessionTitle: '新对话',
     unnamedSessionTitle: '未命名会话',
     appshotSessionTitle: 'Appshot 会话',
+    editRoleSessionTitlePrefix: '修改角色：',
     goalSessionTitle: '目标：{title}',
     // 能力区（会话列表上方：自动化 / 专家 / 资料库）
     capabilityZone: {
@@ -393,9 +394,15 @@ export const sidebarZh = {
       save: '保存',
       promoteConfirm: '允许 Agent Neo 写入这个文件夹？\n{path}',
       removeDirtyConfirm: '移除这个文件夹后，Neo 不再跟踪里面没提交的改动。确定继续？\n{path}',
-      deleteConfirm: '删除项目只会移除 Neo 中的项目关系，不会删除磁盘上的文件或 Git 仓库。继续？',
+      deleteConfirm: '删除后，这个项目会从侧栏隐藏。已有对话记录的项目会自动归档，可在「协作空间 → 已归档」中查看和恢复；磁盘上的文件和 Git 仓库不会被删除。继续？',
       sourceAccessAria: '文件夹权限 {path}',
       loadFailed: '项目信息加载失败。请关闭窗口重新打开试试。',
+      deleteErrors: {
+        PROJECT_DELETE_RUNNING_TASK: '这个项目还有任务在运行，暂时不能删除。请先停止正在运行的任务，再试一次。',
+        NOT_FOUND: '这个项目已经不存在或已被移除了。请关闭窗口刷新列表。',
+        PROJECT_BOUNDARY_IMMUTABLE: '这个项目包含已保存的对话记录，暂时无法直接移除。请关闭窗口后，到「协作空间 → 已归档」查看或重试。',
+        fallback: '删除项目失败。请稍后重试，或关闭窗口后重新打开。',
+      },
       saveErrors: {
         PROJECT_UPDATE_RUNNING_TASK: '这个项目还有任务在运行，暂时不能移除文件夹。请先停止正在运行的任务，再保存一次。',
         PROJECT_UPDATE_DIRTY_SOURCE: '要移除的文件夹里还有没提交的改动。请先确认移除，或保留这个文件夹，再保存一次。',
@@ -532,6 +539,7 @@ export const sidebarEn: typeof sidebarZh = {
     newSessionTitle: 'New conversation',
     unnamedSessionTitle: 'Untitled conversation',
     appshotSessionTitle: 'Appshot conversation',
+    editRoleSessionTitlePrefix: 'Edit role: ',
     goalSessionTitle: 'Goal: {title}',
     capabilityZone: {
       automation: 'Automations',
@@ -791,9 +799,15 @@ export const sidebarEn: typeof sidebarZh = {
       save: 'Save',
       promoteConfirm: 'Allow Agent Neo to write to this folder?\n{path}',
       removeDirtyConfirm: 'After removal, Neo will no longer track uncommitted changes in this folder. Continue?\n{path}',
-      deleteConfirm: 'Deleting the project only removes Neo relationships. It does not delete files or Git repositories on disk. Continue?',
+      deleteConfirm: 'This hides the project from the sidebar. Projects with chat history are archived so chats stay restorable from "Spaces → Archived". Files and Git repositories on disk are not deleted. Continue?',
       sourceAccessAria: 'Folder access {path}',
       loadFailed: 'Couldn\'t load this project. Close the window and reopen it.',
+      deleteErrors: {
+        PROJECT_DELETE_RUNNING_TASK: 'A task is still running in this project, so it can\'t be deleted yet. Stop the running task, then try again.',
+        NOT_FOUND: 'This project no longer exists or was already removed. Close this window to refresh the list.',
+        PROJECT_BOUNDARY_IMMUTABLE: 'This project has saved chat history and can\'t be removed right now. Close this window and check "Spaces → Archived", or try again.',
+        fallback: 'Couldn\'t delete this project. Try again later, or close and reopen this window.',
+      },
       saveErrors: {
         PROJECT_UPDATE_RUNNING_TASK: 'A task is still running in this project, so folders can\'t be removed yet. Stop the running task, then save again.',
         PROJECT_UPDATE_DIRTY_SOURCE: 'A folder you are removing has uncommitted changes. Confirm the removal, or keep that folder, then save again.',

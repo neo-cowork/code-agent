@@ -422,4 +422,174 @@ describe('OverviewRunHeader 细进度线', () => {
     expect(screen.getByTestId('task-record-row').textContent).toContain('删除没有成功，文件还在');
     expect(document.body.textContent).not.toContain('已完成');
   });
+
+  // N-FIX-TASKLIST-BLOCKED-STEP-SHOWS-COMPLETED
+  it.each([
+    ['Write failure', 'Write', { file_path: '/nonexistent/archive/report.docx' }],
+    ['Read failure', 'Read', { file_path: 'missing-report.docx' }],
+  ] as const)('1-step blocked task list with %s renders red error dot and failed-tool copy (never completed with warnings)', (_label, failedTool, failedArgs) => {
+    const state = buildRunUiState({
+      projection: {
+        sessionId: 'session-a',
+        activeTurnIndex: -1,
+        turns: [{
+          turnId: 'turn-blocked',
+          turnNumber: 1,
+          status: 'completed',
+          startTime: START,
+          endTime: START + 3_000,
+          nodes: [
+            { id: 'u-1', type: 'user', content: '归档 report.docx', timestamp: START },
+            { id: 'n-1', type: 'tool_call', content: '', timestamp: START + 500, toolCall: { id: 'c1', name: 'task_create', args: { subject: '归档 report.docx' }, success: true, result: 'Task #1 created' } },
+            { id: 'n-2', type: 'tool_call', content: '', timestamp: START + 1_500, toolCall: { id: 'c2', name: failedTool, args: failedArgs, success: false, result: 'ENOENT' } },
+            { id: 'n-3', type: 'tool_call', content: '', timestamp: START + 2_500, toolCall: { id: 'c3', name: 'task_update', args: { taskId: '1', status: 'blocked' }, success: true, result: 'Task #1 updated' } },
+          ],
+        }],
+      },
+      sessionId: 'session-a',
+      sessionStatus: 'idle',
+      language: 'zh',
+    });
+
+    expect(state.toolStepOutcome).toEqual({ failed: 1, total: 1 });
+    const headerModel = buildOverviewRunHeaderModel({
+      run: state,
+      now: START + 3_000,
+      todoProgress: { completed: 0, total: 1 },
+    });
+    expect(headerModel?.terminal).toBe('failed-tool');
+    expect(headerModel?.tone).toBe('error');
+
+    setRun(state, sessionTask([{ title: '归档 report.docx', status: 'blocked' }]));
+    render(<OverviewRunHeader />);
+    const dot = screen.getByTestId('overview-run-header-dot');
+    expect(dot.getAttribute('data-tone')).toBe('error');
+    expect(dot.className).toContain('bg-mark-danger');
+    expect(dot.className).not.toContain('bg-mark-success');
+    expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('执行失败');
+    expect(screen.getByTestId('overview-run-header-phase').textContent).toBe('执行失败 · 工具没有完成这一步');
+    expect(screen.getByTestId('overview-run-header').textContent).not.toContain('已完成');
+  });
+
+  it('clean checklist-only session still resolves to completed with green done dot, while space_create counts as a real step', () => {
+    const checklistOnly = buildRunUiState({
+      projection: {
+        sessionId: 'session-a',
+        activeTurnIndex: -1,
+        turns: [{
+          turnId: 'turn-plan-only',
+          turnNumber: 1,
+          status: 'completed',
+          startTime: START,
+          endTime: START + 1_000,
+          nodes: [
+            { id: 'u-1', type: 'user', content: '列一下任务清单', timestamp: START },
+            { id: 'n-1', type: 'tool_call', content: '', timestamp: START + 200, toolCall: { id: 'c1', name: 'task_create', args: { subject: '步骤一' }, success: true, result: 'ok' } },
+            { id: 'n-2', type: 'tool_call', content: '', timestamp: START + 600, toolCall: { id: 'c2', name: 'task_update', args: { taskId: '1', status: 'completed' }, success: true, result: 'ok' } },
+          ],
+        }],
+      },
+      sessionId: 'session-a',
+      sessionStatus: 'idle',
+      language: 'zh',
+    });
+    expect(checklistOnly.toolStepOutcome).toBeUndefined();
+    const cleanModel = buildOverviewRunHeaderModel({
+      run: checklistOnly,
+      now: START + 1_000,
+      todoProgress: { completed: 1, total: 1 },
+    });
+    expect(cleanModel?.terminal).toBe('completed');
+    expect(cleanModel?.tone).toBe('done');
+
+    const withSpaceCreate = buildRunUiState({
+      projection: {
+        sessionId: 'session-a',
+        activeTurnIndex: -1,
+        turns: [{
+          turnId: 'turn-space',
+          turnNumber: 1,
+          status: 'completed',
+          startTime: START,
+          endTime: START + 1_000,
+          nodes: [
+            { id: 'u-1', type: 'user', content: '建空间并归档', timestamp: START },
+            { id: 'n-1', type: 'tool_call', content: '', timestamp: START + 200, toolCall: { id: 'c1', name: 'space_create', args: { name: 'Archive' }, success: true, result: 'ok' } },
+            { id: 'n-2', type: 'tool_call', content: '', timestamp: START + 600, toolCall: { id: 'c2', name: 'Write', args: { file_path: '/nonexistent/a.txt' }, success: false, result: 'ENOENT' } },
+          ],
+        }],
+      },
+      sessionId: 'session-a',
+      sessionStatus: 'idle',
+      language: 'zh',
+    });
+    expect(withSpaceCreate.toolStepOutcome).toEqual({ failed: 1, total: 2 });
+    const spaceModel = buildOverviewRunHeaderModel({ run: withSpaceCreate, now: START + 1_000 });
+    expect(spaceModel?.terminal).toBe('completed-with-warnings');
+    expect(spaceModel?.tone).toBe('done');
+  });
+
+  it('excludes all write-level planning meta-tools from buildRunUiState toolStepOutcome denominator', () => {
+    const planningTools = [
+      'task_create', 'task_update', 'TaskManager', 'enter_plan_mode', 'exit_plan_mode',
+      'plan_update', 'Plan', 'PlanMode', 'findings_write', 'sleep_until', 'wake_on', 'wake_on_event',
+    ];
+    const state = buildRunUiState({
+      projection: {
+        sessionId: 'session-a',
+        activeTurnIndex: -1,
+        turns: [{
+          turnId: 'turn-all-planning',
+          turnNumber: 1,
+          status: 'completed',
+          startTime: START,
+          endTime: START + 2_000,
+          nodes: [
+            { id: 'u-1', type: 'user', content: '执行任务', timestamp: START },
+            ...planningTools.map((name, index) => ({
+              id: `p-${index}`,
+              type: 'tool_call' as const,
+              content: '',
+              timestamp: START + index * 50,
+              toolCall: { id: `pc-${index}`, name, args: {}, success: true, result: 'ok' },
+            })),
+            { id: 'w-fail', type: 'tool_call', content: '', timestamp: START + 1_500, toolCall: { id: 'wf-1', name: 'Write', args: { file_path: '/nonexistent/x.md' }, success: false, result: 'ENOENT' } },
+          ],
+        }],
+      },
+      sessionId: 'session-a',
+      sessionStatus: 'idle',
+      language: 'zh',
+    });
+
+    expect(state.toolStepOutcome).toEqual({ failed: 1, total: 1 });
+  });
+
+  it('failed checklist-only edit turn still resolves to failed-tool with error tone (not completed)', () => {
+    const failedChecklistOnly = buildRunUiState({
+      projection: {
+        sessionId: 'session-a',
+        activeTurnIndex: -1,
+        turns: [{
+          turnId: 'turn-plan-fail',
+          turnNumber: 1,
+          status: 'completed',
+          startTime: START,
+          endTime: START + 1_000,
+          nodes: [
+            { id: 'u-1', type: 'user', content: '把任务 #999 改成已完成', timestamp: START },
+            { id: 'n-1', type: 'tool_call', content: '', timestamp: START + 300, toolCall: { id: 'c1', name: 'task_update', args: { taskId: '999', status: 'completed' }, success: false, result: 'Task #999 not found' } },
+          ],
+        }],
+      },
+      sessionId: 'session-a',
+      sessionStatus: 'idle',
+      language: 'zh',
+    });
+
+    expect(failedChecklistOnly.toolStepOutcome).toEqual({ failed: 1, total: 1 });
+    const model = buildOverviewRunHeaderModel({ run: failedChecklistOnly, now: START + 1_000 });
+    expect(model?.terminal).toBe('failed-tool');
+    expect(model?.tone).toBe('error');
+  });
 });

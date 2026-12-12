@@ -39,7 +39,6 @@ import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDel
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
-import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
 import { openCronLoginWallSite } from './cronLoginWallNotice';
 import { CronReviewDigest } from './CronReviewDigest';
@@ -440,7 +439,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                               className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-badge-warning"
                               data-testid="parked-handback-badge"
                             >
-                              {NL_RULE_K2_TEXT.inbox.badge}
+                              {cc.parkedHandback.badge}
                             </span>
                           )}
                         </div>
@@ -478,7 +477,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             className="shrink-0 text-badge-success"
                             data-testid="parked-handback-done"
                           >
-                            {NL_RULE_K2_TEXT.inbox.userDidIt}
+                            {cc.parkedHandback.userDidIt}
                           </Button>
                           <Button
                             variant="ghost"
@@ -488,7 +487,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             className="shrink-0"
                             data-testid="parked-handback-let-neo"
                           >
-                            {NL_RULE_K2_TEXT.inbox.letNeoOnce}
+                            {cc.parkedHandback.letNeoOnce}
                           </Button>
                         </>
                       ) : !isInactive && (
@@ -619,6 +618,12 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         const permissionDenied = isCronPermissionDeniedMarker(record.config?.pendingReview?.permissionDenied);
                         const incomplete = !isCloud && isIncompleteCronResult(record.config?.pendingReview);
                         const resultSessionId = reviewResultSessionId(record);
+                        const review = record.config?.pendingReview;
+                        const cronBacked = record.type === 'cron' || record.type === 'external_event' || record.type === 'heartbeat';
+                        const reviewSessionId = review?.resultSessionId ?? (review?.executionId ? resultSessionId : undefined);
+                        const reviewRun = !isCloud && cronBacked && record.sourceRefId && reviewSessionId
+                          ? { jobId: record.sourceRefId, sessionId: reviewSessionId, executionId: review?.executionId }
+                          : undefined;
                         const hasPendingApproval = Boolean(
                           resultSessionId
                           && parked.some((item) => item.status === 'pending' && item.sessionId === resultSessionId),
@@ -660,7 +665,9 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             </div>
                             {digest && (
                               <CronReviewDigest
+                                key={resultSessionId}
                                 digest={digest}
+                                run={reviewRun}
                                 trailing={hasPendingApproval ? (
                                   <span
                                     className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-badge-warning"

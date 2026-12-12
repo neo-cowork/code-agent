@@ -8,6 +8,7 @@ import type { RunUiState } from '../types/runWorkbench';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { TERMINAL_TASK_STATUSES } from '@shared/contract/backgroundTask';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
+import { isPlanningBookkeepingToolName } from '@shared/utils/planningToolNames';
 
 /** 「已完成」是否被失败步骤推翻：全败 → failed-tool，部分败 → completed-with-warnings。前台 run 与后台行共用。 */
 function resolveCompletedKey(steps: ToolStepOutcome | undefined): OutcomeKey {
@@ -117,19 +118,19 @@ const PATH_STOP = /[\s"'`<>()（）「」《》，。、：；,;]/;
 // A read verb glued to the file name is a boundary, not a prefix: `读取合同.pdf` names `合同.pdf`.
 // Bare `读` is deliberately absent: it heads countless compounds (`读取`/`读完`/`读者`/`读书`…), so a
 // glued `读X` cannot be told apart from a `<读-compound>X` name without a dictionary.
-const DELEGATE_READ_VERBS = ['读取', '打开', '查看', '阅读', '分析', '总结', '解析', '提取', '审阅'];
+const DELEGATE_READ_VERB_SUFFIX = /(?:读取|打开|查看|阅读|分析|总结|解析|提取|审阅)$/;
 
 // Aspect/agent continuations: `打开完X`, `分析了X`, `审阅者X` are verb phrases, not a verb glued
 // to a name starting with that character.
-const VERB_CONTINUATIONS = new Set(['完', '了', '过', '着', '者']);
+const VERB_CONTINUATION = /[完了过着者]/;
 
 // The glued verb must itself start at a boundary (`读取` names the file), otherwise a longer name
 // that merely ends in verb characters (`未读合同.pdf`) would vouch for a file it never named.
 function endsWithBoundaryVerb(text: string, at: number): boolean {
-  return DELEGATE_READ_VERBS.some((verb) =>
-    text.slice(0, at).endsWith(verb)
-    && !/[\p{L}\p{N}_.-]/u.test(text[at - verb.length - 1] ?? '')
-    && !VERB_CONTINUATIONS.has(text[at] ?? ''));
+  const verb = DELEGATE_READ_VERB_SUFFIX.exec(text.slice(0, at));
+  return verb !== null
+    && !/[\p{L}\p{N}_.-]/u.test(text[verb.index - 1] ?? '')
+    && !VERB_CONTINUATION.test(text[at] ?? '');
 }
 
 /** Does the delegation prompt name this failed target (file name or path, same-file rules as `sameTarget`)? */
@@ -185,15 +186,17 @@ export function classifyToolSteps(
   steps: readonly FinishedToolStep[],
   tasks: readonly DelegationLedgerTask[] = [],
 ): ToolStepOutcome | undefined {
-  if (!steps.length) return undefined;
+  const workSteps = steps.filter((step) => !isPlanningBookkeepingToolName(step.name));
+  const classifiedSteps = workSteps.length > 0 ? workSteps : steps;
+  if (!classifiedSteps.length) return undefined;
   const successfulTargets = new Set<string>();
   // Untargeted steps (npm test, List): only an identical later call (same tool + same arguments) is a retry.
   const successfulUntargetedCalls = new Set<string>();
   const delegatedPrompts: string[] = [];
   const callKey = (step: FinishedToolStep) => `${step.name}\u0000${JSON.stringify(step.arguments ?? null)}`;
   let failed = 0;
-  for (let index = steps.length - 1; index >= 0; index--) {
-    const step = steps[index];
+  for (let index = classifiedSteps.length - 1; index >= 0; index--) {
+    const step = classifiedSteps[index];
     const { targets, pathTargets } = targetTokens(step.arguments, step.name);
     if (step.success !== false) {
       const delegated = completedDelegationPrompt(step, tasks);
@@ -217,7 +220,8 @@ export function classifyToolSteps(
       if (!recovered && !delegatedRecovery) failed += 1;
     }
   }
-  return { failed, total: steps.length };
+  if (!workSteps.length && failed === 0) return undefined;
+  return { failed, total: classifiedSteps.length };
 }
 
 /**

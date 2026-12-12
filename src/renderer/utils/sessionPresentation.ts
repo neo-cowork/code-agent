@@ -82,7 +82,21 @@ export function matchesSessionStatusFilter(
   }
 }
 
-export function getDisplaySessionTitle(title?: string | null, language: Language = 'zh'): string {
+/**
+ * 对话式建/改角色会话的固定名：库里存的是创建那一刻界面语言的写法，
+ * 展示时按当前界面语言换回来（存量中文名在英文界面下不再原样露出）。
+ */
+function localizeRoleChatSessionTitle(title: string, language: Language): string {
+  const target = languages[language];
+  for (const pack of Object.values(languages)) {
+    if (title === pack.settings.roles.newRole) return target.settings.roles.newRole;
+    const prefix = pack.sidebar.editRoleSessionTitlePrefix;
+    if (title.startsWith(prefix)) return `${target.sidebar.editRoleSessionTitlePrefix}${title.slice(prefix.length)}`;
+  }
+  return title;
+}
+
+export function getDisplaySessionTitle(title: string | null | undefined, language: Language): string {
   // 种子标题 `/edit-role <roleId>` 先投影成人话，再走 humanize（后者会把 id 抹掉）。
   // 旧版本自动标题会把种子截成 `/edit-role <id 前缀>...`：前缀在已加载专家里唯一命中时还原成完整 id。
   const labels = useRoleLabelsStore.getState().labels[language];
@@ -125,7 +139,9 @@ function localizeDisplaySessionTitle(title: string, language: Language): string 
       return name && !opaqueChannelId.test(name) ? `${prefix} ${name}` : prefix;
     }
     return localizeCronSessionTitle(
-      localizeAppshotSessionTitle(stripped, language), language, languages[language].sidebar.cronTitlePrefixes,
+      localizeRoleChatSessionTitle(localizeAppshotSessionTitle(stripped, language), language),
+      language,
+      languages[language].sidebar.cronTitlePrefixes,
     );
   }
   if (rawTitle.startsWith('<appshot')) {
@@ -143,7 +159,7 @@ export function splitCronSessionTitleParts(title: string): { prefix: string; nam
 }
 
 /** Display only: editing and stored-prefix detection must keep using the raw title. */
-export function getLocalizedSessionTitle(title?: string | null, language: Language = 'zh'): string {
+export function getLocalizedSessionTitle(title: string | null | undefined, language: Language): string {
   const displayTitle = getDisplaySessionTitle(title, language);
   const parts = parseCronSessionTitle(displayTitle);
   if (!parts?.name || language === 'en') return displayTitle;
@@ -260,7 +276,7 @@ export function getSessionStatusPresentation(args: {
 
 export function buildSessionSearchText(args: {
   session: SessionWithMeta;
-  language?: Language;
+  language: Language;
   snapshot?: SessionWorkbenchSnapshot;
   status: SessionStatusPresentation;
 }): string {

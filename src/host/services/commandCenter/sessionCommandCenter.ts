@@ -10,7 +10,11 @@ import { registerBackgroundRunGrantScope, releaseRunGrantScope } from '../../per
 import { notificationService } from '../infra/notificationService';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
-import { getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
+import { extractDeletedTargetBasenames, formatDeleteCompleteReply, getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
+import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { isBashToolName } from '../../tools/toolNames';
+import { isApprovedRmTaskShellCommand } from '../../security/approvedRmCommandMatch';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../shared/constants';
 import { getMaxIterations } from '../cloud/featureFlagService';
 import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
@@ -122,6 +126,8 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   userInputCount?: number;
   /** 宿主内部标记：回收时在途命令可能卡在系统授权框，前台唤醒改投固定回复、不起模型轮（FB-4070）。 */
   reapedAtSystemPrompt?: boolean;
+  /** 宿主核验已删掉的受批删除目标文件名（仅 basename，无目录），用于单句完成回执。 */
+  deletedTargetBasenames?: string[];
 }
 
 /** 谁在 steer：团长的 steer_task 工具（缺省）还是用户在成员视图亲手补的话。 */
@@ -208,6 +214,13 @@ export class SessionCommandCenter {
   private readonly lastUrlByTask = new Map<string, string>();
   /** 主循环报过「撞步数上限」的任务（agent error 事件 code）。 */
   private readonly stepCapHitTasks = new Set<string>();
+  private readonly nonDeleteActivityTasks = new Set<string>();
+  private readonly shellCommandsByTask = new Map<string, Array<{
+    callId: string;
+    command: string;
+    workingDirectory?: string;
+    observedCwd?: string;
+  }>>();
   /** 在途 shell 调用的命令文本（key 同 toolNamesByCallId），只供回收时判断是否可能卡在系统授权框。 */
   private readonly shellCommandsByCallId = new Map<string, string>();
   /** 子 run 起了后台 Bash 又没再调工具就结束：挂起收尾，等命令退出（见 backgroundShellHold.ts）。 */
@@ -491,6 +504,8 @@ export class SessionCommandCenter {
     this.startedToolCallsByTask.clear();
     this.toolNamesByCallId.clear();
     this.shellCommandsByCallId.clear();
+    this.nonDeleteActivityTasks.clear();
+    this.shellCommandsByTask.clear();
     this.waitHold.clear();
     clearAllBackgroundRunScreenshotDemotions();
   }
@@ -740,12 +755,27 @@ export class SessionCommandCenter {
         if (/bash|shell/i.test(call.name) && typeof command === 'string') {
           this.shellCommandsByCallId.set(`${taskId}:${call.id}`, command);
         }
+        if (isBashToolName(call.name) && typeof command === 'string') {
+          const workingDirectory = typeof call.arguments?.working_directory === 'string' && call.arguments.working_directory.trim()
+            ? call.arguments.working_directory.trim()
+            : undefined;
+          const list = this.shellCommandsByTask.get(taskId) ?? [];
+          list.push({ callId: call.id, command, workingDirectory });
+          this.shellCommandsByTask.set(taskId, list);
+        } else {
+          this.nonDeleteActivityTasks.add(taskId);
+        }
       }
       return;
     }
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
+      const processCwd = (result.metadata as { process?: { cwd?: unknown } } | undefined)?.process?.cwd;
+      if (typeof processCwd === 'string' && processCwd) {
+        const entry = this.shellCommandsByTask.get(taskId)?.find((item) => item.callId === result.toolCallId);
+        if (entry) entry.observedCwd = processCwd;
+      }
       if ((tool === 'Browser' || tool === 'browser_action' || tool === 'browser_navigate') && typeof result.output === 'string') {
         const page = browserPageFromOutput(result.output);
         if (page) this.lastUrlByTask.set(taskId, page);
@@ -869,7 +899,7 @@ export class SessionCommandCenter {
   ): Promise<void> {
     if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
-    const { leftoverPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete);
+    const { leftoverPaths, deletedPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete, true);
     const settlement = resolveBackgroundRunSettlement({ status: 'completed', leftoverPaths });
     if (settlement.leftoverPaths) {
       status = 'failed';
@@ -896,21 +926,40 @@ export class SessionCommandCenter {
     this.waitHold.endApprovalWait(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);
+    const hadNonDeleteTool = this.nonDeleteActivityTasks.delete(task.id);
+    const taskShellCommands = this.shellCommandsByTask.get(task.id) ?? [];
+    this.shellCommandsByTask.delete(task.id);
+    const hadNonDeleteActivity = hadNonDeleteTool
+      || (Boolean(deletedPaths?.length) && taskShellCommands.some((entry) => (
+        !isApprovedRmTaskShellCommand(entry.command, entry.observedCwd ?? entry.workingDirectory, deletedPaths ?? [])
+      )));
     this.userRuleContexts.set(task, { roleId: this.userRuleContexts.get(task)?.roleId });
     releaseRunGrantScope(task.sessionId, task.id);
     const cleaned = prepareSettledBackgroundTaskReport(task, detail, modelNote, artifacts);
     ({ detail, modelNote } = cleaned);
+    const deletedBasenames = status === 'completed' && trackedDelete && deletedPaths?.length
+      && !hadNonDeleteActivity && !cleaned.artifacts.length && !task.deliverableArtifacts?.length && !task.userInputCount
+      ? extractDeletedTargetBasenames(deletedPaths)
+      : undefined;
+    const singleSentenceDeleteReceipt = deletedBasenames?.length
+      ? formatDeleteCompleteReply(
+        detectMessageLanguage(extractUserRequest(task.prompt)) ?? resolveSessionTaskResultLocale(),
+        deletedBasenames,
+      )
+      : undefined;
+    if (deletedBasenames?.length) task.deletedTargetBasenames = deletedBasenames;
     task.status = status;
     task.detail = detail;
     task.summary = compactSummary(
-      cleaned.plainDetail,
+      singleSentenceDeleteReceipt ?? cleaned.plainDetail,
       status === 'completed' ? '任务已完成。' : status === 'cancelled' ? '任务已取消。' : '任务执行失败。',
     );
     this.closePlanningRow(task);
     // 模型侧文本与 UI/账本 summary 分家：240 字硬切会截断 SSRF 拒绝提示里的
     // 「改走 Bash curl 审批」整句，前台拿不到可执行的下一步（FB-577）。
     task.resultText = composeModelResultText(task, modelNote ?? detail);
-    if (modelNote !== undefined) task.resultDisplayText = detail;
+    if (singleSentenceDeleteReceipt !== undefined) task.resultDisplayText = singleSentenceDeleteReceipt;
+    else if (modelNote !== undefined) task.resultDisplayText = detail;
     task.updatedAt = Date.now();
     this.projectTask(task);
     // A delete that left the file behind is a finished (failed) task, not a crash: if the sweeper already

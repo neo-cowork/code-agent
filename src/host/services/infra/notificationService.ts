@@ -16,6 +16,7 @@ import type { DeletePrivacyFolder } from '../../../shared/contract/backgroundTas
 import { getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
 import { IPC_CHANNELS, type NotificationShowEvent } from '../../../shared/ipc';
 import type { CronFailurePresentationKind } from '../../../shared/utils/cronFailureClassification';
+import type { ProjectSourceTrustFailureKind } from '../../../shared/contract/project';
 import { createLogger } from './logger';
 import type { Disposable } from '../serviceRegistry';
 import { getServiceRegistry } from '../serviceRegistry';
@@ -113,6 +114,8 @@ export interface TaskNotificationData {
   siteOrigin?: string;
   failureKind?: CronFailurePresentationKind;
   resetAt?: string;
+  trustKind?: ProjectSourceTrustFailureKind;
+  folderName?: string;
 }
 
 interface TaskResumingNotificationData {
@@ -152,6 +155,8 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
   siteOrigin?: string;
   failureKind?: CronFailurePresentationKind;
   resetAt?: string;
+  trustKind?: ProjectSourceTrustFailureKind;
+  folderName?: string;
   /** 失败类 / 需要输入类通知：renderer 端即使窗口聚焦也要弹。 */
   urgent?: boolean;
   /** 仅任务失败；renderer 聚焦时据此补应用内错误 toast（needs-input 不带）。 */
@@ -635,6 +640,8 @@ class NotificationService implements Disposable {
         ...(data.siteOrigin ? { siteOrigin: data.siteOrigin } : {}),
         ...(data.failureKind ? { failureKind: data.failureKind } : {}),
         ...(data.resetAt ? { resetAt: data.resetAt } : {}),
+        ...(data.trustKind ? { trustKind: data.trustKind } : {}),
+        ...(data.folderName ? { folderName: data.folderName } : {}),
         ...(intent === 'task_failed' ? { urgent: true, failure: true, markSessionUnread: true } : {}),
       },
     });

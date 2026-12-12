@@ -1,0 +1,581 @@
+// ============================================================================
+// 重启后批准幸存停车审批：run 已被 recoverDurable 认领成 waiting、没有活 handle
+// （N-FIX-PARKED-APPROVAL-RESUME-INACTIVE-RUN）
+// ----------------------------------------------------------------------------
+// 重启前进程已死（租约过期）；重启后 recoverDurable 把 run 回收成 waiting——只登记 durable
+// owner + envelope，不注册 RunHandle。批准一路走生产入口：
+//   resumeSurvivingParkedApproval → executeRecoveredLedgerTool → 真 ToolExecutor.execute
+//   → prepareNativeToolCheckpoint（读 application run registry）→ 真 Write 工具落盘。
+// 修复前：hasDurableOwner 为真 → checkpointNativeToolOperation 抛
+// 「Native Durable Run … is not active」→ 工具根本没跑，却被报成 executed。
+//
+// run 上带 waiting 的 approval 操作是恢复契约里的「等审批」形状（durableRunKernel 对它的
+// 分类、NativeRecoveryHost 的 approval 分支都按它写），本文件前 3 例用它造「有 durable owner、
+// 没有 handle」的状态。现网原生 run 的 pending 操作里只有 model 操作、不写 approval 操作
+// （真跑库 durable_run_pending_operations 实测），那个形状见末尾「现网原生形状」一例。
+// 证据档位：hermetic-protocol（real file-backed SQLite + 真 kernel/registry + 真工具落盘）。
+// ============================================================================
+
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.unmock('better-sqlite3');
+import Database from 'better-sqlite3';
+import type BetterSqlite3 from 'better-sqlite3';
+
+vi.mock('../../../src/host/tools/shell/dynamicDescription', () => ({
+  generateBashDescription: async () => null,
+}));
+
+import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../src/host/app/applicationRunRegistry';
+import { createApplicationNativeRecoveryPorts } from '../../../src/host/app/nativeRecoveryHost';
+import { executeRecoveredLedgerTool, type LedgerToolExecutionPorts } from '../../../src/host/runtime/ledgerToolExecution';
+import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
+import type { DurableRecoveryDispatchResult } from '../../../src/host/runtime/durableRecoveryDispatcher';
+import { createDurableRecoveryRuntime } from '../../../src/host/runtime/durableRecoveryRuntime';
+import type { NativeRecoveryDescriptor } from '../../../src/host/runtime/nativeRecoveryHost';
+import { RunRegistry } from '../../../src/host/runtime/runRegistry';
+import { hydrateApprovalGatesAtBoot } from '../../../src/host/agent/parkedApprovalHydration';
+import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
+import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
+import {
+  resumeSurvivingParkedApproval,
+  type ParkedApprovalResumePorts,
+} from '../../../src/host/agent/parkedApprovalResume';
+import { getToolCache } from '../../../src/host/services/infra/toolCache';
+import { fileReadTracker } from '../../../src/host/tools/fileReadTracker';
+import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
+import type { Message } from '../../../src/shared/contract';
+import type { PermissionResponse } from '../../../src/shared/contract/permission';
+import type { PendingOperation } from '../../../src/shared/contract/durableRun';
+
+/**
+ * 生产恢复端口的 approval.read 经 getDatabase 单例读审批仓储：装了替身就指到本例的真实
+ * SQLite 仓储，没装时原样交回真单例（前 3 例不走这条）。
+ */
+const coreDatabase = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock('../../../src/host/services/core/databaseService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/host/services/core/databaseService')>();
+  return { ...actual, getDatabase: () => coreDatabase.current ?? actual.getDatabase() };
+});
+
+const planAttach = vi.fn(() => 0);
+const launchAttach = vi.fn(() => 0);
+vi.mock('../../../src/host/agent/planApproval', () => ({
+  getPlanApprovalGate: () => ({ attachPersistence: planAttach }),
+}));
+vi.mock('../../../src/host/agent/swarmLaunchApproval', () => ({
+  getSwarmLaunchApprovalGate: () => ({ attachPersistence: launchAttach }),
+}));
+
+describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 handle（real SQLite + 真 ToolExecutor）', () => {
+  let dir: string;
+  let workspace: string;
+  let db: BetterSqlite3.Database;
+  let approvals: PendingApprovalRepository;
+  let runs: DurableRunRepository;
+  let first: RunRegistry;
+  let second: RunRegistry;
+  let messages: Message[];
+  let persisted: Message[];
+
+  const sessionId = 'recovered-run-session';
+  const runId = 'run-recovered-waiting';
+  const approvalId = 'appr-recovered-waiting';
+  const toolCallId = 'call-recovered-waiting';
+  const assistantMessageId = 'assistant-recovered-waiting';
+  const reportRelativePath = 'weekly-progress.md';
+
+  const kernelFor = (owner: string) => new DurableRunKernel({
+    stores: runs, ownerId: owner, processInstanceId: `${owner}-process`, leaseDurationMs: 100,
+  });
+
+  beforeAll(() => { getProtocolRegistry(); });
+
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'parked-approval-recovered-run-')));
+    workspace = realpathSync(mkdtempSync(path.join(dir, 'ws-')));
+    db = new Database(path.join(dir, 'test.db'));
+    db.pragma('foreign_keys = ON');
+    db.exec(`
+      CREATE TABLE pending_approvals (
+        id TEXT PRIMARY KEY, kind TEXT, agent_id TEXT, agent_name TEXT, coordinator_id TEXT,
+        payload_json TEXT, status TEXT, submitted_at INTEGER, resolved_at INTEGER, feedback TEXT
+      );
+    `);
+    approvals = new PendingApprovalRepository(db);
+    runs = new DurableRunRepository(db);
+    runs.migrate();
+    first = new RunRegistry();
+    first.configureDurableKernel(kernelFor('first-host'));
+    second = getApplicationRunRegistry();
+    second.configureDurableKernel(kernelFor('second-host'));
+    messages = [];
+    persisted = [];
+    getToolCache().clear();
+    fileReadTracker.clear();
+    resetPermissionModeManager();
+  });
+
+  afterEach(() => {
+    first.clear();
+    resetApplicationRunRegistryForTests();
+    resetPermissionModeManager();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** 恢复宿主认得出的一条 run 的 native 描述符（workspace 指纹与生产 resolveWorkspace 同算法）。 */
+  function nativeDescriptor(input: {
+    logicalOperationId: string;
+    operationId: string;
+    phase: NativeRecoveryDescriptor['phase'];
+    approvalId?: string;
+  }): NativeRecoveryDescriptor {
+    return {
+      schemaVersion: 1,
+      kind: 'native',
+      sourceMessageId: 'user-recovered-waiting',
+      provider: 'openai',
+      model: 'gpt-test',
+      workspace: { root: workspace, cwd: workspace, fingerprint: createHash('sha256').update(workspace).digest('hex') },
+      logicalOperationId: input.logicalOperationId,
+      operationId: input.operationId,
+      phase: input.phase,
+      checkpointSequence: 1,
+      ...(input.approvalId ? { approvalId: input.approvalId } : {}),
+    };
+  }
+
+  /**
+   * 重启前：run 是 running，带 waiting 的 approval 操作，租约 1_100 过期（进程已死）。
+   * asApprovalWait=true 时 checkpoint 状态是指向这条操作的 native 描述符 + approval_recovered
+   * 事件——NativeRecoveryHost 要靠它才走得到 approval 分支（缺描述符判 descriptor_missing）。
+   */
+  async function seedRunningApprovalRun(asApprovalWait = false): Promise<void> {
+    await first.startDurable({ runId, sessionId, workspace, cwd: workspace }, 1_000);
+    const operation: PendingOperation = {
+      ...kernelFor('seed').prepareOperation({
+        runId, operationId: `approval:${approvalId}`, logicalOperationId: approvalId, attempt: 1,
+        kind: 'approval', sideEffect: false, canDeduplicate: true, requiresHumanConfirmation: true,
+        providerOperationId: `approval:${approvalId}`, now: 1_010,
+      }),
+      status: 'waiting',
+    };
+    await first.checkpointDurable(runId, {
+      now: 1_020, status: 'running',
+      state: asApprovalWait
+        ? nativeDescriptor({ logicalOperationId: approvalId, operationId: operation.operationId, phase: 'approval_waiting', approvalId })
+        : first.getDurableCheckpointState(runId),
+      engineCursor: first.getDurableEnvelope(runId)?.cursor.engineCursor,
+      pendingOperations: [operation], childRuns: [],
+      events: [{
+        type: asApprovalWait ? 'approval_recovered' : 'run_checkpointed',
+        payload: asApprovalWait ? { runId } : {},
+        recordedAt: 1_020,
+      }],
+    });
+    first.clear(); // 进程死亡：不再续租
+    expect((await runs.get(runId))?.status).toBe('running');
+  }
+
+  /**
+   * 现网原生 run 的形状（真跑库 durable_run_pending_operations 实测）：停车审批的 run 上只有
+   * 已成功的 model 操作，没有 approval 操作。
+   */
+  async function seedProductionNativeRun(): Promise<void> {
+    await first.startDurable({ runId, sessionId, workspace, cwd: workspace }, 1_000);
+    const modelOperationId = '3e532296-5ec7-4f94-aa0d-21b42c6c247e';
+    const operation: PendingOperation = {
+      ...kernelFor('seed').prepareOperation({
+        runId, operationId: `model:${modelOperationId}`, logicalOperationId: modelOperationId, attempt: 1,
+        kind: 'model_call', sideEffect: false, canDeduplicate: false, now: 1_010,
+      }),
+      status: 'succeeded',
+      resultRef: `model-result:${modelOperationId}`,
+    };
+    await first.checkpointDurable(runId, {
+      now: 1_020, status: 'running',
+      state: nativeDescriptor({ logicalOperationId: modelOperationId, operationId: operation.operationId, phase: 'after_model_dispatch' }),
+      engineCursor: { schemaVersion: 1, runtime: 'native', operationId: operation.operationId, phase: 'after_model_dispatch' },
+      pendingOperations: [operation], childRuns: [],
+      events: [{ type: 'native_model_operation', payload: { operationId: operation.operationId, status: 'succeeded' }, recordedAt: 1_020 }],
+    });
+    first.clear(); // 进程死亡：不再续租
+    expect((await runs.get(runId))?.status).toBe('running');
+  }
+
+  /** 重启后：application run registry（ToolExecutor 读的那一个）认领回这条 run。 */
+  async function recoverInSecondProcess(): Promise<RunRegistry> {
+    await second.recoverDurable(2_010);
+    expect(second.hasDurableOwner(runId)).toBe(true);
+    expect(second.get(runId)).toBeUndefined();
+    expect((await runs.get(runId))?.status).toBe('waiting');
+    return second;
+  }
+
+  function seedParkedApprovalRow(tool: string, args: Record<string, unknown>, type = 'file_write'): void {
+    messages = [
+      { id: 'user-recovered-waiting', role: 'user', content: '把本周进展补一行', timestamp: 10 },
+      {
+        id: assistantMessageId, role: 'assistant', content: '', timestamp: 20,
+        toolCalls: [{ id: toolCallId, name: tool, arguments: args }],
+      },
+    ] as Message[];
+    approvals.insert({
+      id: approvalId,
+      kind: 'tool_approval',
+      agentId: null,
+      agentName: null,
+      coordinatorId: sessionId,
+      payload: {
+        sessionId,
+        toolCallId,
+        tool,
+        type,
+        permissionLevel: type === 'command' ? 'execute' : 'write',
+        requestedAt: 1_500,
+        // 重启后一次性执行带着原 run 的 id 进 ToolExecutor → prepareNativeToolCheckpoint。
+        nativeRunId: runId,
+        argsRef: { sessionId, toolCallId },
+        ...computeLedgerArgsSurvival(tool, args),
+      },
+      submittedAt: 1_500,
+    });
+  }
+
+  /** 生产缺省端口的同形注入：真执行器 executeRecoveredLedgerTool，其余指向本例的真实仓储。 */
+  function buildPorts(): ParkedApprovalResumePorts {
+    return {
+      repo: approvals,
+      loadMessages: () => messages,
+      resolveWorkingDirectory: () => workspace,
+      executeTool: executeRecoveredLedgerTool,
+      async persistToolMessage(_sessionId: string, message: Message) {
+        persisted.push(message);
+        messages = [...messages, message];
+      },
+      now: () => 5_000,
+      durableRunRepository: runs,
+    };
+  }
+
+  const resume = async (response: PermissionResponse, ports = buildPorts()) =>
+    resumeSurvivingParkedApproval({ requestId: approvalId, response, now: 5_000, ports });
+
+  it('批准：工具真执行一次（文件落盘），结果消息 success:true + executionStarted:true，回报 executed', async () => {
+    await seedRunningApprovalRun();
+    await recoverInSecondProcess();
+    const reportPath = path.join(workspace, reportRelativePath);
+    const args = { file_path: reportPath, content: '本周进展：重启后批准的停车审批已验证\n' };
+    seedParkedApprovalRow('Write', args);
+
+    const outcome = await resume('allow');
+
+    // 先钉台账里落的结果（修复前这里落的是「Native Durable Run … is not active」失败结果），再比回报状态。
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0]).toMatchObject({
+      id: `${assistantMessageId}:approved-tool-result:${toolCallId}`,
+      role: 'tool',
+    });
+    expect(persisted[0].toolResults?.[0]).toMatchObject({
+      toolCallId,
+      success: true,
+      metadata: { executionStarted: true },
+    });
+    expect(JSON.stringify(persisted[0])).not.toContain('is not active');
+    expect(outcome).toEqual({
+      handled: true,
+      status: 'executed',
+      resultRef: `message-ledger:${assistantMessageId}:approved-tool-result:${toolCallId}`,
+    });
+    // 判据锚真实副作用：批准的那次写入落在了盘上。
+    expect(existsSync(reportPath)).toBe(true);
+    expect(readFileSync(reportPath, 'utf8')).toBe(args.content);
+    expect(approvals.getById(approvalId)).toMatchObject({ status: 'approved', resolvedAt: 5_000 });
+
+    // 再点一次：行已非 pending，不接手、不第二次执行（at-most-once 不变）。
+    expect(await resume('allow')).toEqual({ handled: false });
+    expect(persisted).toHaveLength(1);
+  });
+
+  it('工具重启后已不存在（真 ToolExecutor 未派发即失败）→ 台账落失败结果，如实回报 not_executed', async () => {
+    await seedRunningApprovalRun();
+    await recoverInSecondProcess();
+    const reportPath = path.join(workspace, 'must-not-exist.txt');
+    const args = { file_path: reportPath, content: 'never written' };
+    seedParkedApprovalRow('ToolRemovedByRestart', args);
+
+    const outcome = await resume('allow');
+
+    expect(outcome).toEqual({
+      handled: true,
+      status: 'not_executed',
+      resultRef: `message-ledger:${assistantMessageId}:approved-tool-result:${toolCallId}`,
+    });
+    expect(existsSync(reportPath)).toBe(false);
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0].toolResults?.[0]).toMatchObject({
+      toolCallId,
+      success: false,
+      error: 'Unknown tool: ToolRemovedByRestart',
+      metadata: { executionStarted: false },
+    });
+    expect(approvals.getById(approvalId)).toMatchObject({ status: 'approved', resolvedAt: 5_000 });
+  });
+
+  it('守卫：run 有活 handle 时 durable 工具检查点照记（dispatched → succeeded），一次性执行不绕过记账', async () => {
+    await seedRunningApprovalRun();
+    const registry = await recoverInSecondProcess();
+    // 恢复宿主领养了这条 run：活 handle 回到 registry（与 agentOrchestrator / TaskManager 同口径）。
+    registry.adoptRecoveredRun({ runId, sessionId, workspace, cwd: workspace });
+    expect(registry.get(runId)).toBeDefined();
+    const reportPath = path.join(workspace, 'adopted.txt');
+    seedParkedApprovalRow('Write', { file_path: reportPath, content: 'adopted\n' });
+
+    const outcome = await resume('allow');
+
+    expect(outcome).toMatchObject({ handled: true, status: 'executed' });
+    expect(readFileSync(reportPath, 'utf8')).toBe('adopted\n');
+    expect(persisted[0].toolResults?.[0]).toMatchObject({ success: true, metadata: { executionStarted: true } });
+    const operations = (await runs.get(runId))?.pendingOperations ?? [];
+    expect(operations.find((operation) => operation.operationId === `tool:${toolCallId}`)).toMatchObject({
+      status: 'succeeded',
+      resultRef: expect.stringMatching(/^tool-ledger:/),
+    });
+  });
+
+  /**
+   * 崩溃窗口的 at-most-once（PR #4579 审查 I1）。认领只挡得住点击路径的重复派发；恢复宿主
+   * NativeRecoveryHost.recover 看到「审批已 approved、approval 操作仍 waiting、台账无结果」
+   * 会经 approval.dispatchPrepared 再执行一次。两次启动都走生产恢复运行时
+   * （createDurableRecoveryRuntime：清扫器同一条路 recoverDurable → dispatcher →
+   * NativeRecoveryHost + 生产端口），批准走生产入口 + 真执行器 + 真 Bash 追加写。
+   */
+  describe('崩溃窗口的 at-most-once：副作用已落盘、结果消息未写入时进程被杀', () => {
+    let executions: number;
+    /** 工具开始执行的那一刻，这条审批在 durable run 上的 approval 操作是什么状态。 */
+    let approvalOperationAtDispatch: PendingOperation['status'] | null;
+
+    beforeEach(() => {
+      executions = 0;
+      approvalOperationAtDispatch = null;
+      coreDatabase.current = { getPendingApprovalRepo: () => approvals };
+    });
+
+    afterEach(() => {
+      coreDatabase.current = null;
+    });
+
+    /**
+     * 一次启动：hydrate（生产启动序里先于清扫器）→ 生产恢复运行时 recoverAndDispatch。
+     * 给了 owner 就是新进程：旧进程先死（停心跳、丢内存里的 owner / envelope）。
+     * 端口里的 executeTool 是生产注入缝（createApplicationNativeRecoveryPorts 的 overrides），
+     * 只多计一次数，执行的仍是真执行器。
+     */
+    async function boot(input: { now: number; owner?: string; hydrate?: boolean }): Promise<DurableRecoveryDispatchResult[]> {
+      if (input.owner) {
+        second.clear();
+        resetApplicationRunRegistryForTests();
+        second = getApplicationRunRegistry();
+        second.configureDurableKernel(kernelFor(input.owner));
+      }
+      if (input.hydrate) {
+        hydrateApprovalGatesAtBoot(approvals, input.now, {
+          loadSessionMessages: () => messages,
+          resolveWorkingDirectory: () => workspace,
+          durableRunRepository: runs,
+          persistToolMessage: async () => undefined,
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const runtime = createDurableRecoveryRuntime({
+        registry: second,
+        kernel: kernelFor(`${input.owner ?? 'second-host'}-runtime`),
+        dataDir: dir,
+        nativeRecoveryPorts: createApplicationNativeRecoveryPorts(second, {
+          sessions: { getMessages: async () => [...messages], updateMessage: async () => undefined },
+          tasks: { resumeExistingDurableRun: async () => undefined },
+          executeTool: async (toolInput) => {
+            executions += 1;
+            return executeRecoveredLedgerTool(toolInput);
+          },
+          persistToolMessage: async (_sessionId, message) => {
+            persisted.push(message);
+            messages = [...messages, message];
+          },
+          now: () => input.now,
+        }),
+      });
+      try {
+        return await runtime.recoverAndDispatch(input.now);
+      } finally {
+        await runtime.shutdown();
+      }
+    }
+
+    const engineResult = (results: DurableRecoveryDispatchResult[]) => results.find((result) => (
+      result.runId === runId && result.phase === 'engine'
+    ));
+
+    class SimulatedProcessKill extends Error {
+      constructor() {
+        super('simulated kill -9');
+        this.name = 'SimulatedProcessKill';
+      }
+    }
+    const killed = async (): Promise<never> => { throw new SimulatedProcessKill(); };
+
+    /**
+     * 进程在副作用落盘后、结果消息写入前被杀：批准的那次调用真跑完，之后这个进程的落盘
+     * （结果消息、run 收口）都不再发生。审批行的认领在工具执行之前就已经落库。
+     */
+    function killedAfterSideEffectPorts(): ParkedApprovalResumePorts {
+      return {
+        ...buildPorts(),
+        executeTool: async (toolInput: Parameters<LedgerToolExecutionPorts['executeTool']>[0]) => {
+          executions += 1;
+          approvalOperationAtDispatch = (await runs.get(runId))?.pendingOperations
+            ?.find((operation) => operation.operationId === `approval:${approvalId}`)?.status ?? null;
+          await executeRecoveredLedgerTool(toolInput);
+          return killed();
+        },
+        persistToolMessage: killed,
+        durableRunRepository: { closeParkedWaitingRunForSession: killed } as unknown as DurableRunRepository,
+      };
+    }
+
+    /** 周报起始内容 + 批准的那条追加命令（与真跑同一个形状：echo … >> 文件）。 */
+    function seedWeeklyReport(): { reportPath: string; appendedReport: string } {
+      const reportPath = path.join(workspace, reportRelativePath);
+      writeFileSync(reportPath, '# 周报\n');
+      const line = '本周进展：重启后批准的停车审批已能真正执行';
+      seedParkedApprovalRow('Bash', { command: `echo "${line}" >> "${reportPath}"` }, 'command');
+      return { reportPath, appendedReport: `# 周报\n${line}\n` };
+    }
+
+    it('run 上有 waiting 的 approval 操作：批准后进程被杀，下次启动恢复宿主不再执行第二次，停下等人工确认', async () => {
+      await seedRunningApprovalRun(true);
+      const { reportPath, appendedReport } = seedWeeklyReport();
+      // 重启 #1：审批仍 pending → 恢复同一张审批卡，run 停在 waiting，不续跑。
+      expect(engineResult(await boot({ now: 2_010 }))).toMatchObject({
+        handler: 'native_production',
+        status: 'observing',
+        reason: 'restore_same_approval',
+      });
+      expect(approvals.getById(approvalId)?.status).toBe('pending');
+
+      await resume('allow', killedAfterSideEffectPorts());
+      // 批准的那次调用真跑完，进程随即被杀：副作用在盘上，行已认领，台账里没有结果消息。
+      expect(approvals.getById(approvalId)).toMatchObject({ status: 'approved' });
+      expect(messages.filter((message) => message.role === 'tool')).toHaveLength(0);
+
+      // 重启 #2：新进程、同一份库，恢复宿主接手这条 run。
+      const secondBoot = await boot({ now: Date.now() + 1_000, owner: 'third-host' });
+
+      expect({
+        approvalOperationAtDispatch,
+        executions,
+        report: readFileSync(reportPath, 'utf8'),
+      }).toEqual({
+        // 栅栏先于副作用：派发时这条审批的操作已经不在 waiting
+        approvalOperationAtDispatch: 'unknown',
+        // 两次启动加起来，批准的那次调用只执行了一遍
+        executions: 1,
+        report: appendedReport,
+      });
+      expect(engineResult(secondBoot)).toMatchObject({
+        handler: 'native_production',
+        status: 'requires_review',
+        reason: 'approval_dispatch_outcome_unknown',
+      });
+      expect((await runs.get(runId))?.pendingOperations?.[0]).toMatchObject({
+        operationId: `approval:${approvalId}`,
+        status: 'unknown',
+        requiresHumanConfirmation: true,
+      });
+      expect(persisted).toHaveLength(0);
+    });
+
+    it('栅栏写不进去就不执行：工具一次都没跑，台账落失败结果', async () => {
+      await seedRunningApprovalRun(true);
+      const { reportPath } = seedWeeklyReport();
+      await boot({ now: 2_010 });
+      const kernel = kernelFor('second-host');
+      vi.spyOn(kernel, 'checkpoint').mockRejectedValue(new Error('disk full'));
+      second.configureDurableKernel(kernel);
+      const executeTool = vi.fn(executeRecoveredLedgerTool);
+
+      const outcome = await resume('allow', { ...buildPorts(), executeTool });
+
+      expect(executeTool).not.toHaveBeenCalled();
+      expect(readFileSync(reportPath, 'utf8')).toBe('# 周报\n');
+      expect(outcome).toEqual({ handled: true, status: 'denied', resultRef: null });
+      expect(persisted).toHaveLength(1);
+      expect(persisted[0].toolResults?.[0]).toMatchObject({
+        toolCallId,
+        success: false,
+        error: 'approval execution failed after restart: disk full',
+      });
+    });
+
+    it('现网原生形状（run 上没有 approval 操作、被启动收口停成 waiting + guard_halt）：同一崩溃窗口后重启，恢复派发器不进任何引擎处理器', async () => {
+      await seedProductionNativeRun();
+      const { reportPath, appendedReport } = seedWeeklyReport();
+
+      // 重启 #1：生产启动序 = hydrate（幸存行保持 pending，会话的 run 停靠 guard_halt）→ 清扫器。
+      const firstBoot = await boot({ now: 2_010, hydrate: true });
+      expect(approvals.getById(approvalId)?.status).toBe('pending');
+      expect(await runs.get(runId)).toMatchObject({ status: 'waiting', interruptCause: 'guard_halt' });
+      expect(engineResult(firstBoot)).toMatchObject({ handler: 'dispatcher', status: 'observing' });
+
+      await resume('allow', killedAfterSideEffectPorts());
+      expect(executions).toBe(1);
+      expect(readFileSync(reportPath, 'utf8')).toBe(appendedReport);
+
+      // 重启 #2：停靠的 run 被原样认领（不自动续跑），没有任何处理器碰它。
+      const secondBoot = await boot({ now: Date.now() + 1_000, owner: 'third-host', hydrate: true });
+
+      expect(executions).toBe(1);
+      expect(readFileSync(reportPath, 'utf8')).toBe(appendedReport);
+      expect(engineResult(secondBoot)).toMatchObject({ handler: 'dispatcher', status: 'observing' });
+      expect(await runs.get(runId)).toMatchObject({ status: 'waiting', interruptCause: 'guard_halt' });
+    });
+
+    it('run 还没被这个进程认领（旧租约未过期）：写不了栅栏，批准照常执行一次，并留痕说明这一笔没有栅栏', async () => {
+      await seedRunningApprovalRun(true);
+      const { reportPath, appendedReport } = seedWeeklyReport();
+      await boot({ now: 2_010 });
+
+      // 新进程已起、清扫器还没认领这条 run（旧租约未过期）的时候，用户点了批准。
+      second.clear();
+      resetApplicationRunRegistryForTests();
+      second = getApplicationRunRegistry();
+      second.configureDurableKernel(kernelFor('third-host'));
+      expect(second.hasDurableOwner(runId)).toBe(false);
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      try {
+        const outcome = await resume('allow');
+
+        expect(readFileSync(reportPath, 'utf8')).toBe(appendedReport);
+        expect(outcome).toMatchObject({ handled: true, status: 'executed' });
+        // 这一笔没有栅栏：approval 操作仍是 waiting（已知窗口，靠日志留痕）。
+        expect((await runs.get(runId))?.pendingOperations?.[0]).toMatchObject({
+          operationId: `approval:${approvalId}`,
+          status: 'waiting',
+        });
+        expect(stderr.mock.calls.some(([line]) => (
+          String(line).includes('Parked approval dispatch fence skipped: run not owned by this process')
+        ))).toBe(true);
+      } finally {
+        stderr.mockRestore();
+      }
+    });
+  });
+});

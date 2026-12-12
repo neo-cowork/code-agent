@@ -7,6 +7,8 @@ import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { DecisionSlot } from '../../../src/renderer/components/features/chat/DecisionSlot';
 import { SendButton } from '../../../src/renderer/components/features/chat/ChatInput/SendButton';
 import {
+  isParkedForUser,
+  shouldShowParkedNotice,
   suppressLegacyInterruptionDecision,
   useDurableContinueVisible,
   useGuardedDurableContinue,
@@ -161,5 +163,63 @@ describe('parked continue projection in the composer', () => {
     view.rerender(<ParkedComposer turnActive={true} />);
     expect(screen.queryByTestId('continue-run-button')).toBeNull();
     expect(screen.queryByTestId('stream-interruption-decision')).toBeNull();
+  });
+});
+
+describe('quotaWait hides duplicate composer Abandon/Continue', () => {
+  const quotaResume = { mode: 'continue' as const, canContinue: true, quotaWait: { dueAt: 1, duePassed: false } };
+  const parkedResume = { mode: 'continue' as const, canContinue: true, interruptCause: 'user_stop' };
+  const envResume = {
+    mode: 'continue' as const,
+    canContinue: true,
+    interruptCause: 'env_blocked',
+    envBlocked: { class: 'perm_automation' as const, target: 'calendar', toolCallId: 'c1' },
+  };
+
+  beforeEach(() => {
+    useSessionStore.setState({ loadSessions: vi.fn(async () => undefined) } as never);
+  });
+
+  function WiredSend({ resume, turnActive }: { resume: typeof quotaResume | typeof parkedResume | typeof envResume; turnActive: boolean }) {
+    const show = useDurableContinueVisible(resume, turnActive);
+    return (
+      <SendButton
+        hasContinuation={show}
+        canAbandon={isParkedForUser(resume, turnActive)}
+        isProcessing={turnActive}
+        onContinue={() => undefined}
+        onAbandon={() => undefined}
+        onStop={() => undefined}
+      />
+    );
+  }
+
+  it('quotaWait makes parked predicates false and renders no continue-run controls', () => {
+    expect(isParkedForUser(quotaResume, false)).toBe(false);
+    expect(shouldShowParkedNotice(quotaResume, false)).toBe(false);
+    expect(renderHook(() => useDurableContinueVisible(quotaResume, false)).result.current).toBe(false);
+    render(<WiredSend resume={quotaResume} turnActive={false} />);
+    expect(screen.queryByTestId('continue-run-control')).toBeNull();
+    expect(screen.queryByTestId('abandon-run-button')).toBeNull();
+    expect(screen.queryByTestId('continue-run-button')).toBeNull();
+  });
+
+  it('ordinary parked runs and env_blocked keep the parked notice predicate and composer controls', () => {
+    expect(isParkedForUser(parkedResume, false)).toBe(true);
+    expect(shouldShowParkedNotice(parkedResume, false)).toBe(true);
+    expect(renderHook(() => useDurableContinueVisible(parkedResume, false)).result.current).toBe(true);
+    const parked = render(<WiredSend resume={parkedResume} turnActive={false} />);
+    expect(screen.getByTestId('continue-run-control')).toBeTruthy();
+    expect(screen.getByTestId('abandon-run-button')).toBeTruthy();
+    expect(screen.getByTestId('continue-run-button')).toBeTruthy();
+    parked.unmount();
+
+    expect(isParkedForUser(envResume, false)).toBe(true);
+    expect(shouldShowParkedNotice(envResume, false)).toBe(true);
+    expect(renderHook(() => useDurableContinueVisible(envResume, false)).result.current).toBe(false);
+    render(<WiredSend resume={envResume} turnActive={false} />);
+    expect(screen.getByTestId('continue-run-control')).toBeTruthy();
+    expect(screen.getByTestId('abandon-run-button')).toBeTruthy();
+    expect(screen.queryByTestId('continue-run-button')).toBeNull();
   });
 });

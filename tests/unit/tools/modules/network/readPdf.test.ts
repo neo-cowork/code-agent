@@ -25,17 +25,31 @@ vi.mock('fs/promises', () => ({
 }));
 
 const getApiKeyMock = vi.fn();
+const getSettingsMock = vi.fn();
 const execFileMock = vi.fn();
 
 vi.mock('../../../../../src/host/services', () => ({
-  getConfigService: () => ({ onSettingsUpdated: vi.fn(), getApiKey: getApiKeyMock }),
+  getConfigService: () => ({
+    onSettingsUpdated: vi.fn(),
+    getApiKey: getApiKeyMock,
+    getSettings: getSettingsMock,
+  }),
 }));
+
+const FREE_VISION = 'meta/muse-ember-1.1:free';
+function openRouterSettings(openrouter: Record<string, unknown> | undefined) {
+  return { models: { providers: { openrouter } } };
+}
+const freeVisionOnly = {
+  enabled: true,
+  models: { [FREE_VISION]: { enabled: true, supportsVision: true, capabilities: ['general', 'vision'] } },
+};
 
 vi.mock('node:child_process', () => ({
   execFile: (...args: unknown[]) => execFileMock(...args),
 }));
 
-import { readPdfModule } from '../../../../../src/host/tools/modules/network/readPdf';
+import { readPdfModule, pickPdfVisionModel } from '../../../../../src/host/tools/modules/network/readPdf';
 import { isDeliverableArtifact } from '../../../../../src/shared/contract/artifactRoleRegistry';
 import { collectToolArtifactsFromMetadata } from '../../../../../src/shared/contract/artifactBlob';
 
@@ -75,6 +89,8 @@ beforeEach(() => {
   readFileMock.mockReset();
   statMock.mockReset();
   getApiKeyMock.mockReset();
+  getSettingsMock.mockReset();
+  getSettingsMock.mockReturnValue(openRouterSettings(freeVisionOnly));
   execFileMock.mockReset();
   fetchMock.mockReset();
 
@@ -357,6 +373,57 @@ describe('readPdfModule (native)', () => {
       const result = await run({ file_path: '/abs/doc.pdf' });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.code).toBe('NETWORK_ERROR');
+    });
+  });
+
+  describe('model choice (no silent paid calls)', () => {
+    const PAID_CATALOG_IDS = [
+      'google/gemini-3-flash-preview', 'google/gemini-3-pro-preview', 'google/gemma-3n-e2b-it:free',
+      'anthropic/claude-opus-4.5', 'anthropic/claude-sonnet-4.5', 'anthropic/claude-haiku-4.5',
+      'openai/gpt-5.2', 'openai/gpt-5.2-codex', 'meta-llama/llama-3.3-70b-instruct:free',
+      'meta-llama/llama-4-maverick', 'deepseek/deepseek-v3.2', 'deepseek/deepseek-r1-0528:free',
+    ];
+
+    it('falls back to local text when the key exists but no OpenRouter vision model is enabled', async () => {
+      getApiKeyMock.mockReturnValue('sk-test-key');
+      getSettingsMock.mockReturnValue(openRouterSettings({ enabled: false }));
+      execFileMock.mockImplementation((
+        _bin: string, _args: string[], _opts: unknown,
+        cb: (err: Error | null, stdout?: string) => void,
+      ) => cb(null, 'local text'));
+      const result = await run({ file_path: '/abs/doc.pdf' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.output).toContain('本地文本抽取');
+    });
+
+    it('uses the enabled free vision model with the free cloudflare-ai parser', async () => {
+      getApiKeyMock.mockReturnValue('sk-test-key');
+      fetchMock.mockResolvedValue(makeJsonResponse({ choices: [{ message: { content: 'ok' } }] }));
+      const result = await run({ file_path: '/abs/doc.pdf' });
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+      expect(body.model).toBe(FREE_VISION);
+      expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
+      if (result.ok) expect(result.output).toContain(FREE_VISION);
+    });
+
+    it('prefers a :free vision model over an enabled paid one', () => {
+      expect(pickPdfVisionModel({
+        enabled: true,
+        models: {
+          'paid/vision': { enabled: true, supportsVision: true },
+          [FREE_VISION]: { enabled: true, supportsVision: true },
+        },
+      } as never)).toBe(FREE_VISION);
+    });
+
+    it('never picks catalog models the user switched off', () => {
+      const off = Object.fromEntries(PAID_CATALOG_IDS.map((id) => [id, { enabled: false }]));
+      expect(pickPdfVisionModel({ enabled: true, models: off } as never)).toBeNull();
+      expect(pickPdfVisionModel({
+        enabled: true,
+        models: { ...off, 'nvidia/nemotron-3-ultra-550b-a55b:free': { enabled: true, supportsVision: false } },
+      } as never)).toBeNull();
     });
   });
 

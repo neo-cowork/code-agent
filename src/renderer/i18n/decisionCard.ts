@@ -4,7 +4,11 @@
 // 新增文案集中在这里——独立文件避免 zh.ts/en.ts 撞 max-lines(1000) 门。
 // ============================================================================
 
+import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
+import { PermissionRequestReason, permissionReasonText } from '@shared/contract/permission';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
+
+const handbackZh: Record<keyof typeof NL_RULE_K2_TEXT.card, string> = NL_RULE_K2_TEXT.card;
 
 export const decisionCardZh = {
   decisionCard: {
@@ -18,6 +22,7 @@ export const decisionCardZh = {
     dangerCopy: '这是一个危险命令',
     dangerDefaultReason: '此操作可能导致数据丢失或系统损坏，请仔细确认后再执行。',
     permission: {
+      handback: handbackZh,
       remainingCount: '还有 {count} 项',
       questionFileRead: '允许读取 {target}？',
       questionFileWrite: '允许写入 {target}？',
@@ -51,6 +56,11 @@ export const decisionCardZh = {
       consequenceFolderReadWrite: '将查看和修改文件夹 {target} 中的文件。',
       consequenceFolderUnknown: '将访问文件夹 {target} 中的文件。',
       reasonLine: '原因：{reason}',
+      fullAccessReasons: {
+        [PermissionRequestReason.FileWriteOutsideHome]: '这会写入你的个人文件夹以外的位置。完全访问权限仍会在写入前询问你。',
+        [PermissionRequestReason.ProtectedSettingsWrite]: '这会更改关系到 Neo 设置和权限安全的文件。完全访问权限仍会在更改前询问你。',
+        [PermissionRequestReason.OutboundSend]: '这会向他人或外部服务发送信息。完全访问权限仍会在发送前询问你。',
+      },
       consequenceReadOutside: '只读取 {target}，不会修改。',
       detailWebText: '内容',
       detailWebTarget: '目标元素',
@@ -99,6 +109,22 @@ export const decisionCardZh = {
       calendarReadSeparator: '；',
       calendarReadCalendar: '日历：{name}',
       calendarReadAllCalendars: '日历：所有日历',
+      // sleep_until / wake_on / wake_on_event 的审批卡：{when} 是本地时间或时长，{automation}/{event} 是自动化名
+      selfWake: {
+        titleTime: '到时间回到这个对话继续',
+        titleJob: '等自动化跑完再继续',
+        titleEvent: '等自动化报告后再继续',
+        questionAt: '让 Neo 在 {when} 左右回到这个对话接着做？',
+        questionIn: '让 Neo {when}后回到这个对话接着做？',
+        questionTime: '让 Neo 到时间回到这个对话接着做？',
+        questionJob: '让 Neo 等「{automation}」跑完后回到这个对话接着做？',
+        questionJobUnnamed: '让 Neo 等这个自动化跑完后回到这个对话接着做？',
+        questionEvent: '让 Neo 等「{event}」下次跑完或报告后回到这个对话接着做？',
+        consequenceTime: 'Neo 开着的时候会按时回来；在那之前你在这个对话里发新消息，这次定时唤醒就会取消。',
+        consequenceAutomation: '自动化跑完后 Neo 会回来接着做（Neo 开着的时候）；你中途发消息不会取消这次等待。',
+        reasonLabel: '回来后要做的事',
+        automationLabel: '等的自动化',
+      },
       calendarReadScopeCalendars: '范围：你的日历列表',
       titleSubtask: '启动子任务',
       questionSubtask: '允许启动这个子任务？',
@@ -425,6 +451,15 @@ export const decisionCardEn: typeof decisionCardZh = {
     dangerCopy: 'This is a dangerous command',
     dangerDefaultReason: 'This operation may cause data loss or system damage. Confirm carefully before proceeding.',
     permission: {
+      handback: {
+        title: 'Your rule leaves this step to you',
+        question: 'Your rule says you’ll do this step yourself. How would you like to proceed?',
+        userDidIt: 'I did it, continue',
+        userDidItDesc: 'Tell Neo you did this step so it can continue without retrying it',
+        letNeoOnce: 'Let Neo do it this once',
+        letNeoOnceDesc: 'Neo does this step once and your rule stays in place',
+        note: 'The task continues with either choice.',
+      },
       remainingCount: '{count} more',
       questionFileRead: 'Allow reading {target}?',
       questionFileWrite: 'Allow writing {target}?',
@@ -458,6 +493,11 @@ export const decisionCardEn: typeof decisionCardZh = {
       consequenceFolderReadWrite: 'Will view and change files in {target}.',
       consequenceFolderUnknown: 'Will access files in {target}.',
       reasonLine: 'Reason: {reason}',
+      fullAccessReasons: {
+        [PermissionRequestReason.FileWriteOutsideHome]: permissionReasonText(PermissionRequestReason.FileWriteOutsideHome),
+        [PermissionRequestReason.ProtectedSettingsWrite]: permissionReasonText(PermissionRequestReason.ProtectedSettingsWrite),
+        [PermissionRequestReason.OutboundSend]: permissionReasonText(PermissionRequestReason.OutboundSend),
+      },
       consequenceReadOutside: 'Only reads {target}, will not modify.',
       detailWebText: 'Text',
       detailWebTarget: 'Target',
@@ -506,6 +546,21 @@ export const decisionCardEn: typeof decisionCardZh = {
       calendarReadSeparator: '; ',
       calendarReadCalendar: 'Calendar: {name}',
       calendarReadAllCalendars: 'Calendar: all calendars',
+      selfWake: {
+        titleTime: 'Come back to this chat later',
+        titleJob: 'Continue after an automation finishes',
+        titleEvent: 'Continue when an automation reports',
+        questionAt: 'Let Neo come back to this chat around {when} and continue?',
+        questionIn: 'Let Neo come back to this chat in {when} and continue?',
+        questionTime: 'Let Neo come back to this chat at the set time and continue?',
+        questionJob: 'Let Neo come back to this chat after “{automation}” finishes?',
+        questionJobUnnamed: 'Let Neo come back to this chat after this automation finishes?',
+        questionEvent: 'Let Neo come back to this chat after “{event}” next finishes or reports?',
+        consequenceTime: 'Neo comes back at that time while it is running. A new message from you in this chat before then cancels this wake-up.',
+        consequenceAutomation: 'Neo comes back after the automation finishes, while it is running. Messages you send in the meantime do not cancel this wait.',
+        reasonLabel: 'What Neo will do then',
+        automationLabel: 'Automation',
+      },
       calendarReadScopeCalendars: 'Scope: your list of calendars',
       titleSubtask: 'Start a sub-task',
       questionSubtask: 'Allow starting this sub-task?',
@@ -816,3 +871,10 @@ export const decisionCardEn: typeof decisionCardZh = {
     },
   },
 };
+
+export function fullAccessReasonText(
+  reasonCode: PermissionRequestReason | undefined,
+  copy: Partial<Record<PermissionRequestReason, string>>,
+): string | undefined {
+  return reasonCode ? copy[reasonCode] : undefined;
+}

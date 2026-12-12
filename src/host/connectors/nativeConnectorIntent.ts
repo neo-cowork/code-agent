@@ -93,8 +93,8 @@ function connectorIntent(input: NativeConnectorIntentInput): string[] {
 /**
  * 意图 × 启用 × 就绪 → 连接器工具名（core 工具除外，它们本就常驻）。
  * 无意图命中时零副作用（不触 configService/registry），无关轮次的前缀缓存不受影响。
- * unchecked（重启后未探测）仍算可用。未启用、未注册或 Reminders 授权被拒时，
- * 只放读工具，让用户拿到对应的连接器指引。
+ * unchecked（重启后未探测）仍算可用。未启用、未注册，或 Reminders/Mail 授权被拒
+ * （以及 Mail 上次探测超时）时，只放读工具，让调用方刷新状态或拿到对应连接器指引。
  */
 export function getNativeConnectorToolNamesForIntent(input: NativeConnectorIntentInput): string[] {
   const matched = connectorIntent(input);
@@ -133,7 +133,10 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
     }
     const status = connector.getCachedStatus?.();
     const readiness = status?.readiness;
-    if (connectorId === 'reminders' && readiness === 'failed' && status?.errorCode === 'not_authorized') {
+    if (
+      (connectorId === 'reminders' && readiness === 'failed' && status?.errorCode === 'not_authorized')
+      || (connectorId === 'mail' && readiness === 'failed' && (status?.errorCode === 'not_authorized' || status?.detailCode === 'timeout'))
+    ) {
       exposeReadToolOnly(connectorId);
       continue;
     }
