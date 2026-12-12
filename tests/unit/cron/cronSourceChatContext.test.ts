@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import os from 'os';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -14,9 +15,14 @@ import { CRON_SOURCE_CHAT_CONTEXT } from '../../../src/shared/constants';
 import { stripCronPromptDecoration } from '../../../src/shared/cronRunMessage';
 import type { createLogger } from '../../../src/host/services/infra/logger';
 
+type RecordedSql = { sql: string; params: unknown[] };
+
 const state = vi.hoisted(() => ({
   db: null as InstanceType<typeof Database> | null,
   sessionRepo: null as SessionRepository | null,
+  coreDb: null as DatabaseService | null,
+  sqlRecording: false,
+  sqlLog: [] as RecordedSql[],
   currentUserId: null as string | null,
   currentSessionId: null as string | null,
   createdSessions: [] as Array<Record<string, unknown>>,
@@ -36,20 +42,10 @@ vi.mock('../../../src/host/platform', async (importOriginal) => ({
   broadcastToRenderer: vi.fn(),
 }));
 
-vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => ({
-    getDb: () => state.db,
-    getSession: (sessionId: string, options?: { includeDeleted?: boolean; userId?: string | null }) =>
-      state.sessionRepo!.getSession(sessionId, options),
-    getMessages: (sessionId: string, limit?: number, offset?: number) =>
-      state.sessionRepo!.getMessages(sessionId, limit, offset),
-    getRecentMessages: (sessionId: string, count: number) =>
-      state.sessionRepo!.getRecentMessages(sessionId, count),
-    getRecentConversationalMessages: (sessionId: string, limit: number) =>
-      state.sessionRepo!.getRecentConversationalMessages(sessionId, limit),
-    addMessage: (sessionId: string, message: Message) =>
-      state.sessionRepo!.addMessage(sessionId, message),
-  }),
+// Real DatabaseService (production wrappers) over the per-test in-memory better-sqlite3 connection.
+vi.mock('../../../src/host/services/core/databaseService', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/services/core/databaseService')>()),
+  getDatabase: () => state.coreDb,
 }));
 
 vi.mock('../../../src/host/services/auth/authService', () => ({
@@ -171,6 +167,7 @@ vi.mock('../../../src/host/task', () => ({
   }),
 }));
 
+import { DatabaseService } from '../../../src/host/services/core/databaseService';
 import { executeCronAgentAction, type CronAgentActionHost } from '../../../src/host/cron/cronAgentAction';
 import type { CronAgentActionResult } from '../../../src/host/cron/cronNormalizers';
 import { CronService } from '../../../src/host/cron/cronService';
@@ -202,6 +199,66 @@ function makeDefinition(overrides: Partial<CronJobDefinition> = {}, prompt = '�
   };
 }
 
+const RECORDED_STATEMENT_METHODS = new Set<PropertyKey>(['run', 'get', 'all', 'iterate']);
+
+/**
+ * Wrap db.prepare / db.exec so every statement the cron path executes is logged with its bound
+ * parameters (installed before any repository prepares a statement, so cached statements are covered).
+ */
+function installSqlRecorder(db: InstanceType<typeof Database>): void {
+  const prepare = db.prepare.bind(db);
+  const exec = db.exec.bind(db);
+  db.prepare = ((source: string) => {
+    const statement = prepare(source);
+    let boundParams: unknown[] = [];
+    const proxy: typeof statement = new Proxy(statement, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          if (prop === 'bind') boundParams = args;
+          if (RECORDED_STATEMENT_METHODS.has(prop) && state.sqlRecording) {
+            state.sqlLog.push({ sql: source, params: args.length > 0 ? args : boundParams });
+          }
+          const result = (value as (...callArgs: unknown[]) => unknown).apply(target, args);
+          return result === target ? proxy : result;
+        };
+      },
+    });
+    return proxy;
+  }) as unknown as typeof db.prepare;
+  db.exec = ((source: string) => {
+    if (state.sqlRecording) state.sqlLog.push({ sql: source, params: [] });
+    exec(source);
+    return db;
+  }) as unknown as typeof db.exec;
+}
+
+function flattenSqlParams(params: unknown[]): unknown[] {
+  return params.flatMap((param) => {
+    if (Array.isArray(param)) return param;
+    if (param && typeof param === 'object' && !Buffer.isBuffer(param)) return Object.values(param);
+    return [param];
+  });
+}
+
+/** A recorded statement touches `messages` for a session when it names the table and binds (or inlines) that id. */
+function touchesMessagesFor(entry: RecordedSql, sessionId: string): boolean {
+  if (!/\bmessages\b/i.test(entry.sql)) return false;
+  return entry.sql.includes(sessionId) || flattenSqlParams(entry.params).includes(sessionId);
+}
+
+async function recordSql<T>(run: () => Promise<T>): Promise<{ value: T; log: RecordedSql[] }> {
+  state.sqlLog = [];
+  state.sqlRecording = true;
+  try {
+    const value = await run();
+    return { value, log: [...state.sqlLog] };
+  } finally {
+    state.sqlRecording = false;
+  }
+}
+
 function makeHost(delivered: Array<{ result: unknown; executionId?: string }>): CronAgentActionHost {
   return {
     loadJob: () => undefined,
@@ -216,6 +273,9 @@ function makeHost(delivered: Array<{ result: unknown; executionId?: string }>): 
 describe('cron source-chat context (bounded read, isolation, and deleted/archived privacy)', () => {
   beforeEach(() => {
     const db = new Database(':memory:');
+    state.sqlRecording = false;
+    state.sqlLog = [];
+    installSqlRecorder(db);
     db.pragma('foreign_keys = ON');
     const logger = {
       debug: vi.fn(),
@@ -228,8 +288,11 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     applySessionAutomationsNullableSourceMigration(db);
     applyConversationBranchSchema(db, { backfillLegacy: false });
     const repo = new SessionRepository(db);
+    const coreDb = new DatabaseService(os.tmpdir());
+    Object.assign(coreDb as unknown as Record<string, unknown>, { db, sessionRepo: repo });
     state.db = db;
     state.sessionRepo = repo;
+    state.coreDb = coreDb;
     state.currentUserId = null;
     state.currentSessionId = null;
     state.createdSessions = [];
@@ -249,6 +312,8 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     state.getMessagesSpy?.mockRestore();
     state.getRecentMessagesSpy?.mockRestore();
     state.getRecentConversationalMessagesSpy?.mockRestore();
+    state.sqlRecording = false;
+    state.coreDb = null;
     state.db?.close();
   });
 
@@ -765,6 +830,139 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
       expect(queryUpdatedAt('svc-source-deleted')).toBe(deletedUpdatedBefore);
       expect((deletedExec.result as CronAgentActionResult | undefined)?.digest?.summary).toContain('来源对话已不可用');
       expect(getSessionAutomationService().getBySourceRef('cron', deletedJob.id)?.resultSessionId).toBe(deletedExec.sessionId);
+    } finally {
+      await cronService.shutdown();
+    }
+  });
+
+  it('④ CronService.triggerJob over real SQLite: only the LIMIT excerpt query touches a 240-message source chat, and archived, deleted, or unresolvable sources touch zero source message rows', async () => {
+    const SOURCE = 'sql-source-long';
+    const DELETED_SOURCE = 'sql-source-deleted';
+    const OTHER_OWNER_SOURCE = 'sql-source-other-owner';
+    const MISSING_SOURCE = 'sql-source-missing';
+    const TOTAL = 240;
+    const countSourceRows = (sessionId: string) => (state.db!.prepare(
+      'SELECT COUNT(*) AS n FROM messages WHERE session_id = ?',
+    ).get(sessionId) as { n: number }).n;
+    const seedLongConversation = (sessionId: string, total: number, marker: string, userId?: string) => {
+      seedSourceSession(sessionId, { userId });
+      for (let i = 1; i <= total; i += 1) {
+        const content = i === total - 1
+          ? `下期选题一：本地优先 AI 笔记 [[${marker}_TOPIC_A]]`
+          : i === total
+            ? `下期选题二：小团队周报摘要 [[${marker}_TOPIC_B]]`
+            : `较早的第 ${i} 条讨论 [[${marker}_TURN_${i}]]`;
+        addSourceMessage(sessionId, { id: `${sessionId}-${i}`, role: i % 2 === 1 ? 'user' : 'assistant', content, timestamp: 10_000 + i });
+      }
+    };
+    // Every statement naming `messages` must be scoped to an allowed session id: no unscoped history scans.
+    const expectMessagesStatementsScopedTo = (log: RecordedSql[], allowedSessionIds: string[]) => {
+      for (const entry of log.filter((item) => /\bmessages\b/i.test(item.sql))) {
+        const params = flattenSqlParams(entry.params);
+        expect(allowedSessionIds.some((id) => params.includes(id)), entry.sql).toBe(true);
+      }
+    };
+    const cronService = new CronService();
+    const createSourceChatJob = (sourceSessionId: string, name: string) => cronService.createJob({
+      name,
+      scheduleType: 'cron',
+      schedule: { type: 'cron', expression: '0 9 * * *' },
+      runsOn: 'local',
+      action: {
+        type: 'agent',
+        agentType: 'default',
+        prompt: '每天 9 点把我们刚才聊的选题再查一遍新进展',
+        context: { sourceSessionId },
+      },
+      enabled: true,
+      metadata: { sourceSessionId, createdVia: 'slash_schedule' },
+    });
+
+    seedLongConversation(SOURCE, TOTAL, 'LIVE');
+    expect(countSourceRows(SOURCE)).toBe(TOTAL);
+    sessionManagerStub.getSession.mockClear();
+    try {
+      const job = await createSourceChatJob(SOURCE, '长对话选题追踪');
+      // Baseline after creation (the creation notice is written when the task is set up, not by runs).
+      const sourceRowsBeforeRuns = countSourceRows(SOURCE);
+
+      // (a) Live source: the bounded excerpt query is the only statement touching the source's messages.
+      const live = await recordSql(() => cronService.triggerJob(job.id));
+      const liveExec = live.value;
+      if (!liveExec?.sessionId) throw new Error('expected a live execution with a run session');
+      expect(liveExec.status).toBe('completed');
+      expect(liveExec.sessionId).not.toBe(SOURCE);
+      const liveSourceTouches = live.log.filter((entry) => touchesMessagesFor(entry, SOURCE));
+      expect(liveSourceTouches).toHaveLength(1);
+      expect(liveSourceTouches[0].sql).toMatch(/\bLIMIT\s+\?/i);
+      expect(liveSourceTouches[0].sql).toMatch(/ORDER BY timestamp DESC, rowid DESC/);
+      expect(liveSourceTouches[0].sql).toContain("role IN ('user', 'assistant')");
+      expect(flattenSqlParams(liveSourceTouches[0].params)).toEqual([SOURCE, CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES]);
+      // Availability check + run-session initialization resolve the source from the sessions row alone.
+      const liveSourceRowLookups = live.log.filter((entry) =>
+        /\bFROM sessions\b/i.test(entry.sql) && flattenSqlParams(entry.params).includes(SOURCE));
+      expect(liveSourceRowLookups.length).toBeGreaterThanOrEqual(2);
+      for (const lookup of liveSourceRowLookups) {
+        expect(lookup.sql).not.toMatch(/\bmessages\b/i);
+        expect(lookup.sql).toMatch(/\bLIMIT 1\b/);
+      }
+      expectMessagesStatementsScopedTo(live.log, [SOURCE, liveExec.sessionId]);
+      const livePrompt = state.sentPrompts.at(-1) ?? '';
+      expect(livePrompt).toContain('[[LIVE_TOPIC_A]]');
+      expect(livePrompt).toContain('[[LIVE_TOPIC_B]]');
+      expect(livePrompt).toContain(`[[LIVE_TURN_${TOTAL - CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES + 1}]]`);
+      expect(livePrompt).not.toContain(`[[LIVE_TURN_${TOTAL - CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES}]]`);
+      expect(state.sessionRepo!.getSession(liveExec.sessionId)?.readOnly).toBe(true);
+      expect(countSourceRows(SOURCE)).toBe(sourceRowsBeforeRuns);
+
+      // (b)+(c) Archived source: zero statements touch its messages; the run completes with the notice.
+      state.sessionRepo!.archiveSession(SOURCE);
+      const archived = await recordSql(() => cronService.triggerJob(job.id));
+      const archivedExec = archived.value;
+      if (!archivedExec?.sessionId) throw new Error('expected an archived-source execution with a run session');
+      expect(archivedExec.status).toBe('completed');
+      expect(archived.log.filter((entry) => touchesMessagesFor(entry, SOURCE))).toEqual([]);
+      expectMessagesStatementsScopedTo(archived.log, [archivedExec.sessionId]);
+      expect((archivedExec.result as CronAgentActionResult | undefined)?.digest?.summary).toContain('来源对话已不可用');
+      expect(state.sentPrompts.at(-1)).not.toContain('[[LIVE_TOPIC_A]]');
+      expect(state.sentPrompts.at(-1)).not.toContain('<source_conversation>');
+      expect(state.sessionRepo!.getMessages(archivedExec.sessionId)
+        .some((message) => message.metadata?.cronSourceChatUnavailable === true && message.content.includes('来源对话已不可用'))).toBe(true);
+      expect(countSourceRows(SOURCE)).toBe(sourceRowsBeforeRuns);
+
+      // (b)+(c) Deleted source (a second long conversation): same zero-touch guarantee.
+      seedLongConversation(DELETED_SOURCE, 220, 'DELETED');
+      const deletedJob = await createSourceChatJob(DELETED_SOURCE, '已删长对话选题追踪');
+      const deletedRowsBeforeRun = countSourceRows(DELETED_SOURCE);
+      state.sessionRepo!.deleteSession(DELETED_SOURCE);
+      const deleted = await recordSql(() => cronService.triggerJob(deletedJob.id));
+      const deletedExec = deleted.value;
+      if (!deletedExec?.sessionId) throw new Error('expected a deleted-source execution with a run session');
+      expect(deletedExec.status).toBe('completed');
+      expect(deleted.log.filter((entry) => touchesMessagesFor(entry, DELETED_SOURCE))).toEqual([]);
+      expectMessagesStatementsScopedTo(deleted.log, [deletedExec.sessionId]);
+      expect((deletedExec.result as CronAgentActionResult | undefined)?.digest?.summary).toContain('来源对话已不可用');
+      expect(state.sentPrompts.at(-1)).not.toContain('[[DELETED_TOPIC_A]]');
+      expect(state.sentPrompts.at(-1)).not.toContain('<source_conversation>');
+      expect(countSourceRows(DELETED_SOURCE)).toBe(deletedRowsBeforeRun);
+
+      // (b)+(c) Lookup miss (row owned by someone else, or no row at all): unavailable, and no fallback
+      // to getSession or any message-loading API for that id.
+      seedLongConversation(OTHER_OWNER_SOURCE, 210, 'OTHER', 'someone-else');
+      for (const missedSource of [OTHER_OWNER_SOURCE, MISSING_SOURCE]) {
+        const missJob = await createSourceChatJob(missedSource, `查不到来源 ${missedSource}`);
+        const miss = await recordSql(() => cronService.triggerJob(missJob.id));
+        const missExec = miss.value;
+        if (!missExec?.sessionId) throw new Error(`expected a completed execution for ${missedSource}`);
+        expect(missExec.status).toBe('completed');
+        expect(miss.log.filter((entry) => touchesMessagesFor(entry, missedSource))).toEqual([]);
+        expectMessagesStatementsScopedTo(miss.log, [missExec.sessionId]);
+        expect((missExec.result as CronAgentActionResult | undefined)?.digest?.summary).toContain('来源对话已不可用');
+        expect(state.sentPrompts.at(-1)).not.toContain('[[OTHER_TOPIC_A]]');
+        expect(state.sentPrompts.at(-1)).not.toContain('<source_conversation>');
+      }
+      const sourceIds = [SOURCE, DELETED_SOURCE, OTHER_OWNER_SOURCE, MISSING_SOURCE];
+      expect(sessionManagerStub.getSession.mock.calls.filter(([id]) => sourceIds.includes(id))).toEqual([]);
     } finally {
       await cronService.shutdown();
     }

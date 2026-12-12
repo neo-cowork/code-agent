@@ -89,20 +89,22 @@ export function loadCronSourceChatContext(
   const sourceSessionId = cronSourceSessionIdFromDefinition(definition, action);
   if (!sourceSessionId) return undefined;
 
-  const userId = currentOwnerUserId();
-  let session: ReturnType<ReturnType<typeof getDatabase>['getSession']>;
+  // Availability is a `sessions`-row-only, owner-scoped lookup: no messages JOIN/COUNT over the
+  // source history. A miss (no row, or another owner's row), an archived/deleted row, or a failed
+  // read means unavailable; there is no fallback to getSession or any message-loading API.
+  let session: ReturnType<ReturnType<typeof getDatabase>['getOwnedSessionRow']>;
   try {
-    session = getDatabase().getSession(sourceSessionId, { userId });
+    session = getDatabase().getOwnedSessionRow(sourceSessionId, currentOwnerUserId());
   } catch (error) {
-    logger.warn('Could not read source session for cron context; continuing without source chat context', {
+    logger.warn('Could not read source session row for cron context; treating source chat as unavailable', {
       jobId: definition.id,
       sourceSessionId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return undefined;
+    return { kind: 'unavailable' };
   }
 
-  if (!session || session.status === 'archived') {
+  if (!session || session.isArchived || session.isDeleted) {
     return { kind: 'unavailable' };
   }
 

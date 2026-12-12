@@ -1425,6 +1425,10 @@ export class DatabaseService extends DurableRunDatabaseSupport {
     this.ensureDb();
     return this.sessionRepo.getSession(sessionId, options);
   }
+  getOwnedSessionRow(sessionId: string, userId: string | null): import('./repositories/SessionRepository').OwnedSessionRow | null {
+    this.ensureDb();
+    return this.sessionRepo.getOwnedSessionRow(sessionId, userId);
+  }
   listSessions(limit: number = 50, offset: number = 0, includeArchived: boolean = false, userId?: string | null): import('./repositories').StoredSession[] {
     this.ensureDb();
     return this.sessionRepo.listSessions(limit, offset, includeArchived, userId);
