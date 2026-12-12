@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { localizeBuiltinRole, localizeStoredMemberName } from '../../src/shared/localizeBuiltinRole';
+import {
+  formatRoleCadenceJobCopy,
+  isFactoryRoleCadenceDescription,
+  isFactoryRoleCadenceName,
+  localizeBuiltinRole,
+  localizeStoredBuiltinRoleName,
+  localizeStoredMemberName,
+} from '../../src/shared/localizeBuiltinRole';
 
 describe('localizeBuiltinRole', () => {
   it('shows pinyin name and English profession for built-in experts in en', () => {
@@ -47,5 +54,44 @@ describe('localizeBuiltinRole', () => {
     expect(localizeStoredMemberName('牧之', 'en')).toBe('Muzhi');
     expect(localizeStoredMemberName('资深产品经理', 'zh')).toBe('资深产品经理');
     expect(localizeStoredMemberName('我的助手', 'en')).toBe('我的助手');
+  });
+
+  it('maps stored built-in role names bidirectionally and leaves custom names untouched', () => {
+    expect(localizeStoredBuiltinRoleName('牧之', 'en')).toBe('Muzhi');
+    expect(localizeStoredBuiltinRoleName('知微', 'en')).toBe('Zhiwei');
+    expect(localizeStoredBuiltinRoleName('数据分析师', 'en')).toBe('Zhiwei');
+    expect(localizeStoredBuiltinRoleName('Muzhi', 'zh')).toBe('牧之');
+    expect(localizeStoredBuiltinRoleName('Zhiwei', 'zh')).toBe('数据分析师');
+    expect(localizeStoredBuiltinRoleName('Researcher', 'zh')).toBe('研究员');
+    expect(localizeStoredBuiltinRoleName('我的助手', 'en')).toBe('我的助手');
+    expect(localizeStoredBuiltinRoleName('CustomBot', 'zh')).toBe('CustomBot');
+    expect(localizeStoredBuiltinRoleName('toString', 'zh')).toBe('toString');
+    // Custom role whose id collides with a built-in English name is not remapped to the built-in zh role
+    expect(localizeStoredBuiltinRoleName('Researcher', 'zh', 'Researcher')).toBe('Researcher');
+    expect(localizeStoredBuiltinRoleName('Researcher', 'zh', '研究员')).toBe('研究员');
+  });
+
+  it('formats canonical role cadence job copy and identifies factory names/descriptions without clobbering edits', () => {
+    expect(formatRoleCadenceJobCopy('牧之', 'en')).toEqual({
+      name: '[Cadence] Muzhi',
+      description: 'Muzhi checks in on schedule and tells you when something is worth knowing',
+    });
+    expect(formatRoleCadenceJobCopy('牧之', 'zh')).toEqual({
+      name: '[Cadence] 牧之',
+      description: '牧之 定时醒来巡检，有值得你知道的事再告诉你',
+    });
+    expect(isFactoryRoleCadenceName('[Cadence] 牧之', '牧之')).toBe(true);
+    expect(isFactoryRoleCadenceName('[Cadence] Muzhi', '牧之')).toBe(true);
+    expect(isFactoryRoleCadenceName('[Cadence] 牧之周报', '牧之')).toBe(false);
+    expect(isFactoryRoleCadenceDescription(undefined)).toBe(true);
+    expect(isFactoryRoleCadenceDescription('   ')).toBe(true);
+    expect(isFactoryRoleCadenceDescription('角色主动性：牧之 定时醒来巡检（内部文档）', '牧之')).toBe(true);
+    expect(isFactoryRoleCadenceDescription('牧之 定时醒来巡检，有值得你知道的事再告诉你', '牧之')).toBe(true);
+    expect(isFactoryRoleCadenceDescription('Muzhi checks in on schedule and tells you when something is worth knowing', '牧之')).toBe(true);
+    expect(isFactoryRoleCadenceDescription('只在工作日。牧之 定时醒来巡检，有值得你知道的事再告诉你', '牧之')).toBe(false);
+    expect(isFactoryRoleCadenceDescription('只在工作日。牧之 定时醒来巡检，有值得你知道的事再告诉你')).toBe(false);
+    expect(isFactoryRoleCadenceDescription('角色主动性：自定义备注', '牧之')).toBe(false);
+    expect(isFactoryRoleCadenceDescription('Custom user note', '牧之')).toBe(false);
+    expect(isFactoryRoleCadenceDescription('Muzhi checks in on schedule and tells you when something is worth knowing (edited)', '牧之')).toBe(false);
   });
 });
