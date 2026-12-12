@@ -269,14 +269,26 @@ describe('cron title display language', () => {
 });
 
 describe('scheduled run completed badge presentation', () => {
+  const ownSucceededExecution: CronJobExecution = {
+    id: 'exec-own',
+    jobId: 'job-1',
+    sessionId: 'sess-own',
+    status: 'completed',
+    scheduledAt: 1,
+    startedAt: 1,
+    completedAt: 2,
+    retryAttempt: 0,
+  };
+
   it.each([
     { originKind: 'cron' as const, sessionType: 'schedule' as const },
     { originKind: 'heartbeat' as const, sessionType: 'heartbeat' as const },
-  ])('enables showBadge for persisted completed automated run (%j) in zh and en', (identity) => {
+  ])('enables showBadge for persisted completed automated run (%j) whose own execution succeeded, in zh and en', (identity) => {
     const zhStatus = getSessionStatusPresentation({
       ...identity,
       sessionStatus: 'completed',
       messageCount: 4,
+      cronExecution: ownSucceededExecution,
       language: 'zh',
     });
     expect(zhStatus.kind).toBe('done');
@@ -287,11 +299,33 @@ describe('scheduled run completed badge presentation', () => {
       ...identity,
       sessionStatus: 'completed',
       messageCount: 4,
+      cronExecution: ownSucceededExecution,
       language: 'en',
     });
     expect(enStatus.kind).toBe('done');
     expect(enStatus.showBadge).toBe(true);
     expect(enStatus.label).toBe('Completed');
+  });
+
+  it.each([
+    { originKind: 'cron' as const, sessionType: 'schedule' as const },
+    { originKind: 'heartbeat' as const, sessionType: 'heartbeat' as const },
+  ])('keeps a persisted completed automated run (%j) neutral when its own execution was not resolved', (identity) => {
+    for (const language of ['zh', 'en'] as const) {
+      for (const cronExecution of [undefined, null]) {
+        const status = getSessionStatusPresentation({
+          ...identity,
+          sessionStatus: 'completed',
+          messageCount: 4,
+          cronExecution,
+          language,
+        });
+        expect(status.kind).toBe('done');
+        expect(status.showBadge).toBe(false);
+        expect(status.toneClassName).not.toContain('text-badge-success');
+        expect(getSidebarCronRunStatusLabel({ status, cronExecution, language })).toBeUndefined();
+      }
+    }
   });
 
   it('hides the completed badge when a scheduled run fell back to idle or is an ordinary chat', () => {
@@ -421,6 +455,71 @@ describe('scheduled run completed badge presentation', () => {
     expect(
       getSidebarCronRunStatusLabel({ status: cancelledStatus, cronExecution: cancelledExec, language: 'zh' }),
     ).toBeUndefined();
+  });
+
+  it("reads the run's own execution from executionsBySessionId and never borrows the job's latest run", () => {
+    const latestOtherRun: CronJobExecution = {
+      id: 'exec-latest',
+      jobId: 'job-1',
+      sessionId: 'sess-latest',
+      status: 'completed',
+      scheduledAt: 2,
+      startedAt: 2,
+      completedAt: 3,
+      retryAttempt: 0,
+    };
+    const ownFailed: CronJobExecution = {
+      id: 'exec-early',
+      jobId: 'job-1',
+      sessionId: 'sess-early',
+      status: 'failed',
+      scheduledAt: 1,
+      startedAt: 1,
+      completedAt: 2,
+      retryAttempt: 0,
+      error: 'delivery failed',
+    };
+    const earlySession = {
+      id: 'sess-early',
+      type: 'schedule' as const,
+      sourceRunId: 'exec-early',
+      origin: { kind: 'cron' as const, id: 'job-1' },
+    };
+
+    // 冷缓存：内存里只有同任务最近一次（别的会话）。
+    expect(findCronExecutionForSidebarSession(earlySession, { latestExecutions: { 'job-1': latestOtherRun } })).toBeUndefined();
+    expect(
+      findCronExecutionForSidebarSession(earlySession, {
+        executionsBySessionId: { 'sess-early': ownFailed },
+        latestExecutions: { 'job-1': latestOtherRun },
+      }),
+    ).toBe(ownFailed);
+    expect(
+      findCronExecutionForSidebarSession(earlySession, {
+        executionsBySessionId: { 'sess-early': null },
+        latestExecutions: { 'job-1': latestOtherRun },
+      }),
+    ).toBeUndefined();
+    // 同一次运行在另一份缓存里还停在 running：先认已收尾的那份。
+    const staleRunning: CronJobExecution = { ...ownFailed, status: 'running', completedAt: undefined, error: undefined };
+    expect(
+      findCronExecutionForSidebarSession(earlySession, {
+        executionsBySessionId: { 'sess-early': staleRunning },
+        executionsByJobId: { 'job-1': [ownFailed] },
+      }),
+    ).toBe(ownFailed);
+    expect(
+      getSessionStatusPresentation({
+        originKind: 'cron',
+        sessionType: 'schedule',
+        sessionStatus: 'completed',
+        language: 'en',
+        cronExecution: findCronExecutionForSidebarSession(earlySession, {
+          executionsBySessionId: { 'sess-early': ownFailed },
+          latestExecutions: { 'job-1': latestOtherRun },
+        }),
+      }),
+    ).toMatchObject({ kind: 'error', label: 'Error', showBadge: true });
   });
 
   it('matches cronExecution across latest/recent/history and ignores unlinked running placeholders', () => {

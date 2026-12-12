@@ -156,6 +156,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [menuOpen]);
+  const cronExecutionsBySessionId = useCronStore((state) => state.executionsBySessionId);
   const latestCronExecutions = useCronStore((state) => state.latestExecutions);
   const recentCronExecutions = useCronStore((state) => state.recentExecutions);
   const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
@@ -170,6 +171,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
     hasNeedsInputForSession,
     reviewItemsBySessionId,
     cronExecutionLookup: {
+      executionsBySessionId: cronExecutionsBySessionId,
       latestExecutions: latestCronExecutions,
       recentExecutions: recentCronExecutions,
       executionsByJobId: cronExecutionsByJobId,

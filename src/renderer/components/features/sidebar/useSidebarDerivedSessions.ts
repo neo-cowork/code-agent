@@ -22,6 +22,7 @@ import {
   matchesSessionStatusFilter,
 } from '../../../utils/sessionPresentation';
 import { findCronExecutionForSidebarSession } from './sidebarCronRunFolding';
+import { useSidebarCronRunOutcomes } from './useSidebarCronRunOutcomes';
 import { getSessionWaitingDetail } from '../../../utils/sessionNeedsInput';
 import { sortSidebarSessionsForRecovery } from '../../../utils/sidebarSessionOrdering';
 import { hasSessionDeliverySignals } from '../../../utils/sessionRecoveryHints';
@@ -137,17 +138,19 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   const pendingPermissionRequest = useAppStore((state) => state.pendingPermissionRequest);
   const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
   const queuedPermissionRequests = useAppStore((state) => state.queuedPermissionRequests);
+  const cronExecutionsBySessionId = useCronStore((state) => state.executionsBySessionId);
   const latestCronExecutions = useCronStore((state) => state.latestExecutions);
   const recentCronExecutions = useCronStore((state) => state.recentExecutions);
   const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
 
   const cronExecutionLookup = useMemo(
     () => ({
+      executionsBySessionId: cronExecutionsBySessionId,
       latestExecutions: latestCronExecutions,
       recentExecutions: recentCronExecutions,
       executionsByJobId: cronExecutionsByJobId,
     }),
-    [cronExecutionsByJobId, latestCronExecutions, recentCronExecutions],
+    [cronExecutionsByJobId, cronExecutionsBySessionId, latestCronExecutions, recentCronExecutions],
   );
 
   const backgroundSessionMap = useMemo(
@@ -250,6 +253,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       remoteSidebarSessions: remoteSearchSessions.filter((session) => !loadedIds.has(session.id) && shouldShow(session)),
     };
   }, [draftRevision, language, remoteSearchSessions, sessionRuntimes, sessions, sessionStates]);
+  // 定时运行每行的终态认它自己那次执行：列表一加载就按会话补齐执行记录（冷启动缓存里没有旧运行）。
+  useSidebarCronRunOutcomes(sessions, remoteSearchSessions);
 
   const searchableSessions = useMemo(
     () => sidebarSessions.filter((session) => session.status !== 'archived'),

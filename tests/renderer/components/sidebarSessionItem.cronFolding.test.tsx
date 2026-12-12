@@ -16,7 +16,9 @@ import { ArtifactThumbStrip } from '../../../src/renderer/components/TaskPanel/O
 import { TaskDashboardSummary } from '../../../src/renderer/components/TaskPanel/RunWorkbenchCards';
 import { MessageContent } from '../../../src/renderer/components/features/chat/MessageBubble/MessageContent';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { formatLocalDateTime } from '../../../src/renderer/utils/i18nTime';
+import type { CronJobExecution } from '../../../src/shared/contract/cron';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 
@@ -643,11 +645,28 @@ describe('hover titles never expose absolute local paths', () => {
 });
 
 describe('SidebarSessionItem scheduled run terminal badge', () => {
+  // 绿色完成只认这次运行自己的执行记录：夹具给该完成的运行配上它自己的成功执行。
+  const ownSucceeded = (sessionId: string): CronJobExecution => ({
+    id: `exec-${sessionId}`,
+    jobId: 'job-1',
+    sessionId,
+    status: 'completed',
+    scheduledAt: 1,
+    startedAt: 1,
+    completedAt: 2,
+    retryAttempt: 0,
+  });
+
+  afterEach(() => {
+    useCronStore.setState({ executionsBySessionId: {}, latestExecutions: {}, recentExecutions: [], executionsByJobId: {} });
+  });
+
   it.each([
     ['zh', '完成'],
     ['en', 'Done'],
   ] as const)('renders the inline completion badge in %s only for persisted completed scheduled runs', (language, expectedLabel) => {
     i18nState.language = language;
+    useCronStore.setState({ executionsBySessionId: { 'cron-done': ownSucceeded('cron-done') } });
     const completedCron = {
       ...session('cron-done', '[Schedule] 周会行动项', 10),
       type: 'schedule',
@@ -705,8 +724,36 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
     expect(screen.getByTestId('sidebar-session-cron-interrupted').querySelector('.bg-mark-warning\\/60')).toBeTruthy();
   });
 
+  it.each(['zh', 'en'] as const)('keeps a completed scheduled run neutral in %s when its own execution record is not resolved', (language) => {
+    i18nState.language = language;
+    // 只缓存了同一任务最近一次（别的会话）的执行；这次运行查过、没有自己的记录。
+    useCronStore.setState({
+      latestExecutions: { 'job-1': ownSucceeded('cron-latest-other') },
+      executionsBySessionId: { 'cron-unresolved': null },
+    });
+    renderGroup({
+      group: {
+        key: 'project:p1',
+        name: 'code-agent',
+        path: '/repo/code-agent',
+        paths: ['/repo/code-agent'],
+        projectId: 'p1',
+        isUncategorized: false,
+        sessions: [{ ...session('cron-unresolved', '[Schedule] 周会行动项', 10), type: 'schedule', status: 'completed' }],
+        latestActivityAt: 10,
+      },
+      sessionItemProps: sharedSessionProps({ cronRunAggregatesByTaskId: {} }),
+    });
+
+    const row = screen.getByTestId('sidebar-session-cron-unresolved');
+    expect(row.querySelector('[data-testid="sidebar-cron-run-completed"]')).toBeNull();
+    expect(row.querySelector('[data-testid="sidebar-cron-run-status-line"]')).toBeNull();
+    expect(row.innerHTML).not.toContain('text-badge-success');
+  });
+
   // ── 返修 2026-12-10：标签和 xN 开关留在行尾时，两次运行那一行的任务名被挤成首字片段 ──
   it('puts the completion badge and the history toggle on a status line under the title, not on the title row', () => {
+    useCronStore.setState({ executionsBySessionId: { 'a-new': ownSucceeded('a-new'), 'a-old': ownSucceeded('a-old') } });
     const job = (id: string, updatedAt: number) => ({
       ...session(id, '[Schedule] 周会行动项', updatedAt),
       type: 'schedule',

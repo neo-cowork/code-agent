@@ -128,6 +128,8 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
 }
 
 export interface CronExecutionLookupState {
+  /** host 按会话查到的「这次运行自己」的执行记录（cronStore.executionsBySessionId；null = 查过、没有）。 */
+  executionsBySessionId?: Record<string, CronJobExecution | null | undefined>;
   latestExecutions?: Record<string, CronJobExecution | null | undefined>;
   recentExecutions?: readonly CronJobExecution[];
   executionsByJobId?: Record<string, readonly CronJobExecution[] | undefined>;
@@ -158,9 +160,11 @@ export function findCronExecutionForSidebarSession(
     session.origin?.kind === 'cron' || session.origin?.kind === 'heartbeat'
       ? session.origin.id?.trim() || undefined
       : undefined;
+  const own = cronState.executionsBySessionId?.[session.id];
   const latest = cronJobId ? cronState.latestExecutions?.[cronJobId] : undefined;
   const history = cronJobId ? cronState.executionsByJobId?.[cronJobId] : undefined;
   const candidates: CronJobExecution[] = [];
+  if (own) candidates.push(own);
   if (latest) candidates.push(latest);
   if (cronState.recentExecutions?.length) {
     for (const item of cronState.recentExecutions) candidates.push(item);
@@ -178,17 +182,22 @@ export function findCronExecutionForSidebarSession(
       }
     }
   }
-  if (session.sourceRunId) {
-    const byRunId = candidates.find(
-      (execution) =>
+  // 只认这次运行自己的记录：按 sessionId，或按会话记下的 sourceRunId（还没绑定会话的 running/pending
+  // 占位快照不认）。同一任务别的运行（例如最近一次）绝不顶替。
+  const ownRuns = candidates.filter(
+    (execution) =>
+      execution.sessionId === session.id ||
+      (Boolean(session.sourceRunId) &&
         execution.id === session.sourceRunId &&
-        execution.status !== 'running' &&
-        execution.status !== 'pending' &&
-        (!execution.sessionId || execution.sessionId === session.id),
-    );
-    if (byRunId) return byRunId;
-  }
-  return candidates.find((execution) => execution.sessionId === session.id);
+        isSettledExecution(execution) &&
+        !execution.sessionId),
+  );
+  // 同一次运行可能同时躺在几份缓存里：先认已收尾的那份，别让停在 running 的旧快照盖住落定结果。
+  return ownRuns.find(isSettledExecution) ?? ownRuns[0];
+}
+
+function isSettledExecution(execution: CronJobExecution): boolean {
+  return execution.status !== 'running' && execution.status !== 'pending';
 }
 
 export function getSidebarCronRunStatusLabel(args: {
@@ -245,12 +254,6 @@ export function getSidebarCronRunStatusLabel(args: {
     }
     return undefined;
   }
-  if (status.kind === 'done' && status.showBadge) {
-    return {
-      testId: 'sidebar-cron-run-completed',
-      label: pack.outcomeWords.completed.badge.label,
-      className: 'text-badge-success bg-emerald-500/10',
-    };
-  }
+  // 没对上这次运行自己的执行记录（冷启动缓存未命中、记录已清理）：不给绿色完成，留空。
   return undefined;
 }

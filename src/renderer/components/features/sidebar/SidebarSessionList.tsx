@@ -107,6 +107,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
   const hasOlderSessions = useSessionStore((state) => state.hasOlderSessions);
   const isLoadingOlderSessions = useSessionStore((state) => state.isLoadingOlderSessions);
   const loadOlderSessions = useSessionStore((state) => state.loadOlderSessions);
+  const cronExecutionsBySessionId = useCronStore((state) => state.executionsBySessionId);
   const latestCronExecutions = useCronStore((state) => state.latestExecutions);
   const recentCronExecutions = useCronStore((state) => state.recentExecutions);
   const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
@@ -127,6 +128,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
         const sessionRuntime = sessionRuntimes.get(session.id);
         const backgroundSession = backgroundSessionMap.get(session.id);
         const cronExecution = findCronExecutionForSidebarSession(session, {
+          executionsBySessionId: cronExecutionsBySessionId,
           latestExecutions: latestCronExecutions,
           recentExecutions: recentCronExecutions,
           executionsByJobId: cronExecutionsByJobId,
@@ -193,6 +195,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
     [
       backgroundSessionMap,
       cronExecutionsByJobId,
+      cronExecutionsBySessionId,
       currentSessionId,
       hasNeedsInputForSession,
       latestCronExecutions,

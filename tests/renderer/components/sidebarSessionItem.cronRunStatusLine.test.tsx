@@ -44,11 +44,20 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   return { useI18n: () => ({ t: languages[locale.language], language: locale.language }) };
 });
 
-// 同理，cron store 也走可变的桩：被拒标签取 latestExecutions[jobId]。
-const cronStore = vi.hoisted(() => ({ latestExecutions: {} as Record<string, unknown> }));
+// 同理，cron store 也走可变的桩：被拒标签取 latestExecutions[jobId]；
+// 绿色完成只认这次运行自己的执行记录，取 executionsBySessionId[sessionId]。
+const cronStore = vi.hoisted(() => ({
+  latestExecutions: {} as Record<string, unknown>,
+  executionsBySessionId: {} as Record<string, unknown>,
+}));
 vi.mock('../../../src/renderer/stores/cronStore', () => ({
   useCronStore: (selector?: (state: Record<string, unknown>) => unknown) => {
-    const state = { latestExecutions: cronStore.latestExecutions, recentExecutions: [], executionsByJobId: {} };
+    const state = {
+      executionsBySessionId: cronStore.executionsBySessionId,
+      latestExecutions: cronStore.latestExecutions,
+      recentExecutions: [],
+      executionsByJobId: {},
+    };
     return selector ? selector(state) : state;
   },
 }));
@@ -198,6 +207,16 @@ describe('定时运行行的终态标签走状态行', () => {
       },
     });
     cronStore.latestExecutions = { 'job-denied-zh': declined('-zh'), 'job-denied-en': declined('-en') };
+    const succeeded = (sessionId: string) => ({
+      id: `run-${sessionId}`, jobId: 'job-single', sessionId, status: 'completed',
+      scheduledAt: 1, startedAt: 1, completedAt: 2, retryAttempt: 0,
+    });
+    cronStore.executionsBySessionId = Object.fromEntries(
+      ['one', 'latest', 'older', 'open'].flatMap((prefix) => ['-zh', '-en'].map((suffix) => {
+        const sessionId = `${prefix}${suffix}`;
+        return [sessionId, succeeded(sessionId)];
+      })),
+    );
 
     vite = await createServer({
       configFile: 'vite.config.ts',

@@ -370,7 +370,9 @@ export function getSessionStatusPresentation(args: {
     }
   }
   if (sessionStatus === 'completed') {
-    return finish(isAutomatedRunSession(args) ? SCHEDULED_DONE_PRESENTATION : PRESENTATION.done);
+    // 定时运行的绿色「已完成」只认这次运行自己的执行记录成功收尾（上面已排除被拒/未完成/失败等）；
+    // 冷启动缓存里没对上自己的记录、或记录已被清理时保持中性，不拿会话状态或同任务别的运行顶替。
+    return finish(isAutomatedRunSession(args) && cronExecution ? SCHEDULED_DONE_PRESENTATION : PRESENTATION.done);
   }
   if (sessionStatus === 'cancelled') {
     return finish(PRESENTATION.idle);
