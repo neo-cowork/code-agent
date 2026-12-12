@@ -77,6 +77,9 @@ vi.mock('../../src/host/services/core/secureStorage', () => ({
     deleteApiKey: (slot: string) => secureKeys.delete(slot),
   }),
 }));
+vi.mock('../../src/host/services/media/imageGenerationService', () => ({
+  getDashscopeApiKey: () => undefined,
+}));
 
 const {
   deleteCustomRealtimeVoiceProvider,
@@ -86,6 +89,9 @@ const {
   saveCustomRealtimeVoiceProvider,
   testCustomRealtimeVoiceProvider,
 } = await import('../../src/host/services/voice/customRealtimeVoiceProviders');
+const { createRealtimeVoiceProviderActionContribution } = await import(
+  '../../src/host/services/voice/realtimeVoiceProviderActions'
+);
 
 const candidate = {
   id: 'acme-realtime',
@@ -195,6 +201,33 @@ describe('custom Realtime voice Provider registry', () => {
     expect(result.success).toBe(false);
     expect(result.error).not.toContain(secret);
     expect(result.error).toContain('secret hidden');
+  });
+
+  it('lists a saved custom provider with model and voice options even after its key is cleared', async () => {
+    await saveCustomRealtimeVoiceProvider(candidate, 'secret-value');
+    const { handle } = createRealtimeVoiceProviderActionContribution();
+    const list = () => handle('list_realtime_voice_providers', undefined);
+    const expected = {
+      id: candidate.id,
+      displayName: candidate.displayName,
+      builtIn: false,
+      defaultModel: candidate.model,
+      defaultVoice: candidate.defaultVoice,
+      models: [{ id: candidate.model, displayName: candidate.model, voices: ['zh-warm', 'en-clear'] }],
+    };
+
+    const configured = await list();
+    expect(configured).toMatchObject({
+      success: true,
+      data: expect.arrayContaining([expect.objectContaining({ ...expected, configured: true })]),
+    });
+    expect(JSON.stringify(configured)).not.toContain('secret-value');
+
+    secureKeys.delete('custom-realtime:acme-realtime');
+    await expect(list()).resolves.toMatchObject({
+      success: true,
+      data: expect.arrayContaining([expect.objectContaining({ ...expected, configured: false })]),
+    });
   });
 
   it('falls back to DashScope for unknown ids and deletes orphaned keys', async () => {

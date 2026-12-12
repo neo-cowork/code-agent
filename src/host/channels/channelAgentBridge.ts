@@ -6,6 +6,7 @@ import type { AgentOrchestrator } from '../agent/agentOrchestrator';
 import { getTaskManager } from '../task';
 import type { ConfigService } from '../services/core/configService';
 import { getSessionManager } from '../services';
+import { channelOverflowOptions, originalChannelSender } from './channelOverflowTurn';
 import { getChannelManager } from './channelManager';
 import type { ChannelMessage, ChannelAttachment, ChannelContext, ChannelGuestTurn, ChannelSender } from '../../shared/contract/channel';
 import type { AttachmentCategory, MessageAttachment, AgentEvent, ModelConfig, MessageMetadata } from '../../shared/contract';
@@ -381,7 +382,7 @@ export class ChannelAgentBridge {
         throw new Error('Failed to get response callback');
       }
 
-      await this.handleSyncMessage(accountId, processMessage, orchestrator, attachments, responseCallback);
+      await this.handleSyncMessage(accountId, processMessage, orchestrator, attachments, responseCallback, originalChannelSender(processMessage, parts.length));
       this.markPartsCompleted(accountId, parts);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -440,7 +441,7 @@ export class ChannelAgentBridge {
       enrich: (message) => this.enrichChannelMessage(message),
       convertAttachments: (attachments) => this.convertAttachments(attachments),
       callback: getCloudChannelCallback,
-      turn: (accountId, message, orchestrator, attachments, responseCallback) => this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback),
+      turn: (accountId, message, orchestrator, attachments, responseCallback, senderId) => this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback, senderId),
       locale: () => (this.config.configService.getSettings().ui.language === 'en' ? 'en-US' : 'zh-CN'),
       reply: async (accountId, message, text) => { await this.channelManager.getResponseCallback(accountId, message)?.sendText(withSenderAttribution(message, text)); },
       fail: (accountId, message, errorMessage) => this.sendErrorResponse(accountId, message, errorMessage),
@@ -456,7 +457,8 @@ export class ChannelAgentBridge {
     message: ChannelMessage,
     orchestrator: AgentOrchestrator,
     attachments: MessageAttachment[] | undefined,
-    responseCallback: ChannelResponseCallback
+    responseCallback: ChannelResponseCallback,
+    senderId?: string,
   ): Promise<boolean> {
     // 收集响应
     let fullResponse = '';
@@ -499,6 +501,7 @@ export class ChannelAgentBridge {
           mode: 'normal',
           eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
           allowedToolNames: guestTools,
+          ...channelOverflowOptions(message, senderId),
           ...(guestTools ? { turnSystemContext: [buildGuestChannelAccessNote(guestTools, guest, message.content, this.resolveChannelLocale())], channelGuest: guest, disableAutoAgent: true } : {}),
         },
         this.buildChannelMessageMetadata(accountId, message),

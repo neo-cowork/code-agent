@@ -45,7 +45,15 @@ export interface RunUserRuleContext {
   cronPreapprovedRuleIds?: readonly string[];
 }
 
+type ChannelOverflowTurn = import('../channels/channelOverflowTurn').ChannelOverflowTurn;
+
+export function resolveChannelOverflowTurn(sessionId: string, runId?: string): ChannelOverflowTurn | undefined {
+  return findExactRunSnapshot(sessionId, runId)?.channelOverflowTurn;
+}
+
 interface RunPolicySnapshot {
+  // Never inherited via delegatedUserRuleContext or used for preapproval.
+  channelOverflowTurn?: ChannelOverflowTurn;
   runId: string;
   sessionId?: string;
   /** run 起点的流水水位线；seq 大于它的变更才参与本 run 的冻结判定。 */
@@ -115,6 +123,7 @@ export function beginRunPolicy(
   runId: string,
   sessionId?: string,
   context?: RunUserRuleContext,
+  channelOverflowTurn?: ChannelOverflowTurn,
 ): void {
   const watermark = currentPolicyMutationSeq();
   let rules: PolicyRule[] | undefined;
@@ -145,6 +154,7 @@ export function beginRunPolicy(
     runId,
     sessionId,
     watermark,
+    channelOverflowTurn,
     rules,
     execRules,
     mode,

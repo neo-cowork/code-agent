@@ -24,6 +24,7 @@ import { applyProviderVariant } from '../prompts/providerVariants';
 import { ToolExecutor } from '../tools/toolExecutor';
 import type { ExecutionTopology } from '../permissions';
 import { getPermissionModeManager, rolePermissionPresetToMode } from '../permissions/modes';
+import { readChannelOverflowTurn } from '../channels/channelOverflowTurn';
 import { beginRunPolicy, endRunPolicy } from '../permissions/runPolicySnapshot';
 import { resolveRunInitiatingText, stampInputProvenance } from '../permissions/runInitiatingText';
 import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
@@ -1007,7 +1008,7 @@ export class AgentOrchestrator {
         roleId: routedRole?.id,
         initiatingText: resolveRunInitiatingText(content, options),
         ...(options?.cronPreapprovedRuleIds && { cronPreapprovedRuleIds: options.cronPreapprovedRuleIds }),
-      });
+      }, this.backgroundTaskId || delegatedContext ? undefined : readChannelOverflowTurn(options));
       const runSession = sessionId ? await getSessionManager().getSession(sessionId) : undefined;
       if (sessionId) registerRunGrantScopeForTurn({ sessionId, runId: nativeRunId, parentRunId: options?.parentRunId, messages: this.messageHistory.getMessagesForRun(), options, sessionOriginKind: runSession?.origin?.kind });
       const sessionWorkspaceScope = runSession
