@@ -570,8 +570,8 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         title: '所有连接器',
         description: '按服务来源和使用位置分区查看，已连接服务与待发现服务不再混在一起。',
         connectedSummaryPrefix: '已连接 ',
-        connectedSummaryMiddle: ' / 共 ',
-        connectedSummarySuffix: ' 个',
+        connectedSummaryMiddle: '/',
+        connectedSummarySuffix: ' 个连接器',
         cardStatus: {
           connected: '已连接',
           connectsWhenNeeded: '需要时自动连接',

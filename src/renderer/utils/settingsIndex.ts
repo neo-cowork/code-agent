@@ -44,8 +44,8 @@ export interface SearchSettingsOptions extends SettingsAccessSubject {
  */
 export const SETTINGS_INDEX: SettingsEntry[] = [
   // General
-  { tab: 'general', labelKey: 'permissionMode', keywords: ['permission', 'permissions', 'safety', 'safe mode', 'yolo', 'auto edit', 'auto-edit', 'bypassPermissions'] },
-  { tab: 'general', labelKey: 'osSandbox', keywords: ['sandbox', 'os sandbox', 'seatbelt', 'bubblewrap', 'bwrap'] },
+  { tab: 'general', labelKey: 'permissionMode', keywords: ['permission', 'permissions', 'safety', 'safe mode', 'yolo', 'auto edit', 'auto-edit', 'bypassPermissions', '完全访问权限', '每次先问我'] },
+  { tab: 'general', labelKey: 'osSandbox', keywords: ['sandbox', 'os sandbox', 'seatbelt', 'bubblewrap', 'bwrap', '操作系统沙箱', '隔离保护', '工作文件夹以外'] },
 
   // Conversation
   { tab: 'conversation', labelKey: 'modelRoutingStrategy', keywords: ['routing', 'route', 'model routing', 'auto', 'direct', 'parallel'] },
@@ -70,10 +70,10 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { tab: 'keybindings', labelKey: 'globalHotkeys', keywords: ['global hotkey', 'global launch', 'voice input', 'screenshot qa', 'appshot', 'voice'] },
 
   // Workspace
-  { tab: 'workspace', labelKey: 'currentWorkingDirectory', keywords: ['workspace', 'cwd', 'working directory', 'directory', 'current'] },
+  { tab: 'workspace', labelKey: 'currentWorkingDirectory', keywords: ['workspace', 'cwd', 'working directory', 'directory', 'current', '当前工作文件夹', '工作文件夹'] },
   { tab: 'workspace', labelKey: 'configScope', keywords: ['personalization', 'config scope', 'scope', 'global config', 'project config', 'local config', 'user config'] },
   { tab: 'workspace', labelKey: 'recentDirectories', keywords: ['recent', 'recent directories', 'history', 'switch'] },
-  { tab: 'workspace', labelKey: 'localBridge', keywords: ['bridge', 'local', 'ipc'] },
+  { tab: 'workspace', labelKey: 'localBridge', keywords: ['bridge', 'local', 'ipc', '本地连接', '本地连接状态', '本机服务'] },
   { tab: 'workspace', labelKey: 'browserToolMode', keywords: ['browser', 'playwright', 'chrome', 'managed', 'desktop'] },
 
   // Automation
@@ -110,7 +110,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { tab: 'appearance', labelKey: 'language', keywords: ['language', 'chinese', 'english', 'internationalization', 'i18n'] },
 
   // Persona
-  { tab: 'soul', labelKey: 'promptManager', keywords: ['prompt', 'prompts', 'prompt manager', 'persona', 'system prompt'] },
+  { tab: 'soul', labelKey: 'promptManager', keywords: ['prompt', 'prompts', 'prompt manager', 'persona', 'system prompt', '个性化', '人格', '人设', '人设正文'] },
 
   // Doctor（全量诊断：基础偏好组的独立菜单项）
   { tab: 'doctor', labelKey: 'systemDiagnostics', keywords: ['doctor', 'diagnostics', 'health check', 'system check', 'troubleshoot', 'stethoscope'] },
@@ -130,8 +130,8 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { tab: 'hooks', labelKey: 'hookConfig', keywords: ['hook', 'hooks', 'pre', 'post', 'intercept', 'auto run', 'event'] },
 
   // MCP
-  { tab: 'mcp', labelKey: 'mcpServers', keywords: ['mcp', 'server', 'servers', 'protocol', 'tool', 'resource'] },
-  { tab: 'mcp', labelKey: 'mcpOAuth', keywords: ['mcp oauth', 'oauth', 'reauthorize', 'revoke', 'token', 'authorization'] },
+  { tab: 'mcp', labelKey: 'mcpServers', keywords: ['mcp', 'server', 'servers', 'protocol', 'tool', 'resource', '连接器', '外部工具', '已连接'] },
+  { tab: 'mcp', labelKey: 'mcpOAuth', keywords: ['mcp oauth', 'oauth', 'reauthorize', 'revoke', 'token', 'authorization', '授权', '登录', '重新连接'] },
   { tab: 'mcp', labelKey: 'mcpCredentialBoundary', keywords: ['mcp env', 'mcp header', 'header auth', 'env secret', 'authorization', 'bearer', 'credential', 'secret'] },
   { tab: 'mcp', labelKey: 'mcpCodexCli', keywords: ['codex', 'sandbox', 'cross verify'] },
   { tab: 'mcp', labelKey: 'mcpLocalBridge', keywords: ['bridge', 'local'] },
