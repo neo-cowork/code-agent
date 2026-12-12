@@ -65,7 +65,8 @@ afterEach(cleanup);
 
 describe('TurnCard Hooks banner in English', () => {
   it('keeps a single blocked hook reason out of the collapsed banner and tooltip', () => {
-    const reason = 'cc-status: 无法读取状态（Read）';
+    const reason = 'cc-status (Read|Write, Read): Add a meeting date before continuing.';
+    const readableReason = '… (…, …): Add a meeting date before continuing.';
     const allowed: HookActivityEvent = {
       timestamp: 110,
       event: 'UserPromptSubmit',
@@ -78,29 +79,60 @@ describe('TurnCard Hooks banner in English', () => {
     };
     const { container } = renderTurn([
       allowed,
-      { ...allowed, timestamp: 120, event: 'PreToolUse', action: 'block', names: ['cc-status'], reason, toolName: 'Read' },
-      { ...allowed, timestamp: 140, event: 'Stop' },
+      { ...allowed, timestamp: 120, event: 'PreToolUse', action: 'block', names: ['cc-status'], reason, toolName: 'Read', matcher: 'Read|Write' },
+      { ...allowed, timestamp: 140, event: 'PrivatePhase', modified: true, reason: 'The meeting date was normalized.' },
     ]);
 
-    const collapsed = screen.getByRole('button', { name: /^Hooks/, expanded: false });
+    const collapsed = screen.getByRole('button', { name: /^Automatic rules/, expanded: false });
     expect({ text: collapsed.textContent, tooltip: collapsed.title }).toEqual({
-      text: 'HooksBlocked 1× · 3 hook events · 3 hooksBlocked 1×',
+      text: 'Automatic rulesBlocked 1× · 3 stages · 3 checksBlocked 1×',
       tooltip: 'Blocked 1×',
     });
     expect(container.textContent).not.toContain(reason);
 
     fireEvent.click(collapsed);
 
-    expect(screen.getByText('Before tool use', { exact: true })).toBeTruthy();
-    expect(screen.getByText('cc-status', { exact: true })).toBeTruthy();
-    expect(screen.getByText('Reason: ' + reason, { exact: true }).title).toBe(reason);
-    expect(screen.getByRole('button', { name: /^Hooks/, expanded: true }).title).toBe('Blocked 1×');
+    expect(container.innerHTML).not.toMatch(/cc-status|Read\b|Write|PrivatePhase|PreToolUse/);
+    expect(screen.getByTitle('Before an action · 1 check · Blocked')).toBeTruthy();
+    expect(screen.getByTitle('When the request arrives · 1 check · Passed')).toBeTruthy();
+    expect(screen.getByTitle('Other stage · 1 check · Input modified')).toBeTruthy();
+    expect(screen.getByText('Reason: ' + readableReason, { exact: true }).title).toBe(readableReason);
+    expect(screen.getByTitle('The meeting date was normalized.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Automatic rules/, expanded: true }).title).toBe('Blocked 1×');
   });
 
-  it('localizes the running event', () => {
-    const { container } = renderTurn([], { timestamp: 120, event: 'PreToolUse' });
-    expect(container.textContent).toContain('Running Before tool use…');
-    expect(container.textContent).not.toContain('PreToolUse');
+  it.each([
+    ['cc-status_BLOCKED: Add a meeting date before continuing.', 'Add a meeting date before continuing.'],
+    ['Blocked by hook script', 'An automatic rule blocked this action.'],
+  ])('shows a readable reason and tooltip for a blocked decision', (rawReason, readableReason) => {
+    const { container } = renderTurn([{
+      timestamp: 120,
+      event: 'PreToolUse',
+      action: 'block',
+      durationMs: 4,
+      hookCount: 1,
+      modified: false,
+      sources: ['global'],
+      hookType: 'decision',
+      names: ['cc-status'],
+      reason: rawReason,
+    }]);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Automatic rules/, expanded: false }));
+    expect.soft(container.textContent).toContain('Reason: ' + readableReason);
+    expect.soft(screen.queryByTitle(readableReason)).not.toBeNull();
+    expect(container.innerHTML).not.toMatch(/cc-status|_BLOCKED|Blocked by hook script/);
+  });
+
+  it.each([
+    ['PreToolUse', 'Before an action'],
+    ['PrivatePhase', 'Other stage'],
+  ])('localizes the running event %s', (event, stage) => {
+    const { container } = renderTurn([], { timestamp: 120, event, names: ['cc-status'] });
+    expect(screen.getByTestId('hook-running-indicator').textContent)
+      .toBe(`Automatic rules · ${stage} · Checking…`);
+    expect(container.innerHTML).not.toContain(event);
+    expect(container.innerHTML).not.toContain('cc-status');
     expect(container.textContent).not.toContain('正在运行');
   });
 });
