@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { CRON_RUN_OUTCOME_TIMEOUTS } from '@shared/constants';
 import type { CronEventActionMode } from '@shared/contract/cron';
 import type {
   CronJobDefinition,
@@ -68,6 +69,11 @@ interface CronState {
   stats: CronServiceStats | null;
   latestExecutions: Record<string, CronJobExecution | null>;
   executionsByJobId: Record<string, CronJobExecution[]>;
+  /**
+   * 会话 id → 该会话自己那一次运行的执行记录（host 按会话查库，冷启动后旧运行也有）。
+   * null = 查过、没有记录。侧栏行、项目抽屉、分组计数都从这里认每次运行自己的结果。
+   */
+  executionsBySessionId: Record<string, CronJobExecution | null>;
   /** 跨任务执行流（运行记录 tab），按时间倒序 */
   recentExecutions: CronJobExecution[];
   selectedJobId: string | null;
@@ -92,6 +98,8 @@ interface CronState {
   loadStats: () => Promise<void>;
   loadExecutions: (jobId: string, limit?: number) => Promise<void>;
   loadRecentExecutions: (limit?: number) => Promise<void>;
+  /** 侧栏加载会话列表时调用：按会话 id 补齐各自那一次运行的执行记录。 */
+  loadSessionExecutions: (sessionIds: readonly string[]) => Promise<void>;
   /** 有 running 执行时由面板轮询调用：一次请求同时校正「运行记录」流与各任务最近一次执行。 */
   syncRunningExecutions: () => Promise<void>;
   syncMailSourceIssues: () => Promise<void>;
@@ -114,6 +122,37 @@ async function loadLatestExecution(jobId: string): Promise<CronJobExecution | nu
   }
 }
 
+function isUnsettledExecution(execution: CronJobExecution | undefined): boolean {
+  return execution?.status === 'running' || execution?.status === 'pending';
+}
+
+/**
+ * 按会话查各自那一次运行的执行记录，写进 executionsBySessionId。会话终态先落库、执行行稍后才收尾，
+ * 查到的还停在 running/pending 就隔一会儿再查，次数用完为止。
+ */
+async function loadExecutionsForSessions(sessionIds: readonly string[], recheck: number): Promise<void> {
+  const ids = [...new Set(sessionIds)];
+  if (ids.length === 0) return;
+  let found: Record<string, CronJobExecution>;
+  try {
+    found = (await cronClient.getExecutionsForSessions(ids)) ?? {};
+  } catch (error) {
+    logger.warn('Failed to load cron executions for sidebar sessions', { error });
+    return;
+  }
+  useCronStore.setState((state) => {
+    const executionsBySessionId = { ...state.executionsBySessionId };
+    for (const id of ids) executionsBySessionId[id] = found[id] ?? null;
+    return { executionsBySessionId };
+  });
+  const unsettled = ids.filter((id) => isUnsettledExecution(found[id]));
+  if (unsettled.length > 0 && recheck < CRON_RUN_OUTCOME_TIMEOUTS.SETTLE_RECHECK_LIMIT) {
+    setTimeout(() => {
+      void loadExecutionsForSessions(unsettled, recheck + 1);
+    }, CRON_RUN_OUTCOME_TIMEOUTS.SETTLE_RECHECK_INTERVAL);
+  }
+}
+
 export const useCronStore = create<CronState>()((set, get) => ({
   jobs: [],
   allJobs: [],
@@ -121,6 +160,7 @@ export const useCronStore = create<CronState>()((set, get) => ({
   stats: null,
   latestExecutions: {},
   executionsByJobId: {},
+  executionsBySessionId: {},
   recentExecutions: [],
   selectedJobId: null,
   filterMode: 'all',
@@ -281,6 +321,8 @@ export const useCronStore = create<CronState>()((set, get) => ({
       });
     }
   },
+
+  loadSessionExecutions: (sessionIds) => loadExecutionsForSessions(sessionIds, 0),
 
   syncRunningExecutions: async () => {
     try {

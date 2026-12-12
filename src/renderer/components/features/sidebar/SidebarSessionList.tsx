@@ -15,10 +15,12 @@ import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
 import { isWebMode } from '../../../utils/platform';
 import { useAppStore } from '../../../stores/appStore';
+import { useCronStore } from '../../../stores/cronStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSessionUIStore, type SessionStatusFilter } from '../../../stores/sessionUIStore';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
 import { getLocalizedSessionTitle, getSessionStatusPresentation } from '../../../utils/sessionPresentation';
+import { findCronExecutionForSidebarSession } from './sidebarCronRunFolding';
 import { hasSessionDeliverySignals } from '../../../utils/sessionRecoveryHints';
 import { PlanetSphere } from '../../brand/PlanetSphere';
 import {
@@ -105,6 +107,10 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
   const hasOlderSessions = useSessionStore((state) => state.hasOlderSessions);
   const isLoadingOlderSessions = useSessionStore((state) => state.isLoadingOlderSessions);
   const loadOlderSessions = useSessionStore((state) => state.loadOlderSessions);
+  const cronExecutionsBySessionId = useCronStore((state) => state.executionsBySessionId);
+  const latestCronExecutions = useCronStore((state) => state.latestExecutions);
+  const recentCronExecutions = useCronStore((state) => state.recentExecutions);
+  const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
   // 项目抽屉行数据装配随列表区一起迁出（god-file 治理第二刀）：全部依赖都在
   // sessionItemProps / i18n 里，Sidebar 主文件不再持有这段映射。
   const {
@@ -121,6 +127,12 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
       groupSessions.map((session) => {
         const sessionRuntime = sessionRuntimes.get(session.id);
         const backgroundSession = backgroundSessionMap.get(session.id);
+        const cronExecution = findCronExecutionForSidebarSession(session, {
+          executionsBySessionId: cronExecutionsBySessionId,
+          latestExecutions: latestCronExecutions,
+          recentExecutions: recentCronExecutions,
+          executionsByJobId: cronExecutionsByJobId,
+        });
         const status = getSessionStatusPresentation({
           backgroundSession,
           runtime: sessionRuntime,
@@ -128,6 +140,10 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
           messageCount: session.messageCount,
           turnCount: session.turnCount,
           sessionStatus: session.status,
+          sessionType: session.type,
+          originKind: session.origin?.kind,
+          cronExecution,
+          language,
           hasNeedsInput: hasNeedsInputForSession(session.id),
         });
         const latestActivityAt = Math.max(
@@ -157,12 +173,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
         return {
           id: session.id,
           title: getLocalizedSessionTitle(session.title, language),
-          statusLabel:
-            status.kind === 'error'
-              ? t.common.error
-              : status.kind === 'incomplete'
-                ? t.common.incomplete
-                : status.label,
+          statusLabel: status.kind === 'error' ? t.common.error : status.label,
           statusToneClassName: status.toneClassName,
           showStatusBadge: status.showBadge,
           typeLabel: session.origin?.metadata?.trigger === 'first_wake' ? null : getSessionTypeLabel(session.type, t),
@@ -183,8 +194,12 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
       }),
     [
       backgroundSessionMap,
+      cronExecutionsByJobId,
+      cronExecutionsBySessionId,
       currentSessionId,
       hasNeedsInputForSession,
+      latestCronExecutions,
+      recentCronExecutions,
       replayEvidenceBySessionId,
       reviewItemsBySessionId,
       sessionRuntimes,

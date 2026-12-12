@@ -3,7 +3,7 @@ import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 // Cron IPC Handlers
 // ============================================================================
 
-import { loadCronExecutionForSession } from '../cron/cronPersistence';
+import { loadCronExecutionForSession, loadCronExecutionsForSessions } from '../cron/cronPersistence';
 import { loadCronEventStats } from '../cron/cronEventStats';
 import { ipcHost } from '../platform';
 import type { IPCResponse } from '../../shared/ipc';
@@ -57,6 +57,12 @@ function getNumberField(source: unknown, field: string): number | undefined {
   if (!isRecord(source)) return undefined;
   const value = source[field];
   return typeof value === 'number' ? value : undefined;
+}
+
+function getSessionIdsField(source: unknown): string[] {
+  const value = isRecord(source) ? source.sessionIds : undefined;
+  if (!Array.isArray(value)) throw new Error('Invalid session ids');
+  return [...new Set(value.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))];
 }
 
 function getCronJobFilter(source: unknown): CronJobFilterPayload | undefined {
@@ -454,6 +460,11 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
       pushNote: execution.pushNote,
     };
     return { success: true, data } satisfies IPCResponse;
+  },
+  // 侧栏逐行终态：一次按会话批量取各自那一次运行的完整执行记录（含 result，判需处理/未完成要用）。
+  getExecutionsForSessions: async (_ctx, payload) => {
+    const sessionIds = getSessionIdsField(payload);
+    return { success: true, data: loadCronExecutionsForSessions(sessionIds) } satisfies IPCResponse;
   },
   getEventDecisions: async (_ctx, payload) => {
     const jobId = getStringField(payload, 'jobId');

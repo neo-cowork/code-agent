@@ -142,6 +142,11 @@ export const cronClient = {
     );
   },
 
+  /** 侧栏逐行终态：按会话 id 批量取各自那一次运行的执行记录；没有记录的会话不在返回里。 */
+  getExecutionsForSessions(sessionIds: string[]) {
+    return invokeCron<Record<string, CronJobExecution>>('getExecutionsForSessions', { sessionIds });
+  },
+
   /** 事件自动化累计计数（预筛调用 / 跳过 / 被每小时上限推迟）。 */
   getEventStats(jobId: string) {
     return invokeCron<CronEventStats>('getEventStats', { jobId });

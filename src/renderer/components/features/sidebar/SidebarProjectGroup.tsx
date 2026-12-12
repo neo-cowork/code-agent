@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { isWebMode } from '../../../utils/platform';
 import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
+import { useCronStore } from '../../../stores/cronStore';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
 import {
   buildSidebarProjectSummary,
@@ -155,6 +156,10 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [menuOpen]);
+  const cronExecutionsBySessionId = useCronStore((state) => state.executionsBySessionId);
+  const latestCronExecutions = useCronStore((state) => state.latestExecutions);
+  const recentCronExecutions = useCronStore((state) => state.recentExecutions);
+  const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
   const IconComponent = group.isUncategorized ? MessageSquareText : Folder;
   const projectMeta = group.projectId ? projectMetaById[group.projectId] : undefined;
   const newSessionDirectory = group.projectId ? projectMeta?.primaryPath : group.path;
@@ -165,6 +170,12 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
     sessionStates,
     hasNeedsInputForSession,
     reviewItemsBySessionId,
+    cronExecutionLookup: {
+      executionsBySessionId: cronExecutionsBySessionId,
+      latestExecutions: latestCronExecutions,
+      recentExecutions: recentCronExecutions,
+      executionsByJobId: cronExecutionsByJobId,
+    },
     projectMeta: hasSearchFilters && projectMeta
       ? { ...projectMeta, sessionCount: group.sessions.length }
       : projectMeta,
