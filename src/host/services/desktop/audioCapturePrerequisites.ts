@@ -82,7 +82,7 @@ export function getAudioCapturePrerequisites(
   const whisperReady = whisperBinary && hasWhisperModel(homeDir);
   const transcriptionReady = whisperReady || hasQwenEngine(homeDir);
   const canPrepareDefaultTranscriptionModel = oneClickPrepareSupported
-    && whisperReady && !hasDefaultWhisperModel(homeDir);
+    && whisperBinary && !hasDefaultWhisperModel(homeDir);
   const voiceDetection = detectVoiceDetectionState();
 
   const missing: AudioCaptureMissingPrerequisiteCode[] = [];

@@ -1,3 +1,4 @@
+import * as integrity from '../../../../src/host/services/media/whisperModelIntegrity';
 import childProcess from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -109,6 +110,7 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
   });
 
   it('all ready: returns empty missingPrerequisites when recorder, transcription engine, and voice detection are present', () => {
+    vi.spyOn(integrity, 'cachedWhisperIntegrity').mockReturnValue(true);
     whisperModels = [WHISPER_DEFAULT_MODEL.fileName];
     existingPaths.add('/opt/homebrew/bin/ffmpeg');
     existingPaths.add(path.join(mocks.userConfigDir, 'bin', 'system-audio-capture'));

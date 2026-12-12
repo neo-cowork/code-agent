@@ -11,6 +11,11 @@ import type { PrepareAudioCaptureResult } from '../../../../src/shared/contract/
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../../src/shared/ipc';
 import { WHISPER_DEFAULT_MODEL } from '../../../../src/shared/constants/voice';
 
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  return { ...actual, createHash: vi.fn(actual.createHash) };
+});
+
 const mocks = vi.hoisted(() => ({
   loadVadRuntime: vi.fn<typeof loadVadRuntime>(),
   findMicrophoneRecorder: vi.fn<() => { kind: 'bundled' | 'ffmpeg' | 'rec'; path: string } | null>(),
@@ -78,6 +83,7 @@ vi.mock('../../../../src/host/config/configPaths', async (importOriginal) => ({
 }));
 
 import { registerDesktopHandlers } from '../../../../src/host/ipc/desktop.ipc';
+import { findWhisperModel } from '../../../../src/host/services/media/whisperBinary';
 import { prepareAudioCapture } from '../../../../src/host/services/desktop/prepareAudioCapture';
 import { getAudioCaptureStatus } from '../../../../src/host/services/desktop/desktopAudioCapture';
 
@@ -223,6 +229,8 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
     expect(mocks.prepareRuntimeAssetOnDemand).not.toHaveBeenCalled();
     expect(fs.readFileSync(modelPath)).toEqual(verifiedModel);
     expect(fs.readFileSync(legacyPath)).toEqual(legacy);
+    expect(findWhisperModel(WHISPER_DEFAULT_MODEL.fileName)).toBe(modelPath);
+    expect(result.status.prerequisites?.canPrepareDefaultTranscriptionModel).toBeUndefined();
   });
 
   it('offers preparation when only a legacy model is cached', () => {
@@ -234,6 +242,57 @@ describe('prepareAudioCapture sequential preparation and IPC route', () => {
       missing: [],
       canPrepareDefaultTranscriptionModel: true,
     });
+  });
+
+  it('reports same-size corruption through desktop status, repairs once and caches integrity', async () => {
+    stageManagedWhisperCli(tempDataDir);
+    const corrupt = Buffer.alloc(verifiedModel.length, 1);
+    fs.writeFileSync(modelPath, corrupt);
+    const handlers = new Map<string, (event: unknown, req: IPCRequest) => Promise<IPCResponse>>();
+    registerDesktopHandlers({ handle: (ch: string, fn: (event: unknown, req: IPCRequest) => Promise<IPCResponse>) => handlers.set(ch, fn) } as never);
+    const desktop = handlers.get(IPC_DOMAINS.DESKTOP)!;
+    const poll = async () => (await desktop(null, { action: 'getAudioCaptureStatus' })).data;
+    const missing = { prerequisites: {
+      transcriptionEngine: 'missing', missing: ['transcription_model_missing'], canPrepareDefaultTranscriptionModel: true,
+    } };
+    vi.mocked(createHash).mockClear();
+    const results = await Promise.all([poll(), poll()]);
+    for (const status of results) expect(status).toMatchObject(missing);
+    expect(await poll()).toMatchObject(missing);
+    expect(createHash).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(modelPath)).toEqual(corrupt);
+    expect(axios.get).not.toHaveBeenCalled();
+
+    const result = await desktop(null, { action: 'prepareAudioCapture' });
+    expect(result.data).toMatchObject({ ok: true, status: { prerequisites: { missing: [] } } });
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(modelPath)).toEqual(verifiedModel);
+    const marker = path.join(mocks.userConfigDir, 'whisper-model-integrity.json');
+    expect(JSON.parse(fs.readFileSync(marker, 'utf8'))).toMatchObject({
+      path: modelPath, size: verifiedModel.length, mtimeMs: fs.statSync(modelPath).mtimeMs,
+      sha256: WHISPER_DEFAULT_MODEL.sha256, valid: true,
+    });
+    vi.mocked(createHash).mockClear();
+    for (const status of [await poll(), await poll()]) {
+      expect(status).toMatchObject({ prerequisites: { transcriptionEngine: 'ready', missing: [] } });
+    }
+    expect(createHash).not.toHaveBeenCalled();
+    fs.unlinkSync(marker);
+    expect(await poll()).toMatchObject({ prerequisites: { missing: [] } });
+    expect(await poll()).toMatchObject({ prerequisites: { missing: [] } });
+    expect(createHash).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(marker)).toBe(true);
+    vi.mocked(createHash).mockClear();
+    fs.writeFileSync(modelPath, corrupt);
+    fs.utimesSync(modelPath, 1, 1);
+    expect(await poll()).toMatchObject(missing);
+    expect(createHash).toHaveBeenCalledTimes(1);
+    const fallback = path.join(modelDir, 'ggml-base.bin');
+    fs.writeFileSync(fallback, verifiedModel);
+    expect(await poll()).toMatchObject({ prerequisites: {
+      transcriptionEngine: 'ready', missing: [], canPrepareDefaultTranscriptionModel: true,
+    } });
+    expect(findWhisperModel(WHISPER_DEFAULT_MODEL.fileName)).toBe(fallback);
   });
 
   it('replaces a wrong-hash default of the expected length, then reuses the verified model', async () => {

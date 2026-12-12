@@ -29,7 +29,7 @@ export interface AudioCapturePrerequisites {
   missing: AudioCaptureMissingPrerequisiteCode[];
   /** Intel Mac（darwin x64）不支持后台语音检测，界面隐藏一键准备按钮 */
   oneClickPrepareSupported?: boolean;
-  /** Transcription has a fallback model and Prepare can install the default one. */
+  /** Prepare can install or repair the default model, even when a fallback works. */
   canPrepareDefaultTranscriptionModel?: boolean;
 }
 

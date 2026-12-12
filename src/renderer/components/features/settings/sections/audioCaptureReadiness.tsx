@@ -212,7 +212,8 @@ export const AudioCaptureReadinessLine: React.FC<{
 
   const activeFailure = intelUnsupported ? null : (prepareFailure ?? null);
   const offerDefaultModel = !intelUnsupported && !status?.capturing && Boolean(onPrepare)
-    && status?.prerequisites?.canPrepareDefaultTranscriptionModel === true;
+    && status?.prerequisites?.transcriptionEngine === 'ready'
+    && status.prerequisites.canPrepareDefaultTranscriptionModel === true;
   if (displayMissing.length === 0 && !activeFailure && !offerDefaultModel) return null;
 
   const showPrepareButton = !intelUnsupported && Boolean(onPrepare) && (
