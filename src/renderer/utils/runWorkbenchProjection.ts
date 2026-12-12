@@ -312,7 +312,9 @@ export function buildToolCapabilityViews(projection: TraceProjection): ToolCapab
       source: getToolCapabilitySource(node.toolCall.name),
       callable: !resultFailed,
       permissionLevel: 'unknown',
-      ...describeBlocked(resultFailed ? node.toolCall.userMessage ?? node.toolCall.result : undefined),
+      ...(resultFailed && isUserDeniedStep(node.toolCall.metadata)
+        ? { deniedByUser: true }
+        : describeBlocked(resultFailed ? node.toolCall.userMessage ?? node.toolCall.result : undefined)),
       activatedForTurn: true,
     });
   }

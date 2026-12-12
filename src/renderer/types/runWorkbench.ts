@@ -70,6 +70,7 @@ export interface ToolCapabilityView {
   label: string;
   source: ToolCapabilitySource;
   callable: boolean;
+  deniedByUser?: boolean;
   permissionLevel?: PermissionLevel | 'unknown';
   blockedReason?: string;
   blockedReasonCategory?: TaskBlockedCategory;
