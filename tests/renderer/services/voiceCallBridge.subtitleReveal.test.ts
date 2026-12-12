@@ -57,7 +57,7 @@ class FakeWebSocket {
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onerror: (() => void) | null = null;
   onclose: ((event: { code: number }) => void) | null = null;
-  send() {}
+  send(_data?: unknown) {}
   close() { this.readyState = 3; }
   simulateOpen() {
     this.readyState = FakeWebSocket.OPEN;
