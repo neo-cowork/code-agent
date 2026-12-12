@@ -143,6 +143,8 @@ class VoiceCallBridge {
   private playbackPausedAt = 0;
   private duckTimer: ReturnType<typeof setTimeout> | null = null;
   private duckStopped = false;
+  /** 暂停来自 interrupt.pause（还没判定）；Host 发 hold 后转由 Host 反悔窗管。 */
+  private softPaused = false;
   /** Host 标记为播报响应后，等真实播放管线接收首帧再回执。 */
   private pendingNarrationPlaybackId: string | null = null;
   /** 有界取消墓碑：上游 cancel 后仍可能把旧 final/done 发完。 */
@@ -238,11 +240,19 @@ class VoiceCallBridge {
     const delayMs = afterSpeechStopped ? VOICE_INTERJECTION_DECISION_TIMEOUT_MS : VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS;
     this.duckTimer = setTimeout(() => {
       this.duckTimer = null;
-      if (this.pausedCandidateId !== candidateId || this.playbackPausedAt) return;
-      // 只恢复音量、不放掉这段插话：Host 的判定只是迟到时，hold / confirm 仍要认得出它去停播、清旧回答。
+      if (this.pausedCandidateId !== candidateId || (this.playbackPausedAt && !this.softPaused)) return;
+      // 只恢复播放、不放掉这段插话：Host 的判定只是迟到时，hold / confirm 仍要认得出它去停播、清旧回答。
+      if (this.softPaused) this.resumeSoftPause();
       this.audio?.duckPlayback?.(false);
       this.reportAudioDiagnostic(code);
     }, delayMs);
+  }
+
+  private resumeSoftPause(): void {
+    this.audio?.resumePlayback?.();
+    this.playbackEndsAt += Date.now() - this.playbackPausedAt;
+    this.playbackPausedAt = 0;
+    this.softPaused = false;
   }
 
   private clearDuckTimer(): void {
@@ -551,6 +561,7 @@ class VoiceCallBridge {
     this.reportedFailureCodes.clear();
     this.pausedCandidateId = null;
     this.playbackPausedAt = 0;
+    this.softPaused = false;
     this.clearDuckTimer();
     this.pendingNarrationPlaybackId = null;
 
@@ -999,6 +1010,7 @@ class VoiceCallBridge {
             this.audio?.pausePlayback?.();
             this.playbackPausedAt = Date.now();
           }
+          if (this.pausedCandidateId === event.candidateId) this.softPaused = false;
         } else if (event.action === 'resume') {
           if (this.pausedCandidateId === event.candidateId) {
             this.audio?.resumePlayback?.();
@@ -1023,6 +1035,15 @@ class VoiceCallBridge {
         if (event.action !== 'hold' && this.pausedCandidateId === event.candidateId) {
           this.pausedCandidateId = null;
           this.playbackPausedAt = 0;
+          this.softPaused = false;
+        }
+        break;
+      case 'interrupt.pause':
+        // 判官拿用户还没说完的字先判出冲助手来：先停，最终判定（resume / hold）照常收尾。
+        if (this.pausedCandidateId === event.candidateId && !this.playbackPausedAt) {
+          this.audio?.pausePlayback?.();
+          this.playbackPausedAt = Date.now();
+          this.softPaused = true;
         }
         break;
       case 'interrupt.confirm':
@@ -1036,6 +1057,7 @@ class VoiceCallBridge {
         });
         this.pausedCandidateId = null;
         this.playbackPausedAt = 0;
+        this.softPaused = false;
         break;
       case 'interrupt.revoke':
         if (this.pausedCandidateId !== event.candidateId) break;
@@ -1054,6 +1076,7 @@ class VoiceCallBridge {
         this.resetUserTranscriptAccumulator();
         this.pausedCandidateId = null;
         this.playbackPausedAt = 0;
+        this.softPaused = false;
         break;
       case 'user.transcript':
         {
