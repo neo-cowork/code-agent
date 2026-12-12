@@ -47,6 +47,7 @@ import {
 } from './modelRouterTimeouts';
 import { normalizeInferenceOptions } from './modelRouterInferenceOptions';
 import { applyOutboundSecretMask } from '../security/outboundSecretMask';
+import { classifyModelEnvBlockerClass } from '../permissions/envAssist/classify';
 
 const logger = createLogger('ModelRouter');
 import type { InferenceOptions, ModelMessage, ModelResponse, StreamCallback, MessageContent } from './types';
@@ -656,6 +657,14 @@ export class ModelRouter {
       if (!allowCrossProviderFallback) {
         logger.warn(
           `[ModelRouter] Provider ${effectiveConfig.provider} failed (${fallbackCategory}); explicit model selected, skipping cross-provider fallback: ${fallbackReason}`
+        );
+        throw primaryErr;
+      }
+
+      const envBlockerClass = fallbackCategory === 'quota' ? null : classifyModelEnvBlockerClass(primaryErr);
+      if (fallbackCategory === 'quota' || envBlockerClass !== null) {
+        logger.warn(
+          `[ModelRouter] Cross-provider fallback refused (consent_required): ${effectiveConfig.provider}/${effectiveConfig.model} (category=${fallbackCategory}, blocker=${envBlockerClass ?? 'quota_exhausted'})`
         );
         throw primaryErr;
       }
