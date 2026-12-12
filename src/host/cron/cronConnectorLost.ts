@@ -26,6 +26,7 @@ import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 import { sessionAutomationNoticeCopy } from '../../shared/i18n/sessionAutomationNotice';
 import { notificationService } from '../services/infra/notificationService';
 import { getCronAutomationType, localDayKey } from './cronAutomationBridge';
+import { isReadOnlySourceChatCronRoutine } from './cronSourceChatContext';
 
 const recordedKeys = new Set<string>();
 const recordingKeys = new Map<string, Promise<void>>();
@@ -126,6 +127,7 @@ export async function recordCronConnectorLost(
         event: 'completed',
         status: 'pending_review', // 回流消息标题显示「待过目」；记录自身状态由 recordStatus 钉住不变
         recordStatus: existing?.status,
+        ...(isReadOnlySourceChatCronRoutine(definition) ? { skipSourceSessionMessage: true } : {}),
         summary: line,
         configPatch: {
           pendingReview: {

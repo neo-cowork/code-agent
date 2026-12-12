@@ -23,7 +23,7 @@ import {
 } from './sessionRepositoryParsers';
 import { sanitizeConversationMessageSnapshot } from '../conversationMessageSnapshot';
 import * as sidecarState from './sessionRepositorySidecarState';
-import { getLatestUserAuthorId as readLatestUserAuthorId, serializeMessageMetadata } from './sessionRepositoryParsers';
+import { getLatestUserAuthorId as readLatestUserAuthorId, readRecentConversationalMessages, serializeMessageMetadata } from './sessionRepositoryParsers';
 import { ConversationBranchRepository } from './ConversationBranchRepository';
 import { SessionFtsRepository } from './SessionFtsRepository';
 import {
@@ -82,6 +82,21 @@ type SessionOwnerFilter = string | null | undefined;
 
 interface SessionWriteOptions {
   syncOrigin?: SyncOrigin;
+}
+
+/**
+ * 一行 `sessions` 元数据（owner 限定；已删除/已归档行也返回，由调用方判可用性）。
+ * 只查 sessions 单表、不 JOIN/子查询 messages——与 getSession 不同，不对整段历史做 COUNT/SUM/LIKE。
+ */
+export interface OwnedSessionRow {
+  id: string;
+  userId: string | null;
+  title: string;
+  isArchived: boolean;
+  isDeleted: boolean;
+  modelConfig: Session['modelConfig'];
+  workingDirectory?: string;
+  memoryMode: NonNullable<Session['memoryMode']>;
 }
 
 interface MessageWriteOptions {
@@ -285,6 +300,30 @@ export class SessionRepository {
     if (!row) return null;
 
     return rowToSession(row);
+  }
+
+  getOwnedSessionRow(sessionId: string, userId: string | null): OwnedSessionRow | null {
+    const filters = ['s.id = ?'];
+    const params: unknown[] = [sessionId];
+    this.applyOwnerFilter(filters, params, userId);
+    const row = this.db.prepare(`
+      SELECT s.id, s.user_id, s.title, s.status, s.is_deleted, s.model_provider, s.model_name,
+             s.working_directory, s.memory_mode
+      FROM sessions s
+      WHERE ${filters.join(' AND ')}
+      LIMIT 1
+    `).get(...params) as SQLiteRow | undefined;
+    if (!row) return null;
+    return {
+      id: row.id as string,
+      userId: row.user_id == null ? null : String(row.user_id),
+      title: row.title as string,
+      isArchived: row.status === 'archived',
+      isDeleted: Boolean(row.is_deleted),
+      modelConfig: { provider: row.model_provider as ModelProvider, model: row.model_name as string },
+      workingDirectory: typeof row.working_directory === 'string' ? row.working_directory : undefined,
+      memoryMode: row.memory_mode === 'off' ? 'off' : 'auto',
+    };
   }
 
   listSessions(
@@ -803,6 +842,10 @@ export class SessionRepository {
     const rows = stmt.all(sessionId, count) as SQLiteRow[];
 
     return rows.reverse().map((row) => rowToMessage(row));
+  }
+
+  getRecentConversationalMessages(sessionId: string, limit: number): Message[] {
+    return readRecentConversationalMessages(this.db, sessionId, limit);
   }
 
   getMessagesBefore(
