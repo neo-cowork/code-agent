@@ -34,6 +34,11 @@ export interface ChannelCloudRunPort {
    * 与「从未执行就被打断」（interrupted/abandoned）——后者等不来任何回复。
    */
   waitForSettled(runId: string): Promise<string>;
+  /**
+   * 重启打断的通道轮由账本在通道重连后重新准入并补跑。持有到该行重新收线前对该会话
+   * 返回 true：持久化自动续跑据此让路，同一条消息不会被两条路径各答一遍。
+   */
+  ownsInterruptedTurn(sessionId: string): boolean;
 }
 
 let port: ChannelCloudRunPort | null = null;

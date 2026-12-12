@@ -55,6 +55,8 @@ interface CloudRunRuntimeDeps {
   executeChannelRun?: (record: CloudRunRecord) => Promise<void>;
   canPromoteChannelRun?: (record: CloudRunRecord, readyAccountId?: string) => boolean;
   onChannelReady?: (listener: (accountId: string) => void) => void;
+  /** A channel row the startup sweep interrupted; the channel wiring re-admits it once its channel is back. */
+  onChannelRunInterrupted?: (record: CloudRunRecord) => void;
   /**
    * ADR-081/087 S4B：manual 云端轮准入后给会话打「跑过云」粘性标记（永不清理）。
    * 实现须自带等值跳过与失败兜底（见 createMarkSessionExecutionEnvironment）；
@@ -183,7 +185,9 @@ export class CloudRunRouteRuntime {
     for (const record of ledger.listInFlightRuns()) {
       const live = record.executionRunId !== null
         && this.deps.runRegistry.get(record.executionRunId) !== undefined;
-      if (!live) this.settle(record.runId, 'interrupted');
+      if (live) continue;
+      this.settle(record.runId, 'interrupted');
+      if (record.trigger === 'channel') this.deps.onChannelRunInterrupted?.(record);
     }
     this.reconciledStartupRuns = true;
     for (const accountId of ledger.listQueuedAccountIds()) {

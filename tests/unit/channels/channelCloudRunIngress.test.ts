@@ -8,6 +8,8 @@
 // - ④ 账号未就绪：恰一条白话回复，本地什么都不跑，账本无行。
 // - r1-A 语音消息：转写块必须拼进云端轮次的 prompt（与桌面路径同形）。
 // - r1-B/r1-C 恢复路径重新准入同一行，占用同一配额，执行结果回写账本。
+// - 重启打断的通道轮：通道重连后由账本用原投递键重新准入并补跑；与平台重推先认领者执行，
+//   另一条看到行已被认领即退让；补跑同样占配额；提升轮认领消息，重推不再触发忙碌提示。
 // ============================================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
@@ -44,8 +46,10 @@ vi.mock('../../../src/host/tools/dispatch/toolDefinitions', () => ({
 }));
 
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
-import { ChannelAgentBridge, initChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
-import { setChannelCloudRunPort } from '../../../src/host/channels/channelCloudRunPort';
+import { ChannelAgentBridge, getChannelAgentBridge, initChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
+import { channelCommandText } from '../../../src/host/channels/channelCommandI18n';
+import { buildChannelAckText } from '../../../src/host/channels/channelReplyBrevity';
+import { getChannelCloudRunPort, setChannelCloudRunPort } from '../../../src/host/channels/channelCloudRunPort';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createCloudRunLedger, type CloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
 import { CloudRunRouteRuntime } from '../../../src/web/routes/cloudRunRoutes';
@@ -713,6 +717,234 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     expect(ledger.getRun(runId)?.state).toBe('failed');
     expect(allTurns()).toHaveLength(1);
     expect(sendText.mock.calls.filter(([content]) => content.startsWith('reply:'))).toHaveLength(0);
+  });
+
+  function sent(text: string) {
+    return sendText.mock.calls.filter(([content]) => content === text);
+  }
+
+  function busyHints() {
+    return sendText.mock.calls.filter(([content]) => content.includes(channelCommandText('zh-CN', 'busyHint')));
+  }
+
+  /** The restarted process's own bridge: it executes promoted rows and receives platform retries. */
+  async function initializeRestartedBridge() {
+    const bridge = getChannelAgentBridge()!;
+    initializedBridges.push(bridge);
+    await bridge.initialize();
+    return channelManager.setMessageHandler.mock.lastCall![0];
+  }
+
+  /** A turn the killed process was running; its delivery was acknowledged, so no platform retry is due. */
+  function seedRunningTurn(message: ChannelMessage, sessionId: string) {
+    sharedBindingStore.set({
+      accountId: 'account-1', chatId: message.context.chatId, threadId: '', ingressAuth: 'paired',
+    }, sessionId);
+    const { record } = ledger.admit({
+      sessionId,
+      trigger: 'channel',
+      channelDeliveryId: `account-1:${message.id}`,
+      requestJson: JSON.stringify({ accountId: 'account-1', message, partIds: [message.id] }),
+    });
+    expect(record.state).toBe('running');
+    return record.runId;
+  }
+
+  /** The startup sweep runs before the channel reconnects (production boot order). */
+  async function sweepWithChannelDown() {
+    channelManager.getActiveChannel.mockReturnValue(undefined);
+    await runtime.runStartupSweep();
+  }
+
+  it('drops a platform retry of a recovered delivery while its turn runs, without a busy hint', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const message = createMessage('retry-busy', 'om_retry_busy');
+    const { runId, sessionId } = seedQueuedDelivery(message);
+    // Production orchestrators report isProcessing() while a turn runs; hold the recovered turn open.
+    let releaseTurn!: () => void;
+    const turnGate = new Promise<void>((resolve) => { releaseTurn = resolve; });
+    const transcript: Array<{ role: string; content: string }> = [];
+    let processing = false;
+    const orchestrator = {
+      getMessages: () => [...transcript],
+      sendMessage: vi.fn(async (content: string) => {
+        processing = true;
+        await turnGate;
+        transcript.push({ role: 'assistant', content: `reply:${content}` });
+        processing = false;
+      }),
+      isProcessing: () => processing,
+      setWorkingDirectory: vi.fn(),
+    };
+    taskManager.orchestrators.set(sessionId, orchestrator);
+    const handleMessage = await initializeRestartedBridge();
+
+    await sweepWithChannelDown();
+    expect(ledger.getRun(runId)?.state).toBe('queued');
+    reconnect();
+    await vi.waitFor(() => expect(orchestrator.sendMessage).toHaveBeenCalledOnce());
+    expect(ledger.getRun(runId)?.state).toBe('running');
+
+    await handleMessage('account-1', message);
+    await vi.runOnlyPendingTimersAsync();
+    releaseTurn();
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    await vi.runOnlyPendingTimersAsync();
+
+    expect(busyHints()).toEqual([]);
+    expect(sent(buildChannelAckText('zh-CN', message.content))).toHaveLength(1);
+    expect(sent('reply:hello from retry-busy')).toHaveLength(1);
+    expect(allTurns()).toHaveLength(1);
+    expect(cloudRunRows(db).filter((row) => row.channel_delivery_id === 'account-1:om_retry_busy')).toEqual([
+      { run_id: runId, trigger: 'channel', state: 'succeeded', channel_delivery_id: 'account-1:om_retry_busy' },
+    ]);
+
+    // The user's next real message in that conversation still opens with its start acknowledgement.
+    const next = createMessage('retry-busy', 'om_after_retry', { content: 'next real request' });
+    await handleMessage('account-1', next);
+    await vi.runOnlyPendingTimersAsync();
+    await vi.waitFor(() => expect(allTurns()).toHaveLength(2));
+    await vi.waitFor(() => expect(sent('reply:next real request')).toHaveLength(1));
+    expect(sent(buildChannelAckText('zh-CN', next.content))).toHaveLength(1);
+  });
+
+  it('re-admits a turn the restart interrupted once its channel is back and answers it exactly once', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const message = createMessage('restarted', 'om_restarted');
+    const runId = seedRunningTurn(message, 'existing-channel-session');
+    const handleMessage = await initializeRestartedBridge();
+    const port = getChannelCloudRunPort()!;
+
+    await sweepWithChannelDown();
+    const rowsBefore = cloudRunRows(db).length;
+    expect(ledger.getRun(runId)?.state).toBe('interrupted');
+    expect(port.ownsInterruptedTurn('existing-channel-session')).toBe(true);
+    expect(allTurns()).toHaveLength(0);
+
+    reconnect();
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    expect(allTurns()).toHaveLength(1);
+    expect(sent('reply:hello from restarted')).toHaveLength(1);
+    expect(sent(buildChannelAckText('zh-CN', message.content))).toHaveLength(1);
+    await vi.waitFor(() => expect(port.ownsInterruptedTurn('existing-channel-session')).toBe(false));
+
+    // Later retries add nothing: this bridge drops one by its claim, and one through a fresh bridge
+    // (in-memory dedupe gone, as after another restart) meets the settled row in the ledger.
+    await handleMessage('account-1', message);
+    await vi.runOnlyPendingTimersAsync();
+    await ingress(new ChannelAgentBridge({ configService, bindingStore: sharedBindingStore } as never), 'account-1', message);
+    reconnect();
+    await vi.runOnlyPendingTimersAsync();
+    expect(allTurns()).toHaveLength(1);
+    expect(sent('reply:hello from restarted')).toHaveLength(1);
+    expect(busyHints()).toEqual([]);
+    expect(transitionsFor(runId)).toEqual(['interrupted', 'running', 'succeeded']);
+    expect(cloudRunRows(db)).toHaveLength(rowsBefore);
+    expect(cloudRunRows(db).filter((row) => row.channel_delivery_id === 'account-1:om_restarted')).toEqual([
+      { run_id: runId, trigger: 'channel', state: 'succeeded', channel_delivery_id: 'account-1:om_restarted' },
+    ]);
+  });
+
+  it('re-admits restart-interrupted turns within the two slots, ahead of a delivery still queued', async () => {
+    const occupantA = createMessage('chat-occupant-a', 'om_occupant_a');
+    const occupantB = createMessage('chat-occupant-b', 'om_occupant_b');
+    const runA = seedRunningTurn(occupantA, 'session-occupant-a');
+    const runB = seedRunningTurn(occupantB, 'session-occupant-b');
+    const target = createMessage('chat-target', 'om_target');
+    sharedBindingStore.set({ accountId: 'account-1', chatId: 'chat-target', threadId: '', ingressAuth: 'paired' }, 'session-target');
+    const { record: queued } = ledger.admit({
+      sessionId: 'session-target',
+      trigger: 'channel',
+      channelDeliveryId: 'account-1:om_target',
+      requestJson: JSON.stringify({ accountId: 'account-1', message: target, partIds: [target.id] }),
+    });
+    expect(queued.state).toBe('queued');
+    await initializeRestartedBridge();
+    await sweepWithChannelDown();
+    const rowsBefore = cloudRunRows(db).length;
+    const samples = observeQuota();
+    const finishReplies = holdSubstantiveReply();
+
+    reconnect();
+    await vi.waitFor(() => expect(allTurns()).toHaveLength(2));
+    expect([runA, runB].map((runId) => ledger.getRun(runId)?.state)).toEqual(['running', 'running']);
+    expect(ledger.getRun(queued.runId)?.state).toBe('queued');
+    expect(ledger.countInFlight('acct_a')).toBe(2);
+
+    finishReplies();
+    await vi.waitFor(() => expect([runA, runB, queued.runId].map((runId) => ledger.getRun(runId)?.state))
+      .toEqual(['succeeded', 'succeeded', 'succeeded']));
+    expect(Math.max(...samples)).toBe(2);
+    expect(allTurns()).toHaveLength(3);
+    for (const chatId of ['chat-occupant-a', 'chat-occupant-b', 'chat-target']) {
+      expect(sent(`reply:hello from ${chatId}`)).toHaveLength(1);
+    }
+    expect(transitionsFor(runA)).toEqual(['interrupted', 'running', 'succeeded']);
+    expect(transitionsFor(runB)).toEqual(['interrupted', 'running', 'succeeded']);
+    expect(transitionsFor(queued.runId)).toEqual(['running', 'succeeded']);
+    expect(cloudRunRows(db)).toHaveLength(rowsBefore);
+  });
+
+  it('a platform retry that reclaims an interrupted turn while its re-run is pending owns it; the re-run stands down', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const message = createMessage('retry-first', 'om_retry_first');
+    const runId = seedRunningTurn(message, 'retry-first-session');
+    const handleMessage = await initializeRestartedBridge();
+    await sweepWithChannelDown();
+    const rowsBefore = cloudRunRows(db).length;
+    const admit = vi.spyOn(ledger, 'admit');
+
+    // The SDK reports connected before the manager registered the channel: the re-run stays pending.
+    channelEvents.emit('account_status_change', 'account-1', 'connected');
+    // A platform retry gets through ingress in that window, and its admission reclaims the row (#4667).
+    await handleMessage('account-1', message);
+    await vi.runOnlyPendingTimersAsync();
+    // Still no reply callback, so the reclaimed claim goes back to the queue.
+    await vi.waitFor(() => expect(transitionsFor(runId)).toEqual(['interrupted', 'running', 'queued']));
+    expect(admit.mock.results.map(({ value }) => value.duplicate)).toEqual([false]);
+    expect(allTurns()).toHaveLength(0);
+
+    reconnect();
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    await vi.runOnlyPendingTimersAsync();
+    // The re-run's re-admission found the row already claimed and did not start a turn of its own.
+    expect(admit.mock.results.map(({ value }) => value.duplicate)).toEqual([false, true]);
+    expect(transitionsFor(runId)).toEqual(['interrupted', 'running', 'queued', 'running', 'succeeded']);
+    expect(allTurns()).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content.startsWith('reply:'))).toEqual([['reply:hello from retry-first']]);
+    expect(busyHints()).toEqual([]);
+    expect(cloudRunRows(db)).toHaveLength(rowsBefore);
+    await vi.waitFor(() => expect(getChannelCloudRunPort()!.ownsInterruptedTurn('retry-first-session')).toBe(false));
+  });
+
+  it('a platform retry that reaches admission while the reconnect re-run runs sees the row claimed and is dropped', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const message = createMessage('rerun-first', 'om_rerun_first');
+    const runId = seedRunningTurn(message, 'rerun-first-session');
+    const handleMessage = await initializeRestartedBridge();
+    await sweepWithChannelDown();
+    const rowsBefore = cloudRunRows(db).length;
+    const admit = vi.spyOn(ledger, 'admit');
+    const finishReply = holdSubstantiveReply();
+
+    // The retry arrives as the channel comes up; its admission waits out the ingress debounce.
+    await handleMessage('account-1', message);
+    reconnect();
+    await vi.waitFor(() => expect(allTurns()).toHaveLength(1));
+    expect(ledger.getRun(runId)?.state).toBe('running');
+    await vi.runOnlyPendingTimersAsync();
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
+    // The re-run reclaimed the row first; the retry's admission saw it claimed.
+    expect(admit.mock.results.map(({ value }) => value.duplicate)).toEqual([false, true]);
+
+    finishReply();
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    await vi.runOnlyPendingTimersAsync();
+    expect(allTurns()).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content.startsWith('reply:'))).toEqual([['reply:hello from rerun-first']]);
+    expect(busyHints()).toEqual([]);
+    expect(transitionsFor(runId)).toEqual(['interrupted', 'running', 'succeeded']);
+    expect(cloudRunRows(db)).toHaveLength(rowsBefore);
   });
 
 });
