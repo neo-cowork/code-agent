@@ -142,6 +142,13 @@ export class CloudRunLedger {
     return { record, duplicate, position };
   }
 
+  readByClientMessage(sessionId: string, clientMessageId: string) {
+    const accountId = this.resolveAccountId();
+    if (!accountId) return null;
+    const record = this.repository.findByClientMessage(accountId, sessionId, clientMessageId);
+    return record ? { record, position: this.repository.getQueuePosition(record) } : null;
+  }
+
   readRun(runId: string) {
     const accountId = this.requireAccountId();
     const record = this.repository.getRunForAccount(runId, accountId);

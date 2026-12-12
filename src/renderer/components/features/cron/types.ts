@@ -1,5 +1,11 @@
 import { CRON_WORKING_DIRECTORY_METADATA_KEY, cronSourceSessionIdFromDefinition, cronWorkingDirectoryFromMetadata } from '@shared/cronWriteScope';
 import { normalizePersonalSkillIds } from '@shared/cronPersonalSkills';
+import {
+  MAILBOX_DIGEST_ERRORS,
+  normalizeMailboxDigestEmail,
+  normalizeMailboxDigestSubjectPrefix,
+  normalizeMailboxDigestSubscription,
+} from '@shared/mailboxDigest';
 import type {
   AgentAction,
   CronJobDefinition,
@@ -103,6 +109,10 @@ export interface CronJobDraft {
   /** agent 动作：用户自定义 must_today 判据（N-CRON-MORNING-TRIAGE-URGENCY-RULE）。 */
   agentUrgencyCriteria?: string;
   agentAllowedPersonalSkillIds?: string[];
+  mailboxDigestEnabled?: boolean;
+  mailboxDigestAccountId?: string;
+  mailboxDigestSender?: string;
+  mailboxDigestSubjectPrefix?: string;
   webhookUrl: string;
   webhookMethod: WebhookAction['method'];
   webhookHeadersText: string;
@@ -151,6 +161,10 @@ export function createDefaultCronJobDraft(): CronJobDraft {
     agentLibraryProjectId: '',
     agentUrgencyCriteria: '',
     agentAllowedPersonalSkillIds: [],
+    mailboxDigestEnabled: false,
+    mailboxDigestAccountId: '',
+    mailboxDigestSender: '',
+    mailboxDigestSubjectPrefix: '',
     webhookUrl: '',
     webhookMethod: 'POST',
     webhookHeadersText: '{}',
@@ -253,6 +267,11 @@ export function buildDraftFromJob(job: CronJobDefinition): CronJobDraft {
       draft.agentLibraryProjectId = action.libraryProjectId ?? '';
       draft.agentUrgencyCriteria = action.urgencyCriteria ?? '';
       draft.agentAllowedPersonalSkillIds = normalizePersonalSkillIds(action.allowedPersonalSkillIds) ?? [];
+      const digest = normalizeMailboxDigestSubscription(action.mailboxDigest);
+      draft.mailboxDigestEnabled = Boolean(digest?.enabled);
+      draft.mailboxDigestAccountId = digest?.accountId ?? '';
+      draft.mailboxDigestSender = digest?.senderAddress ?? '';
+      draft.mailboxDigestSubjectPrefix = digest?.subjectPrefix ?? '';
       break;
     }
     case 'webhook': {
@@ -493,6 +512,16 @@ export function buildCronJobInput(
     if (!draft.agentPrompt.trim()) {
       throw new Error(validation.promptRequired);
     }
+    let mailboxDigest: AgentAction['mailboxDigest'];
+    if (draft.runsOn !== 'cloud' && draft.mailboxDigestEnabled) {
+      const accountId = normalizeMailboxDigestEmail(draft.mailboxDigestAccountId ?? '');
+      if (!accountId) throw new Error(MAILBOX_DIGEST_ERRORS.NOT_CONNECTED);
+      const senderAddress = normalizeMailboxDigestEmail(draft.mailboxDigestSender ?? '');
+      if (!senderAddress) throw new Error(MAILBOX_DIGEST_ERRORS.INVALID_SENDER);
+      const subjectPrefix = normalizeMailboxDigestSubjectPrefix(draft.mailboxDigestSubjectPrefix ?? '');
+      if (!subjectPrefix) throw new Error(MAILBOX_DIGEST_ERRORS.INVALID_PREFIX);
+      mailboxDigest = { enabled: true, accountId, senderAddress, subjectPrefix };
+    }
     action = {
       type: 'agent',
       agentType: draft.agentType.trim(),
@@ -502,6 +531,7 @@ export function buildCronJobInput(
       libraryProjectId: draft.agentLibraryProjectId?.trim() || undefined,
       urgencyCriteria: draft.agentUrgencyCriteria?.trim() || undefined,
       allowedPersonalSkillIds: normalizePersonalSkillIds(draft.agentAllowedPersonalSkillIds),
+      ...(mailboxDigest ? { mailboxDigest } : {}),
     };
   } else if (draft.actionType === 'webhook') {
     if (!draft.webhookUrl.trim()) {

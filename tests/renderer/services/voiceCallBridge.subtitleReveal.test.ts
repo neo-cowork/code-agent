@@ -5,10 +5,7 @@
 // 照 delta 到达直接上屏 = 字幕比语音早跑完 20 多秒，肉眼就是「攒整句一次性铺满」。
 // 所以揭示进度绑音频播放进度。这里钉住核心节流 + 监工点名的四条边界。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  VOICE_DOWNSTREAM_SAMPLE_RATE,
-  VOICE_SUBTITLE_STALL_FLUSH_MS,
-} from '../../../src/shared/constants/voice';
+import { VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS, VOICE_INTERJECTION_DECISION_TIMEOUT_MS, VOICE_SUBTITLE_STALL_FLUSH_MS } from '../../../src/shared/constants/voice';
 import { computeRevealedSubtitle } from '../../../src/renderer/utils/voicePartialOverlay';
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
@@ -60,7 +57,7 @@ class FakeWebSocket {
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onerror: (() => void) | null = null;
   onclose: ((event: { code: number }) => void) | null = null;
-  send() {}
+  send(_data?: unknown) {}
   close() { this.readyState = 3; }
   simulateOpen() {
     this.readyState = FakeWebSocket.OPEN;
@@ -90,6 +87,14 @@ function burstDeltas(socket: FakeWebSocket, text: string): void {
 }
 
 const partial = () => useVoiceCallStore.getState().partialAssistant;
+
+/** 记下 renderer 发给 Host 的 audio_diagnostic 命令。 */
+function watchDiagnostics(socket: FakeWebSocket) {
+  const sendSpy = vi.spyOn(socket, 'send');
+  return () => sendSpy.mock.calls
+    .map(([raw]) => (typeof raw === 'string' ? JSON.parse(raw) as { type: string; code?: string } : null))
+    .filter((cmd) => cmd?.type === 'audio_diagnostic');
+}
 
 async function dialAndOpen(): Promise<FakeWebSocket> {
   await voiceCallBridge.dial('session-1');
@@ -312,6 +317,56 @@ describe('voiceCallBridge 字幕揭示绑播放进度', () => {
     expect(pausePlayback).toHaveBeenCalledTimes(1);
     sendEvent(socket, { type: 'interrupt.confirm', candidateId: 'turn-fix' });
     expect(clearPlayback).toHaveBeenCalledTimes(1);
+  });
+
+  it('压低音量后迟迟收不到判定：停口 3.5 秒恢复原音量并报给 Host，迟到的打断仍能停播清空', async () => {
+    const socket = await dialAndOpen();
+    vi.useFakeTimers();
+    sendEvent(socket, { type: 'state', state: 'live' });
+    const diagnostics = watchDiagnostics(socket);
+
+    sendAudio(socket, AUDIO_SECONDS);
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-lost' });
+    expect(duckPlayback).toHaveBeenLastCalledWith(true);
+    sendEvent(socket, { type: 'speech.stopped', candidateId: 'turn-lost' });
+
+    await vi.advanceTimersByTimeAsync(VOICE_INTERJECTION_DECISION_TIMEOUT_MS - 1);
+    expect(duckPlayback).toHaveBeenLastCalledWith(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(duckPlayback).toHaveBeenLastCalledWith(false);
+    expect(diagnostics()).toEqual([expect.objectContaining({ code: 'INTERJECTION_DECISION_TIMEOUT' })]);
+
+    // 判定只是迟到：迟到的打断仍要停播、清掉旧回答
+    sendEvent(socket, { type: 'interrupt.decision', candidateId: 'turn-lost', classification: 'true_interrupt', action: 'hold' });
+    expect(pausePlayback).toHaveBeenCalledTimes(1);
+    sendEvent(socket, { type: 'interrupt.confirm', candidateId: 'turn-lost' });
+    expect(clearPlayback).toHaveBeenCalledTimes(1);
+  });
+
+  it('压低音量后用户一直在出字、没停口：兜底从最后一次出字起算，判定按时到就不报超时', async () => {
+    const socket = await dialAndOpen();
+    vi.useFakeTimers();
+    sendEvent(socket, { type: 'state', state: 'live' });
+    const diagnostics = watchDiagnostics(socket);
+
+    sendAudio(socket, AUDIO_SECONDS * 3);
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-long' });
+    await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS - 1_000);
+    sendEvent(socket, { type: 'user.transcript', candidateId: 'turn-long', text: '我想把整件事从头说一遍', done: false });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(duckPlayback).toHaveBeenLastCalledWith(true);
+    expect(diagnostics()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
+    expect(duckPlayback).toHaveBeenLastCalledWith(false);
+    expect(diagnostics()).toEqual([expect.objectContaining({ code: 'INTERJECTION_DECISION_TIMEOUT_NO_STOP' })]);
+
+    // 另一段：判定按时到，之后不报超时
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-ok' });
+    sendEvent(socket, { type: 'speech.stopped', candidateId: 'turn-ok' });
+    sendEvent(socket, { type: 'interrupt.decision', candidateId: 'turn-ok', classification: 'background', action: 'resume' });
+    await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS * 2);
+    expect(diagnostics()).toHaveLength(1);
   });
 
   it('cancel_discard 后同一 response 的晚到 final/done 不得复活字幕', async () => {

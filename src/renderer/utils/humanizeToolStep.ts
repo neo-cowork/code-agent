@@ -474,21 +474,9 @@ export function usableBashDescription(
   return text;
 }
 
-/**
- * 把单个工具调用合成一句步骤人话。模型自写的 shortDescription（产品视角语义标签）
- * 优先级最高——比机械模板更贴近"在干什么"；没有（或语种与界面不一致）时按工具
- * 类目落到对应模板。
- *
- * 未识别工具兜底先走统一的人话工具名（连接器映射优先、开发短名其次），再放进主行；
- * 纯占位文案在失败时没有信息量。例外只有 isInternalStreamTool 命中的纯内部动作
- * （ToolSearch 这类），它们的主行仍不暴露内部名（只在展开明细次级小字）。
- *
- * status 缺失时回落 completed，与旧调用方同形；待审批、进行中、失败均只读对应词表，
- * 不允许自由描述或完成时模板穿透到未完成态。
- */
 /** Read only the successful, model-visible receipt; never expose bookkeeping or args. */
 export function parseDelegateSessionReceipt(result?: { success?: boolean; output?: unknown }): {
-  target?: string; reused: boolean; queuedAhead?: number;
+  target?: string; reused: boolean; queuedAhead?: number; cloudQueuePosition?: number; awaitingStart?: boolean;
 } | undefined {
   if (result?.success !== true || typeof result.output !== 'string') return undefined;
   try {
@@ -501,6 +489,9 @@ export function parseDelegateSessionReceipt(result?: { success?: boolean; output
     return {
       target: typeof receipt.target === 'string' ? takePreview(receipt.target) || undefined : undefined,
       reused: receipt.reused === true,
+      awaitingStart: receipt.awaitingStart === true,
+      cloudQueuePosition: typeof receipt.cloudQueuePosition === 'number' && Number.isSafeInteger(receipt.cloudQueuePosition)
+        && receipt.cloudQueuePosition > 0 ? receipt.cloudQueuePosition : undefined,
       queuedAhead: typeof receipt.queuedAhead === 'number' && Number.isFinite(receipt.queuedAhead)
         && receipt.queuedAhead >= 0 ? receipt.queuedAhead : undefined,
     };
@@ -509,17 +500,14 @@ export function parseDelegateSessionReceipt(result?: { success?: boolean; output
   }
 }
 
-/**
- * A handed-off ExcelAutomate write reads as the write itself once the background task it went to
- * finished and recorded that very workbook among its outputs. Until then, or when the task wrote
- * something else, the row keeps saying it was handed off.
- */
+/** Only show a completed write when the finished task recorded the requested workbook. */
 function handedOffExcelWriteDone(name: string, args: Record<string, unknown> | undefined, task: HandoffTaskOutcome | undefined): boolean {
   if (name !== 'ExcelAutomate' || classifyToolCall(name, args) !== 'write' || task?.status !== 'completed') return false;
   const target = excelFileName(args ?? {});
   return Boolean(target) && task.outputRefs.some((ref) => ref.path?.split(/[\\/]/).filter(Boolean).pop() === target);
 }
 
+/** 优先使用同语种的产品描述，按状态选模板；未识别工具用人话名，内部动作不暴露原名。 */
 export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): string {
   const t = args[2];
   const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';

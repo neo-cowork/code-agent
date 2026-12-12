@@ -836,3 +836,7 @@ export const BACKGROUND_NOTIFICATION_TIMEOUTS = {
   /** Max wait for an in-flight session auto-title job before notifying. */
   TITLE_WAIT_MS: 20_000,
 } as const;
+
+export const DELEGATION_TIMEOUTS = {
+  CLOUD_ADMISSION_WAIT_MS: 3_000,
+} as const;

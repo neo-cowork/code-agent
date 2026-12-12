@@ -24,6 +24,7 @@ import {
 } from '../../../utils/formatCronJobTime';
 import { CronExecutionList } from './CronExecutionList';
 import { CronExecutionDetail } from './CronExecutionDetail';
+import { cronMailboxDigest, formatMailboxDigestScope } from '../../../i18n/cronMailboxDigest';
 import { CLOUD_ROLE_BOUND_ERROR } from './CronCloudRoleRestriction';
 import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import { CronRunsOnPill } from './CronRunsOnSelector';
@@ -276,6 +277,17 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             <SummaryItem label={cc.cardAction} value={formatActionSummary(job, language)} testId="cron-detail-action" />
             <CronResultChannelSummary value={job.resultChannel} />
           </div>
+          {job.runsOn === 'local' && job.action.type === 'agent' && job.action.mailboxDigest?.enabled && (
+            <div
+              className="mt-2 border-t border-zinc-800/70 pt-2"
+              data-testid="cron-detail-mailbox-digest"
+            >
+              <SummaryItem
+                label={cronMailboxDigest[language].detailLabel}
+                value={formatMailboxDigestScope(job.action.mailboxDigest, language)}
+              />
+            </div>
+          )}
           {mailAccessLost && <MailAccessRecovery key={job.id} issue={job.mailSourceIssue} />}
           <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-zinc-800/70 pt-2">
             <span className="text-xs text-zinc-500">{cc.cardExecutionLocation}</span>
