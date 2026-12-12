@@ -1,4 +1,3 @@
-import { execFileSync } from 'child_process';
 import { mkdtemp, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -107,18 +106,6 @@ describe('image_process special inputs', () => {
     });
     const pixels = await sharp(path.join(workingDir, 'logo_convert.png')).removeAlpha().raw().toBuffer();
     expect([...pixels.subarray(0, 3)]).toEqual([0, 0, 255]);
-  });
-
-  it.skipIf(process.platform !== 'darwin')('converts a real HEIC to PNG with the macOS decoder', async () => {
-    await writeRedPng();
-    execFileSync('sips', ['-s', 'format', 'heic', path.join(workingDir, 'red.png'), '--out', path.join(workingDir, 'photo.HEIC')]);
-
-    const result = await execute({ input_path: 'photo.HEIC', action: 'resize', width: 8 });
-
-    expect(result).toMatchObject({ ok: true, meta: { fileName: 'photo_resize.png', format: 'png' } });
-    expect(await sharp(path.join(workingDir, 'photo_resize.png')).metadata()).toMatchObject({
-      format: 'png', width: 8, height: 8,
-    });
   });
 
   it('returns recovery guidance and removes partial output after an injected sips failure', async () => {

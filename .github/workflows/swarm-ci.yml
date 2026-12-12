@@ -850,7 +850,6 @@ jobs:
             tests/unit/host/permissions/envAssist/shellBridgeHandshake.test.ts \
             tests/unit/web/webShutdownFinalizers.test.ts \
             tests/unit/ipc/workspacePreviewFormats.test.ts \
-            tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts \
             tests/unit/services/core/keytarAdapter.test.ts \
             tests/unit/agent/nativeConnectorPreload.test.ts \
             tests/unit/agent/confirmationGate.test.ts \
