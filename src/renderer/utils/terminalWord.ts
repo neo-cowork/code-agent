@@ -124,7 +124,9 @@ const DELEGATE_READ_VERB_SUFFIX = /(?:读取|打开|查看|阅读|分析|总结|
 // to a name starting with that character.
 const VERB_CONTINUATION = /[完了过着者]/;
 
-// Allow Chinese prefixes like 请 and 帮我, but keep ASCII filename characters attached to the verb.
+// Only ASCII filename characters block the verb, so Chinese prefixes like 请 and 帮我 work.
+// ponytail: This also reads 年度总结报告.pdf as 总结 + 报告.pdf. Disambiguation would
+// require more context, such as the actual file paths handled by the delegate.
 function endsWithBoundaryVerb(text: string, at: number): boolean {
   const verb = DELEGATE_READ_VERB_SUFFIX.exec(text.slice(0, at));
   return verb !== null
