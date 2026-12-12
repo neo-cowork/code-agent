@@ -83,8 +83,10 @@ const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
 const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
 const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
-const ENGLISH_PROSE_CLAUSE_START_RE =
-  /^(?:and|then|please|to|for|or|with) (?:(?:a|an|the) (?=[a-z])|(?!(?:a|an|the) )[a-z][a-z'-]* (?=\S))/;
+/** The only words that can end a spaced bare path, matched case-insensitively (see `startsConnectorClause`). */
+const PATH_CLAUSE_CONNECTOR_RE = /^(?:and|then|or|plus|please|also|并|然后|和|再)/iu;
+/** Starts lowercase, or with CJK text (which has no Capitalized form). */
+const PROSE_WORD_START_RE = /^[\p{Ll}\u3400-\u9fff\uf900-\ufaff]/u;
 const PURE_PATH_JOINER_RE = /^(?:[\s,、]+|和|与|\band\b)+$/iu;
 
 function detectTitleLanguage(text: string): TitleLanguage {
@@ -99,46 +101,49 @@ function isBarePathTokenChar(char: string): boolean {
   return !BARE_PATH_STOP_RE.test(char);
 }
 
-type SpacedPathContinuation =
-  | { kind: 'directory' | 'file'; end: number }
-  | null;
-
-/**
- * Look ahead after one unescaped space. A separator means the spaced words are still
- * a directory segment; otherwise they may only complete a final basename when the
- * spaced run terminates in a file extension.
- */
-function lookaheadSpacedPathContinuation(input: string, spaceIndex: number): SpacedPathContinuation {
-  if (input[spaceIndex] !== ' ' || input[spaceIndex + 1] === ' ') return null;
-  let pos = spaceIndex + 1;
-  if (pos >= input.length || isTitlePathPrefixAt(input.slice(pos))) return null;
-
-  while (pos < input.length) {
-    // Stop before a lowercase English clause (e.g. `and summarize docs/notes.md`)
-    // while keeping Title-Case folder segments (`Research and Development`,
-    // `Plan then Review Notes`) intact.
-    if (ENGLISH_PROSE_CLAUSE_START_RE.test(input.slice(pos))) return null;
-    const tokenStart = pos;
-    while (pos < input.length) {
-      const char = input[pos];
-      if (!char || char === ' ' || char === '/' || char === '\\' || !isBarePathTokenChar(char)) break;
-      pos += 1;
-    }
-    if (pos === tokenStart) return null;
-
-    const token = input.slice(tokenStart, pos);
-    const next = input[pos];
-    if (SPACED_PROSE_TOKEN_START_RE.test(token)) return null;
-    if (next === '/' || next === '\\') return { kind: 'directory', end: pos };
-    if (FILE_EXTENSION_END_RE.test(token)) return { kind: 'file', end: pos };
-    if (next !== ' ' || input[pos + 1] === ' ') return null;
-    pos += 1;
-    if (pos >= input.length || isTitlePathPrefixAt(input.slice(pos))) return null;
+/** One word of a bare path: path-safe characters up to the next space or separator. */
+function readPathWord(input: string, start: number): string {
+  let end = start;
+  while (end < input.length) {
+    const char = input[end];
+    if (!char || char === ' ' || char === '/' || char === '\\' || !isBarePathTokenChar(char)) break;
+    end += 1;
   }
-  return null;
+  return input.slice(start, end);
 }
 
-/** Consume a bare path body, including conservative single-space continuations. */
+/**
+ * The single word-level boundary of a spaced bare path: a connector ends the path when the
+ * word after it starts lowercase (`and edit src/main.ts`, `AND edit …`) or when nothing but
+ * another path follows it. A Capitalized next word keeps the connector inside a folder name
+ * (`Research and Development`, `Plan then Review Notes`). Chinese is not space-delimited, so
+ * a CJK connector may be glued to its next word (`并编辑`).
+ */
+function startsConnectorClause(input: string, wordStart: number): boolean {
+  const word = readPathWord(input, wordStart);
+  const connector = PATH_CLAUSE_CONNECTOR_RE.exec(word)?.[0];
+  if (!connector) return false;
+  const glued = word.slice(connector.length);
+  if (glued) return CJK_CHAR_RE.test(connector) && PROSE_WORD_START_RE.test(glued);
+  const after = wordStart + word.length;
+  if (after >= input.length) return true;
+  if (input[after] !== ' ') return false;
+  return isTitlePathPrefixAt(input.slice(after + 1)) || PROSE_WORD_START_RE.test(readPathWord(input, after + 1));
+}
+
+/**
+ * A single unescaped space continues a bare path by default (`Demo Person`, `Accounts to be
+ * reviewed`). It ends the path only before a connector clause, Chinese prose particles,
+ * another path, or text that cannot be part of a path (a second space, punctuation, the end).
+ */
+function continuesPathAfterSpace(input: string, spaceIndex: number): boolean {
+  const wordStart = spaceIndex + 1;
+  if (isTitlePathPrefixAt(input.slice(wordStart))) return false;
+  const word = readPathWord(input, wordStart);
+  return word !== '' && !SPACED_PROSE_TOKEN_START_RE.test(word) && !startsConnectorClause(input, wordStart);
+}
+
+/** Consume a bare path body, including single-space continuations. */
 function consumeBarePathBody(input: string): string {
   let end = 0;
   let segmentStart = 0;
@@ -147,16 +152,17 @@ function consumeBarePathBody(input: string): string {
     if (!char) break;
 
     if (char === ' ') {
-      if (input[end - 1] === '\\') {
-        end += 1;
-        continue;
+      if (input[end - 1] !== '\\') {
+        // Only the word before this space matters, so each space costs one word, not the whole segment.
+        const wordStart = Math.max(segmentStart, input.lastIndexOf(' ', end - 1) + 1);
+        if (FILE_EXTENSION_END_RE.test(input.slice(wordStart, end))) break;
+        // A CJK connector glued onto the path word (`project并编辑 src/main.ts`) is the next word too.
+        let cjkStart = end;
+        while (cjkStart > wordStart && CJK_CHAR_RE.test(input[cjkStart - 1] ?? '')) cjkStart -= 1;
+        if (cjkStart > wordStart && cjkStart < end && startsConnectorClause(input, cjkStart)) break;
+        if (!continuesPathAfterSpace(input, end)) break;
       }
-      const currentSegment = input.slice(segmentStart, end);
-      if (FILE_EXTENSION_END_RE.test(currentSegment)) break;
-      const continuation = lookaheadSpacedPathContinuation(input, end);
-      if (!continuation) break;
-      end = continuation.end;
-      if (continuation.kind === 'file') return input.slice(0, end);
+      end += 1;
       continue;
     }
 
