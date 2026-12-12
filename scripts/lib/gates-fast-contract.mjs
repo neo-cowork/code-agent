@@ -1,3 +1,7 @@
+import os from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { performance } from 'node:perf_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -174,6 +178,9 @@ export function validateBudgetPolicy(policy, outerMs = SHIP_OUTER_TIMEOUT_MS) {
   if (!Number.isInteger(total) || total <= 0 || total > ceiling) {
     throw new Error(`FAIL: policy.budgetMs must be a positive integer <= ${ceiling}ms (ship outer timeout ${outerMs}ms)`);
   }
+  if (!Number.isInteger(policy.heavySlotWaitMaxMs) || policy.heavySlotWaitMaxMs <= 0 || policy.heavySlotWaitMaxMs > total) {
+    throw new Error('FAIL: policy.heavySlotWaitMaxMs must be a positive integer <= budgetMs');
+  }
   const gates = Object.entries(policy.budgetsMs ?? {});
   if (!gates.length) throw new Error('FAIL: policy.budgetsMs must declare per-gate budgets');
   for (const [id, ms] of gates) {
@@ -220,7 +227,8 @@ export function scaleBudgetPolicy(policy, env = {}) {
   if (!Number.isInteger(outerMs) || outerMs < SHIP_OUTER_TIMEOUT_MS) throw new Error(`FAIL: SHIP_FASTGATE_TIMEOUT_S must be an integer >= ${SHIP_OUTER_TIMEOUT_MS / 1000}, got ${outerRaw}`);
   if (scale === 1) return { policy, scale, outerMs };
   const budgetsMs = Object.fromEntries(Object.entries(policy.budgetsMs ?? {}).map(([id, ms]) => [id, Math.round(ms * scale)]));
-  return { policy: { ...policy, budgetMs: Math.round(policy.budgetMs * scale), budgetsMs }, scale, outerMs };
+  const heavySlotWaitMaxMs = Math.round(policy.heavySlotWaitMaxMs * scale);
+  return { policy: { ...policy, heavySlotWaitMaxMs, budgetMs: Math.round(policy.budgetMs * scale), budgetsMs }, scale, outerMs };
 }
 
 export function validateGateBudgetCoverage(policy, gateIds, outerMs = SHIP_OUTER_TIMEOUT_MS) {
@@ -262,4 +270,68 @@ export function budgetFailure(deadline, argv) {
 export function isCi(env = {}) {
   const v = env.CI;
   return v !== undefined && v !== '' && v !== '0' && String(v).toLowerCase() !== 'false';
+}
+
+export function heavySlotLimit(env) {
+  const raw = env.GATES_FAST_HEAVY_SLOTS;
+  if (raw !== undefined && (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < 1)) {
+    throw new Error(`FAIL: GATES_FAST_HEAVY_SLOTS must be a positive integer, got "${raw}"`);
+  }
+  if (isCi(env)) return null;
+  return raw === undefined ? Math.max(1, Math.floor(os.availableParallelism() / 4)) : Number(raw);
+}
+
+function slotPid(file) {
+  try {
+    const pid = JSON.parse(fs.readFileSync(file, 'utf8'))?.pid;
+    return Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff ? pid : null;
+  } catch (error) {
+    if (error instanceof SyntaxError || error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function livePid(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) {
+    if (error.code === 'ESRCH') return false;
+    if (error.code === 'EPERM') return true;
+    throw error;
+  }
+}
+
+// Serialize only the scan/create section. wx alone exposes a partially written
+// file and two reclaimers could unlink each other's replacement. SQLite supplies
+// a crash-released OS lock on an empty guard file, with no data or transaction
+// held while waiting or running commands.
+function trySlot(dir, limit, gate, holders, deadline) {
+  const guard = new DatabaseSync(path.join(dir, '.guard'));
+  try {
+    try { guard.exec('BEGIN IMMEDIATE'); }
+    catch (error) { if (error.errcode === 5) return null; throw error; }
+    holders.clear();
+    for (let i = 0; i < limit && performance.now() < deadline; i++) {
+      const file = path.join(dir, `slot-${i}.json`);
+      const pid = slotPid(file);
+      if (livePid(pid)) { holders.add(pid); continue; }
+      fs.rmSync(file, { force: true });
+      const owner = { pid: process.pid, gate, cwd: process.cwd(), startedAt: new Date().toISOString() };
+      fs.writeFileSync(file, JSON.stringify(owner), { flag: 'wx' });
+      return () => { if (slotPid(file) === process.pid) fs.unlinkSync(file); };
+    }
+    return null;
+  } finally { guard.close(); }
+}
+
+export async function acquireHeavySlot(gate, limit, deadline) {
+  const dir = process.env.GATES_FAST_SLOT_DIR || path.join(os.homedir(), '.cache', 'gates-fast-heavy-slots');
+  fs.mkdirSync(dir, { recursive: true });
+  const holders = new Set();
+  while (performance.now() < deadline) {
+    const release = trySlot(dir, limit, gate, holders, deadline);
+    if (release) return { release };
+    await sleep(Math.min(200, Math.max(0, deadline - performance.now())));
+  }
+  return { holders: [...holders] };
 }

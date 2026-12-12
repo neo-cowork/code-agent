@@ -49,6 +49,7 @@ export function renderReceipt(receipt: {
   vitestDeferred?: VitestDeferred;
 }): string[];
 interface BudgetPolicy {
+  heavySlotWaitMaxMs: number;
   budgetMs: number;
   budgetsMs?: Record<string, number>;
 }
@@ -62,5 +63,7 @@ export function validateBudgetPolicy(policy: BudgetPolicy, outerMs?: number): vo
 export function scaleBudgetPolicy<P extends BudgetPolicy>(policy: P, env?: Record<string, string | undefined>): { policy: P; scale: number; outerMs: number };
 export function extractGateIds(source: string): string[];
 export function validateGateBudgetCoverage(policy: BudgetPolicy, gateIds: string[], outerMs?: number): void;
-export function commandDeadline(policy: BudgetPolicy, gateId: string | null | undefined, runElapsedMs: number, gateElapsedMs: number): CommandDeadline;
+export function commandDeadline(policy: Omit<BudgetPolicy, 'heavySlotWaitMaxMs'>, gateId: string | null | undefined, runElapsedMs: number, gateElapsedMs: number): CommandDeadline;
 export function budgetFailure(deadline: CommandDeadline, argv: string[]): string;
+export function heavySlotLimit(env: Record<string, string | undefined>): number | null;
+export function acquireHeavySlot(gate: string, limit: number, deadline: number): Promise<{ release: () => void } | { holders: number[] }>;
