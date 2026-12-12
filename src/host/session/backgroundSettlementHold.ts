@@ -28,7 +28,10 @@ const backgroundRunInvocation = new AsyncLocalStorage<{
   registered: boolean;
 }>();
 const activePrimaryRunBySession = new Map<string, string>();
-const latestRunBySession = new Map<string, { runId: string; invocationId?: string }>();
+// Wake turns reuse the resident parent. Keep their aggregate until a new primary
+// replaces it, including after the background row has already released its hold.
+type ParallelChildren = { settled: Set<string>; failed: boolean; last?: string; released?: boolean };
+const latestRunBySession = new Map<string, { runId: string; invocationId?: string; parallel?: ParallelChildren }>();
 const holdsBySession = new Map<string, Map<string, Outcome>>();
 const completionsByRun = new Map<string, { manager: SettlementManager; completion: Completion }>();
 const foregroundTerminalByRun = new Map<string, SettlementInput>();
@@ -130,6 +133,12 @@ function inFlightChildren(sessionId: string, runId?: string): number {
     if (!child.parentRunId || child.parentRunId === runId) count++;
   }
   return count;
+}
+
+export function parallelWakeOutcome(sessionId: string, taskId = backgroundWakeForSession(sessionId)?.taskId) {
+  const group = latestRunBySession.get(sessionId)?.parallel;
+  if (!taskId || !group?.settled.has(taskId)) return undefined;
+  return { failed: group.failed, pending: !group.last, deferNotice: group.last !== taskId || group.released };
 }
 
 function isPrimaryRunActive(sessionId: string): boolean {
@@ -431,6 +440,16 @@ export function backgroundChildSettled(
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'stale_run', sessionId, runId, latestRunId: latest, childId: id });
     return false;
   }
+  const parent = latestRunBySession.get(sessionId);
+  if (parent?.runId === runId) {
+    const remaining = inFlightChildren(sessionId, runId);
+    if (remaining || parent.parallel) {
+      const group: ParallelChildren = parent.parallel ??= { settled: new Set<string>(), failed: false };
+      group.settled.add(id);
+      group.failed ||= status === 'failed' && !leftoverPaths?.length;
+      group.last = remaining ? undefined : id;
+    }
+  }
   if (status === 'failed' && !leftoverPaths?.length) {
     failedChildByRun.set(runId, { id, detail, awaitingWake: true });
   }
@@ -500,6 +519,8 @@ function releaseHeldRun(sessionId: string, runId: string, outcome: Outcome): voi
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'not_in_background', sessionId, runId });
     return;
   }
+  const parent = latestRunBySession.get(sessionId);
+  if (parent?.runId === runId && parent.parallel) parent.parallel.released = true;
   logger.info('BACKGROUND_SETTLEMENT_RELEASED', {
     sessionId, runId, inFlightChildCount: 0, ...(failure && !failure.awaitingWake ? { reason: 'failed_child_no_wake' } : {}),
   });
