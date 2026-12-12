@@ -45,6 +45,7 @@ vi.mock('../../../src/host/tools/dispatch/toolDefinitions', () => ({
 
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
 import { ChannelAgentBridge, initChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
+import { readChannelOverflowTurn } from '../../../src/host/channels/channelOverflowTurn';
 import { setChannelCloudRunPort } from '../../../src/host/channels/channelCloudRunPort';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createCloudRunLedger, type CloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
@@ -416,6 +417,15 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     expect(ledger.getRun(rows[0].run_id as string)?.state).toBe('succeeded');
     expect(allTurns()).toHaveLength(1);
     expect(sendText).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the sender reply separate from thread history across cloud admission', async () => {
+    const bridge = new ChannelAgentBridge({ configService, bindingStore: sharedBindingStore } as never);
+    const content = '排队\n\n<untrusted-content source="feishu:thread">history</untrusted-content>';
+    await ingress(bridge, 'account-1', createMessage('topic', 'om_reply', { content, ownText: '排队' }));
+    const [[prompt, , options]] = allTurns();
+    expect(prompt).toBe(content);
+    expect(readChannelOverflowTurn(options as Parameters<typeof readChannelOverflowTurn>[0])?.content).toBe('排队');
   });
 
   it('② queues the third chat behind 2 busy slots, hints once, then replies from the promoted run', async () => {
