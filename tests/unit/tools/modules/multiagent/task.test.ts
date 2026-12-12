@@ -316,6 +316,44 @@ describe('Task five-link gates', () => {
   });
 });
 
+it.each([
+  '先向我提问确认语气，再写通知。',
+  '问我为什么登录 401。',
+  'Use the AskUserQuestion tool to confirm the tone, then draft.',
+  'Call the ask_user_question tool with two options, then draft.',
+])('refuses a Task that asks to question the user before launch: %s', async (prompt) => {
+  const handler = await taskModule.createHandler();
+  const onProgress = vi.fn();
+  const result = await handler.execute(
+    { prompt, subagent_type: 'coder', description: 'Draft the notice' },
+    makeCtx(),
+    allowAll,
+    onProgress,
+  );
+
+  expect(result).toMatchObject({ ok: false, code: 'HELPER_CANNOT_ASK_USER' });
+  expect(onProgress).not.toHaveBeenCalled();
+  expect(taskDedupMock.registerTask).not.toHaveBeenCalled();
+  expect(executorExecuteMock).not.toHaveBeenCalled();
+});
+
+it.each([
+  'Do not use the AskUserQuestion tool. Pick the tone yourself and draft.',
+  '请问我为什么登录 401',
+  '请问用户为什么登录返回 401。',
+])('starts a Task whose prompt does not ask the user a question: %s', async (prompt) => {
+  executorExecuteMock.mockResolvedValue({ success: true, output: 'Notice drafted.', iterations: 1, toolsUsed: [] });
+  const handler = await taskModule.createHandler();
+  const result = await handler.execute(
+    { prompt, subagent_type: 'coder', description: 'Draft the notice' },
+    makeCtx(),
+    allowAll,
+  );
+
+  expect(result.ok).toBe(true);
+  expect(executorExecuteMock).toHaveBeenCalledOnce();
+});
+
 describe('Task happy / failure', () => {
   it('happy: SubagentExecutor success → 输出复刻 legacy', async () => {
     executorExecuteMock.mockResolvedValue({
@@ -333,6 +371,9 @@ describe('Task happy / failure', () => {
       makeCtx(),
       allowAll,
       onProgress,
+    );
+    expect(executorExecuteMock.mock.calls[0]?.[0].config.systemPrompt).toContain(
+      'end your report with one plain line stating the question they still need to answer',
     );
     expect(result.ok).toBe(true);
     if (result.ok) {
