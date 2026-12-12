@@ -122,6 +122,39 @@ describe('VoiceInputButton — 本机缺语音模型', () => {
     openSettingsTab.mockRestore();
   });
 
+  it('设置里选了非默认模型又没下载：「一键准备」只下默认模型，所以改指去换模型，不再给「去准备」', () => {
+    const openSettingsTab = vi.spyOn(useAppStore.getState(), 'openSettingsTab');
+    const clearError = vi.fn();
+    render(<VoiceInputButton voice={voiceState({
+      clearError,
+      settings: { ...DEFAULT_SPEECH_INPUT_SETTINGS, mode: 'local-only', localModel: 'ggml-large-v3.bin' },
+      error: 'Local transcription is not set up: speech model missing (ggml-large-v3.bin)',
+    })} />);
+
+    const text = cardText();
+    expect(text).toContain('本机识别还缺你选的语音模型，「一键准备」只会下载默认模型。点「去换模型」，把「转写模型」换回默认的或已下载的，再试一次。');
+    for (const leak of LEAKS) expect(text).not.toContain(leak);
+    expect(screen.queryByRole('button', { name: '去准备' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '去换模型' }));
+    expect(clearError).toHaveBeenCalledTimes(1);
+    expect(openSettingsTab).toHaveBeenCalledWith('voiceModel');
+    expect(useAppStore.getState().showDesktopPanel).toBe(false);
+    openSettingsTab.mockRestore();
+  });
+
+  it('English: a missing non-default model points to Change model', () => {
+    useAppStore.getState().setLanguage('en');
+    render(<VoiceInputButton voice={voiceState({
+      settings: { ...DEFAULT_SPEECH_INPUT_SETTINGS, mode: 'local-only', localModel: 'ggml-medium.bin' },
+    })} />);
+
+    const text = cardText();
+    expect(text).toContain('Local recognition is missing the speech model you picked, and “Prepare” only downloads the default one.');
+    expect(text).not.toMatch(/[一-鿿]/);
+    expect(screen.getByRole('button', { name: 'Change model' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Set up' })).toBeNull();
+  });
+
   it.each<[string, SpeechMissingComponent]>([
     ['No transcription channel: local transcription is not set up (speech-model missing) and no Groq API Key is configured', 'speech-model'],
     ['No transcription channel: local transcription is not set up (transcription-program missing) and no Groq API Key is configured', 'transcription-program'],
