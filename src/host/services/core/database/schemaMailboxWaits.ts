@@ -19,6 +19,13 @@ export function applyMailboxWaitsSchema(db: BetterSqlite3.Database): void {
       cancelled_at INTEGER,
       UNIQUE (account, outbound_id)
     );
+    CREATE TABLE IF NOT EXISTS mailbox_reply_scans (
+      wait_id TEXT PRIMARY KEY REFERENCES mailbox_reply_waits(id) ON DELETE CASCADE,
+      uid_validity INTEGER,
+      after_uid INTEGER NOT NULL DEFAULT 0,
+      checked_at INTEGER NOT NULL,
+      next_check_at INTEGER NOT NULL DEFAULT 0
+    );
     CREATE INDEX IF NOT EXISTS idx_mailbox_reply_wait_open
       ON mailbox_reply_waits (created_at) WHERE admitted_at IS NULL AND cancelled_at IS NULL;
   `);

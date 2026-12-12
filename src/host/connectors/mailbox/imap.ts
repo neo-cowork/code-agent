@@ -13,6 +13,7 @@ import {
   MAILBOX_INBOX,
   MAILBOX_MAX_LIST_LIMIT,
   MAILBOX_QUERY_SCAN,
+  MAILBOX_REPLY_POLL,
   MAILBOX_TEXT_MAX_BYTES,
   MAILBOX_TIMEOUTS,
   MAILBOX_TRANSFER_MAX_EXPANSION,
@@ -440,27 +441,29 @@ export async function readInboxMessage(
 /** Reply polling can page oldest-first without changing the interactive inbox listing. */
 export async function listReplyCandidates(
   endpoint: MailboxEndpoint,
-  options: { account: string; outboundId: string; recipients: string[]; afterUid: number; uidValidity?: number },
+  options: { account: string; since: number; afterUid: number; uidValidity?: number },
 ) {
   if (endpoint.address.toLowerCase() !== options.account) {
     throw new MailboxOperationError('not_found', 'mailbox account changed');
   }
   return withInbox(endpoint, async (client, uidValidity) => {
-    if (options.uidValidity !== undefined && uidValidity !== options.uidValidity) {
-      throw new MailboxOperationError('not_found', 'mailbox UID validity changed');
+    const afterUid = options.uidValidity === uidValidity ? options.afterUid : 0;
+    // Capture the SELECT watermark before SEARCH so arrivals during the scan
+    // remain eligible on the next tick, even when SEARCH returns no candidates.
+    const uidNext = client.mailbox && client.mailbox.uidNext;
+    const watermark = uidNext ? uidNext - 1 : 0;
+    if (uidNext && watermark <= afterUid) {
+      return { uidValidity, messages: [], scannedThrough: afterUid, hasMore: false };
     }
     const found = await client.search({
-      uid: `${options.afterUid + 1}:*`,
-      or: [
-        { header: { 'In-Reply-To': options.outboundId } },
-        { header: { References: options.outboundId } },
-        ...options.recipients.map((from) => ({ from })),
-      ],
+      uid: `${afterUid + 1}:*`,
+      ...(afterUid ? {} : { since: new Date(options.since - MAILBOX_REPLY_POLL.dateOverlapMs) }),
+      or: [{ header: { 'In-Reply-To': true } }, { header: { References: true } }],
     }, { uid: true });
     if (!Array.isArray(found)) {
       throw new MailboxOperationError('server_error', 'the server refused to search the inbox');
     }
-    const candidates = found.filter((uid) => uid > options.afterUid).sort((a, b) => a - b);
+    const candidates = found.filter((uid) => uid > afterUid).sort((a, b) => a - b);
     const uids = candidates.slice(0, MAILBOX_MAX_LIST_LIMIT);
     const messages = [];
     if (uids.length) {
@@ -478,10 +481,16 @@ export async function listReplyCandidates(
         });
       }
     }
+    if (messages.length !== uids.length) {
+      throw new MailboxOperationError('server_error', 'incomplete reply header page');
+    }
     return {
       uidValidity,
       messages: messages.sort((a, b) => a.uid - b.uid),
-      nextUid: candidates.length > uids.length ? uids.at(-1) : undefined,
+      scannedThrough: candidates.length > uids.length
+        ? uids[uids.length - 1]
+        : Math.max(watermark, uids.at(-1) ?? afterUid),
+      hasMore: candidates.length > uids.length,
     };
   });
 }

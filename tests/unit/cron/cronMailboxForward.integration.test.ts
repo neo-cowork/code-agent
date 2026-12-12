@@ -498,7 +498,7 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     const wait = store?.register({
       id: 'wait-venue', session_id: 'original-inquiry', run_id: 'original-run', turn_id: 'original-turn',
       source_message_id: null, send_execution_id: 'original-send', account: ADDRESS,
-      outbound_id: '<original@mail.example.com>', recipients_json: JSON.stringify([venue]), created_at: 0,
+      outbound_id: '<original@mail.example.com>', recipients_json: JSON.stringify([venue]), created_at: Date.now(),
     });
     if (!wait) throw new Error('Could not register test inquiry');
     store?.claim(wait, { uid: 4, uidValidity: UID_VALIDITY, sender: venue, messageId: '<m4@example.com>', text: 'The quote is $480.' });

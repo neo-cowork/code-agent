@@ -1,11 +1,11 @@
 import { MAILBOX_CONNECTOR_ID, MAILBOX_REPLY_TEXT_MAX_CHARS } from '../../../shared/constants';
 import type { Connector } from '../../connectors/base';
 import { getConnectorRegistry } from '../../connectors/registry';
-import { normalizeInReplyTo } from '../../connectors/mailbox/messageHeaders';
+import { normalizeInReplyTo, normalizeReferences } from '../../connectors/mailbox/messageHeaders';
 import { getDatabase } from '../core/databaseService';
 import { createLogger } from '../infra/logger';
 import { mailboxReplyContinuation } from './replyContinuation';
-import { getMailboxWaitStore, replyDecision, type MailboxReplyWait, type MailboxWaitStore, type ReplyHeaders } from './waitStore';
+import { getMailboxWaitStore, replyDecision, type MailboxReplyWait, type MailboxWaitStore, type PollWait, type ReplyHeaders } from './waitStore';
 import { publishWaitingReceipt } from './waitTranscript';
 
 const logger = createLogger('MailboxWaitReply');
@@ -13,49 +13,71 @@ const logger = createLogger('MailboxWaitReply');
 interface CandidatePage {
   uidValidity: number;
   messages: ReplyHeaders[];
-  nextUid?: number;
+  scannedThrough: number;
+  hasMore: boolean;
 }
 
-async function claimInboxReply(store: MailboxWaitStore, wait: MailboxReplyWait, connector: Connector) {
-  let afterUid = 0;
-  let uidValidity: number | undefined;
-  do {
-    const result = await connector.execute('list_reply_candidates', {
-      account: wait.account,
-      outboundId: wait.outbound_id,
-      recipients: JSON.parse(wait.recipients_json),
-      afterUid,
-      uidValidity,
+async function scanInbox(store: MailboxWaitStore, waits: PollWait[], connector: Connector) {
+  const account = waits[0].account;
+  const uidValidity = waits[0].uid_validity;
+  const sameEpoch = waits.every((wait) => wait.uid_validity === uidValidity);
+  const result = await connector.execute('list_reply_candidates', {
+    account,
+    since: Math.min(...waits.map((wait) => wait.created_at)),
+    uidValidity: sameEpoch ? uidValidity : undefined,
+    afterUid: sameEpoch ? Math.min(...waits.map((wait) => wait.after_uid)) : 0,
+  });
+  const page = result.data as CandidatePage;
+  // Each wait owns its progress. A new send, an interrupted text read, or a
+  // UIDVALIDITY reset must never advance another wait past an unread match.
+  const headers = page.messages.map((message) => ({
+    message,
+    thread: normalizeReferences([message.inReplyTo ?? '', ...(message.references ?? [])]),
+  }));
+  let toRead: { wait: PollWait; header: ReplyHeaders } | undefined;
+  for (const wait of waits) {
+    const cursor = wait.uid_validity === page.uidValidity ? wait.after_uid : 0;
+    const recipients = JSON.parse(wait.recipients_json) as string[];
+    const match = headers.find(({ message, thread }) => {
+      if (message.uid <= cursor) return false;
+      if (!thread.includes(wait.outbound_id) && !recipients.includes(message.sender)) return false;
+      const decision = replyDecision(wait, account, message);
+      logger.info('Mailbox reply poll decision', {
+        waitId: wait.id, uid: message.uid, uidValidity: page.uidValidity, decision,
+      });
+      return decision === 'match';
     });
-    const page = result.data as CandidatePage;
-    uidValidity = page.uidValidity;
-    for (const header of page.messages) {
-      const decision = replyDecision(wait, wait.account, header);
-      logger.info('Mailbox reply poll decision', { waitId: wait.id, uid: header.uid, uidValidity, decision });
-      if (decision !== 'match') continue;
-      const identity = { account: wait.account, uidValidity, senderAddress: header.sender };
-      const read = await connector.execute('read_message', {
-        uid: header.uid, attachmentDir: '.', saveAttachments: false, identity,
-      });
-      const { text } = read.data as { text: string };
-      const claimed = store.claim(wait, {
-        uidValidity,
-        sender: header.sender,
-        uid: header.uid,
-        messageId: normalizeInReplyTo(header.messageId) ?? '',
-        text: text.slice(0, MAILBOX_REPLY_TEXT_MAX_CHARS),
-      });
-      if (claimed) {
-        logger.info('Mailbox reply claimed', {
-          waitId: wait.id, sessionId: wait.session_id, continuationId: claimed.continuation_id,
-          uid: header.uid, uidValidity,
-        });
-      }
-      return claimed;
+    if (!match) {
+      store.saveProgress(wait, page.uidValidity, Math.max(cursor, page.scannedThrough), page.hasMore);
+      continue;
     }
-    afterUid = page.nextUid ?? 0;
-  } while (afterUid > 0);
-  return undefined;
+    if (toRead) {
+      store.saveProgress(wait, page.uidValidity, match.message.uid - 1, true);
+    } else {
+      toRead = { wait, header: match.message };
+    }
+  }
+  if (!toRead) return undefined;
+  const { wait, header } = toRead;
+  const identity = { account, uidValidity: page.uidValidity, senderAddress: header.sender };
+  const read = await connector.execute('read_message', {
+    uid: header.uid, attachmentDir: '.', saveAttachments: false, identity,
+  });
+  const { text } = read.data as { text: string };
+  const claimed = store.claim(wait, {
+    uidValidity: page.uidValidity,
+    sender: header.sender,
+    uid: header.uid,
+    messageId: normalizeInReplyTo(header.messageId) ?? '',
+    text: text.slice(0, MAILBOX_REPLY_TEXT_MAX_CHARS),
+  });
+  if (claimed) {
+    logger.info('Mailbox reply claimed', {
+      waitId: wait.id, sessionId: wait.session_id, continuationId: claimed.continuation_id,
+      uid: header.uid, uidValidity: page.uidValidity,
+    });
+  }
+  return claimed;
 }
 
 async function dispatchReply(store: MailboxWaitStore, wait: MailboxReplyWait): Promise<void> {
@@ -91,36 +113,39 @@ export class MailboxReplyPoll {
   private polling = false;
   private readonly dispatching = new Set<string>();
 
+  private dispatch(store: MailboxWaitStore, ready: MailboxReplyWait): void {
+    if (this.dispatching.has(ready.id)) return;
+    this.dispatching.add(ready.id);
+    void dispatchReply(store, ready).catch((error: unknown) => {
+      logger.warn('Mailbox reply dispatch deferred', { waitId: ready.id, error: error instanceof Error ? error.name : typeof error });
+    }).finally(() => this.dispatching.delete(ready.id));
+  }
+
   async tick(): Promise<void> {
     if (this.polling) return;
     this.polling = true;
     try {
       const store = getMailboxWaitStore();
-      const waits = store?.listOpen();
+      const waits = store?.listOpen(Date.now());
       if (!store || !waits?.length) return;
-      const connector = getConnectorRegistry().get(MAILBOX_CONNECTOR_ID);
-      const status = waits.some((wait) => !wait.continuation_id) && connector
-        ? (await connector.execute('get_status', {}).catch(() => null))?.data as { connected?: boolean; address?: string } | undefined
-        : undefined;
-      const connectedAccount = status?.connected ? status.address?.toLowerCase() : undefined;
+      const pending: PollWait[] = [];
       for (const wait of waits) {
         try {
           await publishWaitingReceipt(wait);
-          const ready = wait.continuation_id
-            ? wait
-            : connector && connectedAccount === wait.account
-              ? await claimInboxReply(store, wait, connector)
-              : undefined;
-          if (ready && !this.dispatching.has(ready.id)) {
-            this.dispatching.add(ready.id);
-            void dispatchReply(store, ready).catch((error: unknown) => {
-              logger.warn('Mailbox reply dispatch deferred', { waitId: ready.id, error: error instanceof Error ? error.name : typeof error });
-            }).finally(() => this.dispatching.delete(ready.id));
-          }
+          if (wait.continuation_id) this.dispatch(store, wait);
+          else pending.push(wait);
         } catch (error) {
           logger.warn('Mailbox reply poll deferred', { waitId: wait.id, error: error instanceof Error ? error.name : typeof error });
         }
       }
+      if (!pending.length) return;
+      const connector = getConnectorRegistry().get(MAILBOX_CONNECTOR_ID);
+      if (!connector) return;
+      const status = (await connector.execute('get_status', {})).data as { connected?: boolean; address?: string };
+      const connected = pending.filter((wait) => status.connected && wait.account === status.address?.toLowerCase());
+      if (!connected.length) return;
+      const claimed = await scanInbox(store, connected, connector);
+      if (claimed) this.dispatch(store, claimed);
     } catch (error) {
       logger.warn('Mailbox reply queue unavailable', { error: error instanceof Error ? error.name : typeof error });
     } finally {

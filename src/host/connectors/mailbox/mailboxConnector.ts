@@ -131,14 +131,13 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
         }
         if (action === 'list_reply_candidates') {
           const account = typeof payload.account === 'string' ? payload.account : '';
-          const outboundId = normalizeInReplyTo(payload.outboundId);
-          if (!account || !outboundId) {
+          const since = optionalNumber(payload.since);
+          if (!account || since === undefined) {
             throw new MailboxOperationError('invalid_request', 'mailbox reply lookup is incomplete');
           }
           return { data: await listReplyCandidates(await storedEndpoint(store), {
             account,
-            outboundId,
-            recipients: stringList(payload.recipients),
+            since,
             afterUid: optionalNumber(payload.afterUid) ?? 0,
             uidValidity: optionalNumber(payload.uidValidity),
           }) };

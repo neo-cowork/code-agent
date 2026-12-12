@@ -1,4 +1,5 @@
 import type BetterSqlite3 from 'better-sqlite3';
+import { MAILBOX_REPLY_POLL } from '../../../shared/constants';
 import { getDatabase } from '../core/databaseService';
 import { normalizeReferences } from '../../connectors/mailbox/messageHeaders';
 import { wasSentByNeo } from '../../connectors/mailbox/sentMessageIds';
@@ -36,6 +37,11 @@ export interface MailboxReplyWait {
   cancelled_at: number | null;
 }
 
+export interface PollWait extends MailboxReplyWait {
+  uid_validity: number | null;
+  after_uid: number;
+}
+
 export function replyDecision(wait: MailboxReplyWait, account: string, header: ReplyHeaders) {
   if (account !== wait.account) return 'account-mismatch';
   if (header.sender === account || normalizeReferences(header.messageId).includes(wait.outbound_id)
@@ -56,7 +62,8 @@ export function isWaitOwnedReply(account: string, header: ReplyHeaders): boolean
     SELECT w.* FROM mailbox_reply_waits w JOIN sessions s ON s.id = w.session_id
     WHERE w.account = ? AND w.outbound_id IN (SELECT value FROM json_each(?))
       AND w.cancelled_at IS NULL AND s.is_deleted = 0
-  `).all(account, JSON.stringify(thread)) as MailboxReplyWait[];
+      AND (w.reply_json IS NOT NULL OR w.created_at > ?)
+  `).all(account, JSON.stringify(thread), Date.now() - MAILBOX_REPLY_POLL.lifetimeMs) as MailboxReplyWait[];
   return waits.some((wait) => {
     if (replyDecision(wait, account, header) !== 'match') return false;
     if (!wait.reply_json) return true;
@@ -84,12 +91,37 @@ export class MailboxWaitStore {
       .get(wait.send_execution_id) as MailboxReplyWait | undefined;
   }
 
-  listOpen(): MailboxReplyWait[] {
-    return this.db.prepare(`
-      SELECT w.* FROM mailbox_reply_waits w JOIN sessions s ON s.id = w.session_id
-      WHERE w.admitted_at IS NULL AND w.cancelled_at IS NULL AND s.is_deleted = 0
-      ORDER BY w.created_at, w.id
-    `).all() as MailboxReplyWait[];
+  listOpen(now: number): PollWait[] {
+    // Rotate attempted rows even on connection errors or busy sessions. A claimed
+    // reply belongs to native admission until it succeeds or the user cancels.
+    return this.db.transaction(() => {
+      const waits = this.db.prepare(`
+        SELECT w.*, p.uid_validity, COALESCE(p.after_uid, 0) AS after_uid
+        FROM mailbox_reply_waits w JOIN sessions s ON s.id = w.session_id
+        LEFT JOIN mailbox_reply_scans p ON p.wait_id = w.id
+        WHERE w.admitted_at IS NULL AND w.cancelled_at IS NULL AND s.is_deleted = 0
+          AND (w.continuation_id IS NOT NULL OR (w.created_at > ? AND COALESCE(p.next_check_at, 0) <= ?))
+        ORDER BY p.checked_at, w.created_at, w.id LIMIT ?
+      `).all(now - MAILBOX_REPLY_POLL.lifetimeMs, now, MAILBOX_REPLY_POLL.batchSize) as PollWait[];
+      const attempt = this.db.prepare(`
+        INSERT INTO mailbox_reply_scans (wait_id, checked_at, next_check_at) VALUES (?, ?, ?)
+        ON CONFLICT(wait_id) DO UPDATE SET checked_at = excluded.checked_at, next_check_at = excluded.next_check_at
+      `);
+      for (const wait of waits) {
+        // Failed scans and body reads retain this backoff. Successful scans
+        // can shorten it for a recent send or a partially consumed page.
+        attempt.run(wait.id, now, now + MAILBOX_REPLY_POLL.idleIntervalMs);
+      }
+      return waits;
+    })();
+  }
+
+  saveProgress(wait: PollWait, uidValidity: number, afterUid: number, hasMore: boolean): void {
+    this.db.prepare(`
+      UPDATE mailbox_reply_scans SET uid_validity = ?, after_uid = ?,
+        next_check_at = CASE WHEN ? OR checked_at < ? THEN 0 ELSE next_check_at END
+      WHERE wait_id = ?
+    `).run(uidValidity, afterUid, Number(hasMore), wait.created_at + MAILBOX_REPLY_POLL.recentMs, wait.id);
   }
 
   findContinuation(sessionId: string, continuationId: string): MailboxReplyWait | undefined {
@@ -101,10 +133,10 @@ export class MailboxWaitStore {
   claim(wait: MailboxReplyWait, reply: AcceptedReply): MailboxReplyWait | undefined {
     const result = this.db.prepare(`
       UPDATE mailbox_reply_waits SET reply_json = ?, continuation_id = ?
-      WHERE id = ? AND reply_json IS NULL AND cancelled_at IS NULL
+      WHERE id = ? AND reply_json IS NULL AND cancelled_at IS NULL AND created_at > ?
         AND EXISTS (SELECT 1 FROM sessions WHERE id = session_id AND is_deleted = 0)
       RETURNING *
-    `).get(JSON.stringify(reply), `${wait.id}-reply`, wait.id);
+    `).get(JSON.stringify(reply), `${wait.id}-reply`, wait.id, Date.now() - MAILBOX_REPLY_POLL.lifetimeMs);
     return result as MailboxReplyWait | undefined;
   }
 

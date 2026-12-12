@@ -41,7 +41,7 @@ vi.mock('../../../src/host/services/core/databaseService', async () => {
       getMessages: () => [...fixture.sessions.values()],
       getDurableRunRepository: () => new DurableRunRepository(database()),
       getToolExecutionsBySessionAndToolCallId: () => [{
-        executionId: 'approved-smtp-execution', toolName: 'mail_send', phase: 'complete', status: 'success', recordedAt: 10,
+        executionId: 'approved-smtp-execution', toolName: 'mail_send', phase: 'complete', status: 'success', recordedAt: Date.now(),
       }],
     }),
   };
@@ -62,7 +62,7 @@ import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { MailboxReplyPoll } from '../../../src/host/services/mailboxWaitReply/replyPoll';
 import { registerApprovedMailboxWait } from '../../../src/host/services/mailboxWaitReply/registerWait';
-import { getMailboxWaitStore, type MailboxReplyWait, type ReplyHeaders } from '../../../src/host/services/mailboxWaitReply/waitStore';
+import { getMailboxWaitStore, isWaitOwnedReply, type MailboxReplyWait, type ReplyHeaders } from '../../../src/host/services/mailboxWaitReply/waitStore';
 import { WakeService } from '../../../src/host/services/wake/wakeService';
 
 function database() {
@@ -80,13 +80,14 @@ function waitRow() {
   return database().prepare('SELECT * FROM mailbox_reply_waits').get() as MailboxReplyWait | undefined;
 }
 
-function mockInbox(messages: ReplyHeaders[], pageSize = messages.length || 1) {
+function mockInbox(messages: ReplyHeaders[], pageSize = messages.length || 1, uidValidity = 77) {
   fixture.execute.mockImplementation(async (action: string, args: Record<string, unknown>) => {
     if (action === 'get_status') return { data: { connected: true, address: account } };
     if (action === 'list_reply_candidates') {
-      const remaining = messages.filter((header) => header.uid > Number(args.afterUid));
+      const afterUid = args.uidValidity === uidValidity ? Number(args.afterUid) : 0;
+      const remaining = messages.filter((header) => header.uid > afterUid);
       const page = remaining.slice(0, pageSize);
-      return { data: { uidValidity: 77, messages: page, nextUid: remaining.length > pageSize ? page.at(-1)?.uid : undefined } };
+      return { data: { uidValidity, messages: page, scannedThrough: page.at(-1)?.uid ?? afterUid, hasMore: remaining.length > pageSize } };
     }
     if (action === 'read_message') return { data: { text: 'USD 480 on January 19.' } };
     throw new Error(`Unexpected action ${action}`);
@@ -157,6 +158,115 @@ describe('direct mailbox reply waits', () => {
     expect(fixture.sessions.size).toBe(1);
   });
 
+  it('shares one scan across 20 waits and resumes at the saved UID after restart', async () => {
+    await register();
+    const store = getMailboxWaitStore();
+    const original = waitRow();
+    if (!original || !store) throw new Error('Wait was not persisted');
+    for (let index = 1; index < 20; index++) {
+      store.register({
+        ...original, id: `wait-${index}`, send_execution_id: `send-${index}`, outbound_id: `<${index}@other.example.com>`,
+      });
+    }
+    mockInbox([{ ...reply, uid: 1000, references: ['unrelated@example.com'] }]);
+    await new MailboxReplyPoll().tick();
+    const scans = () => fixture.execute.mock.calls.filter(([action]) => action === 'list_reply_candidates');
+    expect(scans()).toHaveLength(1);
+    database().close();
+    fixture.db = new Database(path.join(directory, 'waits.db'));
+    mockInbox([{ ...reply, uid: 1001 }]);
+    fixture.busy = true;
+    await new MailboxReplyPoll().tick();
+    expect(scans()).toHaveLength(2);
+    expect(scans()[1]?.[1]).toMatchObject({ afterUid: 1000, uidValidity: 77 });
+    expect(waitRow()?.reply_json).toContain('USD 480');
+  });
+
+  it('expires unanswered waits without suppressing forwarding or losing a claimed continuation', async () => {
+    await register();
+    const old = Date.now() - 31 * 24 * 60 * 60 * 1000;
+    database().prepare('UPDATE mailbox_reply_waits SET created_at = ?').run(old);
+    mockInbox([reply]);
+    await new MailboxReplyPoll().tick();
+    expect(fixture.execute.mock.calls.filter(([action]) => action === 'list_reply_candidates')).toHaveLength(0);
+    expect(isWaitOwnedReply(account, reply)).toBe(false);
+    expect(waitRow()?.continuation_id).toBeNull();
+    database().prepare('UPDATE mailbox_reply_waits SET created_at = ?').run(Date.now());
+    const wait = waitRow();
+    if (!wait) throw new Error('Wait was not persisted');
+    getMailboxWaitStore()?.claim(wait, { ...reply, text: 'Quote', uidValidity: 77 });
+    database().prepare('UPDATE mailbox_reply_waits SET created_at = ?').run(old);
+    expect(isWaitOwnedReply(account, reply)).toBe(true);
+    fixture.busy = false;
+    await new MailboxReplyPoll().tick();
+    await vi.waitFor(() => expect(fixture.admit).toHaveBeenCalledTimes(1));
+  });
+
+  it('bounds a burst per tick and resets the cursor when UIDVALIDITY changes', async () => {
+    await register();
+    mockInbox(Array.from({ length: 1000 }, (_, i) => ({ ...reply, uid: i + 10, references: [] })), 50);
+    await new MailboxReplyPoll().tick();
+    expect(fixture.execute.mock.calls.filter(([action]) => action === 'list_reply_candidates')).toHaveLength(1);
+    mockInbox([reply], 50, 78);
+    fixture.busy = true;
+    await new MailboxReplyPoll().tick();
+    expect(waitRow()?.reply_json).toContain('USD 480');
+    expect(fixture.execute).toHaveBeenCalledWith('read_message', expect.objectContaining({
+      uid: 3, identity: { account, uidValidity: 78, senderAddress: recipient },
+    }));
+  });
+
+  it('keeps a failed body read retryable while other matches progress', async () => {
+    await register();
+    const original = waitRow();
+    if (!original) throw new Error('Wait was not persisted');
+    getMailboxWaitStore()?.register({
+      ...original, id: 'other-wait', send_execution_id: 'other-send', outbound_id: '<other@example.com>',
+    });
+    mockInbox([reply, { ...reply, uid: 4, references: ['other@example.com'] }]);
+    const inbox = fixture.execute.getMockImplementation()!;
+    fixture.execute.mockImplementation(async (action, args) => {
+      if (action === 'read_message' && args.uid === 3) throw new Error('Interrupted read');
+      return inbox(action, args);
+    });
+    fixture.busy = true;
+    const poll = new MailboxReplyPoll();
+    await poll.tick();
+    expect(waitRow()?.reply_json).toBeNull();
+    await poll.tick();
+    expect(fixture.execute.mock.calls.filter(([action]) => action === 'read_message').map(([, args]) => args.uid))
+      .toEqual([3, 4]);
+    expect(database().prepare('SELECT wait_id, after_uid FROM mailbox_reply_scans WHERE wait_id = ?')
+      .get(original.id)).toMatchObject({ after_uid: 0 });
+    database().prepare('UPDATE mailbox_reply_scans SET next_check_at = 0').run();
+    mockInbox([reply]);
+    await poll.tick();
+    expect(waitRow()?.reply_json).toContain('USD 480');
+  });
+
+  it('rotates bounded batches and backs off quiet waits across restart', async () => {
+    await register();
+    const store = getMailboxWaitStore();
+    const original = waitRow();
+    if (!original || !store) throw new Error('Wait was not persisted');
+    const now = Date.now();
+    for (let index = 1; index < 40; index++) {
+      store.register({
+        ...original, id: `extra-${index}`, send_execution_id: `extra-${index}`, outbound_id: `<${index}@other.example.com>`,
+      });
+    }
+    database().prepare('UPDATE mailbox_reply_waits SET created_at = ?').run(now - 2 * 60 * 60_000);
+    const first = store.listOpen(now);
+    expect(first).toHaveLength(32);
+    database().close();
+    fixture.db = new Database(path.join(directory, 'waits.db'));
+    const second = getMailboxWaitStore()?.listOpen(now + 30_000) ?? [];
+    expect(second).toHaveLength(8);
+    expect(new Set([...first, ...second].map((wait) => wait.id)).size).toBe(40);
+    expect(getMailboxWaitStore()?.listOpen(now + 60_000)).toHaveLength(0);
+    expect(getMailboxWaitStore()?.listOpen(now + 300_000)).toHaveLength(32);
+  });
+
   it('rejects mismatched sender and thread', async () => {
     await register();
     mockInbox([
@@ -164,7 +274,10 @@ describe('direct mailbox reply waits', () => {
       { ...reply, uid: 2, references: ['case-sensitive@mailer.example.com'] },
     ], 1);
     boot();
-    await vi.waitFor(() => expect(fixture.execute).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(fixture.execute).toHaveBeenCalledTimes(2));
+    await new MailboxReplyPoll().tick();
+    expect(fixture.execute).toHaveBeenCalledTimes(4);
+    expect(fixture.execute.mock.calls[3]?.[1]).toMatchObject({ afterUid: 1, uidValidity: 77 });
     expect(waitRow()?.continuation_id).toBeNull();
     expect(fixture.execute.mock.calls.some(([action]) => action === 'read_message')).toBe(false);
     expect(fixture.admit).not.toHaveBeenCalled();
