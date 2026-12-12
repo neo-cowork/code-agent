@@ -14,8 +14,8 @@ import type { FlowDef } from './types';
 // 地图（docs/e2e/feature-map.md）18 条流程全部有归属：
 //  - 下面 CORE_FLOW_IDS 里的由本 runner 真跑（真实服务 + dogfood 模型，每晚 3 次）；
 //  - SHELL_WEB_FLOWS 依赖 Tauri 壳 / 原生能力，Web 构建跑不了真的，归真机批。
-// F18：隔离 home 上模型已被预配好，引导默认不出现；流程用产品自带的
-// CODE_AGENT_E2E_FORCE_MODEL_ONBOARDING_AFTER 钩子让它出现。引导配出的 custom
+// F18：neo-realrun 重启时预配模型并写入 onboarding.completedAt，流程带强制首启钩子重启后
+// 通过设置接口清零并读回完成时间。引导配出的 custom
 //（OpenAI 兼容）首条消息若被中转以 400/422 拒绝 reasoning_effort，fetch 层摘掉该字段重试一次。
 export const CORE_FLOW_IDS = ['F05', 'F06', 'F07', 'F08', 'F09', 'F10', 'F11', 'F12', 'F14', 'F15', 'F16', 'F17', 'F18'];
 
