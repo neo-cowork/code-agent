@@ -1944,7 +1944,8 @@ export class ToolExecutor {
     const inputs = shortcutInputs();
     const isPreApproved = !resolvePermissionShortcut('preApproved', inputs).blocked
       && ((options.preApprovedTools !== undefined && options.preApprovedTools.size > 0
-        && toolMatchesPatternSet(executionToolName, params, options.preApprovedTools)) || nlPreapproved);
+        && toolMatchesPatternSet(executionToolName, params, options.preApprovedTools)
+        && !(isBashToolName(policyToolName) && await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }))) || nlPreapproved);
     if (isPreApproved) {
       logger.debug('Tool pre-approved by Skill system, skipping permission check', { toolName: executionToolName });
       recordDecision(executionToolName, params, 'auto-approve', 'pre-approved', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
