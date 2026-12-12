@@ -147,11 +147,16 @@ export function binaryRefusalForExtension(
   const readers = BINARY_REDIRECTS[ext];
   if (readers) {
     const redirect = readers.find(name => requestToolNames?.includes(name));
-    return refuseBinary(redirect ? `Use ${redirect} tool instead.` : NO_TEXT_READER, filePath);
+    if (redirect) return refuseBinary(`Use ${redirect} tool instead.`, filePath);
+    // 可搜索时继续找读取器，不能假定某个延迟工具一定可加载。
+    const guidance = requestToolNames?.includes('ToolSearch')
+      ? `${NO_TEXT_READER} Search for a compatible file reader before answering.`
+      : NO_TEXT_READER;
+    return refuseBinary(guidance, filePath);
   }
   const classHint = SUFFIX_CLASS_HINTS.get(ext);
   if (classHint) {
-    // ACP 没有请求工具列表，保留原有的格式说明。
+    // 仅对这些后缀类别，ACP 没有请求工具列表时保留格式说明。
     if (requestToolNames && !classHint.tools.every(name => requestToolNames.includes(name))) {
       return refuseBinary(NO_TEXT_READER, filePath);
     }

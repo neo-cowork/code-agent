@@ -187,13 +187,19 @@ describe('Read redirects stay within the current request', () => {
     ['docx', 'read_docx', 'ReadDocument'],
     ['pdf', 'read_pdf', 'ReadDocument'],
   ])('selects the first visible reader for .%s', async (ext, primary, secondary) => {
-    for (const tools of [[secondary, primary], [primary], [secondary], undefined]) {
+    const searchable = await readIt(`source.${ext}`, filler(), ['ToolSearch']);
+    expect(searchable.ok).toBe(false);
+    if (!searchable.ok) {
+      expect(searchable.error).toContain('Search for a compatible file reader before answering.');
+    }
+    for (const tools of [[secondary, primary], [primary], [secondary], ['Read'], undefined]) {
       const result = await readIt(`source.${ext}`, filler(), tools);
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error.split('.')[0]).toBe(tools
+        expect(result.error.split('.')[0]).toBe(tools && !tools.includes('Read')
           ? `Use ${tools.includes(primary) ? primary : secondary} tool instead`
           : 'This file cannot be read as text in this step');
+        expect(result.error).not.toContain('Search for');
       }
     }
   });
