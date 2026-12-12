@@ -589,9 +589,14 @@ describe('deferred tool preload', () => {
     const englishReportTurn = "Summarize this week's sales numbers from the files in this folder into a short status report";
     expect(needsArtifactTaskBrief(englishReportTurn)).toBe(true);
     expect(needsArtifactTaskBrief('write it up as a report')).toBe(true);
-    expect(getDeferredToolsToPreloadForTurn(runtime({
+    const foregroundAllowed = getTextForegroundToolNamesForPrompt(englishReportTurn);
+    expect(foregroundAllowed).toContain('declare_deliverables');
+    const preloaded = getDeferredToolsToPreloadForTurn(runtime({
       messages: [{ id: 'm1', role: 'user', content: englishReportTurn, timestamp: 1 }],
-    }))).toContain('Append');
+      allowedToolNames: foregroundAllowed,
+    }));
+    expect(preloaded).toContain('Append');
+    expect(preloaded).toContain('declare_deliverables');
 
     for (const qaPrompt of [
       'summarize this paragraph',
@@ -599,9 +604,14 @@ describe('deferred tool preload', () => {
       'explain the report',
     ]) {
       expect(needsArtifactTaskBrief(qaPrompt)).toBe(false);
-      expect(getDeferredToolsToPreloadForTurn(runtime({
+      const qaAllowed = getTextForegroundToolNamesForPrompt(qaPrompt);
+      expect(qaAllowed).not.toContain('declare_deliverables');
+      const qaPreloaded = getDeferredToolsToPreloadForTurn(runtime({
         messages: [{ id: 'm1', role: 'user', content: qaPrompt, timestamp: 1 }],
-      }))).not.toContain('Append');
+        allowedToolNames: qaAllowed,
+      }));
+      expect(qaPreloaded).not.toContain('Append');
+      expect(qaPreloaded).not.toContain('declare_deliverables');
     }
   });
 

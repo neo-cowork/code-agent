@@ -5,6 +5,7 @@ import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
+import { needsArtifactTaskBrief } from '../prompts/artifactGeneration';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
@@ -211,6 +212,9 @@ export function getTextForegroundToolNamesForPrompt(
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  if (needsArtifactTaskBrief(prompt)) {
+    extras.push('declare_deliverables');
+  }
   // 素材里的代码术语会否决通用 isDocumentTask，文件工具仍按点名的交付物入面。
   const features = detectTaskFeatures(prompt);
   if (features.isOneTurnFileDeliverable) {
