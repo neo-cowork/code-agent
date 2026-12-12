@@ -47,14 +47,14 @@ function humanizeParamLabels(diff: string): string {
  * 「操作网页」表达，其余每一行都上卡（只去掉 action），认识的参数用本地化标签，不认识的用人话化的参数名兜底。
  * 不用白名单：handle_dialog 要填的文字、execute_goal 要做的任务丢了，用户就是在不知道提交什么时点批准（PR#3355 审查）。
  */
-type WebActionField = 'text' | 'target' | 'dialogText' | 'dialogAction' | 'task' | 'key' | 'url' | 'destination';
+type WebActionField = 'savedSecret' | 'text' | 'target' | 'dialogText' | 'dialogAction' | 'task' | 'key' | 'url' | 'destination';
 const WEB_ACTION_FIELDS: Record<string, WebActionField> = {
-  text: 'text', value: 'text',
+  text: 'text', value: 'text', secretRef: 'savedSecret',
   selector: 'target', targetRef: 'target', ref: 'target',
   dialogPromptText: 'dialogText', dialogAction: 'dialogAction',
   task: 'task', key: 'key', url: 'url', destinationTargetRef: 'destination',
 };
-function webActionRows(diff: string | undefined, action: unknown): Array<{ field: WebActionField | null; key: string; value: string }> {
+function webActionRows(diff: string | undefined, action: unknown, savedSecret: string): Array<{ field: WebActionField | null; key: string; value: string }> {
   const rows: Array<{ field: WebActionField | null; key: string; value: string }> = [];
   const seen = new Set<string>();
   for (const line of (diff ?? '').split('\n')) {
@@ -71,14 +71,14 @@ function webActionRows(diff: string | undefined, action: unknown): Array<{ field
     const dedupe = `${field ?? key}\u0000${value}`;
     if (seen.has(dedupe)) continue;   // ref 与 targetRef 同值时只上一行
     seen.add(dedupe);
-    rows.push({ field, key, value });
+    rows.push({ field, key, value: field === 'savedSecret' ? savedSecret : value });
   }
   return rows;
 }
 
 function webActionLabel(field: WebActionField, labels: Record<`detailWeb${string}`, string>): string {
   return {
-    text: labels.detailWebText, target: labels.detailWebTarget, dialogText: labels.detailWebDialogText,
+    savedSecret: labels.detailWebText, text: labels.detailWebText, target: labels.detailWebTarget, dialogText: labels.detailWebDialogText,
     dialogAction: labels.detailWebDialogAction, task: labels.detailWebTask, key: labels.detailWebKey,
     url: labels.detailWebUrl, destination: labels.detailWebDestination,
   }[field];
@@ -317,7 +317,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
             </div>
           )}
-          {kind === 'web_action' && webActionRows(details.preview.diff, details.action)
+          {kind === 'web_action' && webActionRows(details.preview.diff, details.action, labels.detailWebSavedSecret)
             .filter((row) => !formSubmit || (details.action === 'click_text' && row.key === 'text'))
             .map((row, index) => (
               <DetailItem

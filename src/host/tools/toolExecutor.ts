@@ -40,6 +40,8 @@ import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
+import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
+import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
 import { getAuditLogger, maskSensitiveData, isKnownSafeCommand, validateCommand, getShellSafetyMode, getExecPolicyStore, getPolicyEnforcer, type PolicyEnforcer, type PolicyCheckResult, type ValidationResult } from '../security';
 import { evaluateToolSlotDataDirAccess, FOREIGN_SLOT_DATA_DIR_CODE, type SlotDataDirAccess } from '../security/slotDataDirGuard';
@@ -188,26 +190,32 @@ async function probeApprovalBrowser(context: ToolContext) {
 async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext,
   formSubmit?: { controlLabel?: string }) {
   if (tool !== 'Browser' && tool !== 'browser_action') return params;
-  const { action, text, targetRef } = params;
+  const { action, text, targetRef, secretRef, selector } = params;
+  const savedSecret = action === 'type' && typeof secretRef === 'string' && secretRef.length > 0;
   const referenceAction = (action === 'click' || action === 'type') && targetRef;
-  if (!referenceAction && !formSubmit) return params;
+  if (!referenceAction && !formSubmit && !savedSecret) return params;
   const candidates: Array<string | null | undefined> = [formSubmit?.controlLabel];
+  if (savedSecret && !targetRef && typeof selector === 'string') candidates.push(selector);
   // Read the name from the action's browser because the model can mislabel a reference.
   if (referenceAction && params.engine !== 'relay'
     && (params.engine === 'managed' || context.executionIntent?.browserSessionMode !== 'desktop')) {
+    const timeoutMessage = 'Browser approval target lookup timed out';
     try {
-      const browser = await probeApprovalBrowser(context);
       const tabId = typeof params.tabId === 'string' ? params.tabId : undefined;
-      const target = (await browser?.resolveTargetRef(targetRef, tabId))?.targetRef;
+      const lookup = probeApprovalBrowser(context).then(browser => browser?.resolveTargetRef(targetRef, tabId));
+      const target = (await withTimeout(lookup, BROWSER_TIMEOUTS.APPROVAL_TARGET_LOOKUP, timeoutMessage))?.targetRef;
       const snapshotName = formSubmit && target?.name === target?.selector ? undefined : target?.name;
       candidates.unshift(snapshotName, target?.textHint, formSubmit ? undefined : target?.selector);
-    } catch {
-      logger.debug('Browser approval preview target reference could not be resolved');
+    } catch (error) {
+      logger.warn('Browser approval preview target reference could not be resolved', {
+        reason: error instanceof Error && error.message === timeoutMessage ? 'timeout' : 'error',
+      });
     }
   }
   const label = candidates
     .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
     .find((value) => value && !/\btref_[\w-]+/iu.test(value));
+  if (savedSecret && !formSubmit) return { action, targetRef: label, secretRef };
   return formSubmit ? { action, formSubmitTarget: label, text: action === 'click_text' ? text : undefined } : { action, text, targetRef: label };
 }
 
