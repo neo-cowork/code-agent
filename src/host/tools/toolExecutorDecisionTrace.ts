@@ -80,6 +80,16 @@ export function recordDecision(
   }
 }
 
+export function subagentDenialTrace(
+  toolName: string, { reason, policyName }: { reason: string; policyName: string }, start: number,
+): DecisionTrace {
+  const step = createTraceStep(
+    'policy_enforcer', 'subagent_policy', 'deny',
+    createHostReason(HostReasonCode.SubagentStepDenied, reason, { policyName }), start,
+  );
+  return { toolName, finalOutcome: 'deny', steps: [step], totalDurationMs: Date.now() - start };
+}
+
 function historyOutcomeToTraceOutcome(outcome: HistoryDecisionOutcome): TraceDecisionOutcome {
   if (outcome === 'auto-approve' || outcome === 'ask-approved' || outcome === 'policy-allow') return 'allow';
   return 'deny';
