@@ -74,7 +74,7 @@ describe('NativeConnectorsSection grid presentation', () => {
 
     expect(screen.getByText(text.description)).toBeTruthy();
     expect(await screen.findByText(text.otherConnectors)).toBeTruthy();
-    expect(`${text.description}\n${text.otherConnectors}`).not.toMatch(/\b(native|connectors?)\b|原生|连接器/i);
+    expect(`${text.description}\n${text.otherConnectors}\n${text.operationFailedPrefix}`).not.toMatch(/\b(native|connectors?)\b|原生|连接器/i);
   });
 
   it('shows all four native connectors as ordinary-user cards without runtime diagnostics', async () => {

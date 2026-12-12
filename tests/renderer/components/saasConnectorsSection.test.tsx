@@ -24,6 +24,7 @@ vi.mock('../../../src/renderer/hooks/useConnectorInChat', () => ({
 }));
 
 import { SaaSConnectorsSection } from '../../../src/renderer/components/features/settings/sections/SaaSConnectorsSection';
+import { getConnectedText, getDisconnectedText } from '../../../src/renderer/components/features/settings/sections/SaaSConnectorsModel';
 
 interface TestProviderStatus {
   id: string;
@@ -884,6 +885,13 @@ describe('SaaSConnectorsSection custom OAuth card copy', () => {
     const card = await screen.findByTestId('saas-connector-tmeet');
     const detail = within(card).getByText(locale.settings.saasConnectors.details.cliInstallFailed);
     expect(detail.textContent).not.toMatch(engineeringWords);
+  });
+
+  it.each(LANGS)('%s: custom service connect and disconnect receipts use plain words', (_lang, locale) => {
+    const text = locale.settings.saasConnectors;
+    for (const receipt of [getConnectedText('custom-oauth', text), getDisconnectedText('custom-oauth', text)]) {
+      expect(receipt).not.toMatch(engineeringWords);
+    }
   });
 
   it.each(LANGS)('%s: saved toast and save button have no engineering words', (lang) => {
