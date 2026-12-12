@@ -15,6 +15,7 @@ const GREP_TOOL_NAMES = new Set(['grep']);
 const CONNECTOR_READ_TOOL_NAMES = new Set(['calendar', 'mail', 'reminders']);
 const REMINDER_TOOL_NAMES = new Set(['reminders', 'remindersupdate', 'remindersdelete']);
 const CALENDAR_WRITE_TOOL_NAMES = new Set(['calendarcreateevent', 'calendarupdateevent', 'calendardeleteevent']);
+const HELPER_RESULT_TOOL_NAMES = new Set(['spawnagent', 'agentspawn', 'task', 'explore', 'waitagent', 'collectagent', 'agentmessage']);
 
 const READ_DIGEST_LINE = /^Read version digest: [a-f0-9]+\r?\n/i;
 const DOCUMENT_EVIDENCE_TAIL =
@@ -22,6 +23,11 @@ const DOCUMENT_EVIDENCE_TAIL =
 const NEXT_READ_HINT_LINE = /(?:\r?\n)?\[next-read\][^\r\n]*(?=\r?\n|$)/g;
 const NEXT_OFFSET_TAIL =
   /(\r?\n(?:\r?\n)?)nextOffset: (null|\d+)(?=(?:\r?\n\[Full output saved to:[^\r\n]*)?(?:\r?\n\r?\n\[partial\][\s\S]*)?$)/;
+// Only paired quotes can enclose spaces. Emphasis can span several independent tokens.
+const QUOTED_INTERNAL_PATH =
+  /(["'`])((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\r\n]*?)\1/g;
+const BARE_INTERNAL_PATH =
+  /((?:^|[\s(<（：，「【、])[*_]*)((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])(?:[^\s"'`*_<>()[\]（）：，。「」【】、]|_(?=[^\s"'`*.,;:!?<>()[\]（）：，。「」【】、]))+)/g;
 
 function normalizedToolName(toolName: string): string {
   return toolName.trim().toLowerCase().replace(/[_-]/g, '');
@@ -42,6 +48,43 @@ function cleanPaginationText(
   ));
 }
 
+function isHelperCallObservation(line: string, waitPreview: boolean): boolean {
+  const prefix = /^[ \t]*Calling [\w.-]+\(/.exec(line);
+  if (!prefix) return false;
+
+  const payload = line.slice(prefix[0].length);
+  // The wait preview can end immediately after the opening brace.
+  if (waitPreview && payload === '{...') return true;
+  if (!/^\{(?:"|}|$)/.test(payload)) return false;
+
+  // The executor serializes arguments onto one physical line. Skip quoted strings
+  // when looking for the closing parenthesis, including a string cut off by truncation.
+  for (const token of payload.matchAll(/"(?:[^"\\]|\\.)*(?:"|\\?$)|(\))/g)) {
+    if (!token[1]) continue;
+    const suffix = payload.slice(token.index + 1).trim();
+    // wait_agent appends an ellipsis even when its cutoff lands right after a complete call.
+    return suffix === '' || (waitPreview && suffix === '...');
+  }
+  return true;
+}
+
+function displayExplorePaths(text: string): string {
+  const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
+  return text
+    .replace(QUOTED_INTERNAL_PATH, (_match, quote: string, path: string) => `${quote}${basename(path)}${quote}`)
+    .replace(BARE_INTERNAL_PATH, (_match, prefix: string, path: string) => `${prefix}${basename(path)}`);
+}
+
+function cleanHelperResult(text: string, toolName: string): string {
+  const lines = text.split(/\r?\n/);
+  const report = lines.filter((line) => !isHelperCallObservation(
+    toolName === 'collectagent' ? line.replace(/^Result: /, '') : line,
+    toolName === 'waitagent',
+  ));
+  const cleaned = report.length === lines.length ? text : report.join('\n').trim();
+  return toolName === 'explore' ? displayExplorePaths(cleaned) : cleaned;
+}
+
 /** Keeps model-facing tool output intact while hiding its internal protocol markers in the expanded card. */
 export function cleanToolResultDisplayText(
   toolName: string,
@@ -49,6 +92,7 @@ export function cleanToolResultDisplayText(
   copy: ToolResultDisplayCopy,
 ): string {
   const normalizedName = normalizedToolName(toolName);
+  if (HELPER_RESULT_TOOL_NAMES.has(normalizedName)) return cleanHelperResult(text, normalizedName);
   let cleaned = text;
 
   if (CONNECTOR_READ_TOOL_NAMES.has(normalizedName) && text.startsWith(CONNECTOR_EXIT_PREFIX)) {
