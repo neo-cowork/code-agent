@@ -15,6 +15,7 @@ export function resolveBackgroundRunCompletion(
   orchestrator: AgentOrchestrator,
   inheritedMessageIds: Set<string>,
   workingDirectory: string | undefined,
+  sessionId?: string,
 ): { type: ReturnType<typeof resolveBackgroundRunTerminal>['type']; data: Record<string, unknown> } {
   const messages = typeof orchestrator.getMessages === 'function'
     ? orchestrator.getMessages().filter((message) => !inheritedMessageIds.has(message.id))
@@ -36,6 +37,7 @@ export function resolveBackgroundRunCompletion(
     finalText: finalMessage?.content,
     artifactCount: artifacts.length,
     workingDirectory,
+    sessionId,
     locale: resolveSessionTaskResultLocale(),
   });
   return {

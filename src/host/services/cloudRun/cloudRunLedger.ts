@@ -117,7 +117,7 @@ export class CloudRunLedger {
       throw new Error('Cloud run trigger channel requires a non-empty channelDeliveryId');
     }
     const accountId = this.requireAccountId();
-    const admission = this.repository.admitRun({
+    const { record, duplicate, reclaimTransition } = this.repository.admitRun({
       runId: randomUUID(),
       accountId,
       sessionId: input.sessionId,
@@ -129,10 +129,26 @@ export class CloudRunLedger {
       maxInFlight: CLOUD_RUN_MAX_IN_FLIGHT,
       now: this.clock(),
     });
-    return {
-      ...admission,
-      position: this.repository.getQueuePosition(admission.record),
-    };
+    const position = this.repository.getQueuePosition(record);
+    if (reclaimTransition) {
+      logger.info('[CloudRunLedger] Reclaimed channel delivery through admission', {
+        runId: record.runId,
+        accountId: record.accountId,
+        fromState: reclaimTransition.fromState,
+        toState: reclaimTransition.toState,
+      });
+      this.notify(reclaimTransition);
+    } else if (!duplicate && record.state === 'queued') {
+      this.notifyQueue();
+    }
+    return { record, duplicate, position };
+  }
+
+  readByClientMessage(sessionId: string, clientMessageId: string) {
+    const accountId = this.resolveAccountId();
+    if (!accountId) return null;
+    const record = this.repository.findByClientMessage(accountId, sessionId, clientMessageId);
+    return record ? { record, position: this.repository.getQueuePosition(record) } : null;
   }
 
   readRun(runId: string) {
@@ -170,11 +186,24 @@ export class CloudRunLedger {
     return this.repository.listQueuedAccountIds();
   }
 
-  promoteNext(accountId: string): CloudRunRecord | null {
-    const promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock());
+  promoteNext(accountId: string, canPromote: (record: CloudRunRecord) => boolean = () => true): CloudRunRecord | null {
+    const promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock(), canPromote);
     if (!promoted) return null;
     this.notify(promoted.transition);
     return promoted.record;
+  }
+
+  /** Return a channel claim before any turn starts. This edge is reserved for a missing reply callback. */
+  deferUnstartedChannelRun(runId: string): void {
+    const current = this.repository.getRun(runId);
+    if (current?.trigger !== 'channel' || current.state !== 'running' || current.executionRunId !== null) return;
+    const transition = this.repository.applyTransition({
+      runId,
+      fromState: 'running',
+      toState: current.cancelRequestedAt === null ? 'queued' : 'cancelled',
+      now: this.clock(),
+    });
+    this.notify(transition);
   }
 
   /** 合同迁移表是终态守卫的唯一事实源；这里只把拒绝原因说成可区分的两类。 */
@@ -232,7 +261,30 @@ export class CloudRunLedger {
   }
 
   /** 迁移已提交：监听器抛错只 warn 留痕，绝不回滚、不中断其余监听器。 */
+  private readonly queueListeners = new Set<() => void>();
+
+  onQueueChange(listener: () => void): () => void {
+    this.queueListeners.add(listener);
+    return () => this.queueListeners.delete(listener);
+  }
+
+  queuedSnapshot() {
+    const accountId = this.resolveAccountId();
+    return accountId ? this.repository.queuedSnapshot(accountId) : [];
+  }
+
+  private notifyQueue(): void {
+    for (const listener of [...this.queueListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        logger.warn('[CloudRunLedger] queue listener failed after commit', error);
+      }
+    }
+  }
+
   private notify(transition: CloudRunTransitionRecord): void {
+    this.notifyQueue();
     for (const listener of [...this.listeners]) {
       try {
         listener(transition);

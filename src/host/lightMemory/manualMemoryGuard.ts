@@ -88,9 +88,9 @@ async function divertToCandidate(
   return 'diverted-to-candidate';
 }
 
-export async function archiveSupersededManualMemory(file: LightMemoryFile): Promise<void> {
+export async function archiveSupersededManualMemory(file: LightMemoryFile): Promise<LightMemoryFile | null> {
   const filename = file.supersedes;
-  if (!filename || filename === file.filename) return;
+  if (!filename || filename === file.filename) return null;
 
   const target = await readMemoryFile(filename, { strict: true });
   if (target?.source !== 'manual' || target.type === 'directive' || (target.status ?? 'active') !== 'active') {
@@ -98,7 +98,7 @@ export async function archiveSupersededManualMemory(file: LightMemoryFile): Prom
       filename,
       replacement: file.filename,
     });
-    return;
+    return null;
   }
-  await archiveMemoryFile(filename, file.filename);
+  return archiveMemoryFile(filename, file.filename);
 }

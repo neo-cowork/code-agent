@@ -258,6 +258,11 @@ export type VoiceEvent =
       action: 'resume' | 'hold' | 'cancel_discard';
       responseId?: string;
     }
+  /**
+   * 用户还在说、判官拿已出的字先判出是冲助手来的：Renderer 先暂停播放。不算判定、不取消上游，
+   * 之后的 interrupt.decision（resume / hold）照常收尾；等不到判定时 Renderer 自己恢复。
+   */
+  | { type: 'interrupt.pause'; candidateId: string }
   /** 反悔窗内确认是真打断：Renderer 此时才真正丢弃暂停中的剩余音频。 */
   | { type: 'interrupt.confirm'; candidateId: string }
   /** 反悔窗到期仍无后续语音/字幕：恢复暂停中的剩余音频。 */
