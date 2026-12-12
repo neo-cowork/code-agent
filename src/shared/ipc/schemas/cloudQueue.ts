@@ -11,8 +11,10 @@ const snapshot = z.array(z.object({
 
 export type CloudQueueSnapshot = z.infer<typeof snapshot>;
 
-export const cloudQueueSchema = channelSchema({
-  channel: IPC_DOMAINS.CLOUD_QUEUE,
-  payload: z.object({ action: z.literal('snapshot') }),
-  response: IPCResponseSchema(snapshot),
-});
+export const CloudQueueSchemas = {
+  REQUEST: channelSchema({
+    channel: IPC_DOMAINS.CLOUD_QUEUE,
+    payload: z.object({ action: z.literal('snapshot') }),
+    response: IPCResponseSchema(snapshot),
+  }),
+};

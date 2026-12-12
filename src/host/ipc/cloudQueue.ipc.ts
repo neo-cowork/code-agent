@@ -1,5 +1,5 @@
 import { IPC_CHANNELS } from '../../shared/ipc';
-import { cloudQueueSchema } from '../../shared/ipc/schemas/cloudQueue';
+import { CloudQueueSchemas } from '../../shared/ipc/schemas/cloudQueue';
 import type { IpcMain } from '../platform';
 import { defineHandler } from '../platform/ipcRegistry';
 import { broadcastToRenderer } from '../platform/windowBridge';
@@ -16,8 +16,10 @@ export function registerCloudQueueHandlers(
   ipcMain: Pick<IpcMain, 'handle'>,
   getLedger = () => getDatabase().getCloudRunLedger(),
 ): void {
-  defineHandler(cloudQueueSchema, async () => ({
-    success: true as const,
-    data: getLedger().queuedSnapshot(),
-  }), ipcMain);
+  defineHandler(CloudQueueSchemas.REQUEST, async (_event, request) => {
+    switch (request.action) {
+      case 'snapshot':
+        return { success: true as const, data: getLedger().queuedSnapshot() };
+    }
+  }, ipcMain);
 }
