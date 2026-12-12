@@ -3,6 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
+import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
+import type { AgentEvent } from '../../../src/shared/contract';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
@@ -80,6 +83,32 @@ function finish(taskId: string, conclusion?: string) {
   manager.emit(type, { type, sessionId, data: { taskId, conclusion, error: 'Missing budget' } });
 }
 
+function appendFailedReport(taskId: string) {
+  messages.push(
+    { id: randomUUID(), role: 'system', timestamp: Date.now(), content: '', metadata: {
+      backgroundTaskResult: { source: 'agent-result', taskId, shortName: 'Budget', status: 'failed', summary: 'Missing budget' },
+    } },
+    { id: randomUUID(), role: 'user', isMeta: true, timestamp: Date.now(), content: 'Report', metadata: {
+      relayedInput: { source: 'background-wake', taskId },
+    } },
+    { id: randomUUID(), role: 'assistant', timestamp: Date.now(), content: 'Budget unavailable.' },
+  );
+}
+
+async function persistCompletion() {
+  await persistTaskManagerEvent({
+    turnStateBySession: new Map(), backgroundPermissionOwners: new Map(),
+    backgroundRunTerminalErrors: new Map(), messageDeltaAccumulator: new MessageDeltaAccumulator(),
+  }, sessionId, { type: 'task_complete', data: { summary: 'Budget unavailable.', duration: 1 } } as AgentEvent);
+}
+
+it('preserves a single foreground failure notice with the stored failed result', async () => {
+  const taskId = randomUUID();
+  appendFailedReport(taskId);
+  await withBackgroundCompletionWake(sessionId, persistCompletion, true, taskId);
+  expect(notices()).toEqual(['task_failed']);
+});
+
 it.each([1, 2])('holds failed work through the final child (%i) until the wake reply', async count => {
   const completed = vi.spyOn(rows, 'markCompleted');
   const [taskId, sibling] = await move(count);
@@ -90,15 +119,9 @@ it.each([1, 2])('holds failed work through the final child (%i) until the wake r
   expect(notices()).toEqual([]);
   expect(row()?.status).toBe('running');
   await withBackgroundCompletionWake(sessionId, async () => {
-    messages.push(
-      { id: randomUUID(), role: 'system', timestamp: Date.now(), content: '', metadata: {
-        backgroundTaskResult: { source: 'agent-result', taskId, shortName: 'Budget', status: 'failed', summary: 'Missing budget' },
-      } },
-      { id: randomUUID(), role: 'user', isMeta: true, timestamp: Date.now(), content: 'Report', metadata: {
-        relayedInput: { source: 'background-wake', taskId },
-      } },
-      { id: randomUUID(), role: 'assistant', timestamp: Date.now(), content: 'Budget unavailable.' },
-    );
+    appendFailedReport(taskId);
+    await persistCompletion();
+    expect(notices()).toEqual([]);
     await closeBackgroundRunAtTerminal(sessionId, 'agent_complete', new Map());
   }, true, taskId);
   expect(row()?.status).toBe('failed');
