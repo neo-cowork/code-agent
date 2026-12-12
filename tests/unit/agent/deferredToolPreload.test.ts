@@ -585,6 +585,26 @@ describe('deferred tool preload', () => {
     expect(names).toContain('Append');
   });
 
+  it('preloads artifact tools for structured English report requests and skips short English Q&A', () => {
+    const englishReportTurn = "Summarize this week's sales numbers from the files in this folder into a short status report";
+    expect(needsArtifactTaskBrief(englishReportTurn)).toBe(true);
+    expect(needsArtifactTaskBrief('write it up as a report')).toBe(true);
+    expect(getDeferredToolsToPreloadForTurn(runtime({
+      messages: [{ id: 'm1', role: 'user', content: englishReportTurn, timestamp: 1 }],
+    }))).toContain('Append');
+
+    for (const qaPrompt of [
+      'summarize this paragraph',
+      'what does this report say?',
+      'explain the report',
+    ]) {
+      expect(needsArtifactTaskBrief(qaPrompt)).toBe(false);
+      expect(getDeferredToolsToPreloadForTurn(runtime({
+        messages: [{ id: 'm1', role: 'user', content: qaPrompt, timestamp: 1 }],
+      }))).not.toContain('Append');
+    }
+  });
+
   it('存草稿回复的前台白名单让 mail_draft 被预载，run policy 不再拒绝它', () => {
     const allowed = getTextForegroundToolNamesForPrompt('存草稿 1');
     expect(allowed).toContain('mail_draft');
