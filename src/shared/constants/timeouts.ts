@@ -808,6 +808,17 @@ export const CRON_REVIEW_INBOX_TIMEOUTS = {
   POLL_INTERVAL: 10_000,
 } as const;
 
+/**
+ * 侧栏定时运行逐行终态的补查节奏：会话终态先落库，执行记录随后才收尾，
+ * 按会话查到的执行记录还停在 running/pending 时隔一会儿再查，次数用完就停在中性显示。
+ */
+export const CRON_RUN_OUTCOME_TIMEOUTS = {
+  /** 两次补查之间的间隔 (ms) */
+  SETTLE_RECHECK_INTERVAL: 2_000,
+  /** 最多补查次数（约 10 秒），不无限轮询 */
+  SETTLE_RECHECK_LIMIT: 5,
+} as const;
+
 /** 渲染端系统通知投递超时 */
 export const OS_NOTIFICATION_TIMEOUTS = {
   /** 读取系统通知权限（聚合 native 探测）的上限，超时按 unknown 继续发送 */

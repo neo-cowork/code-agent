@@ -5,7 +5,6 @@ import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
 import { isSecondaryPageActive } from '../../../utils/secondaryPageActive';
-import { getLatestExecutionStatus, isPermissionDeniedExecution } from '../cron/types';
 import { hasFailedCurrentRequest } from '../../../utils/overviewRunHeader';
 import { useLiveBackgroundAgentCount } from '../../../hooks/useLiveBackgroundAgentCount';
 import React from 'react';
@@ -16,12 +15,21 @@ import { GhostButton, IconButton } from '../../primitives';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
 import type { CronTaskRunAggregate } from '../../../hooks/useCronRunGroups';
 import type { SessionState } from '../../../stores/taskStore';
-import { getDisplaySessionTitle, getLocalizedSessionTitle, getSessionStatusPresentation, splitCronSessionTitleParts } from '../../../utils/sessionPresentation';
+import {
+  getDisplaySessionTitle,
+  getLocalizedSessionTitle,
+  getSessionStatusPresentation,
+  splitCronSessionTitleParts,
+} from '../../../utils/sessionPresentation';
 import { formatLocalDateTime } from '../../../utils/i18nTime';
 import { useCloudQueueStore } from '../../../stores/cloudQueueStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { SidebarMessageHitList } from './SidebarMessageHitList';
-import { getSidebarCronTaskId } from './sidebarCronRunFolding';
+import {
+  findCronExecutionForSidebarSession,
+  getSidebarCronRunStatusLabel,
+  getSidebarCronTaskId,
+} from './sidebarCronRunFolding';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 import type { SidebarSessionActions } from './useSidebarSessionActions';
 import type { SidebarRowActions } from './useSidebarRowActions';
@@ -145,16 +153,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const s = t.sidebarSession;
   const projectCopy = t.sidebarProject;
   const cronTaskId = getSidebarCronTaskId(session);
-  const cronExecution = useCronStore((state) => {
-    if (!cronTaskId) return undefined;
-    const latest = state.latestExecutions[cronTaskId];
-    return latest?.sessionId === session.id ? latest
-      : state.recentExecutions.find((execution) => execution.sessionId === session.id)
-        ?? state.executionsByJobId[cronTaskId]?.find((execution) => execution.sessionId === session.id);
-  });
-  const deniedStatus = cronExecution && isPermissionDeniedExecution(cronExecution)
-    ? getLatestExecutionStatus(cronExecution, t.cronCenter, t.cronWakeCadence)
-    : undefined;
+  const cronExecution = useCronStore((state) => findCronExecutionForSidebarSession(session, state));
   const isUnread = unreadSessionIds.has(session.id);
   // 二级页（Spaces/能力中心/设置等）盖住会话区时，旧会话行不再高亮；选一个布尔避免无谓重渲染。
   const secondaryPageActive = useAppStore((state) => isSecondaryPageActive(state));
@@ -173,24 +172,34 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const liveBackgroundCount = useLiveBackgroundAgentCount(session.id, session.status === 'error' || session.status === 'running', session.status === 'running' && !failedCurrentRequest);
   const terminalFailure = liveBackgroundCount === 0 && (failedCurrentRequest || session.status === 'error');
   const parkedBackground = backgroundSession?.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER;
-  const status = getSessionStatusPresentation(terminalFailure && !parkedBackground ? { sessionStatus: 'error' } : {
+  const status = getSessionStatusPresentation(terminalFailure && !parkedBackground ? { sessionStatus: 'error', language } : {
     backgroundSession,
     runtime: sessionRuntime,
     taskState: sessionStates[session.id],
     messageCount: session.messageCount,
     turnCount: session.turnCount,
     sessionStatus: session.status,
+    sessionType: session.type,
+    originKind: session.origin?.kind,
+    cronExecution,
     hasNeedsInput: hasNeedsInputForSession(session.id),
     browserTakeoverWaiting: !sessionTurnActive && browserTakeoverWaiting,
     language,
   });
   const localizedStatusLabel =
-    status.kind === 'error' ? t.common.error : status.kind === 'incomplete' ? t.common.incomplete : status.label;
+    status.kind === 'error' ? t.common.error : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
   const position = useCloudQueueStore(state => state.positions.get(session.id));
   const showQueue = position && !isRunning && status.kind !== 'approval';
   const takeover = status.outcomeKey === 'waiting-user-action';
-  const attentionDotClass = takeover ? 'bg-mark-warning' : getAttentionDotClassName(status.kind);
+  // 定时运行的终态标签（完成 / 需处理 / 未完成 / 未运行）挂在标题下方的状态行，不进行尾：
+  // 侧栏定宽 240，前缀 + 任务名 + 标签 + 运行历史开关放不进同一行（英文界面任务名只剩首字片段）；
+  // 行尾右侧 33px 又是 hover 归档操作层的位置，标签留在行尾会被它压住右缘。
+  // 换行后标题行与普通会话行同宽，归档层与状态行各在一侧，互不遮挡。
+  const cronRunStatusLabel = !isRenaming && !isRunning
+    ? getSidebarCronRunStatusLabel({ status, cronExecution, language })
+    : undefined;
+  const attentionDotClass = takeover ? 'bg-mark-warning' : cronRunStatusLabel ? null : getAttentionDotClassName(status.kind);
   const waitingDetail = status.kind === 'approval' ? getWaitingDetailForSession?.(session.id) : undefined;
   const waitingAppName = waitingDetail?.kind === 'permission' ? waitingDetail.appName : undefined;
   const waitingText = takeover ? status.label : waitingDetail?.kind === 'permission'
@@ -225,6 +234,52 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   // 档位前缀（[Schedule] 等）不进截断段：前缀固定宽，名字才是截断的尾巴，
   // 行宽吃紧时先省略名字尾部，不让「[Schedule] …」把任务名整个吞掉。
   const cronTitleParts = splitCronSessionTitleParts(getDisplaySessionTitle(session.title, language));
+  // 该任务的 xN 开关：有状态行时跟着终态标签落到状态行，没有时仍在标题行的行尾。
+  const isLatestCronRun = Boolean(
+    !isRenaming && cronRunAggregate && cronRunAggregate.runCount > 1 && cronRunAggregate.latestSessionId === session.id,
+  );
+  const renderCronRunToggle = () => {
+    if (!isLatestCronRun || !cronRunAggregate) return null;
+    return onToggleCronRuns && cronTaskId ? (
+      <GhostButton
+        type="button"
+        size="sm"
+        data-testid="sidebar-cron-run-toggle"
+        data-task-id={cronTaskId}
+        aria-expanded={cronRunsExpanded}
+        aria-label={cronRunsToggleLabel}
+        title={cronRunsToggleLabel}
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggleCronRuns(cronTaskId);
+        }}
+        leftIcon={<ChevronRight className={`h-3 w-3 transition-transform ${cronRunsExpanded ? 'rotate-90' : ''}`} />}
+        /* 尺寸覆盖必须带 v4 尾缀 !：GhostButton 的 size 样式同场写 px-3/gap-1.5，
+           平写 px-1 会被样式表顺序压掉（实测 57px 开关就是这样来的），标题被挤成「[Schedule] …」。 */
+        className="h-auto shrink-0 px-0.5! py-0! gap-0.5! text-[11px]! tabular-nums text-zinc-500"
+      >
+        <span data-testid="sidebar-cron-run-count">x{cronRunAggregate.runCount}</span>
+      </GhostButton>
+    ) : (
+      <span
+        className="shrink-0 text-[11px] tabular-nums text-zinc-500"
+        data-testid="sidebar-cron-run-count"
+      >
+        x{cronRunAggregate.runCount}
+      </span>
+    );
+  };
+  const cronRunStatusLine = cronRunStatusLabel ? (
+    <div data-testid="sidebar-cron-run-status-line" className="mt-0.5 flex items-center gap-1.5">
+      <span
+        data-testid={cronRunStatusLabel.testId}
+        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${cronRunStatusLabel.className}`}
+      >
+        {cronRunStatusLabel.label}
+      </span>
+      {renderCronRunToggle()}
+    </div>
+  ) : null;
 
   return (
     <div
@@ -273,18 +328,21 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
             className="flex-1 text-sm bg-zinc-600/80 text-zinc-200 px-1.5 py-0.5 rounded border border-zinc-600 focus:border-badge-info focus:outline-hidden"
           />
         ) : cronTitleParts ? (
-          <span
-            onDoubleClick={(e) => handleDoubleClick(e, session)}
-            className="flex min-w-0 flex-1 items-baseline gap-1"
-          >
-            <span data-testid="sidebar-cron-task-prefix" className="shrink-0 text-[11px] text-zinc-500">{cronTitleParts.prefix}</span>
+          <div className="min-w-0 flex-1">
             <span
-              data-testid="sidebar-cron-task-name"
-              className={`min-w-0 flex-1 truncate text-sm ${titleToneClass}`}
+              onDoubleClick={(e) => handleDoubleClick(e, session)}
+              className="flex min-w-0 items-baseline gap-1"
             >
-              {cronTitleParts.name}
+              <span data-testid="sidebar-cron-task-prefix" className="shrink-0 text-[11px] text-zinc-500">{cronTitleParts.prefix}</span>
+              <span
+                data-testid="sidebar-cron-task-name"
+                className={`min-w-0 flex-1 truncate text-sm ${titleToneClass}`}
+              >
+                {cronTitleParts.name}
+              </span>
             </span>
-          </span>
+            {cronRunStatusLine}
+          </div>
         ) : (
           <div className="min-w-0 flex-1">
             <span
@@ -314,46 +372,10 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
                 {importSourceLabel}
               </div>
             )}
+            {cronRunStatusLine}
           </div>
         )}
-        {!isRenaming && !isRunning && deniedStatus && (
-          <span
-            data-testid="sidebar-cron-permission-denied"
-            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${deniedStatus.className}`}
-          >
-            {deniedStatus.label}
-          </span>
-        )}
-        {!isRenaming && cronRunAggregate && cronRunAggregate.runCount > 1 && cronRunAggregate.latestSessionId === session.id && (
-          onToggleCronRuns && cronTaskId ? (
-            <GhostButton
-              type="button"
-              size="sm"
-              data-testid="sidebar-cron-run-toggle"
-              data-task-id={cronTaskId}
-              aria-expanded={cronRunsExpanded}
-              aria-label={cronRunsToggleLabel}
-              title={cronRunsToggleLabel}
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleCronRuns(cronTaskId);
-              }}
-              leftIcon={<ChevronRight className={`h-3 w-3 transition-transform ${cronRunsExpanded ? 'rotate-90' : ''}`} />}
-              /* 尺寸覆盖必须带 v4 尾缀 !：GhostButton 的 size 样式同场写 px-3/gap-1.5，
-                 平写 px-1 会被样式表顺序压掉（实测 57px 开关就是这样来的），标题被挤成「[Schedule] …」。 */
-              className="h-auto shrink-0 px-0.5! py-0! gap-0.5! text-[11px]! tabular-nums text-zinc-500"
-            >
-              <span data-testid="sidebar-cron-run-count">x{cronRunAggregate.runCount}</span>
-            </GhostButton>
-          ) : (
-            <span
-              className="shrink-0 text-[11px] tabular-nums text-zinc-500"
-              data-testid="sidebar-cron-run-count"
-            >
-              x{cronRunAggregate.runCount}
-            </span>
-          )
-        )}
+        {!cronRunStatusLine && renderCronRunToggle()}
 
         {/* 行尾状态轴：**一个**固定 16px 槽，内容按优先级互斥 ——
             临时状态 > 分叉标记 > 用过实时语音。
