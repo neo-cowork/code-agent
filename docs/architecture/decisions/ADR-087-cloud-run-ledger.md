@@ -244,6 +244,8 @@ OpenClaw 文档里的 `sessionCleanup: "pending"` 与 `activeRunCancellationRequ
 - 交互与委托：`(accountId, sessionId, clientMessageId)`。没有 `clientMessageId` 的请求不套用前一次的结果。
 - 通道：`(accountId, channelDeliveryId)`。
 
+  通道重推或排队等待者重新准入时，账本在同一事务内认领同一投递键的 `interrupted` / `abandoned` 行，仅限未绑定执行体且未请求取消的通道行。认领保留原 run ID 和请求，按账户配额与会话冲突规则进入 `running` 或持新序号排到队尾，并记录迁移。通用状态迁移表仍禁止终态出边。
+
 OpenClaw 文档写明，仍在飞的 `--run-id` 被再用时报告 in-flight，不启动第二条。账本把这当作执行体侧的保护，自己的幂等键仍然先挡。桌面补登记、客户端重试、账本重启补发，这三件事叠在一起时只占一个槽。
 
 同一 `sessionId` 上另一条不同的云端输入仍按合同第 6 条排队，那是串行，不是重复触发。

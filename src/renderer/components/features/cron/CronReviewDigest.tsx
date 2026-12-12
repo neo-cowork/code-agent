@@ -3,17 +3,41 @@
 // Older records (count only) stay a plain "{count} artifacts" line.
 // ============================================================================
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { SessionAutomationConfig } from '@shared/contract';
 import type { CronStoredArtifact } from '@shared/cronArtifactPath';
 import { readCronDigestReason } from '@shared/cronRunDigest';
 import { useI18n } from '../../../hooks/useI18n';
 import { GhostButton } from '../../primitives';
+import { cronClient } from '../../../services/cronClient';
+import { CronRecordedActions } from './CronRecordedActions';
+import { useCronRecordedActions } from './useCronRecordedActions';
 import { CronArtifactRows } from './CronArtifactRows';
 import { interpolatePlural } from '../../../i18n/interpolate';
 
 type ReviewDigest = NonNullable<NonNullable<SessionAutomationConfig['pendingReview']>['digest']>;
+
+type ReviewRun = { jobId: string; sessionId: string; executionId?: string };
+type Execution = Awaited<ReturnType<typeof cronClient.getExecutionForSession>>;
+
+function useReviewExecution(run: ReviewRun | undefined) {
+  const { jobId, sessionId, executionId } = run ?? {};
+  const key = jobId && sessionId ? JSON.stringify([jobId, sessionId, executionId]) : undefined;
+  const [result, setResult] = useState<{ key: string; execution: Execution }>();
+  useEffect(() => {
+    if (!key || !jobId || !sessionId) return;
+    let live = true;
+    void Promise.resolve()
+      .then(() => cronClient.getExecutionForSession(jobId, sessionId))
+      .then((execution) => execution?.jobId === jobId && execution.sessionId === sessionId
+        && (!executionId || execution.id === executionId) ? execution : null)
+      .catch(() => null)
+      .then((execution) => { if (live) setResult({ key, execution }); });
+    return () => { live = false; };
+  }, [key, jobId, sessionId, executionId]);
+  return { execution: key && result?.key === key ? result.execution : null, loading: Boolean(key && result?.key !== key) };
+}
 
 function storedArtifacts(digest: ReviewDigest): CronStoredArtifact[] {
   if (!Array.isArray(digest.artifacts)) return [];
@@ -28,12 +52,16 @@ function storedArtifacts(digest: ReviewDigest): CronStoredArtifact[] {
 export const CronReviewDigest: React.FC<{
   digest: ReviewDigest;
   trailing?: React.ReactNode;
-}> = ({ digest, trailing }) => {
+  run?: ReviewRun;
+}> = ({ digest, trailing, run }) => {
   const { t } = useI18n();
   const cc = t.cronCenter;
   const artifacts = storedArtifacts(digest);
+  const { execution, loading } = useReviewExecution(run);
+  const recorded = useCronRecordedActions(execution ?? undefined, execution?.status);
   // Records persisted by earlier builds still carry machine lines (urgency header, outcome marker).
-  const summary = readCronDigestReason({ summary: digest.summaryText ?? digest.summaryLine });
+  const summary = recorded.disposition ?? (loading || recorded.loading
+    ? undefined : readCronDigestReason({ summary: digest.summaryText ?? digest.summaryLine }));
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const label = interpolatePlural(cc.inboxDigestArtifacts, digest.artifactCount);
@@ -58,7 +86,11 @@ export const CronReviewDigest: React.FC<{
         )}
         {summary && (
           <div className="min-w-0 flex-1">
-            <p data-testid="automation-review-summary" className={`whitespace-pre-wrap break-words ${summaryOpen ? '' : 'line-clamp-2'}`}>· {summary}</p>
+            <div data-testid="automation-review-summary" className={`whitespace-pre-wrap break-words ${summaryOpen ? '' : 'line-clamp-2'}`}>
+              {summaryOpen && recorded.disposition
+                ? <CronRecordedActions rows={recorded.rows} disposition={recorded.disposition} />
+                : <>· {summary}</>}
+            </div>
             <GhostButton
               type="button"
               size="sm"
