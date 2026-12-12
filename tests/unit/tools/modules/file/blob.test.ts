@@ -114,7 +114,7 @@ describe('blobModule', () => {
       ['doc-noext', PDF, 'read_pdf'],
     ])('%s is refused with a short hint', async (name, data, tool) => {
       const { file, result } = await readText(name, data, {
-        requestToolNames: fullRequestTools.map((item) => item.name),
+        requestToolNames: [...fullRequestTools.map((item) => item.name), 'read_pdf'],
       });
       expect(result.ok).toBe(false);
       if (!result.ok) {

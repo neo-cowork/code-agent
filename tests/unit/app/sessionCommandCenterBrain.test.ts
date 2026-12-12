@@ -50,7 +50,7 @@ import {
 } from '../../../src/host/tools/protocolRegistry';
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
 import { chatTranscriptEn, chatTranscriptZh } from '../../../src/renderer/i18n/chatTranscript';
-import { getSystemReminders } from '../../../src/host/prompts/systemReminders';
+import { detectTaskFeatures, getSystemReminders } from '../../../src/host/prompts/systemReminders';
 
 describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
   it('tells the model the tool narrowing is by design, not an environment fault', () => {
@@ -481,6 +481,30 @@ describe('getTextForegroundToolNamesForPrompt — 文件交付扩展', () => {
 });
 
 describe('文件交付轮的模型可见工具面（组装末端形状）', () => {
+  it.each([
+    '把 sales-rr58.xlsx 做成 10 页 PPT',
+    '请读取任务文件夹里的 sales-rr58.xlsx 这张销售表，做成一份 10 页的 PPT（.pptx），保存到任务文件夹，做完告诉我文件在哪。',
+    '把 notes.docx 做成 10 页幻灯片',
+  ])('保留演示稿后台交接：%s', async (prompt) => {
+    const { getCoreToolDefinitions } = await import('../../../src/host/tools/dispatch/toolDefinitions');
+    const { filterToolsByRunPolicyObserved } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    expect(detectTaskFeatures(prompt)).toMatchObject({
+      isOneTurnFileDeliverable: false, isExcelFileDeliverable: false,
+      isWordFileDeliverable: false, isPPTTask: true,
+    });
+    const allowedToolNames = getTextForegroundToolNamesForPrompt(prompt);
+    expect(allowedToolNames).toContain('delegate_task');
+    expect(allowedToolNames).not.toContain('ToolSearch');
+    const surface = filterToolsByRunPolicyObserved(getCoreToolDefinitions({}), {
+      allowedToolNames, messages: [{ role: 'user', content: prompt }],
+    } as Parameters<typeof filterToolsByRunPolicyObserved>[1]);
+    expect(surface.map(tool => tool.name)).toContain('delegate_task');
+  });
+
+  it.each(['把 note.md 转成 .xlsx', '生成一份 budget.xlsx'])('保留单轮表格交付：%s', (prompt) => {
+    expect(detectTaskFeatures(prompt).isOneTurnFileDeliverable).toBe(true);
+  });
+
   it('周报卡：docx_generate 可见，delegate_task / spawn_agent 不可见', async () => {
     const { getCoreToolDefinitions, getLoadedDeferredToolDefinitions } = await import('../../../src/host/tools/dispatch/toolDefinitions');
     const { getToolSearchService } = await import('../../../src/host/services/toolSearch');
