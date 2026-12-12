@@ -1,6 +1,19 @@
-import { formatConnectorPresetBlockSentence } from '../i18n/connectorPresetBlock';
-import { BROWSER_CAPACITY_WAIT_REPLY } from './circuitBreaker';
 import { INTERACTION_TIMEOUTS } from './timeouts';
+import {
+  MAIL_SEND_BLOCKED_RECEIPTS,
+  SESSION_TASK_DELIVERY_FAILURE_MESSAGES,
+  type MailSendBlockedBy,
+} from '../i18n/sessionTaskDeliveryFailure';
+
+export type { MailSendBlockedBy } from '../i18n/sessionTaskDeliveryFailure';
+import {
+  SESSION_TASK_CANCELLED_CLOSING_MESSAGES,
+  SESSION_TASK_COMMAND_FAILED_LEAD,
+  SESSION_TASK_COMMAND_FAILED_SENTENCE,
+  SESSION_TASK_OUTCOME_NOT_DONE_MESSAGES,
+  SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON,
+  SESSION_TASK_USER_DENIED_MESSAGES,
+} from '../i18n/sessionTaskClosingCopy';
 
 /**
  * 后台任务禁止递归调用的指挥台调度工具。
@@ -185,69 +198,6 @@ const SESSION_TASK_RESULT_STATUS_WORDS = {
 
 export type SessionTaskResultStatusWordLocale = keyof typeof SESSION_TASK_RESULT_STATUS_WORDS;
 
-/**
- * Who stopped an unsent mail (verdict mail_send_blocked). `chat` / `unattended` follow the gate's marker for the
- * Connectors page's own Block row (a chat, or a scheduled run that runs again); `rule` is any other user rule.
- */
-export type MailSendBlockedBy = 'chat' | 'unattended' | 'rule';
-
-const MAIL_SEND_BLOCKED_BY_RULE = {
-  zh: '邮件没有发出：你设置的一条权限规则禁止发送邮件。要发送的话，请先到「设置 → 权限与安全」里修改或删除这条规则。',
-  en: 'The email was not sent: one of your permission rules blocks sending mail. To send it, first edit or remove that rule under Settings → Permissions & security.',
-} as const;
-
-/** One receipt per MailSendBlockedBy; fails loudly if mail_send stops being a preset tool. */
-function mailSendBlockedReceipts(locale: 'zh' | 'en'): Record<MailSendBlockedBy, string> {
-  const connectorBlock = (context: 'chat' | 'unattended') => {
-    const sentence = formatConnectorPresetBlockSentence('mail_send', locale, context);
-    if (!sentence) throw new Error('mail_send is not a native connector preset tool');
-    return sentence;
-  };
-  return { chat: connectorBlock('chat'), unattended: connectorBlock('unattended'), rule: MAIL_SEND_BLOCKED_BY_RULE[locale] };
-}
-
-const MAIL_SEND_BLOCKED_RECEIPTS = { zh: mailSendBlockedReceipts('zh'), en: mailSendBlockedReceipts('en') };
-
-const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
-  zh: {
-    browser_capacity: BROWSER_CAPACITY_WAIT_REPLY.zh,
-    approval_timeout: '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。',
-    repair_exhausted: '后台任务没能完成：它调用的工具连续出错，已停止。',
-    // Background tasks run in a chat unless a scheduled run started them; the host picks the variant per send.
-    mail_send_blocked: MAIL_SEND_BLOCKED_RECEIPTS.zh.chat,
-    directory_no_project: '无法添加所请求的文件夹，因为当前对话没有项目文件夹。',
-  },
-  en: {
-    browser_capacity: BROWSER_CAPACITY_WAIT_REPLY.en,
-    approval_timeout: 'The background task could not finish: an action that needed your approval was never approved, so it stopped.',
-    repair_exhausted: 'The background task could not finish: a tool it used kept failing, so it stopped.',
-    mail_send_blocked: MAIL_SEND_BLOCKED_RECEIPTS.en.chat,
-    directory_no_project: 'The requested folder could not be added because this conversation has no project folder.',
-  },
-} as const;
-
-const SESSION_TASK_OUTCOME_NOT_DONE_MESSAGES = {
-  zh: {
-    failed: '这个后台任务没有做完：中间有一步没做成。补上缺少的内容后，可以让我再试一次。',
-    partial: '这个后台任务只做完了一部分，还有几步没做成。补上缺少的内容后，可以让我接着做。',
-  },
-  en: {
-    failed: 'This background task is not done: one of its steps did not work. Add what is missing and I can try again.',
-    partial: 'This background task is only partly done: some steps did not work. Add what is missing and I can pick it up again.',
-  },
-} as const;
-
-const SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON = {
-  zh: {
-    failed: '这个后台任务没有做完：{reason}。补上缺少的内容后，可以让我再试一次。',
-    partial: '这个后台任务只做完了一部分：{reason}。补上缺少的内容后，可以让我接着做。',
-  },
-  en: {
-    failed: 'This background task is not done: {reason}. Add what is missing and I can try again.',
-    partial: 'This background task is only partly done: {reason}. Add what is missing and I can pick it up again.',
-  },
-} as const;
-
 const UNSAFE_OUTCOME_REASON = /[`$\n]|&&|\|\||;|\bexit(?:ed)?\b|exit code|退出码|stderr|stdout|No such file|Permission denied|COMMAND_FAILED|\b(?:cp|mv|rm|mkdir|cd|ls|cat|sudo|chmod|curl|git|npm|sh|bash)\s|(?:^|[\s("'“「])(?:\/[\w.-]+\/|~\/|[A-Za-z]:\\)/i;
 const OUTCOME_REASON_MAX_CHARS = 100;
 const CJK_CHAR = /[\u4e00-\u9fff]/;
@@ -276,12 +226,6 @@ export function formatSessionTaskOutcomeNotDone(
     ? SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON[locale][status].replace('{reason}', safe)
     : SESSION_TASK_OUTCOME_NOT_DONE_MESSAGES[locale][status];
 }
-
-const SESSION_TASK_USER_DENIED_MESSAGES = {
-  zh: '你拒绝了这一步，任务已停止。',
-  en: 'You declined this step, so the task was stopped.',
-} as const;
-
 export function formatSessionTaskUserDenied(locale: SessionTaskResultStatusWordLocale): string {
   return SESSION_TASK_USER_DENIED_MESSAGES[locale];
 }
@@ -291,11 +235,6 @@ export function isSessionTaskUserDeniedDetail(detail: string | undefined): boole
   return detail === SESSION_TASK_USER_DENIED_MESSAGES.zh || detail === SESSION_TASK_USER_DENIED_MESSAGES.en;
 }
 
-const SESSION_TASK_CANCELLED_CLOSING_MESSAGES = {
-  zh: '这个后台任务已取消。',
-  en: 'This background task was cancelled.',
-} as const;
-
 /** Closing line shown under a cancelled card so the chat body agrees with the card status. */
 export function formatSessionTaskCancelledClosing(locale: SessionTaskResultStatusWordLocale): string {
   return SESSION_TASK_CANCELLED_CLOSING_MESSAGES[locale];
@@ -303,20 +242,13 @@ export function formatSessionTaskCancelledClosing(locale: SessionTaskResultStatu
 
 export type SessionTaskDeliveryFailure = keyof typeof SESSION_TASK_DELIVERY_FAILURE_MESSAGES.zh;
 
-const SESSION_TASK_COMMAND_FAILED_LEAD = {
-  zh: '后台任务没能完成：命令 ',
-  en: 'The background task could not finish: the command ',
-} as const;
-
 /** 后台任务最后一条命令没跑成功：带上命令行与白话原因（路径已按工作区缩短，调用方保证）。 */
 export function formatSessionTaskCommandFailed(
   locale: SessionTaskResultStatusWordLocale,
   command: string,
   reason?: string,
 ): string {
-  const lead = SESSION_TASK_COMMAND_FAILED_LEAD[locale];
-  if (locale === 'zh') return `${lead}${command} 没有运行成功${reason ? `（${reason}）` : ''}，已停止。`;
-  return `${lead}${command} did not run successfully${reason ? ` (${reason})` : ''}, so it stopped.`;
+  return SESSION_TASK_COMMAND_FAILED_SENTENCE[locale](SESSION_TASK_COMMAND_FAILED_LEAD[locale], command, reason);
 }
 
 /** True when a task_error detail is the command-failed sentence (either locale). */
@@ -374,6 +306,17 @@ export const TASK_STATUS_DEDUPE_MAX_SESSIONS = 64;
 
 /** 签名未变时 task_status 回给模型的固定短提示；标识符行由 helper 按全量口径追加。 */
 export const TASK_STATUS_UNCHANGED_HINT = '任务状态与上次查询一致，没有新变化；任务完成时会自动通知你，无需再次调用 task_status，也不要估算剩余完成时间。';
+
+/**
+ * 未答「任务已满」回执（卡超时、被取消、没处显示时宿主落的那条「请回复排队」）：用户照回执
+ * 回「排队」时，模型路径的 queue_when_full 才有账可认（见
+ * src/host/tools/modules/commandCenter/overflowQueueChoice.ts）。有会话数上限和每会话条数上限，
+ * 超限丢最旧。
+ */
+export const OVERFLOW_RECEIPT_MAX_SESSIONS = 64;
+export const OVERFLOW_RECEIPTS_PER_SESSION = 8;
+/** 用户针对「任务已满」回执打字回「排队」时的整句字符上限；超长直接判非排队回复，不进正则。 */
+export const OVERFLOW_QUEUE_REPLY_MAX_CHARS = 80;
 
 /**
  * 去重提示里子代理行的标题宽度；与 backgroundSubagentTaskRows 全量行的截断宽度同值，

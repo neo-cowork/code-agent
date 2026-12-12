@@ -3,32 +3,36 @@
 // ============================================================================
 
 import type { ToolCall } from '@shared/contract';
+import type { Translations } from '../../../../../../i18n';
+import { interpolatePlural } from '../../../../../../i18n/interpolate';
+import { legacySearchCount, searchResultLines } from './searchResultLines';
 
-export function summarizeGlob(toolCall: ToolCall): string | null {
-  const output = toolCall.result?.output;
-  if (!output) return 'No matches';
-
-  // Handle array output
+/** How many files a Glob result holds, and the first one as the tool printed it. */
+function globFiles(toolCall: ToolCall): { count: number; first: string | null } {
+  const result = toolCall.result;
+  const output = result?.output;
+  const total = result?.metadata?.totalMatches;
+  // Older rows stored the matches as an array instead of newline-separated text.
   if (Array.isArray(output)) {
-    if (output.length === 0) return 'No matches';
-    if (output.length === 1) {
-      return `Found 1 file: ${shortenPath(String(output[0]))}`;
-    }
-    return `Found ${output.length} files`;
+    return { count: typeof total === 'number' ? total : output.length, first: output[0] == null ? null : String(output[0]) };
   }
 
-  // Handle string output (newline separated)
-  const outputStr = String(output).trim();
-  if (!outputStr) return 'No matches';
-  if (/^(?:No files matched the pattern|No matches)\b/i.test(outputStr)) return 'No matches';
+  const text = typeof output === 'string' ? output : '';
+  const lines = searchResultLines(text);
+  const legacyCount = legacySearchCount('Glob', text);
+  return {
+    count: typeof total === 'number' ? total : legacyCount ?? lines.length,
+    first: legacyCount === undefined || (typeof total === 'number' && total > 0) ? lines[0] ?? null : null,
+  };
+}
 
-  const lines = outputStr.split('\n').filter(Boolean);
-  if (lines.length === 0) return 'No matches';
-
-  if (lines.length === 1) {
-    return `Found 1 file: ${shortenPath(lines[0])}`;
+export function summarizeGlob(toolCall: ToolCall, t: Translations): string | null {
+  const { count, first } = globFiles(toolCall);
+  if (count === 0) return t.toolStatus.grepNoMatches;
+  if (count === 1 && first) {
+    return t.toolResultSummary.singleFile.replace('{file}', () => shortenPath(first));
   }
-  return `Found ${lines.length} files`;
+  return interpolatePlural(t.toolStatus.globFiles, count);
 }
 
 function shortenPath(path: string): string {

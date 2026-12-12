@@ -40,7 +40,8 @@ export function usePendingRoutineGate(persist: (pending: PendingRoutineSave) => 
   const [pending, setPending] = useState<PendingRoutineSave | null>(null);
 
   const gateOrPersist = useCallback(async (input: SavedRoutineJobSource, mode: PendingRoutineMode = 'create', jobId?: string) => {
-    if (!isRoleBoundCronJob(input)) {
+    const hasMailboxDigest = input.action.type === 'agent' && input.action.mailboxDigest?.enabled === true;
+    if (!isRoleBoundCronJob(input) || hasMailboxDigest) {
       setPending({ input, mode });
       return;
     }

@@ -52,6 +52,16 @@ export interface LedgerSources {
 
 const SUMMARY_MAX = 160;
 
+function decisionDetail(d: PermissionDecisionRecord) {
+  const reason = d.trace?.steps?.find(step => step.rule === 'subagent_policy')?.reason;
+  const policyName = typeof reason === 'object' ? reason?.metadata?.policyName : undefined;
+  return {
+    historyOutcome: d.historyOutcome,
+    durationMs: d.durationMs,
+    ...(typeof policyName === 'string' ? { policyName } : {}),
+  };
+}
+
 function truncate(text: string, max = SUMMARY_MAX): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
@@ -189,7 +199,7 @@ export function buildSessionLedger(
       kind: d.finalOutcome,
       summary: truncate(`${d.toolName}: ${d.reason}`),
       refId: String(d.id),
-      detail: { historyOutcome: d.historyOutcome, durationMs: d.durationMs },
+      detail: decisionDetail(d),
     }),
     sink, laneCounts, 'decision',
   );

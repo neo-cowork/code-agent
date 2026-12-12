@@ -60,7 +60,7 @@ const GENERIC_ALIAS_STOPWORDS = new Set([
   '编辑',
 ]);
 
-export type SkillInvocationMatchKind = 'slash' | 'inline-slash' | 'alias';
+export type SkillInvocationMatchKind = 'slash' | 'inline-slash' | 'chip' | 'alias';
 type AliasSource = 'name' | 'frontmatter' | 'metadata' | 'description';
 
 export interface SkillAliasCandidate {
@@ -244,6 +244,7 @@ function aliasScore(source: AliasSource, exactWholeMessage: boolean, alias: stri
 export function resolveSkillInvocationFromSkills(
   message: string,
   skills: ParsedSkill[],
+  options?: { selectedSkillIds?: string[] },
 ): ResolvedSkillInvocation | null {
   const userInvocableSkills = skills.filter((skill) => skill.userInvocable);
 
@@ -276,6 +277,26 @@ export function resolveSkillInvocationFromSkills(
         aliases,
         reason: 'inline slash command mention',
       };
+    }
+  }
+
+  if (options?.selectedSkillIds?.length) {
+    for (const rawId of options.selectedSkillIds) {
+      const selectedId = normalizeText(rawId);
+      if (!selectedId) continue;
+      const skill = userInvocableSkills.find((candidate) => candidate.name === selectedId);
+      if (skill && hasSkillExecutor(skill.name)) {
+        const aliases = getSkillInvocationAliases(skill).map((alias) => alias.value);
+        return {
+          skill,
+          matchKind: 'chip',
+          matchedText: skill.name,
+          args: message.trim() || undefined,
+          confidence: 1,
+          aliases,
+          reason: 'explicit skill chip selection',
+        };
+      }
     }
   }
 
@@ -336,11 +357,16 @@ export function retainSkillInvocationForTurn(
 export async function resolveSkillInvocation(
   message: string,
   workingDirectory: string,
-  options?: { sessionId?: string; toolScope?: WorkbenchToolScope },
+  options?: { sessionId?: string; toolScope?: WorkbenchToolScope; selectedSkillIds?: string[] },
 ): Promise<ResolvedSkillInvocation | null> {
   const discoveryService = getSkillDiscoveryService();
   await discoveryService.ensureInitialized(workingDirectory || process.cwd());
-  return resolveSkillInvocationFromSkills(message, discoveryService.getUserInvocableSkills(options));
+  const selectedSkillIds = options?.selectedSkillIds ?? options?.toolScope?.allowedSkillIds;
+  return resolveSkillInvocationFromSkills(
+    message,
+    discoveryService.getUserInvocableSkills(options),
+    selectedSkillIds?.length ? { selectedSkillIds } : undefined,
+  );
 }
 
 function canSkillAutoPreApproveTools(skill: ParsedSkill): boolean {
@@ -360,7 +386,7 @@ function formatSkillLocation(skill: ParsedSkill): string {
  * ⚠️ Contract 变化（roadmap 3.2）：对在 skillExecutorRegistry 注册了 executor 的
  * skill，本函数会**执行该 executor（产生副作用）**，并把运行报告作为
  * <skill-execution-report> 块并入上下文——代码持有执行权，模型只负责呈现。
- * 守护由注册表统一执行：仅显式 slash/inline-slash 触发、失败/超时降级为说明
+ * 守护由注册表统一执行：仅显式 slash/inline-slash/chip 触发、失败/超时降级为说明
  * 块（绝不打断聊天 turn）、并发互斥。未注册 executor 的 skill 行为完全不变。
  */
 export async function buildSkillInvocationContext(

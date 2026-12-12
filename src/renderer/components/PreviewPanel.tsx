@@ -12,6 +12,7 @@ import { formatDateTime } from '../utils/formatDateTime';
 import { createLogger } from '../utils/logger';
 import { isWebMode, copyPathToClipboard } from '../utils/platform';
 import { formatPathForDisplay } from '../utils/formatPathForDisplay';
+import { toolScreenshotDisplayName } from '../utils/toolScreenshotLabel';
 import { inlineHtmlAssets } from '../utils/inlineHtmlAssets';
 import { resolveFileUrl } from '../utils/resolveFileUrl';
 import { revealNativePath } from '../services/tauriPluginFacade';
@@ -209,8 +210,7 @@ function DesignPptScreenshots({ artifact }: { artifact: DesignPptScreenshotArtif
   );
 }
 
-// 加载/保存失败的展示层：message 永远是人话摘要（loadFileFailed/saveFailed 等既有
-// 键），原始 IPC/引擎错误文本只挂在 title tooltip 里，不裸露进可见文案。
+// 加载/保存失败的展示层：message 是人话摘要，detail 是可选的悬浮提示。
 export function PreviewErrorState({
   message,
   detail,
@@ -454,8 +454,7 @@ export const PreviewPanel: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // IPC/引擎原始错误信息（往往是英文异常消息）不直接进 error 的可见文案，
-  // 只挂在 tooltip 里给需要排查的人看——error 本身永远是人话摘要。
+  // 错误摘要和供悬浮提示使用的详情分别保存。
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const setErrorState = (message: string | null, detail?: string) => {
     setError(message);
@@ -492,6 +491,9 @@ export const PreviewPanel: React.FC = () => {
   const hasSourceModes = isMarkdown || isHtml;
   const isDirty = !isBinary && !isArchive && !isOffice && !isText && !isHeic && !isLegacyOffice && content !== savedContent;
   const isVirtual = activeTab?.kind === 'virtual';
+  const screenshotLabel = !isVirtual
+    ? toolScreenshotDisplayName(previewFilePath ?? undefined, t.deliveryExperience, language)
+    : null;
   const directPublishedVersion = previewFilePath?.match(/\.published-v(\d+)(?:\.[^./]+)?$/)?.[1];
   const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined;
 
@@ -610,8 +612,11 @@ export const PreviewPanel: React.FC = () => {
       void refreshFileMetadata(filePath);
     } catch (err) {
       logger.error('Failed to load file', err);
-      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', basename(filePath)), pv.fileNotFoundNamed.replace('{name}', basename(filePath)));
-      setErrorState(message, detail);
+      const errorScreenshotName = toolScreenshotDisplayName(filePath, t.deliveryExperience, language);
+      const displayName = errorScreenshotName ?? basename(filePath);
+      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', displayName), pv.fileNotFoundNamed.replace('{name}', displayName));
+      const originalName = basename(filePath.replaceAll('\\', '/'));
+      setErrorState(message, errorScreenshotName && detail.toLowerCase().includes(originalName.toLowerCase()) ? message : detail);
     } finally {
       setIsLoading(false);
     }
@@ -703,6 +708,7 @@ export const PreviewPanel: React.FC = () => {
   if (activeTab.kind === 'liveDev') return null;
 
   const completedMeta = artifactCompletionMeta({ entry: followEntry, metadata: fileMetadata, filePath: activeTab.path, language, label: pv.generationComplete });
+  const copyPathTitle = previewFilePath ? formatPathForDisplay(previewFilePath) : activeTab.title;
   const visibleFollowPhase = followEntry?.phase === 'generating' && sessionTurnActive
     ? 'generating'
     : followEntry?.phase ? 'complete' : undefined;
@@ -719,12 +725,12 @@ export const PreviewPanel: React.FC = () => {
           type="button"
           onClick={() => void handleCopyPath()}
           className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-xs text-zinc-400 hover:bg-zinc-700/60 hover:text-zinc-200"
-          title={previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title)}
+          title={screenshotLabel ? pv.copyPath : copyPathTitle}
           aria-label={pv.copyPath}
         >
           {isVirtual || !previewFilePath
             ? activeTab.title
-            : `${previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title} · ${t.deliveryExperience.currentFile}`}
+            : `${screenshotLabel ?? (previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title)} · ${t.deliveryExperience.currentFile}`}
         </button>
         {activeTab.deliverableStatus && <DeliverableStatusBadge status={activeTab.deliverableStatus} />}
         {directPublishedVersion && (
@@ -845,7 +851,7 @@ export const PreviewPanel: React.FC = () => {
           <div className="flex items-center justify-center h-full overflow-auto bg-zinc-950 p-4">
             <img
               src={content}
-              alt={previewFilePath ?? 'image preview'}
+              alt={screenshotLabel ?? previewFilePath ?? 'image preview'}
               className="max-w-full max-h-full object-contain"
             />
           </div>

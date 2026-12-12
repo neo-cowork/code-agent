@@ -73,7 +73,6 @@ import {
   ORPHANED_TOOL_CALL_PLACEHOLDER,
   wrapTransientSystemReminder,
 } from '../providers/shared';
-import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
 import { getHostUiLocale, getHostUiSurface } from '../../config/hostUiLocale';
 import { logger, makeAiSdkFetch } from './aiSdkFetch';
@@ -85,18 +84,29 @@ import {
   notifyStreamRetry,
   withRequestTimeout,
 } from './inferenceRetryNotify';
-import { buildVendorCompatSettings, resolveAiSdkProviderOptions, resolveAiSdkReasoning } from './aiSdkVendorCompat';
+import {
+  buildAiSdkAssistantCompactionParts,
+  buildVendorCompatSettings,
+  resolveAiSdkAnthropicHeaderOption,
+  resolveAiSdkProviderOptions,
+  resolveAiSdkReasoning,
+  resolveAiSdkRequestTemperature,
+  splitAiSdkGenerateCompaction,
+} from './aiSdkVendorCompat';
 import { buildAiSdkPrompt, type AiSdkPromptShape } from './aiSdkPromptBuilder';
 import { createB2DedupGate, withB2ContinuationHint, type B2DedupGate } from './aiSdkStreamResumeDedup';
 import { normalizeAnthropicBaseUrl, resolveAdapterProtocol } from './aiSdkProtocol';
 import {
   buildStreamResponse,
+  consumeCompactionTextDelta,
   createAccumulator,
   finalToolInput,
+  finishStreamTextBlock,
   mergeAttemptUsage,
   registerToolCall,
   safeParse,
   seedAccumulatorFromBreakpoint,
+  startStreamTextBlock,
   STREAM_RESUME_B1_PREFIX_SHAPE_LANDED,
   stringifyArgs,
   withEndpointPath,
@@ -177,7 +187,7 @@ function resolveModel(
       })(config.model);
     case 'anthropic':
     case 'claude':
-      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeAiSdkFetch(config.provider) })(config.model);
+      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
     case 'gemini':
       // 原生 Generative Language API（generateContent/streamGenerateContent + x-goog-api-key）由
       // @ai-sdk/google 接管，替掉手搓 convertToGeminiMessages/handleGeminiStream。默认端点已含
@@ -201,7 +211,7 @@ function resolveModel(
       }
       // 自定义 provider 的 claude 协议走 Anthropic Messages。缺省 / responses / openai 仍走下面的兼容路径。
       if (resolveAdapterProtocol(config) === 'claude') {
-        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeAiSdkFetch(config.provider) })(config.model);
+        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
       }
       // openai-compatible provider 默认请求流式 usage；zhipu/moonshot/xiaomi 再叠加 vendor
       // quirks。明确拒绝 stream_options 的端点由能力矩阵 requestCompat.noStreamOptions 关闭。
@@ -230,6 +240,7 @@ function textOf(content: unknown): string {
   // "Cannot use 'in' operator"，曾崩子代理）。兼容 {text} / {type,text} / {content}。
   if (typeof content === 'object') {
     const o = content as Record<string, unknown>;
+    if (o.type === 'compaction') return '';
     if (typeof o.text === 'string') return o.text;
     if (o.content != null) return textOf(o.content);
     return '';
@@ -405,7 +416,7 @@ function repairToolMessagePairing(messages: ModelMessage[]): ModelMessage[] {
 // ── Neo ModelMessage[]（结构化 inferenceMessages）→ AI SDK ModelMessage[] ──
 // AI SDK 严格要求 assistant 的每个 tool-call 都配一个 tool-result，否则抛
 // "Tool result is missing"。先修复并归位配对，再转换为 SDK 消息。
-function toAiMessages(messages: ModelMessage[]): AiModelMessage[] {
+function toAiMessages(messages: ModelMessage[], config: ModelConfig): AiModelMessage[] {
   // 先重排：把夹在 assistant tool-call 与 tool-result 之间的 system/user 移到 tool-result 之后，
   // 否则 AI SDK 的配对校验会在遇到夹层 system 时报 MissingToolResultsError。
   const ordered = repairToolMessagePairing(messages);
@@ -439,10 +450,11 @@ function toAiMessages(messages: ModelMessage[]): AiModelMessage[] {
     } else if (m.role === 'assistant') {
       const txt = textOf(m.content);
       const calls = m.toolCalls ?? [];
-      if (calls.length === 0) {
+      const compactionParts = buildAiSdkAssistantCompactionParts(m, config);
+      if (calls.length === 0 && compactionParts.length === 0) {
         out.push({ role: 'assistant', content: txt || '' });
       } else {
-        const parts: unknown[] = [];
+        const parts: unknown[] = [...compactionParts];
         if (txt) parts.push({ type: 'text', text: txt });
         for (const tc of calls) {
           parts.push({ type: 'tool-call', toolCallId: tc.id, toolName: tc.name, input: asInput(tc.arguments) });
@@ -661,7 +673,7 @@ async function runInferenceViaAiSdk(
   try {
     // P1b：模型不支持 tool_call 时不传 tools（能力即数据，来自 providerRegistry）
     aiTools = tools.length > 0 && req.supportsTool ? buildTools(tools) : undefined;
-    const aiMessages = toAiMessages(replayMessages);
+    const aiMessages = toAiMessages(replayMessages, requestConfig);
     aiPrompt = buildAiSdkPrompt(
       options?.cacheRetention === 'none'
         ? aiMessages
@@ -692,7 +704,7 @@ async function generateViaAiSdk(params: {
 }): Promise<ModelResponse> {
   const { model, aiPrompt, aiTools, config, signal, options, messages } = params;
   const requestTimeoutMs = options?.requestTimeoutMs ?? PROVIDER_TIMEOUT;
-  const requestTemperature = resolveModelRequestTemperature(config.model, config.temperature);
+  const requestTemperature = resolveAiSdkRequestTemperature(config);
   const providerOptions = resolveAiSdkProviderOptions(config);
   let result;
   try {
@@ -750,7 +762,8 @@ async function generateViaAiSdk(params: {
     throw toBadSuccessBodyUserError(err);
   }
 
-  let responseText = result.text;
+  const splitCompaction = splitAiSdkGenerateCompaction(result.content, result.text);
+  let responseText = splitCompaction.responseText;
   let normalizedToolCalls = (result.toolCalls ?? []).map((tc) => ({
     id: tc.toolCallId,
     name: tc.toolName,
@@ -813,8 +826,9 @@ async function generateViaAiSdk(params: {
     content,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     contentParts: contentParts.length > 0 ? contentParts : undefined,
+    ...(splitCompaction.compactionOutput ? { responsesOutput: splitCompaction.compactionOutput } : {}),
     thinking: reasoning || undefined,
-    usage: normalizeAiSdkUsage(result.usage ?? {}),
+    usage: normalizeAiSdkUsage(result.usage ?? {}, result.providerMetadata),
     finishReason: result.finishReason,
   };
 }
@@ -886,6 +900,7 @@ async function streamViaAiSdk(params: {
       });
     }
     let emittedOutput = false;
+    let finishStepProviderMetadata: unknown;
     let lastEstimateAt = 0;
     let lastSnapshotAt = 0;
 
@@ -932,7 +947,7 @@ async function streamViaAiSdk(params: {
     // 命中后 catch 据 timedOutKind 改成 retryStrategy 认得的瞬态文案（首字节前才重试，emittedOutput 兜底）。
     const firstByteMs = options?.firstByteTimeoutMs ?? SSE_FIRST_BYTE_TIMEOUT;
     const inactivityMs = options?.inactivityTimeoutMs ?? SSE_INACTIVITY_TIMEOUT;
-    const requestTemperature = resolveModelRequestTemperature(config.model, config.temperature);
+    const requestTemperature = resolveAiSdkRequestTemperature(config);
     const providerOptions = resolveAiSdkProviderOptions(config);
     const watchdog = new AbortController();
     let timedOutKind: 'first-byte' | 'stream inactivity' | null = null;
@@ -969,11 +984,22 @@ async function streamViaAiSdk(params: {
       });
 
       for await (const part of result.stream as AsyncIterable<TextStreamPart<ToolSet>>) {
-        // 收到任意事件即重置为 inactivity 窗口（首个事件顺带解除 first-byte 窗口）。
-        armWatchdog(inactivityMs, 'stream inactivity');
+        // The SDK emits 'start' locally before the provider responds.
+        if (part.type !== 'start') armWatchdog(inactivityMs, 'stream inactivity');
         if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
+          case 'text-start': {
+            startStreamTextBlock(acc, part.id, part.providerMetadata);
+            break;
+          }
+          case 'text-end': {
+            finishStreamTextBlock(acc, part.id);
+            break;
+          }
           case 'text-delta': {
+            if (consumeCompactionTextDelta(acc, part.id, part.text)) {
+              break;
+            }
             if (part.text) emittedOutput = true; // 暂扣中的文本也算已出字：断流仍走续接预算而非首字节前重试
             const delta = b2Dedup ? b2Dedup.push(part.text) : part.text;
             if (!delta) break;
@@ -1015,9 +1041,13 @@ async function streamViaAiSdk(params: {
             if (input) entry.input = input;
             break;
           }
+          case 'finish-step': {
+            finishStepProviderMetadata = part.providerMetadata;
+            break;
+          }
           case 'finish': {
             acc.finishReason = part.finishReason;
-            acc.usage = normalizeAiSdkUsage(part.totalUsage ?? {});
+            acc.usage = normalizeAiSdkUsage(part.totalUsage ?? {}, finishStepProviderMetadata);
             break;
           }
           case 'error': {
@@ -1089,7 +1119,7 @@ async function streamViaAiSdk(params: {
         if (isRetryableBadSuccessBody(err)) badBodyRetriesUsed += 1;
         // B1 续接 attempt 的首字节前瞬态失败：断点态不能随「全新累积器」重置丢掉
         // （resumeSeed 已在循环顶消费）——挂回后再 continue，重试仍是 prefix 形状。
-        if (accResumedFromBreakpoint) resumeSeed = acc;
+        if (accResumedFromBreakpoint) { acc.activeCompactionParts?.clear(); resumeSeed = acc; }
         const retryAfterMs = extractRetryAfterMs(err);
         const delay = computeRetryBackoffMs(attempt, STREAM_RETRY_BASE_DELAY_MS, retryAfterMs);
         logger.warn(`[AiSdkAdapter] 流式瞬态错误 "${msg}" (code=${code})，${delay}ms 后首字节前重试 (${attempt + 1}/${maxRetries})${retryAfterMs != null ? ' [retry-after]' : ''}${watchdogTimedOut ? ` [timeout-retry ${timeoutRetriesUsed}/${INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX}]` : ''}`);

@@ -14,6 +14,10 @@
 // 应用身份只认 host 侧解析：cua-driver 走 resolveCuaAppTarget（pid/window_id
 // 反查或 launch_app 参数），computer_use 走 extractComputerTargetApp（targetApp），
 // shell 走 tell 目标解析——绝不采信模型自报的应用名。
+//
+// 同一趟解析顺手给 cua-driver 步骤行写应用身份（targetContext）：运行中的步骤要
+// 说出「正在操作哪个应用」，名字与授权卡同源。主 run 与成员 run 的 cua-driver 调用
+// 都只经过这里，授权判定与派发参数都不读 targetContext。
 // ============================================================================
 
 import type { ToolCall } from '../../../shared/contract';
@@ -24,6 +28,7 @@ import {
 } from '../../permissions/computerAppTarget';
 import { classifyShellDesktopAutomation, containsAppleScriptCommand } from '../../permissions/shellDesktopAutomation';
 import { cuaToolNeedsAppGrant, parseCuaToolName, resolveCuaAppTarget } from '../../permissions/cuaAppTarget';
+import { observedCuaAppContext } from '../../permissions/cuaAppStepContext';
 import { isBashToolName } from '../../tools/toolNames';
 import { logCollector } from '../../mcp/logCollector.js';
 import type { RuntimeContext } from './runtimeContext';
@@ -145,6 +150,10 @@ export async function attachGuiTakeoverDisclosures(scope: RuntimeContext | Set<s
   const disclosed = memberRun ? scope : states.get(scope) ?? new Set<string>();
   if (!memberRun) states.set(scope, disclosed);
   for (const toolCall of toolCalls) {
+    // cua-driver 步骤行只说 host 观察到的应用：流式期按入参猜的那份 targetContext
+    // （模型给的启动名、过期的 pid 缓存）先清掉，解析出来再写回。
+    const cuaAppStep = cuaToolNeedsAppGrant(toolCall.name);
+    if (parseCuaToolName(toolCall.name) !== null) delete toolCall.targetContext;
     let decision: DisclosureAppResolution;
     try {
       decision = await resolveDisclosureApp(toolCall.name, toolCall.arguments);
@@ -158,6 +167,10 @@ export async function attachGuiTakeoverDisclosures(scope: RuntimeContext | Set<s
       });
       continue;
     }
+    const observedApp = cuaAppStep && decision.kind === 'app'
+      ? observedCuaAppContext(toolCall.name, decision.app)
+      : undefined;
+    if (observedApp) toolCall.targetContext = observedApp;
     if (decision.kind === 'unresolved') {
       logCollector.tool('WARN', 'GUI takeover disclosure unresolved (tool runs without disclosure)', {
         toolCallId: toolCall.id,

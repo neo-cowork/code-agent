@@ -16,6 +16,8 @@ vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
   }),
 }));
 
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: () => 'en' }));
+
 import { HostReasonCode } from '../../../src/shared/contract/permission';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 
@@ -66,8 +68,8 @@ describe('ToolExecutor subagentPolicy gate', () => {
     });
 
     expect(result.success).toBe(false);
-    expect(result.error).toContain('This background task cannot do this step');
-    expect(result.error).toBe('This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.');
+    expect(result.error).toContain('This background task cannot change this file: x');
+    expect(result.error).toBe('This background task cannot change this file: x. Do not retry or rephrase it. Tell the user plainly what was not done and the next step.');
     expect(result.metadata?.hostReason).toEqual({
       code: HostReasonCode.SubagentStepDenied,
       modelText: result.error,

@@ -5,6 +5,7 @@ import type { DurableRunReadService } from '../../host/app/durableRunReadService
 import type { RunRegistry } from '../../host/runtime/runRegistry';
 import type { CloudRunLedger } from '../../host/services/cloudRun/cloudRunLedger';
 import type { CloudRunRecord } from '../../host/services/core/repositories/CloudRunRepository';
+import { reportCloudAdmission } from '../../host/services/delegation/delegationCloudAdmission';
 import { CANCELLATION_TIMEOUTS } from '../../shared/constants';
 import type { DelegationOriginMarker } from '../../shared/contract/queuedInput';
 import { readPersistedExecutionEnvironment } from '../../shared/contract/executionEnvironmentMarker';
@@ -52,6 +53,8 @@ interface CloudRunRuntimeDeps {
    * 通道入站接线（IngressPipeline）是另一张单。
    */
   executeChannelRun?: (record: CloudRunRecord) => Promise<void>;
+  canPromoteChannelRun?: (record: CloudRunRecord, readyAccountId?: string) => boolean;
+  onChannelReady?: (listener: (accountId: string) => void) => void;
   /**
    * ADR-081/087 S4B：manual 云端轮准入后给会话打「跑过云」粘性标记（永不清理）。
    * 实现须自带等值跳过与失败兜底（见 createMarkSessionExecutionEnvironment）；
@@ -64,6 +67,8 @@ interface CloudRunRuntimeDeps {
 export class CloudRunRouteRuntime {
   private observedLedger: CloudRunLedger | null = null;
   private startupPromise: Promise<void> | null = null;
+  private observingChannelReadiness = false;
+  private reconciledStartupRuns = false;
 
   constructor(private readonly deps: CloudRunRuntimeDeps) {}
 
@@ -145,9 +150,13 @@ export class CloudRunRouteRuntime {
     if (this.observedLedger !== ledger) {
       this.observedLedger = ledger;
       ledger.onTransition((transition) => {
-        if (!isTerminalCloudRunState(transition.toState)) return;
+        const releasedClaim = transition.toState === 'queued';
+        if (!releasedClaim && !isTerminalCloudRunState(transition.toState)) return;
         const accountId = ledger.getRun(transition.runId)?.accountId;
-        if (accountId) this.promoteAccount(accountId);
+        if (accountId) this.promoteAccount(accountId, releasedClaim ? 'claim returned' : 'settlement', {
+          // A disconnected callback must not cause an immediate retry loop.
+          skipRunId: releasedClaim ? transition.runId : undefined,
+        });
       });
     }
     return ledger;
@@ -155,21 +164,53 @@ export class CloudRunRouteRuntime {
 
   private async startupSweep(): Promise<void> {
     const ledger = this.ledger();
+    this.reconciledStartupRuns = false;
+    if (!this.observingChannelReadiness) {
+      this.observingChannelReadiness = true;
+      // Subscribe before scanning, then check the live callback even if the event already fired.
+      this.deps.onChannelReady?.((readyAccountId) => {
+        // An event during registration must not start a run that this sweep would interrupt.
+        if (!this.reconciledStartupRuns) return;
+        try {
+          for (const accountId of this.ledger().listQueuedAccountIds()) {
+            this.promoteAccount(accountId, 'channel ready', { readyAccountId });
+          }
+        } catch (error) {
+          this.deps.logger.error('[CloudRun] Channel readiness rescan failed', error);
+        }
+      });
+    }
     for (const record of ledger.listInFlightRuns()) {
       const live = record.executionRunId !== null
         && this.deps.runRegistry.get(record.executionRunId) !== undefined;
       if (!live) this.settle(record.runId, 'interrupted');
     }
+    this.reconciledStartupRuns = true;
     for (const accountId of ledger.listQueuedAccountIds()) {
-      this.promoteAccount(accountId);
+      this.promoteAccount(accountId, 'startup sweep');
     }
   }
 
-  private promoteAccount(accountId: string): void {
-    let promoted = this.ledger().promoteNext(accountId);
+  private promoteAccount(accountId: string, reason: string, options: {
+    skipRunId?: string;
+    readyAccountId?: string;
+  } = {}): void {
+    const canPromote = (record: CloudRunRecord): boolean => {
+      if (record.runId === options.skipRunId) return false;
+      if (record.trigger !== 'channel' || !this.deps.executeChannelRun) return true;
+      const ready = this.deps.canPromoteChannelRun?.(record, options.readyAccountId) ?? true;
+      if (!ready && options.readyAccountId === undefined) {
+        this.deps.logger.info('[CloudRun] Channel run remains queued pending callback readiness', {
+          runId: record.runId,
+          reason,
+        });
+      }
+      return ready;
+    };
+    let promoted = this.ledger().promoteNext(accountId, canPromote);
     while (promoted) {
       this.startPromoted(promoted);
-      promoted = this.ledger().promoteNext(accountId);
+      promoted = this.ledger().promoteNext(accountId, canPromote);
     }
   }
 
@@ -243,6 +284,7 @@ export class CloudRunRouteRuntime {
       this.settle(record.runId, 'failed');
       return;
     }
+    this.deps.logger.info('[CloudRun] Starting promoted channel run', { runId: record.runId });
     void executor(record).catch((error: unknown) => {
       this.deps.logger.error(`[CloudRun] Promoted channel run ${record.runId} failed`, error);
       this.settle(record.runId, 'failed');
@@ -295,11 +337,13 @@ export async function admitDelegatedTurn(input: {
   runInline: (body: AgentRunBody, cloudRunId: string) => Promise<void>;
   logger: WebRouteLogger;
 }): Promise<'direct' | 'queued' | 'ran'> {
+  const id = input.body.clientMessageId;
   const sessionId = input.body.sessionId?.trim();
-  if (!sessionId) return 'direct';
-  const marker = readPersistedExecutionEnvironment(await input.readSessionMetadata(sessionId));
-  if (!marker) return 'direct';
   try {
+    if (!sessionId || !readPersistedExecutionEnvironment(await input.readSessionMetadata(sessionId))) {
+      reportCloudAdmission(id, { kind: 'direct' });
+      return 'direct';
+    }
     let admission = await input.runtime.admit(input.body, { delegationOrigin: input.delegationOrigin });
     if (
       admission.duplicate
@@ -327,9 +371,13 @@ export async function admitDelegatedTurn(input: {
         state: admission.record.state,
         queuePosition: admission.position?.queuePosition ?? null,
       });
+      reportCloudAdmission(id, admission.position
+        ? { kind: 'queued', ...admission.position }
+        : { kind: 'started' });
       return 'queued';
     }
     try {
+      reportCloudAdmission(id, { kind: 'started' });
       await input.runInline(admission.body, admission.record.runId);
     } catch (error) {
       // rework r1：preflight 抛错（durable rollout 未 ready / 目录物化 IO /
@@ -346,6 +394,7 @@ export async function admitDelegatedTurn(input: {
     }
     return 'ran';
   } catch (error) {
+    reportCloudAdmission(id, { kind: 'unknown' });
     if (error instanceof CloudRunAccountRequiredError) {
       input.logger.warn('[CloudRun] Delegated delivery to cloud-marked session refused: no verified account (fail-closed)', {
         sessionId,

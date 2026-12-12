@@ -492,6 +492,36 @@ describe('VoiceTransport 契约（relay / direct 双跑）', () => {
     await handle.close();
   });
 
+  it('被取消的回答：取消之后才到的音频和攒着待分类的音频都不再下发（真机：确认打断后先冒出半句旧回答）', async () => {
+    const onAudio = vi.fn();
+    const handle = await qwenOmniTransport.connect({
+      apiKey: 'test-key',
+      config: { neoSessionId: 's1' },
+      onEvent: vi.fn(),
+      onAudio,
+    });
+    if (handle.kind !== 'relay') throw new Error('unreachable');
+    const upstream = upstreams[upstreams.length - 1];
+    const audio = (byte: number, responseId: string) => JSON.stringify({
+      type: 'response.audio.delta', response_id: responseId, delta: Buffer.from([byte]).toString('base64'),
+    });
+
+    upstream.emit('message', JSON.stringify({ type: 'response.created', response: { id: 'resp-old' } }));
+    upstream.emit('message', audio(1, 'resp-old'));
+    expect(handle.interrupt()).toBe('resp-old');
+    const sentBeforeCancel = onAudio.mock.calls.length;
+
+    upstream.emit('message', audio(2, 'resp-old'));
+    upstream.emit('message', JSON.stringify({ type: 'response.created', response: { id: 'resp-new' } }));
+    upstream.emit('message', JSON.stringify({ type: 'response.done', response: { id: 'resp-old' } }));
+    upstream.emit('message', audio(3, 'resp-new'));
+    upstream.emit('message', JSON.stringify({ type: 'response.done', response: { id: 'resp-new' } }));
+
+    const afterCancel = onAudio.mock.calls.slice(sentBeforeCancel).map(([frame]) => [...(frame as Buffer)]);
+    expect(afterCancel).toEqual([[3]]);
+    await handle.close();
+  });
+
   it('贯穿 responseId/itemId，取消返回被取消 response，并隔离晚到 done', async () => {
     const events: VoiceEvent[] = [];
     const handle = await qwenOmniTransport.connect({

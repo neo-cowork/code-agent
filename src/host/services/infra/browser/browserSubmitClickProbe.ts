@@ -6,6 +6,7 @@ interface BrowserSubmitClickProbeResult {
   method: string | null;
   actionCrossOrigin: boolean;
   targetHost: string | null;
+  controlLabel?: string;
 }
 
 interface BrowserSubmitClickProbeUnknown {
@@ -55,7 +56,9 @@ function inspectSubmitControl(element: Element): BrowserSubmitClickProbeResult {
     isSubmit: true,
     method,
     actionCrossOrigin: actionUrl.origin !== window.location.origin,
-    targetHost: actionUrl.host || window.location.host || 'unknown',
+    targetHost: actionUrl.host || null,
+    controlLabel: submitter.getAttribute('aria-label')?.trim()
+      || (isButton ? submitter.innerText : inputType === 'image' ? submitter.getAttribute('alt') ?? undefined : submitter.value),
   };
 }
 

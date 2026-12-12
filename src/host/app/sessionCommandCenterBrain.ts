@@ -8,7 +8,7 @@ import { getTextForegroundToolNames } from '../tools/protocolRegistry';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
-import { isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
+import { isDirectScheduleTaskCreationIntent, isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
 import { createLogger } from '../services/infra/logger';
 import { resolveModelInfo } from '../model/modelInfo';
@@ -37,6 +37,7 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '3a. 本轮工具表里已有邮件、日历、提醒事项工具时，发邮件、建日程、设提醒这类请求直接调用对应工具完成，不派 delegate_task；发送或创建前聊天里会出现确认卡片，按用户在卡片上的选择如实回复，只在工具返回成功后才说已发送或已创建。',
   '3b. 用户明确点名 Bash、终端、命令行或脚本执行形式时，调用 delegate_task，把用户的命令意图完整写入 prompt；这条点名路由优先于 3a。调用后用一句话说明它正在作为后台任务运行。',
   '3c. 用户要把刚写好的文件存进资料库（「放进资料库」「入库」）时，直接调用 library_add 完成，先写文件再入库，不派 delegate_task，也不去文件系统里找资料库的存放位置；入库结果以工具返回为准，如实回复用户。',
+  '3d. 用户要你晚些时候回到这个对话接着做时，直接调用对应工具设好，不派 delegate_task，也不用为它建任务清单：到某个时间用 sleep_until；等某个自动化跑完，对话里有它的 id 用 wake_on，只知道名字用 wake_on_event（事件名就是自动化的名字）；等某个自动化报告的事件发生也用 wake_on_event。要按周期反复做的事用 schedule_task。工具返回成功后告诉用户大约什么时候回来接着做（Neo 开着的时候）。sleep_until 设的是定时唤醒，再告诉用户：在那之前在这个对话里发新消息，这次定时唤醒就会取消；wake_on、wake_on_event 等的是自动化跑完，用户中途发消息也会一直保留。',
   '4. 用户点名要某个角色去做（"让溯真去调研 X""这件事交给明镜"），调用 spawn_agent 把活交给那个角色本人，不要用 delegate_task 把角色名写进 prompt 让通用任务扮演——扮演出来的产出不会进那个角色的记忆和履历，下次它回来还是一张白纸。没点名角色时照常用 delegate_task。',
   '5. 用户补充或修正某件正在做的工作，调用 steer_task；要求停止时调用 cancel_task；用户主动追问进度时调用 task_status——没人问就不要查进度，派完活直接结束 turn。',
   '6. 目标任务不唯一或取消代价较高时，调用 AskUserQuestion 让用户按短名选择，不替用户猜；后台任务已满时由 delegate_task 展示选择卡，不要再次询问，只有用户明确回复“排队”时才带 queue_when_full: true 重调。',
@@ -137,8 +138,8 @@ export function getSessionCommandCenterTurnRulesForPrompt(
   }
   if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',
-    '用户要求新建定时、周期、自动执行或一次性预约任务时，调用 schedule_task 一次，description 原样传入用户请求（包括时间和要做的事），不要翻译。它打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',
-    '不要用 reminders_* 代替自动执行任务，不要搜索文件或 cron_summary，不要委派后台去创建。调用后以用户原话的语言回复：英文请求只用英文，中文请求用中文；简短说明草案卡已准备好、确认后才会创建，不能声称任务已存在。',
+    '用户要求新建定时任务、周期提醒、自动执行、一次性预约任务，或带有指定时区（如北京时间、纽约时间）的定时需求时，直接调用 schedule_task 一次；description 原样传入用户请求（完整保留时间、时区和要做的事），不要翻译也不要自行换算时区。它会打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',
+    '周期提醒与自动执行任务直接走 schedule_task，不必先搜索文件、委派后台或使用提醒事项工具。调用后以用户原话的语言简短回复：英文请求只用英文，中文请求用中文；用日常时间说法说明草案卡已准备好、确认后才会创建，只用面向用户的日常措辞，不提及任何内部调度标识、环境变量或配置写法，也不能声称任务已存在。',
     '若只是询问如何创建、解释功能、讨论故障或开发工作，直接回答或处理原请求，不调用 schedule_task；启用、删除、列出已有任务也不调用。单次提醒联系某人等提醒事项仍走提醒事项路径。',
     '</schedule_task_draft>',
   ].join('\n'));
@@ -218,16 +219,27 @@ export function getTextForegroundToolNamesForPrompt(
   } else if (isSpreadsheetReadOrRevisePrompt(prompt)) {
     extras.push('ExcelAutomate');
   }
-  if (isMorningBriefSaveDraftReply(prompt)) extras.push('mail_draft');
+  const morningBriefSaveDraft = isMorningBriefSaveDraftReply(prompt);
+  if (morningBriefSaveDraft) extras.push('mail_draft');
   // 角色主动性写入必须留在用户亲自参与的前台轮次，并继续走工具内 force-confirm。
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
-  if (isRoleProactivityChatIntent(prompt)) extras.push('set_role_proactivity');
+  const roleProactivity = isRoleProactivityChatIntent(prompt);
+  if (roleProactivity) extras.push('set_role_proactivity');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
-  if (isSkillDraftChatIntent(prompt)) extras.push('propose_skill');
+  const skillDraft = isSkillDraftChatIntent(prompt);
+  if (skillDraft) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。
   extras.push(...getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds, priorMessages }));
   extras.push(...getImageAnalyzeToolNamesForTurn(imageTurn));
-  return resolveTurnToolFace({ baseToolNames: base, requiredToolNames: extras, prompt, foreground: true }) ?? base;
+  const withholdDelegateForSchedule = isDirectScheduleTaskCreationIntent(prompt)
+    && !hasUserDeclinedBackground(prompt, priorMessages)
+    && !roleProactivity
+    && !skillDraft
+    && !morningBriefSaveDraft;
+  const effectiveBase = withholdDelegateForSchedule
+    ? base.filter((name) => name !== 'delegate_task')
+    : base;
+  return resolveTurnToolFace({ baseToolNames: effectiveBase, requiredToolNames: extras, prompt, foreground: true }) ?? effectiveBase;
 }
 
 /** Shared logging and explicit-cap clamp for desktop and web assembly. */

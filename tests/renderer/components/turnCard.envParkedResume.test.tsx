@@ -75,7 +75,7 @@ describe('environment parked turn continuation', () => {
     const text = screen.getByRole('button', { name: /用时/ }).textContent;
     console.log('long-park turn duration:', text);
     // park starts at the parked call (3000), ends at the first resumed message (305000): (315000 - 1000) - (305000 - 3000) = 12s
-    expect(text).toBe('用时 12s');
+    expect(text).toBe('用时 12 秒');
   });
 
   it('while parked the real env-waiting assembler has no interrupted word', () => {
@@ -94,7 +94,7 @@ describe('environment parked turn continuation', () => {
     store(messages);
     render(<TurnCard turn={project(messages)} sessionId={SESSION} forceExpanded />);
     expect(screen.getByTestId('tool-group-head-label').textContent).toBe('日历 · 查询了日程');
-    expect(screen.getByRole('button', { name: /用时/ }).textContent).toBe('用时 5m 14s');
+    expect(screen.getByRole('button', { name: /用时/ }).textContent).toBe('用时 5 分 14 秒');
   });
 });
 
@@ -175,7 +175,7 @@ describe('environment continuation ownership and time boundaries', () => {
 
   it('missing raw history uses the first resumed trace node as the bounded fallback', () => {
     render(<TurnCard turn={project()} sessionId={SESSION} forceExpanded />);
-    expect(screen.getByRole('button', { name: /用时/ }).textContent).toBe('用时 9s'); // (315000 - 1000) - (308000 - 3000): bounded by the first resumed trace node
+    expect(screen.getByRole('button', { name: /用时/ }).textContent).toBe('用时 9 秒'); // (315000 - 1000) - (308000 - 3000): bounded by the first resumed trace node
   });
 
   it('a parallel pre-park call draining its result after the card does not end the parked span', () => {
@@ -185,7 +185,7 @@ describe('environment continuation ownership and time boundaries', () => {
       toolResults: [{ toolCallId: 'parallel-status', success: true, output: 'status' }] });
     store(messages);
     render(<TurnCard turn={project(messages)} sessionId={SESSION} forceExpanded />);
-    expect(screen.getByRole('button', { name: /用时/ }).textContent).toBe('用时 12s');
+    expect(screen.getByRole('button', { name: /用时/ }).textContent).toBe('用时 12 秒');
   });
 
   it('ordinary permission-error notices never subtract time or reclassify an unrelated stale call', () => {
@@ -193,7 +193,7 @@ describe('environment continuation ownership and time boundaries', () => {
     messages[2] = { ...messages[2], metadata: { envAssist: { ...notice, parkedToolCallId: undefined } } };
     store(messages);
     render(<TurnCard turn={project(messages)} sessionId={SESSION} forceExpanded />);
-    expect(screen.getByRole('button', { name: /用时/ }).textContent).toBe('用时 5m 14s');
+    expect(screen.getByRole('button', { name: /用时/ }).textContent).toBe('用时 5 分 14 秒');
     expect(screen.getByTestId('interrupt-timeline-step').textContent).toContain('已中断');
   });
 
@@ -235,7 +235,7 @@ describe('parked span starts at the parked call under live message shapes', () =
     const turn = project(messages);
     expect(turn.nodes.filter(n => n.toolCall?.id === 'parked-call').every(n => n.timestamp === 4_000)).toBe(true);
     render(<TurnCard turn={turn} sessionId={SESSION} forceExpanded />);
-    expect(duration()).toBe('用时 9s'); // (315000 - 1000) - (308000 - 3000): no recovery row, ends at the first resumed assistant; not the 314s wall clock
+    expect(duration()).toBe('用时 9 秒'); // (315000 - 1000) - (308000 - 3000): no recovery row, ends at the first resumed assistant; not the 314s wall clock
   });
 
   it('parked tool row whose result carries the env notice is dropped from the trace; span still starts at the call', () => {
@@ -246,7 +246,7 @@ describe('parked span starts at the parked call under live message shapes', () =
     const turn = project(messages);
     expect(turn.nodes.some(n => n.toolCall?.id === 'parked-call')).toBe(false);
     render(<TurnCard turn={turn} sessionId={SESSION} forceExpanded />);
-    expect(duration()).toBe('用时 12s');
+    expect(duration()).toBe('用时 12 秒');
   });
 
   it.each(['needs_user', 'resolved'] as const)('notice phase %s gives the same span', phase => {
@@ -254,7 +254,7 @@ describe('parked span starts at the parked call under live message shapes', () =
     messages[2] = { ...messages[2], metadata: { envAssist: { ...notice, phase } } };
     store(messages);
     render(<TurnCard turn={project(messages)} sessionId={SESSION} forceExpanded />);
-    expect(duration()).toBe('用时 12s');
+    expect(duration()).toBe('用时 12 秒');
   });
 
   it('replays the saved real rows: header excludes the whole park (~24s, not 1m40s or 4m5s)', () => {
@@ -278,7 +278,7 @@ describe('parked span starts at the parked call under live message shapes', () =
     ];
     store(rows);
     render(<TurnCard turn={project(rows)} sessionId={SESSION} forceExpanded />);
-    expect(duration()).toBe('用时 23s'); // 23863ms floors to 23s; 245176 - (1795139744348 - 1795139523035) = 23863ms
+    expect(duration()).toBe('用时 23 秒'); // 23863ms floors to 23s; 245176 - (1795139744348 - 1795139523035) = 23863ms
   });
 });
 
@@ -364,7 +364,7 @@ describe('persisted calendar permission park across runs', () => {
   }
 
   it('shows active time after reloading the resolved SQLite history', () => {
-    expect(renderFolded(calendarRows(), 'calendar SQLite replay')).toBe('用时 1m 47s');
+    expect(renderFolded(calendarRows(), 'calendar SQLite replay')).toBe('用时 1 分 47 秒');
   });
 
   it('shows time through the park point while the calendar card is waiting', () => {
@@ -376,7 +376,7 @@ describe('persisted calendar permission park across runs', () => {
   });
 
   it('shows wall-clock time for the same calendar work without a park', () => {
-    expect(renderFolded(calendarRows().filter(row => row.id !== parkedCard.id), 'calendar without park')).toBe('用时 5m 0s');
+    expect(renderFolded(calendarRows().filter(row => row.id !== parkedCard.id), 'calendar without park')).toBe('用时 5 分');
   });
 
   it('shows active time when the persisted park card arrives on the live message stream', () => {
@@ -396,7 +396,7 @@ describe('persisted calendar permission park across runs', () => {
     applyConversationStreamEvent({ type: 'message', data: parkedCard }, state, actions);
     applyConversationStreamEvent({ type: 'message', data: parkedCard }, state, actions);
     const messages = actions.getMessages();
-    expect(renderFolded([...messages, ...rows.slice(3)], 'calendar live park replay')).toBe('用时 1m 47s');
+    expect(renderFolded([...messages, ...rows.slice(3)], 'calendar live park replay')).toBe('用时 1 分 47 秒');
     expect(messages.filter(row => row.id === parkedCard.id)).toHaveLength(1);
     expect(messages.find(row => row.id === carrierId)?.timestamp).toBe(rows[1].timestamp);
   });

@@ -108,6 +108,7 @@ function buildJevStateSkeleton(args: {
       text: candidate.text.slice(0, maxChars),
       in_view: candidate.inView,
       input_kind: candidate.inputKind,
+      has_value: candidate.hasValue,
     };
   }
   const recent: Record<string, unknown> = {};

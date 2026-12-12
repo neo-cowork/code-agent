@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, isInaccessible, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contract/agentTree';
@@ -182,6 +182,7 @@ function completedWaitAgentCall(): ToolCall {
 }
 
 beforeEach(() => {
+  mocks.language = 'zh';
   mocks.tasks = [];
   mocks.snapshot = null;
   mocks.openPreview.mockReset();
@@ -193,6 +194,176 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe('expanded helper result observations', () => {
+  const trace = 'Calling Write({"file_path":"/home/fixture/summary.md","content":"README describes the weekly project update.\\nTwo import failures were fixed.';
+  const completedCall = 'Calling Write({"file_path":"docs/summary.md","content":"Escaped quote: \\"done\\"; text: })"})';
+  const findings = 'Findings are in docs/summary.md.';
+  const prose = 'Calling the release team is the next step.\nCalling Write(draft) is an example.';
+
+  it.each([
+    ['opening brace', 'Calling Write({'],
+    ['closing parenthesis', 'Calling Write({"file_path":"docs/summary.md","content":"Done"})'],
+  ])('hides a wait_agent observation at the 1,200-character cutoff after the %s', (_boundary, observation) => {
+    const previewLimit = 1200;
+    const finding = 'The release notes cover the corrected import workflow. ';
+    const paddingLength = previewLimit - findings.length - observation.length - 2;
+    const readableReport = `${findings}\n${finding.repeat(Math.ceil(paddingLength / finding.length)).slice(0, paddingLength)}`;
+    const preview = `${readableReport}\n${observation}`;
+    const fullReport = observation.endsWith('({')
+      ? `${preview}"file_path":"docs/summary.md","content":"Done"})`
+      : `${preview}\nThis line is beyond the preview.`;
+    const output = `Wait results (all done):
+
+✅ [first-helper] coder — completed (100ms)
+   Result: ${fullReport.slice(0, previewLimit)}...
+   Stats: 2 iterations, 1 tools
+✅ [second-helper] explore — completed (200ms)
+   Result: Calling Write(draft)... Follow-up notes are in docs/notes.md.
+   Stats: 1 iterations, 1 tools`;
+    expect(output).toContain(`\n${observation}...\n`);
+    const call: ToolCall = {
+      id: 'wait-preview-cutoff',
+      name: 'wait_agent',
+      arguments: { agentIds: ['first-helper', 'second-helper'] },
+      result: { toolCallId: 'wait-preview-cutoff', success: true, output },
+    };
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-wait_agent'));
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result?.textContent).not.toMatch(/Calling Write\(\{|file_path/);
+    expect(result?.textContent).toBe(`${readableReport}\nCalling Write(draft)... Follow-up notes are in docs/notes.md.`);
+    expect(call.result?.output).toBe(output);
+  });
+
+  it.each([
+    [
+      'See **/workspace/docs/summary.md and docs/notes.md** for the release.',
+      'See **summary.md and docs/notes.md** for the release.',
+    ],
+    [
+      'See **/workspace/docs/summary.md** and docs/notes.md. Also see _/workspace/docs/review_plan.md_, /workspace/docs/index.md, `/workspace/docs/Release Plan.md`, **docs/draft.md** and https://example.test/workspace/docs/public.md.',
+      'See **summary.md** and docs/notes.md. Also see _review_plan.md_, index.md, `Release Plan.md`, **docs/draft.md** and https://example.test/workspace/docs/public.md.',
+    ],
+  ])('shortens internal paths in an expanded Explore result and preserves surrounding text in %s', (report, expected) => {
+    const output = `✅ Explore agent completed\nIterations: 2\nTools used: Read\n\nResult:\n${report}`;
+    const call: ToolCall = {
+      id: 'explore-report-paths',
+      name: 'Explore',
+      arguments: { prompt: 'Summarize the release documents.' },
+      result: { toolCallId: 'explore-report-paths', success: true, output },
+    };
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-Explore'));
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result?.textContent).not.toMatch(/(?:\s|`|\*|_)\/workspace\//);
+    expect(result && !isInaccessible(result)).toBe(true);
+    expect(result?.textContent).toContain(expected);
+    expect(call.result?.output).toBe(output);
+    expect(view.queryByRole('button', { name: /^summary\.md$/ })).toBeNull();
+  });
+
+  it.each([
+    ['zh', false],
+    ['en', false],
+    ['zh', true],
+  ] as const)('keeps the %s completion status and genuine file action (file: %s)', (language, hasFile) => {
+    mocks.language = language;
+    const call = completedSpawnCall();
+    const output = `Agent [README summary] completed task:
+
+Task: Summarize README.md.
+
+Result:
+
+
+${hasFile ? `${findings}\n${trace}` : trace}
+
+Stats:
+- Iterations: 4
+- Tools used: Read, Write, Bash
+- Agent ID: helper-fixture
+- Pipeline ID: helper-fixture
+- Cost: $0.0000`;
+    call.arguments = { task: 'Summarize README.md.', run_in_background: false };
+    call.result = {
+      toolCallId: call.id,
+      success: true,
+      output,
+      metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
+    };
+    const node: AgentTreeNode = {
+      id: 'helper-fixture',
+      role: 'coder',
+      task: 'Summarize README.md.',
+      status: 'completed',
+      statusLabel: 'completed',
+      children: [],
+      worktreeState: { status: 'none' },
+      budgetSummary: {},
+      evidenceRefs: hasFile ? [{
+        id: 'summary',
+        kind: 'file',
+        ref: '/repo/docs/summary.md',
+        source: 'helper-fixture',
+        freshness: { capturedAtMs: 4, state: 'fresh' },
+        redactionStatus: 'clean',
+      }] : [],
+      sources: ['spawnGuard'],
+    };
+    mocks.snapshot = {
+      generatedAt: 5, roots: [node], nodes: [node],
+      summary: { total: 1, running: 0, completed: 1, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
+    };
+    const view = renderCall(call);
+    const row = view.getByTestId('tool-call-row-spawn_agent');
+    const headline = view.getByTestId('delegation-headline');
+    const expectedStatus = language === 'zh' ? /已完成/ : /finished/i;
+    expect(headline.textContent).toMatch(expectedStatus);
+    fireEvent.click(row);
+    expect(view.getByText(language === 'zh' ? '结果' : 'Result', { exact: true })).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/Calling Write|file_path|Two import failures/);
+    expect(headline.textContent).toMatch(expectedStatus);
+    if (hasFile) {
+      expect(view.getByText(findings, { exact: true })).toBeTruthy();
+      fireEvent.click(view.getByRole('button', { name: /^summary\.md$/ }));
+      expect(mocks.openPreview).toHaveBeenCalledWith('/repo/docs/summary.md');
+    } else {
+      expect(view.queryByRole('button', { name: /summary\.md/ })).toBeNull();
+    }
+    expect(call.result.output).toBe(output);
+  });
+
+  it.each([
+    ['spawn_agent', findings],
+    ['AgentSpawn', findings],
+    ['Task', findings],
+    ['Explore', `✅ Explore agent completed\nIterations: 2\nTools used: Read\n\nResult:\n${findings}`],
+    ['wait_agent', `Wait results (all done):\n\n   Result: ${findings}`],
+    ['collect_agent', `✅ [helper-fixture] completed\nResult: ${completedCall}\n${findings}`],
+    ['agent_message', `Agent [helper-fixture] Result:\n\nTask: Summarize README.md.\n\nOutput:\n${findings}`],
+    ['Read', findings],
+  ])('filters only helper observation lines in expanded %s details', (name, prefix) => {
+    const output = `${prefix}\n${completedCall}\nCalling Read({"file_path":"README.md"})\n${prose}\n${trace}`;
+    const call: ToolCall = { id: 'mixed', name, arguments: {}, result: { toolCallId: 'mixed', success: true, output } };
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId(`tool-call-row-${name}`));
+    const section = view.getByText('结果', { exact: true }).closest('.animate-fadeIn');
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = section?.querySelector('pre');
+    expect(result?.textContent).toContain(findings);
+    expect(result?.textContent).toContain(prose);
+    if (name === 'Read') {
+      expect(result?.textContent).toBe(output);
+    } else {
+      expect(result?.textContent).not.toMatch(/Calling (?:Write|Read)\(\{|file_path|Two import failures/);
+    }
+    expect(call.result?.output).toBe(output);
+  });
+});
 
 describe('delegation receipt', () => {
   it.each([

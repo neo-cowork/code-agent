@@ -29,6 +29,7 @@ import {
 } from '../../handoff/longTaskRecoveryProposal';
 import { bindBrowserPoolReleaseHook } from '../../services/infra/browserPool';
 import { bindFileOwnershipReleaseHook } from '../../services/infra/fileOwnershipRegistry';
+import { createLogger } from '../../services/infra/logger';
 import { withRunTraceContext } from '../../telemetry/runTraceContext';
 import {
   getAgentMaxIterations,
@@ -70,6 +71,8 @@ import { getSwarmEventEmitter } from '../swarmEventPublisher';
 import { detectCycles, validateNoCycles } from '../taskDag.js';
 import { getParallelCancellationResult, isCancelledTaskError } from './parallelCancellation';
 import { SWARM_STATUS_REPORT_SUFFIX, parseStatusReport } from './statusReport';
+
+const logger = createLogger('SpawnAgent');
 
 /**
  * spawn_agent / AgentSpawn protocol-native execution service.
@@ -552,6 +555,17 @@ async function executeParallelAgents(
     if (wasCancelled) {
       terminalStatus = 'cancelled';
       await compatibility.adapter.flushTerminals();
+      logger.info('Parallel team members cancelled and tool result returned to parent run', {
+        milestone: 'parallel_team_cancelled_returned',
+        sessionId: context.sessionId,
+        runId: newRunId,
+        parentRunId: parentNativeRunId,
+        totalMembers: tasks.length,
+        completedMembers: result.results.filter((r) => r.success).length,
+        failedMembers: result.errors.length,
+        durationMs: result.totalDuration,
+        background,
+      });
       return {
         success: false,
         error: `Parallel execution cancelled: ${result.errors.length} tasks did not complete.`,
@@ -593,6 +607,18 @@ async function executeParallelAgents(
       : '';
 
     if (result.success) {
+      logger.info('Parallel team members completed and tool result returned to parent run', {
+        milestone: 'parallel_team_completed_returned',
+        sessionId: context.sessionId,
+        runId: newRunId,
+        parentRunId: parentNativeRunId,
+        totalMembers: tasks.length,
+        completedMembers: result.results.filter((r) => r.success).length,
+        failedMembers: result.errors.length,
+        durationMs: result.totalDuration,
+        background,
+        success: true,
+      });
       return {
         success: true,
         output: `${aggregation.summary}
@@ -645,6 +671,18 @@ ${agentSummaries}${coordSession ? '\n\n---\n\n' + coordSession.synthesize() : ''
         summary: aggregation.summary,
         priorProjection: buildRecoveryPriorProjection(context.sessionId),
       }));
+      logger.warn('Parallel team members finished with errors and tool result returned to parent run', {
+        milestone: 'parallel_team_completed_returned',
+        sessionId: context.sessionId,
+        runId: newRunId,
+        parentRunId: parentNativeRunId,
+        totalMembers: tasks.length,
+        completedMembers: result.results.filter((r) => r.success).length,
+        failedMembers: result.errors.length,
+        durationMs: result.totalDuration,
+        background,
+        success: false,
+      });
       return {
         success: false,
         error: `Parallel execution failed: ${result.errors.length} errors. ${aggregation.summary}`,
@@ -673,6 +711,15 @@ ${agentSummaries}${coordSession ? '\n\n---\n\n' + coordSession.synthesize() : ''
   } catch (error) {
     terminalStatus = context.abortSignal?.aborted ? 'cancelled' : 'failed';
     await compatibility.adapter.flushTerminals();
+    logger.warn('Parallel team execution threw and error result returned to parent run', {
+      milestone: 'parallel_team_failed_returned',
+      sessionId: context.sessionId,
+      runId: newRunId,
+      parentRunId: parentNativeRunId,
+      totalMembers: tasks.length,
+      background,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return {
       success: false,
       error: `Parallel execution failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
