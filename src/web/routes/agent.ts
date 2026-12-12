@@ -88,6 +88,7 @@ import { readStoredBrowserTakeoverTaskHandoff } from '../../host/services/comman
 import { closeBackgroundRunAtTerminal, formatRunTerminalConclusionFailure, notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
+import { failedTaskProgress } from './failedTaskProgress';
 import { AgentRunEventCollector } from './agentRunEventCollector';
 import { RunRegistry, RunSessionConflictError } from '../../host/runtime/runRegistry';
 import { isTerminalRunStatus, type RunEnvelope } from '../../shared/contract/durableRun';
@@ -1614,12 +1615,14 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       });
 
       const agentLoop = createAgentLoop(config, (event) => {
+        // The route owns completion so the stored verdict can reach SSE first.
+        if (event.type === 'agent_complete') return;
         const emitted = runController.emitAgentEvent(event);
         runEventCollector.observe(event, emitted);
         if (event.type === 'tool_call_end') recordUnfinishedRmSettlementTargets(sessionId, runContext.runId, messages, event.data, runContext.cwd);
         // 终态（完成/取消/失败）只由本路由收尾处发一次：引擎失败时 runFinalizer 先发 error 再抛出，
         // 这里再转一遍手机就收到两条 error ⇒ 两条「任务失败」推送（FB-193，爸 build 51 真机）。
-        if (event.type !== 'agent_complete' && event.type !== 'agent_cancelled' && event.type !== 'error') {
+        if (event.type !== 'agent_cancelled' && event.type !== 'error') {
           deps.publishCompanionEvent?.(sessionId, event.type, { event: event.data, runId: runContext.runId });
         }
       }, messages, sessionId, undefined, runToolExecutor, runContext, runHandle.traceContext);
@@ -1880,6 +1883,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
       // session:updated 和 session:list-updated 已按运行状态广播
 
+      if (!isBackground && terminalConclusion.status === 'error') {
+        runController.emitAgentEvent(failedTaskProgress(terminalConclusion, runEventCollector.lastTaskTurnId ?? runEventCollector.lastTurnId ?? runContext.runId));
+      }
       // 发送 agent_complete（useAgent 依赖此事件清除处理状态）
       runController.emitAgentEvent({ type: 'agent_complete', data: null });
       deps.publishCompanionEvent?.(sessionId,

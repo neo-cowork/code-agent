@@ -828,6 +828,68 @@ describe('createAgentRouter', () => {
       return await response.text();
     }
 
+    async function runStoredTurn(variant: 'failed' | 'completed' | 'cancelled' | 'runtime') {
+      await closeServer();
+      const { getSessionManager } = await import('../../../src/host/services');
+      const { resolveRunTerminalConclusion } = await import('../../../src/host/task/runTerminalConclusion');
+      const success = variant === 'completed';
+      const messages: Message[] = [
+        { id: 'u', timestamp: 1, role: 'user', content: '保存摘要' },
+        { id: 'a', timestamp: 2, role: 'assistant', content: '', toolCalls: [
+          { id: 'w', name: 'Write', arguments: { file_path: 'summary.md', content: '摘要' } },
+        ] },
+        { id: 't', timestamp: 3, role: 'tool', content: '', toolResults: [
+          success ? { toolCallId: 'w', success, output: 'saved' } : { toolCallId: 'w', success, error: 'EACCES' },
+        ] },
+        { id: 'end', timestamp: 4, role: 'assistant', content: success ? '已保存' : '未保存' },
+      ];
+      expect(resolveRunTerminalConclusion(messages)).toMatchObject(success
+        ? { status: 'completed' }
+        : { status: 'error', code: 'delivery_failure', detail: 'write_failed' });
+      const stored = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue(messages);
+      try {
+        return await runFailingTurn('stored-' + variant, async (emit) => {
+          emit({ type: 'task_progress', data: { turnId: 'first', phase: 'thinking' } });
+          emit({ type: 'task_progress', data: { turnId: 'last', phase: 'completed', step: '回复完成' } });
+          emit({ type: 'task_complete', data: { turnId: 'last', duration: 1, toolsUsed: ['Write'] } });
+          if (variant === 'runtime') emit({ type: 'error', data: { code: 'RUN_FAILED', message: 'runtime failure' } });
+          emit({ type: variant === 'cancelled' ? 'agent_cancelled' : 'agent_complete', data: null });
+        }, vi.fn());
+      } finally {
+        stored.mockRestore();
+      }
+    }
+
+    const failedProgress = (raw: string) => collectSSEEvents(raw, 'task_progress').filter(frame => frame.phase === 'failed');
+
+    it('delivery_failure replaces completed progress before the single agent_complete', async () => {
+      const raw = await runStoredTurn('failed');
+      expect(failedProgress(raw)).toMatchObject([{ turnId: 'last', phase: 'failed', step: expect.stringMatching(/\S/) }]);
+      expect(failedProgress(raw)[0].step).not.toMatch(/Write|EACCES|summary\.md|write_failed/);
+      expect(raw.match(/^event: agent_complete$/gm)).toHaveLength(1);
+      expect(raw.indexOf('event: task_complete')).toBeGreaterThan(-1);
+      expect(raw.lastIndexOf('event: task_progress')).toBeGreaterThan(raw.indexOf('event: task_complete'));
+      expect(raw.lastIndexOf('event: task_progress')).toBeLessThan(raw.indexOf('event: agent_complete'));
+    });
+
+    it('completed verdict keeps successful progress', async () => {
+      const raw = await runStoredTurn('completed');
+      expect(raw).toContain('event: agent_complete');
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('cancelled turn skips verdict failure', async () => {
+      const raw = await runStoredTurn('cancelled');
+      expect(raw).toContain('event: agent_cancelled');
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('runtime terminal error remains the only failure', async () => {
+      const raw = await runStoredTurn('runtime');
+      expect(collectSSEEvents(raw, 'error')).toHaveLength(1);
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
     const failedAssistantMessage = (sessionId: string) =>
       (sessionMessages.get(sessionId) ?? []).find((message) => message.role === 'assistant'
         && (message.metadata as { agentError?: { category?: string } } | undefined)?.agentError);
