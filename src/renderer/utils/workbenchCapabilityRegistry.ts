@@ -96,13 +96,14 @@ function buildWorkbenchCapabilityAssessment(args: {
     args.detail,
     ...(args.tags || []),
   ].filter(Boolean).join(' ').toLowerCase();
+  const recommend = languages[useAppStore.getState().language].capabilitySheet.recommend;
   const evidenceRefs = ['marvis-runtime-capability-matrix', `${args.kind}:${args.id}`];
 
   if (/(yyb|androws|应用宝|小程序|mini[-_ ]?program|wechat mini)/i.test(text)) {
     return {
       priority: 'P2',
       portability: 'reference_only',
-      recommendedUse: '只作为 Windows 应用链路和小程序 adapter 的产品 spec 参考，Mac runtime 暂不启用。',
+      recommendedUse: recommend.windows,
       evidenceRefs,
     };
   }
@@ -111,7 +112,7 @@ function buildWorkbenchCapabilityAssessment(args: {
     return {
       priority: 'P0',
       portability: 'native',
-      recommendedUse: '适合登录态、表单、多页网页操作、截图观察和 macOS 桌面自动化；纯阅读任务先用轻量读取。',
+      recommendedUse: recommend.browser,
       evidenceRefs,
     };
   }
@@ -120,7 +121,7 @@ function buildWorkbenchCapabilityAssessment(args: {
     return {
       priority: 'P1',
       portability: 'native',
-      recommendedUse: '适合办公文档和数据产物生成；先读取/分析源材料，生成后回读或结构校验。',
+      recommendedUse: recommend.office,
       evidenceRefs,
     };
   }
@@ -129,7 +130,7 @@ function buildWorkbenchCapabilityAssessment(args: {
     return {
       priority: 'P1',
       portability: 'native',
-      recommendedUse: '适合文件读取、检索、摘要和代码库定位；读搜先走轻量工具，编辑和生成再升级到 skill。',
+      recommendedUse: recommend.files,
       evidenceRefs,
     };
   }
@@ -142,19 +143,20 @@ function buildSkillBlockedReason(skill: WorkbenchSkillCapability): WorkbenchCapa
     return undefined;
   }
 
+  const copy = languages[useAppStore.getState().language].capabilitySheet.skill;
   if (skill.installState === 'available') {
     return {
       code: 'skill_not_mounted',
-      detail: `Skill ${skill.label} 已安装但未挂载，本轮不会调用。`,
-      hint: '去 TaskPanel/Skills 把它挂到当前会话。',
+      detail: copy.inactive.replace('{name}', skill.label),
+      hint: copy.mountHint,
       severity: 'warning',
     };
   }
 
   return {
     code: 'skill_missing',
-    detail: `Skill ${skill.label} 当前不可用，本轮不会调用。`,
-    hint: '去 TaskPanel/Skills 检查安装状态。',
+    detail: copy.missing.replace('{name}', skill.label),
+    hint: copy.checkHint,
     severity: 'error',
   };
 }
