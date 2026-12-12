@@ -473,6 +473,7 @@ export const RUN_ERROR_CODE_MAX_ITERATIONS = 'MAX_ITERATIONS_REACHED';
  * run 以 interrupted/cancelled 终态收线时作为 completionMessage 传入
  * BackgroundTaskManager.markCompleted；面板/通知侧不许直接展示这个裸串。
  */
+export const BACKGROUND_TASK_BROWSER_TAKEOVER = 'BROWSER_TAKEOVER_WAITING_USER';
 export const BACKGROUND_TASK_CANCELLED = 'USER_CANCELLED';
 export const BACKGROUND_TASK_DELETE_INCOMPLETE = 'DELETE_INCOMPLETE';
 export const BACKGROUND_TASK_MAX_LEFTOVER_PATHS = 8;
