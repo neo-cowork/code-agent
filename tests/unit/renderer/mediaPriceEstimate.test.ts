@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { estimateMediaPriceCny } from '../../../src/renderer/components/PermissionDialog/mediaPriceEstimate';
+import { DESIGN_IMAGE_MODELS } from '../../../src/shared/constants/pricing';
+import { IMAGE_MULTI_REF } from '../../../src/shared/constants/visualModels';
 import {
   GENERATION_TOOL_DEFAULT_MODELS,
   GENERATION_TOOL_DEFAULT_VIDEO_DURATION_SEC,
@@ -32,13 +34,24 @@ describe('estimateMediaPriceCny（审批卡参考价纯函数）', () => {
     expect(estimateMediaPriceCny('image_generate', {})).toBeNull();
   });
 
-  it('image：2-3 张参考图按 qwen 多图单价计价，0/1 张保持原价', () => {
+  it('image：2-3 张参考图按 qwen 多图单价计价，1 张走万相编辑（¥0.14），0 张保持默认文生图价', () => {
     const base = estimateImageCostCny(GENERATION_TOOL_DEFAULT_MODELS.image);
-    const qwen = estimateImageCostCny('qwen-image-2.0-pro');
+    const wanxEdit = estimateImageCostCny(DESIGN_IMAGE_MODELS.edit);
+    const qwen = estimateImageCostCny(IMAGE_MULTI_REF.MODEL);
+    expect(base).toBe(0.06);
+    expect(wanxEdit).toBe(0.14);
     expect(qwen).toBe(0.5);
     expect(estimateMediaPriceCny('image_generate', { prompt: ['a'], reference_images: ['a.png', 'b.png'] })?.unitPriceCny).toBe(qwen);
     expect(estimateMediaPriceCny('image_generate', { prompt: ['a', 'b'], reference_images: ['a', 'b', 'c'] })?.totalCny).toBe(qwen * 2);
-    expect(estimateMediaPriceCny('image_generate', { prompt: ['a'], reference_images: ['a.png'] })?.unitPriceCny).toBe(base);
+    expect(estimateMediaPriceCny('image_generate', { prompt: ['a'], reference_images: ['a.png'] })?.unitPriceCny).toBe(wanxEdit);
+    expect(
+      estimateMediaPriceCny('image_generate', {
+        prompt: ['a'],
+        model: GENERATION_TOOL_DEFAULT_MODELS.image,
+        reference_images: ['a.png'],
+      })?.unitPriceCny,
+    ).toBe(wanxEdit);
+    expect(estimateMediaPriceCny('image_generate', { prompt: ['a'], reference_images: [] })?.unitPriceCny).toBe(base);
     expect(estimateMediaPriceCny('image_generate', { prompt: ['a'] })?.unitPriceCny).toBe(base);
   });
 

@@ -380,6 +380,76 @@ describe('ipcService.on', () => {
     });
   });
 
+  describe('background_task_ledger_changed without epoch/seq', () => {
+    function subscribe() {
+      const listeners = new Map<string, (...args: any[]) => void>();
+      mockOn.mockImplementation((channel: string, callback: (...args: any[]) => void) => {
+        listeners.set(channel, callback);
+        return () => {};
+      });
+      const callback = vi.fn();
+      const snapshotRequired = vi.fn();
+      ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, snapshotRequired);
+      ipcService.on(IPC_CHANNELS.AGENT_EVENT, callback);
+      return { fire: listeners.get(IPC_CHANNELS.AGENT_EVENT)!, callback, snapshotRequired };
+    }
+
+    // EventBridge.forward 的生产载荷：没有 streamEpoch，没有 seq。
+    const bridgePayload = {
+      type: 'background_task_ledger_changed',
+      data: { taskId: 'session-work-1', sessionId: 'session-ledger', status: 'completed', updatedAt: 5_000 },
+      timestamp: 5_000,
+      sessionId: 'session-ledger',
+    };
+
+    it('delivers the production bridge payload and leaves the sequence ledger untouched', () => {
+      const { fire, callback, snapshotRequired } = subscribe();
+      fire({ type: 'turn_start', streamEpoch: 'http:epoch-ledger', sessionId: 'session-ledger', seq: 1, data: { turnId: 't1' } });
+      fire(bridgePayload);
+      const next = { type: 'agent_complete', streamEpoch: 'http:epoch-ledger', sessionId: 'session-ledger', seq: 2, data: null };
+      fire(next);
+      expect(callback).toHaveBeenCalledTimes(3);
+      expect(callback).toHaveBeenNthCalledWith(2, bridgePayload);
+      expect(callback).toHaveBeenLastCalledWith(next);
+      expect(snapshotRequired).not.toHaveBeenCalled();
+    });
+
+    it('still drops other unsequenced agent events, including a sibling bus publish', () => {
+      const { fire, callback } = subscribe();
+      fire({ type: 'combo_skill_suggestion', sessionId: 'session-ledger', data: { name: 'archive' }, timestamp: 1 });
+      fire({ type: 'turn_start', sessionId: 'session-ledger', data: { turnId: 't1' } });
+      expect(callback).not.toHaveBeenCalled();
+    });
+
+    it('keeps a sequenced ledger event on the normal path, including duplicate drop', () => {
+      const { fire, callback } = subscribe();
+      const sequenced = {
+        type: 'background_task_ledger_changed',
+        streamEpoch: 'http:epoch-ledger',
+        sessionId: 'session-ledger',
+        seq: 1,
+        data: { taskId: 'session-work-1', status: 'completed', updatedAt: 5_000 },
+      };
+      fire(sequenced);
+      fire(sequenced);
+      expect(callback).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not block a later host restart from resetting the sequence', () => {
+      const { fire, callback, snapshotRequired } = subscribe();
+      fire({ type: 'turn_start', streamEpoch: 'http:epoch-before', sessionId: 'session-ledger', seq: 4, data: { turnId: 't1' } });
+      fire(bridgePayload);
+      const restarted = { type: 'turn_start', streamEpoch: 'http:epoch-after', sessionId: 'session-ledger', seq: 1, data: { turnId: 't2' } };
+      fire(restarted);
+      expect(callback).toHaveBeenLastCalledWith(restarted);
+      expect(snapshotRequired).toHaveBeenCalledWith(expect.objectContaining({
+        streamEpoch: 'http:epoch-after',
+        reason: 'epoch_changed',
+        watermark: 1,
+      }));
+    });
+  });
+
   it('should return unsubscribe function', () => {
     const unsubscribe = vi.fn();
     mockOn.mockReturnValue(unsubscribe);

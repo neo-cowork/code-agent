@@ -94,33 +94,31 @@ function createSequencedAgentEventDispatcher(
       callback(event);
       return;
     }
-    // task_start 是 run 流里宿主直发的首帧，background_task_ledger_changed 由后台任务台账
-    // 经宿主 EventBus 直接桥接，均不经过 AgentEventBatcher 打 streamEpoch/seq。只放行携带
-    // 合法负载身份的事件，且不碰序列账、不触发快照补拉；已带 epoch/seq 的同类事件走下面的
-    // 正常序列路径。
-    if (!event.streamEpoch && event.seq === undefined) {
-      const eventType = event.type as string;
+    // task_start 是 run 流里宿主直发的首帧，不带 streamEpoch/seq，却携带本次发送的
+    // clientMessageId——发送占位靠它确认「这一条已被受理」。只放行带身份的 task_start，
+    // 且不碰序列账（activeStreamEpoch/lastSeqBySession）、不触发快照补拉；其余缺
+    // epoch/seq 的事件照旧丢弃，已带 epoch/seq 的 task_start 走下面的正常序列路径。
+    if ((event.type as string) === 'task_start' && !event.streamEpoch && event.seq === undefined) {
       const data: unknown = event.data;
       const record = data && typeof data === 'object' ? data as Record<string, unknown> : undefined;
-      const eventSessionId = event.sessionId || record?.sessionId;
-      if (
-        eventType === 'task_start'
-        && typeof eventSessionId === 'string'
-        && eventSessionId.length > 0
-        && typeof record?.clientMessageId === 'string'
-        && record.clientMessageId.length > 0
-      ) {
+      const taskSessionId = event.sessionId || record?.sessionId;
+      if (typeof taskSessionId === 'string' && taskSessionId.length > 0
+        && typeof record?.clientMessageId === 'string' && record.clientMessageId.length > 0) {
         callback(event);
         return;
       }
-      if (
-        eventType === 'background_task_ledger_changed'
-        && typeof record?.taskId === 'string'
-        && record.taskId.length > 0
-      ) {
-        callback(event);
-        return;
-      }
+    }
+    // EventBridge 原样转发 background_task_ledger_changed：只有 type/data/timestamp/sessionId，
+    // 没有 streamEpoch/seq。正常完成的终态只在这条推送上，listTasks 一直失败时它是停止键
+    // 能收回的唯一事实。给它补进共享序号会和 /api/run 的批次交错，后面的真事件会被当成
+    // 重复丢掉。不带序号的这一条直接交给消费方，不碰序列账、不触发快照。已带 epoch/seq
+    // 的仍走下面的正常路径。
+    // 契约里 taskId 必填（BackgroundTaskLedgerChangedData）；缺 taskId 的畸形副本照旧丢弃。
+    if ((event.type as string) === 'background_task_ledger_changed' && !event.streamEpoch && event.seq === undefined) {
+      const ledgerData: unknown = event.data;
+      const taskId = ledgerData && typeof ledgerData === 'object' ? (ledgerData as Record<string, unknown>).taskId : undefined;
+      if (typeof taskId === 'string' && taskId.length > 0) callback(event);
+      return;
     }
     const { streamEpoch, sessionId, seq } = event;
     if (

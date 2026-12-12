@@ -117,7 +117,7 @@ export class CloudRunLedger {
       throw new Error('Cloud run trigger channel requires a non-empty channelDeliveryId');
     }
     const accountId = this.requireAccountId();
-    const admission = this.repository.admitRun({
+    const { record, duplicate, reclaimTransition } = this.repository.admitRun({
       runId: randomUUID(),
       accountId,
       sessionId: input.sessionId,
@@ -129,10 +129,17 @@ export class CloudRunLedger {
       maxInFlight: CLOUD_RUN_MAX_IN_FLIGHT,
       now: this.clock(),
     });
-    return {
-      ...admission,
-      position: this.repository.getQueuePosition(admission.record),
-    };
+    const position = this.repository.getQueuePosition(record);
+    if (reclaimTransition) {
+      logger.info('[CloudRunLedger] Reclaimed channel delivery through admission', {
+        runId: record.runId,
+        accountId: record.accountId,
+        fromState: reclaimTransition.fromState,
+        toState: reclaimTransition.toState,
+      });
+      this.notify(reclaimTransition);
+    }
+    return { record, duplicate, position };
   }
 
   readRun(runId: string) {
@@ -170,11 +177,24 @@ export class CloudRunLedger {
     return this.repository.listQueuedAccountIds();
   }
 
-  promoteNext(accountId: string): CloudRunRecord | null {
-    const promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock());
+  promoteNext(accountId: string, canPromote: (record: CloudRunRecord) => boolean = () => true): CloudRunRecord | null {
+    const promoted = this.repository.promoteNext(accountId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock(), canPromote);
     if (!promoted) return null;
     this.notify(promoted.transition);
     return promoted.record;
+  }
+
+  /** Return a channel claim before any turn starts. This edge is reserved for a missing reply callback. */
+  deferUnstartedChannelRun(runId: string): void {
+    const current = this.repository.getRun(runId);
+    if (current?.trigger !== 'channel' || current.state !== 'running' || current.executionRunId !== null) return;
+    const transition = this.repository.applyTransition({
+      runId,
+      fromState: 'running',
+      toState: current.cancelRequestedAt === null ? 'queued' : 'cancelled',
+      now: this.clock(),
+    });
+    this.notify(transition);
   }
 
   /** 合同迁移表是终态守卫的唯一事实源；这里只把拒绝原因说成可区分的两类。 */

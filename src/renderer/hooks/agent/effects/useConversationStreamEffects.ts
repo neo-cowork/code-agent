@@ -27,12 +27,21 @@ import {
 
 /**
  * 这些 agent 事件不构成「宿主还在跑」的证据：终态由各自分支负责把运行态放下，
- * 在这里抢先点亮会让刚结束的轮次又闪一下运行中。
+ * 在这里抢先点亮会让刚结束的轮次又闪一下运行中。台账推送只改任务行，不是回合还在跑。
  */
 const LIVE_STATE_NEUTRAL_AGENT_EVENTS: ReadonlySet<string> = new Set([
-  'agent_complete', 'agent_cancelled', 'subagent_run_end', 'error', 'input_redirected',
-  'task_complete', 'turn_end', 'stream_end', 'background_task_ledger_changed',
-  'combo_skill_suggestion', 'suggestions_update', 'schedule_draft_requested',
+  'agent_complete',
+  'agent_cancelled',
+  'subagent_run_end',
+  'error',
+  'input_redirected',
+  'background_task_ledger_changed',
+  'task_complete',
+  'turn_end',
+  'stream_end',
+  'combo_skill_suggestion',
+  'suggestions_update',
+  'schedule_draft_requested',
 ]);
 import { buildGoalNoticeMessage } from '../../../components/features/chat/goalNotice';
 import { useDoomLoopHandbackStore } from '../../../components/features/chat/DoomLoopHandbackBar';

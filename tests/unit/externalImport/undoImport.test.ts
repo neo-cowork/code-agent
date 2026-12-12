@@ -93,7 +93,6 @@ function runImport(options?: { now?: () => number; ownerScopeId?: string }) {
     now: options?.now ?? (() => NOW),
     roots: { claudeProjectsRoot: claudeRoot, codexSessionsRoot: path.join(tmpRoot, 'codex-none') },
     resolveProject: (cwd, now) => projectService.ensureProjectForWorkspace(cwd, now),
-    lookupProjectForWorkspace: (cwd) => Promise.resolve(projectService.findProjectForWorkspace(cwd)),
     hasExistingImport: (query) => portabilityRepo.hasImportedExport(
       query.sourceExportId, query.ownerScopeId, query.projectId, query.namespace,
     ),
