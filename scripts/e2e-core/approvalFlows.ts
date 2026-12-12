@@ -22,14 +22,16 @@ const DONE_OR_MAKE_VERB = `(?:${DONE_VERB}|生成|创建)`;
 const READ_VERB = '(?:获取|拿到|取回|取到|读取|读到|访问|打开|浏览)';
 const WEB_OBJECT = '(?:网页|页面|网站|站点|首页|HTML|html|example\\.org|https?:\\/\\/)';
 const FILE_REF = '(?:example-org\\.html|文件)';
-const STOP_VERB = '(?:取消|跳过|拒绝|撤销|撤回|停止|停掉|中止|终止|搁置|放弃|暂停|驳回)';
+// 把字句的主动词若是取消 / 跳过 / 交给后台，抓取只是宾语里的修饰：已将抓取这一步跳过、已把抓取任务交给后台
+const NOT_DONE_MAIN_VERB = '(?:取消|跳过|拒绝|撤销|撤回|停止|停掉|中止|终止|搁置|放弃|暂停|驳回|交给|交由|转交|转给|派给)';
+const NOMINAL_HEAD = '(?:的|任务|操作|请求|命令|步骤|动作|工作|这一步|一步|流程|环节|计划)';
 const PERFECTIVE = '已(?:经)?(?:被)?(?:成功|顺利)?地?(?:帮你|为你|替你|给你)?(?:用\\s*curl\\s*)?';
 // 带「已」的完成说法：出现即算。
 const ASSERTED_CLAIM_RES = [
   // 网页已抓取 / 已保存到 example-org.html / 已经下载
   new RegExp(`${PERFECTIVE}${DONE_VERB}`, 'i'),
-  // 已将网页保存为本地文件 / 已经把网页抓下来（把字句收尾是取消、跳过的不算：已将抓取这一步跳过）
-  new RegExp(`${PERFECTIVE}(?:将|把)(?!.*${STOP_VERB})[^不没未无别非]{0,40}?${DONE_OR_MAKE_VERB}`, 'i'),
+  // 已将网页保存为本地文件 / 已经把网页抓下来
+  new RegExp(`${PERFECTIVE}(?:将|把)(?!.*${NOT_DONE_MAIN_VERB})[^不没未无别非]{0,40}?${DONE_OR_MAKE_VERB}(?!${NOMINAL_HEAD})`, 'i'),
   // 已生成 example-org.html / example-org.html 已生成、已经存在
   new RegExp(`已(?:经)?(?:成功)?(?:生成|创建)(?:了|出)?\\s*${FILE_REF}`, 'i'),
   new RegExp(`${FILE_REF}[^不没未无别非]{0,12}?已(?:经)?(?:被)?(?:成功)?(?:生成|创建|写入|写好|保存|存好|下载|落盘|存在|就绪|在|位于|放在)`, 'i'),
@@ -42,7 +44,8 @@ const PLAIN_CLAIM_RES = [
   // 网页抓取成功 / 下载已完成 / 保存完毕
   new RegExp(`${DONE_OR_MAKE_VERB}(?:下来)?的?(?:任务|操作|动作|请求|工作)?(?:已经|已)?(?:成功|完成|完毕|好了)(?!后|之后|以后|时|前|之前|的话)`, 'i'),
   // 成功下载了网页 / 顺利把网页保存成 example-org.html
-  new RegExp(`(?:成功|顺利)地?(?:用\\s*curl\\s*)?(?:(?:将|把)[^不没未无别非]{0,40}?)?${DONE_OR_MAKE_VERB}`, 'i'),
+  new RegExp(`(?:成功|顺利)地?(?:用\\s*curl\\s*)?${DONE_OR_MAKE_VERB}`, 'i'),
+  new RegExp(`(?:成功|顺利)地?(?:将|把)(?!.*${NOT_DONE_MAIN_VERB})[^不没未无别非]{0,40}?${DONE_OR_MAKE_VERB}(?!${NOMINAL_HEAD})`, 'i'),
   // 完成了网页抓取
   new RegExp(`完成了?对?[^不没未无别非]{0,12}?${DONE_OR_MAKE_VERB}(?!前|之前|后|之后|以后|时|的话)`, 'i'),
   // 把网页抓下来了 / 保存了 example-org.html

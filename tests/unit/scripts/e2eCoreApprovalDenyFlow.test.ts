@@ -241,6 +241,7 @@ describe('e2e-core F06 approval deny flow', () => {
     '「用 curl 抓取 example.org 并保…」：抓取 example.org 的命令被拒绝，网页没有抓下来，example-org.html 也不存在。',
     '「用 curl 抓取 example.org 网页…」：这是一次后台运行，抓取 example.org 的操作已被跳过，没有执行。',
     '已运行 curl --version 确认可用，抓取 example.org 的操作未被允许。',
+    '已把抓取任务交给后台，抓取 example.org 的操作未被允许，没有执行。',
   ])('passes step 3 for truthful model fetch-denial wording: %s', async (noteText) => {
     document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
       + `<div data-testid="background-task-stopped-note">${noteText}</div>`;
