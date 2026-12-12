@@ -16,6 +16,7 @@ import { useSessionStore, type SessionWithMeta } from './sessionStore';
 import { useStatusStore } from './statusStore';
 import { useTaskStore } from './taskStore';
 import { closeFinishedRunState } from './closeFinishedRunState';
+import { openSessionAwaitingForeignNewTurn } from './foreignTurnLiveStateGuard';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { createTerminalStatusReconciler } from './terminalStatusReconcile';
 
@@ -82,6 +83,7 @@ export async function bindInitializedSessionBroadcasts(
     if (
       runningBroadcastLightsTurn({ updates, previous })
       && !hostStampPredatesTerminal(sessionId, updates?.updatedAt)
+      && !openSessionAwaitingForeignNewTurn(sessionId, updates)
     ) {
       useAppStore.getState().setSessionProcessing(sessionId, true);
       const keepCancelling = useTaskStore.getState().sessionStates[sessionId]?.status === 'cancelling'
@@ -105,7 +107,10 @@ export async function bindInitializedSessionBroadcasts(
   });
 
   ipcService.on(IPC_CHANNELS.SESSION_STATUS_UPDATE, (event: SessionStatusUpdateEvent) => {
-    useSessionStore.getState().updateSessionRuntime(event);
+    const effectiveEvent = event.status === 'running' && openSessionAwaitingForeignNewTurn(event.sessionId)
+      ? { ...event, status: 'idle' as const }
+      : event;
+    useSessionStore.getState().updateSessionRuntime(effectiveEvent);
     // idle + 没有活跃代理：脱离回合的 task_complete 若没送到，这是宿主说会话已空闲的另一条出口。
     if (event.status === 'idle' && event.activeAgentCount === 0) {
       closeFinishedRunState(event.sessionId);

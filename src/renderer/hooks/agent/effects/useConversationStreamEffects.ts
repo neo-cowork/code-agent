@@ -24,19 +24,10 @@ import {
   projectGoalCompletePresentation,
   type GoalCompletePresentationData,
 } from '../../../utils/goalCompletePresentation';
-
-/**
- * 这些 agent 事件不构成「宿主还在跑」的证据：终态由各自分支负责把运行态放下，
- * 在这里抢先点亮会让刚结束的轮次又闪一下运行中。台账推送只改任务行，不是回合还在跑。
- */
-const LIVE_STATE_NEUTRAL_AGENT_EVENTS: ReadonlySet<string> = new Set([
-  'agent_complete',
-  'agent_cancelled',
-  'subagent_run_end',
-  'error',
-  'input_redirected',
-  'background_task_ledger_changed',
-]);
+import {
+  isNewTurnRearmAgentEvent,
+  shouldLightSessionFromAgentEvent,
+} from '../../../stores/foreignTurnLiveStateGuard';
 import { buildGoalNoticeMessage } from '../../../components/features/chat/goalNotice';
 import { useDoomLoopHandbackStore } from '../../../components/features/chat/DoomLoopHandbackBar';
 import { buildModelFallbackNoticeMessage } from '../../../components/features/chat/fallbackNotice';
@@ -53,7 +44,6 @@ import { buildCloseAfterSealedTools, isSealedToolResultsMessage, resolveUndrafte
 import {
   getBooleanField,
   isRecord,
-  isTurnNeutralMessage,
   normalizeAssistantMessagePayload,
   normalizeHookStartedData,
   normalizeHookTriggerData,
@@ -562,6 +552,7 @@ export function applyConversationStreamEvent(
               ...(userMessage.source ? { source: userMessage.source } : {}),
               ...(userMessage.attachments ? { attachments: userMessage.attachments } : {}),
               ...(userMessage.metadata ? { metadata: userMessage.metadata } : {}),
+              ...(userMessage.isMeta ? { isMeta: true } : {}),
             });
           }
           break;
@@ -751,20 +742,8 @@ export const useConversationStreamEffects = ({
       // 还晚，重淋一次 running 就没人再收（Stop/侧栏 spinner/整理行三面卡死到 reload）。
       // turn_start 是新 run 的第一个事件，也是唯一的再武装信号；刷新重附着不受影响
       // （新页面没应用过终局，守卫放行，C3 语义保留）。
-      if (event.type === 'turn_start' && eventSessionId) {
+      if (eventSessionId && isNewTurnRearmAgentEvent(event)) {
         useTerminalRunGuardStore.getState().rearmForNewRun(eventSessionId);
-      }
-      // Approvals and messages outside the visible turn do not establish that it is running.
-      const outsideTurnEvent = (event.type === 'permission_request' && isRecord(event.data) && event.data.outsideAgentTurn === true)
-        || (event.type === 'message' && isTurnNeutralMessage(event.data));
-      if (
-        eventSessionId
-        && !outsideTurnEvent && !LIVE_STATE_NEUTRAL_AGENT_EVENTS.has(event.type)
-        && !useTerminalRunGuardStore.getState().hasTerminal(eventSessionId)
-        && !useAppStore.getState().isSessionProcessing(eventSessionId)
-      ) {
-        useAppStore.getState().setSessionProcessing(eventSessionId, true);
-        useTaskStore.getState().updateSessionState(eventSessionId, { status: 'running' });
       }
 
       switch (event.type) {
@@ -1141,6 +1120,11 @@ export const useConversationStreamEffects = ({
             },
           );
           break;
+      }
+
+      if (shouldLightSessionFromAgentEvent(event, eventSessionId)) {
+        useAppStore.getState().setSessionProcessing(eventSessionId, true);
+        useTaskStore.getState().updateSessionState(eventSessionId, { status: 'running' });
       }
     });
 

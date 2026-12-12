@@ -1,0 +1,136 @@
+import type { Message } from '@shared/contract';
+import { isSessionTurnActiveNow } from '../hooks/useSessionTurnActive';
+import {
+  isRecord,
+  isTurnNeutralMessage,
+  normalizeUserMessagePayload,
+} from '../hooks/agent/effects/streamEventNormalizers';
+import { streamInterruptionReasonFromContent } from '../utils/streamInterruptionPresentation';
+import { isStreamRecoveryMessage } from '../utils/streamRecoveryMessage';
+import { useAppStore } from './appStore';
+import { useSessionStore } from './sessionStore';
+import { useTerminalRunGuardStore } from './terminalRunGuardStore';
+
+/**
+ * 这些 agent 事件不构成「宿主已在跑可见新轮次」的证据：
+ * - 终态由各自分支负责把运行态放下，抢先点亮会让刚结束的轮次又闪一下运行中；
+ * - 台账推送只改任务行，不是回合还在跑；
+ * - task_start 早于用户消息落库与 turn_start，不含新轮次气泡或草稿，在同会话另一标签页上
+ *   提前点亮会把上一轮已完成的回复误标成生成中。
+ */
+const LIVE_STATE_NEUTRAL_AGENT_EVENTS: ReadonlySet<string> = new Set([
+  'agent_complete',
+  'agent_cancelled',
+  'subagent_run_end',
+  'error',
+  'input_redirected',
+  'background_task_ledger_changed',
+  'task_start',
+]);
+
+function isEmptyAssistantDraft(message: Message): boolean {
+  if (message.role !== 'assistant') return false;
+  return !message.content?.trim()
+    && !message.reasoning?.trim()
+    && !message.thinking?.trim()
+    && !(message.toolCalls && message.toolCalls.length > 0)
+    && !message.metadata?.agentError
+    && !message.metadata?.envAssist;
+}
+
+export function messagesEndWithCompletedAssistantTurn(messages: readonly Message[]): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const msg = messages[index];
+    if (msg.visibility === 'rewound' || msg.role === 'tool') continue;
+    if (msg.isMeta && !msg.metadata?.voiceDispatch) continue;
+    if (msg.role === 'system') continue;
+    if (msg.role !== 'assistant') return false;
+    if (isEmptyAssistantDraft(msg)) return false;
+    if (
+      isStreamRecoveryMessage(msg)
+      || Boolean(msg.metadata?.streamInterruptionReason)
+      || Boolean(streamInterruptionReasonFromContent(msg.content))
+    ) {
+      return false;
+    }
+    if (msg.toolCalls?.some((toolCall) => toolCall.result === undefined)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 当前标签页正停在一个空闲会话上、且屏幕末尾仍是上一轮已完成的助手回复（非待继续停靠）时，
+ * 另一连接刚起跑发来的裸 running 信号（尚无新用户消息或 turn_start 草稿）不得抢先点亮本页运行态——
+ * 否则旧完成回复会被误标成流式生成中、输入栏在无在途新轮次时亮出停止按钮。
+ */
+export function openSessionAwaitingForeignNewTurn(
+  sessionId: string,
+  incomingUpdates?: { durableResume?: { mode?: string; canContinue?: boolean } },
+): boolean {
+  const sessionState = useSessionStore.getState();
+  if (sessionState.currentSessionId !== sessionId) {
+    return false;
+  }
+  if (isSessionTurnActiveNow(sessionId)) {
+    return false;
+  }
+  const currentSession = sessionState.sessions.find((session) => session.id === sessionId);
+  const resume = incomingUpdates?.durableResume ?? currentSession?.durableResume;
+  if (resume?.mode === 'continue' && resume.canContinue) {
+    return false;
+  }
+  return messagesEndWithCompletedAssistantTurn(sessionState.messages);
+}
+
+/** turn_start 或镜像到达的可见新用户消息，都是新 run 开始并解除终态粘滞的权威信号。 */
+export function isNewTurnRearmAgentEvent(event: { type: string; data?: unknown }): boolean {
+  if (event.type === 'turn_start') return true;
+  return event.type === 'message'
+    && !isTurnNeutralMessage(event.data)
+    && normalizeUserMessagePayload(event.data) !== null;
+}
+
+export function shouldLightSessionFromAgentEvent(
+  event: { type: string; data?: unknown },
+  eventSessionId: string | null | undefined,
+): eventSessionId is string {
+  if (!eventSessionId) return false;
+  const outsideTurnEvent = (
+    event.type === 'permission_request'
+    && isRecord(event.data)
+    && event.data.outsideAgentTurn === true
+  ) || (event.type === 'message' && isTurnNeutralMessage(event.data));
+  if (outsideTurnEvent || LIVE_STATE_NEUTRAL_AGENT_EVENTS.has(event.type)) {
+    return false;
+  }
+  if (useTerminalRunGuardStore.getState().hasTerminal(eventSessionId)) {
+    return false;
+  }
+  if (useAppStore.getState().isSessionProcessing(eventSessionId)) {
+    return false;
+  }
+  if (openSessionAwaitingForeignNewTurn(eventSessionId) && !isNewTurnRearmAgentEvent(event)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * turn_start 已追加新一轮的空助手草稿、但前面没有新 user 边界时，不得回扫把上一轮已完成回复重新标成 streaming。
+ */
+export function hasTrailingEmptyNewAssistantDraft(
+  messages: readonly Message[],
+  candidateLastMessageId: string | undefined,
+): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const msg = messages[index];
+    if (msg.visibility === 'rewound' || msg.role === 'tool') continue;
+    if (msg.isMeta && !msg.metadata?.voiceDispatch) continue;
+    if (msg.role === 'system') continue;
+    return isEmptyAssistantDraft(msg) && msg.id !== candidateLastMessageId;
+  }
+  return false;
+}
