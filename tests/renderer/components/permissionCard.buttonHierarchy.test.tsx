@@ -316,7 +316,7 @@ describe('PermissionCard Option A button hierarchy, focus, and keyboard guards',
           expect(screen.queryByText(labels.dangerBadge)).toBeNull();
         }
 
-        const denyBtn = screen.getByRole('button', { name: labels.deny, exact: true, description: labels.denyHint });
+        const denyBtn = screen.getByRole('button', { name: labels.deny, description: labels.denyHint });
         expect(denyBtn.title).toBe(labels.denyHint);
         const allowBtn = screen.getByRole('button', { name: new RegExp(`^${labels.allow}`) });
 
@@ -383,7 +383,7 @@ describe('PermissionCard Option A button hierarchy, focus, and keyboard guards',
         expect(screen.queryByText(labels.dangerBadge)).toBeNull();
 
         const allowBtn = screen.getByRole('button', { name: new RegExp(`^${labels.allow}`) });
-        const denyBtn = screen.getByRole('button', { name: labels.deny, exact: true, description: labels.denyHint });
+        const denyBtn = screen.getByRole('button', { name: labels.deny, description: labels.denyHint });
         expect(denyBtn.title).toBe(labels.denyHint);
 
         expect(allowBtn.className).toContain('from-primary-800');
