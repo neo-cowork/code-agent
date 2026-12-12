@@ -18,6 +18,7 @@ import type { CronTaskRunAggregate } from '../../../hooks/useCronRunGroups';
 import type { SessionState } from '../../../stores/taskStore';
 import { getDisplaySessionTitle, getLocalizedSessionTitle, getSessionStatusPresentation, splitCronSessionTitleParts } from '../../../utils/sessionPresentation';
 import { formatLocalDateTime } from '../../../utils/i18nTime';
+import { useCloudQueueStore } from '../../../stores/cloudQueueStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { SidebarMessageHitList } from './SidebarMessageHitList';
 import { getSidebarCronTaskId } from './sidebarCronRunFolding';
@@ -186,6 +187,8 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const localizedStatusLabel =
     status.kind === 'error' ? t.common.error : status.kind === 'incomplete' ? t.common.incomplete : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
+  const position = useCloudQueueStore(state => state.positions.get(session.id));
+  const showQueue = position && !isRunning && status.kind !== 'approval';
   const takeover = status.outcomeKey === 'waiting-user-action';
   const attentionDotClass = takeover ? 'bg-mark-warning' : getAttentionDotClassName(status.kind);
   const waitingDetail = status.kind === 'approval' ? getWaitingDetailForSession?.(session.id) : undefined;
@@ -301,7 +304,12 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
                 {waitingText}
               </div>
             )}
-            {status.kind !== 'approval' && importSourceLabel && (
+            {showQueue && (
+              <div className="truncate text-[11px] text-text-secondary" data-testid="sidebar-session-cloud-queue">
+                {s.cloudQueue.replace('{n}', String(position))}
+              </div>
+            )}
+            {!showQueue && status.kind !== 'approval' && importSourceLabel && (
               <div className="truncate text-[11px] text-zinc-500" data-testid="sidebar-session-import-source">
                 {importSourceLabel}
               </div>
