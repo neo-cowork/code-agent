@@ -129,7 +129,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         priceCoefTitle: '1.0x = {baseline} 刊例价 · 估算，非实际账单',
         priceUnknownTitle: '该模型暂无权威刊例价——不做费用估算',
         unverifiedShort: '未验证',
-        unverifiedGroup: '高级：未验证的模型',
+        unverifiedGroup: '高级：未验证的模型（{count}）',
         unverifiedHint: '这些模型没验证过工具调用。选了之后，让 Neo 干活可能中途失败或什么都不做——自担风险。',
         contextLabel: '上下文',
         maxOutputLabel: '最大输出',
