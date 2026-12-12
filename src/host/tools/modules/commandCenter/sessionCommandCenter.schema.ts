@@ -17,7 +17,7 @@ export const delegateTaskSchema: ToolSchema = {
     type: 'object',
     properties: {
       title: { type: 'string', description: '用户可读的一句话任务标题。' },
-      short_name: { type: 'string', description: '中文2-4字或英文1-2词，禁缩写' },
+      short_name: { type: 'string', description: '中文或英文：2-4 个字符或英1-2词，禁缩写，超长归一化' },
       lane_key: { type: 'string', description: '同一目标沿用此键' },
       submission_key: { type: 'string', description: '同轮派发重试复用原键' },
       prompt: { type: 'string', description: 'Self-contained objective, requested method, constraints and acceptance criteria from the user.' },
