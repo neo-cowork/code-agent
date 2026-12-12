@@ -156,7 +156,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v196: keep deck delegation and scope reader hints and tool refusals to the current turn.
 // sys-v197: forward workspaceScope into createAgentLoop and match structured English deliverable requests in needsArtifactTaskBrief.
 // sys-v198: clarify pre-write declare_deliverables rule after source file inspection for deliverable turns.
-export const PROMPT_VERSION = 'sys-v198' as const;
+// sys-v199: limit the extra foreground declaration rule and tool to structured English deliverables.
+export const PROMPT_VERSION = 'sys-v199' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

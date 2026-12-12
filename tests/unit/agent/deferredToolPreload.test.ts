@@ -28,7 +28,7 @@ import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/to
 import { getLoadedDeferredToolDefinitions } from '../../../src/host/tools/dispatch/toolDefinitions';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegistry';
-import { getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
+import { getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
 import { isToolDeniedByRunPolicy } from '../../../src/host/tools/runToolPolicy';
 
 const preloadLogger = vi.hoisted(() => ({ warn: vi.fn(), debug: vi.fn() }));
@@ -583,6 +583,17 @@ describe('deferred tool preload', () => {
     expect(getToolSearchService().isToolLoaded('Append')).toBe(true);
     const names = getLoadedDeferredToolDefinitions().map((definition) => definition.name);
     expect(names).toContain('Append');
+  });
+
+  it('reserves the extra declaration rule and tool for explicit English deliverables', () => {
+    for (const prompt of ['write it up as a report', 'Turn the notes into a memo']) {
+      expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).toContain('declare_deliverables');
+      expect(getTextForegroundToolNamesForPrompt(prompt)).toContain('declare_deliverables');
+    }
+    for (const prompt of ['帮我写个上传接口', 'write a function', 'How do I turn notes into a report?']) {
+      expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).not.toContain('declare_deliverables');
+      expect(getTextForegroundToolNamesForPrompt(prompt)).not.toContain('declare_deliverables');
+    }
   });
 
   it('preloads artifact tools for structured English report requests and skips short English Q&A', () => {

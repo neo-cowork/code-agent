@@ -5,7 +5,7 @@ import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
-import { needsArtifactTaskBrief } from '../prompts/artifactGeneration';
+import { isEnglishDeliverableRequest } from '../prompts/artifactGeneration';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
@@ -150,7 +150,7 @@ export function getSessionCommandCenterTurnRulesForPrompt(
     'Use this draft workflow instead of writing files, delegating, or pasting a text-only draft.',
   );
   if (
-    needsArtifactTaskBrief(prompt)
+    isEnglishDeliverableRequest(prompt)
     && !isMorningBriefSaveDraftReply(prompt)
     && !(isOneTurnFileDeliverable && isWordFileDeliverable)
     && !isScheduleTaskChatIntent(prompt)
@@ -223,7 +223,7 @@ export function getTextForegroundToolNamesForPrompt(
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
-  if (needsArtifactTaskBrief(prompt)) {
+  if (isEnglishDeliverableRequest(prompt)) {
     extras.push('declare_deliverables');
   }
   // 素材里的代码术语会否决通用 isDocumentTask，文件工具仍按点名的交付物入面。
