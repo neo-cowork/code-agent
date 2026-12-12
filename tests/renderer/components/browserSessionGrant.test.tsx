@@ -121,6 +121,9 @@ describe('browser session card', () => {
       },
     };
     const { container } = render(<PermissionCard />);
+    expect(screen.getByText(language === 'en'
+      ? 'Allow submitting this form to 127.0.0.1:58043?'
+      : '允许向 127.0.0.1:58043 提交此表单？', { selector: 'p', exact: true })).toBeTruthy();
     const reason = screen.getByTestId('browser-session-reason');
     expect(reason.textContent).toContain('127.0.0.1:58043');
     expect(reason.textContent).toContain('POST');
@@ -130,6 +133,53 @@ describe('browser session card', () => {
     expect(screen.getByRole('button', { name: /允许一次|Allow once/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /拒绝|Deny/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session/ })).toBeNull();
+  });
+
+  it.each(['zh', 'en'] as const)('%s renders the form target fallback for opaque legacy previews', (language) => {
+    storeState.language = language;
+    storeState.request = {
+      id: 'legacy-form',
+      tool: 'Browser',
+      type: 'command',
+      timestamp: 1,
+      reason: 'Browser click submits a form (POST to user:password@receiver.example/private?query=yes) and requires confirmation: browser_action.click',
+      details: {
+        action: 'click',
+        browserSessionGrant: { target: null, previousOrigins: [] },
+        preview: { type: 'generic', summary: 'Browser', diff: 'action: click\nselector: form#rsvp > button\ntargetRef: tref_legacy' },
+      },
+    };
+    const { container } = render(<PermissionCard />);
+    const question = language === 'en'
+      ? 'The destination site could not be confirmed. Allow submitting this form?'
+      : '无法确认接收网站。允许提交此表单吗？';
+    expect(screen.getByText(question, { selector: 'p', exact: true })).toBeTruthy();
+    const expand = screen.queryByRole('button', { name: /更多选项与详情|More options & details/ });
+    if (expand) fireEvent.click(expand);
+    const target = screen.getByText(language === 'en' ? 'Target' : '目标元素', { exact: true }).parentElement;
+    expect(target?.textContent).toContain(language === 'en' ? 'Submit button' : '提交按钮');
+    expect(container.textContent).not.toMatch(/tref_legacy|form#rsvp|password|private|query=yes|browser_action\.click/u);
+  });
+
+  it.each(['zh', 'en'] as const)('%s keeps the ordinary page action and site grant questions', (language) => {
+    storeState.language = language;
+    const browserRequest = { id: 'ordinary-page', tool: 'Browser', type: 'command', timestamp: 1 } as const;
+    storeState.request = { ...browserRequest, details: {
+      action: 'click', browserSessionGrant: { target: null, previousOrigins: [] },
+    } };
+    render(<PermissionCard />);
+    expect(screen.getByText(language === 'en' ? 'Allow operating on this page?' : '允许操作这个网页？',
+      { selector: 'p', exact: true })).toBeTruthy();
+    cleanup();
+    storeState.request = { ...browserRequest, details: {
+      action: 'wait_for_download',
+      browserSessionGrant: { target: 'wait_for_download@https://downloads.example', previousOrigins: [] },
+    } };
+    render(<PermissionCard />);
+    const question = language === 'en'
+      ? 'Allow Neo to wait for a download on https://downloads.example?'
+      : '允许 Neo 在 https://downloads.example等待下载吗？';
+    expect(screen.getByText(question, { selector: 'p', exact: true })).toBeTruthy();
   });
 
 });

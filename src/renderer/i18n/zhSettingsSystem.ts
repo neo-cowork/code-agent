@@ -394,6 +394,7 @@ export const zhSettingsSystem = {
         transcriptionEngineMissingManual: '可以录音，但暂时无法把语音转成文字：未检测到转写引擎。配置后请点「重新检查」。',
         transcriptionEngineMissingManualRecordingBlocked: '暂时无法把语音转成文字：未检测到转写引擎。配置后请点「重新检查」。',
         transcriptionModelMissing: '暂时无法把语音转成文字：转写程序已装好，还缺语音模型。请点「一键准备」自动下载，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
+        defaultTranscriptionModelAvailable: '点「{action}」下载默认语音模型。',
         transcriptionModelMissingRetry: '还缺语音模型，暂时无法把语音转成文字。请点「重试」继续准备。',
         transcriptionModelMissingManual: '可以录音，但暂时无法把语音转成文字：转写程序已装好，还缺语音模型。下载后请点「重新检查」。',
         transcriptionModelMissingManualRecordingBlocked: '暂时无法把语音转成文字：转写程序已装好，还缺语音模型。下载后请点「重新检查」。',
@@ -586,7 +587,7 @@ export const zhSettingsSystem = {
       clientSecretSaved: 'App Secret 已保存 ✓',
       availableActionsPrefix: '可用动作: ',
       details: {
-        missingClientId: '此版本暂时无法连接该服务。请更新到最新版，或联系管理员。',
+        missingClientId: '未配置授权，暂时无法登录。请更新 Neo 或联系管理员。',
         needsSecret: '连接前需要先填写 App Secret，应用凭证可在飞书开放平台后台获取。',
         ready: '可以连接了。点击后将在系统浏览器打开飞书授权页，授权完成会自动回到 Neo。',
         noSecretRequired: '该服务商不需要 App Secret，可直接连接。',
@@ -669,7 +670,7 @@ export const zhSettingsSystem = {
         title: '使用自己的飞书应用',
       },
       customOAuth: {
-        title: '自定义 OAuth 连接',
+        title: '自定义授权连接',
         description: '填写登录地址、凭证地址和应用 ID 等信息，即可连接这项服务。',
         open: '添加连接',
         close: '收起',
@@ -684,7 +685,7 @@ export const zhSettingsSystem = {
         fieldsRequired: '请填写完整的登录地址、凭证地址和 Client ID。',
         unsupportedNotSaved: '这项服务登录后不能带你回到 Neo，所以无法保存。',
         save: '创建连接',
-        saved: '自定义 OAuth 连接已保存',
+        saved: '自定义授权连接已保存',
       },
       oauthConsent: {
         title: '确认在浏览器登录',
@@ -720,7 +721,7 @@ export const zhSettingsSystem = {
         tmeetAuthorizationOpenFailed: '打不开授权页：{reason}',
         disconnectFailed: '断开失败，请重试。',
         statusUnavailable: '状态刷新后仍不完整，已停止后续操作。',
-        customDescriptorSaveFailed: '自定义 OAuth 连接保存失败。',
+        customDescriptorSaveFailed: '自定义授权连接保存失败。',
       },
     },
     localBridge: {

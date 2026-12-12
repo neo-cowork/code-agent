@@ -495,6 +495,12 @@ class WriteHandler implements ToolHandler<Record<string, unknown>, string> {
         };
       }
 
+      if (ctx.neoTag?.fileOutput) {
+        const currentTarget = resolveToolWriteTarget(resolvedPath, ctx);
+        if (!currentTarget.allowed) {
+          return { ok: false, error: currentTarget.reason, code: 'SANDBOX_WRITE_DENIED' };
+        }
+      }
       if (existed && !existingIsRegular) {
         await fs.writeFile(resolvedPath, content, 'utf-8');
       } else {

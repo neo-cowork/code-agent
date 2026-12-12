@@ -89,20 +89,26 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
     expect(result.content).toBe('recovered');
   });
 
-  it('流式：首字节前卡住到 firstByteTimeoutMs → first-byte timeout → 重试（emittedOutput 闸门允许），第二次出字', async () => {
+  it('keeps the first-byte deadline when the SDK emits start before the provider responds', async () => {
     let calls = 0;
     vi.mocked(streamText).mockImplementation((opts: Parameters<typeof streamText>[0]) => {
       calls += 1;
-      if (calls === 1) return hangingStream((opts as { abortSignal?: AbortSignal }).abortSignal);
+      if (calls === 1) return hangingStream(opts.abortSignal, [{ type: 'start' }]);
       return streamOf([
         { type: 'text-delta', id: 't', text: 'hello' },
         { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 1, outputTokens: 1 } },
       ]);
     });
     const col = makeCollector();
+    const onInferenceRetry = vi.fn();
 
-    const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, col.onStream, undefined, { firstByteTimeoutMs: 1000, inactivityTimeoutMs: 9000 });
+    const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, col.onStream, undefined, {
+      firstByteTimeoutMs: 1000,
+      inactivityTimeoutMs: 9000,
+      onInferenceRetry,
+    });
     await vi.advanceTimersByTimeAsync(1000); // first-byte 看门狗 abort 第一次
+    expect(onInferenceRetry).toHaveBeenCalledWith(expect.objectContaining({ kind: 'timeout', error: 'first-byte timeout' }));
     await vi.advanceTimersByTimeAsync(1000); // 流式重试退避 STREAM_RETRY_BASE_DELAY_MS
     const result = await p;
 

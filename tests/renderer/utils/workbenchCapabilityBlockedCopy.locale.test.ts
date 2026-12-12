@@ -10,7 +10,10 @@ import {
   getWorkbenchCapabilityBlockedState,
   type WorkbenchCapabilityRegistryItem,
 } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
-import { getWorkbenchCapabilityTitle } from '../../../src/renderer/utils/workbenchPresentation';
+import {
+  getWorkbenchCapabilityTitle,
+  getWorkbenchReferenceTitle,
+} from '../../../src/renderer/utils/workbenchPresentation';
 
 // Han, CJK punctuation, full-width forms and the curly quotes Chinese copy uses.
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef\u2018\u2019\u201c\u201d]/u;
@@ -81,6 +84,7 @@ describe('MCP blocked state follows the UI language', () => {
     expect(blocked?.hint).not.toMatch(CJK);
     expect(blocked?.hint.length).toBeGreaterThan(0);
     const title = getWorkbenchCapabilityTitle(item, { locale: 'en' });
+    expect(title).toContain('transport: stdio');
     expect(title).toContain(blocked?.detail);
     expect(title).toContain(blocked?.hint);
     expect(title).not.toMatch(CJK);
@@ -96,6 +100,7 @@ describe('MCP blocked state follows the UI language', () => {
     });
     const title = getWorkbenchCapabilityTitle(item, { locale: 'zh' });
     expect(title).toContain(`${testCase.zhDetail}\n${testCase.zhHint}`);
+    expect(title).not.toMatch(/transport:|http-streamable|stdio/i);
   });
 
   it('a connected server has no blocked state in either language', () => {
@@ -103,6 +108,19 @@ describe('MCP blocked state follows the UI language', () => {
       useAppStore.setState({ language });
       expect(buildMcpItem({ ...MCP_CASES[2], status: 'connected' }).blockedReason).toBeUndefined();
     }
+  });
+
+  it('keeps raw transport in English reference details but removes it from Chinese user copy', () => {
+    const reference = {
+      ...buildMcpItem({ ...MCP_CASES[2], status: 'connected' }),
+      transport: 'http-streamable' as const,
+      invoked: true,
+    };
+
+    expect(getWorkbenchReferenceTitle(reference, { locale: 'en' }))
+      .toContain('transport: http-streamable');
+    expect(getWorkbenchReferenceTitle(reference, { locale: 'zh' }) ?? '')
+      .not.toMatch(/transport:|http-streamable/i);
   });
 });
 

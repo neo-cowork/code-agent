@@ -1,3 +1,5 @@
+import { subagentStepDenial } from '../../shared/i18n/subagentStepDenial';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { createRunContext } from '../runtime/runContext';
 import { resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
@@ -245,9 +247,6 @@ export function createSubagentToolRuntime(input: {
   return { executor, policy };
 }
 
-const SUBAGENT_STEP_DENIED_ERROR =
-  'This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.';
-
 export function evaluateSubagentPolicyDenial(
   subagentPolicy: SubagentToolPolicy,
   toolName: string,
@@ -255,22 +254,14 @@ export function evaluateSubagentPolicyDenial(
 ): { denial: { error: string; reason: string; policyName: string } | null; forceConfirm: boolean } {
   const result = subagentPolicy.check(toolName, params);
   if (result === 'ask') return { denial: null, forceConfirm: false };
-  if (result === 'deny') {
-    const policyName = subagentPolicy.policyName || 'subagent pipeline';
-    return {
-      forceConfirm: false,
-      denial: {
-        policyName,
-        reason: 'Permission denied',
-        error: SUBAGENT_STEP_DENIED_ERROR,
-      },
-    };
-  }
-  if (result.decision === 'ask') return { denial: null, forceConfirm: result.forceConfirm === true };
-  const policyName = result.policyName || subagentPolicy.policyName || 'subagent pipeline';
-  const reason = result.reason || 'Permission denied';
+  if (result !== 'deny' && result.decision === 'ask') return { denial: null, forceConfirm: result.forceConfirm === true };
+  const denial = result === 'deny' ? undefined : result;
   return {
     forceConfirm: false,
-    denial: { policyName, reason, error: SUBAGENT_STEP_DENIED_ERROR },
+    denial: {
+      policyName: denial?.policyName || subagentPolicy.policyName || 'subagent pipeline',
+      reason: denial?.reason || 'Permission denied',
+      error: subagentStepDenial(getHostUiLocale(), toolName, params),
+    },
   };
 }

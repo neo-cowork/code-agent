@@ -35,6 +35,7 @@ import type {
 import type { AppshotCapture } from '@shared/contract/appshot';
 import { AppshotChip } from '../ChatInput/AppshotChip';
 import { getAttachmentDisplayName } from '../ChatInput/attachmentDisplayName';
+import { toolScreenshotDisplayName } from '../../../../utils/toolScreenshotLabel';
 import type { ChannelAttachment, RetryChannelMediaAttachmentResult } from '@shared/contract/channel';
 import { IPC_CHANNELS } from '@shared/ipc';
 import {
@@ -251,7 +252,7 @@ const AttachmentItem: React.FC<{
   mediaContext?: SessionMediaContext;
   onMediaOpen: (asset: SessionMediaAsset) => void;
 }> = ({ attachment, mediaContext, onMediaOpen }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [displayAttachment, setDisplayAttachment] = useState(attachment);
   const [retrying, setRetrying] = useState(false);
   // 内联图片加载失败（如 /api/workspace/file 403）兜底：破图不裸奔，给「无法预览」+ 重试。
@@ -356,6 +357,12 @@ const AttachmentItem: React.FC<{
     />
   );
 
+  const screenshotName = toolScreenshotDisplayName(
+    displayAttachment.name || displayAttachment.path,
+    t.deliveryExperience,
+    language,
+  );
+
   if (category === 'image') {
     const imageSrc = mediaAsset
       ? getRenderableMediaSrc(mediaAsset)
@@ -393,7 +400,7 @@ const AttachmentItem: React.FC<{
               src={previewRetryNonce > 0 && imageSrc.startsWith('/api/')
                 ? `${imageSrc}${imageSrc.includes('?') ? '&' : '?'}_r=${previewRetryNonce}`
                 : imageSrc}
-              alt={getAttachmentDisplayName(displayAttachment.name)}
+              alt={screenshotName ?? getAttachmentDisplayName(displayAttachment.name)}
               className="max-h-[150px] w-full object-cover transition-colors group-hover:border-badge-accent/50"
               onError={() => setImageLoadFailed(true)}
             />
@@ -568,9 +575,9 @@ const AttachmentItem: React.FC<{
     category === 'folder' && !isFolderReference ? undefined : category,
     t.attachmentPreview,
   );
-  const displayName = displayAttachment.name.includes('/')
+  const displayName = screenshotName ?? (displayAttachment.name.includes('/')
     ? displayAttachment.name.split('/').pop() || displayAttachment.name
-    : getAttachmentDisplayName(displayAttachment.name);
+    : getAttachmentDisplayName(displayAttachment.name));
 
   return (
     <div className="flex max-w-[200px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-700/60 px-3 py-2">

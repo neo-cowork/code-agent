@@ -24,6 +24,9 @@ interface Harness {
   handleSyncMessage(a: string, m: ChannelMessage, o: unknown, att: undefined, cb: ChannelResponseCallback): Promise<void>;
   channelSessions: Map<string, string>;
   busyHintedSessions: Set<string>;
+  hintBusySession(accountId: string, message: ChannelMessage, sessionKey: string): Promise<void>;
+  isSessionProcessing(sessionId: string): boolean;
+  channelManager: { getAccount(): undefined; getResponseCallback(): ChannelResponseCallback };
   getSessionKey(accountId: string, message: ChannelMessage): string;
 }
 
@@ -117,6 +120,33 @@ describe('N-CHANNEL-REPLY-BREVITY', () => {
   it('③ guest runs get no ack (final only)', async () => {
     const { sendText } = await runSync('guest reply', [], { ingressAuth: 'guest' });
     expect(sendText.mock.calls.map((call) => (call as unknown[])[0])).toEqual(['guest reply']);
+  });
+
+  it.each([
+    ['zh', '正在处理上一条，发「停」可以中止；这条会在上一条做完后接着处理'],
+    ['en', 'Still working on your previous message. Send "stop" to cancel it. This one will be handled right after it finishes.'],
+  ])('%s busy continuation sends only one hint and the final reply, without a start ack', async (language, hint) => {
+    const sendText = vi.fn(async (_text: string) => ({ success: true }));
+    const cb: ChannelResponseCallback = { sendText };
+    const configService = { getSettings: () => ({ ui: { language } }) };
+    const bridge = new ChannelAgentBridge({ configService: configService as never }) as unknown as Harness;
+    bridge.channelManager = { getAccount: () => undefined, getResponseCallback: () => cb };
+    const key = bridge.getSessionKey('acc', message);
+    bridge.channelSessions.set(key, 'sess-busy');
+    bridge.isSessionProcessing = (id) => id === 'sess-busy';
+    const followUp = { ...message, id: 'm2', content: 'also make a list' };
+    const followUpKey = bridge.getSessionKey('acc', followUp);
+    await bridge.hintBusySession('acc', followUp, followUpKey);
+    await bridge.hintBusySession('acc', followUp, followUpKey);
+    expect(sendText.mock.calls.map(([text]) => text)).toEqual([hint]);
+
+    const orchestrator = {
+      getMessages: vi.fn().mockReturnValueOnce([]).mockReturnValueOnce([{ role: 'assistant', content: 'later' }]),
+      sendMessage: vi.fn(async () => undefined),
+    };
+    await bridge.handleSyncMessage('acc', followUp, orchestrator, undefined, cb);
+    expect(sendText).toHaveBeenCalledTimes(2);
+    expect(sendText.mock.calls.map(([text]) => text)).toEqual([hint, 'later']);
   });
 
   it('③ a turn that just sent the busy hint gets no ack', async () => {

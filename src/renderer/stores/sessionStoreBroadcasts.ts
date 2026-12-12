@@ -2,7 +2,10 @@
 
 import type { Session, SessionStatus } from '@shared/contract';
 import type { BackgroundTaskUpdateEvent } from '@shared/contract/sessionState';
-import { IPC_CHANNELS, type SessionStatusUpdateEvent, type SessionUpdatedEvent } from '@shared/ipc';
+import type { CloudQueueSnapshot } from '@shared/ipc/schemas/cloudQueue';
+import { useCloudQueueStore } from './cloudQueueStore';
+import { useServerConnectionStore } from './serverConnectionStore';
+import { IPC_CHANNELS, IPC_DOMAINS, type SessionStatusUpdateEvent, type SessionUpdatedEvent } from '@shared/ipc';
 import ipcService from '../services/ipcService';
 import { isStreamRecoveryMessage, isTerminalRecoverySessionStatus } from '../utils/streamRecoveryMessage';
 import { useAppStore } from './appStore';
@@ -120,6 +123,33 @@ export async function bindInitializedSessionBroadcasts(
     useStatusStore.getState().setGitInfo(event.branch, useStatusStore.getState().workingDirectory);
     useStatusStore.getState().setGitChanges(event.changes);
   });
+
+  // A push or account change supersedes any outstanding read.
+  let revision = 0;
+  const replace = useCloudQueueStore.getState().replace;
+  const hydrate = async () => {
+    const request = ++revision;
+    try {
+      const rows = await ipcService.invokeDomain<CloudQueueSnapshot>(IPC_DOMAINS.CLOUD_QUEUE, 'snapshot');
+      if (request === revision) replace(rows);
+    } catch {
+      // The next stream connection refreshes the snapshot.
+    }
+  };
+  ipcService.on(IPC_CHANNELS.CLOUD_QUEUE_CHANGED, (rows) => {
+    revision++;
+    replace(rows);
+  });
+  ipcService.on(IPC_CHANNELS.AUTH_EVENT, ({ type }) => {
+    if (type !== 'signed_out' && type !== 'signed_in') return;
+    revision++;
+    replace([]);
+    if (type === 'signed_in') void hydrate();
+  });
+  useServerConnectionStore.subscribe((state, previous) => {
+    if (state.eventStreamRevision !== previous.eventStreamRevision) void hydrate();
+  });
+  void hydrate();
 
   try {
     const backgroundSessions = await ipcService.invoke(IPC_CHANNELS.BACKGROUND_GET_TASKS);

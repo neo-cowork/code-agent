@@ -47,6 +47,10 @@ vi.mock('../../../src/host/task/TaskManager', async (importOriginal) => ({
   getTaskManager: () => singletonTaskManagerHolder.manager,
 }));
 
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../src/shared/constants';
+import { getKeptBrowserRegistry } from '../../../src/host/services/surfaceExecution/keptBrowserRegistry';
+import { notificationService } from '../../../src/host/services/infra/notificationService';
+
 const PROJECT_SCOPE = createWorkspaceScope('project-session-a', [{
   sourceId: 'source-session-a',
   path: '/tmp/session-a-project',
@@ -90,6 +94,49 @@ describe('SessionCommandCenter', () => {
   beforeEach(() => {
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
+  });
+
+  it.each([true, false])('settles a parked handoff and clears its waiting marker on claim=%s', async (claim) => {
+    const manager = new FakeTaskManager();
+    const result = vi.fn();
+    const wake = vi.fn();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: result, wakeForegroundBrain: wake,
+    });
+    const notify = vi.spyOn(notificationService, 'notifyNeedsInput').mockImplementation(() => {});
+    const retract = vi.spyOn(notificationService, 'retractNeedsInput').mockImplementation(() => {});
+    const registry = getKeptBrowserRegistry();
+    const sessionId = 'session-a';
+    const serviceKey = 'browser-handoff-integration';
+    let browserClosed: ((reason: string) => void) | undefined;
+    try {
+      const spawned = await center.spawn(input(1));
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      registry.register({
+        conversationId: sessionId, serviceKey, url: 'http://example.test/login', title: 'Login', reason: 'takeover',
+        browserService: { listTabs: () => [{}], onSessionChanged: (listener) => { browserClosed = listener; return undefined; } },
+      });
+      manager.emitTask({ type: 'task_waiting_for_user', sessionId, data: {
+        taskId: spawned.task.id, serviceKey, detail: 'The browser is yours — finish there, then press Continue',
+      } });
+      const readTask = () => getBackgroundTaskLedger().getTask(spawned.task.id);
+      expect(readTask()?.failure?.reason).toBe(BACKGROUND_TASK_BROWSER_TAKEOVER);
+      await vi.waitFor(() => expect(wake).toHaveBeenCalledWith(expect.objectContaining({ browserTakeoverWaiting: true }), 'completed'));
+      expect(result).toHaveBeenCalledWith(expect.objectContaining({ browserTakeoverWaiting: true }), 'completed');
+      expect(result.mock.calls[0]?.[0].stopped).toBeUndefined();
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: 'browser-takeover:session-a', tool: 'Browser' }));
+      expect(registry.consumeTakeoverPark(sessionId, 'some-other-browser')).toBe(false);
+      if (claim) expect(registry.consumeTakeoverPark(sessionId, serviceKey)).toBe(true);
+      else browserClosed?.('close');
+      expect(readTask()?.status).toBe(claim ? 'completed' : 'cancelled');
+      expect(readTask()?.failure?.reason).toBeUndefined();
+      expect(retract).toHaveBeenCalledWith('browser-takeover:session-a', { reusable: true });
+    } finally {
+      registry.markClosed(sessionId, serviceKey);
+      notify.mockRestore();
+      retract.mockRestore();
+      center.dispose();
+    }
   });
 
   it('projects the new-message withdrawal reason on the cancelled task', async () => {

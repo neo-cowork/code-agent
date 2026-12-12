@@ -48,6 +48,7 @@ import { getRoleToolCapabilities } from '../../../utils/roleToolCapabilities';
 import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
+import { localizeSteerInterruptionTail } from '../../../utils/localizeSteerInterruptionTail';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { resolveRecoveryInterruptionReason } from '../../../utils/streamRecoveryMessage';
 import { useAppStore } from '../../../stores/appStore';
@@ -312,8 +313,8 @@ const UserNode: React.FC<{
                     onClick={() => onRewind(messageId, displayContent)}
                     disabled={rewindDisabled}
                     className="mt-1 flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 opacity-0 pointer-events-none transition-colors group-hover/user-prompt:opacity-100 group-hover/user-prompt:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-hidden hover:text-zinc-200 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:text-zinc-600 disabled:hover:bg-transparent"
-                    title={rewindDisabled ? '会话运行中，暂不能回退' : '回到这条提示词'}
-                    aria-label="回到这条提示词"
+                    title={rewindDisabled ? t.turnCard.rewindPromptUnavailable : t.turnCard.rewindPrompt}
+                    aria-label={t.turnCard.rewindPrompt}
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                   </button>
@@ -420,8 +421,9 @@ const AssistantTextNode: React.FC<{
   const preannounceCopy = preannounce?.title
     ? interpolate(t.backgroundPanel.preannounce.named, { title: preannounce.title })
     : t.backgroundPanel.preannounce.generic;
-  const localizedContent = preannounce?.text && node.content.startsWith(preannounce.text)
+  const preannouncedContent = preannounce?.text && node.content.startsWith(preannounce.text)
     ? preannounceCopy + node.content.slice(preannounce.text.length) : node.content;
+  const localizedContent = localizeSteerInterruptionTail(preannouncedContent, t.steerInterruptionTail);
   const automationType = node.metadata?.automation?.automationType;
   const protocol = node.metadata?.wakeRationale || automationType === 'role_wake'
     ? 'wake' : automationType === 'cron' ? 'cron' : undefined;
