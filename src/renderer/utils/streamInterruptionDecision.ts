@@ -1,6 +1,14 @@
 import type { Message, StreamRecoverySnapshot } from '@shared/contract';
-import { deriveStreamInterruptionReason } from './streamInterruptionPresentation';
+import type { StreamingMessageDelta } from '../stores/streamingMessageAccumulatorStore';
+import { deriveStreamInterruptionReason, stripStreamBreakMarker } from './streamInterruptionPresentation';
 import { getStreamRecoveryTurnEnd } from './streamRecoveryMessage';
+import { PROTOCOL_MARKERS } from './stoppedPartialYield';
+import { isToolResultEcho } from './toolResultEcho';
+
+export function hasInterruptedReplyBody(content: string): boolean {
+  const body = stripStreamBreakMarker(content).replace(PROTOCOL_MARKERS, '').trim();
+  return body !== '' && !isToolResultEcho(body);
+}
 
 /**
  * 中断决策槽只在流真正断掉时出现。
@@ -13,18 +21,27 @@ export function deriveStreamInterruptionDecision(
   retryMessage: Message | null,
   isLiveTurn: boolean,
   messages: Message[] = [],
-): { snapshot: StreamRecoverySnapshot; retryMessage: Message } | null {
+  visibleDeltas: Readonly<Record<string, Pick<StreamingMessageDelta, 'contentDelta'>>> = {},
+): { snapshot: StreamRecoverySnapshot; retryMessage: Message; hasPartialText: boolean } | null {
   if (isLiveTurn) return null;
   if (!streamSnapshot || !retryMessage) return null;
+  const turnEnd = getStreamRecoveryTurnEnd(messages, streamSnapshot);
+  const throughTurn = messages.slice(0, turnEnd);
+  const userIndex = throughTurn.findIndex((message) => message.id === retryMessage.id);
+  // The recovery payload can predate both the visible delta and the Stop commit.
+  const hasPartialText = hasInterruptedReplyBody(streamSnapshot.content)
+    || (userIndex >= 0 && throughTurn.slice(userIndex + 1).some((message) => (
+      message.role === 'assistant' && !message.isMeta && message.visibility !== 'rewound'
+      && (message.metadata?.correlation?.turnId ?? message.id) === streamSnapshot.turnId
+      && hasInterruptedReplyBody(message.content + (visibleDeltas[message.id]?.contentDelta ?? ''))
+    )));
   return {
     snapshot: {
       ...streamSnapshot,
       interruptionReason: streamSnapshot.interruptionReason
-        ?? deriveStreamInterruptionReason(
-          messages.slice(0, getStreamRecoveryTurnEnd(messages, streamSnapshot)),
-          streamSnapshot.turnId,
-        ),
+        ?? deriveStreamInterruptionReason(throughTurn, streamSnapshot.turnId),
     },
     retryMessage,
+    hasPartialText,
   };
 }
