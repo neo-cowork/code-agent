@@ -248,6 +248,23 @@ export function readCuaWindowSecureField(
 /** 可被点击的角色（索引行 = 带 AX action；这里再剔除输入框/静态文本等不会被「点下去就办事」的角色）。 */
 const CLICKABLE_ROLE = /^ax(button|link|menuitem|menubutton|popupbutton|checkbox|radiobutton|cell|row|toolbarbutton)$/i;
 
+/** 文本输入框角色（驱动 0.14.2 把原生密码框 NSSecureTextField 也报成 AXTextField）。 */
+const TEXT_INPUT_ROLE = /^ax(textfield|securetextfield|textarea|combobox)$/i;
+
+/** 目标窗口的元素缓存：pid+window_id 都在时只看该窗口；只带 pid 时并集该 pid 的所有缓存窗口。 */
+function cachedWindowElements(args: { pid?: unknown; window_id?: unknown }): Array<Map<number, AxElement>> {
+  if (typeof args.pid !== 'number') return [];
+  if (typeof args.window_id === 'number') {
+    const hit = windowElements.get(`${args.pid}:${args.window_id}`);
+    return hit ? [hit] : [];
+  }
+  const windows: Array<Map<number, AxElement>> = [];
+  for (const [key, value] of windowElements) {
+    if (key.startsWith(`${args.pid}:`)) windows.push(value);
+  }
+  return windows;
+}
+
 /**
  * 点击类敏感判定的只读查找（ADR-088 二期）：目标元素的 role/label（需 element_index），
  * 以及目标窗口最新快照里带 label 的可点击行（像素点击的窗口级兜底用）。
@@ -257,16 +274,7 @@ const CLICKABLE_ROLE = /^ax(button|link|menuitem|menubutton|popupbutton|checkbox
 export function readCuaClickTargets(
   args: { pid?: unknown; window_id?: unknown; element_index?: unknown },
 ): { target?: { role: string; label?: string }; clickables: Array<{ role: string; label: string }> } | null {
-  if (typeof args.pid !== 'number') return null;
-  const windows: Array<Map<number, AxElement>> = [];
-  if (typeof args.window_id === 'number') {
-    const hit = windowElements.get(`${args.pid}:${args.window_id}`);
-    if (hit) windows.push(hit);
-  } else {
-    for (const [key, value] of windowElements) {
-      if (key.startsWith(`${args.pid}:`)) windows.push(value);
-    }
-  }
+  const windows = cachedWindowElements(args);
   if (windows.length === 0) return null;
   const idx = args.element_index;
   const target = typeof idx === 'number' && windows.length === 1 ? windows[0].get(idx) : undefined;
@@ -277,6 +285,25 @@ export function readCuaClickTargets(
     }
   }
   return { ...(target ? { target } : {}), clickables };
+}
+
+/**
+ * 隐式目标输入的窗口级只读查找（ADR-088 二期输入类）：目标窗口最新快照里带 label 的文本输入框。
+ * 不带 element_index 的按键 / 粘贴 / 输入落在 pid 当前焦点，驱动 0.14.2 既不报焦点也不报 subrole，
+ * 落点框不可知，只能看窗口里有哪些输入框。返回 null = 没有任何缓存快照（无信号）。
+ */
+export function readCuaInputFields(
+  args: { pid?: unknown; window_id?: unknown },
+): Array<{ role: string; label: string }> | null {
+  const windows = cachedWindowElements(args);
+  if (windows.length === 0) return null;
+  const inputs: Array<{ role: string; label: string }> = [];
+  for (const elements of windows) {
+    for (const el of elements.values()) {
+      if (el.label && TEXT_INPUT_ROLE.test(el.role)) inputs.push({ role: el.role, label: el.label });
+    }
+  }
+  return inputs;
 }
 
 function lookupElement(args: Record<string, unknown>): AxElement | undefined {
