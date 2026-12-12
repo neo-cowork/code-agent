@@ -200,8 +200,8 @@ export const VOICE_INTERRUPT_SUBSTANTIVE_SPEECH_MS = 700;
 export const VOICE_FALSE_INTERRUPTION_TIMEOUT_MS = 2_000;
 
 /**
- * 反悔窗从用户停口才起算；上游漏发 speech_stopped 时，hold 最多停这么久就恢复，
- * 免得旧回答一直停着。按一句长追问留足余量。
+ * 反悔窗从用户停口才起算；上游漏发 speech_stopped 时，从最后一次出字（partial）起
+ * 最多再停这么久就恢复，免得旧回答一直停着。
  */
 export const VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS = 15_000;
 
