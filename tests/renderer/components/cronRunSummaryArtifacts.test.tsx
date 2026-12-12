@@ -29,11 +29,11 @@ describe('cron summary artifacts use host settlement', () => {
     expect(screen.getByTestId('cron-run-summary').textContent).toContain('summary.md');
     expect(screen.getByTestId('cron-run-summary').textContent).not.toContain('notes.md');
   });
-  it('does not briefly expose unvalidated model artifacts while settlement is loading', () => {
+  it('does not briefly expose unvalidated model artifacts while settlement is loading', async () => {
     showRun('execution');
     render(<CronRunMessageFrame sessionId="run" source={source} renderSlice={(text) => text} />);
     expect(screen.queryByTestId('cron-artifact-open')).toBeNull();
-    expect(screen.getByTestId('cron-run-summary').textContent).toContain('Weekly report');
+    expect(await screen.findByText('Weekly report')).toBeTruthy();
   });
   it('retains historical message artifacts without a linked execution', () => {
     showRun();
