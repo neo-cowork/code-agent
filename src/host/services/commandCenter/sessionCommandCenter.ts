@@ -5,7 +5,7 @@ import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../s
 import { settleBackgroundOnTaskComplete } from '../../task/backgroundTaskTerminal';
 import { settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { resolveBackgroundRunSettlement } from '../../session/backgroundRunSettlement';
-import { backgroundChildAdmitted, backgroundChildSettled, backgroundParentOwnsChildNotice } from '../../session/backgroundSettlementHold';
+import { releaseFailedChildWithoutWake, backgroundChildAdmitted, backgroundChildSettled, backgroundParentOwnsChildNotice } from '../../session/backgroundSettlementHold';
 import { registerBackgroundRunGrantScope, releaseRunGrantScope } from '../../permissions/runGrantScope';
 import { notificationService } from '../infra/notificationService';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
@@ -991,7 +991,7 @@ export class SessionCommandCenter {
     // Settle the slot synchronously so a retry cannot reuse an already terminal task.
     // Only then release any waiting parent.
     const startable = this.ledger(task.sessionId).settle(task.id, status);
-    if (!backgroundChildSettled(task) && trackedDelete && status === 'completed' && !task.browserTakeoverWaiting) {
+    if (!backgroundChildSettled(task, status) && trackedDelete && status === 'completed' && !task.browserTakeoverWaiting) {
       void settleBackgroundOnTaskComplete(task.sessionId, task.id, {}, () => (
         this.manager.getSessionState(task.sessionId).status === 'running' || this.manager.hasActivePrimaryRun(task.sessionId)
       )).catch((error: unknown) => {
@@ -1047,6 +1047,7 @@ export class SessionCommandCenter {
     } else {
       wakeSkipped = '';
       void Promise.resolve(this.wakeForegroundBrain(task, status)).catch((error) => {
+        releaseFailedChildWithoutWake(task.sessionId, task.id);
         logger.warn('Failed to wake text foreground brain after task settlement', {
           taskId: task.id,
           message: error instanceof Error ? error.message : String(error),
@@ -1055,6 +1056,7 @@ export class SessionCommandCenter {
     }
     // No wake will report this child, so the banner it withheld for one is settled here.
     if (wakeSkipped && !task.browserTakeoverWaiting) {
+      releaseFailedChildWithoutWake(task.sessionId, task.id);
       void settleWakeCompletionNotice({
         sessionId: task.sessionId,
         taskId: task.id,

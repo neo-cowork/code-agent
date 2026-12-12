@@ -86,6 +86,50 @@ describe('NativeVoiceAudioPipeline', () => {
     await vi.waitFor(() => expect(mocks.control).toHaveBeenCalledWith('unmute'));
   });
 
+  it('插话压低、判出打断暂停、确认清空：按发出的先后到达原生端，前一条没回来也不插队', async () => {
+    const pipeline = new NativeVoiceAudioPipeline({ onFrame: vi.fn() });
+    await pipeline.start();
+    await vi.waitFor(() => expect(mocks.control).toHaveBeenCalled());
+    mocks.control.mockClear();
+    let releaseFirst = (): void => {};
+    mocks.control.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+      releaseFirst = () => resolve(true);
+    }));
+
+    pipeline.duckPlayback(true);
+    pipeline.pausePlayback();
+    pipeline.clearPlayback();
+    await vi.waitFor(() => expect(mocks.control).toHaveBeenCalledTimes(1));
+    expect(mocks.control).toHaveBeenLastCalledWith('duck');
+    releaseFirst();
+    await vi.waitFor(() => expect(mocks.control).toHaveBeenCalledTimes(3));
+    expect(mocks.control.mock.calls.map(([command]) => command)).toEqual(['duck', 'pause', 'clear']);
+
+    pipeline.resumePlayback();
+    pipeline.duckPlayback(false);
+    await vi.waitFor(() => expect(mocks.control).toHaveBeenCalledTimes(5));
+    expect(mocks.control.mock.calls.slice(3).map(([command]) => command)).toEqual(['resume', 'unduck']);
+  });
+
+  it('清空还没到原生端时来的新回答音频，要等清空完成再写，不被一起清掉', async () => {
+    const pipeline = new NativeVoiceAudioPipeline({ onFrame: vi.fn() });
+    await pipeline.start();
+    await vi.waitFor(() => expect(mocks.control).toHaveBeenCalled());
+    let releaseClear = (): void => {};
+    mocks.control.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+      releaseClear = () => resolve(true);
+    }));
+    mocks.writePlayback.mockClear();
+
+    pipeline.clearPlayback();
+    pipeline.enqueuePlayback(new Int16Array([1, 2, 3]));
+    await vi.waitFor(() => expect(mocks.control).toHaveBeenLastCalledWith('clear'));
+    await Promise.resolve();
+    expect(mocks.writePlayback).not.toHaveBeenCalled();
+    releaseClear();
+    await vi.waitFor(() => expect(mocks.writePlayback).toHaveBeenCalledTimes(1));
+  });
+
   it('sidecar 中途失败会 fail-loud 通知上层并在 stop 时解绑事件', async () => {
     const onError = vi.fn();
     const pipeline = new NativeVoiceAudioPipeline({ onFrame: vi.fn(), onError });

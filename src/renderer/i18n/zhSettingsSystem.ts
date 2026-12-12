@@ -394,6 +394,7 @@ export const zhSettingsSystem = {
         transcriptionEngineMissingManual: '可以录音，但暂时无法把语音转成文字：未检测到转写引擎。配置后请点「重新检查」。',
         transcriptionEngineMissingManualRecordingBlocked: '暂时无法把语音转成文字：未检测到转写引擎。配置后请点「重新检查」。',
         transcriptionModelMissing: '暂时无法把语音转成文字：转写程序已装好，还缺语音模型。请点「一键准备」自动下载，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
+        defaultTranscriptionModelAvailable: '点「{action}」下载默认语音模型。',
         transcriptionModelMissingRetry: '还缺语音模型，暂时无法把语音转成文字。请点「重试」继续准备。',
         transcriptionModelMissingManual: '可以录音，但暂时无法把语音转成文字：转写程序已装好，还缺语音模型。下载后请点「重新检查」。',
         transcriptionModelMissingManualRecordingBlocked: '暂时无法把语音转成文字：转写程序已装好，还缺语音模型。下载后请点「重新检查」。',
