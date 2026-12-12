@@ -26,6 +26,10 @@ const WAKE_BANNED_TOOL_NAMES = [
   'delegate_session',
   'delegate_task',
   'spawn_agent',
+  // N-FIX-COMMAND-CENTER-SURFACE-NO-SELFWAKE-TOOLS：自唤醒常驻普通聊天前台，隐藏唤醒轮（没人说话）不得替用户再约一次
+  'sleep_until',
+  'wake_on',
+  'wake_on_event',
 ] as const;
 
 const resolverState = vi.hoisted(() => ({ getDefinition: vi.fn(), execute: vi.fn() }));
@@ -210,7 +214,7 @@ describe('foreground task-result wake', () => {
   it('keeps office-deliverable foreground turns unchanged while the wake face filters their write tools', async () => {
     const officePrompt = 'write report.docx and summary.xlsx for me';
     const foreground = brain.withSessionCommandCenterBrain({ mode: 'normal' }, officePrompt);
-    for (const name of ['Edit', 'Write', 'docx_generate', 'excel_generate', 'DocEdit']) {
+    for (const name of ['Edit', 'Write', 'docx_generate', 'excel_generate', 'DocEdit', 'sleep_until', 'wake_on', 'wake_on_event']) {
       expect(foreground.allowedToolNames).toContain(name);
     }
 
