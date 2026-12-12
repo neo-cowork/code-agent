@@ -197,20 +197,35 @@ describe('speakerEmbedding 前置缺失的可观测性', () => {
     expect(getVoiceprintRuntimeStatus().modelReady).toBe(true);
   });
 
-  it('createSpeakerEmbedder 遇到损坏模型文件 → warn 标明 modelState 为 invalid（区分未下载 missing）', async () => {
+  it('createSpeakerEmbedder 遇到损坏模型文件 → warn 写明模型文件校验失败（modelState 为 invalid，不是缺失）', async () => {
     expect(await createSpeakerEmbedder()).toBeNull();
-    const [, missingDetail] = warn.mock.calls[0] as [string, Record<string, unknown>];
+    const [missingMessage, missingDetail] = warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(missingMessage).toBe('voiceprint disabled: prerequisite missing');
     expect(missingDetail.modelState).toBe('missing');
+    expect(String(missingDetail.hint)).toContain('声纹模型未下载');
 
     warn.mockClear();
     const half = fixture.bytes.subarray(0, Math.floor(fixture.bytes.length / 2));
     writeModelBytes(half);
     expect(await createSpeakerEmbedder()).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
-    const [message, corruptDetail] = warn.mock.calls[0] as [string, Record<string, unknown>];
-    expect(message).toContain('prerequisite missing');
+    const [corruptMessage, corruptDetail] = warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(corruptMessage).toBe('voiceprint disabled: model file failed verification');
+    expect(corruptMessage).not.toContain('missing');
     expect(corruptDetail.modelReady).toBe(false);
     expect(corruptDetail.modelState).toBe('invalid');
+    expect(String(corruptDetail.reason)).toContain('size mismatch');
+    expect(String(corruptDetail.hint)).toContain('failed size/SHA256 verification');
+    expect(String(corruptDetail.hint)).not.toContain('未下载');
+
+    warn.mockClear();
+    writeModelBytes(Buffer.alloc(fixture.bytes.length, 0x55));
+    expect(await createSpeakerEmbedder()).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    const [tamperedMessage, tamperedDetail] = warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(tamperedMessage).toBe('voiceprint disabled: model file failed verification');
+    expect(tamperedDetail.modelState).toBe('invalid');
+    expect(tamperedDetail.reason).toBe('sha256 mismatch');
   });
 
   it('prepareVoiceprintPrerequisites 遇到损坏模型文件 → 先删除损坏件再重新下载并落盘通过校验', async () => {

@@ -92,11 +92,18 @@ function isValidVoiceprintModelFile(filePath: string | null): filePath is string
   return valid;
 }
 
-function getUnusableVoiceprintModelState(): 'missing' | 'invalid' {
-  if (fs.existsSync(getDownloadedVoiceprintModelPath())) return 'invalid';
+function inspectUnusableVoiceprintModel():
+  | { modelState: 'missing' }
+  | { modelState: 'invalid'; reason: string } {
+  const downloaded = getDownloadedVoiceprintModelPath();
+  if (fs.existsSync(downloaded)) {
+    return { modelState: 'invalid', reason: describeInvalidModelReason(downloaded) };
+  }
   const bundled = getBundledVoiceprintModelPath();
-  if (bundled !== null && fs.existsSync(bundled)) return 'invalid';
-  return 'missing';
+  if (bundled !== null && fs.existsSync(bundled)) {
+    return { modelState: 'invalid', reason: describeInvalidModelReason(bundled) };
+  }
+  return { modelState: 'missing' };
 }
 
 function describeInvalidModelReason(filePath: string): string {
@@ -155,10 +162,21 @@ export async function createSpeakerEmbedder(): Promise<SpeakerEmbedder | null> {
   const runtime = modelPath ? loadOrtRuntimeForModule(__dirname) : { ort: null, attempts: [] };
   const ort = runtime.ort;
   if (!modelPath || !ort) {
+    const unusableModel = modelPath === null ? inspectUnusableVoiceprintModel() : null;
+    if (unusableModel?.modelState === 'invalid') {
+      logger.warn('voiceprint disabled: model file failed verification', {
+        modelReady: false,
+        runtimeReady: false,
+        modelState: 'invalid',
+        reason: unusableModel.reason,
+        hint: 'voiceprint model file present on disk but failed size/SHA256 verification; re-download voiceprint component in Settings',
+      });
+      return null;
+    }
     logger.warn('voiceprint disabled: prerequisite missing', {
       modelReady: modelPath !== null,
       runtimeReady: ort !== null,
-      ...(modelPath === null ? { modelState: getUnusableVoiceprintModelState() } : {}),
+      ...(unusableModel ? { modelState: unusableModel.modelState } : {}),
       hint: modelPath === null
         ? '声纹模型未下载：设置 → 语音 → 声纹身份 → 下载声纹组件'
         : '本地推理运行时缺失（onnxruntime 按需资产未安装）',
