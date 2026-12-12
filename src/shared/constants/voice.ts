@@ -215,7 +215,7 @@ export const VOICE_INTERJECTION_DUCK_GAIN = 0.25;
 export const VOICE_INTERJECTION_DUCK_TIME_CONSTANT_S = 0.05;
 
 /**
- * 插话判官（Jev）等待上限。判官判的时候助手播放已在 renderer 暂停，等太久用户会以为卡了；
+ * 插话判官（Jev）等待上限。判官判的时候助手播放在 renderer 被压低音量，等太久插话的人会一直听到它小声在说；
  * 超时就按规则层结论走。实测单次 200–400ms，冷启动 1.2–1.5s。
  */
 export const VOICE_INTERRUPT_JEV_TIMEOUT_MS = 1_500;
