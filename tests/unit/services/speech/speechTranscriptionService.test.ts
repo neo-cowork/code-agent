@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SPEECH_INPUT_SETTINGS, type SpeechInputSettings } from '../../../../src/shared/contract';
@@ -19,6 +20,16 @@ const { execFileMock, getConfigServiceMock, transcribeWithWhisperCppMock, groqCr
 vi.mock('child_process', () => ({
   execFile: execFileMock,
 }));
+
+// 「本机缺件」那组测试跑真实 transcribeWithWhisperCpp：模型查找是真的（CODE_AGENT_HOME 指向空目录），
+// 只有「装没装 whisper 程序」由夹具决定——CI 和开发机的 Homebrew 目录不可控。
+const { findWhisperBinaryMock } = vi.hoisted(() => ({ findWhisperBinaryMock: vi.fn<() => string | null>() }));
+vi.mock('../../../../src/host/services/media/whisperBinary', async () => {
+  const actual = await vi.importActual<typeof import('../../../../src/host/services/media/whisperBinary')>(
+    '../../../../src/host/services/media/whisperBinary',
+  );
+  return { ...actual, findWhisperBinary: findWhisperBinaryMock };
+});
 
 vi.mock('../../../../src/host/services/infra/logger', () => ({
   createLogger: () => loggerMock,
@@ -479,7 +490,9 @@ describe('SpeechTranscriptionService', () => {
       getApiKey: () => undefined,
     });
     transcribeWithWhisperCppMock.mockRejectedValue(
-      new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'whisper-cpp 未安装'),
+      new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'Local transcription is not set up: transcription program missing', {
+        missingComponent: 'transcription-program',
+      }),
     );
     const service = new SpeechTranscriptionService();
 
@@ -492,8 +505,33 @@ describe('SpeechTranscriptionService', () => {
     expect(result.success).toBe(false);
     expect(result.code).toBe('SPEECH_NO_CHANNEL');
     expect(result.recoverable).toBe(false);
-    expect(result.error).toContain('whisper-cpp 未安装');
+    // 两条通道都点名：本地缺的那一件走结构化字段（renderer 据此给「去准备」），云端缺 key 写在消息里。
+    expect(result.missingComponent).toBe('transcription-program');
+    expect(result.error).toContain('local transcription is not set up');
     expect(result.error).toContain('Groq API Key');
+  });
+
+  it('local-first 本地不是缺件而是跑砸、又没配 Groq key：不贴本地原始报错，消息保持本地化（renderer 不误判成网络）', async () => {
+    getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(),
+      getSettings: () => ({ speech: { ...DEFAULT_SPEECH_INPUT_SETTINGS, mode: 'local-first' } }),
+      getApiKey: () => undefined,
+    });
+    const rawLocalFailure = '音频转换失败: Command failed: ffmpeg -i /Users/someone/tmp/speech_1.webm';
+    transcribeWithWhisperCppMock.mockRejectedValue(new LocalSpeechTranscriptionError('UNKNOWN', rawLocalFailure));
+    const service = new SpeechTranscriptionService();
+
+    const result = await service.transcribe({
+      audioData: makeAudioData(),
+      mimeType: 'audio/webm',
+      source: 'composer',
+    });
+
+    expect(result.code).toBe('SPEECH_NO_CHANNEL');
+    expect(result.missingComponent).toBeUndefined();
+    expect(result.error).toContain('本地识别不可用');
+    expect(result.error).toContain('Groq API Key');
+    expect(result.error).not.toContain(rawLocalFailure);
+    expect(result.error).not.toContain('/Users/');
   });
 
   it('keeps the temp audio path on recoverable local-only failure when configured', async () => {
@@ -549,6 +587,67 @@ describe('SpeechTranscriptionService', () => {
 
     expect(cleared.deletedFiles).toBeGreaterThanOrEqual(1);
     expect(fs.existsSync(result.audioPath)).toBe(false);
+  });
+});
+
+describe('本机缺语音模型（真实 transcribeWithWhisperCpp）', () => {
+  const FORBIDDEN_IN_MESSAGE = /curl|brew|huggingface|https?:\/\/|\/Users\/|~\/|[一-鿿]/;
+  let tempHome: string;
+
+  beforeEach(async () => {
+    tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-speech-missing-model-home-'));
+    vi.stubEnv('CODE_AGENT_HOME', tempHome);
+    findWhisperBinaryMock.mockReturnValue(path.join(tempHome, 'whisper-cli'));
+    const actual = await vi.importActual<typeof import('../../../../src/host/services/media/whisperCppTranscriber')>(
+      '../../../../src/host/services/media/whisperCppTranscriber',
+    );
+    transcribeWithWhisperCppMock.mockImplementation(actual.transcribeWithWhisperCpp);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  });
+
+  it('仅本地：稳定码 NOT_INITIALIZED + missingComponent=speech-model，消息不带 curl、链接、路径和中文', async () => {
+    configureSpeech({ mode: 'local-only', preserveAudioOnFailure: false });
+    const service = new SpeechTranscriptionService();
+
+    const result = await service.transcribe({ audioData: makeAudioData(), mimeType: 'audio/webm', source: 'composer' });
+
+    expect(result).toMatchObject({
+      success: false,
+      code: 'NOT_INITIALIZED',
+      missingComponent: 'speech-model',
+      recoverable: true,
+    });
+    expect(result.error).not.toMatch(FORBIDDEN_IN_MESSAGE);
+    expect(result.error).not.toContain(tempHome);
+    // 结果日志带上结构化字段，排查时一眼看出缺的是哪一件。
+    expect(loggerMock.info).toHaveBeenCalledWith(
+      'Speech transcription result',
+      expect.objectContaining({ code: 'NOT_INITIALIZED', missingComponent: 'speech-model' }),
+    );
+  });
+
+  it('本地优先且没配 Groq key：SPEECH_NO_CHANNEL 带上 missingComponent，不再贴本地原始报错', async () => {
+    getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(),
+      getSettings: () => ({ speech: { ...DEFAULT_SPEECH_INPUT_SETTINGS, mode: 'local-first', preserveAudioOnFailure: false } }),
+      getApiKey: () => undefined,
+    });
+    const service = new SpeechTranscriptionService();
+
+    const result = await service.transcribe({ audioData: makeAudioData(), mimeType: 'audio/webm', source: 'composer' });
+
+    expect(result).toMatchObject({
+      success: false,
+      code: 'SPEECH_NO_CHANNEL',
+      missingComponent: 'speech-model',
+      recoverable: false,
+    });
+    expect(result.error).not.toMatch(FORBIDDEN_IN_MESSAGE);
+    expect(result.error).not.toContain(tempHome);
+    expect(groqCreateMock).not.toHaveBeenCalled();
   });
 });
 

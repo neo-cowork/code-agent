@@ -79,6 +79,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   const { t } = useI18n();
   const v = t.voiceInputButton;
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
+  const setShowDesktopPanel = useAppStore((s) => s.setShowDesktopPanel);
   const {
     status,
     duration,
@@ -92,6 +93,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
     clearError,
     error,
     errorCode,
+    missingComponent,
     silenceWarning,
   } = voice;
 
@@ -99,26 +101,38 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   const isTranscribing = status === 'transcribing';
   // 错误分类（现象 8）：host 会把 TLS/网络失败也塞进 SPEECH_NO_CHANNEL，
   // 不能按 code 直接给「去设置」。分类细则见 utils/voiceInputError。
-  const errorKind = classifyVoiceInputError(errorCode, error);
+  const errorKind = classifyVoiceInputError(errorCode, error, missingComponent);
+  // 本机缺件：host 只给结构化 missingComponent，人话按缺的那一件取 i18n。
+  const localSetupError =
+    missingComponent === 'ffmpeg'
+      ? v.localMissingFfmpeg
+      : missingComponent === 'transcription-program'
+        ? v.localMissingProgram
+        : v.localMissingModel;
   // 主文案只放本地化人话；裸英文技术串只留在 tooltip（title），不占主文案。
   const displayError =
-    errorKind === 'network'
-      ? v.networkError
-      : errorKind === 'unknown'
-        ? v.genericError
-        : error;
+    errorKind === 'local-setup'
+      ? localSetupError
+      : errorKind === 'network'
+        ? v.networkError
+        : errorKind === 'unknown'
+          ? v.genericError
+          : error;
   // 错误卡只留一个「去解决」的落点，落到哪由错误分类决定：麦克风权限 → 系统设置；
-  // 配置问题 → 语音输入设置；网络/未知 → 重试（默认档，绝不掉进「去配置」）。
+  // 缺转写程序/语音模型 → 桌面采集页（它的「一键准备」两样都能补齐）；缺 ffmpeg（应用内装不了，
+  // 只能改用云端）和其余配置问题 → 语音输入设置；网络/未知 → 重试（默认档，绝不掉进「去配置」）。
   const fixAction: { label: string; run: () => void } | null =
     errorKind === 'mic-permission'
       ? { label: v.openSettingsButton, run: () => void openNativeDesktopSystemSettings('microphone') }
-      : errorKind === 'config'
-        ? { label: v.openVoiceSettingsButton, run: () => { clearError(); openSettingsTab('voiceInput'); } }
-        // 非流式且有 pendingAudio 时沿用下方 hook 的 retry（重转同一段音频），
-        // 这里不再重复给一个重试按钮。
-        : canRetry
-          ? null
-          : { label: v.retryButton, run: () => { clearError(); start(); } };
+      : errorKind === 'local-setup' && missingComponent !== 'ffmpeg'
+        ? { label: v.setUpLocalButton, run: () => { clearError(); setShowDesktopPanel(true); } }
+        : errorKind === 'config' || errorKind === 'local-setup'
+          ? { label: v.openVoiceSettingsButton, run: () => { clearError(); openSettingsTab('voiceInput'); } }
+          // 非流式且有 pendingAudio 时沿用下方 hook 的 retry（重转同一段音频），
+          // 这里不再重复给一个重试按钮。
+          : canRetry
+            ? null
+            : { label: v.retryButton, run: () => { clearError(); start(); } };
   const effectiveSettings = settings ?? DEFAULT_SPEECH_INPUT_SETTINGS;
 
   React.useEffect(() => {
@@ -145,7 +159,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   }
 
   const getTitle = () => {
-    if (error) return `${v.errorTitlePrefix}${error}`;
+    if (error) return `${v.errorTitlePrefix}${errorKind === 'local-setup' ? displayError : error}`;
     if (isTranscribing) return v.transcribingTitle;
     if (isRecording && silenceWarning) return v.silenceWarningTitle;
     if (isRecording) return `${v.recordingTitlePrefix}${formatDuration(duration)}${v.recordingTitleSuffix}`;

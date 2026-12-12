@@ -426,6 +426,10 @@ export const chatInputZh = {
     sendRecordingTitle: '停止录音并发送',
     openSettingsButton: '打开设置',
     openVoiceSettingsButton: '去配置语音转文字',
+    setUpLocalButton: '去准备',
+    localMissingModel: '本机识别还缺语音模型。点「去准备」，在打开的页面点「一键准备」自动下载。', // copy-allow: ticket-specified button label 一键准备
+    localMissingProgram: '本机识别还缺转写程序。点「去准备」，在打开的页面点「一键准备」自动安装。', // copy-allow: ticket-specified button label 一键准备
+    localMissingFfmpeg: '这台电脑暂时没法在本机识别语音：缺少音频转换组件。可点「去配置语音转文字」改用云端识别。',
     networkError: '网络连接失败，请检查网络后重试',
     genericError: '语音转文字失败，请重试',
     retryButton: '重试',
@@ -892,6 +896,10 @@ export const chatInputEn: typeof chatInputZh = {
     sendRecordingTitle: 'Stop recording and send',
     openSettingsButton: 'Open settings',
     openVoiceSettingsButton: 'Set up voice to text',
+    setUpLocalButton: 'Set up',
+    localMissingModel: 'Local recognition is missing its speech model. Click “Set up”, then press “Prepare” on the page that opens to download it.',
+    localMissingProgram: 'Local recognition is missing its transcription program. Click “Set up”, then press “Prepare” on the page that opens to install it.',
+    localMissingFfmpeg: 'Local recognition can’t run on this computer: an audio conversion component is missing. Click “Set up voice to text” to switch to cloud recognition.',
     networkError: 'Network connection failed — check your connection and retry',
     genericError: 'Voice to text failed — please retry',
     retryButton: 'Retry',
