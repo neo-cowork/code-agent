@@ -5,7 +5,7 @@ import { isFallbackEligible } from '../../../src/host/model/providers/retryStrat
 import { ClaudeProvider } from '../../../src/host/model/providers/claudeProvider';
 import { API_VERSIONS, CLAUDE_API_2026_10_21, MODEL } from '../../../src/shared/constants';
 import type { ModelConfig } from '../../../src/shared/contract';
-import type { StreamChunk } from '../../../src/host/model/types';
+import type { ModelMessage, StreamChunk } from '../../../src/host/model/types';
 import { CompressionState } from '../../../src/host/context/compressionState';
 import { ContextHealthService } from '../../../src/host/context/contextHealthService';
 import { assessContextPressure } from '../../../src/host/context/contextPressureController';
@@ -382,10 +382,14 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
     return req;
   }
 
-  async function runLegacyClaude(config: ModelConfig, streaming: boolean) {
+  async function runLegacyClaude(
+    config: ModelConfig,
+    streaming: boolean,
+    messages: ModelMessage[] = [{ role: 'user', content: 'ping' }],
+  ) {
     const streamChunks: StreamChunk[] = [];
     const response = await new ClaudeProvider().inference(
-      [{ role: 'user', content: 'ping' }],
+      messages,
       [],
       config,
       streaming ? (chunk) => { if (typeof chunk !== 'string') streamChunks.push(chunk); } : undefined,
@@ -402,42 +406,54 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
   });
 
   describe('Switch OFF parity (default unset and non-truthy env values)', () => {
+    // Captured through both providers at 6ecd091d6d, the first parent of #4561.
+    function expectPreSwitchWire(req: CapturedWireRequest, body: string, accept = 'application/json, text/plain, */*') {
+      const transportHeaders = ['host', 'connection', 'user-agent', 'accept-encoding', 'content-length', 'transfer-encoding'];
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) => !transportHeaders.includes(key)));
+      expect({ method: req.method, url: req.url, headers, body: req.rawBody }).toEqual({
+        method: 'POST',
+        url: '/v1/messages',
+        headers: {
+          accept,
+          'content-type': 'application/json',
+          'x-api-key': 'test-anthropic-key',
+          'anthropic-version': '2023-06-01',
+        },
+        body,
+      });
+    }
+
     it.each([
       ['built-in claude (non-streaming)', () => claudeConfig({ provider: 'claude' }), false],
       ['built-in claude (streaming)', () => claudeConfig({ provider: 'claude' }), true],
       ['built-in anthropic (non-streaming)', () => claudeConfig({ provider: 'anthropic' }), false],
       ['custom protocol=claude (streaming)', () => claudeConfig({ provider: 'custom-claude-relay', protocol: 'claude' }), true],
     ])('AiSdkAdapter %s sends anthropic-version 2023-06-01, temperature 0.7, and no context_management', async (_label, makeCfg, streaming) => {
-      const unsetReq = await runAiSdk(makeCfg(), streaming);
-
-      expect(unsetReq.url).toBe('/v1/messages');
-      expect(unsetReq.headers['anthropic-version']).toBe('2023-06-01');
-      expect(unsetReq.headers['anthropic-beta'] ?? '').not.toContain('compact-2026-01-12');
-      expect(unsetReq.headers['anthropic-beta'] ?? '').not.toContain('context-management-2025-06-27');
-      expect(unsetReq.jsonBody.temperature).toBe(0.7);
-      expect(unsetReq.jsonBody).not.toHaveProperty('context_management');
+      const streamField = streaming ? ',"stream":true' : '';
+      const body = `{"model":"claude-sonnet-4-6","max_tokens":128000,"temperature":0.7,"messages":[{"role":"user","content":[{"type":"text","text":"ping"}]}]${streamField}}`;
+      expectPreSwitchWire(await runAiSdk(makeCfg(), streaming), body);
 
       process.env[CLAUDE_API_2026_10_21.SWITCH_ENV] = '0';
-      const zeroReq = await runAiSdk(makeCfg(), streaming);
-      expect(zeroReq.rawBody).toBe(unsetReq.rawBody);
-      expect(zeroReq.headers['anthropic-version']).toBe(unsetReq.headers['anthropic-version']);
-      expect(zeroReq.headers['anthropic-beta']).toBe(unsetReq.headers['anthropic-beta']);
+      expectPreSwitchWire(await runAiSdk(makeCfg(), streaming), body);
     });
 
     it.each([false, true])('ClaudeProvider streaming=%s keeps exact 2023-06-01 headers and JSON body bytes', async (streaming) => {
-      const unsetReq = await runLegacyClaude(claudeConfig(), streaming);
-
-      expect(unsetReq.url).toBe('/v1/messages');
-      expect(unsetReq.headers['anthropic-version']).toBe('2023-06-01');
-      expect(unsetReq.headers['anthropic-beta']).toBeUndefined();
-      expect(unsetReq.jsonBody).not.toHaveProperty('temperature');
-      expect(unsetReq.jsonBody).not.toHaveProperty('context_management');
+      const streamField = streaming ? ',"stream":true' : '';
+      const body = `{"model":"claude-sonnet-4-6","max_tokens":64000,"messages":[{"role":"user","content":"ping"}]${streamField}}`;
+      const accept = streaming ? 'text/event-stream' : undefined;
+      expectPreSwitchWire(await runLegacyClaude(claudeConfig(), streaming), body, accept);
 
       process.env[CLAUDE_API_2026_10_21.SWITCH_ENV] = 'false';
-      const falseReq = await runLegacyClaude(claudeConfig(), streaming);
-      expect(falseReq.rawBody).toBe(unsetReq.rawBody);
-      expect(falseReq.headers['anthropic-version']).toBe(unsetReq.headers['anthropic-version']);
-      expect(falseReq.headers['anthropic-beta']).toBe(unsetReq.headers['anthropic-beta']);
+      expectPreSwitchWire(await runLegacyClaude(claudeConfig(), streaming), body, accept);
+    });
+
+    it('ClaudeProvider merges an empty user block array and adjacent user text without adding whitespace', async () => {
+      const req = await runLegacyClaude(claudeConfig({ maxTokens: 8192 }), false, [
+        { role: 'user', content: [] },
+        { role: 'user', content: 'ping' },
+      ]);
+
+      expectPreSwitchWire(req, '{"model":"claude-sonnet-4-6","max_tokens":8192,"messages":[{"role":"user","content":[{"type":"text","text":"ping"}]}]}');
     });
   });
 
