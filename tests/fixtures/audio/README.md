@@ -1,1 +1,1 @@
-Mandarin (zh_CN), Tingting, “明天下午三点开会” — `say -v Tingting -r 145 -o meeting.aiff '明天下午三点开会' && ffmpeg -v error -i meeting.aiff -af 'adelay=500:all=1,apad=pad_dur=2.5' -ar 16000 -ac 1 -f s16le meeting.pcm`
+Mandarin (zh_CN), Tingting, “明天下午三点开会” — `say -v Tingting -r 145 -o meeting.aiff '明天下午三点开会' && ffmpeg -v error -i meeting.aiff -af 'adelay=500:all=1,apad=pad_dur=2.5' -ar 16000 -ac 1 -c:a pcm_s16le -fflags +bitexact meeting.wav`
