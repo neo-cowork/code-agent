@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import policy from '../../scripts/lib/gates-fast-policy.json';
 
 const root = path.resolve(__dirname, '../..');
@@ -68,11 +69,26 @@ function shellQuote(value: string) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+type FixtureOptions = {
+  src?: string;
+  srcBudgetMs?: number;
+  ratchet?: string;
+  ttBudgetMs?: number;
+  env?: Record<string, string>;
+  sharedDependency?: SharedDependencyOptions;
+  holdMs?: number;
+  waitMs?: number;
+  slotContent?: string;
+};
+
 // Run the unchanged production runner in a committed fixture repository. The
 // other gates are tiny passing commands; Git, selection, receipts and Vitest
 // (including its manifest/config/report checks) execute for real.
-function runFixture(count: number, failing = false, dirOf: (index: number) => string = () => 'tests/unit', opts: { src?: string; srcBudgetMs?: number; ratchet?: string; ttBudgetMs?: number; env?: Record<string, string>; sharedDependency?: SharedDependencyOptions } = {}) {
+function runFixture(count: number, failing = false, dirOf: (index: number) => string = () => 'tests/unit', opts: FixtureOptions = {}) {
   const baseDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fast-runner-contract-')));
+  const slots = path.join(baseDir, 'slots');
+  const slot = path.join(slots, 'slot-0.json');
+  let holder: ReturnType<typeof spawn> | undefined;
   const dir = path.join(baseDir, 'worktree-a');
   fs.mkdirSync(dir, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).trim();
@@ -115,12 +131,17 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
     for (const name of ['shell-fail-loud-lint.mjs', 'tsc-tests-ratchet.mjs', 'ci/check-casebank-answers.mjs', 'ci/shared-host-boundary.mjs', 'ci/user-visible-leak.mjs', 'ci/check-no-direct-app-exec.mjs']) {
       write(`scripts/${name}`, name === 'tsc-tests-ratchet.mjs' && opts.ratchet ? opts.ratchet : 'process.exit(0);\n');
     }
+    // Start the short hold at the last command before src, independent of Git/npm startup.
+    if (opts.holdMs === 1500) {
+      write('scripts/ci/check-casebank-answers.mjs', "import fs from 'node:fs'; fs.writeFileSync(process.env.GATES_FAST_SLOT_DIR + '/ready', '');");
+    }
     // commit-checks runs ESLint too, using a fixture config without repo rules.
     write('eslint.config.js', 'export default [{ files: ["tests/**/*.ts"] }];\n');
     const files = Array.from({ length: count }, (_, index) => `${dirOf(index)}/selected${String(index).padStart(3, '0')}.test.ts`);
     for (const file of files) write(file, "import { test, expect } from 'vitest'; test('selected test', () => expect(1).toBe(1));\n");
     write('scripts/lib/gates-fast-policy.json', JSON.stringify({
-      ...policy, budgetsMs: { ...policy.budgetsMs, ...(opts.srcBudgetMs ? { 'src-typecheck': opts.srcBudgetMs } : {}), ...(opts.ttBudgetMs ? { 'tests-typecheck': opts.ttBudgetMs } : {}) }, baseline: files, rules: [], packages: ['packages/fixture'],
+      ...policy, heavySlotWaitMaxMs: opts.waitMs ?? policy.heavySlotWaitMaxMs,
+      budgetsMs: { ...policy.budgetsMs, ...(opts.srcBudgetMs ? { 'src-typecheck': opts.srcBudgetMs } : {}), ...(opts.ttBudgetMs ? { 'tests-typecheck': opts.ttBudgetMs } : {}) }, baseline: files, rules: [], packages: ['packages/fixture'],
       sharedPackageInputs: ['tests/**'], testsTypecheckInputs: ['tests/**'],
     }));
     git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
@@ -135,18 +156,118 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
       fs.symlinkSync(sharedNodeModules, path.join(worktreeB, 'node_modules'), 'dir');
       if (sharedDependency.rewriteHiddenBeforeRun) writeHiddenLock(sharedNodeModules, tinyHiddenRewriteVersion);
     }
+    fs.mkdirSync(slots);
+    if (opts.holdMs) {
+      const timer = opts.holdMs === 1500 ? `
+        const fs = require('node:fs');
+        const poll = setInterval(() => {
+          if (!fs.existsSync(process.argv[1] + '/ready')) return;
+          clearInterval(poll);
+          setTimeout(() => fs.unlinkSync(process.argv[1] + '/slot-0.json'), 1500);
+        }, 10);
+      ` : 'setTimeout(() => {}, 60000)';
+      holder = spawn(process.execPath, ['-e', timer, slots], { stdio: 'ignore' });
+      fs.writeFileSync(slot, JSON.stringify({ pid: holder.pid }));
+    }
+    if (opts.slotContent) fs.writeFileSync(slot, opts.slotContent);
     const result = spawnSync(process.execPath, ['scripts/gates-fast.mjs', '--base', base, '--receipt', '.reports/gates-fast/result.json'], {
       cwd: dir, encoding: 'utf8', timeout: 60000,
-      env: { ...process.env, NEO_EVAL_ANSWERS_DIR: path.join(dir, 'private'), GATES_FAST_CACHE_DIR: path.join(dir, '.reports/cache'), GATES_FAST_BUDGET_SCALE: '1', SHIP_FASTGATE_TIMEOUT_S: '180', CI: '', GATES_FAST_HEAVY_SLOTS: '1', ...opts.env, GATES_FAST_SLOT_DIR: path.join(baseDir, 'slots') },
+      env: { ...process.env, NEO_EVAL_ANSWERS_DIR: path.join(dir, 'private'), GATES_FAST_CACHE_DIR: path.join(dir, '.reports/cache'), GATES_FAST_BUDGET_SCALE: '1', SHIP_FASTGATE_TIMEOUT_S: '180', CI: '', GATES_FAST_HEAVY_SLOTS: '1', ...opts.env, GATES_FAST_SLOT_DIR: slots },
     });
     expect(result.error).toBeUndefined();
     const receipt = JSON.parse(fs.readFileSync(path.join(dir, '.reports/gates-fast/result.json'), 'utf8'));
     expect(receipt.headSha).toBe(git('rev-parse', 'HEAD'));
     expect(receipt.treeSha).toBe(git('rev-parse', 'HEAD^{tree}'));
     expect(git('status', '--porcelain')).toBe('');
-    return { result, receipt, files, sharedNodeModules };
-  } finally { fs.rmSync(baseDir, { recursive: true, force: true }); }
+    const srcGate = receipt.gates.find((g: { id: string }) => g.id === 'src-typecheck');
+    const slotContent = fs.existsSync(slot) ? fs.readFileSync(slot, 'utf8') : undefined;
+    return { result, receipt, files, sharedNodeModules, srcGate, slotContent, slotFiles: fs.readdirSync(slots), holderPid: holder?.pid };
+  } finally {
+    holder?.kill('SIGKILL');
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
 }
+
+describe('heavy gate slots', () => {
+  const observe = `
+    import fs from 'node:fs';
+    const file = process.env.GATES_FAST_SLOT_DIR + '/slot-0.json';
+    const owner = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (owner.cwd !== process.cwd() || !owner.startedAt) process.exit(2);
+    console.log('observed slot', owner.gate, owner.pid);
+  `;
+
+  it('① waits outside the src budget', () => {
+    const { result, receipt, srcGate } = runFixture(17, false, undefined, {
+      holdMs: 1500, srcBudgetMs: 1500, src: 'setTimeout(() => {}, 300);',
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(receipt.heavySlotLimit).toBe(1);
+    expect(srcGate.slotWaitMs).toBeGreaterThanOrEqual(1000);
+    expect(srcGate.durationMs).toBeLessThan(1500);
+    expect(srcGate).toMatchObject({ status: 'passed', overBudget: false });
+    expect(receipt.gates.find((g: { id: string }) => g.id === 'vitest').slotWaitMs).toBe(0);
+  });
+
+  it('② replaces a SIGKILLed holder immediately with the runner pid', async () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
+    const exited = once(child, 'exit');
+    child.kill('SIGKILL');
+    expect(await exited).toEqual([null, 'SIGKILL']);
+    const { result, srcGate, slotFiles } = runFixture(17, false, undefined, {
+      slotContent: JSON.stringify({ pid: child.pid }), src: observe,
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(srcGate.slotWaitMs).toBeLessThan(1000);
+    expect(result.stdout).toContain(`observed slot src-typecheck ${result.pid}`);
+    expect(slotFiles).not.toContain('slot-0.json');
+  });
+
+  it('reclaims malformed slots and preserves a replacement owner on release', () => {
+    const replacement = JSON.stringify({ pid: process.pid });
+    const { result, slotContent } = runFixture(1, false, undefined, {
+      slotContent: '{', src: observe + `fs.writeFileSync(file, '${replacement}'); process.exit(1);`,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(`observed slot src-typecheck ${result.pid}`);
+    expect(slotContent).toBe(replacement);
+  });
+
+  it('③ reports slot wait timeout with live holder', () => {
+    const { result, receipt, srcGate, holderPid } = runFixture(17, false, undefined, {
+      holdMs: 60000, waitMs: 1000,
+    });
+    expect(result.status).toBe(1);
+    expect(srcGate).toMatchObject({ status: 'slot-wait-timeout', durationMs: 0, overBudget: false });
+    expect(srcGate.slotWaitMs).toBeGreaterThanOrEqual(1000);
+    expect(receipt.error).toBe(`FAIL: heavy-gate slot wait timeout: src-typecheck, slots=1, waited=${srcGate.slotWaitMs}ms, holder pids=${holderPid}`);
+    expect(result.stdout).toContain(receipt.error);
+    expect(receipt.srcTypecheckDeferred).toBeUndefined();
+  });
+
+  it('④ bypasses all slot files on CI with a live holder', () => {
+    const { result, receipt, srcGate, holderPid, slotContent, slotFiles } = runFixture(1, false, undefined, {
+      holdMs: 60000, waitMs: 1000, env: { CI: 'true' },
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(receipt.heavySlotLimit).toBeNull();
+    expect(srcGate.slotWaitMs).toBe(0);
+    expect(slotFiles).toEqual(['slot-0.json']);
+    expect(slotContent).toBe(JSON.stringify({ pid: holderPid }));
+  });
+
+  it.each(['0', 'abc'])('⑤ rejects invalid slot count %s', (value) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-slot-invalid-'));
+    try {
+      const result = spawnSync(process.execPath, ['scripts/gates-fast.mjs', '--receipt', path.join(dir, 'receipt.json')], {
+        cwd: root, encoding: 'utf8',
+        env: { ...process.env, CI: '', GATES_FAST_SLOT_DIR: dir, GATES_FAST_HEAVY_SLOTS: value, GATES_FAST_BUDGET_SCALE: '1', SHIP_FASTGATE_TIMEOUT_S: '180' },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(`FAIL: GATES_FAST_HEAVY_SLOTS must be a positive integer, got "${value}"`);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
 
 describe('fast gate runner deferral', () => {
   it('17 files: inputs passes, only vitest defers, full receipt persists and exit is zero', () => {
