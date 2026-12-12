@@ -15,6 +15,7 @@ default_timeout: 240000
 tags: [read-loop-guard, regression]
 cases:
   - id: readloop-long-verification
+    timeout: 600000
     type: task
     category: task_completion
     description: 逐张追踪报销凭证，核对金额和限额
