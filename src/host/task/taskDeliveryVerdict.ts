@@ -1,8 +1,11 @@
 import { BROWSER_CAPACITY_GUARD } from '../../shared/constants/circuitBreaker';
 import * as os from 'os';
+import path from 'node:path';
 import type { Message, ToolResult } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
 import type { MailSendBlockedBy, SessionTaskDeliveryFailure } from '../../shared/constants/sessionCommandCenter';
+import { isApprovedRmTaskShellCommand } from '../security/approvedRmCommandMatch';
+import { commandWordsFromParse } from '../security/commandParse';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { isBashToolName } from '../tools/toolNames';
@@ -50,10 +53,36 @@ function executeSuccessClearsFailure(toolName: string, command: unknown): boolea
   return !isBashToolName(toolName) || bashExecuteSuccessCounts(command);
 }
 
-// After execution progress, a missing file can be the expected result of a read-only check.
-function countsAsCommandFailure(toolName: string, command: unknown, result: ToolResult, executeSucceeded: boolean): boolean {
-  return isBashToolName(toolName) && result.metadata?.code === 'COMMAND_FAILED'
-    && (!executeSucceeded || bashExecuteSuccessCounts(command));
+// 只记最近一次成功的独立 rm。复合命令的退出码不能证明 rm 成功，缺少工作目录时不猜相对路径。
+function removedTargets(toolName: string, command: unknown, result: ToolResult): ReadonlySet<string> | undefined {
+  if (result.metadata?.skipped === true || result.metadata?.executionStarted === false) return undefined;
+  if (!isBashToolName(toolName) || typeof command !== 'string' || !/\brm\b/.test(command)) return undefined;
+  const words = commandWordsFromParse(command);
+  if (!words || !['rm', '/bin/rm', '/usr/bin/rm'].includes(words[0])) return undefined;
+  const targets = words.slice(1).filter(word => path.isAbsolute(word) || word.startsWith('~/'))
+    .map(word => word.startsWith('~/') ? path.join(os.homedir(), word.slice(2)) : word);
+  return isApprovedRmTaskShellCommand(command, undefined, targets) ? new Set(targets) : undefined;
+}
+
+function countsAsCommandFailure(toolName: string, command: unknown, result: ToolResult, removed: ReadonlySet<string> | undefined): boolean {
+  if (!isBashToolName(toolName) || result.metadata?.code !== 'COMMAND_FAILED') return false;
+  if (!removed || typeof command !== 'string') return true;
+  const plan = compileReadOnlyProbePlan(command, { homeDir: os.homedir(), platform: process.platform });
+  if (plan?.steps.length !== 1) return true;
+  const { cmd } = plan.steps[0];
+  const output = typeof result.metadata.output === 'string' ? result.metadata.output.trim() : '';
+  const error = result.error?.trim() ?? '';
+  // test -e 和 [ -e ] 判假时只有退出码 1，没有诊断文本。
+  if (cmd.kind === 'test') {
+    if (cmd.flag !== '-e' || !removed.has(cmd.path)) return true;
+    if (!output && error === 'Command failed with exit code 1') return false;
+  } else {
+    if (cmd.kind !== 'ls' && cmd.kind !== 'stat') return true;
+    if (!cmd.paths.length || !cmd.paths.every(target => removed.has(target))) return true;
+  }
+  // 权限错误、混合错误、空输出等均不能证明文件已不存在。
+  const diagnostic = output || error.replace(/^Command failed with exit code \d+\r?\n/, '');
+  return !diagnostic.split(/\r?\n/).every(line => /(?:^|: )No such file or directory$/.test(line));
 }
 
 function isDeliverableProgressSuccess(
@@ -114,6 +143,7 @@ export function getTaskDeliveryFailure(
   let writeDeniedByUser = false;
   let executeDeniedByUser = false;
   let commandFailed = false;
+  let removed: ReadonlySet<string> | undefined;
   let directoryNoProject = false;
   const resolver = getToolResolver();
   for (const message of messages) {
@@ -147,6 +177,7 @@ export function getTaskDeliveryFailure(
           else writeSucceeded = true;
         } else if (executeSuccessClearsFailure(toolName, call.arguments?.command)) {
           executeSucceeded = true;
+          removed = removedTargets(toolName, call.arguments?.command, result);
           commandFailed = false;
         }
         continue;
@@ -161,7 +192,7 @@ export function getTaskDeliveryFailure(
           planningWriteFailed = true;
         }
       } else if (deniedByUser) executeDeniedByUser = true;
-      else if (countsAsCommandFailure(toolName, call.arguments?.command, result, executeSucceeded)) commandFailed = true;
+      else if (countsAsCommandFailure(toolName, call.arguments?.command, result, removed)) commandFailed = true;
     }
   }
 
@@ -211,7 +242,7 @@ export function describeFailedCommand(
 ): string | undefined {
   const callsById = new Map<string, { name: string; arguments: Record<string, unknown> }>();
   const resolver = getToolResolver();
-  let executeSucceeded = false;
+  let removed: ReadonlySet<string> | undefined;
   let failed: { command: string; result: ToolResult } | undefined;
   for (const message of messages) {
     for (const call of message.toolCalls ?? []) {
@@ -224,11 +255,11 @@ export function describeFailedCommand(
         if (result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false) continue;
         if (resolver.getDefinition(call.name)?.permissionLevel === 'execute'
           && executeSuccessClearsFailure(call.name, call.arguments.command)) {
-          executeSucceeded = true;
+          removed = removedTargets(call.name, call.arguments.command, result);
           if (!keepAfterLaterSuccess) failed = undefined;
         }
       } else if (typeof call.arguments.command === 'string'
-        && countsAsCommandFailure(call.name, call.arguments.command, result, executeSucceeded)) {
+        && countsAsCommandFailure(call.name, call.arguments.command, result, removed)) {
         failed = { command: call.arguments.command, result };
       }
     }

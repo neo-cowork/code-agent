@@ -700,13 +700,13 @@ describe('run terminal conclusion through the production event entry', () => {
 });
 
 describe('foreground Bash checks after removal', () => {
-  function afterRemoval(rm: string, check: string) {
+  function afterRemoval(rm: string, check: string, error = 'No such file or directory') {
     return resolveRunTerminalConclusion([
       userMessage('删除两个缓存文件'),
       assistantMessage('', [{ id: 'remove', name: 'Bash', arguments: { command: `${rm} /tmp/a.tmp ~/Neo-dev/b.tmp` } }]),
       toolMessage([{ toolCallId: 'remove', success: true, output: '' }]),
       assistantMessage('', [{ id: 'check', name: 'Bash', arguments: { command: check } }]),
-      toolMessage([{ toolCallId: 'check', success: false, error: 'No such file or directory', metadata: { code: 'COMMAND_FAILED' } }]),
+      toolMessage([{ toolCallId: 'check', success: false, error, metadata: { code: 'COMMAND_FAILED' } }]),
       assistantMessage('两个缓存文件已删除。'),
     ]);
   }
@@ -720,11 +720,32 @@ describe('foreground Bash checks after removal', () => {
     expect(afterRemoval(rm, probe).status).toBe('completed');
   });
 
+  it.each(['test -e /tmp/a.tmp', '[ -e ~/Neo-dev/b.tmp ]'])('accepts a silent false result from %s', (probe) => {
+    expect(afterRemoval('rm', probe, 'Command failed with exit code 1').status).toBe('completed');
+  });
+
   it.each(['cp missing.txt archive/', 'ls -la $HOME/Neo-dev/b.tmp', 'stat ~/Neo-dev/b.tmp'])(
     'keeps command_failed for unproven %s', (command) => {
       expect(afterRemoval('rm', command)).toMatchObject({ status: 'error', detail: 'command_failed' });
     },
   );
+
+  it.each([
+    ['python gen.py', 'test -f out/report.pdf', 'Command failed with exit code 1'],
+    ['rm /tmp/a.tmp', 'test -e /tmp/other.tmp', 'Command failed with exit code 1'],
+    ['rm /tmp/a.tmp', 'test -e /tmp/a.tmp', 'Command failed with exit code 2'],
+    ['rm /tmp/a.tmp', 'ls /tmp/a.tmp', 'Permission denied'],
+    ['rm /tmp/a.tmp', 'ls /tmp/a.tmp; cat /tmp/a.tmp', 'No such file or directory'],
+  ])('retains command_failed after %s then %s (%s)', (command, check, error) => {
+    expect(resolveRunTerminalConclusion([
+      userMessage('检查文件'),
+      assistantMessage('', [{ id: 'first', name: 'Bash', arguments: { command } }]),
+      toolMessage([{ toolCallId: 'first', success: true }]),
+      assistantMessage('', [{ id: 'check', name: 'Bash', arguments: { command: check } }]),
+      toolMessage([{ toolCallId: 'check', success: false, error, metadata: { code: 'COMMAND_FAILED' } }]),
+      assistantMessage('__NEO_TASK_OUTCOME__{"status":"done"}\n已完成。'),
+    ])).toMatchObject({ status: 'error', detail: 'command_failed' });
+  });
 
   it('keeps command_failed without earlier progress', () => {
     expect(resolveRunTerminalConclusion(failedShellMessages())).toMatchObject({ status: 'error', detail: 'command_failed' });

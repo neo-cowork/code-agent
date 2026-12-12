@@ -573,6 +573,37 @@ describe('TaskManager background delivery verdict', () => {
       expect(event.data).toMatchObject({ conclusion: '两个缓存文件已删除。' });
     });
 
+    it.each([
+      ['python gen.py', 'test -f out/report.pdf', ''],
+      ['python gen.py', 'ls /tmp/a.tmp', 'No such file or directory'],
+      [remove.command, 'ls /tmp/a.tmp /tmp/other.tmp', 'No such file or directory'],
+      [remove.command, 'cat /tmp/a.tmp', 'No such file or directory'],
+      [remove.command, 'test -f /tmp/a.tmp', ''],
+      [remove.command, 'ls /tmp/a.tmp', 'ls: /tmp/a.tmp: Permission denied'],
+      [remove.command, 'stat -f %N /tmp/a.tmp', 'Operation not permitted'],
+      [remove.command, 'ls /tmp/a.tmp ~/Neo-dev/b.tmp', 'No such file or directory\nPermission denied'],
+      ['rm /tmp/a.tmp; true', 'ls /tmp/a.tmp', 'No such file or directory'],
+    ])('retains task_error and detail after %s then %s (%s)', async (command, probe, failedOutput) => {
+      const event = await runBackgroundTask(messages({
+        calls: [{ ...remove, command }, { ...missing, command: probe, failedOutput }],
+        conclusion: done,
+      }));
+      expect(event.type).toBe('task_error');
+      expect((event.data as EventData).rawDetail).toContain(probe.split(' ')[0]);
+      if (command === 'python gen.py' && probe.startsWith('test')) {
+        expect((event.data as EventData).rawDetail).toContain('test -f out/report.pdf');
+      }
+    });
+
+    it('forgets removed targets after a new execution succeeds', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [remove, { ...remove, id: 'generate', command: 'python gen.py' }, missing],
+        conclusion: done,
+      }));
+      expect(event.type).toBe('task_error');
+      expect((event.data as EventData).rawDetail).toContain('ls -la');
+    });
+
     it('keeps the real failed command in rawDetail when a later probe also fails', async () => {
       const event = await runBackgroundTask(messages({
         calls: [remove, { ...missing, id: 'copy', command: 'cp missing.txt archive/' }, missing],
