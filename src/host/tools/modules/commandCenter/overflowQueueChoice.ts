@@ -9,6 +9,7 @@
 //   1. 本 run 的发起话（permissions/runPolicySnapshot 的 K2 盖章）。只有用户在聊天里打的那句
 //      才有发起话；唤醒轮、定时任务、IM 通道、恢复的 run、后台任务里都没有。整句只能是
 //      「排队」：引用回执原话、夹着别的请求、模型自己写的「用户已同意排队」都对不上。
+//      已配对 IM 另核对本轮通道原文与回执发起人，不借用权限发起话。
 //   2. 本会话的未答回执（卡超时、被取消、没处显示时宿主落的那条「请回复排队」）。用户回话时
 //      它已经在会话里——所以取本轮之前最近的一张，本轮自己落的回执晚于这句回话，不算；
 //      且必须是同一件任务（lane_key 或 submission_key 相同）。
@@ -44,6 +45,8 @@ type QueueReplyDecision =
 interface OverflowReceipt {
   /** 落进会话记录的那条回执消息的 id，只进日志。 */
   id: string;
+  channelAuthor?: string;
+  channelMessage?: string;
   laneKey: string;
   submissionKey: string;
   /** 落下这张回执的 run。本轮发起话早于本轮自己落的回执，那句「排队」不是在答它。 */
@@ -105,8 +108,9 @@ export function takeOverflowReceiptForQueueReply(input: TaskIdentity & {
   sessionId: string;
   runId: string | undefined;
   initiatingText: string | undefined;
+  channel?: import('../../../channels/channelOverflowTurn').ChannelOverflowTurn;
 }): QueueReplyDecision {
-  const text = input.initiatingText?.trim();
+  const text = (input.channel ? input.channel.content : input.initiatingText)?.trim();
   if (!text) return { authorized: false, reason: 'no-user-typed-turn' };
   if (text.length > OVERFLOW_QUEUE_REPLY_MAX_CHARS || !QUEUE_REPLY_RE.test(text)) {
     return { authorized: false, reason: 'turn-not-queue-reply' };
@@ -120,6 +124,9 @@ export function takeOverflowReceiptForQueueReply(input: TaskIdentity & {
   }
   const receipt = receipts.findLast((open) => !open.consumedBy && open.openedByRunId !== input.runId);
   if (!receipt) return { authorized: false, reason: 'no-open-overflow-receipt' };
+  if (input.channel && (receipt.channelAuthor !== input.channel.senderId || receipt.channelMessage === input.channel.messageId)) {
+    return { authorized: false, reason: 'no-open-overflow-receipt' };
+  }
   if (!sameTask(receipt, input)) return { authorized: false, reason: 'overflow-receipt-task-mismatch' };
   if (input.runId !== undefined) {
     receipt.consumedBy = { runId: input.runId, submissionKey: input.submissionKey };

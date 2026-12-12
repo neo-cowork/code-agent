@@ -20,7 +20,7 @@ import {
 } from '../../../services/commandCenter/sessionCommandCenter';
 import { resolveBackgroundWorkspaceAuthority } from '../../../runtime/workspaceAuthority';
 import { promptUserInChat, type PromptUserResult } from '../../utils/userQuestionPrompt';
-import { resolveRunUserRuleContext } from '../../../permissions/runPolicySnapshot';
+import { resolveChannelOverflowTurn, resolveRunUserRuleContext } from '../../../permissions/runPolicySnapshot';
 import {
   closeOverflowReceipts,
   openOverflowReceipt,
@@ -242,10 +242,12 @@ export async function executeDelegateTask(
   let queueWhenFull = options.handoffQueueWhenFull === true;
   if (args.queue_when_full === true && !queueWhenFull) {
     const isDirectForegroundTurn = !ctx.spawnParentRunId && !ctx.questionTask && (ctx.spawnDepth ?? 0) === 0;
+    const channel = isDirectForegroundTurn && !ctx.channelGuest ? resolveChannelOverflowTurn(session, ctx.runId) : undefined;
     const reply = takeOverflowReceiptForQueueReply({
       sessionId: session,
       runId: ctx.runId,
-      initiatingText: isDirectForegroundTurn ? resolveRunUserRuleContext(session, ctx.runId).initiatingText : undefined,
+      channel,
+      initiatingText: isDirectForegroundTurn && !ctx.channelGuest ? resolveRunUserRuleContext(session, ctx.runId).initiatingText : undefined,
       laneKey,
       submissionKey,
     });
@@ -353,11 +355,14 @@ async function resolveOverflowChoiceInHost(
     await getSessionManager().addMessageToSession(sessionId, message);
     ctx.emit({ type: 'message', data: message });
     // 卡超时、被取消或没处显示都不是用户的选择；只有用户之后照这张回执回「排队」才算。
+    const channel = resolveChannelOverflowTurn(sessionId, ctx.runId);
     openOverflowReceipt(sessionId, {
       id: message.id,
       laneKey: spawnInput.laneKey,
       submissionKey: spawnInput.submissionKey,
       openedByRunId: ctx.runId,
+      channelAuthor: channel?.senderId,
+      channelMessage: channel?.messageId,
     });
     return { ok: true, output: content };
   }

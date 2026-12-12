@@ -24,8 +24,10 @@ import {
 } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter.schema';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
-import { resolveRunInitiatingText } from '../../../../src/host/permissions/runInitiatingText';
-import { beginRunUserRuleContext, endRunPolicy } from '../../../../src/host/permissions/runPolicySnapshot';
+import { channelOverflowOptions, originalChannelSender, readChannelOverflowTurn } from '../../../../src/host/channels/channelOverflowTurn';
+import type { ChannelMessage } from '../../../../src/shared/contract/channel';
+import { resolveRunInitiatingText, stampInputProvenance } from '../../../../src/host/permissions/runInitiatingText';
+import { beginRunPolicy, resolveRunUserRuleContext, beginRunUserRuleContext, endRunPolicy } from '../../../../src/host/permissions/runPolicySnapshot';
 import type { AgentRunOptions } from '../../../../src/host/research/types';
 
 const persistMessage = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -621,6 +623,56 @@ describe('delegate_task overflow choice in host', () => {
       expect(result.meta).toMatchObject({ sessionTask: { outcome: 'queued', tasks: [{ shortName: '任务3', status: 'queued' }] } });
       expect(ledger(session)).toEqual([...RUNNING_TWO, ['任务3', 'queued']]);
       expect(warnOf(turn)).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['feishu', '排队', 'author', true],
+      ['telegram', 'Queue', 'author', true],
+      ['feishu', '排队', 'other', false],
+      ['telegram', 'Please reply “Queue”', 'author', false],
+    ] as const)('paired IM %s reply %s by %s requires the original sender and an explicit choice', async (platform, text, sender, accepted) => {
+      const session = `session-im-${platform}-${sender}-${accepted}`;
+      const handler = await fullSession(session);
+      function imTurn(runId: string, content: string, senderId: string) {
+        const channel = { platform, accountId: 'account', chatId: 'group', messageId: runId };
+        const message: ChannelMessage = {
+          id: runId, channelId: platform, content, ingressAuth: 'paired', timestamp: Date.now(),
+          sender: { id: senderId, name: senderId }, context: { chatType: 'group', chatId: channel.chatId },
+        };
+        const options = stampInputProvenance({
+          ...NORMAL_TURN, ...channelOverflowOptions(message, originalChannelSender(message, 1)),
+        }, { channel });
+        stampedRuns.push(runId);
+        beginRunPolicy(runId, session, { initiatingText: resolveRunInitiatingText(content, options) },
+          readChannelOverflowTurn(options));
+        expect(resolveRunUserRuleContext(session, runId).initiatingText).toBeUndefined();
+        return toolContext(session, { runId });
+      }
+      promptMock.mockResolvedValue(UNANSWERED);
+      await handler.execute(taskArgs(3), imTurn('im-request', 'Draft the checklist', 'author'), allow);
+      expect(ledger(session)).toEqual(RUNNING_TWO);
+      const reply = imTurn('im-reply', text, sender);
+      const args = taskArgs(3, { queue_when_full: true });
+      await handler.execute(args, reply, allow);
+      if (accepted) await handler.execute(args, reply, allow);
+      expect(ledger(session)).toEqual(accepted ? [...RUNNING_TWO, ['任务3', 'queued']] : RUNNING_TWO);
+      expect(promptMock).toHaveBeenCalledTimes(accepted ? 1 : 2);
+    });
+
+    it('does not stamp guest, bot, merged or forwarded IM replies or accept a JSON copy', () => {
+      const message: ChannelMessage = {
+        id: 'reply', channelId: 'telegram', content: 'Queue', ingressAuth: 'paired', timestamp: Date.now(),
+        sender: { id: 'author', name: 'author' }, context: { chatType: 'p2p', chatId: 'chat' },
+      };
+      expect(originalChannelSender({ ...message, ingressAuth: 'guest' }, 1)).toBeUndefined();
+      expect(originalChannelSender({ ...message, sender: { ...message.sender, isBot: true } }, 1)).toBeUndefined();
+      expect(originalChannelSender({ ...message, raw: { entities: [{ type: 'blockquote' }] } }, 1)).toBeUndefined();
+      expect(originalChannelSender(message, 2)).toBeUndefined();
+      expect(originalChannelSender({ ...message, raw: { forward_origin: {} } }, 1)).toBeUndefined();
+      const options = { ...NORMAL_TURN, ...channelOverflowOptions(message, originalChannelSender(message, 1)) };
+      expect(readChannelOverflowTurn(options)?.content).toBe('Queue');
+      expect(readChannelOverflowTurn(JSON.parse(JSON.stringify(options)))).toBeUndefined();
+      expect(readChannelOverflowTurn({ ...options, resumeExistingDurableRun: true })).toBeUndefined();
     });
 
     it('(a) true with the user typed Queue reply to the matching unanswered receipt queues exactly one task', async () => {

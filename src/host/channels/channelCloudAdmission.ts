@@ -19,6 +19,7 @@ import type {
   ChannelCloudRunAdmission,
   ChannelCloudRunPort,
 } from './channelCloudRunPort';
+import { originalChannelSender } from './channelOverflowTurn';
 import { getChannelCloudRunPort } from './channelCloudRunPort';
 import type { AgentOrchestrator } from '../agent/agentOrchestrator';
 import type { ChannelResponseCallback } from './channelInterface';
@@ -55,6 +56,7 @@ export interface ChannelBridgeCloudSurface {
     orchestrator: AgentOrchestrator,
     attachments: MessageAttachment[] | undefined,
     responseCallback: ChannelResponseCallback,
+    senderId?: string,
   ): Promise<boolean>;
   locale(): InboundAccessLocale;
   reply(accountId: string, message: ChannelMessage, text: string): Promise<void>;
@@ -64,6 +66,7 @@ export interface ChannelBridgeCloudSurface {
 
 /** 落进账本 request_json 的通道载荷：只带回帖与轮次真正消费的字段。 */
 export interface ChannelCloudRunPayload {
+  overflowSenderId?: string;
   accountId: string;
   message: ChannelMessage;
   /** debounce 合并进这轮的全部平台消息 id（收线后逐个标记 completed/failed）。 */
@@ -88,11 +91,13 @@ function encodeChannelCloudRunPayload(input: {
   accountId: string;
   message: ChannelMessage;
   partIds: string[];
+  partCount: number;
 }): ChannelCloudRunPayload {
   const { accountId, message, partIds } = input;
   return {
     accountId,
     partIds,
+    overflowSenderId: originalChannelSender(message, input.partCount),
     message: {
       id: message.id,
       channelId: message.channelId,
@@ -133,6 +138,7 @@ export function decodeChannelCloudRunPayload(requestJson: string | null): Channe
   }
   const payload: ChannelCloudRunPayload = {
     accountId: parsed.accountId,
+    overflowSenderId: typeof parsed.overflowSenderId === 'string' ? parsed.overflowSenderId : undefined,
     partIds: Array.isArray(parsed.partIds)
       ? parsed.partIds.filter((id): id is string => typeof id === 'string')
       : [],
@@ -209,7 +215,7 @@ export async function admitChannelIngressThroughCloud(
   try {
     const sessionKey = surface.sessionKey(accountId, message);
     const sessionId = await surface.sessionId(sessionKey, accountId, message);
-    const payload = encodeChannelCloudRunPayload({ accountId, message, partIds });
+    const payload = encodeChannelCloudRunPayload({ accountId, message, partIds, partCount: parts.length });
     const admission = port.admit({
       sessionId,
       channelDeliveryId: buildChannelDeliveryId(accountId, partIds[0] ?? message.id),
@@ -319,7 +325,7 @@ export async function runChannelCloudTurn(
       return null;
     }
     logger.info('[ChannelCloud] Acquired reply callback; starting turn', { runId, accountId });
-    ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback);
+    ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback, payload.overflowSenderId);
     return ok;
   } finally {
     if (!deferred) getChannelCloudRunPort()?.settle(runId, ok ? 'succeeded' : 'failed');
