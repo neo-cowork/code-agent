@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const invokeMock = vi.hoisted(() => vi.fn());
 const getExecutionsMock = vi.hoisted(() => vi.fn());
 const listParkedApprovalsMock = vi.hoisted(() => vi.fn());
+const listResolvedParkedApprovalsMock = vi.hoisted(() => vi.fn());
 const triggerJobMock = vi.hoisted(() => vi.fn());
 const getRoleWakeRunMock = vi.hoisted(() => vi.fn());
 const toastInfoMock = vi.hoisted(() => vi.fn());
@@ -33,7 +34,11 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
   cronClient: { getExecutions: getExecutionsMock, getRecentExecutions: vi.fn().mockResolvedValue([]) },
 }));
 vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
-  sessionAutomationClient: { listParkedApprovals: listParkedApprovalsMock, getRoleWakeRun: getRoleWakeRunMock },
+  sessionAutomationClient: {
+    listParkedApprovals: listParkedApprovalsMock,
+    listResolvedParkedApprovals: listResolvedParkedApprovalsMock,
+    getRoleWakeRun: getRoleWakeRunMock,
+  },
 }));
 
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
@@ -96,6 +101,7 @@ beforeEach(() => {
   invokeMock.mockResolvedValue({ outcome: 'delivered' });
   getExecutionsMock.mockResolvedValue([]);
   listParkedApprovalsMock.mockResolvedValue([]);
+  listResolvedParkedApprovalsMock.mockResolvedValue([]);
   useCronStore.setState({ triggerJob: triggerJobMock as never });
   triggerJobMock.mockResolvedValue({ id: 'exec-2' });
 });
@@ -212,6 +218,27 @@ describe('deriveCronRunStatusLine（纯判定）', () => {
 });
 
 describe('CronRunSessionStatusBar（组件）', () => {
+  it('显示已批准/已拒绝回执；没有真人停车审批时不显示假标签', async () => {
+    showSession(cronRunSession);
+    getExecutionsMock.mockResolvedValue([makeExecution({ status: 'completed', duration: 1_000 })]);
+    listResolvedParkedApprovalsMock.mockResolvedValue([
+      { id: 11, decision: 'approved', summary: 'npm run build', resolvedAt: 10_000 },
+      { id: 12, decision: 'rejected', summary: 'rm temp.log', resolvedAt: 11_000 },
+    ]);
+
+    const view = render(<CronRunSessionStatusBar sessionId="session-1" />);
+    expect((await screen.findAllByTestId('cron-run-approval-receipt')).map((node) => node.textContent)).toEqual([
+      '已批准 · npm run build',
+      '已拒绝 · rm temp.log',
+    ]);
+
+    view.unmount();
+    listResolvedParkedApprovalsMock.mockResolvedValue([]);
+    render(<CronRunSessionStatusBar sessionId="session-1" />);
+    await screen.findByTestId('cron-run-status');
+    expect(screen.queryByTestId('cron-run-approval-receipts')).toBeNull();
+  });
+
   it('运行中：呼吸点状态行带流逝时间，没有批准/重跑按钮', async () => {
     showSession(cronRunSession);
     getExecutionsMock.mockResolvedValue([makeExecution({ status: 'running', startedAt: Date.now() - 12_000 })]);

@@ -22,6 +22,7 @@ import type {
   SessionAutomationSummaryItem,
   SessionAutomationType,
   RoleWakeRunStatus,
+  ResolvedParkedApprovalReceipt,
   StandingGrant,
   UpsertSessionAutomationInput,
 } from '../../../shared/contract';
@@ -45,6 +46,7 @@ import { IPC_CHANNELS } from '../../../shared/ipc';
 import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
 import { sessionAutomationNoticeCopy } from '../../../shared/i18n/sessionAutomationNotice';
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { projectResolvedParkedApprovals } from './resolvedParkedApprovalReceipts';
 
 const logger = createLogger('SessionAutomationService');
 
@@ -609,6 +611,10 @@ export class SessionAutomationService {
         sensitiveStep: payload.sensitiveStep,
       };
     }), ...listPendingLaunchInboxItems(repo, resolveApprovalSessionPresentation), ...listCloudCronApprovalInbox(repo), ...voided];
+  }
+
+  listResolvedParkedApprovals(sessionId: string): ResolvedParkedApprovalReceipt[] {
+    return projectResolvedParkedApprovals(getDatabase().getPermissionDecisionsBySession(sessionId));
   }
 
   getRoleWakeRun(sessionId: string): RoleWakeRunStatus | null {

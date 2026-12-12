@@ -12,7 +12,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CronJobExecution } from '@shared/contract/cron';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
-import type { RoleWakeRunStatus } from '@shared/contract/sessionAutomation';
+import type { ResolvedParkedApprovalReceipt, RoleWakeRunStatus } from '@shared/contract/sessionAutomation';
 import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import type { PermissionResponse } from '@shared/contract/permission';
@@ -86,6 +86,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   const [execution, setExecution] = useState<CronJobExecution | null>(null);
   const [wakeRun, setWakeRun] = useState<RoleWakeRunStatus | null>(null);
   const [pendingApproval, setPendingApproval] = useState<CronRunAwaitingApproval | null>(null);
+  const [resolvedApprovals, setResolvedApprovals] = useState<ResolvedParkedApprovalReceipt[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [expandedApprovalId, setExpandedApprovalId] = useState<string | null>(null);
   const [approvalBusy, setApprovalBusy] = useState(false);
@@ -104,10 +105,18 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   }, [sessionId]);
   const statusRef = useRef<CronRunStatusLine | null>(null);
   statusRef.current = status;
+  const refreshResolvedApprovals = useCallback(async () => {
+    try {
+      setResolvedApprovals(await sessionAutomationClient.listResolvedParkedApprovals(sessionId));
+    } catch {
+      // Keep the last truthful projection when the read side is temporarily unavailable.
+    }
+  }, [sessionId]);
   // 找不到执行记录的连续次数：老会话缺 sourceRunId/sessionId 关联时别无限轮询。
   const missingFetchesRef = useRef(0);
   const refresh = useCallback(async () => {
     if (!jobId && !isWake) return;
+    void refreshResolvedApprovals();
     try {
       if (isWake) {
         const [nextWake, parked] = await Promise.all([
@@ -152,7 +161,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
     } catch {
       // 拉不到就不改状态：宁可停在上一拍的真实值，也不显示编出来的状态。
     }
-  }, [t, language, executionId, isWake, jobId, sessionId]);
+  }, [t, language, executionId, isWake, jobId, refreshResolvedApprovals, sessionId]);
 
   const activeKind = status?.kind ?? null;
   const pollingFinished = isTerminalCronRunStatusKind(activeKind)
@@ -216,12 +225,24 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
     }
   }, [copy.rerunFailed, isRerunning, jobId]);
 
+  const receiptLines = resolvedApprovals.length > 0 ? (
+    <div className="space-y-0.5 py-1 text-xs text-zinc-500" data-testid="cron-run-approval-receipts">
+      {resolvedApprovals.map((receipt) => (
+        <p key={receipt.id} data-testid="cron-run-approval-receipt">
+          {(receipt.decision === 'approved'
+            ? copy.approvalApprovedReceipt
+            : copy.approvalRejectedReceipt).replace('{summary}', () => receipt.summary)}
+        </p>
+      ))}
+    </div>
+  ) : null;
+
   if (!identity) return null;
 
   if (status?.kind === 'awaiting') {
     // 冒号进模板（zh 全角 / en 半角），不在组件里拼硬编码标点（N-FIX-EN-UI-HARDCODED-ZH-SYSTEMIC-FU3）。
     const approvalLabel = status.approval.label;
-    return (
+    return (<>
       <div
         className="flex flex-wrap items-center gap-2 py-1 text-[13px] text-badge-warning"
         role="status"
@@ -279,11 +300,12 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
           >{status.approval.command}</pre>
         )}
       </div>
-    );
+      {receiptLines}
+    </>);
   }
 
   if (status?.kind === 'running') {
-    return (
+    return (<>
       <div
         className="flex items-center gap-2 py-1 text-[13px] text-badge-warning"
         role="status"
@@ -299,7 +321,8 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
           }))}
         </span>
       </div>
-    );
+      {receiptLines}
+    </>);
   }
 
   if (
@@ -316,7 +339,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
         : status.kind === 'cancelled'
           ? copy.cancelled
           : copy.interrupted;
-    return (
+    return (<>
       <div
         className="flex flex-wrap items-center gap-2 py-1 text-[13px] text-zinc-400"
         role="status"
@@ -335,11 +358,12 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
           {copy.rerun}
         </button>}
       </div>
-    );
+      {receiptLines}
+    </>);
   }
 
   if (status?.kind === 'finished') {
-    return (
+    return (<>
       <div
         className="flex items-center gap-2 py-1 text-[13px] text-zinc-400"
         role="status"
@@ -355,8 +379,9 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
           }))}
         </span>
       </div>
-    );
+      {receiptLines}
+    </>);
   }
 
-  return null;
+  return receiptLines;
 };
