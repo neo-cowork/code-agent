@@ -16,7 +16,7 @@
 import type { TaskManagerEvent } from '../../task/TaskManager';
 import type { AgentEvent } from '../../../shared/contract';
 import type { SessionTask, TodoItem } from '../../../shared/contract/planning';
-import type { VoiceFocusContext, VoiceToolCallOrigin, VoiceWorkFailureMarker, VoiceWorkItem, VoiceWorkNarration } from '../../../shared/contract/voice';
+import type { VoiceFocusContext, VoiceToolCallOrigin, VoiceWorkFailureMarker, VoiceWorkItem } from '../../../shared/contract/voice';
 import type { AppshotCapture } from '../../../shared/contract/appshot';
 import { buildAppshotAttachment, buildAppshotXml } from '../../../shared/contract/appshot';
 import {

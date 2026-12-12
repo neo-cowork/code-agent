@@ -19,7 +19,6 @@ import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from
 import { getMaxIterations } from '../cloud/featureFlagService';
 import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
 import type { AgentEvent, Message, MessageAttachment, TaskProgressData, ToolProgressData } from '../../../shared/contract';
-import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import type { Task, TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
@@ -36,9 +35,8 @@ import {
   type SessionTaskSlotLedgerOptions,
   type SessionTaskSlotRecovery,
 } from './sessionTaskSlotLedger';
-import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
-import { notifyBrowserTakeoverTaskHandoff, settleBrowserTakeoverLedgerTask } from './browserTakeoverTaskHandoff';
-import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../shared/constants/agent';
+import { projectSessionCommandTask } from './sessionCommandTaskProjection';
+import { registerBrowserTakeoverHandoff } from './browserTakeoverTaskHandoff';
 import { createForegroundWake } from './foregroundWake';
 import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
@@ -65,7 +63,7 @@ import {
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
-import { composeExpandedDetailText, composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
+import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import {
@@ -659,11 +657,8 @@ export class SessionCommandCenter {
     }
     const stepCap = this.stepCapHitTasks.has(task.id) ? { max: task.options?.maxIterations ?? getMaxIterations() } : undefined;
     if (event.type === 'task_waiting_for_user' && !TERMINAL.has(task.status) && typeof data?.serviceKey === 'string') {
-      if (notifyBrowserTakeoverTaskHandoff(task.sessionId, data.serviceKey, (claimed) => settleBrowserTakeoverLedgerTask(task.id, claimed))) {
-        task.browserTakeoverWaiting = true;
-        task.browserTakeoverServiceKey = data.serviceKey;
-      }
-      await this.settle(task, task.browserTakeoverWaiting ? 'completed' : 'failed', typeof data.detail === 'string' ? data.detail : undefined);
+      const status = registerBrowserTakeoverHandoff(task, data.serviceKey);
+      await this.settle(task, status, typeof data.detail === 'string' ? data.detail : undefined);
       return;
     }
     if (event.type === 'task_completed') {
@@ -1076,51 +1071,7 @@ export class SessionCommandCenter {
   }
 
   private projectTask(task: SessionCommandTask): void {
-    try {
-      let reason = 'session_command_task_failed';
-      if (task.leftoverPaths) reason = BACKGROUND_TASK_DELETE_INCOMPLETE;
-      else if (task.stopped?.kind === 'step_cap') reason = AgentFailureCode.StepCapReached;
-      getBackgroundTaskLedger().upsertTask({
-        id: task.id,
-        kind: 'session_command_task',
-        source: 'session_command_center',
-        sessionId: task.sessionId,
-        parentTurnId: task.parentTurnId,
-        toolCallId: task.toolCallId,
-        runId: task.id,
-        title: task.title,
-        summary: task.summary,
-        status: task.browserTakeoverWaiting ? 'failed' : task.status === 'cancelling' ? 'running' : task.status,
-        createdAt: task.createdAt,
-        updatedAt: task.updatedAt,
-        startedAt: task.status === 'running' ? task.updatedAt : undefined,
-        completedAt: TERMINAL.has(task.status) ? task.updatedAt : undefined,
-        progress: task.progress,
-        ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths, deletePrivacyFolder: task.deletePrivacyFolder } : {}),
-        ...(task.browserTakeoverWaiting ? { failure: { message: task.detail ?? '', reason: BACKGROUND_TASK_BROWSER_TAKEOVER } }
-          : task.status === 'failed' && task.detail
-          ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
-          : {}),
-        metadata: {
-          shortName: task.shortName,
-          laneKey: task.laneKey,
-          submissionKey: task.submissionKey,
-          attempt: task.attempt,
-          retryOf: task.retryOf,
-          parentRunId: task.parentRunId,
-          childRunId: task.id,
-          permissionRoleId: this.userRuleContexts.get(task)?.roleId,
-          ...(TERMINAL.has(task.status) && task.detail
-            ? { resultMarkdown: composeExpandedDetailText(task) }
-            : {}),
-        },
-      });
-    } catch (error) {
-      logger.warn('Failed to project session command task into background ledger', {
-        taskId: task.id,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
+    projectSessionCommandTask(task, TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
   }
 
   private previousTaskId(sessionId: string, submissionKey: string, currentTaskId: string): string | undefined {

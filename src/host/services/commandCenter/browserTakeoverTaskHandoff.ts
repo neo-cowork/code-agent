@@ -9,6 +9,7 @@ import { getTaskDeliveryFailure } from '../../task/taskDeliveryVerdict';
 import { createLogger } from '../infra/logger';
 import { notificationService } from '..';
 import { getConfiguredKeptBrowserRegistry } from '../surfaceExecution/keptBrowserRegistryBinding';
+import type { SessionCommandTask } from './sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 
 const logger = createLogger('BrowserTakeoverTaskHandoff');
@@ -79,7 +80,15 @@ export function notifyBrowserTakeoverTaskHandoff(
   return true;
 }
 
-export function settleBrowserTakeoverLedgerTask(taskId: string, claimed: boolean, settledAt = Date.now()): void {
+export function registerBrowserTakeoverHandoff(task: SessionCommandTask, serviceKey: string): 'completed' | 'failed' {
+  if (notifyBrowserTakeoverTaskHandoff(task.sessionId, serviceKey, (claimed) => settleBrowserTakeoverLedgerTask(task.id, claimed))) {
+    task.browserTakeoverWaiting = true;
+    task.browserTakeoverServiceKey = serviceKey;
+  }
+  return task.browserTakeoverWaiting ? 'completed' : 'failed';
+}
+
+function settleBrowserTakeoverLedgerTask(taskId: string, claimed: boolean, settledAt = Date.now()): void {
   const ledger = getBackgroundTaskLedger();
   const task = ledger.getTask(taskId);
   if (task?.failure?.reason !== BACKGROUND_TASK_BROWSER_TAKEOVER) return;
