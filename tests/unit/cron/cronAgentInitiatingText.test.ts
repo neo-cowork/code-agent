@@ -34,6 +34,7 @@ vi.mock('../../../src/host/task', () => ({
   }),
 }));
 
+import { encodeCronPreapprovalConfirmation } from '../../../src/shared/cronPreapproval';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { cronPreapprovalMetadata, getCronPreapprovalReview } from '../../../src/host/cron/cronPreapproval';
 import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
@@ -125,6 +126,7 @@ describe('scheduled preapproval consent', () => {
     beginRunPolicy('cron-run', 'cron-init-text-session', {
       initiatingText: resolveRunInitiatingText(call.prompt, options),
       cronPreapprovedRuleIds: options.cronPreapprovedRuleIds,
+      cronReviewedRuleIds: options.cronReviewedRuleIds,
     });
     return resolveUserRuleOutcomeForTool('cron-init-text-session', 'Bash', { command: 'npm publish --tag weekly' }, 'cron-run');
   }
@@ -163,7 +165,7 @@ describe('scheduled preapproval consent', () => {
     expect(() => cronPreapprovalMetadata(action, undefined, undefined, null)).toThrow('CRON_PREAPPROVAL_CHANGED');
   });
 
-  it('asks if a rule with the same phrase is added after the run is sent', async () => {
+  it('sends the confirmed command back to ask when a new matching rule is added after the run is sent', async () => {
     const { preview } = getCronPreapprovalReview(action);
     const metadata = cronPreapprovalMetadata(action, undefined, undefined, preview.confirmation);
     await executeCronAgentAction(host, { ...definition, metadata }, action);
@@ -173,6 +175,109 @@ describe('scheduled preapproval consent', () => {
         { behavior: 'preapprove', rule: 'Read(reports/*.md)', phrases: [phrase] },
       ],
     }, 'user-ui');
-    expect(outcome().kind).toBe('ask');
+    expect(outcome()).toEqual({ kind: 'ask', rule: rule.rule });
+    expect(
+      resolveUserRuleOutcomeForTool('cron-init-text-session', 'Read', { file_path: 'reports/weekly.md' }, 'cron-run'),
+    ).toEqual({ kind: 'ask', rule: 'Read(reports/*.md)' });
+  });
+
+  it('partial check with no new rules preapproves only the checked rule while unchecked rules ask', async () => {
+    const readRule = { behavior: 'preapprove' as const, rule: 'Read(reports/*.md)', phrases: [phrase] };
+    getPolicyEngine().loadUserRules({ nlRules: [{ ...rule, phrases: [phrase] }, readRule] });
+    const { preview } = getCronPreapprovalReview(action);
+    const bashIndex = preview.rules.findIndex((item) => item.rule === rule.rule);
+    expect(bashIndex).toBeGreaterThanOrEqual(0);
+
+    const metadata = cronPreapprovalMetadata(
+      action,
+      undefined,
+      undefined,
+      encodeCronPreapprovalConfirmation(preview.confirmation, [bashIndex]),
+    );
+    await executeCronAgentAction(host, { ...definition, metadata }, action);
+    expect(outcome()).toEqual({ kind: 'preapproved', rule: rule.rule, phrase });
+    expect(
+      resolveUserRuleOutcomeForTool('cron-init-text-session', 'Read', { file_path: 'reports/weekly.md' }, 'cron-run'),
+    ).toEqual({ kind: 'ask', rule: readRule.rule });
+
+    // Stricter rules (deny/handback/ask) still take precedence over a checked preapprove rule.
+    getPolicyEngine().loadUserRules({
+      nlRules: [
+        { ...rule, phrases: [phrase] },
+        readRule,
+        { behavior: 'deny', rule: rule.rule },
+      ],
+    }, 'user-ui');
+    expect(
+      resolveUserRuleOutcomeForTool('cron-init-text-session', 'Bash', { command: 'npm publish --tag weekly' }, 'cron-run'),
+    ).toEqual({ kind: 'denied', rule: rule.rule });
+  });
+
+  it('zero checked persists reviewedRuleIds and makes all matching rules ask', async () => {
+    const readRule = { behavior: 'preapprove' as const, rule: 'Read(reports/*.md)', phrases: [phrase] };
+    getPolicyEngine().loadUserRules({ nlRules: [{ ...rule, phrases: [phrase] }, readRule] });
+    const expectedIds = getPolicyEngine().getRules()
+      .filter((item) => item.userNlRule?.behavior === 'preapprove')
+      .map((item) => item.id)
+      .sort();
+    const { preview } = getCronPreapprovalReview(action);
+    const metadata = cronPreapprovalMetadata(
+      action,
+      undefined,
+      undefined,
+      encodeCronPreapprovalConfirmation(preview.confirmation, []),
+    );
+    expect(metadata).toEqual({
+      preapprovedPrompt: {
+        fingerprint: expect.any(String),
+        rules: [],
+        reviewedRuleIds: expectedIds,
+      },
+    });
+    await executeCronAgentAction(host, { ...definition, metadata }, action);
+    expect((state.calls.at(-1)!.options as AgentRunOptions).initiatingUserText).toBeNull();
+    expect(outcome()).toEqual({ kind: 'ask', rule: rule.rule });
+    expect(
+      resolveUserRuleOutcomeForTool('cron-init-text-session', 'Read', { file_path: 'reports/weekly.md' }, 'cron-run'),
+    ).toEqual({ kind: 'ask', rule: readRule.rule });
+  });
+
+  it('partial check plus a newly added matching rule sends every rule back to ask', async () => {
+    const readRule = { behavior: 'preapprove' as const, rule: 'Read(reports/*.md)', phrases: [phrase] };
+    const writeRule = { behavior: 'preapprove' as const, rule: 'Write(reports/*.md)', phrases: [phrase] };
+    getPolicyEngine().loadUserRules({ nlRules: [{ ...rule, phrases: [phrase] }, readRule] });
+    const { preview } = getCronPreapprovalReview(action);
+    const bashIndex = preview.rules.findIndex((item) => item.rule === rule.rule);
+    const metadata = cronPreapprovalMetadata(
+      action,
+      undefined,
+      undefined,
+      encodeCronPreapprovalConfirmation(preview.confirmation, [bashIndex]),
+    );
+
+    // Case A: new rule added after run starts (mid-run check in resolveUserRuleOutcome).
+    await executeCronAgentAction(host, { ...definition, metadata }, action);
+    getPolicyEngine().loadUserRules({
+      nlRules: [{ ...rule, phrases: [phrase] }, readRule, writeRule],
+    }, 'user-ui');
+    expect(outcome()).toEqual({ kind: 'ask', rule: rule.rule });
+    expect(
+      resolveUserRuleOutcomeForTool('cron-init-text-session', 'Read', { file_path: 'reports/weekly.md' }, 'cron-run'),
+    ).toEqual({ kind: 'ask', rule: readRule.rule });
+    expect(
+      resolveUserRuleOutcomeForTool('cron-init-text-session', 'Write', { file_path: 'reports/weekly.md' }, 'cron-run'),
+    ).toEqual({ kind: 'ask', rule: writeRule.rule });
+
+    // Case B: new rule already present when the next scheduled run starts (cronRunPreapproval).
+    endRunPolicy('cron-run');
+    await executeCronAgentAction(host, { ...definition, metadata }, action);
+    expect((state.calls.at(-1)!.options as AgentRunOptions).initiatingUserText).toBeNull();
+    expect(outcome()).toEqual({ kind: 'ask', rule: rule.rule });
+    expect(
+      resolveUserRuleOutcomeForTool('cron-init-text-session', 'Read', { file_path: 'reports/weekly.md' }, 'cron-run'),
+    ).toEqual({ kind: 'ask', rule: readRule.rule });
+    expect(
+      resolveUserRuleOutcomeForTool('cron-init-text-session', 'Write', { file_path: 'reports/weekly.md' }, 'cron-run'),
+    ).toEqual({ kind: 'ask', rule: writeRule.rule });
   });
 });
