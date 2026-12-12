@@ -317,15 +317,17 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
             </div>
           )}
-          {kind === 'web_action' && !formSubmit && webActionRows(details.preview.diff, details.action).map((row, index) => (
-            <DetailItem
-              key={`${index}-${row.key}`}
-              label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
-              value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')
-                ? (row.value === 'accept' ? labels.detailWebDialogAccept : labels.detailWebDialogDismiss)
-                : row.value}
-            />
-          ))}
+          {kind === 'web_action' && webActionRows(details.preview.diff, details.action)
+            .filter((row) => !formSubmit || (details.action === 'click_text' && row.key === 'text'))
+            .map((row, index) => (
+              <DetailItem
+                key={`${index}-${row.key}`}
+                label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
+                value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')
+                  ? (row.value === 'accept' ? labels.detailWebDialogAccept : labels.detailWebDialogDismiss)
+                  : row.value}
+              />
+            ))}
           {details.connectorAccess && details.preview.type === 'generic' && catalogConnectorParamRows(details.preview.diff, language).map((row, index) => (
             <DetailItem key={`${index}-${row.label ?? ''}`} label={row.label ?? ''} value={row.value} />
           ))}

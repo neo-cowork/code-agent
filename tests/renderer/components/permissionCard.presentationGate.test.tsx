@@ -620,6 +620,30 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     expect(renderCard(legacy, 'en').text).not.toMatch(/Target|tref_/u);
   });
 
+  it('marker-kept form-submit click shows both the POST destination reason and the Text row on the generic web-action card', () => {
+    const click = captured.find((x) => x.origin === 'executor:Browser click_text')!;
+    const request = {
+      ...click.request,
+      reason: 'Browser click submits a form (POST to 127.0.0.1:58043) and requires confirmation: browser_action.click',
+    } as unknown as PermissionRequest;
+    const lines: string[] = [];
+    for (const language of LANGUAGES) {
+      const { text, html } = renderCard(request, language);
+      lines.push(`form-submit ${language}: ${text}`);
+      expect(text, `form-submit ${language}: title`).toContain(language === 'zh' ? '操作网页' : 'Operate on a web page');
+      expect(text, `form-submit ${language}: clicked text`).toContain('Finish');
+      expect(text, `form-submit ${language}: label`).toContain(language === 'zh' ? '内容' : 'Text');
+      expect(text, `form-submit ${language}: POST destination`).toContain('127.0.0.1:58043');
+      expect(text, `form-submit ${language}: POST method`).toContain('POST');
+      expect(html, `form-submit ${language}: keeps browser-session-reason testid`).toContain('data-testid="browser-session-reason"');
+      expect(text, `form-submit ${language}: no unresolved-site line`).not.toMatch(/无法确认当前网站|could not be confirmed/iu);
+      expect(html, `form-submit ${language}: no session tier`).not.toMatch(/本次对话|本次会话|for this session/iu);
+      const remainder = text.split('Finish').join('');
+      expect(remainder, `form-submit ${language}: no snake_case`).not.toMatch(/\b[a-z]+(?:_[a-z]+)+\b/u);
+    }
+    process.stdout.write(`rendered form-submit Browser click cards:\n${lines.join('\n')}\n`);
+  });
+
   it.each([
     { action: 'click', shape: 'string', method: 'GET', crossOrigin: true, name: 'Confirm RSVP' },
     { action: 'click', shape: 'object', method: 'POST', crossOrigin: false, textHint: 'Send RSVP' },
@@ -671,6 +695,10 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       const target = screen.getByText(language === 'zh' ? '目标元素' : 'Target', { exact: true }).parentElement;
       expect(target?.textContent).toContain(verifiedLabel ?? (language === 'zh' ? '提交按钮' : 'Submit button'));
       expect(target?.textContent).not.toMatch(/tref_|form#rsvp|Unverified label/u);
+      if (action === 'click_text') {
+        const label = language === 'zh' ? '内容' : 'Text';
+        expect(screen.queryByText(label, { exact: true })?.parentElement?.textContent).toBe(label + 'Submit');
+      }
       expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session/ })).toBeNull();
     }
   });

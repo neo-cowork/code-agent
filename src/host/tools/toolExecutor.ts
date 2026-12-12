@@ -206,7 +206,7 @@ async function browserReferencePreviewArgs(tool: string, params: Record<string, 
   const label = candidates
     .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
     .find((value) => value && !/\btref_[\w-]+/iu.test(value));
-  return formSubmit ? { action, formSubmitTarget: label } : { action, text, targetRef: label };
+  return formSubmit ? { action, formSubmitTarget: label, text: action === 'click_text' ? text : undefined } : { action, text, targetRef: label };
 }
 
 // 规则 matcher.tool 是精确比较：Bash(...) 命令规则只认 'Bash'，用户手写的小写裸
