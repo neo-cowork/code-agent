@@ -73,6 +73,18 @@ export function startFalseInterruptionWindowOnSpeechStopped(
   candidate.speechStopped = true;
 }
 
+/** 用户还在出字（新 partial）时把上限往后推：上限只兜「上游漏发 speech.stopped」，不该在人说话中途触发。 */
+export function extendFalseInterruptionMaxHold(
+  session: FalseInterruptionSession,
+  candidateId: string,
+  candidate: VoiceInterruptCandidate,
+  isActive: () => boolean,
+): void {
+  if (candidate.falseInterruptionState !== 'held' || candidate.speechStopped) return;
+  clearFalseInterruptionWindow(candidate);
+  armFalseInterruptionRevoke(session, candidateId, candidate, isActive, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
+}
+
 function armFalseInterruptionRevoke(
   session: FalseInterruptionSession,
   candidateId: string,
