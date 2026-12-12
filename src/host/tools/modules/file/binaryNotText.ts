@@ -12,12 +12,14 @@ import { binaryNotTextUserMessage } from '../../../../shared/i18n/binaryNotTextR
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type { ToolResult } from '../../../protocol/tools';
 
-const BINARY_REDIRECTS: Record<string, string> = {
-  '.xlsx': 'read_xlsx',
-  '.xls': 'read_xlsx',
-  '.docx': 'read_docx',
-  '.pdf': 'read_pdf',
+const BINARY_REDIRECTS: Record<string, readonly string[]> = {
+  '.xlsx': ['ExcelAutomate', 'read_xlsx'],
+  '.xls': ['ExcelAutomate', 'read_xlsx'],
+  '.docx': ['read_docx', 'ReadDocument'],
+  '.pdf': ['read_pdf', 'ReadDocument'],
 };
+
+const NO_TEXT_READER = 'This file cannot be read as text in this step.';
 
 /** .pptx 没有对应的文本读取工具，不能再拼成「Use <假工具名> tool instead」。 */
 const PPTX_NO_TEXT_READER = 'no text reader for .pptx is available here; tell the user plainly.';
@@ -69,31 +71,36 @@ function imageReadHint(requestToolNames?: readonly string[]): string {
  * 其余二进制后缀按类拒绝：每类一句短提示，只指路（真实可用的替代工具），
  * 绝不解码文件。刻意不含文本格式（.svg/.csv/.json/.txt/.md/.ts 等）。
  */
-const BINARY_SUFFIX_CLASSES: ReadonlyArray<{ extensions: readonly string[]; hint: string }> = [
+const BINARY_SUFFIX_CLASSES: ReadonlyArray<{ extensions: readonly string[]; tools: string[]; hint: string }> = [
   {
     extensions: ['.zip', '.gz', '.tgz', '.tar', '.7z', '.rar', '.bz2', '.xz'],
-    hint: 'List its contents with Bash instead (unzip -l <file> / tar -tf <file>); never Read it.',
+    tools: ['Bash'],
+    hint: 'List its contents with Bash instead (unzip -l <file> / tar -tf <file>).',
   },
   {
     extensions: ['.mp4', '.mov', '.mp3', '.wav', '.m4a', '.avi', '.mkv', '.webm'],
+    tools: ['Blob', 'Bash'],
     hint: 'Use Blob stat for size/mime and Bash ffprobe (if installed) for duration/metadata.',
   },
   {
     extensions: ['.wasm'],
+    tools: ['Blob'],
     hint: 'WebAssembly binary with no text form; Blob stat gives size/mime, Blob read_base64 a small byte slice.',
   },
   {
     extensions: ['.sqlite', '.sqlite3', '.db'],
+    tools: ['Bash'],
     hint: 'Query it with Bash instead, e.g. sqlite3 <file> ".tables" then a SELECT.',
   },
   {
     extensions: ['.exe', '.dll', '.dylib', '.so', '.o'],
-    hint: 'Use Blob stat for size/mime; do not Read.',
+    tools: ['Blob'],
+    hint: 'Use Blob stat for size/mime.',
   },
 ];
 
-const SUFFIX_CLASS_HINTS: ReadonlyMap<string, string> = new Map(
-  BINARY_SUFFIX_CLASSES.flatMap(({ extensions, hint }) => extensions.map((ext) => [ext, hint] as const)),
+const SUFFIX_CLASS_HINTS = new Map(
+  BINARY_SUFFIX_CLASSES.flatMap(entry => entry.extensions.map(ext => [ext, entry] as const)),
 );
 
 const SNIFF_BYTES = 16;
@@ -137,13 +144,18 @@ export function binaryRefusalForExtension(
   if (ext === '.pptx') {
     return refuseBinary(PPTX_NO_TEXT_READER, filePath);
   }
-  const redirect = BINARY_REDIRECTS[ext];
-  if (redirect) {
-    return refuseBinary(`Use ${redirect} tool instead.`, filePath);
+  const readers = BINARY_REDIRECTS[ext];
+  if (readers) {
+    const redirect = readers.find(name => requestToolNames?.includes(name));
+    return refuseBinary(redirect ? `Use ${redirect} tool instead.` : NO_TEXT_READER, filePath);
   }
   const classHint = SUFFIX_CLASS_HINTS.get(ext);
   if (classHint) {
-    return refuseBinary(classHint, filePath);
+    // ACP 没有请求工具列表，保留原有的格式说明。
+    if (requestToolNames && !classHint.tools.every(name => requestToolNames.includes(name))) {
+      return refuseBinary(NO_TEXT_READER, filePath);
+    }
+    return refuseBinary(classHint.hint, filePath);
   }
   return null;
 }
