@@ -2,7 +2,7 @@
 // 豁免：plan-exit 兜底、角色边界、无人值守轮、foregroundToolFace 为 false。
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ModelResponse } from '../../../../src/host/agent/loopTypes';
 import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
 import { ContextAssembly } from '../../../../src/host/agent/runtime/contextAssembly';
@@ -30,10 +30,14 @@ import { getKeptBrowserRegistry } from '../../../../src/host/services/surfaceExe
 import {
   BACKGROUND_HANDOFF_PENDING_REPLY,
   BACKGROUND_HANDOFF_SENTENCE,
+  BACKGROUND_HANDOFF_SENTENCE_EN,
   BACKGROUND_REFUSED_GUIDANCE,
   BACKGROUND_REFUSED_REPLY,
   BACKGROUND_REFUSED_REPLY_EN,
   BACKGROUND_STILL_RUNNING_SENTENCE,
+  BACKGROUND_STILL_RUNNING_SENTENCE_EN,
+  OUT_OF_SCOPE_REPLY,
+  OUT_OF_SCOPE_REPLY_EN,
   buildDelegatedTaskPrompt,
 } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import { buildGuestChannelAccessNote } from '../../../../src/host/channels/channelGuestToolPolicy';
@@ -386,6 +390,45 @@ describe('foreground narrowing gate', () => {
       expect(requestPermission).not.toHaveBeenCalled();
       expect(dispatch).not.toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    ['en', 'Count the lines in notes.txt with wc -l.', BACKGROUND_HANDOFF_SENTENCE_EN],
+    ['en', '请统计工作区里笔记文件的行数。', BACKGROUND_HANDOFF_SENTENCE_EN],
+    ['zh', 'Count the lines in notes.txt with wc -l.', BACKGROUND_HANDOFF_SENTENCE],
+  ] as const)('FB-3752 first message with background capability stats, %s UI: %s', async (locale, prompt, expected) => {
+    vi.mocked(getHostUiLocale).mockReturnValue(locale);
+    onTestFinished(() => { vi.mocked(getHostUiLocale).mockReturnValue('zh'); });
+    const stats = [
+      '<background_capability_stats>',
+      '（这是系统记的后台统计，本轮要做的只有下面 <user_request> 里的用户原话。）',
+      '统计内容：自动完成重复工作，已拼凑 2 次，平均 2 步。',
+      '</background_capability_stats>',
+    ].join('\n');
+    const first = wrapWithTurnSystemContext([stats], prompt);
+    async function settle(text: string, id: string, denied = false) {
+      const ctx = prepare(text, denied ? { deniedToolNames: ['delegate_task'] } : {}, id);
+      const deps = buildDeps(ctx);
+      const call: ToolCall = denied
+        ? { id, name: 'delegate_task', arguments: { prompt } }
+        : { id, name: 'Bash', arguments: { command: 'wc -l notes.txt' } };
+      expect(await settleForegroundToolDenial({
+        ctx: ctx as unknown as RuntimeContext,
+        contextAssembly: deps.contextAssembly as unknown as ContextAssembly,
+        guard: { toolCallRetryCount: ctx.maxToolCallRetries },
+        response: responseOf([call]),
+        toolCalls: [call],
+        planModeActive: () => false,
+      })).toBe('break');
+      return assistantTexts(ctx);
+    }
+    expect(await settle(first, 'first')).toEqual([expected]);
+    expect(await settle(first, 'repeat')).toEqual([
+      locale === 'en' ? BACKGROUND_STILL_RUNNING_SENTENCE_EN : BACKGROUND_STILL_RUNNING_SENTENCE,
+    ]);
+    expect(await settle(first, 'denied', true)).toEqual([
+      locale === 'en' ? OUT_OF_SCOPE_REPLY_EN : OUT_OF_SCOPE_REPLY,
+    ]);
   });
 
   it('settles a refused delegation with English step copy and Chinese model guidance', async () => {
@@ -1146,7 +1189,9 @@ describe('user declined background through settleForegroundToolDenial', () => {
     ['不要放后台', '帮我跑一下脚本，不要放后台', BACKGROUND_REFUSED_REPLY],
     ['就在这里做', '帮我在计算器窗口算一下，就在这里做', BACKGROUND_REFUSED_REPLY],
     ['en refusal', "Calculate 128 + 375 in Calculator; don't run it in the background.", BACKGROUND_REFUSED_REPLY_EN],
-  ])('does not hand off when user said %s', async (_label, prompt, expectedReply) => {
+  ])('does not hand off when user said %s', async (label, prompt, expectedReply) => {
+    vi.mocked(getHostUiLocale).mockReturnValue(label === 'en refusal' ? 'en' : 'zh');
+    onTestFinished(() => { vi.mocked(getHostUiLocale).mockReturnValue('zh'); });
     const ctx = prepare(prompt);
     const deps = buildDeps(ctx);
     const guard = { toolCallRetryCount: 0 };
