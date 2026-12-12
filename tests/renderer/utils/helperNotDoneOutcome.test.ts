@@ -41,6 +41,12 @@ const delegateCall: ToolCall = {
 };
 
 describe('helper reported not done', () => {
+  it('strips emphasis from the failure summary fallback in cards and background rows', () => {
+    const task = helperTask({ failure: undefined, summary: '**Deliverable:** __incomplete__' });
+    expect(deriveDelegationPresentation(delegateCall, [task], [], zh)?.failure).toBe('Deliverable: incomplete');
+    expect(buildAgentRows({ members: [], nodes: [], tasks: [task] })[0].failureReason).toBe('Deliverable: incomplete');
+  });
+
   it.each([
     ['zh', zh], ['en', en],
   ] as const)('task card, panel row and failure copy say not done in %s without raw internals', (language, t) => {
