@@ -57,11 +57,11 @@ const BODY_MARKER = 'NEVER-DECODE-BODY-MARKER';
 const filler = () => Buffer.from(`${BODY_MARKER}-`.repeat(64), 'utf8');
 const withHead = (head: Buffer) => Buffer.concat([head, filler()]);
 
-async function readIt(name: string, data: Buffer) {
+async function readIt(name: string, data: Buffer, requestToolNames?: string[]) {
   const file = path.join(tmpDir, name);
   await fs.writeFile(file, data);
   const handler = await readModule.createHandler();
-  return handler.execute({ file_path: file }, makeCtx(), allowAll);
+  return handler.execute({ file_path: file }, makeCtx({ requestToolNames }), allowAll);
 }
 
 let tmpDir: string;
@@ -134,7 +134,7 @@ describe('Read refuses non-image binaries by suffix class (short hint, never dec
 
   it('a real .docx keeps its read_docx redirect (extension check runs before the zip sniff)', async () => {
     // docx 本体就是 zip；必须先命中后缀重定向，而不是落到 zip 提示
-    const result = await readIt('paper.docx', withHead(ZIP_HEAD));
+    const result = await readIt('paper.docx', withHead(ZIP_HEAD), ['read_docx']);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
@@ -166,5 +166,41 @@ describe('Read still reads text formats normally', () => {
     const result = await readIt('ftyp-prose.txt', Buffer.from('0123ftyp8901 the rest is ordinary text.\n', 'utf8'));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.output).toContain('ordinary text');
+  });
+});
+
+describe('Read redirects stay within the current request', () => {
+  it.each(['xlsx', 'xls', 'docx', 'pdf', 'zip', 'mp4', 'wasm', 'db', 'exe'])(
+    'omits unavailable tools for .%s', async (ext) => {
+      const result = await readIt(`source.${ext}`, filler(), ['Read', 'ToolSearch']);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toContain('cannot be read as text in this step');
+        expect(result.error).not.toMatch(/ExcelAutomate|read_xlsx|read_docx|read_pdf|ReadDocument|Blob|Bash|ToolSearch/);
+      }
+    },
+  );
+
+  it.each([
+    ['xlsx', 'ExcelAutomate', 'read_xlsx'],
+    ['xls', 'ExcelAutomate', 'read_xlsx'],
+    ['docx', 'read_docx', 'ReadDocument'],
+    ['pdf', 'read_pdf', 'ReadDocument'],
+  ])('selects the first visible reader for .%s', async (ext, primary, secondary) => {
+    const searchable = await readIt(`source.${ext}`, filler(), ['ToolSearch']);
+    expect(searchable.ok).toBe(false);
+    if (!searchable.ok) {
+      expect(searchable.error).toContain('Search for a compatible file reader before answering.');
+    }
+    for (const tools of [[secondary, primary], [primary], [secondary], ['Read'], undefined]) {
+      const result = await readIt(`source.${ext}`, filler(), tools);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.split('.')[0]).toBe(tools && !tools.includes('Read')
+          ? `Use ${tools.includes(primary) ? primary : secondary} tool instead`
+          : 'This file cannot be read as text in this step');
+        expect(result.error).not.toContain('Search for');
+      }
+    }
   });
 });
