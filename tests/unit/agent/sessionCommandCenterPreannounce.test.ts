@@ -387,7 +387,7 @@ describe('preannounce title boundary truncation', () => {
     }
   });
 
-  it('a ≤28-code-point request is used whole with no ellipsis', async () => {
+  it('a ≤30-code-point request is used whole with no ellipsis', async () => {
     const request = '研究 Tauri 和 Electron 的体积差别';
     const preview = previewFor(request);
     expect(preview).toBe(BACKGROUND_TASK_PREANNOUNCE.zh.named.replace('{title}', request));
@@ -395,7 +395,7 @@ describe('preannounce title boundary truncation', () => {
     expect(await metadataTitleFor(request)).toBe(request);
   });
 
-  it('a >28-code-point clean request uses generic copy instead of one ellipsis', async () => {
+  it('a >30-code-point clean request uses generic copy instead of one ellipsis', async () => {
     const request = '帮我研究一下 Tauri 2 和 Electron 在体积和启动速度上的差别并整理成一页对比';
     const preview = previewFor(request);
     expect(preview).toBe(BACKGROUND_TASK_PREANNOUNCE.zh.generic);
@@ -404,7 +404,7 @@ describe('preannounce title boundary truncation', () => {
     expect(await metadataTitleFor(request)).toBeUndefined();
   });
 
-  it('a single token longer than the budget has no boundary → generic copy', async () => {
+  it('a request that is one unbroken token has nothing to quote → generic copy', async () => {
     const request = 'a'.repeat(29);
     expect(previewFor(request)).toBe(BACKGROUND_TASK_PREANNOUNCE.zh.generic);
     expect(await metadataTitleFor(request)).toBeUndefined();
@@ -481,5 +481,114 @@ describe('command and path fragments stay out of the quoted preannounce', () => 
   ] as const)('keeps a complete short %s title', async (locale, request) => {
     expect(previewFor(request, locale)).toBe(BACKGROUND_TASK_PREANNOUNCE[locale].named.replace('{title}', request));
     expect(await metadataTitleFor(request)).toBe(request);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Short command requests: a command is recognised by its shape (a lowercase ASCII word
+// followed by another ASCII token, a lowercase word after a run verb, shell syntax, a
+// dotted file name), not by a list of utility names. Complete safe titles stay named.
+// ---------------------------------------------------------------------------
+
+describe('short command requests are recognised by shape, not by a utility list', () => {
+  function emit(userMessage: string, locale: 'zh' | 'en') {
+    const emitted: string[] = [];
+    const returned = emitCommandCenterToolStart({
+      toolName: 'delegate_task', locale, commandCenterEnabled: true,
+      streamedContent: '', existingPreannounce: '', userMessage,
+      emitPreview: (text) => emitted.push(text), emitToolStart: () => {},
+    });
+    return { emitted, returned };
+  }
+
+  async function stored(userMessage: string, preview: string) {
+    const response = await finishCommandCenterPreannounce(
+      { type: 'tool_use', content: '', toolCalls: [{ id: 'call-1', name: 'delegate_task', arguments: {} }] },
+      preview,
+      userMessage,
+      unpublishedTurn(),
+      [],
+    );
+    return response.backgroundTaskPreannounce;
+  }
+
+  it.each([
+    { language: 'zh', request: '请后台执行 npm test 并做报告网页', command: 'npm test' },
+    { language: 'en', request: 'Run npm test in background', command: 'npm test' },
+    { language: 'zh', request: '帮我在后台跑 git status 看看', command: 'git status' },
+  ])('$language request $request emits only generic copy without $command', async ({ request, command }) => {
+    for (const locale of ['zh', 'en'] as const) {
+      const generic = BACKGROUND_TASK_PREANNOUNCE[locale].generic;
+      const { emitted, returned } = emit(request, locale);
+      expect(emitted).toEqual([generic]);
+      expect(returned).toBe(generic);
+      expect(returned).not.toContain(command);
+      const preannounce = await stored(request, returned);
+      expect(preannounce?.text).toBe(generic);
+      expect(preannounce?.title).toBeUndefined();
+      expect(preannounce?.toolCallId).toBe('call-1');
+      expect(JSON.stringify(preannounce)).not.toContain(command);
+    }
+  });
+
+  it.each([
+    ['后台帮我 yarn build 一下', 'yarn build'],
+    ['用 python main.py 生成周报', 'main.py'],
+    ['cargo run 之后把结果整理给我', 'cargo run'],
+    ['make all 并汇总报错', 'make all'],
+    ['npm run build in the background', 'npm run'],
+    ['In the background, npm test', 'npm test'],
+    ['pytest', 'pytest'],
+    ['跑一下 pytest', 'pytest'],
+    ['请后台执行 mycli', 'mycli'],
+    ['整理日志 && 发给我', '&&'],
+    ['把结果 > 报告', '>'],
+    ['整理 ~ 下的笔记', '~'],
+    ['设置 retries=3 后重跑', 'retries'],
+    ['整理 notes.md', 'notes.md'],
+    ['请用--dry-run预演', 'dry-run'],
+  ])('generic copy for the command shape in %j', async (request, fragment) => {
+    for (const locale of ['zh', 'en'] as const) {
+      const { emitted, returned } = emit(request, locale);
+      expect(emitted).toEqual([BACKGROUND_TASK_PREANNOUNCE[locale].generic]);
+      expect(returned).not.toContain(fragment);
+    }
+    expect(await metadataTitleFor(request)).toBeUndefined();
+  });
+
+  it.each([
+    '整理三份笔记',
+    'Compare notes',
+    '对比 Apple Notes、Notion、Obsidian',
+  ])('keeps the complete safe title %j in the named sentence', async (request) => {
+    for (const locale of ['zh', 'en'] as const) {
+      const named = BACKGROUND_TASK_PREANNOUNCE[locale].named.replace('{title}', request);
+      const { emitted, returned } = emit(request, locale);
+      expect(emitted).toEqual([named]);
+      expect(returned).toBe(named);
+      const preannounce = await stored(request, returned);
+      expect(preannounce).toEqual({ text: named, title: request, toolCallId: 'call-1' });
+    }
+  });
+
+  it('does not treat capitalized product names separated by CJK punctuation as a command', async () => {
+    expect(Array.from('对比 Apple Notes、Notion、Obsidian')).toHaveLength(30);
+    for (const request of ['对比 Apple Notes、Notion、Obsidian', '比较 Figma、Sketch 和 Canva', '研究 iPhone 16 和 Pixel 9 的差别']) {
+      expect(emit(request, 'zh').returned).toBe(BACKGROUND_TASK_PREANNOUNCE.zh.named.replace('{title}', request));
+      expect(await metadataTitleFor(request)).toBe(request);
+    }
+  });
+
+  it('keeps an English title whose lowercase words sit inside the sentence', async () => {
+    const request = 'Summarize my notes';
+    expect(emit(request, 'en').returned).toBe(BACKGROUND_TASK_PREANNOUNCE.en.named.replace('{title}', request));
+    expect(await metadataTitleFor(request)).toBe(request);
+  });
+
+  it('uses generic copy for a clean request one code point over the 30-code-point budget', async () => {
+    const request = '请对比 Apple Notes、Notion、Obsidian';
+    expect(Array.from(request)).toHaveLength(31);
+    expect(emit(request, 'zh').returned).toBe(BACKGROUND_TASK_PREANNOUNCE.zh.generic);
+    expect(await metadataTitleFor(request)).toBeUndefined();
   });
 });
