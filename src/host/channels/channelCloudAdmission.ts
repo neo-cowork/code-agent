@@ -19,6 +19,7 @@ import type {
   ChannelCloudRunAdmission,
   ChannelCloudRunPort,
 } from './channelCloudRunPort';
+import { originalChannelSender } from './channelOverflowTurn';
 import { getChannelCloudRunPort } from './channelCloudRunPort';
 import type { AgentOrchestrator } from '../agent/agentOrchestrator';
 import type { ChannelResponseCallback } from './channelInterface';
@@ -55,6 +56,7 @@ export interface ChannelBridgeCloudSurface {
     orchestrator: AgentOrchestrator,
     attachments: MessageAttachment[] | undefined,
     responseCallback: ChannelResponseCallback,
+    senderId?: string,
   ): Promise<boolean>;
   locale(): InboundAccessLocale;
   reply(accountId: string, message: ChannelMessage, text: string): Promise<void>;
@@ -64,6 +66,7 @@ export interface ChannelBridgeCloudSurface {
 
 /** 落进账本 request_json 的通道载荷：只带回帖与轮次真正消费的字段。 */
 export interface ChannelCloudRunPayload {
+  overflowSenderId?: string;
   accountId: string;
   message: ChannelMessage;
   /** debounce 合并进这轮的全部平台消息 id（收线后逐个标记 completed/failed）。 */
@@ -88,17 +91,20 @@ function encodeChannelCloudRunPayload(input: {
   accountId: string;
   message: ChannelMessage;
   partIds: string[];
+  partCount: number;
 }): ChannelCloudRunPayload {
   const { accountId, message, partIds } = input;
   return {
     accountId,
     partIds,
+    overflowSenderId: originalChannelSender(message, input.partCount),
     message: {
       id: message.id,
       channelId: message.channelId,
       sender: message.sender,
       context: message.context,
       content: message.content,
+      ownText: message.ownText,
       forwardSpeakerLabels: message.forwardSpeakerLabels,
       attachments: message.attachments?.map((attachment) => ({ ...attachment })),
       timestamp: message.timestamp,
@@ -133,6 +139,7 @@ export function decodeChannelCloudRunPayload(requestJson: string | null): Channe
   }
   const payload: ChannelCloudRunPayload = {
     accountId: parsed.accountId,
+    overflowSenderId: typeof parsed.overflowSenderId === 'string' ? parsed.overflowSenderId : undefined,
     partIds: Array.isArray(parsed.partIds)
       ? parsed.partIds.filter((id): id is string => typeof id === 'string')
       : [],
@@ -160,13 +167,7 @@ function decideChannelCloudAdmission(admission: ChannelCloudRunAdmission): Chann
   return { kind: 'run', runId: admission.record.runId };
 }
 
-/**
- * 「终态但从未执行」的行：interrupted 只由 startupSweep 对没有执行体绑定的
- * 在飞行写入（通道行从不 bind），abandoned 只能从 queued 迁来——两条都发生在
- * 任何回复发出之前。succeeded/failed 不再恢复执行。
- * 平台重推撞上这类行不是重复投递而是恢复路径：与桌面重启后内存去重清零同
- * 语义，就地补跑这轮；否则消息被永久吞掉（重推不添行、终态行不再执行）。
- */
+/** These recovery states can end a wait before any reply has been sent. */
 function isUnexecutedTerminalState(state: string | undefined): boolean {
   return state === 'interrupted' || state === 'abandoned';
 }
@@ -209,58 +210,66 @@ export async function admitChannelIngressThroughCloud(
   try {
     const sessionKey = surface.sessionKey(accountId, message);
     const sessionId = await surface.sessionId(sessionKey, accountId, message);
-    const payload = encodeChannelCloudRunPayload({ accountId, message, partIds });
-    const admission = port.admit({
+    const payload = encodeChannelCloudRunPayload({ accountId, message, partIds, partCount: parts.length });
+    const input = {
       sessionId,
       channelDeliveryId: buildChannelDeliveryId(accountId, partIds[0] ?? message.id),
       requestJson: JSON.stringify(payload),
-    });
-    const decision = decideChannelCloudAdmission(admission);
-    if (decision.kind === 'duplicate') {
-      if (isUnexecutedTerminalState(decision.state)) {
-        // 重推撞上从未执行的终态行（重启被 sweep 打断/排队被弃置）：恢复路径，
-        // 补跑这轮并回帖；行保持原终态（迁移表终态无出边，settle 幂等跳过）。
-        logger.warn('[ChannelCloud] redelivery matched an unexecuted terminal row; re-running the turn', {
-          accountId,
-          messageId: message.id,
-          runId: decision.runId,
-          state: decision.state,
-        });
-        markParts((await runChannelCloudTurn(surface, payload, decision.runId)) === true);
+    };
+    let retried = false;
+    let sentQueueHint = false;
+    while (true) {
+      const admission = port.admit(input);
+      const decision = decideChannelCloudAdmission(admission);
+      const context = { accountId, messageId: message.id, runId: decision.runId };
+      if (decision.kind === 'run') {
+        let admittedPayload: ChannelCloudRunPayload;
+        try {
+          admittedPayload = decodeChannelCloudRunPayload(admission.record.requestJson);
+        } catch (error) {
+          port.settle(decision.runId, 'failed');
+          throw error;
+        }
+        const result = await runChannelCloudTurn(surface, admittedPayload, decision.runId);
+        if (result !== null) {
+          markParts(result);
+          return;
+        }
+      }
+      if (decision.kind === 'duplicate') {
+        let state = decision.state;
+        if (!isUnexecutedTerminalState(state)) {
+          logger.info('[ChannelCloud] redelivery matched an existing ledger row; ignoring', context);
+          state = await port.waitForSettled(decision.runId);
+        }
+        if (isUnexecutedTerminalState(state)) {
+          logger.warn(retried
+            ? '[ChannelCloud] queued recovery ended unexecuted after re-admission'
+            : '[ChannelCloud] duplicate delivery ended unexecuted without a claim', { ...context, state });
+          markParts(false);
+        } else {
+          markParts(true);
+        }
         return;
       }
-      // The row's owner may still be waiting for a connection or running the turn.
-      logger.info('[ChannelCloud] redelivery matched an existing ledger row; ignoring', {
-        accountId,
-        runId: decision.runId,
-      });
+      if (decision.kind === 'queued' && !sentQueueHint) {
+        await safeReply(surface, accountId, message, channelCommandText(surface.locale(), 'cloudQueued')
+          .replace('{n}', String(decision.queuePosition)));
+        sentQueueHint = true;
+      }
+      // Keep the session lock while waiting for the reply from the promoted run.
       const state = await port.waitForSettled(decision.runId);
-      markParts(!isUnexecutedTerminalState(state));
-      return;
-    }
-    if (decision.kind === 'queued') {
-      // 一条排队提示（每条消息最多一次），然后等提升轮收线——持住会话锁，
-      // 该会话的真实回复发出前同会话后续消息不插队。
-      await safeReply(surface, accountId, message, channelCommandText(surface.locale(), 'cloudQueued')
-        .replace('{n}', String(decision.queuePosition)));
-      const settledState = await port.waitForSettled(decision.runId);
-      if (isUnexecutedTerminalState(settledState)) {
-        // 等到的终态证明这轮从未执行（提升后被 sweep 打断/弃置）：等不来回复，
-        // 就地补跑，别把这条消息标成已处理。
-        logger.warn('[ChannelCloud] awaited queued run ended unexecuted; re-running the turn', {
-          accountId,
-          messageId: message.id,
-          runId: decision.runId,
-          state: settledState,
-        });
-        markParts((await runChannelCloudTurn(surface, payload, decision.runId)) === true);
+      if (!isUnexecutedTerminalState(state)) {
+        markParts(decision.kind === 'queued' || state === 'succeeded');
         return;
       }
-      markParts(true);
-      return;
+      if (retried) {
+        logger.warn('[ChannelCloud] queued recovery ended unexecuted after re-admission', { ...context, state });
+        markParts(false);
+        return;
+      }
+      retried = true;
     }
-    const result = await runChannelCloudTurn(surface, payload, decision.runId);
-    markParts(result ?? (await port.waitForSettled(decision.runId)) === 'succeeded');
   } catch (error) {
     if (error instanceof CloudRunAccountRequiredError) {
       // 云端账号没就绪：一条白话回复，绝不回落本地直跑（ADR-087 S4B fail-closed）。
@@ -319,7 +328,7 @@ export async function runChannelCloudTurn(
       return null;
     }
     logger.info('[ChannelCloud] Acquired reply callback; starting turn', { runId, accountId });
-    ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback);
+    ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback, payload.overflowSenderId);
     return ok;
   } finally {
     if (!deferred) getChannelCloudRunPort()?.settle(runId, ok ? 'succeeded' : 'failed');

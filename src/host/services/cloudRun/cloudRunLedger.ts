@@ -117,7 +117,7 @@ export class CloudRunLedger {
       throw new Error('Cloud run trigger channel requires a non-empty channelDeliveryId');
     }
     const accountId = this.requireAccountId();
-    const admission = this.repository.admitRun({
+    const { record, duplicate, reclaimTransition } = this.repository.admitRun({
       runId: randomUUID(),
       accountId,
       sessionId: input.sessionId,
@@ -129,10 +129,26 @@ export class CloudRunLedger {
       maxInFlight: CLOUD_RUN_MAX_IN_FLIGHT,
       now: this.clock(),
     });
-    return {
-      ...admission,
-      position: this.repository.getQueuePosition(admission.record),
-    };
+    const position = this.repository.getQueuePosition(record);
+    if (reclaimTransition) {
+      logger.info('[CloudRunLedger] Reclaimed channel delivery through admission', {
+        runId: record.runId,
+        accountId: record.accountId,
+        fromState: reclaimTransition.fromState,
+        toState: reclaimTransition.toState,
+      });
+      this.notify(reclaimTransition);
+    } else if (!duplicate && record.state === 'queued') {
+      this.notifyQueue();
+    }
+    return { record, duplicate, position };
+  }
+
+  readByClientMessage(sessionId: string, clientMessageId: string) {
+    const accountId = this.resolveAccountId();
+    if (!accountId) return null;
+    const record = this.repository.findByClientMessage(accountId, sessionId, clientMessageId);
+    return record ? { record, position: this.repository.getQueuePosition(record) } : null;
   }
 
   readRun(runId: string) {
@@ -245,7 +261,30 @@ export class CloudRunLedger {
   }
 
   /** 迁移已提交：监听器抛错只 warn 留痕，绝不回滚、不中断其余监听器。 */
+  private readonly queueListeners = new Set<() => void>();
+
+  onQueueChange(listener: () => void): () => void {
+    this.queueListeners.add(listener);
+    return () => this.queueListeners.delete(listener);
+  }
+
+  queuedSnapshot() {
+    const accountId = this.resolveAccountId();
+    return accountId ? this.repository.queuedSnapshot(accountId) : [];
+  }
+
+  private notifyQueue(): void {
+    for (const listener of [...this.queueListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        logger.warn('[CloudRunLedger] queue listener failed after commit', error);
+      }
+    }
+  }
+
   private notify(transition: CloudRunTransitionRecord): void {
+    this.notifyQueue();
     for (const listener of [...this.listeners]) {
       try {
         listener(transition);

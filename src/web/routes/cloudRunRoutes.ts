@@ -5,6 +5,7 @@ import type { DurableRunReadService } from '../../host/app/durableRunReadService
 import type { RunRegistry } from '../../host/runtime/runRegistry';
 import type { CloudRunLedger } from '../../host/services/cloudRun/cloudRunLedger';
 import type { CloudRunRecord } from '../../host/services/core/repositories/CloudRunRepository';
+import { reportCloudAdmission } from '../../host/services/delegation/delegationCloudAdmission';
 import { CANCELLATION_TIMEOUTS } from '../../shared/constants';
 import type { DelegationOriginMarker } from '../../shared/contract/queuedInput';
 import { readPersistedExecutionEnvironment } from '../../shared/contract/executionEnvironmentMarker';
@@ -336,11 +337,13 @@ export async function admitDelegatedTurn(input: {
   runInline: (body: AgentRunBody, cloudRunId: string) => Promise<void>;
   logger: WebRouteLogger;
 }): Promise<'direct' | 'queued' | 'ran'> {
+  const id = input.body.clientMessageId;
   const sessionId = input.body.sessionId?.trim();
-  if (!sessionId) return 'direct';
-  const marker = readPersistedExecutionEnvironment(await input.readSessionMetadata(sessionId));
-  if (!marker) return 'direct';
   try {
+    if (!sessionId || !readPersistedExecutionEnvironment(await input.readSessionMetadata(sessionId))) {
+      reportCloudAdmission(id, { kind: 'direct' });
+      return 'direct';
+    }
     let admission = await input.runtime.admit(input.body, { delegationOrigin: input.delegationOrigin });
     if (
       admission.duplicate
@@ -368,9 +371,13 @@ export async function admitDelegatedTurn(input: {
         state: admission.record.state,
         queuePosition: admission.position?.queuePosition ?? null,
       });
+      reportCloudAdmission(id, admission.position
+        ? { kind: 'queued', ...admission.position }
+        : { kind: 'started' });
       return 'queued';
     }
     try {
+      reportCloudAdmission(id, { kind: 'started' });
       await input.runInline(admission.body, admission.record.runId);
     } catch (error) {
       // rework r1：preflight 抛错（durable rollout 未 ready / 目录物化 IO /
@@ -387,6 +394,7 @@ export async function admitDelegatedTurn(input: {
     }
     return 'ran';
   } catch (error) {
+    reportCloudAdmission(id, { kind: 'unknown' });
     if (error instanceof CloudRunAccountRequiredError) {
       input.logger.warn('[CloudRun] Delegated delivery to cloud-marked session refused: no verified account (fail-closed)', {
         sessionId,

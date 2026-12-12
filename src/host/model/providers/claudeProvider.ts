@@ -20,6 +20,7 @@ import {
   electronFetch,
   normalizeClaudeBaseUrl,
 } from './shared';
+import { abortableSleep, computeRetryBackoffMs } from './retryStrategy';
 import { parseClaudeSSEEvent } from './wrappers/anthropicWrapper';
 import { extractToolCallMeta } from './toolCallMeta';
 import { normalizeClaudeUsage, type NormalizedTokenUsage } from './wrappers/usageNormalization';
@@ -35,6 +36,11 @@ import {
   getModelMaxOutputTokens,
   PROVIDER_TIMEOUT,
 } from '../../../shared/constants';
+
+const MAX_COMPACTION_RETRIES = 2;
+const COMPACTION_RETRY_BASE_DELAY_MS = 1_000;
+
+class CompactionTruncatedError extends Error {}
 
 /**
  * Claude SSE 流式请求处理
@@ -82,6 +88,8 @@ function claudeSSEStream(options: {
       ...(next.iterations !== undefined ? { iterations: next.iterations } : {}),
     });
     const contentParts: ResponseContentPart[] = [];
+    let sawCompaction = false;
+    let sawMessageStop = false;
     const compactionBlocks: Array<{ type: 'compaction'; content: string }> = [];
     let currentBlockType: 'text' | 'tool_use' | 'thinking' | 'compaction' | null = null;
     let currentTextBuffer = '';
@@ -184,6 +192,7 @@ function claudeSSEStream(options: {
 
               case 'content_block_start': {
                 const block = event.content_block;
+                if (block.type === 'compaction') sawCompaction = true;
                 // server_tool_use 等未识别 block 类型保持 null（与旧行为一致）
                 currentBlockType =
                   block.type === 'text'
@@ -293,6 +302,7 @@ function claudeSSEStream(options: {
               }
 
               case 'message_stop': {
+                sawMessageStop = true;
                 const truncated = finishReason === 'max_tokens';
                 const result: ModelResponse = {
                   type: toolCalls.size > 0 ? 'tool_use' : 'text',
@@ -351,6 +361,7 @@ function claudeSSEStream(options: {
       });
 
       res.on('end', () => {
+        if (sawMessageStop) return;
         if (content || toolCalls.size > 0) {
           const result: ModelResponse = {
             type: toolCalls.size > 0 ? 'tool_use' : 'text',
@@ -371,6 +382,8 @@ function claudeSSEStream(options: {
             result.contentParts = contentParts;
           }
           resolve(result);
+        } else if (sawCompaction) {
+          reject(new CompactionTruncatedError('[Claude] stream ended before message_stop after compaction'));
         } else {
           reject(new Error('[Claude] Stream ended with no content'));
         }
@@ -579,7 +592,18 @@ export class ClaudeProvider implements Provider {
     // Streaming mode
     if (onStream) {
       requestBody.stream = true;
-      return claudeSSEStream({ baseUrl, headers, requestBody, onStream, signal });
+      const maxRetries = options?.disableProviderTransientRetry ? 0 : MAX_COMPACTION_RETRIES;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await claudeSSEStream({ baseUrl, headers, requestBody, onStream, signal });
+        } catch (error) {
+          if (!(error instanceof CompactionTruncatedError) || attempt >= maxRetries || signal?.aborted) {
+            throw error;
+          }
+          await abortableSleep(computeRetryBackoffMs(attempt, COMPACTION_RETRY_BASE_DELAY_MS), signal);
+          if (signal?.aborted) throw new Error('Request was cancelled', { cause: error });
+        }
+      }
     }
 
     // Non-streaming fallback

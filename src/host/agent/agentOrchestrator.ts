@@ -24,6 +24,7 @@ import { applyProviderVariant } from '../prompts/providerVariants';
 import { ToolExecutor } from '../tools/toolExecutor';
 import type { ExecutionTopology } from '../permissions';
 import { getPermissionModeManager, rolePermissionPresetToMode } from '../permissions/modes';
+import { readChannelOverflowTurn } from '../channels/channelOverflowTurn';
 import { beginRunPolicy, endRunPolicy } from '../permissions/runPolicySnapshot';
 import { resolveRunInitiatingText, stampInputProvenance } from '../permissions/runInitiatingText';
 import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
@@ -1007,7 +1008,7 @@ export class AgentOrchestrator {
         roleId: routedRole?.id,
         initiatingText: resolveRunInitiatingText(content, options),
         ...(options?.cronPreapprovedRuleIds && { cronPreapprovedRuleIds: options.cronPreapprovedRuleIds }), ...(options?.cronReviewedRuleIds && { cronReviewedRuleIds: options.cronReviewedRuleIds }),
-      });
+      }, this.backgroundTaskId || delegatedContext ? undefined : readChannelOverflowTurn(options));
       const runSession = sessionId ? await getSessionManager().getSession(sessionId) : undefined;
       if (sessionId) registerRunGrantScopeForTurn({ sessionId, runId: nativeRunId, parentRunId: options?.parentRunId, messages: this.messageHistory.getMessagesForRun(), options, sessionOriginKind: runSession?.origin?.kind });
       const sessionWorkspaceScope = runSession
@@ -1088,6 +1089,7 @@ export class AgentOrchestrator {
       // 迭代数硬上限（角色主动性醒来等预算受限场景，内部文档 §6）
       maxIterations: options?.maxIterations, completionReportOnly: options?.completionReportOnly,
       historyVisibility: options?.historyVisibility,
+      includeSessionRecovery: options?.includeSessionRecovery,
       // ADR-068 D4 断流续接分档：调用方显式声明（loop 轮）或会话已标无人值守（cron/heartbeat/channel）
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
       auxiliaryRun,

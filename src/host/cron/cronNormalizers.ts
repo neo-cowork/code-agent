@@ -1,5 +1,6 @@
 import { formatStoredCronSessionTitle } from '../../shared/cronSessionTitle';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
+import { normalizeMailboxDigestSubscription } from '../../shared/mailboxDigest';
 // ============================================================================
 // CronService - row/schedule/action normalizers & type guards
 // 纯函数：把数据库行、schedule、action 等 unknown 输入规整成强类型契约。
@@ -38,6 +39,8 @@ export interface CronAgentActionResult {
   urgencyRaw?: string;
   /** 无人值守审批 30 分钟无人批准而降级拒绝的步骤（run 仍 completed），保留原因码供执行记录追溯。 */
   unattendedApprovalDenials?: UnattendedApprovalDenial[];
+  /** 本地来源对话只读上下文任务执行标记：桥接层据此跳过向来源对话写回执行回执，保持来源会话零写入。 */
+  sourceChatContextReadOnly?: boolean;
   /** 用户批准并单独重跑超时拒绝步骤后补回的结果。 */
   deniedApprovalReplays?: DeniedApprovalReplayResult[];
   /**
@@ -527,6 +530,7 @@ export function normalizeAction(value: unknown): CronJobAction | null {
         urgencyCriteria: normalizeCriteriaSentence(value.urgencyCriteria),
         allowedPersonalSkillIds: normalizePersonalSkillIds(value.allowedPersonalSkillIds),
         notifyWhen: normalizeCriteriaSentence(value.notifyWhen),
+        mailboxDigest: normalizeMailboxDigestSubscription(value.mailboxDigest),
       };
     }
 

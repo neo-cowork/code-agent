@@ -101,12 +101,15 @@ describe('humanizeToolStep — spawn_agent parallel form', () => {
       expect(out).not.toContain('weird-internal-state');
     });
 
-    it('the step-cap reason appears exactly once across title + reason line (zh and en)', () => {
-      for (const [t, reason] of [[zh, '这次任务做到步数上限，已停下'], [en, 'This task reached its step limit and stopped']] as const) {
+    it('the step-cap reason appears exactly once across title + reason line, followed by the next step (zh and en)', () => {
+      for (const [t, phrase, line] of [
+        [zh, '步数上限', '演示稿助手做到步数上限，已停下。在当前对话里告诉我，先接着做剩下的哪一部分。'],
+        [en, 'step limit', '演示稿助手 reached its step limit and stopped. In this chat, tell me which remaining part to do first.'],
+      ] as const) {
         const title = humanizeToolStep('spawn_agent', pair, t, undefined, 'failed', undefined, { helperOutcomes: mixed });
-        const line = humanizeToolFailureReason({ name: 'spawn_agent', result: { toolCallId: 't', success: false, error: 'x', metadata: { helperOutcomes: mixed } } } as never, t);
-        expect(`${title}\n${line}`.split(reason).length - 1).toBe(1);
-        expect(line).toBe(reason);
+        const reason = humanizeToolFailureReason({ name: 'spawn_agent', result: { toolCallId: 't', success: false, error: 'x', metadata: { helperOutcomes: mixed } } } as never, t);
+        expect(`${title}\n${reason}`.split(phrase).length - 1).toBe(1);
+        expect(reason).toBe(line);
       }
     });
 

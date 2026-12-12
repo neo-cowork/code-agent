@@ -80,6 +80,11 @@ const sessionAutomationRoutes = defineDomainRoutes<SessionAutomationDomainReques
     const service = getSessionAutomationService();
     return service.listParkedApprovals();
   },
+  listResolvedParkedApprovals: (_ctx, payload) => {
+    const sessionId = getString(payload, 'sessionId');
+    if (!sessionId) throw new Error('SESSION_ID_REQUIRED');
+    return getSessionAutomationService().listResolvedParkedApprovals(sessionId);
+  },
   listOutboundDrafts: async () => (await import('../agent/outboundDraft')).listOutboundDrafts(),
   resolveOutboundDraft: async (_ctx, payload) => {
     const id = getString(payload, 'id');

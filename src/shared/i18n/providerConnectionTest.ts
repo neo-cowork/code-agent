@@ -3,6 +3,8 @@
 // locale 由 host 侧 getHostUiLocale() 解析传入；error.code 与 HTTP 状态码保持稳定。
 // ============================================================================
 
+import { containsCjk } from '../containsCjk';
+
 type ProviderConnectionTestLocale = 'zh' | 'en';
 
 interface ProviderConnectionTestError {
@@ -11,8 +13,10 @@ interface ProviderConnectionTestError {
   suggestion: string;
 }
 
-function sanitizeBodySnippet(body: string, maxLength: number): string {
-  return body.replace(/[\r\n\t]+/g, ' ').trim().substring(0, maxLength);
+function sanitizeEnglishDetail(raw: string, maxLength: number): string {
+  const snippet = raw.replace(/[\r\n\t]+/g, ' ').trim().substring(0, maxLength);
+  if (!snippet || containsCjk(snippet)) return '';
+  return snippet;
 }
 
 export function buildProviderHttpError(
@@ -59,7 +63,7 @@ export function buildProviderHttpError(
           };
     default: {
       if (locale === 'en') {
-        const snippet = sanitizeBodySnippet(body, 200);
+        const snippet = sanitizeEnglishDetail(body, 200);
         return {
           code: 'API_ERROR',
           message: snippet ? `API error (${status}): ${snippet}` : `API error (${status})`,
@@ -79,17 +83,21 @@ export function buildUnsupportedProviderError(
   provider: string,
   locale: ProviderConnectionTestLocale,
 ): ProviderConnectionTestError {
-  return locale === 'en'
-    ? {
-        code: 'UNSUPPORTED_PROVIDER',
-        message: `Unsupported provider for connection test: ${provider}`,
-        suggestion: 'Check that the provider name is correct',
-      }
-    : {
-        code: 'UNSUPPORTED_PROVIDER',
-        message: `不支持测试的 Provider: ${provider}`,
-        suggestion: '请确认 Provider 名称正确',
-      };
+  if (locale === 'en') {
+    const detail = sanitizeEnglishDetail(provider, 150);
+    return {
+      code: 'UNSUPPORTED_PROVIDER',
+      message: detail
+        ? `Unsupported provider for connection test: ${detail}`
+        : 'Unsupported provider for connection test',
+      suggestion: 'Check that the provider name is correct',
+    };
+  }
+  return {
+    code: 'UNSUPPORTED_PROVIDER',
+    message: `不支持测试的 Provider: ${provider}`,
+    suggestion: '请确认 Provider 名称正确',
+  };
 }
 
 export function buildProviderTimeoutError(
@@ -113,32 +121,36 @@ export function buildProviderNetworkError(
   rawMessage: string,
   locale: ProviderConnectionTestLocale,
 ): ProviderConnectionTestError {
-  return locale === 'en'
-    ? {
-        code: 'NETWORK_ERROR',
-        message: `Network error: ${rawMessage.substring(0, 150)}`,
-        suggestion: 'Check your network and proxy settings, or verify the API endpoint URL',
-      }
-    : {
-        code: 'NETWORK_ERROR',
-        message: `网络错误: ${rawMessage.substring(0, 150)}`,
-        suggestion: '请检查网络连接和代理设置，或确认 API 端点地址正确',
-      };
+  if (locale === 'en') {
+    const detail = sanitizeEnglishDetail(rawMessage, 150);
+    return {
+      code: 'NETWORK_ERROR',
+      message: detail ? `Network error: ${detail}` : 'Network error',
+      suggestion: 'Check your network and proxy settings, or verify the API endpoint URL',
+    };
+  }
+  return {
+    code: 'NETWORK_ERROR',
+    message: `网络错误: ${rawMessage.substring(0, 150)}`,
+    suggestion: '请检查网络连接和代理设置，或确认 API 端点地址正确',
+  };
 }
 
 export function buildProviderUnknownError(
   rawMessage: string,
   locale: ProviderConnectionTestLocale,
 ): ProviderConnectionTestError {
-  return locale === 'en'
-    ? {
-        code: 'UNKNOWN_ERROR',
-        message: `Connection failed: ${rawMessage.substring(0, 150)}`,
-        suggestion: 'Check your network and settings, then try again',
-      }
-    : {
-        code: 'UNKNOWN_ERROR',
-        message: `连接失败: ${rawMessage.substring(0, 150)}`,
-        suggestion: '请检查网络和配置后重试',
-      };
+  if (locale === 'en') {
+    const detail = sanitizeEnglishDetail(rawMessage, 150);
+    return {
+      code: 'UNKNOWN_ERROR',
+      message: detail ? `Connection failed: ${detail}` : 'Connection failed',
+      suggestion: 'Check your network and settings, then try again',
+    };
+  }
+  return {
+    code: 'UNKNOWN_ERROR',
+    message: `连接失败: ${rawMessage.substring(0, 150)}`,
+    suggestion: '请检查网络和配置后重试',
+  };
 }

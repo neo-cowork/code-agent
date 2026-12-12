@@ -65,6 +65,8 @@ export interface AgentLoopConfig {
   persistLongTermMemory?: boolean;
   /** Whether recent conversation summaries may be read into this run. */
   includeRecentConversations?: boolean;
+  /** Whether the previous same-folder session may be read into this run as a recovery summary (omitted = on). */
+  includeSessionRecovery?: boolean;
   /** Per-run system prompt budget override. */
   maxSystemPromptTokens?: number;
   /** Per-run skill discovery source. Omitted by production callers to use the app singleton. */

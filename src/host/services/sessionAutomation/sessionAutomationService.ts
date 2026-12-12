@@ -22,6 +22,7 @@ import type {
   SessionAutomationSummaryItem,
   SessionAutomationType,
   RoleWakeRunStatus,
+  ResolvedParkedApprovalReceipt,
   StandingGrant,
   UpsertSessionAutomationInput,
 } from '../../../shared/contract';
@@ -45,6 +46,7 @@ import { IPC_CHANNELS } from '../../../shared/ipc';
 import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
 import { sessionAutomationNoticeCopy } from '../../../shared/i18n/sessionAutomationNotice';
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { projectResolvedParkedApprovals } from './resolvedParkedApprovalReceipts';
 
 const logger = createLogger('SessionAutomationService');
 
@@ -82,6 +84,8 @@ export interface RecordAutomationEventInput {
   nextRunAt?: number;
   lastRunAt?: number;
   configPatch?: SessionAutomationConfig;
+  /** Keep the automation record / review inbox updated without persisting a receipt into sourceSessionId. */
+  skipSourceSessionMessage?: boolean;
 }
 
 const ACTIVE_STATUSES = new Set<SessionAutomationStatus>(['active', 'running', 'paused']);
@@ -611,6 +615,10 @@ export class SessionAutomationService {
     }), ...listPendingLaunchInboxItems(repo, resolveApprovalSessionPresentation), ...listCloudCronApprovalInbox(repo), ...voided];
   }
 
+  listResolvedParkedApprovals(sessionId: string): ResolvedParkedApprovalReceipt[] {
+    return projectResolvedParkedApprovals(getDatabase().getPermissionDecisionsBySession(sessionId));
+  }
+
   getRoleWakeRun(sessionId: string): RoleWakeRunStatus | null {
     const run = this.getById(roleWakeAutomationId(sessionId));
     if (run?.type !== 'role_wake' || run.resultSessionId !== sessionId) return null;
@@ -724,12 +732,14 @@ export class SessionAutomationService {
       record.config = config;
     }
 
-    await this.writeAutomationMessage(
-      record,
-      input.event,
-      buildEventMessage(record, input),
-      input.eventId ?? `${input.event}:${record.id}:${input.resultSessionId ?? record.updatedAt}`,
-    );
+    if (!input.skipSourceSessionMessage) {
+      await this.writeAutomationMessage(
+        record,
+        input.event,
+        buildEventMessage(record, input),
+        input.eventId ?? `${input.event}:${record.id}:${input.resultSessionId ?? record.updatedAt}`,
+      );
+    }
     if (shouldTriggerNextStep(record, input)) {
       void this.runConfiguredNextStep(record, input)
         .catch((error) => logger.warn('Failed to run configured automation next step', {
@@ -748,6 +758,16 @@ export class SessionAutomationService {
     eventId: string,
   ): Promise<void> {
     if (record.sourceSessionId === null || record.sourceSessionId === '') return;
+    const db = getDb();
+    if (db) {
+      try {
+        const sessionRow = db.prepare('SELECT status, is_deleted FROM sessions WHERE id = ? LIMIT 1')
+          .get(record.sourceSessionId) as { status?: string | null; is_deleted?: number | null } | undefined;
+        if (sessionRow && (sessionRow.is_deleted === 1 || sessionRow.status === 'archived')) return;
+      } catch {
+        // Partial test schemas without status/is_deleted columns fall through.
+      }
+    }
     const config = record.config ?? {};
     const rationale = typeof config.rationale === 'string' ? config.rationale : undefined;
     const evidence = typeof config.evidence === 'string' ? config.evidence : undefined;

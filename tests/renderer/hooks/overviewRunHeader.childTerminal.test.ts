@@ -4,7 +4,7 @@ import type { TraceNode, TraceTurn } from '../../../src/shared/contract/trace';
 import type { RunUiState } from '../../../src/renderer/types/runWorkbench';
 import { buildOverviewRunHeaderModel, hasFailedCurrentRequest } from '../../../src/renderer/utils/overviewRunHeader';
 import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProjection';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 
 describe('task card child lifetime presentation', () => {
   const run = { identity: { turnId: 'turn' }, status: 'completed', title: 'Create the sales presentation', phase: 'Completed', startedAt: 1, endedAt: 5 } as RunUiState;
@@ -19,6 +19,14 @@ describe('task card child lifetime presentation', () => {
     expect(buildOverviewRunHeaderModel({ run: { ...run, status: 'running' }, now: 11, primaryFailed: true, backgroundChildren: 0 })?.tone).toBe('error');
     expect(buildOverviewRunHeaderModel({ run, now: 11 })?.tone).toBe('done');
   });
+  it('shows the waiting background row without rewriting the stored primary outcome', () => {
+    const blocked = { ...run, status: 'blocked' } as RunUiState;
+    expect(buildOverviewRunHeaderModel({ run: blocked, primaryFailed: true, backgroundBrowserTakeover: true, now: 10 }))
+      .toMatchObject({ tone: 'waiting', terminal: 'waiting-user-action', live: false });
+    expect(buildOverviewRunHeaderModel({ run: blocked, primaryFailed: true, now: 10 }))
+      .toMatchObject({ tone: 'error', terminal: 'failed-unknown' });
+  });
+
   it('retains the actual user-request failure across an invisible completion wake and clears it on a new user request', () => {
     const user = { id: 'user', role: 'user', content: 'Create sales slides', timestamp: 1 } as Message;
     const failure = { id: 'failed', role: 'assistant', content: '', timestamp: 2, metadata: { agentError: { category: 'generic' } } } as Message;
@@ -77,6 +85,19 @@ describe('task header takes the terminal of the background work this turn handed
     expect(header(turns, [{ toolCallId: 'host-handoff:turn-2', status: 'failed', failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE } }]))
       .toMatchObject({ terminal: 'delete-incomplete', tone: 'error' });
     expect(header(turns, [{ toolCallId: 'host-handoff:turn-2', status: 'completed' }])).toMatchObject({ terminal: 'completed', tone: 'done' });
+  });
+
+  it('shows waiting for a browser takeover until Continue and preserves a genuine sibling failure', () => {
+    const takeover = { toolCallId: 'call_1', status: 'failed', failure: { reason: BACKGROUND_TASK_BROWSER_TAKEOVER } };
+    expect(header([latest], [takeover])).toMatchObject({ terminal: 'waiting-user-action', tone: 'waiting', live: false });
+    const continued = buildRunUiState({
+      projection: { sessionId: 's', activeTurnIndex: 1, turns: [latest, turn('continue', [user('continue-user', 20)], 20)] },
+      sessionId: 's', sessionStatus: 'running', backgroundTasks: [takeover],
+    });
+    expect(buildOverviewRunHeaderModel({ run: continued, now: 25 })).toMatchObject({ terminal: null, tone: 'live', live: true });
+    expect(header([latest], [{ toolCallId: 'call_1', status: 'completed' }])).toMatchObject({ terminal: 'completed' });
+    const two = [turn('turn-2', [user('u-2', 10), delegate('call_1', 11), delegate('call_2', 12)], 10)];
+    expect(header(two, [takeover, { toolCallId: 'call_2', status: 'failed' }])).toMatchObject({ terminal: 'failed-unknown', tone: 'error' });
   });
 
   it('failed beats cancelled, any still-running sibling waits, and a same-id task of another session is ignored', () => {

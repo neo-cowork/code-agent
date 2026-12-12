@@ -130,7 +130,18 @@ interface ToolStepVerbBundle {
   /** 同一轮已交给后台任务的步骤（HANDED_OFF_TO_BACKGROUND）：整句 */
   handedOffStep: string;
   /** 并行助手各自结局：done / notDone 带 {name}，notDone 的 {reason} 是人话原因 */
-  helperOutcome: { done: string; notDone: string; notDoneTitle: string; separator: string };
+  helperOutcome: {
+    done: string;
+    notDone: string;
+    notDoneTitle: string;
+    separator: string;
+    /** 做到步数上限的并行助手：只有一个没做完时带 {name} 的原因句；几个都没做完时名字由 notDone 带 */
+    stepCapReason: string;
+    stepCapReasonBare: string;
+    /** 紧跟原因的下一步：在同一个对话里说出先接着做剩下部分的哪一块 */
+    stepCapNextStep: string;
+    sentenceSeparator: string;
+  };
   /** 主机封存、从未执行的命令（metadata.skipped）：整句 / 混合组里的未执行计数 */
   skippedCommands: { one: string; other: string };
   skippedCount: { one: string; other: string };
@@ -305,7 +316,16 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
   notRunPrefix: '未执行',
   cancelledWhileAwaitingApproval: '这一步在等你确认时已取消',
   handedOffStep: '这一步已交给后台任务去做',
-  helperOutcome: { done: '{name}已完成', notDone: '{name}未完成 — {reason}', notDoneTitle: '{name}未完成', separator: '；' },
+  helperOutcome: {
+    done: '{name}已完成',
+    notDone: '{name}未完成 — {reason}',
+    notDoneTitle: '{name}未完成',
+    separator: '；',
+    stepCapReason: '{name}做到步数上限，已停下',
+    stepCapReasonBare: '做到步数上限，已停下',
+    stepCapNextStep: '在当前对话里告诉我，先接着做剩下的哪一部分。',
+    sentenceSeparator: '。',
+  },
   skippedCommands: { one: '有一条命令没有执行', other: '有 {count} 条命令没有执行' },
   skippedCount: { one: '{count} 条未执行', other: '{count} 条未执行' },
   rawFailureCodes: {
@@ -474,7 +494,16 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
   notRunPrefix: 'Not run',
   cancelledWhileAwaitingApproval: 'This step was cancelled while it waited for your approval',
   handedOffStep: 'Handed to a background task',
-  helperOutcome: { done: '{name} done', notDone: '{name} not done — {reason}', notDoneTitle: '{name} not done', separator: '; ' },
+  helperOutcome: {
+    done: '{name} done',
+    notDone: '{name} not done — {reason}',
+    notDoneTitle: '{name} not done',
+    separator: '; ',
+    stepCapReason: '{name} reached its step limit and stopped',
+    stepCapReasonBare: 'reached its step limit and stopped',
+    stepCapNextStep: 'In this chat, tell me which remaining part to do first.',
+    sentenceSeparator: '. ',
+  },
   skippedCommands: { one: 'A command did not run', other: '{count} commands did not run' },
   skippedCount: { one: '{count} not run', other: '{count} not run' },
   rawFailureCodes: {

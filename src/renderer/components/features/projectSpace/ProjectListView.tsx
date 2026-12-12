@@ -8,7 +8,7 @@
 // （PROJECT_BOUNDARY_IMMUTABLE），所以列表行动作是「归档」，已归档的在「已归档」视图里可恢复，会话原样保留。
 // ============================================================================
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, FolderKanban, Pencil } from 'lucide-react';
 import { FOLDER_TRUST_CONFIRM_REQUIRED_PREFIX, UNSORTED_PROJECT_ID, type ProjectWithActivity } from '@shared/contract/project';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -30,6 +30,7 @@ import { deriveProjectActivityStatus, type ProjectActivityStatus } from './proje
 import { useI18n } from '../../../hooks/useI18n';
 import { getProjectDisplayName } from '../../../utils/projectDisplayName';
 import { formatRelativeTime } from '../../../utils/i18nTime';
+import { isTauriMode } from '../../../utils/platform';
 import { Badge } from '../../primitives/Badge';
 import { SecondaryButton } from '../../primitives/Button';
 import { EmptyState } from '../../primitives/EmptyState';
@@ -58,6 +59,8 @@ type CreateSource = 'directory' | 'promote';
 export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectListViewProps>(({ onSelect }, ref) => {
   const { t } = useI18n();
   const ps = t.projectSpace;
+  const showNativeDirectoryPicker = isTauriMode();
+  const workspaceHintId = useId();
   const [projects, setProjects] = useState<ProjectWithActivity[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [editing, setEditing] = useState<ProjectWithActivity | null>(null);
@@ -447,21 +450,30 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
               </label>
             </div>
             {createSource === 'directory' ? (
-              <div className="flex gap-2">
-                <Input
-                  value={createWorkspacePath}
-                  onChange={(event) => setCreateWorkspacePath(event.target.value)}
-                  placeholder={ps.directoryPlaceholder}
-                  data-testid="project-space-create-workspace"
-                />
-                <SecondaryButton
-                  size="sm"
-                  className="shrink-0"
-                  onClick={() => { void handlePickDirectory(); }}
-                  data-testid="project-space-create-pick-directory"
-                >
-                  {ps.chooseDirectory}
-                </SecondaryButton>
+              <div className="grid gap-1.5">
+                <div className="flex gap-2">
+                  <Input
+                    value={createWorkspacePath}
+                    onChange={(event) => setCreateWorkspacePath(event.target.value)}
+                    aria-label={ps.sourceDirectory}
+                    aria-describedby={showNativeDirectoryPicker ? undefined : workspaceHintId}
+                    placeholder={showNativeDirectoryPicker ? ps.directoryPlaceholder : undefined}
+                    data-testid="project-space-create-workspace"
+                  />
+                  {showNativeDirectoryPicker && (
+                    <SecondaryButton
+                      size="sm"
+                      className="shrink-0"
+                      onClick={() => { void handlePickDirectory(); }}
+                      data-testid="project-space-create-pick-directory"
+                    >
+                      {ps.chooseDirectory}
+                    </SecondaryButton>
+                  )}
+                </div>
+                {!showNativeDirectoryPicker && (
+                  <p id={workspaceHintId} className="text-xs text-zinc-400">{ps.webDirectoryHint}</p>
+                )}
               </div>
             ) : (
               <label className="grid gap-1.5">

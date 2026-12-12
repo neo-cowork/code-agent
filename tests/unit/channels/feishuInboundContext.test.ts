@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import type { ChannelMessage, FeishuChannelConfig, Message } from '../../../src/shared/contract';
+import { channelOverflowOptions, originalChannelSender, readChannelOverflowTurn } from '../../../src/host/channels/channelOverflowTurn';
 import { FeishuChannel } from '../../../src/host/channels/feishu/feishuChannel';
 import {
   assembleFeishuInbound,
@@ -158,6 +159,33 @@ describe('Feishu inbound context', () => {
     const response = { code: 0, data: { items: contextItems(kind) } };
     return messageApi({ get: vi.fn(async () => response), list: vi.fn(async () => response), contactGet });
   };
+
+  function overflowText(message: ChannelMessage) {
+    const options = channelOverflowOptions(message, originalChannelSender(message, 1));
+    return readChannelOverflowTurn({ mode: 'normal', ...options })?.content;
+  }
+
+  it.each(['parent', 'thread'])('keeps only the author reply for overflow consent in a Feishu %s', async (kind) => {
+    const event = kind === 'thread'
+      ? inbound({ chatType: 'group', mentioned: true, threadId: 'omt_context' })
+      : contextEvent(kind);
+    event.message.content = JSON.stringify({ text: '排队' });
+    const { messages: [message] } = await drive({ inboundAllowlist: ['ou_sender'] }, event, contextApi(kind));
+    expect(message.content).toContain(kind === 'parent' ? 'feishu:quoted' : 'feishu:thread');
+    expect(overflowText(message)).toBe('排队');
+  });
+
+  it('does not take Queue from a quoted parent', async () => {
+    const event = contextEvent('parent');
+    const text = '不排队';
+    event.message.content = JSON.stringify({ text });
+    const api = messageApi({ get: vi.fn(async () => ({ code: 0, data: { items: [
+      textItem({ id: 'om_parent', text: 'Queue', time: '1000' }),
+    ] } })) });
+    const { messages: [message] } = await drive({ inboundAllowlist: ['ou_sender'] }, event, api);
+    expect(message.content).toContain('Queue');
+    expect(overflowText(message)).toBe(text);
+  });
 
   it.each(['forward', 'thread', 'parent'])('resolves and caches display names for %s context', async (kind) => {
     const contactGet = vi.fn(async ({ path: params }) => ({

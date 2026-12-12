@@ -256,3 +256,39 @@ export function rowToSession(row: SQLiteRow): StoredSession {
     projectId: (row.project_id as string) || undefined
   };
 }
+
+/**
+ * Bound-query the newest eligible conversational turns (user/assistant, active,
+ * non-meta, non-automation, non-compacted, non-blank) directly in SQLite and
+ * return them in chronological order (timestamp ASC, rowid ASC).
+ */
+export function readRecentConversationalMessages(
+  db: BetterSqlite3.Database,
+  sessionId: string,
+  limit: number,
+): Message[] {
+  const safeLimit = Math.floor(limit);
+  if (!Number.isFinite(safeLimit) || safeLimit <= 0) return [];
+  const rows = db.prepare(`
+    SELECT * FROM messages
+    WHERE session_id = ?
+      AND role IN ('user', 'assistant')
+      AND ${activeMessageWhere('messages')}
+      AND COALESCE(is_meta, 0) = 0
+      AND (compaction IS NULL OR TRIM(compaction) = '' OR TRIM(compaction) = 'null')
+      AND LENGTH(TRIM(COALESCE(content, ''), ' ' || char(9) || char(10) || char(13))) > 0
+      AND (
+        metadata IS NULL
+        OR NOT json_valid(metadata)
+        OR (
+          COALESCE(json_extract(metadata, '$.source'), '') != 'automation'
+          AND (json_extract(metadata, '$.automation') IS NULL OR json_extract(metadata, '$.automation') = 0 OR json_extract(metadata, '$.automation') = '')
+          AND COALESCE(json_extract(metadata, '$.isMeta'), 0) != 1
+          AND (json_extract(metadata, '$.compacted') IS NULL OR json_extract(metadata, '$.compacted') = 0 OR json_extract(metadata, '$.compacted') = '')
+        )
+      )
+    ORDER BY timestamp DESC, rowid DESC
+    LIMIT ?
+  `).all(sessionId, safeLimit) as SQLiteRow[];
+  return rows.reverse().map((row) => rowToMessage(row));
+}

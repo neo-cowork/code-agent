@@ -108,22 +108,6 @@ function makeCommand(seed: SlashCommandSeed, labels: SlashPickerLabels): SlashCo
   };
 }
 
-function getPromptCommandSourceLabel(command: PromptCommandCandidateInput): string {
-  if (command.source === 'mcp') {
-    return command.serverName ? `MCP · ${command.serverName}` : 'MCP prompt';
-  }
-  if (command.source === 'builtin') {
-    return 'Builtin command';
-  }
-  if (command.scope === 'project') {
-    return 'Project command';
-  }
-  if (command.scope === 'user') {
-    return 'User command';
-  }
-  return 'File command';
-}
-
 interface SlashCommandPopoverProps {
   isOpen: boolean;
   filter: string;
@@ -714,7 +698,6 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       .map((pc) => ({
         ...createPromptCandidate(pc, sc.picker),
         icon: <Terminal className="w-4 h-4" />,
-        sourceLabel: getPromptCommandSourceLabel(pc),
         action: () => {},
       }));
 

@@ -201,9 +201,10 @@ function formatPointerTime(entry: AgentPointerTimelineEntry): string {
 
 export function AgentPointerTimelineList({
   entries,
-  title = 'Pointer timeline',
+  title,
 }: {
   entries: AgentPointerTimelineEntry[];
+  /** 调用方指定时原样显示；不传时随界面语言。 */
   title?: string;
 }) {
   const { t } = useI18n();
@@ -213,7 +214,7 @@ export function AgentPointerTimelineList({
   return (
     <div className="rounded-lg border border-white/[0.08] bg-zinc-950/40">
       <div className="border-b border-white/[0.06] px-3 py-2 text-[11px] font-medium text-zinc-400">
-        {title}
+        {title ?? t.workbenchTabs.agentWindow.pointerTimelineTitle}
       </div>
       <div className="divide-y divide-white/[0.06]">
         {entries.map((entry) => (

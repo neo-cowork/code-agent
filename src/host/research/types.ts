@@ -167,6 +167,8 @@ export interface AgentRunOptions {
   inputSource?: 'user' | 'automation';
   /** 本轮无人盯守（loop 轮等）：断流续接取无人值守预算（ADR-068 D4）。缺省按前台处理。 */
   unattended?: boolean;
+  /** 跨会话恢复（读同目录上一个会话的整段历史生成续接摘要）；缺省开。对话里建的定时任务关掉：来源对话只经有界只读节选进入。 */
+  includeSessionRecovery?: boolean;
   mode: 'normal' | 'deep-research';
   /** Optional per-run allow/deny list for externally delivered AgentEvents. */
   eventFilter?: import('../protocol/events/eventFilter').AgentEventFilter;
