@@ -323,6 +323,7 @@ export const zhSettingsSystem = {
       title: '桌面活动',
       loading: '加载中…',
       emptyDay: '今天还没有录音记录。点击上方「录音」即可开始。',
+      emptyDayRecordingBlocked: '今天还没有录音记录。',
       emptyHour: '该时段无活动记录',
       meetingDetails: '会议详情',
       speaker: '说话人',
@@ -391,9 +392,11 @@ export const zhSettingsSystem = {
         transcriptionEngineMissing: '暂时无法把语音转成文字：未检测到转写程序。请点「一键准备」自动准备，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
         transcriptionEngineMissingRetry: '未检测到转写程序，暂时无法把语音转成文字。请点「重试」继续准备。',
         transcriptionEngineMissingManual: '可以录音，但暂时无法把语音转成文字：未检测到转写引擎。配置后请点「重新检查」。',
+        transcriptionEngineMissingManualRecordingBlocked: '暂时无法把语音转成文字：未检测到转写引擎。配置后请点「重新检查」。',
         transcriptionModelMissing: '暂时无法把语音转成文字：转写程序已装好，还缺语音模型。请点「一键准备」自动下载，或点「重新检查」刷新状态。', // copy-allow: ticket-specified button label 一键准备
         transcriptionModelMissingRetry: '还缺语音模型，暂时无法把语音转成文字。请点「重试」继续准备。',
         transcriptionModelMissingManual: '可以录音，但暂时无法把语音转成文字：转写程序已装好，还缺语音模型。下载后请点「重新检查」。',
+        transcriptionModelMissingManualRecordingBlocked: '暂时无法把语音转成文字：转写程序已装好，还缺语音模型。下载后请点「重新检查」。',
         voiceDetectionMissing: '暂时无法录音：语音检测运行组件尚未就绪。点击「录音」会自动准备，或点「重新检查」刷新状态。',
         voiceDetectionUnsupported: '这台 Mac 暂不支持后台录音的语音检测。',
         recheck: '重新检查',

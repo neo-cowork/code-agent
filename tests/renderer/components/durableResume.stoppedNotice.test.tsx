@@ -4,7 +4,7 @@
 // 环境授权停车说在等什么、不出「继续」；输入框上方已有录制条时让位不叠行。
 // 装配镜像 ChatView 的接线（同 durableResume.abandonState.test.tsx 的 ParkedRow 先例）。
 import React from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { render, renderHook, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
@@ -119,6 +119,39 @@ describe('durable stopped notice (user_stop)', () => {
     // 不想授权的用户仍能放弃：自动续做的等待窗口有上限（envResumeWaiter），放弃入口不能跟着「继续」一起消失
     expect(screen.getAllByRole('button', { name: /^(放弃|Abandon)$/ })).toHaveLength(1);
     expect(screen.getByRole('button', { name: /^(放弃|Abandon)$/ }).closest('[data-testid="continue-run-control"]')).not.toBeNull();
+  });
+
+  it('⑦ quotaWait hides parked predicates and composer Abandon/Continue; user_stop and env_blocked keep them', () => {
+    const quota: Resume = { ...STOP, quotaWait: { dueAt: 1, duePassed: false } };
+    expect(isParkedForUser(quota, false)).toBe(false);
+    expect(shouldShowParkedNotice(quota, false)).toBe(false);
+    expect(renderHook(() => useDurableContinueVisible(quota, false)).result.current).toBe(false);
+    const quotaView = render(<ParkedRow resume={quota} turnActive={false} />);
+    expect(screen.queryByTestId('continue-run-control')).toBeNull();
+    expect(screen.queryByTestId('abandon-run-button')).toBeNull();
+    expect(screen.queryByTestId('continue-run-button')).toBeNull();
+    expect(screen.queryByTestId(NOTICE)).toBeNull();
+    quotaView.unmount();
+
+    const stopped = render(<ParkedRow resume={STOP} turnActive={false} />);
+    expect(isParkedForUser(STOP, false)).toBe(true);
+    expect(shouldShowParkedNotice(STOP, false)).toBe(true);
+    expect(renderHook(() => useDurableContinueVisible(STOP, false)).result.current).toBe(true);
+    expect(screen.getByTestId(NOTICE).textContent).toContain('你停止了这次任务');
+    expect(screen.getByTestId('continue-run-control')).toBeTruthy();
+    expect(screen.getByTestId('abandon-run-button')).toBeTruthy();
+    expect(screen.getByTestId('continue-run-button')).toBeTruthy();
+    stopped.unmount();
+
+    const env: Resume = { ...STOP, interruptCause: 'env_blocked', envBlocked: { class: 'perm_automation', target: 'calendar', toolCallId: 'c1' } };
+    render(<ParkedRow resume={env} turnActive={false} />);
+    expect(isParkedForUser(env, false)).toBe(true);
+    expect(shouldShowParkedNotice(env, false)).toBe(true);
+    expect(renderHook(() => useDurableContinueVisible(env, false)).result.current).toBe(false);
+    expect(screen.getByTestId(NOTICE).textContent).toBe('等你允许日历 · 允许后自动继续');
+    expect(screen.getByTestId('continue-run-control')).toBeTruthy();
+    expect(screen.getByTestId('abandon-run-button')).toBeTruthy();
+    expect(screen.queryByTestId('continue-run-button')).toBeNull();
   });
 
   it('⑥ env_blocked park with an open grant card in this turn: the card says it all, the parked row is not rendered; resolved card / no card brings the row back', () => {
