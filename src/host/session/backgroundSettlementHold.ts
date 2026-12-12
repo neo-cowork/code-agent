@@ -1,4 +1,4 @@
-import { backgroundWakeTaskId } from '../task/backgroundCompletionWakeScope';
+import { backgroundWakeForSession } from '../task/backgroundCompletionWakeScope';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { CANCELLATION_TIMEOUTS } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
@@ -17,7 +17,7 @@ type BackgroundRows = Pick<ReturnType<typeof getBackgroundTaskManager>, 'getAllT
 type BackgroundStopBinding = { runId: string } | { invocationId: string };
 type Completion = { summary?: string; duration?: number };
 type DeleteLeftovers = { leftoverPaths?: readonly string[]; deletePrivacyFolder?: DeletePrivacyFolder };
-type SettlementInput = BackgroundRunSettlementInput & DeleteLeftovers;
+type SettlementInput = BackgroundRunSettlementInput & DeleteLeftovers & { failureNotified?: boolean };
 type Outcome = { manager: SettlementManager; input: SettlementInput; completion?: Completion };
 type Child = { detail?: string; id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
 
@@ -195,6 +195,9 @@ export function backgroundChildCompletionOwned(sessionId: string, childId: strin
 
 function applyOutcome(sessionId: string, { manager, input, completion }: Outcome): Promise<void> {
   const settlement = resolveBackgroundRunSettlement(input);
+  if (input.failureNotified && settlement.action === 'markFailed' && !settlement.leftoverPaths) {
+    return Promise.resolve(manager.markFailed(sessionId, settlement.message, undefined, undefined, undefined, { noticeAlreadySent: true }));
+  }
   if (settlement.leftoverPaths && input.deletePrivacyFolder) {
     return Promise.resolve(manager.markFailed(sessionId, settlement.message, undefined, settlement.leftoverPaths, input.deletePrivacyFolder));
   }
@@ -215,6 +218,28 @@ export function interruptHeldBackgroundRuns(sessionId: string, runId?: string): 
   }
 }
 
+function settleHeldWake(sessionId: string, runId: string | undefined, input: SettlementInput, completion?: Completion): boolean {
+  // A resident orchestrator reports the child without registering a new primary run.
+  // Its text completion can precede the final verdict. Only the matching wake may
+  // replace the held parent outcome, and only at the terminal hook.
+  const wake = backgroundWakeForSession(sessionId);
+  const holds = holdsBySession.get(sessionId);
+  if (wake?.taskId && holds) {
+    for (const [parentId, held] of holds) {
+      if (failedChildByRun.get(parentId)?.id !== wake.taskId || (runId && runId !== parentId)) continue;
+      if (completion) return true;
+      failedChildByRun.delete(parentId);
+      if (held.input.status === 'completed') {
+        held.input = mergeLeftovers({ ...input, failureNotified: wake.failureNotified }, held.input);
+        held.completion = undefined;
+      }
+      if (!inFlightChildren(sessionId, parentId)) releaseHeldRun(sessionId, parentId, held);
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Records a foreground primary run's real terminal outcome while delegated children are
  * still in flight, without creating a hold yet. If the user later moves the session to
@@ -227,8 +252,21 @@ export function recordForegroundPrimaryRunTerminal(
   runId: string | undefined,
   input: SettlementInput,
 ): boolean {
-  if (!runId) return false;
   const latest = latestRunBySession.get(sessionId)?.runId;
+  // A row may already have been moved back to the foreground while its children ran.
+  if (settleHeldWake(sessionId, runId, input)) return inFlightChildren(sessionId, latest) > 0;
+  // A resident wake has no primary run ID. Consume its verdict even before a
+  // background row exists, so a later move cannot wait for an already-ended wake.
+  const wake = backgroundWakeForSession(sessionId);
+  if (latest && wake?.taskId && (!runId || runId === latest) && failedChildByRun.get(latest)?.id === wake.taskId) {
+    failedChildByRun.delete(latest);
+    const parent = foregroundTerminalByRun.get(latest);
+    if (parent?.status === 'completed') {
+      foregroundTerminalByRun.set(latest, mergeLeftovers({ ...input, failureNotified: wake.failureNotified }, parent));
+    }
+    return inFlightChildren(sessionId, latest) > 0;
+  }
+  if (!runId) return false;
   if (latest && runId !== latest) return false;
   if (inFlightChildren(sessionId, runId) === 0) return false;
   foregroundTerminalByRun.set(runId, input);
@@ -244,23 +282,7 @@ export async function settleOrHoldBackgroundRun(
   completion?: Completion,
 ): Promise<void> {
   const holds = holdsBySession.get(sessionId);
-  // A resident orchestrator reports the child without registering a new primary run.
-  // Its text completion can precede the final verdict. Only the matching wake may
-  // replace the held parent outcome, and only at the terminal hook.
-  const wakeId = backgroundWakeTaskId(sessionId);
-  if (wakeId && holds) {
-    for (const [parentId, held] of holds) {
-      if (failedChildByRun.get(parentId)?.id !== wakeId || (runId && runId !== parentId)) continue;
-      if (completion) return;
-      failedChildByRun.delete(parentId);
-      if (held.input.status === 'completed') {
-        held.input = mergeLeftovers(input, held.input);
-        held.completion = undefined;
-      }
-      if (!inFlightChildren(sessionId, parentId)) releaseHeldRun(sessionId, parentId, held);
-      return;
-    }
-  }
+  if (settleHeldWake(sessionId, runId, input, completion)) return;
   const alreadyHeld = runId !== undefined && holds?.has(runId);
   // Moving after a parent ends can hold an older run that still owns a live child.
   if (alreadyHeld && input.status === 'interrupted') {

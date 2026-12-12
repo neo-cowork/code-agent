@@ -55,7 +55,7 @@ afterEach(async () => {
 const notices = () => notificationService.getRecentNotifications().filter(n => n.sessionId === sessionId).map(n => n.type);
 const row = () => rows.getAllTasks().find(r => r.sessionId === sessionId);
 
-async function move(count = 1) {
+async function finishParent(count: number) {
   const parentRunId = randomUUID();
   const ids: string[] = [];
   await withBackgroundPrimaryRun(sessionId, parentRunId, async () => {
@@ -73,6 +73,11 @@ async function move(count = 1) {
     const parent = await closeBackgroundRunAtTerminal(sessionId, 'agent_complete', new Map(), parentRunId);
     expect(parent.settlementInput.status).toBe('completed');
   });
+  return ids;
+}
+
+async function move(count = 1) {
+  const ids = await finishParent(count);
   // moveToBackground calls holdBackgroundSessionOnMove with the live row.
   expect(await rows.moveToBackground(sessionId)).toBe(true);
   return ids;
@@ -106,6 +111,35 @@ it('preserves a single foreground failure notice with the stored failed result',
   const taskId = randomUUID();
   appendFailedReport(taskId);
   await withBackgroundCompletionWake(sessionId, persistCompletion, true, taskId);
+  expect(notices()).toEqual(['task_failed']);
+});
+
+it.each([
+  { sent: true, returned: false },
+  { sent: false, returned: false },
+  { sent: true, returned: true },
+])('settles after a foreground failure report and a later background sibling %j', async ({ sent, returned }) => {
+  const [failed, sibling] = await finishParent(2);
+  if (returned) {
+    expect(await rows.moveToBackground(sessionId)).toBe(true);
+    expect(rows.moveToForeground(sessionId)).not.toBeNull();
+  }
+  finish(failed);
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+  await withBackgroundCompletionWake(sessionId, async () => {
+    appendFailedReport(failed);
+    if (sent) await persistCompletion();
+    const report = await closeBackgroundRunAtTerminal(sessionId, 'agent_complete', new Map());
+    expect(report.settlementInput.status).toBe('error');
+    expect(report.inBackground).toBe(false);
+  }, true, failed);
+  expect(notices()).toEqual(sent ? ['task_failed'] : []);
+  expect(await rows.moveToBackground(sessionId)).toBe(true);
+  expect(row()?.status).toBe('running');
+  finish(sibling, 'Read the notes.');
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2));
+  await rows.whenNoticesSettled(sessionId);
+  expect(row()?.status).toBe('failed');
   expect(notices()).toEqual(['task_failed']);
 });
 
