@@ -20,6 +20,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import type { InferenceSession } from 'onnxruntime-node';
 import {
   VOICEPRINT_EMBEDDING_DIM,
+  VOICEPRINT_MODEL_BYTE_SIZE,
   VOICEPRINT_MODEL_DIR,
   VOICEPRINT_ONNX_ASSET_ID,
   VOICEPRINT_MODEL_FILE,
@@ -33,16 +34,91 @@ import { createLogger } from '../infra/logger';
 import { computeFbank, FBANK_MEL_BINS } from './speakerFbank';
 
 const logger = createLogger('SpeakerEmbedding');
+const verifiedModelCache = new Map<string, boolean>();
+const MAX_VERIFIED_MODEL_CACHE_ENTRIES = 32;
 
 function getVoiceprintModelDir(): string {
   return path.join(getUserConfigDir(), VOICEPRINT_MODEL_DIR);
 }
 
-/** 模型文件按序找：按需下载目录 → runtime asset 资源路径。找不到 = 能力不可用。 */
-function resolveVoiceprintModelPath(): string | null {
-  const downloaded = path.join(getVoiceprintModelDir(), VOICEPRINT_MODEL_FILE);
-  if (fs.existsSync(downloaded)) return downloaded;
+function getDownloadedVoiceprintModelPath(): string {
+  return path.join(getVoiceprintModelDir(), VOICEPRINT_MODEL_FILE);
+}
+
+function getBundledVoiceprintModelPath(): string | null {
   return resolveExistingResource(path.join('voiceprint', VOICEPRINT_MODEL_FILE));
+}
+
+function buildModelCacheKey(filePath: string, stat: fs.Stats): string {
+  return `${filePath}\0${stat.size}\0${stat.mtimeMs}\0${stat.ino}`;
+}
+
+function isValidVoiceprintModelFile(filePath: string | null): filePath is string {
+  if (!filePath) return false;
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return false;
+  }
+  if (!stat.isFile() || stat.size !== VOICEPRINT_MODEL_BYTE_SIZE) {
+    return false;
+  }
+  const cacheKey = buildModelCacheKey(filePath, stat);
+  const cached = verifiedModelCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let valid: boolean;
+  try {
+    const bytes = fs.readFileSync(filePath);
+    if (bytes.length !== VOICEPRINT_MODEL_BYTE_SIZE) {
+      return false;
+    }
+    const afterStat = fs.statSync(filePath);
+    if (!afterStat.isFile() || buildModelCacheKey(filePath, afterStat) !== cacheKey) {
+      return false;
+    }
+    const actual = crypto.createHash('sha256').update(bytes).digest('hex');
+    valid = actual === VOICEPRINT_MODEL_SHA256;
+  } catch {
+    return false;
+  }
+  if (verifiedModelCache.size >= MAX_VERIFIED_MODEL_CACHE_ENTRIES) {
+    const oldestKey = verifiedModelCache.keys().next().value;
+    if (oldestKey !== undefined) verifiedModelCache.delete(oldestKey);
+  }
+  verifiedModelCache.set(cacheKey, valid);
+  return valid;
+}
+
+function getUnusableVoiceprintModelState(): 'missing' | 'invalid' {
+  if (fs.existsSync(getDownloadedVoiceprintModelPath())) return 'invalid';
+  const bundled = getBundledVoiceprintModelPath();
+  if (bundled !== null && fs.existsSync(bundled)) return 'invalid';
+  return 'missing';
+}
+
+function describeInvalidModelReason(filePath: string): string {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return 'not a regular file';
+    if (stat.size !== VOICEPRINT_MODEL_BYTE_SIZE) {
+      return `size mismatch (expected ${VOICEPRINT_MODEL_BYTE_SIZE}, got ${stat.size})`;
+    }
+    return 'sha256 mismatch';
+  } catch {
+    return 'unreadable file';
+  }
+}
+
+/** 模型文件按序找：按需下载目录 → runtime asset 资源路径。校验通过才算可用。 */
+function resolveVoiceprintModelPath(): string | null {
+  const downloaded = getDownloadedVoiceprintModelPath();
+  if (isValidVoiceprintModelFile(downloaded)) return downloaded;
+  const bundled = getBundledVoiceprintModelPath();
+  if (isValidVoiceprintModelFile(bundled)) return bundled;
+  return null;
 }
 
 export interface VoiceprintRuntimeStatus {
@@ -82,6 +158,7 @@ export async function createSpeakerEmbedder(): Promise<SpeakerEmbedder | null> {
     logger.warn('voiceprint disabled: prerequisite missing', {
       modelReady: modelPath !== null,
       runtimeReady: ort !== null,
+      ...(modelPath === null ? { modelState: getUnusableVoiceprintModelState() } : {}),
       hint: modelPath === null
         ? '声纹模型未下载：设置 → 语音 → 声纹身份 → 下载声纹组件'
         : '本地推理运行时缺失（onnxruntime 按需资产未安装）',
@@ -148,7 +225,18 @@ export async function prepareVoiceprintPrerequisites(): Promise<VoiceprintRuntim
       });
     }
   }
-  if (!resolveVoiceprintModelPath()) await downloadVoiceprintModel();
+  if (!resolveVoiceprintModelPath()) {
+    const downloaded = getDownloadedVoiceprintModelPath();
+    if (fs.existsSync(downloaded)) {
+      const reason = describeInvalidModelReason(downloaded);
+      fs.rmSync(downloaded, { force: true });
+      logger.warn('voiceprint model in download dir failed verification; deleting before re-download', {
+        file: VOICEPRINT_MODEL_FILE,
+        reason,
+      });
+    }
+    await downloadVoiceprintModel();
+  }
   return getVoiceprintRuntimeStatus();
 }
 
@@ -165,6 +253,11 @@ async function downloadVoiceprintModel(): Promise<VoiceprintRuntimeStatus> {
     ...(httpsAgent ? { httpsAgent, proxy: false as const } : {}),
   });
   const bytes = Buffer.from(response.data);
+  if (bytes.length !== VOICEPRINT_MODEL_BYTE_SIZE) {
+    throw new Error(
+      `voiceprint model size mismatch: expected ${VOICEPRINT_MODEL_BYTE_SIZE}, got ${bytes.length}`,
+    );
+  }
   const actual = crypto.createHash('sha256').update(bytes).digest('hex');
   if (actual !== VOICEPRINT_MODEL_SHA256) {
     throw new Error('voiceprint model sha256 mismatch');
