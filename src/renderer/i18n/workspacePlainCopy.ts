@@ -23,6 +23,7 @@ export const WORKSPACE_INSPECTOR_LABELS = {
 
 export const WORKSPACE_LEGACY_SEARCH_TERMS = {
   currentWorkingDirectory: ['当前工作目录'],
+  configScope: ['用户级', '项目级', '本机私有', '运行态'],
   localBridge: ['本地桥'],
 } as const;
 

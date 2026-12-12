@@ -323,7 +323,11 @@ function buildRealisticConfigScope(workingDirectory: string | null = '/repo/demo
 function extractProseOutsideCodeAndFilenames(root: HTMLElement): string {
   const clone = root.cloneNode(true) as HTMLElement;
   clone.querySelectorAll('code, .font-mono').forEach((el) => el.remove());
-  const raw = clone.textContent ?? '';
+  // Keep word boundaries between adjacent labels and captions when paths are removed.
+  const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+  const parts: string[] = [];
+  while (walker.nextNode()) parts.push(walker.currentNode.textContent ?? '');
+  const raw = parts.join(' ');
   // Strip real config filenames, paths, URLs, and opaque lease owner IDs.
   return raw
     .replace(/https?:\/\/[^\s，。；、）)》」"']+/g, ' ')
@@ -398,7 +402,7 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
       useAppStore.setState({ language: 'zh' });
       useComposerStore.setState({ browserSessionMode: mode });
 
-      const { container } = render(<WorkspaceSettings />);
+      const { container, getAllByText } = render(<WorkspaceSettings />);
       await waitFor(() => {
         expect(container.textContent).toContain('推荐写入层');
       });
@@ -406,6 +410,9 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
       const prose = extractProseOutsideCodeAndFilenames(container);
       for (const [token, pattern] of FORBIDDEN_ZH_PATTERNS) {
         expect(prose, `Chinese WorkspaceSettings leaked "${token}" (mode=${mode})`).not.toMatch(pattern);
+      }
+      for (const label of ['当前工作文件夹', '启动文件夹', '个人', '项目', '本机', '运行时']) {
+        expect(getAllByText(label).length).toBeGreaterThan(0);
       }
 
       for (const required of ['工作文件夹', '本地连接状态', '托管浏览器', '用户级', '项目级', '本机私有', '运行态', '桌面版']) {

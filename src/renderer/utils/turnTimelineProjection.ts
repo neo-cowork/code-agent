@@ -16,6 +16,7 @@ import type { WorkbenchCapabilities } from '../hooks/useWorkbenchCapabilities';
 import type { HookActivityEvent, HookRunningEvent, RoutingEvidenceEvent } from '../stores/turnExecutionStore';
 import type { SwarmTimelineEvent } from '../stores/swarmStore';
 import type { Translations } from '../i18n/zh';
+import { getHookEventLabel } from '../i18n/hookEventLabels';
 import { interpolate, interpolatePlural } from '../i18n/interpolate';
 import { buildArtifactOwnershipItems } from './artifactOwnership';
 import { buildWorkbenchCapabilityScope } from './workbenchScopeInspector';
@@ -37,7 +38,7 @@ interface ProjectionArgs {
 
 type HookSummaryCopy = Pick<
   Translations['turnHooks'],
-  'blockedCount' | 'errored' | 'momentCount' | 'hookCount' | 'nameSeparator'
+  'blockedCount' | 'errored' | 'momentCount' | 'hookCount' | 'eventLabels' | 'otherEvent'
 >;
 
 interface TurnWindow {
@@ -109,13 +110,10 @@ function buildHookActivity(
   const blockedCount = relevantEvents.filter((event) => event.action === 'block').length;
   const errorCount = relevantEvents.reduce((sum, event) => sum + (event.errorCount || 0), 0);
   const events = Array.from(new Set(relevantEvents.map((event) => event.event)));
-  const names = Array.from(new Set(relevantEvents.flatMap((event) => event.names || [])));
-
-  // 摘要只说「哪个时机、是哪几个 hook」。耗时/命中数/改写次数是调试量，不上屏。
-  const head = events.length === 1 ? events[0] : interpolatePlural(copy.momentCount, events.length);
-  const tail = names.length > 0
-    ? names.join(copy.nameSeparator)
-    : interpolatePlural(copy.hookCount, totalHooks);
+  const head = events.length === 1
+    ? getHookEventLabel(copy, events[0])
+    : interpolatePlural(copy.momentCount, events.length);
+  const tail = interpolatePlural(copy.hookCount, totalHooks);
   const alert = blockedCount > 0
     ? `${interpolate(copy.blockedCount, { count: blockedCount })} · `
     : errorCount > 0

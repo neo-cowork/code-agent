@@ -11,6 +11,7 @@ import type { ModelDecisionEventData, ModelFallbackInfo, ModelFallbackTraceStep 
 import { buildModelProviderIdentity } from '../../../model/modelDecision';
 import { classifyProviderFallbackReason, formatFallbackReason, getFallbackChainForRequest, type ProviderFallbackCategory } from '../../../model/modelRouterPolicy';
 import { getProviderHealthMonitor } from '../../../model/providerHealthMonitor';
+import { pickCapacitySwap, type CapacitySwap } from '../../../model/modelCapacity';
 import { describeFallbackError, isFallbackEligible, isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
 import { classifyModelEnvBlockerClass } from '../../../permissions/envAssist/classify';
 import type { ContextAssemblyCtx } from './shared';
@@ -230,7 +231,59 @@ async function broadcastAiSdkProviderFallback(fallback: ModelFallbackInfo): Prom
   }
 }
 
+function buildCapacityFallbackInfo(config: ModelConfig, swap: CapacitySwap): ModelFallbackInfo {
+  const detail = `${swap.source} 上 ${config.model} 满载（占用 ${Math.round(swap.from.utilization)}%），换同家较空的 ${swap.model}（${Math.round(swap.to.utilization)}%）`;
+  return {
+    from: { provider: config.provider, model: config.model },
+    to: { provider: config.provider, model: swap.model },
+    ...(getFallbackProviderIdentity(config.provider) ? { fromIdentity: getFallbackProviderIdentity(config.provider), toIdentity: getFallbackProviderIdentity(config.provider) } : {}),
+    reason: detail,
+    category: 'provider_unavailable',
+    strategy: 'adaptive-provider-fallback',
+    tried: [
+      fallbackTraceStep(config.provider, config.model, 'skipped', 'capacity_full', 'provider_unavailable', detail),
+      fallbackTraceStep(config.provider, swap.model, 'selected', 'capacity_preflight_selected', 'provider_unavailable', detail),
+    ],
+  };
+}
+
 export async function runAiSdkInferenceWithProviderFallback(
+  messages: ModelMessage[],
+  tools: ToolDefinition[],
+  config: ModelConfig,
+  onStream?: StreamCallback,
+  signal?: AbortSignal,
+  options?: InferenceOptions,
+): Promise<RouterModelResponse> {
+  // 调用前看占用：当前模型满载就换同家空闲模型（同一把 key、同一个免费池）。换了照常走下面的出错降级。
+  const swap = signal?.aborted ? null : await pickCapacitySwap(config);
+  if (!swap) return runWithErrorFallback(messages, tools, config, onStream, signal, options);
+  const capacityFallback = buildCapacityFallbackInfo(config, swap);
+  logger.warn(`[AgentLoop] capacity preflight: ${capacityFallback.reason}`);
+  // 输出上限按换到的模型重算（和出错降级同口径），别沿用原模型的值把新模型打成 400。
+  const swappedConfig: ModelConfig = { ...config, model: swap.model, maxTokens: swap.maxTokens ?? getModelMaxOutputTokens(swap.model) };
+  let result: RouterModelResponse;
+  try {
+    result = await runWithErrorFallback(messages, tools, swappedConfig, onStream, signal, options);
+  } catch (swapErr) {
+    // 原模型只是忙不是坏：换过去失败（上下文/参数不合等）就退回原模型照常调用。
+    if (signal?.aborted || isQuotaWaitSuspendError(swapErr)) throw swapErr;
+    logger.warn(`[AgentLoop] capacity swap ${config.provider}/${swap.model} failed, back to ${config.model}: ${getErrorMessage(swapErr).split('\n')[0]}`);
+    return runWithErrorFallback(messages, tools, config, onStream, signal, options);
+  }
+  if (!result.fallback) {
+    result.actualProvider = config.provider;
+    result.actualModel = swap.model;
+    result.fallback = capacityFallback;
+    void broadcastAiSdkProviderFallback(capacityFallback);
+  } else {
+    // 换过去又走了出错降级：起点记回用户选的原模型，trace 补上满载这一跳。
+    result.fallback = { ...result.fallback, from: capacityFallback.from, tried: [capacityFallback.tried![0], ...(result.fallback.tried ?? [])] };
+  }
+  return result;
+}
+
+async function runWithErrorFallback(
   messages: ModelMessage[],
   tools: ToolDefinition[],
   config: ModelConfig,

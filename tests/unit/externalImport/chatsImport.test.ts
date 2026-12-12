@@ -291,6 +291,7 @@ describe('importRecentExternalChats candidate selection', () => {
 describe('importRecentExternalChats on a real sqlite database', () => {
   let db: BetterSqlite3.Database;
   let portabilityRepo: SessionForkPortabilityRepository;
+  let projectRepo: ProjectRepository;
   let projectService: ProjectService;
   let roots: HistoryRoots;
 
@@ -300,7 +301,7 @@ describe('importRecentExternalChats on a real sqlite database', () => {
     db = new Database(path.join(dbDir, 'code-agent.db'));
     applyAllSchema(db);
     portabilityRepo = new SessionForkPortabilityRepository(db);
-    const projectRepo = new ProjectRepository(db);
+    projectRepo = new ProjectRepository(db);
     projectService = new ProjectService(() => projectRepo);
     dbBridge.database = {
       importSessionFork: (input: unknown) => portabilityRepo.importSessionFork(input as never),
@@ -320,7 +321,6 @@ describe('importRecentExternalChats on a real sqlite database', () => {
       now: NOW_FN,
       roots: { claudeProjectsRoot: roots.claude, codexSessionsRoot: roots.codex },
       resolveProject: (cwd, now) => projectService.ensureProjectForWorkspace(cwd, now),
-      lookupProjectForWorkspace: (cwd) => Promise.resolve(projectService.findProjectForWorkspace(cwd)),
       hasExistingImport: (query) => portabilityRepo.hasImportedExport(
         query.sourceExportId,
         query.ownerScopeId,
@@ -552,5 +552,77 @@ describe('importRecentExternalChats on a real sqlite database', () => {
     const codexOrigin = [...origins.entries()].find(([, origin]) => origin.name === 'codex_cli history');
     expect(claudeOrigin?.[1].kind).toBe('import');
     expect(codexOrigin?.[1].kind).toBe('import');
+  });
+
+  it('rework r2 (I2): archiving a project with imported chats does not cause re-import or mint a replacement project on the next sync', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'chats-import-archived-ws-'));
+    tempRoots.push(workspace);
+    const oldChatPath = await writeClaudeChat({
+      claudeRoot: roots.claude,
+      sessionId: 'claude-archived-proj',
+      lines: [
+        claudeUserLine({ sessionId: 'claude-archived-proj', timestamp: '2026-10-16T10:00:00.000Z', text: 'first chat', cwd: workspace }),
+        claudeAssistantTextLine({ sessionId: 'claude-archived-proj', timestamp: '2026-10-16T10:00:01.000Z', text: 'ok' }),
+      ],
+    });
+
+    const firstRun = await runImport();
+    expect(firstRun.map((result) => [result.sourceSessionId, result.status])).toEqual([
+      ['claude-archived-proj', 'imported'],
+    ]);
+    expect(countRows('sessions')).toBe(1);
+    expect(countRows('session_fork_portability_imports')).toBe(1);
+
+    const originalProject = projectService.getProjectForWorkspace(workspace);
+    expect(originalProject).toBeDefined();
+
+    // Deleting a project with immutable imported history archives it instead of soft-deleting.
+    const deleted = await projectService.deleteProject(originalProject!.id, NOW + 1_000);
+    expect(deleted).toBe(true);
+    expect(projectRepo.getProject(originalProject!.id)?.status).toBe('archived');
+    expect(projectService.getProjectForWorkspace(workspace)).toBeUndefined();
+
+    // Even if the source file grows within the import window, the next sync must deduplicate
+    // against the existing ledger row instead of minting a new project and re-importing.
+    await fs.appendFile(
+      oldChatPath,
+      `${claudeUserLine({ sessionId: 'claude-archived-proj', timestamp: '2026-10-16T10:05:00.000Z', text: 'appended later', cwd: workspace })}\n`,
+    );
+    const secondRun = await runImport();
+    expect(secondRun.map((result) => [result.sourceSessionId, result.status])).toEqual([
+      ['claude-archived-proj', 'already_imported'],
+    ]);
+    expect(countRows('sessions')).toBe(1);
+    expect(countRows('session_fork_portability_imports')).toBe(1);
+    expect(projectService.getProjectForWorkspace(workspace)).toBeUndefined();
+
+    // A genuinely new external chat in the same folder mints a fresh active project and imports
+    // only the new chat, while still skipping the already-imported archived one.
+    await writeClaudeChat({
+      claudeRoot: roots.claude,
+      sessionId: 'claude-new-after-archive',
+      lines: [
+        claudeUserLine({ sessionId: 'claude-new-after-archive', timestamp: '2026-10-18T10:00:00.000Z', text: 'new chat', cwd: workspace }),
+        claudeAssistantTextLine({ sessionId: 'claude-new-after-archive', timestamp: '2026-10-18T10:00:01.000Z', text: 'ok' }),
+      ],
+    });
+    const thirdRun = await runImport();
+    expect(thirdRun.map((result) => [result.sourceSessionId, result.status])).toEqual([
+      ['claude-new-after-archive', 'imported'],
+      ['claude-archived-proj', 'already_imported'],
+    ]);
+    const freshProject = projectService.getProjectForWorkspace(workspace);
+    expect(freshProject).toBeDefined();
+    expect(freshProject!.id).not.toBe(originalProject!.id);
+    expect(countRows('sessions')).toBe(2);
+    expect(countRows('session_fork_portability_imports')).toBe(2);
+
+    // Deleting the folder on disk after archiving still reports already_imported (not folder_missing).
+    await fs.rm(workspace, { recursive: true, force: true });
+    const fourthRun = await runImport();
+    expect(fourthRun.map((result) => [result.sourceSessionId, result.status])).toEqual([
+      ['claude-new-after-archive', 'already_imported'],
+      ['claude-archived-proj', 'already_imported'],
+    ]);
   });
 });

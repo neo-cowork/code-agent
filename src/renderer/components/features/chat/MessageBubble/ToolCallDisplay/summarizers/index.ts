@@ -63,10 +63,10 @@ export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Lang
       return summarizeBash(toolCall, t);
 
     case 'Grep':
-      return summarizeGrep(toolCall);
+      return summarizeGrep(toolCall, t);
 
     case 'Glob':
-      return summarizeGlob(toolCall);
+      return summarizeGlob(toolCall, t);
 
     case 'Read':
     case 'read_pdf':

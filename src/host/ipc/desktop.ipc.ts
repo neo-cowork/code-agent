@@ -24,7 +24,8 @@ import { getNativeDesktopService } from '../services/desktop/nativeDesktopServic
 import { getComputerSurface } from '../services/desktop/computerSurface';
 import { startDesktopVisionAnalyzer } from '../services/desktop/desktopVisionAnalyzer';
 import { startDesktopAudioCapture, stopDesktopAudioCapture, getAudioCaptureStatus, clearAudioRecordings } from '../services/desktop/desktopAudioCapture';
-import { downloadDefaultWhisperModel, WHISPER_MODEL_HASH_MISMATCH } from '../services/media/whisperModelDownload';
+import { prepareAudioCapture } from '../services/desktop/prepareAudioCapture';
+import { downloadDefaultWhisperModel, verifyDefaultWhisperModel, WHISPER_MODEL_HASH_MISMATCH } from '../services/media/whisperModelDownload';
 import { createMeetingIpc } from './desktopMeeting';
 import type { AudioCaptureMissingPrerequisiteCode, AudioCaptureMode, AudioCapturePrerequisites } from '@shared/contract/audioCapture';
 import { browserService } from '../services/infra/browserService';
@@ -495,6 +496,9 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
     await downloadDefaultWhisperModel();
     return { success: true } satisfies IPCResponse<unknown>;
   },
+  prepareAudioCapture: async () => {
+    return { success: true, data: await prepareAudioCapture() } satisfies IPCResponse<unknown>;
+  },
   startAudioCapture: async (_service, raw) => {
     if (manualAudioActive) {
       return { success: true, data: getAudioCaptureStatus() } satisfies IPCResponse<unknown>;
@@ -568,6 +572,7 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
     return { success: true, data: getAudioCaptureStatus() } satisfies IPCResponse<unknown>;
   },
   getAudioCaptureStatus: async (_service, _raw) => {
+    await verifyDefaultWhisperModel();
     return { success: true, data: getAudioCaptureStatus() } satisfies IPCResponse<unknown>;
   },
   ...meeting.handlers,
