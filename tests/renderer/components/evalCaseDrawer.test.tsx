@@ -69,9 +69,12 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
     });
   });
 
-  function annotationIpc(extra: Record<string, unknown> = {}) {
+  function annotationIpc(extra: Record<string, unknown> = {}, pendingLoad?: Promise<void>) {
     evaluation.invoke.mockImplementation(async (channel: string) => {
-      if (channel === EVALUATION_CHANNELS.LIST_ANNOTATIONS) return { annotations: [], latestByReviewer: [] };
+      if (channel === EVALUATION_CHANNELS.LIST_ANNOTATIONS) {
+        if (pendingLoad) await pendingLoad;
+        return { annotations: [], latestByReviewer: [] };
+      }
       if (channel === EVALUATION_CHANNELS.SAVE_ANNOTATION) {
         return { annotation: { id: 'a1', experimentId: 'run-1', caseId: 'case-1', reviewerId: 'me', dims: {}, consentScope: 'metadata', createdAt: Date.now(), mine: true } };
       }
@@ -152,6 +155,31 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
       target: { value: '改了证据' },
     });
     expect((screen.getByRole('button', { name: '进反馈池' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('延迟加载标注时等回填后再填三件套，推成功后改证据可再次推送', async () => {
+    let finishLoad!: () => void;
+    const pendingLoad = new Promise<void>((resolve) => { finishLoad = resolve; });
+    annotationIpc({}, pendingLoad);
+    render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
+
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: '保存' });
+    expect(save.disabled).toBe(true);
+    const filled = waitForAnnotationLoad().then(fillTriple);
+    // 让只等控件出现的错误实现有机会提前填表，再放行回填。
+    const push = await screen.findByRole<HTMLButtonElement>('button', { name: '进反馈池' });
+    expect(push.disabled).toBe(true);
+    finishLoad();
+    await filled;
+
+    expect(push.disabled).toBe(false);
+    fireEvent.click(push);
+    await waitFor(() => expect(toasts.success).toHaveBeenCalledWith('证据已写到 /data/eval-feedback/x'));
+    expect(push.disabled).toBe(true);
+    fireEvent.change(screen.getByPlaceholderText('引用输出或工具调用，一句话'), {
+      target: { value: '改了证据' },
+    });
+    expect(push.disabled).toBe(false);
   });
 
   it('钩子跑挂了也退化成复制命令，并提示证据已落盘', async () => {
