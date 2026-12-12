@@ -9,6 +9,8 @@
 // tests/unit/ipc/workspaceConfigScopeEn.test.ts 会逐条核对源码里的中文句子是否都有对应。
 // ============================================================================
 
+import { workspaceScopeLabels } from '../../shared/i18n/workspaceScopeLabels';
+
 const EXACT: Record<string, string> = {
   // 写到哪一层的建议
   '称呼、习惯和记忆': 'Identity, memory and personal preferences',
@@ -47,9 +49,7 @@ const EXACT: Record<string, string> = {
   'hooks.json 放错了位置': 'hooks.json is not in the expected location',
   '发现 .code-agent/hooks.json，项目的自动化规则应放在 .code-agent/hooks/hooks.json。': 'Found .code-agent/hooks.json; project hooks are expected at .code-agent/hooks/hooks.json.',
   '请把文件移到 .code-agent/hooks/hooks.json，否则这些规则不会生效。': 'Move the file to .code-agent/hooks/hooks.json so the team does not assume it is already in effect.',
-  '个人记忆': 'Light Memory',
-  '本机连接器设置': 'MCP local override',
-  'Claude 本机设置': 'Claude local settings',
+  ...Object.fromEntries(Object.values(workspaceScopeLabels).map(({ zh, en }) => [zh, en])),
   // User 层
   '你希望 Neo 在所有项目里使用的称呼和沟通方式。': 'Persona, form of address, communication style and long-term preferences across projects.',
   '个人自动化规则': 'Global hooks',

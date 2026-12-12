@@ -5,10 +5,12 @@ import ts from 'typescript';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 const ui = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
-vi.mock('../../../src/host/session/sessionTitleHostPrompt', () => ({ readUiLanguage: () => ui.language }));
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: () => ui.language }));
 
 import { buildConfigScopeSummary, handleGetConfigScope } from '../../../src/host/ipc/workspaceConfigScope';
 import { toEnglishConfigScope } from '../../../src/host/ipc/workspaceConfigScopeEn';
+
+import { workspaceScopeLabels } from '../../../src/shared/i18n/workspaceScopeLabels';
 
 const HAN = /[㐀-䶿一-鿿豈-﫿]/u;
 const SOURCE = path.resolve('src/host/ipc/workspaceConfigScope.ts');
@@ -25,7 +27,7 @@ function strings(value: unknown, out: string[] = []): string[] {
 /** 源码里每一条中文句子；模板串里的 ${…} 用 3 代入，得到运行时会出现的那句话。 */
 function chineseSentencesInSource(): string[] {
   const sourceFile = ts.createSourceFile(SOURCE, readFileSync(SOURCE, 'utf8'), ts.ScriptTarget.Latest, true);
-  const found = new Set<string>();
+  const found = new Set<string>(Object.values(workspaceScopeLabels).map(({ zh }) => zh));
   const visit = (node: ts.Node) => {
     if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && HAN.test(node.text)) {
       found.add(node.text);

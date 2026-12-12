@@ -27,7 +27,8 @@ import {
   getSkillsDir,
   getUserConfigDir,
 } from '../config/configPaths';
-import { readUiLanguage } from '../session/sessionTitleHostPrompt';
+import { workspaceScopeLabels } from '../../shared/i18n/workspaceScopeLabels';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { toEnglishConfigScope } from './workspaceConfigScopeEn';
 
 interface BuildConfigScopeOptions {
@@ -578,7 +579,7 @@ export async function buildConfigScopeSummary(
     }),
     buildItem({
       id: 'user-memory',
-      label: '个人记忆',
+      label: workspaceScopeLabels.memory.zh,
       description: 'Neo 记住的个人偏好、你做过的纠正和最近的对话记录。',
       path: path.join(userConfigDir, 'memory'),
       kind: 'directory',
@@ -658,7 +659,7 @@ export async function buildConfigScopeSummary(
   const localItems = workingDirectory && projectConfigDir ? await Promise.all([
     buildItem({
       id: 'local-mcp',
-      label: '本机连接器设置',
+      label: workspaceScopeLabels.localConnector.zh,
       description: '仅供你在这个项目中使用的连接器密钥、端口和私人地址。',
       path: mcpPaths.local ?? path.join(projectConfigDir, 'mcp.local.json'),
       kind: 'file',
@@ -666,7 +667,7 @@ export async function buildConfigScopeSummary(
     }),
     buildItem({
       id: 'local-claude-settings',
-      label: 'Claude 本机设置',
+      label: workspaceScopeLabels.localClaude.zh,
       description: 'Neo 只能使用其中一部分 Claude 设置。',
       path: path.join(workingDirectory, '.claude', 'settings.local.json'),
       kind: 'file',
@@ -734,5 +735,5 @@ export async function handleGetConfigScope(
     || null;
   const summary = await buildConfigScopeSummary(workingDirectory);
   // 摘要本身用中文拼；英文界面在这个唯一的 IPC 出口整体换成英文（FB-1290）
-  return readUiLanguage() === 'en' ? toEnglishConfigScope(summary) : summary;
+  return getHostUiLocale() === 'en' ? toEnglishConfigScope(summary) : summary;
 }
