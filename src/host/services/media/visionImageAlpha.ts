@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { VISION_IMAGE } from '../../../shared/constants/vision';
 import type { ModelMessage } from '../../agent/loopTypes';
 import { loadSharp, type SharpModule } from '../../runtime/sharpRuntime';
+import { decodeHeic } from '../../tools/media/systemImageDecode';
 import { createLogger } from '../infra/logger';
 
 const logger = createLogger('VisionImageAlpha');
@@ -51,6 +55,49 @@ export async function flattenImageAlphaForVision(bytes: Buffer, mimeType: string
     : { bytes, mimeType, flattened: false };
 }
 
+const MODEL_CONVERSION_TYPES = new Set(['image/heic', 'image/heif', 'image/svg+xml']);
+const IMAGE_OPEN_ERROR = 'This image could not be opened. Tell the user in their language, in one sentence, to resend it as a JPEG or PNG. Omit technical details.';
+
+async function heicToPng(bytes: Buffer): Promise<Buffer> {
+  if (process.platform !== 'darwin') throw new Error('HEIC_DECODE_UNAVAILABLE');
+  const dir = await mkdtemp(join(tmpdir(), 'vision-heic-'));
+  try {
+    const input = join(dir, 'image.heic');
+    const output = join(dir, 'image.png');
+    await writeFile(input, bytes);
+    await decodeHeic(input, output, 'png');
+    return await readFile(output);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function convertForModel(bytes: Buffer, mimeType: string): Promise<Buffer | undefined> {
+  let sharp: SharpModule | undefined;
+  try {
+    sharp = loadSharp().sharp;
+    if (!sharp) {
+      logger.warn('[model_messages] sharp-unavailable: replacing image with text', { mimeType });
+      return undefined;
+    }
+    // SVG must have no filesystem base for resolving local references.
+    const png = mimeType === 'image/svg+xml'
+      ? await sharp(bytes).flatten({ background: '#ffffff' }).png().toBuffer()
+      : await heicToPng(bytes);
+    if (png.length > Math.max(bytes.length, VISION_IMAGE.MAX_BYTES)) {
+      logger.warn('[model_messages] request-budget: replacing image with text', { mimeType });
+      return undefined;
+    }
+    const { width, height } = await sharp(png).metadata();
+    logger.info(`[model_messages] converted image for model from=${mimeType} to=image/png width=${width} height=${height}`);
+    return png;
+  } catch {
+    const reason = sharp ? 'decode-failed' : 'sharp-unavailable';
+    logger.warn(`[model_messages] ${reason}: replacing image with text`, { mimeType });
+    return undefined;
+  }
+}
+
 export async function flattenTransparentImagesInModelMessages(
   messages: ModelMessage[],
   remainingRequestBytes: number,
@@ -62,13 +109,17 @@ export async function flattenTransparentImagesInModelMessages(
     const message = messages[index];
     if (!Array.isArray(message.content)) continue;
 
-    for (const part of message.content) {
+    for (const [partIndex, part] of message.content.entries()) {
       const source = part.source;
-      if (part.type !== 'image' || source?.type !== 'base64' || !supportsAlphaFlattening(source.media_type)) continue;
+      if (part.type !== 'image' || source?.type !== 'base64') continue;
+      const mustConvert = MODEL_CONVERSION_TYPES.has(source.media_type);
+      if (!mustConvert && !supportsAlphaFlattening(source.media_type)) continue;
 
-      const key = createHash('sha256').update(source.data).digest('hex');
+      const key = createHash('sha256').update(source.media_type).update(':').update(source.data).digest('hex');
       const cached = modelImageMemo.get(key);
-      const pending = cached ?? flattenToPng(Buffer.from(source.data, 'base64'), source.media_type, 'model_messages')
+      const pending = cached ?? (mustConvert
+        ? convertForModel(Buffer.from(source.data, 'base64'), source.media_type)
+        : flattenToPng(Buffer.from(source.data, 'base64'), source.media_type, 'model_messages'))
         .then((png) => png ? png.toString('base64') : png);
 
       modelImageMemo.delete(key);
@@ -80,11 +131,16 @@ export async function flattenTransparentImagesInModelMessages(
 
       const png = await pending;
       if (png === undefined && modelImageMemo.get(key) === pending) modelImageMemo.delete(key);
-      if (!png) continue;
+      if (!png) {
+        if (mustConvert) message.content[partIndex] = { type: 'text', text: IMAGE_OPEN_ERROR };
+        continue;
+      }
 
       const growth = png.length - source.data.length + 'image/png'.length - source.media_type.length;
       if (growth > availableGrowth) {
-        logger.warn('[model_messages] request-budget: forwarding original image', { mimeType: source.media_type });
+        const action = mustConvert ? 'replacing image with text' : 'forwarding original image';
+        logger.warn(`[model_messages] request-budget: ${action}`, { mimeType: source.media_type });
+        if (mustConvert) message.content[partIndex] = { type: 'text', text: IMAGE_OPEN_ERROR };
         continue;
       }
       availableGrowth -= growth;
