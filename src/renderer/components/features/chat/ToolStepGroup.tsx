@@ -45,6 +45,7 @@ import { findPendingPlanApproval, getPlanApprovalRecord } from '../../../utils/p
 import { PlanApprovalEvidence } from '../../PlanApprovalCard';
 import { isDelegationTool } from '../../../utils/agentActivity';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
+import { computerStepLabelArgs } from '../../../utils/computerStepApp';
 import { useSearchToolReveal } from './searchToolReveal';
 import { buildToolStatusLineCopy, envWaitingStepText } from '../../../utils/toolStatusLinePresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords';
@@ -149,7 +150,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         } }, t);
         const step = preflight?.action ?? humanizeToolStep(
           tc.name,
-          tc.args as Record<string, unknown> | undefined,
+          computerStepLabelArgs(tc, tc.args as Record<string, unknown> | undefined, stepStatus === 'running'),
           t,
           tc.shortDescription,
           stepStatus,
