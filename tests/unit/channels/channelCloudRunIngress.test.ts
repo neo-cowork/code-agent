@@ -46,7 +46,9 @@ vi.mock('../../../src/host/tools/dispatch/toolDefinitions', () => ({
 }));
 
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
-import { ChannelAgentBridge, initChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
+import { ChannelAgentBridge, getChannelAgentBridge, initChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
+import { channelCommandText } from '../../../src/host/channels/channelCommandI18n';
+import { buildChannelAckText } from '../../../src/host/channels/channelReplyBrevity';
 import { setChannelCloudRunPort } from '../../../src/host/channels/channelCloudRunPort';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createCloudRunLedger, type CloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
@@ -367,6 +369,64 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     expect(transitionsFor(runId)).toEqual(['running', 'succeeded']);
     expect(allTurns()).toHaveLength(1);
     expect(sendText.mock.calls.filter(([content]) => content === 'reply:hello from replay')).toHaveLength(1);
+  });
+
+  it('drops a platform retry of a recovered delivery while its turn runs, without a busy hint', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const message = createMessage('retry-busy', 'om_retry_busy');
+    const { runId, sessionId } = seedQueuedDelivery(message);
+    // Production orchestrators report isProcessing() while a turn runs; hold the recovered turn open.
+    let releaseTurn!: () => void;
+    const turnGate = new Promise<void>((resolve) => { releaseTurn = resolve; });
+    const transcript: Array<{ role: string; content: string }> = [];
+    let processing = false;
+    const orchestrator = {
+      getMessages: () => [...transcript],
+      sendMessage: vi.fn(async (content: string) => {
+        processing = true;
+        await turnGate;
+        transcript.push({ role: 'assistant', content: `reply:${content}` });
+        processing = false;
+      }),
+      isProcessing: () => processing,
+      setWorkingDirectory: vi.fn(),
+    };
+    taskManager.orchestrators.set(sessionId, orchestrator);
+    // After a restart the same bridge executes the promoted row and receives the platform retry.
+    const bridge = getChannelAgentBridge()!;
+    initializedBridges.push(bridge);
+    await bridge.initialize();
+    const handleMessage = channelManager.setMessageHandler.mock.lastCall![0];
+
+    channelManager.getActiveChannel.mockReturnValue(undefined);
+    await runtime.runStartupSweep();
+    expect(ledger.getRun(runId)?.state).toBe('queued');
+    reconnect();
+    await vi.waitFor(() => expect(orchestrator.sendMessage).toHaveBeenCalledOnce());
+    expect(ledger.getRun(runId)?.state).toBe('running');
+
+    await handleMessage('account-1', message);
+    await vi.runOnlyPendingTimersAsync();
+    releaseTurn();
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    await vi.runOnlyPendingTimersAsync();
+
+    const busyHint = channelCommandText('zh-CN', 'busyHint');
+    expect(sendText.mock.calls.filter(([content]) => content.includes(busyHint))).toEqual([]);
+    expect(sendText.mock.calls.filter(([content]) => content === buildChannelAckText('zh-CN', message.content))).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content === 'reply:hello from retry-busy')).toHaveLength(1);
+    expect(allTurns()).toHaveLength(1);
+    expect(cloudRunRows(db).filter((row) => row.channel_delivery_id === 'account-1:om_retry_busy')).toEqual([
+      { run_id: runId, trigger: 'channel', state: 'succeeded', channel_delivery_id: 'account-1:om_retry_busy' },
+    ]);
+
+    // The user's next real message in that conversation still opens with its start acknowledgement.
+    const next = createMessage('retry-busy', 'om_after_retry', { content: 'next real request' });
+    await handleMessage('account-1', next);
+    await vi.runOnlyPendingTimersAsync();
+    await vi.waitFor(() => expect(allTurns()).toHaveLength(2));
+    await vi.waitFor(() => expect(sendText.mock.calls.filter(([content]) => content === 'reply:next real request')).toHaveLength(1));
+    expect(sendText.mock.calls.filter(([content]) => content === buildChannelAckText('zh-CN', next.content))).toHaveLength(1);
   });
 
   it('keeps inline ingress waiting for its original claim to recover without marking the delivery completed', async () => {
