@@ -200,3 +200,41 @@ it('returns undecodable bytes and warns with a distinct reason', async () => {
   expect(result.flattened).toBe(false);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('decode-failed'), { mimeType: 'image/png' });
 });
+
+function imageMessage(mediaType: string, bytes: Buffer) {
+  const source = { type: 'base64' as const, media_type: mediaType, data: bytes.toString('base64') };
+  return { role: 'user', content: [{ type: 'image' as const, source }] };
+}
+
+it('renders model SVG on white with a green circle on the left and orange triangle on the right', async () => {
+  const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+    <circle cx="25" cy="25" r="20" fill="green"/>
+    <polygon points="75,5 55,45 95,45" fill="orange"/>
+  </svg>`);
+  const message = imageMessage('image/svg+xml', svg);
+  await flattenTransparentImagesInModelMessages([message], 100_000);
+  const { source } = message.content[0];
+  expect(source.media_type).toBe('image/png');
+  const image = sharp(Buffer.from(source.data, 'base64'));
+  expect(await image.metadata()).toMatchObject({ format: 'png', hasAlpha: false });
+  const rgb = await image.raw().toBuffer();
+  const pixel = (x: number, y: number) => [...rgb.subarray((100 * y + x) * 3, (100 * y + x) * 3 + 3)];
+  expect(pixel(0, 0)).toEqual([255, 255, 255]);
+  expect(pixel(25, 25)).toEqual([0, 128, 0]);
+  expect(pixel(75, 25)).toEqual([255, 165, 0]);
+});
+
+it.each([
+  ['image/svg+xml', 'decode-failed'],
+  ['image/heif', 'decode-failed'],
+  ['image/svg+xml', 'sharp-unavailable'],
+  ['image/svg+xml', 'request-budget'],
+])('replaces unsupported %s with resend instructions on %s', async (type, reason) => {
+  const bytes = Buffer.from(reason === 'decode-failed' ? 'invalid' :
+    '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"/>');
+  if (reason === 'sharp-unavailable') vi.mocked(loadSharp).mockReturnValueOnce({ ok: false });
+  const message = imageMessage(type, bytes);
+  await flattenTransparentImagesInModelMessages([message], 0);
+  expect(message.content).toEqual([{ type: 'text', text: expect.stringMatching(/could not be opened.*their language.*JPEG or PNG/) }]);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining(reason), { mimeType: type });
+});
