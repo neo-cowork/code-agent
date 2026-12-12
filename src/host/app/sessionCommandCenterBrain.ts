@@ -149,6 +149,17 @@ export function getSessionCommandCenterTurnRulesForPrompt(
     'Use the tool result to explain what is ready and that saving requires the user’s confirmation. ' +
     'Use this draft workflow instead of writing files, delegating, or pasting a text-only draft.',
   );
+  if (
+    needsArtifactTaskBrief(prompt)
+    && !isMorningBriefSaveDraftReply(prompt)
+    && !(isOneTurnFileDeliverable && isWordFileDeliverable)
+    && !isScheduleTaskChatIntent(prompt)
+    && !isSkillDraftChatIntent(prompt)
+  ) {
+    rules.push(
+      'Deliverable path declaration: Before writing a deliverable file in this turn (including after inspecting workspace files with ListDirectory/Read), call declare_deliverables with final_artifacts first, then write the file and name its saved path in your reply.',
+    );
+  }
   return rules;
 }
 

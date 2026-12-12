@@ -9,7 +9,7 @@ export const ARTIFACT_TASK_BRIEF_PROMPT = applyOverride(
   `
 ## Artifact Task Brief
 
-When the user asks you to create, generate, build, write, design, or implement an artifact, infer a compact private brief before choosing tools. Do not show it unless it helps the user.
+When the user asks you to create, generate, build, write, design, implement, or summarize/compile source material into an artifact or deliverable (such as a report, summary document, memo, plan, checklist, deck, or diagram), infer a compact private brief before choosing tools. Do not show it unless it helps the user.
 
 Context Pack fields:
 - goal: the user's concrete outcome for this turn
@@ -49,7 +49,7 @@ Revision Context rules:
 - Do not create a disconnected fresh artifact when the task is clearly an edit of an existing one.
 
 Artifact path declaration rules:
-1. As the first step of artifact work, call \`declare_deliverables\` with the final artifact path(s) and optional scratch/draft directory.
+1. Call \`declare_deliverables\` with the final artifact path(s) and optional scratch/draft directory before writing any deliverable file (as the first step when the target path is clear, or right after inspecting source files and before your first Write/Append/generator call).
 2. After declaration, write, validate, and report relative to those declared paths.
 3. Do not let final artifact paths drift or rename mid-task; if scope legitimately changes, re-declare before writing to the new final path.
 
