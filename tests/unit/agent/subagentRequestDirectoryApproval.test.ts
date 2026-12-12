@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import type { SubagentExecutionContext, SubagentPermissionRequest } from '../../../src/host/agent/subagentExecutorTypes';
+import type { SubagentPermissionRequest } from '../../../src/host/agent/subagentExecutorTypes';
 import { getSubagentPipeline, resetSubagentPipeline } from '../../../src/host/agent/subagentPipeline';
 import { createSubagentToolRuntime } from '../../../src/host/agent/subagentToolRuntime';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
@@ -77,18 +77,19 @@ it.each(['read_only', 'read_write'])('asks once for folder access from a detache
   const { executor, policy } = createSubagentToolRuntime({
     context: {
       sessionId, cwd, workspace: cwd, workspaceScope, runId: identity.runId,
+      modelConfig: { provider: 'mock', model: 'unused' },
       executionTopology: 'async_agent', resolver: getToolResolver(),
       permission: { request }, events: { emit: vi.fn(), detached: true },
       abortSignal: new AbortController().signal,
-    } as SubagentExecutionContext,
+    },
     sessionId, identity, effectiveMode: 'default',
     allowedToolNames: new Set([tool]), policyName: 'development',
     checkToolExecution: (req) => pipeline.checkToolExecution(policyContext, req),
   });
   executor.setAuditEnabled(false);
-  const result = await executor.execute(tool, { path, access, reason: 'Organize photos' }, { sessionId, subagentPolicy: policy });
+  await executor.execute(tool, { path, access, reason: 'Organize photos' }, { sessionId, subagentPolicy: policy });
   const requests = request.mock.calls.map(([req]) => req);
-  expect(requests.map(req => req.type), result.error).toEqual(['directory_access']);
+  expect(requests.map(req => req.type)).toEqual(['directory_access']);
   expect(requests[0]).toMatchObject({ tool, details: { path, requestedAccess: access } });
 
   state.request = { ...requests[0], id: 'folder-request' };
