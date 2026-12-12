@@ -26,8 +26,19 @@ const RUN_STATUS_ONLY = /^(?:(?:this|the) (?:run|task) (?:was |is )?(?:complete|
 const NO_FINDING = /^(?:you (?:declined|refused|said no)\b|(?:approval|permission) (?:was |is )?(?:denied|refused|not granted)\b|你(?:拒绝了|没有同意|没有批准)|i (?:could not|couldn['’]t|was unable to|cannot|can['’]t)|no (?:changes|files) (?:were|have been)|nothing (?:was|has been) (?:saved|written|changed)|(?:please |you can |to continue[, ]+)(?:approve|retry|run|allow)|(?:因此|所以)?(?:本次|这次)?(?:无法完成|没能完成|请批准|可以重试|可重新运行|没有(?:创建|修改|写入)|未(?:创建|修改|写入)))/i;
 const CLAUSE_END = /(?<=[。！？；;])|(?<=[.!?])(?=\s|$)|\r?\n/;
 const CONTRAST = /,?\s*\b(?:but|however)\b[:,]?\s*|[，、]?\s*(?:但是|但|不过|然而)\s*/i;
-const ENGLISH_ROW_TALLY = /(?:^|:|\b(?:has|contains|found)\b)\s*\d+\s+(?:rows?|lines?)(?:\s+in total)?(?:[,:—–(\s]+(?:including\s+|and\s+|with\s+|plus\s+)?(?:\d+|one)\s+(?:(?:header|data)\s+)?(?:rows?|lines?|records?|entries|charges?))*\)?[.!]?$/i;
-const CHINESE_ROW_TALLY = /(?:^|[:：])\s*(?:(?:账单)?文件)?(?:共|共有|有)?\s*\d+\s*行(?:[，、（(\s]*(?:其中|包含|含|和|及)?\s*(?:(?:表头|数据)\s*)?\d+\s*(?:行(?:表头|数据)?|笔(?:账单|支出)?|条记录))*[）)]?[。！]?$/;
+// Keep both the lead-in and the breakdown narrow so item names and amounts survive.
+const ENGLISH_ROW_TALLY = new RegExp(
+  /^(?:(?:bill|file) review complete:\s*)?(?:I (?:checked|reviewed) (?:the )?(?:bill|file) and\s+)?/.source
+  + /(?:(?:the )?(?:file|bill|[\w.-]+\.[a-z0-9]+)\s*)?(?:(?::|has|contains|found)\s*)?\d+\s+(?:rows?|lines?)(?:\s+in total)?/.source
+  + /(?:[,:—–(\s]+(?:(?:including|and|with|plus)\s+)?(?:\d+|one)\s+(?:header|expense\s+records?|(?:(?:header|data)\s+)?(?:rows?|lines?|records?|entries|charges?)))*\)?[.!]?$/.source,
+  'i',
+);
+const CHINESE_ROW_TALLY = new RegExp(
+  /^(?:(?:结果摘要|账单(?:已核对|核对已?)完成)[:：]\s*)?(?:已读完)?(?:(?:账单)?文件|(?:账单\s*)?[\w.\p{Script=Han}-]+\.[a-zA-Z0-9]+)?/u.source
+  + /\s*(?:[，,:：]\s*)?(?:(?:共有?|有)\s*)?\d+\s*行/.source
+  + /(?:(?:[，,、（(\s]+(?:(?:其中|包含|含|和|及)\s*)?|(?:其中|包含|含|和|及)\s*)(?:表头|(?:(?:表头|数据)\s*)?\d+\s*(?:行(?:表头|数据)?|表头|笔(?:账单|支出|消费)?|条(?:消费|支出|账单)?记录)))*[）)]?[。！]?$/.source,
+  'u',
+);
 
 function isMemoryRefusal(clause: string): boolean {
   return MEMORY_STEP.test(clause) && REFUSAL.test(clause);
