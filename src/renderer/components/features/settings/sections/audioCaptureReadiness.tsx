@@ -21,6 +21,7 @@ interface AudioReadinessText {
   transcriptionModelMissing: string;
   transcriptionModelMissingRetry: string;
   transcriptionModelMissingManual: string;
+  defaultTranscriptionModelAvailable: string;
   transcriptionModelMissingManualRecordingBlocked: string;
   voiceDetectionMissing: string;
   voiceDetectionUnsupported: string;
@@ -211,7 +212,10 @@ export function getAudioCaptureReadiness(
     : missing;
 
   const recordingBlocked = missing.includes('recorder_missing');
-  return { displayMissing, intelUnsupported, recordingBlocked };
+  const canOfferDefaultModel = !intelUnsupported && !status?.capturing
+    && status?.prerequisites?.transcriptionEngine === 'ready'
+    && status.prerequisites.canPrepareDefaultTranscriptionModel === true;
+  return { displayMissing, intelUnsupported, recordingBlocked, canOfferDefaultModel };
 }
 
 export const AudioCaptureReadinessLine: React.FC<{
@@ -224,10 +228,11 @@ export const AudioCaptureReadinessLine: React.FC<{
 }> = ({ readiness, prepareFailure, preparing = false, text, onRecheck, onPrepare }) => {
   const { displayMissing, intelUnsupported, recordingBlocked } = readiness;
   const activeFailure = intelUnsupported ? null : (prepareFailure ?? null);
-  if (displayMissing.length === 0 && !activeFailure) return null;
+  const offerDefaultModel = readiness.canOfferDefaultModel && Boolean(onPrepare);
+  if (displayMissing.length === 0 && !activeFailure && !offerDefaultModel) return null;
 
   const showPrepareButton = !intelUnsupported && Boolean(onPrepare) && (
-    Boolean(activeFailure) || displayMissing.some((code) => PREPARABLE_CODES.has(code))
+    offerDefaultModel || Boolean(activeFailure) || displayMissing.some((code) => PREPARABLE_CODES.has(code))
   );
 
   return (
@@ -241,6 +246,11 @@ export const AudioCaptureReadinessLine: React.FC<{
             {messageForCode(code, text, intelUnsupported, Boolean(activeFailure), recordingBlocked)}
           </span>
         ))}
+        {offerDefaultModel ? (
+          <span>{interpolate(text.defaultTranscriptionModelAvailable, {
+            action: activeFailure ? text.retry : text.prepare,
+          })}</span>
+        ) : null}
         {activeFailure ? (
           <span
             data-testid="audio-capture-prepare-failure"
