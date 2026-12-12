@@ -46,6 +46,8 @@ export function changedInputs(initial: Record<string, string>, current: Record<s
 export function renderReceipt(receipt: {
   status: string; schemaVersion: number; headSha: string; baseSha: string;
   receiptId: string; ci: { status: string }; prNumber: number | null; error?: string;
+  srcTypecheckDeferred?: { reason: 'local-over-budget'; budgetMs: number };
+  testsTypecheckDeferred?: { reason: 'local-over-budget'; budgetMs: number };
   vitestDeferred?: VitestDeferred;
 }): string[];
 interface BudgetPolicy {

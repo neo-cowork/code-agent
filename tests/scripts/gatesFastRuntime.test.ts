@@ -71,7 +71,7 @@ function shellQuote(value: string) {
 // Run the unchanged production runner in a committed fixture repository. The
 // other gates are tiny passing commands; Git, selection, receipts and Vitest
 // (including its manifest/config/report checks) execute for real.
-function runFixture(count: number, failing = false, dirOf: (index: number) => string = () => 'tests/unit', opts: { ratchet?: string; ttBudgetMs?: number; env?: Record<string, string>; sharedDependency?: SharedDependencyOptions } = {}) {
+function runFixture(count: number, failing = false, dirOf: (index: number) => string = () => 'tests/unit', opts: { src?: string; srcBudgetMs?: number; ratchet?: string; ttBudgetMs?: number; env?: Record<string, string>; sharedDependency?: SharedDependencyOptions } = {}) {
   const baseDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fast-runner-contract-')));
   const dir = path.join(baseDir, 'worktree-a');
   fs.mkdirSync(dir, { recursive: true });
@@ -100,7 +100,8 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
       scripts: { typecheck: 'node -e "process.exit(0)"' },
       ...(sharedDependency ? { dependencies: { [tinyPackage]: tinyLockVersion } } : {}),
     };
-    write('package.json', JSON.stringify(manifest));
+    if (opts.src) write('src-check.mjs', opts.src);
+    write('package.json', JSON.stringify(opts.src ? { ...manifest, scripts: { typecheck: 'node src-check.mjs' } } : manifest));
     write('packages/fixture/package.json', JSON.stringify(manifest));
     write('package-lock.json', sharedDependency ? gitLockSource() : `${JSON.stringify({ packages: {} })}\n`);
     write('private/input.json', '{}');
@@ -119,7 +120,7 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
     const files = Array.from({ length: count }, (_, index) => `${dirOf(index)}/selected${String(index).padStart(3, '0')}.test.ts`);
     for (const file of files) write(file, "import { test, expect } from 'vitest'; test('selected test', () => expect(1).toBe(1));\n");
     write('scripts/lib/gates-fast-policy.json', JSON.stringify({
-      ...policy, budgetsMs: { ...policy.budgetsMs, ...(opts.ttBudgetMs ? { 'tests-typecheck': opts.ttBudgetMs } : {}) }, baseline: files, rules: [], packages: ['packages/fixture'],
+      ...policy, budgetsMs: { ...policy.budgetsMs, ...(opts.srcBudgetMs ? { 'src-typecheck': opts.srcBudgetMs } : {}), ...(opts.ttBudgetMs ? { 'tests-typecheck': opts.ttBudgetMs } : {}) }, baseline: files, rules: [], packages: ['packages/fixture'],
       sharedPackageInputs: ['tests/**'], testsTypecheckInputs: ['tests/**'],
     }));
     git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
@@ -136,7 +137,7 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
     }
     const result = spawnSync(process.execPath, ['scripts/gates-fast.mjs', '--base', base, '--receipt', '.reports/gates-fast/result.json'], {
       cwd: dir, encoding: 'utf8', timeout: 60000,
-      env: { ...process.env, NEO_EVAL_ANSWERS_DIR: path.join(dir, 'private'), GATES_FAST_CACHE_DIR: path.join(dir, '.reports/cache'), GATES_FAST_BUDGET_SCALE: '1', SHIP_FASTGATE_TIMEOUT_S: '180', CI: '', ...opts.env },
+      env: { ...process.env, NEO_EVAL_ANSWERS_DIR: path.join(dir, 'private'), GATES_FAST_CACHE_DIR: path.join(dir, '.reports/cache'), GATES_FAST_BUDGET_SCALE: '1', SHIP_FASTGATE_TIMEOUT_S: '180', CI: '', GATES_FAST_HEAVY_SLOTS: '1', ...opts.env, GATES_FAST_SLOT_DIR: path.join(baseDir, 'slots') },
     });
     expect(result.error).toBeUndefined();
     const receipt = JSON.parse(fs.readFileSync(path.join(dir, '.reports/gates-fast/result.json'), 'utf8'));
@@ -165,6 +166,32 @@ describe('fast gate runner deferral', () => {
 
   const hang = "setTimeout(() => {}, 60000);\n";
   const over = "console.error('[tsc-tests-ratchet] ✗ 超基线 3 处'); process.exit(1);\n";
+  it('⑥ src local timeout defers with the scaled gate budget', () => {
+    const { result, receipt } = runFixture(17, false, undefined, {
+      src: hang, srcBudgetMs: 750, env: { GATES_FAST_BUDGET_SCALE: '2', SHIP_FASTGATE_TIMEOUT_S: '360' },
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(receipt.gates.find((g: { id: string }) => g.id === 'src-typecheck').status).toBe('deferred-to-ci');
+    expect(receipt.srcTypecheckDeferred).toEqual({ reason: 'local-over-budget', budgetMs: 1500 });
+    expect(result.stdout).toContain('gates:fast src-typecheck 本机超预算（1500ms），交 PR CI');
+  }, 30000);
+
+  it('⑥ src error count fails locally', () => {
+    const { result, receipt } = runFixture(1, false, undefined, { src: "console.error('Found 3 errors'); process.exit(1);" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Found 3 errors');
+    expect(receipt.gates.find((g: { id: string }) => g.id === 'src-typecheck').status).toBe('failed');
+    expect(receipt.srcTypecheckDeferred).toBeUndefined();
+  }, 30000);
+
+  it('⑥ src CI timeout fails', () => {
+    const { result, receipt } = runFixture(1, false, undefined, { src: hang, srcBudgetMs: 1500, env: { CI: 'true' } });
+    expect(result.status).toBe(1);
+    expect(receipt.error).toContain('gate budget');
+    expect(receipt.gates.find((g: { id: string }) => g.id === 'src-typecheck').status).toBe('failed');
+    expect(receipt.srcTypecheckDeferred).toBeUndefined();
+  }, 30000);
+
   it('tests-typecheck over local budget with no error count: deferred-to-ci, exit zero, receipt says so', () => {
     const { result, receipt } = runFixture(1, false, () => 'tests/unit', { ratchet: hang, ttBudgetMs: 1500 });
     expect(result.status, result.stdout + result.stderr).toBe(0);

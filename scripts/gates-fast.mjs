@@ -162,12 +162,22 @@ async function command(argv, env = {}) {
     child.once('error', (error) => { cleanup(); reject(error); });
     child.once('close', (code, signal) => {
       cleanup(); record.exit = code; record.signal = signal;
-      if (timedOut) reject(overBudget());
-      else if (signalled) reject(new Error(`FAIL: interrupted by signal in ${argv.join(' ')}`));
+      if (signalled) reject(new Error(`FAIL: interrupted by signal in ${argv.join(' ')}`));
+      else if (timedOut && (code === 0 || signal === 'SIGKILL')) reject(overBudget());
       else if (code !== 0) reject(new Error(`FAIL: exit ${code} in ${argv.join(' ')}`));
       else resolve();
     });
   });
+}
+async function typecheck(id, argv, field) {
+  try { await command(argv); }
+  catch (error) {
+    // Only a local gate timeout without a result can hand off to CI.
+    if (!(error?.budgetTimeout && error.budgetLimit === 'gate') || isCi(process.env)) throw error;
+    receipt[field] = { reason: 'local-over-budget', budgetMs: policy.budgetsMs[id] };
+    console.log(`gates:fast ${id} 本机超预算，未拿到 error 计数，交 PR CI 全量验证`);
+    return 'deferred-to-ci';
+  }
 }
 const heavyGates = new Set(['src-typecheck', 'tests-typecheck', 'package-typechecks', 'vitest']);
 async function gate(id, applicable, run) {
@@ -272,7 +282,7 @@ try {
       console.log(`private check: ${receipt.privateCheck.mode} inputHash=${receipt.privateCheck.inputHash.slice(0, 16)}`);
     }
   });
-  await gate('src-typecheck', true, () => command(['npm', 'run', 'typecheck']));
+  await gate('src-typecheck', true, () => typecheck('src-typecheck', ['npm', 'run', 'typecheck'], 'srcTypecheckDeferred'));
   await gate('shell', true, () => command([process.execPath, 'scripts/shell-fail-loud-lint.mjs']));
   await gate('no-direct-app-exec', true, () => command([process.execPath, 'scripts/ci/check-no-direct-app-exec.mjs']));
   await gate('shared-host-boundary', true, () => command([process.execPath, 'scripts/ci/shared-host-boundary.mjs']));
@@ -301,16 +311,8 @@ try {
   await gate('package-typechecks', receipt.packageChecks.length > 0, async () => {
     for (const pkg of receipt.packageChecks) await command(['npm', '--prefix', pkg, 'run', 'typecheck']);
   });
-  await gate('tests-typecheck', receipt.testsTypecheck, async () => {
-    try { await command([process.execPath, 'scripts/tsc-tests-ratchet.mjs']); }
-    catch (error) {
-      // 只有「本格预算截停、没拿到 error 计数」才交 CI；拿到计数超基线是普通非零退出，照常失败。CI 上不许 deferred。
-      if (!(error?.budgetTimeout && error.budgetLimit === 'gate') || isCi(process.env)) throw error;
-      receipt.testsTypecheckDeferred = { reason: 'local-over-budget', budgetMs: policy.budgetsMs['tests-typecheck'] };
-      console.log('gates:fast tests-typecheck 本机超预算，未拿到 error 计数，交 PR CI 全量验证');
-      return 'deferred-to-ci';
-    }
-  });
+  await gate('tests-typecheck', receipt.testsTypecheck, () =>
+    typecheck('tests-typecheck', [process.execPath, 'scripts/tsc-tests-ratchet.mjs'], 'testsTypecheckDeferred'));
   const drift = changedInputs(initial, snapshot(receipt.baseSha));
   if (drift.length) throw new Error(`FAIL: inputs changed during gates:fast; receipt invalid (${drift.join(', ')})`);
   if (performance.now() - started > policy.budgetMs) throw new Error(`FAIL: total budget ${policy.budgetMs}ms exhausted`);
