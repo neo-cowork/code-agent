@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { bindNeoTagFileAuthorization } from '../../tools/neoTagFileTarget';
 import type { AgentRunOptions } from '../../research/types';
 import type { AgentEvent, Message, MessageMetadata } from '../../../shared/contract';
 import {
@@ -34,6 +35,12 @@ import {
   createNeoTagRunArtifactSnapshot,
   type NeoTagRunArtifactSnapshot,
 } from './neoTagRunArtifactTracker';
+import {
+  neoWorkCardFileOwner,
+  prepareNeoWorkCardFileOutput,
+  revalidateNeoWorkCardFileOutput,
+  undeliveredWorkCardFileReason,
+} from './neoWorkCardFileOutput';
 import { createLogger } from '../infra/logger';
 
 const logger = createLogger('NeoTagRuntimeService');
@@ -228,6 +235,7 @@ interface NeoTagRunOutcomeInput {
   cancelled: boolean;
   /** 正向证据：本轮 user turn 之后有非空 assistant 正文。 */
   hasFinalReply: boolean;
+  fileReason?: string;
 }
 
 type NeoTagRunOutcome =
@@ -267,6 +275,7 @@ function resolveNeoTagRunOutcome(input: NeoTagRunOutcomeInput): NeoTagRunOutcome
   if (input.failure) {
     return { status: 'failed', reason: blockedReasonForFailure(input.failure) };
   }
+  if (input.fileReason) return { status: 'failed', reason: input.fileReason };
   if (!input.hasFinalReply) {
     return {
       status: 'failed',
@@ -436,13 +445,22 @@ export function createAndRunNeoWorkCard(
   const service = input.service ?? getNeoWorkCardService();
   const now = input.now ?? Date.now;
 
-  const created = service.createDraft(input.draft, now());
+  const draft = input.draft.fileOutput === undefined
+    ? input.draft
+    : { ...input.draft, requesterUserId: neoWorkCardFileOwner() };
+  const fileOutput = draft.fileOutput === undefined
+    ? undefined
+    : prepareNeoWorkCardFileOutput(draft.fileOutput, draft);
+  if (draft.fileOutput !== undefined && !fileOutput) {
+    throw new NeoWorkCardServiceError('INVALID_ARGS', 'WORK_CARD_FILE_SCOPE_UNAVAILABLE');
+  }
+  const created = service.createDraft(draft, now(), fileOutput);
   notifyWorkCardUpdated(input.onWorkCardUpdated, created.workCard.id, 'draft_created');
 
   service.approveRevision({
     workCardId: created.workCard.id,
     revisionId: created.revision.id,
-    reviewerUserId: input.draft.requesterUserId,
+    reviewerUserId: draft.requesterUserId,
   }, now());
   notifyWorkCardUpdated(input.onWorkCardUpdated, created.workCard.id, 'revision_approved');
 
@@ -499,7 +517,22 @@ export async function launchApprovedNeoWorkCard(
   }
   const topicRounds = mergeTopicRounds(topicRoundLists);
 
+  const fileOutput = revalidateNeoWorkCardFileOutput(workCard, approvedRevision, roundConversationId);
+  const effectiveRevision = fileOutput && !fileOutput.grant
+    ? {
+      ...approvedRevision,
+      writeScope: {
+        ...approvedRevision.writeScope,
+        mode: 'none' as const,
+        allowedPaths: [],
+        canCreateFiles: false,
+        canModifyFiles: false,
+        fileGrant: undefined,
+      },
+    }
+    : approvedRevision;
   const context: NeoTagRunContext = {
+    ...(fileOutput ? { fileOutput } : {}),
     workCardId: workCard.id,
     projectId: workCard.projectId,
     sourceConversationId: workCard.sourceConversationId,
@@ -511,9 +544,13 @@ export async function launchApprovedNeoWorkCard(
     modelIntent: approvedRevision.modelIntent,
     contextPack,
   };
+  if (fileOutput?.grant) {
+    bindNeoTagFileAuthorization(context, () =>
+      Boolean(revalidateNeoWorkCardFileOutput(workCard, approvedRevision, roundConversationId)?.grant));
+  }
   context.promptLayer = buildNeoTagPromptLayer({
     runContext: context,
-    revision: approvedRevision,
+    revision: effectiveRevision,
     previousDelta: latestDelta,
     topicRounds,
     topicWorkspace,
@@ -563,7 +600,9 @@ export async function launchApprovedNeoWorkCard(
 
     service.setStatus(workCard.id, 'working', now());
     notifyWorkCardUpdated(input.onWorkCardUpdated, workCard.id, 'runtime_working');
-    const artifactSnapshot = await safelyCreateArtifactSnapshot(source.workingDirectory, approvedRevision);
+    const artifactSnapshot = await safelyCreateArtifactSnapshot(
+      fileOutput?.grant?.projectRoot ?? source.workingDirectory, effectiveRevision,
+    );
     const options: AgentRunOptions = {
       mode: 'normal',
       neoTag: context,
@@ -629,27 +668,39 @@ export async function launchApprovedNeoWorkCard(
     } finally {
       terminalEvents.stop();
     }
-    const changedFiles = await safelyCollectChangedFiles(artifactSnapshot);
-    const hasFinalReply = await runProducedVisibleReply(input.taskManager, roundConversationId, roundTurnId);
     const state = await waitForRuntimeState(input.taskManager, roundConversationId);
+    const changedFiles = await safelyCollectChangedFiles(artifactSnapshot);
+    const fileReason = undeliveredWorkCardFileReason(context, approvedRevision, changedFiles);
+    const hasFinalReply = Boolean(fileOutput) || await runProducedVisibleReply(input.taskManager, roundConversationId, roundTurnId);
     const outcome = resolveNeoTagRunOutcome({
       state,
       failure: terminalEvents.failure(),
       cancelled: terminalEvents.cancelled(),
       hasFinalReply,
+      fileReason,
     });
 
     if (outcome.status === 'failed') {
       service.setStatus(workCard.id, 'failed', now(), outcome.reason);
-      appendFailureDelta({
-        service,
-        workCardId: workCard.id,
-        runId: run,
-        conversationId: roundConversationId,
-        error: outcome.reason,
-        now,
-        contextAudit: summarizeContextAudit(contextPack, topicRounds.length),
-      });
+      if (fileReason && outcome.reason === fileReason) {
+        service.appendDelta({
+          workCardId: workCard.id,
+          runId: run,
+          conversationId: roundConversationId,
+          changedFiles,
+          markResultReview: false,
+        }, now());
+      } else {
+        appendFailureDelta({
+          service,
+          workCardId: workCard.id,
+          runId: run,
+          conversationId: roundConversationId,
+          error: outcome.reason,
+          now,
+          contextAudit: summarizeContextAudit(contextPack, topicRounds.length),
+        });
+      }
       notifyWorkCardUpdated(input.onWorkCardUpdated, workCard.id, 'runtime_failed');
       return { runId: run, context };
     }
@@ -749,6 +800,12 @@ export function continueAndRunNeoWorkCard(
 
   const base = detail.approvedRevision ?? detail.currentRevision;
   if (!base) throw new NeoWorkCardServiceError('INVALID_STATE', 'work card has no revision');
+  const fileOutput = revalidateNeoWorkCardFileOutput(detail.workCard, base, input.conversationId);
+  const requesterUserId = fileOutput ? neoWorkCardFileOwner() : input.requesterUserId;
+  if (fileOutput && (requesterUserId !== detail.workCard.requesterUserId
+    || (base.writeScope.fileGrant && !fileOutput.grant))) {
+    throw new NeoWorkCardServiceError('INVALID_ARGS', 'WORK_CARD_FILE_SCOPE_UNAVAILABLE');
+  }
   const conversationIds = Array.from(new Set([
     input.conversationId,
     ...topicConversationIds(detail),
@@ -756,7 +813,7 @@ export function continueAndRunNeoWorkCard(
 
   const updated = service.updateDraftRevision({
     workCardId: detail.workCard.id,
-    updatedByUserId: input.requesterUserId,
+    updatedByUserId: requesterUserId,
     revision: {
       intent: base.intent,
       taskSummary: userText,
@@ -775,13 +832,13 @@ export function continueAndRunNeoWorkCard(
       risks: [],
       assumptions: [],
     },
-  }, now());
+  }, now(), fileOutput);
   notifyWorkCardUpdated(input.onWorkCardUpdated, updated.workCard.id, 'draft_updated');
 
   service.approveRevision({
     workCardId: updated.workCard.id,
     revisionId: updated.revision.id,
-    reviewerUserId: input.requesterUserId,
+    reviewerUserId: requesterUserId,
   }, now());
   notifyWorkCardUpdated(input.onWorkCardUpdated, updated.workCard.id, 'revision_approved');
 

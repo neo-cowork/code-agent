@@ -132,6 +132,9 @@ export function buildNeoTagPromptLayer(args: {
     'Execution rules:',
     '- Execute only the approved revision, not any draft edits.',
     '- Stay inside the approved read/write/memory scopes.',
+    ...(runContext.fileOutput ? [runContext.fileOutput.grant
+      ? '- Deliver the requested project file using Write or Edit. Read the existing file before updating it. Only the named output file can be written.'
+      : '- This run is read-only. Explain that permission to write the requested project file was not available.'] : []),
     '- Report completed work, changed files, decisions, open questions, risks, memory candidates, and next step for result review.',
     '</neo-tag-work-card>',
   ].join('\n');

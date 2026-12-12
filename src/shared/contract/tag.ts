@@ -129,7 +129,19 @@ export interface NeoReadScope {
   notes: string[];
 }
 
+interface NeoWorkCardFileGrant {
+  requesterUserId: string;
+  projectRoot: string;
+  absolutePath: string;
+}
+
+export interface NeoWorkCardFileRequest {
+  path: string;
+  allowWrite: boolean;
+}
+
 export interface NeoWriteScope {
+  fileGrant?: NeoWorkCardFileGrant;
   mode: NeoWriteScopeMode;
   projectId: string;
   allowedPaths: string[];
@@ -153,6 +165,7 @@ export interface NeoMemoryPlan {
 }
 
 export interface NeoExpectedOutput {
+  projectRelativePath?: string;
   kind: 'answer' | 'plan' | 'patch' | 'artifact' | 'decision_log' | 'memory_update' | 'other';
   title: string;
   description?: string;
@@ -258,6 +271,7 @@ export interface NeoMemoryCandidate {
 }
 
 export interface NeoTagRunContext {
+  fileOutput?: { path: string; grant?: NeoWorkCardFileGrant };
   workCardId: string;
   projectId: string;
   sourceConversationId: string;
@@ -303,6 +317,7 @@ export interface NeoWorkCardRevisionDraftInput {
 }
 
 export interface CreateNeoWorkCardDraftInput {
+  fileOutput?: NeoWorkCardFileRequest;
   projectId: string;
   sourceConversationId: string;
   sourceTurnId: string;
@@ -392,6 +407,7 @@ export interface NeoTagWorkCardUpdatedEvent {
 export type NeoTagEvent = NeoTagWorkCardUpdatedEvent;
 
 export interface CreateNeoWorkCardDraftRequest {
+  fileOutput?: NeoWorkCardFileRequest;
   projectId?: string | null;
   workspacePath?: string | null;
   sourceConversationId: string;

@@ -13,6 +13,7 @@ import {
   pathAliases,
 } from './sensitivePaths';
 import { resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
+import { isNeoTagFileWriteAllowed } from '../tools/neoTagFileTarget';
 import type { ToolContext } from '../protocol/tools';
 
 const FENCED_WRITE_PROGRAMS = new Set(['printf', 'echo', 'tee']);
@@ -40,7 +41,7 @@ const SANDBOX_DENYLIST_WRITE_REASON = 'write target is on the sandbox deny list'
 
 type ToolWriteBoundaryContext = Pick<ToolContext,
   'workingDir' | 'requiresOsWriteFence'
-  | 'writeFenceWorkspaceRoot' | 'deniedReadRoots'>;
+  | 'writeFenceWorkspaceRoot' | 'deniedReadRoots' | 'neoTag'>;
 
 type ToolWriteTargetResolution = { allowed: true } | { allowed: false; reason: string };
 
@@ -175,6 +176,9 @@ export function resolveToolWriteTarget(
   targetPath: string,
   context: ToolWriteBoundaryContext,
 ): ToolWriteTargetResolution {
+  if (context.neoTag?.fileOutput && !isNeoTagFileWriteAllowed(context.neoTag, targetPath)) {
+    return { allowed: false, reason: 'The requested file is outside the current work-card authorization.' };
+  }
   if (!isOsSandboxEnabled()) return { allowed: true };
   const deniedByFence: ToolWriteTargetResolution = { allowed: false, reason: FENCED_IN_PROJECT_WRITE_REASON };
   const deniedByDenyList: ToolWriteTargetResolution = { allowed: false, reason: SANDBOX_DENYLIST_WRITE_REASON };

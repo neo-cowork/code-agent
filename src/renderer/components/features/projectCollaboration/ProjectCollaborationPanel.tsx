@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/shallow';
 import { Loader2, Plus, Search, Sparkles, X } from 'lucide-react';
+import { isWorkCardFilePath, requestedWorkCardFile, workCardFileReason } from '@shared/neoTag/fileOutput';
 import type { NeoWorkCardDetail } from '@shared/contract/tag';
 import { toast } from '../../../hooks/useToast';
 import { useAuthStore } from '../../../stores/authStore';
@@ -25,7 +26,7 @@ import type { Message } from '@shared/contract/message';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { formatDateTime } from '../../../utils/formatDateTime';
-import { buildNeoWorkCardDraftRequest } from '../chat/neoTagSubmit';
+import { buildNeoWorkCardDraftRequest, inferNeoWorkCardFile } from '../chat/neoTagSubmit';
 import { Button, Modal, ModalFooter } from '../../primitives';
 import {
   formatNeoTopicDueDay,
@@ -107,12 +108,18 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
   const { t } = useI18n();
   const createAndRun = useNeoWorkCardStore((state) => state.createAndRun);
   const [task, setTask] = useState('');
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [consentedFile, setConsentedFile] = useState<{ path: string; projectId: string | null } | null>(null);
+  const filePath = (fileName ?? inferNeoWorkCardFile(task)).trim();
+  const fileConsent = consentedFile?.path === filePath && consentedFile.projectId === projectId;
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   const handleClose = useCallback((force = false) => {
     if (creating && !force) return;
     setTask('');
+    setFileName(null);
+    setConsentedFile(null);
     setError(null);
     onClose();
   }, [creating, onClose]);
@@ -125,6 +132,10 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
     }
     if (!projectId) {
       setError(t.neoTopics.newWorkCardNoProject);
+      return;
+    }
+    if (filePath && !isWorkCardFilePath(filePath)) {
+      setError(t.neoTopics.filePathInvalid);
       return;
     }
     setCreating(true);
@@ -155,6 +166,7 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
         workspacePath,
         requesterUserId,
         entry: 'collaboration_page',
+        fileOutput: filePath ? { path: filePath, allowWrite: fileConsent } : null,
       });
       if (!request) {
         if (createdSessionId) {
@@ -170,13 +182,15 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
         await useSessionStore.getState().deleteSession(createdSessionId);
       }
       const message = submitError instanceof Error ? submitError.message : String(submitError);
-      const errorMessage = `${t.neoTopics.newWorkCardFailed}: ${message}`;
+      const errorMessage = message.includes('WORK_CARD_FILE_SCOPE_UNAVAILABLE')
+        ? t.neoTopics.fileUnavailable
+        : `${t.neoTopics.newWorkCardFailed}: ${message}`;
       toast.error(errorMessage);
       setError(errorMessage);
     } finally {
       setCreating(false);
     }
-  }, [createAndRun, handleClose, projectId, requesterUserId, sourceConversationId, t, task, workspacePath]);
+  }, [createAndRun, fileConsent, filePath, handleClose, projectId, requesterUserId, sourceConversationId, t, task, workspacePath]);
 
   return (
     <Modal
@@ -207,6 +221,7 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
           id="neo-new-work-card-task"
           value={task}
           onChange={(event) => {
+            if (inferNeoWorkCardFile(event.target.value) !== inferNeoWorkCardFile(task)) setConsentedFile(null);
             setTask(event.target.value);
             if (error) setError(null);
           }}
@@ -217,6 +232,33 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
           className="w-full resize-y rounded-lg border border-zinc-700 bg-zinc-950/70 px-3 py-2.5 text-sm leading-6 text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-badge-success/60 disabled:opacity-60"
           data-testid="neo-new-work-card-task"
         />
+        <label className="block text-sm text-zinc-300" htmlFor="neo-new-work-card-file">
+          {t.neoTopics.fileNameLabel}
+        </label>
+        <input
+          id="neo-new-work-card-file"
+          value={fileName ?? filePath}
+          onChange={(event) => {
+            setFileName(event.target.value);
+            setConsentedFile(null);
+            if (error) setError(null);
+          }}
+          placeholder={t.neoTopics.fileNamePlaceholder}
+          disabled={creating}
+          className="w-full rounded-lg border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-badge-success/60"
+        />
+        {isWorkCardFilePath(filePath) && (
+          <label className="flex items-start gap-2 text-sm text-zinc-300">
+            <input
+              type="checkbox"
+              checked={fileConsent}
+              onChange={(event) => setConsentedFile(event.target.checked ? { path: filePath, projectId } : null)}
+              disabled={creating}
+              className="mt-1 h-4 w-4 shrink-0 accent-emerald-500"
+            />
+            {t.neoTopics.fileConsent}
+          </label>
+        )}
         {error && (
           <div className="text-xs leading-5 text-badge-danger" data-testid="neo-new-work-card-error">
             {error}
@@ -241,7 +283,9 @@ function TopicRow({
   const { t, language } = useI18n();
   const { workCard } = detail;
   const phase = statusPhase(workCard.status);
-  const snippet = topicActivitySnippet(detail);
+  const file = requestedWorkCardFile(detail.approvedRevision ?? detail.currentRevision);
+  const fileReason = phase === 'failed' ? workCardFileReason(workCard.blockedReason) : undefined;
+  const snippet = fileReason ? t.neoTopics[fileReason] : topicActivitySnippet(detail);
   const priority = workCard.priority ?? 'medium';
   const priorityLabel: Record<'urgent' | 'high' | 'low', string> = {
     urgent: t.neoTopics.priorityUrgent,
@@ -280,13 +324,14 @@ function TopicRow({
           )}
           <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[phase]}`}>
             {phase === 'running' && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-            {NEO_WORK_CARD_PHASE_LABEL[phase]}
+            {fileReason ? t.neoTopics.fileUndelivered
+              : file && phase === 'done' ? t.neoTopics.fileCompleted : NEO_WORK_CARD_PHASE_LABEL[phase]}
           </span>
         </span>
       </div>
       {snippet && <div className="mt-1 line-clamp-1 text-[11px] leading-5 text-zinc-500">{snippet}</div>}
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-600">
-        <span className="truncate">{formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>
+        <span className="truncate">{file && workCard.requesterUserId === 'local-user' ? t.neoTopics.you : formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>
         <span>{formatDateTime(workCard.updatedAt, language)}</span>
         {workCard.dueAt != null && (
           <span
