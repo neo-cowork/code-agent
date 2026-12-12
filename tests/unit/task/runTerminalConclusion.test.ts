@@ -669,4 +669,31 @@ describe('run terminal conclusion through the production event entry', () => {
     expect(row?.status).toBe('failed');
     expect(await terminalNotificationType()).toBe('task_failed');
   });
+
+  it('preannounced delegate_task hand-off settles completed even after the spawned task persists its meta prompt', async () => {
+    const call: ToolCall = { id: 'delegate-call-1', name: 'delegate_task', arguments: { title: 'Delete test file' } };
+    const preview = '我先把这项任务交给后台执行，完成后回到这里交付结果。';
+    messages = [
+      userMessage('帮我把 ~/Desktop/neo-test.txt 删掉'),
+      assistantMessage(preview, [call], {
+        backgroundTaskPreannounce: { text: preview, toolCallId: call.id },
+      }),
+      {
+        ...userMessage('执行删除 ~/Desktop/neo-test.txt'),
+        isMeta: true,
+        metadata: { relayedInput: { source: 'delegated-task', taskId: 'session-work-1', title: 'Delete test file' } },
+      },
+      toolMessage([{
+        toolCallId: call.id,
+        success: true,
+        output: '后台任务已开始。',
+        metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'session-work-1', shortName: '删文件', status: 'running' }] } },
+      }]),
+    ];
+
+    await persistTerminal();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId).map((entry) => entry.type)).not.toContain('task_failed');
+  });
 });
