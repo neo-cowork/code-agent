@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { MCPOAuthConsentRequest } from '../../../src/shared/contract';
@@ -99,10 +99,28 @@ describe('MCPOAuthConsentModal', () => {
       scope: '',
     })} onClose={vi.fn()} />);
 
-    expect(screen.getByText('Confirm SaaS authorization')).toBeTruthy();
+    expect(screen.getByText('Confirm sign-in')).toBeTruthy();
     expect(screen.getByText('Service')).toBeTruthy();
     expect(screen.getByText('Provider default scope')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Confirm and open browser' })).toBeTruthy();
+  });
+
+  it.each([
+    ['zh', '登录后返回的地址'],
+    ['en', 'Address to return to after sign-in'],
+  ] as const)('labels the online-service sign-in return address in %s', (language, label) => {
+    useAppStore.setState({ language });
+    render(<MCPOAuthConsentModal request={makeRequest({
+      kind: 'connector',
+      serverName: 'Example service',
+      serverUrl: 'https://accounts.example.com/sign-in',
+      configSource: 'Send a message',
+    })} onClose={vi.fn()} />);
+
+    const dialog = screen.getByRole('dialog');
+    const address = within(dialog).getByText('127.0.0.1:49152', { selector: 'dd' });
+    expect(address.previousElementSibling?.textContent).toBe(label);
+    expect(dialog.textContent).not.toMatch(/\b(?:connectors?|hosts?|tokens?|MCP|SaaS|Loopback)\b|连接器/i);
   });
 
   it('invokes authorize consent payload and closes', async () => {
