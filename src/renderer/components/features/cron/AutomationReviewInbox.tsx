@@ -618,6 +618,12 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         const permissionDenied = isCronPermissionDeniedMarker(record.config?.pendingReview?.permissionDenied);
                         const incomplete = !isCloud && isIncompleteCronResult(record.config?.pendingReview);
                         const resultSessionId = reviewResultSessionId(record);
+                        const review = record.config?.pendingReview;
+                        const cronBacked = record.type === 'cron' || record.type === 'external_event' || record.type === 'heartbeat';
+                        const reviewSessionId = review?.resultSessionId ?? (review?.executionId ? resultSessionId : undefined);
+                        const reviewRun = !isCloud && cronBacked && record.sourceRefId && reviewSessionId
+                          ? { jobId: record.sourceRefId, sessionId: reviewSessionId, executionId: review?.executionId }
+                          : undefined;
                         const hasPendingApproval = Boolean(
                           resultSessionId
                           && parked.some((item) => item.status === 'pending' && item.sessionId === resultSessionId),
@@ -659,7 +665,9 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             </div>
                             {digest && (
                               <CronReviewDigest
+                                key={resultSessionId}
                                 digest={digest}
+                                run={reviewRun}
                                 trailing={hasPendingApproval ? (
                                   <span
                                     className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-badge-warning"
