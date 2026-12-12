@@ -3,7 +3,7 @@
 // ============================================================================
 
 import './reportPreview.css';
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Check, ChevronDown, File, Folder, X, RefreshCw, ExternalLink, Maximize2, Minimize2, Camera, Save, FolderOpen, Presentation, MousePointerClick, MoreHorizontal } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../stores/appStore';
@@ -528,6 +528,15 @@ export const PreviewPanel: React.FC = () => {
     };
   }, [moreActionsOpen, versionsOpen]);
 
+  // Invalidate outstanding reads even when switching back to the same tab.
+  const tabGeneration = useRef(0);
+  useLayoutEffect(() => {
+    setErrorState(null);
+    setIsLoading(false);
+    setPreviewHtml(null);
+    return () => { tabGeneration.current++; };
+  }, [activePreviewTabId]);
+
   // Load content when the active tab changes and hasn't been loaded yet.
   useEffect(() => {
     if (!activeTab) return;
@@ -565,12 +574,15 @@ export const PreviewPanel: React.FC = () => {
   }, [content, previewFilePath, isHtml]);
 
   const loadContent = async (tabId: string, filePath: string) => {
+    const generation = tabGeneration.current;
+    const isCurrent = () => generation === tabGeneration.current && useAppStore.getState().activePreviewTabId === tabId;
     setIsLoading(true);
     setErrorState(null);
     try {
       const formatted = await loadFormatPreview(filePath, invokeWorkspace);
+      let loaded: string;
       if (formatted !== null) {
-        markPreviewTabLoaded(tabId, formatted);
+        loaded = formatted;
       } else {
       const tabDispatch = previewDispatch(filePath);
       const isArchiveTab = tabDispatch.isArchive;
@@ -583,18 +595,18 @@ export const PreviewPanel: React.FC = () => {
           filePath,
           limit: 200,
         });
-        markPreviewTabLoaded(tabId, JSON.stringify(inspection, null, 2));
+        loaded = JSON.stringify(inspection, null, 2);
       } else if (isPresentationTab) {
         const preview = await invokeWorkspace<PresentationPagePreviewResult>('previewPresentation', { filePath });
-        markPreviewTabLoaded(tabId, JSON.stringify(preview, null, 2));
+        loaded = JSON.stringify(preview, null, 2);
       } else if (isDocxTab) {
         const result = await commandApi()?.extractDocxHtml(filePath);
         if (!result) throw new Error('DOCX preview extractor is unavailable');
-        markPreviewTabLoaded(tabId, buildDocxPreviewSpec(filePath, result));
+        loaded = buildDocxPreviewSpec(filePath, result);
       } else if (isExcelTab) {
         const result = await commandApi()?.extractExcelJson(filePath);
         if (!result) throw new Error('Excel preview extractor is unavailable');
-        markPreviewTabLoaded(tabId, buildExcelPreviewSpec(filePath, result));
+        loaded = buildExcelPreviewSpec(filePath, result);
       } else if (isBinaryTab) {
         // Media: fetch as base64 + mime, store the data: URL as content. It
         // never diverges from savedContent (read-only), so isDirty stays false.
@@ -602,15 +614,18 @@ export const PreviewPanel: React.FC = () => {
           'readBinary', { filePath },
         );
         const dataUrl = `data:${binary.mimeType};base64,${binary.base64}`;
-        markPreviewTabLoaded(tabId, dataUrl);
+        loaded = dataUrl;
       } else {
         const fetched = await invokeWorkspace<string>('readFile', { filePath });
         // readFile returns '' for empty files — that's valid content, not an error.
-        markPreviewTabLoaded(tabId, fetched ?? '');
+        loaded = fetched ?? '';
       }
       }
+      if (!isCurrent()) return;
+      markPreviewTabLoaded(tabId, loaded);
       void refreshFileMetadata(filePath);
     } catch (err) {
+      if (!isCurrent()) return;
       logger.error('Failed to load file', err);
       const errorScreenshotName = toolScreenshotDisplayName(filePath, t.deliveryExperience, language);
       const displayName = errorScreenshotName ?? basename(filePath);
@@ -618,7 +633,7 @@ export const PreviewPanel: React.FC = () => {
       const originalName = basename(filePath.replaceAll('\\', '/'));
       setErrorState(message, errorScreenshotName && detail.toLowerCase().includes(originalName.toLowerCase()) ? message : detail);
     } finally {
-      setIsLoading(false);
+      if (isCurrent()) setIsLoading(false);
     }
   };
 
@@ -642,6 +657,7 @@ export const PreviewPanel: React.FC = () => {
 
   const handleSave = async () => {
     if (!activeTab || !isDirty || isSaving || viewingPublishedVersion) return;
+    const generation = tabGeneration.current;
     setIsSaving(true);
     setErrorState(null);
     try {
@@ -651,6 +667,7 @@ export const PreviewPanel: React.FC = () => {
         .then(setPublishInfo)
         .catch(() => undefined);
     } catch (err) {
+      if (generation !== tabGeneration.current) return;
       logger.error('Failed to save file', err);
       const { message, detail } = toPreviewErrorState(err, pv.saveFailed);
       setErrorState(message, detail);

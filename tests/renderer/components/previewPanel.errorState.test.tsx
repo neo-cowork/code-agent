@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PreviewErrorState } from '../../../src/renderer/components/PreviewPanel';
+import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
+import { PreviewPanel, PreviewErrorState } from '../../../src/renderer/components/PreviewPanel';
 import { toPreviewErrorState } from '../../../src/renderer/components/previewPanelModel';
 import { previewWorkspaceEn, previewWorkspaceZh } from '../../../src/renderer/i18n/previewWorkspace';
 import { ArtifactStandingRefresh } from '../../../src/renderer/components/ArtifactStandingRefresh';
@@ -552,5 +553,72 @@ describe('ArtifactStandingRefresh 真实调度展示', () => {
       useAppStore.getState().setLanguage('zh');
       tzSpy.mockRestore();
     }
+  });
+});
+
+describe('session preview selection', () => {
+  const a = '出行清单.md';
+  const b = '集合提醒.md';
+  const failure = '加载文件失败：出行清单.md';
+  const body = '八点东门见';
+  const store = useAppStore.getState();
+
+  beforeEach(() => {
+    useAppStore.setState({
+      language: 'zh', previewTabs: [], activePreviewTabId: null,
+      workbenchTabs: [], activeWorkbenchTab: null, workbenchBySession: {}, workbenchSessionKey: null,
+    });
+    domainInvoke.mockImplementation(async (_domain, action, payload) => {
+      if (action !== 'readFile') return { success: false };
+      if (payload.filePath === '/tmp/' + a) throw new Error('EACCES');
+      if (payload.filePath === '/tmp/' + b) return { success: true, data: body };
+      throw new Error('unexpected file');
+    });
+    store.syncWorkbenchForSession('A');
+    store.openPreview('/tmp/' + a);
+  });
+
+  async function checkPreview(name: string, expected: string) {
+    expect(screen.getByRole('tab', { selected: true }).textContent).toContain(name);
+    expect(screen.getByLabelText('复制文件路径').textContent).toBe(name + ' · 当前文件');
+    await waitFor(() => expect(document.body.textContent).toContain(expected), { timeout: 5000 });
+    expect(screen.queryByText(expected === body ? failure : body)).toBeNull();
+    expect(screen.queryByText('加载中…')).toBeNull();
+  }
+
+  it('A→B→A→B keeps selected tab, header and failed or cached body aligned', async () => {
+    render(<><WorkbenchTabs /><PreviewPanel /></>);
+    await checkPreview(a, failure);
+    act(() => {
+      store.syncWorkbenchForSession('B');
+      store.openPreview('/tmp/' + b);
+    });
+    await checkPreview(b, body);
+    act(() => store.syncWorkbenchForSession('A'));
+    await checkPreview(a, failure);
+    act(() => store.syncWorkbenchForSession('B'));
+    await checkPreview(b, body);
+  });
+
+  it.each(['success', 'failure'])('drops late A read %s after switching to cached B', async (result) => {
+    const pending = Promise.withResolvers<unknown>();
+    const invoke = domainInvoke.getMockImplementation()!;
+    domainInvoke.mockImplementation((domain, action, payload) =>
+      action === 'readFile' && payload.filePath === '/tmp/' + a ? pending.promise : invoke(domain, action, payload));
+    store.syncWorkbenchForSession('B');
+    store.openPreview('/tmp/' + b);
+    render(<><WorkbenchTabs /><PreviewPanel /></>);
+    await checkPreview(b, body);
+    act(() => store.syncWorkbenchForSession('A'));
+    await screen.findByText('加载中…');
+    expect(screen.queryByText(body)).toBeNull();
+    act(() => store.syncWorkbenchForSession('B'));
+    await checkPreview(b, body);
+    await act(async () => {
+      if (result === 'failure') pending.reject(new Error('late failure'));
+      else pending.resolve({ success: true, data: 'late content' });
+    });
+    await checkPreview(b, body);
+    expect(useAppStore.getState().previewTabs.find(tab => tab.path === '/tmp/' + a)?.isLoaded).toBe(false);
   });
 });
