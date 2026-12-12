@@ -35,7 +35,7 @@ import { buildChannelAckText, resolveChannelReplyLimit, softLimitChannelReply } 
 import { feishuForwardAckPreview, isFeishuForwardDiscussion } from './feishu/feishuInboundContext';
 import { formatFeishuForwardReply } from './feishu/feishuForwardReply';
 import { getChannelCloudRunPort } from './channelCloudRunPort';
-import { admitChannelIngressThroughCloud, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
+import { admitChannelIngressThroughCloud, getCloudChannelCallback, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
 
 const logger = createLogger('ChannelAgentBridge');
 
@@ -394,8 +394,8 @@ export class ChannelAgentBridge {
     }
   }
 
-  /** ADR-087 S4B：云端账本行的通道轮执行体（内联轮与提升轮共用）；跑完收线，抛错/失败收 failed。 */
-  async runAdmittedChannelTurn(payload: ChannelCloudRunPayload, runId: string): Promise<boolean> {
+  /** Shared cloud turn executor for inline admission and queued promotion. */
+  async runAdmittedChannelTurn(payload: ChannelCloudRunPayload, runId: string): Promise<boolean | null> {
     return runChannelCloudTurn(this.cloudSurface(), payload, runId);
   }
 
@@ -407,7 +407,7 @@ export class ChannelAgentBridge {
       orchestrator: (sessionKey, accountId, message) => this.getOrCreateChannelOrchestrator(sessionKey, accountId, message),
       enrich: (message) => this.enrichChannelMessage(message),
       convertAttachments: (attachments) => this.convertAttachments(attachments),
-      callback: (accountId, message) => this.channelManager.getResponseCallback(accountId, message),
+      callback: getCloudChannelCallback,
       turn: (accountId, message, orchestrator, attachments, responseCallback) => this.handleSyncMessage(accountId, message, orchestrator, attachments, responseCallback),
       locale: () => (this.config.configService.getSettings().ui.language === 'en' ? 'en-US' : 'zh-CN'),
       reply: async (accountId, message, text) => { await this.channelManager.getResponseCallback(accountId, message)?.sendText(withSenderAttribution(message, text)); },

@@ -199,6 +199,18 @@ export const VOICE_INTERRUPT_SUBSTANTIVE_SPEECH_MS = 700;
  */
 export const VOICE_FALSE_INTERRUPTION_TIMEOUT_MS = 2_000;
 
+/**
+ * 反悔窗从用户停口才起算；上游漏发 speech_stopped 时，hold 最多停这么久就恢复，
+ * 免得旧回答一直停着。按一句长追问留足余量。
+ */
+export const VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS = 15_000;
+
+/**
+ * 插话判官（Jev）等待上限。判官判的时候助手播放已在 renderer 暂停，等太久用户会以为卡了；
+ * 超时就按规则层结论走。实测单次 200–400ms，冷启动 1.2–1.5s。
+ */
+export const VOICE_INTERRUPT_JEV_TIMEOUT_MS = 1_500;
+
 /** 上行麦克风采样率（Hz），厂商要求 16k 单声道 PCM16。 */
 export const VOICE_UPSTREAM_SAMPLE_RATE = 16_000;
 
@@ -531,11 +543,13 @@ export const VOICEPRINT_MODEL_FILE = 'campplus-zh-cn-16k-common.onnx';
 /**
  * CAM++ zh-cn ONNX（3D-Speaker 官方模型的 sherpa-onnx 导出件，fp32 27MB）。
  * URL/SHA256 成对钉死；换模型两个一起换。真机核过：SHA256 与下载件一致。
+ * 上游 2026-11-19 在同一 release 下重传了这个文件（28,281,139 字节），旧哈希从此对不上、
+ * 设置页下载必失败；新哈希与 GitHub release asset 的 digest 一致。
  */
 export const VOICEPRINT_MODEL_URL =
   'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx';
 export const VOICEPRINT_MODEL_SHA256 =
-  'f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11';
+  'e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25';
 
 /** Renderer→Host 媒体面 WS 路径。 */
 export const VOICE_STREAM_WS_PATH = '/api/voice/stream';

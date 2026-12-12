@@ -7,8 +7,8 @@ import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import {
-  applyCommandCenterPreannounce,
   emitCommandCenterToolStart,
+  finishCommandCenterPreannounce,
 } from '../../../src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { languages } from '../../../src/renderer/i18n';
@@ -152,14 +152,17 @@ describe('stopped turn background delegate preannounce', () => {
     expect(assistantTextContent(projection)).toEqual(['我会在这里继续跟进。']);
   });
 
-  it('case C: normal delegation keeps the preview and produces backgroundTaskPreannounce metadata', () => {
+  it('case C: normal delegation keeps the preview and produces backgroundTaskPreannounce metadata', async () => {
     const turn = new TurnState();
     const preview = emitProductionPreview(turn);
-    const response = applyCommandCenterPreannounce({
+    const response = await finishCommandCenterPreannounce({
       type: 'tool_use',
       content: '',
       toolCalls: [{ id: 'delegate-call-1', name: 'delegate_task', arguments: { goal: USER_PROMPT } }],
-    }, preview, USER_PROMPT);
+    }, preview, USER_PROMPT, {
+      submissionCommandCenterPreannouncePublished: false,
+      markSubmissionCommandCenterPreannouncePublished() {},
+    }, []);
 
     expect(response.content).toBe(preview);
     expect(response.backgroundTaskPreannounce).toEqual({

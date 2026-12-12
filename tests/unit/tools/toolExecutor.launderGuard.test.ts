@@ -89,10 +89,8 @@ describe('ToolExecutor 权限洗白闸（ADR-067 D4）', () => {
 
   beforeAll(() => {
     getProtocolRegistry();
-    // mail_send 仅在 darwin 注册（modules/index.ts 平台门，AppleScript connectors）；
-    // Linux CI 上缺席会让 mail 用例在 resolve 阶段就以 unknown-tool 失败，到不了权限闸。
-    // 跨平台补注册真实模块（schema/权限元数据与 darwin 原生注册同源）；用例只在
-    // 权限闸路径消费它，卡被拒后不会触碰 connector，平台无关。
+    // mail_send 已全平台注册。这里仍在缺席时补上真实模块，避免别的用例先卸掉它之后
+    // 本文件的权限闸用例停在 unknown-tool。卡被拒后不会触碰 connector。
     if (!hasProtocolTool('mail_send')) {
       registerProtocolTool(
         mailSendSchema,

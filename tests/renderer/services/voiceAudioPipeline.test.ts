@@ -225,3 +225,43 @@ describe('VoiceAudioPipeline 输入设备解析', () => {
     await expect(readPreferredVoiceInputAvailability(preference, mediaDevices)).resolves.toBe(true);
   });
 });
+
+// 真机（mini 真实通话 + 录下用户听到的音轨）：插话被确认后，新一轮回答排进了队列却一直没声音。
+// 原因是说话开始时 pausePlayback 把整个播放上下文 suspend 了，确认打断后 clearPlayback
+// 只停掉旧节点、没把上下文恢复，之后的回答全排进一个停着的上下文。
+describe('VoiceAudioPipeline 打断确认后的播放', () => {
+  function installPlaybackContextStub() {
+    const contexts: Array<{ state: string }> = [];
+    (window as unknown as { AudioContext: unknown }).AudioContext = class {
+      sampleRate = 48000;
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      constructor() { contexts.push(this); }
+      createBuffer(_channels: number, length: number) {
+        return { getChannelData: () => new Float32Array(length) };
+      }
+      createBufferSource() {
+        return { buffer: null, connect: () => {}, start: () => {}, stop: () => {}, onended: null };
+      }
+      suspend() { this.state = 'suspended'; return Promise.resolve(); }
+      resume() { this.state = 'running'; return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+    };
+    return contexts;
+  }
+
+  it('暂停后清空队列，上下文恢复运行，下一轮回答能播出来', () => {
+    const contexts = installPlaybackContextStub();
+    const pipeline = makePipeline();
+    pipeline.enqueuePlayback(new Int16Array(2400));
+    pipeline.pausePlayback();
+    expect(contexts[0].state).toBe('suspended');
+
+    pipeline.clearPlayback();
+    pipeline.enqueuePlayback(new Int16Array(2400));
+
+    expect(contexts[0].state).toBe('running');
+    expect(pipeline.getPlaybackState().playing).toBe(true);
+  });
+});

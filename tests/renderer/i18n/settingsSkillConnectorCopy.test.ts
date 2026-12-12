@@ -6,9 +6,9 @@ import { zh } from '../../../src/renderer/i18n/zh';
 const FORBIDDEN = /\bSkills?\b|\bConnector\b|Canonical URL|\bScope\b|(?<![\w@/-])[Ss]ervers?(?![\w-])/;
 
 // 模型思考 / 系统诊断 / 搜索分享 / 自定义人格里的中文文案不许混入未豁免英文词。
-// Max 与 UPLOAD_TOKEN 保持大小写敏感校验，token / hooks / agent / AI coworker 忽略大小写。
+// Max 与 UPLOAD_TOKEN 保持大小写敏感校验，token / hooks / agent / AI coworker 及英文状态徽标忽略大小写。
 const MODELS_CASE_SENSITIVE_FORBIDDEN = /\bMax\b|\bUPLOAD_TOKEN\b/;
-const MODELS_CASE_INSENSITIVE_FORBIDDEN = /\btokens?\b|\bhooks?\b|\bagents?\b|\bAI coworker\b/i;
+const MODELS_CASE_INSENSITIVE_FORBIDDEN = /\btokens?\b|\bhooks?\b|\bagents?\b|\bAI coworker\b|\b(?:pass|warn|fail|skip)\b/i;
 
 const MODELS_EXEMPTIONS: Readonly<Record<string, readonly string[]>> = {
   'settings.search.externalSources.minimax-search.placeholder': ['MiniMax Token Plan'],
@@ -62,6 +62,7 @@ describe('zh settings skills / mcp / plugins copy', () => {
     const matchers = [MODELS_CASE_SENSITIVE_FORBIDDEN, MODELS_CASE_INSENSITIVE_FORBIDDEN];
     collectForbidden(zh.settings.model.models.thinking, 'settings.model.models.thinking', hits, matchers, MODELS_EXEMPTIONS);
     collectForbidden(zh.settings.providerDoctor.categoryLabels, 'settings.providerDoctor.categoryLabels', hits, matchers, MODELS_EXEMPTIONS);
+    collectForbidden(zh.settings.providerDoctor.statusLabels, 'settings.providerDoctor.statusLabels', hits, matchers, MODELS_EXEMPTIONS);
     collectForbidden(zh.settings.providerDoctor.fixLabels, 'settings.providerDoctor.fixLabels', hits, matchers, MODELS_EXEMPTIONS);
     collectForbidden(zh.settings.search.externalSources, 'settings.search.externalSources', hits, matchers, MODELS_EXEMPTIONS);
     collectForbidden(zh.settings.search.shareService, 'settings.search.shareService', hits, matchers, MODELS_EXEMPTIONS);
