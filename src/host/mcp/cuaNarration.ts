@@ -46,6 +46,14 @@ const windowSecureField = new Map<string, SecureFieldSignal>();
  * 只给带 AX action 的节点编号，未索引的 `- AXSecureTextField "Password"` 不在元素缓存里）。
  */
 const SECURE_FIELD_ROLE = /^axsecuretextfield$/i;
+/**
+ * 0.14.2 format_node_line 在 role 之后依次可能出现：引号 title、`= "value"`、括号 label。字段有值时
+ * value 夹在 role 与括号 label 之间（真机：`[2] AXTextField = "…" (密码)`，原生密码框有内容时 value
+ * 是一串掩码字符）。label 取 title，没有再取括号 label；value 不取（可能是用户键入的内容）。
+ */
+const ROW_TAIL = String.raw`(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"(?:[^"\\]|\\.)*")?(?:\s+\(([^)]*)\))?`;
+const INDEXED_ROW = new RegExp(String.raw`\[(\d+)\]\s+(AX\w+)` + ROW_TAIL);
+const ANY_ROW = new RegExp(String.raw`^\s*-\s*(?:\[\d+\]\s+)?(AX\w+)` + ROW_TAIL);
 /** MCP 输出被 truncateMcpOutput 截断时追加的尾标（mcpToolRegistry TRUNCATION_NOTICE）。 */
 const OUTPUT_TRUNCATED_MARKER = '[Output truncated:';
 
@@ -87,13 +95,13 @@ function rememberApp(pid: unknown, name?: unknown, bundleId?: unknown): void {
  *   - [5] AXButton (7) [id=Seven actions=[press]]      ← 括号 label
  *   - [30] AXMenuItem "About This Mac" [id=...]         ← 引号 label
  *   - [217] AXButton [actions=[press]]                  ← 无 label
+ *   - [2] AXTextField = "…" (密码) [actions=[...]]      ← 有值时 value 在前，label 仍取括号
  * 非 actionable 节点（无 [N]）跳过。
  */
 function parseTreeMarkdown(markdown: string): Map<number, AxElement> {
   const map = new Map<number, AxElement>();
-  const lineRe = /\[(\d+)\]\s+(AX\w+)(?:\s+\(([^)]*)\)|\s+"([^"]*)")?/;
   for (const rawLine of markdown.split('\n')) {
-    const m = rawLine.match(lineRe);
+    const m = rawLine.match(INDEXED_ROW);
     if (!m) continue;
     const index = Number(m[1]);
     if (!Number.isInteger(index)) continue;
@@ -110,9 +118,8 @@ function parseTreeMarkdown(markdown: string): Map<number, AxElement> {
  * `  - AXSecureTextField "密码"`（括号 label 同 parseTreeMarkdown 口径）。
  */
 function scanSecureField(markdown: string): { secure: true; label?: string } | { secure: false } | null {
-  const lineRe = /^\s*-\s*(?:\[\d+\]\s+)?(AX\w+)(?:\s+\(([^)]*)\)|\s+"([^"]*)")?/;
   for (const rawLine of markdown.split('\n')) {
-    const m = rawLine.match(lineRe);
+    const m = rawLine.match(ANY_ROW);
     if (!m || !SECURE_FIELD_ROLE.test(m[1])) continue;
     const label = (m[2] ?? m[3] ?? '').trim();
     return { secure: true, ...(label ? { label } : {}) };

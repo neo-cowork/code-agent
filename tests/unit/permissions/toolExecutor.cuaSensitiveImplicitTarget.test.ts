@@ -164,7 +164,30 @@ describe('ToolExecutor cua sensitive step: input with no resolvable target (driv
     }
   });
 
-  it('only labelled text inputs count: 「密码」 as static text or on a button does not hand back a paste; unlabelled keychain field stays a documented gap', async () => {
+  it('a password field that already holds text (driver prints `= "<mask>"` before the label) keeps its 「密码」 label: click, element-indexed paste and bare hotkey all hand back; 用户名 still types', async () => {
+    // Dev 槽 3 真机原样（run 4，用户上一轮亲手粘贴过 14 个字符后）：value 在括号 label 前，掩码是 U+F79A
+    const FILLED = `window_id=16130 pid=72426 elements=5\n\n- [0] AXWindow "登录 · RR146 测试商店" [actions=[raise]]\n  - AXStaticText = "用户名"\n  - [1] AXTextField (用户名) [actions=[showmenu,confirm]]\n  - AXStaticText = "密码"\n  - [2] AXTextField = "${''.repeat(14)}" (密码) [actions=[showmenu,confirm]]\n  - [3] AXButton "登录" [actions=[press]]\n  - AXStaticText = "状态：用户名或密码为空"\n  - [4] AXButton [actions=[press]]\n\n⚠️  AX tree truncated at 8 nodes (app has a very large accessibility tree — Arc, Electron, or similar). Element indices above are still valid. Use pixel clicks for elements not visible in this partial tree.`;
+    recordCuaResult('get_window_state', { include_screenshot: false, pid: PID, window_id: WINDOW_ID, max_elements: 8 }, FILLED);
+    const at = (extra: Record<string, unknown>) => ({ pid: PID, window_id: WINDOW_ID, ...extra });
+    for (const [bareTool, params] of [
+      ['click', at({ element_index: 2 })],
+      ['press_key', at({ element_index: 2, key: 'v', modifiers: ['cmd'] })],
+      ['hotkey', at({ keys: ['cmd', 'v'], delivery_mode: 'foreground' })],
+    ] as const) {
+      const { pending, requestPermission } = run(bareTool, params);
+      const result = await pending;
+      expect(requestPermission, bareTool).toHaveBeenCalledTimes(1);
+      expect(requestPermission.mock.calls[0][0].details.sensitiveStep).toEqual({ kind: 'password', elementLabel: '密码', appName: RR146.name });
+      expect(result.success).toBe(true);
+    }
+    expect(resolverState.execute).not.toHaveBeenCalled();
+    const { pending, requestPermission } = run('type_text', at({ element_index: 1, text: 'leo' }));
+    expect((await pending).success).toBe(true);
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(resolverState.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('only labelled text inputs count:「密码」 as static text or on a button does not hand back a paste; unlabelled keychain field stays a documented gap', async () => {
     const SETTINGS_WINDOW = 'window_id=31 pid=72426 elements=3\n\n- [0] AXWindow "账户设置" [actions=[raise]]\n  - AXStaticText = "密码"\n  - [1] AXTextField (昵称) [actions=[showmenu,confirm]]\n  - [2] AXButton "修改密码" [actions=[press]]';
     // realrun146 证据档 cua-native-secure-field-role.txt：SecurityAgent 钥匙串框，输入框只有 AX 标识没有 label
     const KEYCHAIN_WINDOW = 'window_id=32 pid=72426 elements=5\n\n- [0] AXWindow [id=_NS:82 actions=[raise]]\n  - AXStaticText = "Password:"\n  - [1] AXTextField [id=_NS:105 actions=[showmenu,confirm]]\n  - [3] AXButton "Always Allow" [id=_NS:21 actions=[press]]\n  - [5] AXButton "Allow" [id=_NS:8 actions=[press]]';
