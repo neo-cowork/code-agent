@@ -38,7 +38,7 @@ export interface RunUiState {
   /** 系统回收（长时间无进展）而非用户停止；仅 status='cancelled' 时出现 */
   terminalReason?: 'idle_reaped' | 'client_disconnect';
   /** 本轮已收尾工具步骤里未恢复失败的条数 / 总数；后续同目标成功会恢复失败，终态词的唯一输入 */
-  toolStepOutcome?: { failed: number; total: number };
+  toolStepOutcome?: { failed: number; total: number; deniedByUser?: number };
   /** 本轮交给后台的任务（按 toolCallId 对上）全部结束且有失败/取消时的终态词键；仍有在跑或都成功时缺省 */
   delegatedTerminal?: OutcomeKey;
   /** 当前轮起止时间（来自 TraceTurn），Overview Run header 的用时来源 */

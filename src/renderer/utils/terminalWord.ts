@@ -3,6 +3,7 @@
 // i18n/outcomeWords 取词。各面板不再各自从 status 推一套「已完成/已停止/失败」。
 // ============================================================================
 
+import { isUserDeniedStep } from './hostReasonPresentation';
 import { resolveRunCancellationOutcomeKey, type OutcomeKey } from '../i18n/outcomeWords';
 import type { RunUiState } from '../types/runWorkbench';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
@@ -13,6 +14,7 @@ import { isPlanningBookkeepingToolName } from '@shared/utils/planningToolNames';
 /** 「已完成」是否被失败步骤推翻：全败 → failed-tool，部分败 → completed-with-warnings。前台 run 与后台行共用。 */
 function resolveCompletedKey(steps: ToolStepOutcome | undefined): OutcomeKey {
   if (!steps || steps.failed === 0) return 'completed';
+  if (steps.deniedByUser === steps.failed) return 'failed-approval-denied';
   return steps.failed >= steps.total ? 'failed-tool' : 'completed-with-warnings';
 }
 
@@ -25,6 +27,7 @@ type FinishedToolStep = {
   success?: boolean;
   /** Host sealed the call before it ran (metadata.skipped, and not metadata.executed). */
   skipped?: boolean;
+  deniedByUser?: boolean;
   executed?: boolean;
   /** A step the host handed to a background task (HANDED_OFF_TO_BACKGROUND): that task row's toolCallId. */
   handoffTaskToolCallId?: string;
@@ -196,6 +199,7 @@ export function classifyToolSteps(
   const delegatedPrompts: string[] = [];
   const callKey = (step: FinishedToolStep) => `${step.name}\u0000${JSON.stringify(step.arguments ?? null)}`;
   let failed = 0;
+  let deniedByUser = 0;
   for (let index = classifiedSteps.length - 1; index >= 0; index--) {
     const step = classifiedSteps[index];
     const { targets, pathTargets } = targetTokens(step.arguments, step.name);
@@ -204,7 +208,7 @@ export function classifyToolSteps(
       if (delegated) delegatedPrompts.push(delegated);
       for (const target of targets) successfulTargets.add(target);
       if (!targets.size && step.name) successfulUntargetedCalls.add(callKey(step));
-    } else if (step.skipped === true && step.executed !== true) {
+    } else if (step.skipped === true && step.executed !== true && !step.deniedByUser) {
       // Sealed before it ran. The deliverable's outcome is the steps that actually ran.
     } else {
       const recovered = targets.size
@@ -218,11 +222,14 @@ export function classifyToolSteps(
       });
       const delegatedRecovery = !recovered && files.length > 0
         && files.every((file) => delegatedPrompts.some((prompt) => promptNamesFile(prompt, file)));
-      if (!recovered && !delegatedRecovery) failed += 1;
+      if (!recovered && !delegatedRecovery) {
+        failed += 1;
+        if (step.deniedByUser) deniedByUser += 1;
+      }
     }
   }
   if (!workSteps.length && failed === 0) return undefined;
-  return { failed, total: classifiedSteps.length };
+  return { failed, total: classifiedSteps.length, ...(deniedByUser ? { deniedByUser } : {}) };
 }
 
 /**
@@ -253,12 +260,13 @@ export function countToolSteps(
   messages: ReadonlyArray<{
     toolCalls?: ReadonlyArray<{
       id?: string; name?: string; arguments?: unknown; _streaming?: boolean;
-      result?: { success?: boolean; metadata?: { skipped?: boolean; executed?: boolean } };
+      result?: { success?: boolean; metadata?: Record<string, unknown> };
     }>;
-    toolResults?: ReadonlyArray<{ toolCallId?: string; success?: boolean; metadata?: { skipped?: boolean; executed?: boolean } }>;
+    toolResults?: ReadonlyArray<{ toolCallId?: string; success?: boolean; metadata?: Record<string, unknown> }>;
   }>,
 ): ToolStepOutcome | undefined {
-  const seal = (metadata?: { skipped?: boolean; executed?: boolean }): Pick<FinishedToolStep, 'skipped' | 'executed'> => ({
+  const seal = (metadata?: Record<string, unknown>): Pick<FinishedToolStep, 'skipped' | 'executed' | 'deniedByUser'> => ({
+    ...(isUserDeniedStep(metadata) ? { deniedByUser: true } : {}),
     ...(metadata?.skipped === true ? { skipped: true } : {}),
     ...(metadata?.executed === true ? { executed: true } : {}),
   });
