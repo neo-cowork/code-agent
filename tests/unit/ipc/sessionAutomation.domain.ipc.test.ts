@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
     summarizeSessions: vi.fn((ids: string[]): Record<string, unknown> => Object.fromEntries(ids.map((id) => [id, { total: 2, id }]))),
     listPendingReview: vi.fn((): unknown => [{ id: 'p1' }]),
     listParkedApprovals: vi.fn((): unknown => [{ id: 'k1' }]),
+    listResolvedParkedApprovals: vi.fn((_sessionId: string): unknown => [{ id: 4, decision: 'approved' }]),
     listAwaitingApprovalRuns: vi.fn((): unknown => [{ jobId: 'j1', executionId: 'e1', requestId: 'r1', requestedAt: 1 }]),
     countPendingReview: vi.fn((): unknown => 3),
     countPendingReviewByTask: vi.fn((): unknown => 3),
@@ -84,6 +85,15 @@ describe('sessionAutomation.ipc dispatch 特征：只读与兜底', () => {
       data: [{ jobId: 'j1', executionId: 'e1', requestId: 'r1', requestedAt: 1 }],
     });
     expect(h.svc.listAwaitingApprovalRuns).toHaveBeenCalledTimes(1);
+  });
+
+  it('listResolvedParkedApprovals 按 sessionId 走生产域路由并原样回传', async () => {
+    expect(await call('listResolvedParkedApprovals')).toEqual(err('SESSION_ID_REQUIRED'));
+    expect(await call('listResolvedParkedApprovals', { sessionId: 'session-run' })).toEqual({
+      success: true,
+      data: [{ id: 4, decision: 'approved' }],
+    });
+    expect(h.svc.listResolvedParkedApprovals).toHaveBeenCalledWith('session-run');
   });
 
   it('未知 action → UNKNOWN_ACTION + 完整文案', async () => {

@@ -1149,7 +1149,9 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         role="log"
         aria-live="polite"
         aria-label={t.traceView.conversationLog}
-        className={`h-full min-h-0 pt-3 pb-0 overflow-x-hidden chat-scroll-fade${railItems.length >= TURN_RAIL_MIN_TURNS ? ' @min-[640px]:[scrollbar-width:none] @min-[640px]:[&::-webkit-scrollbar]:hidden' : ''}${entryHidden ? ' invisible' : ' [&_[data-testid="virtuoso-item-list"]]:!visible'}`}
+        // 入场隐藏只藏内容（opacity-0 + 子层 invisible），滚动容器本身仍可命中：容器若 visibility:hidden，
+        // 列表显示前的滚轮/触摸落到外层 div，入场取消监听收不到、原生滚动也滚不到它，上翻被吞、揭示后停在底部。
+        className={`h-full min-h-0 pt-3 pb-0 overflow-x-hidden chat-scroll-fade${railItems.length >= TURN_RAIL_MIN_TURNS ? ' @min-[640px]:[scrollbar-width:none] @min-[640px]:[&::-webkit-scrollbar]:hidden' : ''}${entryHidden ? ' opacity-0 [&>*]:invisible' : ' [&_[data-testid="virtuoso-item-list"]]:!visible'}`}
         scrollerRef={handleScrollerRef}
         data={projection.turns}
         firstItemIndex={firstItemIndex}

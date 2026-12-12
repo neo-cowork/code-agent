@@ -44,6 +44,7 @@ export type TaskManagerEventType =
   | 'queue_update'      // 队列更新
   | 'task_started'      // 任务开始执行
   | 'task_completed'    // 任务完成
+  | 'task_waiting_for_user' // managed browser handoff
   | 'task_error'        // 任务出错
   | 'task_cancelled';   // 任务取消
 

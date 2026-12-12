@@ -125,7 +125,7 @@ describe.each(['zh', 'en'] as const)('Permissions & Safety copy (%s)', (language
 it('preserves existing English permission strings outside the sandbox', () => {
   const { sandbox, userRules, ...permissions } = copy.en;
   const { kindLabels, savedKindLabels, ...existingUserRules } = userRules;
-  // The snapshot was checked against the permission strings on origin/main.
+  // Pin the localized strings alongside the rendered settings behavior.
   expect({ ...permissions, userRules: existingUserRules }).toMatchSnapshot();
   expect(kindLabels).toEqual({ deny: 'Deny', ask: 'Ask', allow: 'Allow' });
   expect(savedKindLabels).toEqual({ deny: 'deny', ask: 'ask', allow: 'allow' });
@@ -139,13 +139,15 @@ it('states the consequences of Full access and Independent mode before a choice'
   const independent = screen.getByText(inheritanceModes.independent.title).closest('tr')!;
 
   expect(within(fullAccess).getByText(permissionModes.bypassPermissions.description).textContent)
-    .toMatch(/不再先问你.*工作文件夹以外/);
+    .toMatch(/开启后.*普通文件.*可能不再询问.*关闭后.*恢复.*确认规则/);
   expect(within(independent).getByText(inheritanceModes.independent.description).textContent)
     .toMatch(/不用问你.*比主对话更宽/);
   expect(within(independent).getByText(inheritanceModes.independent.warning).textContent)
-    .toContain('不经你确认就修改文件或运行命令');
+    .toMatch(/不经你确认就修改文件或运行命令.*改回「严格继承」后.*不会超过主对话/);
 
   fireEvent.click(within(fullAccess).getByRole('button', { name: switchAction }));
   const dialog = within(screen.getByRole('dialog'));
-  expect(dialog.getByText(bypassWarning.description).textContent).toMatch(/跳过所有确认.*工作文件夹以外/);
+  const warning = dialog.getByText(bypassWarning.description).textContent;
+  expect(warning).toMatch(/开启后.*普通文件.*可能不再询问.*关闭后.*恢复.*确认规则/);
+  expect(warning).toContain('系统仍可能拦下部分命令');
 });

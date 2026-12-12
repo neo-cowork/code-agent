@@ -12,17 +12,20 @@ import type {
   NeoWorkCardStatus,
 } from '../../../src/shared/contract/tag';
 import { ProjectCollaborationPanel } from '../../../src/renderer/components/features/projectCollaboration/ProjectCollaborationPanel';
+import { ProjectCollaborationDetailPane } from '../../../src/renderer/components/features/projectCollaboration/ProjectCollaborationDetailPane';
 import { ProjectCollaborationPage } from '../../../src/renderer/components/features/projectCollaboration/ProjectCollaborationPage';
 import {
   compareNeoTopicsByDueAt,
   compareNeoTopicsByPriority,
   formatRequesterLabel,
 } from '../../../src/renderer/components/features/projectCollaboration/projectCollaborationData';
-import { useNeoWorkCardStore } from '../../../src/renderer/stores/neoWorkCardStore';
+import { useNeoWorkCardStore, NEO_WORK_CARD_LIVE_REFRESH_MS } from '../../../src/renderer/stores/neoWorkCardStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 
 const defaultCreateAndRun = useNeoWorkCardStore.getState().createAndRun;
+const defaultLoadForProject = useNeoWorkCardStore.getState().loadForProject;
 const defaultSwitchSession = useSessionStore.getState().switchSession;
 const defaultCreateSession = useSessionStore.getState().createSession;
 const defaultDeleteSession = useSessionStore.getState().deleteSession;
@@ -35,6 +38,7 @@ afterEach(() => {
     lastErrorByProjectId: {},
     continuationTarget: null,
     createAndRun: defaultCreateAndRun,
+    loadForProject: defaultLoadForProject,
   });
   useSessionStore.setState({
     currentSessionId: null,
@@ -745,7 +749,11 @@ describe('topic 元数据展示（S1）', () => {
     fireEvent.click(screen.getByTestId('neo-topic-row-a'));
     fireEvent.click(screen.getByTestId('neo-topic-detail-followup-chat'));
 
-    expect(useNeoWorkCardStore.getState().continuationTarget).toEqual({ workCardId: 'a', title: 'topic a' });
+    expect(useNeoWorkCardStore.getState().continuationTarget).toEqual({
+      workCardId: 'a',
+      title: 'topic a',
+      conversationId: 'session-2',
+    });
     // ② 主会话规则：主入口 = 最近一轮落点会话（session-2），不是源会话
     expect(calls).toEqual(['session-2']);
   });
@@ -770,5 +778,123 @@ describe('topic 元数据展示（S1）', () => {
     fireEvent.click(screen.getByTestId('neo-topic-detail-open-conversation'));
     fireEvent.click(screen.getByTestId('neo-topic-detail-open-source'));
     expect(calls).toEqual(['session-2', 'session-1']);
+  });
+});
+
+// N-FIX-UI-ENGLISH-JARGON-SWEEP-CHAT-MISC：neoTopics 里带 topic 的八条中文改成产品术语「工作卡」。
+// 逐条走生产组件 ProjectCollaborationPanel / DetailPane 渲染，中英各核一遍。
+describe('协作目录文案：搜索、加载、失败提示与详情无障碍名', () => {
+  const copy = {
+    zh: {
+      search: '搜索工作卡 / 步骤 / 文件',
+      detailAria: '工作卡详情',
+      loading: '正在加载工作卡',
+      loadFailed: '加载 Neo 工作卡失败',
+      refreshFailed: '刷新 Neo 工作卡失败',
+      cancelFailed: '取消工作卡失败',
+      archiveFailed: '归档工作卡失败',
+      updateMetaFailed: '更新工作卡失败',
+    },
+    en: {
+      search: 'Search topics / steps / files',
+      detailAria: 'Topic details',
+      loading: 'Loading topics',
+      loadFailed: 'Could not load Neo topics',
+      refreshFailed: 'Could not refresh Neo topics',
+      cancelFailed: 'Could not cancel the topic',
+      archiveFailed: 'Could not archive the topic',
+      updateMetaFailed: 'Failed to update topic',
+    },
+  } as const;
+  const languages = ['zh', 'en'] as const;
+  const details = [
+    makeDetail({ id: 'a', title: '整理本周交接', updatedAt: 200 }),
+    makeDetail({ id: 'done', title: '写本周回顾', status: 'completed', updatedAt: 300 }),
+  ];
+  const lastToast = () => useToastStore.getState().toasts.at(-1)?.message;
+
+  afterEach(() => {
+    useAppStore.setState({ language: 'zh' });
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['zh', 'Neo 协同', '所有工作卡', '选择一张工作卡，查看每轮执行结果和产物。'],
+    ['en', 'Neo collaboration', 'All work cards', 'Select a work card to see the results and deliverables from each turn.'],
+  ] as const)('localizes the standalone directory and empty detail in %s', (language, title, subtitle, empty) => {
+    useAppStore.setState({ language });
+    render(<ProjectCollaborationPage onClose={() => {}} />);
+    expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.getByText(subtitle)).toBeTruthy();
+    render(<ProjectCollaborationDetailPane detail={null} />);
+    expect(screen.getByTestId('neo-topic-detail-empty').textContent).toBe(empty);
+  });
+
+  it.each(languages)('%s：搜索框占位符、加载态、详情抽屉的无障碍名', (language) => {
+    useAppStore.setState({ language });
+    useNeoWorkCardStore.setState({ loadingProjectIds: { 'project-1': true } });
+    render(<ProjectCollaborationPanel projectId="project-1" details={details} />);
+
+    expect(screen.getByTestId('neo-topic-search').getAttribute('placeholder')).toBe(copy[language].search);
+    expect(screen.getByTestId('neo-topic-directory').textContent).toContain(copy[language].loading);
+
+    fireEvent.click(screen.getByTestId('neo-topic-row-a'));
+    expect(screen.getByTestId('neo-topic-drawer').getAttribute('aria-label')).toBe(copy[language].detailAria);
+
+    if (language === 'zh') {
+      // 中文界面的目录与详情抽屉里不再出现 topic
+      expect(screen.getByTestId('neo-topic-directory').textContent).not.toMatch(/topic/i);
+      expect(screen.getByTestId('neo-topic-drawer').textContent).not.toMatch(/topic/i);
+    }
+  });
+
+  it.each(languages)('%s：目录加载失败时的提示', async (language) => {
+    useAppStore.setState({ language });
+    useNeoWorkCardStore.setState({ loadForProject: async () => { throw 'network down'; } });
+    render(<ProjectCollaborationPanel projectId="project-1" />);
+
+    await waitFor(() => expect(lastToast()).toBe(copy[language].loadFailed));
+  });
+
+  it.each(languages)('%s：自动刷新失败时的提示', async (language) => {
+    useAppStore.setState({ language });
+    vi.useFakeTimers();
+    useNeoWorkCardStore.setState({
+      // 还有卡在运行才会起定时刷新
+      detailsById: { a: details[0] },
+      loadForProject: async () => { throw 'network down'; },
+    });
+    render(<ProjectCollaborationPanel projectId="project-1" />);
+    await vi.advanceTimersByTimeAsync(NEO_WORK_CARD_LIVE_REFRESH_MS + 1);
+
+    expect(useToastStore.getState().toasts.map((toast) => toast.message))
+      .toEqual([copy[language].loadFailed, copy[language].refreshFailed]);
+  });
+
+  it.each(languages)('%s：取消与归档失败时的提示', async (language) => {
+    useAppStore.setState({ language });
+    const fail = async (): Promise<void> => { throw 'network down'; };
+    render(
+      <ProjectCollaborationPanel projectId="project-1" details={details} onCancel={fail} onArchive={fail} />,
+    );
+
+    fireEvent.click(screen.getByTestId('neo-topic-row-a'));
+    fireEvent.click(screen.getByTestId('neo-topic-detail-cancel'));
+    await waitFor(() => expect(lastToast()).toBe(copy[language].cancelFailed));
+
+    fireEvent.click(screen.getByTestId('neo-topic-row-done'));
+    fireEvent.click(screen.getByTestId('neo-topic-detail-archive'));
+    await waitFor(() => expect(lastToast()).toBe(copy[language].archiveFailed));
+  });
+
+  it.each(languages)('%s：改优先级失败时的提示', async (language) => {
+    useAppStore.setState({ language });
+    useNeoWorkCardStore.setState({ updateMeta: async () => { throw 'network down'; } });
+    render(<ProjectCollaborationPanel projectId="project-1" details={details} />);
+
+    fireEvent.click(screen.getByTestId('neo-topic-row-a'));
+    fireEvent.change(screen.getByTestId('neo-topic-detail-priority'), { target: { value: 'urgent' } });
+
+    await waitFor(() => expect(lastToast()).toBe(copy[language].updateMetaFailed));
   });
 });

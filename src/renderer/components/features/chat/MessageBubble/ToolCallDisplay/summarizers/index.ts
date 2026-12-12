@@ -13,7 +13,7 @@ import { summarizeEdit, summarizeWrite } from './editSummarizer';
 import { summarizeDefault } from './defaultSummarizer';
 import { formatSessionTaskOutput } from '../../../../../../utils/sessionTaskPresentation';
 import { summarizeBrowserComputerActionResult } from '../../../../../../utils/browserComputerActionPreview';
-import { interpolatePlural } from '../../../../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../../../../i18n/interpolate';
 
 function stripPairedEmphasis(text: string): string {
   // Mask code spans at their original offsets so only surrounding emphasis can match.
@@ -63,10 +63,10 @@ export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Lang
       return summarizeBash(toolCall, t);
 
     case 'Grep':
-      return summarizeGrep(toolCall);
+      return summarizeGrep(toolCall, t);
 
     case 'Glob':
-      return summarizeGlob(toolCall);
+      return summarizeGlob(toolCall, t);
 
     case 'Read':
     case 'read_pdf':
@@ -80,13 +80,13 @@ export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Lang
 
     case 'list_directory':
     case 'ListDirectory':
-      return summarizeListDirectory(toolCall);
+      return summarizeListDirectory(toolCall, t);
 
     case 'task':
-      return summarizeTask(toolCall);
+      return summarizeTask(toolCall, t);
 
     case 'todo_write':
-      return summarizeTodoWrite(toolCall);
+      return summarizeTodoWrite(toolCall, t);
 
     case 'mcp':
       return summarizeMcp(toolCall);
@@ -110,7 +110,7 @@ export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Lang
       return summarizeAskUser(toolCall);
 
     default:
-      return summarizeDefault(toolCall);
+      return summarizeDefault(toolCall, t);
   }
 }
 
@@ -118,38 +118,42 @@ export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Lang
 // Additional Summarizers
 // ============================================================================
 
-function summarizeListDirectory(toolCall: ToolCall): string | null {
+function itemCountSummary(count: number, t: Translations): string {
+  return interpolatePlural(t.toolResultSummary.itemCount, count);
+}
+
+function summarizeListDirectory(toolCall: ToolCall, t: Translations): string | null {
   const output = toolCall.result?.output;
-  if (!output) return 'Empty';
+  if (!output) return t.toolResultSummary.empty;
 
   if (Array.isArray(output)) {
-    return `${output.length} items`;
+    return itemCountSummary(output.length, t);
   }
 
   const entryCount = toolCall.result?.metadata?.entryCount;
-  if (typeof entryCount === 'number') return `${entryCount} items`;
+  if (typeof entryCount === 'number') return itemCountSummary(entryCount, t);
 
   const lines = String(output)
     .trim()
     .split('\n')
     .filter((line) => line && !/^nextOffset:/.test(line) && !/^\(empty\b/.test(line));
-  return `${lines.length} items`;
+  return itemCountSummary(lines.length, t);
 }
 
-function summarizeTask(toolCall: ToolCall): string | null {
+function summarizeTask(toolCall: ToolCall, t: Translations): string | null {
   if (toolCall.result?.success) {
-    return 'Completed';
+    return t.toolResultSummary.completed;
   }
   return null;
 }
 
-function summarizeTodoWrite(toolCall: ToolCall): string | null {
+function summarizeTodoWrite(toolCall: ToolCall, t: Translations): string | null {
   const todos = toolCall.arguments?.todos as Array<{ status: string }> | undefined;
   if (todos && Array.isArray(todos)) {
-    const completed = todos.filter((t) => t.status === 'completed').length;
-    return `${completed}/${todos.length} done`;
+    const completed = todos.filter((todo) => todo.status === 'completed').length;
+    return interpolate(t.toolResultSummary.todoProgress, { done: completed, total: todos.length });
   }
-  return 'Updated';
+  return t.toolResultSummary.updated;
 }
 
 function summarizeMcp(toolCall: ToolCall): string | null {

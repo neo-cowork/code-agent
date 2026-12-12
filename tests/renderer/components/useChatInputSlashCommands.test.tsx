@@ -58,9 +58,11 @@ import { useChatInputSlashCommands } from '../../../src/renderer/components/feat
 import { toast } from '../../../src/renderer/hooks/useToast';
 import {
   createCommandCandidate,
+  createPromptCandidate,
   removeTrailingSlashToken,
 } from '../../../src/renderer/components/features/chat/ChatInput/slashPickerModel';
 import type { SlashCommand } from '../../../src/renderer/components/features/chat/ChatInput/SlashCommandPopover';
+import { zh } from '../../../src/renderer/i18n/zh';
 
 // insertInlineChip 的测试替身：编辑器侧「触发词原位变 chip」在这里等价于摘掉尾 token
 // （chip 挂载点 / 内联位置的验证在 chatInput.inlineChips.test.tsx）。
@@ -139,7 +141,7 @@ describe('useChatInputSlashCommands', () => {
     const { result } = renderHook(() => useChatInputSlashCommands(makeParams(inputValue, setValue, insertInlineChip)));
 
     const goalCommand: SlashCommand = {
-      ...createCommandCandidate({ id: 'goal', label: '设定目标', description: '直接输入目标', actionKind: 'prefill-leading-command' }),
+      ...createCommandCandidate({ id: 'goal', label: '设定目标', description: '直接输入目标', actionKind: 'prefill-leading-command' }, zh.slashCommands.picker),
       icon: null,
       action: vi.fn(),
     };
@@ -163,7 +165,7 @@ describe('useChatInputSlashCommands', () => {
     const { result } = renderHook(() => useChatInputSlashCommands(makeParams(inputValue, setValue)));
 
     const newCommand: SlashCommand = {
-      ...createCommandCandidate({ id: 'new', label: '新建会话', description: '创建会话' }),
+      ...createCommandCandidate({ id: 'new', label: '新建会话', description: '创建会话' }, zh.slashCommands.picker),
       icon: null,
       action: vi.fn(),
     };
@@ -173,6 +175,44 @@ describe('useChatInputSlashCommands', () => {
 
     expect(composerState.pendingCommand).toBeNull();
     expect(newCommand.action).toHaveBeenCalledTimes(1);
+  });
+
+  // ---- 文件式 prompt 命令（.code-agent/commands/<name>.md）：选中 = 把 /命令 填进输入框 ----
+  it('无模板参数的文件式命令选中后填入输入框并挂起待发送命令，不直接执行', () => {
+    let inputValue = '/week';
+    const setValue = vi.fn((next: string | ((previous: string) => string)) => {
+      inputValue = typeof next === 'function' ? next(inputValue) : next;
+    });
+    const focusComposer = vi.fn();
+    const setPendingPromptCommand = vi.fn();
+    const { result } = renderHook(() => useChatInputSlashCommands({
+      ...makeParams(inputValue, setValue),
+      focusComposer,
+      setPendingPromptCommand,
+    }));
+
+    const promptCommand: SlashCommand = {
+      ...createPromptCandidate(
+        { name: 'weekly-recap', description: '根据本周交接笔记写一份回顾', source: 'file', scope: 'project', hints: [] },
+        zh.slashCommands.picker,
+      ),
+      icon: null,
+      action: vi.fn(),
+    };
+    act(() => {
+      result.current.handleSlashCommandSelect(promptCommand);
+    });
+
+    expect(promptCommand.effectLabel).toBe('填入输入框');
+    expect(inputValue).toBe('/weekly-recap ');
+    expect(setPendingPromptCommand).toHaveBeenCalledWith({
+      name: 'weekly-recap',
+      source: 'file',
+      hints: [],
+      via: 'slash_picker',
+    });
+    expect(focusComposer).toHaveBeenCalledTimes(1);
+    expect(promptCommand.action).not.toHaveBeenCalled();
   });
 
   // ---- deferMountUntilSend（sessionless 协作空间页）：选中未挂载 skill 不抢先建会话 ----

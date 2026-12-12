@@ -56,7 +56,7 @@ import {
   buildSessionToolCapabilityViews,
 } from '../utils/runWorkbenchProjection';
 import { buildWorkflowTimeline } from '../utils/workflowTimeline';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from '../utils/agentFailureCopy';
 import { useDurableSwarmRunDetail } from './useDurableSwarmRunDetail';
 
@@ -85,13 +85,13 @@ function sessionStatusKindToTaskStatus(kind: SessionStatusKind): TaskRecord['sta
 }
 
 export function buildGlobalTaskRecords(args: {
-  language?: Language;
+  language: Language;
   currentSessionId: string | null;
   sessionStates: ReturnType<typeof useTaskStore.getState>['sessionStates'];
   /** sessionStore.sessions（DB 标题 + 持久化状态），按 sourceThreadId 反查 */
   sessions?: ReadonlyArray<Pick<SessionWithMeta, 'id' | 'title' | 'status'>>;
 }): TaskRecord[] {
-  const t = languages[args.language ?? 'zh'];
+  const t = languages[args.language];
   return Object.entries(args.sessionStates)
     .filter(([sessionId, state]) => (
       sessionId !== args.currentSessionId
@@ -407,7 +407,7 @@ function backgroundTaskResumeHint(
 export function buildLedgerTaskRecords(
   tasks: Task[],
   currentSessionId: string | null,
-  language: Language = 'zh',
+  language: Language,
   permission?: SessionPermissionNeedsInputState,
 ): TaskRecord[] {
   if (!currentSessionId) return [];
@@ -421,12 +421,14 @@ export function buildLedgerTaskRecords(
     .filter((task) => !duplicateTasks.has(task))
     .slice(0, 8)
     .map((task) => {
-      const status = backgroundTaskStatusToTaskStatus(task.status);
+      const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
+      const takeoverWord = t.outcomeWords['waiting-user-action'].detail;
+      const status = takeover ? 'user_action' : backgroundTaskStatusToTaskStatus(task.status);
       const waitingApproval = status === 'in_progress'
         && hasPendingActivityApproval(taskActivityIds(task), currentSessionId, permission);
       const outputRefs = task.status === 'completed' ? [] : buildTaskOutputRefs(task, t);
       const duration = formatBackgroundTaskDuration(task.durationMs);
-      const resume = backgroundTaskResumeHint(task, outputRefs, language);
+      const resume = takeover ? { hint: takeoverWord.reason } : backgroundTaskResumeHint(task, outputRefs, language);
       const failureMessage = status === 'blocked' && typeof task.failure?.message === 'string' ? task.failure.message.trim() : undefined;
       return {
         id: `background:${task.id}`,
@@ -440,7 +442,7 @@ export function buildLedgerTaskRecords(
         ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? { outcomeKey: 'delete-incomplete' as const } : {}),
         steps: [
           {
-            title: backgroundTaskStatusLabel(task, t),
+            title: takeover ? takeoverWord.label : backgroundTaskStatusLabel(task, t),
             status,
           },
           ...(duration ? [{
@@ -468,9 +470,9 @@ export function buildDurableSubagentViews(args: {
   runId: string | null;
   agents: SwarmRunAgentRecord[];
   selectedAgentId: string | null;
-  language?: Language;
+  language: Language;
 }): SubagentRunView[] {
-  const t = languages[args.language ?? 'zh'];
+  const t = languages[args.language];
   return args.agents.map((agent) => {
     const status = normalizeLongTaskStatus(agent.status);
     return {

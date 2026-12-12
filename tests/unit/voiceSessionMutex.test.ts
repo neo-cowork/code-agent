@@ -3,9 +3,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
 import { isVoiceInputMessage, type Message } from '../../src/shared/contract/message';
 import type { VoiceEvent, VoiceTransport, VoiceWorkItem } from '../../src/shared/contract/voice';
-import { QWEN_OMNI_REALTIME_MODEL, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_FALSE_INTERRUPTION_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_TRANSCRIPT_MERGE_WINDOW_MS, VOICE_WS_CLOSE_TERMINAL, VOICE_MILESTONE_FIRST_DELAY_MS, VOICE_MILESTONE_MAX_PER_WORK_ITEM, VOICE_MILESTONE_MIN_INTERVAL_MS, VOICE_MILESTONE_STALE_MS } from '../../src/shared/constants/voice';
+import { QWEN_OMNI_REALTIME_MODEL, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS, VOICE_FALSE_INTERRUPTION_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_TRANSCRIPT_MERGE_WINDOW_MS, VOICE_WS_CLOSE_TERMINAL, VOICE_MILESTONE_FIRST_DELAY_MS, VOICE_MILESTONE_MAX_PER_WORK_ITEM, VOICE_MILESTONE_MIN_INTERVAL_MS, VOICE_MILESTONE_STALE_MS } from '../../src/shared/constants/voice';
 
 const vocabulary = vi.hoisted(() => ({ block: '' }));
+const voiceJudge = vi.hoisted(() => ({
+  ready: false,
+  verdict: null as null | 'to_assistant' | 'backchannel' | 'not_to_assistant',
+  calls: [] as Array<{ text: string; assistantSaying: string }>,
+}));
+vi.mock('../../src/host/services/voice/voiceInterruptJev', () => ({
+  voiceInterruptJudgeReady: () => voiceJudge.ready,
+  judgeVoiceInterruptWithJev: async (input: { text: string; assistantSaying: string }) => {
+    voiceJudge.calls.push(input);
+    return voiceJudge.verdict;
+  },
+}));
 vi.mock('../../src/host/services/voice/voiceVocabulary', () => ({
   buildVocabularyBlock: () => vocabulary.block,
 }));
@@ -29,8 +41,10 @@ const patchSessionMetadata = vi.fn(async (_sessionId: string, _patch: Record<str
 const getSession = vi.fn(async (_sessionId: string) => ({ workingDirectory: '/repo/voice-session' }));
 let lastOnEvent: ((event: VoiceEvent) => void) | null = null;
 let lastOnAudio: ((frame: Buffer) => void) | null = null;
+let lastOnToolCall: Parameters<VoiceTransport['connect']>[0]['onToolCall'] | null = null;
 const connect = vi.fn(async (input: Parameters<VoiceTransport['connect']>[0]) => {
   lastOnEvent = input.onEvent;
+  lastOnToolCall = input.onToolCall;
   lastOnAudio = input.onAudio;
   return {
     kind: 'relay',
@@ -102,6 +116,7 @@ const voiceDispatchProbe = vi.hoisted(() => ({
   fail: null as null | ((item: VoiceWorkItem) => void),
   work: null as null | ((item: VoiceWorkItem) => void),
   endCall: null as null | (() => void),
+  transcripts: [] as Array<{ role: string; text: string; typed?: boolean }>,
 }));
 vi.mock('../../src/host/services/voice/voiceAgentCoordinator', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/host/services/voice/voiceAgentCoordinator')>();
@@ -113,6 +128,10 @@ vi.mock('../../src/host/services/voice/voiceAgentCoordinator', async (importOrig
       voiceDispatchProbe.work = binding.onWorkItem;
       voiceDispatchProbe.endCall = binding.onEndCall;
       actual.beginVoiceDispatch(binding);
+    },
+    pushVoiceTranscript: (entry: Parameters<typeof actual.pushVoiceTranscript>[0]) => {
+      voiceDispatchProbe.transcripts.push(entry);
+      actual.pushVoiceTranscript(entry);
     },
   };
 });
@@ -665,6 +684,104 @@ describe('voiceSessionService 互斥与挂断', () => {
     );
   });
 
+  it('插话判官：规则拿不准的一句交 Jev，判「冲助手来的」才打断、应答并补发字幕', async () => {
+    voiceJudge.ready = true;
+    voiceJudge.verdict = 'to_assistant';
+    voiceJudge.calls = [];
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-jev-correction');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-meeting';
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-meeting' });
+      lastOnEvent?.({ type: 'assistant.transcript', responseId: 'resp-meeting', text: '会议定在周三下午三点', done: false });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-fix' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: 'turn-fix', playing: true, playedMs: 4_000, queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-fix', durationMs: 1_600 });
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-fix', itemId: 'item-fix', text: '不是周三，是周四', done: true });
+
+      // 规则层把这句判成 unverified（会被丢）；判官没回来之前什么都不做、字幕压住。
+      expect(interruptMock).not.toHaveBeenCalled();
+      const sentBefore = client.sent.filter((raw) => raw !== '<binary>').map((raw) => JSON.parse(raw) as VoiceEvent);
+      expect(sentBefore.some((event) => event.type === 'user.transcript' && event.itemId === 'item-fix')).toBe(false);
+
+      await vi.waitFor(() => expect(interruptMock).toHaveBeenCalledTimes(1));
+      expect(voiceJudge.calls).toEqual([{ text: '不是周三，是周四', assistantSaying: '会议定在周三下午三点' }]);
+      await vi.waitFor(() => expect(respondMock).toHaveBeenCalledTimes(1));
+      expect(respondMock.mock.calls[0][0]).toContain('不是周三，是周四');
+      const events = client.sent.filter((raw) => raw !== '<binary>').map((raw) => JSON.parse(raw) as VoiceEvent);
+      expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'interrupt.decision', candidateId: 'turn-fix', classification: 'true_interrupt', action: 'hold' }),
+        expect.objectContaining({ type: 'user.transcript', itemId: 'item-fix', text: '不是周三，是周四', done: true }),
+      ]));
+      expect(events.filter((event) => event.type === 'user.transcript' && event.itemId === 'item-fix')).toHaveLength(1);
+    } finally {
+      voiceJudge.ready = false;
+      voiceJudge.verdict = null;
+    }
+  });
+
+  it('插话判官放行的半截话：派活歧义闸读的是放行的这一句，不是上一句', async () => {
+    voiceJudge.ready = true;
+    voiceJudge.verdict = 'to_assistant';
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-jev-ambiguous');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-report';
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-report' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-half' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: 'turn-half', playing: true, playedMs: 4_000, queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-half', durationMs: 1_400 });
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-half', itemId: 'item-half', text: '你帮我写两份', done: true });
+      await vi.waitFor(() => expect(respondMock).toHaveBeenCalledTimes(1));
+
+      const output = await lastOnToolCall?.({ callId: 'call-half', name: 'delegate_task', arguments: '{"task":"写两份"}', origin: 'function_call' });
+      expect(output).toContain('尚未派发');
+    } finally {
+      voiceJudge.ready = false;
+      voiceJudge.verdict = null;
+    }
+  });
+
+  it('插话判官：判「不是对助手说的」→ 不打断、不应答、字幕不落', async () => {
+    voiceJudge.ready = true;
+    voiceJudge.verdict = 'not_to_assistant';
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-jev-colleague');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-weekly';
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-weekly' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-colleague' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: 'turn-colleague', playing: true, playedMs: 6_000, queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-colleague', durationMs: 1_800 });
+      // 「你」开头会让证据档到 strong：规则层原本会直接打断，判官改判成不打断。
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-colleague', itemId: 'item-colleague', text: '你的快递到了', done: true });
+
+      await vi.waitFor(() => {
+        const events = client.sent.filter((raw) => raw !== '<binary>').map((raw) => JSON.parse(raw) as VoiceEvent);
+        expect(events).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: 'interrupt.decision', candidateId: 'turn-colleague', classification: 'background', action: 'resume' }),
+        ]));
+      });
+      expect(interruptMock).not.toHaveBeenCalled();
+      expect(respondMock).not.toHaveBeenCalled();
+      expect(addMessageToSession).not.toHaveBeenCalled();
+      const events = client.sent.filter((raw) => raw !== '<binary>').map((raw) => JSON.parse(raw) as VoiceEvent);
+      expect(events.some((event) => event.type === 'user.transcript' && event.itemId === 'item-colleague')).toBe(false);
+    } finally {
+      voiceJudge.ready = false;
+      voiceJudge.verdict = null;
+    }
+  });
+
   it('反悔窗内没有 final 或后续 speech：hold 到期 revoke，回复不丢且不误应答', async () => {
     vi.useFakeTimers();
     try {
@@ -689,6 +806,8 @@ describe('voiceSessionService 互斥与挂断', () => {
         text: '等一下',
         done: false,
       });
+      // 反悔窗从停口算起：这里用户说完「等一下」就不出声了。
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-false-interruption', durationMs: 600 });
 
       expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
       await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_TIMEOUT_MS - 1);
@@ -702,6 +821,108 @@ describe('voiceSessionService 互斥与挂断', () => {
         'voice interrupt delayed discard revoked',
         expect.objectContaining({ layer: 'false_interruption', reason: 'silence_timeout' }),
       );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('partial 先 hold 时用户还在说：反悔窗不计时，说完给出 final 就确认打断并回应（真机：追问没说完助手就接回原话）', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-still-speaking');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-still-speaking';
+
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-still-speaking' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-still-speaking' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback',
+        candidateId: 'turn-still-speaking',
+        playing: true,
+        playedMs: 1_800,
+        queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-still-speaking', text: '等一下', done: false });
+      expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
+
+      // 一句长追问说了 3 秒多，超过反悔窗，期间没有 speech.stopped。
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_TIMEOUT_MS + 1_500);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-still-speaking', durationMs: 3_500 });
+      lastOnEvent?.({
+        type: 'user.transcript',
+        candidateId: 'turn-still-speaking',
+        text: '等一下，你刚才说的那个指标是什么意思？',
+        done: true,
+      });
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_TIMEOUT_MS);
+
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+      expect(client.sent.some((raw) => raw.includes('interrupt.confirm'))).toBe(true);
+      expect(respondMock).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hold 后上游一直没发 speech.stopped：最多停到上限就恢复旧回答，不会一直停着', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-max-hold');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-max-hold';
+
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-max-hold' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-max-hold' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback',
+        candidateId: 'turn-max-hold',
+        playing: true,
+        playedMs: 1_800,
+        queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-max-hold', text: '等一下', done: false });
+      expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS - 1);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(true);
+      expect(voiceLogger.info).toHaveBeenCalledWith(
+        'voice interrupt delayed discard revoked',
+        expect.objectContaining({ reason: 'max_hold_without_speech_stopped' }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hold 后用户一直在出字（新 partial）：上限往后顺延，不在说话中途恢复旧回答', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-max-hold-extend');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-max-hold-extend';
+
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-max-hold-extend' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-max-hold-extend' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: 'turn-max-hold-extend', playing: true, playedMs: 1_800, queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-max-hold-extend', text: '等一下', done: false });
+      expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS - 1_000);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-max-hold-extend', text: '等一下，我想把整件事从头说一遍', done: false });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -950,6 +1171,18 @@ describe('通话中打字注入（E）', () => {
     expect(result).toEqual({ outcome: 'injected' });
     expect(injectItemWithAck).toHaveBeenCalledWith('[USER] 别等了，改做 Y');
     expect(injectItem).not.toHaveBeenCalled();
+  });
+
+  it('注入成功的打字原文进派活近窗（带 typed 标记），被拒的不进', async () => {
+    const client = new FakeClient();
+    await attachVoiceClient(client as never, 'session-typed-window');
+    voiceDispatchProbe.transcripts.length = 0;
+
+    await injectVoiceUserText('session-typed-window', 'const a = 1;');
+    injectItemWithAck.mockRejectedValueOnce(new Error('active response'));
+    await injectVoiceUserText('session-typed-window', '被拒的这句');
+
+    expect(voiceDispatchProbe.transcripts).toEqual([{ role: 'user', text: 'const a = 1;', typed: true }]);
   });
 
   it('VOICE_TOOLS_DROPPED 时 fail-closed 回退，不把用户话静默吞掉', async () => {

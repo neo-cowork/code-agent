@@ -428,7 +428,7 @@ describe('MCPSettings status', () => {
       expect(card.getAttribute('title')).not.toMatch(/transport:|http-streamable|stdio|status:|状态:/i);
     }
     expect(screen.getByTestId('mcp-connector-card-slack').textContent).toContain('搜索 Slack 消息和频道');
-    expect(screen.getByText('已连接 1 / 共 3 个')).toBeTruthy();
+    expect(screen.getByText('已连接 1/3 个连接器')).toBeTruthy();
   });
 
   it('counts connected cards instead of host connectedServers and reuses the count in management', () => {
@@ -443,7 +443,7 @@ describe('MCPSettings status', () => {
 
     const connectedCards = getConnectedCards();
     expect(connectedCards).toHaveLength(3);
-    expect(screen.getByText(`已连接 ${connectedCards.length} / 共 3 个`)).toBeTruthy();
+    expect(screen.getByText(`已连接 ${connectedCards.length}/3 个连接器`)).toBeTruthy();
     expectManagementCount('3/3');
   });
 
@@ -468,7 +468,7 @@ describe('MCPSettings status', () => {
     render(React.createElement(MCPSettings));
 
     expect(getConnectedCards()).toHaveLength(1);
-    expect(screen.getByText('已连接 1 / 共 3 个')).toBeTruthy();
+    expect(screen.getByText('已连接 1/3 个连接器')).toBeTruthy();
     expectManagementCount('1/3');
   });
 
@@ -486,7 +486,7 @@ describe('MCPSettings status', () => {
     expect(screen.queryByTestId('mcp-use-in-chat-memory-kv')).toBeNull();
     expect(screen.getByTestId('mcp-card-action-deepwiki')).toBeTruthy();
     expect(getConnectedCards()).toHaveLength(1);
-    expect(screen.getByText('已连接 1 / 共 2 个')).toBeTruthy();
+    expect(screen.getByText('已连接 1/2 个连接器')).toBeTruthy();
   });
 
   it('diagnostics row matches the card: disabled-but-connected shows grey dot, grey badge and no counts', () => {
@@ -532,7 +532,7 @@ describe('MCPSettings status', () => {
     });
     expect(screen.queryByTestId('mcp-card-action-memory-kv')).toBeNull();
     expect(getConnectedCards()).toHaveLength(1);
-    expect(screen.getByText('已连接 1 / 共 2 个')).toBeTruthy();
+    expect(screen.getByText('已连接 1/2 个连接器')).toBeTruthy();
   });
 
   it('waits for browser sign-in, offers a retry when it ends, and shows tools when connected', async () => {
@@ -589,7 +589,7 @@ describe('MCPSettings status', () => {
     render(React.createElement(MCPSettings));
 
     expect(getConnectedCards()).toHaveLength(3);
-    expect(screen.getByText('已连接 3 / 共 3 个')).toBeTruthy();
+    expect(screen.getByText('已连接 3/3 个连接器')).toBeTruthy();
     expectManagementCount('3/3');
   });
 
@@ -606,7 +606,7 @@ describe('MCPSettings status', () => {
 
     expect(screen.queryByTestId('mcp-connector-card-lark')).toBeNull();
     expect(getConnectedCards()).toHaveLength(3);
-    expect(screen.getByText('已连接 3 / 共 3 个')).toBeTruthy();
+    expect(screen.getByText('已连接 3/3 个连接器')).toBeTruthy();
     expectManagementCount('4/4');
   });
 
@@ -698,7 +698,7 @@ describe('MCPSettings status', () => {
     const zhGrid = zh.settings.mcp.grid;
     const enGrid = en.settings.mcp.grid;
     expect(`${zhGrid.connectedSummaryPrefix}1${zhGrid.connectedSummaryMiddle}15${zhGrid.connectedSummarySuffix}`)
-      .toBe('已连接 1 / 共 15 个');
+      .toBe('已连接 1/15 个连接器');
     expect(`${enGrid.connectedSummaryPrefix}1${enGrid.connectedSummaryMiddle}15${enGrid.connectedSummarySuffix}`)
       .toBe('Connected 1 of 15');
   });

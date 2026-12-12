@@ -1,6 +1,8 @@
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
+import { steerInterruptionTailEn, steerInterruptionTailZh } from './steerInterruptionTail';
 
 export const sessionTaskPresentationZh = {
+  ...steerInterruptionTailZh,
   sessionTaskPresentation: {
     replaced: '已停止「{name}」。',
     stopping: '已请求停止「{name}」。',
@@ -22,13 +24,14 @@ export const sessionTaskPresentationZh = {
 };
 
 export const sessionTaskPresentationEn: typeof sessionTaskPresentationZh = {
+  ...steerInterruptionTailEn,
   sessionTaskPresentation: {
     replaced: 'Stopped “{name}”. ',
     stopping: 'Requested stopping “{name}”. ',
     accepted: "Started in the background: {name}. I'll tell you when it's done.",
     queued: 'Queued: {name}. It will start automatically when its turn comes.',
     reused: 'Continuing to track: {name} — {status}',
-    statusLine: '{name}　{status}{detail}',
+    statusLine: '{name} — {status}{detail}',
     detail: ': {detail}',
     checkedTimes: { one: 'checked {count} time', other: 'checked {count} times' },
     status: {

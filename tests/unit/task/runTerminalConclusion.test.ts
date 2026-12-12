@@ -19,6 +19,7 @@ import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTa
 import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
 import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
 import { resolveBackgroundRunCompletion } from '../../../src/host/task/backgroundRunFinish';
+import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 
 vi.unmock('better-sqlite3');
 
@@ -333,5 +334,420 @@ describe('run terminal conclusion through the production event entry', () => {
     } as never, new Set(), undefined);
 
     expect(terminal.type).toBe('task_error');
+  });
+
+  // N-FIX-TASKLIST-BLOCKED-STEP-SHOWS-COMPLETED
+  it('1-step blocked task list after Write failure settles as error/failed even though task_create and task_update succeeded', async () => {
+    const createCall: ToolCall = { id: 'tc-1', name: 'task_create', arguments: { subject: 'Archive report.docx', description: 'Copy report' } };
+    const globCall: ToolCall = { id: 'gb-1', name: 'Glob', arguments: { pattern: '**/*.docx' } };
+    const readCall: ToolCall = { id: 'rd-1', name: 'Read', arguments: { file_path: 'report.docx' } };
+    const writeCall: ToolCall = { id: 'wr-1', name: 'Write', arguments: { file_path: '/nonexistent/archive/report.docx', content: 'data' } };
+    const updateCall: ToolCall = { id: 'tu-1', name: 'task_update', arguments: { taskId: '1', status: 'blocked', blockedReason: 'Target directory does not exist' } };
+    messages = [
+      userMessage('建一个 1 步任务清单并把 report.docx 归档到 /nonexistent/archive/report.docx'),
+      assistantMessage('', [createCall]),
+      toolMessage([{ toolCallId: createCall.id, success: true, output: 'Task #1 created', metadata: { taskId: '1', task: { id: '1', subject: 'Archive report.docx', status: 'pending' } } }]),
+      assistantMessage('', [globCall]),
+      toolMessage([{ toolCallId: globCall.id, success: true, output: 'report.docx' }]),
+      assistantMessage('', [readCall]),
+      toolMessage([{ toolCallId: readCall.id, success: false, error: 'Binary file cannot be read directly' }]),
+      assistantMessage('', [writeCall]),
+      toolMessage([{ toolCallId: writeCall.id, success: false, error: 'ENOENT: no such file or directory' }]),
+      assistantMessage('', [updateCall]),
+      toolMessage([{ toolCallId: updateCall.id, success: true, output: 'Task #1 updated', metadata: { task: { id: '1', subject: 'Archive report.docx', status: 'blocked', blockedReason: 'Target directory does not exist' } } }]),
+      assistantMessage('无法写入目标目录，已将该步骤标记为阻塞。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('error');
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    expect(row?.status).toBe('failed');
+    expect(row?.completionMessage).toBeTruthy();
+    expect(row?.completionMessage).not.toMatch(/write_failed|outcome_not_done/);
+    expect(await terminalNotificationType()).toBe('task_failed');
+  });
+
+  it('1-step blocked task list after Read failure (without reaching Write) settles as error/failed via outcome_not_done', async () => {
+    const createCall: ToolCall = { id: 'tc-r1', name: 'task_create', arguments: { subject: 'Read missing report', description: 'Inspect report' } };
+    const readCall: ToolCall = { id: 'rd-r1', name: 'Read', arguments: { file_path: 'missing-report.docx' } };
+    const updateCall: ToolCall = { id: 'tu-r1', name: 'task_update', arguments: { taskId: '1', status: 'blocked', blockedReason: 'Source file is missing' } };
+    messages = [
+      userMessage('建一个 1 步任务清单读取 missing-report.docx'),
+      assistantMessage('', [createCall]),
+      toolMessage([{ toolCallId: createCall.id, success: true, output: 'Task #1 created', metadata: { taskId: '1', task: { id: '1', subject: 'Read missing report', status: 'pending' } } }]),
+      assistantMessage('', [readCall]),
+      toolMessage([{ toolCallId: readCall.id, success: false, error: 'ENOENT: missing-report.docx not found' }]),
+      assistantMessage('', [updateCall]),
+      toolMessage([{ toolCallId: updateCall.id, success: true, output: 'Task #1 updated', metadata: { task: { id: '1', subject: 'Read missing report', status: 'blocked', blockedReason: 'Source file is missing' } } }]),
+      assistantMessage('源文件不存在，任务已阻塞。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('error');
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    expect(row?.status).toBe('failed');
+    expect(await terminalNotificationType()).toBe('task_failed');
+  });
+
+  it('TaskManager batch tasks with all actionable tasks blocked (ignoring cancelled) settles as error/failed', async () => {
+    const patchCall: ToolCall = { id: 'tm-1', name: 'TaskManager', arguments: { action: 'patch' } };
+    messages = [
+      userMessage('更新任务列表'),
+      assistantMessage('', [patchCall]),
+      toolMessage([{
+        toolCallId: patchCall.id,
+        success: true,
+        output: 'Task plan patched',
+        metadata: {
+          tasks: [
+            { id: '1', subject: 'Archive report', status: 'blocked', blockedReason: 'Archive path unavailable' },
+            { id: '2', subject: 'Optional cleanup', status: 'cancelled' },
+          ],
+        },
+      }]),
+      assistantMessage('任务无法继续。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('error');
+    expect(background.getAllTasks().find((item) => item.sessionId === sessionId)?.status).toBe('failed');
+  });
+
+  it('deleted blocked task or task list with a completed step still settles completed', async () => {
+    const createCall: ToolCall = { id: 'tc-d1', name: 'task_create', arguments: { subject: 'Temp step', description: 'Temp' } };
+    const blockCall: ToolCall = { id: 'tu-d1', name: 'task_update', arguments: { taskId: '1', status: 'blocked' } };
+    const deleteCall: ToolCall = { id: 'tu-d2', name: 'task_update', arguments: { taskId: '1', status: 'deleted' } };
+    messages = [
+      userMessage('清理临时清单'),
+      assistantMessage('', [createCall]),
+      toolMessage([{ toolCallId: createCall.id, success: true, metadata: { taskId: '1', task: { id: '1', subject: 'Temp step', status: 'pending' } } }]),
+      assistantMessage('', [blockCall]),
+      toolMessage([{ toolCallId: blockCall.id, success: true, metadata: { task: { id: '1', subject: 'Temp step', status: 'blocked' } } }]),
+      assistantMessage('', [deleteCall]),
+      toolMessage([{ toolCallId: deleteCall.id, success: true, metadata: { deleted: true, taskId: '1' } }]),
+      assistantMessage('已清理完成。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(background.getAllTasks().find((item) => item.sessionId === sessionId)?.status).toBe('completed');
+  });
+
+  it.each([
+    'task_create',
+    'task_update',
+    'TaskManager',
+    'enter_plan_mode',
+    'exit_plan_mode',
+    'plan_update',
+    'Plan',
+    'PlanMode',
+    'findings_write',
+    'sleep_until',
+    'wake_on',
+    'wake_on_event',
+  ] as const)('write-level planning meta-tool %s succeeding after a failed Write does not clear write_failed', async (planningTool) => {
+    const writeCall: ToolCall = { id: 'w-fail', name: 'Write', arguments: { file_path: '/nonexistent/out.txt', content: 'x' } };
+    const planCall: ToolCall = { id: 'p-ok', name: planningTool, arguments: {} };
+    messages = [
+      userMessage('写入文件'),
+      assistantMessage('', [writeCall]),
+      toolMessage([{ toolCallId: writeCall.id, success: false, error: 'ENOENT' }]),
+      assistantMessage('', [planCall]),
+      toolMessage([{ toolCallId: planCall.id, success: true, output: 'ok' }]),
+      assistantMessage('写入失败。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('error');
+    expect(background.getAllTasks().find((item) => item.sessionId === sessionId)?.status).toBe('failed');
+  });
+
+  it('space_create succeeding after a failed Write still counts as a deliverable write', async () => {
+    const writeCall: ToolCall = { id: 'w-fail-sp', name: 'Write', arguments: { file_path: '/nonexistent/out.txt', content: 'x' } };
+    const spaceCall: ToolCall = { id: 'sp-ok', name: 'space_create', arguments: { name: 'Q4 Space' } };
+    messages = [
+      userMessage('新建一个 Space'),
+      assistantMessage('', [writeCall]),
+      toolMessage([{ toolCallId: writeCall.id, success: false, error: 'ENOENT' }]),
+      assistantMessage('', [spaceCall]),
+      toolMessage([{ toolCallId: spaceCall.id, success: true, output: 'Space created' }]),
+      assistantMessage('已创建 Space。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(background.getAllTasks().find((item) => item.sessionId === sessionId)?.status).toBe('completed');
+  });
+
+  it('incidental planning error during real work stays completed; failed checklist-only edit and user-denied planning still fail', async () => {
+    const readCall: ToolCall = { id: 'rd-ok', name: 'Read', arguments: { file_path: 'notes.txt' } };
+    const badUpdate: ToolCall = { id: 'tu-bad', name: 'task_update', arguments: { taskId: '999', status: 'completed' } };
+    messages = [
+      userMessage('帮我读一下 notes.txt 并回答问题'),
+      assistantMessage('', [readCall]),
+      toolMessage([{ toolCallId: readCall.id, success: true, output: 'Q4 notes' }]),
+      assistantMessage('', [badUpdate]),
+      toolMessage([{ toolCallId: badUpdate.id, success: false, error: 'Task #999 not found' }]),
+      assistantMessage('这是你的答案。'),
+    ];
+
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+
+    updateSession.mockClear();
+    const editOnlyFail: ToolCall = { id: 'tu-only-fail', name: 'task_update', arguments: { taskId: '999', status: 'completed' } };
+    messages = [
+      userMessage('把任务 #999 改成已完成'),
+      assistantMessage('', [editOnlyFail]),
+      toolMessage([{ toolCallId: editOnlyFail.id, success: false, error: 'Task #999 not found' }]),
+      assistantMessage('找不到任务 #999，未修改清单。'),
+    ];
+
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('error');
+
+    updateSession.mockClear();
+    const deniedUpdate: ToolCall = { id: 'tu-deny', name: 'task_update', arguments: { taskId: '1', status: 'completed' } };
+    messages = [
+      userMessage('更新任务'),
+      assistantMessage('', [deniedUpdate]),
+      toolMessage([{
+        toolCallId: deniedUpdate.id,
+        success: false,
+        error: 'Denied by user',
+        metadata: { hostReason: { code: HostReasonCode.PermissionDeniedByUser } },
+      }]),
+      assistantMessage('已停止。'),
+    ];
+
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('error');
+  });
+
+  it('read-only task_get on an old blocked task, partial multi-turn block, and mutating Bash success do not fail the turn', async () => {
+    // (1) Read-only task_get on an existing blocked task
+    const getCall: ToolCall = { id: 'tg-1', name: 'task_get', arguments: { taskId: '1' } };
+    messages = [
+      userMessage('看一下任务 #1 的状态'),
+      assistantMessage('', [getCall]),
+      toolMessage([{ toolCallId: getCall.id, success: true, metadata: { task: { id: '1', subject: 'Old task', status: 'blocked', blockedReason: 'Old error' } } }]),
+      assistantMessage('任务 #1 目前是阻塞状态。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+
+    // (2) Multi-turn task list: task #1 completed in earlier turn, task #2 blocked in current turn
+    updateSession.mockClear();
+    const create1: ToolCall = { id: 'c-t1', name: 'task_create', arguments: { subject: 'Step 1' } };
+    const done1: ToolCall = { id: 'u-t1', name: 'task_update', arguments: { taskId: '1', status: 'completed' } };
+    const create2: ToolCall = { id: 'c-t2', name: 'task_create', arguments: { subject: 'Step 2' } };
+    const block2: ToolCall = { id: 'u-t2', name: 'task_update', arguments: { taskId: '2', status: 'blocked' } };
+    messages = [
+      userMessage('做两步任务'),
+      assistantMessage('', [create1]),
+      toolMessage([{ toolCallId: create1.id, success: true, metadata: { task: { id: '1', subject: 'Step 1', status: 'pending' } } }]),
+      assistantMessage('', [done1]),
+      toolMessage([{ toolCallId: done1.id, success: true, metadata: { task: { id: '1', subject: 'Step 1', status: 'completed' } } }]),
+      assistantMessage('', [create2]),
+      toolMessage([{ toolCallId: create2.id, success: true, metadata: { task: { id: '2', subject: 'Step 2', status: 'pending' } } }]),
+      assistantMessage('第一步完成了。'),
+      userMessage('继续做第二步'),
+      assistantMessage('', [block2]),
+      toolMessage([{ toolCallId: block2.id, success: true, metadata: { task: { id: '2', subject: 'Step 2', status: 'blocked', blockedReason: 'Blocked on external input' } } }]),
+      assistantMessage('第二步阻塞，但第一步已完成。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+
+    // (3) Mutating Bash succeeded in this run -> deliverable progress prevents all-blocked override
+    updateSession.mockClear();
+    const bashCopy: ToolCall = { id: 'b-cp', name: 'Bash', arguments: { command: 'cp report.docx archive/report.docx' } };
+    const blockAfterBash: ToolCall = { id: 'u-b1', name: 'task_update', arguments: { taskId: '1', status: 'blocked' } };
+    messages = [
+      userMessage('复制文件'),
+      assistantMessage('', [bashCopy]),
+      toolMessage([{ toolCallId: bashCopy.id, success: true, output: '' }]),
+      assistantMessage('', [blockAfterBash]),
+      toolMessage([{ toolCallId: blockAfterBash.id, success: true, metadata: { task: { id: '1', subject: 'Archive', status: 'blocked', blockedReason: 'Follow-up step pending' } } }]),
+      assistantMessage('文件已复制。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+  });
+
+  it('editing title of an already-blocked task or patching another task cancelled settles completed', async () => {
+    const create1: ToolCall = { id: 'e-c1', name: 'task_create', arguments: { subject: 'Archive report' } };
+    const block1: ToolCall = { id: 'e-b1', name: 'task_update', arguments: { taskId: '1', status: 'blocked', blockedReason: 'Path missing' } };
+    const rename1: ToolCall = { id: 'e-r1', name: 'task_update', arguments: { taskId: '1', subject: 'Archive Q4 report' } };
+    messages = [
+      userMessage('归档报告'),
+      assistantMessage('', [create1]),
+      toolMessage([{ toolCallId: create1.id, success: true, metadata: { task: { id: '1', subject: 'Archive report', status: 'pending' } } }]),
+      assistantMessage('', [block1]),
+      toolMessage([{ toolCallId: block1.id, success: true, metadata: { task: { id: '1', subject: 'Archive report', status: 'blocked', blockedReason: 'Path missing' } } }]),
+      assistantMessage('已阻塞。'),
+      userMessage('把任务 #1 标题改成 Archive Q4 report'),
+      assistantMessage('', [rename1]),
+      toolMessage([{ toolCallId: rename1.id, success: true, metadata: { task: { id: '1', subject: 'Archive Q4 report', status: 'blocked', blockedReason: 'Path missing' } } }]),
+      assistantMessage('已更新标题。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+
+    updateSession.mockClear();
+    const create2: ToolCall = { id: 'e-c2', name: 'task_create', arguments: { subject: 'Optional cleanup' } };
+    const patchCancel2: ToolCall = { id: 'e-p2', name: 'TaskManager', arguments: { action: 'patch', tasks: [{ taskId: '2', status: 'cancelled' }] } };
+    messages = [
+      userMessage('归档报告'),
+      assistantMessage('', [create1]),
+      toolMessage([{ toolCallId: create1.id, success: true, metadata: { task: { id: '1', subject: 'Archive report', status: 'pending' } } }]),
+      assistantMessage('', [create2]),
+      toolMessage([{ toolCallId: create2.id, success: true, metadata: { task: { id: '2', subject: 'Optional cleanup', status: 'pending' } } }]),
+      assistantMessage('', [block1]),
+      toolMessage([{ toolCallId: block1.id, success: true, metadata: { task: { id: '1', subject: 'Archive report', status: 'blocked', blockedReason: 'Path missing' } } }]),
+      assistantMessage('第一步阻塞。'),
+      userMessage('取消第二步'),
+      assistantMessage('', [patchCancel2]),
+      toolMessage([{
+        toolCallId: patchCancel2.id,
+        success: true,
+        metadata: {
+          tasks: [
+            { id: '1', subject: 'Archive report', status: 'blocked', blockedReason: 'Path missing' },
+            { id: '2', subject: 'Optional cleanup', status: 'cancelled' },
+          ],
+        },
+      }]),
+      assistantMessage('已取消第二步。'),
+    ];
+    await persistTerminal();
+    expect(terminalUpdateStatus()).toBe('completed');
+  });
+
+  it('failed Read alongside failed task_update settles as error/failed and sends task_failed notification', async () => {
+    const failedRead: ToolCall = { id: 'rd-fail-1', name: 'Read', arguments: { file_path: 'missing.docx' } };
+    const failedUpdate: ToolCall = { id: 'tu-fail-1', name: 'task_update', arguments: { taskId: '999', status: 'blocked' } };
+    messages = [
+      userMessage('读取 missing.docx 并更新任务状态'),
+      assistantMessage('', [failedRead]),
+      toolMessage([{ toolCallId: failedRead.id, success: false, error: 'ENOENT: no such file or directory' }]),
+      assistantMessage('', [failedUpdate]),
+      toolMessage([{ toolCallId: failedUpdate.id, success: false, error: 'Task #999 not found' }]),
+      assistantMessage('文件不存在，任务状态更新也失败了。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('error');
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    expect(row?.status).toBe('failed');
+    expect(await terminalNotificationType()).toBe('task_failed');
+  });
+
+  it('failed Glob alongside failed task_update settles as error/failed and sends task_failed notification', async () => {
+    const failedGlob: ToolCall = { id: 'gb-fail-1', name: 'Glob', arguments: { pattern: '**/*.docx', path: '/nonexistent' } };
+    const failedUpdate: ToolCall = { id: 'tu-fail-2', name: 'task_update', arguments: { taskId: '999', status: 'blocked' } };
+    messages = [
+      userMessage('搜索文档并更新任务状态'),
+      assistantMessage('', [failedGlob]),
+      toolMessage([{ toolCallId: failedGlob.id, success: false, error: 'ENOENT: directory does not exist' }]),
+      assistantMessage('', [failedUpdate]),
+      toolMessage([{ toolCallId: failedUpdate.id, success: false, error: 'Task #999 not found' }]),
+      assistantMessage('目录不存在，任务状态更新也失败了。'),
+    ];
+
+    await settleMovedToBackground();
+
+    expect(terminalUpdateStatus()).toBe('error');
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    expect(row?.status).toBe('failed');
+    expect(await terminalNotificationType()).toBe('task_failed');
+  });
+
+  it('preannounced delegate_task hand-off settles completed even after the spawned task persists its meta prompt', async () => {
+    const call: ToolCall = { id: 'delegate-call-1', name: 'delegate_task', arguments: { title: 'Delete test file' } };
+    const preview = '我先把这项任务交给后台执行，完成后回到这里交付结果。';
+    messages = [
+      userMessage('帮我把 ~/Desktop/neo-test.txt 删掉'),
+      assistantMessage(preview, [call], {
+        backgroundTaskPreannounce: { text: preview, toolCallId: call.id },
+      }),
+      {
+        ...userMessage('执行删除 ~/Desktop/neo-test.txt'),
+        isMeta: true,
+        metadata: { relayedInput: { source: 'delegated-task', taskId: 'session-work-1', title: 'Delete test file' } },
+      },
+      toolMessage([{
+        toolCallId: call.id,
+        success: true,
+        output: '后台任务已开始。',
+        metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'session-work-1', shortName: '删文件', status: 'running' }] } },
+      }]),
+    ];
+
+    await persistTerminal();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId).map((entry) => entry.type)).not.toContain('task_failed');
+  });
+});
+
+describe('foreground Bash checks after removal', () => {
+  function afterRemoval(rm: string, check: string, error = 'No such file or directory') {
+    return resolveRunTerminalConclusion([
+      userMessage('删除两个缓存文件'),
+      assistantMessage('', [{ id: 'remove', name: 'Bash', arguments: { command: `${rm} /tmp/a.tmp ~/Neo-dev/b.tmp` } }]),
+      toolMessage([{ toolCallId: 'remove', success: true, output: '' }]),
+      assistantMessage('', [{ id: 'check', name: 'Bash', arguments: { command: check } }]),
+      toolMessage([{ toolCallId: 'check', success: false, error, metadata: { code: 'COMMAND_FAILED' } }]),
+      assistantMessage('两个缓存文件已删除。'),
+    ]);
+  }
+
+  it.each(['rm', 'rm -v'].flatMap((rm) => [
+      'ls -la /tmp/a.tmp ~/Neo-dev/b.tmp 2>&1',
+      'test -e ~/Neo-dev/b.tmp',
+      '[ -e ~/Neo-dev/b.tmp ]',
+      'stat -f %N ~/Neo-dev/b.tmp',
+    ].map((probe) => [rm, probe] as const)))('completes after %s then failed %s', (rm, probe) => {
+    expect(afterRemoval(rm, probe).status).toBe('completed');
+  });
+
+  it.each(['test -e /tmp/a.tmp', '[ -e ~/Neo-dev/b.tmp ]'])('accepts a silent false result from %s', (probe) => {
+    expect(afterRemoval('rm', probe, 'Command failed with exit code 1').status).toBe('completed');
+  });
+
+  it.each(['cp missing.txt archive/', 'ls -la $HOME/Neo-dev/b.tmp', 'stat ~/Neo-dev/b.tmp'])(
+    'keeps command_failed for unproven %s', (command) => {
+      expect(afterRemoval('rm', command)).toMatchObject({ status: 'error', detail: 'command_failed' });
+    },
+  );
+
+  it.each([
+    ['python gen.py', 'test -f out/report.pdf', 'Command failed with exit code 1'],
+    ['rm /tmp/a.tmp', 'test -e /tmp/other.tmp', 'Command failed with exit code 1'],
+    ['rm /tmp/a.tmp', 'test -e /tmp/a.tmp', 'Command failed with exit code 2'],
+    ['rm /tmp/a.tmp', 'ls /tmp/a.tmp', 'Permission denied'],
+    ['rm /tmp/a.tmp', 'ls /tmp/a.tmp; cat /tmp/a.tmp', 'No such file or directory'],
+  ])('retains command_failed after %s then %s (%s)', (command, check, error) => {
+    expect(resolveRunTerminalConclusion([
+      userMessage('检查文件'),
+      assistantMessage('', [{ id: 'first', name: 'Bash', arguments: { command } }]),
+      toolMessage([{ toolCallId: 'first', success: true }]),
+      assistantMessage('', [{ id: 'check', name: 'Bash', arguments: { command: check } }]),
+      toolMessage([{ toolCallId: 'check', success: false, error, metadata: { code: 'COMMAND_FAILED' } }]),
+      assistantMessage('__NEO_TASK_OUTCOME__{"status":"done"}\n已完成。'),
+    ])).toMatchObject({ status: 'error', detail: 'command_failed' });
+  });
+
+  it('keeps command_failed without earlier progress', () => {
+    expect(resolveRunTerminalConclusion(failedShellMessages())).toMatchObject({ status: 'error', detail: 'command_failed' });
   });
 });

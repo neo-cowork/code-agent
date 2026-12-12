@@ -199,6 +199,34 @@ export const VOICE_INTERRUPT_SUBSTANTIVE_SPEECH_MS = 700;
  */
 export const VOICE_FALSE_INTERRUPTION_TIMEOUT_MS = 2_000;
 
+/**
+ * 反悔窗从用户停口才起算；上游漏发 speech_stopped 时，从最后一次出字（partial）起
+ * 最多再停这么久就恢复，免得旧回答一直停着。
+ */
+export const VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS = 15_000;
+
+/**
+ * 有人插话时先把助手播放压到这个音量，不停播；Host 判出是打断（hold）才真停。
+ * 电视、跟家人说话这类不冲助手来的声音，判官要 1.5～2 秒才落定，停播会留下一段空白（2026-12-12 林晨拍板改压低）。
+ */
+export const VOICE_INTERJECTION_DUCK_GAIN = 0.25;
+
+/** 压低/恢复音量的过渡时间常数（秒），避免音量突变出爆音。 */
+export const VOICE_INTERJECTION_DUCK_TIME_CONSTANT_S = 0.05;
+
+/**
+ * 压低音量的兜底：用户停口后这么久还没收到 Host 的判定，renderer 自己恢复原音量。
+ * 判定要等 final 转写（约 0.5 秒）+ 判官（上限 VOICE_INTERRUPT_JEV_TIMEOUT_MS 1.5 秒），留 1.5 秒余量。
+ * 没收到停口时按 VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS 从最后一次出字起算。
+ */
+export const VOICE_INTERJECTION_DECISION_TIMEOUT_MS = 3_500;
+
+/**
+ * 插话判官（Jev）等待上限。判官判的时候助手播放在 renderer 被压低音量，等太久插话的人会一直听到它小声在说；
+ * 超时就按规则层结论走。实测单次 200–400ms，冷启动 1.2–1.5s。
+ */
+export const VOICE_INTERRUPT_JEV_TIMEOUT_MS = 1_500;
+
 /** 上行麦克风采样率（Hz），厂商要求 16k 单声道 PCM16。 */
 export const VOICE_UPSTREAM_SAMPLE_RATE = 16_000;
 
@@ -531,11 +559,13 @@ export const VOICEPRINT_MODEL_FILE = 'campplus-zh-cn-16k-common.onnx';
 /**
  * CAM++ zh-cn ONNX（3D-Speaker 官方模型的 sherpa-onnx 导出件，fp32 27MB）。
  * URL/SHA256 成对钉死；换模型两个一起换。真机核过：SHA256 与下载件一致。
+ * 上游 2026-11-19 在同一 release 下重传了这个文件（28,281,139 字节），旧哈希从此对不上、
+ * 设置页下载必失败；新哈希与 GitHub release asset 的 digest 一致。
  */
 export const VOICEPRINT_MODEL_URL =
   'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx';
 export const VOICEPRINT_MODEL_SHA256 =
-  'f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11';
+  'e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25';
 
 /** Renderer→Host 媒体面 WS 路径。 */
 export const VOICE_STREAM_WS_PATH = '/api/voice/stream';

@@ -5,6 +5,8 @@ import { resolveSkillName } from '@shared/resolveSkillName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { agentRoleLabel } from './agentRoleLabel';
+import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
+import { toolStepPhraseZh } from '../i18n/toolStepPhraseCopy';
 // ============================================================================
 // humanizeToolStep — 把工具调用（工具名 + 参数）合成一句人话步骤文案
 // 消费方：ToolStepGroup 的步骤行主文案 + ToolHeader。原工具名/参数继续留在展开详情
@@ -325,7 +327,7 @@ function catalogConnectorStepPhrase(name: string, status: ToolStepStatus, langua
   if (!phrase) return undefined;
   const lowered = `${phrase.charAt(0).toLowerCase()}${phrase.slice(1)}`;
   if (language === 'en') return status === 'pending-approval' ? `Request to ${lowered}` : status === 'failed' ? `Could not ${lowered}` : phrase;
-  return status === 'pending-approval' ? `请求${phrase}` : status === 'failed' ? `${phrase}未成功` : phrase;
+  return status === 'pending-approval' ? toolStepPhraseZh.connectorRequest(phrase) : status === 'failed' ? toolStepPhraseZh.connectorFailed(phrase) : phrase;
 }
 
 // 失败/中断行统一改成「准备做什么」的意图式。中文不能裸删任意一个「了」：
@@ -356,7 +358,7 @@ const EN_COMPLETED_PREFIX_TO_INTENT = new Map<string, string>([
 function toCompletedConnectorAction(action: string, t: Translations): string {
   if (CJK_PATTERN.test(t.toolStepHumanize.writeFallback)) {
     const verb = Array.from(action).slice(0, 2).join('');
-    return verb ? `${verb}了${action.slice(verb.length)}` : action;
+    return verb ? toolStepPhraseZh.connectorCompleted(verb, action.slice(verb.length)) : action;
   }
   const capitalized = action.charAt(0).toUpperCase() + action.slice(1);
   for (const [completed, intent] of EN_COMPLETED_PREFIX_TO_INTENT) {
@@ -472,21 +474,9 @@ export function usableBashDescription(
   return text;
 }
 
-/**
- * 把单个工具调用合成一句步骤人话。模型自写的 shortDescription（产品视角语义标签）
- * 优先级最高——比机械模板更贴近"在干什么"；没有（或语种与界面不一致）时按工具
- * 类目落到对应模板。
- *
- * 未识别工具兜底先走统一的人话工具名（连接器映射优先、开发短名其次），再放进主行；
- * 纯占位文案在失败时没有信息量。例外只有 isInternalStreamTool 命中的纯内部动作
- * （ToolSearch 这类），它们的主行仍不暴露内部名（只在展开明细次级小字）。
- *
- * status 缺失时回落 completed，与旧调用方同形；待审批、进行中、失败均只读对应词表，
- * 不允许自由描述或完成时模板穿透到未完成态。
- */
 /** Read only the successful, model-visible receipt; never expose bookkeeping or args. */
 export function parseDelegateSessionReceipt(result?: { success?: boolean; output?: unknown }): {
-  target?: string; reused: boolean; queuedAhead?: number;
+  target?: string; reused: boolean; queuedAhead?: number; cloudQueuePosition?: number; awaitingStart?: boolean;
 } | undefined {
   if (result?.success !== true || typeof result.output !== 'string') return undefined;
   try {
@@ -499,6 +489,9 @@ export function parseDelegateSessionReceipt(result?: { success?: boolean; output
     return {
       target: typeof receipt.target === 'string' ? takePreview(receipt.target) || undefined : undefined,
       reused: receipt.reused === true,
+      awaitingStart: receipt.awaitingStart === true,
+      cloudQueuePosition: typeof receipt.cloudQueuePosition === 'number' && Number.isSafeInteger(receipt.cloudQueuePosition)
+        && receipt.cloudQueuePosition > 0 ? receipt.cloudQueuePosition : undefined,
       queuedAhead: typeof receipt.queuedAhead === 'number' && Number.isFinite(receipt.queuedAhead)
         && receipt.queuedAhead >= 0 ? receipt.queuedAhead : undefined,
     };
@@ -507,17 +500,14 @@ export function parseDelegateSessionReceipt(result?: { success?: boolean; output
   }
 }
 
-/**
- * A handed-off ExcelAutomate write reads as the write itself once the background task it went to
- * finished and recorded that very workbook among its outputs. Until then, or when the task wrote
- * something else, the row keeps saying it was handed off.
- */
+/** Only show a completed write when the finished task recorded the requested workbook. */
 function handedOffExcelWriteDone(name: string, args: Record<string, unknown> | undefined, task: HandoffTaskOutcome | undefined): boolean {
   if (name !== 'ExcelAutomate' || classifyToolCall(name, args) !== 'write' || task?.status !== 'completed') return false;
   const target = excelFileName(args ?? {});
   return Boolean(target) && task.outputRefs.some((ref) => ref.path?.split(/[\\/]/).filter(Boolean).pop() === target);
 }
 
+/** 优先使用同语种的产品描述，按状态选模板；未识别工具用人话名，内部动作不暴露原名。 */
 export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): string {
   const t = args[2];
   const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
@@ -568,6 +558,7 @@ function buildToolStep(
 ): string {
   // Both an observed reply and a sent reply can complete this step.
   if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
+  if (SELF_WAKE_TOOL_NAMES.has(name)) return selfWakeStepSentence(name, args, t, status);
   // ponytail: 只认 pattern 恰好是单个 U+FFFD（替换字符）这一种形状——搜「文档里有没有乱码」
   // 是目前唯一会这么调的用法，写成规则集反而要先编出一批还不存在的用法。天花板：出现第二种
   // 「按字符类排查」的搜索（控制字符、零宽空格）时，换成一张 pattern → 文案的小表。
@@ -589,6 +580,23 @@ function buildToolStep(
     return status === 'completed'
       ? t.toolStepHumanize.declared[stepLabel]
       : t.toolStepHumanize.statusForms[status].declared[stepLabel];
+  }
+
+  // Stored and live rows can carry an English host default with a Chinese query.
+  // The query's script must not make that English sentence eligible as a zh title.
+  if (status === 'completed' && !matchesUiScript('Search in files', t)) {
+    if (name === 'Glob' && /^(?:Find files(?: matching .+)?)$/s.test(shortDescription ?? '')) {
+      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(firstString(args ?? {}, ['pattern']) ?? '')?.[1];
+      return extension
+        ? t.automationPresentation.findExtension.replace('{extension}', extension)
+        : t.automationPresentation.browseFiles;
+    }
+    if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
+      const query = firstString(args ?? {}, ['pattern', 'query']);
+      return query
+        ? t.toolStepHumanize.search.replace('{query}', () => query)
+        : t.toolStepHumanize.searchFallback;
+    }
   }
 
   if (toolKind === 'search') {
@@ -723,7 +731,7 @@ function buildToolStep(
         if (parallelEntries.length === 1) {
           if (labels[0]) return h.subagentSpawn.replace('{description}', labels[0]);
         } else if (labels.length > 0) {
-          const shown = labels.slice(0, 3).join(CJK_PATTERN.test(h.writeFallback) ? '、' : ', ');
+          const shown = labels.slice(0, 3).join(t.punctuation.listSeparator);
           const names = labels.length > 3 ? `${shown}…` : shown;
           return h.subagentSpawnParallel
             .replace('{count}', String(parallelEntries.length))

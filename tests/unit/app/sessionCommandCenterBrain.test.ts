@@ -32,6 +32,7 @@ vi.mock('../../../src/host/services/core/configService', async (importOriginal) 
 
 import {
   getSessionCommandCenterBrainContextForPrompt,
+  getSessionCommandCenterTurnRulesForPrompt,
   getTextForegroundToolNamesForPrompt,
   withSessionCommandCenterBrain,
   resolveForegroundBrainTurnBudget,
@@ -731,5 +732,50 @@ describe('带图片附件的前台文字轮', () => {
     expect(noImage.allowedToolNames).not.toContain('image_analyze');
     expect(withSessionCommandCenterBrain(undefined, prompt, { attachments: [image], model: vision }).allowedToolNames)
       .toEqual(noImage.allowedToolNames);
+  });
+});
+
+describe('自由文本跨时区定时任务路由（N-FIX-CRON-FREE-TEXT-SCHEDULE-ROUTING）', () => {
+  it.each([
+    '每天北京时间晚上 9 点提醒我整理周报',
+    '每晚北京时间 9 点提醒我整理周报',
+    'every night at 9pm Beijing time remind me to organize my weekly report',
+  ])('直达 schedule_task 并收起 delegate_task，同时预载与回合规则同步：%s', async (prompt) => {
+    const { getDeferredToolsToPreloadForTurn } = await import('../../../src/host/agent/runtime/contextAssembly/deferredToolPreload');
+    const { TurnState } = await import('../../../src/host/agent/runtime/turnState');
+
+    const face = getTextForegroundToolNamesForPrompt(prompt);
+    expect(face).toContain('schedule_task');
+    expect(face).not.toContain('delegate_task');
+    expect(face).not.toContain('Bash');
+    expect(face).not.toContain('ToolSearch');
+
+    const desktop = withSessionCommandCenterBrain(undefined, prompt);
+    expect(desktop.allowedToolNames).toEqual(face);
+
+    const preloaded = getDeferredToolsToPreloadForTurn({
+      enableToolDeferredLoading: true,
+      messages: [{ id: 'u', role: 'user', content: prompt, timestamp: 1 }],
+      turn: TurnState.forTest(),
+    });
+    expect(preloaded).toContain('schedule_task');
+
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+    expect(rules).toContain('<schedule_task_draft>');
+    expect(rules).toContain('北京时间');
+    expect(rules).toContain('纽约时间');
+    expect(rules).toContain('周期提醒');
+  });
+
+  it('非新建类请求与明确点名 CLI/代码/故障排查时保留 delegate_task', () => {
+    for (const prompt of [
+      'how do I create a scheduled task in Neo?',
+      'the daily auto backup failed, check the log',
+      '查看每天的提醒事项',
+      'remind me tomorrow 3pm to call Mr Wang',
+      '用 Bash 每天定时运行 backup.sh',
+    ]) {
+      expect(getTextForegroundToolNamesForPrompt(prompt), prompt).toContain('delegate_task');
+    }
   });
 });

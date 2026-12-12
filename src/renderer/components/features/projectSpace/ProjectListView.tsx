@@ -28,6 +28,7 @@ import { pickNativeDirectory } from '../../../services/tauriPluginFacade';
 import { toast } from '../../../hooks/useToast';
 import { deriveProjectActivityStatus, type ProjectActivityStatus } from './projectSpaceData';
 import { useI18n } from '../../../hooks/useI18n';
+import { getProjectDisplayName } from '../../../utils/projectDisplayName';
 import { formatRelativeTime } from '../../../utils/i18nTime';
 import { Badge } from '../../primitives/Badge';
 import { SecondaryButton } from '../../primitives/Button';
@@ -94,11 +95,11 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
         setProjects([]);
         setLoadFailed(true);
       });
-    // 已归档的空间默认不在主列表里，单独取一次（includeArchived）供「已归档」视图用
-    listProjectsWithActivity(true, true)
+    // 已归档的项目/空间默认不在主列表里，单独取一次（includeArchived）供「已归档」视图用
+    listProjectsWithActivity(true, false)
       .then((list) => {
         if (request !== listRequest.current) return;
-        setArchivedProjects(list.filter((item) => item.status === 'archived'));
+        setArchivedProjects(list.filter((item) => item.status === 'archived' && item.id !== UNSORTED_PROJECT_ID));
       })
       .catch(() => {
         if (request !== listRequest.current) return;
@@ -287,7 +288,7 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
               <FolderKanban className="h-4 w-4 flex-shrink-0 text-zinc-500" />
               <span className="min-w-0 flex-1">
                 <span className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-sm text-zinc-200 group-hover:text-zinc-100">{project.name}</span>
+                  <span className="truncate text-sm text-zinc-200 group-hover:text-zinc-100">{getProjectDisplayName(project, t)}</span>
                   {project.cloudProjectId ? (
                     <Badge className="border-badge-accent/30 bg-violet-500/10 text-[11px] text-badge-accent" data-testid={`project-space-cloud-badge-${project.id}`}>
                       {ps.cloudBadge}

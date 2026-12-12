@@ -1,16 +1,44 @@
 import React from 'react';
-import type { AudioCaptureMissingPrerequisiteCode, AudioCaptureMode } from '@shared/contract/audioCapture';
-import { GhostButton } from '../../../primitives/Button';
+import type {
+  AudioCaptureMissingPrerequisiteCode,
+  AudioCaptureMode,
+  AudioCapturePrepareFailureReason,
+  AudioCapturePrepareStep,
+} from '@shared/contract/audioCapture';
+import { GhostButton, SecondaryButton } from '../../../primitives/Button';
+import { interpolate } from '../../../../i18n/interpolate';
 import type { AudioCaptureStatus } from '../../../../services/nativeDesktop';
 
 interface AudioReadinessText {
   recorderMissing: string;
+  recorderMissingRetry: string;
+  recorderMissingManual: string;
   systemAudioHelperMissing: string;
   transcriptionEngineMissing: string;
+  transcriptionEngineMissingRetry: string;
+  transcriptionEngineMissingManual: string;
+  transcriptionEngineMissingManualRecordingBlocked: string;
   transcriptionModelMissing: string;
+  transcriptionModelMissingRetry: string;
+  transcriptionModelMissingManual: string;
+  transcriptionModelMissingManualRecordingBlocked: string;
   voiceDetectionMissing: string;
   voiceDetectionUnsupported: string;
   recheck: string;
+  prepare: string;
+  preparing: string;
+  retry: string;
+  prepareFailedTemplate: string;
+  prepareStepRecorder: string;
+  prepareStepTranscriptionEngine: string;
+  prepareStepTranscriptionModel: string;
+  prepareReasonMissingBundled: string;
+  prepareReasonOsTooOld: string;
+  prepareReasonAssetUnavailable: string;
+  prepareReasonChecksumMismatch: string;
+  prepareReasonDiskFull: string;
+  prepareReasonPermissionDenied: string;
+  prepareReasonDownloadFailed: string;
 }
 
 const KNOWN_CODES: ReadonlySet<AudioCaptureMissingPrerequisiteCode> = new Set([
@@ -20,6 +48,12 @@ const KNOWN_CODES: ReadonlySet<AudioCaptureMissingPrerequisiteCode> = new Set([
   'transcription_model_missing',
   'voice_detection_missing',
   'voice_detection_unsupported',
+]);
+
+const PREPARABLE_CODES: ReadonlySet<AudioCaptureMissingPrerequisiteCode> = new Set([
+  'recorder_missing',
+  'transcription_engine_missing',
+  'transcription_model_missing',
 ]);
 
 export function isAudioPrerequisiteCode(value: string): value is AudioCaptureMissingPrerequisiteCode {
@@ -87,16 +121,29 @@ function computeMissingAudioPrerequisites(
   return codes;
 }
 
-function messageForCode(code: AudioCaptureMissingPrerequisiteCode, text: AudioReadinessText): string {
+function messageForCode(
+  code: AudioCaptureMissingPrerequisiteCode,
+  text: AudioReadinessText,
+  useManualCopy: boolean,
+  useRetryCopy: boolean,
+  recordingBlocked: boolean,
+): string {
   switch (code) {
     case 'recorder_missing':
-      return text.recorderMissing;
+      if (useManualCopy) return text.recorderMissingManual;
+      return useRetryCopy ? text.recorderMissingRetry : text.recorderMissing;
     case 'system_audio_helper_missing':
       return text.systemAudioHelperMissing;
     case 'transcription_engine_missing':
-      return text.transcriptionEngineMissing;
+      if (useManualCopy) {
+        return recordingBlocked ? text.transcriptionEngineMissingManualRecordingBlocked : text.transcriptionEngineMissingManual;
+      }
+      return useRetryCopy ? text.transcriptionEngineMissingRetry : text.transcriptionEngineMissing;
     case 'transcription_model_missing':
-      return text.transcriptionModelMissing;
+      if (useManualCopy) {
+        return recordingBlocked ? text.transcriptionModelMissingManualRecordingBlocked : text.transcriptionModelMissingManual;
+      }
+      return useRetryCopy ? text.transcriptionModelMissingRetry : text.transcriptionModelMissing;
     case 'voice_detection_missing':
       return text.voiceDetectionMissing;
     case 'voice_detection_unsupported':
@@ -104,30 +151,84 @@ function messageForCode(code: AudioCaptureMissingPrerequisiteCode, text: AudioRe
   }
 }
 
+function formatPrepareFailure(
+  failure: { step: AudioCapturePrepareStep; reason: AudioCapturePrepareFailureReason },
+  text: AudioReadinessText,
+): string {
+  const step = failure.step === 'recorder'
+    ? text.prepareStepRecorder
+    : failure.step === 'transcription_engine'
+      ? text.prepareStepTranscriptionEngine
+      : text.prepareStepTranscriptionModel;
+  const reason = (() => {
+    switch (failure.reason) {
+      case 'missing_bundled':
+        return text.prepareReasonMissingBundled;
+      case 'os_too_old':
+        return text.prepareReasonOsTooOld;
+      case 'asset_unavailable':
+        return text.prepareReasonAssetUnavailable;
+      case 'checksum_mismatch':
+        return text.prepareReasonChecksumMismatch;
+      case 'disk_full':
+        return text.prepareReasonDiskFull;
+      case 'permission_denied':
+        return text.prepareReasonPermissionDenied;
+      case 'download_failed':
+        return text.prepareReasonDownloadFailed;
+    }
+  })();
+  return interpolate(text.prepareFailedTemplate, { step, reason });
+}
+
 export const NativeDesktopEmptyView: React.FC<{
-  emptyDay: boolean;
+  message: string;
   icon: React.ReactNode;
-  text: { emptyDay: string; emptyHour: string };
-}> = ({ emptyDay, icon, text }) => {
+}> = ({ message, icon }) => {
   return (
     <div className="flex items-center justify-center h-full text-zinc-600">
       <div className="text-center">
         {icon}
-        <div className="text-sm">{emptyDay ? text.emptyDay : text.emptyHour}</div>
+        <div className="text-sm">{message}</div>
       </div>
     </div>
   );
 };
 
+export function getAudioCaptureReadiness(
+  status: AudioCaptureStatus | null,
+  mode: AudioCaptureMode,
+  failedCode?: AudioCaptureMissingPrerequisiteCode | null,
+) {
+  const missing = computeMissingAudioPrerequisites(status, mode, failedCode);
+  const intelUnsupported =
+    status?.prerequisites?.oneClickPrepareSupported === false
+    || status?.prerequisites?.voiceDetection === 'unsupported'
+    || missing.includes('voice_detection_unsupported');
+
+  const displayMissing = !status?.capturing && intelUnsupported && !missing.includes('voice_detection_unsupported')
+    ? [...missing, 'voice_detection_unsupported' as const]
+    : missing;
+
+  const recordingBlocked = missing.includes('recorder_missing');
+  return { displayMissing, intelUnsupported, recordingBlocked };
+}
+
 export const AudioCaptureReadinessLine: React.FC<{
-  status: AudioCaptureStatus | null;
-  mode: AudioCaptureMode;
-  failedCode?: AudioCaptureMissingPrerequisiteCode | null;
+  readiness: ReturnType<typeof getAudioCaptureReadiness>;
+  prepareFailure?: { step: AudioCapturePrepareStep; reason: AudioCapturePrepareFailureReason } | null;
+  preparing?: boolean;
   text: AudioReadinessText;
   onRecheck: () => void;
-}> = ({ status, mode, failedCode, text, onRecheck }) => {
-  const missing = computeMissingAudioPrerequisites(status, mode, failedCode);
-  if (missing.length === 0) return null;
+  onPrepare?: () => void;
+}> = ({ readiness, prepareFailure, preparing = false, text, onRecheck, onPrepare }) => {
+  const { displayMissing, intelUnsupported, recordingBlocked } = readiness;
+  const activeFailure = intelUnsupported ? null : (prepareFailure ?? null);
+  if (displayMissing.length === 0 && !activeFailure) return null;
+
+  const showPrepareButton = !intelUnsupported && Boolean(onPrepare) && (
+    Boolean(activeFailure) || displayMissing.some((code) => PREPARABLE_CODES.has(code))
+  );
 
   return (
     <div
@@ -135,15 +236,39 @@ export const AudioCaptureReadinessLine: React.FC<{
       className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-zinc-800/50 px-5 py-1.5 text-[11px] text-badge-warning shrink-0"
     >
       <div className="flex flex-col gap-0.5">
-        {missing.map((code) => (
+        {displayMissing.map((code) => (
           <span key={code} data-prerequisite-code={code}>
-            {messageForCode(code, text)}
+            {messageForCode(code, text, intelUnsupported, Boolean(activeFailure), recordingBlocked)}
           </span>
         ))}
+        {activeFailure ? (
+          <span
+            data-testid="audio-capture-prepare-failure"
+            data-prepare-step={activeFailure.step}
+            data-prepare-reason={activeFailure.reason}
+            className="text-badge-danger"
+          >
+            {formatPrepareFailure(activeFailure, text)}
+          </span>
+        ) : null}
       </div>
-      <GhostButton type="button" size="sm" onClick={onRecheck}>
-        {text.recheck}
-      </GhostButton>
+      <div className="flex items-center gap-2 shrink-0">
+        {showPrepareButton ? (
+          <SecondaryButton
+            type="button"
+            size="sm"
+            data-testid="audio-capture-prepare-btn"
+            loading={preparing}
+            disabled={preparing}
+            onClick={onPrepare}
+          >
+            {preparing ? text.preparing : activeFailure ? text.retry : text.prepare}
+          </SecondaryButton>
+        ) : null}
+        <GhostButton type="button" size="sm" disabled={preparing} onClick={onRecheck}>
+          {text.recheck}
+        </GhostButton>
+      </div>
     </div>
   );
 };
