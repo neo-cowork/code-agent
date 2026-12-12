@@ -55,7 +55,7 @@ interface CloudRunRuntimeDeps {
   executeChannelRun?: (record: CloudRunRecord) => Promise<void>;
   canPromoteChannelRun?: (record: CloudRunRecord, readyAccountId?: string) => boolean;
   onChannelReady?: (listener: (accountId: string) => void) => void;
-  /** A channel row the startup sweep interrupted; the channel wiring re-admits it once its channel is back. */
+  /** A channel row the startup sweep interrupted; the channel wiring reclaims it once its channel is back. */
   onChannelRunInterrupted?: (record: CloudRunRecord) => void;
   /**
    * ADR-081/087 S4B：manual 云端轮准入后给会话打「跑过云」粘性标记（永不清理）。

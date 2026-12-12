@@ -8,8 +8,8 @@
 // - ④ 账号未就绪：恰一条白话回复，本地什么都不跑，账本无行。
 // - r1-A 语音消息：转写块必须拼进云端轮次的 prompt（与桌面路径同形）。
 // - r1-B/r1-C 恢复路径重新准入同一行，占用同一配额，执行结果回写账本。
-// - 重启打断的通道轮：通道重连后由账本用原投递键重新准入并补跑；与平台重推先认领者执行，
-//   另一条看到行已被认领即退让；补跑同样占配额；提升轮认领消息，重推不再触发忙碌提示。
+// - 重启打断的通道轮：通道重连后由账本按 run ID 认领并补跑（与平台重推同一次认领，先认领者执行，
+//   另一条看到行已被认领即退让）；补跑占配额、不等登录复核；提升轮认领消息，重推不再触发忙碌提示。
 // ============================================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
@@ -808,7 +808,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     expect(sent(buildChannelAckText('zh-CN', next.content))).toHaveLength(1);
   });
 
-  it('re-admits a turn the restart interrupted once its channel is back and answers it exactly once', async () => {
+  it('reclaims a turn the restart interrupted once its channel is back and answers it exactly once', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const message = createMessage('restarted', 'om_restarted');
     const runId = seedRunningTurn(message, 'existing-channel-session');
@@ -845,7 +845,23 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     ]);
   });
 
-  it('re-admits restart-interrupted turns within the two slots, ahead of a delivery still queued', async () => {
+  it('re-runs a restart-interrupted turn before the restored Neo session is verified again', async () => {
+    const message = createMessage('unverified', 'om_unverified');
+    const runId = seedRunningTurn(message, 'unverified-session');
+    await initializeRestartedBridge();
+    await sweepWithChannelDown();
+    // After a restart the cached session stays unverified until its profile fetch returns.
+    accountId = null;
+
+    reconnect();
+    await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
+    expect(transitionsFor(runId)).toEqual(['interrupted', 'running', 'succeeded']);
+    expect(allTurns()).toHaveLength(1);
+    expect(sent('reply:hello from unverified')).toHaveLength(1);
+    expect(cloudRunRows(db)).toHaveLength(1);
+  });
+
+  it('reclaims restart-interrupted turns within the two slots, ahead of a delivery still queued', async () => {
     const occupantA = createMessage('chat-occupant-a', 'om_occupant_a');
     const occupantB = createMessage('chat-occupant-b', 'om_occupant_b');
     const runA = seedRunningTurn(occupantA, 'session-occupant-a');
@@ -893,6 +909,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     await sweepWithChannelDown();
     const rowsBefore = cloudRunRows(db).length;
     const admit = vi.spyOn(ledger, 'admit');
+    const reclaim = vi.spyOn(ledger, 'reclaimChannelRun');
 
     // The SDK reports connected before the manager registered the channel: the re-run stays pending.
     channelEvents.emit('account_status_change', 'account-1', 'connected');
@@ -907,8 +924,9 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     reconnect();
     await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));
     await vi.runOnlyPendingTimersAsync();
-    // The re-run's re-admission found the row already claimed and did not start a turn of its own.
-    expect(admit.mock.results.map(({ value }) => value.duplicate)).toEqual([false, true]);
+    // The re-run's reclaim found the row already claimed and did not start a turn of its own.
+    expect(reclaim.mock.results.map(({ value }) => value)).toEqual([null]);
+    expect(admit).toHaveBeenCalledOnce();
     expect(transitionsFor(runId)).toEqual(['interrupted', 'running', 'queued', 'running', 'succeeded']);
     expect(allTurns()).toHaveLength(1);
     expect(sendText.mock.calls.filter(([content]) => content.startsWith('reply:'))).toEqual([['reply:hello from retry-first']]);
@@ -925,6 +943,7 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     await sweepWithChannelDown();
     const rowsBefore = cloudRunRows(db).length;
     const admit = vi.spyOn(ledger, 'admit');
+    const reclaim = vi.spyOn(ledger, 'reclaimChannelRun');
     const finishReply = holdSubstantiveReply();
 
     // The retry arrives as the channel comes up; its admission waits out the ingress debounce.
@@ -933,9 +952,10 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     await vi.waitFor(() => expect(allTurns()).toHaveLength(1));
     expect(ledger.getRun(runId)?.state).toBe('running');
     await vi.runOnlyPendingTimersAsync();
-    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledOnce());
     // The re-run reclaimed the row first; the retry's admission saw it claimed.
-    expect(admit.mock.results.map(({ value }) => value.duplicate)).toEqual([false, true]);
+    expect(reclaim.mock.results.map(({ value }) => value?.state)).toEqual(['running']);
+    expect(admit.mock.results.map(({ value }) => value.duplicate)).toEqual([true]);
 
     finishReply();
     await vi.waitFor(() => expect(ledger.getRun(runId)?.state).toBe('succeeded'));

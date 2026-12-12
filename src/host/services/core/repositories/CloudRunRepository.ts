@@ -87,6 +87,12 @@ function rowToRecord(row: SQLiteRow): CloudRunRecord {
   };
 }
 
+/** A channel row that never ran a turn and has no cancellation can be reclaimed (ADR-087 delivery key). */
+function isReclaimableChannelRun(record: CloudRunRecord): boolean {
+  return record.trigger === 'channel' && record.executionRunId === null && record.cancelRequestedAt === null
+    && (record.state === 'interrupted' || record.state === 'abandoned');
+}
+
 function rowToTransition(row: SQLiteRow): CloudRunTransitionRecord {
   return {
     seq: Number(row.seq),
@@ -131,7 +137,6 @@ export class CloudRunRepository {
     reclaimTransition?: CloudRunTransitionRecord;
   } {
     const admit = this.db.transaction(() => {
-      let reclaim: CloudRunRecord | undefined;
       // Channel delivery identity takes precedence over the client message key.
       if (input.channelDeliveryId) {
         const channelExisting = this.db.prepare(
@@ -140,53 +145,82 @@ export class CloudRunRepository {
         ).get(input.accountId, input.channelDeliveryId) as SQLiteRow | undefined;
         if (channelExisting) {
           const existing = rowToRecord(channelExisting);
-          if (input.trigger !== 'channel' || existing.trigger !== 'channel'
-            || existing.executionRunId !== null || existing.cancelRequestedAt !== null
-            || (existing.state !== 'interrupted' && existing.state !== 'abandoned')) {
+          if (input.trigger !== 'channel' || !isReclaimableChannelRun(existing)) {
             return { record: existing, duplicate: true };
           }
-          reclaim = existing;
+          return { ...this.reclaimInTransaction(existing, input.maxInFlight, input.now), duplicate: false };
         }
       }
-      if (!reclaim && input.clientMessageId) {
+      if (input.clientMessageId) {
         const existing = this.findByClientMessage(input.accountId, input.sessionId, input.clientMessageId);
         if (existing) return { record: existing, duplicate: true };
       }
-      const inFlight = this.countInFlight(input.accountId);
-      const sessionConflict = this.db.prepare(
-        `SELECT 1 FROM cloud_runs
-         WHERE account_id = ? AND session_id = ?
-           AND state IN ('queued', 'running', 'waiting-approval', 'waiting-reconnect')
-         LIMIT 1`,
-      ).get(input.accountId, reclaim?.sessionId ?? input.sessionId);
-      const state: CloudRunState = inFlight < input.maxInFlight && !sessionConflict ? 'running' : 'queued';
-      const sequence = this.db.prepare(
-        'SELECT COALESCE(MAX(enqueued_seq), 0) + 1 AS next_seq FROM cloud_runs WHERE account_id = ?',
-      ).get(input.accountId) as SQLiteRow;
-      if (reclaim) {
-        const result = this.db.prepare(
-          `UPDATE cloud_runs SET state = ?, enqueued_seq = ?, updated_at = ?
-           WHERE run_id = ? AND state = ?`,
-        ).run(state, Number(sequence.next_seq), input.now, reclaim.runId, reclaim.state);
-        if (result.changes !== 1) throw new Error(`Cloud run ${reclaim.runId} reclaim did not apply`);
-        const reclaimTransition = this.insertTransition({
-          runId: reclaim.runId,
-          fromState: reclaim.state,
-          toState: state,
-          now: input.now,
-        });
-        const record = this.getRun(reclaim.runId);
-        if (!record) throw new Error(`Cloud run ${reclaim.runId} disappeared during reclaim`);
-        return { record, duplicate: false, reclaimTransition };
-      }
       const record = this.insertRun({
         ...input,
-        state,
-        enqueuedSeq: Number(sequence.next_seq),
+        ...this.admissionSlot(input.accountId, input.sessionId, input.maxInFlight),
       });
       return { record, duplicate: false };
     });
     return admit.immediate();
+  }
+
+  /**
+   * The reclaim a channel redelivery performs in admitRun, addressed by run ID for a turn the startup
+   * sweep interrupted. Uses the row's own account; returns null when the row is no longer reclaimable.
+   */
+  reclaimChannelRun(runId: string, maxInFlight: number, now: number): {
+    record: CloudRunRecord;
+    reclaimTransition: CloudRunTransitionRecord;
+  } | null {
+    const reclaim = this.db.transaction(() => {
+      const existing = this.getRun(runId);
+      return existing && isReclaimableChannelRun(existing)
+        ? this.reclaimInTransaction(existing, maxInFlight, now)
+        : null;
+    });
+    return reclaim.immediate();
+  }
+
+  /** Account quota and same-session serialization decide running or queued; every admission takes the next sequence. */
+  private admissionSlot(accountId: string, sessionId: string, maxInFlight: number): {
+    state: CloudRunState;
+    enqueuedSeq: number;
+  } {
+    const inFlight = this.countInFlight(accountId);
+    const sessionConflict = this.db.prepare(
+      `SELECT 1 FROM cloud_runs
+       WHERE account_id = ? AND session_id = ?
+         AND state IN ('queued', 'running', 'waiting-approval', 'waiting-reconnect')
+       LIMIT 1`,
+    ).get(accountId, sessionId);
+    const sequence = this.db.prepare(
+      'SELECT COALESCE(MAX(enqueued_seq), 0) + 1 AS next_seq FROM cloud_runs WHERE account_id = ?',
+    ).get(accountId) as SQLiteRow;
+    return {
+      state: inFlight < maxInFlight && !sessionConflict ? 'running' : 'queued',
+      enqueuedSeq: Number(sequence.next_seq),
+    };
+  }
+
+  private reclaimInTransaction(existing: CloudRunRecord, maxInFlight: number, now: number): {
+    record: CloudRunRecord;
+    reclaimTransition: CloudRunTransitionRecord;
+  } {
+    const { state, enqueuedSeq } = this.admissionSlot(existing.accountId, existing.sessionId, maxInFlight);
+    const result = this.db.prepare(
+      `UPDATE cloud_runs SET state = ?, enqueued_seq = ?, updated_at = ?
+       WHERE run_id = ? AND state = ?`,
+    ).run(state, enqueuedSeq, now, existing.runId, existing.state);
+    if (result.changes !== 1) throw new Error(`Cloud run ${existing.runId} reclaim did not apply`);
+    const reclaimTransition = this.insertTransition({
+      runId: existing.runId,
+      fromState: existing.state,
+      toState: state,
+      now,
+    });
+    const record = this.getRun(existing.runId);
+    if (!record) throw new Error(`Cloud run ${existing.runId} disappeared during reclaim`);
+    return { record, reclaimTransition };
   }
 
   getRun(runId: string): CloudRunRecord | null {

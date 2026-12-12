@@ -419,8 +419,8 @@ export class ChannelAgentBridge {
   }
 
   /**
-   * Runs a turn a restart interrupted, after the ledger re-admitted its row once the channel
-   * was back. The re-admission already decided that this path owns the turn.
+   * Runs a turn a restart interrupted, after the ledger reclaimed its row once the channel was
+   * back. The reclaim already decided that this path owns the turn.
    */
   async recoverInterruptedChannelTurn(payload: ChannelCloudRunPayload, runId: string): Promise<boolean | null> {
     logger.warn('[ChannelCloud] re-running a turn the restart interrupted', {

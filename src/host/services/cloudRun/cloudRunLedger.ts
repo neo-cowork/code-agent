@@ -191,6 +191,23 @@ export class CloudRunLedger {
     return promoted.record;
   }
 
+  /**
+   * The reclaim a channel redelivery's admission performs, addressed by run ID: the row keeps its account,
+   * run ID and delivery key, so (as with promotion) no verified session is needed. Null when not reclaimable.
+   */
+  reclaimChannelRun(runId: string): CloudRunRecord | null {
+    const reclaimed = this.repository.reclaimChannelRun(runId, CLOUD_RUN_MAX_IN_FLIGHT, this.clock());
+    if (!reclaimed) return null;
+    logger.info('[CloudRunLedger] Reclaimed channel delivery by run ID', {
+      runId,
+      accountId: reclaimed.record.accountId,
+      fromState: reclaimed.reclaimTransition.fromState,
+      toState: reclaimed.reclaimTransition.toState,
+    });
+    this.notify(reclaimed.reclaimTransition);
+    return reclaimed.record;
+  }
+
   /** Return a channel claim before any turn starts. This edge is reserved for a missing reply callback. */
   deferUnstartedChannelRun(runId: string): void {
     const current = this.repository.getRun(runId);

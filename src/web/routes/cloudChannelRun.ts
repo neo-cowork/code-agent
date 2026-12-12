@@ -7,8 +7,8 @@
 // 2) 返回 executeChannelRun 交给 CloudRunRouteRuntime——提升起的 channel 行
 //    从 request_json 还原载荷后经桥的 runAdmittedChannelTurn 执行。
 // 3) 启动扫描打断的 channel 行（onChannelRunInterrupted）：扫描时通道还没连上的，
-//    等它重连后经 ledger.admit 用原投递键重新准入，与平台重推是同一次认领，先认领者
-//    执行；行重新收线前端口的 ownsInterruptedTurn 让持久化自动续跑让路。
+//    等它重连后按 run ID 做与平台重推准入同一次认领（行自带账户，同提升一样不等登录
+//    复核），先认领者执行；行重新收线前端口的 ownsInterruptedTurn 让持久化自动续跑让路。
 // 桥缺席时抛错，让 startPromotedChannelRun 的 catch settle failed 并留痕。
 // ============================================================================
 
@@ -53,12 +53,9 @@ function waitForChannelRunSettled(ledger: CloudRunLedger, runId: string): Promis
 }
 
 interface InterruptedChannelTurn {
-  accountId: string;
   sessionId: string;
-  channelDeliveryId: string;
-  requestJson: string;
   payload: ChannelCloudRunPayload;
-  readmitted: boolean;
+  reclaimed: boolean;
 }
 
 /**
@@ -80,31 +77,24 @@ export function wireChannelCloudRun(input: {
   logger: WebRouteLogger;
 }) {
   const { getLedger, logger } = input;
-  // Turns a restart interrupted while their channel was down; held until the re-admitted row settles.
+  // Turns a restart interrupted while their channel was down; held until the reclaimed row settles.
   const interrupted = new Map<string, InterruptedChannelTurn>();
-  const readmitInterrupted = (readyAccountId: string) => {
+  const reclaimInterrupted = (readyAccountId: string) => {
     const bridge = getChannelAgentBridge();
     if (!bridge) return;
     for (const [runId, turn] of interrupted) {
       const { payload } = turn;
-      if (turn.readmitted || payload.accountId !== readyAccountId) continue;
+      if (turn.reclaimed || payload.accountId !== readyAccountId) continue;
       if (getCloudChannelCallback(payload.accountId, payload.message) === null) continue;
-      turn.readmitted = true;
+      turn.reclaimed = true;
       let ledger: CloudRunLedger;
-      let admission: ReturnType<CloudRunLedger['admit']>;
+      let reclaimed: CloudRunRecord | null;
       try {
         ledger = getLedger();
-        // Admitting under any other account would add a row instead of reclaiming this one.
-        if (ledger.resolveAccountId() !== turn.accountId) throw new Error('Neo account changed since the run was admitted');
-        // Same key as a platform redelivery: the ledger reclaims the row once, keeping its run ID and quota rules.
-        admission = ledger.admit({
-          sessionId: turn.sessionId,
-          trigger: 'channel',
-          channelDeliveryId: turn.channelDeliveryId,
-          requestJson: turn.requestJson,
-        });
+        // The reclaim a platform redelivery's admission performs: one wins, the other finds the row claimed.
+        reclaimed = ledger.reclaimChannelRun(runId);
       } catch (error) {
-        logger.warn('[CloudRun] Interrupted channel run could not be re-admitted; leaving it to redelivery', {
+        logger.warn('[CloudRun] Interrupted channel run could not be reclaimed; leaving it to redelivery', {
           runId,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -112,16 +102,16 @@ export function wireChannelCloudRun(input: {
         continue;
       }
       void waitForChannelRunSettled(ledger, runId).then(() => { interrupted.delete(runId); });
-      if (admission.duplicate) {
-        logger.info('[CloudRun] Interrupted channel run was already re-admitted by its redelivery; not re-running', {
+      if (!reclaimed) {
+        logger.info('[CloudRun] Interrupted channel run was already reclaimed; not re-running', {
           runId,
-          state: admission.record.state,
+          state: ledger.getRun(runId)?.state,
         });
         continue;
       }
-      logger.info('[CloudRun] Re-admitted interrupted channel run after reconnect', { runId, state: admission.record.state });
+      logger.info('[CloudRun] Reclaimed interrupted channel run after reconnect', { runId, state: reclaimed.state });
       // A queued row waits for a slot; the ledger promotes it through executeChannelRun.
-      if (admission.record.state !== 'running') continue;
+      if (reclaimed.state !== 'running') continue;
       void bridge.recoverInterruptedChannelTurn(payload, runId).catch((error: unknown) => {
         logger.error(`[CloudRun] Re-run of interrupted channel run ${runId} failed`, error);
       });
@@ -141,7 +131,7 @@ export function wireChannelCloudRun(input: {
       manager.on('account_status_change', (accountId: string, status: ChannelAccountStatus) => {
         if (status === 'connected' && manager.getActiveChannel(accountId)?.status === 'connected') {
           // Interrupted turns were admitted before anything still queued, so they go first.
-          readmitInterrupted(accountId);
+          reclaimInterrupted(accountId);
           listener(accountId);
         }
       });
@@ -171,10 +161,8 @@ export function wireChannelCloudRun(input: {
     },
     onChannelRunInterrupted: (record: CloudRunRecord) => {
       let payload: ChannelCloudRunPayload;
-      const { channelDeliveryId, requestJson } = record;
       try {
-        if (!channelDeliveryId || !requestJson) throw new Error('Channel cloud run has no delivery key or request');
-        payload = decodeChannelCloudRunPayload(requestJson);
+        payload = decodeChannelCloudRunPayload(record.requestJson);
       } catch (error) {
         logger.error('[CloudRun] Interrupted channel run has no usable payload; not re-running', {
           runId: record.runId,
@@ -189,14 +177,7 @@ export function wireChannelCloudRun(input: {
         });
         return;
       }
-      interrupted.set(record.runId, {
-        accountId: record.accountId,
-        sessionId: record.sessionId,
-        channelDeliveryId,
-        requestJson,
-        payload,
-        readmitted: false,
-      });
+      interrupted.set(record.runId, { sessionId: record.sessionId, payload, reclaimed: false });
       logger.info('[CloudRun] Channel run interrupted by restart; re-running once its channel is back', {
         runId: record.runId,
       });
