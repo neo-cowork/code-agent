@@ -107,7 +107,9 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   statusRef.current = status;
   const refreshResolvedApprovals = useCallback(async () => {
     try {
-      setResolvedApprovals(await sessionAutomationClient.listResolvedParkedApprovals(sessionId));
+      const receipts = await sessionAutomationClient.listResolvedParkedApprovals(sessionId);
+      // 读侧返回非数组（旧宿主没有这个接口 / 桩返回 null）时当作没有回执，别让整条状态栏崩掉。
+      setResolvedApprovals(Array.isArray(receipts) ? receipts : []);
     } catch {
       // Keep the last truthful projection when the read side is temporarily unavailable.
     }

@@ -239,6 +239,15 @@ describe('CronRunSessionStatusBar（组件）', () => {
     expect(screen.queryByTestId('cron-run-approval-receipts')).toBeNull();
   });
 
+  it('回执接口返回非数组（旧宿主 / 桩返回 null）时状态栏照常显示、不出回执', async () => {
+    showSession(cronRunSession);
+    getExecutionsMock.mockResolvedValue([makeExecution({ status: 'running', startedAt: Date.now() })]);
+    listResolvedParkedApprovalsMock.mockResolvedValue(null);
+    render(<CronRunSessionStatusBar sessionId="session-1" />);
+    expect((await screen.findByTestId('cron-run-status')).dataset.state).toBe('running');
+    expect(screen.queryByTestId('cron-run-approval-receipts')).toBeNull();
+  });
+
   it('运行中：呼吸点状态行带流逝时间，没有批准/重跑按钮', async () => {
     showSession(cronRunSession);
     getExecutionsMock.mockResolvedValue([makeExecution({ status: 'running', startedAt: Date.now() - 12_000 })]);
