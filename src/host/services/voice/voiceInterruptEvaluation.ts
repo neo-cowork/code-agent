@@ -16,8 +16,9 @@ import {
   logVoiceInterruptDecision,
   recordVoiceInterruptDecisionSample,
 } from './voiceInterruptDecision';
-import { beginFalseInterruptionWindow, confirmHeldInterrupt } from './voiceFalseInterruption';
+import { beginFalseInterruptionWindow, confirmHeldInterrupt, extendFalseInterruptionMaxHold } from './voiceFalseInterruption';
 import type { ActiveSession } from './voiceSessionTypes';
+import { VOICE_INTERRUPT_EARLY_JUDGE_MIN_CHARS } from '../../../shared/constants/voice';
 
 const logger = createLogger('VoiceSession');
 
@@ -77,6 +78,7 @@ export function evaluateInterrupt(
     return;
   }
   const candidate = resolved.candidate;
+  if (stage === 'partial' && text.trim()) extendFalseInterruptionMaxHold(session, candidateId, candidate, () => isSessionLive(session));
   if (stage === 'final' && candidate.finalGraceTimer) {
     clearTimeout(candidate.finalGraceTimer);
     candidate.finalGraceTimer = undefined;
@@ -92,6 +94,10 @@ export function evaluateInterrupt(
     speakerMismatch: session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
   });
 
+  if (stage === 'partial' && !decision.terminal) {
+    maybeEarlyPause(isSessionLive, session, candidateId, candidate, text, assistantPlaying);
+  }
+
   // 用途一读图重点：在 no_playback 轮真的开口对话的人，当场纳入活跃集，不设观察期
   // ——中途换人第一句就被接纳（判据 4），电视永远不参与对话轮所以进不来。
   if (decision.classification === 'no_playback' && stage === 'final' && text.trim()) {
@@ -99,18 +105,14 @@ export function evaluateInterrupt(
   }
 
   // 规则层只靠证据档下的结论（unverified / 兜底真打断）交 Jev 改判；判的这几百毫秒里
-  // renderer 已在 speech.started 暂停了播放。字幕先按 unverified 压住，判官说「冲助手来的」再补发。
+  // renderer 已在 speech.started 压低了播放音量。字幕先按 unverified 压住，判官说「冲助手来的」再补发。
   if (stage === 'final' && decision.judgeable && !candidate.decided && !candidate.judging && text.trim()
     && voiceInterruptJudgeReady()) {
     candidate.judging = true;
     // 与 voiceSessionService 的字幕抑制同一判据：没带 itemId、空字兜底触发过的那句不压，也就不用补发。
     const subtitleHeld = Boolean(identity.itemId) && !candidate.emptyTextFallbackObserved;
     candidate.classification = 'unverified';
-    // 回复文字常比音频先到齐、response.done 时缓冲就删了，播放尾段插话时退到已落定的最后一条助手字幕。
-    const assistantSaying = [...session.transcriptBuf.assistantByResponse.values()].pop()
-      ?? session.lastAssistantText
-      ?? '';
-    void judgeVoiceInterruptWithJev({ text, assistantSaying }).then((verdict) => {
+    void judgeVoiceInterruptWithJev({ text, assistantSaying: assistantSayingNow(session) }).then((verdict) => {
       candidate.judging = false;
       if (!isSessionLive(session) || candidate.decided) return;
       candidate.classification = undefined;
@@ -125,6 +127,35 @@ export function evaluateInterrupt(
     return;
   }
   applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision, evidence: interruptEvidence });
+}
+
+/** 回复文字常比音频先到齐、response.done 时缓冲就删了，播放尾段插话时退到已落定的最后一条助手字幕。 */
+function assistantSayingNow(session: ActiveSession): string {
+  return [...session.transcriptBuf.assistantByResponse.values()].pop()
+    ?? session.lastAssistantText
+    ?? '';
+}
+
+/**
+ * 用户还在说：拿已出的字先问一次判官，判出冲助手来就让 renderer 先暂停（可撤回）。
+ * 不算判定、不取消上游——最终仍按 final 的判定收尾，判错了只是多停一下或照旧小声讲完。
+ */
+function maybeEarlyPause(
+  isSessionLive: (session: ActiveSession) => boolean,
+  session: ActiveSession,
+  candidateId: string,
+  candidate: VoiceInterruptCandidate,
+  text: string,
+  assistantPlaying: boolean,
+): void {
+  if (!assistantPlaying || candidate.decided || candidate.judging || candidate.earlyJudged || candidate.speechStopped) return;
+  if (text.trim().length < VOICE_INTERRUPT_EARLY_JUDGE_MIN_CHARS || !voiceInterruptJudgeReady()) return;
+  candidate.earlyJudged = true;
+  void judgeVoiceInterruptWithJev({ text, assistantSaying: assistantSayingNow(session) }).then((verdict) => {
+    if (!isSessionLive(session) || candidate.decided) return;
+    logger.info('voice interrupt early judged', { voiceSessionId: session.id, candidateId, verdict: verdict ?? 'fallback_rules' });
+    if (verdict === 'to_assistant') send(session.clientRef.current, { type: 'interrupt.pause', candidateId });
+  });
 }
 
 function judgedDecision(verdict: VoiceInterruptJevVerdict): VoiceInterruptDecision {

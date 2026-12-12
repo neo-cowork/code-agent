@@ -19,6 +19,7 @@ import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTa
 import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
 import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
 import { resolveBackgroundRunCompletion } from '../../../src/host/task/backgroundRunFinish';
+import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 
 vi.unmock('better-sqlite3');
 
@@ -668,5 +669,85 @@ describe('run terminal conclusion through the production event entry', () => {
     const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
     expect(row?.status).toBe('failed');
     expect(await terminalNotificationType()).toBe('task_failed');
+  });
+
+  it('preannounced delegate_task hand-off settles completed even after the spawned task persists its meta prompt', async () => {
+    const call: ToolCall = { id: 'delegate-call-1', name: 'delegate_task', arguments: { title: 'Delete test file' } };
+    const preview = '我先把这项任务交给后台执行，完成后回到这里交付结果。';
+    messages = [
+      userMessage('帮我把 ~/Desktop/neo-test.txt 删掉'),
+      assistantMessage(preview, [call], {
+        backgroundTaskPreannounce: { text: preview, toolCallId: call.id },
+      }),
+      {
+        ...userMessage('执行删除 ~/Desktop/neo-test.txt'),
+        isMeta: true,
+        metadata: { relayedInput: { source: 'delegated-task', taskId: 'session-work-1', title: 'Delete test file' } },
+      },
+      toolMessage([{
+        toolCallId: call.id,
+        success: true,
+        output: '后台任务已开始。',
+        metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'session-work-1', shortName: '删文件', status: 'running' }] } },
+      }]),
+    ];
+
+    await persistTerminal();
+
+    expect(terminalUpdateStatus()).toBe('completed');
+    expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId).map((entry) => entry.type)).not.toContain('task_failed');
+  });
+});
+
+describe('foreground Bash checks after removal', () => {
+  function afterRemoval(rm: string, check: string, error = 'No such file or directory') {
+    return resolveRunTerminalConclusion([
+      userMessage('删除两个缓存文件'),
+      assistantMessage('', [{ id: 'remove', name: 'Bash', arguments: { command: `${rm} /tmp/a.tmp ~/Neo-dev/b.tmp` } }]),
+      toolMessage([{ toolCallId: 'remove', success: true, output: '' }]),
+      assistantMessage('', [{ id: 'check', name: 'Bash', arguments: { command: check } }]),
+      toolMessage([{ toolCallId: 'check', success: false, error, metadata: { code: 'COMMAND_FAILED' } }]),
+      assistantMessage('两个缓存文件已删除。'),
+    ]);
+  }
+
+  it.each(['rm', 'rm -v'].flatMap((rm) => [
+      'ls -la /tmp/a.tmp ~/Neo-dev/b.tmp 2>&1',
+      'test -e ~/Neo-dev/b.tmp',
+      '[ -e ~/Neo-dev/b.tmp ]',
+      'stat -f %N ~/Neo-dev/b.tmp',
+    ].map((probe) => [rm, probe] as const)))('completes after %s then failed %s', (rm, probe) => {
+    expect(afterRemoval(rm, probe).status).toBe('completed');
+  });
+
+  it.each(['test -e /tmp/a.tmp', '[ -e ~/Neo-dev/b.tmp ]'])('accepts a silent false result from %s', (probe) => {
+    expect(afterRemoval('rm', probe, 'Command failed with exit code 1').status).toBe('completed');
+  });
+
+  it.each(['cp missing.txt archive/', 'ls -la $HOME/Neo-dev/b.tmp', 'stat ~/Neo-dev/b.tmp'])(
+    'keeps command_failed for unproven %s', (command) => {
+      expect(afterRemoval('rm', command)).toMatchObject({ status: 'error', detail: 'command_failed' });
+    },
+  );
+
+  it.each([
+    ['python gen.py', 'test -f out/report.pdf', 'Command failed with exit code 1'],
+    ['rm /tmp/a.tmp', 'test -e /tmp/other.tmp', 'Command failed with exit code 1'],
+    ['rm /tmp/a.tmp', 'test -e /tmp/a.tmp', 'Command failed with exit code 2'],
+    ['rm /tmp/a.tmp', 'ls /tmp/a.tmp', 'Permission denied'],
+    ['rm /tmp/a.tmp', 'ls /tmp/a.tmp; cat /tmp/a.tmp', 'No such file or directory'],
+  ])('retains command_failed after %s then %s (%s)', (command, check, error) => {
+    expect(resolveRunTerminalConclusion([
+      userMessage('检查文件'),
+      assistantMessage('', [{ id: 'first', name: 'Bash', arguments: { command } }]),
+      toolMessage([{ toolCallId: 'first', success: true }]),
+      assistantMessage('', [{ id: 'check', name: 'Bash', arguments: { command: check } }]),
+      toolMessage([{ toolCallId: 'check', success: false, error, metadata: { code: 'COMMAND_FAILED' } }]),
+      assistantMessage('__NEO_TASK_OUTCOME__{"status":"done"}\n已完成。'),
+    ])).toMatchObject({ status: 'error', detail: 'command_failed' });
+  });
+
+  it('keeps command_failed without earlier progress', () => {
+    expect(resolveRunTerminalConclusion(failedShellMessages())).toMatchObject({ status: 'error', detail: 'command_failed' });
   });
 });

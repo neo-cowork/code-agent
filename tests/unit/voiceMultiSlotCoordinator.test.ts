@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '../../src/shared/contract/agent';
 import type { VoiceWorkItem, VoiceWorkNarration } from '../../src/shared/contract/voice';
+import { BROWSER_TAKEOVER_TASK_COPY } from '../../src/shared/i18n/browserTakeoverTask';
 import { SESSION_TASK_SLOT_TIMEOUT_MS } from '../../src/shared/constants/voice';
 import {
   getVoiceTaskConcurrencyPool,
@@ -13,6 +14,9 @@ type TaskEvent = { type: string; sessionId: string; data?: unknown };
 const runtime = vi.hoisted(() => ({
   perSessionLimit: 2,
   uiLanguage: 'zh' as 'zh' | 'en',
+  markLiveVoiceSession: vi.fn(),
+  clearLiveVoiceSession: vi.fn(),
+  notifyBrowserTakeoverTaskHandoff: vi.fn(),
   listeners: new Set<(event: TaskEvent) => void>(),
   observers: new Set<(sessionId: string, event: AgentEvent, taskId?: string) => void>(),
   startBackgroundTask: vi.fn<(
@@ -91,9 +95,12 @@ vi.mock('../../src/host/services/infra/logger', () => ({
 }));
 vi.mock('../../src/host/permissions/modes', () => ({
   getPermissionModeManager: () => ({
-    markLiveVoiceSession: vi.fn(),
-    clearLiveVoiceSession: vi.fn(),
+    markLiveVoiceSession: runtime.markLiveVoiceSession,
+    clearLiveVoiceSession: runtime.clearLiveVoiceSession,
   }),
+}));
+vi.mock('../../src/host/services/commandCenter/browserTakeoverTaskHandoff', () => ({
+  notifyBrowserTakeoverTaskHandoff: runtime.notifyBrowserTakeoverTaskHandoff,
 }));
 vi.mock('../../src/host/agent/agentRegistry', () => ({ resolveAgent: () => undefined }));
 vi.mock('../../src/host/connectors', () => ({ getConnectorRegistry: () => ({ get: () => undefined }) }));
@@ -138,6 +145,9 @@ beforeEach(() => {
   resetVoiceTaskConcurrencyPoolForTest();
   runtime.perSessionLimit = 2;
   runtime.uiLanguage = 'zh';
+  runtime.markLiveVoiceSession.mockClear();
+  runtime.clearLiveVoiceSession.mockClear();
+  runtime.notifyBrowserTakeoverTaskHandoff.mockClear();
   runtime.listeners.clear();
   runtime.observers.clear();
   runtime.startBackgroundTask.mockClear();
@@ -350,6 +360,44 @@ describe('voice multi-slot coordinator', () => {
     runtime.emit('task_completed', firstId);
     await vi.waitFor(() => expect(runtime.startBackgroundTask).toHaveBeenCalledTimes(2));
     expect(runtime.startBackgroundTask.mock.calls[1][0]).toBe(queued?.id);
+  });
+
+  it('settles a browser handoff and admits the queued voice task in the same lane', async () => {
+    await spawn(1, 'report');
+    await spawn(2, 'report');
+    const firstId = runtime.startBackgroundTask.mock.calls[0][0];
+    const queuedId = workItems.find((item) => item.shortName === '短名2')?.id;
+    const { reason } = BROWSER_TAKEOVER_TASK_COPY.zh;
+    expect(runtime.startBackgroundTask).toHaveBeenCalledTimes(1);
+
+    runtime.emit('task_waiting_for_user', firstId, { detail: reason, serviceKey: 'browser-park' });
+
+    expect(latest(firstId)).toMatchObject({ status: 'unverified', detail: reason });
+    expect(runtime.clearLiveVoiceSession).toHaveBeenCalledExactlyOnceWith('session-1', `run:${firstId}`);
+    await vi.waitFor(() => expect(runtime.startBackgroundTask).toHaveBeenCalledTimes(2));
+    expect(runtime.startBackgroundTask.mock.calls[1][0]).toBe(queuedId);
+    expect(narrations).toEqual([]);
+  });
+
+  it('clears the run approval hold and sends a browser needs-input notice after hangup', async () => {
+    await spawn(1);
+    const firstId = runtime.startBackgroundTask.mock.calls[0][0];
+    const holdId = `run:${firstId}`;
+    const { reason } = BROWSER_TAKEOVER_TASK_COPY.zh;
+    expect(runtime.markLiveVoiceSession).toHaveBeenCalledWith('session-1', holdId);
+    endVoiceDispatch();
+    expect(runtime.clearLiveVoiceSession).not.toHaveBeenCalledWith('session-1', holdId);
+
+    runtime.emit('task_waiting_for_user', firstId, { detail: reason, serviceKey: 'browser-park' });
+
+    expect(runtime.clearLiveVoiceSession).toHaveBeenCalledExactlyOnceWith('session-1', holdId);
+    expect(runtime.listeners.size).toBe(0);
+    expect(projectVoiceTaskTerminalResult).toHaveBeenCalledExactlyOnceWith(
+      'session-1', expect.objectContaining({ id: firstId, status: 'unverified' }),
+      'unverified', undefined, reason, undefined,
+    );
+    await vi.waitFor(() => expect(runtime.notifyBrowserTakeoverTaskHandoff).toHaveBeenCalledOnce());
+    expect(runtime.notifyBrowserTakeoverTaskHandoff.mock.calls[0]?.slice(0, 2)).toEqual(['session-1', 'browser-park']);
   });
 
   it('fails loudly and starts the same-lane successor when a voice run stops reporting terminal events', async () => {

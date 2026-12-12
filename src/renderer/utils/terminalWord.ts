@@ -5,7 +5,7 @@
 
 import { resolveRunCancellationOutcomeKey, type OutcomeKey } from '../i18n/outcomeWords';
 import type { RunUiState } from '../types/runWorkbench';
-import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { TERMINAL_TASK_STATUSES } from '@shared/contract/backgroundTask';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { isPlanningBookkeepingToolName } from '@shared/utils/planningToolNames';
@@ -124,12 +124,13 @@ const DELEGATE_READ_VERB_SUFFIX = /(?:读取|打开|查看|阅读|分析|总结|
 // to a name starting with that character.
 const VERB_CONTINUATION = /[完了过着者]/;
 
-// The glued verb must itself start at a boundary (`读取` names the file), otherwise a longer name
-// that merely ends in verb characters (`未读合同.pdf`) would vouch for a file it never named.
+// Only ASCII filename characters block the verb, so Chinese prefixes like 请 and 帮我 work.
+// ponytail: This also reads 年度总结报告.pdf as 总结 + 报告.pdf. Disambiguation would
+// require more context, such as the actual file paths handled by the delegate.
 function endsWithBoundaryVerb(text: string, at: number): boolean {
   const verb = DELEGATE_READ_VERB_SUFFIX.exec(text.slice(0, at));
   return verb !== null
-    && !/[\p{L}\p{N}_.-]/u.test(text[verb.index - 1] ?? '')
+    && !/[A-Za-z0-9_.-]/.test(text[verb.index - 1] ?? '')
     && !VERB_CONTINUATION.test(text[at] ?? '');
 }
 
@@ -173,6 +174,7 @@ function completedDelegationPrompt(step: FinishedToolStep, tasks: readonly Deleg
   if (typeof prompt !== 'string' || !prompt) return null;
   const done = tasks.some((task) =>
     task.toolCallId === step.id && task.status === 'completed'
+    && task.failure?.reason !== BACKGROUND_TASK_BROWSER_TAKEOVER
     && !task.progress?.lastToolFailure && !task.progress?.failedToolCalls);
   return done ? prompt : null;
 }
@@ -240,7 +242,9 @@ export function resolveDelegatedTerminalKey(
   const delegated = tasks.filter((task) => task.toolCallId !== undefined && callIds.has(task.toolCallId));
   if (delegated.some((task) => !TASK_ENDED.has(task.status))) return undefined;
   if (delegated.some((task) => task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE)) return 'delete-incomplete';
-  if (delegated.some((task) => task.status !== 'completed' && task.status !== 'cancelled')) return 'failed-unknown';
+  const isTakeover = (task: DelegationLedgerTask) => task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
+  if (delegated.some((task) => task.status !== 'completed' && task.status !== 'cancelled' && !isTakeover(task))) return 'failed-unknown';
+  if (delegated.some(isTakeover)) return 'waiting-user-action';
   return delegated.some((task) => task.status === 'cancelled') ? 'cancelled-by-user' : undefined;
 }
 
@@ -301,6 +305,7 @@ export function resolveBackgroundTerminalKey(
   if (session.completionMessage === BACKGROUND_TASK_CANCELLED || (taskCancelled && session.status === 'running')) {
     return 'cancelled-by-user';
   }
+  if (session.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER) return 'waiting-user-action';
   if (session.status === 'failed') return 'failed-unknown';
   if (session.status === 'completed') return resolveCompletedKey(opts.toolStepOutcome);
   return null;

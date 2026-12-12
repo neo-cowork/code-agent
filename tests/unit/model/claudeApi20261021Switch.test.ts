@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
+import { isFallbackEligible } from '../../../src/host/model/providers/retryStrategy';
 import { ClaudeProvider } from '../../../src/host/model/providers/claudeProvider';
 import { API_VERSIONS, CLAUDE_API_2026_10_21, MODEL } from '../../../src/shared/constants';
 import type { ModelConfig } from '../../../src/shared/contract';
@@ -218,6 +219,18 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
               usage: { input_tokens: 12, output_tokens: 0 },
             },
           });
+          if (rawPrompt.includes('legacy-empty-end')) {
+            res.end();
+            return;
+          }
+          if (rawPrompt.includes('trigger-compaction-legacy-')
+            && (captured.length === 1 || rawPrompt.includes('legacy-always'))) {
+            send('content_block_start', { index: 0, content_block: { type: 'compaction', content: null } });
+            send('content_block_delta', { index: 0, delta: { type: 'compaction_delta', content: 'DISCARDED_SUMMARY' } });
+            if (!rawPrompt.includes('legacy-open')) send('content_block_stop', { index: 0 });
+            res.end();
+            return;
+          }
           if (shouldEmitCompaction) {
             send('content_block_start', { index: 0, content_block: { type: 'compaction', content: null } });
             send('content_block_delta', { index: 0, delta: { type: 'compaction_delta', content: 'SERVER_COMPACTION_' } });
@@ -605,6 +618,67 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
       expect(offReplayReq.headers['anthropic-version']).toBe('2023-06-01');
       expect(JSON.stringify(offReplayReq.jsonBody.messages)).not.toContain('SERVER_COMPACTION_SUMMARY_V1');
       expect(JSON.stringify(offReplayReq.jsonBody.messages)).not.toContain('"type":"compaction"');
+    });
+
+    describe('legacy compaction clean EOF', () => {
+      beforeEach(() => {
+        process.env[CLAUDE_API_2026_10_21.SWITCH_ENV] = '1';
+      });
+
+      function replay(prompt: string, disableProviderTransientRetry = false, signal?: AbortSignal) {
+        const chunks: StreamChunk[] = [];
+        const response = new ClaudeProvider().inference(
+          [{ role: 'user', content: prompt }],
+          [],
+          claudeConfig(),
+          (chunk) => { if (typeof chunk !== 'string') chunks.push(chunk); },
+          signal,
+          { disableProviderTransientRetry },
+        );
+        return { response, chunks };
+      }
+
+      it.each(['finished', 'open'])('replays %s compaction and returns only the second answer', async (state) => {
+        const { response, chunks } = replay(`trigger-compaction-legacy-${state}`);
+        const result = await response;
+        expect(captured).toHaveLength(2);
+        expect(captured[1]).toEqual(captured[0]);
+        expect(result.type).toBe('text');
+        expect(result.content).toBe('VISIBLE_ANSWER_ONLY');
+        expect(result.responsesOutput).toEqual([{ type: 'compaction', content: 'SERVER_COMPACTION_SUMMARY_V1' }]);
+        expect(chunks.filter(c => c.type === 'text')).toEqual([{ type: 'text', content: 'VISIBLE_ANSWER_ONLY' }]);
+        expect(chunks.filter(c => c.type === 'complete')).toHaveLength(1);
+      });
+
+      it('exhausts two retries and allows fallback', async () => {
+        const { response } = replay('trigger-compaction-legacy-always');
+        const error = await response.catch((cause: unknown) => cause);
+        if (!(error instanceof Error)) throw new Error('Expected compaction truncation');
+        expect(error.message).toContain('stream ended before message_stop');
+        expect(isFallbackEligible(error.message)).toBe(true);
+        expect(captured).toHaveLength(3);
+      }, 10_000);
+
+      it('cancels during backoff without sending again', async () => {
+        const controller = new AbortController();
+        const { response } = replay('trigger-compaction-legacy-always', false, controller.signal);
+        await vi.waitFor(() => expect(captured).toHaveLength(1));
+        controller.abort();
+        await expect(response).rejects.toThrow('Request was cancelled');
+        expect(captured).toHaveLength(1);
+      });
+
+      it('honors disableProviderTransientRetry', async () => {
+        const { response } = replay('trigger-compaction-legacy-finished', true);
+        await expect(response).rejects.toThrow('stream ended before message_stop');
+        expect(captured).toHaveLength(1);
+      });
+
+      it('keeps empty EOF without compaction non-retryable', async () => {
+        const { response } = replay('legacy-empty-end');
+        await expect(response).rejects.toThrow('[Claude] Stream ended with no content');
+        expect(captured).toHaveLength(1);
+      });
     });
 
     it('I1 regression: mid-compaction stream disconnect before visible output takes full pre-first-byte retry (not stream-resume) and recovers summary', async () => {

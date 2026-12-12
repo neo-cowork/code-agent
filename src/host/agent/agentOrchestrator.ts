@@ -230,7 +230,7 @@ export class AgentOrchestrator {
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
     const sessionId = await this.resolveSessionId();
-    if (persistUserMessage && !this.backgroundTaskId) clearSteerSupersede(sessionId, clientMessageId);
+    if (persistUserMessage && (!this.backgroundTaskId || messageMetadata?.memberInput) && !messageMetadata?.relayedInput) clearSteerSupersede(sessionId, clientMessageId, { fromNewUserTurn: true });
     const priorMessages = [...this.messageHistory.getMessages()];
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
@@ -431,7 +431,7 @@ export class AgentOrchestrator {
 
     if (this.agentLoop) {
       try {
-        beginSteerSupersede(sessionId, clientMessageId);
+        beginSteerSupersede(sessionId, clientMessageId, this.backgroundTaskId && messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
         this.permissions.supersedeInteractivePendingApprovals();
         if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
         const outcome = await steerOrQueue(this.agentLoop, {
@@ -439,7 +439,7 @@ export class AgentOrchestrator {
         });
         while (this.pendingSteerMessages.length > 0) {
           const queued = this.pendingSteerMessages.shift()!;
-          beginSteerSupersede(sessionId, queued.clientMessageId);
+          beginSteerSupersede(sessionId, queued.clientMessageId, this.backgroundTaskId && queued.messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
           this.permissions.supersedeInteractivePendingApprovals();
           if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
           await steerOrQueue(this.agentLoop, {
@@ -476,6 +476,7 @@ export class AgentOrchestrator {
 
     this.isInterrupting = false;
 
+    if (sessionId && !this.backgroundTaskId) { beginSteerSupersede(sessionId, clientMessageId, { startsNewTurn: true }); this.permissions.supersedeInteractivePendingApprovals(); (await import('../task/TaskManager')).getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId); }
     const pending = this.pendingSteerMessages.splice(0);
     await this.sendMessage(newMessage, attachments, options?.displayContent ? { ...options, displayContent: newMessage } : options, messageMetadata, clientMessageId);
     this.queuePendingSteer(pending, sessionId, 'after interrupt');
@@ -1087,6 +1088,7 @@ export class AgentOrchestrator {
       // 迭代数硬上限（角色主动性醒来等预算受限场景，内部文档 §6）
       maxIterations: options?.maxIterations, completionReportOnly: options?.completionReportOnly,
       historyVisibility: options?.historyVisibility,
+      includeSessionRecovery: options?.includeSessionRecovery,
       // ADR-068 D4 断流续接分档：调用方显式声明（loop 轮）或会话已标无人值守（cron/heartbeat/channel）
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
       auxiliaryRun,

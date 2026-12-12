@@ -10,10 +10,12 @@
 // ============================================================================
 
 import type { CloudRunLedger } from '../../host/services/cloudRun/cloudRunLedger';
+import type { ChannelAccountStatus } from '../../shared/contract/channel';
 import { isTerminalCloudRunState } from '../../shared/contract/cloudRun';
 import type { CloudRunRecord } from '../../host/services/core/repositories/CloudRunRepository';
 import { getChannelAgentBridge } from '../../host/channels/channelAgentBridge';
-import { decodeChannelCloudRunPayload } from '../../host/channels/channelCloudAdmission';
+import { decodeChannelCloudRunPayload, getCloudChannelCallback } from '../../host/channels/channelCloudAdmission';
+import { getChannelManager } from '../../host/channels/channelManager';
 import { setChannelCloudRunPort } from '../../host/channels/channelCloudRunPort';
 import type { WebRouteLogger } from './routeTypes';
 
@@ -48,9 +50,9 @@ function waitForChannelRunSettled(ledger: CloudRunLedger, runId: string): Promis
  * 桌面态（channelCloud 未装配）为空对象——通道行为不变。注入点唯一，测试咬这里。
  */
 export function channelCloudRuntimeDeps(
-  channelCloud: { executeChannelRun: (record: CloudRunRecord) => Promise<void> } | undefined,
-): { executeChannelRun?: (record: CloudRunRecord) => Promise<void> } {
-  return channelCloud ? { executeChannelRun: channelCloud.executeChannelRun } : {};
+  channelCloud: ReturnType<typeof wireChannelCloudRun> | undefined,
+): Partial<ReturnType<typeof wireChannelCloudRun>> {
+  return channelCloud ?? {};
 }
 
 /**
@@ -60,16 +62,36 @@ export function channelCloudRuntimeDeps(
 export function wireChannelCloudRun(input: {
   getLedger: () => CloudRunLedger;
   logger: WebRouteLogger;
-}): { executeChannelRun: (record: CloudRunRecord) => Promise<void> } {
+}) {
   const { getLedger, logger } = input;
   setChannelCloudRunPort({
     admit: ({ sessionId, channelDeliveryId, requestJson }) =>
       getLedger().admit({ sessionId, trigger: 'channel', channelDeliveryId, requestJson }),
     settle: (runId, state) => settleLedgerRun(getLedger(), runId, state),
+    deferUnstarted: (runId) => getLedger().deferUnstartedChannelRun(runId),
     waitForSettled: (runId) => waitForChannelRunSettled(getLedger(), runId),
   });
   return {
-    executeChannelRun: async (record) => {
+    onChannelReady: (listener: (accountId: string) => void) => {
+      const manager = getChannelManager();
+      manager.on('account_status_change', (accountId: string, status: ChannelAccountStatus) => {
+        if (status === 'connected' && manager.getActiveChannel(accountId)?.status === 'connected') {
+          listener(accountId);
+        }
+      });
+    },
+    canPromoteChannelRun: (record: CloudRunRecord, readyAccountId?: string): boolean => {
+      // Invalid payloads and absent executors take the ordinary failure path.
+      if (!getChannelAgentBridge()) return true;
+      try {
+        const payload = decodeChannelCloudRunPayload(record.requestJson);
+        if (readyAccountId !== undefined && payload.accountId !== readyAccountId) return false;
+        return getCloudChannelCallback(payload.accountId, payload.message) !== null;
+      } catch {
+        return true;
+      }
+    },
+    executeChannelRun: async (record: CloudRunRecord) => {
       const bridge = getChannelAgentBridge();
       if (!bridge) {
         logger.error('[CloudRun] Promoted channel run has no ChannelAgentBridge; failing', {

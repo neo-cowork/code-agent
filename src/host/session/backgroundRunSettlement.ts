@@ -6,7 +6,7 @@
 // 决策钉成纯函数，web 直连轮（agent.ts）与桌面 orchestrator 轮（TaskManager）共用。
 // 消息传稳定 code（MAX_ITERATIONS / USER_CANCELLED），友好文案由 renderer i18n 翻译。
 
-import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE, BACKGROUND_TASK_MAX_LEFTOVER_PATHS, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE, BACKGROUND_TASK_MAX_LEFTOVER_PATHS, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
 
 export interface BackgroundRunSettlementInput {
   /** run 的终态（web 路的 finalStatus / 桌面路按事件流推导）。 */
@@ -16,12 +16,14 @@ export interface BackgroundRunSettlementInput {
   /** run 级 error 事件的稳定 code（max-step 撞顶等，renderer 据此翻译）。 */
   errorCode?: string;
   leftoverPaths?: readonly string[];
+  browserTakeoverServiceKey?: string;
 }
 
 export interface BackgroundRunSettlement {
   action: 'markCompleted' | 'markFailed';
   message?: string;
   leftoverPaths?: string[];
+  browserTakeoverServiceKey?: string;
 }
 
 /**
@@ -50,11 +52,14 @@ export function resolveBackgroundRunSettlement(input: BackgroundRunSettlementInp
       leftoverPaths: input.leftoverPaths.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS),
     };
   }
-  return { action: 'markCompleted' };
+  return input.browserTakeoverServiceKey
+    ? { action: 'markCompleted', message: BACKGROUND_TASK_BROWSER_TAKEOVER, browserTakeoverServiceKey: input.browserTakeoverServiceKey }
+    : { action: 'markCompleted' };
 }
 
 interface BackgroundTaskManagerLike {
   markCompleted(sessionId: string, message?: string): Promise<void> | void;
+  markBrowserTakeover?(sessionId: string, serviceKey: string): void;
   markFailed(sessionId: string, error?: string, duration?: number, leftoverPaths?: string[]): void | Promise<void>;
 }
 
@@ -70,6 +75,10 @@ export async function settleBackgroundRun(
     } else {
       await backgroundManager.markFailed(sessionId, settlement.message);
     }
+    return;
+  }
+  if (settlement.browserTakeoverServiceKey && backgroundManager.markBrowserTakeover) {
+    backgroundManager.markBrowserTakeover(sessionId, settlement.browserTakeoverServiceKey);
     return;
   }
   await backgroundManager.markCompleted(sessionId, settlement.message);

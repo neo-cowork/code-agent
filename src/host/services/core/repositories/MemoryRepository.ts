@@ -555,15 +555,16 @@ export class MemoryRepository {
     return selectJournal('memory_id', request.memoryId).map((row) => this.rowToJournalRow(row));
   }
 
-  /** 每条记忆最近一次变更（列表「后台写入」标记用）。 */
-  latestMemoryChanges(): Array<Pick<MemoryChangeJournalRow, 'memoryId' | 'entryId' | 'actor' | 'operation' | 'timestamp'>> {
+  /** Each entry's latest change. Recall can ignore feedback-only updates with identical content snapshots. */
+  latestMemoryChanges(options?: { contentOnly?: boolean }): Array<Pick<MemoryChangeJournalRow, 'memoryId' | 'entryId' | 'actor' | 'operation' | 'timestamp'>> {
     const rows = this.db.prepare(`
       SELECT memory_id, entry_id, actor, operation, timestamp FROM (
         SELECT memory_id, entry_id, actor, operation, timestamp,
           ROW_NUMBER() OVER (PARTITION BY memory_id ORDER BY id DESC) AS rn
         FROM memory_change_journal
+        WHERE ? = 0 OR operation <> 'update' OR before_content IS NOT after_content
       ) WHERE rn = 1
-    `).all() as SQLiteRow[];
+    `).all(options?.contentOnly ? 1 : 0) as SQLiteRow[];
     return rows.map((row) => ({
       memoryId: row.memory_id as string,
       entryId: (row.entry_id as string | null) ?? null,

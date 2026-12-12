@@ -478,6 +478,7 @@ export class ManagedBrowserProviderAdapter {
           // return it as-is); only here, with waiting_human real, promise the handover.
           providerResult = {
             ...providerResult,
+            metadata: { ...providerResult.metadata, surfaceSessionState: session.state },
             error: `${providerResult.error ?? ''} The browser now belongs to the user: do not retry or route around it. `
               + 'Your next browser action waits until the user presses Continue, and after that you must call get_dom_snapshot '
               + 'before acting (takeover invalidates earlier observations).',
