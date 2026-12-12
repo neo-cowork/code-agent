@@ -1,6 +1,8 @@
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
+import { steerInterruptionTailEn, steerInterruptionTailZh } from './steerInterruptionTail';
 
 export const sessionTaskPresentationZh = {
+  ...steerInterruptionTailZh,
   sessionTaskPresentation: {
     replaced: '已停止「{name}」。',
     stopping: '已请求停止「{name}」。',
@@ -22,6 +24,7 @@ export const sessionTaskPresentationZh = {
 };
 
 export const sessionTaskPresentationEn: typeof sessionTaskPresentationZh = {
+  ...steerInterruptionTailEn,
   sessionTaskPresentation: {
     replaced: 'Stopped “{name}”. ',
     stopping: 'Requested stopping “{name}”. ',

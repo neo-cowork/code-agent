@@ -35,9 +35,18 @@ export interface RunTerminalConclusion {
   detail?: string;
 }
 
-function messagesForCurrentRun(messages: readonly Message[]): Message[] {
+function isDelegatedTaskUserMessage(message: Message | undefined): boolean {
+  return message?.role === 'user'
+    && message.isMeta === true
+    && message.metadata?.relayedInput?.source === 'delegated-task';
+}
+
+function messagesForCurrentRun(messages: readonly Message[], ignoreDelegatedTaskTurns = false): Message[] {
   for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index]?.role === 'user') return messages.slice(index);
+    const message = messages[index];
+    if (message?.role !== 'user') continue;
+    if (ignoreDelegatedTaskTurns && isDelegatedTaskUserMessage(message)) continue;
+    return messages.slice(index);
   }
   return [...messages];
 }
@@ -180,6 +189,19 @@ function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult
  * - 计划等用户批准（planApprovalRunBoundary 的 run 硬边界；宿主合成的审批卡把结果挂在
  *   toolCall.result 上，没有单独的 tool 消息）。
  */
+function isAcceptedPreannouncedDelegate(messages: readonly Message[], result: ToolResult): boolean {
+  const sessionTask = result.metadata?.sessionTask;
+  if (!sessionTask || typeof sessionTask !== 'object') return false;
+  const outcome = (sessionTask as { outcome?: unknown }).outcome;
+  if (outcome !== 'accepted' && outcome !== 'queued') return false;
+  return messages.some((message) => (
+    message.role === 'assistant'
+    && !message.isMeta
+    && typeof message.metadata?.backgroundTaskPreannounce?.text === 'string'
+    && message.metadata.backgroundTaskPreannounce.text.trim().length > 0
+  ));
+}
+
 function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean {
   const wakeNoopCallIds = new Set(messages
     .filter((message) => message.role === 'assistant' && message.isMeta === true)
@@ -194,6 +216,7 @@ function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean 
     result.metadata?.endRunWithoutAssistant === true
     || wakeNoopCallIds.has(result.toolCallId)
     || (result.metadata?.requiresUserConfirmation === true && result.metadata?.confirmationType === PLAN_APPROVAL_CONFIRMATION_TYPE)
+    || isAcceptedPreannouncedDelegate(messages, result)
   ));
 }
 
@@ -203,9 +226,15 @@ function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean 
  */
 export function resolveRunTerminalConclusion(
   messages: readonly Message[],
-  options: { finalText?: string; artifactCount?: number; requireOutput?: boolean; includeOutcome?: boolean } = {},
+  options: {
+    finalText?: string;
+    artifactCount?: number;
+    requireOutput?: boolean;
+    includeOutcome?: boolean;
+    ignoreDelegatedTaskTurns?: boolean;
+  } = {},
 ): RunTerminalConclusion {
-  const runMessages = messagesForCurrentRun(messages);
+  const runMessages = messagesForCurrentRun(messages, options.ignoreDelegatedTaskTurns === true);
   if (runMessages.length === 0) return { status: 'completed' };
 
   const artifactCount = options.artifactCount ?? deliverableArtifactCount(runMessages);
@@ -214,7 +243,11 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'delivery_failure', detail: deliveryFailure };
   }
 
-  const finalAssistant = [...runMessages].reverse().find((message) => message.role === 'assistant');
+  const preferVisibleAssistant = options.ignoreDelegatedTaskTurns === true && runMessages[0]?.isMeta !== true;
+  const finalAssistant = (preferVisibleAssistant
+    ? [...runMessages].reverse().find((message) => message.role === 'assistant' && !message.isMeta)
+    : undefined)
+    ?? [...runMessages].reverse().find((message) => message.role === 'assistant');
   const finalText = options.finalText ?? finalAssistant?.content;
   const outcome = options.includeOutcome === false
     ? undefined
@@ -261,7 +294,7 @@ export async function resolveStoredRunTerminalConclusion(sessionId: string, runI
     const sessionManager = getSessionManager() as unknown as { getMessages?: (id: string) => Promise<Message[]> };
     if (typeof sessionManager.getMessages !== 'function') return { status: 'completed' };
     const messages = await sessionManager.getMessages(sessionId);
-    const conclusion = resolveRunTerminalConclusion(messages);
+    const conclusion = resolveRunTerminalConclusion(messages, { ignoreDelegatedTaskTurns: true });
     logger.info('[RunTerminalConclusion] terminal verdict', {
       sessionId,
       ...(runId ? { runId } : {}),

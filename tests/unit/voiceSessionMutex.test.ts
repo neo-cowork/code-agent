@@ -900,6 +900,34 @@ describe('voiceSessionService 互斥与挂断', () => {
     }
   });
 
+  it('hold 后用户一直在出字（新 partial）：上限往后顺延，不在说话中途恢复旧回答', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-max-hold-extend');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-max-hold-extend';
+
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-max-hold-extend' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-max-hold-extend' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: 'turn-max-hold-extend', playing: true, playedMs: 1_800, queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-max-hold-extend', text: '等一下', done: false });
+      expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS - 1_000);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-max-hold-extend', text: '等一下，我想把整件事从头说一遍', done: false });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('附和 final 恢复播放，不取消、不建回复、不落用户消息', async () => {
     const client = new FakeClient();
     await attachVoiceClient(client as never, 'session-ack');
