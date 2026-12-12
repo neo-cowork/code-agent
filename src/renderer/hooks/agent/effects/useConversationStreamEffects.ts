@@ -36,12 +36,7 @@ const LIVE_STATE_NEUTRAL_AGENT_EVENTS: ReadonlySet<string> = new Set([
   'error',
   'input_redirected',
   'background_task_ledger_changed',
-  'task_complete',
-  'turn_end',
-  'stream_end',
-  'combo_skill_suggestion',
-  'suggestions_update',
-  'schedule_draft_requested',
+  'task_complete', 'turn_end', 'stream_end', 'combo_skill_suggestion', 'suggestions_update', 'schedule_draft_requested',
 ]);
 import { buildGoalNoticeMessage } from '../../../components/features/chat/goalNotice';
 import { useDoomLoopHandbackStore } from '../../../components/features/chat/DoomLoopHandbackBar';
