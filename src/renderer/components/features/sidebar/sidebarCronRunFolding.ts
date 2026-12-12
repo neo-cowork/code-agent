@@ -161,6 +161,8 @@ export function findCronExecutionForSidebarSession(
       ? session.origin.id?.trim() || undefined
       : undefined;
   const own = cronState.executionsBySessionId?.[session.id];
+  // 按会话查到、已收尾的这次运行自己的记录就是答案，不用再翻各任务的缓存。
+  if (own && isSettledExecution(own) && isOwnRunExecution(own, session)) return own;
   const latest = cronJobId ? cronState.latestExecutions?.[cronJobId] : undefined;
   const history = cronJobId ? cronState.executionsByJobId?.[cronJobId] : undefined;
   const candidates: CronJobExecution[] = [];
@@ -182,22 +184,26 @@ export function findCronExecutionForSidebarSession(
       }
     }
   }
-  // 只认这次运行自己的记录：按 sessionId，或按会话记下的 sourceRunId（还没绑定会话的 running/pending
-  // 占位快照不认）。同一任务别的运行（例如最近一次）绝不顶替。
-  const ownRuns = candidates.filter(
-    (execution) =>
-      execution.sessionId === session.id ||
-      (Boolean(session.sourceRunId) &&
-        execution.id === session.sourceRunId &&
-        isSettledExecution(execution) &&
-        !execution.sessionId),
-  );
+  const ownRuns = candidates.filter((execution) => isOwnRunExecution(execution, session));
   // 同一次运行可能同时躺在几份缓存里：先认已收尾的那份，别让停在 running 的旧快照盖住落定结果。
   return ownRuns.find(isSettledExecution) ?? ownRuns[0];
 }
 
 function isSettledExecution(execution: CronJobExecution): boolean {
   return execution.status !== 'running' && execution.status !== 'pending';
+}
+
+/**
+ * 只认这次运行自己的记录：按 sessionId，或按会话记下的 sourceRunId（还没绑定会话的 running/pending
+ * 占位快照不认）。同一任务别的运行（例如最近一次）绝不顶替。
+ */
+function isOwnRunExecution(execution: CronJobExecution, session: { id: string; sourceRunId?: string }): boolean {
+  return execution.sessionId === session.id || (
+    Boolean(session.sourceRunId) &&
+    execution.id === session.sourceRunId &&
+    isSettledExecution(execution) &&
+    !execution.sessionId
+  );
 }
 
 export function getSidebarCronRunStatusLabel(args: {

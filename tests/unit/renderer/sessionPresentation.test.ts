@@ -500,12 +500,18 @@ describe('scheduled run completed badge presentation', () => {
         latestExecutions: { 'job-1': latestOtherRun },
       }),
     ).toBeUndefined();
-    // 同一次运行在另一份缓存里还停在 running：先认已收尾的那份。
+    // 同一次运行在另一份缓存里还停在 running：先认已收尾的那份（两个方向都一样）。
     const staleRunning: CronJobExecution = { ...ownFailed, status: 'running', completedAt: undefined, error: undefined };
     expect(
       findCronExecutionForSidebarSession(earlySession, {
         executionsBySessionId: { 'sess-early': staleRunning },
         executionsByJobId: { 'job-1': [ownFailed] },
+      }),
+    ).toBe(ownFailed);
+    expect(
+      findCronExecutionForSidebarSession(earlySession, {
+        executionsBySessionId: { 'sess-early': ownFailed },
+        executionsByJobId: { 'job-1': [staleRunning] },
       }),
     ).toBe(ownFailed);
     expect(

@@ -37,12 +37,18 @@ export function useSidebarCronRunOutcomes(
   const requestedKeys = useRef(new Map<string, string>());
   useEffect(() => {
     const ids: string[] = [];
+    const present = new Set<string>();
     for (const session of [...sessions, ...remoteSessions]) {
+      present.add(session.id);
       if (!needsOwnRunOutcome(session)) continue;
       const key = `${session.status ?? ''}|${session.updatedAt}`;
       if (requestedKeys.current.get(session.id) === key) continue;
       requestedKeys.current.set(session.id, key);
       ids.push(session.id);
+    }
+    // 删掉 / 归档出列表的会话不再占着键；再出现时重新查一次。
+    for (const id of requestedKeys.current.keys()) {
+      if (!present.has(id)) requestedKeys.current.delete(id);
     }
     if (ids.length > 0) void loadSessionExecutions(ids);
   }, [loadSessionExecutions, remoteSessions, sessions]);

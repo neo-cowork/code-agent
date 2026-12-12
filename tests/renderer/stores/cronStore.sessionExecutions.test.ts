@@ -131,5 +131,14 @@ describe('useSidebarCronRunOutcomes', () => {
     await vi.runOnlyPendingTimersAsync();
     expect(lookup).toHaveBeenCalledTimes(2);
     expect(lookup).toHaveBeenLastCalledWith(['run-live']);
+
+    // 离开列表（删除 / 归档）后不再占着键：同一会话再出现时重新查一次。
+    rerender({ sessions: [] });
+    await vi.runOnlyPendingTimersAsync();
+    expect(lookup).toHaveBeenCalledTimes(2);
+    rerender({ sessions: [runSession('run-done', 'completed')] });
+    await vi.runOnlyPendingTimersAsync();
+    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(lookup).toHaveBeenLastCalledWith(['run-done']);
   });
 });

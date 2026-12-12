@@ -322,34 +322,31 @@ export function loadRecentCronExecutions(limit: number): CronJobExecution[] {
  * 没有记录的会话不出现在返回里。
  */
 export function loadCronExecutionsForSessions(sessionIds: readonly string[]): Record<string, CronJobExecution> {
+  const db = getDatabase().getDb();
+  if (!db) return {};
+  // 查库出错不吞成「没有记录」：抛给 IPC 路由回 CRON_ERROR，渲染端保留已缓存的结果，不把行标签抹掉。
   const bySession = new Map<string, CronJobExecution>();
-  try {
-    const db = getDatabase().getDb();
-    if (!db) return {};
-    for (let start = 0; start < sessionIds.length; start += SESSION_LOOKUP_BATCH_SIZE) {
-      const batch = sessionIds.slice(start, start + SESSION_LOOKUP_BATCH_SIZE);
-      const rows = db.prepare(`
-        SELECT sessions.id AS lookup_session_id,
-          CASE WHEN cron_executions.session_id = sessions.id THEN 0 ELSE 1 END AS lookup_rank,
-          cron_executions.*, cron_jobs.runs_on AS runs_on
-        FROM sessions
-        JOIN cron_executions
-          ON cron_executions.session_id = sessions.id
-          OR (cron_executions.id = sessions.source_run_id
-            AND (cron_executions.session_id IS NULL OR cron_executions.session_id = sessions.id))
-        LEFT JOIN cron_jobs ON cron_jobs.id = cron_executions.job_id
-        WHERE sessions.id IN (${batch.map(() => '?').join(', ')})
-        ORDER BY lookup_rank ASC, cron_executions.scheduled_at DESC
-      `).all(...batch) as Array<Record<string, unknown>>;
-      for (const row of rows) {
-        const sessionId = row.lookup_session_id;
-        if (typeof sessionId !== 'string' || bySession.has(sessionId)) continue;
-        const [execution] = mapCronExecutionRows([row]);
-        if (execution) bySession.set(sessionId, execution);
-      }
+  for (let start = 0; start < sessionIds.length; start += SESSION_LOOKUP_BATCH_SIZE) {
+    const batch = sessionIds.slice(start, start + SESSION_LOOKUP_BATCH_SIZE);
+    const rows = db.prepare(`
+      SELECT sessions.id AS lookup_session_id,
+        CASE WHEN cron_executions.session_id = sessions.id THEN 0 ELSE 1 END AS lookup_rank,
+        cron_executions.*, cron_jobs.runs_on AS runs_on
+      FROM sessions
+      JOIN cron_executions
+        ON cron_executions.session_id = sessions.id
+        OR (cron_executions.id = sessions.source_run_id
+          AND (cron_executions.session_id IS NULL OR cron_executions.session_id = sessions.id))
+      LEFT JOIN cron_jobs ON cron_jobs.id = cron_executions.job_id
+      WHERE sessions.id IN (${batch.map(() => '?').join(', ')})
+      ORDER BY lookup_rank ASC, cron_executions.scheduled_at DESC
+    `).all(...batch) as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const sessionId = row.lookup_session_id;
+      if (typeof sessionId !== 'string' || bySession.has(sessionId)) continue;
+      const [execution] = mapCronExecutionRows([row]);
+      if (execution) bySession.set(sessionId, execution);
     }
-  } catch (error) {
-    console.error('[CronService] Failed to load executions for sessions from database:', error);
   }
   return Object.fromEntries(bySession);
 }

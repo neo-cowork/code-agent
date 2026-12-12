@@ -169,6 +169,14 @@ describe('getExecutionsForSessions reads each run session its own execution from
     expect(Object.keys(response.data ?? {}).sort()).toEqual(['run-earlier', 'run-latest']);
   });
 
+  it('reports a database failure as an error instead of an empty lookup', async () => {
+    // 查询失败不能伪装成「这些会话没有执行记录」：渲染端据此保留已缓存的结果。
+    state.service!.getDb()!.exec('ALTER TABLE cron_executions RENAME TO cron_executions_moved');
+    const response = await call('getExecutionsForSessions', { sessionIds: ['run-earlier'] });
+    expect(response).toMatchObject({ success: false, error: { code: 'CRON_ERROR' } });
+    expect(response.data).toBeUndefined();
+  });
+
   it('rejects a payload without a session id list', async () => {
     expect(await call('getExecutionsForSessions', { sessionIds: 'run-earlier' })).toMatchObject({
       success: false,
