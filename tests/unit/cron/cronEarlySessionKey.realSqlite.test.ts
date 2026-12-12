@@ -242,6 +242,24 @@ async function triggerWithMessages(name: string, messages: RunMessage[], reply: 
   return { execution, result: JSON.parse(stored.result) as Record<string, unknown> };
 }
 
+it('replays the project bill digest with a counted item breakdown', async () => {
+  state.locale = 'zh';
+  const recentBanners = await deliverNextCompletionForReal();
+  const { result } = await triggerWithMessages('账单复核', [
+    ...approvedListingAndReadMessages, ...discoveryMessages, ...declinedSaveMessages,
+  ], `<cron_summary>
+urgency: fyi
+结果摘要：账单文件共 5 行，含 4 个计费项目；其中单笔超过 1000 元的只有印刷服务 1280 元，其余三项分别为办公用品 240 元、快递费 85 元、软件续费 790 元。你拒绝了把「单笔超过 1000 元需列明项目和金额」这条规则记入项目记忆的请求，因此该规则未被保存，明细已在正文中直接给出。账单文件本身只做了查看，未做任何改动。
+本次没有创建或修改任何文件。
+</cron_summary>`);
+  const expected = '其中单笔超过 1000 元的只有印刷服务 1280 元，其余三项分别为办公用品 240 元、快递费 85 元、软件续费 790 元。';
+  expect(result.readFinding).toBe(expected);
+  const [banner] = recentBanners();
+  console.log(`[project digest] ${JSON.stringify({ readFinding: result.readFinding, body: banner?.body })}`);
+  expect(banner?.title.startsWith('任务完成 - ')).toBe(true);
+  expect(banner?.body.split(/\s+耗时:/)[0]).toBe(expected);
+});
+
 describe.each([
   {
     locale: 'en',
@@ -293,7 +311,7 @@ describe.each([
       '账单.csv 共 5 行（含 1 表头，4 条账单记录）。',
       'bill.csv 共 5 行（含表头，4 笔消费）。',
       '结果摘要：已读完账单文件，共 5 行、4 条消费记录。',
-      '结果摘要：账单文件共 5 行，含 4 个计费项目；',
+      'bill.csv 共 5 行（1 行表头 + 4 条记录）。',
     ],
     fileFinding: '单笔超过 1000 元的项目只有 1 笔：印刷服务，1280 元',
     fileEnding: '你拒绝了把「单笔超过 1000 元需列明项目和金额」保存到项目记忆。\n本次运行只做了查看和核对，没有创建或修改任何文件。',
