@@ -145,8 +145,8 @@ describe('buildLedgerTaskRecords', () => {
     expect(record.failureNextStep).toBeUndefined();
     expect(buildAgentRows({ members: [], nodes: [], tasks: [task] })[0])
       .toMatchObject({ status: 'waiting', outcomeKey: 'waiting-user-action', stoppable: false });
-    expect(buildLedgerTaskRecords([{ ...task, status: 'completed', failure: undefined }], 'session-1')[0].status).toBe('completed');
-    expect(buildLedgerTaskRecords([{ ...task, failure: { message: 'Connection refused' } }], 'session-1')[0])
+    expect(buildLedgerTaskRecords([{ ...task, status: 'completed', failure: undefined }], 'session-1', 'en')[0].status).toBe('completed');
+    expect(buildLedgerTaskRecords([{ ...task, failure: { message: 'Connection refused' } }], 'session-1', 'en')[0])
       .toMatchObject({ status: 'blocked', failed: true });
   });
 
