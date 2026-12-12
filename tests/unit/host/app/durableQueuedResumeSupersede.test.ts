@@ -12,6 +12,7 @@ import { DurableRecoveryDispatcher, type DurableRecoveryDispatchResult } from '.
 import { RunRegistry } from '../../../../src/host/runtime/runRegistry';
 import { DurableRunRepository } from '../../../../src/host/services/core/repositories/DurableRunRepository';
 import { shouldStartQueuedAutoResume } from '../../../../src/host/app/durableRunContinuation';
+import { setChannelCloudRunPort } from '../../../../src/host/channels/channelCloudRunPort';
 
 function user(id: string): Message {
   return { id, role: 'user', content: id, timestamp: 1 } as Message;
@@ -144,6 +145,49 @@ describe('queued auto-resume superseded by a new user message', () => {
       expect(await repository.get('run-a')).toMatchObject({ status: 'recovering' });
       await dispatcher.shutdown();
     } finally {
+      cleanup();
+    }
+  });
+
+  it('a channel turn the ledger re-runs after reconnect: its queued auto-resume yields instead of answering twice', async () => {
+    const { repository, registry, plans, cleanup } = await crashTwoRuns();
+    setChannelCloudRunPort({
+      admit: () => { throw new Error('not admitted in this test'); },
+      settle: () => {},
+      deferUnstarted: () => {},
+      waitForSettled: async () => 'succeeded',
+      ownsInterruptedTurn: (sessionId) => sessionId === 'session-b',
+    });
+    try {
+      const messages: Record<string, Message[]> = { 'session-a': [user('source-a')], 'session-b': [user('source-b')] };
+      const recovered: string[] = [];
+      const backgroundResults: DurableRecoveryDispatchResult[] = [];
+      const dispatcher = new DurableRecoveryDispatcher({
+        beforeAutoResume: (plan) => shouldStartQueuedAutoResume({
+          plan, runRegistry: registry, getMessages: async (sessionId) => messages[sessionId], now: 2_100,
+        }),
+        onBackgroundResult: (results) => backgroundResults.push(...results),
+      });
+      dispatcher.registerEngineHandler({
+        name: 'native-spy',
+        engineKind: 'native',
+        serialAutoResume: true,
+        recover: async (plan) => {
+          recovered.push(plan.envelope.runId);
+          return { status: 'recovered', reason: 'resume_live_loop' };
+        },
+      });
+
+      await dispatcher.dispatch(plans, 2_000);
+      await vi.waitFor(() => expect(backgroundResults.map((result) => result.runId)).toEqual(['run-a', 'run-b']));
+      expect(recovered).toEqual(['run-a']);
+      expect(await repository.get('run-b')).toMatchObject({
+        status: 'cancelled', terminal: { status: 'cancelled', reason: 'superseded_by_new_message' },
+      });
+      expect(await repository.get('run-a')).toMatchObject({ status: 'recovering' });
+      await dispatcher.shutdown();
+    } finally {
+      setChannelCloudRunPort(null);
       cleanup();
     }
   });

@@ -49,7 +49,7 @@ import type { ChannelMessage } from '../../../src/shared/contract/channel';
 import { ChannelAgentBridge, getChannelAgentBridge, initChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
 import { channelCommandText } from '../../../src/host/channels/channelCommandI18n';
 import { buildChannelAckText } from '../../../src/host/channels/channelReplyBrevity';
-import { setChannelCloudRunPort } from '../../../src/host/channels/channelCloudRunPort';
+import { getChannelCloudRunPort, setChannelCloudRunPort } from '../../../src/host/channels/channelCloudRunPort';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createCloudRunLedger, type CloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
 import { CloudRunRouteRuntime } from '../../../src/web/routes/cloudRunRoutes';
@@ -427,6 +427,50 @@ describe('channel ingress through the cloud run ledger (service mode)', () => {
     await vi.waitFor(() => expect(allTurns()).toHaveLength(2));
     await vi.waitFor(() => expect(sendText.mock.calls.filter(([content]) => content === 'reply:next real request')).toHaveLength(1));
     expect(sendText.mock.calls.filter(([content]) => content === buildChannelAckText('zh-CN', next.content))).toHaveLength(1);
+  });
+
+  it('re-runs a turn the restart interrupted once its channel is back, exactly once, without a platform retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const message = createMessage('restarted', 'om_restarted');
+    sharedBindingStore.set({
+      accountId: 'account-1', chatId: 'restarted', threadId: '', ingressAuth: 'paired',
+    }, 'existing-channel-session');
+    // The killed process was running this turn; its delivery was acknowledged, so no platform retry is due.
+    const { runId } = ledger.admit({
+      sessionId: 'existing-channel-session',
+      trigger: 'channel',
+      channelDeliveryId: 'account-1:om_restarted',
+      requestJson: JSON.stringify({ accountId: 'account-1', message, partIds: [message.id] }),
+    }).record;
+    expect(ledger.getRun(runId)?.state).toBe('running');
+    const bridge = getChannelAgentBridge()!;
+    initializedBridges.push(bridge);
+    await bridge.initialize();
+    const handleMessage = channelManager.setMessageHandler.mock.lastCall![0];
+
+    channelManager.getActiveChannel.mockReturnValue(undefined);
+    await runtime.runStartupSweep();
+    expect(ledger.getRun(runId)?.state).toBe('interrupted');
+    expect(allTurns()).toHaveLength(0);
+
+    reconnect();
+    await vi.waitFor(() => expect(sendText.mock.calls.filter(([content]) => content === 'reply:hello from restarted')).toHaveLength(1));
+    expect(allTurns()).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content === buildChannelAckText('zh-CN', message.content))).toHaveLength(1);
+    await vi.waitFor(() => expect(getChannelCloudRunPort()!.ownsInterruptedTurn('existing-channel-session')).toBe(false));
+
+    // A late platform retry of the same message and a further reconnect add nothing.
+    await handleMessage('account-1', message);
+    await vi.runOnlyPendingTimersAsync();
+    reconnect();
+    await vi.runOnlyPendingTimersAsync();
+    expect(allTurns()).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content === 'reply:hello from restarted')).toHaveLength(1);
+    expect(sendText.mock.calls.filter(([content]) => content.includes(channelCommandText('zh-CN', 'busyHint')))).toEqual([]);
+    expect(transitionsFor(runId)).toEqual(['interrupted']);
+    expect(cloudRunRows(db).filter((row) => row.channel_delivery_id === 'account-1:om_restarted')).toEqual([
+      { run_id: runId, trigger: 'channel', state: 'interrupted', channel_delivery_id: 'account-1:om_restarted' },
+    ]);
   });
 
   it('keeps inline ingress waiting for its original claim to recover without marking the delivery completed', async () => {

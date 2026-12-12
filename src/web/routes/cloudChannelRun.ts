@@ -6,6 +6,8 @@
 //    channel)，settle 走 runtime.settle，waitForSettled 订阅账本迁移）；
 // 2) 返回 executeChannelRun 交给 CloudRunRouteRuntime——提升起的 channel 行
 //    从 request_json 还原载荷后经桥的 runAdmittedChannelTurn 执行。
+// 3) 启动扫描打断的 channel 行（onChannelRunInterrupted）等通道重连后经桥补跑一次，
+//    行保持 interrupted；补跑完成前端口的 ownsInterruptedTurn 让持久化自动续跑让路。
 // 桥缺席时抛错，让 startPromotedChannelRun 的 catch settle failed 并留痕。
 // ============================================================================
 
@@ -14,7 +16,11 @@ import type { ChannelAccountStatus } from '../../shared/contract/channel';
 import { isTerminalCloudRunState } from '../../shared/contract/cloudRun';
 import type { CloudRunRecord } from '../../host/services/core/repositories/CloudRunRepository';
 import { getChannelAgentBridge } from '../../host/channels/channelAgentBridge';
-import { decodeChannelCloudRunPayload, getCloudChannelCallback } from '../../host/channels/channelCloudAdmission';
+import {
+  decodeChannelCloudRunPayload,
+  getCloudChannelCallback,
+  type ChannelCloudRunPayload,
+} from '../../host/channels/channelCloudAdmission';
 import { getChannelManager } from '../../host/channels/channelManager';
 import { setChannelCloudRunPort } from '../../host/channels/channelCloudRunPort';
 import type { WebRouteLogger } from './routeTypes';
@@ -64,12 +70,34 @@ export function wireChannelCloudRun(input: {
   logger: WebRouteLogger;
 }) {
   const { getLedger, logger } = input;
+  // Turns a restart interrupted: each waits for its channel, then the ledger re-runs it (rows stay interrupted).
+  const interrupted = new Map<string, { sessionId: string; payload: ChannelCloudRunPayload; running: boolean }>();
+  let watchingReconnect = false;
+  const recoverInterrupted = (readyAccountId: string) => {
+    const bridge = getChannelAgentBridge();
+    if (!bridge) return;
+    for (const [runId, entry] of interrupted) {
+      const { payload } = entry;
+      if (entry.running || payload.accountId !== readyAccountId) continue;
+      if (getCloudChannelCallback(payload.accountId, payload.message) === null) continue;
+      entry.running = true;
+      void bridge.recoverInterruptedChannelTurn(payload, runId).then((result) => {
+        // A callback that vanished before the turn started leaves it for the next reconnect.
+        if (result === null) entry.running = false;
+        else interrupted.delete(runId);
+      }, (error: unknown) => {
+        interrupted.delete(runId);
+        logger.error(`[CloudRun] Re-run of interrupted channel run ${runId} failed`, error);
+      });
+    }
+  };
   setChannelCloudRunPort({
     admit: ({ sessionId, channelDeliveryId, requestJson }) =>
       getLedger().admit({ sessionId, trigger: 'channel', channelDeliveryId, requestJson }),
     settle: (runId, state) => settleLedgerRun(getLedger(), runId, state),
     deferUnstarted: (runId) => getLedger().deferUnstartedChannelRun(runId),
     waitForSettled: (runId) => waitForChannelRunSettled(getLedger(), runId),
+    ownsInterruptedTurn: (sessionId) => [...interrupted.values()].some((entry) => entry.sessionId === sessionId),
   });
   return {
     onChannelReady: (listener: (accountId: string) => void) => {
@@ -102,6 +130,33 @@ export function wireChannelCloudRun(input: {
       }
       const payload = decodeChannelCloudRunPayload(record.requestJson);
       await bridge.runAdmittedChannelTurn(payload, record.runId);
+    },
+    onChannelRunInterrupted: (record: CloudRunRecord) => {
+      let payload: ChannelCloudRunPayload;
+      try {
+        payload = decodeChannelCloudRunPayload(record.requestJson);
+      } catch (error) {
+        logger.error('[CloudRun] Interrupted channel run has no usable payload; not re-running', {
+          runId: record.runId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      interrupted.set(record.runId, { sessionId: record.sessionId, payload, running: false });
+      logger.info('[CloudRun] Channel run interrupted by restart; re-running once its channel is back', {
+        runId: record.runId,
+      });
+      if (!watchingReconnect) {
+        watchingReconnect = true;
+        const manager = getChannelManager();
+        manager.on('account_status_change', (accountId: string, status: ChannelAccountStatus) => {
+          if (status === 'connected' && manager.getActiveChannel(accountId)?.status === 'connected') {
+            recoverInterrupted(accountId);
+          }
+        });
+      }
+      // The channel may already be back before the sweep reached this row.
+      recoverInterrupted(payload.accountId);
     },
   };
 }

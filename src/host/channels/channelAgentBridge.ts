@@ -402,7 +402,35 @@ export class ChannelAgentBridge {
    */
   async runAdmittedChannelTurn(payload: ChannelCloudRunPayload, runId: string): Promise<boolean | null> {
     const ids = payload.partIds.length > 0 ? payload.partIds : [payload.message.id];
+    return this.runClaimedCloudTurn(payload, runId, ids.filter((id) => this.markMessageProcessing(payload.accountId, id)));
+  }
+
+  /**
+   * Re-runs a turn that a restart interrupted, once its channel is back (the row stays
+   * interrupted, as on a platform redelivery). Skips when ingress already holds the message,
+   * e.g. a redelivery that took the redelivery re-run path first, so only one path answers.
+   */
+  async recoverInterruptedChannelTurn(payload: ChannelCloudRunPayload, runId: string): Promise<boolean | null> {
+    const ids = payload.partIds.length > 0 ? payload.partIds : [payload.message.id];
     const claimed = ids.filter((id) => this.markMessageProcessing(payload.accountId, id));
+    if (claimed.length < ids.length) {
+      for (const id of claimed) this.processedMessages.delete(this.getMessageProcessKey(payload.accountId, id));
+      logger.info('[ChannelCloud] interrupted turn already taken by ingress; skipping recovery', {
+        accountId: payload.accountId,
+        messageId: payload.message.id,
+        runId,
+      });
+      return false;
+    }
+    logger.warn('[ChannelCloud] re-running a turn the restart interrupted', {
+      accountId: payload.accountId,
+      messageId: payload.message.id,
+      runId,
+    });
+    return this.runClaimedCloudTurn(payload, runId, claimed);
+  }
+
+  private async runClaimedCloudTurn(payload: ChannelCloudRunPayload, runId: string, claimed: string[]): Promise<boolean | null> {
     let outcome: 'deferred' | 'succeeded' | 'failed' = 'failed';
     try {
       const result = await runChannelCloudTurn(this.cloudSurface(), payload, runId);
@@ -410,7 +438,7 @@ export class ChannelAgentBridge {
       return result;
     } finally {
       for (const id of claimed) {
-        // A deferred claim went back to the ledger queue; leave its retries to admission.
+        // A deferred turn never started; release the claim for whichever attempt comes next.
         if (outcome === 'deferred') this.processedMessages.delete(this.getMessageProcessKey(payload.accountId, id));
         else if (outcome === 'succeeded') this.markMessageCompleted(payload.accountId, id);
         else this.markMessageFailed(payload.accountId, id);
