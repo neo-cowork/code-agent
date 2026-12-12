@@ -276,6 +276,17 @@ export interface AwaitingApprovalRun {
   displayAction?: string;
 }
 
+/** A human-resolved approval shown as a durable receipt in an unattended run session. */
+export interface ResolvedParkedApprovalReceipt {
+  /** Append-only permission ledger row id; stable React key for this receipt. */
+  id: number;
+  decision: 'approved' | 'rejected';
+  /** Short command/path summary from the permission ledger (at most 80 characters). */
+  summary: string;
+  /** Epoch milliseconds when the resolved decision was recorded. */
+  resolvedAt: number;
+}
+
 /** Persisted wake lifecycle and approval outcome, without inventing a cron execution. */
 export interface RoleWakeRunStatus {
   run: SessionAutomationRecord;
