@@ -2,7 +2,7 @@
 
 import type { Session, SessionStatus } from '@shared/contract';
 import { isTerminalTaskStatus, type Task } from '@shared/contract/backgroundTask';
-import type { BackgroundTaskUpdateEvent } from '@shared/contract/sessionState';
+import type { BackgroundTaskUpdateEvent, SessionRuntimeSummary } from '@shared/contract/sessionState';
 import { IPC_CHANNELS, type SessionStatusUpdateEvent, type SessionUpdatedEvent } from '@shared/ipc';
 import ipcService from '../services/ipcService';
 import { isStreamRecoveryMessage, isTerminalRecoverySessionStatus } from '../utils/streamRecoveryMessage';
@@ -24,8 +24,8 @@ type NormalizableSession = Session & { messageCount?: number; turnCount?: number
 /** 宿主最近一次报「在跑」时，该会话在账本里已是终态的任务 id。 */
 const terminalTasksWhileHostRunning = new Map<string, Set<string>>();
 
-function hostReportsRunning(runtime: { status?: SessionStatus; activeAgentCount?: number } | undefined): boolean {
-  return Boolean(runtime && (runtime.status === 'running' || (runtime.activeAgentCount ?? 0) > 0));
+function hostReportsRunning(runtime: Pick<SessionRuntimeSummary, 'status' | 'activeAgentCount'> | undefined): boolean {
+  return Boolean(runtime && (runtime.status === 'running' || runtime.activeAgentCount > 0));
 }
 
 // 终态广播对账（语义与宽限期见 terminalStatusReconcile.ts）：模块级单例，
