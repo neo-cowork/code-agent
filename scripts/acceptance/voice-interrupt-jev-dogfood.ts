@@ -18,7 +18,11 @@
 // ⚠️ 真上游通话按秒计费，每通 ≈ 音频长度 + 6s。
 //
 // 用法：NEO_VERIFY_URL=http://localhost:8197 NEO_VERIFY_DATA_DIR=<dir> NEO_VERIFY_TOKEN_FILE=<file> \
-//       npx tsx scripts/acceptance/voice-interrupt-jev-dogfood.ts [--only correction,tv] [--sign-in]
+//       npx tsx scripts/acceptance/voice-interrupt-jev-dogfood.ts [--only correction,tv] [--sign-in] [--record-heard]
+//
+// --record-heard：在页面里把「用户说的」和「助手实际播出来的」（含被插话暂停的那段静音）混成一轨，
+//   存 <场景>.heard.wav——这是用户耳朵听到的通话，可交给能听音频的模型（如 Codex 里的
+//   gpt-6.3-astra）判停顿自不自然。日志只能量毫秒，听感要靠这条录音。
 // ============================================================================
 
 import { assertDogfoodVerificationAccount, resolveDevVerificationDataDir, signInDogfoodVerificationAccount } from '../lib/verificationAccount.ts';
@@ -38,6 +42,47 @@ const DATA_DIR = resolveDevVerificationDataDir(URL_BASE, process.env.NEO_VERIFY_
 const TOKEN_FILE = process.env.NEO_VERIFY_TOKEN_FILE || path.join(DATA_DIR, '.dev-token');
 const LOG_DIR = path.join(DATA_DIR, 'logs');
 const OUT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-interrupt-jev-'));
+const RECORD_HEARD = process.argv.includes('--record-heard');
+
+/**
+ * 注入页面：任何接到扬声器（AudioDestinationNode）的节点顺带接一份到本上下文的旁路，
+ * 再和麦克风流一起混进一个 MediaRecorder。播放上下文被挂起或节点被停时旁路也没声音，
+ * 所以录到的就是用户实际听到的时间线。
+ */
+const HEARD_TAP = `(() => {
+  const h = { chunks: [], ctx: null, dest: null, rec: null };
+  const origConnect = AudioNode.prototype.connect;
+  function ensure() {
+    if (h.ctx) return;
+    h.ctx = new AudioContext({ sampleRate: 48000 });
+    h.dest = h.ctx.createMediaStreamDestination();
+    h.rec = new MediaRecorder(h.dest.stream, { mimeType: 'audio/webm;codecs=opus' });
+    h.rec.ondataavailable = (e) => { if (e.data.size) h.chunks.push(e.data); };
+    h.rec.start(1000);
+  }
+  function mix(stream) { ensure(); origConnect.call(h.ctx.createMediaStreamSource(stream), h.dest); }
+  AudioNode.prototype.connect = function (target, ...rest) {
+    const out = origConnect.call(this, target, ...rest);
+    if (target instanceof AudioDestinationNode && this.context !== h.ctx) {
+      let tap = this.context.__heardTap;
+      if (!tap) { tap = this.context.createMediaStreamDestination(); this.context.__heardTap = tap; mix(tap.stream); }
+      origConnect.call(this, tap);
+    }
+    return out;
+  };
+  const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async (c) => { const s = await gum(c); if (c && c.audio) mix(s); return s; };
+  window.__heardStop = () => new Promise((resolve) => {
+    if (!h.rec) { resolve(''); return; }
+    h.rec.onstop = async () => {
+      const buf = new Uint8Array(await new Blob(h.chunks, { type: 'audio/webm' }).arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      resolve(btoa(bin));
+    };
+    h.rec.stop();
+  });
+})();`;
 
 const USER = 'Tingting';
 const TV = 'Rocko (Chinese (China mainland))';
@@ -45,19 +90,20 @@ const TV = 'Rocko (Chinese (China mainland))';
 type Line = { voice: string; text: string; silenceMs: number };
 type Scene = { key: string; lines: Line[]; expect: 'respond' | 'continue'; viaJev: boolean };
 
-// 第一句要问一个回答很长的问题，空白 5s 让助手开口；插话落在助手说话中途。
+// 第一句要问一个回答很长、而且要助手当场说（不是派后台任务）的问题，空白 5s 让助手开口；
+// 插话落在助手说话中途。派了后台任务的话助手只说一句「已经开始做」，插话会落在它说完之后。
 const SCENES: Scene[] = [
   {
     key: 'correction', expect: 'respond', viaJev: true,
     lines: [
-      { voice: USER, text: '帮我把周三下午三点和王总的会排进日程，然后一条一条详细说说开会前要准备哪些材料。', silenceMs: 5_000 },
+      { voice: USER, text: '我周三下午三点要和王总开会，你直接口头跟我说说开会前要准备哪些材料，一条一条讲细一点。', silenceMs: 5_000 },
       { voice: USER, text: '不是周三，是周四。', silenceMs: 12_000 },
     ],
   },
   {
     key: 'followup', expect: 'respond', viaJev: true,
     lines: [
-      { voice: USER, text: '给我详细讲讲怎么挑一台适合家用的空气净化器，分五点说，每点讲细一些。', silenceMs: 5_000 },
+      { voice: USER, text: '你直接口头跟我讲讲怎么挑一台家用空气净化器，分五点说，每点讲细一些。', silenceMs: 5_000 },
       { voice: USER, text: '等一下，你刚才说的那个指标是什么意思？', silenceMs: 12_000 },
     ],
   },
@@ -157,10 +203,17 @@ async function runScene(scene: Scene, token: string): Promise<void> {
   });
   try {
     const context = await browser.newContext({ permissions: ['microphone'] });
+    if (RECORD_HEARD) await context.addInitScript(HEARD_TAP);
     const page = await context.newPage();
     await startCall(page, token);
     // 假麦克风循环播放：音频播完、在它从头再来之前挂断
     await page.waitForTimeout(Math.round(seconds * 1_000) + 1_500);
+    if (RECORD_HEARD) {
+      const b64 = await page.evaluate(() => (window as unknown as { __heardStop: () => Promise<string> }).__heardStop());
+      const webm = path.join(OUT_DIR, `${scene.key}.heard.webm`);
+      fs.writeFileSync(webm, Buffer.from(b64, 'base64'));
+      execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', webm, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', webm.replace(/\.webm$/, '.wav')]);
+    }
     // 必须真挂断：只关浏览器时上一通要等连接超时才结束，下一通会拨不通
     await page.locator('[data-testid="voice-end"]').click({ timeout: 5_000 });
     await page.locator('[data-testid="voice-chrome"]').waitFor({ state: 'detached', timeout: 15_000 });
