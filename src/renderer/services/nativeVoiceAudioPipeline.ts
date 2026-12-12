@@ -140,7 +140,29 @@ export class NativeVoiceAudioPipeline implements VoiceAudioPipelineLike {
     if (!this.started || this.stopped) return;
     this.playbackGeneration += 1;
     this.playbackWrites = Promise.resolve();
-    void controlNativeVoiceAec('clear').catch(() => this.fail('NATIVE_AEC_CONTROL_FAILED'));
+    this.sendPlaybackControl('clear');
+  }
+
+  duckPlayback(ducked: boolean): void {
+    this.sendPlaybackControl(ducked ? 'duck' : 'unduck');
+  }
+
+  pausePlayback(): void {
+    this.sendPlaybackControl('pause');
+  }
+
+  resumePlayback(): void {
+    this.sendPlaybackControl('resume');
+  }
+
+  /** 和静音命令走同一条队列，保证压低 → 暂停 → 清空的先后不乱（清空若插到暂停前面，新回答会卡在暂停里）。 */
+  private sendPlaybackControl(command: 'clear' | 'duck' | 'unduck' | 'pause' | 'resume'): void {
+    if (!this.started || this.stopped) return;
+    this.controlWrites = this.controlWrites
+      .then(async () => {
+        if (!this.stopped) await controlNativeVoiceAec(command);
+      })
+      .catch(() => this.fail('NATIVE_AEC_CONTROL_FAILED'));
   }
 
   private syncCaptureGate(force = false): void {
