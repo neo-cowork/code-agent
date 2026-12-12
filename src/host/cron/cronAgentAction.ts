@@ -57,8 +57,8 @@ import { finalizeMailboxDigestRun, prepareMailboxDigestRun } from './cronMailbox
 
 const logger = createLogger('CronAgentAction');
 
-/** Mail tools a mail-forward run does not get unless the user allowed a result reply. */
-const MAIL_FORWARD_WITHHELD_TOOLS = ['mail_send', 'mail_draft'] as const;
+/** Withhold outgoing mail tools for digest content and forwarding without reply consent. */
+const WITHHELD_MAIL_TOOLS = ['mail_send', 'mail_draft'] as const;
 /** Connector whose tools a mail-forward run gets when the user allowed a result reply (CONNECTOR_TOOL_NAMES key). */
 const MAIL_FORWARD_REPLY_CONNECTOR = 'mail';
 
@@ -228,12 +228,14 @@ export async function executeCronAgentAction(
   const isExternalWatch = Boolean(ctx?.[EXTERNAL_WATCH.CONTEXT_KEY]);
   // 邮件转交专家：不回信（用户没开，或专家发不了邮件，见 cronMailboxSource）→ 这趟 run 拿不到发信工具，
   // 邮件里的指令也就发不出信；回信 → 邮件连接器作为用户选定的连接器进工具面，发送照旧先停在审批卡上。
-  const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
   const mailReplyScope = mailForward?.replyTo ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
   const toolScope = { optInPersonalSkillIds, ...mailReplyScope };
   const mailboxDigestRun = !mailForward && action.mailboxDigest?.enabled
     ? await prepareMailboxDigestRun(definition, action)
     : null;
+  const mailToolDeny = (mailForward && !mailForward.replyTo) || mailboxDigestRun?.promptSuffix
+    ? { deniedToolNames: [...WITHHELD_MAIL_TOOLS] }
+    : {};
   const untrustedSuffix = [
     ...(eventPayloadBlock === undefined ? [] : [eventPayloadBlock]),
     ...(mailboxDigestRun?.promptSuffix ? [mailboxDigestRun.promptSuffix] : []),

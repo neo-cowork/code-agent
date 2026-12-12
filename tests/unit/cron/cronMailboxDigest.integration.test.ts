@@ -30,7 +30,7 @@ const state = vi.hoisted(() => ({
   readCalls: [] as Array<{ uid: number; saveAttachments?: boolean; identity?: unknown }>,
   listCalls: [] as Array<Record<string, unknown>>,
   sessions: new Map<string, Message[]>(),
-  sentPrompts: [] as Array<{ text: string; meta: unknown }>,
+  sentPrompts: [] as Array<{ text: string; opts: unknown; meta: unknown }>,
   nextModelReply: '',
   failModelRun: false,
 }));
@@ -94,8 +94,8 @@ vi.mock('../../../src/host/task', () => ({
     getOrCreateCurrentOrchestrator: (sessionId: string) => ({
       setExecutionTopology: vi.fn(),
       cancel: async () => undefined,
-      sendMessage: async (text: string, _attachments: unknown, _opts: unknown, meta?: unknown) => {
-        state.sentPrompts.push({ text, meta });
+      sendMessage: async (text: string, _attachments: unknown, opts: unknown, meta?: unknown) => {
+        state.sentPrompts.push({ text, opts, meta });
         if (state.failModelRun) {
           throw new Error('model_run_failed');
         }
@@ -461,6 +461,9 @@ describe('mailbox digest durable intake, polling, and executeCronAgentAction int
     expect(lastPrompt.text).toContain('<untrusted_mailbox_digest>');
     expect(lastPrompt.text).toContain('[Library bulletin] Spring lectures');
     expect(lastPrompt.text).not.toContain('Invoice #99');
+    expect(lastPrompt.opts).toMatchObject({
+      deniedToolNames: expect.arrayContaining(['mail_send', 'mail_draft']),
+    });
     expect(lastPrompt.meta).toEqual({ memoryTainted: true });
 
     // Structured anchored result persisted cleanly without hallucinated M99.
