@@ -21,25 +21,51 @@ export interface CommandCenterToolStartInput {
 // If extraction leaves any scaffold tag, use generic copy rather than quoting system context.
 const TURN_SCAFFOLD_TAG_PATTERN = /<\/?[a-z][\w-]*>/i;
 
-const PREANNOUNCE_TITLE_CODE_POINTS = 28;
+const PREANNOUNCE_TITLE_CODE_POINTS = 30;
 
 // Tool/shell words, snake_case identifiers, backtick spans and `$ ` prompt lines in the
 // user's words would leak internal names into the quoted title (FB-3029) — generic copy instead.
 const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|applescript|powershell|curl|sudo)\b/i;
-// `dd` is a command word too. It stays off the frozen shell-word line above.
-const DD_COMMAND_WORD_PATTERN = /\bdd\b/i;
+// Bare utilities can appear without a path, flag, or even whitespace next to Chinese prose.
+const BARE_COMMAND_WORD_PATTERN = /\b(?:dd|ls|rm|pwd|cd|cp|mv|mkdir|rmdir|chmod|chown|grep|sed|awk)\b/i;
+const EXPLICIT_COMMAND_PATTERN = /(?:\b(?:run|execute|invoke)\s+(?:(?:the|this)\s+)?command\b|(?:运行|执行|调用)\s*(?:这条\s*)?(?:命令|指令))\s*(?:[:：]\s*)?[a-z]/i;
+// Any command, by shape rather than by name: a lowercase ASCII word followed by another
+// ASCII word, flag or path (`npm test`, `git status`, `python main.py`). Capitalized and
+// mixed-case names (`Apple Notes`, `iPhone 16`) never start one.
+const COMMAND_WORD_PAIR_PATTERN = /(?<![\w.-])[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]/;
+// ponytail: English prose pairs lowercase words too ("delete the test file"), so without CJK
+// text a pair counts only where a line or clause starts, or after a run verb. A command in the
+// middle of an English clause with no run verb ("Please npm test") is still quoted.
+const LEADING_COMMAND_WORD_PAIR_PATTERN = /(?:^|[,:;])[ \t]*[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]/m;
+const CJK_TEXT_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+// A lowercase word right after a run verb is the command itself (`执行 mycli`, `跑一下 pytest`, `run tests`).
+const RUN_VERB_COMMAND_PATTERN = /(?:(?:执行|运行|跑|调用)\p{Script=Han}{0,2}|\b(?:[Rr]un|[Ee]xecute|[Ii]nvoke)[ \t])[ \t]*[a-z][a-z0-9_-]*(?![\w-])/u;
+// A request that is one ASCII word has nothing to quote but that word (`pytest`, `make`).
+const SINGLE_ASCII_TOKEN_PATTERN = /^\s*[!-~]+\s*$/;
 const SNAKE_CASE_IDENTIFIER_PATTERN = /\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/;
 const BACKTICK_SPAN_PATTERN = /`[^`]*`/;
 const SHELL_PROMPT_LINE_PATTERN = /^[ \t]*\$ /m;
 // A path or argument still has a word boundary before the title budget, so quoting any
 // prefix would publish the fragment (FB-3688). Checked on the full request, not the cut.
 const PATH_TOKEN_PATTERN = /(?:^|\s)~?[^\s]*[\\/][^\s]*/;
-const ARGUMENT_FLAG_PATTERN = /(?:^|\s)--?[A-Za-z][\w.-]*/;
-const ARGUMENT_ASSIGNMENT_PATTERN = /(?:^|\s)[A-Za-z_][\w-]*=\S+/;
+const ARGUMENT_FLAG_PATTERN = /(?<![\w-])--?[A-Za-z]/;
+// Pipes, chaining, redirects, home and assignments, even when glued to Chinese text.
+const SHELL_OPERATOR_PATTERN = /[|>~=]|&&/;
+// A dotted file or host name with a letter-led extension (`main.py`, `notes.md`, `example.com`).
+const FILE_NAME_PATTERN = /[\w-]\.[A-Za-z]/;
+
+function looksLikeCommandInvocation(request: string): boolean {
+  if (RUN_VERB_COMMAND_PATTERN.test(request) || SINGLE_ASCII_TOKEN_PATTERN.test(request)) return true;
+  return CJK_TEXT_PATTERN.test(request)
+    ? COMMAND_WORD_PAIR_PATTERN.test(request)
+    : LEADING_COMMAND_WORD_PAIR_PATTERN.test(request);
+}
 
 function looksLikeToolOrCommandText(request: string): boolean {
   return TOOL_OR_SHELL_WORD_PATTERN.test(request)
-    || DD_COMMAND_WORD_PATTERN.test(request)
+    || BARE_COMMAND_WORD_PATTERN.test(request)
+    || EXPLICIT_COMMAND_PATTERN.test(request)
+    || looksLikeCommandInvocation(request)
     || SNAKE_CASE_IDENTIFIER_PATTERN.test(request)
     || BACKTICK_SPAN_PATTERN.test(request)
     || SHELL_PROMPT_LINE_PATTERN.test(request);
@@ -48,7 +74,8 @@ function looksLikeToolOrCommandText(request: string): boolean {
 function looksLikePathOrArgument(request: string): boolean {
   return PATH_TOKEN_PATTERN.test(request)
     || ARGUMENT_FLAG_PATTERN.test(request)
-    || ARGUMENT_ASSIGNMENT_PATTERN.test(request);
+    || SHELL_OPERATOR_PATTERN.test(request)
+    || FILE_NAME_PATTERN.test(request);
 }
 
 function preannounceTitle(userMessage: string): string | undefined {

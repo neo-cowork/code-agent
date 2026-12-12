@@ -185,6 +185,96 @@ describe('providerConnectionTest', () => {
       expect(CJK_RE.test(err?.suggestion ?? '')).toBe(false);
     });
 
+    it.each([
+      { label: 'plain Chinese body', body: '服务暂不可用' },
+      { label: 'JSON Chinese body', body: '{"error":{"message":"服务暂不可用","type":"server_error"}}' },
+    ])('omits CJK upstream HTTP 500 body ($label) in en UI while keeping it in zh UI', async ({ body }) => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 500 })));
+
+      mockUiLanguage = 'zh';
+      const directZh = mapProviderHttpError(500, body);
+      const resZh = await handleTestConnection({
+        provider: 'openai',
+        apiKey: 'sk-test',
+        baseUrl: 'https://api.example/v1',
+      });
+      expect(directZh).toEqual({
+        code: 'API_ERROR',
+        message: `API 错误 (500): ${body}`,
+        suggestion: '请检查 API 端点和 Key 配置',
+      });
+      expect(resZh.success).toBe(false);
+      expect(resZh.error).toEqual(directZh);
+
+      mockUiLanguage = 'en';
+      const directEn = mapProviderHttpError(500, body);
+      const resEn = await handleTestConnection({
+        provider: 'openai',
+        apiKey: 'sk-test',
+        baseUrl: 'https://api.example/v1',
+      });
+      expect(directEn).toEqual({
+        code: 'API_ERROR',
+        message: 'API error (500)',
+        suggestion: 'Check your API endpoint and API key settings',
+      });
+      expect(CJK_RE.test(directEn?.message ?? '')).toBe(false);
+      expect(CJK_RE.test(directEn?.suggestion ?? '')).toBe(false);
+      expect(resEn.success).toBe(false);
+      expect(resEn.error).toEqual(directEn);
+    });
+
+    it('omits CJK raw detail for UNSUPPORTED_PROVIDER, NETWORK_ERROR, and UNKNOWN_ERROR in en UI', async () => {
+      mockUiLanguage = 'en';
+
+      const unsupported = await handleTestConnection({
+        provider: '自定义厂商',
+        apiKey: 'sk-test',
+      });
+      expect(unsupported.success).toBe(false);
+      expect(unsupported.error).toEqual({
+        code: 'UNSUPPORTED_PROVIDER',
+        message: 'Unsupported provider for connection test',
+        suggestion: 'Check that the provider name is correct',
+      });
+      expect(CJK_RE.test(unsupported.error?.message ?? '')).toBe(false);
+      expect(CJK_RE.test(unsupported.error?.suggestion ?? '')).toBe(false);
+
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        throw new Error('fetch failed: 代理服务器拒绝连接');
+      }));
+      const network = await handleTestConnection({
+        provider: 'openai',
+        apiKey: 'sk-test',
+        baseUrl: 'https://api.example/v1',
+      });
+      expect(network.success).toBe(false);
+      expect(network.error).toEqual({
+        code: 'NETWORK_ERROR',
+        message: 'Network error',
+        suggestion: 'Check your network and proxy settings, or verify the API endpoint URL',
+      });
+      expect(CJK_RE.test(network.error?.message ?? '')).toBe(false);
+      expect(CJK_RE.test(network.error?.suggestion ?? '')).toBe(false);
+
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        throw new Error('上游证书校验失败');
+      }));
+      const unknown = await handleTestConnection({
+        provider: 'openai',
+        apiKey: 'sk-test',
+        baseUrl: 'https://api.example/v1',
+      });
+      expect(unknown.success).toBe(false);
+      expect(unknown.error).toEqual({
+        code: 'UNKNOWN_ERROR',
+        message: 'Connection failed',
+        suggestion: 'Check your network and settings, then try again',
+      });
+      expect(CJK_RE.test(unknown.error?.message ?? '')).toBe(false);
+      expect(CJK_RE.test(unknown.error?.suggestion ?? '')).toBe(false);
+    });
+
     it('localizes UNSUPPORTED_PROVIDER for zh and en', async () => {
       mockUiLanguage = 'zh';
       const resZh = await handleTestConnection({

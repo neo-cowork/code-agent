@@ -560,6 +560,8 @@ async function initializeServices(): Promise<void> {
     databaseForDurableRun = await initDatabase();
     setDbAvailable(true);
     applyDbIntegrityOutcome(databaseForDurableRun.getIntegrityOutcome());
+    const { subscribeCloudQueue } = await import('../host/ipc/cloudQueue.ipc');
+    subscribeCloudQueue(databaseForDurableRun.getCloudRunLedger());
     logger.info('Database initialized');
   } catch (error) {
     durableRunRolloutReady = false;

@@ -7,7 +7,7 @@ import policy from '../../scripts/lib/gates-fast-policy.json';
 import {
   assertExactFiles, selectTests, validateFiles, planVitest, validateReport, renderReceipt, digest,
   validateBudgetPolicy, validateGateBudgetCoverage, scaleBudgetPolicy, extractGateIds, commandDeadline, budgetFailure,
-  changedInputs, summarizeVitestFailures,
+  changedInputs, summarizeVitestFailures, heavySlotLimit,
 } from '../../scripts/lib/gates-fast-contract.mjs';
 
 const root = path.resolve(__dirname, '../..');
@@ -237,6 +237,17 @@ describe('fast gate fail-closed contracts', () => {
     expect(summarizeVitestFailures(report, root, 1)).toEqual(['tests/unit/a.test.ts::suite > breaks: AssertionError: expected 1 to be 2', '…+2 more']);
     expect(summarizeVitestFailures(undefined, root)).toEqual([]);
   });
+  it('limits heavy gates locally, bypasses CI, and validates wait caps', () => {
+    expect(heavySlotLimit({})).toBe(Math.max(1, Math.floor(os.availableParallelism() / 4)));
+    expect(heavySlotLimit({ CI: 'true' })).toBeNull();
+    expect(heavySlotLimit({ GATES_FAST_HEAVY_SLOTS: '3' })).toBe(3);
+    for (const value of ['', '0', 'abc', '-1', '1.5', '1e2']) {
+      expect(() => heavySlotLimit({ GATES_FAST_HEAVY_SLOTS: value })).toThrow(`got "${value}"`);
+    }
+    for (const heavySlotWaitMaxMs of [0, -1, 1.5, policy.budgetMs + 1]) {
+      expect(() => validateBudgetPolicy({ ...policy, heavySlotWaitMaxMs })).toThrow('heavySlotWaitMaxMs');
+    }
+  });
   it('budgets: per-gate cap and total ceiling are separate limits with separate failure wording', () => {
     expect(() => validateBudgetPolicy(policy)).not.toThrow();
     expect(() => validateBudgetPolicy({ ...policy, budgetMs: 180000 })).toThrow('ship outer timeout');
@@ -252,6 +263,7 @@ describe('fast gate fail-closed contracts', () => {
   it('budget scale: default leaves policy untouched; mini scale 2 needs the matching ship outer timeout', () => {
     expect(scaleBudgetPolicy(policy, {})).toEqual({ policy, scale: 1, outerMs: 180000 });
     const scaled = scaleBudgetPolicy(policy, { GATES_FAST_BUDGET_SCALE: '2', SHIP_FASTGATE_TIMEOUT_S: '360' });
+    expect(scaled.policy.heavySlotWaitMaxMs).toBe(120000);
     expect(scaled.policy.budgetMs).toBe(policy.budgetMs * 2);
     expect(scaled.policy.budgetsMs['tests-typecheck']).toBe(policy.budgetsMs['tests-typecheck'] * 2);
     expect(() => validateBudgetPolicy(scaled.policy, scaled.outerMs)).not.toThrow();

@@ -5,6 +5,9 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as snapshot from '../../../src/host/permissions/runPolicySnapshot';
+import { PolicyEnforcer } from '../../../src/host/security/policyEnforcer';
+import { createDefaultPolicy } from '../../../src/host/security/policyFile';
 import Database from 'better-sqlite3';
 
 vi.unmock('better-sqlite3');
@@ -174,6 +177,36 @@ describe('用户 ask 规则覆盖非 Bash 工具', () => {
     const second = await executor.execute('Glob', { pattern: 'notes.txt', path: dir }, { sessionId: 'ask-glob' });
     expect(requests).toHaveLength(1);
     expect(second.success).toBe(true);
+  });
+
+  it('Write deny returns the user rule denial without a card', async () => {
+    getPolicyEngine().loadUserRules({ deny: [WRITE_RULE] }, 'user-ui');
+    const result = await makeExecutor(false).execute('Write', {
+      file_path: path.join(dir, 'denied.txt'), content: MARKER,
+    }, { sessionId: 'deny-write' });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Blocked by your permission deny rule');
+    expect(requests).toHaveLength(0);
+  });
+
+  it('pre-approved Write still asks under tools.always_confirm', async () => {
+    const policy = createDefaultPolicy();
+    policy.tools.always_confirm = ['Write'];
+    const enforcer = PolicyEnforcer.fromState({ projectDir: await fs.realpath(dir), active: true, policy });
+    const check = vi.spyOn(enforcer, 'requiresConfirmation');
+    const binding = vi.spyOn(snapshot, 'resolveEffectivePolicyEnforcer').mockReturnValue(enforcer);
+    loggerMock.debug.mockClear();
+    try {
+      const result = await makeExecutor(false).execute('Write', {
+        file_path: path.join(dir, 'policy.txt'), content: MARKER,
+      }, { sessionId: 'policy-write', preApprovedTools: new Set(['Write']) });
+      expect(check).toHaveReturnedWith(true);
+      expect(loggerMock.debug).toHaveBeenCalledWith(expect.stringContaining('pre-approved'), { toolName: 'Write' });
+      expect(requests.map(request => request.tool)).toEqual(['Write']);
+      expect(result.success).toBe(false);
+    } finally {
+      binding.mockRestore();
+    }
   });
 
   it('Write：批准后文件只被写下这一次，下一次相同调用再问', async () => {

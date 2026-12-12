@@ -364,6 +364,26 @@ describe('ProjectSpacePage 列表视图', () => {
     expect(projectClient.listProjectsWithActivity).toHaveBeenCalledWith(false, true);
   });
 
+  it('已归档视图走 includeArchived=true, spacesOnly=false，包含未升级的已归档项目并排除未分类桶', async () => {
+    vi.mocked(projectClient.listProjectsWithActivity).mockImplementation(async (includeArchived, spacesOnly) => {
+      if (includeArchived && !spacesOnly) {
+        return [
+          projectFixture,
+          { ...projectFixture, id: 'proj_archived_folder', name: '旧周报项目', status: 'archived', spacePromotedAt: null },
+          { ...projectFixture, id: 'proj_unsorted', name: '未分类', status: 'archived', spacePromotedAt: null },
+        ] as never;
+      }
+      return [projectFixture] as never;
+    });
+    render(<ProjectSpacePage onClose={() => undefined} />);
+    await screen.findByTestId(`project-space-list-item-${PROJECT_ID}`);
+    expect(projectClient.listProjectsWithActivity).toHaveBeenCalledWith(true, false);
+
+    fireEvent.click(await screen.findByTestId('project-space-archived-toggle'));
+    await screen.findByTestId('project-space-list-item-proj_archived_folder');
+    expect(screen.queryByTestId('project-space-list-item-proj_unsorted')).toBeNull();
+  });
+
   it('新建空间：选择工作目录来源，提交调 createSpace 并刷新列表', async () => {
     render(<ProjectSpacePage onClose={() => undefined} />);
     await screen.findByTestId(`project-space-list-item-${PROJECT_ID}`);

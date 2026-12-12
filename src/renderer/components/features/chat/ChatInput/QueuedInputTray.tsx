@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, GitBranch } from 'lucide-react';
 import type { QueuedInput } from '@shared/contract/queuedInput';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
+import { useCloudQueueStore } from '../../../../stores/cloudQueueStore';
 import { useI18n } from '../../../../hooks/useI18n';
 import ipcService from '../../../../services/ipcService';
 import { subscribeToViewEnqueue } from '../../../../services/queuedInputClient';
@@ -25,6 +26,7 @@ export function QueuedInputTray({
   onEdit,
 }: QueuedInputTrayProps) {
   const { t } = useI18n();
+  const position = useCloudQueueStore(state => sessionId ? state.positions.get(sessionId) : undefined);
   const copy = t.waitingInputTray;
   const [items, setItems] = useState<QueuedInput[]>([]);
   const [collapsed, setCollapsed] = useState(false);
@@ -68,7 +70,12 @@ export function QueuedInputTray({
     }
   }, [refresh]);
 
-  if (items.length === 0) return null;
+  const marker = position && (
+    <div role="status" className="px-3 py-2 text-xs text-text-secondary" data-testid="cloud-queue-position">
+      {copy.cloudQueue.replace('{n}', String(position))}
+    </div>
+  );
+  if (items.length === 0) return marker ?? null;
 
   return (
     <section
@@ -77,6 +84,7 @@ export function QueuedInputTray({
       // 挂在收起也不卸载的根上：批注弹窗靠它判断输入框是否正在编辑排队消息。
       data-editing={editingId ? 'true' : undefined}
     >
+      {marker}
       <button /* ds-allow:button: 队列条标题整行都是收起热区，Button primitive 的居中按钮形态不适配 */
         type="button"
         className="flex w-full items-center justify-between px-3 py-2 text-left text-xs text-text-secondary hover:text-text-primary"

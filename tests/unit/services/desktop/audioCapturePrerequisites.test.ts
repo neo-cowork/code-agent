@@ -1,9 +1,11 @@
+import * as integrity from '../../../../src/host/services/media/whisperModelIntegrity';
 import childProcess from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import * as ort from 'onnxruntime-node';
 import type { loadVadRuntime } from '../../../../src/host/services/desktop/audioVadRuntime';
+import { WHISPER_DEFAULT_MODEL } from '../../../../src/shared/constants/voice';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -74,7 +76,10 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
       const text = String(p);
       if (text.includes(`${path.sep}.cache${path.sep}whisper${path.sep}`)) {
         const name = path.basename(text);
-        if (whisperModels.includes(name)) return { isFile: () => true, size: 8 } as fs.Stats;
+        if (whisperModels.includes(name)) {
+          const size = name === WHISPER_DEFAULT_MODEL.fileName ? WHISPER_DEFAULT_MODEL.byteSize : 8;
+          return { isFile: () => true, size } as fs.Stats;
+        }
         const missing = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         throw missing;
       }
@@ -105,6 +110,8 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
   });
 
   it('all ready: returns empty missingPrerequisites when recorder, transcription engine, and voice detection are present', () => {
+    vi.spyOn(integrity, 'cachedWhisperIntegrity').mockReturnValue(true);
+    whisperModels = [WHISPER_DEFAULT_MODEL.fileName];
     existingPaths.add('/opt/homebrew/bin/ffmpeg');
     existingPaths.add(path.join(mocks.userConfigDir, 'bin', 'system-audio-capture'));
     existingPaths.add('/opt/homebrew/bin/whisper-cpp');
@@ -198,6 +205,7 @@ describe('getAudioCaptureStatus prerequisites (computed without starting capture
     const x64Status = getAudioCaptureStatus();
     expect(x64Status.prerequisites.voiceDetection).toBe('unsupported');
     expect(x64Status.prerequisites.oneClickPrepareSupported).toBe(false);
+    expect(x64Status.prerequisites.canPrepareDefaultTranscriptionModel).toBeUndefined();
     expect(x64Status.missingPrerequisites).toEqual(['voice_detection_unsupported']);
   });
   it('voice-detection runtime load throws (broken native binding): status resolves and reports voice detection missing', () => {

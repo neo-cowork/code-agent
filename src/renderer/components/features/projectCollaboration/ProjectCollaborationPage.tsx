@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { UsersRound } from 'lucide-react';
 import { getProjectDetail } from '../../../services/projectClient';
 import { FullScreenPage, FullScreenPageHeader } from '../shared/FullScreenPage';
+import { useI18n } from '../../../hooks/useI18n';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { ProjectCollaborationPanel } from './ProjectCollaborationPanel';
 
@@ -14,6 +15,7 @@ export const ProjectCollaborationPage: React.FC<ProjectCollaborationPageProps> =
   projectId = null,
   onClose,
 }) => {
+  const { t } = useI18n();
   const [projectWorkspacePath, setProjectWorkspacePath] = useState<string | null>(null);
 
   useEffect(() => {
@@ -40,8 +42,8 @@ export const ProjectCollaborationPage: React.FC<ProjectCollaborationPageProps> =
     <FullScreenPage testId="project-collaboration-page" variant="inline">
       <FullScreenPageHeader
         icon={<UsersRound className="h-4 w-4 text-badge-accent" />}
-        title="Neo 协同"
-        description={projectId ? `所有 @neo topic · ${projectId}` : '所有 @neo topic'}
+        title={t.neoTopics.pageTitle}
+        description={t.neoTopics.pageDescription}
         onClose={onClose}
       />
       <div className="min-h-0 flex-1">

@@ -587,6 +587,8 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
             }
             const audio = Buffer.from(event.delta, 'base64');
             const responseId = responseIdOf(event, activeResponseId);
+            // 已取消的回答：上游在 cancel 生效前还会吐一点音频，下发就会在新回答前冒出半句旧话
+            if (responseId && cancellingResponseIds.has(responseId)) break;
             feedResponseProgressWatchdog(responseId);
             const held = heldXmlResponses.get(responseId);
             if (held) held.audio.push(audio);
@@ -990,6 +992,10 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
         if (ws.readyState !== WebSocket.OPEN || !activeResponseId) return null;
         const responseId = activeResponseId;
         cancellingResponseIds.add(responseId);
+        // 攒着待分类的音频也作废：之后任何一处冲刷都不该再把旧回答放出去
+        unclassifiedAudioByResponse.delete(responseId);
+        const held = heldXmlResponses.get(responseId);
+        if (held) held.audio.length = 0;
         const itemId = responseItemIds.get(responseId);
         if (itemId) {
           cancellingResponseItemIds.set(responseId, itemId);

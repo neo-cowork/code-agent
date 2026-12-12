@@ -20,7 +20,7 @@ export function createSSEEventDelivery(listeners: ReadonlyMap<string, Set<EventC
       }
       if (!callbacks) return;
 
-      if (channel === IPC_CHANNELS.AGENT_EVENT_BATCH) {
+      if (channel === IPC_CHANNELS.AGENT_EVENT_BATCH || channel === IPC_CHANNELS.CLOUD_QUEUE_CHANGED) {
         callbacks.forEach((callback) => callback(args));
         return;
       }

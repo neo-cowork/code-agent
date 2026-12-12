@@ -90,7 +90,7 @@ describe('spawn_agent parallel: each helper reports its own outcome', () => {
       const row = humanizeToolStep('spawn_agent', args, zh, undefined, 'failed', undefined, { helperOutcomes: result.metadata?.helperOutcomes as never });
       console.info(`ROW zh: ${row}`);
       expect(row).toBe('纪要助手已完成；演示稿助手未完成');
-      expect(humanizeToolFailureReason(toolCall as never, zh)).toBe('这次任务做到步数上限，已停下');
+      expect(humanizeToolFailureReason(toolCall as never, zh)).toBe('演示稿助手做到步数上限，已停下。在当前对话里告诉我，先接着做剩下的哪一部分。');
       expect(`${row}\n${humanizeToolFailureReason(toolCall as never, zh)}`.split('步数上限').length - 1).toBe(1);
       expect(humanizeToolFailureReason(toolCall as never, zh)).not.toBe(zh.toolStepHumanize.failureReasonMissing);
       expect(humanizeToolStep('spawn_agent', args, en, undefined, 'failed', undefined, { helperOutcomes: result.metadata?.helperOutcomes as never }))

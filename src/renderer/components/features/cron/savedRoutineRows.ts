@@ -13,6 +13,7 @@ import type { ChannelAccount } from '@shared/contract/channel';
 import type { CronHumanLang } from '@shared/cronHumanize';
 import { buildScheduleConfirmRows } from '../chat/ChatInput/scheduleConfirm';
 import { findTargetAccount, parseResultTarget } from './CronResultChannel';
+import { cronMailboxDigest, formatMailboxDigestScope } from '../../../i18n/cronMailboxDigest';
 import { redactCronDisplayText } from './types';
 
 /**
@@ -91,7 +92,7 @@ export interface SavedRoutineRestateInput {
 }
 
 export interface SavedRoutineRow {
-  key: 'what' | 'when' | 'estimate' | 'notifyWhen' | 'result' | 'archive' | 'status';
+  key: 'what' | 'when' | 'estimate' | 'notifyWhen' | 'mailboxDigest' | 'result' | 'archive' | 'status';
   label: string;
   value: string;
   hint?: string;
@@ -151,6 +152,13 @@ export function buildSavedRoutineRestateRows(input: SavedRoutineRestateInput): r
     ...(estimate ? [{ ...estimate, key: 'estimate' as const }] : []),
     ...(notifyWhen != null
       ? [{ key: 'notifyWhen' as const, label: labels.notifyWhen, value: notifyWhen }]
+      : []),
+    ...(agentAction?.mailboxDigest?.enabled
+      ? [{
+        key: 'mailboxDigest' as const,
+        label: cronMailboxDigest[lang].restateLabel,
+        value: formatMailboxDigestScope(agentAction.mailboxDigest, lang),
+      }]
       : []),
     { key: 'result', label: labels.result, value: result },
   ];
