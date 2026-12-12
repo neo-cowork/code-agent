@@ -68,6 +68,7 @@ export function buildOverviewRunHeaderModel(args: {
   run: RunUiState;
   primaryFailed?: boolean;
   backgroundChildren?: number;
+  backgroundBrowserTakeover?: boolean;
   sessionTitle?: string | null;
   language?: Language;
   roleLabels?: RoleLabels;
@@ -92,17 +93,22 @@ export function buildOverviewRunHeaderModel(args: {
   // 父 run「已完成」只是派出去了：本轮交给后台的活全部结束且失败/取消时，表头报它的结局。
   const delegated = !liveChildren && !args.primaryFailed && args.run.status === 'completed'
     ? args.run.delegatedTerminal : undefined;
-  const projected = liveChildren ? 'running'
-    : args.primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
-      : delegated ? (delegated === 'cancelled-by-user' ? 'cancelled' : 'blocked')
-        : args.run.status;
+  const takeover = delegated === 'waiting-user-action'
+    || (!delegated && args.backgroundBrowserTakeover && !liveChildren
+      && (args.run.status === 'completed' || args.run.status === 'blocked'));
+  const projected = takeover ? 'completed'
+    : liveChildren ? 'running'
+      : args.primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
+        : delegated ? (delegated === 'cancelled-by-user' ? 'cancelled' : 'blocked')
+          : args.run.status;
   // 悬空工具不再让表头秒表继续走。活着的后台子节点除外。
   const status = settledIdle && !liveChildren && isLiveRunStatus(projected) && projected !== 'waiting_approval'
     ? 'completed'
     : projected;
   const live = isLiveRunStatus(status);
-  const terminal = delegated ?? resolveRunTerminalKey({ ...args.run, status });
-  const tone: RunOverviewTone = terminal === 'failed-tool' ? 'error' : deriveRunOverviewTone(status);
+  const terminal = takeover ? 'waiting-user-action' : delegated ?? resolveRunTerminalKey({ ...args.run, status });
+  const tone: RunOverviewTone = takeover ? 'waiting'
+    : terminal === 'failed-tool' ? 'error' : deriveRunOverviewTone(status);
   const language = args.language ?? 'zh';
   const sessionTitle = args.sessionTitle?.trim();
   const automaticTitle = sessionTitle && splitCronSessionTitleParts(sessionTitle)
@@ -120,7 +126,7 @@ export function buildOverviewRunHeaderModel(args: {
     title,
     subtitle,
     // 完成/异常态不摆当前动作句（异常态由 outcome 人话结局顶替）
-    phase: !args.primaryFailed && (tone === 'live' || tone === 'waiting')
+    phase: !takeover && !args.primaryFailed && (tone === 'live' || tone === 'waiting')
       ? (args.run.phase && args.run.phase !== title ? args.run.phase : null)
       : null,
     status,

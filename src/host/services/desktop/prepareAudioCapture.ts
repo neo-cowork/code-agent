@@ -6,7 +6,7 @@ import type {
 import { meetsMinDarwinRelease, RUNTIME_ASSET_DEFINITIONS } from '../../runtime/runtimeAssetRegistry';
 import { prepareRuntimeAssetOnDemand } from '../cloud/updateService';
 import { createLogger } from '../infra/logger';
-import { findWhisperBinary, hasWhisperModel } from '../media/whisperBinary';
+import { findWhisperBinary, hasDefaultWhisperModel } from '../media/whisperBinary';
 import { downloadDefaultWhisperModel, WHISPER_MODEL_HASH_MISMATCH } from '../media/whisperModelDownload';
 import { getAudioCaptureStatus } from './desktopAudioCapture';
 import { findMicrophoneRecorder } from './microphoneRecorder';
@@ -111,22 +111,19 @@ async function runPrepareAudioCapture(): Promise<PrepareAudioCaptureResult> {
   }
 
   // Step 3: check or download verified default speech model
-  if (!hasWhisperModel()) {
-    try {
-      await downloadDefaultWhisperModel();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return fail('transcription_model', classifyPrepareError(error, 'transcription_model'), message);
-    }
-    if (!hasWhisperModel()) {
-      return fail(
-        'transcription_model',
-        'download_failed',
-        'default whisper model still not found after download',
-      );
-    }
-  } else {
-    logger.info('[AudioCapturePrepare] Step skipped (already ready)', { step: 'transcription_model' });
+  try {
+    // The downloader verifies the pinned hash before reusing a cached file.
+    await downloadDefaultWhisperModel();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return fail('transcription_model', classifyPrepareError(error, 'transcription_model'), message);
+  }
+  if (!hasDefaultWhisperModel()) {
+    return fail(
+      'transcription_model',
+      'download_failed',
+      'default whisper model still not found after download',
+    );
   }
 
   const status = getAudioCaptureStatus();

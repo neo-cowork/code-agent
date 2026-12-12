@@ -81,12 +81,12 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
   it('单条拦截：折叠行和提示框仅展示状态和计数，徽章是 amber 不是红', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '拦下 1 次 · 工具前 · 1 个 hook',
+        summary: '拦下 1 次 · 开始操作前 · 1 次检查',
         items: [blockedItem],
       }),
     }));
 
-    const collapsed = screen.getByRole('button', { name: /Hooks/, expanded: false });
+    const collapsed = screen.getByRole('button', { name: /自动规则/, expanded: false });
     expect(collapsed.textContent).toContain('拦下 1 次');
     expect(collapsed.title).toBe('拦下 1 次');
     expect(collapsed.textContent).not.toContain(blockedItem.reason);
@@ -102,7 +102,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
   it('多条拦截：折叠行只计数不带原因', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '拦下 2 次 · 2 个时机 · 2 个 hook',
+        summary: '拦下 2 次 · 2 个阶段 · 2 次检查',
         items: [
           blockedItem,
           { ...blockedItem, timestamp: 150, event: 'Stop' },
@@ -110,7 +110,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
       }),
     }));
 
-    const collapsed = screen.getByRole('button', { name: /Hooks/, expanded: false });
+    const collapsed = screen.getByRole('button', { name: /自动规则/, expanded: false });
     expect(collapsed.textContent).toContain('拦下 2 次');
     expect(collapsed.textContent).not.toContain('原因：');
   });
@@ -118,7 +118,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
   it('展开后每条拦截带一行原因；Stop 拦下措辞是「要求继续」', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '拦下 1 次 · 停止 · 1 个 hook',
+        summary: '拦下 1 次 · 完成前 · 1 次检查',
         items: [
           {
             ...blockedItem,
@@ -131,7 +131,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
       }),
     }));
 
-    fireEvent.click(screen.getByRole('button', { name: /Hooks/, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /自动规则/, expanded: false }));
 
     expect(document.body.textContent).toContain('要求继续');
     expect(document.body.textContent).toContain('原因：还有测试没跑完');
@@ -142,7 +142,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
   it('hook 自身执行出错才用红徽章', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '1 个出错 · 工具后 · 1 个 hook',
+        summary: '1 个出错 · 操作完成后 · 1 次检查',
         items: [
           {
             timestamp: 110,
@@ -159,7 +159,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
       }),
     }));
 
-    const collapsed = screen.getByRole('button', { name: /Hooks/, expanded: false });
+    const collapsed = screen.getByRole('button', { name: /自动规则/, expanded: false });
     expect(collapsed.textContent).toContain('1 个出错');
     expect(collapsed.innerHTML).toContain('bg-red-500/10');
   });
@@ -174,23 +174,23 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
     }));
 
     const indicator = screen.getByTestId('hook-running-indicator');
-    expect(indicator.textContent).toContain('正在运行 工具前…');
+    expect(indicator.textContent).toContain('开始操作前 · 正在检查…');
     expect(indicator.className).toContain('hook-running-enter');
     // >300ms 阈值用 CSS animation-delay 实现，不是 JS 定时器
     expect(indicator.querySelector('.streaming-thinking-shimmer')).toBeTruthy();
     // 没有落账事件时不渲染折叠行
-    expect(screen.queryByRole('button', { name: /Hooks/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /自动规则/ })).toBeNull();
   });
 
   it('running 批次落账后（running 消失、items 到位）回到常驻 banner', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
-        summary: '工具前 · 1 个 hook',
+        summary: '开始操作前 · 1 次检查',
         items: [{ ...blockedItem, action: 'allow', reason: undefined }],
       }),
     }));
 
     expect(screen.queryByTestId('hook-running-indicator')).toBeNull();
-    expect(screen.getByRole('button', { name: /Hooks/, expanded: false })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /自动规则/, expanded: false })).toBeTruthy();
   });
 });

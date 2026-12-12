@@ -419,6 +419,40 @@ export interface AgentAction {
    * （N-CRON-RESTATE-HUMAN-WHEN）。
    */
   notifyWhen?: string;
+  /**
+   * Optional user-confirmed direct-mailbox digest subscription on a local scheduled
+   * report (N-CONNECTOR-AGENTMAIL-PHASE2-DIGEST). Off by default when omitted.
+   */
+  mailboxDigest?: MailboxDigestSubscription;
+}
+
+/** Explicit opt-in subscription to one exact sender + literal subject prefix on a connected mailbox. */
+export interface MailboxDigestSubscription {
+  enabled: boolean;
+  /** Bound connected mailbox address (normalized lower-case). */
+  accountId: string;
+  /** Exact normalized sender email address (lower-case bare address). */
+  senderAddress: string;
+  /** Literal subject prefix (trimmed, non-empty). */
+  subjectPrefix: string;
+}
+
+/** One verified item rendered into the scheduled report's subscription updates section. */
+export interface MailboxDigestRunEntry {
+  itemKey: string;
+  uidValidity: number;
+  uid: number;
+  senderAddress: string;
+  source: string;
+  subject: string;
+  summary: string;
+}
+
+/** Structured outcome persisted on cron_executions.result for a mailbox-digest report run. */
+export interface MailboxDigestRunResult {
+  status: 'items' | 'empty' | 'read_failed' | 'partial_read_failed';
+  entries: MailboxDigestRunEntry[];
+  errorCode?: string;
 }
 
 /**

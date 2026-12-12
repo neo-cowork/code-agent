@@ -6,6 +6,7 @@ import type { CronJobExecution } from '@shared/contract';
 import type { SessionOriginKind, SessionStatus, SessionType } from '@shared/contract/session';
 import type { SessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import type { SessionRuntimeSummary } from '@shared/ipc';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
 import { isIncompleteCronResult } from '@shared/cronRunDigest';
@@ -28,6 +29,7 @@ export interface SessionStatusPresentation {
   label: string;
   toneClassName: string;
   showBadge: boolean;
+  outcomeKey?: 'waiting-user-action';
 }
 
 const PRESENTATION: Record<SessionStatusKind, SessionStatusPresentation> = {
@@ -299,9 +301,10 @@ export function getSessionStatusPresentation(args: {
   sessionType?: SessionType;
   originKind?: SessionOriginKind;
   cronExecution?: CronJobExecution | null;
-  language?: Language;
   hasPendingApproval?: boolean;
   hasNeedsInput?: boolean;
+  browserTakeoverWaiting?: boolean;
+  language?: Language;
 }): SessionStatusPresentation {
   const {
     backgroundSession,
@@ -319,6 +322,15 @@ export function getSessionStatusPresentation(args: {
     localizeStatusPresentation(presentation, language);
 
   // P1: Actionable live signals
+  const parkedBackground = backgroundSession?.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER;
+  if (runtime?.status !== 'running' && sessionStatus !== 'running'
+    && (parkedBackground || (args.browserTakeoverWaiting && taskState?.status !== 'error'))) {
+    return {
+      ...PRESENTATION.approval,
+      label: languages[args.language ?? 'zh'].outcomeWords['waiting-user-action'].badge.label,
+      outcomeKey: 'waiting-user-action',
+    };
+  }
   if (backgroundSession?.status === 'failed' || taskState?.status === 'error') {
     return finish(PRESENTATION.error);
   }

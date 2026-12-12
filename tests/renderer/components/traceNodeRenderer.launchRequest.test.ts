@@ -667,7 +667,7 @@ describe('TraceNodeRenderer launch request', () => {
       timestamp: 500,
       tone: 'success',
       hookActivity: {
-        summary: '2 个时机 · 2 个 hook',
+        summary: '2 个阶段 · 2 次检查',
         items: [
           {
             timestamp: 501,
@@ -705,8 +705,8 @@ describe('TraceNodeRenderer launch request', () => {
       }),
     );
 
-    expect(html).toContain('Hooks');
-    expect(html).toContain('2 个时机 · 2 个 hook');
+    expect(html).toContain('自动规则');
+    expect(html).toContain('2 个阶段 · 2 次检查');
     expect(html).not.toContain('cc-status');
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('UserPromptSubmit');

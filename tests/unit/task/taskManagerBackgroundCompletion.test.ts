@@ -8,6 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_CANCELLED, ROLE_PROACTIVITY, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../src/shared/constants';
 import { createHostReason, HostReasonCode } from '../../../src/shared/contract';
+import { withBackgroundCompletionWake } from '../../../src/host/task/backgroundCompletionWakeScope';
 import { handleImagePayloadExceededError } from '../../../src/host/agent/runtime/contextAssembly/inferenceImagePayloadError';
 
 const sessionManagerState = vi.hoisted(() => ({
@@ -88,6 +89,8 @@ vi.mock('../../../src/host/session/backgroundTaskManager', () => ({
   getBackgroundTaskManager: () => backgroundManagerState,
 }));
 
+import * as browserTakeover from '../../../src/host/services/commandCenter/browserTakeoverTaskHandoff';
+import { closeBackgroundRunAtTerminal } from '../../../src/host/task/backgroundTaskTerminal';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { withWakeRunTimeout } from '../../../src/host/services/roleAssets/wakeRunGuard';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
@@ -153,6 +156,37 @@ describe('task_complete 的后台收口（完成通知/面板状态）', () => {
   const persistTaskComplete = () => (newManager() as unknown as {
     persistEventToSession: (sessionId: string, event: unknown, snapshot?: unknown, eventKey?: string) => Promise<void>;
   }).persistEventToSession('session-1', TASK_COMPLETE_EVENT, undefined, 'session-1');
+
+  it('only applies a verified takeover to a running background row using the desktop settlement', async () => {
+    const takeover = vi.spyOn(browserTakeover, 'readStoredBrowserTakeoverTaskHandoff').mockResolvedValue('park');
+    try {
+      const normal = await closeBackgroundRunAtTerminal('session-1', 'agent_complete', new Map());
+      expect(normal.settlementInput).not.toHaveProperty('browserTakeoverServiceKey');
+      expect(takeover).not.toHaveBeenCalled();
+
+      backgroundManagerState.isInBackground.mockReturnValue(true);
+      const explicitFailure = { status: 'error', errorCode: RUN_ERROR_CODE_MAX_ITERATIONS } as const;
+      const failed = await closeBackgroundRunAtTerminal('session-1', 'agent_complete', new Map(), undefined, {
+        settlementInput: explicitFailure,
+      });
+      expect(failed.settlementInput).toEqual(explicitFailure);
+      expect(takeover).not.toHaveBeenCalled();
+
+      const waiting = await closeBackgroundRunAtTerminal('session-1', 'agent_complete', new Map());
+      expect(waiting.settlementInput).toMatchObject({ status: 'completed', browserTakeoverServiceKey: 'park' });
+      expect(takeover).toHaveBeenCalledOnce();
+    } finally {
+      takeover.mockRestore();
+    }
+  });
+
+  it('keeps the failure notification when the wake successfully reports a failed helper', async () => {
+    await withBackgroundCompletionWake('session-1', persistTaskComplete, true);
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: 'session-1', succeeded: false }),
+      { userInitiated: true },
+    );
+  });
 
   it.each(['cadence', 'event', 'first_wake'])('role wake %s task_complete leaves the summary notification budget untouched', async (trigger) => {
     sessionManagerState.getSession.mockResolvedValue(wakeSession(trigger));

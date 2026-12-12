@@ -341,14 +341,14 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       lane_key: stableKey,
       submission_key: stableKey,
       prompt: buildDelegatedTaskPrompt(plan, earlierRequest ? `${earlierRequest}\n\n${userText}` : userText),
-      // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
-      // 那条提问没人答时不建任务，却照样以 ok 收尾。
-      queue_when_full: true,
     };
     // Dynamic: TaskManager imports AgentOrchestrator, which must not cycle back while this module loads.
     const { executeDelegateTask } = await import('../../tools/modules/commandCenter/sessionCommandCenter');
     const { getSessionCommandCenter } = await import('../../services/commandCenter/sessionCommandCenter');
-    const result = await executeDelegateTask(args, toolContext, allowTool);
+    // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
+    // 那条提问没人答时不建任务，却照样以 ok 收尾。这是宿主自己的决定，走内部选项传入：
+    // 模型路径拿不到这个选项，调用参数里也不留 queue_when_full。
+    const result = await executeDelegateTask(args, toolContext, allowTool, undefined, { handoffQueueWhenFull: true });
     // ok 只说明 delegate_task 处理过了：它的「尚未创建」回执也是 ok。只有本会话台账里
     // 真有这次交接的任务、而且还在跑或还在排队，才能对用户说「交给后台任务了」。
     const handedOff = getSessionCommandCenter().list(ctx.sessionId)

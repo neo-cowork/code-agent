@@ -1,5 +1,7 @@
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
+import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
 import { isSecondaryPageActive } from '../../../utils/secondaryPageActive';
@@ -162,10 +164,14 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const backgroundSession = backgroundSessionMap.get(session.id);
   const surfaceExecutionSession = useSurfaceExecutionRunSession(session.id);
   const sessionTurnActive = useSessionTurnActive(session.id);
+  const browserTakeoverWaiting = useBackgroundTaskStore((state) => state.tasks.some(
+    (task) => task.sessionId === session.id && task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER,
+  ));
   const failedCurrentRequest = useSessionStore((state) => state.currentSessionId === session.id && hasFailedCurrentRequest(state.messages));
   const liveBackgroundCount = useLiveBackgroundAgentCount(session.id, session.status === 'error' || session.status === 'running', session.status === 'running' && !failedCurrentRequest);
   const terminalFailure = liveBackgroundCount === 0 && (failedCurrentRequest || session.status === 'error');
-  const status = getSessionStatusPresentation(terminalFailure ? { sessionStatus: 'error', language } : {
+  const parkedBackground = backgroundSession?.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER;
+  const status = getSessionStatusPresentation(terminalFailure && !parkedBackground ? { sessionStatus: 'error', language } : {
     backgroundSession,
     runtime: sessionRuntime,
     taskState: sessionStates[session.id],
@@ -175,12 +181,14 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
     sessionType: session.type,
     originKind: session.origin?.kind,
     cronExecution,
-    language,
     hasNeedsInput: hasNeedsInputForSession(session.id),
+    browserTakeoverWaiting: !sessionTurnActive && browserTakeoverWaiting,
+    language,
   });
   const localizedStatusLabel =
     status.kind === 'error' ? t.common.error : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
+  const takeover = status.outcomeKey === 'waiting-user-action';
   // 定时运行的终态标签（完成 / 需处理 / 未完成 / 未运行）挂在标题下方的状态行，不进行尾：
   // 侧栏定宽 240，前缀 + 任务名 + 标签 + 运行历史开关放不进同一行（英文界面任务名只剩首字片段）；
   // 行尾右侧 33px 又是 hover 归档操作层的位置，标签留在行尾会被它压住右缘。
@@ -188,10 +196,10 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const cronRunStatusLabel = !isRenaming && !isRunning
     ? getSidebarCronRunStatusLabel({ status, cronExecution, language })
     : undefined;
-  const attentionDotClass = cronRunStatusLabel ? null : getAttentionDotClassName(status.kind);
+  const attentionDotClass = takeover ? 'bg-mark-warning' : cronRunStatusLabel ? null : getAttentionDotClassName(status.kind);
   const waitingDetail = status.kind === 'approval' ? getWaitingDetailForSession?.(session.id) : undefined;
   const waitingAppName = waitingDetail?.kind === 'permission' ? waitingDetail.appName : undefined;
-  const waitingText = waitingDetail?.kind === 'permission'
+  const waitingText = takeover ? status.label : waitingDetail?.kind === 'permission'
     ? waitingAppName
       ? s.waitingPermissionApp.replace('{app}', () => waitingAppName)
       : s.waitingPermission
@@ -344,7 +352,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
               /* 审批副标题：应用名必须留在视野内，放不下就折行（最多 2 行截断），
                   不用单行 truncate——英文长文案会把应用名整段吃掉（2026-10-16 返修）。 */
               <div
-                className="line-clamp-2 break-words text-[11px] text-badge-accent"
+                className={`line-clamp-2 break-words text-[11px] ${takeover ? 'text-badge-warning' : 'text-badge-accent'}`}
                 title={waitingText}
                 data-testid="sidebar-session-waiting-text"
               >
