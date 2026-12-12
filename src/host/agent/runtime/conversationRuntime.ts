@@ -56,7 +56,7 @@ import type { ToolExecutionEngine } from './toolExecutionEngine';
 import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer, RunTerminalInfo } from './runFinalizer';
 import type { LearningPipeline } from './learningPipeline';
-import { persistInterruptedAssistantMessage, stopMarkerMetadata, type InterruptedAssistantMessageOptions } from './interruptedAssistantMessage';
+import { markInterruptedAssistantSnapshot, persistInterruptedAssistantMessage, stopMarkerMetadata, type InterruptedAssistantMessageOptions } from './interruptedAssistantMessage';
 import { MessageProcessor } from './messageProcessor';
 import { StreamHandler } from './streamHandler';
 import { goalTokensUsedWithSwarm, maybeInjectSwarmGuidance } from './swarmGoalIntegration';
@@ -87,7 +87,6 @@ import { classifyIntent } from '../../telemetry/intentClassifier';
 import { markDistilledSkillTurnSignal } from '../../services/skills/distillSignalStore';
 import { emitGoalAbort } from './goalAbort';
 import { emitDoomLoopStopNotice, releaseDoomLoopHandbackForSteer } from './doomLoopHandback';
-import { markStreamSnapshotInterruptionReason } from '../../session/streamSnapshot';
 import { persistInputRedirectReceipt } from './inputRedirectReceipt';
 import { takeSteerEmptyReinferenceFailure } from './steerEmptyReinference';
 import { recordInferenceTrace } from './inferenceCacheTrace';
@@ -1169,10 +1168,9 @@ export class ConversationRuntime {
     // 这时再标 cancelled / preserve partial 会把同一条完整回复追加标记后写成第二行。
     if (this.ctx.control.isSettled || this.ctx.control.isCancelled) return;
 
-    markStreamSnapshotInterruptionReason({ workingDir: this.ctx.workingDirectory, sessionId: this.ctx.sessionId }, reason === 'client-disconnect' ? 'stream-break' : reason === 'session-switch' || reason === 'idle-reaped' || reason === 'approval-withdrawn' ? reason : 'user');
     this.ctx.control.markCancelled(reason);
     this.ctx.turn.dropUnexecutedDelegateTaskPreannounce();
-
+    markInterruptedAssistantSnapshot(this.ctx, reason);
     await this.preserveStreamedPartial(
       reason === 'client-disconnect' ? '\n\n[连接中断 — 部分回答已保留]' : reason === 'session-switch' ? '\n\n[未完成 — 切换会话中断]' : reason === 'approval-withdrawn' ? '\n\n[approval-withdrawn]' : '\n\n[cancelled]',
       {
