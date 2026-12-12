@@ -1,3 +1,4 @@
+import { waitForCloudAdmission } from './delegationCloudAdmission';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type BetterSqlite3 from 'better-sqlite3';
@@ -22,6 +23,7 @@ export interface DelegationToolRuntime {
   getDb(): BetterSqlite3.Database | null;
   listSessions(): SessionCandidateRow[];
   getSessionRow(sessionId: string): (DelegationSessionRowLike & {
+    metadata?: Record<string, unknown>;
     id?: string;
     title?: string;
     modelConfig?: ModelConfig;
@@ -34,6 +36,8 @@ export interface DelegationToolRuntime {
   evaluateFolderTrust(workingDirectory: string): Promise<{ state: string; blockedItems: number }>;
   getWorkspaceRoots(): string[];
   getSessionManager(): Pick<ReturnType<typeof getSessionManager>, 'createSession'>;
+  waitForCloudAdmission: typeof waitForCloudAdmission;
+  getCloudRunLedger(): ReturnType<ReturnType<typeof getDatabase>['getCloudRunLedger']>;
   notifyEnqueued(sessionId: string): void;
   now(): number;
   randomId(prefix: string): string;
@@ -137,6 +141,8 @@ export function getDelegationToolRuntime(context?: unknown): DelegationToolRunti
     evaluateFolderTrust: (workingDirectory) => evaluateFolderTrustForDelegation(workingDirectory),
     getWorkspaceRoots: workspaceRoots,
     getSessionManager: () => getSessionManager(),
+    waitForCloudAdmission,
+    getCloudRunLedger: () => getDatabase().getCloudRunLedger(),
     notifyEnqueued: notifyDelegationEnqueued,
     now: () => Date.now(),
     randomId: (prefix) => `${prefix}${crypto.randomUUID()}`,
