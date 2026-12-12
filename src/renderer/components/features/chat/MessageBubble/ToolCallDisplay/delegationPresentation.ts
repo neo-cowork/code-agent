@@ -18,7 +18,7 @@ import {
   taskActivityIds,
 } from '../../../../../utils/agentActivity';
 
-type DelegationReceiptState = 'working' | 'completed' | 'failed' | 'cancelled';
+type DelegationReceiptState = 'queued' | 'awaitingStart' | 'working' | 'completed' | 'failed' | 'cancelled';
 
 interface DelegationReceiptOutput {
   id: string;
@@ -29,6 +29,7 @@ interface DelegationReceiptOutput {
 
 export interface DelegationPresentation {
   state: DelegationReceiptState;
+  cloudQueuePosition?: number;
   outcomeKey?: OutcomeKey;
   leftoverPaths?: readonly string[];
   title: string;
@@ -161,7 +162,8 @@ export function toDelegationDisplayToolCall(
           ? ''
           : presentation.outcomeKey
             ? t.outcomeWords[presentation.outcomeKey].badge.label
-            : t.chat.delegationReceipt[presentation.state];
+            : presentation.state === 'queued' || presentation.state === 'awaitingStart'
+              ? '' : t.chat.delegationReceipt[presentation.state];
       } else {
         output = toolCall.name === 'wait_agent' ? waitReport(output, t) : reportBody(output);
       }
@@ -331,7 +333,8 @@ function derivePresentation(
     const delegationReceipt = parseDelegateSessionReceipt(toolCall.result);
     if (!delegationReceipt || !t) return null;
     return {
-      state: 'completed',
+      state: delegationReceipt.cloudQueuePosition ? 'queued' : delegationReceipt.awaitingStart ? 'awaitingStart' : 'completed',
+      cloudQueuePosition: delegationReceipt.cloudQueuePosition,
       title: humanizeToolStep(toolCall.name, toolCall.arguments, t, undefined, 'completed', undefined, { delegationReceipt }),
       outputs: [],
       activityIds: [],

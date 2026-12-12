@@ -31,11 +31,11 @@ export function DelegationHeader({ presentation }: { presentation: DelegationPre
     : presentation.outcomeKey
       ? t.outcomeWords[presentation.outcomeKey].assistant.label
       : t.chat.delegationReceipt.headlines[presentation.state];
-  const [prefix, suffix = ''] = template.split('{name}');
+  const [prefix, suffix = ''] = template.replace('{n}', String(presentation.cloudQueuePosition)).split('{name}');
   const shownTitle = headlineDisplayTitle(presentation.title, suffix);
   const headline = `${prefix}${shownTitle}${suffix}`;
   return (
-    <div className={`min-w-0 flex-1 font-sans text-xs text-zinc-200 ${waitingApproval ? 'flex' : 'truncate'}`} title={headline} data-testid="delegation-headline">
+    <div className={`min-w-0 flex-1 font-sans text-xs text-zinc-200 ${waitingApproval ? 'flex' : presentation.state === 'queued' || presentation.state === 'awaitingStart' ? 'whitespace-normal' : 'truncate'}`} title={headline} data-testid="delegation-headline">
       {prefix && <span className="text-zinc-500">{prefix}</span>}
       <span className={waitingApproval ? 'min-w-0 truncate font-semibold' : 'font-semibold'} title={shownTitle}>{shownTitle}</span>
       {suffix && <span className={waitingApproval ? 'shrink-0 whitespace-pre text-badge-warning' : 'text-zinc-500'}>{suffix}</span>}

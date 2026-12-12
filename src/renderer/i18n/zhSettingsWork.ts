@@ -62,7 +62,7 @@ export const zhSettingsWork = {
       },
       configScope: {
         title: '配置作用域',
-        description: '当前工作区会叠加 User、Project、Local 和 Runtime 四层配置；这里先只读展示命中关系。',
+        description: '当前工作区的设置来自个人、项目、本机和运行时四层。这里只展示每一层里找到了哪些设置。',
         loading: '读取配置作用域…',
         empty: '暂无配置作用域数据',
         presentCountMiddle: ' 命中 / ',
@@ -78,10 +78,10 @@ export const zhSettingsWork = {
         missing: '未命中',
       },
       scopeLayers: {
-        user: 'User',
-        project: 'Project',
-        local: 'Local',
-        runtime: 'Runtime',
+        user: '个人',
+        project: '项目',
+        local: '本机',
+        runtime: '运行时',
       },
       shareability: {
         teamShareable: '适合团队共享',

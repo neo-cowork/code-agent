@@ -27,7 +27,7 @@ chat: {
   delegationSource: '来自「{title}」的委托',
   delegationReceipt: {
     failureDetail: '{status}：{reason}',
-    headlines: { working: '{name} · 正在处理', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.zh.approval}`, completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
+    headlines: { working: '{name} · 正在处理', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.zh.approval}`, queued: '{name} · 已排队（第 {n} 位），轮到会自动开始', awaitingStart: '{name} · 已送达，等待开始', completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
     working: '代理工作中',
     completed: outcomeWordsZh.outcomeWords.completed.timeline.label,
     failed: outcomeWordsZh.outcomeWords['failed-unknown'].timeline.label,
@@ -539,7 +539,7 @@ chat: {
   delegationSource: 'Delegated from “{title}”',
   delegationReceipt: {
     failureDetail: '{status}: {reason}',
-    headlines: { working: '{name} · is working', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.en.approval}`, completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
+    headlines: { working: '{name} · is working', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.en.approval}`, queued: '{name} · queued (position {n}), starts automatically when its turn comes', awaitingStart: '{name} · delivered, waiting for it to start', completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
     working: 'Agent working',
     completed: 'Completed',
     failed: 'Not completed',
