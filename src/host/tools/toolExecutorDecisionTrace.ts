@@ -42,6 +42,10 @@ export function recordDecision(
   outcome: HistoryDecisionOutcome, reason: string, startTime: number, trace?: DecisionTrace,
   sessionId?: string, origin: ToolLedgerOrigin = 'desktop', waitMs?: number,
 ): void {
+  if (outcome === 'auto-approve') {
+    const rule = trace?.steps.at(-1)?.rule ?? reason;
+    logger.info('Permission auto-approved', { tool: toolName, rule, sessionId });
+  }
   const now = Date.now();
   const summary = String(params.command || params.file_path || params.path || params.pattern || '').substring(0, 80);
   const decisionTrace = trace ?? buildHistoryDecisionTrace(toolName, outcome, reason, startTime);

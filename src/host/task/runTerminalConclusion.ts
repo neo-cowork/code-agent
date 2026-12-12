@@ -16,7 +16,7 @@ import { getSessionManager } from '../services';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getBrowserComputerActionCatalogEntry } from '../../shared/utils/browserComputerActionCatalog';
-import { getTaskDeliveryFailure } from './taskDeliveryVerdict';
+import { getTaskDeliveryFailure, hasDeliverableProgress } from './taskDeliveryVerdict';
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 
 const logger = createLogger('RunTerminalConclusion');
@@ -35,9 +35,18 @@ export interface RunTerminalConclusion {
   detail?: string;
 }
 
-function messagesForCurrentRun(messages: readonly Message[]): Message[] {
+function isDelegatedTaskUserMessage(message: Message | undefined): boolean {
+  return message?.role === 'user'
+    && message.isMeta === true
+    && message.metadata?.relayedInput?.source === 'delegated-task';
+}
+
+function messagesForCurrentRun(messages: readonly Message[], ignoreDelegatedTaskTurns = false): Message[] {
   for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index]?.role === 'user') return messages.slice(index);
+    const message = messages[index];
+    if (message?.role !== 'user') continue;
+    if (ignoreDelegatedTaskTurns && isDelegatedTaskUserMessage(message)) continue;
+    return messages.slice(index);
   }
   return [...messages];
 }
@@ -60,6 +69,95 @@ function toolCallsById(messages: readonly Message[]): Map<string, ToolCall> {
     for (const call of message.toolCalls ?? []) calls.set(call.id, call);
   }
   return calls;
+}
+
+const EXPLICIT_TASK_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'task_create',
+  'task_update',
+  'task_get',
+  'task_list',
+  'TaskManager',
+]);
+
+function isMutatingExplicitTaskCall(call: ToolCall | undefined): boolean {
+  if (!call) return true;
+  if (call.name === 'task_create' || call.name === 'task_update') return true;
+  if (call.name === 'TaskManager') {
+    const action = typeof call.arguments?.action === 'string' ? call.arguments.action : undefined;
+    return action !== 'get' && action !== 'list';
+  }
+  return false;
+}
+
+function allBlockedExplicitTaskDetail(
+  allMessages: readonly Message[],
+  runMessages: readonly Message[],
+): string | undefined {
+  const calls = toolCallsById(allMessages);
+  const tasksById = new Map<string, { status: string; blockedReason?: string }>();
+  const runStartIndex = allMessages.length - runMessages.length;
+  let sawBlockedMutation = false;
+
+  const applyTaskResult = (result: ToolResult, call: ToolCall | undefined, inCurrentRun: boolean) => {
+    if (!result.success || !result.metadata) return;
+    if (call && !EXPLICIT_TASK_TOOL_NAMES.has(call.name)) return;
+    const mutatingInCurrentRun = inCurrentRun && isMutatingExplicitTaskCall(call);
+    const meta = result.metadata;
+    if (meta.deleted === true && typeof meta.taskId === 'string') {
+      tasksById.delete(meta.taskId);
+      return;
+    }
+    if (Array.isArray(meta.tasks)) {
+      const previous = new Map(tasksById);
+      tasksById.clear();
+      for (const item of meta.tasks) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Record<string, unknown>;
+        if (typeof record.id !== 'string' || typeof record.status !== 'string') continue;
+        const prevStatus = previous.get(record.id)?.status;
+        const reason = typeof record.blockedReason === 'string' && record.blockedReason.trim()
+          ? record.blockedReason.trim()
+          : record.status === 'blocked' ? previous.get(record.id)?.blockedReason : undefined;
+        tasksById.set(record.id, { status: record.status, blockedReason: reason });
+        if (mutatingInCurrentRun && record.status === 'blocked' && prevStatus !== 'blocked') {
+          sawBlockedMutation = true;
+        }
+      }
+      return;
+    }
+    if (meta.task && typeof meta.task === 'object') {
+      const record = meta.task as Record<string, unknown>;
+      if (typeof record.id !== 'string' || typeof record.status !== 'string') return;
+      const prevStatus = tasksById.get(record.id)?.status;
+      const reason = typeof record.blockedReason === 'string' && record.blockedReason.trim()
+        ? record.blockedReason.trim()
+        : record.status === 'blocked' ? tasksById.get(record.id)?.blockedReason : undefined;
+      tasksById.set(record.id, { status: record.status, blockedReason: reason });
+      const explicitBlockedArg = call?.arguments?.status === 'blocked';
+      if (mutatingInCurrentRun && record.status === 'blocked' && (prevStatus !== 'blocked' || explicitBlockedArg)) {
+        sawBlockedMutation = true;
+      }
+    }
+  };
+
+  for (let index = 0; index < allMessages.length; index++) {
+    const message = allMessages[index];
+    const inCurrentRun = index >= runStartIndex;
+    for (const call of message.toolCalls ?? []) {
+      if (call.result) applyTaskResult(call.result, call, inCurrentRun);
+    }
+    for (const result of message.toolResults ?? []) {
+      applyTaskResult(result, calls.get(result.toolCallId), inCurrentRun);
+    }
+  }
+
+  if (!sawBlockedMutation) return undefined;
+  const actionable = [...tasksById.values()].filter((task) => task.status !== 'cancelled' && task.status !== 'deleted');
+  if (actionable.length === 0 || !actionable.every((task) => task.status === 'blocked')) {
+    return undefined;
+  }
+  const blockedReason = actionable.find((task) => task.blockedReason)?.blockedReason;
+  return blockedReason ?? 'all_tasks_blocked';
 }
 
 function isMutatingComputerUseCall(call: ToolCall | undefined): boolean {
@@ -91,6 +189,19 @@ function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult
  * - 计划等用户批准（planApprovalRunBoundary 的 run 硬边界；宿主合成的审批卡把结果挂在
  *   toolCall.result 上，没有单独的 tool 消息）。
  */
+function isAcceptedPreannouncedDelegate(messages: readonly Message[], result: ToolResult): boolean {
+  const sessionTask = result.metadata?.sessionTask;
+  if (!sessionTask || typeof sessionTask !== 'object') return false;
+  const outcome = (sessionTask as { outcome?: unknown }).outcome;
+  if (outcome !== 'accepted' && outcome !== 'queued') return false;
+  return messages.some((message) => (
+    message.role === 'assistant'
+    && !message.isMeta
+    && typeof message.metadata?.backgroundTaskPreannounce?.text === 'string'
+    && message.metadata.backgroundTaskPreannounce.text.trim().length > 0
+  ));
+}
+
 function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean {
   const wakeNoopCallIds = new Set(messages
     .filter((message) => message.role === 'assistant' && message.isMeta === true)
@@ -105,6 +216,7 @@ function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean 
     result.metadata?.endRunWithoutAssistant === true
     || wakeNoopCallIds.has(result.toolCallId)
     || (result.metadata?.requiresUserConfirmation === true && result.metadata?.confirmationType === PLAN_APPROVAL_CONFIRMATION_TYPE)
+    || isAcceptedPreannouncedDelegate(messages, result)
   ));
 }
 
@@ -114,9 +226,15 @@ function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean 
  */
 export function resolveRunTerminalConclusion(
   messages: readonly Message[],
-  options: { finalText?: string; artifactCount?: number; requireOutput?: boolean; includeOutcome?: boolean } = {},
+  options: {
+    finalText?: string;
+    artifactCount?: number;
+    requireOutput?: boolean;
+    includeOutcome?: boolean;
+    ignoreDelegatedTaskTurns?: boolean;
+  } = {},
 ): RunTerminalConclusion {
-  const runMessages = messagesForCurrentRun(messages);
+  const runMessages = messagesForCurrentRun(messages, options.ignoreDelegatedTaskTurns === true);
   if (runMessages.length === 0) return { status: 'completed' };
 
   const artifactCount = options.artifactCount ?? deliverableArtifactCount(runMessages);
@@ -125,7 +243,11 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'delivery_failure', detail: deliveryFailure };
   }
 
-  const finalAssistant = [...runMessages].reverse().find((message) => message.role === 'assistant');
+  const preferVisibleAssistant = options.ignoreDelegatedTaskTurns === true && runMessages[0]?.isMeta !== true;
+  const finalAssistant = (preferVisibleAssistant
+    ? [...runMessages].reverse().find((message) => message.role === 'assistant' && !message.isMeta)
+    : undefined)
+    ?? [...runMessages].reverse().find((message) => message.role === 'assistant');
   const finalText = options.finalText ?? finalAssistant?.content;
   const outcome = options.includeOutcome === false
     ? undefined
@@ -136,6 +258,13 @@ export function resolveRunTerminalConclusion(
 
   if (options.includeOutcome !== false && parseCronRunDigest(finalText).notDone === true) {
     return { status: 'error', code: 'cron_not_done', detail: 'outcome: not_done' };
+  }
+
+  if (options.includeOutcome !== false && artifactCount === 0 && !hasDeliverableProgress(runMessages)) {
+    const blockedDetail = allBlockedExplicitTaskDetail(messages, runMessages);
+    if (blockedDetail) {
+      return { status: 'error', code: 'outcome_not_done', detail: blockedDetail };
+    }
   }
 
   const computerUse = lastMutatingComputerUseResult(runMessages);
@@ -165,7 +294,7 @@ export async function resolveStoredRunTerminalConclusion(sessionId: string, runI
     const sessionManager = getSessionManager() as unknown as { getMessages?: (id: string) => Promise<Message[]> };
     if (typeof sessionManager.getMessages !== 'function') return { status: 'completed' };
     const messages = await sessionManager.getMessages(sessionId);
-    const conclusion = resolveRunTerminalConclusion(messages);
+    const conclusion = resolveRunTerminalConclusion(messages, { ignoreDelegatedTaskTurns: true });
     logger.info('[RunTerminalConclusion] terminal verdict', {
       sessionId,
       ...(runId ? { runId } : {}),

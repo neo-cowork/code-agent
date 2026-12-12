@@ -15,6 +15,10 @@ export const SEED_INJECTION = {
   TOTAL_CHARS: 800,
   /** 单条注入保留的字符数（超出截断） */
   PER_ITEM_CHARS: 120,
+  /** Per-item char budget for confirmed project-scoped memories (e.g. /init-memory topics). */
+  PROJECT_PER_ITEM_CHARS: 1200,
+  /** Separate total char budget for confirmed project-scoped memories so multi-file facts are not truncated at 120 chars. */
+  PROJECT_TOTAL_CHARS: 3600,
 } as const;
 
 /** Light Memory 通用预算 */

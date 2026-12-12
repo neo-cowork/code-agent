@@ -153,9 +153,11 @@ describe('FB-1492 协作空间任务 tab', () => {
     expect([
       zh.searchPlaceholder, zh.onlyMine, zh.loadingTopics, zh.detailAria, zh.closeDetailAria, zh.loadFailed, zh.refreshFailed,
       zh.cancelFeedback, zh.cancelFailed, zh.archiveFailed, zh.memoryWriteFailed, zh.openSessionFailed,
+    // 带 topic 的八条已按产品术语改成「工作卡」（N-FIX-UI-ENGLISH-JARGON-SWEEP-CHAT-MISC）；
+    // 其余仍与迁入前逐字相同。
     ]).toEqual([
-      '搜索 topic / 步骤 / 文件', '只看我的', '正在加载 topic', 'topic 详情', '关闭详情', '加载 Neo topic 失败', '刷新 Neo topic 失败',
-      '用户取消', '取消 topic 失败', '归档 topic 失败', '写入记忆失败', '打开会话失败',
+      '搜索工作卡 / 步骤 / 文件', '只看我的', '正在加载工作卡', '工作卡详情', '关闭详情', '加载 Neo 工作卡失败', '刷新 Neo 工作卡失败',
+      '用户取消', '取消工作卡失败', '归档工作卡失败', '写入记忆失败', '打开会话失败',
     ]);
     expect(strings(languages.en.neoTopics).filter((text) => CJK.test(text))).toEqual([]);
   });

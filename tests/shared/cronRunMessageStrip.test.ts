@@ -44,6 +44,22 @@ describe('stripCronPromptDecoration', () => {
     expect(stripCronPromptDecoration(fullPrompt)).toBe(TASK);
   });
 
+  it('来源对话只读节选块放在时间锚点之后，用户气泡仍切回任务原文', () => {
+    const livePrompt = buildCronAgentPrompt(TASK, null, false, NOW, undefined, undefined, undefined, undefined, {
+      kind: 'live',
+      excerpt: 'User: 我们聊聊本地优先 AI 笔记\nAssistant: 好的，记下了',
+    });
+    expect(livePrompt).toContain('<source_conversation>');
+    expect(livePrompt.indexOf('<source_conversation>')).toBeGreaterThan(livePrompt.indexOf('【当前时间】'));
+    expect(stripCronPromptDecoration(livePrompt)).toBe(TASK);
+
+    const unavailablePrompt = buildCronAgentPrompt(TASK, null, true, NOW, undefined, undefined, undefined, undefined, {
+      kind: 'unavailable',
+    });
+    expect(unavailablePrompt).toContain('来源对话已不可用');
+    expect(stripCronPromptDecoration(unavailablePrompt)).toBe(TASK);
+  });
+
   it('旧记录（渲染层兜底）：手工拼出的历史形状同样切回任务', () => {
     // 2026-07 之前的老记录形状与今天一致：任务 + 空行 + 【当前时间】ISO（UTC）。…
     const legacy = `${TASK}\n\n【当前时间】2026-07-24T01:30:00.000Z（UTC）。今天本地日期是 2026-07-24。`;

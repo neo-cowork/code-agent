@@ -39,7 +39,7 @@ const USER_SCOPE = { scope: 'user' as const };
 // ============================================================================
 
 export const SoulSettings: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const soulText = t.settings.soul;
   const setShowPromptManager = useAppStore((s) => s.setShowPromptManager);
   const currentUser = useAuthStore((s) => s.user);
@@ -66,7 +66,7 @@ export const SoulSettings: React.FC = () => {
         const [status, profile, def] = await Promise.all([
           ipcService.invokeDomain<SoulStatus>(IPC_DOMAINS.SOUL, 'getStatus'),
           ipcService.invokeDomain<SoulProfile>(IPC_DOMAINS.SOUL, 'getProfile', USER_SCOPE),
-          ipcService.invokeDomain<SoulDefault>(IPC_DOMAINS.SOUL, 'getDefault'),
+          ipcService.invokeDomain<SoulDefault>(IPC_DOMAINS.SOUL, 'getDefault', { locale: language }),
         ]);
         if (cancelled) return;
         setSource(status.source);
@@ -86,7 +86,7 @@ export const SoulSettings: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [language]);
 
   const handleSave = useCallback(async () => {
     setSaving(true);

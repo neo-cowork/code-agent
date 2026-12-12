@@ -59,7 +59,7 @@ import {
 } from './nativeDesktopActivityModel';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
 import { DangerButton } from '../../../primitives/Button';
-import { AudioCaptureReadinessLine, isAudioPrerequisiteCode, loadDayAndHourAudioSegments, NativeDesktopEmptyView } from './audioCaptureReadiness';
+import { AudioCaptureReadinessLine, getAudioCaptureReadiness, isAudioPrerequisiteCode, loadDayAndHourAudioSegments, NativeDesktopEmptyView } from './audioCaptureReadiness';
 import { getAudioCaptureErrorText } from './audioCaptureError';
 import { MeetingAutoMinutesToggle } from './MeetingAutoMinutesToggle';
 import { AudioRetentionFailureLine } from './audioRetentionFailure';
@@ -352,10 +352,11 @@ const HourDetailPanel: React.FC<{
   block: HourBlock;
   date: Date;
   dayEventCount: number;
+  emptyDayText: string;
   capturing: boolean;
   meetingAppNames: Set<string>;
   text: NativeDesktopText;
-}> = ({ block, date, dayEventCount, capturing, meetingAppNames, text }) => {
+}> = ({ block, date, dayEventCount, emptyDayText, capturing, meetingAppNames, text }) => {
   const [lightboxPath, setLightboxPath] = useState<string | null>(null);
   const [audioSegs, setAudioSegs] = useState<AudioSegment[]>([]);
   const [dayAudioCount, setDayAudioCount] = useState<number>(0);
@@ -386,9 +387,8 @@ const HourDetailPanel: React.FC<{
   if (block.eventCount === 0 && audioSegs.length === 0) {
     return (
       <NativeDesktopEmptyView
-        emptyDay={dayEventCount === 0 && dayAudioCount === 0 && !capturing}
+        message={dayEventCount === 0 && dayAudioCount === 0 && !capturing ? emptyDayText : text.emptyHour}
         icon={<Monitor className="w-8 h-8 mx-auto mb-2 text-zinc-700" />}
-        text={text}
       />
     );
   }
@@ -561,7 +561,7 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedHour, setSelectedHour] = useState<number>(new Date().getHours());
   const [audioStatus, setAudioStatus] = useState<AudioCaptureStatus | null>(null);
-  const [failedAudioCode, setFailedAudioCode] = useState<Parameters<typeof AudioCaptureReadinessLine>[0]['failedCode']>(null);
+  const [failedAudioCode, setFailedAudioCode] = useState<Parameters<typeof getAudioCaptureReadiness>[2]>(null);
   const [prepareBusy, setPrepareBusy] = useState(false);
   const [prepareFailure, setPrepareFailure] = useState<Parameters<typeof AudioCaptureReadinessLine>[0]['prepareFailure']>(null);
   const [audioBusy, setAudioBusy] = useState(false);
@@ -731,6 +731,10 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
   const screenshotCount = filteredEvents.filter((e) => e.screenshotPath).length;
   const analyzedCount = filteredEvents.filter((e) => e.analyzeText).length;
   const fullscreen = variant === 'fullscreen';
+  const readiness = getAudioCaptureReadiness(audioStatus, audioCaptureMode, failedAudioCode);
+  const emptyDayText = readiness.intelUnsupported && readiness.recordingBlocked
+    ? nativeDesktopText.emptyDayRecordingBlocked
+    : nativeDesktopText.emptyDay;
 
   return (
     <div className={`flex flex-col h-full ${fullscreen ? 'bg-zinc-950 text-zinc-100' : ''}`}>
@@ -837,9 +841,7 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
       </div>
 
       <AudioCaptureReadinessLine
-        status={audioStatus}
-        mode={audioCaptureMode}
-        failedCode={failedAudioCode}
+        readiness={readiness}
         prepareFailure={prepareFailure}
         preparing={prepareBusy}
         text={nativeDesktopText.audioReadiness}
@@ -925,6 +927,7 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
               block={selectedBlock}
               date={currentDate}
               dayEventCount={totalEvents}
+              emptyDayText={emptyDayText}
               capturing={Boolean(audioStatus?.capturing)}
               meetingAppNames={meetingAppNames}
               text={nativeDesktopText}

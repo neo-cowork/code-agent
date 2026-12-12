@@ -5,6 +5,7 @@ import { resolveSkillName } from '@shared/resolveSkillName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { agentRoleLabel } from './agentRoleLabel';
+import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
 import { toolStepPhraseZh } from '../i18n/toolStepPhraseCopy';
 // ============================================================================
 // humanizeToolStep — 把工具调用（工具名 + 参数）合成一句人话步骤文案
@@ -569,6 +570,7 @@ function buildToolStep(
 ): string {
   // Both an observed reply and a sent reply can complete this step.
   if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
+  if (SELF_WAKE_TOOL_NAMES.has(name)) return selfWakeStepSentence(name, args, t, status);
   // ponytail: 只认 pattern 恰好是单个 U+FFFD（替换字符）这一种形状——搜「文档里有没有乱码」
   // 是目前唯一会这么调的用法，写成规则集反而要先编出一批还不存在的用法。天花板：出现第二种
   // 「按字符类排查」的搜索（控制字符、零宽空格）时，换成一张 pattern → 文案的小表。
@@ -590,6 +592,23 @@ function buildToolStep(
     return status === 'completed'
       ? t.toolStepHumanize.declared[stepLabel]
       : t.toolStepHumanize.statusForms[status].declared[stepLabel];
+  }
+
+  // Stored and live rows can carry an English host default with a Chinese query.
+  // The query's script must not make that English sentence eligible as a zh title.
+  if (status === 'completed' && !matchesUiScript('Search in files', t)) {
+    if (name === 'Glob' && /^(?:Find files(?: matching .+)?)$/s.test(shortDescription ?? '')) {
+      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(firstString(args ?? {}, ['pattern']) ?? '')?.[1];
+      return extension
+        ? t.automationPresentation.findExtension.replace('{extension}', extension)
+        : t.automationPresentation.browseFiles;
+    }
+    if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
+      const query = firstString(args ?? {}, ['pattern', 'query']);
+      return query
+        ? t.toolStepHumanize.search.replace('{query}', () => query)
+        : t.toolStepHumanize.searchFallback;
+    }
   }
 
   if (toolKind === 'search') {

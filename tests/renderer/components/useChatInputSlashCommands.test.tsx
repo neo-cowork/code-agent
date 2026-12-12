@@ -58,6 +58,7 @@ import { useChatInputSlashCommands } from '../../../src/renderer/components/feat
 import { toast } from '../../../src/renderer/hooks/useToast';
 import {
   createCommandCandidate,
+  createPromptCandidate,
   removeTrailingSlashToken,
 } from '../../../src/renderer/components/features/chat/ChatInput/slashPickerModel';
 import type { SlashCommand } from '../../../src/renderer/components/features/chat/ChatInput/SlashCommandPopover';
@@ -174,6 +175,44 @@ describe('useChatInputSlashCommands', () => {
 
     expect(composerState.pendingCommand).toBeNull();
     expect(newCommand.action).toHaveBeenCalledTimes(1);
+  });
+
+  // ---- 文件式 prompt 命令（.code-agent/commands/<name>.md）：选中 = 把 /命令 填进输入框 ----
+  it('无模板参数的文件式命令选中后填入输入框并挂起待发送命令，不直接执行', () => {
+    let inputValue = '/week';
+    const setValue = vi.fn((next: string | ((previous: string) => string)) => {
+      inputValue = typeof next === 'function' ? next(inputValue) : next;
+    });
+    const focusComposer = vi.fn();
+    const setPendingPromptCommand = vi.fn();
+    const { result } = renderHook(() => useChatInputSlashCommands({
+      ...makeParams(inputValue, setValue),
+      focusComposer,
+      setPendingPromptCommand,
+    }));
+
+    const promptCommand: SlashCommand = {
+      ...createPromptCandidate(
+        { name: 'weekly-recap', description: '根据本周交接笔记写一份回顾', source: 'file', scope: 'project', hints: [] },
+        zh.slashCommands.picker,
+      ),
+      icon: null,
+      action: vi.fn(),
+    };
+    act(() => {
+      result.current.handleSlashCommandSelect(promptCommand);
+    });
+
+    expect(promptCommand.effectLabel).toBe('填入输入框');
+    expect(inputValue).toBe('/weekly-recap ');
+    expect(setPendingPromptCommand).toHaveBeenCalledWith({
+      name: 'weekly-recap',
+      source: 'file',
+      hints: [],
+      via: 'slash_picker',
+    });
+    expect(focusComposer).toHaveBeenCalledTimes(1);
+    expect(promptCommand.action).not.toHaveBeenCalled();
   });
 
   // ---- deferMountUntilSend（sessionless 协作空间页）：选中未挂载 skill 不抢先建会话 ----

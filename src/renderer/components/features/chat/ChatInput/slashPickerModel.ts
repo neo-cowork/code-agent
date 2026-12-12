@@ -101,6 +101,8 @@ export interface SlashPickerLabels {
   prefillCommand: string;
   executeNow: string;
   builtinCommand: string;
+  projectCommand: string;
+  userCommand: string;
   paramsPrefix: string;
   noParams: string;
   mcpPromptFallback: string;
@@ -199,8 +201,8 @@ export function createPromptCandidate(
     : command.source === 'builtin'
       ? labels.builtinCommand
       : command.scope === 'project'
-        ? 'Project command'
-        : 'User command';
+        ? labels.projectCommand
+        : labels.userCommand;
   const hintLabel = command.hints.length > 0
     ? `${labels.paramsPrefix}${command.hints.join(' ')}`
     : labels.noParams;

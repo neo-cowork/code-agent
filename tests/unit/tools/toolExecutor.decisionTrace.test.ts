@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const logInfo = vi.hoisted(() => vi.fn());
+const autoApprovalLogs = () => logInfo.mock.calls.filter(([message]) => message === 'Permission auto-approved');
+
 const resolverState = vi.hoisted(() => ({
   getDefinition: vi.fn(),
   execute: vi.fn(),
@@ -39,12 +42,13 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   },
   createLogger: () => ({
     debug: vi.fn(),
-    info: vi.fn(),
+    info: logInfo,
     warn: vi.fn(),
     error: vi.fn(),
   }),
 }));
 
+import { createSubagentToolRuntime } from '../../../src/host/agent/subagentToolRuntime';
 import { buildUnattendedDegradeFeedback } from '../../../src/host/agent/unattendedApprovalTerminal';
 import { resetDecisionHistory, getDecisionHistory } from '../../../src/host/security/decisionHistory';
 import { createCLIPermissionHandler } from '../../../src/cli/permissionPolicy';
@@ -357,6 +361,75 @@ const EXTERNAL_WRITE_PARAMS = {
   file_path: '/Users/linchen/boundary_probe.txt',
   content: 'probe',
 };
+
+describe('default mode write decisions', () => {
+  const workingDirectory = '/tmp/workbench';
+  const appendPermissionDecision = vi.fn();
+  const requestPermission = vi.fn().mockResolvedValue(false);
+
+  beforeEach(() => {
+    const previous = getToolLedgerSink();
+    setToolLedgerSink({ appendPermissionDecision, appendToolExecutionBegin: vi.fn(), appendToolExecutionComplete: vi.fn() });
+    vi.clearAllMocks();
+    resetDecisionHistory();
+    resolverState.getDefinition.mockReturnValue(WRITE_TOOL_DEF);
+    resolverState.execute.mockResolvedValue({ success: true, result: 'ok' });
+    return () => setToolLedgerSink(previous);
+  });
+
+  it.each([
+    ['desktop', 'summary.md', 'workspace_write'],
+    ['desktop', '/tmp/temporary-summary.md', 'temp_dir_write'],
+    ['subagent', 'helper-summary.md', 'workspace_write'],
+  ])('records %s Write of %s as %s without asking', async (origin, file_path, rule) => {
+    const sessionId = 'write-' + origin;
+    const executor = origin === 'desktop'
+      ? new ToolExecutor({ workingDirectory, requestPermission, permissionModeOverride: 'default' })
+      : createSubagentToolRuntime({
+        sessionId, effectiveMode: 'default',
+        context: {
+          sessionId, cwd: workingDirectory, workspace: workingDirectory, runId: 'helper-run',
+          resolver: { getDefinition: resolverState.getDefinition },
+          permission: { request: requestPermission },
+          events: { emit: vi.fn(), detached: true },
+          modelConfig: { provider: 'mock', model: 'mock-model' },
+          abortSignal: new AbortController().signal,
+        },
+        identity: { agentId: 'helper', runId: 'helper-run' },
+        allowedToolNames: new Set(['Write']),
+        checkToolExecution: () => true,
+      }).executor;
+
+    const result = await executor.execute('Write', { file_path, content: 'summary' }, { sessionId });
+    expect(result.success).toBe(true);
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(resolverState.execute).toHaveBeenCalledOnce();
+    expect(appendPermissionDecision).toHaveBeenCalledWith(expect.objectContaining({
+      origin, sessionId, toolName: 'Write', historyOutcome: 'auto-approve',
+      trace: expect.objectContaining({
+        steps: expect.arrayContaining([expect.objectContaining({ rule, result: 'allow' })]),
+      }),
+    }));
+    expect(autoApprovalLogs()).toEqual([['Permission auto-approved', { tool: 'Write', rule, sessionId }]]);
+  });
+
+  it('logs the shortcut reason when the caller supplies no trace', async () => {
+    const sessionId = 'shortcut';
+    const executor = new ToolExecutor({ workingDirectory, requestPermission, permissionModeOverride: 'default' });
+    await executor.execute('Write', { file_path: 'shortcut.md', content: 'summary' }, {
+      sessionId, preApprovedTools: new Set(['Write']),
+    });
+    expect(autoApprovalLogs()).toEqual([['Permission auto-approved', { tool: 'Write', rule: 'pre-approved', sessionId }]]);
+  });
+
+  it('requests approval outside the workspace and never logs a rejected write as automatic', async () => {
+    const executor = new ToolExecutor({ workingDirectory, requestPermission, permissionModeOverride: 'default' });
+    await executor.execute('Write', EXTERNAL_WRITE_PARAMS, { sessionId: 'outside' });
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(resolverState.execute).not.toHaveBeenCalled();
+    expect(autoApprovalLogs()).toEqual([]);
+  });
+});
 
 describe('N-PERMTRACE 审批拒绝路径可观测性', () => {
   beforeEach(() => {

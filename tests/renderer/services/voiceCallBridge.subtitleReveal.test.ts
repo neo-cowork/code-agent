@@ -27,6 +27,7 @@ let pipelinePlaying = false;
 const pausePlayback = vi.fn(() => { pipelinePlaying = false; });
 const resumePlayback = vi.fn(() => { pipelinePlaying = true; });
 const clearPlayback = vi.fn(() => { pipelinePlaying = false; });
+const duckPlayback = vi.fn();
 const pipelineStub = {
   setCaptureOpen() {},
   async start() {},
@@ -35,6 +36,7 @@ const pipelineStub = {
   enqueuePlayback() { pipelinePlaying = true; },
   pausePlayback,
   resumePlayback,
+  duckPlayback,
   clearPlayback,
   getPlaybackState: () => ({ playing: pipelinePlaying, playedMs: 1_000, queuedMs: 9_000 }),
 };
@@ -102,6 +104,7 @@ describe('voiceCallBridge 字幕揭示绑播放进度', () => {
     sockets = [];
     pipelinePlaying = false;
     pausePlayback.mockClear();
+    duckPlayback.mockClear();
     resumePlayback.mockClear();
     clearPlayback.mockClear();
     vi.stubGlobal('WebSocket', class extends FakeWebSocket {
@@ -261,6 +264,54 @@ describe('voiceCallBridge 字幕揭示绑播放进度', () => {
 
     await vi.advanceTimersByTimeAsync(1_000);
     expect(partial().length).toBeGreaterThan(revealedBefore.length);
+  });
+
+  it('有人插话先压低音量不停播：判出不冲助手来就恢复音量，全程不暂停、字幕照常往前走', async () => {
+    const socket = await dialAndOpen();
+    vi.useFakeTimers();
+
+    burstDeltas(socket, FULL_TEXT);
+    sendAudio(socket, AUDIO_SECONDS);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const revealedBefore = partial();
+
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-tv' });
+    expect(duckPlayback).toHaveBeenLastCalledWith(true);
+    expect(pausePlayback).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(partial().length).toBeGreaterThan(revealedBefore.length);
+
+    sendEvent(socket, {
+      type: 'interrupt.decision',
+      candidateId: 'turn-tv',
+      classification: 'background',
+      action: 'resume',
+    });
+    expect(duckPlayback).toHaveBeenLastCalledWith(false);
+    expect(pausePlayback).not.toHaveBeenCalled();
+    expect(clearPlayback).not.toHaveBeenCalled();
+  });
+
+  it('压低音量期间判出是打断（hold）才真暂停，确认后清掉旧回答', async () => {
+    const socket = await dialAndOpen();
+    vi.useFakeTimers();
+
+    burstDeltas(socket, FULL_TEXT);
+    sendAudio(socket, AUDIO_SECONDS);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    sendEvent(socket, { type: 'speech.started', candidateId: 'turn-fix' });
+    expect(pausePlayback).not.toHaveBeenCalled();
+    sendEvent(socket, {
+      type: 'interrupt.decision',
+      candidateId: 'turn-fix',
+      classification: 'true_interrupt',
+      action: 'hold',
+    });
+    expect(pausePlayback).toHaveBeenCalledTimes(1);
+    sendEvent(socket, { type: 'interrupt.confirm', candidateId: 'turn-fix' });
+    expect(clearPlayback).toHaveBeenCalledTimes(1);
   });
 
   it('cancel_discard 后同一 response 的晚到 final/done 不得复活字幕', async () => {

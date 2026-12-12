@@ -9,7 +9,7 @@ import type { ToolCall } from '@shared/contract';
 import { resolveAgentNodeOutcomeKey, type OutcomeKey } from '../../../../../i18n/outcomeWords';
 import { languages, type Translations } from '../../../../../i18n';
 import { useAppStore } from '../../../../../stores/appStore';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { agentFailureReason, backgroundTaskFailureCopy, deleteIncompleteFileNames } from '../../../../../utils/agentFailureCopy';
 import { isToolInterruptionPlaceholder } from '../../../../../utils/toolExecutionPresentation';
 import {
@@ -214,8 +214,9 @@ function taskFailureCause(task: Task): string | undefined {
 
 function fromTask(task: Task, t: Translations): DelegationPresentation {
   const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
+  const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
   const terminal = isTaskTerminalStatus(task.status);
-  const state: DelegationReceiptState = !terminal
+  const state: DelegationReceiptState = takeover || !terminal
     ? 'working'
     : task.status === 'completed'
       ? 'completed'
@@ -224,7 +225,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
         : 'failed';
   return {
     state,
-    outcomeKey: incomplete ? 'delete-incomplete' : undefined,
+    outcomeKey: takeover ? 'waiting-user-action' : incomplete ? 'delete-incomplete' : undefined,
     leftoverPaths: incomplete ? task.leftoverPaths : undefined,
     title: (incomplete ? deleteIncompleteFileNames(task.leftoverPaths) : undefined)
       ?? displayPaths(backgroundTaskLabel(task, t)),
@@ -244,7 +245,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
     retryUnavailable: task.failure?.verdict === 'directory_no_project',
     failureCause: state === 'failed' ? taskFailureCause(task) : undefined,
     endedAt: state === 'failed' || state === 'cancelled' ? task.completedAt ?? task.updatedAt : undefined,
-    toolFailure: !incomplete && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
+    toolFailure: !takeover && !incomplete && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
   };
 }
 

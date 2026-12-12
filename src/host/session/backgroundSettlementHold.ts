@@ -10,14 +10,15 @@ import { recordBackgroundStop, type RunHandle } from '../runtime/runContext';
 
 const logger = createLogger('BackgroundSettlementHold');
 const childLogger = createLogger('BackgroundChildSettlement');
-type SettlementManager = Pick<ReturnType<typeof getBackgroundTaskManager>, 'isTaskRunning' | 'markCompleted' | 'markFailed'>;
+type SettlementManager = Pick<ReturnType<typeof getBackgroundTaskManager>, 'isTaskRunning' | 'markCompleted' | 'markFailed'>
+  & Partial<Pick<ReturnType<typeof getBackgroundTaskManager>, 'markBrowserTakeover'>>;
 type BackgroundRows = Pick<ReturnType<typeof getBackgroundTaskManager>, 'getAllTasks'>;
 type BackgroundStopBinding = { runId: string } | { invocationId: string };
 type Completion = { summary?: string; duration?: number };
 type DeleteLeftovers = { leftoverPaths?: readonly string[]; deletePrivacyFolder?: DeletePrivacyFolder };
 type SettlementInput = BackgroundRunSettlementInput & DeleteLeftovers;
 type Outcome = { manager: SettlementManager; input: SettlementInput; completion?: Completion };
-type Child = { id: string; sessionId: string; parentRunId?: string } & DeleteLeftovers;
+type Child = { id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
 
 const executingPrimaryRun = new AsyncLocalStorage<{ sessionId: string; runId: string; active: boolean }>();
 const backgroundRunInvocation = new AsyncLocalStorage<{
@@ -194,7 +195,7 @@ function applyOutcome(sessionId: string, { manager, input, completion }: Outcome
   if (settlement.leftoverPaths && input.deletePrivacyFolder) {
     return Promise.resolve(manager.markFailed(sessionId, settlement.message, undefined, settlement.leftoverPaths, input.deletePrivacyFolder));
   }
-  const target = completion && input.status === 'completed' ? {
+  const target = completion && input.status === 'completed' && !input.browserTakeoverServiceKey ? {
     markFailed: manager.markFailed.bind(manager),
     markCompleted: (id: string) => manager.markCompleted(id, completion.summary, completion.duration),
   } : manager;
@@ -365,7 +366,7 @@ export function backgroundParentOwnsChildNotice(sessionId: string, childId: stri
 }
 
 /** Returns whether the running background row owns this child's success notice. */
-export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPaths, deletePrivacyFolder }: Child): boolean {
+export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPaths, deletePrivacyFolder, browserTakeoverServiceKey }: Child): boolean {
   const children = childrenBySession.get(sessionId);
   if (!children?.delete(id)) {
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'unknown_child', sessionId, runId: parentRunId, childId: id });
@@ -382,6 +383,9 @@ export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPat
   }
   if (leftoverPaths?.length) {
     childLeftoversByRun.set(runId, mergeLeftovers(childLeftoversByRun.get(runId) ?? {}, { leftoverPaths, deletePrivacyFolder }));
+  }
+  if (heldOutcome?.input.status === 'completed' && browserTakeoverServiceKey) {
+    heldOutcome.input.browserTakeoverServiceKey = browserTakeoverServiceKey;
   }
   const outcome = heldOutcome;
   const manager = outcome?.manager ?? (runId === latest ? completionsByRun.get(runId)?.manager : undefined);

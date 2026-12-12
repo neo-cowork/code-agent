@@ -139,15 +139,15 @@ it('states the consequences of Full access and Independent mode before a choice'
   const independent = screen.getByText(inheritanceModes.independent.title).closest('tr')!;
 
   expect(within(fullAccess).getByText(permissionModes.bypassPermissions.description).textContent)
-    .toMatch(/修改受保护的设置文件、写入个人文件夹以外的位置或发送邮件和消息前询问你/);
+    .toMatch(/开启后.*普通文件.*可能不再询问.*关闭后.*恢复.*确认规则/);
   expect(within(independent).getByText(inheritanceModes.independent.description).textContent)
     .toMatch(/不用问你.*比主对话更宽/);
   expect(within(independent).getByText(inheritanceModes.independent.warning).textContent)
-    .toContain('不经你确认就修改文件或运行命令');
+    .toMatch(/不经你确认就修改文件或运行命令.*改回「严格继承」后.*不会超过主对话/);
 
   fireEvent.click(within(fullAccess).getByRole('button', { name: switchAction }));
   const dialog = within(screen.getByRole('dialog'));
   const warning = dialog.getByText(bypassWarning.description).textContent;
-  expect(warning).toMatch(/修改受保护的设置文件、写入个人文件夹以外的位置或发送邮件和消息前询问你/);
+  expect(warning).toMatch(/开启后.*普通文件.*可能不再询问.*关闭后.*恢复.*确认规则/);
   expect(warning).toContain('系统仍可能拦下部分命令');
 });

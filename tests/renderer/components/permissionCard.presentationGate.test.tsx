@@ -98,6 +98,8 @@ import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { browserPool } from '../../../src/host/services/infra/browserPool';
+import type { BrowserTargetRef } from '../../../src/host/services/infra/browser/types';
 import { requestDirectoryModule } from '../../../src/host/tools/modules/file/requestDirectory';
 import { executeSetRoleProactivity } from '../../../src/host/tools/modules/roleAuthoring/setRoleProactivity';
 import { maybeExecuteBrowserSurfaceInteraction } from '../../../src/host/tools/vision/browserActionSurfaceInteractions';
@@ -140,13 +142,15 @@ function sampleParams(schema: ToolSchema): Record<string, unknown> {
   return params;
 }
 
-async function askThroughExecutor(tool: string, params: Record<string, unknown>, origin: string): Promise<void> {
+async function askThroughExecutor(
+  tool: string, params: Record<string, unknown>, origin: string, forcePermissionHandler = true,
+): Promise<void> {
   const requests: Array<Record<string, unknown>> = [];
   const executor = new ToolExecutor({
     requestPermission: async (req: unknown) => { requests.push(req as Record<string, unknown>); return false; },
     workingDirectory: sampleDir,
     // Ask for every permission-requiring tool so the request SHAPE of each registry tool is observable.
-    forcePermissionHandler: true,
+    forcePermissionHandler,
   });
   executor.setAuditEnabled(false);
   await executor.execute(tool, params, { sessionId: 'session-current' });
@@ -157,6 +161,7 @@ async function askThroughExecutor(tool: string, params: Record<string, unknown>,
 const EXECUTOR_OVERRIDES: Array<{ tool: string; params: Record<string, unknown>; origin: string }> = [
   { tool: 'Browser', params: { action: 'navigate', url: 'https://example.com' }, origin: 'executor:Browser navigate' },
   { tool: 'Browser', params: { action: 'click_text', text: 'Finish' }, origin: 'executor:Browser click_text' },
+  { tool: 'Browser', params: { action: 'type', text: 'Zhang San', selector: '#name' }, origin: 'executor:Browser type' },
   { tool: 'Browser', params: { action: 'handle_dialog', dialogAction: 'accept', dialogPromptText: 'Transfer 300 to Alice' }, origin: 'executor:Browser handle_dialog' },
   { tool: 'Browser', params: { action: 'execute_goal', task: 'Book the 9am meeting room for Friday' }, origin: 'executor:Browser execute_goal' },
   { tool: 'Bash', params: { command: 'ls -la' }, origin: 'executor:Bash' },
@@ -513,7 +518,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     }
   });
 
-  it('browser navigation and page actions use web wording (grant-free shape) and keep the dedicated card with a grant', () => {
+  it('browser navigation and page actions use web wording (grant-free shape)', () => {
     const navigate = captured.find((c) => c.origin === 'executor:Browser navigate')!;
     const click = captured.find((c) => c.origin === 'executor:Browser click_text')!;
     const grantFree = [withoutBrowserGrant(navigate.request), withoutBrowserGrant(click.request)];
@@ -521,8 +526,213 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     expect(renderCard(grantFree[0], 'en').text).toContain('Open web page');
     expect(renderCard(grantFree[0], 'en').text).toContain('Will visit https://example.com.');
     expect(renderCard(grantFree[1], 'en').text).toContain('Operate on a web page');
-    // With the host session-grant marker the dedicated browser card keeps precedence and is still not a shell card.
     for (const c of [navigate, click]) expect(renderCard(c.request, 'zh').html).not.toContain('lucide-terminal');
+  });
+
+  it('marker-kept click_text / type requests (site never resolvable) use the generic web-action card with text + target, no "could not be confirmed"', () => {
+    const cases = [
+      { origin: 'executor:Browser click_text', needle: 'Finish' },
+      { origin: 'executor:Browser type', needle: 'Zhang San', target: '#name' },
+    ];
+    const lines: string[] = [];
+    for (const { origin, needle, target } of cases) {
+      const c = captured.find((x) => x.origin === origin)!;
+      const grant = (c.request.details as Record<string, unknown>).browserSessionGrant;
+      lines.push(`${origin} details.browserSessionGrant=${JSON.stringify(grant)}`);
+      expect(grant, `${origin}: production request carries the null-site marker`).toMatchObject({ target: null });
+      for (const language of LANGUAGES) {
+        const { text, html } = renderCard(c.request, language);
+        lines.push(`${origin} ${language}: ${text}`);
+        expect(text, `${origin} ${language}: title`).toContain(language === 'zh' ? '操作网页' : 'Operate on a web page');
+        expect(text, `${origin} ${language}: text`).toContain(needle);
+        if (target) expect(text, `${origin} ${language}: target`).toContain(target);
+        expect(text, `${origin} ${language}: labels`).toContain(language === 'zh' ? '内容' : 'Text');
+        expect(text, `${origin} ${language}: no unresolved-site line`).not.toMatch(/无法确认当前网站|could not be confirmed/iu);
+        expect(html, `${origin} ${language}: no dedicated browser card`).not.toContain('browser-session-reason');
+        expect(html, `${origin} ${language}: no session tier`).not.toMatch(/本次会话|for this session/iu);
+        const remainder = text.split(needle).join('').split(target ?? '\u0000').join('');
+        expect(remainder, `${origin} ${language}: no snake_case`).not.toMatch(/\b[a-z]+(?:_[a-z]+)+\b/u);
+        expect(text, `${origin} ${language}: no raw param keys`).not.toMatch(/\btext:|selector:|action:/u);
+      }
+    }
+    process.stdout.write(`rendered marker-kept Browser click/type cards:\n${lines.join('\n')}\n`);
+  });
+
+  it.each([
+    ['click', 'string', 'Preview weekly report', '#preview-report', undefined],
+    ['click', 'object', 'Preview weekly report', '#preview-report', undefined],
+    ['type', 'string', 'Report title', '#report-title', 'Weekly report for December 10'],
+    ['type', 'object', 'Report title', '#report-title', 'Weekly report for December 10'],
+  ] as const)('renders the snapshot label for a grant-marked %s with a %s reference', async (action, shape, name, selector, value) => {
+    const targetRef: BrowserTargetRef = {
+      refId: 'tref_weekly_report_snapshot_1', snapshotId: 'weekly_report_snapshot',
+      source: 'dom', tabId: 'weekly-report', name, selector,
+      capturedAtMs: 1, ttlMs: 60_000, confidence: 1,
+    };
+    const input = shape === 'string' ? targetRef.refId : { ...targetRef, name: 'Unverified name', selector: '#unverified' };
+    const browser = browserPool.acquire('primary');
+    const resolve = vi.spyOn(browser, 'resolveTargetRef').mockResolvedValue({ targetRef });
+    const origin = `executor:Browser ${action} targetRef ${shape}`;
+    try {
+      await askThroughExecutor('Browser', {
+        action, targetRef: input, tabId: targetRef.tabId, engine: 'managed', ...(value ? { text: value } : {}),
+      }, origin);
+      expect(resolve).toHaveBeenCalledWith(input, targetRef.tabId);
+    } finally {
+      resolve.mockRestore();
+    }
+
+    const { request } = captured.find((entry) => entry.origin === origin)!;
+    expect(request.details.browserSessionGrant).toMatchObject({ target: null });
+    expect(request.details.preview?.diff).toContain(`targetRef: ${name}`);
+    expect(request.details.preview?.diff).not.toContain('tref_');
+    process.stdout.write(`${origin} details.browserSessionGrant=${JSON.stringify(request.details.browserSessionGrant)}\n`);
+    for (const language of LANGUAGES) {
+      const { text } = renderCard(request, language);
+      const targetLabel = language === 'zh' ? '目标元素' : 'Target';
+      expect(text).toContain(language === 'zh' ? '操作网页' : 'Operate on a web page');
+      expect(text).toContain(`${targetLabel}${name}`);
+      if (value) expect(text).toContain(`${language === 'zh' ? '内容' : 'Text'}${value}`);
+      expect(text).not.toMatch(/\b[a-z]+(?:_[a-z]+)+\b|tref_|targetRef|tabId|engine|selector:|Unverified|无法确认当前网站|could not be confirmed|本次对话允许|for this session/iu);
+      process.stdout.write(`${origin} ${language}: ${text}\n`);
+    }
+  });
+
+  it('does not show an unresolved reference ID or a model-supplied name as a verified target', async () => {
+    const origin = 'executor:Browser type stale targetRef';
+    const resolve = vi.spyOn(browserPool.acquire('primary'), 'resolveTargetRef').mockRejectedValue(new Error('Stale fixture'));
+    try {
+      await askThroughExecutor('Browser', {
+        action: 'type', text: 'Weekly report\ntargetRef: Unverified name', selector: '#ignored',
+        targetRef: { refId: 'tref_stale', name: 'Unverified name' },
+      }, origin);
+    } finally {
+      resolve.mockRestore();
+    }
+    const { request } = captured.find((entry) => entry.origin === origin)!;
+    expect(request.details.browserSessionGrant).toMatchObject({ target: null });
+    expect(renderCard(request, 'en').text).toContain('TextWeekly report');
+    expect(renderCard(request, 'en').text).not.toMatch(/Target|Unverified name|tref_|#ignored/u);
+    // A request recorded before the projection was added should also hide the ID.
+    const legacy = { ...request, details: { ...request.details, preview: {
+      type: 'generic' as const, summary: 'Browser', diff: 'action: type\ntext: Weekly report\ntargetRef: tref_stale',
+    } } };
+    expect(renderCard(legacy, 'en').text).not.toMatch(/Target|tref_/u);
+  });
+
+  it('marker-kept form-submit click shows both the POST destination reason and the Text row on the generic web-action card', () => {
+    const click = captured.find((x) => x.origin === 'executor:Browser click_text')!;
+    const request = {
+      ...click.request,
+      reason: 'Browser click submits a form (POST to 127.0.0.1:58043) and requires confirmation: browser_action.click',
+    } as unknown as PermissionRequest;
+    const lines: string[] = [];
+    for (const language of LANGUAGES) {
+      const { text, html } = renderCard(request, language);
+      lines.push(`form-submit ${language}: ${text}`);
+      expect(text, `form-submit ${language}: title`).toContain(language === 'zh' ? '操作网页' : 'Operate on a web page');
+      expect(text, `form-submit ${language}: clicked text`).toContain('Finish');
+      expect(text, `form-submit ${language}: label`).toContain(language === 'zh' ? '内容' : 'Text');
+      expect(text, `form-submit ${language}: POST destination`).toContain('127.0.0.1:58043');
+      expect(text, `form-submit ${language}: POST method`).toContain('POST');
+      expect(html, `form-submit ${language}: keeps browser-session-reason testid`).toContain('data-testid="browser-session-reason"');
+      expect(text, `form-submit ${language}: no unresolved-site line`).not.toMatch(/无法确认当前网站|could not be confirmed/iu);
+      expect(html, `form-submit ${language}: no session tier`).not.toMatch(/本次对话|本次会话|for this session/iu);
+      const remainder = text.split('Finish').join('');
+      expect(remainder, `form-submit ${language}: no snake_case`).not.toMatch(/\b[a-z]+(?:_[a-z]+)+\b/u);
+    }
+    process.stdout.write(`rendered form-submit Browser click cards:\n${lines.join('\n')}\n`);
+  });
+
+  it.each([
+    { action: 'click', shape: 'string', method: 'GET', crossOrigin: true, name: 'Confirm RSVP' },
+    { action: 'click', shape: 'object', method: 'POST', crossOrigin: false, textHint: 'Send RSVP' },
+    { action: 'click_text', shape: 'text', method: 'POST', crossOrigin: false, controlLabel: 'Register for the workshop' },
+    { action: 'click', shape: 'selector-only ref', method: 'POST', crossOrigin: false },
+    { action: 'click_text', shape: 'unknown', method: null, crossOrigin: false },
+  ] as const)('renders the actual form destination question for $shape ($method)', async (testCase) => {
+    const { action, shape, method, crossOrigin } = testCase;
+    const site = 'receiving.example:8443';
+    const name = 'name' in testCase ? testCase.name : undefined;
+    const textHint = 'textHint' in testCase ? testCase.textHint : undefined;
+    const controlLabel = 'controlLabel' in testCase ? testCase.controlLabel : undefined;
+    const selector = 'form#rsvp > button[type="submit"]';
+    const targetRef: BrowserTargetRef = {
+      refId: 'tref_rsvp_snapshot_1', snapshotId: 'rsvp_snapshot', source: 'dom', tabId: 'rsvp',
+      name: shape === 'selector-only ref' ? selector : name, textHint, selector,
+      capturedAtMs: 1, ttlMs: 60_000, confidence: 1,
+    };
+    const browser = browserPool.acquire('primary');
+    const probe = vi.spyOn(browser, 'probeSubmitClick').mockResolvedValue(method
+      ? { status: 'known', isSubmit: true, targetHost: site, method, actionCrossOrigin: crossOrigin, controlLabel }
+      : { status: 'unknown', cause: 'Fixture probe is unavailable' });
+    const resolve = vi.spyOn(browser, 'resolveTargetRef').mockResolvedValue({ targetRef });
+    const origin = `executor:Browser form submit ${shape}`;
+    try {
+      const params = action === 'click_text' ? { text: 'Submit' }
+        : { targetRef: shape === 'object' ? { ...targetRef, name: 'Unverified label' } : targetRef.refId };
+      await askThroughExecutor('Browser', { action, engine: 'managed', tabId: 'rsvp', ...params }, origin, false);
+      expect(probe).toHaveBeenCalledWith(expect.objectContaining({ action, ...params }));
+    } finally {
+      probe.mockRestore();
+      resolve.mockRestore();
+    }
+    const { request } = captured.find((entry) => entry.origin === origin)!;
+    expect(request.details).toMatchObject({ action, browserSessionGrant: { target: null } });
+    const trace = request.decisionTrace?.steps.find((step) => step.rule === 'browser_computer_consequence');
+    expect(trace?.result).toBe('ask');
+    const traceReason = typeof trace?.reason === 'string' ? trace.reason : trace?.reason?.modelText;
+    expect(traceReason).toContain(method ? `(${method} to ${site}${crossOrigin ? ', cross-origin' : ''})` : 'target host unknown');
+    const verifiedLabel = name ?? textHint ?? controlLabel;
+    for (const language of LANGUAGES) {
+      renderCard(request, language);
+      const question = method
+        ? (language === 'zh' ? `允许向 ${site} 提交此表单？` : `Allow submitting this form to ${site}?`)
+        : (language === 'zh' ? '无法确认接收网站。允许提交此表单吗？' : 'The destination site could not be confirmed. Allow submitting this form?');
+      expect(screen.getByText(question, { selector: 'p', exact: true })).toBeTruthy();
+      const reason = screen.getByTestId('browser-session-reason').textContent;
+      if (method) expect(reason).toContain(`${method}`);
+      const target = screen.getByText(language === 'zh' ? '目标元素' : 'Target', { exact: true }).parentElement;
+      expect(target?.textContent).toContain(verifiedLabel ?? (language === 'zh' ? '提交按钮' : 'Submit button'));
+      expect(target?.textContent).not.toMatch(/tref_|form#rsvp|Unverified label/u);
+      if (action === 'click_text') {
+        const label = language === 'zh' ? '内容' : 'Text';
+        expect(screen.queryByText(label, { exact: true })?.parentElement?.textContent).toBe(label + 'Submit');
+      }
+      expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session/ })).toBeNull();
+    }
+  });
+
+  it('a resolved-site open request still renders the dedicated browser card', () => {
+    const navigate = captured.find((c) => c.origin === 'executor:Browser navigate')!;
+    const request = {
+      ...navigate.request,
+      details: { ...navigate.request.details, action: 'open', browserSessionGrant: { target: 'open@https://example.com', previousOrigins: [] } },
+    } as unknown as PermissionRequest;
+    expect(renderCard(request, 'en').html).toContain('data-testid="browser-session-reason"');
+    const unresolvedOpen = renderCard(navigate.request, 'en');
+    expect(unresolvedOpen.html).not.toContain('browser-session-reason');
+  });
+
+  it('window/tab browser controls with null-site grant stay on the dedicated card instead of claiming click/type', () => {
+    const click = captured.find((c) => c.origin === 'executor:Browser click_text')!;
+    for (const action of ['close_window', 'nav_back', 'nav_forward', 'refresh', 'switchTab', 'newTab']) {
+      const request = {
+        ...click.request,
+        id: `approval-browser-${action}`,
+        details: {
+          action,
+          grantEligible: false,
+          browserSessionGrant: { target: null, previousOrigins: [] },
+          preview: { type: 'generic', summary: '执行工具 Browser', diff: `action: ${action}` },
+        },
+      } as unknown as PermissionRequest;
+      for (const language of LANGUAGES) {
+        const { text, html } = renderCard(request, language);
+        expect(html, `${action} ${language}: keeps dedicated browser card`).toContain('data-testid="browser-session-reason"');
+        expect(text, `${action} ${language}: must not claim click or type`).not.toMatch(/点击或输入|click or type/iu);
+      }
+    }
   });
 
   it('production Browser navigate request (grant marker kept) says only that it opens/visits the URL, identically when repeated', () => {
