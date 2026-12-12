@@ -83,20 +83,28 @@ export interface PersistedSnapshot extends StreamSnapshot {
 export function markStreamSnapshotInterruptionReason(
   selector: StreamSnapshotSelector,
   reason: StreamInterruptionReason,
+  stoppedTurn?: Pick<StreamSnapshotIdentity, 'turnId'> & Pick<StreamSnapshot, 'content'>,
 ): void {
   try {
     const owner = readOwner(selector);
-    if (!owner) return;
+    if (!owner || (selector.runId && selector.runId !== owner.runId)) return;
     const filePath = getStreamSnapshotPath({ ...selector, runId: owner.runId });
     const snapshot = readJsonFile<PersistedSnapshot>(filePath);
     if (
       snapshot?.schemaVersion !== SNAPSHOT_SCHEMA_VERSION
       || snapshot.sessionId !== owner.sessionId
       || snapshot.runId !== owner.runId
+      || (stoppedTurn && stoppedTurn.turnId !== snapshot.turnId)
       || snapshot.isFinal
     ) return;
+    const stoppedContent = selector.runId === owner.runId && stoppedTurn
+      ? sanitizeSnapshotText(stripStreamingTaskOutcomeMarker(stoppedTurn.content))
+      : '';
+    const extendsSnapshot = stoppedContent.trim()
+      && (!snapshot.content.trim() || stoppedContent.startsWith(snapshot.content));
     atomicWriteJson(filePath, {
       ...snapshot,
+      content: extendsSnapshot ? stoppedContent : snapshot.content,
       interruptionReason: reason,
       updatedAt: Date.now(),
     });

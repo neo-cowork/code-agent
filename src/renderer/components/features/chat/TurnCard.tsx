@@ -6,7 +6,6 @@ import type { StreamRecoverySnapshot } from '@shared/contract/session';
 import type { TurnHookActivity, TurnSkillActivity } from '@shared/contract/turnTimeline';
 import { redactBrowserComputerInputPayloadsInValue } from '@shared/utils/browserComputerRedaction';
 import {
-  Anchor,
   AlertTriangle,
   AudioLines,
   ChevronRight,
@@ -58,6 +57,7 @@ import {
 } from '../../../utils/streamingStatePresentation';
 import { isReadOnlyArtifactOwnershipItem } from '../../../utils/artifactOwnership';
 import { useI18n } from '../../../hooks/useI18n';
+import { HookExecutionBanner } from './HookExecutionBanner';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
 import type { Translations } from '../../../i18n';
@@ -114,7 +114,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   onRewindUserPrompt,
   beforeUserMessage, afterUserMessage, suppressBusySignal,
 }) => {
-  const { t } = useI18n(); const policy = useWorkDetailPolicy();
+  const { t, language } = useI18n(); const policy = useWorkDetailPolicy();
   const createForkFromReply = useMessageActionStore((state) => state.createForkFromReply);
   const sessionTurnActive = useSessionTurnActive(sessionId);
   const turnActive = Boolean(isSessionProcessing) || sessionTurnActive;
@@ -395,7 +395,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             <span>
               {t.turnCard.workedFor.replace(
                 '{duration}',
-                stats.duration !== null ? formatTurnDuration(stats.duration) : '—',
+                stats.duration !== null ? formatTurnDuration(stats.duration, language) : '—',
               )}
             </span>
           </button>
@@ -639,31 +639,6 @@ const TurnCopyAction: React.FC<{ content: string }> = ({ content }) => {
     </button>
   );
 };
-const HOOK_EVENT_LABELS: Record<string, string> = {
-  UserPromptSubmit: '用户提示提交',
-  SessionStart: '会话开始',
-  SessionEnd: '会话结束',
-  PreToolUse: '工具前',
-  PostToolUse: '工具后',
-  PostToolUseFailure: '工具失败',
-  PermissionRequest: '权限请求',
-  PermissionDenied: '权限拒绝',
-  PreCompact: '压缩前',
-  PostCompact: '压缩后',
-  Stop: '停止',
-  StopFailure: '停止失败',
-  SubagentStart: '子代理开始',
-  SubagentStop: '子代理停止',
-  PostExecution: '执行后',
-  Setup: '初始化',
-  Notification: '通知',
-  TaskCreated: '任务创建',
-  TaskCompleted: '任务完成',
-  RoleWake: '角色唤醒',
-  VoiceCallStarted: '通话开始',
-  VoiceCallPaused: '通话暂停',
-  VoiceCallEnded: '通话结束',
-};
 function getTurnHookActivity(turn: TraceTurn): TurnHookActivity | null {
   const node = turn.nodes.find((candidate) => (
     candidate.turnTimeline?.kind === 'hook_activity'
@@ -678,120 +653,6 @@ function getTurnSkillActivity(turn: TraceTurn): TurnSkillActivity | null {
   ));
   return node?.turnTimeline?.skillActivity ?? null;
 }
-function getHookActivityTone(activity: TurnHookActivity): 'success' | 'warning' | 'error' {
-  if (activity.items.some((item) => (item.errorCount || 0) > 0)) return 'error';
-  if (activity.items.some((item) => item.action === 'block' || item.modified)) return 'warning';
-  return 'success';
-}
-function getHookStatusText(activity: TurnHookActivity, t: Translations): string {
-  const blockedItems = activity.items.filter((item) => item.action === 'block');
-  if (blockedItems.length > 0) {
-    const base = t.turnHooks.blockedCount.replace('{count}', String(blockedItems.length));
-    const reason = blockedItems.length === 1 ? blockedItems[0]?.reason : undefined;
-    return reason ? `${base} · ${t.turnHooks.reason.replace('{reason}', reason)}` : base;
-  }
-  const errors = activity.items.reduce((sum, item) => sum + (item.errorCount || 0), 0);
-  if (errors > 0) return t.turnHooks.errored.replace('{count}', String(errors));
-  const modified = activity.items.filter((item) => item.modified).length;
-  if (modified > 0) return t.turnHooks.modifiedCount.replace('{count}', String(modified));
-  return t.turnHooks.allowed;
-}
-const HookExecutionBanner: React.FC<{ activity: TurnHookActivity }> = ({ activity }) => {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const tone = getHookActivityTone(activity);
-  const statusText = getHookStatusText(activity, t);
-  const showStatus = tone !== 'success' && activity.items.length > 0;
-  return (
-    <div className="py-0.5 text-sm text-zinc-500">
-      {activity.items.length > 0 && (
-        <button
-          type="button"
-          className="flex min-w-0 items-center gap-2 rounded-md py-0.5 text-left text-zinc-500 transition-colors hover:text-zinc-300"
-          onClick={() => setExpanded((value) => !value)}
-          aria-expanded={expanded}
-          title={showStatus ? statusText : undefined}
-        >
-          <Anchor className="h-4 w-4 shrink-0" />
-          <span className="shrink-0 font-medium">{t.turnHooks.title}</span>
-          {/* 折叠态就说清「哪个时机、是哪几个 hook」——不展开也知道刚才动了什么 */}
-          <span className="min-w-0 truncate text-zinc-600">{activity.summary}</span>
-          {showStatus && (
-            <span className={`max-w-[360px] shrink-0 truncate rounded px-1 py-px text-[11px] ${getHookIssueClass(tone)}`}>
-              {statusText}
-            </span>
-          )}
-          {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-600" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-600" />
-          )}
-        </button>
-      )}
-      {/* 慢 hook 的 running 指示：>300ms 才淡入（CSS delay，无 JS 定时器），
-          批次完成（hook_trigger 落账）后随 projection 移除，落为上面的常驻 banner。 */}
-      {activity.running && (
-        <div className="hook-running-enter flex items-center gap-2 py-0.5" data-testid="hook-running-indicator">
-          <Anchor className="h-4 w-4 shrink-0 animate-pulse" />
-          <span className="streaming-thinking-shimmer font-medium">
-            {t.turnHooks.title} · {t.turnHooks.running.replace('{event}', HOOK_EVENT_LABELS[activity.running.event] || activity.running.event)}
-          </span>
-        </div>
-      )}
-      {expanded && activity.items.length > 0 && (
-        <div className="ml-7 mt-1 space-y-1 text-[13px] leading-5 text-zinc-500">
-          {activity.items.map((item, index) => {
-            const label = HOOK_EVENT_LABELS[item.event] || item.event;
-            const injectedContentLabel = (item.names || []).join(t.punctuation.listSeparator) || item.toolName || item.matcher || undefined;
-            const title = injectedContentLabel;
-            const itemStatus = getHookItemStatusText(item, t);
-            return (
-              <div
-                key={`${item.event}-${item.timestamp}-${index}`}
-                className="min-w-0"
-                title={title || undefined}
-              >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="shrink-0">{label}</span>
-                  {injectedContentLabel && (
-                    <span className="min-w-0 truncate text-zinc-600">{injectedContentLabel}</span>
-                  )}
-                  {itemStatus && (
-                    <span className={`shrink-0 rounded px-1 py-px text-[11px] ${getHookIssueClass(itemStatus.tone)}`}>
-                      {itemStatus.label}
-                    </span>
-                  )}
-                </div>
-                {/* 决策原因（block/modify 的首行摘要，host 侧已截断+脱敏）是唯一上屏的
-                    hook 文本；Stop hook 拦下收尾时这行就是「为什么还要求继续」。 */}
-                {item.reason && (item.action === 'block' || item.modified) && (
-                  <div className="mt-0.5 truncate text-badge-warning/70" title={item.reason}>
-                    {t.turnHooks.reason.replace('{reason}', item.reason)}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-};
-function getHookItemStatusText(
-  item: TurnHookActivity['items'][number],
-  t: Translations,
-): { label: string; tone: 'warning' | 'error' } | null {
-  // 拦下/改写是 hook 的正常决策（amber）；Stop 系拦下是「要求 agent 继续」，措辞区分开
-  if (item.action === 'block') {
-    const isStopGate = item.event === 'Stop' || item.event === 'StopFailure';
-    return { label: isStopGate ? t.turnHooks.stopBlocked : t.turnHooks.blocked, tone: 'warning' };
-  }
-  // 只有 hook 自身执行出错才用红
-  if ((item.errorCount || 0) > 0) return { label: t.turnHooks.errored.replace('{count}', String(item.errorCount)), tone: 'error' };
-  if (item.modified) return { label: t.turnHooks.modified, tone: 'warning' };
-  return null;
-}
-
 function getLastToolNode(turn: TraceTurn): TraceNode | null {
   for (let index = turn.nodes.length - 1; index >= 0; index--) {
     const node = turn.nodes[index];
@@ -891,17 +752,6 @@ function getToneClass(tone: 'neutral' | 'info' | 'success' | 'warning' | 'error'
       return 'border-badge-info/20 bg-sky-500/10 text-badge-info';
     default:
       return 'border-border-muted bg-surface-subtle text-zinc-400';
-  }
-}
-
-function getHookIssueClass(tone: 'success' | 'warning' | 'error'): string {
-  switch (tone) {
-    case 'error':
-      return 'bg-red-500/10 text-badge-danger';
-    case 'warning':
-      return 'bg-amber-500/10 text-badge-warning';
-    default:
-      return 'bg-zinc-800 text-zinc-400';
   }
 }
 

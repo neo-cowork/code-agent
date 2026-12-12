@@ -13,7 +13,7 @@
 // ============================================================================
 
 import type { RendererVoiceFailureReport, VoiceMessageCode, VoiceTokenUsage } from '@shared/contract/voice';
-import { VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_FOCUS_REPORT_MIN_INTERVAL_MS, VOICE_RECONNECT_BACKOFF_MS, VOICE_PARTIAL_HANDOFF_MAX_WAIT_MS, VOICE_STREAM_WS_PATH, VOICE_SUBTITLE_REVEAL_INTERVAL_MS, VOICE_SUBTITLE_STALL_FLUSH_MS, VOICE_TEARDOWN_DRAIN_MS, VOICE_WS_CLOSE_TERMINAL } from '@shared/constants/voice';
+import { VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS, VOICE_FOCUS_REPORT_MIN_INTERVAL_MS, VOICE_INTERJECTION_DECISION_TIMEOUT_MS, VOICE_RECONNECT_BACKOFF_MS, VOICE_PARTIAL_HANDOFF_MAX_WAIT_MS, VOICE_STREAM_WS_PATH, VOICE_SUBTITLE_REVEAL_INTERVAL_MS, VOICE_SUBTITLE_STALL_FLUSH_MS, VOICE_TEARDOWN_DRAIN_MS, VOICE_WS_CLOSE_TERMINAL } from '@shared/constants/voice';
 import type { AppSettings, Message, VoiceInputDeviceSettings } from '@shared/contract';
 import type { VoiceClientCommand, VoiceEvent } from '@shared/contract/voice';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -141,6 +141,10 @@ class VoiceCallBridge {
   private inputDeviceSwitchQueue: Promise<void> = Promise.resolve();
   private pausedCandidateId: string | null = null;
   private playbackPausedAt = 0;
+  private duckTimer: ReturnType<typeof setTimeout> | null = null;
+  private duckStopped = false;
+  /** 暂停来自 interrupt.pause（还没判定）；Host 发 hold 后转由 Host 反悔窗管。 */
+  private softPaused = false;
   /** Host 标记为播报响应后，等真实播放管线接收首帧再回执。 */
   private pendingNarrationPlaybackId: string | null = null;
   /** 有界取消墓碑：上游 cancel 后仍可能把旧 final/done 发完。 */
@@ -227,6 +231,35 @@ class VoiceCallBridge {
   private handoffDeadlines: Partial<Record<'user' | 'assistant', number>> = {};
   /** response 切换时旧轮已 flush，新轮等旧真消息接手后再写入单槽位。 */
   private assistantRevealBlockedUntil = 0;
+
+  /** 压低音量期间迟迟等不到 Host 判定时自己恢复原音量，并把原因报给 Host 落日志。 */
+  private armDuckTimer(candidateId: string, afterSpeechStopped: boolean): void {
+    if (this.duckTimer) clearTimeout(this.duckTimer);
+    this.duckStopped = afterSpeechStopped;
+    const code = afterSpeechStopped ? 'INTERJECTION_DECISION_TIMEOUT' : 'INTERJECTION_DECISION_TIMEOUT_NO_STOP';
+    const delayMs = afterSpeechStopped ? VOICE_INTERJECTION_DECISION_TIMEOUT_MS : VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS;
+    this.duckTimer = setTimeout(() => {
+      this.duckTimer = null;
+      if (this.pausedCandidateId !== candidateId || (this.playbackPausedAt && !this.softPaused)) return;
+      // 只恢复播放、不放掉这段插话：Host 的判定只是迟到时，hold / confirm 仍要认得出它去停播、清旧回答。
+      if (this.softPaused) this.resumeSoftPause();
+      this.audio?.duckPlayback?.(false);
+      this.reportAudioDiagnostic(code);
+    }, delayMs);
+  }
+
+  private resumeSoftPause(): void {
+    this.audio?.resumePlayback?.();
+    this.playbackEndsAt += Date.now() - this.playbackPausedAt;
+    this.playbackPausedAt = 0;
+    this.softPaused = false;
+  }
+
+  private clearDuckTimer(): void {
+    if (this.duckTimer) clearTimeout(this.duckTimer);
+    this.duckTimer = null;
+    this.duckStopped = false;
+  }
 
   private resetUserTranscriptAccumulator(): void {
     this.userTranscriptItemId = null;
@@ -528,6 +561,8 @@ class VoiceCallBridge {
     this.reportedFailureCodes.clear();
     this.pausedCandidateId = null;
     this.playbackPausedAt = 0;
+    this.softPaused = false;
+    this.clearDuckTimer();
     this.pendingNarrationPlaybackId = null;
 
     const activeAgentId = readActiveAgentSessionMap()[sessionId];
@@ -914,10 +949,11 @@ class VoiceCallBridge {
             playedMs: 0,
             queuedMs: 0,
           };
+          // 先压低音量不停播：Host 判出是打断（hold）才真停，不冲助手来的声音只是小声一会儿、不留空白。
           if (playback.playing) {
-            this.audio?.pausePlayback?.();
+            this.audio?.duckPlayback?.(true);
             this.pausedCandidateId = candidateId;
-            this.playbackPausedAt = Date.now();
+            this.armDuckTimer(candidateId, false);
           }
           this.send({ type: 'interrupt.playback', candidateId, ...playback });
         }
@@ -926,6 +962,9 @@ class VoiceCallBridge {
         });
         break;
       case 'speech.stopped':
+        if (this.duckTimer && this.pausedCandidateId && (!event.candidateId || event.candidateId === this.pausedCandidateId)) {
+          this.armDuckTimer(this.pausedCandidateId, true);
+        }
         break;
       case 'response.created':
         this.pendingNarrationPlaybackId = event.narrationId ?? null;
@@ -955,6 +994,7 @@ class VoiceCallBridge {
         }
         break;
       case 'interrupt.decision':
+        if (this.pausedCandidateId === event.candidateId) this.clearDuckTimer();
         if (
           event.classification === 'background'
           || event.classification === 'acknowledgement'
@@ -965,9 +1005,16 @@ class VoiceCallBridge {
           this.resetUserTranscriptAccumulator();
           this.store().eventApplied({ partialUser: '', userSpeaking: false });
         }
-        if (event.action === 'resume') {
+        if (event.action === 'hold') {
+          if (this.pausedCandidateId === event.candidateId && !this.playbackPausedAt) {
+            this.audio?.pausePlayback?.();
+            this.playbackPausedAt = Date.now();
+          }
+          if (this.pausedCandidateId === event.candidateId) this.softPaused = false;
+        } else if (event.action === 'resume') {
           if (this.pausedCandidateId === event.candidateId) {
             this.audio?.resumePlayback?.();
+            this.audio?.duckPlayback?.(false);
             if (this.playbackPausedAt) this.playbackEndsAt += Date.now() - this.playbackPausedAt;
             const playback = this.audio?.getPlaybackState?.();
             this.store().eventApplied({
@@ -988,6 +1035,16 @@ class VoiceCallBridge {
         if (event.action !== 'hold' && this.pausedCandidateId === event.candidateId) {
           this.pausedCandidateId = null;
           this.playbackPausedAt = 0;
+          this.softPaused = false;
+        }
+        break;
+      case 'interrupt.pause':
+        // 判官拿用户还没说完的字先判出冲助手来：先停，最终判定（resume / hold）照常收尾。
+        // 兜底计时已经到点（没在等判定）就不再停，免得停住后没人恢复。
+        if (this.pausedCandidateId === event.candidateId && !this.playbackPausedAt && this.duckTimer) {
+          this.audio?.pausePlayback?.();
+          this.playbackPausedAt = Date.now();
+          this.softPaused = true;
         }
         break;
       case 'interrupt.confirm':
@@ -1001,10 +1058,12 @@ class VoiceCallBridge {
         });
         this.pausedCandidateId = null;
         this.playbackPausedAt = 0;
+        this.softPaused = false;
         break;
       case 'interrupt.revoke':
         if (this.pausedCandidateId !== event.candidateId) break;
         this.audio?.resumePlayback?.();
+        this.audio?.duckPlayback?.(false);
         if (this.playbackPausedAt) this.playbackEndsAt += Date.now() - this.playbackPausedAt;
         {
           const playback = this.audio?.getPlaybackState?.();
@@ -1018,6 +1077,7 @@ class VoiceCallBridge {
         this.resetUserTranscriptAccumulator();
         this.pausedCandidateId = null;
         this.playbackPausedAt = 0;
+        this.softPaused = false;
         break;
       case 'user.transcript':
         {
@@ -1028,6 +1088,10 @@ class VoiceCallBridge {
             this.scheduleReload(sessionId, 'user');
           } else {
             this.store().eventApplied({ partialUser });
+            // 还在出字、没停口：兜底上限从这一刻重新数，不在用户说话中途恢复音量。
+            if (this.duckTimer && this.pausedCandidateId && event.candidateId === this.pausedCandidateId && !this.duckStopped) {
+              this.armDuckTimer(this.pausedCandidateId, false);
+            }
           }
         }
         break;

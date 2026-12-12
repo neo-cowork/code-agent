@@ -21,7 +21,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useTerminalRunGuardStore } from '../../stores/terminalRunGuardStore';
 import { createLogger } from '../../utils/logger';
-import { useSessionTurnActive } from '../useSessionTurnActive';
+import { isSessionTurnActiveNow, useSessionTurnActive } from '../useSessionTurnActive';
 import {
   getLatestNonMetaUserMessageId,
   hasActiveInFlightSendStop,
@@ -85,6 +85,22 @@ export async function invokeAgentCancel(
   return result;
 }
 
+function clearCancelledQuotaWait(sessionId: string, runId: string | undefined): void {
+  if (!runId) return;
+  useSessionStore.setState((state) => {
+    const resume = state.sessions.find((session) => session.id === sessionId)?.durableResume;
+    if (!resume?.quotaWait || resume.runId !== runId) return state;
+    return {
+      sessions: state.sessions.map((session) => (
+        session.id === sessionId ? { ...session, durableResume: undefined } : session
+      )),
+      streamSnapshot: state.streamSnapshot?.sessionId === sessionId && state.streamSnapshot.runId === runId
+        ? null
+        : state.streamSnapshot,
+    };
+  });
+}
+
 function resolveKnownRunId(sessionId: string, explicitRunId?: string): string | undefined {
   if (explicitRunId) return explicitRunId;
   const pendingRunId = usePendingStopStore.getState().entries[sessionId]?.runId;
@@ -118,7 +134,14 @@ export async function deliverAgentCancel(input: {
     const userMessageId = input.userMessageId !== undefined
       ? input.userMessageId
       : (latchedSend?.clientMessageId ?? getLatestNonMetaUserMessageId(sessionStore.messages));
-    let knownRunId = resolveKnownRunId(sessionId, input.runId);
+    const resume = sessionStore.sessions.find((session) => session.id === sessionId)?.durableResume;
+    const turnActive = Boolean(latchedSend) || isSessionTurnActiveNow(sessionId);
+    const resolvedRunId = resolveKnownRunId(sessionId, input.runId);
+    let knownRunId = !input.runId && turnActive && resume?.quotaWait && resolvedRunId === resume.runId
+      ? undefined
+      : resolvedRunId;
+    const quotaWaitRunId = knownRunId ?? (resume?.quotaWait ? resume.runId : undefined);
+    let settledRunId: string | undefined;
 
     const currentState = useTaskStore.getState().sessionStates[sessionId];
     useTaskStore.getState().updateSessionState(sessionId, {
@@ -135,6 +158,9 @@ export async function deliverAgentCancel(input: {
         },
         requestCancel: async (selector) => {
           const response = await invokeAgentCancel(selector);
+          if (response?.runId) {
+            settledRunId = response.runId;
+          }
           if (isNoActiveRunCancelResponse(response) && hasActiveInFlightSendStop(sessionId)) {
             logger.debug('Holding latched stop while send-message registers active run', {
               sessionId,
@@ -158,6 +184,8 @@ export async function deliverAgentCancel(input: {
         markLatestUserMessageRunCancelled(settledAt, sessionId, userMessageId);
         useTaskStore.getState().updateSessionState(sessionId, { status: 'cancelled' });
         setSessionProcessing(sessionId, false);
+        clearCancelledQuotaWait(sessionId, settledRunId ?? knownRunId);
+        clearCancelledQuotaWait(sessionId, quotaWaitRunId);
         if (typeof window !== 'undefined' && window.domainAPI) {
           void useSessionStore.getState().loadSessions({ silent: true });
         }
