@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import { CRON_TEMPLATES } from '../../../src/renderer/components/features/cron/cronTemplates';
 import { buildCronAgentPrompt } from '../../../src/host/cron/cronAgentPrompt';
 import { countPendingReviewByTask, extractCronAlertText, groupRunsByTask, parseCronRunDigest, readCronDigestReason } from '../../../src/shared/cronRunDigest';
 import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
@@ -212,7 +213,7 @@ describe('readCronDigestReason with a digest persisted by an earlier build', () 
 
 const plainLanguageSummaryInstruction = '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。';
 const incompleteOutcomeInstruction = '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。';
-const availableSourcesInstruction = '如果任务本身允许「有什么用什么」且已成功读取至少一个来源，只需在摘要中逐一点名查明未连接的来源（如日历、提醒事项）和默认不读取的来源（如个人聊天），并说明去哪里连接或开启，不要因此写 outcome: not_done，但已连接的来源读取失败（包括邮箱同步失败）仍须写 outcome: not_done。';
+const availableSourcesInstruction = '任务允许「有什么用什么」，或属于每日前瞻、每日回顾、每周回顾等多来源汇总且未指定必读来源时，按可用来源汇总：成功读取至少一个来源后，其他未连接的来源（如日历、提醒事项）和默认不读取的来源（如个人聊天）只需在摘要中逐一点名并说明去哪里连接或开启，不要因此写 outcome: not_done；没有成功读取任何来源或有已连接的来源读取失败（包括邮箱同步失败）时，仍须写 outcome: not_done。';
 /** The fixed templates below use a Chinese task, so the summary language rule is the Chinese one. */
 const summaryLanguageInstruction = '摘要和没有完成的原因都用中文写。';
 
@@ -223,6 +224,16 @@ describe('buildCronAgentPrompt delivery digest instruction', () => {
       expect(buildCronAgentPrompt(task, null, false)).toContain(incompleteOutcomeInstruction + availableSourcesInstruction);
     },
   );
+
+  describe.each(['zh', 'en'] as const)('multi-source templates (%s)', (locale) => {
+    it.each(['daily-lookahead', 'daily-review', 'weekly-review'])('applies the available-source rule to %s', (id) => {
+      const template = CRON_TEMPLATES.find((entry) => entry.id === id)!;
+      const { agentPrompt } = template.generate({}, locale);
+      const prompt = buildCronAgentPrompt(agentPrompt, null, false);
+      expect(prompt).toContain(agentPrompt);
+      expect(prompt).toContain(incompleteOutcomeInstruction + availableSourcesInstruction);
+    });
+  });
 
   it('includes the digest instruction in both modes and keeps snapshot guidance enabled', () => {
     const enabled = buildCronAgentPrompt('检查', null, true, new Date('2026-09-30T00:00:00.000Z'));

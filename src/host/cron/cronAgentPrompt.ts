@@ -146,7 +146,7 @@ export function buildCronAgentPrompt(
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + `摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（${mustTodayDefinition}，can_wait = 可以稍后处理，fyi = 仅供参考）。`
     + '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。'
-    + '如果任务本身允许「有什么用什么」且已成功读取至少一个来源，只需在摘要中逐一点名查明未连接的来源（如日历、提醒事项）和默认不读取的来源（如个人聊天），并说明去哪里连接或开启，不要因此写 outcome: not_done，但已连接的来源读取失败（包括邮箱同步失败）仍须写 outcome: not_done。'
+    + '任务允许「有什么用什么」，或属于每日前瞻、每日回顾、每周回顾等多来源汇总且未指定必读来源时，按可用来源汇总：成功读取至少一个来源后，其他未连接的来源（如日历、提醒事项）和默认不读取的来源（如个人聊天）只需在摘要中逐一点名并说明去哪里连接或开启，不要因此写 outcome: not_done；没有成功读取任何来源或有已连接的来源读取失败（包括邮箱同步失败）时，仍须写 outcome: not_done。'
     + '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。'
     + CRON_SUMMARY_LANGUAGE_RULE[replyLanguage];
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
