@@ -347,6 +347,7 @@ describe('normalizeModelDecisionPayload', () => {
       ...base,
       role: 'main',
       fallbackFrom: 'kimi',
+      fallbackCapability: 'vision',
       turnId: 't',
       timestamp: 100,
       strategySummary: 'summary',
@@ -447,6 +448,7 @@ describe('normalizeModelDecisionPayload', () => {
     expect(result).toMatchObject({
       role: 'main',
       fallbackFrom: 'kimi',
+      fallbackCapability: 'vision',
       turnId: 't',
       timestamp: 100,
       strategySummary: 'summary',

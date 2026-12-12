@@ -18,6 +18,7 @@ import { TaskStrategySettingsPanel } from '../../../src/renderer/components/feat
 import { BuiltinModelList, type BuiltinRow } from '../../../src/renderer/components/features/settings/tabs/VisualModelsSettings';
 import { buildModelProviderIdentity } from '../../../src/host/model/modelDecision';
 import { buildTurnQualitySummary } from '../../../src/host/agent/runtime/turnQuality';
+import { buildModelDecisionWithToolStrategy } from '../../../src/host/agent/runtime/contextAssembly/inferenceToolStrategy';
 import { FallbackBanner } from '../../../src/renderer/components/features/chat/MessageBubble/FallbackBanner';
 import { RouteTraceChip } from '../../../src/renderer/components/features/chat/RouteTraceChip';
 import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
@@ -555,5 +556,98 @@ describe('custom provider names in the fallback toast, error card, quality strip
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     expect(writeText.mock.calls[0][0]).toContain(`${zh.agentError.report.model}: deepseek / deepseek-v4-flash`);
     expect(await buildStatusText('zh', { deepseek: '公司 DeepSeek' })).toContain('  Model:    deepseek/deepseek-v4-flash\n');
+  });
+});
+
+describe('custom provider names in the route chip fallback sentence', () => {
+  // 宿主 buildModelDecisionWithToolStrategy 拼的回落记录（原始 id + 写死中文的 strategySummary）原样喂给路由 chip。
+  const cases = [
+    ['zh', 'custom-provider', undefined, '自定义模型服务'],
+    ['zh', 'custom-provider-2', undefined, '自定义模型服务 2'],
+    ['zh', 'custom-provider', '公司内网', '公司内网'],
+    ['en', 'custom-provider', undefined, 'Custom provider'],
+    ['en', 'custom-provider-2', undefined, 'Custom provider 2'],
+    ['en', 'custom-provider', '公司内网', '公司内网'],
+  ] as const;
+  const baseDecision = {
+    requestedProvider: 'deepseek',
+    requestedModel: 'deepseek-v4-flash',
+    resolvedProvider: 'deepseek',
+    resolvedModel: 'deepseek-v4-flash',
+    role: null,
+    reason: 'default-model',
+    billingMode: 'payg',
+    fallbackFrom: null,
+    strategySummary: '使用默认模型，未做自动切换。',
+  } as const;
+  const hostDecision = (fallback: { from: { provider: string; model: string }; to: { provider: string; model: string }; reason: string; category: string }) => {
+    const decision = buildModelDecisionWithToolStrategy({ ...baseDecision }, [], undefined, {
+      type: 'text',
+      content: 'ok',
+      actualProvider: fallback.to.provider,
+      actualModel: fallback.to.model,
+      fallback,
+    });
+    if (!decision) throw new Error('host builder returned no decision');
+    return decision;
+  };
+  const renderChip = (decision: ReturnType<typeof hostDecision>) => {
+    const { container, getByTestId } = render(<RouteTraceChip decision={decision} defaultExpanded />);
+    const titles = Array.from(container.querySelectorAll<HTMLElement>('[title]'), (element) => element.title).join('\n');
+    return { container, titles, chip: getByTestId('route-trace-chip'), details: getByTestId('route-trace-details') };
+  };
+
+  it.each(cases)('names the %s availability fallback sentence for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language, providerDisplayNames: displayName ? { [provider]: displayName } : {} });
+    const decision = hostDecision({
+      from: { provider, model: 'relay-model' },
+      to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      reason: 'Relay API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    });
+    expect(decision.strategySummary).toContain(`${provider}/relay-model`);
+    const { container, titles, chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? `原模型 ${label}/relay-model 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。`
+      : `The original model ${label}/relay-model was unavailable, so deepseek/deepseek-v4-flash took over this task.`;
+    expect(chip.title).toBe(expected);
+    expect(details.textContent).toContain(expected);
+    expect(chip.textContent).toContain(language === 'zh' ? '可用性降级' : 'Model unavailable');
+    expect(container.textContent).not.toMatch(/custom-/i);
+    expect(titles).not.toMatch(/custom-/i);
+  });
+
+  it.each(cases)('names the %s capability fallback sentence for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language, providerDisplayNames: displayName ? { [provider]: displayName } : {} });
+    const decision = hostDecision({
+      from: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      to: { provider, model: 'vision-model' },
+      reason: 'vision',
+      category: 'capability',
+    });
+    expect(decision).toMatchObject({ reason: 'capability-vision', fallbackCapability: 'vision' });
+    const { container, titles, chip, details } = renderChip(decision);
+    const expected = language === 'zh'
+      ? `原模型 deepseek/deepseek-v4-flash 缺少视觉能力，切到 ${label}/vision-model 完成当前任务。`
+      : `The original model deepseek/deepseek-v4-flash lacks image understanding, so ${label}/vision-model took over this task.`;
+    expect(chip.title).toBe(expected);
+    expect(details.textContent).toContain(expected);
+    expect(container.textContent).not.toMatch(/custom-/i);
+    expect(titles).not.toMatch(/custom-/i);
+  });
+
+  it.each(['zh', 'en'] as const)('names the missing reasoning capability in %s instead of the host code', (language) => {
+    useAppStore.setState({ language, providerDisplayNames: {} });
+    const decision = hostDecision({
+      from: { provider: 'custom-provider', model: 'relay-model' },
+      to: { provider: 'custom-provider-2', model: 'reasoning-model' },
+      reason: 'reasoning',
+      category: 'capability',
+    });
+    expect(decision).toMatchObject({ reason: 'fallback-availability', fallbackCapability: 'reasoning' });
+    const { chip } = renderChip(decision);
+    expect(chip.title).toBe(language === 'zh'
+      ? '原模型 自定义模型服务/relay-model 缺少推理能力，切到 自定义模型服务 2/reasoning-model 完成当前任务。'
+      : 'The original model Custom provider/relay-model lacks deep reasoning, so Custom provider 2/reasoning-model took over this task.');
   });
 });

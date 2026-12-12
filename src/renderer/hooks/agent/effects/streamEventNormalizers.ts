@@ -866,6 +866,7 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
     return null;
   }
 
+  const fallbackCapability = getStringField(data, 'fallbackCapability');
   const strategySummary = getStringField(data, 'strategySummary');
   const complexityScore = getNumberField(data, 'complexityScore');
   const taskClass = getEnumField(data, 'taskClass', MODEL_TASK_CLASSES);
@@ -889,6 +890,7 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
     fallbackFrom: getStringField(data, 'fallbackFrom') ?? null,
     ...(getStringField(data, 'turnId') ? { turnId: getStringField(data, 'turnId') } : {}),
     ...(getNumberField(data, 'timestamp') !== undefined ? { timestamp: getNumberField(data, 'timestamp') } : {}),
+    ...(fallbackCapability ? { fallbackCapability } : {}),
     ...(strategySummary ? { strategySummary } : {}),
     ...(complexityScore !== undefined ? { complexityScore } : {}),
     ...(taskClass ? { taskClass } : {}),

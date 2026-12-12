@@ -236,6 +236,8 @@ export interface ModelDecision {
   billingMode: BillingMode;
   /** 可用性降级时记录降级前的模型，其余为 null */
   fallbackFrom: string | null;
+  /** 能力回落时原模型缺的能力 code（如 vision / reasoning）；可用性回落为空。renderer 按界面语言组句 */
+  fallbackCapability?: string;
   /** UI 可直接展示的一句话策略解释 */
   strategySummary?: string;
   /** AdaptiveRouter 的复杂度分数；非 adaptive 路径可能不存在 */

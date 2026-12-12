@@ -434,6 +434,8 @@ describe('contextAssembly inference artifact retry', () => {
         status: 'unknown',
       },
     });
+    // 可用性回落不带能力 code，renderer 按「不可用」组句。
+    expect(response.runtimeDiagnostics?.modelDecision).not.toHaveProperty('fallbackCapability');
   });
 
 	  it('emits tool policy when capability fallback disables tools', async () => {
@@ -536,6 +538,7 @@ describe('contextAssembly inference artifact retry', () => {
       resolvedModel: 'glm-4.5v',
       reason: 'capability-vision',
       fallbackFrom: 'mock/text-only',
+      fallbackCapability: 'vision',
       strategySummary: '原模型 mock/text-only 缺少 vision 能力，切到 zhipu/glm-4.5v 完成当前任务。',
       providerHealthSnapshot: {
         provider: 'zhipu',
