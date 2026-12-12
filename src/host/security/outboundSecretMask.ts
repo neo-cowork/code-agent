@@ -28,9 +28,11 @@
 // 止，绝不静默明文外发。接线点同语义：ModelRouter._callProvider（legacy 引擎）、
 // adapters/aiSdkAdapter.inferenceViaAiSdk（默认引擎的主 loop / provider fallback /
 // 子代理公共入口）与 quickModel（后续建议 / 归档判断这类快模型旁路）。
-// 规则只吃明文。maskText 遇到已经生成的完整占位符会原样留下，不喂给规则：env-secret
-// 的值字符集含 `{` 不含 `}`，`KEY={{SECRET_…}}` 再扫一遍会套成嵌套占位符，并把半截
-// 占位符记成原值。maskOutboundText 里反查仍排在规则之后（见该函数注释）。
+// 文本已含占位符时，maskText 先在全文上跑值字符集含 `}` 的规则（URL 基本凭据、查询参数令牌、
+// Cookie 头与会话赋值、完整与截断私钥——跨已有占位符整段命中并展开已知内层占位符，不产出嵌套
+// 占位符），再按完整占位符切段、只在明文段上跑其余规则：env-secret 的值字符集含 `{` 不含 `}`，
+// `KEY={{SECRET_…}}` 若不切段再扫一遍会套成嵌套占位符，并把半截占位符记成原值。maskOutboundText
+// 里反查仍排在规则之后（见该函数注释）。
 
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
@@ -64,6 +66,8 @@ const HIGH_CONFIDENCE_ENTRIES: SecretPatternEntry[] = secretPatternRegistry.filt
 
 /** 完整占位符：{{SECRET_<TYPE 大写>_<8 位小写 hex>}}。 */
 const PLACEHOLDER_PATTERN = /\{\{SECRET_[A-Z0-9_]+_[0-9a-f]{8}\}\}/g;
+/** 整段值本身就是一个完整占位符（二次进掩码的 `?token={{SECRET_…}}`、`Cookie: {{SECRET_…}}` 等保持幂等）。 */
+const SINGLE_PLACEHOLDER_PATTERN = new RegExp(`^${PLACEHOLDER_PATTERN.source}$`);
 /**
  * 流式尾部驻留判据：文本结尾若是「可能成为占位符前缀」的最长后缀（`{`、`{{ABC`、
  * `{{SECRET_…}`、未知完整占位符），先扣住不发——占位符可能被 SSE 分片劈开，下一个
@@ -123,7 +127,7 @@ function placeholderFor(entry: { type: string }, rawValue: string): string {
  * 两侧留下的前缀/后缀。redact 不含哨兵（如私钥整块替换）或拆不回原匹配时，整个
  * 匹配就是值（token 形态密钥本来就该整块掩掉）。
  */
-function maskMatch(entry: SecretPatternEntry, match: RegExpExecArray): string {
+function maskMatch(entry: SecretPatternEntry, match: RegExpExecArray, skipSinglePlaceholder = false): string {
   const full = match[0];
   let prefix = '';
   let suffix = '';
@@ -146,6 +150,7 @@ function maskMatch(entry: SecretPatternEntry, match: RegExpExecArray): string {
     }
   }
   if (!value) return full;
+  if (skipSinglePlaceholder && SINGLE_PLACEHOLDER_PATTERN.test(value)) return full;
   return prefix + placeholderFor(entry, value) + suffix;
 }
 
@@ -247,10 +252,42 @@ function hasKnownCardIssuerPrefix(digits: string): boolean {
   return [13, 15, 16].some((length) => hasKnownCardIssuer(digits.slice(0, length).padEnd(length, '0')));
 }
 
-function maskPrivateRules(text: string): string {
-  let output = text.replace(UNTERMINATED_PRIVATE_KEY_PATTERN, (matched) =>
-    placeholderFor({ type: 'private_key' }, matched));
-  output = output.replace(BEARER_PATTERN, (_matched, token: string) =>
+/**
+ * 值字符集含 `}`、文本已含 `{{SECRET_` 时须先在全文上跨占位符匹配的规则（唯一清单）：
+ * 共享 registry 的 5 条 id + 本模块私有的截断私钥规则。
+ */
+const BRACE_CAPABLE_RULES = {
+  sharedIds: new Set([
+    'url-basic-auth',
+    'url-query-token',
+    'cookie-header',
+    'session-cookie-assignment',
+    'pem-private-key',
+  ]),
+  privatePatterns: [
+    { type: 'private_key', pattern: UNTERMINATED_PRIVATE_KEY_PATTERN },
+  ],
+} as const;
+
+const WHOLE_TEXT_SHARED_ENTRIES: SecretPatternEntry[] = HIGH_CONFIDENCE_ENTRIES.filter(
+  (entry) => BRACE_CAPABLE_RULES.sharedIds.has(entry.id),
+);
+const SEGMENT_SHARED_ENTRIES: SecretPatternEntry[] = HIGH_CONFIDENCE_ENTRIES.filter(
+  (entry) => !BRACE_CAPABLE_RULES.sharedIds.has(entry.id),
+);
+
+function maskBraceCapablePrivateRules(text: string): string {
+  let output = text;
+  for (const rule of BRACE_CAPABLE_RULES.privatePatterns) {
+    rule.pattern.lastIndex = 0;
+    output = output.replace(rule.pattern, (matched) =>
+      placeholderFor({ type: rule.type }, matched));
+  }
+  return output;
+}
+
+function maskSegmentPrivateRules(text: string): string {
+  let output = text.replace(BEARER_PATTERN, (_matched, token: string) =>
     `Bearer ${placeholderFor({ type: 'bearer_token' }, token)}`);
   output = output.replace(CARD_PATTERN, (matched) => {
     const digits = matched.replace(/[ -]/g, '');
@@ -281,20 +318,40 @@ function maskPrivateRules(text: string): string {
   return output;
 }
 
+function maskPrivateRules(text: string): string {
+  return maskSegmentPrivateRules(maskBraceCapablePrivateRules(text));
+}
+
 function maskText(text: string): string {
-  // 先掩后截的文本还会再进 applyOutboundSecretMask。完整占位符按段隔开，规则只扫明文段。
-  // 同一次调用里刚产出的占位符仍留在该段，后面的规则看得到（url-query-token 会展开内层）。
+  // 文本已含占位符（如先掩后截再进 applyOutboundSecretMask）时：先在全文上跑值字符集含 `}`
+  // 的规则（跨占位符命中，placeholderFor 展开已知内层占位符，不产出嵌套占位符），再按完整
+  // 占位符切开，其余规则只扫明文段（挡住 env-secret 把 `KEY={{SECRET_…}}` 套成嵌套占位符）。
   if (!text.includes('{{SECRET_')) return maskPrivateRules(maskSharedRules(text));
+  const afterWholeText = maskBraceCapablePrivateRules(
+    maskSharedEntries(text, WHOLE_TEXT_SHARED_ENTRIES, true),
+  );
   const pattern = new RegExp(`(${PLACEHOLDER_PATTERN.source})`, 'g');
-  return text
+  return afterWholeText
     .split(pattern)
-    .map((part, index) => (index % 2 === 1 ? part : maskPrivateRules(maskSharedRules(part))))
+    .map((part, index) => (
+      index % 2 === 1
+        ? part
+        : maskSegmentPrivateRules(maskSharedEntries(part, SEGMENT_SHARED_ENTRIES))
+    ))
     .join('');
 }
 
 function maskSharedRules(text: string): string {
+  return maskSharedEntries(text, HIGH_CONFIDENCE_ENTRIES);
+}
+
+function maskSharedEntries(
+  text: string,
+  entries: readonly SecretPatternEntry[],
+  skipSinglePlaceholder = false,
+): string {
   let output = text;
-  for (const entry of HIGH_CONFIDENCE_ENTRIES) {
+  for (const entry of entries) {
     entry.pattern.lastIndex = 0;
     output = output.replace(entry.pattern, (...args: unknown[]) => {
       const matched = args[0] as string;
@@ -304,7 +361,7 @@ function maskSharedRules(text: string): string {
       execMatch.index = offset;
       execMatch.input = output;
       if (entry.validate && !entry.validate(output, execMatch)) return matched;
-      return maskMatch(entry, execMatch);
+      return maskMatch(entry, execMatch, skipSinglePlaceholder);
     });
   }
   return output;
@@ -372,8 +429,11 @@ function placeholderKind(placeholder: string): string {
  * （同值同占位符），模型看到的是它自己写过的那串。knownValues 按值长降序：短值是长值的一部分时，
  * 长的先替，免得短值把长值截胡成半截。进程重启后映射为空，反查与规则都管不到模型裸写的值——所以 thinking 只回放本进程还原过的（见 trustedThinking），正文 / 工具参数不在此列。
  *
- * 顺序不能反：规则只该吃明文。env-secret 的值字符集含 `{` 不含 `}`，`KEY={{SECRET_…}}`
- * 再过一遍规则会被掩成嵌套占位符（`KEY={{SECRET_ENV_SECRET_…}}}}`）并把半截占位符记成原值。
+ * 规则在反查之前跑（免得反查先把已知短值塞成占位符、切碎外层 env-secret 等规则形态）；文本里已含
+ * `{{SECRET_` 时，maskText 先在全文上跑值字符集含 `}` 的规则（跨占位符整段命中并展开已知内层
+ * 占位符），再按完整占位符切段、只在明文段上跑其余规则——env-secret 的值字符集含 `{` 不含 `}`，
+ * `KEY={{SECRET_…}}` 若不按完整占位符切开再扫，会被掩成嵌套占位符（`KEY={{SECRET_ENV_SECRET_…}}}}`）
+ * 并把半截占位符记成原值。
  * json：文本是 JSON 串（toolCalls.arguments）时原值以 JSON 转义形态出现，按转义形态找。
  */
 function maskOutboundText(text: string, knownValues: KnownValues, json = false): string {
