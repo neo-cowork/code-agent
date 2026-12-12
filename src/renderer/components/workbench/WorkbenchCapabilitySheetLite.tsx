@@ -16,7 +16,7 @@ import {
   getWorkbenchCapabilityBlockedState,
   type WorkbenchCapabilityRegistryItem,
 } from '../../utils/workbenchCapabilityRegistry';
-import { isConnectorCardConnected } from '../../utils/connectorCardPresentation';
+import type { Translations } from '../../i18n';
 import {
   getWorkbenchCapabilityQuickActions,
   getWorkbenchCapabilityQuickActionFeedback,
@@ -53,18 +53,7 @@ function getCapabilityTone(capability: WorkbenchCapabilityRegistryItem): Workben
   }
 }
 
-function getCapabilityKindLabel(capability: WorkbenchCapabilityRegistryItem): string {
-  switch (capability.kind) {
-    case 'skill':
-      return 'Skill';
-    case 'connector':
-      return 'Connector';
-    case 'mcp':
-      return 'MCP';
-    default:
-      return 'Capability';
-  }
-}
+type SheetCopy = Translations['capabilitySheet'];
 
 function getCapabilityIcon(capability: WorkbenchCapabilityRegistryItem): React.ReactNode {
   switch (capability.kind) {
@@ -79,22 +68,7 @@ function getCapabilityIcon(capability: WorkbenchCapabilityRegistryItem): React.R
   }
 }
 
-function formatAssessmentPortability(portability: NonNullable<WorkbenchCapabilityRegistryItem['assessment']>['portability']): string {
-  switch (portability) {
-    case 'native':
-      return 'Mac 原生可用';
-    case 'portable_model':
-      return '可迁移模型';
-    case 'reference_only':
-      return '仅作参考';
-    case 'reject':
-      return '不建议借鉴';
-    default:
-      return portability;
-  }
-}
-
-function renderCapabilityAssessment(capability: WorkbenchCapabilityRegistryItem): React.ReactNode {
+function renderCapabilityAssessment(capability: WorkbenchCapabilityRegistryItem, sheet: SheetCopy): React.ReactNode {
   const assessment = capability.assessment;
   if (!assessment) {
     return null;
@@ -104,79 +78,55 @@ function renderCapabilityAssessment(capability: WorkbenchCapabilityRegistryItem)
     <div className="mt-2 space-y-1 border-t border-white/[0.06] pt-2 text-[11px] text-zinc-400">
       <div className="flex flex-wrap gap-1.5">
         <WorkbenchPill tone="mcp">{assessment.priority}</WorkbenchPill>
-        <WorkbenchPill tone="info">{formatAssessmentPortability(assessment.portability)}</WorkbenchPill>
+        <WorkbenchPill tone="info">{sheet.portability[assessment.portability]}</WorkbenchPill>
       </div>
       <div className="leading-relaxed text-zinc-300">{assessment.recommendedUse}</div>
     </div>
   );
 }
 
-function formatLifecycleValue(value: string): string {
-  switch (value) {
-    case 'installed':
-      return '已安装';
-    case 'missing':
-      return '缺失';
-    case 'mounted':
-      return '已挂载';
-    case 'unmounted':
-      return '未挂载';
-    case 'connected':
-      return '已连接';
-    case 'connecting':
-      return '连接中';
-    case 'disconnected':
-      return '未连接';
-    case 'error':
-      return '错误';
-    case 'lazy':
-      return '需要时自动连接';
-    default:
-      return value;
-  }
-}
-
-function getLifecycleRows(capability: WorkbenchCapabilityRegistryItem): Array<{ label: string; value: string }> {
+function getLifecycleRows(capability: WorkbenchCapabilityRegistryItem, sheet: SheetCopy): Array<{ label: string; value: string }> {
   const rows: Array<{ label: string; value: string }> = [];
 
   if (capability.lifecycle.installState !== 'not_applicable') {
     rows.push({
-      label: '安装',
-      value: formatLifecycleValue(capability.lifecycle.installState),
+      label: sheet.install,
+      value: sheet.state[capability.lifecycle.installState],
     });
   }
 
   if (capability.lifecycle.mountState !== 'not_applicable') {
     rows.push({
-      label: '挂载',
-      value: formatLifecycleValue(capability.lifecycle.mountState),
+      label: sheet.mount,
+      value: sheet.state[capability.lifecycle.mountState],
     });
   }
 
   if (capability.lifecycle.connectionState !== 'not_applicable') {
     rows.push({
-      label: '连接',
+      label: sheet.connection,
       value: capability.kind === 'mcp' && capability.enabled === false
-        ? '已停用'
+        ? sheet.state.disabled
         : capability.kind === 'connector' && capability.lifecycle.connectionState === 'lazy'
-          ? '待检查'
-          : formatLifecycleValue(capability.lifecycle.connectionState),
+          ? sheet.state.unchecked
+          : sheet.state[capability.lifecycle.connectionState],
     });
   }
 
   return rows;
 }
 
-function renderCapabilityMeta(capability: WorkbenchCapabilityRegistryItem): React.ReactNode {
+function renderCapabilityMeta(capability: WorkbenchCapabilityRegistryItem, t: Translations): React.ReactNode {
+  const sheet = t.capabilitySheet;
   if (capability.kind === 'skill') {
     return (
       <div className="space-y-1 text-[11px] text-zinc-400">
         {capability.description && (
           <div className="leading-relaxed text-zinc-300">{capability.description}</div>
         )}
-        {capability.source && <div>来源: {capability.source}</div>}
+        {capability.source && <div>{sheet.source}: {capability.source}</div>}
         {capability.libraryId && <div>Library: {capability.libraryId}</div>}
-        {renderCapabilityAssessment(capability)}
+        {renderCapabilityAssessment(capability, sheet)}
       </div>
     );
   }
@@ -188,27 +138,21 @@ function renderCapabilityMeta(capability: WorkbenchCapabilityRegistryItem): Reac
           <div className="leading-relaxed text-zinc-300">{capability.detail}</div>
         )}
         {capability.capabilities.length > 0 && (
-          <div>能力: {capability.capabilities.slice(0, 4).join(' · ')}</div>
+          <div>{sheet.abilities}: {capability.capabilities.slice(0, 4).join(' · ')}</div>
         )}
-        {renderCapabilityAssessment(capability)}
+        {renderCapabilityAssessment(capability, sheet)}
       </div>
     );
   }
 
   return (
     <div className="space-y-1 text-[11px] text-zinc-400">
-      {capability.transport && <div>transport: {capability.transport}</div>}
-      {isConnectorCardConnected(capability, capability.lifecycle.connectionState)
-        && Number.isFinite(capability.toolCount)
-        && Number.isFinite(capability.resourceCount) && (
-        <div>tools: {capability.toolCount} · resources: {capability.resourceCount}</div>
-      )}
-      <div>{capability.enabled ? '当前已启用' : '当前已停用'}</div>
-      <div className="leading-relaxed">{getMcpTrustSummary(capability)}</div>
+      <div>{capability.enabled ? sheet.enabled : sheet.disabled}</div>
+      <div className="leading-relaxed">{getMcpTrustSummary(capability, t.settings.mcp.trustSummary)}</div>
       {capability.error && (
         <div className="leading-relaxed text-zinc-300">{capability.error}</div>
       )}
-      {renderCapabilityAssessment(capability)}
+      {renderCapabilityAssessment(capability, sheet)}
     </div>
   );
 }
@@ -240,7 +184,8 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   onQuickAction,
   onClose,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const sheet = t.capabilitySheet;
   if (!capability) {
     return null;
   }
@@ -251,8 +196,8 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   const copy = t.connectorRecovery;
   const status = recovery
     ? { label: copy.denied, colorClass: 'text-badge-danger' }
-    : getWorkbenchCapabilityStatusPresentation(capability, { locale: 'zh' });
-  const lifecycleRows = getLifecycleRows(capability);
+    : getWorkbenchCapabilityStatusPresentation(capability, { locale: language });
+  const lifecycleRows = getLifecycleRows(capability, sheet);
   const quickActions = getWorkbenchCapabilityQuickActions(capability, { includeUnselected: true });
   const feedback = getWorkbenchCapabilityQuickActionFeedback(capability, completedAction, quickActionOrigin);
   const actionSummary = historyItem ? formatWorkbenchHistoryActionSummary(historyItem.topActions, { maxActions: 3 }) : null;
@@ -270,11 +215,11 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
       <div className="space-y-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <WorkbenchPill tone={getCapabilityTone(capability)}>
-            {recovery ? copy.sheet.kind : getCapabilityKindLabel(capability)}
+            {recovery ? copy.sheet.kind : sheet.kind[capability.kind]}
           </WorkbenchPill>
           <span className={`text-sm ${status.colorClass}`}>{status.label}</span>
           {capability.selected && (
-            <WorkbenchPill tone="info">{recovery ? copy.sheet.selected : '当前消息已选'}</WorkbenchPill>
+            <WorkbenchPill tone="info">{recovery ? copy.sheet.selected : sheet.selected}</WorkbenchPill>
           )}
           {!recovery && capability.assessment ? (
             <WorkbenchPill tone={capability.assessment.priority === 'P0' ? 'mcp' : 'info'}>
@@ -285,11 +230,11 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
 
         {!recovery && (
           <>
-            <Section title="概览">
-              {renderCapabilityMeta(capability)}
+            <Section title={sheet.overview}>
+              {renderCapabilityMeta(capability, t)}
             </Section>
 
-            <Section title="当前状态">
+            <Section title={sheet.current}>
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-sm text-zinc-200">
                   <CheckCircle2 className={`h-4 w-4 ${status.colorClass}`} />
@@ -311,7 +256,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
         )}
 
         {effectiveBlockedReason && (
-          <Section title={recovery ? copy.sheet.blocked : blockedReason ? '本轮阻塞原因' : '阻塞原因'}>
+          <Section title={recovery ? copy.sheet.blocked : blockedReason ? sheet.turnBlocked : sheet.blocked}>
             <div className="flex items-start gap-2 text-[11px] text-zinc-300">
               <AlertTriangle
                 className={`mt-0.5 h-3.5 w-3.5 flex-shrink-0 ${
@@ -329,7 +274,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
         )}
 
         {(quickActions.length > 0 || actionError || feedback) && (
-          <Section title={recovery ? copy.sheet.actions : '快速动作'}>
+          <Section title={recovery ? copy.sheet.actions : sheet.actions}>
             <div className="space-y-2">
               {quickActions.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -364,18 +309,18 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
         )}
 
         {!recovery && (
-          <Section title="最近使用">
+          <Section title={sheet.recent}>
             {historyItem ? (
               <div className="space-y-1 text-[11px] text-zinc-400">
-                <div>本会话调用 {historyItem.count} 次</div>
+                <div>{sheet.usage.replace('{count}', String(historyItem.count))}</div>
                 {actionSummary ? (
-                  <div className="text-zinc-300">最近动作: {actionSummary}</div>
+                  <div className="text-zinc-300">{sheet.latest}: {actionSummary}</div>
                 ) : (
-                  <div className="text-zinc-500">最近没有额外 action summary。</div>
+                  <div className="text-zinc-500">{sheet.noActions}</div>
                 )}
               </div>
             ) : (
-              <div className="text-[11px] text-zinc-500">本会话还没有这项能力的调用记录。</div>
+              <div className="text-[11px] text-zinc-500">{sheet.empty}</div>
             )}
           </Section>
         )}
