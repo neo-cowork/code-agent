@@ -14,6 +14,7 @@ const LABELS: Record<string, { zh: string; en: string }> = {
   subject: { zh: '主题', en: 'Subject' },
   description: { zh: '说明', en: 'Description' },
   action: { zh: '操作', en: 'Action' },
+  key: { zh: '键名', en: 'Key' },
 };
 
 const GENERIC_LABEL = { zh: '详情', en: 'Details' };

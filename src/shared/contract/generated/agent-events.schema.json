@@ -1217,6 +1217,26 @@
               ],
               "additionalProperties": false
             },
+            "localConnector": {
+              "type": "object",
+              "properties": {
+                "serverId": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "write",
+                    "delete"
+                  ]
+                }
+              },
+              "required": [
+                "serverId"
+              ],
+              "additionalProperties": false
+            },
             "purpose": {
               "type": "string"
             },

@@ -53,6 +53,7 @@ export interface PermissionRequestDetails {
   server?: string;
   toolName?: string;
   connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+  localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
   purpose?: string;
   userRequest?: { text: string; truncated: boolean };
   startedByAutomation?: boolean;

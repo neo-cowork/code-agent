@@ -192,6 +192,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     server: z.string().optional(),
     toolName: z.string().optional(),
     connectorAccess: z.object({ connectorId: z.string(), connectorName: z.string(), access: z.enum(['read', 'write']) }).optional(),
+    localConnector: z.object({ serverId: z.string(), action: z.enum(['read', 'write', 'delete']).optional() }).optional(),
     purpose: z.string().optional(),
     userRequest: z.object({ text: z.string(), truncated: z.boolean() }).optional(),
     startedByAutomation: z.boolean().optional(),

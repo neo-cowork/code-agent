@@ -230,6 +230,8 @@ export interface PermissionRequest {
     toolName?: string;
     /** Host catalog classification; never trusted from tool arguments or renderer input. */
     connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+    /** Host-owned classification for built-in in-process MCP connectors; never trusted from tool arguments. */
+    localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
     purpose?: string;
     /** Host-owned quote of the user message of the turn that started this call; never trusted from tool arguments. */
     userRequest?: { text: string; truncated: boolean };

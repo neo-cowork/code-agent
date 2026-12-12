@@ -23,6 +23,7 @@ import { isDangerousRequestShape, isSafeDefaultDeny } from './permissionPresenta
 import { describeApproval } from './describeApproval';
 import { excelApprovalFilePath } from './excelApprovalPresentation';
 import { selfWakeDetailRows } from './selfWakeApprovalPresentation';
+import { localConnectorDetailRows } from './localConnectorApprovalPresentation';
 import { formatFilePath, resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { describeRoleSettingChange } from './roleSettingRows';
 import { ConnectorWriteDisclosure } from './ConnectorWriteDisclosure';
@@ -255,7 +256,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       <MediaPriceNotice request={request} />
 
       {/* 文件路径 */}
-      {filePath && type !== 'directory_access' && (
+      {filePath && type !== 'directory_access' && kind !== 'local_connector' && (
         <DetailItem
           label={labels.detailFile}
           value={filePath}
@@ -307,7 +308,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       )}
 
       {/* MCP 工具 */}
-      {!details.connectorAccess && details.server && details.toolName && (
+      {!details.connectorAccess && !details.localConnector && details.server && details.toolName && (
         <DetailItem label={labels.detailMcpTool} value={`${details.server} / ${details.toolName}`} />
       )}
 
@@ -326,9 +327,14 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <DetailItem key={row.label} label={row.label} value={row.value} />
       ))}
 
+      {/* 内置本机连接器卡：连接器（本机）+ 操作 + 参数行，不重复渲染通用 <pre> 预览 */}
+      {kind === 'local_connector' && localConnectorDetailRows(request, language).map((row, index) => (
+        <DetailItem key={`${index}-${row.label}`} label={row.label} value={row.value} />
+      ))}
+
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
       {/* Excel 卡的问句与「文件」行已说清楚，通用逐参数预览会把内部动作名（automate / run_macro）带上卡。 */}
-      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'self_wake' && !(details.preview.type === 'command' && details.command) && (
+      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
             && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
