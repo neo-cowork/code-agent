@@ -110,37 +110,6 @@ function sandboxStatusCopy(
   return labels.sandboxDegraded;
 }
 
-const FORM_SUBMIT_KNOWN_RE = /Browser click submits a form \(([A-Z]+) to ([^,)]+?)(, cross-origin)?\) and requires confirmation/;
-const FORM_SUBMIT_UNKNOWN_RE = /Browser click may submit a form \(target host unknown; live-target probe unavailable\) and requires confirmation/;
-
-function formatBrowserFormSubmitReason(
-  request: PermissionRequest,
-  copy: typeof browserSessionGrantZh,
-): string | null {
-  const candidates: string[] = [];
-  if (typeof request.reason === 'string') candidates.push(request.reason);
-  for (const step of request.decisionTrace?.steps ?? []) {
-    if (step.rule !== 'browser_computer_consequence') continue;
-    if (typeof step.reason === 'string') {
-      candidates.push(step.reason);
-    } else if (step.reason && typeof step.reason === 'object' && typeof step.reason.modelText === 'string') {
-      candidates.push(step.reason.modelText);
-    }
-  }
-  for (const text of candidates) {
-    const known = FORM_SUBMIT_KNOWN_RE.exec(text);
-    if (known) {
-      const [, method, site, crossOrigin] = known;
-      const template = crossOrigin ? copy.formSubmitCrossOrigin : copy.formSubmit;
-      return template.replace('{method}', method).replace('{site}', site);
-    }
-    if (FORM_SUBMIT_UNKNOWN_RE.test(text)) {
-      return copy.formSubmitUnknownSite;
-    }
-  }
-  return null;
-}
-
 export function RequestDetails({ request, hideConsequence = false, pathContext }: RequestDetailsProps) {
   const { language, t } = useI18n();
   const appStore = useAppStore();
@@ -159,15 +128,21 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { type, details } = request;
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, consequence, dedicatedBrowserCard } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
   const browserSite = browser?.target ? browser.target.slice(browser.target.indexOf('@') + 1) : undefined;
-  const formSubmitReason = browser && !browserSite ? formatBrowserFormSubmitReason(request, browserCopy) : null;
+  const formSubmitReason = formSubmit?.site
+    ? (formSubmit.crossOrigin ? browserCopy.formSubmitCrossOrigin : browserCopy.formSubmit)
+      .replace('{method}', formSubmit.method).replace('{site}', formSubmit.site)
+    : formSubmit ? browserCopy.formSubmitUnknownSite : null;
+  const submitTarget = formSubmit
+    ? /^formSubmitTarget: ([^\r\n]+)/mu.exec(details.preview?.diff ?? '')?.[1]
+    : undefined;
   if (browser && dedicatedBrowserCard) {
     return <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
-      {!browserSite ? (formSubmitReason ?? browserCopy.unresolved) : browser.previousOrigins.length > 0
+      {!browserSite ? browserCopy.unresolved : browser.previousOrigins.length > 0
         ? browserCopy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', browserSite)
         : null}
     </p>;
@@ -244,6 +219,12 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
           {formSubmitReason}
         </p>
+      )}
+      {formSubmit && (
+        <DetailItem
+          label={labels.detailWebTarget}
+          value={submitTarget && !/\btref_[\w-]+/iu.test(submitTarget) ? submitTarget : browserCopy.formSubmitTargetFallback}
+        />
       )}
       {!hideConsequence && consequence && (
         <p className={`text-xs leading-5 ${type === 'dangerous_command' || request.dangerLevel === 'danger' ? 'text-badge-danger' : 'text-zinc-400'}`} data-testid="permission-consequence">
@@ -336,15 +317,17 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
             </div>
           )}
-          {kind === 'web_action' && webActionRows(details.preview.diff, details.action).map((row, index) => (
-            <DetailItem
-              key={`${index}-${row.key}`}
-              label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
-              value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')
-                ? (row.value === 'accept' ? labels.detailWebDialogAccept : labels.detailWebDialogDismiss)
-                : row.value}
-            />
-          ))}
+          {kind === 'web_action' && webActionRows(details.preview.diff, details.action)
+            .filter((row) => !formSubmit || (details.action === 'click_text' && row.key === 'text'))
+            .map((row, index) => (
+              <DetailItem
+                key={`${index}-${row.key}`}
+                label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
+                value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')
+                  ? (row.value === 'accept' ? labels.detailWebDialogAccept : labels.detailWebDialogDismiss)
+                  : row.value}
+              />
+            ))}
           {details.connectorAccess && details.preview.type === 'generic' && catalogConnectorParamRows(details.preview.diff, language).map((row, index) => (
             <DetailItem key={`${index}-${row.label ?? ''}`} label={row.label ?? ''} value={row.value} />
           ))}

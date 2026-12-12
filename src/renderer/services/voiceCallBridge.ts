@@ -914,10 +914,10 @@ class VoiceCallBridge {
             playedMs: 0,
             queuedMs: 0,
           };
+          // 先压低音量不停播：Host 判出是打断（hold）才真停，不冲助手来的声音只是小声一会儿、不留空白。
           if (playback.playing) {
-            this.audio?.pausePlayback?.();
+            this.audio?.duckPlayback?.(true);
             this.pausedCandidateId = candidateId;
-            this.playbackPausedAt = Date.now();
           }
           this.send({ type: 'interrupt.playback', candidateId, ...playback });
         }
@@ -965,9 +965,15 @@ class VoiceCallBridge {
           this.resetUserTranscriptAccumulator();
           this.store().eventApplied({ partialUser: '', userSpeaking: false });
         }
-        if (event.action === 'resume') {
+        if (event.action === 'hold') {
+          if (this.pausedCandidateId === event.candidateId && !this.playbackPausedAt) {
+            this.audio?.pausePlayback?.();
+            this.playbackPausedAt = Date.now();
+          }
+        } else if (event.action === 'resume') {
           if (this.pausedCandidateId === event.candidateId) {
             this.audio?.resumePlayback?.();
+            this.audio?.duckPlayback?.(false);
             if (this.playbackPausedAt) this.playbackEndsAt += Date.now() - this.playbackPausedAt;
             const playback = this.audio?.getPlaybackState?.();
             this.store().eventApplied({
@@ -1005,6 +1011,7 @@ class VoiceCallBridge {
       case 'interrupt.revoke':
         if (this.pausedCandidateId !== event.candidateId) break;
         this.audio?.resumePlayback?.();
+        this.audio?.duckPlayback?.(false);
         if (this.playbackPausedAt) this.playbackEndsAt += Date.now() - this.playbackPausedAt;
         {
           const playback = this.audio?.getPlaybackState?.();

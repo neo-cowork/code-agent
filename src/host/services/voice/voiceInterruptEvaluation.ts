@@ -100,7 +100,7 @@ export function evaluateInterrupt(
   }
 
   // 规则层只靠证据档下的结论（unverified / 兜底真打断）交 Jev 改判；判的这几百毫秒里
-  // renderer 已在 speech.started 暂停了播放。字幕先按 unverified 压住，判官说「冲助手来的」再补发。
+  // renderer 已在 speech.started 压低了播放音量。字幕先按 unverified 压住，判官说「冲助手来的」再补发。
   if (stage === 'final' && decision.judgeable && !candidate.decided && !candidate.judging && text.trim()
     && voiceInterruptJudgeReady()) {
     candidate.judging = true;
