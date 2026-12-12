@@ -53,6 +53,8 @@ interface MailboxListResult {
   /** Newest messages fetched and checked, before the query filter. */
   scanned: number;
   messages: MailboxListedMessage[];
+  /** True when more matching UIDs exist beyond the requested limit. */
+  hasMore?: boolean;
 }
 
 interface MailboxSkippedPart {
@@ -155,12 +157,22 @@ function addresses(list: Array<{ address?: string }> = []): string[] {
   return list.flatMap(({ address }) => address ? [address] : []);
 }
 
-function newestUids(all: number[], sinceUid: number | undefined, count: number, validityChanged: boolean): number[] {
+function selectUids(
+  all: number[],
+  sinceUid: number | undefined,
+  count: number,
+  validityChanged: boolean,
+  oldestFirst: boolean,
+): { uids: number[]; hasMore: boolean } {
   const sorted = [...all].filter((uid) => Number.isFinite(uid)).sort((left, right) => left - right);
   const filtered = !validityChanged && sinceUid !== undefined
     ? sorted.filter((uid) => uid > sinceUid)
     : sorted;
-  return filtered.slice(-count).reverse();
+  const hasMore = filtered.length > count;
+  const uids = oldestFirst
+    ? filtered.slice(0, count)
+    : filtered.slice(-count).reverse();
+  return { uids, hasMore };
 }
 
 function matchesQuery(message: MailboxListedMessage, query: string): boolean {
@@ -169,10 +181,11 @@ function matchesQuery(message: MailboxListedMessage, query: string): boolean {
 
 export async function listInbox(
   endpoint: MailboxEndpoint,
-  options: { limit?: number; uidValidity?: number; sinceUid?: number; query?: string; scanLimit?: number },
+  options: { limit?: number; uidValidity?: number; sinceUid?: number; query?: string; scanLimit?: number; oldestFirst?: boolean },
 ): Promise<MailboxListResult> {
   const limit = clampLimit(options.limit);
   const query = options.query?.trim().toLowerCase() ?? '';
+  const oldestFirst = options.oldestFirst === true && !query;
   const count = query ? clampScan(options.scanLimit, limit) : limit;
   return withInbox(endpoint, async (client, uidValidity, exists) => {
     const uidValidityChanged = options.uidValidity !== undefined && options.uidValidity !== uidValidity;
@@ -182,14 +195,16 @@ export async function listInbox(
       // user the inbox has no mail.
       throw new MailboxOperationError('server_error', 'the server refused to search the inbox');
     }
-    const uids = newestUids(found, options.sinceUid, count, uidValidityChanged);
+    const { uids, hasMore } = selectUids(found, options.sinceUid, count, uidValidityChanged, oldestFirst);
     if (uids.length === 0) {
       return { uidValidity, uidValidityChanged, total: exists, scanned: 0, messages: [] };
     }
     const scanned: MailboxListedMessage[] = [];
-    // The chosen UIDs are the newest run of the existing ones, so min:max holds exactly them
+    // The chosen UIDs are a contiguous run of the existing ones, so min:max holds exactly them
     // and keeps the command short even for the largest scan.
-    const range = `${uids[uids.length - 1]}:${uids[0]}`;
+    const minUid = Math.min(...uids);
+    const maxUid = Math.max(...uids);
+    const range = `${minUid}:${maxUid}`;
     for await (const msg of client.fetch(range, {
       uid: true, envelope: true, flags: true, headers: ['In-Reply-To', 'References'],
     }, { uid: true })) {
@@ -210,9 +225,16 @@ export async function listInbox(
         references: thread.references,
       });
     }
-    scanned.sort((left, right) => right.uid - left.uid);
+    scanned.sort((left, right) => (oldestFirst ? left.uid - right.uid : right.uid - left.uid));
     const matching = query ? scanned.filter((message) => matchesQuery(message, query)) : scanned;
-    return { uidValidity, uidValidityChanged, total: exists, scanned: scanned.length, messages: matching.slice(0, limit) };
+    return {
+      uidValidity,
+      uidValidityChanged,
+      total: exists,
+      scanned: scanned.length,
+      messages: matching.slice(0, limit),
+      ...(hasMore ? { hasMore: true } : {}),
+    };
   });
 }
 

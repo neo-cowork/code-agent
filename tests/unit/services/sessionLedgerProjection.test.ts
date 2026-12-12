@@ -3,6 +3,7 @@ import {
   buildSessionLedger,
   type LedgerSources,
 } from '../../../src/host/services/core/sessionLedgerProjection';
+import { createHostReason, HostReasonCode } from '../../../src/shared/contract/permission';
 import type { Message } from '../../../src/shared/contract/message';
 import type { SwarmRunListItem, SwarmRunEventRecord } from '../../../src/shared/contract/swarmTrace';
 import type { PermissionDecisionRecord } from '../../../src/host/services/core/repositories/PermissionDecisionRepository';
@@ -48,6 +49,24 @@ function emptySources(): LedgerSources {
 }
 
 describe('buildSessionLedger', () => {
+  it('projects only the subagent_policy step preset', () => {
+    const sources = emptySources();
+    const step = {
+      layer: 'policy_enforcer', result: 'deny', rule: 'subagent_policy', durationMs: 0, timestamp: 0,
+      reason: createHostReason(HostReasonCode.SubagentStepDenied, 'blocked', { policyName: 'development' }),
+    } as const;
+    const trace = { toolName: 'Bash', finalOutcome: 'deny', totalDurationMs: 0 } as const;
+    sources.decisions = [
+      decision({ trace: { ...trace, steps: [step] } }),
+      decision({ trace: { ...trace, steps: [{ ...step, rule: 'other' }] } }),
+      decision({ trace: null }),
+    ];
+    const entries = buildSessionLedger(SID, sources, GEN_AT).entries;
+    expect(entries[0].detail).toHaveProperty('policyName', 'development');
+    expect(entries[1].detail).not.toHaveProperty('policyName');
+    expect(entries[2].detail).not.toHaveProperty('policyName');
+  });
+
   it('合并 6 路输入并按 at 升序排列', () => {
     const sources: LedgerSources = {
       messages: [msg({ id: 'm1', role: 'user', content: '帮我跑测试', timestamp: 100 })],

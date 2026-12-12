@@ -75,7 +75,7 @@ import { isToolDeniedByRunPolicy } from './runToolPolicy';
 import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPolicyBounceText';
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
-import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk } from './toolExecutorDecisionTrace';
+import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk, subagentDenialTrace } from './toolExecutorDecisionTrace';
 import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
 import { checkNeoTagToolGuard } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
@@ -932,7 +932,9 @@ export class ToolExecutor {
       escalations.subagentForcesConfirmation = forceConfirm;
       if (subagentDenial) {
         logger.warn(subagentDenial.error, { toolName: executionToolName, policy: subagentDenial.policyName, reason: subagentDenial.reason });
-        recordDecision(executionToolName, params, 'policy-deny', subagentDenial.reason, Date.now(), undefined, effectiveSessionId, this.ledgerOrigin);
+        const start = Date.now();
+        const trace = subagentDenialTrace(executionToolName, subagentDenial, start);
+        recordDecision(executionToolName, params, 'policy-deny', subagentDenial.reason, start, trace, effectiveSessionId, this.ledgerOrigin);
         return {
           success: false, error: subagentDenial.error,
           metadata: { hostReason: createHostReason(HostReasonCode.SubagentStepDenied, subagentDenial.error) },
@@ -1952,7 +1954,8 @@ export class ToolExecutor {
     const inputs = shortcutInputs();
     const isPreApproved = !resolvePermissionShortcut('preApproved', inputs).blocked
       && ((options.preApprovedTools !== undefined && options.preApprovedTools.size > 0
-        && toolMatchesPatternSet(executionToolName, params, options.preApprovedTools)) || nlPreapproved);
+        && toolMatchesPatternSet(executionToolName, params, options.preApprovedTools)
+        && !(isBashToolName(policyToolName) && await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }))) || nlPreapproved);
     if (isPreApproved) {
       logger.debug('Tool pre-approved by Skill system, skipping permission check', { toolName: executionToolName });
       recordDecision(executionToolName, params, 'auto-approve', 'pre-approved', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
