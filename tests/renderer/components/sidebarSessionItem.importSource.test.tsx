@@ -96,4 +96,11 @@ describe('SidebarSessionItem import source label', () => {
     expect(screen.getByTestId('sidebar-session-waiting-text')).toBeTruthy();
     expect(screen.queryByTestId('sidebar-session-import-source')).toBeNull();
   });
+
+  it('localizes the sidebar approval indicator in English', () => {
+    useAppStore.setState({ language: 'en' });
+    const sources: SessionNeedsInputSources = { durableWaitingApprovalSessionIds: new Set(['import-session']) };
+    const { container } = render(<SidebarSessionItem {...rowProps({}, sources)} />);
+    expect(container.querySelector('[aria-label="Awaiting confirmation"]')?.getAttribute('aria-label')).toBe('Awaiting confirmation');
+  });
 });

@@ -184,7 +184,9 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
     language,
   });
   const localizedStatusLabel =
-    status.kind === 'error' ? t.common.error : status.kind === 'incomplete' ? t.common.incomplete : status.label;
+    status.kind === 'approval' ? t.sidebarFilters.approval
+      : status.kind === 'error' ? t.common.error
+        : status.kind === 'incomplete' ? t.common.incomplete : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
   const takeover = status.outcomeKey === 'waiting-user-action';
   const attentionDotClass = takeover ? 'bg-mark-warning' : getAttentionDotClassName(status.kind);
