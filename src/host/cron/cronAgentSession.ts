@@ -6,6 +6,9 @@ import { formatCronAgentSessionTitle, getCronAgentSessionType } from './cronNorm
 import { cronAgentWorkingDirectory } from './artifactStandingRefresh';
 import { siteOriginFromUrl } from '../../shared/utils/browserLoginWall';
 import { writeGrantRootFromMetadata } from '../../shared/cronWriteScope';
+import { createLogger } from '../services/infra/logger';
+
+const logger = createLogger('CronAgentSession');
 
 function cronLoginGatedSiteOrigin(definition: CronJobDefinition): string | undefined {
   // Only the explicit renderer consent action writes this field. The
@@ -41,12 +44,33 @@ export async function createCronAgentSession(
   const sessionManager = getSessionManager();
   const currentSessionId = sessionManager.getCurrentSessionId();
   const sourceSessionId = readCronSourceSessionId(definition, action);
-  const sourceSession = sourceSessionId
-    ? await sessionManager.getSession(sourceSessionId).catch(() => null)
+  // 来源/焦点会话只读 sessions 一行（owner 限定，不 JOIN/不加载 messages）：
+  // 查不到（不存在、他人所有、库读失败）就当不可用，不回落 sessionManager.getSession。
+  const readSessionRow = async (sessionId: string) => {
+    try {
+      const [{ getDatabase }, { getAuthService }] = await Promise.all([
+        import('../services/core/databaseService'),
+        import('../services/auth/authService'),
+      ]);
+      const userId = getAuthService().getCurrentUser()?.id ?? null;
+      return getDatabase().getOwnedSessionRow(sessionId, userId);
+    } catch (error) {
+      logger.warn('Could not read session row for cron run session; treating it as unavailable', {
+        jobId: definition.id,
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  };
+  const rawSourceSession = sourceSessionId ? await readSessionRow(sourceSessionId) : null;
+  const sourceSession = rawSourceSession && !rawSourceSession.isArchived && !rawSourceSession.isDeleted
+    ? rawSourceSession
     : null;
-  const currentSession = currentSessionId
-    ? await sessionManager.getSession(currentSessionId)
+  const rawCurrentSession = !sourceSession && currentSessionId && currentSessionId !== sourceSessionId
+    ? await readSessionRow(currentSessionId)
     : null;
+  const currentSession = rawCurrentSession?.isDeleted ? null : rawCurrentSession;
   const baseSession = sourceSession ?? currentSession;
   const sessionType = getCronAgentSessionType(action);
   const originKind = sessionType === 'heartbeat' ? 'heartbeat' : 'cron';
@@ -84,6 +108,6 @@ export async function createCronAgentSession(
     },
     parentSessionId: sourceSessionId,
     sourceRunId: executionId,
-    readOnly: true, memoryMode: sourceSession?.memoryMode === 'off' ? 'off' : undefined,
+    readOnly: true, memoryMode: (sourceSession?.memoryMode === 'off' || (Boolean(sourceSessionId) && !sourceSession)) ? 'off' : undefined,
   });
 }
