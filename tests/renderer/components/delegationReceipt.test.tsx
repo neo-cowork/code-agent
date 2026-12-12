@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, isInaccessible, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contract/agentTree';
@@ -236,8 +236,16 @@ describe('expanded helper result observations', () => {
     expect(call.result?.output).toBe(output);
   });
 
-  it('shortens internal paths in an expanded Explore result and preserves relative paths and URLs', () => {
-    const report = 'See **/workspace/docs/summary.md** and docs/notes.md. Also see _/workspace/docs/review_plan.md_, /workspace/docs/index.md, `/workspace/docs/Release Plan.md`, **docs/draft.md** and https://example.test/workspace/docs/public.md.';
+  it.each([
+    [
+      'See **/workspace/docs/summary.md and docs/notes.md** for the release.',
+      'See **summary.md and docs/notes.md** for the release.',
+    ],
+    [
+      'See **/workspace/docs/summary.md** and docs/notes.md. Also see _/workspace/docs/review_plan.md_, /workspace/docs/index.md, `/workspace/docs/Release Plan.md`, **docs/draft.md** and https://example.test/workspace/docs/public.md.',
+      'See **summary.md** and docs/notes.md. Also see _review_plan.md_, index.md, `Release Plan.md`, **docs/draft.md** and https://example.test/workspace/docs/public.md.',
+    ],
+  ])('shortens internal paths in an expanded Explore result and preserves surrounding text in %s', (report, expected) => {
     const output = `✅ Explore agent completed\nIterations: 2\nTools used: Read\n\nResult:\n${report}`;
     const call: ToolCall = {
       id: 'explore-report-paths',
@@ -251,7 +259,8 @@ describe('expanded helper result observations', () => {
     if (more) fireEvent.click(more);
     const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
     expect(result?.textContent).not.toMatch(/(?:\s|`|\*|_)\/workspace\//);
-    expect(result?.textContent).toContain('See summary.md and docs/notes.md. Also see review_plan.md, index.md, `Release Plan.md`, **docs/draft.md** and https://example.test/workspace/docs/public.md.');
+    expect(result && !isInaccessible(result)).toBe(true);
+    expect(result?.textContent).toContain(expected);
     expect(call.result?.output).toBe(output);
     expect(view.queryByRole('button', { name: /^summary\.md$/ })).toBeNull();
   });

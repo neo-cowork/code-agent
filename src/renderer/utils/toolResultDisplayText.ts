@@ -23,10 +23,11 @@ const DOCUMENT_EVIDENCE_TAIL =
 const NEXT_READ_HINT_LINE = /(?:\r?\n)?\[next-read\][^\r\n]*(?=\r?\n|$)/g;
 const NEXT_OFFSET_TAIL =
   /(\r?\n(?:\r?\n)?)nextOffset: (null|\d+)(?=(?:\r?\n\[Full output saved to:[^\r\n]*)?(?:\r?\n\r?\n\[partial\][\s\S]*)?$)/;
-const DELIMITED_INTERNAL_PATH =
-  /(["'`]|(?<![^\s(<（：，「【、])(?:\*{1,2}|_{1,2}))((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\r\n]*?)\1(?:(?<=["'`])|(?![\w*/\\-]))/g;
+// Only paired quotes can enclose spaces. Emphasis can span several independent tokens.
+const QUOTED_INTERNAL_PATH =
+  /(["'`])((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\r\n]*?)\1/g;
 const BARE_INTERNAL_PATH =
-  /(^|[\s(<（：，「【、])((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\s"'`<>()[\]（）：，。「」【】、]+)/g;
+  /((?:^|[\s(<（：，「【、])[*_]*)((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])(?:[^\s"'`*_<>()[\]（）：，。「」【】、]|_(?=[^\s"'`*.,;:!?<>()[\]（）：，。「」【】、]))+)/g;
 
 function normalizedToolName(toolName: string): string {
   return toolName.trim().toLowerCase().replace(/[_-]/g, '');
@@ -70,11 +71,7 @@ function isHelperCallObservation(line: string, waitPreview: boolean): boolean {
 function displayExplorePaths(text: string): string {
   const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
   return text
-    .replace(DELIMITED_INTERNAL_PATH, (_match, delimiter: string, path: string) => {
-      // The expanded helper report is plain text, so emphasis would display as raw markers.
-      const quote = /^[*_]/.test(delimiter) ? '' : delimiter;
-      return `${quote}${basename(path)}${quote}`;
-    })
+    .replace(QUOTED_INTERNAL_PATH, (_match, quote: string, path: string) => `${quote}${basename(path)}${quote}`)
     .replace(BARE_INTERNAL_PATH, (_match, prefix: string, path: string) => `${prefix}${basename(path)}`);
 }
 
