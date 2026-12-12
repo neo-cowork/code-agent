@@ -81,14 +81,16 @@ async function convertForModel(bytes: Buffer, mimeType: string): Promise<Buffer 
       return undefined;
     }
     // SVG must have no filesystem base for resolving local references.
-    const png = mimeType === 'image/svg+xml'
-      ? await sharp(bytes).flatten({ background: '#ffffff' }).png().toBuffer()
-      : await heicToPng(bytes);
+    const input = mimeType === 'image/svg+xml' ? bytes : await heicToPng(bytes);
+    const { data: png, info: { width, height } } = await sharp(input)
+      .resize(VISION_IMAGE.MAX_EDGE_PX, VISION_IMAGE.MAX_EDGE_PX, { fit: 'inside', withoutEnlargement: true })
+      .flatten({ background: '#ffffff' })
+      .png()
+      .toBuffer({ resolveWithObject: true });
     if (png.length > Math.max(bytes.length, VISION_IMAGE.MAX_BYTES)) {
-      logger.warn('[model_messages] request-budget: replacing image with text', { mimeType });
+      logger.warn('[model_messages] request-budget: replacing image with text', { mimeType, limit: 'per-image' });
       return undefined;
     }
-    const { width, height } = await sharp(png).metadata();
     logger.info(`[model_messages] converted image for model from=${mimeType} to=image/png width=${width} height=${height}`);
     return png;
   } catch {
