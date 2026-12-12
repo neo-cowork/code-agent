@@ -202,6 +202,7 @@ const CAPABILITY_DOMAIN_ACTIONS = {
   [IPC_DOMAINS.PLANNING]: PlanningSchemas.ACTIONS,
   // project 域：派生自 schema action 集合（== project 表 keys，parity 门三面对账），手工清单已删
   [IPC_DOMAINS.PROJECT]: ProjectSchemas.ACTIONS,
+  [IPC_DOMAINS.CLOUD_QUEUE]: ['snapshot'],
   [IPC_DOMAINS.QUEUED_INPUT]: [
     'enqueue',
     'list',

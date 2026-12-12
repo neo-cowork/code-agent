@@ -37,13 +37,9 @@ vi.mock('../../../src/renderer/services/rolesClient', () => ({
   retryFirstWake: vi.fn(async () => ({ retried: false })),
 }));
 
-vi.mock('../../../src/renderer/hooks/useI18n', async () => {
-  const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
-});
-
 import { NewSessionWelcome } from '../../../src/renderer/components/features/chat/NewSessionWelcome';
 import { RoleFirstWakeThreadBanner } from '../../../src/renderer/components/features/chat/RoleFirstWakeCard';
+import { languages } from '../../../src/renderer/i18n';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
@@ -92,21 +88,32 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState({ language: 'zh' });
   useAppStore.setState({ firstWakeCardRoleId: null });
   useSessionStore.setState({ currentSessionId: null, sessions: [] });
 });
 
 describe('专家空会话：标题写专家名，不再说「继续上次的会话」', () => {
-  it('标题 = displayName，副标题 = 新键文案；矛盾文案与通用卡都不出现', async () => {
+  it.each(['zh', 'en'] as const)('%s 专家标题和副标题优先于上下文提示', async (language) => {
+    useAppStore.setState({ language });
+    const { chat } = languages[language];
     listRoles.mockResolvedValue([ROLE]);
     listWakeProposals.mockResolvedValue([]);
 
-    render(<NewSessionWelcome onFillDraft={vi.fn()} onSend={vi.fn()} session={expertThreadSession()} />);
+    render(
+      <NewSessionWelcome
+        onFillDraft={vi.fn()}
+        onSend={vi.fn()}
+        workingDirectory="/repo/meeting"
+        session={expertThreadSession()}
+      />,
+    );
 
     await waitFor(() => {
       expect(screen.getByTestId('chat-welcome-title').textContent).toBe('小满');
     });
-    expect(screen.getByText(EXPERT_SUBTITLE)).toBeTruthy();
+    expect(screen.getByText(chat.expertEmptySubtitle)).toBeTruthy();
+    expect(screen.queryByText(chat.welcomeDirectInputSubtitle)).toBeNull();
     expect(screen.getByTestId('chat-welcome-title').textContent).not.toContain('继续上次的会话');
     expect(screen.queryByText(/这条会话还没有内容/)).toBeNull();
     // 通用职场模板卡与这位专家无关：不摆

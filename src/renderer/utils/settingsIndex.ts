@@ -5,6 +5,7 @@
 
 import { en } from '../i18n/en';
 import { zh } from '../i18n/zh';
+import { WORKSPACE_LEGACY_SEARCH_TERMS } from '../i18n/workspacePlainCopy';
 import {
   canAccessFeature,
   type AccessControlledFeature,
@@ -70,11 +71,63 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { tab: 'keybindings', labelKey: 'globalHotkeys', keywords: ['global hotkey', 'global launch', 'voice input', 'screenshot qa', 'appshot', 'voice'] },
 
   // Workspace
-  { tab: 'workspace', labelKey: 'currentWorkingDirectory', keywords: ['workspace', 'cwd', 'working directory', 'directory', 'current'] },
-  { tab: 'workspace', labelKey: 'configScope', keywords: ['personalization', 'config scope', 'scope', 'global config', 'project config', 'local config', 'user config'] },
+  {
+    tab: 'workspace',
+    labelKey: 'currentWorkingDirectory',
+    keywords: [
+      'workspace',
+      'cwd',
+      'working directory',
+      'directory',
+      'current',
+      zh.settings.workspace.summary.currentCwd,
+      ...WORKSPACE_LEGACY_SEARCH_TERMS.currentWorkingDirectory,
+    ],
+  },
+  {
+    tab: 'workspace',
+    labelKey: 'configScope',
+    keywords: [
+      'personalization',
+      'config scope',
+      'scope',
+      'global config',
+      'project config',
+      'local config',
+      'user config',
+      zh.settings.workspace.scopeLayers.user,
+      zh.settings.workspace.scopeLayers.project,
+      zh.settings.workspace.scopeLayers.local,
+      zh.settings.workspace.scopeLayers.runtime,
+      ...WORKSPACE_LEGACY_SEARCH_TERMS.configScope,
+    ],
+  },
   { tab: 'workspace', labelKey: 'recentDirectories', keywords: ['recent', 'recent directories', 'history', 'switch'] },
-  { tab: 'workspace', labelKey: 'localBridge', keywords: ['bridge', 'local', 'ipc'] },
-  { tab: 'workspace', labelKey: 'browserToolMode', keywords: ['browser', 'playwright', 'chrome', 'managed', 'desktop'] },
+  {
+    tab: 'workspace',
+    labelKey: 'localBridge',
+    keywords: [
+      'bridge',
+      'local',
+      'ipc',
+      zh.settings.workspace.summary.localBridge,
+      ...WORKSPACE_LEGACY_SEARCH_TERMS.localBridge,
+    ],
+  },
+  {
+    tab: 'workspace',
+    labelKey: 'browserToolMode',
+    keywords: [
+      'browser',
+      'playwright',
+      'chrome',
+      'managed',
+      'desktop',
+      zh.settings.workspace.browser.title,
+      zh.settings.workspace.browserOptions.managed.label,
+      zh.settings.workspace.browserOptions.desktop.label,
+    ],
+  },
 
   // Automation
   { tab: 'automation', labelKey: 'scheduledTasks', keywords: ['cron', 'schedule', 'task', 'tasks', 'automation'] },

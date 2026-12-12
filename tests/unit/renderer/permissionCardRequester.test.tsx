@@ -47,6 +47,27 @@ afterEach(() => {
 
 describe('PermissionCard requesting helper', () => {
   it.each([
+    ['zh', '来自：后台任务', '运行命令', '允许执行这条命令？'],
+    ['en', 'From: a background task', 'Run command', 'Allow running this command?'],
+  ] as const)('keeps generated shell commands out of the requester line in %s', (language, requesterLine, heading, question) => {
+    state.language = language;
+    const command = 'touch meeting-notes.txt';
+    const userText = `请通过 Bash 执行 ${command}，更新测试文件的时间。`;
+    const shellRequest = request('shell');
+    render(<PermissionCard requestOverride={{
+      ...shellRequest,
+      backgroundLane: true,
+      backgroundTask: { id: 'session-work-notes', title: `用 Bash 执行 ${command} 标记重新核对时间` },
+      details: { command, userRequest: { text: userText, truncated: false } },
+    }} />);
+    const card = within(screen.getByTestId('permission-card'));
+    expect(card.getByTestId('permission-card-header-line').textContent).toBe(requesterLine);
+    expect(card.getByText(heading, { exact: true })).toBeDefined();
+    expect(card.getByText(question, { exact: true })).toBeDefined();
+    expect(card.getByTestId('user-request-quote').textContent).toContain(userText);
+  });
+
+  it.each([
     ['zh', '来自：后台任务「Review notes」', '来自：后台任务'],
     ['en', 'From: background task “Review notes”', 'From: a background task'],
   ] as const)('names the background task on the app card in %s and falls back without a title', (language, named, generic) => {

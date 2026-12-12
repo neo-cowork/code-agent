@@ -81,29 +81,58 @@ function handlerFor(
   };
 }
 
+// 「两小时后叫我」：模型不知道现在几点（提示词只有日期），相对时间以 ISO 8601 时长（PT2H）
+// 传进来，由宿主按自己的时钟换算——否则模型只能去跑 date，普通聊天轮没有 Bash，唤醒落空。
+const RELATIVE_DURATION_RE = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i;
+
+function parseRelativeDurationMs(raw: string): number | undefined {
+  const match = RELATIVE_DURATION_RE.exec(raw);
+  if (!match || match.slice(1).every((part) => part === undefined)) return undefined;
+  const [days, hours, minutes, seconds] = match.slice(1).map((part) => Number(part ?? 0));
+  return (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+}
+
+function formatHostLocal(ms: number): string {
+  const date = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function timeWake(reason: string, args: Record<string, unknown>) {
   const raw = readString(args, 'until');
-  const dueAt = Date.parse(raw);
+  const relativeMs = parseRelativeDurationMs(raw);
+  const dueAt = relativeMs === undefined ? Date.parse(raw) : Date.now() + relativeMs;
   if (!raw || Number.isNaN(dueAt)) {
-    return { error: `until must be an ISO 8601 timestamp, got "${raw}"` };
+    return { error: `until must be an ISO 8601 timestamp or a duration such as PT2H, got "${raw}"` };
   }
   // 过去的时间不报错也不空转：视为「下一次 tick 就醒」，语义上等于「马上继续」。
   const delay = dueAt - Date.now();
   if (delay > AGENT_WAKE.MAX_SLEEP_MS) {
     return { error: `until is more than ${Math.floor(AGENT_WAKE.MAX_SLEEP_MS / 86_400_000)} days out; set up an automation instead of parking a turn that long` };
   }
+  const local = formatHostLocal(dueAt);
+  // 回执里写明对用户要说的两件事：模型读回执紧接着就回复用户，写在这里比系统提示词更稳。
+  // 不给时区名：真跑里模型把回执里的「America/Los_Angeles」原样说给了用户。
+  // 「发消息会取消」与 services/wake/userReturn.ts 同口径——用户回来只取消定时唤醒。
   return {
     input: { kind: 'time' as AgentWakeKind, dueAt, reason },
-    confirmation: `Parked until ${new Date(dueAt).toISOString()}. This turn ends here; you will be resumed then with your reason: ${reason}`,
+    confirmation: `Parked until ${new Date(dueAt).toISOString()} (${local} local time). `
+      + `Tell the user in everyday words (day and clock time, no time-zone name) that you will be back around ${local} `
+      + 'while Neo is running, and that a new message from them in this conversation before then cancels this wake. '
+      + `This turn ends here; you will be resumed then with your reason: ${reason}`,
   };
 }
+
+/** 等自动化的唤醒不随用户回来取消（userReturn 只撤定时唤醒）；回执写明，免得模型照搬定时唤醒的说法。 */
+const AUTOMATION_WAIT_KEPT = 'A new message from the user does not cancel this wait.';
 
 function jobWake(reason: string, args: Record<string, unknown>) {
   const jobId = readString(args, 'job_id');
   if (!jobId) return { error: 'job_id is required' };
   return {
     input: { kind: 'job' as AgentWakeKind, jobId, reason },
-    confirmation: `Parked until automation "${jobId}" finishes. This turn ends here; you will be resumed then with your reason: ${reason}`,
+    confirmation: `Parked until automation "${jobId}" finishes. ${AUTOMATION_WAIT_KEPT} `
+      + `This turn ends here; you will be resumed then with your reason: ${reason}`,
   };
 }
 
@@ -112,7 +141,8 @@ function eventWake(reason: string, args: Record<string, unknown>) {
   if (!eventName) return { error: 'event is required' };
   return {
     input: { kind: 'event' as AgentWakeKind, eventName, reason },
-    confirmation: `Parked until event "${eventName}" happens. This turn ends here; you will be resumed then with your reason: ${reason}`,
+    confirmation: `Parked until event "${eventName}" happens. ${AUTOMATION_WAIT_KEPT} `
+      + `This turn ends here; you will be resumed then with your reason: ${reason}`,
   };
 }
 

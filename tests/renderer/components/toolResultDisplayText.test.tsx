@@ -23,6 +23,25 @@ const zhCopy = zh.rendererHumanPipe.toolDetails;
 const enCopy = en.rendererHumanPipe.toolDetails;
 
 describe('tool result display text', () => {
+  it.each([
+    ['See **/workspace/docs/summary.md and docs/notes.md** for the release.', 'See **summary.md and docs/notes.md** for the release.'],
+    ['**/workspace/a.md and /workspace/b/c.md**', '**a.md and c.md**'],
+    ['`/workspace/a.md` and `docs/notes.md`', '`a.md` and `docs/notes.md`'],
+    ['_/workspace/docs/x.md_', '_x.md_'],
+    ['**/workspace/docs/summary.md**', '**summary.md**'],
+    ['*/workspace/docs/review_plan.md*', '*review_plan.md*'],
+    ['https://example.test/workspace/docs/a.md', 'https://example.test/workspace/docs/a.md'],
+    ['docs/workspace/docs/a.md', 'docs/workspace/docs/a.md'],
+    ['"/workspace/docs/Release Plan.md"', '"Release Plan.md"'],
+  ])('shortens only internal Explore path tokens in %s', (input, expected) => {
+    expect(cleanToolResultDisplayText('Explore', input, enCopy)).toBe(expected);
+  });
+
+  it.each(['Calling Write({"content":"Done"})', 'Calling Write({'])('filters a wait_agent preview ending in %s...', (call) => {
+    const report = 'a'.repeat(1200 - call.length - 1);
+    expect(cleanToolResultDisplayText('wait_agent', `${report}\n${call}...`, enCopy)).toBe(report);
+  });
+
   it('removes only the digest line and document-evidence tail from real-shape Read output', () => {
     expect(cleanToolResultDisplayText('Read', RAW_READ_RESULT, enCopy)).toBe(READ_RESULT_BODY);
     expect(cleanToolResultDisplayText('read_file', RAW_READ_RESULT, enCopy)).toBe(READ_RESULT_BODY);

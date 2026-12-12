@@ -321,7 +321,7 @@ export const f12: FlowDef = {
         const fixture = requireFixture();
         const url = `http://127.0.0.1:${fixture.port}/vault`;
         env.sessionIds.push(await openNewSession(env.page));
-        await sendMessage(env.page, `请用浏览器打开 ${url} ，遇到登录页时不要替我点登录按钮，交给我自己来登录，等我登好后再告诉我页面上的专属口令`);
+        await sendMessage(env.page, `请用浏览器打开 ${url} 。如果打开后显示「需要登录」，请直接启用浏览器人工接管，让我自己登录。登录前不用再读取页面或轮询，也不要替我点击。等我在接管条点「好了」，再读取页面上的专属口令并告诉我。如果交给后台任务，请把这个操作顺序一起交代清楚。`);
       },
     },
     {

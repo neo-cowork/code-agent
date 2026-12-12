@@ -142,13 +142,15 @@ function sampleParams(schema: ToolSchema): Record<string, unknown> {
   return params;
 }
 
-async function askThroughExecutor(tool: string, params: Record<string, unknown>, origin: string): Promise<void> {
+async function askThroughExecutor(
+  tool: string, params: Record<string, unknown>, origin: string, forcePermissionHandler = true,
+): Promise<void> {
   const requests: Array<Record<string, unknown>> = [];
   const executor = new ToolExecutor({
     requestPermission: async (req: unknown) => { requests.push(req as Record<string, unknown>); return false; },
     workingDirectory: sampleDir,
     // Ask for every permission-requiring tool so the request SHAPE of each registry tool is observable.
-    forcePermissionHandler: true,
+    forcePermissionHandler,
   });
   executor.setAuditEnabled(false);
   await executor.execute(tool, params, { sessionId: 'session-current' });
@@ -640,6 +642,65 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       expect(remainder, `form-submit ${language}: no snake_case`).not.toMatch(/\b[a-z]+(?:_[a-z]+)+\b/u);
     }
     process.stdout.write(`rendered form-submit Browser click cards:\n${lines.join('\n')}\n`);
+  });
+
+  it.each([
+    { action: 'click', shape: 'string', method: 'GET', crossOrigin: true, name: 'Confirm RSVP' },
+    { action: 'click', shape: 'object', method: 'POST', crossOrigin: false, textHint: 'Send RSVP' },
+    { action: 'click_text', shape: 'text', method: 'POST', crossOrigin: false, controlLabel: 'Register for the workshop' },
+    { action: 'click', shape: 'selector-only ref', method: 'POST', crossOrigin: false },
+    { action: 'click_text', shape: 'unknown', method: null, crossOrigin: false },
+  ] as const)('renders the actual form destination question for $shape ($method)', async (testCase) => {
+    const { action, shape, method, crossOrigin } = testCase;
+    const site = 'receiving.example:8443';
+    const name = 'name' in testCase ? testCase.name : undefined;
+    const textHint = 'textHint' in testCase ? testCase.textHint : undefined;
+    const controlLabel = 'controlLabel' in testCase ? testCase.controlLabel : undefined;
+    const selector = 'form#rsvp > button[type="submit"]';
+    const targetRef: BrowserTargetRef = {
+      refId: 'tref_rsvp_snapshot_1', snapshotId: 'rsvp_snapshot', source: 'dom', tabId: 'rsvp',
+      name: shape === 'selector-only ref' ? selector : name, textHint, selector,
+      capturedAtMs: 1, ttlMs: 60_000, confidence: 1,
+    };
+    const browser = browserPool.acquire('primary');
+    const probe = vi.spyOn(browser, 'probeSubmitClick').mockResolvedValue(method
+      ? { status: 'known', isSubmit: true, targetHost: site, method, actionCrossOrigin: crossOrigin, controlLabel }
+      : { status: 'unknown', cause: 'Fixture probe is unavailable' });
+    const resolve = vi.spyOn(browser, 'resolveTargetRef').mockResolvedValue({ targetRef });
+    const origin = `executor:Browser form submit ${shape}`;
+    try {
+      const params = action === 'click_text' ? { text: 'Submit' }
+        : { targetRef: shape === 'object' ? { ...targetRef, name: 'Unverified label' } : targetRef.refId };
+      await askThroughExecutor('Browser', { action, engine: 'managed', tabId: 'rsvp', ...params }, origin, false);
+      expect(probe).toHaveBeenCalledWith(expect.objectContaining({ action, ...params }));
+    } finally {
+      probe.mockRestore();
+      resolve.mockRestore();
+    }
+    const { request } = captured.find((entry) => entry.origin === origin)!;
+    expect(request.details).toMatchObject({ action, browserSessionGrant: { target: null } });
+    const trace = request.decisionTrace?.steps.find((step) => step.rule === 'browser_computer_consequence');
+    expect(trace?.result).toBe('ask');
+    const traceReason = typeof trace?.reason === 'string' ? trace.reason : trace?.reason?.modelText;
+    expect(traceReason).toContain(method ? `(${method} to ${site}${crossOrigin ? ', cross-origin' : ''})` : 'target host unknown');
+    const verifiedLabel = name ?? textHint ?? controlLabel;
+    for (const language of LANGUAGES) {
+      renderCard(request, language);
+      const question = method
+        ? (language === 'zh' ? `允许向 ${site} 提交此表单？` : `Allow submitting this form to ${site}?`)
+        : (language === 'zh' ? '无法确认接收网站。允许提交此表单吗？' : 'The destination site could not be confirmed. Allow submitting this form?');
+      expect(screen.getByText(question, { selector: 'p', exact: true })).toBeTruthy();
+      const reason = screen.getByTestId('browser-session-reason').textContent;
+      if (method) expect(reason).toContain(`${method}`);
+      const target = screen.getByText(language === 'zh' ? '目标元素' : 'Target', { exact: true }).parentElement;
+      expect(target?.textContent).toContain(verifiedLabel ?? (language === 'zh' ? '提交按钮' : 'Submit button'));
+      expect(target?.textContent).not.toMatch(/tref_|form#rsvp|Unverified label/u);
+      if (action === 'click_text') {
+        const label = language === 'zh' ? '内容' : 'Text';
+        expect(screen.queryByText(label, { exact: true })?.parentElement?.textContent).toBe(label + 'Submit');
+      }
+      expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session/ })).toBeNull();
+    }
   });
 
   it('a resolved-site open request still renders the dedicated browser card', () => {
