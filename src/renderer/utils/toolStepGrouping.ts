@@ -4,6 +4,8 @@
 // ============================================================================
 
 import type { TraceNode } from '@shared/contract/trace';
+import type { Language } from '../i18n';
+import { turnDurationCopy } from '../i18n/turnDuration';
 import { foldTurnSessionTaskStatus } from './foldSessionTaskStatus';
 
 // Edit/Write 由 TurnDiffSummary 独立渲染，不进 step label
@@ -95,12 +97,13 @@ export function groupAdjacentToolCalls(nodes: TraceNode[]): DisplayNode[] {
   return result;
 }
 
-/**
- * 格式化 turn 时长 ms → "5m 58s" / "23s"
- */
-export function formatTurnDuration(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  const m = Math.floor(s / 60);
-  if (m > 0) return `${m}m ${s % 60}s`;
-  return `${s}s`;
+export function formatTurnDuration(ms: number, language: Language): string {
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const copy = turnDurationCopy[language];
+  if (minutes <= 0) return copy.seconds.replace('{seconds}', String(seconds));
+
+  const remainder = seconds % 60;
+  const template = remainder === 0 ? copy.wholeMinutes : copy.minutesAndSeconds;
+  return template.replace('{minutes}', String(minutes)).replace('{seconds}', String(remainder));
 }
