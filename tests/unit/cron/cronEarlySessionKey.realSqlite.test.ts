@@ -276,6 +276,8 @@ describe.each([
     separateFindingRest: '',
     countedThenFinding: 'I checked the bill and found 5 rows in total — one header row plus 4 charges.',
     countedThenFindingResult: 'Only one charge is over 1000: Printing services, at exactly 1280.',
+    reviewCounts: ['The CSV file contains 5 rows.', 'I found 5 rows in total.', 'It has 5 rows.', 'Summary: 5 rows.'],
+    amountFirst: 'Printing Services exceeded 1280 yuan: 5 rows.',
     fileCounts: ['bill.csv has 5 rows (1 header, 4 records).', 'bill.csv has 5 rows, 1 header and 4 expense records.'],
     fileFinding: 'Only one charge exceeded 1000 yuan: Printing Services, 1280 yuan.',
     fileEnding: 'You declined to save the rule to memory.\nThis run only checked the bill and created or changed no files.',
@@ -305,6 +307,8 @@ describe.each([
       + '因此该规则未被保存，本次仅跳过了这一步，账单核对结果不受影响。',
     countedThenFinding: '账单已核对完成：共 5 行，表头 1 行、数据 4 行；',
     countedThenFindingResult: '单笔超过 1000 元的只有印刷服务 1280 元。',
+    reviewCounts: ['核对结果：共 5 行。', '检查完毕：文件共 5 行。'],
+    amountFirst: '印刷服务 1280 元超线：共 5 行。',
     fileCounts: [
       'bill.csv 共 5 行（含表头，4 条消费记录）。',
       '账单 bill.csv 共有 5 行（含 1 行表头，4 条支出记录）。',
@@ -329,7 +333,7 @@ describe.each([
 ])('scheduled memory outcomes ($locale)', ({
   locale, name, finding, saved, refusal, sameSentence, preparation, noChanges, notSaved,
   rowCount, separateFinding, separateFindingRest, countedThenFinding, countedThenFindingResult,
-  fileCounts, fileFinding, fileEnding, mixed, billFinding, billRest, doneTitle, incompleteTitle, exportFailed, exportSkipped,
+  reviewCounts, amountFirst, fileCounts, fileFinding, fileEnding, mixed, billFinding, billRest, doneTitle, incompleteTitle, exportFailed, exportSkipped,
 }) => {
   beforeEach(() => { state.locale = locale; });
 
@@ -427,6 +431,16 @@ outcome: not_done
       scenario: 'header and data counts before finding',
       summary: `${countedThenFinding}${locale === 'en' ? ' ' : ''}${countedThenFindingResult}\n${notSaved}`,
       expectedFinding: countedThenFindingResult,
+    },
+    ...reviewCounts.map(count => ({
+      scenario: `review tally ${count}`,
+      summary: `${count}\n${fileFinding}\n${fileEnding}`,
+      expectedFinding: fileFinding,
+    })),
+    {
+      scenario: 'amount before tally',
+      summary: `${amountFirst}\n${separateFinding}\n${fileEnding}`,
+      expectedFinding: amountFirst,
     },
     ...fileCounts.map(count => ({
       scenario: `filename tally ${count}`,

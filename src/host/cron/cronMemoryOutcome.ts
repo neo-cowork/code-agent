@@ -28,15 +28,22 @@ const CLAUSE_END = /(?<=[。！？；;])|(?<=[.!?])(?=\s|$)|\r?\n/;
 const CONTRAST = /,?\s*\b(?:but|however)\b[:,]?\s*|[，、]?\s*(?:但是|但|不过|然而)\s*/i;
 // Keep both the lead-in and the breakdown narrow so item names and amounts survive.
 const ENGLISH_ROW_TALLY = new RegExp(
-  /^(?:(?:bill|file) review complete:\s*)?(?:I (?:checked|reviewed) (?:the )?(?:bill|file) and\s+)?/.source
-  + /(?:(?:the )?(?:file|bill|[\w.-]+\.[a-z0-9]+)\s*)?(?:(?::|has|contains|found)\s*)?\d+\s+(?:rows?|lines?)(?:\s+in total)?/.source
+  // Summary labels, review acknowledgements and file subjects may precede the count.
+  /^(?:(?:(?:(?:bill|file) )?(?:review|check) complete|(?:review |check )?results?|summary):\s*)?/.source
+  + /(?:(?:I|we)\s+(?:(?:checked|reviewed) (?:the )?(?:bill|file) and\s+)?)?/.source
+  + /(?:(?:the )?(?:it|(?:csv |input )?file|csv|bill|report|spreadsheet|[\w.-]+\.[a-z0-9]+)\s*)?/.source
+  + /(?:(?::|has|contains|found)\s*)?\d+\s+(?:rows?|lines?)(?:\s+in total)?/.source
   + /(?:[,:—–(\s]+(?:(?:including|and|with|plus)\s+)?(?:\d+|one)\s+(?:header|expense\s+records?|(?:(?:header|data)\s+)?(?:rows?|lines?|records?|entries|charges?)))*\)?[.!]?$/.source,
   'i',
 );
 const CHINESE_ROW_TALLY = new RegExp(
-  /^(?:(?:结果摘要|账单(?:已核对|核对已?)完成)[:：]\s*)?(?:已读完|已读取)?(?:(?:账单)?文件|(?:账单\s*)?[\w.\p{Script=Han}-]+\.[a-zA-Z0-9]+)?/u.source
+  /^(?:(?:结果摘要|摘要|(?:账单|文件)?已?(?:核对|检查|读取)(?:结果|已?完成|完毕))[:：]\s*)?/.source
+  + /(?:已读完|已读取)?(?:(?:账单)?文件|(?:账单\s*)?[\w.\p{Script=Han}-]+\.[a-zA-Z0-9]+)?/u.source
   + /\s*(?:[，,:：]\s*)?(?:(?:共有?|有)\s*)?\d+\s*行/.source
-  + /(?:(?:[，,、+＋（(\s]+(?:(?:其中|包含|含|和|及)\s*)?|(?:其中|包含|含|和|及)\s*)(?:表头|(?:(?:表头|数据)\s*)?\d+\s*(?:行(?:表头|数据)?|表头|笔(?:账单|支出|消费|交易)?|条(?:消费|支出|账单|交易|数据)?记录|个(?:计费|消费|支出)?项目)))*[）)]?[。！]?$/.source,
+  + '(?:'
+  + /(?:[，,、+＋（(\s]+(?:(?:其中|包含|含|和|及)\s*)?|(?:其中|包含|含|和|及)\s*)/.source
+  + /(?:表头|(?:(?:表头|数据)\s*)?\d+\s*(?:行(?:表头|数据)?|表头|笔(?:账单|支出|消费|交易)?|条(?:消费|支出|账单|交易|数据)?记录|个(?:计费|消费|支出)?项目))/.source
+  + ')*[）)]?[。！]?$',
   'u',
 );
 
