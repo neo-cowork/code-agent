@@ -36,3 +36,14 @@ for (const language of ['zh', 'en'] as const) {
     });
   }
 }
+
+it('uses the registered service name and singular units in English', () => {
+  useAppStore.setState({ language: 'en' });
+  const capability = buildWorkbenchMcpRegistryItem({
+    kind: 'mcp', id: 'memory-kv', label: 'memory-kv', selected: false,
+    enabled: true, transport: 'in-process', status: 'connected', toolCount: 1, resourceCount: 1,
+  });
+  render(<WorkbenchCapabilitySheetLite isOpen capability={capability} runningActionKey={null}
+    onQuickAction={async () => undefined} onClose={() => undefined} />);
+  expect(screen.getByRole('dialog', { name: 'Memory store' }).textContent).toContain('1 tool / 1 resource ·');
+});

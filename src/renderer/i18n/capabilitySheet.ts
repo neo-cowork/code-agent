@@ -167,3 +167,23 @@ export const capabilitySheetEn = {
     expired: 'Authorization expired for {name}. Reconnect it or disable it to exclude it from this turn.',
   },
 };
+
+export const mcpTrustSummaryEn = {
+  authReauthorizeHint: 'Reconnect your account to continue',
+  authMaskedHint: 'Passwords and keys are never shown in plain text',
+  toolUnitOne: 'tool',
+  resourceUnitOne: 'resource',
+  toolUnit: 'tools',
+  resourceUnit: 'resources',
+  approvalNotice: 'Actions that may change data or reach the outside network still ask you first',
+};
+
+export const mcpTrustSummaryZh = {
+  authReauthorizeHint: '需要重新连接账号',
+  authMaskedHint: '密码和密钥不会以明文显示',
+  toolUnitOne: '工具',
+  resourceUnitOne: '资源',
+  toolUnit: '工具',
+  resourceUnit: '资源',
+  approvalNotice: '可能更改数据或访问外部网络的操作仍会先征求你的同意',
+};

@@ -204,7 +204,9 @@ export function getMcpTrustSummary(
     && Number.isFinite(server.toolCount)
     && Number.isFinite(server.resourceCount);
   if (hasLoadedCounts) {
-    parts.push(`${server.toolCount} ${labels.toolUnit} / ${server.resourceCount} ${labels.resourceUnit}`);
+    const tools = server.toolCount === 1 ? labels.toolUnitOne : labels.toolUnit;
+    const resources = server.resourceCount === 1 ? labels.resourceUnitOne : labels.resourceUnit;
+    parts.push(`${server.toolCount} ${tools} / ${server.resourceCount} ${resources}`);
   }
 
   parts.push(labels.approvalNotice);

@@ -5,6 +5,7 @@ import type { WorkbenchHistoryItem } from '../../hooks/useWorkbenchCapabilities'
 import { Modal } from '../primitives/Modal';
 import { Button } from '../primitives/Button';
 import { useI18n } from '../../hooks/useI18n';
+import { getRegisteredServiceName } from '../../utils/getRegisteredServiceName';
 import { getConnectorDeniedRecovery } from '../../utils/connectorDeniedRecovery';
 import { WorkbenchPill, type WorkbenchPillTone } from './WorkbenchPrimitives';
 import {
@@ -193,6 +194,9 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   const recovery = capability.kind === 'connector' && !capability.connected
     ? getConnectorDeniedRecovery(capability, t)
     : undefined;
+  const title = capability.kind === 'mcp' && capability.label === capability.id
+    ? getRegisteredServiceName(capability.id, [], t.settings.mcp.grid.registeredServiceNames)
+    : capability.label;
   const copy = t.connectorRecovery;
   const status = recovery
     ? { label: copy.denied, colorClass: 'text-badge-danger' }
@@ -207,7 +211,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={recovery?.name ?? capability.label}
+      title={recovery?.name ?? title}
       size="lg"
       className="ml-auto mr-0 h-full max-h-full rounded-none rounded-l-2xl border-r-0"
       headerIcon={getCapabilityIcon(capability)}
