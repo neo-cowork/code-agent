@@ -281,7 +281,9 @@ function getStatePresentation(
       return {
         badge: text.badges.unavailable,
         badgeClassName: 'bg-zinc-700 text-zinc-300',
-        detail: text.details.statusUnavailable,
+        detail: !status.stale && !status.connected && status.loopbackRedirectUriSupport === 'pending-verification'
+          ? text.details.signInReturnUnconfirmed
+          : text.details.statusUnavailable,
         actionLabel: '',
       };
   }

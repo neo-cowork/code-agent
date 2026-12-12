@@ -567,7 +567,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       focusPromptKindConnector: '连接器',
       closeFocusPrompt: '关闭提示',
       grid: {
-        title: '所有连接器',
+        title: '服务概览',
         description: '按服务来源和使用位置分区查看，已连接服务与待发现服务不再混在一起。',
         connectedSummaryPrefix: '已连接 ',
         connectedSummaryMiddle: ' / 共 ',
@@ -584,7 +584,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         sections: {
           saas: {
             title: '工作账号与在线服务',
-            description: '连接飞书、日历、会议等日常工作账号。',
+            description: '连接飞书、日历、会议、邮箱等日常工作账号。',
           },
           external: {
             title: '外部工具服务',
@@ -592,7 +592,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
             empty: '还没有添加外部工具服务。',
           },
           local: {
-            title: '本机能力与服务',
+            title: '这台电脑上的应用和工具',
             description: '使用这台电脑上的应用、文件、代码和桌面操作能力。',
             empty: '当前没有可用的本机能力。',
             computerUseTitle: '桌面操作',
@@ -601,6 +601,14 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
             title: '发现更多连接',
             description: '这里都是尚未连接的服务，点开卡片后再确认连接方式。',
           },
+        },
+        registeredServiceNames: {
+          'memory-kv': '记忆存储',
+          'code-index': '代码索引',
+          filesystem: '本机文件',
+          git: 'Git',
+          sqlite: 'SQLite',
+          docker: 'Docker',
         },
         riskLabels: {
           low: '低风险',
@@ -689,7 +697,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       },
       diagnostics: {
         title: '运行状态与本地桥接',
-        description: '这里用于排查连接、桥接和本机连接器状态，默认收起。',
+        description: '在这里检查连接、本地桥接和 Mac 应用的状态。',
         overview: '总览',
         connectedServers: '已连接服务器',
         availableTools: '可用工具',
@@ -697,8 +705,8 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       },
       protocol: {
         title: '协议说明',
-        description: 'MCP 的概念说明和自动连接行为。',
-        body: 'MCP (Model Context Protocol) 是一个开放协议，允许 AI 模型安全地访问外部工具和数据源。已配置的服务器会在应用启动时自动连接。云端配置支持热更新，无需重启应用。',
+        description: '了解外部工具服务何时会自动连接。',
+        body: 'Neo 启动时会连接部分已启用的外部工具服务，其他服务会在首次需要使用时连接。',
       },
       oauthConsent: {
         title: '授权 MCP 服务器',
