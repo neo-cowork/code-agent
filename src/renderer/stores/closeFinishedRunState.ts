@@ -20,7 +20,8 @@ export function closeFinishedRunState(sessionId: string): void {
   if (useAppStore.getState().isSessionProcessing(sessionId)) {
     useAppStore.getState().setSessionProcessing(sessionId, false);
   }
-  if (useAppStore.getState().sessionTaskProgress[sessionId]) {
+  const progress = useAppStore.getState().sessionTaskProgress[sessionId];
+  if (progress && progress.phase !== 'failed') {
     useAppStore.getState().setSessionTaskProgress(sessionId, null);
   }
 
