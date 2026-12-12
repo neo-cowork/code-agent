@@ -19,6 +19,7 @@ import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTa
 import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
 import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
 import { resolveBackgroundRunCompletion } from '../../../src/host/task/backgroundRunFinish';
+import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 
 vi.unmock('better-sqlite3');
 
@@ -668,5 +669,37 @@ describe('run terminal conclusion through the production event entry', () => {
     const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
     expect(row?.status).toBe('failed');
     expect(await terminalNotificationType()).toBe('task_failed');
+  });
+});
+
+describe('foreground Bash checks after removal', () => {
+  function afterRemoval(rm: string, check: string) {
+    return resolveRunTerminalConclusion([
+      userMessage('删除两个缓存文件'),
+      assistantMessage('', [{ id: 'remove', name: 'Bash', arguments: { command: `${rm} /tmp/a.tmp ~/Neo-dev/b.tmp` } }]),
+      toolMessage([{ toolCallId: 'remove', success: true, output: '' }]),
+      assistantMessage('', [{ id: 'check', name: 'Bash', arguments: { command: check } }]),
+      toolMessage([{ toolCallId: 'check', success: false, error: 'No such file or directory', metadata: { code: 'COMMAND_FAILED' } }]),
+      assistantMessage('两个缓存文件已删除。'),
+    ]);
+  }
+
+  it.each(['rm', 'rm -v'].flatMap((rm) => [
+      'ls -la /tmp/a.tmp ~/Neo-dev/b.tmp 2>&1',
+      'test -e ~/Neo-dev/b.tmp',
+      '[ -e ~/Neo-dev/b.tmp ]',
+      'stat -f %N ~/Neo-dev/b.tmp',
+    ].map((probe) => [rm, probe] as const)))('completes after %s then failed %s', (rm, probe) => {
+    expect(afterRemoval(rm, probe).status).toBe('completed');
+  });
+
+  it.each(['cp missing.txt archive/', 'ls -la $HOME/Neo-dev/b.tmp', 'stat ~/Neo-dev/b.tmp'])(
+    'keeps command_failed for unproven %s', (command) => {
+      expect(afterRemoval('rm', command)).toMatchObject({ status: 'error', detail: 'command_failed' });
+    },
+  );
+
+  it('keeps command_failed without earlier progress', () => {
+    expect(resolveRunTerminalConclusion(failedShellMessages())).toMatchObject({ status: 'error', detail: 'command_failed' });
   });
 });

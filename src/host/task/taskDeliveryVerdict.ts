@@ -50,6 +50,12 @@ function executeSuccessClearsFailure(toolName: string, command: unknown): boolea
   return !isBashToolName(toolName) || bashExecuteSuccessCounts(command);
 }
 
+// After execution progress, a missing file can be the expected result of a read-only check.
+function countsAsCommandFailure(toolName: string, command: unknown, result: ToolResult, executeSucceeded: boolean): boolean {
+  return isBashToolName(toolName) && result.metadata?.code === 'COMMAND_FAILED'
+    && (!executeSucceeded || bashExecuteSuccessCounts(command));
+}
+
 function isDeliverableProgressSuccess(
   toolName: string,
   command: unknown,
@@ -155,7 +161,7 @@ export function getTaskDeliveryFailure(
           planningWriteFailed = true;
         }
       } else if (deniedByUser) executeDeniedByUser = true;
-      else if (isBashToolName(toolName) && result.metadata?.code === 'COMMAND_FAILED') commandFailed = true;
+      else if (countsAsCommandFailure(toolName, call.arguments?.command, result, executeSucceeded)) commandFailed = true;
     }
   }
 
@@ -205,6 +211,7 @@ export function describeFailedCommand(
 ): string | undefined {
   const callsById = new Map<string, { name: string; arguments: Record<string, unknown> }>();
   const resolver = getToolResolver();
+  let executeSucceeded = false;
   let failed: { command: string; result: ToolResult } | undefined;
   for (const message of messages) {
     for (const call of message.toolCalls ?? []) {
@@ -214,9 +221,14 @@ export function describeFailedCommand(
       const call = callsById.get(result.toolCallId);
       if (!call) continue;
       if (result.success) {
-        if (!keepAfterLaterSuccess && resolver.getDefinition(call.name)?.permissionLevel === 'execute'
-          && executeSuccessClearsFailure(call.name, call.arguments.command)) failed = undefined;
-      } else if (isBashToolName(call.name) && result.metadata?.code === 'COMMAND_FAILED' && typeof call.arguments.command === 'string') {
+        if (result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false) continue;
+        if (resolver.getDefinition(call.name)?.permissionLevel === 'execute'
+          && executeSuccessClearsFailure(call.name, call.arguments.command)) {
+          executeSucceeded = true;
+          if (!keepAfterLaterSuccess) failed = undefined;
+        }
+      } else if (typeof call.arguments.command === 'string'
+        && countsAsCommandFailure(call.name, call.arguments.command, result, executeSucceeded)) {
         failed = { command: call.arguments.command, result };
       }
     }

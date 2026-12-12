@@ -555,6 +555,49 @@ describe('TaskManager background delivery verdict', () => {
 
   describe('structured helper outcome', () => {
     const MARKER = '__NEO_TASK_OUTCOME__';
+    const remove = { id: 'remove', name: 'Bash', command: 'rm /tmp/a.tmp ~/Neo-dev/b.tmp', success: true };
+    const missing = { id: 'check', name: 'Bash', command: 'ls -la /tmp/a.tmp ~/Neo-dev/b.tmp 2>&1', success: false, failedOutput: 'No such file or directory' };
+    const done = `${MARKER}{"status":"done"}\n两个缓存文件已删除。`;
+
+    it.each(['rm', 'rm -v'].flatMap((rm) => [
+      'ls -la /tmp/a.tmp ~/Neo-dev/b.tmp 2>&1',
+      'test -e ~/Neo-dev/b.tmp',
+      '[ -e ~/Neo-dev/b.tmp ]',
+      'stat -f %N ~/Neo-dev/b.tmp',
+    ].map((probe) => [rm, probe] as const)))('startBackgroundTask emits task_completed after %s then failed %s', async (rm, probe) => {
+      const event = await runBackgroundTask(messages({
+        calls: [{ ...remove, command: `${rm} /tmp/a.tmp ~/Neo-dev/b.tmp` }, { ...missing, command: probe }],
+        conclusion: done,
+      }));
+      expect(event.type).toBe('task_completed');
+      expect(event.data).toMatchObject({ conclusion: '两个缓存文件已删除。' });
+    });
+
+    it('keeps the real failed command in rawDetail when a later probe also fails', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [remove, { ...missing, id: 'copy', command: 'cp missing.txt archive/' }, missing],
+        conclusion: done,
+      }));
+      expect(event.type).toBe('task_error');
+      expect((event.data as EventData).rawDetail).toContain('cp missing.txt');
+      expect((event.data as EventData).rawDetail).not.toContain('ls -la');
+    });
+
+    it('keeps a lone failed probe as task_error', async () => {
+      const event = await runBackgroundTask(messages({ calls: [{ ...missing, command: 'cat missing.txt' }], conclusion: done }));
+      expect(event.type).toBe('task_error');
+    });
+
+    it('respects a failed helper marker after rm and a missing-file probe', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [remove, missing],
+        conclusion: `${MARKER}{"status":"failed","reason":"未完成"}\n未完成。`,
+      }));
+      expect(event.type).toBe('task_error');
+      expect(event.data).toMatchObject({ outcome: { status: 'failed' } });
+      expect((event.data as EventData).rawDetail).not.toContain('ls -la');
+    });
+
     const maskedCopy = (conclusion: string) => messages({
       calls: [
         { id: 'bash-1', name: 'Bash', success: false, command: 'cp missing-report.txt archive/', failedOutput: 'cp: missing-report.txt: No such file or directory' },
