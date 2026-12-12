@@ -20,7 +20,7 @@ Use this tool to:
 Parameters:
 - target (optional): 'screen' (default) or 'window'
 - windowName (optional): Name of window to capture (if target is 'window')
-- outputPath (optional): Where to save the screenshot
+- outputPath (optional): Omit unless the user explicitly requested a save path or filename
 - analyze (optional): Enable AI analysis (default: false). REQUIRED if you intend to verify what is on screen.
 - prompt (optional): Custom analysis prompt (default: describe content)
 
@@ -40,7 +40,7 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
       },
       outputPath: {
         type: 'string',
-        description: 'Path to save the screenshot (default: app data directory, outside the workspace)',
+        description: 'Omit unless the user explicitly requested a save path or filename',
       },
       region: {
         type: 'object',

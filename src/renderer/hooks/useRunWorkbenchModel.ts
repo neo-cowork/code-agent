@@ -58,6 +58,7 @@ import {
 } from '../utils/runWorkbenchProjection';
 import { buildWorkflowTimeline } from '../utils/workflowTimeline';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { stripPairedEmphasis } from '../utils/stripPairedEmphasis';
 import { backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from '../utils/agentFailureCopy';
 import { useDurableSwarmRunDetail } from './useDurableSwarmRunDetail';
 
@@ -405,7 +406,7 @@ function backgroundTaskResumeHint(
     };
   }
 
-  return task.summary && !isShellBackgroundTask(task) ? { hint: task.summary } : {};
+  return task.summary && !isShellBackgroundTask(task) ? { hint: stripPairedEmphasis(task.summary) } : {};
 }
 
 export function buildLedgerTaskRecords(

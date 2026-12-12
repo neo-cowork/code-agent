@@ -53,6 +53,12 @@ function getStringField(source: unknown, field: string): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+function getPreapprovalConfirmation(source: unknown): string | null | undefined {
+  if (!isRecord(source) || !Object.hasOwn(source, 'preapprovalConfirmation')) return undefined;
+  const value = source.preapprovalConfirmation;
+  return typeof value === 'string' || value === null ? value : undefined;
+}
+
 function getNumberField(source: unknown, field: string): number | undefined {
   if (!isRecord(source)) return undefined;
   const value = source[field];
@@ -334,7 +340,7 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
   },
   createJob: async (_ctx, payload) => {
     const input = getCreateCronJobPayload(payload);
-    const confirmation = getStringField(payload, 'preapprovalConfirmation');
+    const confirmation = getPreapprovalConfirmation(payload);
     const hasDraftRequest = isRecord(payload) && 'scheduleDraftRequest' in payload;
     const createJob = () => confirmation !== undefined || hasDraftRequest
       ? getCronService().createJob(input, confirmation ?? null)
@@ -355,7 +361,7 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
   updateJob: async (_ctx, payload) => {
     const cronService = getCronService();
     const { jobId, updates } = getUpdateCronJobRequest(payload);
-    const confirmation = getStringField(payload, 'preapprovalConfirmation');
+    const confirmation = getPreapprovalConfirmation(payload);
     return withPreapprovalReview(async () => {
       const job = confirmation === undefined
         ? await cronService.updateJob(jobId, updates)
