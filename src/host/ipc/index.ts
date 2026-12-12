@@ -2,6 +2,7 @@
 // IPC Module - 统一注册所有 IPC handlers
 // ============================================================================
 
+import { registerCloudQueueHandlers } from './cloudQueue.ipc';
 import { app, type IpcMain, type AppWindow } from '../platform';
 import type { ConfigService } from '../services';
 import type { PlanningService } from '../planning';
@@ -225,6 +226,7 @@ export function setupAllIpcHandlers(ipcMain: IpcMain, deps: IpcDependencies): vo
   // Background task handlers (后台任务)
   registerBackgroundHandlers(getMainWindow);
   registerBackgroundTaskLedgerHandlers(ipcMain);
+  registerCloudQueueHandlers(ipcMain);
   registerQueuedInputHandlers(ipcMain, {
     onEnqueued: deps.onQueuedInputEnqueued,
     hasActiveRun: (sessionId) => getApplicationRunRegistry().hasSession(sessionId),
