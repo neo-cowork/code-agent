@@ -147,7 +147,7 @@ export function CronMailboxDigestFields({ draft, runsOn, setField }: Props) {
 
               {scopePreview && (
                 <p
-                  className="rounded-md bg-indigo-500/5 px-2.5 py-1.5 text-xs text-zinc-300"
+                  className="shrink-0 rounded-md bg-indigo-500/5 px-2.5 py-1.5 text-xs text-zinc-300"
                   data-testid="cron-mailbox-digest-scope"
                 >
                   {scopePreview}
