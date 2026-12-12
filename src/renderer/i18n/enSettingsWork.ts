@@ -149,6 +149,7 @@ export const enSettingsWork = {
         hiddenPrefix: '',
         hiddenSuffix: ' more risks are hidden.',
       },
+      shellLabels: { tauri: 'Desktop app', desktop: 'Desktop app', web: 'Web' },
     },
     automation: {
       description: 'Scheduled tasks (Cron): list registered jobs, review runtime status, and create or edit jobs through the editor.',
