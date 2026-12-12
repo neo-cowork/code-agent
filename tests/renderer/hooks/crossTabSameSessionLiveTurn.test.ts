@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, Session } from '../../../src/shared/contract';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import ipcService from '../../../src/renderer/services/ipcService';
 import type { AgentEffectsProps } from '../../../src/renderer/hooks/agent/useAgentEffects';
 import { useConversationStreamEffects } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
 import { useSessionLifecycleEffects } from '../../../src/renderer/hooks/agent/effects/useSessionLifecycleEffects';
@@ -44,7 +45,7 @@ function installBridge(): void {
   });
 }
 
-function baseSession(overrides: Partial<Session> = {}): Session {
+function baseSession(overrides: Record<string, unknown> = {}): Session {
   return {
     id: SESSION_ID,
     title: 'Paper boat has arrived',
@@ -180,7 +181,11 @@ describe('N-FIX-CROSS-TAB-SAME-SESSION-STALE-REPLAY: peer tab live turn sync wit
 
   it('keeps the finished old reply completed during pre-turn running signals, then lights Turn 2 on mirrored user message and streams reply idempotently', async () => {
     const { bindInitializedSessionBroadcasts } = await import('../../../src/renderer/stores/sessionStoreBroadcasts');
-    await bindInitializedSessionBroadcasts((s) => ({ ...s, messageCount: s.messageCount ?? 0 }));
+    await bindInitializedSessionBroadcasts((s) => ({
+      ...s,
+      messageCount: s.messageCount ?? 0,
+      turnCount: s.turnCount ?? 0,
+    }));
     const props = makeEffectsProps();
     renderHook(() => {
       useConversationStreamEffects(props);
@@ -304,37 +309,37 @@ describe('N-FIX-CROSS-TAB-SAME-SESSION-STALE-REPLAY: peer tab live turn sync wit
     expect(projection.activeTurnIndex).toBe(-1);
   });
 
-  it('keeps finished old reply completed if a preflight snapshot reload returns activeRun:true before prePersistUserMessage lands', async () => {
-    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
-      if (action === 'list') return { success: true, data: [baseSession()] };
-      if (action === 'load') {
-        return {
-          success: true,
-          data: baseSession({
-            activeRun: true,
-            status: 'running',
-            updatedAt: 260,
-            messages: finishedTurnMessages(),
-            todos: [],
-          }),
-        };
-      }
-      if (action === 'getSessionTasks') return { success: true, data: [] };
-      return { success: true, data: null };
+  it('defers sequence_gap snapshot reload past pre-persist task_start until the persisted user message arrives', () => {
+    const snapshotSignals: Array<{ watermark: number; reason: string }> = [];
+    const unsubSnapshot = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, (signal) => {
+      snapshotSignals.push({ watermark: signal.watermark, reason: signal.reason });
+    });
+    const props = makeEffectsProps();
+    renderHook(() => {
+      useConversationStreamEffects(props);
+      useSessionLifecycleEffects(props);
     });
 
-    await act(async () => {
-      await useSessionStore.getState().switchSession(SESSION_ID, { force: true });
-    });
+    // Turn 1 finished at seq=1; a post-turn background hook consumed seq=2 on the server.
+    emitAgentEvent({ type: 'agent_complete', data: null });
+    seq = 2; // next emitAgentEvent sends seq=3 (gap!)
 
+    // Pre-persist task_start arrives at seq=3: must NOT trigger AGENT_STREAM_SNAPSHOT_REQUIRED yet
+    emitAgentEvent({
+      type: 'task_start',
+      data: { taskId: 'task-gap', prompt: 'Next turn', sessionId: SESSION_ID, clientMessageId: 'u-gap' },
+    });
+    expect(snapshotSignals).toEqual([]);
     expect(isSessionTurnActiveNow(SESSION_ID)).toBe(false);
-    const projection = projectTurns(
-      useSessionStore.getState().messages,
-      SESSION_ID,
-      isSessionTurnActiveNow(SESSION_ID),
-    );
-    expect(projection.turns).toHaveLength(1);
-    expect(projection.turns[0].status).toBe('completed');
-    expect(projection.activeTurnIndex).toBe(-1);
+
+    // Persisted user message arrives at seq=4: now snapshot reload fires AND Turn 2 lights cleanly
+    emitAgentEvent({
+      type: 'message',
+      data: { id: 'u-gap', role: 'user', content: 'Next turn', timestamp: 500 },
+    });
+    expect(snapshotSignals).toEqual([{ watermark: 4, reason: 'sequence_gap' }]);
+    expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+
+    unsubSnapshot?.();
   });
 });

@@ -1,9 +1,5 @@
-import type { Message, SessionStatus } from '@shared/contract';
+import type { SessionStatus } from '@shared/contract';
 import { isSessionActiveForStreamRecovery } from '../utils/streamRecoveryMessage';
-import {
-  messagesEndWithCompletedAssistantTurn,
-  openSessionAwaitingForeignNewTurn,
-} from './foreignTurnLiveStateGuard';
 
 interface ContinueProjection {
   mode: string;
@@ -31,24 +27,13 @@ export function runningBroadcastLightsTurn(input: {
   return incoming > (input.previous?.updatedAt ?? 0);
 }
 
-/** activeRun on a continuable park or pre-persist foreign preflight is not a visible live turn yet. */
+/** activeRun on a continuable park is a registry residue, not a live turn. */
 export function recoveryLoadLightsTurn(session: {
-  id?: string;
   activeRun?: boolean;
   status?: SessionStatus;
   durableResume?: ContinueProjection;
-  messages?: readonly Message[];
 }): boolean {
-  if (!isSessionActiveForStreamRecovery(session) || isContinuablePark(session.durableResume)) {
-    return false;
-  }
-  if (session.id && openSessionAwaitingForeignNewTurn(session.id, session)) {
-    return false;
-  }
-  if (!session.id && session.messages && messagesEndWithCompletedAssistantTurn(session.messages)) {
-    return false;
-  }
-  return true;
+  return isSessionActiveForStreamRecovery(session) && !isContinuablePark(session.durableResume);
 }
 
 export function runtimeStatusCountsAsRunning(

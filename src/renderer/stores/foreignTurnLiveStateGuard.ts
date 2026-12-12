@@ -38,7 +38,7 @@ function isEmptyAssistantDraft(message: Message): boolean {
     && !message.metadata?.envAssist;
 }
 
-export function messagesEndWithCompletedAssistantTurn(messages: readonly Message[]): boolean {
+function messagesEndWithCompletedAssistantTurn(messages: readonly Message[]): boolean {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const msg = messages[index];
     if (msg.visibility === 'rewound' || msg.role === 'tool') continue;
