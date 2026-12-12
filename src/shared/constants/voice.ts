@@ -200,6 +200,12 @@ export const VOICE_INTERRUPT_SUBSTANTIVE_SPEECH_MS = 700;
 export const VOICE_FALSE_INTERRUPTION_TIMEOUT_MS = 2_000;
 
 /**
+ * 反悔窗从用户停口才起算；上游漏发 speech_stopped 时，hold 最多停这么久就恢复，
+ * 免得旧回答一直停着。按一句长追问留足余量。
+ */
+export const VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS = 15_000;
+
+/**
  * 插话判官（Jev）等待上限。判官判的时候助手播放已在 renderer 暂停，等太久用户会以为卡了；
  * 超时就按规则层结论走。实测单次 200–400ms，冷启动 1.2–1.5s。
  */

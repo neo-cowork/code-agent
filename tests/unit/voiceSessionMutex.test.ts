@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
 import { isVoiceInputMessage, type Message } from '../../src/shared/contract/message';
 import type { VoiceEvent, VoiceTransport, VoiceWorkItem } from '../../src/shared/contract/voice';
-import { QWEN_OMNI_REALTIME_MODEL, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_FALSE_INTERRUPTION_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_TRANSCRIPT_MERGE_WINDOW_MS, VOICE_WS_CLOSE_TERMINAL, VOICE_MILESTONE_FIRST_DELAY_MS, VOICE_MILESTONE_MAX_PER_WORK_ITEM, VOICE_MILESTONE_MIN_INTERVAL_MS, VOICE_MILESTONE_STALE_MS } from '../../src/shared/constants/voice';
+import { QWEN_OMNI_REALTIME_MODEL, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS, VOICE_FALSE_INTERRUPTION_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_TRANSCRIPT_MERGE_WINDOW_MS, VOICE_WS_CLOSE_TERMINAL, VOICE_MILESTONE_FIRST_DELAY_MS, VOICE_MILESTONE_MAX_PER_WORK_ITEM, VOICE_MILESTONE_MIN_INTERVAL_MS, VOICE_MILESTONE_STALE_MS } from '../../src/shared/constants/voice';
 
 const vocabulary = vi.hoisted(() => ({ block: '' }));
 const voiceJudge = vi.hoisted(() => ({
@@ -806,6 +806,8 @@ describe('voiceSessionService 互斥与挂断', () => {
         text: '等一下',
         done: false,
       });
+      // 反悔窗从停口算起：这里用户说完「等一下」就不出声了。
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-false-interruption', durationMs: 600 });
 
       expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
       await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_TIMEOUT_MS - 1);
@@ -818,6 +820,80 @@ describe('voiceSessionService 互斥与挂断', () => {
       expect(voiceLogger.info).toHaveBeenCalledWith(
         'voice interrupt delayed discard revoked',
         expect.objectContaining({ layer: 'false_interruption', reason: 'silence_timeout' }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('partial 先 hold 时用户还在说：反悔窗不计时，说完给出 final 就确认打断并回应（真机：追问没说完助手就接回原话）', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-still-speaking');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-still-speaking';
+
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-still-speaking' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-still-speaking' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback',
+        candidateId: 'turn-still-speaking',
+        playing: true,
+        playedMs: 1_800,
+        queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-still-speaking', text: '等一下', done: false });
+      expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
+
+      // 一句长追问说了 3 秒多，超过反悔窗，期间没有 speech.stopped。
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_TIMEOUT_MS + 1_500);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'turn-still-speaking', durationMs: 3_500 });
+      lastOnEvent?.({
+        type: 'user.transcript',
+        candidateId: 'turn-still-speaking',
+        text: '等一下，你刚才说的那个指标是什么意思？',
+        done: true,
+      });
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_TIMEOUT_MS);
+
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+      expect(client.sent.some((raw) => raw.includes('interrupt.confirm'))).toBe(true);
+      expect(respondMock).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hold 后上游一直没发 speech.stopped：最多停到上限就恢复旧回答，不会一直停着', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-max-hold');
+      upstreamResponding = true;
+      interruptResponseId = 'resp-max-hold';
+
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-max-hold' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'turn-max-hold' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback',
+        candidateId: 'turn-max-hold',
+        playing: true,
+        playedMs: 1_800,
+        queuedMs: 8_000,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'turn-max-hold', text: '等一下', done: false });
+      expect(client.sent.some((raw) => raw.includes('"action":"hold"'))).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS - 1);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.sent.some((raw) => raw.includes('interrupt.revoke'))).toBe(true);
+      expect(voiceLogger.info).toHaveBeenCalledWith(
+        'voice interrupt delayed discard revoked',
+        expect.objectContaining({ reason: 'max_hold_without_speech_stopped' }),
       );
     } finally {
       vi.useRealTimers();
