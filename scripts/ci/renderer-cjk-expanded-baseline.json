@@ -111,7 +111,6 @@
     "src/renderer/utils/mcpRecovery.ts": 5,
     "src/renderer/utils/openSessionReplayEvidence.ts": 9,
     "src/renderer/utils/osNotification.ts": 6,
-    "src/renderer/utils/platform.ts": 2,
     "src/renderer/utils/rendererBundleActivation.ts": 8,
     "src/renderer/utils/runWorkbenchProjection.ts": 27,
     "src/renderer/utils/sessionPresentation.ts": 8,
