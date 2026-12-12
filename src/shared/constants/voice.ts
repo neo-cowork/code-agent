@@ -206,6 +206,15 @@ export const VOICE_FALSE_INTERRUPTION_TIMEOUT_MS = 2_000;
 export const VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS = 15_000;
 
 /**
+ * 有人插话时先把助手播放压到这个音量，不停播；Host 判出是打断（hold）才真停。
+ * 电视、跟家人说话这类不冲助手来的声音，判官要 1.5～2 秒才落定，停播会留下一段空白（2026-12-12 林晨拍板改压低）。
+ */
+export const VOICE_INTERJECTION_DUCK_GAIN = 0.25;
+
+/** 压低/恢复音量的过渡时间常数（秒），避免音量突变出爆音。 */
+export const VOICE_INTERJECTION_DUCK_TIME_CONSTANT_S = 0.05;
+
+/**
  * 插话判官（Jev）等待上限。判官判的时候助手播放已在 renderer 暂停，等太久用户会以为卡了；
  * 超时就按规则层结论走。实测单次 200–400ms，冷启动 1.2–1.5s。
  */
