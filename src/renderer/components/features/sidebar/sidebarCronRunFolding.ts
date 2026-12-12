@@ -1,5 +1,12 @@
 import { MAILBOX_FORWARD } from '@shared/constants';
+import type { CronJobExecution } from '@shared/contract';
+import type { SessionOriginKind, SessionType } from '@shared/contract/session';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import type { CronTaskRunAggregate } from '../../../hooks/useCronRunGroups';
+import { languages, type Language } from '../../../i18n';
+import type { SessionStatusPresentation } from '../../../utils/sessionPresentation';
+import { getLatestExecutionStatus, isPermissionDeniedExecution } from '../cron/types';
 
 interface SidebarCronRunSession {
   id: string;
@@ -118,4 +125,141 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
     for (const run of older) rows.push({ session: run, indented: true });
   }
   return rows;
+}
+
+export interface CronExecutionLookupState {
+  /** host 按会话查到的「这次运行自己」的执行记录（cronStore.executionsBySessionId；null = 查过、没有）。 */
+  executionsBySessionId?: Record<string, CronJobExecution | null | undefined>;
+  latestExecutions?: Record<string, CronJobExecution | null | undefined>;
+  recentExecutions?: readonly CronJobExecution[];
+  executionsByJobId?: Record<string, readonly CronJobExecution[] | undefined>;
+}
+
+export function findCronExecutionForSidebarSession(
+  session: {
+    id: string;
+    type?: SessionType;
+    sourceRunId?: string;
+    origin?: {
+      kind?: SessionOriginKind;
+      id?: string;
+      metadata?: Record<string, unknown>;
+    };
+  },
+  cronState?: CronExecutionLookupState,
+): CronJobExecution | undefined {
+  const isAutomated =
+    session.origin?.kind === 'cron' ||
+    session.origin?.kind === 'heartbeat' ||
+    session.type === 'schedule' ||
+    session.type === 'heartbeat';
+  if (!cronState || !isAutomated) {
+    return undefined;
+  }
+  const cronJobId =
+    session.origin?.kind === 'cron' || session.origin?.kind === 'heartbeat'
+      ? session.origin.id?.trim() || undefined
+      : undefined;
+  const own = cronState.executionsBySessionId?.[session.id];
+  // 按会话查到、已收尾的这次运行自己的记录就是答案，不用再翻各任务的缓存。
+  if (own && isSettledExecution(own) && isOwnRunExecution(own, session)) return own;
+  const latest = cronJobId ? cronState.latestExecutions?.[cronJobId] : undefined;
+  const history = cronJobId ? cronState.executionsByJobId?.[cronJobId] : undefined;
+  const candidates: CronJobExecution[] = [];
+  if (own) candidates.push(own);
+  if (latest) candidates.push(latest);
+  if (cronState.recentExecutions?.length) {
+    for (const item of cronState.recentExecutions) candidates.push(item);
+  }
+  if (history?.length) {
+    for (const item of history) candidates.push(item);
+  }
+  if (!cronJobId) {
+    for (const item of Object.values(cronState.latestExecutions ?? {})) {
+      if (item) candidates.push(item);
+    }
+    for (const items of Object.values(cronState.executionsByJobId ?? {})) {
+      if (items?.length) {
+        for (const item of items) candidates.push(item);
+      }
+    }
+  }
+  const ownRuns = candidates.filter((execution) => isOwnRunExecution(execution, session));
+  // 同一次运行可能同时躺在几份缓存里：先认已收尾的那份，别让停在 running 的旧快照盖住落定结果。
+  return ownRuns.find(isSettledExecution) ?? ownRuns[0];
+}
+
+function isSettledExecution(execution: CronJobExecution): boolean {
+  return execution.status !== 'running' && execution.status !== 'pending';
+}
+
+/**
+ * 只认这次运行自己的记录：按 sessionId，或按会话记下的 sourceRunId（还没绑定会话的 running/pending
+ * 占位快照不认）。同一任务别的运行（例如最近一次）绝不顶替。
+ */
+function isOwnRunExecution(execution: CronJobExecution, session: { id: string; sourceRunId?: string }): boolean {
+  return execution.sessionId === session.id || (
+    Boolean(session.sourceRunId) &&
+    execution.id === session.sourceRunId &&
+    isSettledExecution(execution) &&
+    !execution.sessionId
+  );
+}
+
+export function getSidebarCronRunStatusLabel(args: {
+  status: SessionStatusPresentation;
+  cronExecution?: CronJobExecution | null;
+  language?: Language;
+}):
+  | {
+      testId:
+        | 'sidebar-cron-permission-denied'
+        | 'sidebar-cron-run-incomplete'
+        | 'sidebar-cron-run-skipped'
+        | 'sidebar-cron-run-completed';
+      label: string;
+      className: string;
+    }
+  | undefined {
+  const { status, cronExecution, language } = args;
+  const pack = languages[language ?? 'zh'];
+  if (cronExecution) {
+    const verdict = getLatestExecutionStatus(cronExecution, pack.cronCenter, pack.cronWakeCadence);
+    if (isPermissionDeniedExecution(cronExecution)) {
+      return {
+        testId: 'sidebar-cron-permission-denied',
+        label: verdict.label,
+        className: verdict.className,
+      };
+    }
+    if (readWakeSkipFromResult(cronExecution.result)) {
+      return status.showBadge
+        ? {
+            testId: 'sidebar-cron-run-skipped',
+            label: verdict.label,
+            className: verdict.className,
+          }
+        : undefined;
+    }
+    if (cronExecution.status === 'completed' && cronExecution.runsOn !== 'cloud' && isIncompleteCronResult(cronExecution.result)) {
+      return {
+        testId: 'sidebar-cron-run-incomplete',
+        label: verdict.label,
+        className: verdict.className,
+      };
+    }
+    if (cronExecution.status !== 'completed') {
+      return undefined;
+    }
+    if (status.kind === 'done' && status.showBadge) {
+      return {
+        testId: 'sidebar-cron-run-completed',
+        label: verdict.label,
+        className: verdict.className,
+      };
+    }
+    return undefined;
+  }
+  // 没对上这次运行自己的执行记录（冷启动缓存未命中、记录已清理）：不给绿色完成，留空。
+  return undefined;
 }

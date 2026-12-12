@@ -8,6 +8,7 @@ import { Textarea } from '../../primitives/Textarea';
 import { useI18n } from '../../../hooks/useI18n';
 import type { CronJobDraft } from './types';
 import { CronPersonalSkillFields } from './CronPersonalSkillFields';
+import { CronMailboxDigestFields } from './CronMailboxDigestFields';
 import { CronWorkingFolderRow } from './CronWorkingFolderRow';
 
 interface CronAgentActionFieldsProps {
@@ -76,6 +77,7 @@ export const CronAgentActionFields: React.FC<CronAgentActionFieldsProps> = ({ dr
         />
       </FormField>
       <CronPersonalSkillFields draft={draft} runsOn={draft.runsOn} setField={setField} />
+      <CronMailboxDigestFields draft={draft} runsOn={draft.runsOn} setField={setField} />
       <CronWorkingFolderRow
         runsOn={draft.runsOn}
         locationLocked={isEditing}

@@ -18,6 +18,7 @@ import { isSessionNotAccessibleError } from './sessionAccessRetry';
 import type { AgentRunOptions } from '../../research/types';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
+import { releaseFailedChildWithoutWake } from '../../session/backgroundSettlementHold';
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
 import { moveWithheldCompletionNotice, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
@@ -27,6 +28,8 @@ import { QueuedInputRepository } from '../core/repositories/QueuedInputRepositor
 import { getAuthService } from '../auth/authService';
 import { getSessionManager, type SessionWithMessages } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
+import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
+import { isBrowserTakeoverParkCurrent } from './browserTakeoverTaskHandoff';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
 import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
@@ -379,6 +382,7 @@ export function createForegroundWake(
     } else {
       if (existing) {
         dropPending(existing);
+        releaseFailedChildWithoutWake(existing.task.sessionId, existing.task.id);
         moveWithheldCompletionNotice(existing.task.id, task.id);
       }
       pending = resumedPending ?? {
@@ -555,6 +559,18 @@ export function createForegroundWake(
       logger: dependencies.logger,
       whenAgentEventsSettled: () => manager.whenAgentEventsSettled?.(sessionId) ?? Promise.resolve(),
     });
+    if (task.browserTakeoverWaiting) {
+      takeWithheldCompletionNoticeMarks(sessionId, task.id);
+      if (!task.browserTakeoverServiceKey || !isBrowserTakeoverParkCurrent(sessionId, task.browserTakeoverServiceKey)) return;
+      await manager.deliverForegroundReply(sessionId, {
+        id: `session-browser-takeover-${task.id}`,
+        role: 'assistant',
+        content: BROWSER_TAKEOVER_TASK_COPY[resolveSessionTaskResultLocale()].reason,
+        timestamp: Date.now(),
+        ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+      });
+      return;
+    }
     if (status === 'cancelled') {
       if (pending) dropPending(pending);
       dependencies.logger.info('Foreground wake skipped: task cancelled', { sessionId, taskId: task.id });
@@ -763,7 +779,7 @@ export function createForegroundWake(
       });
       try {
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)));
+          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)), status === 'failed', task.id);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
@@ -806,7 +822,12 @@ export function createForegroundWake(
     } finally {
       if (pending) dropPending(pending);
       // A pending wake for this same task still owns the banner; every other exit ends it here.
-      if (pendingBySession.get(sessionId)?.task.id !== task.id) await settleWithheldNotice(noticeReason);
+      if (pendingBySession.get(sessionId)?.task.id !== task.id) {
+        if (!turnRan || noticeReason === 'wake_fixed_reply' || noticeReason === 'wake_failed') {
+          releaseFailedChildWithoutWake(sessionId, task.id);
+        }
+        await settleWithheldNotice(noticeReason);
+      }
       inFlightSessions.delete(sessionId);
       // 只有真跑过唤醒轮才补投在途期间攒下的那次；推迟/跳过的路径补投会自旋
       if (turnRan) flushPending(sessionId);

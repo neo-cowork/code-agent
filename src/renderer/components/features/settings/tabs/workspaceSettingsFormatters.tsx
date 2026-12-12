@@ -90,11 +90,14 @@ export function buildRecentRows(currentDir: string | null, recent: string[]): Re
   return Array.from(dedup.values());
 }
 
-export function buildConfigScopeTiles(summary: ConfigScopeSummary | null): ConfigScopeTile[] {
+export function buildConfigScopeTiles(
+  summary: ConfigScopeSummary | null,
+  scopeLayers: WorkspaceSettingsText['scopeLayers'] = zh.settings.workspace.scopeLayers,
+): ConfigScopeTile[] {
   if (!summary) return [];
   return summary.layers.map((layer) => ({
     id: layer.id,
-    label: layer.label,
+    label: scopeLayerLabel(layer.id, scopeLayers),
     value: `${layer.activeCount}/${layer.items.length}`,
     caption: formatPathForDisplay(layer.pathLabel),
     warningCount: layer.warningCount,

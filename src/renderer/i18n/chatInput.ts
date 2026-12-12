@@ -1,7 +1,7 @@
-import { PARKED_APPROVAL_ENTRY_PATH } from '@shared/parkedApprovalLocation';
 // ============================================================================
 
 import { outcomeWordsZh } from './outcomeWords';
+import { scheduleConfirmEn, scheduleConfirmZh } from './scheduleConfirm';
 import { turnFeedbackWhyEn, turnFeedbackWhyZh } from './turnFeedbackWhy';
 import { evalBridgeEn, evalBridgeZh } from './evalBridge';
 import { wakeRationaleEn, wakeRationaleZh } from './wakeRationale';
@@ -21,6 +21,7 @@ export const chatInputZh = {
   ...turnFeedbackWhyZh,
   ...wakeRationaleZh,
   ...durableStoppedZh,
+  ...scheduleConfirmZh,
   ...neoContinuationZh,
   chatInput: {
     stepLimitContinue: '继续',
@@ -126,37 +127,6 @@ export const chatInputZh = {
     handoffPlaceholder: '例如：读取结果会话，判断是否达标；若达标继续下一阶段，若未达标给出 follow-up。',
     switchTemplate: '换模板',
     createAction: '创建定时任务',
-  },
-  scheduleConfirm: {
-    title: '确认定时任务',
-    description: '创建前先核对任务会检查什么、何时运行，以及结果送到哪里。',
-    what: '检查什么',
-    when: '什么时候',
-    notifyWhen: '什么变化值得通知',
-    result: '结果送到哪里',
-    fallbackWhat: '按任务描述执行并整理结果',
-    fallbackNotifyWhen: '任务完成或发现异常时通知',
-    reviewInbox: PARKED_APPROVAL_ENTRY_PATH,
-    confirm: '确认创建',
-    cancel: '取消',
-    edit: '编辑',
-    saveEdit: '保存',
-    cancelEdit: '不改了',
-    whenKeep: '保持当前时间',
-    freqDaily: '每天',
-    freqWeekdays: '工作日',
-    freqWeekly: '每周',
-    freqHourly: '每隔几小时',
-    freqOnce: '只跑一次',
-    timeLabel: '时间',
-    hourLabel: '小时',
-    minuteLabel: '分钟',
-    weekdayLabel: '星期几',
-    intervalHoursLabel: '间隔（小时）',
-    onceAtLabel: '执行时间',
-    dateLabel: '日期',
-    weekdays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
-    notifyEditPlaceholder: '留空 = 每次运行都通知',
   },
   abilityMenu: {
     summaryFallback: '能力',
@@ -433,6 +403,7 @@ export const chatInputZh = {
     loopDurableUnavailable: '可恢复循环的账本还没就绪，这次没有启动。请稍后重试，或加 --ephemeral。',
   },
   waitingInputTray: {
+    cloudQueue: '云端排队中（第 {n} 位），轮到会自动开始',
     title: '排队中 · {count}',
     collapse: '收起',
     expand: '展开',
@@ -519,6 +490,7 @@ export const chatInputEn: typeof chatInputZh = {
   ...turnFeedbackWhyEn,
   ...wakeRationaleEn,
   ...durableStoppedEn,
+  ...scheduleConfirmEn,
   ...neoContinuationEn,
   chatInput: {
     stepLimitContinue: 'Continue',
@@ -621,37 +593,6 @@ export const chatInputEn: typeof chatInputZh = {
     handoffPlaceholder: 'e.g. Read the result session and judge whether it meets the bar; if yes continue to the next stage, if not give follow-ups.',
     switchTemplate: 'Switch template',
     createAction: 'Create scheduled task',
-  },
-  scheduleConfirm: {
-    title: 'Confirm scheduled task',
-    description: 'Before creating it, check what it will inspect, when it will run, and where the result goes.',
-    what: 'What will be checked',
-    when: 'When',
-    notifyWhen: 'What change is worth notifying',
-    result: 'Where the result goes',
-    fallbackWhat: 'Follow the task description and organize the result',
-    fallbackNotifyWhen: 'Notify when the task finishes or finds something unusual',
-    reviewInbox: 'Automations → Run history',
-    confirm: 'Confirm',
-    cancel: 'Cancel',
-    edit: 'Edit',
-    saveEdit: 'Save',
-    cancelEdit: 'Discard',
-    whenKeep: 'Keep current time',
-    freqDaily: 'Daily',
-    freqWeekdays: 'Weekdays',
-    freqWeekly: 'Weekly',
-    freqHourly: 'Every N hours',
-    freqOnce: 'Once',
-    timeLabel: 'Time',
-    hourLabel: 'Hour',
-    minuteLabel: 'Minute',
-    weekdayLabel: 'Weekday',
-    intervalHoursLabel: 'Interval (hours)',
-    onceAtLabel: 'Run at',
-    dateLabel: 'Date',
-    weekdays: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
-    notifyEditPlaceholder: 'Leave empty to notify on every run',
   },
   abilityMenu: {
     summaryFallback: 'Ability',
@@ -928,6 +869,7 @@ export const chatInputEn: typeof chatInputZh = {
     loopDurableUnavailable: 'The recoverable-loop ledger is not ready. Try again in a moment, or pass --ephemeral.',
   },
   waitingInputTray: {
+    cloudQueue: 'Queued in the cloud (position {n}) — starts automatically when its turn comes',
     title: 'Lined up · {count}',
     collapse: 'Collapse',
     expand: 'Expand',

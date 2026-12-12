@@ -1,3 +1,4 @@
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../src/shared/constants';
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
@@ -133,6 +134,22 @@ describe('buildDurableSubagentViews', () => {
 });
 
 describe('buildLedgerTaskRecords', () => {
+  it('projects a parked browser as user action in tasks and members, then displays claim or failure', () => {
+    const task = makeLedgerTask({
+      id: 'portal', source: 'session_command_center', sessionId: 'session-1', title: 'Check purchase orders',
+      status: 'failed', failure: { reason: BACKGROUND_TASK_BROWSER_TAKEOVER, message: 'Waiting to sign in' },
+    });
+    const [record] = buildLedgerTaskRecords([task], 'session-1', 'en');
+    expect(record).toMatchObject({ status: 'user_action', resumeHint: 'The browser is yours — finish there, then press Continue' });
+    expect(record.failed).toBeUndefined();
+    expect(record.failureNextStep).toBeUndefined();
+    expect(buildAgentRows({ members: [], nodes: [], tasks: [task] })[0])
+      .toMatchObject({ status: 'waiting', outcomeKey: 'waiting-user-action', stoppable: false });
+    expect(buildLedgerTaskRecords([{ ...task, status: 'completed', failure: undefined }], 'session-1', 'en')[0].status).toBe('completed');
+    expect(buildLedgerTaskRecords([{ ...task, failure: { message: 'Connection refused' } }], 'session-1', 'en')[0])
+      .toMatchObject({ status: 'blocked', failed: true });
+  });
+
   it('uses one localized helper title across the task overview and member bar', () => {
     const task = makeLedgerTask({
       id: 'helper', source: 'session_command_center', sessionId: 'session-1',

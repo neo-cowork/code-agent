@@ -67,16 +67,122 @@ export function resolveChannelReplyLimit(configured: unknown): number {
     : CHANNEL_REPLY_CHAR_LIMIT_DEFAULT;
 }
 
-/** 单行 Markdown 标题段：trimmed 后只有一行且以 1–6 个 # 加空白起头 */
+/**
+ * 单行标题段：trimmed 后只有一行，是 1–6 个 # 加空白起头的 Markdown 标题，或短小且不含
+ * 子句/句末标点的单行纯加粗标题（行尾可带可选冒号）。超长加粗行或含逗号、分号的加粗行算正文。
+ */
 function isHeadingOnlyParagraph(paragraph: string): boolean {
   const trimmed = paragraph.trim();
-  return !trimmed.includes('\n') && /^#{1,6}\s/.test(trimmed);
+  if (trimmed.includes('\n')) return false;
+  return isMarkdownHeading(trimmed) || boldHeadingInner(trimmed) !== undefined;
+}
+
+/** 1–6 个 # 加空白起头的 Markdown 标题行 */
+function isMarkdownHeading(line: string): boolean {
+  return /^#{1,6}\s/.test(line);
+}
+
+/**
+ * 整行是一对 `**…**` / `__…__` 包住的加粗行时返回里面的文字（收尾的冒号去掉，在标记
+ * 里面还是外面都一样）：内部有可见文字，且不再含同一种定界符——`**A** and **B**`、
+ * `**Update** — three items` 这类夹着正文的行不算。
+ */
+function boldOnlyInner(line: string): string | undefined {
+  const marked = line.replace(/[：:]\s*$/, '');
+  const marker = marked.startsWith('**') ? '**' : marked.startsWith('__') ? '__' : '';
+  if (!marker || !marked.endsWith(marker)) return undefined;
+  const inner = marked.slice(marker.length, marked.length - marker.length).replace(/[：:]\s*$/, '');
+  return /[^\s*_]/.test(inner) && !inner.includes(marker) ? inner : undefined;
+}
+
+/** 加粗标题内部文字上限：20 显示宽度（= 20 个全角字符 / 40 个半角显示列），远小于 150 软上限 */
+const BOLD_HEADING_MAX_WIDTH = 20;
+
+/** 子句或句末标点（版本号里的点不算）：带逗号、分号或句末标点的加粗行是正文，不是标题 */
+const CLAUSE_OR_SENTENCE_PUNCTUATION = /[，,；;。！？!?]|\.(?:\s|$)/;
+const INTERNAL_COLON = /[：:]/;
+
+/** 编号标题开头的「1. 」「2) 」：编号里的点不是句末标点 */
+const LEADING_ITEM_NUMBER = /^\s*\d{1,3}[.)]\s+/;
+
+/**
+ * 读起来是标题的单行纯加粗段：整行由一对 `**…**` / `__…__` 包住（行尾可带可选冒号），
+ * 去掉标记与行尾冒号后不超过 40 显示列且不含子句/句末标点，返回去掉编号前缀后的内部文字。
+ */
+function boldHeadingInner(line: string): string | undefined {
+  const rawInner = boldOnlyInner(line);
+  if (rawInner === undefined || replyWidth(rawInner.trim()) > BOLD_HEADING_MAX_WIDTH) return undefined;
+  const inner = rawInner.replace(LEADING_ITEM_NUMBER, '');
+  return CLAUSE_OR_SENTENCE_PUNCTUATION.test(inner) ? undefined : inner;
+}
+
+/**
+ * 尾部清理时可当孤标题丢掉的段落：首个正文段之前按 `isHeadingOnlyParagraph` 判标题（允许短标题
+ * 含内部冒号，如 `**Weekly Update: Payments**`）；首个正文段之后仍保留带内部冒号的加粗说明
+ * （如 `**重点：请在周五前确认**`）。
+ */
+function isDroppableHeading(paragraph: string, leading = false): boolean {
+  if (leading) return isHeadingOnlyParagraph(paragraph);
+  const trimmed = paragraph.trim();
+  if (trimmed.includes('\n')) return false;
+  if (isMarkdownHeading(trimmed)) return true;
+  const inner = boldHeadingInner(trimmed);
+  return inner !== undefined && !INTERNAL_COLON.test(inner);
+}
+
+/** 有序列表标记「12. 」：行首的，或列表里夹在括号、空格后面的内联编号 */
+const ORDERED_ITEM_MARKER = /(?:^|[\s(（])\d+\.$/;
+
+/** 句末标点后面紧挨着的收尾符号：引号、括号 */
+const CLOSING_MARKS = /^[」』）)】\]”’]*/;
+
+/**
+ * 切口前最后一个完整句子的末尾下标（句末标点，连同紧挨着它的收尾符号）；找不到返回 -1。
+ * 有序列表标记「12. 」不是句末：在那里断，IM 里只剩一个孤零零的「1.」。
+ */
+function lastSentenceEnd(head: string): number {
+  let at = Math.max(head.lastIndexOf('。'), head.lastIndexOf('！'), head.lastIndexOf('？'), head.lastIndexOf('! '), head.lastIndexOf('? '));
+  for (let dot = head.lastIndexOf('. '); dot > at; dot = head.lastIndexOf('. ', dot - 1)) {
+    if (!ORDERED_ITEM_MARKER.test(head.slice(head.lastIndexOf('\n', dot) + 1, dot + 1))) {
+      at = dot;
+      break;
+    }
+  }
+  if (at <= 0) return -1;
+  const lineStart = head.lastIndexOf('\n', at) + 1;
+  let end = at + (head.slice(at + 1).match(CLOSING_MARKS)?.[0].length ?? 0);
+  // 句号后面的 `**` 是在关门还是在开门：本行它前面有没配对的 `**`，就是在关门，跟着句子走
+  const unclosedBold = (head.slice(lineStart, at).match(/\*\*/g)?.length ?? 0) % 2 === 1;
+  if (unclosedBold && head.startsWith('**', end + 1)) end += 2;
+  return end;
+}
+
+/**
+ * 首段是标题时跟在它后面的正文开头：正文段切到 remaining 宽度；被截断时退到切口前最后
+ * 一个句末标点（保留标点和紧挨着的收尾符号）或换行（去掉换行），不停在半句话、半个
+ * 列表项上；两样都没有才按上限切。
+ */
+function bodyLeadWithin(body: string, remaining: number): string {
+  if (replyWidth(body) <= remaining) return body;
+  const trimmed = body.trim();
+  const marker = !trimmed.includes('\n') && boldOnlyInner(trimmed) !== undefined
+    ? trimmed.slice(0, 2)
+    : '';
+  const markerWidth = 2 * replyWidth(marker);
+  const content = marker ? trimmed.replace(/[：:]\s*$/, '').slice(2, -2) : body;
+  const head = sliceToWidth(content, remaining - markerWidth);
+  const sentenceEnd = lastSentenceEnd(head);
+  const lineEnd = head.lastIndexOf('\n');
+  const lead = lineEnd > sentenceEnd ? head.slice(0, lineEnd) : sentenceEnd >= 0 ? head.slice(0, sentenceEnd + 1) : '';
+  const summary = lead.trim() ? lead.trimEnd() : head.trimEnd();
+  return summary ? `${marker}${summary}${marker}` : '';
 }
 
 /**
  * 回复不超限原样返回；超限则按段落累积不超限的前几段，首段本身超限时在该段内
  * 取最近的句末标点（找不到才按上限切），最后附固定提示。正文被截断时，甩在截
- * 断点前的尾部标题段（下面已没有内容）一并丢弃，避免群里出现孤标题。
+ * 断点前的尾部标题段（下面已没有内容）一并丢弃，避免群里出现孤标题；首段是标题
+ * 而正文进不来时，标题后面带上正文开头，不只剩一个标题。
  */
 export function softLimitChannelReply(text: string, limit: number): string {
   if (replyWidth(text) <= limit) return text;
@@ -90,13 +196,31 @@ export function softLimitChannelReply(text: string, limit: number): string {
     kept.push(paragraph);
     keptWidth = nextWidth;
   }
+  // 首个正文段前的短标题可以有内部冒号。正文之后仍保留带冒号的加粗说明。
+  const firstBodyIndex = paragraphs.findIndex((paragraph) => !isHeadingOnlyParagraph(paragraph));
   if (kept.length < paragraphs.length) {
-    while (kept.length > 0 && isHeadingOnlyParagraph(kept[kept.length - 1])) kept.pop();
+    while (kept.length > 0) {
+      const last = kept.length - 1;
+      if (!isDroppableHeading(kept[last], firstBodyIndex === -1 || last < firstBodyIndex)) break;
+      kept.pop();
+    }
   }
   if (kept.length === 0) {
+    // 安全网：即便全部段落都被判成标题（firstBodyIndex === -1），只要首标题后还有段落，
+    // 就取后续首个段落做摘要正文；仅当整条回复确实只有唯一一段时才只输出标题。
+    const body = firstBodyIndex > 0
+      ? paragraphs[firstBodyIndex]
+      : firstBodyIndex === -1
+        ? (paragraphs.slice(1).find((paragraph) => !isMarkdownHeading(paragraph.trim())) ?? paragraphs[1])
+        : undefined;
+    if (body) {
+      const remaining = limit - replyWidth(paragraphs[0]) - 1;   // 1 = `\n\n` 分隔符的显示宽度
+      const lead = remaining > 0 ? bodyLeadWithin(body, remaining) : '';
+      if (lead) return `${paragraphs[0]}\n\n${lead}\n\n${note}`;
+    }
     const head = sliceToWidth(paragraphs[0], limit);
-    const cut = Math.max(head.lastIndexOf('。'), head.lastIndexOf('. '), head.lastIndexOf('！'), head.lastIndexOf('？'));
-    return `${cut > 0 ? head.slice(0, cut + 1) : head}\n\n${note}`;
+    const cut = lastSentenceEnd(head);
+    return `${cut >= 0 ? head.slice(0, cut + 1) : head}\n\n${note}`;
   }
   return `${kept.join('\n\n')}\n\n${note}`;
 }

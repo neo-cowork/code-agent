@@ -48,6 +48,7 @@ import { getRoleToolCapabilities } from '../../../utils/roleToolCapabilities';
 import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
+import { localizeSteerInterruptionTail } from '../../../utils/localizeSteerInterruptionTail';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { resolveRecoveryInterruptionReason } from '../../../utils/streamRecoveryMessage';
 import { useAppStore } from '../../../stores/appStore';
@@ -420,8 +421,9 @@ const AssistantTextNode: React.FC<{
   const preannounceCopy = preannounce?.title
     ? interpolate(t.backgroundPanel.preannounce.named, { title: preannounce.title })
     : t.backgroundPanel.preannounce.generic;
-  const localizedContent = preannounce?.text && node.content.startsWith(preannounce.text)
+  const preannouncedContent = preannounce?.text && node.content.startsWith(preannounce.text)
     ? preannounceCopy + node.content.slice(preannounce.text.length) : node.content;
+  const localizedContent = localizeSteerInterruptionTail(preannouncedContent, t.steerInterruptionTail);
   const automationType = node.metadata?.automation?.automationType;
   const protocol = node.metadata?.wakeRationale || automationType === 'role_wake'
     ? 'wake' : automationType === 'cron' ? 'cron' : undefined;

@@ -457,7 +457,8 @@ describe('SaaSConnectorsSection five card states', () => {
     const card = await screen.findByTestId('saas-connector-google-calendar');
     expect(card.textContent).toContain(zh.settings.saasConnectors.providers.googleCalendar);
     expect(card.textContent).toContain(zh.settings.saasConnectors.details.missingClientId);
-    expect(card.textContent).toContain('更新到最新版');
+    expect(card.textContent).toContain('未配置授权，暂时无法登录');
+    expect(card.textContent).toContain('更新 Neo');
     expect(card.textContent).toContain('联系管理员');
     expect(card.textContent).not.toContain('client_id');
     expect(within(card).queryByTestId('saas-card-action-google-calendar')).toBeNull();
@@ -582,7 +583,8 @@ describe('SaaSConnectorsSection five card states', () => {
   });
 
   it('keeps the missing-service next step plain and complete in both languages', () => {
-    expect(zh.settings.saasConnectors.details.missingClientId).toContain('更新到最新版');
+    expect(zh.settings.saasConnectors.details.missingClientId).toContain('未配置授权，暂时无法登录');
+    expect(zh.settings.saasConnectors.details.missingClientId).toContain('更新 Neo');
     expect(zh.settings.saasConnectors.details.missingClientId).toContain('联系管理员');
     expect(en.settings.saasConnectors.details.missingClientId).toContain('Update to the latest version');
     expect(en.settings.saasConnectors.details.missingClientId).toContain('contact your administrator');

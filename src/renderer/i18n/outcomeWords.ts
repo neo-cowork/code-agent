@@ -1,3 +1,4 @@
+import { BROWSER_TAKEOVER_TASK_COPY } from '@shared/i18n/browserTakeoverTask';
 /**
  * User-facing terminal outcomes, shared by every renderer surface.
  *
@@ -14,6 +15,7 @@ import type { StreamInterruptionReason } from '@shared/contract';
 export type OutcomeKey =
   | 'working'
   | 'waiting-input'
+  | 'waiting-user-action'
   | 'cancelled-by-user'
   | 'approval-withdrawn'
   | 'interrupted-session-switch'
@@ -130,6 +132,13 @@ export const outcomeWordsZh: OutcomeWordsBundle = {
       detail: { label: '助手正在等你回应', reason: '助手需要你的回应才能继续' },
       notification: { label: '助手正在等你回应', reason: '助手需要你的回应才能继续' },
       assistant: { label: '{name} · 正在等你回应', reason: '助手需要你的回应才能继续' },
+    },
+    'waiting-user-action': {
+      timeline: BROWSER_TAKEOVER_TASK_COPY.zh,
+      badge: BROWSER_TAKEOVER_TASK_COPY.zh,
+      detail: BROWSER_TAKEOVER_TASK_COPY.zh,
+      notification: BROWSER_TAKEOVER_TASK_COPY.zh,
+      assistant: { ...BROWSER_TAKEOVER_TASK_COPY.zh, label: `{name} · ${BROWSER_TAKEOVER_TASK_COPY.zh.label}` },
     },
     'cancelled-by-user': {
       timeline: { label: '已取消', reason: '你停止了这次执行' },
@@ -304,6 +313,13 @@ export const outcomeWordsEn: OutcomeWordsBundle = {
       detail: { label: 'The assistant is waiting for you', reason: 'The assistant needs your response to continue' },
       notification: { label: 'The assistant is waiting for you', reason: 'The assistant needs your response to continue' },
       assistant: { label: '{name} · is waiting for you', reason: 'The assistant needs your response to continue' },
+    },
+    'waiting-user-action': {
+      timeline: BROWSER_TAKEOVER_TASK_COPY.en,
+      badge: BROWSER_TAKEOVER_TASK_COPY.en,
+      detail: BROWSER_TAKEOVER_TASK_COPY.en,
+      notification: BROWSER_TAKEOVER_TASK_COPY.en,
+      assistant: { ...BROWSER_TAKEOVER_TASK_COPY.en, label: `{name} · ${BROWSER_TAKEOVER_TASK_COPY.en.label}` },
     },
     'cancelled-by-user': {
       timeline: { label: 'Cancelled', reason: 'You stopped this run' },

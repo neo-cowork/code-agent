@@ -55,6 +55,10 @@ type AllowlistEntry = { file: string; name: string; reason: string };
  * 真实命中时判「陈旧」红，逼着删除时同步清理登记。
  */
 const ALLOWLIST: AllowlistEntry[] = [
+  // Browser 审批卡只显示固定提示，见 permissionCard.browserSecret.test.tsx。
+  { file: 'src/renderer/components/PermissionDialog/RequestDetails.tsx', name: 'secretRef', reason: 'WEB_ACTION_FIELDS 的预览行名映射到字段类型，webActionRows 丢弃原行值' },
+  { file: 'src/renderer/components/PermissionDialog/RequestDetails.tsx', name: 'savedSecret', reason: 'webActionLabel 的字段类型映射到内容标签 detailWebText，无凭据值' },
+  { file: 'src/renderer/i18n/decisionCard.ts', name: 'detailWebSavedSecret', reason: '审批卡中英文静态提示文案键，无插值或凭据值' },
   // ---- IPC 契约层（src/shared/ipc）——逐条人工审过 ----
   // 死类型面：SETTINGS_GET_SERVICE_KEYS 只在这两张类型表里出现，无 handler、无调用方。
   // 返回形状若复活必须改成 apiKeyConfigured 式布尔，不得回传原始 service key。
@@ -183,6 +187,8 @@ const ALLOWLIST: AllowlistEntry[] = [
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearConfirm', reason: 'i18n 文案键，值为确认文案' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyCleared', reason: 'i18n 文案键，值为清除成功提示' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearMessage', reason: 'i18n 文案键，值为提示文案' },
+  { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearMessageCustom', reason: 'i18n 文案键，值为提示文案' },
+  { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearMessageOpenAI', reason: 'i18n 文案键，值为提示文案' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyClearTitle', reason: 'i18n 文案键，值为弹窗标题' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyDescription', reason: 'i18n 文案键，值为说明文案' },
   { file: 'src/renderer/i18n/voice.ts', name: 'apiKeyDescriptionCustom', reason: 'i18n 文案键，值为说明文案' },

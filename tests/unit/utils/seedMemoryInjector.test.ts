@@ -168,7 +168,53 @@ describe('seedMemoryInjector', () => {
       sessionId: 'session-1',
       statuses: ['active'],
       kinds: ['user', 'feedback', 'project', 'people', 'reference', 'session', 'pattern'],
+      perItemCharLimit: 120,
+      totalCharBudget: 800,
+      projectPerItemCharLimit: 1200,
+      projectTotalCharBudget: 3600,
     }), mocks.db);
+  });
+
+  it('filters out candidate, rejected, and stale rows in the fallback seed memory block', () => {
+    const candidate = memory({
+      id: 'mem-candidate',
+      content: 'Unconfirmed candidate fact',
+      summary: 'Unconfirmed candidate fact',
+      status: 'candidate',
+      confidence: 1,
+    });
+    const rejected = memory({
+      id: 'mem-rejected',
+      content: 'Rejected fact',
+      summary: 'Rejected fact',
+      status: 'rejected',
+      confidence: 1,
+    });
+    const stale = memory({
+      id: 'mem-stale',
+      content: 'Stale fact',
+      summary: 'Stale fact',
+      status: 'stale',
+      confidence: 1,
+    });
+    const active = memory({
+      id: 'mem-active',
+      content: 'Confirmed active fact',
+      summary: 'Confirmed active fact',
+      status: 'active',
+      confidence: 0.9,
+    });
+
+    mocks.db.listMemories
+      .mockReturnValueOnce([])
+      .mockReturnValueOnce([candidate, rejected, stale, active]);
+
+    const block = buildSeedMemoryBlock('/repo/code-agent');
+
+    expect(block).toContain('Confirmed active fact');
+    expect(block).not.toContain('Unconfirmed candidate fact');
+    expect(block).not.toContain('Rejected fact');
+    expect(block).not.toContain('Stale fact');
   });
 
   it('packs directives independently without query relevance filtering', async () => {

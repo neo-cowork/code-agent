@@ -723,7 +723,7 @@ async function renderOwnMessage(
 
 export async function assembleFeishuInbound(
   options: AssembleFeishuInboundOptions,
-): Promise<{ content: string; attachments?: ChannelAttachment[]; forwardSpeakerLabels?: string[] }> {
+): Promise<{ content: string; ownText?: string; attachments?: ChannelAttachment[]; forwardSpeakerLabels?: string[] }> {
   const build: InboundBuild = {
     client: options.client,
     accountId: options.accountId,
@@ -760,6 +760,7 @@ export async function assembleFeishuInbound(
   const content = own.content && suffix ? `${own.content}\n\n${suffix}` : (own.content || suffix);
   return {
     content,
+    ownText: suffix ? own.content.trim() : undefined,
     attachments: attachments.length > 0 ? attachments : undefined,
     forwardSpeakerLabels: build.forwardSpeakerLabels.size > 0 ? [...build.forwardSpeakerLabels] : undefined,
   };
