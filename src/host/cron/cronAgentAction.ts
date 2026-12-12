@@ -289,6 +289,9 @@ export async function executeCronAgentAction(
           ...(!mailForward && !ctx?.heartbeatTask && cronRunPreapproval(action, definition.metadata)),
           // The mailbox automation prompt is host-generated and cannot supply initiating text.
           ...(mailForward && { initiatingUserText: null }),
+          // The source chat reaches this run only through the bounded excerpt: no cross-session recovery
+          // (it reads the newest same-folder chat in full, which is usually the source chat).
+          ...(sourceChatContextReadOnly && { includeSessionRecovery: false }),
         },
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );

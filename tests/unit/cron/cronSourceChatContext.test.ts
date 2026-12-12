@@ -914,6 +914,8 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
       expect(livePrompt).not.toContain(`[[LIVE_TURN_${TOTAL - CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES}]]`);
       expect(state.sessionRepo!.getSession(liveExec.sessionId)?.readOnly).toBe(true);
       expect(countSourceRows(SOURCE)).toBe(sourceRowsBeforeRuns);
+      // Cross-session recovery (a full read of the newest same-folder chat) is off for this run.
+      expect(state.sentOptions.at(-1)?.includeSessionRecovery).toBe(false);
 
       // (b)+(c) Archived source: zero statements touch its messages; the run completes with the notice.
       state.sessionRepo!.archiveSession(SOURCE);
@@ -966,5 +968,25 @@ describe('cron source-chat context (bounded read, isolation, and deleted/archive
     } finally {
       await cronService.shutdown();
     }
+  });
+
+  it('④ chat-created runs (live or unavailable source) turn off cross-session recovery; a job without a source chat keeps it', async () => {
+    seedSourceSession('source-chat-1');
+    addSourceMessage('source-chat-1', { id: 'recovery-u1', role: 'user', content: '下期选题：本地优先 AI 笔记', timestamp: 1001 });
+    const withSource = makeDefinition();
+    await executeCronAgentAction(makeHost([]), withSource, withSource.action as AgentAction, 'exec-recovery-live');
+    expect(state.sentOptions.at(-1)?.includeSessionRecovery).toBe(false);
+
+    state.sessionRepo!.archiveSession('source-chat-1');
+    await executeCronAgentAction(makeHost([]), withSource, withSource.action as AgentAction, 'exec-recovery-archived');
+    expect(state.sentOptions.at(-1)?.includeSessionRecovery).toBe(false);
+
+    const withoutSource = makeDefinition({
+      id: 'job-no-source',
+      action: { type: 'agent', agentType: 'default', prompt: '每天 9 点汇总一次行业新闻' },
+      metadata: {},
+    });
+    await executeCronAgentAction(makeHost([]), withoutSource, withoutSource.action as AgentAction, 'exec-recovery-default');
+    expect(state.sentOptions.at(-1)).not.toHaveProperty('includeSessionRecovery');
   });
 });

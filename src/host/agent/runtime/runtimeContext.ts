@@ -89,6 +89,8 @@ export interface RuntimeContext {
   readonly suppressedMemoryEntryIds?: string[];
   readonly persistLongTermMemory: boolean;
   readonly includeRecentConversations: boolean;
+  /** false = skip cross-session recovery (reading the previous same-folder session); omitted = on. */
+  readonly includeSessionRecovery?: boolean;
   readonly maxSystemPromptTokens?: number;
   readonly skillDiscoveryService?: SkillDiscoveryService;
   readonly persistMessage?: (message: Message) => Promise<void>;

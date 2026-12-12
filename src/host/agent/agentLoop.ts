@@ -181,6 +181,7 @@ export class AgentLoop {
         ? false
         : config.persistLongTermMemory ?? AGENT_RUNTIME_DEFAULTS.persistLongTermMemory,
       includeRecentConversations: config.includeRecentConversations ?? AGENT_RUNTIME_DEFAULTS.includeRecentConversations,
+      includeSessionRecovery: config.includeSessionRecovery,
       maxSystemPromptTokens: config.maxSystemPromptTokens,
       skillDiscoveryService: config.skillDiscoveryService,
       persistMessage: persistMessage
