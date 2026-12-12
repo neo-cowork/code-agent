@@ -984,8 +984,8 @@ async function streamViaAiSdk(params: {
       });
 
       for await (const part of result.stream as AsyncIterable<TextStreamPart<ToolSet>>) {
-        // 收到任意事件即重置为 inactivity 窗口（首个事件顺带解除 first-byte 窗口）。
-        armWatchdog(inactivityMs, 'stream inactivity');
+        // The SDK emits 'start' locally before the provider responds.
+        if (part.type !== 'start') armWatchdog(inactivityMs, 'stream inactivity');
         if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
           case 'text-start': {

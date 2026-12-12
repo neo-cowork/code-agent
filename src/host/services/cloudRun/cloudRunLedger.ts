@@ -138,6 +138,8 @@ export class CloudRunLedger {
         toState: reclaimTransition.toState,
       });
       this.notify(reclaimTransition);
+    } else if (!duplicate && record.state === 'queued') {
+      this.notifyQueue();
     }
     return { record, duplicate, position };
   }
@@ -276,7 +278,30 @@ export class CloudRunLedger {
   }
 
   /** 迁移已提交：监听器抛错只 warn 留痕，绝不回滚、不中断其余监听器。 */
+  private readonly queueListeners = new Set<() => void>();
+
+  onQueueChange(listener: () => void): () => void {
+    this.queueListeners.add(listener);
+    return () => this.queueListeners.delete(listener);
+  }
+
+  queuedSnapshot() {
+    const accountId = this.resolveAccountId();
+    return accountId ? this.repository.queuedSnapshot(accountId) : [];
+  }
+
+  private notifyQueue(): void {
+    for (const listener of [...this.queueListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        logger.warn('[CloudRunLedger] queue listener failed after commit', error);
+      }
+    }
+  }
+
   private notify(transition: CloudRunTransitionRecord): void {
+    this.notifyQueue();
     for (const listener of [...this.listeners]) {
       try {
         listener(transition);

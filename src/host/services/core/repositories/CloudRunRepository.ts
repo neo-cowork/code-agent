@@ -254,6 +254,18 @@ export class CloudRunRepository {
     return { queuePosition: ahead + 1, ahead };
   }
 
+  queuedSnapshot(accountId: string) {
+    // Rank counts strictly earlier enqueue sequences, just like getQueuePosition.
+    const rows = this.db.prepare(
+      `SELECT session_id AS sessionId, run_id AS runId,
+              RANK() OVER (ORDER BY enqueued_seq) AS queuePosition
+       FROM cloud_runs
+       WHERE account_id = ? AND state = 'queued' AND enqueued_seq IS NOT NULL
+       ORDER BY enqueued_seq`,
+    ).all(accountId) as Array<{ sessionId: string; runId: string; queuePosition: number }>;
+    return rows.map(row => ({ ...row, ahead: row.queuePosition - 1 }));
+  }
+
   countInFlight(accountId: string): number {
     const row = this.db.prepare(
       `SELECT COUNT(*) AS total FROM cloud_runs

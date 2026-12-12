@@ -17,7 +17,10 @@ import { QueuedInputRepository } from '../../../src/host/services/core/repositor
 import { SessionDelegationRepository } from '../../../src/host/services/core/repositories/SessionDelegationRepository';
 import { createDelegationDrainHooks } from '../../../src/host/services/delegation/delegationDrainHooks';
 import type { DelegationOriginMarker } from '../../../src/shared/contract/queuedInput';
-import { admitDelegatedTurn, CloudRunRouteRuntime } from '../../../src/web/routes/cloudRunRoutes';
+import { subscribeCloudQueue, registerCloudQueueHandlers } from '../../../src/host/ipc/cloudQueue.ipc';
+import { onRendererPush } from '../../../src/host/platform/windowBridge';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
+import { handleCloudRunAdmission, admitDelegatedTurn, CloudRunRouteRuntime } from '../../../src/web/routes/cloudRunRoutes';
 import { buildQueuedAgentRunBody } from '../../../src/web/routes/agent';
 import type { AgentRunBody } from '../../../src/web/routes/agentBodySchemas';
 import { createWebQueuedInputDrain } from '../../../src/web/routes/webQueuedInputDrain';
@@ -129,6 +132,62 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
     const b = ledger.admit({ sessionId: 'busy-2', trigger: 'manual', requestJson: '{"prompt":"b"}' });
     return [a.record.runId, b.record.runId];
   }
+
+  describe('cloud queue snapshot', () => {
+    const pushed = vi.fn();
+    let unsubscribe: () => void;
+    beforeEach(() => {
+      subscribeCloudQueue(ledger);
+      unsubscribe = onRendererPush((channel, data) => {
+        if (channel === IPC_CHANNELS.CLOUD_QUEUE_CHANGED) pushed(data);
+      });
+    });
+    afterEach(() => unsubscribe());
+
+    it('pushes manual, delegate, channel and cron positions and shifts on promoteNext', async () => {
+      const [first] = fillQuota();
+      expect(ledger.countInFlight(ACCOUNT)).toBe(2);
+      await runtime.admit({ prompt: 'm', sessionId: 'manual', clientMessageId: 'm' });
+      await runtime.admit({ prompt: 'm', sessionId: 'manual', clientMessageId: 'm' });
+      expect(pushed).toHaveBeenCalledTimes(1);
+      await deliver('cloud-position', 'sess-cloud');
+      for (const trigger of ['channel', 'cron'] as const) {
+        ledger.admit({ sessionId: trigger, trigger, channelDeliveryId: trigger === 'channel' ? 'delivery' : undefined, requestJson: '{}' });
+      }
+      const rows = ['manual', 'sess-cloud', 'channel', 'cron'].map((sessionId, ahead) => ({
+        sessionId, ahead, queuePosition: ahead + 1, runId: expect.any(String),
+      }));
+      rows.forEach((_, i) => expect(pushed).toHaveBeenNthCalledWith(i + 1, rows.slice(0, i + 1)));
+      runtime.settle(first, 'succeeded');
+      expect(calls[0].body.sessionId).toBe('manual');
+      expect(pushed).toHaveBeenLastCalledWith(rows.slice(1).map((row, ahead) => ({
+        ...row, ahead, queuePosition: ahead + 1,
+      })));
+    });
+
+    it('matches manual 202 with push and snapshot action, empty for another or absent account', async () => {
+      const handle = vi.fn();
+      registerCloudQueueHandlers({ handle }, () => ledger);
+      expect(handle).toHaveBeenCalledWith(IPC_DOMAINS.CLOUD_QUEUE, expect.any(Function));
+      const pull = () => handle.mock.calls[0][1]({}, { action: 'snapshot' });
+      fillQuota();
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+      await handleCloudRunAdmission({
+        body: { sessionId: 'manual', prompt: 'm' }, runtime,
+        res: res as unknown as Response, runInline: runAgentTurn,
+      });
+      expect(res.status).toHaveBeenCalledWith(202);
+      const { queuePosition, runId } = res.json.mock.calls[0][0];
+      expect(queuePosition).toBe(1);
+      const data = [{ queuePosition, runId, sessionId: 'manual', ahead: 0 }];
+      expect(pushed).toHaveBeenLastCalledWith(data);
+      expect(await pull()).toEqual({ success: true, data });
+      account = 'other';
+      expect(await pull()).toEqual({ success: true, data: [] });
+      account = null;
+      expect(await pull()).toEqual({ success: true, data: [] });
+    });
+  });
 
   function delegateRunId(): string {
     return (db.prepare("SELECT run_id FROM cloud_runs WHERE trigger = 'delegate'").get() as { run_id: string }).run_id;

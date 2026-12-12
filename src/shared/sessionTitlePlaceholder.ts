@@ -75,25 +75,119 @@ type TitleLanguage = keyof typeof APPSHOT_SESSION_TITLE;
 
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const QUOTED_TITLE_PATH_SPAN_RE =
-  /(["'`])((?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])[^"'`\r\n]+)\1/g;
+  /(["'`])((?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])[^"'`\r\n]+)\1/g;
 const BARE_TITLE_PATH_START_RE =
-  /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])(?:\\ |[^\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~])+/g;
+  /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])(?:\\ |[^\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~])+/g;
+const TITLE_PATH_PREFIX_START_RE = /^(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/;
+const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/;
+const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
+const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
+const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
+/** The only words that can end a spaced bare path, matched case-insensitively (see `startsConnectorClause`). */
+const PATH_CLAUSE_CONNECTOR_RE = /^(?:and|then|or|plus|please|also|并|然后|和|再)/iu;
+/** Starts lowercase, or with CJK text (which has no Capitalized form). */
+const PROSE_WORD_START_RE = /^[\p{Ll}\u3400-\u9fff\uf900-\ufaff]/u;
 const PURE_PATH_JOINER_RE = /^(?:[\s,、]+|和|与|\band\b)+$/iu;
 
 function detectTitleLanguage(text: string): TitleLanguage {
   return CJK_CHAR_RE.test(text) ? 'zh' : 'en';
 }
 
+function isTitlePathPrefixAt(text: string): boolean {
+  return TITLE_PATH_PREFIX_START_RE.test(text);
+}
+
+function isBarePathTokenChar(char: string): boolean {
+  return !BARE_PATH_STOP_RE.test(char);
+}
+
+/** One word of a bare path: path-safe characters up to the next space or separator. */
+function readPathWord(input: string, start: number): string {
+  let end = start;
+  while (end < input.length) {
+    const char = input[end];
+    if (!char || char === ' ' || char === '/' || char === '\\' || !isBarePathTokenChar(char)) break;
+    end += 1;
+  }
+  return input.slice(start, end);
+}
+
+/**
+ * The single word-level boundary of a spaced bare path: a connector ends the path when the
+ * word after it starts lowercase (`and edit src/main.ts`, `AND edit …`) or when nothing but
+ * another path follows it. A Capitalized next word keeps the connector inside a folder name
+ * (`Research and Development`, `Plan then Review Notes`). Chinese is not space-delimited, so
+ * a CJK connector may be glued to its next word (`并编辑`).
+ */
+function startsConnectorClause(input: string, wordStart: number): boolean {
+  const word = readPathWord(input, wordStart);
+  const connector = PATH_CLAUSE_CONNECTOR_RE.exec(word)?.[0];
+  if (!connector) return false;
+  const glued = word.slice(connector.length);
+  if (glued) return CJK_CHAR_RE.test(connector) && PROSE_WORD_START_RE.test(glued);
+  const after = wordStart + word.length;
+  if (after >= input.length) return true;
+  if (input[after] !== ' ') return false;
+  return isTitlePathPrefixAt(input.slice(after + 1)) || PROSE_WORD_START_RE.test(readPathWord(input, after + 1));
+}
+
+/**
+ * A single unescaped space continues a bare path by default (`Demo Person`, `Accounts to be
+ * reviewed`). It ends the path only before a connector clause, Chinese prose particles,
+ * another path, or text that cannot be part of a path (a second space, punctuation, the end).
+ */
+function continuesPathAfterSpace(input: string, spaceIndex: number): boolean {
+  const wordStart = spaceIndex + 1;
+  if (isTitlePathPrefixAt(input.slice(wordStart))) return false;
+  const word = readPathWord(input, wordStart);
+  return word !== '' && !SPACED_PROSE_TOKEN_START_RE.test(word) && !startsConnectorClause(input, wordStart);
+}
+
+/** Consume a bare path body, including single-space continuations. */
+function consumeBarePathBody(input: string): string {
+  let end = 0;
+  let segmentStart = 0;
+  while (end < input.length) {
+    const char = input[end];
+    if (!char) break;
+
+    if (char === ' ') {
+      if (input[end - 1] !== '\\') {
+        // Only the word before this space matters, so each space costs one word, not the whole segment.
+        const wordStart = Math.max(segmentStart, input.lastIndexOf(' ', end - 1) + 1);
+        if (FILE_EXTENSION_END_RE.test(input.slice(wordStart, end))) break;
+        // A CJK connector glued onto the path word (`project并编辑 src/main.ts`) is the next word too.
+        let cjkStart = end;
+        while (cjkStart > wordStart && CJK_CHAR_RE.test(input[cjkStart - 1] ?? '')) cjkStart -= 1;
+        if (cjkStart > wordStart && cjkStart < end && startsConnectorClause(input, cjkStart)) break;
+        if (!continuesPathAfterSpace(input, end)) break;
+      }
+      end += 1;
+      continue;
+    }
+
+    if (!isBarePathTokenChar(char)) break;
+    if ((char === '和' || char === '与') && isTitlePathPrefixAt(input.slice(end + 1))) break;
+    if ((char === '/' || char === '\\') && input[end + 1] !== ' ') {
+      segmentStart = end + 1;
+    }
+    end += 1;
+  }
+  return input.slice(0, end);
+}
+
 function trimBarePathMatch(raw: string, afterMatch = ''): string {
-  const prefixMatch = /^(?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])/.exec(raw);
+  const prefixMatch = TITLE_PATH_PREFIX_START_RE.exec(raw);
   if (!prefixMatch) return raw;
   const prefixLen = prefixMatch[0].length;
-  let body = raw.slice(prefixLen);
+  const rawBody = raw.slice(prefixLen);
   // Stop before a second path glued via Chinese joiner without whitespace (e.g. `x.pdf和/Users/...`).
-  const gluedNextPath = /(?:和|与)(?=\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])/.exec(`${body}${afterMatch.slice(0, 3)}`);
-  if (gluedNextPath && gluedNextPath.index > 0 && gluedNextPath.index < body.length) {
-    body = body.slice(0, gluedNextPath.index);
-  }
+  const gluedNextPath = /(?:和|与)(?=\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/.exec(`${rawBody}${afterMatch.slice(0, 12)}`);
+  const scanSource = `${rawBody}${afterMatch}`;
+  const scanLimit = gluedNextPath && gluedNextPath.index > 0 && gluedNextPath.index < rawBody.length
+    ? gluedNextPath.index
+    : scanSource.length;
+  let body = consumeBarePathBody(scanSource.slice(0, scanLimit));
   // Keep sentence-ending periods outside the path unless the whole remainder is dots (`...`).
   const withoutDots = body.replace(/\.+$/, '');
   if (withoutDots.length > 0) {
@@ -118,22 +212,22 @@ function extractTitlePathBasename(rawPath: string): string {
   const segments = trimmed.split(/[\\/]+/).filter(Boolean);
   const last = segments[segments.length - 1];
   if (!last || last === '~' || /^[A-Za-z]:$/.test(last)) return rawPath;
-  if ((last === 'Users' || last === 'home') && segments.length === 1) return '';
+  if ((last === 'Users' || last === 'home' || last === 'Volumes') && segments.length === 1) return '';
   return last;
 }
 
 /**
- * 把标题里的绝对路径（`/Users/...`、`/home/...`、`~/...`、Windows 盘符路径）改写为文件名；
+ * 把标题里的绝对路径（`/Users/...`、`/home/...`、`/Volumes/...`、`~/...`、Windows 盘符路径）改写为文件名；
  * 出现 2 个及以上路径时合并为首路径位置处的计数短语（`N 个文件` / `N files`）并去掉中间连接词。
  */
 export function rewriteSessionTitlePaths(text: string): string {
-  if (!text || !/\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/]/.test(text)) return text;
+  if (!text || !TITLE_PATH_PREFIX_ANY_RE.test(text)) return text;
 
   const spans: Array<{ start: number; end: number; rawPath: string }> = [];
   for (const match of text.matchAll(QUOTED_TITLE_PATH_SPAN_RE)) {
     const inner = match[2] ?? '';
-    const afterPrefix = inner.replace(/^(?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])/, '');
-    if (!afterPrefix || /\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/]/.test(afterPrefix)) continue;
+    const afterPrefix = inner.replace(TITLE_PATH_PREFIX_START_RE, '');
+    if (!afterPrefix || TITLE_PATH_PREFIX_ANY_RE.test(afterPrefix)) continue;
     const start = match.index ?? 0;
     spans.push({ start, end: start + match[0].length, rawPath: inner });
   }
@@ -143,7 +237,7 @@ export function rewriteSessionTitlePaths(text: string): string {
     const start = match.index;
     const trimmedRaw = trimBarePathMatch(match[0], text.slice(start + match[0].length));
     const end = start + trimmedRaw.length;
-    if (trimmedRaw.length < match[0].length && end > start) {
+    if (trimmedRaw.length !== match[0].length && end > start) {
       bareRe.lastIndex = end;
     }
     if (spans.some((s) => start < s.end && end > s.start)) continue;
