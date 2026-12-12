@@ -45,7 +45,7 @@ import {
   findVoiceInterruptCandidateByItemId,
   resolveInterruptCandidate,
 } from './voiceInterruptCandidates';
-import { clearFalseInterruptionWindow, confirmHeldInterrupt } from './voiceFalseInterruption';
+import { clearFalseInterruptionWindow, confirmHeldInterrupt, startFalseInterruptionWindowOnSpeechStopped } from './voiceFalseInterruption';
 import { shouldDisarmHangup } from './voiceTurnTaking';
 import {
   createNarrationState,
@@ -547,6 +547,7 @@ async function connectAndBind(
           if (candidateId) void active.speaker.tracker?.onSpeechStopped(candidateId, event.durationMs);
           if (candidate) {
             candidate.durationMs = event.durationMs;
+            if (candidateId) startFalseInterruptionWindowOnSpeechStopped(active, candidateId, candidate, () => active?.id === id);
             if (candidate.finalGraceTimer) clearTimeout(candidate.finalGraceTimer);
             candidate.finalGraceTimer = setTimeout(() => {
               candidate.finalGraceTimer = undefined;
