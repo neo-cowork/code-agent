@@ -160,6 +160,10 @@ export const InputAddMenu: React.FC<Props> = ({
     clearSubmenuCloseTimer();
     setSubmenu(null);
   };
+  const dismissSubmenu = (kind: SubmenuKind) => {
+    closeSubmenuNow();
+    submenuRowRefs.current[kind]?.querySelector('button')?.focus({ preventScroll: true });
+  };
   const scheduleSubmenuClose = () => {
     clearSubmenuCloseTimer();
     submenuCloseTimerRef.current = window.setTimeout(() => {
@@ -305,10 +309,25 @@ export const InputAddMenu: React.FC<Props> = ({
     return () => document.removeEventListener('mousedown', handler);
   }, [open]);
 
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!open || event.key !== 'Escape') return;
+    // Keep menu Escape local before the document shortcut can stop the session.
+    event.stopPropagation();
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
+    event.preventDefault();
+    if (submenu !== null) {
+      dismissSubmenu(submenu);
+      return;
+    }
+    closeMenu();
+    const target = document.querySelector<HTMLElement>('[data-testid="chat-composer-textarea"]') ?? triggerRef.current;
+    target?.focus({ preventScroll: true });
+  };
+
   useEffect(() => () => clearSubmenuCloseTimer(), []);
 
   return (
-    <div className="relative flex items-center gap-1">
+    <div className="relative flex items-center gap-1" onKeyDown={handleKeyDown}>
       {memoryOff && (
         <Badge
           data-testid="input-add-memory-chip"
@@ -323,7 +342,14 @@ export const InputAddMenu: React.FC<Props> = ({
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen((v) => { if (v) closeSubmenuNow(); return !v; })}
+        onClick={(event) => {
+          if (open) {
+            closeMenu();
+            return;
+          }
+          event.currentTarget.focus({ preventScroll: true });
+          setOpen(true);
+        }}
         aria-label={t.inputAddMenu.moreOptionsAria}
         aria-expanded={open}
         title={t.inputAddMenu.moreOptionsTitle}
@@ -458,6 +484,7 @@ export const InputAddMenu: React.FC<Props> = ({
                           : kind === 'teams'
                             ? teamItems
                             : capabilityItems(kind === 'skills' ? skills : connectorEntries)}
+                      onDismiss={() => dismissSubmenu(kind)}
                       onSelect={(item) => {
                         if (kind === 'experts') {
                           setActiveAgentId(item.id);

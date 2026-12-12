@@ -33,6 +33,7 @@ import type { ScriptRunEvent, WorkflowLaunchEvent } from '../contract/scriptRun'
 import { DAG_CHANNELS, SKILL_CHANNELS } from './channels';
 import type { SideChatFailureCause } from './schemas';
 import type { CronFailurePresentationKind } from '../utils/cronFailureClassification';
+import type { ProjectSourceTrustFailureKind } from '../contract/project';
 
 import type { TelemetrySession, TelemetryTurn, TelemetryModelCall, TelemetryToolCall, TelemetryTimelineEvent, TelemetrySessionListItem, TelemetrySessionListOptions, TelemetryToolStat, TelemetryIntentStat, TelemetryCostBucket, TelemetryCostByPeriodOptions, TelemetryPushEvent, TelemetryHealth, ComputerSurfaceReliabilitySummary, TelemetryFeedbackSubmitRequest, TelemetryFeedbackSubmitResult, TelemetryFeedbackRating } from '../contract/telemetry';
 
@@ -641,6 +642,10 @@ export interface NotificationShowEvent {
   failureKind?: CronFailurePresentationKind;
   /** ISO-8601。只有报文写明重置时间才带。 */
   resetAt?: string;
+  /** project_trust 专用：项目文件夹信任失败的具体类型。 */
+  trustKind?: ProjectSourceTrustFailureKind;
+  /** project_trust 专用：文件夹名（单段，绝不含路径分隔符）。 */
+  folderName?: string;
   /** 失败类与 needs-input 通知。renderer 聚焦时也弹 OS 通知；例外：needs-input 且用户正聚焦查看该 sessionId 会话时不弹。缺省按普通完成处理（聚焦时静默）。 */
   urgent?: boolean;
   /** 仅任务失败：聚焦时 renderer 额外补应用内错误 toast。needs-input 虽 urgent 但不是失败，不带此标。 */
@@ -735,6 +740,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.AUTH_PASSWORD_RESET_CALLBACK]: (data: { accessToken: string; refreshToken: string }) => void;
   [IPC_CHANNELS.POSTHOG_IDENTITY]: (data: { distinctId: string | null }) => void;
   [IPC_CHANNELS.SYNC_EVENT]: (status: SyncStatus) => void;
+  [IPC_CHANNELS.CLOUD_QUEUE_CHANGED]: (snapshot: import('./schemas/cloudQueue').CloudQueueSnapshot) => void;
   [IPC_CHANNELS.QUEUED_INPUT_SETTLED]: (settled: QueuedInputSettledEvent) => void;
   [IPC_CHANNELS.QUEUED_INPUT_ACTIVATED]: (activated: QueuedInputActivatedEvent) => void;
   [IPC_CHANNELS.SESSION_UPDATED]: (event: SessionUpdatedEvent) => void;

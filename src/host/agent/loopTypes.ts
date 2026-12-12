@@ -65,6 +65,8 @@ export interface AgentLoopConfig {
   persistLongTermMemory?: boolean;
   /** Whether recent conversation summaries may be read into this run. */
   includeRecentConversations?: boolean;
+  /** Whether the previous same-folder session may be read into this run as a recovery summary (omitted = on). */
+  includeSessionRecovery?: boolean;
   /** Per-run system prompt budget override. */
   maxSystemPromptTokens?: number;
   /** Per-run skill discovery source. Omitted by production callers to use the app singleton. */
@@ -208,7 +210,7 @@ export interface ModelResponse {
   backgroundTaskPreannounce?: NonNullable<Message['metadata']>['backgroundTaskPreannounce'];
   searchTrace?: Array<{ id?: string; action?: string; query?: string; url?: string }>;
   // Token usage from API response
-  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number; providerReportedSavedTokens?: number; serviceTier?: string };
+  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number; contextUsage?: { inputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number }; providerReportedSavedTokens?: number; serviceTier?: string };
   // 内容块顺序（text 和 tool_call 的交错顺序）
   contentParts?: Array<{ type: 'text'; text: string } | { type: 'tool_call'; toolCallId: string }>;
   runtimeDiagnostics?: {

@@ -7,6 +7,8 @@ import type BetterSqlite3 from 'better-sqlite3';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { applySessionsMigrations } from '../../../src/host/services/core/database/migrations';
 import { applyIndexes } from '../../../src/host/services/core/database/indexes';
+import { applyConversationBranchSchema } from '../../../src/host/services/core/database/schemaConversationBranch';
+import { ConversationBranchRepository } from '../../../src/host/services/core/repositories/ConversationBranchRepository';
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 
 const noopLogger = {
@@ -355,5 +357,71 @@ describe('SessionRepository conversation rewind', () => {
     expect(() => repository.restorePromptRewind('session-1', rewind.rewindId, 210, 'owner-a'))
       .toThrow('SESSION_RUNNING');
     expect(totalChanges(db)).toBe(beforeRunning);
+  });
+
+  it('rewinds the same turn again after a checkout note and a redo note', () => {
+    applyConversationBranchSchema(db);
+    repository = new SessionRepository(db);
+    db.prepare(`
+      INSERT INTO sessions (
+        id, title, model_provider, model_name, session_type,
+        created_at, updated_at, status, is_deleted
+      ) VALUES ('session-2', 'Two turns', 'openai', 'gpt-5', 'chat', 1, 1, 'idle', 0)
+    `).run();
+    const turns = [
+      ['s2-u1', 'user', 'propose a community book-club title', 10],
+      ['s2-a1', 'assistant', 'Saturday Readers', 20],
+      ['s2-u2', 'user', 'shorten that title to four characters', 30],
+      ['s2-a2', 'assistant', 'Read', 40],
+    ] as const;
+    for (const [id, role, content, timestamp] of turns) {
+      repository.addMessage('session-2', { id, role, content, timestamp });
+    }
+    const checkoutNote = {
+      operation: 'checkout' as const,
+      state: 'success' as const,
+      done: ['conversation', 'note'],
+      failed: [],
+      skippedFiles: [],
+      changedFileCount: 0,
+      externalSideEffectsWarning: 'Changes caused by external commands are not rolled back.',
+    };
+    const first = repository.applyPromptRewind('session-2', 's2-u2', {
+      idempotencyKey: 'checkout-1',
+      createdAt: 100,
+      ownerUserId: null,
+    });
+    repository.addMessage('session-2', {
+      id: 'note-checkout',
+      role: 'system',
+      content: 'Turn checkout success',
+      timestamp: 110,
+      metadata: { turnCheckoutNote: checkoutNote },
+    });
+    repository.restorePromptRewind('session-2', first.rewindId, 120, null);
+    repository.addMessage('session-2', {
+      id: 'note-redo',
+      role: 'system',
+      content: 'Turn Redo success',
+      timestamp: 130,
+      metadata: { turnCheckoutNote: { ...checkoutNote, operation: 'redo' } },
+    });
+
+    const second = repository.applyPromptRewind('session-2', 's2-u2', {
+      idempotencyKey: 'checkout-2',
+      createdAt: 140,
+      ownerUserId: null,
+    });
+
+    expect(second.hiddenMessageIds).toEqual(['s2-a2', 'note-checkout', 'note-redo']);
+    const activeIds = repository.getMessages('session-2').map((message) => message.id);
+    expect(activeIds).toEqual(['s2-u1', 's2-a1', 's2-u2']);
+    const replayIds = new ConversationBranchRepository(db)
+      .replay('session-2', { ownerUserId: null, projectId: null })
+      .messages.map((message) => message.projectedMessageId);
+    expect(replayIds).toEqual(activeIds);
+    expect(db.prepare(`
+      SELECT visibility FROM messages WHERE session_id = 'session-2' AND id = 's2-a2'
+    `).get()).toEqual({ visibility: 'rewound' });
   });
 });

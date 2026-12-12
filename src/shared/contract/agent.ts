@@ -2,6 +2,7 @@
 // Agent Types
 // ============================================================================
 
+import type { TaskStatus } from './backgroundTask';
 import type { ModelConfig } from './model';
 import type { ToolCall } from './tool';
 import type { PermissionRequest } from './permission';
@@ -433,10 +434,16 @@ export interface ArtifactLocatorTelemetryEventData {
   reason: string;
 }
 
-/** Background task ledger changed; consumers should refresh from the ledger. */
+/**
+ * 台账变了。status / updatedAt 是这次写入之后的那一行。
+ * 终态带在这条已经会广播的事件上：listTasks 一直失败时，渲染端仍能记下完成，
+ * 不必再等一条宿主不会广播的 backgroundTaskResult 消息。
+ */
 export interface BackgroundTaskLedgerChangedData {
   taskId: string;
   sessionId?: string;
+  status?: TaskStatus;
+  updatedAt?: number;
 }
 
 /** A file-producing tool resolved its real output path and is about to write. */

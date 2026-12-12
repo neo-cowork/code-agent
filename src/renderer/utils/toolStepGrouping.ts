@@ -4,7 +4,9 @@
 // ============================================================================
 
 import type { TraceNode } from '@shared/contract/trace';
-import { sessionTaskStatusReasoningGaps } from './sessionTaskStatusReasoningGaps';
+import type { Language } from '../i18n';
+import { turnDurationCopy } from '../i18n/turnDuration';
+import { foldTurnSessionTaskStatus } from './foldSessionTaskStatus';
 
 // Edit/Write 由 TurnDiffSummary 独立渲染，不进 step label
 const DIFF_OWNED_TOOLS = new Set([
@@ -52,12 +54,12 @@ function isHoistedTimelineNode(node: TraceNode): boolean {
 
 /**
  * 按相邻关系把 turn.nodes 分组：相邻的"非 diff-owned"工具调用合并成 tool_group
- * （hoisted 时间线节点、相同状态查询之间的纯思考不打断聚合），
+ * （hoisted 时间线节点不打断聚合；同轮内结果未变的重复 task_status 折叠回首个锚点行，不另起卡片或空组），
  * 其他节点（user / assistant_text 含纯思考 / system / Edit+Write 工具）按时序原样保留
  */
 export function groupAdjacentToolCalls(nodes: TraceNode[]): DisplayNode[] {
   const result: DisplayNode[] = [];
-  const statusReasoningGaps = sessionTaskStatusReasoningGaps(nodes);
+  const { absorbedNodeIds } = foldTurnSessionTaskStatus(nodes);
   let buffer: TraceNode[] = [];
 
   const flush = () => {
@@ -77,10 +79,13 @@ export function groupAdjacentToolCalls(nodes: TraceNode[]): DisplayNode[] {
   };
 
   for (const node of nodes) {
+    if (absorbedNodeIds.has(node.id)) {
+      continue;
+    }
     if (node.type === 'tool_call' && node.toolCall && !isDiffOwnedToolNode(node)) {
       buffer.push(node);
-    } else if (isHoistedTimelineNode(node) || statusReasoningGaps.has(node)) {
-      // 横幅/思考仍保留在原 turn 的固定槽；只让相同状态查询跨纯思考共享一组。
+    } else if (isHoistedTimelineNode(node)) {
+      // 横幅保留在原 turn 的固定槽，不打断相邻工具聚合。
       result.push({ kind: 'node', node });
     } else {
       flush();
@@ -92,12 +97,13 @@ export function groupAdjacentToolCalls(nodes: TraceNode[]): DisplayNode[] {
   return result;
 }
 
-/**
- * 格式化 turn 时长 ms → "5m 58s" / "23s"
- */
-export function formatTurnDuration(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  const m = Math.floor(s / 60);
-  if (m > 0) return `${m}m ${s % 60}s`;
-  return `${s}s`;
+export function formatTurnDuration(ms: number, language: Language): string {
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const copy = turnDurationCopy[language];
+  if (minutes <= 0) return copy.seconds.replace('{seconds}', String(seconds));
+
+  const remainder = seconds % 60;
+  const template = remainder === 0 ? copy.wholeMinutes : copy.minutesAndSeconds;
+  return template.replace('{minutes}', String(minutes)).replace('{seconds}', String(remainder));
 }

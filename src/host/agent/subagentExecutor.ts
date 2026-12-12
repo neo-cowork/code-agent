@@ -4,8 +4,7 @@
 // ============================================================================
 
 import { modelVisibleToolOutput } from '../tools/toolResultMessageContent';
-import { appendBashStep, bashStepFromToolCall, markBashStepNotRun } from './bashStepOutcome';
-import type { BashStep } from '../../shared/contract/backgroundTask';
+import { markSubagentToolOutcome, noteSubagentToolCall, toolStepOutcome, type SubagentToolSteps } from './bashStepOutcome';
 import { publishEnvAssistToolNotice } from '../permissions/envAssist/toolNotice';
 import { buildConnectorToolFailureEvent } from './runtime/connectorScopeCard';
 import { resolveSubagentPreset } from './subagentFirstRunPreset';
@@ -189,7 +188,8 @@ export class SubagentExecutor {
       ? Math.max(0, Math.floor(config.maxToolCalls))
       : undefined;
     const toolsUsed: string[] = [];
-    let bashSteps: BashStep[] = [];
+    // 成员页「最近动作」的两份记录：Bash 步骤 + 每次调用的结局（失败 / 未执行），结局随快照带到渲染端
+    let steps: SubagentToolSteps = { bashSteps: [], toolSteps: [] };
     // 持久化角色履历用：收集实例产出的产物（设计 §4.3 履历 = 产物清单）
     const instanceArtifacts: Array<{ label: string; ref?: string }> = [];
     let toolCallsAttempted = 0;
@@ -406,7 +406,8 @@ export class SubagentExecutor {
       context.modelConfig.provider,
       toolsUsed,
       context.attachments,
-      bashSteps,
+      steps.bashSteps,
+      steps.toolSteps,
     );
     const emitContextSnapshot = (messageOverride?: RuntimeMessage[]): void => {
       const effectiveMessages = messageOverride || messages;
@@ -416,7 +417,8 @@ export class SubagentExecutor {
         context.modelConfig.provider,
         toolsUsed,
         context.attachments,
-        bashSteps,
+        steps.bashSteps,
+        steps.toolSteps,
       );
       context.onContextSnapshot?.(latestContextSnapshot);
       // 只读侧聊等一次性运行不落活动账（见 SubagentExecutionContext.suppressContextPublishing）
@@ -725,6 +727,11 @@ export class SubagentExecutor {
           doomLoopGuard.recordStep(response.toolCalls);
 
           const toolResults: string[] = [];
+          const preflightResults: NonNullable<RuntimeMessage['preflightResults']> = [];
+          const recordPreflightSkip = (call: ToolCall, error: string): void => {
+            preflightResults.push({ toolCallId: call.id, success: false, error, metadata: { skipped: true } });
+            steps = markSubagentToolOutcome(noteSubagentToolCall(steps, call), call.id, 'notRun');
+          };
           const assistantToolCalls: ToolCall[] = response.toolCalls.map(
             ({ guiTakeoverDisclosure: _disclosure, ...toolCall }) => toolCall,
           );
@@ -751,6 +758,7 @@ export class SubagentExecutor {
               : undefined;
             if (!toolDef) {
               const error = `Tool ${toolCall.name} not available`;
+              recordPreflightSkip(toolCall, error);
               toolResults.push(`Error: ${error}`);
               // 与隔壁 budget 拦截那条同口径：这也是一次**终态工具事件**，要计进
               // getToolCallCount()。漏掉它，本刀刚修好的「工具调用计数不撒谎」在
@@ -794,6 +802,7 @@ export class SubagentExecutor {
             const permCheck = pipeline.checkBudget(pipelineContext);
             if (!permCheck.allowed) {
               const error = `Budget exceeded for ${toolCall.name}: ${permCheck.reason}`;
+              recordPreflightSkip(toolCall, error);
               toolResults.push(`Error: ${error}`);
               logger.warn(`[${config.name}] Tool ${toolCall.name} blocked: ${permCheck.reason}`);
               turnObservability.recordToolError(toolCall, error, 0);
@@ -848,6 +857,7 @@ export class SubagentExecutor {
                 }
                 if (!approval.approved) {
                   const error = `Blocked by plan approval: ${approval.feedback || 'rejected'}`;
+                  recordPreflightSkip(toolCall, error);
                   toolResults.push(`Tool ${toolCall.name}: ${error}`);
                   logger.info(`[${config.name}] Tool ${toolCall.name} blocked by plan approval`);
                   turnObservability.recordToolError(toolCall, error, 0);
@@ -879,7 +889,7 @@ export class SubagentExecutor {
             }
 
             toolsUsed.push(toolCall.name);
-            if (toolCall.name === 'Bash' || toolCall.name === 'bash') bashSteps = appendBashStep(bashSteps, bashStepFromToolCall(toolCall));
+            steps = noteSubagentToolCall(steps, toolCall);
             pipeline.recordToolUsage(pipelineContext, toolCall.name);
             logger.info(`[${config.name}] Executing tool: ${toolCall.name}`);
 
@@ -928,7 +938,7 @@ export class SubagentExecutor {
               ).finally(markToolEnd);
               await publishEnvAssistToolNotice({ toolName: toolCall.name, result, sessionId: context.sessionId, runId: executionRunId, onEvent: (event) => context.events.emit(event.type, event.data), signal: effectiveSignal });
               descendantUsage = addSubagentUsage(descendantUsage, result.metadata);
-              bashSteps = markBashStepNotRun(bashSteps, toolCall.id, result) ?? bashSteps;
+              steps = markSubagentToolOutcome(steps, toolCall.id, toolStepOutcome(result));
               // MCP 权限范围不足：子代理（文字前台委派的常见路径）的失败也要给用户一张「重新授权」卡
               const scopeCard = buildConnectorToolFailureEvent(result);
               if (scopeCard) context.events.emit(scopeCard.type, scopeCard.data);
@@ -1006,7 +1016,8 @@ export class SubagentExecutor {
                 timestamp: Date.now(),
               });
 
-              // 发射 subagent 工具调用错误事件
+              // 发射 subagent 工具调用错误事件；这一步执行了却没跑成，最近动作里按失败落标
+              steps = markSubagentToolOutcome(steps, toolCall.id, 'failed');
               turnObservability.recordToolError(toolCall, errorMessage, toolDuration);
             }
           }
@@ -1030,6 +1041,7 @@ export class SubagentExecutor {
           messages.push(createRuntimeMessage({
             role: 'user',
             content: `Tool results:\n${toolResults.join('\n\n')}`,
+            preflightResults,
             observation: buildObservation(
               'tool_result',
               response.toolCalls.map((toolCall) => toolCall.name).join(', '),

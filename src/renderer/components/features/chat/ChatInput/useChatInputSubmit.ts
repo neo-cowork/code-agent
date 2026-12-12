@@ -20,6 +20,7 @@ import { validateEventScheduleConstraints } from '@shared/cronEventValidation';
 import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useAppStore } from '../../../../stores/appStore';
+import { useNeoWorkCardStore } from '../../../../stores/neoWorkCardStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useAppshotsStore } from '../../../../stores/appshotsStore';
 import { useLoopStore } from '../../../../stores/loopStore';
@@ -664,8 +665,11 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       inputAreaRef.current?.focus();
       return;
     }
+    const { activeAgentId: previousActiveAgentId, activeAgentSessionKey: previousActiveAgentSessionKey } = useAppStore.getState();
+    let mutatedActiveAgent = false;
     if (agentCommand.kind === 'clear') {
       setActiveAgentId(null);
+      mutatedActiveAgent = true;
       setPendingAgentSelection({ id: null, name: 'Default', token: 'default', via: 'agent_command' });
       preferredAgentIdOverride = null;
       selectedAgentOverride = { id: null, name: 'Default', token: 'default', via: 'agent_command' };
@@ -681,6 +685,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     if (agentCommand.kind === 'select') {
       const agentToken = getAgentCommandToken(agentCommand.agent);
       setActiveAgentId(agentCommand.agent.id);
+      mutatedActiveAgent = true;
       setPendingAgentSelection({
         id: agentCommand.agent.id,
         name: agentCommand.agent.name,
@@ -746,6 +751,9 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           setAttachments(draftSnapshot.attachments);
           setPendingPromptCommand(draftSnapshot.pendingPromptCommand);
           setPendingAgentSelection(draftSnapshot.pendingAgentSelection);
+          if (mutatedActiveAgent) {
+            useAppStore.getState().setActiveAgentForSession(previousActiveAgentSessionKey, previousActiveAgentId);
+          }
           if (typeof setSessionReferences === 'function') setSessionReferences(draftSnapshot.sessionReferences);
           if (typeof setArtifactReferences === 'function') setArtifactReferences(draftSnapshot.artifactReferences);
           setVoiceInputContext(draftSnapshot.voiceInputContext);
@@ -796,6 +804,17 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         if (!opts?.steer && !opts?.toBackground) {
           const routing = routeEnvelopeToQuestionCard(currentSessionId, stamped, t.userQuestion.composerHint);
           if (routing) return routing;
+        }
+        const continuation = useNeoWorkCardStore.getState().continuationTarget;
+        if (
+          currentSessionId && continuation?.conversationId === currentSessionId
+          && (stamped.sessionId ?? currentSessionId) === currentSessionId && !opts?.toBackground
+        ) {
+          if (isProcessing) {
+            toast.error(t.neoContinuation.waitForReply);
+            return false;
+          }
+          return settleSendWithinTimeout(onSend(stamped));
         }
         if (isProcessing && !neverQueueToSession && !opts?.steer && !opts?.toBackground) {
           if (!currentSessionId) return false;

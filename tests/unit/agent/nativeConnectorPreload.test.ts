@@ -186,6 +186,32 @@ describe.skipIf(!darwin)('native connector preload from enabledNative', () => {
     expect(getTextForegroundToolNamesForPrompt(prompt, ['calendar'])).not.toContain('reminders');
   });
 
+  it('keeps the Mail read tool on the next turn after -1743 so get_status can refresh post-grant readiness', async () => {
+    enable(['mail']);
+    const connector = getConnectorRegistry().get('mail')!;
+    const prompt = '帮我确认一下邮件现在的连接状态，然后查一下报销单据邮箱';
+    const { getTextForegroundToolNamesForPrompt } = await import('../../../src/host/app/sessionCommandCenterBrain');
+    const { isToolDeniedByRunPolicy } = await import('../../../src/host/tools/runToolPolicy');
+
+    const denied = Object.assign(new Error('Command failed: osascript'), {
+      stderr: 'Not authorized to send Apple events to Mail. (-1743)',
+    });
+    mocks.runAppleScript.mockRejectedValueOnce(denied);
+    await expect(connector.execute('probe_access', {})).rejects.toBe(denied);
+    expect(connector.getCachedStatus?.()).toMatchObject({
+      readiness: 'failed',
+      detailCode: 'automation_not_authorized',
+      errorCode: 'not_authorized',
+    });
+
+    const allowedToolNames = getTextForegroundToolNamesForPrompt(prompt);
+    expect(isToolDeniedByRunPolicy({ allowedToolNames }, 'mail')).toBe(false);
+    expect(isToolDeniedByRunPolicy({ allowedToolNames }, 'mail_draft')).toBe(true);
+    expect(isToolDeniedByRunPolicy({ allowedToolNames }, 'mail_send')).toBe(true);
+    expect(getDeferredToolsToPreloadForTurn(turn(prompt))).toContain('mail');
+    expect(getDeferredToolsToPreloadForTurn(turn(prompt))).not.toContain('mail_send');
+  });
+
   it('enabled but platform unavailable: not preloaded, warns readiness-unavailable', () => {
     const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { value: 'win32' });

@@ -4,27 +4,68 @@
 // 检测工作区文件被外部（IDE、用户手动）修改，通知 Agent 上下文
 // 使用 chokidar 监听，避免基于过时文件内容操作
 
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+
 import { createLogger } from '../infra/logger';
+import type { FileChangeEvent } from '../../protocol/types/git';
 
 const logger = createLogger('FileWatcherService');
 
-// 忽略的目录和文件
-const IGNORED_PATTERNS = [
-  '**/node_modules/**',
-  '**/.git/**',
-  '**/dist/**',
-  '**/build/**',
-  '**/.next/**',
-  '**/target/**',
-  '**/.DS_Store',
-  '**/*.swp',
-  '**/*.swo',
-  '**/package-lock.json',
-  '**/pnpm-lock.yaml',
-];
-
-import type { FileChangeEvent } from '../../protocol/types/git';
 export type { FileChangeEvent };
+
+const IGNORED_DIRECTORY_NAMES = new Set<string>([
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  '.next',
+  'target',
+]);
+
+const IGNORED_FILE_BASENAMES = new Set<string>([
+  '.DS_Store',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+]);
+
+function realpathOrResolved(resolvedDirectory: string): string {
+  try {
+    return path.resolve(realpathSync(resolvedDirectory));
+  } catch {
+    return resolvedDirectory;
+  }
+}
+
+function createIgnoredPathPredicate(directory: string): (filePath: string) => boolean {
+  const resolvedDirectory = path.resolve(directory);
+  const directoryVariants = new Set<string>([
+    resolvedDirectory,
+    realpathOrResolved(resolvedDirectory),
+  ]);
+
+  return (filePath: string) => {
+    const resolvedFilePath = path.resolve(filePath);
+
+    for (const watchedDirectory of directoryVariants) {
+      const relativePath = path.relative(watchedDirectory, resolvedFilePath);
+      if (relativePath === '') return false;
+      if (relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) continue;
+
+      const segments = relativePath.split(path.sep).filter(Boolean);
+      if (segments.some((segment) => IGNORED_DIRECTORY_NAMES.has(segment))) return true;
+
+      const basename = segments[segments.length - 1];
+      return (
+        IGNORED_FILE_BASENAMES.has(basename)
+        || basename.endsWith('.swp')
+        || basename.endsWith('.swo')
+      );
+    }
+
+    return false;
+  };
+}
 
 type FileChangeListener = (event: FileChangeEvent) => void;
 
@@ -49,7 +90,7 @@ class FileWatcherService {
     try {
       const chokidar = await import('chokidar');
       this.watcher = chokidar.watch(directory, {
-        ignored: IGNORED_PATTERNS,
+        ignored: createIgnoredPathPredicate(directory),
         ignoreInitial: true,
         persistent: true,
         awaitWriteFinish: {

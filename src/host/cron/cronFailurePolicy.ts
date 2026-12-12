@@ -178,13 +178,13 @@ const cronNoticeCopy = {
 };
 
 function disabledNoticeLastError(error: string | undefined, locale: CronNotificationLocale): string {
-  const { kind } = classifyCronFailurePresentation(error);
-  if (kind === 'cloud_unavailable') {
+  const classified = classifyCronFailurePresentation(error);
+  if (classified.kind === 'cloud_unavailable') {
     const message = error ?? cronNoticeCopy[locale].unknownError;
     const detail = message.length > 200 ? `${message.slice(0, 200)}…` : message;
     return locale === 'zh' ? `${detail}。` : detail;
   }
-  const sentence = cronFailureNoticeSentence(kind, locale);
+  const sentence = cronFailureNoticeSentence(classified.kind, locale, classified);
   return locale === 'zh' && !sentence.endsWith('。') ? `${sentence}。` : sentence;
 }
 
@@ -373,7 +373,7 @@ export function notifyCronAgentExecution(
           : presentation
             ? `${copy.failed}${presentation.kind === 'cloud_unavailable'
               ? execution.error ?? copy.unknownError
-              : cronFailureNoticeSentence(presentation.kind, locale)}`
+              : cronFailureNoticeSentence(presentation.kind, locale, presentation)}`
             : undefined,
         duration: !permissionDenied && digestReason !== undefined ? undefined : execution.duration ?? 0,
         toolsUsed: [],
@@ -385,6 +385,8 @@ export function notifyCronAgentExecution(
               code: CRON_FAILURE_CODE,
               failureKind: presentation.kind,
               ...(presentation.resetAt ? { resetAt: presentation.resetAt } : {}),
+              ...(presentation.trustKind ? { trustKind: presentation.trustKind } : {}),
+              ...(presentation.folderName ? { folderName: presentation.folderName } : {}),
             }
           : {}),
       },

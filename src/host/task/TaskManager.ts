@@ -44,7 +44,7 @@ import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
-import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker, supersedeBackgroundApprovalsOnSteer } from './backgroundApprovalWithdrawal';
+import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker, supersedeBackgroundApprovalsOnSteer, withdrawBackgroundApprovalsForIdleSteer } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { releaseBackgroundRun, resolveBackgroundRunCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
@@ -388,7 +388,7 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const completion = resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory);
+        const completion = resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
         this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
       }
     } catch (error) {
@@ -473,6 +473,7 @@ export class TaskManager extends EventEmitter {
 
     if (state.status === 'queued') {
       await this.cancelTask(sessionId, { keepBackground: true });
+      withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
       await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
       return { outcome: 'steered' };
     }
@@ -482,6 +483,7 @@ export class TaskManager extends EventEmitter {
       if (!wrapper) {
         logger.warn(`No orchestrator found for session ${sessionId}; starting a fresh task for interrupt`);
         this.cleanupSession(sessionId);
+        withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
         await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
         return { outcome: 'steered' };
       }
@@ -496,6 +498,7 @@ export class TaskManager extends EventEmitter {
       );
     }
 
+    withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
     await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
     return { outcome: 'steered' };
   }

@@ -11,8 +11,8 @@ const EDIT_ROLE_SINGLE_LINE_PATTERN = /^\/edit-role\s+(\S.*)$/;
 export function formatEditRoleUserPrompt(
   text: string,
   template: string,
-  labels: RoleLabels = {},
-  language: 'zh' | 'en' = 'zh',
+  labels: RoleLabels | undefined,
+  language: 'zh' | 'en',
 ): string {
   if (!text || text.includes('\n') || text.includes('\r')) {
     return text;
@@ -22,5 +22,5 @@ export function formatEditRoleUserPrompt(
     return text;
   }
   const role = match[1].trimEnd();
-  return template.replace('{role}', () => resolveRoleLabel(role, language, labels));
+  return template.replace('{role}', () => resolveRoleLabel(role, language, labels ?? {}));
 }

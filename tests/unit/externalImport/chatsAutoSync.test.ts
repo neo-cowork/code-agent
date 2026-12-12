@@ -209,13 +209,22 @@ describe('单飞（验收⑤）', () => {
 describe('真 sqlite：两轮之间新增的会话恰好导入一次，旧的保持', () => {
   let db: BetterSqlite3.Database;
   let claudeRoot: string;
+  let projectRepo: ProjectRepository;
+  let projectService: ProjectService;
 
   const noopLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as Parameters<typeof applySchema>[1];
 
-  async function writeChat(sessionId: string, timestamp: string): Promise<void> {
+  async function writeChat(sessionId: string, timestamp: string, cwd?: string): Promise<void> {
     const file = path.join(claudeRoot, sessionId, `${sessionId}.jsonl`);
     await fs.mkdir(path.dirname(file), { recursive: true });
-    const user = { type: 'user', uuid: `u-${sessionId}`, sessionId, timestamp, message: { content: [{ type: 'text', text: `hello ${sessionId}` }] } };
+    const user = {
+      type: 'user',
+      uuid: `u-${sessionId}`,
+      sessionId,
+      timestamp,
+      ...(cwd ? { cwd } : {}),
+      message: { content: [{ type: 'text', text: `hello ${sessionId}` }] },
+    };
     const assistant = {
       type: 'assistant', uuid: `a-${sessionId}`, sessionId,
       timestamp: new Date(Date.parse(timestamp) + 1000).toISOString(),
@@ -236,8 +245,8 @@ describe('真 sqlite：两轮之间新增的会话恰好导入一次，旧的保
     applyConversationBranchSchema(db, { backfillLegacy: false });
     applySessionForkPortabilitySchema(db);
     const portabilityRepo = new SessionForkPortabilityRepository(db);
-    const projectRepo = new ProjectRepository(db);
-    const projectService = new ProjectService(() => projectRepo);
+    projectRepo = new ProjectRepository(db);
+    projectService = new ProjectService(() => projectRepo);
     env.database = {
       importSessionFork: (input: unknown) => portabilityRepo.importSessionFork(input as never),
       getProjectRepo: () => projectRepo,
@@ -254,7 +263,6 @@ describe('真 sqlite：两轮之间新增的会话恰好导入一次，旧的保
       now: () => NOW,
       historyService,
       resolveProject: (cwd, now) => projectService.ensureProjectForWorkspace(cwd, now),
-      lookupProjectForWorkspace: (cwd) => Promise.resolve(projectService.findProjectForWorkspace(cwd)),
       hasExistingImport: (query) => portabilityRepo.hasImportedExport(query.sourceExportId, query.ownerScopeId, query.projectId, query.namespace),
       importFork: (input) => new SessionHistoryAppService(() => null as unknown as TaskManager).importSessionFork({
         envelope: input.envelope, targetProjectId: input.targetProjectId, namespace: input.namespace,
@@ -286,5 +294,28 @@ describe('真 sqlite：两轮之间新增的会话恰好导入一次，旧的保
     await writeChat('chat-c', '2026-10-22T10:00:00.000Z');
     await runChatsAutoSync({ onImported });
     expect(sessionCount()).toBe(2);
+  });
+
+  it('rework r2 (I2): 自动同步开启时，删除并归档带导入聊天的项目后，下一轮启动不会把旧聊天重新导入新项目', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'chats-autosync-ws-'));
+    tempDirs.push(workspace);
+    writeChatsSyncState({ mode: 'on' });
+    const onImported = vi.fn();
+
+    await writeChat('chat-archived-ws', '2026-10-20T10:00:00.000Z', workspace);
+    await runChatsAutoSync({ onImported });
+    expect(sessionCount()).toBe(1);
+    expect(onImported).toHaveBeenCalledTimes(1);
+
+    const archivedProject = projectService.getProjectForWorkspace(workspace);
+    expect(archivedProject).toBeDefined();
+    expect(await projectService.deleteProject(archivedProject!.id, NOW + 1_000)).toBe(true);
+    expect(projectRepo.getProject(archivedProject!.id)?.status).toBe('archived');
+
+    // 模拟下一次启动自动同步：旧聊天仍在窗口内，不应重导、不应广播、不应新建同名活跃项目。
+    await runChatsAutoSync({ onImported });
+    expect(sessionCount()).toBe(1);
+    expect(onImported).toHaveBeenCalledTimes(1);
+    expect(projectService.getProjectForWorkspace(workspace)).toBeUndefined();
   });
 });

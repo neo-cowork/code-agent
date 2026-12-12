@@ -12,6 +12,8 @@ import type { PermissionRequest as ContractPermissionRequest } from '../../../sr
 const storeState = vi.hoisted(() => ({
   request: null as ContractPermissionRequest | null,
   language: 'zh' as 'zh' | 'en',
+  workingDirectory: '/Users/someone/work' as string | undefined,
+  hostHomeDir: '/Users/someone' as string | undefined,
 }));
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
@@ -30,12 +32,22 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
     pendingPermissionRequest: storeState.request,
     pendingPermissionSessionId: null,
     setPendingPermissionRequest: vi.fn(),
+    workingDirectory: storeState.workingDirectory,
+    hostHomeDir: storeState.hostHomeDir,
   }),
 }));
 
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
-  useSessionStore: (selector: (s: { currentSessionId: string | null }) => unknown) =>
-    selector({ currentSessionId: null }),
+  useSessionStore: (
+    selector: (s: {
+      currentSessionId: string | null;
+      sessions: Array<{ id: string; workingDirectory?: string | null }>;
+    }) => unknown,
+  ) =>
+    selector({
+      currentSessionId: 'sess-excel-1',
+      sessions: [{ id: 'sess-excel-1', workingDirectory: storeState.workingDirectory ?? null }],
+    }),
 }));
 
 vi.mock('../../../src/renderer/stores/permissionStore', () => ({
@@ -65,6 +77,35 @@ function excelRequest(details: Record<string, unknown>): ContractPermissionReque
       grantEligible: false,
       preview: { type: 'generic', summary: '执行工具 ExcelAutomate', diff: diffLines.join('\n') },
       userRequest: { text: 'Please run the RefreshTotals macro in budget.xlsm so the totals are recalculated.', truncated: false },
+    } as never,
+  };
+}
+
+function excelReadRequest(
+  details: Record<string, unknown>,
+  boundaryId: 'file.project_read' | 'file.external_read' = 'file.project_read',
+): ContractPermissionRequest {
+  const diffLines = [`action: ${String(details.action)}`];
+  if (details.file_path) diffLines.push(`file_path: ${String(details.file_path)}`);
+  if (details.format) diffLines.push(`format: ${String(details.format)}`);
+  if (details.range) diffLines.push(`range: ${String(details.range)}`);
+  return {
+    id: 'perm-excel-read-1',
+    sessionId: 'sess-excel-1',
+    tool: 'ExcelAutomate',
+    type: 'file_read',
+    forceConfirm: true,
+    timestamp: 1,
+    boundary: {
+      id: boundaryId,
+      reason: '读取文件内容用于完成当前任务。',
+    },
+    details: {
+      ...details,
+      targetKind: 'regular',
+      grantEligible: false,
+      preview: { type: 'generic', summary: '执行工具 ExcelAutomate', diff: diffLines.join('\n') },
+      userRequest: { text: 'Explain what 13-装修工程合同.xlsx is about', truncated: false },
     } as never,
   };
 }
@@ -116,5 +157,88 @@ describe('ExcelAutomate 审批卡', () => {
       for (const raw of ['ExcelAutomate', 'automate', '操作:', '详情:', 'Action:', 'Details:']) expect(out).not.toContain(raw);
       if ('operation' in details) expect(out).not.toContain(details.operation);
     }
+  });
+
+  const CONTRACT_IN_WORKSPACE = '/Users/someone/work/contracts/13-装修工程合同.xlsx';
+  const CONTRACT_EXTERNAL = '/Users/someone/Desktop/13-装修工程合同.xlsx';
+
+  it.each([
+    ['read', { action: 'read', file_path: CONTRACT_IN_WORKSPACE, format: 'table' }],
+    ['list_sheets', { action: 'list_sheets', file_path: CONTRACT_IN_WORKSPACE }],
+    ['get_range', { action: 'get_range', file_path: CONTRACT_IN_WORKSPACE, range: 'A1:D10' }],
+    ['validate_formulas', { action: 'validate_formulas', file_path: CONTRACT_IN_WORKSPACE }],
+  ] as const)('skill 边界升档的只读动作 %s（工作区内）：zh/en 说人话，按工作区相对路径显示，不露原始参数', (_action, details) => {
+    const req = excelReadRequest(details, 'file.project_read');
+    const zhOut = renderExpanded('zh', req);
+    expect(zhOut).toContain('读取工作簿');
+    expect(zhOut).toContain('允许 Neo 读取 13-装修工程合同.xlsx 吗？');
+    expect(zhOut).toContain('文件');
+    expect(zhOut).toContain('./contracts/13-装修工程合同.xlsx');
+    expect(zhOut).not.toContain('工作区外');
+    expect(zhOut).not.toContain('会改动这个工作簿');
+    expect(zhOut).not.toContain('允许进行以下操作');
+    expect(zhOut).not.toContain('read');
+
+    const enOut = renderExpanded('en', req);
+    expect(enOut).toContain('Read a workbook');
+    expect(enOut).toContain('Let Neo read 13-装修工程合同.xlsx?');
+    expect(enOut).toContain('File');
+    expect(enOut).toContain('./contracts/13-装修工程合同.xlsx');
+    expect(enOut).not.toContain('Outside workspace');
+    expect(enOut).not.toContain('This changes the workbook');
+    expect(enOut).not.toContain('Allow the following operation');
+
+    for (const out of [zhOut, enOut]) {
+      for (const raw of [
+        'list_sheets',
+        'get_range',
+        'validate_formulas',
+        'ExcelAutomate',
+        'format',
+        '操作:',
+        'Action:',
+        '详情:',
+        'Details:',
+        'action:',
+        '/Users/someone/work/',
+      ]) {
+        expect(out).not.toContain(raw);
+      }
+    }
+  });
+
+  it('skill 边界升档的只读动作（工作区外）：展示 ~/ 路径与工作区外提示', () => {
+    const req = excelReadRequest(
+      { action: 'list_sheets', file_path: CONTRACT_EXTERNAL, format: 'csv' },
+      'file.external_read',
+    );
+    const zhOut = renderExpanded('zh', req);
+    expect(zhOut).toContain('读取工作簿');
+    expect(zhOut).toContain('允许 Neo 读取 13-装修工程合同.xlsx 吗？');
+    expect(zhOut).toContain('~/Desktop/13-装修工程合同.xlsx');
+    expect(zhOut).toContain('工作区外');
+
+    const enOut = renderExpanded('en', req);
+    expect(enOut).toContain('Read a workbook');
+    expect(enOut).toContain('Let Neo read 13-装修工程合同.xlsx?');
+    expect(enOut).toContain('~/Desktop/13-装修工程合同.xlsx');
+    expect(enOut).toContain('Outside workspace');
+
+    for (const out of [zhOut, enOut]) {
+      for (const raw of ['list_sheets', 'ExcelAutomate', 'format', '操作:', 'Action:', '详情:', 'Details:']) {
+        expect(out).not.toContain(raw);
+      }
+    }
+  });
+
+  it('只读动作缺少路径时：中文紧贴回退词，英文使用 the open workbook', () => {
+    const req = excelReadRequest({ action: 'read' }, 'file.project_read');
+    const zhOut = renderExpanded('zh', req);
+    expect(zhOut).toContain('读取工作簿');
+    expect(zhOut).toContain('允许 Neo 读取当前打开的工作簿吗？');
+
+    const enOut = renderExpanded('en', req);
+    expect(enOut).toContain('Read a workbook');
+    expect(enOut).toContain('Let Neo read the open workbook?');
   });
 });

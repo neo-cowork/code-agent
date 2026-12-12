@@ -15,6 +15,8 @@ Optional parameters:
 - cc
 - bcc
 - attachments
+- inReplyTo
+- references
 
 Use this only when the user explicitly wants to send an email now.`,
   outputSchema: { type: 'string' },
@@ -52,6 +54,15 @@ Use this only when the user explicitly wants to send an email now.`,
       from: {
         type: 'string',
         description: 'Optional sender address. Use the directly connected mailbox address to send from it.',
+      },
+      inReplyTo: {
+        type: 'string',
+        description: 'Optional Message-ID this reply answers.',
+      },
+      references: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional Message-IDs of the earlier messages in this exchange.',
       },
     },
     required: ['subject', 'to'],

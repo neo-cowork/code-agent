@@ -9,6 +9,7 @@ import type {
   ResearchDepth,
   DataSourceType,
 } from '../research/types';
+import { truncateForOutbound } from '../security/outboundSecretMask';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { createLogger } from '../services/infra/logger';
 
@@ -509,13 +510,14 @@ export class IntentClassifier {
   private classifyByRules(message: string): IntentClassification | null {
     for (const rule of CLASSIFICATION_RULES) {
       if (rule.pattern.test(message)) {
+        const patternPreview = rule.pattern.source.slice(0, 50);
         return {
           intent: rule.intent,
           confidence: rule.confidence,
           suggestsResearch: !NON_RESEARCH_INTENTS.includes(rule.intent),
           suggestedDepth: rule.depth,
           suggestedSources: rule.sources,
-          reasoning: `匹配规则: ${rule.pattern.source.slice(0, 50)}...`,
+          reasoning: `匹配规则: ${patternPreview}...`,
         };
       }
     }
@@ -583,7 +585,7 @@ export class IntentClassifier {
   private async classifyByLLM(message: string): Promise<IntentClassification> {
     const prompt = `分析以下用户查询，判断其意图类型和是否需要深度研究。
 
-用户查询: "${message.slice(0, 500)}"
+用户查询: "${truncateForOutbound(message, 500)}"
 
 可选意图类型:
 - simple_lookup: 简单查询（定义、是什么）

@@ -37,6 +37,7 @@ import { readRolePersonalization, toRoleBoundaryRunAllowlist } from './rolePerso
 import { resolveWakeRunToolScope } from './roleProactivity';
 import { probeUncheckedNativeConnectors } from './nativeSourceProbe';
 import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
+import { localizeBuiltinRole } from '../../../shared/localizeBuiltinRole';
 
 const logger = createLogger('RoleFirstWake');
 
@@ -775,8 +776,10 @@ async function runFirstWake(roleId: string, deps?: FirstWakeDeps): Promise<void>
 
     const sessionManager = getSessionManager();
     const settings = getConfigService().getSettings();
-    const displayName = await resolveRoleDisplayName(roleId);
-    const sessionTitle = firstWakeTitle(displayName, settings.ui?.language);
+    const uiLanguage = settings.ui?.language === 'en' ? 'en' : 'zh';
+    const rawDisplayName = await resolveRoleDisplayName(roleId);
+    const displayName = localizeBuiltinRole(roleId, { name: rawDisplayName }, uiLanguage).name;
+    const sessionTitle = firstWakeTitle(displayName, uiLanguage);
     const currentSessionId = sessionManager.getCurrentSessionId();
     const currentSession = currentSessionId ? await sessionManager.getSession(currentSessionId) : null;
     // workspace 解析链（与 wakeRole 同序）：当前会话 > CODE_AGENT_WORKING_DIR > 用户偏好。
@@ -797,7 +800,7 @@ async function runFirstWake(roleId: string, deps?: FirstWakeDeps): Promise<void>
       }
       workspacePath = await planSessionWorkDirectory({
         sessionTitle: displayName,
-        language: settings.ui?.language,
+        language: uiLanguage,
         reservedPaths: [...reservedPaths, currentWorkspace],
       });
     }

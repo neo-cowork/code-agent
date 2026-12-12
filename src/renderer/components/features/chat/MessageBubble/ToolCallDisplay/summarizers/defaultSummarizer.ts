@@ -3,8 +3,10 @@
 // ============================================================================
 
 import type { ToolCall } from '@shared/contract';
+import type { Translations } from '../../../../../../i18n';
+import { interpolatePlural } from '../../../../../../i18n/interpolate';
 
-export function summarizeDefault(toolCall: ToolCall): string | null {
+export function summarizeDefault(toolCall: ToolCall, t: Translations): string | null {
   const output = toolCall.result?.output;
 
   // No output
@@ -18,7 +20,9 @@ export function summarizeDefault(toolCall: ToolCall): string | null {
     }
     // Check for count field
     if ('count' in output) {
-      return `${(output as Record<string, unknown>).count} items`;
+      const raw = (output as Record<string, unknown>).count;
+      const count = typeof raw === 'number' ? raw : Number(raw);
+      if (Number.isFinite(count)) return interpolatePlural(t.toolResultSummary.itemCount, count);
     }
     // Check for files field
     if ('files' in output && Array.isArray((output as Record<string, unknown>).files)) {

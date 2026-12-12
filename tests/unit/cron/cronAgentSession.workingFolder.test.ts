@@ -13,8 +13,17 @@ const h = vi.hoisted(() => ({
 vi.mock('../../../src/host/services', () => ({
   getSessionManager: () => ({
     getCurrentSessionId: () => h.focusedId,
-    getSession: async (id: string) => h.sessions[id] ?? null,
     createSession: h.createSession,
+  }),
+}));
+
+// 来源/焦点会话的文件夹只从 sessions 单行读（getOwnedSessionRow），不走 SessionManager.getSession。
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({
+    getOwnedSessionRow: (id: string) => {
+      const session = h.sessions[id];
+      return session ? { isArchived: false, isDeleted: false, memoryMode: 'auto', ...session } : null;
+    },
   }),
 }));
 

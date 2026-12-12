@@ -10,7 +10,7 @@
 
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, isInaccessible, render, screen, waitFor } from '@testing-library/react';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import { SEARCH_SOURCE_CATALOG } from '../../../src/shared/constants';
 import { MASKED_SERVICE_KEY_LIST } from '../../../src/shared/contract/configService';
@@ -43,6 +43,18 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SearchSettings 搜索源 API Key', () => {
+  it.each([
+    ['zh', '外部搜索源使用的独立搜索凭据，与模型密钥不是同一把。留空保存可清除；未配置时回落到环境变量。'],
+    ['en', 'Dedicated search credentials for external search sources — not the same as your model keys. Save an empty field to clear; environment variables are used as fallback.'],
+  ] as const)('shows the external search credentials description in %s', async (language, description) => {
+    useAppStore.setState({ language });
+    const { container } = render(<SearchSettings />);
+    await screen.findByTestId('external-search-key-input-zhipu-search');
+
+    expect(container.textContent).not.toContain('ExternalSearch');
+    expect(isInaccessible(screen.getByText(description))).toBe(false);
+  });
+
   it('分享服务预填默认地址，token 保存走 neo-share 并打码回显', async () => {
     render(<SearchSettings />);
     const baseUrl = await screen.findByTestId('share-service-base-url');

@@ -1,11 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ParsedSkill } from '../../../../src/shared/contract/agentSkill';
 import {
   buildSkillInvocationContext,
   getSkillInvocationAliases,
+  resolveSkillInvocation,
   resolveSkillInvocationFromSkills,
   retainSkillInvocationForTurn,
 } from '../../../../src/host/services/skills/skillInvocationResolver';
+import {
+  registerSkillExecutor,
+  runRegisteredSkillExecutor,
+  unregisterSkillExecutor,
+} from '../../../../src/host/services/skills/skillExecutorRegistry';
+import {
+  DISTILL_SKILL_NAME,
+  executeDistillRun,
+  registerDistillSkillExecutor,
+} from '../../../../src/host/services/skills/distillExecutor';
+import * as databaseService from '../../../../src/host/services/core/databaseService';
 import { chatTranscriptEn, chatTranscriptZh } from '../../../../src/renderer/i18n/chatTranscript';
 import { BUILTIN_SKILLS } from '../../../../src/host/services/skills/builtinSkills';
 
@@ -575,5 +587,142 @@ describe('skillInvocationResolver', () => {
       reason: 'explicit slash command',
     }, '/tmp/work');
     expect(context.contextModifier.toolBoundary?.strict).toBe(false);
+  });
+
+  describe('skill chip 显式选择（resolveSkillInvocation + distill executor）', () => {
+    const emptyDistillDb = {
+      listSessions: () => [],
+      getRecentMessages: () => [],
+      searchTranscript: () => [],
+    };
+
+    afterEach(() => {
+      unregisterSkillExecutor(DISTILL_SKILL_NAME);
+      vi.restoreAllMocks();
+    });
+
+    it('仅挂载 distill chip（无 /distill 文本）经 resolveSkillInvocation → matchKind=chip 且运行 distill executor 注入诚实指引', async () => {
+      vi.spyOn(databaseService, 'getDatabase').mockReturnValue(emptyDistillDb as never);
+      registerDistillSkillExecutor();
+
+      const body = '每周把供应商对账单 CSV 和发货单合并成差异表';
+      const resolved = await resolveSkillInvocation(body, '/tmp/distill-chip-test', {
+        toolScope: { allowedSkillIds: ['distill'] },
+      });
+      expect(resolved).not.toBeNull();
+      expect(resolved).toMatchObject({
+        matchKind: 'chip',
+        matchedText: 'distill',
+        args: body,
+        confidence: 1,
+      });
+      expect(resolved!.skill.name).toBe('distill');
+      expect(retainSkillInvocationForTurn(resolved, true)).toBe(resolved);
+
+      const context = await buildSkillInvocationContext(resolved!, '/tmp/distill-chip-test');
+      expect(context.contextModifier.toolBoundary?.skillName).toBe('distill');
+      expect(context.contextModifier.toolBoundary?.strict).toBe(true);
+      expect(context.block).toContain('<required-skill-invocation name="distill" match="chip"');
+      expect(context.block).toContain(
+        'The user explicitly invoked or clearly targeted this user-invocable skill.',
+      );
+      expect(context.block).toContain('<skill-execution-report status="completed">');
+      expect(context.block).toContain('## What to tell the user');
+      expect(context.block).toContain('There was nothing to package this time, so no draft was created.');
+    });
+
+    it('selectedSkillIds 直接传参且消息为空白时 args 为 undefined，仍按 chip 显式触发', async () => {
+      vi.spyOn(databaseService, 'getDatabase').mockReturnValue(emptyDistillDb as never);
+      registerDistillSkillExecutor();
+
+      const resolved = await resolveSkillInvocation('   ', '/tmp/distill-chip-test', {
+        selectedSkillIds: ['distill'],
+      });
+      expect(resolved).toMatchObject({
+        matchKind: 'chip',
+        matchedText: 'distill',
+        args: undefined,
+        confidence: 1,
+      });
+    });
+
+    it('/distill slash 与 inline-slash 路径保持不变且同样注入诚实指引', async () => {
+      registerSkillExecutor(DISTILL_SKILL_NAME, (req) =>
+        executeDistillRun(req, {
+          db: emptyDistillDb as never,
+          inventory: async () => ({ commands: [], skills: [], agents: [], rejectedNames: [] }),
+        }),
+      );
+
+      const slashResolved = await resolveSkillInvocation('/distill', '/tmp/distill-chip-test');
+      expect(slashResolved?.matchKind).toBe('slash');
+      const slashCtx = await buildSkillInvocationContext(slashResolved!, '/tmp/distill-chip-test');
+      expect(slashCtx.block).toContain('<skill-execution-report status="completed">');
+      expect(slashCtx.block).toContain('## What to tell the user');
+
+      const inlineResolved = await resolveSkillInvocation('帮我跑一次 /distill 检查', '/tmp/distill-chip-test');
+      expect(inlineResolved?.matchKind).toBe('inline-slash');
+      const inlineCtx = await buildSkillInvocationContext(inlineResolved!, '/tmp/distill-chip-test');
+      expect(inlineCtx.block).toContain('<skill-execution-report status="completed">');
+      expect(inlineCtx.block).toContain('## What to tell the user');
+    });
+
+    it('非 executor 技能 chip 不升级为强制调用；混合选中时跳过非 executor 技能命中首个已注册 executor 技能', async () => {
+      registerSkillExecutor(DISTILL_SKILL_NAME, (req) =>
+        executeDistillRun(req, {
+          db: emptyDistillDb as never,
+          inventory: async () => ({ commands: [], skills: [], agents: [], rejectedNames: [] }),
+        }),
+      );
+      const distill = BUILTIN_SKILLS.find((s) => s.name === 'distill')!;
+      const plain = skill({ name: 'plain-hint', description: 'hint only', promptContent: 'hint', loaded: true });
+
+      expect(
+        resolveSkillInvocationFromSkills('帮我整理这份对账表', [plain, distill], {
+          selectedSkillIds: ['plain-hint'],
+        }),
+      ).toBeNull();
+
+      const mixed = resolveSkillInvocationFromSkills('帮我整理这份对账表', [plain, distill], {
+        selectedSkillIds: ['plain-hint', 'distill'],
+      });
+      expect(mixed?.matchKind).toBe('chip');
+      expect(mixed?.skill.name).toBe('distill');
+    });
+
+    it('alias 模糊匹配仍返回 skipped-not-explicit 且不注入 skill-execution-report', async () => {
+      const executor = vi.fn(async (req) =>
+        executeDistillRun(req, {
+          db: emptyDistillDb as never,
+          inventory: async () => ({ commands: [], skills: [], agents: [], rejectedNames: [] }),
+        }),
+      );
+      registerSkillExecutor(DISTILL_SKILL_NAME, executor);
+
+      const distill = BUILTIN_SKILLS.find((s) => s.name === 'distill')!;
+      const directOutcome = await runRegisteredSkillExecutor({
+        skillName: DISTILL_SKILL_NAME,
+        args: '帮我做一次沉淀',
+        workingDirectory: '/tmp/distill-chip-test',
+        matchKind: 'alias',
+      });
+      expect(directOutcome?.status).toBe('skipped-not-explicit');
+
+      const aliasCtx = await buildSkillInvocationContext(
+        {
+          skill: distill,
+          matchKind: 'alias',
+          matchedText: '沉淀',
+          args: '帮我做一次沉淀',
+          confidence: 0.85,
+          aliases: ['distill'],
+          reason: 'description alias matched',
+        },
+        '/tmp/distill-chip-test',
+      );
+      expect(executor).not.toHaveBeenCalled();
+      expect(aliasCtx.block).not.toContain('<skill-execution-report status=');
+      expect(aliasCtx.block).not.toContain('## What to tell the user');
+    });
   });
 });

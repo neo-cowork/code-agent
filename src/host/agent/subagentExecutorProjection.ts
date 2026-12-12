@@ -2,8 +2,10 @@
 // Subagent Executor Projection Helpers
 // ============================================================================
 
-import type { Message, MessageAttachment, ToolCall } from '../../shared/contract';
-import type { SwarmAgentContextSnapshot } from '../../shared/contract/swarm';
+import type { Message, MessageAttachment, ToolCall, ToolResult } from '../../shared/contract';
+import type { SwarmAgentContextSnapshot, SwarmAgentToolStep } from '../../shared/contract/swarm';
+import type { BashStep } from '../../shared/contract/backgroundTask';
+import { MAX_TOOL_STEPS } from './bashStepOutcome';
 import { resolveContextWindow } from '../model/modelLimits';
 import { getWarningLevel } from '../../shared/contract/contextHealth';
 import { generateMessageId } from '../../shared/utils/id';
@@ -45,6 +47,8 @@ export type RuntimeMessage = {
   timestamp: number;
   attachments?: MessageAttachment[];
   toolCalls?: ToolCall[];
+  // Structured preflight results for the context store; the model reads the text summary.
+  preflightResults?: ToolResult[];
   observation?: {
     category?: ContextProvenanceCategory;
     sourceDetail?: string;
@@ -155,13 +159,18 @@ export function buildMessageAttachments(
   }));
 }
 
+/**
+ * 成员的上下文快照。`tools` 仍是去重后的工具名（既有消费方照读）；逐次调用的结局走 `toolSteps`
+ * （`{ tool, callId, status }`，status 取 completed / failed / notRun），`bashSteps` 自己带 notRun / failed。
+ */
 export function buildContextSnapshot(
   messages: RuntimeMessage[],
   model: string,
   provider: string | undefined,
   toolsUsed: string[],
   attachments?: Array<{ name?: string }>,
-  bashSteps: Array<{ description?: string; command: string; callId?: string; notRun?: boolean }> = [],
+  bashSteps: BashStep[] = [],
+  toolSteps: SwarmAgentToolStep[] = [],
 ): SwarmAgentContextSnapshot {
   const maxTokens = resolveContextWindow(model, provider);
   const normalizedMessages = messages.map((message) => ({
@@ -184,6 +193,7 @@ export function buildContextSnapshot(
     warningLevel: getWarningLevel(usagePercent),
     lastUpdated: Date.now(),
     tools: [...new Set(toolsUsed)].slice(-6),
+    toolSteps: toolSteps.slice(-MAX_TOOL_STEPS),
     bashSteps: bashSteps.slice(-20),
     ...(guiDisclosures.length > 0 ? { guiDisclosures } : {}),
     attachments: [...new Set((attachments || []).map((attachment) => attachment.name).filter(Boolean) as string[])].slice(0, 6),
@@ -230,6 +240,7 @@ export function createRuntimeMessage(
     content: message.content,
     attachments: message.attachments,
     toolCalls: message.toolCalls,
+    preflightResults: message.preflightResults,
     observation: message.observation,
   };
 }
@@ -241,6 +252,7 @@ export function materializeObservedMessages(messages: RuntimeMessage[]): Message
     content: flattenMessageContent(message.content),
     attachments: message.attachments,
     toolCalls: message.toolCalls,
+    ...(message.preflightResults?.length ? { toolResults: message.preflightResults } : {}),
     timestamp: message.timestamp,
   }));
 }

@@ -1,6 +1,7 @@
 {
   "version": 1,
   "budgetMs": 170000,
+  "heavySlotWaitMaxMs": 60000,
   "maxFiles": 16,
   "deferMaxFiles": 200,
   "ciCoveredPrefixes": [

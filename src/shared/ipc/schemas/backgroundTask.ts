@@ -73,6 +73,7 @@ export const TaskProgressSchema: z.ZodType<TaskProgress> = z.object({
     command: z.string(),
     callId: z.string().optional(),
     notRun: z.boolean().optional(),
+    failed: z.boolean().optional(),
   })).optional(),
   lastToolFailure: z.object({
     tool: z.string(),

@@ -192,12 +192,20 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
       variant: 'danger',
     })) return;
     setBusy(true);
+    setError(null);
     try {
-      await deleteProject(projectId);
+      const result = await deleteProject(projectId);
+      if (!result?.deleted) {
+        setError(copy.deleteErrors.NOT_FOUND);
+        return;
+      }
       onSaved?.(null);
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      const code = (reason as { code?: unknown } | null)?.code;
+      const known = typeof code === 'string' && Object.hasOwn(copy.deleteErrors, code);
+      setError(known ? copy.deleteErrors[code as keyof typeof copy.deleteErrors] : copy.deleteErrors.fallback);
+      logger.warn('Project delete failed', { error: String(reason) });
     } finally {
       setBusy(false);
     }

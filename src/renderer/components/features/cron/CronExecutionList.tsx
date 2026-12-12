@@ -3,6 +3,8 @@ import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedMarker } from '@shared/contract';
 import { isIncompleteCronResult, readCronDigestReason } from '@shared/cronRunDigest';
 import { cronPermissionDeniedRunSentence } from '@shared/cronPermissionDenied';
+import { cronProjectTrustFailureReason } from '@shared/i18n/cronProjectTrustFailure';
+import { classifyCronFailure } from '@shared/utils/cronFailureClassification';
 import { useI18n } from '../../../hooks/useI18n';
 import {
   formatDuration,
@@ -15,6 +17,12 @@ import { wakeSkipSentence } from './wakeSkipSentence';
 import { wakeDecisionOf } from './wakeDecision';
 import { CronRunsOnPill } from './CronRunsOnSelector';
 import { awaitingApprovalLabel } from './awaitingApprovalLabel';
+import { useCronRecordedActions } from './useCronRecordedActions';
+
+function EventRunReason({ execution, text }: { execution: CronJobExecution; text: string }) {
+  const { disposition, loading } = useCronRecordedActions(execution, execution.status);
+  return disposition ?? (loading ? null : text);
+}
 
 interface CronExecutionListProps {
   executions: CronJobExecution[];
@@ -98,7 +106,13 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
               && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)
               ? readCronDigestReason((execution.result as { digest?: unknown }).digest)
               : undefined;
-            const rowReason = deniedSentence ?? wakeSkipText ?? incompleteReason;
+            const trustClassified = execution.status === 'failed' && execution.error
+              ? classifyCronFailure(execution.error)
+              : undefined;
+            const trustFailureReason = trustClassified?.kind === 'project_trust'
+              ? cronProjectTrustFailureReason(language, trustClassified.trustKind, trustClassified.folderName)
+              : undefined;
+            const rowReason = deniedSentence ?? wakeSkipText ?? incompleteReason ?? trustFailureReason;
             const costRunsOn = execution.runsOn ?? runsOnByJobId?.[execution.jobId];
             const awaitingLabel = awaitingApprovalLabel(cc, awaitingByJobId?.get(execution.jobId), t);
             const isSelected = execution.id === selectedExecutionId;
@@ -150,8 +164,8 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                       />
                     </td>
                   )}
-                  <td className={`whitespace-nowrap text-zinc-300 tabular-nums ${tdClass}`}>{formatRunListTime(execution.scheduledAt)}</td>
-                  <td className={`whitespace-nowrap text-zinc-400 tabular-nums ${tdClass}`}>{formatRunListTime(execution.startedAt)}</td>
+                  <td className={`whitespace-nowrap text-zinc-300 tabular-nums ${tdClass}`}>{formatRunListTime(execution.scheduledAt, language)}</td>
+                  <td className={`whitespace-nowrap text-zinc-400 tabular-nums ${tdClass}`}>{formatRunListTime(execution.startedAt, language)}</td>
                   <td className={`whitespace-nowrap text-zinc-300 ${tdClass}`}>{formatDuration(execution.duration, language)}</td>
                   <td className={`whitespace-nowrap text-zinc-300 tabular-nums ${tdClass}`} data-testid="cron-execution-cost-cell">{formatRunCostUsd(execution.cost, costRunsOn, execution.flatFee ? cc.costFlatFee : undefined)}</td>
                 </tr>
@@ -163,11 +177,15 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                     {/* 原因不进状态格：状态列保持徽章宽度，句子横跨整行，避免折成多行把表头挤竖。 */}
                     <td
                       colSpan={columnCount}
-                      className="px-2 pb-2 text-xs text-zinc-500"
+                      className={`px-2 pb-2 text-xs ${trustFailureReason ? 'text-badge-danger' : 'text-zinc-500'}`}
                       data-testid={deniedSentence ? 'cron-execution-permission-denied-reason'
-                        : wakeSkipText ? 'cron-wake-skip-reason' : 'cron-execution-incomplete-reason'}
+                        : wakeSkipText ? 'cron-wake-skip-reason'
+                          : incompleteReason ? 'cron-execution-incomplete-reason'
+                            : 'cron-execution-failure-reason'}
                     >
-                      {rowReason}
+                      {!deniedSentence && !wakeSkipText && incompleteReason && execution.trigger?.kind === 'event'
+                        ? <EventRunReason execution={execution} text={rowReason} />
+                        : rowReason}
                     </td>
                   </tr>
                 )}

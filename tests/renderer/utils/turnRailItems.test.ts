@@ -5,6 +5,7 @@ import {
   buildTurnRailItems,
   getTurnFinalTextNode,
 } from '../../../src/renderer/utils/turnRailItems';
+import { languages } from '../../../src/renderer/i18n';
 
 function node(type: TraceNode['type'], content: string, extra: Partial<TraceNode> = {}): TraceNode {
   return { id: `${type}-${content.slice(0, 8)}-${Math.random()}`, type, content, timestamp: 1, ...extra };
@@ -14,10 +15,15 @@ function turn(turnNumber: number, nodes: TraceNode[]): TraceTurn {
   return { turnNumber, turnId: `turn-${turnNumber}`, nodes, status: 'completed', startTime: turnNumber };
 }
 
+// The rail is built for the Chinese UI here: template and language are passed the way the chat view passes them.
+function railItems(turns: TraceTurn[]) {
+  return buildTurnRailItems(turns, languages.zh.roleEditReceipt.userPrompt, undefined, 'zh');
+}
+
 describe('buildTurnRailItems', () => {
   it('旧组队行：确定性前缀被剥掉，旧主理人 brief 行的轮不进轨道', () => {
     const brief = '你是主理人。\n执行铁律：第一步必须调用 spawn_agent；\nagents JSON：[{"role":"溯真"}]';
-    const items = buildTurnRailItems([
+    const items = railItems([
       turn(1, [node('user', '【组队 · 产品规格】会员增长方案'), node('assistant_text', '团队已启动')]),
       turn(2, [node('user', brief), node('assistant_text', '定稿如下')]),
     ]);
@@ -25,7 +31,7 @@ describe('buildTurnRailItems', () => {
   });
 
   it('每轮一项：用户那句做提示预览、最后一条有正文的 Neo 回复做结论预览', () => {
-    const items = buildTurnRailItems([
+    const items = railItems([
       turn(1, [node('user', '把封面标题改成《8 月客户之声周报》'), node('assistant_text', ''), node('assistant_text', '标题已更新，封面和页眉同步改好。')]),
       turn(2, [node('user', '再加页码'), node('tool_call', 'Edit'), node('assistant_text', '页码加好了。')]),
     ]);
@@ -38,7 +44,7 @@ describe('buildTurnRailItems', () => {
   it('keeps added messages in order, excludes the first user and uses the same preview rule', () => {
     const first = node('user', 'Summarize the notes');
     const added = [node('user', 'Also add\n risks'), node('user', 'Shorten it'), node('user', 'x'.repeat(60))];
-    const [item] = buildTurnRailItems([turn(1, [first, node('assistant_text', 'Working'), ...added])]);
+    const [item] = railItems([turn(1, [first, node('assistant_text', 'Working'), ...added])]);
     expect(item.queuedMessages).toEqual([
       { nodeId: added[0].id, prompt: 'Also add risks' },
       { nodeId: added[1].id, prompt: 'Shorten it' },
@@ -50,18 +56,18 @@ describe('buildTurnRailItems', () => {
   it('预览折叠换行并按 50 / 120 字截断加省略号', () => {
     const longPrompt = '一'.repeat(60);
     const longResponse = '二'.repeat(130);
-    const [item] = buildTurnRailItems([
+    const [item] = railItems([
       turn(1, [node('user', `第一行\n\n  第二行  `), node('assistant_text', `结论第一行\n结论第二行`)]),
     ]);
     expect(item.prompt).toBe('第一行 第二行');
     expect(item.response).toBe('结论第一行 结论第二行');
-    const [clipped] = buildTurnRailItems([turn(2, [node('user', longPrompt), node('assistant_text', longResponse)])]);
+    const [clipped] = railItems([turn(2, [node('user', longPrompt), node('assistant_text', longResponse)])]);
     expect(clipped.prompt).toBe(`${'一'.repeat(50)}…`);
     expect(clipped.response).toBe(`${'二'.repeat(120)}…`);
   });
 
   it('没有文字的轮（图片/命令）预览留空，由界面按序号显示', () => {
-    const [item] = buildTurnRailItems([turn(3, [node('user', '   '), node('tool_call', 'Bash')])]);
+    const [item] = railItems([turn(3, [node('user', '   '), node('tool_call', 'Bash')])]);
     expect(item).toEqual({ turnId: 'turn-3', turnNumber: 3, prompt: '', response: '', queuedMessages: [] });
   });
 

@@ -92,6 +92,8 @@ export function buildRecoveredToolMessage(input: {
 
 export type LedgerToolApprovalDispatch =
   | { status: 'executed'; resultRef: string }
+  /** 工具没派发出去就失败（metadata.executionStarted === false）：批准的动作没有执行。 */
+  | { status: 'not_executed'; resultRef: string }
   | { status: 'already_present'; resultRef: string }
   | { status: 'payload_unavailable' };
 
@@ -123,6 +125,11 @@ export async function dispatchLedgerToolApproval(
     toolCallId: persisted.toolCall.id,
     workingDirectory: input.workingDirectory,
   });
+  // 未派发即失败 = 批准的动作压根没执行（如重启后 run 没有活 handle 时的 durable 检查点
+  // 抛错）。executionStarted 缺省按已派发（与 staleIntentSteer 同口径）：注入的执行端口、
+  // 派发后才失败的工具结果都算执行过。成功形的未派发结果（只读探测计划等）真拿到了
+  // 结果，不算「没执行」。
+  const notExecuted = !result.success && result.metadata?.executionStarted === false;
   const toolResult: ToolResult = {
     toolCallId: persisted.toolCall.id,
     success: result.success,
@@ -140,7 +147,12 @@ export async function dispatchLedgerToolApproval(
     kind: 'approved',
   });
   await ports.persistToolMessage(input.sessionId, message);
-  return { status: 'executed', resultRef: `message-ledger:${message.id}` };
+  // 失败结果照样落台账收口这条 toolCallId；但如实回报 not_executed，别让调用方把它
+  // 当「已执行」报成送达/成功。
+  return {
+    status: notExecuted ? 'not_executed' : 'executed',
+    resultRef: `message-ledger:${message.id}`,
+  };
 }
 
 export type LedgerToolApprovalRejection =

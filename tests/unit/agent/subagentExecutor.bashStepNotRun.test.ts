@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall, ToolResult } from '../../../src/shared/contract';
 import type { SubagentExecutionContext } from '../../../src/host/agent/subagentExecutorTypes';
 
-const contextStoreHolder = vi.hoisted(() => ({ instance: undefined as unknown }));
+const contextStoreHolder = vi.hoisted(() => ({ instance: undefined as unknown, path: '' }));
 
 vi.mock('../../../src/host/context/subagentContextStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/host/context/subagentContextStore')>();
@@ -11,7 +11,8 @@ vi.mock('../../../src/host/context/subagentContextStore', async (importOriginal)
   const os = await import('node:os');
   const nodePath = await import('node:path');
   const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'bashstep-notrun-'));
-  contextStoreHolder.instance = new actual.SubagentContextStore(nodePath.join(dir, 'store.json'));
+  contextStoreHolder.path = nodePath.join(dir, 'store.json');
+  contextStoreHolder.instance = new actual.SubagentContextStore(contextStoreHolder.path);
   return {
     getSubagentContextStore: () => contextStoreHolder.instance,
     SubagentContextStore: actual.SubagentContextStore,
@@ -31,7 +32,7 @@ const mocks = vi.hoisted(() => {
   };
   const pipeline = {
     createContext: vi.fn(() => pipelineContext),
-    checkBudget: vi.fn(() => ({ allowed: true, warnings: [] as string[] })),
+    checkBudget: vi.fn(() => ({ allowed: true, warnings: [] as string[], reason: undefined as string | undefined })),
     checkToolExecution: vi.fn(() => ({ allowed: true })),
     completeContext: vi.fn(),
     getBudgetStatus: vi.fn(() => ({ subagentCost: 0 })),
@@ -40,8 +41,10 @@ const mocks = vi.hoisted(() => {
     recordToolUsage: vi.fn(),
   };
   const toolOutcomes = new Map<string, 'ran' | 'denied'>();
+  /** 工具真的跑了但没成（failed）或执行时抛错（throws）；没登记的调用照旧看 requestApproval / toolOutcomes。 */
+  const toolFailures = new Map<string, 'failed' | 'throws'>();
   const requestApproval = vi.fn(async (_id: string) => true);
-  return { responses, inference, pipeline, pipelineContext, toolOutcomes, requestApproval };
+  return { responses, inference, pipeline, pipelineContext, toolOutcomes, toolFailures, requestApproval };
 });
 
 vi.mock('../../../src/host/model/modelRouter', () => ({
@@ -62,14 +65,28 @@ vi.mock('../../../src/host/agent/subagentPipeline', () => ({
   getSubagentPipeline: () => mocks.pipeline,
 }));
 
+vi.mock('../../../src/host/agent/planApproval', () => ({
+  getPlanApprovalGate: () => ({
+    assessRisk: () => ({ level: 'high', reasons: ['Command requires approval'] }),
+    submitForApproval: async () => ({ approved: false, feedback: 'Rejected in the test' }),
+  }),
+}));
+
 vi.mock('../../../src/host/agent/subagentToolRuntime', () => ({
   createSubagentToolRuntime: () => ({
     executor: {
-      execute: vi.fn(async (_name: string, _args: unknown, options: { currentToolCallId?: string }) => (
-        !(await mocks.requestApproval(options.currentToolCallId ?? '')) || mocks.toolOutcomes.get(options.currentToolCallId ?? '') === 'denied'
+      execute: vi.fn(async (_name: string, _args: unknown, options: { currentToolCallId?: string }) => {
+        const callId = options.currentToolCallId ?? '';
+        const failure = mocks.toolFailures.get(callId);
+        // 与 toolExecutor 的 catch 出口同形：跑了没成 → success=false + executionStarted；抛错 → 直接 reject
+        if (failure === 'throws') throw new Error('Tool crashed before returning a result');
+        if (failure === 'failed') {
+          return { success: false, error: 'cat: missing-q4-ledger.csv: No such file or directory', metadata: { executionStarted: true } };
+        }
+        return !(await mocks.requestApproval(callId)) || mocks.toolOutcomes.get(callId) === 'denied'
           ? { success: false, error: 'Permission denied by user.', metadata: { failureCode: 'PERMISSION_DENIED', hostReason: { code: 'PERMISSION_DENIED_BY_USER', modelText: 'Permission denied by user.' } } }
-          : { success: true, output: 'ok' }
-      )),
+          : { success: true, output: 'ok' };
+      }),
     },
     policy: {},
   }),
@@ -219,9 +236,10 @@ vi.mock('../../../src/host/mcp/mcpClient', async (importOriginal) => ({
 import { EventEmitter } from 'node:events';
 import { SubagentExecutor } from '../../../src/host/agent/subagentExecutor';
 import { buildAgentTreeSnapshot } from '../../../src/host/agent/agentTreeService';
-import { getSubagentContextStore } from '../../../src/host/context/subagentContextStore';
+import { getSubagentContextStore, SubagentContextStore } from '../../../src/host/context/subagentContextStore';
 import { logCollector } from '../../../src/host/mcp/logCollector.js';
 import type { AgentEvent } from '../../../src/shared/contract';
+import type { SwarmAgentContextSnapshot } from '../../../src/shared/contract/swarm';
 import type { TaskManager, TaskManagerEvent } from '../../../src/host/task/TaskManager';
 import { TaskProgressSchema } from '../../../src/shared/ipc/schemas/backgroundTask';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
@@ -289,6 +307,125 @@ describe('subagent Bash steps carry callId and notRun (executor snapshot == agen
     expect(tree.nodes[0]?.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'b2' });
     expect(tree.nodes[0]?.lastToolStep?.notRun).toBeUndefined();
   });
+});
+
+
+describe('subagent tool call outcomes reach the snapshot and the agentTree rebuild', () => {
+  beforeEach(() => {
+    mocks.responses.length = 0;
+    mocks.toolOutcomes.clear();
+    mocks.toolFailures.clear();
+    vi.clearAllMocks();
+    mocks.requestApproval.mockReset().mockResolvedValue(true);
+    process.env.CODE_AGENT_MODEL_ENGINE = 'legacy';
+  });
+  afterEach(() => {
+    delete process.env.CODE_AGENT_MODEL_ENGINE;
+    mocks.toolFailures.clear();
+  });
+
+  it('failed, denied, thrown and completed calls are told apart by callId, in the snapshot and in the rebuilt tree', async () => {
+    const calls = [
+      { id: 'r-ok', name: 'Read', arguments: { file_path: 'q3-ledger.csv' } },
+      { id: 'r-missing', name: 'Read', arguments: { file_path: 'missing-q4-ledger.csv' } },
+      { id: 'w-denied', name: 'Write', arguments: { file_path: 'summary.md', content: '# summary' } },
+      { id: 'e-failed', name: 'Edit', arguments: { file_path: 'summary.md', old_string: 'a', new_string: 'b' } },
+      bashCall('b-denied', 'rm -rf build', 'Remove the build output'),
+      bashCall('b-failed', 'cat missing-q4-ledger.csv', 'Check the quarterly ledger'),
+      bashCall('b-crashed', 'wc -l q3-ledger.csv', 'Count the ledger rows'),
+    ];
+    mocks.toolFailures.set('r-missing', 'failed');
+    mocks.toolOutcomes.set('w-denied', 'denied');
+    mocks.toolFailures.set('e-failed', 'failed');
+    mocks.toolOutcomes.set('b-denied', 'denied');
+    mocks.toolFailures.set('b-failed', 'failed');
+    mocks.toolFailures.set('b-crashed', 'throws');
+    mocks.responses.push(
+      { type: 'tool_use', content: '', toolCalls: calls, usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: 'text', content: '四季度台账不在工作区，没法核对。', usage: { inputTokens: 1, outputTokens: 1 } },
+    );
+    const snapshots: SwarmAgentContextSnapshot[] = [];
+    const result = await new SubagentExecutor().execute({
+      prompt: '核对四季度台账',
+      config: { name: 'auditor', systemPrompt: '核对台账', availableTools: ['Read', 'Write', 'Edit', 'Bash'], maxIterations: 6 },
+      context: {
+        sessionId: SESSION,
+        executionAgentId: 'outcome-auditor',
+        cwd: '/tmp/work',
+        modelConfig: { provider: 'test', model: 'test-model' },
+        resolver: { getDefinition: (name: string) => ({ name, description: name, inputSchema: { type: 'object' as const }, outputSchema: { type: 'object' as const }, requiresPermission: false, permissionLevel: 'read' as const }) },
+        permission: { request: async () => true },
+        events: { emit() { /* not under test */ } },
+        abortSignal: new AbortController().signal,
+        onContextSnapshot: (snapshot: SwarmAgentContextSnapshot) => snapshots.push(snapshot),
+      },
+    } as never);
+    expect(result).toMatchObject({ success: true });
+
+    const expectedCalls = [
+      ['r-ok', 'completed'], ['r-missing', 'failed'], ['w-denied', 'notRun'], ['e-failed', 'failed'],
+      ['b-denied', 'notRun'], ['b-failed', 'failed'], ['b-crashed', 'failed'],
+    ];
+    const callOutcomes = (snapshot: SwarmAgentContextSnapshot | undefined) => (snapshot?.toolSteps ?? []).map((step) => [step.callId, step.status]);
+    expect(callOutcomes(snapshots[snapshots.length - 1])).toEqual(expectedCalls);
+    expect(callOutcomes(result.contextSnapshot)).toEqual(expectedCalls);
+    // 去重后的工具名照旧只有 4 个：逐次结局在 toolSteps 里，不改变既有消费方读到的 tools
+    expect(result.contextSnapshot?.tools).toEqual(['Read', 'Write', 'Edit', 'Bash']);
+
+    const expectedBash = [['b-denied', true, false], ['b-failed', false, true], ['b-crashed', false, true]];
+    const bashMarks = (steps: SwarmAgentContextSnapshot['bashSteps']) => (steps ?? []).map((step) => [step.callId, step.notRun ?? false, step.failed ?? false]);
+    expect(bashMarks(result.contextSnapshot?.bashSteps)).toEqual(expectedBash);
+
+    const tree = buildAgentTreeSnapshot({
+      now: Date.now(), sessionId: SESSION, contextRecords: getSubagentContextStore().list(SESSION),
+      spawnAgents: [], parallelTasks: [], backgroundAgents: [], worktrees: [], ownershipConflicts: [],
+    });
+    const node = tree.nodes.find((candidate) => candidate.id === 'outcome-auditor');
+    expect(bashMarks(node?.bashSteps)).toEqual(expectedBash);
+  });
+
+  it.each(['budget', 'plan approval'])('persists Bash blocked by %s as unexecuted even without its snapshot', async (gate) => {
+    const sessionId = `preflight-bash-${gate}`;
+    if (gate === 'budget') {
+      mocks.pipeline.checkBudget
+        .mockReturnValueOnce({ allowed: true, warnings: [], reason: undefined })
+        .mockReturnValueOnce({ allowed: true, warnings: [], reason: undefined })
+        .mockReturnValueOnce({ allowed: false, warnings: [], reason: 'test budget exhausted' });
+    }
+    mocks.responses.push(
+      { type: 'tool_use', content: '', toolCalls: [bashCall('b-blocked', 'wc -l ledger.csv', 'Count ledger rows')], usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: 'text', content: 'The command did not run.', usage: { inputTokens: 1, outputTokens: 1 } },
+    );
+    const result = await new SubagentExecutor().execute({
+      prompt: 'Count ledger rows',
+      config: { name: 'auditor', systemPrompt: 'Check the ledger', availableTools: ['Bash'], maxIterations: 6, requirePlanApproval: gate === 'plan approval' },
+      context: {
+        sessionId,
+        cwd: '/tmp/work',
+        modelConfig: { provider: 'test', model: 'test-model' },
+        resolver: { getDefinition: (name: string) => ({ name, description: name, inputSchema: { type: 'object' as const }, outputSchema: { type: 'object' as const }, requiresPermission: false, permissionLevel: 'read' as const }) },
+        permission: { request: async () => true },
+        events: { emit() { /* not under test */ } },
+        abortSignal: new AbortController().signal,
+      },
+    } as never);
+    expect(result.success).toBe(true);
+    expect(mocks.requestApproval).not.toHaveBeenCalled();
+    const records = new SubagentContextStore(contextStoreHolder.path).list(sessionId);
+    expect(records).toHaveLength(1);
+    expect(records[0].messages.flatMap((message) => message.toolResults ?? [])).toEqual([
+      expect.objectContaining({ toolCallId: 'b-blocked', success: false, metadata: { skipped: true } }),
+    ]);
+    const tree = buildAgentTreeSnapshot({
+      now: Date.now(), sessionId,
+      contextRecords: records.map((record) => ({ ...record, snapshot: undefined })),
+    });
+    expect(tree.nodes[0]?.bashSteps).toEqual([
+      { callId: 'b-blocked', command: 'wc -l ledger.csv', description: 'Count ledger rows', notRun: true },
+    ]);
+    expect(result.contextSnapshot?.toolSteps).toEqual([{ tool: 'Bash', callId: 'b-blocked', status: 'notRun' }]);
+  });
+
 });
 
 

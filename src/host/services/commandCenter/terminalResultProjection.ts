@@ -96,7 +96,7 @@ export async function projectTerminalResult(
   await getSessionManager().addMessageToSession(
     task.sessionId,
     buildSessionTaskResultMessage(
-      { id: task.id, shortName: task.shortName, resultDisplayText, workingDirectory },
+      { id: task.id, shortName: task.shortName, browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
       status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
     ),
   );

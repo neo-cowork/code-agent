@@ -120,10 +120,12 @@ export interface LastToolFailure {
 export interface BashStep {
   description?: string;
   command: string;
-  /** 工具调用 id；结果到达时按它精确标 notRun，绝不按命令文本匹配。 */
+  /** 工具调用 id；结果到达时按它精确标 notRun / failed，绝不按命令文本匹配。 */
   callId?: string;
   /** 该调用从未执行（用户拒绝 / 主机封存）；缺省 = 已执行或未知。 */
   notRun?: boolean;
+  /** 该调用执行了但返回 success=false（notRun 优先：没跑过的不算失败）；缺省 = 成功、未执行或未知。 */
+  failed?: boolean;
 }
 
 export interface TaskProgress {

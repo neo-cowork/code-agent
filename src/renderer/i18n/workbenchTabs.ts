@@ -109,6 +109,8 @@ export const workbenchTabsZh = {
         blockedTarget: '暂时无法继续操作 {target}',
         blocked: '暂时无法继续操作页面',
       },
+      // 本机操作里光标时间线的默认标题（调用方没指定标题时用）
+      pointerTimelineTitle: '操作轨迹',
       foreignSessionTitle: '这个浏览器现场属于另一个会话',
       foreignSessionHint: '当前会话只能看状态，操作请回到启动它的那个会话。',
       openLocalOps: '电脑操作与授权',
@@ -317,6 +319,7 @@ export const workbenchTabsEn: typeof workbenchTabsZh = {
         blockedTarget: 'Unable to continue with {target}',
         blocked: 'Unable to continue on the page',
       },
+      pointerTimelineTitle: 'Activity history',
       foreignSessionTitle: 'This browser belongs to another conversation',
       foreignSessionHint: 'This conversation can only watch its status. Go back to the conversation that started it to act on it.',
       openLocalOps: 'Computer control & permissions',

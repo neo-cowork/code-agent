@@ -409,7 +409,7 @@ describe('DecisionSlot', () => {
     await waitFor(() => expect(screen.queryByTestId('decision-slot')).toBeNull());
   });
 
-  it('空周期快照也走完整版，并用原请求补 action，不消费光秃版文案', () => {
+  it('空周期快照也走完整句：说清还没写出内容，不回显原请求，不消费光秃版文案', () => {
     const snapshot: StreamRecoverySnapshot = {
       sessionId: 'session-current',
       turnId: 'interrupted-empty-snapshot',
@@ -436,8 +436,9 @@ describe('DecisionSlot', () => {
       onContinue: vi.fn().mockResolvedValue(true),
     }} />);
 
-    expect(screen.getByTestId('stream-interruption-decision').textContent)
-      .toContain('上次回复已中断，写入 reload-proof.md 未执行');
+    const text = screen.getByTestId('stream-interruption-decision').textContent ?? '';
+    expect(text).toContain('上次回复已中断，还没写出内容，可以继续');
+    expect(text).not.toContain('reload-proof.md');
   });
 
   it('半截 Write 参数仍从快照恢复文件名并走完整版', () => {

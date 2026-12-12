@@ -16,6 +16,7 @@ export interface ResolveToolWriteTargetsInput {
   params: Record<string, unknown>;
   workingDirectory: string;
   agentRole?: string;
+  declaredOnly?: boolean;
 }
 
 export interface ToolWriteTargets {
@@ -571,7 +572,7 @@ export function resolveToolWriteTargets(input: ResolveToolWriteTargetsInput): To
   // 条件声明不命中的只读 action 也要被看见）；声明只负责叠加 mutation 档，不收窄目标集合。
   // 代价=多动作工具的只读 action 会被保守拿锁（无覆盖门），已记入证据档盲区。
   const assessment = mergeAssessments([
-    ...(input.definition.permissionLevel !== 'read'
+    ...(!input.declaredOnly && input.definition.permissionLevel !== 'read'
       ? [genericPathAssessment(input.params, input.workingDirectory)]
       : []),
     ...(input.definition.pathAuthority ?? []).map((descriptor) => descriptorAssessment(descriptor, input)),

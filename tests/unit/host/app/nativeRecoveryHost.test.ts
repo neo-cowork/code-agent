@@ -656,6 +656,46 @@ describe('application Native approval recovery ports', () => {
     });
   });
 
+  // N-FIX-PARKED-APPROVAL-RESUME-INACTIVE-RUN：工具未派发即失败（executionStarted === false）时
+  // dispatchPrepared 不抛 payload-unavailable——失败结果照落台账收口这条调用，resultRef 照常返回。
+  it('materializes a not-started failure as the tool result instead of throwing payload-unavailable', async () => {
+    const input = approvalInput();
+    const persisted: Message[] = [];
+    const executeTool = vi.fn(async () => ({
+      success: false,
+      error: 'Native Durable Run run-recovery is not active',
+      metadata: { executionStarted: false },
+    }));
+    const ports = createApplicationNativeRecoveryPorts(undefined, {
+      sessions: {
+        getMessages: vi.fn(async () => [...approvalMessages(), ...persisted]),
+        updateMessage: vi.fn(async () => undefined),
+      },
+      tasks: { resumeExistingDurableRun: vi.fn(async () => undefined) },
+      executeTool,
+      persistToolMessage: vi.fn(async (_sessionId, message) => { persisted.push(message); }),
+      now: () => 20,
+    });
+
+    await expect(ports.approval.dispatchPrepared!(input)).resolves.toEqual({
+      resultRef: 'message-ledger:assistant-approval-call:approved-tool-result:call-write',
+    });
+    expect(persisted[0]).toMatchObject({
+      role: 'tool',
+      toolResults: [{
+        toolCallId: 'call-write',
+        success: false,
+        error: 'Native Durable Run run-recovery is not active',
+        metadata: { executionStarted: false },
+      }],
+    });
+    // 结果已在台账：再次派发不执行第二次。
+    await expect(ports.approval.dispatchPrepared!(input)).resolves.toEqual({
+      resultRef: 'message-ledger:assistant-approval-call:approved-tool-result:call-write',
+    });
+    expect(executeTool).toHaveBeenCalledOnce();
+  });
+
   it('materializes rejection feedback as a failed tool result', async () => {
     const input = approvalInput();
     const persisted: Message[] = [];

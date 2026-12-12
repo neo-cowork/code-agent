@@ -39,6 +39,7 @@ import {
 } from '../../../../../utils/toolExecutionPresentation';
 import { hasCompletenessIssues, replaceCompletenessWarningInOutput } from '../../../../../utils/toolOutputCompletenessWarning';
 import { readHostReasonFromMetadata } from '../../../../../utils/hostReasonPresentation';
+import { describeHelperStepCap, readHelperOutcomes } from '../../../../../utils/helperOutcomeCopy';
 import { cleanToolResultDisplayText } from '../../../../../utils/toolResultDisplayText';
 import { useI18n } from '../../../../../hooks/useI18n';
 import type { Translations } from '../../../../../i18n';
@@ -149,7 +150,10 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
     ? result && !result.success ? humanizeToolError(displayError, name, t, result.metadata, result.toolCallId) : null
     : { summary: stripAnsiCodes(userMessage), detail: structuredHostReason ? humanizeToolError(undefined, name, t, result?.metadata)?.detail : undefined };
   const remindersReadDenied = isRemindersReadAuthorizationFailure(name, result?.metadata);
-  const errorDetail = humanError?.detail ?? (userMessage !== undefined || remindersReadDenied ? undefined : copy.genericErrorDetail);
+  // 并行助手里有人做到步数上限：结构化结局比错误原文分类更准，详情框直接说上限和下一步。
+  const helperStepCap = name === 'spawn_agent' ? describeHelperStepCap(readHelperOutcomes(result?.metadata) ?? [], t) : null;
+  const errorSummary = helperStepCap?.reason ?? humanError?.summary ?? copy.genericErrorSummary;
+  const errorDetail = helperStepCap?.nextStep ?? humanError?.detail ?? (userMessage !== undefined || remindersReadDenied ? undefined : copy.genericErrorDetail);
 
   const isEditFile = name === 'Edit';
   // 注册的 Edit 形状是 edits[]（multiEdit.schema.ts），归一聚合 old/new；legacy 平铺不变
@@ -341,7 +345,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
               {!result.success && !safeBrowserComputerResult ? (
                 <div className="rounded-lg border border-badge-warning/20 bg-amber-500/[0.04] p-3 text-xs">
                   <div className="font-medium text-badge-warning">
-                    {humanError?.summary ?? copy.genericErrorSummary}
+                    {errorSummary}
                   </div>
                   {errorDetail && (
                     <div className="mt-1 text-badge-warning">

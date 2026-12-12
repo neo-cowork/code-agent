@@ -80,7 +80,8 @@ export function takeApprovedRmLeftovers(
   runId: string | undefined,
   entry: 'web' | 'desktop' | 'delegated',
   check: boolean,
-): { leftoverPaths: string[]; deletePrivacyFolder?: DeletePrivacyFolder } {
+  includeDeleted = false,
+): { leftoverPaths: string[]; deletedPaths?: string[]; deletePrivacyFolder?: DeletePrivacyFolder } {
   const runs = targetsBySession.get(sessionId);
   const targets = runs?.get(runId);
   if (!targets) return { leftoverPaths: [] };
@@ -99,5 +100,10 @@ export function takeApprovedRmLeftovers(
   logger.info('Approved rm settlement targets consumed', { sessionId, runId, entry, checked: check, leftoverCount: leftovers.length });
   const deletePrivacyFolder = leftovers.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS)
     .map((path) => targets.privacyBlockedFiles?.get(path)).find((folder) => folder !== undefined);
-  return { leftoverPaths: leftovers, ...(deletePrivacyFolder ? { deletePrivacyFolder } : {}) };
+  const deletedPaths = includeDeleted && check && leftovers.length === 0 && candidates.size > 0 ? [...candidates] : undefined;
+  return {
+    leftoverPaths: leftovers,
+    ...(deletedPaths ? { deletedPaths } : {}),
+    ...(deletePrivacyFolder ? { deletePrivacyFolder } : {}),
+  };
 }

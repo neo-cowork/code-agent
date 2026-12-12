@@ -25,6 +25,8 @@ import { CronJobWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { CronRunsOnPill } from './CronRunsOnSelector';
 import { useEventScheduleNames } from './useChannelCatalog';
 import type { CronJobDefinition } from '@shared/contract';
+import { cronProjectTrustFailureReason } from '@shared/i18n/cronProjectTrustFailure';
+import { classifyCronFailure } from '@shared/utils/cronFailureClassification';
 import { getJobDisplayName, getBuiltinJobDisplay, isBuiltinMaintenanceJob, getRoleWakeJobDescription } from './builtinJobDisplay';
 
 interface CronJobListProps {
@@ -52,6 +54,12 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
   const eventNamesFor = useEventScheduleNames();
   const latestMeta = getLatestExecutionStatus(latest, cc, t.cronWakeCadence);
   const latestLabel = latestMeta.label;
+  const latestTrustClassified = !awaitingApproval && latest?.status === 'failed' && latest.error
+    ? classifyCronFailure(latest.error)
+    : undefined;
+  const latestTrustReason = latestTrustClassified?.kind === 'project_trust'
+    ? cronProjectTrustFailureReason(language, latestTrustClassified.trustKind, latestTrustClassified.folderName)
+    : undefined;
   const triggerKind = getCronTriggerKind(job);
   const builtinDisplay = getBuiltinJobDisplay(job, language);
   const displayName = getJobDisplayName(job, language);
@@ -68,11 +76,13 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
           : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700 hover:bg-zinc-900'
       }`}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="truncate text-sm font-medium text-zinc-100">{displayName}</div>
-            <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div
+            className="truncate text-sm font-medium text-zinc-100"
+            data-testid="cron-job-row-title"
+          >
+            {displayName}
           </div>
           <div className="mt-1 text-xs text-zinc-500" data-testid="cron-job-schedule-summary">
             {scheduleSummary}
@@ -87,9 +97,12 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
             </div>
           )}
         </div>
-        <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] ${enabledStateClass}`}>
-          {enabledState}
-        </span>
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] ${enabledStateClass}`}>
+            {enabledState}
+          </span>
+          <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
+        </div>
       </div>
 
       <CronJobWorkingFolderStatus job={job} />
@@ -119,6 +132,15 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
           {cc.triggerKind[triggerKind]}
         </span>
       </div>
+
+      {latestTrustReason && (
+        <div
+          className="mt-2 break-words text-xs text-badge-danger"
+          data-testid="cron-job-failure-reason"
+        >
+          {latestTrustReason}
+        </div>
+      )}
     </button>
   );
 };

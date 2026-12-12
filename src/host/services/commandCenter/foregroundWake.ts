@@ -18,6 +18,7 @@ import { isSessionNotAccessibleError } from './sessionAccessRetry';
 import type { AgentRunOptions } from '../../research/types';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
+import { releaseFailedChildWithoutWake } from '../../session/backgroundSettlementHold';
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
 import { moveWithheldCompletionNotice, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
@@ -27,12 +28,15 @@ import { QueuedInputRepository } from '../core/repositories/QueuedInputRepositor
 import { getAuthService } from '../auth/authService';
 import { getSessionManager, type SessionWithMessages } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
+import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
+import { isBrowserTakeoverParkCurrent } from './browserTakeoverTaskHandoff';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
 import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
 import { relayedInputMetadata } from './relayedInput';
 import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
 import { getReapedSystemPromptReply } from '../../../shared/i18n/sessionTaskSlot';
+import { formatDeleteCompleteReply } from '../../../shared/i18n/deleteIncomplete';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
@@ -50,6 +54,7 @@ const FOREGROUND_WAKE_CONTRACT = [
   '要确认交付物在不在，直接用 ListDirectory 列出它所在的文件夹；要核对内容，用 Read 打开文件。',
   '本轮没有审批次数统计，后台任务自身也看不到是否弹过确认卡（结果摘要里若有审批相关说法切勿采信）；除结果已明确写出的停止原因外，严禁声称或猜测是否请求过审批、是否获批或由谁批准，即使原消息问及审批也只汇报实际完成的动作与产出。',
   '默认只汇报结果；后续步骤需要用户决定时，用一句普通话说明并询问，等待用户下一条消息。即使原请求包含后续步骤，也不要从这一轮开始新的工作或派发任务。',
+  '已完成的删除任务用一句自然的话说明结果，只报文件名，不列多行目录路径。',
   `没有值得告知用户的内容时，只调用 ${WAKE_NOOP_TOOL_NAME}，不要输出任何文字。`,
   '</background_task_hidden_wake>',
 ].join('\n');
@@ -377,6 +382,7 @@ export function createForegroundWake(
     } else {
       if (existing) {
         dropPending(existing);
+        releaseFailedChildWithoutWake(existing.task.sessionId, existing.task.id);
         moveWithheldCompletionNotice(existing.task.id, task.id);
       }
       pending = resumedPending ?? {
@@ -553,6 +559,18 @@ export function createForegroundWake(
       logger: dependencies.logger,
       whenAgentEventsSettled: () => manager.whenAgentEventsSettled?.(sessionId) ?? Promise.resolve(),
     });
+    if (task.browserTakeoverWaiting) {
+      takeWithheldCompletionNoticeMarks(sessionId, task.id);
+      if (!task.browserTakeoverServiceKey || !isBrowserTakeoverParkCurrent(sessionId, task.browserTakeoverServiceKey)) return;
+      await manager.deliverForegroundReply(sessionId, {
+        id: `session-browser-takeover-${task.id}`,
+        role: 'assistant',
+        content: BROWSER_TAKEOVER_TASK_COPY[resolveSessionTaskResultLocale()].reason,
+        timestamp: Date.now(),
+        ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+      });
+      return;
+    }
     if (status === 'cancelled') {
       if (pending) dropPending(pending);
       dependencies.logger.info('Foreground wake skipped: task cancelled', { sessionId, taskId: task.id });
@@ -652,17 +670,40 @@ export function createForegroundWake(
 
       // 回收时在途命令可能卡在系统授权框（FB-4070）：模型轮曾回「允许或不允许都行」「去系统设置里打开」，
       // 与任务卡相反，提示词约束也压不住。和浏览器满载一样由宿主投固定回复，不起模型轮。
-      if (status === 'failed' && (task.verdict === 'browser_capacity' || task.reapedAtSystemPrompt)) {
+      const resolveFixedReplyLocale = () => {
         const userRequest = session.messages.findLast((message) => (
           message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp <= task.createdAt
         ));
-        const locale = detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
+        return detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
+      };
+      if (status === 'failed' && (task.verdict === 'browser_capacity' || task.reapedAtSystemPrompt)) {
+        const locale = resolveFixedReplyLocale();
         const capacity = task.verdict === 'browser_capacity';
         await manager.deliverForegroundReply(sessionId, {
           id: capacity ? `session-browser-capacity-${task.id}` : `session-reaped-system-prompt-${task.id}`,
           role: 'assistant',
           content: capacity ? BROWSER_CAPACITY_WAIT_REPLY[locale] : getReapedSystemPromptReply(locale),
+          timestamp: Date.now(),
+          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+        });
+        turnRan = true;
+        noticeReason = 'wake_fixed_reply';
+        return;
+      }
+      if (
+        status === 'completed'
+        && task.deletedTargetBasenames?.length
+        && !task.deliverableArtifacts?.length
+        && !task.userInputCount
+      ) {
+        const locale = resolveFixedReplyLocale();
+        const content = formatDeleteCompleteReply(locale, task.deletedTargetBasenames);
+        task.resultDisplayText = content;
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-delete-complete-${task.id}`,
+          role: 'assistant',
+          content,
           timestamp: Date.now(),
           ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
         });
@@ -738,7 +779,7 @@ export function createForegroundWake(
       });
       try {
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)));
+          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)), status === 'failed', task.id);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
@@ -781,7 +822,12 @@ export function createForegroundWake(
     } finally {
       if (pending) dropPending(pending);
       // A pending wake for this same task still owns the banner; every other exit ends it here.
-      if (pendingBySession.get(sessionId)?.task.id !== task.id) await settleWithheldNotice(noticeReason);
+      if (pendingBySession.get(sessionId)?.task.id !== task.id) {
+        if (!turnRan || noticeReason === 'wake_fixed_reply' || noticeReason === 'wake_failed') {
+          releaseFailedChildWithoutWake(sessionId, task.id);
+        }
+        await settleWithheldNotice(noticeReason);
+      }
       inFlightSessions.delete(sessionId);
       // 只有真跑过唤醒轮才补投在途期间攒下的那次；推迟/跳过的路径补投会自旋
       if (turnRan) flushPending(sessionId);

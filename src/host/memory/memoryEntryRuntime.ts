@@ -45,10 +45,10 @@ import { guardSensitiveText } from '../security/sensitiveDataGuard';
 import { MEMORY } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 import { formatMemoryAgeLine, withPackedWrittenLine } from './memoryAge';
-import { withMemoryBackgroundGuidance } from './memoryContextGuidance';
+import { formatPackedMemoryStatus, isUserConfirmedActiveEntry, withMemoryBackgroundGuidance } from './memoryContextGuidance';
 import {
   memoryEntryMetadata,
-  metadataForImportedEntry,
+  metadataForMemoryEntry,
   sourceKindForLightFile,
 } from './memoryEntryMetadata';
 
@@ -73,7 +73,7 @@ export interface MemoryEntryDatabase {
   /** BM25/FTS 关键词召回（roadmap 2.5）；缺省实现时混合召回静默跳过 */
   searchMemories?(query: string, options?: { limit?: number; applyDecay?: boolean }): MemoryRecord[];
   /** 变更日志聚合（N-MEM-JOURNAL-SOURCEJUMP）；缺省实现时列表不带「后台写入」标记 */
-  latestMemoryChanges?(): Array<Pick<MemoryChangeJournalRow, 'memoryId' | 'entryId' | 'actor' | 'operation' | 'timestamp'>>;
+  latestMemoryChanges?(options?: { contentOnly?: boolean }): Array<Pick<MemoryChangeJournalRow, 'memoryId' | 'entryId' | 'actor' | 'operation' | 'timestamp'>>;
   /** 按 entryId 直查行，不依赖 updated_at 最新 N 行窗口（N-MEM-SOURCE-WRONG-FEEDBACK r2/r3）；必选，缺实现即编译错 */
   findMemoryByEntryId(entryId: string): MemoryRecord | null;
   /** 全量取带注入负反馈 metadata 的行（N-MEM-SOURCE-WRONG-FEEDBACK r2/r3）；必选 */
@@ -191,14 +191,14 @@ function antiLostInMiddleOrder(items: PackedMemoryItem[]): PackedMemoryItem[] {
   return [first, ...rest, second];
 }
 
-function renderPackedMemoryBlock(items: PackedMemoryItem[], writtenByEntryId: ReadonlyMap<string, string>, withGuidance = true): string {
+function renderPackedMemoryBlock(items: PackedMemoryItem[], writtenByEntryId: ReadonlyMap<string, string>, userConfirmedIds: ReadonlySet<string>, withGuidance = true): string {
   if (items.length === 0) return '';
   const block = [
     '<memory-pack>',
     ...items.map((item, index) => withPackedWrittenLine([
       `- [${index + 1}] ${item.title}${item.source.memoryId ? ` [#${item.source.memoryId}]` : ''}`,
       `  id: ${item.entryId}`,
-      `  kind: ${item.kind}; scope: ${item.scope}; score: ${Math.round(item.score)}`,
+      `  kind: ${item.kind}; scope: ${item.scope}; status: ${formatPackedMemoryStatus(item.status, userConfirmedIds.has(item.entryId))}; score: ${Math.round(item.score)}`,
       `  source: ${item.source.label || item.source.filePath || item.source.memoryId || item.source.kind}`,
       `  content: ${item.content.replace(/\n/g, '\n    ')}`,
     ], writtenByEntryId.get(item.entryId)).join('\n')),
@@ -436,28 +436,20 @@ export function createMemoryMirrorRecord(
     deprecatedBy: entry.deprecatedBy,
     metadata: {
       ...(options.metadata || {}),
-      memoryEntry: {
-        schemaVersion: entry.schemaVersion,
-        id: entry.id,
-        status: entry.status,
-        deprecatedBy: entry.deprecatedBy ?? null,
-        kind: entry.kind,
-        scope: entry.scope,
-        sourceKind: entry.source.kind,
-        sourceOfTruth: 'light_file',
-        filePath: entry.source.filePath,
-        evidence: entry.evidence,
-        importProvenance: entry.source.importProvenance ?? null,
-      },
+      ...metadataForMemoryEntry(entry, 'light_file'),
     },
   }, options.journal);
 }
 
 /** 列表附带「最近一次变更」标记（后台写入可见）。读失败只 warn，不连累列表本身。 */
-export function annotateLastChange(entries: MemoryEntry[], db: MemoryEntryDatabase | undefined): void {
+export function annotateLastChange(
+  entries: MemoryEntry[],
+  db: MemoryEntryDatabase | undefined,
+  options?: { contentOnly?: boolean },
+): void {
   if (!db || typeof db.latestMemoryChanges !== 'function') return;
   try {
-    const changes = db.latestMemoryChanges();
+    const changes = db.latestMemoryChanges(options);
     const byEntryId = new Map(changes.filter((change) => change.entryId).map((change) => [change.entryId as string, change]));
     const byMemoryId = new Map(changes.map((change) => [change.memoryId, change]));
     for (const entry of entries) {
@@ -475,13 +467,16 @@ export function annotateLastChange(entries: MemoryEntry[], db: MemoryEntryDataba
   }
 }
 
-export async function listUnifiedMemoryEntries(db?: MemoryEntryDatabase): Promise<MemoryEntryListResult> {
+async function loadUnifiedMemoryEntries(db?: MemoryEntryDatabase): Promise<MemoryEntry[]> {
   const lightEntries = (await listMemoryFiles()).map(lightMemoryFileToEntry);
   const dbEntries = db
     ? db.listMemories({ includeArchived: true, includeCandidates: true, limit: 500, orderBy: 'updated_at', orderDir: 'DESC' }).map(storedMemoryToEntry)
     : [];
-  const entries = mergeLightWithMirrorUsage(lightEntries, dbEntries).sort((a, b) => b.updatedAt - a.updatedAt);
+  return mergeLightWithMirrorUsage(lightEntries, dbEntries).sort((a, b) => b.updatedAt - a.updatedAt);
+}
 
+export async function listUnifiedMemoryEntries(db?: MemoryEntryDatabase): Promise<MemoryEntryListResult> {
+  const entries = await loadUnifiedMemoryEntries(db);
   annotateLastChange(entries, db);
   return {
     entries,
@@ -494,7 +489,7 @@ export async function listUnifiedMemoryEntries(db?: MemoryEntryDatabase): Promis
 
 export async function rebuildMemoryMirrorFromLightFiles(
   db: MemoryEntryDatabase,
-  options: { journal?: MemoryChangeJournalContext } = {},
+  options: { journal?: MemoryChangeJournalContext; journalFilenames?: readonly string[] } = {},
 ): Promise<MemoryMirrorRebuildResult> {
   const files = await listMemoryFiles();
   const existingMirrors = (db.listLightFileMirrors?.() ?? db.listMemories({ includeArchived: true, includeCandidates: true, limit: 1000, orderBy: 'updated_at', orderDir: 'DESC' }))
@@ -512,25 +507,18 @@ export async function rebuildMemoryMirrorFromLightFiles(
   let updated = 0;
   let removed = 0;
   const skipped: MemoryMirrorRebuildResult['skipped'] = [];
+  const journalFilenames = new Set(options.journalFilenames);
 
   for (const file of files) {
     try {
       const entry = lightMemoryFileToEntry(file);
+      // A manual action only attributes the files it changed, even when it refreshes every mirror.
+      const journal = options.journal?.actor !== 'user_manual' || journalFilenames.has(file.filename)
+        ? options.journal
+        : undefined;
       const existing = existingByEntryId.get(entry.id) || existingByFilePath.get(file.filename);
       if (existing) {
-        const memoryEntry = {
-          schemaVersion: entry.schemaVersion,
-          id: entry.id,
-          status: entry.status,
-          deprecatedBy: entry.deprecatedBy ?? null,
-          kind: entry.kind,
-          scope: entry.scope,
-          sourceKind: entry.source.kind,
-          sourceOfTruth: 'light_file',
-          filePath: file.filename,
-          evidence: entry.evidence,
-          importProvenance: entry.source.importProvenance ?? null,
-        };
+        const { memoryEntry } = metadataForMemoryEntry(entry, 'light_file');
         // 无变化直接跳过（rework r2 ①）：镜像回写是高频路径，no-op 也走 UPDATE 会
         // 顶起 updated_at 并给每条镜像记一行日志，淹没真实变更。updateMemory 内的
         // 快照判重是最终兜底，这里先省掉写本身。
@@ -553,13 +541,13 @@ export async function rebuildMemoryMirrorFromLightFiles(
               ...existing.metadata,
               memoryEntry,
             },
-          }, options.journal);
+          }, journal);
           updated++;
         }
       } else {
         createMemoryMirrorRecord(db, entry, {
           category: categoryForMemoryEntryKind(entry.kind),
-          journal: options.journal,
+          journal,
         });
         created++;
       }
@@ -603,6 +591,8 @@ export async function packMemoryEntries(
   const maxItems = clampNumber(request.maxItems, 8, 1, 30);
   const perItemCharLimit = clampNumber(request.perItemCharLimit, 900, 120, 5_000);
   const totalCharBudget = clampNumber(request.totalCharBudget, 4_000, 500, 30_000);
+  const projectPerItemCharLimit = request.projectPerItemCharLimit !== undefined ? clampNumber(request.projectPerItemCharLimit, perItemCharLimit, 120, 5_000) : undefined;
+  const projectTotalCharBudget = request.projectTotalCharBudget !== undefined ? clampNumber(request.projectTotalCharBudget, totalCharBudget, 500, 30_000) : undefined;
   const statuses = new Set<MemoryEntryStatus>(request.statuses?.length ? request.statuses : ['active']);
   const kinds = request.kinds?.length ? new Set<MemoryEntryKind>(request.kinds) : null;
   const sourceKinds = request.sourceKinds?.length ? new Set(request.sourceKinds) : null;
@@ -611,7 +601,7 @@ export async function packMemoryEntries(
   const baseTokens = tokenizeQuery(query);
   const requireMatch = Boolean(request.requireQueryMatch) && baseTokens.length > 0;
   const tokens = requireMatch ? expandTokensWithWordSegments(query, baseTokens) : baseTokens;
-  const entries = (await listUnifiedMemoryEntries(db)).entries;
+  const entries = await loadUnifiedMemoryEntries(db);
 
   // 混合召回（roadmap 2.5）：listUnifiedMemoryEntries 的 DB 侧只取最近窗口，
   // 有 query 时用 BM25 通道把窗口外的相关旧记忆补进候选（按 entry.id 去重）。
@@ -630,6 +620,7 @@ export async function packMemoryEntries(
       // 召回失败不阻塞 packing，最近窗口候选仍然可用
     }
   }
+  annotateLastChange(entries, db, { contentOnly: true });
 
   // N-MEM-PROJECTKEY：项目记忆按仓库身份键匹配（git-common-dir + 仓内相对路径），
   // 同仓 worktree 根共享分区、仓内子目录隔离；存储仍写原始 projectPath，永不抛错。
@@ -669,13 +660,19 @@ export async function packMemoryEntries(
 
   const selected: PackedMemoryItem[] = [];
   const writtenByEntryId = new Map<string, string>();
+  const userConfirmedEntryIds = new Set<string>();
   const packedAtMs = Date.now();
   let usedChars = 0;
+  let usedProjectChars = 0;
   for (const candidate of candidates) {
     if (selected.length >= maxItems) break;
-    const remainingBudget = totalCharBudget - usedChars;
-    if (remainingBudget <= 0) break;
-    const cap = Math.min(perItemCharLimit, remainingBudget);
+    const useProjectBudget = projectTotalCharBudget !== undefined && candidate.entry.scope === 'project';
+    const remainingBudget = useProjectBudget ? projectTotalCharBudget - usedProjectChars : totalCharBudget - usedChars;
+    if (remainingBudget <= 0) {
+      if (projectTotalCharBudget === undefined) break;
+      continue;
+    }
+    const cap = Math.min(useProjectBudget ? (projectPerItemCharLimit ?? perItemCharLimit) : perItemCharLimit, remainingBudget);
     const safeContent = sanitizePackedMemoryText(candidate.entry.content);
     const packed = truncateForBudget(safeContent, cap);
     const item: PackedMemoryItem = {
@@ -696,8 +693,10 @@ export async function packMemoryEntries(
     if (candidate.entry.kind !== 'directive') {
       writtenByEntryId.set(candidate.entry.id, formatMemoryAgeLine(candidate.entry.updatedAt, packedAtMs));
     }
+    if (isUserConfirmedActiveEntry(candidate.entry)) userConfirmedEntryIds.add(candidate.entry.id);
     selected.push(item);
-    usedChars += item.packedChars;
+    if (useProjectBudget) usedProjectChars += item.packedChars;
+    else usedChars += item.packedChars;
   }
 
   const ordered = antiLostInMiddleOrder(selected);
@@ -706,9 +705,9 @@ export async function packMemoryEntries(
     totalCandidates: candidates.length,
     selectedCount: ordered.length,
     totalChars: ordered.reduce((sum, item) => sum + item.packedChars, 0),
-    budget: totalCharBudget,
+    budget: totalCharBudget + (usedProjectChars > 0 ? (projectTotalCharBudget ?? 0) : 0),
     items: ordered,
-    block: renderPackedMemoryBlock(ordered, writtenByEntryId, request.backgroundGuidance !== false),
+    block: renderPackedMemoryBlock(ordered, writtenByEntryId, userConfirmedEntryIds, request.backgroundGuidance !== false),
   };
 }
 
@@ -842,7 +841,7 @@ function memoryRecordInputForImportedEntry(entry: MemoryEntry): Omit<MemoryRecor
     confidence: entry.confidence,
     status: entry.status,
     deprecatedBy: entry.deprecatedBy,
-    metadata: metadataForImportedEntry(entry, entry.source.sourceOfTruth),
+    metadata: metadataForMemoryEntry(entry, entry.source.sourceOfTruth),
   };
 }
 
@@ -866,28 +865,26 @@ function findMemoryRecordForEntry(db: MemoryEntryDatabase, entry: MemoryEntry): 
     || null;
 }
 
+function stripConfirmedDraftTitleSuffix(title: string): string {
+  return title.replace(/\s*（init-memory\s*草稿）\s*$/i, '').replace(/\s*\(init-memory\s+draft\)\s*$/i, '').trim() || title;
+}
+
 function buildUpdatedMemoryEntry(current: MemoryEntry, request: MemoryEntryUpdateRequest): MemoryEntry {
+  const status = normalizeEntryStatus(request.status, current.status);
+  const approvingCandidate = current.status === 'candidate' && status === 'active';
   const title = request.title !== undefined
     ? compactText(request.title, 120) || current.title
-    : current.title;
-  const content = request.content !== undefined
-    ? request.content.trim() || current.content
-    : current.content;
-  const summary = request.summary !== undefined
-    ? compactText(request.summary, 180) || compactText(content, 180)
-    : current.summary;
+    : approvingCandidate ? stripConfirmedDraftTitleSuffix(current.title) : current.title;
+  const content = request.content !== undefined ? request.content.trim() || current.content : current.content;
+  const summary = request.summary !== undefined ? compactText(request.summary, 180) || compactText(content, 180) : current.summary;
   const kind = normalizeEntryKind(request.kind, current.kind);
   return {
     ...current,
-    status: normalizeEntryStatus(request.status, current.status),
-    deprecatedBy: request.status === 'active'
-      ? null
-      : request.deprecatedBy !== undefined ? request.deprecatedBy : current.deprecatedBy,
+    status,
+    deprecatedBy: request.status === 'active' ? null : request.deprecatedBy !== undefined ? request.deprecatedBy : current.deprecatedBy,
     kind,
     scope: normalizeEntryScope(request.scope, current.scope),
-    projectPath: request.projectPath !== undefined
-      ? request.projectPath?.trim() || null
-      : current.projectPath,
+    projectPath: request.projectPath !== undefined ? request.projectPath?.trim() || null : current.projectPath,
     title,
     summary,
     content,
@@ -922,9 +919,14 @@ export async function updateMemoryEntry(
       sessionId: next.sessionId,
       importProvenance: next.source.importProvenance,
     });
-    if (current.status === 'candidate' && file.status === 'active') await archiveSupersededManualMemory(file);
+    const archived = current.status === 'candidate' && file.status === 'active'
+      ? await archiveSupersededManualMemory(file)
+      : null;
     await rebuildLightMemoryIndex();
-    const mirrorRebuild = await rebuildMemoryMirrorFromLightFiles(db, { journal: options.journal });
+    const mirrorRebuild = await rebuildMemoryMirrorFromLightFiles(db, {
+      journal: options.journal,
+      journalFilenames: archived ? [file.filename, archived.filename] : [file.filename],
+    });
     return {
       entry: {
         ...lightMemoryFileToEntry(file),
@@ -950,7 +952,7 @@ export async function updateMemoryEntry(
     deprecatedBy: next.deprecatedBy,
     metadata: {
       ...record.metadata,
-      ...metadataForImportedEntry({
+      ...metadataForMemoryEntry({
         ...next,
         source: {
           ...next.source,
@@ -1048,7 +1050,7 @@ export async function applyImportMemoryBundleV2(
           deprecatedBy: entry.deprecatedBy,
           metadata: {
             ...existing.metadata,
-            ...metadataForImportedEntry(entry, entry.source.sourceOfTruth),
+            ...metadataForMemoryEntry(entry, entry.source.sourceOfTruth),
           },
         }, { actor: 'import' });
       } else {

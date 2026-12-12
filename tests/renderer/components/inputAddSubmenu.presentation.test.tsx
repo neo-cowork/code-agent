@@ -95,4 +95,33 @@ describe('InputAddSubmenu', () => {
     expect(rows[0]?.textContent).toContain('Alpha');
     expect(rows[1]?.textContent).toContain('Beta');
   });
+
+  it('在搜索框内按 Escape 触发 onDismiss，IME 组合态按 Escape 不关闭', () => {
+    const onDismiss = vi.fn();
+    render(
+      <InputAddSubmenu
+        scope="skills"
+        items={items}
+        onSelect={vi.fn()}
+        onDismiss={onDismiss}
+        footerActions={[]}
+      />,
+    );
+
+    const searchInput = screen.getByRole('textbox', { name: '搜索菜单项' });
+    expect(document.activeElement).toBe(searchInput);
+
+    // IME composition guards must prevent Escape dismissal
+    const composingEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true });
+    searchInput.dispatchEvent(composingEvent);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(searchInput, { key: 'Escape', keyCode: 229 });
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    searchInput.dispatchEvent(escEvent);
+    expect(escEvent.defaultPrevented).toBe(true);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
 });

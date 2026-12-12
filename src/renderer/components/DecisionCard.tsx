@@ -154,7 +154,8 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
-  const directPrimaryRef = useRef<HTMLButtonElement>(null);
+  const directPrimaryRef = useRef<HTMLButtonElement | null>(null);
+  const directActionButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const danger = tone === 'danger';
   const amber = tone === 'amber';
   const compact = viewMode === 'compact';
@@ -187,11 +188,23 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
       }
       if (editable) return;
       if (e.key === 'Enter') {
-        if (directActions && directPrimaryRef.current === document.activeElement) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!submitting && !enterDisabled && primaryActionId) onDirectAction?.(primaryActionId);
-          return;
+        if (directActions) {
+          const active = document.activeElement;
+          if (directPrimaryRef.current === active) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!submitting && !enterDisabled && primaryActionId) onDirectAction?.(primaryActionId);
+            return;
+          }
+          if (enterDisabled && active !== null) {
+            for (const btn of directActionButtonsRef.current.values()) {
+              if (btn === active) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+              }
+            }
+          }
         }
         if (confirmButtonRef.current === document.activeElement && selectedId !== null) {
           e.preventDefault();
@@ -245,7 +258,14 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
     const dangerAction = option.id === dangerActionId;
     return (
       <Button
-        ref={primary ? directPrimaryRef : undefined}
+        ref={(node) => {
+          if (primary) directPrimaryRef.current = node;
+          if (node) {
+            directActionButtonsRef.current.set(option.id, node);
+          } else {
+            directActionButtonsRef.current.delete(option.id);
+          }
+        }}
         key={option.id}
         size="sm"
         variant={primary ? 'primary' : 'ghost'}

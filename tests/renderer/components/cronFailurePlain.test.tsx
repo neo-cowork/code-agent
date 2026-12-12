@@ -412,11 +412,13 @@ describe('项目文件夹信任失败（N-FIX-CRON-RUN-ERROR-TRUST-RAW-ENGLISH-P
   });
 
   it.each([
-    ['source_missing', '找不到项目文件夹“notes-proj”。它可能已被移动或删除。'],
-    ['not_trusted', '此项目文件夹尚未获得信任，请在项目设置中确认。'],
-  ] as const)('zh：%s 的原因句', (kind, reason) => {
+    ['source_missing', 'notes-proj', '找不到项目文件夹“notes-proj”。它可能已被移动或删除。'],
+    ['not_trusted', 'notes-proj', '项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。'],
+    ['not_trusted', undefined, '此项目文件夹尚未获得信任，请在项目设置中确认。'],
+  ] as const)('zh：%s（folder=%s）的原因句', (kind, folder, reason) => {
     useAppStore.setState({ language: 'zh' });
-    render(<CronExecutionDetail execution={execution(`PROJECT_SOURCE_TRUST:${kind}:notes-proj`)} />);
+    const marker = folder ? `PROJECT_SOURCE_TRUST:${kind}:${folder}` : `PROJECT_SOURCE_TRUST:${kind}`;
+    render(<CronExecutionDetail execution={execution(marker)} />);
     expect(screen.getByTestId('cron-failure-sentence').textContent)
       .toBe(`${reason}请打开项目设置，重新确认这个文件夹，然后再运行一次。`);
   });
@@ -442,7 +444,47 @@ describe('项目文件夹信任失败（N-FIX-CRON-RUN-ERROR-TRUST-RAW-ENGLISH-P
       .toBe(`项目文件夹“${folder}”已被替换，请重新选择并确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。`);
   });
 
-  it('系统通知：通用人话，不点文件夹名', () => {
+  it.each([
+    [
+      'identity_changed',
+      '项目文件夹“notes-proj”已被替换，请重新选择并确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
+      "Project folder “notes-proj” has been replaced. Re-select and confirm it. Open the project's settings, re-confirm the folder, then run again.",
+    ],
+    [
+      'source_missing',
+      '找不到项目文件夹“notes-proj”。它可能已被移动或删除。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
+      "Cannot find project folder “notes-proj”. It may have been moved or deleted. Open the project's settings, re-confirm the folder, then run again.",
+    ],
+    [
+      'not_trusted',
+      '项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
+      "Project folder “notes-proj” is not trusted. Confirm it in project settings. Open the project's settings, re-confirm the folder, then run again.",
+    ],
+  ] as const)('系统通知（%s）：带文件夹名与具体原因，中英文均无路径无内部标记', (trustKind, zhBody, enBody) => {
+    const zh = translateCronOsNotification({
+      code: 'CRON_FAILURE',
+      title: '任务失败 - [定时] 整理笔记',
+      body: '定时任务失败：项目文件夹需要重新确认。',
+      failureKind: 'project_trust',
+      trustKind,
+      folderName: 'notes-proj',
+    }, cronCenterZh.cronCenter, 'zh');
+    expect(zh.body).toBe(zhBody);
+    expect(zh.body).not.toMatch(/\/Users\/|Project Source|PROJECT_SOURCE_TRUST/);
+
+    const en = translateCronOsNotification({
+      code: 'CRON_FAILURE',
+      title: 'Task failed - [Schedule] Notes',
+      body: 'Scheduled task failed: The project folder needs to be re-confirmed.',
+      failureKind: 'project_trust',
+      trustKind,
+      folderName: 'notes-proj',
+    }, cronCenterEn.cronCenter, 'en');
+    expect(en.body).toBe(enBody);
+    expect(en.body).not.toMatch(/\/Users\/|Project Source|PROJECT_SOURCE_TRUST/);
+  });
+
+  it('系统通知兜底：缺 trustKind/folderName 时退回通用人话', () => {
     const zh = translateCronOsNotification({
       code: 'CRON_FAILURE',
       title: '任务失败 - [定时] 整理笔记',

@@ -251,13 +251,21 @@ describe('project.ipc dispatch 特征：元数据 / 目标 / 角色', () => {
     expect(h.svc.setProjectDescription).toHaveBeenCalledWith('p1', null, NOW);
   });
 
-  it('setStatus：只认 active|idle|archived；deleteProject 包成 { deleted }', async () => {
+  it('setStatus：只认 active|idle|archived；deleteProject 包成 { deleted } 并透传 ProjectUpdateError code', async () => {
     expect(await call('setStatus', { projectId: 'p1', status: 'paused' })).toEqual(invalid('projectId and status (active|idle|archived) are required'));
     h.svc.setProjectStatus.mockReturnValueOnce(null);
     expect(await call('setStatus', { projectId: 'p1', status: 'idle' })).toEqual(notFound('project not found'));
     expect(await call('deleteProject', {})).toEqual(invalid('projectId is required'));
     h.svc.deleteProject.mockReturnValueOnce(true);
     expect(await call('deleteProject', { projectId: 'p1' })).toEqual({ success: true, data: { deleted: true } });
+    const { ProjectUpdateError } = await import('../../../src/host/services/project/projectUpdateError');
+    h.svc.deleteProject.mockImplementationOnce(() => {
+      throw new ProjectUpdateError('PROJECT_DELETE_RUNNING_TASK', 'Project has running sessions');
+    });
+    expect(await call('deleteProject', { projectId: 'p1' })).toEqual({
+      success: false,
+      error: { code: 'PROJECT_DELETE_RUNNING_TASK', message: 'Project has running sessions' },
+    });
   });
 
   it('addGoal / updateGoalStatus：goal trim、verify/review 缺省 null、状态白名单、lastRunSessionId null → undefined', async () => {

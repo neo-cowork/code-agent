@@ -67,6 +67,7 @@ toolErrors: {
   connectorReconnect: {
     reconnect: 'I could not retrieve the data. Reconnect in Capability Hub > Connectors and try again.',
     remindersUnchecked: 'Neo has not checked access to Reminders. Select Check in Capability Hub > Connectors and follow the prompts.',
+    mailUnchecked: 'Neo has not checked access to Mail. Select Check in Capability Hub > Connectors and follow the prompts.',
     remindersDenied: 'Neo needs permission to access Reminders. Select Check in Capability Hub > Connectors and follow the prompts.',
     calendar: 'Calendar is disconnected, so I could not see your events. Connect it in Capability Hub > Connectors and try again.',
     mail: 'Mail is disconnected, so I could not see your emails. Connect it in Capability Hub > Connectors and try again.',

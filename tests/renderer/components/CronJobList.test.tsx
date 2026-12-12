@@ -2,7 +2,9 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CronJobDefinition } from '../../../src/shared/contract/cron';
+import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
+import { ProjectSourceTrustError } from '../../../src/host/services/project/projectSourceTrustError';
+import { cronFailureSourceText } from '../../../src/shared/utils/cronFailureClassification';
 
 vi.mock('../../../src/renderer/services/cronClient', () => ({
   cronClient: {
@@ -13,6 +15,7 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
 }));
 
 import { CronJobList } from '../../../src/renderer/components/features/cron/CronJobList';
+import { CronExecutionList } from '../../../src/renderer/components/features/cron/CronExecutionList';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { MEMORY_CONSOLIDATION } from '../../../src/shared/constants/memory';
@@ -349,5 +352,92 @@ describe('CronJobList 内置维护任务本地化展示（N-FIX-BUILTIN-CRON-JOB
     expect(screen.getByText('还没有自动化任务')).toBeTruthy();
     expect(screen.getByTestId('cron-builtin-group')).toBeTruthy();
     expect(screen.queryByText('记忆整理')).toBeNull();
+  });
+});
+
+describe('CronJobList / CronExecutionList 项目文件夹信任失败原因', () => {
+  const failedExec = (error: string): CronJobExecution => ({
+    id: 'exec-trust-1',
+    jobId: 'job-1',
+    status: 'failed',
+    scheduledAt: Date.parse('2026-11-25T08:00:00Z'),
+    startedAt: Date.parse('2026-11-25T08:00:01Z'),
+    completedAt: Date.parse('2026-11-25T08:00:02Z'),
+    duration: 1000,
+    retryAttempt: 0,
+    error,
+  });
+
+  const trustCases = [
+    {
+      label: 'identity_changed',
+      error: cronFailureSourceText(new ProjectSourceTrustError('identity_changed', '/Users/someone/work/notes-proj')),
+      zh: '项目文件夹“notes-proj”已被替换，请重新选择并确认。',
+      en: 'Project folder “notes-proj” has been replaced. Re-select and confirm it.',
+    },
+    {
+      label: 'source_missing',
+      error: cronFailureSourceText(new ProjectSourceTrustError('source_missing', '/Users/someone/work/notes-proj')),
+      zh: '找不到项目文件夹“notes-proj”。它可能已被移动或删除。',
+      en: 'Cannot find project folder “notes-proj”. It may have been moved or deleted.',
+    },
+    {
+      label: 'not_trusted',
+      error: cronFailureSourceText(new ProjectSourceTrustError('not_trusted', '/Users/someone/work/notes-proj')),
+      zh: '项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。',
+      en: 'Project folder “notes-proj” is not trusted. Confirm it in project settings.',
+    },
+    {
+      label: 'legacy identity_changed',
+      error: 'Project Source trust identity changed: /Users/x/proj',
+      zh: '项目文件夹“proj”已被替换，请重新选择并确认。',
+      en: 'Project folder “proj” has been replaced. Re-select and confirm it.',
+    },
+  ] as const;
+
+  it.each(trustCases.flatMap((c) => (['zh', 'en'] as const).map((language) => ({ ...c, language }))))(
+    '$label 在 $language 任务列表和运行记录列表都直接展示文件夹名与具体原因',
+    ({ error, zh, en, language }) => {
+      const expected = language === 'zh' ? zh : en;
+      const exec = failedExec(error);
+      useAppStore.setState({ language });
+      useCronStore.setState({
+        jobs: [makeJob({ id: 'job-1', name: '每日笔记晨报' })],
+        latestExecutions: { 'job-1': exec },
+      });
+
+      const listView = render(<CronJobList />);
+      expect(screen.getByTestId('cron-job-failure-reason').textContent).toBe(expected);
+      expect(listView.container.textContent).not.toMatch(/\/Users\/|Project Source|PROJECT_SOURCE_TRUST/);
+      listView.unmount();
+
+      const execView = render(
+        <CronExecutionList
+          executions={[exec]}
+          selectedExecutionId={null}
+          onSelectExecution={() => undefined}
+          jobNameById={{ 'job-1': '每日笔记晨报' }}
+        />,
+      );
+      expect(screen.getByTestId('cron-execution-failure-reason').textContent).toBe(expected);
+      expect(execView.container.textContent).not.toMatch(/\/Users\/|Project Source|PROJECT_SOURCE_TRUST/);
+    },
+  );
+
+  it('最近运行成功或正在等确认时，任务列表不显示失败原因行', () => {
+    useAppStore.setState({ language: 'zh' });
+    const exec = failedExec(cronFailureSourceText(new ProjectSourceTrustError('identity_changed', '/Users/someone/work/notes-proj')));
+    useCronStore.setState({
+      jobs: [makeJob({ id: 'job-1', name: '每日笔记晨报' })],
+      latestExecutions: { 'job-1': exec },
+    });
+    const { rerender } = render(<CronJobList awaitingByJobId={new Map([['job-1', {}]])} />);
+    expect(screen.queryByTestId('cron-job-failure-reason')).toBeNull();
+
+    useCronStore.setState({
+      latestExecutions: { 'job-1': { ...exec, status: 'completed', error: undefined } },
+    });
+    rerender(<CronJobList />);
+    expect(screen.queryByTestId('cron-job-failure-reason')).toBeNull();
   });
 });

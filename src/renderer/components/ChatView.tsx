@@ -126,6 +126,7 @@ import {
 import { isChatSendAccepted } from '../utils/chatSendState';
 import { useImportedSessionResumeSend } from '../hooks/useImportedSessionResume';
 import { useCronRunFollowUpSend } from '../hooks/useCronRunFollowUpSend';
+import { useNeoWorkCardContinuationSend } from './features/chat/useNeoWorkCardContinuationSend';
 import { useAssistantFeedbackEvents } from './features/chat/useAssistantFeedbackEvents';
 import { DurableParkedNotice, DurableResumeNotice, isParkedForUser, shouldShowParkedNotice, useParkedNoticeYields, suppressLegacyInterruptionDecision, useAbandonParkedRun, useDurableContinueVisible, useDurableResumeContinuation, useGuardedDurableContinue } from './features/chat/durableResume';
 import { QuotaWaitNotice } from './features/chat/quotaWaitNotice';
@@ -453,8 +454,8 @@ export const ChatView: React.FC = () => {
     if (!isWebMode()) return;
 
     const handler = (e: Event) => {
-      const data = (e as CustomEvent).detail;
-      const toolName = data?.tool || t.chat.unknownTool;
+      const tool = (e as CustomEvent<{ tool?: unknown } | undefined>).detail?.tool;
+      const toolName = typeof tool === 'string' && tool ? tool : t.chat.unknownTool;
 
       // 1. Bridge 未连接
       if (bridgeStatus !== 'connected') {
@@ -724,6 +725,7 @@ export const ChatView: React.FC = () => {
     handleSendEnvelopeWithImportResume,
     getVisibleMessagesForSend,
   );
+  const sendWithWorkCardContinuation = useNeoWorkCardContinuationSend(handleSendEnvelopeWithCronFollowUp);
 
   useAssistantFeedbackEvents(setPendingAssistantFeedback);
 
@@ -753,7 +755,7 @@ export const ChatView: React.FC = () => {
     streamSnapshot,
     deriveRetryTurnMessage(streamSnapshot, messages),
     effectiveIsProcessing,
-    messages,
+    messages, streamingMessageEntries,
   );
   const [interruptionPointInViewport, setInterruptionPointInViewport] = useState(true);
   useEffect(() => {
@@ -761,7 +763,7 @@ export const ChatView: React.FC = () => {
     // 避免追赶条抢在列表测量前闪现。
     setInterruptionPointInViewport(Boolean(streamSnapshot));
   }, [currentSessionId, streamSnapshot?.turnId]);
-  const streamInterruptionDecision = suppressLegacyInterruptionDecision(interruptionDecision ? { snapshot: interruptionDecision.snapshot, retryMessage: interruptionDecision.retryMessage, onContinue: async (message: Message) => handleSendMessage(message.content, message.attachments) } : null, durableResume?.mode);
+  const streamInterruptionDecision = suppressLegacyInterruptionDecision(interruptionDecision ? { ...interruptionDecision, onContinue: async (message: Message) => handleSendMessage(message.content, message.attachments) } : null, durableResume?.mode);
 
   // 对话式建角色：入口（能力中心 · 专家 / AgentSwitcher）起新会话后写入种子消息，
   // 这里在新会话就绪后自动发出可见的种子消息，触发 create-role skill。
@@ -1106,7 +1108,7 @@ export const ChatView: React.FC = () => {
               迁入聊天列后参与布局，几何上不可能再压 composer。 */}
           <BackgroundSessionPanel />
 
-          <ChatInput ref={chatInputRef} onSend={handleSendEnvelopeWithCronFollowUp} onSteer={handleSteerEnvelope}
+          <ChatInput ref={chatInputRef} onSend={sendWithWorkCardContinuation} onSteer={handleSteerEnvelope}
             disabled={effectiveIsProcessing || isCreatingSession} isProcessing={effectiveIsProcessing}
             hasStoppableBackgroundWork={hasStoppableBackgroundWork} isInterrupting={isInterrupting} isStopping={isStopping}
             onStop={handleStop} hasContinuation={showDurableContinue}

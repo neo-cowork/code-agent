@@ -469,7 +469,10 @@ export async function restoreConsolidationRun(input: {
       remove: merges.map((merge) => merge.resultFilename),
       add: reactivateIndex,
     });
-    const mirror = await rebuildMemoryMirrorFromLightFiles(input.db, { journal: { actor: 'user_manual' } });
+    const mirror = await rebuildMemoryMirrorFromLightFiles(input.db, {
+      journal: { actor: 'user_manual' },
+      journalFilenames: changedFiles,
+    });
     if (mirror.skipped.length > 0) {
       throw new Error(`DB mirror synchronization skipped ${mirror.skipped.length} file(s)`);
     }

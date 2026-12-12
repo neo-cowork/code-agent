@@ -74,6 +74,13 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
       }),
     }),
     getSession: (sessionId: string) => (dbState.sessionIds.has(sessionId) ? { id: sessionId } : null),
+    // createCronAgentSession 只从 sessions 单行读来源会话（记忆档/文件夹/模型）。
+    getOwnedSessionRow: (sessionId: string) => {
+      const source = cronSessionState.sourceSession;
+      return source && source.id === sessionId
+        ? { isArchived: false, isDeleted: false, memoryMode: 'auto', ...source }
+        : null;
+    },
   }),
 }));
 

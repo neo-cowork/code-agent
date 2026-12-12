@@ -10,7 +10,7 @@ import type { Message } from '@shared/contract';
 import { useI18n } from '../../../hooks/useI18n';
 import { mailboxFollowUpCopy } from '../../../i18n/mailboxFollowUp';
 import ipcService from '../../../services/ipcService';
-import { Button, Input } from '../../primitives';
+import { Button, Input, Textarea } from '../../primitives';
 
 const followUpUpdates = new EventTarget();
 type FollowUpUpdate = CustomEvent<{ id: string; sessionId: string; item: MailboxFollowUpView }>;
@@ -24,9 +24,11 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
   const copy = mailboxFollowUpCopy[locale];
   const [item, setItem] = useState<MailboxFollowUpView | null>();
   const [draft, setDraft] = useState<string | null>(null);
+  const [nudgeEdit, setNudgeEdit] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<'copied' | 'copyFailed'>();
   const [busy, setBusy] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [sendFailed, setSendFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const { id, kind } = receipt;
 
@@ -54,7 +56,9 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
       reminded ||= detail.item.reminded;
       setItem({ ...detail.item, reminded });
       setDraft(null);
+      setNudgeEdit(null);
       setSaveFailed(false);
+      setSendFailed(false);
     };
     followUpUpdates.addEventListener('update', receiveUpdate);
     const unsubscribe = ipcService.on(
@@ -72,7 +76,9 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
           return;
         }
         setDraft(null);
+        setNudgeEdit(null);
         setSaveFailed(false);
+        setSendFailed(false);
       },
     );
     return () => {
@@ -94,6 +100,28 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
       followUpUpdates.dispatchEvent(new CustomEvent('update', { detail: { id, sessionId, item: result } }));
     } catch {
       setSaveFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendNudge(content?: string) {
+    setBusy(true);
+    setSendFailed(false);
+    try {
+      const result = await ipcService.invokeDomain<MailboxFollowUpView | null>(
+        IPC_DOMAINS.CONNECTOR,
+        'mailboxFollowUpSend',
+        { id, sessionId, ...(content !== undefined ? { content } : {}) },
+      );
+      if (!result?.nudgeSent) {
+        setSendFailed(true);
+        return;
+      }
+      followUpUpdates.dispatchEvent(new CustomEvent('update', { detail: { id, sessionId, item: result } }));
+      setNudgeEdit(null);
+    } catch {
+      setSendFailed(true);
     } finally {
       setBusy(false);
     }
@@ -129,19 +157,40 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
         {item.status === 'open' && (
           <>
             <p>{item.dueDate && formatMailboxFollowUpDue(locale, { ...item, dueDate: item.dueDate })}</p>
-            {nudgeDraft ? (
+            {item.expertCannotSend && <p data-testid="mailbox-follow-up-expert-cannot-send">{copy.expertCannotSend}</p>}
+            {item.nudgeSent && <p data-testid="mailbox-follow-up-sent">{copy.sent}</p>}
+            {nudgeEdit !== null ? (
+              <Textarea aria-label={copy.edit} data-testid="mailbox-follow-up-edit-body" value={nudgeEdit}
+                disabled={busy} onChange={(event) => setNudgeEdit(event.target.value)} />
+            ) : nudgeDraft ? (
               <div data-testid="mailbox-follow-up-draft" dir="auto"
                 className="whitespace-pre-wrap rounded-md bg-muted p-3 [overflow-wrap:anywhere]">{nudgeDraft}</div>
             ) : <p>{copy.noNudgeDraft}</p>}
             <div className="flex flex-wrap items-center gap-2">
-              {nudgeDraft && (
-                <Button size="sm" variant="secondary" onClick={() => void copyNudge(nudgeDraft)}>{copy.copy}</Button>
+              {item.canSend && nudgeEdit === null && (
+                <Button size="sm" variant="primary" disabled={busy} data-testid="mailbox-follow-up-send"
+                  onClick={() => void sendNudge()}>{copy.send}</Button>
+              )}
+              {item.canSend && nudgeEdit !== null && (
+                <Button size="sm" variant="primary" disabled={busy || nudgeEdit.trim() === ''}
+                  data-testid="mailbox-follow-up-send" onClick={() => void sendNudge(nudgeEdit)}>{copy.send}</Button>
+              )}
+              {item.canSend && nudgeEdit === null && (
+                <Button size="sm" variant="secondary" disabled={busy} data-testid="mailbox-follow-up-edit"
+                  onClick={() => setNudgeEdit(nudgeDraft ?? '')}>{copy.edit}</Button>
+              )}
+              {item.canSend && nudgeEdit !== null && (
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setNudgeEdit(null)}>{copy.cancel}</Button>
+              )}
+              {(nudgeEdit ?? nudgeDraft) && (
+                <Button size="sm" variant="secondary" onClick={() => void copyNudge(nudgeEdit ?? nudgeDraft ?? '')}>{copy.copy}</Button>
               )}
               <Button size="sm" variant="ghost" disabled={busy}
                 onClick={() => void update('mailboxFollowUpReceived')}>{copy.received}</Button>
             </div>
             {copyStatus && <p role="status">{copy[copyStatus]}</p>}
             {saveFailed && <p role="status">{copy.saveFailed}</p>}
+            {sendFailed && <p role="status">{copy.sendFailed}</p>}
           </>
         )}
       </section>

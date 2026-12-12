@@ -61,6 +61,8 @@ export interface ActiveSession {
   cancelledResponseIds: Set<string>;
   /** assistant final 先暂存，到 response.done 且未取消时才落库。 */
   pendingAssistantFinals: Map<string, { text: string; itemId?: string }>;
+  /** 最近一条落定的助手回复（插话判官的「助手正在说的话」兜底：播放尾段时回复缓冲已删）。 */
+  lastAssistantText?: string;
   /** 注入播报的 responseId → narrationId/source message，供主消息流去重与三 ID 留证。 */
   narrationResponses: NarrationResponseLedger;
   /** 一通电话可有多轮 response；排水窗结束前到达的 provider usage 都归入本通。 */

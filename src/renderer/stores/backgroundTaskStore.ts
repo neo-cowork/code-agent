@@ -5,8 +5,12 @@ import type { Task, TaskNotification } from '@shared/contract/backgroundTask';
 import ipcService from '../services/ipcService';
 import { typedInvokeDomain } from '../services/typedInvoke';
 import { createLogger } from '../utils/logger';
+import { overlaySettledTasks, type SettledTaskFact } from './backgroundTaskTerminalPatch';
 
 const logger = createLogger('BackgroundTaskStore');
+
+/** 后发出的 listTasks 先返回时，丢掉更早的那次，避免 running 盖回已经收口的任务。 */
+let refreshGeneration = 0;
 
 interface BackgroundTaskStoreState {
   tasks: Task[];
@@ -21,6 +25,8 @@ interface BackgroundTaskStoreState {
   lastLoadedAt: number | null;
   /** 连续读失败次数。到阈值前只退避重试，不置 readFailure、不停摆。 */
   consecutiveReadFailures: number;
+  /** 事件流已经送达的终态，按 taskId。比它更旧的 running 快照不能把停止键重新点亮。 */
+  settledByTaskId: Record<string, { status: Task['status']; updatedAt: number }>;
 }
 
 interface BackgroundTaskStoreActions {
@@ -29,11 +35,12 @@ interface BackgroundTaskStoreActions {
   drainNotifications: (sessionId: string) => Promise<TaskNotification[]>;
   dismissEndedTasks: (sessionId: string) => Promise<void>;
   setTasks: (tasks: Task[]) => void;
+  noteTaskSettled: (fact: SettledTaskFact) => void;
 }
 
 type BackgroundTaskStore = BackgroundTaskStoreState & BackgroundTaskStoreActions;
 
-export const useBackgroundTaskStore = create<BackgroundTaskStore>()((set) => ({
+export const useBackgroundTaskStore = create<BackgroundTaskStore>()((set, get) => ({
   tasks: [],
   isLoading: false,
   error: null,
@@ -41,18 +48,21 @@ export const useBackgroundTaskStore = create<BackgroundTaskStore>()((set) => ({
   readRetryNonce: 0,
   lastLoadedAt: null,
   consecutiveReadFailures: 0,
+  settledByTaskId: {},
 
   refreshTasks: async () => {
     if (!ipcService.isAvailable()) return;
+    const generation = ++refreshGeneration;
     set({ isLoading: true, error: null });
     try {
       const response = await typedInvokeDomain(BackgroundTaskSchemas.LIST_TASKS, {
         action: 'listTasks',
       });
+      if (generation !== refreshGeneration) return;
       if (!response.success) {
         throw new Error(response.error.message);
       }
-      const tasks = response.data;
+      const tasks = overlaySettledTasks(response.data, get().settledByTaskId);
       set({
         tasks,
         isLoading: false,
@@ -63,6 +73,7 @@ export const useBackgroundTaskStore = create<BackgroundTaskStore>()((set) => ({
         consecutiveReadFailures: 0,
       });
     } catch (error) {
+      if (generation !== refreshGeneration) return;
       const message = error instanceof Error ? error.message : String(error);
       // Preserve the last known task status. A ledger read failure does not mean
       // the task failed, and callers must stop automatic waiting until an
@@ -86,6 +97,19 @@ export const useBackgroundTaskStore = create<BackgroundTaskStore>()((set) => ({
       throw error;
     }
   },
+
+  noteTaskSettled: (fact) => set((state) => {
+    const previous = state.settledByTaskId[fact.taskId];
+    if (previous && previous.updatedAt > fact.updatedAt) return state;
+    const settledByTaskId = {
+      ...state.settledByTaskId,
+      [fact.taskId]: { status: fact.status, updatedAt: fact.updatedAt },
+    };
+    return {
+      settledByTaskId,
+      tasks: overlaySettledTasks(state.tasks, settledByTaskId),
+    };
+  }),
 
   requestStatusReadRetry: () => set((state) => ({
     readRetryNonce: state.readRetryNonce + 1,

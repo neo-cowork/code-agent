@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/shallow';
 import { Loader2, Plus, Search, Sparkles, X } from 'lucide-react';
+import { isWorkCardFilePath, requestedWorkCardFile, workCardFileReason } from '@shared/neoTag/fileOutput';
 import type { NeoWorkCardDetail } from '@shared/contract/tag';
 import { toast } from '../../../hooks/useToast';
 import { useAuthStore } from '../../../stores/authStore';
@@ -25,7 +26,7 @@ import type { Message } from '@shared/contract/message';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { formatDateTime } from '../../../utils/formatDateTime';
-import { buildNeoWorkCardDraftRequest } from '../chat/neoTagSubmit';
+import { buildNeoWorkCardDraftRequest, inferNeoWorkCardFile } from '../chat/neoTagSubmit';
 import { Button, Modal, ModalFooter } from '../../primitives';
 import {
   formatNeoTopicDueDay,
@@ -61,14 +62,7 @@ export interface ProjectCollaborationPanelProps {
 
 type PhaseFilter = 'all' | NeoWorkCardPhase;
 
-const PHASE_FILTERS: Array<{ id: PhaseFilter; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'running', label: '运行中' },
-  { id: 'needs_input', label: '待确认' },
-  { id: 'done', label: '已完成' },
-  { id: 'failed', label: '失败' },
-  { id: 'closed', label: '已结束' },
-];
+const PHASE_FILTERS: PhaseFilter[] = ['all', 'running', 'needs_input', 'done', 'failed', 'closed'];
 
 function topicSearchText(detail: NeoWorkCardDetail): string {
   const revision = detail.currentRevision ?? detail.approvedRevision;
@@ -114,12 +108,18 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
   const { t } = useI18n();
   const createAndRun = useNeoWorkCardStore((state) => state.createAndRun);
   const [task, setTask] = useState('');
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [consentedFile, setConsentedFile] = useState<{ path: string; projectId: string | null } | null>(null);
+  const filePath = (fileName ?? inferNeoWorkCardFile(task)).trim();
+  const fileConsent = consentedFile?.path === filePath && consentedFile.projectId === projectId;
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   const handleClose = useCallback((force = false) => {
     if (creating && !force) return;
     setTask('');
+    setFileName(null);
+    setConsentedFile(null);
     setError(null);
     onClose();
   }, [creating, onClose]);
@@ -132,6 +132,10 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
     }
     if (!projectId) {
       setError(t.neoTopics.newWorkCardNoProject);
+      return;
+    }
+    if (filePath && !isWorkCardFilePath(filePath)) {
+      setError(t.neoTopics.filePathInvalid);
       return;
     }
     setCreating(true);
@@ -162,6 +166,7 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
         workspacePath,
         requesterUserId,
         entry: 'collaboration_page',
+        fileOutput: filePath ? { path: filePath, allowWrite: fileConsent } : null,
       });
       if (!request) {
         if (createdSessionId) {
@@ -177,13 +182,15 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
         await useSessionStore.getState().deleteSession(createdSessionId);
       }
       const message = submitError instanceof Error ? submitError.message : String(submitError);
-      const errorMessage = `${t.neoTopics.newWorkCardFailed}: ${message}`;
+      const errorMessage = message.includes('WORK_CARD_FILE_SCOPE_UNAVAILABLE')
+        ? t.neoTopics.fileUnavailable
+        : `${t.neoTopics.newWorkCardFailed}: ${message}`;
       toast.error(errorMessage);
       setError(errorMessage);
     } finally {
       setCreating(false);
     }
-  }, [createAndRun, handleClose, projectId, requesterUserId, sourceConversationId, t, task, workspacePath]);
+  }, [createAndRun, fileConsent, filePath, handleClose, projectId, requesterUserId, sourceConversationId, t, task, workspacePath]);
 
   return (
     <Modal
@@ -214,6 +221,7 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
           id="neo-new-work-card-task"
           value={task}
           onChange={(event) => {
+            if (inferNeoWorkCardFile(event.target.value) !== inferNeoWorkCardFile(task)) setConsentedFile(null);
             setTask(event.target.value);
             if (error) setError(null);
           }}
@@ -224,6 +232,33 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
           className="w-full resize-y rounded-lg border border-zinc-700 bg-zinc-950/70 px-3 py-2.5 text-sm leading-6 text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-badge-success/60 disabled:opacity-60"
           data-testid="neo-new-work-card-task"
         />
+        <label className="block text-sm text-zinc-300" htmlFor="neo-new-work-card-file">
+          {t.neoTopics.fileNameLabel}
+        </label>
+        <input
+          id="neo-new-work-card-file"
+          value={fileName ?? filePath}
+          onChange={(event) => {
+            setFileName(event.target.value);
+            setConsentedFile(null);
+            if (error) setError(null);
+          }}
+          placeholder={t.neoTopics.fileNamePlaceholder}
+          disabled={creating}
+          className="w-full rounded-lg border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-badge-success/60"
+        />
+        {isWorkCardFilePath(filePath) && (
+          <label className="flex items-start gap-2 text-sm text-zinc-300">
+            <input
+              type="checkbox"
+              checked={fileConsent}
+              onChange={(event) => setConsentedFile(event.target.checked ? { path: filePath, projectId } : null)}
+              disabled={creating}
+              className="mt-1 h-4 w-4 shrink-0 accent-emerald-500"
+            />
+            {t.neoTopics.fileConsent}
+          </label>
+        )}
         {error && (
           <div className="text-xs leading-5 text-badge-danger" data-testid="neo-new-work-card-error">
             {error}
@@ -248,7 +283,9 @@ function TopicRow({
   const { t, language } = useI18n();
   const { workCard } = detail;
   const phase = statusPhase(workCard.status);
-  const snippet = topicActivitySnippet(detail);
+  const file = requestedWorkCardFile(detail.approvedRevision ?? detail.currentRevision);
+  const fileReason = phase === 'failed' ? workCardFileReason(workCard.blockedReason) : undefined;
+  const snippet = fileReason ? t.neoTopics[fileReason] : topicActivitySnippet(detail);
   const priority = workCard.priority ?? 'medium';
   const priorityLabel: Record<'urgent' | 'high' | 'low', string> = {
     urgent: t.neoTopics.priorityUrgent,
@@ -287,13 +324,14 @@ function TopicRow({
           )}
           <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[phase]}`}>
             {phase === 'running' && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-            {NEO_WORK_CARD_PHASE_LABEL[phase]}
+            {fileReason ? t.neoTopics.fileUndelivered
+              : file && phase === 'done' ? t.neoTopics.fileCompleted : NEO_WORK_CARD_PHASE_LABEL[phase]}
           </span>
         </span>
       </div>
       {snippet && <div className="mt-1 line-clamp-1 text-[11px] leading-5 text-zinc-500">{snippet}</div>}
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-600">
-        <span className="truncate">{formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>
+        <span className="truncate">{file && workCard.requesterUserId === 'local-user' ? t.neoTopics.you : formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>
         <span>{formatDateTime(workCard.updatedAt, language)}</span>
         {workCard.dueAt != null && (
           <span
@@ -391,7 +429,7 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
       ? () => loadForProject(projectId, { includeArchived: true })
       : () => loadAll({ includeArchived: true });
     void load().catch((error) => {
-      toast.error(error instanceof Error ? error.message : '加载 Neo topic 失败');
+      toast.error(error instanceof Error ? error.message : t.neoTopics.loadFailed);
     });
   }, [details, loadAll, loadForProject, projectId]);
   const hasActiveTopic = storeDetails.some((detail) => isNeoWorkCardAwaitingRuntimeTerminal(detail.workCard.status));
@@ -402,7 +440,7 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
       : () => loadAll({ includeArchived: true });
     const interval = window.setInterval(() => {
       void load().catch((error) => {
-        toast.error(error instanceof Error ? error.message : '刷新 Neo topic 失败');
+        toast.error(error instanceof Error ? error.message : t.neoTopics.refreshFailed);
       });
     }, NEO_WORK_CARD_LIVE_REFRESH_MS);
     return () => window.clearInterval(interval);
@@ -440,9 +478,9 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
   const handleCancel = useCallback(async (workCardId: string) => {
     try {
       if (onCancel) await onCancel(workCardId);
-      else await cancel({ workCardId, actorUserId, feedback: '用户取消' });
+      else await cancel({ workCardId, actorUserId, feedback: t.neoTopics.cancelFeedback });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '取消 topic 失败');
+      toast.error(error instanceof Error ? error.message : t.neoTopics.cancelFailed);
     }
   }, [actorUserId, cancel, onCancel]);
   const handleArchive = useCallback(async (workCardId: string) => {
@@ -450,7 +488,7 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
       if (onArchive) await onArchive(workCardId);
       else await archive({ workCardId, actorUserId });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '归档 topic 失败');
+      toast.error(error instanceof Error ? error.message : t.neoTopics.archiveFailed);
     }
   }, [actorUserId, archive, onArchive]);
   const handleApproveMemory = useCallback(async (candidateId: string) => {
@@ -458,7 +496,7 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
       if (onApproveMemory) await onApproveMemory(candidateId);
       else await approveMemoryCandidate({ candidateId, actorUserId });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '写入记忆失败');
+      toast.error(error instanceof Error ? error.message : t.neoTopics.memoryWriteFailed);
     }
   }, [actorUserId, approveMemoryCandidate, onApproveMemory]);
   const handleOpenConversation = useCallback((sessionId: string) => {
@@ -467,7 +505,7 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
       return;
     }
     void useSessionStore.getState().switchSession(sessionId).catch((error) => {
-      toast.error(error instanceof Error ? error.message : '打开会话失败');
+      toast.error(error instanceof Error ? error.message : t.neoTopics.openSessionFailed);
     });
   }, [onOpenConversation]);
 
@@ -479,7 +517,7 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
         <div className={embedded ? 'shrink-0 px-4' : 'shrink-0 border-b border-zinc-800 px-4 py-3'}>
           {loading && (
             <div className="inline-flex items-center gap-1.5 rounded border border-zinc-800 bg-zinc-950/50 px-2 py-1 text-[11px] text-zinc-400">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />正在加载 topic
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />{t.neoTopics.loadingTopics}
             </div>
           )}
           {loadError && (
@@ -498,7 +536,7 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
               <input
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="搜索 topic / 步骤 / 文件"
+                placeholder={t.neoTopics.searchPlaceholder}
                 className="h-8 w-full rounded-md border border-zinc-800 bg-zinc-900 pl-8 pr-2 text-[12px] text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-badge-success/60"
                 data-testid="neo-topic-search"
               />
@@ -506,17 +544,17 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
             <div className="flex flex-wrap gap-1.5">
               {PHASE_FILTERS.map((filter) => (
                 <button
-                  key={filter.id}
+                  key={filter}
                   type="button"
-                  onClick={() => setPhaseFilter(filter.id)}
+                  onClick={() => setPhaseFilter(filter)}
                   className={`h-7 rounded-md border px-2 text-[11px] transition-colors ${
-                    phaseFilter === filter.id
+                    phaseFilter === filter
                       ? 'border-badge-success/40 bg-emerald-500/10 text-badge-success'
                       : 'border-zinc-800 bg-zinc-900 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300'
                   }`}
-                  data-testid={`neo-topic-filter-${filter.id}`}
+                  data-testid={`neo-topic-filter-${filter}`}
                 >
-                  {filter.label}
+                  {t.neoTopics.phaseFilters[filter]}
                 </button>
               ))}
               <label className="inline-flex h-7 items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-[11px] text-zinc-400">
@@ -527,7 +565,7 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
                   className="h-3.5 w-3.5 accent-emerald-500"
                   data-testid="neo-topic-mine-filter"
                 />
-                只看我的
+                {t.neoTopics.onlyMine}
               </label>
               <select
                 value={sortMode}
@@ -597,13 +635,13 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
           className="fixed inset-y-0 right-0 z-50 flex w-[min(560px,100vw)] flex-col border-l border-zinc-800 bg-zinc-950 shadow-[-24px_0_48px_-24px_rgba(0,0,0,0.8)]"
           data-testid="neo-topic-drawer"
           role="complementary"
-          aria-label="topic 详情"
+          aria-label={t.neoTopics.detailAria}
         >
           <div className="flex shrink-0 items-center justify-end border-b border-zinc-800/70 px-2 py-1.5">
             <button
               type="button"
               onClick={() => setSelectedId(null)}
-              aria-label="关闭详情"
+              aria-label={t.neoTopics.closeDetailAria}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800/70 hover:text-zinc-200"
               data-testid="neo-topic-drawer-close"
             >

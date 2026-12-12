@@ -6,6 +6,7 @@ import {
   MAILBOX_TIMEOUTS,
 } from '../../../shared/constants';
 import { classifyMailboxError } from './errors';
+import { normalizeInReplyTo, normalizeReferences } from './messageHeaders';
 
 const logger = createLogger('Mailbox');
 
@@ -20,6 +21,8 @@ interface MailboxSendRequest {
   subject: string;
   content: string;
   attachments: string[];
+  inReplyTo?: string;
+  references?: string[];
 }
 
 interface MailboxSendResult {
@@ -43,6 +46,8 @@ export async function sendMailboxMessage(request: MailboxSendRequest): Promise<M
     socketTimeout: MAILBOX_TIMEOUTS.socketMs,
   });
   const attachments = request.attachments.filter((filePath) => fs.existsSync(filePath));
+  const inReplyTo = normalizeInReplyTo(request.inReplyTo);
+  const references = normalizeReferences(request.references);
   try {
     const info = await transport.sendMail({
       from: request.address,
@@ -52,6 +57,8 @@ export async function sendMailboxMessage(request: MailboxSendRequest): Promise<M
       subject: request.subject,
       text: request.content,
       attachments: attachments.map((filePath) => ({ path: filePath })),
+      ...(inReplyTo ? { inReplyTo } : {}),
+      ...(references.length > 0 ? { references } : {}),
     });
     const messageId = info.messageId || '';
     logger.info(`mailbox smtp sent messageId=${messageId}`);

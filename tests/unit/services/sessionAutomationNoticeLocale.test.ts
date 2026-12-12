@@ -125,10 +125,16 @@ const messageByEvent = (event: string, sourceRefId?: string) => state.messages.f
   return automation?.event === event && (!sourceRefId || automation.sourceRefId === sourceRefId);
 })?.message;
 
-// 每种语言下宿主写的那层壳；zh 一栏逐字抄自改动前的硬编码文案。
+// 宿主在两种界面语言下写入的自动化通告。
 const EXPECTED = {
   zh: {
-    created: `自动化已创建：Daily notes digest\n频率：每天 08:00\n下次运行：${dateText('zh', NEXT_RUN)}\n状态：已启用`,
+    creationHeading: '自动化已创建：Daily notes digest',
+    nextRunLine: `下次运行：${dateText('zh', NEXT_RUN)}`,
+    activeAtCreation: '创建时状态：已启用',
+    pausedAtCreation: '创建时状态：已暂停',
+    everyFrequency: '频率：每 3 小时',
+    oneShotCompleted: '自动化已完成：Daily notes digest\n定时任务已完成。\n结果在单独的会话里。',
+    created: `自动化已创建：Daily notes digest\n频率：每天 08:00\n下次运行：${dateText('zh', NEXT_RUN)}\n创建时状态：已启用`,
     cadence: '每天 08:00',
     completed: `自动化已完成：Daily notes digest\n定时任务已完成。\n结果在单独的会话里。\n下次运行：${dateText('zh', NEXT_RUN)}`,
     failed: `自动化失败：Daily notes digest\n错误：model request timed out\n下次运行：${dateText('zh', NEXT_RUN)}`,
@@ -160,7 +166,7 @@ const EXPECTED = {
     wakeScheduled: '定时醒来',
     wakeSilent: '自动化已跳过：Analyst wake\n巡检无需行动。\n结果在单独的会话里。',
     wakeFallback: '自动化已完成：Analyst wake\n[report] 角色醒来产出了新内容\n结果在单独的会话里。',
-    loopCreated: '自动化已创建：循环 · check the build\n频率：自定步调\n状态：运行中',
+    loopCreated: '自动化已创建：循环 · check the build\n频率：自定步调\n创建时状态：运行中',
     loopCompleted: '自动化已完成：循环 · check the build\n已完成 1 轮\n下一步：已发送交接提示词「循环完成后继续」',
     loopTitle: '循环 · check the build',
     loopTurns: ['0 轮', '1 轮'],
@@ -169,7 +175,13 @@ const EXPECTED = {
     connectorLost: `自动化待过目：Daily notes digest\n今天的定时运行没能读取「飞书」：它当前未登录。请在聊天或设置里重新连接后再运行。\n下次运行：${dateText('zh', NEXT_RUN)}`,
   },
   en: {
-    created: `Automation created: Daily notes digest\nFrequency: Daily at 08:00\nNext run: ${dateText('en', NEXT_RUN)}\nStatus: Active`,
+    creationHeading: 'Automation created: Daily notes digest',
+    nextRunLine: `Next run: ${dateText('en', NEXT_RUN)}`,
+    activeAtCreation: 'Status at creation: Active',
+    pausedAtCreation: 'Status at creation: Paused',
+    everyFrequency: 'Frequency: Every 3 hours',
+    oneShotCompleted: 'Automation completed: Daily notes digest\nThe scheduled task finished.\nThe result is in a separate conversation.',
+    created: `Automation created: Daily notes digest\nFrequency: Daily at 08:00\nNext run: ${dateText('en', NEXT_RUN)}\nStatus at creation: Active`,
     cadence: 'Daily at 08:00',
     completed: `Automation completed: Daily notes digest\nThe scheduled task finished.\nThe result is in a separate conversation.\nNext run: ${dateText('en', NEXT_RUN)}`,
     failed: `Automation failed: Daily notes digest\nError: model request timed out\nNext run: ${dateText('en', NEXT_RUN)}`,
@@ -201,7 +213,7 @@ const EXPECTED = {
     wakeScheduled: 'Scheduled wake-up',
     wakeSilent: 'Automation skipped: Analyst wake\nNo action was needed.\nThe result is in a separate conversation.',
     wakeFallback: 'Automation completed: Analyst wake\n[report] The role wake produced new content\nThe result is in a separate conversation.',
-    loopCreated: 'Automation created: Loop · check the build\nFrequency: Self-paced\nStatus: Running',
+    loopCreated: 'Automation created: Loop · check the build\nFrequency: Self-paced\nStatus at creation: Running',
     loopCompleted: 'Automation completed: Loop · check the build\nCompleted 1 turn\nNext step: handoff prompt sent (“Continue after the loop finishes”)',
     loopTitle: 'Loop · check the build',
     loopTurns: ['0 turns', '1 turn'],
@@ -255,6 +267,58 @@ describe.each(['zh', 'en'] as const)('automation notices follow ui.language=%s',
     expect(message?.metadata?.automation?.cadenceLabel).toBe(expected.cadence);
     expect(service.getById('cron:job-notes')?.cadenceLabel).toBe(expected.cadence);
     console.log(`[automation-notice ${locale}] created`, JSON.stringify(message?.content));
+  });
+
+  const oneShot = () => cronDef({ scheduleType: 'at', schedule: { type: 'at', datetime: NEXT_RUN } });
+
+  it('direct recordCreated writes the scheduled time and active status for a one-shot', async () => {
+    await service.recordCreated({
+      id: 'cron:job-notes', sourceSessionId: SOURCE, type: 'cron', status: 'active', title: 'Daily notes digest',
+      sourceRefId: 'job-notes', nextRunAt: NEXT_RUN, cadenceLabel: dateText(locale, NEXT_RUN),
+      config: { scheduleType: 'at' },
+    });
+
+    expect(messageById('automation:created:cron:job-notes')?.content)
+      .toBe([expected.creationHeading, expected.nextRunLine, expected.activeAtCreation].join('\n'));
+  });
+
+  it('a disabled one-shot records paused at creation', async () => {
+    await recordCronAutomationCreated({ ...oneShot(), enabled: false, nextRunAt: undefined }, identityRuntime);
+
+    expect(messageById('automation:created:cron:job-notes')?.content)
+      .toBe([expected.creationHeading, expected.pausedAtCreation].join('\n'));
+    expect(service.getById('cron:job-notes')?.status).toBe('paused');
+  });
+
+  it('an interval receipt includes both its frequency and scheduled run time', async () => {
+    await recordCronAutomationCreated(cronDef({
+      scheduleType: 'every', schedule: { type: 'every', interval: 3, unit: 'hours' },
+    }), identityRuntime);
+
+    expect(messageById('automation:created:cron:job-notes')?.content)
+      .toBe([expected.creationHeading, expected.everyFrequency, expected.nextRunLine, expected.activeAtCreation].join('\n'));
+  });
+
+  it('one-shot completion appends a separate notice and preserves the creation snapshot', async () => {
+    const job = oneShot();
+    await recordCronAutomationCreated(job, identityRuntime);
+    const creation = structuredClone(state.messages[0]);
+    expect(creation?.message.content)
+      .toBe([expected.creationHeading, expected.nextRunLine, expected.activeAtCreation].join('\n'));
+
+    await recordCronAutomationExecution(
+      job,
+      execution({ sessionId: RESULT, scheduledAt: NEXT_RUN, startedAt: NEXT_RUN, completedAt: NEXT_RUN }),
+      () => ({ ...job, enabled: false, nextRunAt: undefined }),
+    );
+
+    expect(state.messages).toHaveLength(2);
+    expect(state.messages[0]).toEqual(creation);
+    expect(state.messages[1]).toMatchObject({
+      sessionId: SOURCE,
+      message: { id: 'automation:execution:exec-1', content: expected.oneShotCompleted },
+    });
+    expect(service.getById('cron:job-notes')?.status).toBe('pending_review');
   });
 
   it('cron run events: completed, failed, skipped and deleted', async () => {

@@ -331,17 +331,20 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
     async () => (await import('./vision/visualEdit')).visualEditModule,
   );
 
-  // ── connectors（mail / reminders / calendar）— 全部 native ─────────────
-  // 全组走 AppleScript，仅 macOS 注册；Windows 工具列表不出现注定 unavailable 的项，
-  // 省 LLM 无效调用轮次（windows-support.md §1.5 降级面决策）。
+  // mail_send 走直连邮箱（SMTP）时与平台无关；Mail.app 路径在模块内失败关闭。
+  // 跟进催一下必须能在 Linux 上解析到这个工具，否则写回审批卡不会出现。
+  registry.register(
+    mailSendSchema,
+    async () => (await import('./connectors/mailSend')).mailSendModule,
+  );
+
+  // ── connectors（mail / reminders / calendar）— AppleScript，仅 macOS ──
+  // 读信、草稿、提醒、日历仍走系统 App。非 macOS 不注册，避免模型看见注定不可用的项
+  // （windows-support.md §1.5）。
   if (platform === 'darwin') {
     registry.register(
       mailSchema,
       async () => (await import('./connectors/mail')).mailModule,
-    );
-    registry.register(
-      mailSendSchema,
-      async () => (await import('./connectors/mailSend')).mailSendModule,
     );
     registry.register(
       mailDraftSchema,

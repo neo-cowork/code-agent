@@ -4648,6 +4648,24 @@
         },
         "sessionId": {
           "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "waiting_input",
+            "stalled",
+            "completed",
+            "failed",
+            "cancelled",
+            "paused",
+            "expired",
+            "orphaned"
+          ]
+        },
+        "updatedAt": {
+          "type": "number"
         }
       },
       "required": [

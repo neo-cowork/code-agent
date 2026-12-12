@@ -260,7 +260,7 @@ export class CompressionPipeline {
     // -------------------------------------------------------------------------
     // Project and count tokens
     // -------------------------------------------------------------------------
-    let apiView = this.projectionEngine.projectMessages(transcript, state);
+    let apiView = this.projectionEngine.projectMessages(transcript, state, protectedMessageIds);
     let totalTokens = countProjectedTokens(apiView, config.provider, config.model);
     const usageFraction = totalTokens / config.maxTokens;
 
@@ -277,7 +277,7 @@ export class CompressionPipeline {
       layersTriggered.push('snip');
 
       // Re-project after snip
-      apiView = this.projectionEngine.projectMessages(transcript, state);
+      apiView = this.projectionEngine.projectMessages(transcript, state, protectedMessageIds);
       totalTokens = countProjectedTokens(apiView, config.provider, config.model);
     }
 
@@ -294,7 +294,7 @@ export class CompressionPipeline {
       });
       layersTriggered.push('microcompact');
 
-      apiView = this.projectionEngine.projectMessages(transcript, state);
+      apiView = this.projectionEngine.projectMessages(transcript, state, protectedMessageIds);
       totalTokens = countProjectedTokens(apiView, config.provider, config.model);
     }
 
@@ -311,7 +311,7 @@ export class CompressionPipeline {
         jevCompaction = await applyJevCompaction(transcript, undefined, { protectedMessageIds: toolResultBudgetProtectedMessageIds });
         if (!jevCompaction.skipped) {
           layersTriggered.push('jev-compaction');
-          apiView = this.projectionEngine.projectMessages(transcript, state);
+          apiView = this.projectionEngine.projectMessages(transcript, state, protectedMessageIds);
           totalTokens = countProjectedTokens(apiView, config.provider, config.model);
           collapseUsage = totalTokens / config.maxTokens;
           logger.info('[CompressionPipeline] Jev compaction result', {
@@ -336,7 +336,7 @@ export class CompressionPipeline {
         });
         layersTriggered.push('contextCollapse');
 
-        apiView = this.projectionEngine.projectMessages(transcript, state);
+        apiView = this.projectionEngine.projectMessages(transcript, state, protectedMessageIds);
         totalTokens = countProjectedTokens(apiView, config.provider, config.model);
       } else if (config.summarize === undefined && collapseUsage >= THRESHOLDS.contextCollapse) {
         // G12: L4 阈值已达但调用方没注入 summarize fn —— 此前是静默跳过，高压下

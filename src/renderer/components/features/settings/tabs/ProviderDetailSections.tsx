@@ -194,6 +194,10 @@ interface ProviderAdvancedSectionProps {
   maxConcurrent?: number;
   defaultMaxConcurrent?: number;
   proxyMode?: ProxyMode;
+  /** 该服务能查占用时才显示「满载自动换模型」。 */
+  capacitySupported?: boolean;
+  capacityAutoSwitch?: boolean;
+  onCapacityAutoSwitchChange?: (enabled: boolean) => void;
   temperature: number;
   temperatureLocked?: boolean;
   onMaxConcurrentChange: (value: number | undefined) => void;
@@ -205,6 +209,9 @@ export const ProviderAdvancedSection: React.FC<ProviderAdvancedSectionProps> = (
   maxConcurrent,
   defaultMaxConcurrent,
   proxyMode,
+  capacitySupported = false,
+  capacityAutoSwitch = false,
+  onCapacityAutoSwitchChange,
   temperature,
   temperatureLocked = false,
   onMaxConcurrentChange,
@@ -273,6 +280,24 @@ export const ProviderAdvancedSection: React.FC<ProviderAdvancedSectionProps> = (
               </p>
             </div>
           </div>
+
+          {capacitySupported && onCapacityAutoSwitchChange ? (
+            <div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="capacityAutoSwitch"
+                  checked={capacityAutoSwitch}
+                  onChange={(event) => onCapacityAutoSwitchChange(event.target.checked)}
+                  className="rounded border-zinc-600"
+                />
+                <label htmlFor="capacityAutoSwitch" className="text-sm font-medium text-zinc-200">
+                  {advancedText.capacityAutoSwitchLabel}
+                </label>
+              </div>
+              <p className="mt-2 text-xs text-zinc-500">{advancedText.capacityAutoSwitchHint}</p>
+            </div>
+          ) : null}
 
           <div>
             <label className="mb-2 block text-sm font-medium text-zinc-200">

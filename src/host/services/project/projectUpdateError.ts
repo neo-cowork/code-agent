@@ -16,7 +16,8 @@ export type ProjectUpdateErrorCode =
   | 'PROJECT_UPDATE_DUPLICATE_PATH'
   | 'PROJECT_UPDATE_UNSAFE_PATH'
   | 'PROJECT_UPDATE_PRIMARY_UNWRITABLE'
-  | 'PROJECT_UPDATE_REVISION_CONFLICT';
+  | 'PROJECT_UPDATE_REVISION_CONFLICT'
+  | 'PROJECT_DELETE_RUNNING_TASK';
 
 export class ProjectUpdateError extends Error {
   constructor(readonly code: ProjectUpdateErrorCode, message: string) {

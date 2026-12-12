@@ -131,6 +131,18 @@ describe('delegation failure fold', () => {
     expect(view.queryAllByTestId('delegation-failure-superseded')).toHaveLength(0);
   });
 
+  it.each([{ cloudQueuePosition: 1 }, { awaitingStart: true }])('successful delivery %j separates failures', (fields) => {
+    const delivery = assistantCall(2);
+    delivery.toolCalls = [{
+      id: 'delivery', name: 'delegate_session', arguments: { action: 'delegate_existing' },
+      result: { toolCallId: 'delivery', success: true, output: JSON.stringify({ delegationId: 'd', status: 'active', ...fields }) },
+    }];
+    const tasks = [task(1, 'failed'), task(3, 'failed')];
+    const superseded = projectSupersededDelegationFailures([...flow(1), delivery, ...flow(3)],
+      (tc) => deriveDelegationPresentation(tc, tasks, []));
+    expect(superseded.size).toBe(0);
+  });
+
   it('3c: a completed delegation or a later successful reply resets the run', () => {
     setup([task(1, 'failed'), task(2, 'completed'), task(3, 'failed')], [...flow(1), ...flow(2), ...flow(3)]);
     let view = renderAll(3);

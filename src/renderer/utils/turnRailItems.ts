@@ -8,7 +8,6 @@ import type { RoleLabels } from '../stores/roleLabelsStore';
 import type { TraceNode, TraceTurn } from '@shared/contract/trace';
 import { extractUserRequest } from '@shared/utils/turnScaffold';
 import { stripLegacyTeamRecipeSeed } from '@shared/utils/legacyTeamRecipeDisplay';
-import { roleEditReceiptZh } from '../i18n/roleEditReceipt';
 import { formatEditRoleUserPrompt } from './formatEditRoleUserPrompt';
 
 export interface TurnRailItem {
@@ -83,9 +82,9 @@ function isVoiceTurn(turn: TraceTurn): boolean {
 
 export function buildTurnRailItems(
   turns: readonly TraceTurn[],
-  editRolePromptTemplate: string = roleEditReceiptZh.roleEditReceipt.userPrompt,
-  roleLabels?: RoleLabels,
-  language: 'zh' | 'en' = 'zh',
+  editRolePromptTemplate: string,
+  roleLabels: RoleLabels | undefined,
+  language: 'zh' | 'en',
 ): TurnRailItem[] {
   const projectPrompt = (raw: string | undefined) => (
     raw ? formatEditRoleUserPrompt(stripLegacyTeamRecipeSeed(extractUserRequest(raw)), editRolePromptTemplate, roleLabels, language) : raw

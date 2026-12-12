@@ -1,0 +1,115 @@
+// @vitest-environment jsdom
+// Connectors page, diagnostics table: the status cell text, its title and the row hover text of a server
+// that cannot be used for this message follow the UI language. Real MCPSettings + real registry builder.
+import React from 'react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MCPServerStateSummary } from '../../../src/renderer/hooks/useMcpServerStates';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
+
+const registryState = vi.hoisted(() => ({ servers: [] as unknown[] }));
+
+vi.mock('../../../src/renderer/hooks/useMcpStatus', () => ({
+  requestMcpStatusReload: vi.fn(),
+  useMcpStatus: () => ({ status: null, serverStates: [], isLoading: false, reload: vi.fn() }),
+}));
+vi.mock('../../../src/renderer/hooks/useWorkbenchCapabilityRegistry', async () => {
+  const { buildWorkbenchCapabilityRegistry } = await import('../../../src/renderer/utils/workbenchCapabilityRegistry');
+  return {
+    useWorkbenchCapabilityRegistry: () => buildWorkbenchCapabilityRegistry({
+      mountedSkills: [], availableSkills: [], selectedSkillIds: [],
+      connectorStatuses: [], selectedConnectorIds: [],
+      mcpServerStates: registryState.servers as MCPServerStateSummary[],
+      selectedMcpServerIds: (registryState.servers as MCPServerStateSummary[]).map((server) => server.config.name),
+    }),
+  };
+});
+vi.mock('../../../src/renderer/hooks/useWorkbenchInsights', () => ({
+  useWorkbenchInsights: () => ({
+    capabilities: { skills: [], connectors: [], mcpServers: [] },
+    invocationSummary: { skills: {}, connectors: {}, mcpServers: {} },
+    references: [], history: [], connectorHistory: [], mcpHistory: [], skillHistory: [],
+  }),
+}));
+vi.mock('../../../src/renderer/hooks/useWorkbenchCapabilityQuickActionRunner', () => ({
+  useWorkbenchCapabilityQuickActionRunner: () => ({
+    runningActionKey: null, actionErrors: {}, completedActions: {}, runQuickAction: vi.fn(),
+  }),
+}));
+vi.mock('../../../src/renderer/hooks/useConnectorInChat', () => ({ useConnectorInChat: () => vi.fn() }));
+vi.mock('../../../src/renderer/utils/platform', () => ({ isWebMode: () => false }));
+vi.mock('../../../src/renderer/services/ipcService', () => ({
+  default: { invokeDomain: vi.fn(async (_domain: string, action: string) => (action.startsWith('list') ? [] : { codex: {} })) },
+}));
+vi.mock('../../../src/renderer/components/features/settings/WebModeBanner', () => ({ WebModeBanner: () => null }));
+vi.mock('../../../src/renderer/components/features/settings/sections/localBridge', () => ({
+  LocalBridgeSection: () => null,
+}));
+vi.mock('../../../src/renderer/components/features/settings/tabs/McpDiscoverTab', () => ({
+  McpDiscoverTab: () => null,
+}));
+vi.mock('../../../src/renderer/components/features/settings/sections', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/renderer/components/features/settings/sections')>()),
+  SaaSConnectorsSection: () => null,
+  NativeConnectorsSection: () => null,
+}));
+
+import { MCPSettings } from '../../../src/renderer/components/features/settings/tabs/MCPSettings';
+import { useAuthStore } from '../../../src/renderer/stores/authStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+
+const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef\u2018\u2019\u201c\u201d]/u;
+
+const SERVERS = [
+  { config: { name: 'release-notes', type: 'stdio', enabled: false }, status: 'disconnected', toolCount: 0, resourceCount: 0 },
+  { config: { name: 'design-files', type: 'sse', enabled: true }, status: 'lazy', toolCount: 0, resourceCount: 0 },
+];
+
+async function renderRows(language: 'en' | 'zh') {
+  registryState.servers = SERVERS;
+  useAuthStore.setState({ user: { id: 'u1', email: 'a@example.test', isAdmin: true } } as never);
+  useAppStore.setState({ language });
+  render(React.createElement(MCPSettings));
+  const title = await screen.findByText((language === 'en' ? en : zh).settings.mcp.diagnostics.title);
+  const details = title.closest('details')!;
+  fireEvent.click(title.closest('summary')!);
+  details.open = true;
+  return SERVERS.map((server) => {
+    const row = screen.getByTestId(`mcp-diagnostic-row-${server.config.name}`);
+    const cell = row.querySelector<HTMLElement>('span.text-badge-warning[title]');
+    expect(cell).toBeTruthy();
+    return { row, cell: cell! };
+  });
+}
+
+afterEach(() => {
+  cleanup();
+  useAppStore.setState({ language: 'zh' });
+});
+
+describe('MCPSettings diagnostics table: blocked reason follows the UI language', () => {
+  it('en: disabled and on-demand rows show English in the status cell, its title and the row hover text', async () => {
+    const [disabled, onDemand] = await renderRows('en');
+    expect(disabled.cell.textContent).toBe('release-notes is turned off, so this message will not use it.');
+    expect(disabled.cell.getAttribute('title')).toBe(disabled.cell.textContent);
+    expect(onDemand.cell.textContent).toBe('design-files connects when needed and is not connected yet.');
+    expect(onDemand.cell.getAttribute('title')).toBe(onDemand.cell.textContent);
+    for (const { row, cell } of [disabled, onDemand]) {
+      expect(row.getAttribute('title')).toContain(cell.textContent);
+      expect(row.getAttribute('title')).not.toMatch(CJK);
+      expect(row.textContent).not.toMatch(CJK);
+    }
+    expect(disabled.row.getAttribute('title')).toContain('Turn it back on in Connectors, then try again.');
+    expect(onDemand.row.getAttribute('title')).toContain('Check its status in Connectors, then try again.');
+  });
+
+  it('zh: the same rows keep the current Chinese text', async () => {
+    const [disabled, onDemand] = await renderRows('zh');
+    expect(disabled.cell.textContent).toBe('release-notes 已停用，本轮不会调用。');
+    expect(disabled.cell.getAttribute('title')).toBe('release-notes 已停用，本轮不会调用。');
+    expect(disabled.row.getAttribute('title')).toContain('release-notes 已停用，本轮不会调用。\n在连接器页重新启用后再试。');
+    expect(onDemand.cell.textContent).toBe('design-files 需要时自动连接，目前还没连上。');
+    expect(onDemand.row.getAttribute('title')).toContain('design-files 需要时自动连接，目前还没连上。\n去 MCP Settings 检查服务状态后再试。');
+  });
+});

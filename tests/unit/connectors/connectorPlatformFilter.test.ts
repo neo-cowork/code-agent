@@ -1,8 +1,9 @@
 // ============================================================================
 // Connector 平台过滤注册（windows-support.md §1.5 / §3.3 降级注册优化）
-// 原生 connector 全组走 AppleScript，仅 macOS 可用：
+// AppleScript 连接器仅 macOS 可用：
 //  - ConnectorRegistry 在非 darwin 平台不注册原生 connector
-//  - LLM 工具列表（registerMigratedTools）在非 darwin 不出现 11 个 connector 工具
+//  - mail / mail_draft / reminders / calendar 仅 darwin 注册
+//  - mail_send 全平台注册：直连邮箱不依赖 Mail.app，未连接时模块内失败关闭
 // ============================================================================
 
 import { describe, expect, it, vi } from 'vitest';
@@ -20,9 +21,8 @@ import { ToolRegistry } from '../../../src/host/tools/registry';
 import { registerMigratedTools } from '../../../src/host/tools/modules';
 import { NATIVE_CONNECTOR_IDS } from '../../../src/shared/constants';
 
-const CONNECTOR_TOOL_NAMES = [
+const APPLESCRIPT_TOOL_NAMES = [
   'mail',
-  'mail_send',
   'mail_draft',
   'reminders',
   'reminders_create',
@@ -57,11 +57,12 @@ describe('ConnectorRegistry platform filtering', () => {
 });
 
 describe('connector tool registration platform filtering', () => {
-  it('does not register connector tools on win32', () => {
+  it('registers mail_send on win32 and hides AppleScript-only connector tools', () => {
     const registry = new ToolRegistry();
     registerMigratedTools(registry, 'win32');
 
-    for (const name of CONNECTOR_TOOL_NAMES) {
+    expect(registry.has('mail_send')).toBe(true);
+    for (const name of APPLESCRIPT_TOOL_NAMES) {
       expect(registry.has(name), `tool "${name}" should not be registered on win32`).toBe(false);
     }
     // 平台无关工具不受影响
@@ -69,11 +70,12 @@ describe('connector tool registration platform filtering', () => {
     expect(registry.has('Read')).toBe(true);
   });
 
-  it('registers connector tools on darwin', () => {
+  it('registers mail_send and the AppleScript connector tools on darwin', () => {
     const registry = new ToolRegistry();
     registerMigratedTools(registry, 'darwin');
 
-    for (const name of CONNECTOR_TOOL_NAMES) {
+    expect(registry.has('mail_send')).toBe(true);
+    for (const name of APPLESCRIPT_TOOL_NAMES) {
       expect(registry.has(name), `tool "${name}" should be registered on darwin`).toBe(true);
     }
   });

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import React from 'react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { createDefaultKeybindingsSettings, type KeybindingPlatform } from '../../../src/shared/keybindings';
@@ -61,10 +62,16 @@ const sessionState = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../src/renderer/stores/appStore', () => ({
-  useAppStore: Object.assign(() => appState, { getState: () => appState }),
+  useAppStore: Object.assign(
+    (selector?: (state: typeof appState) => unknown) => selector ? selector(appState) : appState,
+    { getState: () => appState },
+  ),
 }));
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
-  useSessionStore: Object.assign(() => sessionState, { getState: () => sessionState }),
+  useSessionStore: Object.assign(
+    (selector?: (state: typeof sessionState) => unknown) => selector ? selector(sessionState) : sessionState,
+    { getState: () => sessionState },
+  ),
 }));
 vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
   useMessageActionStore: { getState: () => ({ regenerateLast: vi.fn() }) },
@@ -87,8 +94,12 @@ vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({
   // menu:open-settings 监听在 isTauriRuntime()=true 时挂载，需返回 unlisten Promise
   listenTauriEvent: vi.fn(() => Promise.resolve(() => {})),
 }));
+vi.mock('../../../src/renderer/hooks/useWorkbenchCapabilityRegistry', () => ({
+  useWorkbenchCapabilityRegistry: () => ({ skills: [], connectors: [], mcpServers: [] }),
+}));
 
 import { useKeyboardShortcuts } from '../../../src/renderer/hooks/useKeyboardShortcuts';
+import { InputAddMenu } from '../../../src/renderer/components/features/chat/ChatInput/InputAddMenu';
 import { releaseApprovalResponse } from '../../../src/renderer/utils/approvalResponseGuard';
 import { requestConfirm } from '../../../src/renderer/services/confirmPrompt';
 
@@ -132,6 +143,79 @@ describe('useKeyboardShortcuts permission response', () => {
       );
     });
     expect(setPendingPermissionRequest).toHaveBeenCalledWith(null);
+  });
+
+  it.each(['submenu row', 'main menu'] as const)(
+    'preserves pending approval when Escape closes the %s',
+    async (layer) => {
+      renderHook(() => useKeyboardShortcuts());
+      render(
+        <>
+          <textarea data-testid="chat-composer-textarea" />
+          <InputAddMenu onFileSelect={vi.fn()} onSelectCapability={vi.fn()} />
+        </>,
+      );
+      const composer = screen.getByTestId('chat-composer-textarea');
+      const trigger = screen.getByRole('button', { name: 'More input options' });
+      fireEvent.click(trigger);
+      const row = screen.getByRole('button', { name: 'Skills' });
+      if (layer === 'submenu row') fireEvent.click(row);
+      expect(row.getAttribute('aria-expanded')).toBe(layer === 'submenu row' ? 'true' : 'false');
+      row.focus();
+
+      await act(async () => {
+        fireEvent.keyDown(row, { key: 'Escape' });
+      });
+
+      expect(invoke).not.toHaveBeenCalled();
+      expect(setPendingPermissionRequest).not.toHaveBeenCalled();
+      expect(row.getAttribute('aria-expanded')).toBe('false');
+      expect(trigger.getAttribute('aria-expanded')).toBe(layer === 'submenu row' ? 'true' : 'false');
+      expect(document.activeElement).toBe(layer === 'submenu row' ? row : composer);
+
+      if (layer === 'submenu row') {
+        await act(async () => {
+          fireEvent.keyDown(row, { key: 'Escape' });
+        });
+        expect(trigger.getAttribute('aria-expanded')).toBe('false');
+        expect(document.activeElement).toBe(composer);
+        expect(invoke).not.toHaveBeenCalled();
+        expect(setPendingPermissionRequest).not.toHaveBeenCalled();
+      }
+
+      // Focus can leave the menu without a pointer event. Outside Escape still reaches the shortcut.
+      fireEvent.click(trigger);
+      composer.focus();
+      await act(async () => {
+        fireEvent.keyDown(composer, { key: 'Escape' });
+      });
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(
+        IPC_CHANNELS.AGENT_PERMISSION_RESPONSE,
+        request.id,
+        'deny',
+        request.sessionId,
+      );
+      expect(setPendingPermissionRequest).toHaveBeenCalledWith(null);
+    },
+  );
+
+  it('lets the input method handle Escape in the submenu without denying pending approval', async () => {
+    renderHook(() => useKeyboardShortcuts());
+    render(<InputAddMenu onFileSelect={vi.fn()} onSelectCapability={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More input options' }));
+    const row = screen.getByRole('button', { name: 'Skills' });
+    fireEvent.click(row);
+    const search = screen.getByRole('textbox', { name: 'Search menu items' });
+    expect(document.activeElement).toBe(search);
+
+    await act(async () => {
+      expect(fireEvent.keyDown(search, { key: 'Escape', isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(search, { key: 'Escape', keyCode: 229 })).toBe(true);
+    });
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(search);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(setPendingPermissionRequest).not.toHaveBeenCalled();
   });
 
   // N-APPROVAL-LANE-CLICK-DROP：transport 现在会把审批应答的传输故障 REJECT 出来——

@@ -6,6 +6,7 @@ import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { classifyPermission, type ClassificationContext, type ClassificationResult } from './permissionClassifier';
 import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
 import { enforceWriteFenceObligation } from '../sandbox/writeFence';
+import { fullAccessConfirmationReason } from './fileWriteClassification';
 import { isExternalSideEffectTool, mustAskUnderAcceptEdits } from './externalSideEffect';
 import { createTraceStep } from '../security/decisionTraceBuilder';
 import {
@@ -18,6 +19,7 @@ import { resolveEffectiveSessionMode } from '../permissions/runPolicySnapshot';
 import {
   createHostReason,
   HostReasonCode,
+  permissionReasonText,
   type HostReasonPayload,
   type PermissionDenialSource,
 } from '../../shared/contract/permission';
@@ -190,6 +192,7 @@ async function classifyBrowserComputerConsequence(
   params: Record<string, unknown>,
   startedAt: number,
   browserSubmitProbe?: BrowserSubmitProbeResolver,
+  onFormSubmitAsk?: (controlLabel?: string) => void,
 ): Promise<ClassificationResult | null> {
   const catalogTool = normalizeBrowserComputerCatalogToolName(toolName);
   if (!catalogTool) return null;
@@ -262,6 +265,7 @@ async function classifyBrowserComputerConsequence(
       if (method !== 'GET' || probe.actionCrossOrigin) {
         const crossOrigin = probe.actionCrossOrigin ? ', cross-origin' : '';
         const reason = `Browser click submits a form (${method} to ${targetHost}${crossOrigin}) and requires confirmation: ${entry.tool}.${entry.action}`;
+        onFormSubmitAsk?.(probe.controlLabel);
         return browserConsequenceDecision(entry, 'ask', reason, startedAt);
       }
       const reason = `Browser click submits a same-origin GET form to ${targetHost}; no confirmation required: ${entry.tool}.${entry.action}`;
@@ -276,6 +280,7 @@ async function classifyBrowserComputerConsequence(
       });
       if (heuristicMatched) {
         const reason = `Browser click may submit a form (target host unknown; live-target probe unavailable) and requires confirmation: ${entry.tool}.${entry.action}`;
+        onFormSubmitAsk?.();
         return browserConsequenceDecision(entry, 'ask', reason, startedAt);
       }
     }
@@ -482,6 +487,18 @@ export function userDeniedGoalStickyError(toolName: string): HostReasonPayload {
  *    approve，deny / exec-policy forbidden / policy always_confirm / skill 边界 /
  *    前置 validateCommand 硬毙全部照常生效。
  */
+/** Forward only the exact classifier-approved input. A terminal handler's
+ * separate dangerous request supplies a reason and cannot consume this approval. */
+export function fullAccessTerminalClassifierApproval(
+  mode: PermissionMode,
+  toolName: string,
+  args: Record<string, unknown>,
+) {
+  return mode === 'bypassPermissions' && toolName === 'terminal_write'
+    ? { toolName, args }
+    : undefined;
+}
+
 export async function resolveToolPermissionClassification(input: {
   executionToolName: string;
   sessionId?: string;
@@ -497,6 +514,8 @@ export async function resolveToolPermissionClassification(input: {
   permStartTime: number;
   readOnlyForcesConfirmation: boolean;
   sessionPermissionMode: PermissionMode;
+  /** Null means the executor checked before its shortcuts and found no retained confirmation. */
+  fullAccessReason?: ReturnType<typeof fullAccessConfirmationReason> | null;
   /**
    * ADR-067 D3：本轮输入含 peer-agent 消息且本工具非只读时为 true。
    * 与 unresolvedWriteTargetForcesAsk 同规矩：放在档位自动放行之后改写，
@@ -511,6 +530,8 @@ export async function resolveToolPermissionClassification(input: {
   launderRetryForcesAsk?: boolean;
   /** Resolve the run-owned managed browser lazily only for click target probing. */
   browserSubmitProbe?: BrowserSubmitProbeResolver;
+  /** Display-only evidence for the executor approval preview. */
+  onFormSubmitAsk?: (controlLabel?: string) => void;
   /** Present only after this call passed the directive-memory confirmation gate. */
   directiveMemoryWrite?: DirectiveMemoryClassifierAuthorization;
 }): Promise<ClassificationResult> {
@@ -555,6 +576,7 @@ export async function resolveToolPermissionClassification(input: {
       input.params,
       input.permStartTime,
       input.browserSubmitProbe,
+      input.onFormSubmitAsk,
     ) ?? await classifyPermission(input.policyToolName, input.params, {
       sessionId: input.sessionId,
       permissionMode: input.sessionPermissionMode,
@@ -629,17 +651,44 @@ export async function resolveToolPermissionClassification(input: {
       traceStep: createTraceStep('permission_classifier', 'readonly_explore_mode', 'ask', reason, input.permStartTime),
     };
   }
+  const keptReason = classification.decision !== 'deny' && (
+    input.fullAccessReason !== undefined ? input.fullAccessReason : fullAccessConfirmationReason(
+      input.executionToolName,
+      input.params,
+      {
+        permissionMode: input.sessionPermissionMode,
+        workingDirectory: input.workingDirectory,
+        workspaceRoot: input.workspaceRoot,
+        permissionLevel,
+        sessionId: input.sessionId,
+        toolDefinition: input.toolDefinition,
+      },
+    )
+  );
+  if (keptReason) {
+    const reason = permissionReasonText(keptReason);
+    return {
+      ...classification,
+      decision: 'ask',
+      reason,
+      hostReason: createHostReason(HostReasonCode.PermissionPolicyConfirmationRequired, reason, {
+        toolName: input.executionToolName,
+      }),
+      reasonCode: keptReason,
+      cached: false,
+      external,
+      trustBoundary: true,
+      traceStep: createTraceStep('permission_classifier', keptReason, 'ask', reason, input.permStartTime),
+    };
+  }
   if (classification.decision === 'ask'
-    // Keep this task's outside-file gate scoped to full access; other boundary asks
-    // retain their existing permission-mode behavior (including acceptEdits).
-    && !(input.sessionPermissionMode === 'bypassPermissions'
-      && classification.hostReason?.code === HostReasonCode.PermissionFileOutsideWorkspaceConfirmationRequired)
-    && !(input.executionToolName === 'ExcelAutomate' && classification.trustBoundary)
+    && !(input.executionToolName === 'ExcelAutomate' && classification.trustBoundary
+      && !(input.sessionPermissionMode === 'bypassPermissions'
+        && classification.hostReason?.code === HostReasonCode.PermissionFileOutsideWorkspaceConfirmationRequired))
     && !classification.scheduleWriteTargets
     && permissionModeAutoApproves(input.sessionPermissionMode, permissionLevel)
     // acceptEdits 只承诺文件编辑免确认：出站 / 不可逆 / 拉起进程的写档工具不升 approve，
     // 兑现设置文案「命令和外部访问仍保留确认」（N-ACCEPTEDITS-EXTERNAL-ASK）。
-    // bypassPermissions 不受此限，deny / policy / 边界照常生效。
     && !(input.sessionPermissionMode === 'acceptEdits'
       && mustAskUnderAcceptEdits(input.executionToolName))) {
     const reason = `权限档 ${input.sessionPermissionMode}：${input.permissionLevel === 'write' ? '写入' : '执行'}操作免确认`;

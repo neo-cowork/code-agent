@@ -124,6 +124,8 @@ export function formatWorkbenchSkillSecondaryText(
   return locale === 'zh' ? `来源: ${skill.source}` : `source: ${skill.source}`;
 }
 
+const MCP_DISABLED_LABEL = { zh: '已停用', en: 'disabled' } as const;
+
 export function getWorkbenchCapabilityStatusPresentation(
   capability: WorkbenchCapabilityRegistryItem,
   options?: { locale?: Locale },
@@ -171,7 +173,7 @@ export function getWorkbenchCapabilityStatusPresentation(
 
   if (capability.kind === 'mcp' && capability.enabled === false) {
     return {
-      label: locale === 'zh' ? '已停用' : 'disabled',
+      label: MCP_DISABLED_LABEL[locale],
       colorClass: 'text-zinc-400',
     };
   }
@@ -199,11 +201,11 @@ export function getWorkbenchCapabilityTitle(
   } else if (capability.kind === 'connector' && capability.detail) {
     parts.push(capability.detail);
   } else if (capability.kind === 'mcp') {
-    if (capability.transport) {
+    if (locale === 'en' && capability.transport) {
       parts.push(`transport: ${capability.transport}`);
     }
     if (!capability.enabled) {
-      parts.push(locale === 'zh' ? '已停用' : 'disabled');
+      parts.push(MCP_DISABLED_LABEL[locale]);
     }
     if (capability.error) {
       parts.push(capability.error);
@@ -261,7 +263,7 @@ export function getWorkbenchReferenceTitle(
     reference.kind === 'skill' && reference.source
       ? (locale === 'zh' ? `来源: ${reference.source}` : `source: ${reference.source}`)
       : undefined,
-    reference.kind === 'mcp' && reference.transport ? `transport: ${reference.transport}` : undefined,
+    reference.kind === 'mcp' && locale === 'en' && reference.transport ? `transport: ${reference.transport}` : undefined,
     reference.kind === 'skill' && !reference.mounted && reference.installState === 'available'
       ? (locale === 'zh' ? '当前已安装但未挂载' : 'installed but not mounted')
       : undefined,

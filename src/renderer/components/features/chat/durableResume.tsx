@@ -19,9 +19,9 @@ type ParkedResume = {
   envBlocked?: DurableResumeState['envBlocked'];
 };
 
-/** 停靠待「继续」：投影可能滞后于运行态，本轮已在跑时一律让位给「停止」。 */
+/** 停靠待「继续」：投影可能滞后于运行态，本轮已在跑时一律让位给「停止」。quota_wait 的取消/重试只在 QuotaWaitNotice。 */
 export function isParkedForUser(resume: ParkedResume | undefined, turnActive: boolean): boolean {
-  return resume?.mode === 'continue' && resume.canContinue && !turnActive;
+  return resume?.mode === 'continue' && resume.canContinue && !turnActive && !resume.quotaWait;
 }
 
 /** 环境授权停车会在授权后自动续做，手动「继续」只会误导（N-FIX-STEP-HEADER-AND-STOPPED-ROW-REPEAT ⑤）；模型切换确认后若续跑失败导致卡已收起但仍停靠，恢复手动「继续」。 */
