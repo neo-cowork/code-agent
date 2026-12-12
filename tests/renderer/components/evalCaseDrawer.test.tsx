@@ -62,6 +62,12 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+async function waitForAnnotationLoad() {
+  // 归因控件在加载时已可见，等空表单的保存按钮可用才不会被回填覆盖。
+  const save = await screen.findByRole<HTMLButtonElement>('button', { name: '保存' });
+  await waitFor(() => expect(save.disabled).toBe(false));
+}
+
 describe('归因三件套（ADR-071 D4/Q4）', () => {
   beforeEach(() => {
     Object.defineProperty(globalThis.navigator, 'clipboard', {
@@ -83,12 +89,6 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
       }
       return detail();
     });
-  }
-
-  async function waitForAnnotationLoad() {
-    // 归因控件在加载时已可见，等空表单的保存按钮可用才不会被回填覆盖。
-    const save = await screen.findByRole<HTMLButtonElement>('button', { name: '保存' });
-    await waitFor(() => expect(save.disabled).toBe(false));
   }
 
   function fillTriple() {
@@ -341,7 +341,8 @@ describe('EvalCaseDrawer', () => {
       return detail();
     });
     render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
-    fireEvent.click(await screen.findByLabelText('整体判差'));
+    await waitForAnnotationLoad();
+    fireEvent.click(screen.getByLabelText('整体判差'));
     fireEvent.change(screen.getByPlaceholderText('写你看到的问题，一句话就行'), {
       target: { value: '没有生成文件' },
     });
