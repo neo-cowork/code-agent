@@ -10363,12 +10363,6 @@
     {
       "file": "src/shared/constants/almaMcpRegistry.ts",
       "symbol": "description",
-      "literal": "'标准 MCP 网页读取与内容提取。'",
-      "status": "todo"
-    },
-    {
-      "file": "src/shared/constants/almaMcpRegistry.ts",
-      "symbol": "description",
       "literal": "'浏览器自动化、截图和网页测试。'",
       "status": "todo"
     },
@@ -10376,6 +10370,12 @@
       "file": "src/shared/constants/almaMcpRegistry.ts",
       "symbol": "description",
       "literal": "'获取最新框架文档和代码示例。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/shared/constants/almaMcpRegistry.ts",
+      "symbol": "description",
+      "literal": "'读取网页并提取内容'",
       "status": "todo"
     },
     {
@@ -11469,12 +11469,6 @@
     {
       "file": "src/shared/constants/mcpCatalog.ts",
       "symbol": "description",
-      "literal": "'标准 MCP 网页读取与内容提取'",
-      "status": "todo"
-    },
-    {
-      "file": "src/shared/constants/mcpCatalog.ts",
-      "symbol": "description",
       "literal": "'步行路径规划'",
       "status": "todo"
     },
@@ -11711,6 +11705,12 @@
       "file": "src/shared/constants/mcpCatalog.ts",
       "symbol": "description",
       "literal": "'读取整个知识图谱'",
+      "status": "todo"
+    },
+    {
+      "file": "src/shared/constants/mcpCatalog.ts",
+      "symbol": "description",
+      "literal": "'读取网页并提取内容'",
       "status": "todo"
     },
     {
