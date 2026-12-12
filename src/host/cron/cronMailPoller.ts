@@ -13,6 +13,7 @@
 // ============================================================================
 
 import { createHash } from 'crypto';
+import { createLogger } from '../services/infra/logger';
 import type { CronJobDefinition, EventConnectorMailScheduleConfig } from '../../shared/contract/cron';
 import { CRON_EVENT_TRIGGER } from '../../shared/constants';
 import { BoundedDedupeSet } from '../channels/inboundDedupe';
@@ -26,6 +27,8 @@ import { pollMailboxJob, type CronMailboxPollDeps, type CronMailboxReader, type 
 import { pollMailboxDigestJob, type CronMailboxDigestPollDeps } from './cronMailboxDigestSource';
 import { sqliteCronMailboxDigestStore } from './cronMailboxDigestStore';
 import { mailboxDigestBindingKey, normalizeMailboxDigestSubscription } from '../../shared/mailboxDigest';
+
+const logger = createLogger('CronMailPoller');
 
 /** mail 源单次轮询拿到的邮件摘要（mail connector list_messages 的 data 项形状）。 */
 interface CronMailPollMessage {
@@ -337,12 +340,19 @@ export class CronMailPoller {
         if (this.disposed) return;
         if (this.digestStates.get(definition.id) !== state) continue;
         state.nextPollAt = this.now() + CRON_EVENT_TRIGGER.DEFAULT_POLL_INTERVAL_SEC * 1000;
-        await pollMailboxDigestJob(
-          this.digestDeps,
-          definition,
-          subscription,
-          () => !this.disposed && this.digestStates.get(definition.id) === state,
-        );
+        try {
+          await pollMailboxDigestJob(
+            this.digestDeps,
+            definition,
+            subscription,
+            () => !this.disposed && this.digestStates.get(definition.id) === state,
+          );
+        } catch (error) {
+          // Storage can fail even while recording a poll error. Leave this job
+          // due at its next interval and continue the tick without another write.
+          const cause = error instanceof Error ? error.name : typeof error;
+          logger.warn(`mailbox-digest background poll failed job=${definition.id} cause=${cause}`);
+        }
       }
     } finally {
       // 无论本轮成败，链不断（失败任务的下一次轮询照常到点重试）；dispose 是例外。

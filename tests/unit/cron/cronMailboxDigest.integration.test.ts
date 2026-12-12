@@ -4,6 +4,10 @@ import type { Message } from '../../../src/shared/contract';
 import type { AgentAction, CronJobDefinition, MailboxDigestRunResult } from '../../../src/shared/contract/cron';
 import { MAILBOX_DIGEST_ERRORS } from '../../../src/shared/mailboxDigest';
 
+import { BoundedDedupeSet } from '../../../src/host/channels/inboundDedupe';
+import { CronMailPoller } from '../../../src/host/cron/cronMailPoller';
+import { CRON_EVENT_TRIGGER } from '../../../src/shared/constants';
+
 vi.unmock('better-sqlite3');
 
 interface MockMail {
@@ -290,6 +294,41 @@ describe('mailbox digest durable intake, polling, and executeCronAgentAction int
       prompt: 'Morning',
       mailboxDigest: { enabled: true, accountId: 'self@163.com', senderAddress: 'a@b.com', subjectPrefix: '   ' },
     })).toThrow(MAILBOX_DIGEST_ERRORS.INVALID_PREFIX);
+  });
+
+  it('isolates a digest cursor failure within a background tick and retries next interval', async () => {
+    const first = makeMorningReportJob({
+      enabled: true, accountId: state.address, senderAddress: state.address, subjectPrefix: '[Library bulletin]',
+    });
+    const second = { ...first, id: 'second-report' };
+    const store = sqliteCronMailboxDigestStore;
+    const load = vi.spyOn(store, 'loadCursor').mockImplementationOnce(() => { throw new Error('SQLITE_BUSY'); });
+    const ticks: Array<() => void> = [];
+    let now = 1000;
+    const poller = new CronMailPoller({
+      host: { getJobDefinitions: () => [first, second] },
+      dedupe: new BoundedDedupeSet(10),
+      enqueue: vi.fn(),
+      recordDropped: vi.fn(),
+      mailReader: { listMessages: vi.fn(), readMessage: vi.fn() },
+      mailboxReader: createDefaultMailboxReader(),
+      now: () => now,
+      setTimer: (tick) => { ticks.push(tick); return { clear: vi.fn() }; },
+    });
+    try {
+      poller.start();
+      ticks[0]();
+      await vi.waitFor(() => expect(ticks).toHaveLength(2));
+      expect(store.loadCursor(first.id)).toBeNull();
+      expect(store.loadCursor(second.id)?.uidValidity).toBe(state.uidValidity);
+      now += CRON_EVENT_TRIGGER.DEFAULT_POLL_INTERVAL_SEC * 1000;
+      ticks[1]();
+      await vi.waitFor(() => expect(ticks).toHaveLength(3));
+      expect(store.loadCursor(first.id)?.uidValidity).toBe(state.uidValidity);
+    } finally {
+      poller.dispose();
+      load.mockRestore();
+    }
   });
 
   it('captures baseline on opt-in, filters headers, deduplicates overlapping polls, and holds watermark on partial failure', async () => {
