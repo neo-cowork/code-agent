@@ -61,4 +61,17 @@ describe('useSmoothStreamingText prefers-reduced-motion', () => {
     // 首帧尚未播放：显示内容仍是初始值或直落后的窗口，绝不会一步到位
     expect(result.current.displayContent.length).toBeLessThan(longContent.length);
   });
+
+  it('keeps an already visible reply intact when a streaming turn remounts before Stop', () => {
+    mockPrefersReducedMotion(false);
+    const content = '1. Juniper Café\n2. Lantern Coffee';
+    const { result, rerender } = renderHook(
+      (isStreaming: boolean) => useSmoothStreamingText({ content, isStreaming }),
+      { initialProps: true },
+    );
+    expect(result.current.displayContent).toBe(content);
+    rerender(false);
+    expect(result.current.displayContent).toBe(content);
+    expect(result.current.isAnimating).toBe(false);
+  });
 });

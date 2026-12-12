@@ -16,7 +16,7 @@
 import type { TaskManagerEvent } from '../../task/TaskManager';
 import type { AgentEvent } from '../../../shared/contract';
 import type { SessionTask, TodoItem } from '../../../shared/contract/planning';
-import type { VoiceFocusContext, VoiceToolCallOrigin, VoiceWorkFailureMarker, VoiceWorkItem, VoiceWorkNarration } from '../../../shared/contract/voice';
+import type { VoiceFocusContext, VoiceToolCallOrigin, VoiceWorkFailureMarker, VoiceWorkItem } from '../../../shared/contract/voice';
 import type { AppshotCapture } from '../../../shared/contract/appshot';
 import { buildAppshotAttachment, buildAppshotXml } from '../../../shared/contract/appshot';
 import {
@@ -164,8 +164,8 @@ async function ensureListener(state: LedgerState): Promise<void> {
   tm.on('event', state.listener);
   state.taskManagerRef = tm;
   state.listenerAttached = true;
-  // 中途进度（§2）走 agent 事件流旁路：TaskManagerEvent 只有 started/completed/error/
-  // cancelled 四个业务事件，**没有进度信号**；进度在 agent 流的 todo_update 里。
+  // 中途进度（§2）走 agent 事件流旁路：TaskManagerEvent 没有进度信号，
+  // 进度在 agent 流的 todo_update 里。
   // 旁路接不上只该让用户听不到进度，**不该把派活整条链带走**——进度是锦上添花，
   // 接在必经之路上等于用一个可选功能给主功能做了单点故障。
   try {
@@ -243,6 +243,7 @@ function settle(
   status: VoiceTaskTerminalStatus,
   detail?: string,
   failure?: VoiceWorkFailureMarker,
+  browserTakeoverServiceKey?: string,
 ): void {
   const item = state.items.get(id);
   if (!item || TERMINAL.includes(item.status)) return;
@@ -272,7 +273,17 @@ function settle(
   // 被顶掉的活不回头念结局（§1）：用户刚说完「别做那个了」，再播一遍它的下场是噪音。
   // 只压耳朵这一路——onFailed 留痕和下面的落库照常，屏幕上仍然看得到真实结局。
   const superseded = state.supersededIds.has(id);
-  if (!superseded && (status === 'done' || status === 'unverified' || status === 'failed')) {
+  if (browserTakeoverServiceKey) {
+    void import('../commandCenter/browserTakeoverTaskHandoff')
+      .then(({ notifyBrowserTakeoverTaskHandoff }) => {
+        notifyBrowserTakeoverTaskHandoff(state.neoSessionId, browserTakeoverServiceKey);
+      })
+      .catch((error: unknown) => {
+        logger.warn('voice browser handoff notification failed', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+  } else if (!superseded && (status === 'done' || status === 'unverified' || status === 'failed')) {
     if (state.narrate === null) {
       void notifyVoiceWorkSettledAfterHangup(state, settled, status);
     } else {
@@ -285,7 +296,7 @@ function settle(
     settled,
     status,
     failure,
-    state.runConclusions.get(id)?.content,
+    browserTakeoverServiceKey ? detail : state.runConclusions.get(id)?.content,
     state.runToolResults.get(id),
   );
   try {
@@ -643,7 +654,13 @@ function nextMilestoneSeq(state: LedgerState, workItemId: string): number {
 function onTaskManagerEvent(event: TaskManagerEvent): void {
   const state = ledger;
   if (event.sessionId !== state?.neoSessionId) return;
-  const data = event.data as { taskId?: unknown; error?: unknown; failure?: unknown } | undefined;
+  const data = event.data as {
+    taskId?: unknown;
+    error?: unknown;
+    failure?: unknown;
+    detail?: unknown;
+    serviceKey?: unknown;
+  } | undefined;
   const workItemId = typeof data?.taskId === 'string' ? data.taskId : state.legacyEventFallbackId;
   if (!workItemId) return;
   const item = state.items.get(workItemId);
@@ -661,6 +678,11 @@ function onTaskManagerEvent(event: TaskManagerEvent): void {
         workItemId,
         state.pendingStartedAtById.get(workItemId) ?? state.legacyEventFallbackStartedAt,
       );
+      break;
+    case 'task_waiting_for_user':
+      if (typeof data?.serviceKey === 'string' && typeof data.detail === 'string') {
+        settle(state, workItemId, 'unverified', data.detail, undefined, data.serviceKey);
+      }
       break;
     case 'task_error': {
       const detail = typeof data?.error === 'string' ? data.error : '执行失败';

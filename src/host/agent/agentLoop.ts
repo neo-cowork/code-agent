@@ -181,6 +181,7 @@ export class AgentLoop {
         ? false
         : config.persistLongTermMemory ?? AGENT_RUNTIME_DEFAULTS.persistLongTermMemory,
       includeRecentConversations: config.includeRecentConversations ?? AGENT_RUNTIME_DEFAULTS.includeRecentConversations,
+      includeSessionRecovery: config.includeSessionRecovery,
       maxSystemPromptTokens: config.maxSystemPromptTokens,
       skillDiscoveryService: config.skillDiscoveryService,
       persistMessage: persistMessage
@@ -370,7 +371,7 @@ export class AgentLoop {
       unattended: this.ctx.unattendedTurn === true,
       // A new visible user message is the authority. Recovery, hidden and relayed
       // runs cannot regain a grant by replaying a prompt from conversation history.
-      internal: source?.role !== 'user' || source.content !== userText || source.isMeta === true
+      internal: source?.role !== 'user' || (source.content !== userText && source.content !== userMessage) || source.isMeta === true
         || this.ctx.historyVisibility === 'meta' || this.ctx.unattendedTurn === true
         || this.ctx.publishContextHealth === false
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)

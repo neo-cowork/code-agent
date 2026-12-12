@@ -55,7 +55,7 @@ describe('GeneralSettings management helpers', () => {
       statusLabel: '谨慎使用',
       exposureLabel: '可能扩张',
     });
-    expect(rows[2].warning).toBe('打开后子 Agent 可能不经你确认就修改文件或运行命令，只建议排查问题时短暂使用。');
+    expect(rows[2].warning).toBe('选择后，子 Agent 可能不经你确认就修改文件或运行命令；改回「严格继承」后，它的权限不会超过主对话。只在排查问题时短暂使用。');
   });
 
   it('summarizes deny, ask, and allow rule counts', () => {

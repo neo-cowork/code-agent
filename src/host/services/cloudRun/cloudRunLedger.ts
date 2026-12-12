@@ -117,7 +117,7 @@ export class CloudRunLedger {
       throw new Error('Cloud run trigger channel requires a non-empty channelDeliveryId');
     }
     const accountId = this.requireAccountId();
-    const admission = this.repository.admitRun({
+    const { record, duplicate, reclaimTransition } = this.repository.admitRun({
       runId: randomUUID(),
       accountId,
       sessionId: input.sessionId,
@@ -129,10 +129,24 @@ export class CloudRunLedger {
       maxInFlight: CLOUD_RUN_MAX_IN_FLIGHT,
       now: this.clock(),
     });
-    return {
-      ...admission,
-      position: this.repository.getQueuePosition(admission.record),
-    };
+    const position = this.repository.getQueuePosition(record);
+    if (reclaimTransition) {
+      logger.info('[CloudRunLedger] Reclaimed channel delivery through admission', {
+        runId: record.runId,
+        accountId: record.accountId,
+        fromState: reclaimTransition.fromState,
+        toState: reclaimTransition.toState,
+      });
+      this.notify(reclaimTransition);
+    }
+    return { record, duplicate, position };
+  }
+
+  readByClientMessage(sessionId: string, clientMessageId: string) {
+    const accountId = this.resolveAccountId();
+    if (!accountId) return null;
+    const record = this.repository.findByClientMessage(accountId, sessionId, clientMessageId);
+    return record ? { record, position: this.repository.getQueuePosition(record) } : null;
   }
 
   readRun(runId: string) {

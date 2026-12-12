@@ -5,6 +5,11 @@ import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 import type { Response } from 'express';
 
+import { commitDelegation } from '../../../src/host/services/delegation/delegationDelivery';
+import { executeDelegateSession } from '../../../src/host/tools/modules/delegation/delegateSession';
+import { projectSessionCandidates } from '../../../src/host/services/delegation/delegationCandidates';
+import { getDelegationCandidateSecret } from '../../../src/host/services/delegation/delegationToolRuntime';
+import { DELEGATION_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createCloudRunLedger, type CloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
 import { applySchema } from '../../../src/host/services/core/database/schema';
@@ -73,7 +78,7 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
 
   afterEach(() => db.close());
 
-  function makeDrain() {
+  function makeDrain(hooks?: ReturnType<typeof createDelegationDrainHooks>) {
     return createWebQueuedInputDrain({
       getRepository: () => queuedRepo,
       hasActiveRun: () => false,
@@ -97,7 +102,7 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
       emitAgentEvent: () => {},
       notifyQueuedInputSettled: () => {},
       notifyQueuedInputActivated: () => {},
-      delegation: {
+      delegation: hooks ?? {
         beforeClaim: () => ({ kind: 'deliver', delegationOrigin: ORIGIN }),
         onActivated: () => {},
         onClaimConflict: () => {},
@@ -128,6 +133,95 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
   function delegateRunId(): string {
     return (db.prepare("SELECT run_id FROM cloud_runs WHERE trigger = 'delegate'").get() as { run_id: string }).run_id;
   }
+
+  describe('origin receipt', () => {
+    afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+    function setup(busy = false) {
+      vi.stubEnv('CODE_AGENT_CROSS_SESSION_DELEGATION', '1');
+      const target = { id: 'sess-cloud', title: 'Weekly', metadata: metadata['sess-cloud'], workingDirectory: '/workspace',
+        sessionType: 'chat' as const, engineKind: 'native', updatedAt: 100 };
+      const common = {
+        getDb: () => db, getSessionRow: () => target, getPermissionMode: () => 'default',
+        evaluateFolderTrust: async () => ({ state: 'trusted', blockedItems: 0 }),
+      };
+      const drain = makeDrain(createDelegationDrainHooks({ ...common, getActiveRunId: () => null, logger }));
+      const deps = {
+        ...common, listSessions: () => [target], getRuns: () => [], getWorkspaceRoots: () => ['/workspace'],
+        getRun: () => busy ? { context: { sessionId: target.id, runId: 'busy' } } : undefined,
+        getCloudRunLedger: () => ledger, now: () => 100, notifyEnqueued: vi.fn(drain.handleEnqueued),
+      };
+      const ctx = { sessionId: 'origin', turnId: 'turn', workspace: '/workspace', workingDir: '/workspace',
+        modelConfig: { provider: 'local', model: 'test' }, abortSignal: new AbortController().signal, delegationRuntime: deps };
+      const candidates = projectSessionCandidates([target], {
+        originSessionId: 'origin', now: 100, secret: getDelegationCandidateSecret(), isRunning: () => busy,
+      });
+      const request = { action: 'delegate_existing', candidateSetId: candidates.candidateSetId,
+        candidateRef: candidates.candidates[0].candidateRef, text: 'prepare weekly report' };
+      const send = async (args: Record<string, unknown> = request) => {
+        const result = await executeDelegateSession(args, ctx as never, async () => ({ allow: true }));
+        if (result.ok === false) throw new Error(result.error);
+        return JSON.parse(result.output);
+      };
+      return { deps, send };
+    }
+
+    it.each(['delegate_existing', 'correct', 'resume', 'reused'])('%s matches ledger position', async (action) => {
+      fillQuota();
+      const { deps, send } = setup();
+      if (action === 'resume' || action === 'correct') {
+        // Keep the original local until it is stopped or superseded.
+        metadata['sess-cloud'] = undefined;
+        deps.getSessionRow().metadata = undefined;
+        deps.notifyEnqueued.mockImplementationOnce(() => {});
+      }
+      let receipt = await send();
+      if (action === 'resume' || action === 'correct') {
+        const delegationId = receipt.delegationId;
+        deps.getSessionRow().metadata = metadata['sess-cloud'] = CLOUD_MARKER;
+        if (action === 'resume') await send({ action: 'stop', delegationId });
+        receipt = await send({ action, delegationId, ...(action === 'correct' ? { text: 'revise report' } : {}) });
+      }
+      if (action === 'reused') {
+        receipt = await send();
+        expect(receipt.reused).toBe(true);
+        expect(deps.notifyEnqueued).toHaveBeenCalledTimes(1);
+      }
+      const read = runtime.readRun(delegateRunId());
+      expect(read?.position?.queuePosition).toBe(1);
+      expect(receipt.cloudQueuePosition).toBe(read?.position?.queuePosition);
+      expect(receipt.stateDescription).toContain('start automatically');
+      expect(receipt.queuedAhead).toBe(0);
+      await vi.waitFor(() => expect(queuedRepo.getById(read!.record.clientMessageId!)?.status).toBe('consumed'));
+    });
+
+    it('busy target returns without subscribing', async () => {
+      // G guard rejects user-originated active runs. Another delegated run may queue work.
+      commitDelegation(db, { delegationId: 'previous', originSessionId: 'origin', originTurnId: 'previous-turn',
+        disposition: 'delegate_existing', targetSessionId: 'sess-cloud', submissionKey: 'previous-key',
+        actionFingerprint: 'previous-fp', envelope: { sessionId: 'sess-cloud', content: 'previous' }, now: 1 });
+      new SessionDelegationRepository(db).backfillTargetRunId('previous', 'busy');
+      const { deps, send } = setup(true);
+      deps.notifyEnqueued.mockImplementation(() => {});
+      const wait = vi.fn();
+      Object.assign(deps, { waitForCloudAdmission: wait });
+      expect(await send()).toMatchObject({ awaitingStart: true, queuedAhead: 0 });
+      expect(wait).not.toHaveBeenCalled();
+    });
+
+    it('missing report expires at the admission deadline', async () => {
+      vi.useFakeTimers();
+      const { deps, send } = setup();
+      deps.notifyEnqueued.mockImplementation(() => {});
+      const done = vi.fn();
+      const receipt = send().then(done);
+      await vi.advanceTimersByTimeAsync(DELEGATION_TIMEOUTS.CLOUD_ADMISSION_WAIT_MS - 1);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await receipt;
+      expect(done).toHaveBeenCalledWith(expect.objectContaining({ awaitingStart: true }));
+    });
+  });
 
   it('① at 2 in-flight a delegated delivery is queued at position 1, not run, in-flight stays 2', async () => {
     fillQuota();

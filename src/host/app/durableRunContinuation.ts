@@ -4,7 +4,6 @@ import type { NativeRecoveryHostPorts } from '../runtime/nativeRecoveryHost';
 import type { Message } from '../../shared/contract';
 import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import { getSessionManager } from '../services';
-import { getChannelCloudRunPort } from '../channels/channelCloudRunPort';
 import type { TaskManager } from '../task';
 import type { RunRegistry } from '../runtime/runRegistry';
 import type { RunRehydrationPlan } from '../runtime/durableRunStores';
@@ -135,24 +134,7 @@ export async function shouldStartQueuedAutoResume(input: {
   const { plan, runRegistry } = input;
   const current = runRegistry.getDurableEnvelope(plan.envelope.runId);
   if (current?.status !== 'recovering' || (current.autoResumeCount ?? 0) !== (plan.envelope.autoResumeCount ?? 0)) return false;
-  if (getChannelCloudRunPort()?.ownsInterruptedTurn(plan.envelope.sessionId)) {
-    // The ledger re-runs this channel turn once its channel is back; resuming here as well would answer twice.
-    logger.info('Queued auto-resume yields to the channel turn re-run', { runId: plan.envelope.runId, sessionId: plan.envelope.sessionId });
-    await cancelSuperseded(input);
-    return false;
-  }
   return !await supersededByLaterUserMessage(input);
-}
-
-async function cancelSuperseded(input: {
-  plan: RunRehydrationPlan;
-  runRegistry: Pick<RunRegistry, 'terminalDurable'>;
-  now?: number;
-}): Promise<void> {
-  const { sessionId, runId } = input.plan.envelope;
-  const now = input.now ?? Date.now();
-  const payload = { sessionId, reason: 'superseded_by_new_message' };
-  await input.runRegistry.terminalDurable(runId, { now, status: 'cancelled', reason: payload.reason, event: { type: 'run_cancelled', payload, recordedAt: now } });
 }
 
 async function supersededByLaterUserMessage(input: {
@@ -161,14 +143,16 @@ async function supersededByLaterUserMessage(input: {
   getMessages?: (sessionId: string) => Promise<Message[]>;
   now?: number;
 }): Promise<boolean> {
-  const { plan } = input;
+  const { plan, runRegistry } = input;
   const descriptor = plan.checkpoint?.state;
   if (!isNativeRecoveryDescriptor(descriptor)) return false;
-  const { sessionId } = plan.envelope;
+  const { sessionId, runId } = plan.envelope;
   const messages = (await (input.getMessages ?? ((id) => getSessionManager().getMessages(id)))(sessionId))
     .filter((message) => !message.isMeta && message.visibility !== 'rewound');
   const sourceIndex = messages.findIndex((message) => message.id === descriptor.sourceMessageId && message.role === 'user');
   if (sourceIndex < 0 || !messages.slice(sourceIndex + 1).some((message) => message.role === 'user')) return false;
-  await cancelSuperseded(input);
+  const now = input.now ?? Date.now();
+  const payload = { sessionId, reason: 'superseded_by_new_message' };
+  await runRegistry.terminalDurable(runId, { now, status: 'cancelled', reason: payload.reason, event: { type: 'run_cancelled', payload, recordedAt: now } });
   return true;
 }

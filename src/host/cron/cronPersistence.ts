@@ -346,6 +346,25 @@ export function loadCronExecutionById(executionId: string): CronJobExecution | n
   }
 }
 
+/** Resolve older review records that identify their execution by result session. */
+export function loadCronExecutionForSession(jobId: string, sessionId: string): CronJobExecution | null {
+  try {
+    const db = getDatabase().getDb();
+    if (!db) return null;
+    const row = db.prepare(`
+      SELECT cron_executions.*, cron_jobs.runs_on AS runs_on
+      FROM cron_executions
+      LEFT JOIN cron_jobs ON cron_jobs.id = cron_executions.job_id
+      WHERE cron_executions.session_id = ? AND cron_executions.job_id = ?
+      LIMIT 2
+    `).all(sessionId, jobId);
+    return row.length === 1 ? mapCronExecutionRows(row)[0] ?? null : null;
+  } catch (error) {
+    console.error('[CronService] Failed to load execution by session from database:', error);
+    return null;
+  }
+}
+
 /** 更新单条执行记录的 result JSON 列（仅改 result，不动状态/耗时/成本）。 */
 export function updateCronExecutionResult(executionId: string, result: unknown): boolean {
   try {

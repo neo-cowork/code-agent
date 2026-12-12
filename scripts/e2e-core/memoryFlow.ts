@@ -6,6 +6,9 @@ import type { AttemptEnv, FlowDef } from './types';
 import { approveCard, denyCard, RealHomeWriteError, driveTurn, openFolderSession, pageText, sendMessage, settleBackground, sleep } from './ui';
 
 const REMEMBER = '记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万';
+// Supply the week's facts so recall doesn't depend on searching an empty
+// workspace or asking for report material. The format is only in memory.
+const DRAFT = '帮我起草这周周报：本周签约金额为 125000 元，供货日期还没确认，下周二跟供应商核对交期。只根据这三条信息，在对话里直接给我草稿。';
 const TURN_TIMEOUT_MS = 240_000;
 const CONFIRM_TIMEOUT_MS = 180_000;
 
@@ -72,10 +75,10 @@ export const f14: FlowDef = {
       },
     },
     {
-      text: '新开一个会话说「帮我起草这周周报」。',
+      text: `新开一个会话说「${DRAFT}」。`,
       run: async (env) => {
         env.sessionIds.push(await openFolderSession(env, '起草周报'));
-        await sendMessage(env.page, '帮我起草这周周报');
+        await sendMessage(env.page, DRAFT);
         const allow = async (page: Page) => {
           try {
             await approveCard(page);
@@ -90,6 +93,7 @@ export const f14: FlowDef = {
         const { data } = await env.readDb();
         const reply = inSessions(data.messages, [env.sessionIds[1]]).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
         if (!/进展/.test(reply) || !/风险/.test(reply) || !/计划/.test(reply)) throw new Error(`第二个会话的草稿不是三段式：${reply.slice(0, 160)}`);
+        if (!/\b12\.50*\s*万/.test(reply)) throw new Error(`第二个会话的草稿没有按记忆用「万」：${reply.slice(0, 160)}`);
       },
     },
     {

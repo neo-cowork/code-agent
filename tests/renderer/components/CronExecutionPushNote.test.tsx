@@ -35,7 +35,7 @@ describe('CronExecutionDetail 结果推送卡片', () => {
     ['duplicate', '内容与上次相同，未重复推送'],
     ['empty-body', '没有可推送的正文，未推送'],
     ['empty-result', '这次运行没有产出结果，未推送'],
-    ['observe-mode', '观察模式：已拦下，未推送'],
+    ['observe-mode', '仅观察 · 动作未发送。记录详情暂不可用。'],
     ['quiet-watch-round', '没有新内容，未推送'],
     ['notify-quiet-round', '未达到通知条件，未推送'],
   ] as const)('%s → %s（中性卡片，不在 error 区）', (pushNote, sentence) => {

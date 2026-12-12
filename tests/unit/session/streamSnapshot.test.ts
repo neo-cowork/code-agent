@@ -150,6 +150,23 @@ describe('stream snapshot run isolation', () => {
       .toMatchObject({ interruptionReason: 'user' });
   });
 
+  it.each([
+    { runId: 'older-run', turnId: 'turn-1' },
+    { runId: 'run-1', turnId: 'older-turn' },
+  ])('keeps a different run or turn untouched on Stop (%j)', ({ runId, turnId }) => {
+    saveStreamSnapshot(partialSnapshot(''), identity());
+
+    markStreamSnapshotInterruptionReason(
+      { workingDir: tempDir, sessionId: 'session-1', runId },
+      'user',
+      { turnId, content: 'An earlier reply' },
+    );
+
+    const snapshot = loadStreamSnapshot({ workingDir: tempDir, sessionId: 'session-1' });
+    expect(snapshot).toMatchObject({ runId: 'run-1', turnId: 'turn-1', content: '' });
+    expect(snapshot?.interruptionReason).toBeUndefined();
+  });
+
   it('keeps the interruption reason when the abort flush writes the last partial', () => {
     const handler = createSnapshotHandler(identity());
     handler(partialSnapshot('before stop'));

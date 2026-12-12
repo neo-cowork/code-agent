@@ -3,7 +3,6 @@ import type { ToolCall } from '../../../src/shared/contract';
 import { zh } from '../../../src/renderer/i18n/zh';
 import {
   buildToolStatusLineCopy,
-  isRawToolStdoutNoMatches,
   type ToolStatusLineInput,
 } from '../../../src/renderer/utils/toolStatusLinePresentation';
 
@@ -209,13 +208,5 @@ describe('tool status line — 真实输入 → 唯一终态', () => {
     }, zh);
     expect(copy.line).toBe('应用重启时中断 · 编辑 /dev/null');
     expect(presentTerminals(copy.line)).toEqual(['应用重启时中断']);
-  });
-});
-
-describe('collapsed tool stdout', () => {
-  it('recognizes grep/glob empty stdout and localizes it', () => {
-    expect(isRawToolStdoutNoMatches('No matches')).toBe(true);
-    expect(isRawToolStdoutNoMatches('No matches found')).toBe(true);
-    expect(isRawToolStdoutNoMatches('No files matched the pattern')).toBe(true);
   });
 });
