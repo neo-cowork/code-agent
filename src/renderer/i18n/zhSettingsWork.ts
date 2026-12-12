@@ -7,7 +7,7 @@ import { zhSettingsScreenMemory } from './zhSettingsScreenMemory';
 // Settings namespace translations (zh/Work) — 纯平移拆分（债务门）
 export const zhSettingsWork = {
     workspace: {
-      description: '管理当前工作目录、最近打开的目录、本地桥状态，以及浏览器工具的默认行为。',
+      description: '管理当前工作文件夹、最近打开的文件夹、本地连接状态，以及浏览器工具的默认行为。',
       loading: '加载中…',
       saving: '保存中…',
       actions: {
@@ -39,26 +39,26 @@ export const zhSettingsWork = {
       openTargets: {
         lastDirectory: { label: '上次目录', hint: '默认沿用最近一次进入的工作区' },
         fixedDirectory: { label: '固定目录', hint: '总是进入下面指定的目录' },
-        askEachTime: { label: '每次询问', hint: '启动时让我选，不预设 cwd' },
+        askEachTime: { label: '每次询问', hint: '启动时让我选择，不预设工作文件夹' },
       },
       currentWorkspace: {
         title: '当前工作区',
-        description: 'Agent 默认在这个目录下读取/写入文件，可以随时切换。',
+        description: 'Neo 默认在这个文件夹读写文件，可以随时切换。',
       },
       summary: {
-        currentCwd: '当前 cwd',
-        currentCwdCaption: '所有 agent 操作的默认根目录',
-        defaultOpenTarget: '默认打开目标',
-        defaultOpenTargetCaption: '启动时如何挑选 working dir',
-        localBridge: '本地桥',
-        localBridgeWebCaption: 'Web 模式：通过 HTTP API 连后端',
-        localBridgeIpcCaption: '应用内 IPC 通道（renderer ↔ main）',
+        currentCwd: '当前工作文件夹',
+        currentCwdCaption: 'Neo 默认从这里读取和保存文件',
+        defaultOpenTarget: '启动文件夹',
+        defaultOpenTargetCaption: '启动时如何选择工作文件夹',
+        localBridge: '本地连接状态',
+        localBridgeWebCaption: '网页版与本机服务的连接状态',
+        localBridgeIpcCaption: '桌面版与本机服务的连接状态',
         recentCount: '最近目录数',
-        recentCountCaption: '含当前 cwd',
+        recentCountCaption: '包含当前工作文件夹',
       },
       defaultOpenTarget: {
-        title: '默认打开目标',
-        description: '启动时 agent 选哪个目录当 working dir。',
+        title: '启动文件夹',
+        description: '启动时 Neo 默认使用哪个工作文件夹。',
       },
       configScope: {
         title: '配置作用域',
@@ -121,7 +121,7 @@ export const zhSettingsWork = {
         current: '当前',
         recent: '最近',
       },
-      localBridgeNotice: '本地桥的健康状态与可视化目前由 IPC 服务承载，后续会把"重启桥""桥协议版本"等运维入口暴露到这里。',
+      localBridgeNotice: '这里显示 Neo 与本机服务的连接状态。重新连接等操作将在后续版本提供。',
       details: {
         currentWorkspace: '当前工作区',
         recentVisit: '最近访问',

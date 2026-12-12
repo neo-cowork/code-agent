@@ -45,6 +45,14 @@ import { parseStatedEventDecisions } from './cronEventDecisions';
 import { enterObserveModeForCronRun } from './cronObserveMode';
 import { deriveCronPermissionDenied } from './cronPermissionDenied';
 import { applyCronMailSyncGate, cronMailSyncHoldsAlert, cronRunReadStaleMail, withCronMailSyncPushNotice } from './cronMailSyncGate';
+import {
+  applyCronSourceChatUnavailableGate,
+  hasSourceChatUnavailableNotice,
+  loadCronSourceChatContext,
+  sourceChatUnavailableNoticeFor,
+  withCronSourceChatUnavailablePushNotice,
+} from './cronSourceChatContext';
+import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
@@ -230,6 +238,9 @@ export async function executeCronAgentAction(
   const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
   const mailReplyScope = mailForward?.replyTo ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
   const toolScope = { optInPersonalSkillIds, ...mailReplyScope };
+  const sourceChatContextReadOnly = !mailForward && Boolean(cronSourceSessionIdFromDefinition(definition, action));
+  const sourceChatContext = loadCronSourceChatContext(definition, action, mailForward);
+  const sourceChatUnavailable = sourceChatContext?.kind === 'unavailable';
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -269,7 +280,7 @@ export async function executeCronAgentAction(
       // 用户消息标 memoryTainted（跳过自动记忆写）。调度触发的 run 字节不变。
       const sendMessage = () => orchestrator.sendMessage(
         buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, undefined, action.urgencyCriteria, action.notifyWhen,
-          timeZone, action.allowedPersonalSkillIds)
+          timeZone, action.allowedPersonalSkillIds, sourceChatContext)
           + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
         undefined,
         {
@@ -278,6 +289,9 @@ export async function executeCronAgentAction(
           ...(!mailForward && !ctx?.heartbeatTask && cronRunPreapproval(action, definition.metadata)),
           // The mailbox automation prompt is host-generated and cannot supply initiating text.
           ...(mailForward && { initiatingUserText: null }),
+          // The source chat reaches this run only through the bounded excerpt: no cross-session recovery
+          // (it reads the newest same-folder chat in full, which is usually the source chat).
+          ...(sourceChatContextReadOnly && { includeSessionRecovery: false }),
         },
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );
@@ -291,6 +305,26 @@ export async function executeCronAgentAction(
       if (unattendedTimeout) throw new Error(unattendedTimeout);
 
       finalAssistantText = [...orchestrator.getMessages()].reverse().find((message) => message.role === 'assistant')?.content.trim() ?? '';
+      if (sourceChatUnavailable && !hasSourceChatUnavailableNotice(finalAssistantText, action.prompt)) {
+        try {
+          const { getSessionManager } = await import('../services/infra/sessionManager');
+          const noticeMessage: Message = {
+            id: `cron-source-chat-unavailable-${executionId || cronSession.id}`,
+            role: 'system',
+            content: sourceChatUnavailableNoticeFor(action.prompt),
+            timestamp: Date.now(),
+            metadata: { cronSourceChatUnavailable: true } satisfies SystemEventMessageMetadata,
+          };
+          await getSessionManager().addMessageToSession(cronSession.id, noticeMessage);
+          tm.emitAgentEventForSession(cronSession.id, { type: 'message', data: noticeMessage });
+        } catch (noticeError) {
+          logger.warn('Failed to persist source-chat unavailable notice into cron session', {
+            jobId: definition.id,
+            sessionId: cronSession.id,
+            error: noticeError instanceof Error ? noticeError.message : String(noticeError),
+          });
+        }
+      }
       const snapshotToPersist = snapshotTrackingEnabled ? finalAssistantText.match(CRON_AGENT_SNAPSHOT.TAG_PATTERN)?.[1]?.trim() : undefined;
       // 只认标记：解析不到就保留上一次的值。拿整段回答顶替会把叙述性文字
       // 当成状态存下来，下一轮再原样注回提示词。
@@ -427,9 +461,8 @@ export async function executeCronAgentAction(
   const quietWatchRound = isExternalWatch && !hasAlert;
   const notifyQuietRound = cronNotifyQuietRound(action, hasAlert, definition.id);
   if (!quietWatchRound && !notifyQuietRound) {
-    // 推送正文必须是最后一条 assistant 正文：orchestrator.sendMessage 是 Promise<void>，
-    // result 恒 undefined，推它等于永远不推（PR#2060 ai-review Important）。
-    const pushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action.prompt) : finalAssistantText;
+    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action.prompt) : finalAssistantText;
+    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action.prompt) : mailPushText;
     await host.deliverCronResult(definition, pushText || result, executionId);
   } else {
     // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
@@ -441,7 +474,12 @@ export async function executeCronAgentAction(
   // 结果组装（digest + 紧急档位 N-CRON-INBOX-URGENCY-TIER）在 cronNormalizers：
   // cronService 贴 max-lines 线，档位优先读摘要头部行、无摘要块读正文头部。
   // notifyQuietRound 只打 notifySuppressed 标记（通知门），不进 skipped 形状。
-  const actionResult = applyCronMailSyncGate(buildCronAgentActionResult(action, result, cronSession.id, finalAssistantText, quietWatchRound, notifyQuietRound, permissionDenied, artifactContext), mailSyncFailed, action.prompt, definition.id);
+  const actionResult = applyCronSourceChatUnavailableGate(
+    applyCronMailSyncGate(buildCronAgentActionResult(action, result, cronSession.id, finalAssistantText, quietWatchRound, notifyQuietRound, permissionDenied, artifactContext), mailSyncFailed, action.prompt, definition.id),
+    sourceChatUnavailable,
+    action.prompt,
+    definition.id,
+  );
   // 在 buildCronAgentActionResult 成功后再取走拒绝记录，避免组装抛错时丢失内存台账。
   const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
   const hasSuccessfulToolStep = (artifactContext?.messages ?? []).some(
@@ -456,6 +494,7 @@ export async function executeCronAgentAction(
   const costUsd = costMeter.getCostUsd();
   return {
     ...actionResult,
+    ...(sourceChatContextReadOnly ? { sourceChatContextReadOnly: true } : {}),
     ...(resolvedPermissionDenied ? { permissionDenied: resolvedPermissionDenied } : {}),
     ...(unattendedApprovalDenials.length > 0 ? { unattendedApprovalDenials } : {}),
     ...(eventDecisions.length > 0 ? { eventDecisions } : {}),

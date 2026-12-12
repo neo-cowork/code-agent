@@ -41,6 +41,7 @@ import { redactCommandSecrets } from '../security/secretRedaction';
 import { cronProjectTrustFailureText } from './cronFailureNoticeCopy';
 import { stripCronModelHttpStatus } from '../../shared/utils/cronFailureClassification';
 import { getDatabase } from '../services/core/databaseService';
+import { isReadOnlySourceChatCronRoutine } from './cronSourceChatContext';
 
 /**
  * 解析定时任务对应的「运行时定义」（带最新 nextRunAt）。
@@ -347,12 +348,14 @@ export async function recordCronAutomationExecution(
         : reviewable
           ? 'pending_review'
           : eventStatus;
+    const skipSourceSessionMessage = isReadOnlySourceChatCronRoutine(definition, resultRecord);
     await service.recordEvent({
       type: getCronAutomationType(definition),
       sourceRefId: definition.id,
       event,
       status: eventStatus,
       recordStatus,
+      ...(skipSourceSessionMessage ? { skipSourceSessionMessage: true } : {}),
       ...(reviewable
         ? { configPatch: { pendingReview: {
           resultSessionId: execution.sessionId,
