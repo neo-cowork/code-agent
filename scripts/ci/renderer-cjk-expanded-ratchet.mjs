@@ -1,49 +1,7 @@
 #!/usr/bin/env node
-// ============================================================================
-// renderer-cjk-expanded-ratchet — renderer 渲染文案与 shared/contract CJK 字面量棘轮
-// ============================================================================
-//
-// N-FIX-EN-UI-HARDCODED-ZH-SYSTEMIC 扫描口径（SCOPE_VERSION = 3，2026-11-15 两次扩围）：
-//   - 「CJK」= 汉字或中文标点（：，。（）、；！？「」等，口径 3 新增标点）。
-//   - 任意 i18n/ 目录、__tests__/、*.test.*、*.spec.*、*.d.ts 一律不扫（语言包就该放在 i18n/ 里）。
-//   - 扫描根：
-//     1) src/renderer/**/*.{ts,tsx}
-//        计数目标（eslint-plugin-i18next mode: 'jsx-only' 同口径，外加函数入参）：
-//          · JsxText 节点含 CJK
-//          · JsxAttribute 的字符串值含 CJK：attr="中文"，以及只多包一层花括号的
-//            attr={'中文'} / attr={`中文 ${n}`}（同一个渲染位置，不留换个写法就绕过的口子）
-//          · JSX 子节点里直接写的字符串：<p>{'中文'}</p> / <p>{`中文 ${n}`}</p>
-//          · 直接写在函数/构造调用入参里的字符串：createSession('中文')、toast.error(`失败：${e}`)
-//            （口径 2 新增：标题、提示这类文案常常就是这么漏出去的）
-//          · 以上两种花括号里经三元 / || / ?? / && / 括号选出来的分支字面量：
-//            {label ? `：${label}` : ''}、title={ok ? '已完成' : '未完成'}（口径 3 新增）
-//        变量、对象字段、不在 JSX 花括号里的三元和兜底不计（那是匹配表/数据表）。
-//     2) 「面向用户的清单和常量」与宿主诊断，任意 CJK 字符串或模板字面量都计
-//        （StringLiteral / NoSubstitutionTemplateLiteral / TemplateExpression，
-//        整条模板表达式含至少一段 CJK 静态片段计 1）：
-//          · src/shared/contract/**
-//          · src/shared/constants/**            （口径 2 新增：技能/连接器/多模态模型等目录）
-//          · src/shared/externalEngineManifest.ts（口径 2 新增：执行引擎清单）
-//          · src/host/diagnostics/**            （口径 2 新增：诊断报告文案）
-//          · src/renderer/utils/**              （口径 3 新增：工具函数返回的文案，如日期兜底词、工具摘要；
-//            这个目录下的文件按本条计，不再按第 1 条的渲染位置口径计）
-//   - 基线文件：scripts/ci/renderer-cjk-expanded-baseline.json（按文件计数，只降不升）。
-//     · 已有文件计数不得超过基线；
-//     · 基线外文件命中 > 0 立即失败；
-//     · 计数低于基线同样失败（基线过期）：清理后必须跑 --update-baseline 把基线收紧到实际值，
-//       不留「基线比现状高」的余量，手工把数字改大也因此直接红；
-//     · --update-baseline 仅允许下调或移除已清零条目，任何上调或新增文件一律拒绝并退出 1；
-//     · 手工上调也拦：工作区基线逐条对比已提交的基线（与 origin/main 的 merge-base；该处还没有
-//       基线文件时退到 HEAD），数字变大或新增条目必须是带非空 reason 的对象条目，否则失败。
-//       比较基点可用 RENDERER_CJK_RATCHET_BASE_REF 指定；
-//     · 不支持行内豁免注释（禁止 // cjk-allow 类逃生口）；合法例外写入基线并附非空 reason。
-//     · 基线记着它是按哪一版口径录的（scopeVersion）。脚本口径升级后旧基线直接失效，
-//       用 --init-baseline 按新口径重录（只有口径不一致时才允许覆盖已有基线）；
-//       重录的那一次不与旧口径的已提交基线做上调比对（两者数的不是同一批东西）。
-//   - Fail loud：0 扫描文件、0 命中目标、TS 解析报错、基线损坏、git 仓库内解析不出比较基点
-//     或参数未知均非零退出。
-// ============================================================================
-
+// Scope 4 compares source literals by file and nearest declaration. Only removals
+// can be automated (--update-baseline). Exceptions require a reviewed reason.
+// --init-baseline is reserved for the first scan or a scope migration.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,11 +12,8 @@ import { fileURLToPath } from 'node:url';
 const scriptPath = fileURLToPath(import.meta.url);
 const defaultRepoRoot = path.resolve(path.dirname(scriptPath), '../..');
 
-const SCOPE_VERSION = 3;
+const SCOPE_VERSION = 4;
 const RENDERER_ROOT = 'src/renderer';
-// 任意 CJK 字面量都计的根（目录或单个文件）
-// renderer 里按「任意 CJK 字面量都计」处理的子目录（口径 3）
-const RENDERER_LITERAL_PREFIX = 'src/renderer/utils/';
 const LITERAL_ROOTS = [
   'src/shared/contract',
   'src/shared/constants',
@@ -69,10 +24,10 @@ const DEFAULT_BASELINE_REL = 'scripts/ci/renderer-cjk-expanded-baseline.json';
 const BASE_REF_ENV = 'RENDERER_CJK_RATCHET_BASE_REF';
 const DEFAULT_BASE_REFS = ['origin/main', 'main'];
 
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx']);
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 // 汉字 + 中文标点（CJK 符号与标点区 \u3000-\u303f：、。「」等；全角形式区 \uff00-\uffef：：，（）；！？等）。
 // 只有标点没有汉字的字面量同样算数：`：${label}` 这种拼接就是这么漏到英文界面的（FB-1497）。
-const HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/u;
+const HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef“”‘’]/u;
 
 function toPosix(value) {
   return value.split(path.sep).join('/');
@@ -83,8 +38,8 @@ function isExcludedFile(relPosix, excludeI18n) {
   const name = parts[parts.length - 1];
   if (parts.includes('__tests__') || parts.includes('node_modules')) return true;
   if (excludeI18n && parts.includes('i18n')) return true;
-  if (/\.(?:test|spec)\.(?:ts|tsx)$/.test(name)) return true;
-  if (name.endsWith('.d.ts')) return true;
+  if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(name)) return true;
+  if (/\.d\.[cm]?ts$/.test(name)) return true;
   return false;
 }
 
@@ -135,10 +90,9 @@ function parseSourceFile(absPath, relPosix) {
     source,
     ts.ScriptTarget.Latest,
     true,
-    absPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
   const parseDiagnostics = sourceFile.parseDiagnostics ?? [];
-  if (parseDiagnostics.length > 0) {
+  if (parseDiagnostics.length > 0 && !isExcludedFile(relPosix, true)) {
     const details = parseDiagnostics
       .slice(0, 5)
       .map((diagnostic) => formatParseDiagnostic(diagnostic, sourceFile))
@@ -146,19 +100,6 @@ function parseSourceFile(absPath, relPosix) {
     throw new Error(`TypeScript 解析失败：${relPosix}\n  ${details}`);
   }
   return sourceFile;
-}
-
-function makeFinding(sourceFile, relPosix, node, kind) {
-  const start = node.getStart(sourceFile);
-  const { line, character } = sourceFile.getLineAndCharacterOfPosition(start);
-  const preview = node.getText(sourceFile).replace(/\s+/g, ' ').trim().slice(0, 140);
-  return {
-    file: relPosix,
-    line: line + 1,
-    column: character + 1,
-    kind,
-    preview,
-  };
 }
 
 function isHanPlainString(node) {
@@ -170,174 +111,153 @@ function isHanTemplate(node) {
     (HAN_RE.test(node.head.text) || node.templateSpans.some((span) => HAN_RE.test(span.literal.text)));
 }
 
-const JSX_BRANCH_OPERATORS = new Set([
-  ts.SyntaxKind.BarBarToken,
-  ts.SyntaxKind.QuestionQuestionToken,
-  ts.SyntaxKind.AmpersandAmpersandToken,
-]);
 
-// JSX 花括号里「直接决定显示什么」的字面量：表达式本身，或它经三元 / || / ?? / && / 括号
-// 选出来的分支。`{label ? `：${label}` : ''}` 的那段模板就是这么数到的（FB-1497）。
-// 不进函数调用和对象：那里的字面量由「函数入参」规则管，或不属于渲染位置口径。
-function jsxLiteralLeaves(node, out = []) {
-  if (!node) return out;
-  if (isHanPlainString(node) || isHanTemplate(node)) {
-    out.push(node);
-  } else if (ts.isParenthesizedExpression(node)) {
-    jsxLiteralLeaves(node.expression, out);
-  } else if (ts.isConditionalExpression(node)) {
-    jsxLiteralLeaves(node.whenTrue, out);
-    jsxLiteralLeaves(node.whenFalse, out);
-  } else if (ts.isBinaryExpression(node) && JSX_BRANCH_OPERATORS.has(node.operatorToken.kind)) {
-    jsxLiteralLeaves(node.left, out);
-    jsxLiteralLeaves(node.right, out);
+function symbolOf(node) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isDeclaration(parent) && parent.name && !ts.isJsxAttribute(parent)) {
+      return parent.name.getText();
+    }
   }
-  return out;
+  return '<module>';
 }
 
-function scanRendererFile(sourceFile, relPosix) {
-  const findings = [];
-  const visit = (node) => {
-    if (ts.isJsxText(node)) {
-      if (HAN_RE.test(node.text)) findings.push(makeFinding(sourceFile, relPosix, node, 'jsx-text'));
-    } else if (ts.isJsxAttribute(node)) {
-      const value = node.initializer && ts.isJsxExpression(node.initializer)
-        ? node.initializer.expression
-        : node.initializer;
-      for (const leaf of jsxLiteralLeaves(value)) {
-        findings.push(makeFinding(sourceFile, relPosix, leaf, 'jsx-attribute'));
-      }
-    } else if (ts.isJsxExpression(node) && !ts.isJsxAttribute(node.parent)) {
-      for (const leaf of jsxLiteralLeaves(node.expression)) {
-        findings.push(makeFinding(sourceFile, relPosix, leaf, 'jsx-text'));
-      }
-    } else if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && node.arguments) {
-      for (const argument of node.arguments) {
-        if (isHanPlainString(argument) || isHanTemplate(argument)) {
-          findings.push(makeFinding(sourceFile, relPosix, argument, 'call-argument'));
-        }
+function exempt(node) {
+  const parent = node.parent;
+  // Language dictionaries intentionally store Chinese copy in their zh branch.
+  if (ts.isPropertyAssignment(parent) && parent.initializer === node && parent.name.text === 'zh') return true;
+  // Regex syntax and the pattern argument parse input, not display strings.
+  if (ts.isRegularExpressionLiteral(node)) return true;
+  if (!ts.isCallExpression(parent) && !ts.isNewExpression(parent)) return false;
+  const callee = parent.expression;
+  if (ts.isIdentifier(callee) && callee.text === 'RegExp' && parent.arguments?.[0] === node) return true;
+  // Diagnostic arguments go to developer logs, not the UI.
+  if (!ts.isCallExpression(parent) || !parent.arguments.includes(node)) return false;
+  if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return false;
+  const receiver = callee.expression;
+  return (ts.isIdentifier(receiver) || ts.isPropertyAccessExpression(receiver)) &&
+    ['console', 'logger'].includes(ts.isIdentifier(receiver) ? receiver.text : receiver.name.text);
+}
+
+function keyOf({ file, symbol, literal }) {
+  return JSON.stringify([file, symbol, literal]);
+}
+
+function scanFile(source, file, findings) {
+  function visit(node) {
+    if (node !== source && exempt(node)) return;
+    if (isHanPlainString(node) || isHanTemplate(node) || (ts.isJsxText(node) && HAN_RE.test(node.text))) {
+      const entry = { file, symbol: symbolOf(node), literal: node.getText(source) };
+      const key = keyOf(entry);
+      const previous = findings.get(key);
+      if (previous) {
+        previous.count++;
+      } else {
+        const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        findings.set(key, { ...entry, count: 1, location: file + ':' + (line + 1) + ':' + (character + 1) });
       }
     }
     ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return findings;
+  }
+  visit(source);
 }
 
-function scanLiteralFile(sourceFile, relPosix) {
-  const findings = [];
-  const visit = (node) => {
-    if (isHanPlainString(node)) {
-      findings.push(makeFinding(sourceFile, relPosix, node, 'literal-string'));
-    } else if (isHanTemplate(node)) {
-      findings.push(makeFinding(sourceFile, relPosix, node, 'literal-template'));
+// Follow value imports, re-exports and lazy imports. Renderer language modules
+// can call shared formatters even though their own literals are excluded.
+function importsOf(source) {
+  const imports = new Set();
+  function visit(node) {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const clause = node.importClause ?? node.exportClause;
+      if (node.isTypeOnly || clause?.isTypeOnly) return;
+      const bindings = clause?.namedBindings ?? clause;
+      if (!clause?.name && bindings?.elements?.length && bindings.elements.every(e => e.isTypeOnly)) return;
+      if (node.moduleSpecifier) imports.add(node.moduleSpecifier.text);
+    } else if (ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.text === 'require') &&
+      node.arguments.length && ts.isStringLiteralLike(node.arguments[0])) {
+      imports.add(node.arguments[0].text);
     }
     ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return findings;
+  }
+  visit(source);
+  return imports;
 }
 
 function scanAll(rootDir) {
-  const findingsByFile = new Map();
-  const scannedByRoot = [];
-  let totalTargets = 0;
-
-  const scanRoot = (subRoot, scanFile) => {
-    const files = collectFiles(rootDir, subRoot, { excludeI18n: true });
-    if (files.length === 0) {
-      throw new Error(`扫描 0 个源文件：${subRoot}`);
-    }
-    for (const { absPath, relPosix } of files) {
-      const findings = scanFile(parseSourceFile(absPath, relPosix), relPosix);
-      if (findings.length > 0) {
-        findingsByFile.set(relPosix, findings);
-        totalTargets += findings.length;
-      }
-    }
-    scannedByRoot.push({ root: subRoot, count: files.length });
+  const findings = new Map();
+  const roots = [];
+  const files = new Set();
+  const queue = new Set();
+  const options = {
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    baseUrl: rootDir,
+    paths: { '@/*': ['src/*'], '@shared/*': ['src/shared/*'] },
   };
-
-  scanRoot(RENDERER_ROOT, (sourceFile, relPosix) => (
-    relPosix.startsWith(RENDERER_LITERAL_PREFIX)
-      ? scanLiteralFile(sourceFile, relPosix)
-      : scanRendererFile(sourceFile, relPosix)
-  ));
-  for (const root of LITERAL_ROOTS) scanRoot(root, scanLiteralFile);
-
-  const totalScanned = scannedByRoot.reduce((sum, entry) => sum + entry.count, 0);
-  if (totalTargets === 0) {
-    throw new Error(`扫描 ${totalScanned} 个源文件但命中 0 个 CJK 字面量；扫描器或口径可能已失效`);
+  const cache = ts.createModuleResolutionCache(rootDir, name => name, options);
+  for (const root of [RENDERER_ROOT, ...LITERAL_ROOTS]) {
+    const sources = collectFiles(rootDir, root, { excludeI18n: root !== RENDERER_ROOT });
+    const before = files.size;
+    for (const { relPosix } of sources) {
+      if (root === RENDERER_ROOT) queue.add(relPosix);
+      if (!isExcludedFile(relPosix, true)) files.add(relPosix);
+    }
+    if (before === files.size) throw new Error(`扫描 0 个源文件：${root}`);
+    roots.push(`${root}=${files.size - before}`);
   }
 
-  return {
-    scannedByRoot,
-    totalScannedCount: totalScanned,
-    totalTargets,
-    findingsByFile,
-  };
-}
-
-function normalizeBaselineEntry(file, raw) {
-  if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw <= 0) {
-      throw new Error(`基线文件条目无效（计数须为正整数）：${file}=${String(raw)}`);
+  const shared = [];
+  // Set iteration includes newly discovered dependencies, once even in cycles.
+  for (const file of queue) {
+    const abs = path.join(rootDir, file);
+    const source = parseSourceFile(abs, file);
+    if (file.startsWith('src/shared/')) {
+      if (!files.has(file)) shared.push(file);
+      files.add(file);
     }
-    return { count: raw, reason: undefined };
+    if (files.has(file)) scanFile(source, file, findings);
+    for (const spec of importsOf(source)) {
+      if (!/^(?:\.|@shared\/|@\/shared\/)/.test(spec)) continue;
+      const resolved = ts.resolveModuleName(spec, abs, options, ts.sys, cache).resolvedModule;
+      if (!resolved) continue;
+      const dep = toPosix(path.relative(rootDir, resolved.resolvedFileName));
+      if (dep.startsWith('src/shared/') && SOURCE_EXTENSIONS.has(path.extname(dep)) &&
+          !isExcludedFile(dep, true)) queue.add(dep);
+    }
   }
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const { count, reason, ...rest } = raw;
-    if (Object.keys(rest).length > 0) {
-      throw new Error(`基线文件条目含未知字段（${Object.keys(rest).join(', ')}）：${file}`);
-    }
-    if (!Number.isInteger(count) || count <= 0) {
-      throw new Error(`基线文件条目 count 须为正整数：${file}`);
-    }
-    if (typeof reason !== 'string' || !reason.trim()) {
-      throw new Error(`基线对象条目必须提供非空 reason：${file}`);
-    }
-    return { count, reason: reason.trim() };
+  for (const file of files) {
+    if (!queue.has(file)) scanFile(parseSourceFile(path.join(rootDir, file), file), file, findings);
   }
-  throw new Error(`基线文件条目格式无效：${file}`);
+  console.log(`[renderer-cjk-expanded-ratchet] 口径 ${SCOPE_VERSION}，扫描 ${files.size} 个源文件（${roots.join(', ')}, derived=${shared.length}）`);
+  console.log('Derived shared files beyond fixed roots: ' + shared.sort().join(', '));
+  if (!findings.size) throw new Error('命中 0 个 CJK 字面量；扫描器或口径可能已失效');
+  return findings;
 }
 
 function parseBaseline(jsonText, baselinePath) {
-  let parsed;
-  try {
-    parsed = JSON.parse(jsonText);
-  } catch (error) {
-    throw new Error(`基线 JSON 解析失败（${baselinePath}）：${error instanceof Error ? error.message : String(error)}`, { cause: error });
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`基线格式无效（须为 JSON 对象）：${baselinePath}`);
-  }
-  if (parsed.schemaVersion !== 1) {
-    throw new Error(`基线 schemaVersion 无效（期望 1）：${String(parsed.schemaVersion)}`);
-  }
-  // 口径 1 的基线没有这个字段
+  const parsed = JSON.parse(jsonText);
   const scopeVersion = parsed.scopeVersion ?? 1;
-  if (!Number.isInteger(scopeVersion) || scopeVersion < 1) {
-    throw new Error(`基线 scopeVersion 无效：${String(parsed.scopeVersion)}`);
+  if (parsed.schemaVersion === 1 && Number.isInteger(scopeVersion) && scopeVersion > 0 && scopeVersion < SCOPE_VERSION) {
+    return { scopeVersion };
   }
-  if (!parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
-    throw new Error(`基线 files 字段缺失或格式无效：${baselinePath}`);
+  if (parsed.schemaVersion !== 2 || scopeVersion !== SCOPE_VERSION || !Array.isArray(parsed.entries)) {
+    throw new Error(`基线格式无效：${baselinePath}`);
   }
   const entries = new Map();
-  let baselineTotal = 0;
-  for (const [file, value] of Object.entries(parsed.files)) {
-    if (typeof file !== 'string' || !file.trim()) {
-      throw new Error('基线含空文件路径键');
+  for (const entry of parsed.entries) {
+    const { file, symbol, literal, status, count = 1, reason, ...rest } = entry;
+    const key = keyOf(entry);
+    if (![file, symbol, literal].every(x => typeof x === 'string' && x.trim()) ||
+        !['todo', 'exempt'].includes(status) || !Number.isSafeInteger(count) || count < 1 ||
+        Object.keys(rest).length || entries.has(key)) {
+      throw new Error('基线条目无效或重复：' + key);
     }
-    const normalized = normalizeBaselineEntry(file, value);
-    entries.set(file, normalized);
-    baselineTotal += normalized.count;
+    if (status === 'exempt' && (typeof reason !== 'string' || !reason.trim())) {
+      throw new Error('例外必须提供非空 reason：' + key);
+    }
+    if (status === 'todo' && reason !== undefined) throw new Error('todo 不允许 reason：' + key);
+    entries.set(key, { ...entry, count });
   }
-  return {
-    raw: parsed,
-    entries,
-    baselineTotal,
-    scopeVersion,
-  };
+  return { scopeVersion, entries };
 }
 
 function readBaseline(baselinePath) {
@@ -356,11 +276,12 @@ function runGit(repoRoot, args) {
 function readCommittedBaseline(repoRoot, baselinePath) {
   const topLevel = runGit(repoRoot, ['rev-parse', '--show-toplevel']);
   if (topLevel.error || topLevel.status !== 0) {
-    return { skipped: `${repoRoot} 不在 git 工作树内` };
+    if (topLevel.error || fs.existsSync(path.join(repoRoot, '.git'))) throw new Error('无法确定 git 工作树');
+    return { skipped: '不在 git 工作树内' };
   }
   const relPath = toPosix(path.relative(fs.realpathSync(topLevel.stdout.trim()), fs.realpathSync(baselinePath)));
   if (relPath.startsWith('../') || path.isAbsolute(relPath)) {
-    return { skipped: `基线文件不在仓库内（${baselinePath}）` };
+    throw new Error('基线文件不在仓库内');
   }
 
   const configured = process.env[BASE_REF_ENV];
@@ -383,31 +304,24 @@ function readCommittedBaseline(repoRoot, baselinePath) {
   const skippedScopes = [];
   for (const ref of [mergeBase, 'HEAD']) {
     const shown = runGit(repoRoot, ['show', `${ref}:${relPath}`]);
-    if (shown.status === 0) {
-      const label = ref === 'HEAD' ? 'HEAD' : ref.slice(0, 9);
-      const committed = parseBaseline(shown.stdout, `${label}:${relPath}`);
-      if (committed.scopeVersion !== SCOPE_VERSION) {
-        skippedScopes.push(`已提交的基线（${label}）按口径 ${committed.scopeVersion} 录制，当前口径 ${SCOPE_VERSION}`);
-        continue;
-      }
-      return { label, entries: committed.entries };
+    if (shown.status !== 0) {
+      const tracked = runGit(repoRoot, ['ls-tree', ref, '--', relPath]);
+      if (tracked.status !== 0 || tracked.stdout.trim()) throw new Error('无法读取已提交的基线：' + ref);
+      continue;
     }
+    const label = ref === 'HEAD' ? 'HEAD' : ref.slice(0, 9);
+    const committed = parseBaseline(shown.stdout, `${label}:${relPath}`);
+    if (committed.scopeVersion !== SCOPE_VERSION) {
+      skippedScopes.push(`已提交的基线（${label}）按口径 ${committed.scopeVersion} 录制，当前口径 ${SCOPE_VERSION}`);
+      continue;
+    }
+    return { label, entries: committed.entries };
   }
   return {
     skipped: skippedScopes.length > 0
       ? `${skippedScopes.join('；')}；口径升级后的重录不与旧基线逐条比对`
       : `比较基点 ${mergeBase.slice(0, 9)} 与 HEAD 都还没有已提交的基线（首次引入）`,
   };
-}
-
-function serializeBaselineFiles(entriesMap) {
-  const sortedKeys = [...entriesMap.keys()].sort((a, b) => a.localeCompare(b));
-  const out = {};
-  for (const key of sortedKeys) {
-    const entry = entriesMap.get(key);
-    out[key] = entry.reason ? { count: entry.count, reason: entry.reason } : entry.count;
-  }
-  return out;
 }
 
 function parseCliArgs(argv) {
@@ -444,170 +358,69 @@ function parseCliArgs(argv) {
   return { repoRoot, baselinePath, updateBaseline, initBaseline };
 }
 
-function formatFindingLines(findings, limit = 40) {
-  const lines = [];
-  if (findings.length > limit) {
-    const head = Math.floor(limit / 2);
-    const tail = limit - head;
-    for (const f of findings.slice(0, head)) {
-      lines.push(`  ${f.file}:${f.line}:${f.column} [${f.kind}] ${f.preview}`);
-    }
-    lines.push(`  …省略中间 ${findings.length - limit} 处…`);
-    for (const f of findings.slice(-tail)) {
-      lines.push(`  ${f.file}:${f.line}:${f.column} [${f.kind}] ${f.preview}`);
-    }
-    return lines.join('\n');
+
+function writeBaseline(baselinePath, findings, previous) {
+  const entries = [...findings.keys()].sort().map(key => {
+    const { file, symbol, literal, count } = findings.get(key);
+    const { status = 'todo', reason } = previous?.get(key) ?? {};
+    return { file, symbol, literal, status, reason, count: count > 1 ? count : undefined };
+  });
+  fs.mkdirSync(path.dirname(baselinePath), { recursive: true });
+  fs.writeFileSync(baselinePath, JSON.stringify({ schemaVersion: 2, scopeVersion: SCOPE_VERSION, entries }, null, 2) + '\n');
+}
+
+function checkCommitted(entries, committed, errors) {
+  if (committed.skipped) {
+    console.log('未做手工上调比对：' + committed.skipped);
+    return;
   }
-  for (const f of findings) {
-    lines.push(`  ${f.file}:${f.line}:${f.column} [${f.kind}] ${f.preview}`);
+  for (const [key, entry] of entries) {
+    const old = committed.entries.get(key);
+    if (old?.status === entry.status && entry.count <= old.count) continue;
+    if (entry.status === 'exempt' && old?.status !== 'todo') {
+      console.log(`例外上调：${key} reason=${entry.reason}`);
+    } else {
+      errors.push(`基线被手工上调（对比 ${committed.label}）或更改状态：${key}；todo 只允许删除，请使用 src/renderer/i18n/`);
+    }
   }
-  return lines.join('\n');
 }
 
 function runCli() {
   try {
     const { repoRoot, baselinePath, updateBaseline, initBaseline } = parseCliArgs(process.argv.slice(2));
-    const report = scanAll(repoRoot);
-
+    const findings = scanAll(repoRoot);
     if (initBaseline) {
       if (fs.existsSync(baselinePath) && readBaseline(baselinePath).scopeVersion === SCOPE_VERSION) {
-        throw new Error(`基线已存在，禁止 --init-baseline 覆盖：${baselinePath}（下调请用 --update-baseline）`);
+        throw new Error('禁止 --init-baseline 覆盖，清理后请用 --update-baseline');
       }
-      const initialEntries = new Map();
-      for (const [file, findings] of report.findingsByFile.entries()) {
-        initialEntries.set(file, { count: findings.length, reason: undefined });
-      }
-      const payload = {
-        schemaVersion: 1,
-        scopeVersion: SCOPE_VERSION,
-        files: serializeBaselineFiles(initialEntries),
-      };
-      fs.mkdirSync(path.dirname(baselinePath), { recursive: true });
-      fs.writeFileSync(baselinePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-      console.log(`[renderer-cjk-expanded-ratchet] 已初始化基线：${initialEntries.size} 个文件，${report.totalTargets} 处命中`);
+      writeBaseline(baselinePath, findings);
+      console.log(`已初始化基线：${findings.size} 条`);
       return;
     }
-
-    const baseline = readBaseline(baselinePath);
-    if (baseline.scopeVersion !== SCOPE_VERSION) {
-      throw new Error(
-        `基线按口径 ${baseline.scopeVersion} 录制，脚本当前口径 ${SCOPE_VERSION}：两者数的不是同一批东西。` +
-        '运行 node scripts/ci/renderer-cjk-expanded-ratchet.mjs --init-baseline 按新口径重录并一并提交。',
-      );
+    const { scopeVersion, entries } = readBaseline(baselinePath);
+    if (scopeVersion !== SCOPE_VERSION) {
+      throw new Error(`基线按口径 ${scopeVersion} 录制，脚本当前口径 ${SCOPE_VERSION}，请用 --init-baseline 重录`);
     }
-
-    console.log(
-      `[renderer-cjk-expanded-ratchet] 口径 ${SCOPE_VERSION}，扫描 ${report.totalScannedCount} 个源文件` +
-      `（${report.scannedByRoot.map((entry) => `${entry.root}=${entry.count}`).join(', ')}）`,
-    );
-
-    const allFiles = [...new Set([...baseline.entries.keys(), ...report.findingsByFile.keys()])]
-      .sort((a, b) => a.localeCompare(b));
-
-    for (const file of allFiles) {
-      const current = report.findingsByFile.get(file)?.length ?? 0;
-      const base = baseline.entries.get(file)?.count ?? 0;
-      console.log(`[renderer-cjk-expanded-ratchet]   ${file}: current=${current} baseline=${base}`);
-    }
-
-    console.log(
-      `[renderer-cjk-expanded-ratchet] 汇总：files=${report.findingsByFile.size}/${baseline.entries.size} ` +
-      `targets=${report.totalTargets}/${baseline.baselineTotal}`,
-    );
-
-    const regressions = [];
-    const regressionFindings = [];
-    const lowered = [];
-
-    for (const file of allFiles) {
-      const findings = report.findingsByFile.get(file) ?? [];
-      const current = findings.length;
-      const baseEntry = baseline.entries.get(file);
-      const base = baseEntry?.count ?? 0;
-
-      if (current > base) {
-        regressions.push({ file, current, base });
-        regressionFindings.push(...findings);
-      } else if (current < base) {
-        lowered.push({ file, current, base });
+    const errors = [];
+    checkCommitted(entries, readCommittedBaseline(repoRoot, baselinePath), errors);
+    for (const [key, hit] of findings) {
+      const allowed = entries.get(key)?.count ?? 0;
+      if (hit.count > allowed) {
+        errors.push(`${hit.location} [${hit.symbol}] ${JSON.stringify(hit.literal)} current=${hit.count} > baseline=${allowed} 请移入 src/renderer/i18n/`);
       }
     }
-
-    if (regressions.length > 0) {
-      const summary = regressions
-        .map((r) => `  ${r.file}: current=${r.current} > baseline=${r.base} (+${r.current - r.base})`)
-        .join('\n');
-      const actionHint = updateBaseline
-        ? '--update-baseline 拒绝上调基线或新增命中文件；请将新增中文迁入 src/renderer/i18n/ 语言包。'
-        : '新增中文必须迁入语言包：renderer 放 src/renderer/i18n/，shared 清单/常量与宿主诊断放各自的 i18n/ 目录或改用稳定键，禁止硬编码。';
-      throw new Error(
-        `检测到 ${regressions.length} 个文件超出 CJK 字面量棘轮基线：\n${summary}\n` +
-        `${actionHint}\n命中位置：\n${formatFindingLines(regressionFindings)}`,
-      );
-    }
-
-    const committed = readCommittedBaseline(repoRoot, baselinePath);
-    if (committed.skipped) {
-      console.log(`[renderer-cjk-expanded-ratchet] 未做手工上调比对：${committed.skipped}`);
-    } else {
-      const raised = [];
-      const reasoned = [];
-      for (const [file, entry] of baseline.entries.entries()) {
-        const committedCount = committed.entries.get(file)?.count ?? 0;
-        if (entry.count <= committedCount) continue;
-        (entry.reason ? reasoned : raised).push({ file, count: entry.count, committedCount, reason: entry.reason });
-      }
-      for (const r of reasoned) {
-        console.log(
-          `[renderer-cjk-expanded-ratchet] 例外上调（对比 ${committed.label}）：` +
-          `${r.file} ${r.committedCount} → ${r.count}，reason=${r.reason}`,
-        );
-      }
-      if (raised.length > 0) {
-        const summary = raised
-          .map((r) => `  ${r.file}: 已提交基线=${r.committedCount} → 工作区基线=${r.count}`)
-          .join('\n');
-        throw new Error(
-          `基线被手工上调（对比 ${committed.label}），${raised.length} 个条目：\n${summary}\n` +
-          '基线只降不升：把新增中文迁入 src/renderer/i18n/ 语言包后还原这些条目；' +
-          '确属合法例外（如文件改名）时写成 { "count": N, "reason": "<原因>" }。',
-        );
+    if (!updateBaseline) {
+      for (const [key, entry] of entries) {
+        const current = findings.get(key)?.count ?? 0;
+        if (current < entry.count) errors.push(`基线过期：${key} current=${current} < baseline=${entry.count} 请用 --update-baseline`);
       }
     }
-
-    if (updateBaseline) {
-      const nextEntries = new Map();
-      for (const [file, baseEntry] of baseline.entries.entries()) {
-        const current = report.findingsByFile.get(file)?.length ?? 0;
-        if (current > 0) {
-          nextEntries.set(file, { count: current, reason: baseEntry.reason });
-        }
-      }
-      const nextPayload = {
-        ...baseline.raw,
-        schemaVersion: 1,
-        scopeVersion: SCOPE_VERSION,
-        files: serializeBaselineFiles(nextEntries),
-      };
-      fs.writeFileSync(baselinePath, `${JSON.stringify(nextPayload, null, 2)}\n`, 'utf8');
-      console.log(
-        `[renderer-cjk-expanded-ratchet] ✓ 已下调基线：下调 ${lowered.length} 个文件，` +
-        `当前 ${nextEntries.size} 个文件 / ${report.totalTargets} 处命中`,
-      );
-      return;
+    if (errors.length) {
+      if (updateBaseline) errors.unshift('--update-baseline 拒绝上调基线或新增命中文件');
+      throw new Error(errors.join('\n'));
     }
-
-    if (lowered.length > 0) {
-      const summary = lowered
-        .map((l) => `  ${l.file}: current=${l.current} < baseline=${l.base}`)
-        .join('\n');
-      throw new Error(
-        `基线过期：${lowered.length} 个文件的实际计数低于基线（共 ${baseline.baselineTotal - report.totalTargets} 处）：\n${summary}\n` +
-        '运行 node scripts/ci/renderer-cjk-expanded-ratchet.mjs --update-baseline 把基线收紧到实际值并一并提交；' +
-        '基线不允许比现状高（手工改大数字同样会落到这里）。',
-      );
-    }
-    console.log('[renderer-cjk-expanded-ratchet] ✓ 等于基线，通过（未新增）');
+    if (updateBaseline) writeBaseline(baselinePath, findings, entries);
+    console.log(`[renderer-cjk-expanded-ratchet] ✓ ${findings.size} 条与基线一致`);
   } catch (error) {
     console.error(`[renderer-cjk-expanded-ratchet] ✗ ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
