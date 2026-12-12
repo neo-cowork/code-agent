@@ -182,6 +182,32 @@ export class AgentRunController {
   }
 
   /**
+   * 广播已落库的用户消息：
+   * - 无直连客户端（队列抽干 / 断连后续跑）：走 emitSSE 同时写响应流并广播给全部 `/api/events`；
+   * - 直连轮：发起页已有本地乐观气泡，不往直连 res 回写，但排除 originClientInstanceId 后以同 id
+   *   镜像 `agent:event`（type='message'）给其他连接，让同会话其他标签页免刷新先见用户消息再接流式回复。
+   */
+  emitUserMessage(data: Record<string, unknown>): void {
+    const broadcastsEverything = this.deps.mirrorToBroadcast || this.detachedForBackground;
+    if (broadcastsEverything) {
+      this.emitSSE('message', data);
+      return;
+    }
+    const sessionId = typeof data.sessionId === 'string' ? data.sessionId : this.deps.sessionId;
+    const envelope = envelopeWebAgentEvent(sessionId, {
+      type: 'message',
+      data: data as AgentEvent['data'],
+    } as AgentEvent);
+    if (this.deps.originClientInstanceId) {
+      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope, {
+        excludeClientInstanceId: this.deps.originClientInstanceId,
+      });
+    } else {
+      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelope);
+    }
+  }
+
+  /**
    * 前台桌面链路的 needs-input 横幅（N-NOTIFY-FAILURE-FOREGROUND-BANNER-FU3-FU1）。
    * TaskManager 落库口（taskManagerEventPersistence）只覆盖后台任务；前台路由的
    * permission_request 此前没有通知出口——用户切到别的会话或收起聊天列（专注模式）时，
