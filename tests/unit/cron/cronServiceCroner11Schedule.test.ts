@@ -120,8 +120,10 @@ describe('CronService 调度（croner 11）', () => {
   });
 
   it('every 任务带 stopAt：与整点同一秒、但早于 stopAt 的那一趟照跑', async () => {
+    // 分钟的最后半秒，下一趟仍是紧接着的整分。
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 12, 2, 41, 59, 500) });
     const service = new CronService();
-    const tick = nextWholeMinute();
+    const tick = Date.UTC(2026, 11, 12, 2, 42);
     const job = await service.createJob({
       name: '到点后半秒截止',
       scheduleType: 'every',
