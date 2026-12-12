@@ -34,11 +34,11 @@ function prefersReducedMotion(): boolean {
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-function createRateState(content: string, startStreaming: boolean): SmoothStreamingRateState {
+function createRateState(content: string): SmoothStreamingRateState {
   const now = Date.now();
   return {
     tick: now,
-    cursor: startStreaming ? 0 : content.length,
+    cursor: content.length,
     lastUpdate: now,
     lastUpdateLength: content.length,
     charsPerMs: SMOOTH_STREAMING_TEXT_DEFAULTS.INITIAL_CHARS_PER_SEC / 1000,
@@ -55,7 +55,7 @@ export function useSmoothStreamingText({
   // Convex 节奏只作用于挂载后的增量。
   const [displayContent, setDisplayContent] = useState(content);
   const [isAnimating, setIsAnimating] = useState(false);
-  const rateStateRef = useRef(createRateState(content, isStreaming));
+  const rateStateRef = useRef(createRateState(content));
   const displayRef = useRef(content);
   const tailStartRef = useRef<number | null>(null);
   const wasStreamingRef = useRef(isStreaming);
@@ -68,7 +68,7 @@ export function useSmoothStreamingText({
 
   useEffect(() => {
     if (prefersReducedMotion()) {
-      rateStateRef.current = createRateState(content, false);
+      rateStateRef.current = createRateState(content);
       syncDisplay(content, null);
       setIsAnimating(false);
       wasStreamingRef.current = isStreaming;
@@ -76,7 +76,7 @@ export function useSmoothStreamingText({
     }
 
     if (shouldSyncSmoothStreamingText(displayRef.current, content)) {
-      rateStateRef.current = createRateState(content, false);
+      rateStateRef.current = createRateState(content);
       syncDisplay(content, null);
       setIsAnimating(false);
       wasStreamingRef.current = isStreaming;
@@ -84,7 +84,7 @@ export function useSmoothStreamingText({
     }
 
     if (!isStreaming && !wasStreamingRef.current) {
-      rateStateRef.current = createRateState(content, false);
+      rateStateRef.current = createRateState(content);
       syncDisplay(content, null);
       setIsAnimating(false);
       return;
