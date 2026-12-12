@@ -392,6 +392,7 @@ export const enSettingsSystem = {
         transcriptionEngineMissingManual: "Recording works, but speech can't be turned into text yet: no transcription engine. Set one up, then press Re-check.",
         transcriptionEngineMissingManualRecordingBlocked: "Speech can't be turned into text yet: no transcription engine. Set one up, then press Re-check.",
         transcriptionModelMissing: "Speech can't be turned into text yet: the transcription program is installed but its speech model is missing. Press Prepare to download it, or press Re-check.",
+        defaultTranscriptionModelAvailable: 'Press {action} to download the default speech model.',
         transcriptionModelMissingRetry: "Speech can't be turned into text yet because the speech model is missing. Press Retry to continue setup.",
         transcriptionModelMissingManual: "Recording works, but speech can't be turned into text yet: the transcription program is installed but its speech model is missing. Download it, then press Re-check.",
         transcriptionModelMissingManualRecordingBlocked: "Speech can't be turned into text yet: the transcription program is installed but its speech model is missing. Download it, then press Re-check.",
