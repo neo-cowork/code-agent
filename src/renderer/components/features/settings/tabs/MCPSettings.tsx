@@ -604,6 +604,7 @@ export const MCPSettings: React.FC = () => {
                 if (readonlyEntry) handleAddEntry(readonlyEntry);
               }}
             />
+            <MailboxConnectorCard />
           </div>
         </SettingsSection>
 
@@ -622,7 +623,7 @@ export const MCPSettings: React.FC = () => {
         </SettingsSection>
 
         <SettingsSection
-          title={t.settings.nativeConnectors.title}
+          title={mcpText.grid.sections.local.title}
           description={mcpText.grid.sections.local.description}
         >
           <div
@@ -630,7 +631,6 @@ export const MCPSettings: React.FC = () => {
             className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
           >
             <NativeConnectorsSection presentation="grid" />
-            <MailboxConnectorCard />
             {localMcpServers.map(renderMcpServerCard)}
           </div>
         </SettingsSection>
@@ -801,7 +801,7 @@ export const MCPSettings: React.FC = () => {
                             />
                             {getStatusIcon(statusState)}
                             <div className="min-w-0">
-                              <div className="truncate text-sm font-medium text-zinc-200">{server.label}</div>
+                              <div className="truncate text-sm font-medium text-zinc-200">{getCardDisplayName(server)}</div>
                               <div className="mt-0.5 truncate text-[11px] text-zinc-500">{server.id}</div>
                             </div>
                           </div>

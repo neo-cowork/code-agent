@@ -431,7 +431,7 @@ export const enSettingsSystem = {
     connectorPresets: connectorPresetsEn,
     nativeConnectors: {
       title: 'Mac apps',
-      description: 'Enable macOS native app connectors as needed. After enabling, you can check authorization, repair permissions, disconnect, or remove them here.',
+      description: 'Enable apps on this Mac as needed. After enabling, you can check authorization, repair permissions, disconnect, or remove them here.',
       grid: {
         labels: {
           calendar: 'Calendar',
@@ -470,7 +470,7 @@ export const enSettingsSystem = {
         },
       },
       loading: 'Loading…',
-      otherConnectors: 'Other connectors',
+      otherConnectors: 'Other connections',
       operationFailedPrefix: 'Connector operation failed: ',
       openAutomationSettings: 'Open System Settings',
       connected: 'Connected',
@@ -593,6 +593,7 @@ export const enSettingsSystem = {
         adminRequired: 'Contact your organization’s app admin to install it',
         connectedIdentity: 'Connected · {user}@{tenant}',
         statusUnavailable: 'Neo couldn’t verify the connection status. Connection options are unavailable.',
+        signInReturnUnconfirmed: 'You haven’t confirmed that this service can return you to Neo after sign-in, so it can’t connect yet. Once you’ve checked, add it again and choose “Yes, I’ve confirmed it”.',
         cliInstallFailed: 'Installation failed. Reinstall to use this service.',
       },
       secret: {
@@ -675,6 +676,8 @@ export const enSettingsSystem = {
         loopbackConfirmed: 'Yes, I’ve confirmed it',
         loopbackPending: 'I haven’t checked yet (can’t connect)',
         loopbackUnsupported: 'No (can’t save)',
+        fieldsRequired: 'Fill in the full sign-in address, credential address, and Client ID.',
+        unsupportedNotSaved: 'This service can’t return you to Neo after sign-in, so it can’t be saved.',
         save: 'Create connection',
         saved: 'Custom OAuth connection saved',
       },
@@ -704,7 +707,7 @@ export const enSettingsSystem = {
         tmeetCliConfirmMessage: 'Disconnecting clears the Tencent Meeting authorization on this device. You can authorize again later.',
       },
       errors: {
-        loadFailed: 'Failed to load SaaS connector status.',
+        loadFailed: 'Failed to load online service status.',
         saveFailed: 'Failed to save the App Secret. Try again.',
         connectFailed: 'Connection failed. Try again.',
         connectFailedWithReason: 'Connection failed: {reason}',
@@ -712,7 +715,7 @@ export const enSettingsSystem = {
         tmeetAuthorizationOpenFailed: 'Could not open the authorization page: {reason}',
         disconnectFailed: 'Disconnect failed. Try again.',
         statusUnavailable: 'The refreshed status is still incomplete, so the next action was stopped.',
-        customDescriptorSaveFailed: 'Failed to save the custom OAuth connector.',
+        customDescriptorSaveFailed: 'Failed to save the custom OAuth connection.',
       },
     },
     localBridge: {

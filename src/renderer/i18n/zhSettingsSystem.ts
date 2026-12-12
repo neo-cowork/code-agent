@@ -433,7 +433,7 @@ export const zhSettingsSystem = {
     connectorPresets: connectorPresetsZh,
     nativeConnectors: {
       title: 'Mac 应用',
-      description: '按需启用 macOS 原生应用的连接器；启用后可在这里检查授权、修复权限、断开或移除。',
+      description: '按需启用这台 Mac 上的应用；启用后可在这里检查授权、修复权限、断开或移除。',
       grid: {
         labels: {
           calendar: '日历',
@@ -472,7 +472,7 @@ export const zhSettingsSystem = {
         },
       },
       loading: '加载中…',
-      otherConnectors: '其他连接器',
+      otherConnectors: '其他连接',
       operationFailedPrefix: '连接器操作失败: ',
       openAutomationSettings: '打开系统设置',
       connected: '已连接',
@@ -595,6 +595,7 @@ export const zhSettingsSystem = {
         adminRequired: '需联系企业应用管理员安装',
         connectedIdentity: '已连接 · {user}@{tenant}',
         statusUnavailable: '连接状态不完整或当前回跳能力不可用，已停用操作。',
+        signInReturnUnconfirmed: '还没确认这项服务登录后能带你回到 Neo，暂时无法连接。确认后重新添加，并选择“能，我已确认”。',
         cliInstallFailed: '安装失败。重装后即可使用这项服务。',
       },
       secret: {
@@ -677,6 +678,8 @@ export const zhSettingsSystem = {
         loopbackConfirmed: '能，我已确认',
         loopbackPending: '还没确认（暂时无法连接）',
         loopbackUnsupported: '不能（无法保存）',
+        fieldsRequired: '请填写完整的登录地址、凭证地址和 Client ID。',
+        unsupportedNotSaved: '这项服务登录后不能带你回到 Neo，所以无法保存。',
         save: '创建连接',
         saved: '自定义 OAuth 连接已保存',
       },
@@ -706,7 +709,7 @@ export const zhSettingsSystem = {
         tmeetCliConfirmMessage: '断开会清除本机腾讯会议授权；之后可以重新授权。',
       },
       errors: {
-        loadFailed: 'SaaS 连接器状态加载失败。',
+        loadFailed: '在线服务状态加载失败。',
         saveFailed: 'App Secret 保存失败，请重试。',
         connectFailed: '连接失败，请重试。',
         connectFailedWithReason: '连接失败：{reason}',
@@ -714,7 +717,7 @@ export const zhSettingsSystem = {
         tmeetAuthorizationOpenFailed: '打不开授权页：{reason}',
         disconnectFailed: '断开失败，请重试。',
         statusUnavailable: '状态刷新后仍不完整，已停止后续操作。',
-        customDescriptorSaveFailed: '自定义 OAuth connector 保存失败。',
+        customDescriptorSaveFailed: '自定义 OAuth 连接保存失败。',
       },
     },
     localBridge: {

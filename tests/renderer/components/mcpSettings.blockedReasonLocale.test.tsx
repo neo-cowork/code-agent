@@ -51,8 +51,10 @@ vi.mock('../../../src/renderer/components/features/settings/tabs/McpDiscoverTab'
 }));
 vi.mock('../../../src/renderer/components/features/settings/sections', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../src/renderer/components/features/settings/sections')>()),
-  SaaSConnectorsSection: () => null,
-  NativeConnectorsSection: () => null,
+  SaaSConnectorsSection: () => React.createElement('div', { 'data-testid': 'saas-connectors-stub' }),
+  NativeConnectorsSection: ({ presentation }: { presentation?: string }) => (
+    presentation === 'grid' ? React.createElement('div', { 'data-testid': 'native-connector-grid-stub' }) : null
+  ),
 }));
 
 import { MCPSettings } from '../../../src/renderer/components/features/settings/tabs/MCPSettings';
@@ -143,7 +145,9 @@ describe('MCPSettings registered connector card names', () => {
     useAppStore.setState({ language });
     render(<MCPSettings />);
 
-    expect(screen.getByRole('heading', { name: language === 'zh' ? 'Mac 应用' : 'Mac apps' })).toBeTruthy();
+    expect(screen.getByRole('heading', {
+      name: language === 'zh' ? '这台电脑上的应用和工具' : 'Apps and tools on this computer',
+    })).toBeTruthy();
     expect(screen.getByRole('heading', { name: language === 'zh' ? '在线服务' : 'Online services' })).toBeTruthy();
     for (const [id, zhName, enName] of names) {
       const expected = language === 'zh' ? zhName : enName;
@@ -193,5 +197,95 @@ describe('MCPSettings protocol notes', () => {
     details.open = true;
     const body = within(details).getByText(explanation, { exact: true });
     expect(body.textContent).not.toMatch(/\bMCP\b/i);
+  });
+});
+
+// Text a user can see: closed <details> show only their <summary>.
+function visibleText(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+  if (!(node instanceof HTMLElement) || node.hidden) return '';
+  const parent = node.parentElement;
+  if (parent instanceof HTMLDetailsElement && !parent.open && node.tagName !== 'SUMMARY') return '';
+  return Array.from(node.childNodes, visibleText).join(' ');
+}
+
+const LOCAL_TOOL_IDS = ['code-index', 'filesystem', 'git', 'docker', 'sqlite', 'argus'];
+const EXTERNAL_IDS = ['deepwiki', 'github', 'memory-kv'];
+
+function renderGroupedPage(language: 'zh' | 'en') {
+  registryState.servers = [...EXTERNAL_IDS, ...LOCAL_TOOL_IDS].map((name) => ({
+    config: { name, type: 'stdio', enabled: true },
+    status: 'lazy',
+    toolCount: 0,
+    resourceCount: 0,
+  }));
+  useAuthStore.setState({ user: { id: 'u1', email: 'a@example.test', isAdmin: true } } as never);
+  useAppStore.setState({ language });
+  render(<MCPSettings />);
+  return screen.getByTestId('connector-grid');
+}
+
+describe('MCPSettings section grouping', () => {
+  it.each([
+    ['zh', ['在线服务', '外部工具服务', '这台电脑上的应用和工具', '发现更多连接'], 'Mac 应用'],
+    ['en', ['Online services', 'External tool services', 'Apps and tools on this computer', 'Discover more connections'], 'Mac apps'],
+  ] as const)('%s: puts each card under a heading that is true for it', async (language, headings, macAppsTitle) => {
+    const grid = renderGroupedPage(language);
+    const sections = Array.from(grid.children, (section) => ({
+      title: section.querySelector('h4')?.textContent,
+      body: within(section as HTMLElement),
+    }));
+    expect(sections.map(({ title }) => title)).toEqual(headings);
+    expect(sections.map(({ title }) => title)).not.toContain(macAppsTitle);
+    const [online, external, local] = sections.map(({ body }) => body);
+
+    expect(online.getByTestId('saas-connectors-stub')).toBeTruthy();
+    expect(await online.findByTestId('mailbox-connector-card')).toBeTruthy();
+    expect(local.getByTestId('native-connector-grid-stub')).toBeTruthy();
+    expect(local.queryByTestId('mailbox-connector-card')).toBeNull();
+    for (const id of LOCAL_TOOL_IDS) {
+      expect(local.queryByTestId(`mcp-connector-card-${id}`), id).toBeTruthy();
+      expect(external.queryByTestId(`mcp-connector-card-${id}`), id).toBeNull();
+    }
+    for (const id of EXTERNAL_IDS) {
+      expect(external.queryByTestId(`mcp-connector-card-${id}`), id).toBeTruthy();
+      expect(local.queryByTestId(`mcp-connector-card-${id}`), id).toBeNull();
+    }
+  });
+});
+
+describe('MCPSettings page with Protocol notes expanded', () => {
+  it.each([
+    ['zh', '协议说明'],
+    ['en', 'Protocol notes'],
+  ] as const)('%s: the visible page text and the notes paragraph contain no protocol jargon', async (language, title) => {
+    renderGroupedPage(language);
+    await screen.findByTestId('mailbox-connector-card');
+    const summary = screen.getByText(title).closest('summary')!;
+    const details = summary.closest('details')!;
+    fireEvent.click(summary);
+    details.open = true;
+
+    const paragraph = details.querySelector(':scope > div > p')!;
+    expect(visibleText(document.body)).toContain(paragraph.textContent);
+    expect(paragraph.textContent).not.toMatch(
+      /MCP|Model Context Protocol|服务器|\bservers?\b|热更新|hot (reload|update)|cloud config|云端配置/i,
+    );
+    expect(visibleText(document.body)).not.toMatch(/\bMCP\b|Model Context Protocol/i);
+  });
+});
+
+describe('MCPSettings runtime status rows', () => {
+  it.each([
+    ['zh', '运行状态与本地桥接', '代码索引'],
+    ['en', 'Runtime status and local bridge', 'Code index'],
+  ] as const)('%s: lead with the service name and keep the configured id underneath', (language, title, name) => {
+    renderGroupedPage(language);
+    const summary = screen.getByText(title).closest('summary')!;
+    fireEvent.click(summary);
+    summary.closest('details')!.open = true;
+
+    const firstCell = screen.getByTestId('mcp-diagnostic-row-code-index').querySelector('td')!;
+    expect(Array.from(firstCell.querySelectorAll('div.truncate'), (line) => line.textContent)).toEqual([name, 'code-index']);
   });
 });

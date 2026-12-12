@@ -64,6 +64,22 @@ describe('OAuth provider registry', () => {
     expect(findConnectedOAuthProviderForHost('evil.api.example.com')).toBeUndefined();
   });
 
+  it('saves a not-yet-verified service and still refuses one that cannot return to Neo', () => {
+    const input = {
+      authorizeUrl: 'https://accounts.example.com/oauth/authorize',
+      tokenUrl: 'https://accounts.example.com/credentials',
+      clientId: 'example-app',
+      requiresClientSecret: false,
+    };
+    const pending = saveCustomOAuthProviderDescriptor({ ...input, loopbackRedirectUriSupport: 'pending-verification' });
+
+    expect(pending.loopbackRedirectUriSupport).toBe('pending-verification');
+    expect(listOAuthProviderDescriptors().at(-1)).toEqual(pending);
+    expect(() => saveCustomOAuthProviderDescriptor({ ...input, loopbackRedirectUriSupport: 'unsupported' }))
+      .toThrow('loopback redirect is unsupported');
+    expect(listOAuthProviderDescriptors().at(-1)).toEqual(pending);
+  });
+
   it('clears old credentials before replacing a runtime descriptor', () => {
     saveCustomOAuthProviderDescriptor({
       authorizeUrl: 'https://one.example.com/authorize',

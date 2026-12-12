@@ -574,7 +574,7 @@ export const enSettingsModels = {
         sections: {
           saas: {
             title: 'Work accounts and online services',
-            description: 'Connect everyday work accounts such as Feishu, calendars, and meetings.',
+            description: 'Connect everyday work accounts such as Feishu, calendars, meetings, and email.',
           },
           external: {
             title: 'External tool services',
@@ -582,7 +582,7 @@ export const enSettingsModels = {
             empty: 'No external tool services have been added yet.',
           },
           local: {
-            title: 'On-device capabilities and services',
+            title: 'Apps and tools on this computer',
             description: 'Use apps, files, code, and desktop controls on this computer.',
             empty: 'No on-device capabilities are available.',
             computerUseTitle: 'Desktop control',

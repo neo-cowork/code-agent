@@ -54,6 +54,14 @@ export interface SaaSConnectorsSectionProps {
   onConfigureReadonlyMcp?: () => void;
 }
 
+function isWebAddress(value: string): boolean {
+  try {
+    return Boolean(new URL(value.trim()).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export const SaaSConnectorsSection: React.FC<SaaSConnectorsSectionProps> = ({
   readonlyMcpConfigured = false,
   onConfigureReadonlyMcp,
@@ -81,7 +89,7 @@ export const SaaSConnectorsSection: React.FC<SaaSConnectorsSectionProps> = ({
     tokenUrl: '',
     clientId: '',
     requiresClientSecret: false,
-    loopbackRedirectUriSupport: 'confirmed',
+    loopbackRedirectUriSupport: 'pending-verification',
   });
 
   const refresh = useCallback(async (
@@ -290,6 +298,16 @@ export const SaaSConnectorsSection: React.FC<SaaSConnectorsSectionProps> = ({
   }, [refresh, text.errors.disconnectFailed, text.toast.disconnected]);
 
   const saveCustomDescriptor = useCallback(async () => {
+    if (!customDescriptorDraft.clientId.trim()
+      || !isWebAddress(customDescriptorDraft.authorizeUrl)
+      || !isWebAddress(customDescriptorDraft.tokenUrl)) {
+      setError(text.customOAuth.fieldsRequired);
+      return;
+    }
+    if (customDescriptorDraft.loopbackRedirectUriSupport === 'unsupported') {
+      setError(text.customOAuth.unsupportedNotSaved);
+      return;
+    }
     setBusyKey('custom-oauth:descriptor');
     setError(null);
     try {
@@ -314,7 +332,15 @@ export const SaaSConnectorsSection: React.FC<SaaSConnectorsSectionProps> = ({
     } finally {
       setBusyKey(null);
     }
-  }, [customDescriptorDraft, refresh, text.customOAuth.saved, text.errors.customDescriptorSaveFailed, text.errors.statusUnavailable]);
+  }, [
+    customDescriptorDraft,
+    refresh,
+    text.customOAuth.fieldsRequired,
+    text.customOAuth.saved,
+    text.customOAuth.unsupportedNotSaved,
+    text.errors.customDescriptorSaveFailed,
+    text.errors.statusUnavailable,
+  ]);
 
   const activeStatus = activeProviderId
     ? statuses.find((status) => status.id === activeProviderId)

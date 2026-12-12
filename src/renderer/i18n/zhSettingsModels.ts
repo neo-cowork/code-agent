@@ -576,7 +576,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         sections: {
           saas: {
             title: '工作账号与在线服务',
-            description: '连接飞书、日历、会议等日常工作账号。',
+            description: '连接飞书、日历、会议、邮箱等日常工作账号。',
           },
           external: {
             title: '外部工具服务',
@@ -584,7 +584,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
             empty: '还没有添加外部工具服务。',
           },
           local: {
-            title: '本机能力与服务',
+            title: '这台电脑上的应用和工具',
             description: '使用这台电脑上的应用、文件、代码和桌面操作能力。',
             empty: '当前没有可用的本机能力。',
             computerUseTitle: '桌面操作',
