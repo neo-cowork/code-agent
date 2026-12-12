@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { createSSEEventDelivery } from '../../../src/renderer/api/sseEventDelivery';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import React from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -57,11 +59,17 @@ it.each([
       handleArchiveSession={vi.fn()}
     />
   </>);
-  await act(async () => replace([row, { ...row, queuePosition: 4, ahead: 3 }]));
+  const channel = IPC_CHANNELS.CLOUD_QUEUE_CHANGED;
+  const receive = vi.fn(replace);
+  const stream = createSSEEventDelivery(new Map([[channel, new Set([(...args: unknown[]) => {
+    if (Array.isArray(args[0])) receive(args[0]);
+  }])]]));
+  await act(async () => stream.dispatch(channel, [row, { ...row, queuePosition: 4, ahead: 3 }]));
   expect(screen.getByTestId('cloud-queue-position').textContent).toBe(tray);
   expect(screen.getByTestId('sidebar-session-cloud-queue').textContent).toBe(label);
   expect(container.textContent).not.toMatch(/private-run|delegate|ledger/);
-  act(() => replace([{ ...row, sessionId: 'other' }]));
+  act(() => stream.dispatch(channel, []));
+  expect(receive).toHaveBeenLastCalledWith([]);
   expect(screen.queryByTestId('cloud-queue-position')).toBeNull();
   expect(screen.queryByTestId('sidebar-session-cloud-queue')).toBeNull();
 });
