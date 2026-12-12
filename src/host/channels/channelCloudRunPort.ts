@@ -8,7 +8,7 @@
 // ============================================================================
 
 export interface ChannelCloudRunAdmission {
-  record: { runId: string; sessionId: string; state: string };
+  record: { runId: string; sessionId: string; state: string; requestJson: string | null };
   duplicate: boolean;
   position: { queuePosition: number; ahead: number } | null;
 }

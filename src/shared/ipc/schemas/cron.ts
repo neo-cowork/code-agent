@@ -22,6 +22,7 @@ const CronDomainRequestSchema = z.object({
     'getEventDecisions',
     'getEventStats',
     'getExecutions',
+    'getExecutionForSession',
     'getRecentExecutions',
     'getScheduleDraftRequest',
     'getSchedulePreapproval',
