@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ScheduleConfirmCard } from '../../../src/renderer/components/features/chat/ChatInput/ScheduleConfirmCard';
 import type { PendingScheduleDraft } from '../../../src/renderer/components/features/chat/ChatInput/useScheduleDraft';
@@ -89,5 +89,33 @@ describe('Cloud cron interim guard UI copy', () => {
     expect(screen.getByText(new RegExp(cardPoint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))).toBeTruthy();
     fireEvent.click(screen.getByText(toggleLabel));
     expect(screen.getByText(compareCell)).toBeTruthy();
+  });
+});
+
+describe('CronRunsOnSelector run-location copy', () => {
+  it.each([
+    ['zh', '有什么不同?', '需要应用保持开启', '应用关闭时也能继续执行', '需要应用开着'],
+    ['en', "What's different?", 'The app must stay open', 'Keeps running while the app is closed', 'App must stay open'],
+  ] as const)('shows localized app requirements in both cards and the comparison (%s)', (language, toggleLabel, localPoint, cloudPoint, comparisonLabel) => {
+    useAppStore.setState({ language });
+    render(<CronRunsOnSelector value="local" onChange={vi.fn()} />);
+
+    const selector = screen.getByTestId('cron-runs-on-selector');
+    const controls = within(selector);
+    const toggle = controls.getByRole('button', { name: toggleLabel });
+    expect(controls.queryByTestId('cron-location-comparison')).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    const local = within(controls.getByTestId('cron-runs-on-local'));
+    const cloud = within(controls.getByTestId('cron-runs-on-cloud'));
+    const comparison = within(controls.getByTestId('cron-location-comparison'));
+
+    expect.soft(local.getAllByRole('listitem').map((item) => item.textContent)).toContain(`· ${localPoint}`);
+    expect.soft(cloud.getAllByRole('listitem').map((item) => item.textContent)).toContain(`· ${cloudPoint}`);
+    expect.soft(comparison.getAllByRole('cell').map((cell) => cell.textContent)).toContain(comparisonLabel);
+    if (language === 'zh') {
+      expect.soft(selector.textContent).not.toMatch(/\bapp\b/i);
+    }
   });
 });
