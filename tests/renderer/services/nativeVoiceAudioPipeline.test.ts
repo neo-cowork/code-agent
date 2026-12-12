@@ -111,6 +111,25 @@ describe('NativeVoiceAudioPipeline', () => {
     expect(mocks.control.mock.calls.slice(3).map(([command]) => command)).toEqual(['resume', 'unduck']);
   });
 
+  it('清空还没到原生端时来的新回答音频，要等清空完成再写，不被一起清掉', async () => {
+    const pipeline = new NativeVoiceAudioPipeline({ onFrame: vi.fn() });
+    await pipeline.start();
+    await vi.waitFor(() => expect(mocks.control).toHaveBeenCalled());
+    let releaseClear = (): void => {};
+    mocks.control.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+      releaseClear = () => resolve(true);
+    }));
+    mocks.writePlayback.mockClear();
+
+    pipeline.clearPlayback();
+    pipeline.enqueuePlayback(new Int16Array([1, 2, 3]));
+    await vi.waitFor(() => expect(mocks.control).toHaveBeenLastCalledWith('clear'));
+    await Promise.resolve();
+    expect(mocks.writePlayback).not.toHaveBeenCalled();
+    releaseClear();
+    await vi.waitFor(() => expect(mocks.writePlayback).toHaveBeenCalledTimes(1));
+  });
+
   it('sidecar 中途失败会 fail-loud 通知上层并在 stop 时解绑事件', async () => {
     const onError = vi.fn();
     const pipeline = new NativeVoiceAudioPipeline({ onFrame: vi.fn(), onError });

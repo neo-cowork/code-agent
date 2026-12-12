@@ -139,8 +139,9 @@ export class NativeVoiceAudioPipeline implements VoiceAudioPipelineLike {
   clearPlayback(): void {
     if (!this.started || this.stopped) return;
     this.playbackGeneration += 1;
-    this.playbackWrites = Promise.resolve();
     this.sendPlaybackControl('clear');
+    // 新回答的音频等清空到了原生端再写，免得开头几块被这次清空一起清掉。
+    this.playbackWrites = this.controlWrites;
   }
 
   duckPlayback(ducked: boolean): void {
