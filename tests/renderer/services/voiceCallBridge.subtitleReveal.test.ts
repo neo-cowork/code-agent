@@ -88,6 +88,14 @@ function burstDeltas(socket: FakeWebSocket, text: string): void {
 
 const partial = () => useVoiceCallStore.getState().partialAssistant;
 
+/** 记下 renderer 发给 Host 的 audio_diagnostic 命令。 */
+function watchDiagnostics(socket: FakeWebSocket) {
+  const sendSpy = vi.spyOn(socket, 'send');
+  return () => sendSpy.mock.calls
+    .map(([raw]) => (typeof raw === 'string' ? JSON.parse(raw) as { type: string; code?: string } : null))
+    .filter((cmd) => cmd?.type === 'audio_diagnostic');
+}
+
 async function dialAndOpen(): Promise<FakeWebSocket> {
   await voiceCallBridge.dial('session-1');
   const socket = sockets[sockets.length - 1];
@@ -311,14 +319,11 @@ describe('voiceCallBridge 字幕揭示绑播放进度', () => {
     expect(clearPlayback).toHaveBeenCalledTimes(1);
   });
 
-  it('压低音量后迟迟收不到判定：停口 3.5 秒恢复原音量，并把原因报给 Host', async () => {
+  it('压低音量后迟迟收不到判定：停口 3.5 秒恢复原音量并报给 Host，迟到的打断仍能停播清空', async () => {
     const socket = await dialAndOpen();
     vi.useFakeTimers();
     sendEvent(socket, { type: 'state', state: 'live' });
-    const sendSpy = vi.spyOn(socket, 'send');
-    const diagnostics = () => sendSpy.mock.calls
-      .map(([raw]) => (typeof raw === 'string' ? JSON.parse(raw) as { type: string; code?: string } : null))
-      .filter((cmd) => cmd?.type === 'audio_diagnostic');
+    const diagnostics = watchDiagnostics(socket);
 
     sendAudio(socket, AUDIO_SECONDS);
     sendEvent(socket, { type: 'speech.started', candidateId: 'turn-lost' });
@@ -331,20 +336,18 @@ describe('voiceCallBridge 字幕揭示绑播放进度', () => {
     expect(duckPlayback).toHaveBeenLastCalledWith(false);
     expect(diagnostics()).toEqual([expect.objectContaining({ code: 'INTERJECTION_DECISION_TIMEOUT' })]);
 
-    // 之后迟到的判定不再动音量
-    duckPlayback.mockClear();
-    sendEvent(socket, { type: 'interrupt.decision', candidateId: 'turn-lost', classification: 'background', action: 'resume' });
-    expect(duckPlayback).not.toHaveBeenCalled();
+    // 判定只是迟到：迟到的打断仍要停播、清掉旧回答
+    sendEvent(socket, { type: 'interrupt.decision', candidateId: 'turn-lost', classification: 'true_interrupt', action: 'hold' });
+    expect(pausePlayback).toHaveBeenCalledTimes(1);
+    sendEvent(socket, { type: 'interrupt.confirm', candidateId: 'turn-lost' });
+    expect(clearPlayback).toHaveBeenCalledTimes(1);
   });
 
   it('压低音量后用户一直在出字、没停口：兜底从最后一次出字起算，判定按时到就不报超时', async () => {
     const socket = await dialAndOpen();
     vi.useFakeTimers();
     sendEvent(socket, { type: 'state', state: 'live' });
-    const sendSpy = vi.spyOn(socket, 'send');
-    const diagnostics = () => sendSpy.mock.calls
-      .map(([raw]) => (typeof raw === 'string' ? JSON.parse(raw) as { type: string; code?: string } : null))
-      .filter((cmd) => cmd?.type === 'audio_diagnostic');
+    const diagnostics = watchDiagnostics(socket);
 
     sendAudio(socket, AUDIO_SECONDS * 3);
     sendEvent(socket, { type: 'speech.started', candidateId: 'turn-long' });

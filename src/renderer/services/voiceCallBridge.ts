@@ -142,6 +142,7 @@ class VoiceCallBridge {
   private pausedCandidateId: string | null = null;
   private playbackPausedAt = 0;
   private duckTimer: ReturnType<typeof setTimeout> | null = null;
+  private duckStopped = false;
   /** Host 标记为播报响应后，等真实播放管线接收首帧再回执。 */
   private pendingNarrationPlaybackId: string | null = null;
   /** 有界取消墓碑：上游 cancel 后仍可能把旧 final/done 发完。 */
@@ -229,8 +230,6 @@ class VoiceCallBridge {
   /** response 切换时旧轮已 flush，新轮等旧真消息接手后再写入单槽位。 */
   private assistantRevealBlockedUntil = 0;
 
-  private duckStopped = false;
-
   /** 压低音量期间迟迟等不到 Host 判定时自己恢复原音量，并把原因报给 Host 落日志。 */
   private armDuckTimer(candidateId: string, afterSpeechStopped: boolean): void {
     if (this.duckTimer) clearTimeout(this.duckTimer);
@@ -240,8 +239,8 @@ class VoiceCallBridge {
     this.duckTimer = setTimeout(() => {
       this.duckTimer = null;
       if (this.pausedCandidateId !== candidateId || this.playbackPausedAt) return;
+      // 只恢复音量、不放掉这段插话：Host 的判定只是迟到时，hold / confirm 仍要认得出它去停播、清旧回答。
       this.audio?.duckPlayback?.(false);
-      this.pausedCandidateId = null;
       this.reportAudioDiagnostic(code);
     }, delayMs);
   }
