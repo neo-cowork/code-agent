@@ -22,6 +22,7 @@ import {
   splitCronSessionTitleParts,
 } from '../../../utils/sessionPresentation';
 import { formatLocalDateTime } from '../../../utils/i18nTime';
+import { useCloudQueueStore } from '../../../stores/cloudQueueStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { SidebarMessageHitList } from './SidebarMessageHitList';
 import {
@@ -188,6 +189,8 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const localizedStatusLabel =
     status.kind === 'error' ? t.common.error : status.label;
   const isRunning = liveBackgroundCount > 0 || (!failedCurrentRequest && session.status !== 'error' && sessionTurnActive && (status.kind === 'live' || status.kind === 'background'));
+  const position = useCloudQueueStore(state => state.positions.get(session.id));
+  const showQueue = position && !isRunning && status.kind !== 'approval';
   const takeover = status.outcomeKey === 'waiting-user-action';
   // 定时运行的终态标签（完成 / 需处理 / 未完成 / 未运行）挂在标题下方的状态行，不进行尾：
   // 侧栏定宽 240，前缀 + 任务名 + 标签 + 运行历史开关放不进同一行（英文界面任务名只剩首字片段）；
@@ -359,7 +362,12 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
                 {waitingText}
               </div>
             )}
-            {status.kind !== 'approval' && importSourceLabel && (
+            {showQueue && (
+              <div className="truncate text-[11px] text-text-secondary" data-testid="sidebar-session-cloud-queue">
+                {s.cloudQueue.replace('{n}', String(position))}
+              </div>
+            )}
+            {!showQueue && status.kind !== 'approval' && importSourceLabel && (
               <div className="truncate text-[11px] text-zinc-500" data-testid="sidebar-session-import-source">
                 {importSourceLabel}
               </div>

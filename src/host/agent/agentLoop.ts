@@ -38,7 +38,7 @@ import { getAutoCompressor } from '../context/autoCompressor';
 import { CompressionState } from '../context/compressionState';
 import { CompressionPipeline } from '../context/compressionPipeline';
 import { stampAssistantMessageCorrelation } from '../session/assistantCorrelation';
-import { clearStreamProgress, stallClockHeld, startForegroundStallWatch, streamProgressOf, streamThinkingOf, type StallPhase } from './stallObserver';
+import { clearStreamProgress, stallClockHeld, startForegroundStallWatch, streamProgressAtOf, streamProgressOf, streamThinkingOf, type StallPhase } from './stallObserver';
 import { broadcastToRenderer } from '../platform/windowBridge';
 import { IPC_CHANNELS } from '../../shared/ipc';
 
@@ -398,7 +398,8 @@ export class AgentLoop {
       emit: (notice) => {
         broadcastToRenderer(IPC_CHANNELS.STALL_NOTICE, { ...notice, sessionId });
         // 与广播同一拍落宿主日志：留一份可检索的卡住快照。idleMs 问观察器要（「上次可见进展」
-        // 只有它知道）；emit 只在它的定时器里触发，那时句柄已经赋值。
+        // 只有它知道；从进展落下的那一刻算起，不是轮询看到它的那一拍）；emit 只在它的定时器里
+        // 触发，那时句柄已经赋值。
         logger.info('[AgentLoop] foreground stall notice', {
           sessionId,
           turnId: this.ctx.turn.currentTurnId,
@@ -452,7 +453,7 @@ export class AgentLoop {
     }
   }
 
-  private stallSnapshot(): { progressKey: string; phase: StallPhase; detail: string; held: boolean } {
+  private stallSnapshot(): { progressKey: string; phase: StallPhase; detail: string; held: boolean; progressAt: number } {
     const messages = this.ctx.messages;
     let toolCalls = 0;
     for (const message of messages) toolCalls += message.toolCalls?.length ?? 0;
@@ -461,16 +462,18 @@ export class AgentLoop {
     const streamed = this.ctx.turn.lastStreamedContent?.length ?? 0;
     const progressKey = `${messages.length}:${textLength}:${toolCalls}:${streamed}:${streamProgressOf(this.ctx.sessionId)}`;
     const held = stallClockHeld(this.ctx.sessionId);
+    // 进展落下的时刻（空闲时钟的起点）：最新一条消息落地的时刻，或最近一次可见增量，取晚的。
+    const progressAt = Math.max(last?.timestamp ?? 0, streamProgressAtOf(this.ctx.sessionId) ?? 0);
     const lastCall = last?.toolCalls?.[last.toolCalls.length - 1];
     if (last?.role === 'assistant' && lastCall?.name) {
-      return { progressKey, phase: 'tool', detail: lastCall.name, held };
+      return { progressKey, phase: 'tool', detail: lastCall.name, held, progressAt };
     }
     const thinking = streamThinkingOf(this.ctx.sessionId);
     if (progressKey !== this.stallThinkingMark.progressKey) this.stallThinkingMark = { progressKey, thinking };
     const detail = thinking > this.stallThinkingMark.thinking
       ? FOREGROUND_STALL_MODEL_DETAIL.THINKING
       : FOREGROUND_STALL_MODEL_DETAIL.WAITING;
-    return { progressKey, phase: 'model', detail, held };
+    return { progressKey, phase: 'model', detail, held, progressAt };
   }
 
   private async injectPersistentRoleContext(userMessage: string): Promise<string> {
