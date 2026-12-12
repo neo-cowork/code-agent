@@ -296,7 +296,7 @@ describe('MCPSettings connector focus landing', () => {
     expect(scrollIntoView.mock.instances[0]).toBe(landing);
     expect(document.body.textContent).not.toMatch(/重发|resend/i);
     if (hasCard) {
-      expect(screen.getByText('已回到连接器页，github 的卡片在这里。')).toBeTruthy();
+      expect(screen.getByText('已回到连接器页，GitHub 的卡片在这里。')).toBeTruthy();
     } else {
       expect(screen.queryByText(/已回到连接器页/)).toBeNull();
     }
