@@ -25,6 +25,7 @@ import {
   type GoalCompletePresentationData,
 } from '../../../utils/goalCompletePresentation';
 import {
+  flushDeferredRunningRuntime,
   isNewTurnRearmAgentEvent,
   shouldLightSessionFromAgentEvent,
 } from '../../../stores/foreignTurnLiveStateGuard';
@@ -1125,6 +1126,7 @@ export const useConversationStreamEffects = ({
       if (shouldLightSessionFromAgentEvent(event, eventSessionId)) {
         useAppStore.getState().setSessionProcessing(eventSessionId, true);
         useTaskStore.getState().updateSessionState(eventSessionId, { status: 'running' });
+        flushDeferredRunningRuntime(eventSessionId);
       }
     });
 

@@ -218,6 +218,7 @@ describe('N-FIX-CROSS-TAB-SAME-SESSION-STALE-REPLAY: peer tab live turn sync wit
 
     // Tab B must NOT mark the finished old reply as generating or light Stop before the new turn arrives
     expect(isSessionTurnActiveNow(SESSION_ID)).toBe(false);
+    expect(useSessionStore.getState().runningSessionIds.has(SESSION_ID)).toBe(false);
     const preTurnProjection = projectTurns(
       useSessionStore.getState().messages,
       SESSION_ID,
@@ -240,6 +241,7 @@ describe('N-FIX-CROSS-TAB-SAME-SESSION-STALE-REPLAY: peer tab live turn sync wit
     });
 
     expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+    expect(useSessionStore.getState().runningSessionIds.has(SESSION_ID)).toBe(true);
     const userArrivedProjection = projectTurns(
       useSessionStore.getState().messages,
       SESSION_ID,
@@ -276,6 +278,12 @@ describe('N-FIX-CROSS-TAB-SAME-SESSION-STALE-REPLAY: peer tab live turn sync wit
         sessionId: SESSION_ID,
         updates: { status: 'completed', updatedAt: 400 },
       });
+      emit(IPC_CHANNELS.SESSION_STATUS_UPDATE, {
+        sessionId: SESSION_ID,
+        status: 'idle',
+        activeAgentCount: 0,
+        contextHealth: null,
+      });
     });
 
     expect(isSessionTurnActiveNow(SESSION_ID)).toBe(false);
@@ -307,6 +315,41 @@ describe('N-FIX-CROSS-TAB-SAME-SESSION-STALE-REPLAY: peer tab live turn sync wit
     expect(projection.turns).toHaveLength(1);
     expect(projection.turns[0].status).toBe('completed');
     expect(projection.activeTurnIndex).toBe(-1);
+  });
+
+  it('keeps an active multi-step tool turn streaming across iteration 2+ turn_start empty drafts', () => {
+    const props = makeEffectsProps();
+    renderHook(() => {
+      useConversationStreamEffects(props);
+      useSessionLifecycleEffects(props);
+    });
+
+    // Turn 2 is active and has completed iteration 1 tool execution; iteration 2 emits turn_start
+    emitAgentEvent({
+      type: 'message',
+      data: { id: 'user-2', role: 'user', content: 'Read file and summarize', timestamp: 300 },
+    });
+    emitAgentEvent({ type: 'turn_start', data: { turnId: 'iter-1', iteration: 1 } });
+    useSessionStore.getState().updateMessage('iter-1', {
+      toolCalls: [{
+        id: 'tc-read-1',
+        name: 'Read',
+        arguments: { file_path: 'note.txt' },
+        result: { toolCallId: 'tc-read-1', success: true, output: 'hello', duration: 5 },
+      }],
+    });
+    emitAgentEvent({ type: 'turn_start', data: { turnId: 'iter-2', iteration: 2 } });
+
+    expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+    const projection = projectTurns(
+      useSessionStore.getState().messages,
+      SESSION_ID,
+      isSessionTurnActiveNow(SESSION_ID),
+    );
+    expect(projection.turns).toHaveLength(2);
+    expect(projection.turns[0].status).toBe('completed');
+    expect(projection.turns[1].status).toBe('streaming');
+    expect(projection.activeTurnIndex).toBe(1);
   });
 
   it('defers sequence_gap snapshot reload past pre-persist task_start until the persisted user message arrives', () => {

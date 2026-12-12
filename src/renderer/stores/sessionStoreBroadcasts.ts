@@ -16,7 +16,11 @@ import { useSessionStore, type SessionWithMeta } from './sessionStore';
 import { useStatusStore } from './statusStore';
 import { useTaskStore } from './taskStore';
 import { closeFinishedRunState } from './closeFinishedRunState';
-import { openSessionAwaitingForeignNewTurn } from './foreignTurnLiveStateGuard';
+import {
+  clearDeferredRunningRuntime,
+  openSessionAwaitingForeignNewTurn,
+  rememberDeferredRunningRuntime,
+} from './foreignTurnLiveStateGuard';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { createTerminalStatusReconciler } from './terminalStatusReconcile';
 
@@ -66,6 +70,7 @@ export async function bindInitializedSessionBroadcasts(
     // switchSession 里按 activeRun 点亮的运行态会永远亮着（那一轮的 SSE 已经跟着旧页面断了，
     // agent_complete 到不了这个新页面）。
     if (isTerminalRecoverySessionStatus(updates?.status)) {
+      clearDeferredRunningRuntime(sessionId);
       // 终态粘滞：记下宿主戳，拦住终局前读库的旧 load 响应与开跑时的旧 running 广播。
       useTerminalRunGuardStore.getState().markTerminal(
         sessionId,
@@ -107,10 +112,13 @@ export async function bindInitializedSessionBroadcasts(
   });
 
   ipcService.on(IPC_CHANNELS.SESSION_STATUS_UPDATE, (event: SessionStatusUpdateEvent) => {
-    const effectiveEvent = event.status === 'running' && openSessionAwaitingForeignNewTurn(event.sessionId)
-      ? { ...event, status: 'idle' as const }
-      : event;
-    useSessionStore.getState().updateSessionRuntime(effectiveEvent);
+    if (event.status === 'running' && openSessionAwaitingForeignNewTurn(event.sessionId)) {
+      rememberDeferredRunningRuntime(event);
+      useSessionStore.getState().updateSessionRuntime({ ...event, status: 'idle' });
+      return;
+    }
+    clearDeferredRunningRuntime(event.sessionId);
+    useSessionStore.getState().updateSessionRuntime(event);
     // idle + 没有活跃代理：脱离回合的 task_complete 若没送到，这是宿主说会话已空闲的另一条出口。
     if (event.status === 'idle' && event.activeAgentCount === 0) {
       closeFinishedRunState(event.sessionId);

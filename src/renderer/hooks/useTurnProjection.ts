@@ -1,6 +1,9 @@
 import { projectAgentErrorRuns } from '../utils/agentErrorRuns';
 import { isOfflineSendFailureCode } from '../utils/offlineSend';
-import { hasTrailingEmptyNewAssistantDraft } from '../stores/foreignTurnLiveStateGuard';
+// ============================================================================
+// useTurnProjection - Project messages[] into TraceTurns
+// Pure derivation via useMemo, no new state or store
+// ============================================================================
 
 import { useMemo } from 'react';
 import { getLastConversationTurnIndex } from '../utils/conversationTurns';
@@ -155,7 +158,7 @@ export function projectTurns(
   sessionId: string | null,
   isProcessing: boolean,
   launchRequests: SwarmLaunchRequest[] = [],
-  _neoWorkCards: NeoWorkCardDetail[] = [],
+  neoWorkCards: NeoWorkCardDetail[] = [],
 ): TraceProjection {
   return measureStreamingPerformanceTiming('stream.projection.base_ms', () => {
   if (!sessionId) {
@@ -821,7 +824,7 @@ export function projectTurns(
       const lastNode = lastNonVoiceSummaryNode(candidateTurn);
       if (!lastNode) continue;
 
-      if ((lastNode.type === 'assistant_text' || lastNode.type === 'tool_call') && !hasTrailingEmptyNewAssistantDraft(messages, lastNode.messageId)) {
+      if (lastNode.type === 'assistant_text' || lastNode.type === 'tool_call') {
         candidateTurn.status = 'streaming';
         activeTurnIndex = index;
         break;
