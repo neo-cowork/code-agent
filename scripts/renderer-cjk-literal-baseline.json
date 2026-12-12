@@ -21,7 +21,7 @@
     "src/renderer/components/features/chat/RouteTraceChip.tsx": 24,
     "src/renderer/components/features/chat/SemanticResearchIndicator.tsx": 3,
     "src/renderer/components/features/chat/StreamingIndicator.tsx": 1,
-    "src/renderer/components/features/chat/TraceNodeRenderer.tsx": 5,
+    "src/renderer/components/features/chat/TraceNodeRenderer.tsx": 4,
     "src/renderer/components/features/chat/TraceTimelineNodes.tsx": 1,
     "src/renderer/components/features/chat/TurnQualityStrip.tsx": 1,
     "src/renderer/components/features/export/ExportModal.tsx": 7,
