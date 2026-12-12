@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { MAILBOX_DIGEST } from '../../../src/shared/constants/mailbox';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MailboxConnectionSettings } from '../../../src/shared/contract/settings';
 import { getConnectorRegistry } from '../../../src/host/connectors';
@@ -335,6 +336,43 @@ describe('mailbox digest hermetic IMAP connector', () => {
     // and UID 13's PDF attachment (part 2) were NEVER fetched over IMAP.
     expect(server.fetchedBodies).toEqual(['13:1']);
     expect(cursors.get('morning-1')?.highWaterUid).toBe(13);
+  });
+
+  it('re-seeds at the newest UID after UIDVALIDITY changes across multiple pages', async () => {
+    const from = { name: 'Library', address: 'bulletin@library.org' };
+    const subjectPrefix = '[Library bulletin]';
+    const newest = MAILBOX_DIGEST.POLL_LIST_LIMIT + 3;
+    const parts = [
+      { type: 'text/plain', text: 'Reading club' },
+      { type: 'application/pdf', filename: 'events.pdf' },
+    ];
+    const messages = Array.from({ length: newest }, (_, index) => ({
+      uid: index + 1, from, parts, subject: `${subjectPrefix} Archive ${index}`,
+    }));
+    const server = await startFakeImap({ uidValidity: 88, messages });
+    servers.push(server);
+    getConnectorRegistry().register(createMailboxConnector(memoryMailboxStore(server.port)));
+    const job = { id: 'morning-reset' };
+    const { store, items } = createMemoryDigestStore({
+      jobId: job.id, accountId: USER, mailbox: 'INBOX',
+      bindingKey: `${USER}|INBOX|${from.address}|${subjectPrefix}`,
+      uidValidity: 77, highWaterUid: 900, lastPollStatus: 'ok',
+      lastPollError: null, lastPolledAt: 1000, updatedAt: 1000,
+    });
+    const poll = () => pollMailboxDigestJob(
+      { reader: createDefaultMailboxReader(), store, now: Date.now },
+      job,
+      { enabled: true, accountId: USER, senderAddress: from.address, subjectPrefix },
+    );
+
+    expect(await poll()).toEqual({ ok: true, queuedCount: 0 });
+    expect(store.loadCursor(job.id)).toMatchObject({ uidValidity: 88, highWaterUid: newest });
+    expect(await poll()).toEqual({ ok: true, queuedCount: 0 });
+    expect(server.fetchedBodies).toEqual([]);
+    messages.push({ uid: newest + 1, from, parts, subject: `${subjectPrefix} New issue` });
+    expect(await poll()).toEqual({ ok: true, queuedCount: 1 });
+    expect(items.map((item) => item.uid)).toEqual([newest + 1]);
+    expect(server.fetchedBodies).toEqual([`${newest + 1}:1`]);
   });
 
   it('pages oldestFirst in ascending UID order with hasMore when more messages exist than limit', async () => {

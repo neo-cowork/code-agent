@@ -299,6 +299,7 @@ export async function pollMailboxDigestJob(
 
   for (let page = 0; page < MAILBOX_DIGEST.MAX_PAGES_PER_POLL; page += 1) {
     let listing: Awaited<ReturnType<CronMailboxReader['list']>>;
+    let validityChanged: boolean;
     try {
       listing = await deps.reader.list({
         uidValidity: currentUidValidity,
@@ -306,6 +307,13 @@ export async function pollMailboxDigestJob(
         limit: MAILBOX_DIGEST.POLL_LIST_LIMIT,
         oldestFirst: true,
       });
+      validityChanged = listing.uidValidity !== currentUidValidity;
+      if (validityChanged && listing.hasMore) {
+        if (!isCurrent()) return { ok: true, queuedCount };
+        // The oldest page cannot establish a baseline. Read the newest header
+        // without the stale cursor and use its UID and validity together.
+        listing = await deps.reader.list({ limit: 1 });
+      }
     } catch (error) {
       const cause = errorCause(error);
       deps.store.recordPollError(definition.id, cause, deps.now());
@@ -314,7 +322,7 @@ export async function pollMailboxDigestJob(
     }
     if (!isCurrent()) return { ok: true, queuedCount };
 
-    if (listing.uidValidity !== currentUidValidity) {
+    if (validityChanged) {
       // UIDVALIDITY changed: re-seed cursor to the new validity's current highest UID
       // without flooding old inbox mail; previously ingested items remain deduped by Message-ID.
       const newHighWater = listing.messages.reduce((max, msg) => (msg.uid > max ? msg.uid : max), 0);
