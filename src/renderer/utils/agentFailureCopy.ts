@@ -6,6 +6,7 @@ import { AgentFailureCode, inferAgentFailureCode, isAgentFailureCode } from '@sh
 import { getSystemPromptHint, withAutomationPromptTimeoutHint } from '@shared/i18n/sessionTaskSlot';
 import { languages, type Translations } from '../i18n';
 import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
+import { stripPairedEmphasis } from './stripPairedEmphasis';
 import { containsCjk } from '@shared/containsCjk';
 
 /** The translation table requires a copy entry for every AgentFailureCode. */
@@ -85,7 +86,8 @@ export function backgroundTaskFailureCopy(task: Task, t: Translations): string |
   }
   const shellCopy = shellBackgroundTaskFailureCopy(task, t.backgroundPanel);
   if (shellCopy || isShellBackgroundTask(task)) return shellCopy;
-  return agentFailureCopy(isAgentFailureCode(task.failure?.reason) ? task.failure.reason : undefined, t, task.failure?.message || task.summary);
+  const reason = task.failure?.message || (task.summary && stripPairedEmphasis(task.summary));
+  return agentFailureCopy(isAgentFailureCode(task.failure?.reason) ? task.failure.reason : undefined, t, reason);
 }
 
 export function deleteIncompleteFileNames(paths?: readonly string[]): string | undefined {
