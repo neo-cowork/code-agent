@@ -13,6 +13,8 @@ import type { WorkspacePreviewItem } from '@shared/contract';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
 import { humanContextLabel } from '../../utils/overviewLabels';
 import { resolveFileUrl } from '../../utils/resolveFileUrl';
+import { useI18n } from '../../hooks/useI18n';
+import { toolScreenshotDisplayName } from '../../utils/toolScreenshotLabel';
 
 function resolveArtifactPath(path: string, workingDirectory?: string | null): string {
   const trimmed = path.trim();
@@ -84,8 +86,11 @@ const ArtifactThumb = ({
   onOpenPreview?: (item: WorkspacePreviewItem) => void;
   onOpenFile?: (path: string) => void;
 }) => {
+  const { t, language } = useI18n();
   const [imageFailed, setImageFailed] = useState(false);
-  const name = humanContextLabel(item.label || previewItem?.title, unnamedLabel);
+  const rawName = item.label || previewItem?.title;
+  const screenshotLabel = toolScreenshotDisplayName(rawName || filePath || undefined, t.deliveryExperience, language);
+  const name = screenshotLabel ?? humanContextLabel(rawName, unnamedLabel);
   const size = previewItem?.file?.size;
   const showImage = previewItem?.kind === 'image' && Boolean(filePath) && !imageFailed;
 
@@ -123,7 +128,7 @@ const ArtifactThumb = ({
           className="h-7 w-10 shrink-0 rounded object-cover"
         />
       ) : (
-        artifactThumbIcon(name)
+        artifactThumbIcon(rawName || filePath || name)
       )}
       <span className="min-w-0">
         <span className="block truncate text-xs text-zinc-200">{name}</span>
@@ -151,7 +156,7 @@ const ArtifactThumb = ({
       type="button"
       data-testid="overview-artifact-thumb"
       onClick={handleClick}
-      title={formatDisplayPath(filePath || name)}
+      title={screenshotLabel ?? formatDisplayPath(filePath || name)}
       className="flex min-w-0 items-center gap-2 rounded-lg bg-surface-subtle py-1.5 pl-1.5 pr-2.5 text-left transition-colors hover:bg-surface-hover"
     >
       {content}

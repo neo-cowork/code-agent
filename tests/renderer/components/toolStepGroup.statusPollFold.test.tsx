@@ -39,6 +39,37 @@ function cardCount(html: string): number {
 }
 
 describe('ToolStepGroup repeated task_status presentation', () => {
+  it.each([
+    ['zh', '查看后台任务进度', '派发了 1 次代理任务', '；', '已查看 2 次', '已完成'],
+    ['en', 'Checked background task progress', 'Dispatched 1 agent task', '; ', 'checked 2 times', 'Completed'],
+  ])('counts only dispatches in the %s group header and accounts for all expanded checks', (
+    locale, check, dispatch, separator, repeated, completed,
+  ) => {
+    language.value = locale;
+    try {
+      const queries = [statusNode(), statusNode(), statusNode('completed')];
+      const dispatched = statusNode();
+      dispatched.toolCall = {
+        id: 'dispatch', name: 'delegate_task', args: { description: 'Weekly report' },
+        success: true, result: 'Accepted',
+      };
+      const mixed = [dispatched, ...queries];
+      for (const [nodes, label] of [[queries, check], [mixed, dispatch + separator + check]] as const) {
+        const collapsed = renderToStaticMarkup(<ToolStepGroup nodes={nodes} />);
+        expect(collapsed).toContain('aria-expanded="false"');
+        expect(collapsed.match(/data-testid="tool-group-head-label"[^>]*>([^<]*)<\/span>/)?.[1]).toBe(label);
+
+        const expanded = render(nodes, true);
+        expect(expanded).toContain('aria-expanded="true"');
+        expect(cardCount(expanded)).toBe(2);
+        expect(expanded).toContain(repeated);
+        expect(expanded).toContain(completed);
+      }
+    } finally {
+      language.value = 'zh';
+    }
+  });
+
   it('renders three identical results as one card with a 3 suffix, ignoring ids/timestamps', () => {
     const nodes = [statusNode(), statusNode(), statusNode()];
     const original = JSON.stringify(nodes);
