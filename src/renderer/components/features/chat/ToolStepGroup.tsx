@@ -226,13 +226,21 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       if (notRun) notRunNames.push(tc.name);
     }
     if (skippedBash && !byStatus.has('completed')) byStatus.set('completed', []);
+    const summarize = (names: string[], stepStatus: ToolStepStatus, notRun = false, skipped = 0) => {
+      const activityNames = names.filter(name => classifyToolName(name) !== 'taskStatus');
+      const query = names.find(name => classifyToolName(name) === 'taskStatus');
+      return [
+        humanizeToolGroupLabel(activityNames, t, stepStatus, notRun, skipped),
+        query ? humanizeToolStep(query, undefined, t, undefined, stepStatus, undefined, { notRun }) : '',
+      ].filter(Boolean).join(t.deliveryExperience.labelSeparator);
+    };
     return [
       ...Array.from(byStatus, ([stepStatus, names]) => {
-        if (stepStatus === 'completed') return humanizeToolGroupLabel(names, t, stepStatus, false, skippedBash);
-        if (stepStatus !== 'failed' || notRunNames.length === 0) return humanizeToolGroupLabel(names, t, stepStatus);
+        if (stepStatus === 'completed') return summarize(names, stepStatus, false, skippedBash);
+        if (stepStatus !== 'failed' || notRunNames.length === 0) return summarize(names, stepStatus);
         const rest = [...names];
         for (const name of notRunNames) rest.splice(rest.indexOf(name), 1);
-        return [humanizeToolGroupLabel(notRunNames, t, 'failed', true), humanizeToolGroupLabel(rest, t, 'failed')]
+        return [summarize(notRunNames, 'failed', true), summarize(rest, 'failed')]
           .filter(Boolean).join(t.deliveryExperience.labelSeparator);
       }),
       ...helperOutcomeLabels,
