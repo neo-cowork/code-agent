@@ -149,9 +149,27 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       const dataDir = path.join(tmpDir, 'phase-data');
       const outDir = path.join(tmpDir, 'evidence');
 
+      // Inspect the runner's spawn options before Node adds platform defaults.
+      // Keep the real stub and seed processes, and never log environment values.
+      const probe = path.join(tmpDir, 'observe-spawn.cjs');
+      fs.writeFileSync(probe, `
+        const cp = require('node:child_process');
+        const spawn = cp.spawn;
+        cp.spawn = (file, args, options) => {
+          if (args[0].endsWith('loopback-model-stub.mjs')) {
+            const env = options.env;
+            const keys = Object.keys(env).sort();
+            const forwarded = keys.filter(key => env[key] === process.env[key]);
+            require('node:fs').writeFileSync(__dirname + '/spawn.json', JSON.stringify({ keys, forwarded }));
+          }
+          return spawn(file, args, options);
+        };
+        require('node:module').syncBuiltinESMExports();
+      `);
       const proc = spawnSync(
         process.execPath,
         [
+          '--require', probe,
           path.join(repoRoot, RUNNER_REL),
           '--scenario',
           scenarioId,
@@ -170,9 +188,14 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
           '--out-dir',
           outDir,
         ],
-        { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 },
+        {
+          cwd: repoRoot, encoding: 'utf8', timeout: 60_000,
+          env: { ...process.env, SystemRoot: 'win-root', ComSpec: 'cmd.exe', PATHEXT: '.EXE;.CMD', PRIVATE_SENTINEL: 'excluded' },
+        },
       );
 
+      const allowed = ['ComSpec', 'PATH', 'PATHEXT', 'SystemRoot'];
+      expect(JSON.parse(fs.readFileSync(path.join(tmpDir, 'spawn.json'), 'utf8'))).toEqual({ keys: allowed, forwarded: allowed });
       expect(proc.status).toBe(1);
       const result = JSON.parse(fs.readFileSync(path.join(outDir, 'result.json'), 'utf8'));
       expect(result.scenario).toBe(scenarioId);

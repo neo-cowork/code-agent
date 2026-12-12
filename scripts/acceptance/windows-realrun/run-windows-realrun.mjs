@@ -167,7 +167,13 @@ async function startLoopbackStubChild(dataDir, outDir) {
     {
       cwd: repoRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { PATH: process.env.PATH },
+      // Keep Windows networking and command lookup available without inheriting credentials.
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        ComSpec: process.env.ComSpec,
+        PATHEXT: process.env.PATHEXT,
+      },
     },
   );
   let stdoutBuf = '';
