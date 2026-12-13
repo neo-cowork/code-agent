@@ -1617,8 +1617,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       });
 
       const agentLoop = createAgentLoop(config, (event) => {
-        // The route owns completion so the stored verdict can reach SSE first.
-        if (event.type === 'agent_complete') return;
+        // Loop failures can be recoverable (context overflow). Forward the error,
+        // but only the stored verdict may publish failed progress before completion.
+        if (event.type === 'agent_complete' || (event.type === 'task_progress' && event.data.phase === 'failed')) return;
         const emitted = runController.emitAgentEvent(event);
         runEventCollector.observe(event, emitted);
         if (event.type === 'tool_call_end') recordUnfinishedRmSettlementTargets(sessionId, runContext.runId, messages, event.data, runContext.cwd);

@@ -828,7 +828,7 @@ describe('createAgentRouter', () => {
       return await response.text();
     }
 
-    async function runStoredTurn(variant: 'failed' | 'completed' | 'cancelled' | 'runtime') {
+    async function runStoredTurn(variant: 'failed' | 'completed' | 'cancelled' | 'runtime', contextLimit = false) {
       await closeServer();
       const { getSessionManager } = await import('../../../src/host/services');
       const { resolveRunTerminalConclusion } = await import('../../../src/host/task/runTerminalConclusion');
@@ -850,8 +850,14 @@ describe('createAgentRouter', () => {
       try {
         return await runFailingTurn('stored-' + variant, async (emit) => {
           emit({ type: 'task_progress', data: { turnId: 'first', phase: 'thinking' } });
-          emit({ type: 'task_progress', data: { turnId: 'last', phase: 'completed', step: '回复完成' } });
-          emit({ type: 'task_complete', data: { turnId: 'last', duration: 1, toolsUsed: ['Write'] } });
+          if (contextLimit) {
+            emit({ type: 'task_progress', data: { turnId: 'last', phase: 'generating' } });
+            emit({ type: 'error', data: { code: 'CONTEXT_LENGTH_EXCEEDED', terminal: false, message: '上下文超限' } });
+            emit({ type: 'task_progress', data: { turnId: 'last', phase: 'failed', step: '上下文超限' } });
+          } else {
+            emit({ type: 'task_progress', data: { turnId: 'last', phase: 'completed', step: '回复完成' } });
+            emit({ type: 'task_complete', data: { turnId: 'last', duration: 1, toolsUsed: ['Write'] } });
+          }
           if (variant === 'runtime') emit({ type: 'error', data: { code: 'RUN_FAILED', message: 'runtime failure' } });
           emit({ type: variant === 'cancelled' ? 'agent_cancelled' : 'agent_complete', data: null });
         }, vi.fn());
@@ -876,6 +882,19 @@ describe('createAgentRouter', () => {
       const raw = await runStoredTurn('completed');
       expect(raw).toContain('event: agent_complete');
       expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('recoverable context limit does not mark a delivered turn as failed', async () => {
+      const raw = await runStoredTurn('completed', true);
+      expect(collectSSEEvents(raw, 'error')).toMatchObject([{ code: 'CONTEXT_LENGTH_EXCEEDED', terminal: false }]);
+      expect(raw).toContain('event: agent_complete');
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('recoverable context limit leaves only the stored delivery failure on a failed turn', async () => {
+      const raw = await runStoredTurn('failed', true);
+      expect(failedProgress(raw)).toMatchObject([{ turnId: 'last', step: expect.stringMatching(/\S/) }]);
+      expect(failedProgress(raw)[0].step).not.toBe('上下文超限');
     });
 
     it('cancelled turn skips verdict failure', async () => {
