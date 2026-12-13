@@ -5,17 +5,12 @@ export const multiEditSchema: ToolSchema = {
   name: 'Edit',
   description: `Batch text replacements in one file.
 
-Read before the first Edit. A successful Edit updates the tracked version. Reuse the prior Read plus applied edits across follow-ups. Re-read on conflict or missing context.
+Read before the first Edit. Reuse that Read plus successful edits across turns. Re-read on conflict or missing context.
 
-How it works:
-- Each edit in the edits array works like Edit: old_text must match EXACTLY
-- Edits are applied sequentially — each edit operates on the result of the previous one
-- If any edit fails (text not found, ambiguous match), all changes are rolled back (no partial writes)
-- old_text values should reflect the ORIGINAL file content; but if earlier edits change a region, later edits must account for that
-
-Tips:
-- Order edits from bottom to top of the file to avoid line-shift issues
-- Each old_text must be unique in the content at the time it is applied (or use replace_all: true)`,
+- Each old_text must match EXACTLY and uniquely (unless replace_all: true).
+- Edits run in order. Match original text adjusted for earlier replacements.
+- Any failure rolls back the whole batch.
+- Work bottom to top to avoid line shifts.`,
   outputSchema: { type: 'string' },
   inputSchema: {
     type: 'object',

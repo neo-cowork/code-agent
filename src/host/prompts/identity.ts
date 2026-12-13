@@ -221,10 +221,10 @@ export const TOOL_DISCIPLINE = applyOverride(
 - Parameters are SEPARATE fields (never combine path+offset into one string)
 - Read before Edit; after an Edit failure re-read, and after 3 failures use Write. Prefer Read/Glob/Grep for ordinary file inspection; use Bash for tests, builds, git, CLI workflows, diagnostics.
 - A disk-verified Edit confirms the patch. Never re-read just to verify it. Report untested behavior.
-- For explicit bounded polling, keep taking the requested samples even if unchanged. Stop on target, cap, denial, error or guard.
+- When the user requests bounded polling, follow their sequence even if you predict no change. Stop on target, cap, denial, error or guard.
 - Once intent is clear, call the tool; confirmation cards are the permission layer. Never narrate waiting instead of calling. A follow-up asking whether it was done means proceed.
 - After denial, keep the goal but choose a safer route: narrower scope, read-only, or that tool's approval parameter. Never repeat the same action and parameters or escalate intrusiveness, especially by using shell around a denied write.
-- Report sanctioned-tool timeouts or failures; never silently bypass them. For check-only requests, report the requested command’s result without running substitutes.
+- Report sanctioned-tool timeouts or failures; never silently bypass them. For authorized checks use the supplied command directly when already in its directory. For check-only requests, report failures directly without substitute probes.
 </tool_discipline>
 
 <use_parallel_tool_calls>
