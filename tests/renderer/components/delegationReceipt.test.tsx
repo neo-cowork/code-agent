@@ -234,7 +234,7 @@ describe('expanded helper result observations', () => {
     const more = view.queryByRole('button', { name: /展开剩余/ });
     if (more) fireEvent.click(more);
     const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
-    expect(result?.textContent).not.toMatch(/一次|1 次|shell|未做任何改动|未修改|\*\*|`/);
+    expect(result?.textContent).not.toMatch(/一次|1 次|shell|Created file|工具返回|未做任何改动|未修改|\*\*|`/);
     expect(result?.textContent).toMatch(/三条中文摘要[\s\S]*邀请[\s\S]*导入[\s\S]*安全评审/);
     expect(result?.textContent).toContain('summary.md');
     if (output.includes('（新建）')) expect(result?.textContent).toContain('summary.md（新建）');

@@ -48,4 +48,16 @@ export const foregroundReports = [
     '修改的文件：仅 `summary.md`（新建）。README.md 只读取一次，未做任何改动，未执行任何 shell 命令。',
     'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_02862e1a-90c9-4a5e-ae29-3b1d5d275517\n- Pipeline ID: agent_coder_02862e1a-90c9-4a5e-ae29-3b1d5d275517\n- Cost: $0.0000',
   ].join('\n\n'),
+  [
+    'Agent [周报摘要] completed task:',
+    'Task: 在工作区 /workspace/docs 中完成一件事：',
+    '1. 用 Read 工具读取该目录下的 README.md —— 只读一次，不要重复读取，也不要再读其他文件。\n2. 基于 README.md 的内容，用 Write 工具在同一个目录写入 summary.md（完整路径：/workspace/docs/summary.md）—— 只写一次，不要反复改写。文件内容为中文，包含一个简短标题和恰好三条摘要要点。\n3. 返回结果时，把这三条中文摘要原样列出来（编号 1/2/3），并说明 summary.md 是否写入成功。',
+    '严格约束：全文只用一次 Read、一次 Write；不要运行 shell 命令；不要创建其他文件；如果 README.md 不存在，直接报告缺失，不要凭空编造内容，也不要新建 README.md。',
+    'Result:',
+    '\n已完成，全程仅一次 Read、一次 Write，未运行任何 shell 命令，未创建其他文件。',
+    '**三条中文摘要（原样）：**',
+    '1. 周一已上线新的试用期上手（onboarding）流程，客户反馈设置环节比过去更清晰，但邀请流程仍让人困惑。\n2. 两处导入（import）失败问题已修复，相关监控仍在持续运行。\n3. 下周计划简化邀请流程，并在安全评审通过后发布一份使用指南。',
+    '**写入状态：** summary.md 写入成功，路径 `/workspace/docs/summary.md`（工具返回确认：Created file，140 字符，含简短标题 + 恰好三条要点）。',
+    'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_6d0b367a-8d2a-4349-a1b9-6a7aea93e09b\n- Pipeline ID: agent_coder_6d0b367a-8d2a-4349-a1b9-6a7aea93e09b\n- Cost: $0.0000',
+  ].join('\n\n'),
 ];

@@ -104,19 +104,25 @@ function plainReportLine(line: string): string {
 // Only a complete read/write pair at the start of a structured report is
 // bookkeeping. A warning or explanation after the counts makes it substantive.
 function isCompletionPreamble(line: string): boolean {
-  const frame = /^已完成[:：「]\s*/.exec(line);
+  const frame = /^已完成[，,:：「]\s*(?:全程)?(?:仅|只)?/.exec(line);
   if (!frame) return false;
-  const [read, write, unchanged, ...extra] = line.slice(frame[0].length).replace(/(?:」[:：]?|。)$/, '').split(/[，、,]/);
+  const [read, write, ...constraints] = line.slice(frame[0].length)
+    .replace(/(?:」[:：]?|。)$/, '').split(/[，、,]/).map(part => part.trim());
   const operation = /^(?:\s*[\w./-]+)?\s*(?:（(?:一|1)\s*次）|(?:一|1)\s*次)$/;
-  return !extra.length && /^读取?/.test(read) && operation.test(read.replace(/^读取?/, ''))
-    && /^写入?/.test(write ?? '') && operation.test(write.replace(/^写入?/, ''))
-    && (unchanged === undefined || /^未修改\s*[\w./-]+$/.test(unchanged));
+  const readOnce = /^(?:一|1)\s*次\s*Read$/i.test(read)
+    || (/^读取?/.test(read) && operation.test(read.replace(/^读取?/, '')));
+  const writeOnce = /^(?:一|1)\s*次\s*Write$/i.test(write)
+    || (/^写入?/.test(write) && operation.test(write.replace(/^写入?/, '')));
+  return readOnce && writeOnce && constraints.every(part =>
+    /^未(?:修改\s*[\w./-]+|(?:运行|执行)任何 shell 命令|创建其他文件)$/i.test(part));
 }
 
 function stripFileReceipt(line: string): string {
-  if (!/^(?:修改的文件|变更文件|写入路径)[:：]/.test(line)) return line;
+  if (!/^(?:修改的文件|变更文件|写入路径|写入状态)[:：]/.test(line)) return line;
   // Keep the delivery sentence, including its filename and creation status.
-  return line.replace(/(。)\s*[\w./-]+\s*[仅只]读取?(?:一|1)次[，,]未做任何改动(?:[，,]未执行任何 shell 命令)?。$/, '$1');
+  return line
+    .replace(/(。)\s*[\w./-]+\s*[仅只]读取?(?:一|1)次[，,]未做任何改动(?:[，,]未执行任何 shell 命令)?。$/, '$1')
+    .replace(/（工具返回(?:确认)?[:： ]*Created file[，,]\s*\d+\s*(?:字符|chars?)(?:[，,]含(?:简短)?标题\s*\+\s*(?:恰好)?[一二三四五六七八九十\d]+条要点)?）(?=。?$)/i, '');
 }
 
 function readableHelperReport(text: string): string {
