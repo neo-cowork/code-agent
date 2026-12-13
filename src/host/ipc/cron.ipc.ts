@@ -342,6 +342,12 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const input = getCreateCronJobPayload(payload);
     const confirmation = getPreapprovalConfirmation(payload);
     const hasDraftRequest = isRecord(payload) && 'scheduleDraftRequest' in payload;
+    // Tool drafts have no user-editable handoff. Keep composer handoffs intact.
+    if (hasDraftRequest && input.metadata) {
+      input.metadata = { ...input.metadata };
+      delete input.metadata.handoffPrompt;
+      delete input.metadata.nextStage;
+    }
     const createJob = () => confirmation !== undefined || hasDraftRequest
       ? getCronService().createJob(input, confirmation ?? null)
       : getCronService().createJob(input);

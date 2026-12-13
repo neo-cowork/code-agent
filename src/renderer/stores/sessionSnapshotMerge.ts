@@ -1,5 +1,6 @@
 import type { ContentPart, Message } from '@shared/contract';
 import { hydrateToolCallResults } from '../utils/messageHydration';
+import { isPersistedStreamInterruptionMessage } from '../utils/streamInterruptionPresentation';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 
 /** 短前言（「好的。」）不能当成同一条流式草稿的前缀。 */
@@ -221,9 +222,12 @@ function mergeArrayPayloads(snapshotMessage: Message, liveMessage: Message): Par
 }
 
 function mergeAssistantPair(snapshotMessage: Message, liveMessage: Message): Message {
+  const adoptPersistedInterruptedId = !isStreamRecoveryMessage(snapshotMessage)
+    && isPersistedStreamInterruptionMessage(snapshotMessage);
   return {
     ...snapshotMessage,
     ...liveMessage,
+    ...(adoptPersistedInterruptedId ? { id: snapshotMessage.id } : {}),
     content: mergedContentOf(snapshotMessage, liveMessage),
     // live 草稿的时间戳是开轮时刻，落库那条是写入时刻；取晚的，轮次用时才覆盖到最终回复。
     timestamp: Math.max(snapshotMessage.timestamp, liveMessage.timestamp),
