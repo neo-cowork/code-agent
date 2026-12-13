@@ -8,7 +8,7 @@ import { isSecondaryPageActive } from '../../../utils/secondaryPageActive';
 import { hasFailedCurrentRequest } from '../../../utils/overviewRunHeader';
 import { useLiveBackgroundAgentCount } from '../../../hooks/useLiveBackgroundAgentCount';
 import React from 'react';
-import { Archive, ArchiveRestore, AudioLines, CheckSquare, ChevronRight, GitFork, Loader2, Pin, Square } from 'lucide-react';
+import { CircleAlert, Archive, ArchiveRestore, AudioLines, CheckSquare, ChevronRight, GitFork, Loader2, Pin, Square } from 'lucide-react';
 import type { SessionRuntimeSummary } from '@shared/ipc';
 import type { SessionAutomationSessionSummary } from '@shared/contract';
 import { GhostButton, IconButton } from '../../primitives';
@@ -29,6 +29,7 @@ import {
   findCronExecutionForSidebarSession,
   getSidebarCronRunStatusLabel,
   getSidebarCronTaskId,
+  usesCronCenterHistory,
 } from './sidebarCronRunFolding';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 import type { SidebarSessionActions } from './useSidebarSessionActions';
@@ -72,6 +73,7 @@ function getForkParentSessionId(session: SessionWithMeta): string | null {
 
 export interface SidebarSessionItemProps {
   session: SessionWithMeta;
+  overlapTarget?: 'latest' | 'activity';
   unreadSessionIds: Set<string>;
   automationSummariesBySessionId: Record<string, SessionAutomationSessionSummary>;
   /** cron/heartbeat 任务 id → { runCount, latestSessionId }；由 Sidebar.tsx 计算。 */
@@ -111,7 +113,7 @@ export interface SidebarSessionItemProps {
 }
 
 /** SidebarSessionItem 除 `session` 外的共享 props，供 SidebarProjectGroup 按会话批量透传。 */
-export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'session'>;
+export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'session' | 'overlapTarget'>;
 
 /**
  * 单条会话行（Codex 风极简版）：默认只显「标题 + 右侧时间」，运行中显 spinner，
@@ -122,6 +124,7 @@ export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'sessi
  */
 export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   session,
+  overlapTarget,
   unreadSessionIds,
   currentSessionId,
   cronRunAggregatesByTaskId,
@@ -152,7 +155,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const { t, language } = useI18n();
   const s = t.sidebarSession;
   const projectCopy = t.sidebarProject;
-  const cronTaskId = getSidebarCronTaskId(session);
+  const cronTaskId = usesCronCenterHistory(session) ? undefined : getSidebarCronTaskId(session);
   const cronExecution = useCronStore((state) => findCronExecutionForSidebarSession(session, state));
   const isUnread = unreadSessionIds.has(session.id);
   // 二级页（Spaces/能力中心/设置等）盖住会话区时，旧会话行不再高亮；选一个布尔避免无谓重渲染。
@@ -193,9 +196,6 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const showQueue = position && !isRunning && status.kind !== 'approval';
   const takeover = status.outcomeKey === 'waiting-user-action';
   // 定时运行的终态标签（完成 / 需处理 / 未完成 / 未运行）挂在标题下方的状态行，不进行尾：
-  // 侧栏定宽 240，前缀 + 任务名 + 标签 + 运行历史开关放不进同一行（英文界面任务名只剩首字片段）；
-  // 行尾右侧 33px 又是 hover 归档操作层的位置，标签留在行尾会被它压住右缘。
-  // 换行后标题行与普通会话行同宽，归档层与状态行各在一侧，互不遮挡。
   const cronRunStatusLabel = !isRenaming && !isRunning
     ? getSidebarCronRunStatusLabel({ status, cronExecution, language })
     : undefined;
@@ -228,6 +228,28 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const forkParentSessionId = getForkParentSessionId(session);
   const cronRunAggregate = cronTaskId ? cronRunAggregatesByTaskId?.[cronTaskId] : undefined;
   const latestRunTime = formatLocalDateTime(latestActivityAt, language);
+  if (overlapTarget === 'activity') {
+    const waiting = status.kind === 'approval';
+    const label = s.earlierRun
+      .replace('{time}', formatLocalDateTime(session.createdAt, language))
+      .replace('{status}', () => waiting ? waitingText : t.sidebarFilters.running)
+      .replace('{title}', () => displayTitle);
+    return (
+      <IconButton
+        variant="ghost"
+        size="sm"
+        className="shrink-0"
+        data-session-id={session.id}
+        data-testid={`sidebar-session-${session.id}`}
+        aria-label={label}
+        title={label}
+        onClick={() => handleSelectSession(session.id)}
+        icon={waiting
+          ? <CircleAlert className="text-badge-warning" />
+          : <Loader2 data-testid="session-active-dot" className="animate-spin text-badge-success" />}
+      />
+    );
+  }
   const cronRunsToggleLabel = cronRunsExpanded
     ? projectCopy.cronRunsCollapseWithLatestTime.replace('{time}', latestRunTime)
     : projectCopy.cronRunsExpandWithLatestTime.replace('{time}', latestRunTime);
@@ -286,7 +308,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
       key={session.id}
       onClick={() => handleSelectSession(session.id)}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault();
           void handleSelectSession(session.id);
         }
@@ -299,7 +321,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
       data-session-id={session.id}
       data-testid={`sidebar-session-${session.id}`}
       title={formatDateTime(latestActivityAt, language)}
-      className={`group relative pl-0 pr-1.5 py-1.5 rounded-lg cursor-pointer transition-colors duration-150 ${isSelected && !multiSelectMode ? 'bg-zinc-700/60' : isChecked ? 'bg-blue-500/10 border border-badge-info/20' : 'hover:bg-zinc-800'}`}
+      className={`group relative min-w-0 flex-1 pl-0 pr-1.5 py-1.5 rounded-lg cursor-pointer transition-colors duration-150 ${isSelected && !multiSelectMode ? 'bg-zinc-700/60' : isChecked ? 'bg-blue-500/10 border border-badge-info/20' : 'hover:bg-zinc-800'}`}
     >
       <div className="flex items-center gap-2">
         {/* 多选 Checkbox */}
@@ -307,10 +329,10 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
           isChecked ? <CheckSquare className="w-4 h-4 text-badge-info shrink-0" /> : <Square className="w-4 h-4 text-zinc-500 shrink-0" />
         )}
 
-        {/* 前导槽：宽度恒定 16px，有没有置顶标记标题左缘都不动
+        {/* 前导槽：重叠运行时由行首活动按钮占位，其余宽度恒定 16px，有没有置顶标记标题左缘都不动
             （此前置顶 12px / 未读 6px / 无标记 0px 三档，标题左缘跟着漂移）。
             未读点已挪到行尾状态列。 */}
-        {!multiSelectMode && (
+        {!multiSelectMode && (overlapTarget !== 'latest' || isPinned) && (
           <span className="w-4 shrink-0 flex items-center justify-center">
             {isPinned && <Pin className="w-3 h-3 text-badge-warning -rotate-45" />}
           </span>
@@ -388,62 +410,53 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
             代价说清楚：分叉/语音会话正在运行或需关注时，这一刻只显示状态，身份标记等状态清了再回来。
             分叉标记点击跳回父会话；hover 动作簇上来时本槽让位。 */}
         {!isRenaming && (
-          <span className="w-4 shrink-0 flex items-center justify-center transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0">
-            {surfaceExecutionSession ? (
-              <SurfaceExecutionRunStatus session={surfaceExecutionSession} />
-            ) : isRunning ? (
-              <Loader2 data-testid="session-active-dot" className="w-3 h-3 text-badge-success/80 animate-spin" aria-label={localizedStatusLabel} />
-            ) : attentionDotClass ? (
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} aria-label={localizedStatusLabel} />
-            ) : isUnread && !multiSelectMode ? (
-              <span className="w-1.5 h-1.5 rounded-full bg-mark-accent shrink-0" aria-label={s.unread} />
-            ) : forkParentSessionId && !multiSelectMode ? (
-              <button /* ds-allow:button: 侧栏最右状态轴上的分叉身份小图标，Button primitive 动作按钮形状不适配列表行 */
-                type="button"
-                data-testid="fork-lineage-marker"
-                aria-label={s.forkedFrom.replace('{sessionId}', forkParentSessionId)}
-                title={s.openForkParent.replace('{sessionId}', forkParentSessionId)}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleSelectSession(forkParentSessionId);
-                }}
-                className="shrink-0 rounded p-0.5 text-badge-accent transition-colors hover:bg-violet-500/15 hover:text-badge-accent focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-violet-400"
-              >
-                <GitFork className="h-3.5 w-3.5" />
-              </button>
-            ) : hadLiveVoice ? (
-              <AudioLines
-                className="h-3.5 w-3.5 shrink-0 text-zinc-500"
-                aria-label={s.liveVoiceSession}
-                data-testid="session-live-voice-badge"
+          <span className="flex h-5 w-4 shrink-0 items-center justify-center">
+            <span className={multiSelectMode ? 'flex' : 'flex group-hover:hidden group-focus-visible:hidden group-has-[[data-archive]:focus-visible]:hidden'}>
+              {surfaceExecutionSession ? (
+                <SurfaceExecutionRunStatus session={surfaceExecutionSession} />
+              ) : isRunning ? (
+                <Loader2 data-testid="session-active-dot" className="w-3 h-3 text-badge-success/80 animate-spin" aria-label={localizedStatusLabel} />
+              ) : attentionDotClass ? (
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} aria-label={localizedStatusLabel} />
+              ) : isUnread && !multiSelectMode ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-mark-accent shrink-0" aria-label={s.unread} />
+              ) : forkParentSessionId && !multiSelectMode ? (
+                <button /* ds-allow:button: 侧栏最右状态轴上的分叉身份小图标，Button primitive 动作按钮形状不适配列表行 */
+                  type="button"
+                  data-testid="fork-lineage-marker"
+                  aria-label={s.forkedFrom.replace('{sessionId}', forkParentSessionId)}
+                  title={s.openForkParent.replace('{sessionId}', forkParentSessionId)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void handleSelectSession(forkParentSessionId);
+                  }}
+                  className="shrink-0 rounded p-0.5 text-badge-accent transition-colors hover:bg-violet-500/15 hover:text-badge-accent focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-violet-400"
+                >
+                  <GitFork className="h-3.5 w-3.5" />
+                </button>
+              ) : hadLiveVoice ? (
+                <AudioLines
+                  className="h-3.5 w-3.5 shrink-0 text-zinc-500"
+                  aria-label={s.liveVoiceSession}
+                  data-testid="session-live-voice-badge"
+                />
+              ) : null}
+            </span>
+            {!multiSelectMode && (
+              <IconButton
+                data-archive=""
+                className={`hidden! shrink-0 group-hover:inline-flex! group-focus-visible:inline-flex! focus-visible:inline-flex! ${isSelected ? "hover:bg-transparent!" : "group-hover:bg-zinc-800!"}`}
+                icon={session.isArchived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                aria-label={`${session.isArchived ? s.unarchiveSession : s.archiveSession} ${displayTitle}`}
+                onClick={(e) => handleArchiveSession(session.id, !!session.isArchived, e)}
+                variant="ghost"
+                size="sm"
+                title={session.isArchived ? s.unarchive : s.archive}
               />
-            ) : null}
+            )}
           </span>
         )}
       </div>
-
-      {/* Hover 动作簇：只留归档（2026-07-29 侧栏项目区 redesign，对齐 Codex 极简行）。
-          Replay / 产物入口仍在右键菜单与项目 ⋯ 菜单，不删功能只删行内图标。
-          显隐用 group-focus-visible 而非 group-focus-within（2026-07-26 打磨批 D D3）：
-          鼠标点击按钮后 Chrome 会留下 :focus（但不标 :focus-visible），focus-within
-          因此粘滞——鼠标移开后动作簇仍常驻；键盘 Tab 聚焦照样命中 focus-visible，
-          可及性不受损。
-          对齐返工二（2026-08-02 真侧栏 Chromium 几何）：状态点/徽章圆心距行右缘 14px；
-          归档 svg 圆心距动作簇右缘 11px（IconButton p-1 + 14px 图标半径）。
-          所以簇右侧留 3px，3 + 11 = 14，让图标圆心与状态轴心对心；
-          top-1/2 + -translate-y-1/2 独立保证图标继续沿行内竖向居中。 */}
-      {!multiSelectMode && !isRenaming && (
-        <div className="absolute right-[3px] top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 rounded-md bg-zinc-800 pl-2 shadow-[-8px_0_8px_-4px_rgba(24,24,27,0.95)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
-          <IconButton
-            icon={session.isArchived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
-            aria-label={`${session.isArchived ? s.unarchiveSession : s.archiveSession} ${displayTitle}`}
-            onClick={(e) => handleArchiveSession(session.id, !!session.isArchived, e)}
-            variant="ghost"
-            size="sm"
-            title={session.isArchived ? s.unarchive : s.archive}
-          />
-        </div>
-      )}
 
       {/* 搜索命中列表（仅搜索态展开） */}
       {!isRenaming && messageSearchHitGroup && (

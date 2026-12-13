@@ -167,3 +167,29 @@ outcome: not_done
     expect.objectContaining({ title, body, type: 'task_complete', delivery: 'dry_run' }),
   ]);
 });
+
+// Adapted from morning triage run 0960a843, with the calendar unavailable in two different ways.
+it.each([
+  {
+    title: '任务完成 - [定时] 晨间分诊',
+    ending: '日历和提醒事项还没连接，可在能力中心的连接器里开启。',
+  },
+  {
+    title: '任务未完成 - [定时] 晨间分诊',
+    ending: '未读取：日历。日历已连接，但这次读取失败，没能确认日程变动。\noutcome: not_done',
+  },
+])('delivers $title from the morning triage reply', async ({ title, ending }) => {
+  await setLocale('zh');
+  const reply = `<cron_summary>
+urgency: must_today
+结果摘要：邮箱已连接并读取完成，共 13 封未读。今早最要紧的是 1 条：云桥合同要你今天 18:00 前本人回信确认签署时间。
+另有 4 条可以稍后处理，4 条只需知道。即时消息按默认设置未读取。${ending}
+</cron_summary>`;
+  const result = normalizers.buildCronAgentActionResult(
+    { agentType: 'default', prompt: '晨间分诊，有什么用什么。' }, undefined, 'result-session', reply, false,
+  );
+  notify.notifyCronAgentExecution({ ...definition, name: '晨间分诊' }, completedRun(result), new notify.CronFailureNoticeGate());
+  expect(sink.getRecentNotifications()).toEqual([
+    expect.objectContaining({ title, type: 'task_complete', delivery: 'dry_run' }),
+  ]);
+});

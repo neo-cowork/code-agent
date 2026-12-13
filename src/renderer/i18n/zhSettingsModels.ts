@@ -564,8 +564,6 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       title: 'MCP',
       description: '配置 Agent 可调用的外部工具服务器。运行状态和桥接诊断收在下方，不占主要设置流。',
       focusPromptPrefix: '来自会话页：正在处理 ',
-      focusPromptKindMcp: 'MCP',
-      focusPromptKindConnector: '连接器',
       closeFocusPrompt: '关闭提示',
       grid: {
         title: '服务概览',
