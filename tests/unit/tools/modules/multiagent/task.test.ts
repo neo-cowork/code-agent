@@ -318,6 +318,7 @@ describe('Task five-link gates', () => {
 
 it.each([
   '先向我提问确认语气，再写通知。',
+  '请向用户提一个问题：「通知要正式还是随意？」等用户回答后再写。',
   '问我为什么登录 401。',
   'Use the AskUserQuestion tool to confirm the tone, then draft.',
   'Call the ask_user_question tool with two options, then draft.',
