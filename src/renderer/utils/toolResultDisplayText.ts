@@ -112,13 +112,14 @@ function isCompletionPreamble(line: string): boolean {
   // Validate each complete clause, including optional filenames, rather than
   // assuming a particular word order for the tool name and count.
   const counted = (part: string, verb: RegExp) => {
-    if (!verb.test(part)) return false;
-    const remainder = part.replace(verb, '').replace(/[`"']?[\w./-]+\.\w+[`"']?/g, '');
-    return /^\s*(?:（(?:一|1)\s*次）|(?:一|1)\s*次)\s*$/.test(remainder);
+    const words = part.replace(/[`"']?[\w./-]+\.\w+[`"']?/g, '').replace(/\s+/g, '');
+    const count = /（[一1]次）|[一1]次/;
+    return count.test(words) && verb.test(words.replace(count, ''));
   };
-  return counted(read, /^(?:读取?|Read)了?|\bRead$/i)
-    && counted(write.replace(/^(?:并且?|然后|再)\s*/, ''), /^(?:写入?|Write)了?|\bWrite$/i)
-    && constraints.every(part => /^未(?:修改\s*[\w./-]+|(?:运行|执行)任何 shell 命令|创建其他文件)$/i.test(part));
+  return counted(read, /^(?:仅|只)?(?:读取?|Read)了?$/i)
+    && counted(write, /^(?:并且?|然后|再)?(?:仅|只)?(?:写入?|Write)了?$/i)
+    && constraints.every(part =>
+      /^未(?:修改\s*[\w./-]+|(?:运行|执行)任何 shell 命令|(?:创建|改动|修改)其他文件)$/i.test(part));
 }
 
 function stripFileReceipt(line: string): string {
