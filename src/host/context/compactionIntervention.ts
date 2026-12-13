@@ -52,6 +52,29 @@ export function pinnedPlainTextSurvivors(
 }
 
 /**
+ * Messages that must come back verbatim right after the compaction marker:
+ * pinned plain text, plus the latest user instruction when the compacted span
+ * had to cross it (a single prompt driving many tool rounds).
+ */
+export function compactionSurvivors(
+  messages: readonly Message[],
+  boundary: number,
+  interventions: ContextInterventionSnapshot,
+): Message[] {
+  const survivors = pinnedPlainTextSurvivors(messages, boundary, interventions);
+  let latestUserIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') { latestUserIndex = index; break; }
+  }
+  if (latestUserIndex < 0 || latestUserIndex >= boundary) return survivors;
+  const latestUser = messages[latestUserIndex];
+  if (interventions.excluded.includes(latestUser.id) || survivors.some((m) => m.id === latestUser.id)) {
+    return survivors;
+  }
+  return messages.slice(0, boundary).filter((m) => m === latestUser || survivors.includes(m));
+}
+
+/**
  * Swap placeholder copies back to the original messages, then keep pinned
  * plain-text survivors immediately after the leading compaction message.
  */
@@ -63,7 +86,7 @@ export function commitCompactedMessagesKeepingPinned(
 ): Message[] {
   const byId = new Map(originalMessages.map((message) => [message.id, message]));
   const restored = newMessages.map((message) => byId.get(message.id) ?? message);
-  const survivors = pinnedPlainTextSurvivors(originalMessages, compactedMessageCount, interventions)
+  const survivors = compactionSurvivors(originalMessages, compactedMessageCount, interventions)
     .filter((message) => !restored.some((kept) => kept.id === message.id));
   if (survivors.length === 0) return restored;
   if (restored.length === 0) return survivors.slice();
