@@ -83,7 +83,7 @@ const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
 const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
 const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
-/** The only words that can end a spaced bare path, matched case-insensitively (see `startsConnectorClause`). */
+/** Potential clause boundaries within a path segment. */
 const PATH_CLAUSE_CONNECTOR_RE = /^(?:and|then|or|plus|please|also|并|然后|和|再)/iu;
 /** Starts lowercase, or with CJK text (which has no Capitalized form). */
 const PROSE_WORD_START_RE = /^[\p{Ll}\u3400-\u9fff\uf900-\ufaff]/u;
@@ -113,81 +113,69 @@ function readPathWord(input: string, start: number): string {
 }
 
 /**
- * The single word-level boundary of a spaced bare path: a connector ends the path when the
- * word after it starts lowercase (`and edit src/main.ts`, `AND edit …`) or when nothing but
- * another path follows it. A word directly followed by a separator (Demo and family/)
- * or a Capitalized next word keeps the connector inside a folder name
- * (`Research and Development`, `Plan then Review Notes`). Chinese is not space-delimited, so
- * a CJK connector may be glued to its next word (`并编辑`).
+ * Scan one segment before deciding which spaces belong to it. A separator confirms
+ * a directory. Without one, only a file extension confirms a spaced basename.
  */
-function startsConnectorClause(input: string, wordStart: number): boolean {
-  const word = readPathWord(input, wordStart);
-  const connector = PATH_CLAUSE_CONNECTOR_RE.exec(word)?.[0];
-  if (!connector) return false;
-  const glued = word.slice(connector.length);
-  if (glued) return CJK_CHAR_RE.test(connector) && PROSE_WORD_START_RE.test(glued);
-  const after = wordStart + word.length;
-  if (after >= input.length) return true;
-  if (input[after] !== ' ') return false;
-  if (isTitlePathPrefixAt(input.slice(after + 1))) return true;
-  const next = readPathWord(input, after + 1);
-  const separator = input[after + 1 + next.length];
-  if (separator === '/' || separator === '\\') return false;
-  return PROSE_WORD_START_RE.test(next);
-}
-
-/**
- * A single unescaped space continues a bare path by default (`Demo Person`, `Accounts to be
- * reviewed`). It ends the path only before a connector clause, Chinese prose particles,
- * another path, or text that cannot be part of a path (a second space, punctuation, the end).
- */
-function continuesPathAfterSpace(input: string, spaceIndex: number): boolean {
-  const wordStart = spaceIndex + 1;
-  if (isTitlePathPrefixAt(input.slice(wordStart))) return false;
-  const word = readPathWord(input, wordStart);
-  return word !== '' && !SPACED_PROSE_TOKEN_START_RE.test(word) && !startsConnectorClause(input, wordStart);
-}
-
-/** Consume a bare path body, including single-space continuations. */
-function consumeBarePathBody(input: string, prefix: string): string {
-  let end = 0;
-  let segmentStart = 0;
-  // A space is tentative until a separator confirms a directory or an extension confirms a file.
+function scanTitleSegment(input: string, start: number, prefix: string): number {
+  const identity = start === 0 && (prefix === '/Users/' || prefix === '/home/' || prefix === '/Volumes/');
   let firstSpace: number | undefined;
+  let clause: number | undefined;
+  let wordStart = start;
+  let end = start;
   while (end < input.length) {
     const char = input[end];
-    if (!char) break;
-
-    if (char === ' ') {
-      if (input[end - 1] !== '\\') {
-        // Only the word before this space matters, so each space costs one word, not the whole segment.
-        const wordStart = Math.max(segmentStart, input.lastIndexOf(' ', end - 1) + 1);
-        if (FILE_EXTENSION_END_RE.test(input.slice(wordStart, end))) break;
-        // A CJK connector glued onto the path word (`project并编辑 src/main.ts`) is the next word too.
-        let cjkStart = end;
-        while (cjkStart > wordStart && CJK_CHAR_RE.test(input[cjkStart - 1] ?? '')) cjkStart -= 1;
-        if (cjkStart > wordStart && cjkStart < end && startsConnectorClause(input, cjkStart)) break;
-        if (!continuesPathAfterSpace(input, end)) break;
-        // A mount itself can be a list item (/Volumes/Team Drive /Users/...).
-        const mountWord = prefix === '/Volumes/' && segmentStart === 0 && /^\p{Lu}/u.test(input.slice(end + 1));
-        if (!mountWord) firstSpace ??= end;
-      }
-      end += 1;
+    if (char === '\\' && input[end + 1] === ' ') {
+      end += 2;
       continue;
     }
-
-    if (!isBarePathTokenChar(char)) break;
-    if ((char === '和' || char === '与') && isTitlePathPrefixAt(input.slice(end + 1))) break;
-    if ((char === '/' || char === '\\') && input[end + 1] !== ' ') {
-      segmentStart = end + 1;
-      firstSpace = undefined;
+    if (char === '/' || char === '\\') {
+      // Account and mount names can contain entire phrases. Deeper in a path,
+      // preserve comparisons with relative paths ("project and docs/notes.md").
+      // A named pair such as "Research and development/" stays a directory.
+      if (clause !== undefined && !identity) {
+        const namedPair = /^\p{Lu}/u.test(input.slice(start, clause)) && /^ and [^ ]+$/i.test(input.slice(clause, end));
+        if (!namedPair) return firstSpace ?? clause;
+      }
+      return end;
     }
-    end += 1;
+    if (char === ' ') {
+      const word = input.slice(wordStart, end);
+      if (!word || FILE_EXTENSION_END_RE.test(word)) break;
+      let cjkStart = word.length;
+      while (cjkStart > 0 && CJK_CHAR_RE.test(word[cjkStart - 1] ?? '')) cjkStart--;
+      if (cjkStart > 0 && PATH_CLAUSE_CONNECTOR_RE.test(word.slice(cjkStart))) break;
+
+      const nextStart = end + 1;
+      if (isTitlePathPrefixAt(input.slice(nextStart))) break;
+      const next = readPathWord(input, nextStart);
+      if (!next || SPACED_PROSE_TOKEN_START_RE.test(next)) break;
+      const connector = PATH_CLAUSE_CONNECTOR_RE.exec(next)?.[0];
+      if (connector && CJK_CHAR_RE.test(connector)) break;
+      if (connector === next && input[nextStart + next.length] === ' ') {
+        const following = input.slice(nextStart + next.length + 1);
+        if (isTitlePathPrefixAt(following)) break;
+        if (PROSE_WORD_START_RE.test(following)) clause ??= end;
+      }
+      // Keep a title-cased mount together in a list even without a trailing slash.
+      if (!(identity && prefix === '/Volumes/' && /^\p{Lu}/u.test(next))) firstSpace ??= end;
+      wordStart = nextStart;
+    } else if (!char || !isBarePathTokenChar(char) ||
+      ((char === '和' || char === '与') && isTitlePathPrefixAt(input.slice(end + 1)))) {
+      break;
+    }
+    end++;
   }
-  const body = input.slice(0, end);
-  if (firstSpace === undefined) return body;
-  const filename = body.slice(segmentStart).replace(/[\u3400-\u9fff\uf900-\ufaff.]+$/u, '');
-  return FILE_EXTENSION_END_RE.test(filename) ? body : body.slice(0, firstSpace);
+  if (firstSpace === undefined) return end;
+  const filename = input.slice(start, end).replace(/[\u3400-\u9fff\uf900-\ufaff.]+$/u, '');
+  return clause === undefined && FILE_EXTENSION_END_RE.test(filename) ? end : firstSpace;
+}
+
+function consumeBarePathBody(input: string, prefix: string): string {
+  let end = scanTitleSegment(input, 0, prefix);
+  while (input[end] === '/' || input[end] === '\\') {
+    end = scanTitleSegment(input, end + 1, prefix);
+  }
+  return input.slice(0, end);
 }
 
 function trimBarePathMatch(raw: string, afterMatch = ''): string {
