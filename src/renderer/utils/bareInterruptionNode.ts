@@ -47,6 +47,13 @@ export function stoppedPartialText(msg: Message, all: Message[], content: string
   if (!visibleText || hasStreamRecoveryInSameTurn(msg, all, 'user', msg.metadata?.correlation?.turnId)) return null;
   // 停止后点「继续」：同一条源消息重跑出了正文，半截让位（直播与重载同一判据）。
   if (isStoppedPartialSuperseded(msg, all)) return null;
+  // Stop can persist the dispatch preview a second time after the tool
+  // message was sealed. Only the original owns the handoff lifecycle.
+  const turnId = msg.metadata?.correlation?.turnId;
+  if (turnId && all.some(other => other !== msg && other.role === 'assistant'
+    && other.metadata?.correlation?.turnId === turnId
+    && other.metadata.backgroundTaskPreannounce?.text === visibleText.trimStart()
+    && other.content.startsWith(other.metadata.backgroundTaskPreannounce.text))) return null;
   return visibleText;
 }
 

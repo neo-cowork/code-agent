@@ -17,7 +17,7 @@ afterEach(cleanup);
 function snapshot(name: string, content: string): StreamRecoverySnapshot {
   return {
     sessionId: 's', turnId: 't', content, reasoning: '', timestamp: 3,
-    toolCalls: [{ id: 'call', name, arguments: '' }],
+    toolCalls: [{ id: 'call', name, arguments: name === 'delegate_task' ? '{"title":"网页摘要"}' : '' }],
     estimatedTokens: 0, isFinal: false, streamStatus: 'incomplete', stableForExecution: false,
     incompleteToolCallIds: ['call'], interruptionReason: 'user',
   };
@@ -53,9 +53,25 @@ it.each([true, false])('keeps cancelled delegate_task outside folded ListDirecto
   }], snapshot('delegate_task', ''), live));
   const row = screen.getByTestId('tool-call-row-delegate_task');
   expect(row.textContent).toContain(cancelled);
+  expect(row.textContent).not.toContain('未成功');
+  if (!live) expect(row.textContent).toContain('网页摘要');
   expect(screen.queryByTestId('tool-call-row-ListDirectory')).toBeNull();
   const group = screen.getByTestId('tool-group-head-label');
   expect(group.textContent).toContain('查看了当前工作目录');
   expect(group.closest('button')?.getAttribute('aria-expanded')).toBe('false');
   expect(group.closest('button')?.parentElement?.contains(row)).toBe(false);
+});
+
+it('does not replay a sealed handoff preview in the Stop partial', () => {
+  const text = '我先把这项任务交给后台执行，完成后回到这里交付结果。';
+  const correlation = { turnId: 't' };
+  const { turns } = projectTurns([user, {
+    id: 'sealed', role: 'assistant', content: text, timestamp: 2,
+    metadata: { correlation, backgroundTaskPreannounce: { text, toolCallId: 'call' } },
+    toolCalls: [{ id: 'call', name: 'delegate_task', arguments: {} }],
+  }, {
+    id: 'stop', role: 'assistant', content: '\n\n\n' + text + '\n\n[cancelled]', timestamp: 3,
+    metadata: { correlation },
+  }], 's', false);
+  expect(turns[0].nodes.filter(n => n.type === 'assistant_text').map(n => n.messageId)).toEqual(['sealed']);
 });
