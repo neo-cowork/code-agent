@@ -162,7 +162,8 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
   const recentCronExecutions = useCronStore((state) => state.recentExecutions);
   const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
   const IconComponent = group.isUncategorized ? MessageSquareText : Folder;
-  const projectMeta = group.projectId ? projectMetaById[group.projectId] : undefined;
+  const groupProjectId = group.projectId;
+  const projectMeta = groupProjectId ? projectMetaById[groupProjectId] : undefined;
   const newSessionDirectory = group.projectId ? projectMeta?.primaryPath : group.path;
   const summary = buildSidebarProjectSummary({
     group,
@@ -413,16 +414,16 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
         )}
       </div>
       )}
-      {!hideHeader && summary.folderMissing && group.projectId && (
+      {!hideHeader && summary.folderMissing && groupProjectId && (
         <SidebarMissingFolder
-          projectId={group.projectId}
+          projectId={groupProjectId}
           onRestore={(primaryPath) => {
-            const id = group.projectId!;
+            const id = groupProjectId;
             setProjectMetaById(current => ({
               ...current, [id]: { ...current[id], primaryPath, folderMissing: false },
             }));
           }}
-          onArchive={async () => { await handleSetSidebarProjectStatus(group.projectId!, 'archived'); }}
+          onArchive={async () => { await handleSetSidebarProjectStatus(groupProjectId, 'archived'); }}
         />
       )}
       {detailsExpanded && !group.isUncategorized && (
@@ -478,14 +479,14 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
             await createWorkspaceChat(group.key, newSessionDirectory, group.projectId);
             setProjectDrawerKey(null);
           }}
-          onRenameProject={group.projectId
-            ? async (name) => { await handleRenameSidebarProject(group.projectId!, name); }
+          onRenameProject={groupProjectId
+            ? async (name) => { await handleRenameSidebarProject(groupProjectId, name); }
             : undefined}
-          onSetProjectDescription={group.projectId
-            ? async (description) => { await handleSetSidebarProjectDescription(group.projectId!, description); }
+          onSetProjectDescription={groupProjectId
+            ? async (description) => { await handleSetSidebarProjectDescription(groupProjectId, description); }
             : undefined}
-          onSetProjectStatus={group.projectId
-            ? async (status) => { await handleSetSidebarProjectStatus(group.projectId!, status); }
+          onSetProjectStatus={groupProjectId
+            ? async (status) => { await handleSetSidebarProjectStatus(groupProjectId, status); }
             : undefined}
         />
       )}
