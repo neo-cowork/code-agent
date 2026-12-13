@@ -234,6 +234,14 @@ if ! "${LAUNCH[@]}"; then
   exit 1
 fi
 
+# dogfood 要登录才走得到账号相关的路径：用本槽自己的测试号登录（已登录不动，没配号只提示）。
+# 数据目录名同 src/shared/devSlot.ts devSlotDataDirName：槽 1 无后缀，槽 N 带 N。fresh/isolated 有自己的身份，不碰。
+if [ "$FRESH_USER" = "0" ] && [ "$ISOLATED_REQUESTED" = "0" ]; then
+  SLOT_DATA_DIR="$HOME/.code-agent-dev$([ "$SLOT" = "1" ] || printf '%s' "$SLOT")"
+  node "$SCRIPT_DIR/dev-slot-sign-in.mjs" "$SLOT" "$WEB_PORT" "$SLOT_DATA_DIR" ||
+    echo "[run-dev-slot] 自动登录没成功，账号相关功能要手动登录后再验" >&2
+fi
+
 echo "[run-dev-slot] 已启动。判定跑在新包上："
 echo "  curl -s http://127.0.0.1:${WEB_PORT}/ | grep -oE 'assets/index-[^\"]*\\.js'"
 echo "  与 app 内 dist/renderer/index.html 引用一致才算。"
