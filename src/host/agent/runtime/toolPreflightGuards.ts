@@ -158,11 +158,11 @@ export function activateForceFinalResponse(ctx: RuntimeContext, reason: string):
     return;
   }
   const readLoopEvidenceRequirement = reason.startsWith('连续只读操作达到硬阈值')
-    ? 'Your final reply must name which evidence is missing and state whether a file was produced. If no file was produced, say so explicitly.'
+    ? 'Start by saying reading was cut off before you finished. Identify unread items. Label every sum or count as a partial subtotal of items read, never under a heading like "Total". Your final reply must name which evidence is missing and state whether a file was produced. If no file was produced, say so explicitly.'
     : '';
   ctx.control.forceFinalResponse(reason, [
     '<force-final-response reason="read-loop-hard-limit">',
-    'The runtime has stopped further tool use because the session entered a repeated read loop.',
+    'The runtime has stopped further tool use for this turn.',
     'Use only the file evidence already present in tool results and persistent context.',
     'Do not call any tool, do not switch to Bash/Python/Grep to re-read, and do not ask the user to repeat context.',
     'Do not emit tool-call markup or function-call syntax of any kind (no <longcat_tool_call>, <tool_call>, or JSON call blocks) — plain prose only.',

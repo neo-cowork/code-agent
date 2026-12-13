@@ -54,7 +54,7 @@ function isWriteClassToolCall(toolCall: Pick<ToolCall, 'name'>): boolean {
 
 function buildReadLoopSealError(): string {
   return (
-    `${READ_LOOP_HARD_LIMIT_REASON_PREFIX}，调研通道已关闭。请停止调研，基于已经获取到的文件或搜索证据立刻交付：` +
+    `${READ_LOOP_HARD_LIMIT_REASON_PREFIX}，阅读已中断。回复第一句明确说未读完，说明已读数量和未读项。金额和数量只能标为“已读部分小计”，禁止用“总金额”“总计”或“Total”作标题。请停止调研，基于已经获取到的文件或搜索证据立刻交付：` +
     '写文件 / 生成产物（Write、Edit、写文件型 Bash、ppt/docx/xlsx 生成）。' +
     '不要继续 Read/Glob/Grep/WebSearch/WebFetch 或只读 Bash。若关键证据缺失，明确说明缺失。'
   );
@@ -63,9 +63,11 @@ function buildReadLoopSealError(): string {
 function buildReadLoopSealPrompt(): string {
   return [
     '<read-loop-deliver-now reason="read-loop-hard-limit">',
-    'The runtime has stopped further research because the session entered a repeated read loop.',
+    'The runtime has stopped further research because reads repeated or the reading budget ran out.',
+    'Start your reply by saying reading was cut off before you finished. State how many items you read and identify unread items.',
+    'Label every sum or count as a partial subtotal of items read. Never use a heading like "Total".',
     'Stop researching. Deliver immediately using evidence already in tool results and persistent context.',
-    'Write files or generate the artifact now (Write, Edit, write-file Bash, ppt/docx/xlsx generation).',
+    'If requested, write files or generate the artifact now (Write, Edit, write-file Bash, ppt/docx/xlsx generation).',
     'Do not call Read, Glob, Grep, WebSearch, WebFetch, or read-only Bash.',
     'If exact evidence is missing, say which evidence is missing instead of inventing it.',
     '</read-loop-deliver-now>',
@@ -88,6 +90,11 @@ export function releaseReadLoopSealAfterSuccessfulWrite(
   ctx.antiPatternDetector.markSemanticProgress?.('read-loop-seal-delivery');
 }
 
+export function activateReadLoopSeal(ctx: RuntimeContext, injectPrompt: (content: string) => void): void {
+  ctx.control.activateReadLoopSeal();
+  injectPrompt(buildReadLoopSealPrompt());
+}
+
 export function applyReadLoopHardLimit(
   ctx: RuntimeContext,
   toolCall: Pick<ToolCall, 'id' | 'name'>,
@@ -98,8 +105,7 @@ export function applyReadLoopHardLimit(
 ): ToolResult {
   const alreadySealed = ctx.control.readLoopSealActive;
   if (!alreadySealed) {
-    ctx.control.activateReadLoopSeal();
-    injectPrompt(buildReadLoopSealPrompt());
+    activateReadLoopSeal(ctx, injectPrompt);
   } else {
     const blocked = ctx.control.recordBlockedReadDuringReadLoopSeal();
     if (blocked >= MAX_BLOCKED_READS_WHILE_READ_SEALED) {

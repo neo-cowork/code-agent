@@ -2,6 +2,11 @@
 // Anti-Pattern Detector - Detect and prevent common loop patterns
 // ============================================================================
 
+import { createHash } from 'node:crypto';
+import { HARNESS_KNOB_DEFAULTS } from '../../../shared/constants/harnessKnobs';
+import { getHarnessKnob } from '../runtime/harnessKnobs';
+import { browserObservationDigestInput, type GuardCallResult } from '../runtime/doomLoopGuard';
+import { isReadLikeToolCall } from '../runtime/readLoopSeal';
 import type { ToolCall } from '../../../shared/contract';
 import type { AntiPatternState, FailedToolCallMatch } from '../loopTypes';
 import { READ_ONLY_TOOLS, WRITE_TOOLS } from '../loopTypes';
@@ -45,8 +50,9 @@ export interface AntiPatternConfig {
   maxConsecutiveReadsBeforeWrite: number;
   /** Max consecutive reads before warning (after first write) */
   maxConsecutiveReadsAfterWrite: number;
-  /** Hard limit - force stop after this many consecutive reads */
+  /** Maximum repeat rounds within the current read streak */
   maxConsecutiveReadsHardLimit: number;
+  noveltyRoundLimit: number;
   /** Independent raw-call backstop for a large parallel-read round sequence. */
   maxConsecutiveReadCallsBackstop: number;
   /** Max times same tool can fail with same error */
@@ -92,8 +98,9 @@ export const TOOL_ALTERNATIVES: Record<string, { alternative: string; reason: st
 export const DEFAULT_ANTI_PATTERN_CONFIG: AntiPatternConfig = {
   maxConsecutiveReadsBeforeWrite: 5,
   maxConsecutiveReadsAfterWrite: 10,
-  maxConsecutiveReadsHardLimit: 15,
-  maxConsecutiveReadCallsBackstop: 40,
+  maxConsecutiveReadsHardLimit: HARNESS_KNOB_DEFAULTS['readLoop.repeatRoundLimit'],
+  noveltyRoundLimit: HARNESS_KNOB_DEFAULTS['readLoop.noveltyRoundLimit'],
+  maxConsecutiveReadCallsBackstop: HARNESS_KNOB_DEFAULTS['readLoop.readCallBackstop'],
   maxSameToolFailures: 3,
   maxDuplicateCalls: 3,
   maxFailuresBeforeAlternative: 2,
@@ -125,7 +132,13 @@ export class AntiPatternDetector {
   private readRoundSawSuccessfulWrite = false;
   private readRoundGuardEvaluated = false;
 
-  constructor(config: Partial<AntiPatternConfig> = {}) {
+  private readonly seenReads = new Set<string>();
+  private newRounds = 0;
+  private expectingResults = false;
+  private pendingRead = '';
+
+  constructor(private readonly configOverrides: Partial<AntiPatternConfig> = {}) {
+    const config = configOverrides;
     this.config = { ...DEFAULT_ANTI_PATTERN_CONFIG, ...config };
     this.state = {
       consecutiveReadOps: 0,
@@ -263,41 +276,77 @@ export class AntiPatternDetector {
     return null;
   }
 
+  /** Only guard-rail steps supply observations. Standalone preflight assumes repeat. */
+  expectReadRoundResults(): void {
+    this.expectingResults = true;
+    this.pendingRead = '';
+  }
+
+  recordReadRoundResults(results: GuardCallResult[]): string | null {
+    this.expectingResults = false;
+    const tool = this.pendingRead;
+    this.pendingRead = '';
+    if (!tool) return null;
+
+    const reads = results.filter(call => isReadLikeToolCall({ antiPatternDetector: this },
+      { name: call.name, arguments: call.arguments ?? {} }));
+    if (results.every(call => call.name) && reads.every(call => call.summary.trim())) {
+      const previousSize = this.seenReads.size;
+      for (const call of reads) {
+        this.seenReads.add(createHash('sha256').update(String(call.success))
+          .update(browserObservationDigestInput(call.summary)).digest('hex'));
+      }
+      if (this.seenReads.size > previousSize) {
+        this.newRounds++;
+        return null;
+      }
+    }
+    return this.checkRepeatBudget(tool, this.state.consecutiveReadOps - this.newRounds);
+  }
+
+  private checkRepeatBudget(tool: string, repeats: number): string | null {
+    if (repeats >= (this.configOverrides.maxConsecutiveReadsHardLimit ?? getHarnessKnob('readLoop.repeatRoundLimit'))) {
+      return this.hardLimit(tool, 'repeatRoundLimit', repeats);
+    }
+    const threshold = this.state.hasWrittenFile
+      ? this.config.maxConsecutiveReadsAfterWrite
+      : this.config.maxConsecutiveReadsBeforeWrite;
+    return repeats >= threshold ? this.generateReadLoopWarning(repeats) : null;
+  }
+
   private reserveReadOperation(toolName: string): string | null {
     const implicitRound = !this.readRoundActive;
     if (implicitRound) this.beginReadRound();
-
     this.readRoundSawRead = true;
     this.state.consecutiveReadCalls++;
 
     let warning: string | null = null;
-    if (this.state.consecutiveReadCalls >= this.config.maxConsecutiveReadCallsBackstop) {
-      warning = this.hardLimit(toolName, 'calls');
+    const projected = this.state.consecutiveReadOps + 1;
+    if (this.state.consecutiveReadCalls >= (this.configOverrides.maxConsecutiveReadCallsBackstop ?? getHarnessKnob('readLoop.readCallBackstop'))) {
+      warning = this.hardLimit(toolName, 'readCallBackstop', this.state.consecutiveReadCalls);
     } else if (!this.readRoundGuardEvaluated) {
-      const projectedRounds = this.state.consecutiveReadOps + 1;
       this.readRoundGuardEvaluated = true;
-      if (projectedRounds >= this.config.maxConsecutiveReadsHardLimit) {
-        warning = this.hardLimit(toolName, 'rounds', projectedRounds);
+      const limit = this.configOverrides.noveltyRoundLimit ?? getHarnessKnob('readLoop.noveltyRoundLimit');
+      if (projected >= limit) {
+        warning = this.hardLimit(toolName, 'noveltyRoundLimit', projected);
       } else {
-        const warningThreshold = this.state.hasWrittenFile
-          ? this.config.maxConsecutiveReadsAfterWrite
-          : this.config.maxConsecutiveReadsBeforeWrite;
-        if (projectedRounds >= warningThreshold) {
-          logger.debug(`WARNING: ${projectedRounds} consecutive read-only rounds! hasWritten=${this.state.hasWrittenFile}`, {
-            toolName,
-          });
-          warning = this.generateReadLoopWarning(projectedRounds);
+        if (this.expectingResults) this.pendingRead = toolName;
+        else warning = this.checkRepeatBudget(toolName, projected - this.newRounds);
+        if (projected === limit - 10 && warning !== 'HARD_LIMIT') {
+          warning = `The reading budget ends soon at round ${limit}. Finish essential checks now. If unfinished, say what remains unread.`;
         }
       }
     }
-
     if (implicitRound) this.endReadRound();
     return warning;
   }
 
-  private hardLimit(toolName: string, unit: 'rounds' | 'calls', roundCount = this.state.consecutiveReadOps + 1): 'HARD_LIMIT' {
+  private hardLimit(toolName: string, limit: 'repeatRoundLimit' | 'noveltyRoundLimit' | 'readCallBackstop', roundCount: number): 'HARD_LIMIT' {
+    this.pendingRead = '';
+    const unit = limit === 'readCallBackstop' ? 'calls' : 'rounds';
     logger.error(`HARD LIMIT: ${roundCount} consecutive read-only ${unit}! Force stopping.`, {
-      toolName,
+      toolName, limit, newRounds: this.newRounds,
+      repeatRounds: limit === 'repeatRoundLimit' ? roundCount : this.state.consecutiveReadOps - this.newRounds,
       consecutiveReadCalls: this.state.consecutiveReadCalls,
     });
     logCollector.agent('ERROR', `Hard limit reached: ${roundCount} consecutive read-only ${unit}, forcing stop`);
@@ -1023,6 +1072,8 @@ export class AntiPatternDetector {
    * Reset all state
    */
   reset(): void {
+    this.resetReadCounters();
+    this.expectingResults = false;
     this.state = {
       consecutiveReadOps: 0,
       consecutiveReadCalls: 0,
@@ -1050,6 +1101,9 @@ export class AntiPatternDetector {
   }
 
   private resetReadCounters(): void {
+    this.seenReads.clear();
+    this.pendingRead = '';
+    this.newRounds = 0;
     this.state.consecutiveReadOps = 0;
     this.state.consecutiveReadCalls = 0;
   }

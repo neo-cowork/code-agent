@@ -15,6 +15,7 @@ import {
   type DoomLoopGuard,
   type GuardToolCall,
 } from './doomLoopGuard';
+import { activateReadLoopSeal } from './readLoopSeal';
 import { ObservationStallGuard } from './observationStallGuard';
 import { settleDoomLoopHandback } from './doomLoopHandback';
 import type { JevWarden, JevWardenStepInput } from './jevWarden';
@@ -60,8 +61,16 @@ export async function runToolStepGuardRails<TToolAction>(
     return { outcome: action === 'retry' ? 'retry' : 'abort' };
   }
   const messagesBeforeTools = ctx.messages.length;
+  ctx.antiPatternDetector?.expectReadRoundResults?.();
   const toolAction = await args.runTools(messagesBeforeTools);
   const stepResults = collectGuardStepResults(ctx.messages, messagesBeforeTools);
+  const warning = ctx.antiPatternDetector?.recordReadRoundResults?.(
+    stepResults.length === args.toolCalls.length && !ctx.control.readLoopSealActive ? stepResults : [],
+  );
+  if (!ctx.control.readLoopSealActive && warning) {
+    if (warning === 'HARD_LIMIT') activateReadLoopSeal(ctx, text => inject(text, 'stagnation-guard'));
+    else inject(warning, 'stagnation-guard');
+  }
   const signalHit = guard.recordResults(stepResults);
   if (signalHit.signals.length > 0) noteGuardSignals(ctx.turnTrace, signalHit.signals);
   for (const nudge of [doomCheck.nudge, signalHit.nudge]) {

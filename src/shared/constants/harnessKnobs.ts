@@ -6,6 +6,12 @@
 import { SUBAGENT_COMPACTION, SYSTEM_PROMPT_BUDGET } from './agent';
 
 export const HARNESS_KNOB_DEFAULTS = {
+  // 48h Claude verifier sample (385 sessions), all rounds before first write:
+  // P50/75/90/95 = 8/11/15/43, max 78. Only 2.1% reached 60 (~98% covered).
+  // Median reads/round 1.0; allow twice the round budget for parallel calls.
+  'readLoop.noveltyRoundLimit': 60,
+  'readLoop.repeatRoundLimit': 15,
+  'readLoop.readCallBackstop': 120,
   /** 子代理上下文压缩触发比例（占模型窗口），subagentCompaction.ts 消费 */
   'subagent.compactionThreshold': SUBAGENT_COMPACTION.THRESHOLD,
   /** 持久系统上下文总 token 预算，systemContextStack.ts 消费 */
