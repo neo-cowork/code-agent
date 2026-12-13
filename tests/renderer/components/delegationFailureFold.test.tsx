@@ -127,6 +127,22 @@ describe('delegation failure fold', () => {
     });
   });
 
+  it.each([
+    ['zh', '模型服务暂时限流'],
+    ['en', 'model service temporarily rate-limited'],
+  ] as const)('localizes provider rate limits and preserves unrelated failures (%s)', (language, expected) => {
+    mocks.language = language;
+    const providerMessage = 'Rate limit exceeded. Please try again later.';
+    setup([task(1, 'failed', providerMessage), task(2, 'failed'), task(3, 'failed', TIMEOUT_TEXT)],
+      [...flow(1), ...flow(2), ...flow(3)]);
+    const view = renderAll(3);
+    expect(view.getAllByTestId('delegation-failure').map(row => row.textContent)).toEqual([
+      expected, expected, TIMEOUT_TEXT,
+    ]);
+    expect(view.container.textContent).not.toContain(providerMessage);
+    expect(mocks.tasks[0].failure?.message).toBe(providerMessage);
+  });
+
   it('3b: different causes are not folded', () => {
     setup([task(1, 'failed'), task(2, 'failed', TIMEOUT_TEXT)], [...flow(1), ...flow(2)]);
     const view = renderAll(2);

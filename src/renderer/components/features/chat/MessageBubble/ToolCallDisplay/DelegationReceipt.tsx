@@ -1,4 +1,6 @@
 import React from 'react';
+import { classifyAgentError } from '@shared/utils/agentErrorClassification';
+import type { Translations } from '../../../../../i18n';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { useAppStore } from '../../../../../stores/appStore';
 import { useSessionStore } from '../../../../../stores/sessionStore';
@@ -51,6 +53,14 @@ function useTargetSessionAvailable(targetSessionId: string | undefined): boolean
   return Boolean(targetSessionId) && (listed || hasOlder || !settled);
 }
 
+function receiptFailureCopy({ state, failureCode, failure }: DelegationPresentation, t: Translations) {
+  if (state !== 'failed') return failure;
+  if (!failureCode && failure && classifyAgentError({ message: failure })?.category === 'rate_limited') {
+    return t.agentError.shortReasons.rate_limited;
+  }
+  return agentFailureCopy(failureCode, t, failure);
+}
+
 export function DelegationReceipt({ presentation }: { presentation: DelegationPresentation }) {
   const { t } = useI18n();
   const openPreview = useAppStore((state) => state.openPreview);
@@ -60,9 +70,7 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
   const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
   const queuedPermissionRequests = useAppStore((state) => state.queuedPermissionRequests);
   const targetAvailable = useTargetSessionAvailable(presentation.targetSessionId);
-  const failure = presentation.state === 'failed'
-    ? agentFailureCopy(presentation.failureCode, t, presentation.failure)
-    : presentation.failure;
+  const failure = receiptFailureCopy(presentation, t);
   const toolFailure = presentation.state === 'working' || presentation.state === 'cancelled'
     ? undefined
     : describeLastToolFailure(presentation.toolFailure, t);
