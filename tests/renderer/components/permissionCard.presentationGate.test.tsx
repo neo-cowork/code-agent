@@ -826,6 +826,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     for (const input of ['false', 'true', '周五见\n请带收据', '周五见\n  时间: 10:00\n\n请带收据', '  Notes\nkey: End  ']) {
       const params = { action: 'type', selector: 'Calendar', text: input, dry_run: 'false' };
       const preview = new ConfirmationGate().buildPreview('Browser', params, {});
+      if (!preview) throw new Error('Missing browser input preview');
       const request = toRequest({
         tool: 'Browser', type: 'command',
         details: { ...params, preview, browserSessionGrant: { target: null, previousOrigins: [] } },
@@ -841,6 +842,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
   it.each(LANGUAGES)('hides opaque tab metadata while retaining the key and named target (%s)', (language) => {
     const params = { action: 'press_key', tabId: 'tab-opaque-972', key: 'End', selector: 'Calendar' };
     const preview = new ConfirmationGate().buildPreview('Browser', params, {});
+    if (!preview) throw new Error('Missing browser key preview');
     for (const diff of [preview.diff, 'action: press_key\ntabId: tab-opaque-972\nkey: End\nselector: Calendar']) {
       const request = toRequest({
         tool: 'Browser', type: 'command',
