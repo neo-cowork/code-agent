@@ -68,7 +68,7 @@ vi.mock('../../../src/host/agent/metricsCollector', () => ({
 }));
 
 import { AgentLoop } from '../../../src/host/agent/agentLoop';
-import { UNATTENDED_SERVICE_TIER } from '../../../src/shared/constants';
+import { INFERENCE_TIMEOUTS, UNATTENDED_SERVICE_TIER } from '../../../src/shared/constants';
 import type { ModelConfig } from '../../../src/shared/contract';
 
 function loopModelConfig(overrides: {
@@ -114,5 +114,46 @@ describe('AgentLoop service_tier 接缝（N-MODELCAT-SERVICE-TIER-WIRE）', () =
 
   it('上游预置的档位被继承（parentTier 语义），前台也不丢', () => {
     expect(loopModelConfig({ modelConfig: { serviceTier: 'priority' } }).serviceTier).toBe('priority');
+  });
+});
+
+describe('AgentLoop foreground command-center stream timeouts', () => {
+  function loopCtx(overrides: Record<string, unknown>): RuntimeContext {
+    const loop = new AgentLoop({
+      modelConfig: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview', apiKey: 'k' } as ModelConfig,
+      toolExecutor: { getExecutionTopology: () => undefined } as never,
+      messages: [],
+      onEvent: vi.fn(),
+      workingDirectory: '/workspace',
+      sessionId: `session-fg-timeout-${Math.random().toString(36).slice(2)}`,
+      enableHooks: false,
+      ...overrides,
+    });
+    return (loop as unknown as { ctx: RuntimeContext }).ctx;
+  }
+
+  it('defaults first-byte and inactivity timeouts for foreground command-center runs', () => {
+    const ctx = loopCtx({ foregroundToolFace: true, allowedToolNames: ['Read', 'delegate_task'] });
+    expect(ctx.inferenceOptions).toEqual({
+      firstByteTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS,
+      inactivityTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_INACTIVITY_MS,
+    });
+  });
+
+  it('preserves explicit caller timeout overrides on foreground command-center runs', () => {
+    const ctx = loopCtx({
+      foregroundToolFace: true,
+      allowedToolNames: ['Read', 'delegate_task'],
+      inferenceOptions: { firstByteTimeoutMs: 12_000 },
+    });
+    expect(ctx.inferenceOptions).toEqual({
+      firstByteTimeoutMs: 12_000,
+      inactivityTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_INACTIVITY_MS,
+    });
+  });
+
+  it('leaves background or non-command-center runs without foreground timeout overrides', () => {
+    expect(loopCtx({ foregroundToolFace: false, allowedToolNames: ['Read', 'delegate_task'] }).inferenceOptions).toBeUndefined();
+    expect(loopCtx({ foregroundToolFace: true, allowedToolNames: ['Read'] }).inferenceOptions).toBeUndefined();
   });
 });

@@ -16,7 +16,7 @@ import { getMaxIterations } from '../services/cloud/featureFlagService';
 import { createLogger } from '../services/infra/logger';
 import { AGENT_RUNTIME_DEFAULTS } from './agentRuntimeDefaults';
 import { HookManager } from '../hooks';
-import { FOREGROUND_STALL_MODEL_DETAIL, MAX_MODE } from '../../shared/constants';
+import { FOREGROUND_STALL_MODEL_DETAIL, INFERENCE_TIMEOUTS, MAX_MODE } from '../../shared/constants';
 
 // Import refactored modules
 import type {
@@ -229,7 +229,13 @@ export class AgentLoop {
       nudgeManager: new NudgeManager(),
       hookManager: config.hookManager,
       planningService: config.planningService,
-      inferenceOptions: config.inferenceOptions,
+      inferenceOptions: config.foregroundToolFace === true && config.allowedToolNames?.includes('delegate_task') === true
+        ? {
+            firstByteTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS,
+            inactivityTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_INACTIVITY_MS,
+            ...config.inferenceOptions,
+          }
+        : config.inferenceOptions,
       historyVisibility: config.historyVisibility,
       publishContextHealth: config.publishContextHealth,
       unattendedTurn: config.unattendedTurn,
