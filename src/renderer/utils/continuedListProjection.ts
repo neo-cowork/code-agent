@@ -68,6 +68,8 @@ function listLines(text: string) {
 function continueList(previous: string, incoming: string): string {
   const replay = incoming.trimStart();
   if (!previous || replay.startsWith(previous)) return incoming;
+  // Exact replay can start with a heading or other non-list text.
+  if (previous.startsWith(replay)) return previous;
   const lines = listLines(previous);
   // Only align flat, consecutive lists. A stop can split even the next number.
   const last = lines.at(-1)?.[0];
@@ -75,7 +77,6 @@ function continueList(previous: string, incoming: string): string {
   if (lines.length < 2 || !lines.every(([line], i) => line === `${i + 1}.` || line.startsWith(`${i + 1}. `))) {
     return incoming;
   }
-  if (previous.startsWith(replay)) return previous;
   const rerun = listLines(replay);
   for (let i = 0; i < Math.min(lines.length, rerun.length); i++) {
     const marker = `${i + 1}. `;

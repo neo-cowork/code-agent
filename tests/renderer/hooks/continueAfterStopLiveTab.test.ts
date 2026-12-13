@@ -668,13 +668,14 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
   });
 
   it.each([
+    ['titled checklist', '\n', '\n', '## Book Club Meeting Checklist\n\n'],
     ['loose stop', '\n\n', '\n'],
     ['loose replay', '\n', '\n\n'],
     ['both loose', '\n \n', '\n\n'],
-  ])('keeps all ten items and original separators through catch-up and reload (%s)', (_, stopGap, gap) => {
+  ])('keeps all ten items and original separators through catch-up and reload (%s)', (_, stopGap, gap, heading = '') => {
     mountProductionStreamEffects();
     const items = Array.from({ length: 12 }, (__, i) => `${i + 1}. Prepare discussion topic ${i + 1}`);
-    const stopped = items.slice(0, 10).join(stopGap);
+    const stopped = heading + items.slice(0, 10).join(stopGap);
     const partial = { ...DB_STOPPED_PARTIAL, content: stopped + '\n\n[cancelled]' };
     const display = (messages: Message[], live: boolean) => projectContinuedChat(
       projectTurns(messages, SESSION_ID, live), messages,
@@ -696,10 +697,12 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
     useSessionStore.setState({ messages: [SOURCE_USER_MESSAGE, partial] });
     emitAgentEvent({ type: 'routing_resolved', data: { mode: 'auto', agentId: 'default' } });
     emitAgentEvent({ type: 'turn_start', data: { turnId: RERUN_TURN_ID, iteration: 1 } });
-    const chunks = ['\n\n1.', items[0].slice(2), ...items.slice(1).map(item => gap + item)];
+    const opening = heading ? ['## Book', ' Club Meeting', ' Checklist\n\n'] : [];
+    const chunks = [...opening, '1.', items[0].slice(2), ...items.slice(1).map(item => gap + item)];
+    chunks[0] = '\n\n' + chunks[0];
     for (const [i, chunk] of chunks.entries()) {
       delta(RERUN_TURN_ID, chunk, 1868 + i);
-      const expected = [stopped, ...items.slice(10, i)].join(gap);
+      const expected = [stopped, ...items.slice(10, Math.max(10, i - opening.length))].join(gap);
       expect(display(useSessionStore.getState().messages, true)).toEqual([expected]);
       act(flushAccumulatorToStore);
       expect(display(useSessionStore.getState().messages, true)).toEqual([expected]);
