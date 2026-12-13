@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GoalModeController } from '../../../src/host/agent/goalModeController';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { DoomLoopGuard } from '../../../src/host/agent/runtime/doomLoopGuard';
 import { answerDoomLoopHandback, releaseDoomLoopHandbackForSteer } from '../../../src/host/agent/runtime/doomLoopHandback';
@@ -13,12 +14,12 @@ const list = { name: 'mcp__cua-driver__list_windows', arguments: {}, output: '[{
 const state = { name: 'mcp__cua-driver__get_window_state', arguments: { pid: 17 }, output: 'AXStaticText Pending', success: true };
 type Look = { name: string; arguments: Record<string, unknown>; output: string; success: boolean };
 
-function run(interactive = false, unattendedTurn = false) {
+function run(interactive = false, unattendedTurn = false, goalMode?: GoalModeController) {
   setBrowserWindowInteractionProbe(() => interactive);
   const control = new ControlState();
   const onEvent = vi.fn();
   const messages: unknown[] = [];
-  const ctx = { sessionId: 'watch', messages, onEvent, control, turnTrace: {}, unattendedTurn,
+  const ctx = { goalMode, stats: { totalInputTokens: 12, totalOutputTokens: 3 }, sessionId: 'watch', messages, onEvent, control, turnTrace: {}, unattendedTurn,
     antiPatternDetector: { isReadOnlyShellCommand: (s: string) => s === 'cat a' },
   } as unknown as RuntimeContext;
   const inject = vi.fn();
@@ -108,8 +109,8 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(r.control.forceFinalResponseReason).toBe('observation_stall');
   });
 
-  async function keepWatching(look: Look = read) {
-    const r = run(true);
+  async function keepWatching(look: Look = read, goalMode?: GoalModeController) {
+    const r = run(true, false, goalMode);
     await r.sequence(look, look, look);
     const pending = r.step(look);
     expect(r.onEvent).toHaveBeenCalledWith({ type: 'doom_loop_handback', data: { sessionId: 'watch', reason: 'observation_stall' } });
@@ -199,9 +200,23 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(next.executed).toHaveBeenCalledTimes(1);
   });
 
+  it('closes a pending foreground goal when a separate wake takes over', async () => {
+    const goal = new GoalModeController({ goal: 'watch', verifyCommand: 'true', tokenBudget: 100000, maxTurns: 20 });
+    const r = await keepWatching(read, goal);
+    expect((await r.step(sleep)).outcome).toBe('parked');
+    expect(goal.getStatus()).toBe('aborted');
+    expect(r.onEvent).toHaveBeenCalledTimes(2);
+    expect(r.onEvent).toHaveBeenLastCalledWith({
+      type: 'goal_complete',
+      data: expect.objectContaining({ status: 'aborted', tokensUsed: 15, turns: 4 }),
+    });
+  });
+
   it('does not report a rejected wake as parked', async () => {
     const r = await keepWatching();
     await r.sequence({ name: 'sleep_until', arguments: { until: 'PT2M' }, output: 'Rejected', success: false });
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(4);
   });
 
   it('two blocked looks force a plain last-state reply without another card', async () => {

@@ -6,6 +6,9 @@
 // nudge 顺序不变：L1/L2 nudge 先于信号 nudge）。JevWarden 挂在末尾
 // （验收①：工具结果 recordResults 之后），开关关时 verdict 恒 none，零差异。
 
+import { HostReasonCode } from '../../../shared/contract';
+import { emitGoalAbort } from './goalAbort';
+import { goalTokensUsedWithSwarm } from './swarmGoalIntegration';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { createLogger } from '../../services/infra/logger';
 import type { ContextInjectionSource } from '../../../shared/contract/contextView';
@@ -89,6 +92,15 @@ export async function runToolStepGuardRails<TToolAction>(
   // A registered wake resumes in a new run. Yield this one before it can poll again.
   if (observation.waitingForAction && stepResults.some(call => call.name === 'sleep_until' && call.success)) {
     observation.reset();
+    // The wake starts a new run without the foreground goal controller.
+    if (ctx.goalMode?.isPending()) {
+      emitGoalAbort(ctx, {
+        code: HostReasonCode.GoalAbortRepeatedAction,
+        modelText: 'Repeated observations stalled. A scheduled wake took over before the foreground goal was met.',
+        turns: iterations,
+        tokensUsed: goalTokensUsedWithSwarm(ctx),
+      });
+    }
     logger.info('[ObservationStall] keep-watching: wake parked, yielding foreground run');
     return { outcome: 'parked', toolAction };
   }
@@ -96,6 +108,10 @@ export async function runToolStepGuardRails<TToolAction>(
   // even if discovery produced no result row. A real action in the step still counts.
   if (observation.waitingForAction && args.toolCalls.every(call => resolveToolAlias(call.name) === 'ToolSearch')) {
     logger.info('[ObservationStall] keep-watching: tool discovery, still waiting for action');
+  } else if (observation.waitingForAction && args.toolCalls.every(call =>
+    call.name === 'sleep_until' || resolveToolAlias(call.name) === 'ToolSearch')) {
+    // A rejected or missing wake result did not start a wait.
+    logger.info('[ObservationStall] keep-watching: wake not parked, still waiting for action');
   } else if (stepResults.length !== args.toolCalls.length) {
     observation.reset();
   } else if (observation.record(ctx, stepResults)) {
