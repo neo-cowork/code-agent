@@ -1,6 +1,7 @@
 {
   "version": 1,
   "budgetMs": 170000,
+  "heavySlotWaitMaxMs": 60000,
   "maxFiles": 16,
   "deferMaxFiles": 200,
   "ciCoveredPrefixes": [
@@ -407,6 +408,18 @@
       "files": [
         "tests/scripts/frontendSlidesSkillPackaging.test.ts",
         "tests/unit/services/skills/frontendSlidesThemeSamples.test.ts"
+      ]
+    },
+    {
+      "id": "voice-fifo-vad-whisper",
+      "paths": [
+        "scripts/acceptance/voice-fifo-vad-whisper-real.ts",
+        "tests/fixtures/audio/meeting.wav"
+      ],
+      "files": [
+        "tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts",
+        "tests/unit/services/desktop/audioCaptureSharedResolution.test.ts",
+        "tests/unit/services/media/whisperBinary.test.ts"
       ]
     },
     {

@@ -676,6 +676,90 @@ describe('jevBrowserStep', () => {
     expect(extractJevAssertions('看 "立即购买"')[0]?.precondition).toBeUndefined();
   });
 
+  it('完成句引号仍是 goal：填动词在直到之前，或同针先出现在填成里，不得把唯一完成断言留成 precondition', () => {
+    const only = extractJevAssertions('填写完成后直到页面显示「报名成功」');
+    expect(only[0]).toEqual(expect.objectContaining({
+      kind: 'element_text_includes',
+      needle: '报名成功',
+    }));
+    expect(only[0]?.precondition).toBeUndefined();
+    const onlyMet = evaluateJevAssertions(only, {
+      url: 'http://127.0.0.1/done',
+      title: 'Done',
+      headings: [],
+      elements: [{ text: '报名成功' }],
+      formValues: {},
+      downloads: [],
+    });
+    expect(onlyMet.allMet).toBe(true);
+
+    const same = extractJevAssertions('填成「已保存」，直到页面显示「已保存」');
+    const saved = same.filter((item) => item.needle === '已保存');
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.precondition).toBeUndefined();
+    const savedMet = evaluateJevAssertions(same, {
+      url: 'http://127.0.0.1/done',
+      title: 'Done',
+      headings: [],
+      elements: [{ text: '已保存' }],
+      formValues: {},
+      downloads: [],
+    });
+    expect(savedMet.allMet).toBe(true);
+  });
+
+  it('当前页 label / submit value 写进 targetRef.name 后，element_text_includes 不得把它们当成完成文案', async () => {
+    const labelNamed = {
+      tag: 'input',
+      role: null,
+      text: '',
+      ariaLabel: null,
+      placeholder: null,
+      selectorHint: '#attendee',
+      rect: { x: 0, y: 10, width: 180, height: 28 },
+      targetRef: targetRef('tref_name', '姓名', { x: 0, y: 10, width: 180, height: 28 }),
+    };
+    const submitNamed = {
+      tag: 'input',
+      role: null,
+      text: '',
+      ariaLabel: null,
+      placeholder: null,
+      selectorHint: '#go',
+      rect: { x: 0, y: 50, width: 80, height: 28 },
+      targetRef: targetRef('tref_go', '继续', { x: 0, y: 50, width: 80, height: 28 }),
+    };
+    const task = '确认无误后继续，直到新页面出现「姓名」';
+    const extracted = extractJevAssertions(task);
+    const stillHere = evaluateJevAssertions(extracted, {
+      url: 'http://127.0.0.1/register/1',
+      title: 'Register',
+      headings: [{ text: 'Register' }],
+      elements: [
+        { text: '', ariaLabel: null, name: '姓名' },
+        { text: '', ariaLabel: null, name: '继续' },
+      ],
+      formValues: {},
+      downloads: [],
+    });
+    expect(stillHere.allMet).toBe(false);
+    const arrived = evaluateJevAssertions(extracted, {
+      url: 'http://127.0.0.1/register/done',
+      title: 'Done',
+      headings: [],
+      elements: [{ text: '姓名' }],
+      formValues: {},
+      downloads: [],
+    });
+    expect(arrived.allMet).toBe(true);
+
+    const host = new FakeHost([snapshot('Register', [labelNamed, submitNamed])]);
+    const systemOne = stubSystemOne(() => answers({ target: 'tref_go' }));
+    const result = await runLoop(host, systemOne, { task });
+    expect(result.status).not.toBe('done_verified');
+    expect(host.clicks.length).toBeGreaterThanOrEqual(1);
+  });
+
   it('override 金标须先动作，steps≥1 全过才 done_verified', async () => {
     const host = new FakeHost([snapshot('Shop', [button('tref_buy', '立即购买')])]);
     const systemOne = stubSystemOne(() => answers({ target: 'tref_buy' }));

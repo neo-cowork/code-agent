@@ -105,6 +105,13 @@ interface ToolStepVerbBundle {
   listSeparator: string;
   eventReply: Record<ToolStepStatus, string>;
   skillDraft: Record<ToolStepStatus, string>;
+  /**
+   * sleep_until / wake_on / wake_on_event 的步骤句：at/in 带 {when}（本地时间 / 时长），
+   * time 是认不出时间时的说法，job 等自动化跑完，event 带 {event}（自动化名）。
+   */
+  selfWake: Record<ToolStepStatus, { at: string; in: string; time: string; job: string; event: string }>;
+  /** 时长单位（PT2H →「2 小时」）：[单数, 复数]，{n} 是数字。 */
+  selfWakeDurationUnits: { day: { one: string; other: string }; hour: { one: string; other: string }; minute: { one: string; other: string }; separator: string };
   groupSingular: Record<ToolStepStatus, Partial<ToolStepVerbSet['group']>>;
   statusForms: Record<NonCompletedToolStepStatus, ToolStepVerbSet>;
   domainActions: Record<ToolStepStatus, {
@@ -123,7 +130,18 @@ interface ToolStepVerbBundle {
   /** 同一轮已交给后台任务的步骤（HANDED_OFF_TO_BACKGROUND）：整句 */
   handedOffStep: string;
   /** 并行助手各自结局：done / notDone 带 {name}，notDone 的 {reason} 是人话原因 */
-  helperOutcome: { done: string; notDone: string; notDoneTitle: string; separator: string };
+  helperOutcome: {
+    done: string;
+    notDone: string;
+    notDoneTitle: string;
+    separator: string;
+    /** 做到步数上限的并行助手：只有一个没做完时带 {name} 的原因句；几个都没做完时名字由 notDone 带 */
+    stepCapReason: string;
+    stepCapReasonBare: string;
+    /** 紧跟原因的下一步：在同一个对话里说出先接着做剩下部分的哪一块 */
+    stepCapNextStep: string;
+    sentenceSeparator: string;
+  };
   /** 主机封存、从未执行的命令（metadata.skipped）：整句 / 混合组里的未执行计数 */
   skippedCommands: { one: string; other: string };
   skippedCount: { one: string; other: string };
@@ -201,6 +219,13 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
     completed: '已处理回复',
     failed: '处理回复未成功',
   },
+  selfWake: {
+    'pending-approval': { at: '请求设唤醒：{when} 左右回来继续', in: '请求设唤醒：{when}后回来继续', time: '请求设唤醒', job: '请求设唤醒：等自动化跑完回来继续', event: '请求设唤醒：等「{event}」跑完回来继续' },
+    running: { at: '正在设唤醒：{when} 左右回来继续', in: '正在设唤醒：{when}后回来继续', time: '正在设唤醒', job: '正在设唤醒：等自动化跑完回来继续', event: '正在设唤醒：等「{event}」跑完回来继续' },
+    completed: { at: '设好了唤醒：{when} 左右回来继续', in: '设好了唤醒：{when}后回来继续', time: '设好了唤醒', job: '设好了唤醒：等自动化跑完回来继续', event: '设好了唤醒：等「{event}」跑完回来继续' },
+    failed: { at: '设唤醒未成功', in: '设唤醒未成功', time: '设唤醒未成功', job: '设唤醒未成功', event: '设唤醒未成功' },
+  },
+  selfWakeDurationUnits: { day: { one: '{n} 天', other: '{n} 天' }, hour: { one: '{n} 小时', other: '{n} 小时' }, minute: { one: '{n} 分钟', other: '{n} 分钟' }, separator: ' ' },
   groupSingular: { completed: {}, failed: {}, running: {}, 'pending-approval': {} },
   statusForms: {
     'pending-approval': {
@@ -291,7 +316,16 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
   notRunPrefix: '未执行',
   cancelledWhileAwaitingApproval: '这一步在等你确认时已取消',
   handedOffStep: '这一步已交给后台任务去做',
-  helperOutcome: { done: '{name}已完成', notDone: '{name}未完成 — {reason}', notDoneTitle: '{name}未完成', separator: '；' },
+  helperOutcome: {
+    done: '{name}已完成',
+    notDone: '{name}未完成 — {reason}',
+    notDoneTitle: '{name}未完成',
+    separator: '；',
+    stepCapReason: '{name}做到步数上限，已停下',
+    stepCapReasonBare: '做到步数上限，已停下',
+    stepCapNextStep: '在当前对话里告诉我，先接着做剩下的哪一部分。',
+    sentenceSeparator: '。',
+  },
   skippedCommands: { one: '有一条命令没有执行', other: '有 {count} 条命令没有执行' },
   skippedCount: { one: '{count} 条未执行', other: '{count} 条未执行' },
   rawFailureCodes: {
@@ -405,6 +439,13 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
     completed: 'Processed the reply',
     failed: 'Could not process the reply',
   },
+  selfWake: {
+    'pending-approval': { at: 'Request to set a wake-up: back around {when}', in: 'Request to set a wake-up: back in {when}', time: 'Request to set a wake-up', job: 'Request to set a wake-up: back after an automation finishes', event: 'Request to set a wake-up: back after “{event}” finishes' },
+    running: { at: 'Setting a wake-up: back around {when}', in: 'Setting a wake-up: back in {when}', time: 'Setting a wake-up', job: 'Setting a wake-up: back after an automation finishes', event: 'Setting a wake-up: back after “{event}” finishes' },
+    completed: { at: 'Set a wake-up: back around {when}', in: 'Set a wake-up: back in {when}', time: 'Set a wake-up', job: 'Set a wake-up: back after an automation finishes', event: 'Set a wake-up: back after “{event}” finishes' },
+    failed: { at: 'Could not set a wake-up', in: 'Could not set a wake-up', time: 'Could not set a wake-up', job: 'Could not set a wake-up', event: 'Could not set a wake-up' },
+  },
+  selfWakeDurationUnits: { day: { one: '{n} day', other: '{n} days' }, hour: { one: '{n} hour', other: '{n} hours' }, minute: { one: '{n} minute', other: '{n} minutes' }, separator: ' ' },
   groupSingular: {
     completed: { explored: 'Looked at content {count} time', ran: 'Ran {count} command', searchedWeb: 'Searched the web {count} time', mcp: 'Called tools {count} time', subagent: 'Dispatched {count} agent task', planned: 'Updated tasks {count} time', skill: 'Used skills {count} time', used: 'Ran {count} step' },
     failed: { explored: 'Could not inspect content {count} time', ran: 'Could not run {count} command', searchedWeb: 'Could not search the web {count} time', mcp: 'Could not call tools {count} time', subagent: 'Could not dispatch {count} agent task', planned: 'Could not update tasks {count} time', skill: 'Could not use skills {count} time', used: 'Could not run {count} step' },
@@ -453,7 +494,16 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
   notRunPrefix: 'Not run',
   cancelledWhileAwaitingApproval: 'This step was cancelled while it waited for your approval',
   handedOffStep: 'Handed to a background task',
-  helperOutcome: { done: '{name} done', notDone: '{name} not done — {reason}', notDoneTitle: '{name} not done', separator: '; ' },
+  helperOutcome: {
+    done: '{name} done',
+    notDone: '{name} not done — {reason}',
+    notDoneTitle: '{name} not done',
+    separator: '; ',
+    stepCapReason: '{name} reached its step limit and stopped',
+    stepCapReasonBare: 'reached its step limit and stopped',
+    stepCapNextStep: 'In this chat, tell me which remaining part to do first.',
+    sentenceSeparator: '. ',
+  },
   skippedCommands: { one: 'A command did not run', other: '{count} commands did not run' },
   skippedCount: { one: '{count} not run', other: '{count} not run' },
   rawFailureCodes: {

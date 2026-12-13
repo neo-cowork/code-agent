@@ -107,9 +107,27 @@ describe('settings search index', () => {
   });
 
   it('finds the OS sandbox and keeps existing permission mode searches', () => {
-    expect(searchSettings('沙箱')).toContainEqual(expect.objectContaining({ tab: 'general', labelKey: 'osSandbox' }));
+    for (const query of ['沙箱', '操作系统沙箱', 'sandbox', 'os sandbox']) {
+      expect(searchSettings(query), query).toContainEqual(expect.objectContaining({ tab: 'general', labelKey: 'osSandbox' }));
+    }
     for (const query of ['permission', 'bypassPermissions']) {
       expect(searchSettings(query)).toContainEqual(expect.objectContaining({ tab: 'general', labelKey: 'permissionMode' }));
+    }
+  });
+
+  it('finds the renamed Chinese settings while keeping their old English keywords', () => {
+    const cases = [
+      { labelKey: 'currentWorkingDirectory', queries: ['当前工作文件夹', '工作文件夹', 'cwd', 'working directory'] },
+      { labelKey: 'localBridge', queries: ['本地连接状态', '本地连接', 'bridge', 'ipc'] },
+      { labelKey: 'promptManager', queries: ['提示词管理', 'prompt manager', 'persona'] },
+      { labelKey: 'mcpServers', queries: ['连接器', 'mcp', 'server'] },
+      { labelKey: 'mcpOAuth', queries: ['连接器授权', '授权', 'mcp oauth', 'authorization'] },
+    ] as const;
+
+    for (const { labelKey, queries } of cases) {
+      for (const query of queries) {
+        expect(searchSettings(query).map((entry) => entry.labelKey), query).toContain(labelKey);
+      }
     }
   });
 

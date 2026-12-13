@@ -384,22 +384,10 @@ export class PluginRegistry {
         }
       },
 
+      // 走 logger 而不是 console.log：命令行 stream-json 模式下 stdout 只许是 JSONL，
+      // 插件激活日志直接 console.log 会把它弄脏（tests/integration/cli/streamJsonStdout）。
       log: (level, message) => {
-        const prefix = `[Plugin:${plugin.manifest.id}]`;
-        switch (level) {
-          case 'debug':
-            console.debug(prefix, message);
-            break;
-          case 'info':
-            console.log(prefix, message);
-            break;
-          case 'warn':
-            console.warn(prefix, message);
-            break;
-          case 'error':
-            console.error(prefix, message);
-            break;
-        }
+        logger[level](`[Plugin:${plugin.manifest.id}] ${message}`);
       },
 
       getStorage: () => {

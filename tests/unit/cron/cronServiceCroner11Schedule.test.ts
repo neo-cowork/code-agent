@@ -120,19 +120,25 @@ describe('CronService 调度（croner 11）', () => {
   });
 
   it('every 任务带 stopAt：与整点同一秒、但早于 stopAt 的那一趟照跑', async () => {
+    vi.useFakeTimers();
+    // 从整分前 30 秒开始，让 tick 对应下一次每分钟触发。
+    vi.setSystemTime(Date.UTC(2026, 11, 11, 6, 46, 30));
     const service = new CronService();
-    const tick = nextWholeMinute();
-    const job = await service.createJob({
-      name: '到点后半秒截止',
-      scheduleType: 'every',
-      schedule: { type: 'every', interval: 1, unit: 'minutes', endAt: tick + 500 },
-      action: { type: 'shell', command: 'echo ok' },
-      enabled: true,
-    });
+    try {
+      const tick = nextWholeMinute();
+      const job = await service.createJob({
+        name: '到点后半秒截止',
+        scheduleType: 'every',
+        schedule: { type: 'every', interval: 1, unit: 'minutes', endAt: tick + 500 },
+        action: { type: 'shell', command: 'echo ok' },
+        enabled: true,
+      });
 
-    // 截止时间带毫秒：整点这一趟在窗口内（00:00:00 早于 00:00:00.500），照跑
-    expect(service.getJob(job.id)?.nextRunAt).toBe(tick);
-    await service.shutdown();
+      // 截止时间带毫秒：整点这一趟在窗口内（00:00:00 早于 00:00:00.500），照跑
+      expect(service.getJob(job.id)?.nextRunAt).toBe(tick);
+    } finally {
+      await service.shutdown();
+    }
   });
 
   it('启动落在刚错过的那一趟的同一秒内：宽限窗照样补跑这一趟', async () => {

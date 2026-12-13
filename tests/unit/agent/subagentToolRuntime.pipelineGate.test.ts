@@ -24,6 +24,12 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => loggerState,
 }));
 
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: vi.fn(() => 'en') }));
+
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
+import { getDecisionHistory } from '../../../src/host/security/decisionHistory';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
+import { detectReplyEgressLeaks } from '../../../src/shared/replyEgressLeakDetect';
 import { getSubagentPipeline, resetSubagentPipeline } from '../../../src/host/agent/subagentPipeline';
 import { createSubagentToolRuntime } from '../../../src/host/agent/subagentToolRuntime';
 import { resetPermissionModeManager } from '../../../src/host/permissions/modes';
@@ -162,29 +168,60 @@ describe('subagent pipeline gate & approval bubble-up (N-SUBAGENT-APPROVAL-BUBBL
     expect(resolverState.execute).toHaveBeenCalledTimes(1);
   });
 
-  it('surfaces plain subagent denial in ToolExecutor error while keeping policy name and reason in log metadata', async () => {
-    const { executor, policy } = buildPipelineRuntime({
-      preset: 'development',
+  it.each(['zh', 'en'] as const)('reports the blocked command in %s and records the preset only in diagnostics', async (locale) => {
+    vi.mocked(getHostUiLocale).mockReturnValue(locale);
+    const { executor, policy, permissionRequest } = buildPipelineRuntime({ preset: 'development' });
+    const command = 'rm -rf ~/x';
+    const result = await executor.execute('Bash', { command }, {
+      sessionId: 'session-pipeline-gate', subagentPolicy: policy,
     });
 
-    const result = await executor.execute(
-      'Bash',
-      { command: 'rm -rf /' },
-      { sessionId: 'session-pipeline-gate', subagentPolicy: policy },
-    );
-
     expect(result.success).toBe(false);
-    expect(result.error).toBe(
-      'This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.',
-    );
-    expect(loggerState.warn).toHaveBeenCalledWith(
-      'This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.',
-      expect.objectContaining({
-        toolName: 'Bash',
-        policy: 'development',
-        reason: 'Command is blocked: rm -rf /',
-      }),
-    );
+    expect(result.error).toBe(locale === 'en'
+      ? 'This background task cannot run this command: rm -rf ~/x. Commands like this can delete many files or change the system, so Neo does not let background tasks run them. Do not retry or rephrase it. Tell the user plainly what was not done and the next step.'
+      : '后台任务不能运行这条命令：rm -rf ~/x。这类命令可能大范围删除文件或改动系统，Neo 不允许后台任务执行。不要重试，也不要换个说法再试。请直白地告诉用户哪些事没做、下一步该怎么做。');
+    expect(result.error).not.toMatch(/policy|permission|development|strict|\bci\b|subagent|策略|子代理/i);
+    expect(detectReplyEgressLeaks(result.error!)).toEqual({ categories: [], matchedTokens: [] });
+    const code = HostReasonCode.SubagentStepDenied;
+    expect(result.metadata?.hostReason).toEqual({ code, modelText: result.error });
+    const reason = 'Command is blocked: rm -rf ~/x';
+    expect(loggerState.warn).toHaveBeenCalledWith(result.error, expect.objectContaining({
+      toolName: 'Bash', policy: 'development', reason,
+    }));
+    expect(getDecisionHistory().getRecent(1)).toMatchObject([{
+      outcome: 'policy-deny', reason,
+      decisionTrace: {
+        finalOutcome: 'deny',
+        steps: [{
+          layer: 'policy_enforcer', rule: 'subagent_policy', result: 'deny',
+          reason: { code, modelText: reason, metadata: { policyName: 'development' } },
+        }],
+      },
+    }]);
+    expect(permissionRequest).not.toHaveBeenCalled();
+    expect(resolverState.execute).not.toHaveBeenCalled();
+  });
+
+  it('limits the command summary to one line and 80 characters', async () => {
+    vi.mocked(getHostUiLocale).mockReturnValue('en');
+    const { executor, policy } = buildPipelineRuntime({});
+    const command = 'rm -rf ~/x\n/home/example/policy/' + 'a'.repeat(100);
+    const result = await executor.execute('Bash', { command }, { subagentPolicy: policy });
+    const summary = result.error?.split('command: ')[1]?.split('. Commands')[0];
+    expect(summary).toHaveLength(80);
+    expect(summary).toMatch(/^rm -rf ~\/x ~\/…\/a+…$/);
+    expect(resolverState.execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ path: '/tmp/a.txt' }, '后台任务不能修改这个文件：a.txt。'],
+    [{}, '后台任务不能使用「写入文件」。'],
+  ] as const)('handles the string denial for %j', async (params, expected) => {
+    vi.mocked(getHostUiLocale).mockReturnValue('zh');
+    const { executor, policy } = buildPipelineRuntime({});
+    vi.spyOn(policy, 'check').mockReturnValueOnce('deny');
+    const result = await executor.execute('Write', params, { subagentPolicy: policy });
+    expect(result.error).toBe(expected + '不要重试，也不要换个说法再试。请直白地告诉用户哪些事没做、下一步该怎么做。');
     expect(resolverState.execute).not.toHaveBeenCalled();
   });
 

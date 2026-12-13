@@ -57,6 +57,7 @@ When NOT to spawn:
 - task: Concrete task description (be specific and self-contained)
 - parallel: Set true + agents array for multiple agents with dependencies
 - waitForCompletion: false to run in background (default true)
+- Background helpers can ask the user directly in "Waiting for you", while helpers you wait for cannot.
 - forkContext: true to inherit parent conversation history
 - engine: Optional execution engine override for a declared role; external engines always use a Neo-managed worktree
 - ownedPaths: Paths or glob ranges this agent owns while live. Siblings must wait, delegate the edit, or report a merge need instead of writing around ownership.

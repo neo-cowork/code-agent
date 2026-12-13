@@ -186,6 +186,7 @@ export const NewSessionWelcome: React.FC<{
   // 材料没关系」）。2026-08-06 拍板：不做「按材料生成建议」，不为此加模型调用，
   // 有上下文就直接不摆。
   const showSuggestions = pinnedItems.length === 0 && !hasWorkspaceContext;
+  const ordinarySubtitle = showSuggestions ? t.chat.welcomeSubtitle : t.chat.welcomeDirectInputSubtitle;
   const contextLabel = hasWorkspaceContext ? formatNewSessionContextLabel(t, workingDirectory) : null;
   const contextDetails = hasWorkspaceContext
     ? buildNewSessionContextDetails(t, workbenchSnapshot)
@@ -260,7 +261,7 @@ export const NewSessionWelcome: React.FC<{
                 ? t.chat.expertEmptySubtitle
                 : resumedSession
                   ? t.chat.resumedEmptySubtitle.replace('{time}', formatRelativeTime(t, resumedSession.updatedAt))
-                  : t.chat.welcomeSubtitle}
+                  : ordinarySubtitle}
             </p>
           </div>
           {/* 上下文标签只读展示（2026-07-29：目录 chip 入口已删——

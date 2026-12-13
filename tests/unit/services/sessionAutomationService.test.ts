@@ -4,6 +4,7 @@ import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../src/host/app/applicationRunRegistry';
 import type { Message } from '../../../src/shared/contract';
+import type { PermissionDecisionRecord } from '../../../src/host/services/core/repositories/PermissionDecisionRepository';
 
 type Row = {
   id: string;
@@ -30,6 +31,7 @@ const state = vi.hoisted(() => ({
   taskStarts: [] as Array<{ sessionId: string; message: string; clientMessageId?: string }>,
   broadcasts: [] as Array<{ channel: string; data: unknown }>,
   sessionStatus: 'idle' as string,
+  permissionDecisions: [] as PermissionDecisionRecord[],
 }));
 
 vi.mock('../../../src/host/platform', async (importOriginal) => ({
@@ -110,6 +112,8 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
             feedback: null,
           })),
     }),
+    getPermissionDecisionsBySession: (sessionId: string) =>
+      state.permissionDecisions.filter((decision) => decision.sessionId === sessionId),
   }),
 }));
 
@@ -170,6 +174,7 @@ describe('SessionAutomationService', () => {
     state.taskStarts = [];
     state.broadcasts = [];
     state.sessionStatus = 'idle';
+    state.permissionDecisions = [];
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-06-18T02:00:00.000Z'));
   });
@@ -583,6 +588,63 @@ describe('SessionAutomationService', () => {
       expect(items).toHaveLength(1);
       expect(items[0].argsPreview).toBe('npm run gates:fast · ***REDACTED***');
       expect(items[0].commandPreview).toBe('npm run gates:fast · ***REDACTED***' + ' --long-argument'.repeat(40));
+    });
+  });
+
+  describe('listResolvedParkedApprovals', () => {
+    const decision = (overrides: Partial<PermissionDecisionRecord>): PermissionDecisionRecord => ({
+      id: 1,
+      sessionId: 'session-run',
+      toolName: 'Bash',
+      summary: 'npm run build',
+      finalOutcome: 'allow',
+      historyOutcome: 'ask-approved',
+      reason: 'user',
+      durationMs: 10,
+      waitMs: 5,
+      origin: 'desktop',
+      recordedAt: 2_000,
+      policyHash: null,
+      trace: null,
+      ...overrides,
+    });
+
+    it('projects an approved parked decision with its short summary and resolution time', () => {
+      state.permissionDecisions = [decision({})];
+
+      expect(new SessionAutomationService().listResolvedParkedApprovals('session-run')).toEqual([{
+        id: 1,
+        decision: 'approved',
+        summary: 'npm run build',
+        resolvedAt: 2_000,
+      }]);
+    });
+
+    it('projects a rejected parked decision and falls back to the tool name for an empty summary', () => {
+      state.permissionDecisions = [decision({
+        id: 2,
+        summary: '',
+        finalOutcome: 'deny',
+        historyOutcome: 'ask-denied',
+        recordedAt: 3_000,
+      })];
+
+      expect(new SessionAutomationService().listResolvedParkedApprovals('session-run')).toEqual([{
+        id: 2,
+        decision: 'rejected',
+        summary: 'Bash',
+        resolvedAt: 3_000,
+      }]);
+    });
+
+    it('returns no receipt for runs without a human-resolved parked approval', () => {
+      state.permissionDecisions = [
+        decision({ historyOutcome: 'auto-approve', reason: 'unattended-readonly' }),
+        decision({ id: 2, historyOutcome: 'ask-denied', reason: 'timeout', finalOutcome: 'deny' }),
+        decision({ id: 3, sessionId: 'another-session' }),
+      ];
+
+      expect(new SessionAutomationService().listResolvedParkedApprovals('session-run')).toEqual([]);
     });
   });
 

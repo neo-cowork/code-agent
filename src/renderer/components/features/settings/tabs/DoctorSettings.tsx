@@ -69,13 +69,6 @@ const STATUS_STYLES: Record<DoctorStatus, { badge: string }> = {
   skip: { badge: 'bg-zinc-500/15 text-zinc-400 border-zinc-500/30' },
 };
 
-const STATUS_LABELS: Record<DoctorStatus, string> = {
-  pass: 'PASS',
-  warn: 'WARN',
-  fail: 'FAIL',
-  skip: 'SKIP',
-};
-
 /** Host check text is authored once for every client; settings terms are translated here. `details` is raw diagnostic output and stays verbatim. */
 function localizeDoctorItem(item: DoctorItem, language: 'zh' | 'en'): DoctorItem {
   return {
@@ -117,7 +110,7 @@ const DoctorItemRow: React.FC<{
           <span
             className={`shrink-0 px-2 py-0.5 text-[10px] font-bold rounded border ${STATUS_STYLES[item.status].badge}`}
           >
-            {STATUS_LABELS[item.status]}
+            {t.settings.providerDoctor.statusLabels[item.status]}
           </span>
           <span className="flex-1 min-w-0">
             <span className="text-sm text-zinc-200">{localizeDoctorItemName(item, language)}</span>

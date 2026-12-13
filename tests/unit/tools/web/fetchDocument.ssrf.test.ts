@@ -145,6 +145,14 @@ describe('fetchDocument SSRF guard — initial URL literal forms', () => {
     expect(error.message).toContain('Bash curl');
   });
 
+  it('keeps the approval hint and asks for a plain-language explanation on loopback refusal', async () => {
+    const error = await captureRejection(fetchDocument('http://127.0.0.1:8765/'));
+    expect(error.message).toContain('use a Bash curl command instead — it asks the user for approval.');
+    expect(error.message).toContain(
+      "Explain in plain words in the user's language why the request was blocked and what they can do next, including the approval needed for a terminal command, without quoting this error verbatim.",
+    );
+  });
+
   it('public http/https URLs are unaffected (native path succeeds)', async () => {
     const fetchMock = makeFetchRouter([
       firecrawlUnavailable(),

@@ -1,3 +1,4 @@
+import * as fs from 'fs/promises';
 import * as path from 'path';
 import { getDefaultWorkDirectory, isLegacyDefaultWorkDirectory } from '../../host/config/configPaths';
 import { getHostUiLocale } from '../../host/config/hostUiLocale';
@@ -8,12 +9,27 @@ import { getInitMemoryNoFolderHint } from '../../shared/i18n/chooseFolderEntry';
 
 const logger = createLogger('AgentSlashExpansion');
 
-function isSystemAssignedWorkingDirectory(workingDirectory?: string): boolean {
+const IGNORED_DIRECTORY_ENTRIES = new Set(['.DS_Store', 'Thumbs.db']);
+
+async function plannedDirectoryHasFiles(dir: string): Promise<boolean> {
+  try {
+    const entries = await fs.readdir(dir);
+    return entries.some((entry) => !IGNORED_DIRECTORY_ENTRIES.has(entry));
+  } catch {
+    return false;
+  }
+}
+
+async function isSystemAssignedWorkingDirectory(workingDirectory?: string): Promise<boolean> {
   if (!workingDirectory?.trim()) return false;
   const resolved = path.resolve(workingDirectory.trim());
-  return resolved === path.resolve(getDefaultWorkDirectory())
-    || isLegacyDefaultWorkDirectory(resolved)
-    || isPlannedSessionWorkDirectory(resolved);
+  if (resolved === path.resolve(getDefaultWorkDirectory()) || isLegacyDefaultWorkDirectory(resolved)) {
+    return true;
+  }
+  if (isPlannedSessionWorkDirectory(resolved)) {
+    return !(await plannedDirectoryHasFiles(resolved));
+  }
+  return false;
 }
 
 /**
@@ -30,7 +46,7 @@ export async function expandSlashPromptForModel(
   try {
     const resolution = await getPromptCommandService().resolveInvocation(visiblePrompt, workingDirectory);
     if (!resolution) return visiblePrompt;
-    if (resolution.name === 'init-memory' && isSystemAssignedWorkingDirectory(workingDirectory)) {
+    if (resolution.name === 'init-memory' && await isSystemAssignedWorkingDirectory(workingDirectory)) {
       logger.info('Skipped /init-memory expansion: working directory not chosen by user');
       return `Call no tools. Reply with exactly the following text, character for character, and nothing else:\n${getInitMemoryNoFolderHint(getHostUiLocale())}`;
     }

@@ -211,6 +211,18 @@ import { getSpawnGuard } from '../../../src/host/agent/spawnGuard';
 import { SubagentExecutor } from '../../../src/host/agent/subagentExecutor';
 import { buildAgentTreeSnapshot } from '../../../src/host/agent/agentTreeService';
 import { getSubagentContextStore } from '../../../src/host/context/subagentContextStore';
+import { askUserQuestionSchema } from '../../../src/host/tools/modules/planning/askUserQuestion.schema';
+import type { ToolDefinition } from '../../../src/shared/contract';
+
+const questionToolDefinition: ToolDefinition = {
+  name: askUserQuestionSchema.name,
+  description: askUserQuestionSchema.description,
+  inputSchema: askUserQuestionSchema.inputSchema,
+  outputSchema: askUserQuestionSchema.outputSchema,
+  permissionLevel: 'execute',
+  requiresPermission: false,
+  requiresUserPresence: askUserQuestionSchema.requiresUserPresence,
+};
 
 const SIDE_CHAT_SESSION = 'side-chat-session';
 const ORDINARY_SESSION = 'ordinary-session';
@@ -408,10 +420,14 @@ describe('detached single subagent completion', () => {
     const report = 'The release manager owns the plan.';
     mocks.responses.push(textResponse(report));
 
+    // Detached helpers receive the built-in question capability even with an empty custom list.
+    const resolver = {
+      getDefinition: (name: string) => name === questionToolDefinition.name ? questionToolDefinition : undefined,
+    };
     try {
       const receipt = await executeSingleSpawnAgent({
         task, customPrompt: 'Identify the owner.', customTools: [], waitForCompletion: false,
-      }, { ...context, ...scope }, 1, treeId);
+      }, { ...context, ...scope, resolver }, 1, treeId);
       expect(receipt.success).toBe(true);
       const child = getSpawnGuard().list().find((agent) => agent.id === receipt.metadata?.agentId);
       await expect(child?.promise).resolves.toMatchObject({ success: true, output: report });

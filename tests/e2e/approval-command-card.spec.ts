@@ -105,7 +105,7 @@ async function prepareSession(page: Page, request: APIRequestContext): Promise<{
 async function expandPermissionDetails(page: Page): Promise<void> {
   const face = page.getByTestId('permission-card-face');
   await expect(face).toBeVisible();
-  await expect(face.getByRole('button')).toHaveText(['允许', '暂不']);
+  await expect(face.getByRole('button')).toHaveText(['允许', '不允许']);
   const toggle = page.getByRole('button', { name: '更多选项与详情', exact: true });
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();

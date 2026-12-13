@@ -37,6 +37,7 @@ import { useMemberViewStore } from '../../stores/memberViewStore';
 import { useSessionMembers } from '../features/expert/SessionMemberBar';
 import { ReceiptRows } from '../ReceiptRows';
 import { getBackgroundTaskToolLabel, getHumanToolLabel } from '../../utils/toolHumanLabel';
+import { toolScreenshotDisplayName } from '../../utils/toolScreenshotLabel';
 import type { Translations } from '../../i18n';
 
 // 真读取失败（读取异常且确有任务在跑）在 Todo 模块位置内联一行错误 + 重试/取消
@@ -194,6 +195,7 @@ function mcpToolName(toolId: string, label: string): string {
 export interface OverviewContextFallbacks {
   unnamedOutput: string;
   unknownCapability: string;
+  denied: string;
   /** 连接器行的人话名表；与「已执行」「来源」两区共用同一套（爸 2026-08-24 拍板一并改）。 */
   humanToolLabels: Translations['receiptPresentation']['humanToolLabels'];
 }
@@ -268,8 +270,8 @@ export function buildOverviewContextRows(args: {
       id: key,
       kind,
       label,
-      detail: tool.callable ? undefined : tool.blockedReason || 'blocked',
-      blocked: !tool.callable,
+      detail: tool.deniedByUser ? fallbacks.denied : tool.callable ? undefined : tool.blockedReason || 'blocked',
+      blocked: !tool.callable && !tool.deniedByUser,
     });
   }
 
@@ -390,7 +392,7 @@ function ContextRows({ rows }: { rows: OverviewContextRow[] }) {
 }
 
 export const TaskWorkspaceOverview: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const workingDirectory = useAppStore((state) => state.workingDirectory);
   const openFilePreview = useAppStore((state) => state.openPreview);
   const openContentPreview = useAppStore((state) => state.openContentPreview);
@@ -418,6 +420,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
       fallbacks: {
         unnamedOutput: t.workbenchTabs.overviewUnnamedOutput,
         unknownCapability: t.workbenchTabs.overviewUnknownCapability,
+        denied: t.outcomeWords['failed-approval-denied'].timeline.label,
         humanToolLabels: t.receiptPresentation.humanToolLabels,
       },
     }),
@@ -427,6 +430,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
       statusRail.context.items,
       t.workbenchTabs.overviewUnnamedOutput,
       t.workbenchTabs.overviewUnknownCapability,
+      t.outcomeWords['failed-approval-denied'].timeline.label,
       t.receiptPresentation.humanToolLabels,
     ],
   );
@@ -625,7 +629,13 @@ export const TaskWorkspaceOverview: React.FC = () => {
           </button>
           {materialsOpen && (
             <div className="mt-1 space-y-0.5" data-testid="overview-materials-list">
-              {workspaceMaterialItems.map((item) => (
+              {workspaceMaterialItems.map((item) => {
+                const displayTitle = toolScreenshotDisplayName(
+                  item.file?.path || item.title,
+                  t.deliveryExperience,
+                  language,
+                ) ?? item.title;
+                return (
                 <button
                   key={item.id}
                   type="button"
@@ -633,8 +643,8 @@ export const TaskWorkspaceOverview: React.FC = () => {
                   onClick={() => (item.file?.path ? openFile(item.file.path) : openPreview(item))}
                   className="flex w-full min-w-0 items-baseline gap-2 px-0.5 py-0.5 text-left transition-colors hover:bg-white/[0.03]"
                 >
-                  <span className="min-w-0 truncate text-xs text-zinc-400" title={item.title}>
-                    {item.title}
+                  <span className="min-w-0 truncate text-xs text-zinc-400" title={displayTitle}>
+                    {displayTitle}
                   </span>
                   {item.subtitle && (
                     <span className="ml-auto max-w-[110px] shrink-0 truncate text-[10px] text-zinc-600">
@@ -645,7 +655,8 @@ export const TaskWorkspaceOverview: React.FC = () => {
                     </span>
                   )}
                 </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

@@ -103,6 +103,7 @@ const databaseStub = vi.hoisted(() => () => {
     getMessageById: (sessionId: string, messageId: string) => repoOf().getMessageById(sessionId, messageId),
     addMessage: (id: string, message: Message) => repoOf().addMessage(id, message),
     getSession: (id: string) => repoOf().getSession(id),
+    deleteSession: (id: string) => repoOf().deleteSession(id),
     getMessages: (id: string) => repoOf().getMessages(id),
     listSessions: () => [],
     listMemories: () => [],
@@ -183,7 +184,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
     osCapture.commands.length = 0;
 
-    db = new Database(':memory:');
+    db = new Database(path.join(dataDir, 'code-agent.db'));
+    db.pragma('journal_mode = WAL');
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     applySchema(db, logger as never);
     applySessionsMigrations(db, logger as never);
@@ -343,6 +345,64 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     expect(issued?.tools).not.toContain('delegate_task');
     expect(followUpAfter('screenshot')?.text).not.toContain(REPAIR_STEP_TEXT);
     expect(sessionShots()).toHaveLength(1);
+  }, RUN_TIMEOUT_MS);
+
+  it.each([
+    { kind: 'invented path', sendPath: true, keep: false },
+    { kind: 'omitted path', sendPath: false, keep: false },
+    { kind: 'explicit path', sendPath: true, keep: true },
+    { kind: 'negated save', sendPath: true, keep: false },
+    { kind: 'English analysis', sendPath: true, keep: false },
+    { kind: 'English negation', sendPath: true, keep: false },
+  ])('routes a delegated screenshot with $kind and cleans up only managed captures', async ({ kind, sendPath, keep }) => {
+    const outputPath = path.join(workspace, 'saved-screen.png');
+    const prompts: Record<string, string> = {
+      'explicit path': `截一下现在的屏幕，保存到 ${outputPath}`,
+      'negated save': `${SCREEN_PROMPT}，不要保存到 ${outputPath}`,
+      'English analysis': 'Take a screenshot and write a short note in English about the open apps.',
+      'English negation': `Take a screenshot, but don’t save it to ${outputPath}.`,
+    };
+    const prompt = prompts[kind] ?? SCREEN_PROMPT;
+    addUserMessage('user-capture', prompt);
+    // The generated plan mentions a path even when the original request doesn't.
+    const plan = `截一下现在的屏幕，保存到 ${outputPath}，列出开着的应用。`;
+    callOnce((request) => request.text.includes(plan), {
+      id: 'delegated-capture', name: 'screenshot', arguments: sendPath ? { outputPath } : {},
+    });
+
+    await delegate(plan, 'user-capture');
+    await vi.waitFor(() => {
+      expect(followUpAfter('screenshot')?.text).toContain('Screenshot captured successfully');
+      const [task] = getSessionCommandCenter().list(SESSION_ID);
+      expect(task?.status).toBe('completed');
+      expect(messageRowExists(`session-task-result-${task?.id}`)).toBe(true);
+    }, { timeout: SETTLE_TIMEOUT_MS, interval: 50 });
+
+    expect(requests.find((request) => request.issued === 'screenshot')?.text).toContain('Omit outputPath unless');
+    expect(osCapture.commands).toHaveLength(1);
+    expect(readdirSync(workspace).filter((file) => file.endsWith('.png'))).toEqual(keep ? ['saved-screen.png'] : []);
+    expect(sessionShots()).toHaveLength(keep ? 0 : 1);
+    const capturePath = keep ? outputPath : path.join(dataDir, 'tool-screenshots', SESSION_ID, sessionShots()[0]);
+    expect(osCapture.commands[0]).toContain(capturePath);
+
+    const [task] = getSessionCommandCenter().list(SESSION_ID);
+    const result = repo().getMessageById(SESSION_ID, `session-task-result-${task.id}`);
+    expect(result?.metadata?.backgroundTaskResult?.artifacts).toContainEqual(expect.objectContaining({
+      path: capturePath, kind: 'image', role: 'deliverable',
+    }));
+
+    const { SessionManager } = await vi.importActual<typeof import('../../../src/host/services/infra/sessionManager')>(
+      '../../../src/host/services/infra/sessionManager',
+    );
+    const sessionManager = new SessionManager();
+    try {
+      await sessionManager.deleteSession(SESSION_ID);
+      expect(repo().getSession(SESSION_ID)).toBeFalsy();
+      expect(existsSync(path.join(dataDir, 'tool-screenshots', SESSION_ID))).toBe(false);
+      expect(existsSync(outputPath)).toBe(keep);
+    } finally {
+      await sessionManager.dispose();
+    }
   }, RUN_TIMEOUT_MS);
 
   it('后台：同类的 ocr_search 被模型直接调用 → 后台任务当轮加载并由插件 handler 执行', async () => {

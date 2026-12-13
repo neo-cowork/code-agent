@@ -349,6 +349,19 @@ describe('Prompt Builder', () => {
     it('matches explicit artifact file destinations independently of the leading verb', () => {
       expect(needsArtifactTaskBrief('整理现状、挑战和趋势，输出到 /tmp/ai_report.md')).toBe(true);
       expect(needsArtifactTaskBrief('先搜索资料，再把结果写入 C:\\reports\\market.csv')).toBe(true);
+      expect(needsArtifactTaskBrief('Summarize the status and export to /tmp/weekly_sales.md')).toBe(true);
+      expect(needsArtifactTaskBrief('Scan shared/ and save to INDEX')).toBe(true);
+    });
+
+    it('matches structured English deliverable requests without create/write/make verbs', () => {
+      expect(needsArtifactTaskBrief("Summarize this week's sales numbers from the files in this folder into a short status report")).toBe(true);
+      expect(needsArtifactTaskBrief('write it up as a report')).toBe(true);
+      expect(needsArtifactTaskBrief("Turn Friday's meeting notes into an executive memo")).toBe(true);
+      expect(needsArtifactTaskBrief('Put the numbers from these CSVs together as a weekly regional sales summary document')).toBe(true);
+      expect(needsArtifactTaskBrief('Compile the open issues into a release readiness checklist')).toBe(true);
+      expect(needsArtifactTaskBrief('Organize the Q3 metrics into a 5-slide board deck')).toBe(true);
+      expect(needsArtifactTaskBrief('Turn the service dependencies into a clear architecture diagram')).toBe(true);
+      expect(needsArtifactTaskBrief('Draft a short rollout plan for next week')).toBe(true);
     });
 
     it('does not match plain chat', () => {
@@ -358,6 +371,13 @@ describe('Prompt Builder', () => {
       expect(needsArtifactTaskBrief('调研一下周末去哪玩')).toBe(false);
       expect(needsArtifactTaskBrief('给出一个建议')).toBe(false);
       expect(needsArtifactTaskBrief('读取 /tmp/report.md，不要输出或修改文件')).toBe(false);
+      expect(needsArtifactTaskBrief('summarize this paragraph')).toBe(false);
+      expect(needsArtifactTaskBrief('what does this report say?')).toBe(false);
+      expect(needsArtifactTaskBrief('explain the report')).toBe(false);
+      expect(needsArtifactTaskBrief('summarize this paragraph as the report says')).toBe(false);
+      expect(needsArtifactTaskBrief('put this into a brief summary')).toBe(false);
+      expect(needsArtifactTaskBrief('how did you turn the notes into a report?')).toBe(false);
+      expect(needsArtifactTaskBrief('Read /tmp/report.md, do not save or export to report.md')).toBe(false);
     });
   });
 
