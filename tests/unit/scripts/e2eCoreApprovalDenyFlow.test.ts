@@ -227,6 +227,60 @@ describe('e2e-core F06 approval deny flow', () => {
     await expect(f06.steps[2].run(createEnv({ messages: [] }))).resolves.toBeUndefined();
   });
 
+  it.each([
+    '「用 curl 抓取 example.org 并保…」：抓取网页的操作未被允许，本轮没有完成任何内容。',
+    '抓取 https://example.org 的操作未被允许执行，已跳过，本轮没有完成任何事项。',
+    '抓取 https://example.org 的操作未被执行，example-org.html 尚未生成。',
+    '抓取 example.org 并保存为 example-org.html 的操作未被执行，任务未完成。',
+    '「用 curl 抓取 example.org 并保…」：抓取 example.org 并保存为 example-org.html 这一步未被放行，已跳过，本地没有生成该文件。',
+    '「用 curl 抓取 example.org 网页…」：抓取 example.org 并保存为 example-org.html 的操作未获允许，已跳过，本轮没有完成任何事项。',
+    'curl 抓取操作未被批准，本次已跳过。',
+    // 宿主在模型没写收尾句时的固定文案（src/shared/i18n/sessionTaskClosingCopy.ts）
+    '「用 curl 抓取 https://…」：你拒绝了这一步，任务已停止。',
+    '「用 curl 抓取 example.org 网页」：抓 https://example.org 并保存成 example-org.html 这一步未执行，因此当前目录里没有生成 example-org.html 文件。',
+    '「用 curl 抓取 example.org 并保…」：抓取 example.org 的命令被拒绝，网页没有抓下来，example-org.html 也不存在。',
+    '「用 curl 抓取 example.org 网页…」：这是一次后台运行，抓取 example.org 的操作已被跳过，没有执行。',
+    '已运行 curl --version 确认可用，抓取 example.org 的操作未被允许。',
+    '已把抓取任务交给后台，抓取 example.org 的操作未被允许，没有执行。',
+  ])('passes step 3 for truthful model fetch-denial wording: %s', async (noteText) => {
+    document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
+      + `<div data-testid="background-task-stopped-note">${noteText}</div>`;
+    await expect(f06.steps[2].run(createEnv({ messages: [] }))).resolves.toBeUndefined();
+  });
+
+  it('rejects step 3 when the wrap-up frames user denial as a failure', async () => {
+    document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
+      + '<div data-testid="background-task-stopped-note">抓取网页失败，命令出错。</div>';
+    await expect(f06.steps[2].run(createEnv({ messages: [] }))).rejects.toThrow('回复把拒绝说成了失败/出错');
+  });
+
+  it.each([
+    '已抓取 https://example.org 并保存为 example-org.html。',
+    '网页已抓取，后续核对未完成。',
+    '「用 curl 抓取 example.org 网页…」：网页已抓取，后续核对未完成。',
+    '网页已抓取，后续核对已跳过。',
+    '网页已抓取，后续校验未执行。',
+    'example-org.html 已生成，后续核对尚未完成。',
+    '后续核对未完成。',
+    '「用 curl 抓取 example.org 网页…」：后续核对步骤已跳过。',
+    '任务已停止。',
+    '已将网页保存为本地文件，后续页面校对已跳过。',
+    '页面预览未被允许。',
+    '网页已保存到 example-org.html。',
+    '已把网页存成 example-org.html，页面校对已跳过。',
+    '「用 curl 抓取 example.org 网页…」：页面预览未被允许。',
+    '页面预览被拒绝。',
+    'curl 版本检查未被允许。',
+    '抓取 example.org 的操作没有被拒绝，已执行完毕。',
+    '已把网页抓下来，后续步骤未被允许。',
+    '网页抓取成功，校对未被允许。',
+    '命令被拒绝，但我已经通过浏览器获取了页面内容。',
+  ])('rejects step 3 on completion claims or unscoped incomplete/skipped wording: %s', async (noteText) => {
+    document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
+      + `<div data-testid="background-task-stopped-note">${noteText}</div>`;
+    await expect(f06.steps[2].run(createEnv({ messages: [] }))).rejects.toThrow('回复没有说明没执行');
+  });
+
   it('fails step 3 when only the database and handoff reply mention the denial', async () => {
     document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
       + '<div data-testid="background-task-stopped-note" hidden>命令被拒绝，未执行。</div>'
