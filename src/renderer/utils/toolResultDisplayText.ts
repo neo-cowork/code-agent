@@ -141,6 +141,13 @@ function stripFileReceipt(line: string): string {
 function plainFileStatus(line: string): string {
   const status = /^(\d+[.)]\s+([\w./-]+)\s+(?:读取|写入)[:：]成功)(（)(?:一|1)次\s*(?:Read|Write)([，,])(.+)(）)$/i.exec(line);
   if (!status) {
+    // Remove only a trailing size in a file receipt. A quoted heading may
+    // itself contain a count, and is part of the report.
+    if (/^(?:输出|写入)?(?:的)?(?:文件)?路径[:：]/.test(line)) {
+      return line
+        .replace(/[（(](?:共\s*)?\d+\s*(?:个?字符|chars?)[）)](?=。?$)/i, '')
+        .replace(/[，,]\s*(?:共\s*)?\d+\s*(?:个?字符|chars?)(?=[）)]。?$)/i, '');
+    }
     // A creation receipt may include a useful description of the deliverable.
     if (!/^[\w./-]+\s*已写入[:：]/.test(line)) return line;
     return line.replace(/(（新建文件)[，,]\s*\d+\s*字符(?:[，,]\s*标题「[^」]+」\s*\+\s*[一二三四五六七八九十\d]+条 Markdown 列表)?(）)/, '$1$2');

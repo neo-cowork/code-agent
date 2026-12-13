@@ -171,4 +171,15 @@ export const foregroundReports = [
     '执行说明：按要求只调用了一次 Read（读取 README.md，内容为一段英文周记）和一次 Write（写入 summary.md），未调用 Grep/Glob/Bash，未修改 README.md，未写其他文件。',
     'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_b679b66e-eba0-4503-9799-d89dd26728b7\n- Pipeline ID: agent_coder_b679b66e-eba0-4503-9799-d89dd26728b7\n- Cost: $0.0000',
   ].join('\n\n'),
+  [
+    'Agent [周报摘要] completed task:',
+    'Task: 在工作区 /workspace/docs 中：\n1. 用 Read 读取 README.md —— 只读一次，不要重复读取。\n2. 用 Write 在同一目录写入 summary.md —— 只写一次。内容为中文，包含三条摘要（编号 1./2./3.），每条一句话概括 README.md 的核心信息，并有一个简短标题行。\n3. 返回结果里把这三条中文摘要原文列出，并给出 summary.md 的路径。',
+    '严格约束：只读一次、只写一次，不要创建其他文件，不要修改 README.md。',
+    'Result:',
+    '\n已完成：README.md 只读了一次，summary.md 只写了一次，未创建其他文件、未改动 README.md。',
+    '**三条中文摘要原文：**',
+    '1. 周一上线的试用版新手引导让客户觉得设置流程更清晰，但邀请环节仍然让人困惑。\n2. 两起导入失败的问题已经修复，相关监控仍在持续运行。\n3. 下周团队计划简化邀请流程，并在安全评审通过后发布一份使用指南。',
+    '**输出文件路径：** `/workspace/docs/summary.md`（含标题行「# README 摘要」，共 118 字符）',
+    'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_5ebbcdad-aaeb-4964-bf87-cc4f1588351c\n- Pipeline ID: agent_coder_5ebbcdad-aaeb-4964-bf87-cc4f1588351c\n- Cost: $0.0000',
+  ].join('\n\n'),
 ];

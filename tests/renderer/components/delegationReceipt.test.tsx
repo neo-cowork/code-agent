@@ -237,6 +237,7 @@ describe('expanded helper result observations', () => {
     expect(result?.textContent).not.toMatch(/一次|1 次|shell|[0-9]+ 字符|Created file|工具返回|未做任何改动|未修改|\*\*|`/);
     expect(result?.textContent).toMatch(/三条中文摘要[\s\S]*邀请[\s\S]*导入[\s\S]*安全评审/);
     expect(result?.textContent).toContain('summary.md');
+    if (output.includes('含标题行')) expect(result?.textContent).toContain('summary.md（含标题行「# README 摘要」）');
     if (output.includes('（新建）')) expect(result?.textContent).toContain('summary.md（新建）');
     expect(view.getByTestId('delegation-headline').textContent).toContain('已完成');
     expect(call.result.output).toBe(output);
@@ -272,7 +273,6 @@ describe('expanded helper result observations', () => {
     }
     expect(call.result).toEqual(original);
   });
-
   const countedCalls = '执行说明：各调用了一次 Read 和一次 Write，未执行任何 shell 命令，未改动 README.md 或其他文件。';
   it.each([countedCalls, countedCalls + '但导入仍失败。'])('weekly report execution narration at end: %s', (tail) => {
     const output = `Report\n${tail}`;
