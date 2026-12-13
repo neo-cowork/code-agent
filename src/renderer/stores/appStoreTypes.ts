@@ -10,6 +10,7 @@ import type {
   Finding,
   ModelConfig,
   PermissionRequest,
+  PublishedDeliverableVersion,
   TaskCompleteData,
   TaskPlan,
   TaskProgressData,
@@ -46,6 +47,7 @@ export interface PreviewTab {
   mode: 'preview' | 'source' | 'edit';
   lastActivatedAt: number;
   isLoaded: boolean;    // whether readFile has populated savedContent yet
+  selectedPublishedVersion?: PublishedDeliverableVersion | null;
   reloadNonce?: number; // disk refresh trigger even when isLoaded is already false
   // Live Preview (D3+) — 存在时覆盖文件语义
   kind?: 'file' | 'virtual' | 'liveDev';
@@ -437,6 +439,7 @@ export interface AppState {
   setWorkbenchHighlight: (highlight: Omit<WorkbenchHighlight, 'nonce'> | null) => void;
   updatePreviewTabContent: (id: string, content: string) => void;
   updatePreviewTabMode: (id: string, mode: 'preview' | 'source' | 'edit') => void;
+  requestPreviewReload: (id: string, version: PublishedDeliverableVersion | null) => void;
   markPreviewTabLoaded: (id: string, savedContent: string) => void;
   markPreviewTabSaved: (id: string) => void;
   setPendingPermissionRequest: (request: PermissionRequest | null, sessionId?: string | null) => void;

@@ -192,11 +192,14 @@ function Wait-QuitDialogDestroyed {
 function Start-AndAttachNeoShell {
   param([string]$LaunchExePath, [System.Collections.Generic.List[object]]$Invocations)
   Stop-ActiveEdgeDriver
-  $debugPort = Get-FreeLoopbackPort
+  # Match WEBVIEW2_DEBUG_PORT in build-unsigned-tauri-overlay.mjs.
+  $debugPort = 9339
   $driverPort = Get-FreeLoopbackPort
   $script:appProcess = Start-IsolatedNeoShell -LaunchExePath $LaunchExePath -Invocations $Invocations -DebugPort $debugPort
 
   $windowDeadline = [DateTime]::UtcNow.AddSeconds(75)
+  $lastCdpError = 'none'
+  $lastTargetUrls = 'no response'
   $webviewReady = $false
   while ([DateTime]::UtcNow -lt $windowDeadline) {
     $script:appProcess.Refresh()
@@ -207,6 +210,7 @@ function Start-AndAttachNeoShell {
     if ($script:appProcess.MainWindowHandle -ne [IntPtr]::Zero) {
       try {
         $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$debugPort/json/list" -UseBasicParsing -TimeoutSec 3
+        $lastTargetUrls = ($targets | ForEach-Object { $_.url }) -join ', '
         $mainTarget = @($targets) | Where-Object { $_.type -eq 'page' -and $_.url -like 'http://localhost:8180*' } | Select-Object -First 1
         if ($mainTarget) {
           $verJson = Invoke-RestMethod -Uri "http://127.0.0.1:$debugPort/json/version" -UseBasicParsing -TimeoutSec 3
@@ -224,13 +228,14 @@ function Start-AndAttachNeoShell {
         }
       } catch {
         if ($script:errorCode -eq 'WEBVIEW2_DRIVER_MISMATCH') { throw }
+        $lastCdpError = $_.Exception.Message -replace '[\r\n]+', ' '
       }
     }
     Start-Sleep -Milliseconds 500
   }
   if (-not $webviewReady) {
     $script:errorCode = 'WEBVIEW2_TARGET_TIMEOUT'
-    throw "Timed out waiting for Agent Neo WebView2 target on 127.0.0.1:$debugPort"
+    throw "Timed out waiting for Agent Neo WebView2 target on 127.0.0.1:$debugPort (last CDP error=$lastCdpError, target URLs=[$($lastTargetUrls -replace '[\r\n]+', ' ')])"
   }
 
   Focus-AppWindow

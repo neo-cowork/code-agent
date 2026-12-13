@@ -8,7 +8,7 @@
 // ============================================================================
 
 import React from 'react';
-import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, Settings2, Shield, Terminal } from 'lucide-react';
+import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, HardDrive, Settings2, Shield, Terminal } from 'lucide-react';
 import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../../hooks/useI18n';
@@ -23,6 +23,7 @@ import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
+import { describeLocalConnectorApproval } from './localConnectorApprovalPresentation';
 import { SELF_WAKE_TOOL_NAMES } from '../../utils/selfWakeCopy';
 
 type ApprovalKind =
@@ -43,6 +44,7 @@ type ApprovalKind =
   | 'calendar_read'
   | 'excel_workbook'
   | 'self_wake'
+  | 'local_connector'
   | 'read_generic'
   | 'generic';
 
@@ -123,6 +125,7 @@ function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   }
   if (request.type === 'directory_access') return request.details.path ? 'folder_access' : 'generic';
   if (isShellRequest(request)) return 'shell';
+  if (request.details.localConnector) return 'local_connector';
   switch (request.type) {
     case 'file_read':
     case 'file_write':
@@ -227,6 +230,8 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return React.createElement(FileSpreadsheet, { size: 20 });
     case 'self_wake':
       return React.createElement(AlarmClock, { size: 20 });
+    case 'local_connector':
+      return React.createElement(HardDrive, { size: 20 });
     case 'read_generic':
     case 'generic':
       return React.createElement(Shield, { size: 20 });
@@ -375,6 +380,8 @@ function describeKind(
       return { kind, ...describeExcelWorkbookApproval(request, t), icon };
     case 'self_wake':
       return { kind, ...describeSelfWakeApproval(request, t), icon };
+    case 'local_connector':
+      return { kind, ...describeLocalConnectorApproval(request, language), icon };
     case 'read_generic': {
       const label = readObjectLabel(request, t) ?? '';
       return {
