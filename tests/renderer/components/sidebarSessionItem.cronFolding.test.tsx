@@ -87,7 +87,11 @@ function heartbeat(id: string, title: string, updatedAt: number) {
 }
 
 function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0]> = {}, run = session) {
-  return render(
+  return render(groupElement(overrides, run));
+}
+
+function groupElement(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0]>, run = session) {
+  return (
     <SidebarProjectGroup
       group={{
         key: 'project:p1',
@@ -128,7 +132,7 @@ function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0
       buildProjectDrawerSessions={() => []}
       sessionItemProps={sharedSessionProps()}
       {...overrides}
-    />,
+    />
   );
 }
 
@@ -768,6 +772,46 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
 
   afterEach(() => {
     useCronStore.setState({ executionsBySessionId: {}, latestExecutions: {}, recentExecutions: [], executionsByJobId: {} });
+  });
+
+  it.each([false, true])('keeps one visual task row until completion (activity sorted first: %s)', (activeFirst) => {
+    useAppStore.setState({ language: 'en' });
+    useCronStore.setState({ executionsBySessionId: { latest: ownSucceeded('latest') } });
+    const handleSelectSession = vi.fn();
+    const activity = (status: string) => ({ ...session('active', '[Schedule] Brief', 1), type: 'schedule', status });
+    const viewFor = (status: string, pending = false) => groupElement({
+      group: {
+        key: '__chats__', name: 'Chats', paths: [], isUncategorized: true, latestActivityAt: 10,
+        sessions: [
+          ...(activeFirst && status !== 'completed' ? [activity(status)] : []),
+          ...Array.from({ length: 6 }, (_, i) => ({ ...session(`plain-${i}`, 'Notes', 10 - i), origin: { kind: 'manual' } })),
+          { ...session('latest', '[Schedule] Brief', 3), type: 'schedule', status: 'completed' },
+          ...(!activeFirst || status === 'completed' ? [activity(status)] : []),
+        ],
+      },
+      sessionItemProps: sharedSessionProps({
+        handleSelectSession, hasNeedsInputForSession: id => pending && id === 'active',
+        cronRunAggregatesByTaskId: { 'job-1': { runCount: 2, latestSessionId: 'latest' } },
+      }),
+    });
+    const view = render(viewFor('running'));
+    const latest = screen.getByTestId('sidebar-session-latest');
+    const active = screen.getByTestId('sidebar-session-active');
+    expect(view.container.querySelectorAll('.sidebar-project-row')).toHaveLength(7);
+    expect(active.closest('.sidebar-project-row')).toBe(latest.closest('.sidebar-project-row'));
+    expect(latest.contains(active)).toBe(false);
+    expect(latest.querySelector('[data-testid="sidebar-cron-run-completed"]')?.textContent).toBe('Done');
+    expect(active.querySelector('.animate-spin')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Earlier run/ })).toBe(active);
+    fireEvent.click(latest);
+    fireEvent.click(active);
+    expect(handleSelectSession.mock.calls).toEqual([['latest'], ['active']]);
+    view.rerender(viewFor('idle', true));
+    expect(screen.getByTestId('sidebar-session-active').getAttribute('aria-label')).toContain(languages.en.sidebarSession.waitingInput);
+    expect(screen.getByTestId('sidebar-session-active').querySelector('.text-badge-warning')).toBeTruthy();
+    view.rerender(viewFor('completed'));
+    expect(screen.queryByTestId('sidebar-session-active')).toBeNull();
+    expect(view.container.querySelectorAll('.sidebar-project-row')).toHaveLength(5);
   });
 
   it.each([

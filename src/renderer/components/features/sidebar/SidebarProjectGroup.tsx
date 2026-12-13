@@ -29,6 +29,7 @@ import { SidebarSessionItem, type SidebarSessionItemSharedProps } from './Sideba
 import {
   assembleSidebarCronRows,
   getSidebarCronTaskId,
+  usesCronCenterHistory,
 } from './sidebarCronRunFolding';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 import type { SidebarSessionActions } from './useSidebarSessionActions';
@@ -507,6 +508,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
             || sessionStates[session.id]?.status === 'queued'
             || session.status === 'running'
             || session.status === 'queued'
+            || (usesCronCenterHistory(session) && hasNeedsInputForSession(session.id))
           )).map((session) => session.id)),
           aggregatesByTaskId: cronRunAggregatesByTaskId,
           expandedTaskIds: expandedCronTaskIds,
@@ -515,7 +517,22 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           rowCap: SESSION_ROW_CAP,
         };
         const visibleRows = assembleSidebarCronRows({ ...rowPlan, showAllRows });
-        // 「展开全部」只对 cap 截掉的行计数。按任务折起来的旧运行不算，它们走各自最新行上的 xN。
+        // 先让活动会话撑开 cap，再合并同组内的运行。搜索命中和当前会话保留独立行。
+        const visibleById = new Map(visibleRows.map(row => [row.session.id, row]));
+        const visualRows = new Map<string, { row: typeof visibleRows[number]; activity: SessionWithMeta[] }>();
+        for (const row of visibleRows) {
+          const { session } = row;
+          const taskId = getSidebarCronTaskId(session);
+          const latestId = taskId && cronRunAggregatesByTaskId?.[taskId]?.latestSessionId;
+          const combine = !hasSearchFilters && session.id !== currentSessionId && usesCronCenterHistory(session)
+            && rowPlan.runningSessionIds.has(session.id) && latestId && latestId !== session.id;
+          // Keep the first visible position even when recovery sorting puts the active run first.
+          const main = (combine && visibleById.get(latestId)) || row;
+          const entry = visualRows.get(main.session.id) ?? { row: main, activity: [] };
+          if (main !== row) entry.activity.push(session as SessionWithMeta);
+          visualRows.set(main.session.id, entry);
+        }
+        // 「展开全部」只对 cap 截掉的行计数。
         const uncappedFlat = assembleSidebarCronRows({ ...rowPlan, showAllRows: true })
           .filter((row) => !row.indented).length;
         const hiddenCount = uncappedFlat - visibleRows.filter((row) => !row.indented).length;
@@ -529,18 +546,22 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
               <div className="px-3 py-1 text-xs text-zinc-600">{p.noSessions}</div>
             ) : (
               <>
-                {visibleRows.map((row, index) => {
+                {Array.from(visualRows.values(), ({ row, activity }, index) => {
                   const taskId = getSidebarCronTaskId(row.session);
                   return (
                   <div
                     key={row.session.id}
-                    className={`sidebar-project-row ${row.indented ? 'pl-4' : ''}`}
+                    className={`sidebar-project-row ${activity.length ? 'flex items-center gap-0.5' : ''} ${row.indented ? 'pl-4' : ''}`}
                     data-testid={row.indented ? 'sidebar-cron-older-run' : undefined}
                     style={{
                       '--sidebar-row-delay': `${Math.min(index * 24, 160)}ms`,
                     } as React.CSSProperties}
                   >
+                    {activity.map((run) => (
+                      <SidebarSessionItem key={run.id} session={run} {...sessionItemProps} overlapTarget="activity" />
+                    ))}
                     <SidebarSessionItem
+                      overlapTarget={activity.length ? 'latest' : undefined}
                       session={row.session as SessionWithMeta}
                       {...sessionItemProps}
                       cronRunsExpanded={Boolean(taskId && expandedCronTaskIds.has(taskId))}

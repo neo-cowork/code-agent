@@ -8,7 +8,7 @@ import { isSecondaryPageActive } from '../../../utils/secondaryPageActive';
 import { hasFailedCurrentRequest } from '../../../utils/overviewRunHeader';
 import { useLiveBackgroundAgentCount } from '../../../hooks/useLiveBackgroundAgentCount';
 import React from 'react';
-import { Archive, ArchiveRestore, AudioLines, CheckSquare, ChevronRight, GitFork, Loader2, Pin, Square } from 'lucide-react';
+import { CircleAlert, Archive, ArchiveRestore, AudioLines, CheckSquare, ChevronRight, GitFork, Loader2, Pin, Square } from 'lucide-react';
 import type { SessionRuntimeSummary } from '@shared/ipc';
 import type { SessionAutomationSessionSummary } from '@shared/contract';
 import { GhostButton, IconButton } from '../../primitives';
@@ -73,6 +73,7 @@ function getForkParentSessionId(session: SessionWithMeta): string | null {
 
 export interface SidebarSessionItemProps {
   session: SessionWithMeta;
+  overlapTarget?: 'latest' | 'activity';
   unreadSessionIds: Set<string>;
   automationSummariesBySessionId: Record<string, SessionAutomationSessionSummary>;
   /** cron/heartbeat 任务 id → { runCount, latestSessionId }；由 Sidebar.tsx 计算。 */
@@ -112,7 +113,7 @@ export interface SidebarSessionItemProps {
 }
 
 /** SidebarSessionItem 除 `session` 外的共享 props，供 SidebarProjectGroup 按会话批量透传。 */
-export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'session'>;
+export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'session' | 'overlapTarget'>;
 
 /**
  * 单条会话行（Codex 风极简版）：默认只显「标题 + 右侧时间」，运行中显 spinner，
@@ -123,6 +124,7 @@ export type SidebarSessionItemSharedProps = Omit<SidebarSessionItemProps, 'sessi
  */
 export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   session,
+  overlapTarget,
   unreadSessionIds,
   currentSessionId,
   cronRunAggregatesByTaskId,
@@ -226,6 +228,28 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const forkParentSessionId = getForkParentSessionId(session);
   const cronRunAggregate = cronTaskId ? cronRunAggregatesByTaskId?.[cronTaskId] : undefined;
   const latestRunTime = formatLocalDateTime(latestActivityAt, language);
+  if (overlapTarget === 'activity') {
+    const waiting = status.kind === 'approval';
+    const label = s.earlierRun
+      .replace('{time}', formatLocalDateTime(session.createdAt, language))
+      .replace('{status}', () => waiting ? waitingText : t.sidebarFilters.running)
+      .replace('{title}', () => displayTitle);
+    return (
+      <IconButton
+        variant="ghost"
+        size="sm"
+        className="shrink-0"
+        data-session-id={session.id}
+        data-testid={`sidebar-session-${session.id}`}
+        aria-label={label}
+        title={label}
+        onClick={() => handleSelectSession(session.id)}
+        icon={waiting
+          ? <CircleAlert className="text-badge-warning" />
+          : <Loader2 data-testid="session-active-dot" className="animate-spin text-badge-success" />}
+      />
+    );
+  }
   const cronRunsToggleLabel = cronRunsExpanded
     ? projectCopy.cronRunsCollapseWithLatestTime.replace('{time}', latestRunTime)
     : projectCopy.cronRunsExpandWithLatestTime.replace('{time}', latestRunTime);
@@ -297,7 +321,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
       data-session-id={session.id}
       data-testid={`sidebar-session-${session.id}`}
       title={formatDateTime(latestActivityAt, language)}
-      className={`group relative pl-0 pr-1.5 py-1.5 rounded-lg cursor-pointer transition-colors duration-150 ${isSelected && !multiSelectMode ? 'bg-zinc-700/60' : isChecked ? 'bg-blue-500/10 border border-badge-info/20' : 'hover:bg-zinc-800'}`}
+      className={`group relative min-w-0 flex-1 pl-0 pr-1.5 py-1.5 rounded-lg cursor-pointer transition-colors duration-150 ${isSelected && !multiSelectMode ? 'bg-zinc-700/60' : isChecked ? 'bg-blue-500/10 border border-badge-info/20' : 'hover:bg-zinc-800'}`}
     >
       <div className="flex items-center gap-2">
         {/* 多选 Checkbox */}
@@ -305,10 +329,10 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
           isChecked ? <CheckSquare className="w-4 h-4 text-badge-info shrink-0" /> : <Square className="w-4 h-4 text-zinc-500 shrink-0" />
         )}
 
-        {/* 前导槽：宽度恒定 16px，有没有置顶标记标题左缘都不动
+        {/* 前导槽：重叠运行时由行首活动按钮占位，其余宽度恒定 16px，有没有置顶标记标题左缘都不动
             （此前置顶 12px / 未读 6px / 无标记 0px 三档，标题左缘跟着漂移）。
             未读点已挪到行尾状态列。 */}
-        {!multiSelectMode && (
+        {!multiSelectMode && (overlapTarget !== 'latest' || isPinned) && (
           <span className="w-4 shrink-0 flex items-center justify-center">
             {isPinned && <Pin className="w-3 h-3 text-badge-warning -rotate-45" />}
           </span>

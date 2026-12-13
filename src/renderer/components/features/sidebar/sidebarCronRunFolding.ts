@@ -87,9 +87,14 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
 }): Array<SidebarCronVisibleRow<T>> {
   const isRunningCron = (session: T) => Boolean(getSidebarCronTaskId(session) && args.runningSessionIds?.has(session.id));
   const flat: T[] = [];
+  const activeTaskAnchors = new Set<string>();
   for (const session of args.sessions) {
     const taskId = getSidebarCronTaskId(session);
     const aggregate = taskId ? args.aggregatesByTaskId?.[taskId] : undefined;
+    // Recovery sorting can put the active run above the cap and its latest sibling below it.
+    if (aggregate && usesCronCenterHistory(session) && isRunningCron(session) && session.id !== args.currentSessionId) {
+      activeTaskAnchors.add(aggregate.latestSessionId);
+    }
     const decision = getSidebarCronRunFoldingDecision({
       session,
       aggregate,
@@ -115,7 +120,7 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
   }
   const cap = args.hasSearchFilters || args.showAllRows
     ? flat.length
-    : Math.max(args.rowCap, anchorIndex + 1, flat.findLastIndex(isRunningCron) + 1);
+    : Math.max(args.rowCap, anchorIndex + 1, flat.findLastIndex((session) => isRunningCron(session) || activeTaskAnchors.has(session.id)) + 1);
   const rows: Array<SidebarCronVisibleRow<T>> = [];
   for (const session of flat.slice(0, cap)) {
     rows.push({ session, indented: false });
