@@ -8,6 +8,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import type {
   AppSettings,
   SpeechInputSettings,
+  SpeechMissingComponent,
   SpeechTranscribeResult,
   VoiceInputDeviceSettings,
 } from '@shared/contract';
@@ -73,6 +74,8 @@ export interface UseVoiceInputReturn {
   error: string | null;
   /** 结构化错误码 */
   errorCode: string | null;
+  /** 本机识别缺的那一件（host 结构化字段，和 errorCode 一起设置、一起清空） */
+  missingComponent: SpeechMissingComponent | null;
   /** 最近一次转写结果 */
   lastResult: SpeechTranscribeResult | null;
   /** 当前输入音量，0-1 */
@@ -145,6 +148,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [missingComponent, setMissingComponent] = useState<SpeechMissingComponent | null>(null);
   const [isSupported, setIsSupported] = useState(true);
   const [settings, setSettings] = useState<SpeechInputSettings>(DEFAULT_SPEECH_INPUT_SETTINGS);
   const [lastResult, setLastResult] = useState<SpeechTranscribeResult | null>(null);
@@ -217,6 +221,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     setPartialText('');
     setError(null);
     setErrorCode(null);
+    setMissingComponent(null);
     setLastResult(null);
     setStatus('idle');
   }, []);
@@ -337,6 +342,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     setDuration(0);
     setError(message);
     setErrorCode(code);
+    setMissingComponent(null);
     setStatus('error');
   }, [closeStream]);
 
@@ -344,6 +350,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     setStatus('transcribing');
     setError(null);
     setErrorCode(null);
+    setMissingComponent(null);
     setLastResult(null);
 
     try {
@@ -370,6 +377,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
         pendingAudioRef.current = null;
       }
       setErrorCode(result.code ?? null);
+      setMissingComponent(result.missingComponent ?? null);
       throw new Error(result.error || '转写失败');
     } catch (err) {
       console.error('[VoiceInput] Transcription error:', err);
@@ -534,6 +542,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       pendingAudioRef.current = null;
       setError('语音输入已关闭');
       setErrorCode('DISABLED');
+      setMissingComponent(null);
       setStatus('error');
       return;
     }
@@ -543,6 +552,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       setIsSupported(false);
       setError('您的浏览器不支持语音输入');
       setErrorCode('UNSUPPORTED');
+      setMissingComponent(null);
       setStatus('error');
       return;
     }
@@ -552,6 +562,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       pendingAudioRef.current = null;
       setError(null);
       setErrorCode(null);
+      setMissingComponent(null);
       setLastResult(null);
       setPartialText('');
 
@@ -776,6 +787,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     clearError,
     error,
     errorCode,
+    missingComponent,
     lastResult,
     inputLevel,
     partialText,

@@ -101,7 +101,7 @@ function cardHtml(requestId: string, command: string): string {
   return `<div data-permission-request-id="${requestId}">`
     + '<div data-testid="permission-card">'
     + `<div data-testid="permission-args-preview">${command}</div>`
-    + '<button type="button">暂不</button>'
+    + '<button type="button">不允许</button>'
     + '</div></div>';
 }
 

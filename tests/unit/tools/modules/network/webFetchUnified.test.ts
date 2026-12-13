@@ -13,13 +13,15 @@ vi.mock('../../../../../src/host/tools/web/fetchDocument', () => ({
   fetchDocument: (...args: unknown[]) => fetchDocumentMock(...args),
 }));
 
-const { smartHtmlToTextMock, smartTruncateMock, buildExtractionPromptMock } = vi.hoisted(() => ({
+const { extractHtmlTitleMock, smartHtmlToTextMock, smartTruncateMock, buildExtractionPromptMock } = vi.hoisted(() => ({
+  extractHtmlTitleMock: vi.fn(),
   smartHtmlToTextMock: vi.fn(),
   smartTruncateMock: vi.fn(),
   buildExtractionPromptMock: vi.fn(),
 }));
 
 vi.mock('../../../../../src/host/tools/web/htmlUtils', () => ({
+  extractHtmlTitle: (...args: unknown[]) => extractHtmlTitleMock(...args),
   smartHtmlToText: (...args: unknown[]) => smartHtmlToTextMock(...args),
   smartTruncate: (...args: unknown[]) => smartTruncateMock(...args),
   buildExtractionPrompt: (...args: unknown[]) => buildExtractionPromptMock(...args),
@@ -60,6 +62,7 @@ beforeEach(() => {
     statusCode: 200,
     fromCache: false,
   });
+  extractHtmlTitleMock.mockReturnValue(null);
   smartHtmlToTextMock.mockReturnValue('hello html');
   smartTruncateMock.mockImplementation((content: string) => content);
   buildExtractionPromptMock.mockReturnValue('extract prompt');

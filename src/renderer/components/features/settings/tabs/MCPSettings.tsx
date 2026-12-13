@@ -502,13 +502,47 @@ export const MCPSettings: React.FC = () => {
     </div>
   );
 
+  // 首启落点会把目标卡滚到中央，提示随页头吸顶，避免被标题遮住或滚出视口。
+  const pinFocusBanner = settingsCapabilityFocus?.kind === 'connector' && settingsCapabilityFocus.source === 'onboarding';
+  const focusBanner = (settingsCapabilityFocus?.kind === 'mcp' || settingsCapabilityFocus?.kind === 'connector') && (
+    <div
+      className="flex w-full flex-col gap-2 rounded-lg border border-badge-info/20 bg-sky-500/[0.06] px-3 py-2 text-sm text-badge-info sm:flex-row sm:items-center sm:justify-between"
+      data-testid="capability-focus-banner"
+    >
+      <div>
+        {settingsCapabilityFocus.kind === 'mcp'
+          ? (
+            <>
+              {mcpText.focusPromptPrefix}
+              {mcpText.focusPromptKindMcp}
+              {' '}
+              <span className="font-mono">{settingsCapabilityFocus.id}</span>
+            </>
+          )
+          : getConnectorFocusBannerText(settingsCapabilityFocus, t)}
+      </div>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={clearSettingsCapabilityFocus}
+      >
+        {mcpText.closeFocusPrompt}
+      </Button>
+    </div>
+  );
+
   // 页头走四 tab 共用的 HubTabHeader；连接器内部不再按连接状态切 tab。
   const hubHeader = (
     <HubTabHeader
       testId="mcp-hub-header"
       title={t.capabilityHub.tabConnectors}
     >
-      {message?.inHeader ? messageBanner : null}
+      {pinFocusBanner ? (
+        <>
+          {message?.inHeader && messageBanner}
+          {focusBanner}
+        </>
+      ) : message?.inHeader ? messageBanner : null}
     </HubTabHeader>
   );
 
@@ -528,32 +562,7 @@ export const MCPSettings: React.FC = () => {
       {hubHeader}
       <WebModeBanner />
 
-      {(settingsCapabilityFocus?.kind === 'mcp' || settingsCapabilityFocus?.kind === 'connector') && (
-        <div
-          className="flex flex-col gap-2 rounded-lg border border-badge-info/20 bg-sky-500/[0.06] px-3 py-2 text-sm text-badge-info sm:flex-row sm:items-center sm:justify-between"
-          data-testid="capability-focus-banner"
-        >
-          <div>
-            {settingsCapabilityFocus.kind === 'mcp'
-              ? (
-                <>
-                  {mcpText.focusPromptPrefix}
-                  {mcpText.focusPromptKindMcp}
-                  {' '}
-                  <span className="font-mono">{settingsCapabilityFocus.id}</span>
-                </>
-              )
-              : getConnectorFocusBannerText(settingsCapabilityFocus, t)}
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={clearSettingsCapabilityFocus}
-          >
-            {mcpText.closeFocusPrompt}
-          </Button>
-        </div>
-      )}
+      {!pinFocusBanner && focusBanner}
 
       <SettingsSection
         title={mcpText.grid.title}

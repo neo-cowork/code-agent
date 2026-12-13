@@ -100,9 +100,9 @@ describe('DecisionSlot persisted decisions after restart', () => {
 
   it.each([
     ['pending', 'allow', 'once', /^允许$/u],
-    ['pending', 'deny', 'deny', /^暂不$/u],
+    ['pending', 'deny', 'deny', /^不允许$/u],
     ['queued', 'allow', 'once', /^允许$/u],
-    ['queued', 'deny', 'deny', /^暂不$/u],
+    ['queued', 'deny', 'deny', /^不允许$/u],
   ] as const)('does not resurrect an answered live card while its parked row is stale: %s / %s', async (source, response, decision, action) => {
     const request: PermissionRequest = {
       id: 'persisted-request', sessionId: SESSION, parentToolUseId: 'delete-call',
