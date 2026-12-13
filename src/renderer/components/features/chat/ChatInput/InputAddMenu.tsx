@@ -2,7 +2,7 @@
 // B+ 设计：上传 / 能力（专家/团队/技能/连接器）都进这里，
 // ChatInput 工具栏只露真正高频的（权限模式 / 上下文 / 模型 / 语音 / 发送）。
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Plus, Image as ImageIcon, MonitorUp, Bot, ChevronRight, Plug, Sparkles, UsersRound, BookX, Mic } from 'lucide-react';
 import type { AppSettings } from '@shared/contract';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -54,12 +54,28 @@ export const InputAddMenu: React.FC<Props> = ({
   const localizeRole = useLocalizeRole();
   const [open, setOpen] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKind | null>(null);
-  // 视口装不下右探 flyout 时停靠在分类组上方；每次开 flyout 时按行 rect 现算
+  // 视口装不下右探 flyout 时停靠在整个菜单上方；每次开 flyout 时按行 rect 现算
   const [submenuOverlay, setSubmenuOverlay] = useState(false);
+  const [dockHeight, setDockHeight] = useState<number>();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submenuPanelRef = useRef<HTMLDivElement | null>(null);
+  // 短视口只压缩可滚动列表。菜单高度随平台、语言和前台应用提示变化。
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!open || !submenu || !submenuOverlay || !menu) return;
+    const measure = () => setDockHeight(Math.max(0, Math.floor(menu.getBoundingClientRect().top) - 8));
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(menu);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [open, submenu, submenuOverlay]);
+
   // 其他入口（如「引用的资料读不到 → 改用上传」）通过 composerStore 请求打开同一个文件选择器
   const filePickerRequestId = useComposerStore((s) => s.filePickerRequestId);
   const seenFilePickerRequestRef = useRef(filePickerRequestId);
@@ -200,7 +216,7 @@ export const InputAddMenu: React.FC<Props> = ({
   // 被盖住行的 onMouseEnter 永远不触发（指针物理上在 flyout 上）。所以不看
   // 事件目标，看指针纵坐标落在哪个行的纵向区间（行横跨整列、flyout 向右伸出，
   // 故只要求 clientX 不越出菜单左缘）——落到哪行就开哪行的 flyout；
-  // 落在菜单容器内的非行区域（上传按钮/边缘）走 150ms grace 关闭；
+  // 宽屏落在菜单容器内的非行区域（上传按钮/边缘）走 150ms grace 关闭；
   // 落在菜单容器外（flyout 探出菜单顶/底的部分）维持现状，不打断正在浏览的 flyout。
   const handleMenuMouseMove = (e: React.MouseEvent) => {
     if (submenuOverlay && submenuPanelRef.current?.contains(e.target as Node)) {
@@ -223,7 +239,9 @@ export const InputAddMenu: React.FC<Props> = ({
     clearDwell();
     const menuEl = menuRef.current;
     if (menuEl && inRect(menuEl.getBoundingClientRect())) {
-      scheduleSubmenuClose();
+      // 窄屏去面板必须穿过上传等操作行，在整个菜单内保持可达。
+      if (submenuOverlay) clearSubmenuCloseTimer();
+      else scheduleSubmenuClose();
     }
   };
 
@@ -430,7 +448,7 @@ export const InputAddMenu: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            onMouseEnter={closeSubmenuNow}
+            onMouseEnter={submenuOverlay ? clearSubmenuTimers : closeSubmenuNow}
             className="w-full flex items-center gap-2 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors text-left"
           >
             <ImageIcon className="w-3.5 h-3.5 text-zinc-400" />
@@ -458,7 +476,7 @@ export const InputAddMenu: React.FC<Props> = ({
               data-testid="input-add-meeting"
               disabled={meetingRecording}
               onClick={() => { void startMeeting(); closeMenu(); }}
-              onMouseEnter={closeSubmenuNow}
+              onMouseEnter={submenuOverlay ? clearSubmenuTimers : closeSubmenuNow}
               className="w-full flex items-center gap-2 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors text-left disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Mic className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
@@ -471,7 +489,7 @@ export const InputAddMenu: React.FC<Props> = ({
             </button>
           )}
 
-          <div className="relative border-t border-zinc-700/60 mt-1 pt-1">
+          <div className="border-t border-zinc-700/60 mt-1 pt-1">
             {([
               ['experts', Bot, t.inputAddMenu.expertsLabel],
               ['teams', UsersRound, t.inputAddMenu.teamsLabel],
@@ -500,10 +518,11 @@ export const InputAddMenu: React.FC<Props> = ({
                   <div
                     ref={submenuPanelRef}
                     onMouseEnter={submenuOverlay ? clearSubmenuTimers : undefined}
-                    // 窄屏以分类组为定位容器，抵消组内 pt-1，紧贴首行。
-                    className={submenuOverlay ? 'absolute bottom-full translate-y-1 left-0 z-40' : 'absolute bottom-0 left-full ml-1 z-40'}
+                    // 窄屏行和分类组均为 static，bottom-full 相对整个主菜单。
+                    className={submenuOverlay ? 'absolute bottom-full left-0 z-40' : 'absolute bottom-0 left-full ml-1 z-40'}
                   >
                     <InputAddSubmenu
+                      maxHeight={submenuOverlay ? dockHeight : undefined}
                       panelWidth={submenuOverlay ? 'min(300px, calc(100vw - 32px))' : '300px'}
                       scope={kind}
                       items={kind === 'experts'
