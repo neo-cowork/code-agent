@@ -195,16 +195,45 @@ describe('MCPSettings connector focus landing', () => {
     expect(banner.textContent).not.toContain('Connector mail');
   });
 
-  it('MCP 来源横幅维持既有形态（MCP + server id）', () => {
+  it.each([
+    { language: 'zh', id: 'github', name: 'GitHub', nonce: 14 },
+    { language: 'zh', id: 'code-index', name: '代码索引', nonce: 17 },
+    { language: 'en', id: 'github', name: 'GitHub', nonce: 18 },
+    { language: 'en', id: 'code-index', name: 'Code index', nonce: 19 },
+  ] as const)('$language: session-page banner for external service $id shows its card name, not MCP or the id', ({ language, id, name, nonce }) => {
+    mockLanguage.value = language;
+    const text = language === 'en' ? en : zh;
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id,
+      label: id,
+      selected: false,
+      enabled: true,
+      status: 'disconnected',
+      transport: 'stdio',
+      toolCount: 0,
+      resourceCount: 0,
+    }));
     useAppStore.setState({
-      settingsCapabilityFocus: { kind: 'mcp', id: 'github', nonce: 14 },
+      settingsCapabilityFocus: { kind: 'mcp', id, nonce },
     });
     render(React.createElement(MCPSettings));
 
     const banner = screen.getByTestId('capability-focus-banner');
-    expect(banner.textContent).toContain('MCP');
-    expect(banner.querySelector('.font-mono')?.textContent).toBe('github');
+    const message = banner.firstElementChild?.textContent;
+    expect(message).toBe(`${text.settings.mcp.focusPromptPrefix}${name}`);
+    expect(within(screen.getByTestId(`mcp-connector-card-${id}`)).getByText(name)).toBeTruthy();
+    expect(banner.textContent).not.toMatch(/MCP/);
+    expect(banner.textContent).not.toContain(id);
+    expect(banner.querySelector('.font-mono')).toBeNull();
+    if (language === 'en') expect(banner.textContent).not.toMatch(/[\u3400-\u9fff]/u);
+    expect(useAppStore.getState().settingsCapabilityFocus).toMatchObject({ kind: 'mcp', id, nonce });
     expect(scrollIntoView).not.toHaveBeenCalled();
+    process.stdout.write(`${language} mcp focus ${id}: banner="${message}"\n`);
+
+    fireEvent.click(within(banner).getByRole('button', { name: text.settings.mcp.closeFocusPrompt }));
+    expect(screen.queryByTestId('capability-focus-banner')).toBeNull();
+    expect(useAppStore.getState().settingsCapabilityFocus).toBeNull();
   });
 
   it('关闭横幅即撤焦点：横幅消失、高亮环撤除', async () => {

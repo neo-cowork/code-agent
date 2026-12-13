@@ -136,12 +136,14 @@ export const MCPSettings: React.FC = () => {
   // 目录里的名称/说明/角标按界面语言显示（FB-1301）；云端下发的目录同样经过这里
   const mcpCatalog = useMemo(() => localizeMcpCatalog(rawMcpCatalog, language), [rawMcpCatalog, language]);
   const computerUseTitle = mcpText.grid.sections.local.computerUseTitle;
+  const getServiceName = useCallback((serverId: string) => (COMPUTER_USE_SERVER_IDS.has(serverId)
+    ? computerUseTitle
+    : getRegisteredServiceName(serverId, mcpCatalog.servers, mcpText.grid.registeredServiceNames)
+  ), [computerUseTitle, mcpCatalog.servers, mcpText.grid.registeredServiceNames]);
   const mcpServers = useMemo(() => registryMcpServers.map((server) => buildWorkbenchMcpRegistryItem({
     ...server,
-    label: COMPUTER_USE_SERVER_IDS.has(server.id)
-      ? computerUseTitle
-      : getRegisteredServiceName(server.id, mcpCatalog.servers, mcpText.grid.registeredServiceNames),
-  })), [computerUseTitle, mcpCatalog.servers, mcpText.grid.registeredServiceNames, registryMcpServers]);
+    label: getServiceName(server.id),
+  })), [getServiceName, registryMcpServers]);
 
   // 加载云端 MCP 推荐目录（失败时保持内置兜底）
   useEffect(() => {
@@ -512,14 +514,7 @@ export const MCPSettings: React.FC = () => {
     >
       <div>
         {settingsCapabilityFocus.kind === 'mcp'
-          ? (
-            <>
-              {mcpText.focusPromptPrefix}
-              {mcpText.focusPromptKindMcp}
-              {' '}
-              <span className="font-mono">{settingsCapabilityFocus.id}</span>
-            </>
-          )
+          ? `${mcpText.focusPromptPrefix}${getServiceName(settingsCapabilityFocus.id)}`
           : getConnectorFocusBannerText(settingsCapabilityFocus, t)}
       </div>
       <Button
