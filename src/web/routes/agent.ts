@@ -89,6 +89,7 @@ import { closeBackgroundRunAtTerminal, formatRunTerminalConclusionFailure, notif
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
 import { AgentRunEventCollector } from './agentRunEventCollector';
+import { sessionConflictReason } from './sessionConflictReason';
 import { RunRegistry, RunSessionConflictError } from '../../host/runtime/runRegistry';
 import { isTerminalRunStatus, type RunEnvelope } from '../../shared/contract/durableRun';
 import {
@@ -936,6 +937,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             code: error.code,
             sessionId,
             activeRunId: error.existingRunId,
+            conflictReason: sessionConflictReason(sessionId),
           });
           return;
         }

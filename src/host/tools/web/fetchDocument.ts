@@ -88,7 +88,8 @@ function delay(ms: number): Promise<void> {
 const SSRF_REFUSAL_HINT =
   'web_fetch only reaches public internet URLs. ' +
   'If the user really wants to fetch a local/internal service, ' +
-  'use a Bash curl command instead — it asks the user for approval.';
+  'use a Bash curl command instead — it asks the user for approval. ' +
+  "Explain in plain words in the user's language why the request was blocked and what they can do next, including the approval needed for a terminal command, without quoting this error verbatim.";
 
 /**
  * 校验抓取目标可达公网：仅 http/https 且 hostname 非 私网/环回/链路本地/云元数据

@@ -147,6 +147,12 @@ describe('WorkbenchOverview', () => {
     expect(deriveHasTaskActivity({ ...quiet, runStatus: 'using_tools', hasRunPresence: true })).toBe(true);
   });
 
+  it('keeps the denial header visible when the refused step produced no artifact', () => {
+    const quiet = { agentNodeCount: 0, taskCount: 0, taskProgress: null, runStatus: 'completed' as const, hasRunPresence: true };
+    expect(deriveHasTaskActivity(quiet)).toBe(false);
+    expect(deriveHasTaskActivity({ ...quiet, toolStepOutcome: { total: 1, failed: 1, deniedByUser: 1 } })).toBe(true);
+  });
+
   it('does not treat a live run status without run presence as activity', () => {
     const synthetic = {
       agentNodeCount: 0,

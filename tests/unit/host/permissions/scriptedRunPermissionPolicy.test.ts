@@ -262,6 +262,7 @@ describe('builtin plugin scripted policy coverage', () => {
 });
 
 import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
+import { browserSchema } from '../../../../src/host/plugins/builtin/browserControl/browser.schema';
 import { validateHtmlInAppModule } from '../../../../src/host/plugins/builtin/browserControl/validateHtmlInApp';
 
 describe('builtin plugin request chain', () => {
@@ -305,6 +306,160 @@ describe('builtin plugin request chain', () => {
       await expect(handler({
         type: permissionRequestTypeForLevel(level), tool, details,
       } as never)).resolves.toMatchObject({ approved: false, denialSource: 'scripted' });
+    }
+  });
+
+  it('allows only data:text/html navigate plus read-only Browser observation through browser-observation-policy', async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scripted-approval-policy-'));
+    process.env.NEO_SCRIPTED_APPROVAL_POLICY = path.resolve(
+      '.claude/test-cases/read-loop-guard/browser-observation-policy.json',
+    );
+    process.env.CODE_AGENT_DATA_DIR = path.join(tempDir, 'isolated-data');
+    process.env.CODE_AGENT_EVAL_BRIDGE = '1';
+    const handler = requireScriptedRunPermissionHandler();
+    const executor = new ToolExecutor({
+      requestPermission: handler,
+      workingDirectory: process.cwd(),
+      forcePermissionHandler: true,
+    });
+    const buildBrowserRequest = (params: Record<string, unknown>) =>
+      (executor as unknown as {
+        buildPermissionRequest: (
+          tool: { name: string; permissionLevel: string },
+          toolParams: Record<string, unknown>,
+        ) => Parameters<typeof handler>[0];
+      }).buildPermissionRequest(
+        { name: browserSchema.name, permissionLevel: browserSchema.permissionLevel },
+        params,
+      );
+
+    const dataNavigate = buildBrowserRequest({
+      action: 'navigate',
+      url: 'data:text/html,%3Ctitle%3EVoucher%3C/title%3E%3Cp%3EPending%3C/p%3E',
+    });
+    expect(dataNavigate).toMatchObject({
+      type: 'command',
+      tool: 'Browser',
+      details: {
+        action: 'navigate',
+        url: 'data:text/html,%3Ctitle%3EVoucher%3C/title%3E%3Cp%3EPending%3C/p%3E',
+      },
+    });
+    await expect(handler(dataNavigate)).resolves.toEqual({
+      approved: true,
+      approvalSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ action: 'get_content' }))).resolves.toEqual({
+      approved: true,
+      approvalSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ action: 'screenshot' }))).resolves.toEqual({
+      approved: true,
+      approvalSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ action: 'screenshot', analyze: false }))).resolves.toEqual({
+      approved: true,
+      approvalSource: 'scripted',
+    });
+
+    await expect(handler(buildBrowserRequest({ action: 'navigate', url: 'https://example.com' }))).resolves.toEqual({
+      approved: false,
+      denialSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ action: 'navigate', url: 'data:text/plain,hello' }))).resolves.toEqual({
+      approved: false,
+      denialSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ action: 'navigate' }))).resolves.toEqual({
+      approved: false,
+      denialSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ action: 'click', selector: '#submit' }))).resolves.toEqual({
+      approved: false,
+      denialSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ action: 'type', selector: '#input', text: 'secret' }))).resolves.toEqual({
+      approved: false,
+      denialSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ action: 'screenshot', analyze: true }))).resolves.toEqual({
+      approved: false,
+      denialSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ action: 'screenshot', analyze: 'true' }))).resolves.toEqual({
+      approved: false,
+      denialSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({}))).resolves.toEqual({
+      approved: false,
+      denialSource: 'scripted',
+    });
+    await expect(handler(buildBrowserRequest({ url: 'data:text/html,<p>no-action</p>' }))).resolves.toEqual({
+      approved: false,
+      denialSource: 'scripted',
+    });
+  });
+
+  it('supports exact action + url matching and rejects unsafe action rules at load time', async () => {
+    installPolicy({
+      version: 1,
+      rules: [{
+        id: 'allow-exact-fixture',
+        effect: 'allow',
+        tool: 'Browser',
+        match: { action: 'navigate', url: 'data:text/html,<p>exact</p>' },
+      }],
+    });
+    const handler = requireScriptedRunPermissionHandler();
+    const executor = new ToolExecutor({
+      requestPermission: handler,
+      workingDirectory: process.cwd(),
+      forcePermissionHandler: true,
+    });
+    const buildBrowserRequest = (params: Record<string, unknown>) =>
+      (executor as unknown as {
+        buildPermissionRequest: (
+          tool: { name: string; permissionLevel: string },
+          toolParams: Record<string, unknown>,
+        ) => Parameters<typeof handler>[0];
+      }).buildPermissionRequest(
+        { name: browserSchema.name, permissionLevel: browserSchema.permissionLevel },
+        params,
+      );
+
+    await expect(handler(buildBrowserRequest({ action: 'navigate', url: 'data:text/html,<p>exact</p>' })))
+      .resolves.toEqual({ approved: true, approvalSource: 'scripted' });
+    await expect(handler(buildBrowserRequest({ action: 'navigate', url: 'data:text/html,<p>exact</p><p>more</p>' })))
+      .resolves.toEqual({ approved: false, denialSource: 'scripted' });
+    await expect(handler(buildBrowserRequest({ action: 'navigate', url: 'data:text/html,<p>exact</p>', analyze: true })))
+      .resolves.toEqual({ approved: false, denialSource: 'scripted' });
+
+    const invalidRules = [
+      { id: 'navigate-no-url', effect: 'allow', tool: 'Browser', match: { action: 'navigate' } },
+      { id: 'open-no-url', effect: 'allow', tool: 'Browser', match: { action: 'open' } },
+      { id: 'new-tab-no-url', effect: 'allow', tool: 'Browser', match: { action: 'new_tab' } },
+      { id: 'newTab-no-url', effect: 'allow', tool: 'Browser', match: { action: 'newTab' } },
+      { id: 'bare-https', effect: 'allow', tool: 'Browser', match: { action: 'navigate', urlPrefix: 'https:' } },
+      { id: 'bare-https-slashes', effect: 'allow', tool: 'Browser', match: { action: 'navigate', urlPrefix: 'https://' } },
+      { id: 'bare-data', effect: 'allow', tool: 'Browser', match: { action: 'navigate', urlPrefix: 'data:' } },
+      { id: 'no-scheme-prefix', effect: 'allow', tool: 'Browser', match: { action: 'navigate', urlPrefix: 'https' } },
+      { id: 'url-without-action', effect: 'allow', tool: 'Browser', match: { urlPrefix: 'data:text/html,' } },
+      {
+        id: 'both-url-and-prefix',
+        effect: 'allow',
+        tool: 'Browser',
+        match: { action: 'navigate', url: 'data:text/html,a', urlPrefix: 'data:text/html,' },
+      },
+      {
+        id: 'mixed-action-and-request-type',
+        effect: 'allow',
+        tool: 'Browser',
+        match: { action: 'get_content', requestType: 'command' },
+      },
+    ];
+    for (const rule of invalidRules) {
+      installPolicy({ version: 1, rules: [rule] });
+      expect(() => requireScriptedRunPermissionHandler(), `expected rule ${rule.id} to throw`).toThrow();
     }
   });
 });
