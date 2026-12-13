@@ -108,13 +108,17 @@ function isCompletionPreamble(line: string): boolean {
   if (!frame) return false;
   const [read, write, ...constraints] = line.slice(frame[0].length)
     .replace(/(?:」[:：]?|。)$/, '').split(/[，、,]/).map(part => part.trim());
-  const operation = /^(?:\s*[\w./-]+)?\s*(?:（(?:一|1)\s*次）|(?:一|1)\s*次)$/;
-  const readOnce = /^(?:一|1)\s*次\s*Read$/i.test(read)
-    || (/^读取?/.test(read) && operation.test(read.replace(/^读取?/, '')));
-  const writeOnce = /^(?:一|1)\s*次\s*Write$/i.test(write)
-    || (/^写入?/.test(write) && operation.test(write.replace(/^写入?/, '')));
-  return readOnce && writeOnce && constraints.every(part =>
-    /^未(?:修改\s*[\w./-]+|(?:运行|执行)任何 shell 命令|创建其他文件)$/i.test(part));
+  if (!read || !write) return false;
+  // Validate each complete clause, including optional filenames, rather than
+  // assuming a particular word order for the tool name and count.
+  const counted = (part: string, verb: RegExp) => {
+    if (!verb.test(part)) return false;
+    const remainder = part.replace(verb, '').replace(/[`"']?[\w./-]+\.\w+[`"']?/g, '');
+    return /^\s*(?:（(?:一|1)\s*次）|(?:一|1)\s*次)\s*$/.test(remainder);
+  };
+  return counted(read, /^(?:读取?|Read)了?|\bRead$/i)
+    && counted(write.replace(/^(?:并且?|然后|再)\s*/, ''), /^(?:写入?|Write)了?|\bWrite$/i)
+    && constraints.every(part => /^未(?:修改\s*[\w./-]+|(?:运行|执行)任何 shell 命令|创建其他文件)$/i.test(part));
 }
 
 function stripFileReceipt(line: string): string {

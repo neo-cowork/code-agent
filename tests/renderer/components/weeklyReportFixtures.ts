@@ -60,4 +60,14 @@ export const foregroundReports = [
     '**写入状态：** summary.md 写入成功，路径 `/workspace/docs/summary.md`（工具返回确认：Created file，140 字符，含简短标题 + 恰好三条要点）。',
     'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_6d0b367a-8d2a-4349-a1b9-6a7aea93e09b\n- Pipeline ID: agent_coder_6d0b367a-8d2a-4349-a1b9-6a7aea93e09b\n- Cost: $0.0000',
   ].join('\n\n'),
+  [
+    'Agent [周报摘要] completed task:',
+    'Task: 读取工作区文件 /workspace/docs/README.md（只读一次，不要重复读取）。然后用 Write 工具在同一目录写入 /workspace/docs/summary.md（只写一次，不要追加或反复改写），内容为基于 README.md 的三条中文摘要，格式为编号列表（1. 2. 3.），每条一句话、忠实于 README 原文，不要编造。完成后在最终回复里原样返回这三条中文摘要。',
+    'Result:',
+    '\n已完成：读取了 README.md（一次），并写入 summary.md（一次）。',
+    '三条中文摘要：',
+    '1. 周一上线的试用引导（onboarding）已经交付，客户觉得设置环节更清晰，但邀请流程让他们感到困惑。\n2. 两起导入失败的问题已经修复，监控工作仍在继续。\n3. 下周团队将简化邀请流程，并在安全评审之后发布一份指南。',
+    '变更文件：`/workspace/docs/summary.md`（新建）',
+    'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_7cc1b5e8-bb6c-4812-9e3b-6df84130456e\n- Pipeline ID: agent_coder_7cc1b5e8-bb6c-4812-9e3b-6df84130456e\n- Cost: $0.0000',
+  ].join('\n\n'),
 ];
