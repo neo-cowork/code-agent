@@ -32,6 +32,24 @@ describe('Jev browser task URLs', () => {
     await checkTask(`Open ${url}.`, url);
   });
 
+  it.each([
+    ['<https://example.test/release.>', 'https://example.test/release.'],
+    ['<https://example.test/report(v2)>.', 'https://example.test/report(v2)'],
+  ])('keeps everything inside angle brackets in %s', async (text, url) => {
+    await checkTask(`See ${text} and continue`, url);
+  });
+
+  it.each([
+    ['https://example.test/report(v2)', 'https://example.test/report(v2)'],
+    ['https://example.test/report(v2).', 'https://example.test/report(v2)'],
+    ['https://example.test/wiki/Foo_(bar)_baz.', 'https://example.test/wiki/Foo_(bar)_baz'],
+    ['(see https://example.test/form).', 'https://example.test/form'],
+    ['[form](https://example.test/form)', 'https://example.test/form'],
+    ['请打开(https://example.test/form)填写表单', 'https://example.test/form'],
+  ])('keeps balanced parentheses and cuts an unbalanced ) in %s', async (text, url) => {
+    await checkTask(`Open ${text} now`, url);
+  });
+
   it('keeps query and fragment for navigation and omits both from the needle', async () => {
     const url = 'https://docs.example/item?id=42#details';
     await checkTask(`Open ${url}.`, url, 'https://docs.example/item');
