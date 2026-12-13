@@ -1,3 +1,4 @@
+import { mcpTrustSummaryEn } from './capabilitySheet';
 import { modelSwitcherCopyEn } from './modelSwitcherCopy';
 import { enSkillCaution } from './enSkillCaution';
 import { enSkillCautionRules } from './enSkillCautionRules';
@@ -561,11 +562,9 @@ export const enSettingsModels = {
       title: 'MCP',
       description: 'Configure external tool servers the Agent can use. Runtime status and bridge diagnostics are kept below, outside the main settings flow.',
       focusPromptPrefix: 'From the session page: handling ',
-      focusPromptKindMcp: 'MCP',
-      focusPromptKindConnector: 'Connector',
       closeFocusPrompt: 'Dismiss',
       grid: {
-        title: 'All connectors',
+        title: 'Service overview',
         description: 'Browse by service source and where it runs. Connected services stay separate from services you can discover.',
         connectedSummaryPrefix: 'Connected ',
         connectedSummaryMiddle: ' of ',
@@ -582,7 +581,7 @@ export const enSettingsModels = {
         sections: {
           saas: {
             title: 'Work accounts and online services',
-            description: 'Connect everyday work accounts such as Feishu, calendars, and meetings.',
+            description: 'Connect everyday work accounts such as Feishu, calendars, meetings, and email.',
           },
           external: {
             title: 'External tool services',
@@ -590,7 +589,7 @@ export const enSettingsModels = {
             empty: 'No external tool services have been added yet.',
           },
           local: {
-            title: 'On-device capabilities and services',
+            title: 'Apps and tools on this computer',
             description: 'Use apps, files, code, and desktop controls on this computer.',
             empty: 'No on-device capabilities are available.',
             computerUseTitle: 'Desktop control',
@@ -599,6 +598,14 @@ export const enSettingsModels = {
             title: 'Discover more connections',
             description: 'These services are not connected yet. Open a card to review the connection method.',
           },
+        },
+        registeredServiceNames: {
+          'memory-kv': 'Memory store',
+          'code-index': 'Code index',
+          filesystem: 'Local files',
+          git: 'Git',
+          sqlite: 'SQLite',
+          docker: 'Docker',
         },
         riskLabels: {
           low: 'Low risk',
@@ -624,13 +631,7 @@ export const enSettingsModels = {
         returnToConnector: "Back on Connectors — {name}'s card is right here.",
         addServerFailed: 'Failed to add server',
       },
-      trustSummary: {
-        authReauthorizeHint: 'Reconnect your account to continue',
-        authMaskedHint: 'Passwords and keys are never shown in plain text',
-        toolUnit: 'tools',
-        resourceUnit: 'resources',
-        approvalNotice: 'Actions that may change data or reach the outside network still ask you first',
-      },
+      trustSummary: mcpTrustSummaryEn,
       management: {
         title: 'MCP console',
         description: 'Review server availability, tool and resource counts, and primary actions in one place.',
@@ -687,7 +688,7 @@ export const enSettingsModels = {
       },
       diagnostics: {
         title: 'Runtime status and local bridge',
-        description: 'Use this to troubleshoot connection, bridge, and local connector status. Collapsed by default.',
+        description: 'Check connection, local bridge, and Mac app status.',
         overview: 'Overview',
         connectedServers: 'Connected servers',
         availableTools: 'Available tools',
@@ -695,8 +696,8 @@ export const enSettingsModels = {
       },
       protocol: {
         title: 'Protocol notes',
-        description: 'MCP concept notes and automatic connection behavior.',
-        body: 'MCP (Model Context Protocol) is an open protocol that lets AI models securely access external tools and data sources. Configured servers connect automatically when the app starts. Cloud config supports hot updates without restarting the app.',
+        description: 'How external services connect automatically.',
+        body: 'Neo connects to some enabled external services at startup. It connects to others when it first needs them.',
       },
       oauthConsent: {
         title: 'Authorize MCP server',

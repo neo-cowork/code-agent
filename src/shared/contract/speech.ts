@@ -90,6 +90,12 @@ const isSilentCode = (code: unknown): boolean =>
 
 export type SpeechTranscriptionEngine = 'local-whisper' | 'groq';
 
+/**
+ * 本机识别缺的是哪一件。host 只给这个结构化字段（不给命令、链接、路径），
+ * 人话由 renderer i18n 按它生成；按「消息含不含中文」猜分类的老判据靠不住。
+ */
+export type SpeechMissingComponent = 'ffmpeg' | 'transcription-program' | 'speech-model';
+
 export const VOICE_INPUT_SETTINGS_UPDATED_EVENT = 'voice-input-settings-updated';
 
 export interface SpeechInputSettings {
@@ -148,6 +154,8 @@ export interface SpeechTranscribeResult {
   rawText?: string;
   error?: string;
   code?: string;
+  /** 本机识别缺件时带上（code 仍是 NOT_INITIALIZED / SPEECH_NO_CHANNEL）。 */
+  missingComponent?: SpeechMissingComponent;
   recoverable?: boolean;
   hallucination?: boolean;
   engine?: SpeechTranscriptionEngine;

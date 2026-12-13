@@ -68,6 +68,10 @@ import {
   createCompactionPlan,
   summarizeCompactionPlan,
 } from '../../../src/host/context/compactionService';
+import {
+  commitCompactedMessagesKeepingPinned,
+  compactionSurvivors,
+} from '../../../src/host/context/compactionIntervention';
 
 function message(id: string, role: Message['role'], content: string): Message {
   return { id, role, content, timestamp: Number(id.replace(/\D/g, '') || 1) };
@@ -147,6 +151,52 @@ describe('compactionService', () => {
     expect(plan?.compactedMessages.map((item) => item.id)).toEqual(['history-1', 'history-2']);
     expect(plan?.preservedMessages.map((item) => item.id)).toContain(currentUserMessage.id);
     expect(plan?.compactedMessages.map((item) => item.id)).not.toContain(currentUserMessage.id);
+  });
+
+  it('compacts across a single prompt that drove many tool rounds and keeps the prompt as a survivor', () => {
+    const prompt = message('prompt', 'user', 'Verify this delivery end to end.');
+    const rounds: Message[] = Array.from({ length: 12 }, (_, index) => [
+      {
+        ...message(`call-${index}`, 'assistant', `round ${index}`),
+        toolCalls: [{ id: `c${index}`, name: 'read_file', arguments: { path: `/tmp/f${index}` } }],
+      },
+      {
+        ...message(`result-${index}`, 'tool', `result ${index}`),
+        toolResults: [{ toolCallId: `c${index}`, success: true, output: `content ${index}` }],
+      },
+    ]).flat();
+    const messages = [prompt, ...rounds];
+
+    const plan = createCompactionPlan({ sessionId: 'single-prompt', source: 'auto_threshold', messages });
+
+    expect(plan).not.toBeNull();
+    const compactedIds = plan!.compactedMessages.map((item) => item.id);
+    expect(compactedIds[0]).toBe('prompt');
+    expect(compactedIds.length).toBeGreaterThanOrEqual(3);
+    // call/result pairs never straddle the boundary
+    expect(plan!.preservedMessages[0]?.id.startsWith('call-')).toBe(true);
+    expect(plan!.preservedMessages.length).toBeLessThanOrEqual(10);
+
+    const kept = commitCompactedMessagesKeepingPinned(
+      messages,
+      [message('summary', 'system', 'summary'), ...plan!.preservedMessages],
+      plan!.compactedMessages.length,
+      { pinned: [], excluded: [], retained: [] },
+    );
+    expect(kept.slice(0, 2).map((item) => item.id)).toEqual(['summary', 'prompt']);
+    expect(kept.slice(2)).toEqual(plan!.preservedMessages);
+  });
+
+  it('does not resurrect the prompt when it is excluded or when a newer user message is preserved', () => {
+    const messages = [
+      message('prompt', 'user', 'old'),
+      message('a1', 'assistant', 'x'),
+      message('a2', 'assistant', 'y'),
+      message('newer', 'user', 'new'),
+    ];
+    expect(compactionSurvivors(messages, 3, { pinned: [], excluded: [], retained: [] })).toEqual([]);
+    expect(compactionSurvivors(messages.slice(0, 3), 3, { pinned: [], excluded: ['prompt'], retained: [] })).toEqual([]);
+    expect(compactionSurvivors(messages.slice(0, 3), 3, { pinned: [], excluded: [], retained: [] }).map((m) => m.id)).toEqual(['prompt']);
   });
 
   it('moves a tool call and its result to the preserved side when the default boundary splits them', () => {

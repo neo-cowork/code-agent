@@ -1,8 +1,14 @@
 // ============================================================================
 // Neo Tag Tool Guard - approved Neo run 的 fail-closed 工具边界（ADR-031）
 // ============================================================================
-// 从 toolExecutor.ts 平移抽出（纯代码搬移，无行为变更）。
 // ToolExecutor 在 options.neoTag 存在时对每次工具调用先过这道闸。
+
+import type { ToolDefinition } from '../../shared/contract';
+import type { ToolExecutionResult } from './types';
+import type { NeoTagRunContext } from '../../shared/contract/tag';
+import type { WorkCardFileReason } from '../../shared/neoTag/fileOutput';
+import { isNeoTagFileWriteAllowed } from './neoTagFileTarget';
+import { resolveToolPath, resolveToolWriteTargets } from './writeTargets';
 
 export function commandMatchesScopedPrefix(command: string, prefix: string): boolean {
   const trimmedCommand = command.trimStart();
@@ -207,4 +213,71 @@ export function checkNeoTagToolGuard(
   }
 
   return { allowed: true };
+}
+
+const FILE_RUN_READ_TOOLS = new Set(['read', 'read_file', 'listdirectory', 'list_directory', 'glob', 'grep', 'toolsearch', 'read_tool_result_archive']);
+const FILE_RUN_WRITE_TOOLS = new Set(['write', 'write_file', 'edit', 'edit_file']);
+
+export function checkNeoTagFileTools(
+  context: NeoTagRunContext,
+  tool: ToolDefinition,
+  params: Record<string, unknown>,
+  cwd: string,
+): NeoTagToolGuardDecision {
+  const output = context.fileOutput;
+  if (!output) return { allowed: true };
+  const name = tool.name.toLowerCase();
+  if (tool.permissionLevel === 'read' && FILE_RUN_READ_TOOLS.has(name)) return { allowed: true };
+  if (!FILE_RUN_WRITE_TOOLS.has(name) || tool.permissionLevel !== 'write') {
+    return blockNeoTagMutation(tool.name, 'This work card only supports native file reads and writes to its requested file.');
+  }
+  try {
+    const target = resolveToolWriteTargets({ definition: tool, params, workingDirectory: cwd });
+    if (target.uncertain.length === 0 && target.targets.length === 1
+      && isNeoTagFileWriteAllowed(context, target.targets[0])) return { allowed: true };
+  } catch {
+    // Unresolved mutations are denied.
+  }
+  return blockNeoTagMutation(tool.name, 'Writing requires explicit approval for this exact work-card file.');
+}
+
+interface NeoTagFileWriteReceipt {
+  wrote: boolean;
+  reason?: WorkCardFileReason;
+}
+
+const writeReceipts = new WeakMap<NeoTagRunContext, NeoTagFileWriteReceipt>();
+
+export function neoTagFileWriteReceipt(context: NeoTagRunContext): NeoTagFileWriteReceipt | undefined {
+  return writeReceipts.get(context);
+}
+
+export function recordNeoTagFileToolResult(
+  context: NeoTagRunContext | undefined,
+  toolName: string,
+  params: Record<string, unknown>,
+  cwd: string,
+  result: ToolExecutionResult,
+): void {
+  const output = context?.fileOutput;
+  if (!context || !output?.grant || !FILE_RUN_WRITE_TOOLS.has(toolName.toLowerCase())
+    || typeof params.file_path !== 'string') return;
+  try {
+    if (resolveToolPath(params.file_path, cwd) !== output.grant.absolutePath) return;
+    const receipt = writeReceipts.get(context) ?? { wrote: false };
+    const resultPath = result.metadata?.outputPath ?? result.metadata?.path;
+    if (result.success && !result.fromCache && typeof resultPath === 'string'
+      && isNeoTagFileWriteAllowed(context, resultPath)) {
+      receipt.wrote = true;
+      receipt.reason = undefined;
+    } else if (result.error?.startsWith('Blocked by policy:') || result.metadata?.denialSource
+      || result.metadata?.code === 'SANDBOX_WRITE_DENIED') {
+      receipt.reason = 'WORK_CARD_FILE_WRITE_DENIED';
+    } else if (result.metadata?.code === 'NOT_READ_FOR_OVERWRITE' || result.metadata?.code === 'STALE_FILE') {
+      receipt.reason = 'WORK_CARD_FILE_READ_REQUIRED';
+    }
+    writeReceipts.set(context, receipt);
+  } catch {
+    // A target that cannot be resolved provides no delivery evidence.
+  }
 }

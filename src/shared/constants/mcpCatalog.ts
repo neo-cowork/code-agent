@@ -72,7 +72,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'fetch',
     name: 'Fetch',
-    description: '标准 MCP 网页读取与内容提取',
+    description: '读取网页并提取内容',
     category: 'search-scrape',
     builtin: false,
     connection: {

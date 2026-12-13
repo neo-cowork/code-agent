@@ -218,6 +218,29 @@ export function getAudioCaptureReadiness(
   return { displayMissing, intelUnsupported, recordingBlocked, canOfferDefaultModel };
 }
 
+/** 桌面采集页会不会给出「一键准备」按钮——页面自己的按钮和语音输入错误卡共用这一条判据。 */
+function offersAudioCapturePrepare(
+  readiness: ReturnType<typeof getAudioCaptureReadiness>,
+  hasPrepareFailure: boolean,
+): boolean {
+  return !readiness.intelUnsupported && (
+    readiness.canOfferDefaultModel
+    || hasPrepareFailure
+    || readiness.displayMissing.some((code) => PREPARABLE_CODES.has(code))
+  );
+}
+
+/**
+ * 语音输入缺转写程序或默认语音模型时，打开桌面采集页按「一键准备」能不能补齐。
+ * 页面得给出按钮：Intel Mac 不给；已有 Qwen 识别时页面认为转写已就绪、也可能不给。
+ * 准备流程第一步要麦克风录音组件，缺了会在那一步失败，同样算补不齐。
+ * 有麦克风组件时录音模式不影响这条判据，所以按麦克风模式算。
+ */
+export function desktopPrepareCanFixLocalTranscription(status: AudioCaptureStatus | null): boolean {
+  if (status?.prerequisites?.recorder.microphone !== 'ready') return false;
+  return offersAudioCapturePrepare(getAudioCaptureReadiness(status, 'microphone'), false);
+}
+
 export const AudioCaptureReadinessLine: React.FC<{
   readiness: ReturnType<typeof getAudioCaptureReadiness>;
   prepareFailure?: { step: AudioCapturePrepareStep; reason: AudioCapturePrepareFailureReason } | null;
@@ -231,9 +254,7 @@ export const AudioCaptureReadinessLine: React.FC<{
   const offerDefaultModel = readiness.canOfferDefaultModel && Boolean(onPrepare);
   if (displayMissing.length === 0 && !activeFailure && !offerDefaultModel) return null;
 
-  const showPrepareButton = !intelUnsupported && Boolean(onPrepare) && (
-    offerDefaultModel || Boolean(activeFailure) || displayMissing.some((code) => PREPARABLE_CODES.has(code))
-  );
+  const showPrepareButton = Boolean(onPrepare) && offersAudioCapturePrepare(readiness, Boolean(activeFailure));
 
   return (
     <div

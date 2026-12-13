@@ -108,7 +108,11 @@ describe('zh settings rendered text census (real components)', () => {
     census('settings/voiceModel/unconfigured-qwen', main());
     fireEvent.click(screen.getByTestId('voice-add-provider'));
     expect(within(await screen.findByTestId('voice-add-provider-panel')).getByText('添加模型服务')).toBeTruthy();
+    expect(screen.getByTestId('voice-add-provider-panel').textContent).toContain('无法查看密钥内容');
+    expect(main().textContent).not.toMatch(/providerId|回传|原值|secure-storage/i);
     census('settings/voiceModel/add-service-panel', main());
+    fireEvent.click(screen.getByTestId('voice-add-provider-needs-code'));
+    expect(screen.getByTestId('voice-add-provider-panel').textContent).not.toMatch(/secure-storage|IPC|transport|quirk/i);
     expect(renderedText(main())).not.toMatch(/DashScope/i);
     unmount();
 
@@ -188,6 +192,12 @@ describe('en voice settings keep Provider / API Key and name the service Qwen', 
     expect(screen.getByText('Qwen API Key')).toBeTruthy();
     expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('Enter Qwen API Key');
     expect(screen.getByTestId('voice-api-key-description').textContent).toMatch(/pay-per-use.*free quota/);
+    fireEvent.click(screen.getByTestId('voice-add-provider'));
+    const panel = await screen.findByTestId('voice-add-provider-panel');
+    expect(panel.textContent).toContain('you can’t view the key itself');
+    expect(panel.textContent).not.toMatch(/providerId|never returns|original value|secure-storage/i);
+    fireEvent.click(screen.getByTestId('voice-add-provider-needs-code'));
+    expect(panel.textContent).not.toMatch(/secure-storage|IPC|transport|quirk/i);
     expect(renderedText(container.querySelector('main')!)).not.toMatch(/DashScope/i);
     unmount();
 
@@ -203,7 +213,8 @@ describe('settings vocabulary', () => {
   it('uses the single term table in the zh model and wizard copy; preserves English labels', () => {
     const words = getSettingsVocabulary('zh');
     for (const term of table.terms.filter((entry) => entry.mode === 'enforce')) {
-      expect(Object.values(words)).toContain(term.human);
+      if (['provider', 'baseUrl', 'keyLabel'].includes(term.id)) expect(Object.values(words)).toContain(term.human);
+      expect(localizeSettingsTerms(`请填写 ${term.term}`, 'zh')).toContain(term.human);
     }
     expect(zh.settings.model.providerSection.title).toBe(words.provider);
     expect(zh.settings.model.connection.apiKey).toBe(words.keyLabel);

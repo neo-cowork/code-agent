@@ -5,6 +5,7 @@ import { cleanup, fireEvent, isInaccessible, render } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contract/agentTree';
+import { formatSessionTaskUserDenied } from '../../../src/shared/constants/sessionCommandCenter';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import type { ToolCall } from '../../../src/shared/contract';
 
@@ -419,6 +420,18 @@ describe('delegation receipt', () => {
     expect(view.getByText('做了 2 步')).toBeTruthy();
     fireEvent.click(view.getByText('report.md'));
     expect(mocks.openPreview).toHaveBeenCalledWith('/repo/report.md');
+  });
+
+  it.each([[1, undefined], [3, 2]] as const)('excludes the declined last step from %i prepared calls', (toolSteps, expected) => {
+    const declined = task({
+      status: 'cancelled', summary: formatSessionTaskUserDenied('en'),
+      progress: { toolSteps, lastToolStep: { tool: 'Bash', notRun: true, at: 3 } },
+    });
+    expect(deriveDelegationPresentation(delegateCall(), [declined], [])?.stepCount).toBe(expected);
+    mocks.tasks = [declined];
+    const view = renderCall();
+    expect(view.queryByText('做了 1 步')).toBeNull();
+    if (expected) expect(view.getByText('做了 2 步')).toBeTruthy();
   });
 
   it('shows the cumulative tool count on a failed receipt', () => {

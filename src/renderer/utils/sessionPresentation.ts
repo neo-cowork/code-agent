@@ -2,14 +2,18 @@ import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { mailboxFollowUpReceiptCopy } from '@shared/i18n/mailboxFollowUp';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { localizeCronSessionTitle, parseCronSessionTitle } from '@shared/cronSessionTitle';
-import type { SessionStatus } from '@shared/contract/session';
+import type { CronJobExecution } from '@shared/contract';
+import type { SessionOriginKind, SessionStatus, SessionType } from '@shared/contract/session';
 import type { SessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import type { SessionRuntimeSummary } from '@shared/ipc';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import { stripPastedContentTitle } from '@shared/pastedContentTitle';
 import { localizeAppshotSessionTitle, rewriteSessionTitlePaths } from '@shared/sessionTitlePlaceholder';
+import { getLatestExecutionStatus, isPermissionDeniedExecution } from '../components/features/cron/types';
 import type { SessionWithMeta } from '../stores/sessionStore';
 import type { SessionStatusFilter } from '../stores/sessionUIStore';
 import type { SessionState as TaskSessionState } from '../stores/taskStore';
@@ -40,6 +44,112 @@ const PRESENTATION: Record<SessionStatusKind, SessionStatusPresentation> = {
   idle:       { kind: 'idle',       label: '就绪',   toneClassName: 'text-zinc-400 bg-zinc-700/30 border-zinc-600/40', showBadge: false },
 };
 
+const SCHEDULED_DONE_PRESENTATION: SessionStatusPresentation = {
+  ...PRESENTATION.done,
+  toneClassName: 'text-badge-success bg-emerald-500/10 border-badge-success/20',
+  showBadge: true,
+};
+
+function isAutomatedRunSession(args: {
+  sessionType?: SessionType;
+  originKind?: SessionOriginKind;
+}): boolean {
+  return (
+    args.originKind === 'cron' ||
+    args.originKind === 'heartbeat' ||
+    args.sessionType === 'schedule' ||
+    args.sessionType === 'heartbeat'
+  );
+}
+
+function resolveAutomatedExecutionPresentation(
+  execution: CronJobExecution,
+  sessionStatus: SessionStatus | undefined,
+  language?: Language,
+): SessionStatusPresentation | null {
+  const pack = languages[language ?? 'zh'];
+  const verdict = getLatestExecutionStatus(execution, pack.cronCenter, pack.cronWakeCadence);
+  if (isPermissionDeniedExecution(execution)) {
+    return {
+      kind: 'incomplete',
+      label: verdict.label,
+      toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
+      showBadge: true,
+    };
+  }
+  if (readWakeSkipFromResult(execution.result)) {
+    return {
+      kind: 'idle',
+      label: verdict.label,
+      toneClassName: 'text-zinc-300 bg-zinc-500/10 border-zinc-500/20',
+      showBadge: sessionStatus === 'completed',
+    };
+  }
+  if (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)) {
+    return {
+      kind: 'incomplete',
+      label: verdict.label,
+      toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
+      showBadge: true,
+    };
+  }
+  switch (execution.status) {
+    case 'failed':
+      return localizeStatusPresentation(PRESENTATION.error, language);
+    case 'interrupted':
+      return localizeStatusPresentation(PRESENTATION.incomplete, language);
+    case 'cancelled':
+      return {
+        kind: 'idle',
+        label: verdict.label,
+        toneClassName: 'text-zinc-300 bg-zinc-500/10 border-zinc-500/20',
+        showBadge: false,
+      };
+    case 'paused':
+      return localizeStatusPresentation(PRESENTATION.paused, language);
+    case 'running':
+    case 'pending':
+      return localizeStatusPresentation(PRESENTATION.live, language);
+    case 'completed':
+      return null;
+  }
+}
+
+function localizeStatusPresentation(
+  presentation: SessionStatusPresentation,
+  language?: Language,
+): SessionStatusPresentation {
+  if (!language || language === 'zh') {
+    return presentation;
+  }
+  const pack = languages[language];
+  let label = presentation.label;
+  switch (presentation.kind) {
+    case 'error':
+      label = pack.common.error;
+      break;
+    case 'background':
+    case 'live':
+      label = pack.sidebarFilters.running;
+      break;
+    case 'paused':
+      label = pack.cronCenter.status.paused;
+      break;
+    case 'approval':
+      label = pack.sidebarFilters.approval;
+      break;
+    case 'done':
+      label = pack.outcomeWords.completed.timeline.label;
+      break;
+    case 'incomplete':
+      label = pack.common.incomplete;
+      break;
+    case 'idle':
+      label = pack.deliverable.statusVerified;
+      break;
+  }
+  return { ...presentation, label };
+}
 const UNFINISHED_STATUS_KINDS: ReadonlySet<SessionStatusKind> = new Set([
   'approval',
   'background',
@@ -188,6 +298,9 @@ export function getSessionStatusPresentation(args: {
   messageCount?: number;
   turnCount?: number;
   sessionStatus?: SessionStatus;
+  sessionType?: SessionType;
+  originKind?: SessionOriginKind;
+  cronExecution?: CronJobExecution | null;
   hasPendingApproval?: boolean;
   hasNeedsInput?: boolean;
   browserTakeoverWaiting?: boolean;
@@ -200,9 +313,13 @@ export function getSessionStatusPresentation(args: {
     messageCount,
     turnCount,
     sessionStatus,
+    cronExecution,
+    language,
     hasPendingApproval,
     hasNeedsInput,
   } = args;
+  const finish = (presentation: SessionStatusPresentation) =>
+    localizeStatusPresentation(presentation, language);
 
   // P1: Actionable live signals
   const parkedBackground = backgroundSession?.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER;
@@ -215,42 +332,50 @@ export function getSessionStatusPresentation(args: {
     };
   }
   if (backgroundSession?.status === 'failed' || taskState?.status === 'error') {
-    return PRESENTATION.error;
+    return finish(PRESENTATION.error);
   }
   if (hasNeedsInput || hasPendingApproval) {
-    return PRESENTATION.approval;
+    return finish(PRESENTATION.approval);
   }
   if (backgroundSession?.status === 'running') {
-    return PRESENTATION.background;
+    return finish(PRESENTATION.background);
   }
   if (runtime?.status === 'paused') {
-    return PRESENTATION.paused;
+    return finish(PRESENTATION.paused);
   }
   if (
     taskState?.status === 'running' ||
     taskState?.status === 'queued' ||
     runtime?.status === 'running'
   ) {
-    return PRESENTATION.live;
+    return finish(PRESENTATION.live);
   }
 
   // P2: DB-persisted status survives restart
   // 只有真正出错才标红「出错」；interrupted/orphaned 只是"上次没跑完/进程没了"（常见于关 app），
   // 不是错误，降级为安静的「未完成」，别让一周前的历史会话全顶红吓人。
   if (sessionStatus === 'error') {
-    return PRESENTATION.error;
+    return finish(PRESENTATION.error);
   }
   if (sessionStatus === 'interrupted' || sessionStatus === 'orphaned') {
-    return PRESENTATION.incomplete;
+    return finish(PRESENTATION.incomplete);
   }
   if (sessionStatus === 'running' || sessionStatus === 'queued' || sessionStatus === 'paused' || sessionStatus === 'cancelling') {
-    return PRESENTATION.live;
+    return finish(PRESENTATION.live);
+  }
+  if (isAutomatedRunSession(args) && cronExecution) {
+    const executionPresentation = resolveAutomatedExecutionPresentation(cronExecution, sessionStatus, language);
+    if (executionPresentation) {
+      return executionPresentation;
+    }
   }
   if (sessionStatus === 'completed') {
-    return PRESENTATION.done;
+    // 定时运行的绿色「已完成」只认这次运行自己的执行记录成功收尾（上面已排除被拒/未完成/失败等）；
+    // 冷启动缓存里没对上自己的记录、或记录已被清理时保持中性，不拿会话状态或同任务别的运行顶替。
+    return finish(isAutomatedRunSession(args) && cronExecution ? SCHEDULED_DONE_PRESENTATION : PRESENTATION.done);
   }
   if (sessionStatus === 'cancelled') {
-    return PRESENTATION.idle;
+    return finish(PRESENTATION.idle);
   }
 
   // P3: messageCount fallback for sessions without explicit status
@@ -261,17 +386,17 @@ export function getSessionStatusPresentation(args: {
       turnCount > 0 &&
       messageCount <= turnCount
     ) {
-      return PRESENTATION.incomplete;
+      return finish(PRESENTATION.incomplete);
     }
-    return PRESENTATION.done;
+    return finish(PRESENTATION.done);
   }
 
   const hasNoInMemoryRuntime = !runtime && !taskState && !backgroundSession;
   if (hasNoInMemoryRuntime) {
-    return PRESENTATION.idle;
+    return finish(PRESENTATION.idle);
   }
 
-  return PRESENTATION.done;
+  return finish(PRESENTATION.done);
 }
 
 export function buildSessionSearchText(args: {

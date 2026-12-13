@@ -12,6 +12,7 @@ const frozen = {
     'peerOriginForcesConfirmation', 'launderRetryForcesAsk', 'commandAnalysisFailedReason',
     'shellDesktopAutomation', 'consequenceForcesClassification', 'argumentForcesClassification',
     'cuaAppGrantForcesClassification', 'forcePermissionHandler', 'unresolvedWriteTargetForcesAsk',
+    'policyForcesConfirmation', 'readOnlyForcesConfirmation',
   ],
   preApproved: [
     'scheduleWriteGrantRequired', 'nlForcesAsk', 'boundaryViolation', 'guardFabricForcesApproval',
@@ -19,12 +20,13 @@ const frozen = {
     'commandAnalysisFailedReason', 'shellDesktopAutomation', 'consequenceForcesClassification',
     'argumentForcesClassification', 'cuaAppGrantForcesClassification', 'forcePermissionHandler',
     'unresolvedWriteTargetForcesAsk',
+    'policyForcesConfirmation', 'readOnlyForcesConfirmation',
   ],
   topologyAsk: [
     'topologyOnly',
   ],
   topologyProbe: [
-    'forcePermissionHandler', 'nlExecPolicyPrompt', 'readArgumentForcesClassification',
+    'forcePermissionHandler', 'nlExecPolicyPrompt', 'nlForcesAsk', 'readArgumentForcesClassification',
     'actionForcesConfirmation', 'policyForcesConfirmation', 'readOnlyForcesConfirmation',
     'boundaryViolation', 'unresolvedWriteTargetForcesAsk', 'writeWithoutWorkspaceAuthority',
     'scheduleWriteGrantRequired', 'consequenceForcesClassification', 'peerOriginForcesConfirmation',
@@ -38,11 +40,17 @@ const frozen = {
     'shellDesktopAutomation', 'guardFabricForcesApproval', 'peerOriginForcesConfirmation',
     'launderRetryForcesAsk', 'nlExecPolicyPrompt', 'commandAnalysisFailedReason', 'forcePermissionHandler',
     'bashArgumentForcesClassification', 'actionForcesConfirmation',
+    'policyForcesConfirmation', 'readOnlyForcesConfirmation',
+    'boundaryViolation', 'unresolvedWriteTargetForcesAsk', 'writeWithoutWorkspaceAuthority',
+    'scheduleWriteGrantRequired', 'consequenceForcesClassification', 'nlForcesAsk',
   ],
   knownSafe: [
     'shellDesktopAutomation', 'guardFabricForcesApproval', 'peerOriginForcesConfirmation',
     'launderRetryForcesAsk', 'nlExecPolicyPrompt', 'commandAnalysisFailedReason', 'forcePermissionHandler',
     'bashArgumentForcesClassification', 'actionForcesConfirmation',
+    'policyForcesConfirmation', 'readOnlyForcesConfirmation',
+    'boundaryViolation', 'unresolvedWriteTargetForcesAsk', 'writeWithoutWorkspaceAuthority',
+    'scheduleWriteGrantRequired', 'consequenceForcesClassification', 'nlForcesAsk',
   ],
   rmVerify: [
     'shellDesktopAutomation', 'guardFabricForcesApproval', 'peerOriginForcesConfirmation',
@@ -52,7 +60,7 @@ const frozen = {
     'writeWithoutWorkspaceAuthority', 'scheduleWriteGrantRequired', 'consequenceForcesClassification',
   ],
   readOnlyProbe: [
-    'forcePermissionHandler', 'nlExecPolicyPrompt', 'readArgumentForcesClassification',
+    'forcePermissionHandler', 'nlExecPolicyPrompt', 'nlForcesAsk', 'readArgumentForcesClassification',
     'actionForcesConfirmation', 'policyForcesConfirmation', 'readOnlyForcesConfirmation',
     'boundaryViolation', 'unresolvedWriteTargetForcesAsk', 'writeWithoutWorkspaceAuthority',
     'scheduleWriteGrantRequired', 'consequenceForcesClassification', 'peerOriginForcesConfirmation',
@@ -62,6 +70,9 @@ const frozen = {
     'shellDesktopAutomation', 'guardFabricForcesApproval', 'peerOriginForcesConfirmation',
     'launderRetryForcesAsk', 'nlExecPolicyPrompt', 'commandAnalysisFailedReason', 'forcePermissionHandler',
     'argumentForcesClassification', 'actionForcesConfirmation',
+    'policyForcesConfirmation', 'readOnlyForcesConfirmation',
+    'boundaryViolation', 'unresolvedWriteTargetForcesAsk', 'writeWithoutWorkspaceAuthority',
+    'scheduleWriteGrantRequired', 'consequenceForcesClassification', 'nlForcesAsk',
   ],
   roleOwnMemory: [
     'scheduleWriteGrantRequired', 'nlForcesAsk', 'guardFabricForcesApproval', 'actionForcesConfirmation',
@@ -106,10 +117,12 @@ const frozen = {
     'readOnlyForcesConfirmation', 'guardFabricForcesApproval', 'boundaryAskForcesConfirmation',
     'actionForcesConfirmation', 'unresolvedWriteTargetForcesAsk', 'subagentForcesConfirmation',
     'nlForcesAsk',
+    'policyForcesConfirmation',
   ],
   boundaryOnly: [
     'nlForcesAsk', 'subagentForcesConfirmation', 'readOnlyForcesConfirmation', 'guardFabricForcesApproval',
     'actionForcesConfirmation', 'unresolvedWriteTargetForcesAsk', 'peerOriginForcesConfirmation',
+    'policyForcesConfirmation',
   ],
 } satisfies Record<Shortcut, string[]>;
 

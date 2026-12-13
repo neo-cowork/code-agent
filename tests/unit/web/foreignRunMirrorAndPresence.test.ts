@@ -129,6 +129,71 @@ describe('N-FIX-WEB-CLIENT-FOREIGN-RUN-CARD-NOT-RENDERED: SSE exclusion, direct-
     expect(originAfterExternal.map((f) => f.args.type)).toEqual(['turn_start']);
   });
 
+  it('AgentRunController.emitUserMessage mirrors the persisted user message to peer tabs while excluding originator and keeping direct res clean', () => {
+    const directRes = fakeResponse();
+    const originSSE = fakeResponse();
+    const peerSSE = fakeResponse();
+    registerSSEClient(originSSE.res, false, 'inst-tab-a');
+    registerSSEClient(peerSSE.res, false, 'inst-tab-b');
+
+    const controller = new AgentRunController({
+      res: directRes.res,
+      runId: 'run-user-mirror',
+      sessionId: 'sess-cross-tab',
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as never,
+      tryGetSessionManager: async () => null,
+      mirrorToBroadcast: false,
+      originClientInstanceId: 'inst-tab-a',
+    });
+
+    controller.emitUserMessage({
+      id: 'msg-user-2',
+      role: 'user',
+      content: 'Second sync check',
+      timestamp: 1700000000000,
+      attachments: [{ id: 'att-1', type: 'file', category: 'text', name: 'note.txt', path: '/tmp/note.txt' }],
+      sessionId: 'sess-cross-tab',
+    });
+
+    // Direct /api/run stream for Tab A must not get an echoed user message frame
+    expect(directRes.frames).toEqual([]);
+    // Tab A /api/events must be excluded
+    expect(parsedFrames(originSSE.frames)).toEqual([]);
+    // Tab B /api/events receives the mirrored user message with same id and attachments
+    const peerEvents = parsedFrames(peerSSE.frames).filter((f) => f.channel === IPC_CHANNELS.AGENT_EVENT);
+    expect(peerEvents).toHaveLength(1);
+    expect(peerEvents[0].args).toMatchObject({
+      sessionId: 'sess-cross-tab',
+      type: 'message',
+      data: {
+        id: 'msg-user-2',
+        role: 'user',
+        content: 'Second sync check',
+        attachments: [{ id: 'att-1', name: 'note.txt' }],
+      },
+    });
+
+    // Queued drain / host-owned turn (mirrorToBroadcast: true) broadcasts to everyone AND writes to sink res
+    const sinkRes = fakeResponse();
+    const drainController = new AgentRunController({
+      res: sinkRes.res,
+      runId: 'run-drain',
+      sessionId: 'sess-cross-tab',
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as never,
+      tryGetSessionManager: async () => null,
+      mirrorToBroadcast: true,
+    });
+    drainController.emitUserMessage({
+      id: 'msg-user-3',
+      role: 'user',
+      content: 'Queued message',
+      timestamp: 1700000001000,
+      sessionId: 'sess-cross-tab',
+    });
+    expect(sinkRes.frames.join('')).toContain('event: message');
+    expect(parsedFrames(originSSE.frames).filter((f) => f.channel === IPC_CHANNELS.AGENT_EVENT)).toHaveLength(1);
+  });
+
   it('hasInteractiveSSEClient counts only connections that can receive agent:event and agent:permission-sync', () => {
     expect(hasInteractiveSSEClient()).toBe(false);
 

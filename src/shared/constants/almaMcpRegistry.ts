@@ -54,7 +54,7 @@ export const ALMA_MCP_FEATURED_FALLBACK: AlmaMcpFeaturedServerSnapshot[] = [
     id: 'fetch',
     name: 'Fetch',
     category: 'web-scraping',
-    description: '标准 MCP 网页读取与内容提取。',
+    description: '读取网页并提取内容',
     verified: true,
     installTypes: ['uvx', 'docker', 'proxy'],
     requiredCredentials: [],

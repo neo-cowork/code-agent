@@ -77,7 +77,7 @@ import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
 import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk, subagentDenialTrace } from './toolExecutorDecisionTrace';
 import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
-import { checkNeoTagToolGuard } from './neoTagToolGuard';
+import { checkNeoTagFileTools, checkNeoTagToolGuard, recordNeoTagFileToolResult } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
   browserComputerConsequenceForcesClassification,
@@ -656,6 +656,7 @@ export class ToolExecutor {
   ): Promise<ToolExecutionResult> {
     const invoke = async (): Promise<ToolExecutionResult> => {
       const result = await this.executeInCorrelationContext(toolName, rawParams, options);
+      recordNeoTagFileToolResult(options.neoTag, toolName, rawParams, this.executionCwd, result);
       recordBrowserShellNavigation(this.runContext?.browserShellDetour, toolName, rawParams, result);
       return { ...result, metadata: { ...result.metadata,
         executionStarted: result.fromCache ? false : result.metadata?.executionStarted === true } };
@@ -1562,7 +1563,10 @@ export class ToolExecutor {
     };
 
     if (options.neoTag) {
-      const neoTagGuard = checkNeoTagToolGuard(executionToolName, params);
+      const baseGuard = checkNeoTagToolGuard(executionToolName, params);
+      const neoTagGuard = baseGuard.allowed
+        ? checkNeoTagFileTools(options.neoTag, toolDef, params, this.executionCwd)
+        : baseGuard;
       if (!neoTagGuard.allowed) {
         logger.warn('Blocked by Neo Tag safety guard', {
           toolName: executionToolName,
@@ -1924,6 +1928,11 @@ export class ToolExecutor {
     const nlRule = resolveUserRuleOutcomeForTool(effectiveSessionId, policyToolName, params, effectiveRunId);
     const nlExecPolicy = nlRule.kind === 'preapproved' ? nlPreapprovalExecPolicy(policyToolName, params.command, effectiveSessionId, effectiveRunId) : null;
     if (nlExecPolicy === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
+    if (isBashToolName(policyToolName) && typeof params.command === 'string' && params.command) {
+      try {
+        if (matchEffectiveExecPolicy(params.command, effectiveSessionId, effectiveRunId) === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
+      } catch { /* exec policy not initialized, skip */ }
+    }
     escalations.nlForcesAsk = nlRule.kind === 'ask' || nlRule.kind === 'handback' || nlExecPolicy === 'prompt';
     // Read the current flags at each phase (scheduled write and classifier update them below).
     const shortcutInputs = () => ({
@@ -1990,7 +1999,6 @@ export class ToolExecutor {
       // 命令拆词失败时只允许下方的进程内只读探测（它真执行成功才放行），其余放行路径一律不走。
       if (!commandAnalysisFailedReason) try {
         const policyDecision = matchEffectiveExecPolicy(cmd, effectiveSessionId);
-        if (policyDecision === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
         if (policyDecision === 'allow' && !resolvePermissionShortcut('execPolicy', inputs).blocked) {
           isSafeCommand = true;
           logger.debug('Command allowed by exec policy', { command: cmd.substring(0, 80) });
