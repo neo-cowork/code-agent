@@ -42,7 +42,7 @@ export function isReadLikeToolCall(
   const command = typeof toolCall.arguments?.command === 'string' ? toolCall.arguments.command : '';
   if (!command) return false;
   // 可选链：detector 没有 isReadOnlyShellCommand 时不当成读类（封口期间仍可执行）。
-  return Boolean(ctx.antiPatternDetector.isReadOnlyShellCommand?.(command));
+  return Boolean(ctx.antiPatternDetector?.isReadOnlyShellCommand?.(command));
 }
 
 function isWriteClassToolCall(toolCall: Pick<ToolCall, 'name'>): boolean {

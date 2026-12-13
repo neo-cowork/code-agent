@@ -729,8 +729,8 @@ export const useConversationStreamEffects = ({
 
         case 'doom_loop_handback': {
           logHandledEvent();
-          const offered = (event.data as { sessionId?: string }).sessionId;
-          if (offered) useDoomLoopHandbackStore.getState().offer(offered);
+          const { sessionId: offered, reason } = event.data as { sessionId?: string; reason?: 'observation_stall' };
+          if (offered) useDoomLoopHandbackStore.getState().offer(offered, reason);
           break;
         }
 
