@@ -92,6 +92,11 @@ const MODEL_SPEED_POLICIES = new Set<ModelSpeedPolicy>([
   'fallback-recovery',
 ]);
 
+const MODEL_FALLBACK_KINDS = new Set<NonNullable<ModelDecisionEventData['fallbackKind']>>([
+  'availability',
+  'capability',
+]);
+
 const MODEL_TOOL_POLICIES = new Set<ModelToolPolicy>([
   'runtime-checked',
   'disabled-by-model',
@@ -864,6 +869,8 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
     return null;
   }
 
+  const fallbackKind = getEnumField(data, 'fallbackKind', MODEL_FALLBACK_KINDS);
+  const fallbackCapability = getStringField(data, 'fallbackCapability');
   const strategySummary = getStringField(data, 'strategySummary');
   const complexityScore = getNumberField(data, 'complexityScore');
   const taskClass = getEnumField(data, 'taskClass', MODEL_TASK_CLASSES);
@@ -887,6 +894,8 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
     fallbackFrom: getStringField(data, 'fallbackFrom') ?? null,
     ...(getStringField(data, 'turnId') ? { turnId: getStringField(data, 'turnId') } : {}),
     ...(getNumberField(data, 'timestamp') !== undefined ? { timestamp: getNumberField(data, 'timestamp') } : {}),
+    ...(fallbackKind ? { fallbackKind } : {}),
+    ...(fallbackCapability ? { fallbackCapability } : {}),
     ...(strategySummary ? { strategySummary } : {}),
     ...(complexityScore !== undefined ? { complexityScore } : {}),
     ...(taskClass ? { taskClass } : {}),
