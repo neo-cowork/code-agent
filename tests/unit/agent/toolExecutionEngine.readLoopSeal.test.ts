@@ -201,6 +201,7 @@ describe('ToolExecutionEngine read-loop seal (FB-253)', () => {
       success: false,
       metadata: expect.objectContaining({ readLoopSeal: true, hardLimitPreflight: true }),
     });
+    expect(read15.error).toContain('未读完');
     expect(read15.error).toContain('立刻交付');
     expect(read15.error).toContain('已读部分小计');
     expect(read15.error).toContain('否则直接回复');
@@ -211,6 +212,8 @@ describe('ToolExecutionEngine read-loop seal (FB-253)', () => {
       expect.stringContaining('Stop researching'),
       'file-consistency-guard',
     );
+    expect(String(injectSystemMessage.mock.calls[0]?.[0])).toContain('reading was cut off before you finished');
+    expect(String(injectSystemMessage.mock.calls[0]?.[0])).toContain('partial subtotal of items read');
     expect(String(injectSystemMessage.mock.calls[0]?.[0])).not.toContain('Do not call any tool');
 
     const [read16] = await engine.executeToolsWithHooks([
@@ -458,6 +461,9 @@ describe('ToolExecutionEngine read-loop seal (FB-253)', () => {
     ]);
     expect(ctx.control.forceFinalResponseReason).toContain('连续只读操作达到硬阈值');
     expect(ctx.control.forceFinalResponsePrompt).toContain('Do not call any tool');
+    expect(ctx.control.forceFinalResponsePrompt).toContain('reading was cut off before you finished');
+    expect(ctx.control.forceFinalResponsePrompt).toContain('partial subtotal of items read');
+    expect(ctx.control.forceFinalResponsePrompt).toContain('never under a heading like "Total"');
   });
 
   it('escalates to full forceFinal after 3 extra blocked reads', async () => {
@@ -485,6 +491,9 @@ describe('ToolExecutionEngine read-loop seal (FB-253)', () => {
     ]);
     expect(ctx.control.forceFinalResponseReason).toContain('连续只读操作达到硬阈值');
     expect(ctx.control.forceFinalResponsePrompt).toContain('Do not call any tool');
+    expect(ctx.control.forceFinalResponsePrompt).toContain('reading was cut off before you finished');
+    expect(ctx.control.forceFinalResponsePrompt).toContain('partial subtotal of items read');
+    expect(ctx.control.forceFinalResponsePrompt).toContain('never under a heading like "Total"');
   });
 });
 
@@ -606,7 +615,9 @@ describe('read budget through step guard rails and engine preflight', () => {
       expect((await step('page ' + i))[0].success).toBe(i < 60);
       expect(notices().filter(text => text.includes('budget ends soon'))).toHaveLength(i >= 50 ? 1 : 0);
     }
+    expect(notices().join('')).toContain('reading was cut off before you finished');
     expect(notices().join('')).toContain('partial subtotal');
+    expect(notices().join('')).toContain('Never use a heading like "Total"');
   });
 
   it('blocks call 120 in parallel rounds', async () => {

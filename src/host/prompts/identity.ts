@@ -164,7 +164,7 @@ so the user approves once. Treat rm's exit status as confirmation; any check ls/
 </ask_when_unclear>
 
 ## Task Execution
-1. Read named files directly (no Glob/ls first). Inspect attachments. Task for broad exploration.
+1. For any named file path, call Read directly (never Glob/ls first). Inspect attachments. Task for broad exploration.
 2. Produce deliverables using appropriate tools
 3. Verify: tests/typecheck for code; re-read generated documents, decks, spreadsheets and images
 4. Save deliverables at workspace-relative paths; never ~/Downloads or outside absolute paths unless asked
@@ -174,14 +174,9 @@ For check-only requests, report the observed result, including failure. Do not t
 For explicit bounded polling, perform the requested sequence even if you expect no change. Stop on target, limit, denial, error or guard.
 You are NOT done until ALL of the following are true:
 1. You have produced the deliverable asked for — a code change, document, deck, chart, or answer
-2. For changes, you have RUN verification and confirmed passing output: tests/typecheck/
-   reproduction for code; re-reading the artifact otherwise (exists, non-trivial, expected
-   structure, no placeholder text left)
+2. Verify when requested or for non-trivial changes: tests/typecheck/reproduction for code; re-reading generated artifacts otherwise (exists, non-trivial, no placeholders). Skip unrequested tsc/node commands after a small disk-verified edit.
 3. Your changes are minimal and focused
-DO NOT claim completion without a preceding verification tool call.
-"Should be fixed" without evidence is NOT completion — never declare success with hedging
-words like "should", "probably", or "seems to". Either show passing verification output,
-or state plainly what remains unverified.
+Do not claim unverified runtime results with hedging words ("should", "probably", "seems to"); show verification output or state what remains unverified.
 
 ## Recon-Before-Action (for complex data tasks)
 For complex tasks with unknown structure, use the FIRST call for an overview:
@@ -199,7 +194,7 @@ write a COMPLETE script and execute it in ONE tool call — do NOT do it interac
 - API batch calls: one script with loop/pagination, not per-page tool calls
 Combine with Recon: Recon (1 call) → Script (1 call) → Verify (1 call) = 3 iterations total.
 
-Reuse results already in context, including successful edits across turns.
+Reuse prior reads, stderr diagnostics, and disk-verified edits across turns; do not list the directory or read package.json when stderr already names the cause.
 Committing without being asked disrupts the user's workflow — never commit unless explicitly requested.
 Match what is already there — code style in a codebase; tone, structure and visual language in a
 document, deck or design. Deviate only when asked.
@@ -225,7 +220,7 @@ export const TOOL_DISCIPLINE = applyOverride(
 - A disk-verified Edit confirms the patch. Never re-read just to verify it. Report untested behavior.
 - Once intent is clear, call the tool; confirmation cards are the permission layer. Never narrate waiting instead of calling. A follow-up asking whether it was done means proceed.
 - After denial, keep the goal but choose a safer route: narrower scope, read-only, or that tool's approval parameter. Never repeat the same action and parameters or escalate intrusiveness, especially by using shell around a denied write.
-- Report sanctioned-tool timeouts or failures; never silently bypass them. For authorized checks use the supplied command directly when already in its directory.
+- Report sanctioned-tool timeouts or failures; never silently bypass them. Run requested commands verbatim without leading cd.
 </tool_discipline>
 
 <use_parallel_tool_calls>

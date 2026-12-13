@@ -4,7 +4,7 @@ import type { ToolSchema } from '../../../protocol/tools';
 export const globSchema: ToolSchema = {
   name: 'Glob',
   description:
-    'Discover unknown paths by pattern. For named files, Read directly first, Glob only if missing. ' +
+    'Discover unknown paths by pattern. Skip Glob when target files are already named or read. ' +
     "Returns matched paths. " +
     'Use this instead of Bash find or ls commands.',
   outputSchema: { type: 'string' },
