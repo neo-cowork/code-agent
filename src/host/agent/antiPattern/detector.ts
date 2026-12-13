@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { HARNESS_KNOB_DEFAULTS } from '../../../shared/constants/harnessKnobs';
 import { getHarnessKnob } from '../runtime/harnessKnobs';
-import { browserObservationDigestInput, type GuardCallResult } from '../runtime/doomLoopGuard';
+import type { GuardCallResult } from '../runtime/doomLoopGuard';
 import { isReadLikeToolCall } from '../runtime/readLoopSeal';
 import type { ToolCall } from '../../../shared/contract';
 import type { AntiPatternState, FailedToolCallMatch } from '../loopTypes';
@@ -295,7 +295,7 @@ export class AntiPatternDetector {
       const previousSize = this.seenReads.size;
       for (const call of reads) {
         this.seenReads.add(createHash('sha256').update(String(call.success))
-          .update(browserObservationDigestInput(call.summary)).digest('hex'));
+          .update(call.summary).digest('hex'));
       }
       if (this.seenReads.size > previousSize) {
         this.newRounds++;

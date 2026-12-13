@@ -580,6 +580,15 @@ describe('read budget through step guard rails and engine preflight', () => {
     expect(notices().join('')).not.toContain('critical-warning');
   });
 
+  it.each(['order number', 'UUID'])('keeps distinct %s values across 24 Read paths', async kind => {
+    const { step, ctx } = scenario();
+    for (let i = 0; i < 24; i++) {
+      const id = kind === 'UUID' ? 'bbe37ac2-356b-474a-b07f-' + String(i).padStart(12, '0') : String(1700000000000 + i);
+      expect((await step('order ' + id))[0].success).toBe(true);
+      expect(ctx.control.readLoopSealActive).toBe(false);
+    }
+  });
+
   it.each(['Read', 'Grep'])('seals after 15 repeat results despite varying %s arguments', async name => {
     const { step, ctx, notices } = scenario(name);
     await step('same');
