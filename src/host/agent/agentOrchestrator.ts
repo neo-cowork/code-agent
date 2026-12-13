@@ -170,7 +170,10 @@ export class AgentOrchestrator {
     this.planningService = config.planningService;
 
     this.toolExecutor = new ToolExecutor({
-      requestPermission: this.permissions.requestPermission.bind(this.permissions),
+      forcePermissionHandler: config.forcePermissionHandler,
+      requestPermission: config.forcePermissionHandler
+        ? (request) => this.permissions.requestPermission({ ...request, forceConfirm: true, forceConfirmBoundaryOnly: false })
+        : this.permissions.requestPermission.bind(this.permissions),
       workingDirectory: this.workingDirectory,
       ledgerOrigin: 'desktop',
       ...(config.backgroundTaskId && config.questionTaskName

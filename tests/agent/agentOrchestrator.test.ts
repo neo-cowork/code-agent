@@ -1652,6 +1652,66 @@ describe('AgentOrchestrator', () => {
   // --------------------------------------------------------------------------
   // Permission Response Tests
   // --------------------------------------------------------------------------
+  it.each([true, false])('delegate_task gates safe Bash only for explicit approval (requested=%s)', async (requested) => {
+    const { executeDelegateTask } = await import('../../src/host/tools/modules/commandCenter/sessionCommandCenter');
+    const { resetSessionCommandCenterForTest } = await import('../../src/host/services/commandCenter/sessionCommandCenter');
+    const sessionId = `delegate-confirm-${requested}`;
+    const workspace = await nodeFs.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'delegate-confirm-'));
+    const workspaceScope = createWorkspaceScope(sessionId, [
+      { sourceId: 'project', path: workspace, role: 'primary', access: 'read_write' },
+    ]);
+    const dispatch = vi.spyOn(getToolResolver(), 'execute').mockResolvedValue({ success: true, output: workspace });
+    resetSessionCommandCenterForTest();
+    resetTaskManager();
+    const manager = getTaskManager();
+    const events: AgentEvent[] = [];
+    manager.initialize({ configService: mockConfigService, onAgentEvent: (_, event) => { events.push(event); } });
+    voiceBackgroundChain.session = { id: sessionId, messages: [], workingDirectory: workspace };
+    const ready = Promise.withResolvers<ToolExecutor>();
+    const finish = Promise.withResolvers<void>();
+    agentLoopProbe.onRun = async ({ toolExecutor }) => {
+      ready.resolve(toolExecutor as ToolExecutor);
+      await finish.promise;
+    };
+    try {
+      expect(getPermissionModeManager().getModeForSession(sessionId)).toBe('default');
+      const receipt = await executeDelegateTask({
+        title: 'Show current directory', short_name: 'Current directory',
+        prompt: requested ? '好，按你刚说的，先弹出批准卡，再由后台执行上面那条只读命令 pwd。' : 'Run pwd',
+        lane_key: sessionId, submission_key: sessionId, ...(requested ? { confirm_before_run: true } : {}),
+      }, {
+        sessionId, workspaceScope, workingDir: workspace, abortSignal: new AbortController().signal,
+        logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, emit: vi.fn(),
+      } as Parameters<typeof executeDelegateTask>[1], async () => ({ allow: true }));
+      expect(receipt.ok).toBe(true);
+      if (!receipt.ok) return;
+      expect(/每次需要权限的操作前.*审批卡|each action requiring permission.*approval card/.test(receipt.output)).toBe(requested);
+      const executor = await ready.promise;
+      const execution = executor.execute('Bash', { command: 'pwd' }, { sessionId, currentToolCallId: 'pwd-call' });
+      const card = () => events.find((event): event is Extract<AgentEvent, { type: 'permission_request' }> =>
+        event.type === 'permission_request' && event.data.parentToolUseId === 'pwd-call')?.data;
+      await vi.waitFor(() => expect(card() || dispatch.mock.calls.length).toBeTruthy());
+      if (requested) {
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(card()).toMatchObject({ tool: 'Bash', backgroundLane: true, forceConfirm: true });
+        const runs = (manager as unknown as { backgroundRuns: Map<string, { orchestrator: AgentOrchestrator }> }).backgroundRuns;
+        expect([...runs.values()][0].orchestrator.handlePermissionResponse(card()!.id, 'allow')).toBe('delivered');
+      } else {
+        expect(card()).toBeUndefined();
+      }
+      await expect(execution).resolves.toMatchObject({ success: true });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      resetSessionCommandCenterForTest();
+      finish.resolve();
+      agentLoopProbe.onRun = undefined;
+      voiceBackgroundChain.session = undefined;
+      resetTaskManager();
+      dispatch.mockRestore();
+      await nodeFs.rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   // FB-3497：改向（interruptAndContinue）也作废同会话后台任务 run 还挂着的审批卡；
   // 之后同参数指纹的再次请求不出卡、按已取代收口；换参数的卡照常出但不再引用改向前那句话；
   // 下一条用户消息之后同参数重新出卡。后台 run 走真实 TaskManager + 真实 ToolExecutor（指纹由执行器算）。
