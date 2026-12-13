@@ -11,7 +11,7 @@ import { inabilityGatePrompt, isBackgroundWakeMessage } from './backgroundWakeMe
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
-import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { resolveTurnToolFace } from './turnToolFace';
 import { resolveAgent } from '../agentRegistry';
 import { getInabilityReplyGuidance } from '../../../shared/inabilityReplyContract';
@@ -163,23 +163,23 @@ export function canHandOffToBackground(ctx: RuntimeContext): boolean {
  * Reply language follows the user's own words. The run prompt may carry host turn context
  * (channel reply rules, the guest note) ahead of <user_request>; that text must not decide it.
  */
-function repliesInChinese(ctx: RuntimeContext): boolean {
+function requestInChinese(ctx: RuntimeContext): boolean {
   const raw = ctx.turn?.runUserPrompt || realUserMessagesNewestFirst(ctx.messages)[0] || '';
-  return (detectMessageLanguage(extractUserRequest(raw)) ?? readUiLanguage()) === 'zh';
+  return (detectMessageLanguage(extractUserRequest(raw)) ?? getHostUiLocale()) === 'zh';
 }
 
 export function browserCapacityWaitReply(ctx: RuntimeContext): string {
-  return BROWSER_CAPACITY_WAIT_REPLY[repliesInChinese(ctx) ? 'zh' : 'en'];
+  return BROWSER_CAPACITY_WAIT_REPLY[requestInChinese(ctx) ? 'zh' : 'en'];
 }
 
 /** The one sentence the user sees after a same-turn handoff. Names no tool. */
-export function backgroundHandoffUserSentence(ctx: RuntimeContext): string {
-  return repliesInChinese(ctx) ? BACKGROUND_HANDOFF_SENTENCE : BACKGROUND_HANDOFF_SENTENCE_EN;
+export function backgroundHandoffUserSentence(): string {
+  return getHostUiLocale() === 'zh' ? BACKGROUND_HANDOFF_SENTENCE : BACKGROUND_HANDOFF_SENTENCE_EN;
 }
 
 /** Shown when the same deliverable is already running, so this turn did not start another copy. */
-export function backgroundStillRunningUserSentence(ctx: RuntimeContext): string {
-  return repliesInChinese(ctx) ? BACKGROUND_STILL_RUNNING_SENTENCE : BACKGROUND_STILL_RUNNING_SENTENCE_EN;
+export function backgroundStillRunningUserSentence(): string {
+  return getHostUiLocale() === 'zh' ? BACKGROUND_STILL_RUNNING_SENTENCE : BACKGROUND_STILL_RUNNING_SENTENCE_EN;
 }
 
 /**
@@ -188,8 +188,9 @@ export function backgroundStillRunningUserSentence(ctx: RuntimeContext): string 
  * and how the computer's owner can trust them; nothing is handed to the background for a guest.
  */
 export function deniedToolFinalReply(ctx: RuntimeContext): string {
-  const zh = repliesInChinese(ctx);
   const guest = ctx.channelGuest;
+  // A channel guest reads the reply remotely, outside the owner's UI.
+  const zh = guest ? requestInChinese(ctx) : getHostUiLocale() === 'zh';
   if (guest?.trustVia === 'pairing') return zh ? GUEST_PAIRING_OUT_OF_SCOPE_REPLY : GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN;
   if (guest) return (zh ? GUEST_OUT_OF_SCOPE_REPLY : GUEST_OUT_OF_SCOPE_REPLY_EN).replace('{userId}', guest.senderId);
   if (canHandOffToBackground(ctx)) return zh ? BACKGROUND_HANDOFF_PENDING_REPLY : BACKGROUND_HANDOFF_PENDING_REPLY_EN;

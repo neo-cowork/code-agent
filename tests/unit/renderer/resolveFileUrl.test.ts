@@ -63,7 +63,7 @@ describe('resolveFileUrl', () => {
     mocks.hasNativeBridge.mockReturnValue(false);
     stubWindow('http:', 'test-token');
     for (const dir of ['.code-agent', '.code-agent-dev', '.code-agent-dev2']) {
-      const target = `/Users/linchen/${dir}/uploads/11111111-1111-1111-1111-111111111111/clip.mp4`;
+      const target = `/Users/linchen/${dir}/uploads/11111111-1111-1111-1111-111111111111/tool-screenshots/clip.mp4`;
       const resolved = resolveFileUrl(target);
       expect(resolved.startsWith('/api/workspace/file?')).toBe(true);
       expect(new URLSearchParams(resolved.split('?')[1]).get('path')).toBe(target);
@@ -81,6 +81,34 @@ describe('resolveFileUrl', () => {
     expect(resolved.startsWith('/api/screenshot?')).toBe(true);
     expect(params.get('path')).toBe(cachePath);
     expect(params.get('token')).toBe('test-token');
+  });
+
+  it.each([
+    '~/.code-agent-dev2/tool-screenshots/session/screenshot_123.png',
+    '/custom-data/tool-screenshots/session/screenshot_123.png',
+  ])('lets the server classify captures under runtime data directories (%s)', (filePath) => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token');
+
+    const resolved = resolveFileUrl(filePath);
+    const params = new URLSearchParams(resolved.split('?')[1]);
+
+    expect(resolved).toMatch(/^\/api\/workspace\/file\?/);
+    expect(params.get('path')).toBe(filePath);
+    expect(params.get('token')).toBe('test-token');
+  });
+
+  it.each([
+    '/custom-data/uploads/11111111-1111-1111-1111-111111111111/tool-screenshots/clip.mp4',
+    '/workspace/proj/tool-screenshots/diagram.png',
+  ])('keeps ordinary media under a tool-screenshots folder on the workspace route (%s)', (filePath) => {
+    mocks.hasNativeBridge.mockReturnValue(false);
+    stubWindow('http:', 'test-token');
+
+    const url = new URL(resolveFileUrl(filePath), 'http://localhost');
+    expect(url.pathname).toBe('/api/workspace/file');
+    expect(url.searchParams.get('path')).toBe(filePath);
+    expect(url.searchParams.get('token')).toBe('test-token');
   });
 
   it('builds authed screenshot URLs via resolveScreenshotUrl', () => {
