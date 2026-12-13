@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
@@ -47,7 +47,9 @@ describe('mail forwarding redo notice', () => {
     renderNotice();
     fireEvent.click(await screen.findByRole('button', { name: copy.redo }));
     const picker = await screen.findByRole<HTMLSelectElement>('combobox', { name: copy.switchReplyExpert });
-    expect(Array.from(picker.options, (option) => option.label)).toEqual(['Neo', '周报秘书']);
+    await waitFor(() => {
+      expect(Array.from(picker.options, (option) => option.label)).toEqual(['Neo', '周报秘书']);
+    });
   });
 
   it.each(['zh', 'en'] as const)('opens the redo picker, translates a rejection and restores the receipt in %s', async (language) => {
