@@ -177,6 +177,14 @@ function pickBody(snapshotBody: string | undefined, liveBody: string | undefined
 }
 
 function mergedContentOf(snapshotMessage: Message, liveMessage: Message): string {
+  // An active recovery snapshot can lead the batched SSE stream by part of a
+  // delta. It has no deltaSeq, so it cannot advance a live draft's append
+  // cursor. Cold loads and terminal snapshots still recover their full body.
+  if (isStreamRecoveryMessage(snapshotMessage, liveMessage.id)
+    && !snapshotMessage.metadata?.streamInterruptionReason
+    && liveMessage.metadata?.correlation?.turnId === liveMessage.id) {
+    return liveMessage.content;
+  }
   return pickBody(snapshotMessage.content, liveMessage.content) ?? '';
 }
 
