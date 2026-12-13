@@ -8,6 +8,8 @@ import type { Message } from '../../../shared/contract';
  * 靠 AgentLoop 重建回位，本切片不改变该语义）。
  */
 export class ControlState {
+  // Shared with the observation handback so a user-approved retry starts a fresh streak.
+  readonly recentToolFingerprints: string[] = [];
   private _isCancelled = false;
   private _isInterrupted = false;
   private _isSettled = false;
