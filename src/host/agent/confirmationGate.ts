@@ -17,7 +17,7 @@ import { getHostConnectorCopy } from '../../shared/i18n/hostConnectorCopy';
 import { getDelegateSessionPreviewMessages } from '../../shared/i18n/delegateSessionPreview';
 import { getSpawnAgentPreviewMessages } from '../../shared/i18n/spawnAgentPreview';
 import { getToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../../shared/i18n/toolParamLabels';
-import { WEB_ACTION_FIELDS } from '../../shared/utils/webActionPreviewFields';
+import { isWebActionInput, WEB_ACTION_FIELDS } from '../../shared/utils/webActionPreviewFields';
 import { humanizeToolPath } from '../../shared/utils/humanizeToolPath';
 import { classifyToolPath } from '../tools/utils/toolPathKind';
 import { buildMemoryDraftPreview } from './memoryDraftPreview';
@@ -392,21 +392,22 @@ export class ConfirmationGate {
         const keepRawKeys = browser || catalogConnectorToolPhrase(toolName) !== undefined;
         const entries: Array<{ key: string; pathLike: boolean; jsonLike: boolean; line: string }> = [];
         for (const [key, rawValue] of Object.entries(params)) {
-          if (typeof rawValue !== 'string') continue;
-          const trimmed = rawValue.trim();
-          if (!trimmed || isHiddenParamEntry(key, trimmed)) continue;
+          if (typeof rawValue !== 'string' || (browser && key === 'tabId')) continue;
+          const literal = browser && isWebActionInput(key);
+          const content = literal ? rawValue : rawValue.trim();
+          if (!content || (!literal && isHiddenParamEntry(key, content))) continue;
           const pathLike = isPathLikeParamKey(key);
-          let value = redactCommandSecrets(trimmed);
+          let value = redactCommandSecrets(content);
           if (pathLike) {
-            const display = value === trimmed ? classifyToolPath(trimmed) : undefined;
+            const display = value === content ? classifyToolPath(content) : undefined;
             value = display
-              ? humanizeToolPath(trimmed, locale, display)
+              ? humanizeToolPath(content, locale, display)
               : relativizeWorkspacePaths(value, options.workspaceRoot);
           }
           const safeVal = isSensitiveLogKey(key) ? '***REDACTED***' : value.slice(0, 120);
           entries.push({
             key, pathLike,
-            jsonLike: /^[{[]/.test(trimmed),
+            jsonLike: /^[{[]/.test(content),
             line: `${keepRawKeys ? key : getToolParamLabel(key, locale)}: ${safeVal.replace(/\r?\n/g, '\n  ')}`,
           });
         }

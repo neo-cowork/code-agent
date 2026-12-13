@@ -6,3 +6,9 @@ export const WEB_ACTION_FIELDS: Record<string, WebActionField> = {
   dialogPromptText: 'dialogText', dialogAction: 'dialogAction',
   task: 'task', key: 'key', url: 'url', destinationTargetRef: 'destination',
 };
+
+// These strings are content, even when they look like boolean switches.
+export function isWebActionInput(key: string): boolean {
+  const field = WEB_ACTION_FIELDS[key];
+  return field === 'text' || field === 'dialogText' || field === 'task';
+}

@@ -822,6 +822,38 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     process.stdout.write(`rendered grant-free Browser click_text cards:\n${lines.join('\n')}\n`);
   });
 
+  it.each(LANGUAGES)('preserves literal browser input, including indented lines with colons (%s)', (language) => {
+    for (const input of ['false', 'true', '周五见\n请带收据', '周五见\n  时间: 10:00\n\n请带收据', '  Notes\nkey: End  ']) {
+      const params = { action: 'type', selector: 'Calendar', text: input, dry_run: 'false' };
+      const preview = new ConfirmationGate().buildPreview('Browser', params, {});
+      const request = toRequest({
+        tool: 'Browser', type: 'command',
+        details: { ...params, preview, browserSessionGrant: { target: null, previousOrigins: [] } },
+      }, 'literal');
+      expect.soft(preview.diff).toContain(`text: ${input.replaceAll('\n', '\n  ')}`);
+      const { text } = renderCard(request, language);
+      expect(text).toContain('Calendar');
+      expect.soft(text).toContain(`${language === 'zh' ? '内容' : 'Text'}${input}`);
+      expect(text).not.toMatch(/dry[ _]run/u);
+    }
+  });
+
+  it.each(LANGUAGES)('hides opaque tab metadata while retaining the key and named target (%s)', (language) => {
+    const params = { action: 'press_key', tabId: 'tab-opaque-972', key: 'End', selector: 'Calendar' };
+    const preview = new ConfirmationGate().buildPreview('Browser', params, {});
+    for (const diff of [preview.diff, 'action: press_key\ntabId: tab-opaque-972\nkey: End\nselector: Calendar']) {
+      const request = toRequest({
+        tool: 'Browser', type: 'command',
+        details: { ...params, preview: { ...preview, diff }, browserSessionGrant: { target: null, previousOrigins: [] } },
+      }, 'press-key');
+      const { text } = renderCard(request, language);
+      expect(text).toContain('Calendar');
+      expect(text).toContain(language === 'zh' ? '按键End' : 'KeyEnd');
+      expect.soft(text).not.toMatch(/tabId|tab-opaque-972|press_key/u);
+    }
+    expect(preview.diff).not.toContain(params.tabId);
+  });
+
   it.each(LANGUAGES)('keeps browser input and target in either host parameter order (%s)', (language) => {
     for (const fields of [{ selector: 'Calendar', text: 'Friday' }, { text: 'Friday', selector: 'Calendar' }]) {
       const params = { action: 'type', engine: 'managed', ...fields };

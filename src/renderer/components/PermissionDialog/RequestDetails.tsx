@@ -6,7 +6,7 @@ import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
 import { imageReadApproval } from '../../i18n/imageReadApproval';
-import { WEB_ACTION_FIELDS, type WebActionField } from '@shared/utils/webActionPreviewFields';
+import { isWebActionInput, WEB_ACTION_FIELDS, type WebActionField } from '@shared/utils/webActionPreviewFields';
 import { humanizeToolPath } from '@shared/utils/humanizeToolPath';
 import { catalogConnectorParamRows } from '@shared/utils/catalogConnectorToolLabel';
 import { DiffView } from '../DiffView';
@@ -47,23 +47,29 @@ function humanizeParamLabels(diff: string): string {
 
 /**
  * 网页操作卡（web_action）：host 预览是「参数名: 值」逐行（action/text/selector…）。action 已由标题
- * 「操作网页」表达，其余每一行都上卡（去掉 action 和内部 engine），认识的参数用本地化标签，不认识的用人话化的参数名兜底。
+ * 「操作网页」表达，其余每一行都上卡（去掉 action 和内部 engine、tabId），认识的参数用本地化标签，不认识的用人话化的参数名兜底。
  * 不用白名单：handle_dialog 要填的文字、execute_goal 要做的任务丢了，用户就是在不知道提交什么时点批准（PR#3355 审查）。
  */
 function webActionRows(diff: string | undefined, action: unknown, savedSecret: string): Array<{ field: WebActionField | null; key: string; value: string }> {
   const rows: Array<{ field: WebActionField | null; key: string; value: string }> = [];
   const seen = new Set<string>();
-  for (const line of (diff ?? '').split('\n')) {
-    const at = line.indexOf(':');
+  // ConfirmationGate prefixes each continuation with two spaces, even when it contains a colon.
+  const entries = (diff ?? '').split(/\r?\n(?! {2})/u);
+  const selectorBased = entries.some((entry) => entry.startsWith('selector:'));
+  for (const entry of entries) {
+    const at = entry.indexOf(':');
     if (at < 0) continue;
-    const key = line.slice(0, at).trim();
-    const value = line.slice(at + 1).trim();
-    if (!value || key === 'action' || key === 'engine') continue;
+    const key = entry.slice(0, at).trim();
+    if (key === 'action' || key === 'engine' || key === 'tabId') continue;
     const field = Object.hasOwn(WEB_ACTION_FIELDS, key) ? WEB_ACTION_FIELDS[key] : null;
-    // Continuation lines belong to the previous value. Older previews may
-    // still carry the opaque snapshot ID in place of a label.
+    const raw = entry.slice(at + 1).replace(/^ /u, '').replace(/\r?\n {2}/gu, '\n');
+    let value = isWebActionInput(key) ? raw : raw.trim();
+    // Reference-based actions must never present an unverified target embedded in input.
+    if (!selectorBased && (action === 'click' || action === 'type') && field === 'text') {
+      value = value.replace(/\n[ \t]*(?:targetRef|ref|selector):[^\n]*/gu, '');
+    }
+    if (!value) continue;
     if ((field === 'target' || field === 'destination') && /\btref_[\w-]+/iu.test(value)) continue;
-    if ((action === 'click' || action === 'type') && field === 'target' && /^\s/u.test(line)) continue;
     const dedupe = `${field ?? key}\u0000${value}`;
     if (seen.has(dedupe)) continue;   // ref 与 targetRef 同值时只上一行
     seen.add(dedupe);
@@ -327,6 +333,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
             .map((row, index) => (
               <DetailItem
                 key={`${index}-${row.key}`}
+                preserveWhitespace={isWebActionInput(row.key)}
                 label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
                 value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')
                   ? (row.value === 'accept' ? labels.detailWebDialogAccept : labels.detailWebDialogDismiss)
@@ -501,6 +508,7 @@ interface DetailItemProps {
   isUrl?: boolean;
   isDangerous?: boolean;
   collapsible?: boolean;
+  preserveWhitespace?: boolean;
 }
 
 const COMMAND_FOLD_MAX_LINES = 8;
@@ -544,7 +552,7 @@ function ConfirmationDiffPreview({ before, after, summary, filePath }: Confirmat
   );
 }
 
-function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, isUrl, isDangerous, collapsible }: DetailItemProps) {
+function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, isUrl, isDangerous, collapsible, preserveWhitespace }: DetailItemProps) {
   const { t, language } = useI18n();
   const [revealed, setRevealed] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -580,7 +588,9 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
       <div
         className={`
           p-2 rounded font-mono text-xs
-          ${isCode ? 'max-h-48 overflow-y-auto whitespace-pre-wrap break-all' : 'break-all'}
+          break-all
+          ${isCode ? 'max-h-48 overflow-y-auto' : ''}
+          ${isCode || preserveWhitespace ? 'whitespace-pre-wrap' : ''}
           ${
             isCode
               ? isDangerous
