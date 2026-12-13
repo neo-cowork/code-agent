@@ -29,6 +29,7 @@ import {
   findCronExecutionForSidebarSession,
   getSidebarCronRunStatusLabel,
   getSidebarCronTaskId,
+  usesCronCenterHistory,
 } from './sidebarCronRunFolding';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 import type { SidebarSessionActions } from './useSidebarSessionActions';
@@ -152,7 +153,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const { t, language } = useI18n();
   const s = t.sidebarSession;
   const projectCopy = t.sidebarProject;
-  const cronTaskId = getSidebarCronTaskId(session);
+  const cronTaskId = usesCronCenterHistory(session) ? undefined : getSidebarCronTaskId(session);
   const cronExecution = useCronStore((state) => findCronExecutionForSidebarSession(session, state));
   const isUnread = unreadSessionIds.has(session.id);
   // 二级页（Spaces/能力中心/设置等）盖住会话区时，旧会话行不再高亮；选一个布尔避免无谓重渲染。
@@ -193,9 +194,6 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
   const showQueue = position && !isRunning && status.kind !== 'approval';
   const takeover = status.outcomeKey === 'waiting-user-action';
   // 定时运行的终态标签（完成 / 需处理 / 未完成 / 未运行）挂在标题下方的状态行，不进行尾：
-  // 侧栏定宽 240，前缀 + 任务名 + 标签 + 运行历史开关放不进同一行（英文界面任务名只剩首字片段）；
-  // 行尾右侧 33px 又是 hover 归档操作层的位置，标签留在行尾会被它压住右缘。
-  // 换行后标题行与普通会话行同宽，归档层与状态行各在一侧，互不遮挡。
   const cronRunStatusLabel = !isRenaming && !isRunning
     ? getSidebarCronRunStatusLabel({ status, cronExecution, language })
     : undefined;

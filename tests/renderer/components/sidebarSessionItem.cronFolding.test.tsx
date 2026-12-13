@@ -20,20 +20,10 @@ import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { formatLocalDateTime } from '../../../src/renderer/utils/i18nTime';
 import type { CronJobExecution } from '../../../src/shared/contract/cron';
 
-const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
-
-vi.mock('../../../src/renderer/hooks/useI18n', async () => {
-  const [{ zh }, { en }] = await Promise.all([
-    import('../../../src/renderer/i18n/zh'),
-    import('../../../src/renderer/i18n/en'),
-  ]);
-  return {
-    useI18n: () => ({ t: i18nState.language === 'zh' ? zh : en, language: i18nState.language }),
-  };
-});
+import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 
 afterEach(() => {
-  i18nState.language = 'zh';
+  useAppStore.setState({ language: 'zh' });
   cleanup();
   useSessionStore.setState({ runningSessionIds: new Set(), sessionRuntimes: new Map() });
 });
@@ -89,7 +79,11 @@ function sharedSessionProps(overrides: Partial<SidebarSessionItemSharedProps> = 
   };
 }
 
-function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0]> = {}) {
+function heartbeat(id: string, title: string, updatedAt: number) {
+  return { ...session(id, title, updatedAt), origin: { kind: 'heartbeat', id: 'job-1' } };
+}
+
+function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0]> = {}, run = session) {
   return render(
     <SidebarProjectGroup
       group={{
@@ -100,9 +94,9 @@ function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0
         projectId: 'p1',
         isUncategorized: false,
         sessions: [
-          session('run-new', '最新运行', 3),
-          session('run-old-1', '较早运行一', 2),
-          session('run-old-2', '较早运行二', 1),
+          run('run-new', '最新运行', 3),
+          run('run-old-1', '较早运行一', 2),
+          run('run-old-2', '较早运行二', 1),
         ],
         latestActivityAt: 3,
       }}
@@ -136,15 +130,48 @@ function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0
 }
 
 describe('SidebarProjectGroup cron run folding', () => {
-  it.each(['cron', 'heartbeat'])('never folds or caps a running %s run, including expanded history', (kind) => {
+  it('shows only the latest of six cron runs and opens the selected job history', async () => {
+    const runs = Array.from({ length: 6 }, (_, i) => ({
+      ...session(`run-${i}`, '[Schedule] Notes', 10 - i), type: 'schedule', readOnly: true,
+    }));
+    useSessionStore.setState({ sessions: runs });
+    vi.stubGlobal('domainAPI', { invoke: async (_domain: string, action: string) => ({
+      success: true,
+      data: action === 'getExecutions' ? [{
+        id: 'exec', sessionId: 'run-0', jobId: 'job-1', status: 'completed', duration: 1000,
+      }] : [],
+    }) });
+    try {
+      renderGroup({
+        group: { key: '__chats__', name: 'Notes', paths: [], isUncategorized: true, sessions: runs, latestActivityAt: 10 },
+        sessionItemProps: sharedSessionProps({
+          cronRunAggregatesByTaskId: { 'job-1': { runCount: 6, latestSessionId: 'run-0' } },
+        }),
+      });
+      expect(screen.queryByTestId('sidebar-cron-run-toggle')).toBeNull();
+      expect(screen.queryByTestId('sidebar-cron-run-count')).toBeNull();
+      expect(document.querySelectorAll('[data-session-id]')).toHaveLength(1);
+      expect(screen.getByTestId('sidebar-session-run-0')).toBeTruthy();
+      render(<CronRunSessionStatusBar sessionId="run-0" />);
+      fireEvent.click(await screen.findByRole('button', { name: languages.zh.cronRunRecord.history }));
+      expect(useAppStore.getState().cronCenterJobDetailRequested).toEqual({ jobId: 'job-1', sessionId: 'run-0' });
+      expect(useAppStore.getState().showCronCenter).toBe(true);
+    } finally {
+      useAppStore.getState().setShowCronCenter(false);
+      useSessionStore.setState({ sessions: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['cron', 'heartbeat'])('never folds or caps an open running %s run, including expanded history', (kind) => {
     const active = { ...session('active', '晨会摘要', 1), origin: { kind, id: 'job-1' } };
     const sessions = [
       ...Array.from({ length: 6 }, (_, i) => ({ ...session(`plain-${i}`, '工作摘要', 10 - i), origin: { kind: 'manual' } })),
-      session('latest', '最近完成', 3), active, session('finished', '以前完成', 0),
+      heartbeat('latest', '最近完成', 3), active, heartbeat('finished', '以前完成', 0),
     ];
     const plan = {
       sessions, aggregatesByTaskId: { 'job-1': { runCount: 3, latestSessionId: 'latest' } },
-      expandedTaskIds: new Set<string>(), currentSessionId: null, hasSearchFilters: false,
+      expandedTaskIds: new Set<string>(), currentSessionId: 'active', hasSearchFilters: false,
       rowCap: 5, showAllRows: false, runningSessionIds: new Set(['active']),
     };
     expect(assembleSidebarCronRows(plan).find((row) => row.session.id === 'active')).toEqual({ session: active, indented: false });
@@ -168,10 +195,10 @@ describe('SidebarProjectGroup cron run folding', () => {
 
   it.each(['persisted', 'runtime', 'task'])('keeps an off-cap running row with %s activity and the existing indicator', (source) => {
     useSessionStore.getState().updateSessionRuntime({ sessionId: 'active', status: 'running', activeAgentCount: 0, contextHealth: null });
-    const active = { ...session('active', '[Schedule] 晨会摘要', 1), status: source === 'persisted' ? 'running' : 'idle' };
+    const active = { ...heartbeat('active', '[Schedule] 晨会摘要', 1), status: source === 'persisted' ? 'running' : 'idle' };
     const sessions = [
       ...Array.from({ length: 6 }, (_, i) => ({ ...session(`plain-${i}`, '工作摘要', 10 - i), origin: { kind: 'manual' } })),
-      session('latest', '最近完成', 3), active, session('finished', '以前完成', 0),
+      heartbeat('latest', '最近完成', 3), active, heartbeat('finished', '以前完成', 0),
     ];
     const { unmount } = renderGroup({
       group: { key: '__chats__', name: '快速对话', paths: [], isUncategorized: true, sessions, latestActivityAt: 10 },
@@ -190,8 +217,8 @@ describe('SidebarProjectGroup cron run folding', () => {
     unmount();
   });
 
-  it('folds older runs, shows xN on the latest row, and expands them locally', () => {
-    renderGroup();
+  it('heartbeat folds older runs, shows xN on the latest row, and expands them locally', () => {
+    renderGroup({}, heartbeat);
 
     expect(screen.getByTestId('sidebar-session-run-new')).toBeTruthy();
     expect(screen.getByTestId('sidebar-cron-run-count').textContent).toBe('x3');
@@ -212,8 +239,8 @@ describe('SidebarProjectGroup cron run folding', () => {
   });
 
   it('localizes the latest-run time in the fold-toggle tooltip', () => {
-    i18nState.language = 'en';
-    renderGroup();
+    useAppStore.setState({ language: 'en' });
+    renderGroup({}, heartbeat);
 
     const toggle = screen.getByTestId('sidebar-cron-run-toggle');
     expect(toggle.getAttribute('title')).toBe(`Show older runs · latest ${formatLocalDateTime(3, 'en')}`);
@@ -223,7 +250,7 @@ describe('SidebarProjectGroup cron run folding', () => {
     const selectSession = vi.fn();
     const job = (id: string, taskId: string, title: string, updatedAt: number) => ({
       ...session(id, title, updatedAt),
-      origin: { kind: 'cron', id: taskId },
+      origin: { kind: 'heartbeat', id: taskId },
     });
     const plain = (id: string, updatedAt: number) => ({
       ...session(id, id, updatedAt),
@@ -321,7 +348,7 @@ describe('SidebarProjectGroup cron run folding', () => {
   it('keeps the expanded task latest row anchored when the open session is one of its older runs', () => {
     const job = (id: string, taskId: string, title: string, updatedAt: number) => ({
       ...session(id, title, updatedAt),
-      origin: { kind: 'cron', id: taskId },
+      origin: { kind: 'heartbeat', id: taskId },
     });
     const plain = (id: string, updatedAt: number) => ({
       ...session(id, id, updatedAt),
@@ -385,7 +412,7 @@ describe('SidebarProjectGroup cron run folding', () => {
   it('splits the cron title so only the name truncates and keeps the toggle compact', () => {
     const job = (id: string, taskId: string, title: string, updatedAt: number) => ({
       ...session(id, title, updatedAt),
-      origin: { kind: 'cron', id: taskId },
+      origin: { kind: 'heartbeat', id: taskId },
     });
     const plain = (id: string, updatedAt: number) => ({
       ...session(id, id, updatedAt),
@@ -452,7 +479,7 @@ describe('splitCronSessionTitleParts', () => {
 });
 
 it.each([['zh', '[渠道]'], ['en', '[Channel]']] as const)('renders a fixed channel prefix and truncatable group name in %s', (language, prefix) => {
-  i18nState.language = language;
+  useAppStore.setState({ language: language });
   const group = 'Design and Product Planning · Weekly project updates for Friday';
   const channel = {
     ...session('channel', `[Channel] Work bot · ${group}`, 3),
@@ -548,7 +575,7 @@ describe('cron run session machine headers', () => {
 
 it.each(['zh', 'en'] as const)('rename dialog round trip retains a recognized cron title in %s', (language) => {
   useAppStore.setState({ language });
-  i18nState.language = language;
+  useAppStore.setState({ language: language });
   const renameSession = vi.fn();
   const { result } = renderHook(() => {
     const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -576,7 +603,7 @@ it('empty cron heading follows UI language without changing the stored title', (
   const stored = { id: 'session-1', title: '[Schedule] 每晨整理周会纪要', modelConfig: { provider: 'openai', model: 'gpt-5.4' }, createdAt: 1, updatedAt: Date.now() - 9 * 60 * 60 * 1000, messageCount: 0, turnCount: 0 } as any;
   const view = render(<NewSessionWelcome onSend={vi.fn()} onFillDraft={vi.fn()} session={stored} />);
   expect(screen.getByTestId('chat-welcome-title').textContent).toBe('继续上次的会话：[定时] 每晨整理周会纪要');
-  i18nState.language = 'en';
+  useAppStore.setState({ language: 'en' });
   view.rerender(<NewSessionWelcome onSend={vi.fn()} onFillDraft={vi.fn()} session={stored} />);
   expect(screen.getByTestId('chat-welcome-title').textContent).toBe('Picking up your last session: [Schedule] 每晨整理周会纪要');
   expect(screen.getByTestId('chat-welcome-title').textContent).not.toContain('[定时]');
@@ -665,7 +692,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
     ['zh', '完成'],
     ['en', 'Done'],
   ] as const)('renders the inline completion badge in %s only for persisted completed scheduled runs', (language, expectedLabel) => {
-    i18nState.language = language;
+    useAppStore.setState({ language: language });
     useCronStore.setState({ executionsBySessionId: { 'cron-done': ownSucceeded('cron-done') } });
     const completedCron = {
       ...session('cron-done', '[Schedule] 周会行动项', 10),
@@ -725,7 +752,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
   });
 
   it.each(['zh', 'en'] as const)('keeps a completed scheduled run neutral in %s when its own execution record is not resolved', (language) => {
-    i18nState.language = language;
+    useAppStore.setState({ language: language });
     // 只缓存了同一任务最近一次（别的会话）的执行；这次运行查过、没有自己的记录。
     useCronStore.setState({
       latestExecutions: { 'job-1': ownSucceeded('cron-latest-other') },
@@ -755,7 +782,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
   it('puts the completion badge and the history toggle on a status line under the title, not on the title row', () => {
     useCronStore.setState({ executionsBySessionId: { 'a-new': ownSucceeded('a-new'), 'a-old': ownSucceeded('a-old') } });
     const job = (id: string, updatedAt: number) => ({
-      ...session(id, '[Schedule] 周会行动项', updatedAt),
+      ...heartbeat(id, '[Schedule] 周会行动项', updatedAt),
       type: 'schedule',
       status: 'completed',
     });
@@ -798,7 +825,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
   });
 
   it('keeps the history toggle on the title row when the latest run has no terminal label', () => {
-    renderGroup();
+    renderGroup({}, heartbeat);
 
     const latestRow = screen.getByTestId('sidebar-session-run-new');
     expect(latestRow.querySelector('[data-testid="sidebar-cron-run-status-line"]')).toBeNull();
