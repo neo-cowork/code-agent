@@ -402,6 +402,11 @@ outcome: not_done
         expectedFinding: '单笔超过 1000 元的项目只有 1 笔：印刷服务，1280 元',
       },
       {
+        scenario: 'filename and actual record count before finding',
+        summary: `bill.csv 共 5 行（含表头，实际 4 条记录）。\n单笔超过 1000 元的只有 1 项：印刷服务，1280 元。\n${notSaved}`,
+        expectedFinding: '单笔超过 1000 元的只有 1 项：印刷服务，1280 元。',
+      },
+      {
         scenario: 'header plus expense count before finding',
         summary: `账单文件共 5 行（1 行表头 + 4 笔费用）。\n单笔超过 1000 元的只有一笔：印刷服务，1280 元。\n${notSaved}`,
         expectedFinding: '单笔超过 1000 元的只有一笔：印刷服务，1280 元。',

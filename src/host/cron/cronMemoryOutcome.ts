@@ -27,7 +27,7 @@ const NO_FINDING = /^(?:you (?:declined|refused|said no)\b|(?:approval|permissio
 const CLAUSE_END = /(?<=[。！？；;])|(?<=[.!?])(?=\s|$)|\r?\n/;
 const CONTRAST = /,?\s*\b(?:but|however)\b[:,]?\s*|[，、]?\s*(?:但是|但|不过|然而)\s*/i;
 const ENGLISH_ROW_TALLY = /(?:^|:|\b(?:has|contains|found)\b)\s*\d+\s+(?:rows?|lines?)(?:\s+in total)?(?:[,:—–(\s]+(?:including\s+|and\s+|with\s+|plus\s+)?(?:\d+|one)\s+(?:(?:header|data)\s+)?(?:rows?|lines?|records?|entries|charges?))*\)?[.!]?$/i;
-const CHINESE_ROW_TALLY = /(?:^|[:：])\s*(?:(?:账单)?文件|[\p{L}\p{N}_.-]+\.[a-z0-9]+)?\s*(?:共|共有|有)?\s*\d+\s*行(?:\s*[（(]\s*(?:包含|含)表头)?(?:[，,、+＋（(\s]*(?:其中|包含|含|和|及)?\s*(?:(?:表头|数据)\s*)?\d+\s*(?:行(?:表头|数据)?|笔(?:账单|支出|费用)?|条(?:消费|数据|账单)?记录))*[）)]?[。！]?$/iu;
+const CHINESE_ROW_TALLY = /(?:^|[:：])\s*(?:(?:账单)?文件|[\p{L}\p{N}_.-]+\.[a-z0-9]+)?\s*(?:共|共有|有)?\s*\d+\s*行(?:\s*[（(]\s*(?:包含|含)表头)?(?:[，,、+＋（(\s]*(?:其中|实际|包含|含|和|及)?\s*(?:(?:表头|数据)\s*)?\d+\s*(?:行(?:表头|数据)?|笔(?:账单|支出|费用)?|条(?:消费|数据|账单)?记录))*[）)]?[。！]?$/iu;
 
 function isMemoryRefusal(clause: string): boolean {
   return MEMORY_STEP.test(clause) && REFUSAL.test(clause);
