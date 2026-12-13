@@ -17,9 +17,12 @@ interface AudioReadinessText {
   transcriptionEngineMissing: string;
   transcriptionEngineMissingRetry: string;
   transcriptionEngineMissingManual: string;
+  transcriptionEngineMissingManualRecordingBlocked: string;
   transcriptionModelMissing: string;
   transcriptionModelMissingRetry: string;
   transcriptionModelMissingManual: string;
+  defaultTranscriptionModelAvailable: string;
+  transcriptionModelMissingManualRecordingBlocked: string;
   voiceDetectionMissing: string;
   voiceDetectionUnsupported: string;
   recheck: string;
@@ -124,6 +127,7 @@ function messageForCode(
   text: AudioReadinessText,
   useManualCopy: boolean,
   useRetryCopy: boolean,
+  recordingBlocked: boolean,
 ): string {
   switch (code) {
     case 'recorder_missing':
@@ -132,10 +136,14 @@ function messageForCode(
     case 'system_audio_helper_missing':
       return text.systemAudioHelperMissing;
     case 'transcription_engine_missing':
-      if (useManualCopy) return text.transcriptionEngineMissingManual;
+      if (useManualCopy) {
+        return recordingBlocked ? text.transcriptionEngineMissingManualRecordingBlocked : text.transcriptionEngineMissingManual;
+      }
       return useRetryCopy ? text.transcriptionEngineMissingRetry : text.transcriptionEngineMissing;
     case 'transcription_model_missing':
-      if (useManualCopy) return text.transcriptionModelMissingManual;
+      if (useManualCopy) {
+        return recordingBlocked ? text.transcriptionModelMissingManualRecordingBlocked : text.transcriptionModelMissingManual;
+      }
       return useRetryCopy ? text.transcriptionModelMissingRetry : text.transcriptionModelMissing;
     case 'voice_detection_missing':
       return text.voiceDetectionMissing;
@@ -175,30 +183,24 @@ function formatPrepareFailure(
 }
 
 export const NativeDesktopEmptyView: React.FC<{
-  emptyDay: boolean;
+  message: string;
   icon: React.ReactNode;
-  text: { emptyDay: string; emptyHour: string };
-}> = ({ emptyDay, icon, text }) => {
+}> = ({ message, icon }) => {
   return (
     <div className="flex items-center justify-center h-full text-zinc-600">
       <div className="text-center">
         {icon}
-        <div className="text-sm">{emptyDay ? text.emptyDay : text.emptyHour}</div>
+        <div className="text-sm">{message}</div>
       </div>
     </div>
   );
 };
 
-export const AudioCaptureReadinessLine: React.FC<{
-  status: AudioCaptureStatus | null;
-  mode: AudioCaptureMode;
-  failedCode?: AudioCaptureMissingPrerequisiteCode | null;
-  prepareFailure?: { step: AudioCapturePrepareStep; reason: AudioCapturePrepareFailureReason } | null;
-  preparing?: boolean;
-  text: AudioReadinessText;
-  onRecheck: () => void;
-  onPrepare?: () => void;
-}> = ({ status, mode, failedCode, prepareFailure, preparing = false, text, onRecheck, onPrepare }) => {
+export function getAudioCaptureReadiness(
+  status: AudioCaptureStatus | null,
+  mode: AudioCaptureMode,
+  failedCode?: AudioCaptureMissingPrerequisiteCode | null,
+) {
   const missing = computeMissingAudioPrerequisites(status, mode, failedCode);
   const intelUnsupported =
     status?.prerequisites?.oneClickPrepareSupported === false
@@ -209,12 +211,50 @@ export const AudioCaptureReadinessLine: React.FC<{
     ? [...missing, 'voice_detection_unsupported' as const]
     : missing;
 
-  const activeFailure = intelUnsupported ? null : (prepareFailure ?? null);
-  if (displayMissing.length === 0 && !activeFailure) return null;
+  const recordingBlocked = missing.includes('recorder_missing');
+  const canOfferDefaultModel = !intelUnsupported && !status?.capturing
+    && status?.prerequisites?.transcriptionEngine === 'ready'
+    && status.prerequisites.canPrepareDefaultTranscriptionModel === true;
+  return { displayMissing, intelUnsupported, recordingBlocked, canOfferDefaultModel };
+}
 
-  const showPrepareButton = !intelUnsupported && Boolean(onPrepare) && (
-    Boolean(activeFailure) || displayMissing.some((code) => PREPARABLE_CODES.has(code))
+/** 桌面采集页会不会给出「一键准备」按钮——页面自己的按钮和语音输入错误卡共用这一条判据。 */
+function offersAudioCapturePrepare(
+  readiness: ReturnType<typeof getAudioCaptureReadiness>,
+  hasPrepareFailure: boolean,
+): boolean {
+  return !readiness.intelUnsupported && (
+    readiness.canOfferDefaultModel
+    || hasPrepareFailure
+    || readiness.displayMissing.some((code) => PREPARABLE_CODES.has(code))
   );
+}
+
+/**
+ * 语音输入缺转写程序或默认语音模型时，打开桌面采集页按「一键准备」能不能补齐。
+ * 页面得给出按钮：Intel Mac 不给；已有 Qwen 识别时页面认为转写已就绪、也可能不给。
+ * 准备流程第一步要麦克风录音组件，缺了会在那一步失败，同样算补不齐。
+ * 有麦克风组件时录音模式不影响这条判据，所以按麦克风模式算。
+ */
+export function desktopPrepareCanFixLocalTranscription(status: AudioCaptureStatus | null): boolean {
+  if (status?.prerequisites?.recorder.microphone !== 'ready') return false;
+  return offersAudioCapturePrepare(getAudioCaptureReadiness(status, 'microphone'), false);
+}
+
+export const AudioCaptureReadinessLine: React.FC<{
+  readiness: ReturnType<typeof getAudioCaptureReadiness>;
+  prepareFailure?: { step: AudioCapturePrepareStep; reason: AudioCapturePrepareFailureReason } | null;
+  preparing?: boolean;
+  text: AudioReadinessText;
+  onRecheck: () => void;
+  onPrepare?: () => void;
+}> = ({ readiness, prepareFailure, preparing = false, text, onRecheck, onPrepare }) => {
+  const { displayMissing, intelUnsupported, recordingBlocked } = readiness;
+  const activeFailure = intelUnsupported ? null : (prepareFailure ?? null);
+  const offerDefaultModel = readiness.canOfferDefaultModel && Boolean(onPrepare);
+  if (displayMissing.length === 0 && !activeFailure && !offerDefaultModel) return null;
+
+  const showPrepareButton = Boolean(onPrepare) && offersAudioCapturePrepare(readiness, Boolean(activeFailure));
 
   return (
     <div
@@ -224,9 +264,14 @@ export const AudioCaptureReadinessLine: React.FC<{
       <div className="flex flex-col gap-0.5">
         {displayMissing.map((code) => (
           <span key={code} data-prerequisite-code={code}>
-            {messageForCode(code, text, intelUnsupported, Boolean(activeFailure))}
+            {messageForCode(code, text, intelUnsupported, Boolean(activeFailure), recordingBlocked)}
           </span>
         ))}
+        {offerDefaultModel ? (
+          <span>{interpolate(text.defaultTranscriptionModelAvailable, {
+            action: activeFailure ? text.retry : text.prepare,
+          })}</span>
+        ) : null}
         {activeFailure ? (
           <span
             data-testid="audio-capture-prepare-failure"

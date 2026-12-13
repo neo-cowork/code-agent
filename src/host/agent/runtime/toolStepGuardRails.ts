@@ -15,10 +15,14 @@ import {
   type DoomLoopGuard,
   type GuardToolCall,
 } from './doomLoopGuard';
+import { ObservationStallGuard } from './observationStallGuard';
 import { settleDoomLoopHandback } from './doomLoopHandback';
 import type { JevWarden, JevWardenStepInput } from './jevWarden';
 
 const logger = createLogger('AgentLoop');
+
+// DoomLoopGuard is allocated once per conversation run, including retries.
+const observations = new WeakMap<DoomLoopGuard, ObservationStallGuard>();
 
 export type ToolStepGuardOutcome = 'proceed' | 'retry' | 'abort';
 
@@ -41,12 +45,18 @@ export async function runToolStepGuardRails<TToolAction>(
   const { ctx, guard, warden, iterations, inject } = args;
   // 审查 R5 #1：工具步开始时快照转向代数——执行期间 steer 的旧步骤不再送判官。
   const epochAtStepStart = ctx.control.steerEpoch;
-  // L1 同名同参 ×3 → 强警告；警告后仍重复 → 中止交还用户；L2 整步签名 ×3 → nudge
-  const doomCheck = guard.recordStep(args.toolCalls);
-  if (doomCheck.level === 'doom-loop-abort') {
+  let observation = observations.get(guard);
+  if (!observation) {
+    observation = new ObservationStallGuard(guard.now);
+    observations.set(guard, observation);
+  }
+  const stalled = observation.blocks(ctx, args.toolCalls);
+  const doomCheck = stalled ? undefined : guard.recordStep(args.toolCalls);
+  if (!doomCheck || doomCheck.level === 'doom-loop-abort') {
     const action = await settleDoomLoopHandback(ctx, guard, iterations, (text) => {
       inject(text, 'stagnation-guard');
-    });
+    }, undefined, stalled ? 'observation_stall' : undefined);
+    observation.reset();
     return { outcome: action === 'retry' ? 'retry' : 'abort' };
   }
   const messagesBeforeTools = ctx.messages.length;
@@ -63,6 +73,12 @@ export async function runToolStepGuardRails<TToolAction>(
   // 审查 R2 #4：本步已取消/中断时跳过判官——用户已停，不再等 Jev 请求。
   // 审查 R5 #1：工具执行期间发生 steer（代数变了）→ 整步跳过，不调判官、不计数、不置标。
   if (ctx.control.isCancelled || ctx.control.isInterrupted || ctx.control.steerEpoch !== epochAtStepStart) return { outcome: 'proceed', toolAction };
+  if (stepResults.length !== args.toolCalls.length) {
+    observation.reset();
+  } else if (observation.record(ctx, stepResults)) {
+    logger.warn('[ObservationStall] third unchanged observation; sealing observations');
+    inject('Stop observing now. Tell the user the last known state in plain words using the evidence already available. Do not look again.', 'stagnation-guard');
+  }
   const wardenInput: JevWardenStepInput = {
     guardLevel: doomCheck.level,
     guardSignals: signalHit.signals,

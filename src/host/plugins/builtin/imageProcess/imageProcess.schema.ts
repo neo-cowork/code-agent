@@ -9,6 +9,7 @@ import type { ToolSchema } from '../../../protocol/tools';
 export const imageProcessSchema: ToolSchema = {
   name: 'image_process',
   description: `图片处理工具，支持格式转换、压缩、缩放。
+输入也支持 SVG 和 HEIC/HEIF（iPhone 照片），这三种输入默认输出 PNG。
 
 **操作类型：**
 - convert: 格式转换（PNG/JPG/WebP/AVIF/GIF）
@@ -59,7 +60,7 @@ image_process { "input_path": "icon.png", "action": "upscale", "scale": 2 }
       format: {
         type: 'string',
         enum: ['png', 'jpg', 'webp', 'avif', 'gif'],
-        description: '输出格式（convert 操作必填）',
+        description: '输出格式（SVG、HEIC、HEIF 默认 PNG；其他输入执行 convert 时必填）',
       },
       quality: {
         type: 'number',

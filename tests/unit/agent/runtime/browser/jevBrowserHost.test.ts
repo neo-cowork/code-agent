@@ -105,4 +105,35 @@ describe('createManagedJevBrowserHost', () => {
     expect(service.lastTrace()?.success).toBe(false);
     expect(service.lastTrace()?.error).toBe('timeout');
   });
+
+  it('clickTargetRef awaits domcontentloaded when mainFrame navigates and fails closed on load timeout', async () => {
+    const mainFrame = { id: 'main' };
+    const listeners = new Set<(frame: unknown) => void>();
+    const waitForLoadState = vi.fn(async () => {
+      throw new Error('domcontentloaded timeout');
+    });
+    const page = {
+      url: () => 'http://127.0.0.1/register/1',
+      mainFrame: () => mainFrame,
+      on: vi.fn((event: string, fn: (frame: unknown) => void) => {
+        if (event === 'framenavigated') listeners.add(fn);
+      }),
+      off: vi.fn((event: string, fn: (frame: unknown) => void) => {
+        if (event === 'framenavigated') listeners.delete(fn);
+      }),
+      waitForLoadState,
+    };
+    const service = makeTracedService({
+      clickTargetRef: vi.fn(async () => {
+        for (const fn of listeners) fn(mainFrame);
+        return targetRef();
+      }),
+    });
+    service.getActiveTab = vi.fn(() => ({ id: 'tab', url: 'http://127.0.0.1/register/1', title: 'Step 1', page }));
+    const host = createManagedJevBrowserHost(service as unknown as BrowserService);
+    await expect(host.clickTargetRef(targetRef())).rejects.toThrow('domcontentloaded timeout');
+    expect(waitForLoadState).toHaveBeenCalledWith('domcontentloaded', { timeout: 2_000 });
+    expect(listeners.size).toBe(0);
+    expect(service.lastTrace()?.success).toBe(false);
+  });
 });

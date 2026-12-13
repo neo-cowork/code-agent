@@ -301,6 +301,7 @@ const UNAVAILABLE_VOICE_INPUT: UseVoiceInputReturn = {
   clearError: ignoreVoiceInput,
   error: null,
   errorCode: null,
+  missingComponent: null,
   lastResult: null,
   inputLevel: 0,
   partialText: '',

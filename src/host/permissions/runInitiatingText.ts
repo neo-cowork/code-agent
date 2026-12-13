@@ -55,15 +55,17 @@ export function resolveRunInitiatingText(
 
 /**
  * 把消息元数据里的来源并进 options（executeMessage 调，messageMetadata 只在那里可见）：
+ *   · 自动化交接提示词不是本轮用户发言，即使带有声明也不认；
  *   · IM 通道消息：发言人身份无从核实（群里任何人都能说出短语）→ 强制没有发起话；
  *   · 同条消息带外部载荷（memoryTainted）且生产者没声明用户文本 → 没有发起话。
  * 其余情况原样返回同一个对象。
  */
 export function stampInputProvenance<T extends AgentRunOptions | undefined>(
   options: T,
-  messageMetadata: Pick<MessageMetadata, 'channel' | 'memoryTainted'> | undefined,
+  messageMetadata: Pick<MessageMetadata, 'channel' | 'automation' | 'memoryTainted'> | undefined,
 ): T | AgentRunOptions {
   const untrusted = Boolean(messageMetadata?.channel)
+    || Boolean(messageMetadata?.automation)
     || (messageMetadata?.memoryTainted === true && typeof options?.initiatingUserText !== 'string');
   if (!untrusted) return options;
   return { ...(options ?? { mode: 'normal' as const }), initiatingUserText: null };

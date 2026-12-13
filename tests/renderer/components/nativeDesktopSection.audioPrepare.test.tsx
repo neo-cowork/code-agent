@@ -114,7 +114,50 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
   for (const language of ['zh', 'en'] as const) {
     describe(language, () => {
       beforeEach(() => { i18nState.language = language; });
-      const text = (language === 'zh' ? zh : en).settings.nativeDesktop.audioReadiness;
+      const desktopText = (language === 'zh' ? zh : en).settings.nativeDesktop;
+      const text = desktopText.audioReadiness;
+
+      it('offers Prepare for same-size corruption and clears the bar after repair', async () => {
+        services.getAudioCaptureStatus.mockResolvedValue(makeStatus({
+          transcriptionEngine: 'missing',
+          missing: ['transcription_model_missing'],
+          canPrepareDefaultTranscriptionModel: true,
+        }));
+        services.prepareAudioCapture.mockResolvedValueOnce({ ok: true, status: makeStatus() });
+        render(React.createElement(NativeDesktopSection));
+        const bar = await screen.findByTestId('audio-capture-readiness');
+        expect(bar.textContent).toContain(text.transcriptionModelMissing);
+        expect(bar.textContent).not.toContain(text.defaultTranscriptionModelAvailable.replace('{action}', text.prepare));
+        fireEvent.click(screen.getByRole('button', { name: text.prepare }));
+        await waitFor(() => expect(screen.queryByTestId('audio-capture-readiness')).toBeNull());
+        expect(services.prepareAudioCapture).toHaveBeenCalledTimes(1);
+      });
+
+      it('offers the default model alongside working transcription and updates the hint on retry', async () => {
+        const fallbackStatus = makeStatus({ canPrepareDefaultTranscriptionModel: true });
+        services.getAudioCaptureStatus.mockResolvedValue(fallbackStatus);
+        services.prepareAudioCapture
+          .mockResolvedValueOnce({
+            ok: false,
+            step: 'transcription_model',
+            reason: 'download_failed',
+            status: fallbackStatus,
+          })
+          .mockResolvedValueOnce({ ok: true, status: makeStatus() });
+
+        render(React.createElement(NativeDesktopSection));
+        const readiness = await screen.findByTestId('audio-capture-readiness');
+        expect(readiness.textContent).toContain(text.defaultTranscriptionModelAvailable.replace('{action}', text.prepare));
+        expect(readiness.contains(screen.getByRole('button', { name: text.recheck }))).toBe(true);
+
+        fireEvent.click(screen.getByRole('button', { name: text.prepare }));
+        const failure = await screen.findByTestId('audio-capture-prepare-failure');
+        expect(failure.textContent).toContain(text.prepareReasonDownloadFailed);
+        expect(readiness.textContent).toContain(text.defaultTranscriptionModelAvailable.replace('{action}', text.retry));
+
+        fireEvent.click(screen.getByRole('button', { name: text.retry }));
+        await waitFor(() => expect(screen.queryByTestId('audio-capture-readiness')).toBeNull());
+      });
 
       it('shows Prepare beside Re-check, surfaces step+reason + Retry on model failure after engine succeeds, and clears on Retry success', async () => {
         services.getAudioCaptureStatus.mockResolvedValue(makeStatus({
@@ -255,47 +298,57 @@ describe('NativeDesktopSection one-click prepare, retry, hint copy, and Intel Ma
         });
       }
 
-      it('hides Prepare/Retry on Intel Mac (darwin x64) and shows voiceDetectionUnsupported + preserved manual hints', async () => {
-        services.getAudioCaptureStatus.mockResolvedValue(makeStatus({
-          recorder: { microphone: 'missing', systemAudio: 'missing' },
-          transcriptionEngine: 'missing',
-          voiceDetection: 'unsupported',
-          missing: ['recorder_missing', 'transcription_engine_missing', 'voice_detection_unsupported'],
-          oneClickPrepareSupported: false,
-        }));
+      for (const [missingCode, blockedCopy, availableCopy] of [
+        ['transcription_engine_missing', text.transcriptionEngineMissingManualRecordingBlocked, text.transcriptionEngineMissingManual],
+        ['transcription_model_missing', text.transcriptionModelMissingManualRecordingBlocked, text.transcriptionModelMissingManual],
+      ] as const) {
+        it(`shows Intel manual readiness for ${missingCode} before and after the recorder becomes available on Re-check`, async () => {
+          const readyRecorder = makeStatus({
+            transcriptionEngine: 'missing',
+            voiceDetection: 'unsupported',
+            missing: [missingCode, 'voice_detection_unsupported'],
+            oneClickPrepareSupported: false,
+          });
+          services.getAudioCaptureStatus.mockResolvedValue(makeStatus({
+            ...readyRecorder.prerequisites,
+            recorder: { microphone: 'missing', systemAudio: 'missing' },
+            missing: ['recorder_missing', missingCode, 'voice_detection_unsupported'],
+          }));
 
-        const { container } = render(React.createElement(NativeDesktopSection));
-        const readiness = await screen.findByTestId('audio-capture-readiness');
+          const { container } = render(React.createElement(NativeDesktopSection));
+          const readiness = await screen.findByTestId('audio-capture-readiness');
+          const recorderRow = () => readiness.querySelector('[data-prerequisite-code="recorder_missing"]');
+          const transcriptionRow = () => readiness.querySelector(`[data-prerequisite-code="${missingCode}"]`);
+          const expectManualControls = () => {
+            expect(screen.queryByTestId('audio-capture-prepare-btn')).toBeNull();
+            expect(screen.queryByRole('button', { name: text.prepare })).toBeNull();
+            expect(screen.queryByRole('button', { name: text.retry })).toBeNull();
+            expect(readiness.textContent).toContain(text.voiceDetectionUnsupported);
+          };
 
-        expect(screen.queryByTestId('audio-capture-prepare-btn')).toBeNull();
-        expect(screen.queryByRole('button', { name: text.prepare })).toBeNull();
-        expect(screen.queryByRole('button', { name: text.retry })).toBeNull();
-        expect(screen.getByRole('button', { name: text.recheck })).toBeTruthy();
+          expect(recorderRow()?.textContent).toBe(text.recorderMissingManual);
+          expect(transcriptionRow()?.textContent).toBe(blockedCopy);
+          expect(container.textContent).not.toMatch(/可以录音|Recording works/i);
+          expect(screen.queryByText(desktopText.emptyDay, { exact: true })).toBeNull();
+          expect(screen.getByText(desktopText.emptyDayRecordingBlocked, { exact: true })).toBeTruthy();
+          expect(readiness.textContent).not.toContain(text.recorderMissing);
+          expectManualControls();
+          expect(container.textContent).not.toMatch(JARGON_RE);
 
-        expect(readiness.textContent).toContain(text.voiceDetectionUnsupported);
-        expect(readiness.textContent).toContain(text.recorderMissingManual);
-        expect(readiness.textContent).toContain(text.transcriptionEngineMissingManual);
-        expect(readiness.textContent).not.toContain(text.recorderMissing);
-        expect(readiness.textContent).not.toContain(text.transcriptionEngineMissing);
-        expect(container.textContent).not.toMatch(JARGON_RE);
-      });
-
-      it('hides Prepare/Retry on Intel Mac when model is missing and renders transcriptionModelMissingManual', async () => {
-        services.getAudioCaptureStatus.mockResolvedValue(makeStatus({
-          transcriptionEngine: 'missing',
-          voiceDetection: 'unsupported',
-          missing: ['transcription_model_missing', 'voice_detection_unsupported'],
-          oneClickPrepareSupported: false,
-        }));
-
-        render(React.createElement(NativeDesktopSection));
-        const readiness = await screen.findByTestId('audio-capture-readiness');
-
-        expect(screen.queryByTestId('audio-capture-prepare-btn')).toBeNull();
-        expect(readiness.textContent).toContain(text.voiceDetectionUnsupported);
-        expect(readiness.textContent).toContain(text.transcriptionModelMissingManual);
-        expect(readiness.textContent).not.toContain(text.transcriptionModelMissing);
-      });
+          const requestsBeforeClick = services.getAudioCaptureStatus.mock.calls.length;
+          services.getAudioCaptureStatus.mockResolvedValue(readyRecorder);
+          fireEvent.click(screen.getByRole('button', { name: text.recheck }));
+          await waitFor(() => expect(transcriptionRow()?.textContent).toBe(availableCopy));
+          expect(services.getAudioCaptureStatus).toHaveBeenCalledTimes(requestsBeforeClick + 1);
+          expect(recorderRow()).toBeNull();
+          expect(screen.getByText(desktopText.emptyDay, { exact: true })).toBeTruthy();
+          expect(screen.queryByText(desktopText.emptyDayRecordingBlocked, { exact: true })).toBeNull();
+          expect(readiness.textContent).not.toContain(text.transcriptionEngineMissing);
+          expect(readiness.textContent).not.toContain(text.transcriptionModelMissing);
+          expectManualControls();
+          expect(container.textContent).not.toMatch(JARGON_RE);
+        });
+      }
     });
   }
 });

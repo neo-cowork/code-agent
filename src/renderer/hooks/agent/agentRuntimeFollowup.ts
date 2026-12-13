@@ -90,24 +90,25 @@ export function getAgentSendFailureMessage(error: unknown): string {
   // 域通道（/api/interrupt 等）非 2xx：transport 已按 status/code 把 message 换成人话
   // （domainFailureMessage），直接用；否则会落到下面的通用句，丢掉「旧任务占着会话」这类可操作提示。
   // （按 transport 的 HTTP_<status> 码判，不 import DomainInvokeError：很多测试整块 mock 掉 ipcService。）
-  const domainCode = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
-  if (typeof domainCode === 'string' && (/^HTTP_\d+$/.test(domainCode) || isSessionConflictFailure(error)) && message) {
-    console.warn('[AgentSend] domain http failure:', domainCode);
+  const { status, code, conflictReason } = (error ?? {}) as {
+    status?: unknown;
+    code?: unknown;
+    conflictReason?: unknown;
+  };
+  if (typeof code === 'string' && message
+    && (/^HTTP_\d+$/.test(code) || (typeof status !== 'number' && isSessionConflictFailure(error)))) {
+    console.warn('[AgentSend] domain http failure:', code);
     return message;
   }
-  // HTTP 状态级失败（transport 带 status 的 Error）：一句话人话，不加 Error: 前缀、
-  // 不透传 message（可能是 HTML 错误页或内部报错文本）。
-  if (typeof error === 'object' && error !== null) {
-    const { status, code } = error as { status?: unknown; code?: unknown };
-    if (typeof status === 'number') {
-      // transport 挂的 rawErrorBody（原始响应体/HTML）只进 warn 诊断，不进气泡。
-      console.warn('[AgentSend] http failure:', raw, rawBody ?? '');
-      return httpFailureMessage({
-        status,
-        code: typeof code === 'string' ? code : undefined,
-        language,
-      });
-    }
+  if (typeof status === 'number') {
+    // transport 挂的 rawErrorBody（原始响应体/HTML）只进 warn 诊断，不进气泡。
+    console.warn('[AgentSend] http failure:', raw, rawBody ?? '');
+    return httpFailureMessage({
+      status,
+      code: typeof code === 'string' ? code : undefined,
+      conflictReason: typeof conflictReason === 'string' ? conflictReason : undefined,
+      language,
+    });
   }
   // 网络层/未知无状态失败：原始报错只进 warn 留痕；若已是连接监视器的重连提示句则直接采用（无 Error: 前缀），
   // 否则统一落回当前语言的通用重试句。

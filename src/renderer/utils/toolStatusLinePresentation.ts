@@ -58,12 +58,6 @@ export interface ToolStatusLineCopy {
   line: string;
 }
 
-const RAW_NO_MATCHES = /^(?:No matches(?: found)?|0 matches|No files matched the pattern)$/i;
-
-export function isRawToolStdoutNoMatches(summary: string): boolean {
-  return RAW_NO_MATCHES.test(summary.trim());
-}
-
 function deriveToolStatusLineFlags(input: ToolStatusLineInput): ToolStatusLineFlags {
   const interrupted = input.status === 'interrupted';
   const placeholder = isToolInterruptionPlaceholder(input.toolCall.result?.error);

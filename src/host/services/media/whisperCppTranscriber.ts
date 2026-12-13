@@ -7,7 +7,8 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { WHISPER_DEFAULT_MODEL } from '@shared/constants/voice';
-import { findWhisperBinary as findSharedWhisperBinary, findWhisperModel, getWhisperModelDir, whisperLanguageArgs } from './whisperBinary';
+import type { SpeechMissingComponent } from '@shared/contract/speech';
+import { findWhisperBinary as findSharedWhisperBinary, findWhisperModel, whisperLanguageArgs } from './whisperBinary';
 
 const execFileAsync = promisify(execFile);
 
@@ -32,11 +33,18 @@ export type LocalSpeechErrorCode =
 
 export class LocalSpeechTranscriptionError extends Error {
   readonly code: LocalSpeechErrorCode;
+  /** 本机缺件时指明缺哪一件；message 只是给日志看的短英文，不含命令、链接和路径。 */
+  readonly missingComponent?: SpeechMissingComponent;
 
-  constructor(code: LocalSpeechErrorCode, message: string, options?: ErrorOptions) {
+  constructor(
+    code: LocalSpeechErrorCode,
+    message: string,
+    options?: ErrorOptions & { missingComponent?: SpeechMissingComponent },
+  ) {
     super(message, options);
     this.name = 'LocalSpeechTranscriptionError';
     this.code = code;
+    if (options?.missingComponent) this.missingComponent = options.missingComponent;
   }
 }
 
@@ -126,7 +134,10 @@ async function convertToWav(
     try {
       await execFileAsync('which', ['ffmpeg'], { signal });
     } catch {
-      throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'ffmpeg 未安装。请运行: brew install ffmpeg', { cause: error });
+      throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'Local transcription is not set up: ffmpeg missing', {
+        cause: error,
+        missingComponent: 'ffmpeg',
+      });
     }
     throw new LocalSpeechTranscriptionError('UNKNOWN', `音频转换失败: ${message}`, { cause: error });
   }
@@ -162,7 +173,9 @@ export async function transcribeWithWhisperCpp(
 
   const whisperBin = await findWhisperBinary(signal);
   if (!whisperBin) {
-    throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'whisper-cpp 未安装。请运行: brew install whisper-cpp');
+    throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'Local transcription is not set up: transcription program missing', {
+      missingComponent: 'transcription-program',
+    });
   }
 
   let filePath = options.filePath;
@@ -186,11 +199,10 @@ export async function transcribeWithWhisperCpp(
   const modelPath = findWhisperModel(modelFileName);
 
   if (!modelPath) {
-    const missingModelPath = path.join(getWhisperModelDir(), modelFileName);
-    throw new LocalSpeechTranscriptionError(
-      'NOT_INITIALIZED',
-      `模型文件不存在: ${missingModelPath}\n\n请下载模型:\ncurl -L -o ${missingModelPath} https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${modelFileName}`,
-    );
+    // 只带文件名（不是路径），方便日志和调用方认出缺的是哪个模型。
+    throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', `Local transcription is not set up: speech model missing (${modelFileName})`, {
+      missingComponent: 'speech-model',
+    });
   }
 
   const language = options.language || LOCAL_SPEECH_CONFIG.DEFAULT_LANGUAGE;

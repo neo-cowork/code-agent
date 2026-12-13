@@ -3,9 +3,11 @@
 // i18n/outcomeWords 取词。各面板不再各自从 status 推一套「已完成/已停止/失败」。
 // ============================================================================
 
+import { isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
+import { isUserDeniedStep } from './hostReasonPresentation';
 import { resolveRunCancellationOutcomeKey, type OutcomeKey } from '../i18n/outcomeWords';
 import type { RunUiState } from '../types/runWorkbench';
-import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { TERMINAL_TASK_STATUSES } from '@shared/contract/backgroundTask';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { isPlanningBookkeepingToolName } from '@shared/utils/planningToolNames';
@@ -13,6 +15,7 @@ import { isPlanningBookkeepingToolName } from '@shared/utils/planningToolNames';
 /** 「已完成」是否被失败步骤推翻：全败 → failed-tool，部分败 → completed-with-warnings。前台 run 与后台行共用。 */
 function resolveCompletedKey(steps: ToolStepOutcome | undefined): OutcomeKey {
   if (!steps || steps.failed === 0) return 'completed';
+  if (steps.deniedByUser === steps.failed) return 'failed-approval-denied';
   return steps.failed >= steps.total ? 'failed-tool' : 'completed-with-warnings';
 }
 
@@ -25,6 +28,7 @@ type FinishedToolStep = {
   success?: boolean;
   /** Host sealed the call before it ran (metadata.skipped, and not metadata.executed). */
   skipped?: boolean;
+  deniedByUser?: boolean;
   executed?: boolean;
   /** A step the host handed to a background task (HANDED_OFF_TO_BACKGROUND): that task row's toolCallId. */
   handoffTaskToolCallId?: string;
@@ -35,6 +39,7 @@ export type DelegationLedgerTask = {
   toolCallId?: string;
   sessionId?: string;
   status: string;
+  summary?: string;
   progress?: { lastToolFailure?: unknown; failedToolCalls?: number };
   failure?: { reason?: string };
 };
@@ -124,12 +129,13 @@ const DELEGATE_READ_VERB_SUFFIX = /(?:读取|打开|查看|阅读|分析|总结|
 // to a name starting with that character.
 const VERB_CONTINUATION = /[完了过着者]/;
 
-// The glued verb must itself start at a boundary (`读取` names the file), otherwise a longer name
-// that merely ends in verb characters (`未读合同.pdf`) would vouch for a file it never named.
+// Only ASCII filename characters block the verb, so Chinese prefixes like 请 and 帮我 work.
+// ponytail: This also reads 年度总结报告.pdf as 总结 + 报告.pdf. Disambiguation would
+// require more context, such as the actual file paths handled by the delegate.
 function endsWithBoundaryVerb(text: string, at: number): boolean {
   const verb = DELEGATE_READ_VERB_SUFFIX.exec(text.slice(0, at));
   return verb !== null
-    && !/[\p{L}\p{N}_.-]/u.test(text[verb.index - 1] ?? '')
+    && !/[A-Za-z0-9_.-]/.test(text[verb.index - 1] ?? '')
     && !VERB_CONTINUATION.test(text[at] ?? '');
 }
 
@@ -173,6 +179,7 @@ function completedDelegationPrompt(step: FinishedToolStep, tasks: readonly Deleg
   if (typeof prompt !== 'string' || !prompt) return null;
   const done = tasks.some((task) =>
     task.toolCallId === step.id && task.status === 'completed'
+    && task.failure?.reason !== BACKGROUND_TASK_BROWSER_TAKEOVER
     && !task.progress?.lastToolFailure && !task.progress?.failedToolCalls);
   return done ? prompt : null;
 }
@@ -194,6 +201,7 @@ export function classifyToolSteps(
   const delegatedPrompts: string[] = [];
   const callKey = (step: FinishedToolStep) => `${step.name}\u0000${JSON.stringify(step.arguments ?? null)}`;
   let failed = 0;
+  let deniedByUser = 0;
   for (let index = classifiedSteps.length - 1; index >= 0; index--) {
     const step = classifiedSteps[index];
     const { targets, pathTargets } = targetTokens(step.arguments, step.name);
@@ -202,7 +210,7 @@ export function classifyToolSteps(
       if (delegated) delegatedPrompts.push(delegated);
       for (const target of targets) successfulTargets.add(target);
       if (!targets.size && step.name) successfulUntargetedCalls.add(callKey(step));
-    } else if (step.skipped === true && step.executed !== true) {
+    } else if (step.skipped === true && step.executed !== true && !step.deniedByUser) {
       // Sealed before it ran. The deliverable's outcome is the steps that actually ran.
     } else {
       const recovered = targets.size
@@ -216,11 +224,14 @@ export function classifyToolSteps(
       });
       const delegatedRecovery = !recovered && files.length > 0
         && files.every((file) => delegatedPrompts.some((prompt) => promptNamesFile(prompt, file)));
-      if (!recovered && !delegatedRecovery) failed += 1;
+      if (!recovered && !delegatedRecovery) {
+        failed += 1;
+        if (step.deniedByUser) deniedByUser += 1;
+      }
     }
   }
   if (!workSteps.length && failed === 0) return undefined;
-  return { failed, total: classifiedSteps.length };
+  return { failed, total: classifiedSteps.length, ...(deniedByUser ? { deniedByUser } : {}) };
 }
 
 /**
@@ -240,8 +251,13 @@ export function resolveDelegatedTerminalKey(
   const delegated = tasks.filter((task) => task.toolCallId !== undefined && callIds.has(task.toolCallId));
   if (delegated.some((task) => !TASK_ENDED.has(task.status))) return undefined;
   if (delegated.some((task) => task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE)) return 'delete-incomplete';
-  if (delegated.some((task) => task.status !== 'completed' && task.status !== 'cancelled')) return 'failed-unknown';
-  return delegated.some((task) => task.status === 'cancelled') ? 'cancelled-by-user' : undefined;
+  const isTakeover = (task: DelegationLedgerTask) => task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
+  if (delegated.some((task) => task.status !== 'completed' && task.status !== 'cancelled' && !isTakeover(task))) return 'failed-unknown';
+  if (delegated.some(isTakeover)) return 'waiting-user-action';
+  const cancelled = delegated.filter((task) => task.status === 'cancelled');
+  if (!cancelled.length) return undefined;
+  if (cancelled.every((task) => isSessionTaskUserDeniedDetail(task.summary))) return 'failed-approval-denied';
+  return 'cancelled-by-user';
 }
 
 /** Join stored results to call arguments by id, preserving call order and deduplicating results. */
@@ -249,12 +265,13 @@ export function countToolSteps(
   messages: ReadonlyArray<{
     toolCalls?: ReadonlyArray<{
       id?: string; name?: string; arguments?: unknown; _streaming?: boolean;
-      result?: { success?: boolean; metadata?: { skipped?: boolean; executed?: boolean } };
+      result?: { success?: boolean; metadata?: Record<string, unknown> };
     }>;
-    toolResults?: ReadonlyArray<{ toolCallId?: string; success?: boolean; metadata?: { skipped?: boolean; executed?: boolean } }>;
+    toolResults?: ReadonlyArray<{ toolCallId?: string; success?: boolean; metadata?: Record<string, unknown> }>;
   }>,
 ): ToolStepOutcome | undefined {
-  const seal = (metadata?: { skipped?: boolean; executed?: boolean }): Pick<FinishedToolStep, 'skipped' | 'executed'> => ({
+  const seal = (metadata?: Record<string, unknown>): Pick<FinishedToolStep, 'skipped' | 'executed' | 'deniedByUser'> => ({
+    ...(isUserDeniedStep(metadata) ? { deniedByUser: true } : {}),
     ...(metadata?.skipped === true ? { skipped: true } : {}),
     ...(metadata?.executed === true ? { executed: true } : {}),
   });
@@ -301,6 +318,7 @@ export function resolveBackgroundTerminalKey(
   if (session.completionMessage === BACKGROUND_TASK_CANCELLED || (taskCancelled && session.status === 'running')) {
     return 'cancelled-by-user';
   }
+  if (session.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER) return 'waiting-user-action';
   if (session.status === 'failed') return 'failed-unknown';
   if (session.status === 'completed') return resolveCompletedKey(opts.toolStepOutcome);
   return null;

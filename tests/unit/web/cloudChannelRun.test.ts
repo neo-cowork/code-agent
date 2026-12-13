@@ -20,6 +20,13 @@ vi.mock('../../../src/host/channels/channelAgentBridge', () => ({
   ChannelAgentBridge: class {},
 }));
 
+vi.mock('../../../src/host/channels/channelManager', () => ({
+  getChannelManager: () => ({
+    getActiveChannel: () => ({ status: 'connected' }),
+    getResponseCallback: () => ({}),
+  }),
+}));
+
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createCloudRunLedger, type CloudRunLedger } from '../../../src/host/services/cloudRun/cloudRunLedger';
 import { CloudRunRouteRuntime } from '../../../src/web/routes/cloudRunRoutes';

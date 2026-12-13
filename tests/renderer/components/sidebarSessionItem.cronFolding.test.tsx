@@ -16,7 +16,9 @@ import { ArtifactThumbStrip } from '../../../src/renderer/components/TaskPanel/O
 import { TaskDashboardSummary } from '../../../src/renderer/components/TaskPanel/RunWorkbenchCards';
 import { MessageContent } from '../../../src/renderer/components/features/chat/MessageBubble/MessageContent';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { formatLocalDateTime } from '../../../src/renderer/utils/i18nTime';
+import type { CronJobExecution } from '../../../src/shared/contract/cron';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 
@@ -639,5 +641,170 @@ describe('hover titles never expose absolute local paths', () => {
     const row = view.getByTestId('task-output-refs').querySelector('[title]');
     expect(row?.getAttribute('title')).toBe('…/registered/task.log');
     expect(row?.getAttribute('title')).not.toMatch(/\/(Users|home)\//);
+  });
+});
+
+describe('SidebarSessionItem scheduled run terminal badge', () => {
+  // 绿色完成只认这次运行自己的执行记录：夹具给该完成的运行配上它自己的成功执行。
+  const ownSucceeded = (sessionId: string): CronJobExecution => ({
+    id: `exec-${sessionId}`,
+    jobId: 'job-1',
+    sessionId,
+    status: 'completed',
+    scheduledAt: 1,
+    startedAt: 1,
+    completedAt: 2,
+    retryAttempt: 0,
+  });
+
+  afterEach(() => {
+    useCronStore.setState({ executionsBySessionId: {}, latestExecutions: {}, recentExecutions: [], executionsByJobId: {} });
+  });
+
+  it.each([
+    ['zh', '完成'],
+    ['en', 'Done'],
+  ] as const)('renders the inline completion badge in %s only for persisted completed scheduled runs', (language, expectedLabel) => {
+    i18nState.language = language;
+    useCronStore.setState({ executionsBySessionId: { 'cron-done': ownSucceeded('cron-done') } });
+    const completedCron = {
+      ...session('cron-done', '[Schedule] 周会行动项', 10),
+      type: 'schedule',
+      status: 'completed',
+    };
+    const overwrittenIdleCron = {
+      ...session('cron-idle', '[Schedule] 被覆盖运行', 9),
+      type: 'schedule',
+      status: 'idle',
+      origin: { kind: 'cron', id: 'job-2' },
+    };
+    const failedCron = {
+      ...session('cron-error', '[Schedule] 失败运行', 8),
+      type: 'schedule',
+      status: 'error',
+      origin: { kind: 'cron', id: 'job-3' },
+    };
+    const interruptedCron = {
+      ...session('cron-interrupted', '[Schedule] 取消运行', 7),
+      type: 'schedule',
+      status: 'interrupted',
+      origin: { kind: 'cron', id: 'job-4' },
+    };
+    const manualCompleted = {
+      ...session('manual-done', '普通对话', 6),
+      type: 'chat',
+      status: 'completed',
+      origin: { kind: 'manual' },
+    };
+
+    renderGroup({
+      group: {
+        key: 'project:p1',
+        name: 'code-agent',
+        path: '/repo/code-agent',
+        paths: ['/repo/code-agent'],
+        projectId: 'p1',
+        isUncategorized: false,
+        sessions: [completedCron, overwrittenIdleCron, failedCron, interruptedCron, manualCompleted],
+        latestActivityAt: 10,
+      },
+      sessionItemProps: sharedSessionProps({ cronRunAggregatesByTaskId: {} }),
+    });
+
+    const completedRow = screen.getByTestId('sidebar-session-cron-done');
+    const badge = completedRow.querySelector('[data-testid="sidebar-cron-run-completed"]');
+    expect(badge?.textContent).toBe(expectedLabel);
+    expect(completedRow.querySelector('[data-testid="session-active-dot"]')).toBeNull();
+
+    for (const otherId of ['cron-idle', 'cron-error', 'cron-interrupted', 'manual-done']) {
+      const row = screen.getByTestId(`sidebar-session-${otherId}`);
+      expect(row.querySelector('[data-testid="sidebar-cron-run-completed"]')).toBeNull();
+    }
+    expect(screen.getByTestId('sidebar-session-cron-error').querySelector('.bg-mark-danger')).toBeTruthy();
+    expect(screen.getByTestId('sidebar-session-cron-interrupted').querySelector('.bg-mark-warning\\/60')).toBeTruthy();
+  });
+
+  it.each(['zh', 'en'] as const)('keeps a completed scheduled run neutral in %s when its own execution record is not resolved', (language) => {
+    i18nState.language = language;
+    // 只缓存了同一任务最近一次（别的会话）的执行；这次运行查过、没有自己的记录。
+    useCronStore.setState({
+      latestExecutions: { 'job-1': ownSucceeded('cron-latest-other') },
+      executionsBySessionId: { 'cron-unresolved': null },
+    });
+    renderGroup({
+      group: {
+        key: 'project:p1',
+        name: 'code-agent',
+        path: '/repo/code-agent',
+        paths: ['/repo/code-agent'],
+        projectId: 'p1',
+        isUncategorized: false,
+        sessions: [{ ...session('cron-unresolved', '[Schedule] 周会行动项', 10), type: 'schedule', status: 'completed' }],
+        latestActivityAt: 10,
+      },
+      sessionItemProps: sharedSessionProps({ cronRunAggregatesByTaskId: {} }),
+    });
+
+    const row = screen.getByTestId('sidebar-session-cron-unresolved');
+    expect(row.querySelector('[data-testid="sidebar-cron-run-completed"]')).toBeNull();
+    expect(row.querySelector('[data-testid="sidebar-cron-run-status-line"]')).toBeNull();
+    expect(row.innerHTML).not.toContain('text-badge-success');
+  });
+
+  // ── 返修 2026-12-10：标签和 xN 开关留在行尾时，两次运行那一行的任务名被挤成首字片段 ──
+  it('puts the completion badge and the history toggle on a status line under the title, not on the title row', () => {
+    useCronStore.setState({ executionsBySessionId: { 'a-new': ownSucceeded('a-new'), 'a-old': ownSucceeded('a-old') } });
+    const job = (id: string, updatedAt: number) => ({
+      ...session(id, '[Schedule] 周会行动项', updatedAt),
+      type: 'schedule',
+      status: 'completed',
+    });
+    renderGroup({
+      group: {
+        key: 'project:p1',
+        name: 'code-agent',
+        path: '/repo/code-agent',
+        paths: ['/repo/code-agent'],
+        projectId: 'p1',
+        isUncategorized: false,
+        sessions: [job('a-new', 10), job('a-old', 9)],
+        latestActivityAt: 10,
+      },
+      sessionItemProps: sharedSessionProps({
+        cronRunAggregatesByTaskId: { 'job-1': { runCount: 2, latestSessionId: 'a-new' } },
+      }),
+    });
+
+    const latestRow = screen.getByTestId('sidebar-session-a-new');
+    const statusLine = latestRow.querySelector('[data-testid="sidebar-cron-run-status-line"]');
+    expect(statusLine).not.toBeNull();
+    expect(statusLine!.querySelector('[data-testid="sidebar-cron-run-completed"]')?.textContent).toBe('完成');
+    expect(statusLine!.contains(screen.getByTestId('sidebar-cron-run-toggle'))).toBe(true);
+    expect(screen.getByTestId('sidebar-cron-run-count').textContent).toBe('x2');
+    // 标题行只剩前缀和任务名：任务名独占整行宽度。
+    const name = screen.getByTestId('sidebar-cron-task-name');
+    expect(name.textContent).toBe('周会行动项');
+    expect(name.closest('[data-testid="sidebar-cron-run-status-line"]')).toBeNull();
+    expect(statusLine!.contains(name)).toBe(false);
+
+    // 开关换了位置但仍是开关：点开历史、再收起。
+    fireEvent.click(screen.getByTestId('sidebar-cron-run-toggle'));
+    const olderRow = screen.getByTestId('sidebar-session-a-old');
+    expect(olderRow.closest('[data-testid="sidebar-cron-older-run"]')).toBeTruthy();
+    expect(olderRow.querySelector('[data-testid="sidebar-cron-run-status-line"] [data-testid="sidebar-cron-run-completed"]')?.textContent).toBe('完成');
+    expect(olderRow.querySelector('[data-testid="sidebar-cron-run-toggle"]')).toBeNull();
+    fireEvent.click(screen.getByTestId('sidebar-cron-run-toggle'));
+    expect(screen.queryByTestId('sidebar-session-a-old')).toBeNull();
+  });
+
+  it('keeps the history toggle on the title row when the latest run has no terminal label', () => {
+    renderGroup();
+
+    const latestRow = screen.getByTestId('sidebar-session-run-new');
+    expect(latestRow.querySelector('[data-testid="sidebar-cron-run-status-line"]')).toBeNull();
+    expect(latestRow.querySelector('[data-testid="sidebar-cron-run-completed"]')).toBeNull();
+    const toggle = screen.getByTestId('sidebar-cron-run-toggle');
+    expect(latestRow.contains(toggle)).toBe(true);
+    expect(toggle.textContent).toBe('x3');
   });
 });

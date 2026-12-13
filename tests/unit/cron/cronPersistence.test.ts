@@ -12,7 +12,7 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({ getDb: () => databaseState.db }),
 }));
 
-import { saveCronJob } from '../../../src/host/cron/cronPersistence';
+import { loadCronExecutionForSession, saveCronJob } from '../../../src/host/cron/cronPersistence';
 import { normalizeCronJobRow } from '../../../src/host/cron/cronNormalizers';
 
 describe('cronPersistence', () => {
@@ -47,6 +47,9 @@ describe('cronPersistence', () => {
         id TEXT PRIMARY KEY,
         job_id TEXT NOT NULL,
         status TEXT NOT NULL,
+        session_id TEXT,
+        retry_attempt INTEGER NOT NULL DEFAULT 0,
+
         scheduled_at INTEGER NOT NULL,
         FOREIGN KEY (job_id) REFERENCES cron_jobs(id) ON DELETE CASCADE
       );
@@ -94,6 +97,28 @@ describe('cronPersistence', () => {
     expect(databaseState.db?.prepare(
       'SELECT id, status FROM cron_executions WHERE job_id = ?',
     ).all(original.id)).toEqual([{ id: 'execution-1', status: 'completed' }]);
+  });
+
+  it('looks up the review session exactly even when the same job has a newer run', async () => {
+    await saveCronJob({
+      id: 'listener', name: 'Listener', scheduleType: 'cron',
+      schedule: { type: 'cron', expression: '0 9 * * *' },
+      action: { type: 'agent', agentType: 'default', prompt: 'Weekly handoff' },
+      runsOn: 'local', enabled: true, createdAt: 100, updatedAt: 100,
+    });
+    const insert = databaseState.db!.prepare(`
+      INSERT INTO cron_executions (id, job_id, status, session_id, scheduled_at)
+      VALUES (?, 'listener', 'completed', ?, ?)
+    `);
+    insert.run('old-run', 'review-session', 100);
+    insert.run('new-run', 'new-session', 200);
+    expect(loadCronExecutionForSession('listener', 'review-session')).toMatchObject({
+      id: 'old-run', jobId: 'listener', sessionId: 'review-session',
+    });
+    expect(loadCronExecutionForSession('another-job', 'review-session')).toBeNull();
+    expect(loadCronExecutionForSession('listener', 'missing-session')).toBeNull();
+    insert.run('ambiguous-run', 'review-session', 300);
+    expect(loadCronExecutionForSession('listener', 'review-session')).toBeNull();
   });
 
   it('maxRuns/runCount round-trip through save and load', async () => {

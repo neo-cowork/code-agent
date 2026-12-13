@@ -51,6 +51,7 @@ import { BoundedDedupeSet } from '../inboundDedupe';
 import { checkOutboundTarget } from '../outboundAllowlist';
 import { checkInboundAccess, type InboundAccessDecision } from '../inboundAccess';
 import { hasChannelListenBinding } from '../channelListenRegistry';
+import { OVERFLOW_QUEUE_REPLY_MAX_CHARS } from '../../../shared/constants/sessionCommandCenter';
 import { buildFeishuListenChannelMessage } from './feishuListenMessage';
 import { inboundAccessText } from '../inboundAccessI18n';
 import type { InboundPairingRequest } from '../inboundPairingService';
@@ -887,7 +888,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         this.auditIngress(ingress, msg.chat_id, senderId);
       }
 
-      const { content, attachments, forwardSpeakerLabels } = await assembleFeishuInbound({
+      const { content, ownText, attachments, forwardSpeakerLabels } = await assembleFeishuInbound({
         client: this.client,
         accountId: this._accountId,
         platform: this.platform,
@@ -926,6 +927,12 @@ export class FeishuChannel extends BaseChannelPlugin {
         ingressAuth: ingress.auth,
         raw: event,
       }, this.privacyMode);
+
+      // Never copy text removed by the privacy filter or recover consent by parsing context markers.
+      if (ownText !== undefined) {
+        channelMessage.ownText = ownText.length <= OVERFLOW_QUEUE_REPLY_MAX_CHARS
+          && channelMessage.content.startsWith(ownText) ? ownText : '';
+      }
 
       // 发出消息事件
       logger.info('Emitting message event', {

@@ -440,6 +440,10 @@ export interface MemoryPackRequest {
   maxItems?: number;
   perItemCharLimit?: number;
   totalCharBudget?: number;
+  /** Optional higher per-item char limit for project-scoped entries (`scope === 'project'`). */
+  projectPerItemCharLimit?: number;
+  /** Optional separate total char budget for project-scoped entries (`scope === 'project'`). */
+  projectTotalCharBudget?: number;
   /** 有可用 query token 时，只保留带 query-match 的候选（自动注入用；默认关，memoryPack IPC 不变）。 */
   requireQueryMatch?: boolean;
   /** 只保留这些来源类型的候选（如设置页手写的常驻偏好走 source.kind='manual'；默认不限）。 */

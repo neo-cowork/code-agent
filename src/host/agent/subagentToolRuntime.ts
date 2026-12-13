@@ -1,3 +1,5 @@
+import { subagentStepDenial } from '../../shared/i18n/subagentStepDenial';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { createRunContext } from '../runtime/runContext';
 import { resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
@@ -12,7 +14,8 @@ import { permissionModeAutoApproves, type PermissionMode } from '../permissions/
 import { resolveSessionPermissionMode } from '../tools/toolPermissionClassification';
 import { mustAskUnderAcceptEdits } from '../tools/externalSideEffect';
 import { isAgentWorktreePath } from './agentWorktreePath';
-import { isTaskOutputFileWriteAuthorized } from '../tools/fileWriteClassification';
+import { isFullAccessOrdinaryFileWrite, isTaskOutputFileWriteAuthorized } from '../tools/fileWriteClassification';
+import { resolveToolAlias } from '../services/toolSearch/deferredTools';
 import type { ToolExecutionRequest } from './subagentPipeline';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import type { SubagentEventIdentity } from './subagentLifecycleEvents';
@@ -109,8 +112,22 @@ export function createSubagentToolRuntime(input: {
       cwd: context.cwd,
     })
     : undefined;
+  const workingDirectory = nativeRunContext?.cwd ?? context.cwd;
+  // Resolved lazily on Full Access write checks so non-Full-Access callers (and tests with
+  // partial configPaths mocks) match ToolExecutor.writeWorkspaceRoot's lazy getter behavior.
+  let writeWorkspaceRoot: string | undefined;
+  let writeWorkspaceRootResolved = false;
+  const resolveWriteWorkspaceRoot = (): string | undefined => {
+    if (!writeWorkspaceRootResolved) {
+      writeWorkspaceRootResolved = true;
+      writeWorkspaceRoot = nativeRunContext
+        ? nativeRunContext.workspaceScope?.primaryRoot
+        : resolveBackgroundWorkspaceAuthority({ workspace: workingDirectory })?.primaryRoot;
+    }
+    return writeWorkspaceRoot;
+  };
   const executor = new ToolExecutor({
-    workingDirectory: nativeRunContext?.cwd ?? context.cwd,
+    workingDirectory,
     runContext: nativeRunContext,
     spawnParentRunId: context.parentNativeRunId,
     // N-EVAL-POLICY-WRITE-BOUNDARY-ENABLE：这里不走 forRun 派生，父执行器的写边界
@@ -127,8 +144,14 @@ export function createSubagentToolRuntime(input: {
     // 也必须落到 context.permission.request，否则父级的 scripted 策略对它们是瞎的。
     forcePermissionHandler: context.forcePermissionHandler,
     telemetryCollector: context.telemetryCollector,
-    requestPermission: async (request) => {
-      const forceConfirm = request.forceConfirm === true;
+    requestPermission: async (rawRequest) => {
+      const policyAlwaysConfirm = rawRequest.decisionTrace?.steps.some(
+        (step) => step.layer === 'policy_enforcer' && step.rule === 'tools.always_confirm' && step.result === 'ask',
+      ) === true;
+      const forceConfirm = rawRequest.forceConfirm === true || policyAlwaysConfirm;
+      const request = forceConfirm ? { ...rawRequest, forceConfirm: true } : rawRequest;
+      const executorRetainedAsk = context.forcePermissionHandler === true
+        || request.decisionTrace?.finalOutcome === 'ask';
       // 限流在 spawn 之后才置位，不能用构造时的 effectiveMode 决定免确认。
       const mode = resolveSessionPermissionMode(
         input.effectiveMode as PermissionMode,
@@ -137,6 +160,7 @@ export function createSubagentToolRuntime(input: {
       );
       if (
         !forceConfirm
+        && !executorRetainedAsk
         && (
           mode === 'bypassPermissions'
           || permissionModeAutoApproves(mode, getPermissionLevel(request.type))
@@ -181,15 +205,33 @@ export function createSubagentToolRuntime(input: {
       toolName: string,
       params: Record<string, unknown>,
     ): SubagentPolicyDecision => {
-      const definition = context.resolver.getDefinition(toolName);
-      const request: ToolExecutionRequest = {
-        taskOutputAuthorized: isTaskOutputFileWriteAuthorized(toolName, params, {
-          sessionId: input.sessionId,
-          permissionMode: resolveSessionPermissionMode(input.effectiveMode as PermissionMode, input.sessionId, true),
-          workingDirectory: context.cwd,
-        }),
-        toolName,
+      const aliased = resolveToolAlias(toolName);
+      const definition = context.resolver.getDefinition(toolName)
+        ?? (aliased !== toolName ? context.resolver.getDefinition(aliased) : undefined);
+      // The child's live effective mode under its inherited ceiling, re-read per call, so a mode
+      // the user tightens mid-run applies to the next write.
+      const classification = {
+        sessionId: input.sessionId,
+        permissionMode: resolveSessionPermissionMode(input.effectiveMode as PermissionMode, input.sessionId, true),
+        workingDirectory,
         permissionLevel: toolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(params.action ?? '')) ? 'read' : definition?.permissionLevel ?? 'read',
+        toolDefinition: definition,
+      };
+      const request: ToolExecutionRequest = {
+        taskOutputAuthorized: isTaskOutputFileWriteAuthorized(toolName, params, classification),
+        // N-FIX-FULL-ACCESS-SUBAGENT-HOME-WRITE-PROMPT: a local write the existing Full Access
+        // policy releases by itself must not pick up the child's outside-cwd forced ask — that
+        // ask reached the executor as tools.always_confirm and outranked the mode's own release.
+        fullAccessOrdinaryWrite:
+          definition !== undefined
+          && classification.permissionMode === 'bypassPermissions'
+          && classification.permissionLevel === 'write'
+          && isFullAccessOrdinaryFileWrite(toolName, params, {
+            ...classification,
+            workspaceRoot: resolveWriteWorkspaceRoot(),
+          }),
+        toolName,
+        permissionLevel: classification.permissionLevel,
         path: (params.path as string | undefined) ?? (params.file_path as string | undefined),
         command: params.command as string | undefined,
         url: params.url as string | undefined,
@@ -205,9 +247,6 @@ export function createSubagentToolRuntime(input: {
   return { executor, policy };
 }
 
-const SUBAGENT_STEP_DENIED_ERROR =
-  'This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.';
-
 export function evaluateSubagentPolicyDenial(
   subagentPolicy: SubagentToolPolicy,
   toolName: string,
@@ -215,22 +254,14 @@ export function evaluateSubagentPolicyDenial(
 ): { denial: { error: string; reason: string; policyName: string } | null; forceConfirm: boolean } {
   const result = subagentPolicy.check(toolName, params);
   if (result === 'ask') return { denial: null, forceConfirm: false };
-  if (result === 'deny') {
-    const policyName = subagentPolicy.policyName || 'subagent pipeline';
-    return {
-      forceConfirm: false,
-      denial: {
-        policyName,
-        reason: 'Permission denied',
-        error: SUBAGENT_STEP_DENIED_ERROR,
-      },
-    };
-  }
-  if (result.decision === 'ask') return { denial: null, forceConfirm: result.forceConfirm === true };
-  const policyName = result.policyName || subagentPolicy.policyName || 'subagent pipeline';
-  const reason = result.reason || 'Permission denied';
+  if (result !== 'deny' && result.decision === 'ask') return { denial: null, forceConfirm: result.forceConfirm === true };
+  const denial = result === 'deny' ? undefined : result;
   return {
     forceConfirm: false,
-    denial: { policyName, reason, error: SUBAGENT_STEP_DENIED_ERROR },
+    denial: {
+      policyName: denial?.policyName || subagentPolicy.policyName || 'subagent pipeline',
+      reason: denial?.reason || 'Permission denied',
+      error: subagentStepDenial(getHostUiLocale(), toolName, params),
+    },
   };
 }

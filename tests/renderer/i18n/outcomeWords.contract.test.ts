@@ -12,6 +12,7 @@ const I18N_DIR = path.resolve(process.cwd(), 'src/renderer/i18n');
 const OUTCOME_KEYS = [
   'working',
   'waiting-input',
+  'waiting-user-action',
   'cancelled-by-user',
   'approval-withdrawn',
   'interrupted-session-switch',

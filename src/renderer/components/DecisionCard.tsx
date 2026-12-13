@@ -25,6 +25,7 @@ export interface DecisionOption {
   /** 稳定 id，选中态与回调都以它为准 */
   id: string;
   label: string;
+  hint?: string;
   description?: string;
   /** 直发快捷键提示（如 y / s / a / n），仅展示；按键行为由适配层实现 */
   shortcut?: string;
@@ -253,6 +254,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
     </button>
   ));
 
+  const hintId = React.useId();
   const actionButtons = options.map((option) => {
     const primary = option.id === primaryActionId;
     const dangerAction = option.id === dangerActionId;
@@ -272,6 +274,9 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         className={`${showActionDescriptions ? 'h-auto whitespace-normal text-left' : 'h-7'} shrink-0 rounded-md py-1 ${
           dangerAction ? 'border border-red-500/50 text-badge-danger hover:bg-red-500/10 hover:text-badge-danger' : ''
         } ${primary && dangerActionId ? 'ml-auto' : ''}`}
+        title={option.hint}
+        aria-label={option.hint ? option.label : undefined}
+        aria-describedby={option.hint ? `${hintId}-${option.id}` : undefined}
         disabled={option.disabled || submitting}
         loading={submitting && primary}
         onClick={(event) => onDirectAction?.(option.id, event)}
@@ -437,6 +442,9 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           </>
         )}
       </div>
+      {directActions && options.map((option) => option.hint && (
+        <span key={option.id} hidden id={`${hintId}-${option.id}`}>{option.hint}</span>
+      ))}
       {statusMessage && (
         <p role="status" className="mx-auto mt-1 max-w-3xl px-4 text-xs text-zinc-300">{statusMessage}</p>
       )}

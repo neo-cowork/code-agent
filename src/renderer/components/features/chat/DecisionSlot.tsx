@@ -17,6 +17,7 @@ import { useTaskStore } from '../../../stores/taskStore';
 import { toast } from '../../../hooks/useToast';
 import { buildStreamRecoveryMessage } from '../../../utils/streamRecoveryMessage';
 import { humanizeInterruptedToolAction } from '../../../utils/streamInterruptionPresentation';
+import { hasInterruptedReplyBody } from '../../../utils/streamInterruptionDecision';
 import { StallNoticeLine } from './StallNoticeLine';
 import { useSessionAgentRows } from '../../../hooks/useSessionAgentRows';
 import { useAgentRowStallLevels } from '../../../hooks/useAgentRowStallLevels';
@@ -44,6 +45,7 @@ interface DecisionSlotCandidate {
 interface StreamInterruptionDecision {
   snapshot: StreamRecoverySnapshot;
   retryMessage: Message;
+  hasPartialText?: boolean;
   onContinue: (message: Message) => Promise<boolean>;
 }
 
@@ -70,12 +72,10 @@ function writeInterruptionDecision(sessionId: string | null, turnId: string, dec
 }
 
 function interruptionSummary(
-  snapshot: StreamRecoverySnapshot,
+  { snapshot, hasPartialText = hasInterruptedReplyBody(snapshot.content) }: StreamInterruptionDecision,
   t: ReturnType<typeof useI18n>['t'],
 ): string {
   const firstToolCall = buildStreamRecoveryMessage(snapshot).toolCalls?.[0];
-  // 不回显用户原话：按「有没有工具调用 × 上方有没有已写出的正文」选句，只有思考不算写出。
-  const hasPartialText = snapshot.content.trim() !== '';
   // 结果词是徽标写法（英文首字母大写），放进句子中间要小写；中文没有大小写，不变。
   const outcome = t.outcomeWords[
     resolveStreamInterruptionOutcomeKey(snapshot.interruptionReason)
@@ -102,7 +102,7 @@ const StreamInterruptionDecisionRow: React.FC<{
   const { t } = useI18n();
   const [isContinuing, setIsContinuing] = useState(false);
   const [isAbandoning, setIsAbandoning] = useState(false);
-  const summary = interruptionSummary(decision.snapshot, t);
+  const summary = interruptionSummary(decision, t);
   const resolve = useCallback((result: 'continued' | 'abandoned') => {
     writeInterruptionDecision(sessionId, decision.snapshot.turnId, result);
     onResolved(decision.snapshot.turnId);

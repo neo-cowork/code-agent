@@ -308,6 +308,17 @@ export const TASK_STATUS_DEDUPE_MAX_SESSIONS = 64;
 export const TASK_STATUS_UNCHANGED_HINT = '任务状态与上次查询一致，没有新变化；任务完成时会自动通知你，无需再次调用 task_status，也不要估算剩余完成时间。';
 
 /**
+ * 未答「任务已满」回执（卡超时、被取消、没处显示时宿主落的那条「请回复排队」）：用户照回执
+ * 回「排队」时，模型路径的 queue_when_full 才有账可认（见
+ * src/host/tools/modules/commandCenter/overflowQueueChoice.ts）。有会话数上限和每会话条数上限，
+ * 超限丢最旧。
+ */
+export const OVERFLOW_RECEIPT_MAX_SESSIONS = 64;
+export const OVERFLOW_RECEIPTS_PER_SESSION = 8;
+/** 用户针对「任务已满」回执打字回「排队」时的整句字符上限；超长直接判非排队回复，不进正则。 */
+export const OVERFLOW_QUEUE_REPLY_MAX_CHARS = 80;
+
+/**
  * 去重提示里子代理行的标题宽度；与 backgroundSubagentTaskRows 全量行的截断宽度同值，
  * 提示行与全量行不出现两个名字。该处常量未导出，这里只能同值另立，改动须同步。
  */
