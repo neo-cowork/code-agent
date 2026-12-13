@@ -395,6 +395,18 @@ outcome: not_done
       summary: `${countedThenFinding}${locale === 'en' ? ' ' : ''}${countedThenFindingResult}\n${notSaved}`,
       expectedFinding: countedThenFindingResult,
     },
+    ...(locale === 'zh' ? [
+      {
+        scenario: 'filename and record counts before finding',
+        summary: `bill.csv 共 5 行（含表头，4 条消费记录）。\n单笔超过 1000 元的项目只有 1 笔：印刷服务，1280 元；其余三项均未超线。\n${notSaved}`,
+        expectedFinding: '单笔超过 1000 元的项目只有 1 笔：印刷服务，1280 元',
+      },
+      {
+        scenario: 'filename and count with a finding in the same sentence',
+        summary: `明细.csv 共 5 行，其中印刷服务 1280 元。\n${notSaved}`,
+        expectedFinding: '明细.csv 共 5 行，其中印刷服务 1280 元。',
+      },
+    ] : []),
     { scenario: 'row count only', summary: `${rowCount}\n${notSaved}`, expectedFinding: rowCount },
   ])('keeps the result and completed banner after an approved command and declined optional save ($scenario)', async ({
     summary, expectedFinding,
