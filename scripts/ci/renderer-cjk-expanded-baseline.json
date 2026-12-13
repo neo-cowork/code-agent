@@ -22,7 +22,6 @@
     "src/renderer/components/features/chat/ChatInput/ComposerSlot.tsx": 2,
     "src/renderer/components/features/chat/ChatInput/useBackgroundHandoffSubmit.ts": 1,
     "src/renderer/components/features/chat/DirectoryPickerModal.tsx": 13,
-    "src/renderer/components/features/chat/DoomLoopHandbackBar.tsx": 3,
     "src/renderer/components/features/chat/ExpandableContent.tsx": 3,
     "src/renderer/components/features/chat/GenerativeUI/componentRegistry.tsx": 13,
     "src/renderer/components/features/chat/GenerativeUI/GenerativeUIHost.tsx": 10,
