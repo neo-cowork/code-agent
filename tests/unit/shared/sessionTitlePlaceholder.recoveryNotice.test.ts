@@ -285,7 +285,7 @@ describe('sessionTitlePlaceholder rewrites absolute paths in fallback and draft 
 });
 
 describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () => {
-  const PATH_LEAK_RE = /\/Volumes\/|\/Users\/|TeamDrive|Team Drive|Demo Person|dogfood|PrivatePlans|Private Plans|Quarterly Plans|Documents|Research and Development|Plan then Review Notes|Finance|Accounts to be reviewed/;
+  const PATH_LEAK_RE = /\/Volumes\/|\/Users\/|TeamDrive|Team Drive|Demo Person|Demo and family|dogfood|PrivatePlans|Private Plans|Quarterly Plans|Documents|Research and Development|Plan then Review Notes|Finance|Accounts to be reviewed/;
 
   function expectNoPathLeak(title: string): void {
     expect(title).not.toMatch(PATH_LEAK_RE);
@@ -294,6 +294,8 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
   it.each([
     '/Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt',
     '/Users/Demo Person/Documents/meeting-agenda.txt',
+    '/Users/Demo and family/Documents/meeting-agenda.txt',
+    '/Volumes/Team Drive/Research and development/meeting-agenda.txt',
     '/Users/dogfood/Quarterly Plans/meeting-agenda.txt',
     '/Volumes/Team Drive/Private Plans/meeting-agenda.txt',
     '/Volumes/Team Drive/Research and Development/meeting-agenda.txt',
@@ -410,8 +412,6 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
     expect(isProvisionalAutoTitle(buildSessionTitle(input), input)).toBe(true);
   });
 
-  // One boundary rule: a space continues a bare path unless the next word is a connector
-  // (and/then/or/plus/please/also/并/然后/和/再, any case) followed by a lowercase or CJK word, or by nothing.
   it.each([
     // Path only: every spaced folder word stays inside the path.
     ['/Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt', 'meeting-agenda.txt'],
@@ -425,6 +425,12 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
     ['/Volumes/Finance please Archive/Review then Publish/meeting-agenda.txt', 'meeting-agenda.txt'],
     ['/Volumes/R AND D/Plan Then Review Notes/meeting-agenda.txt', 'meeting-agenda.txt'],
     ['/Users/Demo Person/Documents/meeting agenda.txt', 'meeting agenda.txt'],
+    ['/Users/Demo and family/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['Read /home/demo and family/Documents/meeting agenda.txt carefully', 'Read meeting agenda.txt carefully'],
+    ['查看 /Volumes/Team and friends/meeting agenda.txt的数据', '查看 meeting agenda.txt的数据'],
+    ['Compare /Users/example/notes without modifying /Users/other/b.pdf', 'Compare 2 files without modifying'],
+    ['Compare /Volumes/Team Drive/notes after checking ~/other/b.pdf', 'Compare 2 files after checking'],
+    ['Compare /Users/example/meeting agenda.txt without changing /Volumes/Team Drive/b.pdf', 'Compare 2 files without changing'],
     // English prose: the request after the path is kept verbatim.
     ['Open /Users/example/project and edit src/main.ts', 'Open project and edit src/main.ts'],
     ['Open /Users/example/project AND edit src/main.ts', 'Open project AND edit src/main.ts'],
@@ -453,6 +459,7 @@ describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () =
     ['Compare /Volumes/Team Drive/Private Plans/a.pdf and /Users/Demo Person/Documents/b.pdf', 'Compare 2 files'],
     ['比较 /Volumes/Team Drive/Private Plans/a.pdf和/Users/Demo Person/Documents/b.pdf', '比较 2 个文件'],
     ['汇总 /Volumes/Team Drive/Private Plans/a.pdf与/Users/Demo Person/Documents/b.pdf', '汇总 2 个文件'],
+    ['Compare /Volumes/Team Drive without modifying /Users/other/b.pdf', 'Compare 2 files without modifying'],
     ['Compare /Volumes/Team Drive /Users/example/b.pdf', 'Compare 2 files'],
     ['Compare /Volumes/Budget v2.0/Q3.pdf /Users/example/a.pdf', 'Compare 2 files'],
     // Bare roots and extension-like folder names.

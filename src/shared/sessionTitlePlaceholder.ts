@@ -115,7 +115,8 @@ function readPathWord(input: string, start: number): string {
 /**
  * The single word-level boundary of a spaced bare path: a connector ends the path when the
  * word after it starts lowercase (`and edit src/main.ts`, `AND edit …`) or when nothing but
- * another path follows it. A Capitalized next word keeps the connector inside a folder name
+ * another path follows it. A word directly followed by a separator (Demo and family/)
+ * or a Capitalized next word keeps the connector inside a folder name
  * (`Research and Development`, `Plan then Review Notes`). Chinese is not space-delimited, so
  * a CJK connector may be glued to its next word (`并编辑`).
  */
@@ -128,7 +129,11 @@ function startsConnectorClause(input: string, wordStart: number): boolean {
   const after = wordStart + word.length;
   if (after >= input.length) return true;
   if (input[after] !== ' ') return false;
-  return isTitlePathPrefixAt(input.slice(after + 1)) || PROSE_WORD_START_RE.test(readPathWord(input, after + 1));
+  if (isTitlePathPrefixAt(input.slice(after + 1))) return true;
+  const next = readPathWord(input, after + 1);
+  const separator = input[after + 1 + next.length];
+  if (separator === '/' || separator === '\\') return false;
+  return PROSE_WORD_START_RE.test(next);
 }
 
 /**
@@ -144,9 +149,11 @@ function continuesPathAfterSpace(input: string, spaceIndex: number): boolean {
 }
 
 /** Consume a bare path body, including single-space continuations. */
-function consumeBarePathBody(input: string): string {
+function consumeBarePathBody(input: string, prefix: string): string {
   let end = 0;
   let segmentStart = 0;
+  // A space is tentative until a separator confirms a directory or an extension confirms a file.
+  let firstSpace: number | undefined;
   while (end < input.length) {
     const char = input[end];
     if (!char) break;
@@ -161,6 +168,9 @@ function consumeBarePathBody(input: string): string {
         while (cjkStart > wordStart && CJK_CHAR_RE.test(input[cjkStart - 1] ?? '')) cjkStart -= 1;
         if (cjkStart > wordStart && cjkStart < end && startsConnectorClause(input, cjkStart)) break;
         if (!continuesPathAfterSpace(input, end)) break;
+        // A mount itself can be a list item (/Volumes/Team Drive /Users/...).
+        const mountWord = prefix === '/Volumes/' && segmentStart === 0 && /^\p{Lu}/u.test(input.slice(end + 1));
+        if (!mountWord) firstSpace ??= end;
       }
       end += 1;
       continue;
@@ -170,10 +180,14 @@ function consumeBarePathBody(input: string): string {
     if ((char === '和' || char === '与') && isTitlePathPrefixAt(input.slice(end + 1))) break;
     if ((char === '/' || char === '\\') && input[end + 1] !== ' ') {
       segmentStart = end + 1;
+      firstSpace = undefined;
     }
     end += 1;
   }
-  return input.slice(0, end);
+  const body = input.slice(0, end);
+  if (firstSpace === undefined) return body;
+  const filename = body.slice(segmentStart).replace(/[\u3400-\u9fff\uf900-\ufaff.]+$/u, '');
+  return FILE_EXTENSION_END_RE.test(filename) ? body : body.slice(0, firstSpace);
 }
 
 function trimBarePathMatch(raw: string, afterMatch = ''): string {
@@ -187,7 +201,7 @@ function trimBarePathMatch(raw: string, afterMatch = ''): string {
   const scanLimit = gluedNextPath && gluedNextPath.index > 0 && gluedNextPath.index < rawBody.length
     ? gluedNextPath.index
     : scanSource.length;
-  let body = consumeBarePathBody(scanSource.slice(0, scanLimit));
+  let body = consumeBarePathBody(scanSource.slice(0, scanLimit), prefixMatch[0]);
   // Keep sentence-ending periods outside the path unless the whole remainder is dots (`...`).
   const withoutDots = body.replace(/\.+$/, '');
   if (withoutDots.length > 0) {
