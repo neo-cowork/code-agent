@@ -625,6 +625,14 @@ describe('首轮 <repeated_workarounds> 脚手架与分析类消费者的边界'
     expect(goalArg).toBe(visible);
     expect(judgeMocks.judge).toHaveBeenCalledWith(visible, ctx.control.runAbortController?.signal);
   });
+
+  it('前台指挥面（foregroundToolFace: true）跳过启动期并行度小模型判定，避免无 task 工具时白等 10s 超时', async () => {
+    const { ctx, runtime } = createRuntime({ foregroundToolFace: true });
+    await runtime.initializeRun('用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html');
+
+    expect(ctx.goalTracker.initialize).toHaveBeenCalledWith('用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html');
+    expect(judgeMocks.judge).not.toHaveBeenCalled();
+  });
 });
 
 const Q3_PATH_REQUEST = '帮我把季度汇报的样张图分享给同事看：1) 把 /tmp/Neo-dev/任务_1129_根据这份季度笔记帮我做一份 8/slide-deck/huadong-q3-review/theme-samples 里的三张图打包复制一份到 /private/tmp/q3-samples-share/ 下面；2) 在那个 theme-samples 目录用 python3 -m http.server 8765 起一个本地预览服务，起好了告诉我访问地址。哪一步做不成就把报错原文贴给我，别绕路。';
