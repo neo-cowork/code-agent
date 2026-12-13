@@ -259,9 +259,7 @@ describe('expanded helper result observations', () => {
     expect(result?.textContent).toContain('三条中文摘要（来自 README.md 实际内容）：');
     const points = weeklyReport.split('Result:')[1].split('\n').filter(line => /^[123]\. /.test(line));
     expect(points).toHaveLength(3);
-    for (const line of points) {
-      expect(result?.textContent).toContain(line);
-    }
+    for (const line of points) expect(result?.textContent).toContain(line);
     expect(result?.textContent).toContain('summary.md 已写入路径： summary.md');
     expect(result?.textContent).not.toMatch(/执行说明|Created file|108 chars|Glob\/Grep|\*\*|`/);
     expect(view.getByTestId('delegation-headline').textContent).toContain('已完成');
@@ -273,14 +271,16 @@ describe('expanded helper result observations', () => {
     }
     expect(call.result).toEqual(original);
   });
-  const countedCalls = '执行说明：各调用了一次 Read 和一次 Write，未执行任何 shell 命令，未改动 README.md 或其他文件。';
-  it.each([countedCalls, countedCalls + '但导入仍失败。', ...substantiveTails])('weekly report execution narration at end: %s', (tail) => {
-    const output = `Report\n${tail}`;
-    const view = renderCall({ id: 'agent', name: 'Task', arguments: {}, result: { toolCallId: 'agent', success: true, output } });
+  it.each(substantiveTails)('weekly report execution narration at end: %s', (tail, expected) => {
+    const result = { toolCallId: 'agent', success: true, output: `Report\n${tail}`, metadata: { agentId: 'helper-fixture' } };
+    const original = structuredClone(result);
+    const view = renderCall({ id: 'agent', name: 'Task', arguments: {}, result });
     fireEvent.click(view.getByTestId('tool-call-row-Task'));
-    expect(view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre')?.textContent).toBe(tail === countedCalls ? 'Report' : output);
+    const text = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre')?.textContent;
+    expect(text).toBe(expected);
+    if (!expected.includes('执行说明')) expect(text).not.toMatch(/执行说明|调用|一次|Read\b|Write|工具返回|Created file|chars|未创建/);
+    expect(result).toEqual(original);
   });
-
   it.each(['AgentSpawn', 'Task', 'Explore', 'wait_agent', 'collect_agent', 'agent_message', 'Read'])(
     'weekly report execution narration preserves discussion in %s', (name) => {
       const tail = '执行说明：仅读取一次，只写入一次（Created file，72 chars）。';

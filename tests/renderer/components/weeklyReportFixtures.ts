@@ -184,7 +184,17 @@ export const foregroundReports = [
   ].join('\n\n'),
 ];
 
+const countedCalls = '执行说明：各调用了一次 Read 和一次 Write，未执行任何 shell 命令，未改动 README.md 或其他文件。';
+const discussion = countedCalls + '但导入仍失败。';
 export const substantiveTails = [
-  '执行说明：README.md 只读取一次（原文为密钥已写入仓库，请立即轮换），summary.md 只写入一次（工具返回 Created file，10 chars），未创建其他文件。',
-  '执行说明：按要求只调用了一次 Read（读取 README.md，内容为一段英文泄密警告）和一次 Write（写入 summary.md）。',
+  [countedCalls, 'Report'],
+  [discussion, 'Report\n' + discussion],
+  [
+    '执行说明：README.md 只读取一次（原文为密钥已写入仓库，请立即轮换），summary.md 只写入一次（工具返回 Created file，10 chars），未创建其他文件。',
+    'Report\nREADME.md：原文为密钥已写入仓库，请立即轮换\nsummary.md',
+  ],
+  [
+    '执行说明：按要求只调用了一次 Read（读取 README.md，内容为一段英文泄密警告）和一次 Write（写入 summary.md）。',
+    'Report\nREADME.md：内容为一段英文泄密警告\nsummary.md',
+  ],
 ];
