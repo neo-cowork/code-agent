@@ -75,6 +75,56 @@ function displayExplorePaths(text: string): string {
     .replace(BARE_INTERNAL_PATH, (_match, prefix: string, path: string) => `${prefix}${basename(path)}`);
 }
 
+// Require a framed receipt with both operation counts. Extra prose, even on the
+// same line, may be a finding and must not be discarded.
+function isExecutionReceipt(line: string): boolean {
+  const frame = /^ {0,3}(?:执行说明|执行记录|操作记录)[:：]\s*/.exec(line);
+  if (!frame) return false;
+  const receipt = line.slice(frame[0].length).trimEnd().replace(/[。.]$/, '');
+  const read = /^(?:[\w./-]+\s*)?[仅只]?读取?(?:一|1)次(?:（原文[^（）]*）)?[，,]\s*/.exec(receipt);
+  if (!read) return false;
+  const write = /^(?:[\w./-]+\s*)?[仅只]?写入?(?:一|1)次（(?:工具返回\s*)?Created file[，,]\s*\d+ chars?）/i.exec(receipt.slice(read[0].length));
+  if (!write) return false;
+  const rest = receipt.slice(read[0].length + write[0].length);
+  return /^(?:[，,]\s*未(?:创建其他文件|使用 (?:Glob|Grep|Glob\/Grep)|委派子代理))*$/.test(rest);
+}
+
+function plainReportLine(line: string): string {
+  // Preserve quoted examples, escaped syntax and multi-backtick code spans.
+  if (/^(?: {4}|\t|\s*[>“「"'])|\\[`*]|``/.test(line)) return line;
+  return line.replace(/`([^`]+)`|\*\*([^*`]+)\*\*/g, (match, code: string | undefined, bold: string | undefined) => {
+    if (bold) return bold;
+    // Keep inline expressions opaque. Only unwrap a filename or relative path.
+    return code && /^[\p{L}\d_./ -]+\.\w+$/u.test(code) ? code : match;
+  });
+}
+
+function readableHelperReport(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const last = lines.findLastIndex(line => !!line.trim());
+  const structured = lines.some(line => /^ {0,3}(?:\d+[.)]|[-+*])\s+/.test(line));
+  let fence = '';
+  let changed = false;
+  for (const [index, line] of lines.entries()) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (marker?.startsWith(fence) && line.trim() === marker) fence = '';
+      continue;
+    }
+    if (marker) {
+      fence = marker;
+      continue;
+    }
+    if (index === last && index > 0 && isExecutionReceipt(line)) {
+      return lines.slice(0, index).join('\n').trimEnd();
+    }
+    if (!structured) continue;
+    lines[index] = plainReportLine(line);
+    changed ||= lines[index] !== line;
+  }
+  return changed ? lines.join('\n') : text;
+}
+
 function cleanHelperResult(text: string, toolName: string): string {
   const lines = text.split(/\r?\n/);
   const report = lines.filter((line) => !isHelperCallObservation(
@@ -82,7 +132,7 @@ function cleanHelperResult(text: string, toolName: string): string {
     toolName === 'waitagent',
   ));
   const cleaned = report.length === lines.length ? text : report.join('\n').trim();
-  return toolName === 'explore' ? displayExplorePaths(cleaned) : cleaned;
+  return readableHelperReport(toolName === 'explore' ? displayExplorePaths(cleaned) : cleaned);
 }
 
 /** Keeps model-facing tool output intact while hiding its internal protocol markers in the expanded card. */

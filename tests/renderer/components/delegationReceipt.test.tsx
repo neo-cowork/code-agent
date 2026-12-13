@@ -202,6 +202,97 @@ describe('expanded helper result observations', () => {
   const findings = 'Findings are in docs/summary.md.';
   const prose = 'Calling the release team is the next step.\nCalling Write(draft) is an example.';
 
+  function setHelperEvidence(hasFile: boolean) {
+    const node: AgentTreeNode = {
+      id: 'helper-fixture',
+      role: 'coder',
+      task: 'Summarize README.md.',
+      status: 'completed',
+      statusLabel: 'completed',
+      children: [],
+      worktreeState: { status: 'none' },
+      budgetSummary: {},
+      evidenceRefs: hasFile ? [{
+        id: 'summary',
+        kind: 'file',
+        ref: '/repo/docs/summary.md',
+        source: 'helper-fixture',
+        freshness: { capturedAtMs: 4, state: 'fresh' },
+        redactionStatus: 'clean',
+      }] : [],
+      sources: ['spawnGuard'],
+    };
+    mocks.snapshot = {
+      generatedAt: 5, roots: [node], nodes: [node],
+      summary: { total: 1, running: 0, completed: 1, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
+    };
+  }
+
+  // Successful foreground parent output, with only the workspace prefix replaced.
+  const weeklyReport = [
+    'Agent [周报摘要] completed task:',
+    'Task: 在工作区 /workspace/docs 中完成一个严格限定的两步任务：',
+    '1. 用 Read 工具读取该目录下的 README.md —— 只读这一次，不要重复读取、不要读其他文件、不要用 Glob/Grep 探查目录。\n2. 用 Write 工具在同一目录写入 /workspace/docs/summary.md —— 只写这一次，不要追加、不要修改、不要写第二个文件。',
+    'summary.md 的内容：基于 README.md 的实际内容，用中文写三条摘要（每条一句话，独立成行，可用 1./2./3. 编号）。内容必须完全来自 README.md，不要编造其中没有的信息。如果 README.md 不存在或为空，不要写 summary.md，直接如实报告。',
+    '3. 返回给我的最终结果：把这三条中文摘要原样列出，并说明 summary.md 已写入的完整路径。',
+    '注意：你是本对话里唯一在执行这个任务的助手，不要委派给其他子代理。',
+    'Result:',
+    '\n任务完成。',
+    '**三条中文摘要（来自 README.md 实际内容）：**',
+    '1. 周一上线的试用引导流程已交付，客户觉得设置环节更清晰，但邀请环节让他们感到困惑。\n2. 两个导入失败的问题已经修复，相关监控仍在持续进行。\n3. 下周团队计划简化邀请流程，并在安全评审通过后发布一份使用指南。',
+    '**summary.md 已写入路径：** `/workspace/docs/summary.md`',
+    '执行说明：README.md 只读取一次（原文为单行英文），summary.md 只写入一次（工具返回 Created file，108 chars），未创建其他文件，未使用 Glob/Grep，未委派子代理。',
+    'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_adbd1365-313b-4f42-b04b-5343570cbbd2\n- Pipeline ID: agent_coder_adbd1365-313b-4f42-b04b-5343570cbbd2\n- Cost: $0.0000',
+  ].join('\n\n');
+
+  it.each([true, false])('weekly report execution narration with file evidence %s', (hasFile) => {
+    setHelperEvidence(hasFile);
+    const call = completedSpawnCall();
+    call.result = {
+      toolCallId: call.id, success: true, output: weeklyReport,
+      metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
+    };
+    const original = structuredClone(call.result);
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-spawn_agent'));
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result && !isInaccessible(result)).toBe(true);
+    expect(result?.textContent).toContain('三条中文摘要（来自 README.md 实际内容）：');
+    const points = weeklyReport.split('Result:')[1].split('\n').filter(line => /^[123]\. /.test(line));
+    expect(points).toHaveLength(3);
+    for (const line of points) {
+      expect(result?.textContent).toContain(line);
+    }
+    expect(result?.textContent).toContain('summary.md 已写入路径： summary.md');
+    expect(result?.textContent).not.toMatch(/执行说明|Created file|108 chars|Glob\/Grep|\*\*|`/);
+    expect(view.getByTestId('delegation-headline').textContent).toContain('已完成');
+    const action = view.queryByRole('button', { name: /^summary\.md$/ });
+    if (hasFile) {
+      fireEvent.click(view.getByRole('button', { name: /^summary\.md$/ }));
+      expect(mocks.openPreview).toHaveBeenCalledWith('/repo/docs/summary.md');
+    } else {
+      expect(action).toBeNull();
+    }
+    expect(call.result).toEqual(original);
+  });
+
+  it.each(['AgentSpawn', 'Task', 'Explore', 'wait_agent', 'collect_agent', 'agent_message', 'Read'])(
+    'weekly report execution narration preserves discussion in %s', (name) => {
+      const tail = '执行说明：仅读取一次，只写入一次（Created file，72 chars）。';
+      const body = '1. **Findings** in `docs/summary.md`';
+      const discussion = '执行说明：Glob/Grep can miss ignored files.\n> ' + tail + '\n```js\nx ** 2; `value`\n```';
+      const output = [body, discussion, tail].join('\n');
+      const view = renderCall({ id: 'mixed', name, arguments: {}, result: { toolCallId: 'mixed', success: true, output } });
+      fireEvent.click(view.getByTestId(`tool-call-row-${name}`));
+      const more = view.queryByRole('button', { name: /展开剩余/ });
+      if (more) fireEvent.click(more);
+      const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+      expect(result?.textContent).toBe(name === 'Read' ? output : `1. Findings in docs/summary.md\n${discussion}`);
+    },
+  );
+
   it.each([
     ['opening brace', 'Calling Write({'],
     ['closing parenthesis', 'Calling Write({"file_path":"docs/summary.md","content":"Done"})'],
@@ -295,29 +386,7 @@ Stats:
       output,
       metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
     };
-    const node: AgentTreeNode = {
-      id: 'helper-fixture',
-      role: 'coder',
-      task: 'Summarize README.md.',
-      status: 'completed',
-      statusLabel: 'completed',
-      children: [],
-      worktreeState: { status: 'none' },
-      budgetSummary: {},
-      evidenceRefs: hasFile ? [{
-        id: 'summary',
-        kind: 'file',
-        ref: '/repo/docs/summary.md',
-        source: 'helper-fixture',
-        freshness: { capturedAtMs: 4, state: 'fresh' },
-        redactionStatus: 'clean',
-      }] : [],
-      sources: ['spawnGuard'],
-    };
-    mocks.snapshot = {
-      generatedAt: 5, roots: [node], nodes: [node],
-      summary: { total: 1, running: 0, completed: 1, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
-    };
+    setHelperEvidence(hasFile);
     const view = renderCall(call);
     const row = view.getByTestId('tool-call-row-spawn_agent');
     const headline = view.getByTestId('delegation-headline');
