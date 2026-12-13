@@ -678,7 +678,11 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
     expect(answer[0].content).toBe([STOPPED_ITEMS, ...FULL_RERUN_CONTENT.split('\n').slice(9)].join('\n'));
     const later = [...messages, { ...SOURCE_USER_MESSAGE, id: 'next' }];
     const active = projectTurns(later, SESSION_ID, true);
-    expect(projectContinuedChat(active, later, {})).toBe(active);
+    const projected = projectContinuedChat(active, later, {});
+    expect(projected.turns[1]).toBe(active.turns[1]);
+    const saved = projected.turns[0].nodes.filter(node => node.type === 'assistant_text');
+    expect(saved.map(node => [node.id, node.messageId, node.content]))
+      .toEqual([[`${PARTIAL_MSG_ID}-text`, FINAL_MSG_ID, FULL_RERUN_CONTENT]]);
     const separate = [...messages.slice(0, 2), { ...SOURCE_USER_MESSAGE, id: 'new' }, DB_FINAL_REPLY];
     const base = projectTurns(separate, SESSION_ID, true);
     expect(projectContinuedChat(base, separate, {})).toBe(base);

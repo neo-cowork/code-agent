@@ -12,9 +12,6 @@ export function projectContinuedChat(
   entries: Record<string, StreamingMessageDelta>,
 ): TraceProjection {
   const projection = applyStreamingMessageDeltasToProjection(base, messages, entries);
-  // Prefix retention only bridges a live replay. Once the turn ends, the
-  // stored answer is authoritative, even if it is shorter than the stop.
-  if (projection.activeTurnIndex < 0) return projection;
   const prefixes = new Map<string, { id: string; text: string; messageId: string }>();
   let prefix: { id: string; text: string } | undefined;
   for (const message of messages) {
@@ -37,24 +34,33 @@ export function projectContinuedChat(
 
   let changed = false;
   const turns = projection.turns.map((turn, index) => {
-    if (index !== projection.activeTurnIndex) return turn;
+    // Prefix retention only bridges a live replay. Once the turn ends, the
+    // stored answer is authoritative, even if it is shorter than the stop.
+    const replaying = index === projection.activeTurnIndex;
     let updated = false;
     const consumed = new Set<string>();
+    const ids = new Set(turn.nodes.map(node => node.id));
     const nodes = turn.nodes.map((node) => {
       const previous = prefixes.get(node.id);
       if (!previous || node.type !== 'assistant_text') return node;
       // A timeline node after the answer makes the accumulator put the newest
       // delta in a separate tail. Match the whole replay before rendering it.
-      const tail = turn.nodes.find(candidate => candidate.id === `${previous.messageId}-content-live`);
+      const tail = replaying
+        ? turn.nodes.find(candidate => candidate.id === `${previous.messageId}-content-live`)
+        : undefined;
       const incoming = node.content + (tail?.content ?? '');
-      if (!incoming.trim()) return node;
-      const content = continueList(previous.text, incoming);
-      if (content === incoming) return node;
-      if (tail) consumed.add(tail.id);
+      // Until the rerun shows text, the parked bubble still holds its own id (#4332).
+      if (!incoming.trim() || ids.has(previous.id)) return node;
+      ids.add(previous.id);
+      const content = replaying ? continueList(previous.text, incoming) : incoming;
+      const retained = content !== incoming;
+      if (retained && tail) consumed.add(tail.id);
       updated = true;
       // Reuse the parked bubble, not the empty reasoning node: its typewriter
-      // would otherwise animate the replay from zero. Actions target the rerun.
-      return { ...node, id: previous.id, messageId: previous.messageId, content };
+      // would otherwise animate the replay from zero. Keep that id after the
+      // commit swaps in the saved row, or the bubble remounts and blanks.
+      // Actions target the rerun.
+      return { ...node, id: previous.id, messageId: previous.messageId, content: retained ? content : node.content };
     });
     if (!updated) return turn;
     changed = true;
