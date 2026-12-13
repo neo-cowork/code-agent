@@ -7,6 +7,9 @@
 // ============================================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolCall, ToolResult } from '../../../src/shared/contract';
+import { runWithHarnessKnobs } from '../../../src/host/agent/runtime/harnessKnobs';
+import { runToolStepGuardRails } from '../../../src/host/agent/runtime/toolStepGuardRails';
+import { DoomLoopGuard } from '../../../src/host/agent/runtime/doomLoopGuard';
 import { ToolExecutionEngine } from '../../../src/host/agent/runtime/toolExecutionEngine';
 import { AntiPatternDetector } from '../../../src/host/agent/antiPattern/detector';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
@@ -148,9 +151,9 @@ function makeRuntimeContext(overrides: Partial<RuntimeContext> = {}): RuntimeCon
 
 function makeEngine(
   execute: (name: string, args: Record<string, unknown>) => Promise<ToolResult>,
-  options: { priorReads?: number } = {},
+  options: { priorReads?: number; backstop?: number } = {},
 ) {
-  const detector = new AntiPatternDetector();
+  const detector = new AntiPatternDetector(options.backstop ? { maxConsecutiveReadCallsBackstop: options.backstop } : {});
   const priorReads = options.priorReads ?? 14;
   for (let index = 0; index < priorReads; index += 1) {
     detector.trackToolExecution('Read', true);
@@ -263,7 +266,7 @@ describe('ToolExecutionEngine read-loop seal (FB-253)', () => {
       success: true,
       output: `${name} ok`,
     }));
-    const { ctx, engine } = makeEngine(execute, { priorReads: 0 });
+    const { ctx, engine } = makeEngine(execute, { priorReads: 0, backstop: 40 });
 
     for (let round = 0; round < 5; round += 1) {
       await engine.executeToolsWithHooks(
@@ -529,5 +532,101 @@ describe('Browser capacity across tool batches', () => {
     } finally {
       acquire.mockRestore();
     }
+  });
+});
+
+describe('read budget through step guard rails and engine preflight', () => {
+  function scenario(name = 'Read') {
+    let output = '';
+    const { ctx, engine, injectSystemMessage } = makeEngine(async () => ({
+      toolCallId: '', success: true, output,
+    }), { priorReads: 0 });
+    const guard = new DoomLoopGuard();
+    let round = 0;
+    async function step(content: string, count = 1, mismatch = false) {
+      output = content;
+      round++;
+      const toolCalls = Array.from({ length: count }, (_, i) => ({
+        id: 'call-' + round + '-' + i, name,
+        arguments: name === 'Grep' ? { pattern: 'query' + round } : { file_path: '/tmp/item-' + round + '-' + i },
+      })) as ToolCall[];
+      const { outcome, toolAction } = await runToolStepGuardRails({
+        ctx, guard, toolCalls, iterations: round, inject: injectSystemMessage,
+        warden: { reviewToolStep: async () => ({ kind: 'none' }) } as never,
+        runTools: async () => {
+          const results = await engine.executeToolsWithHooks(toolCalls);
+          const toolResults = results.map((result, i) => ({
+            ...result, toolCallId: mismatch ? 'unknown' : toolCalls[i].id,
+          }));
+          ctx.messages.push({ role: 'assistant', toolCalls } as never, { role: 'tool', toolResults } as never);
+          return results;
+        },
+      });
+      expect(outcome).toBe('proceed');
+      return toolAction!;
+    }
+    return { step, ctx, notices: () => injectSystemMessage.mock.calls.map(([text]) => String(text)) };
+  }
+
+  it('allows 24 serial Reads with distinct results without soft warnings', async () => {
+    const { step, ctx, notices } = scenario();
+    for (let i = 0; i < 24; i++) {
+      expect((await step('voucher ' + i))[0].success).toBe(true);
+      expect(ctx.control.readLoopSealActive).toBe(false);
+    }
+    expect(notices().join('')).not.toContain('critical-warning');
+  });
+
+  it.each(['Read', 'Grep'])('seals after 15 repeat results despite varying %s arguments', async name => {
+    const { step, ctx, notices } = scenario(name);
+    await step('same');
+    for (let i = 1; i <= 15; i++) {
+      expect((await step('same'))[0].success).toBe(true);
+      expect(ctx.control.readLoopSealActive).toBe(i === 15);
+      expect(notices().join('').includes('critical-warning')).toBe(i >= 5);
+    }
+    expect((await step('blocked'))[0].metadata?.readLoopSeal).toBe(true);
+  });
+
+  it('warns once at 50 and seals at round 60 with fresh content', async () => {
+    const { step, notices } = scenario();
+    for (let i = 1; i <= 60; i++) {
+      expect((await step('page ' + i))[0].success).toBe(i < 60);
+      expect(notices().filter(text => text.includes('budget ends soon'))).toHaveLength(i >= 50 ? 1 : 0);
+    }
+    expect(notices().join('')).toContain('partial subtotal');
+  });
+
+  it('blocks call 120 in parallel rounds', async () => {
+    const { step, ctx } = scenario();
+    for (let i = 1; i <= 12; i++) {
+      const results = await step('page ' + i, 10);
+      expect(results.filter(result => result.success)).toHaveLength(i === 12 ? 9 : 10);
+    }
+    expect(ctx.control.readLoopSealActive).toBe(true);
+  });
+
+  it('reads each scoped knob at check time', async () => {
+    const a = scenario();
+    await runWithHarnessKnobs({ 'readLoop.noveltyRoundLimit': 2 }, async () => {
+      expect((await a.step('first'))[0].success).toBe(true);
+      expect((await a.step('second'))[0].metadata?.readLoopSeal).toBe(true);
+    });
+    const b = scenario();
+    await runWithHarnessKnobs({ 'readLoop.repeatRoundLimit': 1 }, async () => {
+      await b.step('first');
+      b.ctx.antiPatternDetector.markSemanticProgress('test');
+      await b.step('first');
+      expect(b.ctx.control.readLoopSealActive).toBe(false);
+      await b.step('first');
+      expect(b.ctx.control.readLoopSealActive).toBe(true);
+      const missing = scenario();
+      await missing.step('unmatched', 1, true);
+      expect(missing.ctx.control.readLoopSealActive).toBe(true);
+    });
+    const c = scenario();
+    await runWithHarnessKnobs({ 'readLoop.readCallBackstop': 2 }, async () => {
+      expect((await c.step('parallel', 2)).map(result => result.success)).toEqual([true, false]);
+    });
   });
 });
