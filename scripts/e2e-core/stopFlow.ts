@@ -73,6 +73,7 @@ export const f09: FlowDef = {
         // 看到停止键 = 回合已在跑；等页面真有助手正文再点，别在模型刚起步时打断
         const stop = env.page.getByTestId('composer-stop-button');
         await stop.waitFor({ state: 'visible', timeout: 45_000 });
+        // 首轮模型也可能超过一分钟才有输出，沿用第二问的回合时限，仍须看到正文或承诺及委派行。
         await waitFor('助手有可见正文', async () => {
           const card = env.page.getByTestId('permission-card').first();
           if (await card.isVisible().catch(() => false)) await approveCard(env.page);
@@ -105,7 +106,7 @@ export const f09: FlowDef = {
             }
           }
           return false;
-        }, 60_000);
+        }, TURN_TIMEOUT_MS);
       },
     },
     {

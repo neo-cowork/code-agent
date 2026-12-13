@@ -13,6 +13,10 @@ export const INFERENCE_TIMEOUTS = {
   ARTIFACT_COMPACT_RETRY_FIRST_BYTE_MS: 20_000,
   /** 同上：无数据间隔超时 */
   ARTIFACT_COMPACT_RETRY_INACTIVITY_MS: 45_000,
+  /** 前台指挥面（仅轻读与 delegate_task 派发）流式首字节超时 */
+  FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS: 30_000,
+  /** 前台指挥面流式 chunk 间无数据超时（防半截 delegate_task 卡满 120s 预算） */
+  FOREGROUND_COMMAND_CENTER_INACTIVITY_MS: 30_000,
 } as const;
 
 /** MCP 连接超时配置 */
