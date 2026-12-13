@@ -2,6 +2,7 @@
 // Orchestrator Permissions - Permission and approval state
 // ============================================================================
 
+import { getSpawnGuard } from './spawnGuard';
 import { beginWorkflowChildApproval } from './workflowToolApprovals';
 import type { AgentEvent, AppSettings, PermissionRequest, PermissionResponse } from '../../shared/contract';
 import type { PermissionAskResult, PermissionDeliveryOutcome, PermissionDenialSource } from '../../shared/contract/permission';
@@ -530,6 +531,22 @@ export class OrchestratorPermissionIsland {
     }
   }
 
+  // Both close_agent and the member stop button abort the member's own controller.
+  // The island also holds unrelated requests, so never drain it for a member stop.
+  private bindMemberCancellation(request: PermissionRequest, pending: Promise<PermissionAskResult>): Promise<PermissionAskResult> {
+    if (!request.agentId || !request.sessionId) return pending;
+    const member = getSpawnGuard().get(request.agentId, { sessionId: request.sessionId });
+    if (!member) return pending;
+    const signal = member.abortController.signal;
+    const cancel = () => this.cancelPendingRequest(request.id);
+    if (signal.aborted) {
+      cancel();
+      return pending;
+    }
+    signal.addEventListener('abort', cancel, { once: true });
+    return pending.finally(() => signal.removeEventListener('abort', cancel));
+  }
+
   async requestPermission(
     request: OrchestratorPermissionRequest,
   ): Promise<PermissionAskResult> {
@@ -699,7 +716,7 @@ export class OrchestratorPermissionIsland {
     // 视图里按钮发起的审批（outsideAgentTurn）不挡这一轮，不停主轮的卡住时钟。
     const releaseHold = fullRequest.outsideAgentTurn === true ? () => {} : holdStallClock(fullRequest.sessionId);
     let settleWorkflowApproval = () => {};
-    return new Promise<PermissionAskResult>((resolve) => {
+    return this.bindMemberCancellation(fullRequest, new Promise<PermissionAskResult>((resolve) => {
       // 免超时是一个**可撤回**的决定，不是 t=0 那一次问出来就永久生效的结论。
       // 判据既要对空间（这条请求渲染得出卡片吗——见 hasApprovalUi 的入参），也要对时间：
       // companion 通道建链后固定到期、被 prune() 无条件拆除，而没有任何事件回来重判。
@@ -844,7 +861,7 @@ export class OrchestratorPermissionIsland {
         settleMirror('rejected', 'run cancelled');
         throw error;
       }
-    }).finally(() => { settleWorkflowApproval(); releaseHold(); });
+    })).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 
   /**
@@ -861,7 +878,7 @@ export class OrchestratorPermissionIsland {
   ): Promise<PermissionAskResult> {
     const releaseHold = holdStallClock(fullRequest.sessionId);
     let settleWorkflowApproval = () => {};
-    return new Promise<PermissionAskResult>((resolve) => {
+    return this.bindMemberCancellation(fullRequest, new Promise<PermissionAskResult>((resolve) => {
       const unattendedDeadline = deadline === 'unattended';
       const degradeDeadline = deadline === 'degrade';
       const timeoutMs = unattendedDeadline
@@ -952,7 +969,7 @@ export class OrchestratorPermissionIsland {
 
       settleWorkflowApproval = beginWorkflowChildApproval(fullRequest);
       this.onEvent({ type: 'permission_request', data: fullRequest });
-    }).finally(() => { settleWorkflowApproval(); releaseHold(); });
+    })).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 
   private degradeParkedApproval(request: PermissionRequest, repo: PendingApprovalRepository, timeoutMs: number): void {
