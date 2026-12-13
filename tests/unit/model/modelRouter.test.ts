@@ -2460,9 +2460,11 @@ describe('ModelRouter', () => {
         expect(loggerWarnMock).toHaveBeenCalledWith(expect.stringContaining('category=rate_limit'));
       });
 
-      it.each([429, 503])('skips candidate wait on %i Retry-After but propagates primary wait', async statusCode => {
-        const wait = quotaSuspendErrorFor(Object.assign(new Error('busy'), { statusCode, headers: { 'retry-after': '120' } }));
+      async function candidateWait(statusCode: 429 | 503) {
+        const blocker = Object.assign(new Error('busy'), { statusCode, headers: { 'retry-after': '120' } });
+        const wait = quotaSuspendErrorFor(blocker);
         expect(wait?.waitMs).toBe(120000);
+        expect(wait?.failureCategory).toBe(statusCode === 429 ? 'rate_limit' : 'transient_5xx');
         const primary = vi.fn().mockRejectedValueOnce(wait).mockRejectedValueOnce(new Error('503 Service Unavailable'));
         const second = vi.fn().mockRejectedValueOnce(wait);
         const third = vi.fn().mockResolvedValueOnce({ type: 'text', content: 'third' });
@@ -2472,6 +2474,22 @@ describe('ModelRouter', () => {
         const run = () => router.inference([{ role: 'user', content: 'Summarize notes.txt' }], [], adaptiveXiaomiConfig);
         await expect(run()).rejects.toBe(wait);
         expect(second).not.toHaveBeenCalled();
+        return { run, blocker, second, third };
+      }
+
+      it('blocks candidate 429 Retry-After after primary 503 and preserves primary wait', async () => {
+        const { run, blocker, second, third } = await candidateWait(429);
+        const outcome = await run().catch(error => error);
+        expect(second).toHaveBeenCalledTimes(1);
+        expect(third).toHaveBeenCalledTimes(0);
+        expect(outcome).toBe(blocker);
+        expect(loggerWarnMock).toHaveBeenCalledWith(expect.stringMatching(
+          /Cross-provider fallback refused .*consent_required.*zhipu\/.*category=rate_limit/,
+        ));
+      });
+
+      it('skips candidate 503 Retry-After after primary 503 and preserves primary wait', async () => {
+        const { run, second, third } = await candidateWait(503);
         await expect(run()).resolves.toMatchObject({ content: 'third' });
         expect(second).toHaveBeenCalledTimes(1);
         expect(third).toHaveBeenCalledTimes(1);

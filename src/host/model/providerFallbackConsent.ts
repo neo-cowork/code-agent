@@ -27,12 +27,13 @@ export function isBareProviderRateLimit(error: unknown): boolean {
 }
 
 // ADR-090 applies to the provider that just failed, including intermediate candidates.
-export function assertCrossProviderFallbackAllowed(error: unknown, failed: ProviderFallbackTarget): void {
-  // Primary waits are propagated by both entry points. A candidate's wait only skips that candidate.
-  if (isQuotaWaitSuspendError(error)) return;
-  const category = failureCategory(error);
+export function assertCrossProviderFallbackAllowed(failure: unknown, failed: ProviderFallbackTarget): void {
+  // Both entry points propagate primary waits before this guard. Never park on a candidate's timer.
+  const wait = isQuotaWaitSuspendError(failure) ? failure : undefined;
+  const error = wait ? wait.cause : failure;
+  const category = wait?.failureCategory ?? failureCategory(error);
   const blocker = classifyModelEnvBlockerClass(error)
-    ?? (category === 'quota' ? 'quota_exhausted' : category === 'rate_limit' ? 'rate_limit' : null);
+    ?? (category === 'quota' || category === 'billing' ? 'quota_exhausted' : category === 'rate_limit' ? 'rate_limit' : null);
   if (!blocker) return;
 
   if (error && typeof error === 'object') refusedProviders.set(error, failed.provider);
