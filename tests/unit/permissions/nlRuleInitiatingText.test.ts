@@ -75,6 +75,14 @@ describe('resolveRunInitiatingText：按来源定值', () => {
 });
 
 describe('stampInputProvenance：消息元数据里的来源', () => {
+  it('automation metadata suppresses initiating words even with a declaration', () => {
+    const automation = {
+      automationId: 'weekly', automationType: 'cron', event: 'stage_ready', sourceSessionId: SESSION,
+    } as const;
+    expect(resolveRunInitiatingText(PHRASE, stampInputProvenance(undefined, { automation }))).toBeUndefined();
+    expect(stamp({ mode: 'normal', initiatingUserText: PHRASE }, { automation })?.initiatingUserText).toBeNull();
+  });
+
   it('IM 通道消息（发言人身份无从核实）→ 强制没有发起话，声明也不认', () => {
     const channel = { platform: 'feishu', accountId: 'a', chatId: 'c' };
     expect(stamp({ mode: 'normal' }, { channel })?.initiatingUserText).toBeNull();

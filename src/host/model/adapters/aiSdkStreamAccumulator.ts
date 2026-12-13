@@ -9,11 +9,19 @@ import { logger } from './aiSdkFetch';
 import { isAnthropicCompactionMetadata } from './aiSdkVendorCompat';
 import type { AiSdkPromptShape } from './aiSdkPromptBuilder';
 
-export function safeParse(json: string): Record<string, unknown> {
+export function safeParse(json: string, mode: 'history' | 'stream' = 'history'): Record<string, unknown> {
   try {
     const v: unknown = JSON.parse(json || '{}');
     return typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {};
   } catch {
+    // Never repair partial streamed input: even an empty object can execute a no-arg tool.
+    if (mode === 'stream') {
+      return {
+        __parseError: true,
+        __errorMessage: 'Invalid JSON in streamed tool arguments',
+        __rawArguments: json.slice(0, 1000),
+      };
+    }
     return {};
   }
 }
@@ -251,7 +259,7 @@ export function buildStreamResponse(acc: StreamAccumulator, config: ModelConfig)
       id: t.id,
       name: t.name,
       // 权威 input（已解析对象）优先；provider 未在 tool-call 给 input 时回落解析累积的 argsText。
-      ...extractToolCallMeta(t.input ?? safeParse(t.argsText), t.name),
+      ...extractToolCallMeta(t.input ?? safeParse(t.argsText, 'stream'), t.name),
     }));
 
   logger.debug('inferenceViaAiSdk done', {
