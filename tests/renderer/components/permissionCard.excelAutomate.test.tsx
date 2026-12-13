@@ -231,6 +231,22 @@ describe('ExcelAutomate 审批卡', () => {
     }
   });
 
+  it('explain 读取工作区外的当前附件时，展开审批卡仍以工作簿名询问，不露原始动作', () => {
+    const req = excelReadRequest(
+      { action: 'list_sheets', file_path: CONTRACT_EXTERNAL },
+      'file.external_read',
+    );
+    const zhOut = renderExpanded('zh', req);
+    const enOut = renderExpanded('en', req);
+    expect(zhOut).toContain('允许 Neo 读取 13-装修工程合同.xlsx 吗？');
+    expect(enOut).toContain('Let Neo read 13-装修工程合同.xlsx?');
+    for (const out of [zhOut, enOut]) {
+      for (const raw of ['ExcelAutomate', 'automate', 'list_sheets', '操作:', '详情:', 'Action:', 'Details:', 'action:', 'file_path:']) {
+        expect(out).not.toContain(raw);
+      }
+    }
+  });
+
   it('只读动作缺少路径时：中文紧贴回退词，英文使用 the open workbook', () => {
     const req = excelReadRequest({ action: 'read' }, 'file.project_read');
     const zhOut = renderExpanded('zh', req);

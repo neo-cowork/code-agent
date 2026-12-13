@@ -189,6 +189,16 @@ describe('用户 ask 规则覆盖非 Bash 工具', () => {
     expect(requests).toHaveLength(0);
   });
 
+  it('records skill preapproval for Write without a confirmation policy', async () => {
+    loggerMock.debug.mockClear();
+    const result = await makeExecutor(false).execute('Write', {
+      file_path: path.join(dir, 'control.txt'), content: MARKER,
+    }, { sessionId: 'control-write', preApprovedTools: new Set(['Write']) });
+    expect(loggerMock.debug).toHaveBeenCalledWith(expect.stringContaining('pre-approved'), { toolName: 'Write' });
+    expect(requests).toHaveLength(0);
+    expect(result.success).toBe(true);
+  });
+
   it('pre-approved Write still asks under tools.always_confirm', async () => {
     const policy = createDefaultPolicy();
     policy.tools.always_confirm = ['Write'];
@@ -201,7 +211,8 @@ describe('用户 ask 规则覆盖非 Bash 工具', () => {
         file_path: path.join(dir, 'policy.txt'), content: MARKER,
       }, { sessionId: 'policy-write', preApprovedTools: new Set(['Write']) });
       expect(check).toHaveReturnedWith(true);
-      expect(loggerMock.debug).toHaveBeenCalledWith(expect.stringContaining('pre-approved'), { toolName: 'Write' });
+      expect(requests[0]?.forceConfirm).toBe(true);
+      expect(loggerMock.debug).not.toHaveBeenCalledWith(expect.stringContaining('pre-approved'), { toolName: 'Write' });
       expect(requests.map(request => request.tool)).toEqual(['Write']);
       expect(result.success).toBe(false);
     } finally {

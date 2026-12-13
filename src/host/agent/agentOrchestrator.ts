@@ -170,7 +170,10 @@ export class AgentOrchestrator {
     this.planningService = config.planningService;
 
     this.toolExecutor = new ToolExecutor({
-      requestPermission: this.permissions.requestPermission.bind(this.permissions),
+      forcePermissionHandler: config.forcePermissionHandler,
+      requestPermission: config.forcePermissionHandler
+        ? (request) => this.permissions.requestPermission({ ...request, forceConfirm: true, forceConfirmBoundaryOnly: false })
+        : this.permissions.requestPermission.bind(this.permissions),
       workingDirectory: this.workingDirectory,
       ledgerOrigin: 'desktop',
       ...(config.backgroundTaskId && config.questionTaskName
@@ -1007,7 +1010,7 @@ export class AgentOrchestrator {
       beginRunPolicy(nativeRunId, sessionId, delegatedContext ?? {
         roleId: routedRole?.id,
         initiatingText: resolveRunInitiatingText(content, options),
-        ...(options?.cronPreapprovedRuleIds && { cronPreapprovedRuleIds: options.cronPreapprovedRuleIds }),
+        ...(options?.cronPreapprovedRuleIds && { cronPreapprovedRuleIds: options.cronPreapprovedRuleIds }), ...(options?.cronReviewedRuleIds && { cronReviewedRuleIds: options.cronReviewedRuleIds }),
       }, this.backgroundTaskId || delegatedContext ? undefined : readChannelOverflowTurn(options));
       const runSession = sessionId ? await getSessionManager().getSession(sessionId) : undefined;
       if (sessionId) registerRunGrantScopeForTurn({ sessionId, runId: nativeRunId, parentRunId: options?.parentRunId, messages: this.messageHistory.getMessagesForRun(), options, sessionOriginKind: runSession?.origin?.kind });

@@ -1,3 +1,5 @@
+import { zh } from '../i18n/zh';
+
 interface McpRecoverySource {
   id?: string;
   label?: string;
@@ -51,14 +53,12 @@ function isTavilyMcpServer(source: Pick<McpRecoverySource, 'id' | 'label'>): boo
   return /\btavily\b/i.test([source.id, source.label].filter(Boolean).join(' '));
 }
 
-export function getMcpAuthenticationRecoveryMessage(source: McpRecoverySource): string {
-  const name = source.label || source.id || '这个 MCP';
-
-  if (isTavilyMcpServer(source)) {
-    return `${name} 的 MCP 授权已失效。请重新授权 Tavily MCP，或先禁用这个 MCP；禁用后内置搜索仍会使用共享搜索 key。`;
-  }
-
-  return `${name} 的 MCP 授权已失效。请重新授权这个 MCP，或先禁用它；禁用后它不会进入本轮工具范围。`;
+export function getMcpAuthenticationRecoveryMessage(
+  source: McpRecoverySource,
+  copy = zh.capabilitySheet.quick,
+): string {
+  const message = isTavilyMcpServer(source) ? copy.tavily : copy.expired;
+  return message.replace('{name}', source.label || source.id || copy.service);
 }
 
 export function getMcpAuthenticationRecoveryShortHint(source: McpRecoverySource): string {

@@ -25,7 +25,10 @@ param(
   [string]$EdgeDriverPath = '',
 
   [Parameter(Mandatory = $false)]
-  [string]$WebView2VersionOverride = ''
+  [string]$WebView2VersionOverride = '',
+
+  [Parameter(Mandatory = $false)]
+  [string]$LoopbackStubUrl = ''
 )
 
 Set-StrictMode -Version Latest
@@ -239,6 +242,12 @@ public static class NeoWin32Gui {
   public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")]
   public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")]
+  public static extern bool IsWindow(IntPtr hWnd);
+  [DllImport("user32.dll")]
+  public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")]
+  public static extern bool IsIconic(IntPtr hWnd);
 }
 "@
   [void][NeoWin32Gui]::SetProcessDPIAware()
@@ -260,6 +269,14 @@ $tasklistExitCode = $null
 $resolvedDriverVerStr = $null
 $appVersionStr = $null
 $osVersionStr = [System.Environment]::OSVersion.VersionString
+$residentDaemonProcess = $null
+$tasklistAfterStopExitCode = $null
+$residentExtraPayload = $null
+$harnessCleanupState = [ordered]@{
+  killedAppProcess    = $false
+  killedDaemonProcess = $false
+  removedDaemonPid    = $false
+}
 
 function Get-NativeWindowObservation {
   param([string]$Label)
@@ -306,12 +323,14 @@ function Get-NativeWindowObservation {
           $sub = $ownedDialogs.Item($j)
           $subName = [string]$sub.Current.Name
           $subClass = [string]$sub.Current.ClassName
-          $subIsPrint = ($subClass -eq '#32770') -or ($subName -match '(?i)(^print$|^打印$|print dialog|microsoft print)')
+          $isNeoQuitDialog = ($subClass -eq '#32770') -and ($subName -in @('确定要退出 Agent Neo 吗？', 'Quit Agent Neo?'))
+          $subIsPrint = ((-not $isNeoQuitDialog) -and ($subClass -eq '#32770')) -or ($subName -match '(?i)(^print$|^打印$|print dialog|microsoft print)')
           if ($subIsPrint) { $printDetected = $true }
           $observed.Add([ordered]@{
             name        = $subName
             className   = $subClass
             processId   = [int]$sub.Current.ProcessId
+            handle      = [long]$sub.Current.NativeWindowHandle
             controlType = 'ControlType.Window(Owned)'
             isPrint     = $subIsPrint
           })
@@ -418,9 +437,12 @@ function Focus-AppWindow {
 }
 
 function Send-AppKeys {
-  param([string]$Keys)
+  param(
+    [string]$Keys,
+    [IntPtr]$ExpectedWindowHandle = [IntPtr]::Zero
+  )
   $appProcess.Refresh()
-  $expected = $appProcess.MainWindowHandle
+  $expected = if ($ExpectedWindowHandle -ne [IntPtr]::Zero) { $ExpectedWindowHandle } else { $appProcess.MainWindowHandle }
   $actual = [NeoWin32Gui]::GetForegroundWindow()
   if ($expected -eq [IntPtr]::Zero -or $actual -ne $expected) {
     throw "Refusing to send keys: foreground window $actual is not the launched Neo window $expected"
@@ -470,6 +492,10 @@ try {
 
   $failureStage = 'gui-preflight'
   Initialize-GuiAutomation
+  if ($Scenario -in @('resident-host-quit-cim-baseline', 'resident-host-attach-lifecycle')) {
+    . (Join-Path $scriptRoot 'invoke-windows-resident-host-scenarios.ps1')
+    $residentExtraPayload = Invoke-ResidentHostScenario
+  } else {
   $debugPort = Get-FreeLoopbackPort
   $driverPort = Get-FreeLoopbackPort
 
@@ -787,6 +813,7 @@ try {
     $errorCode = 'STEP_3_ASSERTION_FAILED'
     throw "Step $($step3Spec.id) failed: dom=$($dom3 | ConvertTo-Json -Compress) nativePrint=$($native3.printDialogDetected)"
   }
+  }
 
   $failureStage = $null
   $errorCode = $null
@@ -817,9 +844,11 @@ try {
   }
 
   try {
-    $tlOut = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
-    $tasklistExitCode = $LASTEXITCODE
-    Write-Utf8NoBom -Path $tasklistOutPath -Content $tlOut
+    if ($null -eq $tasklistExitCode -or -not (Test-Path -LiteralPath $tasklistOutPath)) {
+      $tlOut = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
+      $tasklistExitCode = $LASTEXITCODE
+      Write-Utf8NoBom -Path $tasklistOutPath -Content $tlOut
+    }
     if ($tasklistExitCode -ne 0) {
       throw "tasklist.exe exited with status $tasklistExitCode"
     }
@@ -861,8 +890,15 @@ try {
     } catch {}
   }
   if ($appProcess -and -not $appProcess.HasExited) {
+    $harnessCleanupState.killedAppProcess = $true
     try {
       & taskkill.exe /PID $appProcess.Id /T /F 2>&1 | Out-Null
+    } catch {}
+  }
+  if ($residentDaemonProcess -and -not $residentDaemonProcess.HasExited) {
+    $harnessCleanupState.killedDaemonProcess = $true
+    try {
+      & taskkill.exe /PID $residentDaemonProcess.Id /T /F 2>&1 | Out-Null
     } catch {}
   }
 
@@ -907,7 +943,22 @@ try {
     }
     completedAt        = [DateTime]::UtcNow.ToString('o')
   }
-  $resultJson = ($resultPayload | ConvertTo-Json -Depth 10)
+  if ($null -ne $residentExtraPayload) {
+    foreach ($entryKey in $residentExtraPayload.Keys) {
+      if ($entryKey -eq 'extraArtifacts') {
+        foreach ($artKey in $residentExtraPayload.extraArtifacts.Keys) {
+          $resultPayload.artifacts[$artKey] = $residentExtraPayload.extraArtifacts[$artKey]
+        }
+      } else {
+        $resultPayload[$entryKey] = $residentExtraPayload[$entryKey]
+      }
+    }
+    $resultPayload['harnessCleanup'] = $harnessCleanupState
+    if ($null -ne $tasklistAfterStopExitCode) {
+      $resultPayload.artifacts['tasklistAfterStopExitCode'] = $tasklistAfterStopExitCode
+    }
+  }
+  $resultJson = ($resultPayload | ConvertTo-Json -Depth 12)
   Write-Utf8NoBom -Path $resultJsonPath -Content "$resultJson`n"
 }
 

@@ -510,6 +510,8 @@ class WriteHandler implements ToolHandler<Record<string, unknown>, string> {
       const newDigest = computeContentDigest(content);
       if (fileReadTracker.getReadRecord(resolvedPath, actorId)) {
         fileReadTracker.updateAfterEdit(resolvedPath, newStats.mtimeMs, newStats.size, newDigest, actorId);
+      } else {
+        fileReadTracker.recordRead(resolvedPath, newStats.mtimeMs, newStats.size, { digest: newDigest, actorId });
       }
       const action = existed ? 'Updated' : 'Created';
 
