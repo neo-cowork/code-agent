@@ -245,6 +245,13 @@ function toTranscriptMessage(message: Message): SurvivorManifestMessage {
   };
 }
 
+function findLatestUserIndex(messages: readonly Message[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') return index;
+  }
+  return -1;
+}
+
 function splitMessages(
   messages: Message[],
   anchorMessageId: string | undefined,
@@ -254,40 +261,46 @@ function splitMessages(
     ? messages.findIndex((message) => message.id === anchorMessageId)
     : -1;
   const hasExplicitAnchor = explicitAnchorIndex > 0;
-  let boundary: number;
-
-  if (hasExplicitAnchor) {
-    boundary = explicitAnchorIndex;
-  } else {
-    const preservedCount = Math.min(
-      preserveRecentCount,
-      Math.max(1, messages.length - 2),
-    );
-    boundary = Math.max(1, messages.length - preservedCount);
-
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (messages[index].role === 'user') {
-        boundary = Math.min(boundary, index);
-        break;
-      }
-    }
-  }
-
   const toolCallIndexes = new Map<string, number>();
   const toolResultIndexes = new Map<string, number>();
   messages.forEach((message, index) => {
     message.toolCalls?.forEach((call) => toolCallIndexes.set(call.id, index));
     message.toolResults?.forEach((result) => toolResultIndexes.set(result.toolCallId, index));
   });
-
+  const toolCalls = Array.from(toolCallIndexes.entries());
   // Walk calls from newest to oldest so every boundary reduction is visible to
   // earlier call/result pairs in the same pass.
-  const toolCalls = Array.from(toolCallIndexes.entries());
-  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
-    const [toolCallId, callIndex] = toolCalls[index];
-    const resultIndex = toolResultIndexes.get(toolCallId);
-    if (resultIndex === undefined || (callIndex < boundary && boundary <= resultIndex)) {
-      boundary = Math.min(boundary, callIndex);
+  const keepToolPairsTogether = (start: number): number => {
+    let next = start;
+    for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+      const [toolCallId, callIndex] = toolCalls[index];
+      const resultIndex = toolResultIndexes.get(toolCallId);
+      if (resultIndex === undefined || (callIndex < next && next <= resultIndex)) {
+        next = Math.min(next, callIndex);
+      }
+    }
+    return next;
+  };
+
+  let boundary: number;
+  if (hasExplicitAnchor) {
+    boundary = keepToolPairsTogether(explicitAnchorIndex);
+  } else {
+    const preservedCount = Math.min(
+      preserveRecentCount,
+      Math.max(1, messages.length - 2),
+    );
+    const recentBoundary = Math.max(1, messages.length - preservedCount);
+    const latestUserIndex = findLatestUserIndex(messages);
+    boundary = keepToolPairsTogether(
+      latestUserIndex >= 0 ? Math.min(recentBoundary, latestUserIndex) : recentBoundary,
+    );
+    // 一条指令连跑几十轮时，最后一条 user 就在开头，按它切永远切不出可压缩段
+    // （12-12 重放：18 轮 no_safe_compaction_span，上下文涨到超时）。这时越过它按
+    // 最近 N 条切，提交时由 compactionSurvivors 把这条指令原文放回摘要之后。
+    if (boundary < 2 && latestUserIndex >= 0) {
+      const crossed = keepToolPairsTogether(recentBoundary);
+      if (crossed - latestUserIndex - 1 >= 2) boundary = crossed;
     }
   }
 

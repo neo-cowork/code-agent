@@ -143,6 +143,34 @@ describe('scheduled task confirmation', () => {
     expect(mocks.toast.success).toHaveBeenCalledTimes(1);
   });
 
+  it('drops model handoff metadata and unlisted fields before schedule creation', async () => {
+    const metadata = { handoffPrompt: 'X', nextStage: { prompt: 'X' } };
+    mocks.generateFromPrompt.mockResolvedValueOnce({ ...generatedDraft, metadata, extra: 'X' });
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => { await result.current.runScheduleCreation('daily mail'); });
+    const input = result.current.pendingScheduleDraft!.input;
+    expect(input).not.toHaveProperty('metadata');
+    expect(input).not.toHaveProperty('extra');
+    await act(async () => { await result.current.confirmScheduleCreation(); });
+    const [created] = mocks.createJob.mock.calls[0];
+    expect(created).not.toHaveProperty('extra');
+    expect(created.metadata).toEqual({
+      sourceSessionId: 'session-1', createdVia: 'slash_schedule', originalDescription: 'daily mail',
+    });
+  });
+
+  it('keeps only the composer handoff even if pending input contains metadata', async () => {
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => {
+      await result.current.runScheduleCreation('daily mail', { handoffPrompt: 'review' });
+    });
+    result.current.pendingScheduleDraft!.input.metadata = { extra: 'X' };
+    await act(async () => { await result.current.confirmScheduleCreation(); });
+    const [created] = mocks.createJob.mock.calls[0];
+    expect(created.metadata).not.toHaveProperty('extra');
+    expect(created.metadata).toMatchObject({ handoffPrompt: 'review', nextStage: { prompt: 'review' } });
+  });
+
   it('one createJob leaves exactly one created notice: the host broadcast copy (FB-327 dedupe)', async () => {
     // 真实链路（FB-327）：host 在 createJob 内部落库并广播 created 通知（含下次运行），
     // App.tsx 的 SESSION_AUTOMATION_MESSAGE 监听器按 id 去重后 addMessage；

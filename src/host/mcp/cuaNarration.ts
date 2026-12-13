@@ -46,6 +46,14 @@ const windowSecureField = new Map<string, SecureFieldSignal>();
  * 只给带 AX action 的节点编号，未索引的 `- AXSecureTextField "Password"` 不在元素缓存里）。
  */
 const SECURE_FIELD_ROLE = /^axsecuretextfield$/i;
+/**
+ * 0.14.2 format_node_line 在 role 之后依次可能出现：引号 title、`= "value"`、括号 label。字段有值时
+ * value 夹在 role 与括号 label 之间（真机：`[2] AXTextField = "…" (密码)`，原生密码框有内容时 value
+ * 是一串掩码字符）。label 取 title，没有再取括号 label；value 不取（可能是用户键入的内容）。
+ */
+const ROW_TAIL = String.raw`(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"(?:[^"\\]|\\.)*")?(?:\s+\(([^)]*)\))?`;
+const INDEXED_ROW = new RegExp(String.raw`\[(\d+)\]\s+(AX\w+)` + ROW_TAIL);
+const ANY_ROW = new RegExp(String.raw`^\s*-\s*(?:\[\d+\]\s+)?(AX\w+)` + ROW_TAIL);
 /** MCP 输出被 truncateMcpOutput 截断时追加的尾标（mcpToolRegistry TRUNCATION_NOTICE）。 */
 const OUTPUT_TRUNCATED_MARKER = '[Output truncated:';
 
@@ -87,13 +95,13 @@ function rememberApp(pid: unknown, name?: unknown, bundleId?: unknown): void {
  *   - [5] AXButton (7) [id=Seven actions=[press]]      ← 括号 label
  *   - [30] AXMenuItem "About This Mac" [id=...]         ← 引号 label
  *   - [217] AXButton [actions=[press]]                  ← 无 label
+ *   - [2] AXTextField = "…" (密码) [actions=[...]]      ← 有值时 value 在前，label 仍取括号
  * 非 actionable 节点（无 [N]）跳过。
  */
 function parseTreeMarkdown(markdown: string): Map<number, AxElement> {
   const map = new Map<number, AxElement>();
-  const lineRe = /\[(\d+)\]\s+(AX\w+)(?:\s+\(([^)]*)\)|\s+"([^"]*)")?/;
   for (const rawLine of markdown.split('\n')) {
-    const m = rawLine.match(lineRe);
+    const m = rawLine.match(INDEXED_ROW);
     if (!m) continue;
     const index = Number(m[1]);
     if (!Number.isInteger(index)) continue;
@@ -110,9 +118,8 @@ function parseTreeMarkdown(markdown: string): Map<number, AxElement> {
  * `  - AXSecureTextField "密码"`（括号 label 同 parseTreeMarkdown 口径）。
  */
 function scanSecureField(markdown: string): { secure: true; label?: string } | { secure: false } | null {
-  const lineRe = /^\s*-\s*(?:\[\d+\]\s+)?(AX\w+)(?:\s+\(([^)]*)\)|\s+"([^"]*)")?/;
   for (const rawLine of markdown.split('\n')) {
-    const m = rawLine.match(lineRe);
+    const m = rawLine.match(ANY_ROW);
     if (!m || !SECURE_FIELD_ROLE.test(m[1])) continue;
     const label = (m[2] ?? m[3] ?? '').trim();
     return { secure: true, ...(label ? { label } : {}) };
@@ -248,6 +255,23 @@ export function readCuaWindowSecureField(
 /** 可被点击的角色（索引行 = 带 AX action；这里再剔除输入框/静态文本等不会被「点下去就办事」的角色）。 */
 const CLICKABLE_ROLE = /^ax(button|link|menuitem|menubutton|popupbutton|checkbox|radiobutton|cell|row|toolbarbutton)$/i;
 
+/** 文本输入框角色（驱动 0.14.2 把原生密码框 NSSecureTextField 也报成 AXTextField）。 */
+const TEXT_INPUT_ROLE = /^ax(textfield|securetextfield|textarea|combobox)$/i;
+
+/** 目标窗口的元素缓存：pid+window_id 都在时只看该窗口；只带 pid 时并集该 pid 的所有缓存窗口。 */
+function cachedWindowElements(args: { pid?: unknown; window_id?: unknown }): Array<Map<number, AxElement>> {
+  if (typeof args.pid !== 'number') return [];
+  if (typeof args.window_id === 'number') {
+    const hit = windowElements.get(`${args.pid}:${args.window_id}`);
+    return hit ? [hit] : [];
+  }
+  const windows: Array<Map<number, AxElement>> = [];
+  for (const [key, value] of windowElements) {
+    if (key.startsWith(`${args.pid}:`)) windows.push(value);
+  }
+  return windows;
+}
+
 /**
  * 点击类敏感判定的只读查找（ADR-088 二期）：目标元素的 role/label（需 element_index），
  * 以及目标窗口最新快照里带 label 的可点击行（像素点击的窗口级兜底用）。
@@ -257,16 +281,7 @@ const CLICKABLE_ROLE = /^ax(button|link|menuitem|menubutton|popupbutton|checkbox
 export function readCuaClickTargets(
   args: { pid?: unknown; window_id?: unknown; element_index?: unknown },
 ): { target?: { role: string; label?: string }; clickables: Array<{ role: string; label: string }> } | null {
-  if (typeof args.pid !== 'number') return null;
-  const windows: Array<Map<number, AxElement>> = [];
-  if (typeof args.window_id === 'number') {
-    const hit = windowElements.get(`${args.pid}:${args.window_id}`);
-    if (hit) windows.push(hit);
-  } else {
-    for (const [key, value] of windowElements) {
-      if (key.startsWith(`${args.pid}:`)) windows.push(value);
-    }
-  }
+  const windows = cachedWindowElements(args);
   if (windows.length === 0) return null;
   const idx = args.element_index;
   const target = typeof idx === 'number' && windows.length === 1 ? windows[0].get(idx) : undefined;
@@ -277,6 +292,25 @@ export function readCuaClickTargets(
     }
   }
   return { ...(target ? { target } : {}), clickables };
+}
+
+/**
+ * 隐式目标输入的窗口级只读查找（ADR-088 二期输入类）：目标窗口最新快照里带 label 的文本输入框。
+ * 不带 element_index 的按键 / 粘贴 / 输入落在 pid 当前焦点，驱动 0.14.2 既不报焦点也不报 subrole，
+ * 落点框不可知，只能看窗口里有哪些输入框。返回 null = 没有任何缓存快照（无信号）。
+ */
+export function readCuaInputFields(
+  args: { pid?: unknown; window_id?: unknown },
+): Array<{ role: string; label: string }> | null {
+  const windows = cachedWindowElements(args);
+  if (windows.length === 0) return null;
+  const inputs: Array<{ role: string; label: string }> = [];
+  for (const elements of windows) {
+    for (const el of elements.values()) {
+      if (el.label && TEXT_INPUT_ROLE.test(el.role)) inputs.push({ role: el.role, label: el.label });
+    }
+  }
+  return inputs;
 }
 
 function lookupElement(args: Record<string, unknown>): AxElement | undefined {

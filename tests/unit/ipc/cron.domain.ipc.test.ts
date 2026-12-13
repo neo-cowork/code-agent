@@ -108,6 +108,25 @@ describe('attended schedule drafts through the cron IPC route', () => {
     expect(await call('getScheduleDraftRequest', { sessionId })).toEqual({ success: true, data: null });
   });
 
+  const metadata = { sourceSessionId: sessionId, handoffPrompt: 'X', nextStage: { prompt: 'X' } };
+
+  it('strips both handoff fields from a tool draft at createJob', async () => {
+    const { ref } = register();
+    await call('ackScheduleDraft', { ...ref, status: 'prepared', draft: input });
+    await call('ackScheduleDraft', { ...ref, status: 'shown' });
+    h.service.createJob.mockImplementationOnce(async job => ({ id: 'j1', ...(job as object) }));
+    const response = await call('createJob', { ...input, metadata, scheduleDraftRequest: ref });
+    expect(response).toEqual({
+      success: true, data: { id: 'j1', ...input, metadata: { sourceSessionId: sessionId } },
+    });
+  });
+
+  it('preserves a composer handoff without a draft request', async () => {
+    const job = { ...input, metadata: { sourceSessionId: sessionId, handoffPrompt: 'X', nextStage: { prompt: 'X' } } };
+    expect(await call('createJob', job)).toMatchObject({ success: true });
+    expect(h.service.createJob).toHaveBeenCalledExactlyOnceWith({ ...input, metadata });
+  });
+
   it('rejects a missing or inaccessible session and invalidates a discarded draft', async () => {
     const { ref, result } = register();
     h.getSession.mockResolvedValueOnce(null);
