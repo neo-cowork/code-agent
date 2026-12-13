@@ -800,7 +800,7 @@ describe('delegation receipt — cancelled retry and details', () => {
     if (!presentation) throw new Error('Expected a delegation presentation');
     const view = render(<>
       <DelegationHeader presentation={presentation} />
-      <DelegationReceipt presentation={presentation} superseded />
+      <DelegationReceipt presentation={presentation} />
     </>);
 
     expect(view.getByTestId('delegation-headline').textContent).toBe(`${title} · 已取消`);
