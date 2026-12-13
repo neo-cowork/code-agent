@@ -6,7 +6,6 @@ import { getUserConfigDir } from '../../config/configPaths';
 import type { ToolCall, ToolResult } from '../../../shared/contract';
 import { ARTIFACT_REPAIR_MAX_ATTEMPTS, formatArtifactRepairProgress } from '../../../shared/constants/repair';
 import { GAME_VALIDATION_TIMEOUTS } from '../../../shared/constants/game';
-import { fileReadTracker } from '../../tools/fileReadTracker';
 import { createLogger } from '../../services/infra/logger';
 import { runReviewGate } from '../goalReviewGate';
 import { runVerifyGate } from '../goalVerifyGate';
@@ -28,7 +27,7 @@ import {
   getArtifactValidationFailureMap,
   getModifiedFilePath,
   isAppendTool,
-  refreshArtifactRepairReadStateAfterRollback,
+  refreshArtifactRepairReadState,
   restoreArtifactRepairRollbackSnapshot,
   shouldKeepImprovedFailedArtifactPatch,
   decideArtifactRepairStrategy,
@@ -177,15 +176,10 @@ export async function handleModifiedArtifactValidation({
         writeFileSync(absolutePath, postPatchContent, 'utf-8');
         rollbackApplied = false;
         rollbackRepairSpec = null;
-        await fileReadTracker.recordReadWithStats(absolutePath);
-      } else if (rollbackApplied) {
-        await refreshArtifactRepairReadStateAfterRollback(artifactRepairRollbackSnapshot, absolutePath);
-      } else {
-        // Repair mode may intentionally spend the target read budget because
-        // the failed write content is already in conversation context. Keep
-        // Edit's fileReadTracker safety state in sync with that decision.
-        await fileReadTracker.recordReadWithStats(absolutePath);
       }
+      await refreshArtifactRepairReadState(
+        ctx, toolCall, absolutePath, rollbackApplied ? artifactRepairRollbackSnapshot : null,
+      );
       const repairSpecBlock = formatArtifactRepairSpecForPrompt(repairSpec);
       const currentIssueCodes = repairSpec.issues
         .map((issue) => issue.code)

@@ -3,7 +3,7 @@
 //
 // 旧版: src/host/tools/file/multiEdit.ts (registered as 'Edit')
 // 复刻所有 legacy 行为：
-// - file_path 必须先 Read（fileReadTracker）— 除非 force=true
+// - 当前代理必须先 Read 或 Write 该文件（fileReadTracker）— 除非 force=true
 // - external modification 检测
 // - smart quote 标准化匹配
 // - 资源锁（exclusive）

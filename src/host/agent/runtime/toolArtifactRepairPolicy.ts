@@ -7,6 +7,7 @@ import {
 } from '../../../shared/constants/repair';
 import { GOAL_MODE } from '../../../shared/constants/agent';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { readFile } from 'fs/promises';
 import { isAbsolute, resolve } from 'path';
 import { createHash } from 'crypto';
 import type { RuntimeContext } from './runtimeContext';
@@ -18,7 +19,8 @@ import type { validateGameArtifact } from './gameArtifactValidator';
 import type { BrowserVisualSmokeSummary } from './browser/types';
 import { scopeGuardRegistry } from './repair/scopeGuards';
 import { MonotonicityTracker } from './repair/monotonicityTracker';
-import { fileReadTracker } from '../../tools/fileReadTracker';
+import { computeContentDigest, fileReadTracker } from '../../tools/fileReadTracker';
+import { getFileMutationActorId } from '../../tools/modules/file/fileMutationIdentity';
 import { extractReadFilePath } from './toolObservationSanitizers';
 import {
   PLACEHOLDER_EXACT_CONTENT_SOURCE,
@@ -567,11 +569,33 @@ export function restoreArtifactRepairRollbackSnapshot(
   }
 }
 
-export async function refreshArtifactRepairReadStateAfterRollback(
-  snapshot: ArtifactRepairRollbackSnapshot | null,
+export async function refreshArtifactRepairReadState(
+  ctx: RuntimeContext,
+  toolCall: ToolCall,
   absolutePath: string,
+  rollback: ArtifactRepairRollbackSnapshot | null,
 ): Promise<void> {
-  if (snapshot?.filePath !== absolutePath) return;
+  const actorId = getFileMutationActorId(ctx);
+  const prior = actorId ? fileReadTracker.getReadRecord(absolutePath, actorId) : undefined;
+  // Validation can race with external edits. Refresh only content this actor already knows.
+  if (prior?.digest) {
+    const content = await readFile(absolutePath).catch(() => undefined);
+    if (content) {
+      const digest = computeContentDigest(content);
+      const chunk = toolCall.arguments?.content;
+      const expectedDigest = rollback?.filePath === absolutePath
+        ? computeContentDigest(rollback.content)
+        : prior.digest;
+      const ownAppend = isAppendTool(toolCall.name) && typeof chunk === 'string' &&
+        content.subarray(prior.size).equals(Buffer.from(chunk)) &&
+        computeContentDigest(content.subarray(0, prior.size)) === prior.digest;
+      await fileReadTracker.recordReadWithStats(absolutePath, {
+        digest,
+        actorId: digest === expectedDigest || ownAppend ? actorId : undefined,
+      });
+      return;
+    }
+  }
   await fileReadTracker.recordReadWithStats(absolutePath);
 }
 

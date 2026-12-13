@@ -1,4 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { writeModule } from '../../../src/host/tools/modules/file/write';
+import { appendModule } from '../../../src/host/tools/modules/file/append';
+import { editModule } from '../../../src/host/tools/modules/file/multiEdit';
+import { fileReadTracker } from '../../../src/host/tools/fileReadTracker';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
 import {
   getArtifactRepairToolPolicy,
@@ -179,6 +186,45 @@ function persistedToolMessage(id: string, toolResult: ToolResult): Message {
 }
 
 describe('artifactRepairGuard', () => {
+  it.each([false, true])('scopes repair Edit after final Append (external change: %s)', async (external) => {
+    const workingDir = await mkdtemp(join(tmpdir(), 'repair-edit-'));
+    const file = join(workingDir, 'game.html');
+    const ctx = {
+      ...makeLifecycleCtx(), workingDirectory: workingDir, workingDir,
+      sessionId: 'repair-session', agentId: 'writer', abortSignal: new AbortController().signal,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, emit: vi.fn(),
+    };
+    const allow = async () => ({ allow: true as const });
+    try {
+      const writer = await writeModule.createHandler();
+      const append = await appendModule.createHandler();
+      const edit = await editModule.createHandler();
+      const first = { file_path: file, content: '<html>alpha' };
+      const last = { file_path: file, content: '</html>', final: true };
+      expect((await writer.execute(first, ctx, allow)).ok).toBe(true);
+      if (external) await writeFile(file, '<html>other');
+      expect((await append.execute(last, ctx, allow)).ok).toBe(true);
+      gameValidatorState.validateGameArtifact.mockResolvedValue(failingGameValidation());
+      await handleModifiedArtifactValidation({
+        ctx,
+        contextAssembly: { injectSystemMessage: vi.fn() } as never,
+        runFinalizer: { emitTaskProgress: vi.fn() } as never,
+        toolCall: { id: 'final', name: 'Append', arguments: last },
+        normalizedSuccess: true,
+        toolResult: { toolCallId: 'final', success: true, output: 'ok' },
+        artifactRepairRollbackSnapshot: null,
+      });
+      const patch = { file_path: file, edits: [{ old_text: '</html>', new_text: '!</html>' }] };
+      const sibling = await edit.execute(patch, { ...ctx, agentId: 'agent-b' }, allow);
+      expect(sibling).toMatchObject({ ok: false, code: 'NOT_READ' });
+      const result = await edit.execute(patch, ctx, allow);
+      expect(result).toMatchObject(external ? { ok: false, code: 'STALE_FILE' } : { ok: true });
+    } finally {
+      fileReadTracker.removeTracking(file);
+      await rm(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('does not enter repair mode just because an artifact filename contains fixed', () => {
     const ctx = makeRuntimeContext(
       'Create a platformer at /tmp/code-agent/games/generated-platformer-regression-deepseek-fixed.html',
