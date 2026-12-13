@@ -205,6 +205,23 @@ describe('QueuedInputTray', () => {
     expect(onEditingGone.mock.calls).toEqual([['withdrawn']]);
   });
 
+  it('refreshes after a withdrawal even if an earlier list arrived during the action', async () => {
+    items = [input('a')];
+    const onEditingGone = vi.fn();
+    render(<QueuedInputTray sessionId="session-1" revision={0} editingId="a" onEdit={vi.fn()} onEditingGone={onEditingGone} />);
+    const withdraw = await screen.findByText('撤回');
+    const pending = Promise.withResolvers<void>();
+    ipc.invokeDomain.mockImplementationOnce(() => pending.promise);
+    fireEvent.click(withdraw);
+    await act(async () => {
+      ipc.settledHandler?.({ sessionId: 'session-1', id: 'b', status: 'consumed' });
+    });
+    items = [];
+    await act(async () => pending.resolve());
+    expect(screen.queryByTestId('queued-input-tray')).toBeNull();
+    expect(onEditingGone.mock.calls).toEqual([['withdrawn']]);
+  });
+
   it('reports a settled edit even when the list is folded and other rows remain', async () => {
     items = [input('a'), input('b')];
     const onEditingGone = vi.fn();

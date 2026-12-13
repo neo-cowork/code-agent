@@ -34,14 +34,15 @@ export function QueuedInputTray({
   const [collapsed, setCollapsed] = useState(false);
 
   // A list request can finish after a withdrawal, a new edit or a session switch.
-  const edit = useRef({ editingId, onEditingGone });
+  const edit = useRef({ sessionId, editingId, onEditingGone });
   const listRevision = useRef(0);
   useLayoutEffect(() => {
-    edit.current = { editingId, onEditingGone };
-  }, [editingId, onEditingGone]);
+    edit.current = { sessionId, editingId, onEditingGone };
+  }, [sessionId, editingId, onEditingGone]);
   useLayoutEffect(() => () => { listRevision.current++; }, [sessionId]);
 
   const refresh = useCallback(async () => {
+    if (sessionId !== edit.current.sessionId) return;
     if (!sessionId) {
       setItems([]);
       return;
@@ -84,12 +85,12 @@ export function QueuedInputTray({
       edit.current.editingId = null;
       edit.current.onEditingGone?.('withdrawn');
     }
-    const request = ++listRevision.current;
+    listRevision.current++;
     setItems((current) => current.filter((item) => item.id !== id));
     try {
       await ipcService.invokeDomain(IPC_DOMAINS.QUEUED_INPUT, action, { id });
     } finally {
-      if (request === listRevision.current) await refresh();
+      await refresh();
     }
   }, [refresh]);
 
