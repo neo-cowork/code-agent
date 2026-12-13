@@ -186,7 +186,12 @@ function persistedToolMessage(id: string, toolResult: ToolResult): Message {
 }
 
 describe('artifactRepairGuard', () => {
-  it.each([false, true])('scopes repair Edit after final Append (external change: %s)', async (external) => {
+  it.each([
+    { intermediate: false, external: false },
+    { intermediate: false, external: true },
+    { intermediate: true, external: false },
+    { intermediate: true, external: true },
+  ])('scopes repair Edit after final Append (intermediate: $intermediate, external: $external)', async ({ intermediate, external }) => {
     const workingDir = await mkdtemp(join(tmpdir(), 'repair-edit-'));
     const file = join(workingDir, 'game.html');
     const ctx = {
@@ -202,7 +207,11 @@ describe('artifactRepairGuard', () => {
       const first = { file_path: file, content: '<html>alpha' };
       const last = { file_path: file, content: '</html>', final: true };
       expect((await writer.execute(first, ctx, allow)).ok).toBe(true);
-      if (external) await writeFile(file, '<html>other');
+      if (intermediate) {
+        const middle = { file_path: file, content: '<body>café</body>', final: false };
+        expect((await append.execute(middle, ctx, allow)).ok).toBe(true);
+      }
+      if (external) await writeFile(file, intermediate ? '<html>alpha<body>cafe!</body>' : '<html>other');
       expect((await append.execute(last, ctx, allow)).ok).toBe(true);
       gameValidatorState.validateGameArtifact.mockResolvedValue(failingGameValidation());
       await handleModifiedArtifactValidation({
@@ -218,7 +227,9 @@ describe('artifactRepairGuard', () => {
       const sibling = await edit.execute(patch, { ...ctx, agentId: 'agent-b' }, allow);
       expect(sibling).toMatchObject({ ok: false, code: 'NOT_READ' });
       const result = await edit.execute(patch, ctx, allow);
-      expect(result).toMatchObject(external ? { ok: false, code: 'STALE_FILE' } : { ok: true });
+      expect(result, result.ok ? undefined : result.code).toMatchObject(
+        external ? { ok: false, code: 'STALE_FILE' } : { ok: true },
+      );
     } finally {
       fileReadTracker.removeTracking(file);
       await rm(workingDir, { recursive: true, force: true });

@@ -571,7 +571,6 @@ export function restoreArtifactRepairRollbackSnapshot(
 
 export async function refreshArtifactRepairReadState(
   ctx: RuntimeContext,
-  toolCall: ToolCall,
   absolutePath: string,
   rollback: ArtifactRepairRollbackSnapshot | null,
 ): Promise<void> {
@@ -582,16 +581,12 @@ export async function refreshArtifactRepairReadState(
     const content = await readFile(absolutePath).catch(() => undefined);
     if (content) {
       const digest = computeContentDigest(content);
-      const chunk = toolCall.arguments?.content;
       const expectedDigest = rollback?.filePath === absolutePath
         ? computeContentDigest(rollback.content)
         : prior.digest;
-      const ownAppend = isAppendTool(toolCall.name) && typeof chunk === 'string' &&
-        content.subarray(prior.size).equals(Buffer.from(chunk)) &&
-        computeContentDigest(content.subarray(0, prior.size)) === prior.digest;
       await fileReadTracker.recordReadWithStats(absolutePath, {
         digest,
-        actorId: digest === expectedDigest || ownAppend ? actorId : undefined,
+        actorId: digest === expectedDigest ? actorId : undefined,
       });
       return;
     }

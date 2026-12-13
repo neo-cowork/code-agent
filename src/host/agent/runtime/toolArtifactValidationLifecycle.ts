@@ -178,7 +178,7 @@ export async function handleModifiedArtifactValidation({
         rollbackRepairSpec = null;
       }
       await refreshArtifactRepairReadState(
-        ctx, toolCall, absolutePath, rollbackApplied ? artifactRepairRollbackSnapshot : null,
+        ctx, absolutePath, rollbackApplied ? artifactRepairRollbackSnapshot : null,
       );
       const repairSpecBlock = formatArtifactRepairSpecForPrompt(repairSpec);
       const currentIssueCodes = repairSpec.issues
