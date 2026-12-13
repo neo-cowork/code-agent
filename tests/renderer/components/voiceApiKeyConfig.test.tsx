@@ -87,6 +87,15 @@ describe('VoiceApiKeyConfig', () => {
     expect(screen.queryByTestId('voice-live-key-input')).toBeNull();
   });
 
+  it.each(['short', 'example-long-value'])('自定义服务保存后只显示配置状态 (%s)', async (draft) => {
+    render(<VoiceApiKeyConfig configured provider={{ displayName: 'Team Voice', service: 'custom-realtime:custom-team' }} />);
+    fireEvent.click(screen.getByTestId('voice-live-key-change'));
+    fireEvent.change(screen.getByTestId('voice-live-key-input'), { target: { value: draft } });
+    fireEvent.click(screen.getByTestId('voice-live-key-save'));
+    expect((await screen.findByTestId('voice-live-key-masked')).textContent).toBe('已配置');
+    expect(screen.getByTestId('voice-api-key-config').textContent).not.toContain(draft.slice(0, 8));
+  });
+
   it('空串保存 = 清除：先过确认弹窗，确认后写空串清除', async () => {
     render(<VoiceApiKeyConfig />);
 
@@ -137,7 +146,7 @@ describe('VoiceApiKeyConfig', () => {
     expect(description.textContent).toContain('免费额度');
   });
 
-  it('OpenAI profile：说明只谈复用 openai secure-storage 槽，不复用 DashScope 共用文案', async () => {
+  it('OpenAI profile：说明与通用模型共用 OpenAI 密钥，不复用 DashScope 共用文案', async () => {
     render(
       <VoiceApiKeyConfig
         provider={{ displayName: 'OpenAI Realtime', service: 'openai', profile: 'openai' }}
@@ -148,14 +157,15 @@ describe('VoiceApiKeyConfig', () => {
     expect(description.textContent).not.toContain('图片生成');
     expect(description.textContent).not.toContain('口述转写');
     expect(description.textContent).toContain('OpenAI Realtime');
-    expect(description.textContent).toMatch(/secure-storage/i);
+    expect(description.textContent).toContain('安全保存这把密钥');
+    expect(description.textContent).not.toMatch(/secure-storage|密钥槽/i);
     expect(description.textContent).toContain('按实际用量从你的 OpenAI 账户扣费');
-    expect(description.textContent).toContain('和「通用模型」里的 OpenAI 是同一把密钥');
+    expect(description.textContent).toContain('和「通用模型」里的 OpenAI 共用同一把密钥');
     expect(description.textContent).not.toContain('通义千问');
     expect(description.textContent).not.toContain('免费额度');
   });
 
-  it('自定义 profile：说明 Key 按 providerId 隔离、原值不回传', async () => {
+  it('自定义 profile：各服务单独保存密钥，保存后无法查看', async () => {
     render(
       <VoiceApiKeyConfig
         provider={{
@@ -167,8 +177,10 @@ describe('VoiceApiKeyConfig', () => {
     );
     const description = await screen.findByTestId('voice-api-key-description');
     expect(description.textContent).toBe(zh.voice.settings.apiKeyDescriptionCustom);
-    expect(description.textContent).toContain('providerId');
-    expect(description.textContent).toContain('原值不回传');
+    expect(description.textContent).toContain('每个模型服务单独安全保存密钥');
+    expect(description.textContent).toContain('只能看到是否已配置，无法查看密钥内容');
+    expect(description.textContent).toContain('只用于当前模型服务的实时语音');
+    expect(description.textContent).not.toMatch(/providerId|回传|原值|隔离/);
     expect(description.textContent).not.toContain('图片生成');
     expect(description.textContent).toContain('按实际用量');
     expect(description.textContent).not.toContain('通义千问');
@@ -280,7 +292,8 @@ describe('VoiceApiKeyConfig', () => {
     const { unmount } = render(<VoiceApiKeyConfig provider={{ displayName: 'OpenAI Realtime', service: 'openai', profile: 'openai' }} />);
     const openai = (await screen.findByTestId('voice-api-key-description')).textContent ?? '';
     expect(openai).toContain('OpenAI Realtime');
-    expect(openai).toContain('secure-storage');
+    expect(openai).toContain('stores your key securely');
+    expect(openai).not.toMatch(/secure-storage|key slot/i);
     expect(openai).toContain('billed pay-per-use to your OpenAI account');
     expect(openai).toContain('the same key as OpenAI under General model');
     expect(openai).not.toMatch(/Qwen|image generation|dictation|free quota/);
@@ -289,8 +302,10 @@ describe('VoiceApiKeyConfig', () => {
 
     render(<VoiceApiKeyConfig provider={{ displayName: 'Acme Realtime', service: 'custom-realtime:custom-acme', profile: 'custom' }} configured={false} />);
     const custom = (await screen.findByTestId('voice-api-key-description')).textContent ?? '';
-    expect(custom).toContain('providerId');
-    expect(custom).toContain('never returns');
+    expect(custom).toContain('securely saves each provider’s key separately');
+    expect(custom).toContain('you can’t view the key itself');
+    expect(custom).toContain('only for live voice with this provider');
+    expect(custom).not.toMatch(/providerId|never returns|original value|isolated/i);
     expect(custom).toContain('billed pay-per-use');
     expect(custom).not.toMatch(/Qwen|image generation|dictation/);
     expect(screen.getByTestId('voice-live-key-input').getAttribute('placeholder')).toBe('Enter Acme Realtime API Key');
