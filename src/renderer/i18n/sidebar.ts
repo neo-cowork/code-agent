@@ -257,6 +257,9 @@ export const sidebarZh = {
     keepExpanded: '保持展开',
     unfinishedCount: '{count} 个未完成',
     folderMissing: '文件夹已不存在',
+    chooseFolderAgain: '重新选择文件夹',
+    removeFromSidebar: '从侧栏移除',
+    folderActionFailed: '未能更新项目，请检查文件夹权限或稍后重试。',
     // ⋯ 菜单项不带项目名（2026-07-28 拍板）：244px 侧栏里带名字的长文案必折两行，
     // 菜单高度翻倍往下盖会话行。菜单容器自身 aria-label 已是「{name} 更多操作」，
     // 读屏进菜单先播项目名，逐项再重复一遍纯属冗余。
@@ -664,6 +667,9 @@ export const sidebarEn: typeof sidebarZh = {
     keepExpanded: 'Stay expanded',
     unfinishedCount: '{count} unfinished',
     folderMissing: 'Folder no longer exists',
+    chooseFolderAgain: 'Choose folder again',
+    removeFromSidebar: 'Remove from sidebar',
+    folderActionFailed: 'Could not update the project. Check folder permissions or try again later.',
     openConsole: 'Open project console',
     collapseDetails: 'Collapse project details',
     expandDetails: 'Expand project details',

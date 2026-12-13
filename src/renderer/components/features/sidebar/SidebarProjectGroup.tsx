@@ -22,6 +22,7 @@ import {
 } from '../../../utils/sidebarProjectSummary';
 import { isWorkspaceExpanded } from '../../../utils/workspaceGrouping';
 import { resolveSidebarGroupExpansionView } from '../../../utils/sidebarGroupExpansion';
+import { SidebarMissingFolder } from './SidebarMissingFolder';
 import { SidebarProjectDetail } from './SidebarProjectDetail';
 import { SidebarProjectDrawer, type SidebarProjectDrawerSession } from './SidebarProjectDrawer';
 import { SidebarSessionItem, type SidebarSessionItemSharedProps } from './SidebarSessionItem';
@@ -272,15 +273,9 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
           <IconComponent className="w-4 h-4 shrink-0 text-zinc-400" />
-          <span className="truncate text-[13px] font-medium leading-5 text-zinc-200">{summary.displayName}</span>
-          {summary.folderMissing && (
-            <span
-              data-testid="sidebar-folder-missing"
-              className="shrink-0 text-[11px] font-medium leading-5 text-mark-warning"
-            >
-              {p.folderMissing}
-            </span>
-          )}
+          <span className={`${summary.folderMissing ? 'min-w-0 wrap-anywhere' : 'truncate'} text-[13px] font-medium leading-5 text-zinc-200`}>
+            {summary.displayName}
+          </span>
           <ChevronRight
             className={`w-3 h-3 shrink-0 text-zinc-500 transition-all opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 ${
               expanded ? 'rotate-90' : ''
@@ -417,6 +412,18 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           />
         )}
       </div>
+      )}
+      {!hideHeader && summary.folderMissing && group.projectId && (
+        <SidebarMissingFolder
+          projectId={group.projectId}
+          onRestore={(primaryPath) => {
+            const id = group.projectId!;
+            setProjectMetaById(current => ({
+              ...current, [id]: { ...current[id], primaryPath, folderMissing: false },
+            }));
+          }}
+          onArchive={async () => { await handleSetSidebarProjectStatus(group.projectId!, 'archived'); }}
+        />
       )}
       {detailsExpanded && !group.isUncategorized && (
         <SidebarProjectDetail

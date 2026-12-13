@@ -20,6 +20,9 @@ import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { formatLocalDateTime } from '../../../src/renderer/utils/i18nTime';
 import type { CronJobExecution } from '../../../src/shared/contract/cron';
 
+import ipcService, { DomainInvokeError } from '../../../src/renderer/services/ipcService';
+import * as picker from '../../../src/renderer/services/workingDirectoryPicker';
+import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 
 afterEach(() => {
@@ -128,6 +131,67 @@ function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0
     />,
   );
 }
+
+describe('missing project folder', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const copy = languages.zh.sidebarProject;
+  const show = () => {
+    const setProjectMetaById = vi.fn();
+    renderGroup({ projectMetaById: { p1: { name: 'Reports', folderMissing: true } }, setProjectMetaById });
+    fireEvent.click(screen.getByRole('button', { name: copy.chooseFolderAgain }));
+    return setProjectMetaById;
+  };
+
+  it('shows the web hint when the picker returns null', async () => {
+    vi.stubGlobal('__CODE_AGENT_TOKEN__', null);
+    vi.spyOn(picker, 'pickWorkingDirectory').mockResolvedValue(null);
+    show();
+    await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message)
+      .toBe(languages.zh.settings.workspace.actions.reselectWebHint));
+    expect(screen.getByTestId('sidebar-folder-missing')).toBeTruthy();
+  });
+
+  it.each(['chain', 'atomic', 'failed'] as const)('replaces the missing primary via %s', async (mode) => {
+    const old = { id: 'old', role: 'primary', path: '/old', trustFailureKind: 'source_missing' };
+    const next = { id: 'new', role: 'primary', path: '/reports' };
+    const detail = (sourceRevision: number, sources: unknown[]) => ({ project: { name: 'Reports', sourceRevision }, sources });
+    vi.spyOn(picker, 'pickWorkingDirectory').mockResolvedValue(next.path);
+    const calls: unknown[] = [];
+    vi.spyOn(ipcService, 'invokeDomain').mockImplementation(async (_domain, action, payload) => {
+      if (action === 'get') return { state: 'trusted' };
+      if (action === 'detail') return detail(3, [old]);
+      calls.push([action, payload]);
+      if (action === 'addSource') {
+        if (mode === 'atomic') throw new DomainInvokeError('PROJECT_UPDATE_FOLDER_TRUST', 'Missing');
+        return detail(5, [old, { ...next, role: 'additional' }]);
+      }
+      if (action === 'setPrimarySource') return detail(8, [{ ...old, role: 'additional' }, next]);
+      if (mode === 'failed') throw new Error('Conflict');
+      return detail(9, [next]);
+    });
+    const update = show();
+    if (mode === 'failed') {
+      await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message).toBe(copy.folderActionFailed));
+      expect(update).not.toHaveBeenCalled();
+      expect(screen.getByTestId('sidebar-folder-missing')).toBeTruthy();
+    } else {
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      expect(update.mock.calls[0][0]({ p1: { folderMissing: true } }).p1)
+        .toEqual({ folderMissing: false, primaryPath: next.path });
+    }
+    expect(calls[0]).toEqual(['addSource', { projectId: 'p1', revision: 3, path: next.path }]);
+    expect(calls.slice(1)).toEqual(mode === 'atomic' ? [
+      ['updateProject', { projectId: 'p1', revision: 3, name: 'Reports', sources: [{ path: next.path, role: 'primary', access: 'read_write' }] }],
+    ] : [
+      ['setPrimarySource', { projectId: 'p1', revision: 5, sourceId: next.id }],
+      ['removeSource', { projectId: 'p1', revision: 8, sourceId: old.id }],
+    ]);
+  });
+});
 
 describe('SidebarProjectGroup cron run folding', () => {
   it('shows only the latest of six cron runs and opens the selected job history', async () => {
@@ -479,7 +543,7 @@ describe('splitCronSessionTitleParts', () => {
 });
 
 it.each([['zh', '[渠道]'], ['en', '[Channel]']] as const)('renders a fixed channel prefix and truncatable group name in %s', (language, prefix) => {
-  useAppStore.setState({ language: language });
+  useAppStore.setState({ language });
   const group = 'Design and Product Planning · Weekly project updates for Friday';
   const channel = {
     ...session('channel', `[Channel] Work bot · ${group}`, 3),
@@ -575,7 +639,6 @@ describe('cron run session machine headers', () => {
 
 it.each(['zh', 'en'] as const)('rename dialog round trip retains a recognized cron title in %s', (language) => {
   useAppStore.setState({ language });
-  useAppStore.setState({ language: language });
   const renameSession = vi.fn();
   const { result } = renderHook(() => {
     const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -692,7 +755,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
     ['zh', '完成'],
     ['en', 'Done'],
   ] as const)('renders the inline completion badge in %s only for persisted completed scheduled runs', (language, expectedLabel) => {
-    useAppStore.setState({ language: language });
+    useAppStore.setState({ language });
     useCronStore.setState({ executionsBySessionId: { 'cron-done': ownSucceeded('cron-done') } });
     const completedCron = {
       ...session('cron-done', '[Schedule] 周会行动项', 10),
@@ -752,7 +815,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
   });
 
   it.each(['zh', 'en'] as const)('keeps a completed scheduled run neutral in %s when its own execution record is not resolved', (language) => {
-    useAppStore.setState({ language: language });
+    useAppStore.setState({ language });
     // 只缓存了同一任务最近一次（别的会话）的执行；这次运行查过、没有自己的记录。
     useCronStore.setState({
       latestExecutions: { 'job-1': ownSucceeded('cron-latest-other') },
