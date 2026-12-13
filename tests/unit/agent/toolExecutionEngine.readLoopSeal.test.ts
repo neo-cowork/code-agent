@@ -556,7 +556,7 @@ describe('read budget through step guard rails and engine preflight', () => {
         runTools: async () => {
           const results = await engine.executeToolsWithHooks(toolCalls);
           const toolResults = results.map((result, i) => ({
-            ...result, toolCallId: mismatch ? 'unknown' : toolCalls[i].id,
+            ...result, toolCallId: mismatch ? (count === 1 ? 'unknown' : toolCalls[0].id) : toolCalls[i].id,
           }));
           ctx.messages.push({ role: 'assistant', toolCalls } as never, { role: 'tool', toolResults } as never);
           return results;
@@ -623,6 +623,9 @@ describe('read budget through step guard rails and engine preflight', () => {
       const missing = scenario();
       await missing.step('unmatched', 1, true);
       expect(missing.ctx.control.readLoopSealActive).toBe(true);
+      const duplicate = scenario();
+      await duplicate.step('one result twice', 2, true);
+      expect(duplicate.ctx.control.readLoopSealActive).toBe(true);
     });
     const c = scenario();
     await runWithHarnessKnobs({ 'readLoop.readCallBackstop': 2 }, async () => {

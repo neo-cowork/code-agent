@@ -138,8 +138,7 @@ export class AntiPatternDetector {
   private pendingRead = '';
 
   constructor(private readonly configOverrides: Partial<AntiPatternConfig> = {}) {
-    const config = configOverrides;
-    this.config = { ...DEFAULT_ANTI_PATTERN_CONFIG, ...config };
+    this.config = { ...DEFAULT_ANTI_PATTERN_CONFIG, ...configOverrides };
     this.state = {
       consecutiveReadOps: 0,
       consecutiveReadCalls: 0,
@@ -282,6 +281,8 @@ export class AntiPatternDetector {
     this.pendingRead = '';
   }
 
+  // endReadRound already charged this round as a repeat. Credit it at most
+  // once, and remember every observation even in a mixed parallel batch.
   recordReadRoundResults(results: GuardCallResult[]): string | null {
     this.expectingResults = false;
     const tool = this.pendingRead;
@@ -356,11 +357,11 @@ export class AntiPatternDetector {
   /**
    * Generate warning message for read loop
    */
-  private generateReadLoopWarning(readRoundCount = this.state.consecutiveReadOps): string {
+  private generateReadLoopWarning(readRoundCount: number): string {
     if (this.state.hasWrittenFile) {
       return (
         `<critical-warning>\n` +
-        `WARNING: You have performed ${readRoundCount} consecutive read-only rounds!\n` +
+        `WARNING: You have performed ${readRoundCount} read-only rounds without new evidence!\n` +
         `You have ALREADY created/modified files. The task may be COMPLETE.\n` +
         `Options:\n` +
         `1. If the task is done, respond with a completion message\n` +
@@ -372,7 +373,7 @@ export class AntiPatternDetector {
 
     return (
       `<critical-warning>\n` +
-      `WARNING: You have performed ${readRoundCount} read/search rounds without producing an answer!\n` +
+      `WARNING: You have performed ${readRoundCount} read/search rounds without new evidence!\n` +
       `The likely issue is evidence drift: previously observed file or search content is being lost in context.\n` +
       `1. STOP reading or re-searching the same material again\n` +
       `2. Use the evidence you have ALREADY gathered to answer now, or make the next concrete edit\n` +

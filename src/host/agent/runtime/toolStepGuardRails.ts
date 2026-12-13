@@ -64,8 +64,12 @@ export async function runToolStepGuardRails<TToolAction>(
   ctx.antiPatternDetector?.expectReadRoundResults?.();
   const toolAction = await args.runTools(messagesBeforeTools);
   const stepResults = collectGuardStepResults(ctx.messages, messagesBeforeTools);
+  // Equal counts alone can hide a missing result paired with a duplicate ID.
+  const resultIds = new Set(ctx.messages.slice(messagesBeforeTools)
+    .flatMap(message => message.role === 'tool' ? message.toolResults?.map(result => result.toolCallId) ?? [] : []));
+  const complete = stepResults.length === args.toolCalls.length && resultIds.size === stepResults.length;
   const warning = ctx.antiPatternDetector?.recordReadRoundResults?.(
-    stepResults.length === args.toolCalls.length && !ctx.control.readLoopSealActive ? stepResults : [],
+    complete && !ctx.control.readLoopSealActive ? stepResults : [],
   );
   if (!ctx.control.readLoopSealActive && warning) {
     if (warning === 'HARD_LIMIT') activateReadLoopSeal(ctx, text => inject(text, 'stagnation-guard'));
