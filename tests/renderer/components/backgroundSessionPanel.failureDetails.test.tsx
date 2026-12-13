@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 // ============================================================================
-// 输入框上方后台任务面板的失败行：一句原因 + 一句下一步 + 可展开的原始报错
+// 输入框上方后台任务面板的失败行：一句原因 + 下一步操作 + 可展开的原始报错
 // （FB-2930：余额报错连同充值链接整段出现在行里）。
 // 下一步与原始报错必须在「切回前台」按钮之外——点开原文不能把会话切走。
 // ============================================================================
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { BackgroundFailureActions } from '../../../src/renderer/components/features/background/BackgroundFailureActions';
+import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
 import { BackgroundSessionPanel } from '../../../src/renderer/components/features/background/BackgroundSessionPanel';
 import { languages, type Language } from '../../../src/renderer/i18n';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -57,7 +59,9 @@ function itemLine(): string {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  useSessionStore.setState({ backgroundSessions: [] });
+  vi.unstubAllGlobals();
+  useMessageActionStore.getState().unregister();
+  useSessionStore.setState({ backgroundSessions: [], currentSessionId: null });
   useAppStore.setState({ language: 'zh' });
 });
 
@@ -78,12 +82,14 @@ describe('failed background panel row: category reason + matching next step', ()
   it.each(cases)('%s / %s', (language, category, raw) => {
     const t = languages[language];
     const row = renderFailedRow(raw, language);
-    expect(itemLine()).toBe(t.taskPanel.taskBlockedReason[category]);
+    const expected = category === 'resource' ? t.backgroundPanel.missingResource.replace('{name}', 'quote-b.xlsx')
+      : category === 'unknown' ? t.taskPanel.taskBlockedReason.unknown + (language === 'zh' ? '。' : '. ') + t.backgroundPanel.unknownDetail
+        : t.taskPanel.taskBlockedReason[category];
+    expect(itemLine()).toBe(expected);
+    const settings = category === 'model' || category === 'rate_limit';
     expect(screen.getByTestId('background-session-next-step').textContent)
-      .toBe(t.backgroundPanel.failureNextStepLine.replace('{step}', t.backgroundPanel.failureNextStep[category]));
-    for (const [other] of table.filter(([item]) => item !== category)) {
-      expect(row.textContent).not.toContain(t.backgroundPanel.failureNextStep[other]);
-    }
+      .toBe(t.delegationFailedActions.retry + (settings ? t.backgroundPanel.openSettings : t.delegationFailedActions.tryAnotherWay));
+    for (const [other] of table) expect(row.textContent).not.toContain(t.backgroundPanel.failureNextStep[other]);
   });
 });
 
@@ -136,20 +142,20 @@ describe('failed background panel row: collapsed state hides the raw error, the 
     renderFailedRow(FB_2786, 'zh');
     expect(itemLine()).toBe('对比做不下去了，问题出在 B 那份文件上。');
     expect(screen.getByTestId('background-session-next-step').textContent)
-      .toBe('下一步：处理好上面说的问题后，可以让我再试一次');
+      .toBe('重试换个方式');
     cleanup();
 
     renderFailedRow(FB_2930, 'zh');
     expect(itemLine()).toBe('账户余额不足，请充值后重试。');
     expect(screen.getByTestId('background-session-next-step').textContent)
-      .toBe('下一步：稍后再试；一直不行就到「设置 → 模型」检查账号余额或换个模型');
+      .toBe('重试打开设置');
   });
 
   it('en UI: Chinese raw text falls back to the category line', () => {
     renderFailedRow(FB_2930, 'en');
     expect(itemLine()).toBe('Something went wrong on the AI model side');
     expect(screen.getByTestId('background-session-next-step').textContent)
-      .toBe('Next step: Try again later; if it keeps failing, check the account balance or switch models in Settings → Models');
+      .toBe('RetryOpen settings');
   });
 
   it('a short reason that already is the whole message has a next step but no toggle', () => {
@@ -180,4 +186,61 @@ describe('rows outside the failed free-text branch stay as they were', () => {
     renderFailedRow(undefined, 'zh', { status: 'running' });
     expect(screen.queryByTestId('background-session-next-step')).toBeNull();
   });
+});
+
+it('names wed.md and sends exactly one prefixed retry to the failed session', async () => {
+  useSessionStore.setState({ currentSessionId: 'other' });
+  vi.spyOn(useSessionStore.getState(), 'switchSession').mockImplementation(async id => {
+    useSessionStore.setState({ currentSessionId: id, messages: [], error: null });
+  });
+  const sent: unknown[] = [];
+  useMessageActionStore.getState().register((content, context) => {
+    sent.push({ session: useSessionStore.getState().currentSessionId, role: 'user', content, id: context?.clientMessageId });
+  }, () => []);
+  renderFailedRow("ENOENT: no such file, open '/notes/wed.md'", 'en', { startedAt: 123 });
+  expect(itemLine()).toBe('Could not find the file or page “wed.md”');
+  const retry = screen.getByRole('button', { name: 'Retry' });
+  const other = screen.getByRole('button', { name: 'Try another way' });
+  fireEvent.click(retry);
+  fireEvent.click(retry);
+  await waitFor(() => expect(sent).toEqual([{
+    session: 's1', role: 'user', id: expect.stringMatching(/^background-retry-s1-123-.+/),
+    content: 'Please redo the task that just failed: Compare two quotes',
+  }]));
+  expect(retry.hasAttribute('disabled')).toBe(true);
+  expect(other.hasAttribute('disabled')).toBe(true);
+});
+
+it('model 503 offers Retry and opens model settings', () => {
+  const open = vi.spyOn(useAppStore.getState(), 'openSettingsTab').mockImplementation(() => {});
+  renderFailedRow('HTTP 503 Service Unavailable', 'en');
+  expect(itemLine()).toContain('Temporary model service error (503)');
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+  expect(open).toHaveBeenCalledWith('model');
+});
+
+it('handback keeps its sentence without buttons', () => {
+  render(<BackgroundFailureActions session={backgroundTask({ status: 'failed' })} category="handback" task="Weekly report" reason="" />);
+  expect(screen.getByTestId('background-session-next-step').textContent).toContain(languages.zh.backgroundPanel.failureNextStep.handback);
+  expect(screen.queryAllByRole('button')).toHaveLength(0);
+});
+
+it('recovers the missing file from the matching delegation and sends a clean alternate draft', async () => {
+  const invoke = vi.fn().mockResolvedValue({ success: true, data: [
+    { role: 'user', timestamp: 20, metadata: { relayedInput: { source: 'delegated-task', taskId: 'daily' } } },
+    { role: 'tool', timestamp: 21, toolResults: [{ success: false, error: 'File not found: /notes/wed.md' }] },
+    { role: 'system', timestamp: 22, metadata: { backgroundTaskResult: { status: 'failed', taskId: 'daily', summary: 'Stopped' } } },
+    { role: 'tool', timestamp: 23, toolResults: [{ success: false, error: 'File not found: /other/old.md' }] },
+  ] });
+  vi.stubGlobal('domainAPI', { invoke });
+  const send = vi.fn();
+  useSessionStore.setState({ currentSessionId: 's1', messages: [] });
+  useMessageActionStore.getState().register(send, () => []);
+  renderFailedRow(languages.zh.backgroundPanel.helperNotDone.failed, 'en', { startedAt: 10 });
+  await waitFor(() => expect(itemLine()).toBe('Could not find the file or page “wed.md”'));
+  expect(invoke).toHaveBeenCalledWith('domain:session', 'getMessages', { sessionId: 's1' });
+  fireEvent.click(screen.getByRole('button', { name: 'Try another way' }));
+  expect(send).toHaveBeenCalledWith('Last time it got stuck at: Could not find the file or page “wed.md”. Please find another way to finish: Compare two quotes',
+    { clientMessageId: expect.stringMatching(/^background-retry-s1-10-/) });
 });

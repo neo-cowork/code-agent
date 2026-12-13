@@ -20,6 +20,7 @@ import { Z_LAYERS } from '../../../styles/zLayers';
 import { useI18n } from '../../../hooks/useI18n';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '@shared/constants';
 import { useTaskStore } from '../../../stores/taskStore';
+import { useBackgroundFailureMessage } from '../../../hooks/useBackgroundFailureMessage';
 import { useBackgroundStepOutcomes } from '../../../hooks/useBackgroundStepOutcomes';
 import { deleteIncompleteFileNames } from '../../../utils/agentFailureCopy';
 import { resolveBackgroundTerminalKey } from '../../../utils/terminalWord';
@@ -28,6 +29,7 @@ import { Button } from '../../primitives/Button';
 import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
 import { interpolatePlural } from '../../../i18n/interpolate';
+import { BackgroundFailureActions } from './BackgroundFailureActions';
 import { DeleteIncompleteActions } from './DeleteIncompleteActions';
 
 interface BackgroundTaskLineLabels {
@@ -36,6 +38,10 @@ interface BackgroundTaskLineLabels {
   maxIterations: string;
   deleteIncomplete: (folder: BackgroundSessionInfo['deletePrivacyFolder']) => string;
   /** 失败原因被清洗掉时按类别兜底的一句话（与任务面板同一组文案） */
+  missingResource: string;
+  unknownDetail: string;
+  serviceTitle: string;
+  serviceSuggestion: string;
   blockedReason: Record<TaskBlockedCategory, string>;
 }
 
@@ -65,8 +71,13 @@ function resolveBackgroundTaskStatusLine(
   if (message === BACKGROUND_TASK_DELETE_INCOMPLETE) return { isRunning: false, line: labels.deleteIncomplete(session.deletePrivacyFolder) };
   if (message === RUN_ERROR_CODE_MAX_ITERATIONS) return { isRunning: false, line: labels.maxIterations };
   if (message && session.status === 'failed') {
-    const { reason, category, detail } = describeBackgroundFailure(message, language);
-    return { isRunning: false, line: reason || labels.blockedReason[category], failure: { category, detail } };
+    const { reason, category, detail, resourceName, serviceStatus } = describeBackgroundFailure(message, language);
+    const separator = language === 'zh' ? '。' : '. ';
+    let line = reason || labels.blockedReason[category];
+    if (resourceName) line = labels.missingResource.replace('{name}', () => resourceName);
+    else if (serviceStatus) line = labels.serviceTitle.replace('{status}', String(serviceStatus)) + separator + labels.serviceSuggestion;
+    else if (!reason && category === 'unknown' && detail) line += separator + labels.unknownDetail;
+    return { isRunning: false, line, failure: { category, detail } };
   }
   if (message) return { isRunning: false, line: message };
   const words: Partial<Record<typeof terminal, string>> = {
@@ -98,11 +109,9 @@ interface BackgroundSessionItemProps {
   onForeground: () => void;
   onStop: () => void;
   onClear: () => void;
-  line: string;
-  cancelled: boolean;
-  waitingForUser: boolean;
-  failedTool: boolean;
-  failure?: BackgroundFailureDetails;
+  duration: string;
+  labels: BackgroundTaskLineLabels;
+  terminal: ReturnType<typeof resolveBackgroundTerminalKey>;
   foregroundAria: string;
   stopAria: string;
   clearAria: string;
@@ -114,16 +123,21 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
   onForeground,
   onStop,
   onClear,
-  line,
-  cancelled,
-  waitingForUser,
-  failedTool,
-  failure,
+  duration,
+  labels,
+  terminal,
   foregroundAria,
   stopAria,
   clearAria,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const completionMessage = useBackgroundFailureMessage(session);
+  const status = resolveBackgroundTaskStatusLine({ ...session, completionMessage }, labels, terminal, language);
+  const { failure } = status;
+  const line = status.isRunning ? duration : status.line;
+  const waitingForUser = terminal === 'waiting-user-action';
+  const cancelled = terminal === 'cancelled-by-user';
+  const failedTool = terminal === 'failed-tool';
   const [rawErrorOpen, setRawErrorOpen] = React.useState(false);
   const statusIcon = waitingForUser ? <Hand className="w-4 h-4 text-badge-warning" />
     : cancelled ? <CircleStop className="w-4 h-4 text-zinc-400" />
@@ -199,9 +213,12 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
       {/* 下一步与原始报错放在切前台按钮之外：点「查看原始报错」不能把会话切走 */}
       {failure && (
         <div className="basis-full px-3 pb-2">
-          <div className="text-xs text-zinc-300" data-testid="background-session-next-step">
-            {t.backgroundPanel.failureNextStepLine.replace('{step}', t.backgroundPanel.failureNextStep[failure.category])}
-          </div>
+          <BackgroundFailureActions
+            session={session}
+            category={failure.category}
+            task={title}
+            reason={line}
+          />
           {failure.detail && (
             <>
               <Button
@@ -277,6 +294,10 @@ export const BackgroundSessionPanel: React.FC = () => {
     },
     maxIterations: t.backgroundPanel.maxIterationsLine,
     blockedReason: t.taskPanel.taskBlockedReason,
+    missingResource: t.backgroundPanel.missingResource,
+    unknownDetail: t.backgroundPanel.unknownDetail,
+    serviceTitle: t.agentError.categories.generic.serviceTitle,
+    serviceSuggestion: t.agentError.categories.generic.serviceSuggestion,
   };
 
   if (isMinimized) {
@@ -329,20 +350,17 @@ export const BackgroundSessionPanel: React.FC = () => {
                 taskCancelled: sessionStates[session.sessionId]?.status === 'cancelled',
                 toolStepOutcome: stepOutcomes[session.sessionId],
               });
-              const { isRunning, line, failure } = resolveBackgroundTaskStatusLine(session, lineLabels, terminal, language);
               return (
                 <BackgroundSessionItem
-                  key={session.sessionId}
+                  key={`${session.sessionId}-${session.startedAt}`}
                   session={session}
                   title={titleOf(session)}
                   onForeground={() => moveToForeground(session.sessionId)}
                   onStop={() => void stopBackgroundSession(session.sessionId, session.backgroundedAt)}
                   onClear={() => void dismissBackgroundSession(session.sessionId)}
-                  line={isRunning ? formatBackgroundDuration(session.startedAt, now, durationLabels) : line}
-                  waitingForUser={terminal === 'waiting-user-action'}
-                  cancelled={terminal === 'cancelled-by-user'}
-                  failedTool={terminal === 'failed-tool'}
-                  failure={isRunning ? undefined : failure}
+                  duration={terminal ? '' : formatBackgroundDuration(session.startedAt, now, durationLabels)}
+                  labels={lineLabels}
+                  terminal={terminal}
                   foregroundAria={t.backgroundPanel.foregroundAria.replace('{title}', titleOf(session))}
                   stopAria={t.backgroundPanel.stopAria.replace('{title}', titleOf(session))}
                   clearAria={t.backgroundPanel.clearAria.replace('{title}', titleOf(session))}
