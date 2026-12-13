@@ -268,6 +268,21 @@ async function dwell(page: Page, kind: string) {
 async function checkDock(page: Page, kind: string) {
   const panel = await dwell(page, kind);
   const box = await settledBox(panel, kind);
+  const menu = menuLoc(page);
+  const upload = menu.getByRole('button', { name: /^(上传图片或文件|Upload images or files)$/ });
+  await expect(upload).toBeInViewport();
+  const actions = await menu.locator(':scope > [data-testid="input-add-memory-row"], :scope > button')
+    .evaluateAll((elements) => elements.map((action) => {
+      const { left, top, width, height } = action.getBoundingClientRect();
+      const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+      return { label: action.innerText, top, hit: action.contains(hit) };
+    }));
+  console.log(JSON.stringify({ step: 'main-actions', kind, box, actions }));
+  expect(actions.length).toBeGreaterThanOrEqual(3);
+  for (const action of actions) {
+    expect(box.y + box.height, kind + ' bottom vs ' + action.label).toBeLessThanOrEqual(action.top);
+    expect(action.hit, action.label).toBe(true);
+  }
   const rows = await page.locator('[data-submenu-row]').evaluateAll((elements) => elements.map((row) => {
     const { left, top, width, height } = row.getBoundingClientRect();
     const hit = document.elementFromPoint(left + width / 2, top + height / 2);
@@ -297,7 +312,12 @@ for (const height of [844, 667]) {
     await openComposer(page);
     await openAddMenu(page);
     for (const kind of ['skills', 'experts', 'teams', 'connectors']) {
-      await checkDock(page, kind);
+      const panel = await checkDock(page, kind);
+      const upload = menuLoc(page).getByRole('button', { name: /^(上传图片或文件|Upload images or files)$/ });
+      await upload.hover();
+      await expect(panel).toBeVisible();
+      await panel.hover();
+      await expect(categoryButton(page, kind)).toHaveAttribute('aria-expanded', 'true');
     }
     await page.mouse.click(8, 400);
   });
