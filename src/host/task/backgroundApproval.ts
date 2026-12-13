@@ -2,10 +2,10 @@ import type { AgentRunOptions } from '../research/types';
 
 export type BackgroundRunOptions = AgentRunOptions & { confirmBeforeRun?: boolean };
 
-// Only the admitted lane owns this request. A retry can reuse an older task.
+// Admission records the lane policy only. The lane may never request permission.
 export function approvalReceipt(options: BackgroundRunOptions | undefined, locale: 'zh' | 'en'): string {
   if (!options?.confirmBeforeRun) return '';
   return locale === 'en'
-    ? ' Before each action requiring permission, the task will pause and show an approval card for you to decide.'
-    : '每次需要权限的操作前，任务都会暂停并显示审批卡，等你批准后再执行。';
+    ? ' Before each action requiring permission, the task will wait for your approval. This receipt does not confirm an approval card exists.'
+    : '每次需要权限的操作前，任务都会暂停，等你批准后再执行。交接回执不代表审批卡已生成。';
 }

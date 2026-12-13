@@ -11,7 +11,10 @@ import { useSessionStore } from '../../../../stores/sessionStore';
 import { useSkillStore } from '../../../../stores/skillStore';
 import { startCreateRoleChat } from '../../../../utils/startCreateRoleChat';
 import { getConnectorDeniedRecovery } from '../../../../utils/connectorDeniedRecovery';
-import type { WorkbenchCapabilityRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
+import { buildWorkbenchMcpRegistryItem, type WorkbenchCapabilityRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
+import { getMcpServiceName } from '../../../../utils/getRegisteredServiceName';
+import { localizeMcpCatalog } from '../../../../utils/catalogText';
+import { getBuiltinMcpCatalogPayload } from '@shared/constants/mcpCatalog';
 import { useI18n } from '../../../../hooks/useI18n';
 import type { SeedComposerKind } from './SeedComposerCard';
 import { type SkillRecommendationView } from './CapabilitySuggestionStrip';
@@ -61,7 +64,7 @@ export interface UseChatInputSlashCommandsParams {
  * 共享项（setActiveAgentId / 各 composer 卡片开关等）经 params 注入。
  */
 export function useChatInputSlashCommands(params: UseChatInputSlashCommandsParams) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [deniedConnectorId, setDeniedConnectorId] = useState<string | null>(null);
   const {
     value,
@@ -185,7 +188,10 @@ export function useChatInputSlashCommands(params: UseChatInputSlashCommandsParam
     }
 
     if (capability.status !== 'connected' && capability.status !== 'lazy') {
-      toast.warning(capability.blockedReason?.detail || t.slashSelect.connectMcpFirstPrefix + capability.label);
+      // The prompt stays on screen over Connectors: name the service the way its card does.
+      const name = getMcpServiceName(capability.id, localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language).servers, t.settings.mcp.grid);
+      const named = buildWorkbenchMcpRegistryItem({ ...capability, label: name });
+      toast.warning(named.blockedReason?.detail || t.slashSelect.connectMcpFirstPrefix + name);
       openCapabilitySettingsTarget({ kind: capability.kind, id: capability.id });
       focusComposer();
       return;
@@ -196,6 +202,7 @@ export function useChatInputSlashCommands(params: UseChatInputSlashCommandsParam
     focusComposer();
   }, [
     focusComposer,
+    language,
     openCapabilitySettingsTarget,
     selectSkillForCurrentTurn,
     setSelectedConnectorIds,

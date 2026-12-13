@@ -23,6 +23,7 @@ import { cronClient } from '../../../services/cronClient';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
 import ipcService from '../../../services/ipcService';
 import { refreshParkedApprovals } from '../../../stores/parkedApprovalStore';
+import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
@@ -240,6 +241,17 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   ) : null;
 
   if (!identity) return null;
+  const history = jobId && session?.origin?.kind === 'cron' && (
+    <Button variant="ghost" size="sm" onClick={() => useAppStore.getState().openCronCenterJobDetail(jobId, sessionId)}>
+      {copy.history}
+    </Button>
+  );
+  const rerun = jobId && (
+    <Button variant="secondary" size="sm" disabled={isRerunning} onClick={() => void handleRerun()} data-testid="cron-run-status-rerun">
+      {copy.rerun}
+    </Button>
+  );
+
 
   if (status?.kind === 'awaiting') {
     // 冒号进模板（zh 全角 / en 半角），不在组件里拼硬编码标点（N-FIX-EN-UI-HARDCODED-ZH-SYSTEMIC-FU3）。
@@ -301,6 +313,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
             data-testid="cron-run-command"
           >{status.approval.command}</pre>
         )}
+        {history}
       </div>
       {receiptLines}
     </>);
@@ -309,7 +322,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   if (status?.kind === 'running') {
     return (<>
       <div
-        className="flex items-center gap-2 py-1 text-[13px] text-badge-warning"
+        className="flex flex-wrap items-center gap-2 py-1 text-[13px] text-badge-warning"
         role="status"
         data-testid="cron-run-status"
         data-state="running"
@@ -322,6 +335,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
             s: copy.elapsedS,
           }))}
         </span>
+        {history}
       </div>
       {receiptLines}
     </>);
@@ -350,15 +364,8 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
       >
         <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-mark-neutral" aria-hidden="true" />
         <span data-testid="cron-run-status-text">{label}</span>
-        {jobId && <button /* ds-allow:button: 状态行内超小次级按钮（h-6 px-2 text-xs） */
-          type="button"
-          onClick={() => { void handleRerun(); }}
-          disabled={isRerunning}
-          className="shrink-0 whitespace-nowrap inline-flex h-6 items-center rounded-md border border-border-muted px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 disabled:opacity-50"
-          data-testid="cron-run-status-rerun"
-        >
-          {copy.rerun}
-        </button>}
+        {rerun}
+        {history}
       </div>
       {receiptLines}
     </>);
@@ -367,7 +374,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   if (status?.kind === 'finished') {
     return (<>
       <div
-        className="flex items-center gap-2 py-1 text-[13px] text-zinc-400"
+        className="flex flex-wrap items-center gap-2 py-1 text-[13px] text-zinc-400"
         role="status"
         data-testid="cron-run-status"
         data-state="finished"
@@ -380,6 +387,8 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
             s: copy.elapsedS,
           }))}
         </span>
+        {history && rerun}
+        {history}
       </div>
       {receiptLines}
     </>);

@@ -496,7 +496,8 @@ try {
     . (Join-Path $scriptRoot 'invoke-windows-resident-host-scenarios.ps1')
     $residentExtraPayload = Invoke-ResidentHostScenario
   } else {
-  $debugPort = Get-FreeLoopbackPort
+  # Match WEBVIEW2_DEBUG_PORT in build-unsigned-tauri-overlay.mjs.
+  $debugPort = 9339
   $driverPort = Get-FreeLoopbackPort
 
   $psi = [System.Diagnostics.ProcessStartInfo]::new($exePath)
@@ -508,6 +509,8 @@ try {
   Write-ScenarioLog "Launched installed Agent Neo pid=$($appProcess.Id) with process-local CODE_AGENT_DATA_DIR=$DataDir and loopback debugPort=$debugPort"
 
   $windowDeadline = [DateTime]::UtcNow.AddSeconds(75)
+  $lastCdpError = 'none'
+  $lastTargetUrls = 'no response'
   $webviewReady = $false
   while ([DateTime]::UtcNow -lt $windowDeadline) {
     $appProcess.Refresh()
@@ -518,6 +521,7 @@ try {
     if ($appProcess.MainWindowHandle -ne [IntPtr]::Zero) {
       try {
         $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$debugPort/json/list" -UseBasicParsing -TimeoutSec 3
+        $lastTargetUrls = ($targets | ForEach-Object { $_.url }) -join ', '
         $mainTarget = @($targets) | Where-Object { $_.type -eq 'page' -and $_.url -like 'http://localhost:8180*' } | Select-Object -First 1
         if ($mainTarget) {
           $verJson = Invoke-RestMethod -Uri "http://127.0.0.1:$debugPort/json/version" -UseBasicParsing -TimeoutSec 3
@@ -535,13 +539,14 @@ try {
         }
       } catch {
         if ($errorCode -eq 'WEBVIEW2_DRIVER_MISMATCH') { throw }
+        $lastCdpError = $_.Exception.Message -replace '[\r\n]+', ' '
       }
     }
     Start-Sleep -Milliseconds 500
   }
   if (-not $webviewReady) {
     $errorCode = 'WEBVIEW2_TARGET_TIMEOUT'
-    throw "Timed out waiting for foreground Agent Neo window and WebView2 target on 127.0.0.1:$debugPort"
+    throw "Timed out waiting for foreground Agent Neo window and WebView2 target on 127.0.0.1:$debugPort (last CDP error=$lastCdpError, target URLs=[$($lastTargetUrls -replace '[\r\n]+', ' ')])"
   }
 
   Focus-AppWindow
