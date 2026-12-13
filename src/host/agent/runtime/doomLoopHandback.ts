@@ -106,6 +106,7 @@ export async function settleDoomLoopHandback(
     );
     if (choice === 'retry' || choice === 'steered') {
       guard.resetAfterHandback();
+      if (reason === 'observation_stall') ctx.control.recentToolFingerprints.length = 0;
       if (choice === 'retry') injectNudge(reason
         ? 'The user wants you to keep watching. Wait first using an explicit wait. Do not repeat the same look immediately.'
         : DOOM_LOOP_HANDBACK_RETRY_NUDGE);

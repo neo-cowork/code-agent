@@ -111,8 +111,10 @@ describe('observation stall through runToolStepGuardRails', () => {
     const r = run(true);
     await r.sequence(read, read, read);
     const pending = r.step(read);
+    r.control.recentToolFingerprints.push('same', 'same', 'same');
     expect(answerDoomLoopHandback('watch', 'retry')).toBe(true);
     expect((await pending).outcome).toBe('retry');
+    expect(r.control.recentToolFingerprints).toEqual([]);
     expect(r.inject).toHaveBeenCalledWith(expect.stringContaining('Wait first'), 'stagnation-guard');
     await r.sequence(read, read);
     expect(r.seals()).toHaveLength(1);
