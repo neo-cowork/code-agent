@@ -22,20 +22,32 @@ export const f08: FlowDef = {
       text: '看到「后台任务」面板出现任务。',
       run: async (env) => {
         const startedAt = performance.now();
+        const handoff: { row?: Awaited<ReturnType<typeof backgroundTaskRow>> } = {};
+        let sawRow = false;
+        const elapsed = () => ((performance.now() - startedAt) / 1_000).toFixed(1);
         await driveTurn(env.page, {
           onPermissionCard: async (page) => { env.note(`有审批卡，脚本点了「${await approveCard(page)}」`); },
           // 停止键在后台代理还活着时会留在输入框里。面板已有条目且交接回复落库，
           // 就结束这一步；停止键先消失时同样结束。完成仍交给下一步。
           until: async () => {
-            if (!(await backgroundTaskRow(env.page))) return false;
-            if ((await env.page.getByTestId('composer-stop-button').count()) === 0) return true;
-            const { data } = await env.readDb();
-            const said = inSessions(data.messages, env.sessionIds).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
-            return /后台/.test(said);
+            const row = await backgroundTaskRow(env.page);
+            if (!row) return false;
+            sawRow = true;
+            if (await env.page.getByTestId('composer-stop-button').count()) {
+              const { data } = await env.readDb();
+              const said = inSessions(data.messages, env.sessionIds).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
+              if (!/后台/.test(said)) return false;
+            }
+            // 保留触发交接的那一行，下一次读取时可能已变为「等你确认」。
+            handoff.row = row;
+            return true;
           },
-        }, TURN_TIMEOUT_MS);
-        const elapsedSeconds = ((performance.now() - startedAt) / 1_000).toFixed(1);
-        const task = await backgroundTaskRow(env.page);
+        }, TURN_TIMEOUT_MS).catch((error) => {
+          env.note(`交接前等待 ${elapsed()} 秒，${sawRow ? '已看到后台任务条目' : '未看到后台任务条目'}`);
+          throw error;
+        });
+        const elapsedSeconds = elapsed();
+        const task = handoff.row ?? await backgroundTaskRow(env.page);
         if (!task) {
           env.note('模型没有走 delegate_task，面板里没有后台任务（模型分支）');
           throw new Error('回合结束了，「后台任务」面板里没有任务');
