@@ -262,7 +262,7 @@ describe('VoiceModelSettings（新 tab 收拢三项）', () => {
         zh.voice.settings.apiKeyDescriptionCustom,
       );
     });
-    expect(screen.getByTestId('voice-api-key-description').textContent).toContain('providerId');
+    expect(screen.getByTestId('voice-api-key-description').textContent).toContain('每个模型服务单独安全保存密钥');
   });
 
   it('音色选择器只出当前模型的实测白名单，且每个音色显示「样音待生成」', async () => {
