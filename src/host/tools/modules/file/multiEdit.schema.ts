@@ -3,9 +3,9 @@ import type { ToolSchema } from '../../../protocol/tools';
 
 export const multiEditSchema: ToolSchema = {
   name: 'Edit',
-  description: `Apply multiple text replacements to the same file in a single operation. Use this instead of calling Edit repeatedly on the same file.
+  description: `Batch text replacements in one file.
 
-MUST read the file with Read first — the tool will reject edits on unread files.
+Read before the first Edit. A successful Edit updates the tracked version. Reuse the prior Read plus applied edits across follow-ups. Re-read on conflict or missing context.
 
 How it works:
 - Each edit in the edits array works like Edit: old_text must match EXACTLY
@@ -22,7 +22,7 @@ Tips:
     properties: {
       file_path: {
         type: 'string',
-        description: 'Absolute path to the file to edit. File must already exist and be read first.',
+        description: 'Existing file already read. Relative to workspace or absolute.',
       },
       edits: {
         type: 'array',

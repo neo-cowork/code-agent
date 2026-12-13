@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "8ed0732aed4847bc638554ab59f722301da5fa8e0c73094bb910986444370e51",
+      "contentHash": "dcccfe6be857f7853368975a1507bec2c034a88824b46cdab2c0ea0d5b8e805f",
       "reason": "system_prompt_fallback"
     },
     {
@@ -54,7 +54,7 @@
       ]
     }
   ],
-  "toolSchemaHash": "a1ca3d56b4a2b3ae6c2ba3f4798c77ff3600caab411a2b5fed6bc211f2a83abb",
+  "toolSchemaHash": "3c62e570f1eb7f5fcb24ef7970da6fbf50afb96ea9d8759438b84ad45996d08a",
   "toolNames": [
     "Append",
     "AskUserQuestion",
