@@ -21,7 +21,35 @@ afterEach(() => {
   invokeDomainMock.mockReset();
 });
 
+function renderNotice() {
+  const notice: Message = {
+    id: 'notice', role: 'system', content: mailboxForwardCopy.zh.replyWithheldNotice, timestamp: 1,
+    metadata: {
+      mailForwardReplyWithheld: true,
+      mailForwardReference: { jobId: 'forward', account: 'test@example.invalid', mailbox: 'INBOX',
+        uid: 42, uidValidity: 1, senderAddress: 'test@example.invalid' },
+    },
+  };
+  const [node] = projectTurns([notice], 'session', false).turns.flatMap((turn) => turn.nodes);
+  return render(<TraceNodeRenderer node={node} sessionId="session" />);
+}
+
 describe('mail forwarding redo notice', () => {
+  it('shows 周报秘书 without displayName in the redo picker', async () => {
+    const copy = languages.zh.settings.mailboxConnector.forward;
+    invokeDomainMock.mockImplementation(async (domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.ROLES && action === 'list') {
+        return [{ roleId: '周报秘书', source: 'user', description: '', memoryCount: 0, lastWork: null }];
+      }
+      if (action === 'mailboxForwardGet') return { sendCapableRoleIds: ['周报秘书'] };
+      return null;
+    });
+    renderNotice();
+    fireEvent.click(await screen.findByRole('button', { name: copy.redo }));
+    const picker = await screen.findByRole<HTMLSelectElement>('combobox', { name: copy.switchReplyExpert });
+    expect(Array.from(picker.options, (option) => option.label)).toEqual(['Neo', '周报秘书']);
+  });
+
   it.each(['zh', 'en'] as const)('opens the redo picker, translates a rejection and restores the receipt in %s', async (language) => {
     useAppStore.setState({ language });
     const copy = languages[language].settings.mailboxConnector.forward;
@@ -37,17 +65,7 @@ describe('mail forwarding redo notice', () => {
       }
       return [];
     });
-    const notice: Message = {
-      id: 'notice', role: 'system', content: mailboxForwardCopy.zh.replyWithheldNotice, timestamp: 1,
-      metadata: {
-        mailForwardReplyWithheld: true,
-        mailForwardReference: { jobId: 'forward', account: 'test@example.invalid', mailbox: 'INBOX',
-          uid: 42, uidValidity: 1, senderAddress: 'test@example.invalid' },
-      },
-    };
-    const [node] = projectTurns([notice], 'session', false).turns.flatMap((turn) => turn.nodes);
-    const draw = () => render(<TraceNodeRenderer node={node} sessionId="session" />);
-    const original = draw();
+    const original = renderNotice();
     expect(screen.getByText(mailboxForwardCopy[language].replyWithheldNotice)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: copy.redo }));
     const start = await screen.findByRole('button', { name: copy.redoStart });
@@ -63,7 +81,7 @@ describe('mail forwarding redo notice', () => {
       sessionId: 'session', messageId: 'notice', roleId: null,
     });
     original.unmount();
-    draw();
+    renderNotice();
     expect(await screen.findByText(success)).toBeTruthy();
     expect(screen.queryByRole('button', { name: copy.redo })).toBeNull();
   });

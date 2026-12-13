@@ -33,7 +33,7 @@ interface ForwardState {
   sendCapableRoleIds?: string[];
 }
 
-function serve(forward: ForwardState, card: { connected: boolean } = { connected: true }) {
+function serve(forward: ForwardState, card: { connected: boolean } = { connected: true }, userRoleIds: string[] = []) {
   let current = { sendCapableRoleIds: ['持衡'], ...forward };
   mockInvokeDomain.mockImplementation((domain: string, action: string, payload?: Omit<ForwardState, 'connectedAddress'>) => {
     if (action === 'mailboxGet') {
@@ -50,6 +50,7 @@ function serve(forward: ForwardState, card: { connected: boolean } = { connected
       return Promise.resolve([
         { roleId: '持衡', displayName: '持衡', profession: '合同审查顾问', description: '', source: 'builtin', memoryCount: 0, lastWork: null },
         { roleId: 'writer', displayName: 'writer', description: '', source: 'user', memoryCount: 0, lastWork: null },
+        ...userRoleIds.map((roleId) => ({ roleId, description: '', source: 'user', memoryCount: 0, lastWork: null })),
       ]);
     }
     return Promise.resolve(undefined);
@@ -159,6 +160,24 @@ describe('MailboxForwardSection on the mailbox card', () => {
         replyWithResult: choice !== 'off',
       });
       mounted.unmount();
+    }
+  });
+
+  it('shows 周报秘书 without displayName in both default and reply expert pickers', async () => {
+    serve({
+      connectedAddress: ADDRESS, enabled: true, allowedSenders: [ADDRESS],
+      defaultRoleId: '持衡', replyWithResult: true, sendCapableRoleIds: ['周报秘书'],
+    }, { connected: true }, ['周报秘书']);
+    render(<MailboxConnectorCard />);
+    const copy = zh.settings.mailboxConnector.forward;
+    const reply = await screen.findByRole<HTMLSelectElement>('combobox', { name: copy.switchReplyExpert });
+    const defaultExpert = screen.getByTestId<HTMLSelectElement>('mailbox-forward-default-expert');
+    for (const picker of [reply, defaultExpert]) {
+      await waitFor(() => {
+        const labels = Array.from(picker.options, (option) => option.label);
+        expect(labels).toContain('周报秘书');
+        expect(labels).not.toContain(copy.expertNameUnavailable);
+      });
     }
   });
 
