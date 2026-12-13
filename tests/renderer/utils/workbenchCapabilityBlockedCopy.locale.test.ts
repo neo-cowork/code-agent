@@ -1,6 +1,7 @@
 // Blocked-state text for connectors and MCP servers follows the UI language on every status branch.
 // Production path: buildWorkbenchCapabilityRegistry (what useWorkbenchCapabilityRegistry calls) builds the
 // blocked reason; MCPSettings shows blockedReason.detail and getWorkbenchCapabilityTitle builds the hover text.
+import { en } from '../../../src/renderer/i18n/en';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ConnectorStatusSummary } from '../../../src/shared/ipc';
 import type { MCPServerStateSummary } from '../../../src/renderer/hooks/useMcpServerStates';
@@ -10,7 +11,11 @@ import {
   getWorkbenchCapabilityBlockedState,
   type WorkbenchCapabilityRegistryItem,
 } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
-import { getWorkbenchCapabilityTitle } from '../../../src/renderer/utils/workbenchPresentation';
+import {
+  getMcpTrustSummary,
+  getWorkbenchCapabilityTitle,
+  getWorkbenchReferenceTitle,
+} from '../../../src/renderer/utils/workbenchPresentation';
 
 // Han, CJK punctuation, full-width forms and the curly quotes Chinese copy uses.
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef\u2018\u2019\u201c\u201d]/u;
@@ -43,7 +48,7 @@ const CONNECTOR_CASES: ConnectorCase[] = [
     zhDetail: 'Notes当前未连接。', zhHint: '请先启用连接器，再检查访问权限。' },
 ];
 
-function buildMcpItem(testCase: McpCase): WorkbenchCapabilityRegistryItem {
+function buildMcpItem(testCase: McpCase) {
   const registry = buildWorkbenchCapabilityRegistry({
     mountedSkills: [], availableSkills: [], selectedSkillIds: [],
     connectorStatuses: [], selectedConnectorIds: [],
@@ -81,6 +86,8 @@ describe('MCP blocked state follows the UI language', () => {
     expect(blocked?.hint).not.toMatch(CJK);
     expect(blocked?.hint.length).toBeGreaterThan(0);
     const title = getWorkbenchCapabilityTitle(item, { locale: 'en' });
+    expect(title).not.toMatch(/transport:|stdio/i);
+    expect(title).toContain('status: ');
     expect(title).toContain(blocked?.detail);
     expect(title).toContain(blocked?.hint);
     expect(title).not.toMatch(CJK);
@@ -96,6 +103,7 @@ describe('MCP blocked state follows the UI language', () => {
     });
     const title = getWorkbenchCapabilityTitle(item, { locale: 'zh' });
     expect(title).toContain(`${testCase.zhDetail}\n${testCase.zhHint}`);
+    expect(title).not.toMatch(/transport:|http-streamable|stdio/i);
   });
 
   it('a connected server has no blocked state in either language', () => {
@@ -103,6 +111,28 @@ describe('MCP blocked state follows the UI language', () => {
       useAppStore.setState({ language });
       expect(buildMcpItem({ ...MCP_CASES[2], status: 'connected' }).blockedReason).toBeUndefined();
     }
+  });
+
+  it.each(['en', 'zh'] as const)('%s omits transport from both titles', (locale) => {
+    useAppStore.setState({ language: locale });
+    const reference = {
+      ...buildMcpItem(MCP_CASES[3]),
+      transport: 'http-streamable' as const,
+      invoked: true,
+    };
+    for (const title of [getWorkbenchReferenceTitle(reference, { locale }), getWorkbenchCapabilityTitle(reference, { locale })]) {
+      expect(title).toContain(locale === 'en' ? 'status: disconnected' : '状态: 未连接');
+      expect(title).not.toMatch(/transport:|http-streamable/i);
+    }
+  });
+
+  it('uses English trust labels even with a Chinese UI', () => {
+    useAppStore.setState({ language: 'zh' });
+    const server = buildMcpItem({ ...MCP_CASES[2], status: 'connected' });
+    const summary = getMcpTrustSummary(server, en.settings.mcp.trustSummary);
+    expect(summary).toContain('0 tools / 0 resources');
+    expect(summary).not.toMatch(CJK);
+    expect(summary).not.toContain('stdio');
   });
 });
 

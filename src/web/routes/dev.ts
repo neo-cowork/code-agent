@@ -14,7 +14,7 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { sseClients, broadcastSSE } from '../helpers/sse';
 import { envelopeWebAgentEvent } from '../helpers/agentStreamCursor';
 import { formatError } from '../helpers/utils';
-import { isWorkspaceFileAllowed, getContentType } from '../helpers/upload';
+import { getContentType, handleScreenshot, isManagedToolScreenshotPath, isWorkspaceFileAllowed } from '../helpers/upload';
 import { getEventBus } from '../../host/services/eventing/bus';
 import type { SwarmEvent } from '../../shared/contract/swarm';
 import type { ScriptRunEvent } from '../../shared/contract/scriptRun';
@@ -470,6 +470,12 @@ export function createDevRouter(deps: DevRouterDeps): Router {
 
     if (typeof requestedPath !== 'string' || requestedPath.trim().length === 0) {
       res.status(400).json({ error: 'Missing path query parameter' });
+      return;
+    }
+
+    // Select the screenshot handler using the server's data directory.
+    if (isManagedToolScreenshotPath(requestedPath)) {
+      handleScreenshot(req, res);
       return;
     }
 

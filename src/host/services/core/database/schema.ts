@@ -9,6 +9,7 @@ import { applyCloudRunLedgerSchema } from './schemaCloudRunLedger';
 import { applyCloudCronSchedulesSchema } from './schemaCloudCronSchedules';
 import { applyMailboxForwardRedoSchema } from './schemaMailboxForwardRedo';
 import { applyMailboxFollowUpsSchema } from './schemaMailboxFollowUps';
+import { applyMailboxDigestSchema } from './schemaMailboxDigest';
 import { applyMailboxFollowUpMigrations } from './migrations';
 import { applyCronEventDecisionsSchema } from './schemaCronEventDecisions';
 import { safeAlter, type Logger } from './schemaHelpers';
@@ -765,6 +766,7 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   applyCronEventDecisionsSchema(db, logger);
   applyMailboxFollowUpsSchema(db);
   applyMailboxForwardRedoSchema(db);
+  applyMailboxDigestSchema(db);
   applyMailboxFollowUpMigrations(db, logger);
 
   // Session Automations 表：把 cron / heartbeat / loop / role wake 按 source session 串回原会话

@@ -1,3 +1,4 @@
+import { isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { reconcileAgentNodeLifecycle } from '../../../../../utils/agentNodeLifecycle';
 import { agentNodeLabel, backgroundTaskLabel } from '../../../../../utils/agentRoleLabel';
 import { humanizeToolStep, parseDelegateSessionReceipt } from '../../../../../utils/humanizeToolStep';
@@ -9,7 +10,7 @@ import type { ToolCall } from '@shared/contract';
 import { resolveAgentNodeOutcomeKey, type OutcomeKey } from '../../../../../i18n/outcomeWords';
 import { languages, type Translations } from '../../../../../i18n';
 import { useAppStore } from '../../../../../stores/appStore';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { agentFailureReason, backgroundTaskFailureCopy, deleteIncompleteFileNames } from '../../../../../utils/agentFailureCopy';
 import { isToolInterruptionPlaceholder } from '../../../../../utils/toolExecutionPresentation';
 import {
@@ -18,7 +19,7 @@ import {
   taskActivityIds,
 } from '../../../../../utils/agentActivity';
 
-type DelegationReceiptState = 'working' | 'completed' | 'failed' | 'cancelled';
+type DelegationReceiptState = 'queued' | 'awaitingStart' | 'working' | 'completed' | 'failed' | 'cancelled';
 
 interface DelegationReceiptOutput {
   id: string;
@@ -29,6 +30,7 @@ interface DelegationReceiptOutput {
 
 export interface DelegationPresentation {
   state: DelegationReceiptState;
+  cloudQueuePosition?: number;
   outcomeKey?: OutcomeKey;
   leftoverPaths?: readonly string[];
   title: string;
@@ -161,7 +163,8 @@ export function toDelegationDisplayToolCall(
           ? ''
           : presentation.outcomeKey
             ? t.outcomeWords[presentation.outcomeKey].badge.label
-            : t.chat.delegationReceipt[presentation.state];
+            : presentation.state === 'queued' || presentation.state === 'awaitingStart'
+              ? '' : t.chat.delegationReceipt[presentation.state];
       } else {
         output = toolCall.name === 'wait_agent' ? waitReport(output, t) : reportBody(output);
       }
@@ -204,6 +207,16 @@ function completedStepCount(step: LastToolStep | undefined, current: number | un
   return count > 0 ? count : undefined;
 }
 
+function taskStepCount(task: Task): number | undefined {
+  const progress = task.progress;
+  const count = progress?.toolSteps ?? completedStepCount(progress?.lastToolStep, progress?.current);
+  // The ledger increments toolSteps at prepare time, before the user can decline the last call.
+  if (task.status === 'cancelled' && isSessionTaskUserDeniedDetail(task.summary) && progress?.lastToolStep?.notRun) {
+    return count && count > 1 ? count - 1 : undefined;
+  }
+  return count;
+}
+
 function taskFailureCause(task: Task): string | undefined {
   const reason = task.failure?.reason;
   if (isAgentFailureCode(reason)) return `code:${reason}`;
@@ -214,8 +227,9 @@ function taskFailureCause(task: Task): string | undefined {
 
 function fromTask(task: Task, t: Translations): DelegationPresentation {
   const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
+  const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
   const terminal = isTaskTerminalStatus(task.status);
-  const state: DelegationReceiptState = !terminal
+  const state: DelegationReceiptState = takeover || !terminal
     ? 'working'
     : task.status === 'completed'
       ? 'completed'
@@ -224,7 +238,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
         : 'failed';
   return {
     state,
-    outcomeKey: incomplete ? 'delete-incomplete' : undefined,
+    outcomeKey: takeover ? 'waiting-user-action' : incomplete ? 'delete-incomplete' : undefined,
     leftoverPaths: incomplete ? task.leftoverPaths : undefined,
     title: (incomplete ? deleteIncompleteFileNames(task.leftoverPaths) : undefined)
       ?? displayPaths(backgroundTaskLabel(task, t)),
@@ -233,7 +247,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
     activityIds: taskActivityIds(task),
     sessionId: task.sessionId,
     stepCount: terminal && !incomplete
-      ? task.progress?.toolSteps ?? completedStepCount(task.progress?.lastToolStep, task.progress?.current)
+      ? taskStepCount(task)
       : undefined,
     outputs: task.outputRefs.flatMap((ref) => {
       const output = taskOutput(ref);
@@ -244,7 +258,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
     retryUnavailable: task.failure?.verdict === 'directory_no_project',
     failureCause: state === 'failed' ? taskFailureCause(task) : undefined,
     endedAt: state === 'failed' || state === 'cancelled' ? task.completedAt ?? task.updatedAt : undefined,
-    toolFailure: !incomplete && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
+    toolFailure: !takeover && !incomplete && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
   };
 }
 
@@ -330,7 +344,8 @@ function derivePresentation(
     const delegationReceipt = parseDelegateSessionReceipt(toolCall.result);
     if (!delegationReceipt || !t) return null;
     return {
-      state: 'completed',
+      state: delegationReceipt.cloudQueuePosition ? 'queued' : delegationReceipt.awaitingStart ? 'awaitingStart' : 'completed',
+      cloudQueuePosition: delegationReceipt.cloudQueuePosition,
       title: humanizeToolStep(toolCall.name, toolCall.arguments, t, undefined, 'completed', undefined, { delegationReceipt }),
       outputs: [],
       activityIds: [],

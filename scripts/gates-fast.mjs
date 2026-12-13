@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { tsImport } from 'tsx/esm/api';
-import { digest, selectTests, planVitest, validateReport, summarizeVitestFailures, renderReceipt, extractGateIds, validateGateBudgetCoverage, scaleBudgetPolicy, commandDeadline, budgetFailure, changedInputs, isCi } from './lib/gates-fast-contract.mjs';
+import { digest, selectTests, planVitest, validateReport, summarizeVitestFailures, renderReceipt, extractGateIds, validateGateBudgetCoverage, scaleBudgetPolicy, commandDeadline, budgetFailure, changedInputs, isCi, heavySlotLimit, acquireHeavySlot } from './lib/gates-fast-contract.mjs';
 import { runPrivateCheckCached } from './lib/casebank-private-cache.mjs';
 import { createOwnedTmp } from './lib/tmp-sandbox.mjs';
 
@@ -162,13 +162,24 @@ async function command(argv, env = {}) {
     child.once('error', (error) => { cleanup(); reject(error); });
     child.once('close', (code, signal) => {
       cleanup(); record.exit = code; record.signal = signal;
-      if (timedOut) reject(overBudget());
-      else if (signalled) reject(new Error(`FAIL: interrupted by signal in ${argv.join(' ')}`));
+      if (signalled) reject(new Error(`FAIL: interrupted by signal in ${argv.join(' ')}`));
+      else if (timedOut && (code === 0 || signal === 'SIGKILL')) reject(overBudget());
       else if (code !== 0) reject(new Error(`FAIL: exit ${code} in ${argv.join(' ')}`));
       else resolve();
     });
   });
 }
+async function typecheck(id, argv, field) {
+  try { await command(argv); }
+  catch (error) {
+    // Only a local gate timeout without a result can hand off to CI.
+    if (!(error?.budgetTimeout && error.budgetLimit === 'gate') || isCi(process.env)) throw error;
+    receipt[field] = { reason: 'local-over-budget', budgetMs: policy.budgetsMs[id] };
+    console.log(`gates:fast ${id} 本机超预算，未拿到 error 计数，交 PR CI 全量验证`);
+    return 'deferred-to-ci';
+  }
+}
+const heavyGates = new Set(['src-typecheck', 'tests-typecheck', 'package-typechecks', 'vitest']);
 async function gate(id, applicable, run) {
   const record = { id, budgetMs: policy.budgetsMs[id], status: applicable ? 'running' : 'not-applicable', reason: applicable ? 'required by policy/PR paths' : 'no matching PR paths', durationMs: 0 };
   receipt.gates.push(record);
@@ -178,16 +189,35 @@ async function gate(id, applicable, run) {
     record.reason = 'over-cap; full selected test set deferred to PR CI';
     return;
   }
-  const began = performance.now();
-  activeGate = { id, began };
-  console.log(`▶ gates:fast ${id}`);
+  let release;
   try {
+    if (heavyGates.has(id) && receipt.heavySlotLimit !== null) {
+      const waiting = performance.now();
+      const deadline = Math.min(started + policy.budgetMs, waiting + policy.heavySlotWaitMaxMs);
+      const slot = await acquireHeavySlot(id, receipt.heavySlotLimit, deadline);
+      record.slotWaitMs = Math.round(performance.now() - waiting);
+      if (!slot.release) {
+        record.status = 'slot-wait-timeout';
+        record.reason = `FAIL: heavy-gate slot wait timeout: ${id}, slots=${receipt.heavySlotLimit}, waited=${record.slotWaitMs}ms, holder pids=${slot.holders.join(',')}`;
+        throw new Error(record.reason);
+      }
+      release = slot.release;
+    }
+    activeGate = { id, began: performance.now() };
+    console.log(`▶ gates:fast ${id}`);
     const outcome = await run();
     record.status = outcome === 'deferred-to-ci' ? 'deferred-to-ci' : 'passed';
     if (outcome === 'deferred-to-ci') record.reason = 'local budget exceeded without an error count; deferred to PR CI';
   }
-  catch (error) { record.status = 'failed'; throw error; }
-  finally { activeGate = null; record.durationMs = Math.round(performance.now() - began); record.overBudget = record.durationMs > record.budgetMs; }
+  catch (error) {
+    if (record.status === 'running') record.status = 'failed';
+    throw error;
+  } finally {
+    if (activeGate) record.durationMs = Math.round(performance.now() - activeGate.began);
+    activeGate = null;
+    record.overBudget = record.durationMs > record.budgetMs;
+    release?.();
+  }
 }
 const options = { base: 'origin/main' };
 let regressions = [];
@@ -202,6 +232,7 @@ try {
     output = path.join(root, '.reports/gates-fast', `${receipt.receiptId}.json`);
     throw new Error('FAIL: receipt must be outside source or under .reports/gates-fast');
   }
+  receipt.heavySlotLimit = heavySlotLimit(process.env);
   if (policy.maxFiles !== 16) throw new Error('FAIL: policy requires 16-file maximum');
   if (policy.deferMaxFiles !== 200) throw new Error('FAIL: policy requires 200-file deferral ceiling');
   validateGateBudgetCoverage(policy, extractGateIds(fs.readFileSync(path.join(root, 'scripts/gates-fast.mjs'), 'utf8')), shipOuterMs);
@@ -251,7 +282,7 @@ try {
       console.log(`private check: ${receipt.privateCheck.mode} inputHash=${receipt.privateCheck.inputHash.slice(0, 16)}`);
     }
   });
-  await gate('src-typecheck', true, () => command(['npm', 'run', 'typecheck']));
+  await gate('src-typecheck', true, () => typecheck('src-typecheck', ['npm', 'run', 'typecheck'], 'srcTypecheckDeferred'));
   await gate('shell', true, () => command([process.execPath, 'scripts/shell-fail-loud-lint.mjs']));
   await gate('no-direct-app-exec', true, () => command([process.execPath, 'scripts/ci/check-no-direct-app-exec.mjs']));
   await gate('shared-host-boundary', true, () => command([process.execPath, 'scripts/ci/shared-host-boundary.mjs']));
@@ -280,16 +311,8 @@ try {
   await gate('package-typechecks', receipt.packageChecks.length > 0, async () => {
     for (const pkg of receipt.packageChecks) await command(['npm', '--prefix', pkg, 'run', 'typecheck']);
   });
-  await gate('tests-typecheck', receipt.testsTypecheck, async () => {
-    try { await command([process.execPath, 'scripts/tsc-tests-ratchet.mjs']); }
-    catch (error) {
-      // 只有「本格预算截停、没拿到 error 计数」才交 CI；拿到计数超基线是普通非零退出，照常失败。CI 上不许 deferred。
-      if (!(error?.budgetTimeout && error.budgetLimit === 'gate') || isCi(process.env)) throw error;
-      receipt.testsTypecheckDeferred = { reason: 'local-over-budget', budgetMs: policy.budgetsMs['tests-typecheck'] };
-      console.log('gates:fast tests-typecheck 本机超预算，未拿到 error 计数，交 PR CI 全量验证');
-      return 'deferred-to-ci';
-    }
-  });
+  await gate('tests-typecheck', receipt.testsTypecheck, () =>
+    typecheck('tests-typecheck', [process.execPath, 'scripts/tsc-tests-ratchet.mjs'], 'testsTypecheckDeferred'));
   const drift = changedInputs(initial, snapshot(receipt.baseSha));
   if (drift.length) throw new Error(`FAIL: inputs changed during gates:fast; receipt invalid (${drift.join(', ')})`);
   if (performance.now() - started > policy.budgetMs) throw new Error(`FAIL: total budget ${policy.budgetMs}ms exhausted`);
@@ -300,6 +323,9 @@ try {
 } finally {
   for (const id of Object.keys(policy.budgetsMs)) {
     if (!receipt.gates.some((gate) => gate.id === id)) receipt.gates.push({ id, status: 'not-run', reason: 'earlier gate failed', durationMs: 0, budgetMs: policy.budgetsMs[id] });
+  }
+  for (const record of receipt.gates) {
+    if (heavyGates.has(record.id)) record.slotWaitMs ??= 0;
   }
   receipt.finishedAt = new Date().toISOString();
   receipt.durationMs = Math.round(performance.now() - started);

@@ -13,6 +13,9 @@ import {
 /** 增量成本写的默认节流窗（毫秒）：突发模型调用至多每秒一写 + 一次尾随补写。 */
 const CRON_COST_WRITE_THROTTLE_MS = 1_000;
 
+/** 按会话查执行记录时每条 SQL 的 IN 参数个数（低于老版本 SQLite 的 999 个绑定参数上限）。 */
+const SESSION_LOOKUP_BATCH_SIZE = 500;
+
 export function upsertCronExecutionInMemory(
   executions: Map<string, CronJobExecution[]>,
   execution: CronJobExecution,
@@ -310,6 +313,42 @@ export function loadRecentCronExecutions(limit: number): CronJobExecution[] {
     console.error('[CronService] Failed to load recent executions from database:', error);
     return [];
   }
+}
+
+/**
+ * 按会话取「这次运行自己」的执行记录：侧栏行与项目抽屉的逐行终态从这里来，冷启动后也查得到旧运行。
+ * 执行行写了 session_id 就按它认；运行刚起、session_id 还没回填时按会话自己记下的
+ * sessions.source_run_id 认（那条执行若已归属别的会话则不认）。同一任务的其它运行一律不拿来顶替。
+ * 没有记录的会话不出现在返回里。
+ */
+export function loadCronExecutionsForSessions(sessionIds: readonly string[]): Record<string, CronJobExecution> {
+  const db = getDatabase().getDb();
+  if (!db) return {};
+  // 查库出错不吞成「没有记录」：抛给 IPC 路由回 CRON_ERROR，渲染端保留已缓存的结果，不把行标签抹掉。
+  const bySession = new Map<string, CronJobExecution>();
+  for (let start = 0; start < sessionIds.length; start += SESSION_LOOKUP_BATCH_SIZE) {
+    const batch = sessionIds.slice(start, start + SESSION_LOOKUP_BATCH_SIZE);
+    const rows = db.prepare(`
+      SELECT sessions.id AS lookup_session_id,
+        CASE WHEN cron_executions.session_id = sessions.id THEN 0 ELSE 1 END AS lookup_rank,
+        cron_executions.*, cron_jobs.runs_on AS runs_on
+      FROM sessions
+      JOIN cron_executions
+        ON cron_executions.session_id = sessions.id
+        OR (cron_executions.id = sessions.source_run_id
+          AND (cron_executions.session_id IS NULL OR cron_executions.session_id = sessions.id))
+      LEFT JOIN cron_jobs ON cron_jobs.id = cron_executions.job_id
+      WHERE sessions.id IN (${batch.map(() => '?').join(', ')})
+      ORDER BY lookup_rank ASC, cron_executions.scheduled_at DESC
+    `).all(...batch) as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const sessionId = row.lookup_session_id;
+      if (typeof sessionId !== 'string' || bySession.has(sessionId)) continue;
+      const [execution] = mapCronExecutionRows([row]);
+      if (execution) bySession.set(sessionId, execution);
+    }
+  }
+  return Object.fromEntries(bySession);
 }
 
 export function loadCloudManualExecutionId(jobId: string, runId: string): string | undefined {

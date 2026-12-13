@@ -192,6 +192,7 @@ async function classifyBrowserComputerConsequence(
   params: Record<string, unknown>,
   startedAt: number,
   browserSubmitProbe?: BrowserSubmitProbeResolver,
+  onFormSubmitAsk?: (controlLabel?: string) => void,
 ): Promise<ClassificationResult | null> {
   const catalogTool = normalizeBrowserComputerCatalogToolName(toolName);
   if (!catalogTool) return null;
@@ -264,6 +265,7 @@ async function classifyBrowserComputerConsequence(
       if (method !== 'GET' || probe.actionCrossOrigin) {
         const crossOrigin = probe.actionCrossOrigin ? ', cross-origin' : '';
         const reason = `Browser click submits a form (${method} to ${targetHost}${crossOrigin}) and requires confirmation: ${entry.tool}.${entry.action}`;
+        onFormSubmitAsk?.(probe.controlLabel);
         return browserConsequenceDecision(entry, 'ask', reason, startedAt);
       }
       const reason = `Browser click submits a same-origin GET form to ${targetHost}; no confirmation required: ${entry.tool}.${entry.action}`;
@@ -278,6 +280,7 @@ async function classifyBrowserComputerConsequence(
       });
       if (heuristicMatched) {
         const reason = `Browser click may submit a form (target host unknown; live-target probe unavailable) and requires confirmation: ${entry.tool}.${entry.action}`;
+        onFormSubmitAsk?.();
         return browserConsequenceDecision(entry, 'ask', reason, startedAt);
       }
     }
@@ -527,6 +530,8 @@ export async function resolveToolPermissionClassification(input: {
   launderRetryForcesAsk?: boolean;
   /** Resolve the run-owned managed browser lazily only for click target probing. */
   browserSubmitProbe?: BrowserSubmitProbeResolver;
+  /** Display-only evidence for the executor approval preview. */
+  onFormSubmitAsk?: (controlLabel?: string) => void;
   /** Present only after this call passed the directive-memory confirmation gate. */
   directiveMemoryWrite?: DirectiveMemoryClassifierAuthorization;
 }): Promise<ClassificationResult> {
@@ -571,6 +576,7 @@ export async function resolveToolPermissionClassification(input: {
       input.params,
       input.permStartTime,
       input.browserSubmitProbe,
+      input.onFormSubmitAsk,
     ) ?? await classifyPermission(input.policyToolName, input.params, {
       sessionId: input.sessionId,
       permissionMode: input.sessionPermissionMode,

@@ -27,7 +27,7 @@ chat: {
   delegationSource: '来自「{title}」的委托',
   delegationReceipt: {
     failureDetail: '{status}：{reason}',
-    headlines: { working: '{name} · 正在处理', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.zh.approval}`, completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
+    headlines: { working: '{name} · 正在处理', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.zh.approval}`, queued: '{name} · 已排队（第 {n} 位），轮到会自动开始', awaitingStart: '{name} · 已送达，等待开始', completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
     working: '代理工作中',
     completed: outcomeWordsZh.outcomeWords.completed.timeline.label,
     failed: outcomeWordsZh.outcomeWords['failed-unknown'].timeline.label,
@@ -108,6 +108,7 @@ chat: {
   quotaWaitRetryNow: '现在重试',
   welcomeTitle: '这次想去哪颗星球？',
   welcomeSubtitle: '选一个示例填进输入框，改成你自己的内容再发送；或者直接输入你想完成的事。',
+  welcomeDirectInputSubtitle: '直接输入你想完成的事。',
   resumedEmptyTitle: '继续上次的会话：{title}',
   resumedEmptySubtitle: '{time} · 这条会话还没有内容。在这里发消息会接着它继续；想从头开始请点「新任务」。',
   // 专家（角色绑定）会话的空态副标题：专家主 thread 的标题就是角色名，「继续上次的
@@ -399,6 +400,8 @@ turnCard: {
   collapseTurn: '折叠本轮',
   expandTurn: '展开本轮',
   sendFailed: '没发出去',
+  rewindPrompt: '回到这条提示词',
+  rewindPromptUnavailable: '会话运行中，暂不能回退',
   ...projectTrustTurnCardZh,
   ...failedSendAttachmentTurnCardZh,
   recoveredFromRecord: '这条消息由运行记录还原，可能和你的原话略有出入',
@@ -537,7 +540,7 @@ chat: {
   delegationSource: 'Delegated from “{title}”',
   delegationReceipt: {
     failureDetail: '{status}: {reason}',
-    headlines: { working: '{name} · is working', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.en.approval}`, completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
+    headlines: { working: '{name} · is working', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.en.approval}`, queued: '{name} · queued (position {n}), starts automatically when its turn comes', awaitingStart: '{name} · delivered, waiting for it to start', completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
     working: 'Agent working',
     completed: 'Completed',
     failed: 'Not completed',
@@ -618,6 +621,7 @@ chat: {
   quotaWaitRetryNow: 'Retry now',
   welcomeTitle: 'Which planet are we heading to?',
   welcomeSubtitle: 'Pick an example to fill the box, edit it to your own content, then send — or just type what you want to do.',
+  welcomeDirectInputSubtitle: 'Just type what you want to do.',
   resumedEmptyTitle: 'Picking up your last session: {title}',
   resumedEmptySubtitle: '{time} · This session has no content yet. Sending here continues it — click “New task” to start fresh.',
   // Expert (role-bound) session empty state: the expert main thread is titled with the
@@ -915,6 +919,8 @@ turnCard: {
   collapseTurn: 'Collapse this turn',
   expandTurn: 'Expand this turn',
   sendFailed: 'Not sent',
+  rewindPrompt: 'Return to this prompt',
+  rewindPromptUnavailable: 'You can return to this prompt when the turn finishes',
   ...projectTrustTurnCardEn,
   ...failedSendAttachmentTurnCardEn,
   recoveredFromRecord: 'Restored from the run history; it may differ slightly from what you wrote',

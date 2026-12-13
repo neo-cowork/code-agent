@@ -8,7 +8,7 @@ import { emitContextCompressionSignal } from './compressionSignal';
 import { compactMessagesWithSummary } from '../../../context/compactionService';
 import { getContextInterventionState } from '../../../context/contextInterventionState';
 import {
-  pinnedPlainTextSurvivors,
+  compactionSurvivors,
   redactExcludedMessagesForCompaction,
 } from '../../../context/compactionIntervention';
 import type { ToolResultArchiveRef } from '../../../utils/toolResultSpill';
@@ -202,7 +202,7 @@ async function commitCompactionBlock(
     ctx.runtime.sessionId,
     ctx.runtime.agentId,
   );
-  const pinnedSurvivors = pinnedPlainTextSurvivors(ctx.runtime.messages, boundary, interventions);
+  const pinnedSurvivors = compactionSurvivors(ctx.runtime.messages, boundary, interventions);
   const survivorIds = new Set(pinnedSurvivors.map((message) => message.id));
   const replacedMessageIds = boundary > 0
     ? ctx.runtime.messages.slice(0, boundary)

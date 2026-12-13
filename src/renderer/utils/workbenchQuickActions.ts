@@ -67,12 +67,13 @@ export interface WorkbenchQuickActionHandlers {
 function buildSkillQuickActions(
   blockedReason: WorkbenchSkillRegistryItem['blockedReason'],
 ): WorkbenchQuickAction[] {
+  const quick = languages[useAppStore.getState().language].capabilitySheet.quick;
   switch (blockedReason?.code) {
     case 'skill_not_mounted':
       return [
         {
           kind: 'mount_skill',
-          label: '挂载',
+          label: quick.mount,
           emphasis: 'primary',
         },
       ];
@@ -80,7 +81,7 @@ function buildSkillQuickActions(
       return [
         {
           kind: 'open_skill_settings',
-          label: '打开设置',
+          label: quick.settings,
           emphasis: 'secondary',
         },
       ];
@@ -185,31 +186,32 @@ function buildMcpQuickActions(
   server: WorkbenchMcpRegistryItem,
   blockedReason: WorkbenchMcpRegistryItem['blockedReason'],
 ): WorkbenchQuickAction[] {
+  const quick = languages[useAppStore.getState().language].capabilitySheet.quick;
   const actions: WorkbenchQuickAction[] = [];
 
   if (server.enabled === false) {
     actions.push({
       kind: 'open_mcp_settings',
-      label: '打开设置',
+      label: quick.settings,
       emphasis: 'primary',
     });
   } else if (blockedReason?.code === 'mcp_disconnected' || blockedReason?.code === 'mcp_error') {
     if (isMcpAuthenticationFailure(server, blockedReason)) {
       actions.push({
         kind: 'open_mcp_settings',
-        label: '重新授权',
+        label: quick.authorize,
         emphasis: 'primary',
       });
     } else {
       actions.push(
         {
           kind: 'retry_mcp',
-          label: '重连',
+          label: quick.retry,
           emphasis: 'primary',
         },
         {
           kind: 'open_mcp_settings',
-          label: '打开设置',
+          label: quick.settings,
           emphasis: 'secondary',
         },
       );
@@ -220,7 +222,7 @@ function buildMcpQuickActions(
   if (server.authMode === 'oauth' && server.hasOAuthTokens) {
     actions.push({
       kind: 'sign_out_mcp',
-      label: '退出授权',
+      label: quick.signOut,
       emphasis: 'secondary',
     });
   }
@@ -264,7 +266,9 @@ export function getWorkbenchCapabilityQuickActionFeedback(
   completion?: WorkbenchQuickActionCompletion | null,
   origin: WorkbenchQuickActionOrigin = 'chat',
 ): WorkbenchQuickActionFeedback | null {
-  const copy = languages[useAppStore.getState().language].connectorRecovery;
+  const t = languages[useAppStore.getState().language];
+  const copy = t.connectorRecovery;
+  const quick = t.capabilitySheet.quick;
   const isOpenMcpSettings = completion?.kind === 'open_mcp_settings';
   const authFailure = isOpenMcpSettings && capability.kind === 'mcp' && isMcpAuthenticationFailure(capability);
   if (origin === 'connectorsPage' && isOpenMcpSettings && !authFailure) {
@@ -288,14 +292,14 @@ export function getWorkbenchCapabilityQuickActionFeedback(
   if (completion?.kind === 'sign_out_mcp') {
     return {
       tone: 'info',
-      message: '已退出该服务器的 OAuth 授权；下次调用前需要重新授权。',
+      message: quick.signedOut,
     };
   }
 
   if (capability.available && !capability.blocked) {
     return {
       tone: 'success',
-      message: capability.kind === 'connector' ? copy.readyFeedback : '当前已修复，下条消息可用。',
+      message: capability.kind === 'connector' ? copy.readyFeedback : quick.ready,
     };
   }
 
@@ -312,24 +316,24 @@ export function getWorkbenchCapabilityQuickActionFeedback(
     case 'mount_skill':
       return {
         tone: 'info',
-        message: '已尝试挂载；如果这项能力还没恢复，重新发送前再检查一次。',
+        message: quick.mounted,
       };
     case 'retry_mcp':
       return {
         tone: 'info',
-        message: '已触发重连；如果还没恢复，去设置里看服务状态。',
+        message: quick.retried,
       };
     case 'open_skill_settings':
       return {
         tone: 'info',
-        message: '已打开 Skills 设置，修好后重发这条消息。',
+        message: quick.skillSettings,
       };
     case 'open_mcp_settings':
       return {
         tone: 'info',
         message: authFailure
-          ? getMcpAuthenticationRecoveryMessage(capability)
-          : '已打开 MCP 设置，修好后重发这条消息。',
+          ? getMcpAuthenticationRecoveryMessage(capability, quick)
+          : quick.serviceSettings,
       };
     case 'open_connector_system_settings':
       return { tone: 'info', message: copy.openedFeedback };

@@ -270,7 +270,7 @@ describe('ordinary cards use a quiet face beside dedicated sandbox escalation', 
     expect(html).toContain('将永久删除 /tmp/x，不进回收站。');
     expect(html).not.toContain('约 1 个文件');
     expect(html).toContain('>允许<');
-    expect(html).toContain('>暂不<');
+    expect(html).toContain('>不允许<');
     expect(html).not.toContain('仍然执行');
     expect(html).not.toContain('本会话允许');
     expect(html).not.toContain('沙盒拦截了这一步');
@@ -285,7 +285,7 @@ describe('ordinary cards use a quiet face beside dedicated sandbox escalation', 
     expect(html).not.toContain('<kbd');
     expect(html).not.toContain(GENERIC_CONSEQUENCE);
     expect(html).toContain('>允许<');
-    expect(html).toContain('>暂不<');
+    expect(html).toContain('>不允许<');
   });
 });
 

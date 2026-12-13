@@ -149,11 +149,8 @@ export class CloudRunRepository {
         }
       }
       if (!reclaim && input.clientMessageId) {
-        const existing = this.db.prepare(
-          `SELECT * FROM cloud_runs
-           WHERE account_id = ? AND session_id = ? AND client_message_id = ?`,
-        ).get(input.accountId, input.sessionId, input.clientMessageId) as SQLiteRow | undefined;
-        if (existing) return { record: rowToRecord(existing), duplicate: true };
+        const existing = this.findByClientMessage(input.accountId, input.sessionId, input.clientMessageId);
+        if (existing) return { record: existing, duplicate: true };
       }
       const inFlight = this.countInFlight(input.accountId);
       const sessionConflict = this.db.prepare(
@@ -205,6 +202,14 @@ export class CloudRunRepository {
     return row ? rowToRecord(row) : null;
   }
 
+  findByClientMessage(accountId: string, sessionId: string, clientMessageId: string): CloudRunRecord | null {
+    const row = this.db.prepare(
+      `SELECT * FROM cloud_runs
+       WHERE account_id = ? AND session_id = ? AND client_message_id = ?`,
+    ).get(accountId, sessionId, clientMessageId) as SQLiteRow | undefined;
+    return row ? rowToRecord(row) : null;
+  }
+
   getQueuePosition(record: CloudRunRecord): { queuePosition: number; ahead: number } | null {
     if (record.state !== 'queued' || record.enqueuedSeq === null) return null;
     const row = this.db.prepare(
@@ -213,6 +218,18 @@ export class CloudRunRepository {
     ).get(record.accountId, record.enqueuedSeq) as SQLiteRow;
     const ahead = Number(row.total ?? 0);
     return { queuePosition: ahead + 1, ahead };
+  }
+
+  queuedSnapshot(accountId: string) {
+    // Rank counts strictly earlier enqueue sequences, just like getQueuePosition.
+    const rows = this.db.prepare(
+      `SELECT session_id AS sessionId, run_id AS runId,
+              RANK() OVER (ORDER BY enqueued_seq) AS queuePosition
+       FROM cloud_runs
+       WHERE account_id = ? AND state = 'queued' AND enqueued_seq IS NOT NULL
+       ORDER BY enqueued_seq`,
+    ).all(accountId) as Array<{ sessionId: string; runId: string; queuePosition: number }>;
+    return rows.map(row => ({ ...row, ahead: row.queuePosition - 1 }));
   }
 
   countInFlight(accountId: string): number {

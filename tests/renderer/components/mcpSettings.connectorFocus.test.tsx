@@ -153,6 +153,7 @@ describe('MCPSettings connector focus landing', () => {
     render(React.createElement(MCPSettings));
 
     const banner = screen.getByTestId('capability-focus-banner');
+    expect(within(screen.getByTestId('mcp-hub-header')).getByTestId('capability-focus-banner')).toBe(banner);
     expect(banner.textContent).toContain('来自首启引导：连接飞书');
     // 内部 id 不得出现在横幅里
     expect(banner.textContent).not.toContain('feishu');
@@ -174,6 +175,7 @@ describe('MCPSettings connector focus landing', () => {
     render(React.createElement(MCPSettings));
 
     expect(screen.getByTestId('capability-focus-banner').textContent).toContain('来自首启引导：连接邮件');
+    expect(within(screen.getByTestId('mcp-hub-header')).getByTestId('capability-focus-banner')).toBeTruthy();
     await waitFor(() => {
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
     });
@@ -296,7 +298,7 @@ describe('MCPSettings connector focus landing', () => {
     expect(scrollIntoView.mock.instances[0]).toBe(landing);
     expect(document.body.textContent).not.toMatch(/重发|resend/i);
     if (hasCard) {
-      expect(screen.getByText('已回到连接器页，github 的卡片在这里。')).toBeTruthy();
+      expect(screen.getByText('已回到连接器页，GitHub 的卡片在这里。')).toBeTruthy();
     } else {
       expect(screen.queryByText(/已回到连接器页/)).toBeNull();
     }

@@ -40,6 +40,8 @@ import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
+import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
+import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
 import { getAuditLogger, maskSensitiveData, isKnownSafeCommand, validateCommand, getShellSafetyMode, getExecPolicyStore, getPolicyEnforcer, type PolicyEnforcer, type PolicyCheckResult, type ValidationResult } from '../security';
 import { evaluateToolSlotDataDirAccess, FOREIGN_SLOT_DATA_DIR_CODE, type SlotDataDirAccess } from '../security/slotDataDirGuard';
@@ -73,9 +75,9 @@ import { isToolDeniedByRunPolicy } from './runToolPolicy';
 import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPolicyBounceText';
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
-import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk } from './toolExecutorDecisionTrace';
+import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk, subagentDenialTrace } from './toolExecutorDecisionTrace';
 import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
-import { checkNeoTagToolGuard } from './neoTagToolGuard';
+import { checkNeoTagFileTools, checkNeoTagToolGuard, recordNeoTagFileToolResult } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
   browserComputerConsequenceForcesClassification,
@@ -185,30 +187,36 @@ async function probeApprovalBrowser(context: ToolContext) {
   return browserPool.peek(context.agentId);
 }
 
-async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext) {
-  if ((tool !== 'Browser' && tool !== 'browser_action')
-    || (params.action !== 'click' && params.action !== 'type') || !params.targetRef) return params;
-
-  // Reference actions take precedence over selectors. Use the snapshot record
-  // from the action's browser, since an object supplied by the model can lie.
-  const { action, text, targetRef } = params;
-  let label: string | undefined;
-  if (params.engine !== 'relay'
+async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext,
+  formSubmit?: { controlLabel?: string }) {
+  if (tool !== 'Browser' && tool !== 'browser_action') return params;
+  const { action, text, targetRef, secretRef, selector } = params;
+  const savedSecret = action === 'type' && typeof secretRef === 'string' && secretRef.length > 0;
+  const referenceAction = (action === 'click' || action === 'type') && targetRef;
+  if (!referenceAction && !formSubmit && !savedSecret) return params;
+  const candidates: Array<string | null | undefined> = [formSubmit?.controlLabel];
+  if (savedSecret && !targetRef && typeof selector === 'string') candidates.push(selector);
+  // Read the name from the action's browser because the model can mislabel a reference.
+  if (referenceAction && params.engine !== 'relay'
     && (params.engine === 'managed' || context.executionIntent?.browserSessionMode !== 'desktop')) {
+    const timeoutMessage = 'Browser approval target lookup timed out';
     try {
-      const browser = await probeApprovalBrowser(context);
       const tabId = typeof params.tabId === 'string' ? params.tabId : undefined;
-      const resolved = await browser?.resolveTargetRef(targetRef, tabId);
-      const target = resolved?.targetRef;
-      label = [target?.name, target?.textHint, target?.selector]
-        .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
-        .find((value) => value && !/\btref_[\w-]+/iu.test(value));
-    } catch {
-      logger.debug('Browser approval preview target reference could not be resolved');
+      const lookup = probeApprovalBrowser(context).then(browser => browser?.resolveTargetRef(targetRef, tabId));
+      const target = (await withTimeout(lookup, BROWSER_TIMEOUTS.APPROVAL_TARGET_LOOKUP, timeoutMessage))?.targetRef;
+      const snapshotName = formSubmit && target?.name === target?.selector ? undefined : target?.name;
+      candidates.unshift(snapshotName, target?.textHint, formSubmit ? undefined : target?.selector);
+    } catch (error) {
+      logger.warn('Browser approval preview target reference could not be resolved', {
+        reason: error instanceof Error && error.message === timeoutMessage ? 'timeout' : 'error',
+      });
     }
   }
-  // These arguments are only for the redacted, length-limited display preview.
-  return { action, text, targetRef: label };
+  const label = candidates
+    .map((value) => value?.replace(/\p{Bidi_Control}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim())
+    .find((value) => value && !/\btref_[\w-]+/iu.test(value));
+  if (savedSecret && !formSubmit) return { action, targetRef: label, secretRef };
+  return formSubmit ? { action, formSubmitTarget: label, text: action === 'click_text' ? text : undefined } : { action, text, targetRef: label };
 }
 
 // 规则 matcher.tool 是精确比较：Bash(...) 命令规则只认 'Bash'，用户手写的小写裸
@@ -648,6 +656,7 @@ export class ToolExecutor {
   ): Promise<ToolExecutionResult> {
     const invoke = async (): Promise<ToolExecutionResult> => {
       const result = await this.executeInCorrelationContext(toolName, rawParams, options);
+      recordNeoTagFileToolResult(options.neoTag, toolName, rawParams, this.executionCwd, result);
       recordBrowserShellNavigation(this.runContext?.browserShellDetour, toolName, rawParams, result);
       return { ...result, metadata: { ...result.metadata,
         executionStarted: result.fromCache ? false : result.metadata?.executionStarted === true } };
@@ -924,7 +933,9 @@ export class ToolExecutor {
       escalations.subagentForcesConfirmation = forceConfirm;
       if (subagentDenial) {
         logger.warn(subagentDenial.error, { toolName: executionToolName, policy: subagentDenial.policyName, reason: subagentDenial.reason });
-        recordDecision(executionToolName, params, 'policy-deny', subagentDenial.reason, Date.now(), undefined, effectiveSessionId, this.ledgerOrigin);
+        const start = Date.now();
+        const trace = subagentDenialTrace(executionToolName, subagentDenial, start);
+        recordDecision(executionToolName, params, 'policy-deny', subagentDenial.reason, start, trace, effectiveSessionId, this.ledgerOrigin);
         return {
           success: false, error: subagentDenial.error,
           metadata: { hostReason: createHostReason(HostReasonCode.SubagentStepDenied, subagentDenial.error) },
@@ -1552,7 +1563,10 @@ export class ToolExecutor {
     };
 
     if (options.neoTag) {
-      const neoTagGuard = checkNeoTagToolGuard(executionToolName, params);
+      const baseGuard = checkNeoTagToolGuard(executionToolName, params);
+      const neoTagGuard = baseGuard.allowed
+        ? checkNeoTagFileTools(options.neoTag, toolDef, params, this.executionCwd)
+        : baseGuard;
       if (!neoTagGuard.allowed) {
         logger.warn('Blocked by Neo Tag safety guard', {
           toolName: executionToolName,
@@ -1914,6 +1928,11 @@ export class ToolExecutor {
     const nlRule = resolveUserRuleOutcomeForTool(effectiveSessionId, policyToolName, params, effectiveRunId);
     const nlExecPolicy = nlRule.kind === 'preapproved' ? nlPreapprovalExecPolicy(policyToolName, params.command, effectiveSessionId, effectiveRunId) : null;
     if (nlExecPolicy === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
+    if (isBashToolName(policyToolName) && typeof params.command === 'string' && params.command) {
+      try {
+        if (matchEffectiveExecPolicy(params.command, effectiveSessionId, effectiveRunId) === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
+      } catch { /* exec policy not initialized, skip */ }
+    }
     escalations.nlForcesAsk = nlRule.kind === 'ask' || nlRule.kind === 'handback' || nlExecPolicy === 'prompt';
     // Read the current flags at each phase (scheduled write and classifier update them below).
     const shortcutInputs = () => ({
@@ -1944,7 +1963,8 @@ export class ToolExecutor {
     const inputs = shortcutInputs();
     const isPreApproved = !resolvePermissionShortcut('preApproved', inputs).blocked
       && ((options.preApprovedTools !== undefined && options.preApprovedTools.size > 0
-        && toolMatchesPatternSet(executionToolName, params, options.preApprovedTools)) || nlPreapproved);
+        && toolMatchesPatternSet(executionToolName, params, options.preApprovedTools)
+        && !(isBashToolName(policyToolName) && await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }))) || nlPreapproved);
     if (isPreApproved) {
       logger.debug('Tool pre-approved by Skill system, skipping permission check', { toolName: executionToolName });
       recordDecision(executionToolName, params, 'auto-approve', 'pre-approved', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
@@ -1979,7 +1999,6 @@ export class ToolExecutor {
       // 命令拆词失败时只允许下方的进程内只读探测（它真执行成功才放行），其余放行路径一律不走。
       if (!commandAnalysisFailedReason) try {
         const policyDecision = matchEffectiveExecPolicy(cmd, effectiveSessionId);
-        if (policyDecision === 'forbidden') return denyByExecPolicy(executionToolName, params, permStartTime, effectiveSessionId, this.ledgerOrigin);
         if (policyDecision === 'allow' && !resolvePermissionShortcut('execPolicy', inputs).blocked) {
           isSafeCommand = true;
           logger.debug('Command allowed by exec policy', { command: cmd.substring(0, 80) });
@@ -2106,6 +2125,7 @@ export class ToolExecutor {
       // 的 ask 提升为 medium，避免审批卡同时出现 ask + safe 的冲突标签。
       let commandRiskUnknown = false;
       let deterministicAskReason: string | undefined;
+      let formSubmitPreview: { controlLabel?: string } | undefined;
       let knownAskCommandRisk: 'medium' | undefined;
       if (guardFabricTraceStep) {
         traceBuilder.addStep(
@@ -2158,6 +2178,7 @@ export class ToolExecutor {
             launderRetryForcesAsk: escalations.launderRetryForcesAsk,
             directiveMemoryWrite: classifierDirectiveAuthorization,
             browserSubmitProbe: () => probeApprovalBrowser(context),
+            onFormSubmitAsk: (controlLabel) => { formSubmitPreview = { controlLabel }; },
           }), escalations.readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
           // B2 无人值守停车 / B4 target 授权与审计消费）。此处入 traceBuilder 覆盖 deny/ask 路径；
@@ -2310,7 +2331,7 @@ export class ToolExecutor {
       try {
         const gate = getConfirmationGate();
         const previewArgs = needsUserApproval
-          ? await browserReferencePreviewArgs(executionToolName, params, context)
+          ? await browserReferencePreviewArgs(executionToolName, params, context, formSubmitPreview)
           : params;
         confirmationPreview = gate.buildPreview(executionToolName, previewArgs, {
           workspaceRoot: this.runtimeWorkspace,

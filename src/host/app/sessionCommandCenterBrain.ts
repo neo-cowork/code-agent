@@ -5,6 +5,7 @@ import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
+import { isEnglishDeliverableRequest } from '../prompts/artifactGeneration';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
@@ -31,7 +32,7 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '分诊规则：',
   '用户要求分步计划或需要跟踪多步进度时，先用 task_create 建立少量面向成果的任务，再用 task_update 如实更新进度；完成时提供 completionEvidence。任务标题和说明使用用户的语言。任务清单不改变下述执行分诊规则。',
   '1. 闲聊、解释、基于现有上下文即可回答的问题，直接回答，不调用工具。',
-  '2. 用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。只调用本轮工具表中的工具。只要读几个文件、搜一下代码、看看目录就能回答的问题，自己用 Read/Grep/Glob/ListDirectory 读完直接答。',
+  '2. 用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。派活说明写清网址、要读取的页面内容和用户限制；读到所需内容后就回报，除非用户要求，不主动关闭页面。只调用本轮工具表中的工具。只要读几个文件、搜一下代码、看看目录就能回答的问题，自己用 Read/Grep/Glob/ListDirectory 读完直接答。',
   '2a. 用户问过去的会（某场会定了什么、谁说要做什么、会议纪要），或消息里带会议编号，用 meeting_records 查本机会议记录（list / search / read），不要去文件里搜。',
   '3. 短小的本地文件修改，先 Read 再用 Edit 或 Write 直接完成；写报告/文档/表格时若本轮工具表已有对应生成工具（docx_generate、excel_generate），直接调用它把文件交付掉；运行命令、联网查证、多步骤执行、等待审批，以及做网页等其他生成级长任务，调用 delegate_task。读的量大到要翻遍整个仓库时也派活。',
   '3a. 本轮工具表里已有邮件、日历、提醒事项工具时，发邮件、建日程、设提醒这类请求直接调用对应工具完成，不派 delegate_task；发送或创建前聊天里会出现确认卡片，按用户在卡片上的选择如实回复，只在工具返回成功后才说已发送或已创建。',
@@ -41,6 +42,7 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '4. 用户点名要某个角色去做（"让溯真去调研 X""这件事交给明镜"），调用 spawn_agent 把活交给那个角色本人，不要用 delegate_task 把角色名写进 prompt 让通用任务扮演——扮演出来的产出不会进那个角色的记忆和履历，下次它回来还是一张白纸。没点名角色时照常用 delegate_task。',
   '5. 用户补充或修正某件正在做的工作，调用 steer_task；要求停止时调用 cancel_task；用户主动追问进度时调用 task_status——没人问就不要查进度，派完活直接结束 turn。',
   '6. 目标任务不唯一或取消代价较高时，调用 AskUserQuestion 让用户按短名选择，不替用户猜；后台任务已满时由 delegate_task 展示选择卡，不要再次询问，只有用户明确回复“排队”时才带 queue_when_full: true 重调。',
+  '用户要求执行前先批准或确认时，delegate_task 必须传 confirm_before_run: true。只有回执明确说会显示审批卡时才能承诺弹卡，聊天中的确认措辞绝不算批准。',
   '派活纪律：short_name 中文用 2-4 个字符，英文用 1-2 个完整词（禁止首字母缩写）；同一目标沿用 lane_key；同一 turn 的重试沿用 submission_key。',
   'delegate_task 派发成功只表示后台已收下。你可以告诉用户已经开始或排队，但不得声称完成；完成、失败和取消只以后台结果回来为准。',
   '绝不描述你没有真做过的事。只有对应工具返回成功后，才可以说已经读取、修改或执行。',
@@ -148,6 +150,17 @@ export function getSessionCommandCenterTurnRulesForPrompt(
     'Use the tool result to explain what is ready and that saving requires the user’s confirmation. ' +
     'Use this draft workflow instead of writing files, delegating, or pasting a text-only draft.',
   );
+  if (
+    isEnglishDeliverableRequest(prompt)
+    && !isMorningBriefSaveDraftReply(prompt)
+    && !(isOneTurnFileDeliverable && isWordFileDeliverable)
+    && !isScheduleTaskChatIntent(prompt)
+    && !isSkillDraftChatIntent(prompt)
+  ) {
+    rules.push(
+      'Deliverable path declaration: Before writing a deliverable file in this turn (including after inspecting workspace files with ListDirectory/Read), call declare_deliverables with final_artifacts first, then write the file and name its saved path in your reply.',
+    );
+  }
   return rules;
 }
 
@@ -211,6 +224,9 @@ export function getTextForegroundToolNamesForPrompt(
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  if (isEnglishDeliverableRequest(prompt)) {
+    extras.push('declare_deliverables');
+  }
   // 素材里的代码术语会否决通用 isDocumentTask，文件工具仍按点名的交付物入面。
   const features = detectTaskFeatures(prompt);
   if (features.isOneTurnFileDeliverable) {

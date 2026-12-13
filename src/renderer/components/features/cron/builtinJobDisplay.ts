@@ -9,6 +9,11 @@ import { humanizeInternalText } from '@shared/humanizeInternalText';
 import type { CronJobDefinition } from '@shared/contract';
 import { mailboxForwardCopy } from '@shared/i18n/mailboxForward';
 import { isMailboxForwardJob } from '@shared/mailboxForwardJob';
+import {
+  formatRoleCadenceJobCopy,
+  isFactoryRoleCadenceDescription,
+  localizeStoredBuiltinRoleName,
+} from '@shared/localizeBuiltinRole';
 import { MEMORY_CONSOLIDATION, BUILTIN_MAINTENANCE_JOB_TAGS, ROLE_PROACTIVITY } from '@shared/constants/memory';
 import type { Language } from '../../../i18n';
 
@@ -104,10 +109,11 @@ export function getBuiltinJobDisplay(
 
 /** Names are display projections; keep the original identity in storage and edit forms. */
 export function getJobDisplayName(
-  job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'> & Partial<Pick<CronJobDefinition, 'metadata'>>,
+  job: Pick<CronJobDefinition, 'name' | 'description' | 'tags'> & Partial<Pick<CronJobDefinition, 'metadata' | 'action'>>,
   language: Language,
 ): string {
-  const roleWake = getRoleWakeJobLabel(job.name, language);
+  const roleId = job.action?.type === 'role-wake' ? job.action.roleId : undefined;
+  const roleWake = getRoleWakeJobLabel(job.name, language, true, roleId);
   if (roleWake) return roleWake;
   return humanizeInternalText(getBuiltinJobDisplay(job, language)?.name ?? job.name, language, { omitIds: true }).text;
 }
@@ -115,14 +121,20 @@ export function getJobDisplayName(
 const ROLE_WAKE_NAME = /^\[Cadence\]\s+(.+)$/;
 
 /**
- * 角色定时唤醒任务的存储名是 `[Cadence] <roleId>`（host 注册点写死，不改）。
+ * 角色定时唤醒任务的存储名是 `[Cadence] <roleName>`（host 按当前语言写，展示层再投影到当前 UI 语言）。
  * 展示成「定时唤醒 · <角色>」；withRole=false 给角色自己的页面用（上下文里已经是这个角色）。
  */
-export function getRoleWakeJobLabel(name: string, language: Language, withRole = true): string | null {
+export function getRoleWakeJobLabel(
+  name: string,
+  language: Language,
+  withRole = true,
+  roleId?: string,
+): string | null {
   const match = ROLE_WAKE_NAME.exec(name);
   if (!match) return null;
   const label = language === 'en' ? 'Scheduled wake-up' : '定时唤醒';
-  return withRole ? `${label} · ${match[1]}` : label;
+  const roleName = localizeStoredBuiltinRoleName(match[1], language, roleId);
+  return withRole ? `${label} · ${roleName}` : label;
 }
 
 /** 专家定时醒来任务的动作文案（存储的 action.type 是 role-wake，不外露）。 */
@@ -130,20 +142,15 @@ export function roleWakeActionLabel(language: Language): string {
   return language === 'en' ? 'Expert check-in' : '专家定时醒来';
 }
 
-const ROLE_WAKE_STORED_DESCRIPTION = /^角色主动性：/;
-
 /**
- * 专家定时醒来任务的描述展示：旧任务存的是「角色主动性：x 定时醒来巡检（内部文档）」，
- * 展示时重写成人话；用户自己改过的描述原样保留。
+ * 专家定时醒来任务的描述展示：空描述、旧「角色主动性：…」描述和出厂中英文巡检文案
+ * 按当前 UI 语言重建；用户自己改过的描述原样保留。
  */
 export function getRoleWakeJobDescription(
   job: Pick<CronJobDefinition, 'description' | 'action'>,
   language: Language,
 ): string | null {
   if (job.action.type !== 'role-wake') return null;
-  if (job.description && !ROLE_WAKE_STORED_DESCRIPTION.test(job.description)) return job.description;
-  const roleId = job.action.roleId;
-  return language === 'en'
-    ? `${roleId} checks in on schedule and tells you when something is worth knowing`
-    : `${roleId} 定时醒来巡检，有值得你知道的事再告诉你`;
+  if (job.description && !isFactoryRoleCadenceDescription(job.description, job.action.roleId)) return job.description;
+  return formatRoleCadenceJobCopy(job.action.roleId, language).description;
 }

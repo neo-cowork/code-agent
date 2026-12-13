@@ -16,15 +16,25 @@ class ScriptedRunPermissionPolicyError extends Error {
 }
 
 type ScriptedEffect = 'allow' | 'deny';
+type SingleMatcherKind = 'path' | 'pathPrefix' | 'command' | 'commandPrefix' | 'requestType';
+
+type ScriptedMatcher =
+  | {
+      kind: SingleMatcherKind;
+      value: string;
+    }
+  | {
+      kind: 'action';
+      action: string;
+      url?: string;
+      urlPrefix?: string;
+    };
 
 interface ScriptedRule {
   id: string;
   effect: ScriptedEffect;
   tool: string;
-  match: {
-    kind: 'path' | 'pathPrefix' | 'command' | 'commandPrefix' | 'requestType';
-    value: string;
-  };
+  match: ScriptedMatcher;
 }
 
 interface ScriptedPolicy {
@@ -39,6 +49,90 @@ const denyScripted = async (): Promise<PermissionAskResult> => ({
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const SINGLE_MATCH_KEYS: readonly SingleMatcherKind[] = [
+  'path',
+  'pathPrefix',
+  'command',
+  'commandPrefix',
+  'requestType',
+];
+const KNOWN_MATCH_KEYS = new Set<string>([
+  ...SINGLE_MATCH_KEYS,
+  'action',
+  'url',
+  'urlPrefix',
+]);
+const URL_TAKING_ACTIONS = new Set<string>([
+  'navigate',
+  'open',
+  'new_tab',
+  'newTab',
+  'fetch',
+  'request',
+  'guide',
+]);
+
+function isBareSchemeUrlPrefix(prefix: string): boolean {
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/.exec(prefix);
+  if (!schemeMatch) return true;
+  const remainder = schemeMatch[2].replace(/^\/+/, '').trim();
+  return remainder.length === 0;
+}
+
+function parseActionMatcher(
+  match: Record<string, unknown>,
+  effect: ScriptedEffect,
+  index: number,
+): Extract<ScriptedMatcher, { kind: 'action' }> {
+  const rawAction = match.action;
+  if (typeof rawAction !== 'string' || rawAction.trim().length === 0) {
+    throw new Error(`rules[${index}].match.action must be a non-empty string`);
+  }
+  if (rawAction !== rawAction.trim() || rawAction.includes('*') || rawAction.includes('?')) {
+    throw new Error(`rules[${index}].match.action must be an exact action name without wildcards`);
+  }
+
+  const hasUrl = match.url !== undefined;
+  const hasUrlPrefix = match.urlPrefix !== undefined;
+  if (hasUrl && hasUrlPrefix) {
+    throw new Error(`rules[${index}].match cannot declare both url and urlPrefix`);
+  }
+
+  let url: string | undefined;
+  if (hasUrl) {
+    if (typeof match.url !== 'string' || match.url.trim().length === 0 || match.url !== match.url.trim()) {
+      throw new Error(`rules[${index}].match.url must be a non-empty string`);
+    }
+    url = match.url;
+  }
+
+  let urlPrefix: string | undefined;
+  if (hasUrlPrefix) {
+    if (
+      typeof match.urlPrefix !== 'string'
+      || match.urlPrefix.trim().length === 0
+      || match.urlPrefix !== match.urlPrefix.trim()
+    ) {
+      throw new Error(`rules[${index}].match.urlPrefix must be a non-empty string`);
+    }
+    if (isBareSchemeUrlPrefix(match.urlPrefix)) {
+      throw new Error(`rules[${index}].match.urlPrefix may not be a bare scheme`);
+    }
+    urlPrefix = match.urlPrefix;
+  }
+
+  if (effect === 'allow' && URL_TAKING_ACTIONS.has(rawAction) && url === undefined && urlPrefix === undefined) {
+    throw new Error(`rules[${index}] allow rule for URL action "${rawAction}" must declare url or urlPrefix`);
+  }
+
+  return {
+    kind: 'action',
+    action: rawAction,
+    ...(url !== undefined ? { url } : {}),
+    ...(urlPrefix !== undefined ? { urlPrefix } : {}),
+  };
 }
 
 function parseRule(value: unknown, index: number): ScriptedRule {
@@ -57,8 +151,27 @@ function parseRule(value: unknown, index: number): ScriptedRule {
   if (!isRecord(value.match)) throw new Error(`rules[${index}].match must be an object`);
   const match = value.match;
 
-  const matchKeys = ['path', 'pathPrefix', 'command', 'commandPrefix', 'requestType'] as const;
-  const configured = matchKeys.filter((key) => match[key] !== undefined);
+  for (const key of Object.keys(match)) {
+    if (match[key] !== undefined && !KNOWN_MATCH_KEYS.has(key)) {
+      throw new Error(`rules[${index}].match contains unknown key "${key}"`);
+    }
+  }
+
+  const hasAction = match.action !== undefined;
+  const hasUrl = match.url !== undefined;
+  const hasUrlPrefix = match.urlPrefix !== undefined;
+  if ((hasUrl || hasUrlPrefix) && !hasAction) {
+    throw new Error(`rules[${index}].match.url and urlPrefix are only valid together with action`);
+  }
+
+  const configured = SINGLE_MATCH_KEYS.filter((key) => match[key] !== undefined);
+  if (hasAction) {
+    if (configured.length > 0) {
+      throw new Error(`rules[${index}].match cannot combine action with path/command/requestType matchers`);
+    }
+    return { id, effect, tool, match: parseActionMatcher(match, effect, index) };
+  }
+
   if (configured.length !== 1) {
     throw new Error(`rules[${index}].match must declare exactly one path/command/requestType matcher`);
   }
@@ -87,7 +200,7 @@ function parsePolicy(raw: string): ScriptedPolicy {
 
 function requestTarget(
   request: PermissionRequestData,
-  kind: ScriptedRule['match']['kind'],
+  kind: SingleMatcherKind,
 ): string | undefined {
   if (kind === 'command' || kind === 'commandPrefix') {
     return typeof request.details.command === 'string' ? request.details.command : undefined;
@@ -99,6 +212,20 @@ function requestTarget(
 
 function ruleMatches(rule: ScriptedRule, request: PermissionRequestData): boolean {
   if (rule.tool !== request.tool) return false;
+  if (rule.match.kind === 'action') {
+    if (!isRecord(request.details)) return false;
+    if (request.details.analyze) return false;
+    if (typeof request.details.action !== 'string' || request.details.action !== rule.match.action) {
+      return false;
+    }
+    if (rule.match.url !== undefined) {
+      return typeof request.details.url === 'string' && request.details.url === rule.match.url;
+    }
+    if (rule.match.urlPrefix !== undefined) {
+      return typeof request.details.url === 'string' && request.details.url.startsWith(rule.match.urlPrefix);
+    }
+    return true;
+  }
   const target = requestTarget(request, rule.match.kind);
   if (target === undefined) return false;
   return rule.match.kind === 'path' || rule.match.kind === 'command' || rule.match.kind === 'requestType'

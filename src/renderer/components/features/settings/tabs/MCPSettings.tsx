@@ -72,6 +72,7 @@ import {
 } from '../../../../utils/mcpRecovery';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localizeMcpCatalog, translateCatalogText } from '../../../../utils/catalogText';
+import { getRegisteredServiceName } from '../../../../utils/getRegisteredServiceName';
 import { useConnectorCardFocus, getConnectorFocusBannerText } from '../../../../hooks/useConnectorCardFocus';
 import { useConnectorInChat } from '../../../../hooks/useConnectorInChat';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
@@ -302,8 +303,10 @@ export const MCPSettings: React.FC = () => {
 
   const computerUseTitle = mcpText.grid.sections.local.computerUseTitle;
   const getCardDisplayName = useCallback((server: WorkbenchMcpRegistryItem) => (
-    COMPUTER_USE_SERVER_IDS.has(server.id) ? computerUseTitle : server.label
-  ), [computerUseTitle]);
+    COMPUTER_USE_SERVER_IDS.has(server.id)
+      ? computerUseTitle
+      : getRegisteredServiceName(server.id, mcpCatalog.servers, mcpText.grid.registeredServiceNames)
+  ), [computerUseTitle, mcpCatalog.servers, mcpText.grid.registeredServiceNames]);
   const openCapabilitySheet = useCallback((server: WorkbenchMcpRegistryItem) => {
     setActiveSheetTarget({
       kind: server.kind,
@@ -499,13 +502,47 @@ export const MCPSettings: React.FC = () => {
     </div>
   );
 
+  // 首启落点会把目标卡滚到中央，提示随页头吸顶，避免被标题遮住或滚出视口。
+  const pinFocusBanner = settingsCapabilityFocus?.kind === 'connector' && settingsCapabilityFocus.source === 'onboarding';
+  const focusBanner = (settingsCapabilityFocus?.kind === 'mcp' || settingsCapabilityFocus?.kind === 'connector') && (
+    <div
+      className="flex w-full flex-col gap-2 rounded-lg border border-badge-info/20 bg-sky-500/[0.06] px-3 py-2 text-sm text-badge-info sm:flex-row sm:items-center sm:justify-between"
+      data-testid="capability-focus-banner"
+    >
+      <div>
+        {settingsCapabilityFocus.kind === 'mcp'
+          ? (
+            <>
+              {mcpText.focusPromptPrefix}
+              {mcpText.focusPromptKindMcp}
+              {' '}
+              <span className="font-mono">{settingsCapabilityFocus.id}</span>
+            </>
+          )
+          : getConnectorFocusBannerText(settingsCapabilityFocus, t)}
+      </div>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={clearSettingsCapabilityFocus}
+      >
+        {mcpText.closeFocusPrompt}
+      </Button>
+    </div>
+  );
+
   // 页头走四 tab 共用的 HubTabHeader；连接器内部不再按连接状态切 tab。
   const hubHeader = (
     <HubTabHeader
       testId="mcp-hub-header"
       title={t.capabilityHub.tabConnectors}
     >
-      {message?.inHeader ? messageBanner : null}
+      {pinFocusBanner ? (
+        <>
+          {message?.inHeader && messageBanner}
+          {focusBanner}
+        </>
+      ) : message?.inHeader ? messageBanner : null}
     </HubTabHeader>
   );
 
@@ -525,32 +562,7 @@ export const MCPSettings: React.FC = () => {
       {hubHeader}
       <WebModeBanner />
 
-      {(settingsCapabilityFocus?.kind === 'mcp' || settingsCapabilityFocus?.kind === 'connector') && (
-        <div
-          className="flex flex-col gap-2 rounded-lg border border-badge-info/20 bg-sky-500/[0.06] px-3 py-2 text-sm text-badge-info sm:flex-row sm:items-center sm:justify-between"
-          data-testid="capability-focus-banner"
-        >
-          <div>
-            {settingsCapabilityFocus.kind === 'mcp'
-              ? (
-                <>
-                  {mcpText.focusPromptPrefix}
-                  {mcpText.focusPromptKindMcp}
-                  {' '}
-                  <span className="font-mono">{settingsCapabilityFocus.id}</span>
-                </>
-              )
-              : getConnectorFocusBannerText(settingsCapabilityFocus, t)}
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={clearSettingsCapabilityFocus}
-          >
-            {mcpText.closeFocusPrompt}
-          </Button>
-        </div>
-      )}
+      {!pinFocusBanner && focusBanner}
 
       <SettingsSection
         title={mcpText.grid.title}
@@ -587,7 +599,7 @@ export const MCPSettings: React.FC = () => {
 
       <div className="space-y-6" data-testid="connector-grid">
         <SettingsSection
-          title={mcpText.grid.sections.saas.title}
+          title={t.settings.saasConnectors.title}
           description={mcpText.grid.sections.saas.description}
         >
           <div
@@ -601,6 +613,7 @@ export const MCPSettings: React.FC = () => {
                 if (readonlyEntry) handleAddEntry(readonlyEntry);
               }}
             />
+            <MailboxConnectorCard />
           </div>
         </SettingsSection>
 
@@ -627,7 +640,6 @@ export const MCPSettings: React.FC = () => {
             className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
           >
             <NativeConnectorsSection presentation="grid" />
-            <MailboxConnectorCard />
             {localMcpServers.map(renderMcpServerCard)}
           </div>
         </SettingsSection>
@@ -798,7 +810,7 @@ export const MCPSettings: React.FC = () => {
                             />
                             {getStatusIcon(statusState)}
                             <div className="min-w-0">
-                              <div className="truncate text-sm font-medium text-zinc-200">{server.label}</div>
+                              <div className="truncate text-sm font-medium text-zinc-200">{getCardDisplayName(server)}</div>
                               <div className="mt-0.5 truncate text-[11px] text-zinc-500">{server.id}</div>
                             </div>
                           </div>

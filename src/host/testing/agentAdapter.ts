@@ -34,7 +34,9 @@ import type { DatabaseService } from '../services/core/databaseService';
 import type { TelemetryCollector } from '../telemetry/telemetryCollector';
 import type { ScopedCostRecorder } from '../services/core/scopedCostLimit';
 import path from 'node:path';
-import { createRunContext, type RunContext } from '../runtime/runContext';
+import { getApplicationRunRegistry } from '../app/applicationRunRegistry';
+import { createRunContext, createRunHandle, type RunContext, type RunHandle } from '../runtime/runContext';
+import { getConfiguredSurfaceExecutionRuntime } from '../services/surfaceExecution/SurfaceExecutionRuntime';
 import { createWorkspaceScope, isPathWithinRoot } from '../runtime/workspaceScope';
 import { getMemoryDir } from '../lightMemory/indexLoader';
 import { generateMessageId } from '../../shared/utils/id';
@@ -1014,6 +1016,27 @@ export class StandaloneAgentAdapter implements AgentInterface {
         const restoreProbe = this.evaluationTestId !== undefined
           ? overrideBrowserWindowInteractionProbe(() => false)
           : () => {};
+        const activeRunId = runScoping.runContext?.runId
+          ?? (loop as unknown as { ctx?: { runId?: string } }).ctx?.runId
+          ?? writeBoundaryRunId;
+        const runRegistry = getApplicationRunRegistry();
+        const fallbackWorkspace = this.workingDirectory.trim() || process.cwd();
+        const runInput = {
+          runId: activeRunId,
+          sessionId: runtimeSessionId,
+          workspace: runScoping.runContext?.workspace ?? fallbackWorkspace,
+          cwd: runScoping.runContext?.cwd ?? fallbackWorkspace,
+          ...(runScoping.workspaceScope ? { workspaceScope: runScoping.workspaceScope } : {}),
+        };
+        let registeredHandle: RunHandle;
+        if (runRegistry.hasSession(runtimeSessionId)) {
+          registeredHandle = runRegistry.startAuxiliary(runInput);
+        } else {
+          registeredHandle = runScoping.runContext
+            ? createRunHandle(runScoping.runContext)
+            : createRunHandle(createRunContext(runInput));
+          runRegistry.register(registeredHandle);
+        }
         this.activeLoop = loop;
         try {
         // GAP-017: context 压缩是 harness 对照实验维度之一。
@@ -1034,6 +1057,17 @@ export class StandaloneAgentAdapter implements AgentInterface {
         } finally {
           restoreProbe();
           if (this.activeLoop === loop) this.activeLoop = undefined;
+          try {
+            await getConfiguredSurfaceExecutionRuntime()?.endRun({
+              conversationId: runtimeSessionId,
+              runId: activeRunId,
+              agentId: 'primary',
+            });
+          } catch {
+            // Best-effort surface teardown before releasing the run handle.
+          } finally {
+            runRegistry.unregister(activeRunId, registeredHandle);
+          }
           // N-EVAL-MEMORY：只有开了记忆的题才快照。没开的题快照 undefined ⇒ memory_written
           // 判定 fail-loud，而不是拿一个空目录假装"检查过了没有敏感内容"。
           // 先等会话末尾的记忆落盘settle：那条路产线是 fire-and-forget，不等就是拍写之前的目录。

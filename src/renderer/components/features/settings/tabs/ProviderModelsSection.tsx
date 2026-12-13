@@ -13,6 +13,7 @@ import {
 } from '@shared/modelRuntime';
 import { isWebMode } from '../../../../utils/platform';
 import { useI18n } from '../../../../hooks/useI18n';
+import { interpolate } from '../../../../i18n/interpolate';
 import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
 import { ProviderDetailCard } from './ProviderDetailSections';
 import { ModelThinkingControl } from './ModelThinkingControl';
@@ -287,7 +288,7 @@ export function ProviderModelsSection({
             {unverified.length > 0 && (
               <details data-testid="provider-models-unverified" className="border-t border-zinc-800">
                 <summary className="cursor-pointer px-3 py-2 text-xs text-zinc-400 hover:text-zinc-200">
-                  {modelText.unverifiedGroup}（{unverified.length}）
+                  {interpolate(modelText.unverifiedGroup, { count: unverified.length })}
                 </summary>
                 <p className="px-3 pb-2 text-[11px] leading-relaxed text-badge-warning/80">
                   {modelText.unverifiedHint}

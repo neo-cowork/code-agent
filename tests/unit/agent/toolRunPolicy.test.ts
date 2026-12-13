@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ToolDefinition } from '../../../src/shared/contract';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: vi.fn(() => 'zh') }));
+const { getHostUiLocale } = await import('../../../src/host/config/hostUiLocale');
+
 const infoSpy = vi.fn();
 vi.mock(import('../../../src/host/services/infra/logger'), async (importOriginal) => {
   const actual = await importOriginal();
@@ -528,6 +531,7 @@ describe('toolRunPolicy', () => {
 
     it('非访客：不再只说「超出范围」，带原因和下一步，中英同步', () => {
       const zh = deniedToolFinalReply(ctxFor(channelPrompt('帮我查一下今天的新闻')));
+      vi.mocked(getHostUiLocale).mockReturnValueOnce('en');
       const en = deniedToolFinalReply(ctxFor(channelPrompt('Look up the news for today')));
       expect(zh).toBe('这件事要用的功能在这次对话里没有开放，所以没有做。你可以换个说法告诉我想要的结果，我用这里能用的办法再试一次。');
       expect(en).toBe('What this request needs is not available in this conversation, so I did not do it. Tell me the result you want in other words and I will try again with what I can use here.');

@@ -62,6 +62,12 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+async function waitForAnnotationLoad() {
+  // 归因控件在加载时已可见，等空表单的保存按钮可用才不会被回填覆盖。
+  const save = await screen.findByRole<HTMLButtonElement>('button', { name: '保存' });
+  await waitFor(() => expect(save.disabled).toBe(false));
+}
+
 describe('归因三件套（ADR-071 D4/Q4）', () => {
   beforeEach(() => {
     Object.defineProperty(globalThis.navigator, 'clipboard', {
@@ -69,9 +75,12 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
     });
   });
 
-  function annotationIpc(extra: Record<string, unknown> = {}) {
+  function annotationIpc(extra: Record<string, unknown> = {}, pendingLoad?: Promise<void>) {
     evaluation.invoke.mockImplementation(async (channel: string) => {
-      if (channel === EVALUATION_CHANNELS.LIST_ANNOTATIONS) return { annotations: [], latestByReviewer: [] };
+      if (channel === EVALUATION_CHANNELS.LIST_ANNOTATIONS) {
+        if (pendingLoad) await pendingLoad;
+        return { annotations: [], latestByReviewer: [] };
+      }
       if (channel === EVALUATION_CHANNELS.SAVE_ANNOTATION) {
         return { annotation: { id: 'a1', experimentId: 'run-1', caseId: 'case-1', reviewerId: 'me', dims: {}, consentScope: 'metadata', createdAt: Date.now(), mine: true } };
       }
@@ -93,7 +102,8 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
   it('填全三件套后保存带 attribution；只选归因不填证据时不让保存', async () => {
     annotationIpc();
     render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
-    fireEvent.click(await screen.findByLabelText('场景适配'));
+    await waitForAnnotationLoad();
+    fireEvent.click(screen.getByLabelText('场景适配'));
     expect(screen.getByTestId('eval-case-attribution-incomplete')).toBeTruthy();
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
 
@@ -115,7 +125,7 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
   it('进反馈池：配了钩子就执行并回显目录', async () => {
     annotationIpc();
     render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
-    await screen.findByTestId('eval-case-attribution');
+    await waitForAnnotationLoad();
     fillTriple();
     fireEvent.click(screen.getByRole('button', { name: '进反馈池' }));
     await waitFor(() => expect(toasts.success)
@@ -126,7 +136,7 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
   it('没配钩子（hookRan=false）时按钮退化成复制 fb add 命令，证据仍已落盘', async () => {
     annotationIpc({ hookRan: false });
     render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
-    await screen.findByTestId('eval-case-attribution');
+    await waitForAnnotationLoad();
     fillTriple();
     fireEvent.click(screen.getByRole('button', { name: '进反馈池' }));
     await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith(
@@ -137,7 +147,7 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
   it('推成功后按钮锁住，同一条归因不会落两份；改动三件套任一格才解锁', async () => {
     annotationIpc();
     render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
-    await screen.findByTestId('eval-case-attribution');
+    await waitForAnnotationLoad();
     fillTriple();
     fireEvent.click(screen.getByRole('button', { name: '进反馈池' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '进反馈池' }) as HTMLButtonElement).disabled).toBe(true));
@@ -147,10 +157,35 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
     expect((screen.getByRole('button', { name: '进反馈池' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('延迟加载标注时等回填后再填三件套，推成功后改证据可再次推送', async () => {
+    let finishLoad!: () => void;
+    const pendingLoad = new Promise<void>((resolve) => { finishLoad = resolve; });
+    annotationIpc({}, pendingLoad);
+    render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
+
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: '保存' });
+    expect(save.disabled).toBe(true);
+    const filled = waitForAnnotationLoad().then(fillTriple);
+    // 让只等控件出现的错误实现有机会提前填表，再放行回填。
+    const push = await screen.findByRole<HTMLButtonElement>('button', { name: '进反馈池' });
+    expect(push.disabled).toBe(true);
+    finishLoad();
+    await filled;
+
+    expect(push.disabled).toBe(false);
+    fireEvent.click(push);
+    await waitFor(() => expect(toasts.success).toHaveBeenCalledWith('证据已写到 /data/eval-feedback/x'));
+    expect(push.disabled).toBe(true);
+    fireEvent.change(screen.getByPlaceholderText('引用输出或工具调用，一句话'), {
+      target: { value: '改了证据' },
+    });
+    expect(push.disabled).toBe(false);
+  });
+
   it('钩子跑挂了也退化成复制命令，并提示证据已落盘', async () => {
     annotationIpc({ hookRan: false, hookError: 'exit 3' });
     render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
-    await screen.findByTestId('eval-case-attribution');
+    await waitForAnnotationLoad();
     fillTriple();
     fireEvent.click(screen.getByRole('button', { name: '进反馈池' }));
     await waitFor(() => expect(clipboard.writeText).toHaveBeenCalled());
@@ -160,7 +195,7 @@ describe('归因三件套（ADR-071 D4/Q4）', () => {
   it('模型能力 / P2 这种不是真缺陷，进反馈池按钮不可点', async () => {
     annotationIpc();
     render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
-    await screen.findByTestId('eval-case-attribution');
+    await waitForAnnotationLoad();
     fireEvent.click(screen.getByLabelText('模型能力'));
     fireEvent.change(screen.getByPlaceholderText('引用输出或工具调用，一句话'), {
       target: { value: '模型答错了' },
@@ -306,7 +341,8 @@ describe('EvalCaseDrawer', () => {
       return detail();
     });
     render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
-    fireEvent.click(await screen.findByLabelText('整体判差'));
+    await waitForAnnotationLoad();
+    fireEvent.click(screen.getByLabelText('整体判差'));
     fireEvent.change(screen.getByPlaceholderText('写你看到的问题，一句话就行'), {
       target: { value: '没有生成文件' },
     });

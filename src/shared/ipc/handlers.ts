@@ -740,6 +740,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.AUTH_PASSWORD_RESET_CALLBACK]: (data: { accessToken: string; refreshToken: string }) => void;
   [IPC_CHANNELS.POSTHOG_IDENTITY]: (data: { distinctId: string | null }) => void;
   [IPC_CHANNELS.SYNC_EVENT]: (status: SyncStatus) => void;
+  [IPC_CHANNELS.CLOUD_QUEUE_CHANGED]: (snapshot: import('./schemas/cloudQueue').CloudQueueSnapshot) => void;
   [IPC_CHANNELS.QUEUED_INPUT_SETTLED]: (settled: QueuedInputSettledEvent) => void;
   [IPC_CHANNELS.QUEUED_INPUT_ACTIVATED]: (activated: QueuedInputActivatedEvent) => void;
   [IPC_CHANNELS.SESSION_UPDATED]: (event: SessionUpdatedEvent) => void;

@@ -114,7 +114,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   onRewindUserPrompt,
   beforeUserMessage, afterUserMessage, suppressBusySignal,
 }) => {
-  const { t } = useI18n(); const policy = useWorkDetailPolicy();
+  const { t, language } = useI18n(); const policy = useWorkDetailPolicy();
   const createForkFromReply = useMessageActionStore((state) => state.createForkFromReply);
   const sessionTurnActive = useSessionTurnActive(sessionId);
   const turnActive = Boolean(isSessionProcessing) || sessionTurnActive;
@@ -395,7 +395,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             <span>
               {t.turnCard.workedFor.replace(
                 '{duration}',
-                stats.duration !== null ? formatTurnDuration(stats.duration) : '—',
+                stats.duration !== null ? formatTurnDuration(stats.duration, language) : '—',
               )}
             </span>
           </button>

@@ -205,6 +205,8 @@ private final class VoiceAecIO {
     private var muted = false
     private var playbackLevel: Float = 0
     private var playbackUntil: TimeInterval = 0
+    /// 插话判出打断（hold）时暂停播放的时刻；0 表示没暂停。
+    private var playbackPausedAt: TimeInterval = 0
     private var lastLevelAt: TimeInterval = 0
     private var stopped = false
     private var lastFrameAt: TimeInterval = 0
@@ -290,10 +292,36 @@ private final class VoiceAecIO {
             stateLock.lock()
             playbackLevel = 0
             playbackUntil = 0
+            playbackPausedAt = 0
             stateLock.unlock()
             player.stop()
             player.reset()
+            player.volume = 1
             if engine.isRunning {
+                player.play()
+            }
+        // 插话期间压低音量；与 renderer 的 VOICE_INTERJECTION_DUCK_GAIN 保持一致。
+        // ponytail: 音量直接跳变不做渐变，真机听出爆音再改成分几步调。
+        case "duck":
+            player.volume = 0.25
+        case "unduck":
+            player.volume = 1
+        case "pause":
+            stateLock.lock()
+            if playbackPausedAt == 0 {
+                playbackPausedAt = Date.timeIntervalSinceReferenceDate
+            }
+            stateLock.unlock()
+            player.pause()
+        case "resume":
+            stateLock.lock()
+            let wasPaused = playbackPausedAt > 0
+            if wasPaused {
+                playbackUntil += Date.timeIntervalSinceReferenceDate - playbackPausedAt
+                playbackPausedAt = 0
+            }
+            stateLock.unlock()
+            if wasPaused && engine.isRunning {
                 player.play()
             }
         case "mute":
@@ -384,7 +412,7 @@ private final class VoiceAecIO {
         if now >= playbackUntil {
             playbackLevel = 0
         }
-        let currentPlaybackLevel = playbackLevel
+        let currentPlaybackLevel = playbackPausedAt > 0 ? 0 : playbackLevel
         let shouldReportLevel = now - lastLevelAt >= levelInterval
         if shouldReportLevel {
             lastLevelAt = now
@@ -436,7 +464,11 @@ private final class VoiceAecIO {
 
         engine.prepare()
         try engine.start()
-        if !player.isPlaying {
+        stateLock.lock()
+        let playbackPaused = playbackPausedAt > 0
+        stateLock.unlock()
+        // 设备重建不替用户恢复被「等一下」暂停的播放。
+        if !player.isPlaying && !playbackPaused {
             player.play()
         }
 
