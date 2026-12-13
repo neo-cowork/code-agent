@@ -139,15 +139,16 @@ function stripFileReceipt(line: string): string {
 // Numbered success receipts can also contain the source description or a
 // warning. Drop only the count, duplicate path and size inside the parentheses.
 function plainFileStatus(line: string): string {
-  const status = /^(\d+[.)]\s+([\w./-]+)\s+(?:读取|写入)[:：]成功)（(?:一|1)次\s*(?:Read|Write)[，,](.+)）$/i.exec(line);
+  const status = /^(\d+[.)]\s+([\w./-]+)\s+(?:读取|写入)[:：]成功)(（)(?:一|1)次\s*(?:Read|Write)([，,])(.+)(）)$/i.exec(line);
   if (!status) {
     // A creation receipt may include a useful description of the deliverable.
     if (!/^[\w./-]+\s*已写入[:：]/.test(line)) return line;
-    return line.replace(/（(新建文件)[，,]\s*\d+\s*字符(?:[，,]\s*标题「[^」]+」\s*\+\s*[一二三四五六七八九十\d]+条 Markdown 列表)?）/, '（$1）');
+    return line.replace(/(（新建文件)[，,]\s*\d+\s*字符(?:[，,]\s*标题「[^」]+」\s*\+\s*[一二三四五六七八九十\d]+条 Markdown 列表)?(）)/, '$1$2');
   }
-  const details = status[3].split(/[，,]/).filter(part =>
-    part.trim() !== `路径 ${status[2]}` && !/^\d+\s*(?:字符|chars?)$/.test(part.trim()));
-  return details.length ? `${status[1]}（${details.join('，')}）` : status[1];
+  const [, label, filename, open, separator, body, close] = status;
+  const details = body.split(/[，,]/).filter(part =>
+    /^路径\s+(.+)$/.exec(part.trim())?.[1] !== filename && !/^\d+\s*(?:字符|chars?)$/.test(part.trim()));
+  return details.length ? label + open + details.join(separator) + close : label;
 }
 
 function readableHelperReport(text: string): string {
