@@ -286,7 +286,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
       key={session.id}
       onClick={() => handleSelectSession(session.id)}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault();
           void handleSelectSession(session.id);
         }
@@ -388,62 +388,53 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
             代价说清楚：分叉/语音会话正在运行或需关注时，这一刻只显示状态，身份标记等状态清了再回来。
             分叉标记点击跳回父会话；hover 动作簇上来时本槽让位。 */}
         {!isRenaming && (
-          <span className="w-4 shrink-0 flex items-center justify-center transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0">
-            {surfaceExecutionSession ? (
-              <SurfaceExecutionRunStatus session={surfaceExecutionSession} />
-            ) : isRunning ? (
-              <Loader2 data-testid="session-active-dot" className="w-3 h-3 text-badge-success/80 animate-spin" aria-label={localizedStatusLabel} />
-            ) : attentionDotClass ? (
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} aria-label={localizedStatusLabel} />
-            ) : isUnread && !multiSelectMode ? (
-              <span className="w-1.5 h-1.5 rounded-full bg-mark-accent shrink-0" aria-label={s.unread} />
-            ) : forkParentSessionId && !multiSelectMode ? (
-              <button /* ds-allow:button: 侧栏最右状态轴上的分叉身份小图标，Button primitive 动作按钮形状不适配列表行 */
-                type="button"
-                data-testid="fork-lineage-marker"
-                aria-label={s.forkedFrom.replace('{sessionId}', forkParentSessionId)}
-                title={s.openForkParent.replace('{sessionId}', forkParentSessionId)}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleSelectSession(forkParentSessionId);
-                }}
-                className="shrink-0 rounded p-0.5 text-badge-accent transition-colors hover:bg-violet-500/15 hover:text-badge-accent focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-violet-400"
-              >
-                <GitFork className="h-3.5 w-3.5" />
-              </button>
-            ) : hadLiveVoice ? (
-              <AudioLines
-                className="h-3.5 w-3.5 shrink-0 text-zinc-500"
-                aria-label={s.liveVoiceSession}
-                data-testid="session-live-voice-badge"
+          <span className="flex h-5 w-4 shrink-0 items-center justify-center">
+            <span className={multiSelectMode ? 'flex' : 'flex group-hover:hidden group-focus-visible:hidden group-has-[[data-archive]:focus-visible]:hidden'}>
+              {surfaceExecutionSession ? (
+                <SurfaceExecutionRunStatus session={surfaceExecutionSession} />
+              ) : isRunning ? (
+                <Loader2 data-testid="session-active-dot" className="w-3 h-3 text-badge-success/80 animate-spin" aria-label={localizedStatusLabel} />
+              ) : attentionDotClass ? (
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attentionDotClass}`} aria-label={localizedStatusLabel} />
+              ) : isUnread && !multiSelectMode ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-mark-accent shrink-0" aria-label={s.unread} />
+              ) : forkParentSessionId && !multiSelectMode ? (
+                <button /* ds-allow:button: 侧栏最右状态轴上的分叉身份小图标，Button primitive 动作按钮形状不适配列表行 */
+                  type="button"
+                  data-testid="fork-lineage-marker"
+                  aria-label={s.forkedFrom.replace('{sessionId}', forkParentSessionId)}
+                  title={s.openForkParent.replace('{sessionId}', forkParentSessionId)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void handleSelectSession(forkParentSessionId);
+                  }}
+                  className="shrink-0 rounded p-0.5 text-badge-accent transition-colors hover:bg-violet-500/15 hover:text-badge-accent focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-violet-400"
+                >
+                  <GitFork className="h-3.5 w-3.5" />
+                </button>
+              ) : hadLiveVoice ? (
+                <AudioLines
+                  className="h-3.5 w-3.5 shrink-0 text-zinc-500"
+                  aria-label={s.liveVoiceSession}
+                  data-testid="session-live-voice-badge"
+                />
+              ) : null}
+            </span>
+            {!multiSelectMode && (
+              <IconButton
+                data-archive=""
+                className={`hidden! shrink-0 group-hover:inline-flex! group-focus-visible:inline-flex! focus-visible:inline-flex! ${isSelected ? "hover:bg-transparent!" : "group-hover:bg-zinc-800!"}`}
+                icon={session.isArchived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                aria-label={`${session.isArchived ? s.unarchiveSession : s.archiveSession} ${displayTitle}`}
+                onClick={(e) => handleArchiveSession(session.id, !!session.isArchived, e)}
+                variant="ghost"
+                size="sm"
+                title={session.isArchived ? s.unarchive : s.archive}
               />
-            ) : null}
+            )}
           </span>
         )}
       </div>
-
-      {/* Hover 动作簇：只留归档（2026-07-29 侧栏项目区 redesign，对齐 Codex 极简行）。
-          Replay / 产物入口仍在右键菜单与项目 ⋯ 菜单，不删功能只删行内图标。
-          显隐用 group-focus-visible 而非 group-focus-within（2026-07-26 打磨批 D D3）：
-          鼠标点击按钮后 Chrome 会留下 :focus（但不标 :focus-visible），focus-within
-          因此粘滞——鼠标移开后动作簇仍常驻；键盘 Tab 聚焦照样命中 focus-visible，
-          可及性不受损。
-          对齐返工二（2026-08-02 真侧栏 Chromium 几何）：状态点/徽章圆心距行右缘 14px；
-          归档 svg 圆心距动作簇右缘 11px（IconButton p-1 + 14px 图标半径）。
-          所以簇右侧留 3px，3 + 11 = 14，让图标圆心与状态轴心对心；
-          top-1/2 + -translate-y-1/2 独立保证图标继续沿行内竖向居中。 */}
-      {!multiSelectMode && !isRenaming && (
-        <div className="absolute right-[3px] top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 rounded-md bg-zinc-800 pl-2 shadow-[-8px_0_8px_-4px_rgba(24,24,27,0.95)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
-          <IconButton
-            icon={session.isArchived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
-            aria-label={`${session.isArchived ? s.unarchiveSession : s.archiveSession} ${displayTitle}`}
-            onClick={(e) => handleArchiveSession(session.id, !!session.isArchived, e)}
-            variant="ghost"
-            size="sm"
-            title={session.isArchived ? s.unarchive : s.archive}
-          />
-        </div>
-      )}
 
       {/* 搜索命中列表（仅搜索态展开） */}
       {!isRenaming && messageSearchHitGroup && (

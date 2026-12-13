@@ -163,7 +163,7 @@ async function readRows(page: Page, ids: string[]): Promise<Record<string, RowGe
       const nameBox = box(name);
       const label = row.querySelector('[data-testid="sidebar-cron-run-completed"], [data-testid="sidebar-cron-permission-denied"]');
       const labelBox = box(label);
-      const overlay = row.querySelector(':scope > div.absolute');
+      const overlay = row.querySelector('[data-archive]');
       const overlayBox = box(overlay);
       if (!overlay || !overlayBox) throw new Error(`archive overlay missing on row ${id}`);
       rows[id] = {
@@ -173,7 +173,7 @@ async function readRows(page: Page, ids: string[]): Promise<Record<string, RowGe
         statusLine: box(row.querySelector('[data-testid="sidebar-cron-run-status-line"]')),
         label: label && labelBox ? { ...labelBox, text: label.textContent ?? '' } : null,
         toggle: box(row.querySelector('[data-testid="sidebar-cron-run-toggle"]')),
-        overlay: { ...overlayBox, opacity: getComputedStyle(overlay).opacity },
+        overlay: { ...overlayBox, opacity: getComputedStyle(overlay).display === 'none' ? '0' : getComputedStyle(overlay).opacity },
         spinnerCount: row.querySelectorAll('[data-testid="session-active-dot"]').length,
       };
     }
@@ -285,7 +285,7 @@ describe('定时运行行的终态标签走状态行', () => {
       expect(row.toggle).not.toBeNull();
       expect(row.toggle!.top).toBeGreaterThanOrEqual(row.name!.bottom);
       expect(row.toggle!.left).toBeGreaterThanOrEqual(row.label!.right);
-      expect(row.toggle!.right).toBeLessThanOrEqual(row.overlay.left);
+      expect(row.toggle!.right).toBeLessThanOrEqual(row.row.right);
     }
     expect(rows[`one-${language}`].toggle).toBeNull();
     expect(rows[`older-${language}`].toggle).toBeNull();
@@ -298,7 +298,7 @@ describe('定时运行行的终态标签走状态行', () => {
       await page.waitForTimeout(300);
       const rest = (await readRows(page, [id]))[id];
       expect(rest.overlay.opacity).toBe('0');
-      expect(rest.overlay.left - rest.label!.right).toBeGreaterThanOrEqual(4);
+      expect(rest.overlay.width).toBe(0);
 
       await row.hover();
       await page.waitForTimeout(300);
@@ -329,7 +329,7 @@ describe('定时运行行的终态标签走状态行', () => {
     expect(row.name!.clientWidth).toBeGreaterThanOrEqual(row.name!.scrollWidth);
     expect(row.label!.top).toBeGreaterThanOrEqual(row.name!.bottom);
     expect(row.toggle!.left).toBeGreaterThanOrEqual(row.label!.right);
-    expect(row.toggle!.right).toBeLessThanOrEqual(row.overlay.left);
+    expect(row.toggle!.right).toBeLessThanOrEqual(row.row.right);
   });
 
   it('没有终态标签的行保持单行：历史开关仍在标题行的行尾，普通会话不出状态行', async () => {
