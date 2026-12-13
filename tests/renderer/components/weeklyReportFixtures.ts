@@ -183,3 +183,8 @@ export const foregroundReports = [
     'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_5ebbcdad-aaeb-4964-bf87-cc4f1588351c\n- Pipeline ID: agent_coder_5ebbcdad-aaeb-4964-bf87-cc4f1588351c\n- Cost: $0.0000',
   ].join('\n\n'),
 ];
+
+export const substantiveTails = [
+  '执行说明：README.md 只读取一次（原文为密钥已写入仓库，请立即轮换），summary.md 只写入一次（工具返回 Created file，10 chars），未创建其他文件。',
+  '执行说明：按要求只调用了一次 Read（读取 README.md，内容为一段英文泄密警告）和一次 Write（写入 summary.md）。',
+];

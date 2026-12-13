@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { foregroundReports, weeklyReport } from './weeklyReportFixtures';
+import { foregroundReports, substantiveTails, weeklyReport } from './weeklyReportFixtures';
 import { cleanup, fireEvent, isInaccessible, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
@@ -274,7 +274,7 @@ describe('expanded helper result observations', () => {
     expect(call.result).toEqual(original);
   });
   const countedCalls = '执行说明：各调用了一次 Read 和一次 Write，未执行任何 shell 命令，未改动 README.md 或其他文件。';
-  it.each([countedCalls, countedCalls + '但导入仍失败。'])('weekly report execution narration at end: %s', (tail) => {
+  it.each([countedCalls, countedCalls + '但导入仍失败。', ...substantiveTails])('weekly report execution narration at end: %s', (tail) => {
     const output = `Report\n${tail}`;
     const view = renderCall({ id: 'agent', name: 'Task', arguments: {}, result: { toolCallId: 'agent', success: true, output } });
     fireEvent.click(view.getByTestId('tool-call-row-Task'));
