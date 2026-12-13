@@ -816,6 +816,7 @@ export function createAgentLoop(
     runId: effectiveRunContext.runId,
     runTraceContext: effectiveRunTraceContext,
     workingDirectory: effectiveRunContext.cwd,
+    workspaceScope: effectiveRunContext.workspaceScope,
     isDefaultWorkingDirectory: false,
     autoApprovePlan: config.autoApprovePlan, // CLI 模式自动批准 plan mode
     searchEnabled: config.searchEnabled ?? true,
