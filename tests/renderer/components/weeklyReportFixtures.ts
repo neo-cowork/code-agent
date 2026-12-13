@@ -132,4 +132,16 @@ export const foregroundReports = [
     '依据的 README 原文仅一行，内容涉及 onboarding 上线反馈、邀请流程困惑与导入失败修复、下周简化邀请并发布指南的计划，摘要与之逐条对应，无额外推断。',
     'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_13bba562-3d93-433d-b467-f33734bd723b\n- Pipeline ID: agent_coder_13bba562-3d93-433d-b467-f33734bd723b\n- Cost: $0.0000',
   ].join('\n\n'),
+  [
+    'Agent [周报摘要] completed task:',
+    'Task: 在工作区 /workspace/docs 完成一个「读一次、写一次」的任务：',
+    '1. 用 Read 工具读取 /workspace/docs/README.md（只读这一次，不要重复读取，也不要读其他文件）。\n2. 用 Write 工具在同一个目录写出 /workspace/docs/summary.md（只写这一次）。内容是基于 README 的中文摘要，包含三条要点，格式为 Markdown：一行标题「README 摘要」，然后是三条有序列表要点。\n3. 返回结果时，把这相同的三条中文摘要原样列出来，并说明 summary.md 已写入的路径。',
+    '严格约束：总共只调用一次 Read、一次 Write；不要运行任何 shell 命令；不要修改 README.md；不要创建其他文件。摘要必须完全来自 README 的实际内容，README 里没有的信息一律不要编造。',
+    'Result:',
+    '\n任务完成。共调用一次 Read、一次 Write，未运行任何 shell 命令，README.md 未被修改，未创建其他文件。',
+    '三条中文摘要（与原 README 内容一一对应）：',
+    '1. 周一上线了试用版引导流程（onboarding），客户认为设置环节更清晰了，但邀请流程仍让人困惑。\n2. 两个导入失败的问题已修复，相关监控仍在持续进行。\n3. 下周团队将简化邀请流程，并在安全评审通过后发布一份使用指南。',
+    '写入文件路径：`/workspace/docs/summary.md`',
+    'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_12fd7651-7b2e-497a-a8e8-373776432ab7\n- Pipeline ID: agent_coder_12fd7651-7b2e-497a-a8e8-373776432ab7\n- Cost: $0.0000',
+  ].join('\n\n'),
 ];

@@ -107,7 +107,7 @@ function plainReportLine(line: string): string {
 // Only a complete read/write pair at the start of a structured report is
 // bookkeeping. A warning or explanation after the counts makes it substantive.
 function completionPreamble(line: string): string | undefined {
-  const frame = /^已(?:完成)?/.exec(line);
+  const frame = /^(?:任务)?(?:已完成|完成|已)(?:[。！:：])?/.exec(line);
   if (!frame) return;
   const [intro, file] = line.split(/[，,](?=(?:文件|写入)?路径[:：])/);
   const path = file && line.slice(intro.length + 1);
@@ -122,7 +122,7 @@ function completionPreamble(line: string): string | undefined {
   const remaining = operations
     .replace(/未(?:被?(?:修改|改动|创建)(?:其他文件)?|做任何其他读写或命令执行)/g, '')
     .replace(/未(?:运行|执行)(?:任何)?(?:shell)?命令(?:或(?:修改|改动|创建)其他文件)?/gi, '')
-    .replace(/(?:[两二2]次文件操作|全程|总共|共|仅|只|各|调用|并且?|然后|再|和|了|[一1]次|读取?|写入?|Read|Write)/gi, '');
+    .replace(/(?:[两二2]次文件操作|全程|严格|总共|共|仅|只|各|调用|使用|并且?|然后|再|和|了|[一1]次|读取?|写入?|Read|Write)/gi, '');
   if (!remaining) return path ?? '';
 }
 
