@@ -626,6 +626,14 @@ describe('首轮 <repeated_workarounds> 脚手架与分析类消费者的边界'
     expect(goalArg).toBe(visible);
     expect(judgeMocks.judge).toHaveBeenCalledWith(visible, ctx.control.runAbortController?.signal);
   });
+
+  it('前台指挥面（foregroundToolFace: true）跳过启动期并行度小模型判定，避免无 task 工具时白等 10s 超时', async () => {
+    const { ctx, runtime } = createRuntime({ foregroundToolFace: true });
+    await runtime.initializeRun('用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html');
+
+    expect(ctx.goalTracker.initialize).toHaveBeenCalledWith('用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html');
+    expect(judgeMocks.judge).not.toHaveBeenCalled();
+  });
 });
 
 const EXPLICIT_CODE_REVIEW = '请对登录模块做 code review，列出问题和修改建议';
