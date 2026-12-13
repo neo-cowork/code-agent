@@ -78,19 +78,21 @@ function displayExplorePaths(text: string): string {
 // Require a framed receipt with both operation counts. Extra prose, even on the
 // same line, may be a finding and must not be discarded.
 function isExecutionConstraint(clause: string): boolean {
-  return /^未(?:修改\s*[\w./-]+(?: 或其他文件)?|(?:运行|执行)任何 shell 命令|(?:创建|改动|修改)其他文件|使用 (?:Glob|Grep|Glob\/Grep)|委派子代理|改动 [\w./-]+ 或其他文件)$/i.test(clause.trim());
+  if (/^未(?:使用|调用)\s*(?:Glob|Grep|Bash)(?:[、/](?:Glob|Grep|Bash))*$/i.test(clause.trim())) return true;
+  return /^未(?:修改\s*[\w./-]+(?: 或其他文件)?|(?:运行|执行)任何 shell 命令|(?:创建|改动|修改|写入?)其他文件|委派子代理|改动 [\w./-]+ 或其他文件)$/i.test(clause.trim());
 }
 
 function isExecutionReceipt(line: string): boolean {
   const frame = /^ {0,3}(?:执行说明|执行记录|操作记录)[:：]\s*/.exec(line);
   if (!frame) return false;
   const receipt = line.slice(frame[0].length).trimEnd().replace(/[。.]$/, '');
-  const calls = /^(?:各|仅)?调用了?(?:一|1)次\s*Read\s*(?:和|、)(?:一|1)次\s*Write/i.exec(receipt);
+  const actions = receipt.replace(/（(?:读取|写入)\s*[`\w./-]+(?:，内容为一段(?:英文|中文)\p{Script=Han}{1,4})?）/gu, '');
+  const calls = /^(?:按要求)?(?:各|仅|只)?调用了?(?:一|1)次\s*Read\s*(?:和|、)(?:一|1)次\s*Write/i.exec(actions);
   const read = /^(?:[\w./-]+\s*)?[仅只]?读取?(?:一|1)次(?:（原文[^（）]*）)?[，,]\s*/.exec(receipt);
   const write = read && /^(?:[\w./-]+\s*)?[仅只]?写入?(?:一|1)次（(?:工具返回\s*)?Created file[，,]\s*\d+ chars?）/i.exec(receipt.slice(read[0].length));
   const counts = calls?.[0] ?? (read && write && read[0] + write[0]);
   if (!counts) return false;
-  const [suffix, ...constraints] = receipt.slice(counts.length).split(/[，,]/);
+  const [suffix, ...constraints] = (calls ? actions : receipt).slice(counts.length).split(/[，,]/);
   return !suffix && constraints.every(isExecutionConstraint);
 }
 
