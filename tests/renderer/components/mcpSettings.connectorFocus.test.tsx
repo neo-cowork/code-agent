@@ -153,6 +153,7 @@ describe('MCPSettings connector focus landing', () => {
     render(React.createElement(MCPSettings));
 
     const banner = screen.getByTestId('capability-focus-banner');
+    expect(within(screen.getByTestId('mcp-hub-header')).getByTestId('capability-focus-banner')).toBe(banner);
     expect(banner.textContent).toContain('来自首启引导：连接飞书');
     // 内部 id 不得出现在横幅里
     expect(banner.textContent).not.toContain('feishu');
@@ -174,6 +175,7 @@ describe('MCPSettings connector focus landing', () => {
     render(React.createElement(MCPSettings));
 
     expect(screen.getByTestId('capability-focus-banner').textContent).toContain('来自首启引导：连接邮件');
+    expect(within(screen.getByTestId('mcp-hub-header')).getByTestId('capability-focus-banner')).toBeTruthy();
     await waitFor(() => {
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
     });
