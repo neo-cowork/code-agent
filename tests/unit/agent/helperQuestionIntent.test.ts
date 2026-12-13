@@ -4,6 +4,12 @@ import { asksHelperToQuestionUser } from '../../../src/host/agent/helperQuestion
 
 describe('asksHelperToQuestionUser', () => {
   it.each([
+    '向用户问下列问题，等用户回复。',
+    '向用户问午餐通知用哪种语气？',
+    '给用户发送午餐时间合适吗？',
+    '跟我确认午餐时间，等我回复再发通知。',
+    '请给用户发：正式还是随意，等用户回答后再写。',
+    '不要向用户问好。给用户发：几点开饭？',
     '请向用户提一个简短的问题：「通知要正式还是随意？」等用户回答后再写。',
     '请向用户提出以下问题：「通知要正式还是随意？」等用户回答后再写。',
     '向用户提几个问题再写。',
@@ -44,6 +50,12 @@ describe('asksHelperToQuestionUser', () => {
     '别问用户，直接写。',
     'Do not use the AskUserQuestion tool. Pick the tone yourself.',
     "Don't pose any question to the user; pick the tone yourself.",
+    '向用户确认：部署完成。',
+    '给用户发：午餐还是十二点，不用等待用户回复。',
+    '向用户问好。通知要正式还是随意？',
+    '给用户发：部署完成。需要归档吗？',
+    '给用户发票，等用户回复。',
+    '向用户提出建议：明天开会可以吗？',
     '向用户提出一个建议。',
     '向用户提出以下建议：通知用随意的语气。',
     '请问我为什么登录 401',

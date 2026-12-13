@@ -319,12 +319,15 @@ describe('Task five-link gates', () => {
 it.each([
   '先向我提问确认语气，再写通知。',
   '请向用户提一个问题：「通知要正式还是随意？」等用户回答后再写。',
+  '请向用户问一下通知要正式还是随意？等用户回答后再写。',
+  '请给用户发：通知要正式还是随意？等用户回答后再写。',
   '请向用户提一个简短的问题：「通知要正式还是随意？」等用户回答后再写。',
   '请向用户提出以下问题：「通知要正式还是随意？」等用户回答后再写。',
   '问我为什么登录 401。',
   'Use the AskUserQuestion tool to confirm the tone, then draft.',
   'Call the ask_user_question tool with two options, then draft.',
 ])('refuses a Task that asks to question the user before launch: %s', async (prompt) => {
+  executorExecuteMock.mockResolvedValue({ success: true, output: 'Unexpected launch.', iterations: 1, toolsUsed: [] });
   const handler = await taskModule.createHandler();
   const onProgress = vi.fn();
   const result = await handler.execute(
@@ -350,6 +353,9 @@ it.each([
   'Do not use the AskUserQuestion tool. Pick the tone yourself and draft.',
   '不要向用户提问，直接写通知。',
   '别问用户，直接写。',
+  '给用户发一条通知：部署完成。',
+  '不要向用户问一下通知要正式还是随意？',
+  '别给用户发：通知要正式还是随意？',
   '向用户提出一个建议。',
   '请问我为什么登录 401',
   '请问用户为什么登录返回 401。',
