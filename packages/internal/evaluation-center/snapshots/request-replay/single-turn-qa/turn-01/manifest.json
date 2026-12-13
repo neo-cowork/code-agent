@@ -11,7 +11,7 @@
       "messageId": "msg-01"
     }
   ],
-  "toolSchemaHash": "a784ca1f2e75203c6b2c23ff5ba7d31a340c679359472888ddc9b4b0d6e43da8",
+  "toolSchemaHash": "997a45425966c8d3464603d067ba24f9ea212e4cd962b79e6550c263c53a9262",
   "toolNames": [
     "AskUserQuestion",
     "Bash",

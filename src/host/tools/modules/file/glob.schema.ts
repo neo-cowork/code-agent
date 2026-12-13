@@ -4,8 +4,8 @@ import type { ToolSchema } from '../../../protocol/tools';
 export const globSchema: ToolSchema = {
   name: 'Glob',
   description:
-    'Fast file pattern matching tool. Use this to find files by name patterns ' +
-    "(e.g. '**/*.ts', 'src/**/*.tsx'). Returns matching file paths. " +
+    'Discover unknown paths by pattern. For named files, Read directly first, Glob only if missing. ' +
+    "Returns matched paths. " +
     'Use this instead of Bash find or ls commands.',
   outputSchema: { type: 'string' },
   inputSchema: {
