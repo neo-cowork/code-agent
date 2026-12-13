@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "e4ed6a8e28e25cf4b485808a6a80c08d527f086308a4e80a5f7c4accfae38540",
+      "contentHash": "3bf2424de06a72126f27a60e9da8d6e0266b496e71237ddcf82592d23eb91fdf",
       "reason": "system_prompt_fallback"
     },
     {
