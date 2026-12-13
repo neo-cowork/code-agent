@@ -85,7 +85,7 @@ describe('ChatInput queued edits', () => {
 
   it.each(['Enter', 'send button'])('withdraw then %s queues exactly once', async trigger => {
     await editA();
-    fireEvent.click(row('a').getByText(copy.retract));
+    await act(async () => { fireEvent.click(row('a').getByText(copy.retract)); });
     expect(screen.queryByTestId('queued-input-tray')).toBeNull();
     expect(editor().textContent).toBe(water);
     if (trigger === 'Enter') enter();
@@ -93,6 +93,28 @@ describe('ChatInput queued edits', () => {
     await expectNewMessage();
     expect(mutations.map(call => call.action)).toEqual(['retract', 'enqueue']);
     expect(toasts()).toHaveLength(0);
+  });
+
+  it('shows the gone notice if the host wins the withdrawal race', async () => {
+    await editA();
+    items[0].status = 'consumed';
+    vi.mocked(ipcService.invokeDomain).mockResolvedValueOnce({ retracted: false });
+    fireEvent.click(row('a').getByText(copy.retract));
+    await waitFor(() => expect(toasts()).toMatchObject([{ type: 'info', message: copy.editGone }]));
+    expect(editor().textContent).toBe(water);
+    expect(screen.queryByText(copy.editing)).toBeNull();
+    expect(mutations).toHaveLength(0);
+  });
+
+  it('keeps the original edit on withdrawal transport failure', async () => {
+    await editA();
+    vi.mocked(ipcService.invokeDomain).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(row('a').getByText(copy.retract));
+    await waitFor(() => expect(toasts()).toMatchObject([{ type: 'error', message: copy.editFailed }]));
+    expect(row('a').getByText(copy.editing)).toBeTruthy();
+    expect(editor().textContent).toBe(water);
+    enter();
+    await waitFor(() => expect(mutations.at(-1)).toMatchObject({ action: 'update', payload: { id: 'a' } }));
   });
 
   it('withdrawing B preserves the edit of A', async () => {
@@ -140,7 +162,7 @@ describe('ChatInput queued edits', () => {
 
   it('shows the withdrawn draft after switching sessions in the same project', async () => {
     await editA();
-    fireEvent.click(row('a').getByText(copy.retract));
+    await act(async () => { fireEvent.click(row('a').getByText(copy.retract)); });
     await act(async () => useSessionStore.setState({ currentSessionId: 'second' }));
     expect(editor().textContent).toBe('');
     await act(async () => useSessionStore.setState({ currentSessionId: 'first' }));

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, GitBranch } from 'lucide-react';
-import type { QueuedInput } from '@shared/contract/queuedInput';
+import type { QueuedInput, RetractQueuedInputResult } from '@shared/contract/queuedInput';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
 import { useCloudQueueStore } from '../../../../stores/cloudQueueStore';
+import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import ipcService from '../../../../services/ipcService';
 import { subscribeToViewEnqueue } from '../../../../services/queuedInputClient';
@@ -35,9 +36,11 @@ export function QueuedInputTray({
 
   // A list request can finish after a withdrawal, a new edit or a session switch.
   const edit = useRef({ sessionId, editingId, onEditingGone });
+  const withdrawing = useRef<string | null>(null);
   const listRevision = useRef(0);
   useLayoutEffect(() => {
-    edit.current = { sessionId, editingId, onEditingGone };
+    const sameSession = sessionId === edit.current.sessionId;
+    edit.current = { sessionId, editingId: sameSession ? editingId : null, onEditingGone };
   }, [sessionId, editingId, onEditingGone]);
   useLayoutEffect(() => () => { listRevision.current++; }, [sessionId]);
 
@@ -57,7 +60,7 @@ export function QueuedInputTray({
     const active = activeItems(listed);
     setItems(active);
     const current = edit.current;
-    if (current.editingId && !active.some(item => item.id === current.editingId)) {
+    if (current.editingId && current.editingId !== withdrawing.current && !active.some(item => item.id === current.editingId)) {
       current.editingId = null;
       current.onEditingGone?.('gone');
     }
@@ -82,8 +85,25 @@ export function QueuedInputTray({
 
   const runAction = useCallback(async (action: 'retract' | 'sendNow', id: string) => {
     if (action === 'retract' && id === edit.current.editingId) {
-      edit.current.editingId = null;
-      edit.current.onEditingGone?.('withdrawn');
+      // Leave the edit attached until the host confirms. A concurrent list can
+      // omit this row before we know whether withdrawal or dispatch won.
+      if (withdrawing.current === id) return;
+      withdrawing.current = id;
+      try {
+        const { retracted } = await ipcService.invokeDomain<RetractQueuedInputResult>(
+          IPC_DOMAINS.QUEUED_INPUT, 'retract', { id },
+        );
+        if (edit.current.editingId !== id) return;
+        edit.current.editingId = null;
+        edit.current.onEditingGone?.(retracted ? 'withdrawn' : 'gone');
+        setItems(current => current.filter(item => item.id !== id));
+      } catch {
+        if (edit.current.editingId === id) toast.error(copy.editFailed);
+      } finally {
+        if (withdrawing.current === id) withdrawing.current = null;
+        await refresh();
+      }
+      return;
     }
     listRevision.current++;
     setItems((current) => current.filter((item) => item.id !== id));
@@ -92,7 +112,7 @@ export function QueuedInputTray({
     } finally {
       await refresh();
     }
-  }, [refresh]);
+  }, [copy.editFailed, refresh]);
 
   const marker = position && (
     <div role="status" className="px-3 py-2 text-xs text-text-secondary" data-testid="cloud-queue-position">

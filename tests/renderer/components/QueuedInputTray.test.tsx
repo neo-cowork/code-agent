@@ -210,14 +210,15 @@ describe('QueuedInputTray', () => {
     const onEditingGone = vi.fn();
     render(<QueuedInputTray sessionId="session-1" revision={0} editingId="a" onEdit={vi.fn()} onEditingGone={onEditingGone} />);
     const withdraw = await screen.findByText('撤回');
-    const pending = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<{ retracted: boolean }>();
     ipc.invokeDomain.mockImplementationOnce(() => pending.promise);
     fireEvent.click(withdraw);
     await act(async () => {
       ipc.settledHandler?.({ sessionId: 'session-1', id: 'b', status: 'consumed' });
     });
     items = [];
-    await act(async () => pending.resolve());
+    expect(onEditingGone).not.toHaveBeenCalled();
+    await act(async () => pending.resolve({ retracted: true }));
     expect(screen.queryByTestId('queued-input-tray')).toBeNull();
     expect(onEditingGone.mock.calls).toEqual([['withdrawn']]);
   });
