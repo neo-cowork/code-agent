@@ -788,7 +788,7 @@ function normalizeAssistantHandoffMetadata(value: unknown): AssistantMessagePayl
   const traceId = getStringField(correlation, 'traceId');
   const preview = isRecord(value.backgroundTaskPreannounce) ? value.backgroundTaskPreannounce : {};
   const text = getStringField(preview, 'text');
-  const run = turnId && traceId ? { turnId, traceId } : undefined;
+  const run = turnId ? { turnId, ...(traceId ? { traceId } : {}) } : undefined;
   if (!run && !text) return undefined;
   return {
     ...(run ? { correlation: run } : {}),

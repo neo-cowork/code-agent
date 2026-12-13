@@ -5,8 +5,6 @@ import type { ContextCompressionSignalData, Message, ToolCall } from '@shared/co
 import type { PlanApprovalRecord } from '@shared/contract/planApproval';
 import { applyPlanApprovalToMessage } from '../../../utils/planApprovalView';
 import { createLogger } from '../../../utils/logger';
-import { stripStreamRecoveryMarker } from '../../../utils/streamRecoveryMessage';
-import { streamInterruptionReasonFromContent } from '../../../utils/streamInterruptionPresentation';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { userMessageReplacement } from '../../../utils/optimisticUserSend';
@@ -49,7 +47,8 @@ import type { AgentEffectsProps } from '../useAgentEffects';
 import { getAgentEventSessionId, isAgentEventForCurrentSession } from '../agentEventSession';
 import type { AgentEvent, ConversationStreamEventActions } from './streamEventTypes';
 import { applyOwnedStopMarker } from './ownedStopMarker';
-import { buildCloseAfterSealedTools, isSealedToolResultsMessage, resolveUndraftedQuestionMessage } from './hostSealedTurnMessage';
+import { applyCommittedAssistantMessage } from './assistantCommitTarget';
+import { isSealedToolResultsMessage, resolveUndraftedQuestionMessage } from './hostSealedTurnMessage';
 import {
   getBooleanField,
   isRecord,
@@ -601,81 +600,14 @@ export function applyConversationStreamEvent(
           break;
         }
 
-        const targetMessageId = resolveStreamTargetId(state, messageData.turnId || state.currentTurnMessageId);
-        const targetMessage = targetMessageId
-          ? getFreshMessages().find(m => m.id === targetMessageId)
-          : getFreshMessages()[getFreshMessages().length - 1];
-
-        if (targetMessage?.role === 'assistant') {
-          if (messageData.id && messageData.id !== targetMessage.id
-            && getFreshMessages().some((message) => message.id === messageData.id)) break;
-          const close = buildCloseAfterSealedTools({ draft: targetMessage, commit: messageData, now: now() });
-          if (close) {
-            actions.addMessage(close);
-            state.committedAssistantMessageIds.add(close.id);
-            state.currentTurnMessageId = close.id;
-            break;
-          }
-          state.committedAssistantMessageIds.add(targetMessage.id);
-          if (messageData.id) state.committedAssistantMessageIds.add(messageData.id);
-          // 续答终稿落到分段消息 = 恢复完成，消除断流信号（B1 同消息 commit 同理）
-          actions.notifyStreamResumeActivity?.(targetMessage.id);
-          // Tool preludes and interruption markers still use the live turn ID.
-          const replyId = messageData.id && !messageData.toolCalls?.length
-            && messageData.content?.trim() && !streamInterruptionReasonFromContent(messageData.content)
-            ? messageData.id : targetMessage.id;
-          if (state.currentTurnMessageId === targetMessage.id) state.currentTurnMessageId = replyId;
-          let mergedToolCalls = targetMessage.toolCalls;
-          if (messageData.toolCalls && messageData.toolCalls.length > 0) {
-            const existingToolCalls = targetMessage.toolCalls || [];
-            if (existingToolCalls.length > 0) {
-              const fromEvent = new Map<string, ToolCall>(
-                messageData.toolCalls.map((tc: ToolCall) => [tc.id, tc] as [string, ToolCall]),
-              );
-              mergedToolCalls = existingToolCalls.map((existing: ToolCall) => {
-                const fresh = fromEvent.get(existing.id);
-                if (!fresh) return existing;
-                return {
-                  ...existing,
-                  shortDescription: fresh.shortDescription ?? existing.shortDescription,
-                  stepLabel: fresh.stepLabel ?? existing.stepLabel,
-                  targetContext: fresh.targetContext ?? existing.targetContext,
-                  expectedOutcome: fresh.expectedOutcome ?? existing.expectedOutcome,
-                  guiTakeoverDisclosure: fresh.guiTakeoverDisclosure ?? existing.guiTakeoverDisclosure,
-                  arguments: fresh.arguments ?? existing.arguments,
-                };
-              });
-              const existingIds = new Set(existingToolCalls.map((tc: ToolCall) => tc.id));
-              const newOnes = messageData.toolCalls.filter(
-                (tc: ToolCall) => !existingIds.has(tc.id)
-              );
-              if (newOnes.length > 0) {
-                mergedToolCalls = [...mergedToolCalls, ...newOnes];
-              }
-            } else {
-              mergedToolCalls = messageData.toolCalls;
-            }
-          }
-
-          const recoveryUpdate = stripStreamRecoveryMarker(targetMessage);
-          const draftMetadata = 'metadata' in recoveryUpdate ? recoveryUpdate.metadata : targetMessage.metadata;
-          actions.updateMessage(targetMessage.id, {
-            // The persisted reply keeps its turn correlation and clears any recovery marker.
-            ...recoveryUpdate,
-            id: replyId,
-            ...(messageData.metadata ? { metadata: { ...draftMetadata, ...messageData.metadata } } : {}),
-            // The commit timestamp closes the duration even when all output uses one draft.
-            timestamp: Math.max(targetMessage.timestamp, now()),
-            content: mergeCommittedAssistantContent(targetMessage.content || '', messageData.content || ''),
-            toolCalls: mergedToolCalls,
-            ...(messageData.reasoning !== undefined ? { reasoning: messageData.reasoning } : {}),
-            ...(messageData.thinking !== undefined ? { thinking: messageData.thinking } : {}),
-            ...(messageData.isMeta !== undefined ? { isMeta: messageData.isMeta } : {}),
-            ...(messageData.contentParts ? { contentParts: messageData.contentParts } : {}),
-            ...(messageData.artifacts ? { artifacts: messageData.artifacts } : {}),
-            ...(messageData.modelDecision ? { modelDecision: messageData.modelDecision } : {}),
-          });
-        }
+        applyCommittedAssistantMessage({
+          messageData,
+          state,
+          actions,
+          resolveStreamTargetId,
+          mergeCommittedAssistantContent,
+          now,
+        });
       }
       break;
 
