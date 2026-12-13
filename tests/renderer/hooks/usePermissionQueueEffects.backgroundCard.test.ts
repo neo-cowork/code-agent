@@ -406,7 +406,7 @@ describe('three sibling approvals share their parent runId', () => {
       expect(liveIds()).toContain(id);
       // DecisionSlot renders queued cards via requestOverride as well as the pending card.
       const view = render(createElement<PermissionCardProps>(PermissionCard, { requestOverride: request, sessionIdOverride: 'session-main' }));
-      fireEvent.click(screen.getByRole('button', { name: decision === 'deny' ? /^暂不$/ : /^允许$/ }));
+      fireEvent.click(screen.getByRole('button', { name: decision === 'deny' ? /^不允许$/ : /^允许$/ }));
       await waitFor(() => {
         expect(useAppStore.getState().resolvedPermissionRequests['session-main']?.map(r => [r.id, r.decision]))
           .toEqual(order.slice(0, index + 1).map((requestId, n) => [requestId, decisions[n]]));

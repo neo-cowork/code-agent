@@ -9,7 +9,7 @@ import type { ToolCapabilitySource } from '../types/runWorkbench';
 import type { Translations } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
-import { readHostReasonFromMetadata, resolveHostReasonCopy } from './hostReasonPresentation';
+import { isUserDeniedStep, readHostReasonFromMetadata, resolveHostReasonCopy } from './hostReasonPresentation';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import { isParkedApprovalClosureSentence, lookupParkedApprovalClosureKey } from '@shared/parkedApprovalClosure';
 
@@ -464,7 +464,7 @@ export function humanizeToolError(
   const originalHostReason = readHostReasonFromMetadata(metadata);
   const hostReason = typeof originalHostReason !== 'string'
     && originalHostReason?.code === HostReasonCode.PermissionReadOnlyConfirmationRequired
-    && metadata?.denialSource === 'user'
+    && isUserDeniedStep(metadata)
     ? { ...originalHostReason, code: HostReasonCode.PermissionDeniedByUser }
     : originalHostReason;
   // Linux 上每条已执行的命令都带 OS_SANDBOX_DEGRADED（环境说明，不是退出原因）。

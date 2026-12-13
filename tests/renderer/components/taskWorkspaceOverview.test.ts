@@ -100,7 +100,7 @@ describe('buildOverviewContextRows', () => {
         { id: 'file-1', bucket: 'files', source: 'tool', label: 'hello.html', path: '/tmp/hello.html', detail: 'Read' },
         { id: 'file-2', bucket: 'files', source: 'tool', label: 'hello.html', path: '/tmp/hello.html', detail: 'Write' },
       ],
-      fallbacks: { unnamedOutput: '未命名输出', unknownCapability: '未知能力', humanToolLabels: zh.receiptPresentation.humanToolLabels },
+      fallbacks: { denied: zh.outcomeWords['failed-approval-denied'].timeline.label, unnamedOutput: '未命名输出', unknownCapability: '未知能力', humanToolLabels: zh.receiptPresentation.humanToolLabels },
     });
 
     expect(rows.map((row) => row.kind)).toEqual(['file', 'skill', 'mcp', 'memory']);
@@ -124,7 +124,7 @@ describe('buildOverviewContextRows', () => {
       }],
       memoryActivities: [],
       contextItems: [],
-      fallbacks: { unnamedOutput: '未命名输出', unknownCapability: '未知能力', humanToolLabels: zh.receiptPresentation.humanToolLabels },
+      fallbacks: { denied: zh.outcomeWords['failed-approval-denied'].timeline.label, unnamedOutput: '未命名输出', unknownCapability: '未知能力', humanToolLabels: zh.receiptPresentation.humanToolLabels },
     });
 
     expect(rows).toEqual([expect.objectContaining({
