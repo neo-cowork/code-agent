@@ -13,6 +13,8 @@ import { previewWorkspaceEn, previewWorkspaceZh } from '../../../src/renderer/i1
 import { ArtifactStandingRefresh } from '../../../src/renderer/components/ArtifactStandingRefresh';
 import { buildStandingRefreshJobInput } from '@shared/artifactStandingRefresh';
 import { formatDateTime } from '../../../src/renderer/utils/formatDateTime';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useArtifactFollowStore } from '../../../src/renderer/stores/artifactFollowStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -599,6 +601,68 @@ describe('session preview selection', () => {
     act(() => store.syncWorkbenchForSession('B'));
     await checkPreview(b, body);
   });
+
+  afterEach(() => {
+    cleanup();
+    useArtifactFollowStore.getState().reset();
+    useSessionStore.setState({ currentSessionId: null });
+  });
+
+  it.each(['refresh', 'resume follow', 'published version'])(
+    'restarts interrupted %s on return to a loaded tab',
+    async (action) => {
+      const file = '/tmp/' + b;
+      const snapshotPath = '/tmp/reminder.published-v1.md';
+      const target = action === 'published version' ? snapshotPath : file;
+      const first = Promise.withResolvers<unknown>();
+      const retry = Promise.withResolvers<unknown>();
+      const reads: string[] = [];
+      const invoke = domainInvoke.getMockImplementation()!;
+      domainInvoke.mockImplementation((domain, op, payload) => {
+        if (op === 'getPublishInfo' && payload.filePath === file) {
+          return publishInfoResponse({
+            publishState: { kind: 'draft' },
+            publishedVersions: [{ version: 1, publishedAt: 1, snapshotPath }],
+          });
+        }
+        if (op === 'readFile' && payload.filePath !== '/tmp/' + a) {
+          reads.push(payload.filePath);
+          if (reads.length > 1) return reads.length === 2 ? first.promise : retry.promise;
+        }
+        return invoke(domain, op, payload);
+      });
+      store.syncWorkbenchForSession('B');
+      store.openPreview(file);
+      if (action === 'resume follow') {
+        useSessionStore.setState({ currentSessionId: 'B' });
+        const follow = useArtifactFollowStore.getState();
+        follow.start({ sessionId: 'B', path: file, attention: true });
+        follow.setSessionPaused('B', true);
+      }
+      render(<><WorkbenchTabs /><PreviewPanel /></>);
+      await checkPreview(b, body);
+      if (action === 'published version') {
+        fireEvent.click(await screen.findByRole('button', { name: '版本' }));
+        fireEvent.click(screen.getByText(/^v1 /));
+      } else if (action === 'resume follow') {
+        fireEvent.click(screen.getByText('恢复跟随'));
+      } else {
+        fireEvent.click(screen.getByLabelText('更多操作'));
+        fireEvent.click(screen.getByText('刷新'));
+      }
+      await waitFor(() => expect(reads).toEqual([file, target]));
+      act(() => store.syncWorkbenchForSession('A'));
+      await checkPreview(a, failure);
+      act(() => store.syncWorkbenchForSession('B'));
+      await waitFor(() => expect(reads).toEqual([file, target, target]));
+      await act(async () => first.resolve({ success: true, data: '过期结果' }));
+      expect(screen.getByText('加载中…')).toBeTruthy();
+      expect(screen.queryByText(body)).toBeNull();
+      await act(async () => retry.resolve({ success: true, data: '九点西门见' }));
+      await checkPreview(b, '九点西门见');
+      expect(screen.queryByText('过期结果')).toBeNull();
+    },
+  );
 
   it.each(['success', 'failure'])('drops late A read %s after switching to cached B', async (result) => {
     const pending = Promise.withResolvers<unknown>();

@@ -468,7 +468,8 @@ export const PreviewPanel: React.FC = () => {
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [publishInfo, setPublishInfo] = useState<DeliverablePublishInfo | null>(null);
-  const [selectedPublishedVersion, setSelectedPublishedVersion] = useState<PublishedDeliverableVersion | null>(null);
+  const selectedPublishedVersion = activeTab?.selectedPublishedVersion ?? null;
+  const requestPreviewReload = useAppStore((s) => s.requestPreviewReload);
   const { fileMetadata, refreshFileMetadata } = usePreviewFileMetadata(previewFilePath);
   const moreActionsRef = useRef<HTMLDivElement | null>(null);
   const versionsRef = useRef<HTMLDivElement | null>(null);
@@ -498,7 +499,6 @@ export const PreviewPanel: React.FC = () => {
   const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined;
 
   useEffect(() => {
-    setSelectedPublishedVersion(null);
     setVersionsOpen(false);
     if (!previewFilePath || isVirtual || directPublishedVersion) {
       setPublishInfo(null);
@@ -539,9 +539,8 @@ export const PreviewPanel: React.FC = () => {
 
   // Load content when the active tab changes and hasn't been loaded yet.
   useEffect(() => {
-    if (!activeTab) return;
-    if (activeTab.isLoaded) return;
-    void loadContent(activeTab.id, activeTab.path);
+    if (!activeTab || activeTab.isLoaded) return;
+    void loadContent(activeTab.id, selectedPublishedVersion?.snapshotPath ?? activeTab.path);
   }, [activeTab?.id, activeTab?.isLoaded, activeTab?.reloadNonce]);
 
   // 产物更新回执：只在同一 tab 的磁盘重载落地、且新内容不是用户刚看到/刚保存的
@@ -575,7 +574,11 @@ export const PreviewPanel: React.FC = () => {
 
   const loadContent = async (tabId: string, filePath: string) => {
     const generation = tabGeneration.current;
-    const isCurrent = () => generation === tabGeneration.current && useAppStore.getState().activePreviewTabId === tabId;
+    const isCurrent = () => {
+      const state = useAppStore.getState();
+      return generation === tabGeneration.current && state.activePreviewTabId === tabId
+        && state.previewTabs.find((tab) => tab.id === tabId)?.reloadNonce === activeTab?.reloadNonce;
+    };
     setIsLoading(true);
     setErrorState(null);
     try {
@@ -638,21 +641,21 @@ export const PreviewPanel: React.FC = () => {
   };
 
   const handleRefresh = () => {
-    if (activeTab) void loadContent(activeTab.id, selectedPublishedVersion?.snapshotPath ?? activeTab.path);
+    if (activeTab) requestPreviewReload(activeTab.id, selectedPublishedVersion);
   };
 
   const handleVersionSelect = (version: PublishedDeliverableVersion | null) => {
     if (!activeTab) return;
-    setSelectedPublishedVersion(version);
     setVersionsOpen(false);
-    void loadContent(activeTab.id, version?.snapshotPath ?? activeTab.path);
+    requestPreviewReload(activeTab.id, version);
   };
 
   const handleFollowToggle = () => {
     if (!currentSessionId || !activeTab) return;
     setSessionPaused(currentSessionId, !followPaused);
     if (!followPaused) return;
-    clearFollowAttention(currentSessionId, activeTab.path); void loadContent(activeTab.id, activeTab.path);
+    clearFollowAttention(currentSessionId, activeTab.path);
+    requestPreviewReload(activeTab.id, null);
   };
 
   const handleSave = async () => {
@@ -860,7 +863,7 @@ export const PreviewPanel: React.FC = () => {
           }
         }}
       >
-        {isLoading || (visibleFollowPhase === 'generating' && !activeTab.isLoaded) ? (
+        {isLoading || (!activeTab.isLoaded && (!error || visibleFollowPhase === 'generating')) ? (
           <ArtifactPreviewLoading label={visibleFollowPhase === 'generating' ? pv.waitingForFile : pv.loading} />
         ) : error ? (
           <PreviewErrorState message={error} detail={errorDetail} onRetry={handleRefresh} />
