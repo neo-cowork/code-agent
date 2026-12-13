@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  browserObservationDigestInput, CUA_TOOL_PREFIX, isBrowserObservationCall,
+  browserObservationDigestInput, isBrowserObservationCall, isDesktopObservationCall,
   POLL_STALL_WINDOW_MS, stableStringify, type GuardCallResult, type GuardToolCall,
 } from './doomLoopGuard';
 import { isReadLikeToolCall } from './readLoopSeal';
@@ -10,10 +10,7 @@ type Chain = { first: number; digest: string; count: number };
 
 function observes(ctx: ReadContext, call: GuardToolCall): boolean {
   if (isBrowserObservationCall(call)) return call.arguments?.action !== 'wait';
-  if (call.name.startsWith(CUA_TOOL_PREFIX)) {
-    const action = call.name.slice(CUA_TOOL_PREFIX.length);
-    return action === 'screenshot' || action.startsWith('get_') || action.startsWith('list_');
-  }
+  if (isDesktopObservationCall(call)) return true;
   return isReadLikeToolCall(ctx, { name: call.name, arguments: call.arguments ?? {} });
 }
 

@@ -5,7 +5,11 @@
 import { createHash } from 'node:crypto';
 import { HARNESS_KNOB_DEFAULTS } from '../../../shared/constants/harnessKnobs';
 import { getHarnessKnob } from '../runtime/harnessKnobs';
-import type { GuardCallResult } from '../runtime/doomLoopGuard';
+import {
+  browserObservationDigestInput,
+  isDesktopObservationCall,
+  type GuardCallResult,
+} from '../runtime/doomLoopGuard';
 import { isReadLikeToolCall } from '../runtime/readLoopSeal';
 import type { ToolCall } from '../../../shared/contract';
 import type { AntiPatternState, FailedToolCallMatch } from '../loopTypes';
@@ -193,8 +197,8 @@ export class AntiPatternDetector {
     return SHELL_MUTATION_PATTERN.test(command);
   }
 
-  preflightReadOnlyToolExecution(toolName: string): string | null {
-    if (!READ_ONLY_TOOLS.includes(toolName)) {
+  preflightReadOnlyToolExecution(toolName: string, args?: Record<string, unknown>): string | null {
+    if (!READ_ONLY_TOOLS.includes(toolName) && !isDesktopObservationCall({ name: toolName, arguments: args })) {
       return null;
     }
 
@@ -289,13 +293,18 @@ export class AntiPatternDetector {
     this.pendingRead = '';
     if (!tool) return null;
 
-    const reads = results.filter(call => isReadLikeToolCall({ antiPatternDetector: this },
-      { name: call.name, arguments: call.arguments ?? {} }));
+    const reads = results.filter(call =>
+      isReadLikeToolCall({ antiPatternDetector: this }, { name: call.name, arguments: call.arguments ?? {} })
+      || isDesktopObservationCall(call),
+    );
     if (results.every(call => call.name) && reads.every(call => call.summary.trim())) {
       const previousSize = this.seenReads.size;
       for (const call of reads) {
+        const digestInput = isDesktopObservationCall(call)
+          ? browserObservationDigestInput(call.summary)
+          : call.summary;
         this.seenReads.add(createHash('sha256').update(String(call.success))
-          .update(call.summary).digest('hex'));
+          .update(digestInput).digest('hex'));
       }
       if (this.seenReads.size > previousSize) {
         this.newRounds++;

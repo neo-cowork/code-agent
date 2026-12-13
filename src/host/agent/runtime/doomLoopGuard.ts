@@ -533,6 +533,28 @@ export function isBrowserObservationCall(toolCall: { name: string; arguments?: R
   return typeof action === 'string' && BROWSER_OBSERVATION_ACTIONS.has(action);
 }
 
+/** 判一个调用是否桌面只读观察（原生 cua-driver 读工具或 stateful computer_use 的 list_roots/observe）。 */
+export function isDesktopObservationCall(toolCall: { name: string; arguments?: Record<string, unknown> }): boolean {
+  if (toolCall.name.startsWith(CUA_TOOL_PREFIX)) {
+    const action = toolCall.name.slice(CUA_TOOL_PREFIX.length);
+    return action === 'screenshot' || action.startsWith('get_') || action.startsWith('list_');
+  }
+  if (toolCall.name === 'computer_use') {
+    const operation = toolCall.arguments?.operation;
+    return operation === 'list_roots' || operation === 'observe';
+  }
+  return false;
+}
+
+/** 判一个调用是否桌面写/交互动作（原生 cua-driver 非观察调用或 computer_use act）。 */
+export function isDesktopMutationCall(toolCall: { name: string; arguments?: Record<string, unknown> }): boolean {
+  if (toolCall.name.startsWith(CUA_TOOL_PREFIX)) {
+    const action = toolCall.name.slice(CUA_TOOL_PREFIX.length);
+    return action !== 'start_session' && action !== 'end_session' && !isDesktopObservationCall(toolCall);
+  }
+  return toolCall.name === 'computer_use' && toolCall.arguments?.operation === 'act';
+}
+
 /**
  * 观察结果指纹前的 host 噪声剥离（N-FIX-BROWSER-DOOMLOOP-REAPPROVE r2）。
  * 写入点核对：screenshot 输出内嵌 `screenshot_${Date.now()}.png` 文件名

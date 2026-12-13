@@ -2,6 +2,7 @@ import type { ToolCall, ToolResult } from '../../../shared/contract';
 import { existsSync, statSync } from 'fs';
 import path from 'path';
 import { READ_ONLY_TOOLS } from '../../agent/loopTypes';
+import { isDesktopMutationCall, isDesktopObservationCall } from './doomLoopGuard';
 import { fileReadTracker } from '../../tools/fileReadTracker';
 import type { ContextAssembly } from './contextAssembly';
 import type { RuntimeContext } from './runtimeContext';
@@ -201,6 +202,10 @@ export function semanticProgressReasonForToolCall(
 ): string | null {
   if (!result.success) return null;
 
+  if (isDesktopMutationCall(toolCall)) {
+    return `desktop mutation: ${toolCall.name}`;
+  }
+
   const skillName = ctx.turn.activeSkillInvocation?.skillName;
   if (result.metadata?.isSkillActivation === true || toolCall.name === 'skill' || toolCall.name === 'Skill') {
     return `skill activation${skillName ? `: ${skillName}` : ''}`;
@@ -227,11 +232,14 @@ export function getReadOnlyPreflightWarning(
     return { reserved: false, warning: null };
   }
 
-  if (READ_ONLY_TOOLS.includes(toolCall.name)) {
+  if (READ_ONLY_TOOLS.includes(toolCall.name) || isDesktopObservationCall(toolCall)) {
+    if (ctx.control.readLoopSealActive && isDesktopObservationCall(toolCall)) {
+      return { reserved: false, warning: 'HARD_LIMIT' };
+    }
     if (typeof ctx.antiPatternDetector.preflightReadOnlyToolExecution !== 'function') {
       return { reserved: false, warning: null };
     }
-    const preflight = ctx.antiPatternDetector.preflightReadOnlyToolExecution(toolCall.name);
+    const preflight = ctx.antiPatternDetector.preflightReadOnlyToolExecution(toolCall.name, toolCall.arguments);
     return { reserved: true, warning: preflight };
   }
 
