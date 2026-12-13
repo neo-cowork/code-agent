@@ -46,6 +46,7 @@ export function normalizePermissionRequest(
       server: request.details.server,
       toolName: request.details.toolName,
       connectorAccess: request.details.connectorAccess,
+      localConnector: request.details.localConnector,
       purpose: request.details.purpose,
       userRequest: request.outsideAgentTurn ? undefined : request.details.userRequest,
       startedByAutomation: request.details.startedByAutomation,

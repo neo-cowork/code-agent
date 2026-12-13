@@ -938,7 +938,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             code: error.code,
             sessionId,
             activeRunId: error.existingRunId,
-            conflictReason: sessionConflictReason(sessionId),
+            conflictReason: await sessionConflictReason(sessionId, error.existingRunId),
           });
           return;
         }

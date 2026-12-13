@@ -16,6 +16,8 @@
 //
 // 本文件把这条契约钉在 island 层：前台 run 结束（时间推进越过一切看门狗）后，
 // 后台 lane 的审批仍 pending；approve → 后台任务继续；deny → 后台任务收到拒绝。
+import { executeCloseAgent } from '../../../src/host/tools/modules/multiagent/closeAgent';
+import type { ToolContext } from '../../../src/host/protocol/tools';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -588,6 +590,32 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
     afterEach(() => {
       getSpawnGuard().cancelAll('test-cleanup');
       resetSpawnGuard();
+    });
+
+    it('close_agent withdraws only the stopped member’s pending approval', async () => {
+      const sessionId = 'bg-card-session';
+      const agentId = 'bg-agent-1';
+      const guard = getSpawnGuard();
+      for (const id of [agentId, 'sibling']) {
+        guard.register(id, 'helper', 'Summarize notes', new Promise(() => {}), new AbortController(),
+          { treeId: sessionId, background: true });
+      }
+      const { island, promise, request, events } = beginBackgroundLaneApproval();
+      const sibling = island.requestPermission({
+        sessionId, agentId: 'sibling', runId: 'bg-run-2', type: 'command',
+        tool: 'bash', details: { command: 'cat notes.txt' }, forceConfirm: true,
+      });
+      const result = await executeCloseAgent({ agentId }, {
+        sessionId, abortSignal: new AbortController().signal, logger: logSpies,
+      } as unknown as ToolContext, async () => ({ allow: true }));
+      expect(result.ok).toBe(true);
+      expect(guard.get(agentId)?.status).toBe('cancelled');
+      expect(island.listPendingRequests().map(r => r.agentId)).toEqual(['sibling']);
+      expect(await promise).toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(events.at(-1)).toMatchObject({ type: 'permission_request', data: { id: request.id, resolved: true } });
+      expect(island.handlePermissionResponse(request.id, 'allow')).toBe('unknown_request');
+      expect(island.handlePermissionResponse(island.listPendingRequests()[0].id, 'allow')).toBe('delivered');
+      expect((await sibling).approved).toBe(true);
     });
 
     it('真人拒绝 → 后台子代理以 permission-denied 中止，留一行带 agentId 与原因的日志', async () => {

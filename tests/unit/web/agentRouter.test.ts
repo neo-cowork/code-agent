@@ -36,6 +36,7 @@ import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprova
 import { clearSteerSupersede, rememberSteerWorkingDirectory } from '../../../src/host/agent/steerSupersedeRegistry';
 import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { createPendingPlanApproval, PLAN_APPROVAL_CONFIRMATION_TYPE } from '../../../src/shared/contract/planApproval';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { getModelAuthFailureMarker } from '../../../src/host/model/errorClassifier';
 import type { PendingOperation, RunCheckpoint, RunEngineRef, RunOwnerLease } from '../../../src/shared/contract/durableRun';
@@ -114,7 +115,7 @@ const mockDb = vi.hoisted(() => ({
   addMessage: vi.fn(),
   updateMessage: vi.fn(),
   getMessages: vi.fn(() => []),
-  getRecentMessages: vi.fn(() => []),
+  getRecentMessages: vi.fn((): Message[] => []),
   getTodos: vi.fn(() => []),
   listRecordedWorkingDirectories: vi.fn(() => []),
   getSessionForkLineage: vi.fn<() => unknown>(() => null),
@@ -249,8 +250,9 @@ vi.mock('@internal-evaluation/host/evaluation/reviewQueueService', () => ({
   },
 }));
 
+const mockGetDatabase = vi.hoisted(() => vi.fn(() => mockDb));
 vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => mockDb,
+  getDatabase: mockGetDatabase,
 }));
 
 vi.mock('../../../src/host/services/project/projectService', () => ({
@@ -2622,6 +2624,54 @@ describe('createAgentRouter', () => {
         expect(runRegistry.getBySessionId(sessionId)?.isAttached).toBe(true);
       }, 3000);
     }
+
+    it.each([
+      ['failed', 'previous', undefined, 'run_unfinished'],
+      ['pending', 'previous', undefined, 'run_unfinished'],
+      ['failed', 'current', 'current', 'run_unfinished'],
+      ['pending', 'previous', 'current', 'run_unfinished'],
+      ['pending', null, 'current', 'run_unfinished'],
+      ['approved', 'current', 'current', 'run_unfinished'],
+      ['pending', 'current', 'current', 'awaiting_confirmation'],
+    ] as const)('plan %s owned by %s with conflicting run %s returns %s', async (status, owner, runId, reason) => {
+      const sessionId = 'session-plan-conflict';
+      const plan = 'Write weekly.md';
+      const timestamp = 1234;
+      const getLatestRootRunAsOf = vi.fn(async () => owner ? { sessionId, runId: owner } : null);
+      const readyDb = { ...mockDb, isReady: true, getDurableRunRepository: vi.fn(() => ({ getLatestRootRunAsOf })) };
+      mockGetDatabase.mockReturnValue(readyDb);
+      mockDb.getRecentMessages.mockReturnValue([{
+        id: 'plan-card', role: 'assistant', content: '', timestamp,
+        toolCalls: [{
+          id: 'exit', name: 'ExitPlanMode', arguments: {},
+          result: { toolCallId: 'exit', success: true, output: plan, metadata: {
+            confirmationType: PLAN_APPROVAL_CONFIRMATION_TYPE, plan,
+            planApproval: { ...createPendingPlanApproval(plan), status },
+          } },
+        }],
+      }]);
+      const conflict = () => { throw new RunSessionConflictError(sessionId, runId); };
+      const start = vi.spyOn(runRegistry, 'start').mockImplementationOnce(conflict);
+      const durable = vi.spyOn(runRegistry, 'startDurable').mockImplementationOnce(async () => conflict());
+      try {
+        const response = await fetch(`${baseUrl}/api/run`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: 'List files first', sessionId }),
+        });
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          code: 'RUN_SESSION_CONFLICT', sessionId, conflictReason: reason,
+        });
+        if (status === 'pending' && runId) {
+          expect(getLatestRootRunAsOf).toHaveBeenCalledWith(sessionId, timestamp);
+        }
+      } finally {
+        start.mockRestore();
+        durable.mockRestore();
+        mockGetDatabase.mockReturnValue(mockDb);
+        mockDb.getRecentMessages.mockReturnValue([]);
+      }
+    });
 
     it('reports awaiting_confirmation for a pending permission in the conflicting session', async () => {
       const sessionId = 'session-pending-write';
