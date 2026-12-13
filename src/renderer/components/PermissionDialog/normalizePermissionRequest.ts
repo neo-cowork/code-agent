@@ -40,7 +40,7 @@ export function normalizePermissionRequest(
       outboundMasked: request.details.outboundMasked,
       approvedBeforeRestart: request.details.approvedBeforeRestart,
       filePath: request.details.path,
-      imagePrompt: stringField(request.details, 'prompt') || stringField(request.details, 'filter'),
+      imagePrompt: stringField(request.details, request.details.path ? 'prompt' : 'filter'),
       command: request.details.command,
       url: request.details.url,
       changes: request.details.changes,

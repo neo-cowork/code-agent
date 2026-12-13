@@ -6,6 +6,7 @@ import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
 import { imageReadApproval } from '../../i18n/imageReadApproval';
+import { WEB_ACTION_FIELDS, type WebActionField } from '@shared/utils/webActionPreviewFields';
 import { humanizeToolPath } from '@shared/utils/humanizeToolPath';
 import { catalogConnectorParamRows } from '@shared/utils/catalogConnectorToolLabel';
 import { DiffView } from '../DiffView';
@@ -49,13 +50,6 @@ function humanizeParamLabels(diff: string): string {
  * 「操作网页」表达，其余每一行都上卡（去掉 action 和内部 engine），认识的参数用本地化标签，不认识的用人话化的参数名兜底。
  * 不用白名单：handle_dialog 要填的文字、execute_goal 要做的任务丢了，用户就是在不知道提交什么时点批准（PR#3355 审查）。
  */
-type WebActionField = 'savedSecret' | 'text' | 'target' | 'dialogText' | 'dialogAction' | 'task' | 'key' | 'url' | 'destination';
-const WEB_ACTION_FIELDS: Record<string, WebActionField> = {
-  text: 'text', value: 'text', secretRef: 'savedSecret',
-  selector: 'target', targetRef: 'target', ref: 'target',
-  dialogPromptText: 'dialogText', dialogAction: 'dialogAction',
-  task: 'task', key: 'key', url: 'url', destinationTargetRef: 'destination',
-};
 function webActionRows(diff: string | undefined, action: unknown, savedSecret: string): Array<{ field: WebActionField | null; key: string; value: string }> {
   const rows: Array<{ field: WebActionField | null; key: string; value: string }> = [];
   const seen = new Set<string>();
@@ -65,7 +59,7 @@ function webActionRows(diff: string | undefined, action: unknown, savedSecret: s
     const key = line.slice(0, at).trim();
     const value = line.slice(at + 1).trim();
     if (!value || key === 'action' || key === 'engine') continue;
-    const field = WEB_ACTION_FIELDS[key] ?? null;
+    const field = Object.hasOwn(WEB_ACTION_FIELDS, key) ? WEB_ACTION_FIELDS[key] : null;
     // Continuation lines belong to the previous value. Older previews may
     // still carry the opaque snapshot ID in place of a label.
     if ((field === 'target' || field === 'destination') && /\btref_[\w-]+/iu.test(value)) continue;

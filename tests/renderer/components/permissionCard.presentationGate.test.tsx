@@ -322,10 +322,11 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       expect(html).not.toContain(file);
       expect(text).not.toMatch(/\b(low|high)\b|image_analyze/u);
     }
-    const batch = toRequest({ tool: 'image_analyze', type: 'network', details: { filter: 'Receipts' } }, 'batch');
+    const batch = toRequest({ tool: 'image_analyze', type: 'network', details: { prompt: 'Unused prompt', filter: 'Receipts' } }, 'batch');
     const { text } = renderCard(batch, language);
     expect(text).toContain(english ? 'these pictures' : '这些图片');
     expect(text).toContain('Receipts');
+    expect(text).not.toContain('Unused prompt');
   });
 
   it('lists every approval-capable entry with its resolved kind and neutral defaults', () => {
@@ -821,13 +822,26 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     process.stdout.write(`rendered grant-free Browser click_text cards:\n${lines.join('\n')}\n`);
   });
 
+  it.each(LANGUAGES)('keeps browser input and target in either host parameter order (%s)', (language) => {
+    for (const fields of [{ selector: 'Calendar', text: 'Friday' }, { text: 'Friday', selector: 'Calendar' }]) {
+      const params = { action: 'type', engine: 'managed', ...fields };
+      const preview = new ConfirmationGate().buildPreview('Browser', params, {});
+      const request = toRequest({
+        tool: 'Browser', type: 'command',
+        details: { ...params, preview, browserSessionGrant: { target: null, previousOrigins: [] } },
+      }, 'browser-input');
+      const { text } = renderCard(request, language);
+      expect.soft(text).toContain('Calendar');
+      expect.soft(text).toContain('Friday');
+      expect(text).not.toMatch(/engine|managed|selector|command\.shell/u);
+    }
+  });
+
   it.each(LANGUAGES)('hides the browser engine while keeping input, task and target (%s)', (language) => {
+    const params = { action: 'execute_goal', engine: 'managed', text: 'Friday', task: 'Book room', targetRef: 'Calendar' };
     const request = toRequest({
       tool: 'Browser', type: 'command',
-      details: {
-        action: 'execute_goal',
-        preview: { type: 'generic', summary: 'Browser', diff: 'engine: managed\ntext: Friday\ntask: Book room\ntargetRef: Calendar' },
-      },
+      details: { ...params, preview: new ConfirmationGate().buildPreview('Browser', params, {}) },
     }, 'web');
     const { text } = renderCard(request, language);
     expect(text).toContain('Friday');

@@ -17,6 +17,7 @@ import { getHostConnectorCopy } from '../../shared/i18n/hostConnectorCopy';
 import { getDelegateSessionPreviewMessages } from '../../shared/i18n/delegateSessionPreview';
 import { getSpawnAgentPreviewMessages } from '../../shared/i18n/spawnAgentPreview';
 import { getToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../../shared/i18n/toolParamLabels';
+import { WEB_ACTION_FIELDS } from '../../shared/utils/webActionPreviewFields';
 import { humanizeToolPath } from '../../shared/utils/humanizeToolPath';
 import { classifyToolPath } from '../tools/utils/toolPathKind';
 import { buildMemoryDraftPreview } from './memoryDraftPreview';
@@ -386,9 +387,10 @@ export class ConfirmationGate {
 
       default: {
         const locale = getHostUiLocale();
-        // 浏览器网页操作卡与目录连接器卡的渲染端按原始键名解析逐行预览，保持原格式（web_action 行归另一单）。
-        const keepRawKeys = /^browser(?:$|[_.])/iu.test(toolName) || catalogConnectorToolPhrase(toolName) !== undefined;
-        const entries: Array<{ pathLike: boolean; jsonLike: boolean; line: string }> = [];
+        // 浏览器网页操作卡与目录连接器卡的渲染端按原始键名解析逐行预览，保持原格式。
+        const browser = /^browser(?:$|[_.])/iu.test(toolName);
+        const keepRawKeys = browser || catalogConnectorToolPhrase(toolName) !== undefined;
+        const entries: Array<{ key: string; pathLike: boolean; jsonLike: boolean; line: string }> = [];
         for (const [key, rawValue] of Object.entries(params)) {
           if (typeof rawValue !== 'string') continue;
           const trimmed = rawValue.trim();
@@ -403,7 +405,7 @@ export class ConfirmationGate {
           }
           const safeVal = isSensitiveLogKey(key) ? '***REDACTED***' : value.slice(0, 120);
           entries.push({
-            pathLike,
+            key, pathLike,
             jsonLike: /^[{[]/.test(trimmed),
             line: `${keepRawKeys ? key : getToolParamLabel(key, locale)}: ${safeVal.replace(/\r?\n/g, '\n  ')}`,
           });
@@ -412,7 +414,8 @@ export class ConfirmationGate {
         const lines = entries
           .map((e, i) => ({ e, i }))
           .sort((a, b) => rank(a.e) - rank(b.e) || a.i - b.i)
-          .slice(0, 3)
+          // Keep the usual three lines, plus any input, task or target displaced by browser metadata.
+          .filter(({ e }, index) => index < 3 || (browser && Object.hasOwn(WEB_ACTION_FIELDS, e.key)))
           .map(x => x.e.line);
         return {
           type: 'generic',
