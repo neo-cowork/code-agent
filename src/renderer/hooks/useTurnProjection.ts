@@ -21,6 +21,7 @@ import { isModelFallbackNoticeContent } from '../components/features/chat/fallba
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
 import { isToolResultEcho } from '../utils/toolResultEcho';
+import { isDelegationTool } from '../utils/agentActivity';
 import { projectStoppedDispatches } from '../utils/stoppedDispatches';
 import { bareInterruptionNode, stoppedPartialText } from '../utils/bareInterruptionNode';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
@@ -552,7 +553,6 @@ export function projectTurns(
 
       // Skip empty assistant messages
       if (!hasContent && !hasReasoning && !hasToolCalls && !hasAgentError) continue;
-
       const turn = currentTurn;
       const recoveryMessage = isStreamRecoveryMessage(msg);
       const streamInterruptionReason = msg.metadata?.streamInterruptionReason
@@ -565,7 +565,6 @@ export function projectTurns(
         ? { ...projectedMetadata, agentError: undefined }
         : projectedMetadata;
       let recoveryToolProjected = false;
-
       // 一条 assistant 消息若因 content_parts 交错（text 穿插 tool_call）拆成多个
       // assistant_text 节点，思考只在这次模型回复里发生一次，只挂在第一个节点上，
       // 避免同一段 thinking 在多个折叠行里重复出现（P0 去噪：思考块过多问题的根因之一）。
@@ -640,7 +639,8 @@ export function projectTurns(
         // 真身消息已携带同一调用（且已执行）时，recovery 侧让位不重复成行。
         if (recoveryMessage && executedToolCallIds.has(tc.id)
           && realCarrierToolCallIds.has(tc.id)) return;
-        if (recoveryMessage && recoveryToolProjected) return;
+        const stoppedDispatch = streamInterruptionReason === 'user' && isDelegationTool(tc.name);
+        if (recoveryMessage && recoveryToolProjected && !stoppedDispatch) return;
         if (recoveryMessage) recoveryToolProjected = true;
         // recovery 侧的调用若已有持久化执行结局（如重灌后由 tool 消息水合进来的
         // result），按真实结局渲染，剥掉中断标记；否则维持中断单信号。

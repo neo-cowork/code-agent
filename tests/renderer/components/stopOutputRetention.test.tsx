@@ -96,3 +96,12 @@ it('restores the cancelled dispatch from parallel sealed calls and retracts the 
   expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
   expect(document.body.textContent).not.toContain(text);
 });
+
+it.each([true, false])('keeps the second call when Stop interrupts a parallel listing and dispatch (live=%s)', async (live) => {
+  const recovery = snapshot('delegate_task', '\n\n\n');
+  recovery.toolCalls.unshift({ id: 'list', name: 'ListDirectory', arguments: '{"path":"."}' });
+  recovery.incompleteToolCallIds.unshift('list');
+  await act(async () => stopped([user], recovery, live));
+  expect(screen.getByTestId('tool-call-row-delegate_task').textContent).toContain(cancelled);
+  expect(screen.getByTestId('tool-call-row-ListDirectory').textContent).toContain(cancelled);
+});
