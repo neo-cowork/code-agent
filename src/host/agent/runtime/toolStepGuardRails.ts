@@ -38,7 +38,7 @@ export interface ToolStepGuardRailsArgs<TToolAction> {
   iterations: number;
   inject: (text: string, source: ContextInjectionSource) => void;
   /** 执行本步工具（messageProcessor.handleToolResponse），返回其动作。 */
-  runTools: (messagesBeforeTools: number) => Promise<TToolAction>;
+  runTools: (messagesBeforeTools: number, keepWatching: boolean) => Promise<TToolAction>;
 }
 
 export async function runToolStepGuardRails<TToolAction>(
@@ -73,7 +73,7 @@ export async function runToolStepGuardRails<TToolAction>(
     return { outcome: action === 'stop' ? 'abort' : 'retry' };
   }
   const messagesBeforeTools = ctx.messages.length;
-  const toolAction = await args.runTools(messagesBeforeTools);
+  const toolAction = await args.runTools(messagesBeforeTools, observation.waitingForAction);
   const stepResults = collectGuardStepResults(ctx.messages, messagesBeforeTools);
   const signalHit = guard.recordResults(stepResults);
   if (signalHit.signals.length > 0) noteGuardSignals(ctx.turnTrace, signalHit.signals);
