@@ -77,6 +77,10 @@ function displayExplorePaths(text: string): string {
 
 // Require a framed receipt with both operation counts. Extra prose, even on the
 // same line, may be a finding and must not be discarded.
+function isExecutionConstraint(clause: string): boolean {
+  return /^未(?:修改\s*[\w./-]+(?: 或其他文件)?|(?:运行|执行)任何 shell 命令|(?:创建|改动|修改)其他文件|使用 (?:Glob|Grep|Glob\/Grep)|委派子代理|改动 [\w./-]+ 或其他文件)$/i.test(clause.trim());
+}
+
 function isExecutionReceipt(line: string): boolean {
   const frame = /^ {0,3}(?:执行说明|执行记录|操作记录)[:：]\s*/.exec(line);
   if (!frame) return false;
@@ -87,8 +91,7 @@ function isExecutionReceipt(line: string): boolean {
   const counts = calls?.[0] ?? (read && write && read[0] + write[0]);
   if (!counts) return false;
   const [suffix, ...constraints] = receipt.slice(counts.length).split(/[，,]/);
-  const constraint = /^未(?:创建其他文件|使用 (?:Glob|Grep|Glob\/Grep)|委派子代理|执行任何 shell 命令|改动 [\w./-]+ 或其他文件)$/i;
-  return !suffix && constraints.every(clause => constraint.test(clause.trim()));
+  return !suffix && constraints.every(isExecutionConstraint);
 }
 
 function plainReportLine(line: string): string {
@@ -118,8 +121,7 @@ function isCompletionPreamble(line: string): boolean {
   };
   return counted(read, /^(?:仅|只)?(?:读取?|Read)了?$/i)
     && counted(write, /^(?:并且?|然后|再)?(?:仅|只)?(?:写入?|Write)了?$/i)
-    && constraints.every(part =>
-      /^未(?:修改\s*[\w./-]+|(?:运行|执行)任何 shell 命令|(?:创建|改动|修改)其他文件)$/i.test(part));
+    && constraints.every(isExecutionConstraint);
 }
 
 function stripFileReceipt(line: string): string {
@@ -128,6 +130,16 @@ function stripFileReceipt(line: string): string {
   return line
     .replace(/(。)\s*[\w./-]+\s*[仅只]读取?(?:一|1)次[，,]未做任何改动(?:[，,]未执行任何 shell 命令)?。$/, '$1')
     .replace(/（工具返回(?:确认)?[:： ]*Created file[，,]\s*\d+\s*(?:字符|chars?)(?:[，,]含(?:简短)?标题\s*\+\s*(?:恰好)?[一二三四五六七八九十\d]+条要点)?）(?=。?$)/i, '');
+}
+
+// Numbered success receipts can also contain the source description or a
+// warning. Drop only the count, duplicate path and size inside the parentheses.
+function plainFileStatus(line: string): string {
+  const status = /^(\d+[.)]\s+([\w./-]+)\s+(?:读取|写入)[:：]成功)（(?:一|1)次\s*(?:Read|Write)[，,](.+)）$/i.exec(line);
+  if (!status) return line;
+  const details = status[3].split(/[，,]/).filter(part =>
+    part.trim() !== `路径 ${status[2]}` && !/^\d+\s*(?:字符|chars?)$/.test(part.trim()));
+  return details.length ? `${status[1]}（${details.join('，')}）` : status[1];
 }
 
 function readableHelperReport(text: string): string {
@@ -148,14 +160,18 @@ function readableHelperReport(text: string): string {
       fence = marker;
       continue;
     }
-    if (index === last && index > 0 && isExecutionReceipt(line)) {
+    const constraintsOnly = structured && /^未(?:执行|运行)任何 shell 命令[，,]/i.test(line)
+      && line.replace(/。$/, '').split(/[，,]/).every(isExecutionConstraint);
+    if (index === last && index > 0 && (isExecutionReceipt(line) || constraintsOnly)) {
       lines.length = index;
       changed = true;
       break;
     }
     if (!structured) continue;
-    const plain = plainReportLine(line);
-    if (index === first && preamble) {
+    const plain = plainFileStatus(plainReportLine(line));
+    if (/^文件清单[:：]$/.test(lines[index - 1] ?? '')) {
+      lines[index] = plain.replace(/^- 读取[:：]\s*([\w./-]+)（未修改）$/, '- $1');
+    } else if (index === first && preamble) {
       lines[index] = '';
     } else {
       lines[index] = index === last ? stripFileReceipt(plain) : plain;
