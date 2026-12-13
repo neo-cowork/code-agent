@@ -56,6 +56,10 @@ function findCompletedReadConclusion(reason: string): string | undefined {
   return rowTally;
 }
 
+// Post-run classification only. The shell probe deliberately does not execute awk.
+// Match the entire approved pair of total/nonblank counts on the same plain filename.
+const APPROVED_LINE_COUNTS = /^(?:cd "[\p{L}\p{N}_./ -]+" && )?wc -l ([\p{L}\p{N}_.][\p{L}\p{N}_.-]*) && echo "---" && awk 'NF>0' \1 \| wc -l$/u;
+
 export function readCronMemoryOutcome(
   digest: CronRunDigest,
   messages: CronRunArtifactContext['messages'],
@@ -87,7 +91,9 @@ export function readCronMemoryOutcome(
         // probes (an `ls` / `wc` listing) leave the declined save as the run's possible gap.
         const command = call?.name === bashSchema.name ? call.arguments.command : undefined;
         const readOnlyProbe = typeof command === 'string'
-          && compileReadOnlyProbePlan(command, { homeDir: os.homedir(), platform: process.platform }) !== null;
+          && (compileReadOnlyProbePlan(command, { homeDir: os.homedir(), platform: process.platform }) !== null
+            || (process.platform !== 'win32' && result.metadata?.executionStarted === true
+              && result.metadata.userApproved === true && APPROVED_LINE_COUNTS.test(command)));
         if (!readOnlyProbe && !isReadOnlyCronSuccess(call?.name, result.metadata)) producedOutput = true;
       } else if (result.metadata?.failureCode !== AgentFailureCode.PermissionDenied) {
         otherFailed = true;
