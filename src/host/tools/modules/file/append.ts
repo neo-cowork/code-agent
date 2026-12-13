@@ -11,6 +11,7 @@ import type {
 } from '../../../protocol/tools';
 import { getResourceLockManager } from '../../../services/infra/resourceLockManager';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
+import { computeContentDigest, fileReadTracker } from '../../fileReadTracker';
 import { confineEvalPath } from '../../file/pathUtils';
 import { appendSchema as schema } from './append.schema';
 import { getFileMutationActorId } from './fileMutationIdentity';
@@ -121,6 +122,18 @@ class AppendHandler implements ToolHandler<Record<string, unknown>, string> {
       }
       await fs.appendFile(resolvedPath, content, 'utf-8');
       const stat = await fs.stat(resolvedPath);
+      // Advance only this actor's known prefix, one verified chunk at a time.
+      const prior = fileReadTracker.getReadRecord(resolvedPath, actorId);
+      if (prior?.digest && stat.isFile() && stat.size === prior.size + Buffer.byteLength(content, 'utf-8')) {
+        const bytes = await fs.readFile(resolvedPath).catch(() => {
+          ctx.logger.warn('Could not verify file after Append', { filePath: resolvedPath });
+          return undefined;
+        });
+        if (bytes && bytes.subarray(prior.size).equals(Buffer.from(content)) &&
+            computeContentDigest(bytes.subarray(0, prior.size)) === prior.digest) {
+          fileReadTracker.updateAfterEdit(resolvedPath, stat.mtimeMs, stat.size, computeContentDigest(bytes), actorId);
+        }
+      }
       onProgress?.({ stage: 'completing', percent: 100 });
       ctx.logger.info('Append done', {
         filePath: resolvedPath,
