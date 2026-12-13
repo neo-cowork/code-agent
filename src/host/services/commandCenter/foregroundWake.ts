@@ -569,6 +569,7 @@ export function createForegroundWake(
       whenAgentEventsSettled: () => manager.whenAgentEventsSettled?.(sessionId) ?? Promise.resolve(),
     });
     if (task.browserTakeoverWaiting) {
+      releaseFailedChildWithoutWake(sessionId, task.id);
       takeWithheldCompletionNoticeMarks(sessionId, task.id);
       if (!task.browserTakeoverServiceKey || !isBrowserTakeoverParkCurrent(sessionId, task.browserTakeoverServiceKey)) return;
       await manager.deliverForegroundReply(sessionId, {
@@ -581,6 +582,7 @@ export function createForegroundWake(
       return;
     }
     if (status === 'cancelled') {
+      releaseFailedChildWithoutWake(sessionId, task.id);
       if (pending) dropPending(pending);
       dependencies.logger.info('Foreground wake skipped: task cancelled', { sessionId, taskId: task.id });
       await settleWithheldNotice('wake_skipped_cancelled');
