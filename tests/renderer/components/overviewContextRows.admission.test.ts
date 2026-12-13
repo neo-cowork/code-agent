@@ -10,8 +10,10 @@ import type {
 } from '../../../src/renderer/types/runWorkbench';
 import type { ContextItem } from '../../../src/renderer/utils/contextBuckets';
 
+import { buildSessionToolCapabilityViews } from '../../../src/renderer/utils/runWorkbenchProjection';
+import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
-const FALLBACKS = { unnamedOutput: '未命名输出', unknownCapability: '未知能力',
+const FALLBACKS = { denied: zh.outcomeWords['failed-approval-denied'].timeline.label, unnamedOutput: '未命名输出', unknownCapability: '未知能力',
   humanToolLabels: zh.receiptPresentation.humanToolLabels };
 
 function tool(overrides: Partial<ToolCapabilityView> & { id: string }): ToolCapabilityView {
@@ -209,5 +211,28 @@ describe('buildOverviewContextRows 准入规则', () => {
       ],
     });
     expect(rows.map((row) => row.label)).toEqual(['b.md', 'a.md']);
+  });
+});
+
+describe('workbench context approval outcome', () => {
+  it.each(['zh', 'en'])('shows a localized refusal without a blocked warning (%s)', (language) => {
+    const t = language === 'zh' ? zh : en;
+    const rows = (metadata: Record<string, unknown>) => buildOverviewContextRows({
+      tools: buildSessionToolCapabilityViews({
+        sessionId: 'context', activeTurnIndex: 0, turns: [{
+          turnId: 'read', turnNumber: 1, startTime: 1, status: 'completed',
+          nodes: [{
+            type: 'tool_call', id: 'node', timestamp: 1, content: '',
+            toolCall: { id: 'call', name: 'mcp__memory-kv__kv_get', args: {}, success: false, metadata, result: 'Permission denied by user' },
+          }],
+        }],
+      }),
+      contextItems: [], memoryActivities: [],
+      fallbacks: { ...FALLBACKS, denied: t.outcomeWords['failed-approval-denied'].timeline.label, humanToolLabels: t.receiptPresentation.humanToolLabels },
+    });
+    const [declined] = rows({ denialSource: 'user' });
+    expect(declined).toMatchObject({ blocked: false, detail: t.outcomeWords['failed-approval-denied'].timeline.label });
+    expect(JSON.stringify(declined)).not.toContain('Permission denied');
+    expect(rows({})[0].blocked).toBe(true);
   });
 });

@@ -4,7 +4,9 @@
 // LLM 工具壳：调用 inAppValidationService 驱动 renderer panel 跑一段交互脚本。
 // ============================================================================
 
-import { readFile } from 'fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import path from 'path';
 import type {
   ToolHandler,
   ToolModule,
@@ -18,6 +20,7 @@ import type {
   BrowserInteractionStepResult,
 } from '../../../../shared/contract/browserInteraction';
 import { IN_APP_VALIDATION_UNAVAILABLE, runInAppValidation } from '../../../services/inAppValidationService';
+import { runBrowserVisualSmoke } from '../../../agent/runtime/browser/visualSmoke';
 import { validateHtmlInAppSchema as schema } from './validateHtmlInApp.schema';
 
 const VALID_ACTION_TYPES = new Set([
@@ -47,13 +50,13 @@ function validateSteps(input: unknown): { ok: true; steps: BrowserInteractionSte
   return { ok: true, steps: input };
 }
 
-function formatResults(results: BrowserInteractionStepResult[]): string {
+function formatResults(results: BrowserInteractionStepResult[], route = 'in-app'): string {
   const passedCount = results.filter((r) => r.passed).length;
   const totalCount = results.length;
   const heading =
     passedCount === totalCount
-      ? `in-app validation passed: ${passedCount}/${totalCount} steps`
-      : `in-app validation failed: ${passedCount}/${totalCount} steps passed`;
+      ? `${route} validation passed: ${passedCount}/${totalCount} steps`
+      : `${route} validation failed: ${passedCount}/${totalCount} steps passed`;
 
   const lines = results.map((r) => {
     const marker = r.passed ? '✓' : '✗';
@@ -129,9 +132,53 @@ export async function executeValidateHtmlInApp(
     // 环境不具备和「验证跑了但没过」是两回事：给个专门的码，模型看到后可以直接说明
     // 并继续答，不必反复重试一个这台机器上永远起不来的面板。
     if (message === IN_APP_VALIDATION_UNAVAILABLE) {
-      return { ok: false, error: message, code: 'PANEL_UNAVAILABLE' };
+      return runHeadlessValidation(html, htmlPath, stepsValidation.steps, timeoutMs, onProgress);
     }
     return { ok: false, error: `in-app validation failed: ${message}`, code: 'DOMAIN_ERROR' };
+  }
+}
+
+/**
+ * 没有界面（命令行、无人值守、评测）时，用主进程的无头浏览器跑同一套步骤
+ * （visualSmoke 的执行器，每个视口重新打开页面后按步执行）。连浏览器都起不来
+ * 才回 PANEL_UNAVAILABLE——否则 Write 交付网页后要求的自查在无头场景永远走不通。
+ */
+async function runHeadlessValidation(
+  html: string,
+  htmlPath: string | undefined,
+  steps: BrowserInteractionStep[],
+  timeoutMs: number | undefined,
+  onProgress?: ToolProgressFn,
+): Promise<ToolResult<string>> {
+  let tempDir: string | null = null;
+  try {
+    let filePath = htmlPath;
+    if (!filePath) {
+      tempDir = await mkdtemp(path.join(tmpdir(), 'neo-validate-html-'));
+      filePath = path.join(tempDir, 'index.html');
+      await writeFile(filePath, html, 'utf8');
+    }
+    onProgress?.({ stage: 'running', detail: `headless browser · ${steps.length} step(s)` });
+    const summary = await runBrowserVisualSmoke(filePath, {
+      interactions: steps,
+      ...(timeoutMs ? { timeoutMs } : {}),
+      allowComputerUseFallback: false,
+    });
+    const results = summary.diagnostics?.interactions ?? [];
+    if (!summary.attempted || results.length === 0) {
+      return { ok: false, error: IN_APP_VALIDATION_UNAVAILABLE, code: 'PANEL_UNAVAILABLE' };
+    }
+    onProgress?.({ stage: 'completing', percent: 100 });
+    const pageErrors = [...(summary.diagnostics?.pageErrors ?? []), ...(summary.diagnostics?.consoleErrors ?? [])];
+    const passedAll = results.every((r) => r.passed) && pageErrors.length === 0;
+    const errorLine = pageErrors.length > 0 ? `\npage errors: ${pageErrors.slice(0, 3).join(' | ')}` : '';
+    return {
+      ok: true,
+      output: formatResults(results, 'headless browser') + errorLine,
+      ...(passedAll ? {} : { warnings: [...results.filter((r) => !r.passed).flatMap((r) => r.failures), ...pageErrors] }),
+    };
+  } finally {
+    if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

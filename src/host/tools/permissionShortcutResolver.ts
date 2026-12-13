@@ -15,6 +15,7 @@ const preapproval = [
   'peerOriginForcesConfirmation', 'launderRetryForcesAsk', 'commandAnalysisFailedReason',
   'shellDesktopAutomation', 'consequenceForcesClassification', 'argumentForcesClassification',
   'cuaAppGrantForcesClassification', 'forcePermissionHandler', 'unresolvedWriteTargetForcesAsk',
+  'policyForcesConfirmation', 'readOnlyForcesConfirmation',
 ] as const;
 
 const command = [
@@ -24,11 +25,14 @@ const command = [
 const safe = [
   ...command, 'commandAnalysisFailedReason', 'forcePermissionHandler',
   'bashArgumentForcesClassification', 'actionForcesConfirmation',
+  'policyForcesConfirmation', 'readOnlyForcesConfirmation',
+  'boundaryViolation', 'unresolvedWriteTargetForcesAsk', 'writeWithoutWorkspaceAuthority',
+  'scheduleWriteGrantRequired', 'consequenceForcesClassification', 'nlForcesAsk',
 ] as const;
 
 // Order matters: the first hit is logged as the probe miss cause.
 const probe = [
-  'forcePermissionHandler', 'nlExecPolicyPrompt', 'readArgumentForcesClassification',
+  'forcePermissionHandler', 'nlExecPolicyPrompt', 'nlForcesAsk', 'readArgumentForcesClassification',
   'actionForcesConfirmation', 'policyForcesConfirmation', 'readOnlyForcesConfirmation',
   'boundaryViolation', 'unresolvedWriteTargetForcesAsk', 'writeWithoutWorkspaceAuthority',
   'scheduleWriteGrantRequired', 'consequenceForcesClassification', 'peerOriginForcesConfirmation',
@@ -45,6 +49,7 @@ const exceptBoundary = [
 const force = [
   'readOnlyForcesConfirmation', 'guardFabricForcesApproval', 'actionForcesConfirmation',
   'unresolvedWriteTargetForcesAsk', 'subagentForcesConfirmation', 'nlForcesAsk',
+  'policyForcesConfirmation',
 ] as const;
 
 const blockers = {
@@ -62,7 +67,10 @@ const blockers = {
   // The ordinary probe runs inside command. Keep its diagnostic keys even on skipped routes.
   readOnlyProbe: probe,
   lenient: [...command, 'commandAnalysisFailedReason', 'forcePermissionHandler',
-    'argumentForcesClassification', 'actionForcesConfirmation'],
+    'argumentForcesClassification', 'actionForcesConfirmation',
+    'policyForcesConfirmation', 'readOnlyForcesConfirmation',
+    'boundaryViolation', 'unresolvedWriteTargetForcesAsk', 'writeWithoutWorkspaceAuthority',
+    'scheduleWriteGrantRequired', 'consequenceForcesClassification', 'nlForcesAsk'],
   roleOwnMemory: [
     'scheduleWriteGrantRequired', 'nlForcesAsk', 'guardFabricForcesApproval', 'actionForcesConfirmation',
     'peerOriginForcesConfirmation', 'launderRetryForcesAsk', 'commandAnalysisFailedReason',

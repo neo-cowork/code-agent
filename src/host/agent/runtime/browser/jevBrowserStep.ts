@@ -2,6 +2,7 @@
 // Jev browser step loop — execute_goal inner ring, fail-closed to main model
 // ============================================================================
 
+import { extractTaskUrls } from './taskUrlText';
 import {
   BROWSER_STEP_OPERATIONS,
   BROWSER_STEP_THRESHOLDS,
@@ -53,7 +54,6 @@ const BROWSER_JEV_TIME_LIMIT_MS = 100_000;
 const BROWSER_JEV_DEFAULT_BUDGET_USD = 0.03;
 const NO_PROGRESS_LIMIT = 3;
 const UPLOAD_TASK = /upload|上传|file|文件|传上/i;
-const TASK_URL_RE = /https?:\/\/[^\s<>"'`)]+/i;
 const MANUAL_TAKEOVER_COPY = /manual takeover|user takeover|take over manually|requires manual|人工接管|用户接管/i;
 const COMPLETION_TRIGGER_RE = /(?:(?:^|[.。!！?？;；,，]\s*)(?:(?:keep\s+going|continue|proceed|repeat|loop|go\s+on|stay|wait)\s+|(?:继续|保持|重复)\s*)?(?:until\b|直到)|\s+(?:until\b|直到)|直到(?=页面|显示|出现|看到|进入|跳转|变成|变为|完成))/gi;
 
@@ -247,8 +247,7 @@ function resolveSoftStepLimit(): number {
 }
 
 function extractTaskUrl(task: string): string | null {
-  const match = task.match(TASK_URL_RE);
-  return match ? match[0] : null;
+  return extractTaskUrls(task)[0] ?? null;
 }
 
 function capturedHasPasswordOrForm(captured: JevCapturedSnapshot): boolean {

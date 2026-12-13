@@ -33,7 +33,7 @@ import {
 import { getServerConnectionStatus, useServerConnectionStore } from '../stores/serverConnectionStore';
 import { logPermissionClickExit } from '../services/permissionClickLog';
 import { useAppStore } from '../stores/appStore';
-import { domainFailureMessage, httpFailureMessage, readProjectSourceTrustHttpFields, readRetryAfterSeconds, UploadFailureError, uploadFailureMessage } from '../utils/httpFailureMessage';
+import { domainFailureMessage, httpFailureMessage, readErrorEnvelope, readProjectSourceTrustHttpFields, readRetryAfterSeconds, UploadFailureError, uploadFailureMessage } from '../utils/httpFailureMessage';
 import {
   getNumberField,
   getStringField,
@@ -592,7 +592,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
         if (!response.ok) {
           const errorBody = await response.text();
           const errorMessage = parseHttpErrorMessage(errorBody);
-          const errorCode = parseHttpErrorCode(errorBody);
+          const { code: errorCode, conflictReason } = readErrorEnvelope(errorBody);
           const authError = getRecoverableAuthTokenError(response.status, errorMessage);
           if (authError) {
             console.warn('[HttpTransport] local auth token expired:', authError.message);
@@ -603,11 +603,11 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           }
           // 带上 status：调用方要能区分「这个 session 正忙」（409，可排队重发）
           // 和真正的失败。只留一句人话字符串的话，上层只能去正则匹配错误文案。
-          // message 只按 status/code 出一句话；原始响应体挂 rawErrorBody 留诊断，不进 message。
+          // message 只按稳定码 出一句话；原始响应体挂 rawErrorBody 留诊断，不进 message。
           const trustFields = readProjectSourceTrustHttpFields(errorBody);
           throw Object.assign(
-            new Error(httpFailureMessage({ status: response.status, code: errorCode, language: useAppStore.getState().language })),
-            { status: response.status, ...(errorCode ? { code: errorCode } : {}), ...trustFields, rawErrorBody: errorMessage || errorBody },
+            new Error(httpFailureMessage({ status: response.status, code: errorCode, conflictReason, language: useAppStore.getState().language })),
+            { status: response.status, conflictReason, ...(errorCode ? { code: errorCode } : {}), ...trustFields, rawErrorBody: errorMessage || errorBody },
           );
         }
 

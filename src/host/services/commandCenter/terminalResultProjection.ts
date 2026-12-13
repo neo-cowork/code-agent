@@ -6,6 +6,7 @@
 // 唤醒也被跳过——[任务结果] 行、唤醒汇报、失败句一样都落不下，只剩一行 warn。
 // 这里把默认投影实现（确定性消息 id + 人话状态词）和它的离线重试收在一起；
 // settle 只等首次尝试，重试全部离开关键路径（不能推迟 startable 的下一轮 launch）。
+import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import { buildSensitiveStepTaskReply } from './taskResultHandback';
 import { buildSessionTaskResultMessage } from './sessionCommandTaskRestartRecovery';
@@ -106,6 +107,20 @@ export async function projectTerminalResult(
     await getSessionManager().addMessageToSession(task.sessionId, reply);
     const { getTaskManager } = await import('../../task/TaskManager');
     getTaskManager().broadcastPersistedMessage(task.sessionId, reply);
+  }
+  // Close the originating turn with the verified failure instead of a system-only stop
+  // note. The stable id also covers projection retries after session access returns.
+  if (task.leftoverPaths?.length && task.stopped) {
+    const { getTaskManager } = await import('../../task/TaskManager');
+    await getTaskManager().deliverForegroundReply(task.sessionId, {
+      id: `session-delete-incomplete-${task.id}`,
+      role: 'assistant',
+      content: task.stopped.content,
+      timestamp: Date.now(),
+      ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+    });
+    logger.info('DELETE_INCOMPLETE_PARENT_REPLY', { sessionId: task.sessionId, taskId: task.id, parentTurnId: task.parentTurnId });
+    return;
   }
   // 提前停下的白话说明走独立的注册 system 事件（id 由 taskId 派生，重试幂等）。放在 [任务结果] 行之后：
   // 说明写失败会抛出并随整条投影重试，但绝不会挡住结果行落库。

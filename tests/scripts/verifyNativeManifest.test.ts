@@ -136,6 +136,31 @@ describe('verify-native-manifest', () => {
     expect(result.stderr).toContain('declared native path is missing');
   });
 
+  it.each([
+    ['win32-x64', 'win32-x64-msvc'],
+    ['darwin-arm64', 'darwin-arm64'],
+  ] as const)('allows the build-time oxc-parser binding during %s closure', (platform, binding) => {
+    const root = createFixture(platform);
+    writeFixtureFile(root, `node_modules/@oxc-parser/binding-${binding}/parser.${binding}.node`);
+
+    const result = runChecker(root, true, platform);
+
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  });
+
+  it('rejects an undeclared native beside the declared Windows sharp binding', () => {
+    const root = createFixture('win32-x64');
+    const extra = 'node_modules/@img/sharp-win32-x64/lib/extra.node';
+    writeFixtureFile(root, extra);
+
+    const result = runChecker(root, true, 'win32-x64');
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(extra);
+    expect(result.stderr).toContain('closure requires every native file');
+  });
+
   it('rejects an undeclared native file during closure', () => {
     const root = createFixture();
     const undeclaredPath = 'dist/native/undeclared.node';

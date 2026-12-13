@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validateResidentHostEvidence } from './resident-host-contract.mjs';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 export const SPEC_PATH = path.join(moduleDir, 'scenario-spec.json');
@@ -310,55 +311,69 @@ export async function validateEvidenceBundle(evidenceDir, options = {}) {
       }
     }
 
-    const actualSteps = Array.isArray(result.steps) ? result.steps : [];
-    const appPid = actualSteps[0]?.foreground?.appProcessId;
-    if (!isPositiveInteger(appPid) || actualSteps.some((step) => step?.foreground?.appProcessId !== appPid
-      || step?.foreground?.appWindowHandle !== actualSteps[0].foreground.appWindowHandle)) {
-      errors.push('all shortcut steps must use the same launched Neo window');
-    }
-    if (result.artifacts?.tasklistExitCode !== 0) {
-      errors.push('tasklist capture must exit successfully (tasklistExitCode === 0)');
-    }
-    const tasklistPath = path.join(evidenceDir, requiredArtifacts.tasklist);
-    if (!fs.existsSync(tasklistPath) || fs.statSync(tasklistPath).size === 0) {
-      errors.push(`missing or empty tasklist artifact: ${requiredArtifacts.tasklist}`);
+    if (scenarioConfig.phase === 'baseline' || scenarioConfig.phase === 'attach') {
+      await validateResidentHostEvidence(
+        result,
+        scenarioConfig,
+        evidenceDir,
+        {
+          inspectPngFile,
+          readUtf8StripBom,
+          listNonEmptyFilesRecursive,
+        },
+        errors,
+      );
     } else {
-      const hasAppRow = readUtf8StripBom(tasklistPath).split(/\r?\n/).some((line) => {
-        const row = /^"[^"]+\.exe","(\d+)"(?:,"(?:[^"]|"")*"){7}$/i.exec(line.trim());
-        return row && Number(row[1]) === appPid;
-      });
-      if (!hasAppRow) errors.push('tasklist CSV must include a process row for the launched Neo PID');
-    }
-
-    let snapshots = [];
-    const nativeWindowsPath = path.join(evidenceDir, requiredArtifacts.nativeWindows);
-    if (!fs.existsSync(nativeWindowsPath) || fs.statSync(nativeWindowsPath).size === 0) {
-      errors.push(`missing or empty native-window observation artifact: ${requiredArtifacts.nativeWindows}`);
-    } else {
-      try {
-        const nativeObs = JSON.parse(readUtf8StripBom(nativeWindowsPath));
-        if (Array.isArray(nativeObs?.snapshots)) snapshots = nativeObs.snapshots;
-        if (nativeObs?.printDialogDetected !== false || snapshots.length !== scenarioConfig.steps.length) {
-          errors.push('diagnostics/native-windows.json must record one snapshot per step with printDialogDetected === false');
-        }
-      } catch (err) {
-        errors.push(`invalid JSON in ${requiredArtifacts.nativeWindows}: ${err.message}`);
+      const actualSteps = Array.isArray(result.steps) ? result.steps : [];
+      const appPid = actualSteps[0]?.foreground?.appProcessId;
+      if (!isPositiveInteger(appPid) || actualSteps.some((step) => step?.foreground?.appProcessId !== appPid
+        || step?.foreground?.appWindowHandle !== actualSteps[0].foreground.appWindowHandle)) {
+        errors.push('all shortcut steps must use the same launched Neo window');
       }
-    }
+      if (result.artifacts?.tasklistExitCode !== 0) {
+        errors.push('tasklist capture must exit successfully (tasklistExitCode === 0)');
+      }
+      const tasklistPath = path.join(evidenceDir, requiredArtifacts.tasklist);
+      if (!fs.existsSync(tasklistPath) || fs.statSync(tasklistPath).size === 0) {
+        errors.push(`missing or empty tasklist artifact: ${requiredArtifacts.tasklist}`);
+      } else {
+        const hasAppRow = readUtf8StripBom(tasklistPath).split(/\r?\n/).some((line) => {
+          const row = /^"[^"]+\.exe","(\d+)"(?:,"(?:[^"]|"")*"){7}$/i.exec(line.trim());
+          return row && Number(row[1]) === appPid;
+        });
+        if (!hasAppRow) errors.push('tasklist CSV must include a process row for the launched Neo PID');
+      }
 
-    const appLogsDir = path.join(evidenceDir, requiredArtifacts.appLogsDir);
-    const appLogFiles = listNonEmptyFilesRecursive(appLogsDir);
-    if (appLogFiles.length === 0) {
-      errors.push(`missing Neo application logs under ${requiredArtifacts.appLogsDir}`);
-    }
+      let snapshots = [];
+      const nativeWindowsPath = path.join(evidenceDir, requiredArtifacts.nativeWindows);
+      if (!fs.existsSync(nativeWindowsPath) || fs.statSync(nativeWindowsPath).size === 0) {
+        errors.push(`missing or empty native-window observation artifact: ${requiredArtifacts.nativeWindows}`);
+      } else {
+        try {
+          const nativeObs = JSON.parse(readUtf8StripBom(nativeWindowsPath));
+          if (Array.isArray(nativeObs?.snapshots)) snapshots = nativeObs.snapshots;
+          if (nativeObs?.printDialogDetected !== false || snapshots.length !== scenarioConfig.steps.length) {
+            errors.push('diagnostics/native-windows.json must record one snapshot per step with printDialogDetected === false');
+          }
+        } catch (err) {
+          errors.push(`invalid JSON in ${requiredArtifacts.nativeWindows}: ${err.message}`);
+        }
+      }
 
-    if (actualSteps.length !== scenarioConfig.steps.length) {
-      errors.push(`expected ${scenarioConfig.steps.length} steps, got ${actualSteps.length}`);
-    }
-    for (let index = 0; index < scenarioConfig.steps.length; index += 1) {
-      const stepSpec = scenarioConfig.steps[index];
-      const stepActual = actualSteps.find((candidate) => candidate?.id === stepSpec.id);
-      await validateStepContract(stepSpec, stepActual, snapshots, evidenceDir, errors);
+      const appLogsDir = path.join(evidenceDir, requiredArtifacts.appLogsDir);
+      const appLogFiles = listNonEmptyFilesRecursive(appLogsDir);
+      if (appLogFiles.length === 0) {
+        errors.push(`missing Neo application logs under ${requiredArtifacts.appLogsDir}`);
+      }
+
+      if (actualSteps.length !== scenarioConfig.steps.length) {
+        errors.push(`expected ${scenarioConfig.steps.length} steps, got ${actualSteps.length}`);
+      }
+      for (let index = 0; index < scenarioConfig.steps.length; index += 1) {
+        const stepSpec = scenarioConfig.steps[index];
+        const stepActual = actualSteps.find((candidate) => candidate?.id === stepSpec.id);
+        await validateStepContract(stepSpec, stepActual, snapshots, evidenceDir, errors);
+      }
     }
   }
 

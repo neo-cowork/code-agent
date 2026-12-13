@@ -28,7 +28,7 @@ import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/to
 import { getLoadedDeferredToolDefinitions } from '../../../src/host/tools/dispatch/toolDefinitions';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegistry';
-import { getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
+import { getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
 import { isToolDeniedByRunPolicy } from '../../../src/host/tools/runToolPolicy';
 
 const preloadLogger = vi.hoisted(() => ({ warn: vi.fn(), debug: vi.fn() }));
@@ -583,6 +583,47 @@ describe('deferred tool preload', () => {
     expect(getToolSearchService().isToolLoaded('Append')).toBe(true);
     const names = getLoadedDeferredToolDefinitions().map((definition) => definition.name);
     expect(names).toContain('Append');
+  });
+
+  it('reserves the extra declaration rule and tool for explicit English deliverables', () => {
+    for (const prompt of ['write it up as a report', 'Turn the notes into a memo']) {
+      expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).toContain('declare_deliverables');
+      expect(getTextForegroundToolNamesForPrompt(prompt)).toContain('declare_deliverables');
+    }
+    for (const prompt of ['帮我写个上传接口', 'write a function', 'How do I turn notes into a report?']) {
+      expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).not.toContain('declare_deliverables');
+      expect(getTextForegroundToolNamesForPrompt(prompt)).not.toContain('declare_deliverables');
+    }
+  });
+
+  it('preloads artifact tools for structured English report requests and skips short English Q&A', () => {
+    const englishReportTurn = "Summarize this week's sales numbers from the files in this folder into a short status report";
+    expect(needsArtifactTaskBrief(englishReportTurn)).toBe(true);
+    expect(needsArtifactTaskBrief('write it up as a report')).toBe(true);
+    const foregroundAllowed = getTextForegroundToolNamesForPrompt(englishReportTurn);
+    expect(foregroundAllowed).toContain('declare_deliverables');
+    const preloaded = getDeferredToolsToPreloadForTurn(runtime({
+      messages: [{ id: 'm1', role: 'user', content: englishReportTurn, timestamp: 1 }],
+      allowedToolNames: foregroundAllowed,
+    }));
+    expect(preloaded).toContain('Append');
+    expect(preloaded).toContain('declare_deliverables');
+
+    for (const qaPrompt of [
+      'summarize this paragraph',
+      'what does this report say?',
+      'explain the report',
+    ]) {
+      expect(needsArtifactTaskBrief(qaPrompt)).toBe(false);
+      const qaAllowed = getTextForegroundToolNamesForPrompt(qaPrompt);
+      expect(qaAllowed).not.toContain('declare_deliverables');
+      const qaPreloaded = getDeferredToolsToPreloadForTurn(runtime({
+        messages: [{ id: 'm1', role: 'user', content: qaPrompt, timestamp: 1 }],
+        allowedToolNames: qaAllowed,
+      }));
+      expect(qaPreloaded).not.toContain('Append');
+      expect(qaPreloaded).not.toContain('declare_deliverables');
+    }
   });
 
   it('存草稿回复的前台白名单让 mail_draft 被预载，run policy 不再拒绝它', () => {

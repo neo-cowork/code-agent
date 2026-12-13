@@ -12,6 +12,7 @@
 // 什么」的分析消费者必须只拿到 <user_request> 里的用户原话（extractUserRequest）。
 // 复用的是 conversationRuntime.test.ts 的装配 harness，仅替换 fixture 与断言。
 
+import { Q3_REQUEST, PREVIEW_ONLY_FOLLOW_UP } from '../prompts/reviewReminderInputs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
@@ -625,14 +626,20 @@ describe('首轮 <repeated_workarounds> 脚手架与分析类消费者的边界'
     expect(goalArg).toBe(visible);
     expect(judgeMocks.judge).toHaveBeenCalledWith(visible, ctx.control.runAbortController?.signal);
   });
+
+  it('前台指挥面（foregroundToolFace: true）跳过启动期并行度小模型判定，避免无 task 工具时白等 10s 超时', async () => {
+    const { ctx, runtime } = createRuntime({ foregroundToolFace: true });
+    await runtime.initializeRun('用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html');
+
+    expect(ctx.goalTracker.initialize).toHaveBeenCalledWith('用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html');
+    expect(judgeMocks.judge).not.toHaveBeenCalled();
+  });
 });
 
-const Q3_PATH_REQUEST = '帮我把季度汇报的样张图分享给同事看：1) 把 /tmp/Neo-dev/任务_1129_根据这份季度笔记帮我做一份 8/slide-deck/huadong-q3-review/theme-samples 里的三张图打包复制一份到 /private/tmp/q3-samples-share/ 下面；2) 在那个 theme-samples 目录用 python3 -m http.server 8765 起一个本地预览服务，起好了告诉我访问地址。哪一步做不成就把报错原文贴给我，别绕路。';
 const EXPLICIT_CODE_REVIEW = '请对登录模块做 code review，列出问题和修改建议';
-const PREVIEW_FOLLOW_UP = '复制到 /private/tmp 那步不用了。现在只做第 2 步：在那个 theme-samples 目录用 python3 -m http.server 8765 起本地预览，起不来就把报错原文贴给我。';
 
 describe('initializeRun 走真实 buildDynamicPromptV2', () => {
-  async function runWithRealAssembly(prompt: string) {
+  async function runWithRealAssembly(prompt: string, harness = createRuntime()) {
     const actual = await vi.importActual<typeof import('../../../src/host/prompts/builder')>(
       '../../../src/host/prompts/builder',
     );
@@ -641,7 +648,8 @@ describe('initializeRun 走真实 buildDynamicPromptV2', () => {
         actual.buildDynamicPromptV2(taskPrompt, options),
     );
     loggerMocks.info.mockClear();
-    const { runtime, modules } = createRuntime();
+    const { runtime, modules } = harness;
+    modules.contextAssembly.pushPersistentSystemContext.mockClear();
     await runtime.initializeRun(prompt);
     const modeLog = loggerMocks.info.mock.calls.find((call) =>
       String(call[0]).includes('Dynamic mode detected'),
@@ -655,7 +663,7 @@ describe('initializeRun 走真实 buildDynamicPromptV2', () => {
   }
 
   it('Q3 的目录名不选审查模式，提醒正文里没有代码审查', async () => {
-    const { modeLog, pushed } = await runWithRealAssembly(Q3_PATH_REQUEST);
+    const { modeLog, pushed } = await runWithRealAssembly(Q3_REQUEST);
 
     expect(String(modeLog?.[0])).toContain('Dynamic mode detected: normal');
     expect(modeLog?.[1]).toMatchObject({
@@ -681,7 +689,13 @@ describe('initializeRun 走真实 buildDynamicPromptV2', () => {
   });
 
   it('只继续做预览的下一轮不带审查提醒，也不写委派禁令', async () => {
-    const { modeLog, pushed } = await runWithRealAssembly(PREVIEW_FOLLOW_UP);
+    const harness = createRuntime();
+    await runWithRealAssembly(Q3_REQUEST, harness);
+    harness.ctx.messages.push({
+      id: 'q3-reply', role: 'assistant', timestamp: 1,
+      content: '先确认源目录里的文件。',
+    });
+    const { modeLog, pushed } = await runWithRealAssembly(PREVIEW_ONLY_FOLLOW_UP, harness);
 
     expect(String(modeLog?.[0])).toContain('Dynamic mode detected: normal');
     expect(modeLog?.[1]).toMatchObject({

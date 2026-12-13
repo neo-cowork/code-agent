@@ -8,7 +8,19 @@ import { NativeDesktopService } from '../../../../../src/host/services/desktop/n
 
 vi.unmock('better-sqlite3');
 
-const { execFileSync } = vi.hoisted(() => ({ execFileSync: vi.fn() }));
+const { execFileSync, warn } = vi.hoisted(() => ({ execFileSync: vi.fn(), warn: vi.fn() }));
+
+vi.mock('../../../../../src/host/services/infra/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../../src/host/services/infra/logger')>();
+  return {
+    ...actual,
+    createLogger(name: string) {
+      const logger = actual.createLogger(name);
+      if (name === 'NativeDesktopService') logger.warn = warn;
+      return logger;
+    },
+  };
+});
 
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
@@ -20,16 +32,21 @@ let tempDir: string | undefined;
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  vi.clearAllMocks();
   if (tempDir) await fs.rm(tempDir, { recursive: true, force: true });
 });
 
-it('reads desktop activity and audio from SQLite without launching the CLI', async () => {
+async function createDesktopDatabase() {
   tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neo-desktop-sqlite-'));
   vi.stubEnv('CODE_AGENT_DATA_DIR', tempDir);
-  vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
   const desktopDir = path.join(tempDir, 'native-desktop');
   await fs.mkdir(desktopDir);
-  const db = new BetterSqlite3(path.join(desktopDir, 'desktop-activity.sqlite3'));
+  return new BetterSqlite3(path.join(desktopDir, 'desktop-activity.sqlite3'));
+}
+
+it('reads desktop activity and audio from SQLite without launching the CLI', async () => {
+  vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
+  const db = await createDesktopDatabase();
   try {
     db.exec(`
       CREATE TABLE desktop_activity_events (captured_at_ms INTEGER, raw_json TEXT);
@@ -62,4 +79,50 @@ it('reads desktop activity and audio from SQLite without launching the CLI', asy
   expect(service.listAudioSegments(150, 400)).toMatchObject([{ id: 'audio1', transcript: 'Read-only audio' }]);
   expect(service.listRecentAudioSegments(150, 400, 1)).toMatchObject([{ id: 'audio1' }]);
   expect(execFileSync.mock.calls.filter(([command]) => command === 'sqlite3')).toHaveLength(0);
+});
+
+it('reads activity quietly in CLI mode before and after the collector creates its table', async () => {
+  vi.stubEnv('CODE_AGENT_CLI_MODE', '1');
+  vi.stubEnv('CODE_AGENT_WEB_MODE', undefined);
+  const db = await createDesktopDatabase();
+  const service = new NativeDesktopService();
+  try {
+    db.exec(`
+      CREATE TABLE meetings (id TEXT, title TEXT, started_at_ms INTEGER, ended_at_ms INTEGER);
+      CREATE TABLE audio_segments (id TEXT, start_at_ms INTEGER, end_at_ms INTEGER,
+        duration_ms INTEGER, wav_path TEXT, transcript TEXT, speaker_id TEXT, asr_engine TEXT);
+    `);
+    const context = await buildActivityContext({
+      nativeDesktopService: service,
+      openchronicleContextFetcher: async () => null,
+    });
+    expect(context.sources.find((source) => source.source === 'tauri-native-desktop')).toMatchObject({
+      status: 'unavailable',
+      unavailableReason: 'No native desktop activity events available',
+      items: [],
+    });
+    expect(warn).not.toHaveBeenCalled();
+    const eventCalls = () => execFileSync.mock.calls.filter(([command, args]) =>
+      command === 'sqlite3' && args.at(-1).includes('desktop_activity_events'));
+    expect(eventCalls()).toHaveLength(2);
+    for (const [, args] of eventCalls()) expect(args.at(-1)).toContain('sqlite_master');
+
+    db.exec('CREATE TABLE desktop_activity_events (captured_at_ms INTEGER, raw_json TEXT)');
+    expect(service.listRecent()).toEqual([]);
+    expect(eventCalls().some(([, args]) => args.at(-1).includes('FROM desktop_activity_events'))).toBe(true);
+    for (const [, , options] of eventCalls()) expect(options.stdio?.[2]).toBe('pipe');
+    expect(warn).not.toHaveBeenCalled();
+
+    db.exec('ALTER TABLE desktop_activity_events RENAME COLUMN raw_json TO broken_json');
+    expect(service.listRecent()).toEqual([]);
+    expect(warn).toHaveBeenCalledWith('Failed to load desktop activity from sqlite', {
+      error: expect.stringContaining('no such column: raw_json'),
+    });
+
+    db.exec('DROP TABLE audio_segments');
+    expect(service.listAudioSegments(0, 1000)).toEqual([]);
+    expect(execFileSync.mock.lastCall?.[2].stdio?.[2]).toBe('pipe');
+  } finally {
+    db.close();
+  }
 });
