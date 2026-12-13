@@ -403,7 +403,7 @@ describe('MCPSettings status', () => {
     expect(html).toContain(`12${mcpText.management.countToolSuffix}`);
     expect(html).toContain(`3${mcpText.management.countResourceSuffix}`);
     expect(html).toContain(mcpText.trustSummary.approvalNotice);
-    expect(html).toContain('查看 github 详情');
+    expect(html).toContain('查看 GitHub 详情');
     expect(html).not.toContain('Alma');
   });
 
@@ -838,7 +838,7 @@ describe('MCPSettings status', () => {
     mcpServers = [oauthNotionServer];
 
     render(React.createElement(MCPSettings));
-    fireEvent.click(screen.getAllByLabelText('查看 notion 详情')[0]);
+    fireEvent.click(screen.getAllByLabelText('查看 Notion 详情')[0]);
     fireEvent.click(screen.getByText('退出授权'));
 
     expect(mockRunQuickAction).toHaveBeenCalledWith(
