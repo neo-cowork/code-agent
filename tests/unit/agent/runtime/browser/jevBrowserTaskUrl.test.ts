@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { extractJevAssertions } from '../../../../../src/host/agent/runtime/browser/jevBrowserAssertions';
 import { answers, button, FakeHost, runLoop, snapshot, stubSystemOne } from './jevBrowserTestKit';
 
-async function checkTask(task: string, expectedUrl: string, needle = expectedUrl) {
+async function checkTask(task: string, expectedUrl: string, needles = [expectedUrl]) {
   const host = new FakeHost([snapshot('Form', [button('tref_go', 'Next')])]);
   const nav = vi.spyOn(host, 'navigate');
   const systemOne = stubSystemOne(() => answers({ operation: 'stop', target: 'no_target', done: 1 }));
@@ -12,7 +12,7 @@ async function checkTask(task: string, expectedUrl: string, needle = expectedUrl
   });
   expect(nav).toHaveBeenCalledWith(expectedUrl);
   expect(extractJevAssertions(task).filter(a => a.kind === 'url_includes').map(a => a.needle))
-    .toEqual([needle]);
+    .toEqual(needles);
 }
 
 describe('Jev browser task URLs', () => {
@@ -50,8 +50,18 @@ describe('Jev browser task URLs', () => {
     await checkTask(`Open ${text} now`, url);
   });
 
+  it('ends the URL after a balanced ) followed by Chinese text', async () => {
+    const url = 'https://zh.wikipedia.org/wiki/C_(programming_language)';
+    await checkTask(`参考 ${url}这页即可`, url);
+  });
+
+  it('rescans the text cut at an unbalanced ) for the next URL', async () => {
+    await checkTask('Open [a](https://a.example/x)[b](https://b.example/y) now', 'https://a.example/x',
+      ['https://a.example/x', 'https://b.example/y']);
+  });
+
   it('keeps query and fragment for navigation and omits both from the needle', async () => {
     const url = 'https://docs.example/item?id=42#details';
-    await checkTask(`Open ${url}.`, url, 'https://docs.example/item');
+    await checkTask(`Open ${url}.`, url, ['https://docs.example/item']);
   });
 });
