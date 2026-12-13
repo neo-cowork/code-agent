@@ -36,6 +36,30 @@ describe('appStore workbench per-session', () => {
     });
   });
 
+  it('restores the selected preview ahead of the last tab and clears unrelated selections', () => {
+    const store = useAppStore.getState();
+    store.syncWorkbenchForSession('A');
+    store.openPreview('/tmp/first.md');
+    const first = useAppStore.getState().activePreviewTabId;
+    expect(first).toBeTruthy();
+    store.openPreview('/tmp/last.md');
+    const last = useAppStore.getState().activePreviewTabId;
+    expect(last).not.toBe(first);
+    store.openWorkbenchTab('preview:/tmp/first.md');
+    store.syncWorkbenchForSession('B');
+    expect(useAppStore.getState().activePreviewTabId).toBeNull();
+    store.openPreview('/tmp/other.md');
+    store.syncWorkbenchForSession('A');
+    expect(useAppStore.getState().activePreviewTabId).toBe(first);
+    store.openWorkbenchTab('overview');
+    store.syncWorkbenchForSession('B');
+    store.syncWorkbenchForSession('A');
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorkbenchTab: 'overview',
+      activePreviewTabId: last,
+    });
+  });
+
   it('filters evicted preview views and falls active back to the first survivor', () => {
     const store = useAppStore.getState();
     store.syncWorkbenchForSession('session-a');

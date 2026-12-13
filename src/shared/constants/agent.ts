@@ -157,7 +157,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v197: screenshot outputPath only when the user named a save path; delegated screen captures use the screenshot tool.
 // sys-v200: delegate_task can request approval before each permission-requiring action.
 // sys-v201: forward Space scope and declare output paths for structured English deliverables.
-export const PROMPT_VERSION = 'sys-v208' as const;
+// sys-v202: distinguish background approval policy from an actual pending request.
+export const PROMPT_VERSION = 'sys-v209' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

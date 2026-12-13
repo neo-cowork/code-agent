@@ -562,8 +562,6 @@ export const enSettingsModels = {
       title: 'MCP',
       description: 'Configure external tool servers the Agent can use. Runtime status and bridge diagnostics are kept below, outside the main settings flow.',
       focusPromptPrefix: 'From the session page: handling ',
-      focusPromptKindMcp: 'MCP',
-      focusPromptKindConnector: 'Connector',
       closeFocusPrompt: 'Dismiss',
       grid: {
         title: 'Service overview',

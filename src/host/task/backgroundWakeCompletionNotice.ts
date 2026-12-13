@@ -1,3 +1,4 @@
+import { parallelWakeOutcome } from '../session/backgroundSettlementHold';
 import { taskNoticeMark } from '../services/infra/taskNoticeMarks';
 
 interface NoticeLogger {
@@ -44,18 +45,21 @@ export async function settleWakeCompletionNotice(input: {
   whenAgentEventsSettled?: () => Promise<void>;
 }): Promise<void> {
   const { sessionId, marks, reason, logger, taskId } = input;
-  if (marks.length === 0) return;
+  const parallelMark = taskId ? parallelWakeOutcome(sessionId, taskId)?.noticeMark : undefined;
+  if (marks.length === 0 && parallelMark === undefined) return;
   const details = { sessionId, ...(taskId === undefined ? {} : { taskId }), reason };
   try {
     await input.whenAgentEventsSettled?.();
     const { getBackgroundTaskManager } = await import('../session/backgroundTaskManager');
     await getBackgroundTaskManager().whenNoticesSettled(sessionId);
-    if (taskNoticeMark(sessionId) > Math.max(...marks)) {
+    if (taskNoticeMark(sessionId) > Math.max(parallelMark ?? -1, ...marks)) {
       logger.info('Background wake completion notice already sent', details);
       return;
     }
+    const group = parallelWakeOutcome(sessionId, taskId);
+    if (group?.deferNotice) return;
     const { notifyForegroundTaskComplete } = await import('./backgroundTaskTerminal');
-    await notifyForegroundTaskComplete(sessionId, {});
+    await notifyForegroundTaskComplete(sessionId, group?.failed ? { succeeded: false, summary: group.failureSummary } : {});
     logger.info('Background wake completion fallback banner', details);
   } catch (error) {
     logger.warn('Background wake completion fallback banner failed', { ...details, error: String(error) });

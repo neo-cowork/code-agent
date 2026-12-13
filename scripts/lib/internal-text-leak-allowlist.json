@@ -222,18 +222,6 @@
     "reason": "N-UX-INTERNAL-TEXT-LEAK-SYSTEMIC-CORE-FU1-FIX-SETTINGS-MEMORY-CONNECTORS"
   },
   {
-    "file": "src/renderer/components/features/settings/tabs/MCPSettings.tsx",
-    "rule": "uuid",
-    "sample": "{settingsCapabilityFocus.id}",
-    "reason": "N-UX-INTERNAL-TEXT-LEAK-SYSTEMIC-CORE-FU1-FIX-SETTINGS-MEMORY-CONNECTORS"
-  },
-  {
-    "file": "src/renderer/components/features/settings/tabs/MCPSettings.tsx",
-    "rule": "uuid",
-    "sample": "{server.id}",
-    "reason": "N-UX-INTERNAL-TEXT-LEAK-SYSTEMIC-CORE-FU1-FIX-SETTINGS-MEMORY-CONNECTORS"
-  },
-  {
     "file": "src/renderer/components/features/settings/tabs/MemoryEntriesManager.tsx",
     "rule": "uuid",
     "sample": "{row.summary || row.id}",

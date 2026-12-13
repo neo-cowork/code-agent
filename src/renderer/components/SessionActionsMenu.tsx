@@ -338,12 +338,14 @@ export const SessionActionsMenu: React.FC = () => {
     disabled: !canOpenReplay,
     onClick: () => { void handleOpenReplay(); },
   });
-  items.push({
-    key: 'audit',
-    label: sam.replayAuditLabel,
-    icon: <ClipboardList className="h-3.5 w-3.5" />,
-    onClick: () => { close(); openWorkbenchTab('audit'); },
-  });
+  if (canOpenReplay) {
+    items.push({
+      key: 'audit',
+      label: sam.replayAuditLabel,
+      icon: <ClipboardList className="h-3.5 w-3.5" />,
+      onClick: () => { close(); openWorkbenchTab('audit'); },
+    });
+  }
   if (voiceLiveInstalled) {
     items.push({
       key: 'voice-audit',
