@@ -106,18 +106,23 @@ function plainReportLine(line: string): string {
 
 // Only a complete read/write pair at the start of a structured report is
 // bookkeeping. A warning or explanation after the counts makes it substantive.
-function isCompletionPreamble(line: string): boolean {
-  if (!/^已完成/.test(line)) return false;
+function completionPreamble(line: string): string | undefined {
+  const frame = /^已(?:完成)?/.exec(line);
+  if (!frame) return;
+  const [intro, file] = line.split(/[，,](?=(?:文件|写入)?路径[:：])/);
+  const path = file && line.slice(intro.length + 1);
   // Word order varies (filename first, count first, or count in parentheses).
-  // Require both operations and two counts, then reject any unknown prose.
-  const operations = line.slice(3)
+  // Require both operations and explicit counts, then reject any unknown prose.
+  const operations = intro.slice(frame[0].length)
     .replace(/[`"']?[\w/-]+(?:\.[\w-]+)+[`"']?/g, '')
     .replace(/[\s，、,:：（）「」。()]/g, '');
-  if (!/(?:读取?|Read)/i.test(operations) || !/(?:写入?|Write)/i.test(operations)) return false;
-  if (operations.match(/[一1]次/g)?.length !== 2) return false;
-  return operations
+  if (!/(?:读取?|Read)/i.test(operations) || !/(?:写入?|Write)/i.test(operations)) return;
+  const counts = operations.match(/[一1]次/g)?.length;
+  if (counts !== 2 && !(path && counts === 1)) return;
+  const remaining = operations
     .replace(/未(?:被?(?:修改|改动)(?:其他文件)?|做任何其他读写或命令执行|(?:运行|执行)任何shell命令|创建其他文件)/gi, '')
-    .replace(/(?:[两二2]次文件操作|全程|仅|只|各|调用|并且?|然后|再|和|了|[一1]次|读取?|写入?|Read|Write)/gi, '') === '';
+    .replace(/(?:[两二2]次文件操作|全程|仅|只|各|调用|并且?|然后|再|和|了|[一1]次|读取?|写入?|Read|Write)/gi, '');
+  if (!remaining) return path ?? '';
 }
 
 function stripFileReceipt(line: string): string {
@@ -143,7 +148,7 @@ function readableHelperReport(text: string): string {
   const first = lines.findIndex(line => !!line.trim());
   const last = lines.findLastIndex(line => !!line.trim());
   const structured = lines.some(line => /^ {0,3}(?:\d+[.)]|[-+*])\s+/.test(line));
-  const preamble = structured && isCompletionPreamble(lines[first]?.trim() ?? '');
+  const preamble = structured ? completionPreamble(plainReportLine(lines[first] ?? '')) : undefined;
   let fence = '';
   let changed = false;
   for (const [index, line] of lines.entries()) {
@@ -167,8 +172,8 @@ function readableHelperReport(text: string): string {
     const plain = plainFileStatus(plainReportLine(line));
     if (/^文件清单[:：]$/.test(lines[index - 1] ?? '')) {
       lines[index] = plain.replace(/^- 读取[:：]\s*([\w./-]+)（未修改）$/, '- $1');
-    } else if (index === first && preamble) {
-      lines[index] = '';
+    } else if (index === first && preamble !== undefined) {
+      lines[index] = preamble;
     } else {
       lines[index] = index === last ? stripFileReceipt(plain) : plain;
     }
@@ -177,7 +182,7 @@ function readableHelperReport(text: string): string {
   if (!changed) return text;
   const result = lines.join('\n').trim();
   // Retain both filenames when the report opens with a read/write ledger.
-  return preamble ? result.replace(
+  return preamble !== undefined ? result.replace(
     /^(文件路径[:：]\n)- 读取[:：]\s*([\w./-]+)\n- 写入[:：]\s*([\w./-]+)(?=\n|$)/,
     '$1- $2\n- $3',
   ) : result;

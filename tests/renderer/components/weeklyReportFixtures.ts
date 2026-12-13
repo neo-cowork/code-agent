@@ -110,4 +110,13 @@ export const foregroundReports = [
     '**写入文件完整路径：**\n`/workspace/docs/summary.md`',
     'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_5dcc1283-ac54-434c-bb86-a1c9c73089cc\n- Pipeline ID: agent_coder_5dcc1283-ac54-434c-bb86-a1c9c73089cc\n- Cost: $0.0000',
   ].join('\n\n'),
+  [
+    'Agent [周报摘要] completed task:',
+    'Task: 读取工作区文件 /workspace/docs/README.md（只读这一次），然后用 Write 工具在同一目录写入 /workspace/docs/summary.md（只写这一次，不要重复写或追加）。summary.md 的内容就是三条中文摘要，逐行编号，概括 README.md 的要点。最后在你的返回结果里原样给出这三条中文摘要。',
+    'Result:',
+    '\n已读取 README.md 并写入 summary.md（仅一次），文件路径：`/workspace/docs/summary.md`',
+    '三条中文摘要：',
+    '1. 周一上线的试用引导让客户觉得设置更清晰，但邀请流程仍让人困惑。\n2. 两个导入失败的问题已修复，相关监控仍在持续跟进。\n3. 下周团队计划简化邀请流程，并在安全评审通过后发布使用指南。',
+    'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_5e198f33-a283-4cde-8e5f-688201367f74\n- Pipeline ID: agent_coder_5e198f33-a283-4cde-8e5f-688201367f74\n- Cost: $0.0000',
+  ].join('\n\n'),
 ];
