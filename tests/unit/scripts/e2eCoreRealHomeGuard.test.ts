@@ -11,7 +11,7 @@ function fakePage(detailText: string, replaceAfterRead = false) {
   let visible = true;
   let expanded = false;
   let requestId = 'first';
-  const buttons = (): string[] => (expanded ? ['允许', '暂不'] : ['更多选项与详情', '允许', '暂不']);
+  const buttons = (): string[] => (expanded ? ['允许', '不允许'] : ['更多选项与详情', '允许', '不允许']);
   const locator = (id?: string) => {
     const matches = () => visible && (!id || requestId === id);
     const card = {
@@ -50,7 +50,7 @@ describe('e2e-core real-home guard on every approve click', () => {
   it('denies, never approves, a card that writes the real data dir (any flow / session)', async () => {
     const { page, clicked } = fakePage(`将在工作区外写入 ${realPath}`);
     await expect(approveCard(page)).rejects.toBeInstanceOf(RealHomeWriteError);
-    expect(clicked).toEqual(['first: 更多选项与详情', 'first: 暂不']);
+    expect(clicked).toEqual(['first: 更多选项与详情', 'first: 不允许']);
   });
 
   it('still approves a card whose path is inside the isolated home', async () => {

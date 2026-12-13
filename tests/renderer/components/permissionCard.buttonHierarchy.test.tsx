@@ -53,7 +53,8 @@ import { releaseApprovalResponse } from '../../../src/renderer/utils/approvalRes
 const COPY = {
   zh: {
     allow: '允许',
-    deny: '暂不',
+    deny: '不允许',
+    denyHint: '这一步不会执行，Neo 会停止当前任务。如需继续，请发送新消息。',
     dangerBadge: '危险',
     deletePrimary: '删除',
     deleteCancel: '取消',
@@ -65,7 +66,8 @@ const COPY = {
   },
   en: {
     allow: 'Allow',
-    deny: 'Not now',
+    deny: "Don't allow",
+    denyHint: 'This step will not run and Neo will stop this task. To continue, send a new message.',
     dangerBadge: 'Danger',
     deletePrimary: 'Delete',
     deleteCancel: 'Cancel',
@@ -314,7 +316,8 @@ describe('PermissionCard Option A button hierarchy, focus, and keyboard guards',
           expect(screen.queryByText(labels.dangerBadge)).toBeNull();
         }
 
-        const denyBtn = screen.getByRole('button', { name: new RegExp(`^${labels.deny}`) });
+        const denyBtn = screen.getByRole('button', { name: labels.deny, description: labels.denyHint });
+        expect(denyBtn.title).toBe(labels.denyHint);
         const allowBtn = screen.getByRole('button', { name: new RegExp(`^${labels.allow}`) });
 
         // Visual hierarchy: Deny is filled primary, Allow is ghost + red danger outline
@@ -380,7 +383,8 @@ describe('PermissionCard Option A button hierarchy, focus, and keyboard guards',
         expect(screen.queryByText(labels.dangerBadge)).toBeNull();
 
         const allowBtn = screen.getByRole('button', { name: new RegExp(`^${labels.allow}`) });
-        const denyBtn = screen.getByRole('button', { name: new RegExp(`^${labels.deny}`) });
+        const denyBtn = screen.getByRole('button', { name: labels.deny, description: labels.denyHint });
+        expect(denyBtn.title).toBe(labels.denyHint);
 
         expect(allowBtn.className).toContain('from-primary-800');
         expect(allowBtn.className).not.toContain('border-red-500/50');
