@@ -730,19 +730,11 @@ export const useConversationStreamEffects = ({
         }
       };
 
-      // 以宿主为准补齐运行态：只要收到一个属于某会话的「还在跑」类事件，而前端却认为它空闲，
-      // 那就是前端错了——轮次不一定由前端发起（队列抽干、崩溃恢复、别的窗口）。
-      //
-      // 不能只认 turn_start：刷新后是全新页面，没有 Last-Event-ID 就不重放，turn_start
-      // 往往在 SSE 连上之前就广播完了，新页面只接得到中段的增量事件（2026-08-01 C3 真机：
-      // 刷新后宿主 drain 起的那一轮全程在写库，屏幕却一直空闲、排队卡还邀请你「立即发送」）。
-      // 终态事件不在此列——它们由各自分支负责把运行态放下。
-      //
       // 终态粘滞（2026-10-16 表格卡真跑）：终局已应用后，run 自己的尾巴（收尾钩子
       // hook_started、关流 stream_end）不是「还在跑」的证据——它们来得比 agent_complete
       // 还晚，重淋一次 running 就没人再收（Stop/侧栏 spinner/整理行三面卡死到 reload）。
-      // turn_start 是新 run 的第一个事件，也是唯一的再武装信号；刷新重附着不受影响
-      // （新页面没应用过终局，守卫放行，C3 语义保留）。
+      // turn_start 或镜像到达的新用户消息在进入分支前先解除终态粘滞；运行态点亮放在 switch
+      // 之后（终态分支提前 return，新消息/新草稿先落入 store 再点亮，避免首帧旧回复闪流式）。
       if (eventSessionId && isNewTurnRearmAgentEvent(event)) {
         useTerminalRunGuardStore.getState().rearmForNewRun(eventSessionId);
       }
@@ -1123,6 +1115,7 @@ export const useConversationStreamEffects = ({
           break;
       }
 
+      // 以宿主为准补齐运行态（队列抽干、崩溃恢复、另一标签页镜像；刷新重附着 C3 语义保留）。
       if (shouldLightSessionFromAgentEvent(event, eventSessionId)) {
         useAppStore.getState().setSessionProcessing(eventSessionId, true);
         useTaskStore.getState().updateSessionState(eventSessionId, { status: 'running' });

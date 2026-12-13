@@ -352,6 +352,41 @@ describe('N-FIX-CROSS-TAB-SAME-SESSION-STALE-REPLAY: peer tab live turn sync wit
     expect(projection.activeTurnIndex).toBe(1);
   });
 
+  it('lights running state and flushes deferred runtime status on hidden meta turn_start (plan approval / loop)', async () => {
+    const { bindInitializedSessionBroadcasts } = await import('../../../src/renderer/stores/sessionStoreBroadcasts');
+    await bindInitializedSessionBroadcasts((s) => ({
+      ...s,
+      messageCount: s.messageCount ?? 0,
+      turnCount: s.turnCount ?? 0,
+    }));
+    const props = makeEffectsProps();
+    renderHook(() => {
+      useConversationStreamEffects(props);
+      useSessionLifecycleEffects(props);
+    });
+
+    useTerminalRunGuardStore.getState().markTerminal(SESSION_ID, 200);
+    act(() => {
+      emit(IPC_CHANNELS.SESSION_STATUS_UPDATE, {
+        sessionId: SESSION_ID,
+        status: 'running',
+        activeAgentCount: 1,
+        contextHealth: null,
+      });
+    });
+    expect(isSessionTurnActiveNow(SESSION_ID)).toBe(false);
+
+    // Hidden meta user prompt is turn-neutral, then isMeta turn_start lights the run immediately
+    emitAgentEvent({
+      type: 'message',
+      data: { id: 'meta-user-1', role: 'user', content: 'Execute approved plan', isMeta: true, timestamp: 310 },
+    });
+    emitAgentEvent({ type: 'turn_start', data: { turnId: 'meta-turn-1', iteration: 1, isMeta: true } });
+
+    expect(isSessionTurnActiveNow(SESSION_ID)).toBe(true);
+    expect(useSessionStore.getState().runningSessionIds.has(SESSION_ID)).toBe(true);
+  });
+
   it('defers sequence_gap snapshot reload past pre-persist task_start until the persisted user message arrives', () => {
     const snapshotSignals: Array<{ watermark: number; reason: string }> = [];
     const unsubSnapshot = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, (signal) => {

@@ -50,7 +50,10 @@ export async function bindInitializedSessionBroadcasts(
   normalize: (session: NormalizableSession) => SessionWithMeta,
 ): Promise<void> {
   useSessionStore.subscribe((state, previous) => {
-    if (state.currentSessionId !== previous.currentSessionId) rememberLastViewedSession(state.currentSessionId);
+    if (state.currentSessionId !== previous.currentSessionId) {
+      clearDeferredRunningRuntime();
+      rememberLastViewedSession(state.currentSessionId);
+    }
   });
   rememberLastViewedSession(useSessionStore.getState().currentSessionId);
 

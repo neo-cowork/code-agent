@@ -4,6 +4,7 @@ import { isSessionTurnActiveNow } from '../hooks/useSessionTurnActive';
 import {
   isRecord,
   isTurnNeutralMessage,
+  normalizeTurnIdPayload,
   normalizeUserMessagePayload,
 } from '../hooks/agent/effects/streamEventNormalizers';
 import { streamInterruptionReasonFromContent } from '../utils/streamInterruptionPresentation';
@@ -29,7 +30,15 @@ const LIVE_STATE_NEUTRAL_AGENT_EVENTS: ReadonlySet<string> = new Set([
   'task_start',
 ]);
 
-const deferredRunningRuntimeBySession = new Map<string, SessionStatusUpdateEvent>();
+const DEFERRED_RUNNING_RUNTIME_TTL_MS = 30_000;
+
+interface DeferredRunningRuntimeSlot {
+  sessionId: string;
+  event: SessionStatusUpdateEvent;
+  recordedAt: number;
+}
+
+let deferredRunningRuntimeSlot: DeferredRunningRuntimeSlot | null = null;
 
 function isEmptyAssistantDraft(message: Message): boolean {
   if (message.role !== 'assistant') return false;
@@ -65,6 +74,10 @@ function messagesEndWithCompletedAssistantTurn(messages: readonly Message[]): bo
   return false;
 }
 
+function isMetaTurnStartEvent(event: { type: string; data?: unknown }): boolean {
+  return event.type === 'turn_start' && normalizeTurnIdPayload(event.data).isMeta === true;
+}
+
 /**
  * 当前标签页正停在一个空闲会话上、且屏幕末尾仍是上一轮已完成的助手回复（非待继续停靠）时，
  * 另一连接刚起跑发来的裸 running 信号（尚无可见新用户消息或非空新回复节点）不得抢先点亮本页运行态——
@@ -89,19 +102,28 @@ export function openSessionAwaitingForeignNewTurn(
   return messagesEndWithCompletedAssistantTurn(sessionState.messages);
 }
 
+/** 单槽暂存当前打开会话在新轮次到达前的 running 状态，会话切换或超时即清，不跨会话累积。 */
 export function rememberDeferredRunningRuntime(event: SessionStatusUpdateEvent): void {
-  deferredRunningRuntimeBySession.set(event.sessionId, event);
+  deferredRunningRuntimeSlot = {
+    sessionId: event.sessionId,
+    event,
+    recordedAt: Date.now(),
+  };
 }
 
-export function clearDeferredRunningRuntime(sessionId: string): void {
-  deferredRunningRuntimeBySession.delete(sessionId);
+export function clearDeferredRunningRuntime(sessionId?: string): void {
+  if (!deferredRunningRuntimeSlot) return;
+  if (sessionId === undefined || deferredRunningRuntimeSlot.sessionId === sessionId) {
+    deferredRunningRuntimeSlot = null;
+  }
 }
 
 export function flushDeferredRunningRuntime(sessionId: string): void {
-  const deferred = deferredRunningRuntimeBySession.get(sessionId);
-  if (!deferred) return;
-  deferredRunningRuntimeBySession.delete(sessionId);
-  useSessionStore.getState().updateSessionRuntime(deferred);
+  const slot = deferredRunningRuntimeSlot;
+  if (slot?.sessionId !== sessionId) return;
+  deferredRunningRuntimeSlot = null;
+  if (Date.now() - slot.recordedAt > DEFERRED_RUNNING_RUNTIME_TTL_MS) return;
+  useSessionStore.getState().updateSessionRuntime(slot.event);
 }
 
 /** turn_start 或镜像到达的可见新用户消息，都是新 run 开始并解除终态粘滞的权威信号。 */
@@ -131,7 +153,9 @@ export function shouldLightSessionFromAgentEvent(
   if (useAppStore.getState().isSessionProcessing(eventSessionId)) {
     return false;
   }
-  if (openSessionAwaitingForeignNewTurn(eventSessionId)) {
+  // 隐藏轮（historyVisibility:'meta'，如批准计划 hiddenPlanTurn / /loop）天然不落可见用户气泡与空草稿，
+  // 收到 isMeta turn_start 时立即放行点亮运行态与停止键，保持与 origin/main 一致。
+  if (!isMetaTurnStartEvent(event) && openSessionAwaitingForeignNewTurn(eventSessionId)) {
     return false;
   }
   return true;
