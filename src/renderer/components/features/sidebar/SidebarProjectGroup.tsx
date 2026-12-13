@@ -22,12 +22,14 @@ import {
 } from '../../../utils/sidebarProjectSummary';
 import { isWorkspaceExpanded } from '../../../utils/workspaceGrouping';
 import { resolveSidebarGroupExpansionView } from '../../../utils/sidebarGroupExpansion';
+import { SidebarMissingFolder } from './SidebarMissingFolder';
 import { SidebarProjectDetail } from './SidebarProjectDetail';
 import { SidebarProjectDrawer, type SidebarProjectDrawerSession } from './SidebarProjectDrawer';
 import { SidebarSessionItem, type SidebarSessionItemSharedProps } from './SidebarSessionItem';
 import {
   assembleSidebarCronRows,
   getSidebarCronTaskId,
+  usesCronCenterHistory,
 } from './sidebarCronRunFolding';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 import type { SidebarSessionActions } from './useSidebarSessionActions';
@@ -161,7 +163,8 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
   const recentCronExecutions = useCronStore((state) => state.recentExecutions);
   const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
   const IconComponent = group.isUncategorized ? MessageSquareText : Folder;
-  const projectMeta = group.projectId ? projectMetaById[group.projectId] : undefined;
+  const groupProjectId = group.projectId;
+  const projectMeta = groupProjectId ? projectMetaById[groupProjectId] : undefined;
   const newSessionDirectory = group.projectId ? projectMeta?.primaryPath : group.path;
   const summary = buildSidebarProjectSummary({
     group,
@@ -272,15 +275,9 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
           <IconComponent className="w-4 h-4 shrink-0 text-zinc-400" />
-          <span className="truncate text-[13px] font-medium leading-5 text-zinc-200">{summary.displayName}</span>
-          {summary.folderMissing && (
-            <span
-              data-testid="sidebar-folder-missing"
-              className="shrink-0 text-[11px] font-medium leading-5 text-mark-warning"
-            >
-              {p.folderMissing}
-            </span>
-          )}
+          <span className={`${summary.folderMissing ? 'min-w-0 wrap-anywhere' : 'truncate'} text-[13px] font-medium leading-5 text-zinc-200`}>
+            {summary.displayName}
+          </span>
           <ChevronRight
             className={`w-3 h-3 shrink-0 text-zinc-500 transition-all opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 ${
               expanded ? 'rotate-90' : ''
@@ -418,6 +415,18 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
         )}
       </div>
       )}
+      {!hideHeader && summary.folderMissing && groupProjectId && (
+        <SidebarMissingFolder
+          projectId={groupProjectId}
+          onRestore={(primaryPath) => {
+            const id = groupProjectId;
+            setProjectMetaById(current => ({
+              ...current, [id]: { ...current[id], primaryPath, folderMissing: false },
+            }));
+          }}
+          onArchive={async () => { await handleSetSidebarProjectStatus(groupProjectId, 'archived'); }}
+        />
+      )}
       {detailsExpanded && !group.isUncategorized && (
         <SidebarProjectDetail
           projectId={group.projectId}
@@ -471,14 +480,14 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
             await createWorkspaceChat(group.key, newSessionDirectory, group.projectId);
             setProjectDrawerKey(null);
           }}
-          onRenameProject={group.projectId
-            ? async (name) => { await handleRenameSidebarProject(group.projectId!, name); }
+          onRenameProject={groupProjectId
+            ? async (name) => { await handleRenameSidebarProject(groupProjectId, name); }
             : undefined}
-          onSetProjectDescription={group.projectId
-            ? async (description) => { await handleSetSidebarProjectDescription(group.projectId!, description); }
+          onSetProjectDescription={groupProjectId
+            ? async (description) => { await handleSetSidebarProjectDescription(groupProjectId, description); }
             : undefined}
-          onSetProjectStatus={group.projectId
-            ? async (status) => { await handleSetSidebarProjectStatus(group.projectId!, status); }
+          onSetProjectStatus={groupProjectId
+            ? async (status) => { await handleSetSidebarProjectStatus(groupProjectId, status); }
             : undefined}
         />
       )}
@@ -499,6 +508,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
             || sessionStates[session.id]?.status === 'queued'
             || session.status === 'running'
             || session.status === 'queued'
+            || (usesCronCenterHistory(session) && hasNeedsInputForSession(session.id))
           )).map((session) => session.id)),
           aggregatesByTaskId: cronRunAggregatesByTaskId,
           expandedTaskIds: expandedCronTaskIds,
@@ -507,7 +517,22 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           rowCap: SESSION_ROW_CAP,
         };
         const visibleRows = assembleSidebarCronRows({ ...rowPlan, showAllRows });
-        // 「展开全部」只对 cap 截掉的行计数。按任务折起来的旧运行不算，它们走各自最新行上的 xN。
+        // 先让活动会话撑开 cap，再合并同组内的运行。搜索命中和当前会话保留独立行。
+        const visibleById = new Map(visibleRows.map(row => [row.session.id, row]));
+        const visualRows = new Map<string, { row: typeof visibleRows[number]; activity: SessionWithMeta[] }>();
+        for (const row of visibleRows) {
+          const { session } = row;
+          const taskId = getSidebarCronTaskId(session);
+          const latestId = taskId && cronRunAggregatesByTaskId?.[taskId]?.latestSessionId;
+          const combine = !hasSearchFilters && session.id !== currentSessionId && usesCronCenterHistory(session)
+            && rowPlan.runningSessionIds.has(session.id) && latestId && latestId !== session.id;
+          // Keep the first visible position even when recovery sorting puts the active run first.
+          const main = (combine && visibleById.get(latestId)) || row;
+          const entry = visualRows.get(main.session.id) ?? { row: main, activity: [] };
+          if (main !== row) entry.activity.push(session as SessionWithMeta);
+          visualRows.set(main.session.id, entry);
+        }
+        // 「展开全部」只对 cap 截掉的行计数。
         const uncappedFlat = assembleSidebarCronRows({ ...rowPlan, showAllRows: true })
           .filter((row) => !row.indented).length;
         const hiddenCount = uncappedFlat - visibleRows.filter((row) => !row.indented).length;
@@ -521,18 +546,22 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
               <div className="px-3 py-1 text-xs text-zinc-600">{p.noSessions}</div>
             ) : (
               <>
-                {visibleRows.map((row, index) => {
+                {Array.from(visualRows.values(), ({ row, activity }, index) => {
                   const taskId = getSidebarCronTaskId(row.session);
                   return (
                   <div
                     key={row.session.id}
-                    className={`sidebar-project-row ${row.indented ? 'pl-4' : ''}`}
+                    className={`sidebar-project-row ${activity.length ? 'flex items-center gap-0.5' : ''} ${row.indented ? 'pl-4' : ''}`}
                     data-testid={row.indented ? 'sidebar-cron-older-run' : undefined}
                     style={{
                       '--sidebar-row-delay': `${Math.min(index * 24, 160)}ms`,
                     } as React.CSSProperties}
                   >
+                    {activity.map((run) => (
+                      <SidebarSessionItem key={run.id} session={run} {...sessionItemProps} overlapTarget="activity" />
+                    ))}
                     <SidebarSessionItem
+                      overlapTarget={activity.length ? 'latest' : undefined}
                       session={row.session as SessionWithMeta}
                       {...sessionItemProps}
                       cronRunsExpanded={Boolean(taskId && expandedCronTaskIds.has(taskId))}

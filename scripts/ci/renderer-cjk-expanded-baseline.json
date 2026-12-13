@@ -8315,18 +8315,6 @@
       "status": "todo"
     },
     {
-      "file": "src/renderer/utils/mcpRecovery.ts",
-      "symbol": "getMcpAuthenticationRecoveryShortHint",
-      "literal": "'需要重新授权；也可以先禁用这个 MCP。'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/utils/mcpRecovery.ts",
-      "symbol": "getMcpAuthenticationRecoveryShortHint",
-      "literal": "'需要重新授权；禁用 MCP 后内置搜索仍可用。'",
-      "status": "todo"
-    },
-    {
       "file": "src/renderer/utils/openSessionReplayEvidence.ts",
       "symbol": "openSessionReplayEvidenceTarget",
       "literal": "'已复制证据位置'",
@@ -19476,8 +19464,20 @@
     },
     {
       "file": "src/shared/utils/toolUserLabel.ts",
+      "symbol": "browser",
+      "literal": "'浏览器操作'",
+      "status": "todo"
+    },
+    {
+      "file": "src/shared/utils/toolUserLabel.ts",
       "symbol": "browseraction",
       "literal": "'浏览器操作'",
+      "status": "todo"
+    },
+    {
+      "file": "src/shared/utils/toolUserLabel.ts",
+      "symbol": "browsernavigate",
+      "literal": "'打开网页'",
       "status": "todo"
     },
     {
