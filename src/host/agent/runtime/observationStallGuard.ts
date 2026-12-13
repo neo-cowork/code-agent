@@ -31,9 +31,17 @@ export class ObservationStallGuard {
     this.sealedAt = undefined;
   }
 
+  get waitingForAction(): boolean {
+    return this.waiting !== undefined;
+  }
+
   checkWaitFirst(ctx: ReadContext, calls: GuardToolCall[]): 'nudge' | 'finish' | undefined {
     if (!this.waiting || !calls.some(call => observes(ctx, call))) return;
-    if (this.waiting === 'warned') return 'finish';
+    if (this.waiting === 'warned') {
+      // A subsequent tool_use must reach MessageProcessor's forced-final seal.
+      this.waiting = undefined;
+      return 'finish';
+    }
     this.waiting = 'warned';
     return 'nudge';
   }

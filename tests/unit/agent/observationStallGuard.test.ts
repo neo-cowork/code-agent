@@ -30,6 +30,7 @@ function run(interactive = false, unattendedTurn = false) {
     warden: { reviewToolStep: async () => ({ kind: 'none' }) } as never,
     toolCalls: calls,
     runTools: async () => {
+      if (control.forceFinalResponseReason) return 'break';
       executed();
       const toolCalls = calls.map(({ name, arguments: args }, i) => ({ name, arguments: args, id: messages.length + '-' + i }));
       messages.push({ role: 'assistant', toolCalls });
@@ -149,6 +150,22 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(r.seals()).toHaveLength(1);
   });
 
+  it('yields the foreground run when keep-watching successfully parks sleep_until', async () => {
+    const r = await keepWatching();
+    const sleep = { name: 'sleep_until', arguments: { until: 'PT2M', reason: 'Check the board' }, output: 'Parked', success: true };
+    expect((await r.step(sleep)).outcome).toBe('parked');
+    expect(r.executed).toHaveBeenCalledTimes(4);
+    expect(r.control.forceFinalResponseReason).toBeUndefined();
+    const next = run(true);
+    await next.sequence(read);
+    expect(next.executed).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a rejected wake as parked', async () => {
+    const r = await keepWatching();
+    await r.sequence({ name: 'sleep_until', arguments: { until: 'PT2M' }, output: 'Rejected', success: false });
+  });
+
   it('two blocked looks force a plain last-state reply without another card', async () => {
     const r = await keepWatching();
     expect((await r.step(read)).outcome).toBe('retry');
@@ -157,6 +174,9 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(r.executed).toHaveBeenCalledTimes(3);
     expect(r.control.forceFinalResponseReason).toBe('observation_stall');
     expect(r.control.forceFinalResponsePrompt).toContain('last known state in one plain sentence');
+    // A tool_use despite the forced final must reach MessageProcessor's seal.
+    expect(await r.step(read)).toEqual({ outcome: 'proceed', toolAction: 'break' });
+    expect(r.executed).toHaveBeenCalledTimes(3);
   });
 
   it('steering at handback allows an immediate look', async () => {

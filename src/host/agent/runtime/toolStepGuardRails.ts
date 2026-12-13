@@ -25,7 +25,7 @@ const logger = createLogger('AgentLoop');
 // DoomLoopGuard is allocated once per conversation run, including retries.
 const observations = new WeakMap<DoomLoopGuard, ObservationStallGuard>();
 
-export type ToolStepGuardOutcome = 'proceed' | 'retry' | 'abort';
+export type ToolStepGuardOutcome = 'proceed' | 'retry' | 'abort' | 'parked';
 
 export interface ToolStepGuardRailsArgs<TToolAction> {
   ctx: RuntimeContext;
@@ -85,6 +85,12 @@ export async function runToolStepGuardRails<TToolAction>(
   // 审查 R2 #4：本步已取消/中断时跳过判官——用户已停，不再等 Jev 请求。
   // 审查 R5 #1：工具执行期间发生 steer（代数变了）→ 整步跳过，不调判官、不计数、不置标。
   if (ctx.control.isCancelled || ctx.control.isInterrupted || ctx.control.steerEpoch !== epochAtStepStart) return { outcome: 'proceed', toolAction };
+  // A registered wake resumes in a new run. Yield this one before it can poll again.
+  if (observation.waitingForAction && stepResults.some(call => call.name === 'sleep_until' && call.success)) {
+    observation.reset();
+    logger.info('[ObservationStall] keep-watching: wake parked, yielding foreground run');
+    return { outcome: 'parked', toolAction };
+  }
   if (stepResults.length !== args.toolCalls.length) {
     observation.reset();
   } else if (observation.record(ctx, stepResults)) {
