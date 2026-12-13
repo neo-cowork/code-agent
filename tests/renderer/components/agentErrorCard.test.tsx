@@ -777,11 +777,20 @@ describe('AgentErrorPresentation 连续同因失败折叠', () => {
     expect(send).toHaveBeenCalledWith('第 3 次尝试：请重试后台浏览器任务并告诉我页面标题');
   });
 
+  it('generic HTTP 503 names the temporary model service error', () => {
+    renderCard(makeError({ category: 'generic', httpStatus: 503, rawMessage: 'Service Unavailable' }));
+    const card = screen.getByRole('alert');
+    expect(card.textContent).toContain('模型服务暂时出错（503）');
+    expect(card.textContent).toContain('这不是你的操作造成的');
+    expect(card.textContent).not.toContain('请重试一次');
+  });
+
   it('generic 卡仅当 rawMessage 为脱敏后可读同语种短句时显示「服务商返回：「…」」，堆栈/JSON/URL/token/超长/异语种均不显示', () => {
     renderCard(makeError({
       category: 'generic',
       rawMessage: '当前区域算力维护中，请稍后再试',
     }));
+    expect(screen.getByRole('alert').textContent).not.toContain(zh.agentError.categories.generic.suggestion);
     const reasonEl = screen.getByTestId('agent-error-provider-reason');
     expect(reasonEl.textContent).toBe('服务商返回：「当前区域算力维护中，请稍后再试」');
     cleanup();
