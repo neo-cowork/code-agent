@@ -169,7 +169,7 @@ describe('SessionActionsMenu replay access', () => {
 
     expect(hint.hasAttribute('disabled')).toBe(true);
     expect(menu.queryByRole('menuitem', { name: '查看执行记录' })).toBeNull();
-    expect(menu.queryByRole('menuitem', { name: '回放过程', exact: true })).toBeNull();
+    expect(menu.queryByRole('menuitem', { name: '回放过程' })).toBeNull();
 
     hint.click();
     hint.focus();
@@ -209,10 +209,10 @@ describe('SessionActionsMenu replay access', () => {
     openMenu();
     const menu = within(screen.getByRole('menu', { name: '会话动作' }));
 
-    expect(menu.getByRole('menuitem', { name: '回放过程', exact: true }).hasAttribute('disabled')).toBe(false);
+    expect(menu.getByRole('menuitem', { name: '回放过程' }).hasAttribute('disabled')).toBe(false);
     expect(menu.getByRole('menuitem', { name: '查看执行记录' }).hasAttribute('disabled')).toBe(false);
     expect(menu.queryByRole('menuitem', { name: '回放过程（仅管理员可用）' })).toBeNull();
-    fireEvent.click(menu.getByRole('menuitem', { name: entry, exact: true }));
+    fireEvent.click(menu.getByRole('menuitem', { name: entry }));
 
     const dialog = await screen.findByRole('dialog', { name: '当前会话' });
     expect(within(dialog).getByText(replay.traceIdentity.replayKey)).toBeTruthy();
