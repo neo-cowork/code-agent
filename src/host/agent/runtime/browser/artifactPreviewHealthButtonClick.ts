@@ -55,6 +55,9 @@ export async function probeArtifactButtonClick(args: {
     if (remainingMs() <= 0) return undefined;
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.max(1, remainingMs()) });
+    // Preserve the existing minimum window for the first click even after slow
+    // viewport loads. Snapshot it once so later clicks cannot renew that window.
+    const deadline = Date.now() + remainingMs();
     initialUrl = page.url().split('#')[0];
     page.on('framenavigated', onNavigation);
     await page.waitForTimeout(ARTIFACT_PREVIEW_HEALTH.SETTLE_MS);
@@ -80,7 +83,7 @@ export async function probeArtifactButtonClick(args: {
       let clicks = 0;
       for (let index = 0; index < total && !navigated; index++) {
         if (clicks >= ARTIFACT_PREVIEW_HEALTH.BUTTON_CLICK_MAX_BUTTONS
-          || remainingMs() < ARTIFACT_PREVIEW_HEALTH.BUTTON_CLICK_SETTLE_MS) break;
+          || deadline - Date.now() < ARTIFACT_PREVIEW_HEALTH.BUTTON_CLICK_SETTLE_MS) break;
         const target = await plan.evaluateHandle(({ buttons }, position) => buttons[position], index);
         try {
           const { label, skipped } = await plan.evaluate(({ query }, button) => ({

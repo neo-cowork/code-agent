@@ -26,9 +26,10 @@ async function writeFixture(name: string, html: string): Promise<string> {
   return filePath;
 }
 
-async function runHealth(filePath: string) {
+async function runHealth(filePath: string, timeoutMs?: number) {
   return runArtifactPreviewHealth(filePath, {
     webServerBaseUrl: DEAD_WEB_SERVER,
+    timeoutMs,
     webServerToken: TOKEN,
     viewports: VIEWPORTS,
     locale: 'en',
@@ -101,6 +102,18 @@ describe('button_no_response click probe', () => {
       { label: 'Start', responded: true },
       { label: 'Pause', responded: true },
       { label: 'Reset', responded: true },
+    ]);
+  }, 60_000);
+
+  it('retains the first click after viewport settle exhausts the budget without renewing it for later buttons', async () => {
+    const page = await writeFixture('budget.html', '<main><button>First</button><button>Later</button></main>');
+    const summary = await runHealth(page, 100);
+    expect(summary.diagnostics?.buttonClick).toMatchObject({
+      results: [{ label: 'First', responded: false }],
+      notReached: 1,
+    });
+    expect(summary.findings.filter(item => item.code === 'button_no_response')).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('First') }),
     ]);
   }, 60_000);
 
