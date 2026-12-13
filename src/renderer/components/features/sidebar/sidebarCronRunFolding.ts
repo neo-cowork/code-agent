@@ -1,4 +1,4 @@
-import { MAILBOX_FORWARD } from '@shared/constants';
+import { MAILBOX_FORWARD, ROLE_PROACTIVITY } from '@shared/constants';
 import type { CronJobExecution } from '@shared/contract';
 import type { SessionOriginKind, SessionType } from '@shared/contract/session';
 import { isIncompleteCronResult } from '@shared/cronRunDigest';
@@ -12,6 +12,7 @@ interface SidebarCronRunSession {
   id: string;
   origin?: {
     kind?: string;
+    name?: string;
     id?: string;
     metadata?: Record<string, unknown>;
   };
@@ -38,6 +39,10 @@ export function getSidebarCronTaskId(session: SidebarCronRunSession): string | u
   if (session.origin.metadata?.[MAILBOX_FORWARD.JOB_METADATA_KEY] === true) return undefined;
   const taskId = session.origin.id?.trim();
   return taskId || undefined;
+}
+
+export function usesCronCenterHistory(session: SidebarCronRunSession): boolean {
+  return session.origin?.kind === 'cron' && session.origin.name !== ROLE_PROACTIVITY.CADENCE_JOB_TAG;
 }
 
 function getSidebarCronRunFoldingDecision({
@@ -82,15 +87,20 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
 }): Array<SidebarCronVisibleRow<T>> {
   const isRunningCron = (session: T) => Boolean(getSidebarCronTaskId(session) && args.runningSessionIds?.has(session.id));
   const flat: T[] = [];
+  const activeTaskAnchors = new Set<string>();
   for (const session of args.sessions) {
     const taskId = getSidebarCronTaskId(session);
     const aggregate = taskId ? args.aggregatesByTaskId?.[taskId] : undefined;
+    // Recovery sorting can put the active run above the cap and its latest sibling below it.
+    if (aggregate && usesCronCenterHistory(session) && isRunningCron(session) && session.id !== args.currentSessionId) {
+      activeTaskAnchors.add(aggregate.latestSessionId);
+    }
     const decision = getSidebarCronRunFoldingDecision({
       session,
       aggregate,
       currentSessionId: args.currentSessionId,
       hasSearchFilters: args.hasSearchFilters,
-      expanded: Boolean(taskId && args.expandedTaskIds.has(taskId)),
+      expanded: Boolean(!usesCronCenterHistory(session) && taskId && args.expandedTaskIds.has(taskId)),
       isRunning: isRunningCron(session),
     });
     if (!decision.shouldHide) flat.push(session);
@@ -110,16 +120,16 @@ export function assembleSidebarCronRows<T extends SidebarCronRunSession & { id: 
   }
   const cap = args.hasSearchFilters || args.showAllRows
     ? flat.length
-    : Math.max(args.rowCap, anchorIndex + 1, flat.findLastIndex(isRunningCron) + 1);
+    : Math.max(args.rowCap, anchorIndex + 1, flat.findLastIndex((session) => isRunningCron(session) || activeTaskAnchors.has(session.id)) + 1);
   const rows: Array<SidebarCronVisibleRow<T>> = [];
   for (const session of flat.slice(0, cap)) {
     rows.push({ session, indented: false });
     const taskId = getSidebarCronTaskId(session);
-    if (!taskId || args.hasSearchFilters || !args.expandedTaskIds.has(taskId)) continue;
+    if (usesCronCenterHistory(session) || !taskId || args.hasSearchFilters || !args.expandedTaskIds.has(taskId)) continue;
     const aggregate = args.aggregatesByTaskId?.[taskId];
     if (aggregate?.latestSessionId !== session.id) continue;
     const older = args.sessions
-      .filter((candidate) => candidate.id !== session.id && getSidebarCronTaskId(candidate) === taskId && !isRunningCron(candidate))
+      .filter((candidate) => !usesCronCenterHistory(candidate) && candidate.id !== session.id && getSidebarCronTaskId(candidate) === taskId && !isRunningCron(candidate))
       .slice()
       .sort((a, b) => b.updatedAt - a.updatedAt || 0);
     for (const run of older) rows.push({ session: run, indented: true });
