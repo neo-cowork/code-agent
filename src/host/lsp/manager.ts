@@ -199,7 +199,7 @@ export class LSPServer extends EventEmitter {
     }
   >();
   private stoppingChildren = new WeakSet<ChildProcess>();
-  private reportedTransportErrors = new WeakSet<Error>();
+  private transportFailures = new WeakMap<ChildProcess, Error>();
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private messageBuffer = '';
   private workspaceRoot = '';
@@ -320,7 +320,17 @@ export class LSPServer extends EventEmitter {
         })),
       });
 
+      // A response can settle before the pipe fails in the same event-loop turn.
+      const checkStartup = () => {
+        const failure = this.transportFailures.get(spawned);
+        if (failure) throw failure;
+        if (this.process !== spawned || this.state !== 'initializing') {
+          throw new Error(`LSP server ${this.config.name} stopped during initialization`);
+        }
+      };
+      checkStartup();
       this.sendNotification('initialized', {});
+      checkStartup();
       childWasReady = true;
       this.state = 'ready';
       this.emit('ready');
@@ -441,16 +451,23 @@ export class LSPServer extends EventEmitter {
     const err = toError(rawErr);
     this.rejectPendingRequests(err, child);
 
-    if (this.stoppingChildren.has(child)) {
+    if (this.process !== child || this.stoppingChildren.has(child) || this.transportFailures.has(child)) {
       return;
     }
 
-    if (!this.reportedTransportErrors.has(err)) {
-      this.reportedTransportErrors.add(err);
-      if (this.process === child) {
-        this.state = 'error';
+    this.transportFailures.set(child, err);
+    const wasReady = this.state === 'ready';
+    this.state = 'error';
+    this.emitServerError(err);
+
+    // start() owns startup cleanup. A ready child may keep running without
+    // stdin, so retire it and let the existing exit handler decide on restart.
+    if (wasReady) {
+      try {
+        child.kill();
+      } catch (killError) {
+        this.emitServerError(toError(killError));
       }
-      this.emitServerError(err);
     }
   }
 
