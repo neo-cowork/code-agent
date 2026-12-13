@@ -46,7 +46,7 @@ function humanizeParamLabels(diff: string): string {
 
 /**
  * 网页操作卡（web_action）：host 预览是「参数名: 值」逐行（action/text/selector…）。action 已由标题
- * 「操作网页」表达，其余每一行都上卡（只去掉 action），认识的参数用本地化标签，不认识的用人话化的参数名兜底。
+ * 「操作网页」表达，其余每一行都上卡（去掉 action 和内部 engine），认识的参数用本地化标签，不认识的用人话化的参数名兜底。
  * 不用白名单：handle_dialog 要填的文字、execute_goal 要做的任务丢了，用户就是在不知道提交什么时点批准（PR#3355 审查）。
  */
 type WebActionField = 'savedSecret' | 'text' | 'target' | 'dialogText' | 'dialogAction' | 'task' | 'key' | 'url' | 'destination';
@@ -64,12 +64,12 @@ function webActionRows(diff: string | undefined, action: unknown, savedSecret: s
     if (at < 0) continue;
     const key = line.slice(0, at).trim();
     const value = line.slice(at + 1).trim();
-    if (!value || key === 'action') continue;
+    if (!value || key === 'action' || key === 'engine') continue;
     const field = WEB_ACTION_FIELDS[key] ?? null;
     // Continuation lines belong to the previous value. Older previews may
     // still carry the opaque snapshot ID in place of a label.
-    if ((action === 'click' || action === 'type') && field === 'target'
-      && (/^\s/u.test(line) || /\btref_[\w-]+/iu.test(value))) continue;
+    if ((field === 'target' || field === 'destination') && /\btref_[\w-]+/iu.test(value)) continue;
+    if ((action === 'click' || action === 'type') && field === 'target' && /^\s/u.test(line)) continue;
     const dedupe = `${field ?? key}\u0000${value}`;
     if (seen.has(dedupe)) continue;   // ref 与 targetRef 同值时只上一行
     seen.add(dedupe);

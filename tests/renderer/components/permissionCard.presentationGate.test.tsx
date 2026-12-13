@@ -821,6 +821,21 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     process.stdout.write(`rendered grant-free Browser click_text cards:\n${lines.join('\n')}\n`);
   });
 
+  it.each(LANGUAGES)('hides the browser engine while keeping input, task and target (%s)', (language) => {
+    const request = toRequest({
+      tool: 'Browser', type: 'command',
+      details: {
+        action: 'execute_goal',
+        preview: { type: 'generic', summary: 'Browser', diff: 'engine: managed\ntext: Friday\ntask: Book room\ntargetRef: Calendar' },
+      },
+    }, 'web');
+    const { text } = renderCard(request, language);
+    expect(text).toContain('Friday');
+    expect(text).toContain('Book room');
+    expect(text).toContain('Calendar');
+    expect(text).not.toMatch(/engine|managed|targetRef/u);
+  });
+
   it('grant-free Browser dialog / goal cards keep what will be submitted (PR#3355 review: whitelist dropped them)', () => {
     const lines: string[] = [];
     for (const [origin, must, label] of [
