@@ -228,22 +228,29 @@ describe('SidebarProjectGroup cron run folding', () => {
     }
   });
 
-  it.each(['cron', 'heartbeat'])('never folds or caps an open running %s run, including expanded history', (kind) => {
-    const active = { ...session('active', '晨会摘要', 1), origin: { kind, id: 'job-1' } };
+  it.each(['cron', 'heartbeat'])('never folds or caps a running %s run, including expanded history', (kind) => {
+    const run = kind === 'cron' ? session : heartbeat;
+    const active = run('active', '晨会摘要', 1);
     const sessions = [
       ...Array.from({ length: 6 }, (_, i) => ({ ...session(`plain-${i}`, '工作摘要', 10 - i), origin: { kind: 'manual' } })),
-      heartbeat('latest', '最近完成', 3), active, heartbeat('finished', '以前完成', 0),
+      run('latest', '最近完成', 3), active, run('finished', '以前完成', 0),
     ];
     const plan = {
       sessions, aggregatesByTaskId: { 'job-1': { runCount: 3, latestSessionId: 'latest' } },
-      expandedTaskIds: new Set<string>(), currentSessionId: 'active', hasSearchFilters: false,
+      expandedTaskIds: new Set<string>(), currentSessionId: null, hasSearchFilters: false,
       rowCap: 5, showAllRows: false, runningSessionIds: new Set(['active']),
     };
     expect(assembleSidebarCronRows(plan).find((row) => row.session.id === 'active')).toEqual({ session: active, indented: false });
     expect(assembleSidebarCronRows(plan).some((row) => row.session.id === 'finished')).toBe(false);
     const expanded = assembleSidebarCronRows({ ...plan, expandedTaskIds: new Set(['job-1']) });
     expect(expanded.filter((row) => row.session.id === 'active')).toEqual([{ session: active, indented: false }]);
-    expect(expanded.find((row) => row.session.id === 'finished')?.indented).toBe(true);
+    if (kind === 'heartbeat') {
+      expect(expanded.find((row) => row.session.id === 'finished')?.indented).toBe(true);
+    } else {
+      expect(expanded.some((row) => row.session.id === 'finished')).toBe(false);
+    }
+    const open = assembleSidebarCronRows({ ...plan, currentSessionId: 'active' });
+    expect(open.filter(row => row.session.id === 'active')).toEqual([{ session: active, indented: false }]);
   });
 
   it('never folds forwarded-mail tasks: each mail keeps its own row and title', () => {
@@ -258,12 +265,16 @@ describe('SidebarProjectGroup cron run folding', () => {
     expect(rows.map((row) => [row.session.id, row.indented])).toEqual([['third', false], ['second', false], ['first', false]]);
   });
 
-  it.each(['persisted', 'runtime', 'task'])('keeps an off-cap running row with %s activity and the existing indicator', (source) => {
+  it.each([
+    ['cron', 'persisted'], ['cron', 'runtime'], ['cron', 'task'],
+    ['heartbeat', 'persisted'], ['heartbeat', 'runtime'], ['heartbeat', 'task'],
+  ])('keeps an off-cap running %s row with %s activity and the existing indicator', (kind, source) => {
+    const run = kind === 'cron' ? session : heartbeat;
     useSessionStore.getState().updateSessionRuntime({ sessionId: 'active', status: 'running', activeAgentCount: 0, contextHealth: null });
-    const active = { ...heartbeat('active', '[Schedule] 晨会摘要', 1), status: source === 'persisted' ? 'running' : 'idle' };
+    const active = { ...run('active', '[Schedule] 晨会摘要', 1), status: source === 'persisted' ? 'running' : 'idle' };
     const sessions = [
       ...Array.from({ length: 6 }, (_, i) => ({ ...session(`plain-${i}`, '工作摘要', 10 - i), origin: { kind: 'manual' } })),
-      heartbeat('latest', '最近完成', 3), active, heartbeat('finished', '以前完成', 0),
+      run('latest', '最近完成', 3), active, run('finished', '以前完成', 0),
     ];
     const { unmount } = renderGroup({
       group: { key: '__chats__', name: '快速对话', paths: [], isUncategorized: true, sessions, latestActivityAt: 10 },
@@ -276,7 +287,14 @@ describe('SidebarProjectGroup cron run folding', () => {
     const row = screen.getByTestId('sidebar-session-active');
     expect(row.closest('[data-sidebar-group-rows]')?.getAttribute('data-sidebar-group-rows')).toBe('__chats__');
     expect(row.querySelector('.animate-spin')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('sidebar-cron-run-toggle'));
+    expect(screen.getByTestId('sidebar-session-latest')).toBeTruthy();
+    expect(screen.queryByTestId('sidebar-session-finished')).toBeNull();
+    if (kind === 'heartbeat') {
+      fireEvent.click(screen.getByTestId('sidebar-cron-run-toggle'));
+    } else {
+      expect(screen.queryByTestId('sidebar-cron-run-toggle')).toBeNull();
+      expect(screen.queryByTestId('sidebar-cron-run-count')).toBeNull();
+    }
     expect(screen.getAllByTestId('sidebar-session-active')).toHaveLength(1);
     expect(row.closest('[data-testid="sidebar-cron-older-run"]')).toBeNull();
     unmount();

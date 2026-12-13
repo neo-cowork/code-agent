@@ -55,7 +55,7 @@ function getSidebarCronRunFoldingDecision({
 }: SidebarCronRunFoldingInput): SidebarCronRunFoldingDecision {
   const taskId = getSidebarCronTaskId(session);
   const isLatest = aggregate?.latestSessionId === session.id;
-  const canFold = Boolean(taskId && aggregate && aggregate.runCount > 1 && !hasSearchFilters && !isLatest && (!isRunning || usesCronCenterHistory(session)));
+  const canFold = Boolean(taskId && aggregate && aggregate.runCount > 1 && !hasSearchFilters && !isLatest && !isRunning);
   return {
     ...(taskId ? { taskId } : {}),
     isLatest,
