@@ -485,8 +485,8 @@ export async function executeCronAgentAction(
   const quietWatchRound = isExternalWatch && !hasAlert;
   const notifyQuietRound = cronNotifyQuietRound(action, hasAlert, definition.id);
   if (!quietWatchRound && !notifyQuietRound) {
-    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action.prompt) : finalAssistantText;
-    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action.prompt) : mailPushText;
+    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
+    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
     await host.deliverCronResult(definition, pushText || result, executionId);
   } else {
     // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
