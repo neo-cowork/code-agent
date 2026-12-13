@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
+import { foregroundReports, weeklyReport } from './weeklyReportFixtures';
 import { cleanup, fireEvent, isInaccessible, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
@@ -224,22 +225,22 @@ describe('expanded helper result observations', () => {
     };
   }
 
-  // Successful foreground parent output, with only the workspace prefix replaced.
-  const weeklyReport = [
-    'Agent [周报摘要] completed task:',
-    'Task: 在工作区 /workspace/docs 中完成一个严格限定的两步任务：',
-    '1. 用 Read 工具读取该目录下的 README.md —— 只读这一次，不要重复读取、不要读其他文件、不要用 Glob/Grep 探查目录。\n2. 用 Write 工具在同一目录写入 /workspace/docs/summary.md —— 只写这一次，不要追加、不要修改、不要写第二个文件。',
-    'summary.md 的内容：基于 README.md 的实际内容，用中文写三条摘要（每条一句话，独立成行，可用 1./2./3. 编号）。内容必须完全来自 README.md，不要编造其中没有的信息。如果 README.md 不存在或为空，不要写 summary.md，直接如实报告。',
-    '3. 返回给我的最终结果：把这三条中文摘要原样列出，并说明 summary.md 已写入的完整路径。',
-    '注意：你是本对话里唯一在执行这个任务的助手，不要委派给其他子代理。',
-    'Result:',
-    '\n任务完成。',
-    '**三条中文摘要（来自 README.md 实际内容）：**',
-    '1. 周一上线的试用引导流程已交付，客户觉得设置环节更清晰，但邀请环节让他们感到困惑。\n2. 两个导入失败的问题已经修复，相关监控仍在持续进行。\n3. 下周团队计划简化邀请流程，并在安全评审通过后发布一份使用指南。',
-    '**summary.md 已写入路径：** `/workspace/docs/summary.md`',
-    '执行说明：README.md 只读取一次（原文为单行英文），summary.md 只写入一次（工具返回 Created file，108 chars），未创建其他文件，未使用 Glob/Grep，未委派子代理。',
-    'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_adbd1365-313b-4f42-b04b-5343570cbbd2\n- Pipeline ID: agent_coder_adbd1365-313b-4f42-b04b-5343570cbbd2\n- Cost: $0.0000',
-  ].join('\n\n');
+  it.each(foregroundReports)('weekly report execution narration from recording %#', (output) => {
+    const call = completedSpawnCall();
+    setHelperEvidence(false);
+    call.result = { toolCallId: call.id, success: true, output, metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' } };
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-spawn_agent'));
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result?.textContent).not.toMatch(/一次|1 次|shell|未做任何改动|未修改|\*\*|`/);
+    expect(result?.textContent).toMatch(/三条中文摘要[\s\S]*邀请[\s\S]*导入[\s\S]*安全评审/);
+    expect(result?.textContent).toContain('summary.md');
+    if (output.includes('（新建）')) expect(result?.textContent).toContain('summary.md（新建）');
+    expect(view.getByTestId('delegation-headline').textContent).toContain('已完成');
+    expect(call.result.output).toBe(output);
+  });
 
   it.each([true, false])('weekly report execution narration with file evidence %s', (hasFile) => {
     setHelperEvidence(hasFile);

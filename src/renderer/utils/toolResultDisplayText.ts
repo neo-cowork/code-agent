@@ -101,10 +101,30 @@ function plainReportLine(line: string): string {
   });
 }
 
+// Only a complete read/write pair at the start of a structured report is
+// bookkeeping. A warning or explanation after the counts makes it substantive.
+function isCompletionPreamble(line: string): boolean {
+  const frame = /^已完成[:：「]\s*/.exec(line);
+  if (!frame) return false;
+  const [read, write, unchanged, ...extra] = line.slice(frame[0].length).replace(/(?:」[:：]?|。)$/, '').split(/[，、,]/);
+  const operation = /^(?:\s*[\w./-]+)?\s*(?:（(?:一|1)\s*次）|(?:一|1)\s*次)$/;
+  return !extra.length && /^读取?/.test(read) && operation.test(read.replace(/^读取?/, ''))
+    && /^写入?/.test(write ?? '') && operation.test(write.replace(/^写入?/, ''))
+    && (unchanged === undefined || /^未修改\s*[\w./-]+$/.test(unchanged));
+}
+
+function stripFileReceipt(line: string): string {
+  if (!/^(?:修改的文件|变更文件|写入路径)[:：]/.test(line)) return line;
+  // Keep the delivery sentence, including its filename and creation status.
+  return line.replace(/(。)\s*[\w./-]+\s*[仅只]读取?(?:一|1)次[，,]未做任何改动(?:[，,]未执行任何 shell 命令)?。$/, '$1');
+}
+
 function readableHelperReport(text: string): string {
   const lines = text.split(/\r?\n/);
+  const first = lines.findIndex(line => !!line.trim());
   const last = lines.findLastIndex(line => !!line.trim());
   const structured = lines.some(line => /^ {0,3}(?:\d+[.)]|[-+*])\s+/.test(line));
+  const preamble = structured && isCompletionPreamble(lines[first]?.trim() ?? '');
   let fence = '';
   let changed = false;
   for (const [index, line] of lines.entries()) {
@@ -118,13 +138,26 @@ function readableHelperReport(text: string): string {
       continue;
     }
     if (index === last && index > 0 && isExecutionReceipt(line)) {
-      return lines.slice(0, index).join('\n').trimEnd();
+      lines.length = index;
+      changed = true;
+      break;
     }
     if (!structured) continue;
-    lines[index] = plainReportLine(line);
+    const plain = plainReportLine(line);
+    if (index === first && preamble) {
+      lines[index] = '';
+    } else {
+      lines[index] = index === last ? stripFileReceipt(plain) : plain;
+    }
     changed ||= lines[index] !== line;
   }
-  return changed ? lines.join('\n') : text;
+  if (!changed) return text;
+  const result = lines.join('\n').trim();
+  // Retain both filenames when the report opens with a read/write ledger.
+  return preamble ? result.replace(
+    /^(文件路径[:：]\n)- 读取[:：]\s*([\w./-]+)\n- 写入[:：]\s*([\w./-]+)(?=\n|$)/,
+    '$1- $2\n- $3',
+  ) : result;
 }
 
 function cleanHelperResult(text: string, toolName: string): string {
