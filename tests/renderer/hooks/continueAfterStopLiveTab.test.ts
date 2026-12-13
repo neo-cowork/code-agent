@@ -666,4 +666,53 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
     expect(texts[0].messageId).toBe(draft.id);
     expect(result.turns[0].nodes.at(-1)?.id).toBe('timeline');
   });
+
+  it.each([
+    ['loose stop', '\n\n', '\n'],
+    ['loose replay', '\n', '\n\n'],
+    ['both loose', '\n \n', '\n\n'],
+  ])('keeps all ten items and original separators through catch-up and reload (%s)', (_, stopGap, gap) => {
+    mountProductionStreamEffects();
+    const items = Array.from({ length: 12 }, (__, i) => `${i + 1}. Prepare discussion topic ${i + 1}`);
+    const stopped = items.slice(0, 10).join(stopGap);
+    const partial = { ...DB_STOPPED_PARTIAL, content: stopped + '\n\n[cancelled]' };
+    const display = (messages: Message[], live: boolean) => projectContinuedChat(
+      projectTurns(messages, SESSION_ID, live), messages,
+      live ? useStreamingMessageAccumulatorStore.getState().entries : {},
+    ).turns.flatMap(turn => turn.nodes)
+      .filter(node => node.type === 'assistant_text' && node.content.trim())
+      .map(node => node.content.trim());
+    const delta = (turnId: string, text: string, deltaSeq: number) => emitAgentEvent({
+      type: 'message_delta', data: {
+        role: 'assistant', path: 'content', op: 'append', text, turnId, messageId: turnId, deltaSeq,
+      },
+    });
+    emitAgentEvent({ type: 'turn_start', data: { turnId: STOPPED_TURN_ID, iteration: 1 } });
+    delta(STOPPED_TURN_ID, stopped, 1);
+    emitAgentEvent({ type: 'message', data: partial });
+    emitAgentEvent({ type: 'agent_cancelled', data: { reason: 'user' } });
+    emitStreamEnd();
+    expect(display(useSessionStore.getState().messages, false)).toEqual([stopped]);
+    useSessionStore.setState({ messages: [SOURCE_USER_MESSAGE, partial] });
+    emitAgentEvent({ type: 'routing_resolved', data: { mode: 'auto', agentId: 'default' } });
+    emitAgentEvent({ type: 'turn_start', data: { turnId: RERUN_TURN_ID, iteration: 1 } });
+    const chunks = ['\n\n1.', items[0].slice(2), ...items.slice(1).map(item => gap + item)];
+    for (const [i, chunk] of chunks.entries()) {
+      delta(RERUN_TURN_ID, chunk, 1868 + i);
+      const expected = [stopped, ...items.slice(10, i)].join(gap);
+      expect(display(useSessionStore.getState().messages, true)).toEqual([expected]);
+      act(flushAccumulatorToStore);
+      expect(display(useSessionStore.getState().messages, true)).toEqual([expected]);
+    }
+    const content = chunks.join('');
+    const reply = { ...DB_FINAL_REPLY, content, contentParts: [{ type: 'text' as const, text: content }] };
+    emitAgentEvent({ type: 'message', data: reply });
+    emitAgentEvent({ type: 'turn_end', data: { turnId: RERUN_TURN_ID } });
+    emitAgentEvent({ type: 'agent_complete', data: null });
+    const live = useSessionStore.getState().messages;
+    const reloaded = [SOURCE_USER_MESSAGE, partial, reply];
+    expect(comparableMessages(live)).toEqual(comparableMessages(reloaded));
+    expect(display(live, false)).toEqual([[stopped, ...items.slice(10)].join(gap)]);
+    expect(display(live, false)).toEqual(display(reloaded, false));
+  });
 });

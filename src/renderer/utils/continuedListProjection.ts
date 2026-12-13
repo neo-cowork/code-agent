@@ -59,26 +59,37 @@ export function projectContinuedChat(
   return changed ? { ...projection, turns } : projection;
 }
 
+// Blank lines separate items in loose Markdown lists. Keep offsets into the
+// original strings so neither the parked prefix nor the new tail is reformatted.
+function listLines(text: string) {
+  return Array.from(text.matchAll(/[^\r\n]+/g)).filter(match => match[0].trim());
+}
+
 function continueList(previous: string, incoming: string): string {
   const replay = incoming.trimStart();
   if (!previous || replay.startsWith(previous)) return incoming;
-  const lines = previous.split(/\r?\n/);
+  const lines = listLines(previous);
   // Only align flat, consecutive lists. A stop can split even the next number.
-  const last = lines.at(-1);
+  const last = lines.at(-1)?.[0];
   if (last && String(lines.length).startsWith(last)) lines.pop();
-  if (lines.length < 2 || !lines.every((line, i) => line === `${i + 1}.` || line.startsWith(`${i + 1}. `))) {
+  if (lines.length < 2 || !lines.every(([line], i) => line === `${i + 1}.` || line.startsWith(`${i + 1}. `))) {
     return incoming;
   }
   if (previous.startsWith(replay)) return previous;
-  const rerun = replay.split(/\r?\n/);
+  const rerun = listLines(replay);
   for (let i = 0; i < Math.min(lines.length, rerun.length); i++) {
     const marker = `${i + 1}. `;
-    if (i === rerun.length - 1 && marker.startsWith(rerun[i])) return previous;
-    if (!rerun[i].startsWith(marker)) return incoming;
+    const line = rerun[i][0];
+    if (i === rerun.length - 1 && marker.startsWith(line)) return previous;
+    if (!line.startsWith(marker)) return incoming;
   }
   if (rerun.length < lines.length) return previous;
-  // Complete a cut line only if the model actually repeated its visible text.
   const index = lines.length - 1;
-  if (rerun[index].startsWith(lines[index])) lines[index] = rerun[index];
-  return [...lines, ...rerun.slice(lines.length)].join('\n');
+  const parked = lines[index];
+  const current = rerun[index];
+  const end = parked.index + parked[0].length;
+  if (end < previous.length && rerun.length === lines.length) return previous;
+  // Complete a cut line only if the model actually repeated its visible text.
+  const skip = current[0].startsWith(parked[0]) ? parked[0].length : current[0].length;
+  return previous.slice(0, end) + replay.slice(current.index + skip);
 }
