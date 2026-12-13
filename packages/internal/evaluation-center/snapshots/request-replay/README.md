@@ -59,7 +59,7 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 
 ## 重录确认
 
-- 2026-12-12 / N-FIX-STATUSBAR-PROVIDER-LABEL-CUSTOM-RAW-ID-REST1-RW1201（分支 mq/fix-statusbar-provider-label-custom-raw-id-rest1-rw1201，未开 PR）/ 敏感变更：src/host/agent/runtime/contextAssembly/inferenceToolStrategy.ts（回落后的路由决策记录多带一个可选字段 `fallbackCapability`，只进 model_decision 事件和消息元数据，供界面按语言组句；不进请求字节）。本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过，快照目录 `git status` 零 diff。以本行作为同 PR 快照目录更新。
+- 2026-12-12 / N-FIX-STATUSBAR-PROVIDER-LABEL-CUSTOM-RAW-ID-REST1-RW1201（PR #4730，分支 mq/fix-statusbar-provider-label-custom-raw-id-rest1-rw1201）/ 敏感变更：src/host/agent/runtime/contextAssembly/inferenceToolStrategy.ts（回落后的路由决策记录多带两个可选字段 `fallbackKind`、`fallbackCapability`，只进 model_decision 事件和消息元数据，供界面按语言组句；不进请求字节）。本机 `npm run acceptance:snapshot-replay:record` 在加 `fallbackCapability` 和加 `fallbackKind` 后各重录一次 8 会话 17 轮并自验通过，快照目录 `git status` 均零 diff。以本行作为同 PR 快照目录更新。
 
 - 2026-12-11 / PR #4624（feat/capacity-preflight）/ 敏感变更：src/host/agent/runtime/contextAssembly/inferenceProviderFallback.ts（调用前看免费池占用：仅 adaptive=true 且 baseUrl 为 AMD Token Factory / OpenRouter 时探测并可能换同家模型；录制语料用确定性假模型、非自动模式，pickCapacitySwap 直接返回 null，不发探测、不改请求）。mini 上 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过；与已提交 42 个文件比对，日期锚（今天/明天/星期/周几）与随之轮换的内容哈希归一化后全部一致（read-duplicate/blobs.json 仅哈希键顺序随日期变）。快照本体不更新，重录字节已丢弃，以本行作为同 PR 快照目录更新。
 
