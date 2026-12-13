@@ -551,7 +551,7 @@ const hasAnyKeyword = (normalizedText: string, keywords: string[]): boolean =>
  * - `函数`：Excel 也有函数，「Excel 里这个函数怎么写」是真表格诉求
  * - `实现`：可以「实现方案」，不专属代码
  * - `逻辑`：有「业务逻辑」
- * 这几个词在 codeContextWords（isFuzzyCodeReview 用）里是合理的，但拿来否决产物意图太钝。
+ * 这几个词仍可以表示「在看代码」（isFuzzyCodeReview 的指向对象），但拿来否决产物意图太钝。
  */
 const CODE_ARTIFACT_CONTEXT = [
   '代码', '代码库', '重构', '报错', '编译', '调用栈',
@@ -564,6 +564,51 @@ const PPT_FILE_EXTENSIONS = ['.pptx', '.ppt'];
 const DOC_FILE_EXTENSIONS = ['.docx', '.doc', '.pdf'];
 const IMAGE_FILE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.svg', '.gif'];
 const VIDEO_FILE_EXTENSIONS = ['.mp4', '.avi', '.mov', '.mkv', '.webm'];
+
+const URL_SPAN_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s\u3000-\u303f\u4e00-\u9fff\uff00-\uffef"'`<>]+/gi;
+const PATH_SPAN_RE =
+  /(?:(?<![A-Za-z0-9_])(?:~|\.\.?|[A-Za-z]:))?(?:[/\\](?:[^\s/\\"'`<>，。！？；：、（）【】《》]+(?=[/\\])|[A-Za-z0-9._~@%+:-]+))+[/\\]?/g;
+
+/**
+ * 路径、文件名、URL 里的 review / code 不是用户说出来的意图。
+ * 只抹掉 URL、路径片段与带扩展名的文件名本身，保留紧贴在路径前后的自然语言词
+ * （如「审查一下/src/login.ts有没有问题」「review/src/login.ts」）。
+ */
+function maskIncidentalLocationTokens(text: string): string {
+  return text
+    .replace(URL_SPAN_RE, ' ')
+    .replace(PATH_SPAN_RE, ' ')
+    .replace(/\b[\w.-]+\.[a-z0-9]{1,8}\b/gi, ' ');
+}
+
+/**
+ * 连字符/下划线粘在一起的 review 是名字，不是「请 review」。
+ * `code-review` / `code_review` 是明确的审查请求，归一成 `code review` 供词边界匹配。
+ */
+function textForReviewIntent(prompt: string): string {
+  const masked = maskIncidentalLocationTokens(prompt).toLowerCase();
+  return masked
+    .replace(/\b(?!code[-_]review\b)[a-z0-9]+(?:[-_][a-z0-9]+)*[-_]review\b/g, ' ')
+    .replace(/\breview[-_][a-z0-9]+(?:[-_][a-z0-9]+)*\b/g, ' ')
+    .replace(/\bcode[-_]review\b/g, 'code review');
+}
+
+function hasExpressedReviewIntent(prompt: string, keywords: readonly string[]): boolean {
+  const text = textForReviewIntent(prompt);
+  return keywords.some((keyword) => matchesKeyword(text, keyword));
+}
+
+/**
+ * 模糊的「看看 / 检查」必须指向代码本身。
+ * 数据库、沙箱、字段名里顺带出现的 code 不算代码检查。
+ */
+function hasDirectedCodeInspection(prompt: string): boolean {
+  const text = maskIncidentalLocationTokens(prompt).toLowerCase();
+  if (/代码/.test(text)) return true;
+  if (/函数|组件|模块|实现|逻辑/.test(text)) return true;
+  if (!/\bcode\b/.test(text)) return false;
+  return !/(?:数据库|sandbox|沙箱|字段|表里|表中|\bsql\b)/.test(text);
+}
 
 /**
  * 检测任务特征
@@ -706,10 +751,6 @@ export function detectTaskFeatures(prompt: string, fileExtensions?: string[]): T
   const fuzzyWords = ['看看', '检查', '有啥问题', '有什么问题', '排查', '整理'];
   const hasFuzzyIntent = fuzzyWords.some(w => normalizedPrompt.includes(w));
 
-  // 代码审查模糊指令：含模糊词 + 代码相关上下文
-  const codeContextWords = ['代码', '代码库', '函数', '组件', '模块', 'code', '实现', '逻辑'];
-  const hasCodeContext = codeContextWords.some(w => normalizedPrompt.includes(w));
-
   // 系统排查模糊指令：含模糊词 + 系统/故障上下文
   const troubleContextWords = [
     '服务器', '接口', '报错', '故障', '异常', '崩溃', '超时',
@@ -727,11 +768,12 @@ export function detectTaskFeatures(prompt: string, fileExtensions?: string[]): T
 
   // 单轮文件交付豁免复杂/多维：真正的大型报告仍走既有后台/派发路径，前台直达只收窄
   // 「点名文件 + 一轮可成」的小交付。
+  const asksForSlides = hasAnyKeyword(normalizedPrompt, pptKeywords);
   const isExistingOfficeFileOperation = OFFICE_FILE_OPERATION_RE.test(prompt);
   const hasOfficeDeliverableVerb = !isExistingOfficeFileOperation && OFFICE_DELIVERABLE_VERB_RE.test(prompt);
-  const isWordFileDeliverable = (hasOfficeDeliverableVerb && OFFICE_DOC_DELIVERABLE_RE.test(prompt))
-    || (!isExistingOfficeFileOperation && WORD_MINUTES_DELIVERABLE_RE.test(prompt));
-  const isExcelFileDeliverable = hasOfficeDeliverableVerb && OFFICE_SHEET_DELIVERABLE_RE.test(prompt);
+  const isWordFileDeliverable = !asksForSlides && ((hasOfficeDeliverableVerb && OFFICE_DOC_DELIVERABLE_RE.test(prompt))
+    || (!isExistingOfficeFileOperation && WORD_MINUTES_DELIVERABLE_RE.test(prompt)));
+  const isExcelFileDeliverable = !asksForSlides && hasOfficeDeliverableVerb && OFFICE_SHEET_DELIVERABLE_RE.test(prompt);
   const isOfficeFileDeliverable = isWordFileDeliverable || isExcelFileDeliverable;
   const isComplexTask = complexKeywords.some((k) => normalizedPrompt.includes(k));
   const isMultiDimension = matchedDimensions.length >= 2 && !isBoundedComparison;
@@ -746,9 +788,9 @@ export function detectTaskFeatures(prompt: string, fileExtensions?: string[]): T
       !hasExplicitBackgroundRequest(prompt),
     isComplexTask,
     isAuditTask: auditKeywords.some((k) => normalizedPrompt.includes(k)),
-    isReviewTask: reviewKeywords.some((k) => normalizedPrompt.includes(k)),
+    isReviewTask: hasExpressedReviewIntent(prompt, reviewKeywords),
     isPlanningTask: planningKeywords.some((k) => normalizedPrompt.includes(k)),
-    isPPTTask: hasPPTFile || hasAnyKeyword(normalizedPrompt, pptKeywords),
+    isPPTTask: hasPPTFile || asksForSlides,
     isDataTask: hasDataFile || dataKeywords.some((k) => normalizedPrompt.includes(k)),
     isExcelTask: (hasDataFile && allExtensions.some(ext => ['.xlsx', '.xls'].includes(ext))) ||
                  hasAnyKeyword(normalizedPrompt, excelStrongKeywords) ||
@@ -762,7 +804,7 @@ export function detectTaskFeatures(prompt: string, fileExtensions?: string[]): T
                  (!hasCodeArtifactContext && hasImagePromptReference) ||
                  hasAnyKeyword(normalizedPrompt, imageStrongKeywords),
     isVideoTask: hasVideoFile || hasAnyKeyword(normalizedPrompt, videoStrongKeywords),
-    isFuzzyCodeReview: hasFuzzyIntent && hasCodeContext,
+    isFuzzyCodeReview: hasFuzzyIntent && hasDirectedCodeInspection(prompt),
     isFuzzyTroubleshooting: hasFuzzyIntent && hasTroubleContext,
     isScreenCaptureTask: screenCaptureKeywords.some((k) => normalizedPrompt.includes(k)),
     dimensions: matchedDimensions,

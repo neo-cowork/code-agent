@@ -52,6 +52,8 @@ export interface PipelineCheckResult {
 export interface ToolExecutionRequest {
   /** Host-derived task output grant; never copied from model arguments. */
   taskOutputAuthorized?: boolean;
+  /** Host-derived: the existing Full Access policy releases every known target of this local write itself. */
+  fullAccessOrdinaryWrite?: boolean;
   toolName: string;
   permissionLevel: 'read' | 'write' | 'execute' | 'network';
   path?: string;
@@ -393,7 +395,11 @@ export class SubagentPipeline {
       // For write/execute/network, check if path is in working directory
       if (request.path) {
         const inWorkingDir = isPathWithinRoot(request.path, context.workingDirectory);
-        if (inWorkingDir || request.taskOutputAuthorized) {
+        // N-FIX-FULL-ACCESS-SUBAGENT-HOME-WRITE-PROMPT: an ordinary local write that the existing
+        // Full Access policy releases on its own adds no child ask. The executor classifies it with
+        // the same authority that approves the parent's write; a narrowed mode, a protected path,
+        // a target outside home or an unsolved target never carries the flag, so the ask stays.
+        if (inWorkingDir || request.taskOutputAuthorized || request.fullAccessOrdinaryWrite === true) {
           return { allowed: true, warnings };
         }
 

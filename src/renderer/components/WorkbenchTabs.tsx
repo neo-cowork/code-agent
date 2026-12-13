@@ -48,6 +48,7 @@ import { IconButton } from './primitives/IconButton';
 import { artifactFollowKey, useArtifactFollowStore } from '../stores/artifactFollowStore';
 import { useSessionAgentRows } from '../hooks/useSessionAgentRows';
 import { useRightPanelTabsStore } from '../stores/rightPanelTabsStore';
+import { toolScreenshotDisplayName } from '../utils/toolScreenshotLabel';
 
 const PREVIEW_PREFIX = 'preview:';
 
@@ -232,7 +233,7 @@ const WorkbenchViewLauncher: React.FC<WorkbenchViewLauncherProps> = ({
 };
 
 export const WorkbenchTabs: React.FC<{ children?: React.ReactNode; focusable?: boolean }> = ({ children, focusable = false }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const workbenchTabs = useAppStore((s) => s.workbenchTabs);
   const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
   const previewTabs = useAppStore((s) => s.previewTabs);
@@ -364,10 +365,13 @@ export const WorkbenchTabs: React.FC<{ children?: React.ReactNode; focusable?: b
     const path = id.slice(PREVIEW_PREFIX.length);
     const previewTab = previewTabs.find((preview) => preview.path === path);
     const isLiveDev = previewTab?.kind === 'liveDev';
+    const screenshotLabel = !isLiveDev
+      ? toolScreenshotDisplayName(previewTab?.title || path, t.deliveryExperience, language)
+      : null;
     return {
       id,
-      label: previewTab?.title || getFileName(path),
-      title: previewTab?.title || path,
+      label: screenshotLabel || previewTab?.title || getFileName(path),
+      title: screenshotLabel || previewTab?.title || path,
       icon: isLiveDev ? Globe2 : FileText,
       iconClassName: isLiveDev ? 'text-badge-success/80' : 'text-zinc-400',
       isDirty: previewTab ? previewTab.content !== previewTab.savedContent : false,

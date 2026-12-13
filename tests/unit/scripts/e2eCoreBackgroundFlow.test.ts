@@ -115,3 +115,26 @@ it.each(['进行中', '等你确认'])('approves the background card raised afte
     ['后台任务弹了审批卡，脚本点了「允许」'],
   ]);
 });
+
+it('records the row that ended the wait even if an approval immediately replaces it', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const { ui, env } = fakeAttempt();
+  ui.status = '进行中';
+  ui.composerStop = false;
+  ui.reply = '已交给后台处理。';
+  setTimeout(() => { ui.status = '等你确认'; }, 400);
+
+  const outcome = f08.steps[1].run(env).then(() => 'pass', (error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(await outcome).toBe('pass');
+  expect(env.note).toHaveBeenCalledWith(expect.stringContaining('面板条目：进行中 周报'));
+});
+
+it('keeps the foreground timeout when no task has appeared', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const { env } = fakeAttempt();
+  const outcome = f08.steps[1].run(env).catch((error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(242_000);
+  expect(await outcome).toBe('等待回合收尾超时（240s）');
+  expect(env.note).toHaveBeenCalledWith(expect.stringContaining('未看到后台任务条目'));
+});

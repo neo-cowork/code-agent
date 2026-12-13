@@ -24,6 +24,7 @@ vi.mock('../../../src/renderer/hooks/useConnectorInChat', () => ({
 }));
 
 import { SaaSConnectorsSection } from '../../../src/renderer/components/features/settings/sections/SaaSConnectorsSection';
+import { getConnectedText, getDisconnectedText } from '../../../src/renderer/components/features/settings/sections/SaaSConnectorsModel';
 
 interface TestProviderStatus {
   id: string;
@@ -457,7 +458,8 @@ describe('SaaSConnectorsSection five card states', () => {
     const card = await screen.findByTestId('saas-connector-google-calendar');
     expect(card.textContent).toContain(zh.settings.saasConnectors.providers.googleCalendar);
     expect(card.textContent).toContain(zh.settings.saasConnectors.details.missingClientId);
-    expect(card.textContent).toContain('更新到最新版');
+    expect(card.textContent).toContain('未配置授权，暂时无法登录');
+    expect(card.textContent).toContain('更新 Neo');
     expect(card.textContent).toContain('联系管理员');
     expect(card.textContent).not.toContain('client_id');
     expect(within(card).queryByTestId('saas-card-action-google-calendar')).toBeNull();
@@ -582,7 +584,8 @@ describe('SaaSConnectorsSection five card states', () => {
   });
 
   it('keeps the missing-service next step plain and complete in both languages', () => {
-    expect(zh.settings.saasConnectors.details.missingClientId).toContain('更新到最新版');
+    expect(zh.settings.saasConnectors.details.missingClientId).toContain('未配置授权，暂时无法登录');
+    expect(zh.settings.saasConnectors.details.missingClientId).toContain('更新 Neo');
     expect(zh.settings.saasConnectors.details.missingClientId).toContain('联系管理员');
     expect(en.settings.saasConnectors.details.missingClientId).toContain('Update to the latest version');
     expect(en.settings.saasConnectors.details.missingClientId).toContain('contact your administrator');
@@ -821,8 +824,10 @@ describe('SaaSConnectorsSection says each status once per card', () => {
   });
 });
 
+const engineeringWords = /\b(connectors?|hosts?|tokens?|mcp|saas|native|loopback|http_request)\b|连接器/i;
+
 describe('SaaSConnectorsSection custom OAuth card copy', () => {
-  it.each(LANGS)('%s: no connector / host / token / MCP wording', async (lang) => {
+  it.each(LANGS)('%s: renders the sign-in return question and three plain options', async (lang) => {
     uiLang.value = lang;
     renderStatus();
     await screen.findByTestId('saas-connector-feishu');
@@ -831,7 +836,64 @@ describe('SaaSConnectorsSection custom OAuth card copy', () => {
     const block = form.parentElement as HTMLElement;
     const text = block.textContent ?? '';
     console.log(`[custom-oauth:${lang}] ${text}`);
-    expect(text).not.toMatch(/\b(connectors?|hosts?|tokens?|mcp)\b/i);
+    expect(text).not.toMatch(engineeringWords);
+    const question = lang === 'zh'
+      ? '登录后，这项服务能带你回到 Neo 吗？'
+      : 'Can the service return you to Neo after sign-in?';
+    const select = within(form).getByRole('combobox', { name: question });
+    expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual(lang === 'zh'
+      ? ['能，我已确认', '还没确认（暂时无法连接）', '不能（无法保存）']
+      : ['Yes, I’ve confirmed it', 'I haven’t checked yet (can’t connect)', 'No (can’t save)']);
+  });
+
+  it.each(LANGS)('%s: shows readable examples in the custom form placeholders', async (lang) => {
+    uiLang.value = lang;
+    renderStatus();
+    await screen.findByTestId('saas-connector-feishu');
+    fireEvent.click(screen.getByTestId('saas-custom-oauth-toggle'));
+    const form = screen.getByTestId('saas-custom-oauth-form');
+
+    const examples = Array.from(form.querySelectorAll('input[placeholder]'), (input) => input.getAttribute('placeholder'));
+    expect(examples).toEqual([
+      'https://accounts.example.com/oauth/authorize',
+      'https://accounts.example.com/credentials',
+      'example-app',
+    ]);
+    expect(examples.join('\n')).not.toMatch(engineeringWords);
+  });
+
+  it.each(LANGS)('%s: explains using and disconnecting a custom online service', async (lang, locale) => {
+    uiLang.value = lang;
+    const text = locale.settings.saasConnectors;
+    renderStatus({ id: 'custom-oauth', displayName: 'Acme', connected: true, clientSecretConfigured: true });
+    const card = await screen.findByTestId('saas-connector-custom-oauth');
+    expect(card.textContent).toContain(text.capabilities.customOAuth);
+    expect(text.capabilities.customOAuth).not.toMatch(engineeringWords);
+
+    fireEvent.click(card);
+    const detail = screen.getByRole('dialog', { name: 'Acme' });
+    for (const example of text.tryIt.customOAuth) {
+      expect(within(detail).getByText(example).textContent).not.toMatch(engineeringWords);
+    }
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('saas-card-action-custom-oauth'));
+    const title = lang === 'zh' ? '断开这项在线服务？' : 'Disconnect this online service?';
+    expect(screen.getByRole('dialog', { name: title }).textContent).not.toMatch(engineeringWords);
+  });
+
+  it.each(LANGS)('%s: shows installation failure and recovery in plain words', async (lang, locale) => {
+    uiLang.value = lang;
+    renderTmeetCliStatus({ installState: 'failed' });
+    const card = await screen.findByTestId('saas-connector-tmeet');
+    const detail = within(card).getByText(locale.settings.saasConnectors.details.cliInstallFailed);
+    expect(detail.textContent).not.toMatch(engineeringWords);
+  });
+
+  it.each(LANGS)('%s: custom service connect and disconnect receipts use plain words', (_lang, locale) => {
+    const text = locale.settings.saasConnectors;
+    for (const receipt of [getConnectedText('custom-oauth', text), getDisconnectedText('custom-oauth', text)]) {
+      expect(receipt).not.toMatch(engineeringWords);
+    }
   });
 
   it.each(LANGS)('%s: saved toast and save button have no engineering words', (lang) => {
@@ -839,5 +901,108 @@ describe('SaaSConnectorsSection custom OAuth card copy', () => {
     for (const v of [c.description, c.requiresClientSecret, c.save, c.saved, c.tokenUrl, c.authorizeUrl]) {
       expect(v).not.toMatch(/\b(connectors?|hosts?|tokens?|mcp)\b/i);
     }
+  });
+});
+
+describe('SaaSConnectorsSection blank custom OAuth form (FB-3276)', () => {
+  const filledDraft = {
+    authorizeUrl: 'https://accounts.example.com/oauth/authorize',
+    tokenUrl: 'https://accounts.example.com/credentials',
+    clientId: 'example-app',
+    requiresClientSecret: false,
+  };
+
+  function openBlankForm() {
+    fireEvent.click(screen.getByTestId('saas-custom-oauth-toggle'));
+    return screen.getByTestId('saas-custom-loopback-support') as HTMLSelectElement;
+  }
+
+  function fillForm() {
+    fireEvent.change(screen.getByTestId('saas-custom-authorize-url'), { target: { value: filledDraft.authorizeUrl } });
+    fireEvent.change(screen.getByTestId('saas-custom-token-url'), { target: { value: filledDraft.tokenUrl } });
+    fireEvent.change(screen.getByTestId('saas-custom-client-id'), { target: { value: filledDraft.clientId } });
+  }
+
+  function savedDescriptors() {
+    return invokeDomain.mock.calls.filter(([, action]) => action === 'oauthSaveDescriptor');
+  }
+
+  it.each(LANGS)('%s: starts on "not checked yet" instead of "confirmed"', async (lang, locale) => {
+    uiLang.value = lang;
+    const text = locale.settings.saasConnectors.customOAuth;
+    renderStatus();
+    await screen.findByTestId('saas-connector-feishu');
+    const select = openBlankForm();
+
+    expect(select.value).toBe('pending-verification');
+    expect(select.selectedOptions[0]?.textContent).toBe(text.loopbackPending);
+    expect(within(select).getByRole('option', { name: text.loopbackConfirmed }).getAttribute('value')).toBe('confirmed');
+    expect((within(select).getByRole('option', { name: text.loopbackConfirmed }) as HTMLOptionElement).selected).toBe(false);
+    for (const id of ['saas-custom-authorize-url', 'saas-custom-token-url', 'saas-custom-client-id']) {
+      expect((screen.getByTestId(id) as HTMLInputElement).value).toBe('');
+    }
+  });
+
+  it.each(LANGS)('%s: saving the blank form asks for the missing details and sends nothing', async (lang, locale) => {
+    uiLang.value = lang;
+    renderStatus();
+    await screen.findByTestId('saas-connector-feishu');
+    openBlankForm();
+    fireEvent.click(screen.getByTestId('saas-custom-save'));
+
+    expect(await screen.findByText(locale.settings.saasConnectors.customOAuth.fieldsRequired)).toBeTruthy();
+    expect(savedDescriptors()).toEqual([]);
+  });
+
+  it.each(LANGS)('%s: a service that cannot return to Neo is not saved', async (lang, locale) => {
+    uiLang.value = lang;
+    const text = locale.settings.saasConnectors.customOAuth;
+    renderStatus();
+    await screen.findByTestId('saas-connector-feishu');
+    const select = openBlankForm();
+    fillForm();
+    fireEvent.change(select, { target: { value: 'unsupported' } });
+    fireEvent.click(screen.getByTestId('saas-custom-save'));
+
+    const message = await screen.findByText(text.unsupportedNotSaved);
+    expect(message.textContent).not.toMatch(engineeringWords);
+    expect(savedDescriptors()).toEqual([]);
+  });
+
+  it.each(LANGS)('%s: an unchanged choice is saved as not yet verified and cannot connect yet', async (lang, locale) => {
+    uiLang.value = lang;
+    let saved: { loopbackRedirectUriSupport?: string } | undefined;
+    invokeDomain.mockImplementation((_domain: string, action: string, payload?: { loopbackRedirectUriSupport?: string }) => {
+      if (action === 'oauthSaveDescriptor') saved = payload;
+      if (action !== 'oauthStatus' && action !== 'oauthSaveDescriptor') return Promise.resolve([]);
+      return Promise.resolve(saved ? [baseStatus, {
+        ...baseStatus,
+        id: 'custom-oauth',
+        displayName: 'accounts.example.com',
+        requiresClientSecret: false,
+        loopbackRedirectUriSupport: saved.loopbackRedirectUriSupport,
+      }] : [baseStatus]);
+    });
+    render(<SaaSConnectorsSection />);
+    await screen.findByTestId('saas-connector-feishu');
+    openBlankForm();
+    fillForm();
+    fireEvent.click(screen.getByTestId('saas-custom-save'));
+
+    await waitFor(() => expect(savedDescriptors()).toEqual([[
+      IPC_DOMAINS.CONNECTOR,
+      'oauthSaveDescriptor',
+      { ...filledDraft, loopbackRedirectUriSupport: 'pending-verification' },
+    ]]));
+    const card = await screen.findByTestId('saas-connector-custom-oauth');
+    const detail = await screen.findByTestId('saas-detail-custom-oauth');
+    expect(countOf(card, locale.settings.saasConnectors.badges.unavailable)).toBe(1);
+    for (const surface of [card, detail]) {
+      expect(surface.textContent).toContain(locale.settings.saasConnectors.details.signInReturnUnconfirmed);
+      expect(surface.textContent).not.toContain(locale.settings.saasConnectors.details.statusUnavailable);
+    }
+    expect(detail.textContent).not.toMatch(engineeringWords);
+    expect(screen.queryByTestId('saas-card-action-custom-oauth')).toBeNull();
+    expect(screen.queryByTestId('saas-connect-custom-oauth')).toBeNull();
   });
 });

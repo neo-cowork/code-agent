@@ -57,6 +57,143 @@ export function isTaskOutputFileWriteAuthorized(toolName: string, args: Record<s
   }));
 }
 
+interface FullAccessWriteScope {
+  rawTarget?: string;
+  lexicalTarget?: string;
+  localTargets: string[];
+  canonicalTargets: string[];
+  lexicalDeclaredTargets: string[];
+  declaredTargets: string[];
+  targets: string[];
+  effectiveParams: Record<string, unknown>;
+  hasInvalidDeclaredTarget: boolean;
+}
+
+function collectDeclaredLexicalTargets(
+  definition: ClassificationContext['toolDefinition'],
+  params: Record<string, unknown>,
+  workingDirectory: string,
+): { lexicalTargets: string[]; hasInvalidTarget: boolean } {
+  const lexicalTargets: string[] = [];
+  let hasInvalidTarget = false;
+  const collectStrings = (value: unknown): string[] => {
+    if (typeof value === 'string') {
+      if (value.trim() === '') {
+        hasInvalidTarget = true;
+        return [];
+      }
+      return [value];
+    }
+    if (Array.isArray(value)) {
+      if (value.length === 0) {
+        hasInvalidTarget = true;
+        return [];
+      }
+      return value.flatMap((entry) => {
+        const collected = collectStrings(entry);
+        if (collected.length === 0) hasInvalidTarget = true;
+        return collected;
+      });
+    }
+    if (value && typeof value === 'object') {
+      const collected = Object.values(value as Record<string, unknown>).flatMap(collectStrings);
+      if (collected.length === 0) hasInvalidTarget = true;
+      return collected;
+    }
+    hasInvalidTarget = true;
+    return [];
+  };
+  for (const descriptor of definition?.pathAuthority ?? []) {
+    if (descriptor.kind !== 'path') continue;
+    if (
+      descriptor.whenParameter
+      && descriptor.whenValues
+      && !descriptor.whenValues.includes(String(params[descriptor.whenParameter]))
+    ) {
+      continue;
+    }
+    const rawValue = params[descriptor.pathParameter];
+    if (rawValue === undefined) continue;
+    for (const entry of collectStrings(rawValue)) {
+      lexicalTargets.push(path.resolve(workingDirectory, expandTilde(entry)));
+    }
+  }
+  return { lexicalTargets, hasInvalidTarget };
+}
+
+function resolveFullAccessWriteScope(
+  toolName: string,
+  params: Record<string, unknown>,
+  context: ClassificationContext,
+): FullAccessWriteScope {
+  const { toolDefinition: definition, workingDirectory } = context;
+  const rawTarget = WRITE_TOOLS.has(toolName) ? writeTargetPathOf(toolName, params) : undefined;
+  const lexicalTarget = rawTarget && rawTarget.trim() !== ''
+    ? classifiedWritePath(toolName, rawTarget, workingDirectory)
+    : undefined;
+  const excelUsesWorkingDirectory = toolName === 'ExcelAutomate'
+    && params.action === 'generate' && params.output_path === undefined;
+  const localTargets = excelUsesWorkingDirectory ? [workingDirectory]
+    : toolName === 'ExcelAutomate' ? resolveExcelWriteTargets(params, workingDirectory)
+      : lexicalTarget ? [lexicalTarget] : [];
+  const canonicalTargets = localTargets.map((target) => resolveCanonicalRunPath(target));
+  const effectiveParams = lexicalTarget && LITERAL_TILDE_WRITE_TOOLS.has(toolName)
+    ? { ...params, file_path: lexicalTarget, ...(typeof params.path === 'string' ? { path: lexicalTarget } : {}) }
+    : params;
+  const declaredLexical = collectDeclaredLexicalTargets(definition, effectiveParams, workingDirectory);
+  const declaredTargets = definition ? resolveToolWriteTargets({
+    definition,
+    params: effectiveParams,
+    workingDirectory,
+    declaredOnly: true,
+  }).targets : [];
+  return {
+    rawTarget,
+    lexicalTarget,
+    localTargets,
+    canonicalTargets,
+    lexicalDeclaredTargets: declaredLexical.lexicalTargets,
+    declaredTargets,
+    targets: [...canonicalTargets, ...declaredTargets],
+    effectiveParams,
+    hasInvalidDeclaredTarget: declaredLexical.hasInvalidTarget,
+  };
+}
+
+/**
+ * Host-only policy input for the subagent's outside-workdir gate (N-FIX-FULL-ACCESS-SUBAGENT-HOME-WRITE-PROMPT).
+ * True only when the existing Full Access policy releases this local write itself: every target
+ * the executor assesses is known, and the check that retains the parent's confirmation
+ * (protected path, target outside home) returns none. Missing or uncertain targets, other modes,
+ * non-write levels and non-local writers never qualify.
+ */
+export function isFullAccessOrdinaryFileWrite(
+  toolName: string,
+  args: Record<string, unknown>,
+  context: ClassificationContext,
+): boolean {
+  const definition = context.toolDefinition;
+  if (
+    context.permissionMode !== 'bypassPermissions'
+    || context.permissionLevel !== 'write'
+    || !definition
+    || definition.requiresPermission === false
+    || isNonLocalWriteTool(toolName)
+    || (toolName === 'ExcelAutomate' && !EXCEL_WRITE_ACTIONS.has(String(args.action ?? '')))
+  ) {
+    return false;
+  }
+  const scope = resolveFullAccessWriteScope(toolName, args, context);
+  if (scope.targets.length === 0 || scope.hasInvalidDeclaredTarget) return false;
+  const assessment = resolveToolWriteTargets({
+    definition,
+    params: scope.effectiveParams,
+    workingDirectory: context.workingDirectory,
+  });
+  if (assessment.targets.length === 0 || assessment.uncertain.length > 0) return false;
+  return fullAccessFileWriteReason(toolName, args, context, assessment.targets, scope) === undefined;
+}
+
 /** Keep the full-access filesystem checks on canonical write destinations. */
 export function fullAccessConfirmationReason(
   toolName: string,
@@ -80,27 +217,15 @@ function fullAccessFileWriteReason(
   params: Record<string, unknown>,
   context: ClassificationContext,
   protectedTargets: readonly string[],
+  precomputedScope?: FullAccessWriteScope,
 ): PermissionRequestReason.ProtectedSettingsWrite | PermissionRequestReason.FileWriteOutsideHome | undefined {
-  const { toolDefinition: definition, workingDirectory } = context;
-  const rawTarget = WRITE_TOOLS.has(toolName) ? writeTargetPathOf(toolName, params) : undefined;
-  const lexicalTarget = rawTarget ? classifiedWritePath(toolName, rawTarget, workingDirectory) : undefined;
-  const excelUsesWorkingDirectory = toolName === 'ExcelAutomate'
-    && params.action === 'generate' && params.output_path === undefined;
-  const localTargets = excelUsesWorkingDirectory ? [workingDirectory]
-    : toolName === 'ExcelAutomate' ? resolveExcelWriteTargets(params, workingDirectory)
-      : lexicalTarget ? [lexicalTarget] : [];
-  const canonicalTargets = localTargets.map((target) => resolveCanonicalRunPath(target));
-  const declaredTargets = definition ? resolveToolWriteTargets({
-    definition,
-    params: lexicalTarget && LITERAL_TILDE_WRITE_TOOLS.has(toolName) ? { ...params, file_path: lexicalTarget } : params,
-    workingDirectory,
-    declaredOnly: true,
-  }).targets : [];
-  const targets = [...canonicalTargets, ...declaredTargets];
+  const { workingDirectory } = context;
+  const scope = precomputedScope ?? resolveFullAccessWriteScope(toolName, params, context);
+  const { lexicalTarget, localTargets, canonicalTargets, lexicalDeclaredTargets, targets } = scope;
   const projectRoot = context.workspaceRoot ?? workingDirectory;
   // An atomic write can replace the link itself. Check the protected filename
   // as well as its destination before releasing the write.
-  if ([...new Set([...localTargets, ...protectedTargets, ...targets])]
+  if ([...new Set([...localTargets, ...lexicalDeclaredTargets, ...protectedTargets, ...targets])]
     .some((target) => isProtectedWritePath(target, { projectRoot, homeDir: CANONICAL_HOME_DIR }))) {
     return PermissionRequestReason.ProtectedSettingsWrite;
   }
@@ -288,7 +413,10 @@ function classifyTarget(
   if (!workspaceBoundary || !workspace) return outsideProjectWriteAsk(toolName, resolved, startTime, context);
   // 任务目录就是家目录时，家目录里的文件不是「项目目录内」。否则 ~/x.txt 展开后仍会自动放行。
   if (isPathInside(resolved, workspace) && workspace !== CANONICAL_HOME_DIR) {
-    return { decision: 'approve', reason: '写入项目目录内', confidence: 0.95, cached: false, workspaceWrite: true };
+    return {
+      decision: 'approve', reason: '写入项目目录内', confidence: 0.95, cached: false, workspaceWrite: true,
+      traceStep: createTraceStep('permission_classifier', 'workspace_write', 'allow', 'Write inside the workspace', startTime),
+    };
   }
   // Symlink that looks in-workspace but resolves outside is a boundary escape;
   // check before the /tmp allowlist so a link into /tmp cannot become implicit approval.
@@ -299,7 +427,10 @@ function classifyTarget(
     isPathWithinRoot(resolved, tmpRoot)
     || (process.platform !== 'win32' && isPathWithinRoot(resolved, '/tmp'))
   ) {
-    return { decision: 'approve', reason: '写入临时目录', confidence: 0.95, cached: false };
+    return {
+      decision: 'approve', reason: '写入临时目录', confidence: 0.95, cached: false,
+      traceStep: createTraceStep('permission_classifier', 'temp_dir_write', 'allow', 'Write inside the temporary directory', startTime),
+    };
   }
   return outsideProjectWriteAsk(toolName, resolved, startTime, context);
 }

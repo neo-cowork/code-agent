@@ -9,6 +9,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkspacePreviewItem } from '../../../src/shared/contract';
 
 const appState = vi.hoisted(() => ({
   workingDirectory: '/repo/app',
@@ -72,6 +73,7 @@ const artifactOwnershipState = vi.hoisted(() => ({
 
 const previewItemsState = vi.hoisted(() => ({
   items: [] as Array<Record<string, unknown>>,
+  materialItems: [] as WorkspacePreviewItem[],
   receiptItems: [] as Array<Record<string, unknown>>,
 }));
 
@@ -124,7 +126,7 @@ vi.mock('../../../src/renderer/hooks/useCurrentTurnArtifactOwnership', () => ({
 vi.mock('../../../src/renderer/hooks/useWorkspacePreviewModel', () => ({
   useWorkspacePreviewModel: () => previewItemsState.items,
   // 角色轴（ADR-055）：概览改用 …State 取 { items, materialItems }；替身要跟上新导出
-  useWorkspacePreviewModelState: () => ({ items: previewItemsState.items, materialItems: [], receiptItems: previewItemsState.receiptItems, currentTurnArtifacts: null }),
+  useWorkspacePreviewModelState: () => ({ items: previewItemsState.items, materialItems: previewItemsState.materialItems, receiptItems: previewItemsState.receiptItems, currentTurnArtifacts: null }),
 }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invoke: vi.fn(), isAvailable: () => false },
@@ -170,6 +172,7 @@ beforeEach(() => {
   backgroundTaskStore.readFailure = null;
   artifactOwnershipState.current = null;
   previewItemsState.items = [];
+  previewItemsState.materialItems = [];
   previewItemsState.receiptItems = [];
   appState.openPreview.mockReset();
   appState.openContentPreview.mockReset();
@@ -220,6 +223,44 @@ describe('四模块归位', () => {
   it('无上下文时上下文模块不渲染', () => {
     render(<TaskWorkspaceOverview />);
     expect(screen.queryByTestId('overview-context-module')).toBeNull();
+  });
+});
+
+describe('Materials', () => {
+  it.each([
+    ['zh', '写入文件', '读取文件'],
+    ['en', 'Write file', 'Read file'],
+  ] as const)('localizes file action labels in expanded Materials (%s)', (language, writeLabel, readLabel) => {
+    locale.language = language;
+    setRun('completed');
+    const files = [
+      { path: '/repo/app/build_ppt.py', name: 'build_ppt.py', tool: 'Write' },
+      { path: '/repo/app/.venv/build-environment.md', name: 'build-environment.md', tool: 'Write' },
+      { path: '/repo/app/sales.xlsx', name: 'sales.xlsx', tool: 'read_xlsx' },
+    ];
+    previewItemsState.materialItems = files.map(({ path, name, tool }) => ({
+      id: `file:${path}`,
+      title: name,
+      subtitle: tool,
+      kind: 'file',
+      status: 'ready',
+      createdAt: 1,
+      source: { kind: 'tool', label: tool },
+      file: { path, name },
+      actions: [],
+    }));
+
+    render(<TaskWorkspaceOverview />);
+    expect(screen.queryByTestId('overview-materials-list')).toBeNull();
+    fireEvent.click(screen.getByTestId('overview-materials-toggle'));
+    const rows = screen.getAllByTestId('overview-materials-row');
+    expect(rows.map((row) => Array.from(row.children, (cell) => cell.textContent))).toEqual([
+      ['build_ppt.py', writeLabel],
+      ['build-environment.md', writeLabel],
+      ['sales.xlsx', readLabel],
+    ]);
+    rows.forEach((row) => fireEvent.click(row));
+    expect(appState.openPreview.mock.calls).toEqual(files.map(({ path }) => [path]));
   });
 });
 

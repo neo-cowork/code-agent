@@ -2,6 +2,8 @@ import type { Message } from '@shared/contract';
 import type { TraceNode, TraceProjection, TraceTurn } from '@shared/contract/trace';
 import type { StreamingMessageDelta } from '../stores/streamingMessageAccumulatorStore';
 import { remainingAssistantStreamDelta } from './assistantStreamDelta';
+import { isPersistedStreamInterruptionMessage } from './streamInterruptionPresentation';
+import { isStoppedPartialSuperseded } from './stoppedPartialYield';
 import { measureStreamingPerformanceTiming } from './streamingPerformanceMetrics';
 
 export function applyStreamingMessageDeltasToProjection(
@@ -19,6 +21,15 @@ export function applyStreamingMessageDeltasToProjection(
 
   let turns = projection.turns;
   let changed = false;
+  const supersededStopIds = collectOverlaySupersededStopIds(messages, activeEntries);
+  if (supersededStopIds.size > 0) {
+    turns = turns.map((turn) => {
+      const filtered = turn.nodes.filter((node) => !isSupersededStopTextNode(node, supersededStopIds));
+      if (filtered.length === turn.nodes.length) return turn;
+      changed = true;
+      return { ...turn, nodes: filtered };
+    });
+  }
 
   for (const [messageId, entry] of activeEntries) {
     const nodeId = getAssistantTextNodeId(messageId);
@@ -140,6 +151,35 @@ export function applyStreamingMessageDeltasToProjection(
 
 function getAssistantTextNodeId(messageId: string): string {
   return `${messageId}-text`;
+}
+
+function collectOverlaySupersededStopIds(
+  messages: Message[],
+  activeEntries: Array<[string, StreamingMessageDelta]>,
+): Set<string> {
+  const result = new Set<string>();
+  if (!activeEntries.some(([, entry]) => Boolean(entry.contentDelta))) return result;
+  if (!messages.some(isPersistedStreamInterruptionMessage)) return result;
+  const deltaById = new Map(activeEntries);
+  const overlaid = messages.map((message) => {
+    const entry = deltaById.get(message.id);
+    if (!entry?.contentDelta || message.role !== 'assistant') return message;
+    const remaining = remainingAssistantStreamDelta(message.content || '', entry.contentDelta);
+    return remaining ? { ...message, content: `${message.content || ''}${remaining}` } : message;
+  });
+  for (let i = 0; i < overlaid.length; i += 1) {
+    const candidate = overlaid[i];
+    if (isPersistedStreamInterruptionMessage(candidate) && isStoppedPartialSuperseded(candidate, overlaid)) {
+      result.add(candidate.id);
+    }
+  }
+  return result;
+}
+
+function isSupersededStopTextNode(node: TraceNode, supersededStopIds: ReadonlySet<string>): boolean {
+  if (node.type !== 'assistant_text') return false;
+  const ownerId = node.messageId ?? (node.id.endsWith('-text') ? node.id.slice(0, -5) : node.id);
+  return supersededStopIds.has(ownerId);
 }
 
 /**

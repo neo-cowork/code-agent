@@ -295,7 +295,8 @@ describe('local_speech_to_text — execute', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.code).toBe('NOT_INITIALIZED');
-      expect(result.error).toContain('whisper-cpp 未安装');
+      expect(result.error).toContain('transcription program missing');
+      expect(result.error).not.toMatch(/brew|[一-鿿]/);
     }
   });
 
@@ -347,7 +348,9 @@ describe('local_speech_to_text — execute', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.code).toBe('NOT_INITIALIZED');
-      expect(result.error).toContain('模型文件不存在');
+      expect(result.error).toContain('speech model missing');
+      // 模型给到的也是人话短句：不带下载命令、链接和本机路径
+      expect(result.error).not.toMatch(/curl|huggingface|\/Users\/|~\/|[一-鿿]/);
     }
   });
 

@@ -6,6 +6,7 @@
 // 装了新版的机器上全都判成「没有转写引擎」。
 // ============================================================================
 
+import { cachedWhisperIntegrity } from './whisperModelIntegrity';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -111,14 +112,14 @@ function usableModelBytes(filePath: string, fileName: string): number | null {
     if (typeof stat.isFile === 'function' && !stat.isFile()) return null;
     const size = stat.size;
     if (typeof size !== 'number' || size <= 0) return null;
-    if (fileName === WHISPER_DEFAULT_MODEL.fileName && size !== WHISPER_DEFAULT_MODEL.byteSize) return null;
+    if (fileName === WHISPER_DEFAULT_MODEL.fileName && cachedWhisperIntegrity(filePath) === false) return null;
     return size;
   } catch {
     return null;
   }
 }
 
-function chooseInstalledModel(dir: string): string | null {
+function chooseInstalledModel(dir: string, requireVerifiedDefault = false): string | null {
   let names: string[];
   try {
     names = fs.readdirSync(dir);
@@ -128,6 +129,8 @@ function chooseInstalledModel(dir: string): string | null {
   const usable = names.filter((name) => (
     name.startsWith('ggml-')
     && name.endsWith('.bin')
+    && (!requireVerifiedDefault || name !== WHISPER_DEFAULT_MODEL.fileName
+      || cachedWhisperIntegrity(path.join(dir, name)) === true)
     && usableModelBytes(path.join(dir, name), name) !== null
   ));
   if (usable.length === 0) return null;
@@ -141,7 +144,7 @@ function chooseInstalledModel(dir: string): string | null {
 
 /**
  * 找 whisper 模型文件，前置检查和真实转写都走这里。
- * 点名的文件尺寸合格就用它。当前默认文件缺失或大小不对时，才改用已装好的旧默认模型；
+ * 当前默认文件缺失、大小不对或校验失败时，才改用已装好的旧默认模型；
  * 其它点名找不到就返回 null，不拿目录里另一个文件顶上。
  */
 export function findWhisperModel(preferredName?: string, homeDir: string = getHomeDir()): string | null {
@@ -163,7 +166,13 @@ export function findWhisperModel(preferredName?: string, homeDir: string = getHo
 
 /** 模型目录里有没有任何 ggml-*.bin（有程序没模型同样转不了字） */
 export function hasWhisperModel(homeDir: string = getHomeDir()): boolean {
-  return findWhisperModel(undefined, homeDir) !== null;
+  return chooseInstalledModel(getWhisperModelDir(homeDir), true) !== null;
+}
+
+/** Checks the pinned digest without falling back to another installed model. */
+export function hasDefaultWhisperModel(homeDir: string = getHomeDir()): boolean {
+  const { fileName } = WHISPER_DEFAULT_MODEL;
+  return cachedWhisperIntegrity(path.join(getWhisperModelDir(homeDir), fileName)) === true;
 }
 
 /**

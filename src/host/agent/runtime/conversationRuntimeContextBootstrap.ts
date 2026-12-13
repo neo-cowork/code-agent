@@ -455,8 +455,9 @@ export async function runStartupContextAssembly(
     if (isStartupAborted(ctx)) return 'aborted';
   }
 
-  // F5: 跨会话任务恢复
-  if (!options.isSimpleTask) {
+  // F5: 跨会话任务恢复。run 显式关掉时跳过（对话里建的定时任务：来源对话只经有界只读的
+  // <source_conversation> 节选进入，不再整段读「同目录上一个会话」——它通常就是来源对话）。
+  if (!options.isSimpleTask && ctx.includeSessionRecovery !== false) {
     try {
       const recovery = await raceStartupStep(
         ctx,

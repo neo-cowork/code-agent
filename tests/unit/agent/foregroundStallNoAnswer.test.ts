@@ -7,6 +7,8 @@
 // OrchestratorPermissionIsland.requestPermission（outsideAgentTurn: true，与 mcpAppToolCall 同形）。
 // N-FIX-FOREGROUND-STALL-NOTICE-HOST-LOG：同一 emit 口还要同步落一条结构化宿主日志（sessionId / turnId /
 // level / phase / detail / idleMs），与广播逐条对得上；clear 和正常答完的轮不落。
+// idleMs 从进展落下的那一刻算（工具结果写入的那一拍、正文增量、开跑），不是轮询看到它的下一拍：
+// 日志里的空闲时长 = 提示时刻 − 进展时刻，不然会少记最多一个检查间隔。
 // ============================================================================
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
@@ -268,12 +270,16 @@ describe('前台卡住提示：工具结果后只在思考、没开始回答（F
     expect(hintAfterMs).toBeLessThanOrEqual(95_000);
     expect(frames.some((frame) => frame.detail === '等模型回响')).toBe(false);
 
-    // 宿主日志与广播同一拍、逐条对得上：idleMs 是观察器口径（工具结果落地后第一个 5s 拍记下进展，满 90s 提示）。
-    expect(stallLogCalls()).toEqual([['[AgentLoop] foreground stall notice', {
-      sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_thinking', idleMs: 90_000,
+    // 宿主日志与广播同一拍、逐条对得上。idleMs 从工具结果写入的那一拍算（故意不落在 5s 拍点上）：
+    // 按轮询拍记会少记 2655ms。
+    const stallLog = stallLogCalls();
+    process.stdout.write(`[stall-fallback] host stall log ${JSON.stringify(stallLog)}; hint.at - toolResultAt = ${hint!.at - toolResultAt}ms\n`);
+    expect(stallLog).toEqual([['[AgentLoop] foreground stall notice', {
+      sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_thinking', idleMs: 92_655,
     }]]);
-    expect(stallLogCalls()[0][1].idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS);
-    expect(stallLogCalls()[0][1].idleMs).toBeLessThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
+    expect(stallLog[0][1].idleMs).toBe(hint!.at - toolResultAt);
+    expect(stallLog[0][1].idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS);
+    expect(stallLog[0][1].idleMs).toBeLessThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
     expect(stallLogCalls().map(([, log]) => [log.level, log.phase, log.detail])).toEqual(
       frames
         .filter((frame) => frame.sessionId === sessionId && frame.level && frame.at >= toolResultAt)
@@ -303,11 +309,14 @@ describe('前台卡住提示：工具结果后只在思考、没开始回答（F
     expect(hint).toMatchObject({ level: 'hint', phase: 'model', detail: 'model_waiting' });
     expect(hint!.at - toolResultAt).toBeLessThanOrEqual(95_000);
 
-    expect(stallLogCalls()).toEqual([['[AgentLoop] foreground stall notice', {
-      sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_waiting', idleMs: 90_000,
+    const stallLog = stallLogCalls();
+    process.stdout.write(`[stall-fallback] waiting host stall log ${JSON.stringify(stallLog)}; hint.at - toolResultAt = ${hint!.at - toolResultAt}ms\n`);
+    expect(stallLog).toEqual([['[AgentLoop] foreground stall notice', {
+      sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_waiting', idleMs: 92_655,
     }]]);
-    expect(stallLogCalls()[0][1].idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS);
-    expect(stallLogCalls()[0][1].idleMs).toBeLessThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
+    expect(stallLog[0][1].idleMs).toBe(hint!.at - toolResultAt);
+    expect(stallLog[0][1].idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS);
+    expect(stallLog[0][1].idleMs).toBeLessThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
     await turn.finish();
     expect(stallLogCalls()).toHaveLength(1);
   });
@@ -326,12 +335,18 @@ describe('前台卡住提示：工具结果后只在思考、没开始回答（F
       ['hint', 'model', 'model_thinking'],
       ['escalated', 'model', 'model_thinking'],
     ]);
-    const hintLog = { sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_thinking', idleMs: 90_000 };
-    const escalatedLog = { sessionId, turnId, level: 'escalated', phase: 'model', detail: 'model_thinking', idleMs: 300_000 };
-    expect(stallLogCalls()).toEqual([
+    const hintLog = { sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_thinking', idleMs: 92_655 };
+    const escalatedLog = { sessionId, turnId, level: 'escalated', phase: 'model', detail: 'model_thinking', idleMs: 302_655 };
+    const stallLog = stallLogCalls();
+    const hintedAt = frames.find((frame) => frame.level === 'hint' && frame.sessionId === sessionId)!.at;
+    const escalatedAt = frames.find((frame) => frame.level === 'escalated' && frame.sessionId === sessionId)!.at;
+    process.stdout.write(`[stall-escalated] host stall log ${JSON.stringify(stallLog)}; hint.at - toolResultAt = ${hintedAt - toolResultAt}ms; escalated.at - toolResultAt = ${escalatedAt - toolResultAt}ms\n`);
+    expect(stallLog).toEqual([
       ['[AgentLoop] foreground stall notice', hintLog],
       ['[AgentLoop] foreground stall notice', escalatedLog],
     ]);
+    expect(hintLog.idleMs).toBe(hintedAt - toolResultAt);
+    expect(escalatedLog.idleMs).toBe(escalatedAt - toolResultAt);
     expect(escalatedLog.idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.ESCALATE_MS);
     expect(escalatedLog.idleMs).toBeLessThan(FOREGROUND_STALL_TIMEOUTS.ESCALATE_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
     expect(escalatedLog.idleMs).toBeGreaterThan(hintLog.idleMs);
@@ -350,14 +365,67 @@ describe('前台卡住提示：工具结果后只在思考、没开始回答（F
     const toolCallAt = Date.now();
 
     await advance(130_000);
-    expect(firstHintAfter(sessionId, toolCallAt)).toMatchObject({
+    const hint = firstHintAfter(sessionId, toolCallAt);
+    const stallLog = stallLogCalls();
+    process.stdout.write(`[stall-tool] tool call landed at +${toolCallAt}ms; hint at +${hint ? hint.at - toolCallAt : null}ms; host stall log ${JSON.stringify(stallLog)}\n`);
+    expect(hint).toMatchObject({
       sessionId, level: 'hint', phase: 'tool', detail: 'mcp__clock__get-time',
     });
-    expect(stallLogCalls()).toEqual([['[AgentLoop] foreground stall notice', {
-      sessionId, turnId, level: 'hint', phase: 'tool', detail: 'mcp__clock__get-time', idleMs: 125_000,
+    expect(stallLog).toEqual([['[AgentLoop] foreground stall notice', {
+      sessionId, turnId, level: 'hint', phase: 'tool', detail: 'mcp__clock__get-time', idleMs: 122_000,
     }]]);
-    expect(stallLogCalls()[0][1].idleMs).toBeGreaterThan(WORKFLOW_STALL_THRESHOLDS.N_SOFT_MS);
+    // idleMs 从工具调用消息落地的那一拍算（+3000ms），不是看到它的第一个 5s 拍。
+    expect(stallLog[0][1].idleMs).toBe(hint!.at - toolCallAt);
+    expect(stallLog[0][1].idleMs).toBeGreaterThan(WORKFLOW_STALL_THRESHOLDS.N_SOFT_MS);
     await turn.finish();
+  });
+
+  it('no tool step before the stall → idleMs counts from the run start; the boot clear tick is not progress', async () => {
+    const sessionId = 'session-stall-first-answer';
+    const turnId = 'turn-stall-first-answer';
+    const turn = await startTurn(sessionId, turnId);
+    const runStartedAt = Date.now();
+
+    await streamReasoningOnly(turn, runStartedAt, 100_000);
+    const hint = firstHintAfter(sessionId, runStartedAt);
+    const stallLog = stallLogCalls();
+    process.stdout.write(`[stall-first-answer] hint ${JSON.stringify(hint)} at +${hint ? hint.at - runStartedAt : null}ms after run start; host stall log ${JSON.stringify(stallLog)}\n`);
+    expect(hint).toMatchObject({ sessionId, level: 'hint', phase: 'model', detail: 'model_thinking' });
+    expect(hint!.at - runStartedAt).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS);
+    expect(hint!.at - runStartedAt).toBeLessThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
+    expect(stallLog).toEqual([['[AgentLoop] foreground stall notice', {
+      sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_thinking', idleMs: 90_000,
+    }]]);
+    // 头一拍（开跑后 5s）的 clear 只是清掉上一轮的提示；用户发消息那一刻才是起点，不能少记一个检查间隔。
+    expect(stallLog[0][1].idleMs).toBe(hint!.at - runStartedAt);
+
+    await turn.finish();
+    expect(stallLogCalls()).toHaveLength(1);
+  });
+
+  it('a content delta restarts the idle clock at the delta itself, not at the check tick that sees it', async () => {
+    const sessionId = 'session-stall-mid-answer';
+    const turnId = 'turn-stall-mid-answer';
+    const turn = await startTurn(sessionId, turnId);
+    await reachToolResult(turn);
+    await advance(1_234);
+    const contentAt = Date.now();
+    turn.content('The server time is 14:00 UTC,');
+    await advance(100_000);
+
+    const hint = firstHintAfter(sessionId, contentAt);
+    const stallLog = stallLogCalls();
+    process.stdout.write(`[stall-mid-answer] content delta at +${contentAt}ms; hint ${JSON.stringify(hint)} at +${hint ? hint.at - contentAt : null}ms after the delta; host stall log ${JSON.stringify(stallLog)}\n`);
+    expect(hint).toMatchObject({ sessionId, level: 'hint', phase: 'model', detail: 'model_waiting' });
+    expect(stallLog).toEqual([['[AgentLoop] foreground stall notice', {
+      sessionId, turnId, level: 'hint', phase: 'model', detail: 'model_waiting', idleMs: 91_421,
+    }]]);
+    expect(stallLog[0][1].idleMs).toBe(hint!.at - contentAt);
+    expect(stallLog[0][1].idleMs).toBeGreaterThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS);
+    expect(stallLog[0][1].idleMs).toBeLessThanOrEqual(FOREGROUND_STALL_TIMEOUTS.MODEL_HINT_MS + FOREGROUND_STALL_TIMEOUTS.CHECK_INTERVAL_MS);
+
+    await turn.finish();
+    expect(stallLogCalls()).toHaveLength(1);
   });
 
   it('a turn that answers normally before MODEL_HINT_MS → zero stall snapshot logs and no notice frame', async () => {

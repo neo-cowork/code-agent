@@ -63,6 +63,7 @@ const NON_RETRYABLE_PATTERNS = [
 
 /** 瞬态错误匹配模式（检查 message + code） */
 const TRANSIENT_PATTERNS = [
+  'stream ended before message_stop',
   'socket hang up',
   'ECONNRESET',
   'ECONNREFUSED',

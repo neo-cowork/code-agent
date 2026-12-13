@@ -230,7 +230,10 @@ export function ToolCallDisplay({
   );
 
   const resolveToolCallTerminalState = useToolCallTerminalResolver(sessionId, [{ toolCall, agentId }]);
-  const terminal = resolveToolCallTerminalState(toolCall, interruptionReason, agentId, sessionLive, delegationPresentation?.state);
+  // Pending delivery is a receipt snapshot, not live delegated work.
+  const state = delegationPresentation?.state;
+  const terminal = resolveToolCallTerminalState(toolCall, interruptionReason, agentId, sessionLive,
+    state === 'queued' || state === 'awaitingStart' ? undefined : state);
   // A receipt row renders its own outcome text, so its icon follows the receipt (even past a recovered result).
   const derivedStatus: ToolStatus = statusOverride ?? (receipt && !awaitingApproval
     ? receipt.status === 'failed' ? 'error' : 'success'

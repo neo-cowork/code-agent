@@ -121,7 +121,7 @@ describe('PermissionCard quiet face', () => {
     const face = screen.getByTestId('permission-card-face');
     expect(within(face).getByText(/允许.*？/)).toBeTruthy();
     expect(within(face).getByTestId('user-request-quote').textContent).toContain('Save the contract key points');
-    expect(within(face).getAllByRole('button').map((button) => button.textContent)).toEqual(['允许', '暂不']);
+    expect(within(face).getAllByRole('button').map((button) => button.textContent)).toEqual(['允许', '不允许']);
     expect(card.textContent).not.toMatch(/cat contract|危险|沙箱|sandbox|工作区外|y\/n/);
     expect(card.querySelector('kbd')).toBeNull();
     const toggle = screen.getByRole('button', { name: '更多选项与详情' });
@@ -194,7 +194,7 @@ describe('PermissionCard quiet face', () => {
     renderRequest(externalWrite);
     expect(screen.getByText('允许写入 report.md（工作区外）？')).toBeTruthy();
     expect(screen.getByTestId('permission-consequence').textContent).toContain('工作区外');
-    const reject = screen.getByRole('button', { name: '暂不' });
+    const reject = screen.getByRole('button', { name: '不允许' });
     expect(reject.className).toContain('from-primary-800');
     expect(screen.getByRole('button', { name: '允许' }).className).toContain('border-red-500/50');
     expect(document.activeElement).toBe(reject);
@@ -230,7 +230,7 @@ describe('PermissionCard quiet face', () => {
     expect(screen.getByTestId('permission-consequence').textContent).toBe('将永久删除 /workspace/dist（约 312 个文件），不进回收站。');
     expect(screen.getByText('危险')).toBeTruthy();
     expect(screen.getByTestId('permission-card').innerHTML).toContain('rm -rf ./dist');
-    expect(screen.getByRole('button', { name: '暂不' }).className).toContain('from-primary-800');
+    expect(screen.getByRole('button', { name: '不允许' }).className).toContain('from-primary-800');
     expect(screen.getByRole('button', { name: '允许' }).className).toContain('border-red-500/50');
     expect(screen.getByTestId('permission-card').firstElementChild?.className).toContain('border-red-500');
     fireEvent.keyDown(window, { key: 'Enter' });

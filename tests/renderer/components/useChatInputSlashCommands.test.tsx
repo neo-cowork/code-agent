@@ -27,7 +27,13 @@ vi.mock('../../../src/renderer/stores/composerStore', () => ({
     { getState: () => composerState },
   ),
 }));
-vi.mock('../../../src/renderer/stores/appStore', () => ({ useAppStore: () => vi.fn() }));
+const appActions = vi.hoisted(() => ({ openCapabilitySettingsTarget: vi.fn() }));
+const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
+vi.mock('../../../src/renderer/stores/appStore', () => ({
+  useAppStore: Object.assign(() => appActions.openCapabilitySettingsTarget, {
+    getState: () => ({ language: i18nState.language }),
+  }),
+}));
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
   useSessionStore: Object.assign(
     (selector: (state: typeof sessionState) => unknown) => selector(sessionState),
@@ -42,26 +48,38 @@ vi.mock('../../../src/renderer/stores/skillStore', () => ({
 }));
 vi.mock('../../../src/renderer/hooks/useToast', () => ({ toast: { error: vi.fn(), warning: vi.fn() } }));
 vi.mock('../../../src/renderer/utils/startCreateRoleChat', () => ({ startCreateRoleChat: vi.fn() }));
-vi.mock('../../../src/renderer/hooks/useI18n', () => ({
-  useI18n: () => ({
-    t: {
-      sidebar: { newSessionTitle: '新会话' },
-      slashSelect: {
-        mountSkillNoSession: '挂载 Skill 失败：无法创建会话',
-        mountSkillFailedPrefix: '挂载 Skill 失败：',
-      },
+vi.mock('../../../src/renderer/hooks/useI18n', async () => {
+  const { zh: zhText } = await import('../../../src/renderer/i18n/zh');
+  const { en: enText } = await import('../../../src/renderer/i18n/en');
+  return {
+    useI18n: () => {
+      const real = i18nState.language === 'en' ? enText : zhText;
+      return {
+        language: i18nState.language,
+        t: {
+          sidebar: { newSessionTitle: '新会话' },
+          slashSelect: {
+            mountSkillNoSession: '挂载 Skill 失败：无法创建会话',
+            mountSkillFailedPrefix: '挂载 Skill 失败：',
+            connectMcpFirstPrefix: real.slashSelect.connectMcpFirstPrefix,
+          },
+          settings: real.settings,
+        },
+      };
     },
-  }),
-}));
+  };
+});
 
 import { useChatInputSlashCommands } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSlashCommands';
 import { toast } from '../../../src/renderer/hooks/useToast';
 import {
   createCommandCandidate,
+  createPromptCandidate,
   removeTrailingSlashToken,
 } from '../../../src/renderer/components/features/chat/ChatInput/slashPickerModel';
 import type { SlashCommand } from '../../../src/renderer/components/features/chat/ChatInput/SlashCommandPopover';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { buildWorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
 
 // insertInlineChip 的测试替身：编辑器侧「触发词原位变 chip」在这里等价于摘掉尾 token
 // （chip 挂载点 / 内联位置的验证在 chatInput.inlineChips.test.tsx）。
@@ -176,6 +194,44 @@ describe('useChatInputSlashCommands', () => {
     expect(newCommand.action).toHaveBeenCalledTimes(1);
   });
 
+  // ---- 文件式 prompt 命令（.code-agent/commands/<name>.md）：选中 = 把 /命令 填进输入框 ----
+  it('无模板参数的文件式命令选中后填入输入框并挂起待发送命令，不直接执行', () => {
+    let inputValue = '/week';
+    const setValue = vi.fn((next: string | ((previous: string) => string)) => {
+      inputValue = typeof next === 'function' ? next(inputValue) : next;
+    });
+    const focusComposer = vi.fn();
+    const setPendingPromptCommand = vi.fn();
+    const { result } = renderHook(() => useChatInputSlashCommands({
+      ...makeParams(inputValue, setValue),
+      focusComposer,
+      setPendingPromptCommand,
+    }));
+
+    const promptCommand: SlashCommand = {
+      ...createPromptCandidate(
+        { name: 'weekly-recap', description: '根据本周交接笔记写一份回顾', source: 'file', scope: 'project', hints: [] },
+        zh.slashCommands.picker,
+      ),
+      icon: null,
+      action: vi.fn(),
+    };
+    act(() => {
+      result.current.handleSlashCommandSelect(promptCommand);
+    });
+
+    expect(promptCommand.effectLabel).toBe('填入输入框');
+    expect(inputValue).toBe('/weekly-recap ');
+    expect(setPendingPromptCommand).toHaveBeenCalledWith({
+      name: 'weekly-recap',
+      source: 'file',
+      hints: [],
+      via: 'slash_picker',
+    });
+    expect(focusComposer).toHaveBeenCalledTimes(1);
+    expect(promptCommand.action).not.toHaveBeenCalled();
+  });
+
   // ---- deferMountUntilSend（sessionless 协作空间页）：选中未挂载 skill 不抢先建会话 ----
   it('deferMountUntilSend：未挂载 skill 只记当轮选择（chip + selectedSkillIds），不建会话、不挂载、文本不动', async () => {
     composerState.selectedSkillIds = [];
@@ -276,5 +332,32 @@ describe('useChatInputSlashCommands', () => {
     expect(selected).toBe(false);
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith('挂载 Skill 失败：无法创建会话');
     expect(composerState.selectedSkillIds).toEqual([]);
+  });
+
+  it.each([
+    { language: 'zh', id: 'code-index', selected: false, status: 'disconnected', prompt: '请先连接：代码索引' },
+    { language: 'en', id: 'code-index', selected: false, status: 'disconnected', prompt: 'Connect this service first: Code index' },
+    { language: 'en', id: 'github', selected: false, status: 'disconnected', prompt: 'Connect this service first: GitHub' },
+    { language: 'zh', id: 'github', selected: true, status: 'error', prompt: 'GitHub 当前出错，本轮不会调用。' },
+  ] as const)('$language: picking $id that cannot be used yet names it like its card and opens Connectors on it', ({ language, id, selected, status, prompt }) => {
+    i18nState.language = language;
+    vi.mocked(toast.warning).mockClear();
+    appActions.openCapabilitySettingsTarget.mockClear();
+    const item = buildWorkbenchMcpRegistryItem({
+      kind: 'mcp', id, label: id, selected, enabled: true, status, transport: 'stdio', toolCount: 0, resourceCount: 0,
+    });
+    const { result } = renderHook(() => useChatInputSlashCommands(makeParams('/' + id, vi.fn())));
+    try {
+      act(() => result.current.selectWorkbenchCapabilityForCurrentTurn(item));
+    } finally {
+      i18nState.language = 'zh';
+    }
+
+    expect(vi.mocked(toast.warning)).toHaveBeenCalledWith(prompt);
+    const shown = vi.mocked(toast.warning).mock.calls[0][0] as string;
+    expect(shown).not.toMatch(/MCP/);
+    expect(shown).not.toContain(id);
+    expect(appActions.openCapabilitySettingsTarget).toHaveBeenCalledWith({ kind: 'mcp', id });
+    expect(composerState.setSelectedMcpServerIds).not.toHaveBeenCalled();
   });
 });

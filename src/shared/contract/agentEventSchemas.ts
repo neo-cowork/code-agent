@@ -789,6 +789,7 @@ const StreamReconnectingEventSchema = event('stream_reconnecting', z.object({
   segment: z.enum(['b1', 'b2']),
 }));
 const DoomLoopHandbackEventSchema = event('doom_loop_handback', z.object({
+  reason: z.literal('observation_stall').optional(),
   sessionId: z.string(),
 }));
 

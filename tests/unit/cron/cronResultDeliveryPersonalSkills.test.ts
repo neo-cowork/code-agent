@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CRON_MAIL_SYNC_FAILED_NOTICE_EN } from '../../../src/host/cron/cronAgentPrompt';
 import { withCronMailSyncPushNotice } from '../../../src/host/cron/cronMailSyncGate';
 import { deliverCronResultToChannel } from '../../../src/host/cron/cronResultDelivery';
+import { sourceChatUnavailableNoticeFor, withCronSourceChatUnavailablePushNotice } from '../../../src/host/cron/cronSourceChatContext';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 
 const { sendMessage } = vi.hoisted(() => ({ sendMessage: vi.fn() }));
@@ -71,6 +72,21 @@ describe('cron result delivery with personal skills', () => {
     const pushText = withCronMailSyncPushNotice(result, { prompt, allowedPersonalSkillIds: ['wechat-local-query'] });
     await expect(deliver(pushText, prompt)).resolves.toMatchObject({ delivered: true, pushedBody: expected });
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith('account-1', 'oc_test', expected);
+  });
+
+  it('preserves both warnings and only the digest when the source chat is unavailable', async () => {
+    const action = { prompt: 'Summarize my WeChat messages.', allowedPersonalSkillIds: ['wechat-local-query'] };
+    const mailText = withCronMailSyncPushNotice(`${plainBody}\n${summary}`, action);
+    await deliver(withCronSourceChatUnavailablePushNotice(mailText, action));
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith('account-1', 'oc_test',
+      `${sourceChatUnavailableNoticeFor(action.prompt)}\n\n${CRON_MAIL_SYNC_FAILED_NOTICE_EN}\n\n${digest}`);
+  });
+
+  it('never promotes untagged prose to a digest when the source chat is unavailable', async () => {
+    const action = { prompt: 'Summarize my WeChat messages.', allowedPersonalSkillIds: ['wechat-local-query'] };
+    await deliver(withCronSourceChatUnavailablePushNotice(plainBody, action));
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith('account-1', 'oc_test',
+      'The task has finished. Open Agent Neo to view the item summary.');
   });
 
   it('sends the notice if both tags contain only blockquotes or metadata', async () => {

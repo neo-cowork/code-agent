@@ -4,6 +4,7 @@
 
 import type { Tool, ToolContext, ToolExecutionResult } from '../types';
 import {
+  extractHtmlTitle,
   smartHtmlToText,
   smartTruncate,
   buildExtractionPrompt,
@@ -182,6 +183,7 @@ Notes:
       const effectiveUrl = result.finalUrl;
       const contentType = result.contentType;
       let content: string;
+      let titleLine = '';
 
       // Cross-domain redirect: warn and disable trusted docs fast path
       if (result.crossDomainRedirect) {
@@ -223,6 +225,8 @@ Notes:
         }
       } else {
         // ── HTML path ──
+        const htmlTitle = extractHtmlTitle(result.content);
+        titleLine = `Title: ${htmlTitle ?? '(none)'}\n`;
         content = smartHtmlToText(result.content, effectiveUrl);
         content = await extractOrTruncate(content, prompt, maxChars, context);
       }
@@ -231,6 +235,7 @@ Notes:
       return {
         success: true,
         output: `Fetched content from: ${effectiveUrl}${cacheNote}\n` +
+          titleLine +
           `Prompt: ${prompt}\n\n` +
           `Content:\n${content}`,
       };

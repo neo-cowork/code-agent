@@ -102,7 +102,7 @@ export async function pickCapacitySwap(config: Pick<ModelConfig, 'provider' | 'm
     const providerConfig = getConfigService().getSettings().models?.providers?.[config.provider];
     if (config.adaptive !== true && providerConfig?.capacityAutoSwitch !== true) return null;
     const source = sourceFor(config.provider, resolveCapacityBaseUrl(config.baseUrl, providerConfig?.baseUrl));
-    if (!source || !source.eligible(config.model)) return null;
+    if (!source?.eligible(config.model)) return null;
     const current = await source.read(config.model);
     if (!current?.full) return null;
 

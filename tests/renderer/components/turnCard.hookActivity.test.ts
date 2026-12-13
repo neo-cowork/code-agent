@@ -96,7 +96,7 @@ describe('TurnCard hook activity', () => {
             timestamp: 120,
             tone: 'success',
             hookActivity: {
-              summary: '2 个时机 · 2 个 hook',
+              summary: '2 个阶段 · 2 次检查',
               items: [
                 {
                   timestamp: 110,
@@ -133,8 +133,8 @@ describe('TurnCard hook activity', () => {
 
     const html = renderToStaticMarkup(React.createElement(TurnCard, { turn }));
 
-    expect(html).toContain('Hooks');
-    expect(html).toContain('2 个时机 · 2 个 hook');
+    expect(html).toContain('自动规则');
+    expect(html).toContain('2 个阶段 · 2 次检查');
     expect(html).not.toContain('注入人格');
     expect(html).not.toContain('记忆索引');
     expect(html).toContain('aria-expanded="false"');

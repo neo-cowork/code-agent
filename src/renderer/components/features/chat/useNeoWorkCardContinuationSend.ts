@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { useCallback } from 'react';
+import { workCardFileReason } from '@shared/neoTag/fileOutput';
 import type { ConversationEnvelope } from '@shared/contract/conversationEnvelope';
 import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
@@ -98,8 +99,10 @@ export function useNeoWorkCardContinuationSend(send: SendEnvelopeFn): SendEnvelo
       }
       return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      const reason = workCardFileReason(message);
+      toast.error(reason ? t.neoTopics[reason] : message);
       return false;
     }
-  }, [send, t.neoContinuation.attachmentsUnsupported, t.neoContinuation.referencesUnsupported, t.neoContinuation.selectionsUnsupported]);
+  }, [send, t.neoContinuation.attachmentsUnsupported, t.neoContinuation.referencesUnsupported, t.neoContinuation.selectionsUnsupported, t.neoTopics]);
 }

@@ -104,6 +104,20 @@ describe('soul.ipc dispatch 特征：profile 读写', () => {
     expect(h.fs.unlinkSync).toHaveBeenCalledWith(PROJ_PROFILE);
     expect(h.loadSoul).toHaveBeenLastCalledWith('/w');
   });
+
+  it('getDefault 按 locale 返回中文默认起改基线或内置英文 IDENTITY', async () => {
+    const zhRes = await call('getDefault', { locale: 'zh' });
+    expect(zhRes.success).toBe(true);
+    const zhContent = (zhRes as { success: true; data: { content: string } }).data.content;
+    expect(zhContent).toContain('Agent Neo');
+    expect(zhContent).toContain('数字同事');
+    expect(zhContent.replaceAll('Agent Neo', '')).not.toMatch(/\b(?:AI coworker|You are|Agent)\b/i);
+
+    expect(await call('getDefault', { locale: 'en' })).toEqual({
+      success: true,
+      data: { content: 'BUILTIN-IDENTITY' },
+    });
+  });
 });
 
 describe('soul.ipc dispatch 特征：兜底', () => {

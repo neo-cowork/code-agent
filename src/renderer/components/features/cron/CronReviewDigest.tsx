@@ -10,6 +10,9 @@ import type { CronStoredArtifact } from '@shared/cronArtifactPath';
 import { readCronDigestReason } from '@shared/cronRunDigest';
 import { useI18n } from '../../../hooks/useI18n';
 import { GhostButton } from '../../primitives';
+import { useReviewExecution, type ReviewRun } from './useReviewExecution';
+import { CronRecordedActions } from './CronRecordedActions';
+import { useCronRecordedActions } from './useCronRecordedActions';
 import { CronArtifactRows } from './CronArtifactRows';
 import { interpolatePlural } from '../../../i18n/interpolate';
 
@@ -28,12 +31,16 @@ function storedArtifacts(digest: ReviewDigest): CronStoredArtifact[] {
 export const CronReviewDigest: React.FC<{
   digest: ReviewDigest;
   trailing?: React.ReactNode;
-}> = ({ digest, trailing }) => {
+  run?: ReviewRun;
+}> = ({ digest, trailing, run }) => {
   const { t } = useI18n();
   const cc = t.cronCenter;
   const artifacts = storedArtifacts(digest);
+  const { execution, loading } = useReviewExecution(run);
+  const recorded = useCronRecordedActions(execution ?? undefined, execution?.status);
   // Records persisted by earlier builds still carry machine lines (urgency header, outcome marker).
-  const summary = readCronDigestReason({ summary: digest.summaryText ?? digest.summaryLine });
+  const summary = recorded.disposition ?? (loading || recorded.loading
+    ? undefined : readCronDigestReason({ summary: digest.summaryText ?? digest.summaryLine }));
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const label = interpolatePlural(cc.inboxDigestArtifacts, digest.artifactCount);
@@ -58,7 +65,11 @@ export const CronReviewDigest: React.FC<{
         )}
         {summary && (
           <div className="min-w-0 flex-1">
-            <p data-testid="automation-review-summary" className={`whitespace-pre-wrap break-words ${summaryOpen ? '' : 'line-clamp-2'}`}>· {summary}</p>
+            <div data-testid="automation-review-summary" className={`whitespace-pre-wrap break-words ${summaryOpen ? '' : 'line-clamp-2'}`}>
+              {summaryOpen && recorded.disposition
+                ? <CronRecordedActions rows={recorded.rows} disposition={recorded.disposition} />
+                : <>· {summary}</>}
+            </div>
             <GhostButton
               type="button"
               size="sm"
