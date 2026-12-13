@@ -959,7 +959,7 @@ describe('workbenchQuickActions', () => {
       completedAt: 3,
     })).toEqual({
       tone: 'info',
-      message: '已退出该服务器的 OAuth 授权；下次调用前需要重新授权。',
+      message: '已退出授权，下次使用这项服务前需要重新连接账号。',
     });
   });
 });
