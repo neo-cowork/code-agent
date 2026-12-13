@@ -106,7 +106,7 @@ import { formatChannelSessionSource } from './features/chat/chatViewSessionSourc
 import { submitSteerEnvelope } from './features/chat/chatViewSteer';
 import { useChatGlobalFileDrop } from './features/chat/useChatGlobalFileDrop';
 import { useChatGlobalDragState } from './features/chat/useChatGlobalDragState';
-import { applyStreamingMessageDeltasToProjection } from '../utils/streamingProjectionOverlay';
+import { projectContinuedChat } from '../utils/continuedListProjection';
 import { getStreamRecoveryTurnEnd, isStreamRecoveryMessage } from '../utils/streamRecoveryMessage';
 import { deriveStreamInterruptionDecision } from '../utils/streamInterruptionDecision';
 import {
@@ -545,7 +545,7 @@ export const ChatView: React.FC = () => {
   );
   const projection = React.useMemo(
     () => applyVoicePartialsToProjection(
-      applyStreamingMessageDeltasToProjection(clarityProjection, messages, streamingMessageEntries),
+      projectContinuedChat(clarityProjection, messages, streamingMessageEntries),
       {
         live: voiceCallPhase === 'live' && voiceCallSessionId === currentSessionId,
         user: voicePartialUser,

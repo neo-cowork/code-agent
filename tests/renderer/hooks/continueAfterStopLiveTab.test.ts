@@ -13,6 +13,7 @@ import type { AgentEffectsProps } from '../../../src/renderer/hooks/agent/useAge
 import { useConversationStreamEffects } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
 import { useSessionLifecycleEffects } from '../../../src/renderer/hooks/agent/effects/useSessionLifecycleEffects';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { projectContinuedChat } from '../../../src/renderer/utils/continuedListProjection';
 import { applyStreamingMessageDeltasToProjection } from '../../../src/renderer/utils/streamingProjectionOverlay';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
@@ -571,5 +572,83 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
     });
 
     expect(visibleAssistantTexts(useSessionStore.getState().messages, true)).toEqual([RERUN_CHUNK_1]);
+  });
+
+  it('keeps all twelve parked items through replay, including the first 1. delta and accumulator flush', () => {
+    mountProductionStreamEffects();
+    // CDP content frames 1868 onward, shortened after catch-up. Stop split the number 13.
+    const chunks = [
+      '\n\n1.',
+      " Confirm the current month's book title, author, and edition so every member reads the same text and page numbers align during discussion.\n",
+      '2.',
+      ' Set a realistic reading schedule with weekly chapter targets and share it two weeks early so busy members can plan ahead.\n3.',
+      ' Poll members on meeting date and time using a shared availability tool, then lock the date and send a calendar invite.\n4.',
+      ' Choose a rotating host or confirm the venue, making sure parking, transit access, and restroom availability work for everyone attending.\n5.',
+      ' Check the venue for noise, lighting, and seating capacity, and arrange chairs in a circle so every voice carries clearly.\n6.',
+      ' Ask members to RSVP with headcount so you can plan seating, snacks, and printed handouts for the right number of people.',
+      '\n7. Send a reminder message three days before, including address, time, doorbell or entry instructions, and the exact chapter range covered.\n8. Follow up with quieter members personally, since a private nudge often turns someone who reads but never speaks into an active participant.\n9. Draft ten to fifteen open-ended discussion questions and email them in advance so members can annotate their books with thoughts.\n',
+      '10.',
+      ' Include at least one question about craft, such as point of view, structure, or prose style, alongside plot and character prompts.\n11.',
+      " Add a question connecting the book to members' own lives, because personal stories make the conversation memorable and welcoming to newcomers.\n12.",
+      ' Prepare background context on the author and the era the book was written, ready to share when the group gets curious.\n',
+      '13.',
+      ' Plan the opening five minutes with a brief welcome, housekeeping notes, and a quick round of one-word reactions to the book.\n14.',
+      ' Decide on a facilitator for the evening and share the role in advance, so the conversation never stalls in awkward silence.\n15.',
+    ];
+    const stopped = chunks.slice(0, 13).join('') + '1';
+    const final = chunks.join('');
+    const partial = { ...DB_STOPPED_PARTIAL, content: stopped + '\n\n[cancelled]' };
+    const reply = { ...DB_FINAL_REPLY, content: final, contentParts: [{ type: 'text' as const, text: final }] };
+    function displayed(messages: Message[], live: boolean) {
+      const projection = projectContinuedChat(projectTurns(messages, SESSION_ID, live), messages,
+        live ? useStreamingMessageAccumulatorStore.getState().entries : {});
+      return projection.turns.flatMap(turn => turn.nodes)
+        .filter(node => node.type === 'assistant_text' && node.content.trim())
+        .map(node => node.content.trim());
+    }
+    function delta(turnId: string, text: string, deltaSeq: number) {
+      emitAgentEvent({ type: 'message_delta', data: {
+        role: 'assistant', path: 'content', op: 'append', text, turnId, messageId: turnId, deltaSeq,
+      } });
+    }
+    emitAgentEvent({ type: 'turn_start', data: { turnId: STOPPED_TURN_ID, iteration: 1 } });
+    delta(STOPPED_TURN_ID, stopped, 1);
+    emitAgentEvent({ type: 'message', data: partial });
+    emitAgentEvent({ type: 'agent_cancelled', data: { reason: 'user' } });
+    emitStreamEnd();
+    expect(displayed(useSessionStore.getState().messages, false)).toEqual([stopped.trim()]);
+    // The silent session load adopts the persisted stop id (covered above).
+    useSessionStore.setState({ messages: [SOURCE_USER_MESSAGE, partial] });
+    emitAgentEvent({ type: 'routing_resolved', data: { mode: 'auto', agentId: 'default' } });
+    emitAgentEvent({ type: 'turn_start', data: { turnId: RERUN_TURN_ID, iteration: 1 } });
+    let replay = '';
+    for (const [index, chunk] of chunks.entries()) {
+      delta(RERUN_TURN_ID, chunk, 1868 + index);
+      replay += chunk;
+      const expected = replay.length < stopped.length ? stopped : replay;
+      expect(displayed(useSessionStore.getState().messages, true)).toEqual([expected.trim()]);
+      act(flushAccumulatorToStore);
+      expect(displayed(useSessionStore.getState().messages, true)).toEqual([expected.trim()]);
+    }
+    emitAgentEvent({ type: 'message', data: reply });
+    emitAgentEvent({ type: 'turn_end', data: { turnId: RERUN_TURN_ID } });
+    emitAgentEvent({ type: 'agent_complete', data: null });
+    const live = useSessionStore.getState().messages;
+    const reloaded = [SOURCE_USER_MESSAGE, partial, reply];
+    expect(comparableMessages(live)).toEqual(comparableMessages(reloaded));
+    expect(displayed(live, false)).toEqual([final.trim()]);
+    expect(displayed(live, false)).toEqual(displayed(reloaded, false));
+  });
+
+  it('retains changed wording at replayed ordinals but never crosses a new prompt', () => {
+    const messages = [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL, DB_FINAL_REPLY];
+    const projection = projectContinuedChat(projectTurns(messages, SESSION_ID, false), messages, {});
+    const answer = projection.turns[0].nodes.filter(node => node.type === 'assistant_text');
+    expect(answer).toHaveLength(1);
+    expect(answer[0].messageId).toBe(FINAL_MSG_ID);
+    expect(answer[0].content).toBe([STOPPED_ITEMS, ...FULL_RERUN_CONTENT.split('\n').slice(9)].join('\n'));
+    const separate = [...messages.slice(0, 2), { ...SOURCE_USER_MESSAGE, id: 'new' }, DB_FINAL_REPLY];
+    const base = projectTurns(separate, SESSION_ID, false);
+    expect(projectContinuedChat(base, separate, {})).toBe(base);
   });
 });
