@@ -65,10 +65,19 @@ export const InputAddMenu: React.FC<Props> = ({
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!open || !submenu || !submenuOverlay || !menu) return;
-    const measure = () => setDockHeight(Math.max(0, Math.floor(menu.getBoundingClientRect().top) - 8));
+    // 聊天区上方还有标题和提示条，overflow 祖先会裁掉视口内的搜索框。
+    const clips: HTMLElement[] = [];
+    for (let el = menu.parentElement; el; el = el.parentElement) {
+      if (/^(hidden|clip|auto|scroll)$/.test(getComputedStyle(el).overflowY)) clips.push(el);
+    }
+    const measure = () => {
+      const top = Math.max(0, ...clips.map((el) => el.getBoundingClientRect().top + el.clientTop));
+      setDockHeight(Math.max(0, Math.floor(menu.getBoundingClientRect().top - top) - 8));
+    };
     measure();
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
     observer?.observe(menu);
+    clips.forEach((el) => observer?.observe(el));
     window.addEventListener('resize', measure);
     return () => {
       observer?.disconnect();

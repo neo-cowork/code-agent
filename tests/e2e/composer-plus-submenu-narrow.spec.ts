@@ -271,6 +271,7 @@ const uploadButton = (page: Page) =>
 async function checkDock(page: Page, kind: string) {
   const panel = await dwell(page, kind);
   const box = await settledBox(panel, kind);
+  await expect(panel.getByRole('textbox', { name: SEARCH_NAME })).toBeInViewport({ ratio: 1 });
   const menu = menuLoc(page);
   await expect(uploadButton(page)).toBeInViewport();
   const actions = await menu.locator(':scope > [data-testid="input-add-memory-row"], :scope > button')
