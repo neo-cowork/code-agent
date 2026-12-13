@@ -651,4 +651,19 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
     const base = projectTurns(separate, SESSION_ID, false);
     expect(projectContinuedChat(base, separate, {})).toBe(base);
   });
+
+  it('does not show a buffered replay item below the retained list when a timeline follows the draft', () => {
+    const draft = { ...DB_FINAL_REPLY, content: '1. Read the book.\n2.', contentParts: undefined };
+    const messages = [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL, draft];
+    const base = projectTurns(messages, SESSION_ID, true);
+    base.turns[0].nodes.push({ type: 'turn_timeline', id: 'timeline', content: '', timestamp: 4100 });
+    const result = projectContinuedChat(base, messages, {
+      [draft.id]: { contentDelta: ' Prepare notes.\n3. Bring copies.', reasoningDelta: '', updatedAt: 4101 },
+    });
+    const texts = result.turns[0].nodes.filter(node => node.type === 'assistant_text');
+    expect(texts.map(node => node.content)).toEqual([STOPPED_ITEMS]);
+    expect(texts[0].id).toBe(`${PARTIAL_MSG_ID}-text`);
+    expect(texts[0].messageId).toBe(draft.id);
+    expect(result.turns[0].nodes.at(-1)?.id).toBe('timeline');
+  });
 });

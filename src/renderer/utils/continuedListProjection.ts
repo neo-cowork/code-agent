@@ -35,11 +35,18 @@ export function projectContinuedChat(
   let changed = false;
   const turns = projection.turns.map((turn) => {
     let updated = false;
+    const consumed = new Set<string>();
     const nodes = turn.nodes.map((node) => {
       const previous = prefixes.get(node.id);
-      if (!previous || node.type !== 'assistant_text' || !node.content.trim()) return node;
-      const content = continueList(previous.text, node.content);
-      if (content === node.content) return node;
+      if (!previous || node.type !== 'assistant_text') return node;
+      // A timeline node after the answer makes the accumulator put the newest
+      // delta in a separate tail. Match the whole replay before rendering it.
+      const tail = turn.nodes.find(candidate => candidate.id === `${previous.messageId}-content-live`);
+      const incoming = node.content + (tail?.content ?? '');
+      if (!incoming.trim()) return node;
+      const content = continueList(previous.text, incoming);
+      if (content === incoming) return node;
+      if (tail) consumed.add(tail.id);
       updated = true;
       // Reuse the parked bubble, not the empty reasoning node: its typewriter
       // would otherwise animate the replay from zero. Actions target the rerun.
@@ -47,7 +54,7 @@ export function projectContinuedChat(
     });
     if (!updated) return turn;
     changed = true;
-    return { ...turn, nodes };
+    return { ...turn, nodes: nodes.filter(node => !consumed.has(node.id)) };
   });
   return changed ? { ...projection, turns } : projection;
 }
