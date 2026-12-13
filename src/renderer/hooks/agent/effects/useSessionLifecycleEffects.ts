@@ -251,7 +251,7 @@ export const useSessionLifecycleEffects = ({
             const backgroundStillLive = Boolean(
               runtime && (runtime.status === 'running' || (runtime.activeAgentCount ?? 0) > 0),
             );
-            detachedTerminal = streamAlreadyEnded || (hasTerminal && !backgroundStillLive);
+            detachedTerminal = streamAlreadyEnded || !backgroundStillLive;
           }
           if (eventSessionId) {
             useTerminalRunGuardStore.getState().markTerminal(eventSessionId);
@@ -285,7 +285,8 @@ export const useSessionLifecycleEffects = ({
               }
             }
           }
-          if (eventSessionId) {
+          if (eventSessionId && (event.type === 'agent_cancelled'
+            || useAppStore.getState().sessionTaskProgress[eventSessionId]?.phase !== 'failed')) {
             setSessionTaskProgress(eventSessionId, null);
           }
           refreshContextHealth();
