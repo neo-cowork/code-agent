@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QueuedInput, QueuedInputSettledEvent } from '../../../src/shared/contract/queuedInput';
 
@@ -192,6 +192,30 @@ describe('QueuedInputTray', () => {
     await waitFor(() => expect(ipc.invokeDomain).toHaveBeenCalledWith(
       expect.anything(), 'retract', { id: 'failed' },
     ));
+  });
+
+  it.each(['撤回', '删除'])('%s releases only the matching edit, once', async label => {
+    items = [input('a', { pausedReason: label === '删除' ? 'paused' : null }), input('b')];
+    const onEditingGone = vi.fn();
+    render(<QueuedInputTray sessionId="session-1" revision={0} editingId="a" onEdit={vi.fn()} onEditingGone={onEditingGone} />);
+    await screen.findByTestId('queued-input-row-a');
+    await act(async () => { fireEvent.click(within(screen.getByTestId('queued-input-row-b')).getByText('撤回')); });
+    expect(onEditingGone).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByText(label)); });
+    expect(onEditingGone.mock.calls).toEqual([['withdrawn']]);
+  });
+
+  it('reports a settled edit even when the list is folded and other rows remain', async () => {
+    items = [input('a'), input('b')];
+    const onEditingGone = vi.fn();
+    render(<QueuedInputTray sessionId="session-1" revision={0} editingId="a" onEdit={vi.fn()} onEditingGone={onEditingGone} />);
+    fireEvent.click(await screen.findByText('排队中 · 2'));
+    items = [input('a', { status: 'sending' }), input('b')];
+    await act(async () => {
+      ipc.settledHandler?.({ sessionId: 'session-1', id: 'a', status: 'sending' });
+    });
+    expect(onEditingGone.mock.calls).toEqual([['gone']]);
+    expect(screen.getByText('排队中 · 1')).toBeTruthy();
   });
 
   it('收到 settled 事件后重新拉取列表', async () => {
