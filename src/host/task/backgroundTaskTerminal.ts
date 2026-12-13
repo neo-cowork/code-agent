@@ -18,7 +18,7 @@ import { HostReasonCode, type AgentEvent } from '../../shared/contract';
 import type { SessionStatus } from '../../shared/contract/session';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
-import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
+import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, parallelWakeOutcome, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
 import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
 import { formatSessionTaskDeliveryFailure, formatSessionTaskOutcomeNotDone, formatSessionTaskUserDenied } from '../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
@@ -60,12 +60,14 @@ export async function settleBackgroundOnTaskComplete(
   const isSubTask = eventKey !== sessionId;
   // The wake measures only the report turn. The completed job also includes the helper's work.
   const duration = !isSubTask && !isBackgroundCompletionWake(sessionId) ? data.duration : undefined;
-  const wakeFailed = !isSubTask && didBackgroundCompletionWakeFail(sessionId);
+  const group = isSubTask ? undefined : parallelWakeOutcome(sessionId);
+  if (group?.deferNotice) return;
+  const wakeFailed = !isSubTask && (group?.failed || didBackgroundCompletionWakeFail(sessionId));
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
     if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
     const browserTakeoverServiceKey = error ? undefined : await readStoredBrowserTakeoverTaskHandoff(sessionId);
-    const outcome: BackgroundRunSettlementInput = wakeFailed ? { status: 'error' } : { status: 'completed', browserTakeoverServiceKey };
+    const outcome: BackgroundRunSettlementInput = wakeFailed ? { status: 'error', errorMessage: group?.failureSummary } : { status: 'completed', browserTakeoverServiceKey };
     await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, outcome, { summary: data.summary, duration });
     return;
   }
@@ -83,7 +85,7 @@ export async function settleBackgroundOnTaskComplete(
     return;
   }
   await notifyForegroundTaskComplete(sessionId, {
-    summary: data.summary,
+    summary: group?.failureSummary ?? data.summary,
     duration,
     toolsUsed: data.toolsUsed,
     ...(wakeFailed ? { succeeded: false } : {}),
@@ -192,7 +194,7 @@ export async function closeBackgroundRunAtTerminal(
     ? await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal')
     : { status: 'completed' as const };
   const conclusionError = conclusion.status === 'error'
-    ? { status: 'error' as const, errorMessage: formatRunTerminalConclusionFailure(conclusion), ...leftovers }
+    ? { status: 'error' as const, errorMessage: parallelWakeOutcome(sessionId)?.failureSummary ?? formatRunTerminalConclusionFailure(conclusion), ...leftovers }
     : undefined;
   let settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }
@@ -244,9 +246,18 @@ export async function settlePrimaryRunSessionStatus(
   const conclusion = eventType === 'agent_complete' && !runError
     ? await resolveStoredRunTerminalConclusion(sessionId, runId)
     : { status: 'completed' as const };
+  const group = parallelWakeOutcome(sessionId);
   const status: SessionStatus = eventType === 'agent_cancelled'
     ? 'interrupted'
-    : (runError && !runError.goalAbortOnly) || conclusion.status === 'error' ? 'error' : 'completed';
+    : group?.pending ? 'running'
+    : group?.failed || (runError && !runError.goalAbortOnly) || conclusion.status === 'error' ? 'error' : 'completed';
+  group?.setPendingStatus(status === 'running'
+    ? failed => writeSessionStatus(sessionId, failed ? 'error' : 'completed')
+    : undefined);
+  await writeSessionStatus(sessionId, status);
+}
+
+async function writeSessionStatus(sessionId: string, status: SessionStatus): Promise<void> {
   const updatedAt = Date.now();
   try {
     await getSessionManager().updateSession(sessionId, { status, updatedAt });
