@@ -640,15 +640,47 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
     expect(displayed(live, false)).toEqual(displayed(reloaded, false));
   });
 
-  it('retains changed wording at replayed ordinals but never crosses a new prompt', () => {
+  it.each([
+    ['exact shorter prefix', '1. Read\n2. Plan\n3. Ask', '1. Read\n2. Plan'],
+    ['fewer revised items', '1. Read\n2. Plan\n3. Ask', '1. Review\n2. Invite'],
+    ['partial ordinal', '1. Read\n2. Plan\n3', '1. Read\n2. Plan'],
+    ['revised cut line', '1. Read\n2. Prepa', '1. Read\n2. Invite members'],
+    ['revised cut line with tail', '1. Read\n2. Prepa', '1. Read\n2. Invite members\n3. Discuss'],
+  ])('shows the saved reply after completion and reload (%s)', (_, stopped, content) => {
+    mountProductionStreamEffects();
+    const partial = { ...DB_STOPPED_PARTIAL, content: stopped + '\n\n[cancelled]' };
+    const reply = { ...DB_FINAL_REPLY, content, contentParts: [{ type: 'text' as const, text: content }] };
+    useSessionStore.setState({ messages: [SOURCE_USER_MESSAGE, partial] });
+    emitAgentEvent({ type: 'turn_start', data: { turnId: RERUN_TURN_ID, iteration: 1 } });
+    emitAgentEvent({ type: 'message_delta', data: {
+      role: 'assistant', path: 'content', op: 'append', text: '1.', turnId: RERUN_TURN_ID,
+      messageId: RERUN_TURN_ID, deltaSeq: 1868,
+    } });
+    const display = (messages: Message[], live: boolean) => projectContinuedChat(
+      projectTurns(messages, SESSION_ID, live), messages, useStreamingMessageAccumulatorStore.getState().entries,
+    ).turns.flatMap(turn => turn.nodes)
+      .filter(node => node.type === 'assistant_text' && node.content.trim())
+      .map(node => node.content);
+    expect(display(useSessionStore.getState().messages, true)).toEqual([stopped]);
+    emitAgentEvent({ type: 'message', data: reply });
+    emitAgentEvent({ type: 'turn_end', data: { turnId: RERUN_TURN_ID } });
+    emitAgentEvent({ type: 'agent_complete', data: null });
+    expect(display(useSessionStore.getState().messages, false)).toEqual([content]);
+    expect(display([SOURCE_USER_MESSAGE, partial, reply], false)).toEqual([content]);
+  });
+
+  it('retains wording only during active replay and never crosses a new prompt', () => {
     const messages = [SOURCE_USER_MESSAGE, DB_STOPPED_PARTIAL, DB_FINAL_REPLY];
-    const projection = projectContinuedChat(projectTurns(messages, SESSION_ID, false), messages, {});
+    const projection = projectContinuedChat(projectTurns(messages, SESSION_ID, true), messages, {});
     const answer = projection.turns[0].nodes.filter(node => node.type === 'assistant_text');
     expect(answer).toHaveLength(1);
     expect(answer[0].messageId).toBe(FINAL_MSG_ID);
     expect(answer[0].content).toBe([STOPPED_ITEMS, ...FULL_RERUN_CONTENT.split('\n').slice(9)].join('\n'));
+    const later = [...messages, { ...SOURCE_USER_MESSAGE, id: 'next' }];
+    const active = projectTurns(later, SESSION_ID, true);
+    expect(projectContinuedChat(active, later, {})).toBe(active);
     const separate = [...messages.slice(0, 2), { ...SOURCE_USER_MESSAGE, id: 'new' }, DB_FINAL_REPLY];
-    const base = projectTurns(separate, SESSION_ID, false);
+    const base = projectTurns(separate, SESSION_ID, true);
     expect(projectContinuedChat(base, separate, {})).toBe(base);
   });
 
@@ -716,7 +748,8 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
     const live = useSessionStore.getState().messages;
     const reloaded = [SOURCE_USER_MESSAGE, partial, reply];
     expect(comparableMessages(live)).toEqual(comparableMessages(reloaded));
-    expect(display(live, false)).toEqual([[stopped, ...items.slice(10)].join(gap)]);
+    expect(display(live, true)).toEqual([[stopped, ...items.slice(10)].join(gap)]);
+    expect(display(live, false)).toEqual([content.trim()]);
     expect(display(live, false)).toEqual(display(reloaded, false));
   });
 });

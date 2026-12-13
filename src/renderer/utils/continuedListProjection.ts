@@ -12,6 +12,9 @@ export function projectContinuedChat(
   entries: Record<string, StreamingMessageDelta>,
 ): TraceProjection {
   const projection = applyStreamingMessageDeltasToProjection(base, messages, entries);
+  // Prefix retention only bridges a live replay. Once the turn ends, the
+  // stored answer is authoritative, even if it is shorter than the stop.
+  if (projection.activeTurnIndex < 0) return projection;
   const prefixes = new Map<string, { id: string; text: string; messageId: string }>();
   let prefix: { id: string; text: string } | undefined;
   for (const message of messages) {
@@ -33,7 +36,8 @@ export function projectContinuedChat(
   if (!prefixes.size) return projection;
 
   let changed = false;
-  const turns = projection.turns.map((turn) => {
+  const turns = projection.turns.map((turn, index) => {
+    if (index !== projection.activeTurnIndex) return turn;
     let updated = false;
     const consumed = new Set<string>();
     const nodes = turn.nodes.map((node) => {
