@@ -107,7 +107,7 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(r.control.forceFinalResponseReason).toBe('observation_stall');
   });
 
-  async function keepWatching(look = read) {
+  async function keepWatching(look: Look = read) {
     const r = run(true);
     await r.sequence(look, look, look);
     const pending = r.step(look);
