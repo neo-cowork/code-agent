@@ -204,17 +204,13 @@ describe('expanded helper result observations', () => {
 
   function setHelperEvidence(hasFile: boolean) {
     const node: AgentTreeNode = {
-      id: 'helper-fixture',
-      role: 'coder',
+      id: 'helper-fixture', role: 'coder',
       task: 'Summarize README.md.',
-      status: 'completed',
-      statusLabel: 'completed',
-      children: [],
+      status: 'completed', statusLabel: 'completed', children: [],
       worktreeState: { status: 'none' },
       budgetSummary: {},
       evidenceRefs: hasFile ? [{
-        id: 'summary',
-        kind: 'file',
+        id: 'summary', kind: 'file',
         ref: '/repo/docs/summary.md',
         source: 'helper-fixture',
         freshness: { capturedAtMs: 4, state: 'fresh' },
@@ -249,8 +245,7 @@ describe('expanded helper result observations', () => {
     setHelperEvidence(hasFile);
     const call = completedSpawnCall();
     call.result = {
-      toolCallId: call.id, success: true, output: weeklyReport,
-      metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
+      toolCallId: call.id, success: true, output: weeklyReport, metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
     };
     const original = structuredClone(call.result);
     const view = renderCall(call);
@@ -268,14 +263,21 @@ describe('expanded helper result observations', () => {
     expect(result?.textContent).toContain('summary.md 已写入路径： summary.md');
     expect(result?.textContent).not.toMatch(/执行说明|Created file|108 chars|Glob\/Grep|\*\*|`/);
     expect(view.getByTestId('delegation-headline').textContent).toContain('已完成');
-    const action = view.queryByRole('button', { name: /^summary\.md$/ });
     if (hasFile) {
       fireEvent.click(view.getByRole('button', { name: /^summary\.md$/ }));
       expect(mocks.openPreview).toHaveBeenCalledWith('/repo/docs/summary.md');
     } else {
-      expect(action).toBeNull();
+      expect(view.queryByRole('button', { name: /^summary\.md$/ })).toBeNull();
     }
     expect(call.result).toEqual(original);
+  });
+
+  const countedCalls = '执行说明：各调用了一次 Read 和一次 Write，未执行任何 shell 命令，未改动 README.md 或其他文件。';
+  it.each([countedCalls, countedCalls + '但导入仍失败。'])('weekly report execution narration at end: %s', (tail) => {
+    const output = `Report\n${tail}`;
+    const view = renderCall({ id: 'agent', name: 'Task', arguments: {}, result: { toolCallId: 'agent', success: true, output } });
+    fireEvent.click(view.getByTestId('tool-call-row-Task'));
+    expect(view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre')?.textContent).toBe(tail === countedCalls ? 'Report' : output);
   });
 
   it.each(['AgentSpawn', 'Task', 'Explore', 'wait_agent', 'collect_agent', 'agent_message', 'Read'])(

@@ -81,12 +81,14 @@ function isExecutionReceipt(line: string): boolean {
   const frame = /^ {0,3}(?:执行说明|执行记录|操作记录)[:：]\s*/.exec(line);
   if (!frame) return false;
   const receipt = line.slice(frame[0].length).trimEnd().replace(/[。.]$/, '');
+  const calls = /^(?:各|仅)?调用了?(?:一|1)次\s*Read\s*(?:和|、)(?:一|1)次\s*Write/i.exec(receipt);
   const read = /^(?:[\w./-]+\s*)?[仅只]?读取?(?:一|1)次(?:（原文[^（）]*）)?[，,]\s*/.exec(receipt);
-  if (!read) return false;
-  const write = /^(?:[\w./-]+\s*)?[仅只]?写入?(?:一|1)次（(?:工具返回\s*)?Created file[，,]\s*\d+ chars?）/i.exec(receipt.slice(read[0].length));
-  if (!write) return false;
-  const rest = receipt.slice(read[0].length + write[0].length);
-  return /^(?:[，,]\s*未(?:创建其他文件|使用 (?:Glob|Grep|Glob\/Grep)|委派子代理))*$/.test(rest);
+  const write = read && /^(?:[\w./-]+\s*)?[仅只]?写入?(?:一|1)次（(?:工具返回\s*)?Created file[，,]\s*\d+ chars?）/i.exec(receipt.slice(read[0].length));
+  const counts = calls?.[0] ?? (read && write && read[0] + write[0]);
+  if (!counts) return false;
+  const [suffix, ...constraints] = receipt.slice(counts.length).split(/[，,]/);
+  const constraint = /^未(?:创建其他文件|使用 (?:Glob|Grep|Glob\/Grep)|委派子代理|执行任何 shell 命令|改动 [\w./-]+ 或其他文件)$/i;
+  return !suffix && constraints.every(clause => constraint.test(clause.trim()));
 }
 
 function plainReportLine(line: string): string {
