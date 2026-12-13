@@ -87,6 +87,15 @@ describe('VoiceApiKeyConfig', () => {
     expect(screen.queryByTestId('voice-live-key-input')).toBeNull();
   });
 
+  it.each(['short', 'example-long-value'])('自定义服务保存后只显示配置状态 (%s)', async (draft) => {
+    render(<VoiceApiKeyConfig configured provider={{ displayName: 'Team Voice', service: 'custom-realtime:custom-team' }} />);
+    fireEvent.click(screen.getByTestId('voice-live-key-change'));
+    fireEvent.change(screen.getByTestId('voice-live-key-input'), { target: { value: draft } });
+    fireEvent.click(screen.getByTestId('voice-live-key-save'));
+    expect((await screen.findByTestId('voice-live-key-masked')).textContent).toBe('已配置');
+    expect(screen.getByTestId('voice-api-key-config').textContent).not.toContain(draft.slice(0, 8));
+  });
+
   it('空串保存 = 清除：先过确认弹窗，确认后写空串清除', async () => {
     render(<VoiceApiKeyConfig />);
 
