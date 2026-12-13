@@ -107,6 +107,94 @@ describe('ProjectSettingsDialog', () => {
     ));
   });
 
+  async function blockedRow(web = false) {
+    const base = detail();
+    mocks.getProjectDetail.mockResolvedValue({ ...base, sources: [{ ...base.sources[0], trustState: 'blocked' }] });
+    mocks.isWebMode.mockReturnValue(web);
+    mocks.isTauriMode.mockReturnValue(!web);
+    render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
+    return within(await screen.findByTestId('project-source-row'));
+  }
+
+  async function saveReplacement(path: string) {
+    await screen.findByText('Trusted');
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    expect(mocks.invokeDomain).toHaveBeenCalledWith('domain:folderTrust', 'set', {
+      workingDirectory: path, state: 'trusted', decidedBy: 'project-settings',
+    });
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(save);
+    expect(mocks.updateProject.mock.calls[0][0].sources).toStrictEqual([
+      { path, role: 'primary', access: 'read_write', trustState: 'trusted' },
+    ]);
+  }
+
+  it.each(['en', 'zh'] as const)('matches trust error actions on the blocked main row (%s)', async (lang) => {
+    mocks.language.value = lang;
+    const copy = (lang === 'en' ? en : zh).sidebarProject.settings;
+    const row = await blockedRow();
+    mocks.updateProject.mockRejectedValueOnce({ code: 'PROJECT_UPDATE_FOLDER_TRUST' });
+    fireEvent.click(screen.getByRole('button', { name: copy.save }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe(copy.saveErrors.PROJECT_UPDATE_FOLDER_TRUST);
+    for (const name of [copy.reselect, copy.remove]) {
+      expect(alert.textContent).toContain(name);
+      expect(row.getByRole('button', { name }).hasAttribute('disabled')).toBe(false);
+    }
+  });
+
+  it('uses the native picker even with the desktop HTTP bridge and drops the stale id', async () => {
+    const previous = window.__CODE_AGENT_HTTP_BRIDGE__;
+    window.__CODE_AGENT_HTTP_BRIDGE__ = true;
+    try {
+      const row = await blockedRow();
+      fireEvent.click(row.getByRole('button', { name: 'Re-select folder' }));
+      await saveReplacement('/repo/docs');
+      expect(mocks.dialogOpen).toHaveBeenCalledWith({
+        directory: true, multiple: false, title: 'Re-select folder',
+      });
+      expect(mocks.dialogOpen.mock.invocationCallOrder[0]).toBeLessThan(mocks.invokeDomain.mock.invocationCallOrder[0]);
+    } finally {
+      window.__CODE_AGENT_HTTP_BRIDGE__ = previous;
+    }
+  });
+
+  it('focuses empty Add folder on web and replaces a removed main with a writable main', async () => {
+    const row = await blockedRow(true);
+    const add = screen.getByRole('button', { name: 'Add folder' });
+    const path = screen.getByLabelText('Folder path');
+    expect(add.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(add);
+    expect(document.activeElement).toBe(path);
+    expect(screen.getAllByTestId('project-source-row')).toHaveLength(1);
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    expect(mocks.dialogOpen).not.toHaveBeenCalled();
+    fireEvent.click(row.getByRole('button', { name: 'Remove' }));
+    await screen.findByText(en.sidebarProject.settings.primaryRequired);
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.change(path, { target: { value: '/repo/new' } });
+    fireEvent.click(add);
+    await saveReplacement('/repo/new');
+  });
+
+  it.each(['/repo/main', '/repo/new'])('reselects inline on web at %s after cancelling an empty edit', async (path) => {
+    const row = await blockedRow(true);
+    const reselect = row.getByRole('button', { name: 'Re-select folder' });
+    fireEvent.click(reselect);
+    const input = row.getByRole('textbox') as HTMLInputElement;
+    expect(input.value).toBe('/repo/main');
+    fireEvent.change(input, { target: { value: ' ' } });
+    fireEvent.click(row.getByRole('button', { name: 'Use this folder' }));
+    fireEvent.click(row.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    fireEvent.click(reselect);
+    fireEvent.change(row.getByRole('textbox'), { target: { value: path } });
+    fireEvent.click(row.getByRole('button', { name: 'Use this folder' }));
+    await saveReplacement(path);
+    expect(mocks.dialogOpen).not.toHaveBeenCalled();
+  });
+
   it('renders English copy and adds an Additional Source as read-only by default', async () => {
     render(<><ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} /><ConfirmPromptHost /></>);
 
