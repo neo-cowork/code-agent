@@ -192,7 +192,7 @@ type RouteTraceCopy = Translations['rendererHumanPipe']['routeTrace'];
 
 /**
  * 宿主的回落句子拼的是原始服务 id、写死中文（host 不知道界面语言）：换成按界面语言和服务名
- * 组的句子，材料是结构化的 fallbackFrom（宿主拼好的 provider/model）、resolved*、fallbackCapability。
+ * 组的句子，材料是结构化的 fallbackFrom（宿主拼好的 provider/model）、resolved*、fallbackKind、fallbackCapability。
  * 宿主没给句子时不在这里组，沿用下面已带服务名的「请求 -> 实际」。
  */
 function formatFallbackSummary(
@@ -204,17 +204,21 @@ function formatFallbackSummary(
 ): string | null {
   const fallbackFrom = decision.fallbackFrom;
   if (!fallbackFrom || !decision.strategySummary) return null;
+  const capability = decision.fallbackCapability ?? (decision.reason === 'capability-vision' ? 'vision' : undefined);
+  // 没带 fallbackKind 的旧记录里，推理等能力回落也记成 fallback-availability：认不出是哪种回落就沿用宿主原句，
+  // 不能当成「不可用」改写。
+  const kind = decision.fallbackKind ?? (capability ? 'capability' : undefined);
+  if (!kind) return null;
   const slash = fallbackFrom.indexOf('/');
   const fromProvider = slash < 0 ? fallbackFrom : fallbackFrom.slice(0, slash);
   const fromModel = slash < 0 ? '' : fallbackFrom.slice(slash);
   const from = `${formatRouteProvider(fromProvider, decision.providerIdentity, language, providerNames)}${fromModel}`;
-  const capability = decision.fallbackCapability ?? (decision.reason === 'capability-vision' ? 'vision' : undefined);
   const capabilityLabel = capability === 'vision' || capability === 'reasoning'
     ? copy.fallbackCapabilities[capability]
     : copy.fallbackCapabilities.other;
   const values: Record<string, string> = { from, to: resolved, capability: capabilityLabel };
   // 一次替换完所有占位：用户起的服务名里带 {to} 这类字样时原样显示。
-  return (capability ? copy.fallbackCapability : copy.fallbackUnavailable)
+  return (kind === 'capability' ? copy.fallbackCapability : copy.fallbackUnavailable)
     .replace(/\{(from|to|capability)\}/g, (placeholder, key: string) => values[key] ?? placeholder);
 }
 

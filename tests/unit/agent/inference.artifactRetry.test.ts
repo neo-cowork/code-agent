@@ -427,6 +427,7 @@ describe('contextAssembly inference artifact retry', () => {
       resolvedModel: 'deepseek-v4-flash',
       reason: 'fallback-availability',
       fallbackFrom: 'moonshot/kimi-k2.5',
+      fallbackKind: 'availability',
       speedPolicy: 'fallback-recovery',
       strategySummary: '原模型 moonshot/kimi-k2.5 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。',
       providerHealthSnapshot: {
@@ -538,6 +539,7 @@ describe('contextAssembly inference artifact retry', () => {
       resolvedModel: 'glm-4.5v',
       reason: 'capability-vision',
       fallbackFrom: 'mock/text-only',
+      fallbackKind: 'capability',
       fallbackCapability: 'vision',
       strategySummary: '原模型 mock/text-only 缺少 vision 能力，切到 zhipu/glm-4.5v 完成当前任务。',
       providerHealthSnapshot: {

@@ -236,6 +236,11 @@ export interface ModelDecision {
   billingMode: BillingMode;
   /** 可用性降级时记录降级前的模型，其余为 null */
   fallbackFrom: string | null;
+  /**
+   * 回落结果写回决策时带的类别。旧记录没有：那时推理等能力回落也记成 fallback-availability，
+   * renderer 分不清是哪种回落，就不改写宿主句子
+   */
+  fallbackKind?: 'availability' | 'capability';
   /** 能力回落时原模型缺的能力 code（如 vision / reasoning）；可用性回落为空。renderer 按界面语言组句 */
   fallbackCapability?: string;
   /** UI 可直接展示的一句话策略解释 */
