@@ -62,9 +62,14 @@ function collapseWhitespace(text: string): string {
  * 死代码（knip unused files，2026-10 孤儿清理已删），为了一次类别查表把 484 行
  * 无人维护的模式表拖进活引用图不划算。这里只需要展示层用得上的这几类。
  */
+const SERVICE_STATUS = /(?:^|\bHTTP(?:\/\d(?:\.\d)?)?\s*|\bstatus(?:\s*code)?["']?\s*[:=]?\s*|\b(?:error|response)[: ]+)(5\d\d)\b/i;
+const SERVICE_FAILURE = /\b(?:service unavailable|overloaded|bad gateway)\b/i;
+
 const CATEGORY_PATTERNS: Array<[TaskBlockedCategory, RegExp]> = [
   ['rate_limit', /\b429\b|rate.?limit|too many requests|quota/i],
   ['permission', /\b40[13]\b|forbidden|unauthorized|permission denied|access denied|EACCES|requires? (?:a )?(?:login|sign.?in)/i],
+  ['model', SERVICE_STATUS],
+  ['model', SERVICE_FAILURE],
   ['resource', /\b404\b|not found|ENOENT|no such file/i],
   ['network', /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EHOSTUNREACH|getaddrinfo|fetch failed|network error|timed? ?out/i],
   ['model', /context length|content policy|model (?:not available|overloaded)/i],
@@ -127,6 +132,17 @@ function firstSentence(text: string): string {
 interface BackgroundFailureDescription extends TaskBlockedReasonDescription {
   /** 原始报错全文；与 reason 相同时不给（没有更多可看的） */
   detail?: string;
+  resourceName?: string;
+  serviceStatus?: number;
+}
+
+function missingResourceName(raw: string): string | undefined {
+  const line = raw.split('\n').find(item => /ENOENT|no such file|not found/i.test(item));
+  if (!line) return;
+  const target = line.match(/["'`“]([^"'`”]+)["'`”]/)?.[1]
+    ?? line.match(/(?:^|\s)(\S*[/\\][^\s]+)/)?.[1];
+  const name = target?.split(/[?#]/)[0].replace(/[/\\]+$/, '').split(/[/\\]/).pop()?.trim();
+  if (name && name.length <= MAX_DISPLAY_LENGTH && !/[<>:*|]/.test(name) && !/^\.+$/.test(name)) return name;
 }
 
 /**
@@ -140,6 +156,10 @@ export function describeBackgroundFailure(raw: string, language: 'zh' | 'en'): B
   const matchesLanguage = HAN_PATTERN.test(described.reason) === (language === 'zh');
   const reason = matchesLanguage ? described.reason : '';
   const category = hasInsufficientBalanceSignal(trimmed) ? 'model' : describeTaskBlockedReason(trimmed).category;
+  const resourceName = category === 'resource' ? missingResourceName(trimmed.slice(0, REASON_SCAN_LENGTH)) : undefined;
+  const status = category === 'model' && SERVICE_STATUS.exec(trimmed)?.[1];
+  if (resourceName) return { reason: '', category, resourceName, detail: trimmed };
+  if (status) return { reason: '', category, serviceStatus: Number(status), detail: trimmed };
   return { reason, category, ...(trimmed && trimmed !== reason ? { detail: trimmed } : {}) };
 }
 

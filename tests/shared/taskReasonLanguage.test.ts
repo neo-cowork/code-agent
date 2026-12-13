@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeTaskBlockedReason } from '../../src/shared/taskReasonLanguage';
+import { describeBackgroundFailure, describeTaskBlockedReason } from '../../src/shared/taskReasonLanguage';
 
 // FB-746：V8 运行时异常文案（不一定带 "TypeError:" 前缀）不许作为人话透出，
 // 一律判成机器噪音（reason 清空，由 UI 用 category 文案兜底）。
@@ -32,5 +32,15 @@ describe('describeTaskBlockedReason — JS 运行时异常识别为机器噪音'
     expect(describeTaskBlockedReason(prose)).toEqual({ reason: prose, category: 'unknown' });
     const englishProse = 'Waiting for the build to finish before starting the next step.';
     expect(describeTaskBlockedReason(englishProse).reason).toBe(englishProse);
+  });
+});
+
+describe('background failure details', () => {
+  it.each(['HTTP 503', '503 Service Unavailable', 'Service Unavailable', 'overloaded', 'Bad Gateway', 'status code 502'])('classifies %s as model', raw => {
+    expect(describeBackgroundFailure(raw, 'zh').category).toBe('model');
+  });
+
+  it.each(["ENOENT: no such file or directory, open '/notes/wed.md'", 'File "wed.md" not found', 'not found: C:\\notes\\wed.md', 'no such file /notes/wed.md', 'Page not found: https://example.com/notes/wed.md?q=1'])('extracts only wed.md from %s', raw => {
+    expect(describeBackgroundFailure(raw, 'en')).toEqual({ category: 'resource', resourceName: 'wed.md', reason: '', detail: raw });
   });
 });
