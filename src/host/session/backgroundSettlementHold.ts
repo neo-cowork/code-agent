@@ -20,7 +20,7 @@ type Completion = { summary?: string; duration?: number };
 type DeleteLeftovers = { leftoverPaths?: readonly string[]; deletePrivacyFolder?: DeletePrivacyFolder };
 type SettlementInput = BackgroundRunSettlementInput & DeleteLeftovers & { failureNotified?: boolean };
 type Outcome = { manager: SettlementManager; input: SettlementInput; completion?: Completion };
-type Child = { detail?: string; id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
+type Child = { stopped?: { content: string }; summary?: string; detail?: string; id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
 
 const executingPrimaryRun = new AsyncLocalStorage<{ sessionId: string; runId: string; active: boolean }>();
 const backgroundRunInvocation = new AsyncLocalStorage<{
@@ -34,6 +34,7 @@ const activePrimaryRunBySession = new Map<string, string>();
 type ParallelChildren = {
   settled: Set<string>;
   failed: boolean;
+  failureSummary?: string;
   last?: string;
   released?: boolean;
   noticeMark?: number;
@@ -148,6 +149,7 @@ export function parallelWakeOutcome(sessionId: string, taskId = backgroundWakeFo
   if (!taskId || !group?.settled.has(taskId)) return undefined;
   return {
     failed: group.failed,
+    failureSummary: group.failureSummary,
     pending: !group.last,
     noticeMark: group.last === taskId && !group.released ? group.noticeMark : undefined,
     deferNotice: group.last !== taskId || group.released,
@@ -439,7 +441,7 @@ export function backgroundParentOwnsChildNotice(sessionId: string, childId: stri
 
 /** Returns whether the running background row owns this child's success notice. */
 export function backgroundChildSettled(
-  { id, sessionId, parentRunId, leftoverPaths, deletePrivacyFolder, browserTakeoverServiceKey, detail }: Child,
+  { id, sessionId, parentRunId, leftoverPaths, deletePrivacyFolder, browserTakeoverServiceKey, detail, stopped, summary }: Child,
   status?: 'completed' | 'failed' | 'cancelled',
 ): boolean {
   const children = childrenBySession.get(sessionId);
@@ -462,7 +464,11 @@ export function backgroundChildSettled(
     if (remaining || parent.parallel) {
       const group: ParallelChildren = parent.parallel ??= { settled: new Set<string>(), failed: false };
       group.settled.add(id);
-      group.failed ||= status === 'failed';
+      if (status === 'failed') {
+        group.failed = true;
+        // The first failure owns the notice text even when another child reports last.
+        group.failureSummary ??= stopped?.content.trim() || summary;
+      }
       if (leftoverPaths?.length) group.released = true;
       group.last = remaining ? undefined : id;
       // The final task can deliver a stop note without ever emitting task_complete.

@@ -178,6 +178,14 @@ it('still releases a successful parent', async () => {
   expect(row()?.status).toBe('completed');
 });
 
+function expectFailureBody(taskId: string) {
+  const reason = center.list(sessionId).find(task => task.id === taskId)?.stopped?.content;
+  expect(reason).toBeTruthy();
+  const notice = notificationService.getRecentNotifications().find(n => n.sessionId === sessionId && n.type === 'task_failed');
+  expect(notice?.body).toContain(reason!);
+  expect(notice?.body).not.toContain('Read the notes.');
+}
+
 async function reportChild(taskId: string, failed: boolean, count: number) {
   finish(taskId, failed ? undefined : 'Read the notes.');
   await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(count));
@@ -219,6 +227,7 @@ it.each([
   await reportChild(b, false, 2);
   if (moveAfterA) expect(row()?.status).toBe('failed');
   expect(notices()).toEqual([failed ? 'task_failed' : 'task_complete']);
+  if (failed) expectFailureBody(a);
   expect(update).toHaveBeenLastCalledWith(sessionId, expect.objectContaining({ status: failed ? 'error' : 'completed' }));
 });
 
@@ -242,4 +251,5 @@ it.each([false, true])('clears running when a stop note replaces the final wake 
   expect(wake).toHaveBeenCalledOnce();
   await rows.whenNoticesSettled(sessionId);
   expect(notices()).toEqual(['task_failed']);
+  expectFailureBody(a);
 });

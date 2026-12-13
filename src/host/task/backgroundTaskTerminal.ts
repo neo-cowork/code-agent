@@ -67,7 +67,7 @@ export async function settleBackgroundOnTaskComplete(
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
     if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
     const browserTakeoverServiceKey = error ? undefined : await readStoredBrowserTakeoverTaskHandoff(sessionId);
-    const outcome: BackgroundRunSettlementInput = wakeFailed ? { status: 'error' } : { status: 'completed', browserTakeoverServiceKey };
+    const outcome: BackgroundRunSettlementInput = wakeFailed ? { status: 'error', errorMessage: group?.failureSummary } : { status: 'completed', browserTakeoverServiceKey };
     await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, outcome, { summary: data.summary, duration });
     return;
   }
@@ -85,7 +85,7 @@ export async function settleBackgroundOnTaskComplete(
     return;
   }
   await notifyForegroundTaskComplete(sessionId, {
-    summary: data.summary,
+    summary: group?.failureSummary ?? data.summary,
     duration,
     toolsUsed: data.toolsUsed,
     ...(wakeFailed ? { succeeded: false } : {}),
@@ -194,7 +194,7 @@ export async function closeBackgroundRunAtTerminal(
     ? await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal')
     : { status: 'completed' as const };
   const conclusionError = conclusion.status === 'error'
-    ? { status: 'error' as const, errorMessage: formatRunTerminalConclusionFailure(conclusion), ...leftovers }
+    ? { status: 'error' as const, errorMessage: parallelWakeOutcome(sessionId)?.failureSummary ?? formatRunTerminalConclusionFailure(conclusion), ...leftovers }
     : undefined;
   let settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }

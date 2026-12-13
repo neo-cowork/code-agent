@@ -59,7 +59,7 @@ export async function settleWakeCompletionNotice(input: {
     const group = parallelWakeOutcome(sessionId, taskId);
     if (group?.deferNotice) return;
     const { notifyForegroundTaskComplete } = await import('./backgroundTaskTerminal');
-    await notifyForegroundTaskComplete(sessionId, group?.failed ? { succeeded: false } : {});
+    await notifyForegroundTaskComplete(sessionId, group?.failed ? { succeeded: false, summary: group.failureSummary } : {});
     logger.info('Background wake completion fallback banner', details);
   } catch (error) {
     logger.warn('Background wake completion fallback banner failed', { ...details, error: String(error) });
