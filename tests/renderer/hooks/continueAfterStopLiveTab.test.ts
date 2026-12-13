@@ -669,10 +669,11 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
 
   it.each([
     ['titled checklist', '\n', '\n', '## Book Club Meeting Checklist\n\n'],
+    ['same heading, revised first item', '\n\n', '\n', '## Book Club Meeting Checklist\n\n', ' Review discussion topic 1'],
     ['loose stop', '\n\n', '\n'],
     ['loose replay', '\n', '\n\n'],
     ['both loose', '\n \n', '\n\n'],
-  ])('keeps all ten items and original separators through catch-up and reload (%s)', (_, stopGap, gap, heading = '') => {
+  ])('keeps all ten items and original separators through catch-up and reload (%s)', (_, stopGap, gap, heading = '', firstItem = '') => {
     mountProductionStreamEffects();
     const items = Array.from({ length: 12 }, (__, i) => `${i + 1}. Prepare discussion topic ${i + 1}`);
     const stopped = heading + items.slice(0, 10).join(stopGap);
@@ -698,7 +699,7 @@ describe('Stop mid-stream -> parked -> Continue rerun in the live tab', () => {
     emitAgentEvent({ type: 'routing_resolved', data: { mode: 'auto', agentId: 'default' } });
     emitAgentEvent({ type: 'turn_start', data: { turnId: RERUN_TURN_ID, iteration: 1 } });
     const opening = heading ? ['## Book', ' Club Meeting', ' Checklist\n\n'] : [];
-    const chunks = [...opening, '1.', items[0].slice(2), ...items.slice(1).map(item => gap + item)];
+    const chunks = [...opening, '1.', firstItem || items[0].slice(2), ...items.slice(1).map(item => gap + item)];
     chunks[0] = '\n\n' + chunks[0];
     for (const [i, chunk] of chunks.entries()) {
       delta(RERUN_TURN_ID, chunk, 1868 + i);

@@ -71,6 +71,11 @@ function continueList(previous: string, incoming: string): string {
   // Exact replay can start with a heading or other non-list text.
   if (previous.startsWith(replay)) return previous;
   const lines = listLines(previous);
+  // The model may repeat a Markdown heading verbatim but reword item one.
+  // Keep offsets in the original strings when aligning the numbered bodies.
+  const heading = lines[0]?.[0];
+  const titled = heading && /^#{1,6}[ \t]+/.test(heading);
+  if (titled) lines.shift();
   // Only align flat, consecutive lists. A stop can split even the next number.
   const last = lines.at(-1)?.[0];
   if (last && String(lines.length).startsWith(last)) lines.pop();
@@ -78,6 +83,7 @@ function continueList(previous: string, incoming: string): string {
     return incoming;
   }
   const rerun = listLines(replay);
+  if (titled && rerun.shift()?.[0] !== heading) return incoming;
   for (let i = 0; i < Math.min(lines.length, rerun.length); i++) {
     const marker = `${i + 1}. `;
     const line = rerun[i][0];
