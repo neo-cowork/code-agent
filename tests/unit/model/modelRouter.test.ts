@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { quotaSuspendErrorFor } from '../../../src/host/model/providers/retryStrategy';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { PROVIDER_REGISTRY } from '../../../src/host/model/providerRegistry';
 import {
@@ -2411,6 +2412,54 @@ describe('ModelRouter', () => {
         expect(result.actualProvider).toBe('zhipu');
         expect(result.fallback?.category).toBe('provider_unavailable');
         expect(zhipuProvider.inference).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(['429 Too Many Requests', 'busy'])('keeps same-provider artifact retries after %s', async message => {
+        const limited = Object.assign(new Error(message), { statusCode: 429 });
+        const primary = vi.fn().mockRejectedValueOnce(new Error('503 Service Unavailable'))
+          .mockRejectedValueOnce(limited).mockResolvedValueOnce({ type: 'text', content: 'recovered' });
+        const second = vi.fn();
+        (router as any).providers.set('xiaomi', { inference: primary });
+        (router as any).providers.set('zhipu', { inference: second });
+        await expect(router.inference(
+          [{ role: 'user', content: '修复 /tmp/game.html 这个单文件 HTML 游戏，直接编辑并通过验收。' }],
+          [], adaptiveXiaomiConfig, undefined, undefined, { artifactRepairActive: true },
+        )).resolves.toMatchObject({ content: 'recovered' });
+        expect(primary).toHaveBeenCalledTimes(3);
+        expect(second).not.toHaveBeenCalled();
+      });
+
+      it('retains the bare 429 across exhausted same-provider artifact retries', async () => {
+        const limited = Object.assign(new Error('busy'), { statusCode: 429 });
+        const primary = vi.fn().mockRejectedValueOnce(new Error('503 Service Unavailable'))
+          .mockRejectedValueOnce(limited).mockRejectedValueOnce(new Error('503 Service Unavailable'));
+        const second = vi.fn();
+        (router as any).providers.set('xiaomi', { inference: primary });
+        (router as any).providers.set('zhipu', { inference: second });
+        await expect(router.inference(
+          [{ role: 'user', content: '修复 /tmp/game.html 这个单文件 HTML 游戏，直接编辑并通过验收。' }],
+          [], adaptiveXiaomiConfig, undefined, undefined, { artifactRepairActive: true },
+        )).rejects.toBe(limited);
+        expect(primary).toHaveBeenCalledTimes(3);
+        expect(second).not.toHaveBeenCalled();
+        expect(loggerWarnMock).toHaveBeenCalledWith(expect.stringContaining('category=rate_limit'));
+      });
+
+      it.each([429, 503])('skips candidate wait on %i Retry-After but propagates primary wait', async statusCode => {
+        const wait = quotaSuspendErrorFor(Object.assign(new Error('busy'), { statusCode, headers: { 'retry-after': '120' } }));
+        expect(wait?.waitMs).toBe(120000);
+        const primary = vi.fn().mockRejectedValueOnce(wait).mockRejectedValueOnce(new Error('503 Service Unavailable'));
+        const second = vi.fn().mockRejectedValueOnce(wait);
+        const third = vi.fn().mockResolvedValueOnce({ type: 'text', content: 'third' });
+        (router as any).providers.set('xiaomi', { inference: primary });
+        (router as any).providers.set('zhipu', { inference: second });
+        (router as any).providers.set('openai', { inference: third });
+        const run = () => router.inference([{ role: 'user', content: 'Summarize notes.txt' }], [], adaptiveXiaomiConfig);
+        await expect(run()).rejects.toBe(wait);
+        expect(second).not.toHaveBeenCalled();
+        await expect(run()).resolves.toMatchObject({ content: 'third' });
+        expect(second).toHaveBeenCalledTimes(1);
+        expect(third).toHaveBeenCalledTimes(1);
       });
 
       it.each([

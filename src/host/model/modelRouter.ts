@@ -47,7 +47,7 @@ import {
 } from './modelRouterTimeouts';
 import { normalizeInferenceOptions } from './modelRouterInferenceOptions';
 import { applyOutboundSecretMask } from '../security/outboundSecretMask';
-import { assertCrossProviderFallbackAllowed } from './providerFallbackConsent';
+import { assertCrossProviderFallbackAllowed, isBareProviderRateLimit } from './providerFallbackConsent';
 
 const logger = createLogger('ModelRouter');
 import type { InferenceOptions, ModelMessage, ModelResponse, StreamCallback, MessageContent } from './types';
@@ -601,15 +601,17 @@ export class ModelRouter {
         this.recordProviderHardFailure(effectiveConfig.provider, errMsg);
       }
 
-      if (!isFallbackEligible(errMsg, errCode)) {
+      const artifactRepairActive = normalizedOptions?.artifactRepairActive === true;
+      const artifactLikeRequest = isArtifactLikeRequest(requestMessages);
+      const repairRateLimit = allowCrossProviderFallback && artifactRepairActive && artifactLikeRequest
+        && isBareProviderRateLimit(primaryErr);
+      if (!repairRateLimit && !isFallbackEligible(errMsg, errCode)) {
         if (allowCrossProviderFallback) assertCrossProviderFallbackAllowed(primaryErr, effectiveConfig);
         throw primaryErr;
       }
 
-      const fallbackCategory = classifyProviderFallbackReason(errMsg, errCode);
+      const fallbackCategory = repairRateLimit ? 'rate_limit' : classifyProviderFallbackReason(errMsg, errCode);
       const fallbackReason = formatFallbackReason(errMsg);
-      const artifactLikeRequest = isArtifactLikeRequest(requestMessages);
-      const artifactRepairActive = normalizedOptions?.artifactRepairActive === true;
 
       if (
         artifactRepairActive
@@ -1019,6 +1021,8 @@ export class ModelRouter {
       ),
     };
 
+    // A bare 429 permits another local attempt, but never authorizes a provider change.
+    let rateLimit: unknown;
     for (let attempt = 0; attempt < ARTIFACT_SELECTED_PROVIDER_RETRY_DELAYS_MS.length; attempt++) {
       const delay = ARTIFACT_SELECTED_PROVIDER_RETRY_DELAYS_MS[attempt];
       logger.warn(
@@ -1032,10 +1036,13 @@ export class ModelRouter {
       try {
         return await this._callProviderWithArtifactFallback(messages, tools, config, onStream, signal, retryOptions);
       } catch (retryErr) {
-        if (config.adaptive && options?.artifactRepairActive) assertCrossProviderFallbackAllowed(retryErr, config);
+        if (isQuotaWaitSuspendError(retryErr)) throw retryErr;
+        const limited = config.adaptive && options?.artifactRepairActive && isBareProviderRateLimit(retryErr);
+        if (limited) rateLimit = retryErr;
+        else if (config.adaptive && options?.artifactRepairActive) assertCrossProviderFallbackAllowed(retryErr, config);
         const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
         const retryCode = (retryErr as NodeJS.ErrnoException).code;
-        const retryCategory = classifyProviderFallbackReason(retryMsg, retryCode);
+        const retryCategory = limited ? 'rate_limit' : classifyProviderFallbackReason(retryMsg, retryCode);
         logger.warn(
           `[ModelRouter] Selected artifact provider retry ${attempt + 1} failed: ${retryMsg.split('\n')[0]}`
         );
@@ -1048,13 +1055,14 @@ export class ModelRouter {
         const postRetryHealth = getProviderHealthMonitor().getHealth(config.provider);
         if (postRetryHealth?.status === 'unavailable') {
           logger.warn(
-            `[ModelRouter] Selected artifact provider ${config.provider}/${config.model} became unavailable mid-retry (errorRate=${(postRetryHealth.errorRate * 100).toFixed(1)}%); allowing cross-provider fallback`
+            `[ModelRouter] Selected artifact provider ${config.provider}/${config.model} became unavailable mid-retry (errorRate=${(postRetryHealth.errorRate * 100).toFixed(1)}%)`
           );
-          return null;
+          break;
         }
       }
     }
 
+    if (rateLimit) assertCrossProviderFallbackAllowed(rateLimit, config);
     return null;
   }
 

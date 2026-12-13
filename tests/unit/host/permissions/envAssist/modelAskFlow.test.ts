@@ -65,6 +65,7 @@ import { settleModelEnvBlockedInference } from '../../../../../src/host/agent/ru
 import { clearExhaustedProvidersForRun, pickAvailableModel, resolveRunModelConfig } from '../../../../../src/host/agent/orchestrator/modelConfigResolver';
 import { finalizeOrParkDurableRun } from '../../../../../src/host/agent/orchestrator/durableRunTerminal';
 import { clearEnvBlockedNote, peekEnvBlockedNote } from '../../../../../src/host/agent/runtime/envBlockedTurn';
+import { quotaSuspendErrorFor } from '../../../../../src/host/model/providers/retryStrategy';
 import { clearQuotaWaitNote, peekQuotaWaitDueAt } from '../../../../../src/host/agent/runtime/contextAssembly/quotaWaitTurn';
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../../../src/host/app/applicationRunRegistry';
 import { continueParkedDurableRun } from '../../../../../src/host/app/durableRunContinuation';
@@ -195,6 +196,22 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     });
     return { repository, registry, handle, userMsg, runId, sessionId };
   }
+
+  it.each([429, 503])('AI SDK skips candidate wait on %i Retry-After', async statusCode => {
+    const wait = quotaSuspendErrorFor(Object.assign(new Error('busy'), { statusCode, headers: { 'retry-after': '120' } }));
+    expect(wait?.waitMs).toBe(120000);
+    mockGetApiKey.mockReturnValue('test-key');
+    mockInferenceViaAiSdk.mockReset()
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'))
+      .mockRejectedValueOnce(wait)
+      .mockResolvedValueOnce({ type: 'text', content: 'third' });
+    const result = await runAiSdkInferenceWithProviderFallback(
+      [{ role: 'user', content: 'Summarize notes.txt' }], [],
+      makeConfig({ provider: 'xiaomi', model: 'mimo-v2.5-pro', adaptive: true }),
+    );
+    expect(mockInferenceViaAiSdk.mock.calls.map(call => call[2].provider)).toEqual(['xiaomi', 'zhipu', 'openai']);
+    expect(result.content).toBe('third');
+  });
 
   it.each([
     ['(d) bare 429', false, 429, '429 Too Many Requests', 'rate_limit'],
