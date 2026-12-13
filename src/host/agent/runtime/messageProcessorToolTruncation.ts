@@ -39,6 +39,14 @@ export async function handleTruncatedToolCalls(
     logger.info(`[AgentLoop] Tool truncation: boosted maxTokens ${currentMax} → ${boostedMax}`);
   }
 
+  if (toolCalls.some(tc => tc.arguments?.__parseError === true)) {
+    await persistSkippedBatch(ctx, contextAssembly, response, toolCalls, () =>
+      'A tool call was cut off at the output limit. Nothing was written or run. ' +
+      'Resend all calls in this batch. For large files, Write the first part, then Append the remaining parts.',
+    );
+    return 'continue';
+  }
+
   const writeFileCall = toolCalls.find((tc: ToolCall) =>
     tc.name === 'write_file' ||
     tc.name === 'Write' ||
@@ -62,40 +70,11 @@ export async function handleTruncatedToolCalls(
     if (truncatedBashHeredocs.length > 0) {
       logger.warn(`[AgentLoop] Skipping ${truncatedBashHeredocs.length} truncated bash heredoc(s) to avoid SyntaxError`);
 
-      const truncAssistantMsg: Message = {
-        id: contextAssembly.generateId(),
-        role: 'assistant',
-        content: response.content || '',
-        timestamp: Date.now(),
-        toolCalls: sanitizeToolCallsForHistory(toolCalls),
-        thinking: response.thinking,
-        responsesOutput: response.responsesOutput,
-        effortLevel: ctx.turn.effortLevel,
-        inputTokens: response.usage?.inputTokens,
-        outputTokens: response.usage?.outputTokens,
-        metadata: attachTurnQualityMetadata(ctx, undefined, response),
-      };
-      await contextAssembly.addAndPersistMessage(truncAssistantMsg);
-      ctx.onEvent({ type: 'message', data: userFacingMessage(truncAssistantMsg) });
-
-      const syntheticResults: ToolResult[] = toolCalls.map((tc: ToolCall) => ({
-        toolCallId: tc.id,
-        success: false,
-        output: '',
-        error: (tc.name === 'bash' || tc.name === 'Bash') && /<<\s*['"]?\w+['"]?/.test((tc.arguments?.command as string) || '')
+      await persistSkippedBatch(ctx, contextAssembly, response, toolCalls, (tc) =>
+        (tc.name === 'bash' || tc.name === 'Bash') && /<<\s*['"]?\w+['"]?/.test((tc.arguments?.command as string) || '')
           ? '⚠️ 此 bash heredoc 命令因 max_tokens 截断而不完整，已跳过执行以避免 SyntaxError。请重新生成完整命令。'
           : '⚠️ 此工具调用因同批次存在截断的 heredoc 而被跳过。',
-        duration: 0,
-      }));
-
-      const toolMsg: Message = {
-        id: contextAssembly.generateId(),
-        role: 'tool',
-        content: JSON.stringify(syntheticResults),
-        timestamp: Date.now(),
-        toolResults: syntheticResults,
-      };
-      await contextAssembly.addAndPersistMessage(toolMsg);
+      );
 
       contextAssembly.injectSystemMessage(
         `<truncation-recovery>\n` +
@@ -117,4 +96,45 @@ export async function handleTruncatedToolCalls(
     );
   }
   return undefined;
+}
+
+async function persistSkippedBatch(
+  ctx: RuntimeContext,
+  contextAssembly: ContextAssembly,
+  response: ModelResponse,
+  toolCalls: ToolCall[],
+  errorForCall: (call: ToolCall) => string,
+): Promise<void> {
+  const truncAssistantMsg: Message = {
+    id: contextAssembly.generateId(),
+    role: 'assistant',
+    content: response.content || '',
+    timestamp: Date.now(),
+    toolCalls: sanitizeToolCallsForHistory(toolCalls),
+    thinking: response.thinking,
+    responsesOutput: response.responsesOutput,
+    effortLevel: ctx.turn.effortLevel,
+    inputTokens: response.usage?.inputTokens,
+    outputTokens: response.usage?.outputTokens,
+    metadata: attachTurnQualityMetadata(ctx, undefined, response),
+  };
+  await contextAssembly.addAndPersistMessage(truncAssistantMsg);
+  ctx.onEvent({ type: 'message', data: userFacingMessage(truncAssistantMsg) });
+
+  const syntheticResults: ToolResult[] = toolCalls.map((tc: ToolCall) => ({
+    toolCallId: tc.id,
+    success: false,
+    output: '',
+    error: errorForCall(tc),
+    duration: 0,
+  }));
+
+  const toolMsg: Message = {
+    id: contextAssembly.generateId(),
+    role: 'tool',
+    content: JSON.stringify(syntheticResults),
+    timestamp: Date.now(),
+    toolResults: syntheticResults,
+  };
+  await contextAssembly.addAndPersistMessage(toolMsg);
 }
