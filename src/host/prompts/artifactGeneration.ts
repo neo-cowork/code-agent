@@ -9,7 +9,7 @@ export const ARTIFACT_TASK_BRIEF_PROMPT = applyOverride(
   `
 ## Artifact Task Brief
 
-When the user asks you to create, generate, build, write, design, or implement an artifact, infer a compact private brief before choosing tools. Do not show it unless it helps the user.
+When the user asks you to create, generate, build, write, design, implement, or summarize/compile source material into an artifact or deliverable (such as a report, summary document, memo, plan, checklist, deck, or diagram), infer a compact private brief before choosing tools. Do not show it unless it helps the user.
 
 Context Pack fields:
 - goal: the user's concrete outcome for this turn
@@ -49,7 +49,7 @@ Revision Context rules:
 - Do not create a disconnected fresh artifact when the task is clearly an edit of an existing one.
 
 Artifact path declaration rules:
-1. As the first step of artifact work, call \`declare_deliverables\` with the final artifact path(s) and optional scratch/draft directory.
+1. Call \`declare_deliverables\` with the final artifact path(s) and optional scratch/draft directory before writing any deliverable file (as the first step when the target path is clear, or right after inspecting source files and before your first Write/Append/generator call).
 2. After declaration, write, validate, and report relative to those declared paths.
 3. Do not let final artifact paths drift or rename mid-task; if scope legitimately changes, re-declare before writing to the new final path.
 
@@ -264,6 +264,27 @@ Non-negotiable invariants:
 `.trim(),
 );
 
+const ENGLISH_DELIVERABLE_NOUN = '(?:report|summary\\s+doc(?:ument)?|document|memo(?:randum)?|plan|checklist|deck|presentation|diagram|flowchart|spreadsheet|workbook|roadmap|whitepaper|runbook|playbook)';
+const ENGLISH_DELIVERABLE_NOUN_PHRASE = `(?:an?|one)\\s+(?:[\\w./'-]+\\s+){0,5}?${ENGLISH_DELIVERABLE_NOUN}\\b`;
+const ENGLISH_TRANSFORM_INTO_DELIVERABLE_RE = new RegExp(
+  `\\b(?:write|make|summari[sz]e|turn|put|compile|organi[sz]e|consolidate|synthesi[sz]e|distill|convert|format|package|assemble|collect|gather)\\b[\\s\\S]{0,240}?\\b(?:into|as)\\s+${ENGLISH_DELIVERABLE_NOUN_PHRASE}`,
+  'i',
+);
+const ENGLISH_DIRECT_DELIVERABLE_RE = new RegExp(
+  `\\b(?:write|make|create|generate|draft|prepare|produce|compose|compile|assemble|draw|sketch|outline|put\\s+together)\\s+(?:me\\s+|us\\s+)?${ENGLISH_DELIVERABLE_NOUN_PHRASE}`,
+  'i',
+);
+
+const REJECTS_FILE_OUTPUT_RE = /(?:不要|无需|不必)\s*(?:输出|写入|写到|写进|保存|存放|导出)|\b(?:do\s+not|don't|no\s+need\s+to|without)\s+(?:output(?:ting)?|writ(?:e|ing)|sav(?:e|ing)|export(?:ing)?)\b/i;
+const ENGLISH_QUESTION_RE = /^\s*(?:what|why|how|when|where|who|which|did|does|do|is|are|was|were)\b[\s\S]*\?\s*$/i;
+
+// The general artifact brief also covers code and repairs that need no file declaration.
+export function isEnglishDeliverableRequest(message: string): boolean {
+  return (ENGLISH_TRANSFORM_INTO_DELIVERABLE_RE.test(message) || ENGLISH_DIRECT_DELIVERABLE_RE.test(message))
+    && !REJECTS_FILE_OUTPUT_RE.test(message)
+    && !ENGLISH_QUESTION_RE.test(message);
+}
+
 export function needsArtifactTaskBrief(message: string): boolean {
   if (!message) return false;
   if (/\b(create|generate|build|make|design|implement|write|develop)\b|生成|创建|制作|做个|做一个|写一个|实现一个|设计一个|搭一个|开发|开发一个/i.test(message)) {
@@ -275,13 +296,18 @@ export function needsArtifactTaskBrief(message: string): boolean {
   // scoped long-form research while keeping bare verbs such as “调研” inert.
   const hasQuantifiedDeliverable = /(?:[做弄搞整来画写]|撰写?|搭建?|设计)\s*(?:一)?\s*[个张份套版篇组]/i.test(message);
   const hasQualifiedLongFormResearch = /(?:深入|全面|系统)(?:地)?\s*(?:调研|研究|分析)/i.test(message);
-  const explicitlyRejectsFileOutput = /(?:不要|无需|不必)\s*(?:输出|写入|写到|写进|保存|存放|导出)/i.test(message);
+  const explicitlyRejectsFileOutput = REJECTS_FILE_OUTPUT_RE.test(message);
+  const isEnglishInterrogativeQuestion = ENGLISH_QUESTION_RE.test(message);
   const hasFileDestination = !explicitlyRejectsFileOutput
-    && /(?:输出|写入|写到|写进|保存(?:到|至)?|存(?:到|至)?|导出(?:到|至)?)[\s\S]{0,80}?\.(?:html?|md|markdown|csv|xlsx?|pptx?|docx?|pdf|png|jpe?g|gif|webp|svg)(?=$|[\s，。；;!?！？）》」’"'])/i.test(message);
+    && /(?:(?:输出|写入|写到|写进|保存(?:到|至)?|存(?:到|至)?|导出(?:到|至)?)[\s\S]{0,80}?|\b(?:save|export|output)(?:\s+[\w-]+){0,3}?\s+(?:to|into|as)\b[\s\S]{0,120}?)\.(?:html?|md|markdown|csv|xlsx?|pptx?|docx?|pdf|png|jpe?g|gif|webp|svg)(?=$|[\s，。；;!?！？）》」’"'])/i.test(message);
   const hasConventionalDocDestination = !explicitlyRejectsFileOutput
-    && /(?:写入|写进|保存到)\s+(?:[\w./~-]+\/)?(?:README|INDEX|CHANGELOG)(?:\.md)?\b/i.test(message);
-  const hasExplicitArtifactFormat = /(?:markdown|html|csv|xlsx?|pptx?|docx?|pdf)\s*(?:格式|文档|文件)?\s*(?:输出|交付|导出)/i.test(message);
-  const hasNamedDeliverableRequest = /(?:给出|整理(?:成|为)?|形成)[\s\S]{0,80}?(?:关系图|架构图|流程图|报告|方案|清单)/i.test(message);
+    && /(?:(?:写入|写进|保存到)|\b(?:save|export|output|append)(?:\s+(?:it|this|them))?\s+(?:to|into))\s+(?:[\w./~-]+\/)?(?:README|INDEX|CHANGELOG)(?:\.md)?\b/i.test(message);
+  const hasExplicitArtifactFormat = /(?:markdown|html|csv|xlsx?|pptx?|docx?|pdf)\s*(?:格式|文档|文件)?\s*(?:输出|交付|导出)/i.test(message)
+    || (!explicitlyRejectsFileOutput
+      && !isEnglishInterrogativeQuestion
+      && /\b(?:export|save|deliver)(?:\s+(?:it|this|them))?\s+(?:as|in)\s+(?:an?\s+)?(?:markdown|html|csv|xlsx?|pptx?|docx?|pdf)\b/i.test(message));
+  const hasNamedDeliverableRequest = /(?:给出|整理(?:成|为)?|形成)[\s\S]{0,80}?(?:关系图|架构图|流程图|报告|方案|清单)/i.test(message)
+    || isEnglishDeliverableRequest(message);
   const hasRepositoryAuditShape = /(?:分析|扫描|查找)[\s\S]{0,30}?(?:项目|代码库)[\s\S]{0,60}?(?:架构|所有)[\s\S]{0,80}?(?:文件|依赖|端点|流程)/i.test(message);
   const hasSearchThenFinalInventory = /(?:递归|扫描|查找)[\s\S]{0,240}?(?:最终|最后)[\s\S]{0,24}?(?:列出|整理)/i.test(message);
 

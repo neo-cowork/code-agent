@@ -5,6 +5,7 @@ import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
+import { isEnglishDeliverableRequest } from '../prompts/artifactGeneration';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
@@ -149,6 +150,17 @@ export function getSessionCommandCenterTurnRulesForPrompt(
     'Use the tool result to explain what is ready and that saving requires the user’s confirmation. ' +
     'Use this draft workflow instead of writing files, delegating, or pasting a text-only draft.',
   );
+  if (
+    isEnglishDeliverableRequest(prompt)
+    && !isMorningBriefSaveDraftReply(prompt)
+    && !(isOneTurnFileDeliverable && isWordFileDeliverable)
+    && !isScheduleTaskChatIntent(prompt)
+    && !isSkillDraftChatIntent(prompt)
+  ) {
+    rules.push(
+      'Deliverable path declaration: Before writing a deliverable file in this turn (including after inspecting workspace files with ListDirectory/Read), call declare_deliverables with final_artifacts first, then write the file and name its saved path in your reply.',
+    );
+  }
   return rules;
 }
 
@@ -212,6 +224,9 @@ export function getTextForegroundToolNamesForPrompt(
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  if (isEnglishDeliverableRequest(prompt)) {
+    extras.push('declare_deliverables');
+  }
   // 素材里的代码术语会否决通用 isDocumentTask，文件工具仍按点名的交付物入面。
   const features = detectTaskFeatures(prompt);
   if (features.isOneTurnFileDeliverable) {
