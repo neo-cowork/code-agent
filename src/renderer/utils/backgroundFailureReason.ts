@@ -12,7 +12,7 @@ export function backgroundFailureReason(raw: string, language: Language, t: Tran
     reason = panel.missingResource.replace('{name}', () => resourceName);
   } else if (serviceStatus) {
     reason = service.serviceTitle.replace('{status}', String(serviceStatus))
-      + (language === 'zh' ? '。' : '. ') + service.serviceSuggestion;
+      + t.backgroundPanel.sentenceSeparator + service.serviceSuggestion;
   } else if (category === 'tool' || (toolName && category === 'unknown')) {
     // Never interpolate command lines or arbitrary internal tool identifiers.
     const name = raw.match(/\b([\w-]+)\s+(?:stopped|failed)\b/i)?.[1];

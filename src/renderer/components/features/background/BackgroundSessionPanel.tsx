@@ -75,7 +75,7 @@ function resolveBackgroundTaskStatusLine(
     if (!message?.trim()) return { isRunning: false, line: labels.words.failed, failure: { category: 'unknown' } };
     const { reason, category, detail } = backgroundFailureReason(message, language, t, toolName);
     let line = reason || labels.blockedReason[category];
-    if (!reason && category === 'unknown' && detail) line += (language === 'zh' ? '。' : '. ') + t.backgroundPanel.unknownDetail;
+    if (!reason && category === 'unknown' && detail) line += t.backgroundPanel.sentenceSeparator + t.backgroundPanel.unknownDetail;
     return { isRunning: false, line, failure: { category, detail } };
   }
   if (message) return { isRunning: false, line: message };
