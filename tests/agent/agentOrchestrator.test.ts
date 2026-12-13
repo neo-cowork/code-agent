@@ -1653,8 +1653,8 @@ describe('AgentOrchestrator', () => {
   // Permission Response Tests
   // --------------------------------------------------------------------------
   it.each([true, false])('delegate_task gates safe Bash only for explicit approval (requested=%s)', async (requested) => {
-    const { executeDelegateTask } = await import('../../src/host/tools/modules/commandCenter/sessionCommandCenter');
-    const { resetSessionCommandCenterForTest } = await import('../../src/host/services/commandCenter/sessionCommandCenter');
+    const { executeDelegateTask, describeDelegateTaskResult } = await import('../../src/host/tools/modules/commandCenter/sessionCommandCenter');
+    const { getSessionCommandCenter, resetSessionCommandCenterForTest } = await import('../../src/host/services/commandCenter/sessionCommandCenter');
     const sessionId = `delegate-confirm-${requested}`;
     const workspace = await nodeFs.mkdtemp(nodePath.join(nodeOs.tmpdir(), 'delegate-confirm-'));
     const workspaceScope = createWorkspaceScope(sessionId, [
@@ -1686,6 +1686,20 @@ describe('AgentOrchestrator', () => {
       expect(receipt.ok).toBe(true);
       if (!receipt.ok) return;
       expect(/每次需要权限的操作前.*审批卡|each action requiring permission.*approval card/.test(receipt.output)).toBe(requested);
+      // The lane has not attempted Bash yet. Admission cannot guarantee a card.
+      expect(events.some(event => event.type === 'permission_request')).toBe(false);
+      if (requested) {
+        expect(receipt.meta?.modelGuidance).toContain('不要承诺弹卡');
+        const [task] = getSessionCommandCenter().list(sessionId);
+        for (const outcome of ['started', 'queued', 'reused', 'already_running'] as const) {
+          const zh = describeDelegateTaskResult({ outcome, task }, 'zh');
+          const en = describeDelegateTaskResult({ outcome, task }, 'en');
+          expect(zh).toContain('等你批准后再执行。交接回执不代表审批卡已生成。');
+          expect(en).toContain('wait for your approval. This receipt does not confirm an approval card exists.');
+          expect(zh).not.toMatch(/显示审批卡|弹出审批卡/);
+          expect(en).not.toMatch(/show an approval card/i);
+        }
+      }
       const executor = await ready.promise;
       const execution = executor.execute('Bash', { command: 'pwd' }, { sessionId, currentToolCallId: 'pwd-call' });
       const card = () => events.find((event): event is Extract<AgentEvent, { type: 'permission_request' }> =>
