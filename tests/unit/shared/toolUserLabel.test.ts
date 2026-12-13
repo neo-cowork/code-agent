@@ -17,6 +17,14 @@ describe('toolUserLabel', () => {
     }
     expect(toolUserLabel(tool, 'en')).not.toMatch(/[\u3400-\u9fff]/);
   });
+  // 浏览器插件注册的工具名（Browser / browser_navigate）；回窗提醒和作废卡都经 toolUserLabel
+  it('names the browser plugin tools in approval notifications instead of a generic action', () => {
+    expect(toolUserLabel('Browser', 'zh')).toBe('浏览器操作');
+    expect(toolUserLabel('browser_navigate', 'zh')).toBe('打开网页');
+    expect(toolUserLabel('browser_navigate', 'en')).toBe('Open a web page');
+    expect(permissionNotice('Browser', 'zh').body).toBe('等你确认：浏览器操作');
+    expect(permissionNotice('Browser', 'en').body).toBe('Needs your approval: Browser action');
+  });
   it('names the draft in both labels and approval notifications', () => {
     const tool = 'ProposeProjectMemory';
     expect(toolUserLabel(tool, 'zh')).toBe('保存记忆草稿');
