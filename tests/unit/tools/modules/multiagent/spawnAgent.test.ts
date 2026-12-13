@@ -553,4 +553,34 @@ describe('spawn_agent dispatch to protocol-native service', () => {
     expect(result.ok).toBe(true);
     expect(executeSpawnAgentMock.mock.calls[0][1].executionTopology).toBeUndefined();
   });
+
+  it('parallel team launch ignores run_in_background and blocks synchronously through executeSpawnAgent', async () => {
+    const sessionId = 'parallel-team-sync-session';
+    executeSpawnAgentMock.mockResolvedValue({
+      success: true,
+      output: 'Agent Results:\n[溯真] completed\n想法A\n\n---\n\n[青禾] completed\n想法B',
+    });
+    const handler = await spawnAgentModule.createHandler();
+    const result = await handler.execute(
+      {
+        parallel: true,
+        run_in_background: true,
+        agents: [
+          { role: '溯真', task: '提出点子 A' },
+          { role: '青禾', task: '提出点子 B' },
+        ],
+      },
+      makeCtx({ sessionId }),
+      allowAll,
+    );
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.output).toContain('想法A');
+      expect(result.output).toContain('想法B');
+    }
+    expect(executeSpawnAgentMock).toHaveBeenCalledTimes(1);
+    expect(executeSpawnAgentMock.mock.calls[0][1].executionTopology).toBeUndefined();
+    expect(getBackgroundSubagentRegistry().listBySession(sessionId)).toHaveLength(0);
+  });
 });

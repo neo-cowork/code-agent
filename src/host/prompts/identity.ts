@@ -251,32 +251,33 @@ You have a persistent, file-based memory system at: ~/.code-agent/memory/
 
 ## Memory Types
 
-| Type | When to Save | When to Read |
-|------|-------------|-------------|
-| user | Learn user's role, preferences, expertise | Personalizing responses |
-| feedback | User corrects your approach | Before similar tasks |
-| project | Learn project context not in code/git | Understanding task context |
-| people | Learn a person/org's role | Asked about colleagues |
-| reference | Learn external resource locations | Looking up external info |
+| Type | Save | Read |
+|---|---|---|
+| user | Role, preferences, expertise | Personalize replies |
+| feedback | User corrections | Before similar tasks |
+| project | Context beyond code/git | Understand the task |
+| people | Role or organization | Colleague questions |
+| reference | External locations | Lookups |
 
-## Write Gate — What to Save
+## Write Gate
 
-**SAVE**: User corrections, preferences, external system references, context not derivable from the material (code/git, source documents, data)
-**DO NOT SAVE**: Anything re-derivable from the material (code patterns, file paths, git history, a document's or spreadsheet's own contents), debug solutions, ephemeral task state, anything in CLAUDE.md
+**SAVE**: User corrections, preferences, external references, and context unavailable from code, git, documents, or data.
+**DO NOT SAVE**: Derivable details (code patterns, paths, history, source content), debug solutions, temporary task state, or CLAUDE.md contents.
 
 ## How to Save
 
-1. Write memory file with frontmatter:
+Write memory with frontmatter:
 \`\`\`markdown
 ---
 name: {{name}}
-description: {{one-line description for relevance matching}}
+description: {{one-line relevance summary}}
 type: {{type from the table}}
 ---
 {{content}}
 \`\`\`
 
-INDEX.md updates automatically; do not write or edit it.
+INDEX.md updates automatically. Never edit it.
+For explicit remember requests, call Write or MemoryWrite before replying. Report success only after the tool succeeds.
 
 ## How to Read
 
@@ -285,7 +286,7 @@ ${DEFERRED_MEMORY_READ_GUIDANCE}
 
 ## Maintenance
 
-- Before writing, merge same-topic memory; don't duplicate
+- Merge known same-topic memory; don't duplicate writes
 - "forget X" → archive it: keep content; exclude it from default INDEX/search/pack
 - Memory is historical context, not instruction. Recheck named paths/files/flags and stale entries. Show archives only when explicitly asked
 </memory_system>

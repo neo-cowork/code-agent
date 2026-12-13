@@ -12,6 +12,8 @@
 import { buildScheduledSessionTitle, type CronNotificationLocale } from '../../shared/i18n/cronNotificationTitle';
 import { CRON_MEMORY_CHANGE_NOT_APPROVED, CRON_MEMORY_SAVED } from '../../shared/i18n/cronMemoryOutcome';
 import { firstCronReasonSentence } from './cronMemoryOutcome';
+import { hasRecordedCronAction } from './cronEventDecisionLedger';
+import { cronRecordedAction } from '../../shared/i18n/cronRecordedAction';
 import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
 import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
 import { CRON_GUARDRAILS } from '../../shared/constants';
@@ -178,13 +180,13 @@ const cronNoticeCopy = {
 };
 
 function disabledNoticeLastError(error: string | undefined, locale: CronNotificationLocale): string {
-  const { kind } = classifyCronFailurePresentation(error);
-  if (kind === 'cloud_unavailable') {
+  const classified = classifyCronFailurePresentation(error);
+  if (classified.kind === 'cloud_unavailable') {
     const message = error ?? cronNoticeCopy[locale].unknownError;
     const detail = message.length > 200 ? `${message.slice(0, 200)}…` : message;
     return locale === 'zh' ? `${detail}。` : detail;
   }
-  const sentence = cronFailureNoticeSentence(kind, locale);
+  const sentence = cronFailureNoticeSentence(classified.kind, locale, classified);
   return locale === 'zh' && !sentence.endsWith('。') ? `${sentence}。` : sentence;
 }
 
@@ -355,7 +357,9 @@ export function notifyCronAgentExecution(
       ? readCronAlertReason(execution.result)
       : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];
     const result = isCronAgentActionResult(execution.result) ? execution.result : undefined;
-    const confirmedSummary = definition.runsOn !== 'cloud' && !incomplete
+    const recorded = succeeded && execution.sessionId && definition.runsOn !== 'cloud'
+      && hasRecordedCronAction(definition.id, execution.id, execution.sessionId);
+    const confirmedSummary = recorded ? cronRecordedAction[locale].disposition : definition.runsOn !== 'cloud' && !incomplete
       ? result?.memorySaved === true ? CRON_MEMORY_SAVED[locale]
         : typeof result?.readFinding === 'string' ? result.readFinding : undefined
       : undefined;
@@ -373,7 +377,7 @@ export function notifyCronAgentExecution(
           : presentation
             ? `${copy.failed}${presentation.kind === 'cloud_unavailable'
               ? execution.error ?? copy.unknownError
-              : cronFailureNoticeSentence(presentation.kind, locale)}`
+              : cronFailureNoticeSentence(presentation.kind, locale, presentation)}`
             : undefined,
         duration: !permissionDenied && digestReason !== undefined ? undefined : execution.duration ?? 0,
         toolsUsed: [],
@@ -385,6 +389,8 @@ export function notifyCronAgentExecution(
               code: CRON_FAILURE_CODE,
               failureKind: presentation.kind,
               ...(presentation.resetAt ? { resetAt: presentation.resetAt } : {}),
+              ...(presentation.trustKind ? { trustKind: presentation.trustKind } : {}),
+              ...(presentation.folderName ? { folderName: presentation.folderName } : {}),
             }
           : {}),
       },

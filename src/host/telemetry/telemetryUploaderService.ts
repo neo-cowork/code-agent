@@ -63,6 +63,74 @@ function getPostgrestErrorCode(error: unknown): string | null {
   return null;
 }
 
+/** Postgres query_canceled. Statement timeout arrives as this code plus a timeout message. */
+const STATEMENT_TIMEOUT_CODE = '57014';
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (error && typeof error === 'object' && 'message' in error) {
+    const message = (error as { message?: unknown }).message;
+    return typeof message === 'string' ? message : '';
+  }
+  return '';
+}
+
+function isStatementTimeout(error: unknown): boolean {
+  if (getPostgrestErrorCode(error) === STATEMENT_TIMEOUT_CODE) return true;
+  return /statement timeout|canceling statement due to statement timeout/iu.test(errorText(error));
+}
+
+function jsonUtf8Bytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+/**
+ * Pack rows into sub-batches that stay within both budgets.
+ * A single row larger than maxBytes is its own batch so it is not skipped forever.
+ */
+function partitionByByteAndRowBudget<T>(rows: readonly T[], maxBytes: number, maxRows: number): T[][] {
+  const batches: T[][] = [];
+  let current: T[] = [];
+  let currentBytes = 2;
+  for (const row of rows) {
+    const rowBytes = jsonUtf8Bytes(row) + (current.length > 0 ? 1 : 0);
+    const overBudget = current.length > 0
+      && (current.length >= maxRows || currentBytes + rowBytes > maxBytes);
+    if (overBudget) {
+      batches.push(current);
+      current = [row];
+      currentBytes = 2 + jsonUtf8Bytes(row);
+      continue;
+    }
+    current.push(row);
+    currentBytes += rowBytes;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+interface VerifiedSessionIdentity {
+  accessToken: string;
+  userId: string;
+}
+
+/** supabase.auth.getSession() shape. error: null is success; a missing token is not a verified JWT. */
+function readVerifiedSessionIdentity(raw: unknown): VerifiedSessionIdentity | null {
+  if (!raw || typeof raw !== 'object') return null;
+  if ('error' in raw && (raw as { error?: unknown }).error) return null;
+  const data = (raw as { data?: unknown }).data;
+  if (!data || typeof data !== 'object') return null;
+  const session = (data as { session?: unknown }).session;
+  if (!session || typeof session !== 'object') return null;
+  const accessToken = (session as { access_token?: unknown }).access_token;
+  const user = (session as { user?: unknown }).user;
+  const userId = user && typeof user === 'object' ? (user as { id?: unknown }).id : undefined;
+  if (typeof accessToken !== 'string' || accessToken.length === 0) return null;
+  if (typeof userId !== 'string' || userId.length === 0) return null;
+  return { accessToken, userId };
+}
+
 export interface TelemetryUploadHealth {
   lastUploadAt: number | null;
   lastUploadError: string | null;
@@ -104,7 +172,8 @@ export class TelemetryUploaderService implements Disposable {
   private enabled = true; // 运行时开关（privacy.cloudUpload）
   // 登录态曾经要求自动上传。关开关会停掉调度；重新打开时只有这个标记为真才恢复。
   private autoUploadWanted = false;
-  private authSkipLogged = false; // 2a(ADR-030): auth-gated skip 只记一次，避免每 5min 刷日志
+  // auth-gated skip 只在原因和异常原文都没变时记一次，避免每 5min 刷同一条。
+  private authSkipKey: string | null = null;
   private uploadHealth: TelemetryUploadHealth = {
     lastUploadAt: null,
     lastUploadError: null,
@@ -148,6 +217,9 @@ export class TelemetryUploaderService implements Disposable {
    * webServer 的登录回调走这里，测试不用把整台 server 拉起来。
    */
   syncAutoUpload(user: unknown): void {
+    // 启动后台校验超时后 sessionTrustState 会停在 cached，且不一定再发登录回调，
+    // 但本地 access token 可能还没过期。定时器照常起，真正写不写由 upload() 看 getSession。
+    // 没有 token 就跳过，不会用缓存 user id 发 anon 请求去撞 42501。
     this.autoUploadWanted = user != null;
     if (this.autoUploadWanted && this.enabled) this.startAutoUpload();
     else this.stopAutoUpload();
@@ -157,7 +229,11 @@ export class TelemetryUploaderService implements Disposable {
     return { ...this.uploadHealth };
   }
 
-  private recordUploadFailure(scope: string, error: unknown, options: { skipErrorLog?: boolean } = {}): void {
+  private recordUploadFailure(
+    scope: string,
+    error: unknown,
+    options: { batchSize: number; batchBytes?: number; rowId?: string },
+  ): void {
     const code = getPostgrestErrorCode(error);
     const signature = `${scope}:${code ?? 'unknown'}`;
     this.roundFailureSignature = signature;
@@ -167,14 +243,60 @@ export class TelemetryUploaderService implements Disposable {
     this.uploadHealth.lastUploadErrorAt = Date.now();
     this.uploadHealth.uploadFailureCount += 1;
 
-    if (options.skipErrorLog) return; // 调用方（如顶层 catch）已经自己打过日志
-
+    const details = {
+      table: scope,
+      code,
+      batchSize: options.batchSize,
+      ...(options.batchBytes !== undefined ? { batchBytes: options.batchBytes } : {}),
+      ...(options.rowId !== undefined ? { rowId: options.rowId } : {}),
+      error,
+    };
     // 熔断已对这个签名生效：不再逐条打 ERROR 刷屏，健康状态仍照常记录。
     if (this.circuitBreakerTrippedSignature === signature) {
-      logger.debug(`Telemetry upload still failing (circuit breaker active): ${signature}`);
+      logger.debug(`Telemetry upload still failing (circuit breaker active): ${signature}`, details);
     } else {
-      logger.error(`Failed to push ${scope}`, { error });
+      logger.error(`Failed to push ${scope}`, details);
     }
+  }
+
+  /** 原因和异常原文都没变就不再打。no_user 与 unverified_or_missing_jwt 要能从日志直接分开。 */
+  private noteAuthSkip(reason: 'no_user' | 'unverified_or_missing_jwt', error?: unknown): void {
+    const detail = error instanceof Error ? error.message : (error === undefined ? '' : String(error));
+    const key = `${reason}\0${detail}`;
+    if (this.authSkipKey === key) return;
+    this.authSkipKey = key;
+    logger.warn(`Telemetry upload skipped: ${reason}`, {
+      reason,
+      ...(error !== undefined ? { error } : {}),
+    });
+  }
+
+  /**
+   * getSession 存在时必须有 access_token，且 session.user.id 与缓存用户一致，否则不传。
+   * 信任态仍是 cached 也不提前拒绝：后台校验超时后标志会停在 cached，token 可能还在。
+   * 没有 getSession 的旧测试桩，只在没有显式 hasVerifiedSession() === false 时沿用缓存 id。
+   * getSession 抛错时把异常原样带回，调用方写进跳过日志。
+   */
+  private async readVerifiedSessionUserId(
+    cachedUserId: string,
+  ): Promise<{ userId: string | null; error?: unknown }> {
+    const client = getSupabase() as { auth?: { getSession?: () => Promise<unknown> } };
+    const authApi = client.auth;
+    if (!authApi || typeof authApi.getSession !== 'function') {
+      // 旧测试桩没有 getSession。缓存态（hasVerifiedSession() === false）不能退回缓存 id，
+      // 那正是 anon 请求撞 42501 的路径。方法缺失且没有显式拒绝时，才沿用缓存 id。
+      if (getAuthService().hasVerifiedSession?.() === false) return { userId: null };
+      return { userId: cachedUserId };
+    }
+    let raw: unknown;
+    try {
+      raw = await authApi.getSession();
+    } catch (error) {
+      return { userId: null, error };
+    }
+    const sessionUserId = readVerifiedSessionIdentity(raw)?.userId;
+    if (sessionUserId !== cachedUserId) return { userId: null };
+    return { userId: sessionUserId };
   }
 
   /**
@@ -257,27 +379,39 @@ export class TelemetryUploaderService implements Disposable {
   async upload(): Promise<number> {
     if (!this.enabled || !isSupabaseInitialized() || this.uploading) return 0;
 
-    const user = getAuthService().getCurrentUser();
+    const auth = getAuthService();
+    const user = auth.getCurrentUser();
     if (!user) {
-      // auth-gated：未登录不传。落一条可观测日志（缺口2/ADR-030）：让"为什么没上传"可见，
-      // 不再靠人肉 SQL 反推。只在状态翻转时记一次，避免 5min 周期刷屏。
-      if (!this.authSkipLogged) {
-        logger.warn('Telemetry upload skipped: 无活跃登录会话（auth-gated）。本地遥测将积压，登录后自动补传。');
-        this.authSkipLogged = true;
-      }
+      // auth-gated：未登录不传。只在原因变化时记一条，避免 5min 周期刷屏。
+      this.noteAuthSkip('no_user');
       return 0;
     }
-    this.authSkipLogged = false;
-
+    // 先占住 uploading 再 await getSession。反馈提交会同步再入 upload()，
+    // 等待期间放行会共享 roundFailureSignature，后入的那轮能把已记下的失败签名清掉。
+    // 不在这里因 hasVerifiedSession() === false 直接返回：后台校验超时后信任态会停在
+    // cached，本地 token 仍可能有效。有没有 JWT 以 getSession 为准，没有 token 才跳过。
     this.uploading = true;
+    const verified = await this.readVerifiedSessionUserId(user.id);
+    if (!verified.userId) {
+      this.uploading = false;
+      this.noteAuthSkip('unverified_or_missing_jwt', verified.error);
+      return 0;
+    }
+    const userId = verified.userId;
+    this.authSkipKey = null;
+
     this.roundFailureSignature = null;
     this.roundFailureIsNonRetryable = false;
     try {
       let uploadFailed = false;
+      let feedbackSynced = 0;
+      let rendererBundleAttemptsSynced = 0;
+      let diagnosticBundlesSynced = 0;
+      let turnScoresSynced = 0;
       const storage = getTelemetryStorage();
       const pendingSessions = storage
         .getUnsyncedSessions(BATCH_SIZE)
-        .filter((s) => !s.userId || s.userId === user.id);
+        .filter((s) => !s.userId || s.userId === userId);
       const excludedEvalSessions = pendingSessions.filter((s) => s.sessionType === 'eval');
       const sessions = pendingSessions.filter((s) => s.sessionType !== 'eval');
       if (excludedEvalSessions.length > 0) {
@@ -294,11 +428,11 @@ export class TelemetryUploaderService implements Disposable {
         const { error: sessionError } = await supabase
           .from('telemetry_sessions')
           .upsert(
-            sessions.map((s) => this.toSessionRow(s, user.id, appVersion)),
+            sessions.map((s) => this.toSessionRow(s, userId, appVersion)),
             { onConflict: 'id' },
           );
         if (sessionError) {
-          this.recordUploadFailure('telemetry_sessions', sessionError);
+          this.recordUploadFailure('telemetry_sessions', sessionError, { batchSize: sessions.length });
           return 0; // 会话没写成功就不标记已同步，下轮重试
         }
       }
@@ -309,7 +443,7 @@ export class TelemetryUploaderService implements Disposable {
       const turnRows = sessions.flatMap((s) =>
         storage.getTurnsBySession(s.id).map((t) => {
           const { modelCalls, toolCalls } = storage.getTurnCalls(t.id);
-          return this.toTurnRow({ ...t, modelCalls, toolCalls }, s.id, user.id, homeDir);
+          return this.toTurnRow({ ...t, modelCalls, toolCalls }, s.id, userId, homeDir);
         }),
       );
       let turnUploadFailed = false;
@@ -330,7 +464,7 @@ export class TelemetryUploaderService implements Disposable {
             .upsert(batchRows, { onConflict: 'id' }));
         }
         if (turnError) {
-          this.recordUploadFailure('telemetry_turns', turnError);
+          this.recordUploadFailure('telemetry_turns', turnError, { batchSize: batchRows.length });
           turnUploadFailed = true;
           uploadFailed = true;
         }
@@ -338,7 +472,7 @@ export class TelemetryUploaderService implements Disposable {
       if (turnUploadFailed) return 0;
 
       // 3) 用户显式反馈。它依赖云端已有 session/turn，因此放在 session/turn 后面。
-      const pendingFeedback = storage.getUnsyncedFeedback(BATCH_SIZE, user.id);
+      const pendingFeedback = storage.getUnsyncedFeedback(BATCH_SIZE, userId);
       const excludedEvalFeedback = pendingFeedback.filter(
         (item) => storage.getSession(item.sessionId)?.sessionType === 'eval',
       );
@@ -358,15 +492,16 @@ export class TelemetryUploaderService implements Disposable {
             feedback.map((item) => {
               const turnDetail = item.turnId ? storage.getTurnDetail(item.turnId) : null;
               const turnId = turnDetail?.turn.sessionId === item.sessionId ? item.turnId ?? null : null;
-              return this.toFeedbackRow(item, user.id, turnId);
+              return this.toFeedbackRow(item, userId, turnId);
             }),
             { onConflict: 'id' },
           );
         if (feedbackError) {
-          this.recordUploadFailure('telemetry_feedback', feedbackError);
+          this.recordUploadFailure('telemetry_feedback', feedbackError, { batchSize: feedback.length });
           uploadFailed = true;
         } else {
           storage.markFeedbackSynced(feedback.map((item) => item.id));
+          feedbackSynced = feedback.length;
         }
       }
 
@@ -377,32 +512,27 @@ export class TelemetryUploaderService implements Disposable {
         const { error: rendererBundleError } = await supabase
           .from('telemetry_renderer_bundle_attempts')
           .upsert(
-            rendererBundleAttempts.map((item) => this.toRendererBundleAttemptRow(item, user.id, appVersion)),
+            rendererBundleAttempts.map((item) => this.toRendererBundleAttemptRow(item, userId, appVersion)),
             { onConflict: 'id' },
           );
         if (rendererBundleError) {
-          this.recordUploadFailure('telemetry_renderer_bundle_attempts', rendererBundleError);
+          this.recordUploadFailure('telemetry_renderer_bundle_attempts', rendererBundleError, {
+            batchSize: rendererBundleAttempts.length,
+          });
           uploadFailed = true;
         } else {
           storage.markRendererBundleAttemptsSynced(rendererBundleAttempts.map((item) => item.id));
+          rendererBundleAttemptsSynced = rendererBundleAttempts.length;
         }
       }
 
       // 5) 诊断包(脱敏全量,失败 session 触发)。已在入队时脱敏,不依赖云端 session/turn 行,独立 retry。
+      // 按字节/行数拆批：一整批几十 MB 会打满 statement timeout（57014），且失败不落进度。
       const diagBundles = storage.getUnsyncedDiagnosticBundles(BATCH_SIZE);
       if (diagBundles.length > 0) {
-        const { error: diagError } = await supabase
-          .from('telemetry_diagnostic_bundles')
-          .upsert(
-            diagBundles.map((b) => this.toDiagnosticBundleRow(b, user.id, appVersion)),
-            { onConflict: 'id' },
-          );
-        if (diagError) {
-          this.recordUploadFailure('telemetry_diagnostic_bundles', diagError);
-          uploadFailed = true;
-        } else {
-          storage.markDiagnosticBundlesSynced(diagBundles.map((b) => b.id), Date.now());
-        }
+        const diagResult = await this.uploadDiagnosticBundleBatches(supabase, diagBundles, userId, appVersion);
+        diagnosticBundlesSynced = diagResult.synced;
+        if (diagResult.failed) uploadFailed = true;
       }
 
       // 6) 会话和 turn 都写成功后再标记已同步；否则下轮继续补传
@@ -415,32 +545,39 @@ export class TelemetryUploaderService implements Disposable {
       // 分数上传失败不回退前面几段已经打好的标记——分数是独立可重试的一段。
       // 分数表的每一条 SQL 都住在 postLaunchScoreStore（这张表的家），这里只借它的 db handle。
       const scoreDb = getDatabase().getDb();
-      const turnScores = scoreDb ? getUnsyncedTurnScores(scoreDb, user.id, BATCH_SIZE) : [];
+      const turnScores = scoreDb ? getUnsyncedTurnScores(scoreDb, userId, BATCH_SIZE) : [];
       if (scoreDb && turnScores.length > 0) {
         const { error: scoreError } = await supabase
           .from('telemetry_turn_scores')
           .upsert(
-            turnScores.map((score) => this.toTurnScoreRow(score, user.id, appVersion)),
+            turnScores.map((score) => this.toTurnScoreRow(score, userId, appVersion)),
             { onConflict: 'turn_id' },
           );
         if (scoreError) {
-          this.recordUploadFailure('telemetry_turn_scores', scoreError);
+          this.recordUploadFailure('telemetry_turn_scores', scoreError, { batchSize: turnScores.length });
           uploadFailed = true;
         } else {
           // 传整条快照而不是只传 turn_id：上传在飞时被重评的那一行 scored_at 已经变了，
           // 匹配不上就继续留在待传队列，不会被标成「已同步」而丢掉新判决。
           markTurnScoresSynced(scoreDb, turnScores);
+          turnScoresSynced = turnScores.length;
         }
       }
 
       if (!uploadFailed) {
         this.uploadHealth.lastUploadAt = Date.now();
       }
-      logger.info('Telemetry uploaded', { sessions: sessions.length, turns: turnRows.length, feedback: feedback.length, rendererBundleAttempts: rendererBundleAttempts.length, diagnosticBundles: diagBundles.length, turnScores: turnScores.length });
+      logger.info('Telemetry uploaded', {
+        sessions: sessions.length,
+        turns: turnRows.length,
+        feedback: feedbackSynced,
+        rendererBundleAttempts: rendererBundleAttemptsSynced,
+        diagnosticBundles: diagnosticBundlesSynced,
+        turnScores: turnScoresSynced,
+      });
       return sessions.length;
     } catch (err) {
-      logger.error('Telemetry upload error', err as Error);
-      this.recordUploadFailure('telemetry_upload', err, { skipErrorLog: true });
+      this.recordUploadFailure('telemetry_upload', err, { batchSize: 0 });
       return 0;
     } finally {
       this.updateResilienceState();
@@ -623,6 +760,86 @@ export class TelemetryUploaderService implements Disposable {
       diagnostics: a.diagnostics,
       error_message: a.errorMessage ? scrubString(a.errorMessage, { homeDir: os.homedir() }) : null,
     };
+  }
+
+  private async uploadDiagnosticBundleBatches(
+    supabase: SupabaseClient,
+    bundles: TelemetryDiagnosticBundleRecord[],
+    userId: string,
+    appVersion: string | null,
+  ): Promise<{ synced: number; failed: boolean }> {
+    const rows = bundles.map((bundle) => this.toDiagnosticBundleRow(bundle, userId, appVersion));
+    const { DIAGNOSTIC_BUNDLE_MAX_BATCH_BYTES, DIAGNOSTIC_BUNDLE_MAX_BATCH_ROWS } = TELEMETRY_UPLOAD_RESILIENCE;
+    const batches = partitionByByteAndRowBudget(
+      rows,
+      DIAGNOSTIC_BUNDLE_MAX_BATCH_BYTES,
+      DIAGNOSTIC_BUNDLE_MAX_BATCH_ROWS,
+    );
+    let synced = 0;
+    let failed = false;
+    for (const batch of batches) {
+      const part = await this.pushDiagnosticBundleBatch(supabase, batch, 0);
+      synced += part.synced;
+      if (part.failed) failed = true;
+    }
+    return { synced, failed };
+  }
+
+  /**
+   * 多行批次遇到 statement timeout 时拆成单行，不再把同一大包重试到超时。
+   * 单行超时按 DIAGNOSTIC_BUNDLE_TIMEOUT_RETRIES 再试；仍失败就记下行 id 和字节数，
+   * 继续后面的批次，避免一条超大行把整条队列卡住。
+   */
+  private async pushDiagnosticBundleBatch(
+    supabase: SupabaseClient,
+    rows: Array<{ id: string }>,
+    attempt: number,
+  ): Promise<{ synced: number; failed: boolean }> {
+    const batchBytes = jsonUtf8Bytes(rows);
+    const { error } = await supabase
+      .from('telemetry_diagnostic_bundles')
+      .upsert(rows, { onConflict: 'id' });
+    if (!error) {
+      getTelemetryStorage().markDiagnosticBundlesSynced(rows.map((row) => row.id), Date.now());
+      return { synced: rows.length, failed: false };
+    }
+    const timeout = isStatementTimeout(error);
+    if (timeout && rows.length > 1) {
+      // 拆开重试可能整批救回。这里只留下可区分的超时日志，不把这一轮记成失败，
+      // 否则一次已恢复的 57014 会把后续上传退避到小时级。单行最终失败仍走 recordUploadFailure。
+      // 熔断已经对同一签名生效时改打 debug，避免拆批前的 ERROR 在熔断之后继续每轮刷屏。
+      const code = getPostgrestErrorCode(error);
+      const signature = `telemetry_diagnostic_bundles:${code ?? 'unknown'}`;
+      const details = {
+        table: 'telemetry_diagnostic_bundles',
+        code,
+        batchSize: rows.length,
+        batchBytes,
+        error,
+      };
+      if (this.circuitBreakerTrippedSignature === signature) {
+        logger.debug(`Telemetry upload still failing (circuit breaker active): ${signature}`, details);
+      } else {
+        logger.error('Failed to push telemetry_diagnostic_bundles', details);
+      }
+      let synced = 0;
+      let failed = false;
+      for (const row of rows) {
+        const part = await this.pushDiagnosticBundleBatch(supabase, [row], 0);
+        synced += part.synced;
+        if (part.failed) failed = true;
+      }
+      return { synced, failed };
+    }
+    if (timeout && rows.length === 1 && attempt < TELEMETRY_UPLOAD_RESILIENCE.DIAGNOSTIC_BUNDLE_TIMEOUT_RETRIES) {
+      return this.pushDiagnosticBundleBatch(supabase, rows, attempt + 1);
+    }
+    this.recordUploadFailure('telemetry_diagnostic_bundles', error, {
+      batchSize: rows.length,
+      batchBytes,
+      ...(rows.length === 1 ? { rowId: rows[0].id } : {}),
+    });
+    return { synced: 0, failed: true };
   }
 
   async dispose(): Promise<void> {

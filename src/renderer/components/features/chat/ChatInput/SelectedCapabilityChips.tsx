@@ -27,7 +27,7 @@ function isChipRemoveKey(event: React.KeyboardEvent): boolean {
 }
 
 export function SelectedCapabilityChips() {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const sourceText = t.chatInput.connectorSource;
   const { skills } = useWorkbenchCapabilityRegistry();
   // 只展示当轮 skill：连接器/MCP 是会话级挂载，归底栏 MountedConnectorIcons（权限徽章旁），
@@ -41,7 +41,7 @@ export function SelectedCapabilityChips() {
   return (
     <div className="mb-2 flex flex-wrap items-center gap-1.5 px-2" data-testid="selected-capability-chips">
       {visibleCapabilities.map((capability) => {
-        const title = capability.blockedReason?.detail || getWorkbenchCapabilityTitle(capability, { locale: 'zh' });
+        const title = capability.blockedReason?.detail || getWorkbenchCapabilityTitle(capability, { locale: language });
         const dimmed = !capability.available || capability.blocked;
         const removeAria = t.selectedCapabilityChips.removeAria.replace('{name}', capability.label);
         // 来源用挂载来源（怎么挂上的），不是 source（出自哪个库）——用户问的是「谁放的」。

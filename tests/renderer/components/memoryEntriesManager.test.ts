@@ -51,6 +51,7 @@ describe('MemoryEntriesManager helpers', () => {
     const adopted = entry({ id: 'adopted', status: 'active', supersedes: 'project.md', lastChange });
     const rejected = entry({ id: 'rejected', status: 'rejected', supersedes: 'project.md', lastChange });
     const rows = buildMemoryEntryRows({
+      language: 'zh',
       entries: [original, adopted, rejected],
       selectedEntryId: null,
       searchQuery: '',
@@ -99,6 +100,7 @@ describe('MemoryEntriesManager helpers', () => {
     });
 
     expect(buildMemoryEntryRows({
+      language: 'zh',
       entries: [light, db],
       selectedEntryId: 'mem_entry_db',
       searchQuery: 'pattern',
@@ -119,6 +121,7 @@ describe('MemoryEntriesManager helpers', () => {
     ]);
 
     expect(buildMemoryEntryRows({
+      language: 'zh',
       entries: [light, db],
       selectedEntryId: null,
       searchQuery: '',
@@ -134,6 +137,7 @@ describe('MemoryEntriesManager helpers', () => {
     const paused = entry({ id: 'mem_paused', status: 'active', injectionPaused: { reason: 'never_used', since: now } });
     const normal = entry({ id: 'mem_normal', status: 'active' });
     const rows = buildMemoryEntryRows({
+      language: 'zh',
       entries: [paused, normal],
       selectedEntryId: null,
       searchQuery: '',
@@ -159,6 +163,7 @@ describe('MemoryEntriesManager helpers', () => {
     });
     const unjournaled = entry({ id: 'mem_no_journal', status: 'active' });
     const rows = buildMemoryEntryRows({
+      language: 'zh',
       entries: [background, manual, unjournaled],
       selectedEntryId: null,
       searchQuery: '',
@@ -223,6 +228,7 @@ describe('MemoryEntriesManager helpers', () => {
     const directive = entry({ id: 'mem_candidate_directive', status: 'candidate', kind: 'directive' });
     const stale = entry({ id: 'mem_stale', status: 'stale', kind: 'pattern' });
     const rows = buildMemoryEntryRows({
+      language: 'zh',
       entries: [normal, directive, stale],
       selectedEntryId: null,
       searchQuery: '',
@@ -266,6 +272,7 @@ describe('MemoryEntriesManager helpers', () => {
 // N-MEM-SOURCE-WRONG-FEEDBACK：user_* 暂停原因的徽标分档（你标记为不对 / 过时了）
 describe('injectionPaused badge 按 reason 分档', () => {
   const base = {
+    language: 'zh' as const,
     selectedEntryId: null,
     searchQuery: '',
     statusFilter: 'all' as const,

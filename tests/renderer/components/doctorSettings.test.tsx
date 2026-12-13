@@ -128,6 +128,87 @@ describe('DoctorSettings（设置页形态）', () => {
     expect(screen.getByText('AI 服务的密钥还没配置')).toBeTruthy();
   });
 
+  it('中文诊断页钩子检查行渲染中文状态徽标（警告/跳过/通过/失败），且不混出英文徽标', () => {
+    useAppStore.setState({ language: 'zh' });
+    useDoctorStore.setState({
+      report: {
+        timestamp: 1_720_000_000_000,
+        durationMs: 420,
+        items: [
+          {
+            category: 'environment',
+            name: 'Node.js 版本',
+            status: 'pass',
+            message: 'Node.js v24.0.0',
+          },
+          {
+            category: 'provider_health',
+            name: 'OpenAI',
+            status: 'fail',
+            message: '密钥未配置',
+          },
+          {
+            category: 'hooks',
+            name: '全局钩子配置',
+            status: 'warn',
+            message: 'JSON 解析失败',
+            fix: { code: 'open-hooks-settings' },
+          },
+          {
+            category: 'hooks',
+            name: '项目钩子配置',
+            status: 'skip',
+            message: '文件可解析但无钩子',
+          },
+        ],
+        summary: { pass: 1, warn: 1, fail: 1, skip: 1 },
+      },
+    });
+    render(<DoctorSettings />);
+
+    expect(screen.getByText('钩子配置')).toBeTruthy();
+    expect(screen.getByText('通过')).toBeTruthy();
+    expect(screen.getByText('失败')).toBeTruthy();
+    expect(screen.getByText('警告')).toBeTruthy();
+    expect(screen.getByText('跳过')).toBeTruthy();
+    expect(screen.getByTestId('doctor-fix-open-hooks-settings').textContent).toContain('打开钩子设置');
+    for (const enBadge of ['PASS', 'WARN', 'FAIL', 'SKIP']) {
+      expect(screen.queryByText(enBadge)).toBeNull();
+    }
+  });
+
+  it('英文诊断页保留 PASS/WARN/FAIL/SKIP 状态徽标', () => {
+    useAppStore.setState({ language: 'en' });
+    useDoctorStore.setState({
+      report: {
+        timestamp: 1_720_000_000_000,
+        durationMs: 420,
+        items: [
+          {
+            category: 'hooks',
+            name: 'global hooks configuration',
+            status: 'warn',
+            message: 'JSON could not be parsed',
+            fix: { code: 'open-hooks-settings' },
+          },
+          {
+            category: 'hooks',
+            name: 'project hooks configuration',
+            status: 'skip',
+            message: 'File is valid but defines no hooks',
+          },
+        ],
+        summary: { pass: 0, warn: 1, fail: 0, skip: 1 },
+      },
+    });
+    render(<DoctorSettings />);
+
+    expect(screen.getByText('Hooks configuration')).toBeTruthy();
+    expect(screen.getByText('WARN')).toBeTruthy();
+    expect(screen.getByText('SKIP')).toBeTruthy();
+    expect(screen.getByTestId('doctor-fix-open-hooks-settings').textContent).toContain('Open hooks settings');
+  });
+
   it('fail/warn 且带 fix code 的项显示修复按钮；无 fix 的 fail 项不显示', () => {
     render(<DoctorSettings />);
     const providerFix = screen.getByTestId('doctor-fix-open-provider-settings');

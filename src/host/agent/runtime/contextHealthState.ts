@@ -74,6 +74,29 @@ export class ContextHealthState {
 
   /** N-CTXTRUTH: 每轮推理记账点显式写入；undefined = 本轮无 provider 真源（走估算） */
   setLastTurnProviderUsage(usage: ProviderContextUsage | undefined): void {
+    if (usage?.contextUsage) {
+      // 服务端本轮已完成多迭代/压缩（如 compact_20260112），清掉推理前旧上下文触发的管线压缩信号，
+      // 并仅以压缩后末次 message 迭代的窗口占用作为上下文健康真源（账单和仍留在顶层 usage）。
+      this._pipelineAutocompactNeeded = false;
+      const resolved = usage.contextUsage;
+      const total =
+        resolved.inputTokens
+        + (resolved.cacheReadTokens ?? 0)
+        + (resolved.cacheCreationTokens ?? 0);
+      this._lastTurnProviderUsage = total > 0
+        ? {
+            inputTokens: resolved.inputTokens,
+            ...(resolved.cacheReadTokens !== undefined
+              ? { cacheReadTokens: resolved.cacheReadTokens }
+              : {}),
+            ...(resolved.cacheCreationTokens !== undefined
+              ? { cacheCreationTokens: resolved.cacheCreationTokens }
+              : {}),
+            ...(usage.provider !== undefined ? { provider: usage.provider } : {}),
+          }
+        : undefined;
+      return;
+    }
     this._lastTurnProviderUsage = usage;
   }
 

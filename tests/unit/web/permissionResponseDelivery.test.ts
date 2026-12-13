@@ -22,6 +22,14 @@ import {
   registerForegroundPermissionIsland,
   unregisterForegroundPermissionIsland,
 } from '../../../src/web/foregroundPermissionRegistry';
+import { getInboundPairingService } from '../../../src/host/channels/inboundPairingService';
+import { getDatabase } from '../../../src/host/services/core/databaseService';
+import type {
+  InsertPendingApprovalInput,
+  PendingApprovalRepository,
+  ResolvePendingApprovalInput,
+} from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import type { PendingApprovalKind, PendingApprovalRecord, PendingApprovalStatus } from '../../../src/shared/contract/pendingApproval';
 
 // 只替换会话库读取（数据层）；审批中继链路（TaskManager / orchestrator / 权限岛 / web handler）全真
 vi.mock('../../../src/host/task/backgroundTaskSessionContext', () => ({
@@ -426,6 +434,102 @@ describe('审批响应投递链路（web 路径）', () => {
       const result = await invoke('no-such-request', 'allow');
       expect(result.success).toBe(false);
       expect(['PENDING_PERMISSION_NOT_FOUND', 'NO_ACTIVE_ORCHESTRATOR']).toContain(result.error?.code);
+    });
+  });
+
+  describe('私聊渠道配对审批（channel_pairing）经待过目投递', () => {
+    it('批准/拒绝 live channel_pairing 请求时命中 getInboundPairingService，不落入 closeDeadParkedApproval', async () => {
+      const records = new Map<string, PendingApprovalRecord>();
+      const repo = {
+        insert: (input: InsertPendingApprovalInput) => {
+          records.set(input.id, {
+            id: input.id,
+            kind: input.kind,
+            agentId: input.agentId,
+            agentName: input.agentName,
+            coordinatorId: input.coordinatorId,
+            payloadJson: JSON.stringify(input.payload ?? null),
+            status: 'pending',
+            submittedAt: input.submittedAt,
+            resolvedAt: null,
+            feedback: null,
+          });
+        },
+        listByKindAndStatus: (kind: PendingApprovalKind, status: PendingApprovalStatus) =>
+          [...records.values()].filter((record) => record.kind === kind && record.status === status),
+        resolve: (input: ResolvePendingApprovalInput) => {
+          const current = records.get(input.id);
+          if (!current || current.status !== 'pending') return 0;
+          records.set(input.id, {
+            ...current,
+            status: input.status,
+            feedback: input.feedback,
+            resolvedAt: input.resolvedAt,
+          });
+          return 1;
+        },
+      } as unknown as PendingApprovalRepository;
+
+      const repoSpy = vi.spyOn(getDatabase(), 'getPendingApprovalRepo').mockReturnValue(repo);
+      const addPairedSender = vi.fn(() => true);
+      const sendControlReply = vi.fn(async () => {});
+      const pairing = getInboundPairingService();
+      pairing.configureAdapter({ addPairedSender, sendControlReply });
+      install();
+
+      let approveRequestId: string | undefined;
+      let denyRequestId: string | undefined;
+      try {
+        await pairing.request({
+          accountId: 'feishu-acc-1',
+          accountScopeId: 'feishu:cli_pairing_test',
+          channelType: 'feishu',
+          senderId: 'ou_guest_approve',
+          senderName: 'Guest A',
+          chatId: 'oc_dm_approve',
+          locale: 'zh-CN',
+        });
+        approveRequestId = [...records.keys()].find((id) => records.get(id)?.payloadJson.includes('ou_guest_approve'));
+        expect(approveRequestId).toMatch(/^channel-pairing:/);
+
+        const approveResult = await invoke(approveRequestId!, 'allow');
+        expect(approveResult).toEqual({
+          success: true,
+          data: { requestId: approveRequestId, sessionId: undefined, source: 'channel-pairing' },
+        });
+        expect(addPairedSender).toHaveBeenCalledWith('feishu-acc-1', 'ou_guest_approve');
+        expect(records.get(approveRequestId!)).toMatchObject({
+          status: 'approved',
+          feedback: 'Approved in desktop review inbox',
+        });
+
+        await pairing.request({
+          accountId: 'feishu-acc-1',
+          accountScopeId: 'feishu:cli_pairing_test',
+          channelType: 'feishu',
+          senderId: 'ou_guest_deny',
+          senderName: 'Guest B',
+          chatId: 'oc_dm_deny',
+          locale: 'zh-CN',
+        });
+        denyRequestId = [...records.keys()].find((id) => records.get(id)?.payloadJson.includes('ou_guest_deny'));
+        expect(denyRequestId).toMatch(/^channel-pairing:/);
+
+        const denyResult = await invoke(denyRequestId!, 'deny');
+        expect(denyResult).toEqual({
+          success: true,
+          data: { requestId: denyRequestId, sessionId: undefined, source: 'channel-pairing' },
+        });
+        expect(addPairedSender).toHaveBeenCalledTimes(1);
+        expect(records.get(denyRequestId!)).toMatchObject({
+          status: 'rejected',
+          feedback: 'Rejected in desktop review inbox',
+        });
+      } finally {
+        if (approveRequestId) pairing.resolve(approveRequestId, 'deny');
+        if (denyRequestId) pairing.resolve(denyRequestId, 'deny');
+        repoSpy.mockRestore();
+      }
     });
   });
 });

@@ -102,10 +102,22 @@ function expectNoPathOrEnglish(text: string): void {
 
 describe('cron 项目文件夹信任失败落库为稳定标记', () => {
   it.each([
-    ['identity_changed', 'PROJECT_SOURCE_TRUST:identity_changed:notes-proj'],
-    ['source_missing', 'PROJECT_SOURCE_TRUST:source_missing:notes-proj'],
-    ['not_trusted', 'PROJECT_SOURCE_TRUST:not_trusted:notes-proj'],
-  ] as const)('触发路径（executeJob catch）：%s 落 %s，通知无路径无英文句', async (kind, marker) => {
+    [
+      'identity_changed',
+      'PROJECT_SOURCE_TRUST:identity_changed:notes-proj',
+      '定时任务失败：项目文件夹“notes-proj”已被替换，请重新选择并确认。',
+    ],
+    [
+      'source_missing',
+      'PROJECT_SOURCE_TRUST:source_missing:notes-proj',
+      '定时任务失败：找不到项目文件夹“notes-proj”。它可能已被移动或删除。',
+    ],
+    [
+      'not_trusted',
+      'PROJECT_SOURCE_TRUST:not_trusted:notes-proj',
+      '定时任务失败：项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。',
+    ],
+  ] as const)('触发路径（executeJob catch）：%s 落 %s，通知带文件夹名与具体原因且无路径无英文句', async (kind, marker, expectedSummary) => {
     const service = new CronService();
     const job = await service.createJob(agentJob());
     patchExecuteAction(service, async () => { throw trustError(kind, '/Users/someone/work/notes-proj'); });
@@ -115,14 +127,20 @@ describe('cron 项目文件夹信任失败落库为稳定标记', () => {
     expect(execution.status).toBe('failed');
     expect(execution.error).toBe(marker);
     expect(storedErrorFor(execution.id)).toBe(marker);
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'CRON_FAILURE',
+      failureKind: 'project_trust',
+      trustKind: kind,
+      folderName: 'notes-proj',
+      summary: expectedSummary,
+    }), expect.any(Object));
     const payload = JSON.stringify(notifyState.notifyTaskComplete.mock.calls);
-    expect(payload).toContain('定时任务失败：项目文件夹需要重新确认。');
     expectNoPathOrEnglish(payload);
-    expect(payload).not.toContain('notes-proj');
+    expect(payload).not.toContain('PROJECT_SOURCE_TRUST');
     await service.shutdown();
   });
 
-  it('重试路径（retryExecution catch）：第二次撞上信任失败也只落标记', async () => {
+  it('重试路径（retryExecution catch）：第二次撞上信任失败也只落标记并带文件夹名通知', async () => {
     vi.useFakeTimers();
     const service = new CronService();
     const job = await service.createJob(agentJob(1));
@@ -142,6 +160,13 @@ describe('cron 项目文件夹信任失败落库为稳定标记', () => {
     expect(execution.retryAttempt).toBe(1);
     expect(execution.error).toBe('PROJECT_SOURCE_TRUST:identity_changed:notes-proj');
     expect(storedErrorFor(execution.id)).toBe('PROJECT_SOURCE_TRUST:identity_changed:notes-proj');
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'CRON_FAILURE',
+      failureKind: 'project_trust',
+      trustKind: 'identity_changed',
+      folderName: 'notes-proj',
+      summary: '定时任务失败：项目文件夹“notes-proj”已被替换，请重新选择并确认。',
+    }), expect.any(Object));
     expectNoPathOrEnglish(JSON.stringify(notifyState.notifyTaskComplete.mock.calls));
     await service.shutdown();
   });
@@ -156,6 +181,10 @@ describe('cron 项目文件夹信任失败落库为稳定标记', () => {
 
     expect(execution.error).toBe('PROJECT_SOURCE_TRUST:source_missing');
     expect(storedErrorFor(execution.id)).toBe('PROJECT_SOURCE_TRUST:source_missing');
+    const [notice] = notifyState.notifyTaskComplete.mock.calls[0];
+    expect(notice.trustKind).toBe('source_missing');
+    expect(notice.folderName).toBeUndefined();
+    expect(notice.summary).toBe('定时任务失败：找不到项目文件夹“此文件夹”。它可能已被移动或删除。');
     await service.shutdown();
   });
 });

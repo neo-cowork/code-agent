@@ -99,29 +99,13 @@ interface SlashCommandSeed {
   action: () => void;
 }
 
-function makeCommand(seed: SlashCommandSeed, labels?: SlashPickerLabels): SlashCommand {
+function makeCommand(seed: SlashCommandSeed, labels: SlashPickerLabels): SlashCommand {
   return {
     ...createCommandCandidate(seed, labels),
     icon: seed.icon,
     action: seed.action,
     ...(seed.sourceLabel ? { sourceLabel: seed.sourceLabel } : {}),
   };
-}
-
-function getPromptCommandSourceLabel(command: PromptCommandCandidateInput): string {
-  if (command.source === 'mcp') {
-    return command.serverName ? `MCP · ${command.serverName}` : 'MCP prompt';
-  }
-  if (command.source === 'builtin') {
-    return 'Builtin command';
-  }
-  if (command.scope === 'project') {
-    return 'Project command';
-  }
-  if (command.scope === 'user') {
-    return 'User command';
-  }
-  return 'File command';
 }
 
 interface SlashCommandPopoverProps {
@@ -714,7 +698,6 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       .map((pc) => ({
         ...createPromptCandidate(pc, sc.picker),
         icon: <Terminal className="w-4 h-4" />,
-        sourceLabel: getPromptCommandSourceLabel(pc),
         action: () => {},
       }));
 

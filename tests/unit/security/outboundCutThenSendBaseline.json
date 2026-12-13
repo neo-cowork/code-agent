@@ -1,0 +1,21 @@
+{
+  "interpolations": {
+    "src/host/cron/cronEventTrigger.ts": 1,
+    "src/host/lightMemory/consolidation.ts": 1,
+    "src/host/lightMemory/manualMemoryClassifier.ts": 1,
+    "src/host/model/quickModel.ts": 3,
+    "src/host/planning/taskOrchestrator.ts": 2,
+    "src/host/research/progressiveLoop.ts": 2,
+    "src/host/research/researchExecutor.ts": 3,
+    "src/host/services/core/promptSuggestions.ts": 1,
+    "src/host/services/skills/capabilityCandidateNaming.ts": 1,
+    "src/host/session/sessionRecapService.ts": 5,
+    "src/host/tools/modules/network/webSearch.ts": 3,
+    "src/host/tools/shell/dynamicDescription.ts": 1
+  },
+  "outboundArguments": {
+    "src/host/research/researchExecutor.ts": 1,
+    "src/host/services/infra/sessionManager.ts": 1,
+    "src/host/services/skills/capabilityCandidateNaming.ts": 1
+  }
+}

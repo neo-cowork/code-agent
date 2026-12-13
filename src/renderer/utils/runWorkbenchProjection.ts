@@ -1,4 +1,6 @@
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
+import { defaultLanguage } from '../i18n';
+import { isUserDeniedStep } from './hostReasonPresentation';
 import { classifyToolSteps, resolveDelegatedTerminalKey, type DelegationLedgerTask } from './terminalWord';
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
@@ -107,7 +109,7 @@ function humanTaskStep(progress: TaskProgressData | null | undefined, language: 
   return step;
 }
 
-function phaseFromStatus(status: RunUiStatus, taskProgress?: TaskProgressData | null, language: 'zh' | 'en' = 'zh'): string {
+function phaseFromStatus(status: RunUiStatus, taskProgress: TaskProgressData | null | undefined, language: 'zh' | 'en'): string {
   const humanStep = humanTaskStep(taskProgress, language);
   if (humanStep) return humanStep;
   if (taskProgress?.tool?.trim()) return toolProgressLabel(taskProgress.tool, language);
@@ -175,6 +177,7 @@ function finishedToolSteps(turn: TraceTurn | null) {
       name: call.name,
       arguments: call.args,
       success: call.success,
+      deniedByUser: isUserDeniedStep(metadata),
       ...(metadata?.skipped === true ? { skipped: true } : {}),
       ...(metadata?.executed === true ? { executed: true } : {}),
       ...(metadata?.code === 'HANDED_OFF_TO_BACKGROUND' && typeof metadata.handoffTaskToolCallId === 'string'
@@ -204,7 +207,7 @@ export function buildRunUiState(args: BuildRunWorkbenchModelInput): RunUiState {
     },
     title: userInstructionTitle(turn),
     status,
-    phase: phaseFromStatus(status, args.taskProgress, args.language),
+    phase: phaseFromStatus(status, args.taskProgress, args.language ?? defaultLanguage),
     activeToolName: toolCall?.name,
     waitingApprovalId: args.pendingApprovalId || undefined,
     ...describeBlocked(firstBlockedReason(turn)),
@@ -309,7 +312,9 @@ export function buildToolCapabilityViews(projection: TraceProjection): ToolCapab
       source: getToolCapabilitySource(node.toolCall.name),
       callable: !resultFailed,
       permissionLevel: 'unknown',
-      ...describeBlocked(resultFailed ? node.toolCall.userMessage ?? node.toolCall.result : undefined),
+      ...(resultFailed && isUserDeniedStep(node.toolCall.metadata)
+        ? { deniedByUser: true }
+        : describeBlocked(resultFailed ? node.toolCall.userMessage ?? node.toolCall.result : undefined)),
       activatedForTurn: true,
     });
   }
@@ -745,11 +750,11 @@ function buildSessionTaskRecordFromSessionTasks(args: {
     steps,
     ownerRunId: args.runId,
     sourceThreadId: args.sessionId,
-    resumeHint: taskProgressHint(args.taskProgress, args.language),
+    resumeHint: taskProgressHint(args.taskProgress, args.language ?? defaultLanguage),
   };
 }
 
-function taskProgressHint(progress?: TaskProgressData | null, language: 'zh' | 'en' = 'zh'): string | undefined {
+function taskProgressHint(progress: TaskProgressData | null | undefined, language: 'zh' | 'en'): string | undefined {
   if (!progress) return undefined;
   const details: string[] = [];
   if (progress.toolTotal && progress.toolTotal > 1) {
@@ -808,6 +813,6 @@ export function buildSessionTaskRecord(args: {
     })),
     ownerRunId: args.runId,
     sourceThreadId: args.sessionId,
-    resumeHint: taskProgressHint(args.taskProgress, args.language),
+    resumeHint: taskProgressHint(args.taskProgress, args.language ?? defaultLanguage),
   };
 }

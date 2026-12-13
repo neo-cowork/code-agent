@@ -96,15 +96,24 @@ export function useComposerDraftPersistence(args: {
   const writerRef = useRef<ComposerDraftWriter | null>(null);
   const [sendInFlight, setSendInFlight] = useState(false);
   const [stored, setStored] = useState<ComposerDraftEntry | null>(() => readComposerDraftEntry(key));
+  const unclaimedStoredRef = useRef<boolean>(
+    stored !== null && !hasComposerDraftContent(value, attachments),
+  );
 
   useEffect(() => {
     const writer = createComposerDraftWriter({
       delayMs: COMPOSER_DRAFT_DEBOUNCE_MS,
       onCommitted: (committedKey, entry) => {
-        if (committedKey === keyRef.current) setStored(entry);
+        if (committedKey === keyRef.current) {
+          unclaimedStoredRef.current = false;
+          setStored(entry);
+        }
       },
       onRemoved: (removedKey) => {
-        if (removedKey === keyRef.current) setStored(null);
+        if (removedKey === keyRef.current) {
+          unclaimedStoredRef.current = false;
+          setStored(null);
+        }
       },
     });
     writerRef.current = writer;
@@ -118,7 +127,13 @@ export function useComposerDraftPersistence(args: {
         writer.flushPending();
         clearComposerDraftRoundtrip(unmountKey);
       } else {
-        writer.flushNow(unmountKey, valueRef.current, () => sendInFlightRef.current, attachmentsRef.current);
+        writer.flushNow(
+          unmountKey,
+          valueRef.current,
+          () => sendInFlightRef.current,
+          attachmentsRef.current,
+          () => unclaimedStoredRef.current,
+        );
         markComposerDraftRoundtrip(unmountKey);
       }
       writer.dispose();
@@ -127,7 +142,11 @@ export function useComposerDraftPersistence(args: {
   }, []);
 
   useEffect(() => {
-    const onAdopted = () => setStored(readComposerDraftEntry(keyRef.current));
+    const onAdopted = () => {
+      const next = readComposerDraftEntry(keyRef.current);
+      unclaimedStoredRef.current = next !== null && !hasComposerDraftContent(valueRef.current, attachmentsRef.current);
+      setStored(next);
+    };
     window.addEventListener(COMPOSER_DRAFT_ADOPTED_EVENT, onAdopted);
     return () => window.removeEventListener(COMPOSER_DRAFT_ADOPTED_EVENT, onAdopted);
   }, []);
@@ -144,13 +163,18 @@ export function useComposerDraftPersistence(args: {
         prevKeyRef.current = key;
         keyRef.current = key;
         ignoreNextEmptyRef.current = true;
-        setStored(readComposerDraftEntry(key));
+        const nextStored = readComposerDraftEntry(key);
+        unclaimedStoredRef.current = nextStored !== null;
+        setStored(nextStored);
       }
       return;
     }
     if (wasSuspendedRef.current) {
       wasSuspendedRef.current = false;
       ignoreNextEmptyRef.current = true;
+      if (!hasComposerDraftContent(value, attachments) && readComposerDraftEntry(key) !== null) {
+        unclaimedStoredRef.current = true;
+      }
     }
     if (prevKeyRef.current !== key) {
       const previousKey = prevKeyRef.current;
@@ -159,23 +183,44 @@ export function useComposerDraftPersistence(args: {
       // Session switch clears the box in a later effect. This render still has
       // the previous session's text and attachments, so flush them onto the previous key first.
       if (hasComposerDraftContent(valueRef.current, attachmentsRef.current)) {
-        writer.flushNow(previousKey, valueRef.current, () => false, attachmentsRef.current);
+        writer.flushNow(
+          previousKey,
+          valueRef.current,
+          () => false,
+          attachmentsRef.current,
+          () => unclaimedStoredRef.current,
+        );
       } else {
         writer.flushPending();
       }
       ignoreNextEmptyRef.current = true;
-      setStored(readComposerDraftEntry(key));
+      const nextStored = readComposerDraftEntry(key);
+      unclaimedStoredRef.current = nextStored !== null;
+      setStored(nextStored);
       return;
     }
     keyRef.current = key;
-    if (!hasComposerDraftContent(value, attachments) && ignoreNextEmptyRef.current) {
+    const isEmpty = !hasComposerDraftContent(value, attachments);
+    if (isEmpty && ignoreNextEmptyRef.current) {
       // Mount and the post-switch clear both start from an empty box. That
       // empty state is not the user deleting the stored draft.
       ignoreNextEmptyRef.current = false;
       return;
     }
     ignoreNextEmptyRef.current = false;
-    writer.schedule(key, value, () => sendInFlightRef.current, attachments);
+    if (isEmpty && unclaimedStoredRef.current) {
+      // Stored draft is still unclaimed in the notice bar: dropping stray input
+      // back to empty cancels any uncommitted write instead of wiping storage.
+      writer.cancel();
+      return;
+    }
+    writer.schedule(
+      key,
+      value,
+      () => sendInFlightRef.current,
+      attachments,
+      () => unclaimedStoredRef.current,
+    );
   }, [attachments, key, suspend, value]);
 
   const noteOptimisticClear = useCallback(() => {
@@ -188,6 +233,7 @@ export function useComposerDraftPersistence(args: {
       valueRef.current,
       () => true,
       attachmentsRef.current,
+      () => unclaimedStoredRef.current,
     );
   }, []);
 
@@ -199,11 +245,23 @@ export function useComposerDraftPersistence(args: {
     // Cancel the empty-box schedule captured during the optimistic clear so it
     // cannot remove the draft once the in-flight flag drops.
     writerRef.current?.cancel();
-    if (outcome !== 'success') return;
+    if (outcome !== 'success') {
+      if (
+        sendKey === keyRef.current
+        && readComposerDraftEntry(keyRef.current) !== null
+        && !hasComposerDraftContent(valueRef.current, attachmentsRef.current)
+      ) {
+        unclaimedStoredRef.current = true;
+      }
+      return;
+    }
     // Delete the draft of the session that sent. If the user switched sessions
     // mid-send, the current session's stored draft and notice stay untouched.
     removeComposerDraft(sendKey);
-    if (sendKey === keyRef.current) setStored(null);
+    if (sendKey === keyRef.current) {
+      unclaimedStoredRef.current = false;
+      setStored(null);
+    }
   }, []);
 
   const trackSend = useCallback(async (send: () => boolean | Promise<boolean>) => {
@@ -236,7 +294,8 @@ export function useComposerDraftPersistence(args: {
     if (!entry) return;
     const hasText = Boolean(entry.text.trim());
     const hasAttachments = entry.attachments.length > 0;
-    if (!hasText && !hasAttachments) return;
+    if (!hasText && (!hasAttachments || !setAttachments)) return;
+    unclaimedStoredRef.current = false;
     if (hasText) {
       setValue(entry.text);
     }
@@ -252,6 +311,7 @@ export function useComposerDraftPersistence(args: {
   }, [setAttachments, setValue]);
 
   const discard = useCallback(() => {
+    unclaimedStoredRef.current = false;
     writerRef.current?.cancel();
     removeComposerDraft(keyRef.current);
     setStored(null);

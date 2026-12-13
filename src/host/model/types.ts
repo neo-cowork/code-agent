@@ -87,6 +87,11 @@ export interface ModelResponse {
     outputTokens: number;
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
+    contextUsage?: {
+      inputTokens: number;
+      cacheReadTokens?: number;
+      cacheCreationTokens?: number;
+    };
     providerReportedSavedTokens?: number;
     /** 响应实报的 service_tier（缺席 = standard 计价，见 SERVICE_TIER_COST_MULTIPLIER） */
     serviceTier?: string;
@@ -196,6 +201,8 @@ export interface InferenceOptions {
   requestTimeoutMs?: number;
   firstByteTimeoutMs?: number;
   inactivityTimeoutMs?: number;
+  /** AI SDK 前台指挥面仅用实际输出重置看门狗，其他请求沿用非 start 事件计时。 */
+  requireStreamOutputActivity?: boolean;
   /** 每次推理重试/断流续接时回调（会话级 trace 用；不影响重试决策）。 */
   onInferenceRetry?: (info: InferenceRetryInfo) => void;
   /**

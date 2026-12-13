@@ -2,6 +2,7 @@ import type { InputRedirectReceiptMetadata, Message, MessageMetadata } from '../
 import { generateMessageId } from '../../../shared/utils/id';
 import type { RunCancelReason } from '../../runtime/runContext';
 import { createLogger } from '../../services/infra/logger';
+import { markStreamSnapshotInterruptionReason } from '../../session/streamSnapshot';
 import type { RuntimeContext } from './runtimeContext';
 
 const logger = createLogger('AgentLoop');
@@ -10,6 +11,18 @@ export interface InterruptedAssistantMessageOptions {
   persistMarkerWithoutText?: boolean;
   metadata?: MessageMetadata;
   broadcast?: boolean;
+}
+
+export function markInterruptedAssistantSnapshot(ctx: RuntimeContext, reason?: RunCancelReason): void {
+  const snapshotReason = reason === 'client-disconnect' ? 'stream-break'
+    : reason === 'session-switch' || reason === 'idle-reaped' || reason === 'approval-withdrawn' ? reason : 'user';
+  markStreamSnapshotInterruptionReason(
+    { workingDir: ctx.workingDirectory, sessionId: ctx.sessionId, runId: ctx.runId },
+    snapshotReason,
+    reason === 'user' && ctx.turn.currentTurnId
+      ? { turnId: ctx.turn.currentTurnId, content: ctx.turn.lastStreamedContent }
+      : undefined,
+  );
 }
 
 /** Persist partial output before aborting inference. An owned Stop can publish before turn_start. */

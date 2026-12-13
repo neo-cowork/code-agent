@@ -13,6 +13,10 @@ export const INFERENCE_TIMEOUTS = {
   ARTIFACT_COMPACT_RETRY_FIRST_BYTE_MS: 20_000,
   /** 同上：无数据间隔超时 */
   ARTIFACT_COMPACT_RETRY_INACTIVITY_MS: 45_000,
+  /** 前台指挥面（仅轻读与 delegate_task 派发）流式首字节超时 */
+  FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS: 30_000,
+  /** 前台指挥面流式 chunk 间无数据超时（防半截 delegate_task 卡满 120s 预算） */
+  FOREGROUND_COMMAND_CENTER_INACTIVITY_MS: 30_000,
 } as const;
 
 /** MCP 连接超时配置 */
@@ -269,6 +273,7 @@ export const LIBRARY_TIMEOUTS = {
 
 /** 浏览器操作超时 */
 export const BROWSER_TIMEOUTS = {
+  APPROVAL_TARGET_LOOKUP: 1_500,
   /** Minimum age before crash-leftover isolated profiles may be reclaimed. */
   ISOLATED_PROFILE_SWEEP_GRACE: 10 * 60_000,
   /** Longer grace for pre-marker (no owner file) profiles, whose liveness can only be inferred. */
@@ -732,6 +737,19 @@ export const TELEMETRY_UPLOAD_RESILIENCE = {
   MAX_INTERVAL_MS: 2 * 60 * 60 * 1000,
   /** 连续同因失败达到此次数即视为熔断：仅记一条摘要日志，后续同因失败不再逐条打印 */
   CIRCUIT_BREAKER_THRESHOLD: 3,
+  /**
+   * 诊断包单次 upsert 的 JSON 字节上限。未同步行可达数 MB，按固定行数一批会把
+   * 单条语句打到几十 MB，触发 Postgres 57014 statement timeout。
+   * 单行超过上限时单独成批，避免被字节预算永远跳过。
+   */
+  DIAGNOSTIC_BUNDLE_MAX_BATCH_BYTES: 1_500_000,
+  /** 诊断包单次 upsert 的行数上限，与字节上限同时生效。 */
+  DIAGNOSTIC_BUNDLE_MAX_BATCH_ROWS: 10,
+  /**
+   * 单行诊断包遇到 57014 / statement timeout 后的额外重试次数。
+   * 多行批次不整批重试，先拆成单行再套这个上限。
+   */
+  DIAGNOSTIC_BUNDLE_TIMEOUT_RETRIES: 1,
 } as const;
 
 /**
@@ -794,6 +812,17 @@ export const CRON_REVIEW_INBOX_TIMEOUTS = {
   POLL_INTERVAL: 10_000,
 } as const;
 
+/**
+ * 侧栏定时运行逐行终态的补查节奏：会话终态先落库，执行记录随后才收尾，
+ * 按会话查到的执行记录还停在 running/pending 时隔一会儿再查，次数用完就停在中性显示。
+ */
+export const CRON_RUN_OUTCOME_TIMEOUTS = {
+  /** 两次补查之间的间隔 (ms) */
+  SETTLE_RECHECK_INTERVAL: 2_000,
+  /** 最多补查次数（约 10 秒），不无限轮询 */
+  SETTLE_RECHECK_LIMIT: 5,
+} as const;
+
 /** 渲染端系统通知投递超时 */
 export const OS_NOTIFICATION_TIMEOUTS = {
   /** 读取系统通知权限（聚合 native 探测）的上限，超时按 unknown 继续发送 */
@@ -822,4 +851,8 @@ export const SCHEDULE_DRAFT_ACK_TIMEOUT_MS = 90_000;
 export const BACKGROUND_NOTIFICATION_TIMEOUTS = {
   /** Max wait for an in-flight session auto-title job before notifying. */
   TITLE_WAIT_MS: 20_000,
+} as const;
+
+export const DELEGATION_TIMEOUTS = {
+  CLOUD_ADMISSION_WAIT_MS: 3_000,
 } as const;

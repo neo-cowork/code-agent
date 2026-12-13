@@ -574,6 +574,8 @@ describe('backgroundTaskSnapshotAdapters', () => {
       expect(invalidations).toContainEqual({
         taskId: 'shell:event-shell',
         sessionId: 'session-event',
+        status: 'completed',
+        updatedAt: 5_500,
       });
 
     } finally {

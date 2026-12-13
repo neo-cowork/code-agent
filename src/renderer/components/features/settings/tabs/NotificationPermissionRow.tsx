@@ -22,11 +22,16 @@ export const NotificationPermissionRow: React.FC = () => {
       if (mounted) setSnapshot(next);
     };
     const handleFocus = () => void refresh();
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void refresh();
+    };
     void refresh();
     window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       mounted = false;
       window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
 

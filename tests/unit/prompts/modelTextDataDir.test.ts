@@ -57,6 +57,14 @@ describe('model-facing slot data directory', () => {
     expect(actual.prompt).toContain('persistent, file-based memory system at: ~/.code-agent/memory/');
   });
 
+  it('renders the configured path when an isolated home uses the standard data-dir name', async () => {
+    await setup(false);
+    const dataDir = path.join(root!, '.code-agent');
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
+    const { prompt } = await render();
+    expect(prompt).toContain(`persistent, file-based memory system at: ${dataDir}/memory/`);
+  });
+
   it('live registry evaluation follows slot switches, bare paths, and preserves sibling names', async () => {
     const slot = await setup(true);
     const registry = await import('../../../src/host/prompts/registry');

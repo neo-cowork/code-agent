@@ -11,6 +11,7 @@ import {
   deriveRuleSummaryTitle,
   isProvisionalAutoTitle,
   resolveSessionTitle,
+  rewriteSessionTitlePaths,
   sessionTitleSource,
 } from '../../../src/shared/sessionTitlePlaceholder';
 
@@ -280,5 +281,190 @@ describe('sessionTitlePlaceholder rewrites absolute paths in fallback and draft 
       expect(isProvisionalAutoTitle(deriveFallbackSessionTitle(msg, 'zh'), msg)).toBe(true);
       expect(isProvisionalAutoTitle('Q3 报告核心发现', msg)).toBe(false);
     }
+  });
+});
+
+describe('sessionTitlePlaceholder rewrites /Volumes and spaced bare paths', () => {
+  const PATH_LEAK_RE = /\/Volumes\/|\/Users\/|TeamDrive|Team Drive|Demo Person|dogfood|PrivatePlans|Private Plans|Quarterly Plans|Documents|Research and Development|Plan then Review Notes|Finance|Accounts to be reviewed/;
+
+  function expectNoPathLeak(title: string): void {
+    expect(title).not.toMatch(PATH_LEAK_RE);
+  }
+
+  it.each([
+    '/Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt',
+    '/Users/Demo Person/Documents/meeting-agenda.txt',
+    '/Users/dogfood/Quarterly Plans/meeting-agenda.txt',
+    '/Volumes/Team Drive/Private Plans/meeting-agenda.txt',
+    '/Volumes/Team Drive/Research and Development/meeting-agenda.txt',
+    '/Volumes/Team Drive/Plan then Review Notes/meeting-agenda.txt',
+    '/Volumes/Research and Development/Private Plans/meeting-agenda.txt',
+    '/Volumes/Finance please Archive/Review then Publish/meeting-agenda.txt',
+    '/Volumes/Finance/Accounts to be reviewed/meeting-agenda.txt',
+  ])('rewrites the whole bare path in %s to only its basename across title entries', (input) => {
+    const titles = [
+      rewriteSessionTitlePaths(input),
+      buildSessionTitle(input),
+      deriveFallbackSessionTitle(input),
+      deriveRuleSummaryTitle(input),
+    ];
+    for (const title of titles) {
+      expect(title).toBe('meeting-agenda.txt');
+      expectNoPathLeak(title);
+    }
+  });
+
+  it('keeps single spaces inside a final basename only when the spaced tokens end in a file extension', () => {
+    const input = '/Users/Demo Person/Documents/meeting agenda.txt';
+    for (const title of [
+      rewriteSessionTitlePaths(input),
+      buildSessionTitle(input),
+      deriveFallbackSessionTitle(input),
+      deriveRuleSummaryTitle(input),
+    ]) {
+      expect(title).toBe('meeting agenda.txt');
+      expectNoPathLeak(title);
+    }
+  });
+
+  it('does not treat a bare path root followed by prose as a path span', () => {
+    expect(rewriteSessionTitlePaths('Open /Users/ backup')).toBe('Open /Users/ backup');
+    expect(rewriteSessionTitlePaths('Open /Volumes/ backup')).toBe('Open /Volumes/ backup');
+    expect(rewriteSessionTitlePaths('Read /Users/example/a.pdf and /home/ notes')).toBe('Read a.pdf and /home/ notes');
+  });
+
+  it('treats extension-like directory segments followed by a slash as directories', () => {
+    expect(rewriteSessionTitlePaths('Open /Volumes/Budget v2.0/Q3.pdf')).toBe('Open Q3.pdf');
+    expect(rewriteSessionTitlePaths('Compare /Volumes/Budget v2.0/Q3.pdf /Users/example/a.pdf')).toBe('Compare 2 files');
+  });
+
+  it('rewrites quoted /Volumes paths with spaces to their basename', () => {
+    const input = 'Open "/Volumes/Team Drive/Private Plans/meeting-agenda.txt" carefully';
+    expect(rewriteSessionTitlePaths(input)).toBe('Open meeting-agenda.txt carefully');
+    expectNoPathLeak(rewriteSessionTitlePaths(input));
+  });
+
+  it('preserves trailing Chinese prose after /Volumes and spaced-directory paths', () => {
+    const cases = [
+      ['帮我分析 /Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt 的数据', '帮我分析 meeting-agenda.txt 的数据'],
+      ['请核对 /Users/dogfood/Quarterly Plans/meeting-agenda.txt 的数据', '请核对 meeting-agenda.txt 的数据'],
+      ['请核对 /Volumes/Team Drive/Private Plans/meeting-agenda.txt 的数据', '请核对 meeting-agenda.txt 的数据'],
+    ] as const;
+    for (const [input, expected] of cases) {
+      expect(rewriteSessionTitlePaths(input)).toBe(expected);
+      expect(buildSessionTitle(input)).toBe(expected);
+      expect(deriveFallbackSessionTitle(input, 'zh')).toBe(expected);
+      for (const title of [rewriteSessionTitlePaths(input), buildSessionTitle(input), deriveFallbackSessionTitle(input, 'zh'), deriveRuleSummaryTitle(input, 'zh')]) {
+        expectNoPathLeak(title);
+      }
+    }
+  });
+
+  it('preserves trailing English prose instead of swallowing it into the path', () => {
+    const cases = [
+      ['Read /Users/Demo Person/Documents/meeting-agenda.txt carefully', 'Read meeting-agenda.txt carefully'],
+      ['Review /Volumes/Team Drive/Private Plans/meeting-agenda.txt carefully', 'Review meeting-agenda.txt carefully'],
+      ['Check /Users/Demo Person/Documents/meeting-agenda.txt please review', 'Check meeting-agenda.txt please review'],
+    ] as const;
+    for (const [input, expected] of cases) {
+      expect(rewriteSessionTitlePaths(input)).toBe(expected);
+      expect(deriveFallbackSessionTitle(input, 'en')).toBe(expected);
+      for (const title of [rewriteSessionTitlePaths(input), buildSessionTitle(input), deriveFallbackSessionTitle(input, 'en'), deriveRuleSummaryTitle(input, 'en')]) {
+        expectNoPathLeak(title);
+      }
+    }
+  });
+
+  it.each([
+    ['Open /Users/example/project and summarize docs/notes.md', 'Open project and summarize docs/notes.md', 'Open project and'],
+    ['Open /Users/example/project and inspect docs/notes.md', 'Open project and inspect docs/notes.md', 'Open project and'],
+    ['Open /Users/example/project and edit src/main.ts', 'Open project and edit src/main.ts', 'Open project and'],
+    ['Open /Users/example/project AND edit src/main.ts', 'Open project AND edit src/main.ts', 'Open project AND'],
+    ['Open /Users/example/project then edit src/main.ts', 'Open project then edit src/main.ts', 'Open project then'],
+    ['Check /Users/example/project then edit src/main.ts', 'Check project then edit src/main.ts', 'Check project then'],
+    ['Compare /Users/example/notes please see report.pdf and /Users/other/b.pdf', 'Compare 2 files please see report.pdf', 'Compare 2 files'],
+    ['Open /Volumes/Team Drive/project and edit src/main.ts', 'Open project and edit src/main.ts', 'Open project and'],
+  ])('preserves a new English clause after the bare directory in %s', (input, expected, summary) => {
+    expect.soft(rewriteSessionTitlePaths(input)).toBe(expected);
+    expect.soft(buildSessionTitle(input)).toBe(expected.length > 30 ? expected.slice(0, 30) + '...' : expected);
+    expect.soft(deriveFallbackSessionTitle(input, 'en')).toBe(expected);
+    expect.soft(deriveRuleSummaryTitle(input, 'en')).toBe(summary);
+  });
+
+  it.each([
+    ['Compare /Volumes/Team Drive/Private Plans/a.pdf /Users/Demo Person/Documents/b.pdf', 'Compare 2 files'],
+    ['Compare /Volumes/Team Drive/Private Plans/a.pdf and /Users/Demo Person/Documents/b.pdf', 'Compare 2 files'],
+    ['比较 /Volumes/Team Drive/Private Plans/a.pdf和/Users/Demo Person/Documents/b.pdf', '比较 2 个文件'],
+    ['汇总 /Volumes/Team Drive/Private Plans/a.pdf与/Users/Demo Person/Documents/b.pdf', '汇总 2 个文件'],
+  ])('collapses whitespace/and-separated or CJK-glued paths in %s', (input, expected) => {
+    const titles = [
+      rewriteSessionTitlePaths(input),
+      buildSessionTitle(input),
+      deriveFallbackSessionTitle(input),
+      deriveRuleSummaryTitle(input),
+    ];
+    for (const title of titles) {
+      expect(title).toBe(expected);
+      expectNoPathLeak(title);
+    }
+    expect(isProvisionalAutoTitle(buildSessionTitle(input), input)).toBe(true);
+  });
+
+  // One boundary rule: a space continues a bare path unless the next word is a connector
+  // (and/then/or/plus/please/also/并/然后/和/再, any case) followed by a lowercase or CJK word, or by nothing.
+  it.each([
+    // Path only: every spaced folder word stays inside the path.
+    ['/Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/Demo Person/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/dogfood/Quarterly Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/Team Drive/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/Research and Development/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/Finance/Accounts to be reviewed/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/Team Drive/Plan then Review Notes/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/Team Drive/Research and Development/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/Finance please Archive/Review then Publish/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Volumes/R AND D/Plan Then Review Notes/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/Demo Person/Documents/meeting agenda.txt', 'meeting agenda.txt'],
+    // English prose: the request after the path is kept verbatim.
+    ['Open /Users/example/project and edit src/main.ts', 'Open project and edit src/main.ts'],
+    ['Open /Users/example/project AND edit src/main.ts', 'Open project AND edit src/main.ts'],
+    ['Open /Users/example/project then edit src/main.ts', 'Open project then edit src/main.ts'],
+    ['Open /Users/example/project and summarize docs/notes.md', 'Open project and summarize docs/notes.md'],
+    ['Open /Users/example/project and inspect docs/notes.md', 'Open project and inspect docs/notes.md'],
+    ['Check /Users/example/project then edit src/main.ts', 'Check project then edit src/main.ts'],
+    ['Open /Volumes/Team Drive/project and edit src/main.ts', 'Open project and edit src/main.ts'],
+    ['Compare /Users/example/notes please see report.pdf and /Users/other/b.pdf', 'Compare 2 files please see report.pdf'],
+    ['Read /Users/Demo Person/Documents/meeting-agenda.txt carefully', 'Read meeting-agenda.txt carefully'],
+    ['Review /Volumes/Team Drive/Private Plans/meeting-agenda.txt carefully', 'Review meeting-agenda.txt carefully'],
+    ['Check /Users/Demo Person/Documents/meeting-agenda.txt please review', 'Check meeting-agenda.txt please review'],
+    ['Open "/Volumes/Team Drive/Private Plans/meeting-agenda.txt" carefully', 'Open meeting-agenda.txt carefully'],
+    // `to` is not a connector: like `Accounts to be reviewed/`, `to explain docs/` stays inside the path.
+    ['Check /Users/example/project to explain docs/architecture.md', 'Check architecture.md'],
+    // Chinese prose: particles and CJK connectors, spaced or glued, end the path.
+    ['帮我分析 /Volumes/TeamDrive/PrivatePlans/meeting-agenda.txt 的数据', '帮我分析 meeting-agenda.txt 的数据'],
+    ['请核对 /Users/dogfood/Quarterly Plans/meeting-agenda.txt 的数据', '请核对 meeting-agenda.txt 的数据'],
+    ['请核对 /Volumes/Team Drive/Private Plans/meeting-agenda.txt 的数据', '请核对 meeting-agenda.txt 的数据'],
+    ['打开 /Users/example/project 并编辑 src/main.ts', '打开 project 并编辑 src/main.ts'],
+    ['打开 /Users/example/project 然后编辑 src/main.ts', '打开 project 然后编辑 src/main.ts'],
+    ['打开 /Users/example/project 再看 docs/notes.md', '打开 project 再看 docs/notes.md'],
+    ['打开 /Users/example/project并编辑 src/main.ts', '打开 project并编辑 src/main.ts'],
+    // Two or more paths collapse to a count phrase.
+    ['Compare /Volumes/Team Drive/Private Plans/a.pdf /Users/Demo Person/Documents/b.pdf', 'Compare 2 files'],
+    ['Compare /Volumes/Team Drive/Private Plans/a.pdf and /Users/Demo Person/Documents/b.pdf', 'Compare 2 files'],
+    ['比较 /Volumes/Team Drive/Private Plans/a.pdf和/Users/Demo Person/Documents/b.pdf', '比较 2 个文件'],
+    ['汇总 /Volumes/Team Drive/Private Plans/a.pdf与/Users/Demo Person/Documents/b.pdf', '汇总 2 个文件'],
+    ['Compare /Volumes/Team Drive /Users/example/b.pdf', 'Compare 2 files'],
+    ['Compare /Volumes/Budget v2.0/Q3.pdf /Users/example/a.pdf', 'Compare 2 files'],
+    // Bare roots and extension-like folder names.
+    ['Open /Users/ backup', 'Open /Users/ backup'],
+    ['Open /Volumes/ backup', 'Open /Volumes/ backup'],
+    ['Read /Users/example/a.pdf and /home/ notes', 'Read a.pdf and /home/ notes'],
+    ['Open /Volumes/Budget v2.0/Q3.pdf', 'Open Q3.pdf'],
+  ])('pins the display title of %s as %s', (input, expected) => {
+    const draft = buildSessionTitle(input);
+    expect(rewriteSessionTitlePaths(input)).toBe(expected);
+    expect(deriveFallbackSessionTitle(input)).toBe(expected);
+    expect(draft).toBe(expected.length > 30 ? `${expected.slice(0, 30)}...` : expected);
+    expect(isProvisionalAutoTitle(draft, input)).toBe(true);
   });
 });

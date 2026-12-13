@@ -48,6 +48,7 @@ import { resolveSpawnAgentEngine } from './spawnAgentEngine';
 import { adoptForegroundSubagent, createBackgroundSnapshotRelay, delegateSpawnAgentWorktreeCleanup, finalizeForegroundSpawnAgentWorktree, publishBackgroundSubagentVisibility, raceForegroundBlockingBudget, registerDetachedSubagent, resolveForegroundBlockingBudgetMs, resolveSingleSpawnRunScope, validateForegroundBlockingBudget, withBackgroundWorktreeNote } from './spawnAgentForegroundBackground';
 import { prepareSpawnAgentWorktree } from './spawnAgentWorktree';
 import { withWorkdirPrefix } from '../workdirPrefix';
+import { asksHelperToQuestionUser, helperCannotAskUser, PENDING_USER_DECISION_NOTE } from '../helperQuestionIntent';
 
 export async function executeSingleSpawnAgent(
   params: Record<string, unknown>,
@@ -56,7 +57,6 @@ export async function executeSingleSpawnAgent(
   treeId: string,
   managedAgentId?: string,
 ): Promise<MultiagentExecutionResult> {
-    const guard = getSpawnGuard();
     const parallel = params.parallel as boolean | undefined;
     // Single agent mode
     const role = params.role as string;
@@ -66,6 +66,10 @@ export async function executeSingleSpawnAgent(
     const maxBudget = params.maxBudget as number | undefined;
     const ownedPaths = params.ownedPaths as string[] | undefined;
     const waitForCompletion = Boolean(managedAgentId) || params.waitForCompletion !== false;
+    const background = !waitForCompletion || Boolean(managedAgentId && context.events.detached);
+    if (!background && asksHelperToQuestionUser({ task, customPrompt, customTools })) return helperCannotAskUser();
+
+    const guard = getSpawnGuard();
     const maxIterations = (params.maxIterations as number) || 20;
     const foregroundBlockingBudgetMs = resolveForegroundBlockingBudgetMs(params.foregroundBlockingBudgetMs);
 
@@ -224,12 +228,14 @@ export async function executeSingleSpawnAgent(
     // 过滤编排控制工具，只有后台子代理可向父会话提问。
     // P3: 工具写只读角色额外禁用写工具（工具层面强制 readonly）。判定走单一真源
     // isToolWriteReadonlyRole：内置策展集 ∪ 自定义 agent 声明的 readonly。
-    const background = !waitForCompletion || Boolean(managedAgentId && context.events.detached);
-    if (background && !customTools) tools = [...new Set([...tools, ASK_USER_QUESTION_TOOL_NAMES[0]])];
+    if (background) tools = [...new Set([...tools, ASK_USER_QUESTION_TOOL_NAMES[0]])];
     const disabledTools = isToolWriteReadonlyRole(role, agentConfig)
       ? guard.getReadonlyDisabledTools(background)
       : guard.getDisabledTools(background);
     tools = tools.filter(t => !disabledTools.includes(t));
+    if (!ASK_USER_QUESTION_TOOL_NAMES.some(name => tools.includes(name))) {
+      systemPrompt += PENDING_USER_DECISION_NOTE;
+    }
 
     let slotLease: { release: () => void } | undefined;
     let registeredWithGuard = false;

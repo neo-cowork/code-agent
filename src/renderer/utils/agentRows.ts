@@ -1,7 +1,7 @@
 import { isStandaloneSpawnTrace, reconcileAgentNodeLifecycle } from './agentNodeLifecycle';
 import { parseSwarmTraceStorageId } from '@shared/contract/swarm';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel, backgroundTaskLabels } from './agentRoleLabel';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { agentFailureCopy, backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
 import { duplicateManagedProcessRows } from './agentActivity';
 import { languages } from '../i18n';
@@ -267,7 +267,8 @@ export function buildAgentRows(input: {
     if (duplicateTasks.has(task)) continue;
     const masked = isShellBackgroundTask(task) && task.status === 'completed'
       && !!task.toolCallId && notDoneBashCalls.has(task.toolCallId);
-    const status = masked ? 'failed' : agentRowStatus(task.status);
+    const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
+    const status = takeover ? 'waiting' : masked ? 'failed' : agentRowStatus(task.status);
     const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
     const name = taskLabels.get(task.id) ?? backgroundTaskLabel(task, t);
     const linkedNodeId = taskLinkedNodeId(task, nodeIds);
@@ -277,7 +278,12 @@ export function buildAgentRows(input: {
       if (row) {
         row.task = task;
         if (task.source === 'session_command_center' || task.metadata?.shortName) row.displayName = name;
-        if (incomplete) {
+        if (takeover) {
+          row.status = 'waiting';
+          row.outcomeKey = 'waiting-user-action';
+          row.failureReason = undefined;
+          row.stoppable = false;
+        } else if (incomplete) {
           row.status = 'failed';
           row.outcomeKey = 'delete-incomplete';
           row.failureReason = backgroundTaskFailureCopy(task, t) ?? undefined;
@@ -296,8 +302,8 @@ export function buildAgentRows(input: {
       name,
       isLead: false,
       status,
-      failureReason: masked ? t.backgroundPanel.shellOfNotDoneTask : backgroundTaskFailureCopy(task, t) ?? undefined,
-      outcomeKey: incomplete ? 'delete-incomplete' : undefined,
+      failureReason: takeover ? undefined : masked ? t.backgroundPanel.shellOfNotDoneTask : backgroundTaskFailureCopy(task, t) ?? undefined,
+      outcomeKey: takeover ? 'waiting-user-action' : incomplete ? 'delete-incomplete' : undefined,
       stoppable: status === 'working',
       task,
     });

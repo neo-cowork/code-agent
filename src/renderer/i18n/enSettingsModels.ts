@@ -1,3 +1,4 @@
+import { mcpTrustSummaryEn } from './capabilitySheet';
 import { modelSwitcherCopyEn } from './modelSwitcherCopy';
 import { enSkillCaution } from './enSkillCaution';
 import { enSkillCautionRules } from './enSkillCautionRules';
@@ -129,7 +130,7 @@ export const enSettingsModels = {
         priceCoefTitle: '1.0x = {baseline} list price · estimate, not your bill',
         priceUnknownTitle: 'No authoritative list price for this model — cost is not estimated',
         unverifiedShort: 'Unverified',
-        unverifiedGroup: 'Advanced: unverified models',
+        unverifiedGroup: 'Advanced: unverified models ({count})',
         unverifiedHint: 'Tool calling is unverified for these models. Picking one means Neo may stall or do nothing mid-task — at your own risk.',
         contextLabel: 'Context',
         maxOutputLabel: 'Max output',
@@ -180,6 +181,8 @@ export const enSettingsModels = {
         maxConcurrentHintPrefix: 'Limit concurrent requests for this Provider to avoid 429 rate limits under high concurrency, such as batch sub-agents or workflows. Blank or 0 = use the built-in default',
         unlimitedDefault: ' (no limit)',
         maxConcurrentHintSuffix: '. When rate-limited, concurrency is reduced automatically and recovers after 5 minutes without rate limits.',
+        capacityAutoSwitchLabel: 'Switch models when at capacity',
+        capacityAutoSwitchHint: 'When on, even a model you picked yourself is swapped for the least-busy enabled model of this Provider if it is at capacity before a call, with a switch notice in the chat. When off, only Auto mode switches.',
         proxyModeLabel: 'Proxy mode',
         proxyAuto: 'Auto (use built-in domestic/overseas routing)',
         proxyDirect: 'Force direct',
@@ -285,6 +288,12 @@ export const enSettingsModels = {
         failSuffix: ' failed',
         skipSuffix: ' skipped',
       },
+      statusLabels: {
+        pass: 'PASS',
+        warn: 'WARN',
+        fail: 'FAIL',
+        skip: 'SKIP',
+      },
       recheckCategory: 'Re-check this category',
       fixFailedPrefix: 'Action failed: ',
       fixLabels: {
@@ -362,7 +371,7 @@ export const enSettingsModels = {
         },
       },
       externalKeysSectionTitle: 'External search credentials',
-      externalKeysSectionDescription: 'Dedicated search credentials for the ExternalSearch tool — not the same as your model keys. Save an empty field to clear; environment variables are used as fallback.',
+      externalKeysSectionDescription: 'Dedicated search credentials for external search sources — not the same as your model keys. Save an empty field to clear; environment variables are used as fallback.',
       externalSources: {
         'zhipu-search': {
           label: 'Zhipu Search',
@@ -557,7 +566,7 @@ export const enSettingsModels = {
       focusPromptKindConnector: 'Connector',
       closeFocusPrompt: 'Dismiss',
       grid: {
-        title: 'All connectors',
+        title: 'Service overview',
         description: 'Browse by service source and where it runs. Connected services stay separate from services you can discover.',
         connectedSummaryPrefix: 'Connected ',
         connectedSummaryMiddle: ' of ',
@@ -574,7 +583,7 @@ export const enSettingsModels = {
         sections: {
           saas: {
             title: 'Work accounts and online services',
-            description: 'Connect everyday work accounts such as Feishu, calendars, and meetings.',
+            description: 'Connect everyday work accounts such as Feishu, calendars, meetings, and email.',
           },
           external: {
             title: 'External tool services',
@@ -582,7 +591,7 @@ export const enSettingsModels = {
             empty: 'No external tool services have been added yet.',
           },
           local: {
-            title: 'On-device capabilities and services',
+            title: 'Apps and tools on this computer',
             description: 'Use apps, files, code, and desktop controls on this computer.',
             empty: 'No on-device capabilities are available.',
             computerUseTitle: 'Desktop control',
@@ -591,6 +600,14 @@ export const enSettingsModels = {
             title: 'Discover more connections',
             description: 'These services are not connected yet. Open a card to review the connection method.',
           },
+        },
+        registeredServiceNames: {
+          'memory-kv': 'Memory store',
+          'code-index': 'Code index',
+          filesystem: 'Local files',
+          git: 'Git',
+          sqlite: 'SQLite',
+          docker: 'Docker',
         },
         riskLabels: {
           low: 'Low risk',
@@ -616,13 +633,7 @@ export const enSettingsModels = {
         returnToConnector: "Back on Connectors — {name}'s card is right here.",
         addServerFailed: 'Failed to add server',
       },
-      trustSummary: {
-        authReauthorizeHint: 'Reconnect your account to continue',
-        authMaskedHint: 'Passwords and keys are never shown in plain text',
-        toolUnit: 'tools',
-        resourceUnit: 'resources',
-        approvalNotice: 'Actions that may change data or reach the outside network still ask you first',
-      },
+      trustSummary: mcpTrustSummaryEn,
       management: {
         title: 'MCP console',
         description: 'Review server availability, tool and resource counts, and primary actions in one place.',
@@ -679,7 +690,7 @@ export const enSettingsModels = {
       },
       diagnostics: {
         title: 'Runtime status and local bridge',
-        description: 'Use this to troubleshoot connection, bridge, and local connector status. Collapsed by default.',
+        description: 'Check connection, local bridge, and Mac app status.',
         overview: 'Overview',
         connectedServers: 'Connected servers',
         availableTools: 'Available tools',
@@ -687,8 +698,8 @@ export const enSettingsModels = {
       },
       protocol: {
         title: 'Protocol notes',
-        description: 'MCP concept notes and automatic connection behavior.',
-        body: 'MCP (Model Context Protocol) is an open protocol that lets AI models securely access external tools and data sources. Configured servers connect automatically when the app starts. Cloud config supports hot updates without restarting the app.',
+        description: 'How external services connect automatically.',
+        body: 'Neo connects to some enabled external services at startup. It connects to others when it first needs them.',
       },
       oauthConsent: {
         title: 'Authorize MCP server',

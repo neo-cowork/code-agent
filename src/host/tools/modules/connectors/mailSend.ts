@@ -18,6 +18,7 @@ import type {
 import { getConnectorRegistry } from '../../../connectors';
 import { MAILBOX_CONNECTOR_ID } from '../../../../shared/constants';
 import { formatConnectorUnavailableMessage } from './connectorStatusText';
+import { normalizeInReplyTo, normalizeReferences } from '../../../connectors/mailbox/messageHeaders';
 import { accountNotConnected, chooseMailRoute, isMailForwardSession, mailboxFailure, readDirectMailbox } from './mailboxRoute';
 import { createFailedReceiptArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import {
@@ -75,6 +76,7 @@ async function executeDirectMailboxSend(
       bcc: string[];
       attachments: string[];
       sent: boolean;
+      messageId?: string;
     };
     const attached = new Set(sent.attachments);
     const missingAttachments = requested.filter((item) => !attached.has(item.file)).map((item) => item.asked);
@@ -92,6 +94,7 @@ async function executeDirectMailboxSend(
         cc: sent.cc,
         bcc: sent.bcc,
         attachments: sent.attachments,
+        ...(typeof sent.messageId === 'string' && sent.messageId ? { messageId: sent.messageId } : {}),
         ...(missingAttachments.length > 0 ? { missingAttachments } : {}),
         toCount: sent.to.length,
         artifact: createVirtualArtifact({
@@ -191,6 +194,15 @@ async function executeMailSend(
       ok: false,
       code: 'MAIL_APP_SENDER_UNSUPPORTED',
       error: `The Mail app sends from its own default account and cannot send as ${from}. Nothing was sent. Leave from out to send from the Mail app's account${instead}.`,
+    };
+  }
+  // AppleScript Mail cannot set RFC reply headers. Dropping them would send a new mail
+  // outside the exchange the user approved, so this path refuses instead.
+  if (normalizeInReplyTo(args.inReplyTo) || normalizeReferences(args.references).length > 0) {
+    return {
+      ok: false,
+      code: 'MAIL_APP_THREADING_UNSUPPORTED',
+      error: 'The Mail app cannot place this reply in the original exchange. Nothing was sent. Send it from the connected mailbox instead.',
     };
   }
 

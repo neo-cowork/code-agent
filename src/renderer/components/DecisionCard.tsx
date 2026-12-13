@@ -25,6 +25,7 @@ export interface DecisionOption {
   /** 稳定 id，选中态与回调都以它为准 */
   id: string;
   label: string;
+  hint?: string;
   description?: string;
   /** 直发快捷键提示（如 y / s / a / n），仅展示；按键行为由适配层实现 */
   shortcut?: string;
@@ -154,7 +155,8 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
-  const directPrimaryRef = useRef<HTMLButtonElement>(null);
+  const directPrimaryRef = useRef<HTMLButtonElement | null>(null);
+  const directActionButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const danger = tone === 'danger';
   const amber = tone === 'amber';
   const compact = viewMode === 'compact';
@@ -187,11 +189,23 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
       }
       if (editable) return;
       if (e.key === 'Enter') {
-        if (directActions && directPrimaryRef.current === document.activeElement) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!submitting && !enterDisabled && primaryActionId) onDirectAction?.(primaryActionId);
-          return;
+        if (directActions) {
+          const active = document.activeElement;
+          if (directPrimaryRef.current === active) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!submitting && !enterDisabled && primaryActionId) onDirectAction?.(primaryActionId);
+            return;
+          }
+          if (enterDisabled && active !== null) {
+            for (const btn of directActionButtonsRef.current.values()) {
+              if (btn === active) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+              }
+            }
+          }
         }
         if (confirmButtonRef.current === document.activeElement && selectedId !== null) {
           e.preventDefault();
@@ -240,18 +254,29 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
     </button>
   ));
 
+  const hintId = React.useId();
   const actionButtons = options.map((option) => {
     const primary = option.id === primaryActionId;
     const dangerAction = option.id === dangerActionId;
     return (
       <Button
-        ref={primary ? directPrimaryRef : undefined}
+        ref={(node) => {
+          if (primary) directPrimaryRef.current = node;
+          if (node) {
+            directActionButtonsRef.current.set(option.id, node);
+          } else {
+            directActionButtonsRef.current.delete(option.id);
+          }
+        }}
         key={option.id}
         size="sm"
         variant={primary ? 'primary' : 'ghost'}
         className={`${showActionDescriptions ? 'h-auto whitespace-normal text-left' : 'h-7'} shrink-0 rounded-md py-1 ${
           dangerAction ? 'border border-red-500/50 text-badge-danger hover:bg-red-500/10 hover:text-badge-danger' : ''
         } ${primary && dangerActionId ? 'ml-auto' : ''}`}
+        title={option.hint}
+        aria-label={option.hint ? option.label : undefined}
+        aria-describedby={option.hint ? `${hintId}-${option.id}` : undefined}
         disabled={option.disabled || submitting}
         loading={submitting && primary}
         onClick={(event) => onDirectAction?.(option.id, event)}
@@ -417,6 +442,9 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           </>
         )}
       </div>
+      {directActions && options.map((option) => option.hint && (
+        <span key={option.id} hidden id={`${hintId}-${option.id}`}>{option.hint}</span>
+      ))}
       {statusMessage && (
         <p role="status" className="mx-auto mt-1 max-w-3xl px-4 text-xs text-zinc-300">{statusMessage}</p>
       )}

@@ -27,6 +27,7 @@ const JEV_FEATURE_ENV_FLAGS: Record<JevFeature, string> = {
   injectionScan: 'CODE_AGENT_JEV_INJECTION_SCAN',
   compaction: 'CODE_AGENT_JEV_COMPACTION',
   router: 'CODE_AGENT_JEV_ROUTER',
+  voiceInterrupt: 'CODE_AGENT_JEV_VOICE_INTERRUPT',
 };
 
 /**
@@ -45,6 +46,7 @@ const degradedCounts: Record<JevFeature, number> = {
   injectionScan: 0,
   compaction: 0,
   router: 0,
+  voiceInterrupt: 0,
 };
 const degradedWarned = new Set<JevFeature>();
 

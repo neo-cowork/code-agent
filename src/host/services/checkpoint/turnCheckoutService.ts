@@ -145,6 +145,15 @@ export class TurnCheckoutService {
       hiddenMessageCount = conversation.hiddenMessageCount;
       done.push('conversation', 'manifest');
     } catch (error) {
+      // Nothing in the workspace changed, so a conversation failure is the
+      // whole checkout. Reject it instead of writing a partial note.
+      if (
+        changed.length === 0
+        && fileResult.skippedFiles.length === 0
+        && failed.length === 0
+      ) {
+        throw error;
+      }
       const reason = error instanceof Error ? error.message : String(error);
       failed.push({
         step: 'conversation',

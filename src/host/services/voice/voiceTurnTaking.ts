@@ -23,6 +23,8 @@ export interface VoiceInterruptDecision {
   speakerGated?: boolean;
   /** 本会落旧兜底 cancel、被 L2 证据闸翻成 unverified。 */
   evidenceGated?: boolean;
+  /** 结论只靠 L2 证据档挣来（unverified / 兜底真打断）：Jev 判官可以改判的那一桶。 */
+  judgeable?: boolean;
 }
 
 const ACKNOWLEDGEMENT = /^(?:嗯+|唔+|啊+|哦+|对(?:的)?|是(?:的)?|好(?:的)?|行(?:的)?|可以|没错|知道了|好(?:的)?知道了|明白了|收到(?:了)?|ok|okay|yes)(?:啊|呀|呢)?$/i;
@@ -85,9 +87,10 @@ export function decideVoiceInterrupt(evidence: VoiceInterruptEvidence): VoiceInt
       cancel: false,
       shouldRespond: false,
       evidenceGated: true,
+      judgeable: true,
     };
   }
-  return { classification: 'true_interrupt', terminal: true, cancel: true, shouldRespond: true };
+  return { classification: 'true_interrupt', terminal: true, cancel: true, shouldRespond: true, judgeable: true };
 }
 
 /** 告别窗里附和不算反悔，明确“不要挂断”等语义必须解除挂断武装。 */

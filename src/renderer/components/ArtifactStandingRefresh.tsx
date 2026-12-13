@@ -156,7 +156,7 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
             .replace('{time}', failureTime ?? '')
             .replace('{reason}', failure.reason)
           : chipLabel}
-        className={`inline-flex ${failure ? '' : 'max-w-56'} items-center gap-1 rounded border px-1.5 py-0.5 text-xs transition-colors ${
+        className={`inline-flex ${failure ? '' : 'max-w-96'} items-center gap-1 rounded border px-1.5 py-0.5 text-xs transition-colors ${
           failure
             ? 'border-badge-warning/40 bg-badge-warning/10 text-badge-warning'
             : 'border-white/[0.08] text-zinc-400 hover:text-zinc-200'

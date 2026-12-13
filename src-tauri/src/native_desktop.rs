@@ -767,7 +767,28 @@ fn probe_microphone_permission() -> NativePermissionStatus {
 }
 
 #[cfg(target_os = "macos")]
+fn notification_status_to_permission(status: &'static str) -> NativePermissionStatus {
+    let detail = match status {
+        "granted" => "macOS app-bundle notification permission is authorized.",
+        "denied" => "macOS app-bundle notification permission is denied in System Settings.",
+        _ => "macOS app-bundle notification permission is not determined or could not be read.",
+    };
+    permission_status(
+        "notifications",
+        "Notifications",
+        status,
+        false,
+        Some(detail.to_string()),
+        (status != "granted").then(|| "open_notifications_settings".to_string()),
+        current_bundle_id(),
+    )
+}
+
+#[cfg(target_os = "macos")]
 fn probe_notifications_permission() -> NativePermissionStatus {
+    if let Some(status) = crate::native_notification::probe_unc_notification_permission_sync() {
+        return notification_status_to_permission(status);
+    }
     permission_status(
         "notifications",
         "Notifications",
@@ -1861,11 +1882,14 @@ pub async fn desktop_get_capabilities() -> Result<NativeDesktopCapabilities, Str
 
 #[tauri::command]
 pub async fn desktop_get_permission_status() -> Result<NativePermissionSnapshot, String> {
+    let notifications = tokio::task::spawn_blocking(probe_notifications_permission)
+        .await
+        .map_err(|error| format!("notification permission worker failed: {error}"))?;
     let permissions = vec![
         probe_microphone_permission(),
         probe_screen_capture_permission(),
         probe_accessibility_permission(),
-        probe_notifications_permission(),
+        notifications,
     ];
     Ok(NativePermissionSnapshot {
         schema_version: 1,
@@ -3095,7 +3119,10 @@ pub fn desktop_control_voice_aec(command: String) -> Result<bool, String> {
 
     #[cfg(target_os = "macos")]
     {
-        if !matches!(command.as_str(), "clear" | "mute" | "unmute") {
+        if !matches!(
+            command.as_str(),
+            "clear" | "mute" | "unmute" | "duck" | "unduck" | "pause" | "resume"
+        ) {
             return Err(format!("unsupported voice AEC command: {command}"));
         }
         let mut guard = VOICE_AEC_RUNTIME
@@ -3184,6 +3211,26 @@ mod privacy_tests {
             .as_deref()
             .unwrap_or_default()
             .contains("not readable"));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn maps_bundled_notification_permission_states() {
+        let granted = notification_status_to_permission("granted");
+        assert_eq!(granted.kind, "notifications");
+        assert_eq!(granted.status, "granted");
+        assert!(!granted.required);
+        assert_eq!(granted.action, None);
+
+        let denied = notification_status_to_permission("denied");
+        assert_eq!(denied.status, "denied");
+        assert!(!denied.required);
+        assert_eq!(denied.action.as_deref(), Some("open_notifications_settings"));
+
+        let unknown = notification_status_to_permission("unknown");
+        assert_eq!(unknown.status, "unknown");
+        assert!(!unknown.required);
+        assert_eq!(unknown.action.as_deref(), Some("open_notifications_settings"));
     }
 
     #[test]

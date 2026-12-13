@@ -31,6 +31,7 @@ import {
 import { CronSimpleCreate } from './CronSimpleCreate';
 import { eventViolationFromDraft, isEventScheduleKind } from './cronEditorEventGuard';
 import { CronAgentActionFields } from './CronAgentActionFields';
+import { translateMailboxDigestError } from '../../../i18n/cronMailboxDigest';
 import { CronDurationField } from './CronDurationField';
 
 import { CRON_CLOUD_NOT_CONFIGURED } from '@shared/constants/cronErrors';
@@ -79,10 +80,12 @@ const TABS: { key: EditorTab; icon: React.ReactNode }[] = [
 ];
 
 export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copySource, onClose }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const cc = t.cronCenter;
   const saveErrorMessage = (error: unknown, fallback: string): string => {
     const message = error instanceof Error ? error.message : '';
+    const digestError = translateMailboxDigestError(message, language);
+    if (digestError) return digestError;
     if (message.includes('Cloud jobs must have an interval')) return cc.cloudIntervalHint;
     if (message.includes('Local jobs must have an interval')) return cc.localIntervalHint;
     if (message.includes(CLOUD_ROLE_BOUND_ERROR)) return cc.cloudRoleBoundHint;
@@ -202,6 +205,10 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
         name: autoCopyNameRef.current.name,
         runsOn: copyRunsOn,
         enabled: false,
+        mailboxDigestEnabled: false,
+        mailboxDigestAccountId: '',
+        mailboxDigestSender: '',
+        mailboxDigestSubjectPrefix: '',
         // 副本只带走工作文件夹；artifactRefresh 等绑定原文件路径的 metadata 不继承（云端副本保存时剥文件夹）。
         metadata: copiedWorkingDirectoryMetadata(copySource, useSessionStore.getState().sessions),
       });
@@ -406,7 +413,7 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
   const cloudNotice = errors.cloudUnconfigured && <CronCloudCreateNotice
     onSwitchLocal={() => { setDraft((current) => ({ ...current, runsOn: 'local' })); setErrors({}); }}
     onSettings={() => {
-      const filled = step === 'fill' && selectedTemplate ? selectedTemplate.generate(templateValues) : draft;
+      const filled = step === 'fill' && selectedTemplate ? selectedTemplate.generate(templateValues, templateLanguage) : draft;
       stashCronEditorDraft({ ...filled, runsOn: draft.runsOn });
       gotoCloudSettingsForCreate();
     }}
@@ -604,7 +611,7 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
                 <span>
                   {cc.connectorNeededHint.replace(
                     '{name}',
-                    missingConnectors.map((status) => cc.connectorNames[status.id] ?? status.label).join('、'),
+                    missingConnectors.map((status) => cc.connectorNames[status.id] ?? status.label).join(t.punctuation.listSeparator),
                   )}
                 </span>
                 <button

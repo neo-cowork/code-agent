@@ -396,7 +396,7 @@ describe('readModule (native)', () => {
     it('rejects .xlsx with redirect hint', async () => {
       const file = path.join(tmpDir, 'data.xlsx');
       const handler = await readModule.createHandler();
-      const result = await handler.execute({ file_path: file }, makeCtx(), allowAll);
+      const result = await handler.execute({ file_path: file }, makeCtx({ requestToolNames: ['Read', 'read_xlsx'] }), allowAll);
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error).toContain('read_xlsx');
@@ -406,7 +406,7 @@ describe('readModule (native)', () => {
     it('rejects .pdf with redirect hint', async () => {
       const file = path.join(tmpDir, 'doc.pdf');
       const handler = await readModule.createHandler();
-      const result = await handler.execute({ file_path: file }, makeCtx(), allowAll);
+      const result = await handler.execute({ file_path: file }, makeCtx({ requestToolNames: ['Read', 'read_pdf'] }), allowAll);
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error).toContain('read_pdf');

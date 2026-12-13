@@ -1,0 +1,217 @@
+// ============================================================================
+// E2E: N-FIX-CROSS-TAB-SAME-SESSION-STALE-REPLAY
+// ----------------------------------------------------------------------------
+// Two browser tabs (two Playwright Pages in one BrowserContext, each with its
+// own renderer clientInstanceId on `/api/events`) open the same session that
+// already has a finished reply:
+// - Page A sends a new turn from the composer (`[data-testid="chat-composer-textarea"]`).
+// - Without reload (and without any fallback `/api/sessions/:id` snapshot reload),
+//   Page B receives the mirrored user `message` event and `turn_start` on `/api/events`,
+//   renders the new user bubble and the new reply live, and NEVER puts the
+//   previous finished reply into the streaming state or shows Stop while only
+//   the old finished reply is on screen.
+// ============================================================================
+import { test, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
+
+test.setTimeout(120_000);
+test.skip(
+  process.env.CODE_AGENT_E2E_LOCAL_AGENT_MODEL !== '1',
+  '需要 CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1（本地假模型跑真轮次，不进默认 e2e 批）',
+);
+
+async function dismissOverlays(page: Page): Promise<void> {
+  for (const name of ['关闭', '信任并加载', '跳过，稍后在设置里配置']) {
+    const btn = page.getByRole('dialog').getByRole('button', { name }).first();
+    await btn.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {});
+    if (await btn.isVisible().catch(() => false)) {
+      await btn.click();
+      await expect(btn).toBeHidden({ timeout: 10_000 });
+    }
+  }
+  const backToApp = page.getByRole('button', { name: '返回应用' });
+  await backToApp.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
+  if (await backToApp.isVisible().catch(() => false)) {
+    await backToApp.click();
+    await expect(backToApp).toBeHidden({ timeout: 10_000 });
+  }
+}
+
+async function waitForAppReady(page: Page): Promise<string> {
+  let clientInstanceId = '';
+  const ssePromise = page.waitForResponse(
+    (response) => {
+      if (!response.url().includes('/api/events')) return false;
+      try {
+        clientInstanceId = new URL(response.url()).searchParams.get('clientInstanceId') ?? '';
+      } catch {
+        clientInstanceId = '';
+      }
+      return true;
+    },
+    { timeout: 20_000 },
+  );
+  await page.goto('/');
+  await expect(page.locator('.h-screen')).toBeVisible({ timeout: 15_000 });
+  await ssePromise;
+  await dismissOverlays(page);
+  await expect(page.locator('[data-testid="chat-composer-textarea"]')).toBeVisible({ timeout: 15_000 });
+  return clientInstanceId;
+}
+
+async function acquireToken(request: APIRequestContext): Promise<string> {
+  const index = await request.get('/');
+  expect(index.ok(), `GET / failed: ${index.status()}`).toBe(true);
+  const match = /window\.__CODE_AGENT_TOKEN__=("(?:[^"\\]|\\.)*")/.exec(await index.text());
+  expect(match, '__CODE_AGENT_TOKEN__ missing from index.html').toBeTruthy();
+  return JSON.parse(match![1]) as string;
+}
+
+async function configureE2eModelSettings(request: APIRequestContext, token: string): Promise<void> {
+  const current = await request.get('/api/settings', { headers: { Authorization: `Bearer ${token}` } });
+  expect(current.ok(), `GET /api/settings failed: ${current.status()}`).toBe(true);
+  const settings = (await current.json()) as {
+    models?: { default?: string; providers?: Record<string, unknown> };
+    onboarding?: Record<string, unknown>;
+  };
+  const updated = await request.put('/api/settings', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ...settings,
+      onboarding: { ...(settings.onboarding ?? {}), completedAt: Date.now() },
+      models: {
+        ...(settings.models ?? {}),
+        default: 'openai',
+        providers: {
+          ...(settings.models?.providers ?? {}),
+          openai: { enabled: true, apiKey: 'e2e-placeholder', model: 'gpt-4o' },
+        },
+      },
+    },
+  });
+  expect(updated.ok(), `PUT /api/settings failed: ${updated.status()} ${await updated.text()}`).toBe(true);
+}
+
+async function createSessionViaApi(request: APIRequestContext, token: string, title: string): Promise<string> {
+  const response = await request.post('/api/sessions', {
+    data: { title },
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(response.ok(), `create session failed: ${response.status()} ${await response.text()}`).toBe(true);
+  const body = await response.json();
+  expect(body.data?.id).toBeTruthy();
+  return body.data.id as string;
+}
+
+async function openSession(page: Page, sessionId: string): Promise<void> {
+  const item = page.locator(`[data-session-id="${sessionId}"]`).first();
+  await expect(item).toBeVisible({ timeout: 15_000 });
+  await item.click();
+  await expect(item).toHaveAttribute('aria-current', 'true', { timeout: 10_000 });
+}
+
+test('second tab on the same session shows the new user bubble and reply live without marking the finished old reply as generating', async ({
+  context,
+  page: pageA,
+  request,
+}) => {
+  const token = await acquireToken(request);
+  await configureE2eModelSettings(request, token);
+
+  const instanceIdA = await waitForAppReady(pageA);
+  const pageB = await context.newPage();
+  const instanceIdB = await waitForAppReady(pageB);
+  expect(instanceIdA).toBeTruthy();
+  expect(instanceIdB).toBeTruthy();
+  expect(instanceIdB).not.toBe(instanceIdA);
+
+  const sessionId = await createSessionViaApi(request, token, 'cross-tab-same-session-live-turn');
+  await openSession(pageA, sessionId);
+
+  // Turn 1: send in Page A to establish a finished reply on the session
+  const firstPrompt = 'First baseline turn for cross-tab sync';
+  const composerA = pageA.locator('[data-testid="chat-composer-textarea"]');
+  await composerA.fill(firstPrompt);
+  await composerA.press('Enter');
+
+  const firstReplyText = 'E2E real agent replay eval smoke completed.';
+  await expect(pageA.getByText(firstReplyText).first()).toBeVisible({ timeout: 30_000 });
+  await expect(pageA.locator('[data-testid="composer-stop-button"]')).toBeHidden({ timeout: 15_000 });
+  await expect(pageA.locator('[data-testid="turn-reply-actions"]').first()).toBeVisible({ timeout: 15_000 });
+
+  // Open the same finished session in Page B
+  await openSession(pageB, sessionId);
+  await expect(pageB.getByText(firstPrompt).first()).toBeVisible({ timeout: 15_000 });
+  await expect(pageB.getByText(firstReplyText).first()).toBeVisible({ timeout: 15_000 });
+  await expect(pageB.locator('[data-testid="turn-reply-actions"]').first()).toBeVisible({ timeout: 15_000 });
+  await expect(pageB.locator('[data-testid="composer-stop-button"]')).toBeHidden();
+
+  // Watch Page B's DOM continuously during Turn 2:
+  // 1) Turn Card #0 (the finished old reply) must NEVER enter streaming state
+  //    (must never lose turn-reply-actions or gain .streaming-text / generating indicator).
+  // 2) Composer Stop button must NEVER appear while only Turn Card #0 is on screen.
+  await pageB.evaluate(() => {
+    const win = window as unknown as Record<string, unknown>;
+    const violations: string[] = [];
+    win.__crossTabViolations = violations;
+
+    const check = () => {
+      const cards = Array.from(document.querySelectorAll('[class*="group/turncard"]'));
+      const firstCard = cards[0];
+      if (firstCard) {
+        if (!firstCard.querySelector('[data-testid="turn-reply-actions"]')) {
+          violations.push('old_turn_lost_reply_actions');
+        }
+        if (firstCard.querySelector('.streaming-text')) {
+          violations.push('old_turn_gained_streaming_text');
+        }
+        if (firstCard.querySelector('[aria-label="生成中"], [aria-label="Generating"], [data-testid="streaming-preparation-indicator"]')) {
+          violations.push('old_turn_gained_generating_indicator');
+        }
+      }
+      const stopBtn = document.querySelector('[data-testid="composer-stop-button"]');
+      if (stopBtn && cards.length < 2) {
+        violations.push('stop_shown_with_only_old_turn');
+      }
+    };
+
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+    win.__crossTabObserver = observer;
+  });
+
+  // Turn 2: Page A sends from the composer (pauses mid-turn on outside-workspace Write approval
+  // so Page B can be verified both mid-turn and after completion, without any page reload).
+  const secondPrompt = 'Second tab live user bubble check E2E_SNAPSHOT_REPLAY_WRITE';
+  await composerA.fill(secondPrompt);
+  await composerA.press('Enter');
+
+  // Without reload, Page B shows the new user bubble AND the in-progress Turn 2 text + approval card
+  await expect(pageB.getByText(secondPrompt).first()).toBeVisible({ timeout: 15_000 });
+  await expect(
+    pageB.getByText('Writing the snapshot note through the real Write tool.').first(),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(pageB.locator('[class*="group/turncard"]')).toHaveCount(2);
+
+  // Approve from Page A so Turn 2 completes cleanly
+  const allowBtnA = pageA.getByRole('button', { name: /允许|Allow/ }).first();
+  await expect(allowBtnA).toBeVisible({ timeout: 15_000 });
+  await allowBtnA.click();
+
+  const secondReplyDone = 'E2E snapshot replay write completed.';
+  await expect(pageA.getByText(secondReplyDone).first()).toBeVisible({ timeout: 15_000 });
+  await expect(pageB.getByText(secondReplyDone).first()).toBeVisible({ timeout: 15_000 });
+  await expect(pageB.locator('[data-testid="composer-stop-button"]')).toBeHidden({ timeout: 15_000 });
+
+  const violations = await pageB.evaluate(() => {
+    const win = window as unknown as {
+      __crossTabObserver?: MutationObserver;
+      __crossTabViolations?: string[];
+    };
+    win.__crossTabObserver?.disconnect();
+    return Array.from(new Set(win.__crossTabViolations ?? []));
+  });
+  expect(violations).toEqual([]);
+
+  await pageB.close();
+});

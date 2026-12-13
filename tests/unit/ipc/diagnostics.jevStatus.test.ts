@@ -57,7 +57,7 @@ describe('diagnostics jevStatus', () => {
     expect(data.route).toBe(null);
     expect(data.keySource).toBe('none');
     expect(Object.keys(data.features).sort()).toEqual(
-      ['compaction', 'injectionScan', 'permissionClassifier', 'router'],
+      ['compaction', 'injectionScan', 'permissionClassifier', 'router', 'voiceInterrupt'],
     );
     for (const feature of Object.keys(data.features)) {
       expect(data.features[feature].flagOn, feature).toBe(true);

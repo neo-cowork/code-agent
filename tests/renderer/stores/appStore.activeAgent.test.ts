@@ -109,4 +109,53 @@ describe('appStore activeAgentId per-session', () => {
     useAppStore.getState().syncActiveAgentForSession(null);
     expect(useAppStore.getState().activeAgentId).toBeNull();
   });
+
+  it('setActiveAgentForSession 按会话写入/回滚：已切到 session-b 时不污染 session-b', () => {
+    useAppStore.getState().syncActiveAgentForSession('session-b');
+    useAppStore.getState().setActiveAgentId('expert-b');
+    useAppStore.getState().syncActiveAgentForSession('session-a');
+    useAppStore.getState().setActiveAgentId('expert-new');
+    useAppStore.getState().syncActiveAgentForSession('session-b');
+
+    useAppStore.getState().setActiveAgentForSession('session-a', 'expert-old');
+    expect(useAppStore.getState().activeAgentId).toBe('expert-b');
+    let stored = JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}') as Record<string, string>;
+    expect(stored['session-a']).toBe('expert-old');
+    expect(stored['session-b']).toBe('expert-b');
+
+    useAppStore.getState().setActiveAgentForSession('session-a', null);
+    expect(useAppStore.getState().activeAgentId).toBe('expert-b');
+    stored = JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}') as Record<string, string>;
+    expect(stored['session-a']).toBeUndefined();
+    expect(stored['session-b']).toBe('expert-b');
+  });
+
+  it('setActiveAgentForSession 当前仍在该会话时同步更新内存 activeAgentId 与 map', () => {
+    useAppStore.getState().syncActiveAgentForSession('session-a');
+    useAppStore.getState().setActiveAgentId('expert-new');
+
+    useAppStore.getState().setActiveAgentForSession('session-a', 'expert-old');
+    expect(useAppStore.getState().activeAgentId).toBe('expert-old');
+    expect(JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}')['session-a']).toBe('expert-old');
+
+    useAppStore.getState().setActiveAgentForSession('session-a', null);
+    expect(useAppStore.getState().activeAgentId).toBeNull();
+    expect(JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}')['session-a']).toBeUndefined();
+  });
+
+  it('setActiveAgentForSession(null, ...) 草稿态只在仍在草稿态时更新内存，切会话后不触碰真实会话与 map', () => {
+    useAppStore.getState().syncActiveAgentForSession(null);
+    useAppStore.getState().setActiveAgentId('expert-draft');
+
+    useAppStore.getState().setActiveAgentForSession(null, 'expert-prev');
+    expect(useAppStore.getState().activeAgentId).toBe('expert-prev');
+    expect(localStorage.getItem(SESSION_MAP_KEY)).toBeNull();
+
+    useAppStore.getState().syncActiveAgentForSession('session-b');
+    useAppStore.getState().setActiveAgentId('expert-b');
+
+    useAppStore.getState().setActiveAgentForSession(null, null);
+    expect(useAppStore.getState().activeAgentId).toBe('expert-b');
+    expect(JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}')).toEqual({ 'session-b': 'expert-b' });
+  });
 });

@@ -351,6 +351,8 @@ export interface AppState {
   bindAgentForSession: (sessionId: string, agentId: string) => void;
   /** 清理某会话持久化的 agent 选择；onlyIfAgentId = 仅当存量选择等于该值才清（防误清用户新选择）。 */
   clearActiveAgentForSession: (sessionId: string, opts?: { onlyIfAgentId?: string }) => void;
+  /** 按会话作用域写入/回滚 agent 选择；sessionKey 为 null（草稿态）时仅当仍在草稿态才更新内存值。 */
+  setActiveAgentForSession: (sessionKey: string | null, agentId: string | null) => void;
   setShowCapturePanel: (show: boolean) => void;
   setShowDesktopPanel: (show: boolean) => void;
   setShowLocalOpsPanel: (show: boolean) => void;

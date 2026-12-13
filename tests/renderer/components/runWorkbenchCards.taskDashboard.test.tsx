@@ -190,6 +190,18 @@ describe('TaskDashboardSummary', () => {
   });
 });
 
+it.each(['en', 'zh'] as const)('renders the background report hint without emphasis markers in %s', (language) => {
+  const records = buildLedgerTaskRecords([{
+    id: 'pricing', sessionId: 'session-1', source: 'session_command_center', title: 'Pricing V2',
+    summary: '**Deliverable:** pricing.html __Plans covered: 4__ `src/**/*.ts`',
+    status: 'failed', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+  }], 'session-1', language);
+  const hint = 'Deliverable: pricing.html Plans covered: 4 `src/**/*.ts`';
+  expect(records[0].resumeHint).toBe(hint);
+  const html = renderToStaticMarkup(React.createElement(TaskDashboardSummary, { tasks: records, run: null }));
+  expect(html).toContain(hint);
+});
+
 describe('后台任务行：raw JS 异常清洗为类别人话（FB-746）', () => {
   it('失败行显示中文类别文案，不出现「Cannot read properties」原文', () => {
     const records = buildLedgerTaskRecords([
@@ -212,7 +224,7 @@ describe('后台任务行：raw JS 异常清洗为类别人话（FB-746）', () 
           category: 'agent_engine',
         },
       },
-    ], 'session-1');
+    ], 'session-1', 'zh');
 
     const html = renderToStaticMarkup(
       React.createElement(TaskDashboardSummary, { tasks: records, run: null }),

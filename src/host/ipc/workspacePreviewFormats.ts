@@ -4,17 +4,16 @@
 // ============================================================================
 
 import { createHash } from 'crypto';
-import { execFile as execFileCb } from 'child_process';
 import { promises as fsp } from 'fs';
 import path from 'path';
 import { getUserDataPath } from '../platform/appPaths';
 import { convertOfficeToPdf, isLibreOfficeAvailable, rasterizePdfToImages } from '../tools/media/officeRaster';
+import { decodeHeic } from '../tools/media/systemImageDecode';
 import { PREVIEW_FORMAT_CACHE_DIRNAME } from './previewFormatCacheName';
 
 const SNIFF_BYTES = 8 * 1024;
 const TEXT_PREVIEW_CAP_BYTES = 512 * 1024;
 const LEGACY_OFFICE_MAX_PAGES = 30;
-const SIPS_TIMEOUT_MS = 30_000;
 
 const LEGACY_OFFICE_EXTENSIONS = new Set(['doc', 'ppt', 'key', 'pages', 'numbers']);
 const HEIC_EXTENSIONS = new Set(['heic', 'heif']);
@@ -205,15 +204,6 @@ export async function readTextPreview(payload: { filePath?: string }): Promise<T
   return { kind: 'text-preview', text, truncated: size > TEXT_PREVIEW_CAP_BYTES };
 }
 
-function defaultSips(file: string, args: readonly string[], options: { timeout: number }): Promise<void> {
-  return new Promise((resolve, reject) => {
-    execFileCb(file, args as string[], { timeout: options.timeout }, (err) => {
-      if (err) reject(err);
-      else resolve();
-    });
-  });
-}
-
 export async function previewHeic(
   payload: { filePath?: string },
   dependencies: HeicPreviewDependencies = {},
@@ -235,9 +225,8 @@ export async function previewHeic(
   }
 
   await fsp.mkdir(path.dirname(imagePath), { recursive: true });
-  const exec = dependencies.execFile ?? defaultSips;
   try {
-    await exec('sips', ['-s', 'format', 'jpeg', filePath, '--out', imagePath], { timeout: SIPS_TIMEOUT_MS });
+    await decodeHeic(filePath, imagePath, 'jpeg', dependencies.execFile);
     const written = await fsp.stat(imagePath);
     if (written.size <= 0) return failed;
     return { filePath, state: 'ready', imagePath };

@@ -113,6 +113,8 @@ function applyFallbackResultToModelDecision(
     resolvedModel: finalModel,
     reason: isCapabilityFallback && capability === 'vision' ? 'capability-vision' : 'fallback-availability',
     fallbackFrom: from,
+    fallbackKind: isCapabilityFallback ? 'capability' : 'availability',
+    ...(isCapabilityFallback ? { fallbackCapability: capability } : {}),
     strategySummary: isCapabilityFallback
       ? `原模型 ${from} 缺少 ${capability} 能力，切到 ${to} 完成当前任务。`
       : `原模型 ${from} 不可用，切到 ${to} 完成当前任务。`,

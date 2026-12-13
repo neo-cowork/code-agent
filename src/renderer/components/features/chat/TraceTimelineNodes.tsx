@@ -1,5 +1,4 @@
 import { resolveSkillName } from '@shared/resolveSkillName';
-import { humanizeInternalText } from '@shared/humanizeInternalText';
 // ============================================================================
 // TraceTimelineNodes - turn_timeline 节点的子渲染器（从 TraceNodeRenderer 抽出，
 // 逐行搬移，无 JSX/逻辑改动）：BlockedCapabilities / RoutingEvidence / HookActivity /
@@ -17,6 +16,7 @@ import { kindForTurnArtifact } from '../../../utils/deliverables';
 import { iconForKind } from './MessageBubble/DeliverableCardList';
 import { ReceiptRows } from '../../ReceiptRows';
 import { useI18n } from '../../../hooks/useI18n';
+import { HookExecutionBanner } from './HookExecutionBanner';
 import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
 import { AlertTriangle, ChevronDown, ChevronRight, FileText, Link, Send, Wrench } from 'lucide-react';
@@ -46,8 +46,15 @@ export const TurnTimelineNodeRenderer: React.FC<{
       return node.turnTimeline.tone === 'warning' || node.turnTimeline.tone === 'error'
         ? <RoutingEvidenceNode timeline={node.turnTimeline} />
         : null;
-    case 'hook_activity':
-      return <HookActivityNode timeline={node.turnTimeline} />;
+    case 'hook_activity': {
+      const activity = node.turnTimeline.hookActivity;
+      if (!activity || (!activity.items.length && !activity.running)) return null;
+      return (
+        <div className={`rounded-lg border px-3 py-2 ${getTimelineContainerClass(node.turnTimeline.tone)}`}>
+          <HookExecutionBanner activity={activity} DetailContainer={HookTimelineDetail} />
+        </div>
+      );
+    }
     case 'skill_activity':
       return <SkillActivityNode timeline={node.turnTimeline} />;
     case 'artifact_ownership':
@@ -177,79 +184,10 @@ const RoutingEvidenceNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ time
   );
 };
 
-const HOOK_EVENT_LABELS: Record<string, string> = {
-  PreToolUse: 'PreToolUse',
-  PostToolUse: 'PostToolUse',
-  PostToolUseFailure: 'PostToolUseFailure',
-  UserPromptSubmit: 'UserPromptSubmit',
-  SessionStart: 'SessionStart',
-  SessionEnd: 'SessionEnd',
-  PermissionRequest: 'PermissionRequest',
-  PreCompact: 'PreCompact',
-  PostCompact: 'PostCompact',
-  Stop: 'Stop',
-  StopFailure: 'StopFailure',
-};
 
-const HookActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timeline }) => {
-  const { t, language } = useI18n();
-  const labels = t.turnHooks;
-  const activity = timeline.hookActivity;
-  const [expanded, setExpanded] = useState(false);
-  if (!activity || activity.items.length === 0) return null;
-
-  const sourceLabel = (sources: Array<'global' | 'project'>): string => sources
-    .map((source) => (source === 'global' ? labels.sourceGlobal : labels.sourceProject))
-    .join('、');
-
-  return (
-    <div className={`rounded-lg border px-3 py-2 ${getTimelineContainerClass(timeline.tone)}`}>
-      <button
-        type="button"
-        className="mb-1 flex w-full items-center gap-2 text-left text-[11px] text-zinc-300 transition-colors hover:text-zinc-100"
-        onClick={() => setExpanded((value) => !value)}
-        aria-expanded={expanded}
-        title={expanded ? labels.collapse : labels.expand}
-      >
-        <Wrench className="h-3.5 w-3.5 shrink-0 text-badge-info" />
-        <span>{labels.title}</span>
-        {expanded ? (
-          <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-zinc-600" />
-        ) : (
-          <ChevronRight className="ml-auto h-3.5 w-3.5 shrink-0 text-zinc-600" />
-        )}
-      </button>
-      <div className="text-xs text-zinc-100">{activity.summary}</div>
-      {expanded && (
-        <div className="mt-2 space-y-1.5">
-          {activity.items.map((item, index) => (
-            <div key={`${item.event}-${item.toolName || 'event'}-${item.timestamp}-${index}`} className="flex items-start gap-2 rounded-md bg-black/10 px-2.5 py-2 text-[11px]">
-              <span className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${
-                // 与 TurnCard 同一套语义：拦下是 hook 的正常决策（amber），只有执行出错才红
-                item.action === 'block' ? 'bg-mark-warning' : (item.errorCount || 0) > 0 ? 'bg-mark-danger' : 'bg-mark-success'
-              }`} />
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-zinc-200">{(item.names || []).join('、') || labels.unnamed}</span>
-                  <WorkbenchPill tone="neutral">{HOOK_EVENT_LABELS[item.event] || item.event}</WorkbenchPill>
-                  {item.toolName && <WorkbenchPill tone="neutral">{humanizeInternalText(item.toolName, language).text}</WorkbenchPill>}
-                  <WorkbenchPill tone={item.action === 'block' ? 'info' : 'mcp'}>
-                    {item.action === 'block' ? labels.blocked : labels.allowed}
-                  </WorkbenchPill>
-                  {(item.errorCount || 0) > 0 && (
-                    <WorkbenchPill tone="info">{labels.errored.replace('{count}', String(item.errorCount))}</WorkbenchPill>
-                  )}
-                </div>
-                {/* 刻意到此为止：hook 的输出内容不上屏（契约层已无该字段），要看去日志。 */}
-                <div className="mt-1 text-zinc-600">{sourceLabel(item.sources)}</div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
+const HookTimelineDetail: React.FC<React.PropsWithChildren> = ({ children }) => (
+  <div className="rounded-md bg-black/10 px-2.5 py-2 text-[11px]">{children}</div>
+);
 
 const SkillActivityNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timeline }) => {
   const { t, language } = useI18n();

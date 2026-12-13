@@ -49,6 +49,12 @@ export interface ProviderContextUsage {
   inputTokens: number;
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
+  /** 多迭代调用（如 Anthropic 服务端 compaction + message）下末次采样步的真实上下文窗口占用 */
+  contextUsage?: {
+    inputTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
+  };
   /** 定价只接受官方 provider；缺省时沿用 BudgetService 的 default 回退。 */
   provider?: string;
 }
@@ -186,11 +192,24 @@ export class ContextHealthService {
     };
     const estimatedTotal = systemPromptTokens + messagesTokens + toolResultsTokens + toolDefTokens;
 
-    // N-CTXTRUTH: provider 实报总量（含缓存读/写）作真源；本地估算只决定桶内比例
-    const providerTotal = providerUsage
-      ? providerUsage.inputTokens +
-        (providerUsage.cacheReadTokens ?? 0) +
-        (providerUsage.cacheCreationTokens ?? 0)
+    // N-CTXTRUTH: provider 实报总量（含缓存读/写）作真源；多迭代（如服务端 compaction + message）
+    // 优先取末次 message 迭代的 contextUsage，避免把账单和当成压缩后当前窗口占用。
+    const effectiveProviderUsage: ProviderContextUsage | undefined = providerUsage?.contextUsage
+      ? {
+          inputTokens: providerUsage.contextUsage.inputTokens,
+          ...(providerUsage.contextUsage.cacheReadTokens !== undefined
+            ? { cacheReadTokens: providerUsage.contextUsage.cacheReadTokens }
+            : {}),
+          ...(providerUsage.contextUsage.cacheCreationTokens !== undefined
+            ? { cacheCreationTokens: providerUsage.contextUsage.cacheCreationTokens }
+            : {}),
+          ...(providerUsage.provider !== undefined ? { provider: providerUsage.provider } : {}),
+        }
+      : providerUsage;
+    const providerTotal = effectiveProviderUsage
+      ? effectiveProviderUsage.inputTokens +
+        (effectiveProviderUsage.cacheReadTokens ?? 0) +
+        (effectiveProviderUsage.cacheCreationTokens ?? 0)
       : 0;
     const useProviderTruth = providerTotal > 0;
 
@@ -220,11 +239,11 @@ export class ContextHealthService {
       tokenSource: useProviderTruth ? 'provider' : 'estimated',
       windowKnown: resolvedWindow.known,
       ...(useProviderTruth ? { estimatedTokens: estimatedTotal } : {}),
-      ...(useProviderTruth && providerUsage
+      ...(useProviderTruth && effectiveProviderUsage
         ? {
             systemPromptCacheCost: calculateSystemPromptCacheCost(
               systemPromptTokens,
-              providerUsage,
+              effectiveProviderUsage,
               model,
             ),
           }
@@ -233,8 +252,8 @@ export class ContextHealthService {
 
     // 保存状态
     this.sessionStates.set(sessionId, health);
-    if (useProviderTruth && providerUsage) {
-      persistProviderUsage(sessionId, providerUsage);
+    if (useProviderTruth && effectiveProviderUsage) {
+      persistProviderUsage(sessionId, effectiveProviderUsage);
     } else {
       // 本次快照不是 provider 实报（估算 / 中断轮 / 无 usage / 用户消息后快照）：
       // 旧的持久化实报已落后于当前历史，清掉，重启后才会回落到估算而不是读到陈旧值

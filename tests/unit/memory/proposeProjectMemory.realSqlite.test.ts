@@ -30,6 +30,13 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
   },
 }));
 
+vi.mock('../../../src/host/services', () => ({
+  getDatabase: () => {
+    if (!mockDb.current) throw new Error('Database not initialized');
+    return mockDb.current;
+  },
+}));
+
 vi.mock('../../../src/host/model/quickModel', () => ({
   memoryTask: vi.fn(async () => ({
     success: true,
@@ -40,9 +47,13 @@ vi.mock('../../../src/host/model/quickModel', () => ({
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { MemoryRepository } from '../../../src/host/services/core/repositories/MemoryRepository';
 import { batchReviewMemoryEntries } from '../../../src/host/memory/memoryEntryReview';
+import { clearMemoryInjectionFlag, flagMemoryInjection } from '../../../src/host/memory/memoryInjectionFeedback';
 import { consolidateLightMemory } from '../../../src/host/lightMemory/consolidation';
-import { listUnifiedMemoryEntries } from '../../../src/host/memory/memoryEntryRuntime';
+import { writeDurableFacts } from '../../../src/host/lightMemory/durableFactWriter';
+import { writeLightMemoryFile } from '../../../src/host/lightMemory/lightMemoryIpc';
+import { listUnifiedMemoryEntries, rebuildMemoryMirrorFromLightFiles } from '../../../src/host/memory/memoryEntryRuntime';
 import { proposeProjectMemoryModule } from '../../../src/host/tools/modules/lightMemory/proposeProjectMemory';
+import { buildPackedSeedMemory, buildSeedMemoryBlock } from '../../../src/host/utils/seedMemoryInjector';
 import type { CanUseToolFn, Logger, ToolContext } from '../../../src/host/protocol/tools';
 
 const schemaLogger = {
@@ -116,7 +127,7 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     mockConfigDir.dir = configDir;
     await fs.writeFile(path.join(projectDir, 'notes.md'), 'Ordinary household notes.\n', 'utf8');
     db = createDb();
-    repo = new MemoryRepository(db);
+    repo = Object.assign(new MemoryRepository(db), { isReady: true });
     mockDb.current = repo;
   });
 
@@ -202,5 +213,185 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     expect(afterConfirm.output).toContain('「约定」草稿已存在，未覆盖。');
     expect(afterConfirm.output).toContain('已生效');
     expect(afterConfirm.output).not.toContain('待确认');
+  });
+
+  it('does not inject candidate drafts before confirmation, and injects full confirmed project facts without draft labels after confirmation', async () => {
+    await fs.writeFile(path.join(projectDir, 'budget.md'), 'Q1 budget approved by Lin Wei, cap 48,000 RMB.\n', 'utf8');
+    await fs.writeFile(path.join(projectDir, 'clients.md'), 'Nimbus Quill Ltd, Cedar Pocket Co, Vellum Kite Studio.\n', 'utf8');
+    await fs.writeFile(path.join(projectDir, 'process.md'), 'Deliver every Thursday before 16:00 into Glass-Orchard with WO- prefix.\n', 'utf8');
+
+    const handler = await proposeProjectMemoryModule.createHandler();
+    const p1 = await handler.execute({
+      topic: 'purpose',
+      summary: 'Business reference notes for a client delivery operation.',
+      content: 'This folder is not a software project. It is a lightweight notes workspace recording operating facts for a small client-delivery business: budget approved by Lin Wei up to 48,000 RMB, clients Nimbus Quill Ltd, Cedar Pocket Co, and Vellum Kite Studio, and the weekly Thursday Glass-Orchard WO- delivery rule.',
+      sources: ['budget.md', 'clients.md', 'process.md'],
+    }, toolContext(projectDir), allow);
+    const p2 = await handler.execute({
+      topic: 'key-files',
+      summary: 'Three Markdown notes: budget.md, clients.md, process.md.',
+      content: [
+        '- budget.md — states that the Q1 budget was approved by Lin Wei with a cap of 48,000 RMB, plus the approval code that goes with it.',
+        '- clients.md — names the three current clients: Nimbus Quill Ltd, Cedar Pocket Co, and Vellum Kite Studio.',
+        '- process.md — every Thursday before 16:00, put the weekly pack into Glass-Orchard with filenames starting with WO-.',
+      ].join('\n'),
+      sources: ['budget.md', 'clients.md', 'process.md'],
+    }, toolContext(projectDir), allow);
+    const p3 = await handler.execute({
+      topic: 'conventions',
+      summary: 'One topic per short Markdown file; named facts written out in full.',
+      content: 'Observed habits: one subject per file, people and organisations written in full (Lin Wei, Nimbus Quill Ltd, Cedar Pocket Co, Vellum Kite Studio), amounts carry currency (48,000 RMB), and deliverables use prefix WO- into Glass-Orchard.',
+      sources: ['budget.md', 'clients.md', 'process.md'],
+    }, toolContext(projectDir), allow);
+
+    expect(p1.ok && p2.ok && p3.ok).toBe(true);
+    const ids = [String(p1.meta?.id), String(p2.meta?.id), String(p3.meta?.id)];
+
+    const query = 'From what you remember about this project: who approves the budget and who are our clients?';
+    const beforePacked = await buildPackedSeedMemory({ projectPath: projectDir, query });
+    expect(beforePacked?.packed.items ?? []).toHaveLength(0);
+    expect(beforePacked?.block ?? '').toBe('');
+    expect(buildSeedMemoryBlock(projectDir)).toBeNull();
+
+    const review = await batchReviewMemoryEntries(repo, { entryIds: ids, decision: 'approve' });
+    expect(review.skipped).toEqual([]);
+    expect(review.updated).toHaveLength(3);
+    for (const entry of review.updated) {
+      expect(entry.status).toBe('active');
+      expect(entry.title).not.toContain('init-memory');
+      expect(entry.title).not.toContain('草稿');
+      expect(entry.title).not.toMatch(/draft/i);
+    }
+
+    const afterPacked = await buildPackedSeedMemory({ projectPath: projectDir, query });
+    expect(afterPacked).not.toBeNull();
+    expect(afterPacked!.packed.items).toHaveLength(3);
+    expect(afterPacked!.packed.items.every((item) => !item.truncated)).toBe(true);
+    expect(afterPacked!.block).toContain('status: active (user-confirmed)');
+    expect(afterPacked!.block).not.toContain('init-memory 草稿');
+    expect(afterPacked!.block).toContain('Lin Wei');
+    expect(afterPacked!.block).toContain('48,000 RMB');
+    expect(afterPacked!.block).toContain('Nimbus Quill Ltd');
+    expect(afterPacked!.block).toContain('Cedar Pocket Co');
+    expect(afterPacked!.block).toContain('Vellum Kite Studio');
+  });
+
+  it('attributes user-confirmed status only to user-approved/manual active entries, not background auto-extracted or auto-consolidated active entries', async () => {
+    await fs.writeFile(path.join(projectDir, 'budget.md'), 'Q1 budget approved by Lin Wei, cap 48,000 RMB.\n', 'utf8');
+    const handler = await proposeProjectMemoryModule.createHandler();
+    const proposed = await handler.execute({
+      topic: 'purpose',
+      summary: 'Budget approval reference note.',
+      content: 'Q1 budget is approved by Lin Wei up to 48,000 RMB.',
+      sources: ['budget.md'],
+    }, toolContext(projectDir), allow);
+    expect(proposed.ok).toBe(true);
+    const confirmedId = String(proposed.meta?.id);
+
+    const consolidatedEntry = {
+      filename: 'consolidated-budget-digest.md',
+      name: 'Consolidated budget digest',
+      description: 'Background dream merge',
+      type: 'reference',
+      content: 'Consolidated background summary of earlier budget chat notes.',
+      entryId: 'mem_entry_dream_budget',
+      status: 'active',
+      source: 'consolidation',
+      schemaVersion: 2,
+    } as const;
+    await writeLightMemoryFile(consolidatedEntry);
+    await rebuildMemoryMirrorFromLightFiles(repo, { journal: { actor: 'dream' } });
+    await writeLightMemoryFile({
+      ...consolidatedEntry,
+      content: 'Refreshed background summary of earlier budget chat notes.',
+    });
+
+    await writeDurableFacts([{
+      filename: 'auto-inferred-budget-note.md',
+      name: 'Auto-inferred budget hint',
+      description: 'Inferred from chat without user review',
+      type: 'reference',
+      content: 'Auto-extracted background guess: Q1 budget reserve might include 5,000 RMB travel buffer.',
+      confidence: 0.9,
+    }]);
+
+    // The approval refreshes a stale background mirror and creates a missing one.
+    const autoExtractedId = 'light:auto-inferred-budget-note.md';
+    expect(repo.listMemoryJournal({ entryId: autoExtractedId })).toEqual([]);
+    await batchReviewMemoryEntries(repo, { entryIds: [confirmedId], decision: 'approve' });
+
+    const autoDb = repo.createMemory({
+      type: 'project_knowledge',
+      category: 'context',
+      content: 'Background DB auto-review budget inference without user review.',
+      summary: 'Auto-reviewed DB budget inference',
+      source: 'auto_learned',
+      projectPath: projectDir,
+      confidence: 0.85,
+      status: 'active',
+      metadata: {},
+    }, { actor: 'auto_review' });
+
+    const packed = await buildPackedSeedMemory({
+      projectPath: projectDir,
+      query: 'Who approves the Q1 budget and what budget notes do you remember?',
+    });
+    expect(packed).not.toBeNull();
+    const block = packed!.block;
+
+    expect(block).not.toContain('status: active 为用户已确认');
+    expect(block).toContain('user-confirmed');
+    expect(block).toContain('自动提炼');
+
+    const sectionFor = (entryId: string, packedBlock = block): string => {
+      const lines = packedBlock.split('\n');
+      const idx = lines.findIndex((line) => line === `  id: ${entryId}`);
+      expect(idx).toBeGreaterThan(0);
+      let start = idx;
+      while (start > 0 && !lines[start].startsWith('- [')) start -= 1;
+      let end = idx + 1;
+      while (end < lines.length && !lines[end].startsWith('- [') && lines[end] !== '</memory-pack>') end += 1;
+      return lines.slice(start, end).join('\n');
+    };
+
+    expect(sectionFor(confirmedId)).toContain('status: active (user-confirmed)');
+    const autoExtractedSection = sectionFor(autoExtractedId);
+    expect(autoExtractedSection).toContain('status: active;');
+    expect(autoExtractedSection).not.toContain('confirmed');
+    expect(repo.listMemoryJournal({ entryId: autoExtractedId })[0]).toMatchObject({
+      operation: 'create',
+      actor: 'unknown',
+    });
+    expect(repo.listMemoryJournal({ entryId: confirmedId })[0]).toMatchObject({
+      operation: 'update',
+      actor: 'user_manual',
+    });
+    const consolidatedSection = sectionFor(consolidatedEntry.entryId);
+    expect(consolidatedSection).toContain('Refreshed background summary');
+    expect(consolidatedSection).toContain('status: active;');
+    expect(consolidatedSection).not.toContain('confirmed');
+    expect(repo.listMemoryJournal({ entryId: consolidatedEntry.entryId })[0]).toMatchObject({
+      operation: 'update',
+      actor: 'unknown',
+    });
+    const autoDbSection = sectionFor(`db:${autoDb.id}`);
+    expect(autoDbSection).toContain('status: active;');
+    expect(autoDbSection).not.toContain('confirmed');
+
+    for (const entryId of [autoExtractedId, confirmedId]) {
+      expect(await flagMemoryInjection(repo, entryId, 'outdated')).toBe(true);
+      expect(clearMemoryInjectionFlag(repo, entryId)).toBe(true);
+      expect(repo.listMemoryJournal({ entryId })[0]).toMatchObject({
+        operation: 'update',
+        actor: 'user_manual',
+      });
+    }
+    const afterFeedback = await buildPackedSeedMemory({
+      projectPath: projectDir,
+      query: 'Who approves the Q1 budget and what budget notes do you remember?',
+    });
+    expect(afterFeedback).not.toBeNull();
+    expect(sectionFor(autoExtractedId, afterFeedback!.block)).toContain('status: active;');
+    expect(sectionFor(confirmedId, afterFeedback!.block)).toContain('status: active (user-confirmed)');
   });
 });

@@ -3,12 +3,13 @@
 // ----------------------------------------------------------------------------
 // 不 mock SDK 的连接行为：真 @larksuiteoapi/node-sdk WSClient 经真 ChannelManager
 // 跑完整链路，只把 domain 指到本地 stub（SDK formatDomain 对非枚举字符串透传）。
-// 阶段一「离线启动」：本地无监听，pullConnectConfig 连接被拒 → 首连失败入退避；
-// 阶段二「网络恢复」：起本地 stub（HTTP /callback/ws/endpoint + ws 服务），下一轮
+// 阶段一「离线启动」：HTTP stub 持有端口并断开连接，pullConnectConfig 失败进入退避；
+// 阶段二「网络恢复」：起 ws 服务，开放 HTTP /callback/ws/endpoint，下一轮
 // 重试自动连上。全程无需飞书凭据、不占 Dev 槽；测试内缩短退避 + 清掉代理变量。
 // ============================================================================
 import * as http from 'node:http';
 import * as net from 'node:net';
+import { once } from 'node:events';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer } from 'ws';
@@ -75,17 +76,6 @@ function safeRest(rest: unknown[]): string {
   }
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.listen(0, '127.0.0.1', () => {
-      const port = (probe.address() as AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-    probe.on('error', reject);
-  });
-}
-
 async function waitFor(predicate: () => boolean, timeoutMs: number, label: string): Promise<void> {
   const start = Date.now();
   while (!predicate()) {
@@ -96,8 +86,12 @@ async function waitFor(predicate: () => boolean, timeoutMs: number, label: strin
   }
 }
 
-function startConfigStub(port: number): http.Server {
+function createConfigStub(isOnline: () => boolean): http.Server {
   return http.createServer((req, res) => {
+    if (!isOnline()) {
+      req.socket.destroy();
+      return;
+    }
     if (req.method === 'POST' && req.url === '/callback/ws/endpoint') {
       req.resume();
       res.setHeader('content-type', 'application/json');
@@ -118,33 +112,42 @@ function startConfigStub(port: number): http.Server {
     }
     res.statusCode = 404;
     res.end('{}');
-  }).listen(port, '127.0.0.1');
+  }).on('connection', (socket) => {
+    if (!isOnline()) socket.destroy();
+  });
 }
 
 describe('Feishu WS boot recovery (real SDK, local stub)', () => {
   let configStub: http.Server | null = null;
   let wsStub: WebSocketServer | null = null;
+  let stubOnline = false;
+  const stubErrors: Error[] = [];
   let accountId: string | null = null;
   const savedEnv: Record<string, string | undefined> = {};
   const proxyVars = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy'];
   let savedRetryInitialMs: string | undefined;
 
-  beforeAll(async () => {
+  beforeAll(() => {
     // 测试内缩短重试起始等待（读于调度器构造，须在单例创建前设置）。
     // process.env 是进程级状态，不随文件隔离：afterAll 必须归还，
     // 否则泄漏进同进程的后续测试文件（调度器会以 700ms 起步退避构造）。
     savedRetryInitialMs = process.env.NEO_CHANNEL_CONNECT_RETRY_INITIAL_MS;
     process.env.NEO_CHANNEL_CONNECT_RETRY_INITIAL_MS = '700';
+  });
+
+  beforeEach(async () => {
+    realSdk.logs.length = 0;
+    realSdk.wsPort = 0;
+    stubErrors.length = 0;
     for (const key of proxyVars) {
       savedEnv[key] = process.env[key];
       delete process.env[key];
     }
-    realSdk.httpPort = await freePort();
-    realSdk.wsPort = await freePort();
-  });
-
-  beforeEach(() => {
-    realSdk.logs.length = 0;
+    configStub = createConfigStub(() => stubOnline);
+    configStub.listen(0, '127.0.0.1');
+    await once(configStub, 'listening');
+    configStub.on('error', (error) => stubErrors.push(error));
+    realSdk.httpPort = (configStub.address() as AddressInfo).port;
   });
 
   afterAll(() => {
@@ -153,6 +156,7 @@ describe('Feishu WS boot recovery (real SDK, local stub)', () => {
   });
 
   afterEach(async () => {
+    stubOnline = false;
     const manager = getChannelManager();
     if (accountId) {
       await manager.disconnectAccount(accountId).catch(() => undefined);
@@ -160,28 +164,34 @@ describe('Feishu WS boot recovery (real SDK, local stub)', () => {
       accountId = null;
     }
     await new Promise<void>((resolve) => {
-      if (!configStub) return resolve();
-      configStub.close(() => resolve());
-      configStub = null;
-    });
-    await new Promise<void>((resolve) => {
       if (!wsStub) return resolve();
+      for (const client of wsStub.clients) client.terminate();
       wsStub.close(() => resolve());
       wsStub = null;
+    });
+    await new Promise<void>((resolve) => {
+      if (!configStub) return resolve();
+      configStub.closeAllConnections();
+      configStub.close(() => resolve());
+      configStub = null;
     });
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+    expect(stubErrors).toEqual([]);
   });
 
-  it('⑤ recovers by itself after offline boot once the local endpoint comes up', { timeout: 150_000 }, async () => {
+  it('⑤ recovers by itself after offline boot once the local endpoint comes up', { timeout: 150_000 }, async ({ onTestFinished }) => {
     const manager = getChannelManager();
     const statusSeq: Array<{ status: string; message?: string }> = [];
     const onStatus = (_id: string, status: string, message?: string) => {
       statusSeq.push({ status, message });
     };
     manager.on('account_status_change', onStatus);
+    onTestFinished(() => {
+      manager.off('account_status_change', onStatus);
+    });
 
     const account = await manager.addAccount('real-sdk-recovery', 'feishu', {
       type: 'feishu',
@@ -191,8 +201,7 @@ describe('Feishu WS boot recovery (real SDK, local stub)', () => {
     });
     accountId = account.id;
 
-    // 阶段一：离线启动（本地两个端口都无监听）→ 首连失败进入退避；
-    // 再放第 1 次重试也撞在无监听上，凑出「多轮失败 → 恢复」的完整序列
+    // 阶段一：HTTP stub 保持离线，首连与第 1 次重试都失败并进入退避。
     const first = manager.connectAccount(account.id).catch((error: unknown) => error);
     await first;
     expect(manager.getAccount(account.id)?.status).toBe('connecting');
@@ -203,9 +212,21 @@ describe('Feishu WS boot recovery (real SDK, local stub)', () => {
       'second retry to be scheduled',
     );
 
-    // 阶段二：网络恢复——起本地 stub（配置接口 + ws 服务），等下一轮自动重连连上
-    configStub = startConfigStub(realSdk.httpPort);
-    wsStub = new WebSocketServer({ port: realSdk.wsPort, host: '127.0.0.1' });
+    const probe = net.createServer();
+    try {
+      probe.listen(realSdk.httpPort, '127.0.0.1');
+      await expect(once(probe, 'listening')).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    } finally {
+      await new Promise<void>((resolve) => probe.close(() => resolve()));
+    }
+
+    // 阶段二：WS 开始监听后再开放配置接口，等下一轮自动重连。
+    wsStub = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await once(wsStub, 'listening');
+    wsStub.on('error', (error) => stubErrors.push(error));
+    realSdk.wsPort = (wsStub.address() as AddressInfo).port;
+    expect(realSdk.wsPort).not.toBe(realSdk.httpPort);
+    stubOnline = true;
     await waitFor(
       () => manager.getAccount(account.id)?.status === 'connected',
       30_000,
@@ -214,8 +235,6 @@ describe('Feishu WS boot recovery (real SDK, local stub)', () => {
 
     // 真实 SDK 建立的连接在 activeChannels 里，且只有这一个实例
     expect(manager.getActiveChannel(account.id)).toBeTruthy();
-
-    manager.off('account_status_change', onStatus);
 
     // 主机日志与状态序列（证据粘贴用）
     process.stdout.write(`[realSdk] captured ${realSdk.logs.length} manager/scheduler log lines\n`);

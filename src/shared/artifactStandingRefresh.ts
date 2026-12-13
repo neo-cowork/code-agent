@@ -10,6 +10,7 @@
 
 import type { AgentAction, CreateCronJobDefinition, CronScheduleConfig } from './contract/cron';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from './cronHumanize';
+import { formatCronTimeZoneSuffix } from './cronTimeZone';
 
 export type StandingRefreshCadence = 'hourly' | 'daily' | 'weekly';
 
@@ -83,7 +84,11 @@ export function describeStandingRefreshSchedule(
   if (weekly.type === 'cron' && schedule.expression === weekly.expression) {
     return { kind: 'preset', cadence: 'weekly' };
   }
-  return { kind: 'custom', label: formatCronExpressionLabel(schedule.expression, schedule.timezone, lang) };
+  const label = formatCronExpressionLabel(schedule.expression, schedule.timezone, lang);
+  if (schedule.timezone && label.endsWith(` · ${schedule.timezone}`)) {
+    return { kind: 'custom', label };
+  }
+  return { kind: 'custom', label: formatCronTimeZoneSuffix(label, schedule.timezone, lang) };
 }
 
 function fileNameOf(filePath: string): string {

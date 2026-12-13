@@ -20,11 +20,27 @@ import {
   electronFetch,
   normalizeClaudeBaseUrl,
 } from './shared';
+import { abortableSleep, computeRetryBackoffMs } from './retryStrategy';
 import { parseClaudeSSEEvent } from './wrappers/anthropicWrapper';
 import { extractToolCallMeta } from './toolCallMeta';
-import { normalizeClaudeUsage } from './wrappers/usageNormalization';
+import { normalizeClaudeUsage, type NormalizedTokenUsage } from './wrappers/usageNormalization';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
-import { MODEL_API_ENDPOINTS, API_VERSIONS, getModelMaxOutputTokens, PROVIDER_TIMEOUT } from '../../../shared/constants';
+import {
+  buildClaudeApi20261021ContextManagement,
+  isClaudeApi20261021Enabled,
+} from '../claudeApi20261021';
+import {
+  MODEL_API_ENDPOINTS,
+  API_VERSIONS,
+  CLAUDE_API_2026_10_21,
+  getModelMaxOutputTokens,
+  PROVIDER_TIMEOUT,
+} from '../../../shared/constants';
+
+const MAX_COMPACTION_RETRIES = 2;
+const COMPACTION_RETRY_BASE_DELAY_MS = 1_000;
+
+class CompactionTruncatedError extends Error {}
 
 /**
  * Claude SSE 流式请求处理
@@ -55,12 +71,29 @@ function claudeSSEStream(options: {
     let blockIndex = 0;
     let charCount = 0;
     let lastEstimateTime = 0;
-    let usageData:
-      | { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number }
-      | undefined;
+    let rawUsage: Parameters<typeof normalizeClaudeUsage>[0] = {};
+    let usageData: NormalizedTokenUsage | undefined;
+    const mergeRawUsage = (
+      next: Parameters<typeof normalizeClaudeUsage>[0],
+    ): Parameters<typeof normalizeClaudeUsage>[0] => ({
+      ...rawUsage,
+      ...(next.input_tokens != null ? { input_tokens: next.input_tokens } : {}),
+      ...(next.output_tokens != null ? { output_tokens: next.output_tokens } : {}),
+      ...(next.cache_read_input_tokens != null
+        ? { cache_read_input_tokens: next.cache_read_input_tokens }
+        : {}),
+      ...(next.cache_creation_input_tokens != null
+        ? { cache_creation_input_tokens: next.cache_creation_input_tokens }
+        : {}),
+      ...(next.iterations !== undefined ? { iterations: next.iterations } : {}),
+    });
     const contentParts: ResponseContentPart[] = [];
-    let currentBlockType: 'text' | 'tool_use' | 'thinking' | null = null;
+    let sawCompaction = false;
+    let sawMessageStop = false;
+    const compactionBlocks: Array<{ type: 'compaction'; content: string }> = [];
+    let currentBlockType: 'text' | 'tool_use' | 'thinking' | 'compaction' | null = null;
     let currentTextBuffer = '';
+    let currentCompactionBuffer = '';
 
     const reqOptions: https.RequestOptions = {
       hostname: url.hostname,
@@ -151,19 +184,25 @@ function claudeSSEStream(options: {
               case 'message_start': {
                 if (event.message.usage) {
                   // cache_read/cache_creation 在 message_start 报告，归一化后带回预算层
-                  usageData = normalizeClaudeUsage(event.message.usage);
+                  rawUsage = mergeRawUsage(event.message.usage);
+                  usageData = normalizeClaudeUsage(rawUsage);
                 }
                 break;
               }
 
               case 'content_block_start': {
                 const block = event.content_block;
+                if (block.type === 'compaction') sawCompaction = true;
                 // server_tool_use 等未识别 block 类型保持 null（与旧行为一致）
                 currentBlockType =
-                  block.type === 'text' || block.type === 'tool_use' || block.type === 'thinking'
+                  block.type === 'text'
+                  || block.type === 'tool_use'
+                  || block.type === 'thinking'
+                  || block.type === 'compaction'
                     ? block.type
                     : null;
                 currentTextBuffer = '';
+                currentCompactionBuffer = block.type === 'compaction' ? (block.content ?? '') : '';
                 if (block.type === 'text' && block.text) {
                   content += block.text;
                   currentTextBuffer = block.text;
@@ -227,6 +266,8 @@ function claudeSSEStream(options: {
                   if (onStream) {
                     onStream({ type: 'reasoning', content: delta.thinking });
                   }
+                } else if (delta.type === 'compaction_delta' && delta.content) {
+                  currentCompactionBuffer += delta.content;
                 }
                 break;
               }
@@ -239,9 +280,12 @@ function claudeSSEStream(options: {
                   if (tc) {
                     contentParts.push({ type: 'tool_call', toolCallId: tc.id });
                   }
+                } else if (currentBlockType === 'compaction' && currentCompactionBuffer) {
+                  compactionBlocks.push({ type: 'compaction', content: currentCompactionBuffer });
                 }
                 currentBlockType = null;
                 currentTextBuffer = '';
+                currentCompactionBuffer = '';
                 blockIndex++;
                 break;
               }
@@ -251,16 +295,14 @@ function claudeSSEStream(options: {
                   finishReason = event.delta.stop_reason;
                 }
                 if (event.usage) {
-                  usageData = {
-                    ...usageData,
-                    inputTokens: usageData?.inputTokens ?? 0,
-                    outputTokens: event.usage.output_tokens ?? usageData?.outputTokens ?? 0,
-                  };
+                  rawUsage = mergeRawUsage(event.usage);
+                  usageData = normalizeClaudeUsage(rawUsage);
                 }
                 break;
               }
 
               case 'message_stop': {
+                sawMessageStop = true;
                 const truncated = finishReason === 'max_tokens';
                 const result: ModelResponse = {
                   type: toolCalls.size > 0 ? 'tool_use' : 'text',
@@ -268,6 +310,7 @@ function claudeSSEStream(options: {
                   truncated,
                   finishReason,
                   thinking: thinking || undefined,
+                  ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
                   usage: usageData || { inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
                 };
 
@@ -318,12 +361,14 @@ function claudeSSEStream(options: {
       });
 
       res.on('end', () => {
+        if (sawMessageStop) return;
         if (content || toolCalls.size > 0) {
           const result: ModelResponse = {
             type: toolCalls.size > 0 ? 'tool_use' : 'text',
             content: content || undefined,
             finishReason,
             thinking: thinking || undefined,
+            ...(compactionBlocks.length > 0 ? { responsesOutput: compactionBlocks } : {}),
             usage: usageData || { inputTokens: 0, outputTokens: Math.ceil(charCount / 4) },
           };
           if (toolCalls.size > 0) {
@@ -337,6 +382,8 @@ function claudeSSEStream(options: {
             result.contentParts = contentParts;
           }
           resolve(result);
+        } else if (sawCompaction) {
+          reject(new CompactionTruncatedError('[Claude] stream ended before message_stop after compaction'));
         } else {
           reject(new Error('[Claude] Stream ended with no content'));
         }
@@ -502,6 +549,14 @@ export class ClaudeProvider implements Provider {
       }
     }
 
+    const useClaudeApi20261021 = isClaudeApi20261021Enabled();
+    if (useClaudeApi20261021) {
+      delete requestBody.temperature;
+      delete requestBody.top_p;
+      delete requestBody.top_k;
+      requestBody.context_management = buildClaudeApi20261021ContextManagement();
+    }
+
     // Beta headers
     const betaFeatures: string[] = [];
     if (config.computerUse) {
@@ -514,11 +569,16 @@ export class ClaudeProvider implements Provider {
     if (thinkingBudget && resolveModelCapabilities(config.provider, config.model).thinking?.interleaved) {
       betaFeatures.push('interleaved-thinking-2025-05-14');
     }
+    if (useClaudeApi20261021) {
+      betaFeatures.push(...CLAUDE_API_2026_10_21.BETA_HEADERS);
+    }
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-api-key': config.apiKey || '',
-      'anthropic-version': API_VERSIONS.ANTHROPIC,
+      'anthropic-version': useClaudeApi20261021
+        ? API_VERSIONS.ANTHROPIC_2026_10_21
+        : API_VERSIONS.ANTHROPIC,
     };
 
     if (betaFeatures.length > 0) {
@@ -532,7 +592,18 @@ export class ClaudeProvider implements Provider {
     // Streaming mode
     if (onStream) {
       requestBody.stream = true;
-      return claudeSSEStream({ baseUrl, headers, requestBody, onStream, signal });
+      const maxRetries = options?.disableProviderTransientRetry ? 0 : MAX_COMPACTION_RETRIES;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await claudeSSEStream({ baseUrl, headers, requestBody, onStream, signal });
+        } catch (error) {
+          if (!(error instanceof CompactionTruncatedError) || attempt >= maxRetries || signal?.aborted) {
+            throw error;
+          }
+          await abortableSleep(computeRetryBackoffMs(attempt, COMPACTION_RETRY_BASE_DELAY_MS), signal);
+          if (signal?.aborted) throw new Error('Request was cancelled', { cause: error });
+        }
+      }
     }
 
     // Non-streaming fallback

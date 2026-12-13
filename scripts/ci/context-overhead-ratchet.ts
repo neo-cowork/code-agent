@@ -13,8 +13,10 @@
 // 新增 deferred 工具不增加每轮固定开销，把它锁进棘轮只会制造无意义的基线维护。
 //
 // 确定性口径（同配置两次运行必须逐字节同数）：
-//   - CODE_AGENT_HOME 指向空临时目录，CODE_AGENT_DATA_DIR 为其默认配置子目录 → 无 SOUL.md / prompts-overrides /
-//     config.json，全部走内置默认文本（probe 实测 buildPrompt() 两次调用逐字节相同）
+//   - HOME / USERPROFILE / CODE_AGENT_HOME 指向空临时目录并清除 CODE_AGENT_DATA_DIR，
+//     在其中建默认配置子目录 → 无 SOUL.md / prompts-overrides / config.json，且 renderDataDir
+//     保留默认 `~/.code-agent` 字节而不把随机临时路径长度/BPE 波动揉进默认提示词口径
+//     （probe 实测 buildPrompt() 两次调用逐字节相同）
 //   - Date 钉死在 FIXED_MEASURE_CLOCK（today anchor / WebSearch dynamicDescription
 //     都是日期函数，不钉会出现跨日漂移）
 //   - 诊断值 deferred 展开/折叠对比同样受上述口径约束
@@ -81,10 +83,14 @@ const FIXED_MEASURE_CLOCK_MS = new Date('2026-08-14T04:00:00Z').getTime();
 
 const measureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-overhead-ratchet-'));
 // Measure default-directory bytes while keeping all configuration reads/writes isolated.
-// A non-default data dir renders its absolute slot path, whose length is not fixed overhead.
+// A non-default or explicit CODE_AGENT_DATA_DIR renders its absolute path (whose randomized
+// mkdtempSync suffix fluctuates ±2 BPE tokens across runs/OSes and is not fixed overhead),
+// so isolate via HOME + CODE_AGENT_HOME with CODE_AGENT_DATA_DIR unset.
+process.env.HOME = measureDir;
+process.env.USERPROFILE = measureDir;
 process.env.CODE_AGENT_HOME = measureDir;
-process.env.CODE_AGENT_DATA_DIR = path.join(measureDir, CONFIG_DIR_NEW);
-fs.mkdirSync(process.env.CODE_AGENT_DATA_DIR);
+delete process.env.CODE_AGENT_DATA_DIR;
+fs.mkdirSync(path.join(measureDir, CONFIG_DIR_NEW));
 
 // 环境里的 Jev key（官方 TYPESAFE_API_KEY / OpenRouter OPENROUTER_API_KEY）会把条件工具
 // decide 翻进 <deferred-tools> 折叠索引；智谱 key（ZHIPU_API_KEY / ZHIPU_OFFICIAL_API_KEY）

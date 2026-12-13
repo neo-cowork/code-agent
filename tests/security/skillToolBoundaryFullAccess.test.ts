@@ -20,6 +20,7 @@ import {
   resetPermissionModeManager,
   type PermissionMode,
 } from '../../src/host/permissions/modes';
+import { PermissionRequestReason } from '../../src/shared/contract/permission';
 import type { ParsedSkill, SkillSource, SkillToolBoundary } from '../../src/shared/contract/agentSkill';
 import {
   buildSkillInvocationContext,
@@ -141,7 +142,7 @@ describe('完全访问档 × skill allowed-tools 边界（ADR-092）', () => {
   let requests: PermissionRequestData[];
 
   beforeEach(async () => {
-    workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'skill-boundary-full-access-ws-'));
+    workspace = await fs.mkdtemp(path.join(os.homedir(), '.neo-skill-boundary-full-access-ws-'));
     dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'skill-boundary-full-access-data-'));
     previousDataDir = process.env.CODE_AGENT_DATA_DIR;
     process.env.CODE_AGENT_DATA_DIR = dataDir;
@@ -283,9 +284,9 @@ describe('完全访问档 × skill allowed-tools 边界（ADR-092）', () => {
     },
   );
 
-  it('full access + built-in skill: a write outside the workspace still asks through the normal file-write rule', async () => {
+  it('full access + built-in skill: a write outside home still asks through the normal file-write rule', async () => {
     selectMode('bypassPermissions');
-    const outside = path.join(os.homedir(), `adr092-outside-${process.pid}`, 'minutes.md');
+    const outside = path.join(os.tmpdir(), `adr092-outside-${process.pid}`, 'minutes.md');
     await makeExecutor().execute(
       'Append',
       { file_path: outside, content: '- decision\n' },
@@ -294,7 +295,8 @@ describe('完全访问档 × skill allowed-tools 边界（ADR-092）', () => {
 
     expect(requests).toHaveLength(1);
     expect(requests[0].forceConfirm).toBe(true);
-    expect(traceRules(requests[0])).toContain('W3: outside_project');
+    expect(requests[0].reasonCode).toBe(PermissionRequestReason.FileWriteOutsideHome);
+    expect(traceRules(requests[0])).toContain(PermissionRequestReason.FileWriteOutsideHome);
     expect(traceRules(requests[0])).not.toContain(BOUNDARY_RULE);
   });
 

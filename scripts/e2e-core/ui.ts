@@ -73,7 +73,7 @@ export function setStallRecovery(fn: (() => Promise<void>) | null): void { stall
 export async function driveTurn(page: Page, handlers: TurnHandlers, timeoutMs: number): Promise<void> {
   const stop = page.getByTestId('composer-stop-button');
   const card = page.getByTestId('permission-card');
-  const memoryTitle = page.getByText('确认用户规则');
+  const memorySave = page.getByRole('button', { name: '确认保存规则', exact: true });
   const deadline = Date.now() + timeoutMs;
   const startDeadline = Date.now() + TURN_START_TIMEOUT_MS;
   let sawRunning = false;
@@ -89,7 +89,7 @@ export async function driveTurn(page: Page, handlers: TurnHandlers, timeoutMs: n
       await stallRecovery();
       lastChange = Date.now();
     }
-    const memoryUp = await memoryTitle.first().isVisible().catch(() => false);
+    const memoryUp = await memorySave.first().isVisible().catch(() => false);
     const cardUp = await card.first().isVisible().catch(() => false);
     if (memoryUp && handlers.onMemoryModal) { await handlers.onMemoryModal(page); idle = 0; continue; }
     if (cardUp && handlers.onPermissionCard) { await handlers.onPermissionCard(page); idle = 0; continue; }
@@ -123,8 +123,8 @@ export class RealHomeWriteError extends Error {
   constructor(dir: string) { super(`审批卡指向真实主目录 ${dir}，已拒绝，没有批准（模型分支）`); }
 }
 
-// 普通卡和高危卡的两个按钮是「允许 / 暂不」；沙盒拦截卡仍是「允许仅这一次 / 拒绝」。
-const DENY_LABELS = ['暂不', '拒绝'];
+// 普通卡和高危卡的两个按钮是「允许 / 不允许」；沙盒拦截卡仍是「允许仅这一次 / 拒绝」。
+const DENY_LABELS = ['不允许', '拒绝'];
 const EXPAND_LABEL = '更多选项与详情';
 type CardLocator = ReturnType<Page['getByTestId']>;
 
@@ -137,9 +137,9 @@ export async function currentPermissionCard(page: Page): Promise<CardLocator | n
     : null;
 }
 
-/** 卡面的「允许」「暂不」要整词匹配：展开后还有「本次任务内允许」「24 小时内允许」，按子串找会一次命中多个。 */
+/** 卡面的「允许」「不允许」要整词匹配：展开后还有「本次任务内允许」「24 小时内允许」，按子串找会一次命中多个。 */
 function cardButton(card: CardLocator, label: string): ReturnType<CardLocator['getByRole']> {
-  return card.getByRole('button', { name: label, exact: label === '允许' || label === '暂不' });
+  return card.getByRole('button', { name: label, exact: label === '允许' || label === '不允许' });
 }
 
 /**
@@ -157,7 +157,7 @@ export async function denyCard(page: Page): Promise<string> {
   for (const label of DENY_LABELS) {
     if (card && await cardButton(card, label).count()) { await clickCardButton(page, label, card); return label; }
   }
-  throw new Error('审批卡上没有「暂不」/「拒绝」按钮');
+  throw new Error('审批卡上没有「不允许」/「拒绝」按钮');
 }
 
 /** 这台机器真实的数据目录（不是 neo-realrun 的隔离 HOME）。模型会从路径里的用户名猜出它。 */

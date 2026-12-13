@@ -6,13 +6,22 @@ import type { ModelResponse } from '../../agent/loopTypes';
 import type { ToolCall, ModelConfig } from '../../../shared/contract';
 import { splitThinkTags } from '../../../shared/modelMarkupStrip';
 import { logger } from './aiSdkFetch';
+import { isAnthropicCompactionMetadata } from './aiSdkVendorCompat';
 import type { AiSdkPromptShape } from './aiSdkPromptBuilder';
 
-export function safeParse(json: string): Record<string, unknown> {
+export function safeParse(json: string, mode: 'history' | 'stream' = 'history'): Record<string, unknown> {
   try {
     const v: unknown = JSON.parse(json || '{}');
     return typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {};
   } catch {
+    // Never repair partial streamed input: even an empty object can execute a no-arg tool.
+    if (mode === 'stream') {
+      return {
+        __parseError: true,
+        __errorMessage: 'Invalid JSON in streamed tool arguments',
+        __rawArguments: json.slice(0, 1000),
+      };
+    }
     return {};
   }
 }
@@ -24,11 +33,24 @@ export interface StreamAccumulator {
   reasoning: string;
   finishReason: string | undefined;
   usage:
-    | { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number }
+    | {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens?: number;
+        cacheCreationTokens?: number;
+        contextUsage?: {
+          inputTokens: number;
+          cacheReadTokens?: number;
+          cacheCreationTokens?: number;
+        };
+      }
     | undefined;
   // 按 toolCallId 索引；index 保留模型发出的先后顺序，对齐 SSE delta.tool_calls[].index 语义。
   toolCalls: Map<string, { id: string; name: string; argsText: string; input?: Record<string, unknown>; index: number }>;
   contentParts: ResponseContentPart[];
+  activeCompactionParts?: Map<string, string>;
+  compactionBlocks?: string[];
+  seededCompaction?: boolean;
   lastPartType: 'text' | 'tool_call' | null;
   charCount: number;
   nextToolIndex: number;
@@ -39,6 +61,45 @@ export function createAccumulator(): StreamAccumulator {
     content: '', reasoning: '', finishReason: undefined, usage: undefined,
     toolCalls: new Map(), contentParts: [], lastPartType: null, charCount: 0, nextToolIndex: 0,
   };
+}
+
+export function startStreamTextBlock(
+  acc: StreamAccumulator,
+  id: string,
+  providerMetadata: unknown,
+): void {
+  if (!isAnthropicCompactionMetadata(providerMetadata)) return;
+  const active = acc.activeCompactionParts ?? (acc.activeCompactionParts = new Map());
+  active.set(id, '');
+}
+
+export function consumeCompactionTextDelta(
+  acc: StreamAccumulator,
+  id: string,
+  text: string,
+): boolean {
+  const prev = acc.activeCompactionParts?.get(id);
+  if (prev === undefined || !acc.activeCompactionParts) return false;
+  acc.activeCompactionParts.set(id, prev + text);
+  return true;
+}
+
+export function finishStreamTextBlock(
+  acc: StreamAccumulator,
+  id: string,
+): void {
+  const completed = acc.activeCompactionParts?.get(id);
+  if (completed === undefined || !acc.activeCompactionParts) return;
+  acc.activeCompactionParts.delete(id);
+  if (completed.length > 0) {
+    if (acc.seededCompaction) {
+      acc.compactionBlocks = [completed];
+      acc.seededCompaction = false;
+      return;
+    }
+    const blocks = acc.compactionBlocks ?? (acc.compactionBlocks = []);
+    blocks.push(completed);
+  }
 }
 
 export function registerToolCall(acc: StreamAccumulator, id: string, name: string) {
@@ -97,6 +158,9 @@ export function seedAccumulatorFromBreakpoint(acc: StreamAccumulator): StreamAcc
     usage: undefined,
     toolCalls,
     contentParts,
+    ...(acc.compactionBlocks?.length
+      ? { compactionBlocks: [...acc.compactionBlocks], seededCompaction: true }
+      : {}),
     lastPartType,
     charCount: acc.charCount,
     // tool_call index 映射跨 attempt 保持稳定（ADR D2）：nextToolIndex 不回卷，
@@ -119,6 +183,7 @@ export function mergeAttemptUsage(a: StreamUsageTotal | undefined, b: StreamUsag
     outputTokens: a.outputTokens + b.outputTokens,
     cacheReadTokens: sumOptional(a.cacheReadTokens, b.cacheReadTokens),
     cacheCreationTokens: sumOptional(a.cacheCreationTokens, b.cacheCreationTokens),
+    ...(a.contextUsage ? { contextUsage: a.contextUsage } : {}),
   };
 }
 
@@ -194,7 +259,7 @@ export function buildStreamResponse(acc: StreamAccumulator, config: ModelConfig)
       id: t.id,
       name: t.name,
       // 权威 input（已解析对象）优先；provider 未在 tool-call 给 input 时回落解析累积的 argsText。
-      ...extractToolCallMeta(t.input ?? safeParse(t.argsText), t.name),
+      ...extractToolCallMeta(t.input ?? safeParse(t.argsText, 'stream'), t.name),
     }));
 
   logger.debug('inferenceViaAiSdk done', {
@@ -221,6 +286,9 @@ export function buildStreamResponse(acc: StreamAccumulator, config: ModelConfig)
     content: content || undefined,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     contentParts: contentParts.length > 0 ? contentParts : undefined,
+    ...(acc.compactionBlocks?.length
+      ? { responsesOutput: acc.compactionBlocks.map((c) => ({ type: 'compaction', content: c })) }
+      : {}),
     thinking: reasoning || undefined,
     usage: acc.usage || { inputTokens: 0, outputTokens: Math.ceil(acc.charCount / 4) },
     finishReason: acc.finishReason,

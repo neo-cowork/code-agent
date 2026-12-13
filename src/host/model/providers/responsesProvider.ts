@@ -31,8 +31,12 @@ function buildResponsesInput(messages: ModelMessage[], options?: { dropUnencrypt
 
   const located = messages.flatMap((message, messageIndex): LocatedInput[] => {
     // 无状态续聊的唯一可靠写法：把服务端整个 output（含 web_search_call）原样送回。
-    if (message.role === 'assistant' && message.responsesOutput?.length) {
-      const rawItems: LocatedInput[] = message.responsesOutput.flatMap((item, responsesOutputIndex): LocatedInput[] => {
+    // 排除 Anthropic server compaction 块（跨 provider 切换到 /responses 时回退到常规 content 重建）。
+    const openAiResponsesOutput = message.responsesOutput?.filter(
+      (item) => !item || typeof item !== 'object' || (item as Record<string, unknown>).type !== 'compaction',
+    );
+    if (message.role === 'assistant' && openAiResponsesOutput?.length) {
+      const rawItems: LocatedInput[] = openAiResponsesOutput.flatMap((item, responsesOutputIndex): LocatedInput[] => {
         const record = item as Record<string, unknown>;
         // store:false 下服务端不保存 rs_ 推理项；没有 encrypted_content 的 reasoning 项
         // 回放必被拒（'Item rs_… not found, items are not persisted when store=false'），

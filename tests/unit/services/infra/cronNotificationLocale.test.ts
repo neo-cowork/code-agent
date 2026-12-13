@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobDefinition, CronJobExecution } from '../../../../src/shared/contract/cron';
 import { parseScheduledJobName } from '../../../../src/shared/i18n/cronNotificationTitle';
 import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN } from '../../../../src/shared/utils/cronCloudUnavailable';
+import { cronFailureSourceText } from '../../../../src/shared/utils/cronFailureClassification';
+import { ProjectSourceTrustError } from '../../../../src/host/services/project/projectSourceTrustError';
+import { IPC_CHANNELS, type NotificationShowEvent } from '../../../../src/shared/ipc';
 
 const language = vi.hoisted(() => ({ value: 'zh' }));
 
@@ -21,6 +24,7 @@ vi.mock('../../../../src/host/services/core/configService', () => ({
 }));
 
 const { notificationService } = await import('../../../../src/host/services/infra/notificationService');
+const { broadcastToRenderer } = await import('../../../../src/host/platform');
 const { CronFailureNoticeGate, notifyCronAgentExecution, notifyCronJobDisabled } =
   await import('../../../../src/host/cron/cronFailurePolicy');
 
@@ -136,6 +140,66 @@ describe('scheduled-task notifications follow ui.language', () => {
       { sessionId: 's', sessionTitle: 'T', duration: 65_000, toolsUsed: ['a', 'b'] }, { force: true });
     expect(titles()).toEqual(['Task completed - T']);
     expect(body()).toBe('Used 2 tools Duration: 1 min 5 sec');
+  });
+
+  it.each([
+    [
+      'identity_changed',
+      'zh',
+      '定时任务失败：项目文件夹“notes-proj”已被替换，请重新选择并确认。',
+      '连续失败 5 次已自动停用。最后错误：项目文件夹“notes-proj”已被替换，请重新选择并确认。可在「自动化中心 → 定时任务」重新启用。',
+    ],
+    [
+      'source_missing',
+      'zh',
+      '定时任务失败：找不到项目文件夹“notes-proj”。它可能已被移动或删除。',
+      '连续失败 5 次已自动停用。最后错误：找不到项目文件夹“notes-proj”。它可能已被移动或删除。可在「自动化中心 → 定时任务」重新启用。',
+    ],
+    [
+      'not_trusted',
+      'zh',
+      '定时任务失败：项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。',
+      '连续失败 5 次已自动停用。最后错误：项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。可在「自动化中心 → 定时任务」重新启用。',
+    ],
+    [
+      'identity_changed',
+      'en',
+      'Scheduled task failed: Project folder “notes-proj” has been replaced. Re-select and confirm it.',
+      'The task was disabled after 5 consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: Project folder “notes-proj” has been replaced. Re-select and confirm it.',
+    ],
+    [
+      'source_missing',
+      'en',
+      'Scheduled task failed: Cannot find project folder “notes-proj”. It may have been moved or deleted.',
+      'The task was disabled after 5 consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: Cannot find project folder “notes-proj”. It may have been moved or deleted.',
+    ],
+    [
+      'not_trusted',
+      'en',
+      'Scheduled task failed: Project folder “notes-proj” is not trusted. Confirm it in project settings.',
+      'The task was disabled after 5 consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: Project folder “notes-proj” is not trusted. Confirm it in project settings.',
+    ],
+  ] as const)('project_trust (%s, %s): broadcasts trustKind/folderName and names the folder in host & disabled notices', (trustKind, lang, expectedSummary, expectedDisabled) => {
+    delete process.env.CODE_AGENT_NOTIFICATION_DRY_RUN;
+    vi.mocked(broadcastToRenderer).mockClear();
+    language.value = lang;
+    const storedError = cronFailureSourceText(new ProjectSourceTrustError(trustKind, '/Users/someone/work/notes-proj'));
+
+    notifyCronAgentExecution(definition, execution('failed', { error: storedError }), new CronFailureNoticeGate());
+    const broadcastCall = vi.mocked(broadcastToRenderer).mock.calls.find(([ch]) => ch === IPC_CHANNELS.NOTIFICATION_SHOW);
+    expect(broadcastCall).toBeTruthy();
+    const event = broadcastCall![1] as NotificationShowEvent;
+    expect(event.code).toBe('CRON_FAILURE');
+    expect(event.failureKind).toBe('project_trust');
+    expect(event.trustKind).toBe(trustKind);
+    expect(event.folderName).toBe('notes-proj');
+    expect(event.body).toContain(expectedSummary);
+    expect(event.body).not.toMatch(/\/Users\/|Project Source|PROJECT_SOURCE_TRUST/);
+
+    notifyCronJobDisabled(definition, execution('failed', { error: storedError }), 'consecutive');
+    const disabledBody = notificationService.getRecentNotifications().at(-1)?.body ?? '';
+    expect(disabledBody).toContain(expectedDisabled);
+    expect(disabledBody).not.toMatch(/\/Users\/|Project Source|PROJECT_SOURCE_TRUST/);
   });
 });
 

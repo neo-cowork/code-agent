@@ -3,7 +3,12 @@
 // 模型取 rawArgs.model（价表认识的 id 才认），否则用工具默认模型；说「参考」是因为
 // provider 可能回退（如 CogView → FLUX），实际计费以账单为准。
 import { IMAGE_MULTI_REF } from '@shared/constants/visualModels';
-import { IMAGE_PRICING_CNY, MUSIC_PRICING_CNY, VIDEO_PRICING_CNY_PER_SEC } from '@shared/constants/pricing';
+import {
+  DESIGN_IMAGE_MODELS,
+  IMAGE_PRICING_CNY,
+  MUSIC_PRICING_CNY,
+  VIDEO_PRICING_CNY_PER_SEC,
+} from '@shared/constants/pricing';
 import {
   GENERATION_TOOL_DEFAULT_MODELS,
   GENERATION_TOOL_DEFAULT_VIDEO_DURATION_SEC,
@@ -45,12 +50,16 @@ export function estimateMediaPriceCny(
           ? 1
           : 0;
       if (count < 1) return null;
-      // 2-3 张参考图走 qwen 多图编辑（单价高于默认）；0/1 张保持原计价。
+      // 参考图路由与 host imageGenerate.ts 对齐：2-3 张走 qwen 多图编辑（¥0.50），
+      // 1 张走万相描述编辑（¥0.14，忽略 args.model），0 张按 args.model 或默认文生图模型估价。
       const refs = args?.reference_images;
-      const multiRef = Array.isArray(refs) && refs.length >= 2;
-      const model = multiRef
-        ? IMAGE_MULTI_REF.MODEL
-        : pricedModelId(args?.model, IMAGE_PRICING_CNY, GENERATION_TOOL_DEFAULT_MODELS.image);
+      const refCount = Array.isArray(refs) ? refs.length : 0;
+      const model =
+        refCount >= 2
+          ? IMAGE_MULTI_REF.MODEL
+          : refCount === 1
+            ? DESIGN_IMAGE_MODELS.edit
+            : pricedModelId(args?.model, IMAGE_PRICING_CNY, GENERATION_TOOL_DEFAULT_MODELS.image);
       const unitPriceCny = estimateImageCostCny(model);
       return { kind: 'image', count, unitPriceCny, totalCny: unitPriceCny * count };
     }

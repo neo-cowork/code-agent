@@ -59,8 +59,17 @@ export const transport: {
   mode: TransportMode;
   runPayloads: RunPayload[];
   attachmentMissing: boolean;
+  preflightOfflineRemaining: number;
+  uploadedFileSize: number;
   fetchMock: ReturnType<typeof vi.fn>;
-} = { mode: 'online', runPayloads: [], attachmentMissing: false, fetchMock: vi.fn() };
+} = {
+  mode: 'online',
+  runPayloads: [],
+  attachmentMissing: false,
+  preflightOfflineRemaining: 0,
+  uploadedFileSize: 5,
+  fetchMock: vi.fn(),
+};
 
 function jsonOk(data: unknown): Response {
   return new Response(JSON.stringify({ success: true, data }), {
@@ -132,6 +141,8 @@ export function registerOfflineSendHarness({ healthReachable = false } = {}): vo
     transport.mode = 'online';
     transport.runPayloads = [];
     transport.attachmentMissing = false;
+    transport.preflightOfflineRemaining = 0;
+    transport.uploadedFileSize = 5;
     vi.stubGlobal('EventSource', MockEventSource);
     transport.fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -139,13 +150,27 @@ export function registerOfflineSendHarness({ healthReachable = false } = {}): vo
       if (transport.mode === 'offline') {
         throw new TypeError('Failed to fetch');
       }
-      if (url.endsWith('/api/upload/temp')) return jsonOk({ path: '/uploads/notes.txt' });
+      if (url.endsWith('/api/upload/temp')) {
+        if (init?.body instanceof FormData) {
+          const uploaded = init.body.get('file');
+          if (uploaded instanceof File) transport.uploadedFileSize = uploaded.size;
+        }
+        return jsonOk({ path: '/uploads/notes.txt' });
+      }
       if (url.includes('/api/domain/workspace/getFileMetadata')) {
+        if (transport.preflightOfflineRemaining > 0) {
+          transport.preflightOfflineRemaining -= 1;
+          throw new TypeError('Failed to fetch');
+        }
         return transport.attachmentMissing
           ? new Response(JSON.stringify({ error: 'ENOENT' }), { status: 404 })
-          : jsonOk({ size: 5 });
+          : jsonOk({ size: transport.uploadedFileSize });
       }
       if (url.includes('/api/domain/settings/get')) {
+        if (transport.preflightOfflineRemaining > 0) {
+          transport.preflightOfflineRemaining -= 1;
+          throw new TypeError('Failed to fetch');
+        }
         if (transport.mode === 'settings-offline') throw new TypeError('Failed to fetch');
         if (transport.mode === 'signed-out-unconfigured') return jsonOk({ models: { providers: {} } });
         if (transport.mode === 'cloud-managed') {

@@ -1,3 +1,4 @@
+import { capabilitySheetZh } from './capabilitySheet';
 import { connectorRecoveryZh } from './connectorRecovery';
 import { toolCreateConfirmZh } from './toolCreateConfirm'; import { authModalZh } from './authModal'; import { modelSetupZh } from './modelSetup'; import { agentRoleLabelsZh } from './agentRoleLabels'; import { authZh } from './auth';
 // ============================================================================
@@ -54,7 +55,7 @@ import { artifactShareZh } from './artifactShare';
 import { receiptPresentationZh } from './receiptPresentation';
 import { renderHumanPipeZh } from './renderHumanPipe';
 import { outcomeWordsZh } from './outcomeWords'; import { delegationFailedActionsZh } from './delegationFailedActions';
-import { engineModelPanelZh } from './engineModelPanel';
+import { catalogCopyZh } from './catalogCopy';
 import { jevAdvisoryZh } from './jevAdvisory';
 import { workflowStallZh } from './workflowStall';
 import { connectorRequiredZh } from './connectorRequired';
@@ -80,7 +81,7 @@ export const zh = {
   ...receiptPresentationZh,
   ...renderHumanPipeZh,
   ...outcomeWordsZh, ...delegationFailedActionsZh,
-  ...engineModelPanelZh,
+  ...catalogCopyZh,
   ...jevAdvisoryZh,
   ...workflowStallZh,
   ...connectorRequiredZh,
@@ -920,6 +921,7 @@ export const zh = {
   ...backgroundPanelZh,
   ...voiceZh,
   ...sidebarZh,
+  capabilitySheet: capabilitySheetZh,
   ...connectorRecoveryZh,
   ...cronScheduleEstimateZh, ...cronCenterZh, ...cronPreapprovalZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronDeniedReplayZh, ...cronMailAccessZh, ...cronMailSyncZh,
   ...previewWorkspaceZh,
@@ -987,12 +989,14 @@ export const zh = {
       prefillCommand: '预填命令',
       executeNow: '立即执行',
       builtinCommand: '内置命令',
+      projectCommand: '项目命令',
+      userCommand: '个人命令',
       paramsPrefix: '参数: ',
       noParams: '无参数',
       mcpPromptFallback: 'MCP prompt 命令',
       filePromptFallback: '自定义命令',
       prefillPromptWithArgs: '预填后补参数',
-      prefillPrompt: '预填 prompt',
+      prefillPrompt: '填入输入框',
       setAgentForTurn: '设为本轮 agent',
       mountedSkillPrefix: '已挂载 Skill',
       selectForTurn: '选入本轮',

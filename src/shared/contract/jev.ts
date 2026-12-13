@@ -46,8 +46,8 @@ export interface JevHostedStatus {
   blockReason: JevHostedBlockReason | null;
 }
 
-/** Jev 参与的四特性（与 jevFeatures 的 flag 登记表一一对应）。 */
-export type JevFeature = 'permissionClassifier' | 'injectionScan' | 'compaction' | 'router';
+/** Jev 参与的特性（与 jevFeatures 的 flag 登记表一一对应）。 */
+export type JevFeature = 'permissionClassifier' | 'injectionScan' | 'compaction' | 'router' | 'voiceInterrupt';
 
 export interface JevStatus {
   /** 是否存在可用路由（official / openrouter / 未被限流的 neo_hosted）。 */

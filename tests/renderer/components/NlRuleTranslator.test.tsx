@@ -23,6 +23,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 }));
 
 import { NlRuleTranslator } from '../../../src/renderer/components/features/settings/permissions/NlRuleTranslator';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const SAVED = {
   permissions: {
@@ -80,6 +81,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useAppStore.setState({ language: 'zh' });
 });
 
 describe('已保存规则的白话对照', () => {
@@ -301,5 +303,103 @@ describe('通道故障呈现', () => {
     });
     expect(screen.queryByTestId('nl-rule-card')).toBeNull();
     expect(setCalls()).toEqual([]);
+  });
+});
+
+// The rule preview follows the UI language: fixed words, quote style and behaviour names come from the
+// language pack; the phrase the user typed and the rule's own command text are shown exactly as written.
+const CJK_TEXT = /[\p{Script=Han}「」『』（）：，。、；！？“”‘’]/u;
+
+function publishPreview(): PermissionTranslateResult {
+  return okResult({
+    draft: {
+      tool: 'Bash', pattern: 'npm publish *', behavior: 'preapprove', phrases: ['ship it', 'go ahead and publish'],
+      examples: { hit: ['npm publish --tag next'], miss: ['npm test'] },
+    },
+    rule: 'Bash(npm publish *)',
+    behavior: 'preapprove',
+    phrases: ['ship it', 'go ahead and publish'],
+    restatement: undefined,
+    examples: { hit: ['npm publish --tag next'], miss: ['npm test'] },
+  });
+}
+
+const SAVED_MIXED = {
+  permissions: {
+    deny: ['Bash(rm -rf /)'], ask: ['Edit(src/**)'], allow: ['Read'],
+    nlRules: [
+      { behavior: 'preapprove', rule: 'Bash(npm publish *)', phrases: ['ship it'] },
+      { behavior: 'handback', rule: 'mail_send', roleId: 'release-manager' },
+    ],
+  },
+};
+
+async function previewIn(language: 'en' | 'zh') {
+  useAppStore.setState({ language });
+  invokeDomain.mockImplementation((domain: string, action: string) => {
+    if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return Promise.resolve(SAVED_MIXED);
+    if (domain === IPC_DOMAINS.PERMISSION_TRANSLATE && action === 'translate') return Promise.resolve(publishPreview());
+    return Promise.resolve(undefined);
+  });
+  render(<NlRuleTranslator />);
+  fireEvent.change(screen.getByTestId('nl-rule-input'), { target: { value: 'Only publish to npm when I say ship it' } });
+  fireEvent.click(screen.getByTestId('nl-rule-translate'));
+  await screen.findByTestId('nl-rule-card');
+  await screen.findAllByTestId('nl-saved-structured-rule');
+}
+
+describe('rule preview follows the UI language', () => {
+  it('en: restated rule, phrase list, behaviour names and saved rules have no Chinese', async () => {
+    await previewIn('en');
+    expect(screen.getByTestId('nl-rule-restatement').textContent).toBe(
+      'When running commands that start with npm publish in the terminal → do it without asking only when your message opens with '
+      + '"ship it" / "go ahead and publish"; otherwise ask you first. In background runs (scheduled tasks, roles working on their own), '
+      + 'terminal commands still ask you first, even after the agreed phraseBash(npm publish *)',
+    );
+    expect(screen.getByTestId('nl-rule-phrases').textContent).toBe(
+      'Agreed phrases (acts without asking only when one opens your message)"ship it" / "go ahead and publish"',
+    );
+    const options = Array.from(screen.getByTestId('nl-rule-behavior').querySelectorAll('option')).map((option) => option.textContent);
+    expect(options).toEqual(['Do it', 'Ask me first', 'Never', 'Only when I say so', 'Hand back to me']);
+    const saved = screen.getByTestId('nl-saved-rules').textContent ?? '';
+    expect(saved).toContain('When running the command rm -rf / in the terminal → never allowed');
+    expect(saved).toContain('When changing files under src → ask you first');
+    expect(saved).toContain('When reading any file → do it without asking');
+    expect(saved).toContain('When sending email → stop and hand this step back for you to do yourself; this does not count as a failure (applies only to release-manager)');
+    // Whole component: nothing Chinese is left, and the typed phrase is untouched.
+    const all = screen.getByTestId('nl-rule-translator').textContent ?? '';
+    expect(all).not.toMatch(CJK_TEXT);
+    expect(all).toContain('"ship it"');
+  });
+
+  it('en: a Chinese phrase typed by the user is shown as typed, inside English quotes', async () => {
+    useAppStore.setState({ language: 'en' });
+    await translateWith('说新口令才发包', okResult({
+      draft: { tool: 'Read', pattern: 'docs/**', behavior: 'preapprove', phrases: ['新口令'], examples: { hit: ['docs/a.md'], miss: ['src/a.ts'] } },
+      rule: 'Read(docs/**)', behavior: 'preapprove', phrases: ['新口令'], restatement: undefined,
+      examples: { hit: ['docs/a.md'], miss: ['src/a.ts'] },
+    }));
+    const restatement = (await screen.findByTestId('nl-rule-restatement')).textContent ?? '';
+    expect(restatement).toContain('opens with "新口令"; otherwise ask you first');
+    expect(restatement.replace('新口令', '')).not.toMatch(CJK_TEXT);
+    expect(screen.getByTestId('nl-rule-phrases').textContent).toContain('"新口令"');
+  });
+
+  it('zh: the same preview keeps the current Chinese output', async () => {
+    await previewIn('zh');
+    expect(screen.getByTestId('nl-rule-restatement').textContent).toBe(
+      '用终端运行 npm publish 开头的命令时 → 只有你在这轮开头说了 「ship it」 / 「go ahead and publish」 才直接做；没说就先问你。'
+      + '后台运行（定时任务、角色自己做事）时，终端命令仍会先问你，说了约定的话也一样Bash(npm publish *)',
+    );
+    expect(screen.getByTestId('nl-rule-phrases').textContent).toBe(
+      '约定的话（出现在你那轮开头才直接做）「ship it」 / 「go ahead and publish」',
+    );
+    const options = Array.from(screen.getByTestId('nl-rule-behavior').querySelectorAll('option')).map((option) => option.textContent);
+    expect(options).toEqual(['直接做', '先问我', '永不', '我说了才做', '交回我亲手做']);
+    const saved = screen.getByTestId('nl-saved-rules').textContent ?? '';
+    expect(saved).toContain('用终端运行 rm -rf / 这条命令时 → 一律禁止');
+    expect(saved).toContain('改动 src 下的文件时 → 先问你');
+    expect(saved).toContain('读取任何文件时 → 直接执行，不再询问');
+    expect(saved).toContain('发邮件时 → 停下来交回给你亲自做，这一步不算失败（只对「release-manager」生效）');
   });
 });

@@ -12,6 +12,7 @@ import { localizeDecisionText, scrubInternalIdentifiers } from '@shared/cronEven
 import { cronClient } from '../../../services/cronClient';
 import { useCronStore } from '../../../stores/cronStore';
 import { useI18n } from '../../../hooks/useI18n';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { ConfirmDialog } from '../../composites/ConfirmDialog';
 import { Button } from '../../primitives/Button';
 import { formatDateTime } from '../../../utils/formatDateTime';
@@ -199,10 +200,11 @@ export const CronEventDecisionsPanel: React.FC<{ job: CronJobDefinition }> = ({ 
       </div>
       {stats && (stats.prefilterCalls > 0 || stats.heldByCap > 0) && (
         <div className="mt-2 text-xs text-zinc-400" data-testid="cron-event-stats-line">
-          {t.cronCenter.eventLimits.statsLine
-            .replace('{calls}', String(stats.prefilterCalls))
-            .replace('{skipped}', String(stats.prefilterSkipped))
-            .replace('{held}', String(stats.heldByCap))}
+          {interpolate(t.cronCenter.eventLimits.statsLine, {
+            calls: interpolatePlural(t.cronCenter.eventLimits.statsChecked, stats.prefilterCalls),
+            skipped: interpolatePlural(t.cronCenter.eventLimits.statsSkipped, stats.prefilterSkipped),
+            held: stats.heldByCap,
+          })}
         </div>
       )}
       {switchError && <div className="mt-2 text-xs text-badge-danger" role="alert">{switchError}</div>}

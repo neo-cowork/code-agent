@@ -1,4 +1,5 @@
 import { createLogger } from '../services/infra/logger';
+import { beginSteerSupersede, hasActiveSteerSupersede } from '../agent/steerSupersedeRegistry';
 import type { BackgroundTaskRun } from './taskManagerTypes';
 import type { AgentEvent } from '../../shared/contract';
 
@@ -18,13 +19,28 @@ export function cancelBackgroundApprovalsForNewMessage(
   runs: ReadonlyMap<string, BackgroundTaskRun>,
   cancel: (taskId: string) => Promise<boolean>,
 ): void {
+  const supersede = hasActiveSteerSupersede(sessionId);
   for (const run of runs.values()) {
     if (run.sessionId !== sessionId || run.status !== 'running'
       || run.orchestrator.getPendingPermissionRequests().length === 0) continue;
+    if (supersede && typeof run.orchestrator.supersedeInteractivePendingApprovals === 'function') {
+      run.orchestrator.supersedeInteractivePendingApprovals();
+    }
     void cancel(run.taskId).catch((error: unknown) => {
       logger.warn('Background approval cancellation failed', { sessionId, taskId: run.taskId, error: String(error) });
     });
   }
+}
+
+/** Idle-foreground steer: open the steer window, supersede+record waiting background approvals, then withdraw those runs. */
+export function withdrawBackgroundApprovalsForIdleSteer(
+  sessionId: string,
+  runs: ReadonlyMap<string, BackgroundTaskRun>,
+  cancel: (taskId: string) => Promise<boolean>,
+  clientMessageId?: string,
+): void {
+  beginSteerSupersede(sessionId, clientMessageId, { startsNewTurn: true });
+  cancelBackgroundApprovalsForNewMessage(sessionId, runs, cancel);
 }
 
 /** A steer voids only the live (non-parked) approval cards of this session's background runs; the runs keep going. */

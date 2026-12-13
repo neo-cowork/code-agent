@@ -44,10 +44,10 @@ const ATTACHMENT_MENTION_PATTERNS: ReadonlyArray<{ label: string; pattern: RegEx
 const CREATION_VERB_RE = /(?:写|做|设计|生成|制作|整理成|列出?|起草|创建|新建|画|编一|拟|草拟|出一)/;
 
 // 显式路径（绝对路径 / ~/ 路径 / Windows 盘符路径）
-const EXPLICIT_PATH_RE = /(?:^|[\s"'`（(【[])(?:~\/[^\s"'`）)】\]]+|\/(?:Users|home|tmp|var|opt|etc|Volumes|private|mnt|srv|root)\/[^\s"'`）)】\]]+|[A-Za-z]:[\\/][^\s"'`）)】\]]+)/;
+const EXPLICIT_PATH_RE = /(?:^|[\s"'`（(【[：:])(?:~\/[^\s"'`）)】\]]+|\/(?:Users|home|tmp|var|opt|etc|Volumes|private|mnt|srv|root)\/[^\s"'`）)】\]]+|[A-Za-z]:[\\/][^\s"'`）)】\]]+)/;
 
 // 带常见文件扩展名的文件名
-const FILE_WITH_EXTENSION_RE = /(?<![A-Za-z0-9_/@.-])([^\s"'`<>|*?\\/]+\.(?:xlsx|xls|csv|tsv|pdf|docx|doc|pptx|ppt|txt|md|json|yaml|yml|xml|html|htm|png|jpg|jpeg|gif|webp|svg|zip|tar|gz|numbers|pages|key|py|js|ts|sql|log|rtf|epub))\b/gi;
+const FILE_WITH_EXTENSION_RE = /(?:(?<![A-Za-z0-9_/@.-])|(?<=[A-Za-z0-9])(?=\p{Script=Han}))([^\s"'`<>|*?\\/]+?\.(?:xlsx|xls|csv|tsv|pdf|docx|doc|pptx|ppt|txt|md|json|yaml|yml|xml|html|htm|png|jpg|jpeg|gif|webp|svg|zip|tar|gz|numbers|pages|key|py|js|ts|sql|log|rtf|epub))\b(?!\.[A-Za-z0-9])/giu;
 
 const MISSING_ATTACHMENT_TURN_SYSTEM_CONTEXT_LINE =
   '本轮未收到任何上传附件。最多检查一次当前任务文件夹（ListDirectory 或 Glob）；如果里面没有目标文件，立刻用与用户消息相同的语言简明告诉用户未收到该文件，请对方重新上传或直接提供文件路径；绝对不要调用任何工具去搜索 ~/Downloads、~/Desktop、上级目录或其他任务文件夹。';
@@ -72,18 +72,24 @@ function hasExistingReferencedFile(userText: string, workingDirectory?: string):
   for (const match of matches) {
     const fileName = match[1];
     if (!fileName) continue;
-    const candidates: string[] = [];
-    if (workingDirectory) {
-      candidates.push(path.resolve(workingDirectory, fileName));
-    }
-    candidates.push(path.resolve(expandHome(fileName)));
-    for (const candidate of candidates) {
-      try {
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          return true;
+    // Unspaced Chinese prose can run into a filename. Check the full name
+    // first, then suffixes after Han characters or prose punctuation. Existing
+    // files resolve the boundary without guessing which words belong to the name.
+    const offsets = [0, ...Array.from(fileName.matchAll(/[\p{Script=Han}，。；：、！？（）【】《》“”‘’]/gu),
+      (boundary) => boundary.index + boundary[0].length)];
+    for (const offset of offsets) {
+      const name = fileName.slice(offset);
+      const candidates = workingDirectory
+        ? [path.resolve(workingDirectory, name), path.resolve(expandHome(name))]
+        : [path.resolve(expandHome(name))];
+      for (const candidate of candidates) {
+        try {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            return true;
+          }
+        } catch {
+          // ignore stat errors
         }
-      } catch {
-        // ignore stat errors
       }
     }
   }

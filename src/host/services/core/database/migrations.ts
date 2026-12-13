@@ -69,6 +69,8 @@ export function applyMailboxFollowUpMigrations(db: BetterSqlite3.Database, logge
     'ALTER TABLE mailbox_follow_ups ADD COLUMN counterparty_addresses TEXT',
     'ALTER TABLE mailbox_follow_ups ADD COLUMN nudged_at INTEGER',
     'ALTER TABLE mailbox_follow_ups ADD COLUMN nudge_draft TEXT',
+    'ALTER TABLE mailbox_follow_ups ADD COLUMN nudge_sent_at INTEGER',
+    'ALTER TABLE mailbox_follow_ups ADD COLUMN nudge_send_claim TEXT',
   ]) safeExec(db, sql, logger);
 }
 

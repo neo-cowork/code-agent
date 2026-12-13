@@ -174,6 +174,36 @@ describe('P0-2 派活载荷带通话近窗字幕', () => {
     expect(systemContext()).not.toContain('ask user question');
   });
 
+  it('通话中粘贴的代码原样交给执行侧：不截成字幕长度、不过字幕清洗', async () => {
+    pushVoiceTranscript({ role: 'user', text: '帮我改下这段' });
+    const pasted = `function ask_user_question() {\n${'  return 1;\n'.repeat(40)}}`;
+    pushVoiceTranscript({ role: 'user', text: pasted, typed: true });
+
+    await executeVoiceTool('delegate_task', JSON.stringify({ title: '改代码', prompt: '改用户贴的函数' }));
+
+    const context = systemContext();
+    expect(pasted.length).toBeGreaterThan(240);
+    expect(context).toContain(`用户（打字）：${pasted}`);
+    expect(context).toContain('原样使用');
+    expect(context).toContain('用户：帮我改下这段');
+  });
+
+  it('打字原文超上限时标明截断，不装成全文', async () => {
+    pushVoiceTranscript({ role: 'user', text: 'x'.repeat(4100), typed: true });
+
+    await executeVoiceTool('delegate_task', JSON.stringify({ title: 't', prompt: 'p' }));
+
+    expect(systemContext()).toContain('后面还有 100 字没带上');
+  });
+
+  it('没有打字原文时不加打字说明', async () => {
+    pushRealCallTranscript();
+
+    await executeVoiceTool('delegate_task', JSON.stringify({ title: 't', prompt: 'p' }));
+
+    expect(systemContext()).not.toContain('打字');
+  });
+
   it('近窗存在时附带口述词表', async () => {
     pushVoiceTranscript({ role: 'user', text: '创建 a点text' });
     runtime.settings = { voice: { live: {}, vocabulary: ['a.txt'] } };

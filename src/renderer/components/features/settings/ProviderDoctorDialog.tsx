@@ -116,13 +116,6 @@ const STATUS_STYLES: Record<DoctorStatus, { badge: string; dot: string }> = {
   },
 };
 
-const STATUS_LABELS: Record<DoctorStatus, string> = {
-  pass: 'PASS',
-  warn: 'WARN',
-  fail: 'FAIL',
-  skip: 'SKIP',
-};
-
 // ============================================================================
 // Sub-components
 // ============================================================================
@@ -151,7 +144,7 @@ const DoctorItemRow: React.FC<{
         <span
           className={`shrink-0 px-2 py-0.5 text-[10px] font-bold rounded border ${style.badge}`}
         >
-          {STATUS_LABELS[item.status]}
+          {t.settings.providerDoctor.statusLabels[item.status]}
         </span>
 
         {/* Name + message */}

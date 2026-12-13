@@ -32,6 +32,7 @@ vi.mock('../../../src/host/services/core/configService', async (importOriginal) 
 
 import {
   getSessionCommandCenterBrainContextForPrompt,
+  getSessionCommandCenterTurnRulesForPrompt,
   getTextForegroundToolNamesForPrompt,
   withSessionCommandCenterBrain,
   resolveForegroundBrainTurnBudget,
@@ -49,7 +50,7 @@ import {
 } from '../../../src/host/tools/protocolRegistry';
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
 import { chatTranscriptEn, chatTranscriptZh } from '../../../src/renderer/i18n/chatTranscript';
-import { getSystemReminders } from '../../../src/host/prompts/systemReminders';
+import { detectTaskFeatures, getSystemReminders } from '../../../src/host/prompts/systemReminders';
 
 describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
   it('tells the model the tool narrowing is by design, not an environment fault', () => {
@@ -99,7 +100,10 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
 
   it('routes opening a URL or using the browser directly to delegate_task', () => {
     const [context] = getSessionCommandCenterBrainContextForPrompt('用浏览器打开 https://example.com');
-    expect(context).toContain('用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。');
+    expect(context).toContain(
+      '用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。'
+      + '派活说明写清网址、要读取的页面内容和用户限制；读到所需内容后就回报，除非用户要求，不主动关闭页面。',
+    );
     expect(context).toContain('只调用本轮工具表中的工具。');
   });
 
@@ -477,6 +481,30 @@ describe('getTextForegroundToolNamesForPrompt — 文件交付扩展', () => {
 });
 
 describe('文件交付轮的模型可见工具面（组装末端形状）', () => {
+  it.each([
+    '把 sales-rr58.xlsx 做成 10 页 PPT',
+    '请读取任务文件夹里的 sales-rr58.xlsx 这张销售表，做成一份 10 页的 PPT（.pptx），保存到任务文件夹，做完告诉我文件在哪。',
+    '把 notes.docx 做成 10 页幻灯片',
+  ])('保留演示稿后台交接：%s', async (prompt) => {
+    const { getCoreToolDefinitions } = await import('../../../src/host/tools/dispatch/toolDefinitions');
+    const { filterToolsByRunPolicyObserved } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    expect(detectTaskFeatures(prompt)).toMatchObject({
+      isOneTurnFileDeliverable: false, isExcelFileDeliverable: false,
+      isWordFileDeliverable: false, isPPTTask: true,
+    });
+    const allowedToolNames = getTextForegroundToolNamesForPrompt(prompt);
+    expect(allowedToolNames).toContain('delegate_task');
+    expect(allowedToolNames).not.toContain('ToolSearch');
+    const surface = filterToolsByRunPolicyObserved(getCoreToolDefinitions({}), {
+      allowedToolNames, messages: [{ role: 'user', content: prompt }],
+    } as Parameters<typeof filterToolsByRunPolicyObserved>[1]);
+    expect(surface.map(tool => tool.name)).toContain('delegate_task');
+  });
+
+  it.each(['把 note.md 转成 .xlsx', '生成一份 budget.xlsx'])('保留单轮表格交付：%s', (prompt) => {
+    expect(detectTaskFeatures(prompt).isOneTurnFileDeliverable).toBe(true);
+  });
+
   it('周报卡：docx_generate 可见，delegate_task / spawn_agent 不可见', async () => {
     const { getCoreToolDefinitions, getLoadedDeferredToolDefinitions } = await import('../../../src/host/tools/dispatch/toolDefinitions');
     const { getToolSearchService } = await import('../../../src/host/services/toolSearch');
@@ -731,5 +759,50 @@ describe('带图片附件的前台文字轮', () => {
     expect(noImage.allowedToolNames).not.toContain('image_analyze');
     expect(withSessionCommandCenterBrain(undefined, prompt, { attachments: [image], model: vision }).allowedToolNames)
       .toEqual(noImage.allowedToolNames);
+  });
+});
+
+describe('自由文本跨时区定时任务路由（N-FIX-CRON-FREE-TEXT-SCHEDULE-ROUTING）', () => {
+  it.each([
+    '每天北京时间晚上 9 点提醒我整理周报',
+    '每晚北京时间 9 点提醒我整理周报',
+    'every night at 9pm Beijing time remind me to organize my weekly report',
+  ])('直达 schedule_task 并收起 delegate_task，同时预载与回合规则同步：%s', async (prompt) => {
+    const { getDeferredToolsToPreloadForTurn } = await import('../../../src/host/agent/runtime/contextAssembly/deferredToolPreload');
+    const { TurnState } = await import('../../../src/host/agent/runtime/turnState');
+
+    const face = getTextForegroundToolNamesForPrompt(prompt);
+    expect(face).toContain('schedule_task');
+    expect(face).not.toContain('delegate_task');
+    expect(face).not.toContain('Bash');
+    expect(face).not.toContain('ToolSearch');
+
+    const desktop = withSessionCommandCenterBrain(undefined, prompt);
+    expect(desktop.allowedToolNames).toEqual(face);
+
+    const preloaded = getDeferredToolsToPreloadForTurn({
+      enableToolDeferredLoading: true,
+      messages: [{ id: 'u', role: 'user', content: prompt, timestamp: 1 }],
+      turn: TurnState.forTest(),
+    });
+    expect(preloaded).toContain('schedule_task');
+
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+    expect(rules).toContain('<schedule_task_draft>');
+    expect(rules).toContain('北京时间');
+    expect(rules).toContain('纽约时间');
+    expect(rules).toContain('周期提醒');
+  });
+
+  it('非新建类请求与明确点名 CLI/代码/故障排查时保留 delegate_task', () => {
+    for (const prompt of [
+      'how do I create a scheduled task in Neo?',
+      'the daily auto backup failed, check the log',
+      '查看每天的提醒事项',
+      'remind me tomorrow 3pm to call Mr Wang',
+      '用 Bash 每天定时运行 backup.sh',
+    ]) {
+      expect(getTextForegroundToolNamesForPrompt(prompt), prompt).toContain('delegate_task');
+    }
   });
 });

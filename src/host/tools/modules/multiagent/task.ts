@@ -29,6 +29,8 @@ import type {
 import type { ModelConfig, Message } from '../../../../shared/contract';
 import type { ToolResolver } from '../../dispatch/toolResolver';
 import { getSubagentExecutor } from '../../../agent/subagentExecutor';
+import { asksHelperToQuestionUser, helperCannotAskUser, PENDING_USER_DECISION_NOTE } from '../../../agent/helperQuestionIntent';
+import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../../shared/constants/tools';
 import {
   getPredefinedAgent,
   listPredefinedAgents,
@@ -160,6 +162,11 @@ export async function executeTask(
     return { ok: false, error: validation.error, code: 'INVALID_ARGS' };
   }
 
+  if (asksHelperToQuestionUser({ task: validation.params.prompt })) {
+    const { error, metadata: { code } } = helperCannotAskUser();
+    return { ok: false, error, code };
+  }
+
   const permit = await canUseTool(schema.name, args);
   if (!permit.allow) {
     return {
@@ -283,6 +290,9 @@ export async function executeTask(
     : undefined;
   let systemPrompt = getAgentPrompt(agentConfig);
   const tools = getAgentTools(agentConfig);
+  if (!ASK_USER_QUESTION_TOOL_NAMES.some(name => tools.includes(name))) {
+    systemPrompt += PENDING_USER_DECISION_NOTE;
+  }
   const maxIterations = getAgentDynamicMaxIterations(agentConfig, prompt);
   const permissionPreset = getAgentPermissionPreset(agentConfig);
   const maxBudget = getAgentMaxBudget(agentConfig);

@@ -10,6 +10,7 @@ const retentionHours = Math.round(FAILED_AUDIO_RETENTION_MS / (60 * 60 * 1000));
 
 const services = vi.hoisted(() => ({
   getAudioCaptureStatus: vi.fn(),
+  prepareAudioCapture: vi.fn(),
   clearAudioRecordings: vi.fn(),
   getNativeDesktopCollectorStatus: vi.fn(async () => ({ running: false })),
   listRecentNativeDesktopEvents: vi.fn(async () => []),
@@ -34,6 +35,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', () => ({
 
 vi.mock('../../../src/renderer/services/nativeDesktop', () => ({
   getAudioCaptureStatus: () => services.getAudioCaptureStatus(),
+  prepareAudioCapture: () => services.prepareAudioCapture(),
   clearAudioRecordings: () => services.clearAudioRecordings(),
   getNativeDesktopCollectorStatus: () => services.getNativeDesktopCollectorStatus(),
   listRecentNativeDesktopEvents: () => services.listRecentNativeDesktopEvents(),

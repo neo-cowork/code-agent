@@ -28,6 +28,52 @@ describe('normalizeClaudeUsage', () => {
     const usage = normalizeClaudeUsage({ input_tokens: 10, output_tokens: 5 });
     expect(usage).toEqual({ inputTokens: 10, outputTokens: 5 });
   });
+
+  it('sums compaction+message iterations for billing while setting contextUsage to the final message iteration', () => {
+    const usage = normalizeClaudeUsage({
+      input_tokens: 18_000,
+      output_tokens: 600,
+      cache_read_input_tokens: 2_000,
+      iterations: [
+        { type: 'compaction', input_tokens: 155_000, output_tokens: 1_500, cache_read_input_tokens: 10_000 },
+        { type: 'message', input_tokens: 18_000, output_tokens: 600, cache_read_input_tokens: 2_000 },
+      ],
+    });
+    expect(usage).toEqual({
+      inputTokens: 173_000,
+      outputTokens: 2_100,
+      cacheReadTokens: 12_000,
+      contextUsage: {
+        inputTokens: 18_000,
+        cacheReadTokens: 2_000,
+      },
+    });
+  });
+
+  it('falls back to top-level input_tokens when iterations contain fallback_message or only non-executor types', () => {
+    expect(
+      normalizeClaudeUsage({
+        input_tokens: 4_321,
+        output_tokens: 65,
+        cache_read_input_tokens: 1_200,
+        iterations: [{ type: 'fallback_message', input_tokens: 900, output_tokens: 65 }],
+      }),
+    ).toEqual({
+      inputTokens: 4_321,
+      outputTokens: 65,
+      cacheReadTokens: 1_200,
+    });
+    expect(
+      normalizeClaudeUsage({
+        input_tokens: 2_468,
+        output_tokens: 42,
+        iterations: [{ type: 'advisor_message', input_tokens: 700, output_tokens: 20 }],
+      }),
+    ).toEqual({
+      inputTokens: 2_468,
+      outputTokens: 42,
+    });
+  });
 });
 
 describe('normalizeOpenAIUsage', () => {
@@ -115,6 +161,33 @@ describe('normalizeAiSdkUsage', () => {
   it('no details → plain mapping', () => {
     const usage = normalizeAiSdkUsage({ inputTokens: 10, outputTokens: 5 });
     expect(usage).toEqual({ inputTokens: 10, outputTokens: 5 });
+  });
+
+  it('extracts anthropic iterations from providerMetadata to sum billing cache/input while separating post-compaction contextUsage', () => {
+    const usage = normalizeAiSdkUsage(
+      {
+        inputTokens: 175_000,
+        outputTokens: 2_100,
+        inputTokenDetails: { noCacheTokens: 173_000, cacheReadTokens: 2_000, cacheWriteTokens: 0 },
+      },
+      {
+        anthropic: {
+          iterations: [
+            { type: 'compaction', inputTokens: 155_000, outputTokens: 1_500, cacheReadInputTokens: 10_000 },
+            { type: 'message', inputTokens: 18_000, outputTokens: 600, cacheReadInputTokens: 2_000 },
+          ],
+        },
+      },
+    );
+    expect(usage).toEqual({
+      inputTokens: 173_000,
+      outputTokens: 2_100,
+      cacheReadTokens: 12_000,
+      contextUsage: {
+        inputTokens: 18_000,
+        cacheReadTokens: 2_000,
+      },
+    });
   });
 });
 

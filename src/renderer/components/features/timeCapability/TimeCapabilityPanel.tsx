@@ -17,7 +17,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { CronJobDefinition } from '@shared/contract';
-import { stripCronModelHttpStatus } from '@shared/utils/cronFailureClassification';
+import { cronProjectTrustFailureReason } from '@shared/i18n/cronProjectTrustFailure';
+import { classifyCronFailure, stripCronModelHttpStatus } from '@shared/utils/cronFailureClassification';
 import {
   IPC_DOMAINS,
   type ConnectorStatusSummary,
@@ -70,11 +71,11 @@ const CALENDAR_ACTION_LABELS: Record<CalendarActionKey, string> = {
   openApp: '打开 Calendar',
 };
 
-function formatDateTime(value?: string | number | null): string {
+function formatDateTime(value: string | number | null | undefined, language: 'zh' | 'en'): string {
   if (value == null) return '未返回';
   const date = typeof value === 'number' ? new Date(value) : new Date(value);
   if (Number.isNaN(date.getTime())) return '无效时间';
-  return formatFullDateTime(date);
+  return formatFullDateTime(date, language);
 }
 
 function formatNextRun(job: CronJobDefinition, language: 'zh' | 'en'): string {
@@ -87,8 +88,8 @@ function formatNextRun(job: CronJobDefinition, language: 'zh' | 'en'): string {
   );
 }
 
-function formatCheckedAt(value?: number): string {
-  return value ? formatDateTime(value) : '未检查';
+function formatCheckedAt(value: number | undefined, language: 'zh' | 'en'): string {
+  return value ? formatDateTime(value, language) : '未检查';
 }
 
 function getToneClasses(tone: 'ready' | 'warning' | 'error' | 'neutral'): string {
@@ -390,9 +391,13 @@ const TimeCapabilityPanel: React.FC = () => {
         <div className="min-w-0">
           <div className="truncate text-sm font-medium text-zinc-100">{displayName}</div>
           <div className="mt-1 truncate text-xs text-zinc-500">{scheduleSummary} · {formatActionSummary(job, language)}</div>
-          {options?.showError && latest?.error && (
-            <div className="mt-1 line-clamp-2 text-xs text-badge-danger">{stripCronModelHttpStatus(latest.error)}</div>
-          )}
+          {options?.showError && latest?.error && (() => {
+            const classified = classifyCronFailure(latest.error);
+            const message = classified.kind === 'project_trust'
+              ? cronProjectTrustFailureReason(language, classified.trustKind, classified.folderName)
+              : stripCronModelHttpStatus(latest.error);
+            return <div className="mt-1 line-clamp-2 text-xs text-badge-danger">{message}</div>;
+          })()}
         </div>
         <div className="text-xs text-zinc-400">
           <span className="text-zinc-500">下次</span>
@@ -523,7 +528,7 @@ const TimeCapabilityPanel: React.FC = () => {
                     <CapabilityStatusCell
                       label="权限"
                       ready={calendarState.status?.readiness === 'ready'}
-                      detail={calendarDetailText || formatCheckedAt(calendarState.status?.checkedAt)}
+                      detail={calendarDetailText || formatCheckedAt(calendarState.status?.checkedAt, language)}
                     />
                     {calendarCapabilityRows.map((row) => (
                       <CapabilityStatusCell

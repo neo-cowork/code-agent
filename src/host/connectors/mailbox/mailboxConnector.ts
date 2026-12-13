@@ -3,6 +3,7 @@ import { createLogger } from '../../services/infra/logger';
 import { MAILBOX_CONNECTOR_ID } from '../../../shared/constants';
 import { MailboxOperationError } from './errors';
 import { listInbox, probeInbox, readInboxMessage, type InboxMessageIdentity, type MailboxEndpoint } from './imap';
+import { normalizeInReplyTo, normalizeReferences } from './messageHeaders';
 import { rememberSentMessageId } from './sentMessageIds';
 import { sendMailboxMessage } from './smtp';
 import { getMailboxStore, type MailboxStore } from './store';
@@ -125,6 +126,7 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
             sinceUid: optionalNumber(payload.sinceUid),
             query: typeof payload.query === 'string' ? payload.query : undefined,
             scanLimit: optionalNumber(payload.scanLimit),
+            ...(payload.oldestFirst === true ? { oldestFirst: true } : {}),
           });
           return { data: listed };
         }
@@ -152,6 +154,8 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
           if (!subject || to.length === 0) {
             throw new MailboxOperationError('invalid_request', 'subject and recipients are required');
           }
+          const inReplyTo = normalizeInReplyTo(payload.inReplyTo);
+          const references = normalizeReferences(payload.references);
           const sent = await sendMailboxMessage({
             address: account.address,
             smtpHost: account.smtpHost,
@@ -163,6 +167,8 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
             subject,
             content: typeof payload.content === 'string' ? payload.content : '',
             attachments: stringList(payload.attachments),
+            ...(inReplyTo ? { inReplyTo } : {}),
+            ...(references.length > 0 ? { references } : {}),
           });
           // Its copy can come back to this inbox; the mail-forward poller must not read it as a new task.
           rememberSentMessageId(sent.messageId);

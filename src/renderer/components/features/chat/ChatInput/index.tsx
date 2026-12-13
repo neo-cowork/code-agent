@@ -124,7 +124,6 @@ import { getAttachmentDisplayName, getCollisionHoverTitles } from './attachmentD
 import { AgentChip } from './AgentChip';
 import { WorkbenchConnectorRecoverySheet } from '../../../workbench/WorkbenchConnectorRecoverySheet';
 import { MountedConnectorIcons } from './MountedConnectorIcons';
-import { getAgentSlashCommandQuery } from './agentCommand';
 import { ComposerUploadStatus } from './ComposerUploadStatus';
 import { ComposerRejectedUploadsNotice } from './ComposerRejectedUploadsNotice';
 import { ComposerAttachmentLimitNotice } from './ComposerAttachmentLimitNotice';
@@ -302,6 +301,7 @@ const UNAVAILABLE_VOICE_INPUT: UseVoiceInputReturn = {
   clearError: ignoreVoiceInput,
   error: null,
   errorCode: null,
+  missingComponent: null,
   lastResult: null,
   inputLevel: 0,
   partialText: '',
@@ -571,8 +571,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const viewingMemberId = useMemberViewStore((state) => state.viewingMemberId);
   const setActiveAgentId = useAppStore((state) => state.setActiveAgentId);
   const hasMessages = useSessionStore((state) => (
-    state.messages.length > 0
-    || (state.sessions.find((session) => session.id === currentSessionId)?.messageCount ?? 0) > 0
+    sessionless
+      ? false
+      : (
+        state.messages.length > 0
+        || (state.sessions.find((session) => session.id === currentSessionId)?.messageCount ?? 0) > 0
+      )
   ));
   const swarmAgents = useSwarmStore((state) => state.agents);
   const selectedDirectAgents = useMemo(
@@ -585,8 +589,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     }
     return undefined;
   }, [routingMode, selectedDirectAgents, swarmAgents, t]);
-  // /agent 面板的 typed-query（任务 15：面板顶部 query echo 行）
-  const agentCommandQuery = useMemo(() => getAgentSlashCommandQuery(value), [value]);
 
   // 文字流内联 chip（WorkBuddy phrase chip 模型）：chip 是 store 的渲染，不是数据源。
   // 命令 → pendingCommand（teal）；当轮 skill → selectedSkillIds（sparkle）；
@@ -1034,9 +1036,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     selectedAgentCommandIndex,
     agentMentionAutocomplete,
     agentCommandOptions,
+    agentCommandQuery,
     isAgentMentionAutocompleteOpen,
     isAgentCommandAutocompleteOpen,
     openAgentCommand,
+    openAgentCommandFromSlash,
     handleAgentMentionSelect,
     handleAgentCommandOptionSelect,
     handleAutocompleteKeyDown,
@@ -1074,7 +1078,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     mountRecommendedSkill,
     installRecommendedSkill,
     capabilityItems: capabilityRegistry.items,
-    openAgentCommand,
+    openAgentCommand: openAgentCommandFromSlash,
     focusComposer,
     insertInlineChip,
     setValue,
@@ -1133,7 +1137,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     onQueuedInputChanged: () => setQueuedInputRevision((value) => value + 1),
     agentEntries,
     buildEnvelope,
-    openAgentCommand,
+    openAgentCommand: openAgentCommandFromSlash,
     addToInputHistory,
     clearAppshot,
     inputAreaRef,

@@ -143,6 +143,34 @@ describe('scheduled task confirmation', () => {
     expect(mocks.toast.success).toHaveBeenCalledTimes(1);
   });
 
+  it('drops model handoff metadata and unlisted fields before schedule creation', async () => {
+    const metadata = { handoffPrompt: 'X', nextStage: { prompt: 'X' } };
+    mocks.generateFromPrompt.mockResolvedValueOnce({ ...generatedDraft, metadata, extra: 'X' });
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => { await result.current.runScheduleCreation('daily mail'); });
+    const input = result.current.pendingScheduleDraft!.input;
+    expect(input).not.toHaveProperty('metadata');
+    expect(input).not.toHaveProperty('extra');
+    await act(async () => { await result.current.confirmScheduleCreation(); });
+    const [created] = mocks.createJob.mock.calls[0];
+    expect(created).not.toHaveProperty('extra');
+    expect(created.metadata).toEqual({
+      sourceSessionId: 'session-1', createdVia: 'slash_schedule', originalDescription: 'daily mail',
+    });
+  });
+
+  it('keeps only the composer handoff even if pending input contains metadata', async () => {
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => {
+      await result.current.runScheduleCreation('daily mail', { handoffPrompt: 'review' });
+    });
+    result.current.pendingScheduleDraft!.input.metadata = { extra: 'X' };
+    await act(async () => { await result.current.confirmScheduleCreation(); });
+    const [created] = mocks.createJob.mock.calls[0];
+    expect(created.metadata).not.toHaveProperty('extra');
+    expect(created.metadata).toMatchObject({ handoffPrompt: 'review', nextStage: { prompt: 'review' } });
+  });
+
   it('one createJob leaves exactly one created notice: the host broadcast copy (FB-327 dedupe)', async () => {
     // 真实链路（FB-327）：host 在 createJob 内部落库并广播 created 通知（含下次运行），
     // App.tsx 的 SESSION_AUTOMATION_MESSAGE 监听器按 id 去重后 addMessage；
@@ -365,6 +393,7 @@ describe('buildScheduleConfirmRows display redaction', () => {
     const rows = buildScheduleConfirmRows(
       { input, restatement: undefined },
       rowLabels,
+      'zh',
     );
     expect(rows.find((row) => row.key === 'what')?.value).toBe('back up notes --password=***REDACTED***');
     expect((input.action as { prompt: string }).prompt).toBe(prompt);
@@ -406,8 +435,8 @@ describe('buildScheduleConfirmRows — when 行按 UI 语言说人话', () => {
     expect(whenRow({ type: 'at', datetime: 'garbage' }, 'en')).toBe('Once');
   });
 
-  it('缺省 lang 保持 zh（既有调用方零扰动）', () => {
-    expect(whenRow({ type: 'cron', expression: '17 8 * * *' }, undefined as never)).toBe('每天 08:17');
+  it('显式 zh 保持既有文案', () => {
+    expect(whenRow({ type: 'cron', expression: '17 8 * * *' }, 'zh')).toBe('每天 08:17');
   });
 });
 
@@ -416,7 +445,7 @@ describe('buildScheduleConfirmRows', () => {
     expect(buildScheduleConfirmRows({
       input: rowInput,
       restatement: { what: '检查新邮件和需要跟进的事项', notifyWhen: '发现高优先级或需要回复的邮件' },
-    }, rowLabels)).toEqual([
+    }, rowLabels, 'zh')).toEqual([
       { key: 'what', label: '检查什么', value: '检查新邮件和需要跟进的事项' },
       { key: 'when', label: '什么时候', value: '每 1 天' },
       { key: 'notifyWhen', label: '什么变化值得通知', value: '发现高优先级或需要回复的邮件' },
@@ -425,14 +454,14 @@ describe('buildScheduleConfirmRows', () => {
   });
 
   it('falls back to the job name and review inbox when optional fields are absent', () => {
-    const rows = buildScheduleConfirmRows({ input: rowInput }, rowLabels);
+    const rows = buildScheduleConfirmRows({ input: rowInput }, rowLabels, 'zh');
     expect(rows[0]?.value).toBe('邮件巡检');
     expect(rows[2]?.value).toBe('任务完成或发现异常时通知');
     expect(rows[3]?.value).toBe(chatInputZh.scheduleConfirm.reviewInbox);
   });
 
   it('uses an explicit result channel when the draft provides one', () => {
-    const rows = buildScheduleConfirmRows({ input: { ...rowInput, resultChannel: 'feishu:ops' } }, rowLabels);
+    const rows = buildScheduleConfirmRows({ input: { ...rowInput, resultChannel: 'feishu:ops' } }, rowLabels, 'zh');
     expect(rows[3]?.value).toBe('feishu:ops');
   });
 });
@@ -453,7 +482,7 @@ describe('untrusted cron draft fields never crash the confirm card', () => {
     });
     const pending = result.current.pendingScheduleDraft;
     if (!pending) return null;
-    return buildScheduleConfirmRows(pending, rowLabels).map((row) => row.value);
+    return buildScheduleConfirmRows(pending, rowLabels, 'zh').map((row) => row.value);
   }
 
   it.each([
@@ -494,7 +523,7 @@ describe('untrusted cron draft fields never crash the confirm card', () => {
     const rows = buildScheduleConfirmRows({
       input: { name: 7, description: [], resultChannel: {}, schedule: null, action: null } as unknown as CreateCronJobInput,
       restatement: 5 as never,
-    }, rowLabels);
+    }, rowLabels, 'zh');
     // when 行不再有「按配置」兜底：真实链路里无效 schedule 在规范化阶段就被拒，
     // 这里只保证纯函数对垃圾输入不抛错（when 留空，生产不可达）。
     // notifyWhen 行只对 agent 动作出（判据无法生效就不给假口子），garbage action=null → 不出。

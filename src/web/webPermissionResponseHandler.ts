@@ -13,6 +13,7 @@
 // 里已经初始化过它），并且每一个出口都指名道姓留痕 + 回报 outcome，绝不静默 200。
 
 import { CLOUD_CRON_APPROVAL_RETRY } from '../shared/constants/cronErrors';
+import { getInboundPairingService } from '../host/channels/inboundPairingService';
 import { respondToCloudCronApproval } from '../host/cron/cronApprovalBridge';
 import { IPC_CHANNELS } from '../shared/ipc';
 import { getTaskManager } from '../host/task/TaskManager';
@@ -91,6 +92,11 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         return cloudOutcome === 'delivered'
           ? { success: true, data: { requestId, sessionId, source: 'cloud-cron' } }
           : { success: false, error: { code: cloudOutcome === 'retryable' ? CLOUD_CRON_APPROVAL_RETRY : FAILURE_CODES.unknown_request, message: 'Cloud schedule approval could not be delivered.' } };
+      }
+
+      if (getInboundPairingService().resolve(requestId, response)) {
+        logger.info('Permission response delivered (web channel pairing)', { requestId, response, sessionId });
+        return { success: true, data: { requestId, sessionId, source: 'channel-pairing' } };
       }
 
       const targetSessionId = sessionId || getCurrentSessionId();

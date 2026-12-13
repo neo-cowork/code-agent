@@ -10,32 +10,155 @@
 //   - Gemini：promptTokenCount 含缓存，命中量在 cachedContentTokenCount
 // ============================================================================
 
+interface NormalizedContextTokenUsage {
+  /** 本轮最终采样步的非缓存输入 tokens（如服务端 compaction 后的末次 message 迭代） */
+  inputTokens: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+}
+
 export interface NormalizedTokenUsage {
-  /** 非缓存输入 tokens */
+  /** 非缓存输入 tokens（账单口径：多迭代时为各执行迭代之和） */
   inputTokens: number;
   outputTokens: number;
   /** 缓存命中读取 tokens（按 cacheRead 价计费） */
   cacheReadTokens?: number;
   /** 缓存写入 tokens（按 cacheWrite 价计费，目前仅 Anthropic 报告） */
   cacheCreationTokens?: number;
+  /**
+   * 当前上下文窗口实际占用（仅当多迭代导致账单和与末次采样步窗口占用不同时填充，
+   * 如 Anthropic compact_20260112 同轮 compaction + message 双迭代）。
+   */
+  contextUsage?: NormalizedContextTokenUsage;
+}
+
+interface NormalizedIterationEntry {
+  type?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number | null;
+  cacheCreationTokens?: number | null;
+}
+
+interface ClaudeUsageIterationShape {
+  type?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
 }
 
 interface ClaudeUsageShape {
   input_tokens?: number;
   output_tokens?: number;
-  cache_read_input_tokens?: number;
-  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  iterations?: unknown;
+}
+
+function buildIterationsNormalizedUsage(
+  iterations: NormalizedIterationEntry[] | undefined,
+  fallbackCacheRead: number,
+  fallbackCacheCreation: number,
+): NormalizedTokenUsage | null {
+  if (!iterations || iterations.length === 0) return null;
+  const servedByFallback = iterations.some((iter) => iter?.type === 'fallback_message');
+  if (servedByFallback) return null;
+  const executorIterations = iterations.filter(
+    (iter) => iter?.type === 'compaction' || iter?.type === 'message',
+  );
+  if (executorIterations.length === 0) return null;
+
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheRead = 0;
+  let cacheCreation = 0;
+  let hasIterCacheRead = false;
+  let hasIterCacheCreation = false;
+  for (const iter of executorIterations) {
+    inputTokens += iter.inputTokens;
+    outputTokens += iter.outputTokens;
+    if (iter.cacheReadTokens != null && iter.cacheReadTokens > 0) {
+      hasIterCacheRead = true;
+      cacheRead += iter.cacheReadTokens;
+    } else if (iter.cacheReadTokens === 0) {
+      hasIterCacheRead = true;
+    }
+    if (iter.cacheCreationTokens != null && iter.cacheCreationTokens > 0) {
+      hasIterCacheCreation = true;
+      cacheCreation += iter.cacheCreationTokens;
+    } else if (iter.cacheCreationTokens === 0) {
+      hasIterCacheCreation = true;
+    }
+  }
+  const totalCacheRead = cacheRead > 0 ? cacheRead : (hasIterCacheRead ? 0 : fallbackCacheRead);
+  const totalCacheCreation =
+    cacheCreation > 0 ? cacheCreation : (hasIterCacheCreation ? 0 : fallbackCacheCreation);
+
+  const hasCompaction = executorIterations.some((iter) => iter.type === 'compaction');
+  let contextUsage: NormalizedContextTokenUsage | undefined;
+  if (hasCompaction || executorIterations.length > 1) {
+    let lastMessageIter: NormalizedIterationEntry | undefined;
+    for (let i = executorIterations.length - 1; i >= 0; i -= 1) {
+      if (executorIterations[i]?.type === 'message') {
+        lastMessageIter = executorIterations[i];
+        break;
+      }
+    }
+    if (lastMessageIter) {
+      const msgCacheRead =
+        lastMessageIter.cacheReadTokens != null
+          ? lastMessageIter.cacheReadTokens
+          : (hasIterCacheRead ? 0 : fallbackCacheRead);
+      const msgCacheCreation =
+        lastMessageIter.cacheCreationTokens != null
+          ? lastMessageIter.cacheCreationTokens
+          : (hasIterCacheCreation ? 0 : fallbackCacheCreation);
+      contextUsage = {
+        inputTokens: lastMessageIter.inputTokens,
+        ...(msgCacheRead > 0 ? { cacheReadTokens: msgCacheRead } : {}),
+        ...(msgCacheCreation > 0 ? { cacheCreationTokens: msgCacheCreation } : {}),
+      };
+    } else {
+      contextUsage = { inputTokens: 0 };
+    }
+  }
+
+  return {
+    inputTokens,
+    outputTokens,
+    ...(totalCacheRead > 0 ? { cacheReadTokens: totalCacheRead } : {}),
+    ...(totalCacheCreation > 0 ? { cacheCreationTokens: totalCacheCreation } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
+  };
 }
 
 export function normalizeClaudeUsage(usage: ClaudeUsageShape): NormalizedTokenUsage {
+  const rawIterations = Array.isArray(usage.iterations)
+    ? (usage.iterations as ClaudeUsageIterationShape[]).map((iter) => ({
+        type: iter?.type,
+        inputTokens: iter?.input_tokens ?? 0,
+        outputTokens: iter?.output_tokens ?? 0,
+        cacheReadTokens: iter?.cache_read_input_tokens,
+        cacheCreationTokens: iter?.cache_creation_input_tokens,
+      }))
+    : undefined;
+
+  const fromIterations = buildIterationsNormalizedUsage(
+    rawIterations,
+    usage.cache_read_input_tokens ?? 0,
+    usage.cache_creation_input_tokens ?? 0,
+  );
+  if (fromIterations) return fromIterations;
+
   const normalized: NormalizedTokenUsage = {
     inputTokens: usage.input_tokens ?? 0,
     outputTokens: usage.output_tokens ?? 0,
   };
-  if (usage.cache_read_input_tokens) {
+  if (usage.cache_read_input_tokens && usage.cache_read_input_tokens > 0) {
     normalized.cacheReadTokens = usage.cache_read_input_tokens;
   }
-  if (usage.cache_creation_input_tokens) {
+  if (usage.cache_creation_input_tokens && usage.cache_creation_input_tokens > 0) {
     normalized.cacheCreationTokens = usage.cache_creation_input_tokens;
   }
   return normalized;
@@ -99,10 +222,44 @@ interface AiSdkUsageShape {
   };
 }
 
-export function normalizeAiSdkUsage(usage: AiSdkUsageShape): NormalizedTokenUsage {
+function extractAiSdkAnthropicIterations(
+  providerMetadata: unknown,
+): NormalizedIterationEntry[] | undefined {
+  if (!providerMetadata || typeof providerMetadata !== 'object') return undefined;
+  const anthropic = (providerMetadata as Record<string, unknown>).anthropic;
+  if (!anthropic || typeof anthropic !== 'object') return undefined;
+  const rawIterations = (anthropic as Record<string, unknown>).iterations;
+  if (!Array.isArray(rawIterations)) return undefined;
+  return rawIterations.map((item) => {
+    const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+    return {
+      type: typeof rec.type === 'string' ? rec.type : undefined,
+      inputTokens: typeof rec.inputTokens === 'number' ? rec.inputTokens : 0,
+      outputTokens: typeof rec.outputTokens === 'number' ? rec.outputTokens : 0,
+      cacheReadTokens:
+        typeof rec.cacheReadInputTokens === 'number' ? rec.cacheReadInputTokens : undefined,
+      cacheCreationTokens:
+        typeof rec.cacheCreationInputTokens === 'number'
+          ? rec.cacheCreationInputTokens
+          : undefined,
+    };
+  });
+}
+
+export function normalizeAiSdkUsage(
+  usage: AiSdkUsageShape,
+  providerMetadata?: unknown,
+): NormalizedTokenUsage {
   const details = usage.inputTokenDetails;
   const cacheRead = details?.cacheReadTokens ?? 0;
   const cacheWrite = details?.cacheWriteTokens ?? 0;
+  const fromIterations = buildIterationsNormalizedUsage(
+    extractAiSdkAnthropicIterations(providerMetadata),
+    cacheRead,
+    cacheWrite,
+  );
+  if (fromIterations) return fromIterations;
+
   const totalInput = usage.inputTokens ?? 0;
   const normalized: NormalizedTokenUsage = {
     inputTokens: details?.noCacheTokens ?? Math.max(0, totalInput - cacheRead - cacheWrite),

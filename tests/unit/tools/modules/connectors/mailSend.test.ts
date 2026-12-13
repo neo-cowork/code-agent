@@ -69,6 +69,34 @@ describe('mailSendModule (native)', () => {
       expect(mailSendModule.schema.readOnly).toBe(false);
       expect(mailSendModule.schema.allowInPlanMode).toBe(false);
       expect(mailSendModule.schema.inputSchema.required).toEqual(['subject', 'to']);
+      const properties = mailSendModule.schema.inputSchema.properties as Record<string, { type?: string }>;
+      expect(properties.inReplyTo?.type).toBe('string');
+      expect(properties.references?.type).toBe('array');
+    });
+  });
+
+  describe('Mail app thread headers', () => {
+    it('refuses to send a threaded reply through the Mail app', async () => {
+      const result = await run({ ...validArgs, inReplyTo: '<m1@example.com>' });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe('MAIL_APP_THREADING_UNSUPPORTED');
+      expect(execMock).not.toHaveBeenCalled();
+    });
+
+    it('reports a sender mismatch before the thread-header refusal', async () => {
+      const result = await run({ ...validArgs, from: 'other@example.com', references: ['<m1@example.com>'] });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe('MAIL_APP_SENDER_UNSUPPORTED');
+      expect(execMock).not.toHaveBeenCalled();
+    });
+
+    it('still sends through the Mail app when the thread headers are blank', async () => {
+      execMock.mockResolvedValue({
+        data: { subject: 'Hi', to: ['a@x.com'], cc: [], bcc: [], attachments: [], sent: true },
+      });
+      const result = await run({ ...validArgs, inReplyTo: ' \n ', references: [''] });
+      expect(result.ok).toBe(true);
+      expect(execMock).toHaveBeenCalledOnce();
     });
   });
 

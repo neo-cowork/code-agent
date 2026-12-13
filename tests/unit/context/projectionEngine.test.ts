@@ -207,6 +207,142 @@ describe('ProjectionEngine', () => {
   });
 
   // --------------------------------------------------------------------------
+  // Microcompacted messages
+  // --------------------------------------------------------------------------
+  describe('microcompacted messages', () => {
+    it('should re-apply compactText for committed ids without mutating the transcript', () => {
+      state.applyCommit({
+        layer: 'microcompact',
+        operation: 'compact',
+        targetMessageIds: ['m1'],
+        timestamp: 1000,
+      });
+      const uncompressed = '  Report    entry\n\n \n    next  line\n\n\n';
+      const transcript: ProjectableMessage[] = [
+        makeMsg('m1', 'assistant', uncompressed),
+      ];
+
+      const result = engine.projectMessages(transcript, state);
+
+      expect(result[0].content).toBe('Report entry\n\nnext line\n\n');
+      expect(result[0]).not.toBe(transcript[0]);
+      expect(transcript[0].content).toBe(uncompressed);
+    });
+
+    it('should be strictly idempotent across repeated projections', () => {
+      state.applyCommit({
+        layer: 'microcompact',
+        operation: 'compact',
+        targetMessageIds: ['m1'],
+        timestamp: 1000,
+      });
+      const transcript: ProjectableMessage[] = [
+        makeMsg('m1', 'assistant', '  Report    entry\n\n \n    next  line\n\n\n'),
+      ];
+
+      const once = engine.projectMessages(transcript, state);
+      const twice = engine.projectMessages(once.map((message) => ({ ...message })), state);
+
+      expect(twice[0].content).toBe(once[0].content);
+      expect(once[0].content).toBe('Report entry\n\nnext line\n\n');
+    });
+
+    it('should match a committed id through sourceMessageId', () => {
+      state.applyCommit({
+        layer: 'microcompact',
+        operation: 'compact',
+        targetMessageIds: ['committed-id'],
+        timestamp: 1000,
+      });
+      const transcript: ProjectableMessage[] = [{
+        id: 'projected-copy',
+        sourceMessageId: 'committed-id',
+        role: 'assistant',
+        content: '  alpha    beta',
+      }];
+
+      const result = engine.projectMessages(transcript, state);
+
+      expect(result[0].id).toBe('projected-copy');
+      expect(result[0].content).toBe('alpha beta');
+    });
+
+    it('should preserve microcompacted content after serialize and deserialize', () => {
+      state.applyCommit({
+        layer: 'microcompact',
+        operation: 'compact',
+        targetMessageIds: ['m1'],
+        timestamp: 1000,
+      });
+      const restored = CompressionState.deserialize(state.serialize());
+      const transcript: ProjectableMessage[] = [
+        makeMsg('m1', 'assistant', '  alpha    beta\n\n \n    gamma'),
+      ];
+
+      const result = engine.projectMessages(transcript, restored);
+
+      expect(result[0].content).toBe('alpha beta\n\ngamma');
+    });
+
+    it('should not microcompact an autocompact block target id', () => {
+      state.applyCommit({
+        layer: 'autocompact',
+        operation: 'compact',
+        targetMessageIds: ['compact-block'],
+        timestamp: 1000,
+        metadata: { replacedMessageIds: ['old-1', 'old-2'] },
+      });
+      const content = '  [Context Handoff]    keep this summary verbatim\n\n \n    done';
+      const transcript: ProjectableMessage[] = [
+        makeMsg('compact-block', 'system', content),
+      ];
+
+      const result = engine.projectMessages(transcript, state);
+
+      expect(result[0].content).toBe(content);
+    });
+
+    it('should preserve fenced code blocks verbatim', () => {
+      state.applyCommit({
+        layer: 'microcompact',
+        operation: 'compact',
+        targetMessageIds: ['m1'],
+        timestamp: 1000,
+      });
+      const codeBlock = '```ts\n    const x  = 1;\n\n\n```';
+      const transcript: ProjectableMessage[] = [
+        makeMsg('m1', 'assistant', `  alpha    beta\n${codeBlock}\n  gamma    delta`),
+      ];
+
+      const result = engine.projectMessages(transcript, state);
+
+      expect(result[0].content).toBe(`alpha beta\n${codeBlock}\ngamma delta`);
+    });
+
+    it('should keep snip precedence over microcompact for the same id', () => {
+      state.applyCommit({
+        layer: 'snip',
+        operation: 'snip',
+        targetMessageIds: ['m1'],
+        timestamp: 1000,
+      });
+      state.applyCommit({
+        layer: 'microcompact',
+        operation: 'compact',
+        targetMessageIds: ['m1'],
+        timestamp: 2000,
+      });
+      const transcript: ProjectableMessage[] = [
+        makeMsg('m1', 'assistant', '  alpha    beta'),
+      ];
+
+      const result = engine.projectMessages(transcript, state);
+
+      expect(result[0].content).toBe('[snipped: message compressed]');
+    });
+  });
+
+  // --------------------------------------------------------------------------
   // Budget pass-through
   // --------------------------------------------------------------------------
   describe('budgeted results (pass-through)', () => {

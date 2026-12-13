@@ -153,6 +153,12 @@ export type ToolStepLabelKey =
 /** Renderer-facing verb phase. No existing runtime status includes the approval wait as a distinct state. */
 export type ToolStepStatus = 'pending-approval' | 'running' | 'completed' | 'failed';
 
+/**
+ * Host-recorded outcome of one tool call. `notRun` wins over `failed`: a call the user denied or
+ * the host sealed never executed, so it is not "ran and failed".
+ */
+export type ToolStepOutcome = 'completed' | 'failed' | 'notRun';
+
 export interface ToolStepLabelDeclaration {
   readonly default: ToolStepLabelKey;
   readonly variant?: {

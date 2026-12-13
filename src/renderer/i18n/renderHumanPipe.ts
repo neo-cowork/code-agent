@@ -6,6 +6,26 @@ export const renderHumanPipeZh = {
   rendererHumanPipe: {
     routeTrace: {
       diagnostics: '诊断',
+      reasons: {
+        'user-selected': '用户选择',
+        'default-model': '默认模型',
+        'role-tier': '角色档位',
+        'simple-task-free': '简单任务',
+        'billing-gate-skip': '计费跳过',
+        'strategy-fast': '快速策略',
+        'strategy-main': '主任务策略',
+        'strategy-deep': '深度策略',
+        'strategy-vision': '视觉策略',
+        'capability-vision': '视觉能力',
+        'fallback-availability': '可用性降级',
+      },
+      fallbackUnavailable: '原模型 {from} 不可用，切到 {to} 完成当前任务。',
+      fallbackCapability: '原模型 {from} 缺少{capability}能力，切到 {to} 完成当前任务。',
+      fallbackCapabilities: {
+        vision: '视觉',
+        reasoning: '推理',
+        other: '所需',
+      },
     },
     toolDetails: {
       collapse: '收起',
@@ -141,6 +161,26 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
   rendererHumanPipe: {
     routeTrace: {
       diagnostics: 'Diagnostics',
+      reasons: {
+        'user-selected': 'Your choice',
+        'default-model': 'Default model',
+        'role-tier': 'Role tier',
+        'simple-task-free': 'Simple task',
+        'billing-gate-skip': 'Kept for billing',
+        'strategy-fast': 'Fast strategy',
+        'strategy-main': 'Main strategy',
+        'strategy-deep': 'Deep strategy',
+        'strategy-vision': 'Vision strategy',
+        'capability-vision': 'Vision needed',
+        'fallback-availability': 'Model unavailable',
+      },
+      fallbackUnavailable: 'The original model {from} was unavailable, so {to} took over this task.',
+      fallbackCapability: 'The original model {from} lacks {capability}, so {to} took over this task.',
+      fallbackCapabilities: {
+        vision: 'image understanding',
+        reasoning: 'deep reasoning',
+        other: 'a capability this task needs',
+      },
     },
     toolDetails: {
       collapse: 'Collapse',

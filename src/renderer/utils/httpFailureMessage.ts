@@ -1,7 +1,7 @@
 // ============================================================================
 // HttpFailureMessage - HTTP 失败 → 用户可见一句话（zh/en）
 // ============================================================================
-// transport 层对非 2xx 只保留 status/code 两个稳定信号，文案在这里按语言给；
+// transport 层对非 2xx 只保留状态码、错误码和冲突原因，文案在这里按语言给；
 // HTML 错误页与未捕获异常的文本永远不进气泡。代码位映射（如
 // PROJECT_SOURCE_TRUST）优先于状态位映射；400/422 的业务文案由
 // i18n/agentRunErrors.rejectedRequestMessage 在更上层按 code 分流，这里不重复。
@@ -9,54 +9,9 @@
 // N-FIX-ATTACHMENT-ONLY-SEND-MISSING-PROMPT-FU1 复用同一份映射。
 // ============================================================================
 
+import { RUN_SESSION_CONFLICT_REASON } from '@shared/contract/agentRunErrors';
 import type { Language } from '../i18n';
-import { projectSourceTrustCopy } from '../i18n/agentRunErrors';
-import { sessionConflictLabels } from '../i18n/projectTrust';
-
-const genericFailure: Record<Language, string> = {
-  zh: 'Neo 暂时没能完成这次请求，请稍后再试。',
-  en: 'Neo could not complete the request; please try again in a moment.',
-};
-
-const accessDenied: Record<Language, string> = {
-  zh: '本地服务没有接受这次请求，请刷新页面后重试。',
-  en: 'The local session could not be verified. Refresh the page and try again.',
-};
-
-const busy: Record<Language, string> = {
-  zh: '上一轮还没结束，请稍候再发送。',
-  en: 'The previous turn is still finishing. Try again in a moment.',
-};
-
-// 会话被一个没结束的旧任务占着（停住等授权/审批的 run 让不了位）：说清楚为什么没发出去、下一步怎么办。
-const sessionHeldByOldRun: Record<Language, string> = {
-  zh: `这条消息没发出去：这个会话里还有一个在等你确认的旧任务。点「${sessionConflictLabels.zh.retry}」会先结束旧任务，再把你的消息重新发送。`,
-  en: `This message was not sent: an earlier task in this conversation is still waiting for your confirmation. "${sessionConflictLabels.en.retry}" ends that task first, then sends your message again.`,
-};
-
-const tooManyRequests: Record<Language, string> = {
-  zh: '发送太频繁了，请稍等片刻再重试。',
-  en: 'Too many requests in a short time. Wait a moment and try again.',
-};
-
-const uploadCopy = {
-  rateLimitedSeconds: {
-    zh: (n: number) => `上传太频繁了，请约 ${n} 秒后再试。`,
-    en: (n: number) => `Too many uploads in a short time. Try again in about ${n} seconds.`,
-  },
-  rateLimited: {
-    zh: '上传太频繁了，请稍等片刻再试。',
-    en: 'Too many uploads in a short time. Wait a moment and try again.',
-  },
-  tooLarge: {
-    zh: '文件太大，无法上传，请换一个小一点的文件。',
-    en: 'This file is too large to upload. Try a smaller file.',
-  },
-  generic: {
-    zh: '没能上传这个文件，请稍后再试。',
-    en: 'Could not upload this file. Please try again.',
-  },
-} as const;
+import { httpFailureCopy, projectSourceTrustCopy, uploadCopy } from '../i18n/agentRunErrors';
 
 /** 上传通道非 2xx → 一句话人话；retryAfterSeconds 来自 Retry-After 头或 429 响应体（跨域读不到头时兜底）。 */
 export function uploadFailureMessage(input: { status: number; retryAfterSeconds?: number; language: Language }): string {
@@ -98,6 +53,7 @@ export function readRetryAfterSeconds(headerValue: string | null | undefined, bo
 export interface HttpFailureMessageInput {
   status: number;
   code?: string;
+  conflictReason?: string;
   language: Language;
 }
 
@@ -106,18 +62,22 @@ export function httpFailureMessage(input: HttpFailureMessageInput): string {
   const { status, code, language } = input;
   const pick = (copy: Record<Language, string>): string => copy[language] ?? copy.zh;
   if (code === 'PROJECT_SOURCE_TRUST') return pick(projectSourceTrustCopy);
-  if (code === 'RUN_SESSION_CONFLICT') return pick(sessionHeldByOldRun);
-  if (status === 401 || status === 403) return pick(accessDenied);
-  if (status === 409) return pick(busy);
-  if (status === 429) return pick(tooManyRequests);
-  return pick(genericFailure);
+  if (code === 'RUN_SESSION_CONFLICT') {
+    return pick(input.conflictReason === RUN_SESSION_CONFLICT_REASON.AWAITING_CONFIRMATION
+      ? httpFailureCopy.sessionHeldByOldRun
+      : httpFailureCopy.sessionHeldByUnfinishedRun);
+  }
+  if (status === 401 || status === 403) return pick(httpFailureCopy.accessDenied);
+  if (status === 409) return pick(httpFailureCopy.busy);
+  if (status === 429) return pick(httpFailureCopy.tooManyRequests);
+  return pick(httpFailureCopy.genericFailure);
 }
 
 // 域路由（src/web/routes/domain.ts）与终端错误处理（serverErrors.ts）自己的故障位：
 // 带这些 code 的信封 message 是未捕获异常 / 鉴权 / 路由缺失的内部文本，不是业务答复。
 const DOMAIN_ROUTE_FAILURE_CODES = new Set(['HANDLER_ERROR', 'NOT_FOUND', 'FORBIDDEN', 'INTERNAL_SERVER_ERROR']);
 
-function readErrorEnvelope(body: string): { code?: string; message?: string } {
+export function readErrorEnvelope(body: string): { code?: string; message?: string; conflictReason?: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
@@ -125,14 +85,15 @@ function readErrorEnvelope(body: string): { code?: string; message?: string } {
     return {};
   }
   if (!parsed || typeof parsed !== 'object') return {};
-  const record = parsed as { code?: unknown; error?: unknown };
+  const record = parsed as { code?: unknown; error?: unknown; conflictReason?: unknown };
   const error = record.error && typeof record.error === 'object'
     ? record.error as { code?: unknown; message?: unknown }
     : undefined;
   const code = typeof record.code === 'string' ? record.code
     : typeof error?.code === 'string' ? error.code : undefined;
   const message = typeof error?.message === 'string' && error.message.trim() ? error.message : undefined;
-  return { code, message };
+  const conflictReason = typeof record.conflictReason === 'string' ? record.conflictReason : undefined;
+  return { code, message, conflictReason };
 }
 
 /**

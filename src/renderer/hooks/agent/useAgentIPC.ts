@@ -1,7 +1,7 @@
 import { isSessionTurnActiveNow } from '../useSessionTurnActive';
 // useAgentIPC owns send/cancel IPC calls and direct-routing metadata.
 import { useCallback, type MutableRefObject } from 'react';
-import { clearFailedSend, recordFailedSend } from '../../stores/failedSendOutbox';
+import { recordFailedSend } from '../../stores/failedSendOutbox';
 import { generateMessageId } from '@shared/utils/id';
 import type { Message } from '@shared/contract';
 import type {
@@ -22,6 +22,7 @@ import { usePendingStopStore } from '../../stores/pendingStopStore';
 import { useSwarmStore } from '../../stores/swarmStore';
 import { useTaskStore } from '../../stores/taskStore';
 import {
+  clearResolvedSendFailure,
   finishOfflineAutoReplayAttempt,
   getOfflineAutoReplaySurface,
   isOfflineSendFailureCode,
@@ -48,14 +49,19 @@ import {
   withHandoffContext,
 } from './agentDesignContext';
 import {
+  beginInFlightAgentSend,
+  clearInFlightAgentSend,
+  completeInFlightAgentSend,
   getAgentSendFailureMessage,
   getRuntimeInputMode,
+  hasActiveInFlightSendStop,
   isDurableRunRolloutUnavailable,
   isRuntimeBusyStatus,
   isRuntimeCancellingStatus,
   isSessionBusyRunConflict,
   resolveEffectiveSessionIdForSend,
   waitForDurableRunReady,
+  type InFlightAgentSendRecord,
 } from './agentRuntimeFollowup';
 import {
   deliverAgentCancel,
@@ -575,7 +581,7 @@ export function useAgentIPC({
           ) {
             addMessage(optimisticUser);
           }
-          if (effectiveSessionId) clearFailedSend(effectiveSessionId, messageId);
+          clearResolvedSendFailure(effectiveSessionId, messageId);
           logger.info('sendMessage - foreground input delivery accepted', { outcome: outcome.outcome });
           return outcome;
         } catch (error) {
@@ -699,6 +705,27 @@ export function useAgentIPC({
       };
 
       const replaySurface = getOfflineAutoReplaySurface(userMessage.id);
+      let sendGeneration: InFlightAgentSendRecord | null = null;
+      let shouldReplayLatchedStop = false;
+      const replayLatchedStopIfNeeded = async () => {
+        if (!shouldReplayLatchedStop || !effectiveSessionId) return;
+        try {
+          const outcome = await deliverAgentCancel({
+            sessionId: effectiveSessionId,
+            userMessageId: userMessage.id,
+            setSessionProcessing,
+          });
+          if (outcome === 'already_settled' && hasActiveInFlightSendStop(effectiveSessionId)) {
+            await deliverAgentCancel({
+              sessionId: effectiveSessionId,
+              userMessageId: userMessage.id,
+              setSessionProcessing,
+            });
+          }
+        } catch (cancelError) {
+          logger.error('Failed to replay latched stop after send-message resolved', cancelError);
+        }
+      };
       try {
         if (preflightError) throw preflightError;
         // Send to main process
@@ -708,13 +735,14 @@ export function useAgentIPC({
         if (typeof messagePayload === 'object') {
           logger.debug('Attachments being sent', { attachments: attachments?.map(a => ({ name: a.name, category: a.category, hasData: !!a.data, dataLen: a.data?.length, path: a.path, hasPath: !!a.path })) });
         }
-        await ipcService.invoke('agent:send-message', messagePayload);
-        if (effectiveSessionId) clearFailedSend(effectiveSessionId, userMessage.id);
-        if (useSessionStore.getState().currentSessionId === effectiveSessionId) {
-          const live = useSessionStore.getState().messages;
-          const cleaned = stripStaleOfflineErrorMessages(live, userMessage.id);
-          if (cleaned.length !== live.length) useSessionStore.getState().setMessages(cleaned);
+        if (effectiveSessionId) {
+          sendGeneration = beginInFlightAgentSend(effectiveSessionId, userMessage.id);
         }
+        await ipcService.invoke('agent:send-message', messagePayload);
+        if (effectiveSessionId && sendGeneration) {
+          shouldReplayLatchedStop = completeInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
+        }
+        clearResolvedSendFailure(effectiveSessionId, userMessage.id);
         logger.debug('invoke returned');
       } catch (error) {
         logger.error('Agent error', error);
@@ -725,6 +753,7 @@ export function useAgentIPC({
           }
           setSessionProcessing(effectiveSessionId, false);
           useTaskStore.getState().updateSessionState(effectiveSessionId, previousTaskState ?? { status: 'idle' });
+          if (sendGeneration) clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
           return { outcome: 'failed' as const };
         }
         // 撞上上一轮的收尾窗口（agent_complete 已发、流还没关，run 仍占着 session）：
@@ -737,6 +766,7 @@ export function useAgentIPC({
               effectiveSessionId,
               previousTaskState ?? { status: 'idle' },
             );
+            if (sendGeneration) clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
           }
           return deliverToForegroundBrain(userMessage.id);
         }
@@ -746,8 +776,19 @@ export function useAgentIPC({
         let sendFailure: unknown = error;
         if (isDurableRunRolloutUnavailable(sendFailure) && await waitForDurableRunReady()) {
           try {
+            if (effectiveSessionId) {
+              sendGeneration = beginInFlightAgentSend(
+                effectiveSessionId,
+                userMessage.id,
+                sendGeneration?.stopRequested ?? false,
+              );
+            }
             await ipcService.invoke('agent:send-message', messagePayload);
-            if (effectiveSessionId) clearFailedSend(effectiveSessionId, userMessage.id);
+            if (effectiveSessionId && sendGeneration) {
+              shouldReplayLatchedStop = completeInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
+            }
+            clearResolvedSendFailure(effectiveSessionId, userMessage.id);
+            await replayLatchedStopIfNeeded();
             return { outcome: 'sent' as const };
           } catch (retryError) {
             logger.error('Agent retry after durable run rollout completed failed', retryError);
@@ -762,6 +803,7 @@ export function useAgentIPC({
               effectiveSessionId,
               previousTaskState ?? { status: 'idle' },
             );
+            if (sendGeneration) clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
           }
           throw sendFailure;
         }
@@ -773,6 +815,7 @@ export function useAgentIPC({
           if (effectiveSessionId) {
             setSessionProcessing(effectiveSessionId, false);
             useTaskStore.getState().updateSessionState(effectiveSessionId, previousTaskState ?? { status: 'idle' });
+            if (sendGeneration) clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
           }
           return { outcome: 'failed' as const };
         }
@@ -812,7 +855,12 @@ export function useAgentIPC({
         };
         if (effectiveSessionId) {
           recordFailedSend(effectiveSessionId, userMessage, errorMessage);
-          recordOfflineOutboxPendingRevisionIfNeeded(effectiveSessionId, userMessage.id, sendFailureCode);
+          recordOfflineOutboxPendingRevisionIfNeeded(
+            effectiveSessionId,
+            userMessage.id,
+            sendFailureCode,
+            replaySurface === 'outbox',
+          );
         }
         if (useSessionStore.getState().currentSessionId === effectiveSessionId) {
           const state = useSessionStore.getState();
@@ -831,12 +879,16 @@ export function useAgentIPC({
             ? (previousTaskState ?? { status: 'idle' })
             : { status: 'error', error: String(sendFailure) },
         );
+        if (effectiveSessionId && sendGeneration) {
+          clearInFlightAgentSend(effectiveSessionId, sendGeneration.generation);
+        }
         return { outcome: 'failed' as const };
       } finally {
         if (replaySurface === 'outbox') {
           finishOfflineAutoReplayAttempt(userMessage.id);
         }
       }
+      await replayLatchedStopIfNeeded();
       return { outcome: 'sent' as const };
         });
     },

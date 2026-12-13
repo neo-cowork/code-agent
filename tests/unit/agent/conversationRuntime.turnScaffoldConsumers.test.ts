@@ -12,6 +12,7 @@
 // 什么」的分析消费者必须只拿到 <user_request> 里的用户原话（extractUserRequest）。
 // 复用的是 conversationRuntime.test.ts 的装配 harness，仅替换 fixture 与断言。
 
+import { Q3_REQUEST, PREVIEW_ONLY_FOLLOW_UP } from '../prompts/reviewReminderInputs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
@@ -55,9 +56,16 @@ const dynamicPromptMocks = vi.hoisted(() => ({
   }),
 }));
 
+const loggerMocks = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+}));
+
 vi.mock('../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  createLogger: () => loggerMocks,
+  logger: loggerMocks,
 }));
 
 vi.mock('../../../src/host/mcp/logCollector', () => ({
@@ -617,6 +625,85 @@ describe('首轮 <repeated_workarounds> 脚手架与分析类消费者的边界'
     expect(goalArg).not.toContain('Appshot');
     expect(goalArg).toBe(visible);
     expect(judgeMocks.judge).toHaveBeenCalledWith(visible, ctx.control.runAbortController?.signal);
+  });
+
+  it('前台指挥面（foregroundToolFace: true）跳过启动期并行度小模型判定，避免无 task 工具时白等 10s 超时', async () => {
+    const { ctx, runtime } = createRuntime({ foregroundToolFace: true });
+    await runtime.initializeRun('用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html');
+
+    expect(ctx.goalTracker.initialize).toHaveBeenCalledWith('用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html');
+    expect(judgeMocks.judge).not.toHaveBeenCalled();
+  });
+});
+
+const EXPLICIT_CODE_REVIEW = '请对登录模块做 code review，列出问题和修改建议';
+
+describe('initializeRun 走真实 buildDynamicPromptV2', () => {
+  async function runWithRealAssembly(prompt: string, harness = createRuntime()) {
+    const actual = await vi.importActual<typeof import('../../../src/host/prompts/builder')>(
+      '../../../src/host/prompts/builder',
+    );
+    dynamicPromptMocks.buildDynamicPromptV2.mockImplementation(
+      (taskPrompt: string, options?: Parameters<typeof actual.buildDynamicPromptV2>[1]) =>
+        actual.buildDynamicPromptV2(taskPrompt, options),
+    );
+    loggerMocks.info.mockClear();
+    const { runtime, modules } = harness;
+    modules.contextAssembly.pushPersistentSystemContext.mockClear();
+    await runtime.initializeRun(prompt);
+    const modeLog = loggerMocks.info.mock.calls.find((call) =>
+      String(call[0]).includes('Dynamic mode detected'),
+    );
+    const reminderCalls = modules.contextAssembly.pushPersistentSystemContext.mock.calls as ReadonlyArray<readonly unknown[]>;
+    const pushed = reminderCalls
+      .filter((call) => call[1] === 'mode-reminder')
+      .map((call) => String(call[0]))
+      .join('\n');
+    return { modeLog, pushed };
+  }
+
+  it('Q3 的目录名不选审查模式，提醒正文里没有代码审查', async () => {
+    const { modeLog, pushed } = await runWithRealAssembly(Q3_REQUEST);
+
+    expect(String(modeLog?.[0])).toContain('Dynamic mode detected: normal');
+    expect(modeLog?.[1]).toMatchObject({
+      features: { isReviewTask: false, isFuzzyCodeReview: false },
+      readOnly: false,
+    });
+    expect(pushed).not.toContain('检测到代码审查任务');
+    expect(pushed).not.toContain('代码审查诊断模式');
+    expect(pushed).not.toContain('这个提醒');
+    expect(pushed).not.toContain('禁止委派');
+  });
+
+  it('明确的代码审查仍注入审查提醒，并带上对不上就忽略的共用说明', async () => {
+    const { modeLog, pushed } = await runWithRealAssembly(EXPLICIT_CODE_REVIEW);
+
+    expect(String(modeLog?.[0])).toContain('Dynamic mode detected: review');
+    expect(modeLog?.[1]).toMatchObject({
+      features: { isReviewTask: true },
+      readOnly: true,
+    });
+    expect(pushed).toContain('检测到代码审查任务');
+    expect(pushed).toContain('对不上就当没看见');
+  });
+
+  it('只继续做预览的下一轮不带审查提醒，也不写委派禁令', async () => {
+    const harness = createRuntime();
+    await runWithRealAssembly(Q3_REQUEST, harness);
+    harness.ctx.messages.push({
+      id: 'q3-reply', role: 'assistant', timestamp: 1,
+      content: '先确认源目录里的文件。',
+    });
+    const { modeLog, pushed } = await runWithRealAssembly(PREVIEW_ONLY_FOLLOW_UP, harness);
+
+    expect(String(modeLog?.[0])).toContain('Dynamic mode detected: normal');
+    expect(modeLog?.[1]).toMatchObject({
+      features: { isReviewTask: false, isFuzzyCodeReview: false },
+    });
+    expect(pushed).not.toContain('检测到代码审查任务');
+    expect(pushed).not.toContain('这个提醒');
+    expect(pushed).not.toContain('禁止委派');
   });
 });
 
