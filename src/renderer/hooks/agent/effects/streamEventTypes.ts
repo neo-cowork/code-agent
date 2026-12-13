@@ -44,6 +44,7 @@ export interface UserMessagePayload {
   source?: Message['source'];
   attachments?: Message['attachments'];
   metadata?: Message['metadata'];
+  isMeta?: boolean;
 }
 
 export interface AssistantMessagePayload extends TurnIdPayload {
