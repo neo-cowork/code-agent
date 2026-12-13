@@ -95,6 +95,7 @@ it.each(['read_only', 'read_write'])('asks once for folder access from a detache
   expectFolderCard(requests[0], access);
   // Replay the same module request with only the permission-level type changed.
   expectFolderCard({ ...requests[0], type: 'file_write' }, access);
+  expectFolderCard({ ...requests[0], type: 'file_read' }, access);
 });
 
 function expectFolderCard(request: SubagentPermissionRequest, access: string) {

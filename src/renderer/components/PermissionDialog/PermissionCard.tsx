@@ -398,7 +398,7 @@ export function PermissionCard({
   // Only the directory module supplies requestedAccess. The executor pre-gate
   // forwards raw access and cannot grant the folder. Keep decisions on the original request.
   const { requestedAccess, path } = request.details;
-  const displayRequest = request.tool === 'request_directory' && request.type === 'file_write' && path
+  const displayRequest = request.tool === 'request_directory' && path
     && (requestedAccess === 'read_only' || requestedAccess === 'read_write')
     ? { ...request, type: 'directory_access' as const }
     : request;
