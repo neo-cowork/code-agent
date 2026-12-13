@@ -5,7 +5,7 @@ export const multiEditSchema: ToolSchema = {
   name: 'Edit',
   description: `Batch text replacements in one file.
 
-Read before the first Edit. Reuse that Read plus successful edits across turns. Re-read on conflict or missing context.
+Read before the first Edit. Reuse that Read plus successful edits across turns. Re-read on conflict or missing context. For small standalone edits already verified on disk, skip unrequested tsc/node checks unless asked.
 
 - Each old_text must match EXACTLY and uniquely (unless replace_all: true).
 - Edits run in order. Match original text adjusted for earlier replacements.
