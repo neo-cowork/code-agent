@@ -225,8 +225,6 @@ describe('ToolExecutor directive memory path authority', () => {
     { scenario: 'lost UI', timedOut: false, headlessNoUi: true, denied: false },
   ])('records a user denial only for a real MemoryWrite refusal ($scenario)', async ({ timedOut, headlessNoUi, denied }) => {
     const { getToolLedgerSink } = await import('../../../src/host/tools/toolLedgerSink');
-    const { AgentFailureCode } = await import('../../../src/shared/contract');
-    const { HostReasonCode } = await import('../../../src/shared/contract/permission');
     const append = vi.spyOn(getToolLedgerSink(), 'appendPermissionDecision').mockImplementation(() => {});
     try {
       mocks.confirmation.mockResolvedValueOnce({
@@ -261,12 +259,35 @@ describe('ToolExecutor directive memory path authority', () => {
           sessionId: 'scheduled-review', toolName: 'MemoryWrite', origin: 'desktop',
           finalOutcome: 'deny', historyOutcome: 'ask-denied', reason: 'user',
         }));
-        expect(result.metadata).toMatchObject({
-          failureCode: AgentFailureCode.PermissionDenied, denialSource: 'user',
-          hostReason: { code: HostReasonCode.PermissionDeniedByUser },
+        const { humanizeToolError } = await import('../../../src/renderer/utils/toolExecutionPresentation');
+        const { zh } = await import('../../../src/renderer/i18n/zh');
+        const { en } = await import('../../../src/renderer/i18n/en');
+        for (const locale of [zh, en]) {
+          expect.soft(humanizeToolError(result.error, 'MemoryWrite', locale, result.metadata))
+            .toEqual(locale.toolErrors.codes.DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED);
+        }
+        const { resolveBackgroundRunTerminal } = await import('../../../src/host/task/backgroundRunOutcome');
+        const messages: import('../../../src/shared/contract').Message[] = [
+          { id: 'a', timestamp: 1, role: 'assistant', content: '', toolCalls: [
+            { id: 'save', name: 'MemoryWrite', arguments: cases[0][2] },
+          ] },
+          { id: 'b', timestamp: 2, role: 'tool', content: '', toolResults: [
+            { toolCallId: 'save', success: result.success, metadata: result.metadata },
+          ] },
+        ];
+        const { deriveCronPermissionDenied } = await import('../../../src/host/cron/cronPermissionDenied');
+        expect(deriveCronPermissionDenied(messages, false)).toEqual(outcome.declinedMemorySave);
+        const terminal = resolveBackgroundRunTerminal({
+          messages, artifactCount: 0, locale: 'zh', workingDirectory: '/tmp',
+          finalText: '__NEO_TASK_OUTCOME__{"status":"done"}\n印刷服务，1280 元。',
         });
+        expect.soft(terminal).toMatchObject({ type: 'task_error', data: { error: '印刷服务，1280 元。' } });
+        expect(result.metadata).toMatchObject({ directiveMemorySaveDeclined: true });
+        expect(result.metadata).not.toHaveProperty('hostReason');
+        expect(result.metadata).not.toHaveProperty('failureCode');
       } else {
         expect(outcome).toEqual({});
+        expect(result.metadata).not.toHaveProperty('directiveMemorySaveDeclined');
         expect(append).not.toHaveBeenCalled();
         expect(result.metadata).not.toHaveProperty('denialSource');
       }

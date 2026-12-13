@@ -1226,11 +1226,8 @@ export class ToolExecutor {
             error,
             metadata: {
               code: 'DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED',
-              ...(declined ? {
-                failureCode: AgentFailureCode.PermissionDenied,
-                denialSource: 'user',
-                hostReason: createHostReason(HostReasonCode.PermissionDeniedByUser, error),
-              } : {}),
+              // Cron needs the explicit choice, but this is not a general tool permission denial.
+              ...(declined ? { directiveMemorySaveDeclined: true } : {}),
               targets: directiveMemoryAssessment.targets,
             },
           };

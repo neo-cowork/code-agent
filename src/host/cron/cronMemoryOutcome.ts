@@ -8,7 +8,7 @@ import { toolSearchSchema } from '../tools/modules/search/toolSearch.schema';
 import { bashSchema } from '../tools/modules/shell/bash.schema';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
 import { redactCommandSecrets } from '../security/secretRedaction';
-import { buildStepSummary, isReadOnlyCronSuccess, reasonFromHostReasonCode } from './cronPermissionDenied';
+import { buildStepSummary, isDeclinedMemoryConfirmation, isReadOnlyCronSuccess, reasonFromHostReasonCode } from './cronPermissionDenied';
 import type { CronRunArtifactContext } from './cronRunArtifacts';
 
 export function firstCronReasonSentence(reason: string): string {
@@ -100,6 +100,7 @@ export function readCronMemoryOutcome(
     for (const result of message.toolResults ?? []) {
       const call = calls.get(result.toolCallId);
       const isSave = call?.name === memoryWriteSchema.name && call.arguments.action === 'write';
+      const declinedSave = isDeclinedMemoryConfirmation(call?.name, result.metadata);
       const hostReasonCode = (result.metadata?.hostReason as { code?: unknown } | undefined)?.code;
       if (result.success) {
         if (isSave && result.metadata?.action === 'write') memorySaved = true;
@@ -113,10 +114,10 @@ export function readCronMemoryOutcome(
             || (process.platform !== 'win32' && result.metadata?.executionStarted === true
               && result.metadata.userApproved === true && APPROVED_LINE_COUNTS.test(command)));
         if (!readOnlyProbe && !isReadOnlyCronSuccess(call?.name, result.metadata)) producedOutput = true;
-      } else if (result.metadata?.failureCode !== AgentFailureCode.PermissionDenied) {
+      } else if (!declinedSave && result.metadata?.failureCode !== AgentFailureCode.PermissionDenied) {
         otherFailed = true;
       } else if (hostReasonCode !== HostReasonCode.PermissionSkippedAfterUserDenial) {
-        const denialReason = reasonFromHostReasonCode(hostReasonCode);
+        const denialReason = declinedSave ? 'user' : reasonFromHostReasonCode(hostReasonCode);
         const tool = call?.name ?? '';
         deniedSteps.push({ tool, summary: buildStepSummary(tool, call?.arguments), reason: denialReason });
         if (readSucceeded && isSave && denialReason === 'user') saveDeclinedAfterRead = true;
