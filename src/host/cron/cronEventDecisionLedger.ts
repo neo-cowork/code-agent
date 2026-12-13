@@ -138,3 +138,21 @@ export const sqliteCronEventDecisionStore: CronEventDecisionStore = {
   record: (rows, options) => recordCronEventDecisions(rows, options),
   countActionsForRun: countCronObserveActionsForRun,
 };
+
+// CronService saves the terminal execution before publishing either notice.
+// Do not infer interception from the current job mode or from trigger rows.
+export function hasRecordedCronAction(jobId: string, executionId: string, sessionId: string): boolean {
+  if (!jobId || !executionId || !sessionId) return false;
+  try {
+    return Boolean(getDatabase().getDb()?.prepare(`
+      SELECT 1 FROM cron_executions e
+      JOIN cron_event_decisions d ON d.job_id = e.job_id AND d.run_id = e.id
+      WHERE e.job_id = ? AND e.id = ? AND e.session_id = ? AND e.status = 'completed'
+        AND d.kind = 'action' AND d.decision = 'would_act'
+      LIMIT 1
+    `).get(jobId, executionId, sessionId));
+  } catch (error) {
+    console.error('[CronService] Failed to resolve recorded action for notice:', error);
+    return false;
+  }
+}
