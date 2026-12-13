@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { DoomLoopGuard } from '../../../src/host/agent/runtime/doomLoopGuard';
-import { answerDoomLoopHandback } from '../../../src/host/agent/runtime/doomLoopHandback';
+import { answerDoomLoopHandback, releaseDoomLoopHandbackForSteer } from '../../../src/host/agent/runtime/doomLoopHandback';
 import { runToolStepGuardRails } from '../../../src/host/agent/runtime/toolStepGuardRails';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { setBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
@@ -107,18 +107,66 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(r.control.forceFinalResponseReason).toBe('observation_stall');
   });
 
-  it('retry resets both guards and asks to wait first', async () => {
+  async function keepWatching(look = read) {
     const r = run(true);
-    await r.sequence(read, read, read);
-    const pending = r.step(read);
+    await r.sequence(look, look, look);
+    const pending = r.step(look);
+    expect(r.onEvent).toHaveBeenCalledWith({ type: 'doom_loop_handback', data: { sessionId: 'watch', reason: 'observation_stall' } });
     r.control.recentToolFingerprints.push('same', 'same', 'same');
     expect(answerDoomLoopHandback('watch', 'retry')).toBe(true);
     expect((await pending).outcome).toBe('retry');
     expect(r.control.recentToolFingerprints).toEqual([]);
     expect(r.inject).toHaveBeenCalledWith(expect.stringContaining('Wait first'), 'stagnation-guard');
-    await r.sequence(read, read);
+    return r;
+  }
+
+  it('retry resets both guards and asks to wait first, blocking the same Browser look', async () => {
+    const r = await keepWatching();
+    const before = r.inject.mock.calls.length;
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(3);
+    expect(r.inject.mock.calls.slice(before)).toContainEqual([expect.stringMatching(/sleep_until.*Browser wait/), 'stagnation-guard']);
     expect(r.seals()).toHaveLength(1);
     expect(r.control.forceFinalResponseReason).toBeUndefined();
+  });
+
+  it('blocks fixed pid cua get_window_state after retry', async () => {
+    const r = await keepWatching(state);
+    expect((await r.step(state)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(3);
+  });
+
+  it('blocks a different screenshot even alongside a wait', async () => {
+    const r = await keepWatching();
+    expect((await r.step(browser('wait'), browser('screenshot'))).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['wait', 'click'])('Browser %s after retry allows the following look', async action => {
+    const r = await keepWatching();
+    await r.sequence(browser(action), read);
+    expect(r.executed).toHaveBeenCalledTimes(5);
+    expect(r.seals()).toHaveLength(1);
+  });
+
+  it('two blocked looks force a plain last-state reply without another card', async () => {
+    const r = await keepWatching();
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect((await r.step(browser('screenshot'))).outcome).toBe('retry');
+    expect(r.onEvent).toHaveBeenCalledTimes(1);
+    expect(r.executed).toHaveBeenCalledTimes(3);
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+    expect(r.control.forceFinalResponsePrompt).toContain('last known state in one plain sentence');
+  });
+
+  it('steering at handback allows an immediate look', async () => {
+    const r = run(true);
+    await r.sequence(read, read, read);
+    const pending = r.step(read);
+    expect(releaseDoomLoopHandbackForSteer('watch')).toBe(true);
+    expect((await pending).outcome).toBe('retry');
+    await r.sequence(read);
+    expect(r.executed).toHaveBeenCalledTimes(4);
   });
 
   it('stop forces final without abort', async () => {
