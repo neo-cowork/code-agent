@@ -1,7 +1,9 @@
 {
   "defaultScenario": "ctrl-p-ctrl-f-session-search",
   "allowedScenarios": [
-    "ctrl-p-ctrl-f-session-search"
+    "ctrl-p-ctrl-f-session-search",
+    "resident-host-quit-cim-baseline",
+    "resident-host-attach-lifecycle"
   ],
   "seededConversation": {
     "sessionId": "win-realrun-meeting-notes-01",
@@ -24,9 +26,23 @@
       }
     ]
   },
+  "controlledTask": {
+    "sessionId": "win-realrun-meeting-notes-01",
+    "completionMarker": "MNOTE-SUMMARY-DONE",
+    "baselinePrompts": {
+      "continuity": "请总结本周周会纪要的待办事项与截止时间（基线退出验收 TASK-BASELINE-01）",
+      "enterAttempt": "请提取本周周会纪要的发布阻塞项（基线默认回车验收 TASK-BASELINE-02）",
+      "explicitStop": "请整理本周周会纪要的回归检查清单（基线显式停止验收 TASK-BASELINE-03）"
+    },
+    "attachPrompts": {
+      "backgroundContinue": "请总结本周周会纪要的待办事项与负责人（附着后台续跑验收 TASK-ATTACH-01）",
+      "attachedStop": "请整理本周周会风险跟进项（附着守护停止退出验收 TASK-ATTACH-STOP-02）"
+    }
+  },
   "scenarios": {
     "ctrl-p-ctrl-f-session-search": {
       "description": "Verify Ctrl+P opens focused session search without a native print window (expanded and collapsed sidebar) and Ctrl+F opens in-session find on the seeded meeting-notes conversation.",
+      "usesLoopbackModelStub": false,
       "steps": [
         {
           "id": "ctrl-p-expanded-sidebar",
@@ -54,6 +70,104 @@
         "scenarioLog": "diagnostics/scenario.log",
         "tasklist": "diagnostics/tasklist.txt",
         "nativeWindows": "diagnostics/native-windows.json",
+        "appLogsDir": "diagnostics/app-logs"
+      }
+    },
+    "resident-host-quit-cim-baseline": {
+      "phase": "baseline",
+      "usesLoopbackModelStub": true,
+      "description": "Exercise the native two-button Windows quit dialog with an active weekly-meeting-notes summary task (Cancel, Escape, dialog title-bar X, isolated default Enter, explicit Stop and Exit, and clean reopen without stale daemon cleanup) and capture the production Get-CimInstance probe on the owned host PID under a non-ASCII path.",
+      "steps": [
+        {
+          "id": "baseline-two-button-dialog-cancel",
+          "assertedScreen": "two-button-quit-dialog-active-task",
+          "screenshot": "screenshots/01-baseline-two-button-dialog.png"
+        },
+        {
+          "id": "baseline-dialog-escape-keeps-task",
+          "assertedScreen": "active-task-after-dialog-escape",
+          "screenshot": "screenshots/02-baseline-after-escape-active.png"
+        },
+        {
+          "id": "baseline-dialog-titlebar-x-keeps-task",
+          "assertedScreen": "active-task-after-dialog-close-x",
+          "screenshot": "screenshots/03-baseline-after-close-x-active.png"
+        },
+        {
+          "id": "baseline-default-enter-isolated-attempt",
+          "assertedScreen": "post-default-enter-isolated-attempt",
+          "screenshot": "screenshots/04-baseline-after-enter-attempt.png"
+        },
+        {
+          "id": "baseline-explicit-stop-and-clean-reopen",
+          "assertedScreen": "clean-reopen-after-explicit-stop-and-exit",
+          "screenshot": "screenshots/05-baseline-clean-reopen.png"
+        }
+      ],
+      "extraWindowSnapshots": [
+        "baseline-two-button-dialog-cancel-after",
+        "baseline-dialog-escape-keeps-task-before",
+        "baseline-dialog-titlebar-x-keeps-task-before",
+        "baseline-default-enter-isolated-attempt-before",
+        "baseline-explicit-stop-and-clean-reopen-before"
+      ],
+      "requiredArtifacts": {
+        "resultJson": "result.json",
+        "scenarioLog": "diagnostics/scenario.log",
+        "tasklist": "diagnostics/tasklist.txt",
+        "tasklistAfterStop": "diagnostics/tasklist-after-stop.txt",
+        "nativeWindows": "diagnostics/native-windows.json",
+        "cimProbeStdout": "diagnostics/cim-probe-stdout.txt",
+        "cimProbeStderr": "diagnostics/cim-probe-stderr.txt",
+        "cimProbeExit": "diagnostics/cim-probe-exit.txt",
+        "appLogsDir": "diagnostics/app-logs"
+      }
+    },
+    "resident-host-attach-lifecycle": {
+      "phase": "attach",
+      "usesLoopbackModelStub": true,
+      "description": "Exercise the enabled Windows resident-host three-button quit dialog (Continue in Background, close and reopen shell onto the same daemon and continuing weekly-meeting-notes task through same-run completion, then Stop and Exit from an attached shell observing terminate_attached_daemon_windows / daemon exit and daemon.pid cleanup before harness teardown).",
+      "steps": [
+        {
+          "id": "attach-three-button-dialog",
+          "assertedScreen": "three-button-quit-dialog-active-task",
+          "screenshot": "screenshots/01-attach-three-button-dialog.png"
+        },
+        {
+          "id": "attach-reopen-same-daemon-and-task",
+          "assertedScreen": "reopened-shell-same-daemon-continuing-task",
+          "screenshot": "screenshots/02-attach-reopen-continuing-task.png"
+        },
+        {
+          "id": "attach-same-run-completed",
+          "assertedScreen": "reopened-shell-same-run-completed",
+          "screenshot": "screenshots/03-attach-same-run-completed.png"
+        },
+        {
+          "id": "attach-stop-and-exit-dialog",
+          "assertedScreen": "attached-shell-three-button-stop-dialog",
+          "screenshot": "screenshots/04-attach-stop-and-exit-dialog.png"
+        },
+        {
+          "id": "attach-post-cleanup-desktop",
+          "assertedScreen": "desktop-after-attached-stop-and-cleanup",
+          "screenshot": "screenshots/05-attach-post-cleanup-desktop.png"
+        }
+      ],
+      "requiredArtifacts": {
+        "resultJson": "result.json",
+        "scenarioLog": "diagnostics/scenario.log",
+        "tasklist": "diagnostics/tasklist.txt",
+        "tasklistAfterStop": "diagnostics/tasklist-after-stop.txt",
+        "nativeWindows": "diagnostics/native-windows.json",
+        "cimBeforeReopenStdout": "diagnostics/cim-probe-before-reopen-stdout.txt",
+        "cimBeforeReopenStderr": "diagnostics/cim-probe-before-reopen-stderr.txt",
+        "cimBeforeReopenExit": "diagnostics/cim-probe-before-reopen-exit.txt",
+        "cimAfterReopenStdout": "diagnostics/cim-probe-after-reopen-stdout.txt",
+        "cimAfterReopenStderr": "diagnostics/cim-probe-after-reopen-stderr.txt",
+        "cimAfterReopenExit": "diagnostics/cim-probe-after-reopen-exit.txt",
+        "daemonLockBeforeReopen": "diagnostics/daemon-pid-before-reopen.json",
+        "daemonLockAfterReopen": "diagnostics/daemon-pid-after-reopen.json",
         "appLogsDir": "diagnostics/app-logs"
       }
     }
