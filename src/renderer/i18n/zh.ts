@@ -1,3 +1,4 @@
+import { capabilitySheetZh } from './capabilitySheet';
 import { connectorRecoveryZh } from './connectorRecovery';
 import { toolCreateConfirmZh } from './toolCreateConfirm'; import { authModalZh } from './authModal'; import { modelSetupZh } from './modelSetup'; import { agentRoleLabelsZh } from './agentRoleLabels'; import { authZh } from './auth';
 // ============================================================================
@@ -920,6 +921,7 @@ export const zh = {
   ...backgroundPanelZh,
   ...voiceZh,
   ...sidebarZh,
+  capabilitySheet: capabilitySheetZh,
   ...connectorRecoveryZh,
   ...cronScheduleEstimateZh, ...cronCenterZh, ...cronPreapprovalZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronDeniedReplayZh, ...cronMailAccessZh, ...cronMailSyncZh,
   ...previewWorkspaceZh,

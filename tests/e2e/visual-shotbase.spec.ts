@@ -172,7 +172,7 @@ for (const theme of ['light', 'dark'] as const) {
     // 空白会话没有侧栏行，重开应用后靠「上次查看」回到它；以当前会话 id 为准
     await expect(page.locator(`[data-current-session-id=${JSON.stringify(sessionId)}]`).first()).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('[data-chat-input]')).toBeVisible({ timeout: 10_000 });
-    // 重开后页面还没有指针操作，审批卡自动聚焦「暂不」会按键盘态画焦点环（基线里没有）。
+    // 重开后页面还没有指针操作，审批卡自动聚焦「不允许」会按键盘态画焦点环（基线里没有）。
     // 原先点侧栏会话行就是这次指针操作；空白会话没有行，改点一下输入框，再把指针移开。
     await page.locator('[data-chat-input]').click();
     await page.mouse.move(720, 300);

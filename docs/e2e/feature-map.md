@@ -73,7 +73,7 @@
 ### F05 — 审批卡：允许一次
 - **Preconditions**: surface web；任一需审批的操作（shell 命令、写全局文件）；新会话。
 - **Steps**: 1. 让 Neo 执行一个需审批的命令。2. 审批卡出现，核对命令正文只出现一次。3. 点「允许」。
-- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；`testid:permission-args-preview` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；卡面默认只有一句话和「允许 / 暂不」两个按钮，命令正文在「更多选项与详情」里；按钮文案见 `src/renderer/i18n/decisionCard.ts`（`allow`、`notNow`、`moreOptionsDetails`）。
+- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；`testid:permission-args-preview` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；卡面默认只有一句话和「允许 / 不允许」两个按钮，命令正文在「更多选项与详情」里；按钮文案见 `src/renderer/i18n/decisionCard.ts`（`allow`、`notNow`、`moreOptionsDetails`）。
 - **Expected UI**: 点后卡片消失，该工具继续执行，回合正常收尾。
 - **Observable**: `permission_decisions` 新增行 `final_outcome='allow'`、`history_outcome='ask-approved'`、`reason='user'`；随后 `tool_execution_events` 同工具 complete success。
 - **Failure looks like**: 点了没反应卡片还在；工具没继续跑；同一命令再问第二次。
@@ -81,8 +81,8 @@
 
 ### F06 — 审批卡：拒绝
 - **Preconditions**: 同 F05。
-- **Steps**: 1. 触发审批卡。2. 点「暂不」。
-- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「暂不」见 `src/renderer/i18n/decisionCard.ts`（`notNow`）。
+- **Steps**: 1. 触发审批卡。2. 点「不允许」。
+- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「不允许」见 `src/renderer/i18n/decisionCard.ts`（`notNow`）。
 - **Expected UI**: 卡片收起；回复说明没有执行，且不是报「失败」；不再重试同一动作。
 - **Observable**: `permission_decisions` 行 `final_outcome='deny'`；无该工具的 `complete success` 事件。
 - **Failure looks like**: 拒绝后仍然执行；回复把拒绝说成「出错了」；任务被记为失败。
