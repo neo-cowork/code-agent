@@ -61,10 +61,9 @@ export function getMcpAuthenticationRecoveryMessage(
   return message.replace('{name}', source.label || source.id || copy.service);
 }
 
-export function getMcpAuthenticationRecoveryShortHint(source: McpRecoverySource): string {
-  if (isTavilyMcpServer(source)) {
-    return '需要重新授权；禁用 MCP 后内置搜索仍可用。';
-  }
-
-  return '需要重新授权；也可以先禁用这个 MCP。';
+export function getMcpAuthenticationRecoveryShortHint(
+  source: McpRecoverySource,
+  copy = zh.capabilitySheet.quick,
+): string {
+  return isTavilyMcpServer(source) ? copy.tavilyReauthHint : copy.reauthHint;
 }
