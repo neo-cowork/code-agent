@@ -505,7 +505,7 @@ export class DoomLoopGuard {
 const POLL_ACTIONS = new Set(['poll', 'output', 'log']);
 
 /** cua-driver 原生 MCP 工具名前缀（裸名 click/double_click/right_click/get_window_state 等）。 */
-export const CUA_TOOL_PREFIX = 'mcp__cua-driver__';
+const CUA_TOOL_PREFIX = 'mcp__cua-driver__';
 /** 视为"点击类"的 cua 裸工具名（拖拽/输入不在其列）。 */
 const CUA_CLICK_ACTIONS = new Set(['click', 'double_click', 'right_click']);
 
