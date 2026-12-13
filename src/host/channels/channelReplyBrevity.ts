@@ -67,14 +67,11 @@ export function resolveChannelReplyLimit(configured: unknown): number {
     : CHANNEL_REPLY_CHAR_LIMIT_DEFAULT;
 }
 
-/**
- * 单行标题段：trimmed 后只有一行，是 1–6 个 # 加空白起头的 Markdown 标题，或短小且不含
- * 子句/句末标点的单行纯加粗标题（行尾可带可选冒号）。超长加粗行或含逗号、分号的加粗行算正文。
- */
-function isHeadingOnlyParagraph(paragraph: string): boolean {
+// 首段只看标题格式，不用长度或标点猜测标题。后续段仍需区分加粗的正文句子。
+function isHeadingOnlyParagraph(paragraph: string, index: number): boolean {
   const trimmed = paragraph.trim();
   if (trimmed.includes('\n')) return false;
-  return isMarkdownHeading(trimmed) || boldHeadingInner(trimmed) !== undefined;
+  return isMarkdownHeading(trimmed) || (index === 0 ? boldOnlyInner(trimmed) : boldHeadingInner(trimmed)) !== undefined;
 }
 
 /** 1–6 个 # 加空白起头的 Markdown 标题行 */
@@ -95,9 +92,6 @@ function boldOnlyInner(line: string): string | undefined {
   return /[^\s*_]/.test(inner) && !inner.includes(marker) ? inner : undefined;
 }
 
-/** 加粗标题内部文字上限：20 显示宽度（= 20 个全角字符 / 40 个半角显示列），远小于 150 软上限 */
-const BOLD_HEADING_MAX_WIDTH = 20;
-
 /** 子句或句末标点（版本号里的点不算）：带逗号、分号或句末标点的加粗行是正文，不是标题 */
 const CLAUSE_OR_SENTENCE_PUNCTUATION = /[，,；;。！？!?]|\.(?:\s|$)/;
 const INTERNAL_COLON = /[：:]/;
@@ -105,24 +99,15 @@ const INTERNAL_COLON = /[：:]/;
 /** 编号标题开头的「1. 」「2) 」：编号里的点不是句末标点 */
 const LEADING_ITEM_NUMBER = /^\s*\d{1,3}[.)]\s+/;
 
-/**
- * 读起来是标题的单行纯加粗段：整行由一对 `**…**` / `__…__` 包住（行尾可带可选冒号），
- * 去掉标记与行尾冒号后不超过 40 显示列且不含子句/句末标点，返回去掉编号前缀后的内部文字。
- */
 function boldHeadingInner(line: string): string | undefined {
   const rawInner = boldOnlyInner(line);
-  if (rawInner === undefined || replyWidth(rawInner.trim()) > BOLD_HEADING_MAX_WIDTH) return undefined;
+  if (rawInner === undefined) return undefined;
   const inner = rawInner.replace(LEADING_ITEM_NUMBER, '');
   return CLAUSE_OR_SENTENCE_PUNCTUATION.test(inner) ? undefined : inner;
 }
 
-/**
- * 尾部清理时可当孤标题丢掉的段落：首个正文段之前按 `isHeadingOnlyParagraph` 判标题（允许短标题
- * 含内部冒号，如 `**Weekly Update: Payments**`）；首个正文段之后仍保留带内部冒号的加粗说明
- * （如 `**重点：请在周五前确认**`）。
- */
-function isDroppableHeading(paragraph: string, leading = false): boolean {
-  if (leading) return isHeadingOnlyParagraph(paragraph);
+// 正文之后仍保留带内部冒号的加粗说明。
+function isDroppableHeading(paragraph: string): boolean {
   const trimmed = paragraph.trim();
   if (trimmed.includes('\n')) return false;
   if (isMarkdownHeading(trimmed)) return true;
@@ -196,12 +181,12 @@ export function softLimitChannelReply(text: string, limit: number): string {
     kept.push(paragraph);
     keptWidth = nextWidth;
   }
-  // 首个正文段前的短标题可以有内部冒号。正文之后仍保留带冒号的加粗说明。
-  const firstBodyIndex = paragraphs.findIndex((paragraph) => !isHeadingOnlyParagraph(paragraph));
+  // 首个正文段前的标题可以有内部冒号。正文之后仍保留带冒号的加粗说明。
+  const firstBodyIndex = paragraphs.findIndex((paragraph, index) => !isHeadingOnlyParagraph(paragraph, index));
   if (kept.length < paragraphs.length) {
     while (kept.length > 0) {
       const last = kept.length - 1;
-      if (!isDroppableHeading(kept[last], firstBodyIndex === -1 || last < firstBodyIndex)) break;
+      if (firstBodyIndex >= 0 && last >= firstBodyIndex && !isDroppableHeading(kept[last])) break;
       kept.pop();
     }
   }
@@ -214,9 +199,14 @@ export function softLimitChannelReply(text: string, limit: number): string {
         ? (paragraphs.slice(1).find((paragraph) => !isMarkdownHeading(paragraph.trim())) ?? paragraphs[1])
         : undefined;
     if (body) {
-      const remaining = limit - replyWidth(paragraphs[0]) - 1;   // 1 = `\n\n` 分隔符的显示宽度
-      const lead = remaining > 0 ? bodyLeadWithin(body, remaining) : '';
-      if (lead) return `${paragraphs[0]}\n\n${lead}\n\n${note}`;
+      let heading = paragraphs[0];
+      let lead = bodyLeadWithin(body, limit - replyWidth(heading) - 1);
+      if (!lead || /^(?:[-*+]|\d+[.)]?)$/.test(lead)) {
+        // 标题挤掉正文或只剩列表编号时，最多给标题一半宽度，保留成对的加粗标记。
+        heading = bodyLeadWithin(heading, limit / 2);
+        lead = bodyLeadWithin(body, limit - replyWidth(heading) - 1);
+      }
+      if (heading && lead) return `${heading}\n\n${lead}\n\n${note}`;
     }
     const head = sliceToWidth(paragraphs[0], limit);
     const cut = lastSentenceEnd(head);

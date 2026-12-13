@@ -94,7 +94,6 @@ type LangfuseSpanFacade = { endSpan(spanId: string, output?: unknown, level?: 'D
 export class MessageProcessor {
   /** 2a: 防呆/重试计数自持状态（原 RuntimeContext 字段，ADR-038 批2a 下沉） */
   private readonly guardState = {
-    recentToolFingerprints: [] as string[],
     recentToolNames: [] as string[],
     stagnationWarningEmitted: false,
     searchSpamWarningEmitted: false,
@@ -983,7 +982,7 @@ export class MessageProcessor {
 
     if (fingerprints.length > 0) {
       noteStagnationFingerprint(this.ctx.sessionId, fingerprints[fingerprints.length - 1]);
-      const detection = detectStepStagnation(this.guardState.recentToolFingerprints, toolCalls, fingerprints);
+      const detection = detectStepStagnation(this.ctx.control.recentToolFingerprints, toolCalls, fingerprints);
       if (detection.detected && !this.guardState.stagnationWarningEmitted) {
         logger.warn(
           `[Stagnation] detected ${detection.matchCount}× repeat of fingerprint ${detection.sameFingerprint} — injecting hint to model`,

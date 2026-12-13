@@ -2132,24 +2132,6 @@
       "status": "todo"
     },
     {
-      "file": "src/renderer/components/features/chat/DoomLoopHandbackBar.tsx",
-      "symbol": "DoomLoopHandbackBar",
-      "literal": "'停止这次运行'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/DoomLoopHandbackBar.tsx",
-      "symbol": "DoomLoopHandbackBar",
-      "literal": "'同一操作反复出现。换个方法，还是停止这次运行？'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/DoomLoopHandbackBar.tsx",
-      "symbol": "DoomLoopHandbackBar",
-      "literal": "'换个方法试试'",
-      "status": "todo"
-    },
-    {
       "file": "src/renderer/components/features/chat/ExpandableContent.tsx",
       "symbol": "ExpandableContent",
       "literal": "展开更多 (共 ",
@@ -2941,32 +2923,8 @@
     },
     {
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'billing-gate-skip'",
-      "literal": "'计费跳过'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'capability-vision'",
-      "literal": "'视觉能力'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'default-model'",
-      "literal": "'默认模型'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "'disabled-by-model'",
       "literal": "'模型不支持'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'fallback-availability'",
-      "literal": "'可用性降级'",
       "status": "todo"
     },
     {
@@ -3008,12 +2966,6 @@
     },
     {
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'role-tier'",
-      "literal": "'角色档位'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "'runtime-checked'",
       "literal": "'执行前复核'",
       "status": "todo"
@@ -3022,36 +2974,6 @@
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "'save-cost'",
       "literal": "'按量省成本'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'simple-task-free'",
-      "literal": "'简单任务'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'strategy-deep'",
-      "literal": "'深度策略'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'strategy-fast'",
-      "literal": "'快速策略'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'strategy-main'",
-      "literal": "'主任务策略'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'strategy-vision'",
-      "literal": "'视觉策略'",
       "status": "todo"
     },
     {
@@ -3070,12 +2992,6 @@
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "'user-locked'",
       "literal": "'用户锁定'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "'user-selected'",
-      "literal": "'用户选择'",
       "status": "todo"
     },
     {

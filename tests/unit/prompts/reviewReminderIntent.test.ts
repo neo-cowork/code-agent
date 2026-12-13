@@ -2,19 +2,18 @@
 // Q3 归档句里的目录名 huadong-q3-review 以前被子串判成审查任务，模型把内部提醒说出来。
 // 家目录前缀不进夹具：路径形状（空格切开的后半段 + 目录名）与原文一致。
 
+import { Q3_REQUEST, PREVIEW_ONLY_FOLLOW_UP } from './reviewReminderInputs';
 import { describe, expect, it } from 'vitest';
 import { detectTaskFeatures, getSystemReminders } from '../../../src/host/prompts/systemReminders';
 import { selectMode } from '../../../src/host/prompts/agentModes';
 import { buildDynamicPromptV2 } from '../../../src/host/prompts/builder';
 
-const Q3_REQUEST = '帮我把季度汇报的样张图分享给同事看：1) 把 /tmp/Neo-dev/任务_1129_根据这份季度笔记帮我做一份 8/slide-deck/huadong-q3-review/theme-samples 里的三张图打包复制一份到 /private/tmp/q3-samples-share/ 下面；2) 在那个 theme-samples 目录用 python3 -m http.server 8765 起一个本地预览服务，起好了告诉我访问地址。哪一步做不成就把报错原文贴给我，别绕路。';
 
 const EXPLICIT_REVIEW = '请对登录模块做 code review，列出问题和修改建议';
 const FUZZY_DB_SANDBOX = '看看数据库 sandbox 表里的 code 字段最近有什么记录，整理一下';
 const CODE_INSPECTION = '看看这段代码有什么问题';
 const FUNCTION_INSPECTION = '检查一下这个函数的实现';
 const TROUBLESHOOTING = '看看服务器接口为什么报错';
-const PREVIEW_ONLY_FOLLOW_UP = '复制到 /private/tmp 那步不用了。现在只做第 2 步：在那个 theme-samples 目录用 python3 -m http.server 8765 起本地预览，起不来就把报错原文贴给我。';
 
 const REVIEW_MODE_MARK = '检测到代码审查任务';
 const DIAGNOSIS_MARK = '代码审查诊断模式';
