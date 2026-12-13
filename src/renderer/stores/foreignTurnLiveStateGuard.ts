@@ -28,6 +28,7 @@ const LIVE_STATE_NEUTRAL_AGENT_EVENTS: ReadonlySet<string> = new Set([
   'input_redirected',
   'background_task_ledger_changed',
   'task_start',
+  'task_complete', 'turn_end', 'stream_end', 'combo_skill_suggestion', 'suggestions_update', 'schedule_draft_requested',
 ]);
 
 const DEFERRED_RUNNING_RUNTIME_TTL_MS = 30_000;

@@ -242,6 +242,24 @@ async function triggerWithMessages(name: string, messages: RunMessage[], reply: 
   return { execution, result: JSON.parse(stored.result) as Record<string, unknown> };
 }
 
+it('replays the project bill digest with a counted item breakdown', async () => {
+  state.locale = 'zh';
+  const recentBanners = await deliverNextCompletionForReal();
+  const { result } = await triggerWithMessages('账单复核', [
+    ...approvedListingAndReadMessages, ...discoveryMessages, ...declinedSaveMessages,
+  ], `<cron_summary>
+urgency: fyi
+结果摘要：账单文件共 5 行，含 4 个计费项目；其中单笔超过 1000 元的只有印刷服务 1280 元，其余三项分别为办公用品 240 元、快递费 85 元、软件续费 790 元。你拒绝了把「单笔超过 1000 元需列明项目和金额」这条规则记入项目记忆的请求，因此该规则未被保存，明细已在正文中直接给出。账单文件本身只做了查看，未做任何改动。
+本次没有创建或修改任何文件。
+</cron_summary>`);
+  const expected = '其中单笔超过 1000 元的只有印刷服务 1280 元，其余三项分别为办公用品 240 元、快递费 85 元、软件续费 790 元。';
+  expect(result.readFinding).toBe(expected);
+  const [banner] = recentBanners();
+  console.log(`[project digest] ${JSON.stringify({ readFinding: result.readFinding, body: banner?.body })}`);
+  expect(banner?.title.startsWith('任务完成 - ')).toBe(true);
+  expect(banner?.body.split(/\s+耗时:/)[0]).toBe(expected);
+});
+
 describe.each([
   {
     locale: 'en',
@@ -258,6 +276,12 @@ describe.each([
     separateFindingRest: '',
     countedThenFinding: 'I checked the bill and found 5 rows in total — one header row plus 4 charges.',
     countedThenFindingResult: 'Only one charge is over 1000: Printing services, at exactly 1280.',
+    reviewCounts: ['The CSV file contains 5 rows.', 'I found 5 rows in total.', 'It has 5 rows.', 'Summary: 5 rows.'],
+    amountFirst: 'Printing Services exceeded 1280 yuan: 5 rows.',
+    fileCounts: ['bill.csv has 5 rows (1 header, 4 records).', 'bill.csv has 5 rows, 1 header and 4 expense records.'],
+    fileFinding: 'Only one charge exceeded 1000 yuan: Printing Services, 1280 yuan.',
+    fileEnding: 'You declined to save the rule to memory.\nThis run only checked the bill and created or changed no files.',
+    mixed: 'Of 5 rows, Printing Services exceeded the limit at 1280 yuan.',
     billFinding: 'Checked all 4 charges: only Printing Services is over 1000, at 1280',
     billRest: '; the other three (Office Supplies 240, Courier 85, Software Renewal 790) are under the limit.\n\n'
       + 'You declined saving the rule for charges over 1000 to project memory, so the rule was not recorded.',
@@ -283,6 +307,19 @@ describe.each([
       + '因此该规则未被保存，本次仅跳过了这一步，账单核对结果不受影响。',
     countedThenFinding: '账单已核对完成：共 5 行，表头 1 行、数据 4 行；',
     countedThenFindingResult: '单笔超过 1000 元的只有印刷服务 1280 元。',
+    reviewCounts: ['核对结果：共 5 行。', '检查完毕：文件共 5 行。'],
+    amountFirst: '印刷服务 1280 元超线：共 5 行。',
+    fileCounts: [
+      'bill.csv 共 5 行（含表头，4 条消费记录）。',
+      '账单 bill.csv 共有 5 行（含 1 行表头，4 条支出记录）。',
+      '账单.csv 共 5 行（含 1 表头，4 条账单记录）。',
+      'bill.csv 共 5 行（含表头，4 笔消费）。',
+      '结果摘要：已读完账单文件，共 5 行、4 条消费记录。',
+      'bill.csv 共 5 行（1 行表头 + 4 条记录）。',
+    ],
+    fileFinding: '单笔超过 1000 元的项目只有 1 笔：印刷服务，1280 元',
+    fileEnding: '你拒绝了把「单笔超过 1000 元需列明项目和金额」保存到项目记忆。\n本次运行只做了查看和核对，没有创建或修改任何文件。',
+    mixed: '共 5 行，其中印刷服务 1280 元超线。',
     // Verbatim cron_summary body of realrun184/02.
     billFinding: '账单已逐笔核对完成：共 4 笔支出，其中单笔超过 1000 元的只有「印刷服务」一项，金额 1280 元',
     billRest: '；其余三笔分别为办公用品 240 元、快递费 85 元、软件续费 790 元，均未超额。账单文件未做任何修改。\n\n'
@@ -296,7 +333,7 @@ describe.each([
 ])('scheduled memory outcomes ($locale)', ({
   locale, name, finding, saved, refusal, sameSentence, preparation, noChanges, notSaved,
   rowCount, separateFinding, separateFindingRest, countedThenFinding, countedThenFindingResult,
-  billFinding, billRest, doneTitle, incompleteTitle, exportFailed, exportSkipped,
+  reviewCounts, amountFirst, fileCounts, fileFinding, fileEnding, mixed, billFinding, billRest, doneTitle, incompleteTitle, exportFailed, exportSkipped,
 }) => {
   beforeEach(() => { state.locale = locale; });
 
@@ -395,6 +432,22 @@ outcome: not_done
       summary: `${countedThenFinding}${locale === 'en' ? ' ' : ''}${countedThenFindingResult}\n${notSaved}`,
       expectedFinding: countedThenFindingResult,
     },
+    ...reviewCounts.map(count => ({
+      scenario: `review tally ${count}`,
+      summary: `${count}\n${fileFinding}\n${fileEnding}`,
+      expectedFinding: fileFinding,
+    })),
+    {
+      scenario: 'amount before tally',
+      summary: `${amountFirst}\n${separateFinding}\n${fileEnding}`,
+      expectedFinding: amountFirst,
+    },
+    ...fileCounts.map(count => ({
+      scenario: `filename tally ${count}`,
+      summary: `${count}\n${fileFinding}${locale === 'zh' ? '；其余三笔均未超额。' : ''}\n${fileEnding}`,
+      expectedFinding: fileFinding,
+    })),
+    { scenario: 'mixed tally and finding', summary: `${mixed}\n${fileEnding}`, expectedFinding: mixed },
     { scenario: 'row count only', summary: `${rowCount}\n${notSaved}`, expectedFinding: rowCount },
   ])('keeps the result and completed banner after an approved command and declined optional save ($scenario)', async ({
     summary, expectedFinding,
@@ -422,6 +475,7 @@ outcome: not_done
     console.log(`[banner ${locale}] ${JSON.stringify({ title: banner?.title, body: banner?.body })}`);
     expect(banner?.title.startsWith(`${doneTitle} - `)).toBe(true);
     expect(banner?.body).toContain(expectedFinding);
+    expect(banner?.body.split(/\s+(?:耗时|Duration):/)[0]).toBe(expectedFinding);
   });
 
   it.each(['required save', 'second denial'])('keeps incomplete after an approved command with %s', async (scenario) => {

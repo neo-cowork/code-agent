@@ -32,10 +32,11 @@ interface InputAddSubmenuProps {
   footerActions: FooterAction[];
   /** 面板宽度（CSS length）：右探 flyout 固定 300px；overlay 由父级传 min(...) */
   panelWidth?: string;
+  maxHeight?: number;
 }
 
 /** 输入框「+」菜单的能力二级面板，供专家、技能和连接器共用。 */
-export const InputAddSubmenu: React.FC<InputAddSubmenuProps> = ({ scope, items, onSelect, onDismiss, footerActions, panelWidth = '300px' }) => {
+export const InputAddSubmenu: React.FC<InputAddSubmenuProps> = ({ scope, items, onSelect, onDismiss, footerActions, maxHeight, panelWidth = '300px' }) => {
   const { t } = useI18n();
   const [keyword, setKeyword] = useState('');
   const [prefs, setPrefs] = useState<InputAddSubmenuPrefs>(() => readInputAddSubmenuPrefs(scope));
@@ -103,8 +104,8 @@ export const InputAddSubmenu: React.FC<InputAddSubmenuProps> = ({ scope, items, 
   return (
     <div
       onKeyDown={handleKeyDown}
-      className="overflow-hidden rounded-lg border border-zinc-700 bg-zinc-800 shadow-md dark:shadow-2xl"
-      style={{ width: panelWidth }}
+      className={`overflow-hidden rounded-lg border border-zinc-700 bg-zinc-800 shadow-md dark:shadow-2xl ${maxHeight === undefined ? '' : 'flex flex-col'}`}
+      style={{ width: panelWidth, maxHeight }}
     >
       <label className="flex items-center gap-2 border-b border-zinc-700/60 px-3 py-2 text-zinc-500">
         <Search className="h-3.5 w-3.5 shrink-0" />
