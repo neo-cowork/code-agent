@@ -600,7 +600,8 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     ['click', 'object', 'Preview weekly report', '#preview-report', undefined],
     ['type', 'string', 'Report title', '#report-title', 'Weekly report for December 10'],
     ['type', 'object', 'Report title', '#report-title', 'Weekly report for December 10'],
-  ] as const)('renders the snapshot label for a grant-marked %s with a %s reference', async (action, shape, name, selector, value) => {
+    ['type', 'object', 'Payment instructions', '#payment', 'Payment note\nref: INV-2048\nPlease send a receipt'],
+  ] as const)('renders the snapshot label for a grant-marked %s with reference type %s ($2)', async (action, shape, name, selector, value) => {
     const targetRef: BrowserTargetRef = {
       refId: 'tref_weekly_report_snapshot_1', snapshotId: 'weekly_report_snapshot',
       source: 'dom', tabId: 'weekly-report', name, selector,
@@ -609,7 +610,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     const input = shape === 'string' ? targetRef.refId : { ...targetRef, name: 'Unverified name', selector: '#unverified' };
     const browser = browserPool.acquire('primary');
     const resolve = vi.spyOn(browser, 'resolveTargetRef').mockResolvedValue({ targetRef });
-    const origin = `executor:Browser ${action} targetRef ${shape}`;
+    const origin = `executor:Browser ${action} targetRef ${shape} ${name}`;
     try {
       await askThroughExecutor('Browser', {
         action, targetRef: input, tabId: targetRef.tabId, engine: 'managed', ...(value ? { text: value } : {}),
@@ -629,6 +630,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       const targetLabel = language === 'zh' ? '目标元素' : 'Target';
       expect(text).toContain(language === 'zh' ? '操作网页' : 'Operate on a web page');
       expect(text).toContain(`${targetLabel}${name}`);
+      expect(screen.getAllByText(targetLabel, { exact: true })).toHaveLength(1);
       if (value) expect(text).toContain(`${language === 'zh' ? '内容' : 'Text'}${value}`);
       expect(text).not.toMatch(/\b[a-z]+(?:_[a-z]+)+\b|tref_|targetRef|tabId|engine|selector:|Unverified|无法确认当前网站|could not be confirmed|本次对话允许|for this session/iu);
       process.stdout.write(`${origin} ${language}: ${text}\n`);

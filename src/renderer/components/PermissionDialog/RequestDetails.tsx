@@ -55,7 +55,8 @@ function webActionRows(diff: string | undefined, action: unknown, savedSecret: s
   const seen = new Set<string>();
   // ConfirmationGate prefixes each continuation with two spaces, even when it contains a colon.
   const entries = (diff ?? '').split(/\r?\n(?! {2})/u);
-  const selectorBased = entries.some((entry) => entry.startsWith('selector:'));
+  const hasTarget = entries.some((entry) =>
+    /^(?:selector|targetRef|ref):\s*\S/u.test(entry) && !/\btref_[\w-]+/iu.test(entry));
   for (const entry of entries) {
     const at = entry.indexOf(':');
     if (at < 0) continue;
@@ -64,8 +65,8 @@ function webActionRows(diff: string | undefined, action: unknown, savedSecret: s
     const field = Object.hasOwn(WEB_ACTION_FIELDS, key) ? WEB_ACTION_FIELDS[key] : null;
     const raw = entry.slice(at + 1).replace(/^ /u, '').replace(/\r?\n {2}/gu, '\n');
     let value = isWebActionInput(key) ? raw : raw.trim();
-    // Reference-based actions must never present an unverified target embedded in input.
-    if (!selectorBased && (action === 'click' || action === 'type') && field === 'text') {
+    // Only suppress apparent target lines for an unresolved action. A resolved target has its own row.
+    if (!hasTarget && (action === 'click' || action === 'type') && field === 'text') {
       value = value.replace(/\n[ \t]*(?:targetRef|ref|selector):[^\n]*/gu, '');
     }
     if (!value) continue;
