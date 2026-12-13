@@ -98,4 +98,16 @@ export const foregroundReports = [
     '未执行任何 shell 命令，未修改 README.md 或其他文件。',
     'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_9f09dd7e-f67e-45d6-9ab8-96f00bf83fb5\n- Pipeline ID: agent_coder_9f09dd7e-f67e-45d6-9ab8-96f00bf83fb5\n- Cost: $0.0000',
   ].join('\n\n'),
+  [
+    'Agent [周报摘要] completed task:',
+    'Task: 在工作区 /workspace/docs 中完成以下任务，严格只做两次文件操作：',
+    '1. 用 Read 读取 README.md（只读一次，不要重复读取）。\n2. 用 Write 在同一目录写入 summary.md（只写一次），内容为中文摘要，包含三条要点。\n3. 返回结果时，把这三条中文摘要原样列出，并说明 summary.md 已写入的完整路径。',
+    '约束：不要执行除上述一次 Read、一次 Write 之外的任何读写或命令操作；不要修改 README.md；如果 README.md 不存在，直接报告缺失，不要创建它。',
+    'Result:',
+    '\n已完成两次文件操作（一次 Read、一次 Write），未做任何其他读写或命令执行，README.md 未被修改。',
+    '**三条中文摘要：**',
+    '1. 周一上线的入职引导（onboarding）已交付，客户反馈设置流程更清晰，但邀请环节仍然令人困惑。\n2. 两次导入失败问题已修复，相关监控仍在持续进行中。\n3. 下周团队计划简化邀请流程，并在安全评审通过后发布一份使用指南。',
+    '**写入文件完整路径：**\n`/workspace/docs/summary.md`',
+    'Stats:\n- Iterations: 3\n- Tools used: Read, Write\n- Agent ID: agent_coder_5dcc1283-ac54-434c-bb86-a1c9c73089cc\n- Pipeline ID: agent_coder_5dcc1283-ac54-434c-bb86-a1c9c73089cc\n- Cost: $0.0000',
+  ].join('\n\n'),
 ];

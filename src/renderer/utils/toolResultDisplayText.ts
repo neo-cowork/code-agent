@@ -107,21 +107,17 @@ function plainReportLine(line: string): string {
 // Only a complete read/write pair at the start of a structured report is
 // bookkeeping. A warning or explanation after the counts makes it substantive.
 function isCompletionPreamble(line: string): boolean {
-  const frame = /^已完成[，,:：「]\s*(?:全程)?(?:仅|只)?/.exec(line);
-  if (!frame) return false;
-  const [read, write, ...constraints] = line.slice(frame[0].length)
-    .replace(/(?:」[:：]?|。)$/, '').split(/[，、,]/).map(part => part.trim());
-  if (!read || !write) return false;
-  // Validate each complete clause, including optional filenames, rather than
-  // assuming a particular word order for the tool name and count.
-  const counted = (part: string, verb: RegExp) => {
-    const words = part.replace(/[`"']?[\w./-]+\.\w+[`"']?/g, '').replace(/\s+/g, '');
-    const count = /（[一1]次）|[一1]次/;
-    return count.test(words) && verb.test(words.replace(count, ''));
-  };
-  return counted(read, /^(?:仅|只)?(?:读取?|Read)了?$/i)
-    && counted(write, /^(?:并且?|然后|再)?(?:仅|只)?(?:写入?|Write)了?$/i)
-    && constraints.every(isExecutionConstraint);
+  if (!/^已完成/.test(line)) return false;
+  // Word order varies (filename first, count first, or count in parentheses).
+  // Require both operations and two counts, then reject any unknown prose.
+  const operations = line.slice(3)
+    .replace(/[`"']?[\w/-]+(?:\.[\w-]+)+[`"']?/g, '')
+    .replace(/[\s，、,:：（）「」。()]/g, '');
+  if (!/(?:读取?|Read)/i.test(operations) || !/(?:写入?|Write)/i.test(operations)) return false;
+  if (operations.match(/[一1]次/g)?.length !== 2) return false;
+  return operations
+    .replace(/未(?:被?(?:修改|改动)(?:其他文件)?|做任何其他读写或命令执行|(?:运行|执行)任何shell命令|创建其他文件)/gi, '')
+    .replace(/(?:[两二2]次文件操作|全程|仅|只|各|调用|并且?|然后|再|和|了|[一1]次|读取?|写入?|Read|Write)/gi, '') === '';
 }
 
 function stripFileReceipt(line: string): string {
