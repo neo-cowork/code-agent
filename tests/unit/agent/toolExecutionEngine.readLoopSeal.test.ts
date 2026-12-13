@@ -202,6 +202,9 @@ describe('ToolExecutionEngine read-loop seal (FB-253)', () => {
       metadata: expect.objectContaining({ readLoopSeal: true, hardLimitPreflight: true }),
     });
     expect(read15.error).toContain('立刻交付');
+    expect(read15.error).toContain('已读部分小计');
+    expect(read15.error).toContain('否则直接回复');
+    expect(read15.error).not.toMatch(/Write|Edit|Bash|Grep/);
     expect(ctx.control.readLoopSealActive).toBe(true);
     expect(ctx.control.forceFinalResponseReason).toBeUndefined();
     expect(injectSystemMessage).toHaveBeenCalledWith(
