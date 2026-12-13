@@ -285,7 +285,8 @@ export const useSessionLifecycleEffects = ({
               }
             }
           }
-          if (eventSessionId) {
+          if (eventSessionId && (event.type === 'agent_cancelled'
+            || useAppStore.getState().sessionTaskProgress[eventSessionId]?.phase !== 'failed')) {
             setSessionTaskProgress(eventSessionId, null);
           }
           refreshContextHealth();
