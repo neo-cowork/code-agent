@@ -28,6 +28,7 @@ import {
 interface WorkbenchCapabilitySheetLiteProps {
   isOpen: boolean;
   capability: WorkbenchCapabilityRegistryItem | null;
+  displayName?: string;
   historyItem?: WorkbenchHistoryItem | null;
   blockedReason?: BlockedCapabilityReason | null;
   runningActionKey: string | null;
@@ -176,6 +177,7 @@ function Section({
 export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLiteProps> = ({
   isOpen,
   capability,
+  displayName,
   historyItem,
   blockedReason,
   runningActionKey,
@@ -194,9 +196,9 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   const recovery = capability.kind === 'connector' && !capability.connected
     ? getConnectorDeniedRecovery(capability, t)
     : undefined;
-  const title = capability.kind === 'mcp' && capability.label === capability.id
+  const title = displayName ?? (capability.kind === 'mcp' && capability.label === capability.id
     ? getRegisteredServiceName(capability.id, [], t.settings.mcp.grid.registeredServiceNames)
-    : capability.label;
+    : capability.label);
   const copy = t.connectorRecovery;
   const status = recovery
     ? { label: copy.denied, colorClass: 'text-badge-danger' }

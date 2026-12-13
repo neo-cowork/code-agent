@@ -798,7 +798,7 @@ export const MCPSettings: React.FC = () => {
                         key={server.id}
                         data-testid={`mcp-diagnostic-row-${server.id}`}
                         className="bg-zinc-900/40 hover:bg-zinc-800/60"
-                        title={getWorkbenchCapabilityTitle(server, { locale: language })}
+                        title={getWorkbenchCapabilityTitle({ ...server, label: getCardDisplayName(server) }, { locale: language })}
                       >
                         <td className="px-3 py-3 align-middle">
                           <div className="flex min-w-0 items-center gap-3">
@@ -811,7 +811,6 @@ export const MCPSettings: React.FC = () => {
                             {getStatusIcon(statusState)}
                             <div className="min-w-0">
                               <div className="truncate text-sm font-medium text-zinc-200">{getCardDisplayName(server)}</div>
-                              <div className="mt-0.5 truncate text-[11px] text-zinc-500">{server.id}</div>
                             </div>
                           </div>
                         </td>
@@ -885,15 +884,15 @@ export const MCPSettings: React.FC = () => {
                               <Toggle
                                 checked={server.enabled}
                                 onChange={(enabled) => handleToggleServer(server.id, enabled)}
-                                aria-label={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${server.label}`}
-                                title={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${server.label}`}
+                                aria-label={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${getCardDisplayName(server)}`}
+                                title={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${getCardDisplayName(server)}`}
                               />
                             )}
                             <McpEnableFeedback state={connected ? undefined : serverInstallStates[server.id]} oauth={isOAuthServer}
                               onCancel={() => void handleCancelServerInstall(server.id)}
                               onRetry={() => void handleToggleServer(server.id, true)} />
                             <WorkbenchCapabilityDetailButton
-                              label={server.label}
+                              label={getCardDisplayName(server)}
                               onClick={() => openCapabilitySheet(server)}
                             />
                           </div>
@@ -969,6 +968,7 @@ export const MCPSettings: React.FC = () => {
       <WorkbenchCapabilitySheetLite
         isOpen={Boolean(activeSheetCapability)}
         capability={activeSheetCapability}
+        displayName={activeSheetTarget?.cardDisplayName}
         historyItem={activeSheetHistory}
         runningActionKey={runningActionKey}
         actionError={activeSheetCapability ? actionErrors[activeSheetCapability.key] : null}
