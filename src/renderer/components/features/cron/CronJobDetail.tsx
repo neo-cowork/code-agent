@@ -106,6 +106,14 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
     [executions, selectedId, revealLatestRun]
   );
 
+  // The templates and job settings can put the requested run below the fold.
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (notificationSessionId && notifiedExecution?.id && selectedExecutionId === null) {
+      historyHeading.current?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [notificationSessionId, notifiedExecution?.id, selectedExecutionId]);
+
   if (!job) {
     return (
       <div className="flex h-full items-center justify-center bg-zinc-900/40">
@@ -353,7 +361,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
       <div className="min-h-[200px] p-5">
         <div className="mb-3 flex items-center gap-2">
           <Activity className="h-4 w-4 text-badge-info" />
-          <h4 className="text-sm font-medium text-zinc-100">{cc.historyTitle}</h4>
+          <h4 ref={historyHeading} className="text-sm font-medium text-zinc-100">{cc.historyTitle}</h4>
         </div>
         {executions.length === 0 ? (
           <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 px-6 py-8 text-center text-sm text-zinc-500">
