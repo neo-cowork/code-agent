@@ -140,7 +140,7 @@ function missingResourceName(raw: string): string | undefined {
   const line = raw.split('\n').find(item => /ENOENT|no such file|not found/i.test(item));
   if (!line) return;
   const target = line.match(/["'`“]([^"'`”]+)["'`”]/)?.[1]
-    ?? line.match(/(?:^|\s)(\S*[/\\][^\s]+)/)?.[1];
+    ?? line.match(/(?:^|\s)(\S*[/\\][^\s]+)/)?.[1]?.replace(/[.,;:!?。；，：]+$/, '');
   const name = target?.split(/[?#]/)[0].replace(/[/\\]+$/, '').split(/[/\\]/).pop()?.trim();
   if (name && name.length <= MAX_DISPLAY_LENGTH && !/[<>:*|]/.test(name) && !/^\.+$/.test(name)) return name;
 }

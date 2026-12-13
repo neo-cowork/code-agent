@@ -98,7 +98,11 @@ describe('failed background row: category reason + matching next step', () => {
       const row = renderRow(failedTask(raw, language), language);
       expect(screen.getByTestId('task-record-next-step').textContent)
         .toBe(t.backgroundPanel.failureNextStepLine.replace('{step}', t.backgroundPanel.failureNextStep[category]));
-      if (!(language === 'zh' && raw === FB_2930)) {
+      if (category === 'resource') {
+        expect(row.textContent).toContain(t.backgroundPanel.missingResource.replace('{name}', 'quote-b.xlsx'));
+      } else if (category === 'tool') {
+        expect(row.textContent).toContain(language === 'zh' ? '文件转换失败' : 'File conversion failed');
+      } else if (!(language === 'zh' && raw === FB_2930)) {
         expect(row.textContent).toContain(t.taskPanel.taskBlockedReason[category]);
       }
       cleanup();

@@ -84,7 +84,8 @@ describe('failed background panel row: category reason + matching next step', ()
     const row = renderFailedRow(raw, language);
     const expected = category === 'resource' ? t.backgroundPanel.missingResource.replace('{name}', 'quote-b.xlsx')
       : category === 'unknown' ? t.taskPanel.taskBlockedReason.unknown + (language === 'zh' ? '。' : '. ') + t.backgroundPanel.unknownDetail
-        : t.taskPanel.taskBlockedReason[category];
+        : category === 'tool' ? (language === 'zh' ? '文件转换失败' : 'File conversion failed')
+          : t.taskPanel.taskBlockedReason[category];
     expect(itemLine()).toBe(expected);
     const settings = category === 'model' || category === 'rate_limit';
     expect(screen.getByTestId('background-session-next-step').textContent)
@@ -167,13 +168,26 @@ describe('failed background panel row: collapsed state hides the raw error, the 
 });
 
 describe('rows outside the failed free-text branch stay as they were', () => {
-  it('stable codes and empty failures get no next step or toggle', () => {
-    for (const message of [RUN_ERROR_CODE_MAX_ITERATIONS, BACKGROUND_TASK_DELETE_INCOMPLETE, undefined]) {
-      renderFailedRow(message, 'zh', message === BACKGROUND_TASK_DELETE_INCOMPLETE ? { leftoverPaths: ['/tmp/exports/a.csv'] } : {});
-      expect(screen.queryByTestId('background-session-next-step')).toBeNull();
-      expect(screen.queryByTestId('background-session-raw-error-toggle')).toBeNull();
-      cleanup();
-    }
+  it('delete recovery stays separate and never exposes the stable code', () => {
+    renderFailedRow(BACKGROUND_TASK_DELETE_INCOMPLETE, 'zh', { leftoverPaths: ['/tmp/exports/a.csv'] });
+    expect(screen.queryByTestId('background-session-next-step')).toBeNull();
+    expect(screen.queryByTestId('background-session-raw-error-toggle')).toBeNull();
+    expect(screen.getByTestId('delete-incomplete-actions')).toBeTruthy();
+  });
+
+  it.each([RUN_ERROR_CODE_MAX_ITERATIONS, undefined])('sends one retry for terminal failure %s', message => {
+    useSessionStore.setState({ currentSessionId: 's1', messages: [] });
+    const send = vi.fn();
+    useMessageActionStore.getState().register(send, () => []);
+    renderFailedRow(message, 'en', { startedAt: 200 });
+    expect(screen.queryByTestId('background-session-raw-error-toggle')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try another way' })).toBeTruthy();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    fireEvent.click(retry);
+    expect(retry.hasAttribute('disabled')).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith('Please redo the task that just failed: Compare two quotes',
+      { clientMessageId: expect.stringMatching(/^background-retry-s1-200-/) });
   });
 
   it('completed rows show the message unchanged, running rows show the timer', () => {
@@ -243,4 +257,16 @@ it('recovers the missing file from the matching delegation and sends a clean alt
   fireEvent.click(screen.getByRole('button', { name: 'Try another way' }));
   expect(send).toHaveBeenCalledWith('Last time it got stuck at: Could not find the file or page “wed.md”. Please find another way to finish: Compare two quotes',
     { clientMessageId: expect.stringMatching(/^background-retry-s1-10-/) });
+});
+
+it('names the matching delegated operation without exposing the command or id', async () => {
+  vi.stubGlobal('domainAPI', { invoke: vi.fn().mockResolvedValue({ success: true, data: [
+    { role: 'user', timestamp: 11, metadata: { relayedInput: { source: 'delegated-task', taskId: 'daily' } } },
+    { role: 'assistant', timestamp: 12, toolCalls: [{ id: 'other', name: 'Read' }, { id: 'save', name: 'Write' }] },
+    { role: 'tool', timestamp: 13, toolResults: [{ toolCallId: 'save', success: false, error: 'ExecError: exit code 2 /notes/private' }] },
+    { role: 'system', timestamp: 14, metadata: { backgroundTaskResult: { status: 'failed', taskId: 'daily', summary: 'Stopped' } } },
+  ] }) });
+  const row = renderFailedRow(languages.zh.backgroundPanel.helperNotDone.failed, 'zh', { startedAt: 10 });
+  await waitFor(() => expect(itemLine()).toContain('写入文件'));
+  expect(row.textContent).not.toMatch(/Write|ExecError|exit code|private/);
 });

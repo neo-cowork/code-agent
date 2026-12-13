@@ -26,7 +26,8 @@ import { deleteIncompleteFileNames } from '../../../utils/agentFailureCopy';
 import { resolveBackgroundTerminalKey } from '../../../utils/terminalWord';
 import { IconButton } from '../../primitives';
 import { Button } from '../../primitives/Button';
-import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
+import { backgroundFailureReason } from '../../../utils/backgroundFailureReason';
+import type { Translations } from '../../../i18n';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { BackgroundFailureActions } from './BackgroundFailureActions';
@@ -38,10 +39,6 @@ interface BackgroundTaskLineLabels {
   maxIterations: string;
   deleteIncomplete: (folder: BackgroundSessionInfo['deletePrivacyFolder']) => string;
   /** 失败原因被清洗掉时按类别兜底的一句话（与任务面板同一组文案） */
-  missingResource: string;
-  unknownDetail: string;
-  serviceTitle: string;
-  serviceSuggestion: string;
   blockedReason: Record<TaskBlockedCategory, string>;
 }
 
@@ -62,6 +59,8 @@ function resolveBackgroundTaskStatusLine(
   labels: BackgroundTaskLineLabels,
   terminal: ReturnType<typeof resolveBackgroundTerminalKey>,
   language: 'zh' | 'en',
+  t: Translations,
+  toolName?: string,
 ): { isRunning: boolean; line: string; failure?: BackgroundFailureDetails } {
   if (!terminal) return { isRunning: true, line: '' };
   const isRunning = session.status === 'running' && terminal !== 'cancelled-by-user';
@@ -69,14 +68,14 @@ function resolveBackgroundTaskStatusLine(
   if (terminal === 'cancelled-by-user') return { isRunning, line: labels.words.stopped };
   const message = session.completionMessage;
   if (message === BACKGROUND_TASK_DELETE_INCOMPLETE) return { isRunning: false, line: labels.deleteIncomplete(session.deletePrivacyFolder) };
-  if (message === RUN_ERROR_CODE_MAX_ITERATIONS) return { isRunning: false, line: labels.maxIterations };
-  if (message && session.status === 'failed') {
-    const { reason, category, detail, resourceName, serviceStatus } = describeBackgroundFailure(message, language);
-    const separator = language === 'zh' ? '。' : '. ';
+  if (message === RUN_ERROR_CODE_MAX_ITERATIONS) {
+    return { isRunning: false, line: labels.maxIterations, failure: session.status === 'failed' ? { category: 'logic' } : undefined };
+  }
+  if (session.status === 'failed') {
+    if (!message?.trim()) return { isRunning: false, line: labels.words.failed, failure: { category: 'unknown' } };
+    const { reason, category, detail } = backgroundFailureReason(message, language, t, toolName);
     let line = reason || labels.blockedReason[category];
-    if (resourceName) line = labels.missingResource.replace('{name}', () => resourceName);
-    else if (serviceStatus) line = labels.serviceTitle.replace('{status}', String(serviceStatus)) + separator + labels.serviceSuggestion;
-    else if (!reason && category === 'unknown' && detail) line += separator + labels.unknownDetail;
+    if (!reason && category === 'unknown' && detail) line += (language === 'zh' ? '。' : '. ') + t.backgroundPanel.unknownDetail;
     return { isRunning: false, line, failure: { category, detail } };
   }
   if (message) return { isRunning: false, line: message };
@@ -131,8 +130,8 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
   clearAria,
 }) => {
   const { t, language } = useI18n();
-  const completionMessage = useBackgroundFailureMessage(session);
-  const status = resolveBackgroundTaskStatusLine({ ...session, completionMessage }, labels, terminal, language);
+  const { message: completionMessage, toolName } = useBackgroundFailureMessage(session);
+  const status = resolveBackgroundTaskStatusLine({ ...session, completionMessage }, labels, terminal, language, t, toolName);
   const { failure } = status;
   const line = status.isRunning ? duration : status.line;
   const waitingForUser = terminal === 'waiting-user-action';
@@ -294,10 +293,6 @@ export const BackgroundSessionPanel: React.FC = () => {
     },
     maxIterations: t.backgroundPanel.maxIterationsLine,
     blockedReason: t.taskPanel.taskBlockedReason,
-    missingResource: t.backgroundPanel.missingResource,
-    unknownDetail: t.backgroundPanel.unknownDetail,
-    serviceTitle: t.agentError.categories.generic.serviceTitle,
-    serviceSuggestion: t.agentError.categories.generic.serviceSuggestion,
   };
 
   if (isMinimized) {

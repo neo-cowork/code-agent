@@ -40,7 +40,7 @@ describe('background failure details', () => {
     expect(describeBackgroundFailure(raw, 'zh').category).toBe('model');
   });
 
-  it.each(["ENOENT: no such file or directory, open '/notes/wed.md'", 'File "wed.md" not found', 'not found: C:\\notes\\wed.md', 'no such file /notes/wed.md', 'Page not found: https://example.com/notes/wed.md?q=1'])('extracts only wed.md from %s', raw => {
+  it.each(['cat: /notes/wed.md: No such file or directory', 'not found: /notes/wed.md.', "ENOENT: no such file or directory, open '/notes/wed.md'", 'File "wed.md" not found', 'not found: C:\\notes\\wed.md', 'no such file /notes/wed.md', 'Page not found: https://example.com/notes/wed.md?q=1'])('extracts only wed.md from %s', raw => {
     expect(describeBackgroundFailure(raw, 'en')).toEqual({ category: 'resource', resourceName: 'wed.md', reason: '', detail: raw });
   });
 });
