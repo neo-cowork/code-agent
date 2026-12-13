@@ -137,6 +137,45 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(r.executed).toHaveBeenCalledTimes(3);
   });
 
+  const sleep = { name: 'sleep_until', arguments: { until: 'PT2M', reason: 'Check the board' }, output: 'Parked', success: true };
+  const discover = { name: 'ToolSearch', arguments: { query: 'select:sleep_until' }, output: 'sleep_until', success: true };
+
+  it('ToolSearch after retry cannot send identical get_window_state to runTools', async () => {
+    const ledgerLook = { ...state, arguments: { include_screenshot: false, max_elements: 3, pid: 47455, window_id: 11362 } };
+    const r = await keepWatching(ledgerLook);
+    await r.sequence(discover);
+    expect(r.executed).toHaveBeenCalledTimes(4);
+    const attempt = await r.step(ledgerLook);
+    expect(r.executed).toHaveBeenCalledTimes(4);
+    expect(attempt.outcome).toBe('retry');
+    expect(r.onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('ToolSearch leaves screenshots blocked and preserves the first warning across discovery', async () => {
+    const r = await keepWatching();
+    await r.sequence(discover);
+    expect((await r.step(browser('screenshot'))).outcome).toBe('retry');
+    expect(r.control.forceFinalResponseReason).toBeUndefined();
+    await r.sequence({ ...discover, name: 'tool_search' });
+    expect((await r.step(read)).outcome).toBe('retry');
+    expect(r.executed).toHaveBeenCalledTimes(5);
+    expect(r.control.forceFinalResponseReason).toBe('observation_stall');
+  });
+
+  it('ToolSearch followed by a blocked screenshot still allows sleep_until to park', async () => {
+    const r = await keepWatching();
+    await r.sequence(discover);
+    expect((await r.step(browser('screenshot'))).outcome).toBe('retry');
+    expect((await r.step(sleep)).outcome).toBe('parked');
+    expect(r.executed).toHaveBeenCalledTimes(5);
+  });
+
+  it('Browser wait after ToolSearch releases the next look', async () => {
+    const r = await keepWatching();
+    await r.sequence(discover, browser('wait'), read);
+    expect(r.executed).toHaveBeenCalledTimes(6);
+  });
+
   it('blocks a different screenshot even alongside a wait', async () => {
     const r = await keepWatching();
     expect((await r.step(browser('wait'), browser('screenshot'))).outcome).toBe('retry');
@@ -152,7 +191,6 @@ describe('observation stall through runToolStepGuardRails', () => {
 
   it('yields the foreground run when keep-watching successfully parks sleep_until', async () => {
     const r = await keepWatching();
-    const sleep = { name: 'sleep_until', arguments: { until: 'PT2M', reason: 'Check the board' }, output: 'Parked', success: true };
     expect((await r.step(sleep)).outcome).toBe('parked');
     expect(r.executed).toHaveBeenCalledTimes(4);
     expect(r.control.forceFinalResponseReason).toBeUndefined();

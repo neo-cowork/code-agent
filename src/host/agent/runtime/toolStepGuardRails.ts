@@ -6,6 +6,7 @@
 // nudge 顺序不变：L1/L2 nudge 先于信号 nudge）。JevWarden 挂在末尾
 // （验收①：工具结果 recordResults 之后），开关关时 verdict 恒 none，零差异。
 
+import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { createLogger } from '../../services/infra/logger';
 import type { ContextInjectionSource } from '../../../shared/contract/contextView';
 import type { RuntimeContext } from './runtimeContext';
@@ -91,7 +92,11 @@ export async function runToolStepGuardRails<TToolAction>(
     logger.info('[ObservationStall] keep-watching: wake parked, yielding foreground run');
     return { outcome: 'parked', toolAction };
   }
-  if (stepResults.length !== args.toolCalls.length) {
+  // Loading a deferred wait tool is preparation. Preserve both the wait and any warning,
+  // even if discovery produced no result row. A real action in the step still counts.
+  if (observation.waitingForAction && args.toolCalls.every(call => resolveToolAlias(call.name) === 'ToolSearch')) {
+    logger.info('[ObservationStall] keep-watching: tool discovery, still waiting for action');
+  } else if (stepResults.length !== args.toolCalls.length) {
     observation.reset();
   } else if (observation.record(ctx, stepResults)) {
     logger.warn('[ObservationStall] third unchanged observation; sealing observations');
