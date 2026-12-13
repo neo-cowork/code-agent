@@ -106,7 +106,6 @@
     "src/renderer/utils/dateGrouping.ts": 5,
     "src/renderer/utils/htmlLocality.ts": 1,
     "src/renderer/utils/localBridgeToolResponse.ts": 1,
-    "src/renderer/utils/mcpRecovery.ts": 2,
     "src/renderer/utils/openSessionReplayEvidence.ts": 9,
     "src/renderer/utils/osNotification.ts": 6,
     "src/renderer/utils/rendererBundleActivation.ts": 8,

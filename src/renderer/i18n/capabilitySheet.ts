@@ -71,15 +71,17 @@ export const capabilitySheetZh = {
     authorize: '重新授权',
     retry: '重连',
     signOut: '退出授权',
-    signedOut: '已退出该服务器的 OAuth 授权；下次调用前需要重新授权。',
+    signedOut: '已退出授权，下次使用这项服务前需要重新连接账号。',
     ready: '当前已修复，下条消息可用。',
     mounted: '已尝试挂载；如果这项能力还没恢复，重新发送前再检查一次。',
     retried: '已触发重连；如果还没恢复，去设置里看服务状态。',
     skillSettings: '已打开 Skills 设置，修好后重发这条消息。',
-    serviceSettings: '已打开 MCP 设置，修好后重发这条消息。',
-    service: '这个 MCP',
-    tavily: '{name} 的 MCP 授权已失效。请重新授权 Tavily MCP，或先禁用这个 MCP；禁用后内置搜索仍会使用共享搜索 key。',
-    expired: '{name} 的 MCP 授权已失效。请重新授权这个 MCP，或先禁用它；禁用后它不会进入本轮工具范围。',
+    serviceSettings: '已打开连接器设置，修好后重发这条消息。',
+    service: '这项服务',
+    tavily: '{name} 的授权已失效。请重新连接 Tavily，或先停用它；停用后内置搜索仍可使用。',
+    expired: '{name} 的授权已失效。请重新连接账号，或先停用它；停用后本轮不会使用它。',
+    reauthHint: '需要重新连接账号，也可以先停用它。',
+    tavilyReauthHint: '需要重新连接账号；停用后内置搜索仍可使用。',
   },
 };
 
@@ -165,6 +167,8 @@ export const capabilitySheetEn = {
     service: 'This service',
     tavily: 'Authorization expired for {name}. Reconnect Tavily or disable it. Built-in search will still work.',
     expired: 'Authorization expired for {name}. Reconnect it or disable it to exclude it from this turn.',
+    reauthHint: 'Reconnect your account, or turn it off for now.',
+    tavilyReauthHint: 'Reconnect your account. Built-in search still works if you turn it off.',
   },
 };
 

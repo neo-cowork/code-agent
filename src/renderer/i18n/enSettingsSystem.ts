@@ -668,7 +668,7 @@ export const enSettingsSystem = {
         title: 'Use your own Feishu app',
       },
       customOAuth: {
-        title: 'Custom OAuth connection',
+        title: 'Custom sign-in connection',
         description: 'Fill in the sign-in address, the credential address and the app ID to connect this service.',
         open: 'Add connection',
         close: 'Collapse',
@@ -683,7 +683,7 @@ export const enSettingsSystem = {
         fieldsRequired: 'Fill in the full sign-in address, credential address, and Client ID.',
         unsupportedNotSaved: 'This service can’t return you to Neo after sign-in, so it can’t be saved.',
         save: 'Create connection',
-        saved: 'Custom OAuth connection saved',
+        saved: 'Custom sign-in connection saved',
       },
       oauthConsent: {
         title: 'Confirm sign-in',
