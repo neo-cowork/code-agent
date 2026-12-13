@@ -1,8 +1,10 @@
-// Run with npx tsx scripts/inspect/replay-observation-stall.ts
+// Run with npx tsx scripts/inspect/replay-observation-stall.ts [--db <path>]...
 import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
+import { parseArgs } from 'node:util';
+import { CONFIG_DIR_NEW } from '../../src/shared/constants/configDir';
 import { AntiPatternDetector } from '../../src/host/agent/antiPattern/detector';
 import { collectGuardStepResults } from '../../src/host/agent/runtime/doomLoopGuard';
 import { ObservationStallGuard } from '../../src/host/agent/runtime/observationStallGuard';
@@ -14,7 +16,7 @@ function safeTitle(title: string): string {
     .replace(/[\r\n]/g, ' ').replace(/\S+@\S+|[\w-]{30,}/g, '[redacted]');
 }
 
-function replay(db: DatabaseSync): void {
+function replay(db: DatabaseSync, end: number): void {
   const ctx = { antiPatternDetector: new AntiPatternDetector() };
   const hits = new Map<string, { title: string; tools: string[] }>();
   let time = 0;
@@ -28,7 +30,6 @@ function replay(db: DatabaseSync): void {
     WHERE timestamp BETWEEN ? AND ?
     ORDER BY session_id, timestamp, m.rowid
   `);
-  const end = Date.now();
   for (const row of rows.iterate(end - 30 * 86400000, end)) {
     time = Number(row.timestamp);
     const id = String(row.session_id);
@@ -50,19 +51,37 @@ function replay(db: DatabaseSync): void {
     }
   }
   console.log('Triggering sessions:', hits.size);
-  for (const hit of hits.values()) console.log(JSON.stringify(hit));
+  for (const [id, hit] of hits) {
+    console.log(JSON.stringify({ ...hit, testId: id.startsWith('test-') }));
+  }
 }
 
-async function main(): Promise<void> {
+async function replaySnapshot(path: string, end: number): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'observation-stall-'));
   const file = join(dir, 'snapshot.db');
   try {
-    const source = new DatabaseSync(join(homedir(), '.code-agent', 'code-agent.db'), { readOnly: true });
-    try { await backup(source, file); } finally { source.close(); }
+    const source = new DatabaseSync(path, { readOnly: true });
+    try {
+      // Pin a read snapshot so concurrent writes cannot restart a large backup.
+      source.exec('BEGIN; SELECT count(*) FROM sqlite_schema');
+      await backup(source, file, { rate: 4096 });
+    } finally {
+      source.close();
+    }
     const db = new DatabaseSync(file, { readOnly: true });
-    try { replay(db); } finally { db.close(); }
+    try { replay(db, end); } finally { db.close(); }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({ options: { db: { type: 'string', multiple: true } } });
+  const databases = values.db ?? [join(homedir(), CONFIG_DIR_NEW, 'code-agent.db')];
+  const end = Date.now();
+  for (const [index, path] of databases.entries()) {
+    if (databases.length > 1) console.log('Database', index + 1);
+    await replaySnapshot(path, end);
   }
 }
 
