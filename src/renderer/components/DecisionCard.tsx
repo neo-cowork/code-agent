@@ -338,13 +338,13 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
             {!compact && <div id={`${testId}-details`} className="min-h-0 space-y-3 overflow-y-auto px-4 pb-3" data-testid={`${testId}-details-scroll`}>{details}</div>}
           </>
         ) : compact ? (
-          <div className="flex h-10 items-center gap-2 px-3" data-testid={`${testId}-compact-row`}>
+          <div className="flex min-h-10 flex-wrap items-center gap-2 px-3 py-1.5" data-testid={`${testId}-compact-row`}>
             <span className={`shrink-0 ${danger ? 'text-badge-danger' : amber ? 'text-badge-warning' : 'text-badge-info'}`}>
               {icon}
             </span>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 grow basis-44">
               {headerLineContent}
-              <p className="truncate text-xs text-zinc-200">{question}</p>
+              <p className="break-words text-xs text-zinc-200">{question}</p>
             </div>
             {headerEnd ? <span className="shrink-0">{headerEnd}</span> : null}
             {directActions && actionButtons}
