@@ -1,0 +1,39 @@
+import { describe, expect, it, vi } from 'vitest';
+import { extractJevAssertions } from '../../../../../src/host/agent/runtime/browser/jevBrowserAssertions';
+import { answers, button, FakeHost, runLoop, snapshot, stubSystemOne } from './jevBrowserTestKit';
+
+async function checkTask(task: string, expectedUrl: string, needle = expectedUrl) {
+  const host = new FakeHost([snapshot('Form', [button('tref_go', 'Next')])]);
+  const nav = vi.spyOn(host, 'navigate');
+  const systemOne = stubSystemOne(() => answers({ operation: 'stop', target: 'no_target', done: 1 }));
+  await runLoop(host, systemOne, {
+    task,
+    assertions: [{ id: 'a1', kind: 'element_text_includes', needle: 'Never happens' }],
+  });
+  expect(nav).toHaveBeenCalledWith(expectedUrl);
+  expect(extractJevAssertions(task).filter(a => a.kind === 'url_includes').map(a => a.needle))
+    .toEqual([needle]);
+}
+
+describe('Jev browser task URLs', () => {
+  it('navigates to http://127.0.0.1:9/r/1/register/1 without the sentence period', async () => {
+    await checkTask('Complete the form at http://127.0.0.1:9/r/1/register/1. Step 1: enter name',
+      'http://127.0.0.1:9/r/1/register/1');
+  });
+
+  it.each(['。', '，然后填写', '；', '：', '！', '？', '、', '）', '》', '」', ')', ',', '?', '!', ';', ':', '.,;:!?'])(
+    'ends the URL before %s', async suffix => {
+      await checkTask(`打开 https://docs.example/form${suffix}`, 'https://docs.example/form');
+    },
+  );
+
+  it.each(['v1.2/guide.html', 'file.tar.gz'])('keeps dots in %s', async path => {
+    const url = `https://docs.example/${path}`;
+    await checkTask(`Open ${url}.`, url);
+  });
+
+  it('keeps query and fragment for navigation and omits both from the needle', async () => {
+    const url = 'https://docs.example/item?id=42#details';
+    await checkTask(`Open ${url}.`, url, 'https://docs.example/item');
+  });
+});
