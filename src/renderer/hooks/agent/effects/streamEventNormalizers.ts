@@ -655,10 +655,7 @@ export function normalizeStreamReconnectingPayload(data: unknown): StreamReconne
   };
 }
 
-/**
- * 宿主自起轮次广播回来的用户消息。只认 role==='user' + 有 id 有正文的形状，
- * 其余一律返回 null，交给 assistant 分支——两边共用 `message` 事件名。
- */
+/** 宿主自起或跨标签镜像广播回来的用户消息（role==='user' + id + content）。 */
 export function normalizeUserMessagePayload(data: unknown): UserMessagePayload | null {
   if (!isRecord(data) || data.role !== 'user') return null;
   const id = getStringField(data, 'id');
@@ -671,6 +668,7 @@ export function normalizeUserMessagePayload(data: unknown): UserMessagePayload |
     ...(typeof data.source === 'string' && ['user', 'skill', 'system', 'goal', 'model', 'automation'].includes(data.source) ? { source: data.source as UserMessagePayload['source'] } : {}),
     ...(Array.isArray(data.attachments) ? { attachments: data.attachments as UserMessagePayload['attachments'] } : {}),
     ...(isRecord(data.metadata) ? { metadata: data.metadata as UserMessagePayload['metadata'] } : {}),
+    ...(getBooleanField(data, 'isMeta') ? { isMeta: true } : {}),
   };
 }
 
@@ -788,7 +786,7 @@ function normalizeAssistantHandoffMetadata(value: unknown): AssistantMessagePayl
   const traceId = getStringField(correlation, 'traceId');
   const preview = isRecord(value.backgroundTaskPreannounce) ? value.backgroundTaskPreannounce : {};
   const text = getStringField(preview, 'text');
-  const run = turnId && traceId ? { turnId, traceId } : undefined;
+  const run = turnId ? { turnId, ...(traceId ? { traceId } : {}) } : undefined;
   if (!run && !text) return undefined;
   return {
     ...(run ? { correlation: run } : {}),
