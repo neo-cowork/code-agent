@@ -120,8 +120,9 @@ function completionPreamble(line: string): string | undefined {
   const counts = operations.match(/[一1]次/g)?.length;
   if (counts !== 2 && !(path && counts === 1)) return;
   const remaining = operations
-    .replace(/未(?:被?(?:修改|改动)(?:其他文件)?|做任何其他读写或命令执行|(?:运行|执行)任何shell命令|创建其他文件)/gi, '')
-    .replace(/(?:[两二2]次文件操作|全程|仅|只|各|调用|并且?|然后|再|和|了|[一1]次|读取?|写入?|Read|Write)/gi, '');
+    .replace(/未(?:被?(?:修改|改动|创建)(?:其他文件)?|做任何其他读写或命令执行)/g, '')
+    .replace(/未(?:运行|执行)(?:任何)?(?:shell)?命令(?:或(?:修改|改动|创建)其他文件)?/gi, '')
+    .replace(/(?:[两二2]次文件操作|全程|总共|共|仅|只|各|调用|并且?|然后|再|和|了|[一1]次|读取?|写入?|Read|Write)/gi, '');
   if (!remaining) return path ?? '';
 }
 
@@ -137,7 +138,11 @@ function stripFileReceipt(line: string): string {
 // warning. Drop only the count, duplicate path and size inside the parentheses.
 function plainFileStatus(line: string): string {
   const status = /^(\d+[.)]\s+([\w./-]+)\s+(?:读取|写入)[:：]成功)（(?:一|1)次\s*(?:Read|Write)[，,](.+)）$/i.exec(line);
-  if (!status) return line;
+  if (!status) {
+    // A creation receipt may include a useful description of the deliverable.
+    if (!/^[\w./-]+\s*已写入[:：]/.test(line)) return line;
+    return line.replace(/（(新建文件)[，,]\s*\d+\s*字符(?:[，,]\s*标题「[^」]+」\s*\+\s*[一二三四五六七八九十\d]+条 Markdown 列表)?）/, '（$1）');
+  }
   const details = status[3].split(/[，,]/).filter(part =>
     part.trim() !== `路径 ${status[2]}` && !/^\d+\s*(?:字符|chars?)$/.test(part.trim()));
   return details.length ? `${status[1]}（${details.join('，')}）` : status[1];
