@@ -78,7 +78,7 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
   'excel_workbook',
   // Self-wake cancellation and memory draft confirmation consequences.
   'self_wake',
-  'local_connector',
+  'local_connector', 'image_read',
   'memory_draft',
 ]);
 

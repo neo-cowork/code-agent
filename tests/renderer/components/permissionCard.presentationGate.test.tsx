@@ -14,6 +14,9 @@ import path from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
+import { getChatUploadRoots } from '../../../src/host/tools/file/pathUtils';
+import { classifyToolPath } from '../../../src/host/tools/utils/toolPathKind';
+import { ConfirmationGate } from '../../../src/host/agent/confirmationGate';
 import type { ToolSchema } from '../../../src/host/protocol/tools';
 
 const state = vi.hoisted(() => ({
@@ -36,6 +39,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
     setPendingPermissionRequest: vi.fn(),
     recordPermissionDecision: vi.fn(),
     developerMode: false,
+    workingDirectory: '/project',
   }),
 }));
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
@@ -292,6 +296,38 @@ function withoutBrowserGrant(request: PermissionRequest): PermissionRequest {
 const isShell = (c: Captured) => c.tool === 'Bash' || Boolean((c.request.details as Record<string, unknown>).command);
 
 describe('PermissionCard presentation gate (production host request shapes)', () => {
+  it.each(LANGUAGES)('names the picture and explains model transfer without quality flags (%s)', (language) => {
+    const english = language === 'en';
+    const upload = path.join(getChatUploadRoots()[0], '12345678-1234-1234-1234-123456789abc', 'receipt.png');
+    for (const [file, display] of [
+      ['/project/photos/receipt.png', './photos/receipt.png'],
+      [upload, english ? 'Your uploaded file: receipt.png' : '你上传的文件：receipt.png'],
+      [path.join(os.tmpdir(), 'receipt.png'), english ? 'Temporary file: receipt.png' : '临时文件：receipt.png'],
+    ]) {
+      const params = { path: file, prompt: 'Total?', detail: english ? 'high' : 'low' };
+      const request = toRequest({
+        tool: 'image_analyze', type: 'network',
+        details: { ...params, pathDisplay: classifyToolPath(file), preview: new ConfirmationGate().buildPreview('image_analyze', params, { workspaceRoot: '/project' }) },
+      }, 'picture');
+      const { text, html } = renderCard(request, language);
+      expect(text).toContain(english ? 'Look at a picture' : '查看图片');
+      expect(text).toContain(english ? 'Let Neo send receipt.png to the model to read?' : '允许 Neo 把 receipt.png 发给模型识别吗？');
+      expect(screen.getByTestId('permission-consequence').textContent).toBe(english
+        ? 'The picture is sent to the model service to be read; its content leaves this computer.'
+        : '图片会发给模型服务识别，内容会离开这台电脑。');
+      expect(text).toContain(english ? 'Picture' : '图片');
+      expect(text).toContain(display);
+      expect(text).toContain(english ? 'What to look for' : '要看什么');
+      expect(text).toContain('Total?');
+      expect(html).not.toContain(file);
+      expect(text).not.toMatch(/\b(low|high)\b|image_analyze/u);
+    }
+    const batch = toRequest({ tool: 'image_analyze', type: 'network', details: { filter: 'Receipts' } }, 'batch');
+    const { text } = renderCard(batch, language);
+    expect(text).toContain(english ? 'these pictures' : '这些图片');
+    expect(text).toContain('Receipts');
+  });
+
   it('lists every approval-capable entry with its resolved kind and neutral defaults', () => {
     const lines = captured.map((c) => `${c.origin} -> type=${c.request.type} kind=${describeApproval(c.request as never, en, 'en').kind}`);
     process.stdout.write(`approval-capable entries (${captured.length}):\n${lines.join('\n')}\n`);

@@ -45,6 +45,7 @@ export interface PermissionRequestDetails {
   outboundMasked?: boolean;
   approvedBeforeRestart?: boolean;
   filePath?: string;
+  imagePrompt?: string;
   command?: string;
   url?: string;
   oldContent?: string;
