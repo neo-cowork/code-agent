@@ -1838,10 +1838,15 @@ describe('ModelRouter', () => {
       const openaiProvider = {
         inference: vi.fn().mockResolvedValue({ type: 'text', content: 'openai fallback ok', finishReason: 'stop' }),
       } as any;
+      // deepseek-flash 这一跳由 ResponsesProvider 承接；不桩会真连 api.deepseek.com，真实 429/402 会触发同意拦截。
+      const responsesProvider = {
+        inference: vi.fn().mockRejectedValue(new Error('DeepSeek API error: 503 service unavailable')),
+      } as any;
 
       (router as any).providers.set('xiaomi', primaryProvider);
       (router as any).providers.set('zhipu', zhipuProvider);
       (router as any).providers.set('openai', openaiProvider);
+      (router as any).providers.set('responses', responsesProvider);
 
       const result = await router.inference(
         [{ role: 'user', content: '生成一个 HTML 游戏' }],
@@ -1909,6 +1914,8 @@ describe('ModelRouter', () => {
       (router as any).providers.set('openai', openaiProvider);
       (router as any).providers.set('moonshot', moonshotProvider);
       (router as any).providers.set('deepseek', deepseekProvider);
+      // deepseek-flash 这一跳由 ResponsesProvider 承接；不桩会真连 api.deepseek.com，真实 429/402 会触发同意拦截。
+      (router as any).providers.set('responses', deepseekProvider);
 
       let thrown: unknown;
       try {
@@ -2197,6 +2204,10 @@ describe('ModelRouter', () => {
       (router as any).providers.set('zhipu', zhipuProvider);
       (router as any).providers.set('openai', openaiProvider);
       (router as any).providers.set('moonshot', moonshotProvider);
+      // deepseek-flash 这一跳由 ResponsesProvider 承接；不桩会真连 api.deepseek.com，真实 429/402 会触发同意拦截。
+      (router as any).providers.set('responses', {
+        inference: vi.fn().mockResolvedValue({ type: 'text', content: '', finishReason: 'stop' }),
+      } as any);
 
       const config: ModelConfig = {
         provider: 'xiaomi',
@@ -2233,6 +2244,10 @@ describe('ModelRouter', () => {
       (router as any).providers.set('xiaomi', primaryProvider);
       (router as any).providers.set('zhipu', zhipuProvider);
       (router as any).providers.set('moonshot', moonshotProvider);
+      // deepseek-flash 这一跳由 ResponsesProvider 承接；不桩会真连 api.deepseek.com，真实 429/402 会触发同意拦截。
+      (router as any).providers.set('responses', {
+        inference: vi.fn().mockResolvedValue({ type: 'text', content: '', finishReason: 'stop' }),
+      } as any);
       healthMonitorMock.getHealth.mockImplementation((provider: string) => {
         if (provider === 'openai') {
           return { status: 'unavailable' };
